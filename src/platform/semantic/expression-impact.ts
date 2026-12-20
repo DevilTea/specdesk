@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
+import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorsOf } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
@@ -16,7 +17,7 @@ import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './ind
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
-import { setReferences } from './noun-type'
+import { refReferences, setReferences } from './noun-type'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -27,7 +28,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   `getExpressionDependencies` 的直接依賴（測試比對）。決策表的邊是欄的來源（名詞、公式、Predicate）和輸出的 `{ noun }`（設計第三版 §4.2）；
  *   Lifecycle 欄是對 Lifecycle 資源的直接引用，照 D147 已經在 Impact 裡。都從存放的格式算，所以有錯、編譯不過的定義照樣算得出 Impact。整個
  *   Workspace 一張圖，從衍生索引算。
- * - **建模擴充的邊**（21 §5〔共識：D468〕）：名詞到它的 `definedBy`（公式、Predicate，或輸出所在的決策表）；`set` 名詞（包括 list 欄位的集合）到它的 `of`；公式、Predicate 和決策表的
+ * - **建模擴充的邊**（21 §5〔共識：D468〕）：名詞到它的 `definedBy`（公式、Predicate，或輸出所在的決策表）；`set` 名詞（包括 list 欄位的集合）到它的 `of`；list 名詞到它的
+ *   ref 欄位指到的 list 名詞（D467 (2)）；公式、Predicate 和決策表的
  *   輸入欄到 `{ output }` 的輸出所在的決策表（輸出不是節點，算到持有它的表，和例子表的輸出欄一致）。名詞的值包括 `definedBy`（{@link valueDigest}）。
  *   這樣「定義改了 → 由它算出的名詞 → 讀那個名詞的公式、決策表、例子列」沿同一張圖遞移，交接（D362）和矛盾檢查的範圍也用同一份（{@link valueDependencies}）。
  * - **值的語意改變**（{@link valueDigest}）：名詞的 `type`（包括單位、欄位的 `key`、enum 的 `value`；不含元素的 `title`，那是說明文字）；
@@ -46,6 +48,9 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   {@link EXAMPLES_DEPENDENCY_RELATION}）受影響。新增、修改或拿掉錨點（包括改 `predicate`），或錨點因為 Lifecycle、Predicate 刪除而進出範圍時，改變前後範圍內的列
  *   都受影響：每一列在 head 和 base 的範圍不同就受影響（取聯集）。範圍和一致性檢查同一份判斷（`examples-check.ts` 的 `invariantRowScope`），每個 Scenario 算一次，
  *   每一列只查狀態欄；錨點的識別是 Rule 和錨點的內容（Lifecycle、目標、種類、Predicate），只換順序不算改變。沒有 base 時，給的 Rule（給 Feature 時是它底下的 Rule，和定義的處理一致）的錨點範圍內的列都受影響。
+ * - **範例資料**（21 §5〔推得：D330、D333、D467〕）：範例資料以名詞為型別（D333）。名詞的值的語意改變時，以它為型別的範例資料照 D147 直接受影響（`fixture.noun`）；
+ *   另外，名詞沿 ref 的 `list`、集合的 `of` 被波及時（目標的型別改了，ref、集合的值跟著變），以它為型別的範例資料也受影響（relation {@link FIXTURE_DEPENDENCY_RELATION}，
+ *   位置是 `/noun`），和那個名詞自己的型別改了時一樣。這條只沿 ref、`set.of` 走（`definedBy` 不改變名詞的型別），一路遞移。讀那個名詞的例子列照上面「例子列」的規則受影響。
  * - **作者撰寫的性質**（W-03g2；21 §2「作者撰寫的性質的引用」、§5「依賴圖」〔推得：D330、D359、D361〕）：性質是終點，沒有東西依賴它。性質的 `assume`、`holds`、
  *   `followUp` 引用的名詞、公式、Predicate（{@link propertyDependencies}，引用的算法和定義相同）值的語意改變，或沿依賴被波及時，持有性質的 Rule 受影響
  *   （relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那個性質）：性質的檢查結果（證明、抽樣、反例）可能跟著變。
@@ -64,6 +69,8 @@ export const DECISION_TABLE_DEPENDENCY_RELATION = 'decisionTable.dependency'
 export const EXAMPLES_DEPENDENCY_RELATION = 'examples.dependency'
 /** 持有 invariant 錨點的 Rule 沿錨點的 Predicate（W-03g1，D383）或 `assume` 的引用（W-03g2，D368）受影響。 */
 export const ANCHOR_DEPENDENCY_RELATION = 'anchors.dependency'
+/** 範例資料的名詞沿 ref、`set.of` 被波及（D330、D333、D467）。 */
+export const FIXTURE_DEPENDENCY_RELATION = 'fixture.dependency'
 
 export type ExpressionDependent = Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: Readonly<{ id: string; kind: string; holder: string }> }>
 
@@ -119,12 +126,14 @@ export function tableDependencies(world: ExpressionWorld, table: JsonObject): re
 	return [...new Set(decisionTableReferences(table).filter(reference => reference.kind !== 'lifecycle').map(reference => reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.target))].sort()
 }
 
-/** 一個名詞直接依賴的名詞和定義（D468，見檔頭「建模擴充的邊」）：`definedBy` 指到的公式、Predicate 或輸出所在的決策表，`set` 的 `of`。 */
+/** 一個名詞直接依賴的名詞和定義（D468，見檔頭「建模擴充的邊」）：`definedBy` 指到的公式、Predicate 或輸出所在的決策表，`set` 的 `of`，ref 的 `list`（D467）。 */
 export function nounDependencies(world: ExpressionWorld, nounId: string): readonly string[] {
 	const noun = world.noun(nounId)
 	if (!noun) return []
 	const found = new Set<string>()
 	for (const reference of setReferences(noun.data.type)) found.add(reference.target)
+	// ref 指到的 list 名詞（D467 (2)、D468 (3)）：它的型別（識別欄位）決定 ref 的值。
+	for (const reference of refReferences(noun.data.type)) found.add(reference.target)
 	const definedBy = definedByOf(noun.data)
 	if (definedBy) found.add(definedBy.kind === 'output' ? worldOutputs(world).get(definedBy.target)?.table.id ?? definedBy.target : definedBy.target)
 	found.delete(nounId)
@@ -284,6 +293,7 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			result.push({ affected: property.rule, file: property.file, path: property.element.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
 		}
 	}
+	result.push(...fixtureDependents(head, headWorld, baseWorld, seeds))
 	for (const [id, source] of reached) {
 		const table = headWorld.decisionTable(id)
 		if (table) {
@@ -293,6 +303,37 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		const definition = headWorld.definition(id)
 		if (!definition?.file) continue
 		result.push({ affected: definition.rule, file: definition.file, path: definition.element.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
+	}
+	return result
+}
+
+/**
+ * 範例資料沿 ref、`set.of` 受影響（見檔頭「範例資料」）：從值的語意改變的名詞出發，沿「持有 ref 或集合的名詞 → 它指到的名詞」的反向走，走到的名詞（不含出發的名詞，
+ * 它們的範例資料照 D147 直接受影響）的範例資料。
+ */
+function fixtureDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, seeds: ReadonlyMap<string, string>): readonly ExpressionDependent[] {
+	const holders = new Map<string, string[]>()
+	for (const noun of world.nouns()) {
+		for (const reference of [...setReferences(noun.data.type), ...refReferences(noun.data.type)]) {
+			if (reference.target !== noun.id) holders.set(reference.target, [...(holders.get(reference.target) ?? []), noun.id])
+		}
+	}
+	const reached = new Map<string, string>()
+	const queue = [...seeds].filter(([id]) => world.noun(id) || base?.noun(id))
+	while (queue.length > 0) {
+		const [id, source] = queue.shift()!
+		for (const holder of holders.get(id) ?? []) {
+			if (reached.has(holder) || seeds.has(holder)) continue
+			reached.set(holder, source)
+			queue.push([holder, source])
+		}
+	}
+	if (reached.size === 0) return []
+	const result: ExpressionDependent[] = []
+	for (const resource of head.resources) {
+		const noun = resource.kind === FIXTURE_RESOURCE_KIND ? resource.data[FIXTURE_NOUN_FIELD] : undefined
+		const source = typeof noun === 'string' ? reached.get(noun) : undefined
+		if (source !== undefined) result.push({ affected: resource.id, file: resource.file, path: `/${FIXTURE_NOUN_FIELD}`, changed: source, relation: FIXTURE_DEPENDENCY_RELATION })
 	}
 	return result
 }

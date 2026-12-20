@@ -43,6 +43,8 @@
 - **以名詞當型別**〔共識：D333〕：2026-12-07 修訂上一條的「寫入時驗證」：範例資料以名詞當型別，W-03 就做；名詞在另一個資源，所以值不符合名詞是 validate 的錯誤（擋 merge），不在寫入時檢查。例子表的列可以引用範例資料當值（[11](11-semantic-spec.md) §2）。~~欄位的寫法由 W-03 的設計定案〔待討論〕。~~
   - 寫法（2026-12-09）〔推得：D110、D147、D324、D330、D333、D358〕：範例資料加選填的 `noun`，存名詞 ID，MCP 寫名稱。`value` 照由名詞產生的 JSON Schema 寫，欄位和 enum 值用 `key`、`value`（D358）。值不符合名詞、名詞不存在是 validate 的 error，擋 merge；名詞已刪除只警告。名詞改了型別，以它當型別的範例資料受影響，開 `fixture` 分類的影響確認串。例子列的 `{ "fixture": <範例資料 ID> }` 指向的範例資料，`noun` 要是那個欄的名詞，否則是 validate 的 error。
 - **建模擴充的新型別**〔共識：D467〕：由名詞產生的 JSON Schema 加上 `text`、`duration`、`instant`、`set`、list 的識別欄位和 `ref` 欄位的對應（補充 D333 第 (2) 點、D358）。`ref` 一定要指到存在的那一筆：範例資料和例子列違反時是 B 級的資料不一致（[21](../cross-cutting/21-relations.md) §4），validate 報 error、擋 merge；D333 的「值符合名詞」包括這一條〔推得：D333、D467、D472〕。
+  - **檢查的範圍**〔共識：D487〕：例子列裡的 ref 對同一列裡目標 list 名詞的值檢查（直接寫的值或 `{ fixture }`），這一列沒有給目標的值時不檢查；範例資料單獨存在時只檢查識別值重複和指向自己這個 list 的 ref，指向別的 list 的 ref 等被例子列引用時才在那一列檢查。不加持久欄位。
+  - 現況〔實作：#291〕：JSON Schema 的 list 帶 `x-bedrock-identity`（識別欄位的 `key`），ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 名詞的 `key`）；`description` 寫明標準驗證器不檢查識別值不重複和 ref 指得到，這兩項由 specdesk 的檢查補上。範例資料違反時是 `fixture.value_mismatch`，例子列是 `example.value_invalid`，訊息分別寫「The identity … is also the identity of item …」和「The ref … is …, but no item of … has that identity」。
 - **誰會引用它**：
 
   | 引用方 | 用途 |

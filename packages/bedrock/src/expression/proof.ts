@@ -10,6 +10,7 @@ import type { LinearFormula } from '../core/linear-integer'
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { DerivedProperty } from './derive'
 import type { RangeAnalysis, ValueRange } from './ranges'
 import type { NumericExpressionType } from './time'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionScalarType, ExpressionValueType } from './types'
@@ -68,9 +69,10 @@ export type ExpressionProofMethod = 'interval' | 'linear'
 
 /**
  * 沒有完成的原因：`invalid` 是 handle 或主張不合法；`nonlinear` 是有變數相乘或除以變數；`unbounded-list` 是用到的 list
- * 沒有 `maxItems`；`budget` 是預算用完；`unconfirmed` 是找到的反例用求值器跑不出一致的結果（例如超過求值的上限）。
+ * 沒有 `maxItems`；`budget` 是預算用完；`unconfirmed` 是找到的反例用求值器跑不出一致的結果（例如超過求值的上限）；
+ * `unsupported` 是性質的第二次求值沿 ref 讀、而經過的 ref 或讀到的 list 被 `followUp` 改了（D467 (3)）。
  */
-export type ExpressionProofIncompleteReason = 'invalid' | 'nonlinear' | 'unbounded-list' | 'budget' | 'unconfirmed'
+export type ExpressionProofIncompleteReason = 'invalid' | 'nonlinear' | 'unbounded-list' | 'budget' | 'unconfirmed' | 'unsupported'
 
 export type ExpressionProofResult
 	= | { status: 'proved', method: ExpressionProofMethod }
@@ -117,6 +119,8 @@ export interface Goal {
 	/** 主張在作者寫的定義裡的位置。 */
 	readonly subject: SourcePath
 	readonly locate: (path: SourcePath) => SourcePath
+	/** 改寫不出來的地方（{@link DerivedProperty} 的 `unsupported`）：有的時候不證明。 */
+	readonly unsupported?: { readonly path: SourcePath, readonly message: string }
 }
 
 /**
@@ -220,6 +224,7 @@ function goalOf(compiled: CompiledExpression, target: ClaimTarget): Goal {
 			require: derived.require,
 			subject: ['properties', target.property!],
 			locate: derived.locate,
+			...(derived.unsupported ? { unsupported: derived.unsupported } : {}),
 		}
 	}
 	return {
@@ -329,6 +334,8 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
  * 名詞；還沒用求值器確認，確認由呼叫端做）。
  */
 export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<ExpressionProofResult, { status: 'counterexample' }> | { status: 'candidate', inputs: ExpressionInputs } {
+	if (target.unsupported)
+		return { status: 'incomplete', reason: 'unsupported', diagnostics: [diagnostic('PROOF_UNSUPPORTED', target.unsupported.path, target.unsupported.message, 'incomplete')] }
 	const analysis = rangesOf(target.compiled, 'refined')
 	if (provedByRanges(analysis, target))
 		return { status: 'proved', method: 'interval' }

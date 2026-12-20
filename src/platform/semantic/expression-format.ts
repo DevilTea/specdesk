@@ -20,7 +20,8 @@ import { compiledNamesToIds, NOUN_TYPE_INVALID, storedUnitIssue, validateNounTyp
  * - **元素**：公式和 Predicate 以元素 ID（工具配發的 UUIDv7）為 key；`key` 進 Workspace 的名稱空間（D324、D341，`names.ts`），在這條
  *   Rule 裡也不重複（比對用 ASCII 小寫，和名稱空間相同）。`title` 選填、一行。
  * - **運算式**：形狀照 `bedrock/expression` 的 `ExpressionNode`、`ExpressionPredicate`，引用改成 ID（D324、D343）：`{ noun }`、`{ formula }`、
- *   `{ predicate }`、`sum` 的 `list` 存定義的 ID；`{ field }` 存欄位的 ID，enum 字面值的 `value` 存 enum 值的 ID（D358）。公式的 `type`
+ *   `{ predicate }`、`sum`、`count`、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 存定義的 ID；`{ field }` 和沿 ref 讀的 `follow` 存欄位的 ID，
+ *   enum 字面值的 `value` 存 enum 值的 ID（D358、D467）。公式的 `type`
  *   可以直接寫純量型別（直接寫的 enum 照名詞 enum 的寫法，值是帶 ID 的元素，D358），也可以寫 `{ noun }` 沿用純量名詞的型別。
  * - **數值**：字面值的值寫入時轉成正規形式（D369），帶單位的字面值的 `unit` 是正規的存放形式（D359、D366）。
  * - **作者撰寫的性質**（`properties`，W-03g2；11 §6「撰寫格式」〔共識：D361〕）：以元素 ID 為 key。`assume` 是來源輸入要滿足的 Predicate；`followUp` 是第二組
@@ -77,12 +78,18 @@ export type ExpressionReference = Readonly<{
 	path: string
 	/**
 	 * `noun`：`{ noun }`，或性質的 `followUp` 改的純量名詞；`list`：`sum` 的 `list`，或性質的 `followUp` 用 `map` 改的 list 名詞；`typeNoun`：公式的 `type: { noun }`；`formula`、`predicate`；`output`：決策表的輸出 `{ output }`（D468，編譯成 bedrock 的名詞，值域是輸出的型別）；`field`：`{ field }`
-	 * （`list` 是那個 `sum` 的 list 名詞），或性質的 `followUp` 的 `map` 改的欄位（`list` 是那個 list 名詞）；`enumValue`：enum 字面值。
+	 * （`list` 是那個 `sum` 的 list 名詞），或性質的 `followUp` 的 `map` 改的欄位（`list` 是那個 list 名詞），或沿 ref 讀的 `follow` 的一步（`via` 不空）；
+	 * `enumValue`：enum 字面值。`sum`、`count`、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 都是 `list`（D467）。
 	 */
 	kind: 'noun' | 'list' | 'typeNoun' | 'formula' | 'predicate' | 'output' | 'field' | 'enumValue'
 	target: string
-	/** `field` 所在的 `sum` 的 list 名詞（格式正確時）。 */
+	/** `field` 所在的 `sum`（或其他逐筆的運算）的 list 名詞（格式正確時）。 */
 	list?: string
+	/**
+	 * 沿 ref 讀（D467 (3)）：`{ field, follow }` 的 `follow` 的一步是 `field`，`list` 是逐筆的那個 list 名詞，`via` 是從那個 list 走到這一步經過的 ref 欄位
+	 * （第一個在 `list` 裡，之後每一個在前一個 ref 指到的 list 裡）。欄位在哪個 list 要用名詞的型別解析（`expression-compile.ts` 的 {@link followedList}）。
+	 */
+	via?: readonly string[]
 	/** 引用所在的定義（公式、Predicate 或性質的 ID）。 */
 	definition: string
 }>
@@ -138,9 +145,9 @@ export type WalkContext = Readonly<{
 	name?: (kind: ExpressionReference['kind'], id: string) => string
 	/**
 	 * 由定義算出的名詞（D468）：`{ noun }` 換成它的定義（編譯用，`definition-graph.ts`）。回傳 undefined 時照一般的名詞。`run` 是引用帶的 `run`（性質的
-	 * `holds` 讀第二組輸入，D361），換成的定義照樣帶。
+	 * `holds` 讀第二組輸入，D361），換成的定義照樣帶。`list` 是引用所在的逐筆求值的地方的 list（不在逐筆求值的地方時是 undefined）。
 	 */
-	substitute?: (noun: string, run: unknown) => unknown
+	substitute?: (noun: string, run: unknown, list: string | undefined) => unknown
 }>
 
 function refName(context: WalkContext, kind: ExpressionReference['kind'], id: string): string {
@@ -179,6 +186,19 @@ export function walkNode(value: unknown, path: string, context: WalkContext, lis
 		}
 		return value
 	}
+	// 沿 ref 讀（D467 (3)）：`{ field, follow }`，`follow` 的每一步也是欄位 ID。
+	if (Object.hasOwn(value, 'field') && Array.isArray(value.follow) && Object.keys(value).every(key => key === 'field' || key === 'follow' || key === 'run')) {
+		const first = idAt(context, value.field, `${path}/field`, 'field', 'A field reference', list)
+		const via: string[] = typeof value.field === 'string' ? [value.field] : []
+		const follow = value.follow.map((step, index) => {
+			const id = isUuidV7(step) ? step : undefined
+			if (id === undefined) idAt(context, step, `${path}/follow/${index}`, 'field', 'A field read along a ref', list)
+			else context.references.push({ path: `${path}/follow/${index}`, kind: 'field', target: id, definition: context.definition, ...(list ? { list } : {}), via: [...via] })
+			if (typeof step === 'string') via.push(step)
+			return id === undefined ? step : refName(context, 'field', id)
+		})
+		return { ...value, field: first === undefined ? value.field : refName(context, 'field', first), follow }
+	}
 	// 引用：只有一個 key，或另外帶 `run`（性質的 `holds` 裡讀第二組輸入，D361；能不能寫、值對不對由 bedrock 的形狀檢查報）。
 	if (Object.keys(value).length === 1 || (Object.keys(value).length === 2 && Object.hasOwn(value, 'run'))) {
 		for (const kind of ['noun', 'formula', 'output', 'field'] as const) {
@@ -196,15 +216,17 @@ export function walkNode(value: unknown, path: string, context: WalkContext, lis
 				return { ...rest, noun: refName(context, 'output', id) }
 			}
 			if (kind === 'noun') {
-				const substituted = context.substitute?.(id, value.run)
+				const substituted = context.substitute?.(id, value.run, list)
 				if (substituted !== undefined) return substituted
 			}
 			return { ...value, [kind]: refName(context, kind, id) }
 		}
 	}
 	const copy: Record<string, unknown> = { ...value }
-	if (value.op === 'sum') {
-		const listId = idAt(context, value.list, `${path}/list`, 'list', 'The list of a sum')
+	// 逐筆的運算（`sum`、D467 的 `count(list, where)`、D466 的 `unionOver`、`intersectOver`）：`list` 是 list 名詞，`of`、`where` 逐筆讀它的欄位。集合的
+	// `count` 寫 `arg`，照一般的運算。
+	if (value.op === 'sum' || value.op === 'unionOver' || value.op === 'intersectOver' || (value.op === 'count' && Object.hasOwn(value, 'list'))) {
+		const listId = idAt(context, value.list, `${path}/list`, 'list', `The list of ${String(value.op)}`)
 		if (listId !== undefined) copy.list = refName(context, 'list', listId)
 		if (Object.hasOwn(value, 'of')) copy.of = walkNode(value.of, `${path}/of`, context, listId)
 		if (Object.hasOwn(value, 'where')) copy.where = walkPredicate(value.where, `${path}/where`, context, listId)
@@ -225,6 +247,11 @@ export function walkPredicate(value: unknown, path: string, context: WalkContext
 	if (Object.hasOwn(value, 'predicate') && (Object.keys(value).length === 1 || (Object.keys(value).length === 2 && Object.hasOwn(value, 'run')))) {
 		const id = idAt(context, value.predicate, `${path}/predicate`, 'predicate', 'A predicate reference')
 		return id === undefined ? value : { ...value, predicate: refName(context, 'predicate', id) }
+	}
+	// `forall`、`exists`（D467 (3)）：`holds` 逐筆讀 `list` 的欄位。
+	if (value.op === 'forall' || value.op === 'exists') {
+		const listId = idAt(context, value.list, `${path}/list`, 'list', `The list of ${value.op}`)
+		return { ...value, ...(listId === undefined ? {} : { list: refName(context, 'list', listId) }), ...(Object.hasOwn(value, 'holds') ? { holds: walkPredicate(value.holds, `${path}/holds`, context, listId) } : {}) }
 	}
 	if (!Array.isArray(value.args)) return value
 	const copy: Record<string, unknown> = { ...value }

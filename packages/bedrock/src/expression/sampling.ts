@@ -15,6 +15,7 @@ import type { TimeKind } from './time'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionScalarType } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { diagnostic, getCompiled } from './definition'
+import { fieldScalar, listType } from './lists'
 import { checkClaim, claimNouns, proveExpression, readClaim } from './proof'
 import { NUMBER } from './shape'
 import { latticeOf, numericBound, secondsOf, shownNumber, timeOf } from './time'
@@ -84,7 +85,8 @@ type Slot
 		| { readonly kind: 'text', readonly pool: readonly string[] }
 		/** 集合是 `values` 的子集合，照 `values` 的順序。 */
 		| { readonly kind: 'set', readonly values: readonly string[] }
-interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number }
+/** list：`identity` 是識別欄位，`refs` 是每個 ref 欄位指到的 list（D467 (2)）。 */
+interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number, readonly identity?: string, readonly refs: readonly (readonly [string, string])[] }
 type Cell = bigint | boolean | string | readonly string[]
 type Row = Readonly<Record<string, Cell>>
 type Sample = ReadonlyMap<string, Cell | readonly Row[]>
@@ -182,14 +184,14 @@ function ascending(a: bigint, b: bigint): number {
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
-function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[]): Slot {
+function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], otherTexts = OTHER_TEXTS): Slot {
 	if (type.type === 'boolean')
 		return { kind: 'boolean' }
 	if (type.type === 'enum' || type.type === 'set')
 		return { kind: type.type, values: type.values }
 	if (type.type === 'text') {
 		const others: string[] = []
-		for (let candidate = 0; others.length < OTHER_TEXTS; candidate++) {
+		for (let candidate = 0; others.length < otherTexts; candidate++) {
 			if (!texts.includes(candidate.toString(36)))
 				others.push(candidate.toString(36))
 		}
@@ -234,11 +236,99 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 		const type = compiled.definition.nouns[name]!.type
 		if (type.type !== 'list')
 			return [name, slotOf(type as ExpressionScalarType, thresholds, texts, extra)] as const
+		const cap = listCap(compiled, name)
 		const fields = Object.keys(type.fields)
 			.sort()
-			.map(field => [field, slotOf(type.fields[field] as ExpressionScalarType, thresholds, texts, extra)] as const)
-		return [name, { kind: 'list', fields, cap: Math.min(type.maxItems ?? OPEN_LIST_CAP, LIST_CAP, compiled.limits.maxListItems) }] as const
+			.map((field) => {
+				const declared = type.fields[field]!
+				// 識別欄位和指到它的 ref 欄位的 text 要有足夠多個不同的值，每一筆的識別值才排得開；兩邊的候選值相同，ref 才對得到。
+				const identityOf = declared.type === 'ref' ? declared.list : type.identity === field ? name : undefined
+				const others = identityOf === undefined ? OTHER_TEXTS : Math.max(OTHER_TEXTS, listCap(compiled, identityOf))
+				return [field, slotOf(fieldScalar(compiled.definition, declared), thresholds, texts, extra, others)] as const
+			})
+		const refs = Object.keys(type.fields)
+			.sort()
+			.flatMap((field) => {
+				const declared = type.fields[field]!
+				return declared.type === 'ref' ? [[field, declared.list] as const] : []
+			})
+		return [name, { kind: 'list', fields, cap, ...(type.identity === undefined ? {} : { identity: type.identity }), refs }] as const
 	})
+}
+
+/** 一個 list 最多產生幾筆。 */
+function listCap(compiled: CompiledExpression, name: string): number {
+	return Math.min(listType(compiled.definition, name)!.maxItems ?? OPEN_LIST_CAP, LIST_CAP, compiled.limits.maxListItems)
+}
+
+/** 比較識別值用的字串。 */
+function cellKey(cell: Cell): string {
+	return typeof cell === 'bigint' ? `n${cell}` : `s${String(cell)}`
+}
+
+/** 識別值的候選：enum 的值、text 的候選值，或數值從 `from` 往上（碰到上界時往下）找。 */
+function identityCandidates(slot: Slot, from: Cell): readonly Cell[] {
+	if (slot.kind === 'enum')
+		return slot.values
+	if (slot.kind === 'text')
+		return slot.pool
+	const number = slot as Extract<Slot, { kind: 'number' }>
+	const start = from as bigint
+	return Array.from({ length: 2 * LIST_CAP + 1 }, (_, index) => start + BigInt(index % 2 === 0 ? index / 2 : -(index + 1) / 2))
+		.filter(value => (number.min === undefined || value >= number.min) && (number.max === undefined || value <= number.max))
+}
+
+/**
+ * 樣本修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆換成沒用過的值，換不到時拿掉；ref 指不到的筆改指對方的某一筆（依筆的位置輪流），
+ * 對方沒有任何一筆時拿掉。拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
+ */
+function repaired(space: Space, sample: Sample): Sample {
+	const lists = space.filter((entry): entry is readonly [string, ListSlot] => entry[1].kind === 'list')
+	if (lists.every(([, slot]) => slot.identity === undefined && slot.refs.length === 0))
+		return sample
+	const result = new Map(sample)
+	const rowsOf = (name: string): readonly Row[] => result.get(name) as readonly Row[]
+	for (const [name, slot] of lists) {
+		if (slot.identity === undefined)
+			continue
+		const identity = slot.identity
+		const fieldSlot = slot.fields.find(([field]) => field === identity)![1]
+		const used = new Set<string>()
+		const rows: Row[] = []
+		for (const row of rowsOf(name)) {
+			const value = [row[identity]!, ...identityCandidates(fieldSlot, row[identity]!)].find(candidate => !used.has(cellKey(candidate)))
+			if (value === undefined)
+				continue
+			used.add(cellKey(value))
+			rows.push(value === row[identity] ? row : { ...row, [identity]: value })
+		}
+		result.set(name, rows)
+	}
+	for (let changed = true; changed;) {
+		changed = false
+		for (const [name, slot] of lists) {
+			const rows: Row[] = []
+			for (const [index, row] of rowsOf(name)
+				.entries()) {
+				let next: Row | undefined = row
+				for (const [field, target] of slot.refs) {
+					const targetSlot = space.find(([candidate]) => candidate === target)?.[1] as ListSlot | undefined
+					if (!next || !targetSlot)
+						continue
+					const ids = rowsOf(target)
+						.map(item => item[targetSlot.identity!]!)
+					if (ids.some(id => cellKey(id) === cellKey(next![field]!)))
+						continue
+					next = ids.length === 0 ? undefined : { ...next, [field]: ids[index % ids.length]! }
+				}
+				if (next)
+					rows.push(next)
+				changed ||= next !== row
+			}
+			result.set(name, rows)
+		}
+	}
+	return result
 }
 
 /** 範圍裡最靠近 0 的值：縮小的目標，也是沒有界的那一邊的起點。 */
@@ -506,7 +596,13 @@ function plan(compiled: CompiledExpression, target: ClaimTarget, settings: Setti
 	const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
 	// 主張也算進種子：同一份定義的不同主張用不同的樣本。
 	const random = generator(`${settings.seed ?? stable(compiled.definition)}\n${stable(target)}`)
-	return { space, samples: samplesOf(space, random, settings.samples) }
+	return { space, samples: repairedSamples(space, samplesOf(space, random, settings.samples)) }
+}
+
+/** 每個樣本都修成符合參照完整性的輸入。 */
+function* repairedSamples(space: Space, samples: Generator<Sample>): Generator<Sample> {
+	for (const sample of samples)
+		yield repaired(space, sample)
 }
 
 /**
@@ -535,6 +631,13 @@ export function sampleInputs(handle: ValidatedExpressionDefinition, claim: Expre
 	const compiled = getCompiled(handle)!
 	const stream = inputStream(compiled, readClaim(compiled, claim) as ClaimTarget, options)
 	return Array.from({ length: stream.samples }, () => stream.next())
+}
+
+/** 一組輸入修成符合參照完整性之後的樣子（D467 (2)）。不從套件的入口匯出：測試用它看修的規則。 */
+export function repairInputs(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, inputs: ExpressionInputs): ExpressionInputs {
+	const compiled = getCompiled(handle)!
+	const space = spaceOf(compiled, claimNouns(compiled, readClaim(compiled, claim) as ClaimTarget), readSettings({}).thresholds)
+	return inputsOf(space, repaired(space, sampleOf(space, inputs)))
 }
 
 function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, target: ClaimTarget, settings: Settings): ExpressionSampleResult {

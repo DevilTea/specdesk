@@ -178,6 +178,8 @@ export const DANGLING_LINK_CODES: ReadonlySet<string> = new Set([
 	'noun.defined_by_deleted',
 	'noun.set_of_missing',
 	'noun.set_of_deleted',
+	'noun.ref_missing',
+	'noun.ref_deleted',
 ])
 
 function compareCodeUnits(a: string, b: string): number {

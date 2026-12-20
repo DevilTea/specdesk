@@ -5,6 +5,7 @@ import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
 import type { ExpressionComparisonOperator, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
+import { followSteps, listType } from './lists'
 import { isNumericType, numericBound, numericLiteral } from './time'
 
 /** 數值的值域：閉區間，沒有寫的一端是無界。 */
@@ -60,12 +61,12 @@ export interface FormulaRange {
 export interface RangeAnalysis {
 	readonly formulas: ReadonlyMap<string, FormulaRange>
 	readonly predicates: ReadonlyMap<string, Analyzed<TruthRange>>
-	/** 任意一個運算式的值域；在 `sum` 裡時要給 list 的欄位型別。 */
-	readonly node: (node: ExpressionNode, fields?: Fields) => ValueRange
+	/** 任意一個運算式的值域；在逐筆求值的地方時要給那個 list 名詞。 */
+	readonly node: (node: ExpressionNode, list?: string) => ValueRange
 	/** 任意一個運算式的值域和會不會失敗。運算式可以不在定義裡（例如改過一處的複本），引用的公式照這份定義的。 */
-	readonly analyzed: (node: ExpressionNode, fields?: Fields) => Analyzed<ValueRange>
+	readonly analyzed: (node: ExpressionNode, list?: string) => Analyzed<ValueRange>
 	/** 任意一個條件可能的真假和會不會失敗。 */
-	readonly truth: (predicate: ExpressionPredicate, fields?: Fields) => Analyzed<TruthRange>
+	readonly truth: (predicate: ExpressionPredicate, list?: string) => Analyzed<TruthRange>
 }
 
 /**
@@ -76,7 +77,6 @@ export interface RangeAnalysis {
  */
 export type RangeMode = 'raw' | 'refined'
 
-type Fields = Readonly<Record<string, ExpressionScalarType>>
 /** 區間的端點：有限的值，或 -1（負無限大）、1（正無限大）。 */
 type End = Exact | -1 | 1
 
@@ -224,12 +224,12 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 	const formulas = new Map<string, FormulaRange>()
 	const predicates = new Map<string, Analyzed<TruthRange>>()
 
-	function numbers(nodes: readonly ExpressionNode[], fields: Fields | undefined): { ranges: NumberRange[], mayFail: boolean } {
-		const analyzed = nodes.map(node => analyzeNode(node, fields))
+	function numbers(nodes: readonly ExpressionNode[], list: string | undefined): { ranges: NumberRange[], mayFail: boolean } {
+		const analyzed = nodes.map(node => analyzeNode(node, list))
 		return { ranges: analyzed.map(item => item.range as NumberRange), mayFail: analyzed.some(item => item.mayFail) }
 	}
 
-	function analyzeNode(node: ExpressionNode, fields: Fields | undefined): Analyzed<ValueRange> {
+	function analyzeNode(node: ExpressionNode, list: string | undefined): Analyzed<ValueRange> {
 		if ('literal' in node) {
 			const literal = node.literal
 			if (literal.type === 'boolean')
@@ -250,11 +250,11 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			return { range: formula.value, mayFail: formula.mayFail }
 		}
 		if ('field' in node)
-			return { range: typeRange(fields![node.field]!), mayFail: false }
+			return { range: typeRange((followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type), mayFail: false }
 		switch (node.op) {
 			case 'add':
 			case 'sub': {
-				const { ranges: [a, b], mayFail } = numbers(node.args, fields) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
+				const { ranges: [a, b], mayFail } = numbers(node.args, list) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
 				const [low, high] = node.op === 'add' ? [b.lower, b.upper] : [b.upper, b.lower]
 				const combine = node.op === 'add' ? add : subtract
 				return {
@@ -263,19 +263,19 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 			}
 			case 'mul': {
-				const { ranges: [a, b], mayFail } = numbers(node.args, fields) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
+				const { ranges: [a, b], mayFail } = numbers(node.args, list) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
 				const finish = (value: Exact): Exact => node.scale === undefined ? value : rescale(value, node.scale, node.rounding!)
 				return { range: corners(a, b, (x, y) => multiplyEnds(x, y, finish)), mayFail }
 			}
 			case 'div': {
-				const { ranges: [a, b], mayFail } = numbers(node.args, fields) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
+				const { ranges: [a, b], mayFail } = numbers(node.args, list) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
 				// 除數可能是 0：求值可能失敗；除數接近 0 時商沒有界。
 				if (sign(lowerEnd(b)) <= 0 && sign(upperEnd(b)) >= 0)
 					return { range: { kind: 'number' }, mayFail: true }
 				return { range: corners(a, b, (x, y) => divideEnds(x, y, (p, q) => divide(p, q, node.scale!, node.rounding!))), mayFail }
 			}
 			case 'round': {
-				const { range, mayFail } = analyzeNode(node.arg, fields) as Analyzed<NumberRange>
+				const { range, mayFail } = analyzeNode(node.arg, list) as Analyzed<NumberRange>
 				return {
 					range: { kind: 'number', ...(range.lower ? { lower: rescale(range.lower, node.scale, node.rounding) } : {}), ...(range.upper ? { upper: rescale(range.upper, node.scale, node.rounding) } : {}) },
 					mayFail,
@@ -283,23 +283,22 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			}
 			case 'min':
 			case 'max': {
-				const { ranges, mayFail } = numbers(node.args, fields)
+				const { ranges, mayFail } = numbers(node.args, list)
 				const pick = node.op === 'min' ? least : greatest
 				return { range: between(pick(ranges.map(lowerEnd)), pick(ranges.map(upperEnd))), mayFail }
 			}
 			case 'if': {
-				const condition = analyzePredicate(node.condition, fields)
+				const condition = analyzePredicate(node.condition, list)
 				// 條件一定成立或一定不成立時，另一支不會求值。
 				const taken = [...(condition.range.mayBeFalse ? [] : [node.then]), ...(condition.range.mayBeTrue ? [] : [node.else])]
-				const branches = (taken.length === 1 ? taken : [node.then, node.else]).map(branch => analyzeNode(branch, fields))
+				const branches = (taken.length === 1 ? taken : [node.then, node.else]).map(branch => analyzeNode(branch, list))
 				return { range: branches.map(branch => branch.range)
 					.reduce(join), mayFail: condition.mayFail || branches.some(branch => branch.mayFail) }
 			}
 			case 'sum': {
-				const list = definition.nouns[node.list]!.type as { fields: Fields, maxItems?: number }
-				const of = analyzeNode(node.of, list.fields) as Analyzed<NumberRange>
-				const where = node.where ? analyzePredicate(node.where, list.fields) : undefined
-				const count = list.maxItems
+				const of = analyzeNode(node.of, node.list) as Analyzed<NumberRange>
+				const where = node.where ? analyzePredicate(node.where, node.list) : undefined
+				const count = listType(definition, node.list)!.maxItems
 				// 每一筆貢獻的是它的值或 0（被 `where` 篩掉、或沒有這一筆）；沒有筆數上限時，會變動的那一邊沒有界。
 				const side = (end: End, direction: -1 | 1): End => {
 					if (sign(end) !== direction || count === 0)
@@ -313,18 +312,30 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'union':
 			case 'intersect':
 			case 'difference': {
-				const [a, b] = node.args.map(arg => analyzeNode(arg, fields)) as [Analyzed<SetRange>, Analyzed<SetRange>]
+				const [a, b] = node.args.map(arg => analyzeNode(arg, list)) as [Analyzed<SetRange>, Analyzed<SetRange>]
 				return { range: { kind: 'set', values: [...new Set([...a.range.values, ...b.range.values])] }, mayFail: a.mayFail || b.mayFail }
 			}
 			case 'count': {
 				// 集合裡最多是可以放進去的每一個值。
-				const { range, mayFail } = analyzeNode(node.arg, fields) as Analyzed<SetRange>
-				return { range: { kind: 'number', lower: ZERO, upper: { n: BigInt(range.values.length), scale: 0 } }, mayFail }
+				if ('arg' in node) {
+					const { range, mayFail } = analyzeNode(node.arg, list) as Analyzed<SetRange>
+					return { range: { kind: 'number', lower: ZERO, upper: { n: BigInt(range.values.length), scale: 0 } }, mayFail }
+				}
+				// list 的筆數最多是 `maxItems`，沒有上限時沒有界。
+				const where = node.where ? analyzePredicate(node.where, node.list) : undefined
+				const count = listType(definition, node.list)!.maxItems
+				return { range: { kind: 'number', lower: ZERO, ...(count === undefined ? {} : { upper: { n: BigInt(count), scale: 0 } }) }, mayFail: where?.mayFail ?? false }
+			}
+			case 'unionOver':
+			case 'intersectOver': {
+				// 結果只會是每一筆的集合可以放的值（交集在空的 list 時是全部的值，也是這些值）。
+				const { range, mayFail } = analyzeNode(node.of, node.list) as Analyzed<SetRange>
+				return { range: { kind: 'set', values: range.values }, mayFail }
 			}
 		}
 	}
 
-	function analyzePredicate(predicate: ExpressionPredicate, fields: Fields | undefined): Analyzed<TruthRange> {
+	function analyzePredicate(predicate: ExpressionPredicate, list: string | undefined): Analyzed<TruthRange> {
 		if ('predicate' in predicate)
 			return predicates.get(predicate.predicate)!
 		switch (predicate.op) {
@@ -334,7 +345,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				const stops = (range: TruthRange): boolean => predicate.op === 'all' ? !range.mayBeTrue : !range.mayBeFalse
 				const args: Analyzed<TruthRange>[] = []
 				for (const arg of predicate.args) {
-					args.push(analyzePredicate(arg, fields))
+					args.push(analyzePredicate(arg, list))
 					if (stops(args.at(-1)!.range))
 						break
 				}
@@ -348,12 +359,12 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 			}
 			case 'not': {
-				const { range, mayFail } = analyzePredicate(predicate.args[0], fields)
+				const { range, mayFail } = analyzePredicate(predicate.args[0], list)
 				return { range: { kind: 'boolean', mayBeTrue: range.mayBeFalse, mayBeFalse: range.mayBeTrue }, mayFail }
 			}
 			case 'in': {
-				const left = analyzeNode(predicate.args[0], fields)
-				const options = predicate.args[1].map(option => analyzeNode(option, fields))
+				const left = analyzeNode(predicate.args[0], list)
+				const options = predicate.args[1].map(option => analyzeNode(option, list))
 				const matches = options.map(option => compared('eq', left.range, option.range))
 				return {
 					range: { kind: 'boolean', mayBeTrue: matches.some(match => match.mayBeTrue), mayBeFalse: matches.every(match => match.mayBeFalse) },
@@ -364,12 +375,24 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'subset':
 			case 'isEmpty': {
 				// 集合的值域只記可以放進去的值，看不出包不包含：真假都有可能。
-				const args = predicate.args.map(arg => analyzeNode(arg, fields))
+				const args = predicate.args.map(arg => analyzeNode(arg, list))
 				return { range: UNKNOWN, mayFail: args.some(arg => arg.mayFail) }
 			}
+			case 'forall':
+			case 'exists': {
+				// 空的 list 時 `forall` 成立、`exists` 不成立；有筆數時看每一筆的 `holds`。
+				const { range, mayFail } = analyzePredicate(predicate.holds, predicate.list)
+				const empty = listType(definition, predicate.list)!.maxItems === 0
+				return {
+					range: predicate.op === 'forall'
+						? { kind: 'boolean', mayBeTrue: true, mayBeFalse: !empty && range.mayBeFalse }
+						: { kind: 'boolean', mayBeTrue: !empty && range.mayBeTrue, mayBeFalse: true },
+					mayFail: !empty && mayFail,
+				}
+			}
 			default: {
-				const a = analyzeNode(predicate.args[0], fields)
-				const b = analyzeNode(predicate.args[1], fields)
+				const a = analyzeNode(predicate.args[0], list)
+				const b = analyzeNode(predicate.args[1], list)
 				return { range: compared(predicate.op, a.range, b.range), mayFail: a.mayFail || b.mayFail }
 			}
 		}
@@ -401,5 +424,5 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		}
 		formulas.set(name, { body, value, within, mayFail: mayFail || !within })
 	}
-	return { formulas, predicates, node: (node, fields) => analyzeNode(node, fields).range, analyzed: analyzeNode, truth: analyzePredicate }
+	return { formulas, predicates, node: (node, list) => analyzeNode(node, list).range, analyzed: analyzeNode, truth: analyzePredicate }
 }

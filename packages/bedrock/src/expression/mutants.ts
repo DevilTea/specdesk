@@ -13,7 +13,7 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
 import type { ExpressionSamplingOptions } from './sampling'
-import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
+import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileExpression, defineExpression, diagnostic, getCompiled } from './definition'
@@ -92,17 +92,15 @@ export type ExpressionMutantAssessment
 	= | { success: true, status: 'complete' | 'incomplete', truncated: boolean, results: readonly (ExpressionMutantVerdict & { mutant: ExpressionMutantChange & { path: SourcePath } })[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
-type Fields = Readonly<Record<string, ExpressionScalarType>>
-
 /**
- * 從根到被改的位置一路上的每一層（包含被改的比較自己）：`depth` 是這一層的 path 長度，`fields` 是這一層所在的 list 的
- * 欄位（不在 `sum` 裡時沒有），`item` 是 `sum` 這一層加總的 list 的欄位。
+ * 從根到被改的位置一路上的每一層（包含被改的比較自己）：`depth` 是這一層的 path 長度，`list` 是這一層所在的逐筆求值的 list
+ * 名詞（不在逐筆求值的地方時沒有），`item` 是這一層自己逐筆求值的 list（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）。
  */
 interface Frame {
 	readonly predicate: boolean
 	readonly value: ExpressionNode | ExpressionPredicate
-	readonly fields: Fields | undefined
-	readonly item?: Fields
+	readonly list: string | undefined
+	readonly item?: string
 	readonly depth: number
 }
 
@@ -132,55 +130,67 @@ function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
 function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site> {
 	const { definition } = compiled
 
-	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined, scale?: number): Generator<Site> {
+	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], list: string | undefined, scale?: number): Generator<Site> {
 		if (isNumeric(value)) {
 			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(numericLiteral(value.literal)).scale }
 			return
 		}
 		if (!('op' in value))
 			return
-		const item = value.op === 'sum' ? (definition.nouns[value.list]!.type as { fields: Fields }).fields : undefined
-		const inner = [...frames, { predicate: false, value, fields, depth: path.length, ...(item ? { item } : {}) }]
+		const item = 'list' in value ? value.list : undefined
+		const inner = [...frames, { predicate: false, value, list, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
 			case 'round':
+				return yield* node(kind, owner, value.arg, [...path, 'arg'], inner, list)
 			case 'count':
-				return yield* node(kind, owner, value.arg, [...path, 'arg'], inner, fields)
+				if ('arg' in value)
+					return yield* node(kind, owner, value.arg, [...path, 'arg'], inner, list)
+				if (value.where)
+					yield* predicate(kind, owner, value.where, [...path, 'where'], inner, item)
+				return
+			case 'unionOver':
+			case 'intersectOver':
+				return yield* node(kind, owner, value.of, [...path, 'of'], inner, item)
 			case 'if':
-				yield* predicate(kind, owner, value.condition, [...path, 'condition'], inner, fields)
-				yield* node(kind, owner, value.then, [...path, 'then'], inner, fields)
-				return yield* node(kind, owner, value.else, [...path, 'else'], inner, fields)
+				yield* predicate(kind, owner, value.condition, [...path, 'condition'], inner, list)
+				yield* node(kind, owner, value.then, [...path, 'then'], inner, list)
+				return yield* node(kind, owner, value.else, [...path, 'else'], inner, list)
 			case 'sum':
 				if (value.where)
 					yield* predicate(kind, owner, value.where, [...path, 'where'], inner, item)
 				return yield* node(kind, owner, value.of, [...path, 'of'], inner, item)
 			default:
 				for (const [index, arg] of value.args.entries())
-					yield* node(kind, owner, arg, [...path, 'args', index], inner, fields)
+					yield* node(kind, owner, arg, [...path, 'args', index], inner, list)
 		}
 	}
 
-	function* predicate(kind: Site['kind'], owner: string, value: ExpressionPredicate, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined): Generator<Site> {
+	function* predicate(kind: Site['kind'], owner: string, value: ExpressionPredicate, path: SourcePath, frames: readonly Frame[], list: string | undefined): Generator<Site> {
 		if ('predicate' in value)
 			return
-		const inner = [...frames, { predicate: true, value, fields, depth: path.length }]
+		const item = 'list' in value ? value.list : undefined
+		const inner = [...frames, { predicate: true, value, list, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
 			case 'all':
 			case 'any':
 			case 'not':
 				for (const [index, arg] of value.args.entries())
-					yield* predicate(kind, owner, arg, [...path, 'args', index], inner, fields)
+					yield* predicate(kind, owner, arg, [...path, 'args', index], inner, list)
 				return
+			case 'forall':
+			case 'exists':
+				return yield* predicate(kind, owner, value.holds, [...path, 'holds'], inner, item)
 			case 'in':
-				yield* node(kind, owner, value.args[0], [...path, 'args', 0], inner, fields)
+				yield* node(kind, owner, value.args[0], [...path, 'args', 0], inner, list)
 				for (const [index, option] of value.args[1].entries())
-					yield* node(kind, owner, option, [...path, 'args', 1, index], inner, fields, compiled.sides.get(JSON.stringify(path))?.[0])
+					yield* node(kind, owner, option, [...path, 'args', 1, index], inner, list, compiled.sides.get(JSON.stringify(path))?.[0])
 				return
 			default: {
 				const sides = compiled.sides.get(JSON.stringify(path))
 				if (value.op in TOGGLED && !value.args.some(isNumeric))
 					yield { kind, owner, path, frames: inner, operator: value.op as Toggled }
 				for (const [index, arg] of value.args.entries())
-					yield* node(kind, owner, arg, [...path, 'args', index], inner, fields, sides?.[1 - index])
+					yield* node(kind, owner, arg, [...path, 'args', index], inner, list, sides?.[1 - index])
 			}
 		}
 	}
@@ -403,7 +413,7 @@ function unobservable(analysis: RangeAnalysis, candidate: Candidate): boolean {
 	for (const frame of site.frames) {
 		const within = site.path.slice(frame.depth)
 		const inside = (value: ExpressionNode | ExpressionPredicate): Analyzed<ValueRange> =>
-			frame.predicate ? analysis.truth(value as ExpressionPredicate, frame.fields) : analysis.analyzed(value as ExpressionNode, frame.fields)
+			frame.predicate ? analysis.truth(value as ExpressionPredicate, frame.list) : analysis.analyzed(value as ExpressionNode, frame.list)
 		const before = inside(frame.value)
 		const after = inside(replaced(frame.value, within, replacement))
 		const pinned = definite(before.range)
@@ -414,7 +424,7 @@ function unobservable(analysis: RangeAnalysis, candidate: Candidate): boolean {
 		if (!('op' in value) || within.length === 0)
 			continue
 		if (value.op === 'if' && within[0] !== 'condition') {
-			const condition = analysis.truth(value.condition, frame.fields).range
+			const condition = analysis.truth(value.condition, frame.list).range
 			if (within[0] === 'then' ? !condition.mayBeTrue : !condition.mayBeFalse)
 				return true
 		}
@@ -423,7 +433,7 @@ function unobservable(analysis: RangeAnalysis, candidate: Candidate): boolean {
 		if (value.op === 'all' || value.op === 'any') {
 			const stops = value.args.slice(0, within[1] as number)
 				.some((arg) => {
-					const { range } = analysis.truth(arg, frame.fields)
+					const { range } = analysis.truth(arg, frame.list)
 					return value.op === 'all' ? !range.mayBeTrue : !range.mayBeFalse
 				})
 			if (stops)

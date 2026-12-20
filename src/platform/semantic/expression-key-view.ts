@@ -7,7 +7,7 @@ import { expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_INVALID, ruleDef
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { asciiLower, nounTypeFromKeyView, nounTypeKeyView, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { asciiLower, fieldScalarType, nounTypeFromKeyView, nounTypeKeyView, type ListLookup, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -32,6 +32,8 @@ import { asciiLower, nounTypeFromKeyView, nounTypeKeyView, type StoredListType, 
  *   沒有刪除的定義，D341），`{ field }` 寫欄位的 `key`（在那個 `sum` 的 list 名詞裡找，不分大小寫，D374），enum 字面值的 `value` 寫傳輸值。
  *   也可以直接寫 ID。名稱解析看整批套用之後的狀態（同一批建立或改名的名詞、公式也算，不論操作的先後），和 `{{ref:<key>}}` 相同（21 §2
  *   〔推得：D250、D324、D341、D342〕）；先找同一條 Rule 這次寫的定義。找不到、同名的超過一個、或種類不對時整批拒絕，不替呼叫端挑一個。
+ * - **逐筆的運算和沿 ref 讀**（D467）：`count`（寫 `list` 的那一種）、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 和 `sum` 一樣寫名詞的名稱；
+ *   `{ field, follow }` 的 `follow` 每一步寫前一步的 ref 指到的 list 名詞的欄位 `key`（也可以寫 ID）。
  * - **決策表的輸出**（D468）：`{ output: "<表的 key>.<輸出的 key>" }`，也可以直接寫輸出的 ID。名稱照整批套用之後的狀態解析（D486 (2)：同一批新建、改名的表和輸出
  *   照寫完之後的名稱對到，`batch.ts` 換兩輪）；讀取時名稱解析得回同一個輸出才寫名稱，否則寫 ID。enum 字面值也在輸出的型別裡找。
  * - **enum 字面值的傳輸值**（{@link enumLiterals}）：先看比較的另一邊（`eq`、`neq` 的另一個運算元、`in` 的左邊或選項、`if` 的另一支或公式
@@ -76,8 +78,37 @@ function runOf(value: Record<string, unknown>): Record<string, unknown> {
 
 type EnumValue = Readonly<{ id: string; value: string }>
 
+/** 逐筆讀 list 的運算（D466、D467）：`list` 是 list 名詞，`of`、`where`、`holds` 逐筆讀它的欄位。集合的 `count` 寫 `arg`，不算。 */
+function listOp(value: Readonly<Record<string, unknown>>): boolean {
+	return ['sum', 'unionOver', 'intersectOver', 'forall', 'exists'].includes(String(value.op)) || (value.op === 'count' && Object.hasOwn(value, 'list'))
+}
+
+/**
+ * `{ field, follow }`（D467 (3)）每一步的欄位：第一步在 `list` 裡，之後每一步在前一步的 ref 指到的 list 裡。`find` 在一個 list 的欄位裡找這一步寫的欄位；
+ * 找不到（或前一步不是 ref）時那一步和之後都是 undefined。
+ */
+function followFields(noun: (id: string) => StoredNounType | undefined, list: string | undefined, steps: readonly unknown[], find: (fields: readonly StoredField[], step: unknown) => StoredField | undefined): readonly (StoredField | undefined)[] {
+	const found: (StoredField | undefined)[] = []
+	let current = list
+	for (const step of steps) {
+		const type = current === undefined ? undefined : noun(current)
+		const field = type?.type === 'list' ? find(type.fields, step) : undefined
+		found.push(field)
+		current = field?.type.type === 'ref' ? field.type.list : undefined
+	}
+	return found
+}
+
 /** 型別的查詢：名詞的型別、公式宣告的型別（`{ noun }` 已經換成名詞的型別）、集合的值域（`of` 指到的 enum 名詞的值，D466）。 */
 type TypeLookup = Readonly<{ noun(id: string): StoredNounType | undefined; formula(id: string): StoredScalarType | undefined; output(id: string): StoredScalarType | undefined; universe(id: string): readonly EnumValue[] | undefined }>
+
+/** ref 指到的 list 名詞（D467），由名詞的型別查。 */
+function listsOf(lookup: TypeLookup): ListLookup {
+	return (id) => {
+		const type = lookup.noun(id)
+		return type?.type === 'list' ? { type: type as StoredListType } : undefined
+	}
+}
 
 const SECTIONS = [['formulas', 'formula'], ['predicates', 'predicate']] as const
 
@@ -112,8 +143,9 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 		// 決策表的輸出（D468）：輸出的型別。
 		if (typeof value.output === 'string') return enumValues(lookup.output(value.output), lookup)
 		if (typeof value.field === 'string') {
-			const type = list === undefined ? undefined : lookup.noun(list)
-			return type?.type === 'list' ? enumValues((type as StoredListType).fields.find(field => field.id === value.field)?.type, lookup) : undefined
+			// 沿 ref 讀（D467）時是最後一步的欄位；ref 欄位本身的值是對方識別欄位的值。
+			const steps = followFields(lookup.noun, list, [value.field, ...(Array.isArray(value.follow) ? value.follow : [])], (fields, step) => fields.find(field => field.id === step))
+			return enumValues(fieldScalarType(steps.at(-1)?.type, listsOf(lookup)), lookup)
 		}
 		// 集合的運算（D466）：看得出的那幾個運算元的值域合起來。
 		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) {
@@ -144,7 +176,7 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 			node(value.else, `${at}/else`, list, expected ?? staticEnum(value.then, list))
 			return
 		}
-		if (value.op === 'sum') {
+		if (listOp(value)) {
 			const inner = typeof value.list === 'string' ? value.list : undefined
 			node(value.of, `${at}/of`, inner, undefined)
 			predicate(value.where, `${at}/where`, inner)
@@ -160,6 +192,10 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 		if (Array.isArray(value.args)) value.args.forEach((item, index) => node(item, `${at}/args/${index}`, list, undefined))
 	}
 	const predicate = (value: unknown, at: string, list: string | undefined): void => {
+		if (isRecord(value) && listOp(value)) {
+			predicate(value.holds, `${at}/holds`, typeof value.list === 'string' ? value.list : undefined)
+			return
+		}
 		if (!isRecord(value) || !Array.isArray(value.args)) return
 		const args = value.args
 		if (value.op === 'all' || value.op === 'any' || value.op === 'not') args.forEach((item, index) => predicate(item, `${at}/args/${index}`, list))
@@ -191,7 +227,7 @@ function fallbackEnumValues(root: unknown, kind: DefinitionKind, declared: Store
 	const found: EnumValue[] = []
 	const fromType = (type: StoredScalarType | StoredNounType | undefined) => {
 		if (type?.type === 'enum' || type?.type === 'set') found.push(...enumValues(type, lookup) ?? [])
-		if (type?.type === 'list') for (const field of (type as StoredListType).fields) fromType(field.type)
+		if (type?.type === 'list') for (const field of (type as StoredListType).fields) fromType(fieldScalarType(field.type, listsOf(lookup)))
 	}
 	fromType(declared)
 	for (const reference of references) {
@@ -262,6 +298,20 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 			}
 			return { ...value, literal }
 		}
+		// 沿 ref 讀（D467 (3)）：每一步的欄位 `key` 換成 ID。
+		if (typeof value.field === 'string' && Array.isArray(value.follow) && Object.keys(value).every(key => key === 'field' || key === 'follow' || key === 'run')) {
+			const steps = [value.field, ...value.follow]
+			const fields = followFields(lookup.noun, sumList, steps, (candidates, step) => typeof step !== 'string' ? undefined : isUuidV7(step) ? candidates.find(field => field.id === step) : candidates.find(field => asciiLower(field.key) === asciiLower(step)))
+			const ids = steps.map((step, index) => {
+				const found = fields[index]
+				if (found) return found.id
+				if (typeof step === 'string' && isUuidV7(step)) return step
+				// 只報第一個解析不到的一步：之後的每一步都跟著解析不到。
+				if (fields.slice(0, index).every(Boolean)) issues.push({ code: 'semantic.expression_ref_unresolved', path: index === 0 ? `${at}/field` : `${at}/follow/${index - 1}`, message: index === 0 ? `The field ${JSON.stringify(step)} is not a field of the list ${sumList === undefined ? '(unknown)' : sumList} this ${'sum, count, forall, exists, unionOver or intersectOver'} reads (D358, D467).` : `The field ${JSON.stringify(step)} is not a field of the list that the ref before it points to; each step of follow is a field of the list the previous ref points to (D358, D467).` })
+				return step
+			})
+			return { field: ids[0], follow: ids.slice(1), ...runOf(value) }
+		}
 		if (referenceOnly(value)) {
 			for (const kind of ['noun', 'formula'] as const) {
 				if (typeof value[kind] !== 'string') continue
@@ -279,14 +329,14 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 				const noun = sumList === undefined ? undefined : world.noun(sumList)
 				const field = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields.find(candidate => asciiLower(candidate.key) === asciiLower(value.field as string)) : undefined
 				if (!field) {
-					issues.push({ code: 'semantic.expression_ref_unresolved', path: `${at}/field`, message: `The field ${JSON.stringify(value.field)} is not a field of the list ${sumList === undefined ? '(unknown)' : sumList} this sum reads (D358).` })
+					issues.push({ code: 'semantic.expression_ref_unresolved', path: `${at}/field`, message: `The field ${JSON.stringify(value.field)} is not a field of the list ${sumList === undefined ? '(unknown)' : sumList} this sum, count, forall, exists, unionOver or intersectOver reads (D358, D467).` })
 					return value
 				}
 				return { field: field.id, ...runOf(value) }
 			}
 		}
 		const copy: Record<string, unknown> = { ...value }
-		if (value.op === 'sum') {
+		if (listOp(value)) {
 			const target = typeof value.list === 'string' ? resolve(['noun'], value.list, `${at}/list`, 'The list') : undefined
 			if (target) copy.list = target
 			if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, target)
@@ -305,6 +355,11 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 	const predicate = (value: unknown, at: string, sumList?: string): unknown => {
 		if (!isRecord(value)) return value
 		if (referenceOnly(value) && typeof value.predicate === 'string') return { predicate: resolve(['predicate'], value.predicate, `${at}/predicate`, 'The predicate reference') ?? value.predicate, ...runOf(value) }
+		// `forall`、`exists`（D467 (3)）。
+		if (listOp(value)) {
+			const target = typeof value.list === 'string' ? resolve(['noun'], value.list, `${at}/list`, 'The list') : undefined
+			return { ...value, ...(target ? { list: target } : {}), ...(Object.hasOwn(value, 'holds') ? { holds: predicate(value.holds, `${at}/holds`, target) } : {}) }
+		}
 		if (!Array.isArray(value.args)) return value
 		const copy: Record<string, unknown> = { ...value }
 		if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => predicate(item, `${at}/args/${index}`, sumList))
@@ -575,7 +630,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 								continue
 							}
 							set[stored] = node(fieldValue, fieldAt, target)
-							resolveEnumLiterals(set[stored], 'formula', fieldAt, field?.type, 'property')
+							resolveEnumLiterals(set[stored], 'formula', fieldAt, fieldScalarType(field?.type, listsOf(lookup)), 'property')
 						}
 						followUp[target ?? name] = { ...value, set }
 					}
@@ -638,17 +693,34 @@ function readers(expression: unknown, world: ExpressionWorld) {
 			if (typeof value.output === 'string') return { output: outputKeyName(world, value.output), ...runOf(value) }
 			if (typeof value.field === 'string') {
 				const noun = list === undefined ? undefined : world.noun(list)
-				const fields = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields : []
+				const fields: readonly StoredField[] = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields : []
 				const field = fields.find(item => item.id === value.field)
 				// 寫回時依 ASCII 小寫找第一個同名的欄位：只有找回同一個欄位時才寫 `key`。
 				const back = field ? fields.find(item => asciiLower(item.key) === asciiLower(field.key)) : undefined
 				return { field: field && back?.id === field.id ? field.key : value.field, ...runOf(value) }
 			}
 		}
+		// 沿 ref 讀（D467 (3)）：每一步寫回時在同一個 list 裡依 ASCII 小寫找第一個同名的欄位，找回同一個欄位時才寫 `key`。
+		if (typeof value.field === 'string' && Array.isArray(value.follow)) {
+			const steps = [value.field, ...value.follow]
+			const fields = followFields(id => world.noun(id)?.type, list, steps, (candidates, step) => candidates.find(field => field.id === step))
+			const shownSteps = steps.map((step, index) => {
+				const field = fields[index]
+				const owner = index === 0 ? (list === undefined ? undefined : world.noun(list)?.type) : undefined
+				const candidates: readonly StoredField[] = index === 0 ? (owner?.type === 'list' ? owner.fields : []) : (() => {
+					const previous = fields[index - 1]?.type
+					const target = previous?.type === 'ref' ? world.noun(previous.list)?.type : undefined
+					return target?.type === 'list' ? target.fields : []
+				})()
+				const back = field ? candidates.find(item => asciiLower(item.key) === asciiLower(field.key)) : undefined
+				return field && back?.id === field.id ? field.key : step
+			})
+			return { ...value, field: shownSteps[0], follow: shownSteps.slice(1) }
+		}
 		const copy: Record<string, unknown> = {}
-		const listId = value.op === 'sum' && typeof value.list === 'string' ? value.list : list
+		const listId = listOp(value) && typeof value.list === 'string' ? value.list : list
 		for (const [key, item] of Object.entries(value)) {
-			if (key === 'list' && value.op === 'sum' && typeof item === 'string') copy.list = name(item, ['noun'])
+			if (key === 'list' && listOp(value) && typeof item === 'string') copy.list = name(item, ['noun'])
 			else copy[key] = node(item, listId)
 		}
 		return copy
@@ -736,7 +808,7 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 								for (const [fieldId, value] of Object.entries(entry.set)) {
 									const found = fields.find(candidate => candidate.id === fieldId)
 									const back = found ? fields.find(candidate => asciiLower(candidate.key) === asciiLower(found.key)) : undefined
-									set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', found?.type, nounId)
+									set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', fieldScalarType(found?.type, world.lists), nounId)
 								}
 								followUp[shownNoun] = { ...entry, set }
 							}

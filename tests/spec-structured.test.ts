@@ -142,6 +142,17 @@ describe('noun type layout (P1-26, 11 §2)', () => {
 		expect(nounElementNames(undefined).size).toBe(0)
 	})
 
+	it('writes the identity of a list as its field key and a ref field with its list (D467)', () => {
+		const widgets = nounTypeLayout({ type: 'list', identity: 'f1', fields: [{ id: 'f1', key: 'code', type: { type: 'text' } }, { id: 'f2', key: 'view', type: { type: 'ref', list: 'n-views' } }] })!
+		expect(widgets.settings).toEqual([{ name: 'identity', value: 'code' }])
+		expect(widgets.fields.map(field => field.type)).toEqual(['text', 'ref → n-views'])
+		// 有由名詞產生的 JSON Schema 時，ref 寫指到的 list 名詞的 key（`x-bedrock-ref`）。
+		const schema = { type: 'array', items: { properties: { code: { type: 'string' }, view: { 'type': 'string', 'x-bedrock-ref': 'views' } } } }
+		expect(nounTypeLayout({ type: 'list', fields: [{ id: 'f1', key: 'code', type: { type: 'text' } }, { id: 'f2', key: 'view', type: { type: 'ref', list: 'n-views' } }] }, schema)!.fields.map(field => field.type)).toEqual(['text', 'ref → views'])
+		// 識別欄位對不到欄位時照寫的 ID。
+		expect(nounTypeLayout({ type: 'list', identity: 'gone', fields: [{ id: 'f1', key: 'code', type: { type: 'text' } }] })!.settings).toEqual([{ name: 'identity', value: 'gone' }])
+	})
+
 	it('writes a field type on one line and returns nothing for a missing type', () => {
 		expect(scalarTypeText({ type: 'decimal', max: '1' })).toBe('decimal ≤ 1')
 		expect(scalarTypeText({ type: 'boolean' })).toBe('boolean')

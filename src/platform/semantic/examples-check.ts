@@ -10,12 +10,13 @@ import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
 import { closureOf, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EvaluationOutcome, type EvaluationValue, type PreparedEvaluation } from './expression-compile'
-import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
+import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
-import { compiledNamesToIds, isRichType, richValueProblem, sameRichValue, type StoredScalarType } from './noun-type'
+import { listIntegrityProblems, type IntegrityList } from './list-integrity'
+import { compiledNamesToIds, fieldScalarType, isRichType, richValueProblem, sameRichValue, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 
 /**
@@ -178,11 +179,20 @@ function prepareExamples(examples: StoredExamples, scenarioDeleted: boolean, con
 	}
 	// 值的型別、範圍、範例資料和狀態（validate 的 error）。
 	for (const [rowIndex, row] of examples.rows.entries()) {
+		const lists: IntegrityList[] = []
 		for (const [columnId, value] of Object.entries(row.values)) {
 			const entry = columns.get(columnId)
 			if (!entry?.usable) continue
-			checkInputValue(value, entry.info, `/examples/rows/${rowIndex}/values/${jsonPointer('', columnId).slice(1)}`, context, add)
+			const at = `/examples/rows/${rowIndex}/values/${jsonPointer('', columnId).slice(1)}`
+			const before = findings.length
+			checkInputValue(value, entry.info, at, context, add)
+			if (findings.length === before) {
+				const list = integrityList(value, entry.info, at, context)
+				if (list) lists.push(list)
+			}
 		}
+		// 參照完整性（D467 (2)、D487 (1)）：每個 list 的識別值不重複；ref 對同一列裡目標 list 的值檢查，這一列沒有給目標的值時不檢查。
+		for (const problem of listIntegrityProblems(lists)) add('error', 'example.value_invalid', problem.path, problem.message)
 		for (const [columnId, value] of Object.entries(row.expect)) {
 			const entry = columns.get(columnId)
 			const type = entry?.usable ? entry.info.type : undefined
@@ -257,8 +267,8 @@ function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, fie
 			if (!noun) return wrongKind('a noun')
 			if (!noun.type) {
 				add('error', 'example.column_kind', path, field === 'inputs'
-					? `The column reads the noun ${target}, which has no type; an input column reads a noun with a type, because only a typed noun has values to give (11 §2, D110).`
-					: `The expected column reads the noun ${world.keyOf(target) ?? target}, which has no type; a noun computed by its definedBy has its definition's type (11 §2, D468, D485).`, target)
+					? `The column reads the noun ${target}, which has no type; an input column reads a noun with a type, because only a typed noun has values to give (11 §2, D110).${droppedTypeNote(world, target)}`
+					: `The expected column reads the noun ${world.keyOf(target) ?? target}, which has no type; a noun computed by its definedBy has its definition's type (11 §2, D468, D485).${droppedTypeNote(world, target)}`, target)
 				return false
 			}
 			// 由定義算出的名詞（D468）：不是自由的輸入，只能當預期欄（實際值照定義算）；預期欄的名詞要照定義算得出來。訊息寫名詞的 key。
@@ -316,6 +326,24 @@ function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, fie
 	}
 }
 
+/**
+ * 參照完整性要看的一格（{@link listIntegrityProblems}）：讀 list 名詞的輸入欄，直接寫的值或 `{ fixture }`（範例資料的名詞要是這個欄的名詞），值換成
+ * JSON Schema 的寫法。範例資料的問題報在那一格（`{ fixture }`），訊息寫第幾筆。
+ */
+function integrityList(value: unknown, info: ExampleColumnInfo, at: string, context: ExamplesContext): IntegrityList | undefined {
+	const type = info.type
+	if (info.kind !== 'noun' || type?.type !== 'list') return undefined
+	const world = context.world
+	const base = { id: info.target, key: info.display, type }
+	if (isRecord(value) && typeof value.fixture === 'string') {
+		const fixture = context.fixture(value.fixture)
+		if (!fixture || fixture.noun !== info.target || !Array.isArray(fixture.value)) return undefined
+		return { ...base, items: fixture.value, at: () => jsonPointer(at, 'fixture'), checkedAlone: true }
+	}
+	if (!Array.isArray(value)) return undefined
+	return { ...base, items: storedToSchemaValue(value, type, world.universe, world.lists) as readonly unknown[], at: (index, field) => field ? jsonPointer(jsonPointer(at, index), field.id) : jsonPointer(at, index) }
+}
+
 /** 一個輸入值的型別、範圍、範例資料和狀態。 */
 function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, context: ExamplesContext, add: (level: 'error' | 'warning', code: string, path: string, message: string, target?: string) => void): void {
 	const type = info.type
@@ -348,7 +376,9 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 					add('error', 'example.value_invalid', itemAt, `The item has no value for the field ${field.key}; every item gives every field (D358, D110).`)
 					continue
 				}
-				scalar(item[field.id], field.type, jsonPointer(itemAt, field.id), `the field ${field.key} of the noun ${info.display}`)
+				// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
+				const fieldType = fieldScalarType(field.type, info.lists)
+				if (fieldType) scalar(item[field.id], fieldType, jsonPointer(itemAt, field.id), `the field ${field.key} of the noun ${info.display}`)
 			}
 		}
 		return
@@ -646,7 +676,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const value = row.values[columnId]
 			const noun = world.noun(nounId)
 			if (!noun?.type) continue
-			inputs.set(nounId, isRecord(value) && typeof value.fixture === 'string' ? context.fixture(value.fixture)?.value : storedToSchemaValue(value, noun.type, world.universe))
+			inputs.set(nounId, isRecord(value) && typeof value.fixture === 'string' ? context.fixture(value.fixture)?.value : storedToSchemaValue(value, noun.type, world.universe, world.lists))
 		}
 		const rowStates = new Map<string, string>()
 		for (const [key, columnId] of stateColumns) {
@@ -715,7 +745,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const shown = world.keyOf(nounId) ?? nounId
 			if (definition.kind === 'output') {
 				const decided = await outputInput(definition.target, moment)
-				return 'stored' in decided ? { value: storedToSchemaValue(decided.stored, noun.type, world.universe) } : decided
+				return 'stored' in decided ? { value: storedToSchemaValue(decided.stored, noun.type, world.universe, world.lists) } : decided
 			}
 			const result = await evaluate(definition.target, moment)
 			if (result.missing) return { missing: result.missing }

@@ -17,6 +17,7 @@ import type { NumericExpressionType } from './time'
 import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
+import { followSteps } from './lists'
 import { isNumericType } from './time'
 
 export interface DerivedProperty {
@@ -30,10 +31,15 @@ export interface DerivedProperty {
 	readonly require: readonly string[]
 	/** 把改寫出來的定義裡的 path 換回作者寫的定義裡的 path。 */
 	readonly locate: (path: SourcePath) => SourcePath
+	/**
+	 * 改寫不出來的地方（D467 (3)）：第二次求值沿 ref 讀，而經過的 ref 或讀到的 list 被 `followUp` 改了。改寫出來的定義在那裡讀的是第一組
+	 * 輸入，不能拿來證明。
+	 */
+	readonly unsupported?: { readonly path: SourcePath, readonly message: string }
 }
 
-/** 改寫時的狀態：`second` 是整段都讀第二組輸入；`set` 是正在加總的 list 被 `map` 改到的欄位。 */
-interface Mode { readonly second: boolean, readonly set?: Readonly<Record<string, ExpressionNode>> }
+/** 改寫時的狀態：`second` 是整段都讀第二組輸入；`list` 是正在逐筆求值的 list，`set` 是它被 `map` 改到的欄位。 */
+interface Mode { readonly second: boolean, readonly list?: string, readonly set?: Readonly<Record<string, ExpressionNode>> }
 
 const FIRST: Mode = { second: false }
 const SECOND: Mode = { second: true }
@@ -74,6 +80,13 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 	/** 複本裡有欄位被換成 `set` 的運算式的，path 對不回原本的定義。 */
 	const inlined = new Set<string>()
 	let owner = ''
+	/** 第二次求值沿著被改的 ref 讀的複本（D467 (3)）。 */
+	const unsupported = new Set<string>()
+	/** 逐筆求值的地方：第二次求值時 `map` 過的 list 的欄位換成 `set` 的運算式。 */
+	const each = (list: string, mode: Mode): Mode => {
+		const entry = mode.second && Object.hasOwn(followUp, list) ? followUp[list]! : undefined
+		return { second: mode.second, list, ...(entry && isMap(entry) ? { set: entry.set } : {}) }
+	}
 
 	function node(value: ExpressionNode, mode: Mode): ExpressionNode {
 		if ('literal' in value)
@@ -83,6 +96,14 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 		if ('formula' in value)
 			return { formula: mode.second || value.run ? second('formulas', value.formula) : value.formula }
 		if ('field' in value) {
+			// 第二次求值沿 ref 讀：經過的 ref 被改了，或讀到的 list 被改了時，讀的不是第二組輸入（D467 (3)）。
+			if (value.follow && mode.second) {
+				const { steps } = followSteps(definition, mode.list!, value.field, value.follow) as { steps: readonly { list: string }[] }
+				if ((mode.set && Object.hasOwn(mode.set, value.field)) || steps.slice(1)
+					.some(step => changed.has(step.list))) {
+					unsupported.add(owner)
+				}
+			}
 			if (!mode.set || !Object.hasOwn(mode.set, value.field))
 				return value
 			inlined.add(owner)
@@ -98,16 +119,21 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			case 'difference':
 				return { ...value, args: [node(value.args[0], mode), node(value.args[1], mode)] }
 			case 'round':
-			case 'count':
 				return { ...value, arg: node(value.arg, mode) }
+			case 'count':
+				if ('arg' in value)
+					return { ...value, arg: node(value.arg, mode) }
+				return { ...value, ...(value.where ? { where: predicate(value.where, each(value.list, mode)) } : {}) }
+			case 'unionOver':
+			case 'intersectOver':
+				return { ...value, of: node(value.of, each(value.list, mode)) }
 			case 'min':
 			case 'max':
 				return { ...value, args: value.args.map(arg => node(arg, mode)) }
 			case 'if':
 				return { ...value, condition: predicate(value.condition, mode), then: node(value.then, mode), else: node(value.else, mode) }
 			case 'sum': {
-				const entry = mode.second && Object.hasOwn(followUp, value.list) ? followUp[value.list]! : undefined
-				const inner: Mode = { second: mode.second, ...(entry && isMap(entry) ? { set: entry.set } : {}) }
+				const inner = each(value.list, mode)
 				return { ...value, of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
 			}
 		}
@@ -126,6 +152,9 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 				return { op: 'not', args: [predicate(value.args[0], mode)] }
 			case 'isEmpty':
 				return { op: 'isEmpty', args: [node(value.args[0], mode)] }
+			case 'forall':
+			case 'exists':
+				return { ...value, holds: predicate(value.holds, each(value.list, mode)) }
 			default:
 				return { op: value.op, args: [node(value.args[0], mode), node(value.args[1], mode)] }
 		}
@@ -207,7 +236,10 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			return inlined.has(target) ? [kind, part.slice('run.'.length)] : [kind, part.slice('run.'.length), ...path.slice(2)]
 		return ['properties', name]
 	}
-	const output: DerivedProperty = { compiled: result, holds: hidden('holds'), reached: hidden('reached'), assume, require, locate }
+	// 只有 `holds` 用到的複本才算：沒用到的複本不進證明。
+	const used = result.dependencies.predicates[hidden('holds')]!
+	const blocked = [...used.transitiveFormulas, ...used.transitivePredicates].some(item => unsupported.has(item))
+	const output: DerivedProperty = { compiled: result, holds: hidden('holds'), reached: hidden('reached'), assume, require, locate, ...(blocked ? { unsupported: { path: ['properties', name], message: 'The property reads along a ref that its followUp changes, which the proof does not cover' } } : {}) }
 	known.set(name, output)
 	return output
 }

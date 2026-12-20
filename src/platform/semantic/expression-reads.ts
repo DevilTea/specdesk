@@ -83,7 +83,7 @@ export type NounView = TypeInfo & Readonly<{ jsonSchema?: JsonObject }>
 export function nounView(world: ExpressionWorld, nounId: string): NounView | undefined {
 	const noun = world.noun(nounId)
 	if (!noun?.type) return undefined
-	const schema = nounJsonSchema(noun.type, world.universe)
+	const schema = nounJsonSchema(noun.type, world.universe, world.lists)
 	return { ...typeInfo(noun.type), ...(schema ? { jsonSchema: schema as JsonObject } : {}) }
 }
 

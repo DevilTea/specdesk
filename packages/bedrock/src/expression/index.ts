@@ -22,10 +22,10 @@ export { expressionValueSchema } from './schema'
 export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'
 export { checkExpressionShape, DEFAULT_EXPRESSION_LIMITS } from './shape'
 export { parseDuration as parseExpressionDuration, parseInstant as parseExpressionInstant } from './time'
-export type { DeepReadonly, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDefinitionRef, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
+export type { DeepReadonly, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDefinitionRef, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFieldType, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionRefType, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
 
 /**
  * wire format 的版本（D366）：`defineExpression` 接受的定義格式。格式改變時版本加一；呼叫端的編譯器以這個版本為目標，
  * 物件本身不帶版本。
  */
-export const EXPRESSION_FORMAT_VERSION = 3
+export const EXPRESSION_FORMAT_VERSION = 4

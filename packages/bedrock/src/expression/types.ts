@@ -72,10 +72,33 @@ export interface ExpressionSetType {
 	values: readonly string[]
 }
 
-/** 名詞的型別：純量，或明細這種 record 的 list（`fields` 以欄位的 key 識別，key 是小寫開頭的 camelCase）。 */
+/**
+ * list 的欄位指向另一個 list 的一筆（D467 (2)）：`list` 是同一份定義裡的 list 名詞，要宣告識別欄位；值是那一筆的識別值，型別就是對方
+ * 識別欄位的型別。只能當 list 的欄位。
+ */
+export interface ExpressionRefType {
+	type: 'ref'
+	list: string
+}
+
+/** list 的欄位的型別：純量，或 ref。 */
+export type ExpressionFieldType = ExpressionScalarType | ExpressionRefType
+
+/**
+ * 明細這種 record 的 list：`fields` 以欄位的 key 識別（key 是小寫開頭的 camelCase）；`identity` 是識別欄位的 key（D467 (2)），欄位的型別是
+ * text、integer 或 enum，值在 list 裡不重複。list 是平的，一對多用子 list 的 ref 欄位表達。
+ */
+export interface ExpressionListType {
+	type: 'list'
+	fields: Readonly<Record<string, ExpressionFieldType>>
+	maxItems?: number
+	identity?: string
+}
+
+/** 名詞的型別：純量，或 list。 */
 export type ExpressionValueType
 	= | ExpressionScalarType
-		| { type: 'list', fields: Readonly<Record<string, ExpressionScalarType>>, maxItems?: number }
+		| ExpressionListType
 
 export interface ExpressionNoun {
 	type: ExpressionValueType
@@ -107,8 +130,12 @@ export type ExpressionNode
 	= | { literal: ExpressionLiteral }
 		| { noun: string, run?: ExpressionRun }
 		| { formula: string, run?: ExpressionRun }
-		/** 只能出現在 `sum` 的 `of` 和 `where` 裡：目前這一筆明細的欄位。 */
-		| { field: string }
+		/**
+		 * 只能出現在對 list 逐筆求值的地方（`sum` 的 `of`、`where`，`count` 的 `where`，`forall`、`exists` 的 `holds`，`unionOver`、
+		 * `intersectOver` 的 `of`）：目前這一筆的欄位。`follow` 沿 ref 讀對方那一筆的欄位（D467 (3)）：`field` 和 `follow` 除了最後一個
+		 * 都要是 ref 欄位，例如 `{ field: "view", follow: ["app", "designSystem"] }` 是 `w.view.app.designSystem`。
+		 */
+		| { field: string, follow?: readonly string[] }
 		| { op: 'add' | 'sub', args: readonly [ExpressionNode, ExpressionNode] }
 		| { op: 'mul' | 'div', args: readonly [ExpressionNode, ExpressionNode], scale?: number, rounding?: ExpressionRoundingMode }
 		| { op: 'round', arg: ExpressionNode, scale: number, rounding: ExpressionRoundingMode }
@@ -119,6 +146,10 @@ export type ExpressionNode
 		| { op: 'union' | 'intersect' | 'difference', args: readonly [ExpressionNode, ExpressionNode] }
 		/** 集合裡有幾個值（D466），結果是 integer。 */
 		| { op: 'count', arg: ExpressionNode }
+		/** list 裡 `where` 成立的筆數（D467 (3)），沒有 `where` 是全部的筆數；結果是 integer。 */
+		| { op: 'count', list: string, where?: ExpressionPredicate }
+		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
+		| { op: 'unionOver' | 'intersectOver', list: string, of: ExpressionNode }
 
 export type ExpressionComparisonOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'
 
@@ -134,6 +165,8 @@ export type ExpressionPredicate
 		| { op: 'subset', args: readonly [ExpressionNode, ExpressionNode] }
 		/** 集合是空的（D466）。 */
 		| { op: 'isEmpty', args: readonly [ExpressionNode] }
+		/** list 的每一筆都（`forall`）或至少一筆（`exists`）讓 `holds` 成立（D467 (3)）；空的 list 時 `forall` 成立、`exists` 不成立。 */
+		| { op: 'forall' | 'exists', list: string, holds: ExpressionPredicate }
 		| { predicate: string, run?: ExpressionRun }
 
 export interface ExpressionFormula {
@@ -245,7 +278,7 @@ export type ExpressionItemResult<T>
 
 /**
  * 比較的位置（邊界覆蓋用）：公式和 Predicate 裡每一個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`。`scale` 是數值比較兩邊
- * 靜態 scale 較細的一個，`10^-scale` 是兩邊的差翻轉的間距；`perItem` 表示比較在 `sum` 裡，每一筆明細各求一次。
+ * 靜態 scale 較細的一個，`10^-scale` 是兩邊的差翻轉的間距；`perItem` 表示比較在逐筆求值的地方（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`），每一筆各求一次。
  * duration、instant 是數值（秒數），`time` 是它的種類。
  */
 export interface ExpressionComparisonSite {

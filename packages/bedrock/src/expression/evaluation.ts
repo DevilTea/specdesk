@@ -7,6 +7,7 @@ import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefi
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
+import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
 import { digitCount, isLine, NUMBER } from './shape'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
@@ -17,9 +18,26 @@ type Value
 		| { kind: 'text', value: string }
 		/** enum 值的集合（D466）。 */
 		| { kind: 'set', value: ReadonlySet<string> }
-/** sum 裡的一筆明細：欄位的值和它在 list 裡的索引。 */
-interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number }
+/** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。 */
+interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string }
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
+
+/** 比較識別值用的字串：相等的值得到相同的字串（數值去掉結尾的零）。 */
+function valueKey(value: Value): string {
+	return value.kind === 'number' ? plain(value.value) : String(value.value)
+}
+
+/** 每個 list 的值依識別值找那一筆（沿 ref 讀時用）；同一份值只建一次。 */
+const indexes = new WeakMap<readonly Item[], ReadonlyMap<string, Item>>()
+function itemWith(items: readonly Item[], identity: string, key: string): Item {
+	let index = indexes.get(items)
+	if (!index) {
+		index = new Map(items.map(item => [valueKey(item.values[identity]!), item]))
+		indexes.set(items, index)
+	}
+	// 參照完整性在讀輸入時檢查過，沿 ref 讀到的 list 也一定是輸入（D487 (1)），所以一定找得到。
+	return index.get(key)!
+}
 
 class Failure extends Error {
 	constructor(readonly diagnostic: ExpressionDiagnostic) {
@@ -134,17 +152,32 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 					issues.push(diagnostic('INPUT_MISSING', [name, index, field], `Missing field ${field}`))
 					continue
 				}
-				const read = scalarInput((entry as Record<string, unknown>)[field], type as ExpressionScalarType, [name, index, field], compiled.limits.maxDigits)
+				const read = scalarInput((entry as Record<string, unknown>)[field], fieldScalar(compiled.definition, type), [name, index, field], compiled.limits.maxDigits)
 				if ('code' in read)
 					issues.push(read)
 				else
 					fields[field] = read
 			}
-			items.push({ values: fields, index })
+			items.push({ values: fields, index, list: name })
 		}
 		inputs.set(name, items)
 	}
-	return issues.length ? issues : inputs
+	if (issues.length)
+		return issues
+	// 參照完整性（D467 (2)、D487 (1)）：識別值不重複；ref 只在給了對方的值時檢查。
+	const problems = integrityProblems(compiled, inputs, [])
+	return problems.length ? problems : inputs
+}
+
+/** 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面。 */
+function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath): readonly ExpressionDiagnostic[] {
+	const lists = new Map<string, readonly Readonly<Record<string, Value>>[]>()
+	for (const [name, value] of inputs) {
+		if (Array.isArray(value))
+			lists.set(name, (value as readonly Item[]).map(item => item.values))
+	}
+	return integrityIssues(compiled.definition, lists, valueKey)
+		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
 interface Evaluator {
@@ -214,7 +247,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		return formulaValue(node.formula, runOf(node, state))
 	}
 	if ('field' in node)
-		return item!.values[node.field]!
+		return followed(node, state, item!)
 	switch (node.op) {
 		case 'add':
 		case 'sub': {
@@ -281,9 +314,45 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			tick(state, path, Math.ceil((a.size + b.size) / 32))
 			return { kind: 'set', value: new Set(values) }
 		}
-		case 'count':
-			return { kind: 'number', value: { n: BigInt(members(evaluateNode(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
+		case 'count': {
+			if ('arg' in node)
+				return { kind: 'number', value: { n: BigInt(members(evaluateNode(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
+			const where = node.where
+			const matched = where ? eachItem(state, node.list, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : state.inputs.get(node.list) as readonly Item[]
+			return { kind: 'number', value: { n: BigInt(matched.filter(Boolean).length), scale: 0 } }
+		}
+		case 'unionOver':
+		case 'intersectOver': {
+			const sets = eachItem(state, node.list, entry => members(evaluateNode(node.of, [...path, 'of'], state, entry)))
+			// 空的 list：聯集是空集合，交集是集合可以放的全部值（D466；和 `forall` 一樣，沒有一筆排除任何值）。
+			let values: ReadonlySet<string> = node.op === 'unionOver' ? new Set() : new Set(state.compiled.universes.get(JSON.stringify(path)))
+			for (const set of sets)
+				values = new Set(node.op === 'unionOver' ? [...values, ...set] : [...values].filter(value => set.has(value)))
+			tick(state, path, Math.ceil(sets.length / 32))
+			return { kind: 'set', value: values }
+		}
 	}
+}
+
+/** 對 list 的每一筆求值（全部都求，不提早停：任何一筆求不出值時整個求不出值，和 `sum` 相同）。 */
+function eachItem<T>(state: Evaluator, list: string, each: (item: Item) => T): readonly T[] {
+	return (state.inputs.get(list) as readonly Item[]).map(each)
+}
+
+/** `{ field, follow }` 的值：這一筆的欄位，有 `follow` 時沿 ref 一步步換成對方那一筆的欄位（D467 (3)）。 */
+function followed(node: { readonly field: string, readonly follow?: readonly string[] }, state: Evaluator, item: Item): Value {
+	let current = item
+	let value = current.values[node.field]!
+	let type = item.list
+	let field = node.field
+	for (const next of node.follow ?? []) {
+		const target = (listType(state.compiled.definition, type)!.fields[field] as { list: string }).list
+		current = itemWith(state.inputs.get(target) as readonly Item[], listType(state.compiled.definition, target)!.identity!, valueKey(value))
+		value = current.values[next]!
+		type = target
+		field = next
+	}
+	return value
 }
 
 function members(value: Value): ReadonlySet<string> {
@@ -325,6 +394,12 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 		}
 		case 'isEmpty':
 			return members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)).size === 0
+		case 'forall':
+		case 'exists': {
+			// 每一筆都求（D487 (2) 不巢狀，所以 `item` 一定是 undefined）；空的 list 時 `forall` 成立、`exists` 不成立。
+			const results = eachItem(state, predicate.list, entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
+			return predicate.op === 'forall' ? results.every(Boolean) : results.some(Boolean)
+		}
 		default: {
 			const a = evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)
 			const b = evaluateNode(predicate.args[1], [...path, 'args', 1], state, item)
@@ -523,10 +598,10 @@ function shownScalar(value: Value, type: ExpressionScalarType): ExpressionInputS
 	return value.value
 }
 
-function shownInput(value: Value | readonly Item[], type: ExpressionValueType): ExpressionInputValue {
+function shownInput(value: Value | readonly Item[], type: ExpressionValueType, definition: CompiledExpression['definition']): ExpressionInputValue {
 	if (type.type === 'list') {
 		return (value as readonly Item[]).map(entry => Object.fromEntries(Object.entries(entry.values)
-			.map(([field, item]) => [field, shownScalar(item, type.fields[field]!)])))
+			.map(([field, item]) => [field, shownScalar(item, fieldScalar(definition, type.fields[field]!))])))
 	}
 	return shownScalar(value as Value, type)
 }
@@ -549,7 +624,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	const path: SourcePath = ['properties', property]
 	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0 }
 	let second: Map<string, Value | readonly Item[]> | undefined
-	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value, compiled.definition.nouns[name]!.type as ExpressionValueType)])) } : {}
+	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value, compiled.definition.nouns[name]!.type as ExpressionValueType, compiled.definition)])) } : {}
 	try {
 		if (assume && !evaluatePredicate(assume as ExpressionPredicate, [...path, 'assume'], source))
 			return { success: true, outcome: 'unmet' }
@@ -573,15 +648,19 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				const values = { ...item.values }
 				for (const [field, expression] of set) {
 					const value = evaluateNode(expression, [...at, 'set', field], source, item)
-					if (!withinType(value, type.fields[field] as ExpressionScalarType))
+					if (!withinType(value, fieldScalar(compiled.definition, type.fields[field]!)))
 						return outside([...at, item.index, field])
 					values[field] = value
 				}
-				items.push({ values, index: item.index })
+				items.push({ values, index: item.index, list: noun })
 			}
 			next.set(noun, items)
 		}
 		second = next
+		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。
+		const broken = integrityProblems(compiled, next, [...path, 'followUp'])
+		if (broken.length)
+			return { success: true, outcome: 'discarded', diagnostic: broken[0]! }
 		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), predicates: new Map(), work: 0 } }
 		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
 	}

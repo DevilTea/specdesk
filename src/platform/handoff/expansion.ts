@@ -38,7 +38,7 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  *   enum 的值）、錨點連到的 Predicate、決策表欄的來源和輸出的 `{ noun }`；範圍內 Scenario 例子表的欄（名詞、公式、Predicate、決策表的輸出）和
  *   值（enum 的值、list 的欄位），以及步驟文字的片段引用到的名詞〔推得：D330、D362〕。欄位、enum 的值和決策表的輸出算到持有它的名詞、公式或決策表。
  * - 依賴和 Impact 的依賴圖同一份（`expression-impact.ts`，D330）：公式和 Predicate 的運算式的引用，決策表欄的來源和輸出的 `{ noun }`；建模擴充的邊（D468）：
- *   名詞的 `definedBy`、`set` 的 `of`、`{ output }`（算到輸出所在的決策表）。所以讀到由定義算出的名詞時，算它的公式、Predicate 或決策表和它們的依賴也展開，
+ *   名詞的 `definedBy`、`set` 的 `of`、ref 的 `list`（D467）、`{ output }`（算到輸出所在的決策表）。所以讀到由定義算出的名詞時，算它的公式、Predicate 或決策表和它們的依賴也展開，
  *   各自在 `pinned.resources` 有一筆。
  * - 展開的名詞不再列參照。展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照（它的其他內容用 `uri` 讀）；只在依賴鏈上
  *   走到的，relation 是 {@link DEFINITION_DEPENDENCY_RELATION}。這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。

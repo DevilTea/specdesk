@@ -15,6 +15,7 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { NumberRange } from './ranges'
 import type { ExpressionDiagnostic, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { diagnostic, getCompiled } from './definition'
+import { followSteps, listType, scalarFields } from './lists'
 import { rangesOf } from './proof'
 import { isNumericType } from './time'
 
@@ -40,6 +41,11 @@ type Sign = 'nonnegative' | 'nonpositive' | 'mixed'
 interface ListContext { readonly name: string, readonly fields: Readonly<Record<string, ExpressionScalarType>> }
 
 const NONE: Trend = new Map()
+
+/** 這些輸入的方向都不知道。 */
+function unknown(inputs: Iterable<string>): Trend {
+	return new Map([...inputs].map(input => [input, 'unknown']))
+}
 
 /** 數值的輸入：integer、decimal、money，以及當成秒數的 duration、instant（D465）。 */
 function numeric(type: { readonly type: string }): boolean {
@@ -103,9 +109,16 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			return numeric(definition.nouns[value.noun]!.type) ? new Map([[`noun ${value.noun}`, 'up']]) : NONE
 		if ('formula' in value)
 			return formulas.get(value.formula)!
-		if ('field' in value)
+		if ('field' in value) {
+			// 沿 ref 讀到的值隨經過的每個欄位（和對方 list 的值）改變，方向推不出來（D467 (3)）。
+			if (value.follow) {
+				const { steps } = followSteps(definition, list!.name, value.field, value.follow) as { steps: readonly { list: string, field: string }[] }
+				return new Map(steps.map(step => [`field ${step.list} ${step.field}`, 'unknown']))
+			}
 			return numeric(list!.fields[value.field]!) ? new Map([[`field ${list!.name} ${value.field}`, 'up']]) : NONE
-		const range = (operand: ExpressionNode): Sign => signOf(ranges.node(operand, list?.fields) as NumberRange)
+		}
+		const range = (operand: ExpressionNode): Sign => signOf(ranges.node(operand, list?.name) as NumberRange)
+		const inner = (name: string): ListContext => ({ name, fields: scalarFields(definition, listType(definition, name)!) })
 		switch (value.op) {
 			case 'add':
 				return joined([node(value.args[0], list), node(value.args[1], list)])
@@ -134,28 +147,35 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 				return result
 			}
 			case 'sum': {
-				const type = definition.nouns[value.list]!.type as { fields: Readonly<Record<string, ExpressionScalarType>> }
-				const inner: ListContext = { name: value.list, fields: type.fields }
-				const of = node(value.of, inner)
-				const filter = value.where ? predicate(value.where, inner) : new Set<string>()
+				const of = node(value.of, inner(value.list))
+				const filter = value.where ? predicate(value.where, inner(value.list)) : new Set<string>()
 				const item = `item ${value.list}`
 				const result = new Map(of)
 				// 多一筆：原本的每一筆照 `of` 對「多一筆」的方向變（引用的公式也加總這個 list 時才有關），再加上新的那一項。
-				const added = signOf(ranges.node(value.of, type.fields) as NumberRange)
+				const added = signOf(ranges.node(value.of, value.list) as NumberRange)
 				const fresh: Direction = added === 'nonnegative' ? 'up' : added === 'nonpositive' ? 'down' : 'unknown'
 				result.set(item, of.has(item) && of.get(item) !== fresh ? 'unknown' : fresh)
 				for (const input of filter)
 					result.set(input, 'unknown')
 				return result
 			}
+			case 'count':
+				if ('arg' in value) {
+					return unknown(node(value.arg, list)
+						.keys())
+				}
+				// list 的筆數：多一筆時不會變少；`where` 用到的輸入方向不知道。
+				return new Map([...unknown(value.where ? predicate(value.where, inner(value.list)) : []), [`item ${value.list}`, 'up']])
+			case 'unionOver':
+			case 'intersectOver':
+				return unknown([...node(value.of, inner(value.list))
+					.keys(), `item ${value.list}`])
 			case 'union':
 			case 'intersect':
 			case 'difference':
-			case 'count':
 				// 集合不是數值的輸入；集合裡（例如 `if` 的條件）用到的數值輸入，方向不知道。
-				return new Map((value.op === 'count' ? [value.arg] : value.args).flatMap(arg => [...node(arg, list)
-					.keys()])
-					.map(input => [input, 'unknown']))
+				return unknown(value.args.flatMap(arg => [...node(arg, list)
+					.keys()]))
 		}
 	}
 
@@ -171,6 +191,10 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			case 'in':
 				return new Set([value.args[0], ...value.args[1]].flatMap(arg => [...node(arg, list)
 					.keys()]))
+			case 'forall':
+			case 'exists':
+				// 多一筆或每一筆的值都可能改變真假。
+				return new Set([...predicate(value.holds, { name: value.list, fields: scalarFields(definition, listType(definition, value.list)!) }), `item ${value.list}`])
 			default:
 				return new Set(value.args.flatMap(arg => [...node(arg, list)
 					.keys()]))

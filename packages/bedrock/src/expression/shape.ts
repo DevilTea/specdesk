@@ -219,16 +219,36 @@ function scalarType(value: unknown, path: SourcePath, context: Context): boolean
 	return fail(context, 'SHAPE_INVALID', path, `Invalid ${value.type} type`)
 }
 
+/** 識別欄位的型別（D467 (2)）：text、integer 或 enum。 */
+export const IDENTITY_TYPES: ReadonlySet<string> = new Set(['text', 'integer', 'enum'])
+
+/** list 的欄位：純量，或指向另一個 list 的 ref（D467 (2)；`list` 指到什麼由 `defineExpression` 檢查）。 */
+function fieldType(value: unknown, path: SourcePath, context: Context): boolean {
+	if (!record(value) || value.type !== 'ref')
+		return scalarType(value, path, context)
+	if (!keys(value, ['type', 'list'], []) || typeof value.list !== 'string')
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "ref", list: <list noun> }')
+	return NAME.test(value.list) || fail(context, 'NAME_INVALID', [...path, 'list'], 'Names are camelCase identifiers')
+}
+
 function valueType(value: unknown, path: SourcePath, context: Context): boolean {
 	if (!record(value) || value.type !== 'list')
 		return scalarType(value, path, context)
-	if (!keys(value, ['type', 'fields'], ['maxItems']) || !record(value.fields) || Object.keys(value.fields).length === 0 || (value.maxItems !== undefined && (!Number.isSafeInteger(value.maxItems) || (value.maxItems as number) < 0)))
-		return fail(context, 'SHAPE_INVALID', path, 'Expected a list with fields and an optional maxItems')
-	return every(Object.entries(value.fields)
+	if (!keys(value, ['type', 'fields'], ['maxItems', 'identity']) || !record(value.fields) || Object.keys(value.fields).length === 0 || (value.maxItems !== undefined && (!Number.isSafeInteger(value.maxItems) || (value.maxItems as number) < 0)))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected a list with fields, an optional maxItems and an optional identity')
+	const fields = value.fields
+	const ok = every(Object.entries(fields)
 		.map(([field, type]) => every([
 			NAME.test(field) || fail(context, 'NAME_INVALID', [...path, 'fields', field], 'Field keys are camelCase identifiers'),
-			scalarType(type, [...path, 'fields', field], context),
+			fieldType(type, [...path, 'fields', field], context),
 		])))
+	if (value.identity === undefined)
+		return ok
+	// 識別欄位是這個 list 的一個 text、integer 或 enum 欄位（D467 (2)）。
+	const identity = typeof value.identity === 'string' && Object.hasOwn(fields, value.identity) ? fields[value.identity] : undefined
+	if (!record(identity) || !IDENTITY_TYPES.has(identity.type as string))
+		return fail(context, 'SHAPE_INVALID', [...path, 'identity'], 'identity is the key of a field of this list whose type is text, integer or enum')
+	return ok
 }
 
 function literal(value: unknown, path: SourcePath, context: Context): boolean {
@@ -319,11 +339,14 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	for (const reference of ['noun', 'formula', 'field'] as const) {
 		if (!Object.hasOwn(value, reference))
 			continue
-		if (!keys(value, [reference], reference === 'field' ? [] : ['run']) || typeof value[reference] !== 'string')
+		if (!keys(value, [reference], reference === 'field' ? ['follow'] : ['run']) || typeof value[reference] !== 'string')
 			return fail(context, 'SHAPE_INVALID', path, `Expected { ${reference}: <name> }`)
 		if (!run(value, path, context))
 			return false
-		return reference !== 'field' || inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum')
+		// `follow` 沿 ref 讀對方的欄位（D467 (3)）：至少一個欄位的 key。
+		if (value.follow !== undefined && (!Array.isArray(value.follow) || value.follow.length === 0 || !value.follow.every(item => typeof item === 'string' && NAME.test(item))))
+			return fail(context, 'SHAPE_INVALID', [...path, 'follow'], 'Expected follow: a list of at least one field key')
+		return reference !== 'field' || inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum, count, forall, exists, unionOver and intersectOver')
 	}
 	switch (value.op) {
 		case 'add':
@@ -358,6 +381,20 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 		case 'count':
 			if (keys(value, ['op', 'arg'], []))
 				return child(value.arg, 'arg')
+			// list 的筆數（D467 (3)）：和 `sum` 一樣逐筆求 `where`，不能巢狀（D487 (2)）。
+			if (keys(value, ['op', 'list'], ['where']) && typeof value.list === 'string') {
+				if (inSum)
+					return nested(context, path)
+				return value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, true)
+			}
+			break
+		case 'unionOver':
+		case 'intersectOver':
+			if (keys(value, ['op', 'list', 'of'], []) && typeof value.list === 'string') {
+				if (inSum)
+					return nested(context, path)
+				return node(value.of, [...path, 'of'], context, depth + 1, true)
+			}
 			break
 		case 'sum':
 			if (keys(value, ['op', 'list', 'of'], ['where']) && typeof value.list === 'string') {
@@ -373,6 +410,11 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed expression')
 }
 
+/** 逐筆求值的運算放在另一個逐筆求值的地方（D487 (2)：這一步量詞不巢狀）。 */
+function nested(context: Context, path: SourcePath): false {
+	return fail(context, 'NESTED_SUM', path, 'sum, count, forall, exists, unionOver and intersectOver cannot be nested inside one another (D487)')
+}
+
 function predicate(value: unknown, path: SourcePath, context: Context, depth: number, inSum: boolean): boolean {
 	enter(context, depth)
 	if (!record(value))
@@ -383,7 +425,7 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 			return fail(context, 'SHAPE_INVALID', path, 'Expected { predicate: <name> }')
 		if (!run(value, path, context))
 			return false
-		return !inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'A named predicate cannot be used inside sum')
+		return !inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'A named predicate cannot be used inside sum, count, forall, exists, unionOver or intersectOver')
 	}
 	const op = value.op
 	if (typeof op === 'string' && (COMPARISONS.has(op) || op === 'contains' || op === 'subset') && pair(value))
@@ -396,6 +438,12 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 		return predicate(value.args[0], [...path, 'args', 0], context, depth + 1, inSum)
 	if (op === 'isEmpty' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return expression(value.args[0], 'args', 0)
+	// 量詞（D467 (3)）：對 list 的每一筆求 `holds`，不能巢狀（D487 (2)）。
+	if ((op === 'forall' || op === 'exists') && keys(value, ['op', 'list', 'holds'], []) && typeof value.list === 'string') {
+		if (inSum)
+			return nested(context, path)
+		return predicate(value.holds, [...path, 'holds'], context, depth + 1, true)
+	}
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed predicate')
 }
 

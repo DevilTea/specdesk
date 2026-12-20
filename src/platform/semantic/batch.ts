@@ -26,7 +26,7 @@ import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
-import { nounTypeElements, nounTypeFromKeyView, setReferences } from './noun-type'
+import { nounTypeElements, nounTypeFromKeyView, refReferences, setReferences } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
@@ -318,9 +318,9 @@ const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
 
 /**
  * 用 `key` 寫的引用：比對用的名稱 → 寫的 `key`、套用期間的暫時 ID、出現的位置。`paths` 是字串裡的 `{{ref:key}}`（F-03），`setPaths` 是名詞型別裡
- * 集合的 `of`（D466）。
+ * 集合的 `of`（D466），`refPaths` 是 list 的 ref 欄位的 `list`（D467）。
  */
-type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[] }>
+type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[] }>
 
 /** 近似但不合法的標記（照文字存，回應附提示）：哪一個操作、請求裡的位置。 */
 type InputHint = Readonly<{ index: number; path: string; message: string }>
@@ -403,7 +403,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			}
 			const match = nameMatch(target.key)
 			let entry = keys.get(match)
-			if (!entry) keys.set(match, entry = { key: target.key, placeholder: generateId(), paths: [], setPaths: [] })
+			if (!entry) keys.set(match, entry = { key: target.key, placeholder: generateId(), paths: [], setPaths: [], refPaths: [] })
 			if (!entry.paths.includes(path)) entry.paths.push(path)
 			return { ref: entry.placeholder }
 		})
@@ -429,16 +429,28 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		: value
 	// 名詞型別裡集合的 `of`（D466，24 §1 列出的寫內部 ID 的位置之一）：ID 照寫、`tmp:` 代號換成 ID、其他字串是名詞的 `key`，先換成暫時 ID，整批套用之後
 	// 才解析（{@link Batch.resolveKeys}）。list 的欄位也可以是集合。
+	// list 的 ref 欄位的 `list`（D467）和集合的 `of` 一樣：ID 照寫、`tmp:` 代號換成 ID、其他字串是名詞的 `key`。
+	const refList = (value: Record<string, unknown>, path: string): unknown => {
+		const written = isUuidV7(value.list)
+		const list: unknown = value.list
+		if (typeof list !== 'string' || written) return value
+		if (list.startsWith(ALIAS_PREFIX)) return { ...value, list: ref(list, `${path}/list`) }
+		const match = nameMatch(list)
+		let entry = keys.get(match)
+		if (!entry) keys.set(match, entry = { key: list, placeholder: generateId(), paths: [], setPaths: [], refPaths: [] })
+		entry.refPaths.push(`${path}/list`)
+		return { ...value, list: entry.placeholder }
+	}
 	const setOf = (value: unknown, path: string): unknown => {
 		if (!isRecord(value)) return value
-		if (value.type === 'list' && Array.isArray(value.fields)) return { ...value, fields: value.fields.map((field, at) => isRecord(field) && Object.hasOwn(field, 'type') ? { ...field, type: setOf(field.type, `${path}/fields/${at}/type`) } : field) }
+		if (value.type === 'list' && Array.isArray(value.fields)) return { ...value, fields: value.fields.map((field, at) => isRecord(field) && isRecord(field.type) ? { ...field, type: field.type.type === 'ref' ? refList(field.type, `${path}/fields/${at}/type`) : setOf(field.type, `${path}/fields/${at}/type`) } : field) }
 		const written = isUuidV7(value.of)
 		const of: unknown = value.of
 		if (value.type !== 'set' || typeof of !== 'string' || written) return value
 		if (of.startsWith(ALIAS_PREFIX)) return { ...value, of: ref(of, `${path}/of`) }
 		const match = nameMatch(of)
 		let entry = keys.get(match)
-		if (!entry) keys.set(match, entry = { key: of, placeholder: generateId(), paths: [], setPaths: [] })
+		if (!entry) keys.set(match, entry = { key: of, placeholder: generateId(), paths: [], setPaths: [], refPaths: [] })
 		entry.setPaths.push(`${path}/of`)
 		return { ...value, of: entry.placeholder }
 	}
@@ -947,6 +959,7 @@ class Batch {
 			throw invalid('A reference names a noun key, but some noun files cannot be read; nothing was written.', [...keys.values()].flatMap(entry => [
 				...entry.paths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `{{ref:${entry.key}}} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or refer by internal ID ({{ref:<id>}}).` })),
 				...entry.setPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `of: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the enum noun's internal ID.` })),
+				...entry.refPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `list: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the list noun's internal ID.` })),
 			]))
 		}
 		const issues: Diagnostic[] = []
@@ -962,6 +975,11 @@ class Batch {
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} names the ${found.kind} ${found.id}; a reference by name in text names a noun. Refer to the Rule that defines it instead (21 §2).` })
 				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} is not the key of a live noun in this change set after this batch.${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or refer to it by internal ID.` : ' Create the noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
 			}
+			for (const path of entry.refPaths) {
+				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `list: ${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the list noun's internal ID, or rename all but one first.` })
+				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `list: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; a ref points to a list noun with an identity (11 §2, D467).` })
+				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `list: ${JSON.stringify(entry.key)} is not the key of a live noun in this change set after this batch; a ref points to a list noun with an identity (11 §2, D467).${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the list noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
+			}
 			for (const path of entry.setPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `of: ${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the enum noun's internal ID, or rename all but one first.` })
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `of: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; a set is made of the values of an enum noun (11 §2, D466).` })
@@ -971,15 +989,16 @@ class Batch {
 		if (issues.length > 0) throw invalid('A reference names a noun key that does not resolve; nothing was written.', issues)
 		const swap = (fragment: unknown) => isRecord(fragment) && typeof fragment.ref === 'string' && ids.has(fragment.ref) ? { ref: ids.get(fragment.ref)! } : fragment
 		const placeholders = (value: unknown) => Array.isArray(value) && value.some(fragment => swap(fragment) !== fragment)
-		// 名詞型別裡集合的 `of`（D466）。
+		// 名詞型別裡集合的 `of`（D466）和 ref 的 `list`（D467）。
 		const swapOf = (type: unknown): unknown => {
 			if (!isRecord(type)) return type
 			if (type.type === 'set' && typeof type.of === 'string' && ids.has(type.of)) return { ...type, of: ids.get(type.of)! }
+			if (type.type === 'ref' && typeof type.list === 'string' && ids.has(type.list)) return { ...type, list: ids.get(type.list)! }
 			if (type.type === 'list' && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }
 			return type
 		}
 		for (const working of this.resources.values()) {
-			if (working.kind === 'noun' && isRecord(working.data.type) && setReferences(working.data.type).some(reference => ids.has(reference.target))) working.data = { ...working.data, type: swapOf(working.data.type) as JsonObject }
+			if (working.kind === 'noun' && isRecord(working.data.type) && [...setReferences(working.data.type), ...refReferences(working.data.type)].some(reference => ids.has(reference.target))) working.data = { ...working.data, type: swapOf(working.data.type) as JsonObject }
 			if (working.kind === LIFECYCLE_RESOURCE_KIND) continue
 			const kind = working.kind
 			if (!fragmentSlots(kind, working.data).some(slot => placeholders(slot.value))) continue

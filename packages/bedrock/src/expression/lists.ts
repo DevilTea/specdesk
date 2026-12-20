@@ -1,0 +1,122 @@
+// list 的識別欄位和 ref（D467 (2)、(3)，D487）：解析 ref 的型別、沿 ref 讀對方的欄位，以及參照完整性（識別值不重複、ref 指到存在的那一筆）。
+// 求值、證明、抽樣和區間分析共用這裡的判斷，所以「哪一筆」「重不重複」只有一份。
+import type { DeepReadonly } from '../core/types'
+import type { ExpressionDefinition, ExpressionFieldType, ExpressionListType, ExpressionScalarType } from './types'
+
+type Definition = DeepReadonly<ExpressionDefinition>
+
+/** 一個 list 名詞的型別；不存在或不是 list 時是 undefined。 */
+export function listType(definition: Definition, name: string): ExpressionListType | undefined {
+	const noun = Object.hasOwn(definition.nouns, name) ? definition.nouns[name] : undefined
+	return noun?.type.type === 'list' ? noun.type as ExpressionListType : undefined
+}
+
+/**
+ * ref 指到的 list 的識別欄位的型別：對方不存在、不是 list 或沒有識別欄位時是 undefined（`defineExpression` 報錯）。
+ */
+export function identityType(definition: Definition, list: string): ExpressionScalarType | undefined {
+	const target = listType(definition, list)
+	return target?.identity === undefined ? undefined : target.fields[target.identity] as ExpressionScalarType
+}
+
+/** 欄位的值的型別：純量照原樣，ref 是對方識別欄位的型別。定義通過檢查之後一定解析得到。 */
+export function fieldScalar(definition: Definition, type: DeepReadonly<ExpressionFieldType>): ExpressionScalarType {
+	return type.type === 'ref' ? identityType(definition, type.list)! : type as ExpressionScalarType
+}
+
+/** 一個 list 的每個欄位的值的型別（ref 換成對方識別欄位的型別）。 */
+export function scalarFields(definition: Definition, list: DeepReadonly<ExpressionListType>): Readonly<Record<string, ExpressionScalarType>> {
+	return Object.fromEntries(Object.entries(list.fields)
+		.map(([key, type]) => [key, fieldScalar(definition, type)]))
+}
+
+/** 沿 ref 走的一步：從 `list` 的 `field` 讀。 */
+export interface FollowStep {
+	readonly list: string
+	readonly field: string
+}
+
+/**
+ * `{ field, follow }` 讀的是哪幾個 list 的哪幾個欄位：第一步是 `list` 的 `field`，之後每一步是前一步的 ref 指到的 list 的欄位。成功時
+ * `type` 是最後一個欄位的值的型別；`error` 是第幾步（0 是 `field`）出錯和原因：欄位不存在，或不是最後一步卻不是 ref。`list` 和 ref 指到的
+ * list 要是 list 名詞（呼叫端先檢查過）。
+ */
+export function followSteps(definition: Definition, list: string, field: string, follow: readonly string[] = []): { steps: readonly FollowStep[], type: ExpressionScalarType } | { error: { at: number, reason: 'unknown-field' | 'not-ref', list: string, field: string } } {
+	const keys = [field, ...follow]
+	const steps: FollowStep[] = []
+	let current = list
+	let type: DeepReadonly<ExpressionFieldType> | undefined
+	for (const [at, key] of keys.entries()) {
+		const fields = listType(definition, current)!.fields
+		type = Object.hasOwn(fields, key) ? fields[key] : undefined
+		if (!type)
+			return { error: { at, reason: 'unknown-field', list: current, field: key } }
+		steps.push({ list: current, field: key })
+		if (at === keys.length - 1)
+			break
+		if (type.type !== 'ref')
+			return { error: { at, reason: 'not-ref', list: current, field: key } }
+		current = type.list
+	}
+	return { steps, type: fieldScalar(definition, type!) }
+}
+
+/** 參照完整性的一個問題：`duplicate` 是識別值和前面的 `other` 筆相同；`missing` 是 ref 指到的 `target` 沒有這個識別值的那一筆。 */
+export interface IntegrityIssue {
+	readonly kind: 'duplicate' | 'missing'
+	readonly list: string
+	readonly index: number
+	readonly field: string
+	readonly key: string
+	readonly other?: number
+	readonly target?: string
+}
+
+/**
+ * 一組 list 的值的參照完整性（D467 (2)、D487 (1)）：每個有識別欄位的 list 裡識別值不重複；ref 欄位的值是對方 list 裡某一筆的識別值，
+ * 只檢查對方也在 `values` 裡的 ref（沒有給對方的值時不檢查）。`values` 的 key 都要是 list 名詞。`key` 把一個欄位的值換成比較用的字串（相等的值要得到相同的字串）。
+ * 問題照 list 的名稱、筆的順序、欄位的名稱排。
+ */
+export function integrityIssues<V>(definition: Definition, values: ReadonlyMap<string, readonly Readonly<Record<string, V>>[]>, key: (value: V) => string): readonly IntegrityIssue[] {
+	const issues: IntegrityIssue[] = []
+	const identities = new Map<string, ReadonlyMap<string, number>>()
+	const names = [...values.keys()].sort()
+	for (const name of names) {
+		const type = listType(definition, name)
+		if (type?.identity === undefined)
+			continue
+		const seen = new Map<string, number>()
+		for (const [index, row] of values.get(name)!.entries()) {
+			const value = key(row[type.identity]!)
+			const first = seen.get(value)
+			if (first === undefined)
+				seen.set(value, index)
+			else
+				issues.push({ kind: 'duplicate', list: name, index, field: type.identity, key: value, other: first })
+		}
+		identities.set(name, seen)
+	}
+	for (const name of names) {
+		const type = listType(definition, name)!
+		const refs = Object.keys(type.fields)
+			.sort()
+			.filter(field => type.fields[field]!.type === 'ref')
+		for (const [index, row] of values.get(name)!.entries()) {
+			for (const field of refs) {
+				const target = (type.fields[field] as { list: string }).list
+				const known = identities.get(target)
+				const value = key(row[field]!)
+				if (known && !known.has(value))
+					issues.push({ kind: 'missing', list: name, index, field, key: value, target })
+			}
+		}
+	}
+	return issues
+}
+
+/** 參照完整性的問題寫成訊息。 */
+export function integrityMessage(issue: IntegrityIssue): string {
+	return issue.kind === 'duplicate'
+		? `The identity ${issue.field} ${issue.key} is also the identity of item ${issue.other}; identities are unique in a list`
+		: `No item of ${issue.target} has the identity ${issue.key}; a ref holds the identity of an item of its list`
+}

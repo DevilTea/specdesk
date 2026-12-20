@@ -7,7 +7,7 @@ import { activeProofLimits } from './check-limits'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import type { StoredNounType, StoredScalarType } from './noun-type'
+import { fieldScalarType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 公式、Predicate 和撰寫的性質在 validate 裡的證明和抽樣（W-03g2；11 §6「公式的 property-based testing」〔共識：D347、D360、D361〕、§7.4 的歸屬）。
@@ -340,7 +340,9 @@ function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown)
 		const row: Record<string, unknown> = {}
 		for (const [name, raw] of Object.entries(item)) {
 			const field = type.fields.find(candidate => lifecycleCompiledName(candidate.id) === name)
-			row[field ? field.key : name] = field ? scalar(field.type, raw) : raw
+			// ref（D467）的值是對方識別欄位的值。
+			const fieldType = field ? fieldScalarType(field.type, world.lists) : undefined
+			row[field ? field.key : name] = fieldType ? scalar(fieldType, raw) : raw
 		}
 		return row
 	})
@@ -450,10 +452,13 @@ const PROOF_METHOD: Readonly<Record<ExpressionProofMethod, string>> = { interval
 const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
 	'invalid': 'the claim cannot be stated for the proof',
 	'nonlinear': 'the definition is nonlinear',
-	'unbounded-list': 'a list it reads has no maxItems',
-	'budget': 'the proof ran out of budget',
+	'unbounded-list': 'a list it reads has no maxItems, so no proof limit covers it',
+	'budget': 'the proof went over its limits',
 	'unconfirmed': 'the proof reached no confirmed answer',
+	'unsupported': 'the property reads along a ref that its followUp changes, which the proof does not cover',
 }
+/** 讀 list 的主張證不出、原因是超過上限時加的說明（D421 (2)、D467 (3)）：沒讀 list 的主張不加。 */
+const LIST_BUDGET_NOTE = '; with lists, only a few items per list are within them'
 const NOT_FINISHED = { 'invalid': 'the definition does not compile', 'no-samples': 'no sample could be checked', 'limit': 'the samples went over the evaluation limits' } as const
 /** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0 和超出宣告的範圍，標示寫明（D395）。 */
 const CLAIM_TEXT = {
@@ -462,7 +467,7 @@ const CLAIM_TEXT = {
 	property: { proved: 'the property holds for every valid input that satisfies its assume.', sampled: 'the property held' },
 } as const
 
-function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict): ClaimCheck {
+function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList: () => boolean): ClaimCheck {
 	switch (verdict.status) {
 		case 'proved': return { claim, status: 'proved', level: 'proved', text: `Proved by ${PROOF_METHOD[verdict.method]}: ${CLAIM_TEXT[claim].proved}` }
 		case 'sampled': {
@@ -471,7 +476,8 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict): ClaimChe
 			const parts = [[counts.unmet, 'outside the assume'], [counts.discarded, 'discarded'], [counts.failed, 'failed to evaluate'], [counts.limited, 'over the evaluation limits']] as const
 			const rest = parts.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`).join(', ')
 			const skipped = rest ? ` (${rest})` : ''
-			return { claim, status: 'sampled', level: 'sampled', text: `Sampled, not proved (${NOT_PROVED[verdict.proof]}): ${CLAIM_TEXT[claim].sampled} on ${counts.checked} of ${counts.samples} random valid input(s)${skipped}.` }
+			const why = `${NOT_PROVED[verdict.proof]}${verdict.proof === 'budget' && readsList() ? LIST_BUDGET_NOTE : ''}`
+			return { claim, status: 'sampled', level: 'sampled', text: `Sampled, not proved (${why}): ${CLAIM_TEXT[claim].sampled} on ${counts.checked} of ${counts.samples} random valid input(s)${skipped}.` }
 		}
 		case 'counterexample': return { claim, status: 'counterexample', text: `Not passed: ${verdict.found === 'proof' ? 'the proof' : 'sampling'} found a valid input that is a counterexample; validate reports it.` }
 		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (proved by ${PROOF_METHOD[verdict.method]}), so nothing was checked; validate reports it.` }
@@ -491,7 +497,7 @@ export function claimChecks(world: ExpressionWorld, id: string, budget: { remain
 	budget.remaining -= result.cost
 	return (['range', 'defined', 'property'] as const).flatMap((claim) => {
 		const verdict = result.claims[claim]
-		return verdict ? [claimCheck(claim, verdict)] : []
+		return verdict ? [claimCheck(claim, verdict, () => [...closureOf(world, [id]).nouns].some(noun => world.noun(noun)?.type?.type === 'list'))] : []
 	})
 }
 

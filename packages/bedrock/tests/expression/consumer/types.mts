@@ -72,3 +72,16 @@ void flagWithUnit
 // @ts-expect-error Unknown rounding modes are rejected by the types.
 const bad: ExpressionDefinition = { nouns: {}, formulas: { f: { type: { type: 'integer' }, expression: { op: 'round', arg: { literal: { type: 'integer', value: '1' } }, scale: 0, rounding: 'sideways' } } } }
 void bad
+// 識別欄位、ref 和沿 ref 讀（D467）。
+const withRefs = {
+	nouns: {
+		views: { type: { type: 'list', identity: 'id', maxItems: 3, fields: { id: { type: 'integer' } } } },
+		widgets: { type: { type: 'list', fields: { view: { type: 'ref', list: 'views' } } } },
+	},
+	predicates: { pointed: { predicate: { op: 'forall', list: 'widgets', holds: { op: 'gt', args: [{ field: 'view', follow: ['id'] }, { literal: { type: 'integer', value: '0' } }] } } } },
+	formulas: { counted: { type: { type: 'integer' }, expression: { op: 'count', list: 'widgets' } } },
+} satisfies ExpressionDefinition
+void withRefs
+// @ts-expect-error A ref is a field of a list, not a noun on its own.
+const topRef: ExpressionDefinition = { nouns: { view: { type: { type: 'ref', list: 'views' } } } }
+void topRef

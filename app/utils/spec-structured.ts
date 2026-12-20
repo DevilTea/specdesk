@@ -175,10 +175,15 @@ export type NounTypeLayout = Readonly<{
 	values: readonly NounEnumValue[]
 }>
 
-/** 一個欄位的型別寫成一行字：種類，加上幣別或單位，加上範圍（`[0, 100]`、`≥ 1`）。 */
-export function scalarTypeText(type: unknown): string {
+/**
+ * 一個欄位的型別寫成一行字：種類，加上幣別或單位，加上範圍（`[0, 100]`、`≥ 1`）。ref（D467）加上指到的 list 名詞：`listKey` 是它的 key，
+ * 沒有時寫 key 檢視裡的 ID。
+ */
+export function scalarTypeText(type: unknown, listKey?: string): string {
 	if (!isJson(type)) return ''
 	const parts = [text(type.type) ?? '']
+	const list = type.type === 'ref' ? listKey ?? text(type.list) : undefined
+	if (list) parts.push(`→ ${list}`)
 	const currency = text(type.currency)
 	if (currency) parts.push(currency)
 	if (isJson(type.unit)) parts.push(Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·'))
@@ -190,21 +195,36 @@ export function scalarTypeText(type: unknown): string {
 	return parts.filter(Boolean).join(' ')
 }
 
-/** 名詞的型別（key 檢視的 `data.type`）排成畫面要的樣子：種類、設定、清單的欄位、enum 的值。沒有型別或格式不對時回傳 undefined。 */
-export function nounTypeLayout(type: unknown): NounTypeLayout | undefined {
+/**
+ * 名詞的型別（key 檢視的 `data.type`）排成畫面要的樣子：種類、設定、清單的欄位、enum 的值。沒有型別或格式不對時回傳 undefined。`jsonSchema` 是
+ * 由名詞產生的 JSON Schema（讀取的 `noun.jsonSchema`）：ref 欄位從它的 `x-bedrock-ref` 拿到指到的 list 名詞的 key（D467），沒有時寫 ID。
+ */
+export function nounTypeLayout(type: unknown, jsonSchema?: unknown): NounTypeLayout | undefined {
 	if (!isJson(type) || typeof type.type !== 'string') return undefined
 	const settings = Object.entries(type).filter(([name]) => !['type', 'fields', 'values', 'unit'].includes(name)).map(([name, value]) => ({ name, value: transportValueText(value) }))
 	if (isJson(type.unit)) settings.push({ name: 'unit', value: Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·') })
 	const fields = (Array.isArray(type.fields) ? type.fields : []).filter(isJson).map((field, index): NounField => {
 		const title = text(field.title)
-		return { id: text(field.id) ?? String(index), key: text(field.key) ?? '', ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type) }
+		const key = text(field.key) ?? ''
+		return { id: text(field.id) ?? String(index), key, ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type, refListKey(jsonSchema, key)) }
 	})
+	// 識別欄位（D467）存欄位 ID：畫面寫那個欄位的 key。
+	const identity = settings.find(setting => setting.name === 'identity')
+	const identityField = identity ? fields.find(field => field.id === identity.value) : undefined
+	if (identity && identityField?.key) settings.splice(settings.indexOf(identity), 1, { name: 'identity', value: identityField.key })
 	const values = (Array.isArray(type.values) ? type.values : []).map((item, index): NounEnumValue => {
 		if (!isJson(item)) return { id: String(index), value: transportValueText(item) }
 		const title = text(item.title)
 		return { id: text(item.id) ?? String(index), value: text(item.value) ?? '', ...(title === undefined ? {} : { title }) }
 	})
 	return { kind: type.type, settings, fields, values }
+}
+
+/** 由名詞產生的 JSON Schema 裡，list 的欄位 `key` 是 ref 時指到的 list 名詞的 key（`x-bedrock-ref`）。 */
+function refListKey(jsonSchema: unknown, key: string): string | undefined {
+	const items = isJson(jsonSchema) && isJson(jsonSchema.items) ? jsonSchema.items : undefined
+	const property = items && isJson(items.properties) ? items.properties[key] : undefined
+	return isJson(property) ? text(property['x-bedrock-ref']) : undefined
 }
 
 /** 名詞型別裡每個元素的名稱（欄位的 ID → key，enum 值的 ID → 值），給「被誰引用」裡提到的元素用。 */

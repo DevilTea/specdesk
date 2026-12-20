@@ -29,7 +29,7 @@ import { validateDerivedIndex } from './validate'
  * - 寫到的資源引用內嵌元素（公式、Predicate、名詞的欄位和 enum 值，W-03d），或自己帶內嵌元素時，`elementSource` 集合（Rule、名詞）的
  *   每個檔案同樣依內容戳記快取它的元素 ID 和引用的目標：持有被引用元素的檔案、和寫到的資源有同一個元素 ID 的檔案一起讀進索引，再沿這些
  *   檔案的引用往下讀（公式的閉包），公式的組合錯誤和 `semantic.element_id_duplicate` 才和整個 Workspace 的驗證相同。
- * - 讀進來的資源的 `followedRelations`（集合的 `of`、名詞的 `definedBy`）的目標也讀；目標是內嵌元素（D468：`definedBy` 指的公式、Predicate、決策表的輸出）時，
+ * - 讀進來的資源的 `followedRelations`（集合的 `of`、ref 的 `list`、名詞的 `definedBy`）的目標也讀；目標是內嵌元素（D468：`definedBy` 指的公式、Predicate、決策表的輸出）時，
  *   持有它的檔案同樣讀進來，再沿閉包往下讀。依賴循環（`semantic.dependency_cycle`）在名詞或 Rule 往前走得到的範圍裡，所以這樣讀到的範圍就夠判斷循環和代換。
  *
  * 不做的檢查：不符合版面的檔案、Asset 的一致性、和目標分支比對節點 ID（那些在 `validate` 和 merge 時做）；Lifecycle 的 guard 抽象（W-05）照原本的分析，
