@@ -867,6 +867,13 @@
 | # | 決定 | 章節 |
 | --- | --- | --- |
 | D482 | **分級統一的實作細節**（補充 D472）。(1) **覆蓋缺口的設定**：Workspace 設定的 `handoff.blockingCoverageGaps` 是種類的清單（`testBasis`、`uiRequirements`、`uiOutcomes`、`exampleTargets`、`otherLocales`、`staleEvidence`），列出的擋 G2，沒列的照舊只報告；整個欄位取代，沒寫等於預設。(2) **D455 目標的缺口**：`not_hit`、`no_expected`、`not_evaluable`、`inconclusive`、`mismatch` 算缺口；`passed`、`unreachable`、`unchecked` 不算。`mismatch` 同時是已知矛盾，兩處各列一次。(3) **設定從交接的來源 commit 讀**。(4) **merge 時的豁免**：已 merge 的變更集的豁免 Decision，比照 D394，來源分支包含那次 merge 才算數。〔推得〕新造成的已知矛盾用 D459 的比對鍵判斷（phase-1 第 0 步「比對方式同 D459」）。 | [20](cross-cutting/20-storage-identity.md) §2、[21](cross-cutting/21-relations.md) §4 |
+## 2026-12-20（owner 在對話中確認分級統一 review 發現的缺口）
+
+背景：PR #288（D472）的 review 發現：已刪除資源上的 B 級問題怎麼分級、新已知矛盾怎麼對應例子表的列、base 和 merge 結果的檢查預算不同時怎麼比、交接讀不到設定時覆蓋缺口怎麼處理，RFC 沒寫清楚。Claude 提出選項，owner 確認。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D483 | **分級統一的補充**（補充 D472、D482）。(1) **已刪除資源上的 B 級問題一律只警告**，不擋 merge 和 G2；從 D257 的引用問題推廣到名詞型別自己矛盾、決策表的值不合型別、例子列缺值、constrains、guard 等；復原後回到 error。(2) **比對新已知矛盾時用列 ID**：診斷位置裡例子表的列索引換成列 ID 再比，merge 和 D459 的 `preExisting` 一起；診斷本身的 path 不變。(3) **檢查預算沒用完才比**：base 或 merge 結果任一邊有預算用完而沒查到的例子表，那張表的矛盾不算「新造成的」，只擋 G2（理由同抽樣反例只擋 G2）。(4) **交接讀不到 Workspace 設定或設定不合法時，覆蓋缺口照預設不擋 G2**，readiness 帶一則說明設定讀不到的提醒；不合法的設定本身由 validate 擋 merge。 | [21](cross-cutting/21-relations.md) §4、[20](cross-cutting/20-storage-identity.md) §2 |
 
 ## 既有、可以重用的決策
 
