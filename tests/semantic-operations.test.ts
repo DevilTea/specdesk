@@ -161,7 +161,7 @@ describe('the operation node (acceptance 1, 2)', () => {
 		]))
 		// 事件不在那份 Lifecycle 裡（B 級）；Lifecycle 已軟刪除只警告。
 		await write(engine, [{ op: 'update', id: op, data: { ...data, outcomes: [{ ...outcomes[0]!, events: [{ lifecycleId: ids['tmp:door'], event: missing }] }, outcomes[1]!, outcomes[2]!] } }], { [op]: await revisionOf(engine, 'operation', op) })
-		expect(pick(await validate(engine), ['operation.'])).toEqual([['error', 'operation.event_missing', file, '/outcomes/0/events/0/event']])
+		expect(pick(await validate(engine), ['operation.event'])).toEqual([['error', 'operation.event_missing', file, '/outcomes/0/events/0/event']])
 		await write(engine, [{ op: 'update', id: op, data }], { [op]: await revisionOf(engine, 'operation', op) })
 		await write(engine, [{ op: 'delete', id: ids['tmp:door']! }], { [ids['tmp:door']!]: await revisionOf(engine, 'lifecycle', ids['tmp:door']!) })
 		expect(pick(await validate(engine), ['operation.'])).toEqual([['warning', 'operation.event_lifecycle_deleted', file, '/outcomes/0/events/0/lifecycleId']])

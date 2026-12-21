@@ -23,6 +23,7 @@ import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from 
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences } from './operation'
+import { operationCompositionFindings } from './operation-composition'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
@@ -271,9 +272,17 @@ function outcomePosition(data: JsonObject, id: string): number | undefined {
 	return position < 0 ? undefined : position
 }
 
-/** 操作的檢查（D489 (3)）：結果觸發的事件的兩層解析（`operation.ts` 的 `operationEventFindings`）。 */
-async function checkOperation(resource: IndexedResource, index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
-	return operationEventFindings(resource.data, id => indexedLifecycle(index, id), { sourceDeleted: resource.deleted, modelOf: lifecycleModelOf }).map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+/**
+ * 操作的檢查：結果觸發的事件的兩層解析（D489 (3)，`operation.ts` 的 `operationEventFindings`），和結果的合成的檢查（D463 (3)，`operation-composition.ts`；
+ * 同一個 ID 有好幾份檔案時只檢查索引裡的第一份）。合成要讀錨在這個操作上的 Rule，所以只看幾個資源的驗證寫到操作時一起讀那些 Rule 和它們的閉包
+ * （{@link SEMANTIC_INDEX_CONTRIBUTORS} 的 `checksReferrers`、`followsReferrers`）。
+ */
+async function checkOperation(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+	const found: ValidationDiagnostic[] = operationEventFindings(resource.data, id => indexedLifecycle(index, id), { sourceDeleted: resource.deleted, modelOf: lifecycleModelOf }).map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+	if (!resource.deleted && fullSemanticCheck('operation', resource).length === 0 && indexWorld(index).operation(resource.id)?.file === resource.file) {
+		for (const finding of await operationCompositionFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index))) found.push({ ...finding, file: resource.file, node: resource.id })
+	}
+	return found
 }
 
 /** 一份索引的公式和 Predicate 看到的 Workspace（每份索引建一次）。 */
@@ -702,7 +711,7 @@ const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticChe
 	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...definedByFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
-	operation: async (resource, index) => checkOperation(resource, index),
+	operation: async (resource, index, context) => checkOperation(resource, index, context),
 })
 
 /**
@@ -727,6 +736,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		extract: (resource: IndexedResource) => extract(kind, resource),
 		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
 		...(kind === 'rule' ? { referrerSource: true } : {}),
+		// 操作的結果的合成（D463 (3)）：要讀錨在它上面的 Rule，和那些 Rule 的決策表讀到的定義。
+		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
 		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),

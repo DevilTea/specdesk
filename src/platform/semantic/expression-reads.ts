@@ -153,6 +153,8 @@ export type EvaluationInput = Readonly<{
 	 * 也從這裡給，key 寫同一種顯示名稱，或 Lifecycle ID（member 時接著 `/` 和 member 的 ID 路徑，用來分開同名的兩份 Lifecycle）。
 	 */
 	states?: Readonly<Record<string, string>>
+	/** 決策表的操作欄（`{ operation: true }`，D489 (2)）的值：操作的 `key`（不分大小寫）或 ID，是那條 Rule 的 condition、permission 錨點錨定的操作之一。 */
+	operation?: string
 	comparisons?: boolean
 }>
 
@@ -302,7 +304,7 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 		const literals: Record<string, unknown> = {}
 		const missing: string[] = []
 		for (const column of compiled.columns) {
-			const value = columnInput(column, world, inputs, states, columnValues.ok ? columnValues.results : new Map())
+			const value = columnInput(column, world, inputs, states, columnValues.ok ? columnValues.results : new Map(), input.operation)
 			if (value === undefined) missing.push(column.display)
 			else literals[compiledName(column.id)] = value
 		}
@@ -311,7 +313,7 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 			continue
 		}
 		if (missing.length > 0) {
-			results.push({ ...head, status: 'failed', code: 'decision_table.input_missing', message: `Give a value for every column: ${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} none (nouns in inputs, Lifecycle columns in states; formula and predicate columns are computed from inputs).` })
+			results.push({ ...head, status: 'failed', code: 'decision_table.input_missing', message: `Give a value for every column: ${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} none (nouns in inputs, Lifecycle columns in states, the operation column in operation; formula and predicate columns are computed from inputs).` })
 			continue
 		}
 		const matched = matchDecisionTable(compiled.handle, literals)
@@ -329,10 +331,15 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 	return { results, ...(outcome.ok && 'comparisons' in outcome && outcome.comparisons ? { comparisons: outcome.comparisons } : {}), diagnostics: [], claim: EVALUATION_CLAIM }
 }
 
-/** 一個欄的 match 輸入（`bedrock/decision` 的字面值）；沒有給值時是 undefined。 */
-function columnInput(column: ResolvedColumn, world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>, states: ReadonlyMap<string, string>, computed: ReadonlyMap<string, EvaluationValue>): unknown {
+/** 一個欄的 match 輸入（`bedrock/decision` 的字面值）；沒有給值時是 undefined。`operation` 是操作欄的值（操作的 `key` 或 ID，D489 (2)）。 */
+function columnInput(column: ResolvedColumn, world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>, states: ReadonlyMap<string, string>, computed: ReadonlyMap<string, EvaluationValue>, operation?: string): unknown {
 	let value: unknown
-	if (column.kind === 'noun') {
+	if (column.kind === 'operation') {
+		if (operation === undefined || column.type.type !== 'enum') return undefined
+		// 操作欄的值域是錨定的操作（enum 的值是操作 ID、傳輸值是 `key`）；`key` 照名稱空間的規則不分大小寫。
+		value = column.type.values.find(item => item.id === operation || nameMatch(item.value) === nameMatch(operation))?.id ?? operation
+	}
+	else if (column.kind === 'noun') {
 		if (!Object.hasOwn(inputs, column.target)) return undefined
 		value = inputs[column.target]
 	}

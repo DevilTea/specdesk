@@ -602,6 +602,7 @@
       "dependency_cycle": "A value depends on itself through nouns computed by definedBy, formulas, predicates or decision tables. Break the loop.",
       "anchor_assume_invalid": "An anchor's assume is not valid: check its shape and references.",
       "anchor_outcome_required": "An anchor on an operation must name its outcome.",
+      "anchor_decided_by_table": "This Rule's decision table has an output of operation outcomes, which decides the outcome of its condition and permission anchors; such an anchor has no predicate or outcome.",
       "effect_invalid": "This effect is not valid: its outcome must be the outcome of one of this Rule’s effect anchors, and set lists only nouns and their new values.",
       "operation_outcome_duplicate": "Two outcomes of this operation have the same key or code.",
       "operation_event_duplicate": "The same event of the same Lifecycle is listed twice on one outcome.",
@@ -644,6 +645,7 @@
     },
     "decision_table": {
       "gap": "No rule in the decision table answers these inputs.",
+      "outcome_missing": "An outcome the decision table outputs is not an outcome of that row's operation, or is no longer in the operation.",
       "overlap": "More than one rule answers the same inputs in a unique decision table.",
       "contradiction": "The deciding rules give different outputs for the same inputs.",
       "unreachable_rule": "This rule matches no possible input.",
@@ -854,7 +856,12 @@
     "operation": {
       "event_lifecycle_missing": "An event the outcome triggers points to a Lifecycle that does not exist.",
       "event_lifecycle_deleted": "An event the outcome triggers points to a deleted Lifecycle.",
-      "event_missing": "An event the outcome triggers is not a public event of that Lifecycle."
+      "event_missing": "An event the outcome triggers is not a public event of that Lifecycle.",
+      "outcome_not_given": "No condition or permission Rule anchored on this operation gives this failure outcome, so the operation never returns its code.",
+      "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
+      "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
+      "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",
+      "composition_check_incomplete": "The operation has too many outcomes or too large a decision table to compose, so covered outcomes and overlapping Rules were not checked."
     }
   },
   "diagnosticFallback": {
