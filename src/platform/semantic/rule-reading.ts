@@ -85,7 +85,7 @@ async function tableExample(world: ExpressionWorld, source: SemanticSource, data
 	const lifecycles = await loadedLifecycles(source, data)
 	// 存放的欄（來源寫 ID）和選到的規則（值寫 ID）：欄的稱呼、給人看的欄名和狀態的 title 從這裡讀。
 	const stored = isRecord(data.decisionTable) ? data.decisionTable : {}
-	const names = decisionTableColumnNames(stored, world, lifecycles, data.anchors)
+	const names = decisionTableColumnNames(stored, world, lifecycles)
 	const columns = new Map((Array.isArray(stored.inputs) ? stored.inputs.filter(isObject) : []).map(column => [text(column.id), isRecord(column.source) ? column.source : {}]))
 	const storedFirst = Array.isArray(stored.rules) ? stored.rules.filter(isObject).find(rule => rule.id === first.id) : undefined
 	const columnOf = new Map<string, string>()

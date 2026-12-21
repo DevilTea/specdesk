@@ -413,10 +413,10 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				const example = read.data[RULE_DECISION_TABLE_EXAMPLE_FIELD]
 				const exampleRule = isRecord(read.data.decisionTable) && Array.isArray(read.data.decisionTable.rules) ? read.data.decisionTable.rules.find(rule => isRecord(rule) && rule.id === example) : undefined
 				if (isRecord(exampleRule) && typeof exampleRule.key === 'string') data[RULE_DECISION_TABLE_EXAMPLE_FIELD] = exampleRule.key
-				if (options.decisionTableColumns) decisionTableColumns = decisionTableColumnNames(read.data.decisionTable, world, lifecycles, read.data.anchors)
+				if (options.decisionTableColumns) decisionTableColumns = decisionTableColumnNames(read.data.decisionTable, world, lifecycles)
 				if (options.decisionTableCheck) {
 					const report = await ruleDecisionTableReport(read.data, { world, lifecycles: lifecycleDomainResolver(source), rule: id })
-					decisionTableCheck = decisionTableCheckView(report.findings, report.analysis, decisionTableRegionNaming(read.data.decisionTable, world, lifecycles, read.data.anchors))
+					decisionTableCheck = decisionTableCheckView(report.findings, report.analysis, decisionTableRegionNaming(read.data.decisionTable, world, lifecycles))
 				}
 			}
 			// invariant 錨點連到的 Predicate（W-03g1，`anchor-predicate-key-view.ts`）：寫回會解析回同一個 ID 時寫名稱。

@@ -156,11 +156,6 @@ export type IndexContributor = Readonly<{
 	 */
 	checksReferrers?: boolean
 	/**
-	 * 和 {@link checksReferrers} 一起用：{@link check} 也讀引用方再往外的引用（操作的結果的合成要編譯錨在操作上的 Rule 的決策表，D463 (3)）。只看幾個資源的驗證
-	 * 寫到這種資源時，引用它的檔案也沿它們的引用往下讀（決策表的欄引用的公式、名詞和 Lifecycle，內嵌元素再沿閉包往下讀）。
-	 */
-	followsReferrers?: boolean
-	/**
 	 * 這種資源會定義名稱（{@link ContributedResource.names}，例如名詞，F-02）：只看幾個資源的驗證寫到定義名稱的資源時，要掃這種集合的
 	 * 全部檔案找出同名的定義（依內容戳記快取），重複的診斷才和整個 Workspace 的驗證相同。名稱算不算數看定義所在的資源實際上是否已刪除
 	 * （{@link IndexedNode.deleted}，包括 `parent` 已軟刪除）；寫入時的檢查（`src/platform/semantic/names.ts`）用同一個語意。
