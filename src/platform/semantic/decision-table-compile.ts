@@ -24,7 +24,8 @@ export type TypedElement = Readonly<{ id: string; type: ValueType }>
 /** ID 衍生的名稱。 */
 export const compiledName = lifecycleCompiledName
 
-function bedrockType(type: ValueType): DecisionTableType {
+/** 欄或輸出看得到的型別換成 bedrock 的型別（操作的結果的合成也用，`operation-composition.ts`）。 */
+export function bedrockType(type: ValueType): DecisionTableType {
 	switch (type.type) {
 		case 'boolean':
 			return { type: 'boolean' }
@@ -45,7 +46,7 @@ function compileCondition(condition: StoredCondition): DecisionTableCondition {
 	return typeof condition === 'string' && isUuidV7(condition) ? compiledName(condition) : condition
 }
 
-function compileCell(cell: StoredCell): DecisionTableCell {
+export function compileCell(cell: StoredCell): DecisionTableCell {
 	return Array.isArray(cell) ? cell.map(item => compileCondition(item as StoredCondition)) : compileCondition(cell as StoredCondition)
 }
 
