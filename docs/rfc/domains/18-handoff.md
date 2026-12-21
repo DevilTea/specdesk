@@ -142,7 +142,12 @@ ImplementationContext
     - 可用事件表和衍生路徑本身可能很大，摘要只列大小；內容在 `detail: full` 或用 `uri` 讀的時候才帶（`lifecycleViews`，也附假設說明）。
     - `relations` 是帶到它的結構性引用（錨點、決策表條件、`eventPath`、例子表狀態欄，範圍本身是 `scope`），`from` 是持有那些引用的範圍內節點。
     - `anchors` 照 Lifecycle 自己的錨點表列，範圍外的 Rule 也在裡面；那些 Rule 另外列成參照，不算進 `pinned`。
-      - 2026-12-21 補充〔推得：D463 (4)〕：由操作觸發的事件，觸發它的操作上的 condition、permission Rule 也列在那個事件上（D463 (4)：它們算這個事件的 condition Rule）。現況〔實作：#298〕。
+      - 2026-12-21 補充〔推得：D463 (4)〕：由操作觸發的事件，觸發它的操作上的 condition、permission Rule 也列在那個事件上（D463 (4)：它們算這個事件的 condition Rule）；`effect`、`invariant` 錨點不算。現況〔實作：#298〕。
+      - 2026-12-21 補充參照〔推得：D463 (4)〕：整份帶進來的 Lifecycle 的事件由操作觸發時，觸發它的操作（relation `operation.events`，`from` 是那份 Lifecycle）和操作上的 condition、permission Rule（relation `operation.anchor`，`from` 是那個操作）不在範圍裡的也列成參照，不算進 `pinned`。
+        - 依據：W-03h3 的 `lifecycle.anchor`（`from` 是 Lifecycle，指向反方向持有引用的 Rule）的先例；D463 (4)（這些 Rule 算事件的 condition Rule）；上面「`anchors` 列到的 Rule 都讀得到」。
+        - `from` 可以是只列參照的操作（操作在範圍外時，它上面的 Rule 的 `from` 指向這個參照）。沒有 Rule 的觸發操作也列：讀者從它知道這個事件由操作觸發，D463 (4) 之後這種事件不再寫 `guards[]`。
+        - 現況〔實作：#298〕。
+    - `assumptions` 在推出的 guard 實際套用時多一句〔推得：D405 (3)、D463 (4)〕：被操作觸發的事件只在觸發它的操作的 condition、permission Rule 選到觸發的結果（包括經過 `whenUnavailable` 換過來的結果）時發生，操作的參數不固定（[11](11-semantic-spec.md) §7.4）。現況〔實作：#298〕：產品的常數 `DERIVED_GUARD_ASSUMPTION`，接在決策表 guard 的那一句後面。
     - `diagnostics` 是 validate 對那份 Lifecycle 的全部診斷，位置用 key 檢視的寫法；`readiness` 的項目維持 ID 的寫法（豁免的綁定用 ID，D337）。
 - **Lifecycle 的 digest**〔共識：D323〕：上面 `lifecycles[].digest` 在 D323 之後以行為的投影計算（結構和 ID），不含說明和 `key`；只改說明照樣不會讓交接過期。
   - 投影包含元素上的旗標（發動者、條件事件、中斷、過渡步驟、必要標示）和 `fold`，所以改這些會讓交接過期〔共識：D339〕。`derivedPaths`、`enabled` 這些分析結果照 D337 用 ID 衍生的名稱算出，改 `key` 時以 ID 表示的路徑和表格不變（顯示的 key 跟著改），和 digest 一致〔推得：D337〕。
