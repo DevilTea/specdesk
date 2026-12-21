@@ -15,8 +15,8 @@ import { isDecisionScalar, MAX_ENUM_VALUES, NOUN_TYPE_INVALID, validateNounType,
  * ```text
  * decisionTable: {
  *   id, key, title?,
- *   inputs:  [{ id, source: { noun } | { formula } | { predicate } | { lifecycleId, member? } }],
- *   outputs: [{ id, key, title?, type: <純量型別> | { noun } }],
+ *   inputs:  [{ id, source: { noun } | { formula } | { predicate } | { output } | { lifecycleId, member? } | { operation: true } }],
+ *   outputs: [{ id, key, title?, type: <純量型別> | { noun } | { outcome: true } }],
  *   hitPolicy: unique | first | deny-overrides, deny?: { output: <輸出 ID>, values },
  *   rules:   [{ id, key, title?, when?: { <欄 ID>: <儲存格> }, then: { <輸出 ID>: <值> }, why?: <片段陣列> }],
  *   infeasible?: [{ id, when, why: <片段陣列> }],
@@ -28,6 +28,8 @@ import { isDecisionScalar, MAX_ENUM_VALUES, NOUN_TYPE_INVALID, validateNounType,
  *   11 §7.2）。沒有表格自己寫的 domain；一張表不能有兩個欄指向同一個來源。欄沒有自己的 `key`，顯示用來源的名稱（實作細節，
  *   `decision-table-key-view.ts`）。
  * - **輸出**的 `type` 直接寫純量型別（直接寫的 enum 照名詞 enum 的寫法，值是帶 ID 的元素，D358），或 `{ noun }` 沿用純量名詞的型別。
+ * - **操作欄和結果的輸出**（D463、D489 (2)）：`{ operation: true }` 欄的儲存格存操作 ID，`{ outcome: true }` 輸出的值存結果 ID；值只能是這條 Rule 的
+ *   condition、permission 錨點錨定的操作和它們的結果，和錨點的對照（寫入拒絕）在 `operation-table.ts`，結果是不是那一列的操作的要讀操作才知道（validate 的 error）。
  * - **儲存格**：boolean 寫 `true`、`false`；enum 和 Lifecycle 欄存 enum 值或狀態的 ID；數值寫十進位字串，或區間
  *   `{ gt | gte, lt | lte }`（一邊或兩邊）；都可以寫成陣列表示聯集。數值是欄的來源型別的值，單位就是來源的單位，不另外寫（D359）。
  *   `then`、`deny.values`、`guards[].values` 的值寫法和單一的儲存格相同。
@@ -73,8 +75,11 @@ export type StoredColumnSource =
 	/** 另一張決策表的輸出（D468）：值域是那個輸出的型別，循環是 B 級。 */
 	| Readonly<{ output: string }>
 	| Readonly<{ lifecycleId: string; member?: readonly string[] }>
+	/** 操作欄（D463、D489 (2)）：值是這條 Rule 的 condition、permission 錨點錨定的操作（存操作 ID）。 */
+	| Readonly<{ operation: true }>
 export type StoredColumn = Readonly<{ id: string; source: StoredColumnSource }>
-export type StoredOutputType = StoredScalarType | Readonly<{ noun: string }>
+/** `{ outcome: true }`：值是操作的結果（存結果 ID，D489 (2)）。 */
+export type StoredOutputType = StoredScalarType | Readonly<{ noun: string }> | Readonly<{ outcome: true }>
 export type StoredOutput = Readonly<{ id: string; key: string; title?: string; type: StoredOutputType }>
 export type StoredInterval = Readonly<{ gt?: string; gte?: string; lt?: string; lte?: string }>
 export type StoredCondition = boolean | string | StoredInterval
@@ -98,9 +103,10 @@ export type StoredDecisionTable = Readonly<{
 }>
 
 /** 欄的來源種類。 */
-export type ColumnSourceKind = 'noun' | 'formula' | 'predicate' | 'output' | 'lifecycle'
+export type ColumnSourceKind = 'noun' | 'formula' | 'predicate' | 'output' | 'lifecycle' | 'operation'
 
 export function columnSourceKind(source: StoredColumnSource): ColumnSourceKind {
+	if (Object.hasOwn(source, 'operation')) return 'operation'
 	if (Object.hasOwn(source, 'lifecycleId')) return 'lifecycle'
 	if (Object.hasOwn(source, 'noun')) return 'noun'
 	if (Object.hasOwn(source, 'formula')) return 'formula'
@@ -108,10 +114,21 @@ export function columnSourceKind(source: StoredColumnSource): ColumnSourceKind {
 	return 'predicate'
 }
 
-/** 欄的來源指向的 ID（名詞、公式、Predicate、決策表輸出的 ID；Lifecycle 是 `lifecycleId`）。 */
+/** 欄的來源指向的 ID（名詞、公式、Predicate、決策表輸出的 ID；Lifecycle 是 `lifecycleId`；操作欄沒有目標，是空字串）。 */
 export function columnSourceTarget(source: StoredColumnSource): string {
 	const record = source as Readonly<Record<string, unknown>>
+	if (Object.hasOwn(record, 'operation')) return ''
 	return String(record.lifecycleId ?? record.noun ?? record.formula ?? record.predicate ?? record.output)
+}
+
+/** 操作欄的來源 `{ operation: true }`（D489 (2)）。 */
+export function isOperationSource(source: unknown): boolean {
+	return isRecord(source) && Object.keys(source).length === 1 && source.operation === true
+}
+
+/** 結果的輸出型別 `{ outcome: true }`（D489 (2)）。 */
+export function isOutcomeType(type: unknown): boolean {
+	return isRecord(type) && Object.keys(type).length === 1 && type.outcome === true
 }
 
 /** 判斷「兩個欄同一個來源」用的字串。 */
@@ -308,7 +325,8 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 
 	// 欄：來源是四種之一、不重複。
 	const columns = new Map<string, ValueType | undefined>()
-	const lifecycleColumns = new Set<string>()
+	/** 儲存格只能寫元素 ID 的欄：Lifecycle 欄（狀態 ID）和操作欄（操作 ID）。 */
+	const lifecycleColumns = new Map<string, 'lifecycle' | 'operation'>()
 	const sources = new Map<string, string>()
 	for (const [index, item] of list(value, 'inputs', at, add, DECISION_TABLE_MAX_INPUTS).entries()) {
 		const path = jsonPointer(jsonPointer(at, 'inputs'), index)
@@ -327,13 +345,15 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 		if (isUuidV7(item.id)) {
 			const kind = columnSourceKind(source)
 			columns.set(item.id, typed && (kind === 'formula' || kind === 'predicate') ? local.get(columnSourceTarget(source)) : undefined)
-			if (kind === 'lifecycle') lifecycleColumns.add(item.id)
+			if (kind === 'lifecycle' || kind === 'operation') lifecycleColumns.set(item.id, kind)
 		}
 	}
 	if (Array.isArray(value.inputs) && value.inputs.length === 0) add(jsonPointer(at, 'inputs'), 'A decision table has at least one input column (11 §8).')
 
-	// 輸出：`key` 不重複；型別直接寫純量型別或 `{ noun }`。
+	// 輸出：`key` 不重複；型別直接寫純量型別、`{ noun }` 或 `{ outcome: true }`。
 	const outputs = new Map<string, ValueType | undefined>()
+	/** 結果的輸出（D489 (2)）：值只能寫結果 ID。 */
+	const outcomeOutputs = new Set<string>()
 	const outputKeys = new Map<string, string>()
 	for (const [index, item] of list(value, 'outputs', at, add, DECISION_TABLE_MAX_OUTPUTS).entries()) {
 		const path = jsonPointer(jsonPointer(at, 'outputs'), index)
@@ -352,6 +372,7 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 		titleField(item, path, add)
 		const type = outputType(item.type, jsonPointer(path, 'type'), add, claim, scope)
 		if (isUuidV7(item.id)) outputs.set(item.id, typed ? type : undefined)
+		if (isUuidV7(item.id) && isOutcomeType(item.type)) outcomeOutputs.add(item.id)
 	}
 	if (Array.isArray(value.outputs) && value.outputs.length === 0) add(jsonPointer(at, 'outputs'), 'A decision table has at least one output (11 §8).')
 
@@ -363,7 +384,7 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 	if (Object.hasOwn(value, 'deny')) {
 		const path = jsonPointer(at, 'deny')
 		if (hitPolicy !== 'deny-overrides') add(path, 'deny belongs only to a deny-overrides table (11 §8).')
-		else outputValues(value.deny, path, ['output', 'values'], outputs, add, true)
+		else outputValues(value.deny, path, ['output', 'values'], outputs, add, true, outcomeOutputs)
 	}
 
 	// 不可能的組合和規則。
@@ -399,7 +420,7 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 		}
 		titleField(item, path, add)
 		if (item.when !== undefined) when(item.when, jsonPointer(path, 'when'), columns, lifecycleColumns, add)
-		then(item.then, jsonPointer(path, 'then'), outputs, add)
+		then(item.then, jsonPointer(path, 'then'), outputs, add, outcomeOutputs)
 		if (Object.hasOwn(item, 'why')) issues.push(...validateFragments(item.why, jsonPointer(path, 'why'), 'why'))
 	}
 
@@ -410,7 +431,7 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 				add(path, 'A guard is { event, output, values } (11 §8).')
 				continue
 			}
-			outputValues(item, path, ['event', 'output', 'values'], outputs, add, false)
+			outputValues(item, path, ['event', 'output', 'values'], outputs, add, false, outcomeOutputs)
 			if (!isUuidV7(item.event)) add(jsonPointer(path, 'event'), `${JSON.stringify(item.event)} is not an element ID: a guard names the conditional event by its element ID (D323); write_semantic_nodes also takes the event key and stores the ID.`)
 		}
 	}
@@ -505,7 +526,7 @@ export function decisionTableSize(table: Readonly<Record<string, unknown>>): Rea
 }
 
 /** 一個 `when`：key 是這張表的欄；每一格的條件寫法正確（Lifecycle 欄只能寫狀態 ID）；欄的型別看得出來時合型別。 */
-function when(raw: unknown, path: string, known: ReadonlyMap<string, ValueType | undefined>, lifecycle: ReadonlySet<string>, add: Add): void {
+function when(raw: unknown, path: string, known: ReadonlyMap<string, ValueType | undefined>, lifecycle: ReadonlyMap<string, 'lifecycle' | 'operation'>, add: Add): void {
 	if (!isRecord(raw)) {
 		add(path, 'when maps input column IDs to a cell (11 §8).')
 		return
@@ -516,7 +537,7 @@ function when(raw: unknown, path: string, known: ReadonlyMap<string, ValueType |
 			add(cellAt, `${column} is not an input column of this table (11 §8).`)
 			continue
 		}
-		if (!cellShape(cell, cellAt, add, lifecycle.has(column))) continue
+		if (!cellShape(cell, cellAt, add, lifecycle.get(column))) continue
 		const type = known.get(column)
 		if (type) for (const problem of cellProblems(cell, type, cellAt)) add(problem.path, `${problem.message} (11 §8).`)
 	}
@@ -557,7 +578,13 @@ function titleField(value: Record<string, unknown>, path: string, add: Add): voi
 /** 欄的來源：`{ noun }`、`{ formula }`、`{ predicate }`、`{ output }`（定義、決策表輸出的內部 ID，D468），或 `{ lifecycleId, member? }`。 */
 function sourceOf(value: unknown, path: string, add: Add): StoredColumnSource | undefined {
 	if (!isRecord(value)) {
-		add(path, 'source is { noun }, { formula }, { predicate }, { output } or { lifecycleId, member? } (11 §8, D468).')
+		add(path, 'source is { noun }, { formula }, { predicate }, { output }, { lifecycleId, member? } or { operation: true } (11 §8, D468, D489).')
+		return undefined
+	}
+	// 操作欄（D463、D489 (2)）：值是這條 Rule 錨定的操作，存操作 ID；和錨點的對照在 `operation-table.ts`。
+	if (Object.hasOwn(value, 'operation')) {
+		if (isOperationSource(value)) return value as StoredColumnSource
+		add(path, 'An operation column is { operation: true } alone: its values are the operations this Rule anchors as condition or permission (11 §7.3, D489).')
 		return undefined
 	}
 	if (Object.hasOwn(value, 'lifecycleId')) {
@@ -576,7 +603,7 @@ function sourceOf(value: unknown, path: string, add: Add): StoredColumnSource | 
 	}
 	const kinds = ['noun', 'formula', 'predicate', 'output'].filter(kind => Object.hasOwn(value, kind))
 	if (kinds.length !== 1 || Object.keys(value).length !== 1) {
-		add(path, 'source is exactly one of { noun }, { formula }, { predicate }, { output }, or { lifecycleId, member? } (11 §8, D468).')
+		add(path, 'source is exactly one of { noun }, { formula }, { predicate }, { output }, { lifecycleId, member? } or { operation: true } (11 §8, D468, D489).')
 		return undefined
 	}
 	const target = value[kinds[0]!]
@@ -589,6 +616,11 @@ function sourceOf(value: unknown, path: string, add: Add): StoredColumnSource | 
 
 /** 輸出的型別：純量型別（直接寫的 enum 的值是帶 ID 的元素），或 `{ noun: <名詞 ID> }`。看得出型別時回傳。 */
 function outputType(value: unknown, path: string, add: Add, claim: (id: unknown, at: string) => void, scope: CheckScope): ValueType | undefined {
+	// 結果的輸出（D489 (2)）：值存結果 ID，型別要讀操作才知道（`decision-table-check.ts`）。
+	if (isRecord(value) && Object.hasOwn(value, 'outcome')) {
+		if (!isOutcomeType(value)) add(path, 'An output of operation outcomes is { outcome: true } alone (11 §7.3, D489).')
+		return undefined
+	}
 	if (isRecord(value) && Object.hasOwn(value, 'noun')) {
 		if (Object.keys(value).length !== 1) add(path, 'A type taken from a noun is { noun: <noun ID> } alone (11 §8).')
 		else if (!isUuidV7(value.noun)) add(jsonPointer(path, 'noun'), 'noun is the internal ID (a lowercase UUIDv7) of a scalar noun (D324).')
@@ -607,8 +639,8 @@ function outputType(value: unknown, path: string, add: Add, claim: (id: unknown,
 	return problems.length === 0 ? value as unknown as DecisionScalarType : undefined
 }
 
-/** 一格的寫法（不看型別）：單一的值或區間，或不空、不巢狀的陣列。Lifecycle 欄只能寫狀態 ID。回傳寫法是否正確。 */
-function cellShape(cell: unknown, at: string, add: Add, lifecycle: boolean): boolean {
+/** 一格的寫法（不看型別）：單一的值或區間，或不空、不巢狀的陣列。Lifecycle 欄只能寫狀態 ID，操作欄只能寫操作 ID。回傳寫法是否正確。 */
+function cellShape(cell: unknown, at: string, add: Add, lifecycle: 'lifecycle' | 'operation' | undefined): boolean {
 	let ok = true
 	if (Array.isArray(cell)) {
 		if (cell.length === 0) {
@@ -629,7 +661,9 @@ function cellShape(cell: unknown, at: string, add: Add, lifecycle: boolean): boo
 		}
 		else if (lifecycle) {
 			if (!isUuidV7(item)) {
-				add(path, `${JSON.stringify(item)} is not an element ID: a Lifecycle column names states by their element IDs (D323); write_semantic_nodes also takes the state key and stores the ID.`)
+				add(path, lifecycle === 'lifecycle'
+					? `${JSON.stringify(item)} is not an element ID: a Lifecycle column names states by their element IDs (D323); write_semantic_nodes also takes the state key and stores the ID.`
+					: `${JSON.stringify(item)} is not an internal ID: an operation column names operations by their IDs (D489); write_semantic_nodes also takes the operation key and stores the ID.`)
 				ok = false
 			}
 		}
@@ -681,6 +715,10 @@ function intervalShape(value: Record<string, unknown>, at: string, add: Add): bo
 	return ok
 }
 
+function outcomeValueMessage(value: unknown): string {
+	return `${JSON.stringify(value)} is not an element ID: an output of operation outcomes stores the outcome's ID (D489); write_semantic_nodes also takes the outcome key and stores the ID.`
+}
+
 /** 一個值（不看型別）的寫法。 */
 function valueShape(value: unknown, at: string, add: Add): boolean {
 	if (atomShape(value)) return true
@@ -689,7 +727,7 @@ function valueShape(value: unknown, at: string, add: Add): boolean {
 }
 
 /** 一個 `then`：每個輸出都有一個值，不引用不存在的輸出；輸出的型別看得出來時合型別（包括範圍，11 §8〔推得：D241、D250〕）。 */
-function then(value: unknown, path: string, outputs: ReadonlyMap<string, ValueType | undefined>, add: Add): void {
+function then(value: unknown, path: string, outputs: ReadonlyMap<string, ValueType | undefined>, add: Add, outcomes: ReadonlySet<string>): void {
 	if (value === undefined) {
 		add(path, 'then is required: a value for every output (11 §8).')
 		return
@@ -705,6 +743,10 @@ function then(value: unknown, path: string, outputs: ReadonlyMap<string, ValueTy
 			continue
 		}
 		if (!valueShape(entry, at, add)) continue
+		if (outcomes.has(output) && !isUuidV7(entry)) {
+			add(at, outcomeValueMessage(entry))
+			continue
+		}
 		const type = outputs.get(output)
 		const problem = type ? valueProblem(entry, type, true) : undefined
 		if (problem) add(at, `${problem} (11 §8).`)
@@ -715,7 +757,7 @@ function then(value: unknown, path: string, outputs: ReadonlyMap<string, ValueTy
 }
 
 /** `{ output, values }`（deny）或 `{ event, output, values }`（guard）：輸出存在；值合輸出的型別（看得出來時）。 */
-function outputValues(value: unknown, path: string, allowed: readonly string[], outputs: ReadonlyMap<string, ValueType | undefined>, add: Add, emptyAllowed: boolean): void {
+function outputValues(value: unknown, path: string, allowed: readonly string[], outputs: ReadonlyMap<string, ValueType | undefined>, add: Add, emptyAllowed: boolean, outcomes: ReadonlySet<string>): void {
 	if (!isRecord(value)) {
 		add(path, `This is an object with ${allowed.join(', ')} (11 §8).`)
 		return
@@ -731,6 +773,10 @@ function outputValues(value: unknown, path: string, allowed: readonly string[], 
 	const type = known ? outputs.get(value.output as string) : undefined
 	for (const [index, item] of value.values.entries()) {
 		if (!valueShape(item, jsonPointer(at, index), add)) continue
+		if (known && outcomes.has(value.output as string) && !isUuidV7(item)) {
+			add(jsonPointer(at, index), outcomeValueMessage(item))
+			continue
+		}
 		const problem = type ? valueProblem(item, type, true) : undefined
 		if (problem) add(jsonPointer(at, index), `${problem} (11 §8).`)
 	}
@@ -750,7 +796,7 @@ export function normalizeDecisionTable(table: StoredDecisionTable): JsonObject {
 	const cell = (value: StoredCell): unknown => Array.isArray(value) ? value.map(item => condition(item as StoredCondition)) : condition(value as StoredCondition)
 	const when = (value: StoredWhen | undefined) => value && Object.fromEntries(Object.entries(value).map(([column, entry]) => [column, cell(entry)]))
 	const type = (value: StoredOutputType): unknown => {
-		if (Object.hasOwn(value, 'noun')) return value
+		if (Object.hasOwn(value, 'noun') || Object.hasOwn(value, 'outcome')) return value
 		const copy: Record<string, unknown> = { ...value }
 		for (const key of ['min', 'max']) if (isDecimalString(copy[key])) copy[key] = canonicalExpressionDecimal(copy[key] as string)
 		return copy

@@ -185,6 +185,8 @@ export const DANGLING_LINK_CODES: ReadonlySet<string> = new Set([
 	'anchor.operation_missing',
 	'anchor.operation_deleted',
 	'anchor.outcome_missing',
+	// 決策表的結果的輸出（D489 (2)）：值是那一列的操作已經沒有的結果，和錨點的 `outcome` 一樣是失效的關聯。
+	'decision_table.outcome_missing',
 	'operation.event_lifecycle_missing',
 	'operation.event_lifecycle_deleted',
 	'operation.event_missing',

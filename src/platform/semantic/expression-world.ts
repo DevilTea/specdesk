@@ -6,6 +6,7 @@ import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution
 import { identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, nounTypeElements, refReferences, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
+import { operationOutcomes, type StoredOutcome } from './operation'
 import { RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -40,6 +41,12 @@ export type WorldStateDomain =
 	| Readonly<{ status: 'lifecycle_missing' }>
 	| Readonly<{ status: 'member_missing'; deleted: boolean; reason: string }>
 
+/** 一個操作（D463）：存放的內容和自己的刪除標記。決策表的操作欄、結果的輸出和操作的結果的合成讀它（D489 (2)、D463 (3)）。 */
+export type WorldOperation = Readonly<{ id: string; data: JsonObject; deleted: boolean; outcomes: readonly StoredOutcome[]; file?: string }>
+
+/** 一個操作的結果和持有它的操作。 */
+export type WorldOutcome = Readonly<{ outcome: StoredOutcome; operation: string }>
+
 /** 一個 enum 值：持有它的名詞或公式（直接寫的 enum），以及它的傳輸值。 */
 export type WorldEnumValue = Readonly<{ id: string; value: string; holder: Readonly<{ kind: 'noun' | 'formula' | 'decisionTable'; id: string }>; field?: string }>
 
@@ -55,6 +62,8 @@ export class ExpressionWorld {
 	private readonly tableMap = new Map<string, WorldDecisionTable>()
 	/** Lifecycle（D463 (2) 的 `{ state, in }` 讀它的狀態）：模型第一次用到時才建。 */
 	private readonly lifecycleMap = new Map<string, { deleted: boolean; data: JsonObject; model?: LifecycleModel | null }>()
+	private readonly operationMap = new Map<string, WorldOperation>()
+	private readonly outcomeMap = new Map<string, WorldOutcome>()
 	private table?: NameTable
 
 	/**
@@ -81,6 +90,11 @@ export class ExpressionWorld {
 			}
 			else if (resource.kind === 'feature' && !this.featureDeleted.has(resource.id)) this.featureDeleted.set(resource.id, resource.deleted)
 			else if (resource.kind === 'lifecycle' && !this.lifecycleMap.has(resource.id)) this.lifecycleMap.set(resource.id, { deleted: resource.deleted, data: resource.data })
+			else if (resource.kind === 'operation' && !this.operationMap.has(resource.id)) {
+				const outcomes = operationOutcomes(resource.data)
+				this.operationMap.set(resource.id, { id: resource.id, data: resource.data, deleted: resource.deleted, outcomes, ...(resource.file ? { file: resource.file } : {}) })
+				for (const outcome of outcomes) if (!this.outcomeMap.has(outcome.id)) this.outcomeMap.set(outcome.id, { outcome, operation: resource.id })
+			}
 		}
 		// 集合的 `of` 要指到 enum 名詞（D466）、ref 的 `list` 要指到有識別欄位的 list 名詞（D467）：指錯的名詞的型別換不成 bedrock 的型別，當成沒有合法的
 		// 型別（validate 另外報，`setOfIssue`、`refIssue`）。ref 指到的名詞自己沒有合法的型別時也一樣，所以一直拿掉到沒有變化為止。
@@ -176,6 +190,16 @@ export class ExpressionWorld {
 
 	rule(id: string): WorldResource | undefined {
 		return this.ruleMap.get(id)
+	}
+
+	/** 一個操作（不在這個來源裡時是 undefined）。 */
+	operation(id: string): WorldOperation | undefined {
+		return this.operationMap.get(id)
+	}
+
+	/** 一個結果和持有它的操作（結果的元素 ID 在整個 Workspace 不重複，20 §7）。 */
+	outcome(id: string): WorldOutcome | undefined {
+		return this.outcomeMap.get(id)
 	}
 
 	definition(id: string): WorldDefinition | undefined {
@@ -276,9 +300,9 @@ export class ExpressionWorld {
  */
 export async function worldFromSource(source: SemanticSource, skipped: string[] = []): Promise<ExpressionWorld> {
 	const resources: WorldResource[] = []
-	const directories: Readonly<Record<string, string>> = { noun: 'semantic/nouns', rule: 'semantic/rules', feature: 'semantic/features', lifecycle: 'semantic/lifecycles' }
-	// Lifecycle：`{ state, in }`（D463 (2)）讀它的狀態。
-	for (const kind of ['noun', 'rule', 'feature', 'lifecycle']) {
+	const directories: Readonly<Record<string, string>> = { noun: 'semantic/nouns', rule: 'semantic/rules', feature: 'semantic/features', lifecycle: 'semantic/lifecycles', operation: 'semantic/operations' }
+	// Lifecycle：`{ state, in }`（D463 (2)）讀它的狀態。操作：決策表的操作欄和結果的輸出（D489 (2)）。
+	for (const kind of ['noun', 'rule', 'feature', 'lifecycle', 'operation']) {
 		const collection = source.collection(kind)
 		for (const id of await collection.ids()) {
 			try {

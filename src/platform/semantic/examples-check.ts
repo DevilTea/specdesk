@@ -863,7 +863,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const upstream = new Set<string>()
 			const attempted = new Set<string>()
 			for (const column of (await compiled(table)).compiled?.columns ?? []) {
-				if (column.kind === 'noun' || column.kind === 'lifecycle' || column.kind === 'output') continue
+				if (column.kind === 'noun' || column.kind === 'lifecycle' || column.kind === 'output' || column.kind === 'operation') continue
 				// 表的欄是上游：不符時無法判斷是欄的計算錯還是表錯（owner 2026-12-19 確認）。
 				const trace = traceOf(column.target, NO_DEFINITIONS)
 				for (const key of trace.upstream) upstream.add(key)
@@ -898,6 +898,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					}
 					value = 'stored' in computed ? computed.stored : computed.value
 				}
+				// 操作欄（D489 (2)）：例子列不給是哪一個操作，算這一列沒給。
+				else if (column.kind === 'operation') value = undefined
 				else if (column.kind === 'lifecycle') {
 					const member = (sources.get(column.id) as Readonly<{ member?: readonly string[] }> | undefined)?.member
 					if (eventPath && column.target === eventPath.lifecycleId) value = snapshot?.find(state => sameMember(state.member, member))?.state
