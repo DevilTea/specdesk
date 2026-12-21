@@ -27,8 +27,11 @@ import { nounsReadBy } from './examples-check'
  * - **事件不可用時換結果**（{@link resolveUnavailable}，D463 (3)、D493 (2)）：結果的事件有任何一個不可用，整個結果換成不可用的事件的 `whenUnavailable` 裡在
  *   `outcomes` 順序最前面的，原本的事件全部不發生；換成的結果的事件也不可用時照同一條規則再換，遇到循環求不出。可不可用定不下來（候選的快照有的可用、有的不可用）時，
  *   只有不影響換成哪個結果時才算得出，否則求不出（D455 (1)「求不出值」）。
- * - **事件在可達的快照不可用又沒有 `whenUnavailable`**（{@link operationAvailabilityFindings}，D463 (3)）：未完成，報在操作的那個事件上。同一個結果 `creates` 這份
- *   Lifecycle 時，它的事件從初始狀態判斷（D493 (3)），不看其他可達的快照。
+ * - **同一份 Lifecycle 的好幾個事件依序判斷**（{@link sequenceAvailability}，D494）：一個結果對同一份 Lifecycle 觸發的事件照 `events` 的順序走，第一個在操作之前的
+ *   快照判斷，後面的在前一個走完的快照判斷；不同的 Lifecycle 各自從操作之前的快照判斷。走到不可用的事件就停：同一份 Lifecycle 後面的事件沒有快照可以判斷，不算進
+ *   「好幾個不可用」（D494、D493 (2) 之後的推得）。
+ * - **事件在可達的快照不可用又沒有 `whenUnavailable`**（{@link operationAvailabilityFindings}，D463 (3)）：未完成，報在操作的那個事件上。同樣依序判斷（D494）：
+ *   從每個可達的快照照 `events` 的順序走，走到這個事件時不可用才報。同一個結果 `creates` 這份 Lifecycle 時從初始狀態開始走（D493 (3)），不看其他可達的快照。
  */
 
 /** 可達的一個快照：狀態 key（編譯名稱）、葉子狀態，以及每個可用的公開事件（元素 ID）走到的快照（列的位置）。 */
@@ -89,15 +92,33 @@ export function candidateRows(reach: Extract<LifecycleReach, { status: 'complete
 	return reach.rows.flatMap((row, at) => (given.exact !== true || row.states.length === states.length) && states.every(item => row.states.some(state => state.state === item.state && sameMember(state.member, item.member))) ? [at] : [])
 }
 
-export type EventAvailability = Readonly<{ status: 'available' | 'unavailable' } | { status: 'unknown'; reason: string; incomplete?: true }>
+/** 一個事件可不可用：`notReached` 是同一份 Lifecycle 前面的事件已經不可用，這個事件沒有快照可以判斷（D494）。 */
+export type EventAvailability = Readonly<{ status: 'available' | 'unavailable' | 'notReached' } | { status: 'unknown'; reason: string; incomplete?: true }>
 
-/** 一個事件在這些快照上可不可用：全部可用、全部不可用，或定不下來（沒有候選的快照也算定不下來）。 */
-export function availabilityAt(reach: Extract<LifecycleReach, { status: 'complete' }>, rows: readonly number[], event: string, describe: () => string): EventAvailability {
-	if (rows.length === 0) return { status: 'unknown', reason: `no reachable state of the Lifecycle matches ${describe()}` }
-	const enabled = rows.filter(at => reach.rows[at]!.next.has(event)).length
-	if (enabled === rows.length) return { status: 'available' }
-	if (enabled === 0) return { status: 'unavailable' }
-	return { status: 'unknown', reason: `the event is available in some of the states ${describe()} allows and not in others` }
+/** 從一個快照照順序走這些事件：第一個不可用的事件的位置（全部可用時是事件的個數）。 */
+function firstUnavailable(reach: Extract<LifecycleReach, { status: 'complete' }>, start: number, events: readonly string[]): number {
+	let at = start
+	for (const [position, event] of events.entries()) {
+		const next = reach.rows[at]!.next.get(event)
+		if (next === undefined) return position
+		at = next
+	}
+	return events.length
+}
+
+/**
+ * 一個結果對同一份 Lifecycle 觸發的事件（照 `events` 的順序）在這些候選快照上依序判斷（D494）：每個候選快照各自從頭走，事件在每個候選都走得到而且可用是可用、
+ * 在每個候選都剛好走到它不可用是不可用、每個候選都在它前面就停下是 `notReached`，其他是定不下來（沒有候選的快照也算定不下來）。
+ */
+export function sequenceAvailability(reach: Extract<LifecycleReach, { status: 'complete' }>, rows: readonly number[], events: readonly string[], describe: () => string): readonly EventAvailability[] {
+	if (rows.length === 0) return events.map(() => ({ status: 'unknown', reason: `no reachable state of the Lifecycle matches ${describe()}` }))
+	const stops = rows.map(start => firstUnavailable(reach, start, events))
+	return events.map((_, position) => {
+		if (stops.every(stop => stop > position)) return { status: 'available' }
+		if (stops.every(stop => stop === position)) return { status: 'unavailable' }
+		if (stops.every(stop => stop < position)) return { status: 'notReached' }
+		return { status: 'unknown', reason: position === 0 ? `the event is available in some of the states ${describe()} allows and not in others` : `after the events before it, the event is available in some of the states ${describe()} allows and not in others` }
+	})
 }
 
 /** 照順序觸發這些事件之後的快照（每個事件在每個快照都要可用；不可用的快照略過）。 */
@@ -144,13 +165,29 @@ export function lifecycleTriggers(world: ExpressionWorld, lifecycleId: string): 
 	return index.get(lifecycleId) ?? new Map()
 }
 
-/** 用 `condition` 或 `permission` 錨在這個操作上、實際上沒有刪除的 Rule（依 `world.rules()` 的順序；一條 Rule 的每種錨點一筆）。 */
-export function operationConditionRules(world: ExpressionWorld, operationId: string): readonly Readonly<{ rule: string; kind: 'condition' | 'permission' }>[] {
-	return world.rules().flatMap((rule) => {
-		if (world.ruleDeleted(rule.id)) return []
-		const kinds = new Set(anchorsOf(rule.data).flatMap(anchor => isOperationAnchor(anchor) && anchor.operationId === operationId && (anchor.kind === 'condition' || anchor.kind === 'permission') ? [anchor.kind] : []))
-		return [...kinds].map(kind => ({ rule: rule.id, kind }))
-	})
+type ConditionRule = Readonly<{ rule: string; kind: 'condition' | 'permission' }>
+
+const conditionRuleIndexes = new WeakMap<ExpressionWorld, ReadonlyMap<string, readonly ConditionRule[]>>()
+
+/** 用 `condition` 或 `permission` 錨在這個操作上、實際上沒有刪除的 Rule（依 `world.rules()` 的順序；一條 Rule 的每種錨點一筆；每份世界建一次索引）。 */
+export function operationConditionRules(world: ExpressionWorld, operationId: string): readonly ConditionRule[] {
+	let index = conditionRuleIndexes.get(world)
+	if (!index) {
+		const built = new Map<string, ConditionRule[]>()
+		for (const rule of world.rules()) {
+			if (world.ruleDeleted(rule.id)) continue
+			const seen = new Set<string>()
+			for (const anchor of anchorsOf(rule.data)) {
+				if (!isOperationAnchor(anchor) || (anchor.kind !== 'condition' && anchor.kind !== 'permission')) continue
+				const key = `${anchor.operationId}\u0000${anchor.kind}`
+				if (seen.has(key)) continue
+				seen.add(key)
+				built.set(anchor.operationId, [...built.get(anchor.operationId) ?? [], { rule: rule.id, kind: anchor.kind }])
+			}
+		}
+		conditionRuleIndexes.set(world, index = built)
+	}
+	return index.get(operationId) ?? []
 }
 
 /** 這個操作有沒有沒刪除的 Rule 用 `condition` 或 `permission` 錨在它上面（D463 (4)：它們算被觸發的條件事件的 condition Rule）。 */
@@ -162,10 +199,10 @@ export function operationHasConditionRules(world: ExpressionWorld, operationId: 
 export type ResolvedOutcome = Readonly<{ id: string; replaced: readonly string[] }> | Readonly<{ reason: string; incomplete?: true }>
 
 /**
- * 事件不可用時換結果（D463 (3)、D493 (2)，見檔頭）。`availability` 回答一個結果的一個事件在操作之前的快照上可不可用（同一個結果 `creates` 那份 Lifecycle 時從初始狀態
- * 判斷，由呼叫端決定）。
+ * 事件不可用時換結果（D463 (3)、D493 (2)，見檔頭）。`availability` 回答一個結果的每個事件（和 `events` 同一個順序）可不可用：同一份 Lifecycle 的事件依序判斷
+ * （{@link sequenceAvailability}，D494），同一個結果 `creates` 那份 Lifecycle 時從初始狀態開始，由呼叫端決定。
  */
-export function resolveUnavailable(operation: WorldOperation, start: string, availability: (outcome: StoredOutcome, event: StoredOutcomeEvent) => EventAvailability, eventName: (event: StoredOutcomeEvent) => string): ResolvedOutcome {
+export function resolveUnavailable(operation: WorldOperation, start: string, availability: (outcome: StoredOutcome) => readonly EventAvailability[], eventName: (event: StoredOutcomeEvent) => string): ResolvedOutcome {
 	const order = new Map(operation.outcomes.map((outcome, at) => [outcome.id, at]))
 	const keyOf = (id: string) => operation.outcomes.find(outcome => outcome.id === id)?.key ?? id
 	const visited: string[] = []
@@ -177,8 +214,9 @@ export function resolveUnavailable(operation: WorldOperation, start: string, ava
 		if (!outcome) return { reason: `the outcome ${current} is not an outcome of the operation` }
 		const unavailable: StoredOutcomeEvent[] = []
 		const unknown: { event: StoredOutcomeEvent; reason: string; incomplete?: true }[] = []
-		for (const event of outcome.events ?? []) {
-			const found = availability(outcome, event)
+		const statuses = availability(outcome)
+		for (const [position, event] of (outcome.events ?? []).entries()) {
+			const found = statuses[position]!
 			if (found.status === 'unavailable') unavailable.push(event)
 			else if (found.status === 'unknown') unknown.push({ event, reason: found.reason, ...(found.incomplete ? { incomplete: true as const } : {}) })
 		}
@@ -197,43 +235,67 @@ export function resolveUnavailable(operation: WorldOperation, start: string, ava
 export type AvailabilityFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; target?: string }>
 
 /**
- * 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)：未完成），位置是那個事件 `/outcomes/<i>/events/<j>`。同一個結果 `creates` 這份 Lifecycle 時從初始狀態判斷
- * （D493 (3)）。Lifecycle 不存在、已軟刪除、內容不合法或事件不是公開事件時不看（結構的檢查另外報）；可用事件表超過檢查預算時是檢查沒有完成
- * （`operation.event_check_incomplete`）。操作已軟刪除時不檢查。
+ * 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)：未完成），位置是那個事件 `/outcomes/<i>/events/<j>`。同一個結果對同一份 Lifecycle 的事件依序判斷（D494）：
+ * 從每個可達的快照（同一個結果 `creates` 這份 Lifecycle 時只從初始狀態，D493 (3)）照 `events` 的順序走，走到這個事件時不可用才報；前面的事件已經不可用時停下，
+ * 後面的不判斷。Lifecycle 不存在、已軟刪除、內容不合法時不看（結構的檢查另外報，例如 `operation.event_lifecycle_missing`）；事件不是公開事件時，從它開始的事件
+ * 不看。可用事件表超過檢查預算時是檢查沒有完成（`operation.event_check_incomplete`）。操作已軟刪除時不檢查。
  */
 export function operationAvailabilityFindings(world: ExpressionWorld, operationId: string): readonly AvailabilityFinding[] {
 	const operation = world.operation(operationId)
 	if (!operation || operation.deleted) return []
-	const findings: AvailabilityFinding[] = []
+	const findings: Readonly<{ order: readonly [number, number]; finding: AvailabilityFinding }>[] = []
 	const list = Array.isArray(operation.data.outcomes) ? operation.data.outcomes : []
 	for (const [index, raw] of list.entries()) {
 		if (!isRecord(raw) || !Array.isArray(raw.events)) continue
 		const outcome = operation.outcomes.find(item => item.id === raw.id)
 		if (!outcome) continue
+		// 同一份 Lifecycle 的事件照順序分組（D494）。
+		const groups = new Map<string, { position: number; event: string; handled: boolean }[]>()
 		for (const [position, event] of raw.events.entries()) {
-			if (!isRecord(event) || typeof event.lifecycleId !== 'string' || typeof event.event !== 'string' || Object.hasOwn(event, 'whenUnavailable')) continue
-			const lifecycle = world.lifecycle(event.lifecycleId)
+			if (!isRecord(event) || typeof event.lifecycleId !== 'string' || typeof event.event !== 'string') continue
+			groups.set(event.lifecycleId, [...groups.get(event.lifecycleId) ?? [], { position, event: event.event, handled: Object.hasOwn(event, 'whenUnavailable') }])
+		}
+		for (const [lifecycleId, all] of groups) {
+			const lifecycle = world.lifecycle(lifecycleId)
 			const model = lifecycle?.model
-			if (!lifecycle || lifecycle.deleted || !model || !model.publicEvents.has(event.event)) continue
-			const path = `/outcomes/${index}/events/${position}`
-			const shown = model.eventKey(event.event) ?? event.event
+			if (!lifecycle || lifecycle.deleted || !model) continue
+			const stop = all.findIndex(item => !model.publicEvents.has(item.event))
+			const events = stop < 0 ? all : all.slice(0, stop)
+			if (events.length === 0 || events.every(item => item.handled)) continue
+			const path = (item: { position: number }) => `/outcomes/${index}/events/${item.position}`
+			const shown = (event: string) => model.eventKey(event) ?? event
 			const reach = lifecycleReach(model)
 			if (reach.status === 'invalid') continue
 			if (reach.status === 'incomplete') {
-				findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'operation.event_check_incomplete', path, target: event.lifecycleId, message: `Whether ${shown} is available in every reachable state of the Lifecycle ${event.lifecycleId} was not checked: listing its reachable states went over the check budget (11 §7.4, D421, D463).` })
+				for (const item of events) if (!item.handled) findings.push({ order: [index, item.position], finding: { level: 'advisory', kind: 'checkIncomplete', code: 'operation.event_check_incomplete', path: path(item), target: lifecycleId, message: `Whether ${shown(item.event)} is available in every reachable state of the Lifecycle ${lifecycleId} was not checked: listing its reachable states went over the check budget (11 §7.4, D421, D463).` } })
 				continue
 			}
-			const created = outcome.creates === event.lifecycleId
-			const rows = created ? [0] : reach.rows.map((_, at) => at)
-			const blocked = rows.find(at => !reach.rows[at]!.next.has(event.event as string))
-			if (blocked === undefined) continue
-			const where = reach.rows[blocked]!.keys.map(key => model.displayCompiledState(key)).join(', ')
-			findings.push({ level: 'advisory', kind: 'unfinished', code: 'operation.event_unavailable_unhandled', path, target: event.lifecycleId, message: created
-				? `The outcome ${outcome.key} creates a subject of the Lifecycle ${event.lifecycleId} and triggers ${shown}, which is not available in its initial state (${where}), and the event has no whenUnavailable; give it whenUnavailable (a failure outcome of this operation), or trigger an event the initial state allows (11 §7.4, D463, D493).`
-				: `The outcome ${outcome.key} triggers ${shown}, which is not available in the reachable state ${where} of the Lifecycle ${event.lifecycleId}, and the event has no whenUnavailable; give it whenUnavailable (the failure outcome the operation returns then), or change the Lifecycle (11 §7.4, D463).` })
+			const created = outcome.creates === lifecycleId
+			// 每個事件第一個不可用的地方：走到它時的快照。
+			const blocked = new Map<number, number>()
+			for (const start of created ? [0] : reach.rows.map((_, at) => at)) {
+				let at = start
+				for (const [step, item] of events.entries()) {
+					const next = reach.rows[at]!.next.get(item.event)
+					if (next === undefined) {
+						if (!blocked.has(step)) blocked.set(step, at)
+						break
+					}
+					at = next
+				}
+			}
+			for (const [step, item] of events.entries()) {
+				const at = blocked.get(step)
+				if (at === undefined || item.handled) continue
+				const where = reach.rows[at]!.keys.map(key => model.displayCompiledState(key)).join(', ')
+				const after = step === 0 ? '' : ` after ${events.slice(0, step).map(entry => shown(entry.event)).join(', ')} (events of one Lifecycle are taken in order, D494)`
+				findings.push({ order: [index, item.position], finding: { level: 'advisory', kind: 'unfinished', code: 'operation.event_unavailable_unhandled', path: path(item), target: lifecycleId, message: created
+					? `The outcome ${outcome.key} creates a subject of the Lifecycle ${lifecycleId} and triggers ${shown(item.event)}, which is not available in the state ${where} it reaches from its initial state${after}, and the event has no whenUnavailable; give it whenUnavailable (a failure outcome of this operation), or trigger events the initial state allows (11 §7.4, D463, D493).`
+					: `The outcome ${outcome.key} triggers ${shown(item.event)}, which is not available in the reachable state ${where} of the Lifecycle ${lifecycleId}${after}, and the event has no whenUnavailable; give it whenUnavailable (the failure outcome the operation returns then), or change the Lifecycle (11 §7.4, D463).` } })
+			}
 		}
 	}
-	return findings
+	return findings.sort((left, right) => left.order[0] - right.order[0] || left.order[1] - right.order[1]).map(item => item.finding)
 }
 
 /** 推出的 guard 的一個變數（和 guard 抽象的變數同一種 key：`<kind>\u0000<target>`，另一份 Lifecycle 的狀態再加 `\u0000<member>`）。 */
@@ -257,7 +319,18 @@ export const guardVariableKey = (kind: string, target: string, member?: readonly
  * 決策表輸出、由定義算出的名詞的欄（讀什麼不知道時也投影掉，只會放寬）。只有文字的錨點的欄留下，是 guard 抽象裡一個固定的 boolean 變數（D493 之後的推得）。
  * 一個觸發的操作的合成算不出時整份是 `incomplete`。`nouns` 是每個事件的區域讀到的名詞（遞移），guard 讀的值被操作改掉的提醒用。
  */
-export async function derivedGuards(world: ExpressionWorld, lifecycleId: string, lifecycles: LifecycleDomainResolver): Promise<DerivedGuards> {
+const derivedCache = new WeakMap<ExpressionWorld, Map<string, Promise<DerivedGuards>>>()
+
+export function derivedGuards(world: ExpressionWorld, lifecycleId: string, lifecycles: LifecycleDomainResolver): Promise<DerivedGuards> {
+	// 每份世界、每份 Lifecycle 算一次（validate 的 guard 抽象和每個 Scenario 共用）；同一份世界的 Lifecycle 值域都從同一個來源解析。
+	let perWorld = derivedCache.get(world)
+	if (!perWorld) derivedCache.set(world, perWorld = new Map())
+	let found = perWorld.get(lifecycleId)
+	if (!found) perWorld.set(lifecycleId, found = computeDerivedGuards(world, lifecycleId, lifecycles))
+	return found
+}
+
+async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string, lifecycles: LifecycleDomainResolver): Promise<DerivedGuards> {
 	const triggers = lifecycleTriggers(world, lifecycleId)
 	const regions = new Map<string, StoredRegion>()
 	const variables = new Map<string, DerivedVariable>()

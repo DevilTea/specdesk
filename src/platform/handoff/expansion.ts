@@ -6,6 +6,7 @@ import { valueDependencies } from '../semantic/expression-impact'
 import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
 import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_OPERATION_RELATION, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
 import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
+import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { compareRules } from '../semantic/rule-rank'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../semantic/schema'
 
@@ -31,6 +32,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  * 指到的 Lifecycle 整份帶進來（{@link HandoffExpansion.lifecycles}，不切片）〔狀態欄：推得 D250、D354〕；範圍是 Lifecycle 時它自己也在裡面。
  * 到這裡為止，不從 Lifecycle 再往外走：錨定在它上面的範圍外 Rule 只列參照（relation 是 {@link LIFECYCLE_ANCHOR_RELATION}，`from` 是那份
  * Lifecycle），這樣 `lifecycles[].anchors` 列到的 Rule 都讀得到〔推得：18 §2.1 的 `anchors` 是「每個轉換、狀態錨定的 Rule」，Lifecycle 整份帶〕。
+ * 由操作觸發的事件，`anchors` 也列觸發它的操作上的 condition、permission Rule（D463 (4)）：觸發的操作（relation 是 `operation.events`，`from` 是那份
+ * Lifecycle）和那些 Rule（relation 是 {@link OPERATION_ANCHOR_RELATION}，`from` 是操作）同樣列參照〔推得：D463 (4)、18 §2.1〕。
  * 片段引用（statement、步驟、決策表的理由）指到的 Lifecycle 照舊只列參照（D324）。
  *
  * **定義沿依賴遞移**（W-03h3；18 §2.1〔共識：D362〕）：範圍內節點引用的名詞、公式、Predicate 和決策表，連同它們依賴的定義，遞移展開定義本身
@@ -397,6 +400,11 @@ class Expansion {
 		// 錨定在帶進來的 Lifecycle 上的範圍外 Rule：`lifecycles[].anchors` 會列到，這裡列參照。
 		for (const id of lifecycles.keys()) {
 			for (const rule of this.referrers(id, ANCHOR_RELATION, 'rule')) if (!this.has(rule) && this.live(rule, 'rule')) refer(rule, 'rule', LIFECYCLE_ANCHOR_RELATION, id)
+			// 由操作觸發的事件（D463 (4)）：`lifecycles[].anchors` 也列觸發它的操作上的 condition、permission Rule，操作和那些 Rule 列參照（操作展開成定義時下面拿掉）。
+			for (const operation of new Set([...lifecycleTriggers(world, id).values()].flat().map(item => item.operation))) {
+				refer(operation, 'operation', OPERATION_EVENTS_RELATION, id)
+				for (const item of operationConditionRules(world, operation)) if (!this.has(item.rule) && this.live(item.rule, 'rule')) refer(item.rule, 'rule', OPERATION_ANCHOR_RELATION, operation)
+			}
 		}
 		// 展開的名詞的 `definition` 文字引用的目標只列參照（18 §2.1）。引用到自己或別的展開的名詞時，下面會從參照拿掉。
 		for (const [id, entry] of definitions) {

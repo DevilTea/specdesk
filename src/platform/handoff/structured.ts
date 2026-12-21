@@ -7,7 +7,7 @@ import { DECISION_TABLE_ASSUMPTIONS, decisionTableAssumptions, EXAMPLE_VALUES_AS
 import { deriveLifecyclePaths, type DerivedCoverage, type DerivedPathsStatus } from '../semantic/derived-paths'
 import { directDependencies, tableDependencies } from '../semantic/expression-impact'
 import { definitionText } from '../semantic/expression-compile'
-import { GUARD_ABSTRACTION_ASSUMPTION, type GuardAbstraction } from '../semantic/guard-abstraction'
+import type { GuardAbstraction } from '../semantic/guard-abstraction'
 import { nounView } from '../semantic/expression-reads'
 import type { FragmentDisplay } from '../semantic/fragment-display'
 import { indexWorld } from '../semantic/index-contributors'
@@ -179,9 +179,9 @@ function stateName(model: LifecycleModel | undefined, key: string): string {
 	return model.displayState({ ...(member.length > 0 ? { member } : {}), state: at < 0 ? key : key.slice(at + 1) })
 }
 
-/** Lifecycle 的假設說明：guard 抽象做完時加上它的假設。 */
+/** Lifecycle 的假設說明：guard 抽象做完時加上它的假設（有由操作推出的 guard 時另外一句，`guard-abstraction.ts`）。 */
 function lifecycleAssumptions(guards: GuardAbstraction | undefined): readonly string[] {
-	return guards?.applied ? [...LIFECYCLE_ANALYSIS_ASSUMPTIONS, GUARD_ABSTRACTION_ASSUMPTION] : LIFECYCLE_ANALYSIS_ASSUMPTIONS
+	return guards?.applied ? [...LIFECYCLE_ANALYSIS_ASSUMPTIONS, ...guards.assumptions] : LIFECYCLE_ANALYSIS_ASSUMPTIONS
 }
 
 /** 每個 assertion 元素在 guard 之下的結論（一個元素有好幾筆時取最差的，和 {@link lifecycleAssertionStatuses} 相同）。 */
