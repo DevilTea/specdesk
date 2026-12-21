@@ -233,18 +233,23 @@ export function resolveUnavailable(operation: WorldOperation, start: string, ava
 	}
 }
 
-/** 操作之前一份 Lifecycle 可能的快照（`given` 是依據，訊息用），或定不下來的原因（`incomplete` 是超過檢查預算）。 */
-export type BeforeCandidates = Readonly<{ reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; given: string }> | Readonly<{ reason: string; incomplete?: true }>
+/**
+ * 操作之前一份 Lifecycle 可能的快照（`given` 是依據，`describe` 寫出一部分候選快照的狀態，都是訊息用），或定不下來的原因（`incomplete` 是超過檢查預算）。
+ */
+export type BeforeCandidates = Readonly<{ reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; given: string; describe: (rows: readonly number[]) => string }> | Readonly<{ reason: string; incomplete?: true }>
 
 /**
  * 從操作之前的候選快照換結果（D493 (2)、D494）：`before` 給一份 Lifecycle 的候選快照（`created` 是同一個結果 `creates` 它）。先把所有候選一起判斷；
  * 有事件在一部分候選可用、一部分不可用而求不出時，把那份 Lifecycle 的候選照這個結果的事件停下的位置分成幾份，每一份各自再換（每個候選快照各自算出換成的結果），
- * 全部換成同一個結果時算得出（`replaced` 是各份經過的結果合起來），換成不同的結果時求不出。
+ * 全部換成同一個結果時算得出（`replaced` 是各份經過的結果合起來），換成不同的結果時求不出。一份換成和前面不同的結果、或一份求不出時就停，不再算後面的；
+ * 一份求不出時（例如遇到循環）訊息寫出是哪些候選狀態。
  */
 export function resolveFromCandidates(operation: WorldOperation, start: string, before: (lifecycleId: string, created: boolean) => BeforeCandidates, eventName: (event: StoredOutcomeEvent) => string): ResolvedOutcome {
 	const keyOf = (id: string) => operation.outcomes.find(outcome => outcome.id === id)?.key ?? id
-	const solve = (restricted: ReadonlyMap<string, readonly number[]>): ResolvedOutcome => {
-		let split: Readonly<{ key: string; reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; events: readonly string[]; given: string; mixed: StoredOutcomeEvent }> | undefined
+	/** `disagree`：候選換成不同的結果。這個原因對整組候選都成立，往上不加「哪些候選狀態」。 */
+	type Solved = ResolvedOutcome | Readonly<{ reason: string; disagree: true }>
+	const solve = (restricted: ReadonlyMap<string, readonly number[]>): Solved => {
+		let split: Readonly<{ key: string; reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; events: readonly string[]; given: string; describe: (rows: readonly number[]) => string; mixed: StoredOutcomeEvent }> | undefined
 		const availability = (outcome: StoredOutcome): readonly EventAvailability[] => {
 			const events = outcome.events ?? []
 			const statuses: EventAvailability[] = events.map(() => ({ status: 'available' }))
@@ -260,7 +265,7 @@ export function resolveFromCandidates(operation: WorldOperation, start: string, 
 					const names = positions.map(at => events[at]!.event)
 					results = sequenceAvailability(found.reach, rows, names, () => found.given)
 					const mixed = results.findIndex(item => item.status === 'unknown')
-					if (split === undefined && rows.length > 1 && mixed >= 0) split = { key, reach: found.reach, rows, events: names, given: found.given, mixed: events[positions[mixed]!]! }
+					if (split === undefined && rows.length > 1 && mixed >= 0) split = { key, reach: found.reach, rows, events: names, given: found.given, describe: found.describe, mixed: events[positions[mixed]!]! }
 				}
 				positions.forEach((at, step) => statuses[at] = results[step]!)
 			}
@@ -268,20 +273,25 @@ export function resolveFromCandidates(operation: WorldOperation, start: string, 
 		}
 		const resolved = resolveUnavailable(operation, start, availability, eventName)
 		if ('id' in resolved || !split) return resolved
-		const { key, reach, rows, events, given, mixed } = split
+		const { key, reach, rows, events, given, describe, mixed } = split
 		const parts = new Map<number, number[]>()
 		for (const row of rows) {
 			const stop = firstUnavailable(reach, row, events)
 			parts.set(stop, [...parts.get(stop) ?? [], row])
 		}
-		const results = [...parts.values()].map(part => solve(new Map([...restricted, [key, part]])))
-		const failed = results.find(item => !('id' in item))
-		if (failed) return failed
-		const ids = [...new Set(results.map(item => (item as Extract<ResolvedOutcome, { id: string }>).id))]
-		if (ids.length > 1) return { reason: `${eventName(mixed)} is available in some of the states ${given} allows and not in others, and the outcome then is ${ids.map(keyOf).join(' or ')} (D493 (2), D494)` }
-		return { id: ids[0]!, replaced: [...new Set(results.flatMap(item => (item as Extract<ResolvedOutcome, { id: string }>).replaced))] }
+		let found: string | undefined
+		const replaced = new Set<string>()
+		for (const part of parts.values()) {
+			const result = solve(new Map([...restricted, [key, part]]))
+			if (!('id' in result)) return 'disagree' in result ? result : { ...result, reason: `from ${describe(part)}, some of the states ${given} allows: ${result.reason}` }
+			if (found !== undefined && result.id !== found) return { reason: `${eventName(mixed)} is available in some of the states ${given} allows and not in others, and the outcome then is ${keyOf(found)} or ${keyOf(result.id)} (D493 (2), D494)`, disagree: true }
+			found = result.id
+			for (const id of result.replaced) replaced.add(id)
+		}
+		return { id: found!, replaced: [...replaced] }
 	}
-	return solve(new Map())
+	const solved = solve(new Map())
+	return 'disagree' in solved ? { reason: solved.reason } : solved
 }
 
 export type AvailabilityFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; target?: string }>

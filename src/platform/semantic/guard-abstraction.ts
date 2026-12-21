@@ -209,7 +209,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 				const own = keys.flatMap(key => variableOf(key) ?? [])
 				for (const variable of own) for (const box of region) if (Object.hasOwn(box, variable.key)) variable.conditions.push(box[variable.key]!)
 				const collapsed = await collapseRegion(region, own, limits.combinations, budget)
-				if (collapsed === 'over') return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while folding the values only ${model.eventKey(event) ?? event} reads, checked 0 combinations)`)
+				if (typeof collapsed === 'object') return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while folding the values only ${model.eventKey(event) ?? event} reads into one, after checking ${collapsed.checked} of their ${collapsed.total} combinations)`)
 				if (collapsed === 'always') continue
 				if (collapsed === 'never') {
 					derivedOf.set(name, { region: [], selfMembers: derived.selfMembers, numeric: new Set() })
@@ -443,11 +443,15 @@ type CollapseBudget = { work: number; readonly limit: number; yielded: number }
  * 區域裡和區域外的值都有時（`both`）併成一個 boolean 變數，組合數從那些變數的組合數降到 2，分析結果相同；每組值都在區域裡（`always`）時事件不受限；
  * 沒有一組值在區域裡（`never`）時事件不會發生。
  * 區域外的值先試幾組便宜的候選（每個變數都取第一個或最後一個等價類、從全取第一個只換一個變數的等價類），找不到再照變數的等價類依序列舉；
- * 組合超過上限時不列舉、不併（undefined，照原本的方式算）。每試一組都算工作量、定時讓出執行緒，超過工作量上限時回 `over`（檢查沒有完成）。
+ * 組合超過上限時不列舉、不併（undefined，照原本的方式算）。每試一組都算工作量、定時讓出執行緒，超過工作量上限時回 `over`（檢查沒有完成），
+ * 帶著試過幾組（`checked`，便宜的候選也算）和那些變數共幾組（`total`），訊息照 D415 寫出。
  */
-async function collapseRegion(region: StoredRegion, own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | 'over' | undefined> {
+async function collapseRegion(region: StoredRegion, own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | Readonly<{ over: true; checked: number; total: number }> | undefined> {
 	for (const variable of own) variable.classes = classesOf(variable)
 	const numeric = new Set(own.filter(variable => isNumeric(variable.type)).map(variable => variable.key))
+	const counts = own.map(variable => variable.classes!.length)
+	const total = counts.reduce((product, count) => product * count, 1)
+	let checked = 0
 	const inRegionAt = (point: ReadonlyMap<string, StoredValue>) => region.some(box => Object.entries(box).every(([key, cell]) => {
 		const value = point.get(key)
 		return value !== undefined && cellHas(cell, value, numeric.has(key))
@@ -456,6 +460,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	const outside = (point: ReadonlyMap<string, StoredValue>): boolean | 'over' => {
 		if (budget.work >= budget.limit) return 'over'
 		budget.work += Math.max(1, region.length)
+		checked++
 		return !inRegionAt(point)
 	}
 	/** 到時間就讓出執行緒（D415 (3)）；沒到時間不 await，每組值不多一個 microtask。 */
@@ -470,7 +475,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	for (const box of region) {
 		if (due()) await pause()
 		const found = outside(pointOf(variable => Object.hasOwn(box, variable.key) ? variable.classes!.find(value => cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
-		if (found === 'over') return 'over'
+		if (found === 'over') return { over: true, checked, total }
 		if (!found) {
 			inside = true
 			break
@@ -486,11 +491,9 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	for (const candidate of candidates) {
 		if (due()) await pause()
 		const found = outside(candidate())
-		if (found === 'over') return 'over'
+		if (found === 'over') return { over: true, checked, total }
 		if (found) return 'both'
 	}
-	const counts = own.map(variable => variable.classes!.length)
-	const total = counts.reduce((product, count) => product * count, 1)
 	if (total > limit) return undefined
 	const position = counts.map(() => 0)
 	for (let n = 0; n < total; n++) {
@@ -502,7 +505,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 		}
 		if (due()) await pause()
 		const found = outside(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!])))
-		if (found === 'over') return 'over'
+		if (found === 'over') return { over: true, checked, total }
 		if (found) return 'both'
 	}
 	return 'always'

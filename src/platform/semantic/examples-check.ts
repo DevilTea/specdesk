@@ -1103,20 +1103,25 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const reach = entry?.model && !entry.deleted ? lifecycleReach(entry.model) : undefined
 			if (!reach || reach.status === 'invalid') found = { reason: `the Lifecycle ${lifecycleId} does not resolve or its model is not valid` }
 			else if (reach.status === 'incomplete') found = { reason: `listing the reachable states of the Lifecycle ${lifecycleId} went over the check budget`, incomplete: true }
-			else if (created) found = { reach, rows: [0], given: 'its initial state (the outcome creates it)' }
 			else {
-				const states: GivenState[] = []
-				for (const [, columnId] of stateColumns) {
-					const info = columns.get(columnId)?.info
-					const value = row.values[columnId]
-					if (info?.target === lifecycleId && typeof value === 'string') states.push({ ...(info.member ? { member: info.member } : {}), state: value })
+				// 一部分候選快照的狀態（訊息用）：每個快照寫出葉子狀態。
+				const model = entry!.model!
+				const describe = (rows: readonly number[]) => `the state${rows.length === 1 ? '' : 's'} ${rows.map(at => reach.rows[at]!.keys.map(key => model.displayCompiledState(key)).join(' + ')).join(', ')} of the Lifecycle ${lifecycleId}`
+				if (created) found = { reach, rows: [0], given: 'its initial state (the outcome creates it)', describe }
+				else {
+					const states: GivenState[] = []
+					for (const [, columnId] of stateColumns) {
+						const info = columns.get(columnId)?.info
+						const value = row.values[columnId]
+						if (info?.target === lifecycleId && typeof value === 'string') states.push({ ...(info.member ? { member: info.member } : {}), state: value })
+					}
+					if (states.length > 0) found = { reach, rows: candidateRows(reach, { states }), given: 'the state columns of this row', describe }
+					else if (eventPath?.lifecycleId === lifecycleId) {
+						const walked = snapshotAt(finalCount)
+						found = walked ? { reach, rows: candidateRows(reach, { states: walked, exact: true }), given: 'the state the eventPath reaches', describe } : { reason: 'the eventPath of the Lifecycle is not walked' }
+					}
+					else found = { reach, rows: reach.rows.map((_, at) => at), given: 'any reachable state (no state column of it, and no eventPath)', describe }
 				}
-				if (states.length > 0) found = { reach, rows: candidateRows(reach, { states }), given: 'the state columns of this row' }
-				else if (eventPath?.lifecycleId === lifecycleId) {
-					const walked = snapshotAt(finalCount)
-					found = walked ? { reach, rows: candidateRows(reach, { states: walked, exact: true }), given: 'the state the eventPath reaches' } : { reason: 'the eventPath of the Lifecycle is not walked' }
-				}
-				else found = { reach, rows: reach.rows.map((_, at) => at), given: 'any reachable state (no state column of it, and no eventPath)' }
 			}
 			beforeMemo.set(memoKey, found)
 			return found

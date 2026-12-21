@@ -13,6 +13,7 @@ import { contradictionScope } from '../src/platform/semantic/contradiction-scope
 import { clearCoverageCaches } from '../src/platform/semantic/coverage'
 import { DERIVED_GUARD_ASSUMPTION, GUARD_ABSTRACTION_ASSUMPTION, guardAbstraction } from '../src/platform/semantic/guard-abstraction'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
+import { resolveFromCandidates } from '../src/platform/semantic/operation-lifecycle'
 import { examplesOf } from '../src/platform/semantic/examples'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -528,9 +529,9 @@ describe('PR #298 review round 1', () => {
 		const built = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f2']!, gitCommit: 'commit-1', threads: async () => [] })
 		const open = built.lifecycles.find(item => item.ref === ids['tmp:door'])!.anchors.find(item => item.on === 'event' && item.name === 'open')!
 		expect(open.rules).toEqual([{ ref: ids['tmp:r1'], kind: 'permission' }])
-		// 列到的 Rule 都讀得到：r1 和觸發 open 的操作列參照。
+		// 列到的 Rule 都讀得到：r1 和觸發 open 的操作列參照；`from` 是持有引用的範圍內節點（18 §2），兩個都是門的 Lifecycle，不是只列參照的操作。
 		const references = new Map(built.references.map(item => [item.ref, item]))
-		expect([references.get(ids['tmp:r1']!)?.kind, references.get(ids['tmp:r1']!)?.relations, references.get(ids['tmp:r1']!)?.from]).toEqual(['rule', ['operation.anchor'], [ids['tmp:open']]])
+		expect([references.get(ids['tmp:r1']!)?.kind, references.get(ids['tmp:r1']!)?.relations, references.get(ids['tmp:r1']!)?.from]).toEqual(['rule', ['operation.anchor'], [ids['tmp:door']]])
 		expect([references.get(ids['tmp:open']!)?.kind, references.get(ids['tmp:open']!)?.relations, references.get(ids['tmp:open']!)?.from]).toEqual(['operation', ['operation.events'], [ids['tmp:door']]])
 	})
 })
@@ -559,7 +560,7 @@ describe('PR #298 review round 2', () => {
 		const { engine, ids } = await workspace(middle(['m0', 'm1', 'm2']))
 		const small = await analyzeGate(engine, ids, { combinations: LIMITS.combinations, work: 20 })
 		expect(guardCodes(small)).toEqual(['lifecycle.guard_check_incomplete'])
-		expect(small.findings.find(item => item.code === 'lifecycle.guard_check_incomplete')!.message).toContain('did not finish within its work budget of 20 (SPECDESK_GUARD_WORK_LIMIT; stopped while folding the values only arm reads')
+		expect(small.findings.find(item => item.code === 'lifecycle.guard_check_incomplete')!.message).toMatch(/did not finish within its work budget of 20 \(SPECDESK_GUARD_WORK_LIMIT; stopped while folding the values only arm reads into one, after checking \d+ of their 8 combinations\)/u)
 		const enough = await analyzeGate(engine, ids)
 		expect([enough.applied, enough.statistics?.combinations]).toEqual([true, 2])
 		// 找區域外的值的工作量算進統計。
@@ -702,5 +703,80 @@ describe('PR #298 review round 2', () => {
 		// 觸發的操作照樣列參照，effect Rule 不列。
 		expect(built.references.map(item => item.ref)).toContain(ids['tmp:open'])
 		expect(built.references.map(item => item.ref)).not.toContain(ids['tmp:fx'])
+	})
+})
+
+describe('PR #298 review round 3', () => {
+	const LIMITS = { combinations: 1_048_576, work: 50_000_000 }
+	const GATE_FIRE = keyViewOf({ subject: { title: '閘', summary: '先上膛再擊發' }, model: { kind: 'fsm', id: 'gate', initial: 'idle', states: { idle: { on: { arm: 'armed' } }, armed: { on: { fire: 'fired' } }, fired: {} } }, events: { fire: { condition: true } } } as never)
+	/** fire 的決策表 guard 永遠不成立：fired 走不到。 */
+	const neverFire: SemanticOperation = { op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '從不擊發。', anchors: [{ lifecycleId: 'tmp:gate', event: 'fire', kind: 'condition' }], decisionTable: { key: 'fireTable', inputs: ['mode'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'b', when: { mode: 'b' }, then: { ok: false } }, { key: 'a', when: { mode: 'a' }, then: { ok: false } }], guards: [{ event: 'fire', output: 'ok', values: [true] }] } } }
+	const analyze = async (engine: Engine, ids: Readonly<Record<string, string>>) => {
+		const index = await indexOf(engine)
+		return guardAbstraction(ids['tmp:gate']!, await stored(engine, 'lifecycle', ids['tmp:gate']!), { world: indexWorld(index), lifecycles: indexLifecycleResolver(index), limits: LIMITS })
+	}
+
+	it('does not name the derived guards for an event whose folded region holds every value (D405 (3), D463 (4))', async () => {
+		// arm 由 armed、refused 兩個結果觸發，refused 由兩條只有文字的 Rule 給出：arm 受限，但併成一個值之後每組值都在區域裡，不套用。
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE_FIRE },
+			{ op: 'create', kind: 'noun', alias: 'tmp:mode', data: noun('mode', { type: 'enum', values: ['a', 'b'] }) },
+			{ op: 'create', kind: 'operation', data: { key: 'armGate', title: '上膛', outcomes: [outcome('armed', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'arm' }] }), outcome('refused', 'failure', { events: [{ lifecycleId: 'tmp:gate', event: 'arm' }] })] } },
+			...['甲', '乙'].map((text): SemanticOperation => ({ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: `上膛的條件${text}。`, anchors: [{ operationId: 'armGate', kind: 'condition', outcome: 'refused' }] } })),
+			neverFire,
+		])
+		const result = await analyze(engine, ids)
+		const unreachable = result.findings.filter(item => item.code === 'lifecycle.state_unreachable_under_guards')
+		expect([result.applied, unreachable.length, result.assumptions]).toEqual([true, 1, [GUARD_ABSTRACTION_ASSUMPTION]])
+		expect(unreachable[0]!.message).toContain('under the decision-table guards no combination')
+		expect(unreachable[0]!.message).not.toContain('derived')
+	})
+
+	it('does not name the derived guards before deriving when every triggered event is free (D405 (3), D463 (4))', async () => {
+		// arm 由沒有 Rule 的操作觸發（不受限）；fire 的表在 mode 改型別之後分析不了，訊息在推出 guard 之前就產生。
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE_FIRE },
+			{ op: 'create', kind: 'noun', alias: 'tmp:mode', data: noun('mode', { type: 'enum', values: ['a', 'b'] }) },
+			{ op: 'create', kind: 'operation', data: { key: 'armGate', title: '上膛', outcomes: [outcome('armed', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'arm' }] })] } },
+			neverFire,
+		])
+		const mode = await stored(engine, 'noun', ids['tmp:mode']!)
+		await write(engine, [{ op: 'update', id: ids['tmp:mode']!, data: { ...mode, type: { type: 'boolean' } } }], { [ids['tmp:mode']!]: await revisionOf(engine, 'noun', ids['tmp:mode']!) })
+		const broken = await analyze(engine, ids)
+		const incomplete = broken.findings.filter(item => item.code === 'lifecycle.guard_check_incomplete')
+		expect(incomplete).toHaveLength(1)
+		expect(incomplete[0]!.message).toContain('under the decision-table guards did not run')
+		expect(incomplete[0]!.message).not.toContain('derived')
+	})
+
+	it('stops resolving the candidate snapshots at the first two that disagree (D493 (2), D494)', () => {
+		// n 份 Lifecycle 各有兩個候選快照：第 0 列 arm 可用，第 1 列不可用。ok 觸發每一份的 arm，不可用時換成 w_i；outcomes 的順序是 ok、w_{n-1}、…、w_0。
+		// 每個候選組合換成的結果不同；全部算完要 2^n 份，第一組不一致就停只要 O(n) 份。
+		const n = 12
+		const reach = { status: 'complete' as const, rows: [{ keys: ['idle'], states: [], next: new Map([['arm', 1]]) }, { keys: ['armed'], states: [], next: new Map() }] }
+		const events = Array.from({ length: n }, (_, at) => ({ lifecycleId: `L${at}`, event: 'arm', whenUnavailable: `w${at}` }))
+		const outcomes = [{ id: 'ok', key: 'ok', code: 'OK', title: 'ok', kind: 'success' as const, changes: [], events }, ...Array.from({ length: n }, (_, at) => n - 1 - at).map(at => ({ id: `w${at}`, key: `w${at}`, code: `W${at}`, title: `w${at}`, kind: 'failure' as const, changes: [] }))]
+		let calls = 0
+		const result = resolveFromCandidates({ id: 'op', data: {}, deleted: false, outcomes }, 'ok', () => {
+			calls++
+			return { reach, rows: [0, 1], given: 'any reachable state', describe: rows => rows.join(',') }
+		}, event => event.event)
+		// 更深一層的候選不一致時，整組候選也不一致：原因照原樣往上，不加「哪些候選狀態」。
+		expect('reason' in result && result.reason).toMatch(/^arm is available in some of the states any reachable state allows and not in others, and the outcome then is ok or w\d+ \(D493 \(2\), D494\)$/u)
+		expect(calls, `${calls} calls`).toBeLessThan(200)
+	})
+
+	it('names the candidate states in which only some of them meet a cycle (D493 (2), D494)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			// idle：arm 可用，結果是 ok；armed、fired：arm 不可用，a、b 互相換（循環）。
+			{ op: 'create', kind: 'operation', alias: 'tmp:loop', data: { key: 'loopArm', title: '循環', outcomes: [outcome('ok', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'a' }] }), outcome('a', 'failure', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'b' }] }), outcome('b', 'failure', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'a' }] })] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario('不知道閘在哪', '做 {{ref:loopArm}}', { inputs: [], expects: [{ outcome: true }], rows: [{ title: '任何狀態', source: 'requirement', values: {}, expect: { outcome: 'ok' } }] }) },
+		])
+		expect(await rowStatuses(engine, ids['tmp:s']!)).toEqual([{ outcome: ['notEvaluable', undefined] }])
+		const found = (await validate(engine)).filter(item => item.code === 'example.not_evaluable')
+		expect(found).toHaveLength(1)
+		expect(found[0]!.message).toContain(`from the states armed, fired of the Lifecycle ${ids['tmp:gate']}, some of the states any reachable state`)
+		expect(found[0]!.message).toContain('a → b → a replace each other')
 	})
 })
