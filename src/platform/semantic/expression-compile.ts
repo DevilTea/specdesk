@@ -1,7 +1,7 @@
-import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { effectReferences, PROPERTY_INVALID, ruleEffects, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
+import { effectReferences, PROPERTY_INVALID, ruleEffects, type RuleEffect, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
@@ -714,29 +714,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
 	const evaluate = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
-		const issues: Diagnostic[] = []
-		const converted: Record<string, unknown> = {}
-		for (const [nounId, value] of Object.entries(inputs)) {
-			// Lifecycle 的狀態（D463 (2)）：key 是 {@link stateInputKey}，值是狀態的元素 ID。
-			const state = closure.states.get(nounId)
-			if (state) {
-				converted[state.name] = typeof value === 'string' && state.states.includes(value) ? lifecycleCompiledName(value) : value
-				continue
-			}
-			// 決策表的輸出（D468）：值照輸出的型別寫，由呼叫端照決策算好給。
-			const output = closure.outputs.has(nounId) ? worldOutputs(world).get(nounId) : undefined
-			if (output?.type) {
-				converted[lifecycleCompiledName(nounId)] = inputValue(world, output.type, value)
-				continue
-			}
-			const noun = world.noun(nounId)
-			// 只當型別讀的名詞（`{ noun }` 型別，D485）和被代換的名詞（D468）一樣不是輸入。
-			if (!noun?.type || !closure.nouns.has(nounId) || closure.typeOnly.has(nounId)) {
-				issues.push({ code: 'expression.input_unexpected', path: `/${nounId}`, message: `${nounId} is not a noun these formulas and predicates read.` })
-				continue
-			}
-			converted[lifecycleCompiledName(nounId)] = inputValue(world, noun.type, value)
-		}
+		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
 		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states)) }
@@ -768,6 +746,115 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		return { ok: true, results, ...(comparisons ? { comparisons } : {}), ...(reads ? { reads } : {}) }
 	}
 	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, evaluate }
+}
+
+/** 求值的輸入（以名詞、輸出 ID 或 {@link stateInputKey} 為 key，照 JSON Schema 寫）換成編譯後的名稱（{@link prepareEvaluation}、{@link prepareEffect} 共用）。 */
+function convertInputs(world: ExpressionWorld, closure: Closure, inputs: Readonly<Record<string, unknown>>): Readonly<{ converted: Record<string, unknown>; issues: readonly Diagnostic[] }> {
+	const issues: Diagnostic[] = []
+	const converted: Record<string, unknown> = {}
+	for (const [nounId, value] of Object.entries(inputs)) {
+		// Lifecycle 的狀態（D463 (2)）：key 是 {@link stateInputKey}，值是狀態的元素 ID。
+		const state = closure.states.get(nounId)
+		if (state) {
+			converted[state.name] = typeof value === 'string' && state.states.includes(value) ? lifecycleCompiledName(value) : value
+			continue
+		}
+		// 決策表的輸出（D468）：值照輸出的型別寫，由呼叫端照決策算好給。
+		const output = closure.outputs.has(nounId) ? worldOutputs(world).get(nounId) : undefined
+		if (output?.type) {
+			converted[lifecycleCompiledName(nounId)] = inputValue(world, output.type, value)
+			continue
+		}
+		const noun = world.noun(nounId)
+		// 只當型別讀的名詞（`{ noun }` 型別，D485）和被代換的名詞（D468）一樣不是輸入。
+		if (!noun?.type || !closure.nouns.has(nounId) || closure.typeOnly.has(nounId)) {
+			issues.push({ code: 'expression.input_unexpected', path: `/${nounId}`, message: `${nounId} is not a noun these formulas and predicates read.` })
+			continue
+		}
+		converted[lifecycleCompiledName(nounId)] = inputValue(world, noun.type, value)
+	}
+	return { converted, issues }
+}
+
+/**
+ * 一筆效果（`expression.effects`，D463）套在一組操作前的值上的結果（例子表的 after，建模擴充第 5 步，D464 (1)）：`applied` 是 `set` 改的名詞算出的操作後的值
+ * （以名詞 ID 為 key，照 JSON Schema 寫：list 的欄位寫 `key`、enum 寫傳輸值）；`discarded` 是算出的值超出名詞的範圍或不符合參照完整性；`failed` 是求不出
+ * （例如除以 0、超過求值的上限，`incomplete`）；`missing` 是缺的輸入。
+ */
+export type EffectApplication =
+	| Readonly<{ status: 'applied'; values: ReadonlyMap<string, unknown> }>
+	| Readonly<{ status: 'discarded'; message: string }>
+	| Readonly<{ status: 'failed'; message: string; incomplete?: true }>
+	| Readonly<{ status: 'missing'; nouns: readonly string[] }>
+
+/**
+ * 編譯一筆效果一次、對很多組輸入套用（例子表的每一列）：和 `effectCompositionFindings` 一樣包成只有 `followUp` 的性質，用 `bedrock/expression` 的
+ * `evaluateExpressionProperty` 算第二組輸入（不改 bedrock；list 名詞的 `map` 每一筆各自算）。`set` 寫了有 `definedBy` 的名詞、引用解析不到或編譯不過時回傳原因。
+ */
+export type PreparedEffect =
+	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; sets: readonly string[]; apply: (inputs: Readonly<Record<string, unknown>>) => EffectApplication }>
+	| Readonly<{ ok: false; reason: string; incomplete?: true }>
+
+export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits): PreparedEffect {
+	const references = effectReferences(effect)
+	const closure = closureOf(world, [], references)
+	if (closure.problems.length > 0) return { ok: false, reason: `its references do not resolve (${closure.problems.map(problem => `${problem.reference.target}: ${problem.reason}`).join('; ')}); validate reports them` }
+	const sets = Object.keys(effect.set)
+	if (sets.some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) return { ok: false, reason: 'it sets a noun computed by its definedBy (effect.set_computed); validate reports it' }
+	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { followUp: effect.set, holds: EFFECT_HOLDS } } })
+	if (!compiled.result.valid) {
+		const incomplete = compiled.result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete')
+		return { ok: false, reason: `it does not compile (${compiled.result.diagnostics.map(diagnostic => compiledNamesToIds(diagnostic.message)).join('; ')})${incomplete ? '' : '; validate reports why'}`, ...(incomplete ? { incomplete: true as const } : {}) }
+	}
+	const handle = compiled.result.data
+	const apply = (inputs: Readonly<Record<string, unknown>>): EffectApplication => {
+		const { converted, issues } = convertInputs(world, closure, inputs)
+		if (issues.length > 0) return { status: 'failed', message: issues.map(issue => issue.message).join('; ') }
+		const result = evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, converted)
+		if (!result.success) {
+			const missing = result.diagnostics.filter(diagnostic => diagnostic.code === 'INPUT_MISSING').flatMap(diagnostic => typeof diagnostic.path[0] === 'string' ? [lifecycleElementIdOfName(diagnostic.path[0]) ?? diagnostic.path[0]] : [])
+			if (missing.length > 0) return { status: 'missing', nouns: missing }
+			return { status: 'failed', message: result.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states).message).join('; '), ...(result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete' || diagnostic.code === 'EVALUATION_LIMIT') ? { incomplete: true as const } : {}) }
+		}
+		if (result.outcome === 'discarded') return { status: 'discarded', message: compiledNamesToIds(result.diagnostic.message) }
+		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${compiledNamesToIds(result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
+		const after = result.followUp ? inputsBack(world, result.followUp) : {}
+		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])) }
+	}
+	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, sets, apply }
+}
+
+/** bedrock 的輸入（ID 衍生的名稱）換回試算輸入的寫法：名詞 ID 為 key，list 的欄位用 `key`，enum 用傳輸值。 */
+export function inputsBack(world: ExpressionWorld, inputs: ExpressionInputs): Readonly<Record<string, unknown>> {
+	const out: Record<string, unknown> = {}
+	for (const [name, value] of Object.entries(inputs)) {
+		const id = lifecycleElementIdOfName(name)
+		const type = id === undefined ? undefined : world.noun(id)?.type
+		out[id ?? name] = type ? valueBack(world, type, value) : value
+	}
+	return out
+}
+
+function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
+	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
+		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值。
+		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => world.setUniverse(scalarType.of)?.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item)
+		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
+		return scalarType.values.find(item => lifecycleCompiledName(item.id) === raw)?.value ?? raw
+	}
+	if (type.type !== 'list') return scalar(type, value)
+	if (!Array.isArray(value)) return value
+	return value.map((item) => {
+		if (!isRecord(item)) return item
+		const row: Record<string, unknown> = {}
+		for (const [name, raw] of Object.entries(item)) {
+			const field = type.fields.find(candidate => lifecycleCompiledName(candidate.id) === name)
+			// ref（D467）的值是對方識別欄位的值。
+			const fieldType = field ? fieldScalarType(field.type, world.lists) : undefined
+			row[field ? field.key : name] = fieldType ? scalar(fieldType, raw) : raw
+		}
+		return row
+	})
 }
 
 /**

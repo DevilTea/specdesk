@@ -1,7 +1,8 @@
 import type { JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
-import { anchorsOf, isLifecycleAnchor } from './anchors'
+import { anchorsOf, isLifecycleAnchor, isOperationAnchor } from './anchors'
 import { ruleBoundaries } from './boundary-coverage'
+import { ruleEffects } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 
 /**
@@ -15,15 +16,21 @@ import type { ExpressionWorld } from './expression-world'
  * - `decision_branch`：Rule 的決策表的每一條規則（分支；規則的元素 ID）。
  * - `guard`：決策表的 guard（路徑上的條件事件要由決策產生），只算這條 Rule 有那個事件的 condition 錨點的（沒有錨點的 guard 不在路徑上檢查）；同一個事件錨在
  *   好幾份 Lifecycle 上時，每份 Lifecycle 各是一個目標。
- * - `invariant_anchor`：invariant 錨點連到 Predicate 時（錨點的位置；狀態路徑上那個位置的結果）。
+ * - `invariant_anchor`：invariant 錨點連到 Predicate 時（錨點的位置；狀態路徑上那個位置的結果）。錨在操作上的 invariant（D463）也是，帶 `operationId`、`outcome`。
+ * - `outcome`：錨在操作上的 `condition`、`permission` 錨點（D464 (1)：每個結果都是主張目標；結果的合成經過的錨點，帶 `operationId`、`outcome`）。輸出結果的決策表
+ *   的分支照舊是 `decision_branch`。
+ * - `effect`：Rule 的每一筆 `expression.effects`（D464 (1)；`outcome` 是它的結果，`effect` 是它在 `effects` 的位置）。
  * 沒有任何目標的 Rule 是 `textOnly`：只有文字的義務，例子檢查不了（沒有建模，或要人工檢查）。
  *
  * **命中**：列實際算到的東西（例子表的一致性檢查，`examples-check.ts`）。公式、Predicate 是列的計算真的讀到它的值（`bedrock/expression` 的 `reads`：`if` 沒走到的
  * 一邊、短路沒算到的引用不算；缺輸入、編譯不過也不算）；門檻是讀到的定義裡實際算到那個比較；決策表分支是 match 時實際決定結果的規則（`bedrock/decision` 的
- * `deciding`），不看輸出碰巧相同；guard 是列的 `eventPath` 走過那個條件事件；invariant 錨點是列在它的範圍裡（依位置進來、求不出 Predicate 而被排除的列不算，D355）。
+ * `deciding`），不看輸出碰巧相同；guard 是列的 `eventPath` 走過那個條件事件；invariant 錨點是列在它的範圍裡（依位置進來、求不出 Predicate 而被排除的列不算，D355）；
+ * 結果的錨點是列的結果合成真的求出它的 Predicate；`effect` 是列的 after 真的套用它。
  *
  * **斷言**（owner 2026-12-19 確認：預期值的計算經過它就算）：列有一個檢查，它的計算經過這個目標。預期欄的公式、Predicate 經過它實際讀到的定義和算到的比較；
  * 預期欄的決策表輸出經過決定結果的分支和表的公式、Predicate 欄；路徑上的 guard 經過 guard 本身和那一刻決定結果的分支；invariant 錨點的 Predicate 本身就是斷言（預期成立）。
+ * 結果欄（D464）經過結果合成的每個錨點和決定結果的分支：預期或算出的結果的錨點（預期成功時是全部錨點）是直接的，其他錨點是上游；after 欄經過算它的 `effect`
+ * （直接）和結果的合成（上游）。
  *
  * **結果的歸屬**（owner 2026-12-19 確認：通過傳給全部，不符只給直接目標）：檢查一致時，經過的每個目標都算通過。不符時，只有直接寫預期值的目標（預期欄的公式或
  * Predicate 和它自己的門檻、決定結果的分支、guard、invariant 錨點和它的 Predicate）算不符；上游經過的定義（被讀到的公式、Predicate 和它們的門檻，表的公式、
@@ -58,6 +65,10 @@ export const exampleTargetKey = Object.freeze({
 	branch: (table: string, branch: string) => `branch\u0000${table}\u0000${branch}`,
 	guard: (table: string, position: number, lifecycleId: string) => `guard\u0000${table}\u0000${position}\u0000${lifecycleId}`,
 	invariant: (anchor: string) => `invariant\u0000${anchor}`,
+	/** 錨在操作上的 `condition`、`permission` 錨點（結果的合成，D464）。 */
+	outcomeAnchor: (rule: string, index: number) => `outcome\u0000${rule}\u0000${index}`,
+	/** Rule 的一筆 `effect`（D464）。 */
+	effect: (rule: string, index: number) => `effect\u0000${rule}\u0000${index}`,
 	/** 只用在 `attempted`、`unchecked`：表的每一個分支。 */
 	table: (table: string) => `table\u0000${table}`,
 })
@@ -71,7 +82,7 @@ export type ExampleTargetResult = 'not_hit' | 'unchecked' | 'unreachable' | Exam
 /** 由弱到強（摘要的順序）。 */
 export const EXAMPLE_TARGET_RESULTS: readonly ExampleTargetResult[] = Object.freeze(['not_hit', 'unchecked', 'unreachable', 'no_expected', 'not_evaluable', 'inconclusive', 'mismatch', 'passed'])
 
-export type ExampleTargetKind = 'formula' | 'predicate' | 'threshold' | 'decision_branch' | 'guard' | 'invariant_anchor'
+export type ExampleTargetKind = 'formula' | 'predicate' | 'threshold' | 'decision_branch' | 'guard' | 'invariant_anchor' | 'outcome' | 'effect'
 
 /** 一個 Scenario 的列對目標的結果：每一種結果的列數（`unchecked` 是沒有檢查、可能碰到它的列），和最多 {@link TARGET_ROW_SAMPLE} 個得出目標結果的列 ID。 */
 export type ExampleTargetScenario = Readonly<{
@@ -102,6 +113,11 @@ export type ExampleTarget = Readonly<{
 	lifecycleId?: string
 	anchor?: number
 	predicate?: string
+	/** 結果的錨點、`effect`、錨在操作上的 invariant：操作和結果（D464）。 */
+	operationId?: string
+	outcome?: string
+	/** `effect` 在 `expression.effects` 的位置。 */
+	effect?: number
 	result: ExampleTargetResult
 	scenarios: readonly ExampleTargetScenario[]
 	/** 通過的公式、Predicate：有列直接寫它的預期值（`direct`），或只是上游經過（`upstream`；文字不寫成它自己的預期值一致）。 */
@@ -280,12 +296,26 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		}
 	}
 	for (const [index, anchor] of anchors.entries()) {
-		if (!isLifecycleAnchor(anchor) || anchor.kind !== 'invariant' || anchor.predicate === undefined) continue
+		// 結果的錨點（D464）：錨在操作上、有 `outcome` 的 condition、permission 錨點。
+		if (isOperationAnchor(anchor) && (anchor.kind === 'condition' || anchor.kind === 'permission') && anchor.outcome !== undefined) {
+			const key = exampleTargetKey.outcomeAnchor(ruleId, index)
+			const outcomeKey = world.outcome(anchor.outcome)?.outcome.key
+			located.push({ kind: 'outcome', path: `/anchors/${index}`, ...(outcomeKey === undefined ? {} : { key: outcomeKey }), anchor: index, operationId: anchor.operationId, outcome: anchor.outcome, ...(anchor.predicate === undefined ? {} : { predicate: anchor.predicate }), direct: key, attempts: [key] })
+			continue
+		}
+		if (anchor.kind !== 'invariant' || anchor.predicate === undefined) continue
 		const anchorKey = `${ruleId}/${index}`
 		if (options.invariantIndexed && !options.invariantIndexed(anchorKey)) continue
 		const key = exampleTargetKey.invariant(anchorKey)
 		const predicateKey = world.keyOf(anchor.predicate)
-		located.push({ kind: 'invariant_anchor', path: `/anchors/${index}`, ...(predicateKey === undefined ? {} : { key: predicateKey }), lifecycleId: anchor.lifecycleId, anchor: index, predicate: anchor.predicate, direct: key, attempts: [key] })
+		const place = isLifecycleAnchor(anchor) ? { lifecycleId: anchor.lifecycleId } : { operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }) }
+		located.push({ kind: 'invariant_anchor', path: `/anchors/${index}`, ...(predicateKey === undefined ? {} : { key: predicateKey }), ...place, anchor: index, predicate: anchor.predicate, direct: key, attempts: [key] })
+	}
+	// `effect`（D464）：Rule 的每一筆效果。
+	for (const effect of ruleEffects(data.expression)) {
+		const key = exampleTargetKey.effect(ruleId, effect.index)
+		const found = world.outcome(effect.outcome)
+		located.push({ kind: 'effect', path: effect.path, ...(found ? { key: found.outcome.key, operationId: found.operation } : {}), outcome: effect.outcome, effect: effect.index, direct: key, attempts: [key] })
 	}
 	const counts = emptyTargetCounts()
 	const perRow = new Map<string, { ref: RowRef; best?: ExampleTargetRowResult }>()

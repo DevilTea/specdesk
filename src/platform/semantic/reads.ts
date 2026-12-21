@@ -30,6 +30,7 @@ import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName, sourceNameTable } from './names'
 import { nounTypeKeyView, refReferences, setReferences } from './noun-type'
+import { operationUnderTest } from './operation-under-test'
 import { DEFINED_BY_FIELD, definedByOf } from './defined-by'
 import { definedByKeyView } from './defined-by-key-view'
 import { compareFeatureRanks, compareRules } from './rule-rank'
@@ -380,9 +381,11 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			const lifecycles = await exampleLifecycles(source, read.data)
 			const rows = await exampleRowResults(read.data, read.deleted, { world, lifecycles, lifecycleDomains: lifecycleDomainResolver(source), fixture: await exampleFixtures(source, read.data) })
 			exampleResults = 'rows' in rows ? { rows: rows.rows } : {}
-			data[EXAMPLES_FIELD] = examplesKeyView(read.data[EXAMPLES_FIELD], world, lifecycles)
-			if (options.examplesColumns) examplesColumns = examplesColumnViews(read.data[EXAMPLES_FIELD], world, lifecycles)
-			const names = examplesColumnNames(read.data[EXAMPLES_FIELD], examplesColumnInfos(read.data[EXAMPLES_FIELD], world, lifecycles))
+			// 受測的操作（D464、D490）：結果欄和 after 欄的稱呼靠它解析。
+			const operation = operationUnderTest(read.data, id => world.operation(id)).id
+			data[EXAMPLES_FIELD] = examplesKeyView(read.data[EXAMPLES_FIELD], world, lifecycles, operation)
+			if (options.examplesColumns) examplesColumns = examplesColumnViews(read.data[EXAMPLES_FIELD], world, lifecycles, operation)
+			const names = examplesColumnNames(read.data[EXAMPLES_FIELD], examplesColumnInfos(read.data[EXAMPLES_FIELD], world, lifecycles, operation))
 			valueText = column => `{{value:${names.get(column) ?? column}}}`
 		}
 		const stepsText = kind === 'scenario' ? scenarioStepsText(read.data, display, valueText) : undefined

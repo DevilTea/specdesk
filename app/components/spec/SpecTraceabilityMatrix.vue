@@ -138,10 +138,10 @@ const targetCounts = (counts: ExampleTargetCounts): string => TARGET_RESULTS.fil
 /** 結果的語氣：通過是成功，不符是錯誤，經證實走不到是中性，其餘是要注意的。顏色之外一定有圖示和文字。 */
 const targetIcon = (result: ExampleTargetResult): string => result === 'passed' ? 'i-lucide-circle-check' : result === 'mismatch' ? 'i-lucide-circle-x' : result === 'unreachable' ? 'i-lucide-info' : 'i-lucide-circle-alert'
 const targetTone = (result: ExampleTargetResult): string => result === 'passed' ? 'text-success' : result === 'mismatch' ? 'text-error' : result === 'unreachable' ? 'text-muted' : 'text-warning'
-/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置；都沒有時寫在 Rule 裡的位置。 */
+/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置，結果的錨點和 `effect` 寫操作和結果的 key；都沒有時寫在 Rule 裡的位置。 */
 function targetName(target: TraceabilityExampleTarget): string {
 	if (target.kind === 'guard') return target.eventKey ?? target.event ?? target.path
-	if (target.kind === 'invariant_anchor') return [target.display, target.key].filter(Boolean).join(' ') || target.path
+	if (target.kind === 'invariant_anchor' || target.kind === 'outcome' || target.kind === 'effect') return [target.display, target.key].filter(Boolean).join(' ') || target.path
 	if (target.kind === 'threshold') return [target.key, target.operator].filter(Boolean).join(' ') || target.path
 	return target.key ?? target.path
 }

@@ -823,7 +823,7 @@
       "value_invalid": "列裡的值和欄不合：型別或小數位數不對、用了別的名詞的列舉值，或清單的欄位不對。",
       "input_out_of_range": "列裡的輸入超出名詞宣告的範圍，例子寫錯了。",
       "fixture_type": "列用的範例資料不是這個欄的名詞的資料。",
-      "mismatch": "列的預期值和公式、Predicate、決策表或 Lifecycle 得到的不同。",
+      "mismatch": "列的預期值和公式、Predicate、決策表或 Lifecycle 得到的不同，或和受測的操作得到的結果、操作後的值不同。",
       "infeasible": "列落在決策表宣告為不可能的組合裡。",
       "not_evaluable": "列的預期值算不出來，例如需要的輸入不是表裡的欄。",
       "decision_gap": "決策表沒有規則處理這一列的組合。",
@@ -831,7 +831,11 @@
       "invariant_violated": "落在不變條件錨點的列，或示範它的規則的情境的列，讓錨點的 Predicate 不成立。",
       "invariant_out_of_scope": "落在不變條件錨點的列算不出錨點的 Predicate，不算進這個錨點的例子。",
       "boundary_uncovered": "門檻的一側或宣告的範圍端點沒有例子列。",
-      "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。"
+      "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。",
+      "operation_multiple": "帶例子表的情境，「動作」步驟指到不只一個操作，看不出受測的是哪一個。",
+      "operation_missing": "結果欄或操作後的值欄沒有受測的操作：沒有「動作」步驟指到操作。",
+      "model_unverifiable": "列的預期結果或操作後的值已經寫出來，但模型算不出來，例如由外部系統決定的結果，或只有文字的效果。",
+      "effect_out_of_range": "輸入都在宣告的範圍內，受測的操作的效果卻把名詞改成超出範圍的值。"
     },
     "formula": {
       "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。",
@@ -2699,7 +2703,9 @@
       "threshold": "門檻",
       "decision_branch": "決策表分支",
       "guard": "條件事件設定",
-      "invariant_anchor": "不變條件錨點"
+      "invariant_anchor": "不變條件錨點",
+      "outcome": "操作結果的條件",
+      "effect": "操作的效果"
     },
     "targetPassed": {
       "formula": "預期值一致",
@@ -2707,7 +2713,9 @@
       "threshold": "經過它的預期值一致",
       "decision_branch": "經過它的預期值一致",
       "guard": "決策表產生這個事件",
-      "invariant_anchor": "Predicate 成立"
+      "invariant_anchor": "Predicate 成立",
+      "outcome": "預期的結果一致",
+      "effect": "預期的操作後的值一致"
     },
     "targetResult": {
       "not_hit": "沒命中",
@@ -2923,6 +2931,7 @@
         "decisionTable_typeNoun": "決策表結果的型別",
         "examples_noun": "例子表的欄",
         "examples_enumValue": "例子表裡的值",
+        "examples_after": "例子表的操作後的值欄",
         "examples_field": "例子表裡的欄位",
         "expression_noun": "公式或 Predicate",
         "expression_list": "公式或 Predicate（當清單讀）",
@@ -2950,7 +2959,8 @@
         "outOfRange": "超出範圍",
         "notEvaluable": "算不出來",
         "gap": "沒有列回答",
-        "incomplete": "沒有算完"
+        "incomplete": "沒有算完",
+        "unverifiable": "已表達、模型不可驗"
       },
       "actual": "算出的值：",
       "reached": "事件序列走到",

@@ -45,7 +45,7 @@ import { validateFragments, type Fragment } from './fragments'
  *   所以存檔一定有三段、同樣的內容存成同樣的位元組；少了 `given` 的存檔（繞過服務）是 error（11 §2〔推得：D331〕）。D331 之前的 `steps[]`（`{ keyword, text }`）不再是欄位，寫了拒絕；繞過服務留下的舊格式檔案
  *   是不合法的內容（validate 的 error，擋 merge），不轉換（D112、D162，F-00 設計提案 §8）。
  * - **步驟的文字是片段陣列**（F-06；11 §2〔推得：D324、D331〕，21 §2）：和 statement 同一種片段陣列（`fragments.ts`），但引用只能
- *   指向名詞（{@link STEP_REF_TARGET_KINDS}；目標的種類照 D110 由 validate 檢查，寫入時不檢查）。每一步匯出後是一行（11 §2「一行」的定義
+ *   指向名詞（{@link STEP_REF_TARGET_KINDS}；`when` 也可以指向受測的操作，{@link WHEN_REF_TARGET_KINDS}，D490 (1)；目標的種類照 D110 由 validate 檢查，寫入時不檢查）。每一步匯出後是一行（11 §2「一行」的定義
  *   〔推得：D165、D331〕）：文字片段不能有換行字元，名詞的 `title` 本來就是一行。值的佔位片段 `{ value: <欄 ID> }`（匯出時換成例子列的值，
  *   W-03f；11 §2「值的佔位」〔推得：D250、D328〕）只能指向這個 Scenario 例子表的欄（`examples.ts` 的 `validateStepValues`）；F-06 的
  *   `semantic.step_value_not_supported` 拿掉。
@@ -554,7 +554,7 @@ function steps(issues: Issues, value: Record<string, unknown>, section: Scenario
 			continue
 		}
 		fields(issues, step, path, ['text'])
-		issues.list.push(...validateFragments(step.text, jsonPointer(path, 'text'), 'text', STEP_FRAGMENTS))
+		issues.list.push(...validateFragments(step.text, jsonPointer(path, 'text'), 'text', section === 'when' ? WHEN_FRAGMENTS : STEP_FRAGMENTS))
 	}
 }
 
@@ -564,8 +564,14 @@ const STEP_TEXT_HINT = ' A step written as text with {{ref:…}} is accepted onl
 /** 步驟的片段陣列：只能引用名詞、只有一行、可以有值的佔位（11 §2〔推得：D165、D250、D324、D331〕）。 */
 const STEP_FRAGMENTS = Object.freeze({ refTargets: 'a noun', singleLine: true, valuePlaceholders: true })
 
+/** `when` 步驟的片段陣列：另外可以引用受測的操作（D490 (1)）。 */
+const WHEN_FRAGMENTS = Object.freeze({ ...STEP_FRAGMENTS, refTargets: 'a noun or the operation under test' })
+
 /** Scenario 步驟的引用片段允許的目標種類（11 §2〔推得：D324、D331〕：步驟寫的是情境，只能綁到名詞）。 */
 export const STEP_REF_TARGET_KINDS: readonly string[] = Object.freeze(['noun'])
+
+/** `when` 步驟的引用片段允許的目標種類（D490 (1)）：名詞，或受測的操作。`given`、`then` 的引用指向操作是種類不對。 */
+export const WHEN_REF_TARGET_KINDS: readonly string[] = Object.freeze(['noun', 'operation'])
 
 /**
  * 一份節點內容裡存片段陣列的位置（F-03、F-06）：Rule 的 `statement`、名詞的 `definition`、Scenario 每一步的 `text`（照 `given`、`when`、

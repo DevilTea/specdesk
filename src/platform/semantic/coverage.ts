@@ -2,7 +2,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf, isDerivableAnchor, isLifecycleAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
+import { anchorsOf, isDerivableAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
 import { boundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
@@ -44,6 +44,9 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  *   例子一致（`examples`），主張寫列數。範圍是空的另外列一筆未完成（{@link CoverageFinding}）。錨點寫了 `assume` 時（W-03g2，D368）另外在滿足 `assume` 的
  *   樣本上抽樣：沒有反例時層級是抽樣通過（`sampled`），有反例是已知矛盾、不算依據；沒有樣本滿足 `assume` 或抽樣沒有做完時維持例子一致。「沒有已知矛盾」
  *   也看 Predicate 的閉包裡的定義在抽樣和範圍檢查找到的矛盾（D355 第 3 點：不論來自範圍內的列、PBT 或範圍檢查）。
+ *   錨在操作上的 invariant（D463；11 §6〔推得：D327、D355、D463、D464〕）比照：範圍是 `when` 是那個操作、而且模型算出的結果等於錨點的 `outcome` 的例子列（`examples-check.ts`），
+ *   至少一列、沒有不成立、沒有已知矛盾、都檢查完時是依據（層級是例子一致，帶 `operationId`、`outcome`，沒有 `lifecycleId`）；沒有衍生路徑的條件，也不在 `assume` 下抽樣。
+ *   範圍是空的一樣列 `anchor.invariant_examples_empty`。
  * - 每一項依據帶層級（{@link EvidenceLevel}，D312「證據層級和依據種類分開標示」）。
  * - `accepted`：人在 review 接受的其他依據（D278）：節點上的 Decision，種類是「接受為驗證依據」，綁定的 digest 和節點目前的 digest
  *   相同；內容改變就失效。
@@ -136,7 +139,7 @@ type EvidenceBase = Readonly<{ level: EvidenceLevel; claim: string; assumptions:
 export type CoverageEvidence =
 	| EvidenceBase & Readonly<{ kind: 'scenario'; scenarioId: string }>
 	| EvidenceBase & Readonly<{ kind: 'decision_table' }>
-	| EvidenceBase & Readonly<{ kind: 'invariant_anchor'; lifecycleId: string; event?: string; state?: string; member?: readonly string[]; predicate?: string }>
+	| EvidenceBase & Readonly<{ kind: 'invariant_anchor'; lifecycleId?: string; event?: string; state?: string; member?: readonly string[]; operationId?: string; outcome?: string; predicate?: string }>
 	| EvidenceBase & Readonly<{ kind: 'accepted'; decisionId: string }>
 
 export type CoverageCheckMarkSource = 'event_path_replay' | 'anchored_event_on_derived_path' | 'decision_table_checker' | 'examples_consistent'
@@ -487,11 +490,17 @@ export function invariantScopeSize(examples: InvariantExamples): number {
 /** 抽樣通過的證據多出來的假設（11 §6〔共識：D368〕）：樣本不是在錨定處觀察到的資料，`assume` 是作者對那裡的資料的假設。 */
 export const INVARIANT_SAMPLED_ASSUMPTION = 'The assume of the anchor states what holds for the data at the anchored place; the samples are random valid inputs that satisfy it, not data observed there (the model has no data).'
 
+/** 例子列的值的假設（11 §6〔共識：D355〕、18 §2.1〔共識：D464〕）：`eventPath` 上的值不變；受測的操作照 `effect` 改值。 */
+export const EXAMPLE_VALUES_ASSUMPTION = 'The example values are taken as unchanged along the eventPath; the operation under test changes them as its effects say (the model has no data).'
+
+/** 錨在操作上的 invariant 例子一致的證據的假設（D464）：沒有衍生路徑的條件，只有例子列的值的假設。 */
 /** 例子一致的證據的假設（11 §6〔共識：D355〕：模型不含資料，D263），加上衍生路徑的假設。 */
 export const INVARIANT_EXAMPLES_ASSUMPTIONS: readonly string[] = Object.freeze([
-	'The example values are taken as unchanged along the whole event sequence (the model has no data).',
+	EXAMPLE_VALUES_ASSUMPTION,
 	...LIFECYCLE_ANALYSIS_ASSUMPTIONS,
 ])
+
+export const OPERATION_INVARIANT_ASSUMPTIONS: readonly string[] = Object.freeze([EXAMPLE_VALUES_ASSUMPTION])
 
 /**
  * 一個錨點在 Lifecycle 欄的格子，和它是不是依據（invariant 錨點，D279）。`view` 是錨點所在的 Lifecycle（不存在時是 `undefined`）。
@@ -694,6 +703,13 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		sampling.remaining -= cost() ?? 0
 		return true
 	}
+	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點）。
+	for (const anchor of indexInvariantAnchors(index).operations()) {
+		const closure = closureOf(world, [anchor.predicate])
+		const predicateKey = world.keyOf(anchor.predicate)
+		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
+		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked ? { unchecked: true } : {}) })
+	}
 	for (const anchor of indexInvariantAnchors(index).all()) {
 		const closure = closureOf(world, [anchor.predicate])
 		const predicateKey = world.keyOf(anchor.predicate)
@@ -849,8 +865,23 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 
 		const lifecycle: CoverageLifecycleCell[] = []
 		for (const [position, anchor] of anchorsOf(item).entries()) {
-			// 錨在操作上的錨點（D463）沒有 Lifecycle 欄的格子；它的 invariant 在第 5 步有了 `when` 指向操作的例子列之前不算驗證依據（11 §6〔推得：D463、D489〕）。
-			if (!isLifecycleAnchor(anchor)) continue
+			// 錨在操作上的錨點（D463）沒有 Lifecycle 欄的格子；它的 invariant 比照狀態和事件上的 invariant 錨點算（11 §6〔推得：D327、D355、D463、D464〕）。
+			if (isOperationAnchor(anchor)) {
+				const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
+				if (!scope) continue
+				const operationKey = world.operation(anchor.operationId)?.data.key
+				const outcomeKey = anchor.outcome === undefined ? undefined : world.outcome(anchor.outcome)?.outcome.key
+				const place = `the outcome ${outcomeKey ?? anchor.outcome} of the operation ${typeof operationKey === 'string' ? operationKey : anchor.operationId}`
+				if (invariantScopeSize(scope) === 0) {
+					findings.push({ kind: 'unfinished', code: 'anchor.invariant_examples_empty', nodeId, nodeKind: 'rule', file: resource.file, path: `/anchors/${position}`, target: scope.predicate, message: `No example row counts for the invariant anchor's Predicate ${scope.predicateKey ?? scope.predicate}: no row tests the operation with the model giving ${place}${scope.excluded > 0 ? ` (${scope.excluded} row(s) test the operation but cannot compute the outcome or the Predicate and are left out)` : ''}. Add an example row whose when names the operation; until then the anchor is not verification evidence (11 §6, D327, D355, D464).` })
+					continue
+				}
+				// 依據：範圍裡沒有列不成立、Predicate 和它依賴的定義沒有其他已知矛盾、都檢查完（D327、D355）。
+				if (scope.violated.length > 0 || scope.contradictions.length > 0 || scope.incomplete > 0 || scope.outOfRange > 0 || scope.unchecked === true) continue
+				const excluded = scope.excluded > 0 ? ` ${scope.excluded} row(s) test the operation but cannot compute the outcome or the Predicate and are left out (D355).` : ''
+				evidence.push({ kind: 'invariant_anchor', level: 'examples', operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `Examples agree: the Predicate ${scope.predicateKey ?? scope.predicate} holds after the operation on ${scope.position} example row(s) that test it with the model giving ${place}, and the Predicate and the formulas it reads have no known contradiction (D327, D355, D464). Nothing was sampled or proved.${excluded}`, assumptions: OPERATION_INVARIANT_ASSUMPTIONS })
+				continue
+			}
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
 			const result = anchorCell(anchor, viewOf(anchor.lifecycleId), scope, anchor.kind === 'invariant' && anchor.predicate !== undefined && world.definition(anchor.predicate)?.kind === 'predicate' && world.definition(anchor.predicate)!.deleted)
 			lifecycle.push(result.cell)

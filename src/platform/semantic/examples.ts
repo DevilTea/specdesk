@@ -5,6 +5,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { isDecimalString } from './decision-table'
 import { checksConsistency, checksMissingValues, type CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
+import { whenRefs } from './operation-under-test'
 
 /**
  * Scenario 的例子表（W-03f；11 §2「例子表」〔共識：D312、D318、D321、D333、D354、D356〕〔推得：D250、D318、D343、D354、D356、D358、D359〕）。
@@ -13,10 +14,15 @@ import { memberPathProblem } from './lifecycle'
  * ```text
  * examples: {
  *   inputs:  [{ id, source: { noun } | { lifecycleId, member? } }],
- *   expects: [{ id, source: { formula } | { predicate } | { output } | { noun } }],
+ *   expects: [{ id, source: { formula } | { predicate } | { output } | { noun } | { outcome: true } | { after: <名詞 ID> } }],
  *   rows:    [{ id, title?, source: requirement | derived, values: { <輸入欄 ID>: <值> }, expect: { <預期欄 ID>: <值> } }]
  * }
  * ```
+ *
+ * - **受測的操作的結果和 after**（建模擴充第 5 步；11 §2「受測的操作和結果」〔共識：D464、D490〕，`operation-under-test.ts`）：預期欄 `{ outcome: true }` 是受測的
+ *   操作預期回的結果（存結果 ID），`{ after: <名詞 ID> }` 是預期操作後那個名詞的值（照名詞的型別寫，list 是 record 的陣列）。受測的操作是 `when` 步驟的 `ref`
+ *   片段指到的操作；寫了這兩種欄、`when` 卻沒有任何 ref 片段是寫入時拒絕（A 級：同一個資源看得出來沒有受測的操作）。ref 指到的不是操作、或指到兩個以上的操作，
+ *   要看 Workspace，是 validate 的 B 級（片段的種類寫入時不檢查，D110、D490 (1)）。after 欄和輸入欄可以是同一個名詞（操作前和操作後），不算欄重複。
  *
  * - **欄**：輸入欄指向名詞，或 Lifecycle 的 member（狀態欄，根是 FSM 時省略 `member`，D354）；預期欄指向公式、Predicate、決策表的輸出，或由定義算出的
  *   名詞（`definedBy`，D468：實際值照它的定義算，和預期值比對；沒有 `definedBy` 的名詞當預期欄、有 `definedBy` 的名詞當輸入欄是 validate 的 B 級）。欄是帶
@@ -58,28 +64,31 @@ export const EXAMPLE_ROW_SOURCES = Object.freeze(['requirement', 'derived'] as c
 export type ExampleRowSource = typeof EXAMPLE_ROW_SOURCES[number]
 
 export type StoredInputSource = Readonly<{ noun: string }> | Readonly<{ lifecycleId: string; member?: readonly string[] }>
-export type StoredExpectSource = Readonly<{ formula: string }> | Readonly<{ predicate: string }> | Readonly<{ output: string }> | Readonly<{ noun: string }>
+export type StoredExpectSource = Readonly<{ formula: string }> | Readonly<{ predicate: string }> | Readonly<{ output: string }> | Readonly<{ noun: string }> | Readonly<{ outcome: true }> | Readonly<{ after: string }>
 export type StoredExampleColumn<Source = StoredInputSource | StoredExpectSource> = Readonly<{ id: string; source: Source }>
 export type StoredAtom = boolean | string
 /** 集合的值（D466）：enum 值 ID 的陣列。 */
 export type StoredSetValue = readonly string[]
 export type StoredListItem = Readonly<Record<string, StoredAtom | StoredSetValue>>
 export type StoredInputValue = StoredAtom | StoredSetValue | readonly StoredListItem[] | Readonly<{ fixture: string }>
-export type StoredExampleRow = Readonly<{ id: string; title?: string; source: ExampleRowSource; values: Readonly<Record<string, StoredInputValue>>; expect: Readonly<Record<string, StoredAtom | StoredSetValue>> }>
+/** 預期欄的值：純量、集合，或 after 欄的 list（record 的陣列，D464）。 */
+export type StoredExpectValue = StoredAtom | StoredSetValue | readonly StoredListItem[]
+export type StoredExampleRow = Readonly<{ id: string; title?: string; source: ExampleRowSource; values: Readonly<Record<string, StoredInputValue>>; expect: Readonly<Record<string, StoredExpectValue>> }>
 export type StoredExamples = Readonly<{ inputs: readonly StoredExampleColumn<StoredInputSource>[]; expects: readonly StoredExampleColumn<StoredExpectSource>[]; rows: readonly StoredExampleRow[] }>
 
-export type ExampleColumnKind = 'noun' | 'lifecycle' | 'formula' | 'predicate' | 'output'
+export type ExampleColumnKind = 'noun' | 'lifecycle' | 'formula' | 'predicate' | 'output' | 'outcome' | 'after'
 
 export function exampleColumnKind(source: StoredInputSource | StoredExpectSource): ExampleColumnKind {
 	if (Object.hasOwn(source, 'lifecycleId')) return 'lifecycle'
-	for (const kind of ['noun', 'formula', 'predicate', 'output'] as const) if (Object.hasOwn(source, kind)) return kind
+	for (const kind of ['noun', 'formula', 'predicate', 'output', 'outcome', 'after'] as const) if (Object.hasOwn(source, kind)) return kind
 	return 'noun'
 }
 
-/** 欄的來源指向的 ID（Lifecycle 欄是 `lifecycleId`）。 */
+/** 欄的來源指向的 ID（Lifecycle 欄是 `lifecycleId`，after 欄是名詞；結果欄沒有目標，是空字串：它讀的是受測的操作）。 */
 export function exampleColumnTarget(source: StoredInputSource | StoredExpectSource): string {
 	const record = source as Readonly<Record<string, unknown>>
-	return String(record.lifecycleId ?? record.noun ?? record.formula ?? record.predicate ?? record.output)
+	if (Object.hasOwn(record, 'outcome')) return ''
+	return String(record.lifecycleId ?? record.noun ?? record.formula ?? record.predicate ?? record.output ?? record.after)
 }
 
 /** 判斷「欄重複」用的字串（同一個來源）。 */
@@ -126,6 +135,10 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 	const sources = new Map<string, string>()
 	const inputColumns = new Map<string, 'noun' | 'lifecycle'>()
 	const expectColumns = new Set<string>()
+	/** after 欄（D464）：值照名詞的型別寫，list 名詞是 record 的陣列。 */
+	const afterColumns = new Set<string>()
+	/** 讀受測的操作的欄（結果欄、after 欄）的位置：`when` 沒有任何 ref 片段時寫入拒絕（D464、D490）。 */
+	const operationColumns: string[] = []
 	const stateLifecycles = new Set<string>()
 	const columns = (field: 'inputs' | 'expects') => {
 		const list = value[field]
@@ -154,8 +167,10 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 			else sources.set(identity, path)
 			if (!isUuidV7(column.id)) continue
 			const kind = exampleColumnKind(source)
+			if (kind === 'outcome' || kind === 'after') operationColumns.push(jsonPointer(path, 'source'))
 			if (field === 'inputs') inputColumns.set(column.id, kind === 'lifecycle' ? 'lifecycle' : 'noun')
 			else expectColumns.add(column.id)
+			if (kind === 'after') afterColumns.add(column.id)
 			if (kind === 'lifecycle') stateLifecycles.add(exampleColumnTarget(source))
 		}
 	}
@@ -163,6 +178,10 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 	columns('expects')
 	const columnCount = (Array.isArray(value.inputs) ? value.inputs.length : 0) + (Array.isArray(value.expects) ? value.expects.length : 0)
 	if (columnCount > EXAMPLES_MAX_COLUMNS) add(at, `The examples table has ${columnCount} columns; an examples table has at most ${EXAMPLES_MAX_COLUMNS} (11 §2). Split the Scenario.`, EXAMPLES_TOO_LARGE)
+
+	// 結果欄、after 欄讀受測的操作（D464、D490 (1)）：`when` 一個 ref 片段都沒有時，同一個資源就看得出沒有受測的操作。
+	if (operationColumns.length > 0 && whenRefs(holder).length === 0)
+		for (const path of operationColumns) add(path, 'This column reads the operation under test, and the Scenario\'s when names none: write the operation in a when step as {{ref:<operation key>}} (11 §2, D464, D490).')
 
 	// 同一份 Lifecycle 在一個 Scenario 裡只能用 `eventPath` 或狀態欄其中一種（D354）。
 	const eventPath = holder.eventPath
@@ -213,6 +232,11 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 				for (const [column, entry] of Object.entries(row.expect)) {
 					const entryAt = jsonPointer(expectAt, column)
 					if (!expectColumns.has(column)) add(entryAt, `${column} is not an expected column of this examples table (11 §2).`)
+					else if (afterColumns.has(column)) {
+						// after 欄的值照名詞的型別寫（D464）：純量、集合或 list；範例資料是輸入，不是預期值。
+						if (isRecord(entry)) add(entryAt, 'An after value is the noun\'s value after the operation: write true or false, a string, a set as a list of enum value IDs, or a list of items; example data ({ fixture }) is for input values (11 §2, D464).')
+						else inputValueShape(entry, entryAt, 'noun', add)
+					}
 					else if (!atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), or a set as a list of enum value IDs (11 §2).`)
 				}
 			}
@@ -249,9 +273,9 @@ function inputSource(value: unknown, path: string, add: Add, scope: CheckScope):
 		}
 		return ok ? value as StoredInputSource : undefined
 	}
-	if (['formula', 'predicate', 'output'].some(kind => Object.hasOwn(value, kind))) {
+	if (['formula', 'predicate', 'output', 'outcome', 'after'].some(kind => Object.hasOwn(value, kind))) {
 		if (checksConsistency(scope) || Object.hasOwn(value, 'noun')) {
-			add(path, 'An input column reads a noun or a Lifecycle member\'s state; formulas, predicates and decision table outputs are expected columns (expects) (11 §2).')
+			add(path, 'An input column reads a noun or a Lifecycle member\'s state; formulas, predicates, decision table outputs, the outcome and after values are expected columns (expects) (11 §2, D464).')
 			return undefined
 		}
 		return expectSource(value, path, add, 'all')
@@ -273,11 +297,30 @@ function inputSource(value: unknown, path: string, add: Add, scope: CheckScope):
  */
 function expectSource(value: unknown, path: string, add: Add, scope: CheckScope): StoredExpectSource | StoredInputSource | undefined {
 	if (!isRecord(value)) {
-		add(path, 'An expected column\'s source is { formula }, { predicate }, { output } or { noun } (11 §2, D468).')
+		add(path, 'An expected column\'s source is { formula }, { predicate }, { output }, { noun }, { outcome: true } or { after } (11 §2, D464, D468).')
 		return undefined
 	}
+	// 受測的操作的結果和操作後的值（D464、D490）。
+	if (Object.hasOwn(value, 'outcome') || Object.hasOwn(value, 'after')) {
+		if (Object.keys(value).length !== 1) {
+			add(path, 'An expected column\'s source is exactly one of { formula }, { predicate }, { output }, { noun }, { outcome: true } or { after } (11 §2, D464, D468).')
+			return undefined
+		}
+		if (Object.hasOwn(value, 'outcome')) {
+			if (value.outcome !== true) {
+				add(jsonPointer(path, 'outcome'), 'outcome is true: the column is the outcome of the operation under test, named in a when step (D464, D490).')
+				return undefined
+			}
+			return value as StoredExpectSource
+		}
+		if (!isUuidV7(value.after)) {
+			add(jsonPointer(path, 'after'), 'after is stored as the noun\'s internal ID (a lowercase UUIDv7) (D324); write names only through write_semantic_nodes, which turns them into IDs.')
+			return undefined
+		}
+		return value as StoredExpectSource
+	}
 	if (Object.hasOwn(value, 'lifecycleId')) {
-		if (checksConsistency(scope) || ['formula', 'predicate', 'output', 'noun'].some(kind => Object.hasOwn(value, kind))) {
+		if (checksConsistency(scope) || ['formula', 'predicate', 'output', 'noun', 'outcome', 'after'].some(kind => Object.hasOwn(value, kind))) {
 			add(path, 'An expected column reads a formula, a predicate, a decision table output or a noun computed by its definedBy; Lifecycle members are input columns (inputs) (11 §2, D468).')
 			return undefined
 		}
@@ -401,7 +444,7 @@ export function examplesElements(value: unknown): readonly ExamplesElement[] {
  * 例子表指向其他資源的引用（衍生索引用），位置相對於 Scenario。列的值裡的 enum 值和 list 的欄位也是（21 §2「例子列的值 → enum 值、名詞的欄位」，兩層，參照方是
  * 那一列）：只改 enum 值或欄位時受影響的是用到它的列（D357）。狀態欄的狀態由 Lifecycle 的引用涵蓋。
  */
-export type ExamplesReference = Readonly<{ path: string; kind: ExampleColumnKind | 'fixture' | 'enumValue' | 'field'; target: string }>
+export type ExamplesReference = Readonly<{ path: string; kind: Exclude<ExampleColumnKind, 'outcome'> | 'fixture' | 'enumValue' | 'field' | 'outcomeValue'; target: string }>
 
 export function examplesReferences(value: unknown): readonly ExamplesReference[] {
 	if (!isRecord(value)) return []
@@ -412,12 +455,14 @@ export function examplesReferences(value: unknown): readonly ExamplesReference[]
 		for (const [index, column] of list.entries()) {
 			const source = isRecord(column) && isRecord(column.source) ? column.source : undefined
 			if (!source) continue
-			for (const kind of ['noun', 'formula', 'predicate', 'output', 'lifecycleId'] as const) {
+			for (const kind of ['noun', 'formula', 'predicate', 'output', 'lifecycleId', 'after'] as const) {
 				if (isUuidV7(source[kind])) found.push({ path: `/${EXAMPLES_FIELD}/${field}/${index}/source/${kind}`, kind: kind === 'lifecycleId' ? 'lifecycle' : kind, target: source[kind] })
 			}
 		}
 	}
 	const stateColumns = new Set(Array.isArray(value.inputs) ? value.inputs.flatMap(column => isRecord(column) && isRecord(column.source) && Object.hasOwn(column.source, 'lifecycleId') && typeof column.id === 'string' ? [column.id] : []) : [])
+	// 結果欄的值是受測的操作的結果（D464）：列 → 結果（內嵌元素），不是 enum 值。
+	const outcomeColumns = new Set(Array.isArray(value.expects) ? value.expects.flatMap(column => isRecord(column) && isRecord(column.source) && Object.hasOwn(column.source, 'outcome') && typeof column.id === 'string' ? [column.id] : []) : [])
 	if (Array.isArray(value.rows)) {
 		for (const [index, row] of value.rows.entries()) {
 			if (!isRecord(row)) continue
@@ -434,6 +479,10 @@ export function examplesReferences(value: unknown): readonly ExamplesReference[]
 				for (const [column, entry] of Object.entries(cells)) {
 					const at = `/${EXAMPLES_FIELD}/rows/${index}/${field}/${jsonPointer('', column).slice(1)}`
 					if (stateColumns.has(column)) continue
+					if (outcomeColumns.has(column)) {
+						if (field === 'expect' && isUuidV7(entry)) found.push({ path: at, kind: 'outcomeValue', target: entry })
+						continue
+					}
 					if (isRecord(entry) && isUuidV7(entry.fixture)) found.push({ path: `${at}/fixture`, kind: 'fixture', target: entry.fixture })
 					else if (isUuidV7(entry)) found.push({ path: at, kind: 'enumValue', target: entry })
 					else if (Array.isArray(entry)) {
@@ -502,7 +551,7 @@ export function normalizeExamples(examples: StoredExamples, numeric: ExampleNume
 		rows: examples.rows.map(row => ({
 			...row,
 			values: Object.fromEntries(Object.entries(row.values).map(([column, value]) => [column, input(column, value)])),
-			expect: Object.fromEntries(Object.entries(row.expect).map(([column, value]) => [column, atom(value, numeric(column))])),
+			expect: Object.fromEntries(Object.entries(row.expect).map(([column, value]) => [column, input(column, value)])),
 		})),
 	} as unknown as JsonObject
 }

@@ -53,7 +53,7 @@ export type TraceabilityExampleTarget = Omit<ExampleTarget, 'scenarios'> & Reado
 	scenarios: readonly (ExampleTargetScenario & Readonly<{ title: string }>)[]
 	/** guard 的條件事件的 key。 */
 	eventKey?: string
-	/** invariant 錨點的錨定位置的顯示字串。 */
+	/** invariant 錨點的錨定位置的顯示字串；錨在操作上的目標（結果的錨點、`effect`、invariant，D464）是操作的 key。 */
 	display?: string
 }>
 
@@ -178,7 +178,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 				...withoutScenarioRows(row.exampleTargets),
 				targets: row.exampleTargets.targets.map((target) => {
 					const eventKey = target.kind === 'guard' && target.lifecycleId !== undefined ? modelOf(target.lifecycleId)?.eventKey(target.event!) : undefined
-					const shown = target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : undefined
+					const shown = target.operationId !== undefined ? keys.get(target.operationId) ?? target.operationId : target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : undefined
 					return {
 						...target,
 						scenarios: target.scenarios.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })),

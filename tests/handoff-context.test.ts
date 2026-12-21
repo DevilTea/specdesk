@@ -1468,7 +1468,7 @@ describe('Lifecycle content and structured content (W-03h3, P1-25; 18 §2.1; D25
 		}
 		// 整份交接的假設說明（18 §2.1）：決策表的欄各自獨立、抽樣通過不是證明、例子的值在整條事件序列上不變。
 		expect(built.assumptions).toHaveLength(3)
-		expect(built.assumptions.join('\n')).toMatch(/independently[\s\S]*not a proof[\s\S]*unchanged along the whole event sequence/u)
+		expect(built.assumptions.join('\n')).toMatch(/independently[\s\S]*not a proof[\s\S]*unchanged along the eventPath; the operation under test changes them/u)
 		// assertion 的結果列在它的 Lifecycle 上。
 		expect(built.lifecycles[3]!.assertions).toEqual([{ id: expect.any(String), key: 'neverOn', necessary: false, kind: 'invariant', status: 'fail' }])
 

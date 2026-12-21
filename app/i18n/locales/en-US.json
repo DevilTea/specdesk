@@ -823,7 +823,7 @@
       "value_invalid": "A value in a row does not fit its column: wrong type, wrong scale, an enum value of another noun, or wrong list fields.",
       "input_out_of_range": "An input in a row is outside the range its noun declares, so the example is written wrong.",
       "fixture_type": "A row uses example data typed by another noun than the column's noun.",
-      "mismatch": "A row's expected value differs from what the formula, predicate, decision table or Lifecycle gives.",
+      "mismatch": "A row's expected value differs from what the formula, predicate, decision table or Lifecycle gives, or from the outcome or after value the operation under test gives.",
       "infeasible": "A row falls in a combination its decision table declares infeasible.",
       "not_evaluable": "A row's expected value cannot be computed, for example because an input it needs is not a column.",
       "decision_gap": "No rule of the decision table handles a row's combination.",
@@ -831,7 +831,11 @@
       "invariant_violated": "A row at an invariant anchor, or of a Scenario that demonstrates its Rule, makes the anchor's Predicate false.",
       "invariant_out_of_scope": "A row at an invariant anchor cannot compute the anchor's Predicate, so it is left out of the anchor's examples.",
       "boundary_uncovered": "No example row is on one side of a threshold or at a declared range end.",
-      "weak": "No example row notices one small change to a formula, Predicate or decision table: the examples are too weak here."
+      "weak": "No example row notices one small change to a formula, Predicate or decision table: the examples are too weak here.",
+      "operation_multiple": "The when steps of a Scenario with examples name more than one operation, so the operation under test is unclear.",
+      "operation_missing": "An outcome or after column has no operation under test: no when step names an operation.",
+      "model_unverifiable": "A row's expected outcome or after value is expressed but the model cannot compute it, for example an outcome an outside system decides or an effect written only as text.",
+      "effect_out_of_range": "With inputs inside their declared ranges, an effect of the operation under test sets a noun to a value outside its declared range."
     },
     "formula": {
       "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range.",
@@ -2699,7 +2703,9 @@
       "threshold": "Threshold",
       "decision_branch": "Decision table branch",
       "guard": "Condition event setting",
-      "invariant_anchor": "Invariant anchor"
+      "invariant_anchor": "Invariant anchor",
+      "outcome": "Operation outcome condition",
+      "effect": "Operation effect"
     },
     "targetPassed": {
       "formula": "Expected values match",
@@ -2707,7 +2713,9 @@
       "threshold": "Expected values through it match",
       "decision_branch": "Expected values through it match",
       "guard": "The decision table produces this event",
-      "invariant_anchor": "The Predicate holds"
+      "invariant_anchor": "The Predicate holds",
+      "outcome": "The expected outcomes match",
+      "effect": "The expected after values match"
     },
     "targetResult": {
       "not_hit": "Not hit",
@@ -2923,6 +2931,7 @@
         "decisionTable_typeNoun": "decision table result type",
         "examples_noun": "example table column",
         "examples_enumValue": "example table value",
+        "examples_after": "example table after column",
         "examples_field": "example table field",
         "expression_noun": "formula or Predicate",
         "expression_list": "formula or Predicate, as a list",
@@ -2950,7 +2959,8 @@
         "outOfRange": "Out of range",
         "notEvaluable": "Cannot be evaluated",
         "gap": "No row answers",
-        "incomplete": "Not finished"
+        "incomplete": "Not finished",
+        "unverifiable": "Expressed, not verified by the model"
       },
       "actual": "Computed:",
       "reached": "The event path reaches",
