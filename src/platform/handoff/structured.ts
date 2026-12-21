@@ -7,7 +7,7 @@ import { DECISION_TABLE_ASSUMPTIONS, decisionTableAssumptions, EXAMPLE_VALUES_AS
 import { deriveLifecyclePaths, type DerivedCoverage, type DerivedPathsStatus } from '../semantic/derived-paths'
 import { directDependencies, tableDependencies } from '../semantic/expression-impact'
 import { definitionText } from '../semantic/expression-compile'
-import { GUARD_ABSTRACTION_ASSUMPTION, type GuardAbstraction } from '../semantic/guard-abstraction'
+import type { GuardAbstraction } from '../semantic/guard-abstraction'
 import { nounView } from '../semantic/expression-reads'
 import type { FragmentDisplay } from '../semantic/fragment-display'
 import { indexWorld } from '../semantic/index-contributors'
@@ -19,6 +19,7 @@ import type { EnabledEventsTable } from '../semantic/lifecycle-lint'
 import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel } from '../semantic/lifecycle-model'
 import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
 import { lifecyclePathTag } from '../semantic/lifecycle-path-tag'
+import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { keyedLifecycleViews } from '../semantic/reads'
 import type { HandoffExpansion } from './expansion'
 
@@ -178,9 +179,9 @@ function stateName(model: LifecycleModel | undefined, key: string): string {
 	return model.displayState({ ...(member.length > 0 ? { member } : {}), state: at < 0 ? key : key.slice(at + 1) })
 }
 
-/** Lifecycle 的假設說明：guard 抽象做完時加上它的假設。 */
+/** Lifecycle 的假設說明：guard 抽象做完時加上它的假設（有由操作推出的 guard 時另外一句，`guard-abstraction.ts`）。 */
 function lifecycleAssumptions(guards: GuardAbstraction | undefined): readonly string[] {
-	return guards?.applied ? [...LIFECYCLE_ANALYSIS_ASSUMPTIONS, GUARD_ABSTRACTION_ASSUMPTION] : LIFECYCLE_ANALYSIS_ASSUMPTIONS
+	return guards?.applied ? [...LIFECYCLE_ANALYSIS_ASSUMPTIONS, ...guards.assumptions] : LIFECYCLE_ANALYSIS_ASSUMPTIONS
 }
 
 /** 每個 assertion 元素在 guard 之下的結論（一個元素有好幾筆時取最差的，和 {@link lifecycleAssertionStatuses} 相同）。 */
@@ -216,8 +217,16 @@ export function handoffLifecycles(index: DerivedIndex, expansion: HandoffExpansi
 		const place = model ? lifecycleKeyViewPath(model.doc) : (path: string) => path
 		const table = lifecycleAnchorTable(index, entry.id)
 		const rules = (entries: readonly Readonly<{ nodeId: string; kind: AnchorKind }>[]) => entries.map(item => ({ ref: item.nodeId, kind: item.kind }))
+		// 由操作觸發的事件（D463 (4)）：觸發它的操作上的 condition、permission Rule 也列在那個事件上。
+		const world = indexWorld(index)
+		const events = new Map<string, { ref: string; kind: AnchorKind }[]>(Object.entries(table.events).map(([id, entries]) => [id, rules(entries)]))
+		for (const [event, triggers] of lifecycleTriggers(world, entry.id)) {
+			const list = events.get(event) ?? []
+			for (const operation of new Set(triggers.map(item => item.operation))) for (const item of operationConditionRules(world, operation)) if (!list.some(known => known.ref === item.rule && known.kind === item.kind)) list.push({ ref: item.rule, kind: item.kind })
+			if (list.length > 0) events.set(event, list)
+		}
 		const anchors: HandoffLifecycleAnchor[] = [
-			...Object.entries(table.events).map(([id, entries]) => ({ on: 'event' as const, id, name: model?.keyOf(id) ?? id, rules: rules(entries) })),
+			...[...events.keys()].sort().map(id => ({ on: 'event' as const, id, name: model?.keyOf(id) ?? id, rules: events.get(id)! })),
 			...Object.entries(table.states).map(([id, entries]) => ({ on: 'state' as const, id, name: stateName(model, id), rules: rules(entries) })),
 		]
 		return [Object.freeze({

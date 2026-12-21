@@ -177,10 +177,20 @@ export type IndexContributor = Readonly<{
 	 */
 	targetReferrers?: readonly string[]
 	/**
+	 * 和 {@link targetReferrers} 一樣，但只讀這些種類的集合裡的引用方（key 是這種資源持有的關係，值是引用方的種類）：例如 Rule 的事件錨點要知道同一份 Lifecycle 的
+	 * 事件有沒有由操作觸發（D463 (4)），只要讀觸發它的操作，不必讀錨在同一份 Lifecycle 上的其他 Rule。引用方照樣沿它們的引用往下讀。
+	 */
+	targetReferrerKinds?: Readonly<Record<string, readonly string[]>>
+	/**
 	 * {@link check} 也讀經由某些關係引用的目標再往外的引用（W-03g1：Scenario 的例子表要讀它 `demonstrates` 的 Rule 的錨點的 Lifecycle 和 Predicate）。
 	 * key 是這種資源持有的關係，值是目標的哪些關係也要讀進索引：只看幾個資源的驗證寫到這種資源時，那些目標檔案的這些引用的目標也一起讀（內嵌元素再沿閉包往下讀）。
 	 */
 	targetReferences?: Readonly<Record<string, readonly string[]>>
+	/**
+	 * 和 {@link targetReferences} 一起用：經由這些關係（目標的關係）讀進來的檔案，引用它們的檔案也一起讀進索引，再沿引用往下讀（例如 Scenario 的受測的操作觸發的
+	 * Lifecycle 上錨在狀態的 invariant，操作後的快照算列經過的快照，D493 (1)）。
+	 */
+	targetReferencesReferrers?: readonly string[]
 	/**
 	 * 只看幾個資源的驗證讀進這種資源（寫到的、引用的目標或閉包裡的）時，這些關係的目標也一起讀進索引（例如集合名詞 `of` 指的 enum 名詞，D466）：
 	 * 這種資源的檢查和用到它的資源的檢查都要讀那些目標。目標是內嵌元素時（名詞的 `definedBy` 指的公式、Predicate 或決策表的輸出，D468），持有它的檔案讀進來，

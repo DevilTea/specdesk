@@ -24,6 +24,7 @@ import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences } from './operation'
 import { operationCompositionFindings } from './operation-composition'
+import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
@@ -304,6 +305,8 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 	const found: ValidationDiagnostic[] = operationEventFindings(resource.data, id => indexedLifecycle(index, id), { sourceDeleted: resource.deleted, modelOf: lifecycleModelOf }).map(finding => ({ ...finding, file: resource.file, node: resource.id }))
 	if (!resource.deleted && fullSemanticCheck('operation', resource).length === 0 && indexWorld(index).operation(resource.id)?.file === resource.file) {
 		for (const finding of await operationCompositionFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index))) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)，`operation-lifecycle.ts`）：讀事件的 Lifecycle（結構性引用，只看幾個資源的驗證照樣讀得到）。
+		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -337,6 +340,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	}
 	found.push(...anchorFindingsIn(resource, index))
 	found.push(...operationRuleFindings(resource, index))
+	found.push(...triggeredEventAnchorFindings(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))
 	found.push(...anchorAssumeFindings(resource, index, context))
 	found.push(...idLikeFindings(resource, index, 'rule'))
@@ -387,12 +391,46 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		const data = operationOf(anchor.operationId)
 		if (data === undefined) continue
 		const triggered = new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_EVENTS_RELATION).map(reference => reference.target))
+		// `creates` 的 Lifecycle（D493 (3)）：建立之前主體還不存在，同樣是 B 級；同一份也被觸發時只報觸發的那一種。
+		const created = new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_CREATES_RELATION && !triggered.has(reference.target)).map(reference => reference.target))
+		for (const lifecycleId of [...created].filter(id => definitionReadsLifecycle(world, anchor.predicate!, id)).sort())
+			found.push({ level, code: 'anchor.operation_reads_created_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, whose new subject an outcome of that operation creates; before the operation the subject does not exist, so a condition or permission cannot read its state (11 §7.3, D463, D493).`, file: resource.file, node: resource.id })
 		if (triggered.size === 0) continue
 		// 不限寫法（D463 (2)）：直接讀狀態，或沿決策表的輸出、由定義算出的名詞讀到有那份 Lifecycle 的欄、讀它的狀態的上游。
 		for (const lifecycleId of [...triggered].filter(id => definitionReadsLifecycle(world, anchor.predicate!, id)).sort())
 			found.push({ level, code: 'anchor.operation_reads_triggered_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, which an outcome of that operation triggers an event of; a condition or permission is judged before the operation, so it cannot depend on a state the operation changes (11 §7.3, D463, D489).`, file: resource.file, node: resource.id })
 	}
 	return found
+}
+
+/**
+ * 錨在由操作觸發的事件上的錨點（D463 (4)：由操作觸發的事件，錨點只寫在操作上；一個事件要嘛由操作觸發，要嘛是環境事件）：B 級（資料不一致，兩個變更集各自加時也會出現，
+ * D472 (B)），四種事件錨點都算（`anchor.event_triggered_by_operation`，位置是錨點的 `event`）；Rule 實際上已刪除時降成 warning（D257）。觸發看沒有軟刪除的操作，
+ * Lifecycle 已軟刪除時不報（錨點另外警告）。只看幾個資源的驗證寫到 Rule 時，一起讀觸發同一份 Lifecycle 的事件的操作（`targetReferrers` 的 `anchors.lifecycle`）。
+ */
+function triggeredEventAnchorFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const anchors = anchorsOf(resource.data)
+	if (!anchors.some(anchor => !isOperationAnchor(anchor) && typeof anchor.event === 'string')) return []
+	const world = indexWorld(index)
+	const level = resourceDeleted(index, resource) ? 'warning' as const : 'error' as const
+	const found: ValidationDiagnostic[] = []
+	for (const [position, anchor] of anchors.entries()) {
+		if (isOperationAnchor(anchor) || typeof anchor.event !== 'string' || typeof anchor.lifecycleId !== 'string') continue
+		const lifecycle = world.lifecycle(anchor.lifecycleId)
+		if (!lifecycle || lifecycle.deleted) continue
+		const triggers = lifecycleTriggers(world, anchor.lifecycleId).get(anchor.event)
+		if (!triggers || triggers.length === 0) continue
+		const operations = [...new Set(triggers.map(item => operationKey(world, item.operation)))].sort()
+		const shown = lifecycle.model?.eventKey(anchor.event) ?? anchor.event
+		found.push({ level, code: 'anchor.event_triggered_by_operation', path: `/anchors/${position}/event`, target: anchor.lifecycleId, message: `The event ${shown} of the Lifecycle ${anchor.lifecycleId} is triggered by the operation${operations.length === 1 ? '' : 's'} ${operations.join(', ')}, so its anchors belong on the operation: anchor this ${anchor.kind} Rule on ${operations.length === 1 ? 'it' : 'one of them'} with { operationId, kind${anchor.kind === 'condition' || anchor.kind === 'permission' ? '' : ', outcome'} } (an event is either triggered by operations or an environment event, 11 §7.3, D463).`, file: resource.file, node: resource.id })
+	}
+	return found
+}
+
+/** 操作的 `key`（讀不到時是 ID）。 */
+function operationKey(world: ExpressionWorld, id: string): string {
+	const key = world.operation(id)?.data.key
+	return typeof key === 'string' ? key : id
 }
 
 /** 一次 validate 共用的抽樣預算（`context.run`）；沒有 `run` 時每次一份。 */
@@ -767,7 +805,9 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		directory: SEMANTIC_DIRECTORIES[kind],
 		extract: (resource: IndexedResource) => extract(kind, resource),
 		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
-		...(kind === 'rule' ? { referrerSource: true } : {}),
+		// 操作也是引用方（D463 (4)）：Lifecycle 的條件事件、Rule 的事件錨點和 `eventPath` 經過的事件要知道哪些操作觸發它。
+		...(kind === 'rule' || kind === 'operation' ? { referrerSource: true } : {}),
+		...(kind === 'rule' ? { targetReferrerKinds: { [ANCHOR_RELATION]: ['operation'] } } : {}),
 		// 操作的結果的合成（D463 (3)）：要讀錨在它上面的 Rule，和那些 Rule 的決策表讀到的定義。
 		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
@@ -777,7 +817,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 		// 受測的操作（D464）：錨在它上面的 Rule 和它們的閉包（`EXAMPLES_OPERATION_RELATION`）。
-		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle, EXAMPLES_OPERATION_RELATION], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
+		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle, EXAMPLES_OPERATION_RELATION], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION], [EXAMPLES_OPERATION_RELATION]: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] }, targetReferencesReferrers: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] } : {}),
 	})
 }))
 
@@ -823,8 +863,15 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	},
 	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule。
 	checksReferrers: true,
-	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...conditionEventFindings(resource, index), ...await lifecycleCheckFindings(resource, index, context)],
+	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
 })
+
+/** 觸發這個事件的操作（`key`）和其中有沒有 `condition`、`permission` Rule（D463 (4)：它們算條件事件的 condition Rule）。 */
+function triggeringOperations(index: DerivedIndex, lifecycleId: string, event: string): Readonly<{ operations: readonly string[]; anchored: boolean }> {
+	const world = indexWorld(index)
+	const ids = [...new Set((lifecycleTriggers(world, lifecycleId).get(event) ?? []).map(item => item.operation))]
+	return { operations: ids.map(id => operationKey(world, id)).sort(), anchored: ids.some(id => operationHasConditionRules(world, id)) }
+}
 
 /**
  * 一份 Lifecycle 的建議性檢查結果，換成 `validate` 的診斷（內容本身不合法的已經在 schema 診斷裡）。條件事件有決策表的 guard 時，assertion 的結果經過

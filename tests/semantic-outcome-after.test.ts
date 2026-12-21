@@ -545,23 +545,23 @@ describe('PR #296 review: effects, names, Impact and diagnostics', () => {
 describe('PR #296 review: outcomes decided elsewhere or by a table', () => {
 	const door = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } as never)
 
-	it('treats an expected outcome a whenUnavailable names as unverifiable, and counts it through the outcome column (D463 (3), D491 (2))', async () => {
+	// 第 6 步（D493 (2)）之後 `whenUnavailable` 的結果算得出：事件在列的狀態不可用時換成它（原本是「已表達、模型不可驗」）。
+	it('computes the outcome a whenUnavailable names from the state before the operation, and counts it through the outcome column (D463 (3), D491 (2), D493 (2))', async () => {
 		const { engine, ids } = await workspace([{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door }])
 		const written = await write(engine, [
 			{ op: 'create', kind: 'noun', alias: 'tmp:card', data: noun('cardValid', { type: 'boolean' }) },
 			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: ids['tmp:door'], event: 'open', whenUnavailable: 'jammed' }] }), outcome('rejected', 'failure'), outcome('jammed', 'failure')] } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:cardRule', data: { parent: ids['tmp:f'], statement: '卡片無效不開門。', anchors: [{ operationId: 'openDoor', kind: 'condition', outcome: 'rejected', predicate: 'valid' }], expression: { predicates: { valid: { predicate: { op: 'eq', args: [{ noun: 'cardValid' }, bool(true)] } } } } } },
-			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '刷卡', given: ['有一張卡'], when: ['刷卡 {{ref:openDoor}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:cardRule'], examples: { inputs: ['cardValid'], expects: [{ outcome: true }], rows: [
-				{ title: '卡住', source: 'requirement', values: { cardValid: true }, expect: { outcome: 'jammed' } },
-				{ title: '開了', source: 'requirement', values: { cardValid: true }, expect: { outcome: 'opened' } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '刷卡', given: ['有一張卡'], when: ['刷卡 {{ref:openDoor}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:cardRule'], examples: { inputs: ['cardValid', { lifecycleId: ids['tmp:door'] }], expects: [{ outcome: true }], rows: [
+				{ title: '卡住', source: 'requirement', values: { cardValid: true, door: 'opened' }, expect: { outcome: 'jammed' } },
+				{ title: '開了', source: 'requirement', values: { cardValid: true, door: 'closed' }, expect: { outcome: 'opened' } },
 			] } } },
 		])
-		const found = pick(await validate(engine), ['example.'])
-		expect(found.map(item => [item[0], item[1], item[3].split('/').slice(0, 4).join('/')])).toEqual([['advisory', 'example.model_unverifiable', '/examples/rows/0']])
-		expect(await rowStatuses(engine, written.aliases['tmp:s']!)).toEqual([{ outcome: ['unverifiable', undefined] }, { outcome: ['consistent', 'opened'] }])
+		expect(pick(await validate(engine), ['example.'])).toEqual([])
+		expect(await rowStatuses(engine, written.aliases['tmp:s']!)).toEqual([{ outcome: ['consistent', 'jammed'] }, { outcome: ['consistent', 'opened'] }])
 		const report = await computeCoverage(await indexOf(engine))
 		const open = report.operations.find(row => row.nodeId === written.aliases['tmp:open'])!
-		expect(open.outcomes.map(item => [item.key, item.result])).toEqual([['opened', 'passed'], ['rejected', 'not_hit'], ['jammed', 'not_evaluable']])
+		expect(open.outcomes.map(item => [item.key, item.result])).toEqual([['opened', 'passed'], ['rejected', 'not_hit'], ['jammed', 'passed']])
 	})
 
 	it('composes one of several success outcomes from a decision table (D463 (3), D489 (2))', async () => {

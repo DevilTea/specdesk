@@ -687,6 +687,7 @@
       "condition_event_unanchored": "Lifecycle 的條件事件沒有連到條件規則。",
       "state_unreachable_under_guards": "模型走得到的狀態，條件事件照決策表判斷之後就走不到。",
       "guard_check_incomplete": "照決策表判斷條件事件的檢查沒有完成，只有原本的檢查結果。",
+      "guard_value_changed_by_operation": "條件事件的判斷讀到的名詞，會被某個操作的結果改掉；檢查假設這些值在整條路徑上不變，這個假設可能不成立。這只是資訊。",
       "event_wording_missing": "Lifecycle 的公開事件沒有標題或發動者。",
       "state_wording_missing": "Lifecycle 的狀態沒有敘述。",
       "single_outcome_step": "過渡步驟只有一種結果，等於說這一步不會失敗。請確認，或補上其他結果。",
@@ -736,7 +737,9 @@
       "operation_deleted": "錨點指到已刪除的操作。",
       "outcome_missing": "錨點寫的結果不是這個操作的結果。",
       "outcome_kind": "條件和權限錨點的結果要是失敗的結果。",
-      "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。"
+      "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。",
+      "operation_reads_created_state": "條件或權限規則讀了這個操作會建立的 Lifecycle 的狀態；操作之前這個主體還不存在。",
+      "event_triggered_by_operation": "錨點錨在由操作觸發的事件上；這種事件的錨點要寫在觸發它的操作上。"
     },
     "expression": {
       "reference_kind": "公式或 Predicate 引用的東西種類不對，例如沒有型別的名詞，或需要單一值的地方用了清單。",
@@ -835,6 +838,7 @@
       "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。",
       "operation_multiple": "帶例子表的情境，「動作」步驟指到不只一個操作，看不出受測的是哪一個。",
       "operation_missing": "結果欄或操作後的值欄沒有受測的操作：沒有「動作」步驟指到操作。",
+      "created_lifecycle_state": "受測的操作會建立一份 Lifecycle 的新主體，例子表卻寫了那份 Lifecycle 的狀態欄或事件序列；操作之前這個主體還不存在。",
       "model_unverifiable": "列的預期結果或操作後的值已經寫出來，但模型算不出來，例如由外部系統決定的結果、只有文字的效果，或只有文字的條件。",
       "effect_out_of_range": "輸入都在宣告的範圍內，受測的操作的效果卻把名詞改成超出範圍的值。",
       "effect_conflict": "同一個結果的兩個效果，把同一個名詞改成不同的值。"
@@ -867,7 +871,9 @@
       "outcome_shadowed": "給出這個失敗結果的每一組輸入，都有排在它前面的失敗結果，所以操作永遠不會回這個結果。",
       "success_undecided": "操作有好幾個成功的結果，卻沒有決策表決定是哪一個。",
       "failures_overlap": "有兩條規則對同樣的輸入給出不同的失敗結果；操作回排在前面的那個。這不算矛盾。",
-      "composition_check_incomplete": "操作的結果太多或決策表太大，沒有完成合成，沒有檢查被前面蓋掉的結果和重疊的規則。"
+      "composition_check_incomplete": "操作的結果太多或決策表太大，沒有完成合成，沒有檢查被前面蓋掉的結果和重疊的規則。",
+      "event_unavailable_unhandled": "結果觸發的事件在 Lifecycle 走得到的某個狀態不能發生，卻沒有寫事件不能發生時改回哪個結果。",
+      "event_check_incomplete": "Lifecycle 太大，在上限內沒有列完走得到的狀態，沒有檢查結果觸發的事件在每個狀態能不能發生。"
     }
   },
   "diagnosticFallback": {

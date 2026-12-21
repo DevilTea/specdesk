@@ -340,7 +340,8 @@ describe('dependency graph, Impact and handoff (acceptance 11, 12)', () => {
 			expect.objectContaining({ id: ids['tmp:caller'], kind: 'noun' }),
 			expect.objectContaining({ id: ids['tmp:count'], kind: 'noun' }),
 		]))
-		expect(expansion.references).toEqual(expect.arrayContaining([expect.objectContaining({ id: ids['tmp:other'], relations: [OPERATION_ANCHOR_RELATION], from: [ids['tmp:op']] })]))
+		// `from` 是持有引用的範圍內節點（18 §2）：展開的操作，以及 `lifecycles[].anchors` 把它列在 open 上的門（操作觸發 open，D463 (4)）。
+		expect(expansion.references).toEqual(expect.arrayContaining([expect.objectContaining({ id: ids['tmp:other'], relations: [OPERATION_ANCHOR_RELATION], from: [ids['tmp:door'], ids['tmp:op']].sort() })]))
 		expect(expansion.references.map(reference => reference.id)).not.toContain(ids['tmp:op'])
 		// 範圍內的 Rule 讀 Lifecycle 狀態：那份 Lifecycle 整份帶進來（比照決策表的 Lifecycle 欄）。
 		expect(expansion.lifecycles).toEqual(expect.arrayContaining([expect.objectContaining({ id: ids['tmp:door'], relations: ['expression.state'] })]))

@@ -581,8 +581,9 @@ export function anchorFindingsIn(resource: IndexedResource, index: DerivedIndex)
 /**
  * 沒有軟刪除的 Lifecycle 裡，沒有 condition Rule 的條件事件（11 §7.3、§7.4，D232；D241 的建議性診斷）：標成條件事件的每個公開事件，
  * 要有至少一條沒有軟刪除的 Rule 用 `condition` 錨定它。內容不合法的 Lifecycle（只會出現在繞過服務的檔案，本身另有 schema error）不檢查。
+ * 由操作觸發的事件（D463 (4)）：觸發它的操作的 `condition`、`permission` Rule 也算（`triggers` 回答觸發它的操作，和其中有沒有這種 Rule）。
  */
-export function conditionEventFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+export function conditionEventFindings(resource: IndexedResource, index: DerivedIndex, triggers: (event: string) => Readonly<{ operations: readonly string[]; anchored: boolean }> = () => ({ operations: [], anchored: false })): readonly ValidationDiagnostic[] {
 	if (resource.deleted) return []
 	const model = lifecycleModelOf(resource.data)
 	if (!model) return []
@@ -593,6 +594,8 @@ export function conditionEventFindings(resource: IndexedResource, index: Derived
 	const found: ValidationDiagnostic[] = []
 	for (const [event, element] of [...model.publicEvents].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
 		if (element.condition !== true || anchored.has(event)) continue
+		const triggered = triggers(event)
+		if (triggered.anchored) continue
 		found.push({
 			level: 'advisory',
 			// 未完成（D276）。
@@ -601,7 +604,9 @@ export function conditionEventFindings(resource: IndexedResource, index: Derived
 			path: jsonPointer(publicEventPointer(model, event), 'condition'),
 			file: resource.file,
 			node: resource.id,
-			message: `The condition event ${element.key} has no condition Rule: anchor a Rule to it with { lifecycleId: "${resource.id}", event: "${element.key}", kind: "condition" } (11 §7.3, D232).`,
+			message: triggered.operations.length > 0
+				? `The condition event ${element.key} is triggered by the operation${triggered.operations.length === 1 ? '' : 's'} ${triggered.operations.join(', ')}, and no condition or permission Rule is anchored on ${triggered.operations.length === 1 ? 'it' : 'them'}: anchor one on the operation with { operationId, kind: "condition" } (11 §7.3, D232, D463).`
+				: `The condition event ${element.key} has no condition Rule: anchor a Rule to it with { lifecycleId: "${resource.id}", event: "${element.key}", kind: "condition" } (11 §7.3, D232).`,
 		})
 	}
 	return found

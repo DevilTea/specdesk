@@ -22,7 +22,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  * - 結果是帶 ID 的元素（D323、D358），順序就是合成時的優先順序（D463 (3)）。`key` 在這個操作裡不重複，比對用 ASCII 小寫（D341、D374）；`code` 是對外的代碼，
  *   任意不空的一行字串，在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358、D370）；至少一個結果（11 §2〔推得：D463、D472〕）。
  * - 只有失敗的結果可以寫 `source: "environment"`（D463 (1)）。
- * - `events`、`whenUnavailable`、`creates` 這一步只做結構檢查（D489 (3)）：語意（事件不可用時改結果、guard 的區域）在建模擴充第 6 步。`whenUnavailable` 要是
+ * - `events`、`whenUnavailable`、`creates` 這一步只做結構檢查（D489 (3)）：語意（事件不可用時換結果、推出的 guard）在 `operation-lifecycle.ts`（建模擴充第 6 步，D493）。`whenUnavailable` 要是
  *   這個操作的失敗結果（A 級，D489 (3)）；同一個結果裡同一份 Lifecycle 的同一個事件只能寫一次。
  *
  * **寫入時拒絕**（A 級，21 §4「問題的分級」〔共識：D472〕），{@link validateOperationData}：形狀、字面值、ID 格式；結果的 `id`、`key`、`code` 重複，`params`、
@@ -240,8 +240,8 @@ export type OperationFinding = Diagnostic & Readonly<{ level: 'error' | 'warning
 /**
  * 結果觸發的事件的結構檢查（D489 (3)；21 §2「建模擴充新增的結構性引用」〔共識：D463〕）：Lifecycle 不存在（`operation.event_lifecycle_missing`）、事件不是它的公開事件
  * （`operation.event_missing`）是 B 級（error，擋 merge 和 G2）；Lifecycle 已軟刪除只警告（`operation.event_lifecycle_deleted`，D110），裡面的事件不存在也只寫在
- * 訊息裡。操作本身已軟刪除時 error 降成 warning（D257）。`creates` 和 `params`、`changes` 照一般規則（衍生索引的 `allowed`）。事件不可用時改結果等語意在建模擴充
- * 第 6 步（D463 (4)），這裡不看。
+ * 訊息裡。操作本身已軟刪除時 error 降成 warning（D257）。`creates` 和 `params`、`changes` 照一般規則（衍生索引的 `allowed`）。事件不可用時換結果、
+ * 推出的 guard 等語意在 `operation-lifecycle.ts`（建模擴充第 6 步，D463 (3)(4)、D493），這裡不看。
  */
 export function operationEventFindings(data: unknown, lifecycleOf: (id: string) => OperationLifecycle, options: Readonly<{ sourceDeleted?: boolean; modelOf: (data: unknown) => Readonly<{ publicEvents: ReadonlyMap<string, unknown>; keyOf(id: string): string | undefined }> | undefined }>): readonly OperationFinding[] {
 	const findings: OperationFinding[] = []

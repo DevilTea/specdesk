@@ -23,6 +23,10 @@ import { validateDerivedIndex } from './validate'
  *   同名（比對用的名稱相同）的檔案一起讀進索引，`validation.name_duplicate` 才和整個 Workspace 的驗證相同。
  *
  * - 寫到的資源所在的集合還標了 `followsReferrers`（操作的結果的合成，D463 (3)）時，這樣讀進來的引用方也沿它們的引用往下讀（和下一點的 `targetReferrers` 相同）。
+ * - 這樣讀進來的引用方本身是 `checksReferrers`、`followsReferrers` 的資源（操作）時，引用它們的檔案也讀進來、沿引用往下讀（再一層）：Lifecycle 的條件事件要看觸發它的
+ *   操作上的 condition、permission Rule，`eventPath` 經過被操作觸發的事件時推出的 guard 要看操作的結果的合成（D463 (4)）。
+ * - `targetReferrerKinds`：和 `targetReferrers` 一樣，只讀指定種類的引用方（Rule 的事件錨點只要知道觸發那份 Lifecycle 的事件的操作，D463 (4)）。
+ * - `targetReferencesReferrers`：經由 `targetReferences` 的這些關係讀進來的檔案，它們的引用方也讀進來（受測的操作觸發的 Lifecycle 上的錨點，D493 (1)）。
  * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule；W-03g1 加上狀態欄的 Lifecycle 上的
  *   invariant 錨點）時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄、錨點的 Predicate）。
  * - 寫到的資源所在的集合標了 `targetReferences`（W-03g1：Scenario `demonstrates` 的 Rule 的錨點）時，經由那些關係讀進來的目標檔案，它們的指定關係的目標也一起讀
@@ -123,6 +127,8 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	const watchedFollowed = new Set<string>()
 	/** 寫到的資源的 `targetReferrers` 關係的目標（W-03f）。 */
 	const watchedTargets = new Set<string>()
+	/** 寫到的資源的 `targetReferrerKinds` 關係的目標：目標 → 只讀這些種類的引用方。 */
+	const watchedTargetKinds = new Map<string, Set<string>>()
 	const writtenNames = new Set<string>()
 	const targetFiles = new Set<string>()
 	/** 寫到的資源（和之後沿閉包讀進來的檔案）引用的目標、寫到的資源的元素 ID（W-03d）。 */
@@ -130,9 +136,12 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	const writtenElements = new Set<string>()
 	/** 寫到的資源的 `targetReferences`（W-03g1）：目標的 ID → 那個目標要再往外讀的關係。 */
 	const followed = new Map<string, Set<string>>()
+	/** 寫到的資源的 `targetReferencesReferrers`。 */
+	const writtenTargetReferencesReferrers = new Set<string>()
 	for (const file of files) {
 		const found = extract(file, writtenContents.get(file))
 		if (!found) continue
+		for (const relation of found.contributor.targetReferencesReferrers ?? []) writtenTargetReferencesReferrers.add(relation)
 		for (const reference of found.extracted.references) {
 			const relations = found.contributor.targetReferences?.[reference.relation]
 			if (!relations) continue
@@ -143,6 +152,13 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 		if (found.contributor.checksReferrers === true) watched.add(found.id)
 		if (found.contributor.checksReferrers === true && found.contributor.followsReferrers === true) watchedFollowed.add(found.id)
 		for (const reference of found.extracted.references) if (found.contributor.targetReferrers?.includes(reference.relation) === true) watchedTargets.add(reference.target)
+		for (const reference of found.extracted.references) {
+			const kinds = found.contributor.targetReferrerKinds?.[reference.relation]
+			if (!kinds) continue
+			const set = watchedTargetKinds.get(reference.target) ?? new Set<string>()
+			for (const kind of kinds) set.add(kind)
+			watchedTargetKinds.set(reference.target, set)
+		}
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
 		for (const element of found.extracted.elements ?? []) writtenElements.add(element.id)
 		for (const reference of found.extracted.references) if (reference.element === true) referenced.add(reference.target)
@@ -166,6 +182,8 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 			if (!relations.has(reference.relation)) continue
 			if (reference.element === true) referenced.add(reference.target)
 			else for (const file of filesOf(reference.target)) included.add(file)
+			// `targetReferencesReferrers`（D493 (1)）：這樣讀進來的目標，引用它的檔案也讀。
+			if (reference.element !== true && writtenTargetReferencesReferrers.has(reference.relation)) watchedTargets.add(reference.target)
 		}
 	}
 
@@ -193,19 +211,24 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 		return parsed
 	}
 
-	// `referrerSource` 集合的其他檔案：只在寫到 `checksReferrers` 的資源時需要。
-	if (watched.size > 0 || writtenNames.size > 0 || watchedTargets.size > 0) {
+	// `referrerSource` 集合的其他檔案：只在寫到 `checksReferrers` 的資源時需要。讀進來的引用方是 `checksReferrers`、`followsReferrers` 的資源（操作）時，
+	// 再掃一輪讀它們的引用方（D463 (4)，見檔頭）。
+	let names = writtenNames.size > 0
+	for (let round = 0; round < 2 && (watched.size > 0 || names || watchedTargets.size > 0 || watchedTargetKinds.size > 0); round++) {
+		/** 這一輪讀進來的 `checksReferrers`、`followsReferrers` 引用方（下一輪的 `watchedFollowed`）。 */
+		const nested = new Set<string>()
 		for (const [contributor, entries] of listings) {
 			const referrers = (watched.size > 0 || watchedTargets.size > 0) && contributor.referrerSource === true
-			const names = writtenNames.size > 0 && contributor.nameSource === true
-			if (!referrers && !names) continue
+			const kinded = contributor.referrerSource === true && [...watchedTargetKinds.values()].some(kinds => kinds.has(contributor.kind))
+			const sameNames = names && contributor.nameSource === true
+			if (!referrers && !sameNames && !kinded) continue
 			const parsed = await parseCollection(contributor, entries)
 			// 引用寫到的 `checksReferrers` 資源的檔案（例如錨定在寫到的 Lifecycle 上的 Rule）、和寫到的資源同名的定義一起讀進索引。
 			for (const [path, value] of parsed) {
 				if (!value || included.has(path)) continue
-				const sameTarget = referrers && value.targets.some(target => watchedTargets.has(target))
-				const referrer = referrers && (value.targets.some(target => watched.has(target)) || sameTarget)
-				const sameName = names && value.names?.some(name => writtenNames.has(name)) === true
+				const sameTarget = (referrers && value.targets.some(target => watchedTargets.has(target))) || (kinded && value.targets.some(target => watchedTargetKinds.get(target)?.has(contributor.kind) === true))
+				const referrer = (referrers && value.targets.some(target => watched.has(target))) || sameTarget
+				const sameName = sameNames && value.names?.some(name => writtenNames.has(name)) === true
 				if (!referrer && !sameName) continue
 				included.add(path)
 				if (value.parent !== undefined) parents.add(value.parent)
@@ -214,7 +237,20 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 					for (const target of value.elementTargets ?? []) referenced.add(target)
 					for (const target of value.targets) if (!(value.elementTargets ?? []).includes(target)) for (const file of filesOf(target)) included.add(file)
 				}
+				// 只沿 `watched`、`targetReferrers` 讀進來的操作再走一層；`targetReferrerKinds` 讀進來的只要它本身。
+				const plain = referrers && (value.targets.some(target => watched.has(target)) || value.targets.some(target => watchedTargets.has(target)))
+				if (plain && contributor.checksReferrers === true && contributor.followsReferrers === true) nested.add(path.slice(path.lastIndexOf('/') + 1, -'.json'.length))
 			}
+		}
+		// 下一輪只找這一輪讀進來的操作的引用方。
+		watched.clear()
+		watchedFollowed.clear()
+		watchedTargets.clear()
+		watchedTargetKinds.clear()
+		names = false
+		for (const id of nested) {
+			watched.add(id)
+			watchedFollowed.add(id)
 		}
 	}
 

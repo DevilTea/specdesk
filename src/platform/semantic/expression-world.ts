@@ -197,6 +197,11 @@ export class ExpressionWorld {
 		return this.operationMap.get(id)
 	}
 
+	/** 全部的操作（包括已軟刪除的），依來源的順序。 */
+	operations(): readonly WorldOperation[] {
+		return [...this.operationMap.values()]
+	}
+
 	/** 一個結果和持有它的操作（結果的元素 ID 在整個 Workspace 不重複，20 §7）。 */
 	outcome(id: string): WorldOutcome | undefined {
 		return this.outcomeMap.get(id)
