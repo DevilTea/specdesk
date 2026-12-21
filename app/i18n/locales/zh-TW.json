@@ -641,7 +641,8 @@
     },
     "coverage": {
       "no_evidence": "這條規則還沒有被接受的驗證依據：沒有情境示範它、沒有通過檢查器的決策表、沒有衍生路徑的依據，也沒有人在 Review 接受其他依據。",
-      "example_target": "這條規則的某個目標（決策表的一列，或公式、Predicate 的一個分支）還沒有命中它、預期值又通過的例子列。"
+      "example_target": "這條規則的某個目標（決策表的一列，或公式、Predicate 的一個分支）還沒有命中它、預期值又通過的例子列。",
+      "outcome_targets_incomplete": "求值的預算用完，有些測這個操作的例子列沒有算，所以它有些結果目標還沒檢查，是不是缺口還不知道。"
     },
     "decision_table": {
       "gap": "決策表沒有規則回答這些輸入。",
@@ -823,7 +824,7 @@
       "value_invalid": "列裡的值和欄不合：型別或小數位數不對、用了別的名詞的列舉值，或清單的欄位不對。",
       "input_out_of_range": "列裡的輸入超出名詞宣告的範圍，例子寫錯了。",
       "fixture_type": "列用的範例資料不是這個欄的名詞的資料。",
-      "mismatch": "列的預期值和公式、Predicate、決策表或 Lifecycle 得到的不同。",
+      "mismatch": "列的預期值和公式、Predicate、決策表或 Lifecycle 得到的不同，或和受測的操作得到的結果、操作後的值不同。",
       "infeasible": "列落在決策表宣告為不可能的組合裡。",
       "not_evaluable": "列的預期值算不出來，例如需要的輸入不是表裡的欄。",
       "decision_gap": "決策表沒有規則處理這一列的組合。",
@@ -831,7 +832,12 @@
       "invariant_violated": "落在不變條件錨點的列，或示範它的規則的情境的列，讓錨點的 Predicate 不成立。",
       "invariant_out_of_scope": "落在不變條件錨點的列算不出錨點的 Predicate，不算進這個錨點的例子。",
       "boundary_uncovered": "門檻的一側或宣告的範圍端點沒有例子列。",
-      "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。"
+      "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。",
+      "operation_multiple": "帶例子表的情境，「動作」步驟指到不只一個操作，看不出受測的是哪一個。",
+      "operation_missing": "結果欄或操作後的值欄沒有受測的操作：沒有「動作」步驟指到操作。",
+      "model_unverifiable": "列的預期結果或操作後的值已經寫出來，但模型算不出來，例如由外部系統決定的結果、只有文字的效果，或只有文字的條件。",
+      "effect_out_of_range": "輸入都在宣告的範圍內，受測的操作的效果卻把名詞改成超出範圍的值。",
+      "effect_conflict": "同一個結果的兩個效果，把同一個名詞改成不同的值。"
     },
     "formula": {
       "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。",
@@ -2691,7 +2697,11 @@
       "targetResultSeparator": "：",
       "targetPassedUpstream": "經過它的預期值一致",
       "targetInconclusive": "無法判斷：有關的列不符，看不出是不是它錯",
-      "targetSuggestions": "建議的例子列 {count} 列（預期的值要照需求填）"
+      "targetSuggestions": "建議的例子列 {count} 列（預期的值要照需求填）",
+      "operationsSummary": "操作的結果目標：{operations} 個操作 · {counts} · 缺口 {gaps} 個（結果沒有預期相符而且通過的列） | 操作的結果目標：{operations} 個操作 · {counts} · 缺口 {gaps} 個（結果沒有預期相符而且通過的列）",
+      "operationOutcomePassed": "列算出的結果和結果欄一致",
+      "operationOutcomeNoExpected": "有列命中，但沒有結果欄",
+      "operationOutcomeGap": "覆蓋缺口"
     },
     "targetKind": {
       "formula": "公式",
@@ -2699,7 +2709,9 @@
       "threshold": "門檻",
       "decision_branch": "決策表分支",
       "guard": "條件事件設定",
-      "invariant_anchor": "不變條件錨點"
+      "invariant_anchor": "不變條件錨點",
+      "outcome": "操作結果的條件",
+      "effect": "操作的效果"
     },
     "targetPassed": {
       "formula": "預期值一致",
@@ -2707,7 +2719,9 @@
       "threshold": "經過它的預期值一致",
       "decision_branch": "經過它的預期值一致",
       "guard": "決策表產生這個事件",
-      "invariant_anchor": "Predicate 成立"
+      "invariant_anchor": "Predicate 成立",
+      "outcome": "預期的結果一致",
+      "effect": "預期的操作後的值一致"
     },
     "targetResult": {
       "not_hit": "沒命中",
@@ -2923,6 +2937,7 @@
         "decisionTable_typeNoun": "決策表結果的型別",
         "examples_noun": "例子表的欄",
         "examples_enumValue": "例子表裡的值",
+        "examples_after": "例子表的操作後的值欄",
         "examples_field": "例子表裡的欄位",
         "expression_noun": "公式或 Predicate",
         "expression_list": "公式或 Predicate（當清單讀）",
@@ -2948,9 +2963,11 @@
         "mismatch": "矛盾",
         "infeasible": "不可能的組合",
         "outOfRange": "超出範圍",
+        "conflict": "效果互相矛盾",
         "notEvaluable": "算不出來",
         "gap": "沒有列回答",
-        "incomplete": "沒有算完"
+        "incomplete": "沒有算完",
+        "unverifiable": "已表達、模型不可驗"
       },
       "actual": "算出的值：",
       "reached": "事件序列走到",

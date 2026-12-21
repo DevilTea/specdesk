@@ -17,6 +17,8 @@ import { fieldScalarType, type ListLookup, type SetUniverse, type StoredEnumValu
  * - **型別**：名詞的型別（純量或 list）、公式宣告的型別、Predicate 是 boolean、輸出的型別（直接寫的純量型別或 `{ noun }`），狀態欄是那台 FSM 的狀態。
  * - **集合**（D466）：存 enum 值 ID 的陣列，key 檢視寫傳輸值的陣列；值域是 `of` 指到的 enum 名詞（`universe`）。
  * - **ref**（D467）：list 的 ref 欄位的值是對方識別欄位的值，照那個欄位的型別轉換（enum 識別存 enum 值 ID，key 檢視寫傳輸值；`lists`）。
+ * - **結果欄和 after 欄**（D464、D490 (2)）：顯示名稱是 `outcome` 和 `after.<名詞 key>`。結果欄的型別是受測的操作的結果，當成一個 enum：存結果 ID，key 檢視寫結果的
+ *   `key`（`operation` 是受測的操作，`operation-under-test.ts`；沒有時解析不到）。after 欄的型別是名詞的型別。
  */
 
 /** 讀 Lifecycle 的模型（同步；呼叫端先載入）。`deleted` 是 Lifecycle 已軟刪除。 */
@@ -46,12 +48,33 @@ export type ExampleColumnInfo = Readonly<{
 	lists?: ListLookup
 }>
 
-/** 欄的顯示名稱和型別（讀取和寫入用同一個函式，讀到的顯示名稱寫回時對到同一個欄）。 */
-export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): ExampleColumnInfo {
+/** 結果欄的顯示名稱（D490 (2)）。 */
+export const OUTCOME_COLUMN_DISPLAY = 'outcome'
+
+/** after 欄的顯示名稱（D490 (2)）：`after.<名詞 key>`。 */
+export function afterColumnDisplay(nounKey: string): string {
+	return `after.${nounKey}`
+}
+
+/**
+ * 欄的顯示名稱和型別（讀取和寫入用同一個函式，讀到的顯示名稱寫回時對到同一個欄）。`operation` 是 Scenario 的受測的操作（結果欄的值域，D464、D490）。
+ */
+export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup, operation?: string): ExampleColumnInfo {
 	const kind = exampleColumnKind(source)
 	const target = exampleColumnTarget(source)
 	const base = { kind, target, universe: world.universe, lists: world.lists }
 	switch (kind) {
+		case 'outcome': {
+			// 受測的操作的結果當成一個 enum：值存結果 ID，key 檢視寫結果的 `key`。
+			const found = operation === undefined ? undefined : world.operation(operation)
+			if (!found) return { ...base, display: OUTCOME_COLUMN_DISPLAY, resolved: false }
+			return { ...base, target: found.id, display: OUTCOME_COLUMN_DISPLAY, resolved: true, type: { type: 'enum', values: found.outcomes.map(outcome => ({ id: outcome.id, value: outcome.key })) } }
+		}
+		case 'after': {
+			const noun = world.noun(target)
+			const key = world.keyOf(target)
+			return { ...base, display: noun && key !== undefined ? afterColumnDisplay(key) : target, resolved: noun !== undefined && key !== undefined, ...(noun?.type ? { type: noun.type } : {}) }
+		}
 		case 'lifecycle': {
 			const member = (source as Readonly<{ member?: readonly string[] }>).member
 			const model = lifecycles(target)?.model

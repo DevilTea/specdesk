@@ -14,7 +14,7 @@ import { checkExamples, compileTableForExamples, definitionReadsLifecycle, EXAMP
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
-import { compileAnchorAssume, effectCompositionFindings, ruleCompositionFindings, worldResources, type SetOfTarget } from './expression-compile'
+import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
@@ -29,7 +29,7 @@ import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
 import { DEFINED_BY_FIELD, definedByOf, describeStoredType } from './defined-by'
 import { cycleFindings, resolveDefinedBy } from './definition-graph'
-import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, featureKeyScenariosOf, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, featureKeyScenariosOf, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, WHEN_REF_TARGET_KINDS, type SemanticResourceKind } from './schema'
 import { statementUnmarkedNumbers, unmarkedNumberMessage } from './normalization'
 import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION, STEP_REF_RELATION } from './fragments'
 
@@ -90,7 +90,16 @@ export const EXAMPLES_REF_RELATIONS: Readonly<Record<ExamplesReference['kind'], 
 	fixture: 'examples.fixture',
 	enumValue: 'examples.enumValue',
 	field: 'examples.field',
+	after: 'examples.after',
+	outcomeValue: 'examples.outcome',
 })
+
+/**
+ * 帶例子表的 Scenario 的 `when` 引用 → 可能是受測的操作（D464 (1)、D490 (1)）。種類寫入時不檢查、由 `step.ref` 那一筆照一般規則報，這一筆不另外檢查
+ * （`resolvedBy: 'contributor'`）。例子表的檢查要讀受測的操作、錨在它上面的 Rule 和它們的閉包（結果的合成、`effect`、錨在操作上的 invariant），只看幾個資源的驗證
+ * 照這一筆讀（`targetReferrers`），交接照這一筆把操作當成定義展開（`expansion.ts`）。
+ */
+export const EXAMPLES_OPERATION_RELATION = 'examples.operation'
 
 /**
  * 集合型別的 `of` → enum 名詞（D466）：名詞的型別（包括 list 的欄位）是 `type.setOf`，公式直接寫的集合型別是 `expression.setOf`。結構性引用，
@@ -219,18 +228,32 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		// 例子表（W-03f；21 §2 的 W-03 結構性引用表）：欄 → 名詞、公式、Predicate、決策表的輸出、Lifecycle（兩層解析和種類由例子表的檢查報，
 		// `resolvedBy: 'contributor'`）；列的值 → 範例資料（一般規則）。欄和列是內嵌元素（列的唯一範圍是整個 Workspace，D356）。
 		for (const reference of examplesReferences(data[EXAMPLES_FIELD])) {
-			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' || reference.kind === 'enumValue' || reference.kind === 'field'
+			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' || reference.kind === 'enumValue' || reference.kind === 'field' || reference.kind === 'outcomeValue'
 			references.push({ path: reference.path, relation: EXAMPLES_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(reference.kind === 'fixture' ? { allowed: SCENARIO_FIXTURE_TARGET_KINDS } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 		}
 		for (const element of examplesElements(data[EXAMPLES_FIELD])) elements.push({ id: element.id, kind: element.kind, path: element.path })
 		// 步驟的引用片段 → 名詞（F-06，21 §2〔推得：D321、D323、D324、D336〕的「Scenario 步驟的引用」，一般規則）：整個 Scenario 每個不同的
-		// 目標一筆，位置是第一次出現的片段（和 statement 一樣）。名詞改了引用它的 Scenario 在 Impact（D147）就是靠這一筆。
+		// 目標一筆，位置是第一次出現的片段（和 statement 一樣）。名詞改了引用它的 Scenario 在 Impact（D147）就是靠這一筆。`when` 的引用另外可以指向
+		// 受測的操作（D490 (1)）：`when` 和 `given`、`then` 的允許種類不同，各自去重（`given`、`then` 指向操作是種類不對）。
 		const seen = new Set<string>()
 		for (const slot of fragmentSlots('scenario', data)) {
+			const inWhen = slot.path.startsWith('/when/')
 			for (const { id: target, index } of fragmentRefs(slot.value)) {
-				if (seen.has(target)) continue
-				seen.add(target)
-				references.push({ path: `${slot.path}/${index}/ref`, relation: STEP_REF_RELATION, category: 'structural', target, allowed: STEP_REF_TARGET_KINDS })
+				const key = `${inWhen ? 'when' : 'step'}\u0000${target}`
+				if (seen.has(key)) continue
+				seen.add(key)
+				references.push({ path: `${slot.path}/${index}/ref`, relation: STEP_REF_RELATION, category: 'structural', target, allowed: inWhen ? WHEN_REF_TARGET_KINDS : STEP_REF_TARGET_KINDS })
+			}
+		}
+		if (Object.hasOwn(data, EXAMPLES_FIELD)) {
+			const tested = new Set<string>()
+			for (const slot of fragmentSlots('scenario', data)) {
+				if (!slot.path.startsWith('/when/')) continue
+				for (const { id: target, index } of fragmentRefs(slot.value)) {
+					if (tested.has(target)) continue
+					tested.add(target)
+					references.push({ path: `${slot.path}/${index}/ref`, relation: EXAMPLES_OPERATION_RELATION, category: 'structural', target, resolvedBy: 'contributor' })
+				}
 			}
 		}
 	}
@@ -545,7 +568,7 @@ async function checkScenarioExamples(resource: IndexedResource, index: DerivedIn
  * 求值預算（設計第三版 §3.11）。`options.invariants` 加上連到 Predicate 的 invariant 錨點（W-03g1，validate 和覆蓋），`options.collectFacts` 收集每一列算到的
  * 比較和值（覆蓋的邊界覆蓋），`options.budget` 是呼叫端自己的一份預算（覆蓋的一次計算）。
  */
-export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}, options: Readonly<{ invariants?: boolean; collectFacts?: boolean; budget?: { remaining: number } }> = {}): ExamplesContext {
+export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}, options: Readonly<{ invariants?: boolean; collectFacts?: boolean; budget?: { remaining: number }; outcomeTargetBudget?: { remaining: number } }> = {}): ExamplesContext {
 	const world = indexWorld(index)
 	const lifecycleDomains = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
 	// 一次 validate 共用一份預算（`context.run`）；試算、讀取沒有 `run`，每次一份。
@@ -554,15 +577,23 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 		budget = { remaining: EXAMPLES_VALIDATE_BUDGET }
 		if (context.run) budgets.set(context.run, budget)
 	}
+	// 求值結果也是一次 validate（`run`）一份、其他每次呼叫（一次覆蓋、試算、讀取）一份，算完和 context 一起丟掉（PR #296 review：不留在索引上）。
+	let evaluations = context.run ? evaluationMemos.get(context.run) : undefined
+	if (!evaluations) {
+		evaluations = createEvaluationMemo()
+		if (context.run) evaluationMemos.set(context.run, evaluations)
+	}
 	return {
 		...(options.invariants ? { invariants: indexInvariantAnchors(index) } : {}),
 		...(options.collectFacts ? { collectFacts: true } : {}),
+		...(options.outcomeTargetBudget ? { outcomeTargetBudget: options.outcomeTargetBudget } : {}),
 		world,
 		lifecycles: indexExampleLifecycles(index),
 		lifecycleDomains,
 		fixture: id => indexFixtures(index).get(id),
 		kindOf: id => index.resolve(id)[0]?.kind,
 		budget,
+		evaluations,
 		compiledTable: (tableId) => {
 			let cache = compiledTables.get(index)
 			if (!cache) compiledTables.set(index, cache = new Map())
@@ -573,6 +604,7 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 	}
 }
 const budgets = new WeakMap<object, { remaining: number }>()
+const evaluationMemos = new WeakMap<object, EvaluationMemo>()
 const samplingBudgets = new WeakMap<object, { remaining: number }>()
 
 /** 一份索引裡連到 Predicate 的 invariant 錨點（`invariant-anchors.ts`）。每份索引建一次。 */
@@ -744,7 +776,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
-		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
+		// 受測的操作（D464）：錨在它上面的 Rule 和它們的閉包（`EXAMPLES_OPERATION_RELATION`）。
+		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle, EXAMPLES_OPERATION_RELATION], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
 	})
 }))
 

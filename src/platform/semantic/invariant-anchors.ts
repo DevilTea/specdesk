@@ -1,4 +1,4 @@
-import { anchorsOf, isLifecycleAnchor, stateAnchorKey } from './anchors'
+import { anchorsOf, isLifecycleAnchor, isOperationAnchor, stateAnchorKey } from './anchors'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import type { ExpressionWorld } from './expression-world'
 import type { LifecycleModel } from './lifecycle-model'
@@ -14,6 +14,11 @@ import type { LifecycleModel } from './lifecycle-model'
  *   （同一個 member 路徑）。{@link InvariantAnchorIndex.onLifecycle} 依 Lifecycle 查，狀態錨點另外依（member 路徑、狀態）查（{@link InvariantAnchorIndex.atState}）。
  * - **依 `demonstrates` 進來**（D327）：Scenario `demonstrates` 錨點所在的 Rule，而且在錨定處沒有位置（沒有那份 Lifecycle 的 `eventPath`；狀態錨點沒有同一個 member
  *   路徑的狀態欄〔推得：D327、D354〕；事件錨點只看 `eventPath`，狀態欄說明不了事件史〔共識：D385〕）的列，{@link InvariantAnchorIndex.ofRule}。
+ *
+ * - **錨在操作上的 invariant**（D463；11 §6〔推得：D327、D355、D463、D464、D489 (1)、D455 (3)〕）：錨點的 `outcome` 是這個操作的結果、Predicate 現存、操作存在而且沒有
+ *   軟刪除時算進來（{@link InvariantAnchorIndex.onOperation}，型別是 {@link OperationInvariantAnchor}）。落在錨定處的列是 `when` 是這個操作、而且模型算出的結果等於錨點的
+ *   `outcome` 的列（`examples-check.ts`）；求不出結果的列依位置排除。它們沒有 `demonstrates` 進來的列：沒有受測的操作就沒有操作後的值。和 Lifecycle 的錨點分開列，
+ *   `all`、`ofRule` 只有 Lifecycle 的錨點（`operations` 是全部錨在操作上的）。
  *
  * 每份 Workspace（`ExpressionWorld`）建一次，查詢不掃全部的 Rule。
  */
@@ -34,11 +39,26 @@ export type InvariantAnchor = Readonly<{
 	model: LifecycleModel
 }>
 
+/** 一筆錨在操作上、連到 Predicate 的 invariant 錨點（D463）：`outcome` 是錨定的結果，`display` 是「操作的哪個結果」。 */
+export type OperationInvariantAnchor = Readonly<{
+	key: string
+	rule: string
+	index: number
+	operationId: string
+	outcome: string
+	predicate: string
+	display: string
+}>
+
 export type InvariantAnchorIndex = Readonly<{
 	onLifecycle: (lifecycleId: string) => readonly InvariantAnchor[]
 	atState: (lifecycleId: string, member: readonly string[] | undefined, state: string) => readonly InvariantAnchor[]
 	ofRule: (ruleId: string) => readonly InvariantAnchor[]
 	all: () => readonly InvariantAnchor[]
+	/** 錨在這個操作上的 invariant（D463、D464）。 */
+	onOperation: (operationId: string) => readonly OperationInvariantAnchor[]
+	/** 全部錨在操作上的 invariant。 */
+	operations: () => readonly OperationInvariantAnchor[]
 }>
 
 const memberKey = (member: readonly string[] | undefined) => member?.join('.') ?? ''
@@ -49,6 +69,8 @@ export function invariantAnchorIndex(world: ExpressionWorld, lifecycles: Example
 	const atState = new Map<string, InvariantAnchor[]>()
 	const ofRule = new Map<string, InvariantAnchor[]>()
 	const all: InvariantAnchor[] = []
+	const onOperation = new Map<string, OperationInvariantAnchor[]>()
+	const operations: OperationInvariantAnchor[] = []
 	const push = <K>(map: Map<K, InvariantAnchor[]>, key: K, anchor: InvariantAnchor) => {
 		const list = map.get(key)
 		if (list) list.push(anchor)
@@ -57,7 +79,20 @@ export function invariantAnchorIndex(world: ExpressionWorld, lifecycles: Example
 	for (const rule of world.rules()) {
 		if (world.ruleDeleted(rule.id)) continue
 		for (const [index, anchor] of anchorsOf(rule.data).entries()) {
-			// 錨在操作上的 invariant（D463）不在這裡：第 5 步之前不算驗證依據（11 §6〔推得：D463、D489〕）。
+			// 錨在操作上的 invariant（D463、D464，見檔頭）。
+			if (isOperationAnchor(anchor)) {
+				if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.outcome === undefined || world.definition(anchor.predicate)?.kind !== 'predicate' || world.definition(anchor.predicate)!.deleted) continue
+				const operation = world.operation(anchor.operationId)
+				const outcome = operation?.outcomes.find(item => item.id === anchor.outcome)
+				if (!operation || operation.deleted || !outcome) continue
+				const key = typeof operation.data.key === 'string' ? operation.data.key : operation.id
+				const entry: OperationInvariantAnchor = { key: `${rule.id}/${index}`, rule: rule.id, index, operationId: operation.id, outcome: outcome.id, predicate: anchor.predicate, display: `the outcome ${outcome.key} of the operation ${key}` }
+				operations.push(entry)
+				const list = onOperation.get(operation.id)
+				if (list) list.push(entry)
+				else onOperation.set(operation.id, [entry])
+				continue
+			}
 			if (!isLifecycleAnchor(anchor) || anchor.kind !== 'invariant' || anchor.predicate === undefined || world.definition(anchor.predicate)?.kind !== 'predicate' || world.definition(anchor.predicate)!.deleted) continue
 			const lifecycle = lifecycles(anchor.lifecycleId)
 			const model = lifecycle?.model
@@ -93,6 +128,8 @@ export function invariantAnchorIndex(world: ExpressionWorld, lifecycles: Example
 		atState: (id, member, state) => atState.get(`${id}\0${memberKey(member)}\0${state}`) ?? [],
 		ofRule: id => ofRule.get(id) ?? [],
 		all: () => all,
+		onOperation: id => onOperation.get(id) ?? [],
+		operations: () => operations,
 	}
 }
 

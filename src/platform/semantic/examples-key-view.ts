@@ -15,17 +15,17 @@ import { nameMatch } from './names'
  * ```text
  * examples: {
  *   inputs:  [<名詞的名稱或 ID> | { noun } | { lifecycleId, member?: [<member 的 key 或 ID>…] } | { id?, source: <同左> }],
- *   expects: [<公式、Predicate 或由定義算出的名詞（D468）的名稱或 ID> | "<表>.<輸出>" | <輸出 ID> | { formula } | { predicate } | { output } | { noun } | { id?, source: <同左> }],
+ *   expects: [<公式、Predicate 或由定義算出的名詞（D468）的名稱或 ID> | "<表>.<輸出>" | <輸出 ID> | { formula } | { predicate } | { output } | { noun } | { outcome: true } | { after: <名詞的名稱或 ID> } | { id?, source: <同左> }],
  *   rows:    [{ id?, title?, source, values: { <欄的顯示名稱或 ID>: <值> }, expect: { <欄的顯示名稱或 ID>: <值> } }]
  * }
  * 步驟的字串：{{value:<欄的顯示名稱或欄 ID>}}
  * ```
  *
  * - **欄的顯示名稱**（`examples-columns.ts`）：名詞、公式、Predicate 的 `key`，`<表>.<輸出>`，狀態欄是 member 的 `key` 路徑（根是 FSM 時是根機器的
- *   `key`）。`values`、`expect` 的 key 和步驟的 `{{value:…}}` 寫顯示名稱（比對不分大小寫）或欄 ID。用名稱寫的欄和別的欄顯示名稱相同時寫入拒絕，兩個
+ *   `key`），結果欄是 `outcome`，after 欄是 `after.<名詞 key>`（D490 (2)）。`values`、`expect` 的 key 和步驟的 `{{value:…}}` 寫顯示名稱（比對不分大小寫）或欄 ID。用名稱寫的欄和別的欄顯示名稱相同時寫入拒絕，兩個
  *   都用 ID 寫時可以（比照決策表的 D377：讀取的 key 檢視遇到撞名改寫 ID，原樣寫回照樣成功）。
  * - **值**：enum 寫傳輸值 `value`（分大小寫，D374）或 enum 值的 ID；list 寫以欄位 `key`（比對不分大小寫，D374）或欄位 ID 為 key 的 record；狀態欄寫
- *   狀態的 `key` 或 ID；數值、boolean 和 `{ fixture: <範例資料 ID> }` 照存放的寫法。
+ *   狀態的 `key` 或 ID；結果欄寫受測的操作的結果的 `key` 或結果 ID（D490 (2)）；數值、boolean 和 `{ fixture: <範例資料 ID> }` 照存放的寫法。
  * - **名稱解析**和決策表相同：整批套用之後的名稱空間，只看沒有刪除的定義（D341）；找不到、同名的超過一個或種類不對時整批拒絕。
  * - **欄的 ID**：有 `id` 就是那個欄；沒有時沿用目前的例子表裡同一個來源的欄，找不到時工具配發。欄 ID 的唯一範圍是這個 Scenario。
  * - **列的身分**（D356）：列帶的 `id` 在這個 Scenario 裡找不到時，只要是格式正確的小寫 UUIDv7、Workspace 裡也沒有別的元素使用，就當成這一列的 ID；
@@ -34,8 +34,9 @@ import { nameMatch } from './names'
  *   寫回，存檔逐字相同。
  */
 
-/** 這一批要換的一個 Scenario 的 `examples`（key 檢視）和步驟裡的值佔位。 */
-export type PendingExamples = Readonly<{ scenario: string; input: unknown; existing: unknown; path: string }>
+/** 這一批要換的一個 Scenario 的 `examples`（key 檢視）和步驟裡的值佔位；`operation` 是它的受測的操作（結果欄的 key 依它解析，D490 (2)）。 */
+/** `operation` 是受測的操作（D490 (1)）；`noWhenRefs` 是 `when` 沒有任何 ref 片段（結果欄、after 欄這時是 A 級，和存放內容的檢查相同）。 */
+export type PendingExamples = Readonly<{ scenario: string; input: unknown; existing: unknown; path: string; operation?: string; noWhenRefs?: boolean }>
 
 export type ExamplesConversion = Readonly<{
 	scenario: string
@@ -156,6 +157,11 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 				return found ? { [found.kind]: found.id } : raw
 			}
 			if (!isRecord(raw) || Object.keys(raw).length !== 1) return raw
+			// after 欄（D464）：名詞的名稱或 ID。結果欄 `{ outcome: true }` 照原樣。
+			if (typeof raw.after === 'string' && !isUuidV7(raw.after)) {
+				const found = resolveName(raw.after, ['noun'], jsonPointer(path, 'after'), 'The noun')
+				return found ? { after: found.id } : raw
+			}
 			const kind = ['formula', 'predicate', 'output', 'noun'].find(candidate => Object.hasOwn(raw, candidate))
 			const name = kind === undefined ? undefined : raw[kind]
 			if (kind === undefined || typeof name !== 'string' || isUuidV7(name)) return raw
@@ -173,7 +179,9 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 			if (typeof raw === 'string') return !isUuidV7(raw)
 			if (!isRecord(raw)) return false
 			if (Object.hasOwn(raw, 'lifecycleId')) return Array.isArray(raw.member) && raw.member.some(entry => isKey(written(entry)))
-			return ['noun', 'formula', 'predicate', 'output'].some(kind => typeof raw[kind] === 'string' && !isUuidV7(raw[kind]))
+			// 結果欄 `{ outcome: true }` 沒有 ID 寫法（比照決策表的操作欄，§7.3）：撞名時只拒絕用名稱寫的另一欄，那一欄改寫 ID、`values`、`expect` 寫欄 ID（D377、D490 (2)）。
+			if (raw.outcome === true) return false
+			return ['noun', 'formula', 'predicate', 'output', 'after'].some(kind => typeof raw[kind] === 'string' && !isUuidV7(raw[kind]))
 		}
 		const existingColumns = [...(Array.isArray(existing?.inputs) ? existing.inputs : []), ...(Array.isArray(existing?.expects) ? existing.expects : [])].filter(isRecord)
 		const usedColumnIds = new Set<string>()
@@ -189,22 +197,30 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 				const rawSource = wrapped ? (raw as Record<string, unknown>).source : raw
 				const sourceAt = wrapped ? jsonPointer(path, 'source') : path
 				const source = field === 'inputs' ? inputSource(rawSource, sourceAt) : expectSource(rawSource, sourceAt)
-				const valid = isRecord(source) && ['noun', 'formula', 'predicate', 'output', 'lifecycleId'].some(kind => typeof (source as Record<string, unknown>)[kind] === 'string')
+				const valid = isRecord(source) && (['noun', 'formula', 'predicate', 'output', 'lifecycleId', 'after'].some(kind => typeof (source as Record<string, unknown>)[kind] === 'string') || (source as Record<string, unknown>).outcome === true)
 				const identity = valid ? exampleColumnIdentity(source as StoredInputSource) : undefined
 				const reused = identity === undefined ? undefined : existingColumns.find(column => isRecord(column.source) && exampleColumnIdentity(column.source as StoredInputSource) === identity && !usedColumnIds.has(String(column.id)))?.id
 				const id = wrapped && (raw as Record<string, unknown>).id !== undefined ? (raw as Record<string, unknown>).id : typeof reused === 'string' ? reused : newId()
 				usedColumnIds.add(String(id))
 				const extra = wrapped ? Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([key]) => key !== 'id' && key !== 'source')) : {}
-				columnsSeen.push({ id: String(id), path, byName: byName(rawSource), field, ...(valid ? { info: exampleColumnInfo(source as StoredInputSource | StoredExpectSource, world, lifecycles) } : {}) })
+				columnsSeen.push({ id: String(id), path, byName: byName(rawSource), field, ...(valid ? { info: exampleColumnInfo(source as StoredInputSource | StoredExpectSource, world, lifecycles, item.operation) } : {}) })
 				return { ...extra, id, source }
 			})
 		}
 		columns('inputs')
 		columns('expects')
+		// 結果欄、after 欄要有受測的操作（11 §2、D464、D490）：`when` 沒有任何 ref 片段時是 A 級，在這裡就拒絕（列的格子照樣找得到結果欄，不另外報）。
+		if (item.noWhenRefs) {
+			for (const column of columnsSeen) {
+				if (column.info?.kind === 'outcome' || column.info?.kind === 'after')
+					issues.push({ code: EXAMPLES_INVALID, path: column.path, message: `The ${column.info.kind === 'outcome' ? 'outcome' : 'after'} column needs the operation under test: write the operation in a when step as {{ref:<operation key>}} (11 §2, D464, D490).` })
+			}
+		}
 		// 顯示名稱不能重複：`values`、`expect` 和 `{{value:…}}` 用它找欄（比照決策表的 D377：只拒絕用名稱寫、和別的欄撞名的欄）。
 		const byDisplay = new Map<string, number[]>()
 		for (const [index, column] of columnsSeen.entries()) {
-			if (!column.info?.resolved) continue
+			// 結果欄的顯示名稱固定（D490 (2)），受測的操作解析不到時也用它找欄。
+			if (!column.info?.resolved && column.info?.kind !== 'outcome') continue
 			const match = asciiLower(column.info.display)
 			byDisplay.set(match, [...(byDisplay.get(match) ?? []), index])
 		}
@@ -220,7 +236,7 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 			const same = byDisplay.get(asciiLower(key)) ?? []
 			if (same.length > 1) return { problem: `${JSON.stringify(key)} is the display name of ${same.length} columns of this table (${same.map(index => columnsSeen[index]!.id).join(', ')}), so it cannot tell which one; write the column's ID (D377).` }
 			const found = same.length === 1 ? columnsSeen[same[0]!] : undefined
-			if (!found) return { problem: `${JSON.stringify(key)} is not a column of this Scenario's examples table: write the column's display name (its source's name, <table>.<output>, or a Lifecycle member's key path) or its ID (11 §2).` }
+			if (!found) return { problem: `${JSON.stringify(key)} is not a column of this Scenario's examples table: write the column's display name (its source's name, <table>.<output>, a Lifecycle member's key path, outcome or after.<noun>) or its ID (11 §2, D490).` }
 			if (field !== undefined && found.field !== field) return { problem: `${JSON.stringify(key)} is an ${found.field === 'inputs' ? 'input' : 'expected'} column; it belongs in ${found.field === 'inputs' ? 'values' : 'expect'} (11 §2).` }
 			return { column: found }
 		}
@@ -344,13 +360,13 @@ export function resolveStepValues(steps: Readonly<Record<string, unknown>>, sect
 
 // ---- 讀取的 key 檢視 ----
 
-/** 例子表每個欄的解析（依欄 ID），給讀取的 key 檢視、步驟的顯示和 Gherkin 匯出用。 */
-export function examplesColumnInfos(examples: unknown, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): ReadonlyMap<string, ExampleColumnInfo> {
+/** 例子表每個欄的解析（依欄 ID），給讀取的 key 檢視、步驟的顯示和 Gherkin 匯出用。`operation` 是 Scenario 的受測的操作（D490）。 */
+export function examplesColumnInfos(examples: unknown, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup, operation?: string): ReadonlyMap<string, ExampleColumnInfo> {
 	const infos = new Map<string, ExampleColumnInfo>()
 	if (!isRecord(examples)) return infos
 	for (const field of ['inputs', 'expects'] as const) {
 		for (const column of Array.isArray(examples[field]) ? examples[field] : []) {
-			if (isRecord(column) && typeof column.id === 'string' && isRecord(column.source) && !infos.has(column.id)) infos.set(column.id, exampleColumnInfo(column.source as StoredInputSource | StoredExpectSource, world, lifecycles))
+			if (isRecord(column) && typeof column.id === 'string' && isRecord(column.source) && !infos.has(column.id)) infos.set(column.id, exampleColumnInfo(column.source as StoredInputSource | StoredExpectSource, world, lifecycles, operation))
 		}
 	}
 	return infos
@@ -373,8 +389,8 @@ export type ExampleColumnName = Readonly<{ id: string; key: string; display: str
  * 存放的 `examples` 每個欄的稱呼（輸入欄在前、預期欄在後，各自照存放的順序）。和 {@link examplesKeyView} 用同一份判斷，所以這裡的 `key`
  * 一定對得上那份檢視的 `values` 和 `expect`。`target` 是欄指到的名詞、Lifecycle、公式、Predicate 或輸出的 ID。內容不合法時是空的。
  */
-export function examplesColumnViews(examples: unknown, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): readonly ExampleColumnName[] {
-	const infos = examplesColumnInfos(examples, world, lifecycles)
+export function examplesColumnViews(examples: unknown, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup, operation?: string): readonly ExampleColumnName[] {
+	const infos = examplesColumnInfos(examples, world, lifecycles, operation)
 	const names = examplesColumnNames(examples, infos)
 	return [...infos].map(([id, info]) => ({ id, key: names.get(id) ?? id, display: info.display, kind: info.kind, target: info.target }))
 }
@@ -383,9 +399,9 @@ export function examplesColumnViews(examples: unknown, world: ExpressionWorld, l
  * 存放的 `examples` 換成讀取的 key 檢視（見檔頭）：欄的來源、`values`、`expect` 的 key、值都只在寫回會解析回同一個 ID 時寫名稱，否則寫 ID。內容不合法時
  * 照存放的原樣。
  */
-export function examplesKeyView(examples: unknown, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): JsonValue {
+export function examplesKeyView(examples: unknown, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup, operation?: string): JsonValue {
 	if (!isRecord(examples) || !Array.isArray(examples.inputs) || !Array.isArray(examples.expects) || !Array.isArray(examples.rows)) return examples as JsonValue
-	const infos = examplesColumnInfos(examples, world, lifecycles)
+	const infos = examplesColumnInfos(examples, world, lifecycles, operation)
 	const names = examplesColumnNames(examples, infos)
 	const sourceName = (id: string, kind: string): string | undefined => {
 		const key = world.keyOf(id)
@@ -417,6 +433,12 @@ export function examplesKeyView(examples: unknown, world: ExpressionWorld, lifec
 				if (tableName !== undefined && sameKey.length === 1) view = `${tableName}.${info.output.key}`
 			}
 		}
+		else if (kind === 'after') {
+			// after 欄（D464）：顯示名稱唯一、名詞的名稱原樣寫回會解析回同一個名詞時才寫名稱，撞名時寫 ID（D377、D490 (2)）。
+			const name = unique ? sourceName(target, 'noun') : undefined
+			if (name !== undefined) view = { after: name }
+		}
+		else if (kind === 'outcome') view = column.source
 		else if (unique) {
 			const name = sourceName(target, kind)
 			if (name !== undefined) view = name

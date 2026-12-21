@@ -208,7 +208,7 @@ describe('the examples of an invariant anchor that links a Predicate (W-03g1 acc
 		expect(evidence.claim).toMatch(/holds on 3 example row\(s\) \(2 at the anchored state awaitingPayment.*1 from Scenarios that demonstrate this Rule/u)
 		expect(evidence.claim).not.toMatch(/checked/u)
 		expect(evidence.assumptions).toEqual(INVARIANT_EXAMPLES_ASSUMPTIONS)
-		expect(evidence.assumptions[0]).toMatch(/unchanged along the whole event sequence/u)
+		expect(evidence.assumptions[0]).toMatch(/unchanged along the eventPath; the operation under test changes them as its effects say/u)
 	})
 
 	it('counts a row at an event anchor when its eventPath takes that event, and not otherwise (D355 point 1)', async () => {

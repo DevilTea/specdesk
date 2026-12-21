@@ -4,7 +4,7 @@ import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorsOf, operationAnchoredNodes } from './anchors'
+import { anchorsOf, isOperationAnchor, operationAnchoredNodes } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
 import { exampleInputTables, guardsOnPath, invariantRowScope } from './examples-check'
@@ -19,6 +19,7 @@ import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
 import { refReferences, setReferences } from './noun-type'
 import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationOutcomes, operationReferences } from './operation'
+import { operationAnchoredRules, operationTestDependencies, operationUnderTest, type OperationLookup } from './operation-under-test'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -62,6 +63,10 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  * - **操作**（D463；21 §5〔共識：D468 (3)〕〔推得：D330、D463〕）：操作依賴 `params` 和結果的 `changes` 的名詞，錨在操作上的 Rule 依賴操作。操作的值（{@link operationValue}）
  *   是 `params`、每個結果的 ID、`key`、`code`、`kind`、`source`、`changes`、`events`、`creates`（清單當集合）和刪除狀態；操作的 `key`、`title` 和結果的 `title` 是說明文字，
  *   只照 D147 讓直接引用的一方受影響。操作的值改變或沿名詞被波及時，錨在它上面的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）。
+ * - **受測的操作**（D464 (1)；21 §5〔推得：D330、D357、D463、D464〕）：帶例子表的 Scenario 的 `when` 指到操作時，列另外依賴那個操作（它的值）、錨在它上面的
+ *   Rule 在這個操作上的錨點連到的 Predicate、condition／permission Rule 的決策表和 `effect` 的 `set` 引用的名詞、定義（{@link exampleRowDependencies}，結果的合成、
+ *   after 和錨在操作上的 invariant 都讀它們）。錨點和 `effect` 本身不是依賴圖的節點：錨在這個操作上的 Rule 是被改的資源（或給的 Feature 底下的），而且它在這個操作上的
+ *   部分（錨點、`expression.effects`、決策表）和 base 不同時，測這個操作的每一列都受影響；沒有 base 時，測錨在給的 Rule 上的操作的列都受影響。
  * - **效果**（D463）：效果的 `set` 引用的名詞、公式、Predicate 值的語意改變或被波及時，持有效果的 Rule 受影響（relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那一筆效果），
  *   和性質相同。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
@@ -286,7 +291,9 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		}
 	}
 	// 沒有值的語意改變時，只剩錨點本身的改變（D383：新增、修改或拿掉錨點）和 Scenario 共用的部分（`eventPath`、`demonstrates`、欄）會讓列受影響；都沒有時什麼都不用算。
-	const anchorsChanged = [...ruleSources.keys()].some(rule => indexInvariantAnchors(head).ofRule(rule).length > 0 || (base !== undefined && indexInvariantAnchors(base).ofRule(rule).length > 0))
+	// 錨在操作上的 Rule（D464）：它的錨點、`effect` 改了，測那個操作的列受影響（見檔頭「受測的操作」）。
+	const operationAnchored = (world: ExpressionWorld | undefined, rule: string) => world !== undefined && anchorsOf(world.rule(rule)?.data ?? {}).some(isOperationAnchor)
+	const anchorsChanged = [...ruleSources.keys()].some(rule => indexInvariantAnchors(head).ofRule(rule).length > 0 || (base !== undefined && indexInvariantAnchors(base).ofRule(rule).length > 0) || operationAnchored(headWorld, rule) || operationAnchored(baseWorld, rule))
 	// 給的 Scenario：有 base 時看共用的部分有沒有改，沒有 base 時每一列都列（D404），兩種都要往下算。
 	const scenarioChanged = head.resources.some(resource => resource.kind === 'scenario' && sources.has(resource.id))
 	if (seeds.size === 0 && !anchorsChanged && !scenarioChanged) return []
@@ -414,17 +421,25 @@ function lifecycleValue(index: DerivedIndex, id: string): string | undefined {
  * `eventPath` 經過有 guard 的條件事件時，那條 condition Rule 的決策表（判斷決策有沒有產生事件）；這一列給齊了全部輸入的決策表（D380，
  * `exampleInputTables`）；`eventPath` 和狀態欄的 Lifecycle。`worlds` 是 head（第一個，解析輸出用）和 base，取聯集（guard 拿掉、表刪除或新建都算到）。
  */
-export function exampleRowDependencies(examples: StoredExamples, worlds: readonly [ExpressionWorld, ...ExpressionWorld[]], eventPath?: EventPath): readonly string[] {
+export function exampleRowDependencies(examples: StoredExamples, worlds: readonly [ExpressionWorld, ...ExpressionWorld[]], eventPath?: EventPath, operation?: string): readonly string[] {
 	const world = worlds[0]
 	const found = new Set<string>()
 	if (eventPath) found.add(eventPath.lifecycleId)
 	for (const each of worlds) {
 		if (eventPath) for (const step of guardsOnPath(eventPath.lifecycleId, eventPath.events, each)) found.add(step.table.id)
-		for (const table of exampleInputTables(examples, each, eventPath)) found.add(table.id)
+		for (const table of exampleInputTables(examples, each, eventPath, operation)) found.add(table.id)
+		// 受測的操作（見檔頭）：操作本身、錨點的 Predicate、決策表和 `effect` 引用的值。
+		if (operation === undefined) continue
+		found.add(operation)
+		const dependencies = operationTestDependencies(each, operation)
+		for (const id of [...dependencies.predicates, ...dependencies.tables]) found.add(id)
+		for (const effect of dependencies.effects) for (const id of referencedValues(each, effectReferences(effect))) found.add(id)
 	}
 	for (const column of [...examples.inputs, ...examples.expects]) {
 		const kind = exampleColumnKind(column.source)
 		const target = exampleColumnTarget(column.source)
+		// 結果欄（D464）的值是受測的操作的結果，上面已經算到操作。
+		if (kind === 'outcome') continue
 		if (kind === 'lifecycle') {
 			found.add(target)
 			continue
@@ -442,15 +457,24 @@ export function exampleRowDependencies(examples: StoredExamples, worlds: readonl
 type AnchorScopes = Readonly<{ head: InvariantAnchorIndex; headLifecycles: ReturnType<typeof indexExampleLifecycles>; base?: InvariantAnchorIndex; baseLifecycles?: ReturnType<typeof indexExampleLifecycles>; baseIndex?: DerivedIndex; sources: ReadonlySet<string>; ruleSources: ReadonlyMap<string, string> }>
 
 /**
- * Scenario 裡所有列共用、決定列怎麼檢查的部分（〔推得：D327、D330、D354、D355、D357、D383〕，21 §5）：`eventPath`、`demonstrates`（集合）、例子表的欄（輸入欄、狀態欄和
- * 預期欄，依欄 ID 當集合：只換欄的順序不算，D254、D330）。改了這些，每一列的檢查結果都可能變，所以每一列都受影響；只改標題、步驟文字或列本身不在這裡（列本身由 diff
- * 以列為單位比對，D357）。
+ * Scenario 裡所有列共用、決定列怎麼檢查的部分（〔推得：D327、D330、D354、D355、D357、D383、D490〕，21 §5）：`eventPath`、`demonstrates`（集合）、受測的操作（`when` 的 ref
+ * 指到的操作，集合；`isOperation` 看 head 和 base）、例子表的欄（輸入欄、狀態欄和預期欄，依欄 ID 當集合：只換欄的順序不算，D254、D330）。改了這些，每一列的檢查結果都
+ * 可能變，所以每一列都受影響；只改標題、不改受測的操作的步驟文字或列本身不在這裡（列本身由 diff 以列為單位比對，D357）。
  */
-function sharedExamplePart(data: JsonObject): string {
+function sharedExamplePart(data: JsonObject, isOperation: OperationLookup): string {
 	const examples = data[EXAMPLES_FIELD]
 	const demonstrates = Array.isArray(data.demonstrates) ? [...data.demonstrates].map(String).sort() : []
 	const columns = (list: unknown) => Array.isArray(list) ? list.map(column => isRecord(column) ? { id: column.id ?? null, source: column.source ?? null } : column).sort((a, b) => canonicalJsonStringify(a) < canonicalJsonStringify(b) ? -1 : canonicalJsonStringify(a) > canonicalJsonStringify(b) ? 1 : 0) : null
-	return canonicalJsonStringify({ eventPath: data.eventPath ?? null, demonstrates, inputs: isRecord(examples) ? columns(examples.inputs) : null, expects: isRecord(examples) ? columns(examples.expects) : null })
+	const operations = [...operationUnderTest(data, isOperation).operations].sort()
+	return canonicalJsonStringify({ eventPath: data.eventPath ?? null, demonstrates, operations, inputs: isRecord(examples) ? columns(examples.inputs) : null, expects: isRecord(examples) ? columns(examples.expects) : null })
+}
+
+/** 一條 Rule 在一個操作上的部分（見檔頭「受測的操作」）：錨在它上面的錨點、`expression.effects` 和決策表。 */
+function operationPart(data: JsonObject | undefined, operation: string): string {
+	if (!data) return ''
+	const anchors = (Array.isArray(data.anchors) ? data.anchors : []).filter(anchor => isRecord(anchor) && anchor.operationId === operation).map(anchor => canonicalJsonStringify(anchor)).sort()
+	const expression = isRecord(data.expression) ? data.expression.effects ?? null : null
+	return canonicalJsonStringify({ anchors, effects: expression, table: data.decisionTable ?? null })
 }
 
 /** 錨點的識別（D383）：Rule 和錨點的內容，不含它在 `anchors` 裡的位置。 */
@@ -464,6 +488,23 @@ function anchorIdentity(anchor: InvariantAnchor): string {
  */
 function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, changedBy: (id: string) => string | undefined, scopes: AnchorScopes): readonly ExpressionDependent[] {
 	const result: ExpressionDependent[] = []
+	/** 受測的操作：錨在它上面、被改的 Rule 在這個操作上的部分和 base 不同（沒有 base 時，給的 Rule 錨在它上面）時，回傳造成的被改資源（見檔頭「受測的操作」）。 */
+	const operationChanges = new Map<string, string | undefined>()
+	const operationRuleChange = (operation: string): string | undefined => {
+		if (operationChanges.has(operation)) return operationChanges.get(operation)
+		const rules = new Set([...operationAnchoredRules(world, operation), ...(base ? operationAnchoredRules(base, operation) : [])].map(entry => entry.rule))
+		let found: string | undefined
+		for (const rule of [...rules].sort()) {
+			const source = scopes.ruleSources.get(rule)
+			if (source === undefined) continue
+			if (!base || world.ruleDeleted(rule) !== base.ruleDeleted(rule) || operationPart(world.rule(rule)?.data, operation) !== operationPart(base.rule(rule)?.data, operation)) {
+				found = source
+				break
+			}
+		}
+		operationChanges.set(operation, found)
+		return found
+	}
 	const fallback = [...scopes.sources].sort()[0]
 	/** 範圍改變時記在哪個被改的資源上：錨點的 Rule、Lifecycle 或 Predicate 所在的 Rule 裡被改的那一個。 */
 	const sourceOf = (anchor: InvariantAnchor): string | undefined => [anchor.rule, anchor.lifecycleId, world.definition(anchor.predicate)?.rule].find(id => id !== undefined && scopes.sources.has(id)) ?? scopes.ruleSources.get(anchor.rule) ?? fallback
@@ -474,8 +515,10 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 		const before = scopes.baseIndex && scopes.sources.has(resource.id) ? scopes.baseIndex.resources.find(item => item.kind === 'scenario' && item.id === resource.id) : undefined
 		// 沒有 base（改之前先查）而且給的就是這個 Scenario：把它的內容當成改了，每一列都列出來，和給 Rule 時把定義全部當成改了對稱（D404）。
 		const given = scopes.baseIndex === undefined && scopes.sources.has(resource.id)
-		const shared = before !== undefined && sharedExamplePart(before.data) !== sharedExamplePart(resource.data) ? resource.id : undefined
-		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
+		const isOperation: OperationLookup = id => world.operation(id) ?? base?.operation(id)
+		const shared = before !== undefined && sharedExamplePart(before.data, isOperation) !== sharedExamplePart(resource.data, isOperation) ? resource.id : undefined
+		const operation = operationUnderTest(resource.data, isOperation).id
+		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data), operation).map(changedBy).find(item => item !== undefined) ?? (operation === undefined ? undefined : operationRuleChange(operation))
 		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head)
 		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base) : undefined
 		for (const [index, row] of examples.rows.entries()) {

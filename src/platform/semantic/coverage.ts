@@ -2,7 +2,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf, isDerivableAnchor, isLifecycleAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
+import { anchorsOf, isDerivableAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
 import { boundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
@@ -10,7 +10,7 @@ import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableC
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
 import { EXAMPLES_FIELD } from './examples'
 import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type ExamplesAnalysis } from './examples-check'
-import { indexExampleTargets, ruleExampleTargets, summarizeExampleTargets, type ExampleTarget, type ExampleTargetIndex, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
+import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
 import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
@@ -44,6 +44,9 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  *   例子一致（`examples`），主張寫列數。範圍是空的另外列一筆未完成（{@link CoverageFinding}）。錨點寫了 `assume` 時（W-03g2，D368）另外在滿足 `assume` 的
  *   樣本上抽樣：沒有反例時層級是抽樣通過（`sampled`），有反例是已知矛盾、不算依據；沒有樣本滿足 `assume` 或抽樣沒有做完時維持例子一致。「沒有已知矛盾」
  *   也看 Predicate 的閉包裡的定義在抽樣和範圍檢查找到的矛盾（D355 第 3 點：不論來自範圍內的列、PBT 或範圍檢查）。
+ *   錨在操作上的 invariant（D463；11 §6〔推得：D327、D355、D463、D464〕）比照：範圍是 `when` 是那個操作、而且模型算出的結果等於錨點的 `outcome` 的例子列（`examples-check.ts`），
+ *   至少一列、沒有不成立、沒有已知矛盾、都檢查完時是依據（層級是例子一致，帶 `operationId`、`outcome`，沒有 `lifecycleId`）；沒有衍生路徑的條件，也不在 `assume` 下抽樣。
+ *   範圍是空的一樣列 `anchor.invariant_examples_empty`。
  * - 每一項依據帶層級（{@link EvidenceLevel}，D312「證據層級和依據種類分開標示」）。
  * - `accepted`：人在 review 接受的其他依據（D278）：節點上的 Decision，種類是「接受為驗證依據」，綁定的 digest 和節點目前的 digest
  *   相同；內容改變就失效。
@@ -136,7 +139,7 @@ type EvidenceBase = Readonly<{ level: EvidenceLevel; claim: string; assumptions:
 export type CoverageEvidence =
 	| EvidenceBase & Readonly<{ kind: 'scenario'; scenarioId: string }>
 	| EvidenceBase & Readonly<{ kind: 'decision_table' }>
-	| EvidenceBase & Readonly<{ kind: 'invariant_anchor'; lifecycleId: string; event?: string; state?: string; member?: readonly string[]; predicate?: string }>
+	| EvidenceBase & Readonly<{ kind: 'invariant_anchor'; lifecycleId?: string; event?: string; state?: string; member?: readonly string[]; operationId?: string; outcome?: string; predicate?: string }>
 	| EvidenceBase & Readonly<{ kind: 'accepted'; decisionId: string }>
 
 export type CoverageCheckMarkSource = 'event_path_replay' | 'anchored_event_on_derived_path' | 'decision_table_checker' | 'examples_consistent'
@@ -235,12 +238,13 @@ export type CoverageRow = Readonly<{
  *   位置是空的，`target` 是名詞。每一筆附落在缺的切換點或端點上的建議的例子列（`suggestions`，W-03g2，D347 第 3 點），證明落不上去的列在 `unreachable`。
  * - `rule.normalization_hint`（資訊，不屬於四種，D402 第 4 點）：statement 有沒被檢查到的數值片段，卻沒有決策表、公式或 Predicate（W-07、W-08，`normalization.ts`；D413）。位置是 `/statement`。
  *   只看這條 Rule 自己，放在覆蓋裡是因為它和覆蓋一起顯示（Workbench 的追溯矩陣、交接的 `readiness`，D402 第 5 點）。
+ * - {@link OUTCOME_TARGETS_INCOMPLETE_CODE}（檢查沒有完成）：節點是操作，只在交接用（{@link operationOutcomeIncomplete}），覆蓋報告的 `findings` 沒有。
  */
 export type CoverageFinding = Readonly<{
 	kind: DiagnosticKind
 	code: string
 	nodeId: string
-	nodeKind: 'rule'
+	nodeKind: 'rule' | 'operation'
 	file: string
 	path: string
 	message: string
@@ -256,17 +260,20 @@ export type CoverageFinding = Readonly<{
 /**
  * 覆蓋缺口（D265、D276 的第四種診斷；21 §4 的 E 級，D472）。`blocking` 照 Workspace 設定（{@link CoverageOptions.gapsBlock}），預設不擋。
  * `coverage.no_evidence` 是測試依據的缺口（沒有依據的 Rule）；`coverage.example_target` 是 D455 的目標缺口（{@link exampleTargetGaps}），`path` 是
- * 目標在 Rule 檔案裡的位置，覆蓋報告的 `gaps` 不列，只有設定成擋 G2 時交接的 `readiness` 才列。
+ * 目標在 Rule 檔案裡的位置，覆蓋報告的 `gaps` 不列，只有設定成擋 G2 時交接的 `readiness` 才列；操作的結果目標的缺口（{@link operationOutcomeGaps}，D492 (2)）同一個
+ * 診斷碼，節點是操作（`nodeKind: 'operation'`），位置是結果在操作檔案裡的位置。
  */
 export type CoverageGap = Readonly<{
 	category: 'coverage_gap'
 	code: 'coverage.no_evidence' | 'coverage.example_target'
 	nodeId: string
-	nodeKind: 'rule'
+	nodeKind: 'rule' | 'operation'
 	file: string
 	blocking: boolean
 	message: string
 	path?: string
+	/** 操作的結果目標的缺口才有：結果 ID。交接比對 base 時用它代替 `path` 裡的位置（D459、D483 (2)：結果是有 ID 的元素，插入、調換順序不改變是不是同一個缺口）。 */
+	target?: string
 }>
 
 /**
@@ -292,18 +299,81 @@ export function exampleTargetGaps(rows: readonly Pick<CoverageRow, 'nodeId' | 'n
 	})))
 }
 
+/**
+ * 操作的結果目標的缺口（D492 (1)、(2)）：每個操作的每個結果，結果在 {@link EXAMPLE_TARGET_GAP_RESULTS} 裡時一筆，診斷碼和 Rule 的目標缺口相同
+ * （`coverage.example_target`），節點是操作，位置是結果在操作檔案裡的位置。交接在 `handoff.blockingCoverageGaps` 列了 `exampleTargets` 時用（範圍內的 Rule 錨定的操作）。
+ */
+export function operationOutcomeGaps(operations: readonly Pick<CoverageOperationRow, 'nodeId' | 'file' | 'outcomes'>[], blocking: boolean): readonly CoverageGap[] {
+	return operations.flatMap(operation => operation.outcomes.filter(target => target.gap).map((target): CoverageGap => ({
+		category: 'coverage_gap',
+		code: 'coverage.example_target',
+		nodeId: operation.nodeId,
+		nodeKind: 'operation',
+		file: operation.file,
+		blocking,
+		path: target.path,
+		target: target.outcome,
+		message: `The outcome ${target.key} at ${target.path} of the operation ${operation.nodeId} has no example row that tests the operation and expects this outcome in a passing outcome column (result: ${target.result}; 11 §6, D491, D492).`,
+	})))
+}
+
+/**
+ * 操作的一個結果目標（11 §6〔共識：D491 (2)〕）：`outcome` 是結果 ID，`path` 是它在操作檔案裡的位置。結果照 D455 分：沒命中（`not_hit`）、還沒檢查
+ * （`unchecked`，求值預算跳過的列可能給它）、命中了但缺結果欄（`no_expected`）、求不出（`not_evaluable`）、不符（`mismatch`）、通過（`passed`）。
+ * 缺口和 Rule 上的目標相同（D492 (1)）：結果在 {@link EXAMPLE_TARGET_GAP_RESULTS} 裡的都是，`gap` 是 `true`（{@link operationOutcomeGaps}；Workbench 照它標，不另外判斷）。
+ * `scenarios` 是有關的 Scenario（照檔案順序），和 Rule 的目標同一個形狀。
+ */
+export type OperationOutcomeTarget = Readonly<{ outcome: string; key: string; kind: 'success' | 'failure'; source?: 'environment'; path: string; result: ExampleTargetResult; gap: boolean; scenarios: readonly ExampleTargetScenario[] }>
+
+/**
+ * 一個沒有軟刪除的操作的結果目標（D491 (2)）：照結果在 `outcomes` 的順序；`counts` 是依結果分別數的目標數。`incomplete` 是有結果目標還沒檢查（`unchecked`：
+ * 求值的預算或只為結果目標合成的預算用完，有測這個操作的列沒有算），所以這個操作的結果目標沒有查完，有沒有缺口不知道（D276，D472 的 D 級）。
+ */
+export type CoverageOperationRow = Readonly<{ nodeId: string; nodeKind: 'operation'; key: string; file: string; outcomes: readonly OperationOutcomeTarget[]; counts: ExampleTargetCounts; incomplete?: true }>
+
+/** 操作的結果目標沒有查完的提醒（交接的 `readiness.advisory`，檢查沒有完成）的診斷碼。 */
+export const OUTCOME_TARGETS_INCOMPLETE_CODE = 'coverage.outcome_targets_incomplete'
+
+/**
+ * 結果目標沒有查完的操作（{@link CoverageOperationRow} 的 `incomplete`）：每個一筆檢查沒有完成的發現，節點是操作，位置是 `/outcomes`（D276、D472 (D)、D492 (2)）。
+ * 交接在 `handoff.blockingCoverageGaps` 列了 `exampleTargets` 時和結果目標的缺口一起用；沒列時照 Rule 的目標缺口的既有做法不列。
+ */
+export function operationOutcomeIncomplete(operations: readonly Pick<CoverageOperationRow, 'nodeId' | 'file' | 'incomplete' | 'counts'>[]): readonly CoverageFinding[] {
+	return operations.filter(operation => operation.incomplete === true).map((operation): CoverageFinding => ({
+		kind: 'checkIncomplete',
+		code: OUTCOME_TARGETS_INCOMPLETE_CODE,
+		nodeId: operation.nodeId,
+		nodeKind: 'operation',
+		file: operation.file,
+		path: '/outcomes',
+		message: `The example rows that test the operation ${operation.nodeId} were not all computed because an evaluation budget ran out, so ${operation.counts.unchecked} of its outcome targets are unchecked and may be coverage gaps (11 §6, D276, D491, D492).`,
+	}))
+}
+
+/** 操作的結果目標的摘要：操作數、依結果分別數的目標數，和缺口數（結果沒有「預期相符而且通過」的列，D492 (1)；D472 的 E 級）。 */
+export type OperationOutcomeSummary = Readonly<{ operations: number; counts: ExampleTargetCounts; gaps: number }>
+
+/** 一組操作的 {@link OperationOutcomeSummary}。 */
+export function summarizeOperationOutcomes(operations: readonly Pick<CoverageOperationRow, 'counts'>[]): OperationOutcomeSummary {
+	const counts = emptyTargetCounts()
+	for (const operation of operations) for (const [result, count] of Object.entries(operation.counts) as [ExampleTargetResult, number][]) counts[result] += count
+	let gaps = 0
+	for (const result of EXAMPLE_TARGET_GAP_RESULTS) gaps += counts[result]
+	return { operations: operations.length, counts, gaps }
+}
+
 /** 依最強層級分別數的已覆蓋的 Rule（D451 第 (6) 點）：四個層級都列出，沒有的是 0。 */
 export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
 
 /**
  * 覆蓋的摘要：`counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule），`covered`、`gaps` 是有依據和沒有依據的列；`byLevel` 把 `covered` 的列依
  * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`normalization` 是正規化覆蓋率（W-07，D402）；`exampleTargets` 是這些列的主張目標依結果分別數，和沒有任何
- * 目標的列數（D455 第 (1) 點）。
+ * 目標的列數（D455 第 (1) 點）；`operationOutcomes` 是操作的結果目標（D491 (2)，操作不屬於 Feature，追溯矩陣篩選 Feature 時照樣是整個 Workspace 的）。
  */
-export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary }>
+export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary }>
 
-/** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）。 */
-export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[]): CoverageSummary {
+/** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）；`operations` 是操作的結果目標。 */
+export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
 	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, proved: 0 }
 	let covered = 0
 	for (const row of rows) {
@@ -311,12 +381,14 @@ export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 's
 		covered += 1
 		if (row.strongestLevel !== undefined) byLevel[row.strongestLevel] += 1
 	}
-	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)) }
+	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations) }
 }
 
 export type CoverageReport = Readonly<{
 	columns: typeof TRACEABILITY_COLUMNS
 	rows: readonly CoverageRow[]
+	/** 操作的結果目標（D491 (2)）：每個沒有軟刪除的操作一列，照操作 ID。只是報告，不改變上面 Rule 的覆蓋。 */
+	operations: readonly CoverageOperationRow[]
 	summary: CoverageSummary
 	gaps: readonly CoverageGap[]
 	/** 覆蓋算出來的其他診斷（{@link CoverageFinding}）。 */
@@ -487,11 +559,17 @@ export function invariantScopeSize(examples: InvariantExamples): number {
 /** 抽樣通過的證據多出來的假設（11 §6〔共識：D368〕）：樣本不是在錨定處觀察到的資料，`assume` 是作者對那裡的資料的假設。 */
 export const INVARIANT_SAMPLED_ASSUMPTION = 'The assume of the anchor states what holds for the data at the anchored place; the samples are random valid inputs that satisfy it, not data observed there (the model has no data).'
 
+/** 例子列的值的假設（11 §6〔共識：D355〕、18 §2.1〔共識：D464〕）：`eventPath` 上的值不變；受測的操作照 `effect` 改值。 */
+export const EXAMPLE_VALUES_ASSUMPTION = 'The example values are taken as unchanged along the eventPath; the operation under test changes them as its effects say (the model has no data).'
+
+/** 錨在操作上的 invariant 例子一致的證據的假設（D464）：沒有衍生路徑的條件，只有例子列的值的假設。 */
 /** 例子一致的證據的假設（11 §6〔共識：D355〕：模型不含資料，D263），加上衍生路徑的假設。 */
 export const INVARIANT_EXAMPLES_ASSUMPTIONS: readonly string[] = Object.freeze([
-	'The example values are taken as unchanged along the whole event sequence (the model has no data).',
+	EXAMPLE_VALUES_ASSUMPTION,
 	...LIFECYCLE_ANALYSIS_ASSUMPTIONS,
 ])
+
+export const OPERATION_INVARIANT_ASSUMPTIONS: readonly string[] = Object.freeze([EXAMPLE_VALUES_ASSUMPTION])
 
 /**
  * 一個錨點在 Lifecycle 欄的格子，和它是不是依據（invariant 錨點，D279）。`view` 是錨點所在的 Lifecycle（不存在時是 `undefined`）。
@@ -664,7 +742,8 @@ type WorkspaceExamples = Readonly<{
  * 大小的求值預算（設計第三版 §3.11）。同一個 ID 有好幾份 Scenario 檔時用第一份。
  */
 async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE_BUDGET): Promise<WorkspaceExamples> {
-	const context = indexExamplesContext(index, {}, { invariants: true, collectFacts: true, budget: { remaining: budget } })
+	// 只為操作的結果目標合成結果（D491 (2)）另外一份同樣大小的預算，validate 和這裡的 `budget` 用完在同一列。
+	const context = indexExamplesContext(index, {}, { invariants: true, collectFacts: true, budget: { remaining: budget }, outcomeTargetBudget: { remaining: budget } })
 	// 和 validate 跑同樣的 Scenario 檔、同樣的順序（同一個 ID 有好幾份檔案時每一份都跑），預算用完的位置才相同；結果用每個 ID 的第一份。
 	const scenarios = new Map<string, ExamplesAnalysis>()
 	const analyses: ExamplesAnalysis[] = []
@@ -693,6 +772,13 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		charged.add(key)
 		sampling.remaining -= cost() ?? 0
 		return true
+	}
+	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點）。
+	for (const anchor of indexInvariantAnchors(index).operations()) {
+		const closure = closureOf(world, [anchor.predicate])
+		const predicateKey = world.keyOf(anchor.predicate)
+		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
+		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked ? { unchecked: true } : {}) })
 	}
 	for (const anchor of indexInvariantAnchors(index).all()) {
 		const closure = closureOf(world, [anchor.predicate])
@@ -849,8 +935,23 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 
 		const lifecycle: CoverageLifecycleCell[] = []
 		for (const [position, anchor] of anchorsOf(item).entries()) {
-			// 錨在操作上的錨點（D463）沒有 Lifecycle 欄的格子；它的 invariant 在第 5 步有了 `when` 指向操作的例子列之前不算驗證依據（11 §6〔推得：D463、D489〕）。
-			if (!isLifecycleAnchor(anchor)) continue
+			// 錨在操作上的錨點（D463）沒有 Lifecycle 欄的格子；它的 invariant 比照狀態和事件上的 invariant 錨點算（11 §6〔推得：D327、D355、D463、D464〕）。
+			if (isOperationAnchor(anchor)) {
+				const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
+				if (!scope) continue
+				const operationKey = world.operation(anchor.operationId)?.data.key
+				const outcomeKey = anchor.outcome === undefined ? undefined : world.outcome(anchor.outcome)?.outcome.key
+				const place = `the outcome ${outcomeKey ?? anchor.outcome} of the operation ${typeof operationKey === 'string' ? operationKey : anchor.operationId}`
+				if (invariantScopeSize(scope) === 0) {
+					findings.push({ kind: 'unfinished', code: 'anchor.invariant_examples_empty', nodeId, nodeKind: 'rule', file: resource.file, path: `/anchors/${position}`, target: scope.predicate, message: `No example row counts for the invariant anchor's Predicate ${scope.predicateKey ?? scope.predicate}: no row tests the operation with the model giving ${place}${scope.excluded > 0 ? ` (${scope.excluded} row(s) test the operation but cannot compute the outcome or the Predicate and are left out)` : ''}. Add an example row whose when names the operation; until then the anchor is not verification evidence (11 §6, D327, D355, D464).` })
+					continue
+				}
+				// 依據：範圍裡沒有列不成立、Predicate 和它依賴的定義沒有其他已知矛盾、都檢查完（D327、D355）。
+				if (scope.violated.length > 0 || scope.contradictions.length > 0 || scope.incomplete > 0 || scope.outOfRange > 0 || scope.unchecked === true) continue
+				const excluded = scope.excluded > 0 ? ` ${scope.excluded} row(s) test the operation but cannot compute the outcome or the Predicate and are left out (D355).` : ''
+				evidence.push({ kind: 'invariant_anchor', level: 'examples', operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `Examples agree: the Predicate ${scope.predicateKey ?? scope.predicate} holds after the operation on ${scope.position} example row(s) that test it with the model giving ${place}, and the Predicate and the formulas it reads have no known contradiction (D327, D355, D464). Nothing was sampled or proved.${excluded}`, assumptions: OPERATION_INVARIANT_ASSUMPTIONS })
+				continue
+			}
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
 			const result = anchorCell(anchor, viewOf(anchor.lifecycleId), scope, anchor.kind === 'invariant' && anchor.predicate !== undefined && world.definition(anchor.predicate)?.kind === 'predicate' && world.definition(anchor.predicate)!.deleted)
 			lifecycle.push(result.cell)
@@ -909,13 +1010,39 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		blocking,
 		message: `The Rule ${row.nodeId} has no accepted verification evidence: no Scenario demonstrates it, it has no decision table that passes the checker, no invariant anchor gives derived-path evidence, and no Decision accepts other evidence (11 §6, D264).${row.lifecycle.some(cell => cell.status === 'event_reachable') ? ' Its permission anchor only shows that the event is reachable, which is not evidence.' : ''}`,
 	}))
+	const operations = operationOutcomeRows(index, world, examples.targets)
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		rows,
-		summary: summarizeCoverage(rows),
+		operations,
+		summary: summarizeCoverage(rows, operations),
 		gaps,
 		findings,
 	}
+}
+
+/**
+ * 操作的結果目標（11 §6〔共識：D491 (2)〕）：每個沒有軟刪除的操作的每個結果是一個目標，命中和結果由例子列收集（`examples-check.ts`，{@link exampleTargetKey.operationOutcome}）。
+ * Rule 上的結果錨點和 `effect` 目標照舊在 Rule 的 `exampleTargets`。
+ */
+function operationOutcomeRows(index: DerivedIndex, world: ExpressionWorld, rows: ExampleTargetIndex): readonly CoverageOperationRow[] {
+	const found: CoverageOperationRow[] = []
+	const seen = new Set<string>()
+	for (const resource of index.resources) {
+		if (resource.kind !== 'operation' || !isUuidV7(resource.id) || seen.has(resource.id)) continue
+		seen.add(resource.id)
+		const operation = world.operation(resource.id)
+		if (!operation || operation.deleted || resourceDeleted(index, resource)) continue
+		const counts = emptyTargetCounts()
+		const outcomes = operation.outcomes.map((outcome, position): OperationOutcomeTarget => {
+			const related = rows.rowsOf(exampleTargetKey.operationOutcome(operation.id, outcome.id), [])
+			const result = targetResult(related, false)
+			counts[result] += 1
+			return { outcome: outcome.id, key: outcome.key, kind: outcome.kind, ...(outcome.source === 'environment' ? { source: 'environment' as const } : {}), path: `/outcomes/${position}`, result, gap: EXAMPLE_TARGET_GAP_RESULTS.has(result), scenarios: scenariosOf(related, result) }
+		})
+		found.push({ nodeId: operation.id, nodeKind: 'operation', key: typeof operation.data.key === 'string' ? operation.data.key : operation.id, file: resource.file, outcomes, counts, ...(counts.unchecked > 0 ? { incomplete: true as const } : {}) })
+	}
+	return found.sort((a, b) => a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0)
 }
 
 /**

@@ -922,6 +922,30 @@
 | --- | --- | --- |
 | D489 | **操作的錨點、決策表和開放順序**（補充 D463 (1)–(3)，D472）。(1) **錨點依種類定必填**：`condition`、`permission` 比照 invariant 錨點帶 `predicate`；寫 Predicate 或只有文字時，`outcome`（不通過時回的失敗結果）必填；用輸出是結果的決策表時，`predicate` 和 `outcome` 都不寫。`effect`、`invariant` 的 `outcome` 必填。組合不合是寫入拒絕（A 級，同一個資源裡的欄位組合）；`outcome` 不是這個操作的結果、`condition`／`permission` 的 `outcome` 是成功的結果，是 B 級。(2) **決策表的 `{ operation: true }` 欄存操作 ID**（MCP 寫 key），值只能是這條 Rule 錨定的操作；輸出型別寫 `{ outcome: true }`，值存結果 ID，表錨在好幾個操作上時，那一列的操作欄要只對到一個操作，MCP 寫的結果 key 依那個操作解析。輸出成功的結果就是通過；輸出好幾個成功結果的表就是 D463 (3) 要求的「決定它們的決策表」。(3) **這一步先收 `events`（含 `whenUnavailable`）和 `creates`，只做結構檢查**：Lifecycle、事件或 `creates` 指錯是 B 級，`whenUnavailable` 不是這個操作的失敗結果是 A 級；合成的檢查照樣排除 `whenUnavailable` 引用的結果。事件不可用時改結果、guard 的區域等語意在第 6 步（D463 (4)），在那之前寫了不影響 Lifecycle。(4) **被取代的舊寫法在第 8 步改寫規格時拿掉**：D451 (4) 事件錨點上的 `data` 文字 Rule、D262／D365 用 enum 名詞代表操作的權限矩陣，這一步照舊可以寫；skill 改教操作的寫法、舊的標明已取代，記進 spec-migration-record §4.8，第 8 步改寫 `specdesk-spec` 時一起拿掉（D444）。例子：「不能用 token 建立 token」寫成 `{ operationId: createToken, kind: "permission", outcome: forbidden, predicate: callerIsNotToken }`；權限矩陣錨在 `createToken`、`revokeToken` 上，「封存中 × createToken → createToken 的 forbidden」。另外的選擇：(1) `outcome` 一律選填；(2) 輸出存 `code`，或保留布林輸出；(3) 第 6 步才開放；(4) 現在就拒絕新寫的舊寫法。理由：(1) 一條 Rule 有好幾個 Predicate 時看得出哪個是條件；(2) 持久資料的引用一律存 ID；(3) 形狀 D463 已定，先收讓第 4、5 步的資料不必再改；(4) `specdesk-spec` 在第 8 步之前改不了那幾條 Rule | [11](domains/11-semantic-spec.md) §2、§7.3、§7.4、§8；[spec-migration-record](../plan/spec-migration-record.md) §4.8 |
 
+## 2026-12-21（owner 在對話中確認受測操作的寫法和例子表結果、after 欄的名稱）
+
+背景：實作 D464 的例子表結果和 after（建模擴充第 5 步）時，受測的操作「寫在 `when`」要怎麼存，以及 `{ outcome }`、`{ after: 名詞 }` 欄在 MCP 和步驟裡的名稱，RFC 沒寫清楚。Claude 提出選項，owner 確認
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D490 | **受測操作的寫法和結果、after 欄的名稱**（補充 D464 (1)，D377）。(1) **受測的操作用 `when` 步驟的 `ref` 片段指向操作**：存操作 ID，MCP 寫 `{{ref:<操作 key>}}`；只有 `when` 裡指向操作的 ref 算受測，`given`、`then` 的 ref 指向操作是種類不對。帶例子表的 Scenario 的 `when` 指向兩個以上的操作是 B 級（片段的種類寫入時不檢查，D110）。(2) **結果欄顯示成 `outcome`，after 欄顯示成 `after.<名詞 key>`**：MCP 的 `expect` 和步驟的 `{{value:…}}` 用這個名稱；結果存結果 ID，MCP 寫結果的 key，依受測的操作解析。和別的欄的顯示名稱相同時照 D377 改用 ID 寫。例子：Scenario「合併遇到衝突」，`when` 寫「使用者 {{ref:mergeChangeSet}}」，例子表的預期欄 `outcome` 寫 `conflict`、`after.draft` 寫原本的草稿。另外的選擇：(1) `when` 步驟加 `operation` 欄位，或例子表上的獨立欄位；(2) `<名詞 key>.after`。理由：(1) 最貼近「寫在 `when`」的字面，重用既有的片段、索引、Impact 和 Gherkin 句子；(2) 同一個名詞常同時是輸入欄和 after 欄，前綴避開撞名，`<名詞>.after` 比較容易和 `<表>.<輸出>` 撞名 | [11](domains/11-semantic-spec.md) §2 |
+
+## 2026-12-21（owner 在對話中確認操作上的 invariant 不收 `assume`，以及操作的結果目標）
+
+背景：PR #296（建模擴充第 5 步）的 review 指出兩處 RFC 沒寫清楚：錨在操作上的 invariant 錨點的形狀允許 `assume`，寫了卻被靜默忽略；D464 (1) 說操作的每個結果都是主張目標，實作卻只把目標掛在給出結果的錨點上，單一的 `success` 和 `source: "environment"` 的結果不是任何目標。Claude 提出選項，owner 確認
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D491 | **操作上的 invariant 不收 `assume`；操作另外列結果目標**（補充 D368、D455 (1)、D464 (1)、D489 (1)）。(1) **錨在操作上的 invariant 錨點不收 `assume`**：寫了是寫入拒絕（A 級，比照 D489 (1) 依種類定欄位）。D368 的抽樣只用在錨在 Lifecycle 狀態上的 invariant；錨在操作上的 invariant 的證據來自例子列，D464 (2) 的性質證明（前提是條件都通過、before 滿足 invariant）再補上證明。(2) **覆蓋報告給每個操作另外列它的結果目標**：沒有軟刪除的操作，每個結果是一個目標；列的受測的操作是這個操作、算出的結果是它就算命中，模型算不出的結果（`source: "environment"` 等）看列的結果欄；結果照 D455 分（沒命中、命中了但缺結果欄、求不出、不符、通過），沒有列命中的結果是覆蓋缺口（D472 E 級，預設不擋）。Rule 上的錨點和 `effect` 目標保留。另外的選擇：(1) 收 `assume`，照 D368 在操作前的值上抽樣；(2) 結果目標維持只掛在 Rule 的錨點上。理由：(1) D464 (2) 的前提已經扮演 `assume` 的角色，證明比抽樣強，不收就不會有寫了卻沒有作用的欄位；(2) 最貼近 D464 的字面，看得出某個結果完全沒有例子，單一的 `success` 和外部決定的結果也有目標 | [11](domains/11-semantic-spec.md) §6 |
+
+## 2026-12-21（owner 在對話中確認操作結果目標的缺口和交接）
+
+背景：PR #296 第二輪 review 指出：D491 (2) 的結果目標只把「沒有列命中」算成缺口，和 Rule 上的 D455 目標（沒有預期相符而且通過的列就是缺口）不同；交接不列也不擋操作的結果缺口，從 D411、D423 推不出來。Claude 提出選項，owner 確認
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D492 | **操作結果目標的缺口和交接**（修訂 D491 (2)，補充 D455 (1)、D472 (E)）。(1) **缺口的定義和 Rule 上的 D455 目標相同**：一個結果沒有「預期相符而且通過」的列就是缺口，沒命中、命中了但缺結果欄、求不出、不符都算；取代 D491 (2) 的「沒有列命中的結果是覆蓋缺口」。不符的列照舊另外報 `example.mismatch`。(2) **交接照 `handoff.blockingCoverageGaps` 的 `exampleTargets` 處理操作的結果缺口**，和 Rule 上的 D455 目標缺口一樣：交接範圍內的 Rule 錨定的操作（交接以 API operation 為範圍時，加上它找到的語意操作，D463 (5)），它們的結果缺口在設定列了 `exampleTargets` 時擋 G2，沒列時照 Rule 的目標缺口的既有做法。另外的選擇：(1) 只有沒命中才算缺口；(2) 交接不看操作的結果缺口。理由：(1) 兩種目標的缺口定義一致，數量可以直接相加；(2) D472 (E) 讓每一種覆蓋缺口都可以由設定改成擋 G2，設定只有一個開關 | [11](domains/11-semantic-spec.md) §6、[18](domains/18-handoff.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

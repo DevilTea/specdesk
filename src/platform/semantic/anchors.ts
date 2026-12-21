@@ -83,10 +83,10 @@ export const OPERATION_ANCHOR_KINDS = Object.freeze(['condition', 'permission', 
 export type OperationAnchorKind = typeof OPERATION_ANCHOR_KINDS[number]
 
 /**
- * 錨在操作上的錨點（D463 (2)、D489 (1)）：`{ operationId, kind, outcome?, predicate?, assume? }`。`outcome` 存結果的元素 ID；`predicate`、`assume` 和 invariant 錨點
- * 的寫法相同（存 Predicate 的 ID）。
+ * 錨在操作上的錨點（D463 (2)、D489 (1)）：`{ operationId, kind, outcome?, predicate? }`。`outcome` 存結果的元素 ID；`predicate` 和 invariant 錨點
+ * 的寫法相同（存 Predicate 的 ID）。不收 `assume`（D491 (1)）。
  */
-export type OperationAnchor = Readonly<{ operationId: string; lifecycleId?: never; event?: never; state?: never; member?: never; kind: OperationAnchorKind; outcome?: string; predicate?: string; assume?: unknown }>
+export type OperationAnchor = Readonly<{ operationId: string; lifecycleId?: never; event?: never; state?: never; member?: never; kind: OperationAnchorKind; outcome?: string; predicate?: string; assume?: never }>
 
 export type Anchor = LifecycleAnchor | OperationAnchor
 
@@ -161,7 +161,7 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate; an anchor on an operation has operationId, kind, outcome and predicate (11 §7.3, D489).`)
 		}
 		if (Object.hasOwn(item, 'operationId')) {
-			operationAnchorIssues(item, add, itemAt, issues, decided)
+			operationAnchorIssues(item, add, decided)
 			if (issues.length > before) continue
 			const key = anchorKey(item)
 			if (seen.has(key)) add('semantic.duplicate_anchor', '', `This anchor (${String(item.kind)} on the operation ${String(item.operationId)}${item.outcome === undefined ? '' : ` with the outcome ${String(item.outcome)}`}) is listed more than once (D250, D489).`)
@@ -223,10 +223,10 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
  * - `kind` 是 `condition`、`permission`、`effect`、`invariant`；`data` 在操作上拆成 `condition` 和 `effect`。
  * - `outcome` 存結果的元素 ID。`effect`、`invariant` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。Rule 的決策表
  *   有結果的輸出（`decided`，`operation-table.ts`）時，`condition`、`permission` 的 `predicate` 和 `outcome` 都不寫，結果由那張表決定（`semantic.anchor_decided_by_table`）。
- * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`effect` 不行（它的內文是 `expression.effects`）；`assume` 照 invariant 錨點的規則。
+ * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`effect` 不行（它的內文是 `expression.effects`）；不收 `assume`（D491 (1)）。
  * 結果是不是這個操作的、`condition`／`permission` 的結果是不是失敗的結果，要讀操作才知道，是 validate 的 B 級（{@link resolveOperationAnchors}）。
  */
-function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void, itemAt: string, issues: Diagnostic[], decided: boolean): void {
+function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void, decided: boolean): void {
 	for (const field of ['lifecycleId', 'event', 'state', 'member']) {
 		if (Object.hasOwn(item, field)) add('semantic.invalid_value', field, `An anchor names either an operation (operationId) or a Lifecycle (lifecycleId with event or state), not both; ${field} belongs to an anchor on a Lifecycle (11 §7.3, D463).`)
 	}
@@ -253,11 +253,8 @@ function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (co
 		if (kind === 'effect') add('semantic.anchor_predicate_kind', 'predicate', 'An effect anchor links no Predicate: what the outcome changes is written in expression.effects (11 §7.3, D489).')
 		else if (!isUuidV7(item.predicate)) add('semantic.invalid_id', 'predicate', `${JSON.stringify(item.predicate)} is not an element ID: an anchor stores the ID of the Predicate it links (D324); write_semantic_nodes also takes the Predicate's name and stores the ID.`)
 	}
-	if (Object.hasOwn(item, 'assume')) {
-		if (known && kind !== 'invariant') add(ANCHOR_ASSUME_MISPLACED, 'assume', `Only an invariant anchor that links a Predicate takes assume; this ${String(kind)} anchor cannot have it (11 §6, D368).`)
-		else if (!Object.hasOwn(item, 'predicate')) add(ANCHOR_ASSUME_MISPLACED, 'assume', 'assume is the sampling precondition of the linked Predicate; this anchor has no predicate, so it cannot have assume (11 §6, D368).')
-		else issues.push(...storedPredicateIssues(item.assume, jsonPointer(itemAt, 'assume'), ANCHOR_ASSUME_INVALID))
-	}
+	// 操作上的錨點都不收 `assume`（D491 (1)）：D368 的抽樣只用在錨在 Lifecycle 狀態上的 invariant，操作上的 invariant 的證據來自例子列。
+	if (Object.hasOwn(item, 'assume')) add(ANCHOR_ASSUME_MISPLACED, 'assume', `An anchor on an operation takes no assume: sampling under assume (D368) is only for invariants anchored on a Lifecycle state; the evidence for an invariant anchored on an operation comes from the example rows that test the operation (11 §6, D491).`)
 }
 
 /** 一條 Rule 的 condition 錨點的事件元素 ID（格式不合法的筆略過）。 */

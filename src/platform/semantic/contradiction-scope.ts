@@ -5,8 +5,10 @@ import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
 import { worldOutputs } from './examples-columns'
 import { guardsOfLifecycle, invariantRowScope } from './examples-check'
 import { eventPathOf } from './event-path'
+import { effectReferences } from './expression-format'
 import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, nounDependencies, propertyDependencies, tableDependencies } from './expression-impact'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
+import { operationTestDependencies, operationUnderTest } from './operation-under-test'
 
 /**
  * 一個已知矛盾牽涉哪些節點（W-03h2；11 §7.4〔共識：D329〕：豁免的 Decision 綁定「每個牽涉節點」的 digest）。
@@ -18,7 +20,8 @@ import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './ind
  *
  * - **例子列的預期欄**（位置是 `/examples/rows/<列 ID>/expect/<欄 ID>`：預期值和算出來的值不一致、結果超出範圍）：那一列、它的
  *   Scenario（欄、`eventPath`、`demonstrates` 是列共用的部分）和 `eventPath` 的 Lifecycle、那一欄指向的公式、Predicate 或決策表的依賴、
- *   列引用的範例資料。同一列的其他欄和其他決策表（D380：輸入給齊的表都會拿這一列來算）不在裡面：它們決定不了這一欄的結果。
+ *   列引用的範例資料。同一列的其他欄和其他決策表（D380：輸入給齊的表都會拿這一列來算）不在裡面：它們決定不了這一欄的結果。結果欄、after 欄（D464）是受測的操作、
+ *   錨在它上面的 Rule 和它們的錨點的 Predicate、決策表和 `effect` 引用的值的依賴（after 欄另外加上那個名詞）。
  * - **例子列的其他位置**（落在不可能的組合、`eventPath` 上的 guard、invariant 錨點）：位置看不出是哪一張表或哪個錨點，所以是整列的依賴
  *   （{@link exampleRowDependencies}：名詞、公式、Predicate、決策表、Lifecycle）、列在範圍內的 invariant 錨點（持有錨點的 Rule、
  *   Lifecycle、Predicate）和列引用的範例資料。
@@ -97,6 +100,15 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		}
 	}
 
+	/** 受測的操作（D464）：操作本身、錨在它上面的 Rule 和它們的錨點的 Predicate、決策表、`effect` 引用的值。 */
+	const operationNodes = (operation: string, nodes: Set<string>, seen: Set<string>): void => {
+		nodes.add(operation)
+		const dependencies = operationTestDependencies(world, operation)
+		for (const rule of dependencies.rules) nodes.add(rule)
+		for (const id of [...dependencies.predicates, ...dependencies.tables]) expand(id, nodes, seen)
+		for (const effect of dependencies.effects) for (const reference of effectReferences(effect)) expand(reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.list ?? reference.target, nodes, seen)
+	}
+
 	const compute = (resource: IndexedResource, rowId: string | undefined, columnId: string | undefined): readonly ContradictionUnit[] => {
 		const nodes = new Set<string>([resource.id])
 		const seen = new Set<string>()
@@ -106,18 +118,26 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		else if (resource.kind === 'scenario') {
 			const eventPath = eventPathOf(resource.data)
 			if (eventPath) nodes.add(eventPath.lifecycleId)
+			const operation = operationUnderTest(resource.data, id => world.operation(id)).id
 			const examples = rowId === undefined ? undefined : examplesOf(resource.data)
 			const stored = examples?.rows.find(item => item.id === rowId)
 			if (examples && stored) {
 				row = { node: resource.id, row: stored.id }
 				const column = columnId === undefined ? undefined : examples.expects.find(item => item.id === columnId)
-				if (column) {
+				const kind = column ? exampleColumnKind(column.source) : undefined
+				if (column && (kind === 'outcome' || kind === 'after')) {
+					// 結果欄、after 欄（D464）：受測的操作和錨在它上面的 Rule 的依賴。
+					if (operation !== undefined) operationNodes(operation, nodes, seen)
+					if (kind === 'after') expand(exampleColumnTarget(column.source), nodes, seen)
+				}
+				else if (column) {
 					// 預期欄：只有這一欄指向的定義或決策表（輸出欄算到持有那個輸出的表）。
 					const target = exampleColumnTarget(column.source)
-					expand(exampleColumnKind(column.source) === 'output' ? worldOutputs(world).get(target)?.table.id ?? target : target, nodes, seen)
+					expand(kind === 'output' ? worldOutputs(world).get(target)?.table.id ?? target : target, nodes, seen)
 				}
 				else {
-					for (const dependency of exampleRowDependencies(examples, [world], eventPath)) expand(dependency, nodes, seen)
+					for (const dependency of exampleRowDependencies(examples, [world], eventPath, operation)) expand(dependency, nodes, seen)
+					if (operation !== undefined) operationNodes(operation, nodes, seen)
 					for (const entry of invariantRowScope(resource.data, lifecycles, anchors)(stored)) {
 						nodes.add(entry.anchor.rule)
 						nodes.add(entry.anchor.lifecycleId)

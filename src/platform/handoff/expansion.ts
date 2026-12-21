@@ -4,7 +4,7 @@ import { decisionTableReferences } from '../semantic/decision-table'
 import { worldOutputs } from '../semantic/examples-columns'
 import { valueDependencies } from '../semantic/expression-impact'
 import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
-import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
+import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_OPERATION_RELATION, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
 import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
 import { compareRules } from '../semantic/rule-rank'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../semantic/schema'
@@ -50,7 +50,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  * **操作**（D463；18 §2.1〔推得：D362、D463〕）：錨在操作上的 Rule 引用的操作當成定義展開（{@link HandoffExpansion.definitions}，種類 `operation`，沒有 `holder`），
  * 依賴是 `params` 和結果的 `changes` 的名詞（和 Impact 的邊相同，D468 (3)）。範圍內的 Rule 的運算式讀 Lifecycle 狀態（`{ state, in }`）時，
  * 那份 Lifecycle 比照決策表的 Lifecycle 欄整份帶進來；結果觸發事件的 Lifecycle、`creates` 的 Lifecycle 只列參照（Lifecycle 不遞迴）。錨在同一個操作上、
- * 不在範圍內的 Rule（例如別的 Feature 的權限規則）只列參照，relation 是 {@link OPERATION_ANCHOR_RELATION}。
+ * 不在範圍內的 Rule（例如別的 Feature 的權限規則）只列參照，relation 是 {@link OPERATION_ANCHOR_RELATION}。範圍內帶例子表的 Scenario 的受測的操作（`when` 的
+ * ref，D464 (1)、D490 (1)）也當成定義展開〔推得：D362、D464〕：例子列的結果和 after 由錨在它上面的 Rule 算，那些 Rule 不在範圍內時照上一句列參照。
  *
  * **已軟刪除**（D58）：實際上已刪除的節點不展開、不列參照；指向它們的引用由 `readiness` 的「失效的關聯」回報（01 §3，D110）。
  *
@@ -317,6 +318,11 @@ class Expansion {
 		for (const node of ordered) {
 			for (const reference of this.#index.referencesFrom(node.id)) {
 				if (reference.container) continue
+				// 受測的操作（D464）：是操作時當成定義展開；指到名詞或別的種類時由同一個片段的 `step.ref` 那一筆處理。
+				if (reference.relation === EXAMPLES_OPERATION_RELATION) {
+					if (this.live(reference.target, 'operation')) root(node.id, reference.target)
+					continue
+				}
 				if (LIFECYCLE_RELATIONS.has(reference.relation) && this.live(reference.target, LIFECYCLE_RESOURCE_KIND)) {
 					lifecycle(reference.target, reference.relation, node.id)
 					continue

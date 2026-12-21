@@ -10,6 +10,7 @@ import { eventPathOf } from './event-path'
 import type { StoredExamples } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
 import { ExpressionWorld } from './expression-world'
+import { operationUnderTest } from './operation-under-test'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
 import { lifecycleElementIdOfName, validateLifecycleElements } from './lifecycle-elements'
 import { lifecycleKeyViewPath } from './lifecycle-key-view'
@@ -247,6 +248,8 @@ async function exampleValues(source: GherkinSource, scenarios: readonly (Scenari
 		...(await readEach(source, 'noun', skipped)).map(item => ({ kind: 'noun', id: item.id, deleted: item.deleted, data: item.data })),
 		...rules.map(item => ({ kind: 'rule', id: item.id, deleted: item.deleted, data: item.data })),
 		...(await readEach(source, 'feature', skipped)).map(item => ({ kind: 'feature', id: item.id, deleted: item.deleted, data: item.data })),
+		// 受測的操作（D464）：結果欄的值寫結果的 `code`（比照 enum 寫傳輸值），after 欄的型別是名詞的型別。
+		...(await readEach(source, 'operation', skipped)).map(item => ({ kind: 'operation', id: item.id, deleted: item.deleted, data: item.data })),
 	]
 	const world = new ExpressionWorld(resources)
 	const lifecycles = new Map<string, Readonly<{ deleted: boolean; model?: LifecycleModel }>>()
@@ -282,7 +285,8 @@ async function exampleValues(source: GherkinSource, scenarios: readonly (Scenari
 	const infos = new Map<string, ExampleColumnInfo>()
 	for (const scenario of withExamples) {
 		const examples = scenario.examples as StoredExamples
-		for (const column of [...examples.inputs, ...examples.expects]) infos.set(`${scenario.id}\u0000${column.id}`, exampleColumnInfo(column.source, world, lookup))
+		const operation = operationUnderTest(scenario as unknown as JsonObject, id => world.operation(id)).id
+		for (const column of [...examples.inputs, ...examples.expects]) infos.set(`${scenario.id}\u0000${column.id}`, exampleColumnInfo(column.source, world, lookup, operation))
 	}
 	return (scenario, column, value) => {
 		const info = infos.get(`${scenario}\u0000${column}`)
@@ -291,6 +295,7 @@ async function exampleValues(source: GherkinSource, scenarios: readonly (Scenari
 			return fixtures.get(id) === undefined ? id : JSON.stringify(fixtures.get(id))
 		}
 		const type = info?.type
+		if (info?.kind === 'outcome' && typeof value === 'string') return world.outcome(value)?.outcome.code ?? value
 		// list 和集合（D466）寫成 JSON：list 的欄位用 `key`，enum 和集合的值用傳輸值。
 		if (type?.type === 'list' || type?.type === 'set') return JSON.stringify(storedToSchemaValue(value, type, world.universe, world.lists))
 		if (type?.type === 'states') return typeof value === 'string' ? info?.model?.keyOf(value) ?? value : String(value)

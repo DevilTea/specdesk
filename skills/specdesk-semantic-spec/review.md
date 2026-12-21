@@ -89,6 +89,13 @@ Criteria for review Agents and humans checking a change set: structured content 
 - Read: the Rule's `anchors` (an invariant anchor's `predicate` and `assume`), diagnostics on the anchor from `validate_change_set`, and the Rule's evidence and `readiness` in `get_spec_materials` (an empty anchor scope is reported with coverage, not by validate; `get_coverage` lists it in the Rule's `findings`).
 - Check: the anchor's scope has at least one row (rows that pass the anchored place, or rows of Scenarios demonstrating the Rule that have no position on that Lifecycle), or it is unfinished (D327, D355). `assume` describes what may be assumed about data in that state; when none of the samples meets it (`anchor.assume_unmet`), the evidence stays at examples level (D368).
 - Finding: "The invariant on `paid` links `paidEqualsTotal`, but no row reaches `paid` and no Scenario demonstrates the Rule: the anchor scope is empty, so it is no evidence."
+- An invariant anchored on an operation outcome counts only rows whose `when` names that operation and whose computed outcome is the anchor's outcome; its Predicate reads the after values (D464). Check that the rows reach that outcome, not only the expected one.
+
+### 10a. Operation outcomes and after values
+
+- Read: Scenarios whose `when` names an operation, their `outcome` and `after.<noun>` columns, and the operation's Rules (conditions, permissions, effects).
+- Check: every outcome of the operation has a row that expects it in a passing outcome column (`operations` in `get_coverage` lists one target per outcome; every result except `passed`, `unchecked` and `unreachable` is a coverage gap (`gap: true`), and `exampleTargets` in `handoff.blockingCoverageGaps` makes the gaps of the operations the handoff's Rules anchor on block, D492; `incomplete: true` on an operation means an evaluation budget ran out and its `unchecked` outcomes may still be gaps) and every effect is reached (the Rule targets `outcome` and `effect`). A row whose outcome matches but whose after value differs points at an effect (D455). `example.model_unverifiable` means the expectation is written but not checked by the model: a text-only effect, a text-only condition, or an outcome from outside; decide whether it should be written as an expression. `example.effect_conflict` means two effects of the outcome disagree on a noun: fix the Rules, not the row.
+- Finding: "Row `token creating a token` expects `forbidden` and gets it, but no row reaches `created`, so the effect on `tokenCount` is never checked."
 
 ### 11. Diagnostics left unresolved
 

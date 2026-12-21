@@ -4,10 +4,9 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
-import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps } from './expression-compile'
+import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { fieldScalarType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 公式、Predicate 和撰寫的性質在 validate 裡的證明和抽樣（W-03g2；11 §6「公式的 property-based testing」〔共識：D347、D360、D361〕、§7.4 的歸屬）。
@@ -26,6 +25,8 @@ import { fieldScalarType, type StoredNounType, type StoredScalarType } from './n
 export const SAMPLING_VALIDATE_BUDGET = 200_000
 
 /** 試算輸入的寫法（名詞 ID → 值；list 的欄位用 `key`、enum 用傳輸值）。 */
+export { inputsBack }
+
 export type SampledInputs = Readonly<Record<string, unknown>>
 
 /** 建議的例子列（11 §6〔共識：D347 第 3 點〕）：輸入填好、預期留空，不儲存；`reason` 是它從哪裡來。 */
@@ -313,39 +314,6 @@ function hasIf(value: unknown): boolean {
 	if (Array.isArray(value)) return value.some(hasIf)
 	if (!isRecord(value)) return false
 	return value.op === 'if' || Object.values(value).some(hasIf)
-}
-
-/** bedrock 的輸入（ID 衍生的名稱）換回試算輸入的寫法：名詞 ID 為 key，list 的欄位用 `key`，enum 用傳輸值。 */
-export function inputsBack(world: ExpressionWorld, inputs: ExpressionInputs): SampledInputs {
-	const out: Record<string, unknown> = {}
-	for (const [name, value] of Object.entries(inputs)) {
-		const id = lifecycleElementIdOfName(name)
-		const type = id === undefined ? undefined : world.noun(id)?.type
-		out[id ?? name] = type ? valueBack(world, type, value) : value
-	}
-	return out
-}
-
-function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
-	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
-		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值。
-		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => world.setUniverse(scalarType.of)?.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item)
-		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
-		return scalarType.values.find(item => lifecycleCompiledName(item.id) === raw)?.value ?? raw
-	}
-	if (type.type !== 'list') return scalar(type, value)
-	if (!Array.isArray(value)) return value
-	return value.map((item) => {
-		if (!isRecord(item)) return item
-		const row: Record<string, unknown> = {}
-		for (const [name, raw] of Object.entries(item)) {
-			const field = type.fields.find(candidate => lifecycleCompiledName(candidate.id) === name)
-			// ref（D467）的值是對方識別欄位的值。
-			const fieldType = field ? fieldScalarType(field.type, world.lists) : undefined
-			row[field ? field.key : name] = fieldType ? scalar(fieldType, raw) : raw
-		}
-		return row
-	})
 }
 
 // ---- invariant 錨點在 assume 下的抽樣（11 §6「抽樣和 `assume`」〔共識：D368〕）----

@@ -75,6 +75,8 @@ ImplementationContext
     - 現況〔實作：#288〕：`finding` 照 D483 (5) 是 `{ code, path, node?, file? }`。屬於節點的項目帶 `node`；不屬於節點的項目帶 `file`、不帶 `node`，和 validate 對非節點檔案的診斷同一個慣例，現在只有 Workspace 設定讀不到或不合法的提醒 `handoff.settings_unreadable`（`file` 是 `workspace.json`，D483 (4)）。豁免綁節點，沒有 `node` 的項目不查豁免。Workbench 的準備度面板沒有 `node` 時顯示檔名。
     - 2026-12-18 由 D472 修訂：`readiness` 照問題的級別列（[21](../cross-cutting/21-relations.md) §4「問題的分級」）：B、C（沒有豁免的）、F 是 `blocking`，D 是 `advisory`，E 照 Workspace 設定，資訊不列；正規化提示和探索性 assertion 的 FAIL 兩種例外照舊列 `advisory`（D277、D402）〔共識：D472〕。
       - 現況〔實作：#288〕：E 照來源 commit 上的 `handoff.blockingCoverageGaps`（[20](../cross-cutting/20-storage-identity.md) §2 的現況）；列了 `exampleTargets` 時，D455 的目標缺口（哪些結果算缺口照 D482 (2)）以 `coverage.example_target` 列在 `blocking`，位置是目標在 Rule 裡的位置，沒列時不出現。
+      - 2026-12-21 由 D492 補充：操作的結果目標的缺口照 `exampleTargets` 一樣處理，範圍是交接範圍內的 Rule 錨定的操作（交接以 API operation 為範圍時加上它找到的語意操作，D463 (5)）〔共識：D492 (2)〕。
+        - 現況〔實作：#296〕：列了 `exampleTargets` 時，這些操作的每個結果缺口（哪些結果算缺口照 D492 (1)，和 Rule 的目標相同）也以 `coverage.example_target` 列在 `blocking`，`finding.node` 是操作，`path` 是結果在操作檔案裡的位置（`/outcomes/<i>`）；求值預算用完、結果目標沒有查完的操作以 `coverage.outcome_targets_incomplete` 列在 `advisory`（檢查沒有完成，D276、D472 的 D 級，`finding.node` 是操作，`path` 是 `/outcomes`）；沒列時缺口不出現，`coverage.outcome_targets_incomplete` 也不出現〔推得：D472 (D)、D492 (2)〕（理由：這項檢查只為 D492 (2) 的擋 G2 服務，沒設定時結果缺口本身不進交接，這項檢查有沒有做完也不進；validate 的預算用完時照舊報 `example.evaluation_incomplete`）。和 base 比對 `preExisting` 時結果缺口用結果 ID 代替位置〔推得：D459、D483 (2)、D463 (1)〕（[11](11-semantic-spec.md) §6）。交接以 API operation 為範圍（D463 (5)）還沒有實作，API operation 範圍在它實作時接上（[11](11-semantic-spec.md) §6）。
   - `unresolved` 另外有 `validation[]`：範圍內節點上不屬於四種診斷、也不是失效關聯的 validate error（引用的目標存在但種類不對、內容不合 schema 等），和 `readiness.blocking` 裡 `validationError` 的那幾筆相同，有目標的帶 `target`；`warning` 不列〔共識：D393〕。失效的關聯只算目標不存在或已經軟刪除的〔推得：D58、D110、D393〕。
   - **base 上就有的項目**〔共識：D459〕：來源是變更集（預覽）時，`readiness.blocking[]`、`advisory[]` 裡由 validate 的診斷和覆蓋報告（缺口和發現）來的每一項，和變更集的 base（目標分支同步到的 commit）上同一組檢查的結果比，base 上就有的標 `preExisting: true`。
     - 比對規則和 `validate_change_set` 相同（[plan/handoff](../../plan/handoff.md) §1.2.20）：診斷來的比等級、診斷碼、檔案、位置、節點和目標，覆蓋報告來的比診斷碼、節點、位置和目標；都不比訊息，同樣的項目 base 上有幾筆，就最多標幾筆。`unresolved.danglingLinks[]`、`validation[]` 的對應項目一起標。
@@ -159,10 +161,12 @@ ImplementationContext
 
   - **證據層級**〔推得：D264、D265、D306、D312、D368〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`proved`）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`，錨點寫了 `assume` 而且抽樣沒有反例時是 `sampled`（[11](11-semantic-spec.md) §6，D368）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
   - **假設說明**加上三條〔推得：D263、D265、D312、D355〕：決策表的欄各自獨立取值，不推論公式之間的關聯（可能多報缺口，不會漏報）；「抽樣通過」不是證明；例子的值在整條事件序列上視為不變（2026-12-18 由 D464 修訂：改成「`eventPath` 上的值不變；受測的操作照 `effect` 改值」）。
+    - 現況〔實作：#296〕：交接的假設說明和 invariant 錨點的例子一致證據都改成這一句。
     - 2026-12-18 由 D463 補充：操作的結果由好幾條 Rule 合成（[11](11-semantic-spec.md) §7.4「操作的結果」），合成後的表照樣沿用「欄各自獨立取值」這一條；決策表的輸出當別的表的輸入時（D468），上游的輸出也照這一條〔共識：D463、D468〕。
   - 「結構化內容是權威」的說明擴大到公式、Predicate、決策表和例子表〔推得：D261、D312〕。
   - 2026-12-14（W-03h3）實作時的判讀〔推得：D147、D306、D330、D340、D362〕：
     - 展開的起點：範圍內 Rule 自己的公式、Predicate、決策表；它的公式、Predicate、性質、錨點的 `assume` 的引用，錨點連到的 Predicate，決策表欄的來源和輸出；範圍內 Scenario 例子表的欄和值，以及步驟文字引用到的名詞。欄位、enum 的值、決策表的輸出算到持有它的名詞、公式或決策表。依賴和 Impact 的依賴圖是同一份（[21](../cross-cutting/21-relations.md) §5，D330）。
+      - 2026-12-21 補充〔推得：D362、D463、D464、D490〕：範圍內帶例子表的 Scenario 的受測的操作（`when` 的 ref）也當成定義展開，例子列的結果和 after 由錨在它上面的 Rule 算；那些 Rule 不在範圍內時照操作的規則列參照。現況〔實作：#296〕。
     - 實作的形狀：`nouns[]: { ref, key, title, uri, digest, from[], definition, type?, jsonSchema? }`；`definitions[]: { ref, kind, key, title?, holder, uri, digest, from[], text, dependencies[] }`。`analysis`（值域、證明和抽樣的結果、決策表的區域和診斷）不在摘要裡，在內容裡（`detail: full` 或用 `uri` 讀）。整份交接另外有 `assumptions[]`，是上面那三條假設說明。
     - `pinned`：名詞列節點的 digest。公式、Predicate、決策表各列一筆，帶 `holder`（持有它的 Rule）、沒有 revision，digest 取整個元素，`key`、標題改了也算變，不改成只算值〔共識：D428〕。範圍內 Rule 自己的定義也各有一筆，過期時指得出是哪一個定義。
     - 展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照，不展開它的其他內容；這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。展開的名詞不再列參照。

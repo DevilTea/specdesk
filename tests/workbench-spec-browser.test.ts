@@ -40,7 +40,7 @@ const ACCESS_TABLE: JsonObject = {
 /**
  * 門禁（Feature f）：r1 的 permission 錨點在門的 `open` 事件；r2 是決策表（角色 × 允許）；r3 的 invariant 錨點在門的 `opened` 狀態；r4 只有
  * 文字。訪客登記（Feature x）：x1 只有文字，放在「訪客」這一章（門禁沒有分章）。Scenario s1 示範 r1（走門的 Lifecycle），是門禁的關鍵情境；s5
- * 示範 r2（帶例子表）。Story st 的動機是門禁。
+ * 示範 r2（帶例子表）。Story st 的動機是門禁。操作 openDoor 沒有例子列測它（操作的結果目標都是缺口，D491 (2)）。
  */
 const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
@@ -58,6 +58,7 @@ const SEED: readonly SemanticOperation[] = [
 		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
 		{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'access.allowed': 'no' } },
 	] } }),
+	{ op: 'create', kind: 'operation', alias: 'tmp:openDoor', data: { key: 'openDoor', title: '開門', outcomes: [{ key: 'opened', code: 'OPENED', title: '開了', kind: 'success' }, { key: 'rejected', code: 'REJECTED', title: '拒絕', kind: 'failure' }] } },
 	{ op: 'create', kind: 'story', alias: 'tmp:st', data: { title: '管好出入口', actor: '管理員', goal: '控制誰能進門', value: '辦公室安全', motivates: ['tmp:f'] } },
 ]
 
@@ -65,7 +66,7 @@ const money = (value: string): JsonObject => ({ literal: { type: 'money', curren
 /**
  * `fees` 分支多出來的內容，都在訪客登記（Feature x）底下：押金（金額名詞）；手續費的 Rule（Predicate「免收」讀押金，公式「手續費」讀
  * 「免收」）；它的例子表三列，第三列的預期故意寫錯（押金 600 免收，預期卻寫 100），而且門檻 500 的下面那一側（499）沒有例子；訪客證的
- * Rule 是一張只回答管理員的決策表（訪客是缺口）。
+ * Rule 是一張只回答管理員的決策表（訪客是缺口）。情境 opens 示範 r2、測操作 openDoor，預期 opened（沒有 Rule 錨定它，算出唯一的成功 opened，通過）。
  */
 const fees = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'noun', alias: 'tmp:deposit', data: { key: 'deposit', title: '押金', definition: '訪客押的金額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
@@ -77,6 +78,9 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ title: '剛好免收', source: 'requirement', values: { deposit: '500' }, expect: { fee: '0' } },
 		{ title: '要收', source: 'requirement', values: { deposit: '0' }, expect: { fee: '100' } },
 		{ title: '寫錯的', source: 'requirement', values: { deposit: '600' }, expect: { fee: '100' } },
+	] } } },
+	{ op: 'create', kind: 'scenario', alias: 'tmp:opens', data: { title: '管理員開門', when: ['呼叫 {{ref:openDoor}}'], then: ['門打開'], demonstrates: [ids.r2!], examples: { inputs: ['role'], expects: [{ outcome: true }], rows: [
+		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { outcome: 'opened' } },
 	] } } },
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
 ]
@@ -228,8 +232,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const commitBox = (await page.locator('[data-spec-source-commit]').boundingBox())!
 			expect(sourceBox.x + sourceBox.width - (commitBox.x + commitBox.width)).toBeLessThan(48)
 			// 規格大綱（11 §6〔共識：D457、D460〕）：使用者目標區在最前面（Story 連到它推動的 Feature）；正文照章的順序是章 → Feature → Rule，
-			// 未分章在正文最後；Scenario 不在大綱裡；附錄 A 詞彙表、附錄 B 狀態模型（D363）。
-			expect(await attributes(page, '[data-spec-outline-group]', 'data-spec-outline-group')).toEqual(['goals', 'chapter', 'ungrouped', 'glossary', 'lifecycles'])
+			// 未分章在正文最後；Scenario 不在大綱裡；附錄 A 詞彙表、附錄 B 狀態模型（D363），有操作時另外有操作的附錄。
+			expect(await attributes(page, '[data-spec-outline-group]', 'data-spec-outline-group')).toEqual(['goals', 'chapter', 'ungrouped', 'glossary', 'lifecycles', 'operations'])
 			const story = page.locator(`[data-spec-outline-story="${ids.st}"]`)
 			expect(await attributes(page, `[data-spec-outline-story="${ids.st}"] [data-spec-outline-goal-feature]`, 'data-spec-outline-goal-feature')).toEqual([ids.f])
 			expect(await story.locator('[data-spec-outline-rule]').count()).toBe(0)
@@ -359,6 +363,12 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await r2.locator('[data-spec-matrix-targets]').innerText()).trim()).toBe('Example targets: Passed: 2')
 			expect((await matrix.locator(`[data-spec-matrix-row="${ids.r4}"] [data-spec-matrix-targets]`).innerText()).trim()).toBe('Text only: no target the examples can check (not modeled, or check it by hand)')
 			expect((await matrix.locator('[data-spec-matrix-targets-summary]').innerText()).trim()).toBe('Example targets: Passed: 2 · Rules with text only: 4')
+			// 操作的結果目標（D491 (2)、D492 (1)）：摘要下面列整個 Workspace 的，沒有通過的列的結果是缺口；一個操作用單數。
+			const operations = matrix.locator('[data-spec-matrix-operations]')
+			expect((await operations.locator('summary').innerText()).trim()).toBe('Operation outcome targets: 1 operation · Not hit: 2 · gaps (outcomes without a passing row): 2')
+			await operations.locator('summary').click()
+			expect(await operations.locator('[data-spec-matrix-outcome]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-outcome'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['opened', 'not_hit'], ['rejected', 'not_hit']])
+			expect((await operations.locator('[data-spec-matrix-outcome="opened"]').innerText()).trim()).toBe('opened: Not hit: coverage gap')
 			expect(await r2.locator('[data-spec-matrix-target]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-target'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['decision_branch', 'passed'], ['decision_branch', 'passed']])
 			await r2.locator('[data-spec-matrix-details] summary').click()
 			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('Decision table branch admin: Expected values through it match')
@@ -840,6 +850,17 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			// 輸入欄是名詞：連到名詞的節點檢視。
 			expect(await table.locator('[data-spec-examples-input] a').count()).toBe(1)
 			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
+			// 操作的結果目標（D492 (1)）：通過的結果不標缺口，沒命中的才標（伺服器給的 `gap`）。
+			await go(page, `/projects/${slug}/spec?branch=fees`)
+			await page.locator('[data-spec-view="matrix"]').click()
+			const operations = page.locator('[data-spec-matrix] [data-spec-matrix-operations]')
+			await operations.locator('summary').waitFor({ timeout: 15_000 })
+			await operations.locator('summary').click()
+			expect(await operations.locator('[data-spec-matrix-outcome]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-outcome'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['opened', 'passed'], ['rejected', 'not_hit']])
+			const opened = (await operations.locator('[data-spec-matrix-outcome="opened"]').innerText()).trim()
+			expect(opened.split('\n')).toEqual(['opened: The computed outcome matches the outcome column', '管理員開門: Passed (rows: 1)'])
+			expect(opened).not.toContain('coverage gap')
+			expect((await operations.locator('[data-spec-matrix-outcome="rejected"]').innerText()).trim()).toBe('rejected: Not hit: coverage gap')
 		}
 		finally { await close(context, page) }
 	}, 180_000)

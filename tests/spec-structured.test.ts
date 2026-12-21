@@ -189,7 +189,7 @@ describe('Lifecycle diagrams (P1-26, 11 §7.5)', () => {
 
 // 伺服器的型別多一個值，這裡少列就過不了型別檢查（`Record<型別, true>` 要每個值都有）。
 const all = <T extends string>(values: Record<T, true>): readonly string[] => Object.keys(values)
-const EXAMPLE_STATUSES = all<ExampleResultStatus>({ consistent: true, mismatch: true, infeasible: true, outOfRange: true, notEvaluable: true, gap: true, incomplete: true })
+const EXAMPLE_STATUSES = all<ExampleResultStatus>({ consistent: true, mismatch: true, infeasible: true, outOfRange: true, conflict: true, notEvaluable: true, gap: true, incomplete: true, unverifiable: true })
 const CLAIMS = all<ClaimCheck['claim']>({ range: true, defined: true, property: true })
 const CLAIM_STATUSES = all<ClaimCheck['status']>({ proved: true, sampled: true, counterexample: true, vacuous: true, incomplete: true })
 const ANALYSIS_STATUSES = all<DecisionTableAnalysisView['status']>({ complete: true, fallback: true, incomplete: true })
@@ -200,7 +200,7 @@ const MUTATION_STATUSES = all<SpecMutationStatus>({ complete: true, incomplete: 
 // 能指到名詞的關係（名詞的「被誰引用」會出現的）：決策表、例子表、公式和 Predicate 裡指到名詞、名詞的欄位、名詞的 enum 值的那些。
 const NOUN_RELATIONS = [
 	DECISION_TABLE_REF_RELATIONS.noun, DECISION_TABLE_REF_RELATIONS.typeNoun,
-	EXAMPLES_REF_RELATIONS.noun, EXAMPLES_REF_RELATIONS.enumValue, EXAMPLES_REF_RELATIONS.field,
+	EXAMPLES_REF_RELATIONS.noun, EXAMPLES_REF_RELATIONS.enumValue, EXAMPLES_REF_RELATIONS.field, EXAMPLES_REF_RELATIONS.after,
 	EXPRESSION_REF_RELATIONS.noun, EXPRESSION_REF_RELATIONS.list, EXPRESSION_REF_RELATIONS.typeNoun, EXPRESSION_REF_RELATIONS.field, EXPRESSION_REF_RELATIONS.enumValue,
 ]
 

@@ -18,7 +18,7 @@ import { convertExamples, resolveStepValues, type ExamplesConversion } from './e
 import { inlineEnumValues, normalizeExpressionLiterals, ruleDefinitions, storedPredicateIssues } from './expression-format'
 import { convertAnchorAssume, convertExpressions, type TakenIds } from './expression-key-view'
 import { ExpressionWorld, type WorldResource } from './expression-world'
-import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
+import { lookalikeMessage, markerCount, parseFragmentString, stripOutputFields } from './fragments'
 import { checkLifecycle } from './lifecycle-check'
 import { validateLifecycleElements, type LifecycleElements } from './lifecycle-elements'
 import { lifecycleFromKeyView, lifecycleKeyViewPath, type KeyViewConversion } from './lifecycle-key-view'
@@ -28,6 +28,7 @@ import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayName
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { OPERATION_RESOURCE_KIND, operationFromKeyView, operationOutcomes, outcomeKeyMatch } from './operation'
 import { tableDecidesOutcome } from './operation-table'
+import { operationUnderTest, whenRefs } from './operation-under-test'
 import { nounTypeElements, nounTypeFromKeyView, refReferences, setReferences } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
@@ -322,11 +323,14 @@ const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
  * 用 `key` 寫的引用：比對用的名稱 → 寫的 `key`、套用期間的暫時 ID、出現的位置。`paths` 是字串裡的 `{{ref:key}}`（F-03），`setPaths` 是名詞型別裡
  * 集合的 `of`（D466），`refPaths` 是 list 的 ref 欄位的 `list`（D467）。
  */
-type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[]; nounPaths: string[]; operationPaths: string[] }>
+type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[]; nounPaths: string[]; operationPaths: string[]; whenPaths: string[] }>
 
-/** 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`（D463），`operationPaths` 是錨點的 `operationId`（D463、D489）。 */
+/**
+ * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`（D463），`operationPaths` 是錨點的 `operationId`（D463、D489），
+ * `whenPaths` 是 Scenario `when` 步驟的 `{{ref:…}}`（名詞或受測的操作，D490 (1)）。
+ */
 function keyReference(key: string, placeholder: string): KeyReference {
-	return { key, placeholder, paths: [], setPaths: [], refPaths: [], nounPaths: [], operationPaths: [] }
+	return { key, placeholder, paths: [], setPaths: [], refPaths: [], nounPaths: [], operationPaths: [], whenPaths: [] }
 }
 
 /** 近似但不合法的標記（照文字存，回應附提示）：哪一個操作、請求裡的位置。 */
@@ -386,12 +390,12 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	// `key` 先換成暫時 ID，整批套用之後才解析（{@link Batch.resolveKeys}）。
 	const keys = new Map<string, KeyReference>()
 	const hints: InputHint[] = []
-	const fragments = (value: unknown, path: string, index: number, place: 'step' | 'statement' | 'other' = 'other'): unknown => {
+	const fragments = (value: unknown, path: string, index: number, place: 'step' | 'when' | 'statement' | 'other' = 'other'): unknown => {
 		if (Array.isArray(value)) {
 			return value.map((fragment, at) => isRecord(fragment) && typeof fragment.ref === 'string' && fragment.ref.startsWith(ALIAS_PREFIX) ? { ...fragment, ref: ref(fragment.ref, `${path}/${at}/ref`) } : fragment)
 		}
 		if (typeof value !== 'string') return value
-		const parsed = parseFragmentString(value, place === 'step' ? STEP_SYNTAX : place === 'statement' ? STATEMENT_SYNTAX : FRAGMENT_SYNTAX)
+		const parsed = parseFragmentString(value, place === 'step' || place === 'when' ? STEP_SYNTAX : place === 'statement' ? STATEMENT_SYNTAX : FRAGMENT_SYNTAX)
 		for (const item of parsed.lookalikes) hints.push({ index, path, message: lookalikeMessage(item) })
 		const reported = new Set<string>()
 		return parsed.pieces.map((piece) => {
@@ -411,7 +415,9 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			const match = nameMatch(target.key)
 			let entry = keys.get(match)
 			if (!entry) keys.set(match, entry = keyReference(target.key, generateId()))
-			if (!entry.paths.includes(path)) entry.paths.push(path)
+			// `when` 步驟的引用可以是名詞或受測的操作（D490 (1)），其他位置只能是名詞。
+			const list = place === 'when' ? entry.whenPaths : entry.paths
+			if (!list.includes(path)) list.push(path)
 			return { ref: entry.placeholder }
 		})
 	}
@@ -520,8 +526,9 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			copy[section] = list.map((step, at) => {
 				const where = `${path}/${section}/${at}`
 				const textAt = typeof step === 'string' ? where : `${where}/text`
-				if (typeof step === 'string') return { text: fragments(step, where, index, 'step') }
-				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index, 'step') } : step
+				const place = section === 'when' ? 'when' as const : 'step' as const
+				if (typeof step === 'string') return { text: fragments(step, where, index, place) }
+				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index, place) } : step
 			})
 		}
 		if (Object.hasOwn(copy, 'anchors')) copy.anchors = anchors(copy.anchors, `${path}/anchors`)
@@ -1005,7 +1012,7 @@ class Batch {
 		if (table.unreadable.length > 0) {
 			const files = table.unreadable.map(item => `${SEMANTIC_DIRECTORIES[item.kind as SemanticResourceKind] ?? item.kind}/${item.id}.json`)
 			throw invalid('A reference names a noun key, but some noun files cannot be read; nothing was written.', [...keys.values()].flatMap(entry => [
-				...entry.paths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `{{ref:${entry.key}}} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or refer by internal ID ({{ref:<id>}}).` })),
+				...[...entry.paths, ...entry.whenPaths].map(path => ({ code: 'semantic.unreadable_resource', path, message: `{{ref:${entry.key}}} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or refer by internal ID ({{ref:<id>}}).` })),
 				...entry.setPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `of: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the enum noun's internal ID.` })),
 				...entry.refPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `list: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the list noun's internal ID.` })),
 			]))
@@ -1014,9 +1021,10 @@ class Batch {
 		const ids = new Map<string, string>()
 		for (const entry of keys.values()) {
 			const found = resolveIn(table, entry.key)
-			// 錨點的 `operationId`（D463）要對到操作；其他位置要對到名詞。同一個名稱只對到一個定義，所以兩種位置不會同時成立。
-			const wanted = entry.operationPaths.length > 0 && entry.paths.length + entry.setPaths.length + entry.refPaths.length + entry.nounPaths.length === 0 ? 'operation' : 'noun'
-			if (found.status === 'found' && found.kind === wanted && (wanted === 'noun' ? entry.operationPaths.length === 0 : true)) {
+			// 錨點的 `operationId`（D463）要對到操作；`when` 步驟的引用（D490 (1)）可以是名詞或操作；其他位置要對到名詞。同一個名稱只對到一個定義，所以要名詞和要
+			// 操作的位置不會同時成立。
+			const nounOnly = entry.paths.length + entry.setPaths.length + entry.refPaths.length + entry.nounPaths.length > 0
+			if (found.status === 'found' && (found.kind === 'noun' ? entry.operationPaths.length === 0 : found.kind === 'operation' && !nounOnly)) {
 				ids.set(entry.placeholder, found.id)
 				continue
 			}
@@ -1031,9 +1039,15 @@ class Batch {
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `operationId: ${JSON.stringify(entry.key)} names an operation, but the same name is also written where a noun is expected in this batch; write internal IDs there.` })
 				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `operationId: ${JSON.stringify(entry.key)} is not the key of a live operation in this change set after this batch.${found.deleted.length > 0 ? ` A deleted operation holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the operation (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
 			}
+			for (const path of entry.whenPaths) {
+				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `{{ref:${entry.key}}} names more than one live definition (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case and validate reports this as an error (D324, D341). Refer by internal ID ({{ref:<id>}}), or rename all but one first.` })
+				else if (found.status === 'found' && (found.kind === 'noun' || found.kind === 'operation')) issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} names the ${found.kind} ${found.id}, but the same name is also written where ${found.kind === 'noun' ? 'an operation' : 'a noun'} is expected in this batch; write internal IDs there.` })
+				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} names the ${found.kind} ${found.id}; a reference by name in a when step names a noun or the operation under test (11 §2, D490).` })
+				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} is not the key of a live noun or operation in this change set after this batch.${found.deleted.length > 0 ? ` A deleted definition holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or refer to it by internal ID.` : ' Create it (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
+			}
 			for (const path of entry.paths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `{{ref:${entry.key}}} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case and validate reports this as an error (D324, D341). Refer by internal ID ({{ref:<id>}}), or rename all but one first.` })
-				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} names the ${found.kind} ${found.id}; a reference by name in text names a noun. Refer to the Rule that defines it instead (21 §2).` })
+				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} names the ${found.kind} ${found.id}; a reference by name in text names a noun.${found.kind === 'operation' ? ' Only a when step of a Scenario names the operation under test (11 §2, D490).' : ' Refer to the Rule that defines it instead (21 §2).'}` })
 				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} is not the key of a live noun in this change set after this batch.${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or refer to it by internal ID.` : ' Create the noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
 			}
 			for (const path of entry.refPaths) {
@@ -1638,7 +1652,19 @@ class Batch {
 		const pending = [...this.pendingExamples.entries()].filter(([, item]) => item.hasExamples)
 		const lifecycles = await this.exampleLifecycles(pending.map(([, item]) => item.input))
 		const conversions = new Map<string, ExamplesConversion>()
-		const converted = convertExamples(pending.map(([scenario, item]) => ({ scenario, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/${EXAMPLES_FIELD}` })), world, lifecycles, this.generateId, taken)
+		// 受測的操作（D490 (1)）：步驟裡的名稱已經換成 ID（`resolveKeys`）；結果欄的 key 依它解析。讀到的內容原樣寫回時，引用片段還帶著讀取的輸出欄位
+		// （`kind`、`key`、`display`、`status`），先拿掉再找。
+		const stepsOf = (scenario: string, steps: Record<string, unknown>): Record<string, unknown> => {
+			const data: Record<string, unknown> = { ...this.resources.get(scenario)?.data, ...steps }
+			if (Array.isArray(data.when)) data.when = data.when.map(step => isRecord(step) ? { ...step, text: stripOutputFields(step.text) } : step)
+			return data
+		}
+		const converted = convertExamples(pending.map(([scenario, item]) => {
+			const data = stepsOf(scenario, item.steps)
+			const operation = operationUnderTest(data, id => world.operation(id)).id
+			const noWhenRefs = whenRefs(data).length === 0
+			return { scenario, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/${EXAMPLES_FIELD}`, ...(operation === undefined ? {} : { operation }), ...(noWhenRefs ? { noWhenRefs } : {}) }
+		}), world, lifecycles, this.generateId, taken)
 		const issues = converted.flatMap(conversion => conversion.issues)
 		for (const [position, conversion] of converted.entries()) conversions.set(pending[position]![0], conversion)
 		const updates: { working: Working; index: number; data: Record<string, unknown> }[] = []
@@ -1659,7 +1685,7 @@ class Batch {
 			let prepared: ReturnType<typeof prepareSemanticData>
 			// 例子表的十進位字串只在數值欄正規化（text 欄照寫的存，D467）：欄的型別由整批套用之後的名詞、定義查。
 			const examples = isRecord(data[EXAMPLES_FIELD]) ? data[EXAMPLES_FIELD] : undefined
-			const columnInfos = new Map((['inputs', 'expects'] as const).flatMap(field => Array.isArray(examples?.[field]) ? examples[field].filter(isRecord).filter(column => typeof column.id === 'string' && isRecord(column.source)).map(column => [column.id as string, exampleColumnInfo(column.source as never, world, lifecycles)] as const) : []))
+			const columnInfos = new Map((['inputs', 'expects'] as const).flatMap(field => Array.isArray(examples?.[field]) ? examples[field].filter(isRecord).filter(column => typeof column.id === 'string' && isRecord(column.source)).map(column => [column.id as string, exampleColumnInfo(column.source as never, world, lifecycles, operationUnderTest(data, id => world.operation(id)).id)] as const) : []))
 			const exampleNumeric = (column: string, field?: string) => exampleColumnNumeric(columnInfos.get(column), field)
 			try { prepared = prepareSemanticData('scenario', data, working.base ? { id: working.id, data: working.base.data } : undefined, { exampleNumeric }) }
 			catch (error) {

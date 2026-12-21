@@ -4,7 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { CoverageAnchorStatus, CoverageCheckMark, CoverageLevelCounts, EvidenceLevel } from '../../../src/platform/semantic/coverage'
 import type { ExampleTargetCounts, ExampleTargetResult } from '../../../src/platform/semantic/example-targets'
-import type { TraceabilityExampleTarget, TraceabilityRow } from '../../../src/platform/semantic/traceability-view'
+import type { TraceabilityExampleTarget, TraceabilityOperationRow, TraceabilityRow } from '../../../src/platform/semantic/traceability-view'
 import type { SemanticTraceabilityView } from '../../../src/server/projects/semantic-views'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
@@ -26,6 +26,8 @@ import type { SpecSource } from '../../utils/spec-view'
  * - 只顯示現在這個篩選讀到的列：換篩選時不留著上一個篩選的列，後面幾頁只接在同一輪、同一個 commit 的第一頁後面。
  * - **範例的目標、命中和斷言**（D455 第 (1) 點）：依據欄底下另外列這條規則的主張目標依結果分別幾個，沒有任何目標時寫「只有文字」；每個目標的結果和有關的情境列在
  *   「檢查的細節」裡。只是報告，不改變這一列算不算有依據。
+ * - **操作的結果目標**（D491 (2)、D492 (1)）：摘要下面列整個 Workspace 的操作的結果目標依結果分別幾個、幾個是缺口（沒有預期相符而且通過的列，和 Rule 的目標同一組結果），展開後每個操作的每個結果一行，缺口標出來。
+ *   操作不屬於 Feature，篩選 Feature 時照樣列全部。
  */
 const props = defineProps<{
 	source: SpecSource
@@ -138,10 +140,10 @@ const targetCounts = (counts: ExampleTargetCounts): string => TARGET_RESULTS.fil
 /** 結果的語氣：通過是成功，不符是錯誤，經證實走不到是中性，其餘是要注意的。顏色之外一定有圖示和文字。 */
 const targetIcon = (result: ExampleTargetResult): string => result === 'passed' ? 'i-lucide-circle-check' : result === 'mismatch' ? 'i-lucide-circle-x' : result === 'unreachable' ? 'i-lucide-info' : 'i-lucide-circle-alert'
 const targetTone = (result: ExampleTargetResult): string => result === 'passed' ? 'text-success' : result === 'mismatch' ? 'text-error' : result === 'unreachable' ? 'text-muted' : 'text-warning'
-/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置；都沒有時寫在 Rule 裡的位置。 */
+/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置，結果的錨點和 `effect` 寫操作和結果的 key；都沒有時寫在 Rule 裡的位置。 */
 function targetName(target: TraceabilityExampleTarget): string {
 	if (target.kind === 'guard') return target.eventKey ?? target.event ?? target.path
-	if (target.kind === 'invariant_anchor') return [target.display, target.key].filter(Boolean).join(' ') || target.path
+	if (target.kind === 'invariant_anchor' || target.kind === 'outcome' || target.kind === 'effect') return [target.display, target.key].filter(Boolean).join(' ') || target.path
 	if (target.kind === 'threshold') return [target.key, target.operator].filter(Boolean).join(' ') || target.path
 	return target.key ?? target.path
 }
@@ -154,7 +156,7 @@ function targetResultLabel(target: TraceabilityExampleTarget): string {
 	return label('spec.targetResult', target.result)
 }
 /** 有關的情境：每個情境一筆，寫情境的 title 和每一種結果的列數（問題在前）。 */
-function targetScenarios(target: TraceabilityExampleTarget): readonly Readonly<{ key: string; text: string }>[] {
+function targetScenarios(target: Pick<TraceabilityExampleTarget, 'scenarios'>): readonly Readonly<{ key: string; text: string }>[] {
 	return target.scenarios.map(item => ({
 		key: item.scenarioId,
 		text: t('spec.matrix.targetScenario', {
@@ -163,6 +165,8 @@ function targetScenarios(target: TraceabilityExampleTarget): readonly Readonly<{
 		}),
 	}))
 }
+/** 操作的一個結果目標的結果：通過時寫實際檢查了什麼（列算出的結果和結果欄一致，D265），其他照結果。 */
+const outcomeResultLabel = (outcome: TraceabilityOperationRow['outcomes'][number]): string => outcome.result === 'passed' ? t('spec.matrix.operationOutcomePassed') : outcome.result === 'no_expected' ? t('spec.matrix.operationOutcomeNoExpected') : label('spec.targetResult', outcome.result)
 /** 沒命中的門檻：同一條 Rule 的邊界覆蓋診斷裡建議的例子列數（目標只指向那一筆，不另外帶一份）。 */
 function targetSuggestions(row: TraceabilityRow, target: TraceabilityExampleTarget): number {
 	if (!target.boundaryFinding) return 0
@@ -267,6 +271,53 @@ function details(row: TraceabilityRow): readonly Detail[] {
       >
         {{ t('spec.matrix.targetsSummary', { counts: targetCounts(view.summary.exampleTargets.counts) || t('spec.matrix.targetsNone'), textOnly: view.summary.exampleTargets.textOnly }) }}
       </p>
+      <details
+        v-if="view && view.operations.length > 0"
+        class="text-sm text-default"
+        data-spec-matrix-operations
+      >
+        <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+          {{ t('spec.matrix.operationsSummary', { operations: view.workspace.operationOutcomes.operations, counts: targetCounts(view.workspace.operationOutcomes.counts) || t('spec.matrix.targetsNone'), gaps: view.workspace.operationOutcomes.gaps }, view.workspace.operationOutcomes.operations) }}
+        </summary>
+        <ul class="mt-2 space-y-2 text-xs text-muted">
+          <li
+            v-for="operation in view.operations"
+            :key="operation.nodeId"
+            :data-spec-matrix-operation="operation.key"
+          >
+            <code
+              class="font-mono text-default"
+              translate="no"
+            >{{ operation.key }}</code>
+            <ul class="mt-1 space-y-1 ps-4">
+              <li
+                v-for="outcome in operation.outcomes"
+                :key="outcome.outcome"
+                :data-spec-matrix-outcome="outcome.key"
+                :data-spec-matrix-target-result="outcome.result"
+              >
+                <span class="flex items-start gap-1">
+                  <UIcon
+                    :name="targetIcon(outcome.result)"
+                    class="mt-0.5 size-3.5 shrink-0"
+                    :class="targetTone(outcome.result)"
+                    aria-hidden="true"
+                  />
+                  <span><code
+                    class="font-mono"
+                    translate="no"
+                  >{{ outcome.key }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ outcomeResultLabel(outcome) }}</span><template v-if="outcome.gap">{{ t('spec.matrix.targetResultSeparator') }}{{ t('spec.matrix.operationOutcomeGap') }}</template></span>
+                </span>
+                <span
+                  v-for="group in targetScenarios(outcome)"
+                  :key="group.key"
+                  class="block"
+                >{{ group.text }}</span>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </details>
     </div>
     <p
       v-if="!view && !failed"
