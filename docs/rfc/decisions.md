@@ -914,6 +914,14 @@
 | --- | --- | --- |
 | D488 | **沿 ref 讀的主張的證明成本**（補充 D421 (2)、(4)，D467 (3)）。沿 ref 讀的主張照 specdesk 現在的證明上限（D421 (2)），不另設較小的上限，也不搬出寫入路徑；11 §2 寫明最慢的情況，以及對寫入回應和 validate 的影響。例子：「views 跟 app、widgets 跟 view ⇒ widgets 跟 app」這種三層的主張，每個 list 2 筆時證得出，約 2.5 秒；4–20 筆時用完工作量，約 5.4–8.5 秒，只到抽樣。寫入或 validate 讀到這條 Rule 時要等這段時間，期間佔著讀鎖。沒有用 ref 的 Workspace 不受影響。另外兩個選擇：沿 ref 讀的主張用較小的上限，約 2 秒內結束，證明的機會變少；證明搬出寫入路徑，要改 D421 (4) 和寫入回應附診斷的規則（QG1）。理由：保留最多證明的機會；D421 量的約 2 秒是篩選加總的情況，沿 ref 讀超過它是接受的代價 | [11](domains/11-semantic-spec.md) §2 |
 
+## 2026-12-21（owner 在對話中確認操作錨點、操作決策表、結果的事件欄位和舊寫法的時機）
+
+背景：實作 D463 的操作（建模擴充第 4 步）時，錨在操作上的錨點各種類的欄位、`{ operation: true }` 決策表的存放、`events` 和 `creates` 在哪一步開放、被取代的舊寫法什麼時候拿掉，RFC 沒寫清楚。Claude 提出選項，owner 確認
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D489 | **操作的錨點、決策表和開放順序**（補充 D463 (1)–(3)，D472）。(1) **錨點依種類定必填**：`condition`、`permission` 比照 invariant 錨點帶 `predicate`；寫 Predicate 或只有文字時，`outcome`（不通過時回的失敗結果）必填；用輸出是結果的決策表時，`predicate` 和 `outcome` 都不寫。`effect`、`invariant` 的 `outcome` 必填。組合不合是寫入拒絕（A 級，同一個資源裡的欄位組合）；`outcome` 不是這個操作的結果、`condition`／`permission` 的 `outcome` 是成功的結果，是 B 級。(2) **決策表的 `{ operation: true }` 欄存操作 ID**（MCP 寫 key），值只能是這條 Rule 錨定的操作；輸出型別寫 `{ outcome: true }`，值存結果 ID，表錨在好幾個操作上時，那一列的操作欄要只對到一個操作，MCP 寫的結果 key 依那個操作解析。輸出成功的結果就是通過；輸出好幾個成功結果的表就是 D463 (3) 要求的「決定它們的決策表」。(3) **這一步先收 `events`（含 `whenUnavailable`）和 `creates`，只做結構檢查**：Lifecycle、事件或 `creates` 指錯是 B 級，`whenUnavailable` 不是這個操作的失敗結果是 A 級；合成的檢查照樣排除 `whenUnavailable` 引用的結果。事件不可用時改結果、guard 的區域等語意在第 6 步（D463 (4)），在那之前寫了不影響 Lifecycle。(4) **被取代的舊寫法在第 8 步改寫規格時拿掉**：D451 (4) 事件錨點上的 `data` 文字 Rule、D262／D365 用 enum 名詞代表操作的權限矩陣，這一步照舊可以寫；skill 改教操作的寫法、舊的標明已取代，記進 spec-migration-record §4.8，第 8 步改寫 `specdesk-spec` 時一起拿掉（D444）。例子：「不能用 token 建立 token」寫成 `{ operationId: createToken, kind: "permission", outcome: forbidden, predicate: callerIsNotToken }`；權限矩陣錨在 `createToken`、`revokeToken` 上，「封存中 × createToken → createToken 的 forbidden」。另外的選擇：(1) `outcome` 一律選填；(2) 輸出存 `code`，或保留布林輸出；(3) 第 6 步才開放；(4) 現在就拒絕新寫的舊寫法。理由：(1) 一條 Rule 有好幾個 Predicate 時看得出哪個是條件；(2) 持久資料的引用一律存 ID；(3) 形狀 D463 已定，先收讓第 4、5 步的資料不必再改；(4) `specdesk-spec` 在第 8 步之前改不了那幾條 Rule | [11](domains/11-semantic-spec.md) §2、§7.3、§7.4、§8；[spec-migration-record](../plan/spec-migration-record.md) §4.8 |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
