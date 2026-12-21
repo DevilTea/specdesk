@@ -142,6 +142,7 @@ ImplementationContext
     - 可用事件表和衍生路徑本身可能很大，摘要只列大小；內容在 `detail: full` 或用 `uri` 讀的時候才帶（`lifecycleViews`，也附假設說明）。
     - `relations` 是帶到它的結構性引用（錨點、決策表條件、`eventPath`、例子表狀態欄，範圍本身是 `scope`），`from` 是持有那些引用的範圍內節點。
     - `anchors` 照 Lifecycle 自己的錨點表列，範圍外的 Rule 也在裡面；那些 Rule 另外列成參照，不算進 `pinned`。
+      - 2026-12-21 補充〔推得：D463 (4)〕（owner 確認）：由操作觸發的事件，觸發它的操作上的 condition、permission Rule 也列在那個事件上（D463 (4)：它們算這個事件的 condition Rule）。現況〔實作：本分支〕。
     - `diagnostics` 是 validate 對那份 Lifecycle 的全部診斷，位置用 key 檢視的寫法；`readiness` 的項目維持 ID 的寫法（豁免的綁定用 ID，D337）。
 - **Lifecycle 的 digest**〔共識：D323〕：上面 `lifecycles[].digest` 在 D323 之後以行為的投影計算（結構和 ID），不含說明和 `key`；只改說明照樣不會讓交接過期。
   - 投影包含元素上的旗標（發動者、條件事件、中斷、過渡步驟、必要標示）和 `fold`，所以改這些會讓交接過期〔共識：D339〕。`derivedPaths`、`enabled` 這些分析結果照 D337 用 ID 衍生的名稱算出，改 `key` 時以 ID 表示的路徑和表格不變（顯示的 key 跟著改），和 digest 一致〔推得：D337〕。
