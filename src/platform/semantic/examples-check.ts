@@ -165,7 +165,7 @@ export type ExamplesContext = Readonly<{
 	replace?: CompiledReplacement
 	/**
 	 * 只為覆蓋多算的結果的合成（操作的結果目標，D491 (2)）用的預算：列沒有結果欄、after 欄，validate 不合成它的結果時，覆蓋另外合成；這些求值扣這份，不扣 `budget`，
-	 * 所以 validate 和覆蓋的預算用完在同一列。用完之後這種列的結果目標算還沒檢查。沒給時不限。
+	 * 所以 validate 和覆蓋的預算用完在同一列。用完之後這種列只有操作的結果目標算還沒檢查，Rule 上的目標不受影響。沒給時不限。
 	 */
 	outcomeTargetBudget?: { remaining: number }
 	/** 這一次計算（一次 validate、一次覆蓋）共用的求值結果（{@link EvaluationMemo}）：跟著 context 一起丟掉，不留在索引上。沒給時不記。 */
@@ -860,7 +860,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** 這一列命中的主張目標、它的檢查，和每個真正求值的定義經過的目標（實際讀到值的定義和算到的比較；D455 第 (1) 點，只在收集時）。 */
 		const hits = new Set<string>()
 		const checks: ExampleTargetCheck[] = []
-		/** 這一列沒有檢查、可能經過的目標（只為結果目標的合成預算用完時）。 */
+		/** 這一列沒有檢查、可能經過的目標（只為結果目標的合成預算用完時，只有操作的結果目標）。 */
 		const uncheckedTargets: string[] = []
 		const traces = new Map<string, DefinitionTrace>()
 		/** 預期欄和路徑上的 guard 的檢查：結果（讀取和試算的狀態）在這一列的比對都做完之後才定。 */
@@ -1633,9 +1633,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		// 操作的結果目標（D491 (2)）：列的受測的操作是這個操作、算出的結果是它就命中；模型算不出的結果（外部系統、事件不可用決定的）看列的結果欄。結果欄不符時預期
 		// 和算出的結果都是直接的目標（比照 D476 (C)）；求不出結果時，結果欄預期的那個結果算求不出。
 		if (collect && tested && operation !== undefined && outcomeMemo === undefined && outcomeTargetBudget.remaining <= 0) {
-			// 只為結果目標的合成預算用完：這一列可能給任何一個結果，結果的合成可能經過的目標都算還沒檢查。
+			// 只為結果目標的合成預算用完：這一列可能給任何一個結果，只有操作的結果目標算還沒檢查。Rule 上的目標（錨點、Predicate、表的分支、`effect`）
+			// 不受這份預算影響，照 validate 那一側的結果算：這種列 validate 本來就不求值，沒命中就是沒命中、照樣是缺口（PR #296 review）。
 			for (const item of outcomes) uncheckedTargets.push(exampleTargetKey.operationOutcome(operation, item.id))
-			uncheckedTargets.push(...operationTargetKeys())
 		}
 		else if (collect && tested && operation !== undefined) {
 			// validate 已經為結果欄、after 欄或 invariant 合成過就用那一次；沒有時只為目標合成（`targetsOnly`）。

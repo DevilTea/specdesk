@@ -641,7 +641,8 @@
     },
     "coverage": {
       "no_evidence": "This rule has no accepted verification basis yet: no Scenario demonstrates it, no decision table passes the checker, it has no derived-path basis, and nothing else was accepted in Review.",
-      "example_target": "A target of this rule (a decision table row or a branch of a formula or predicate) has no example row that hits it with a passing expected value."
+      "example_target": "A target of this rule (a decision table row or a branch of a formula or predicate) has no example row that hits it with a passing expected value.",
+      "outcome_targets_incomplete": "An evaluation budget ran out before every example row that tests this operation was computed, so some of its outcome targets are unchecked and may still be gaps."
     },
     "decision_table": {
       "gap": "No rule in the decision table answers these inputs.",

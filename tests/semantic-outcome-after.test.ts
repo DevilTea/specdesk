@@ -787,12 +787,18 @@ describe('PR #296 review round 3: dangling references, budgets, base comparison 
 		// 通過和還沒檢查都不是缺口（伺服器給 `gap`，Workbench 照它標）。
 		expect(op.outcomes.map(item => [item.key, item.result, item.gap])).toEqual([['created', 'passed', false], ['forbidden', 'passed', false], ['full', 'passed', false], ['unavailable', 'unchecked', false]])
 		expect(op.incomplete).toBe(true)
+		// 這份預算只影響操作的結果目標：Rule 上的目標照 validate 那一側算。沒有列有 after 欄，fx 的 effect 沒命中，照樣是缺口，不是還沒檢查（PR #296 第四輪 review）。
+		const fx = report.rows.find(row => row.nodeId === ids['tmp:fx'])!
+		expect(fx.exampleTargets.targets.filter(target => target.kind === 'effect').map(target => target.result)).toEqual(['not_hit'])
+		expect(report.rows.some(row => row.exampleTargets.targets.some(target => target.result === 'unchecked'))).toBe(false)
 		expect(operationOutcomeIncomplete([op]).map(item => [item.kind, item.code, item.nodeId, item.nodeKind, item.path])).toEqual([['checkIncomplete', OUTCOME_TARGETS_INCOMPLETE_CODE, ids['tmp:op'], 'operation', '/outcomes']])
 		// validate 的預算沒有用完。
 		expect(pick(await validateDerivedIndex(index), ['example.evaluation_incomplete'])).toEqual([])
 		const handoff = (blockingCoverageGaps: readonly CoverageGapKind[]) => buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [], blockingCoverageGaps: new Set(blockingCoverageGaps) })
 		const incomplete = (context: Awaited<ReturnType<typeof handoff>>) => [...context.readiness.blocking, ...context.readiness.advisory].filter(item => item.finding.code === OUTCOME_TARGETS_INCOMPLETE_CODE).map(item => [item.kind, item.finding.node, item.finding.path])
-		expect(incomplete(await handoff(['exampleTargets']))).toEqual([['checkIncomplete', ids['tmp:op'], '/outcomes']])
+		const strict = await handoff(['exampleTargets'])
+		expect(incomplete(strict)).toEqual([['checkIncomplete', ids['tmp:op'], '/outcomes']])
+		expect(strict.readiness.blocking.filter(item => item.finding.node === ids['tmp:fx'] && item.finding.code === 'coverage.example_target').map(item => item.kind)).toEqual(['coverageGap'])
 		// 沒列 exampleTargets 時照 Rule 的目標缺口的既有做法：不列。
 		expect(incomplete(await handoff(['testBasis']))).toEqual([])
 	}, 300_000)
@@ -876,6 +882,25 @@ describe('PR #296 review round 3: dangling references, budgets, base comparison 
 			expect(gaps(await buildHandoffContext({ index: base, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [], blockingCoverageGaps: new Set<CoverageGapKind>(['exampleTargets']) }), ids['tmp:op']!), name).toEqual([['/outcomes/3', false]])
 			await change(engine, ids)
 			expect(gaps(await handoff(await indexOf(engine), ids['tmp:f']!, base), ids['tmp:op']!), name).toEqual(expected)
+		}
+	})
+
+	it('treats a row as not evaluable when an anchor gives an outcome the operation does not have and the model cannot tell whether it passes (B)', async () => {
+		const ghost = '019b0000-0000-7000-8000-0000000000aa'
+		const ghostPredicate = '019b0000-0000-7000-8000-0000000000bb'
+		for (const [name, anchor] of [
+			// Predicate 也不存在（求不出），outcome 不是這個操作的結果。
+			['uncomputable', { operationId: 'createToken', kind: 'condition', outcome: ghost, predicate: ghostPredicate }],
+			// 只有文字的錨點，outcome 不是這個操作的結果。
+			['text only', { operationId: 'createToken', kind: 'condition', outcome: ghost }],
+		] as const) {
+			const { engine, ids } = await workspace([
+				{ op: 'create', kind: 'rule', alias: 'tmp:ghost', data: { parent: 'tmp:f', statement: '不存在的結果。', anchors: [anchor] } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario() },
+			])
+			expect(pick(await validate(engine), ['anchor.outcome_missing']).map(item => item[1]), name).toEqual(['anchor.outcome_missing'])
+			// 不知道錨點通不通過，它可能給的結果又不在操作裡：每一列都求不出，不當成通過（第二列 forbidden 排在前面也一樣：不知道它給的結果排在哪裡）。
+			expect((await rowStatuses(engine, ids['tmp:s']!)).map(row => row.outcome![0]), name).toEqual(['notEvaluable', 'notEvaluable', 'notEvaluable'])
 		}
 	})
 
