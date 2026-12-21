@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { JsonObject } from '../src/domain/validation'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
 import { expandHandoffScope } from '../src/platform/handoff/expansion'
@@ -12,9 +13,10 @@ import { HANDOFF_ANALYSIS_ASSUMPTIONS } from '../src/platform/handoff/structured
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
-import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, operationOutcomeGaps, type CoverageReport } from '../src/platform/semantic/coverage'
+import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, operationOutcomeGaps, operationOutcomeIncomplete, OUTCOME_TARGETS_INCOMPLETE_CODE, type CoverageReport } from '../src/platform/semantic/coverage'
 import { examplesOf } from '../src/platform/semantic/examples'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
+import { indexExamplesContext } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { traceabilityView } from '../src/platform/semantic/traceability-view'
@@ -638,7 +640,7 @@ describe('PR #296 review round 2: gaps, handoff, rows without an outcome column 
 		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario([{ title: '寫錯的結果', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { outcome: 'forbidden' } }]) }])
 		const report = await computeCoverage(await indexOf(engine))
 		const create = report.operations.find(row => row.nodeId === ids['tmp:op'])!
-		expect(create.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'mismatch'], ['forbidden', 'mismatch'], ['full', 'not_hit'], ['unavailable', 'not_hit']])
+		expect(create.outcomes.map(item => [item.key, item.result, item.gap])).toEqual([['created', 'mismatch', true], ['forbidden', 'mismatch', true], ['full', 'not_hit', true], ['unavailable', 'not_hit', true]])
 		// 缺口是結果沒有「預期相符而且通過」的列：兩個不符和三個沒命中（revokeToken 的 revoked）都算。
 		expect(report.summary.operationOutcomes).toEqual({ operations: 2, counts: { not_hit: 3, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 2, passed: 0 }, gaps: 5 })
 		expect(operationOutcomeGaps(report.operations.filter(row => row.nodeId === ids['tmp:op']), true).map(gap => [gap.code, gap.nodeId, gap.nodeKind, gap.path, gap.blocking])).toEqual(['/outcomes/0', '/outcomes/1', '/outcomes/2', '/outcomes/3'].map(path => ['coverage.example_target', ids['tmp:op'], 'operation', path, true]))
@@ -696,10 +698,13 @@ describe('PR #296 review round 2: gaps, handoff, rows without an outcome column 
 		const report = await computeCoverage(await indexOf(engine), { examplesBudget: 2 })
 		// a 的第一列合成用完那份預算：forbidden 命中；之後的列可能給任何結果。
 		expect(report.operations.find(row => row.nodeId === ids['tmp:op'])!.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'unchecked'], ['forbidden', 'no_expected'], ['full', 'unchecked'], ['unavailable', 'unchecked']])
+		// 結果目標沒有查完的操作標出來（D276、D472 (D)）。
+		expect(report.operations.find(row => row.nodeId === ids['tmp:op'])!.incomplete).toBe(true)
 		// validate 的預算沒有被合成用掉：b 的列照樣檢查，room 的依據是例子一致。
 		expect(report.rows.find(row => row.nodeId === ids['tmp:room'])!.evidence.filter(item => item.kind === 'scenario').map(item => item.level)).toEqual(['examples'])
 		const full = await computeCoverage(await indexOf(engine))
 		expect(full.operations.find(row => row.nodeId === ids['tmp:op'])!.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'no_expected'], ['forbidden', 'no_expected'], ['full', 'no_expected'], ['unavailable', 'not_hit']])
+		expect(full.operations.find(row => row.nodeId === ids['tmp:op'])!.incomplete).toBeUndefined()
 	})
 
 	it('shows two effects that disagree as a known contradiction in the row and on the operation invariant, like an effect out of range', async () => {
@@ -729,5 +734,158 @@ describe('PR #296 review round 2: gaps, handoff, rows without an outcome column 
 		expect(report.summary.operationOutcomes.counts.passed).toBe(3)
 		expect(filtered.summary.operationOutcomes).toEqual(report.summary.operationOutcomes)
 		expect(filtered.operations).toEqual(all.operations)
+	})
+})
+
+describe('PR #296 review round 3: dangling references, budgets, base comparison and memo lifetime', () => {
+	it('treats the rows as not evaluable when an anchor\'s Predicate no longer exists, without throwing (B, anchor.predicate_missing)', async () => {
+		// 例子表不讀 tokensLeft：它的 definedBy 懸空時例子表本身有 error，不算列。
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario(ROWS.map(row => ({ ...row, values: { callerIsToken: row.values.callerIsToken, tokenCount: row.values.tokenCount }, expect: { outcome: row.expect.outcome } }))), examples: { inputs: ['callerIsToken', 'tokenCount'], expects: [{ outcome: true }], rows: ROWS.map(row => ({ title: row.title, source: 'requirement', values: { callerIsToken: row.values.callerIsToken, tokenCount: row.values.tokenCount }, expect: { outcome: row.expect.outcome } })) } } }])
+		// 改寫 room 的運算式時定義換了新的 ID：錨點的 predicate、名詞 tokensLeft 的 definedBy 都指到不存在的 ID（B 級）。
+		const room = ids['tmp:room']!
+		const data = await stored(engine, 'rule', room)
+		await write(engine, [{ op: 'update', id: room, data: { ...data, expression: JSON.parse(JSON.stringify(data.expression).replace('"value":"5"', '"value":"6"')) } }], { [room]: await revisionOf(engine, 'rule', room) })
+		const diagnostics = await validate(engine)
+		expect(pick(diagnostics, ['anchor.predicate_missing']).map(item => item[1])).toEqual(['anchor.predicate_missing'])
+		// room 的錨點求不出，可能給 full：排在它前面的失敗 forbidden 照常勝出（D463 (3)），其他列求不出結果，不能當成通過。
+		const rows = await rowStatuses(engine, ids['tmp:s']!)
+		expect(rows.map(row => row.outcome![0])).toEqual(['notEvaluable', 'consistent', 'notEvaluable'])
+		const report = await computeCoverage(await indexOf(engine))
+		expect(report.operations.find(row => row.nodeId === ids['tmp:op'])!.outcomes.map(item => [item.key, item.result, item.gap])).toEqual([['created', 'not_evaluable', true], ['forbidden', 'passed', false], ['full', 'not_evaluable', true], ['unavailable', 'not_hit', true]])
+	})
+
+	it('treats a row as not evaluable when an anchor that does not pass, or a decision table, gives an outcome the operation does not have (B)', async () => {
+		const ghost = '019b0000-0000-7000-8000-0000000000aa'
+		for (const [name, rule] of [
+			['anchor', { op: 'create', kind: 'rule', alias: 'tmp:ghost', data: { parent: 'tmp:f', statement: '不存在的結果。', anchors: [{ operationId: 'createToken', kind: 'condition', outcome: ghost, predicate: 'isToken' }], expression: { predicates: { isToken: { predicate: { op: 'eq', args: [{ noun: 'callerIsToken' }, bool(true)] } } } } } }],
+			['table', { op: 'create', kind: 'rule', alias: 'tmp:ghost', data: { parent: 'tmp:f', statement: '不存在的結果。', anchors: [{ operationId: 'createToken', kind: 'permission' }], decisionTable: { key: 'ghostTable', inputs: [{ operation: true }, 'callerIsToken'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
+				{ key: 'token', when: { operation: 'createToken', callerIsToken: true }, then: { result: 'created' } },
+				{ key: 'user', when: { operation: 'createToken', callerIsToken: false }, then: { result: ghost } },
+			] } } }],
+		] as const) {
+			const { engine, ids } = await workspace([rule as SemanticOperation, { op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario() }])
+			const diagnostics = await validate(engine)
+			expect(pick(diagnostics, ['anchor.outcome_missing', 'decision_table.outcome_missing']).map(item => item[1]), name).toEqual([name === 'anchor' ? 'anchor.outcome_missing' : 'decision_table.outcome_missing'])
+			// 錨點：第一、三列（不是 token 呼叫）錨點不成立，給的結果不存在，求不出；第二列錨點成立，照常算出 forbidden。表：整張表求不出，它可能給的結果有一個不存在，
+			// 每一列都求不出（只看存在的結果時，表可能給的只有成功，會把第一列當成 created）。
+			expect((await rowStatuses(engine, ids['tmp:s']!)).map(row => row.outcome![0]), name).toEqual(name === 'anchor' ? ['notEvaluable', 'consistent', 'notEvaluable'] : ['notEvaluable', 'notEvaluable', 'notEvaluable'])
+		}
+	})
+
+	it('reports the operations whose outcome targets the composition budget left unchecked as check incomplete in a handoff that blocks exampleTargets (D276, D472 (D), D492 (2))', async () => {
+		// 110 條 condition Rule、10 個 Scenario 各 200 列沒有預期欄：validate 不求值，只為目標合成的預算在中途用完。pass 的三列讓 created、forbidden、full 通過。
+		const K = 110
+		const conditions = Array.from({ length: K }, (_, i): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:c${i}`, data: { parent: 'tmp:f', statement: `條件 ${i}。`, anchors: [{ operationId: 'createToken', kind: 'condition', outcome: 'full', predicate: `p${i}` }], expression: { predicates: { [`p${i}`]: { predicate: { op: 'lt', args: [{ noun: 'tokenCount' }, int(String(6 + i % 3))] } } } } } }))
+		const rows = Array.from({ length: 200 }, (_, i) => ({ title: `r${i}`, source: 'requirement', values: { callerIsToken: i % 2 === 0, tokenCount: String(i % 9) }, expect: {} }))
+		const many = Array.from({ length: 10 }, (_, k): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: `tmp:s${k}`, data: { ...scenario([]), then: ['看結果'], examples: { inputs: ['callerIsToken', 'tokenCount'], expects: [], rows } } }))
+		const pass = { op: 'create', kind: 'scenario', alias: 'tmp:pass', data: { ...scenario([]), examples: { inputs: ['callerIsToken', 'tokenCount'], expects: [{ outcome: true }], rows: ROWS.map(row => ({ title: row.title, source: 'requirement', values: { callerIsToken: row.values.callerIsToken, tokenCount: row.values.tokenCount }, expect: { outcome: row.expect.outcome } })) } } } as SemanticOperation
+		const { engine, ids } = await workspace([...conditions, ...many, pass])
+		await softDelete(engine, 'rule', ids['tmp:inv']!)
+		const index = await indexOf(engine)
+		const report = await computeCoverage(index)
+		const op = report.operations.find(row => row.nodeId === ids['tmp:op'])!
+		// 通過和還沒檢查都不是缺口（伺服器給 `gap`，Workbench 照它標）。
+		expect(op.outcomes.map(item => [item.key, item.result, item.gap])).toEqual([['created', 'passed', false], ['forbidden', 'passed', false], ['full', 'passed', false], ['unavailable', 'unchecked', false]])
+		expect(op.incomplete).toBe(true)
+		expect(operationOutcomeIncomplete([op]).map(item => [item.kind, item.code, item.nodeId, item.nodeKind, item.path])).toEqual([['checkIncomplete', OUTCOME_TARGETS_INCOMPLETE_CODE, ids['tmp:op'], 'operation', '/outcomes']])
+		// validate 的預算沒有用完。
+		expect(pick(await validateDerivedIndex(index), ['example.evaluation_incomplete'])).toEqual([])
+		const handoff = (blockingCoverageGaps: readonly CoverageGapKind[]) => buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [], blockingCoverageGaps: new Set(blockingCoverageGaps) })
+		const incomplete = (context: Awaited<ReturnType<typeof handoff>>) => [...context.readiness.blocking, ...context.readiness.advisory].filter(item => item.finding.code === OUTCOME_TARGETS_INCOMPLETE_CODE).map(item => [item.kind, item.finding.node, item.finding.path])
+		expect(incomplete(await handoff(['exampleTargets']))).toEqual([['checkIncomplete', ids['tmp:op'], '/outcomes']])
+		// 沒列 exampleTargets 時照 Rule 的目標缺口的既有做法：不列。
+		expect(incomplete(await handoff(['testBasis']))).toEqual([])
+	}, 300_000)
+
+	it('keeps the composition for outcome targets out of the boundary facts: no comparisons, no formula values (D265, D328)', async () => {
+		// spare 讀 tokensLeft（definedBy 公式 left）：只為目標合成時會算到比較。gate 的表有結果輸出，輸入欄是公式 twice 和列沒有給的 projectArchived：
+		// validate 不檢查這張表（D380 要給齊輸入），合成時會算到 twice 的值。這些都不算列算到的東西。
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:archived', data: noun('projectArchived', { type: 'boolean' }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:spare', data: { parent: 'tmp:f', statement: '還有剩下的名額。', anchors: [{ operationId: 'createToken', kind: 'condition', outcome: 'full', predicate: 'spare' }], expression: { predicates: { spare: { predicate: { op: 'gt', args: [{ noun: 'tokensLeft' }, int('0')] } } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:f', statement: '兩倍的數量太多時不能建立。', anchors: [{ operationId: 'createToken', kind: 'condition' }],
+				expression: { formulas: { twice: { type: { type: 'integer', min: '0', max: '18' }, expression: { op: 'mul', args: [{ noun: 'tokenCount' }, int('2')] } } } },
+				decisionTable: { key: 'gateTable', inputs: [{ operation: true }, 'twice', 'projectArchived'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
+					{ key: 'few', when: { operation: 'createToken', twice: { lte: '8' }, projectArchived: false }, then: { result: 'created' } },
+					{ key: 'many', when: { operation: 'createToken', twice: { gt: '8' }, projectArchived: false }, then: { result: 'full' } },
+					{ key: 'archived', when: { operation: 'createToken', projectArchived: true }, then: { result: 'forbidden' } },
+				] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario([]), then: ['看結果'], examples: { inputs: ['callerIsToken', 'tokenCount'], expects: [], rows: [
+				{ title: '剩一個', source: 'requirement', values: { callerIsToken: false, tokenCount: '4' }, expect: {} },
+				{ title: '沒有剩', source: 'requirement', values: { callerIsToken: false, tokenCount: '5' }, expect: {} },
+			] } } },
+		])
+		await softDelete(engine, 'rule', ids['tmp:inv']!)
+		const report = await computeCoverage(await indexOf(engine))
+		// gate 的表缺 projectArchived，結果求不出；合成照樣經過 spare、room 的 Predicate，命中它們的目標。
+		expect(report.operations.find(row => row.nodeId === ids['tmp:op'])!.outcomes.map(item => [item.key, item.result, item.gap])).toEqual([['created', 'not_hit', true], ['forbidden', 'not_hit', true], ['full', 'not_hit', true], ['unavailable', 'not_hit', true]])
+		const gate = report.rows.find(item => item.nodeId === ids['tmp:gate'])!
+		expect(gate.exampleTargets.targets.filter(target => target.kind === 'decision_branch').map(target => target.result)).toEqual(['not_hit', 'not_hit', 'not_hit'])
+		expect(gate.boundaries?.rows).toBe(0)
+		for (const name of ['tmp:spare', 'tmp:room']) {
+			const row = report.rows.find(item => item.nodeId === ids[name])!
+			expect(row.exampleTargets.targets.some(target => target.result === 'no_expected'), name).toBe(true)
+			expect({ rows: row.boundaries?.rows, thresholds: row.boundaries?.thresholds }, name).toEqual({ rows: 0, thresholds: { covered: 0, total: 1 } })
+			expect(report.findings.some(item => item.nodeId === ids[name] && item.code === 'example.boundary_uncovered' && item.path.includes('/predicate')), name).toBe(true)
+		}
+	})
+
+	it('gives the same coverage after a validate of the same index as without it (shared compiled expressions, D265)', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario([]), then: ['看到剩下的數量'], demonstrates: ['tmp:room'], examples: { inputs: ['callerIsToken', 'tokenCount'], expects: ['hasRoom'], rows: [
+			{ title: '還有', source: 'requirement', values: { callerIsToken: false, tokenCount: '4' }, expect: { hasRoom: true } },
+			{ title: '滿了', source: 'requirement', values: { callerIsToken: false, tokenCount: '5' }, expect: { hasRoom: false } },
+		] } } }])
+		const show = (report: CoverageReport) => {
+			const row = report.rows.find(item => item.nodeId === ids['tmp:room'])!
+			return { targets: row.exampleTargets.targets.map(target => [target.kind, target.result]), boundaries: row.boundaries }
+		}
+		const fresh = show(await computeCoverage(await indexOf(engine)))
+		expect(fresh.boundaries?.thresholds).toEqual({ covered: 1, total: 1 })
+		clearDerivedIndexCache()
+		clearCoverageCaches()
+		const index = await indexOf(engine)
+		await validateDerivedIndex(index)
+		expect(show(await computeCoverage(index))).toEqual(fresh)
+	})
+
+	it('marks the outcome gaps the base already has as preExisting, comparing outcomes by ID when the change set inserts one (D459, D483 (2), D492 (2))', async () => {
+		const handoff = (index: Awaited<ReturnType<typeof indexOf>>, scope: string, base: Awaited<ReturnType<typeof indexOf>>) => buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { changeSetId: 'cs-1' }, scope, gitCommit: 'commit-2', threads: async () => [], blockingCoverageGaps: new Set<CoverageGapKind>(['exampleTargets']), base: { commit: 'commit-1', index: base } })
+		const gaps = (context: Awaited<ReturnType<typeof handoff>>, op: string) => context.readiness.blocking.filter(item => item.finding.node === op && item.finding.code === 'coverage.example_target').map(item => [item.finding.path, item.preExisting === true])
+		const insert = async (engine: Engine, op: string, at: number) => {
+			const data = await stored(engine, 'operation', op)
+			const outcomes = [...data.outcomes as JsonObject[]]
+			outcomes.splice(at, 0, outcome('rateLimited', 'failure', { source: 'environment' }))
+			await write(engine, [{ op: 'update', id: op, data: { ...data, outcomes } }], { [op]: await revisionOf(engine, 'operation', op) })
+		}
+		// base：只有 unavailable（/outcomes/3）沒有通過的列。
+		for (const [name, change, expected] of [
+			// 刪掉預期 full 的列：full 是新的缺口，unavailable 是 base 上就有的。
+			['row removed', async (engine: Engine, ids: Record<string, string>) => {
+				const id = ids['tmp:s']!
+				const data = await stored(engine, 'scenario', id)
+				const examples = data.examples as JsonObject
+				await write(engine, [{ op: 'update', id, data: { ...data, examples: { ...examples, rows: (examples.rows as JsonObject[]).slice(0, 2) } } }], { [id]: await revisionOf(engine, 'scenario', id) })
+			}, [['/outcomes/2', false], ['/outcomes/3', true]]],
+			// 在最前面的失敗前插入新的結果：位置都往後移，照結果 ID 比。
+			['inserted before', (engine: Engine, ids: Record<string, string>) => insert(engine, ids['tmp:op']!, 1), [['/outcomes/1', false], ['/outcomes/4', true]]],
+			// 新的結果插在 base 的缺口原本的位置：位置相同的不是同一個缺口。
+			['inserted at the gap', (engine: Engine, ids: Record<string, string>) => insert(engine, ids['tmp:op']!, 3), [['/outcomes/3', false], ['/outcomes/4', true]]],
+		] as const) {
+			const { engine, ids } = await workspace()
+			const base = await indexOf(engine)
+			expect(gaps(await buildHandoffContext({ index: base, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [], blockingCoverageGaps: new Set<CoverageGapKind>(['exampleTargets']) }), ids['tmp:op']!), name).toEqual([['/outcomes/3', false]])
+			await change(engine, ids)
+			expect(gaps(await handoff(await indexOf(engine), ids['tmp:f']!, base), ids['tmp:op']!), name).toEqual(expected)
+		}
+	})
+
+	it('keeps the evaluation results for one validate run or one computation only, not on the index (PR #296 review)', async () => {
+		const { engine } = await workspace()
+		const index = await indexOf(engine)
+		const run = {}
+		// 同一次 validate（同一個 `run`）的每個 Scenario 共用；另一次 validate、覆蓋、試算各自一份，算完和 context 一起丟掉。
+		expect(indexExamplesContext(index, { run }).evaluations).toBe(indexExamplesContext(index, { run }).evaluations)
+		expect(indexExamplesContext(index, { run: {} }).evaluations).not.toBe(indexExamplesContext(index, { run }).evaluations)
+		expect(indexExamplesContext(index).evaluations).not.toBe(indexExamplesContext(index).evaluations)
 	})
 })

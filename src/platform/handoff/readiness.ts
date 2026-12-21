@@ -291,7 +291,8 @@ type CoverageMatch = Readonly<{ code: string; node: string; path: string; target
 /** 覆蓋報告的缺口和發現，依報告的順序（缺口的位置是 `/`，和 `readiness` 的 `finding.path` 相同）。 */
 function coverageMatches(coverage: Pick<CoverageReport, 'gaps' | 'findings'>): readonly CoverageMatch[] {
 	return [
-		...coverage.gaps.map(gap => ({ code: gap.code, node: gap.nodeId, path: gap.path ?? '/' })),
+		// 操作的結果目標的缺口用結果 ID 代替位置比（D483 (2)：和例子列換成列 ID 再比一樣；診斷本身的 path 不變）。
+		...coverage.gaps.map(gap => ({ code: gap.code, node: gap.nodeId, path: gap.nodeKind === 'operation' && gap.target !== undefined ? `/outcomes/${gap.target}` : gap.path ?? '/' })),
 		...coverage.findings.map(finding => ({ code: finding.code, node: finding.nodeId, path: finding.path, ...(finding.target === undefined ? {} : { target: finding.target }) })),
 	]
 }
@@ -315,7 +316,7 @@ export type ReadinessInput = Readonly<{
 	/** 來源的診斷的比對鍵（和 {@link ReadinessBase.matchKey} 一起給）；沒給時照位置比。 */
 	diagnosticMatchKey?: (item: ValidationDiagnostic) => string
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
-	/** 範圍內的 Rule 錨定的操作（D492 (2)）：它們的結果目標的缺口（`coverage.gaps` 裡節點是操作的）照範圍內的算。 */
+	/** 範圍內的 Rule 錨定的操作（D492 (2)）：它們的結果目標的缺口和沒有查完的提醒（`coverage.gaps`、`coverage.findings` 裡節點是操作的）照範圍內的算。 */
 	scopeOperations?: ReadonlySet<string>
 	/** 錨定在 {@link handoffAnchorIds} 和 {@link expandedDefinitionHolders} 上的留言串（多給的會略過）。 */
 	threads: readonly HandoffThread[]
@@ -426,7 +427,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: at }, message: gap.message, ...marked(coverageBefore[position]) })
 	}
 	for (const [position, finding] of input.coverage.findings.entries()) {
-		if (!inScope.has(finding.nodeId)) continue
+		if (!(inScope.has(finding.nodeId) || (finding.nodeKind === 'operation' && input.scopeOperations?.has(finding.nodeId) === true))) continue
 		const before = marked(coverageBefore[input.coverage.gaps.length + position])
 		// 正規化的提示：種類是資訊，D402 第 5 點要它列進 `advisory`；覆蓋的其他資訊（沒涵蓋的邊界）照舊不列。
 		if (finding.kind === 'information' && finding.code === NORMALIZATION_HINT_CODE) {

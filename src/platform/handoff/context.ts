@@ -4,7 +4,7 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { diagnosticMatchKeyIn } from '../derived-index/validate'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
-import { computeCoverage, exampleTargetGaps, operationOutcomeGaps, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
+import { computeCoverage, exampleTargetGaps, operationOutcomeGaps, operationOutcomeIncomplete, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
 import type { CoverageGapKind } from '../workspace/settings'
 import { summarizeNormalization, type NormalizationSummary } from '../semantic/normalization'
 import { FragmentDisplay } from '../semantic/fragment-display'
@@ -407,7 +407,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 	// 範圍內的 Rule 錨定的操作。交接以 API operation 為範圍（D463 (5)）還沒有實作，實作時加上它找到的語意操作。
 	const scopeOperations: ReadonlySet<string> = new Set(expansion.nodes.filter(node => node.kind === 'rule').flatMap(node => anchorsOf(dataOf(node.id)).filter(isOperationAnchor).map(anchor => anchor.operationId)))
 	const withTargetGaps = (report: Awaited<ReturnType<typeof coverageWithDecisions>>): Pick<CoverageReport, 'gaps' | 'findings'> => input.blockingCoverageGaps?.has('exampleTargets') === true
-		? { gaps: [...report.gaps, ...exampleTargetGaps(report.rows, true), ...operationOutcomeGaps(report.operations.filter(operation => scopeOperations.has(operation.nodeId)), true)], findings: report.findings }
+		? { gaps: [...report.gaps, ...exampleTargetGaps(report.rows, true), ...operationOutcomeGaps(report.operations.filter(operation => scopeOperations.has(operation.nodeId)), true)], findings: [...report.findings, ...operationOutcomeIncomplete(report.operations.filter(operation => scopeOperations.has(operation.nodeId)))] }
 		: report
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 

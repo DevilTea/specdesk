@@ -165,8 +165,6 @@ function targetScenarios(target: Pick<TraceabilityExampleTarget, 'scenarios'>): 
 		}),
 	}))
 }
-/** 目標的缺口算哪幾種結果（和 `coverage.ts` 的 `EXAMPLE_TARGET_GAP_RESULTS` 相同；操作的結果目標照 D492 (1)）。 */
-const TARGET_GAP_RESULTS: ReadonlySet<string> = new Set(['not_hit', 'no_expected', 'not_evaluable', 'inconclusive', 'mismatch'])
 /** 操作的一個結果目標的結果：通過時寫實際檢查了什麼（列算出的結果和結果欄一致，D265），其他照結果。 */
 const outcomeResultLabel = (outcome: TraceabilityOperationRow['outcomes'][number]): string => outcome.result === 'passed' ? t('spec.matrix.operationOutcomePassed') : outcome.result === 'no_expected' ? t('spec.matrix.operationOutcomeNoExpected') : label('spec.targetResult', outcome.result)
 /** 沒命中的門檻：同一條 Rule 的邊界覆蓋診斷裡建議的例子列數（目標只指向那一筆，不另外帶一份）。 */
@@ -308,7 +306,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
                   <span><code
                     class="font-mono"
                     translate="no"
-                  >{{ outcome.key }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ outcomeResultLabel(outcome) }}</span><template v-if="TARGET_GAP_RESULTS.has(outcome.result)">{{ t('spec.matrix.targetResultSeparator') }}{{ t('spec.matrix.operationOutcomeGap') }}</template></span>
+                  >{{ outcome.key }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ outcomeResultLabel(outcome) }}</span><template v-if="outcome.gap">{{ t('spec.matrix.targetResultSeparator') }}{{ t('spec.matrix.operationOutcomeGap') }}</template></span>
                 </span>
                 <span
                   v-for="group in targetScenarios(outcome)"

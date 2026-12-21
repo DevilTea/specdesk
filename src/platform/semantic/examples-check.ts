@@ -9,7 +9,7 @@ import { compiledName, idOf, literalFor, storedValue } from './decision-table-co
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
-import { closureOf, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EvaluationOutcome, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
+import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EvaluationMemo, type EvaluationOutcome, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
 import { ruleEffects, type RuleEffect } from './expression-format'
 import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } from './invariant-anchors'
@@ -168,6 +168,8 @@ export type ExamplesContext = Readonly<{
 	 * 所以 validate 和覆蓋的預算用完在同一列。用完之後這種列的結果目標算還沒檢查。沒給時不限。
 	 */
 	outcomeTargetBudget?: { remaining: number }
+	/** 這一次計算（一次 validate、一次覆蓋）共用的求值結果（{@link EvaluationMemo}）：跟著 context 一起丟掉，不留在索引上。沒給時不記。 */
+	evaluations?: EvaluationMemo
 }>
 
 /** 一次 validate 的求值預算（單位是一次求值或一次 match；數值是實作細節）。 */
@@ -571,7 +573,7 @@ function shownValue(value: unknown): string {
 	return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
 }
 
-/** 同一份索引（`world`）共用的編譯（{@link consistency}），validate 和收集事實的分開。 */
+/** 同一份索引（`world`）共用的編譯（{@link consistency}），validate 和收集事實的分開。只有編譯，沒有求值結果（{@link EvaluationMemo}）。 */
 const preparedByWorld = new WeakMap<ExpressionWorld, Readonly<{ plain: Map<string, PreparedEvaluation>; collecting: Map<string, PreparedEvaluation> }>>()
 
 function sharedPrepared(world: ExpressionWorld, collect: boolean): Map<string, PreparedEvaluation> {
@@ -649,8 +651,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		if (!found) tables.set(table.id, found = context.compiledTable ? context.compiledTable(table.id) : compileTableForExamples(table, world, context.lifecycleDomains))
 		return found
 	}
-	// 公式和 Predicate 各自編譯一次（一個定義的錯誤不影響其他定義）。沒有換掉定義、沒有調小上限時，同一份索引的 Scenario 共用編譯和它記下的求值結果
-	// （validate 和覆蓋各一份：覆蓋多記比較和讀到的定義）。
+	// 公式和 Predicate 各自編譯一次（一個定義的錯誤不影響其他定義）。沒有換掉定義、沒有調小上限時，同一份索引的 Scenario 共用編譯（validate 和覆蓋各一份：
+	// 覆蓋多記比較和讀到的定義）；求值結果記在這一次計算的 `context.evaluations`。
 	const prepared = context.replace === undefined && context.limits === undefined ? sharedPrepared(world, collect) : new Map<string, PreparedEvaluation>()
 	const preparedOf = (id: string) => {
 		let found = prepared.get(id)
@@ -976,9 +978,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						reach(id)
 						budget.remaining -= EVALUATION_COST
 					}
-					const outcome = ready.evaluate(given)
+					const outcome = context.evaluations ? evaluateMemoized(context.evaluations, ready, given) : ready.evaluate(given)
 					// 超過 bedrock 的上限（例如 list 的項目數超過 `maxListItems`，`expression.evaluation_limit`）是檢查沒有完成，不是未完成（11 §7.4）。
-					result = outcome.ok ? { value: outcome.results.get(id)! } : { failed: outcome.diagnostics.map(item => item.message).join('; '), ...(outcome.diagnostics.some(item => LIMIT_CODES.includes(item.code)) ? { incomplete: true as const } : {}) }
+					// 懸空的參照（例如錨點的 `predicate` 指到不存在的定義，`anchor.predicate_missing`）沒有結果：求不出，不是例外（PR #296 review）。
+					const computed = outcome.ok ? outcome.results.get(id) : undefined
+					result = outcome.ok ? (computed === undefined ? { failed: `${world.keyOf(id) ?? id} is not a definition of the model; validate reports the dangling reference` } : { value: computed }) : { failed: outcome.diagnostics.map(item => item.message).join('; '), ...(outcome.diagnostics.some(item => LIMIT_CODES.includes(item.code)) ? { incomplete: true as const } : {}) }
 					if (collect && outcome.ok && !targetsOnly) for (const record of outcome.comparisons ?? []) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
 					if (collect && (moment === finalCount || !traces.has(id))) {
 						// 命中、經過的只算實際讀到值的定義（`if` 沒走到的一邊不算）；中途失敗時還沒算到的算求不出值。
@@ -1058,19 +1062,30 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					const deciding = decidingOperations(entry.data.anchors)
 					const rows = Array.isArray(table.table.rules) ? table.table.rules : []
 					const possible = new Set<string>()
+					// 輸出的結果不是這個操作的結果（`decision_table.outcome_missing`）時，表可能給什麼都不知道。
+					let danglingOutput = false
 					for (const rule of rows) {
 						if (!isRecord(rule) || !isRecord(rule.then) || !rowOperations(rule.when, column, deciding).includes(operation)) continue
 						const value = rule.then[output]
 						const found = outcomes.find(item => item.id === value)
 						if (found?.kind === 'failure') possible.add(found.id)
 						else if (found) successUnknown = true
+						else if (typeof value === 'string') danglingOutput = true
 					}
-					unknown.push({ possible, reason: tableReason(decided, table), ...(decided.status === 'failed' && decided.incomplete ? { incomplete: true as const } : {}) })
+					unknown.push({ possible: danglingOutput ? 'any' : possible, reason: tableReason(decided, table), ...(decided.status === 'failed' && decided.incomplete ? { incomplete: true as const } : {}) })
 					continue
 				}
 				for (const anchor of entry.anchors) {
-					if (anchor.outcome === undefined || !outcomeOrder.has(anchor.outcome)) continue
+					if (anchor.outcome === undefined) continue
 					const key = exampleTargetKey.outcomeAnchor(entry.rule, anchor.index)
+					// 錨點的 `outcome` 不是這個操作的結果（`anchor.outcome_missing`）：它不成立時給的結果不知道，這一列求不出，不能當成通過（PR #296 review）。
+					const dangling = !outcomeOrder.has(anchor.outcome)
+					const danglingReason = `the ${anchor.kind} anchor at /anchors/${anchor.index} of the Rule ${entry.rule} gives ${anchor.outcome}, which is not an outcome of ${opKey}; validate reports anchor.outcome_missing`
+					if (dangling && anchor.predicate === undefined) {
+						parts.push({ key, state: 'unknown' })
+						unknown.push({ possible: 'any', reason: danglingReason })
+						continue
+					}
 					if (anchor.predicate === undefined) {
 						// 只有文字的錨點：模型不知道它通不通過（D489 (1)）。
 						parts.push({ key, outcome: anchor.outcome, state: 'unknown' })
@@ -1079,6 +1094,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					}
 					const result = await evaluate(anchor.predicate, finalCount)
 					const value = result.value?.status === 'value' ? result.value.value : undefined
+					if (typeof value === 'boolean' && dangling) {
+						parts.push({ key, predicate: anchor.predicate, state: value ? 'pass' : 'unknown' })
+						if (collect && value) hits.add(key)
+						if (!value) unknown.push({ possible: 'any', reason: danglingReason })
+						continue
+					}
 					if (typeof value === 'boolean') {
 						// Predicate 是通過的條件（D489）：不成立時給錨點的 `outcome`。
 						parts.push({ key, outcome: anchor.outcome, predicate: anchor.predicate, state: value ? 'pass' : 'fail' })
@@ -1086,9 +1107,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						if (!value) failures.push(anchor.outcome)
 						continue
 					}
-					parts.push({ key, outcome: anchor.outcome, predicate: anchor.predicate, state: 'unknown' })
+					parts.push({ key, ...(dangling ? {} : { outcome: anchor.outcome }), predicate: anchor.predicate, state: 'unknown' })
 					const incomplete = result.incomplete === true || (result.value?.status === 'failed' && result.value.code === 'EVALUATION_LIMIT')
-					unknown.push({ possible: new Set([anchor.outcome]), reason: `the Predicate ${world.keyOf(anchor.predicate) ?? anchor.predicate} of the ${anchor.kind} anchor of the Rule ${entry.rule} cannot be computed (${invariantReason(result, nounNames)})`, ...(incomplete ? { incomplete: true as const } : {}) })
+					unknown.push({ possible: dangling ? 'any' : new Set([anchor.outcome]), reason: `the Predicate ${world.keyOf(anchor.predicate) ?? anchor.predicate} of the ${anchor.kind} anchor of the Rule ${entry.rule} cannot be computed (${invariantReason(result, nounNames)})`, ...(incomplete ? { incomplete: true as const } : {}) })
 				}
 			}
 			failures.sort((left, right) => outcomeOrder.get(left)! - outcomeOrder.get(right)!)
@@ -1663,7 +1684,8 @@ function invariantStatus(result: DefinitionResult): InvariantRowStatus {
 function invariantReason(result: DefinitionResult, nounNames: (ids: readonly string[]) => string): string {
 	if (result.missing) return `it reads ${nounNames(result.missing)}, which ${result.missing.length === 1 ? 'is' : 'are'} not an input column of this examples table`
 	if (result.failed !== undefined) return result.failed
-	const value = result.value!
+	const value = result.value
+	if (value === undefined) return 'it has no value'
 	return value.status === 'failed' ? `${value.code}: ${value.message}` : ''
 }
 

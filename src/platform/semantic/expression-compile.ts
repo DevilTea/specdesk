@@ -699,10 +699,7 @@ export function evaluateDefinitions(world: ExpressionWorld, ids: readonly string
 
 /**
  * 編譯一次、對很多組輸入求值（例子表的每一列，W-03f）：{@link evaluateDefinitions} 拆成編譯和求值兩步，結果相同。`nouns` 是閉包讀值的名詞（求值要給的
- * 輸入；只當公式型別的名詞不在裡面，D468）。閉包有解析不到的引用、或定義本身有錯時回傳診斷。
- *
- * 求值是輸入的純函式：同一組輸入的結果記下來，同一份編譯再遇到時直接用（最多 {@link EVALUATION_MEMO_MAX} 組）。例子表的列大多只差在定義沒讀的欄位，
- * 一個 Predicate 讀的名詞的組合遠比列少；結果的合成（D463 (3)）每一列都要算全部錨點的 Predicate，靠這個不重算（PR #296 review）。
+ * 輸入；只當公式型別的名詞不在裡面，D468）。閉包有解析不到的引用、或定義本身有錯時回傳診斷。編譯不記求值結果，記在呼叫端的 {@link EvaluationMemo}。
  */
 export type PreparedEvaluation =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
@@ -716,17 +713,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
-	const memo = new Map<string, EvaluationOutcome>()
 	const evaluate = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
-		const key = memoKey(inputs)
-		let found = memo.get(key)
-		if (!found) {
-			found = evaluateInputs(inputs)
-			if (memo.size < EVALUATION_MEMO_MAX) memo.set(key, found)
-		}
-		return found
-	}
-	const evaluateInputs = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
@@ -761,7 +748,31 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, evaluate }
 }
 
-/** 一份編譯最多記幾組輸入的求值結果（{@link prepareEvaluation}）。 */
+/**
+ * 一次計算（一次 validate、一次覆蓋）記下的求值結果：求值是輸入的純函式，同一份編譯遇到同一組輸入時直接用（每份編譯最多 {@link EVALUATION_MEMO_MAX} 組）。
+ * 例子表的列大多只差在定義沒讀的欄位，一個 Predicate 讀的名詞的組合遠比列少；結果的合成（D463 (3)）每一列都要算全部錨點的 Predicate，靠這個不重算。
+ * 只活在那一次計算（呼叫端持有，算完就丟）：編譯可以跟著索引共用，記下的結果不跟著索引留在快取裡（PR #296 review）。
+ */
+export type EvaluationMemo = WeakMap<PreparedEvaluation, Map<string, EvaluationOutcome>>
+
+export function createEvaluationMemo(): EvaluationMemo {
+	return new WeakMap()
+}
+
+/** 用 `memo` 記下的結果求值（{@link EvaluationMemo}）。 */
+export function evaluateMemoized(memo: EvaluationMemo, prepared: Extract<PreparedEvaluation, { ok: true }>, inputs: Readonly<Record<string, unknown>>): EvaluationOutcome {
+	let entries = memo.get(prepared)
+	if (!entries) memo.set(prepared, entries = new Map())
+	const key = memoKey(inputs)
+	let found = entries.get(key)
+	if (!found) {
+		found = prepared.evaluate(inputs)
+		if (entries.size < EVALUATION_MEMO_MAX) entries.set(key, found)
+	}
+	return found
+}
+
+/** 一份編譯在一份 {@link EvaluationMemo} 裡最多記幾組輸入的求值結果。 */
 const EVALUATION_MEMO_MAX = 1024
 
 /** 一組求值輸入的 key：照 key 排序，沒有值（`undefined`）和沒給分開。 */

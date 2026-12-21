@@ -238,12 +238,13 @@ export type CoverageRow = Readonly<{
  *   位置是空的，`target` 是名詞。每一筆附落在缺的切換點或端點上的建議的例子列（`suggestions`，W-03g2，D347 第 3 點），證明落不上去的列在 `unreachable`。
  * - `rule.normalization_hint`（資訊，不屬於四種，D402 第 4 點）：statement 有沒被檢查到的數值片段，卻沒有決策表、公式或 Predicate（W-07、W-08，`normalization.ts`；D413）。位置是 `/statement`。
  *   只看這條 Rule 自己，放在覆蓋裡是因為它和覆蓋一起顯示（Workbench 的追溯矩陣、交接的 `readiness`，D402 第 5 點）。
+ * - {@link OUTCOME_TARGETS_INCOMPLETE_CODE}（檢查沒有完成）：節點是操作，只在交接用（{@link operationOutcomeIncomplete}），覆蓋報告的 `findings` 沒有。
  */
 export type CoverageFinding = Readonly<{
 	kind: DiagnosticKind
 	code: string
 	nodeId: string
-	nodeKind: 'rule'
+	nodeKind: 'rule' | 'operation'
 	file: string
 	path: string
 	message: string
@@ -271,6 +272,8 @@ export type CoverageGap = Readonly<{
 	blocking: boolean
 	message: string
 	path?: string
+	/** 操作的結果目標的缺口才有：結果 ID。交接比對 base 時用它代替 `path` 裡的位置（D459、D483 (2)：結果是有 ID 的元素，插入、調換順序不改變是不是同一個缺口）。 */
+	target?: string
 }>
 
 /**
@@ -301,7 +304,7 @@ export function exampleTargetGaps(rows: readonly Pick<CoverageRow, 'nodeId' | 'n
  * （`coverage.example_target`），節點是操作，位置是結果在操作檔案裡的位置。交接在 `handoff.blockingCoverageGaps` 列了 `exampleTargets` 時用（範圍內的 Rule 錨定的操作）。
  */
 export function operationOutcomeGaps(operations: readonly Pick<CoverageOperationRow, 'nodeId' | 'file' | 'outcomes'>[], blocking: boolean): readonly CoverageGap[] {
-	return operations.flatMap(operation => operation.outcomes.filter(target => EXAMPLE_TARGET_GAP_RESULTS.has(target.result)).map((target): CoverageGap => ({
+	return operations.flatMap(operation => operation.outcomes.filter(target => target.gap).map((target): CoverageGap => ({
 		category: 'coverage_gap',
 		code: 'coverage.example_target',
 		nodeId: operation.nodeId,
@@ -309,6 +312,7 @@ export function operationOutcomeGaps(operations: readonly Pick<CoverageOperation
 		file: operation.file,
 		blocking,
 		path: target.path,
+		target: target.outcome,
 		message: `The outcome ${target.key} at ${target.path} of the operation ${operation.nodeId} has no example row that tests the operation and expects this outcome in a passing outcome column (result: ${target.result}; 11 §6, D491, D492).`,
 	})))
 }
@@ -316,13 +320,35 @@ export function operationOutcomeGaps(operations: readonly Pick<CoverageOperation
 /**
  * 操作的一個結果目標（11 §6〔共識：D491 (2)〕）：`outcome` 是結果 ID，`path` 是它在操作檔案裡的位置。結果照 D455 分：沒命中（`not_hit`）、還沒檢查
  * （`unchecked`，求值預算跳過的列可能給它）、命中了但缺結果欄（`no_expected`）、求不出（`not_evaluable`）、不符（`mismatch`）、通過（`passed`）。
- * 缺口和 Rule 上的目標相同（D492 (1)）：結果在 {@link EXAMPLE_TARGET_GAP_RESULTS} 裡的都是（{@link operationOutcomeGaps}）。
+ * 缺口和 Rule 上的目標相同（D492 (1)）：結果在 {@link EXAMPLE_TARGET_GAP_RESULTS} 裡的都是，`gap` 是 `true`（{@link operationOutcomeGaps}；Workbench 照它標，不另外判斷）。
  * `scenarios` 是有關的 Scenario（照檔案順序），和 Rule 的目標同一個形狀。
  */
-export type OperationOutcomeTarget = Readonly<{ outcome: string; key: string; kind: 'success' | 'failure'; source?: 'environment'; path: string; result: ExampleTargetResult; scenarios: readonly ExampleTargetScenario[] }>
+export type OperationOutcomeTarget = Readonly<{ outcome: string; key: string; kind: 'success' | 'failure'; source?: 'environment'; path: string; result: ExampleTargetResult; gap: boolean; scenarios: readonly ExampleTargetScenario[] }>
 
-/** 一個沒有軟刪除的操作的結果目標（D491 (2)）：照結果在 `outcomes` 的順序；`counts` 是依結果分別數的目標數。 */
-export type CoverageOperationRow = Readonly<{ nodeId: string; nodeKind: 'operation'; key: string; file: string; outcomes: readonly OperationOutcomeTarget[]; counts: ExampleTargetCounts }>
+/**
+ * 一個沒有軟刪除的操作的結果目標（D491 (2)）：照結果在 `outcomes` 的順序；`counts` 是依結果分別數的目標數。`incomplete` 是有結果目標還沒檢查（`unchecked`：
+ * 求值的預算或只為結果目標合成的預算用完，有測這個操作的列沒有算），所以這個操作的結果目標沒有查完，有沒有缺口不知道（D276，D472 的 D 級）。
+ */
+export type CoverageOperationRow = Readonly<{ nodeId: string; nodeKind: 'operation'; key: string; file: string; outcomes: readonly OperationOutcomeTarget[]; counts: ExampleTargetCounts; incomplete?: true }>
+
+/** 操作的結果目標沒有查完的提醒（交接的 `readiness.advisory`，檢查沒有完成）的診斷碼。 */
+export const OUTCOME_TARGETS_INCOMPLETE_CODE = 'coverage.outcome_targets_incomplete'
+
+/**
+ * 結果目標沒有查完的操作（{@link CoverageOperationRow} 的 `incomplete`）：每個一筆檢查沒有完成的發現，節點是操作，位置是 `/outcomes`（D276、D472 (D)、D492 (2)）。
+ * 交接在 `handoff.blockingCoverageGaps` 列了 `exampleTargets` 時和結果目標的缺口一起用；沒列時照 Rule 的目標缺口的既有做法不列。
+ */
+export function operationOutcomeIncomplete(operations: readonly Pick<CoverageOperationRow, 'nodeId' | 'file' | 'incomplete' | 'counts'>[]): readonly CoverageFinding[] {
+	return operations.filter(operation => operation.incomplete === true).map((operation): CoverageFinding => ({
+		kind: 'checkIncomplete',
+		code: OUTCOME_TARGETS_INCOMPLETE_CODE,
+		nodeId: operation.nodeId,
+		nodeKind: 'operation',
+		file: operation.file,
+		path: '/outcomes',
+		message: `The example rows that test the operation ${operation.nodeId} were not all computed because an evaluation budget ran out, so ${operation.counts.unchecked} of its outcome targets are unchecked and may be coverage gaps (11 §6, D276, D491, D492).`,
+	}))
+}
 
 /** 操作的結果目標的摘要：操作數、依結果分別數的目標數，和缺口數（結果沒有「預期相符而且通過」的列，D492 (1)；D472 的 E 級）。 */
 export type OperationOutcomeSummary = Readonly<{ operations: number; counts: ExampleTargetCounts; gaps: number }>
@@ -1012,9 +1038,9 @@ function operationOutcomeRows(index: DerivedIndex, world: ExpressionWorld, rows:
 			const related = rows.rowsOf(exampleTargetKey.operationOutcome(operation.id, outcome.id), [])
 			const result = targetResult(related, false)
 			counts[result] += 1
-			return { outcome: outcome.id, key: outcome.key, kind: outcome.kind, ...(outcome.source === 'environment' ? { source: 'environment' as const } : {}), path: `/outcomes/${position}`, result, scenarios: scenariosOf(related, result) }
+			return { outcome: outcome.id, key: outcome.key, kind: outcome.kind, ...(outcome.source === 'environment' ? { source: 'environment' as const } : {}), path: `/outcomes/${position}`, result, gap: EXAMPLE_TARGET_GAP_RESULTS.has(result), scenarios: scenariosOf(related, result) }
 		})
-		found.push({ nodeId: operation.id, nodeKind: 'operation', key: typeof operation.data.key === 'string' ? operation.data.key : operation.id, file: resource.file, outcomes, counts })
+		found.push({ nodeId: operation.id, nodeKind: 'operation', key: typeof operation.data.key === 'string' ? operation.data.key : operation.id, file: resource.file, outcomes, counts, ...(counts.unchecked > 0 ? { incomplete: true as const } : {}) })
 	}
 	return found.sort((a, b) => a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0)
 }

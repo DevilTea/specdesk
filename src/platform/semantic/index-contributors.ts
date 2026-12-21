@@ -14,7 +14,7 @@ import { checkExamples, compileTableForExamples, definitionReadsLifecycle, EXAMP
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
-import { compileAnchorAssume, effectCompositionFindings, ruleCompositionFindings, worldResources, type SetOfTarget } from './expression-compile'
+import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
@@ -577,6 +577,12 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 		budget = { remaining: EXAMPLES_VALIDATE_BUDGET }
 		if (context.run) budgets.set(context.run, budget)
 	}
+	// 求值結果也是一次 validate（`run`）一份、其他每次呼叫（一次覆蓋、試算、讀取）一份，算完和 context 一起丟掉（PR #296 review：不留在索引上）。
+	let evaluations = context.run ? evaluationMemos.get(context.run) : undefined
+	if (!evaluations) {
+		evaluations = createEvaluationMemo()
+		if (context.run) evaluationMemos.set(context.run, evaluations)
+	}
 	return {
 		...(options.invariants ? { invariants: indexInvariantAnchors(index) } : {}),
 		...(options.collectFacts ? { collectFacts: true } : {}),
@@ -587,6 +593,7 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 		fixture: id => indexFixtures(index).get(id),
 		kindOf: id => index.resolve(id)[0]?.kind,
 		budget,
+		evaluations,
 		compiledTable: (tableId) => {
 			let cache = compiledTables.get(index)
 			if (!cache) compiledTables.set(index, cache = new Map())
@@ -597,6 +604,7 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 	}
 }
 const budgets = new WeakMap<object, { remaining: number }>()
+const evaluationMemos = new WeakMap<object, EvaluationMemo>()
 const samplingBudgets = new WeakMap<object, { remaining: number }>()
 
 /** 一份索引裡連到 Predicate 的 invariant 錨點（`invariant-anchors.ts`）。每份索引建一次。 */
