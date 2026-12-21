@@ -143,9 +143,10 @@ ImplementationContext
     - `relations` 是帶到它的結構性引用（錨點、決策表條件、`eventPath`、例子表狀態欄，範圍本身是 `scope`），`from` 是持有那些引用的範圍內節點。
     - `anchors` 照 Lifecycle 自己的錨點表列，範圍外的 Rule 也在裡面；那些 Rule 另外列成參照，不算進 `pinned`。
       - 2026-12-21 補充〔推得：D463 (4)〕：由操作觸發的事件，觸發它的操作上的 condition、permission Rule 也列在那個事件上（D463 (4)：它們算這個事件的 condition Rule）；`effect`、`invariant` 錨點不算。現況〔實作：#298〕。
-      - 2026-12-21 補充參照〔推得：D463 (4)〕：整份帶進來的 Lifecycle 的事件由操作觸發時，觸發它的操作（relation `operation.events`，`from` 是那份 Lifecycle）和操作上的 condition、permission Rule（relation `operation.anchor`，`from` 是那個操作）不在範圍裡的也列成參照，不算進 `pinned`。
-        - 依據：W-03h3 的 `lifecycle.anchor`（`from` 是 Lifecycle，指向反方向持有引用的 Rule）的先例；D463 (4)（這些 Rule 算事件的 condition Rule）；上面「`anchors` 列到的 Rule 都讀得到」。
-        - `from` 可以是只列參照的操作（操作在範圍外時，它上面的 Rule 的 `from` 指向這個參照）。沒有 Rule 的觸發操作也列：讀者從它知道這個事件由操作觸發，D463 (4) 之後這種事件不再寫 `guards[]`。
+      - 2026-12-21 補充參照〔推得：D463 (4)〕：整份帶進來的 Lifecycle 的事件由操作觸發時，觸發它的操作（relation `operation.events`）和操作上的 condition、permission Rule（relation `operation.anchor`）不在範圍裡的也列成參照，不算進 `pinned`；兩種的 `from` 都是那份 Lifecycle。
+        - 依據：§2 `references[]` 的 `from` 是「持有引用的範圍內節點」，觸發的操作只列參照、不在範圍裡，在範圍裡引用這些 Rule 的是那份 Lifecycle 的 `lifecycles[].anchors`；W-03h3 的 `lifecycle.anchor`（`from` 是 Lifecycle，指向反方向持有引用的 Rule）是同樣的寫法；D463 (4)（這些 Rule 算事件的 condition Rule）；上面「`anchors` 照 Lifecycle 自己的錨點表列，範圍外的 Rule 也在裡面；那些 Rule 另外列成參照，不算進 `pinned`」。
+        - 操作本身展開成定義（在範圍裡）時，操作不列參照；它上面範圍外的 Rule 照既有的 `operation.anchor` 也列，`from` 同時有那個操作和那份 Lifecycle（兩個都是持有引用的範圍內節點）。
+        - 沒有 Rule 的觸發操作也列：讀者從它知道這個事件由操作觸發，D463 (4) 之後這種事件不再寫 `guards[]`。
         - 現況〔實作：#298〕。
     - `assumptions` 在推出的 guard 實際套用時多一句〔推得：D405 (3)、D463 (4)〕：被操作觸發的事件只在觸發它的操作的 condition、permission Rule 選到觸發的結果（包括經過 `whenUnavailable` 換過來的結果）時發生，操作的參數不固定（[11](11-semantic-spec.md) §7.4）。現況〔實作：#298〕：產品的常數 `DERIVED_GUARD_ASSUMPTION`，接在決策表 guard 的那一句後面。
     - `diagnostics` 是 validate 對那份 Lifecycle 的全部診斷，位置用 key 檢視的寫法；`readiness` 的項目維持 ID 的寫法（豁免的綁定用 ID，D337）。
