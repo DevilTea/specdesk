@@ -54,6 +54,10 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   B 級不能豁免（D472），所以這些項目不看留言串。項目屬於持有它的節點（名詞，或持有定義的 Rule），帶 `node`；不屬於節點的診斷（只有 `file`）不會在
  *   這些位置上（D483 (5)）。已知矛盾、未完成和檢查沒有完成照上兩點。名詞的說明文字裡的引用照 18 §2.1 只列參照，指到已軟刪除的資源不擋（merge 時照
  *   D110 警告），所以名詞看型別、`definedBy`、集合的 `of`、名稱這些影響值算不算得出來的位置，不看 `/definition`〔共識：D486 (4)〕。
+ * - **展開的操作上的未完成和檢查沒有完成**〔推得：D472、D486、D241〕：結果的合成（`operation.outcome_not_given`、`operation.outcome_shadowed`、
+ *   `operation.success_undecided`、`operation.composition_check_incomplete`，11 §7.4）是操作定義本身的問題（D486 (4)），級別由問題的性質決定、
+ *   不看在哪裡看到（D472），所以依賴展開帶進來的操作上的未完成、檢查沒有完成照範圍內的節點列進 `advisory`（D241），不擋。資訊（`operation.failures_overlap`）
+ *   照舊不列。沒有被展開的操作（範圍內沒有 Rule 錨在它上面、也沒有依賴讀到它）不列。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
@@ -356,6 +360,8 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	// 展開的定義上的 B 級 error（D486 (3)、(4)）：名詞算說明文字以外的位置，範圍外的 Rule 只算展開的定義自己的位置。
 	const errorScope = expandedDefinitionErrorScope(input.expansion)
 	const under = (path: string, at: string) => path === at || path.startsWith(`${at}/`)
+	// 展開的操作：上面的未完成、檢查沒有完成列進 `advisory`（D472、D486、D241；見檔頭）。
+	const expandedOperations = new Set(input.expansion.definitions.flatMap(definition => definition.kind === 'operation' && !inScope.has(definition.id) ? [definition.id] : []))
 	const onExpandedDefinition = (node: string, path: string): boolean => {
 		if (!errorScope.has(node)) return false
 		const paths = errorScope.get(node)
@@ -395,6 +401,8 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		if (!inScope.has(diagnostic.node)) {
 			// 依賴鏈上範圍外的決策表和公式：只算它們自己位置上的已知矛盾（D411、D423）。
 			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })
+			// 展開的操作上的未完成、檢查沒有完成（結果的合成）：列進 `advisory`。
+			if ((diagnostic.kind === 'unfinished' || diagnostic.kind === 'checkIncomplete') && expandedOperations.has(diagnostic.node)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })
 			// 展開的名詞和定義上的失效關聯、B 級 error（D486 (3)）：照下面範圍內的規則。
 			if (diagnostic.kind !== undefined || !onExpandedDefinition(diagnostic.node, diagnostic.path)) continue
 		}

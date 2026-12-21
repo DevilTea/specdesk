@@ -279,6 +279,37 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 	}, 120_000)
 })
 
+describe('handoff G2 on the composition (D472, D486, D241, 11 §7.4)', () => {
+	it('lists unfinished composition findings of an expanded operation as advisory, not information, and not operations outside the handoff', async () => {
+		const shadowing = { op: 'create' as const, kind: 'rule' as const, alias: 'tmp:t', data: { parent: 'tmp:f', statement: '呼叫者是 token 時超過額度。', anchors: [{ operationId: 'createToken', kind: 'condition' }], decisionTable: { key: 'quota', inputs: ['callerIsNotToken'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'token', when: { callerIsNotToken: false }, then: { result: 'quotaExceeded' } }, { key: 'person', when: { callerIsNotToken: true }, then: { result: 'created' } }] } } }
+		// 另一個 Feature 的 Rule 錨在 revokeToken 上：revokeToken 不在這份交接裡，它的 `forbidden` 沒有 Rule 給出也不列。
+		const other = [
+			{ op: 'create' as const, kind: 'feature' as const, alias: 'tmp:g', data: { title: '撤銷', summary: '撤銷 token。' } },
+			{ op: 'create' as const, kind: 'rule' as const, data: { parent: 'tmp:g', statement: '撤銷只有文字的條件。', anchors: [{ operationId: 'revokeToken', kind: 'condition', outcome: 'forbidden' }] } },
+		]
+		const { engine, ids } = await workspace([permission, ...other])
+		const created = await stored(engine, 'operation', ids['tmp:create']!)
+		const [success, forbidden, unavailable] = created.outcomes as JsonObject[]
+		await setOutcomes(engine, ids, [success, outcome('updated', 'success'), forbidden, outcome('quotaExceeded', 'failure'), outcome('invalidName', 'failure'), unavailable])
+		await write(engine, later(ids, [shadowing]))
+		const revokeData = await stored(engine, 'operation', ids['tmp:revoke']!)
+		await write(engine, [{ op: 'update', id: ids['tmp:revoke']!, data: { ...revokeData, outcomes: [...revokeData.outcomes as JsonObject[], outcome('expired', 'failure')] } as unknown as JsonObject }], { [ids['tmp:revoke']!]: await revisionOf(engine, 'operation', ids['tmp:revoke']!) })
+		const create = `semantic/operations/${ids['tmp:create']}.json`
+		const revoke = `semantic/operations/${ids['tmp:revoke']}.json`
+		const full = pick(await validate(engine), ['operation.'])
+		expect(full.filter(item => item[2] === create).map(item => item[1])).toEqual(['operation.success_undecided', 'operation.failures_overlap', 'operation.outcome_shadowed', 'operation.outcome_not_given'])
+		expect(full.filter(item => item[2] === revoke).map(item => item[1])).toEqual(['operation.outcome_not_given'])
+		const context = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: '0'.repeat(40), threads: async () => [] })
+		const operationEntries = (list: typeof context.readiness.advisory) => list.filter(entry => entry.finding.code.startsWith('operation.')).map(entry => [entry.kind, entry.finding.code, entry.finding.node, entry.finding.path])
+		expect(operationEntries(context.readiness.blocking)).toEqual([])
+		expect(operationEntries(context.readiness.advisory).sort()).toEqual([
+			['unfinished', 'operation.outcome_not_given', ids['tmp:create'], '/outcomes/4'],
+			['unfinished', 'operation.outcome_shadowed', ids['tmp:create'], '/outcomes/3'],
+			['unfinished', 'operation.success_undecided', ids['tmp:create'], '/outcomes'],
+		])
+	})
+})
+
 describe('focused validation equals the whole Workspace for the composition (acceptance 7)', () => {
 	it('reads the Rules anchored on the operation and what their tables read', async () => {
 		// 決策表的欄讀另一條 Rule 的 Predicate：只看操作的驗證也要讀到它，才編譯得出那張表、算得出被蓋掉的結果。
