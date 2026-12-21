@@ -687,6 +687,7 @@
       "condition_event_unanchored": "A condition event of the Lifecycle has no condition Rule anchored to it.",
       "state_unreachable_under_guards": "A state the model can reach is never reached once condition events follow their decision tables.",
       "guard_check_incomplete": "The check under the decision-table guards did not finish, so only the check without them applies.",
+      "guard_value_changed_by_operation": "A noun the guards of condition events read is changed by an outcome of an operation; the check assumes those values stay the same along the whole path, which may not hold. This is for information only.",
       "event_wording_missing": "A public event of the Lifecycle has no title or initiator.",
       "state_wording_missing": "A state of the Lifecycle has no description.",
       "single_outcome_step": "A transient step has only one outcome, as if it could never fail. Confirm that, or add its other outcomes.",
@@ -736,7 +737,9 @@
       "operation_deleted": "The anchor points to a deleted operation.",
       "outcome_missing": "The anchor’s outcome is not an outcome of this operation.",
       "outcome_kind": "A condition or permission anchor must name a failure outcome.",
-      "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation."
+      "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation.",
+      "operation_reads_created_state": "A condition or permission Rule reads the state of a Lifecycle this operation creates; before the operation the subject does not exist.",
+      "event_triggered_by_operation": "The anchor is on an event an operation triggers; anchors for such events belong on the operation."
     },
     "expression": {
       "reference_kind": "A formula or predicate refers to something of the wrong kind, such as a noun without a type or a list where a single value is needed.",
@@ -835,6 +838,7 @@
       "weak": "No example row notices one small change to a formula, Predicate or decision table: the examples are too weak here.",
       "operation_multiple": "The when steps of a Scenario with examples name more than one operation, so the operation under test is unclear.",
       "operation_missing": "An outcome or after column has no operation under test: no when step names an operation.",
+      "created_lifecycle_state": "The operation under test creates a new subject of a Lifecycle, but the examples table has a state column or an event path of that Lifecycle; before the operation the subject does not exist.",
       "model_unverifiable": "A row's expected outcome or after value is expressed but the model cannot compute it, for example an outcome an outside system decides, an effect written only as text, or a condition written only as text.",
       "effect_out_of_range": "With inputs inside their declared ranges, an effect of the operation under test sets a noun to a value outside its declared range.",
       "effect_conflict": "Two effects of the same outcome set one noun to different values."
@@ -867,7 +871,9 @@
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
       "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",
-      "composition_check_incomplete": "The operation has too many outcomes or too large a decision table to compose, so covered outcomes and overlapping Rules were not checked."
+      "composition_check_incomplete": "The operation has too many outcomes or too large a decision table to compose, so covered outcomes and overlapping Rules were not checked.",
+      "event_unavailable_unhandled": "An event an outcome triggers is not available in some reachable state of the Lifecycle, and it has no whenUnavailable outcome.",
+      "event_check_incomplete": "The Lifecycle is too large to list its reachable states within the limit, so whether the triggered event is available in each of them was not checked."
     }
   },
   "diagnosticFallback": {

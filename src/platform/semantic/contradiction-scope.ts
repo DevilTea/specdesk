@@ -3,12 +3,13 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { decisionTableReferences } from './decision-table'
 import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
 import { worldOutputs } from './examples-columns'
-import { guardsOfLifecycle, invariantRowScope } from './examples-check'
+import { guardsOfLifecycle, invariantRowScope, operationLifecycles } from './examples-check'
 import { eventPathOf } from './event-path'
 import { effectReferences } from './expression-format'
 import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, nounDependencies, propertyDependencies, tableDependencies } from './expression-impact'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
 import { operationTestDependencies, operationUnderTest } from './operation-under-test'
+import { lifecycleTriggers } from './operation-lifecycle'
 
 /**
  * 一個已知矛盾牽涉哪些節點（W-03h2；11 §7.4〔共識：D329〕：豁免的 Decision 綁定「每個牽涉節點」的 digest）。
@@ -114,7 +115,11 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		const seen = new Set<string>()
 		let row: ContradictionUnit | undefined
 		if (resource.kind === 'rule') ruleNodes(resource.id, nodes, seen)
-		else if (resource.kind === 'lifecycle') for (const guard of guardsOfLifecycle(resource.id, world)) expand(guard.table.id, nodes, seen)
+		else if (resource.kind === 'lifecycle') {
+			for (const guard of guardsOfLifecycle(resource.id, world)) expand(guard.table.id, nodes, seen)
+			// 由操作推出的 guard（D463 (4)）：觸發這份 Lifecycle 的事件的操作和錨在上面的 Rule。
+			for (const operation of new Set([...lifecycleTriggers(world, resource.id).values()].flat().map(item => item.operation))) operationNodes(operation, nodes, seen)
+		}
 		else if (resource.kind === 'scenario') {
 			const eventPath = eventPathOf(resource.data)
 			if (eventPath) nodes.add(eventPath.lifecycleId)
@@ -138,7 +143,7 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 				else {
 					for (const dependency of exampleRowDependencies(examples, [world], eventPath, operation)) expand(dependency, nodes, seen)
 					if (operation !== undefined) operationNodes(operation, nodes, seen)
-					for (const entry of invariantRowScope(resource.data, lifecycles, anchors)(stored)) {
+					for (const entry of invariantRowScope(resource.data, lifecycles, anchors, operationLifecycles([world], operation))(stored)) {
 						nodes.add(entry.anchor.rule)
 						nodes.add(entry.anchor.lifecycleId)
 						expand(entry.anchor.predicate, nodes, seen)

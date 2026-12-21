@@ -26,9 +26,11 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `anchor.lifecycle_missing`、`anchor.event_missing`、`anchor.state_missing` | error | Rule 的錨點引用的 Lifecycle、公開事件或狀態不存在 | 11 §7.3、§7.4、21 §2、D110 |
  * | `anchor.not_condition_event` | error | condition 錨點的事件存在、但不是條件事件（結構性引用的目標種類不對） | 11 §7.3、21 §4〔推得：D110、D250〕 |
  * | `anchor.lifecycle_deleted` | warning | 錨點引用的 Lifecycle 已軟刪除（裡面的名稱不存在也只算這個） | 11 §7.4、D110 |
- * | `lifecycle.condition_event_unanchored` | advisory | 條件事件沒有 condition Rule（種類是未完成，`kind: 'unfinished'`，D276） | 11 §7.3、§7.4、D232、D241 |
+ * | `lifecycle.condition_event_unanchored` | advisory | 條件事件沒有 condition Rule（種類是未完成，`kind: 'unfinished'`，D276）；由操作觸發的條件事件，觸發它的操作上的 condition、permission Rule 也算 | 11 §7.3、§7.4、D232、D241、D463 (4) |
  * | `lifecycle.define_warning`、`assertion_failed`、`check_incomplete` 和整合層的 lint（`src/platform/semantic/lifecycle-lint.ts`） | advisory | 沒有軟刪除的 Lifecycle 的 merifold 檢查和整合層檢查，每一筆帶 `kind` | 11 §7.4、24 §1、D241、D265、D276 |
- * | `lifecycle.state_unreachable_under_guards`、`guard_check_incomplete`；`assertion_failed` 照決策表的 guard 重新分類（`src/platform/semantic/guard-abstraction.ts`） | advisory | 有條件事件的 guard 的 Lifecycle：照 guard 之下的結論改列資訊、保留已知矛盾附反例的值、guard 之下走不到的狀態是未完成，組合超過上限或表不能分析時檢查沒有完成 | 11 §7.4、D396、D405 |
+ * | `lifecycle.state_unreachable_under_guards`、`guard_check_incomplete`、`guard_value_changed_by_operation`；`assertion_failed` 照決策表的 guard 重新分類（`src/platform/semantic/guard-abstraction.ts`） | advisory | 有條件事件的 guard 或由操作觸發的事件的 Lifecycle：照 guard（決策表的 guard 和由操作推出的 guard）之下的結論改列資訊、保留已知矛盾附反例的值、guard 之下走不到的狀態是未完成，組合超過上限或表不能分析時檢查沒有完成；guard 讀的名詞被操作的結果改掉是資訊 | 11 §7.4、D396、D405、D463 (4)、D493 (4) |
+ * | `anchor.event_triggered_by_operation`、`anchor.operation_reads_created_state` | error | 錨在由操作觸發的事件上的錨點（D463 (4)）；錨在操作上的 condition、permission 讀它 `creates` 的 Lifecycle 的狀態（D493 (3)）。Rule 實際上已刪除時是 warning | 11 §7.3〔推得：D463、D493〕 |
+ * | `operation.event_unavailable_unhandled`、`operation.event_check_incomplete` | advisory | 結果觸發的事件在可達的快照不可用又沒有 `whenUnavailable`（未完成），或可達的快照超過檢查預算（檢查沒有完成；`src/platform/semantic/operation-lifecycle.ts`） | 11 §7.4、D463 (3)、D493 (3) |
  * | `semantic.text_looks_like_id` | advisory | 沒有實際上已刪除的 Rule statement、名詞 `definition`、Scenario 步驟（F-06）的文字片段裡有像內部 ID 的字串（`kind: 'information'`，不屬於 D276 的四種；F-03，`src/platform/semantic/fragments.ts`） | 21 §2〔共識：D324〕〔推得：D276、D324、D342〕 |
  * | `semantic.text_number_unmarked` | advisory | 沒有實際上已刪除、沒有標「不需要正規化」的 Rule 的 statement 文字片段裡有沒有標示的數字，每個文字片段一筆（`kind: 'information'`，不屬於 D276 的四種；W-08，`src/platform/semantic/normalization.ts`） | 11 §6〔共識：D413〕 |
  *

@@ -1,0 +1,361 @@
+import { rm } from 'node:fs/promises'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { JsonObject } from '../src/domain/validation'
+import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
+import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { buildHandoffContext } from '../src/platform/handoff/context'
+import { computeImpact } from '../src/platform/impact/impact'
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
+import { clearCoverageCaches } from '../src/platform/semantic/coverage'
+import { examplesOf } from '../src/platform/semantic/examples'
+import { clearNameCache } from '../src/platform/semantic/names'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { EXAMPLE_ROW_KIND, PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { expressionWorkspace, indexOf, revisionOf, stored, validate, write } from './support/expressions'
+import { withoutLifecycleChecks } from './support/lifecycle-checks'
+import { keyViewOf } from './support/lifecycle-elements'
+import { softDelete } from './support/semantic'
+
+// 驗收依據（建模擴充第 6 步「Lifecycle 的接合」，docs/plan/phase-1.md；11 §2、§6、§7.3、§7.4〔共識：D463 (3)(4)、D493〕和協調者轉述的推得；D355、D381、D405、D472）：
+// (1) 由操作觸發的條件事件：觸發它的操作上的 condition、permission Rule 算它的 condition Rule（`lifecycle.condition_event_unanchored` 只看有標的事件，D493 (4)）。
+// (2) 事件在可達的快照不可用又沒有 `whenUnavailable`：`operation.event_unavailable_unhandled`（未完成，位置是那個事件）；同一個結果 `creates` 那份 Lifecycle 時從初始狀態判斷（D493 (3)）。
+// (3) Rule 的事件錨點錨在由操作觸發的事件上是 B 級（`anchor.event_triggered_by_operation`，D463 (4)：一個事件要嘛由操作觸發，要嘛是環境事件）。
+// (4) `creates`：操作的 condition、permission Rule 讀建立的 Lifecycle 的狀態是 B 級；測建立操作的例子表寫了那份 Lifecycle 的狀態欄或 `eventPath` 是 B 級（D493 (3)）。
+// (5) 事件不可用時換結果（D493 (2)）：整個結果換掉；好幾個不可用取 `whenUnavailable` 在 `outcomes` 順序最前面的；換成的結果再照同一條規則換；循環求不出。
+//     操作之前的快照：狀態欄、否則 `eventPath` 走完的快照、否則全部的可達快照；有的可用有的不可用時求不出。
+// (6) 操作後的快照（D493 (1)(3)）：操作後讀狀態讀新的快照；`creates` 從初始狀態開始再照事件走；錨在那個狀態上的 invariant 用操作後的值檢查。
+// (7) 推出的 guard（D463 (4)、D493 (4)）：被操作觸發的事件（不論有沒有標成條件事件）照操作的合成判斷；操作的參數投影掉；guard 讀的名詞被操作改掉是資訊。
+// (8) `eventPath` 經過被操作觸發的事件：用推出的 guard 檢查，不在裡面是已知矛盾，缺輸入照 D381 是未完成。
+// (9) 只看幾個資源的驗證等於全量；Impact 把 Lifecycle 和觸發事件的操作算進列的依賴；交接的 `lifecycles[].anchors` 列觸發的操作上的 Rule。
+
+const cleanup: string[] = []
+afterEach(async () => {
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearDerivedIndexCache()
+	clearFocusedCache()
+	clearNameCache()
+	clearCoverageCaches()
+})
+
+const noun = (key: string, type: unknown, extra: Readonly<Record<string, unknown>> = {}) => ({ key, title: `${key} 的名稱`, definition: `${key} 的定義。`, type, ...extra })
+const outcome = (key: string, kind: 'success' | 'failure', extra: Readonly<Record<string, unknown>> = {}) => ({ key, code: key.toUpperCase(), title: key, kind, ...extra })
+const int = (value: string) => ({ literal: { type: 'integer', value } })
+const bool = (value: boolean) => ({ literal: { type: 'boolean', value } })
+
+/** 門：closed -open-> opened -close-> closed；`open` 是條件事件。 */
+const DOOR = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, events: { open: { condition: true } } } as never)
+/** 燈：off -turnOn-> on -turnOff-> off。 */
+const LAMP = keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never)
+/** 閘：idle -arm-> armed -fire-> fired（都不是條件事件）。 */
+const GATE = keyViewOf({ subject: { title: '閘', summary: '先上膛再擊發' }, model: { kind: 'fsm', id: 'gate', initial: 'idle', states: { idle: { on: { arm: 'armed' } }, armed: { on: { fire: 'fired' } }, fired: {} } } } as never)
+
+async function workspace(operations: readonly SemanticOperation[]) {
+	const { engine } = await expressionWorkspace(cleanup)
+	const result = await write(engine, [
+		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '門、燈和閘。' } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:base', data: { parent: 'tmp:f', statement: '門禁的說明。' } },
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: DOOR },
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP },
+		...operations,
+	])
+	return { engine, ids: result.aliases }
+}
+
+type Engine = Awaited<ReturnType<typeof workspace>>['engine']
+
+const pick = (list: readonly ValidationDiagnostic[], prefixes: readonly string[]) =>
+	withoutLifecycleChecks(list).filter(item => prefixes.some(prefix => item.code.startsWith(prefix))).map(item => [item.level, item.code, item.file ?? '', item.path] as const)
+
+/** 只看幾個資源的驗證和全量的驗證，對寫到的檔案的診斷相同（Lifecycle 的 guard 抽象只在全量做，兩邊都拿掉）。 */
+async function expectFocusedEqualsFull(engine: Engine, file: string): Promise<readonly ValidationDiagnostic[]> {
+	const full = withoutLifecycleChecks(await validate(engine)).filter(item => item.file === file)
+	clearFocusedCache()
+	const focused = withoutLifecycleChecks(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file])))
+	expect(focused).toEqual(full)
+	return full
+}
+
+/** 例子表每一列每個預期欄的狀態（以欄的顯示名稱為 key）。 */
+async function rowStatuses(engine: Engine, scenarioId: string): Promise<readonly Readonly<Record<string, readonly [string, unknown]>>[]> {
+	const view = (await readSemanticNodeById(engine, scenarioId)).view!
+	return view.examples!.rows!.map(row => Object.fromEntries(row.expects.map(item => [item.display, [item.status, item.actual] as const])))
+}
+
+const scenario = (title: string, when: string, examples: JsonObject, extra: Readonly<Record<string, unknown>> = {}) => ({ title, given: ['開始'], when: [when], then: ['結束'], demonstrates: ['tmp:base'], examples, ...extra })
+
+describe('condition events and triggered events (acceptance 1, 3)', () => {
+	it('counts the condition and permission Rules of the operations that trigger a condition event (D463 (4))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:card', data: noun('cardValid', { type: 'boolean' }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('rejected', 'failure'), outcome('jammed', 'failure')] } },
+		])
+		const door = `semantic/lifecycles/${ids['tmp:door']}.json`
+		const unanchored = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.code === 'lifecycle.condition_event_unanchored')
+		const before = unanchored(await validate(engine))
+		expect(before.map(item => [item.file, item.path])).toHaveLength(1)
+		// 沒有 Rule 錨在觸發它的操作上：訊息指向操作。
+		expect(before[0]!.message).toContain('openDoor')
+		await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:cardRule', data: { parent: ids['tmp:f'], statement: '卡片無效不開門。', anchors: [{ operationId: 'openDoor', kind: 'permission', outcome: 'rejected', predicate: 'valid' }], expression: { predicates: { valid: { predicate: { op: 'eq', args: [{ noun: 'cardValid' }, bool(true)] } } } } } }])
+		expect(unanchored(await validate(engine))).toEqual([])
+		// 只看 Lifecycle 的驗證要讀觸發它的操作和錨在上面的 Rule（兩層）。
+		expect(unanchored(await expectFocusedEqualsFull(engine, door))).toEqual([])
+		// 操作軟刪除之後不算觸發。
+		await softDelete(engine, 'operation', ids['tmp:open']!)
+		expect(unanchored(await validate(engine)).map(item => item.file)).toEqual([door])
+	})
+
+	it('reports a Rule anchored on an event an operation triggers as an error, and the focused validation of the Rule agrees (D463 (4), Q6)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '只有住戶能開門。', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }, { lifecycleId: 'tmp:lamp', event: 'turnOn', kind: 'permission' }] } },
+		])
+		const file = `semantic/rules/${ids['tmp:r']}.json`
+		expect(pick(await validate(engine), ['anchor.event_triggered'])).toEqual([['error', 'anchor.event_triggered_by_operation', file, '/anchors/0/event']])
+		expect(pick(await expectFocusedEqualsFull(engine, file), ['anchor.event_triggered'])).toEqual([['error', 'anchor.event_triggered_by_operation', file, '/anchors/0/event']])
+		// 環境事件（沒有操作觸發）照舊；操作軟刪除之後也是環境事件。
+		await softDelete(engine, 'operation', ids['tmp:open']!)
+		expect(pick(await validate(engine), ['anchor.event_triggered'])).toEqual([])
+	})
+})
+
+describe('unavailable events and whenUnavailable (acceptance 2, 5)', () => {
+	it('reports an event unavailable in a reachable state without whenUnavailable, judging an event on a created Lifecycle from its initial state (D463 (3), D493 (3))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open' }, { lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'dark' }] }), outcome('dark', 'failure')] } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:install', data: { key: 'installDoor', title: '裝門', outcomes: [outcome('installed', 'success', { creates: 'tmp:door', events: [{ lifecycleId: 'tmp:door', event: 'open' }] })] } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:bad', data: { key: 'installClosed', title: '裝門再關', outcomes: [outcome('installed', 'success', { creates: 'tmp:door', events: [{ lifecycleId: 'tmp:door', event: 'close' }] })] } },
+		])
+		const file = (alias: string) => `semantic/operations/${ids[alias]}.json`
+		const found = (await validate(engine)).filter(item => item.code.startsWith('operation.event_'))
+		expect(found.map(item => [item.code, item.file, item.path, item.kind])).toEqual([
+			['operation.event_unavailable_unhandled', file('tmp:open'), '/outcomes/0/events/0', 'unfinished'],
+			['operation.event_unavailable_unhandled', file('tmp:bad'), '/outcomes/0/events/0', 'unfinished'],
+		])
+		expect(found[1]!.message).toContain('initial state')
+		for (const alias of ['tmp:open', 'tmp:install', 'tmp:bad']) await expectFocusedEqualsFull(engine, file(alias))
+	})
+
+	it('replaces the outcome by the earliest whenUnavailable, again for the replacing outcome, and cannot compute a cycle or a mixed state (D493 (2))', async () => {
+		const both = { key: 'useBoth', title: '開門開燈', outcomes: [outcome('ok', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'second' }, { lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'first' }] }), outcome('first', 'failure'), outcome('second', 'failure')] }
+		const chain = { key: 'chain', title: '連鎖', outcomes: [outcome('ok', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'retry' }] }), outcome('retry', 'failure', { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'gaveUp' }] }), outcome('gaveUp', 'failure')] }
+		const loop = { key: 'loop', title: '循環', outcomes: [outcome('ok', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'a' }] }), outcome('a', 'failure', { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'b' }] }), outcome('b', 'failure', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'a' }] })] }
+		const states = (door: string, lamp: string, expected: string) => ({ title: `${door}-${lamp}`, source: 'requirement', values: { door, lamp }, expect: { outcome: expected } })
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:both', data: both },
+			{ op: 'create', kind: 'operation', alias: 'tmp:chain', data: chain },
+			{ op: 'create', kind: 'operation', alias: 'tmp:loop', data: loop },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:both-s', data: { ...scenario('兩個都不可用', '做 {{ref:useBoth}}', { inputs: [{ lifecycleId: 'tmp:door' }, { lifecycleId: 'tmp:lamp' }], expects: [{ outcome: true }], rows: [states('opened', 'on', 'first'), states('opened', 'off', 'second'), states('closed', 'off', 'ok')] }) } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:chain-s', data: { ...scenario('連鎖', '做 {{ref:chain}}', { inputs: [{ lifecycleId: 'tmp:door' }, { lifecycleId: 'tmp:lamp' }], expects: [{ outcome: true }], rows: [states('opened', 'on', 'gaveUp'), states('opened', 'off', 'retry')] }) } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:loop-s', data: { ...scenario('循環', '做 {{ref:loop}}', { inputs: [{ lifecycleId: 'tmp:door' }, { lifecycleId: 'tmp:lamp' }], expects: [{ outcome: true }], rows: [states('opened', 'on', 'a')] }) } },
+			// 沒有狀態欄、也沒有 eventPath：候選是全部的可達快照，`open` 有的可用有的不可用。
+			{ op: 'create', kind: 'scenario', alias: 'tmp:mixed-s', data: { ...scenario('不知道門在哪', '做 {{ref:chain}}', { inputs: [{ lifecycleId: 'tmp:lamp' }], expects: [{ outcome: true }], rows: [{ title: '燈開著', source: 'requirement', values: { lamp: 'on' }, expect: { outcome: 'ok' } }] }) } },
+			// `eventPath` 走完的快照：open 之後門開著，再 open 不可用。
+			{ op: 'create', kind: 'scenario', alias: 'tmp:path-s', data: { ...scenario('門已經開了', '做 {{ref:chain}}', { inputs: [{ lifecycleId: 'tmp:lamp' }], expects: [{ outcome: true }], rows: [{ title: '燈關著', source: 'requirement', values: { lamp: 'off' }, expect: { outcome: 'retry' } }] }, { eventPath: { lifecycleId: 'tmp:door', events: ['open'] } }) } },
+		])
+		expect(await rowStatuses(engine, ids['tmp:both-s']!)).toEqual([{ outcome: ['consistent', 'first'] }, { outcome: ['consistent', 'second'] }, { outcome: ['consistent', 'ok'] }])
+		expect(await rowStatuses(engine, ids['tmp:chain-s']!)).toEqual([{ outcome: ['consistent', 'gaveUp'] }, { outcome: ['consistent', 'retry'] }])
+		expect(await rowStatuses(engine, ids['tmp:loop-s']!)).toEqual([{ outcome: ['notEvaluable', undefined] }])
+		expect(await rowStatuses(engine, ids['tmp:mixed-s']!)).toEqual([{ outcome: ['notEvaluable', undefined] }])
+		expect(await rowStatuses(engine, ids['tmp:path-s']!)).toEqual([{ outcome: ['consistent', 'retry'] }])
+		const found = (await validate(engine)).filter(item => item.code.startsWith('example.'))
+		const of = (alias: string) => found.filter(item => item.file === `semantic/scenarios/${ids[alias]}.json`)
+		expect(of('tmp:loop-s').map(item => [item.code, item.kind])).toEqual([['example.not_evaluable', 'unfinished']])
+		expect(of('tmp:loop-s')[0]!.message).toContain('ok → a → b → a replace each other')
+		expect(of('tmp:mixed-s').map(item => [item.code, item.kind])).toEqual([['example.not_evaluable', 'unfinished']])
+		expect(of('tmp:mixed-s')[0]!.message).toContain('available in some of the states')
+		for (const alias of ['tmp:both-s', 'tmp:chain-s', 'tmp:path-s']) expect(of(alias)).toEqual([])
+		for (const alias of ['tmp:both-s', 'tmp:loop-s', 'tmp:path-s']) await expectFocusedEqualsFull(engine, `semantic/scenarios/${ids[alias]}.json`)
+	})
+
+	it('reports a mismatch when the row expects the original outcome but the event is unavailable (D493 (2))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:chain', data: { key: 'chain', title: '連鎖', outcomes: [outcome('ok', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'retry' }] }), outcome('retry', 'failure')] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario('門開著', '做 {{ref:chain}}', { inputs: [{ lifecycleId: 'tmp:door' }], expects: [{ outcome: true }], rows: [{ title: '開著', source: 'requirement', values: { door: 'opened' }, expect: { outcome: 'ok' } }] }) } },
+		])
+		expect(await rowStatuses(engine, ids['tmp:s']!)).toEqual([{ outcome: ['mismatch', 'retry'] }])
+		const found = (await validate(engine)).filter(item => item.code === 'example.mismatch')
+		expect(found).toHaveLength(1)
+		expect(found[0]!.message).toContain('replaced')
+	})
+})
+
+describe('creates and the snapshot after the operation (acceptance 4, 6)', () => {
+	const STATE_RULES: readonly SemanticOperation[] = [
+		{ op: 'create', kind: 'noun', alias: 'tmp:isOpen', data: noun('doorIsOpen', { type: 'boolean' }, { definedBy: { predicate: 'isOpen' } }) },
+		{ op: 'create', kind: 'noun', alias: 'tmp:count', data: noun('openCount', { type: 'integer', min: '0', max: '9' }) },
+		{ op: 'create', kind: 'rule', alias: 'tmp:state', data: { parent: 'tmp:f', statement: '門開著就是開著。', expression: { predicates: { isOpen: { predicate: { state: { lifecycleId: 'tmp:door' }, in: ['opened'] } } } } } },
+	]
+
+	it('reports a condition Rule reading the state of a created Lifecycle and a Scenario giving its state as errors (D493 (3))', async () => {
+		const { engine, ids } = await workspace([
+			...STATE_RULES,
+			// 只建立、不觸發：讀狀態的 condition 報建立的那一種（同一份也觸發時報觸發的那一種，anchor.operation_reads_triggered_state）。
+			{ op: 'create', kind: 'operation', alias: 'tmp:install', data: { key: 'installDoor', title: '裝門', outcomes: [outcome('installed', 'success', { creates: 'tmp:door' }), outcome('refused', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:cond', data: { parent: 'tmp:f', statement: '門開著時不裝。', anchors: [{ operationId: 'installDoor', kind: 'condition', outcome: 'refused', predicate: 'notOpen' }], expression: { predicates: { notOpen: { predicate: { op: 'not', args: [{ state: { lifecycleId: 'tmp:door' }, in: ['opened'] }] } } } } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:col', data: { ...scenario('裝門', '裝 {{ref:installDoor}}', { inputs: [{ lifecycleId: 'tmp:door' }], expects: [{ outcome: true }], rows: [{ title: '關著', source: 'requirement', values: { door: 'closed' }, expect: { outcome: 'installed' } }] }) } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:path', data: { ...scenario('裝門', '裝 {{ref:installDoor}}', { inputs: ['openCount'], expects: [{ outcome: true }], rows: [{ title: '零', source: 'requirement', values: { openCount: '0' }, expect: { outcome: 'installed' } }] }, { eventPath: { lifecycleId: 'tmp:door', events: ['open'] } }) } },
+		])
+		const found = pick(await validate(engine), ['anchor.operation_reads', 'example.created'])
+		expect(found).toEqual([
+			['error', 'anchor.operation_reads_created_state', `semantic/rules/${ids['tmp:cond']}.json`, '/anchors/0/predicate'],
+			['error', 'example.created_lifecycle_state', `semantic/scenarios/${ids['tmp:col']}.json`, '/examples/inputs/0/source'],
+			['error', 'example.created_lifecycle_state', `semantic/scenarios/${ids['tmp:path']}.json`, '/eventPath'],
+		])
+		for (const file of [`semantic/rules/${ids['tmp:cond']}.json`, `semantic/scenarios/${ids['tmp:col']}.json`]) await expectFocusedEqualsFull(engine, file)
+	})
+
+	it('reads the state after the operation, starting a created Lifecycle at its initial state (D493 (1)(3))', async () => {
+		const { engine, ids } = await workspace([
+			...STATE_RULES,
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:install', data: { key: 'installDoor', title: '裝門', outcomes: [outcome('installed', 'success', { creates: 'tmp:door', events: [{ lifecycleId: 'tmp:door', event: 'open' }] })] } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:mount', data: { key: 'mountDoor', title: '掛門', outcomes: [outcome('mounted', 'success', { creates: 'tmp:door' })] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:open-s', data: { ...scenario('開門', '開 {{ref:openDoor}}', { inputs: [{ lifecycleId: 'tmp:door' }], expects: [{ outcome: true }, { after: 'doorIsOpen' }], rows: [
+				{ title: '關著', source: 'requirement', values: { door: 'closed' }, expect: { outcome: 'opened', 'after.doorIsOpen': true } },
+				{ title: '開著', source: 'requirement', values: { door: 'opened' }, expect: { outcome: 'jammed', 'after.doorIsOpen': false } },
+			] }) } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:install-s', data: { ...scenario('裝門', '裝 {{ref:installDoor}}', { inputs: ['openCount'], expects: [{ after: 'doorIsOpen' }], rows: [{ title: '裝好就開', source: 'requirement', values: { openCount: '0' }, expect: { 'after.doorIsOpen': true } }] }) } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:mount-s', data: { ...scenario('掛門', '掛 {{ref:mountDoor}}', { inputs: ['openCount'], expects: [{ after: 'doorIsOpen' }], rows: [{ title: '掛好是關的', source: 'requirement', values: { openCount: '0' }, expect: { 'after.doorIsOpen': true } }] }) } },
+		])
+		// 開著時 open 不可用：換成 jammed，原本的事件不發生，門還是開著（after.doorIsOpen 讀操作之前的狀態欄……）。
+		expect(await rowStatuses(engine, ids['tmp:open-s']!)).toEqual([
+			{ 'outcome': ['consistent', 'opened'], 'after.doorIsOpen': ['consistent', true] },
+			{ 'outcome': ['consistent', 'jammed'], 'after.doorIsOpen': ['mismatch', true] },
+		])
+		expect(await rowStatuses(engine, ids['tmp:install-s']!)).toEqual([{ 'after.doorIsOpen': ['consistent', true] }])
+		// 只建立、不觸發事件：操作後在初始狀態。
+		expect(await rowStatuses(engine, ids['tmp:mount-s']!)).toEqual([{ 'after.doorIsOpen': ['mismatch', false] }])
+		await expectFocusedEqualsFull(engine, `semantic/scenarios/${ids['tmp:open-s']}.json`)
+	})
+
+	it('counts the snapshot after the operation for invariants anchored on its state, with the after values (D493 (1))', async () => {
+		const { engine, ids } = await workspace([
+			...STATE_RULES,
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { changes: ['openCount'], events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx', data: { parent: 'tmp:f', statement: '開門一次計數加一。', anchors: [{ operationId: 'openDoor', kind: 'effect', outcome: 'opened' }], expression: { effects: [{ outcome: 'opened', set: { openCount: { op: 'add', args: [{ noun: 'openCount' }, int('1')] } } }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: '門開著時至少開過兩次。', anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant', predicate: 'twice' }], expression: { predicates: { twice: { predicate: { op: 'gte', args: [{ noun: 'openCount' }, int('2')] } } } } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario('開門', '開 {{ref:openDoor}}', { inputs: [{ lifecycleId: 'tmp:door' }, 'openCount'], expects: [{ outcome: true }], rows: [
+				{ title: '第一次', source: 'requirement', values: { door: 'closed', openCount: '0' }, expect: { outcome: 'opened' } },
+				{ title: '第二次', source: 'requirement', values: { door: 'closed', openCount: '1' }, expect: { outcome: 'opened' } },
+			] }) } },
+		])
+		const file = `semantic/scenarios/${ids['tmp:s']}.json`
+		const found = (await validate(engine)).filter(item => item.file === file && item.code.startsWith('example.'))
+		// 第一列操作後 openCount = 1 < 2：落在 opened 的 invariant 不成立；第二列操作後是 2，成立。
+		expect(found.map(item => [item.code, item.path, item.kind])).toEqual([['example.invariant_violated', '/examples/rows/0', 'knownContradiction']])
+		expect(found[0]!.message).toContain('After openDoor')
+		await expectFocusedEqualsFull(engine, file)
+	})
+})
+
+describe('guards derived from operations (acceptance 7, 8)', () => {
+	/** 上膛要 mode = a，擊發要 mode = b（兩張表讀同一個名詞，同一個變數）。 */
+	const gate = (params: readonly string[] = []): readonly SemanticOperation[] => [
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+		{ op: 'create', kind: 'noun', alias: 'tmp:mode', data: noun('mode', { type: 'enum', values: ['a', 'b'] }) },
+		{ op: 'create', kind: 'noun', alias: 'tmp:other', data: noun('other', { type: 'boolean' }) },
+		{ op: 'create', kind: 'operation', alias: 'tmp:arm', data: { key: 'armGate', title: '上膛', ...(params.length > 0 ? { params } : {}), outcomes: [outcome('armed', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'refused' }] }), outcome('refused', 'failure')] } },
+		{ op: 'create', kind: 'operation', alias: 'tmp:fire', data: { key: 'fireGate', title: '擊發', outcomes: [outcome('fired', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'fire', whenUnavailable: 'blocked' }] }), outcome('blocked', 'failure')] } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:armRule', data: { parent: 'tmp:f', statement: 'a 模式才能上膛。', anchors: [{ operationId: 'armGate', kind: 'condition' }], decisionTable: { key: 'armTable', inputs: ['mode'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'a', when: { mode: 'a' }, then: { result: 'armed' } }, { key: 'b', when: { mode: 'b' }, then: { result: 'refused' } }] } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:fireRule', data: { parent: 'tmp:f', statement: 'b 模式才能擊發。', anchors: [{ operationId: 'fireGate', kind: 'condition' }], decisionTable: { key: 'fireTable', inputs: ['mode'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'a', when: { mode: 'a' }, then: { result: 'blocked' } }, { key: 'b', when: { mode: 'b' }, then: { result: 'fired' } }] } } },
+	]
+	const lifecycleCodes = (list: readonly ValidationDiagnostic[], file: string) => list.filter(item => item.file === file && (item.code === 'lifecycle.state_unreachable_under_guards' || item.code === 'lifecycle.guard_check_incomplete' || item.code === 'lifecycle.guard_value_changed_by_operation')).map(item => [item.code, item.kind])
+
+	it('applies the derived guard to every triggered event, even one not marked as a condition event (D463 (4), D493 (4))', async () => {
+		const { engine, ids } = await workspace(gate())
+		const file = `semantic/lifecycles/${ids['tmp:gate']}.json`
+		const found = lifecycleCodes(await validate(engine), file)
+		// mode 在整條路徑上不變：上膛（a）之後不能擊發（b），fired 走不到。
+		expect(found).toEqual([['lifecycle.state_unreachable_under_guards', 'unfinished']])
+	})
+
+	it('adds the region of an outcome whose triggered event names the outcome in whenUnavailable (D463 (3), Q5b)', async () => {
+		// fireGate 在閘還沒上膛時 fire 不可用，換成 rearm，rearm 觸發 arm：arm 也在 mode = b 時發生，fired 走得到。
+		const operations = gate().map(item => item.op === 'create' && item.alias === 'tmp:fire'
+			? { ...item, data: { key: 'fireGate', title: '擊發', outcomes: [outcome('fired', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'fire', whenUnavailable: 'rearm' }] }), outcome('rearm', 'failure', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'blocked' }] }), outcome('blocked', 'failure')] } }
+			: item)
+		const { engine, ids } = await workspace(operations)
+		expect(lifecycleCodes(await validate(engine), `semantic/lifecycles/${ids['tmp:gate']}.json`)).toEqual([])
+	})
+
+	it('binds the waiver of a Lifecycle contradiction to the operations triggering its events and their Rules (D329, D463 (4))', async () => {
+		const { engine, ids } = await workspace(gate())
+		const nodes = contradictionScope(await indexOf(engine)).of(ids['tmp:gate']!, '')!.map(unit => unit.node)
+		expect(nodes).toEqual(expect.arrayContaining([ids['tmp:gate'], ids['tmp:arm'], ids['tmp:fire'], ids['tmp:armRule'], ids['tmp:fireRule'], ids['tmp:mode']]))
+	})
+
+	it('projects the params of the operation out of the derived guard (D463 (1), Q5b)', async () => {
+		const { engine, ids } = await workspace(gate(['tmp:mode']))
+		expect(lifecycleCodes(await validate(engine), `semantic/lifecycles/${ids['tmp:gate']}.json`)).toEqual([])
+	})
+
+	it('reports a noun a guard reads that an outcome changes as information (D405, Q5c)', async () => {
+		const { engine, ids } = await workspace([...gate(), { op: 'create', kind: 'operation', alias: 'tmp:switch', data: { key: 'switchMode', title: '切換模式', outcomes: [outcome('switched', 'success', { changes: ['mode'] })] } }])
+		const found = (await validate(engine)).filter(item => item.code === 'lifecycle.guard_value_changed_by_operation')
+		expect(found.map(item => [item.file, item.kind])).toEqual([[`semantic/lifecycles/${ids['tmp:gate']}.json`, 'information']])
+		expect(found[0]!.message).toContain('switchMode.switched')
+	})
+
+	it('checks an eventPath through a triggered event against the derived guard (Q8, D381)', async () => {
+		const { engine, ids } = await workspace([
+			...gate(),
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '上膛', given: ['閘上膛了'], when: ['看看'], then: ['好'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:gate', events: ['arm'] }, examples: { inputs: ['mode'], expects: [], rows: [{ title: 'a', source: 'requirement', values: { mode: 'a' }, expect: {} }, { title: 'b', source: 'requirement', values: { mode: 'b' }, expect: {} }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:missing', data: { title: '不知道模式', given: ['閘上膛了'], when: ['看看'], then: ['好'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:gate', events: ['arm'] }, examples: { inputs: ['other'], expects: [], rows: [{ title: 'x', source: 'requirement', values: { other: true }, expect: {} }] } } },
+		])
+		const full = await validate(engine)
+		const of = (alias: string) => full.filter(item => item.file === `semantic/scenarios/${ids[alias]}.json` && item.code.startsWith('example.')).map(item => [item.code, item.path, item.kind])
+		expect(of('tmp:s')).toEqual([['example.mismatch', '/examples/rows/1', 'knownContradiction']])
+		expect(of('tmp:missing')).toEqual([['example.not_evaluable', '/eventPath/events/0', 'unfinished']])
+		for (const alias of ['tmp:s', 'tmp:missing']) await expectFocusedEqualsFull(engine, `semantic/scenarios/${ids[alias]}.json`)
+	})
+})
+
+describe('Impact and handoff (acceptance 9)', () => {
+	it('lists the rows testing an operation when a Lifecycle it triggers changes, and the rows whose eventPath it triggers when its Rule changes', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			{ op: 'create', kind: 'noun', alias: 'tmp:mode', data: noun('mode', { type: 'enum', values: ['a', 'b'] }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:arm', data: { key: 'armGate', title: '上膛', outcomes: [outcome('armed', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'refused' }] }), outcome('refused', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:armRule', data: { parent: 'tmp:f', statement: 'a 模式才能上膛。', anchors: [{ operationId: 'armGate', kind: 'condition', outcome: 'refused', predicate: 'isA' }], expression: { predicates: { isA: { predicate: { op: 'eq', args: [{ noun: 'mode' }, { literal: { type: 'enum', value: 'a' } }] } } } } } },
+			// 沒有門的狀態欄、也沒有 eventPath：列只透過受測的操作觸發的事件依賴門。
+			{ op: 'create', kind: 'scenario', alias: 'tmp:open-s', data: { ...scenario('開門', '開 {{ref:openDoor}}', { inputs: ['mode'], expects: [{ outcome: true }], rows: [{ title: 'a', source: 'requirement', values: { mode: 'a' }, expect: { outcome: 'opened' } }] }) } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:path-s', data: { title: '上膛', given: ['閘上膛了'], when: ['看看'], then: ['好'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:gate', events: ['arm'] }, examples: { inputs: ['mode'], expects: [], rows: [{ title: 'a', source: 'requirement', values: { mode: 'a' }, expect: {} }] } } },
+		])
+		const rowsOf = async (alias: string) => examplesOf(await stored(engine, 'scenario', ids[alias]!))!.rows.map(row => row.id)
+		// Lifecycle 的行為改了（加一個狀態）：測觸發它的操作的列受影響。
+		const before = await indexOf(engine)
+		const door = await stored(engine, 'lifecycle', ids['tmp:door']!)
+		const changed = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed', lock: 'locked' } }, locked: {} } }, events: { open: { condition: true } } } as never)
+		await write(engine, [{ op: 'update', id: ids['tmp:door']!, data: { ...changed, subject: door.subject } }], { [ids['tmp:door']!]: await revisionOf(engine, 'lifecycle', ids['tmp:door']!) })
+		const affected = computeImpact(await indexOf(engine), [ids['tmp:door']!], PRODUCT_IMPACT_POLICY, new Set(), before).filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => node.id)
+		expect(affected).toEqual(await rowsOf('tmp:open-s'))
+		// 觸發路徑上的事件的操作上的 Rule 改了：路徑經過那個事件的列受影響。
+		const base = await indexOf(engine)
+		const rule = await stored(engine, 'rule', ids['tmp:armRule']!)
+		const expression = structuredClone(rule.expression) as JsonObject
+		const predicate = Object.values(expression.predicates as Record<string, JsonObject>)[0]!.predicate as { args: [JsonObject, { literal: { value: unknown } }] }
+		predicate.args[1].literal.value = ((await stored(engine, 'noun', ids['tmp:mode']!)).type as { values: JsonObject[] }).values[1]!.id
+		await write(engine, [{ op: 'update', id: ids['tmp:armRule']!, data: { ...rule, expression } }], { [ids['tmp:armRule']!]: await revisionOf(engine, 'rule', ids['tmp:armRule']!) })
+		const second = computeImpact(await indexOf(engine), [ids['tmp:armRule']!], PRODUCT_IMPACT_POLICY, new Set(), base).filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => node.id)
+		expect(second).toEqual(await rowsOf('tmp:path-s'))
+	})
+
+	it('lists the condition and permission Rules of the triggering operations in lifecycles[].anchors (D463 (4))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:card', data: noun('cardValid', { type: 'boolean' }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('rejected', 'failure'), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:cardRule', data: { parent: 'tmp:f', statement: '卡片無效不開門。', anchors: [{ operationId: 'openDoor', kind: 'permission', outcome: 'rejected', predicate: 'valid' }], expression: { predicates: { valid: { predicate: { op: 'eq', args: [{ noun: 'cardValid' }, bool(true)] } } } } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', given: ['門關著'], when: ['開門'], then: ['門開了'], demonstrates: ['tmp:cardRule'], eventPath: { lifecycleId: 'tmp:door', events: ['open'] } } },
+		])
+		const built = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [] })
+		const door = built.lifecycles.find(item => item.ref === ids['tmp:door'])!
+		const open = door.anchors.find(item => item.on === 'event' && item.name === 'open')!
+		expect(open.rules).toEqual([{ ref: ids['tmp:cardRule'], kind: 'permission' }])
+	})
+})

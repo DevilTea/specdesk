@@ -19,6 +19,7 @@ import type { EnabledEventsTable } from '../semantic/lifecycle-lint'
 import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel } from '../semantic/lifecycle-model'
 import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
 import { lifecyclePathTag } from '../semantic/lifecycle-path-tag'
+import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { keyedLifecycleViews } from '../semantic/reads'
 import type { HandoffExpansion } from './expansion'
 
@@ -216,8 +217,16 @@ export function handoffLifecycles(index: DerivedIndex, expansion: HandoffExpansi
 		const place = model ? lifecycleKeyViewPath(model.doc) : (path: string) => path
 		const table = lifecycleAnchorTable(index, entry.id)
 		const rules = (entries: readonly Readonly<{ nodeId: string; kind: AnchorKind }>[]) => entries.map(item => ({ ref: item.nodeId, kind: item.kind }))
+		// 由操作觸發的事件（D463 (4)）：觸發它的操作上的 condition、permission Rule 也列在那個事件上。
+		const world = indexWorld(index)
+		const events = new Map<string, { ref: string; kind: AnchorKind }[]>(Object.entries(table.events).map(([id, entries]) => [id, rules(entries)]))
+		for (const [event, triggers] of lifecycleTriggers(world, entry.id)) {
+			const list = events.get(event) ?? []
+			for (const operation of new Set(triggers.map(item => item.operation))) for (const item of operationConditionRules(world, operation)) if (!list.some(known => known.ref === item.rule && known.kind === item.kind)) list.push({ ref: item.rule, kind: item.kind })
+			if (list.length > 0) events.set(event, list)
+		}
 		const anchors: HandoffLifecycleAnchor[] = [
-			...Object.entries(table.events).map(([id, entries]) => ({ on: 'event' as const, id, name: model?.keyOf(id) ?? id, rules: rules(entries) })),
+			...[...events.keys()].sort().map(id => ({ on: 'event' as const, id, name: model?.keyOf(id) ?? id, rules: events.get(id)! })),
 			...Object.entries(table.states).map(([id, entries]) => ({ on: 'state' as const, id, name: stateName(model, id), rules: rules(entries) })),
 		]
 		return [Object.freeze({

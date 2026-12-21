@@ -7,7 +7,7 @@ import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorsOf, isOperationAnchor, operationAnchoredNodes } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
-import { exampleInputTables, guardsOnPath, invariantRowScope } from './examples-check'
+import { exampleInputTables, guardsOnPath, invariantRowScope, operationLifecycles } from './examples-check'
 import { worldOutputs } from './examples-columns'
 import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
@@ -20,6 +20,7 @@ import { definedByOf } from './defined-by'
 import { refReferences, setReferences } from './noun-type'
 import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationOutcomes, operationReferences } from './operation'
 import { operationAnchoredRules, operationTestDependencies, operationUnderTest, type OperationLookup } from './operation-under-test'
+import { lifecycleTriggers } from './operation-lifecycle'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -420,6 +421,8 @@ function lifecycleValue(index: DerivedIndex, id: string): string | undefined {
  * 一列直接依賴的名詞、定義、決策表和 Lifecycle（見檔頭「例子列」）。一致性檢查讀到的都要在這裡：Impact 不能比一致性檢查的依賴小〔推得：D330、D357〕。
  * `eventPath` 經過有 guard 的條件事件時，那條 condition Rule 的決策表（判斷決策有沒有產生事件）；這一列給齊了全部輸入的決策表（D380，
  * `exampleInputTables`）；`eventPath` 和狀態欄的 Lifecycle。`worlds` 是 head（第一個，解析輸出用）和 base，取聯集（guard 拿掉、表刪除或新建都算到）。
+ * 建模擴充第 6 步（D463 (3)(4)、D493）：受測的操作觸發事件、`creates` 的 Lifecycle（事件可不可用、操作後的快照）；`eventPath` 經過由操作觸發的事件時，觸發它的操作和
+ * 錨在上面的 Predicate、決策表（推出的 guard）。
  */
 export function exampleRowDependencies(examples: StoredExamples, worlds: readonly [ExpressionWorld, ...ExpressionWorld[]], eventPath?: EventPath, operation?: string): readonly string[] {
 	const world = worlds[0]
@@ -427,10 +430,24 @@ export function exampleRowDependencies(examples: StoredExamples, worlds: readonl
 	if (eventPath) found.add(eventPath.lifecycleId)
 	for (const each of worlds) {
 		if (eventPath) for (const step of guardsOnPath(eventPath.lifecycleId, eventPath.events, each)) found.add(step.table.id)
+		// 路徑上由操作觸發的事件（D463 (4)）：觸發它的操作和推出的 guard 讀的 Predicate、決策表。
+		if (eventPath) {
+			const triggers = lifecycleTriggers(each, eventPath.lifecycleId)
+			for (const trigger of new Set(eventPath.events.flatMap(event => (triggers.get(event) ?? []).map(item => item.operation)))) {
+				found.add(trigger)
+				const dependencies = operationTestDependencies(each, trigger)
+				for (const id of [...dependencies.predicates, ...dependencies.tables]) found.add(id)
+			}
+		}
 		for (const table of exampleInputTables(examples, each, eventPath, operation)) found.add(table.id)
 		// 受測的操作（見檔頭）：操作本身、錨點的 Predicate、決策表和 `effect` 引用的值。
 		if (operation === undefined) continue
 		found.add(operation)
+		// 受測的操作觸發事件、`creates` 的 Lifecycle（D493）。
+		for (const outcome of each.operation(operation)?.outcomes ?? []) {
+			for (const event of outcome.events ?? []) found.add(event.lifecycleId)
+			if (outcome.creates !== undefined) found.add(outcome.creates)
+		}
 		const dependencies = operationTestDependencies(each, operation)
 		for (const id of [...dependencies.predicates, ...dependencies.tables]) found.add(id)
 		for (const effect of dependencies.effects) for (const id of referencedValues(each, effectReferences(effect))) found.add(id)
@@ -518,9 +535,13 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 		const isOperation: OperationLookup = id => world.operation(id) ?? base?.operation(id)
 		const shared = before !== undefined && sharedExamplePart(before.data, isOperation) !== sharedExamplePart(resource.data, isOperation) ? resource.id : undefined
 		const operation = operationUnderTest(resource.data, isOperation).id
-		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data), operation).map(changedBy).find(item => item !== undefined) ?? (operation === undefined ? undefined : operationRuleChange(operation))
-		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head)
-		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base) : undefined
+		const eventPath = eventPathOf(resource.data)
+		// 路徑上由操作觸發的事件（D463 (4)）：觸發它的操作上的 Rule 改了，推出的 guard 可能變。
+		const pathOperations = eventPath ? [...new Set((base ? [world, base] : [world]).flatMap(each => { const triggers = lifecycleTriggers(each, eventPath.lifecycleId); return eventPath.events.flatMap(event => (triggers.get(event) ?? []).map(item => item.operation)) }))].sort() : []
+		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPath, operation).map(changedBy).find(item => item !== undefined) ?? (operation === undefined ? undefined : operationRuleChange(operation)) ?? pathOperations.map(operationRuleChange).find(item => item !== undefined)
+		const touched = operationLifecycles(base ? [world, base] : [world], operation)
+		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head, touched)
+		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base, touched) : undefined
 		for (const [index, row] of examples.rows.entries()) {
 			let changed = source
 			if (changed === undefined) {

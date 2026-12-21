@@ -3,9 +3,9 @@ import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type Dec
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
-import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredWhen } from './decision-table'
+import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredValue, type StoredWhen, type ValueType } from './decision-table'
 import { analysisView, compileForCheck, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
-import { bedrockType, compileCell, compiledName } from './decision-table-compile'
+import { bedrockType, compileCell, compiledName, idOf, storedRegion, type StoredRegion } from './decision-table-compile'
 import type { ExpressionWorld } from './expression-world'
 import type { StoredOutcome } from './operation'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations, validateOperationTable } from './operation-table'
@@ -15,7 +15,7 @@ import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations,
  * research/modeling-extension §1.4）：
  *
  * - **合成**：錨在這個操作上的每條 `condition`、`permission` Rule 對一組輸入給出「通過」或某個失敗的結果。有任何一條給了失敗的結果時，操作的結果是其中在
- *   `outcomes` 順序最前面的；全部通過時是唯一的 `success`；好幾個 `success` 由輸出它們的決策表決定。事件不可用時改成 `whenUnavailable`（D463 (4)）在第 6 步。
+ *   `outcomes` 順序最前面的；全部通過時是唯一的 `success`；好幾個 `success` 由輸出它們的決策表決定。事件不可用時換成 `whenUnavailable`（D463 (3)、D493 (2)）在 `operation-lifecycle.ts`；每個結果被選到的區域（{@link operationOutcomeRegions}）給推出的 guard 用（D463 (4)）。
  * - **每條 Rule 怎麼給**：連到 Predicate 的錨點在那個 Predicate 不成立時給錨點的 `outcome`；只有文字的錨點（沒有 Predicate、表也不決定結果）當成一個自己的
  *   boolean 欄，不成立時給 `outcome`；有結果的輸出（`{ outcome: true }`）的決策表照它的分析，輸出失敗的結果的區域給那個結果，輸出成功的結果就是通過（D489 (2)）。
  * - **合成後的表**沿用交接的假設說明（18 §2.1〔共識：D362〕）：每個 Predicate、每個只有文字的錨點是一個各自獨立取值的 boolean 欄，不推論公式之間的關聯；決策表的欄照
@@ -49,8 +49,14 @@ const MAX_LISTED = 100
 /** 合成時一條 Rule 的一個來源給出的一個結果的區域（以合成後的欄的 key 寫的方塊）。 */
 type Piece = Readonly<{ rule: string; outcome: string; boxes: readonly StoredWhen[] }>
 
-/** 合成後的一個欄：key 是來源的識別，型別是 bedrock 的型別，`display` 給訊息。 */
-type ComposedColumn = { name: string; type: DecisionTableType; display: string }
+/** 合成後的一個欄：key 是來源的識別，型別是 bedrock 的型別，`display` 給訊息；`source`、`value`、`label` 給推出的 guard（D463 (4)）。 */
+type ComposedColumn = { name: string; type: DecisionTableType; display: string; source: ComposedSource; value: ValueType; label: (value: StoredValue) => string }
+
+/**
+ * 合成後的一個欄讀什麼：決策表的欄照它的來源（`kind` 是 `columnSourceKind`，Lifecycle 欄有 `member`），連到 Predicate 的錨點是那個 Predicate，只有文字的錨點是
+ * `text`（`target` 是 `<Rule ID>:<錨點的位置>`）。
+ */
+export type ComposedSource = Readonly<{ kind: string; target: string; member?: readonly string[] }>
 
 /** 錨在一個操作上的 Rule（實際上沒有刪除的）和它在這個操作上的 `condition`、`permission` 錨點。 */
 type Contributor = Readonly<{ rule: string; data: JsonObject; anchors: readonly (OperationAnchor & Readonly<{ index: number }>)[] }>
@@ -181,11 +187,38 @@ export async function operationCompositionFindings(world: ExpressionWorld, opera
 		add({ kind: 'unfinished', code: 'operation.success_undecided', path: '/outcomes', message: `This operation has ${successes.length} success outcomes (${successes.map(outcome => outcome.key).join(', ')}), and no decision table decides which one: give a condition or permission Rule a decision table with an output of operation outcomes ({ outcome: true }) that outputs them (11 §7.3, §7.4, D463, D489).` })
 
 	// ---- 合成後的表 ----
+	const { columns, pieces, infeasible, unchecked, incomplete } = composedPieces(world, operationId, contributors, tables)
+	if (incomplete !== undefined) {
+		add({ kind: 'checkIncomplete', code: 'operation.composition_check_incomplete', path: '/outcomes', message: `The outcomes of this operation were not composed: ${incomplete}, so failure outcomes covered by earlier ones and Rules giving different failures were not checked (11 §7.4, D463).` })
+		return findings
+	}
+	if (unchecked) return findings
+	const failures = pieces.filter(piece => outcomes.find(item => item.id === piece.outcome)?.kind === 'failure').sort((left, right) => order.get(left.outcome)! - order.get(right.outcome)!)
+	if (failures.length === 0) return findings
+	const { rules, base, analyze } = composedTable(outcomes, columns, pieces, infeasible)
+	const composed = analyze({ ...base, hitPolicy: 'first', rules: rules.map(item => item.rule) })
+	// 只有失敗的列、unique：兩條 Rule 對同一組輸入給出不同的失敗結果就是 unique 下的矛盾。
+	const failureRules = rules.filter(item => failures.includes(item.piece))
+	const overlaps = composed ? analyze({ ...base, hitPolicy: 'unique', rules: failureRules.map(item => item.rule) }) : undefined
+	if (!composed || !overlaps) {
+		add({ kind: 'checkIncomplete', code: 'operation.composition_check_incomplete', path: '/outcomes', message: 'The composed table of this operation\'s outcomes is too large for the box algebra budget, so failure outcomes covered by earlier ones and Rules giving different failures were not checked (11 §7.4, D463).' })
+		return findings
+	}
+	return [...findings, ...composedFindings(composed, overlaps, failureRules, outcomes, order, position, given, givenElsewhere, keyOf)]
+}
+
+type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string }>
+
+/** 合成後的表的欄、每條 Rule 給出的結果的區域和不可能的組合（`operationCompositionFindings` 和 {@link operationOutcomeRegions} 共用）。 */
+function composedPieces(world: ExpressionWorld, operationId: string, contributors: readonly Contributor[], tables: readonly RuleTable[]): ComposedPieces {
+	const outcomes = world.operation(operationId)?.outcomes ?? []
+	const order = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
+	const successes = outcomes.filter(outcome => outcome.kind === 'success')
 	const columns = new Map<string, ComposedColumn>()
-	const column = (key: string, type: DecisionTableType, display: string) => {
+	const column = (key: string, type: ValueType, display: string, source: ComposedSource, label: (value: StoredValue) => string = String) => {
 		const found = columns.get(key)
 		if (found) return found.name
-		const made = { name: `c${columns.size}`, type, display }
+		const made = { name: `c${columns.size}`, type: bedrockType(type), display, source, value: type, label }
 		columns.set(key, made)
 		return made.name
 	}
@@ -201,8 +234,8 @@ export async function operationCompositionFindings(world: ExpressionWorld, opera
 				if (anchor.outcome === undefined || !order.has(anchor.outcome)) continue
 				// Predicate 是通過的條件（D489）：不成立時給 `outcome`；只有文字的錨點是自己的 boolean 欄（18 §2.1：各自獨立取值）。
 				const name = anchor.predicate !== undefined
-					? column(`predicate:${anchor.predicate}`, { type: 'boolean' }, world.definition(anchor.predicate)?.element.key ?? anchor.predicate)
-					: column(`text:${contributor.rule}:${anchor.index}`, { type: 'boolean' }, `the text of the Rule ${contributor.rule}`)
+					? column(`predicate:${anchor.predicate}`, { type: 'boolean' }, world.definition(anchor.predicate)?.element.key ?? anchor.predicate, { kind: 'predicate', target: anchor.predicate })
+					: column(`text:${contributor.rule}:${anchor.index}`, { type: 'boolean' }, `the text of the Rule ${contributor.rule}`, { kind: 'text', target: `${contributor.rule}:${anchor.index}` })
 				pieces.push({ rule: contributor.rule, outcome: anchor.outcome, boxes: [{ [name]: false }] })
 			}
 			continue
@@ -223,7 +256,8 @@ export async function operationCompositionFindings(world: ExpressionWorld, opera
 					continue
 				}
 				const info = resolved.get(id) as ResolvedColumn
-				out[column(columnSourceIdentity(source.get(id)!), bedrockType(info.type), info.display)] = cell as StoredCell
+				const member = (source.get(id) as Readonly<{ member?: readonly string[] }>).member
+				out[column(columnSourceIdentity(source.get(id)!), info.type, info.display, { kind: info.kind, target: info.target, ...(info.kind === 'lifecycle' && member ? { member } : {}) }, info.label)] = cell as StoredCell
 			}
 			return out
 		}
@@ -243,13 +277,14 @@ export async function operationCompositionFindings(world: ExpressionWorld, opera
 			if (box) infeasible.push(box)
 		}
 	}
-	if (incomplete !== undefined) {
-		add({ kind: 'checkIncomplete', code: 'operation.composition_check_incomplete', path: '/outcomes', message: `The outcomes of this operation were not composed: ${incomplete}, so failure outcomes covered by earlier ones and Rules giving different failures were not checked (11 §7.4, D463).` })
-		return findings
-	}
-	if (unchecked) return findings
+	return { columns, pieces, infeasible, unchecked, ...(incomplete === undefined ? {} : { incomplete }) }
+}
+
+/** 合成後的 `first` 表的列（失敗的結果在前、依 `outcomes` 的順序；唯一的 `success` 是最後的預設列）、欄和分析。 */
+function composedTable(outcomes: readonly StoredOutcome[], columns: ReadonlyMap<string, ComposedColumn>, pieces: readonly Piece[], infeasible: readonly StoredWhen[]) {
+	const order = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
+	const successes = outcomes.filter(outcome => outcome.kind === 'success')
 	const failures = pieces.filter(piece => outcomes.find(item => item.id === piece.outcome)?.kind === 'failure').sort((left, right) => order.get(left.outcome)! - order.get(right.outcome)!)
-	if (failures.length === 0) return findings
 	const deciding = pieces.filter(piece => !failures.includes(piece)).sort((left, right) => order.get(left.outcome)! - order.get(right.outcome)!)
 	const rules: { piece: Piece; rule: DecisionTableRule }[] = []
 	const compileBox = (box: StoredWhen): DecisionTableWhen => Object.fromEntries(Object.entries(box).map(([name, cell]) => [name, compileCell(cell as StoredCell)]))
@@ -268,15 +303,15 @@ export async function operationCompositionFindings(world: ExpressionWorld, opera
 		const result = analyzeDecisionTable(defined.data)
 		return result.success && result.status === 'complete' ? result : undefined
 	}
-	const composed = analyze({ ...base, hitPolicy: 'first', rules: rules.map(item => item.rule) })
-	// 只有失敗的列、unique：兩條 Rule 對同一組輸入給出不同的失敗結果就是 unique 下的矛盾。
-	const failureRules = rules.filter(item => failures.includes(item.piece))
-	const overlaps = composed ? analyze({ ...base, hitPolicy: 'unique', rules: failureRules.map(item => item.rule) }) : undefined
-	if (!composed || !overlaps) {
-		add({ kind: 'checkIncomplete', code: 'operation.composition_check_incomplete', path: '/outcomes', message: 'The composed table of this operation\'s outcomes is too large for the box algebra budget, so failure outcomes covered by earlier ones and Rules giving different failures were not checked (11 §7.4, D463).' })
-		return findings
-	}
+	return { rules, base, analyze }
+}
 
+type ComposedAnalysis = NonNullable<ReturnType<ReturnType<typeof composedTable>['analyze']>>
+
+/** 被蓋掉和重疊的檢查（見檔頭）。 */
+function composedFindings(composed: ComposedAnalysis, overlaps: ComposedAnalysis, failureRules: readonly Readonly<{ piece: Piece; rule: DecisionTableRule }>[], outcomes: readonly StoredOutcome[], order: ReadonlyMap<string, number>, position: ReadonlyMap<string, number>, given: ReadonlyMap<string, ReadonlySet<string>>, givenElsewhere: (id: string) => boolean, keyOf: (id: string) => string): readonly CompositionFinding[] {
+	const findings: CompositionFinding[] = []
+	const add = (finding: Readonly<{ kind: DiagnosticKind; code: string; path: string; message: string; target?: string }>) => findings.push({ level: 'advisory', ...finding })
 	// 被前面的結果完全蓋掉：給它的列有可能的輸入，但都不會生效（first 下前面的列先決定）。
 	const regions = new Map(composed.rules.map(rule => [rule.id, rule]))
 	const byOutcome = new Map<string, { matches: boolean; decides: boolean }>()
@@ -318,4 +353,56 @@ function positionOf(data: JsonObject, id: string): number {
 	const list = Array.isArray(data.outcomes) ? data.outcomes : []
 	const found = list.findIndex(item => isRecord(item) && item.id === id)
 	return found < 0 ? 0 : found
+}
+
+/** 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。 */
+export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredValue) => string }>>; regions: ReadonlyMap<string, StoredRegion> }> | Readonly<{ status: 'incomplete'; reason: string }>
+
+const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
+
+/**
+ * 一個操作的每個結果被合成選到的區域（D463 (4)「由操作的 condition、permission Rule 推出的 guard」，D493 (4)）：合成後的 `first` 表在每個結果上的區域；
+ * `source: "environment"` 的結果由外部系統決定，區域是整個值域。`whenUnavailable` 引用的結果另外由呼叫端併上換成它的結果的區域（D493 之後的推得）。表有
+ * validate 的 error、編譯不出來或超過預算時沒有區域（`incomplete`）。每份索引、每個 Lifecycle 解析器、每個操作算一次。
+ */
+export function operationOutcomeRegions(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<OutcomeRegions> {
+	let byResolver = outcomeRegionCache.get(world)
+	if (!byResolver) outcomeRegionCache.set(world, byResolver = new WeakMap())
+	let byOperation = byResolver.get(lifecycles)
+	if (!byOperation) byResolver.set(lifecycles, byOperation = new Map())
+	let found = byOperation.get(operationId)
+	if (!found) byOperation.set(operationId, found = computeOutcomeRegions(world, operationId, lifecycles))
+	return found
+}
+
+async function computeOutcomeRegions(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<OutcomeRegions> {
+	const operation = world.operation(operationId)
+	if (!operation) return { status: 'incomplete', reason: `the operation ${operationId} does not resolve` }
+	const outcomes = operation.outcomes
+	const contributors = contributorsOf(world, operationId)
+	const tables: RuleTable[] = []
+	for (const contributor of contributors) tables.push(await ruleTableOf(world, lifecycles, contributor))
+	const { columns, pieces, infeasible, unchecked, incomplete } = composedPieces(world, operationId, contributors, tables)
+	const key = typeof operation.data.key === 'string' ? operation.data.key : operationId
+	if (incomplete !== undefined) return { status: 'incomplete', reason: `the outcomes of the operation ${key} cannot be composed (${incomplete})` }
+	if (unchecked) return { status: 'incomplete', reason: `a decision table anchored on the operation ${key} is not valid or does not compile (validate reports why)` }
+	const { rules, base, analyze } = composedTable(outcomes, columns, pieces, infeasible)
+	const regions = new Map<string, StoredRegion>()
+	const successes = outcomes.filter(outcome => outcome.kind === 'success')
+	/** 好幾個 `success` 時沒有表決定的輸入（缺口）：可能是任何一個 `success`（`operation.success_undecided`），每個都併上（推出的 guard 只能放寬）。 */
+	let undecided: StoredRegion = successes.length >= 2 ? [{}] : []
+	if (rules.length > 0) {
+		const composed = analyze({ ...base, hitPolicy: 'first', rules: rules.map(item => item.rule) })
+		if (!composed) return { status: 'incomplete', reason: `the composed table of the operation ${key} is too large for the box algebra budget` }
+		for (const group of composed.outputs.o ?? []) {
+			const literal = group.values[0] as Readonly<{ value?: unknown }> | undefined
+			if (group.values.length !== 1 || typeof literal?.value !== 'string') continue
+			const outcome = idOf(literal.value)
+			regions.set(outcome, [...regions.get(outcome) ?? [], ...storedRegion(group.region)])
+		}
+		if (successes.length >= 2) undecided = storedRegion(composed.gaps)
+	}
+	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
+	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
+	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions }
 }
