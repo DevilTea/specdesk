@@ -10,11 +10,11 @@ import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomai
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
 import { guardAbstraction, type GuardAbstraction } from './guard-abstraction'
-import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
+import { checkExamples, compileTableForExamples, definitionReadsLifecycle, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
-import { closureOf, compileAnchorAssume, effectCompositionFindings, ruleCompositionFindings, worldResources, type SetOfTarget } from './expression-compile'
+import { compileAnchorAssume, effectCompositionFindings, ruleCompositionFindings, worldResources, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
@@ -325,7 +325,8 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
  * 錨在操作上的 Rule 要讀操作才知道的問題（B 級；Rule 實際上已刪除時降成 warning，D257）：
  * - 效果的 `set` 改了那個結果的 `changes` 沒列的名詞（`effect.change_unlisted`，11 §7.3〔共識：D463〕）。結果所在的操作照這條 Rule 的 `effect` 錨點找；
  *   操作或結果解析不到時由錨點的兩層解析報（`anchor.operation_*`、`anchor.outcome_*`），這裡不重複報。
- * - `condition`、`permission` 錨點連到的 Predicate（和它的閉包）讀了這個操作的結果觸發的 Lifecycle 的狀態（`anchor.operation_reads_triggered_state`，
+ * - `condition`、`permission` 錨點連到的 Predicate 讀了這個操作的結果觸發的 Lifecycle 的狀態（不限寫法：閉包裡的 `{ state }`，或沿決策表的輸出、由定義算出的名詞讀到
+ *   那份 Lifecycle 的欄或狀態）（`anchor.operation_reads_triggered_state`，
  *   11 §7.3〔推得：D463、D489〕）：條件在操作之前判斷，那份 Lifecycle 的狀態由這個操作改。
  */
 function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
@@ -355,8 +356,8 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		if (data === undefined) continue
 		const triggered = new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_EVENTS_RELATION).map(reference => reference.target))
 		if (triggered.size === 0) continue
-		const read = [...closureOf(world, [anchor.predicate]).states.values()].filter(variable => triggered.has(variable.lifecycleId))
-		for (const lifecycleId of new Set(read.map(variable => variable.lifecycleId)))
+		// 不限寫法（D463 (2)）：直接讀狀態，或沿決策表的輸出、由定義算出的名詞讀到有那份 Lifecycle 的欄、讀它的狀態的上游。
+		for (const lifecycleId of [...triggered].filter(id => definitionReadsLifecycle(world, anchor.predicate!, id)).sort())
 			found.push({ level, code: 'anchor.operation_reads_triggered_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, which an outcome of that operation triggers an event of; a condition or permission is judged before the operation, so it cannot depend on a state the operation changes (11 §7.3, D463, D489).`, file: resource.file, node: resource.id })
 	}
 	return found

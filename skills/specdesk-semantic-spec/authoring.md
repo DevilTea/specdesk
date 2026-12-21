@@ -223,7 +223,7 @@ A sentence that fits no pattern usually holds two requirements, or a design deci
 - An `invariant` anchor may link a Predicate (section 7). One Predicate per anchored place (D386).
 - A Rule with no Lifecycle to anchor on is fine. Do not invent a Lifecycle to have somewhere to anchor (section 12).
 - **Rules about creating the subject** (who may create it, what forbids creating it now, such as "a token cannot create a token" or "no new tokens while the project is archived") anchor on the operation that creates it (section 10a, D463). The older way, a Rule with no anchor whose `notes` say it governs creation, is superseded.
-- **Side effects of an operation** (a counter goes up, an entry in the activity log) are `effect` Rules on that operation's success outcome (section 10a). The older way, a text Rule with a `data` anchor on the event, is superseded for anything an operation does (D463). A text Rule is still fine where an error is cheap (D306). What a screen shows around the event (a list of affected items before a confirmation) belongs to the UI spec, not to the semantic spec (D451 (4)).
+- **Side effects of an operation** (a counter goes up, an entry in the activity log) are `effect` Rules on the outcome that has them, usually the success (section 10a). The older way, a text Rule with a `data` anchor on the event, is superseded for anything an operation does (D463). A text Rule is still fine where an error is cheap (D306). What a screen shows around the event (a list of affected items before a confirmation) belongs to the UI spec, not to the semantic spec (D451 (4)).
 
 ## 10a. Operations
 
@@ -249,7 +249,7 @@ Rules anchor on an operation with `{ operationId, kind, outcome?, predicate? }` 
 | --- | --- | --- | --- |
 | `condition` | What the data must satisfy for the operation to go ahead | The failure outcome when it does not | The Predicate that must hold (or text only) |
 | `permission` | Who may do it | The failure outcome when the caller may not | The Predicate that must hold (or text only) |
-| `effect` | What the success changes | The success outcome | None: write `effects` in the Rule's `expression` |
+| `effect` | What an outcome changes | That outcome (usually the success; a failure may change nouns too, such as a count of failed attempts) | None: write `effects` in the Rule's `expression` |
 | `invariant` | What holds after an outcome | That outcome | The Predicate that must hold |
 
 `outcome` is always required. A condition or permission anchor on a success outcome, or an outcome of another operation, blocks the merge (`anchor.outcome_kind`, `anchor.outcome_missing`).

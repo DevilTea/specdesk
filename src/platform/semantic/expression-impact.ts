@@ -113,9 +113,18 @@ export function valueDigest(world: ExpressionWorld, id: string): string | undefi
 		: { kind: 'predicate', deleted: definition.deleted, predicate: element.predicate?.predicate })
 }
 
+const operationIndexes = new WeakMap<DerivedIndex, ReadonlyMap<string, DerivedIndex['resources'][number]>>()
+
+/** 索引裡的操作，依 ID（每份索引建一次）。 */
+function operationsOf(index: DerivedIndex): ReadonlyMap<string, DerivedIndex['resources'][number]> {
+	let found = operationIndexes.get(index)
+	if (!found) operationIndexes.set(index, found = new Map(index.resources.filter(item => item.kind === 'operation').map(item => [item.id, item])))
+	return found
+}
+
 /** 一個操作的「值」的 digest（見檔頭「操作」）；索引裡沒有這個操作時是 undefined。 */
 export function operationValue(index: DerivedIndex, id: string): string | undefined {
-	const resource = index.resources.find(item => item.kind === 'operation' && item.id === id)
+	const resource = operationsOf(index).get(id)
 	if (!resource) return undefined
 	const sorted = (value: unknown) => Array.isArray(value) ? [...value].map(item => canonicalJsonStringify(item ?? null)).sort() : value
 	const data = resource.data

@@ -46,6 +46,16 @@ export function stateInputKey(lifecycleId: string, member: readonly string[] | u
 	return [lifecycleId, ...(member ?? [])].join('/')
 }
 
+/**
+ * 一個狀態變數的顯示名稱：member 的 `key` 路徑，根是 FSM 時是根機器的 `key`（和決策表的 Lifecycle 欄相同，`lifecycle-check.ts` 的 `lifecycleColumnDisplay`）；
+ * 讀不到 Lifecycle 時是 {@link stateInputKey}。
+ */
+export function stateDisplay(world: ExpressionWorld, variable: Readonly<{ lifecycleId: string; member?: readonly string[] }>): string {
+	const model = world.lifecycle(variable.lifecycleId)?.model
+	if (!model) return stateInputKey(variable.lifecycleId, variable.member)
+	return variable.member === undefined || variable.member.length === 0 ? model.doc.machines[model.doc.root]?.key ?? model.doc.root : model.displayMember(variable.member)
+}
+
 /** 狀態變數編譯後的名詞名稱（不是 ID 衍生的名稱，`locate` 對它回 undefined）。 */
 function stateVariableName(lifecycleId: string, member: readonly string[] | undefined): string {
 	return `${STATE_VARIABLE_PREFIX}${[lifecycleId, ...(member ?? [])].map(id => id.replaceAll('-', '')).join('')}`
@@ -728,7 +738,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		}
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
-		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic)) }
+		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states)) }
 		const results = new Map<string, EvaluationValue>()
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
 			const id = lifecycleElementIdOfName(name)!
@@ -808,8 +818,17 @@ function inputValue(world: ExpressionWorld, type: StoredNounType, value: unknown
 }
 
 /** bedrock 的輸入診斷換回名詞 ID 和欄位的 `key`。 */
-function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnostic): Diagnostic {
+function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnostic, states: ReadonlyMap<string, StateVariable>): Diagnostic {
 	const [name, ...rest] = diagnostic.path
+	// Lifecycle 狀態（D463 (2)）：不露出編譯後的內部名稱，寫 Lifecycle 的 key（和決策表的 Lifecycle 欄同一種顯示名稱），位置是 `/states/<名稱>`。
+	const state = typeof name === 'string' ? [...states.values()].find(variable => variable.name === name) : undefined
+	if (state) {
+		const display = stateDisplay(world, state)
+		const message = diagnostic.code === 'INPUT_MISSING'
+			? `Missing the state of the Lifecycle ${display}: give it in states, keyed by ${display} like a decision table's Lifecycle column, as a state key.`
+			: diagnostic.message.replaceAll(state.name, display)
+		return { code: `expression.${diagnostic.code.toLowerCase()}`, path: jsonPointer('/states', display), message: enumMessage(world, compiledNamesToIds(message)) }
+	}
 	const nounId = typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
 	const noun = nounId ? world.noun(nounId) : undefined
 	const segments = rest.map((segment) => {

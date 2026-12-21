@@ -1245,6 +1245,8 @@ function tableIndex(world: ExpressionWorld): TableIndex {
 		if (!read) continue
 		const nouns = read.nouns
 		for (const noun of nouns) byNoun.set(noun, [...(byNoun.get(noun) ?? []), { nouns, tables }])
+		// 讀 Lifecycle 狀態的公式、Predicate 欄（D463）：比照 Lifecycle 欄，依那份 Lifecycle 查。
+		for (const state of read.states) for (const table of tables) add(direct, state.lifecycleId, table)
 		if (read.outputs.length > 0 || nouns.some(noun => definedByOf(world.noun(noun)?.data))) for (const table of tables) computed.add(table)
 	}
 	// 路徑上的 guard：條件事件的 condition 錨點和那條 Rule 的決策表的 guard（實際上已刪除的 Rule 不算）。
@@ -1326,7 +1328,7 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 		const read = closureReads(world, definition)
 		if (read === undefined) return false
 		visitingDefinitions.add(definition)
-		const result = read.nouns.every(nounGiven) && read.outputs.every(outputGiven)
+		const result = read.nouns.every(nounGiven) && read.outputs.every(outputGiven) && read.states.every(stateGiven)
 		visitingDefinitions.delete(definition)
 		return result
 	}
@@ -1335,6 +1337,8 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 		if (!definition) return nouns.has(noun)
 		return definition.kind === 'output' ? outputGiven(definition.target) : closureGiven(definition.target)
 	}
+	/** 一個 Lifecycle 狀態有沒有給：`eventPath` 那份 Lifecycle（路徑的快照），或同一個 member 的狀態欄（和 Lifecycle 欄相同）。 */
+	const stateGiven = (state: Readonly<{ lifecycleId: string; member?: readonly string[] }>): boolean => state.lifecycleId === eventPath?.lifecycleId || states.has(stateKey(state.lifecycleId, state.member))
 	const given = (column: TableInput): boolean => {
 		const source = column.source
 		if (typeof source.noun === 'string') return nounGiven(source.noun)
@@ -1363,7 +1367,7 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 	}
 	const closureTouches = (definition: string): boolean => remember(`definition:${definition}`, () => {
 		const read = closureReads(world, definition)
-		return read !== undefined && (read.nouns.some(nounTouches) || read.outputs.some(outputTouches))
+		return read !== undefined && (read.nouns.some(nounTouches) || read.outputs.some(outputTouches) || read.states.some(stateGiven))
 	})
 	const nounTouches = (noun: string): boolean => {
 		const definition = graph.computed(noun)
@@ -1381,7 +1385,8 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 	return [...found].filter(table => !table.deleted && !world.ruleDeleted(table.rule) && allGiven(table) && tableTouches(table))
 }
 
-type ClosureReads = Readonly<{ nouns: readonly string[]; outputs: readonly string[] }>
+/** `states` 是閉包讀的 Lifecycle 狀態（`{ state, in }`，D463）：每個 Lifecycle 和 member 一筆。 */
+type ClosureReads = Readonly<{ nouns: readonly string[]; outputs: readonly string[]; states: readonly Readonly<{ lifecycleId: string; member?: readonly string[] }>[] }>
 const closureReadCache = new WeakMap<ExpressionWorld, Map<string, ClosureReads | null>>()
 
 /**
@@ -1394,7 +1399,7 @@ function closureReads(world: ExpressionWorld, definition: string): ClosureReads 
 	const known = cache.get(definition)
 	if (known !== undefined) return known ?? undefined
 	const closure = closureOf(world, [definition])
-	const found = closure.problems.length > 0 ? null : { nouns: [...closure.nouns].filter(noun => !closure.typeOnly.has(noun)), outputs: [...closure.outputs] }
+	const found = closure.problems.length > 0 ? null : { nouns: [...closure.nouns].filter(noun => !closure.typeOnly.has(noun)), outputs: [...closure.outputs], states: [...closure.states.values()].map(variable => ({ lifecycleId: variable.lifecycleId, ...(variable.member ? { member: variable.member } : {}) })) }
 	cache.set(definition, found)
 	return found ?? undefined
 }
@@ -1402,8 +1407,8 @@ function closureReads(world: ExpressionWorld, definition: string): ClosureReads 
 const lifecycleReads = new WeakMap<ExpressionWorld, Map<string, boolean>>()
 
 /**
- * 一張表的輸入或一個定義的值會不會跟著 Lifecycle 的狀態變：直接有那份 Lifecycle 的欄，或沿決策表的輸出、由定義算出的名詞（D468）讀到有那份 Lifecycle 的欄的
- * 上游表。每個世界、每個起點算一次。
+ * 一張表的輸入或一個定義的值會不會跟著 Lifecycle 的狀態變：直接有那份 Lifecycle 的欄、閉包讀那份 Lifecycle 的狀態（`{ state, in }`，D463），或沿決策表的輸出、
+ * 由定義算出的名詞（D468）讀到這兩種的上游。每個世界、每個起點算一次。
  */
 function readsLifecycle(world: ExpressionWorld, start: Readonly<{ kind: 'table' | 'definition'; id: string }>, lifecycleId: string): boolean {
 	let cache = lifecycleReads.get(world)
@@ -1434,7 +1439,7 @@ function readsLifecycle(world: ExpressionWorld, start: Readonly<{ kind: 'table' 
 	const viaDefinition = (definition: string): boolean => {
 		if (!once(`definition:${definition}`)) return false
 		const read = closureReads(world, definition)
-		return read !== undefined && (read.outputs.some(upstream) || read.nouns.some(viaNoun))
+		return read !== undefined && (read.states.some(state => state.lifecycleId === lifecycleId) || read.outputs.some(upstream) || read.nouns.some(viaNoun))
 	}
 	const viaNoun = (noun: string): boolean => {
 		const computed = graph.computed(noun)
@@ -1444,6 +1449,14 @@ function readsLifecycle(world: ExpressionWorld, start: Readonly<{ kind: 'table' 
 	const result = start.kind === 'table' ? (world.decisionTable(start.id) ? viaTable(world.decisionTable(start.id)!) : false) : viaDefinition(start.id)
 	cache.set(key, result)
 	return result
+}
+
+/**
+ * 一個定義的值會不會跟著那份 Lifecycle 的狀態變（{@link readsLifecycle}，不限寫法：直接讀狀態、沿決策表的 Lifecycle 欄、輸出或由定義算出的名詞）。
+ * 錨在操作上的 condition、permission 不能讀自己觸發的 Lifecycle 的狀態（`index-contributors.ts`，D463 (2)）用這個判斷。
+ */
+export function definitionReadsLifecycle(world: ExpressionWorld, definition: string, lifecycleId: string): boolean {
+	return readsLifecycle(world, { kind: 'definition', id: definition }, lifecycleId)
 }
 
 function tableReadsLifecycle(table: WorldDecisionTable, lifecycleId: string, world: ExpressionWorld): boolean {

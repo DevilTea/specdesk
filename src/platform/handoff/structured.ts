@@ -285,10 +285,11 @@ export function handoffDefinitions(index: DerivedIndex, expansion: HandoffExpans
 	const world = indexWorld(index)
 	const listed = new Set(expansion.definitions.map(entry => entry.id))
 	const dependencies = (ids: readonly string[]) => Object.freeze([...new Set(ids)].filter(id => listed.has(id)).sort(compareCodeUnits))
+	const operations = new Map(index.resources.filter(resource => resource.kind === 'operation').map(resource => [resource.id, resource]))
 	return expansion.definitions.flatMap((entry): HandoffDefinition[] => {
 		// 操作（D463）：`key`、`title`，依賴是 `params`、`changes` 的名詞；內容用 `uri` 讀。
 		if (entry.kind === 'operation') {
-			const data = index.resources.find(resource => resource.kind === 'operation' && resource.id === entry.id)?.data
+			const data = operations.get(entry.id)?.data
 			if (!data) return []
 			const nouns = operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION).map(reference => reference.target)
 			return [Object.freeze({ ref: entry.id, kind: 'operation' as const, key: text(data.key), ...(typeof data.title === 'string' ? { title: data.title } : {}), dependencies: dependencies(nouns), uri: uriOf(entry.id), from: entry.from })]

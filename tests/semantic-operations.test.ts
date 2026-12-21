@@ -6,6 +6,7 @@ import type { JsonObject } from '../src/domain/validation'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { buildHandoffContext } from '../src/platform/handoff/context'
 import { expandHandoffScope, OPERATION_ANCHOR_RELATION } from '../src/platform/handoff/expansion'
 import { expandedDefinitionErrorScope } from '../src/platform/handoff/readiness'
 import { pinHandoff } from '../src/platform/handoff/pinned'
@@ -13,7 +14,9 @@ import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById, readSemanticNodeByKey, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
-import { listNames } from '../src/platform/semantic/expression-reads'
+import { evaluateInIndex, listNames } from '../src/platform/semantic/expression-reads'
+import { exampleRowResults } from '../src/platform/semantic/examples-check'
+import { indexExamplesContext } from '../src/platform/semantic/index-contributors'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { ruleOutcomeLabels } from '../src/server/projects/semantic-views'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -368,5 +371,129 @@ describe('focused validation equals the whole Workspace (acceptance 13)', () => 
 			const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))
 			expect(focused, file).toEqual(full.filter(item => item.file === file))
 		}
+	})
+})
+
+// review（PR #292）之後補的回歸測試。
+
+/** 交接的 G2（readiness）：`blocking` 的種類和診斷碼，以及 `unresolved.danglingLinks` 的診斷碼。 */
+async function g2(engine: Parameters<typeof indexOf>[0], scope: string) {
+	const context = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope, gitCommit: '0'.repeat(40), threads: async () => [] })
+	return { blocking: context.readiness.blocking.map(entry => [entry.kind, entry.finding.code] as const), dangling: context.unresolved.danglingLinks.map(link => link.code) }
+}
+
+describe('handoff G2 on operations (D472 (F), D110, 18 §2)', () => {
+	it('blocks a Rule in scope anchored on a soft-deleted operation', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'rule', alias: 'tmp:perm', data: permission() }])
+		expect((await g2(engine, ids['tmp:f']!)).blocking).toEqual([])
+		await softDelete(engine, 'operation', ids['tmp:op']!)
+		const found = await g2(engine, ids['tmp:f']!)
+		expect(found.blocking).toContainEqual(['danglingLink', 'anchor.operation_deleted'])
+		expect(found.dangling).toContain('anchor.operation_deleted')
+	})
+
+	it('blocks an expanded operation whose events name a soft-deleted Lifecycle, like creates', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'rule', alias: 'tmp:perm', data: permission() }])
+		await write(engine, [{ op: 'delete', id: ids['tmp:door']! }], { [ids['tmp:door']!]: await revisionOf(engine, 'lifecycle', ids['tmp:door']!) })
+		const found = await g2(engine, ids['tmp:f']!)
+		expect(found.blocking).toContainEqual(['danglingLink', 'operation.event_lifecycle_deleted'])
+		expect(found.dangling).toContain('operation.event_lifecycle_deleted')
+	})
+
+	it('lists missing operations, outcomes, Lifecycles and events as dangling links', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'rule', alias: 'tmp:perm', data: permission() }])
+		const missing = '019a0000-0000-7000-8000-00000000abcd'
+		const op = ids['tmp:op']!
+		const data = await stored(engine, 'operation', op)
+		const outcomes = data.outcomes as JsonObject[]
+		// 錨點的結果不在操作裡；操作的事件指到不存在的事件。
+		const perm = ids['tmp:perm']!
+		const rule = await stored(engine, 'rule', perm)
+		await write(engine, [
+			{ op: 'update', id: perm, data: { ...rule, anchors: [{ ...(rule.anchors as JsonObject[])[0]!, outcome: missing }] } },
+			{ op: 'update', id: op, data: { ...data, outcomes: [{ ...outcomes[0]!, events: [{ lifecycleId: ids['tmp:door'], event: missing }] }, outcomes[1]!, outcomes[2]!] } },
+		], { [perm]: await revisionOf(engine, 'rule', perm), [op]: await revisionOf(engine, 'operation', op) })
+		expect((await g2(engine, ids['tmp:f']!)).dangling).toEqual(expect.arrayContaining(['anchor.outcome_missing', 'operation.event_missing']))
+		// 操作不存在；事件的 Lifecycle 不存在。
+		await write(engine, [
+			{ op: 'update', id: perm, data: { ...rule, anchors: [{ ...(rule.anchors as JsonObject[])[0]!, operationId: missing, outcome: missing }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:other', data: { parent: ids['tmp:f'], statement: 'o', anchors: [{ operationId: op, kind: 'condition', outcome: outcomes[1]!.id }] } as never },
+			{ op: 'update', id: op, data: { ...data, outcomes: [{ ...outcomes[0]!, events: [{ lifecycleId: missing, event: missing }] }, outcomes[1]!, outcomes[2]!] } },
+		], { [perm]: await revisionOf(engine, 'rule', perm), [op]: await revisionOf(engine, 'operation', op) })
+		expect((await g2(engine, ids['tmp:f']!)).dangling).toEqual(expect.arrayContaining(['anchor.operation_missing', 'operation.event_lifecycle_missing']))
+	})
+})
+
+describe('reading the triggered Lifecycle in any form (D463 (2))', () => {
+	const doorTable = { op: 'create' as const, kind: 'rule' as const, alias: 'tmp:t', data: { parent: 'tmp:f', statement: '表', decisionTable: { key: 'doorTable', inputs: [{ lifecycleId: 'tmp:door' }], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'r1', when: { door: 'closed' }, then: { ok: true } }, { key: 'r2', then: { ok: false } }] } } }
+	const condition = (predicate: unknown) => ({ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:c', data: { parent: 'tmp:f', statement: 'c', anchors: [{ operationId: 'createToken', kind: 'condition', outcome: 'forbidden', predicate: 'via' }], expression: { predicates: { via: { predicate } } } } })
+
+	it('through a decision table output with a Lifecycle column', async () => {
+		const { engine, ids } = await workspace([doorTable, condition({ op: 'eq', args: [{ output: 'doorTable.ok' }, { literal: { type: 'boolean', value: true } }] })])
+		const file = `semantic/rules/${ids['tmp:c']}.json`
+		const full = await validate(engine)
+		expect(full.filter(item => item.file === file && item.code.startsWith('anchor.')).map(item => [item.level, item.code, item.path])).toEqual([['error', 'anchor.operation_reads_triggered_state', '/anchors/0/predicate']])
+		clearFocusedCache()
+		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))).toEqual(full.filter(item => item.file === file))
+	})
+
+	it('through a noun computed from a predicate that reads the state', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:s', data: { parent: 'tmp:f', statement: 's', expression: { predicates: { doorIsClosed: { predicate: { state: { lifecycleId: 'tmp:door' }, in: ['closed'] } } } } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:closed', data: noun('closedFlag', { type: 'boolean' }, { definedBy: { predicate: 'doorIsClosed' } }) },
+			condition({ op: 'eq', args: [{ noun: 'closedFlag' }, { literal: { type: 'boolean', value: true } }] }),
+		])
+		const file = `semantic/rules/${ids['tmp:c']}.json`
+		const full = await validate(engine)
+		expect(full.filter(item => item.file === file && item.code.startsWith('anchor.')).map(item => item.code)).toEqual(['anchor.operation_reads_triggered_state'])
+		clearFocusedCache()
+		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))).toEqual(full.filter(item => item.file === file))
+	})
+})
+
+describe('a guard in the middle of an eventPath reads the state at that step (11 §7.3〔推得：D354、D486〕)', () => {
+	it('evaluates a guard whose table reads the state through a Predicate at the guarded step, like a Lifecycle column', async () => {
+		const guarded = (inputs: unknown, when: unknown) => [
+			{ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:s', data: { parent: 'tmp:f', statement: 's', expression: { predicates: { isChecking: { predicate: { state: { lifecycleId: 'tmp:door' }, in: ['checking'] } } } } } },
+			{ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:g', data: { parent: 'tmp:f', statement: 'g', anchors: [{ lifecycleId: 'tmp:door', event: 'granted', kind: 'condition' }], decisionTable: { key: 'grantTable', inputs, outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'r1', when, then: { ok: true } }, { key: 'r2', then: { ok: false } }], guards: [{ event: 'granted', output: 'ok', values: [true] }] } } },
+			{ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:d', data: { parent: 'tmp:f', statement: 'd', anchors: [{ lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }] } },
+			// 走到 opened：granted 在 checking 時可用；最後一步不在 checking。
+			{ op: 'create' as const, kind: 'scenario' as const, alias: 'tmp:sc', data: { title: 'sc', when: ['刷卡'], then: ['門開了'], demonstrates: ['tmp:g'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'granted'] }, examples: { inputs: [], expects: ['isChecking'], rows: [{ title: 'r', source: 'requirement', values: {}, expect: { isChecking: false } }] } } },
+		]
+		for (const variant of [guarded([{ lifecycleId: 'tmp:door' }], { door: 'checking' }), guarded(['isChecking'], { isChecking: true })]) {
+			const { engine, ids } = await workspace(variant)
+			const file = `semantic/scenarios/${ids['tmp:sc']}.json`
+			expect((await validate(engine)).filter(item => item.file === file && item.kind === 'knownContradiction').map(item => item.code)).toEqual([])
+			clearDerivedIndexCache()
+			clearFocusedCache()
+			clearNameCache()
+		}
+	})
+})
+
+describe('decision tables whose Predicate column reads a state count as given by the eventPath (D380, like a Lifecycle column)', () => {
+	it('checks such a table on a row whose eventPath walks that Lifecycle', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:s', data: { parent: 'tmp:f', statement: 's', expression: { predicates: { isChecking: { predicate: { state: { lifecycleId: 'tmp:door' }, in: ['checking'] } } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:t', data: { parent: 'tmp:f', statement: 't', decisionTable: { key: 'stateTable', inputs: ['isChecking'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'r1', when: { isChecking: true }, then: { ok: true } }, { key: 'r2', then: { ok: false } }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:sc', data: { title: 'sc', when: ['刷卡'], then: ['檢查中'], demonstrates: ['tmp:s'], eventPath: { lifecycleId: 'tmp:door', events: ['open'] }, examples: { inputs: [], expects: ['isChecking'], rows: [{ title: 'r', source: 'requirement', values: {}, expect: { isChecking: true } }] } } },
+		])
+		const index = await indexOf(engine)
+		const results = await exampleRowResults(index.resources.find(item => item.id === ids['tmp:sc'])!.data, false, indexExamplesContext(index))
+		expect('rows' in results ? results.rows.map(row => row.tables) : results).toEqual([[{ table: 'stateTable', status: 'consistent' }]])
+	})
+})
+
+describe('trying out a Predicate that reads a state (evaluate_expressions)', () => {
+	it('takes the state in states keyed like a Lifecycle column, and names the Lifecycle when it is missing', async () => {
+		const { engine } = await workspace([{ op: 'create', kind: 'rule', alias: 'tmp:s', data: { parent: 'tmp:f', statement: 's', expression: { predicates: { isOpen: { predicate: { state: { lifecycleId: 'tmp:door' }, in: ['opened'] } } } } } }])
+		const index = await indexOf(engine)
+		const value = async (states: Record<string, string>) => (await evaluateInIndex(index, { definitions: ['isOpen'], inputs: {}, states })).results[0]
+		expect(await value({ door: 'opened' })).toMatchObject({ name: 'isOpen', status: 'value', value: true })
+		expect(await value({ DOOR: 'closed' })).toMatchObject({ status: 'value', value: false })
+		const missing = await evaluateInIndex(index, { definitions: ['isOpen'], inputs: {} })
+		expect(missing.diagnostics).toEqual([expect.objectContaining({ code: 'expression.input_missing', path: '/states/door' })])
+		expect(JSON.stringify(missing.diagnostics)).not.toContain('lifecycleState')
+		expect(missing.diagnostics[0]!.message).toContain('door')
 	})
 })

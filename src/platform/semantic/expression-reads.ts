@@ -9,7 +9,7 @@ import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, 
 import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { resolveOutputName } from './defined-by-key-view'
-import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
+import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, stateDisplay, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import { claimChecks, SAMPLING_VALIDATE_BUDGET, type ClaimCheck } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { exampleRowResults, type ExampleRowResult } from './examples-check'
@@ -148,7 +148,10 @@ export type EvaluationInput = Readonly<{
 	inputs?: Readonly<Record<string, unknown>>
 	/** 也算這個 Scenario 的例子表的每一列（W-03f，D364）：Scenario 的 ID。 */
 	scenario?: string
-	/** 決策表的 Lifecycle 欄的狀態：欄的顯示名稱（member 的 `key` 路徑）或欄的 ID → 狀態的 `key` 或 ID（W-03e）。 */
+	/**
+	 * 決策表的 Lifecycle 欄的狀態：欄的顯示名稱（member 的 `key` 路徑）或欄的 ID → 狀態的 `key` 或 ID（W-03e）。公式和 Predicate 讀的 Lifecycle 狀態（`{ state, in }`，D463）
+	 * 也從這裡給，key 寫同一種顯示名稱。
+	 */
 	states?: Readonly<Record<string, string>>
 	comparisons?: boolean
 }>
@@ -240,9 +243,23 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 		const extra = Object.keys(inputs).filter(id => !allowed.has(id))
 		if (extra.length > 0) return { results: [], diagnostics: extra.map(id => ({ code: 'expression.input_unexpected', path: `/${id}`, message: `${id} is not a noun these formulas, predicates and decision tables read.` })), claim: EVALUATION_CLAIM }
 	}
+	// 公式和 Predicate 讀的 Lifecycle 狀態（D463 (2)）：`states` 的 key 寫 Lifecycle 的顯示名稱（根是 FSM 時是根機器的 `key`，否則是 member 的 `key` 路徑；
+	// 和決策表的 Lifecycle 欄相同，ASCII 小寫比對）或 {@link stateInputKey}，值寫狀態的 `key` 或 ID。沒有對到的 key 照決策表的規則不理。
+	const stateValues = (definitions: readonly string[]): Record<string, unknown> => {
+		const found: Record<string, unknown> = {}
+		for (const variable of closureOf(world, definitions).states.values()) {
+			const display = stateDisplay(world, variable)
+			const written = Object.entries(input.states ?? {}).find(([key]) => key === variable.input || nameMatch(key) === nameMatch(display))?.[1]
+			if (written === undefined) continue
+			const model = world.lifecycle(variable.lifecycleId)?.model
+			found[variable.input] = variable.states.includes(written) ? written : variable.states.find(state => model?.keyOf(state) === written) ?? written
+		}
+		return found
+	}
 	const pick = (definitions: readonly string[]) => {
 		const closure = closureOf(world, definitions)
-		return tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => (closure.nouns.has(id) && !closure.typeOnly.has(id)) || closure.outputs.has(id)))
+		const nouns = tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => (closure.nouns.has(id) && !closure.typeOnly.has(id)) || closure.outputs.has(id)))
+		return { ...nouns, ...stateValues(definitions) }
 	}
 	const outcome = ids.length > 0 ? evaluateDefinitions(world, ids, pick(ids), { comparisons: input.comparisons === true }) : { ok: true as const, results: new Map<string, EvaluationValue>() }
 	if (!outcome.ok) return { results: [], diagnostics: outcome.diagnostics, claim: EVALUATION_CLAIM }
