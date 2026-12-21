@@ -27,6 +27,7 @@ import { mapStateNodes, resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { OPERATION_RESOURCE_KIND, operationFromKeyView, operationOutcomes, outcomeKeyMatch } from './operation'
+import { tableDecidesOutcome } from './operation-table'
 import { nounTypeElements, nounTypeFromKeyView, refReferences, setReferences } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
@@ -720,12 +721,12 @@ class Batch {
 				const id = aliasId ?? this.generateId()
 				if (Object.hasOwn(operation.data, 'id'))
 					throw invalid('id cannot be written in a new node.', [{ code: 'semantic.id_assigned_by_caller', path: `${at}/data/id`, message: 'The tool assigns the ID (D134); name the new node with the operation\'s alias instead.' }])
-				let options: SemanticPrepareOptions = {}
+				let options: SemanticPrepareOptions = this.pendingTableOptions(operation.kind, operation.data)
 				const data = this.keyViews(index, operation.kind, id, operation.data, undefined)
 				if (operation.kind === 'rule' && !Object.hasOwn(operation.data, 'rank')) {
 					const parent = operation.data[RULE_PARENT_FIELD]
 					// `parent` 寫錯時讓內容檢查報出來（這裡先給一個排序鍵，診斷才不會多一條「rank 是必填」）。
-					options = { rank: isUuidV7(parent) ? await this.rankAt(index, parent, operation.place ?? { last: true }, id, `${at}/place`) : rankBetween(undefined, undefined)! }
+					options = { ...options, rank: isUuidV7(parent) ? await this.rankAt(index, parent, operation.place ?? { last: true }, id, `${at}/place`) : rankBetween(undefined, undefined)! }
 				}
 				// Feature 的 `rank`（D460）：同一章裡照 `place` 配發（預設最後）；`chapter` 寫錯時讓內容檢查報出來。
 				if (operation.kind === 'feature' && !Object.hasOwn(operation.data, 'rank')) {
@@ -741,7 +742,7 @@ class Batch {
 				const working = this.editable(await this.resolve(operation.id, `${at}/id`), index)
 				if (working.kind === 'feature') rejectMainScenario(operation.data, `${at}/data`)
 				const data = this.keyViews(index, working.kind, working.id, operation.data, working)
-				const prepared = this.prepare(index, working.kind, data, working, {}, path => `${at}/data${path}`)
+				const prepared = this.prepare(index, working.kind, data, working, this.pendingTableOptions(working.kind, operation.data), path => `${at}/data${path}`)
 				this.commit(working, index, prepared.data, { index, mapPath: prepared.mapPath })
 				return { index, op: 'update', kind: working.kind, id: working.id }
 			}
@@ -1228,6 +1229,13 @@ class Batch {
 		if (Object.hasOwn(input, RULE_DECISION_TABLE_EXAMPLE_FIELD)) this.pendingTableExamples.set(id, { index, input: example })
 		else this.pendingTableExamples.delete(id)
 		return rest
+	}
+
+	/**
+	 * 寫入的 Rule 帶了決策表時（{@link keyViews} 先拿掉、整批套用之後才換）：先檢查其他欄位的時候照寫的表告訴錨點的檢查，表有沒有結果的輸出（D489 (1)）。
+	 */
+	private pendingTableOptions(kind: string, input: unknown): SemanticPrepareOptions {
+		return kind === 'rule' && isRecord(input) && Object.hasOwn(input, 'decisionTable') ? { decidesOutcome: tableDecidesOutcome(input) } : {}
 	}
 
 	/** 操作的結果 ID（照 `id` 或同 `key` 沿用）和 `whenUnavailable`（結果的 `key` 換成 ID，D463、D489）；名詞的名稱在整批套用之後換（{@link resolveKeys}）。 */
@@ -1747,12 +1755,14 @@ class Batch {
 		return found
 	}
 
-	/** 整批套用之後的名詞、Rule 和 Feature（這一批的版本優先），給公式和 Predicate 的名稱解析用。 */
+	/**
+	 * 整批套用之後的名詞、Rule、Feature 和操作（這一批的版本優先），給公式和 Predicate 的名稱解析用；操作給決策表的操作欄和結果的輸出解析 `key`（D489 (2)）。
+	 */
 	private async worldResources(): Promise<readonly WorldResource[]> {
 		const resources: WorldResource[] = []
-		for (const working of this.resources.values()) if (working.kind === 'noun' || working.kind === 'rule' || working.kind === 'feature') resources.push({ kind: working.kind, id: working.id, deleted: working.deleted, data: working.data })
+		for (const working of this.resources.values()) if (working.kind === 'noun' || working.kind === 'rule' || working.kind === 'feature' || working.kind === OPERATION_RESOURCE_KIND) resources.push({ kind: working.kind, id: working.id, deleted: working.deleted, data: working.data })
 		await this.engine.withReadLock(async () => {
-			for (const kind of ['noun', 'rule', 'feature'] as const) {
+			for (const kind of ['noun', 'rule', 'feature', OPERATION_RESOURCE_KIND] as const) {
 				const collection = this.engine.collection(kind)
 				for (const id of await collection.idsUnlocked()) {
 					if (this.resources.has(id)) continue

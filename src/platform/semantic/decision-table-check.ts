@@ -7,6 +7,7 @@ import {
 	cellProblems,
 	columnSourceKind,
 	columnSourceTarget,
+	isOutcomeType,
 	localDefinitionTypes,
 	validateDecisionTable,
 	valueProblem,
@@ -26,6 +27,7 @@ import { lifecycleDomainResolver } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { readSemanticNode, type SemanticSource } from './nodes'
 import { compiledNamesToIds, decisionScalar, isDecisionScalar, type StoredScalarType } from './noun-type'
+import { decidingOperations, OPERATION_COLUMN_DISPLAY, operationColumnOf, rowOperations } from './operation-table'
 
 /**
  * 決策表的檢查（W-03e；11 §8，D235、D241、D250、D263、D326、D343）：引用解析之後編譯成 `bedrock/decision` 的決策表（`decision-table-compile.ts`），
@@ -43,6 +45,10 @@ import { compiledNamesToIds, decisionScalar, isDecisionScalar, type StoredScalar
  * | `decision_table.state_missing` | error（Lifecycle 已軟刪除時 warning） | 儲存格的狀態不是那台 FSM 的狀態 |
  * | `decision_table.cell_type` | error | 儲存格不合欄的型別：不在來源的 enum 裡、數值欄寫了非數值、非數值欄寫了區間、端點或單一值不在格點上（範圍外的值不算） |
  * | `decision_table.value_type` | error | 輸出寫 `{ noun }` 時，`then`、`deny.values`、`guards[].values` 的值不合那個型別（包括範圍） |
+ * | `decision_table.outcome_missing` | error | 結果的輸出（`{ outcome: true }`，D489 (2)）的值不是那一列的操作的結果（`deny.values`、`guards[].values`：不是錨定的操作的結果） |
+ *
+ * 操作欄（`{ operation: true }`）的值域是這條 Rule 的 `condition`、`permission` 錨點錨定的操作，結果的輸出的值域是那些操作的結果（enum，顯示寫 `key`）。錨定的操作不存在、
+ * 種類不對時由錨點報（`anchor.operation_*`），這張表不另外報、也不編譯。
  *
  * 有 error 時不編譯（不分析）；只有 warning 時照樣分析，但儲存格寫了 Lifecycle 已經沒有的狀態時（Lifecycle 已軟刪除，只是 warning）也不編譯：那個值不在
  * bedrock 的值域裡。通過這些檢查的表編譯之後一定 define 得過（11 §8〔推得：D250、D343〕），
@@ -165,8 +171,20 @@ export async function compileForCheck(table: StoredDecisionTable, context: Decis
 		else resolved = false
 	}
 	const outputs: ResolvedOutput[] = []
+	// 結果的輸出（D489 (2)）：值域是錨定的操作的結果。
+	const deciding = decidingOperations(context.rule === undefined ? undefined : world.rule(context.rule)?.data.anchors)
+	const outcomeOutputs = new Set(table.outputs.filter(output => isOutcomeType(output.type)).map(output => output.id))
 	for (const [index, output] of table.outputs.entries()) {
 		const path = jsonPointer(jsonPointer(jsonPointer(at, 'outputs'), index), 'type')
+		if (outcomeOutputs.has(output.id)) {
+			if (deciding.length === 0 || deciding.some(id => !world.operation(id))) {
+				resolved = false
+				continue
+			}
+			const outcomes = deciding.flatMap(id => world.operation(id)!.outcomes)
+			outputs.push({ id: output.id, key: output.key, type: { type: 'enum', values: outcomes.map(outcome => ({ id: outcome.id, value: outcome.key })) }, label: value => typeof value === 'string' ? world.outcome(value)?.outcome.key ?? value : String(value) })
+			continue
+		}
 		const type = resolveOutputType(output, world, path, add)
 		if (type) outputs.push({ id: output.id, key: output.key, type, label: enumLabel })
 		else resolved = false
@@ -206,6 +224,26 @@ export async function compileForCheck(table: StoredDecisionTable, context: Decis
 	}
 	if (table.deny) values(table.deny.output, table.deny.values, position => jsonPointer(jsonPointer(jsonPointer(at, 'deny'), 'values'), position))
 	for (const [index, guard] of (table.guards ?? []).entries()) values(guard.output, guard.values, position => jsonPointer(jsonPointer(jsonPointer(jsonPointer(at, 'guards'), index), 'values'), position))
+	// 結果的輸出的值（D489 (2)）：是那一列的操作的結果（錨在好幾個操作上時每一列只對到一個操作，寫入時檢查）；`deny`、guard 是錨定的操作的結果。
+	if (outcomeOutputs.size > 0) {
+		const opColumn = operationColumnOf(table)
+		const operationKey = (id: string) => { const value = world.operation(id)?.data.key; return typeof value === 'string' ? value : id }
+		const outcomeOf = (operations: readonly string[], value: StoredValue) => operations.some(id => world.operation(id)?.outcomes.some(outcome => outcome.id === value))
+		const shown = (value: StoredValue) => typeof value === 'string' ? world.outcome(value) ? `${world.outcome(value)!.outcome.key} (an outcome of ${operationKey(world.outcome(value)!.operation)})` : value : String(value)
+		for (const [index, rule] of table.rules.entries()) {
+			const operations = rowOperations(rule.when, opColumn, deciding)
+			for (const [output, value] of Object.entries(rule.then)) {
+				if (!outcomeOutputs.has(output) || outcomeOf(operations, value)) continue
+				add('error', 'decision_table.outcome_missing', jsonPointer(jsonPointer(jsonPointer(jsonPointer(at, 'rules'), index), 'then'), output), `${shown(value)} is not an outcome of ${operations.map(operationKey).join(', ')}, the operation this rule decides; write one of its outcomes (11 §7.3, D489).`, typeof value === 'string' ? value : undefined)
+			}
+		}
+		const listed = (output: string, list: readonly StoredValue[], path: (position: number) => string) => {
+			if (!outcomeOutputs.has(output)) return
+			for (const [position, value] of list.entries()) if (!outcomeOf(deciding, value)) add('error', 'decision_table.outcome_missing', path(position), `${shown(value)} is not an outcome of the operations this Rule anchors as condition or permission (${deciding.map(operationKey).join(', ')}) (11 §7.3, D489).`, typeof value === 'string' ? value : undefined)
+		}
+		if (table.deny) listed(table.deny.output, table.deny.values, position => jsonPointer(jsonPointer(jsonPointer(at, 'deny'), 'values'), position))
+		for (const [index, guard] of (table.guards ?? []).entries()) listed(guard.output, guard.values, position => jsonPointer(jsonPointer(jsonPointer(jsonPointer(at, 'guards'), index), 'values'), position))
+	}
 	// 有 error，或儲存格寫了 Lifecycle 已經沒有的狀態（Lifecycle 已軟刪除時只是 warning）時不編譯：bedrock 的值域裡沒有那個狀態。
 	if (findings.some(finding => finding.level === 'error' || finding.code === 'decision_table.state_missing')) return { findings }
 
@@ -239,6 +277,13 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 	const kind = columnSourceKind(column.source)
 	const target = columnSourceTarget(column.source)
 	const enumLabel = (value: StoredValue) => typeof value === 'string' ? world.enumValue(value)?.value ?? value : String(value)
+	if (kind === 'operation') {
+		// 操作欄（D489 (2)）：值域是錨定的操作；錨定的操作不存在或種類不對時由錨點報，這裡不編譯。
+		const operations = decidingOperations(context.rule === undefined ? undefined : world.rule(context.rule)?.data.anchors)
+		if (operations.length === 0 || operations.some(id => !world.operation(id))) return undefined
+		const key = (id: string) => { const value = world.operation(id)?.data.key; return typeof value === 'string' ? value : id }
+		return { id: column.id, kind, target, display: OPERATION_COLUMN_DISPLAY, type: { type: 'enum', values: operations.map(id => ({ id, value: key(id) })) }, deleted: false, label: value => typeof value === 'string' ? key(value) : String(value) }
+	}
 	if (kind === 'lifecycle') {
 		const source = column.source as Readonly<{ lifecycleId: string; member?: readonly string[] }>
 		const ref: LifecycleConditionRef = source.member === undefined ? { lifecycleId: target } : { lifecycleId: target, member: source.member }
@@ -345,6 +390,7 @@ function notDecisionScalar(subject: string, type: StoredScalarType): string {
 }
 
 function describeSource(column: ResolvedColumn): string {
+	if (column.kind === 'operation') return 'the operations this Rule anchors as condition or permission'
 	return column.kind === 'lifecycle' ? `the Lifecycle ${column.target}` : `the ${column.kind} ${column.target}`
 }
 

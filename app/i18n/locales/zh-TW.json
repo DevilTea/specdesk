@@ -602,6 +602,7 @@
       "dependency_cycle": "有值經過由定義算出的名詞、公式、Predicate 或決策表繞回自己。請拆掉這個循環。",
       "anchor_assume_invalid": "錨點的假設條件不正確，請檢查形狀和引用。",
       "anchor_outcome_required": "錨在操作上的錨點要寫它對應的結果。",
+      "anchor_decided_by_table": "這條規則的決策表有操作結果的輸出，由表決定條件和權限錨點的結果；這種錨點不寫 predicate 和 outcome。",
       "effect_invalid": "效果寫錯了：要寫這條規則的某個效果錨點的結果，set 只寫名詞和它的新值。",
       "operation_outcome_duplicate": "操作裡有兩個結果的 key 或代碼相同。",
       "operation_event_duplicate": "同一個結果裡同一份 Lifecycle 的同一個事件寫了兩次。",
@@ -644,6 +645,7 @@
     },
     "decision_table": {
       "gap": "決策表沒有規則回答這些輸入。",
+      "outcome_missing": "決策表輸出的結果不是那一列的操作的結果，或那個結果已經不在操作裡。",
       "overlap": "要求唯一命中的決策表裡，有多條規則回答同樣的輸入。",
       "contradiction": "決定結果的規則對同樣的輸入給出不同的輸出。",
       "unreachable_rule": "這條規則不會命中任何可能的輸入。",
@@ -854,7 +856,12 @@
     "operation": {
       "event_lifecycle_missing": "結果觸發的事件指到不存在的 Lifecycle。",
       "event_lifecycle_deleted": "結果觸發的事件指到已刪除的 Lifecycle。",
-      "event_missing": "結果觸發的事件不在那份 Lifecycle 的公開事件裡。"
+      "event_missing": "結果觸發的事件不在那份 Lifecycle 的公開事件裡。",
+      "outcome_not_given": "沒有錨在這個操作上的條件或權限規則給出這個失敗的結果，所以操作永遠不會回這個代碼。",
+      "outcome_shadowed": "給出這個失敗結果的每一組輸入，都有排在它前面的失敗結果，所以操作永遠不會回這個結果。",
+      "success_undecided": "操作有好幾個成功的結果，卻沒有決策表決定是哪一個。",
+      "failures_overlap": "有兩條規則對同樣的輸入給出不同的失敗結果；操作回排在前面的那個。這不算矛盾。",
+      "composition_check_incomplete": "操作的結果太多或決策表太大，沒有完成合成，沒有檢查被前面蓋掉的結果和重疊的規則。"
     }
   },
   "diagnosticFallback": {

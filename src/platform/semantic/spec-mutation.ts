@@ -152,12 +152,12 @@ function boundText(bound: DecisionTableMutant['before']): string {
 	return bound.bound === 'value' ? bound.value : `${bound.bound} ${bound.value}`
 }
 
-/** 決策表的見證（每一欄的值）組成的條件：名詞、公式欄等於那個值，Predicate 欄成立或不成立。Lifecycle 的狀態欄不是名詞，不進條件。 */
+/** 決策表的見證（每一欄的值）組成的條件：名詞、公式欄等於那個值，Predicate 欄成立或不成立。Lifecycle 的狀態欄和操作欄（D489）不是名詞，不進條件。 */
 function witnessCondition(columns: readonly ResolvedColumn[], inputs: Readonly<Record<string, unknown>>): unknown {
 	const parts: unknown[] = []
 	for (const column of columns) {
 		const literal = inputs[lifecycleCompiledName(column.id)]
-		if (column.kind === 'lifecycle' || !isRecord(literal)) continue
+		if (column.kind === 'lifecycle' || column.kind === 'operation' || !isRecord(literal)) continue
 		if (column.kind === 'predicate') {
 			parts.push(literal.value === true ? { predicate: column.target } : { op: 'not', args: [{ predicate: column.target }] })
 			continue

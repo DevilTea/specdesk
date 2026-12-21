@@ -22,6 +22,7 @@ import { validateDerivedIndex } from './validate'
  * - 寫到的資源定義了名稱（名詞的 `key`，F-02）時，`nameSource` 集合（名詞）的每個檔案同樣依內容戳記快取它定義的名稱，和寫到的資源
  *   同名（比對用的名稱相同）的檔案一起讀進索引，`validation.name_duplicate` 才和整個 Workspace 的驗證相同。
  *
+ * - 寫到的資源所在的集合還標了 `followsReferrers`（操作的結果的合成，D463 (3)）時，這樣讀進來的引用方也沿它們的引用往下讀（和下一點的 `targetReferrers` 相同）。
  * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule；W-03g1 加上狀態欄的 Lifecycle 上的
  *   invariant 錨點）時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄、錨點的 Predicate）。
  * - 寫到的資源所在的集合標了 `targetReferences`（W-03g1：Scenario `demonstrates` 的 Rule 的錨點）時，經由那些關係讀進來的目標檔案，它們的指定關係的目標也一起讀
@@ -118,6 +119,8 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	const writtenContents = await snapshot.read(files)
 	// 寫到的資源裡，檢查要讀引用方的（`checksReferrers`）；寫到的資源定義的名稱（比對用的形式）。
 	const watched = new Set<string>()
+	/** 寫到的 `checksReferrers` 資源裡，引用方還要沿引用往下讀的（`followsReferrers`）。 */
+	const watchedFollowed = new Set<string>()
 	/** 寫到的資源的 `targetReferrers` 關係的目標（W-03f）。 */
 	const watchedTargets = new Set<string>()
 	const writtenNames = new Set<string>()
@@ -138,6 +141,7 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 			followed.set(reference.target, set)
 		}
 		if (found.contributor.checksReferrers === true) watched.add(found.id)
+		if (found.contributor.checksReferrers === true && found.contributor.followsReferrers === true) watchedFollowed.add(found.id)
 		for (const reference of found.extracted.references) if (found.contributor.targetReferrers?.includes(reference.relation) === true) watchedTargets.add(reference.target)
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
 		for (const element of found.extracted.elements ?? []) writtenElements.add(element.id)
@@ -205,8 +209,8 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 				if (!referrer && !sameName) continue
 				included.add(path)
 				if (value.parent !== undefined) parents.add(value.parent)
-				// 引用同一個目標的檔案（W-03f）：沿它的引用往下讀（決策表的欄引用的公式、名詞和其他 Lifecycle）。
-				if (sameTarget) {
+				// 引用同一個目標的檔案（W-03f）、引用 `followsReferrers` 資源的檔案（D463 (3)）：沿它的引用往下讀（決策表的欄引用的公式、名詞和其他 Lifecycle）。
+				if (sameTarget || (referrers && value.targets.some(target => watchedFollowed.has(target)))) {
 					for (const target of value.elementTargets ?? []) referenced.add(target)
 					for (const target of value.targets) if (!(value.elementTargets ?? []).includes(target)) for (const file of filesOf(target)) included.add(file)
 				}

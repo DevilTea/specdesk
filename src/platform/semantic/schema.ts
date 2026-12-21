@@ -1,6 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { validateAnchorsField, validateGuardAnchors, type Anchor } from './anchors'
+import { validateOperationTable } from './operation-table'
 import { decisionTableWhySlots, mapDecisionTableWhy, validateDecisionTableField, type StoredDecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
 import { validateExamplesField, validateStepValues, type StoredExamples } from './examples'
@@ -342,7 +343,15 @@ export const RULE_EXPRESSION_FIELD = 'expression'
  * 自己也要用它）；沒給時用一個固定的 ID，診斷的位置不受影響，`constrains` 指向自己不檢查。`scope`：`'storage'` 只檢查 A 級（寫入時拒絕的），
  * 預設 `'all'` 兩級都檢查（`grades.ts`，21 §4「問題的分級」，D472）。
  */
-export type SemanticValidationOptions = Readonly<{ id?: string; scope?: CheckScope }>
+export type SemanticValidationOptions = Readonly<{
+	id?: string
+	scope?: CheckScope
+	/**
+	 * Rule 的決策表有沒有結果的輸出（D489 (1)：`condition`、`permission` 錨點這時不寫 `predicate`、`outcome`）。批次寫入的決策表等整批套用之後才換成存放的形式，
+	 * 先檢查其他欄位時表還不在內容裡，由呼叫端照寫的表告訴這裡；沒給時看內容裡的表。
+	 */
+	decidesOutcome?: boolean
+}>
 
 /** Rule 自己的欄位（F-01；11 §2「Rule 檔的欄位」〔推得：D321、D324、D336〕）。 */
 function rule(issues: Issues, data: Record<string, unknown>, options: SemanticValidationOptions): void {
@@ -352,8 +361,10 @@ function rule(issues: Issues, data: Record<string, unknown>, options: SemanticVa
 	if (data.rank === undefined) issues.add('semantic.required', '/rank', 'rank is required; the tool assigns it from the position (11 §2).')
 	else if (!isRank(data.rank)) issues.add('semantic.invalid_value', '/rank', `rank is an order key of 1 to ${MAX_RANK_LENGTH} characters of 0-9, A-Z and a-z (an integer part, then a fraction not ending in 0); the tool assigns it (11 §2).`)
 	issues.list.push(...validateFragments(data.statement, '/statement', 'statement', { markedText: true }))
-	issues.list.push(...validateAnchorsField(data, ''))
+	issues.list.push(...validateAnchorsField(data, '', options.decidesOutcome))
 	issues.list.push(...validateDecisionTableField(data, '', options.scope))
+	// 決策表的操作欄、結果的輸出和錨點的對照（D489 (2)）：同一條 Rule 的欄位組合，A 級。
+	issues.list.push(...validateOperationTable(data, ''))
 	// guard 的事件不是這條 Rule 的 condition 錨點的事件：B 級，不擋寫入（D472，11 §7.3）。
 	if (checksConsistency(options.scope)) issues.list.push(...validateGuardAnchors(data, ''))
 	validateDecisionTableExample(issues, data)
