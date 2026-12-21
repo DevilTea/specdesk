@@ -1020,6 +1020,6 @@ export function typeSummary(type: StoredNounType | StoredScalarType | undefined)
 
 /** 衍生索引的資源換成 {@link ExpressionWorld} 的來源。 */
 export function worldResources(resources: Iterable<Readonly<{ kind: string; id: string; deleted: boolean; data: JsonObject; file?: string }>>): readonly WorldResource[] {
-	return [...resources].filter(resource => resource.kind === 'noun' || resource.kind === 'rule' || resource.kind === 'feature' || resource.kind === 'lifecycle' || resource.kind === 'operation')
+	return [...resources].filter(resource => resource.kind === 'noun' || resource.kind === 'rule' || resource.kind === 'feature' || resource.kind === 'lifecycle')
 }
 

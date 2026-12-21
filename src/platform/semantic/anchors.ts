@@ -5,7 +5,6 @@ import { storedPredicateIssues, storedPredicateReferences, type ExpressionRefere
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, memberPathProblem } from './lifecycle'
 import { lifecycleModelOf, publicEventPointer } from './lifecycle-model'
 import { operationOutcomes } from './operation'
-import { tableDecidesOutcome } from './operation-table'
 
 /**
  * Rule 的錨點（P1-18、F-04b；11 §7.3、§7.4、§8，21 §2、§4、§5，D95、D110、D231、D232、D235、D241、D242、D248、D250、D257、D323）。
@@ -111,9 +110,6 @@ const FIELDS = ['lifecycleId', 'operationId', 'kind', 'event', 'state', 'member'
 /** 錨在操作上的錨點的結構性引用（D463、21 §2「建模擴充新增的結構性引用」）：錨點 → 操作；兩層解析（操作和它的結果）在 {@link resolveOperationAnchors}。 */
 export const ANCHOR_OPERATION_RELATION = 'anchors.operation'
 
-/** Rule 的決策表有結果的輸出時，`condition`、`permission` 錨點寫了 `predicate` 或 `outcome`（D489 (1)，A 級）。 */
-export const ANCHOR_DECIDED_BY_TABLE = 'semantic.anchor_decided_by_table'
-
 /** `assume` 寫在不能寫的錨點上（不是 invariant，或沒有連到 Predicate）。 */
 export const ANCHOR_ASSUME_MISPLACED = 'semantic.anchor_assume_misplaced'
 /** `assume` 不是合法的 Predicate 運算式（形狀不對、引用不是 ID、巢狀太深）。 */
@@ -134,11 +130,10 @@ function anchorKey(anchor: Readonly<Record<string, unknown>>): string {
 }
 
 /**
- * Rule 選填的 `anchors` 的格式（寫入時拒絕的錯誤，11 §2、§7.3）。`holder` 是 Rule 的內容，`path` 是它的位置。`decidesOutcome` 是決策表有沒有結果的輸出
- * （批次寫入的表還沒放回內容時由呼叫端給，沒給時看 `holder.decisionTable`）。
+ * Rule 選填的 `anchors` 的格式（寫入時拒絕的錯誤，11 §2、§7.3）。`holder` 是 Rule 的內容，`path` 是它的位置。
  * 沒有寫 `anchors` 時沒有診斷。
  */
-export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, path = '', decidesOutcome?: boolean): readonly Diagnostic[] {
+export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, path = ''): readonly Diagnostic[] {
 	if (!Object.hasOwn(holder, 'anchors')) return []
 	const at = jsonPointer(path, 'anchors')
 	const list = holder.anchors
@@ -147,8 +142,6 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 	if (list.length > MAX_ANCHORS) return [{ code: 'semantic.too_many_anchors', path: at, message: `anchors has ${list.length} entries; a Rule has at most ${MAX_ANCHORS}.` }]
 	const issues: Diagnostic[] = []
 	const seen = new Set<string>()
-	// 決策表有結果的輸出時，`condition`、`permission` 錨點由那張表決定結果（D489 (1)）。
-	const decided = decidesOutcome ?? tableDecidesOutcome(holder)
 	for (const [index, item] of list.entries()) {
 		const itemAt = jsonPointer(at, index)
 		const add = (code: string, field: string, message: string) => issues.push({ code, path: field === '' ? itemAt : jsonPointer(itemAt, field), message })
@@ -161,7 +154,7 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate; an anchor on an operation has operationId, kind, outcome and predicate (11 §7.3, D489).`)
 		}
 		if (Object.hasOwn(item, 'operationId')) {
-			operationAnchorIssues(item, add, itemAt, issues, decided)
+			operationAnchorIssues(item, add, itemAt, issues)
 			if (issues.length > before) continue
 			const key = anchorKey(item)
 			if (seen.has(key)) add('semantic.duplicate_anchor', '', `This anchor (${String(item.kind)} on the operation ${String(item.operationId)}${item.outcome === undefined ? '' : ` with the outcome ${String(item.outcome)}`}) is listed more than once (D250, D489).`)
@@ -221,12 +214,12 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
  * 錨在操作上的一筆錨點的格式（寫入時拒絕，A 級；11 §7.3「錨在操作上」〔共識：D463〕，D489 (1)）：
  * - `operationId` 是操作的內部 ID；不能同時寫 `lifecycleId`、`event`、`state`、`member`。
  * - `kind` 是 `condition`、`permission`、`effect`、`invariant`；`data` 在操作上拆成 `condition` 和 `effect`。
- * - `outcome` 存結果的元素 ID。`effect`、`invariant` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。Rule 的決策表
- *   有結果的輸出（`decided`，`operation-table.ts`）時，`condition`、`permission` 的 `predicate` 和 `outcome` 都不寫，結果由那張表決定（`semantic.anchor_decided_by_table`）。
+ * - `outcome` 存結果的元素 ID。`effect`、`invariant` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。用輸出是結果的
+ *   決策表時兩者都不寫：那種決策表在建模擴充第 4 步的第二部分開放，在那之前 `condition`、`permission` 一律要寫 `outcome`。
  * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`effect` 不行（它的內文是 `expression.effects`）；`assume` 照 invariant 錨點的規則。
  * 結果是不是這個操作的、`condition`／`permission` 的結果是不是失敗的結果，要讀操作才知道，是 validate 的 B 級（{@link resolveOperationAnchors}）。
  */
-function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void, itemAt: string, issues: Diagnostic[], decided: boolean): void {
+function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void, itemAt: string, issues: Diagnostic[]): void {
 	for (const field of ['lifecycleId', 'event', 'state', 'member']) {
 		if (Object.hasOwn(item, field)) add('semantic.invalid_value', field, `An anchor names either an operation (operationId) or a Lifecycle (lifecycleId with event or state), not both; ${field} belongs to an anchor on a Lifecycle (11 §7.3, D463).`)
 	}
@@ -238,18 +231,12 @@ function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (co
 		? 'On an operation, data is split in two: whether the data is allowed is a condition, and what the outcome changes is an effect (11 §7.3, D463).'
 		: `kind is one of ${OPERATION_ANCHOR_KINDS.join(', ')} on an operation (11 §7.3, D463).`)
 	if (Object.hasOwn(item, 'outcome') && !isUuidV7(item.outcome)) add('semantic.invalid_id', 'outcome', `${JSON.stringify(item.outcome)} is not an element ID: an anchor stores the ID of the operation's outcome (D489); write_semantic_nodes also takes the outcome's key and stores the ID.`)
-	const byTable = decided && (kind === 'condition' || kind === 'permission')
-	if (byTable) {
-		for (const field of ['outcome', 'predicate']) {
-			if (Object.hasOwn(item, field)) add(ANCHOR_DECIDED_BY_TABLE, field, `This Rule's decision table has an output of operation outcomes ({ outcome: true }), which decides the outcome of its ${String(kind)} anchors; such an anchor is { operationId, kind } without predicate or outcome (11 §7.3, D489).`)
-		}
-	}
-	else if (known && !Object.hasOwn(item, 'outcome')) {
+	if (known && !Object.hasOwn(item, 'outcome')) {
 		add('semantic.anchor_outcome_required', 'outcome', kind === 'effect' || kind === 'invariant'
 			? `A ${String(kind)} anchor on an operation names the outcome it is about: { operationId, kind: "${String(kind)}", outcome } (11 §7.3, D489).`
 			: `A ${String(kind)} anchor on an operation names the failure outcome the operation returns when the Rule does not pass: { operationId, kind: "${String(kind)}", outcome, predicate? } (11 §7.3, D489).`)
 	}
-	if (Object.hasOwn(item, 'predicate') && !byTable) {
+	if (Object.hasOwn(item, 'predicate')) {
 		if (kind === 'effect') add('semantic.anchor_predicate_kind', 'predicate', 'An effect anchor links no Predicate: what the outcome changes is written in expression.effects (11 §7.3, D489).')
 		else if (!isUuidV7(item.predicate)) add('semantic.invalid_id', 'predicate', `${JSON.stringify(item.predicate)} is not an element ID: an anchor stores the ID of the Predicate it links (D324); write_semantic_nodes also takes the Predicate's name and stores the ID.`)
 	}
