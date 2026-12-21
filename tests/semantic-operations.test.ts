@@ -496,4 +496,30 @@ describe('trying out a Predicate that reads a state (evaluate_expressions)', () 
 		expect(JSON.stringify(missing.diagnostics)).not.toContain('lifecycleState')
 		expect(missing.diagnostics[0]!.message).toContain('door')
 	})
+
+	it('refuses a key that names two Lifecycles of the same name, or a state two keys name, like a decision table (decision_table.input_ambiguous)', async () => {
+		const door2 = keyViewOf({ subject: { title: '門二', summary: '第二扇門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } as never)
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door2', data: door2 },
+			{ op: 'create', kind: 'rule', alias: 'tmp:s', data: { parent: 'tmp:f', statement: 's', expression: { predicates: { both: { predicate: { op: 'all', args: [{ state: { lifecycleId: 'tmp:door' }, in: ['opened'] }, { state: { lifecycleId: 'tmp:door2' }, in: ['closed'] }] } }, firstOpen: { predicate: { state: { lifecycleId: 'tmp:door' }, in: ['opened'] } } } } } },
+		])
+		const [first, second] = [ids['tmp:door']!, ids['tmp:door2']!]
+		const index = await indexOf(engine)
+		const run = (states?: Record<string, string>, definitions = ['both']) => evaluateInIndex(index, { definitions, inputs: {}, ...(states ? { states } : {}) })
+		// 顯示名稱 door 對到兩份 Lifecycle：拒絕，不同時填給兩個。
+		const shared = await run({ door: 'opened' })
+		expect(shared.results).toEqual([])
+		expect(shared.diagnostics).toEqual([expect.objectContaining({ code: 'expression.input_ambiguous', path: '/states/door' })])
+		expect(shared.diagnostics[0]!.message).toContain(first)
+		expect(shared.diagnostics[0]!.message).toContain(second)
+		// 同一份 Lifecycle 被 ID 和顯示名稱的 key 同時指到（只讀一份，顯示名稱沒有重複）：拒絕，不取排在前面的。
+		expect((await run({ [first]: 'opened', DOOR: 'closed' }, ['firstOpen'])).diagnostics.map(item => [item.code, item.path])).toEqual([['expression.input_ambiguous', '/states/DOOR']])
+		expect((await run({ DOOR: 'opened' }, ['firstOpen'])).results).toEqual([expect.objectContaining({ name: 'firstOpen', value: true })])
+		// 用 Lifecycle ID 分開。
+		expect((await run({ [first]: 'opened', [second]: 'closed' })).results).toEqual([expect.objectContaining({ name: 'both', status: 'value', value: true })])
+		// 缺值：兩筆的位置和訊息分得出是哪一份 Lifecycle，並指出用 Lifecycle ID 給值。
+		const missing = (await run()).diagnostics
+		expect(missing.map(item => [item.code, item.path]).sort()).toEqual([['expression.input_missing', `/states/${first}`], ['expression.input_missing', `/states/${second}`]].sort())
+		for (const item of missing) expect(item.message).toMatch(new RegExp(`keyed by (${first}|${second})`, 'u'))
+	})
 })

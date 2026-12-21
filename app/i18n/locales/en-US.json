@@ -742,7 +742,8 @@
       "limit": "A formula or predicate is too large to check, so it was not checked.",
       "composition_invalid": "Formulas, predicates and nouns do not fit together: their types, currencies, units or scales differ, or they refer to each other in a cycle.",
       "reference_unresolved": "A formula or predicate has a reference that cannot be resolved, so it cannot be computed.",
-      "input_unexpected": "A value was given for a noun that these formulas and predicates do not read."
+      "input_unexpected": "A value was given for a noun that these formulas and predicates do not read.",
+      "input_ambiguous": "A state given for evaluation names more than one Lifecycle state these formulas and predicates read; key it by the Lifecycle ID."
     },
     "noun": {
       "set_of_missing": "A set noun’s of names nothing; it must name an enum noun.",

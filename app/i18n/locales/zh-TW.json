@@ -742,7 +742,8 @@
       "limit": "公式或 Predicate 太大，檢查沒有完成。",
       "composition_invalid": "公式、Predicate 和名詞組合起來不相容：型別、幣別、單位或小數位數不同，或互相引用成循環。",
       "reference_unresolved": "公式或 Predicate 有解析不到的引用，算不出來。",
-      "input_unexpected": "給了這些公式和 Predicate 沒有用到的名詞的值。"
+      "input_unexpected": "給了這些公式和 Predicate 沒有用到的名詞的值。",
+      "input_ambiguous": "試算給的狀態對到不只一個公式或 Predicate 讀的 Lifecycle 狀態，請用 Lifecycle 的 ID 指定。"
     },
     "noun": {
       "set_of_missing": "集合名詞的 of 指到不存在的東西，要指到列舉名詞。",

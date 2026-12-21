@@ -1,7 +1,7 @@
 import { formatExpressionUnit } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
-import type { Diagnostic, JsonObject } from '../../domain/validation'
+import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { matchDecisionTable } from 'bedrock/decision'
 
@@ -150,7 +150,7 @@ export type EvaluationInput = Readonly<{
 	scenario?: string
 	/**
 	 * 決策表的 Lifecycle 欄的狀態：欄的顯示名稱（member 的 `key` 路徑）或欄的 ID → 狀態的 `key` 或 ID（W-03e）。公式和 Predicate 讀的 Lifecycle 狀態（`{ state, in }`，D463）
-	 * 也從這裡給，key 寫同一種顯示名稱。
+	 * 也從這裡給，key 寫同一種顯示名稱，或 Lifecycle ID（member 時接著 `/` 和 member 的 ID 路徑，用來分開同名的兩份 Lifecycle）。
 	 */
 	states?: Readonly<Record<string, string>>
 	comparisons?: boolean
@@ -244,12 +244,21 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 		if (extra.length > 0) return { results: [], diagnostics: extra.map(id => ({ code: 'expression.input_unexpected', path: `/${id}`, message: `${id} is not a noun these formulas, predicates and decision tables read.` })), claim: EVALUATION_CLAIM }
 	}
 	// 公式和 Predicate 讀的 Lifecycle 狀態（D463 (2)）：`states` 的 key 寫 Lifecycle 的顯示名稱（根是 FSM 時是根機器的 `key`，否則是 member 的 `key` 路徑；
-	// 和決策表的 Lifecycle 欄相同，ASCII 小寫比對）或 {@link stateInputKey}，值寫狀態的 `key` 或 ID。沒有對到的 key 照決策表的規則不理。
+	// 和決策表的 Lifecycle 欄相同，ASCII 小寫比對）或 {@link stateInputKey}，值寫狀態的 `key` 或 ID。沒有對到的 key 照決策表的規則不理。比照決策表的
+	// `decision_table.input_ambiguous`：一個 key 對到兩個以上的狀態變數（兩份 Lifecycle 的顯示名稱相同）、或兩個 key 對到同一個變數時拒絕，不替呼叫端挑一個。
+	const stateVariables = [...closureOf(world, [...ids, ...columnDefinitions]).states.values()].map(variable => ({ variable, display: stateDisplay(world, variable) }))
+	const stateWritten = new Map<string, string>()
+	const ambiguousStates: string[] = []
+	for (const [key, written] of Object.entries(input.states ?? {})) {
+		const matches = stateVariables.filter(({ variable, display }) => key === variable.input || nameMatch(key) === nameMatch(display))
+		if (matches.length > 1 || (matches.length === 1 && stateWritten.has(matches[0]!.variable.input))) ambiguousStates.push(key)
+		else if (matches.length === 1) stateWritten.set(matches[0]!.variable.input, written)
+	}
+	if (ambiguousStates.length > 0) return { results: [], diagnostics: ambiguousStates.map(key => ({ code: 'expression.input_ambiguous', path: jsonPointer('/states', key), message: `In states, ${JSON.stringify(key)} names more than one Lifecycle state these formulas and predicates read, or a state another key already names (names compare ignoring case); key each state by its Lifecycle ID, followed by /<member ID path> for a member (${stateVariables.filter(({ variable, display }) => key === variable.input || nameMatch(key) === nameMatch(display)).map(({ variable, display }) => `${variable.input} for ${display}`).join('; ')}).` })), claim: EVALUATION_CLAIM }
 	const stateValues = (definitions: readonly string[]): Record<string, unknown> => {
 		const found: Record<string, unknown> = {}
 		for (const variable of closureOf(world, definitions).states.values()) {
-			const display = stateDisplay(world, variable)
-			const written = Object.entries(input.states ?? {}).find(([key]) => key === variable.input || nameMatch(key) === nameMatch(display))?.[1]
+			const written = stateWritten.get(variable.input)
 			if (written === undefined) continue
 			const model = world.lifecycle(variable.lifecycleId)?.model
 			found[variable.input] = variable.states.includes(written) ? written : variable.states.find(state => model?.keyOf(state) === written) ?? written

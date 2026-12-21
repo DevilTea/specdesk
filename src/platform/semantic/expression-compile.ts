@@ -7,6 +7,7 @@ import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { compiledNamesToIds, fieldScalarType, refReferences, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { nameMatch } from './names'
 
 /**
  * 公式和 Predicate 的編譯器（W-03d；11 §2「名詞、公式和 Predicate」〔推得：D337、D343〕、§8「編譯器都放在 specdesk」〔推得：D325、D343、
@@ -820,14 +821,16 @@ function inputValue(world: ExpressionWorld, type: StoredNounType, value: unknown
 /** bedrock 的輸入診斷換回名詞 ID 和欄位的 `key`。 */
 function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnostic, states: ReadonlyMap<string, StateVariable>): Diagnostic {
 	const [name, ...rest] = diagnostic.path
-	// Lifecycle 狀態（D463 (2)）：不露出編譯後的內部名稱，寫 Lifecycle 的 key（和決策表的 Lifecycle 欄同一種顯示名稱），位置是 `/states/<名稱>`。
+	// Lifecycle 狀態（D463 (2)）：不露出編譯後的內部名稱，寫 Lifecycle 的 key（和決策表的 Lifecycle 欄同一種顯示名稱）和 {@link stateInputKey}。位置是
+	// `/states/<名稱>`；閉包裡另一個狀態變數的顯示名稱相同（ASCII 小寫比對）時名稱分不出來，位置改寫 {@link stateInputKey}。
 	const state = typeof name === 'string' ? [...states.values()].find(variable => variable.name === name) : undefined
 	if (state) {
 		const display = stateDisplay(world, state)
+		const shared = [...states.values()].some(other => other !== state && nameMatch(stateDisplay(world, other)) === nameMatch(display))
 		const message = diagnostic.code === 'INPUT_MISSING'
-			? `Missing the state of the Lifecycle ${display}: give it in states, keyed by ${display} like a decision table's Lifecycle column, as a state key.`
-			: diagnostic.message.replaceAll(state.name, display)
-		return { code: `expression.${diagnostic.code.toLowerCase()}`, path: jsonPointer('/states', display), message: enumMessage(world, compiledNamesToIds(message)) }
+			? `Missing the state of the Lifecycle ${display} (${state.input}): give it in states, keyed by ${shared ? state.input : `${display} like a decision table's Lifecycle column, or by ${state.input}`}${shared ? ` (another Lifecycle state these read is also named ${display})` : ''}, as a state key.`
+			: diagnostic.message.replaceAll(state.name, `${display} (${state.input})`)
+		return { code: `expression.${diagnostic.code.toLowerCase()}`, path: jsonPointer('/states', shared ? state.input : display), message: enumMessage(world, compiledNamesToIds(message)) }
 	}
 	const nounId = typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
 	const noun = nounId ? world.noun(nounId) : undefined
