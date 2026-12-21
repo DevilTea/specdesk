@@ -35,7 +35,7 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   行為投影的 digest，D278）；`define()` 的 warning（未完成）和預算用完（檢查沒有完成）列 `advisory`；模型不合法是 `validate` 的 error，
  *   照 D393 擋。探索性 assertion 的 FAIL 不算矛盾（D265），診斷的種類是資訊，但 P1-25 的驗收要它列進 `advisory`，所以單獨這一種照列，
  *   項目的 `kind` 是 `information`〔推得：D265、D276、D363〕；其他資訊（整合層 lint 的提示，D296）照舊不列。遞移展開的名詞和定義
- *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容），下三點除外。
+ *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容），下四點除外。
  * - **依賴鏈上範圍外的決策表**（18 §2.1〔共識：D411〕；{@link expandedDefinitionPositions}）：只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表，
  *   表上的已知矛盾（位置在那條 Rule 的 `decisionTable` 底下）照範圍內的表列進 `blocking`，有效的豁免涵蓋時改列 `advisory`。只算這張表上的
  *   已知矛盾：表的未完成、檢查沒有完成，和那條 Rule 其他內容（公式、性質、錨點）上的診斷照舊不列〔推得：D411〕。豁免記在錨定那條 Rule 的
@@ -48,6 +48,8 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   公式自己的值域主張沒有找到反例、而範圍外展開的 Predicate 抽樣時碰到依賴的公式超出值域時，那筆 `formula.result_out_of_range` 報在 Predicate
  *   的位置（`/expression/predicates/<ID>`，`expression-sampling.ts`），也算，持有那個 Predicate 的 Rule 上的豁免照同樣的規則算；Predicate 位置上的
  *   其他診斷、性質和那條 Rule 沒有展開的公式不列〔推得：D423〕。同一條 Rule 同時持有展開的表和公式時，各個位置都算。
+ * - **展開的操作上兩個 `effect` 不一致**（〔推得：D411、D423、D486 (3)、D495〕，建模擴充第 7 步）：依賴展開帶進來的操作（D463）上的 `effect.conflict`（位置在
+ *   `/outcomes` 底下）比照上兩點列進 `blocking`，豁免記在那個操作的留言串上，照同樣的規則算。操作的其他診斷照舊不列。
  * - **展開的定義上的 B 級 error**（18 §2.1〔共識：D486 (3)〕；{@link expandedDefinitionErrorScope}）：依賴展開帶進來的名詞（說明文字 `definition` 以外的位置，D486 (4)）和範圍外的 Rule 持有的
  *   展開的決策表、公式、Predicate（它們自己的位置）上的 `validate` error，照範圍內的節點列：失效的關聯（例如 `noun.defined_by_deleted`、`noun.set_of_missing`、
  *   `expression.reference_deleted`：指到已軟刪除的定義照 D110 擋）是 `danglingLink`，其他 error（例如 `noun.defined_by_type`、循環）是 `validationError`。
@@ -203,18 +205,27 @@ const DECISION_TABLE_PATH = '/decisionTable'
 /** 超出值域的已知矛盾（`expression-sampling.ts`）：歸屬公式（D314），也可能報在發現它的 Predicate 的位置上。 */
 const FORMULA_OUT_OF_RANGE_CODE = 'formula.result_out_of_range'
 
+/** 操作的結果（`operation.ts`）和同一個結果的兩個 `effect` 不一致的已知矛盾（`operation-conclusions.ts`，D464 (2)、D495）。 */
+const OUTCOMES_PATH = '/outcomes'
+const EFFECT_CONFLICT_CODE = 'effect.conflict'
+
 /** 範圍外的 Rule 檔案裡要算已知矛盾的一個位置：`path` 本身或底下；有 `code` 時只算這個診斷碼。 */
 export type ExpandedPosition = Readonly<{ path: string; code?: string }>
 
 /**
  * 只因依賴展開才帶進來的定義（D362）裡，由範圍外的 Rule 持有的決策表（D411）、公式和 Predicate（D423）：持有它們的 Rule 的 ID → 那條 Rule 檔案裡
- * 要算的位置（依字碼排序）。決策表和公式的位置上的已知矛盾都算；Predicate 的位置上只算歸屬公式的超出值域。這些位置上的已知矛盾擋交接，
- * 記在這些 Rule 上的豁免算進來。
+ * 要算的位置（依字碼排序）。決策表和公式的位置上的已知矛盾都算；Predicate 的位置上只算歸屬公式的超出值域。展開的操作（D463）是操作的 ID → `/outcomes` 上的
+ * `effect.conflict`（D495）。這些位置上的已知矛盾擋交接，記在這些 Rule、操作上的豁免算進來。
  */
 export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): ReadonlyMap<string, readonly ExpandedPosition[]> {
 	const inScope = new Set(expansion.nodes.map(node => node.id))
 	const positions = new Map<string, Map<string, ExpandedPosition>>()
 	for (const definition of expansion.definitions) {
+		// 展開的操作（D463）：同一個結果的兩個 `effect` 不一致（`effect.conflict`，位置在 `/outcomes` 底下）〔推得：D411、D423、D486 (3)、D495〕。
+		if (definition.kind === 'operation' && !inScope.has(definition.id)) {
+			positions.set(definition.id, (positions.get(definition.id) ?? new Map()).set(OUTCOMES_PATH, { path: OUTCOMES_PATH, code: EFFECT_CONFLICT_CODE }))
+			continue
+		}
 		if (definition.holder === undefined || inScope.has(definition.holder)) continue
 		const at: ExpandedPosition | undefined = definition.kind === 'decisionTable'
 			? { path: DECISION_TABLE_PATH }
@@ -252,7 +263,7 @@ export function expandedDefinitionErrorScope(expansion: Pick<HandoffExpansion, '
 	return new Map([...scope].map(([node, paths]) => [node, paths === null ? null : [...paths].sort(compareCodeUnits)]))
 }
 
-/** 持有依賴鏈上範圍外的決策表、公式或 Predicate 的 Rule 的 ID，依字碼排序（{@link expandedDefinitionPositions}）。 */
+/** 持有依賴鏈上範圍外的決策表、公式或 Predicate 的 Rule，和展開的操作的 ID，依字碼排序（{@link expandedDefinitionPositions}）。 */
 export function expandedDefinitionHolders(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): readonly string[] {
 	return [...expandedDefinitionPositions(expansion).keys()]
 }

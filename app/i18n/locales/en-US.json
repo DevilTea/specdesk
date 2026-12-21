@@ -730,6 +730,9 @@
       "predicate_deleted": "An invariant anchor links a Predicate that is deleted.",
       "invariant_examples_empty": "No example row counts for an invariant anchor's Predicate, so the anchor is not verification evidence yet.",
       "assume_counterexample": "Some inputs satisfy the anchor's assume, but the anchor's Predicate is false.",
+      "effect_breaks_invariant": "For some inputs that select the outcome and satisfy the invariant before the operation, the outcome's effects make the invariant false.",
+      "invariant_proof_incomplete": "The invariant was not checked after the outcome's effects.",
+      "invariant_vacuous": "No valid input both selects the outcome and satisfies the invariant before the operation, so checking it after the effects checks nothing.",
       "assume_unmet": "No sampled input satisfies the anchor's assume, so its Predicate was not sampled.",
       "sampling_incomplete": "Sampling the anchor's Predicate under its assume did not finish.",
       "operation_missing": "The anchor points to an operation that does not exist.",
@@ -860,6 +863,8 @@
       "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
     },
     "effect": {
+      "conflict": "Two effects of the same outcome compute different values of the same noun for some inputs that select the outcome.",
+      "conflict_check_incomplete": "The effects of the outcome on this noun were not compared.",
       "change_unlisted": "The effect changes a noun the outcome’s changes do not list.",
       "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set."
     },

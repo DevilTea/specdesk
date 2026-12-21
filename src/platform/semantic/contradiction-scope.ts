@@ -1,5 +1,6 @@
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { anchorsOf, isOperationAnchor } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
 import { worldOutputs } from './examples-columns'
@@ -29,6 +30,9 @@ import { lifecycleTriggers } from './operation-lifecycle'
  * - **Scenario 的其他位置**（`eventPath` 走不通）：Scenario 和 `eventPath` 的 Lifecycle。
  * - **Rule**（決策表的矛盾、公式超出範圍、性質和錨點的反例）：Rule、它的公式和 Predicate、決策表、性質和錨點（Lifecycle、Predicate、
  *   `assume`）的依賴。
+ * - **錨在操作上的 invariant 的 Rule**（`effect` 之後不成立，D464 (2)、D495）：上一點，加上操作、錨在它上面的 Rule 和它們的依賴（同結果欄），和結果觸發、建立的
+ *   Lifecycle。
+ * - **操作**（同一個結果的兩個 `effect` 不一致，D464 (2)、D495）：操作、錨在它上面的 Rule 和它們的依賴，和結果觸發、建立的 Lifecycle。
  * - **Lifecycle**（必要斷言失敗）：Lifecycle 自己，加上當它 guard 的每一張決策表的依賴（W-05，11 §7.4〔共識：D405〕：guard 抽象的結論讀這些
  *   表；矛盾是不是只在 guard 之下才有，位置看不出來，照「拿不準時寧可多綁」一律算進去）。
  * - **其他節點**：那個節點自己。
@@ -110,11 +114,29 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		for (const effect of dependencies.effects) for (const reference of effectReferences(effect)) expand(reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.list ?? reference.target, nodes, seen)
 	}
 
+	/**
+	 * 結論衝突的比對（D464 (2)、D495，`operation-conclusions.ts`）讀的範圍：受測的操作的依賴，加上結果觸發、建立的 Lifecycle（`whenUnavailable` 換成的結果的區域
+	 * 讀它們的可達快照）。
+	 */
+	const conclusionNodes = (operation: string, nodes: Set<string>, seen: Set<string>): void => {
+		operationNodes(operation, nodes, seen)
+		for (const outcome of world.operation(operation)?.outcomes ?? []) {
+			for (const event of outcome.events ?? []) if (resources.has(event.lifecycleId)) nodes.add(event.lifecycleId)
+			if (outcome.creates !== undefined && resources.has(outcome.creates)) nodes.add(outcome.creates)
+		}
+	}
+
 	const compute = (resource: IndexedResource, rowId: string | undefined, columnId: string | undefined): readonly ContradictionUnit[] => {
 		const nodes = new Set<string>([resource.id])
 		const seen = new Set<string>()
 		let row: ContradictionUnit | undefined
-		if (resource.kind === 'rule') ruleNodes(resource.id, nodes, seen)
+		if (resource.kind === 'rule') {
+			ruleNodes(resource.id, nodes, seen)
+			// 錨在操作上的 invariant 在 `effect` 之後的反例（`anchor.effect_breaks_invariant`）：讀錨在同一個操作上的 Rule 和它們的依賴。
+			for (const anchor of anchorsOf(resource.data)) if (isOperationAnchor(anchor) && anchor.kind === 'invariant' && world.operation(anchor.operationId)) conclusionNodes(anchor.operationId, nodes, seen)
+		}
+		// 同一個結果的兩個 `effect` 不一致（`effect.conflict`）：操作和錨在它上面的 Rule 的依賴。
+		else if (resource.kind === 'operation') conclusionNodes(resource.id, nodes, seen)
 		else if (resource.kind === 'lifecycle') {
 			for (const guard of guardsOfLifecycle(resource.id, world)) expand(guard.table.id, nodes, seen)
 			// 由操作推出的 guard（D463 (4)）：觸發這份 Lifecycle 的事件的操作和錨在上面的 Rule。

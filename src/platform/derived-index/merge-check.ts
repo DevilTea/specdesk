@@ -44,12 +44,15 @@ export async function validateMergeResult(session: GitSession, cwd: string, inpu
  * - 任一邊有預算用完而沒查完的例子表（那個節點上帶 `example.budgetExhausted` 的 `example.evaluation_incomplete`）：那張表上的矛盾（位置在
  *   `/examples` 底下）只擋 G2，理由同抽樣的反例，比不出是不是這次造成的（D483 (3)）。同一個診斷碼的其他來源（`maxListItems`、編譯和求值的上限、
  *   決策表沒查完）是每一列決定性的上限，兩邊算出來相同，不排除。
+ * - 任一邊在同一個節點、同一個位置有抽樣預算用完而沒有檢查的結論衝突的比對（`sampling.budgetExhausted`，`operation-conclusions.ts`）：那個位置上的矛盾只擋 G2，
+ *   理由同上（D483 (3) 比照，建模擴充第 7 步）。
  */
 export function newKnownContradictions(result: readonly ValidationDiagnostic[], base: readonly ValidationDiagnostic[], indexes?: Readonly<{ result: DerivedIndex; base: DerivedIndex }>): readonly ValidationDiagnostic[] {
 	const unchecked = new Set([...result, ...base].flatMap(item => item.code === EXAMPLE_EVALUATION_INCOMPLETE && item.example?.budgetExhausted === true && item.node !== undefined ? [item.node] : []))
 	const onUncheckedTable = (item: ValidationDiagnostic) => unchecked.has(item.node!) && (item.path === '/examples' || item.path.startsWith('/examples/'))
+	const exhausted = new Set([...result, ...base].flatMap(item => item.sampling?.budgetExhausted === true && item.node !== undefined ? [`${item.node}\u0000${item.path}`] : []))
 	const counted = (item: ValidationDiagnostic) => item.kind === 'knownContradiction' && item.node !== undefined && item.sampling?.found !== 'sample'
-	const candidates = result.filter(item => counted(item) && !onUncheckedTable(item))
+	const candidates = result.filter(item => counted(item) && !onUncheckedTable(item) && !exhausted.has(`${item.node}\u0000${item.path}`))
 	const before = indexes
 		? markPreExisting(candidates, base.filter(counted), diagnosticMatchKeyIn(indexes.result), diagnosticMatchKeyIn(indexes.base))
 		: markPreExisting(candidates, base.filter(counted), diagnosticMatchKey)

@@ -17,7 +17,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { listIntegrityProblems, type IntegrityList } from './list-integrity'
-import { compiledNamesToIds, fieldScalarType, isRichType, richValueProblem, sameRichValue, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, fieldScalarType, isRichType, richValueProblem, sameRichValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
@@ -61,7 +61,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * | `example.evaluation_incomplete` | 檢查沒有完成 | 求值或決策表的檢查用完預算，或超過編譯、求值的上限（例如 list 的項目數超過 `maxListItems`） |
  * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`），after 的名詞列在結果的 `changes`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
  * | `example.effect_out_of_range` | 已知矛盾 | 操作前的值都在範圍內，`effect` 算出的操作後的值超出名詞的範圍或不符合參照完整性（D314 比照公式） |
- * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)；結構檢查在建模擴充第 7 步） |
+ * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)）；list 名詞只比兩筆都改的欄位（D495 (2)）。模型上的比對在 `operation-conclusions.ts`（`effect.conflict`），兩邊都報 |
  *
  * **受測的操作的結果和 after**（建模擴充第 5 步；11 §2、§7.4〔共識：D464、D490〕，`operation-under-test.ts`）：`when` 的 ref 指到的操作是受測的操作，
  * 例子列的輸入是操作前的值和 `params`（一般的名詞輸入欄）；`eventPath` 描述操作之前的情境，路徑上的值照 D355 不變。模型算 actual，例子列手填的值只當 expected：
@@ -78,7 +78,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * - **路徑上由操作觸發的事件**〔推得：D463 (4)、D493 (4)〕：`eventPath` 經過由操作觸發的事件時，照推出的 guard 判斷這一列在那一步的值會不會觸發它（操作的參數、
  *   只有文字的錨點投影掉）：不會是已知矛盾，缺輸入照 D381 每個事件合併成一筆未完成。
  * - **after** 跟著算出的結果：不在那個結果的 `changes` 裡的名詞等於操作前的值；在 `changes` 裡、有 `effect`（錨在這個操作、這個結果上的 `effect` 錨點所在 Rule 的
- *   `expression.effects`）的照 `effect` 算（list 名詞的 `map` 每一筆各自算），沒有 `effect` 的是「已表達、模型不可驗」。有 `definedBy` 的名詞用操作後的值重算定義
+ *   `expression.effects`）的照 `effect` 算（list 名詞的 `map` 每一筆各自算；好幾筆 `effect` 改同一個 list 時以欄位為單位合併，每個欄位取改它的 `effect`，沒有 `effect` 改的欄位照抄，D495 (2)），沒有 `effect` 的是「已表達、模型不可驗」。有 `definedBy` 的名詞用操作後的值重算定義
  *   （D468）。不符是已知矛盾（`example.mismatch`）。
  * - 決策表的操作欄（`{ operation: true }`）的值是受測的操作：給齊輸入的表（D380）和預期欄的決策照樣算。
  * - **錨在操作上的 invariant**〔推得：D327、D355、D463、D489 (1)、D455 (3)〕：`when` 是那個操作、而且算出的結果等於錨點的 `outcome` 的列落在錨定處（手填的結果不決定範圍）；
@@ -1346,6 +1346,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (effects.length === 0) return { failed: `the outcome ${record.key} lists ${shown} in its changes, and no effect computes it`, unverifiable: true }
 			const noun = world.noun(nounId)
 			let found: { value: unknown } | undefined
+			/** list 名詞已經有 `effect` 給值的欄位（key）：以欄位為單位合併（D495 (2)）。 */
+			let given: Set<string> | undefined
 			const keys = effects.map(item => exampleTargetKey.effect(item.rule, item.effect.index))
 			afterEffects.set(nounId, keys)
 			for (const item of effects) {
@@ -1356,6 +1358,20 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (applied.status === 'discarded') return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }
 				if (collect) hits.add(exampleTargetKey.effect(item.rule, item.effect.index))
 				const value = applied.values.get(nounId)
+				if (noun?.type?.type === 'list') {
+					// list 名詞以欄位為單位（D495 (2)）：只比兩個 `effect` 都改的欄位，每個欄位取改它的 `effect` 算出的值，沒有 `effect` 改的欄位照抄。
+					const fields = effectListFields(item.effect.set[nounId], noun.type)
+					if (!found || !given) {
+						found = { value }
+						given = new Set(fields)
+						continue
+					}
+					const shared = new Set([...fields].filter(field => given!.has(field)))
+					if (shared.size > 0 && !sameSchemaValue(world, noun.type, found.value, value, shared)) return { failed: `two effects of the outcome ${record.key} compute different values for ${shown} in the field${shared.size === 1 ? '' : 's'} ${[...shared].join(', ')} (${shownValue(found.value)} and ${shownValue(value)})`, conflict: true }
+					found = { value: mergeListFields(found.value, value, [...fields].filter(field => !given!.has(field))) }
+					for (const field of fields) given.add(field)
+					continue
+				}
 				if (found && noun?.type && !sameSchemaValue(world, noun.type, found.value, value)) return { failed: `two effects of the outcome ${record.key} compute different values for ${shown} (${shownValue(found.value)} and ${shownValue(value)})`, conflict: true }
 				found ??= { value }
 			}
@@ -2406,7 +2422,7 @@ export type ExampleCellValue = ExampleValue | readonly Readonly<Record<string, u
 /**
  * 兩個照名詞的 JSON Schema 寫的值相同（after 欄，D464）：數值依數學上的值，duration、instant 依秒數，集合不看順序，list 逐筆逐欄位比（順序要相同）。
  */
-function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown): boolean {
+function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown, only?: ReadonlySet<string>): boolean {
 	const scalar = (scalarType: StoredScalarType | undefined, a: unknown, b: unknown): boolean => {
 		if (isDecimalString(a) && isDecimalString(b)) return compareDecimals(a, b) === 0
 		return scalarType && isRichType(scalarType) ? sameRichValue(scalarType, a, b) : a === b
@@ -2416,6 +2432,28 @@ function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unk
 	return left.every((item, index) => {
 		const other = right[index]
 		if (!isRecord(item) || !isRecord(other)) return false
-		return type.fields.every(field => scalar(fieldScalarType(field.type, world.lists), item[field.key], other[field.key]))
+		return type.fields.every(field => (only !== undefined && !only.has(field.key)) || scalar(fieldScalarType(field.type, world.lists), item[field.key], other[field.key]))
+	})
+}
+
+/**
+ * 一筆 `effect` 對 list 名詞改的欄位（key）：`map` 的 `set` 列的欄位；不是 `map`（整個 list 一起設定）時算改了每個欄位，和任何 `map` 的 `effect` 都重疊
+ * 〔推得：D495 (2)〕。
+ */
+export function effectListFields(entry: unknown, type: StoredListType): ReadonlySet<string> {
+	if (!isRecord(entry) || entry.op !== 'map' || !isRecord(entry.set)) return new Set(type.fields.map(field => field.key))
+	const set = entry.set
+	return new Set(type.fields.filter(field => Object.hasOwn(set, field.id)).map(field => field.key))
+}
+
+/** list 名詞的操作後的值以欄位為單位合併（D495 (2)）：`base` 的每一筆照抄，`fields` 換成 `other` 同一筆的值（`map` 不改筆數，兩邊一樣長）。 */
+function mergeListFields(base: unknown, other: unknown, fields: readonly string[]): unknown {
+	if (fields.length === 0 || !Array.isArray(base) || !Array.isArray(other)) return base
+	return base.map((item, index) => {
+		const from = other[index]
+		if (!isRecord(item) || !isRecord(from)) return item
+		const copy: Record<string, unknown> = { ...item }
+		for (const field of fields) copy[field] = from[field]
+		return copy
 	})
 }

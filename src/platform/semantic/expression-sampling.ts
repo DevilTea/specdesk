@@ -45,9 +45,13 @@ export type ClaimVerdict =
 /** 一個 `if` 分支的結果（位置是存放格式裡的 JSON pointer）。 */
 export type BranchVerdict = Readonly<{ path: string; branch: 'then' | 'else'; status: 'reached' | 'unreachable' | 'unknown'; reason?: string }>
 
-export type SamplingClaim = 'range' | 'defined' | 'branch' | 'property' | 'invariant'
+/** `effect`：同一個結果的兩個 `effect` 一致（建模擴充第 7 步，`operation-conclusions.ts`）；錨在操作上的 invariant 在 `effect` 之後的證明也用 `invariant`。 */
+export type SamplingClaim = 'range' | 'defined' | 'branch' | 'property' | 'invariant' | 'effect'
 
-/** 診斷附帶的資訊：哪個主張、矛盾歸屬的定義（D355 第 3 點）、反例和建議的例子列。 */
+/**
+ * 診斷附帶的資訊：哪個主張、矛盾歸屬的定義（D355 第 3 點）、反例和建議的例子列。`budgetExhausted` 是這次 validate 的抽樣預算用完而沒有檢查（比對 merge 新造成的
+ * 已知矛盾時，同一個位置上的矛盾比不出是不是這次造成的，D483 (3)）。
+ */
 export type SamplingDetail = Readonly<{
 	claim: SamplingClaim
 	definition?: string
@@ -58,6 +62,7 @@ export type SamplingDetail = Readonly<{
 	found?: 'proof' | 'sample'
 	counts?: ExpressionSampleCounts
 	suggestion?: SuggestedExampleRow
+	budgetExhausted?: true
 }>
 
 export type SamplingFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; sampling: SamplingDetail }>

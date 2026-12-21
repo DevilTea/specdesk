@@ -17,6 +17,7 @@ import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSa
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
+import { checkOperationInvariant, invariantSubject, type ConclusionVerdict } from './operation-conclusions'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
@@ -549,6 +550,8 @@ export type InvariantExamples = Readonly<{
 	contradictions: readonly string[]
 	unchecked?: boolean
 	sampling?: AnchorSamplingVerdict
+	/** 錨在操作上的 invariant 在 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`）：沒有做（不證、預算用完）時沒有。 */
+	proof?: ConclusionVerdict
 }>
 
 /** invariant 錨點連到 Predicate 時，範圍裡的列數（依位置進來、求不出 Predicate 而被排除的不算）。0 就是範圍是空的（11 §6〔推得：D276、D327、D355〕）。 */
@@ -570,6 +573,12 @@ export const INVARIANT_EXAMPLES_ASSUMPTIONS: readonly string[] = Object.freeze([
 ])
 
 export const OPERATION_INVARIANT_ASSUMPTIONS: readonly string[] = Object.freeze([EXAMPLE_VALUES_ASSUMPTION])
+
+/**
+ * 錨在操作上的 invariant 照 `effect` 證明或抽樣時多出來的假設（D464 (2)、D495 (1)）：前提是合成選到這個結果的區域，只有文字的錨點投影掉（任何值都可能），
+ * 讀到的 Lifecycle 狀態只取可達的狀態。
+ */
+export const OPERATION_INVARIANT_PROOF_ASSUMPTION = 'The inputs are those for which the composed outcome is the anchored outcome (text-only anchors are projected out: any value is possible) and the Predicate holds before the operation; Lifecycle states read are limited to reachable ones.'
 
 /**
  * 一個錨點在 Lifecycle 欄的格子，和它是不是依據（invariant 錨點，D279）。`view` 是錨點所在的 Lifecycle（不存在時是 `undefined`）。
@@ -773,12 +782,31 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		sampling.remaining -= cost() ?? 0
 		return true
 	}
-	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點）。
+	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點，D491 (1)）。另外照 `effect` 證明（D464 (2)、D495，
+	// `operation-conclusions.ts`，和 validate 同一份結果）：證明或抽樣通過時層級升上去，有反例、或讀到兩個 `effect` 不一致的名詞（D355 (3)）時不算依據；
+	// 預算用完沒有證明時和沒抽樣的定義一樣算沒有檢查完。
+	const lifecycles = indexLifecycleResolver(index)
 	for (const anchor of indexInvariantAnchors(index).operations()) {
 		const closure = closureOf(world, [anchor.predicate])
 		const predicateKey = world.keyOf(anchor.predicate)
 		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
-		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked ? { unchecked: true } : {}) })
+		const subject = invariantSubject(world, anchor.rule, anchor.index)
+		let proof: ConclusionVerdict | undefined
+		let unproved = false
+		if (subject) {
+			const key = `operation:${anchor.key}`
+			if (!charged.has(key) && sampling.remaining <= 0) unproved = true
+			else {
+				const checked = await checkOperationInvariant(world, subject, lifecycles)
+				if (!charged.has(key)) {
+					charged.add(key)
+					sampling.remaining -= checked.cost
+				}
+				proof = checked.verdict
+			}
+		}
+		if (proof?.status === 'counterexample' || (proof?.status === 'skipped' && proof.reason === 'conflict')) contradictions.add(anchor.predicate)
+		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked || unproved ? { unchecked: true } : {}), ...(proof ? { proof } : {}) })
 	}
 	for (const anchor of indexInvariantAnchors(index).all()) {
 		const closure = closureOf(world, [anchor.predicate])
@@ -949,7 +977,16 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				// 依據：範圍裡沒有列不成立、Predicate 和它依賴的定義沒有其他已知矛盾、都檢查完（D327、D355）。
 				if (scope.violated.length > 0 || scope.contradictions.length > 0 || scope.incomplete > 0 || scope.outOfRange > 0 || scope.unchecked === true) continue
 				const excluded = scope.excluded > 0 ? ` ${scope.excluded} row(s) test the operation but cannot compute the outcome or the Predicate and are left out (D355).` : ''
-				evidence.push({ kind: 'invariant_anchor', level: 'examples', operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `Examples agree: the Predicate ${scope.predicateKey ?? scope.predicate} holds after the operation on ${scope.position} example row(s) that test it with the model giving ${place}, and the Predicate and the formulas it reads have no known contradiction (D327, D355, D464). Nothing was sampled or proved.${excluded}`, assumptions: OPERATION_INVARIANT_ASSUMPTIONS })
+				const examplesClaim = `Examples agree: the Predicate ${scope.predicateKey ?? scope.predicate} holds after the operation on ${scope.position} example row(s) that test it with the model giving ${place}, and the Predicate and the formulas it reads have no known contradiction (D327, D355, D464).`
+				// 照 `effect` 的證明（D464 (2)、D495）：範圍裡要先有例子列（D491 (1)），證明或抽樣通過時層級升上去，主張和假設寫出前提。
+				const proof = scope.proof
+				const level = proof?.status === 'proved' ? 'proved' as const : proof?.status === 'sampled' ? 'sampled' as const : 'examples' as const
+				const proofClaim = proof?.status === 'proved'
+					? ` Proved: for every valid input that selects ${place} and satisfies the Predicate before the operation, the Predicate still holds after the outcome's effects (D361, D464, D495).`
+					: proof?.status === 'sampled'
+						? ` Sampled: the Predicate still holds after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place} and satisfy it before the operation; this is sampling, not a proof (D361, D464, D495).`
+						: ' Nothing was sampled or proved.'
+				evidence.push({ kind: 'invariant_anchor', level, operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, OPERATION_INVARIANT_PROOF_ASSUMPTION] })
 				continue
 			}
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined

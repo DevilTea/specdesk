@@ -146,6 +146,17 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect(newKnownContradictions([limit, onTable], [limit])).toEqual([onTable])
 	})
 
+	// 建模擴充第 7 步（比照 D483 (3)）：任一邊在同一個節點、同一個位置有抽樣預算用完而沒做的結論衝突的比對，那個位置上的矛盾不算這次造成的；別的位置照樣算。
+	it('does not count a contradiction at a position either side ran out of sampling budget on (D483 (3), D495)', () => {
+		const conflict = contradiction({ code: 'effect.conflict', path: '/outcomes/0' })
+		const elsewhere = contradiction({ code: 'effect.conflict', path: '/outcomes/1' })
+		const skipped: ValidationDiagnostic = { level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path: '/outcomes/0', node: conflict.node!, message: 'budget', sampling: { claim: 'effect', budgetExhausted: true } }
+		expect(newKnownContradictions([conflict, elsewhere], [skipped])).toEqual([elsewhere])
+		expect(newKnownContradictions([conflict, skipped], [])).toEqual([])
+		// 沒做完、但不是預算用完：照樣算。
+		expect(newKnownContradictions([conflict], [{ ...skipped, sampling: { claim: 'effect' } }])).toEqual([conflict])
+	})
+
 	// D483 (2)：比對時例子表的列索引換成列 ID。在不符的列前面插一列通過的列，同一筆不符不算新的（merge 和 validate_change_set 的 `preExisting`）；
 	// 新插的不符列照樣是新的。診斷本身的 path 不變。
 	it('matches example rows by row ID, so a passing row inserted before a mismatch does not make it new (D483 (2))', async () => {

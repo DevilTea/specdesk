@@ -730,6 +730,9 @@
       "predicate_deleted": "不變條件錨點連到的 Predicate 已刪除。",
       "invariant_examples_empty": "沒有例子列算進不變條件錨點的 Predicate，這個錨點還不算驗證依據。",
       "assume_counterexample": "有一組輸入滿足錨點的假設條件，但錨點的 Predicate 不成立。",
+      "effect_breaks_invariant": "有一組會得到這個結果、操作前滿足不變條件的輸入，照結果的效果改完之後不變條件不成立。",
+      "invariant_proof_incomplete": "沒有檢查完結果的效果之後不變條件是否成立。",
+      "invariant_vacuous": "沒有任何合法的輸入會得到這個結果、又在操作前滿足不變條件，所以在效果之後檢查它什麼都沒檢查到。",
       "assume_unmet": "抽樣的輸入沒有一組滿足錨點的假設條件，所以沒有抽樣到 Predicate。",
       "sampling_incomplete": "錨點的 Predicate 在假設條件下的抽樣沒有做完。",
       "operation_missing": "錨點指到的操作不存在。",
@@ -860,6 +863,8 @@
       "follow_up_computed": "性質的 followUp 改了由定義算出的名詞，它不是自由的輸入。請改它的定義讀的名詞。"
     },
     "effect": {
+      "conflict": "有一組會得到這個結果的輸入，同一個結果的兩個效果把同一個名詞改成不同的值。",
+      "conflict_check_incomplete": "沒有比對完這個結果對這個名詞的效果。",
       "change_unlisted": "效果改了結果沒有列為會改的名詞。",
       "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。"
     },
