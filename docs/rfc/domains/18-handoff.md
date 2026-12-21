@@ -159,12 +159,12 @@ ImplementationContext
 
   - **證據層級**〔推得：D264、D265、D306、D312、D368〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`proved`）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`，錨點寫了 `assume` 而且抽樣沒有反例時是 `sampled`（[11](11-semantic-spec.md) §6，D368）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
   - **假設說明**加上三條〔推得：D263、D265、D312、D355〕：決策表的欄各自獨立取值，不推論公式之間的關聯（可能多報缺口，不會漏報）；「抽樣通過」不是證明；例子的值在整條事件序列上視為不變（2026-12-18 由 D464 修訂：改成「`eventPath` 上的值不變；受測的操作照 `effect` 改值」）。
-    - 現況〔實作：本分支〕：交接的假設說明和 invariant 錨點的例子一致證據都改成這一句。
+    - 現況〔實作：#296〕：交接的假設說明和 invariant 錨點的例子一致證據都改成這一句。
     - 2026-12-18 由 D463 補充：操作的結果由好幾條 Rule 合成（[11](11-semantic-spec.md) §7.4「操作的結果」），合成後的表照樣沿用「欄各自獨立取值」這一條；決策表的輸出當別的表的輸入時（D468），上游的輸出也照這一條〔共識：D463、D468〕。
   - 「結構化內容是權威」的說明擴大到公式、Predicate、決策表和例子表〔推得：D261、D312〕。
   - 2026-12-14（W-03h3）實作時的判讀〔推得：D147、D306、D330、D340、D362〕：
     - 展開的起點：範圍內 Rule 自己的公式、Predicate、決策表；它的公式、Predicate、性質、錨點的 `assume` 的引用，錨點連到的 Predicate，決策表欄的來源和輸出；範圍內 Scenario 例子表的欄和值，以及步驟文字引用到的名詞。欄位、enum 的值、決策表的輸出算到持有它的名詞、公式或決策表。依賴和 Impact 的依賴圖是同一份（[21](../cross-cutting/21-relations.md) §5，D330）。
-      - 2026-12-21 補充〔推得：D362、D463、D464、D490〕：範圍內帶例子表的 Scenario 的受測的操作（`when` 的 ref）也當成定義展開，例子列的結果和 after 由錨在它上面的 Rule 算；那些 Rule 不在範圍內時照操作的規則列參照。現況〔實作：本分支〕。
+      - 2026-12-21 補充〔推得：D362、D463、D464、D490〕：範圍內帶例子表的 Scenario 的受測的操作（`when` 的 ref）也當成定義展開，例子列的結果和 after 由錨在它上面的 Rule 算；那些 Rule 不在範圍內時照操作的規則列參照。現況〔實作：#296〕。
     - 實作的形狀：`nouns[]: { ref, key, title, uri, digest, from[], definition, type?, jsonSchema? }`；`definitions[]: { ref, kind, key, title?, holder, uri, digest, from[], text, dependencies[] }`。`analysis`（值域、證明和抽樣的結果、決策表的區域和診斷）不在摘要裡，在內容裡（`detail: full` 或用 `uri` 讀）。整份交接另外有 `assumptions[]`，是上面那三條假設說明。
     - `pinned`：名詞列節點的 digest。公式、Predicate、決策表各列一筆，帶 `holder`（持有它的 Rule）、沒有 revision，digest 取整個元素，`key`、標題改了也算變，不改成只算值〔共識：D428〕。範圍內 Rule 自己的定義也各有一筆，過期時指得出是哪一個定義。
     - 展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照，不展開它的其他內容；這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。展開的名詞不再列參照。
