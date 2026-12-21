@@ -82,6 +82,8 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   | API operation 的 `operation` → 操作，結果 → response（D463） | OpenAPI 文件 |
   | 字典的 key 的 `params` → 名詞（D470） | 字典 |
 
+  - 操作的現況〔實作：本分支〕：衍生索引的關係名稱是 `operation.params`、`operation.changes`、`operation.events`（指到 Lifecycle，事件在同一個位置的 `event` 由 validate 對那份 Lifecycle 檢查）、`operation.creates`，Rule 的錨點是 `anchor.operation`，運算式讀 Lifecycle 狀態是 `expression.state`；結果是元素（種類 `outcome`），錨點和效果的 `outcome` 指到同一個操作的結果，由 validate 檢查。`params`、`changes`、`events`、錨點清單是集合，只換順序不算修改；結果的順序有意義（合成的優先順序）〔推得：D147、D254、D463〕。`whenUnavailable` 是同一個資源裡的引用，寫入時檢查（A 級，D489 (3)）。
+
 - **Rule~~、Clause~~ 之間的文字引用**：
   - 現況〔背景〕：前一份評估在 dogfood 規格裡數到約 40 處 statement 直接寫另一條 Rule 的 UUID。這些引用沒有被解析，目標刪掉或軟刪除時沒有人知道，Impact 也算不到。
   - ~~statement 裡用 `{{ref:<內部 ID>}}` 標記引用〔共識：D243〕。~~ 2026-12-07 由 D324 修訂成下一條。
