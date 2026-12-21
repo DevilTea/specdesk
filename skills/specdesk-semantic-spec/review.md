@@ -94,7 +94,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 ### 10a. Operation outcomes and after values
 
 - Read: Scenarios whose `when` names an operation, their `outcome` and `after.<noun>` columns, and the operation's Rules (conditions, permissions, effects).
-- Check: every outcome of the operation and every effect is reached by at least one row (the example targets in `get_coverage` list them as `outcome` and `effect`). A row whose outcome matches but whose after value differs points at an effect (D455). `example.model_unverifiable` means the expectation is written but not checked by the model: a text-only effect or an outcome from outside; decide whether the effect should be written as an expression.
+- Check: every outcome of the operation is hit by at least one row (`operations` in `get_coverage` lists one target per outcome; an outcome no row hits is a coverage gap, D491) and every effect is reached (the Rule targets `outcome` and `effect`). A row whose outcome matches but whose after value differs points at an effect (D455). `example.model_unverifiable` means the expectation is written but not checked by the model: a text-only effect, a text-only condition, or an outcome from outside; decide whether it should be written as an expression. `example.effect_conflict` means two effects of the outcome disagree on a noun: fix the Rules, not the row.
 - Finding: "Row `token creating a token` expects `forbidden` and gets it, but no row reaches `created`, so the effect on `tokenCount` is never checked."
 
 ### 11. Diagnostics left unresolved

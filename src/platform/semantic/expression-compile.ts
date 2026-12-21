@@ -807,10 +807,20 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 		return { ok: false, reason: `it does not compile (${compiled.result.diagnostics.map(diagnostic => compiledNamesToIds(diagnostic.message)).join('; ')})${incomplete ? '' : '; validate reports why'}`, ...(incomplete ? { incomplete: true as const } : {}) }
 	}
 	const handle = compiled.result.data
+	// 只被 `set` 寫、沒被讀的純量名詞不是輸入（D463 (1)：`set` 給的是操作後的值）；例子表只要給 `effect` 真的讀的名詞（`map` 的 list 要讀它的項目）。
+	const written = new Set(sets.map(noun => jsonPointer(`${effect.path}/set`, noun)))
+	const reads = closureOf(world, [], references.filter(reference => !(reference.kind === 'noun' && written.has(reference.path))))
+	// bedrock 的 `followUp` 要每個改到的名詞都有操作前的值：只寫不讀的純量名詞給一個型別裡的佔位值，算出的值和它無關（不改 bedrock）。
+	const placeholders: Record<string, unknown> = {}
+	for (const noun of sets) {
+		if (reads.nouns.has(noun) && !reads.typeOnly.has(noun)) continue
+		const type = compiled.definition.nouns?.[lifecycleCompiledName(noun)]?.type
+		if (type && type.type !== 'list') placeholders[lifecycleCompiledName(noun)] = placeholderOf(type)
+	}
 	const apply = (inputs: Readonly<Record<string, unknown>>): EffectApplication => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { status: 'failed', message: issues.map(issue => issue.message).join('; ') }
-		const result = evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, converted)
+		const result = evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, { ...placeholders, ...converted })
 		if (!result.success) {
 			const missing = result.diagnostics.filter(diagnostic => diagnostic.code === 'INPUT_MISSING').flatMap(diagnostic => typeof diagnostic.path[0] === 'string' ? [lifecycleElementIdOfName(diagnostic.path[0]) ?? diagnostic.path[0]] : [])
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
@@ -821,7 +831,20 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 		const after = result.followUp ? inputsBack(world, result.followUp) : {}
 		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])) }
 	}
-	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, sets, apply }
+	return { ok: true, nouns: new Set([...reads.nouns].filter(id => !reads.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, sets, apply }
+}
+
+/** 一個純量型別裡的一個值（bedrock 的輸入寫法）：`effect` 只寫不讀的名詞的佔位值。 */
+function placeholderOf(type: Exclude<ExpressionNoun['type'], Readonly<{ type: 'list' }>>): unknown {
+	switch (type.type) {
+		case 'boolean': return false
+		case 'enum': return type.values[0]
+		case 'text': return ''
+		case 'set': return []
+		case 'duration': return type.min ?? type.max ?? 'PT0S'
+		case 'instant': return type.min ?? type.max ?? '1970-01-01T00:00:00Z'
+		default: return type.min ?? type.max ?? '0'
+	}
 }
 
 /** bedrock 的輸入（ID 衍生的名稱）換回試算輸入的寫法：名詞 ID 為 key，list 的欄位用 `key`，enum 用傳輸值。 */

@@ -19,7 +19,7 @@ import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
 import { refReferences, setReferences } from './noun-type'
 import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationOutcomes, operationReferences } from './operation'
-import { operationAnchoredRules, operationTestDependencies, operationUnderTest } from './operation-under-test'
+import { operationAnchoredRules, operationTestDependencies, operationUnderTest, type OperationLookup } from './operation-under-test'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -457,15 +457,16 @@ export function exampleRowDependencies(examples: StoredExamples, worlds: readonl
 type AnchorScopes = Readonly<{ head: InvariantAnchorIndex; headLifecycles: ReturnType<typeof indexExampleLifecycles>; base?: InvariantAnchorIndex; baseLifecycles?: ReturnType<typeof indexExampleLifecycles>; baseIndex?: DerivedIndex; sources: ReadonlySet<string>; ruleSources: ReadonlyMap<string, string> }>
 
 /**
- * Scenario 裡所有列共用、決定列怎麼檢查的部分（〔推得：D327、D330、D354、D355、D357、D383〕，21 §5）：`eventPath`、`demonstrates`（集合）、例子表的欄（輸入欄、狀態欄和
- * 預期欄，依欄 ID 當集合：只換欄的順序不算，D254、D330）。改了這些，每一列的檢查結果都可能變，所以每一列都受影響；只改標題、步驟文字或列本身不在這裡（列本身由 diff
- * 以列為單位比對，D357）。
+ * Scenario 裡所有列共用、決定列怎麼檢查的部分（〔推得：D327、D330、D354、D355、D357、D383、D490〕，21 §5）：`eventPath`、`demonstrates`（集合）、受測的操作（`when` 的 ref
+ * 指到的操作，集合；`isOperation` 看 head 和 base）、例子表的欄（輸入欄、狀態欄和預期欄，依欄 ID 當集合：只換欄的順序不算，D254、D330）。改了這些，每一列的檢查結果都
+ * 可能變，所以每一列都受影響；只改標題、不改受測的操作的步驟文字或列本身不在這裡（列本身由 diff 以列為單位比對，D357）。
  */
-function sharedExamplePart(data: JsonObject): string {
+function sharedExamplePart(data: JsonObject, isOperation: OperationLookup): string {
 	const examples = data[EXAMPLES_FIELD]
 	const demonstrates = Array.isArray(data.demonstrates) ? [...data.demonstrates].map(String).sort() : []
 	const columns = (list: unknown) => Array.isArray(list) ? list.map(column => isRecord(column) ? { id: column.id ?? null, source: column.source ?? null } : column).sort((a, b) => canonicalJsonStringify(a) < canonicalJsonStringify(b) ? -1 : canonicalJsonStringify(a) > canonicalJsonStringify(b) ? 1 : 0) : null
-	return canonicalJsonStringify({ eventPath: data.eventPath ?? null, demonstrates, inputs: isRecord(examples) ? columns(examples.inputs) : null, expects: isRecord(examples) ? columns(examples.expects) : null })
+	const operations = [...operationUnderTest(data, isOperation).operations].sort()
+	return canonicalJsonStringify({ eventPath: data.eventPath ?? null, demonstrates, operations, inputs: isRecord(examples) ? columns(examples.inputs) : null, expects: isRecord(examples) ? columns(examples.expects) : null })
 }
 
 /** 一條 Rule 在一個操作上的部分（見檔頭「受測的操作」）：錨在它上面的錨點、`expression.effects` 和決策表。 */
@@ -514,8 +515,9 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 		const before = scopes.baseIndex && scopes.sources.has(resource.id) ? scopes.baseIndex.resources.find(item => item.kind === 'scenario' && item.id === resource.id) : undefined
 		// 沒有 base（改之前先查）而且給的就是這個 Scenario：把它的內容當成改了，每一列都列出來，和給 Rule 時把定義全部當成改了對稱（D404）。
 		const given = scopes.baseIndex === undefined && scopes.sources.has(resource.id)
-		const shared = before !== undefined && sharedExamplePart(before.data) !== sharedExamplePart(resource.data) ? resource.id : undefined
-		const operation = operationUnderTest(resource.data, id => world.operation(id) ?? base?.operation(id)).id
+		const isOperation: OperationLookup = id => world.operation(id) ?? base?.operation(id)
+		const shared = before !== undefined && sharedExamplePart(before.data, isOperation) !== sharedExamplePart(resource.data, isOperation) ? resource.id : undefined
+		const operation = operationUnderTest(resource.data, isOperation).id
 		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data), operation).map(changedBy).find(item => item !== undefined) ?? (operation === undefined ? undefined : operationRuleChange(operation))
 		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head)
 		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base) : undefined

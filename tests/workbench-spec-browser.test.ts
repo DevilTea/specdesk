@@ -40,7 +40,7 @@ const ACCESS_TABLE: JsonObject = {
 /**
  * 門禁（Feature f）：r1 的 permission 錨點在門的 `open` 事件；r2 是決策表（角色 × 允許）；r3 的 invariant 錨點在門的 `opened` 狀態；r4 只有
  * 文字。訪客登記（Feature x）：x1 只有文字，放在「訪客」這一章（門禁沒有分章）。Scenario s1 示範 r1（走門的 Lifecycle），是門禁的關鍵情境；s5
- * 示範 r2（帶例子表）。Story st 的動機是門禁。
+ * 示範 r2（帶例子表）。Story st 的動機是門禁。操作 openDoor 沒有例子列測它（操作的結果目標都是缺口，D491 (2)）。
  */
 const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
@@ -58,6 +58,7 @@ const SEED: readonly SemanticOperation[] = [
 		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
 		{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'access.allowed': 'no' } },
 	] } }),
+	{ op: 'create', kind: 'operation', alias: 'tmp:openDoor', data: { key: 'openDoor', title: '開門', outcomes: [{ key: 'opened', code: 'OPENED', title: '開了', kind: 'success' }, { key: 'rejected', code: 'REJECTED', title: '拒絕', kind: 'failure' }] } },
 	{ op: 'create', kind: 'story', alias: 'tmp:st', data: { title: '管好出入口', actor: '管理員', goal: '控制誰能進門', value: '辦公室安全', motivates: ['tmp:f'] } },
 ]
 
@@ -228,8 +229,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const commitBox = (await page.locator('[data-spec-source-commit]').boundingBox())!
 			expect(sourceBox.x + sourceBox.width - (commitBox.x + commitBox.width)).toBeLessThan(48)
 			// 規格大綱（11 §6〔共識：D457、D460〕）：使用者目標區在最前面（Story 連到它推動的 Feature）；正文照章的順序是章 → Feature → Rule，
-			// 未分章在正文最後；Scenario 不在大綱裡；附錄 A 詞彙表、附錄 B 狀態模型（D363）。
-			expect(await attributes(page, '[data-spec-outline-group]', 'data-spec-outline-group')).toEqual(['goals', 'chapter', 'ungrouped', 'glossary', 'lifecycles'])
+			// 未分章在正文最後；Scenario 不在大綱裡；附錄 A 詞彙表、附錄 B 狀態模型（D363），有操作時另外有操作的附錄。
+			expect(await attributes(page, '[data-spec-outline-group]', 'data-spec-outline-group')).toEqual(['goals', 'chapter', 'ungrouped', 'glossary', 'lifecycles', 'operations'])
 			const story = page.locator(`[data-spec-outline-story="${ids.st}"]`)
 			expect(await attributes(page, `[data-spec-outline-story="${ids.st}"] [data-spec-outline-goal-feature]`, 'data-spec-outline-goal-feature')).toEqual([ids.f])
 			expect(await story.locator('[data-spec-outline-rule]').count()).toBe(0)
@@ -359,6 +360,12 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await r2.locator('[data-spec-matrix-targets]').innerText()).trim()).toBe('Example targets: Passed: 2')
 			expect((await matrix.locator(`[data-spec-matrix-row="${ids.r4}"] [data-spec-matrix-targets]`).innerText()).trim()).toBe('Text only: no target the examples can check (not modeled, or check it by hand)')
 			expect((await matrix.locator('[data-spec-matrix-targets-summary]').innerText()).trim()).toBe('Example targets: Passed: 2 · Rules with text only: 4')
+			// 操作的結果目標（D491 (2)）：摘要下面列整個 Workspace 的，沒有列命中的結果是缺口。
+			const operations = matrix.locator('[data-spec-matrix-operations]')
+			expect((await operations.locator('summary').innerText()).trim()).toBe('Operation outcome targets: 1 operations · Not hit: 2 · outcomes no row hits: 2')
+			await operations.locator('summary').click()
+			expect(await operations.locator('[data-spec-matrix-outcome]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-outcome'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['opened', 'not_hit'], ['rejected', 'not_hit']])
+			expect((await operations.locator('[data-spec-matrix-outcome="opened"]').innerText()).trim()).toBe('opened: Not hit: coverage gap')
 			expect(await r2.locator('[data-spec-matrix-target]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-target'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['decision_branch', 'passed'], ['decision_branch', 'passed']])
 			await r2.locator('[data-spec-matrix-details] summary').click()
 			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('Decision table branch admin: Expected values through it match')

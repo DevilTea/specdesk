@@ -10,6 +10,7 @@ import { expandHandoffScope } from '../src/platform/handoff/expansion'
 import { HANDOFF_ANALYSIS_ASSUMPTIONS } from '../src/platform/handoff/structured'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
 import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, type CoverageReport } from '../src/platform/semantic/coverage'
 import { examplesOf } from '../src/platform/semantic/examples'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
@@ -19,6 +20,7 @@ import { EXAMPLE_ROW_KIND, PRODUCT_IMPACT_POLICY } from '../src/product/workspac
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, refusal, revisionOf, stored, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
+import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
 
 // 驗收依據（建模擴充第 5 步「例子表的結果和 after」，docs/plan/phase-1.md；11 §2「例子表」、§6、§7.4〔共識：D464 (1)、D490〕；D455、D463 (3)、D468、D472、D489 (1)、D355 (2)；
@@ -351,5 +353,278 @@ describe('Gherkin export (acceptance 9)', () => {
 		expect(content).toContain('Then 結果是 FORBIDDEN')
 		// 受測的操作照引用的顯示（title）。
 		expect(content).toContain('When 呼叫 建立 token')
+	})
+})
+
+// PR #296 review（2026-12-21）：驗收依據 11 §2「受測的操作和結果」的判讀和現況、§6 的 D491、21 §5 的 Scenario 共用部分；
+// D463 (1)(3)、D464 (2)、D377、D490 (2)、D455 (3)、D489 (1)、D491 (1)(2)、D476 (C)、D314、D487。
+describe('PR #296 review: effects, names, Impact and diagnostics', () => {
+	it('computes the after value of a constant effect without the noun\'s value before (D455 "merge conflict keeps the draft")', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:conflict', data: noun('hasConflict', { type: 'boolean' }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:draft', data: noun('draftKept', { type: 'boolean' }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:quota', data: noun('quota', { type: 'integer', min: '0', max: '9' }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:step', data: noun('lastStep', { type: 'integer', min: '0', max: '9' }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:merge', data: { key: 'mergeChangeSet', title: '合併變更集', outcomes: [outcome('merged', 'success', { changes: ['draftKept', 'lastStep'] }), outcome('conflict', 'failure', { changes: ['draftKept'] })] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:noConflict', data: { parent: 'tmp:f', statement: '有衝突時不能合併。', anchors: [{ operationId: 'mergeChangeSet', kind: 'condition', outcome: 'conflict', predicate: 'clean' }], expression: { predicates: { clean: { predicate: { op: 'eq', args: [{ noun: 'hasConflict' }, bool(false)] } } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:keep', data: { parent: 'tmp:f', statement: '合併遇到衝突時草稿保留；合併之後草稿不留，記下配額。', anchors: [{ operationId: 'mergeChangeSet', kind: 'effect', outcome: 'conflict' }, { operationId: 'mergeChangeSet', kind: 'effect', outcome: 'merged' }], expression: { effects: [
+				{ outcome: 'conflict', set: { draftKept: bool(true) } },
+				{ outcome: 'merged', set: { draftKept: bool(false), lastStep: { op: 'add', args: [{ noun: 'quota' }, int('0')] } } },
+			] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:m', data: { title: '合併遇到衝突', given: ['有 {{ref:hasConflict}}'], when: ['使用者 {{ref:mergeChangeSet}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:noConflict'], examples: { inputs: ['hasConflict', 'quota'], expects: [{ outcome: true }, { after: 'draftKept' }, { after: 'lastStep' }], rows: [
+				{ title: '衝突', source: 'requirement', values: { hasConflict: true, quota: '3' }, expect: { outcome: 'conflict', 'after.draftKept': true } },
+				{ title: '沒有衝突', source: 'requirement', values: { hasConflict: false, quota: '3' }, expect: { outcome: 'merged', 'after.draftKept': false, 'after.lastStep': '3' } },
+			] } } },
+		])
+		// `draftKept`、`lastStep` 都不是輸入欄：`effect` 只寫不讀，不需要它們操作前的值。
+		expect(await rowStatuses(engine, ids['tmp:m']!)).toEqual([
+			{ 'outcome': ['consistent', 'conflict'], 'after.draftKept': ['consistent', true] },
+			{ 'outcome': ['consistent', 'merged'], 'after.draftKept': ['consistent', false], 'after.lastStep': ['consistent', '3'] },
+		])
+		expect(pick(await validate(engine), ['example.'])).toEqual([])
+	})
+
+	it('reads an after column back by ID when its display name collides, and writes it back unchanged (D377, D490 (2))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:t', data: { parent: 'tmp:f', statement: '表。', decisionTable: { key: 'after', inputs: ['callerIsToken'], outputs: [{ key: 'tokenCount', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [
+				{ key: 'y', when: { callerIsToken: true }, then: { tokenCount: true } }, { key: 'n', when: { callerIsToken: false }, then: { tokenCount: false } },
+			] } } },
+		])
+		const base = { ...scenario([]), demonstrates: [ids['tmp:perm']] }
+		// 兩欄都用名稱寫：都是 `after.tokenCount`，兩欄都拒絕。
+		const byName = await refusal(write(engine, [{ op: 'create', kind: 'scenario', data: { ...base, examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens'], expects: [{ outcome: true }, { after: 'tokenCount' }, { output: 'after.tokenCount' }], rows: [
+			{ title: 'a', source: 'requirement', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { outcome: 'created' } },
+		] } } }]))
+		expect(byName).toEqual([['semantic.examples_invalid', '/operations/0/data/examples/expects/1'], ['semantic.examples_invalid', '/operations/0/data/examples/expects/2']])
+		const outputId = (((await stored(engine, 'rule', ids['tmp:t']!)).decisionTable as JsonObject).outputs as JsonObject[])[0]!.id as string
+		const [A, B, C] = ['019b0000-0000-7000-8000-000000000001', '019b0000-0000-7000-8000-000000000002', '019b0000-0000-7000-8000-000000000003']
+		const written = await write(engine, [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...base, examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens'], expects: [{ id: A, source: { outcome: true } }, { id: B, source: { after: ids['tmp:count'] } }, { id: C, source: { output: outputId } }], rows: [
+			{ title: 'a', source: 'requirement', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { outcome: 'created', [B]: '1', [C]: false } },
+		] } } }])
+		const id = written.aliases['tmp:s']!
+		const data = await stored(engine, 'scenario', id)
+		const shown = (await readSemanticNodeById(engine, id)).view!.node.data as JsonObject
+		expect(((shown.examples as JsonObject).expects as JsonObject[]).map(column => column.source)).toEqual([{ outcome: true }, { after: ids['tmp:count'] }, { output: outputId }])
+		await write(engine, [{ op: 'update', id, data: shown }], { [id]: await revisionOf(engine, 'scenario', id) })
+		expect(await stored(engine, 'scenario', id)).toEqual(data)
+		expect(pick(await validate(engine), ['example.'])).toEqual([])
+	})
+
+	it('refuses only the other column written by name when a noun is also named outcome; by ID it writes, reads back by ID, and survives a rename (11 §7.3 precedent)', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'noun', alias: 'tmp:o', data: noun('outcome', { type: 'boolean' }) }])
+		const base = { ...scenario([]), demonstrates: [ids['tmp:perm']] }
+		const byName = await refusal(write(engine, [{ op: 'create', kind: 'scenario', data: { ...base, examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens', 'outcome'], expects: [{ outcome: true }], rows: [
+			{ title: 'a', source: 'requirement', values: { callerIsToken: false, tokenCount: '0', tokens: [], outcome: true }, expect: { outcome: 'created' } },
+		] } } }]))
+		// 結果欄沒有 ID 寫法，不在拒絕裡；用名稱寫的名詞欄拒絕（格子寫顯示名稱分不出是哪一欄，另外報）。
+		expect(byName.filter(([code]) => code === 'semantic.examples_invalid')).toEqual([['semantic.examples_invalid', '/operations/0/data/examples/inputs/3']])
+		const [A, B] = ['019b0000-0000-7000-8000-00000000000a', '019b0000-0000-7000-8000-00000000000b']
+		const written = await write(engine, [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...base, then: [`結果是 {{value:${B}}}`], examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens', { id: A, source: { noun: ids['tmp:o'] } }], expects: [{ id: B, source: { outcome: true } }], rows: [
+			{ title: 'a', source: 'requirement', values: { callerIsToken: false, tokenCount: '0', tokens: [], [A]: true }, expect: { [B]: 'created' } },
+		] } } }])
+		const id = written.aliases['tmp:s']!
+		const data = await stored(engine, 'scenario', id)
+		const shown = (await readSemanticNodeById(engine, id)).view!.node.data as JsonObject
+		const examples = shown.examples as JsonObject
+		expect((examples.rows as JsonObject[])[0]!.expect).toEqual({ [B]: 'created' })
+		expect(((examples.rows as JsonObject[])[0]!.values as JsonObject)[A]).toBe(true)
+		await write(engine, [{ op: 'update', id, data: shown }], { [id]: await revisionOf(engine, 'scenario', id) })
+		expect(await stored(engine, 'scenario', id)).toEqual(data)
+		expect(pick(await validate(engine), ['example.'])).toEqual([])
+
+		// 名詞之後才改名成 `outcome`：讀回改寫 ID，原樣寫回存的內容不變。
+		const { engine: second, ids: secondIds } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:o', data: noun('outcomeFlag', { type: 'boolean' }) },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario([]), examples: { inputs: ['callerIsToken', 'tokenCount', 'outcomeFlag'], expects: [{ outcome: true }], rows: [
+				{ title: 'a', source: 'requirement', values: { callerIsToken: false, tokenCount: '0', outcomeFlag: true }, expect: { outcome: 'created' } },
+			] } } },
+		])
+		const flag = secondIds['tmp:o']!
+		const flagData = await stored(second, 'noun', flag)
+		await write(second, [{ op: 'update', id: flag, data: { ...flagData, key: 'outcome' } }], { [flag]: await revisionOf(second, 'noun', flag) })
+		const sid = secondIds['tmp:s']!
+		const before = await stored(second, 'scenario', sid)
+		const view = (await readSemanticNodeById(second, sid)).view!.node.data as JsonObject
+		const viewExamples = view.examples as JsonObject
+		const stepsAndExamples = examplesOf(before)!
+		expect((viewExamples.inputs as JsonObject[])[2]).toEqual({ id: stepsAndExamples.inputs[2]!.id, source: { noun: flag } })
+		expect(Object.keys((viewExamples.rows as JsonObject[])[0]!.expect as JsonObject)).toEqual([stepsAndExamples.expects[0]!.id])
+		await write(second, [{ op: 'update', id: sid, data: view }], { [sid]: await revisionOf(second, 'scenario', sid) })
+		expect(await stored(second, 'scenario', sid)).toEqual(before)
+	})
+
+	it('lists every row when when names a different operation (21 §5, D490)', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario(ROWS, { then: ['看到結果'], examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens'], expects: [], rows: ROWS.map(row => ({ title: row.title, source: 'requirement', values: row.values, expect: {} })) } }) }])
+		const id = ids['tmp:s']!
+		const before = await indexOf(engine)
+		const data = await stored(engine, 'scenario', id)
+		const when = JSON.parse(JSON.stringify(data.when).replaceAll(ids['tmp:op']!, ids['tmp:other']!))
+		await write(engine, [{ op: 'update', id, data: { ...data, when } }], { [id]: await revisionOf(engine, 'scenario', id) })
+		const affected = computeImpact(await indexOf(engine), [id], PRODUCT_IMPACT_POLICY, new Set(), before).filter(node => node.kind === EXAMPLE_ROW_KIND)
+		expect(affected.map(node => node.id).sort()).toEqual(examplesOf(data)!.rows.map(row => row.id).sort())
+		// 只改步驟的文字、指到的操作不變：列不受影響。
+		const base2 = await indexOf(engine)
+		const again = await stored(engine, 'scenario', id)
+		const reworded = JSON.parse(JSON.stringify(again.when).replace('呼叫 ', '再呼叫 '))
+		await write(engine, [{ op: 'update', id, data: { ...again, when: reworded } }], { [id]: await revisionOf(engine, 'scenario', id) })
+		expect(computeImpact(await indexOf(engine), [id], PRODUCT_IMPACT_POLICY, new Set(), base2).filter(node => node.kind === EXAMPLE_ROW_KIND)).toEqual([])
+	})
+
+	it('lists the rows of an anchored Rule when Impact has no base', async () => {
+		const { engine, ids } = await workspace()
+		const rows = examplesOf(await stored(engine, 'scenario', ids['tmp:s']!))!.rows.map(row => row.id).sort()
+		const head = await indexOf(engine)
+		for (const rule of ['tmp:fx', 'tmp:room']) expect(computeImpact(head, [ids[rule]!], PRODUCT_IMPACT_POLICY).filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => node.id).sort()).toEqual(rows)
+	})
+
+	it('reports two effects of an outcome that disagree as a known contradiction (D464 (2))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx2', data: { parent: 'tmp:f', statement: '另一個效果。', anchors: [{ operationId: 'createToken', kind: 'effect', outcome: 'created' }], expression: { effects: [{ outcome: 'created', set: { tokenCount: { op: 'add', args: [{ noun: 'tokenCount' }, int('2')] } } }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario([{ ...ROWS[0]!, expect: { outcome: 'created', 'after.tokenCount': '1' } }]) },
+		])
+		const file = `semantic/scenarios/${ids['tmp:s']}.json`
+		const found = pick(await validate(engine), ['example.']).filter(item => item[1] !== 'example.invariant_out_of_scope')
+		expect(found.map(([level, code, at, path]) => [level, code, at, path.split('/').slice(0, 4).join('/')])).toEqual([['advisory', 'example.effect_conflict', file, '/examples/rows/0']])
+		expect(withoutLifecycleChecks(await validate(engine)).find(item => item.code === 'example.effect_conflict')).toMatchObject({ kind: 'knownContradiction' })
+		expect((await rowStatuses(engine, ids['tmp:s']!))[0]!['after.tokenCount']![0]).toBe('notEvaluable')
+	})
+
+	it('keeps the value of a noun no outcome changes even when the outcome cannot be computed (D463 (1))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:region', data: noun('region', { type: 'text' }) },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario([]), examples: { inputs: ['tokenCount', 'region'], expects: [{ outcome: true }, { after: 'region' }], rows: [
+				{ title: '不知道呼叫者', source: 'requirement', values: { tokenCount: '0', region: 'tw' }, expect: { outcome: 'created', 'after.region': 'tw' } },
+			] } } },
+		])
+		const statuses = await rowStatuses(engine, ids['tmp:s']!)
+		// 沒給 `callerIsToken`，結果求不出；`region` 沒有任何結果改它，after 照樣是操作前的值。
+		expect(statuses[0]!['outcome']![0]).toBe('notEvaluable')
+		expect(statuses[0]!['after.region']).toEqual(['consistent', 'tw'])
+	})
+
+	it('treats an outcome left open by a text-only anchor as expressed, not verified by the model (D455 (3), D489 (1))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:text', data: { parent: 'tmp:f', statement: '停權的呼叫者不能建立 token。', anchors: [{ operationId: 'createToken', kind: 'permission', outcome: 'forbidden' }] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario([{ title: '第一個 token', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { outcome: 'created', 'after.tokenCount': '1' } }]) },
+		])
+		const found = pick(await validate(engine), ['example.']).filter(item => item[1] !== 'example.invariant_out_of_scope')
+		expect(found.map(item => [item[0], item[1]])).toEqual([['advisory', 'example.model_unverifiable'], ['advisory', 'example.model_unverifiable']])
+		expect(await rowStatuses(engine, ids['tmp:s']!)).toEqual([{ 'outcome': ['unverifiable', undefined], 'after.tokenCount': ['unverifiable', undefined] }])
+	})
+
+	it('reports a list an effect computes with duplicate identities as an effect out of range (D314, D487)', async () => {
+		const { engine } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:views', data: noun('views', { type: 'list', maxItems: 3, identity: 'code', fields: [{ key: 'code', type: { type: 'integer', min: '0', max: '9' } }] }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:reset', data: { key: 'resetViews', title: '重設檢視', outcomes: [outcome('reset', 'success', { changes: ['views'] })] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx3', data: { parent: 'tmp:f', statement: '重設之後每個檢視的代碼都是 0。', anchors: [{ operationId: 'resetViews', kind: 'effect', outcome: 'reset' }], expression: { effects: [{ outcome: 'reset', set: { views: { op: 'map', set: { code: int('0') } } } }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '重設', given: ['有 {{ref:views}}'], when: ['重設 {{ref:resetViews}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:fx3'], examples: { inputs: ['views'], expects: [{ outcome: true }, { after: 'views' }], rows: [
+				{ title: '兩個', source: 'requirement', values: { views: [{ code: '1' }, { code: '2' }] }, expect: { outcome: 'reset', 'after.views': [{ code: '0' }, { code: '0' }] } },
+			] } } },
+		])
+		const found = pick(await validate(engine), ['example.'])
+		expect(found.map(item => [item[0], item[1], item[3].split('/').slice(0, 4).join('/')])).toEqual([['advisory', 'example.effect_out_of_range', '/examples/rows/0']])
+	})
+
+	it('refuses assume on an invariant anchored on an operation (A, D491 (1))', async () => {
+		const { engine, ids } = await workspace([])
+		expect(await refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: ids['tmp:f'], statement: '建立之後最多 5 個 token。', anchors: [{ operationId: 'createToken', kind: 'invariant', outcome: 'created', predicate: 'withinLimit', assume: { op: 'eq', args: [{ noun: 'callerIsToken' }, bool(false)] } }], expression: { predicates: { withinLimit: { predicate: { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] } } } } } }]))).toEqual([['semantic.anchor_assume_misplaced', '/operations/0/data/anchors/0/assume']])
+	})
+
+	it('reports outcome and after columns whose when names a noun but no operation as errors (B, example.operation_missing)', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario(ROWS, { when: ['改 {{ref:tokenCount}}'] }) }])
+		const file = `semantic/scenarios/${ids['tmp:s']}.json`
+		expect(pick(await validate(engine), ['example.operation'])).toEqual([0, 1, 2, 3].map(index => ['error', 'example.operation_missing', file, `/examples/expects/${index}/source`]))
+	})
+})
+
+describe('PR #296 review: outcomes decided elsewhere or by a table', () => {
+	const door = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } as never)
+
+	it('treats an expected outcome a whenUnavailable names as unverifiable, and counts it through the outcome column (D463 (3), D491 (2))', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door }])
+		const written = await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:card', data: noun('cardValid', { type: 'boolean' }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: ids['tmp:door'], event: 'open', whenUnavailable: 'jammed' }] }), outcome('rejected', 'failure'), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:cardRule', data: { parent: ids['tmp:f'], statement: '卡片無效不開門。', anchors: [{ operationId: 'openDoor', kind: 'condition', outcome: 'rejected', predicate: 'valid' }], expression: { predicates: { valid: { predicate: { op: 'eq', args: [{ noun: 'cardValid' }, bool(true)] } } } } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '刷卡', given: ['有一張卡'], when: ['刷卡 {{ref:openDoor}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:cardRule'], examples: { inputs: ['cardValid'], expects: [{ outcome: true }], rows: [
+				{ title: '卡住', source: 'requirement', values: { cardValid: true }, expect: { outcome: 'jammed' } },
+				{ title: '開了', source: 'requirement', values: { cardValid: true }, expect: { outcome: 'opened' } },
+			] } } },
+		])
+		const found = pick(await validate(engine), ['example.'])
+		expect(found.map(item => [item[0], item[1], item[3].split('/').slice(0, 4).join('/')])).toEqual([['advisory', 'example.model_unverifiable', '/examples/rows/0']])
+		expect(await rowStatuses(engine, written.aliases['tmp:s']!)).toEqual([{ outcome: ['unverifiable', undefined] }, { outcome: ['consistent', 'opened'] }])
+		const report = await computeCoverage(await indexOf(engine))
+		const open = report.operations.find(row => row.nodeId === written.aliases['tmp:open'])!
+		expect(open.outcomes.map(item => [item.key, item.result])).toEqual([['opened', 'passed'], ['rejected', 'not_hit'], ['jammed', 'not_evaluable']])
+	})
+
+	it('composes one of several success outcomes from a decision table (D463 (3), D489 (2))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:fast', data: noun('fastLane', { type: 'boolean' }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:ship', data: { key: 'shipOrder', title: '出貨', outcomes: [outcome('shippedFast', 'success'), outcome('shippedSlow', 'success'), outcome('held', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:lane', data: { parent: 'tmp:f', statement: '快速通道走快遞。', anchors: [{ operationId: 'shipOrder', kind: 'condition' }], decisionTable: {
+				key: 'laneTable', inputs: ['fastLane'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique',
+				rules: [{ key: 'fast', when: { fastLane: true }, then: { result: 'shippedFast' } }, { key: 'slow', when: { fastLane: false }, then: { result: 'shippedSlow' } }],
+			} } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '出貨', given: ['有訂單'], when: ['出貨 {{ref:shipOrder}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:lane'], examples: { inputs: ['fastLane'], expects: [{ outcome: true }], rows: [
+				{ title: '快', source: 'requirement', values: { fastLane: true }, expect: { outcome: 'shippedFast' } },
+				{ title: '慢', source: 'requirement', values: { fastLane: false }, expect: { outcome: 'shippedFast' } },
+			] } } },
+		])
+		expect(await rowStatuses(engine, ids['tmp:s']!)).toEqual([{ outcome: ['consistent', 'shippedFast'] }, { outcome: ['mismatch', 'shippedSlow'] }])
+		const report = await computeCoverage(await indexOf(engine))
+		const ship = report.operations.find(row => row.nodeId === ids['tmp:ship'])!
+		// 結果欄不符時，預期的 shippedFast 和算出的 shippedSlow 都是直接的目標（比照 D476 (C)）。
+		expect(ship.outcomes.map(item => [item.key, item.result])).toEqual([['shippedFast', 'mismatch'], ['shippedSlow', 'mismatch'], ['held', 'not_hit']])
+	})
+})
+
+describe('PR #296 review: operation outcome targets in the coverage report (D491 (2))', () => {
+	it('lists each outcome of each operation that is not deleted, with the results and gaps counted in the summary', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:gone', data: { key: 'archiveToken', title: '封存 token', outcomes: [outcome('archived', 'success')] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario() },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:n', data: { ...scenario([{ title: '只看 after', values: { callerIsToken: false, tokenCount: '1', tokens: [] }, expect: { 'after.tokenCount': '2' } }]), then: ['看到數量'], examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens'], expects: [{ after: 'tokenCount' }], rows: [{ title: '只看 after', source: 'requirement', values: { callerIsToken: false, tokenCount: '1', tokens: [] }, expect: { 'after.tokenCount': '2' } }] } } },
+		])
+		await softDelete(engine, 'operation', ids['tmp:gone']!)
+		const report = await computeCoverage(await indexOf(engine))
+		expect(report.operations.map(row => row.nodeId).sort()).toEqual([ids['tmp:op']!, ids['tmp:other']!].sort())
+		const create = report.operations.find(row => row.nodeId === ids['tmp:op'])!
+		expect(create).toMatchObject({ nodeKind: 'operation', key: 'createToken', file: `semantic/operations/${ids['tmp:op']}.json` })
+		// created 有結果欄一致的列（也有只缺結果欄的列，通過比較強）；unavailable 沒有列命中，是缺口。
+		expect(create.outcomes.map(item => [item.key, item.path, item.result])).toEqual([['created', '/outcomes/0', 'passed'], ['forbidden', '/outcomes/1', 'passed'], ['full', '/outcomes/2', 'passed'], ['unavailable', '/outcomes/3', 'not_hit']])
+		expect(create.outcomes[0]!.scenarios.map(item => [item.scenarioId, item.counts])).toEqual(expect.arrayContaining([[ids['tmp:s'], { passed: 1 }], [ids['tmp:n'], { no_expected: 1 }]]))
+		expect(create.outcomes[3]).toMatchObject({ kind: 'failure', source: 'environment' })
+		const revoke = report.operations.find(row => row.nodeId === ids['tmp:other'])!
+		expect(revoke.outcomes.map(item => [item.key, item.result])).toEqual([['revoked', 'not_hit']])
+		expect(report.summary.operationOutcomes).toEqual({ operations: 2, counts: { not_hit: 2, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 3 }, gaps: 2 })
+		// Rule 上的結果錨點和 `effect` 目標照舊。
+		expect(report.rows.find(row => row.nodeId === ids['tmp:fx'])!.exampleTargets.targets.map(target => target.kind)).toEqual(['effect'])
+	})
+
+	it('counts a row with only an after column as a hit without an outcome column', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'scenario', alias: 'tmp:n', data: { ...scenario([]), then: ['看到數量'], examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens'], expects: [{ after: 'tokenCount' }], rows: [{ title: '只看 after', source: 'requirement', values: { callerIsToken: false, tokenCount: '1', tokens: [] }, expect: { 'after.tokenCount': '2' } }] } } },
+		])
+		const report = await computeCoverage(await indexOf(engine))
+		const create = report.operations.find(row => row.nodeId === ids['tmp:op'])!
+		expect(create.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'no_expected'], ['forbidden', 'not_hit'], ['full', 'not_hit'], ['unavailable', 'not_hit']])
+	})
+
+	it('binds the waiver of an outcome or after contradiction to the operation and the Rules anchored on it', async () => {
+		const rows = [{ ...ROWS[0]!, expect: { outcome: 'created', 'after.tokenCount': '2' } }]
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario(rows) }])
+		const index = await indexOf(engine)
+		const examples = examplesOf(await stored(engine, 'scenario', ids['tmp:s']!))!
+		const row = examples.rows[0]!.id
+		const scope = contradictionScope(index)
+		const nodes = (column: number) => scope.of(ids['tmp:s']!, `/examples/rows/${row}/expect/${examples.expects[column]!.id}`)!.map(unit => unit.row ?? unit.node)
+		const after = nodes(1)
+		expect(after).toEqual(expect.arrayContaining([ids['tmp:s'], row, ids['tmp:op'], ids['tmp:fx'], ids['tmp:perm'], ids['tmp:room'], ids['tmp:count']]))
+		const outcomeNodes = nodes(0)
+		expect(outcomeNodes).toEqual(expect.arrayContaining([ids['tmp:op'], ids['tmp:perm'], ids['tmp:room']]))
+		// 結果欄不是 after 欄：不帶 after 的名詞以外的其他欄。
+		expect(outcomeNodes).not.toContain(ids['tmp:left'])
 	})
 })

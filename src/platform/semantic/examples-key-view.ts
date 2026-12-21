@@ -179,8 +179,8 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 			if (typeof raw === 'string') return !isUuidV7(raw)
 			if (!isRecord(raw)) return false
 			if (Object.hasOwn(raw, 'lifecycleId')) return Array.isArray(raw.member) && raw.member.some(entry => isKey(written(entry)))
-			// 結果欄的顯示名稱 `outcome` 不來自別的資源，當成用名稱寫（撞名時照 D377 拒絕，改寫欄 ID）。
-			if (raw.outcome === true) return true
+			// 結果欄 `{ outcome: true }` 沒有 ID 寫法（比照決策表的操作欄，§7.3）：撞名時只拒絕用名稱寫的另一欄，那一欄改寫 ID、`values`、`expect` 寫欄 ID（D377、D490 (2)）。
+			if (raw.outcome === true) return false
 			return ['noun', 'formula', 'predicate', 'output', 'after'].some(kind => typeof raw[kind] === 'string' && !isUuidV7(raw[kind]))
 		}
 		const existingColumns = [...(Array.isArray(existing?.inputs) ? existing.inputs : []), ...(Array.isArray(existing?.expects) ? existing.expects : [])].filter(isRecord)
@@ -434,8 +434,8 @@ export function examplesKeyView(examples: unknown, world: ExpressionWorld, lifec
 			}
 		}
 		else if (kind === 'after') {
-			// after 欄（D464）：名詞的名稱只在原樣寫回會解析回同一個名詞時寫。
-			const name = sourceName(target, 'noun')
+			// after 欄（D464）：顯示名稱唯一、名詞的名稱原樣寫回會解析回同一個名詞時才寫名稱，撞名時寫 ID（D377、D490 (2)）。
+			const name = unique ? sourceName(target, 'noun') : undefined
 			if (name !== undefined) view = { after: name }
 		}
 		else if (kind === 'outcome') view = column.source

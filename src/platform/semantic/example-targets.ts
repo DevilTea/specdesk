@@ -21,6 +21,8 @@ import type { ExpressionWorld } from './expression-world'
  *   的分支照舊是 `decision_branch`。
  * - `effect`：Rule 的每一筆 `expression.effects`（D464 (1)；`outcome` 是它的結果，`effect` 是它在 `effects` 的位置）。
  * 沒有任何目標的 Rule 是 `textOnly`：只有文字的義務，例子檢查不了（沒有建模，或要人工檢查）。
+ * 操作的每個結果另外是一個目標（D491 (2)，不屬於任何 Rule；key 是 {@link exampleTargetKey.operationOutcome}，覆蓋報告的 `operations` 照它彙整，`coverage.ts`）：列的受測的操作是這個操作、
+ * 算出的結果是它就命中，模型算不出的結果看列的結果欄；結果欄不符時預期和算出的結果都是直接的目標。
  *
  * **命中**：列實際算到的東西（例子表的一致性檢查，`examples-check.ts`）。公式、Predicate 是列的計算真的讀到它的值（`bedrock/expression` 的 `reads`：`if` 沒走到的
  * 一邊、短路沒算到的引用不算；缺輸入、編譯不過也不算）；門檻是讀到的定義裡實際算到那個比較；決策表分支是 match 時實際決定結果的規則（`bedrock/decision` 的
@@ -69,6 +71,8 @@ export const exampleTargetKey = Object.freeze({
 	outcomeAnchor: (rule: string, index: number) => `outcome\u0000${rule}\u0000${index}`,
 	/** Rule 的一筆 `effect`（D464）。 */
 	effect: (rule: string, index: number) => `effect\u0000${rule}\u0000${index}`,
+	/** 操作的一個結果（D491 (2)：覆蓋報告另外列的操作的結果目標，不屬於任何 Rule）。 */
+	operationOutcome: (operation: string, outcome: string) => `operationOutcome\u0000${operation}\u0000${outcome}`,
 	/** 只用在 `attempted`、`unchecked`：表的每一個分支。 */
 	table: (table: string) => `table\u0000${table}`,
 })
@@ -246,7 +250,7 @@ export function targetResult(rows: ExampleTargetRows, unreachable: boolean): Exa
 }
 
 /** 依 Scenario 彙整有關的列（照檔案和列的順序）：每一種結果的列數，和結果與目標相同的前幾列。 */
-function scenariosOf(rows: ExampleTargetRows, result: ExampleTargetResult): readonly ExampleTargetScenario[] {
+export function scenariosOf(rows: ExampleTargetRows, result: ExampleTargetResult): readonly ExampleTargetScenario[] {
 	const found = new Map<string, { counts: Partial<Record<ExampleTargetRowResult | 'unchecked', number>>; rows: string[]; order: number }>()
 	const add = (ref: RowRef, value: ExampleTargetRowResult | 'unchecked') => {
 		let entry = found.get(ref.scenarioId)

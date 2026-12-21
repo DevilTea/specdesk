@@ -834,8 +834,9 @@
       "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。",
       "operation_multiple": "帶例子表的情境，「動作」步驟指到不只一個操作，看不出受測的是哪一個。",
       "operation_missing": "結果欄或操作後的值欄沒有受測的操作：沒有「動作」步驟指到操作。",
-      "model_unverifiable": "列的預期結果或操作後的值已經寫出來，但模型算不出來，例如由外部系統決定的結果，或只有文字的效果。",
-      "effect_out_of_range": "輸入都在宣告的範圍內，受測的操作的效果卻把名詞改成超出範圍的值。"
+      "model_unverifiable": "列的預期結果或操作後的值已經寫出來，但模型算不出來，例如由外部系統決定的結果、只有文字的效果，或只有文字的條件。",
+      "effect_out_of_range": "輸入都在宣告的範圍內，受測的操作的效果卻把名詞改成超出範圍的值。",
+      "effect_conflict": "同一個結果的兩個效果，把同一個名詞改成不同的值。"
     },
     "formula": {
       "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。",
@@ -2695,7 +2696,11 @@
       "targetResultSeparator": "：",
       "targetPassedUpstream": "經過它的預期值一致",
       "targetInconclusive": "無法判斷：有關的列不符，看不出是不是它錯",
-      "targetSuggestions": "建議的例子列 {count} 列（預期的值要照需求填）"
+      "targetSuggestions": "建議的例子列 {count} 列（預期的值要照需求填）",
+      "operationsSummary": "操作的結果目標：{operations} 個操作 · {counts} · 沒有列命中的結果 {gaps} 個",
+      "operationOutcomePassed": "列算出的結果和結果欄一致",
+      "operationOutcomeNoExpected": "有列命中，但沒有結果欄",
+      "operationOutcomeGap": "覆蓋缺口"
     },
     "targetKind": {
       "formula": "公式",

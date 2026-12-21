@@ -55,8 +55,9 @@ import { operationAnchoredRules, operationUnderTest } from './operation-under-te
  * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡；路徑上的 guard 缺輸入時每個 guard 事件合併成一筆（D381） |
  * | `example.decision_gap` | 未完成 | 這一列的條件組合沒有規則處理 |
  * | `example.evaluation_incomplete` | 檢查沒有完成 | 求值或決策表的檢查用完預算，或超過編譯、求值的上限（例如 list 的項目數超過 `maxListItems`） |
- * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統或事件不可用決定（`source: "environment"`、`whenUnavailable`），或 after 的名詞列在結果的 `changes`、卻沒有 `effect` 算它 |
+ * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統或事件不可用決定（`source: "environment"`、`whenUnavailable`），after 的名詞列在結果的 `changes`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
  * | `example.effect_out_of_range` | 已知矛盾 | 操作前的值都在範圍內，`effect` 算出的操作後的值超出名詞的範圍或不符合參照完整性（D314 比照公式） |
+ * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)；結構檢查在建模擴充第 7 步） |
  *
  * **受測的操作的結果和 after**（建模擴充第 5 步；11 §2、§7.4〔共識：D464、D490〕，`operation-under-test.ts`）：`when` 的 ref 指到的操作是受測的操作，
  * 例子列的輸入是操作前的值和 `params`（一般的名詞輸入欄）；`eventPath` 描述操作之前的情境，路徑上的值照 D355 不變。模型算 actual，例子列手填的值只當 expected：
@@ -514,8 +515,8 @@ function checkResultOf(status: ExampleResultStatus): ExampleCheckResult {
 }
 
 /** 一個定義對一列的求值：值、缺的名詞，或求不出的原因（`incomplete` 是超過上限或預算，D276 的檢查沒有完成）。 */
-/** `unverifiable`：讀到「已表達、模型不可驗」的操作後的值；`outOfRange`：讀到 `effect` 超出範圍的操作後的值（D464）。 */
-type DefinitionResult = Readonly<{ value?: EvaluationValue; missing?: readonly string[]; failed?: string; incomplete?: true; unverifiable?: true; outOfRange?: true }>
+/** `unverifiable`：讀到「已表達、模型不可驗」的操作後的值；`outOfRange`：讀到 `effect` 超出範圍的操作後的值；`conflict`：讀到兩筆 `effect` 算得不同的操作後的值（D464）。 */
+type DefinitionResult = Readonly<{ value?: EvaluationValue; missing?: readonly string[]; failed?: string; incomplete?: true; unverifiable?: true; outOfRange?: true; conflict?: true }>
 
 /** 一列的一個結果的狀態（讀取和試算用，和診斷同一份判斷）。`unverifiable` 是「已表達、模型不可驗」（D455 (3)、D464 (1)）。 */
 export type ExampleResultStatus = 'consistent' | 'mismatch' | 'infeasible' | 'outOfRange' | 'notEvaluable' | 'gap' | 'incomplete' | 'unverifiable'
@@ -546,6 +547,11 @@ const stateKey = (lifecycleId: string, member: readonly string[] | undefined) =>
  */
 const EVALUATION_COST = 1
 
+/** 例子表裡的值的顯示（after 欄，JSON Schema 的寫法）。 */
+function shownValue(value: unknown): string {
+	return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
+}
+
 /** 診斷碼 → 讀取和試算的狀態。 */
 const STATUS_OF: Readonly<Record<string, ExampleResultStatus>> = Object.freeze({
 	'example.mismatch': 'mismatch',
@@ -556,6 +562,7 @@ const STATUS_OF: Readonly<Record<string, ExampleResultStatus>> = Object.freeze({
 	'example.evaluation_incomplete': 'incomplete',
 	'example.model_unverifiable': 'unverifiable',
 	'example.effect_out_of_range': 'outOfRange',
+	'example.effect_conflict': 'notEvaluable',
 })
 
 /** 編譯時超過上限（節點、深度、位數）的診斷碼：檢查沒有完成，不是未完成（11 §7.4，和 Rule 的 `expression.limit` 相同）。 */
@@ -762,6 +769,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						possible.add(exampleTargetKey.invariant(anchor.key))
 						for (const key of definitionKeysOf(anchor.predicate)) possible.add(key)
 					}
+					// 操作的結果目標（D491 (2)）：沒有檢查的列可能給任何一個結果。
+					if (operation !== undefined) for (const item of outcomes) possible.add(exampleTargetKey.operationOutcome(operation, item.id))
 					rowTargets.push({ row: rest.id, hits: [], checks: [], ...(possible.size > 0 ? { unchecked: [...possible] } : {}) })
 				}
 			}
@@ -846,7 +855,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/**
 		 * 一個輸入名詞的值（D468）：由定義算出的名詞照它的定義算（指到決策表的輸出時照那張表決定），其他名詞是這一列給的值。值照名詞的 JSON Schema 寫（求值的輸入）。
 		 */
-		type InputValue = Readonly<{ value: unknown } | { missing: readonly string[] } | { failed: string; incomplete?: true; unverifiable?: true; outOfRange?: true }>
+		type InputValue = Readonly<{ value: unknown } | { missing: readonly string[] } | { failed: string; incomplete?: true; unverifiable?: true; outOfRange?: true; conflict?: true }>
 		const nounInput = async (nounId: string, moment: number): Promise<InputValue> => {
 			const definition = graph.computed(nounId)
 			const noun = world.noun(nounId)
@@ -866,7 +875,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			const result = await evaluate(definition.target, moment)
 			if (result.missing) return { missing: result.missing }
-			if (result.failed !== undefined) return { failed: `the noun ${shown} is computed by ${world.keyOf(definition.target) ?? definition.target}, which ${result.failed}`, ...(result.incomplete ? { incomplete: true as const } : {}), ...(result.unverifiable ? { unverifiable: true as const } : {}), ...(result.outOfRange ? { outOfRange: true as const } : {}) }
+			if (result.failed !== undefined) return { failed: `the noun ${shown} is computed by ${world.keyOf(definition.target) ?? definition.target}, which ${result.failed}`, ...(result.incomplete ? { incomplete: true as const } : {}), ...(result.unverifiable ? { unverifiable: true as const } : {}), ...(result.outOfRange ? { outOfRange: true as const } : {}), ...(result.conflict ? { conflict: true as const } : {}) }
 			if (result.value?.status !== 'value') return { failed: `the noun ${shown} is computed by ${world.keyOf(definition.target) ?? definition.target}, which fails (${result.value?.status === 'failed' ? `${result.value.code}: ${result.value.message}` : 'no value'})`, ...(result.value?.status === 'failed' && result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
 			return { value: result.value.value }
 		}
@@ -919,7 +928,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					if (value !== undefined) given[variable.input] = value
 					else missing.push(stateInputName(variable.lifecycleId, variable.member))
 				}
-				if (failure) result = { failed: failure.failed, ...(failure.incomplete ? { incomplete: true as const } : {}), ...(failure.unverifiable ? { unverifiable: true as const } : {}), ...('outOfRange' in failure && failure.outOfRange ? { outOfRange: true as const } : {}) }
+				if (failure) result = { failed: failure.failed, ...(failure.incomplete ? { incomplete: true as const } : {}), ...(failure.unverifiable ? { unverifiable: true as const } : {}), ...('outOfRange' in failure && failure.outOfRange ? { outOfRange: true as const } : {}), ...('conflict' in failure && failure.conflict ? { conflict: true as const } : {}) }
 				else if (missing.length > 0) result = { missing: [...new Set(missing)] }
 				else {
 					// 真正求值時才算「列求值到這個定義」（證據層級，D265）：缺輸入、編譯不過時不算。
@@ -959,8 +968,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const outcomeKey = (id: unknown) => typeof id === 'string' ? outcomes.find(item => item.id === id)?.key ?? id : String(id)
 		/** 合成裡一個錨點或一張有結果輸出的表對這一列的結果（主張目標用）：`state` 是通過、給出失敗、求不出。 */
 		type OutcomePart = Readonly<{ key: string; outcome?: string; predicate?: string; state: 'pass' | 'fail' | 'unknown'; table?: TableTargets }>
-		/** 這一列算出的結果（`id`），或求不出的原因。 */
-		type OutcomeResult = Readonly<{ id?: string; reason?: string; incomplete?: true; parts: readonly OutcomePart[] }>
+		/** 這一列算出的結果（`id`），或求不出的原因（`unverifiable`：擋住的都是只有文字的錨點，「已表達、模型不可驗」，D455 (3)、D489 (1)）。 */
+		type OutcomeResult = Readonly<{ id?: string; reason?: string; incomplete?: true; unverifiable?: true; parts: readonly OutcomePart[] }>
 		let outcomeMemo: Promise<OutcomeResult> | undefined
 		const actualOutcome = (): Promise<OutcomeResult> => outcomeMemo ??= composeOutcome()
 		/** 一張有結果輸出的表沒有決定時的原因。 */
@@ -977,7 +986,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (!tested || operation === undefined) return { reason: 'there is no operation under test', parts }
 			const failures: string[] = []
 			/** 求不出的錨點和表：它們可能給的失敗結果（`any` 是不知道）。 */
-			const unknown: { possible: ReadonlySet<string> | 'any'; reason: string; incomplete?: true }[] = []
+			const unknown: { possible: ReadonlySet<string> | 'any'; reason: string; incomplete?: true; unverifiable?: true }[] = []
 			const decidedSuccesses = new Set<string>()
 			let successUnknown = false
 			for (const entry of contributors) {
@@ -1022,7 +1031,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					if (anchor.predicate === undefined) {
 						// 只有文字的錨點：模型不知道它通不通過（D489 (1)）。
 						parts.push({ key, outcome: anchor.outcome, state: 'unknown' })
-						unknown.push({ possible: new Set([anchor.outcome]), reason: `the ${anchor.kind} anchor at /anchors/${anchor.index} of the Rule ${entry.rule} is text only (no Predicate), so the model cannot tell whether it gives ${outcomeKey(anchor.outcome)}` })
+						unknown.push({ possible: new Set([anchor.outcome]), reason: `the ${anchor.kind} anchor at /anchors/${anchor.index} of the Rule ${entry.rule} is text only (no Predicate), so the model cannot tell whether it gives ${outcomeKey(anchor.outcome)}`, unverifiable: true })
 						continue
 					}
 					const result = await evaluate(anchor.predicate, finalCount)
@@ -1044,7 +1053,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const limit = earliest === undefined ? Number.POSITIVE_INFINITY : outcomeOrder.get(earliest)!
 			// 求不出的錨點、表可能給的失敗結果排在已知的失敗前面時，求不出結果（最前面的失敗勝出，D463 (3)）。
 			const blocking = unknown.filter(item => item.possible === 'any' || [...item.possible].some(id => (outcomeOrder.get(id) ?? Number.POSITIVE_INFINITY) < limit))
-			if (blocking.length > 0) return { reason: blocking.map(item => item.reason).join('; '), ...(blocking.every(item => item.incomplete) ? { incomplete: true as const } : {}), parts }
+			if (blocking.length > 0) return { reason: blocking.map(item => item.reason).join('; '), ...(blocking.every(item => item.incomplete) ? { incomplete: true as const } : {}), ...(blocking.every(item => item.unverifiable) ? { unverifiable: true as const } : {}), parts }
 			if (earliest !== undefined) return { id: earliest, parts }
 			// 全部通過：唯一的 `success`；好幾個 `success` 由有結果輸出的表決定（D463 (3)、D489 (2)）。
 			const successes = outcomes.filter(item => item.kind === 'success')
@@ -1066,7 +1075,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const given: Record<string, unknown> = {}
 				for (const noun of ready.nouns) {
 					const value = await nounInput(noun, finalCount)
-					// 缺的名詞只有 `effect` 真的讀它時才算缺（bedrock 回報）；`set` 改的純量名詞不用給。
+					// `ready.nouns` 只有 `effect` 讀的名詞（`set` 只寫、沒讀的名詞不用給原值）；沒給值的由 bedrock 回報缺的輸入。
 					if ('value' in value) given[noun] = value.value
 					else if ('failed' in value) return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
 				}
@@ -1096,19 +1105,23 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (!found) afterValues.set(nounId, found = computeAfter(nounId))
 			return found
 		}
+		/** 操作前的值（例子列的輸入欄）。 */
+		const beforeValue = (nounId: string): InputValue => {
+			const value = inputs.get(nounId)
+			return value === undefined ? { missing: [nounId] } : { value }
+		}
 		const computeAfter = async (nounId: string): Promise<InputValue> => {
 			const shown = world.keyOf(nounId) ?? nounId
+			// 沒有任何結果的 `changes` 列它：不管是哪個結果都維持操作前的值（D463 (1)），不用先求出結果。
+			if (!outcomes.some(item => item.changes.includes(nounId))) return beforeValue(nounId)
 			const outcome = await actualOutcome()
 			// 預期的結果由外部系統或事件不可用決定、模型算的卻是別的：模型不知道會是哪一個，after 跟著不可驗（D455 (3)）。
 			if (typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) && expectedOutcome !== outcome.id)
 				return { failed: `the row expects the outcome ${outcomeKey(expectedOutcome)}, which an outside system or an unavailable event decides, so the model cannot compute the value of ${shown} after it`, unverifiable: true }
-			if (outcome.id === undefined) return { failed: `the outcome of ${opKey} cannot be computed (${outcome.reason}), so the value of ${shown} after it is unknown`, ...(outcome.incomplete ? { incomplete: true as const } : {}) }
+			if (outcome.id === undefined) return { failed: `the outcome of ${opKey} cannot be computed (${outcome.reason}), so the value of ${shown} after it is unknown`, ...(outcome.incomplete ? { incomplete: true as const } : {}), ...(outcome.unverifiable ? { unverifiable: true as const } : {}) }
 			const record = outcomes.find(item => item.id === outcome.id)!
 			// `changes` 沒列的名詞維持操作前的值（D463 (1)）。
-			if (!record.changes.includes(nounId)) {
-				const value = inputs.get(nounId)
-				return value === undefined ? { missing: [nounId] } : { value }
-			}
+			if (!record.changes.includes(nounId)) return beforeValue(nounId)
 			const effects = (effectsOf.get(record.id) ?? []).filter(item => Object.hasOwn(item.effect.set, nounId))
 			// 列了但沒有 `effect`：已表達、模型不可驗（D455 (3)、D464 (1)），不拿操作前的值或手填的值頂替。
 			if (effects.length === 0) return { failed: `the outcome ${record.key} lists ${shown} in its changes, and no effect computes it`, unverifiable: true }
@@ -1124,7 +1137,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (applied.status === 'discarded') return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }
 				if (collect) hits.add(exampleTargetKey.effect(item.rule, item.effect.index))
 				const value = applied.values.get(nounId)
-				if (found && noun?.type && !sameSchemaValue(world, noun.type, found.value, value)) return { failed: `two effects of the outcome ${record.key} compute different values for ${shown}` }
+				if (found && noun?.type && !sameSchemaValue(world, noun.type, found.value, value)) return { failed: `two effects of the outcome ${record.key} compute different values for ${shown} (${shownValue(found.value)} and ${shownValue(value)})`, conflict: true }
 				found ??= { value }
 			}
 			return found!
@@ -1287,6 +1300,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				return
 			}
 			if (result.id === undefined) {
+				if (result.unverifiable) return report('unfinished', 'example.model_unverifiable', at, `outcome: ${result.reason}, so the row's outcome is expressed, not verified by the model (D455, D489).`, extra)
 				report(result.incomplete ? 'checkIncomplete' : 'unfinished', result.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', at, `The outcome of ${opKey} cannot be computed for this row: ${result.reason} (D463, D464).`, extra)
 				return
 			}
@@ -1294,10 +1308,16 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (expected !== result.id)
 				report('knownContradiction', 'example.mismatch', at, `outcome: the row expects ${outcomeKey(expected)}, and the Rules anchored on ${opKey} give ${outcomeKey(result.id)} for this row (D463, D464).`, { ...extra, outcome: result.id })
 		}
-		/** 例子表裡的值的顯示（after 欄，JSON Schema 的寫法）。 */
-		const shownValue = (value: unknown) => typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
 		/** 已經報過超出範圍的 `effect`（同一列同一筆只報一次）。 */
 		const outOfRangeEffects = new Set<string>()
+		/** 已經報過兩筆 `effect` 算得不同的名詞（同一列只報一次）。 */
+		const conflictEffects = new Set<string>()
+		/** 兩筆 `effect` 對同一個名詞算得不同（D464 (2) 的已知矛盾，結構檢查在建模擴充第 7 步）：同一列同一組 `effect` 只報一次，其他讀到它的格子只標狀態。 */
+		const reportConflict = (effects: string, at: string, failed: string, extra: Partial<ExampleFindingDetail>) => {
+			if (conflictEffects.has(effects)) return mark('example.effect_conflict', extra)
+			conflictEffects.add(effects)
+			report('knownContradiction', 'example.effect_conflict', at, `With this row's values before ${opKey}, ${failed}, so the model contradicts itself about the value after it (D464).`, extra)
+		}
 		/** after 欄（D464 (1)）：預期的值和模型算的操作後的值比對。主張目標：算它的 `effect` 是直接的，結果的合成是上游。 */
 		const checkAfter = async (columnId: string, info: ExampleColumnInfo, expected: unknown, at: string, shown: ShownExpect) => {
 			const extra: Partial<ExampleFindingDetail> = { column: columnId, layer: 'operation', ...(operation === undefined ? {} : { operation }) }
@@ -1323,6 +1343,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						report('knownContradiction', 'example.effect_out_of_range', at, `With this row's values before ${opKey}, all within their declared ranges, ${value.failed} (D314, D463, D464).`, extra)
 					}
 				}
+				else if (value.conflict) reportConflict((afterEffects.get(info.target) ?? []).join('\u0000'), at, value.failed, extra)
 				else if (value.incomplete) report('checkIncomplete', 'example.evaluation_incomplete', at, `${info.display} was not checked: ${value.failed} (11 §7.4).`, extra)
 				else report('unfinished', 'example.not_evaluable', at, `${info.display} cannot be computed: ${value.failed} (D464).`, extra)
 				return
@@ -1514,6 +1535,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				report('knownContradiction', 'example.effect_out_of_range', rowAt, `With this row's values before ${opKey}, all within their declared ranges, ${result.failed} (D314, D463, D464).`, { layer: 'operation', ...(operation === undefined ? {} : { operation }) })
 				continue
 			}
+			// 讀到兩筆 `effect` 算得不同的操作後的值：已知矛盾在 `effect` 上（D464 (2)）。
+			if (result.conflict) {
+				invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: row.id, via: 'position', status: 'notEvaluable' })
+				reportConflict([...afterEffects.values()].flat().join('\u0000'), rowAt, result.failed!, { layer: 'operation', ...(operation === undefined ? {} : { operation }) })
+				continue
+			}
 			const status = invariantStatus(result)
 			invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: row.id, via: 'position', status })
 			if (collect && status !== 'notEvaluable') {
@@ -1534,6 +1561,22 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				outOfRangeReported.add(failing)
 				report('knownContradiction', 'formula.result_out_of_range', rowAt, `With this row's values after ${opKey}, computing the Predicate ${shown} of the invariant anchor of the Rule ${anchor.rule} gives a result of ${world.keyOf(failing) ?? failing} outside its declared range (${why}) (D314).`, { layer: 'formula', definition: failing })
 			}
+		}
+		// 操作的結果目標（D491 (2)）：列的受測的操作是這個操作、算出的結果是它就命中；模型算不出的結果（外部系統、事件不可用決定的）看列的結果欄。結果欄不符時預期
+		// 和算出的結果都是直接的目標（比照 D476 (C)）；求不出結果時，結果欄預期的那個結果算求不出。
+		if (collect && tested && operation !== undefined) {
+			const computed = await actualOutcome()
+			const target = (id: string) => exampleTargetKey.operationOutcome(operation, id)
+			const expected = typeof expectedOutcome === 'string' && outcomes.some(item => item.id === expectedOutcome) ? expectedOutcome : undefined
+			if (expected !== undefined && givenElsewhere.has(expected) && expected !== computed.id) {
+				hits.add(target(expected))
+				checks.push({ result: 'not_evaluable', direct: [target(expected)], upstream: [], attempted: [] })
+			}
+			else if (computed.id !== undefined) {
+				hits.add(target(computed.id))
+				if (expected !== undefined) checks.push({ result: expected === computed.id ? 'passed' : 'mismatch', direct: [...new Set([target(expected), target(computed.id)])], upstream: [], attempted: [] })
+			}
+			else if (expected !== undefined) checks.push({ result: 'not_evaluable', direct: [target(expected)], upstream: [], attempted: [] })
 		}
 		if (collect) {
 			const formulas = new Map<string, ExampleValue>()

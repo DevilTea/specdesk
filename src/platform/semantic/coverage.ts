@@ -10,7 +10,7 @@ import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableC
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
 import { EXAMPLES_FIELD } from './examples'
 import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type ExamplesAnalysis } from './examples-check'
-import { indexExampleTargets, ruleExampleTargets, summarizeExampleTargets, type ExampleTarget, type ExampleTargetIndex, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
+import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
 import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
@@ -295,18 +295,38 @@ export function exampleTargetGaps(rows: readonly Pick<CoverageRow, 'nodeId' | 'n
 	})))
 }
 
+/**
+ * 操作的一個結果目標（11 §6〔共識：D491 (2)〕）：`outcome` 是結果 ID，`path` 是它在操作檔案裡的位置。結果照 D455 分：沒命中（`not_hit`，覆蓋缺口）、還沒檢查
+ * （`unchecked`，求值預算跳過的列可能給它）、命中了但缺結果欄（`no_expected`）、求不出（`not_evaluable`）、不符（`mismatch`）、通過（`passed`）。
+ * `scenarios` 是有關的 Scenario（照檔案順序），和 Rule 的目標同一個形狀。
+ */
+export type OperationOutcomeTarget = Readonly<{ outcome: string; key: string; kind: 'success' | 'failure'; source?: 'environment'; path: string; result: ExampleTargetResult; scenarios: readonly ExampleTargetScenario[] }>
+
+/** 一個沒有軟刪除的操作的結果目標（D491 (2)）：照結果在 `outcomes` 的順序；`counts` 是依結果分別數的目標數。 */
+export type CoverageOperationRow = Readonly<{ nodeId: string; nodeKind: 'operation'; key: string; file: string; outcomes: readonly OperationOutcomeTarget[]; counts: ExampleTargetCounts }>
+
+/** 操作的結果目標的摘要：操作數、依結果分別數的目標數，和沒有列命中的目標數（覆蓋缺口，D472 的 E 級）。 */
+export type OperationOutcomeSummary = Readonly<{ operations: number; counts: ExampleTargetCounts; gaps: number }>
+
+/** 一組操作的 {@link OperationOutcomeSummary}。 */
+export function summarizeOperationOutcomes(operations: readonly Pick<CoverageOperationRow, 'counts'>[]): OperationOutcomeSummary {
+	const counts = emptyTargetCounts()
+	for (const operation of operations) for (const [result, count] of Object.entries(operation.counts) as [ExampleTargetResult, number][]) counts[result] += count
+	return { operations: operations.length, counts, gaps: counts.not_hit }
+}
+
 /** 依最強層級分別數的已覆蓋的 Rule（D451 第 (6) 點）：四個層級都列出，沒有的是 0。 */
 export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
 
 /**
  * 覆蓋的摘要：`counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule），`covered`、`gaps` 是有依據和沒有依據的列；`byLevel` 把 `covered` 的列依
  * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`normalization` 是正規化覆蓋率（W-07，D402）；`exampleTargets` 是這些列的主張目標依結果分別數，和沒有任何
- * 目標的列數（D455 第 (1) 點）。
+ * 目標的列數（D455 第 (1) 點）；`operationOutcomes` 是操作的結果目標（D491 (2)，操作不屬於 Feature，追溯矩陣篩選 Feature 時照樣是整個 Workspace 的）。
  */
-export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary }>
+export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary }>
 
-/** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）。 */
-export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[]): CoverageSummary {
+/** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）；`operations` 是操作的結果目標。 */
+export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
 	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, proved: 0 }
 	let covered = 0
 	for (const row of rows) {
@@ -314,12 +334,14 @@ export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 's
 		covered += 1
 		if (row.strongestLevel !== undefined) byLevel[row.strongestLevel] += 1
 	}
-	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)) }
+	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations) }
 }
 
 export type CoverageReport = Readonly<{
 	columns: typeof TRACEABILITY_COLUMNS
 	rows: readonly CoverageRow[]
+	/** 操作的結果目標（D491 (2)）：每個沒有軟刪除的操作一列，照操作 ID。只是報告，不改變上面 Rule 的覆蓋。 */
+	operations: readonly CoverageOperationRow[]
 	summary: CoverageSummary
 	gaps: readonly CoverageGap[]
 	/** 覆蓋算出來的其他診斷（{@link CoverageFinding}）。 */
@@ -940,13 +962,39 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		blocking,
 		message: `The Rule ${row.nodeId} has no accepted verification evidence: no Scenario demonstrates it, it has no decision table that passes the checker, no invariant anchor gives derived-path evidence, and no Decision accepts other evidence (11 §6, D264).${row.lifecycle.some(cell => cell.status === 'event_reachable') ? ' Its permission anchor only shows that the event is reachable, which is not evidence.' : ''}`,
 	}))
+	const operations = operationOutcomeRows(index, world, examples.targets)
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		rows,
-		summary: summarizeCoverage(rows),
+		operations,
+		summary: summarizeCoverage(rows, operations),
 		gaps,
 		findings,
 	}
+}
+
+/**
+ * 操作的結果目標（11 §6〔共識：D491 (2)〕）：每個沒有軟刪除的操作的每個結果是一個目標，命中和結果由例子列收集（`examples-check.ts`，{@link exampleTargetKey.operationOutcome}）。
+ * Rule 上的結果錨點和 `effect` 目標照舊在 Rule 的 `exampleTargets`。
+ */
+function operationOutcomeRows(index: DerivedIndex, world: ExpressionWorld, rows: ExampleTargetIndex): readonly CoverageOperationRow[] {
+	const found: CoverageOperationRow[] = []
+	const seen = new Set<string>()
+	for (const resource of index.resources) {
+		if (resource.kind !== 'operation' || !isUuidV7(resource.id) || seen.has(resource.id)) continue
+		seen.add(resource.id)
+		const operation = world.operation(resource.id)
+		if (!operation || operation.deleted || resourceDeleted(index, resource)) continue
+		const counts = emptyTargetCounts()
+		const outcomes = operation.outcomes.map((outcome, position): OperationOutcomeTarget => {
+			const related = rows.rowsOf(exampleTargetKey.operationOutcome(operation.id, outcome.id), [])
+			const result = targetResult(related, false)
+			counts[result] += 1
+			return { outcome: outcome.id, key: outcome.key, kind: outcome.kind, ...(outcome.source === 'environment' ? { source: 'environment' as const } : {}), path: `/outcomes/${position}`, result, scenarios: scenariosOf(related, result) }
+		})
+		found.push({ nodeId: operation.id, nodeKind: 'operation', key: typeof operation.data.key === 'string' ? operation.data.key : operation.id, file: resource.file, outcomes, counts })
+	}
+	return found.sort((a, b) => a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0)
 }
 
 /**

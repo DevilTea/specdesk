@@ -2,7 +2,7 @@ import type { Diagnostic } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf } from './anchors'
 import type { RuleBoundaryCoverage } from './boundary-coverage'
-import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageReport, CoverageRowStatus, CoverageScenarioCell, CoverageSummary, EvidenceLevel } from './coverage'
+import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageOperationRow, CoverageReport, CoverageRowStatus, CoverageScenarioCell, CoverageSummary, EvidenceLevel, OperationOutcomeTarget } from './coverage'
 import { summarizeCoverage, TRACEABILITY_COLUMNS } from './coverage'
 import type { ExampleTarget, ExampleTargetScenario, RuleExampleTargets } from './example-targets'
 import { FragmentDisplay } from './fragment-display'
@@ -30,6 +30,7 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  *   （和覆蓋回報的 `summary` 相同）。每一列另外帶 `strongestLevel`（依據裡最強的層級，缺口的列沒有）。
  * - **範例的目標、命中和斷言**（D455 第 (1) 點）：`exampleTargets` 照覆蓋原樣帶出，另外補上顯示用的名稱：有關的 Scenario 帶 title，guard 帶條件事件的 key
  *   （`eventKey`），invariant 錨點帶錨定位置的顯示字串（`display`，和 Lifecycle 欄相同）。
+ * - **操作的結果目標**（D491 (2)）：`operations` 照覆蓋原樣帶出整個 Workspace 的（操作不屬於 Feature，不篩選、不分頁），有關的 Scenario 帶 title。
  */
 
 export const DEFAULT_TRACEABILITY_LIMIT = 100
@@ -56,6 +57,9 @@ export type TraceabilityExampleTarget = Omit<ExampleTarget, 'scenarios'> & Reado
 	/** invariant 錨點的錨定位置的顯示字串；錨在操作上的目標（結果的錨點、`effect`、invariant，D464）是操作的 key。 */
 	display?: string
 }>
+
+/** 追溯矩陣和 `get_coverage` 的一個操作的結果目標：有關的 Scenario 帶 title。 */
+export type TraceabilityOperationRow = Omit<CoverageOperationRow, 'outcomes'> & Readonly<{ outcomes: readonly (Omit<OperationOutcomeTarget, 'scenarios'> & Readonly<{ scenarios: readonly (ExampleTargetScenario & Readonly<{ title: string }>)[] }>)[] }>
 
 /** 追溯矩陣和 `get_coverage` 的 `exampleTargets`：不帶 Feature 頁用的 `scenarioRows`（`example-targets.ts`）。 */
 export type TraceabilityExampleTargets = Omit<RuleExampleTargets, 'targets' | 'scenarioRows'> & Readonly<{ targets: readonly TraceabilityExampleTarget[] }>
@@ -88,6 +92,8 @@ export type TraceabilityView = Readonly<{
 	summary: CoverageSummary
 	workspace: CoverageSummary
 	rows: readonly TraceabilityRow[]
+	/** 操作的結果目標（D491 (2)，整個 Workspace 的）。 */
+	operations: readonly TraceabilityOperationRow[]
 	/** 篩選之後的列數。 */
 	total: number
 	/** 還有下一頁時：下一頁的 `offset`。 */
@@ -192,9 +198,10 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		features: listed.sort((a, b) => compare(a.id, b.id)),
-		summary: summarizeCoverage(filtered),
+		summary: summarizeCoverage(filtered, report.operations),
 		workspace: report.summary,
 		rows,
+		operations: report.operations.map(operation => ({ ...operation, outcomes: operation.outcomes.map(outcome => ({ ...outcome, scenarios: outcome.scenarios.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })) })) })),
 		total: filtered.length,
 		...(offset + limit < filtered.length ? { nextOffset: offset + limit } : {}),
 	}

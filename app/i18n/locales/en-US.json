@@ -834,8 +834,9 @@
       "weak": "No example row notices one small change to a formula, Predicate or decision table: the examples are too weak here.",
       "operation_multiple": "The when steps of a Scenario with examples name more than one operation, so the operation under test is unclear.",
       "operation_missing": "An outcome or after column has no operation under test: no when step names an operation.",
-      "model_unverifiable": "A row's expected outcome or after value is expressed but the model cannot compute it, for example an outcome an outside system decides or an effect written only as text.",
-      "effect_out_of_range": "With inputs inside their declared ranges, an effect of the operation under test sets a noun to a value outside its declared range."
+      "model_unverifiable": "A row's expected outcome or after value is expressed but the model cannot compute it, for example an outcome an outside system decides, an effect written only as text, or a condition written only as text.",
+      "effect_out_of_range": "With inputs inside their declared ranges, an effect of the operation under test sets a noun to a value outside its declared range.",
+      "effect_conflict": "Two effects of the same outcome set one noun to different values."
     },
     "formula": {
       "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range.",
@@ -2695,7 +2696,11 @@
       "targetResultSeparator": ": ",
       "targetPassedUpstream": "Expected values through it match",
       "targetInconclusive": "Inconclusive: a related row mismatches, so whether this one is wrong cannot be told",
-      "targetSuggestions": "Suggested example rows: {count} (fill in the expected values from the requirement)"
+      "targetSuggestions": "Suggested example rows: {count} (fill in the expected values from the requirement)",
+      "operationsSummary": "Operation outcome targets: {operations} operations · {counts} · outcomes no row hits: {gaps}",
+      "operationOutcomePassed": "The computed outcome matches the outcome column",
+      "operationOutcomeNoExpected": "Rows hit it, but none has an outcome column",
+      "operationOutcomeGap": "coverage gap"
     },
     "targetKind": {
       "formula": "Formula",
