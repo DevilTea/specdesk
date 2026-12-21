@@ -922,6 +922,14 @@
 | --- | --- | --- |
 | D489 | **操作的錨點、決策表和開放順序**（補充 D463 (1)–(3)，D472）。(1) **錨點依種類定必填**：`condition`、`permission` 比照 invariant 錨點帶 `predicate`；寫 Predicate 或只有文字時，`outcome`（不通過時回的失敗結果）必填；用輸出是結果的決策表時，`predicate` 和 `outcome` 都不寫。`effect`、`invariant` 的 `outcome` 必填。組合不合是寫入拒絕（A 級，同一個資源裡的欄位組合）；`outcome` 不是這個操作的結果、`condition`／`permission` 的 `outcome` 是成功的結果，是 B 級。(2) **決策表的 `{ operation: true }` 欄存操作 ID**（MCP 寫 key），值只能是這條 Rule 錨定的操作；輸出型別寫 `{ outcome: true }`，值存結果 ID，表錨在好幾個操作上時，那一列的操作欄要只對到一個操作，MCP 寫的結果 key 依那個操作解析。輸出成功的結果就是通過；輸出好幾個成功結果的表就是 D463 (3) 要求的「決定它們的決策表」。(3) **這一步先收 `events`（含 `whenUnavailable`）和 `creates`，只做結構檢查**：Lifecycle、事件或 `creates` 指錯是 B 級，`whenUnavailable` 不是這個操作的失敗結果是 A 級；合成的檢查照樣排除 `whenUnavailable` 引用的結果。事件不可用時改結果、guard 的區域等語意在第 6 步（D463 (4)），在那之前寫了不影響 Lifecycle。(4) **被取代的舊寫法在第 8 步改寫規格時拿掉**：D451 (4) 事件錨點上的 `data` 文字 Rule、D262／D365 用 enum 名詞代表操作的權限矩陣，這一步照舊可以寫；skill 改教操作的寫法、舊的標明已取代，記進 spec-migration-record §4.8，第 8 步改寫 `specdesk-spec` 時一起拿掉（D444）。例子：「不能用 token 建立 token」寫成 `{ operationId: createToken, kind: "permission", outcome: forbidden, predicate: callerIsNotToken }`；權限矩陣錨在 `createToken`、`revokeToken` 上，「封存中 × createToken → createToken 的 forbidden」。另外的選擇：(1) `outcome` 一律選填；(2) 輸出存 `code`，或保留布林輸出；(3) 第 6 步才開放；(4) 現在就拒絕新寫的舊寫法。理由：(1) 一條 Rule 有好幾個 Predicate 時看得出哪個是條件；(2) 持久資料的引用一律存 ID；(3) 形狀 D463 已定，先收讓第 4、5 步的資料不必再改；(4) `specdesk-spec` 在第 8 步之前改不了那幾條 Rule | [11](domains/11-semantic-spec.md) §2、§7.3、§7.4、§8；[spec-migration-record](../plan/spec-migration-record.md) §4.8 |
 
+## 2026-12-21（owner 在對話中確認受測操作的寫法和例子表結果、after 欄的名稱）
+
+背景：實作 D464 的例子表結果和 after（建模擴充第 5 步）時，受測的操作「寫在 `when`」要怎麼存，以及 `{ outcome }`、`{ after: 名詞 }` 欄在 MCP 和步驟裡的名稱，RFC 沒寫清楚。Claude 提出選項，owner 確認
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D490 | **受測操作的寫法和結果、after 欄的名稱**（補充 D464 (1)，D377）。(1) **受測的操作用 `when` 步驟的 `ref` 片段指向操作**：存操作 ID，MCP 寫 `{{ref:<操作 key>}}`；只有 `when` 裡指向操作的 ref 算受測，`given`、`then` 的 ref 指向操作是種類不對。帶例子表的 Scenario 的 `when` 指向兩個以上的操作是 B 級（片段的種類寫入時不檢查，D110）。(2) **結果欄顯示成 `outcome`，after 欄顯示成 `after.<名詞 key>`**：MCP 的 `expect` 和步驟的 `{{value:…}}` 用這個名稱；結果存結果 ID，MCP 寫結果的 key，依受測的操作解析。和別的欄的顯示名稱相同時照 D377 改用 ID 寫。例子：Scenario「合併遇到衝突」，`when` 寫「使用者 {{ref:mergeChangeSet}}」，例子表的預期欄 `outcome` 寫 `conflict`、`after.draft` 寫原本的草稿。另外的選擇：(1) `when` 步驟加 `operation` 欄位，或例子表上的獨立欄位；(2) `<名詞 key>.after`。理由：(1) 最貼近「寫在 `when`」的字面，重用既有的片段、索引、Impact 和 Gherkin 句子；(2) 同一個名詞常同時是輸入欄和 after 欄，前綴避開撞名，`<名詞>.after` 比較容易和 `<表>.<輸出>` 撞名 | [11](domains/11-semantic-spec.md) §2 |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
