@@ -309,7 +309,7 @@ export function convertDecisionTables(pending: readonly PendingDecisionTable[], 
 			const same = column.info ? byDisplay.get(asciiLower(column.info.display))! : []
 			if (same.length < 2 || !column.byName) continue
 			const other = same.find(item => item !== index)!
-			issues.push({ code: INVALID, path: column.path, message: `This column's display name ${column.info!.display} is also the display name of the column at ${columns[other]!.path}; a column is shown by its source's name (a Lifecycle member by its key path), so two columns cannot have the same one (11 §8).` })
+			issues.push({ code: INVALID, path: column.path, message: `This column's display name ${column.info!.display} is also the display name of the column at ${columns[other]!.path}; a column is shown by its source's name (a Lifecycle member by its key path, the operation column by operation), so a column written by name cannot share it: write this column's source by ID and the when keys by column ID (D377), or read another source (11 §8).` })
 		}
 		const columnFor = (key: string): typeof columns[number] | undefined => {
 			const byId = columns.find(column => column.id === key)

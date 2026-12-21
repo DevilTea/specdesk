@@ -14,7 +14,7 @@ import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { expressionWorkspace, indexOf, refusal, revisionOf, stored, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, refusal, refusalOf, revisionOf, stored, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
@@ -31,6 +31,10 @@ import { softDelete } from './support/semantic'
 // (6) 合成後的表沿用交接的假設說明：每個 Predicate、每個只有文字的錨點是各自獨立的 boolean 欄，不推論公式之間的關聯（18 §2.1）。
 // (7) 只看幾個資源的驗證等於整個 Workspace 的驗證篩選到那個檔案（合成要讀錨在操作上的 Rule 和它們的決策表讀到的定義）。
 // (8) 試算可以給操作欄的值，輸出的結果寫 key。
+// (9) `whenUnavailable` 引用的、`source: "environment"` 的結果由模型或外部系統給出，「被蓋掉」也不算它們（D489 (3)、設計 §1.4「實際永遠回不到它」）。
+// (10)「給出」看結構（11 §7.4〔推得〕）：有結果的輸出的表有 B 級的 error 時，照存放的列算給出；只有被蓋掉和重疊因為讀不出區域而不檢查。
+// (11) 交接展開的操作（範圍外的定義）上的合成檢查不列進 readiness：範圍外的定義只列已知矛盾（D411、D423），B 級和失效的引用另外照 D486 (3)。
+// (12) 名詞也叫 `operation` 時照 D377 寫得進去：名詞用 ID 寫、`when` 寫欄的 ID。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -173,6 +177,46 @@ describe('the operation column and the outcome output (acceptance 1, 8)', () => 
 	})
 })
 
+describe('outcome values outside rows, and a noun named operation (acceptance 3, 12)', () => {
+	it('reports deny and guard values that are not outcomes of the anchored operations (B)', async () => {
+		const door = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } as never)
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door }])
+		// 錨在 createToken 上，`deny`、guard 寫 revokeToken 的 `revoked`（寫 ID）。
+		const revoked = await outcomeId(engine, ids['tmp:revoke']!, 'revoked')
+		const rows = [{ key: 'archived', when: { projectArchived: true }, then: { result: 'forbidden' } }, { key: 'open', when: { projectArchived: false }, then: { result: 'created' } }]
+		const result = await write(engine, later(ids, [
+			{ op: 'create', kind: 'rule', alias: 'tmp:d', data: { parent: 'tmp:f', statement: '封存中不能建立。', anchors: [{ operationId: 'createToken', kind: 'permission' }], decisionTable: { key: 'denyTable', inputs: ['projectArchived'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'deny-overrides', deny: { output: 'result', values: [revoked] }, rules: rows } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:g', data: { parent: 'tmp:f', statement: '開門時才建立。', anchors: [{ operationId: 'createToken', kind: 'condition' }, { lifecycleId: ids['tmp:door'], event: 'open', kind: 'condition' }], decisionTable: { key: 'guardTable', inputs: ['projectArchived'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', guards: [{ event: 'open', output: 'result', values: [revoked] }], rules: rows } } },
+		]))
+		const found = pick(await validate(engine), ['decision_table.outcome'])
+		expect(found).toEqual([
+			['error', 'decision_table.outcome_missing', `semantic/rules/${result.aliases['tmp:d']}.json`, '/decisionTable/deny/values/0'],
+			['error', 'decision_table.outcome_missing', `semantic/rules/${result.aliases['tmp:g']}.json`, '/decisionTable/guards/0/values/0'],
+		])
+	})
+
+	it('writes a table with the operation column and a noun named operation by IDs (D377)', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'noun', alias: 'tmp:noun', data: noun('operation', { type: 'enum', values: [{ value: 'import' }, { value: 'export' }] }) }])
+		const nounId = ids['tmp:noun']!
+		const table = (inputs: unknown, when: unknown) => ({ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:m', data: { parent: ids['tmp:f']!, statement: '匯入時不能建立 token。', anchors: [{ operationId: 'createToken', kind: 'permission' }], decisionTable: { key: 'byOperation', inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'first', rules: [{ key: 'importing', when, then: { result: 'forbidden' } }, { key: 'otherwise', then: { result: 'created' } }] } } })
+		// 名詞用名稱寫：兩個欄的顯示名稱都是 `operation`，寫入拒絕，訊息指向 D377 的寫法。
+		const refused = await refusalOf(write(engine, [table([{ operation: true }, 'operation'], {})]))
+		expect(refused.map(item => [item.code, item.path])).toEqual([['semantic.decision_table_invalid', '/operations/0/data/decisionTable/inputs/1']])
+		expect(refused[0]!.message).toContain('write this column\'s source by ID and the when keys by column ID (D377)')
+		// 名詞用 ID 寫、`when` 寫欄的 ID：寫得進去，讀回也寫 ID，原樣寫回存放的內容相同。
+		const operationColumn = '01a29800-0000-7000-8000-00000000000a'
+		const nounColumn = '01a29800-0000-7000-8000-00000000000b'
+		const rule = (await write(engine, [table([{ id: operationColumn, source: { operation: true } }, { id: nounColumn, source: { noun: nounId } }], { [operationColumn]: 'createToken', [nounColumn]: 'import' })])).aliases['tmp:m']!
+		const data = await stored(engine, 'rule', rule)
+		expect(((data.decisionTable as JsonObject).rules as JsonObject[])[0]!.when).toEqual({ [operationColumn]: ids['tmp:create'], [nounColumn]: expect.any(String) })
+		const shown = (await readSemanticNodeById(engine, rule)).view!.node.data as JsonObject
+		expect(((shown.decisionTable as JsonObject).rules as JsonObject[])[0]!.when).toEqual({ [operationColumn]: 'createToken', [nounColumn]: 'import' })
+		await write(engine, [{ op: 'update', id: rule, data: shown }], { [rule]: await revisionOf(engine, 'rule', rule) })
+		expect(await stored(engine, 'rule', rule)).toEqual(data)
+		expect(pick(await validate(engine), ['decision_table.', 'operation.', 'semantic.']).filter(item => item[2] === `semantic/rules/${rule}.json`)).toEqual([])
+	})
+})
+
 // ---- 合成 ----
 
 /** 一個 Predicate 讀 `tokenCount` 的 condition Rule：`tokenCount < limit` 才通過，不通過時回 `failure`。 */
@@ -245,6 +289,82 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 		expect(found.filter(item => item[2] !== create)).toEqual([])
 	})
 
+	it('does not report an outcome a whenUnavailable names or an environment outcome as covered (acceptance 9)', async () => {
+		// quotaExceeded 由表給出，但永遠被前面的 forbidden 蓋掉；被 `whenUnavailable` 引用時由模型給出，不算被蓋掉，重疊照舊是資訊。
+		const shadowing = (failure: string) => ({ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:t', data: { parent: 'tmp:f', statement: '呼叫者是 token 時失敗。', anchors: [{ operationId: 'createToken', kind: 'condition' }], decisionTable: { key: 'quota', inputs: ['callerIsNotToken'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'token', when: { callerIsNotToken: false }, then: { result: failure } }, { key: 'person', when: { callerIsNotToken: true }, then: { result: 'created' } }] } } })
+		const door = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } as never)
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door }, permission])
+		const created = await stored(engine, 'operation', ids['tmp:create']!)
+		const [success, forbidden, unavailable] = created.outcomes as JsonObject[]
+		await setOutcomes(engine, ids, [success, forbidden, outcome('quotaExceeded', 'failure'), unavailable])
+		await write(engine, later(ids, [shadowing('quotaExceeded')]))
+		const file = `semantic/operations/${ids['tmp:create']}.json`
+		const operationFindings = async () => pick(await validate(engine), ['operation.']).filter(item => item[2] === file)
+		expect(await operationFindings()).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes/2'], ['advisory', 'operation.outcome_shadowed', file, '/outcomes/2']])
+		const quota = ((await stored(engine, 'operation', ids['tmp:create']!)).outcomes as JsonObject[])[2]!
+		await setOutcomes(engine, ids, [{ ...success, events: [{ lifecycleId: ids['tmp:door'], event: 'open', whenUnavailable: 'quotaExceeded' }] }, forbidden, quota, unavailable])
+		expect(await operationFindings()).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes/2']])
+
+		// `source: "environment"` 的 unavailable 由表給出、被 forbidden 蓋掉：由外部系統給出，也不算被蓋掉。
+		const other = await workspace([permission])
+		const otherCreated = await stored(other.engine, 'operation', other.ids['tmp:create']!)
+		const [, , otherUnavailable] = otherCreated.outcomes as JsonObject[]
+		await write(other.engine, later(other.ids, [shadowing('unavailable')]))
+		const otherFile = `semantic/operations/${other.ids['tmp:create']}.json`
+		expect(pick(await validate(other.engine), ['operation.']).filter(item => item[2] === otherFile)).toEqual([['advisory', 'operation.failures_overlap', otherFile, '/outcomes/2']])
+		expect(otherUnavailable!.source).toBe('environment')
+	})
+
+	it('counts the stored rows of a table with a B-level error as giving outcomes, and skips only the covered and overlap checks (acceptance 10)', async () => {
+		// 公式 `size` 是整數，儲存格寫 `gt: 5.5` 不在格點上（B 級，寫得進去）：表編譯不出來，但存放的列照樣給出 quotaExceeded。
+		const quota = { op: 'create' as const, kind: 'rule' as const, alias: 'tmp:q', data: { parent: 'tmp:f', statement: 'token 太多時超過額度。', anchors: [{ operationId: 'createToken', kind: 'condition' }], expression: { formulas: { size: { type: { type: 'integer' }, expression: { noun: 'tokenCount' } } } }, decisionTable: { key: 'quota', inputs: ['size'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'first', rules: [{ key: 'many', when: { size: { gt: '5.5' } }, then: { result: 'quotaExceeded' } }, { key: 'few', then: { result: 'created' } }] } } }
+		const { engine, ids } = await workspace([permission])
+		const created = await stored(engine, 'operation', ids['tmp:create']!)
+		const [success, forbidden, unavailable] = created.outcomes as JsonObject[]
+		await setOutcomes(engine, ids, [success, forbidden, outcome('quotaExceeded', 'failure'), unavailable])
+		const rule = (await write(engine, later(ids, [quota]))).aliases['tmp:q']!
+		const found = pick(await validate(engine), ['operation.', 'semantic.decision_table'])
+		expect(found.filter(item => item[2] === `semantic/rules/${rule}.json`).map(item => [item[0], item[1]])).toEqual([['error', 'semantic.decision_table_invalid']])
+		expect(found.filter(item => item[2] === `semantic/operations/${ids['tmp:create']}.json`)).toEqual([])
+	})
+
+	it('maps the infeasible combinations of a table into the composition', async () => {
+		// forbidden 排在 quotaExceeded 後面：forbidden 在 callerIsNotToken 不成立時給出，quotaExceeded 在封存中給出。表宣告「不是封存中、呼叫者是 token」
+		// 不可能，所以 forbidden 只剩封存中的輸入，全被前面的 quotaExceeded 蓋掉。
+		const rows = [{ key: 'archived', when: { projectArchived: true }, then: { result: 'quotaExceeded' } }, { key: 'open', when: { projectArchived: false }, then: { result: 'created' } }]
+		const quota = (infeasible?: unknown) => ({ op: 'create' as const, kind: 'rule' as const, alias: 'tmp:q', data: { parent: 'tmp:f', statement: '封存中超過額度。', anchors: [{ operationId: 'createToken', kind: 'condition' }], decisionTable: { key: 'quota', inputs: ['callerIsNotToken', 'projectArchived'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: rows, ...(infeasible ? { infeasible } : {}) } } })
+		for (const infeasible of [undefined, [{ when: { callerIsNotToken: false, projectArchived: false }, why: '只有封存中的專案有 token 呼叫者。' }]]) {
+			const { engine, ids } = await workspace([permission])
+			const created = await stored(engine, 'operation', ids['tmp:create']!)
+			const [success, forbidden, unavailable] = created.outcomes as JsonObject[]
+			await setOutcomes(engine, ids, [success, outcome('quotaExceeded', 'failure'), forbidden, unavailable])
+			await write(engine, later(ids, [quota(infeasible)]))
+			const file = `semantic/operations/${ids['tmp:create']}.json`
+			const found = pick(await validate(engine), ['operation.']).filter(item => item[2] === file)
+			expect(found, infeasible ? 'with infeasible' : 'without infeasible').toEqual(infeasible
+				? [['advisory', 'operation.failures_overlap', file, '/outcomes/2'], ['advisory', 'operation.outcome_shadowed', file, '/outcomes/2']]
+				: [['advisory', 'operation.failures_overlap', file, '/outcomes/2']])
+			clearDerivedIndexCache()
+			clearNameCache()
+		}
+	})
+
+	it('decides several success outcomes only by the rows of that operation', async () => {
+		// 權限矩陣錨在兩個操作上；revokeToken 的那一列寫了 createToken 的 `updated`（B 級的 outcome_missing）。createToken 自己的列只輸出 created，
+		// 所以 createToken 照樣沒有決定兩個 success 的表。
+		const { engine, ids } = await workspace()
+		const created = await stored(engine, 'operation', ids['tmp:create']!)
+		const [success, forbidden, unavailable] = created.outcomes as JsonObject[]
+		await setOutcomes(engine, ids, [success, outcome('updated', 'success'), forbidden, unavailable])
+		const updated = await outcomeId(engine, ids['tmp:create']!, 'updated')
+		const table = matrix().decisionTable as JsonObject
+		const rows = table.rules as JsonObject[]
+		await write(engine, later(ids, [{ op: 'create', kind: 'rule', alias: 'tmp:m', data: matrix({ decisionTable: { ...table, rules: [...rows.slice(0, 3), { ...rows[3]!, then: { result: updated } }] } }) }]))
+		const found = pick(await validate(engine), ['operation.', 'decision_table.outcome'])
+		expect(found.filter(item => item[1] === 'decision_table.outcome_missing').map(item => item[3])).toEqual([expect.stringMatching(/^\/decisionTable\/rules\/3\/then\//u)])
+		expect(found.filter(item => item[2] === `semantic/operations/${ids['tmp:create']}.json`)).toEqual([['advisory', 'operation.success_undecided', `semantic/operations/${ids['tmp:create']}.json`, '/outcomes']])
+	})
+
 	it('takes each predicate as an independent condition (18 §2.1)', async () => {
 		// tokenCount ≥ 10 一定 ≥ 5，但兩個 Predicate 各自獨立取值：quotaExceeded 不算被蓋掉，只列重疊的資訊。
 		const { engine, ids } = await workspace([below('tmp:five', 'belowFive', '5', 'forbidden')])
@@ -279,34 +399,22 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 	}, 120_000)
 })
 
-describe('handoff G2 on the composition (D472, D486, D241, 11 §7.4)', () => {
-	it('lists unfinished composition findings of an expanded operation as advisory, not information, and not operations outside the handoff', async () => {
+describe('handoff G2 on the composition (D411, D423, D486, 11 §7.4)', () => {
+	it('does not list the composition findings of an operation the handoff only expands', async () => {
 		const shadowing = { op: 'create' as const, kind: 'rule' as const, alias: 'tmp:t', data: { parent: 'tmp:f', statement: '呼叫者是 token 時超過額度。', anchors: [{ operationId: 'createToken', kind: 'condition' }], decisionTable: { key: 'quota', inputs: ['callerIsNotToken'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'token', when: { callerIsNotToken: false }, then: { result: 'quotaExceeded' } }, { key: 'person', when: { callerIsNotToken: true }, then: { result: 'created' } }] } } }
-		// 另一個 Feature 的 Rule 錨在 revokeToken 上：revokeToken 不在這份交接裡，它的 `forbidden` 沒有 Rule 給出也不列。
-		const other = [
-			{ op: 'create' as const, kind: 'feature' as const, alias: 'tmp:g', data: { title: '撤銷', summary: '撤銷 token。' } },
-			{ op: 'create' as const, kind: 'rule' as const, data: { parent: 'tmp:g', statement: '撤銷只有文字的條件。', anchors: [{ operationId: 'revokeToken', kind: 'condition', outcome: 'forbidden' }] } },
-		]
-		const { engine, ids } = await workspace([permission, ...other])
+		const { engine, ids } = await workspace([permission])
 		const created = await stored(engine, 'operation', ids['tmp:create']!)
 		const [success, forbidden, unavailable] = created.outcomes as JsonObject[]
 		await setOutcomes(engine, ids, [success, outcome('updated', 'success'), forbidden, outcome('quotaExceeded', 'failure'), outcome('invalidName', 'failure'), unavailable])
 		await write(engine, later(ids, [shadowing]))
-		const revokeData = await stored(engine, 'operation', ids['tmp:revoke']!)
-		await write(engine, [{ op: 'update', id: ids['tmp:revoke']!, data: { ...revokeData, outcomes: [...revokeData.outcomes as JsonObject[], outcome('expired', 'failure')] } as unknown as JsonObject }], { [ids['tmp:revoke']!]: await revisionOf(engine, 'operation', ids['tmp:revoke']!) })
 		const create = `semantic/operations/${ids['tmp:create']}.json`
-		const revoke = `semantic/operations/${ids['tmp:revoke']}.json`
-		const full = pick(await validate(engine), ['operation.'])
-		expect(full.filter(item => item[2] === create).map(item => item[1])).toEqual(['operation.success_undecided', 'operation.failures_overlap', 'operation.outcome_shadowed', 'operation.outcome_not_given'])
-		expect(full.filter(item => item[2] === revoke).map(item => item[1])).toEqual(['operation.outcome_not_given'])
+		// 操作上有未完成和資訊（validate 照樣報）。
+		expect(pick(await validate(engine), ['operation.']).filter(item => item[2] === create).map(item => item[1])).toEqual(['operation.success_undecided', 'operation.failures_overlap', 'operation.outcome_shadowed', 'operation.outcome_not_given'])
+		// 交接的範圍是 Feature：操作是依賴展開進來的定義，上面的未完成照 D411、D423 不列，資訊也不列。
 		const context = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: '0'.repeat(40), threads: async () => [] })
-		const operationEntries = (list: typeof context.readiness.advisory) => list.filter(entry => entry.finding.code.startsWith('operation.')).map(entry => [entry.kind, entry.finding.code, entry.finding.node, entry.finding.path])
+		const operationEntries = (list: typeof context.readiness.advisory) => list.filter(entry => entry.finding.code.startsWith('operation.'))
 		expect(operationEntries(context.readiness.blocking)).toEqual([])
-		expect(operationEntries(context.readiness.advisory).sort()).toEqual([
-			['unfinished', 'operation.outcome_not_given', ids['tmp:create'], '/outcomes/4'],
-			['unfinished', 'operation.outcome_shadowed', ids['tmp:create'], '/outcomes/3'],
-			['unfinished', 'operation.success_undecided', ids['tmp:create'], '/outcomes'],
-		])
+		expect(operationEntries(context.readiness.advisory)).toEqual([])
 	})
 })
 
