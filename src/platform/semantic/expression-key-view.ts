@@ -3,7 +3,7 @@ import { formatExpressionUnit, normalizeExpressionUnit, type ExpressionUnit } fr
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { formulaScalarType } from './expression-compile'
-import { expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_INVALID, ruleDefinitions, ruleProperties, walkNode, walkPredicate, type DefinitionKind, type ExpressionReference, type StoredFormula } from './expression-format'
+import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_INVALID, ruleDefinitions, ruleProperties, walkNode, walkPredicate, type DefinitionKind, type ExpressionReference, type StoredFormula } from './expression-format'
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
@@ -555,6 +555,46 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			return pickCandidate(candidates, world, kinds, name, at, what, issues)
 		}
 		const { node, predicate, resolveEnumLiterals } = writers(world, lookup, resolve, issues)
+		/**
+		 * 性質的 `followUp`、效果的 `set`（D463）：key 是名詞（`map` 的 `set` 的 key 是那個 list 名詞的欄位），值是運算式。`names` 記下存放的 ID 對回寫的名稱（診斷位置用）。
+		 */
+		const convertFollowUp = (source: Readonly<Record<string, unknown>>, at: string, names: Map<string, Readonly<{ name: string; fields: Map<string, string> }>>, code: string, what: string): Record<string, unknown> => {
+			const followUp: Record<string, unknown> = {}
+			for (const [name, value] of Object.entries(source)) {
+				const entryAt = jsonPointer(at, name)
+				const target = resolve(['noun'], name, entryAt, `The noun changed by ${what}`)
+				const type = target === undefined ? undefined : world.noun(target)?.type
+				const fields = new Map<string, string>()
+				if (target !== undefined && Object.hasOwn(followUp, target)) {
+					issues.push({ code, path: entryAt, message: `${what} names the noun ${target} more than once; each noun takes one new value (11 §6, D361, D463).` })
+					continue
+				}
+				if (target !== undefined) names.set(target, { name, fields })
+				if (isRecord(value) && value.op === 'map' && isRecord(value.set)) {
+					const listFields = type?.type === 'list' ? (type as StoredListType).fields : []
+					const set: Record<string, unknown> = {}
+					for (const [fieldKey, fieldValue] of Object.entries(value.set)) {
+						const fieldAt = jsonPointer(`${entryAt}/set`, fieldKey)
+						const field = isUuidV7(fieldKey) ? listFields.find(candidate => candidate.id === fieldKey) : listFields.find(candidate => asciiLower(candidate.key) === asciiLower(fieldKey))
+						if (!field && !isUuidV7(fieldKey) && target !== undefined) issues.push({ code: 'semantic.expression_ref_unresolved', path: fieldAt, message: `The field ${JSON.stringify(fieldKey)} is not a field of the list ${target} this ${what} map changes (D358, D361).` })
+						if (field && !isUuidV7(fieldKey)) fields.set(field.id, fieldKey)
+						const stored = field?.id ?? fieldKey
+						if (Object.hasOwn(set, stored)) {
+							issues.push({ code, path: fieldAt, message: `This ${what} map sets the field ${stored} more than once (11 §6, D361, D463).` })
+							continue
+						}
+						set[stored] = node(fieldValue, fieldAt, target)
+						resolveEnumLiterals(set[stored], 'formula', fieldAt, fieldScalarType(field?.type, listsOf(lookup)), what === 'followUp' ? 'property' : 'effect')
+					}
+					followUp[target ?? name] = { ...value, set }
+				}
+				else {
+					followUp[target ?? name] = node(value, entryAt)
+					resolveEnumLiterals(followUp[target ?? name], 'formula', entryAt, type !== undefined && type.type !== 'list' ? type : undefined, what === 'followUp' ? 'property' : 'effect')
+				}
+			}
+			return followUp
+		}
 		const formulas: Record<string, JsonObject> = {}
 		const predicates: Record<string, JsonObject> = {}
 		for (const entry of list) {
@@ -603,43 +643,9 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 				resolveEnumLiterals(element.assume, 'predicate', `${entry.at}/assume`, undefined, 'property')
 			}
 			if (isRecord(rest.followUp)) {
-				const followUp: Record<string, unknown> = {}
 				const names = new Map<string, Readonly<{ name: string; fields: Map<string, string> }>>()
 				followUpNames.set(entry.id, names)
-				for (const [name, value] of Object.entries(rest.followUp)) {
-					const at = jsonPointer(`${entry.at}/followUp`, name)
-					const target = resolve(['noun'], name, at, 'The noun changed by followUp')
-					const type = target === undefined ? undefined : world.noun(target)?.type
-					const fields = new Map<string, string>()
-					if (target !== undefined && Object.hasOwn(followUp, target)) {
-						issues.push({ code: PROPERTY_INVALID, path: at, message: `followUp names the noun ${target} more than once; each noun takes one new value (11 §6, D361).` })
-						continue
-					}
-					if (target !== undefined) names.set(target, { name, fields })
-					if (isRecord(value) && value.op === 'map' && isRecord(value.set)) {
-						const listFields = type?.type === 'list' ? (type as StoredListType).fields : []
-						const set: Record<string, unknown> = {}
-						for (const [fieldKey, fieldValue] of Object.entries(value.set)) {
-							const fieldAt = jsonPointer(`${at}/set`, fieldKey)
-							const field = isUuidV7(fieldKey) ? listFields.find(candidate => candidate.id === fieldKey) : listFields.find(candidate => asciiLower(candidate.key) === asciiLower(fieldKey))
-							if (!field && !isUuidV7(fieldKey) && target !== undefined) issues.push({ code: 'semantic.expression_ref_unresolved', path: fieldAt, message: `The field ${JSON.stringify(fieldKey)} is not a field of the list ${target} this followUp map changes (D358, D361).` })
-							if (field && !isUuidV7(fieldKey)) fields.set(field.id, fieldKey)
-							const stored = field?.id ?? fieldKey
-							if (Object.hasOwn(set, stored)) {
-								issues.push({ code: PROPERTY_INVALID, path: fieldAt, message: `This followUp map sets the field ${stored} more than once (11 §6, D361).` })
-								continue
-							}
-							set[stored] = node(fieldValue, fieldAt, target)
-							resolveEnumLiterals(set[stored], 'formula', fieldAt, fieldScalarType(field?.type, listsOf(lookup)), 'property')
-						}
-						followUp[target ?? name] = { ...value, set }
-					}
-					else {
-						followUp[target ?? name] = node(value, at)
-						resolveEnumLiterals(followUp[target ?? name], 'formula', at, type !== undefined && type.type !== 'list' ? type : undefined, 'property')
-					}
-				}
-				element.followUp = followUp
+				element.followUp = convertFollowUp(rest.followUp, `${entry.at}/followUp`, names, PROPERTY_INVALID, 'followUp')
 			}
 			if (Object.hasOwn(rest, 'holds')) {
 				element.holds = predicate(rest.holds, `${entry.at}/holds`)
@@ -647,9 +653,22 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			}
 			properties[entry.id] = element as JsonObject
 		}
+		// 效果（D463）：`set` 照性質的 `followUp` 換；`outcome` 寫結果的 `key` 時由批次寫入照這條 Rule 的 `effect` 錨點換（`batch.ts`）。
+		const effects = Array.isArray(item.input.effects)
+			? item.input.effects.map((effect, position) => {
+					if (!isRecord(effect) || !isRecord(effect.set)) return effect
+					const at = `${item.path}/effects/${position}/set`
+					if (jsonValueNestingExceeds(effect.set, MAX_EXPRESSION_JSON_DEPTH)) {
+						issues.push({ ...expressionTooDeep(at), code: EFFECT_INVALID })
+						return effect
+					}
+					return { ...effect, set: convertFollowUp(effect.set, at, new Map(), EFFECT_INVALID, 'effect') }
+				})
+			: undefined
 		const expression: JsonObject = {}
 		for (const key of Object.keys(item.input)) {
-			if (key === 'properties') expression.properties = isRecord(item.input.properties) ? properties : item.input.properties as JsonValue
+			if (key === 'effects') expression.effects = (effects ?? item.input.effects) as JsonValue
+			else if (key === 'properties') expression.properties = isRecord(item.input.properties) ? properties : item.input.properties as JsonValue
 			else if (key === 'formulas') expression.formulas = isRecord(item.input.formulas) ? formulas : item.input.formulas as JsonValue
 			else if (key === 'predicates') expression.predicates = isRecord(item.input.predicates) ? predicates : item.input.predicates as JsonValue
 			else expression[key] = item.input[key] as JsonValue
@@ -786,6 +805,28 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 		}
 		out[section] = map
 	}
+	/** 性質的 `followUp`、效果的 `set`（D463）：名詞和 `map` 的欄位照引用的規則寫名稱或 ID；enum 字面值照同一個規則。 */
+	const followUpView = (item: Readonly<Record<string, unknown>>): Record<string, unknown> => {
+		const followUp: Record<string, unknown> = {}
+		for (const [nounId, entry] of Object.entries(item)) {
+			const type = world.noun(nounId)?.type
+			const shownNoun = name(nounId, ['noun'])
+			if (isRecord(entry) && entry.op === 'map' && isRecord(entry.set)) {
+				const fields = type?.type === 'list' ? (type as StoredListType).fields : []
+				const set: Record<string, unknown> = {}
+				for (const [fieldId, value] of Object.entries(entry.set)) {
+					const found = fields.find(candidate => candidate.id === fieldId)
+					const back = found ? fields.find(candidate => asciiLower(candidate.key) === asciiLower(found.key)) : undefined
+					set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', fieldScalarType(found?.type, world.lists), nounId)
+				}
+				followUp[shownNoun] = { ...entry, set }
+			}
+			else followUp[shownNoun] = shown(entry, 'formula', type !== undefined && type.type !== 'list' ? type : undefined)
+		}
+		return followUp
+	}
+	// 效果（D463）：`set` 照 `followUp` 寫；`outcome` 寫結果的 ID（寫入也收 ID）。
+	if (Object.hasOwn(expression, 'effects')) out.effects = (Array.isArray(expression.effects) ? expression.effects.map(effect => isRecord(effect) && isRecord(effect.set) && !jsonValueNestingExceeds(effect.set, MAX_EXPRESSION_JSON_DEPTH) ? { ...effect, set: followUpView(effect.set) } : effect) : expression.effects) as JsonValue
 	// 性質（W-03g2，D361）：`followUp` 的名詞和 `map` 的欄位照引用的規則寫名稱或 ID；enum 字面值照同一個規則。
 	if (Object.hasOwn(expression, 'properties')) {
 		if (!isRecord(expression.properties)) out.properties = expression.properties as JsonValue
@@ -797,25 +838,7 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 				const view: Record<string, unknown> = { id: property.id }
 				for (const [field, item] of Object.entries(rest)) {
 					if (field === 'assume' || field === 'holds') view[field] = shown(item, 'predicate', undefined)
-					else if (field === 'followUp' && isRecord(item)) {
-						const followUp: Record<string, unknown> = {}
-						for (const [nounId, entry] of Object.entries(item)) {
-							const type = world.noun(nounId)?.type
-							const shownNoun = name(nounId, ['noun'])
-							if (isRecord(entry) && entry.op === 'map' && isRecord(entry.set)) {
-								const fields = type?.type === 'list' ? (type as StoredListType).fields : []
-								const set: Record<string, unknown> = {}
-								for (const [fieldId, value] of Object.entries(entry.set)) {
-									const found = fields.find(candidate => candidate.id === fieldId)
-									const back = found ? fields.find(candidate => asciiLower(candidate.key) === asciiLower(found.key)) : undefined
-									set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', fieldScalarType(found?.type, world.lists), nounId)
-								}
-								followUp[shownNoun] = { ...entry, set }
-							}
-							else followUp[shownNoun] = shown(entry, 'formula', type !== undefined && type.type !== 'list' ? type : undefined)
-						}
-						view.followUp = followUp
-					}
+					else if (field === 'followUp' && isRecord(item)) view.followUp = followUpView(item)
 					else view[field] = item
 				}
 				map[Object.hasOwn(map, property.key) ? property.id : property.key] = view as JsonObject

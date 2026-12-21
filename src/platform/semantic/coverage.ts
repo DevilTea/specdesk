@@ -2,7 +2,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf, isDerivableAnchor, resourceDeleted, type Anchor, type AnchorKind } from './anchors'
+import { anchorsOf, isDerivableAnchor, isLifecycleAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
 import { boundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
@@ -498,7 +498,7 @@ export const INVARIANT_EXAMPLES_ASSUMPTIONS: readonly string[] = Object.freeze([
  * invariant 錨點連到 Predicate 時（`anchor.predicate`），D279 的第二個條件換成 `examples` 的結果（D312 第 4 點；`examples` 是 undefined 表示 Predicate 解析不到，
  * 或不是 Predicate）。純函式。
  */
-export function anchorCell(anchor: Anchor, view: LifecycleView | undefined, examples?: InvariantExamples, predicateDeleted = false): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
+export function anchorCell(anchor: LifecycleAnchor, view: LifecycleView | undefined, examples?: InvariantExamples, predicateDeleted = false): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
 	const target = typeof anchor.event === 'string' ? { event: anchor.event } : { state: anchor.state!, ...(anchor.member ? { member: anchor.member } : {}) }
 	const linked = anchor.kind === 'invariant' && anchor.predicate !== undefined
 	const base = { lifecycleId: anchor.lifecycleId, kind: anchor.kind, ...target, ...(linked ? { predicate: anchor.predicate } : {}) }
@@ -525,7 +525,7 @@ export function anchorCell(anchor: Anchor, view: LifecycleView | undefined, exam
 	}
 }
 
-function anchoredTarget(anchor: Anchor, view: LifecycleView): string {
+function anchoredTarget(anchor: LifecycleAnchor, view: LifecycleView): string {
 	return typeof anchor.event === 'string' ? `event ${view.model?.eventKey(anchor.event) ?? anchor.event}` : `state ${view.model?.displayState({ state: anchor.state!, ...(anchor.member ? { member: anchor.member } : {}) }) ?? anchor.state}`
 }
 
@@ -534,7 +534,7 @@ function anchoredTarget(anchor: Anchor, view: LifecycleView): string {
  * 第三個條件（沒有未豁免的必要 assertion FAIL）照舊，第二個條件換成「Predicate 在例子表上都成立，而且沒有已知矛盾」。依序看：範圍裡有列不成立、Predicate 或它的依賴
  * 上有其他已知矛盾、有列沒有檢查完、依 `demonstrates` 進來的列求不出、範圍是空的；都沒有才是依據，層級是例子一致，主張寫列數（D312、D355）。
  */
-function linkedAnchorCell(anchor: Anchor, view: LifecycleView, visited: boolean, missed: CoverageAnchorStatus, cell: (status: CoverageAnchorStatus) => CoverageLifecycleCell, examples: InvariantExamples | undefined): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
+function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited: boolean, missed: CoverageAnchorStatus, cell: (status: CoverageAnchorStatus) => CoverageLifecycleCell, examples: InvariantExamples | undefined): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
 	if (!visited) return { cell: cell(missed) }
 	// D279 的第三個條件照字面：「沒有未豁免的必要 assertion FAIL」。D312 第 4 點換掉的是第二個條件（「那份 Lifecycle 的檢查有完成」），所以 assertion 檢查沒有做完時
 	// 只看已經得到的 FAIL，不因為檢查沒有完成就不算依據（11 §6〔共識：D312〕）。
@@ -849,6 +849,8 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 
 		const lifecycle: CoverageLifecycleCell[] = []
 		for (const [position, anchor] of anchorsOf(item).entries()) {
+			// 錨在操作上的錨點（D463）沒有 Lifecycle 欄的格子；它的 invariant 在第 5 步有了 `when` 指向操作的例子列之前不算驗證依據（11 §6〔推得：D463、D489〕）。
+			if (!isLifecycleAnchor(anchor)) continue
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
 			const result = anchorCell(anchor, viewOf(anchor.lifecycleId), scope, anchor.kind === 'invariant' && anchor.predicate !== undefined && world.definition(anchor.predicate)?.kind === 'predicate' && world.definition(anchor.predicate)!.deleted)
 			lifecycle.push(result.cell)

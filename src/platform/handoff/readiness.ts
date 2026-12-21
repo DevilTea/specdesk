@@ -228,7 +228,8 @@ export function expandedDefinitionErrorScope(expansion: Pick<HandoffExpansion, '
 	const inScope = new Set(expansion.nodes.map(node => node.id))
 	const scope = new Map<string, Set<string> | null>()
 	for (const definition of expansion.definitions) {
-		if (definition.kind === 'noun') {
+		// 名詞和操作（D463）：範圍外的整個資源都算。
+		if (definition.kind === 'noun' || definition.kind === 'operation') {
 			if (!inScope.has(definition.id)) scope.set(definition.id, null)
 			continue
 		}

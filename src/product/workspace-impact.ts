@@ -2,7 +2,8 @@ import { categoryOfResource } from '../platform/change-sets/categories'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, type Chapter } from '../platform/semantic/chapters'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
 import type { JsonObject } from '../domain/validation'
-import { ANCHOR_RELATION } from '../platform/semantic/anchors'
+import { ANCHOR_OPERATION_RELATION, ANCHOR_RELATION } from '../platform/semantic/anchors'
+import { OPERATION_CHANGES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION } from '../platform/semantic/operation'
 import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
@@ -22,7 +23,7 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  * - 兩個方向都算的關係：`governedBy`（D147；API 契約在之後的階段）。
  * - 不會受影響的種類：主題（`topic`，P1-09）、草圖（`sketch`，之後的階段），D147：不是權威內容。
  * - 關係目標的清單是集合，只換順序不算修改（21 §5〔推得：D147、D247、D254〕）；結構性引用的清單要登記才算集合。
- * - 名詞（F-02）沒有自己的規則：digest 只排除 `notes`、`derivedFrom`，包括 `key`，所以改 `key` 讓交接過期（D340）。
+ * - 名詞（F-02）沒有自己的規則：digest 只排除 `notes`、`derivedFrom`，包括 `key`，所以改 `key` 讓交接過期（D340）。操作（D463）比照名詞。
  * - Lifecycle（F-04b）：Impact 照 21 §5 看整個檔案（只排除 `notes`、`derivedFrom`），所以改元素的 `key`、說明或旗標都讓錨定它的 Rule、
  *   引用它的 Scenario 受影響（D147：其他任何修改都算）；交接的 pin 是行為投影的 digest（18 §2.1，D323、D339），只改 `key` 和說明時
  *   交接不過期，改旗標、結構、ID 時過期。
@@ -54,7 +55,8 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	categoryOf: (kind: string) => categoryOfResource(kind === EXAMPLE_ROW_KIND ? 'scenario' : kind) ?? null,
 	// 目標清單是集合的結構性引用（關聯一律是，不必列）：Scenario 引用範例資料的 `fixtures`（P1-08，D91）；Rule 的
 	// `anchors`（P1-18，11 §7.3：一條 Rule 可以錨定多個事件，順序沒有意義，和 `fixtures` 一樣只換順序不算修改）；主題的參考資料（P1-09）。
-	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, TOPIC_REFERENCES_RELATION]),
+	// 操作（D463）：錨在操作上的錨點也在 `anchors` 裡；操作的 `params`、結果的 `changes` 和觸發的事件是集合。結果的順序有意義（合成時依結果的順序，設計 §1.4），不在這裡。
+	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, ANCHOR_OPERATION_RELATION, TOPIC_REFERENCES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_EVENTS_RELATION]),
 	// 交接的 pin：Lifecycle 是行為投影的 digest（18 §2.1，D323、D339），其他種類用 Impact 的 digest。
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleElementsDigest(data) : undefined,
 	dependents: expressionDependents,

@@ -143,15 +143,40 @@ const demonstratedBy = computed(() => kind.value === 'rule' || kind.value === 'f
 	: [])
 const storyFields = computed(() => kind.value === 'story' ? (['actor', 'goal', 'value'] as const).map(field => ({ field, value: str(data.value[field]) })).filter(item => item.value) : [])
 const steps = computed(() => specStepGroups(view.value?.readingText?.steps))
+/** 讀回的名詞或事件：`{ id, key }`，寫回時用 ID（D463）。 */
+type KeyedRef = Readonly<{ id: string; key: string }>
+const keyedRef = (value: unknown): KeyedRef => isJson(value) ? { id: str(value.id), key: str(value.key) } : { id: str(value), key: '' }
+/** 操作（D463）：`params` 和每個結果（照順序，順序是合成時的優先順序）。 */
+const operationParams = computed(() => kind.value === 'operation' && Array.isArray(data.value.params) ? data.value.params.map(keyedRef) : [])
+type OutcomeRow = Readonly<{ id: string; key: string; code: string; title: string; kind: string; environment: boolean; changes: readonly KeyedRef[]; events: readonly Readonly<{ lifecycle: Linked; event: KeyedRef; whenUnavailable: string }>[]; creates?: Linked }>
+const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
+	if (kind.value !== 'operation' || !Array.isArray(data.value.outcomes)) return []
+	return data.value.outcomes.filter(isJson).map(outcome => ({
+		id: str(outcome.id),
+		key: str(outcome.key),
+		code: str(outcome.code),
+		title: str(outcome.title),
+		kind: str(outcome.kind),
+		environment: outcome.source === 'environment',
+		changes: Array.isArray(outcome.changes) ? outcome.changes.map(keyedRef) : [],
+		events: Array.isArray(outcome.events) ? outcome.events.filter(isJson).map(event => ({ lifecycle: linked(str(event.lifecycleId)), event: keyedRef(event.event), whenUnavailable: str(event.whenUnavailable) })) : [],
+		...(typeof outcome.creates === 'string' ? { creates: linked(outcome.creates) } : {}),
+	}))
+})
 const lifecycleSummary = computed(() => kind.value === 'lifecycle' && isJson(data.value.subject) ? str(data.value.subject.summary) : '')
 
-type AnchorRow = Readonly<{ key: string; kind: string; lifecycle: Linked; where: 'event' | 'state' | 'whole'; display: string; predicate: string }>
+/** 錨點的一列：錨在 Lifecycle 上時 `target` 是 Lifecycle，錨在操作上（D463）時 `target` 是操作、`where` 是 `outcome`，`display` 是結果的 `key`。 */
+type AnchorRow = Readonly<{ key: string; kind: string; target: Linked; where: 'event' | 'state' | 'whole' | 'outcome'; display: string; predicate: string }>
 const anchors = computed<readonly AnchorRow[]>(() => {
 	if (kind.value !== 'rule' || !Array.isArray(data.value.anchors)) return []
 	return data.value.anchors.filter(isJson).map((anchor, index) => {
-		const where = anchor.event !== undefined ? 'event' as const : anchor.state !== undefined ? 'state' as const : 'whole' as const
 		const predicate = isJson(anchor.predicate) ? str(anchor.predicate.key) || str(anchor.predicate.id) : str(anchor.predicate)
-		return { key: String(index), kind: str(anchor.kind), lifecycle: linked(str(anchor.lifecycleId)), where, display: str(anchor.display), predicate }
+		if (anchor.operationId !== undefined) {
+			const outcome = str(anchor.outcome)
+			return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.operationId)), where: outcome ? 'outcome' as const : 'whole' as const, display: view.value?.outcomes?.[outcome]?.key ?? outcome, predicate }
+		}
+		const where = anchor.event !== undefined ? 'event' as const : anchor.state !== undefined ? 'state' as const : 'whole' as const
+		return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.lifecycleId)), where, display: str(anchor.display), predicate }
 	})
 })
 /** 沒有標示的數字（W-08，D413）：statement 文字片段裡還沒標成數值或純文字的數字，照出現的順序。 */
@@ -356,6 +381,36 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                 :link-to="props.linkTo"
               />
               <bdi v-else>{{ node.definitionText }}</bdi>
+            </p>
+          </div>
+          <!-- 操作（D463） -->
+          <div
+            v-if="kind === 'operation'"
+            class="space-y-2 text-sm"
+            data-spec-operation
+          >
+            <p>
+              <span class="text-muted">{{ t('spec.node.noun.key') }}</span>
+              <code
+                class="ms-2 font-mono"
+                translate="no"
+              >{{ data.key }}</code>
+            </p>
+            <p v-if="operationParams.length">
+              <span class="text-muted">{{ t('spec.node.operation.params') }}</span>
+              <template
+                v-for="param in operationParams"
+                :key="param.id"
+              >
+                <ULink
+                  :to="props.linkTo(param.id)"
+                  class="ms-2 font-mono text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  translate="no"
+                  :data-spec-node-link="param.id"
+                >
+                  {{ param.key || param.id }}
+                </ULink>
+              </template>
             </p>
           </div>
           <!-- Lifecycle -->
@@ -607,6 +662,103 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
         />
 
 
+        <!-- 操作的結果（D463）：照順序，順序是合成時的優先順序 -->
+        <SpecSection
+          v-if="operationOutcomes.length"
+          name="operation-outcomes"
+          :title="t('spec.node.operation.outcomes')"
+          data-spec-operation-outcomes
+        >
+          <template #summary>
+            {{ operationOutcomes.length }}
+          </template>
+          <ol class="divide-y divide-default rounded-lg border border-default">
+            <li
+              v-for="outcome in operationOutcomes"
+              :key="outcome.id || outcome.key"
+              class="space-y-1 px-3 py-2 text-sm"
+              data-spec-operation-outcome
+              :data-spec-outcome-kind="outcome.kind"
+            >
+              <p class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <UBadge
+                  :color="outcome.kind === 'success' ? 'success' : 'neutral'"
+                  variant="subtle"
+                  :label="t(outcome.kind === 'success' ? 'spec.node.operation.success' : 'spec.node.operation.failure')"
+                />
+                <bdi>{{ outcome.title }}</bdi>
+                <code
+                  class="font-mono text-xs text-muted"
+                  translate="no"
+                >{{ outcome.key }}</code>
+                <code
+                  class="font-mono text-xs"
+                  translate="no"
+                  data-spec-outcome-code
+                >{{ outcome.code }}</code>
+                <span
+                  v-if="outcome.environment"
+                  class="text-xs text-muted"
+                >{{ t('spec.node.operation.environment') }}</span>
+              </p>
+              <p
+                v-if="outcome.changes.length"
+                class="text-xs"
+              >
+                <span class="text-muted">{{ t('spec.node.operation.changes') }}</span>
+                <template
+                  v-for="change in outcome.changes"
+                  :key="change.id"
+                >
+                  <ULink
+                    :to="props.linkTo(change.id)"
+                    class="ms-2 font-mono text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    translate="no"
+                    :data-spec-node-link="change.id"
+                  >
+                    {{ change.key || change.id }}
+                  </ULink>
+                </template>
+              </p>
+              <p
+                v-for="(event, index) in outcome.events"
+                :key="index"
+                class="text-xs"
+              >
+                <span class="text-muted">{{ t('spec.node.operation.event') }}</span>
+                <ULink
+                  :to="props.linkTo(event.lifecycle.id)"
+                  class="ms-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  :data-spec-node-link="event.lifecycle.id"
+                >
+                  <bdi>{{ event.lifecycle.title || event.lifecycle.id }}</bdi>
+                </ULink>
+                <code
+                  class="ms-1 font-mono"
+                  translate="no"
+                >{{ event.event.key || event.event.id }}</code>
+                <span
+                  v-if="event.whenUnavailable"
+                  class="ms-2 text-muted"
+                >{{ t('spec.node.operation.whenUnavailable', { key: event.whenUnavailable }) }}</span>
+              </p>
+              <p
+                v-if="outcome.creates"
+                class="text-xs"
+              >
+                <span class="text-muted">{{ t('spec.node.operation.creates') }}</span>
+                <ULink
+                  :to="props.linkTo(outcome.creates.id)"
+                  class="ms-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  :data-spec-node-link="outcome.creates.id"
+                >
+                  <bdi>{{ outcome.creates.title || outcome.creates.id }}</bdi>
+                </ULink>
+              </p>
+            </li>
+          </ol>
+        </SpecSection>
+
         <!-- Rule：錨點 -->
         <SpecSection
           v-if="!reading && anchors.length"
@@ -632,16 +784,16 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                 :label="anchorKindLabel(anchor.kind)"
               />
               <ULink
-                :to="props.linkTo(anchor.lifecycle.id)"
+                :to="props.linkTo(anchor.target.id)"
                 class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                :data-spec-node-link="anchor.lifecycle.id"
+                :data-spec-node-link="anchor.target.id"
               >
-                <bdi v-if="anchor.lifecycle.title">{{ anchor.lifecycle.title }}</bdi>
+                <bdi v-if="anchor.target.title">{{ anchor.target.title }}</bdi>
                 <code
                   v-else
                   class="font-mono text-xs"
                   translate="no"
-                >{{ anchor.lifecycle.id }}</code>
+                >{{ anchor.target.id }}</code>
               </ULink>
               <span v-if="anchor.where !== 'whole'">
                 <span class="text-muted">{{ t(`spec.node.rule.anchorAt.${anchor.where}`) }}</span>

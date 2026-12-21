@@ -120,6 +120,7 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 			['rule', 'semantic/rules', 'semantic'],
 			['scenario', 'semantic/scenarios', 'semantic'],
 			['noun', 'semantic/nouns', 'semantic'],
+			['operation', 'semantic/operations', 'semantic'],
 		])
 		// D336：Contract 和 Clause 拿掉，沒有對應的分類。
 		expect(categoryOfResource('contract')).toBeUndefined()

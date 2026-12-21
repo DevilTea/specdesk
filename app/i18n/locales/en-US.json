@@ -563,7 +563,7 @@
       "too_many_targets": "A relation names more targets than allowed.",
       "too_many_events": "A Scenario's event path has more events than allowed.",
       "too_many_anchors": "A Rule has more anchors than allowed.",
-      "anchor_kind_target": "This kind of anchor cannot target that: condition, data and permission anchors target an event, invariant anchors an event or a state.",
+      "anchor_kind_target": "This kind of anchor cannot target that: on a Lifecycle, condition, data and permission anchors target an event and invariant anchors an event or a state; an anchor on an operation must be a condition, permission, effect or invariant anchor.",
       "duplicate_anchor": "The same anchor is listed twice on this Rule.",
       "decision_table_too_large": "The decision table has more columns, outputs, guards, rules or infeasible combinations than allowed; split the table.",
       "decision_table_invalid": "The decision table is not valid: check its columns, outputs, rules, cells, hit policy and guards.",
@@ -592,7 +592,7 @@
       "examples_ref_unresolved": "A name or value in the examples table does not resolve to a column, noun, formula, predicate, decision table output, enum value or Lifecycle element. Check the spelling, or write the ID.",
       "examples_ref_ambiguous": "A name in the examples table matches more than one definition or column. Write the ID, or rename the duplicates.",
       "step_value_invalid": "A value placeholder in a step does not name a column of this Scenario's examples table, or names an expected column that some row does not give.",
-      "anchor_predicate_kind": "Only an invariant anchor can link a Predicate.",
+      "anchor_predicate_kind": "This anchor cannot link a Predicate: on a Lifecycle only an invariant anchor can, and on an operation an effect anchor cannot.",
       "anchor_predicate_unresolved": "The Predicate an invariant anchor names does not match a live Predicate. Check the spelling, or write its ID.",
       "anchor_predicate_ambiguous": "The name an invariant anchor gives for its Predicate matches more than one definition. Write its ID, or rename the duplicates.",
       "anchor_assume_misplaced": "Only an invariant anchor that links a Predicate can have an assume.",
@@ -600,7 +600,15 @@
       "defined_by_unresolved": "The formula, predicate or decision table output a noun’s definedBy names does not match a live definition. Check the name (an output is written table.output), or write its ID.",
       "defined_by_ambiguous": "The name in a noun’s definedBy matches more than one definition. Write its ID, or rename the duplicates.",
       "dependency_cycle": "A value depends on itself through nouns computed by definedBy, formulas, predicates or decision tables. Break the loop.",
-      "anchor_assume_invalid": "An anchor's assume is not valid: check its shape and references."
+      "anchor_assume_invalid": "An anchor's assume is not valid: check its shape and references.",
+      "anchor_outcome_required": "An anchor on an operation must name its outcome.",
+      "effect_invalid": "This effect is not valid: its outcome must be the outcome of one of this Rule’s effect anchors, and set lists only nouns and their new values.",
+      "operation_outcome_duplicate": "Two outcomes of this operation have the same key or code.",
+      "operation_event_duplicate": "The same event of the same Lifecycle is listed twice on one outcome.",
+      "operation_ref_unresolved": "No outcome of this operation has that key.",
+      "operation_source_on_success": "Only a failure outcome can come from the environment.",
+      "operation_too_large": "This operation has too many outcomes, events or nouns.",
+      "operation_when_unavailable": "The outcome used when the event is unavailable must be a failure outcome of this operation."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -719,7 +727,13 @@
       "invariant_examples_empty": "No example row counts for an invariant anchor's Predicate, so the anchor is not verification evidence yet.",
       "assume_counterexample": "Some inputs satisfy the anchor's assume, but the anchor's Predicate is false.",
       "assume_unmet": "No sampled input satisfies the anchor's assume, so its Predicate was not sampled.",
-      "sampling_incomplete": "Sampling the anchor's Predicate under its assume did not finish."
+      "sampling_incomplete": "Sampling the anchor's Predicate under its assume did not finish.",
+      "operation_missing": "The anchor points to an operation that does not exist.",
+      "operation_kind": "The anchor’s operationId does not point to an operation.",
+      "operation_deleted": "The anchor points to a deleted operation.",
+      "outcome_missing": "The anchor’s outcome is not an outcome of this operation.",
+      "outcome_kind": "A condition or permission anchor must name a failure outcome.",
+      "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation."
     },
     "expression": {
       "reference_kind": "A formula or predicate refers to something of the wrong kind, such as a noun without a type or a list where a single value is needed.",
@@ -831,6 +845,15 @@
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
       "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded.",
       "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
+    },
+    "effect": {
+      "change_unlisted": "The effect changes a noun the outcome’s changes do not list.",
+      "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set."
+    },
+    "operation": {
+      "event_lifecycle_missing": "An event the outcome triggers points to a Lifecycle that does not exist.",
+      "event_lifecycle_deleted": "An event the outcome triggers points to a deleted Lifecycle.",
+      "event_missing": "An event the outcome triggers is not a public event of that Lifecycle."
     }
   },
   "diagnosticFallback": {
@@ -879,7 +902,9 @@
     "formula": "There is a problem with a formula.",
     "property": "There is a problem with a property.",
     "noun": "There is a problem with a noun’s type.",
-    "tool": "This tool has been renamed. Use its new name."
+    "tool": "This tool has been renamed. Use its new name.",
+    "effect": "A Rule’s effect has a problem.",
+    "operation": "An operation has a problem."
   },
   "projects": {
     "title": "Projects",
@@ -2385,7 +2410,8 @@
       "noun": "Noun",
       "lifecycle": "Lifecycle",
       "missing": "Missing node",
-      "other": "Other resource"
+      "other": "Other resource",
+      "operation": "operation"
     },
     "source": {
       "branch": "Branch",
@@ -2424,7 +2450,8 @@
       "lifecycles": "Appendix B: State models",
       "noRules": "This feature has no rules yet.",
       "truncated": "The spec is too large: the outline lists only the first node. | The spec is too large: the outline lists only the first {n} nodes.",
-      "skipped": "{n} file could not be read and is not in the outline. | {n} files could not be read and are not in the outline."
+      "skipped": "{n} file could not be read and is not in the outline. | {n} files could not be read and are not in the outline.",
+      "operations": "Appendix C: Operations"
     },
     "mode": {
       "label": "Display mode",
@@ -2562,7 +2589,8 @@
         "anchors": "Anchors",
         "anchorAt": {
           "event": "event",
-          "state": "state"
+          "state": "state",
+          "outcome": "outcome"
         },
         "anchorPredicate": "Linked Predicate",
         "unmarkedNumbers": "Unmarked number in the statement ({n}) | Unmarked numbers in the statement ({n})",
@@ -2574,13 +2602,25 @@
         "when": "When",
         "then": "Then",
         "demonstrates": "Rules and features it demonstrates"
+      },
+      "operation": {
+        "params": "Parameters",
+        "outcomes": "Outcomes",
+        "success": "Success",
+        "failure": "Failure",
+        "environment": "from the environment",
+        "changes": "Changes",
+        "event": "Triggers",
+        "whenUnavailable": "becomes “{key}” when the event is unavailable",
+        "creates": "Creates"
       }
     },
     "anchorKind": {
       "permission": "Permission",
       "invariant": "Invariant",
       "condition": "Condition",
-      "data": "Data"
+      "data": "Data",
+      "effect": "Effect"
     },
     "table": {
       "title": "Decision table",

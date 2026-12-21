@@ -28,6 +28,8 @@ export const SEMANTIC_DIRECTORIES: Readonly<Record<SemanticResourceKind, string>
 	rule: 'semantic/rules',
 	scenario: 'semantic/scenarios',
 	noun: 'semantic/nouns',
+	// 操作（D463）：一個操作一個檔案，比照名詞（20 §2〔推得：D243、D321、D463〕；資料夾名稱照 20 §2 由實作定）。
+	operation: 'semantic/operations',
 })
 
 function validatorFor(kind: SemanticResourceKind): ResourceValidator {

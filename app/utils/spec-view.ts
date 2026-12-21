@@ -23,6 +23,7 @@ export type OutlineChapter = Readonly<{ id: string; title: string }>
  * - `chapters`：正文，章 → Feature → Rule，照章清單的順序（伺服器已經照章和 `rank` 排好 Feature，D460）；`ungrouped` 是正文最後的「未分章」
  *   （沒有分章，或 `chapter` 指到清單裡沒有的章）。Rule 照 `rank`。Scenario 不在大綱裡，從 Feature 頁看。
  * - `nouns`：附錄 A 詞彙表，全部的名詞照 `title` 用 zh-TW 的排序規則排，同值照 `key`（D460 第 (9) 點）。`lifecycles`：附錄 B 狀態模型。
+ * - `operations`：附錄 C 操作（D463；比照名詞和 Lifecycle 不屬於 Feature 的節點，排序和詞彙表相同）。
  */
 export type OutlineTree = Readonly<{
 	goals: readonly OutlineGoalNode[]
@@ -30,6 +31,7 @@ export type OutlineTree = Readonly<{
 	ungrouped: readonly OutlineFeatureNode[]
 	nouns: readonly OutlineLeaf[]
 	lifecycles: readonly OutlineLeaf[]
+	operations: readonly OutlineLeaf[]
 }>
 
 const leaf = (entry: OutlineEntryView): OutlineLeaf => ({ id: entry.id, title: entry.title, ...(entry.deleted ? { deleted: true as const } : {}), ...(entry.key === undefined ? {} : { key: entry.key }) })
@@ -79,6 +81,7 @@ export function buildOutlineTree(entries: readonly OutlineEntryView[], chapters:
 		ungrouped,
 		nouns: sortGlossary(entries.filter(entry => entry.kind === 'noun').map(leaf)),
 		lifecycles: entries.filter(entry => entry.kind === 'lifecycle').map(leaf),
+		operations: sortGlossary(entries.filter(entry => entry.kind === 'operation').map(leaf)),
 	}
 }
 
@@ -285,7 +288,7 @@ export function shortLabel(value: string, max = 14): string {
 /** 畫面要讀哪裡的規格（D84）：一條長期分支，或一個開啟中的變更集（預覽）。 */
 export type SpecSource = Readonly<{ branch: string }> | Readonly<{ changeSetId: string }>
 
-export type SpecNodeKind = 'story' | 'feature' | 'rule' | 'scenario' | 'noun' | 'lifecycle' | 'missing'
+export type SpecNodeKind = 'story' | 'feature' | 'rule' | 'scenario' | 'noun' | 'operation' | 'lifecycle' | 'missing'
 
 /** 每種節點的圖示（圖示旁邊一定有文字或給讀屏的名稱，DESIGN.md）。 */
 export const SPEC_KIND_ICONS: Readonly<Record<SpecNodeKind, string>> = Object.freeze({
@@ -294,6 +297,7 @@ export const SPEC_KIND_ICONS: Readonly<Record<SpecNodeKind, string>> = Object.fr
 	rule: 'i-lucide-scale',
 	scenario: 'i-lucide-list-checks',
 	noun: 'i-lucide-tag',
+	operation: 'i-lucide-zap',
 	lifecycle: 'i-lucide-workflow',
 	missing: 'i-lucide-circle-help',
 })

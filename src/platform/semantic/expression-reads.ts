@@ -91,11 +91,11 @@ export function nounView(world: ExpressionWorld, nounId: string): NounView | und
 
 export const DEFAULT_NAMES_LIMIT = 100
 export const MAX_NAMES_LIMIT = 500
-export const NAME_KINDS = Object.freeze(['noun', 'formula', 'predicate', 'decisionTable'] as const)
+export const NAME_KINDS = Object.freeze(['noun', 'formula', 'predicate', 'decisionTable', 'operation'] as const)
 export type NameKind = typeof NAME_KINDS[number]
 
 export type NameListing = Readonly<{
-	names: readonly (Readonly<{ name: string; kind: NameKind; id: string; holder: Readonly<{ kind: 'noun' | 'rule'; id: string }>; title?: string; referencedBy: number }> & TypeInfo)[]
+	names: readonly (Readonly<{ name: string; kind: NameKind; id: string; holder: Readonly<{ kind: 'noun' | 'rule' | 'operation'; id: string }>; title?: string; referencedBy: number }> & TypeInfo)[]
 	total: number
 	truncated: boolean
 }>
@@ -127,6 +127,12 @@ export function listNames(index: DerivedIndex, options: Readonly<{ prefix?: stri
 		if (!kinds.has('decisionTable') || table.deleted || !nameMatch(table.key).startsWith(prefix)) continue
 		const count = (field: string) => Array.isArray(table.table[field]) ? (table.table[field] as unknown[]).length : 0
 		found.push({ name: table.key, kind: 'decisionTable', id: table.id, holder: { kind: 'rule', id: table.rule }, ...(typeof table.table.title === 'string' ? { title: table.table.title } : {}), type: `decision table (${count('inputs')} inputs, ${count('outputs')} outputs, ${count('rules')} rules)`, referencedBy: referrers(table.id, table.rule) })
+	}
+	// 操作（D463）：進名稱空間，持有它的是操作自己；型別寫結果的個數。
+	for (const resource of index.resources) {
+		if (resource.kind !== 'operation' || !kinds.has('operation') || resource.deleted || typeof resource.data.key !== 'string' || !nameMatch(resource.data.key).startsWith(prefix)) continue
+		const outcomes = Array.isArray(resource.data.outcomes) ? resource.data.outcomes.length : 0
+		found.push({ name: resource.data.key, kind: 'operation', id: resource.id, holder: { kind: 'operation', id: resource.id }, ...(typeof resource.data.title === 'string' ? { title: resource.data.title } : {}), type: `operation (${outcomes} outcomes)`, referencedBy: referrers(resource.id, resource.id) })
 	}
 	found.sort((a, b) => nameMatch(a.name) < nameMatch(b.name) ? -1 : nameMatch(a.name) > nameMatch(b.name) ? 1 : a.id < b.id ? -1 : 1)
 	const limit = Math.min(Math.max(options.limit ?? DEFAULT_NAMES_LIMIT, 1), MAX_NAMES_LIMIT)

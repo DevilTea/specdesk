@@ -16,7 +16,7 @@ import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { computeImpact } from '../src/platform/impact/impact'
 import { pinDigestOf, semanticDiff } from '../src/platform/impact/semantic-diff'
-import { ANCHOR_KINDS, anchorsOnLifecycle, isDerivableAnchor, lifecycleAnchorTable, MAX_ANCHORS, validateAnchorsField, validateGuardAnchors, type Anchor } from '../src/platform/semantic/anchors'
+import { ANCHOR_KINDS, anchorsOnLifecycle, isDerivableAnchor, lifecycleAnchorTable, MAX_ANCHORS, validateAnchorsField, validateGuardAnchors, type LifecycleAnchor as Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { createSemanticNode, readSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import type { LifecycleCompositionElement, LifecycleElements, LifecycleFsmElement } from '../src/platform/semantic/lifecycle-elements'

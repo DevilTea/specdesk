@@ -6,8 +6,9 @@ import { validateEventPathField, type EventPath } from './event-path'
 import { validateExamplesField, validateStepValues, type StoredExamples } from './examples'
 import { localExpressionIssues } from './expression-compile'
 import { checksConsistency, type CheckScope } from './grades'
-import { validateRuleExpression, type StoredRuleExpression } from './expression-format'
+import { EFFECT_INVALID, ruleEffects, validateRuleExpression, type StoredRuleExpression } from './expression-format'
 import { validateNounType, type StoredNounType } from './noun-type'
+import { validateOperationData, type OperationData } from './operation'
 import { DEFINED_BY_FIELD, validateDefinedByField, type StoredDefinedBy } from './defined-by'
 import { isRank, MAX_RANK_LENGTH } from './rule-rank'
 import { validateFragments, type Fragment } from './fragments'
@@ -26,6 +27,7 @@ import { validateFragments, type Fragment } from './fragments'
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule）；選填的 `keyScenarios`（關鍵情境，Scenario 內部 ID 的有順序清單，D457、D460）、`chapter`（所屬的章）和工具配發的 `rank`（D460）；舊的 `mainScenario` 只在讀取時相容（D460 第 (2) 點） | 11 §2、§6、D321、D457、D460 |
  * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；`normalizationNotNeeded`（「不需要正規化」，只存 `true`，W-07、D402）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（W-03e 的 SpecDesk 決策表格式，`decision-table.ts`）、`decisionTableExample`（閱讀模式的例子，決策表裡一條規則的 ID，D440）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336、D440 |
  * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type`（W-03d，`noun-type.ts`） | 11 §2「名詞」、D321、D340、D341、D358、D359 |
+ * | 操作 | `key`（進 Workspace 的名稱空間）、`title`、選填的 `params`（名詞 ID）、有順序的 `outcomes`（帶 ID 的結果元素，`operation.ts`） | 11 §2「操作」、D463、D489 |
  * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`）、`examples`（例子表，W-03f，`examples.ts`） | 11 §2、§7.5、D66、D331、D336、D354、D356、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）和 `derivedFrom`（指向主題，21 §3；Rule 是自己的資源，一樣可以帶，11 §2〔推得：D95、
@@ -59,8 +61,8 @@ import { validateFragments, type Fragment } from './fragments'
  * 目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。目標不存在、已軟刪除只產生診斷，不擋寫入（D110），這裡不檢查。
  */
 
-/** 以檔案儲存的五種語意節點（D336 之後沒有 Contract、Clause；名詞是 D321 加上的種類，F-02），也是它們在儲存引擎裡的集合種類。 */
-export const SEMANTIC_RESOURCE_KINDS = Object.freeze(['story', 'feature', 'rule', 'scenario', 'noun'] as const)
+/** 以檔案儲存的六種語意節點（D336 之後沒有 Contract、Clause；名詞是 D321 加上的種類，F-02；操作是 D463 加上的種類），也是它們在儲存引擎裡的集合種類。 */
+export const SEMANTIC_RESOURCE_KINDS = Object.freeze(['story', 'feature', 'rule', 'scenario', 'noun', 'operation'] as const)
 export type SemanticResourceKind = typeof SEMANTIC_RESOURCE_KINDS[number]
 
 export function isSemanticResourceKind(value: unknown): value is SemanticResourceKind {
@@ -95,7 +97,7 @@ export type RuleData = Readonly<{ parent: string; rank: string; statement: reado
 export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; examples?: StoredExamples; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; definedBy?: StoredDefinedBy; notes?: string; derivedFrom?: readonly string[] }>
 
-export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData }>
+export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData; operation: OperationData }>
 
 /** 關係（11 §2、21 §3）：三種語意關係加上記來源的 `derivedFrom`。 */
 export type SemanticRelation = 'motivates' | 'demonstrates' | 'constrains' | 'derivedFrom'
@@ -217,6 +219,10 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 			break
 		case 'noun':
 			noun(issues, data, options.scope)
+			break
+		case 'operation':
+			// 操作（D463、D489，`operation.ts`）：`notes`、`derivedFrom` 照共用的檢查（下面），其他欄位都在 `validateOperationData`。
+			issues.list.push(...validateOperationData(data))
 			break
 		case 'scenario':
 			scenarioFields(issues, data)
@@ -360,6 +366,10 @@ function rule(issues: Issues, data: Record<string, unknown>, options: SemanticVa
 	if (Object.hasOwn(data, RULE_EXPRESSION_FIELD)) {
 		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`, options.scope)
 		issues.list.push(...shape)
+		// 效果（D463、D489 (1)）：每一筆的結果要是這條 Rule 某個 `effect` 錨點的結果（同一個資源裡的欄位組合，A 級，D472）。
+		const effectOutcomes = new Set(Array.isArray(data.anchors) ? data.anchors.filter(anchor => isRecord(anchor) && anchor.kind === 'effect' && Object.hasOwn(anchor, 'operationId') && typeof anchor.outcome === 'string').map(anchor => (anchor as Record<string, unknown>).outcome as string) : [])
+		for (const effect of ruleEffects(data[RULE_EXPRESSION_FIELD]))
+			if (!effectOutcomes.has(effect.outcome)) issues.add(EFFECT_INVALID, `${effect.path}/outcome`, `The effect for the outcome ${effect.outcome} has no effect anchor with that outcome; add { operationId, kind: "effect", outcome } to anchors, or write the effect under an outcome this Rule anchors (11 §7.3, D489).`)
 		if (shape.length === 0 && checksConsistency(options.scope)) issues.list.push(...localExpressionIssues(options.id ?? LOCAL_RULE_ID, data as JsonObject))
 	}
 	targets(issues, data, '', 'constrains', false)
@@ -428,6 +438,7 @@ export function relationFields(kind: SemanticResourceKind, data: JsonObject): re
 			break
 		case 'feature':
 		case 'noun':
+		case 'operation':
 			break
 	}
 	// 每種語意節點都可以帶 `derivedFrom`（P1-09；名詞也是，11 §2「名詞」）。

@@ -1,0 +1,315 @@
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+
+/**
+ * 操作（建模擴充第 4 步；11 §2「操作」〔共識：D463〕，D489）：新的語意節點種類，一個操作一個檔案（`semantic/operations/<id>.json`，分類 `semantic`，
+ * 20 §2〔推得：D243、D321、D463〕），不屬於 Feature。檔案是內部格式（D54）：
+ *
+ * ```text
+ * {
+ *   key, title,
+ *   params?: [<名詞 ID>…],
+ *   outcomes: [{ id, key, code, title, kind: "success" | "failure", source?: "environment", changes: [<名詞 ID>…],
+ *                events?: [{ lifecycleId, event: <公開事件 ID>, whenUnavailable?: <結果 ID> }], creates?: <Lifecycle ID> }…],
+ *   notes?, derivedFrom?
+ * }
+ * ```
+ *
+ * - `key` 和名詞的 `key` 寫法相同，進 Workspace 的名稱空間（D324、D463；`names.ts`）。`title` 一行。
+ * - `params` 是呼叫時帶進來的名詞（每次呼叫各自取值，D463 (1)），`changes` 是這個結果會改的名詞，沒列的維持原值。兩者都存名詞的內部 ID，MCP 寫名詞的
+ *   `key`、`tmp:` 代號或 ID（`operation-key-view.ts`）。`params` 選填，有寫就至少一個（和選填的關係相同）；`changes` 必填、可以是空的，寫入時省略等於空的
+ *   （`nodes.ts`，比照 Scenario 的 `given`）。
+ * - 結果是帶 ID 的元素（D323、D358），順序就是合成時的優先順序（D463 (3)）。`key` 在這個操作裡不重複，比對用 ASCII 小寫（D341、D374）；`code` 是對外的代碼，
+ *   任意不空的一行字串，在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358、D370）；至少一個結果（11 §2〔推得：D463、D472〕）。
+ * - 只有失敗的結果可以寫 `source: "environment"`（D463 (1)）。
+ * - `events`、`whenUnavailable`、`creates` 這一步只做結構檢查（D489 (3)）：語意（事件不可用時改結果、guard 的區域）在建模擴充第 6 步。`whenUnavailable` 要是
+ *   這個操作的失敗結果（A 級，D489 (3)）；同一個結果裡同一份 Lifecycle 的同一個事件只能寫一次。
+ *
+ * **寫入時拒絕**（A 級，21 §4「問題的分級」〔共識：D472〕），{@link validateOperationData}：形狀、字面值、ID 格式；結果的 `id`、`key`、`code` 重複，`params`、
+ * `changes` 裡的重複；`source` 寫在成功的結果上；`whenUnavailable` 不是這個操作的失敗結果；結果和事件的數量上限。名稱空間的重複在 `names.ts`。
+ *
+ * **validate 的 B 級**（`index-contributors.ts`）：`params`、`changes` 指到不存在的資源或不是名詞，`events` 的 Lifecycle、事件和 `creates` 指錯（D489 (3)）；指到已軟刪除
+ * 的目標只警告（D110），在交接範圍內擋 G2。
+ */
+
+export const OPERATION_RESOURCE_KIND = 'operation'
+
+export const OUTCOME_KINDS = Object.freeze(['success', 'failure'] as const)
+export type OutcomeKind = typeof OUTCOME_KINDS[number]
+
+export type StoredOutcomeEvent = Readonly<{ lifecycleId: string; event: string; whenUnavailable?: string }>
+export type StoredOutcome = Readonly<{ id: string; key: string; code: string; title: string; kind: OutcomeKind; source?: 'environment'; changes: readonly string[]; events?: readonly StoredOutcomeEvent[]; creates?: string }>
+export type OperationData = Readonly<{ key: string; title: string; params?: readonly string[]; outcomes: readonly StoredOutcome[]; notes?: string; derivedFrom?: readonly string[] }>
+
+/** 寫入的內容：結果的 `changes` 可以省略（等於空的，`nodes.ts`）。 */
+export type OperationInput = Omit<OperationData, 'outcomes'> & Readonly<{ outcomes: readonly (Omit<StoredOutcome, 'changes'> & Readonly<{ changes?: readonly string[] }>)[] }>
+
+/** 一個操作最多幾個結果、一個結果最多觸發幾個事件（實作的上限，不是規格；和 enum 值、決策表的 guard 同一個量級）。 */
+export const MAX_OPERATION_OUTCOMES = 1000
+export const MAX_OUTCOME_EVENTS = 64
+/** `params`、`changes` 最多幾個名詞（和關係目標的上限相同）。 */
+export const MAX_OPERATION_NOUNS = 1000
+
+/** 操作的欄位（`notes`、`derivedFrom` 由 `schema.ts` 共用的檢查處理）。 */
+export const OPERATION_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'params', 'outcomes', 'notes', 'derivedFrom'])
+const OUTCOME_FIELDS: readonly string[] = Object.freeze(['id', 'key', 'code', 'title', 'kind', 'source', 'changes', 'events', 'creates'])
+const EVENT_FIELDS: readonly string[] = Object.freeze(['lifecycleId', 'event', 'whenUnavailable'])
+
+/** 結構性引用在衍生索引裡的關係名稱（21 §2「建模擴充新增的結構性引用」〔共識：D463〕）。 */
+export const OPERATION_PARAMS_RELATION = 'operation.params'
+export const OPERATION_CHANGES_RELATION = 'operation.changes'
+export const OPERATION_EVENTS_RELATION = 'operation.events'
+export const OPERATION_CREATES_RELATION = 'operation.creates'
+/** 結果在衍生索引裡的元素種類（元素 ID 在整個 Workspace 不重複，20 §7）。 */
+export const OUTCOME_ELEMENT_KIND = 'outcome'
+
+const KEY_PATTERN = /^[a-z][A-Za-z0-9]*$/u
+const MAX_KEY_LENGTH = 64
+const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
+
+/** 比對用的 `key`：ASCII 小寫（D341、D374）。 */
+export function outcomeKeyMatch(key: string): string {
+	return key.replace(/[A-Z]/gu, letter => letter.toLowerCase())
+}
+
+function oneLine(value: unknown): value is string {
+	return typeof value === 'string' && value.trim() !== '' && !LINE_BREAK.test(value)
+}
+
+/**
+ * 操作自己的欄位（不讀其他資源；`key` 的名稱空間在 `names.ts`）。`key`、`title`、`notes`、`derivedFrom` 以外的欄位都在這裡檢查；`schema.ts` 另外檢查 `derivedFrom`、
+ * `notes`。回傳的診斷全部是 A 級。
+ */
+export function validateOperationData(data: Readonly<Record<string, unknown>>): readonly Diagnostic[] {
+	const issues: Diagnostic[] = []
+	const add = (code: string, path: string, message: string) => issues.push({ code, path, message })
+	for (const key of Object.keys(data)) if (!OPERATION_FIELDS.includes(key)) add('semantic.unknown_field', jsonPointer('', key), `${key} is not a field of an operation; it has ${OPERATION_FIELDS.join(', ')} (11 §2, D463).`)
+	if (data.key === undefined) add('semantic.required', '/key', 'key is required: the operation\'s English identifier in camelCase, unique in the Workspace namespace (11 §2, D463).')
+	else if (typeof data.key !== 'string' || data.key.length > MAX_KEY_LENGTH || !KEY_PATTERN.test(data.key)) add('semantic.invalid_key', '/key', `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_KEY_LENGTH} characters, for example createToken (11 §2, D463).`)
+	if (data.title === undefined) add('semantic.required', '/title', 'title is required.')
+	else if (!oneLine(data.title)) add('semantic.invalid_value', '/title', 'title is one line of text that is not empty.')
+	if (Object.hasOwn(data, 'params')) nounList(issues, data.params, '/params', 'params', false)
+	const outcomes = data.outcomes
+	if (outcomes === undefined) {
+		add('semantic.required', '/outcomes', 'outcomes is required: the ordered list of the operation\'s outcomes, at least one (11 §2, D463).')
+		return issues
+	}
+	if (!Array.isArray(outcomes)) {
+		add('semantic.invalid_value', '/outcomes', 'outcomes is an ordered list of { id, key, code, title, kind, source?, changes, events?, creates? } (11 §2, D463).')
+		return issues
+	}
+	if (outcomes.length === 0) add('semantic.required', '/outcomes', 'An operation has at least one outcome (11 §2, D463).')
+	if (outcomes.length > MAX_OPERATION_OUTCOMES) {
+		add('semantic.operation_too_large', '/outcomes', `outcomes has ${outcomes.length} entries; an operation has at most ${MAX_OPERATION_OUTCOMES}.`)
+		return issues
+	}
+	const ids = new Map<string, number>()
+	const keys = new Map<string, number>()
+	const codes = new Map<string, number>()
+	const failures = new Set<string>()
+	for (const outcome of outcomes) if (isRecord(outcome) && isUuidV7(outcome.id) && outcome.kind === 'failure') failures.add(outcome.id)
+	for (const [index, outcome] of outcomes.entries()) {
+		const at = jsonPointer('/outcomes', index)
+		if (!isRecord(outcome)) {
+			add('semantic.invalid_value', at, 'An outcome is { id, key, code, title, kind, source?, changes, events?, creates? } (11 §2, D463).')
+			continue
+		}
+		for (const key of Object.keys(outcome)) if (!OUTCOME_FIELDS.includes(key)) add('semantic.unknown_field', jsonPointer(at, key), `${key} is not a field of an outcome; it has ${OUTCOME_FIELDS.join(', ')} (11 §2, D463).`)
+		if (!isUuidV7(outcome.id)) add('semantic.invalid_id', jsonPointer(at, 'id'), 'An outcome\'s id is a lowercase UUIDv7 the tool assigns (D57, D323); write_semantic_nodes assigns it when you leave it out.')
+		else if (ids.has(outcome.id)) add('semantic.operation_outcome_duplicate', jsonPointer(at, 'id'), `${outcome.id} is also the id of outcome ${ids.get(outcome.id)}; element IDs are unique (11 §2).`)
+		else ids.set(outcome.id, index)
+		if (typeof outcome.key !== 'string' || outcome.key.length > MAX_KEY_LENGTH || !KEY_PATTERN.test(outcome.key)) add('semantic.invalid_key', jsonPointer(at, 'key'), `An outcome's key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_KEY_LENGTH} characters, for example forbidden (11 §2, D463).`)
+		else {
+			const match = outcomeKeyMatch(outcome.key)
+			if (keys.has(match)) add('semantic.operation_outcome_duplicate', jsonPointer(at, 'key'), `The key ${outcome.key} is also the key of outcome ${keys.get(match)}; outcome keys are unique within an operation, ignoring case (11 §2, D341, D374).`)
+			else keys.set(match, index)
+		}
+		if (!oneLine(outcome.code)) add('semantic.invalid_value', jsonPointer(at, 'code'), 'code is the outcome\'s external code: any one line of text that is not empty, for example semantic.revision_conflict (11 §2, D463, D370).')
+		else if (codes.has(outcome.code)) add('semantic.operation_outcome_duplicate', jsonPointer(at, 'code'), `The code ${JSON.stringify(outcome.code)} is also the code of outcome ${codes.get(outcome.code)}; codes are unique within an operation, case-sensitive like an enum value (11 §2, D358).`)
+		else codes.set(outcome.code, index)
+		if (outcome.title === undefined) add('semantic.required', jsonPointer(at, 'title'), 'An outcome\'s title is required.')
+		else if (!oneLine(outcome.title)) add('semantic.invalid_value', jsonPointer(at, 'title'), 'title is one line of text that is not empty.')
+		if (!(OUTCOME_KINDS as readonly unknown[]).includes(outcome.kind)) add(outcome.kind === undefined ? 'semantic.required' : 'semantic.invalid_value', jsonPointer(at, 'kind'), 'kind is success or failure (11 §2, D463).')
+		if (Object.hasOwn(outcome, 'source')) {
+			if (outcome.source !== 'environment') add('semantic.invalid_value', jsonPointer(at, 'source'), 'source is only "environment": the failure is decided by an outside system, not by a Rule; leave it out otherwise (11 §2, D463).')
+			else if (outcome.kind === 'success') add('semantic.operation_source_on_success', jsonPointer(at, 'source'), 'Only a failure outcome can have source: "environment" (11 §2, D463).')
+		}
+		if (outcome.changes === undefined) add('semantic.required', jsonPointer(at, 'changes'), 'changes is required: the nouns this outcome changes, [] when it changes none (11 §2, D463).')
+		else nounList(issues, outcome.changes, jsonPointer(at, 'changes'), 'changes', true)
+		if (Object.hasOwn(outcome, 'events')) outcomeEvents(issues, outcome.events, jsonPointer(at, 'events'), failures)
+		if (Object.hasOwn(outcome, 'creates') && !isUuidV7(outcome.creates)) add('semantic.invalid_id', jsonPointer(at, 'creates'), 'creates is the internal ID (a lowercase UUIDv7) of the Lifecycle whose new subject this outcome starts (11 §2, D463).')
+	}
+	return issues
+}
+
+/** `params`、`changes`：名詞 ID 的清單，不重複。`changes` 可以是空的；`params` 有寫就至少一個。 */
+function nounList(issues: Diagnostic[], value: unknown, path: string, field: string, emptyAllowed: boolean): void {
+	if (!Array.isArray(value)) {
+		issues.push({ code: 'semantic.invalid_value', path, message: `${field} is a list of noun internal IDs (11 §2, D463).` })
+		return
+	}
+	if (value.length === 0 && !emptyAllowed) issues.push({ code: 'semantic.required', path, message: `${field} needs at least one noun; leave it out instead.` })
+	if (value.length > MAX_OPERATION_NOUNS) {
+		issues.push({ code: 'semantic.operation_too_large', path, message: `${field} names ${value.length} nouns; at most ${MAX_OPERATION_NOUNS}.` })
+		return
+	}
+	const seen = new Set<string>()
+	for (const [index, item] of value.entries()) {
+		if (!isUuidV7(item)) issues.push({ code: 'semantic.invalid_id', path: jsonPointer(path, index), message: `An entry of ${field} is the internal ID (a lowercase UUIDv7) of a noun; write_semantic_nodes takes the noun's key.` })
+		else if (seen.has(item)) issues.push({ code: 'semantic.duplicate_relation', path: jsonPointer(path, index), message: `${field} names ${item} more than once.` })
+		else seen.add(item)
+	}
+}
+
+function outcomeEvents(issues: Diagnostic[], value: unknown, path: string, failures: ReadonlySet<string>): void {
+	if (!Array.isArray(value)) {
+		issues.push({ code: 'semantic.invalid_value', path, message: 'events is a list of { lifecycleId, event, whenUnavailable? } (11 §2, D463).' })
+		return
+	}
+	if (value.length === 0) issues.push({ code: 'semantic.required', path, message: 'events needs at least one event; leave it out instead.' })
+	if (value.length > MAX_OUTCOME_EVENTS) {
+		issues.push({ code: 'semantic.operation_too_large', path, message: `events has ${value.length} entries; an outcome triggers at most ${MAX_OUTCOME_EVENTS}.` })
+		return
+	}
+	const seen = new Set<string>()
+	for (const [index, item] of value.entries()) {
+		const at = jsonPointer(path, index)
+		if (!isRecord(item)) {
+			issues.push({ code: 'semantic.invalid_value', path: at, message: 'An event is { lifecycleId, event, whenUnavailable? } (11 §2, D463).' })
+			continue
+		}
+		for (const key of Object.keys(item)) if (!EVENT_FIELDS.includes(key)) issues.push({ code: 'semantic.unknown_field', path: jsonPointer(at, key), message: `${key} is not a field of a triggered event; it has ${EVENT_FIELDS.join(', ')} (11 §2, D463).` })
+		if (!isUuidV7(item.lifecycleId)) issues.push({ code: 'semantic.invalid_id', path: jsonPointer(at, 'lifecycleId'), message: 'lifecycleId is the internal ID (a lowercase UUIDv7) of a Lifecycle (11 §7.3).' })
+		if (!isUuidV7(item.event)) issues.push({ code: 'semantic.invalid_id', path: jsonPointer(at, 'event'), message: 'event is stored as the element ID (a lowercase UUIDv7) of a public event; write_semantic_nodes takes its key (11 §7.3, D323).' })
+		else if (isUuidV7(item.lifecycleId)) {
+			const key = `${item.lifecycleId} ${item.event}`
+			if (seen.has(key)) issues.push({ code: 'semantic.operation_event_duplicate', path: at, message: `This outcome already triggers the event ${item.event} of the Lifecycle ${item.lifecycleId}; list each event once (11 §2, D463).` })
+			seen.add(key)
+		}
+		if (Object.hasOwn(item, 'whenUnavailable')) {
+			if (!isUuidV7(item.whenUnavailable)) issues.push({ code: 'semantic.invalid_id', path: jsonPointer(at, 'whenUnavailable'), message: 'whenUnavailable is stored as the ID of a failure outcome of this operation; write_semantic_nodes takes its key (11 §2, D489).' })
+			else if (!failures.has(item.whenUnavailable)) issues.push({ code: 'semantic.operation_when_unavailable', path: jsonPointer(at, 'whenUnavailable'), message: `whenUnavailable names ${item.whenUnavailable}, which is not a failure outcome of this operation; it names the failure outcome the operation returns when the event is not available (11 §2, D489).` })
+		}
+	}
+}
+
+/** 一份操作內容裡的結果（不合法的略過）。 */
+export function operationOutcomes(data: unknown): readonly StoredOutcome[] {
+	if (!isRecord(data) || !Array.isArray(data.outcomes)) return []
+	return data.outcomes.filter((item): item is StoredOutcome => isRecord(item) && isUuidV7(item.id) && typeof item.key === 'string')
+}
+
+/** 一份操作內容裡的結構性引用（格式不對的略過）：`params`、`changes` → 名詞，`events` → Lifecycle，`creates` → Lifecycle。 */
+export type OperationReference = Readonly<{ path: string; relation: string; target: string; event?: string }>
+
+export function operationReferences(data: unknown): readonly OperationReference[] {
+	if (!isRecord(data)) return []
+	const found: OperationReference[] = []
+	if (Array.isArray(data.params)) for (const [index, item] of data.params.entries()) if (isUuidV7(item)) found.push({ path: `/params/${index}`, relation: OPERATION_PARAMS_RELATION, target: item })
+	if (!Array.isArray(data.outcomes)) return found
+	for (const [index, outcome] of data.outcomes.entries()) {
+		if (!isRecord(outcome)) continue
+		const at = `/outcomes/${index}`
+		if (Array.isArray(outcome.changes)) for (const [position, item] of outcome.changes.entries()) if (isUuidV7(item)) found.push({ path: `${at}/changes/${position}`, relation: OPERATION_CHANGES_RELATION, target: item })
+		if (Array.isArray(outcome.events)) {
+			for (const [position, item] of outcome.events.entries()) {
+				if (isRecord(item) && isUuidV7(item.lifecycleId)) found.push({ path: `${at}/events/${position}/lifecycleId`, relation: OPERATION_EVENTS_RELATION, target: item.lifecycleId, ...(isUuidV7(item.event) ? { event: item.event } : {}) })
+			}
+		}
+		if (isUuidV7(outcome.creates)) found.push({ path: `${at}/creates`, relation: OPERATION_CREATES_RELATION, target: outcome.creates })
+	}
+	return found
+}
+
+/** 寫入前的正規化：省略的 `changes` 等於空的（比照 Scenario 省略的 `given`，`nodes.ts`）。只補形狀對的結果。 */
+export function withDefaultChanges(data: Record<string, unknown>): void {
+	if (!Array.isArray(data.outcomes)) return
+	data.outcomes = data.outcomes.map(outcome => isRecord(outcome) && !Object.hasOwn(outcome, 'changes') ? { ...outcome, changes: [] } : outcome)
+}
+
+/** 一份操作內容的結果 ID → 結果（給錨點和效果的解析用）。 */
+export function outcomeIndex(data: JsonObject | undefined): ReadonlyMap<string, StoredOutcome> {
+	return new Map(operationOutcomes(data).map(outcome => [outcome.id, outcome]))
+}
+
+/** 結構檢查看到的 Lifecycle：不存在時是 `undefined`（讀不懂的檔案也算，D110）。 */
+export type OperationLifecycle = Readonly<{ deleted: boolean; data: unknown }> | undefined
+
+export type OperationFinding = Diagnostic & Readonly<{ level: 'error' | 'warning'; target?: string }>
+
+/**
+ * 結果觸發的事件的結構檢查（D489 (3)；21 §2「建模擴充新增的結構性引用」〔共識：D463〕）：Lifecycle 不存在（`operation.event_lifecycle_missing`）、事件不是它的公開事件
+ * （`operation.event_missing`）是 B 級（error，擋 merge 和 G2）；Lifecycle 已軟刪除只警告（`operation.event_lifecycle_deleted`，D110），裡面的事件不存在也只寫在
+ * 訊息裡。操作本身已軟刪除時 error 降成 warning（D257）。`creates` 和 `params`、`changes` 照一般規則（衍生索引的 `allowed`）。事件不可用時改結果等語意在建模擴充
+ * 第 6 步（D463 (4)），這裡不看。
+ */
+export function operationEventFindings(data: unknown, lifecycleOf: (id: string) => OperationLifecycle, options: Readonly<{ sourceDeleted?: boolean; modelOf: (data: unknown) => Readonly<{ publicEvents: ReadonlyMap<string, unknown>; keyOf(id: string): string | undefined }> | undefined }>): readonly OperationFinding[] {
+	const findings: OperationFinding[] = []
+	const error = options.sourceDeleted === true ? 'warning' as const : 'error' as const
+	for (const reference of operationReferences(data)) {
+		if (reference.relation !== OPERATION_EVENTS_RELATION) continue
+		const lifecycle = lifecycleOf(reference.target)
+		if (!lifecycle) {
+			findings.push({ level: error, code: 'operation.event_lifecycle_missing', path: reference.path, target: reference.target, message: `The outcome triggers an event of the Lifecycle ${reference.target}, which does not exist (D110, D489).` })
+			continue
+		}
+		const model = options.modelOf(lifecycle.data)
+		const eventPath = reference.path.replace(/\/lifecycleId$/u, '/event')
+		const missing = reference.event !== undefined && !model?.publicEvents.has(reference.event)
+		const shown = reference.event === undefined ? '' : model?.keyOf(reference.event) ? `${model.keyOf(reference.event)} (${reference.event})` : reference.event
+		if (lifecycle.deleted) findings.push({ level: 'warning', code: 'operation.event_lifecycle_deleted', path: reference.path, target: reference.target, message: `The outcome triggers an event of the Lifecycle ${reference.target}, which is deleted${missing ? ` (and has no public event ${shown})` : ''} (D110, D489).` })
+		else if (missing) findings.push({ level: error, code: 'operation.event_missing', path: eventPath, target: reference.target, message: model ? `${shown} is not a public event of the Lifecycle ${reference.target}; an outcome triggers a public event (the root's events) (11 §7.3, D489).` : `The event ${shown} cannot be resolved: the content of the Lifecycle ${reference.target} is not valid (validate reports it) (D110).` })
+	}
+	return findings
+}
+
+// ---- MCP 的 key 檢視（24 §1「讀寫工具接受和回傳名稱」〔共識：D323、D324〕）----
+
+/**
+ * 寫入的 key 檢視換成存放的形式（`batch.ts` 在套用時呼叫；名詞和 Lifecycle 事件的名稱另外在整批套用之後換）：
+ * - 結果的 `id`：有寫就照寫（格式由內容檢查報）；沒寫時沿用這個操作目前同 `key`（ASCII 小寫比對）的結果的 ID，找不到時工具配發（D342、D352 的規則）。
+ * - `whenUnavailable`：寫這個操作的結果的 `key`（ASCII 小寫比對）或 ID，換成 ID；`key` 對不到時拒絕（`semantic.operation_ref_unresolved`）。
+ * `existing` 是目前的內容（這一批前面的版本或磁碟上的版本；新建時沒有）。
+ */
+export function operationFromKeyView(input: Readonly<Record<string, unknown>>, existing: unknown, newId: () => string): Readonly<{ data: Record<string, unknown>; issues: readonly Diagnostic[] }> {
+	if (!Array.isArray(input.outcomes)) return { data: { ...input }, issues: [] }
+	const before = operationOutcomes(existing)
+	const used = new Set<string>()
+	for (const outcome of input.outcomes) if (isRecord(outcome) && typeof outcome.id === 'string') used.add(outcome.id)
+	const outcomes = input.outcomes.map((outcome) => {
+		if (!isRecord(outcome) || Object.hasOwn(outcome, 'id')) return outcome
+		const match = typeof outcome.key === 'string' ? before.find(item => outcomeKeyMatch(item.key) === outcomeKeyMatch(outcome.key as string) && !used.has(item.id)) : undefined
+		const id = match?.id ?? newId()
+		used.add(id)
+		return { id, ...outcome }
+	})
+	const byKey = new Map<string, string>()
+	for (const outcome of outcomes) if (isRecord(outcome) && typeof outcome.key === 'string' && typeof outcome.id === 'string' && !byKey.has(outcomeKeyMatch(outcome.key))) byKey.set(outcomeKeyMatch(outcome.key), outcome.id)
+	const issues: Diagnostic[] = []
+	const resolved = outcomes.map((outcome, index) => {
+		if (!isRecord(outcome) || !Array.isArray(outcome.events)) return outcome
+		const events = outcome.events.map((event, position) => {
+			if (!isRecord(event) || typeof event.whenUnavailable !== 'string' || isUuidV7(event.whenUnavailable)) return event
+			const id = byKey.get(outcomeKeyMatch(event.whenUnavailable))
+			if (id === undefined) issues.push({ code: 'semantic.operation_ref_unresolved', path: `/outcomes/${index}/events/${position}/whenUnavailable`, message: `${JSON.stringify(event.whenUnavailable)} is not the key of an outcome of this operation; whenUnavailable names one of its failure outcomes by key or ID (11 §2, D489).` })
+			return id === undefined ? event : { ...event, whenUnavailable: id }
+		})
+		return { ...outcome, events }
+	})
+	return { data: { ...input, outcomes: resolved }, issues }
+}
+
+/**
+ * 讀取的 key 檢視（{@link operationFromKeyView} 的反向）：`whenUnavailable` 寫結果的 `key`（這個操作裡 `key` 唯一，原樣寫回解析回同一個 ID）；名詞和 Lifecycle 的引用由
+ * 呼叫端換（`reads.ts`）。
+ */
+export function operationKeyView(data: JsonObject): JsonObject {
+	if (!Array.isArray(data.outcomes)) return data
+	const keyOf = new Map(operationOutcomes(data).map(outcome => [outcome.id, outcome.key]))
+	return {
+		...data,
+		outcomes: data.outcomes.map(outcome => isRecord(outcome) && Array.isArray(outcome.events)
+			? { ...outcome, events: outcome.events.map(event => isRecord(event) && typeof event.whenUnavailable === 'string' && keyOf.has(event.whenUnavailable) ? { ...event, whenUnavailable: keyOf.get(event.whenUnavailable)! } : event) }
+			: outcome),
+	} as JsonObject
+}

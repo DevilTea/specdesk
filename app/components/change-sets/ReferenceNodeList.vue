@@ -13,7 +13,7 @@ const props = defineProps<{
 	nodeLink: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
-const KINDS = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'])
+const KINDS = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'operation', 'lifecycle'])
 const nodes = computed(() => referencingNodes(props.references))
 const kindLabel = (kind: string) => t(`spec.kind.${KINDS.has(kind) ? kind : 'other'}`)
 </script>

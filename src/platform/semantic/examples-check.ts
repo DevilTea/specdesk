@@ -796,6 +796,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					else if ('missing' in value) missing.push(...value.missing)
 					else failure ??= value
 				}
+				// Lifecycle 的狀態（D463 (2)，11 §7.3〔推得：D463〕）：先用同一份 Lifecycle、同一個 member 的狀態欄，沒有時用 `eventPath` 走到那一步的快照，都沒有時是缺輸入。
+				for (const variable of ready.states.values()) {
+					const value = rowStates.get(stateKey(variable.lifecycleId, variable.member)) ?? snapshotState(variable.lifecycleId, variable.member, moment)
+					if (value !== undefined) given[variable.input] = value
+					else missing.push(stateInputName(variable.lifecycleId, variable.member))
+				}
 				if (failure) result = { failed: failure.failed, ...(failure.incomplete ? { incomplete: true as const } : {}) }
 				else if (missing.length > 0) result = { missing: [...new Set(missing)] }
 				else {
@@ -819,6 +825,18 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return result
 		}
 		const nounNames = (ids: readonly string[]) => ids.map(id => world.keyOf(id) ?? id).join(', ')
+		/** `eventPath` 走到第 `moment` 步時，那份 Lifecycle 的 member（根是 FSM 時沒有）所在的狀態；路徑不是這份 Lifecycle、走不到或沒有那個 member 時是 undefined。 */
+		const snapshotState = (lifecycleId: string, member: readonly string[] | undefined, moment: number): string | undefined => {
+			if (!eventPath || eventPath.lifecycleId !== lifecycleId) return undefined
+			const wanted = (member ?? []).join('/')
+			return snapshotAt(moment)?.find(state => (state.member ?? []).join('/') === wanted)?.state
+		}
+		/** 缺的狀態在訊息裡的寫法：`state of <Lifecycle 的 member 顯示>`。 */
+		const stateInputName = (lifecycleId: string, member: readonly string[] | undefined): string => {
+			const model = context.lifecycles(lifecycleId)?.model
+			const shown = model ? (member && member.length > 0 ? model.displayMember(member) : model.doc.machines[model.doc.root]?.key ?? lifecycleId) : lifecycleId
+			return `the state of ${shown} (no state column of it, and the eventPath does not reach it)`
+		}
 		/** 一張表對這一列（`snapshot` 是 `eventPath` 那份 Lifecycle 在那一刻的快照，`moment` 是它的步數）。同一列、同一個時刻的同一張表只 match 一次。 */
 		const decisions = new Map<string, Promise<TableOutcome>>()
 		const decide = (table: WorldDecisionTable, step: number): Promise<TableOutcome> => {

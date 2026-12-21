@@ -2,7 +2,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { StoredResource } from '../../persistence/file-native'
-import { anchorsOf } from './anchors'
+import { anchorsOf, isLifecycleAnchor } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableReferences } from './decision-table'
 import { DERIVED_COVERAGES, deriveLifecyclePaths, type DerivedCoverage, type DerivedPaths, type DerivedPathsStatus } from './derived-paths'
@@ -398,7 +398,7 @@ function multilineReason(fragments: readonly Fragment[], display: FragmentDispla
 function scopeLifecycles(rules: readonly Readonly<Record<string, unknown>>[], scenarios: readonly ScenarioData[]): readonly string[] {
 	const ids = new Set<string>()
 	for (const node of rules) {
-		for (const anchor of anchorsOf(node)) ids.add(anchor.lifecycleId)
+		for (const anchor of anchorsOf(node)) if (isLifecycleAnchor(anchor)) ids.add(anchor.lifecycleId)
 		for (const reference of decisionTableReferences(node.decisionTable)) if (reference.kind === 'lifecycle') ids.add(reference.target)
 	}
 	for (const scenario of scenarios) {

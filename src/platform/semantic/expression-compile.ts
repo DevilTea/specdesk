@@ -1,7 +1,7 @@
 import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { PROPERTY_INVALID, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
+import { effectReferences, PROPERTY_INVALID, ruleEffects, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
@@ -33,7 +33,25 @@ export { formulaScalarType }
 export type CompileLimits = Partial<ExpressionLimits>
 
 /** 一個引用解析不到的原因：目標不存在、種類不對（不是名詞、公式或 Predicate，或是沒有型別、不是純量的名詞）。 */
-export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'fieldMissing' | 'notRef' }>
+export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'fieldMissing' | 'notRef' | 'memberMissing' | 'stateMissing'; detail?: string }>
+
+/**
+ * `{ state, in }`（D463 (2)）讀的一個狀態變數：一份 Lifecycle 的一個 member（根是 FSM 時沒有 `member`）。編譯成一個 enum 名詞，值域是那台 FSM 宣告的全部狀態
+ * （和可達性無關，和決策表的 Lifecycle 欄相同，D282）。`name` 是編譯後的名詞名稱，`input` 是求值時給值的 key（{@link stateInputKey}）。
+ */
+export type StateVariable = Readonly<{ name: string; input: string; lifecycleId: string; member?: readonly string[]; states: readonly string[] }>
+
+/** 求值時給狀態變數的值用的 key：Lifecycle ID，有 member 時接著 `/` 和 member 路徑。值是狀態的元素 ID。 */
+export function stateInputKey(lifecycleId: string, member: readonly string[] | undefined): string {
+	return [lifecycleId, ...(member ?? [])].join('/')
+}
+
+/** 狀態變數編譯後的名詞名稱（不是 ID 衍生的名稱，`locate` 對它回 undefined）。 */
+function stateVariableName(lifecycleId: string, member: readonly string[] | undefined): string {
+	return `${STATE_VARIABLE_PREFIX}${[lifecycleId, ...(member ?? [])].map(id => id.replaceAll('-', '')).join('')}`
+}
+
+const STATE_VARIABLE_PREFIX = 'lifecycleState'
 
 /** 編譯時換掉的名詞（D468）：`definedBy` 指到的公式或 Predicate。 */
 export type Substitution = Readonly<{ kind: 'formula' | 'predicate'; target: string }>
@@ -53,6 +71,8 @@ export type Closure = Readonly<{
 	outputs: ReadonlySet<string>
 	/** 閉包裡換成定義的名詞（D468）。 */
 	substituted: ReadonlyMap<string, Substitution>
+	/** 閉包讀的 Lifecycle 狀態（D463 (2)），依 {@link StateVariable.input}。 */
+	states: ReadonlyMap<string, StateVariable>
 	problems: readonly ClosureProblem[]
 	/** 閉包裡每個定義的直接引用（解析得到的）。 */
 	direct: ReadonlyMap<string, Readonly<{ nouns: readonly string[]; formulas: readonly string[]; predicates: readonly string[]; outputs: readonly string[] }>>
@@ -85,6 +105,7 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 	const nouns = new Set<string>()
 	const outputs = new Set<string>()
 	const substituted = new Map<string, Substitution>()
+	const states = new Map<string, StateVariable>()
 	const problems: ClosureProblem[] = []
 	const direct = new Map<string, { nouns: string[]; formulas: string[]; predicates: string[]; outputs: string[] }>()
 	const queue = [...roots]
@@ -165,6 +186,21 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 					}
 					break
 				}
+				case 'state': {
+					// Lifecycle 的狀態（D463 (2)）：兩層解析（Lifecycle 和 member、`in` 的狀態在那台 FSM 裡）。
+					const domain = world.stateDomain(reference.target, reference.member)
+					if (domain.status === 'lifecycle_missing') problems.push({ reference, reason: 'missing' })
+					else if (domain.status === 'member_missing') problems.push({ reference, reason: 'memberMissing', detail: domain.reason })
+					else {
+						const outside = (reference.states ?? []).filter(state => !domain.states.includes(state))
+						if (outside.length > 0) problems.push({ reference, reason: 'stateMissing', detail: outside.join(', ') })
+						else {
+							const input = stateInputKey(reference.target, reference.member)
+							if (!states.has(input)) states.set(input, { name: stateVariableName(reference.target, reference.member), input, lifecycleId: reference.target, ...(reference.member ? { member: reference.member } : {}), states: domain.states })
+						}
+					}
+					break
+				}
 				case 'enumValue': {
 					// 決策表輸出直接寫的 enum 值（W-03e）也在 enum 值的表裡，公式和 Predicate 只有在閉包讀那張表的輸出時（D468）才能拿它的值比較，其他時候算不存在（D358）。
 					const value = world.enumValue(reference.target)
@@ -199,7 +235,7 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 			pending.push(reference.target)
 		}
 	}
-	return { definitions, properties, nouns, typeOnly: new Set([...nouns].filter(id => !read.has(id))), outputs, substituted, problems, direct }
+	return { definitions, properties, nouns, typeOnly: new Set([...nouns].filter(id => !read.has(id))), outputs, substituted, states, problems, direct }
 }
 
 /**
@@ -220,7 +256,8 @@ export function followedList(world: ExpressionWorld, list: string | undefined, v
 
 /** 性質的 `followUp` 改的名詞（照舊是名詞，不換成定義）。 */
 function isFollowUpTarget(reference: ExpressionReference): boolean {
-	return /\/followUp\/[^/]+$/u.test(reference.path)
+	// 效果的 `set` 改的名詞（D463）也一樣。
+	return /(?:\/followUp|\/effects\/\d+\/set)\/[^/]+$/u.test(reference.path)
 }
 
 /**
@@ -259,10 +296,19 @@ function derivedPredicateNoun(name: string): string | undefined {
 
 /** 編譯閉包時的 walk：由定義算出的名詞換成它的定義；用到的隱藏公式記在 `hidden`（名稱 → Predicate 的 ID）。 */
 function compileContext(closure: Closure, definition: string, hidden: Map<string, string>): WalkContext {
-	return { definition, references: [], substitute: (noun, run, list) => {
-		const substitution = closure.substituted.get(noun)
-		return substitution ? substitutedNode(substitution, run, noun, list, hidden) : undefined
-	} }
+	return {
+		definition,
+		references: [],
+		substitute: (noun, run, list) => {
+			const substitution = closure.substituted.get(noun)
+			return substitution ? substitutedNode(substitution, run, noun, list, hidden) : undefined
+		},
+		// `{ state, in }`（D463 (2)）：那個狀態變數的 `in`，狀態是 enum 字面值（狀態 ID 衍生的名稱）。解析不到時閉包有問題，不會編譯到這裡。
+		state: (reference) => {
+			const variable = closure.states.get(stateInputKey(reference.target, reference.member))
+			return variable ? { op: 'in', args: [{ noun: variable.name }, (reference.states ?? []).map(state => ({ literal: { type: 'enum', value: lifecycleCompiledName(state) } }))] } : undefined
+		},
+	}
 }
 
 /** 編譯的結果：bedrock 的定義、`defineExpression` 的結果，以及把 bedrock 的位置對回存放格式的函式。 */
@@ -286,7 +332,7 @@ export type CompiledReplacement = Readonly<{ formulas?: Readonly<Record<string, 
  * Predicate 運算式（存放的形式），以呼叫端給的名稱加進編譯後的定義（invariant 錨點的 `assume`，W-03g2）；名稱不能是 ID 衍生的名稱，`locate` 對它回 undefined。
  * `extra.replace` 把閉包裡的公式、Predicate 換成給的 bedrock 寫法（{@link CompiledReplacement}）。
  */
-export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; replace?: CompiledReplacement }> = {}): CompiledExpressions {
+export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; properties?: Readonly<Record<string, unknown>>; replace?: CompiledReplacement }> = {}): CompiledExpressions {
 	const nouns: Record<string, ExpressionNoun> = {}
 	for (const id of [...closure.nouns].sort()) {
 		const noun = world.noun(id)
@@ -297,6 +343,8 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		const type = worldOutputs(world).get(id)?.type
 		if (type) nouns[lifecycleCompiledName(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
 	}
+	// Lifecycle 的狀態（D463 (2)）：enum 名詞，值域是那台 FSM 的全部狀態。
+	for (const variable of [...closure.states.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) nouns[variable.name] = { type: { type: 'enum', values: variable.states.map(lifecycleCompiledName) } }
 	const formulas: Record<string, ExpressionFormula> = {}
 	const predicates: Record<string, ExpressionPredicateDefinition> = {}
 	const hidden = new Map<string, string>()
@@ -318,6 +366,8 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	// 性質（W-03g2，D361）：名稱也用 ID 衍生的名稱，所以改 `key` 不改變編譯結果（D337）。
 	const properties: Record<string, ExpressionProperty> = {}
 	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden)) as ExpressionProperty
+	// 不在 Rule 的 `properties` 裡的性質（效果的 `set` 包成的性質，D463），以呼叫端給的名稱加進去。
+	for (const [name, property] of Object.entries(extra.properties ?? {})) properties[name] = walkProperty(property, '', compileContext(closure, name, hidden)) as ExpressionProperty
 	for (const [name, predicate] of [...hidden].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[name] = { type: { type: 'boolean' }, expression: predicateAsValue(predicate, {}) as ExpressionFormula['expression'] }
 	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}), ...(Object.keys(properties).length > 0 ? { properties } : {}) }
 	const result = defineExpression(definition, limits ? { limits } : {})
@@ -352,7 +402,7 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 
 /** 一個定義的閉包是不是都在它所在的 Rule 裡（只引用同一條 Rule 的公式、Predicate、直接寫的 enum 值和字面值）。 */
 function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolean {
-	if (closure.nouns.size > 0 || closure.outputs.size > 0 || closure.substituted.size > 0 || closure.problems.length > 0) return false
+	if (closure.nouns.size > 0 || closure.outputs.size > 0 || closure.substituted.size > 0 || closure.states.size > 0 || closure.problems.length > 0) return false
 	for (const id of closure.definitions) if (world.definition(id)?.rule !== rule) return false
 	for (const id of closure.properties) if (world.property(id)?.rule !== rule) return false
 	for (const id of [...closure.definitions, ...closure.properties]) {
@@ -449,6 +499,51 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 	return findings
 }
 
+// ---- 效果（D463）----
+
+/** 效果包成的性質在編譯後的定義裡的名稱（不是 ID 衍生的名稱，`locate` 對它回 undefined）。 */
+const EFFECT_PROPERTY_NAME = 'operationEffect'
+/** 包成性質時的 `holds`（一定成立）：只檢查 `set` 的型別、單位，不證明任何東西。 */
+const EFFECT_HOLDS = Object.freeze({ op: 'eq', args: [{ literal: { type: 'boolean', value: true } }, { literal: { type: 'boolean', value: true } }] })
+
+/**
+ * 一條 Rule 的效果（`expression.effects`，D463）在整個 Workspace 上的檢查：兩層的引用和種類、引用已軟刪除只警告，和性質的 `followUp` 相同；`set` 寫了有 `definedBy` 的
+ * 名詞是 `effect.set_computed`（B 級，D468、D486），這一筆不編譯；其他的包成只有 `followUp` 的性質編譯，型別、單位錯誤是 `expression.composition_invalid`（B 級），
+ * 超過編譯上限是 `expression.limit`（D 級）。改了結果的 `changes` 沒列的名詞要讀操作，在 `index-contributors.ts`。Rule 實際上已刪除時 error 降成 warning（D257）。
+ */
+export function effectCompositionFindings(world: ExpressionWorld, ruleId: string, limits?: CompileLimits): readonly ExpressionFinding[] {
+	const rule = world.rule(ruleId)
+	if (!rule) return []
+	const level = world.ruleDeleted(ruleId) ? 'warning' as const : 'error' as const
+	const findings: ExpressionFinding[] = []
+	for (const effect of ruleEffects(rule.data.expression)) {
+		const references = effectReferences(effect)
+		const closure = closureOf(world, [], references)
+		for (const problem of closure.problems) {
+			if (!references.includes(problem.reference)) continue
+			const finding = problemFinding(world, problem, level)
+			if (finding) findings.push(finding)
+		}
+		findings.push(...deletedReferenceFindings(world, references, ruleId))
+		const computed = Object.keys(effect.set).filter(noun => definedByOf(world.noun(noun)?.data) !== undefined)
+		for (const noun of computed) findings.push({ level, code: 'effect.set_computed', path: jsonPointer(`${effect.path}/set`, noun), target: noun, message: `The effect sets ${world.keyOf(noun) ?? noun}, a noun computed by its definedBy, which is not a free input; set the nouns its definition reads instead (11 §7.3, D463, D486).` })
+		if (computed.length > 0 || closure.problems.length > 0) continue
+		const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { followUp: effect.set, holds: EFFECT_HOLDS } } })
+		for (const diagnostic of compiled.result.diagnostics) {
+			if (diagnostic.severity === 'incomplete') {
+				if (!findings.some(item => item.code === 'expression.limit' && item.path === effect.path)) findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: effect.path, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)}; the effect was not checked (11 §6).` })
+				continue
+			}
+			const [section, name, head, ...rest] = diagnostic.path
+			if (section !== 'properties' || name !== EFFECT_PROPERTY_NAME || head !== 'followUp') continue
+			const pointer = rest.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), `${effect.path}/set`)
+			if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
+			findings.push({ level, code: 'expression.composition_invalid', path: pointer, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §7.3, 21 §4, D463${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
+		}
+	}
+	return findings
+}
+
 /** 性質的 `followUp` 寫的、有 `definedBy` 的名詞（D486 (1)：不能寫，B 級）。 */
 export function computedFollowUps(world: ExpressionWorld, property: WorldProperty): readonly string[] {
 	const followUp = property.element.property.followUp
@@ -500,6 +595,12 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 	if (reference.kind === 'field' && reference.via) return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list that the ref before it points to (D358, D467, 21 §2).` }
 	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list} that this sum, count, forall, exists, unionOver, intersectOver or followUp map reads (D358, D467, 21 §2).` }
 	if (reference.kind === 'enumValue') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a value of any enum this formula or predicate can read; a value of a decision table output is read only together with { output } of that table (D358, D468, 21 §2).` }
+	// Lifecycle 的狀態（D463 (2)）：Lifecycle 不存在、member 路徑解析不到 FSM、`in` 的狀態不在那台 FSM 裡（21 §2 的兩層解析，B 級）。
+	if (reference.kind === 'state') {
+		if (problem.reason === 'missing') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `The state predicate reads the Lifecycle ${reference.target}, which does not exist in this change set, or whose content cannot be read (11 §7.3, D463, D110).` }
+		if (problem.reason === 'memberMissing') return { level, code: 'expression.reference_missing', path: reference.path.replace(/\/lifecycleId$/u, '/member'), target: reference.target, message: `The member path of the state predicate does not lead to an FSM of the Lifecycle ${reference.target}: ${problem.detail ?? ''} (11 §7.2, D463).` }
+		return { level, code: 'expression.reference_missing', path: reference.path.replace(/\/state\/lifecycleId$/u, '/in'), target: reference.target, message: `in lists ${problem.detail ?? ''}, which ${problem.detail?.includes(',') ? 'are not states' : 'is not a state'} of the FSM the state predicate reads in the Lifecycle ${reference.target} (11 §7.3, D463).` }
+	}
 	// 決策表的輸出（D468）：不存在、種類不對由一般規則報；輸出的型別解析不到時這裡報。
 	if (reference.kind === 'output' && problem.reason === 'untyped') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `The decision table output ${reference.target} has no type that resolves, so a formula or predicate cannot read it (11 §8, D468).` }
 	return undefined
@@ -515,6 +616,8 @@ function deletedReferenceFindings(world: ExpressionWorld, references: readonly E
 			const list = listId === undefined ? undefined : world.noun(listId)
 			if (list?.deleted && list.type?.type === 'list' && (list.type as StoredListType).fields.some(field => field.id === reference.target)) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `${reference.target} is a field of the deleted noun ${list.id} (D58, D110).` })
 		}
+		// 讀已軟刪除的 Lifecycle 的狀態（D463 (2)）：只警告（D58、D110）。
+		if (reference.kind === 'state' && world.lifecycle(reference.target)?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `The state predicate reads the Lifecycle ${reference.target}, which is deleted (D58, D110).` })
 		if (reference.kind === 'enumValue') {
 			const value = world.enumValue(reference.target)
 			const holderDeleted = value && (value.holder.kind === 'noun' ? world.noun(value.holder.id)?.deleted === true : world.definition(value.holder.id)?.deleted === true)
@@ -588,7 +691,7 @@ export function evaluateDefinitions(world: ExpressionWorld, ids: readonly string
  * 輸入；只當公式型別的名詞不在裡面，D468）。閉包有解析不到的引用、或定義本身有錯時回傳診斷。
  */
 export type PreparedEvaluation =
-	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
+	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
@@ -603,6 +706,12 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		const issues: Diagnostic[] = []
 		const converted: Record<string, unknown> = {}
 		for (const [nounId, value] of Object.entries(inputs)) {
+			// Lifecycle 的狀態（D463 (2)）：key 是 {@link stateInputKey}，值是狀態的元素 ID。
+			const state = closure.states.get(nounId)
+			if (state) {
+				converted[state.name] = typeof value === 'string' && state.states.includes(value) ? lifecycleCompiledName(value) : value
+				continue
+			}
 			// 決策表的輸出（D468）：值照輸出的型別寫，由呼叫端照決策算好給。
 			const output = closure.outputs.has(nounId) ? worldOutputs(world).get(nounId) : undefined
 			if (output?.type) {
@@ -647,7 +756,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 			: undefined
 		return { ok: true, results, ...(comparisons ? { comparisons } : {}), ...(reads ? { reads } : {}) }
 	}
-	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, evaluate }
+	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, evaluate }
 }
 
 /**
@@ -889,6 +998,6 @@ export function typeSummary(type: StoredNounType | StoredScalarType | undefined)
 
 /** 衍生索引的資源換成 {@link ExpressionWorld} 的來源。 */
 export function worldResources(resources: Iterable<Readonly<{ kind: string; id: string; deleted: boolean; data: JsonObject; file?: string }>>): readonly WorldResource[] {
-	return [...resources].filter(resource => resource.kind === 'noun' || resource.kind === 'rule' || resource.kind === 'feature')
+	return [...resources].filter(resource => resource.kind === 'noun' || resource.kind === 'rule' || resource.kind === 'feature' || resource.kind === 'lifecycle')
 }
 

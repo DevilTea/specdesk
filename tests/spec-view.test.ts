@@ -24,6 +24,8 @@ const ENTRIES: readonly OutlineEntryView[] = [
 	{ kind: 'noun', id: 'n3', title: 'Card', key: 'card' },
 	{ kind: 'noun', id: 'n4', title: '住戶', key: 'household' },
 	{ kind: 'lifecycle', id: 'l1', title: '門' },
+	{ kind: 'operation', id: 'o1', title: '關門', key: 'closeDoor' },
+	{ kind: 'operation', id: 'o2', title: '開門', key: 'openDoor' },
 ]
 const CHAPTERS = [{ id: 'c2', title: '開門' }, { id: 'c1', title: '紀錄' }, { id: 'c3', title: '空的章' }]
 
@@ -59,8 +61,16 @@ describe('semantic spec outline (P1-26, 11 §6「規格大綱」, D457, D460)', 
 		expect(tree.lifecycles).toEqual([{ id: 'l1', title: '門' }])
 	})
 
+	it('lists operations in appendix C, sorted like the glossary (D463)', () => {
+		const tree = buildOutlineTree(ENTRIES, CHAPTERS)
+		const collator = new Intl.Collator('zh-TW')
+		expect(tree.operations.map(operation => operation.id)).toEqual(['o1', 'o2'].sort((a, b) => collator.compare(ENTRIES.find(entry => entry.id === a)!.title, ENTRIES.find(entry => entry.id === b)!.title)))
+		expect(tree.operations.find(operation => operation.id === 'o2')).toEqual({ id: 'o2', title: '開門', key: 'openDoor' })
+		expect(outlineNames(ENTRIES).get('o1')).toEqual({ kind: 'operation', title: '關門' })
+	})
+
 	it('keeps deletion marks and survives an empty outline', () => {
-		expect(buildOutlineTree([])).toEqual({ goals: [], chapters: [], ungrouped: [], nouns: [], lifecycles: [] })
+		expect(buildOutlineTree([])).toEqual({ goals: [], chapters: [], ungrouped: [], nouns: [], lifecycles: [], operations: [] })
 		const tree = buildOutlineTree([{ kind: 'feature', id: 'f', title: '舊功能', deleted: true, rules: [{ ...rule('r', '舊規則'), deleted: true }] }])
 		expect(tree.ungrouped[0]).toMatchObject({ deleted: true, rules: [{ id: 'r', deleted: true }] })
 	})

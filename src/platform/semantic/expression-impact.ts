@@ -4,20 +4,21 @@ import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorsOf } from './anchors'
+import { anchorsOf, operationAnchoredNodes } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
 import { exampleInputTables, guardsOnPath, invariantRowScope } from './examples-check'
 import { worldOutputs } from './examples-columns'
 import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
-import { storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
+import { effectReferences, ruleEffects, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
 import { refReferences, setReferences } from './noun-type'
+import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationOutcomes, operationReferences } from './operation'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -58,6 +59,11 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   Predicate 值的語意改變或被波及時，持有錨點的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點），和錨點的 Predicate 被波及時一樣。
  *   `assume` 只決定抽樣的樣本，例子列的檢查不讀它，所以範圍內的例子列不因為 `assume` 的依賴受影響。只看算進來的錨點（`invariant-anchors.ts`），head 和 base 都看。
  * - **Scenario 共用的部分**（21 §5〔推得：D330、D357〕）：Scenario 的 `eventPath`、`demonstrates` 或例子表的欄和 base 不同時，那個 Scenario 的每一列都受影響。
+ * - **操作**（D463；21 §5〔共識：D468 (3)〕〔推得：D330、D463〕）：操作依賴 `params` 和結果的 `changes` 的名詞，錨在操作上的 Rule 依賴操作。操作的值（{@link operationValue}）
+ *   是 `params`、每個結果的 ID、`key`、`code`、`kind`、`source`、`changes`、`events`、`creates`（清單當集合）和刪除狀態；操作的 `key`、`title` 和結果的 `title` 是說明文字，
+ *   只照 D147 讓直接引用的一方受影響。操作的值改變或沿名詞被波及時，錨在它上面的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）。
+ * - **效果**（D463）：效果的 `set` 引用的名詞、公式、Predicate 值的語意改變或被波及時，持有效果的 Rule 受影響（relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那一筆效果），
+ *   和性質相同。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
  *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變；給的是 Scenario 時列出它的每一列（24 §1〔共識：D404〕）。
  */
@@ -105,6 +111,25 @@ export function valueDigest(world: ExpressionWorld, id: string): string | undefi
 	return sha256(element.formula
 		? { kind: 'formula', deleted: definition.deleted, type: typeValue(element.formula.type), expression: element.formula.expression }
 		: { kind: 'predicate', deleted: definition.deleted, predicate: element.predicate?.predicate })
+}
+
+/** 一個操作的「值」的 digest（見檔頭「操作」）；索引裡沒有這個操作時是 undefined。 */
+export function operationValue(index: DerivedIndex, id: string): string | undefined {
+	const resource = index.resources.find(item => item.kind === 'operation' && item.id === id)
+	if (!resource) return undefined
+	const sorted = (value: unknown) => Array.isArray(value) ? [...value].map(item => canonicalJsonStringify(item ?? null)).sort() : value
+	const data = resource.data
+	return sha256({
+		kind: 'operation',
+		deleted: resource.deleted,
+		params: sorted(data.params),
+		outcomes: operationOutcomes(data).map(outcome => ({ id: outcome.id, key: outcome.key, code: outcome.code, kind: outcome.kind, source: outcome.source, changes: sorted(outcome.changes), events: sorted(outcome.events), creates: outcome.creates })),
+	})
+}
+
+/** 操作直接依賴的名詞：`params` 和結果的 `changes`（見檔頭「操作」）。 */
+export function operationDependencies(data: JsonObject): readonly string[] {
+	return [...new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION).map(reference => reference.target))].sort()
 }
 
 /** 決策表裡決定結果的部分（見檔頭）：拿掉 `key`、`title`、理由；輸出型別拿掉元素的 `title`。 */
@@ -235,6 +260,13 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		if (now === undefined && before === undefined) continue
 		if (!base || now !== before) seeds.set(source, source)
 	}
+	// 操作的值的語意改變（見檔頭「操作」）。
+	for (const source of sources) {
+		const now = operationValue(head, source)
+		const before = base ? operationValue(base, source) : undefined
+		if (now === undefined && before === undefined) continue
+		if (!base || now !== before) seeds.set(source, source)
+	}
 	// 給的 Feature 底下的 Rule 也算給的（和 `changedValues` 把 Feature 底下 Rule 的定義都當成改了一致）：Rule → 給的資源（Rule 本身或它的 Feature）。
 	const ruleSources = new Map<string, string>()
 	for (const world of baseWorld ? [headWorld, baseWorld] : [headWorld]) {
@@ -258,6 +290,10 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 	}
 	for (const noun of headWorld.nouns()) {
 		for (const dependency of nounDependencies(headWorld, noun.id)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), noun.id])
+	}
+	for (const resource of head.resources) {
+		if (resource.kind !== 'operation') continue
+		for (const dependency of operationDependencies(resource.data)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), resource.id])
 	}
 	const reached = new Map<string, string>()
 	const queue = [...seeds.entries()]
@@ -291,6 +327,25 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			const source = propertyDependencies(headWorld, property).map(changedBy).find(item => item !== undefined)
 			if (source === undefined || !property.file) continue
 			result.push({ affected: property.rule, file: property.file, path: property.element.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
+		}
+	}
+	// 錨在操作上的 Rule（見檔頭「操作」）：操作的值改變或被波及。
+	for (const [operation, anchored] of operationAnchoredNodes(head)) {
+		const source = changedBy(operation)
+		if (source === undefined) continue
+		const seen = new Set<string>()
+		for (const entry of anchored) {
+			if (seen.has(`${entry.nodeId}\u0000${entry.path}`)) continue
+			seen.add(`${entry.nodeId}\u0000${entry.path}`)
+			result.push({ affected: entry.nodeId, file: entry.file, path: entry.path, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
+		}
+	}
+	// 持有效果的 Rule（見檔頭「效果」）：效果是終點，只看 head。
+	for (const rule of headWorld.rules()) {
+		if (!rule.file) continue
+		for (const effect of ruleEffects(rule.data.expression)) {
+			const source = referencedValues(headWorld, effectReferences(effect)).map(changedBy).find(item => item !== undefined)
+			if (source !== undefined) result.push({ affected: rule.id, file: rule.file, path: effect.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
 		}
 	}
 	result.push(...fixtureDependents(head, headWorld, baseWorld, seeds))
