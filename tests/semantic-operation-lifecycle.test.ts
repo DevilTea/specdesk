@@ -42,6 +42,8 @@ vi.mock('bedrock/lifecycle', async (importOriginal) => {
 // (8) `eventPath` 經過被操作觸發的事件：用推出的 guard 檢查，不在裡面是已知矛盾，缺輸入照 D381 是未完成。
 // (10) PR #298 第一輪 review：同一份 Lifecycle 的好幾個事件依序判斷（D494）；換掉的結果的事件全部不發生（D493 (2)）；新主體的名詞初值照 `effect`（D493 (3)）；
 //      推不出 guard、可用事件表超過預算是檢查沒有完成；D381 每個事件合併成一筆；交接列到的 Rule 都讀得到（18 §2.1）；推出的 guard 的成本和假設說明（D405 (3)、D415、D463 (4)）。
+// (11) PR #298 第二輪 review：併成 boolean 的保護條件（決策表 guard 讀的、讀快照狀態的、區域沒有值、超過組合上限）；找區域外的值算工作量、定時讓出（D415 (3)）；
+//      訊息和假設照實際套用的 guard；候選的快照各自換結果，一致才算得出（D493 (2)、D494）；effect 錨點不算 condition Rule、不列進交接。
 // (9) 只看幾個資源的驗證等於全量；Impact 把 Lifecycle 和觸發事件的操作算進列的依賴；交接的 `lifecycles[].anchors` 列觸發的操作上的 Rule。
 
 const cleanup: string[] = []
@@ -530,5 +532,175 @@ describe('PR #298 review round 1', () => {
 		const references = new Map(built.references.map(item => [item.ref, item]))
 		expect([references.get(ids['tmp:r1']!)?.kind, references.get(ids['tmp:r1']!)?.relations, references.get(ids['tmp:r1']!)?.from]).toEqual(['rule', ['operation.anchor'], [ids['tmp:open']]])
 		expect([references.get(ids['tmp:open']!)?.kind, references.get(ids['tmp:open']!)?.relations, references.get(ids['tmp:open']!)?.from]).toEqual(['operation', ['operation.events'], [ids['tmp:door']]])
+	})
+})
+
+describe('PR #298 review round 2', () => {
+	const LIMITS = { combinations: 1_048_576, work: 50_000_000 }
+	const analyzeGate = async (engine: Engine, ids: Readonly<Record<string, string>>, limits: Readonly<{ combinations: number; work: number }> = LIMITS) => {
+		const index = await indexOf(engine)
+		return guardAbstraction(ids['tmp:gate']!, await stored(engine, 'lifecycle', ids['tmp:gate']!), { world: indexWorld(index), lifecycles: indexLifecycleResolver(index), limits })
+	}
+	const guardCodes = (result: Awaited<ReturnType<typeof analyzeGate>>) => result.findings.filter(item => item.code === 'lifecycle.state_unreachable_under_guards' || item.code === 'lifecycle.guard_check_incomplete').map(item => item.code === 'lifecycle.state_unreachable_under_guards' ? `${item.code} ${item.message.match(/The state (\S+)/u)?.[1]}` : item.code)
+	const armGate: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:arm', data: { key: 'armGate', title: '上膛', outcomes: [outcome('armed', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'refused' }] }), outcome('refused', 'failure')] } }
+	const armTable = (inputs: readonly unknown[], rules: readonly unknown[]): SemanticOperation => ({ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '上膛的條件。', anchors: [{ operationId: 'armGate', kind: 'condition' }], decisionTable: { key: 'armTable', inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'first', rules } } })
+	/**
+	 * 第一個名詞是 b、或其他任何一個名詞是 a 就上膛：區域外只有 (a, b, …, b) 那一組，不是便宜的候選（全取第一個或最後一個等價類、從全取第一個只換一個變數），
+	 * 照等價類依序列舉要列到一半。
+	 */
+	const middle = (keys: readonly string[]): SemanticOperation[] => [
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+		...keys.map((key): SemanticOperation => ({ op: 'create', kind: 'noun', data: noun(key, { type: 'enum', values: ['a', 'b'] }) })),
+		armGate,
+		armTable(keys, [...keys.map((key, at) => ({ key, when: { [key]: at === 0 ? 'b' : 'a' }, then: { result: 'armed' } })), { key: 'other', then: { result: 'refused' } }]),
+	]
+
+	it('counts folding a region into one value as work and yields while it searches (D415 (3))', async () => {
+		const { engine, ids } = await workspace(middle(['m0', 'm1', 'm2']))
+		const small = await analyzeGate(engine, ids, { combinations: LIMITS.combinations, work: 20 })
+		expect(guardCodes(small)).toEqual(['lifecycle.guard_check_incomplete'])
+		expect(small.findings.find(item => item.code === 'lifecycle.guard_check_incomplete')!.message).toContain('did not finish within its work budget of 20 (SPECDESK_GUARD_WORK_LIMIT; stopped while folding the values only arm reads')
+		const enough = await analyzeGate(engine, ids)
+		expect([enough.applied, enough.statistics?.combinations]).toEqual([true, 2])
+		// 找區域外的值的工作量算進統計。
+		expect(enough.statistics!.work).toBeGreaterThan(20)
+	})
+
+	it('yields every 50 ms while it searches for a value outside a region (D415 (3))', async () => {
+		const keys = Array.from({ length: 18 }, (_, at) => `m${at}`)
+		const { engine, ids } = await workspace(middle(keys))
+		const index = await indexOf(engine)
+		const data = await stored(engine, 'lifecycle', ids['tmp:gate']!)
+		let ticks = 0
+		const timer = setInterval(() => { ticks++ }, 10)
+		try {
+			const started = performance.now()
+			const result = await guardAbstraction(ids['tmp:gate']!, data, { world: indexWorld(index), lifecycles: indexLifecycleResolver(index), limits: LIMITS })
+			const elapsed = performance.now() - started
+			expect([result.applied, result.statistics?.combinations]).toEqual([true, 2])
+			expect(ticks, `ticks ${ticks} in ${Math.round(elapsed)} ms`).toBeGreaterThanOrEqual(Math.max(1, Math.floor(elapsed / 250)))
+		}
+		finally {
+			clearInterval(timer)
+		}
+	}, 60_000)
+
+	it('does not fold a value a decision-table guard reads (M-table)', async () => {
+		const gateFire = keyViewOf({ subject: { title: '閘', summary: '先上膛再擊發' }, model: { kind: 'fsm', id: 'gate', initial: 'idle', states: { idle: { on: { arm: 'armed' } }, armed: { on: { fire: 'fired' } }, fired: {} } }, events: { fire: { condition: true } } } as never)
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: gateFire },
+			{ op: 'create', kind: 'noun', data: noun('mode', { type: 'enum', values: ['a', 'b'] }) },
+			armGate,
+			armTable(['mode'], [{ key: 'a', when: { mode: 'a' }, then: { result: 'armed' } }, { key: 'other', then: { result: 'refused' } }]),
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: 'b 才擊發。', anchors: [{ lifecycleId: 'tmp:gate', event: 'fire', kind: 'condition' }], decisionTable: { key: 'fireTable', inputs: ['mode'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'b', when: { mode: 'b' }, then: { ok: true } }, { key: 'a', when: { mode: 'a' }, then: { ok: false } }], guards: [{ event: 'fire', output: 'ok', values: [true] }] } } },
+		])
+		const result = await analyzeGate(engine, ids)
+		// mode 在整條路徑上不變：a 才上膛、b 才擊發，fired 走不到。
+		expect([result.applied, result.statistics?.combinations, guardCodes(result)]).toEqual([true, 2, ['lifecycle.state_unreachable_under_guards fired']])
+		expect(result.findings.find(item => item.code === 'lifecycle.state_unreachable_under_guards')!.message).toContain('under the decision-table guards and the guards derived from the operations')
+	})
+
+	it('does not fold a region that reads the state of the Lifecycle itself (M-self)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			armGate,
+			armTable([{ lifecycleId: 'tmp:gate' }], [{ key: 'idle', when: { gate: 'idle' }, then: { result: 'armed' } }, { key: 'other', then: { result: 'refused' } }]),
+		])
+		const result = await analyzeGate(engine, ids)
+		// arm 只在 idle 發生，本來就只在 idle 可用：armed、fired 都走得到。
+		expect([result.applied, guardCodes(result)]).toEqual([true, []])
+	})
+
+	it('keeps an event whose region holds no value out of every path (M-never)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			{ op: 'create', kind: 'noun', data: noun('x', { type: 'integer', min: '0', max: '100' }) },
+			armGate,
+			armTable(['x'], [{ key: 'over', when: { x: { gt: '200' } }, then: { result: 'armed' } }, { key: 'other', then: { result: 'refused' } }]),
+		])
+		const result = await analyzeGate(engine, ids)
+		expect([result.applied, guardCodes(result)]).toEqual([true, ['lifecycle.state_unreachable_under_guards armed', 'lifecycle.state_unreachable_under_guards fired']])
+	})
+
+	it('does not fold a region over the combination limit when no cheap value lies outside it (M-heuristic)', async () => {
+		const { engine, ids } = await workspace(middle(['m0', 'm1', 'm2']))
+		// 2 × 2 × 2 = 8 組超過上限 7：便宜的候選都在區域裡，不列舉、不併，照原本的方式算也超過上限。
+		const over = await analyzeGate(engine, ids, { combinations: 7, work: LIMITS.work })
+		expect([over.applied, guardCodes(over)]).toEqual([false, ['lifecycle.guard_check_incomplete']])
+		expect(over.findings.find(item => item.code === 'lifecycle.guard_check_incomplete')!.message).toContain('with 8 combinations, over the limit of 7')
+		// 上限 8 時列舉得到 (a, b, b)，併成一個 boolean。
+		const within = await analyzeGate(engine, ids, { combinations: 8, work: LIMITS.work })
+		expect([within.applied, within.statistics?.combinations]).toEqual([true, 2])
+	})
+
+	it('folds a region over the combination limit when a cheap value lies outside it (D415)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			{ op: 'create', kind: 'noun', data: noun('x', { type: 'integer', min: '0', max: '9' }) },
+			{ op: 'create', kind: 'noun', data: noun('y', { type: 'integer', min: '0', max: '9' }) },
+			armGate,
+			// 兩個都小於 5 或兩個都不小於 5 才上膛：兩端都在區域裡，只換一個變數的 (x ≥ 5, y < 5) 在區域外。
+			armTable(['x', 'y'], [{ key: 'low', when: { x: { lt: '5' }, y: { lt: '5' } }, then: { result: 'armed' } }, { key: 'high', when: { x: { gte: '5' }, y: { gte: '5' } }, then: { result: 'armed' } }, { key: 'other', then: { result: 'refused' } }]),
+		])
+		// 2 × 2 = 4 組超過上限 3，不列舉也找得到區域外的值，併成一個 boolean。
+		const result = await analyzeGate(engine, ids, { combinations: 3, work: LIMITS.work })
+		expect([result.applied, result.statistics?.combinations, guardCodes(result)]).toEqual([true, 2, []])
+	})
+
+	it('names only the guards it applies, and its assumptions agree (D405 (3), D463 (4))', async () => {
+		const gateFire = keyViewOf({ subject: { title: '閘', summary: '先上膛再擊發' }, model: { kind: 'fsm', id: 'gate', initial: 'idle', states: { idle: { on: { arm: 'armed' } }, armed: { on: { fire: 'fired' } }, fired: {} } }, events: { fire: { condition: true } } } as never)
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: gateFire },
+			{ op: 'create', kind: 'noun', data: noun('mode', { type: 'enum', values: ['a', 'b'] }) },
+			// arm 由沒有 Rule 的操作觸發：不受限，推出的 guard 不套用。
+			armGate,
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '從不擊發。', anchors: [{ lifecycleId: 'tmp:gate', event: 'fire', kind: 'condition' }], decisionTable: { key: 'fireTable', inputs: ['mode'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'b', when: { mode: 'b' }, then: { ok: false } }, { key: 'a', when: { mode: 'a' }, then: { ok: false } }], guards: [{ event: 'fire', output: 'ok', values: [true] }] } } },
+		])
+		const result = await analyzeGate(engine, ids)
+		expect([result.applied, guardCodes(result)]).toEqual([true, ['lifecycle.state_unreachable_under_guards fired']])
+		expect(result.assumptions).toEqual([GUARD_ABSTRACTION_ASSUMPTION])
+		const message = result.findings.find(item => item.code === 'lifecycle.state_unreachable_under_guards')!.message
+		expect(message).toContain('under the decision-table guards no combination')
+		expect(message).not.toContain('derived')
+	})
+
+	it('says that the derived region includes outcomes reached through whenUnavailable (D463 (3)(4))', () => {
+		expect(DERIVED_GUARD_ASSUMPTION).toContain('whenUnavailable')
+	})
+
+	it('resolves the outcome from each candidate snapshot, computable when they all agree (D493 (2), D494)', async () => {
+		// 栓：s0 -arm-> s1 -reset-> s0；fire 只在 s2 可用（s2 走不到）。
+		const latch = keyViewOf({ subject: { title: '栓', summary: '上栓' }, model: { kind: 'fsm', id: 'latch', initial: 's0', states: { s0: { on: { arm: 's1' } }, s1: { on: { reset: 's0' } }, s2: { on: { fire: 's0' } } } } } as never)
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:latch', data: latch },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			// 沒有狀態欄：s0 停在 fire、s1 停在 arm，兩邊都換成 busy。
+			{ op: 'create', kind: 'operation', alias: 'tmp:latchOp', data: { key: 'armFire', title: '上栓擊發', outcomes: [outcome('ok', 'success', { events: [{ lifecycleId: 'tmp:latch', event: 'arm', whenUnavailable: 'busy' }, { lifecycleId: 'tmp:latch', event: 'fire', whenUnavailable: 'busy' }] }), outcome('busy', 'failure')] } },
+			// 閘：idle 依序成立（ok），armed、fired 停在 arm（busy）：候選不一致，求不出。
+			{ op: 'create', kind: 'operation', alias: 'tmp:gateOp', data: { key: 'shoot', title: '上膛擊發', outcomes: [outcome('ok', 'success', { events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'busy' }, { lifecycleId: 'tmp:gate', event: 'fire', whenUnavailable: 'busy' }] }), outcome('busy', 'failure')] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:latch-s', data: scenario('上栓擊發', '做 {{ref:armFire}}', { inputs: [], expects: [{ outcome: true }], rows: [{ title: '任何狀態', source: 'requirement', values: {}, expect: { outcome: 'busy' } }] }) },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:gate-s', data: scenario('上膛擊發', '做 {{ref:shoot}}', { inputs: [], expects: [{ outcome: true }], rows: [{ title: '任何狀態', source: 'requirement', values: {}, expect: { outcome: 'busy' } }] }) },
+		])
+		expect(await rowStatuses(engine, ids['tmp:latch-s']!)).toEqual([{ outcome: ['consistent', 'busy'] }])
+		expect(await rowStatuses(engine, ids['tmp:gate-s']!)).toEqual([{ outcome: ['notEvaluable', undefined] }])
+		const found = (await validate(engine)).filter(item => item.code === 'example.not_evaluable')
+		expect(found.map(item => item.file)).toEqual([`semantic/scenarios/${ids['tmp:gate-s']}.json`])
+		expect(found[0]!.message).toContain('is available in some of the states any reachable state (no state column of it, and no eventPath) allows and not in others, and the outcome then is ok or busy')
+	})
+
+	it('does not count effect Rules of a triggering operation as condition Rules of its events (D463 (4))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:count', data: noun('openCount', { type: 'integer', min: '0', max: '9' }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { changes: ['openCount'], events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx', data: { parent: 'tmp:f', statement: '開門後次數是一。', anchors: [{ operationId: 'openDoor', kind: 'effect', outcome: 'opened' }], expression: { effects: [{ outcome: 'opened', set: { openCount: int('1') } }] } } },
+		])
+		const unanchored = (await validate(engine)).filter(item => item.code === 'lifecycle.condition_event_unanchored')
+		expect(unanchored.map(item => item.file)).toEqual([`semantic/lifecycles/${ids['tmp:door']}.json`])
+		const built = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:door']!, gitCommit: 'commit-1', threads: async () => [] })
+		const open = built.lifecycles.find(item => item.ref === ids['tmp:door'])!.anchors.find(item => item.on === 'event' && item.name === 'open')
+		expect(open?.rules ?? []).toEqual([])
+		// 觸發的操作照樣列參照，effect Rule 不列。
+		expect(built.references.map(item => item.ref)).toContain(ids['tmp:open'])
+		expect(built.references.map(item => item.ref)).not.toContain(ids['tmp:fx'])
 	})
 })

@@ -45,7 +45,8 @@ import { derivedGuards, lifecycleTriggers } from './operation-lifecycle'
  *
  * **由操作推出的 guard**（D463 (4)、D493 (4)，`operation-lifecycle.ts` 的 `derivedGuards`）：由操作觸發的事件（不論有沒有標成條件事件）照觸發它的操作的合成推出
  * 事件可能發生的區域；組合落在區域外時那條邊不存在。區域的欄照同一種變數取值（只有文字的錨點是固定的 boolean 變數），讀這份 Lifecycle 自己狀態的欄讀那個快照的狀態。
- * 觸發的操作的合成算不出（表不合法、超過預算）時是 `lifecycle.guard_check_incomplete`。
+ * 觸發的操作的合成算不出（表不合法、超過預算）時是 `lifecycle.guard_check_incomplete`。只讀事件獨佔的變數的區域併成一個 boolean（見 {@link collapseRegion}）；
+ * 找區域外的值也算工作量、定時讓出執行緒，用完工作量上限時一樣是檢查沒有完成（D415 (3)）。訊息裡的 guard 種類和附的假設照實際套用的 guard。
  *
  * **guard 讀的值被操作改掉**（`lifecycle.guard_value_changed_by_operation`，資訊；D405 的假設、D463 (4) 之後的推得）：guard（決策表的 guard 和推出的 guard）沿
  * Predicate、公式、`definedBy` 和上游的表讀到的名詞，出現在任何一個沒有軟刪除的操作的任何一個結果的 `changes` 裡時，提醒「用到的值在整條路徑上不變」的假設
@@ -56,10 +57,10 @@ import { derivedGuards, lifecycleTriggers } from './operation-lifecycle'
 export const GUARD_ABSTRACTION_ASSUMPTION = 'Condition events follow their decision-table guards, and the values the guards read stay the same along the whole path.'
 
 /**
- * 由操作推出的 guard 的假設〔推得：D405 (3)、D463 (4)〕：被操作觸發的事件只在觸發它的操作的 condition、permission Rule 選到觸發的結果時發生（推出的區域），操作的
- * `params` 每次呼叫各自取值、投影掉。有推出的 guard 時接在 {@link GUARD_ABSTRACTION_ASSUMPTION} 後面。
+ * 由操作推出的 guard 的假設〔推得：D405 (3)、D463 (4)〕：被操作觸發的事件只在觸發它的操作的 condition、permission Rule 選到觸發的結果時發生（推出的區域，
+ * 包括別的事件不可用時經過 `whenUnavailable` 換過來的結果，D463 (3)），操作的 `params` 每次呼叫各自取值、投影掉。有推出的 guard 時接在 {@link GUARD_ABSTRACTION_ASSUMPTION} 後面。
  */
-export const DERIVED_GUARD_ASSUMPTION = 'Events that operations trigger happen only for values with which the condition and permission Rules of those operations select an outcome triggering them; the operations\' params are left free.'
+export const DERIVED_GUARD_ASSUMPTION = 'Events that operations trigger happen only for values with which the condition and permission Rules of those operations select an outcome triggering them, including an outcome reached through whenUnavailable; the operations\' params are left free.'
 
 /** 連續算這麼久（毫秒）就讓出一次執行緒。 */
 const GUARD_YIELD_INTERVAL_MS = 50
@@ -150,7 +151,10 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const advisory = [...check.findings.filter(finding => finding.level === 'advisory'), ...changedNotes]
 	if (check.status !== 'complete' || !check.assertions) return unchanged(advisory)
 	// 訊息裡的「哪一種 guard」：決策表的 guard、由觸發事件的操作推出的 guard，或兩種都有。
-	const guardsLabel = entries.length > 0 && triggered.length > 0 ? 'the decision-table guards and the guards derived from the operations that trigger its events' : entries.length > 0 ? 'the decision-table guards' : 'the guards derived from the operations that trigger its events'
+	// 推出的 guard 實際套用（`derivedOf`）之後照套用的重算，和附的假設一致；之前照可能套用的事件（推不出時是全部被觸發的事件）。
+	const labelOf = (derivedApplied: boolean) => entries.length > 0 && derivedApplied ? 'the decision-table guards and the guards derived from the operations that trigger its events' : entries.length > 0 ? 'the decision-table guards' : 'the guards derived from the operations that trigger its events'
+	const constrained = derived?.status === 'complete' ? triggered.filter(event => !(derived.regions.get(event) ?? []).some(box => Object.keys(box).length === 0)) : triggered
+	let guardsLabel = labelOf(constrained.length > 0)
 	const incomplete = (message: string): GuardAbstraction => unchanged([...advisory, { code: 'lifecycle.guard_check_incomplete', path: root, message: model.compiled.message(`${message}; the analysis without guards stands (11 §7.4, D405).`), level: 'advisory', kind: 'checkIncomplete' }])
 	if (derived?.status === 'incomplete') return incomplete(`The guard check under ${guardsLabel} did not run: they cannot be computed from the operations (${derived.reason}) (D463)`)
 
@@ -182,10 +186,12 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	}
 	// 推出的 guard 的變數：和決策表的 guard 讀同一個來源時是同一個變數。
 	// 成本（D415 的上限照舊）：區域有不限任何欄的方塊（觸發的操作沒有 Rule，或被選中的結果不受條件限制）的事件不受限，不當 guard；只出現在區域裡的欄才是變數；
-	// 只有一個事件的區域讀、決策表的 guard 也不讀、不是快照狀態的變數，對這個事件併成一個 boolean（「觸發它的操作的條件成立」），見 {@link collapseRegion}。
+	// 事件的區域只讀它獨佔的變數（沒有別的事件、決策表 guard 讀，也不是快照的狀態）時，整個區域併成一個 boolean（「觸發它的操作的條件成立」），見 {@link collapseRegion}。
+	// 只有部分變數獨佔時不逐一併：區域不是各欄條件的乘積（例如 x < 5 且 y < 5 或 x ≥ 5 且 y ≥ 5），把其中一個變數換成 boolean 會丟掉它和其他變數的關聯，結果不等價。
 	const derivedOf = new Map<string, DerivedGuard>()
+	// 併成 boolean 時找區域外的值也算工作量、定時讓出執行緒（D415 (3)），和下面的組合檢查共用工作量上限。
+	const budget: CollapseBudget = { work: 0, limit: limits.work, yielded: performance.now() }
 	if (derived?.status === 'complete') {
-		const constrained = triggered.filter(event => !(derived.regions.get(event) ?? []).some(box => Object.keys(box).length === 0))
 		const usedBy = new Map<string, Set<string>>()
 		for (const event of constrained) for (const box of derived.regions.get(event) ?? []) for (const key of Object.keys(box)) usedBy.set(key, (usedBy.get(key) ?? new Set<string>()).add(event))
 		const tableKeys = new Set(variables.keys())
@@ -202,7 +208,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			if (keys.every(key => !derived.selfMembers.has(key) && !tableKeys.has(key) && usedBy.get(key)!.size === 1)) {
 				const own = keys.flatMap(key => variableOf(key) ?? [])
 				for (const variable of own) for (const box of region) if (Object.hasOwn(box, variable.key)) variable.conditions.push(box[variable.key]!)
-				const collapsed = collapseRegion(region, own, limits.combinations)
+				const collapsed = await collapseRegion(region, own, limits.combinations, budget)
+				if (collapsed === 'over') return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while folding the values only ${model.eventKey(event) ?? event} reads, checked 0 combinations)`)
 				if (collapsed === 'always') continue
 				if (collapsed === 'never') {
 					derivedOf.set(name, { region: [], selfMembers: derived.selfMembers, numeric: new Set() })
@@ -233,6 +240,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		}
 		if (entries.length === 0 && derivedOf.size === 0) return unchanged(advisory)
 	}
+	guardsLabel = labelOf(derivedOf.size > 0)
 	const guards: Guard[] = []
 	for (const entry of entries) {
 		const table = tables.get(entry.table.id)!
@@ -278,7 +286,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const checked = new Map<string, Int32Array>()
 	/** 這一次 assertion 檢查拿掉的邊（依編號）；每一種用完清掉。 */
 	const removed = new Uint8Array(edges.size)
-	let work = 0
+	let work = budget.work
 	let feasibleCount = 0
 	const counts = ordered.map(variable => variable.classes!.length)
 	const position = counts.map(() => 0)
@@ -427,31 +435,63 @@ function inDerived(guard: DerivedGuard, point: ReadonlyMap<string, StoredValue>,
 	}))
 }
 
+/** 併成 boolean 時找區域外的值的工作量：每試一組值算區域的方塊數；和組合檢查共用 `limits.work`（D415 (3)）。 */
+type CollapseBudget = { work: number; readonly limit: number; yielded: number }
+
 /**
- * 一個事件的推出的區域只讀自己的變數時（別的 guard 不讀、不是快照的狀態），它在整條路徑上只有「成立」「不成立」兩種情況，和那些變數各自的值無關：
+ * 一個事件的推出的區域只讀它獨佔的變數時（沒有別的事件、決策表 guard 讀，也不是快照的狀態），它在整條路徑上只有「成立」「不成立」兩種情況，和那些變數各自的值無關：
  * 區域裡和區域外的值都有時（`both`）併成一個 boolean 變數，組合數從那些變數的組合數降到 2，分析結果相同；每組值都在區域裡（`always`）時事件不受限；
- * 沒有一組值在區域裡（`never`）時事件不會發生。區域外的值照變數的等價類依序找，超過組合上限還找不到時不併（undefined，照原本的方式算）。
+ * 沒有一組值在區域裡（`never`）時事件不會發生。
+ * 區域外的值先試幾組便宜的候選（每個變數都取第一個或最後一個等價類、從全取第一個只換一個變數的等價類），找不到再照變數的等價類依序列舉；
+ * 組合超過上限時不列舉、不併（undefined，照原本的方式算）。每試一組都算工作量、定時讓出執行緒，超過工作量上限時回 `over`（檢查沒有完成）。
  */
-function collapseRegion(region: StoredRegion, own: Variable[], limit: number): 'both' | 'always' | 'never' | undefined {
+async function collapseRegion(region: StoredRegion, own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | 'over' | undefined> {
 	for (const variable of own) variable.classes = classesOf(variable)
 	const numeric = new Set(own.filter(variable => isNumeric(variable.type)).map(variable => variable.key))
 	const inRegionAt = (point: ReadonlyMap<string, StoredValue>) => region.some(box => Object.entries(box).every(([key, cell]) => {
 		const value = point.get(key)
 		return value !== undefined && cellHas(cell, value, numeric.has(key))
 	}))
+	/** 試一組值：先算工作量，超過上限回 `over`；在區域外回 true。 */
+	const outside = (point: ReadonlyMap<string, StoredValue>): boolean | 'over' => {
+		if (budget.work >= budget.limit) return 'over'
+		budget.work += Math.max(1, region.length)
+		return !inRegionAt(point)
+	}
+	/** 到時間就讓出執行緒（D415 (3)）；沒到時間不 await，每組值不多一個 microtask。 */
+	const due = () => performance.now() - budget.yielded >= GUARD_YIELD_INTERVAL_MS
+	const pause = async () => {
+		await new Promise<void>(resolve => setImmediate(resolve))
+		budget.yielded = performance.now()
+	}
+	const pointOf = (choose: (variable: Variable) => StoredValue | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!]))
 	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類）。
-	const inside = region.some(box => inRegionAt(new Map(own.map(variable => [variable.key, (Object.hasOwn(box, variable.key) ? variable.classes!.find(value => cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined) ?? variable.classes![0]!]))))
+	let inside = false
+	for (const box of region) {
+		if (due()) await pause()
+		const found = outside(pointOf(variable => Object.hasOwn(box, variable.key) ? variable.classes!.find(value => cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
+		if (found === 'over') return 'over'
+		if (!found) {
+			inside = true
+			break
+		}
+	}
 	if (!inside) return 'never'
+	// 便宜的候選：區域常是「某幾欄成立」的聯集，區域外的值常在兩端或只差一個變數。
+	const candidates: (() => ReadonlyMap<string, StoredValue>)[] = [
+		() => pointOf(() => undefined),
+		() => pointOf(variable => variable.classes!.at(-1)),
+		...own.flatMap(changed => changed.classes!.slice(1).map(value => () => pointOf(variable => variable === changed ? value : undefined))),
+	]
+	for (const candidate of candidates) {
+		if (due()) await pause()
+		const found = outside(candidate())
+		if (found === 'over') return 'over'
+		if (found) return 'both'
+	}
 	const counts = own.map(variable => variable.classes!.length)
 	const total = counts.reduce((product, count) => product * count, 1)
-	if (total > limit) {
-		// 組合太多時只試每個變數的第一個和最後一個等價類拼成的幾組，找不到區域外的值就不併。
-		for (const pick of [0, 1]) {
-			const point = new Map(own.map(variable => [variable.key, pick === 0 ? variable.classes![0]! : variable.classes!.at(-1)!]))
-			if (!inRegionAt(point)) return 'both'
-		}
-		return undefined
-	}
+	if (total > limit) return undefined
 	const position = counts.map(() => 0)
 	for (let n = 0; n < total; n++) {
 		if (n > 0) {
@@ -460,7 +500,10 @@ function collapseRegion(region: StoredRegion, own: Variable[], limit: number): '
 				position[at] = 0
 			}
 		}
-		if (!inRegionAt(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!])))) return 'both'
+		if (due()) await pause()
+		const found = outside(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!])))
+		if (found === 'over') return 'over'
+		if (found) return 'both'
 	}
 	return 'always'
 }

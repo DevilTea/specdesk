@@ -26,7 +26,8 @@ import { nounsReadBy } from './examples-check'
  * - **由操作觸發的事件**（{@link lifecycleTriggers}）：沒有軟刪除的操作的結果的 `events` 指到的事件。一個事件要嘛由操作觸發，要嘛是環境事件（D463 (4)）。
  * - **事件不可用時換結果**（{@link resolveUnavailable}，D463 (3)、D493 (2)）：結果的事件有任何一個不可用，整個結果換成不可用的事件的 `whenUnavailable` 裡在
  *   `outcomes` 順序最前面的，原本的事件全部不發生；換成的結果的事件也不可用時照同一條規則再換，遇到循環求不出。可不可用定不下來（候選的快照有的可用、有的不可用）時，
- *   只有不影響換成哪個結果時才算得出，否則求不出（D455 (1)「求不出值」）。
+ *   只有不影響換成哪個結果時才算得出，否則求不出（D455 (1)「求不出值」）：{@link resolveFromCandidates} 把候選的快照照事件停下的位置分開，每一份各自換，
+ *   全部換成同一個結果才算得出。
  * - **同一份 Lifecycle 的好幾個事件依序判斷**（{@link sequenceAvailability}，D494）：一個結果對同一份 Lifecycle 觸發的事件照 `events` 的順序走，第一個在操作之前的
  *   快照判斷，後面的在前一個走完的快照判斷；不同的 Lifecycle 各自從操作之前的快照判斷。走到不可用的事件就停：同一份 Lifecycle 後面的事件沒有快照可以判斷，不算進
  *   「好幾個不可用」（D494、D493 (2) 之後的推得）。
@@ -230,6 +231,57 @@ export function resolveUnavailable(operation: WorldOperation, start: string, ava
 		if (blocking.length > 0) return { reason: `whether ${blocking.map(item => `${eventName(item.event)} is available cannot be decided (${item.reason})`).join('; ')}`, ...(blocking.every(item => item.incomplete) ? { incomplete: true as const } : {}) }
 		current = best!.whenUnavailable!
 	}
+}
+
+/** 操作之前一份 Lifecycle 可能的快照（`given` 是依據，訊息用），或定不下來的原因（`incomplete` 是超過檢查預算）。 */
+export type BeforeCandidates = Readonly<{ reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; given: string }> | Readonly<{ reason: string; incomplete?: true }>
+
+/**
+ * 從操作之前的候選快照換結果（D493 (2)、D494）：`before` 給一份 Lifecycle 的候選快照（`created` 是同一個結果 `creates` 它）。先把所有候選一起判斷；
+ * 有事件在一部分候選可用、一部分不可用而求不出時，把那份 Lifecycle 的候選照這個結果的事件停下的位置分成幾份，每一份各自再換（每個候選快照各自算出換成的結果），
+ * 全部換成同一個結果時算得出（`replaced` 是各份經過的結果合起來），換成不同的結果時求不出。
+ */
+export function resolveFromCandidates(operation: WorldOperation, start: string, before: (lifecycleId: string, created: boolean) => BeforeCandidates, eventName: (event: StoredOutcomeEvent) => string): ResolvedOutcome {
+	const keyOf = (id: string) => operation.outcomes.find(outcome => outcome.id === id)?.key ?? id
+	const solve = (restricted: ReadonlyMap<string, readonly number[]>): ResolvedOutcome => {
+		let split: Readonly<{ key: string; reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; events: readonly string[]; given: string; mixed: StoredOutcomeEvent }> | undefined
+		const availability = (outcome: StoredOutcome): readonly EventAvailability[] => {
+			const events = outcome.events ?? []
+			const statuses: EventAvailability[] = events.map(() => ({ status: 'available' }))
+			for (const lifecycleId of new Set(events.map(event => event.lifecycleId))) {
+				const positions = events.flatMap((event, at) => event.lifecycleId === lifecycleId ? [at] : [])
+				const created = outcome.creates === lifecycleId
+				const found = before(lifecycleId, created)
+				let results: readonly EventAvailability[]
+				if ('reason' in found) results = positions.map(() => ({ status: 'unknown', reason: found.reason, ...(found.incomplete ? { incomplete: true as const } : {}) }))
+				else {
+					const key = `${lifecycleId}\u0000${created}`
+					const rows = restricted.get(key) ?? found.rows
+					const names = positions.map(at => events[at]!.event)
+					results = sequenceAvailability(found.reach, rows, names, () => found.given)
+					const mixed = results.findIndex(item => item.status === 'unknown')
+					if (split === undefined && rows.length > 1 && mixed >= 0) split = { key, reach: found.reach, rows, events: names, given: found.given, mixed: events[positions[mixed]!]! }
+				}
+				positions.forEach((at, step) => statuses[at] = results[step]!)
+			}
+			return statuses
+		}
+		const resolved = resolveUnavailable(operation, start, availability, eventName)
+		if ('id' in resolved || !split) return resolved
+		const { key, reach, rows, events, given, mixed } = split
+		const parts = new Map<number, number[]>()
+		for (const row of rows) {
+			const stop = firstUnavailable(reach, row, events)
+			parts.set(stop, [...parts.get(stop) ?? [], row])
+		}
+		const results = [...parts.values()].map(part => solve(new Map([...restricted, [key, part]])))
+		const failed = results.find(item => !('id' in item))
+		if (failed) return failed
+		const ids = [...new Set(results.map(item => (item as Extract<ResolvedOutcome, { id: string }>).id))]
+		if (ids.length > 1) return { reason: `${eventName(mixed)} is available in some of the states ${given} allows and not in others, and the outcome then is ${ids.map(keyOf).join(' or ')} (D493 (2), D494)` }
+		return { id: ids[0]!, replaced: [...new Set(results.flatMap(item => (item as Extract<ResolvedOutcome, { id: string }>).replaced))] }
+	}
+	return solve(new Map())
 }
 
 export type AvailabilityFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; target?: string }>

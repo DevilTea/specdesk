@@ -21,9 +21,9 @@ import { compiledNamesToIds, fieldScalarType, isRichType, richValueProblem, same
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
-import type { StoredOutcome, StoredOutcomeEvent } from './operation'
+import type { StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
-import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, resolveUnavailable, sequenceAvailability, stateAt, type EventAvailability, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 
 /**
  * 例子表的 validate 和一致性檢查（W-03f；11 §2「例子表」、§7.4「各診斷的歸屬」〔共識：D276、D312、D314、D327、D371〕〔推得：D276、D312、D314〕，
@@ -71,7 +71,8 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * - **事件不可用時換結果**（D463 (3)、D493 (2)，建模擴充第 6 步，`operation-lifecycle.ts`）：合成出的結果觸發的事件在操作之前的快照不可用時，換成 `whenUnavailable`；
  *   同一份 Lifecycle 的好幾個事件照 `events` 的順序依序判斷，不同的 Lifecycle 各自從操作之前的快照判斷（D494）。
  *   操作之前的快照〔推得：D493〕：有那份 Lifecycle 的狀態欄時是和它們相容的可達快照，沒有時是 `eventPath` 走完的快照，都沒有時是全部的可達快照；在每個候選的
- *   快照都可用才算可用、都不可用才算不可用，有的可用有的不可用時求不出（`example.not_evaluable`）。同一個結果 `creates` 那份 Lifecycle 時從初始狀態判斷（D493 (3)）。
+ *   快照都可用才算可用、都不可用才算不可用；有的可用有的不可用時，每個候選快照各自換結果，全部換成同一個結果才算得出，否則求不出（`example.not_evaluable`；
+ *   11 §6「只有不影響換成哪個結果時才算得出」）。同一個結果 `creates` 那份 Lifecycle 時從初始狀態判斷（D493 (3)）。
  * - **操作後的快照**（D493 (1)(3)）：受測的操作觸發的事件讓那份 Lifecycle 從操作之前的快照（`creates` 時從初始狀態）照順序往前走；操作後讀那份 Lifecycle 的狀態
  *   （after 欄的定義、讀狀態的表）讀這個快照，候選的快照走完不只一個狀態時求不出。錨在這個快照的狀態上的 invariant 算列經過的快照（依位置），用操作後的值求。
  * - **路徑上由操作觸發的事件**〔推得：D463 (4)、D493 (4)〕：`eventPath` 經過由操作觸發的事件時，照推出的 guard 判斷這一列在那一步的值會不會觸發它（操作的參數、
@@ -1090,7 +1091,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 		}
 		// ---- 受測的操作觸發的事件（D463 (3)、D493，見檔頭）：操作之前的快照、事件可不可用和操作後的快照 ----
-		type Candidates = Readonly<{ reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; given: string }> | Readonly<{ reason: string; incomplete?: true }>
+		type Candidates = BeforeCandidates
 		const beforeMemo = new Map<string, Candidates>()
 		/** 操作之前一份 Lifecycle 可能的快照（見檔頭）。`created` 是同一個結果 `creates` 它（從初始狀態，D493 (3)）。 */
 		const beforeRows = (lifecycleId: string, created: boolean): Candidates => {
@@ -1120,25 +1121,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			beforeMemo.set(memoKey, found)
 			return found
 		}
-		/** 一個結果的每個事件可不可用：同一份 Lifecycle 的事件從操作之前的快照依序判斷，不同的 Lifecycle 各自判斷（D494）。 */
-		const availabilityBefore = (outcome: StoredOutcome): readonly EventAvailability[] => {
-			const events = outcome.events ?? []
-			const statuses: EventAvailability[] = events.map(() => ({ status: 'available' }))
-			for (const lifecycleId of new Set(events.map(event => event.lifecycleId))) {
-				const positions = events.flatMap((event, at) => event.lifecycleId === lifecycleId ? [at] : [])
-				const found = beforeRows(lifecycleId, outcome.creates === lifecycleId)
-				const results = 'reason' in found
-					? positions.map((): EventAvailability => ({ status: 'unknown', reason: found.reason, ...(found.incomplete ? { incomplete: true as const } : {}) }))
-					: sequenceAvailability(found.reach, found.rows, positions.map(at => events[at]!.event), () => found.given)
-				positions.forEach((at, step) => statuses[at] = results[step]!)
-			}
-			return statuses
-		}
 		const triggeredName = (event: StoredOutcomeEvent) => lifecycleOf(event.lifecycleId)?.model?.eventKey(event.event) ?? event.event
 		/** 合成出的結果照事件可不可用換掉（D493 (2)）。 */
 		const resolveEvents = (composed: OutcomeResult): OutcomeResult => {
 			if (composed.id === undefined || !tested) return composed
-			const resolved = resolveUnavailable(tested, composed.id, availabilityBefore, triggeredName)
+			// 同一份 Lifecycle 的事件從操作之前的快照依序判斷，不同的 Lifecycle 各自判斷；候選的快照各自換，全部一致才算得出（D494）。
+			const resolved = resolveFromCandidates(tested, composed.id, beforeRows, triggeredName)
 			if ('id' in resolved) return resolved.replaced.length === 0 ? composed : { ...composed, id: resolved.id, replaced: resolved.replaced }
 			return { reason: resolved.reason, ...(resolved.incomplete ? { incomplete: true as const } : {}), parts: composed.parts }
 		}
