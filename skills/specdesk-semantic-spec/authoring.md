@@ -110,7 +110,7 @@ Pick by the shape of the requirement:
 
 - **Formula**: the requirement computes a value: arithmetic, `round`, `min`, `max`, `sum` over list items, a small `if`. You get range claims (declared `min`, `max`), evaluation-failure checks, branch reachability and authored properties (11 §6).
 - **Predicate**: the requirement is a yes/no condition used in more than one place: a compliance check, a decision table column, the claim of an invariant anchor.
-- **Decision table**: the requirement chooses an outcome from combinations of conditions (enum values, booleans, numeric intervals, Lifecycle states) and you need every combination answered once. The checker proves completeness, overlap, contradiction and unreachable rules exactly over the inputs (11 §8, D326), and a condition Rule's table can carry `guards` for its condition events (D235). Use it for permission tables of state × operation too (D262).
+- **Decision table**: the requirement chooses an outcome from combinations of conditions (enum values, booleans, numeric intervals, Lifecycle states) and you need every combination answered once. The checker proves completeness, overlap, contradiction and unreachable rules exactly over the inputs (11 §8, D326), and a condition Rule's table can carry `guards` for its condition events (D235). Use it for permission tables of role × state too (D262); the operation itself is no longer an enum column but the operation a `permission` Rule anchors on (section 10a, D463).
 - **Combine them**: compute in formulas and Predicates, decide in a table whose input columns name those formulas and Predicates. A formula, a Predicate or another table's input column can read a table's output with `{ "output": "<table>.<output>" }` (D468), and examples read outputs as `"<table>.<output>"`. Each table is still checked on its own: a downstream table or formula is checked for every value of the output's type, not only the values the upstream table can decide.
 - **Name a computed value**: when the requirement names a value that a formula, Predicate or table output computes ("the shipping fee", "is eligible"), give the noun `definedBy` (`{ "formula": "shippingFee" }`, `{ "predicate": "eligible" }` or `{ "output": "paymentDecision.allowed" }`; D468). Its type must be exactly the definition's type (D485), so write the formula's or output's type as `{ "noun": "<this noun>" }`; a mismatch, or a noun without a type, is `noun.defined_by_type` and blocks the merge. The noun is no longer an input: definitions that read it use the computed value, in an examples table it can only be an expected column (validate reports it as an input column of the wrong kind), and a property's `followUp` cannot change it (`property.follow_up_computed`; change the nouns its definition reads instead, D486). Names in `definedBy` and `{ "output": … }` resolve as of after the whole batch, so one batch can create or rename a table and read its outputs by the new names (D486). A loop through computed nouns, outputs, formulas and Predicates is `semantic.dependency_cycle`; Impact and handoffs follow `definedBy` and `{ output }` like any other dependency.
 
@@ -193,6 +193,7 @@ Mark each Rule of an interface Feature (a CLI, a file format, an SDK interface, 
 - A Rule is one requirement. Its `parent` is its Feature; `constrains` names the other Features or Rules it also constrains.
 - A Scenario is one concrete example. It `demonstrates` Features or Rules.
 - A noun is one domain term with a definition (section 13).
+- An operation is one thing a caller asks the product to do (create a token, revoke it), with its parameters and its possible outcomes (section 10a).
 - A Lifecycle is the model of one subject's states and events (section 14).
 
 **Sentence patterns.** Rewrite each requirement into one of the EARS patterns before you write it. The pattern tells you whether the Rule needs an anchor and of which kind.
@@ -221,8 +222,48 @@ A sentence that fits no pattern usually holds two requirements, or a design deci
 - Every conditional event needs a `condition` Rule, or validate reports `lifecycle.condition_event_unanchored`. An event with no data-dependent guard is not conditional: do not mark it so to "be safe".
 - An `invariant` anchor may link a Predicate (section 7). One Predicate per anchored place (D386).
 - A Rule with no Lifecycle to anchor on is fine. Do not invent a Lifecycle to have somewhere to anchor (section 12).
-- **Rules about creating the subject** (who may create it, what forbids creating it now, such as "a token cannot create a token" or "no new tokens while the project is archived") come before the Lifecycle's initial state, and no anchor reaches there yet; a creation anchor is planned (D451 (3)). Until then write each as a Rule with no anchor, with a Predicate or decision table when there is a condition to check, and say in `notes` that it governs creation.
-- **Side effects of an event** (an entry in the activity log, a notification) are what follows the event: write them as a text Rule with a `data` anchor on that event, using the event-driven pattern above. A text Rule is fine where an error is cheap (D306). What a screen shows around the event (a list of affected items before a confirmation) belongs to the UI spec, not to the semantic spec (D451 (4)).
+- **Rules about creating the subject** (who may create it, what forbids creating it now, such as "a token cannot create a token" or "no new tokens while the project is archived") anchor on the operation that creates it (section 10a, D463). The older way, a Rule with no anchor whose `notes` say it governs creation, is superseded.
+- **Side effects of an operation** (a counter goes up, an entry in the activity log) are `effect` Rules on the outcome that has them, usually the success (section 10a). The older way, a text Rule with a `data` anchor on the event, is superseded for anything an operation does (D463). A text Rule is still fine where an error is cheap (D306). What a screen shows around the event (a list of affected items before a confirmation) belongs to the UI spec, not to the semantic spec (D451 (4)).
+
+## 10a. Operations
+
+An operation (11 §2, D463, D489) is what a caller asks for: "create a token", "revoke a token", "merge a change set". It is its own node, not part of a Feature, and its `key` is a name in the Workspace namespace like a noun key.
+
+```json
+{ "op": "create", "kind": "operation", "alias": "tmp:createToken", "data": {
+  "key": "createToken", "title": "Create a token",
+  "params": ["callerIsToken"],
+  "outcomes": [
+    { "key": "created", "code": "CREATED", "title": "Token created", "kind": "success", "changes": ["tokenCount"] },
+    { "key": "forbidden", "code": "FORBIDDEN", "title": "Not allowed", "kind": "failure" },
+    { "key": "unavailable", "code": "UNAVAILABLE", "title": "Service unavailable", "kind": "failure", "source": "environment" } ] } }
+```
+
+- `params` are the nouns the caller gives. Each outcome's `changes` lists the nouns it changes; a noun it does not list keeps its value. Both are written by noun key (or `tmp:` alias, or ID) and read back as `{ id, key }`.
+- Outcomes are ordered: the first failure whose condition holds is the outcome. Each has a `key` unique in the operation (ignoring case), a `code` unique and case-sensitive (what an API returns), a one-line `title`, and `kind`. Only a failure may say `source: "environment"` (a timeout, a full disk): nothing in the spec decides it. Keep an outcome's `id` when you rewrite the operation; an outcome without `id` keeps the ID of the one with the same key.
+- `events` (`[{ lifecycleId, event, whenUnavailable? }]`) and `creates` (a Lifecycle) say which Lifecycle event the outcome triggers and which subject it creates. They are only checked for structure for now: the Lifecycle and event must exist, and `whenUnavailable` must be a failure outcome of this operation (D489). What they do to the Lifecycle comes in a later step.
+
+Rules anchor on an operation with `{ operationId, kind, outcome?, predicate? }` (operation key, `tmp:` alias or ID; outcome by key):
+
+| Anchor kind | What the Rule says | `outcome` | `predicate` |
+| --- | --- | --- | --- |
+| `condition` | What the data must satisfy for the operation to go ahead | The failure outcome when it does not | The Predicate that must hold (or text only) |
+| `permission` | Who may do it | The failure outcome when the caller may not | The Predicate that must hold (or text only) |
+| `effect` | What an outcome changes | That outcome (usually the success; a failure may change nouns too, such as a count of failed attempts) | None: write `effects` in the Rule's `expression` |
+| `invariant` | What holds after an outcome | That outcome | The Predicate that must hold |
+
+`outcome` is always required. A condition or permission anchor on a success outcome, or an outcome of another operation, blocks the merge (`anchor.outcome_kind`, `anchor.outcome_missing`).
+
+```json
+{ "anchors": [{ "operationId": "createToken", "kind": "effect", "outcome": "created" }],
+  "expression": { "effects": [{ "outcome": "created", "set": {
+    "tokenCount": { "op": "add", "args": [{ "noun": "tokenCount" }, { "literal": { "type": "integer", "value": "1" } }] } } }] } }
+```
+
+- An effect sets only nouns the outcome's `changes` lists (`effect.change_unlisted`), never a noun with `definedBy` (`effect.set_computed`), and its values read the nouns as they were before the operation and the `params`.
+- A condition or permission Rule must not read the state of a Lifecycle the operation triggers (`anchor.operation_reads_triggered_state`): that state changes only after the operation.
+- An expression may read a Lifecycle state with `{ "state": { "lifecycleId": "tmp:door" }, "in": ["closed"] }` (add `member` when the root is a composition). An examples row takes it from a state column of that Lifecycle, or else from where the Scenario's `eventPath` ends.
+- Write a permission matrix of operations as Rules anchored on each operation, not as an enum noun standing for the operations in a decision table (D262, D365 are superseded by D463). The older forms still write and validate until the spec is rewritten (specdesk `docs/plan/spec-migration-record.md` §4.8); do not add new ones.
 
 ## 11. Questions every requirement must answer
 
@@ -252,7 +293,7 @@ Start from the plainest form that the checks can still read.
 | What must hold for all inputs | A property or an `invariant` anchor with a Predicate | Only examples |
 | One concrete case | A Scenario, with an examples table when cases differ only by values | A Rule |
 | A subject that has states, where the same event means different things in different states | A Lifecycle, with Rules anchored on it | A status noun plus prose about order |
-| Who may do which operation in which state | A decision table with a Lifecycle state column (D262) | Self-loops on every state of the Lifecycle |
+| Who may do which operation in which state | `permission` Rules anchored on each operation (section 10a), reading the state with `{ state, in }` or a decision table with a Lifecycle state column | Self-loops on every state of the Lifecycle; an enum noun standing for the operations (superseded, D463) |
 
 **When not to use a Lifecycle.** A Lifecycle is optional (11 §7.1). It governs order; Rules govern conditions (D232). Do not write one for:
 

@@ -5,6 +5,7 @@ import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind,
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
 import { identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, nounTypeElements, refReferences, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import type { SemanticSource } from './nodes'
+import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -30,6 +31,15 @@ export type WorldProperty = Readonly<{ id: string; rule: string; element: RulePr
 /** 一張決策表（W-03e）：所在的 Rule、存放的內容（格式正確與否都收，用的一方自己檢查），以及實際上是否已刪除。 */
 export type WorldDecisionTable = Readonly<{ id: string; key: string; rule: string; table: JsonObject; deleted: boolean; file?: string }>
 
+/**
+ * `{ state, in }`（D463 (2)）讀的那個 member 的狀態：找到時是那台 FSM 宣告的全部狀態（元素 ID，和決策表的 Lifecycle 欄相同，D282），`deleted` 是 Lifecycle 已軟刪除；
+ * Lifecycle 不存在（或內容讀不懂）、member 路徑解析不到 FSM。
+ */
+export type WorldStateDomain =
+	| Readonly<{ status: 'found'; deleted: boolean; machine: string; states: readonly string[]; model: LifecycleModel }>
+	| Readonly<{ status: 'lifecycle_missing' }>
+	| Readonly<{ status: 'member_missing'; deleted: boolean; reason: string }>
+
 /** 一個 enum 值：持有它的名詞或公式（直接寫的 enum），以及它的傳輸值。 */
 export type WorldEnumValue = Readonly<{ id: string; value: string; holder: Readonly<{ kind: 'noun' | 'formula' | 'decisionTable'; id: string }>; field?: string }>
 
@@ -43,6 +53,8 @@ export class ExpressionWorld {
 	private readonly propertyMap = new Map<string, WorldProperty>()
 	private readonly enumMap = new Map<string, WorldEnumValue>()
 	private readonly tableMap = new Map<string, WorldDecisionTable>()
+	/** Lifecycle（D463 (2) 的 `{ state, in }` 讀它的狀態）：模型第一次用到時才建。 */
+	private readonly lifecycleMap = new Map<string, { deleted: boolean; data: JsonObject; model?: LifecycleModel | null }>()
 	private table?: NameTable
 
 	/**
@@ -68,6 +80,7 @@ export class ExpressionWorld {
 				rules.push(resource)
 			}
 			else if (resource.kind === 'feature' && !this.featureDeleted.has(resource.id)) this.featureDeleted.set(resource.id, resource.deleted)
+			else if (resource.kind === 'lifecycle' && !this.lifecycleMap.has(resource.id)) this.lifecycleMap.set(resource.id, { deleted: resource.deleted, data: resource.data })
 		}
 		// 集合的 `of` 要指到 enum 名詞（D466）、ref 的 `list` 要指到有識別欄位的 list 名詞（D467）：指錯的名詞的型別換不成 bedrock 的型別，當成沒有合法的
 		// 型別（validate 另外報，`setOfIssue`、`refIssue`）。ref 指到的名詞自己沒有合法的型別時也一樣，所以一直拿掉到沒有變化為止。
@@ -117,6 +130,23 @@ export class ExpressionWorld {
 
 	noun(id: string): WorldNoun | undefined {
 		return this.nounMap.get(id)
+	}
+
+	/** 一份 Lifecycle 和它的模型（內容不合法時沒有模型）；不在這個來源裡時是 undefined。 */
+	lifecycle(id: string): Readonly<{ deleted: boolean; model?: LifecycleModel }> | undefined {
+		const found = this.lifecycleMap.get(id)
+		if (!found) return undefined
+		if (found.model === undefined) found.model = lifecycleModelOf(found.data) ?? null
+		return { deleted: found.deleted, ...(found.model ? { model: found.model } : {}) }
+	}
+
+	/** `{ state: { lifecycleId, member? } }` 讀的狀態的值域（{@link WorldStateDomain}，11 §7.2 的 member 路徑）。 */
+	stateDomain(lifecycleId: string, member: readonly string[] | undefined): WorldStateDomain {
+		const lifecycle = this.lifecycle(lifecycleId)
+		if (!lifecycle?.model) return { status: 'lifecycle_missing' }
+		const machine = lifecycle.model.memberMachine(member)
+		if (!machine.ok) return { status: 'member_missing', deleted: lifecycle.deleted, reason: machine.reason }
+		return { status: 'found', deleted: lifecycle.deleted, machine: machine.machine, states: lifecycle.model.statesOf(machine.machine), model: lifecycle.model }
 	}
 
 	/**
@@ -246,8 +276,9 @@ export class ExpressionWorld {
  */
 export async function worldFromSource(source: SemanticSource, skipped: string[] = []): Promise<ExpressionWorld> {
 	const resources: WorldResource[] = []
-	const directories: Readonly<Record<string, string>> = { noun: 'semantic/nouns', rule: 'semantic/rules', feature: 'semantic/features' }
-	for (const kind of ['noun', 'rule', 'feature']) {
+	const directories: Readonly<Record<string, string>> = { noun: 'semantic/nouns', rule: 'semantic/rules', feature: 'semantic/features', lifecycle: 'semantic/lifecycles' }
+	// Lifecycle：`{ state, in }`（D463 (2)）讀它的狀態。
+	for (const kind of ['noun', 'rule', 'feature', 'lifecycle']) {
 		const collection = source.collection(kind)
 		for (const id of await collection.ids()) {
 			try {

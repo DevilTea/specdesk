@@ -11,7 +11,7 @@ import { isNounKey, MAX_NOUN_KEY_LENGTH, RULE_PARENT_FIELD } from './schema'
  * Workspace 的名稱空間（F-02；11 §2「名詞、公式和 Predicate」〔共識：D324、D341〕〔推得：D255、D324〕）。
  *
  * - **範圍**：整個 Workspace 一個名稱空間：名詞的 `key`（F-02），以及 Rule 的公式和 Predicate 的 `key`（W-03d；內嵌的定義用自己的元素 ID，
- *   {@link definedNames}）；決策表的 `key`（W-03e，D324 第 4 點）。Lifecycle 元素的 `key`、Feature 的 title 不在裡面（11 §2〔推得：D323、D324〕）。
+ *   {@link definedNames}）；決策表的 `key`（W-03e，D324 第 4 點）；操作的 `key`（D463）。操作的結果的 `key`、Lifecycle 元素的 `key`、Feature 的 title 不在裡面（11 §2〔推得：D323、D324〕）。
  * - **比對**：`key` 照寫的大小寫存，重複的判斷用 ASCII 小寫（{@link nameMatch}，D341）。`key` 只能是 ASCII 英文字母和數字
  *   （`schema.ts`），所以不會有 Unicode 大小寫轉換的差異（例如 Kelvin 符號）。
  * - **已軟刪除的定義不佔名稱**（D341）：寫入時的檢查、`validate` 和名稱的解析都只看沒有刪除的定義，而且三處都用「實際上已刪除」：資源
@@ -41,8 +41,8 @@ function ruleParent(data: JsonObject): Readonly<{ id: string; kinds: readonly st
 	return typeof parent === 'string' ? { id: parent, kinds: ['feature'] } : undefined
 }
 
-/** 定義名稱的語意節點種類：名詞（F-02），以及持有公式、Predicate 的 Rule（W-03d，上層是 Feature）。 */
-export const NAME_SOURCES: readonly NameSource[] = Object.freeze([Object.freeze({ kind: 'noun' }), Object.freeze({ kind: 'rule', parent: ruleParent })])
+/** 定義名稱的語意節點種類：名詞（F-02）、持有公式、Predicate 的 Rule（W-03d，上層是 Feature），以及操作（D463）。 */
+export const NAME_SOURCES: readonly NameSource[] = Object.freeze([Object.freeze({ kind: 'noun' }), Object.freeze({ kind: 'rule', parent: ruleParent }), Object.freeze({ kind: 'operation' })])
 export const NAME_SOURCE_KINDS: readonly string[] = Object.freeze(NAME_SOURCES.map(source => source.kind))
 
 /** 比對用的名稱：ASCII 小寫（D341）。只轉 A–Z，其他字元不動。 */
@@ -72,7 +72,8 @@ export function definedNames(kind: string, id: string, data: unknown): readonly 
 		if (isRecord(table) && isUuidV7(table.id) && isNounKey(table.key)) names.push({ id: table.id, kind: 'decisionTable', key: table.key, match: nameMatch(table.key), path: '/decisionTable/key' })
 		return names
 	}
-	if (kind !== 'noun') return []
+	// 名詞和操作（D463：操作的 `key` 進名稱空間）的名稱是自己的 `key`。
+	if (kind !== 'noun' && kind !== 'operation') return []
 	const key = (data as Readonly<Record<string, unknown>>).key
 	return isNounKey(key) ? [{ id, kind, key, match: nameMatch(key), path: '/key' }] : []
 }

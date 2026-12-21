@@ -563,7 +563,7 @@
       "too_many_targets": "關係的目標超過上限。",
       "too_many_events": "情境的事件序列超過上限。",
       "too_many_anchors": "一條規則的錨點超過上限。",
-      "anchor_kind_target": "這種錨點不能指向那裡：條件、資料、權限錨點只能指向事件，不變條件錨點可以指向事件或狀態。",
+      "anchor_kind_target": "這種錨點不能指向那裡：錨在 Lifecycle 上時，條件、資料、權限錨點只能指向事件，不變條件錨點可以指向事件或狀態；錨在操作上的錨點只能是條件、權限、效果或不變條件。",
       "duplicate_anchor": "這條規則列了兩次相同的錨點。",
       "decision_table_too_large": "決策表的欄、輸出、條件事件設定、規則或不可能的組合超過上限，請拆開表格。",
       "decision_table_invalid": "決策表的內容不正確：請檢查欄、輸出、規則、儲存格、命中方式和條件事件設定。",
@@ -592,7 +592,7 @@
       "examples_ref_unresolved": "例子表裡的名稱或值對不到欄、名詞、公式、Predicate、決策表的輸出、列舉值或 Lifecycle 的元素。請檢查拼字，或改寫 ID。",
       "examples_ref_ambiguous": "例子表裡的名稱對到好幾個定義或欄。請改寫 ID，或把重複的改名。",
       "step_value_invalid": "步驟裡的值佔位對不到這個情境例子表的欄，或指向有列沒寫的預期欄。",
-      "anchor_predicate_kind": "只有不變條件錨點能連到 Predicate。",
+      "anchor_predicate_kind": "這種錨點不能連到 Predicate：錨在 Lifecycle 上時只有不變條件錨點能連，錨在操作上時效果錨點不能連。",
       "anchor_predicate_unresolved": "不變條件錨點寫的 Predicate 不是現存的 Predicate。請檢查拼字，或改寫它的 ID。",
       "anchor_predicate_ambiguous": "不變條件錨點寫的 Predicate 名稱對到不只一個定義。請改寫 ID，或把重複的改名。",
       "anchor_assume_misplaced": "只有連到 Predicate 的不變條件錨點能寫假設條件。",
@@ -600,7 +600,15 @@
       "defined_by_unresolved": "名詞的 definedBy 寫的公式、Predicate 或決策表輸出對不到沒有刪除的定義。請檢查名稱（輸出寫成「表.輸出」），或改寫 ID。",
       "defined_by_ambiguous": "名詞的 definedBy 寫的名稱對到好幾個定義。請改寫 ID，或把重複的改名。",
       "dependency_cycle": "有值經過由定義算出的名詞、公式、Predicate 或決策表繞回自己。請拆掉這個循環。",
-      "anchor_assume_invalid": "錨點的假設條件不正確，請檢查形狀和引用。"
+      "anchor_assume_invalid": "錨點的假設條件不正確，請檢查形狀和引用。",
+      "anchor_outcome_required": "錨在操作上的錨點要寫它對應的結果。",
+      "effect_invalid": "效果寫錯了：要寫這條規則的某個效果錨點的結果，set 只寫名詞和它的新值。",
+      "operation_outcome_duplicate": "操作裡有兩個結果的 key 或代碼相同。",
+      "operation_event_duplicate": "同一個結果裡同一份 Lifecycle 的同一個事件寫了兩次。",
+      "operation_ref_unresolved": "寫的結果 key 在這個操作裡找不到。",
+      "operation_source_on_success": "只有失敗的結果可以標成來自環境。",
+      "operation_too_large": "操作的結果、事件或名詞太多了。",
+      "operation_when_unavailable": "事件不可用時改成的結果要是這個操作的失敗結果。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -719,7 +727,13 @@
       "invariant_examples_empty": "沒有例子列算進不變條件錨點的 Predicate，這個錨點還不算驗證依據。",
       "assume_counterexample": "有一組輸入滿足錨點的假設條件，但錨點的 Predicate 不成立。",
       "assume_unmet": "抽樣的輸入沒有一組滿足錨點的假設條件，所以沒有抽樣到 Predicate。",
-      "sampling_incomplete": "錨點的 Predicate 在假設條件下的抽樣沒有做完。"
+      "sampling_incomplete": "錨點的 Predicate 在假設條件下的抽樣沒有做完。",
+      "operation_missing": "錨點指到的操作不存在。",
+      "operation_kind": "錨點的 operationId 指到的不是操作。",
+      "operation_deleted": "錨點指到已刪除的操作。",
+      "outcome_missing": "錨點寫的結果不是這個操作的結果。",
+      "outcome_kind": "條件和權限錨點的結果要是失敗的結果。",
+      "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。"
     },
     "expression": {
       "reference_kind": "公式或 Predicate 引用的東西種類不對，例如沒有型別的名詞，或需要單一值的地方用了清單。",
@@ -728,7 +742,8 @@
       "limit": "公式或 Predicate 太大，檢查沒有完成。",
       "composition_invalid": "公式、Predicate 和名詞組合起來不相容：型別、幣別、單位或小數位數不同，或互相引用成循環。",
       "reference_unresolved": "公式或 Predicate 有解析不到的引用，算不出來。",
-      "input_unexpected": "給了這些公式和 Predicate 沒有用到的名詞的值。"
+      "input_unexpected": "給了這些公式和 Predicate 沒有用到的名詞的值。",
+      "input_ambiguous": "試算給的狀態對到不只一個公式或 Predicate 讀的 Lifecycle 狀態，請用 Lifecycle 的 ID 指定。"
     },
     "noun": {
       "set_of_missing": "集合名詞的 of 指到不存在的東西，要指到列舉名詞。",
@@ -831,6 +846,15 @@
       "vacuous": "性質的假設永遠不成立，所以這個性質什麼都沒檢查到。",
       "sampling_incomplete": "性質的抽樣沒有做完，例如第二組輸入全部被捨棄。",
       "follow_up_computed": "性質的 followUp 改了由定義算出的名詞，它不是自由的輸入。請改它的定義讀的名詞。"
+    },
+    "effect": {
+      "change_unlisted": "效果改了結果沒有列為會改的名詞。",
+      "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。"
+    },
+    "operation": {
+      "event_lifecycle_missing": "結果觸發的事件指到不存在的 Lifecycle。",
+      "event_lifecycle_deleted": "結果觸發的事件指到已刪除的 Lifecycle。",
+      "event_missing": "結果觸發的事件不在那份 Lifecycle 的公開事件裡。"
     }
   },
   "diagnosticFallback": {
@@ -879,7 +903,9 @@
     "formula": "公式有問題。",
     "property": "性質有問題。",
     "noun": "名詞的型別有問題。",
-    "tool": "這個工具已經改名，請改用新的名稱。"
+    "tool": "這個工具已經改名，請改用新的名稱。",
+    "effect": "規則的效果有問題。",
+    "operation": "操作有問題。"
   },
   "projects": {
     "title": "專案",
@@ -2385,7 +2411,8 @@
       "noun": "名詞",
       "lifecycle": "Lifecycle",
       "missing": "不存在的節點",
-      "other": "其他資源"
+      "other": "其他資源",
+      "operation": "操作"
     },
     "source": {
       "branch": "分支",
@@ -2424,7 +2451,8 @@
       "lifecycles": "附錄 B：狀態模型",
       "noRules": "這個功能還沒有規則。",
       "truncated": "Spec 內容太多，大綱只列出前 {n} 個節點。 | Spec 內容太多，大綱只列出前 {n} 個節點。",
-      "skipped": "有 {n} 個檔案讀不懂，沒有列在大綱裡。 | 有 {n} 個檔案讀不懂，沒有列在大綱裡。"
+      "skipped": "有 {n} 個檔案讀不懂，沒有列在大綱裡。 | 有 {n} 個檔案讀不懂，沒有列在大綱裡。",
+      "operations": "附錄 C：操作"
     },
     "mode": {
       "label": "檢視模式",
@@ -2562,7 +2590,8 @@
         "anchors": "錨點",
         "anchorAt": {
           "event": "事件",
-          "state": "狀態"
+          "state": "狀態",
+          "outcome": "結果"
         },
         "anchorPredicate": "連到的 Predicate",
         "unmarkedNumbers": "敘述裡沒有標示的數字（{n} 個） | 敘述裡沒有標示的數字（{n} 個）",
@@ -2574,13 +2603,25 @@
         "when": "動作",
         "then": "預期結果",
         "demonstrates": "示範的規則和功能"
+      },
+      "operation": {
+        "params": "參數",
+        "outcomes": "結果",
+        "success": "成功",
+        "failure": "失敗",
+        "environment": "來自環境",
+        "changes": "會改的名詞",
+        "event": "觸發",
+        "whenUnavailable": "事件不可用時改成「{key}」",
+        "creates": "建立"
       }
     },
     "anchorKind": {
       "permission": "權限",
       "invariant": "不變條件",
       "condition": "條件",
-      "data": "資料"
+      "data": "資料",
+      "effect": "效果"
     },
     "table": {
       "title": "決策表",

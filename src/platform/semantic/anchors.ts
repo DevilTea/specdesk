@@ -4,6 +4,7 @@ import type { DerivedIndex, IndexedResource, ValidationDiagnostic, ValidationLev
 import { storedPredicateIssues, storedPredicateReferences, type ExpressionReference } from './expression-format'
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, memberPathProblem } from './lifecycle'
 import { lifecycleModelOf, publicEventPointer } from './lifecycle-model'
+import { operationOutcomes } from './operation'
 
 /**
  * Rule 的錨點（P1-18、F-04b；11 §7.3、§7.4、§8，21 §2、§4、§5，D95、D110、D231、D232、D235、D241、D242、D248、D250、D257、D323）。
@@ -60,6 +61,7 @@ import { lifecycleModelOf, publicEventPointer } from './lifecycle-model'
  *   對齊，分得出改名和刪除加新增（11 §7.6〔共識：D323〕）。
  */
 
+// 事件錨點上的 `data` 文字 Rule 被操作的 `effect` 取代（D463、D489 (4)），還能寫是暫時的相容：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單。
 export const ANCHOR_KINDS = Object.freeze(['condition', 'data', 'permission', 'invariant'] as const)
 export type AnchorKind = typeof ANCHOR_KINDS[number]
 export type AnchorTargetType = 'event' | 'state'
@@ -72,7 +74,30 @@ export const ANCHOR_TARGETS: Readonly<Record<AnchorKind, readonly AnchorTargetTy
 	invariant: Object.freeze(['event', 'state'] as const),
 })
 
-export type Anchor = Readonly<{ lifecycleId: string; kind: AnchorKind; predicate?: string; assume?: unknown } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
+/** 錨在 Lifecycle 的事件或狀態上的錨點（11 §7.3 的表）。 */
+export type LifecycleAnchor = Readonly<{ lifecycleId: string; operationId?: never; outcome?: never; kind: AnchorKind; predicate?: string; assume?: unknown } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
+
+/** 錨在操作上的錨點的種類（11 §7.3「錨在操作上」〔共識：D463〕）：`data` 拆成 `condition` 和 `effect`。 */
+export const OPERATION_ANCHOR_KINDS = Object.freeze(['condition', 'permission', 'effect', 'invariant'] as const)
+export type OperationAnchorKind = typeof OPERATION_ANCHOR_KINDS[number]
+
+/**
+ * 錨在操作上的錨點（D463 (2)、D489 (1)）：`{ operationId, kind, outcome?, predicate?, assume? }`。`outcome` 存結果的元素 ID；`predicate`、`assume` 和 invariant 錨點
+ * 的寫法相同（存 Predicate 的 ID）。
+ */
+export type OperationAnchor = Readonly<{ operationId: string; lifecycleId?: never; event?: never; state?: never; member?: never; kind: OperationAnchorKind; outcome?: string; predicate?: string; assume?: unknown }>
+
+export type Anchor = LifecycleAnchor | OperationAnchor
+
+/** 錨在 Lifecycle 上的錨點（不是錨在操作上）。 */
+export function isLifecycleAnchor(anchor: Anchor): anchor is LifecycleAnchor {
+	return typeof anchor.lifecycleId === 'string'
+}
+
+/** 錨在操作上的錨點。 */
+export function isOperationAnchor(anchor: Anchor): anchor is OperationAnchor {
+	return typeof anchor.operationId === 'string'
+}
 
 /** 一條 Rule 最多幾個錨點（實作的上限，和關係目標的上限相同的量級；不是規格）。 */
 export const MAX_ANCHORS = 1000
@@ -80,7 +105,10 @@ export const MAX_ANCHORS = 1000
 /** 結構性引用的名稱（衍生索引、Impact）。 */
 export const ANCHOR_RELATION = 'anchors.lifecycle'
 
-const FIELDS = ['lifecycleId', 'kind', 'event', 'state', 'member', 'predicate', 'assume'] as const
+const FIELDS = ['lifecycleId', 'operationId', 'kind', 'event', 'state', 'member', 'outcome', 'predicate', 'assume'] as const
+
+/** 錨在操作上的錨點的結構性引用（D463、21 §2「建模擴充新增的結構性引用」）：錨點 → 操作；兩層解析（操作和它的結果）在 {@link resolveOperationAnchors}。 */
+export const ANCHOR_OPERATION_RELATION = 'anchors.operation'
 
 /** `assume` 寫在不能寫的錨點上（不是 invariant，或沒有連到 Predicate）。 */
 export const ANCHOR_ASSUME_MISPLACED = 'semantic.anchor_assume_misplaced'
@@ -96,6 +124,8 @@ export function stateAnchorKey(anchor: Readonly<{ state: string; member?: readon
 }
 
 function anchorKey(anchor: Readonly<Record<string, unknown>>): string {
+	// 錨在操作上的錨點（D489 (1)）：操作、種類和結果都相同才算重複。
+	if (Object.hasOwn(anchor, 'operationId')) return JSON.stringify(['operation', anchor.operationId, anchor.kind, anchor.outcome ?? null])
 	return JSON.stringify([anchor.lifecycleId, anchor.kind, typeof anchor.event === 'string' ? 'event' : 'state', anchor.event ?? anchor.state, anchor.member ?? null])
 }
 
@@ -121,9 +151,18 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 		}
 		const before = issues.length
 		for (const key of Object.keys(item)) {
-			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate (11 §7.3).`)
+			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate; an anchor on an operation has operationId, kind, outcome and predicate (11 §7.3, D489).`)
 		}
-		if (item.lifecycleId === undefined) add('semantic.required', 'lifecycleId', 'An anchor names the Lifecycle it anchors to with lifecycleId (11 §7.3).')
+		if (Object.hasOwn(item, 'operationId')) {
+			operationAnchorIssues(item, add, itemAt, issues)
+			if (issues.length > before) continue
+			const key = anchorKey(item)
+			if (seen.has(key)) add('semantic.duplicate_anchor', '', `This anchor (${String(item.kind)} on the operation ${String(item.operationId)}${item.outcome === undefined ? '' : ` with the outcome ${String(item.outcome)}`}) is listed more than once (D250, D489).`)
+			seen.add(key)
+			continue
+		}
+		if (Object.hasOwn(item, 'outcome')) add('semantic.unknown_field', 'outcome', 'outcome belongs to an anchor on an operation ({ operationId, kind, outcome }); an anchor on a Lifecycle has none (11 §7.3, D489).')
+		if (item.lifecycleId === undefined) add('semantic.required', 'lifecycleId', 'An anchor names the Lifecycle it anchors to with lifecycleId, or the operation it anchors to with operationId (11 §7.3, D463).')
 		else if (!isUuidV7(item.lifecycleId)) add('semantic.invalid_id', 'lifecycleId', 'lifecycleId is the lowercase UUIDv7 internal ID of a Lifecycle (D57).')
 		const kind = item.kind
 		const knownKind = (ANCHOR_KINDS as readonly unknown[]).includes(kind)
@@ -169,6 +208,43 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 		seen.add(key)
 	}
 	return issues
+}
+
+/**
+ * 錨在操作上的一筆錨點的格式（寫入時拒絕，A 級；11 §7.3「錨在操作上」〔共識：D463〕，D489 (1)）：
+ * - `operationId` 是操作的內部 ID；不能同時寫 `lifecycleId`、`event`、`state`、`member`。
+ * - `kind` 是 `condition`、`permission`、`effect`、`invariant`；`data` 在操作上拆成 `condition` 和 `effect`。
+ * - `outcome` 存結果的元素 ID。`effect`、`invariant` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。用輸出是結果的
+ *   決策表時兩者都不寫：那種決策表在建模擴充第 4 步的第二部分開放，在那之前 `condition`、`permission` 一律要寫 `outcome`。
+ * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`effect` 不行（它的內文是 `expression.effects`）；`assume` 照 invariant 錨點的規則。
+ * 結果是不是這個操作的、`condition`／`permission` 的結果是不是失敗的結果，要讀操作才知道，是 validate 的 B 級（{@link resolveOperationAnchors}）。
+ */
+function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void, itemAt: string, issues: Diagnostic[]): void {
+	for (const field of ['lifecycleId', 'event', 'state', 'member']) {
+		if (Object.hasOwn(item, field)) add('semantic.invalid_value', field, `An anchor names either an operation (operationId) or a Lifecycle (lifecycleId with event or state), not both; ${field} belongs to an anchor on a Lifecycle (11 §7.3, D463).`)
+	}
+	if (!isUuidV7(item.operationId)) add('semantic.invalid_id', 'operationId', 'operationId is the lowercase UUIDv7 internal ID of an operation (D57); write_semantic_nodes also takes the operation\'s key or a tmp: alias and stores the ID.')
+	const kind = item.kind
+	const known = (OPERATION_ANCHOR_KINDS as readonly unknown[]).includes(kind)
+	if (kind === undefined) add('semantic.required', 'kind', `An anchor on an operation has a kind: ${OPERATION_ANCHOR_KINDS.join(', ')} (11 §7.3, D463).`)
+	else if (!known) add(kind === 'data' ? 'semantic.anchor_kind_target' : 'semantic.invalid_value', 'kind', kind === 'data'
+		? 'On an operation, data is split in two: whether the data is allowed is a condition, and what the outcome changes is an effect (11 §7.3, D463).'
+		: `kind is one of ${OPERATION_ANCHOR_KINDS.join(', ')} on an operation (11 §7.3, D463).`)
+	if (Object.hasOwn(item, 'outcome') && !isUuidV7(item.outcome)) add('semantic.invalid_id', 'outcome', `${JSON.stringify(item.outcome)} is not an element ID: an anchor stores the ID of the operation's outcome (D489); write_semantic_nodes also takes the outcome's key and stores the ID.`)
+	if (known && !Object.hasOwn(item, 'outcome')) {
+		add('semantic.anchor_outcome_required', 'outcome', kind === 'effect' || kind === 'invariant'
+			? `A ${String(kind)} anchor on an operation names the outcome it is about: { operationId, kind: "${String(kind)}", outcome } (11 §7.3, D489).`
+			: `A ${String(kind)} anchor on an operation names the failure outcome the operation returns when the Rule does not pass: { operationId, kind: "${String(kind)}", outcome, predicate? } (11 §7.3, D489).`)
+	}
+	if (Object.hasOwn(item, 'predicate')) {
+		if (kind === 'effect') add('semantic.anchor_predicate_kind', 'predicate', 'An effect anchor links no Predicate: what the outcome changes is written in expression.effects (11 §7.3, D489).')
+		else if (!isUuidV7(item.predicate)) add('semantic.invalid_id', 'predicate', `${JSON.stringify(item.predicate)} is not an element ID: an anchor stores the ID of the Predicate it links (D324); write_semantic_nodes also takes the Predicate's name and stores the ID.`)
+	}
+	if (Object.hasOwn(item, 'assume')) {
+		if (known && kind !== 'invariant') add(ANCHOR_ASSUME_MISPLACED, 'assume', `Only an invariant anchor that links a Predicate takes assume; this ${String(kind)} anchor cannot have it (11 §6, D368).`)
+		else if (!Object.hasOwn(item, 'predicate')) add(ANCHOR_ASSUME_MISPLACED, 'assume', 'assume is the sampling precondition of the linked Predicate; this anchor has no predicate, so it cannot have assume (11 §6, D368).')
+		else issues.push(...storedPredicateIssues(item.assume, jsonPointer(itemAt, 'assume'), ANCHOR_ASSUME_INVALID))
+	}
 }
 
 /** 一條 Rule 的 condition 錨點的事件元素 ID（格式不合法的筆略過）。 */
@@ -226,7 +302,7 @@ export type AnchorLifecycle = Readonly<{ deleted: boolean; data: JsonObject }> |
 export type AnchorFinding = Diagnostic & Readonly<{ level: ValidationLevel }>
 
 /** 元素在一個存在的 Lifecycle 裡解析不到時的問題（不存在的事件、狀態，或 condition 錨定的事件不是條件事件）。 */
-function targetProblem(anchor: Anchor, data: JsonObject): Readonly<{ code: string; field: AnchorTargetType | 'member'; message: string; brief: string }> | undefined {
+function targetProblem(anchor: LifecycleAnchor, data: JsonObject): Readonly<{ code: string; field: AnchorTargetType | 'member'; message: string; brief: string }> | undefined {
 	const model = lifecycleModelOf(data)
 	if (typeof anchor.event === 'string') {
 		const event = model?.publicEvents.get(anchor.event)
@@ -261,6 +337,7 @@ export function resolveAnchors(anchors: readonly Anchor[], lifecycleOf: (id: str
 	const findings: AnchorFinding[] = []
 	const add = (level: ValidationLevel, code: string, path: string, message: string) => findings.push({ level: options.sourceDeleted === true && level === 'error' ? 'warning' : level, code, path, message })
 	for (const [index, anchor] of anchors.entries()) {
+		if (!isLifecycleAnchor(anchor)) continue
 		const itemAt = jsonPointer(at, index)
 		const lifecycle = lifecycleOf(anchor.lifecycleId)
 		if (!lifecycle) {
@@ -293,9 +370,50 @@ export function resolveAnchorPredicates(anchors: readonly Anchor[], targetOf: (i
 		if (anchor.predicate === undefined) continue
 		const path = jsonPointer(jsonPointer(at, index), 'predicate')
 		const target = targetOf(anchor.predicate)
-		if (!target) add('error', 'anchor.predicate_missing', path, `The invariant anchor links the Predicate ${anchor.predicate}, which does not exist (11 §7.3, D110).`)
-		else if (target.kind !== 'predicate') add('error', 'anchor.predicate_kind', path, `The invariant anchor links ${anchor.predicate}, which is a ${target.kind}, not a Predicate (11 §7.3, D110).`)
-		else if ((target as Readonly<{ deleted: boolean }>).deleted) add('warning', 'anchor.predicate_deleted', path, `The invariant anchor links the Predicate ${anchor.predicate} of the Rule ${(target as Readonly<{ rule: string }>).rule}, which is deleted (D110).`)
+		if (!target) add('error', 'anchor.predicate_missing', path, `The ${anchor.kind} anchor links the Predicate ${anchor.predicate}, which does not exist (11 §7.3, D110).`)
+		else if (target.kind !== 'predicate') add('error', 'anchor.predicate_kind', path, `The ${anchor.kind} anchor links ${anchor.predicate}, which is a ${target.kind}, not a Predicate (11 §7.3, D110).`)
+		else if ((target as Readonly<{ deleted: boolean }>).deleted) add('warning', 'anchor.predicate_deleted', path, `The ${anchor.kind} anchor links the Predicate ${anchor.predicate} of the Rule ${(target as Readonly<{ rule: string }>).rule}, which is deleted (D110).`)
+	}
+	return findings
+}
+
+/** 錨點指到的 ID 在 Workspace 裡是什麼：操作（內容和是否已刪除），或其他種類，或不存在。 */
+export type AnchorOperationTarget = Readonly<{ kind: 'operation'; deleted: boolean; data: JsonObject }> | Readonly<{ kind: string; deleted?: boolean; data?: never }> | undefined
+
+/**
+ * 錨在操作上的錨點的兩層解析（D463 (2)、D489 (1)；21 §2「建模擴充新增的結構性引用」、§4「問題的分級」〔共識：D472〕）：
+ * - 操作不存在 → `anchor.operation_missing`；不是操作 → `anchor.operation_kind`（error：B 級，擋 merge 和 G2）；
+ * - 操作已軟刪除 → `anchor.operation_deleted`（warning，D110；在交接範圍內擋 G2）；
+ * - `outcome` 不是這個操作的結果 → `anchor.outcome_missing`；`condition`、`permission` 的 `outcome` 是成功的結果 → `anchor.outcome_kind`（error，D489 (1)）。
+ * Rule 本身實際上已刪除時 error 降成 warning（D257）。純函式；`operationOf` 由呼叫端從衍生索引或 Workspace 查。
+ */
+export function resolveOperationAnchors(anchors: readonly Anchor[], operationOf: (id: string) => AnchorOperationTarget, options: AnchorResolveOptions = {}): readonly AnchorFinding[] {
+	const at = options.at ?? '/anchors'
+	const findings: AnchorFinding[] = []
+	const add = (level: ValidationLevel, code: string, path: string, message: string) => findings.push({ level: options.sourceDeleted === true && level === 'error' ? 'warning' : level, code, path, message })
+	for (const [index, anchor] of anchors.entries()) {
+		if (!isOperationAnchor(anchor)) continue
+		const itemAt = jsonPointer(at, index)
+		const target = operationOf(anchor.operationId)
+		if (!target) {
+			add('error', 'anchor.operation_missing', jsonPointer(itemAt, 'operationId'), `The anchor names the operation ${anchor.operationId}, which does not exist (D110, D463).`)
+			continue
+		}
+		if (target.kind !== 'operation' || !target.data) {
+			add('error', 'anchor.operation_kind', jsonPointer(itemAt, 'operationId'), `The anchor names ${anchor.operationId}, which is a ${target.kind}, not an operation (D110, D463).`)
+			continue
+		}
+		const outcome = anchor.outcome === undefined ? undefined : operationOutcomes(target.data).find(item => item.id === anchor.outcome)
+		const key = typeof target.data.key === 'string' ? target.data.key : anchor.operationId
+		const outcomeProblem = anchor.outcome === undefined
+			? undefined
+			: !outcome
+				? { code: 'anchor.outcome_missing', message: `${anchor.outcome} is not an outcome of the operation ${key} (${anchor.operationId}); name one of its outcomes (11 §7.3, D489).` }
+				: (anchor.kind === 'condition' || anchor.kind === 'permission') && outcome.kind !== 'failure'
+						? { code: 'anchor.outcome_kind', message: `A ${anchor.kind} anchor names the failure outcome returned when the Rule does not pass, but ${outcome.key} of ${key} is a ${outcome.kind} outcome (11 §7.3, D489).` }
+						: undefined
+		if (target.deleted) add('warning', 'anchor.operation_deleted', jsonPointer(itemAt, 'operationId'), `The anchor names the operation ${key} (${anchor.operationId}), which is deleted${outcomeProblem ? ` (and ${outcomeProblem.message.charAt(0).toLowerCase()}${outcomeProblem.message.slice(1, -1)})` : ''} (D110).`)
+		else if (outcomeProblem) add('error', outcomeProblem.code, jsonPointer(itemAt, 'outcome'), outcomeProblem.message)
 	}
 	return findings
 }
@@ -311,7 +429,7 @@ export type AnchoredNode = Readonly<{
 	path: string
 	/** Rule 實際上已軟刪除（自己的刪除標記，或所屬的 Feature 已軟刪除，11 §2〔推得：D58、D321〕）。 */
 	deleted: boolean
-	anchor: Anchor
+	anchor: LifecycleAnchor
 }>
 
 const anchoredCache = new WeakMap<DerivedIndex, ReadonlyMap<string, readonly AnchoredNode[]>>()
@@ -328,6 +446,7 @@ export function anchoredNodes(index: DerivedIndex): ReadonlyMap<string, readonly
 		if (resource.kind !== 'rule' || !isUuidV7(resource.id)) continue
 		const deleted = resourceDeleted(index, resource)
 		for (const [position, anchor] of anchorsOf(resource.data).entries()) {
+			if (!isLifecycleAnchor(anchor)) continue
 			const entry: AnchoredNode = { nodeId: resource.id, nodeKind: 'rule', file: resource.file, path: `/anchors/${position}`, deleted, anchor }
 			const list = map.get(anchor.lifecycleId)
 			if (list) list.push(entry)
@@ -353,7 +472,7 @@ export function anchorsOnLifecycle(index: DerivedIndex, lifecycleId: string): re
  * 錨點的 invariant。invariant 照 D279 的三個條件算「衍生路徑的證據」（驗證依據），permission 只顯示「事件可達」、不算覆蓋；
  * condition、data 錨點沒有這種標示。判斷在 `coverage.ts`（P1-15）。
  */
-export function isDerivableAnchor(anchor: Anchor): boolean {
+export function isDerivableAnchor(anchor: LifecycleAnchor): boolean {
 	return typeof anchor.event === 'string' ? anchor.kind === 'permission' || anchor.kind === 'invariant' : anchor.kind === 'invariant'
 }
 
@@ -394,6 +513,45 @@ function indexedLifecycle(index: DerivedIndex, id: string): AnchorLifecycle {
 	return found ? { deleted: found.deleted, data: found.data } : undefined
 }
 
+/** 索引裡一個 ID 是什麼（錨點的 `operationId`）：操作時帶內容；內嵌元素的 ID 也找得到種類。 */
+export function indexedOperation(index: DerivedIndex, id: string): AnchorOperationTarget {
+	const node = index.resolve(id)[0]
+	if (!node) {
+		const element = index.elements.get(id)?.[0]
+		return element ? { kind: element.kind } : undefined
+	}
+	if (node.kind !== 'operation') return { kind: node.kind, deleted: node.deleted }
+	let files = operationFileCache.get(index)
+	if (!files) operationFileCache.set(index, files = new Map(index.resources.filter(item => item.kind === 'operation').map(item => [`${item.id}\u0000${item.file}`, item])))
+	const resource = files.get(`${id}\u0000${node.file}`)
+	return resource ? { kind: 'operation', deleted: node.deleted, data: resource.data } : { kind: node.kind, deleted: node.deleted }
+}
+const operationFileCache = new WeakMap<DerivedIndex, ReadonlyMap<string, IndexedResource>>()
+
+/** 錨在一個操作上的 Rule（包括已軟刪除的，標 `deleted`）：依操作 ID 分組，每份索引算一次。依檔案、位置排序。 */
+export type OperationAnchoredNode = Readonly<{ nodeId: string; file: string; path: string; deleted: boolean; anchor: OperationAnchor }>
+
+const operationAnchoredCache = new WeakMap<DerivedIndex, ReadonlyMap<string, readonly OperationAnchoredNode[]>>()
+
+export function operationAnchoredNodes(index: DerivedIndex): ReadonlyMap<string, readonly OperationAnchoredNode[]> {
+	let found = operationAnchoredCache.get(index)
+	if (found) return found
+	const map = new Map<string, OperationAnchoredNode[]>()
+	for (const resource of index.resources) {
+		if (resource.kind !== 'rule' || !isUuidV7(resource.id)) continue
+		const deleted = resourceDeleted(index, resource)
+		for (const [position, anchor] of anchorsOf(resource.data).entries()) {
+			if (!isOperationAnchor(anchor)) continue
+			const entry: OperationAnchoredNode = { nodeId: resource.id, file: resource.file, path: `/anchors/${position}`, deleted, anchor }
+			const list = map.get(anchor.operationId)
+			if (list) list.push(entry)
+			else map.set(anchor.operationId, [entry])
+		}
+	}
+	operationAnchoredCache.set(index, found = map)
+	return found
+}
+
 /**
  * 一條 Rule 的錨點在這份索引上的 D110 診斷（`validate` 用，`index-contributors.ts`）。格式不合法的已經在 schema 診斷裡，不重複解析。
  * Rule 實際上已軟刪除時 `error` 降成 `warning`（D257）。
@@ -401,10 +559,12 @@ function indexedLifecycle(index: DerivedIndex, id: string): AnchorLifecycle {
 export function anchorFindingsIn(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
 	const anchors = anchorsOf(resource.data)
 	if (anchors.length === 0) return []
-	const findings = resolveAnchors(anchors, id => indexedLifecycle(index, id), { sourceDeleted: resourceDeleted(index, resource) })
+	const sourceDeleted = resourceDeleted(index, resource)
+	const findings = [...resolveAnchors(anchors, id => indexedLifecycle(index, id), { sourceDeleted }), ...resolveOperationAnchors(anchors, id => indexedOperation(index, id), { sourceDeleted })]
 	return findings.map((finding) => {
 		const anchor = anchors[Number(finding.path.split('/')[2])]
-		return { ...finding, file: resource.file, node: resource.id, ...(anchor ? { target: anchor.lifecycleId } : {}) }
+		const target = anchor ? anchor.lifecycleId ?? anchor.operationId : undefined
+		return { ...finding, file: resource.file, node: resource.id, ...(target ? { target } : {}) }
 	})
 }
 

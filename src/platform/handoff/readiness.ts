@@ -180,6 +180,14 @@ export const DANGLING_LINK_CODES: ReadonlySet<string> = new Set([
 	'noun.set_of_deleted',
 	'noun.ref_missing',
 	'noun.ref_deleted',
+	// 操作（D463、D489）：錨點指到的操作和結果，展開的操作的 `events` 指到的 Lifecycle 和事件（`creates` 走 `validation.target_*`）。`events`、`creates` 是操作定義的
+	// 結構欄位，不是 D486 (4) 的說明文字，指到已軟刪除的 Lifecycle 也擋（D472 (F)、D110）。
+	'anchor.operation_missing',
+	'anchor.operation_deleted',
+	'anchor.outcome_missing',
+	'operation.event_lifecycle_missing',
+	'operation.event_lifecycle_deleted',
+	'operation.event_missing',
 ])
 
 function compareCodeUnits(a: string, b: string): number {
@@ -228,7 +236,8 @@ export function expandedDefinitionErrorScope(expansion: Pick<HandoffExpansion, '
 	const inScope = new Set(expansion.nodes.map(node => node.id))
 	const scope = new Map<string, Set<string> | null>()
 	for (const definition of expansion.definitions) {
-		if (definition.kind === 'noun') {
+		// 名詞和操作（D463）：範圍外的整個資源都算。
+		if (definition.kind === 'noun' || definition.kind === 'operation') {
 			if (!inScope.has(definition.id)) scope.set(definition.id, null)
 			continue
 		}

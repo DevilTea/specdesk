@@ -17,6 +17,7 @@ import { lifecycleElementIdOfName } from '../semantic/lifecycle-elements'
 import { lifecycleKeyViewPath } from '../semantic/lifecycle-key-view'
 import type { EnabledEventsTable } from '../semantic/lifecycle-lint'
 import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel } from '../semantic/lifecycle-model'
+import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
 import { lifecyclePathTag } from '../semantic/lifecycle-path-tag'
 import { keyedLifecycleViews } from '../semantic/reads'
 import type { HandoffExpansion } from './expansion'
@@ -119,11 +120,11 @@ export type HandoffNoun = Readonly<{
 
 export type HandoffDefinition = Readonly<{
 	ref: string
-	kind: 'formula' | 'predicate' | 'decisionTable'
+	kind: 'formula' | 'predicate' | 'decisionTable' | 'operation'
 	key: string
 	title?: string
-	/** 持有它的 Rule（在 `items[]` 或 `references[]` 裡）。 */
-	holder: string
+	/** 持有它的 Rule（在 `items[]` 或 `references[]` 裡）；操作（D463）是自己的資源，沒有。 */
+	holder?: string
 	/** 公式、Predicate：由結構產生的文字（D306）。決策表沒有，表的內容用 `uri` 讀。 */
 	text?: string
 	/** 直接依賴的名詞和定義（ID；都在 `nouns[]`、`definitions[]` 裡，已經刪除的除外）。 */
@@ -284,7 +285,15 @@ export function handoffDefinitions(index: DerivedIndex, expansion: HandoffExpans
 	const world = indexWorld(index)
 	const listed = new Set(expansion.definitions.map(entry => entry.id))
 	const dependencies = (ids: readonly string[]) => Object.freeze([...new Set(ids)].filter(id => listed.has(id)).sort(compareCodeUnits))
+	const operations = new Map(index.resources.filter(resource => resource.kind === 'operation').map(resource => [resource.id, resource]))
 	return expansion.definitions.flatMap((entry): HandoffDefinition[] => {
+		// 操作（D463）：`key`、`title`，依賴是 `params`、`changes` 的名詞；內容用 `uri` 讀。
+		if (entry.kind === 'operation') {
+			const data = operations.get(entry.id)?.data
+			if (!data) return []
+			const nouns = operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION).map(reference => reference.target)
+			return [Object.freeze({ ref: entry.id, kind: 'operation' as const, key: text(data.key), ...(typeof data.title === 'string' ? { title: data.title } : {}), dependencies: dependencies(nouns), uri: uriOf(entry.id), from: entry.from })]
+		}
 		if (entry.kind === 'noun' || entry.holder === undefined) return []
 		const base = { ref: entry.id, kind: entry.kind, holder: entry.holder, uri: uriOf(entry.id), from: entry.from }
 		if (entry.kind === 'decisionTable') {

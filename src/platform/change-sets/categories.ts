@@ -18,6 +18,8 @@ const RESOURCE_CATEGORIES: Readonly<Record<string, ContentCategory>> = Object.fr
 	scenario: 'semantic',
 	// 名詞（F-02，`semantic/nouns/<id>.json`）也屬於語意規格（11 §2〔推得：D243、D321〕）。
 	noun: 'semantic',
+	// 操作（D463，`semantic/operations/<id>.json`）也屬於語意規格（20 §2〔推得：D243、D321、D463〕）。
+	operation: 'semantic',
 	// Lifecycle（P1-17）也屬於語意規格，不新增分類 ID（D243）。
 	lifecycle: 'semantic',
 	// 章的清單（`semantic/chapters.json`，D460）也屬於語意規格。

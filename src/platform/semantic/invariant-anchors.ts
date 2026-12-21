@@ -1,4 +1,4 @@
-import { anchorsOf, stateAnchorKey } from './anchors'
+import { anchorsOf, isLifecycleAnchor, stateAnchorKey } from './anchors'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import type { ExpressionWorld } from './expression-world'
 import type { LifecycleModel } from './lifecycle-model'
@@ -57,7 +57,8 @@ export function invariantAnchorIndex(world: ExpressionWorld, lifecycles: Example
 	for (const rule of world.rules()) {
 		if (world.ruleDeleted(rule.id)) continue
 		for (const [index, anchor] of anchorsOf(rule.data).entries()) {
-			if (anchor.kind !== 'invariant' || anchor.predicate === undefined || world.definition(anchor.predicate)?.kind !== 'predicate' || world.definition(anchor.predicate)!.deleted) continue
+			// 錨在操作上的 invariant（D463）不在這裡：第 5 步之前不算驗證依據（11 §6〔推得：D463、D489〕）。
+			if (!isLifecycleAnchor(anchor) || anchor.kind !== 'invariant' || anchor.predicate === undefined || world.definition(anchor.predicate)?.kind !== 'predicate' || world.definition(anchor.predicate)!.deleted) continue
 			const lifecycle = lifecycles(anchor.lifecycleId)
 			const model = lifecycle?.model
 			if (!lifecycle || lifecycle.deleted || !model) continue

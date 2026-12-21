@@ -1,6 +1,7 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
+import { operationKeyView } from './operation'
 import { PersistenceError } from '../../persistence/errors'
 import { anchorPredicateKeyView } from './anchor-predicate-key-view'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
@@ -24,7 +25,7 @@ import { compileLifecycle } from './lifecycle-compile'
 import { lifecycleKeyView, lifecycleKeyViewPath } from './lifecycle-key-view'
 import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './lifecycle-lint'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
-import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-refs'
+import { decorateLifecycleRefs, decorateStateRefs, type LifecycleModelSource } from './lifecycle-refs'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName, sourceNameTable } from './names'
@@ -85,13 +86,15 @@ import {
  * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
+ * - **操作**（D463）：和名詞一樣用 ID 或 `key` 讀，大綱在名詞之後列出（`key`、`title`）；搜尋也找結果的 `key`、`title`。讀取時 `params`、結果的 `changes` 寫
+ *   `{ id, key }`（名詞的 `key`），結果觸發的事件寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`（`operation.ts` 的 `operationKeyView`），原樣寫回時存放的內容相同。
  */
 
 /** 用 ID 讀得到的節點種類：五種語意節點和 Lifecycle。 */
 export type SemanticReadKind = SemanticStoredKind
 
-/** 大綱依這個順序列出種類（Story、Feature、Scenario、名詞，再來是 Lifecycle）；Rule 列在所屬的 Feature 底下。 */
-export const OUTLINE_KINDS = Object.freeze(['story', 'feature', 'scenario', 'noun', LIFECYCLE_RESOURCE_KIND] as const)
+/** 大綱依這個順序列出種類（Story、Feature、Scenario、名詞、操作，再來是 Lifecycle）；Rule 列在所屬的 Feature 底下。 */
+export const OUTLINE_KINDS = Object.freeze(['story', 'feature', 'scenario', 'noun', 'operation', LIFECYCLE_RESOURCE_KIND] as const)
 export type OutlineKind = typeof OUTLINE_KINDS[number]
 
 type StoredRead = Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>
@@ -305,6 +308,28 @@ export async function readSemanticNodeByKey(source: SemanticSource, key: string,
 	return { view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
 }
 
+/** 操作的讀取檢視（見檔頭）：名詞的 `key` 讀不到（不存在、讀不懂）時只有 `id`。 */
+async function operationReadView(source: SemanticSource, data: JsonObject): Promise<JsonObject> {
+	const keys = new Map<string, string | undefined>()
+	const ref = async (value: unknown): Promise<JsonValue> => {
+		if (typeof value !== 'string' || !isUuidV7(value)) return value as JsonValue
+		if (!keys.has(value)) {
+			const stored = await source.collection('noun').read(value).catch((error: unknown) => {
+				if (error instanceof PersistenceError) return undefined
+				throw error
+			})
+			keys.set(value, stored && typeof stored.data.key === 'string' ? stored.data.key : undefined)
+		}
+		const key = keys.get(value)
+		return key === undefined ? { id: value } : { id: value, key }
+	}
+	const list = async (value: unknown): Promise<JsonValue> => Array.isArray(value) ? Promise.all(value.map(ref)) : value as JsonValue
+	const out: Record<string, JsonValue> = { ...data }
+	if (Object.hasOwn(data, 'params')) out.params = await list(data.params)
+	if (Array.isArray(data.outcomes)) out.outcomes = await Promise.all(data.outcomes.map(async outcome => isRecord(outcome) && Object.hasOwn(outcome, 'changes') ? { ...outcome, changes: await list(outcome.changes) } as JsonObject : outcome))
+	return operationKeyView(out as JsonObject)
+}
+
 function ruleSummary(read: SemanticNodeRead<'rule'>, display: FragmentDisplay): RuleSummary {
 	const data = read.data as Record<string, unknown>
 	const ids = (value: unknown): readonly string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
@@ -396,6 +421,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			}
 			// invariant 錨點連到的 Predicate（W-03g1，`anchor-predicate-key-view.ts`）：寫回會解析回同一個 ID 時寫名稱。
 			if (linksPredicate) data.anchors = anchorPredicateKeyView(data.anchors, id, world) as JsonValue
+			// `{ state, in }`（D463 (2)）：key 檢視之後，`member`、`in` 換成 `{ id, key }`。
+			if (Object.hasOwn(read.data, 'expression')) Object.assign(data, { expression: (await decorateStateRefs({ expression: data.expression }, lifecycleModels(source))).expression })
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
 			data.type = nounTypeKeyView(read.data.type)
@@ -418,6 +445,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			}
 			typed = nounView(new ExpressionWorld(resources), id)
 		}
+		// 操作（D463）：`params`、`changes` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。
+		if (kind === 'operation') Object.assign(data, await operationReadView(source, data as JsonObject))
 		// 由定義算出的名詞（D468，`defined-by-key-view.ts`）：`definedBy` 寫回會解析回同一個 ID 時寫名稱（輸出寫 `<表>.<輸出>`）。
 		if (kind === 'noun' && Object.hasOwn(read.data, DEFINED_BY_FIELD)) data.definedBy = await definedByReadView(source, id, read, skipped)
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
@@ -562,7 +591,7 @@ export type OutlineEntry = Readonly<{
 	revision: ResourceRevision
 	deleted?: true
 	title: string
-	/** 名詞才有：它的 `key`（名稱空間裡的名稱，D340）。 */
+	/** 名詞和操作才有：它的 `key`（名稱空間裡的名稱，D340、D463）。 */
 	key?: string
 	motivates?: readonly string[]
 	demonstrates?: readonly string[]
@@ -686,7 +715,7 @@ function outlineEntry(kind: OutlineKind, read: StoredRead, rulesByParent: Readon
 		...(kind === 'story' ? { motivates: ids(data.motivates) ?? [] } : {}),
 		...(kind === 'scenario' ? { demonstrates: ids(data.demonstrates) ?? [] } : {}),
 		...(kind === 'feature' ? { rules: rulesByParent?.get(read.id) ?? [], ...(chapter === undefined ? {} : { chapter }), ...(typeof data.rank === 'string' ? { rank: data.rank } : {}) } : {}),
-		...(kind === 'noun' && typeof data.key === 'string' ? { key: data.key } : {}),
+		...((kind === 'noun' || kind === 'operation') && typeof data.key === 'string' ? { key: data.key } : {}),
 	}
 }
 
@@ -754,6 +783,10 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 			}
 			// 名詞的 `definition`（片段陣列）：比對顯示字串，符合時位置是整個欄位（跨片段的符合也找得到）。
 			if (kind === 'noun' && display.show(data.definition).text.toLowerCase().includes(needle)) fields.push('/definition')
+			// 操作的結果（D463）：`key`、`code`、`title`。
+			if (kind === 'operation' && Array.isArray(data.outcomes)) {
+				for (const [index, outcome] of data.outcomes.entries()) if (isRecord(outcome)) fields.push(...textFields(outcome, needle, ['key', 'code', 'title']).map(field => `/outcomes/${index}${field}`))
+			}
 			const resource = refOf(kind, read, display)
 			if (fields.length > 0 && !push({ kind, id: read.id, label: statementText ?? resource.title, fields, resource })) return { matches, truncated, diagnostics: skipped }
 		}

@@ -1,7 +1,7 @@
 import { formatExpressionUnit } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
-import type { Diagnostic, JsonObject } from '../../domain/validation'
+import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { matchDecisionTable } from 'bedrock/decision'
 
@@ -9,7 +9,7 @@ import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, 
 import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { resolveOutputName } from './defined-by-key-view'
-import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
+import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, stateDisplay, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import { claimChecks, SAMPLING_VALIDATE_BUDGET, type ClaimCheck } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { exampleRowResults, type ExampleRowResult } from './examples-check'
@@ -91,11 +91,11 @@ export function nounView(world: ExpressionWorld, nounId: string): NounView | und
 
 export const DEFAULT_NAMES_LIMIT = 100
 export const MAX_NAMES_LIMIT = 500
-export const NAME_KINDS = Object.freeze(['noun', 'formula', 'predicate', 'decisionTable'] as const)
+export const NAME_KINDS = Object.freeze(['noun', 'formula', 'predicate', 'decisionTable', 'operation'] as const)
 export type NameKind = typeof NAME_KINDS[number]
 
 export type NameListing = Readonly<{
-	names: readonly (Readonly<{ name: string; kind: NameKind; id: string; holder: Readonly<{ kind: 'noun' | 'rule'; id: string }>; title?: string; referencedBy: number }> & TypeInfo)[]
+	names: readonly (Readonly<{ name: string; kind: NameKind; id: string; holder: Readonly<{ kind: 'noun' | 'rule' | 'operation'; id: string }>; title?: string; referencedBy: number }> & TypeInfo)[]
 	total: number
 	truncated: boolean
 }>
@@ -128,6 +128,12 @@ export function listNames(index: DerivedIndex, options: Readonly<{ prefix?: stri
 		const count = (field: string) => Array.isArray(table.table[field]) ? (table.table[field] as unknown[]).length : 0
 		found.push({ name: table.key, kind: 'decisionTable', id: table.id, holder: { kind: 'rule', id: table.rule }, ...(typeof table.table.title === 'string' ? { title: table.table.title } : {}), type: `decision table (${count('inputs')} inputs, ${count('outputs')} outputs, ${count('rules')} rules)`, referencedBy: referrers(table.id, table.rule) })
 	}
+	// 操作（D463）：進名稱空間，持有它的是操作自己；型別寫結果的個數。
+	for (const resource of index.resources) {
+		if (resource.kind !== 'operation' || !kinds.has('operation') || resource.deleted || typeof resource.data.key !== 'string' || !nameMatch(resource.data.key).startsWith(prefix)) continue
+		const outcomes = Array.isArray(resource.data.outcomes) ? resource.data.outcomes.length : 0
+		found.push({ name: resource.data.key, kind: 'operation', id: resource.id, holder: { kind: 'operation', id: resource.id }, ...(typeof resource.data.title === 'string' ? { title: resource.data.title } : {}), type: `operation (${outcomes} outcomes)`, referencedBy: referrers(resource.id, resource.id) })
+	}
 	found.sort((a, b) => nameMatch(a.name) < nameMatch(b.name) ? -1 : nameMatch(a.name) > nameMatch(b.name) ? 1 : a.id < b.id ? -1 : 1)
 	const limit = Math.min(Math.max(options.limit ?? DEFAULT_NAMES_LIMIT, 1), MAX_NAMES_LIMIT)
 	return { names: found.slice(0, limit), total: found.length, truncated: found.length > limit }
@@ -142,7 +148,10 @@ export type EvaluationInput = Readonly<{
 	inputs?: Readonly<Record<string, unknown>>
 	/** 也算這個 Scenario 的例子表的每一列（W-03f，D364）：Scenario 的 ID。 */
 	scenario?: string
-	/** 決策表的 Lifecycle 欄的狀態：欄的顯示名稱（member 的 `key` 路徑）或欄的 ID → 狀態的 `key` 或 ID（W-03e）。 */
+	/**
+	 * 決策表的 Lifecycle 欄的狀態：欄的顯示名稱（member 的 `key` 路徑）或欄的 ID → 狀態的 `key` 或 ID（W-03e）。公式和 Predicate 讀的 Lifecycle 狀態（`{ state, in }`，D463）
+	 * 也從這裡給，key 寫同一種顯示名稱，或 Lifecycle ID（member 時接著 `/` 和 member 的 ID 路徑，用來分開同名的兩份 Lifecycle）。
+	 */
 	states?: Readonly<Record<string, string>>
 	comparisons?: boolean
 }>
@@ -234,9 +243,32 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 		const extra = Object.keys(inputs).filter(id => !allowed.has(id))
 		if (extra.length > 0) return { results: [], diagnostics: extra.map(id => ({ code: 'expression.input_unexpected', path: `/${id}`, message: `${id} is not a noun these formulas, predicates and decision tables read.` })), claim: EVALUATION_CLAIM }
 	}
+	// 公式和 Predicate 讀的 Lifecycle 狀態（D463 (2)）：`states` 的 key 寫 Lifecycle 的顯示名稱（根是 FSM 時是根機器的 `key`，否則是 member 的 `key` 路徑；
+	// 和決策表的 Lifecycle 欄相同，ASCII 小寫比對）或 {@link stateInputKey}，值寫狀態的 `key` 或 ID。沒有對到的 key 照決策表的規則不理。比照決策表的
+	// `decision_table.input_ambiguous`：一個 key 對到兩個以上的狀態變數（兩份 Lifecycle 的顯示名稱相同）、或兩個 key 對到同一個變數時拒絕，不替呼叫端挑一個。
+	const stateVariables = [...closureOf(world, [...ids, ...columnDefinitions]).states.values()].map(variable => ({ variable, display: stateDisplay(world, variable) }))
+	const stateWritten = new Map<string, string>()
+	const ambiguousStates: string[] = []
+	for (const [key, written] of Object.entries(input.states ?? {})) {
+		const matches = stateVariables.filter(({ variable, display }) => key === variable.input || nameMatch(key) === nameMatch(display))
+		if (matches.length > 1 || (matches.length === 1 && stateWritten.has(matches[0]!.variable.input))) ambiguousStates.push(key)
+		else if (matches.length === 1) stateWritten.set(matches[0]!.variable.input, written)
+	}
+	if (ambiguousStates.length > 0) return { results: [], diagnostics: ambiguousStates.map(key => ({ code: 'expression.input_ambiguous', path: jsonPointer('/states', key), message: `In states, ${JSON.stringify(key)} names more than one Lifecycle state these formulas and predicates read, or a state another key already names (names compare ignoring case); key each state by its Lifecycle ID, followed by /<member ID path> for a member (${stateVariables.filter(({ variable, display }) => key === variable.input || nameMatch(key) === nameMatch(display)).map(({ variable, display }) => `${variable.input} for ${display}`).join('; ')}).` })), claim: EVALUATION_CLAIM }
+	const stateValues = (definitions: readonly string[]): Record<string, unknown> => {
+		const found: Record<string, unknown> = {}
+		for (const variable of closureOf(world, definitions).states.values()) {
+			const written = stateWritten.get(variable.input)
+			if (written === undefined) continue
+			const model = world.lifecycle(variable.lifecycleId)?.model
+			found[variable.input] = variable.states.includes(written) ? written : variable.states.find(state => model?.keyOf(state) === written) ?? written
+		}
+		return found
+	}
 	const pick = (definitions: readonly string[]) => {
 		const closure = closureOf(world, definitions)
-		return tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => (closure.nouns.has(id) && !closure.typeOnly.has(id)) || closure.outputs.has(id)))
+		const nouns = tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => (closure.nouns.has(id) && !closure.typeOnly.has(id)) || closure.outputs.has(id)))
+		return { ...nouns, ...stateValues(definitions) }
 	}
 	const outcome = ids.length > 0 ? evaluateDefinitions(world, ids, pick(ids), { comparisons: input.comparisons === true }) : { ok: true as const, results: new Map<string, EvaluationValue>() }
 	if (!outcome.ok) return { results: [], diagnostics: outcome.diagnostics, claim: EVALUATION_CLAIM }

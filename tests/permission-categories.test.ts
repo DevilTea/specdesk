@@ -17,6 +17,7 @@ const EXPECTED_CATEGORIES: Readonly<Record<string, ContentCategory>> = {
 	rule: 'semantic',
 	scenario: 'semantic',
 	noun: 'semantic',
+	operation: 'semantic',
 	lifecycle: 'semantic',
 	fixture: 'fixture',
 	topic: 'topic',

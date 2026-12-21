@@ -84,7 +84,8 @@ export function pinHandoff(index: DerivedIndex, policy: ImpactPolicy, expansion:
 	for (const lifecycle of expansion.lifecycles) pin(lifecycle.id)
 	const world = indexWorld(index)
 	for (const definition of expansion.definitions) {
-		if (definition.kind === 'noun') {
+		// 名詞和操作（D463）是自己的資源，用節點的 digest。
+		if (definition.kind === 'noun' || definition.kind === 'operation') {
 			pin(definition.id)
 			continue
 		}

@@ -35,7 +35,7 @@ export type ThreadsTarget =
 	| Readonly<{ node: string; rows: readonly Readonly<{ id: string; title?: string }>[]; row?: string; changeSetId?: string }>
 
 /** 可以開留言串的語意節點種類（27 §3；`src/server/projects/reviews.ts` 的 NODE_KINDS）：語意規格分頁和變更集頁的 pin 只放在這些節點上。 */
-export const THREAD_NODE_KINDS: ReadonlySet<string> = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'])
+export const THREAD_NODE_KINDS: ReadonlySet<string> = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'operation', 'lifecycle'])
 
 /** 變更集頁「改了什麼」裡按了 pin 的節點（D449 (3)）：名稱給側邊的標題用，已經移除的節點只能看、不能開新的留言串。 */
 export type NodeThreadsTarget = Readonly<{ id: string; name: string; kind: string; removed: boolean }>

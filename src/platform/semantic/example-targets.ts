@@ -1,6 +1,6 @@
 import type { JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
-import { anchorsOf } from './anchors'
+import { anchorsOf, isLifecycleAnchor } from './anchors'
 import { ruleBoundaries } from './boundary-coverage'
 import type { ExpressionWorld } from './expression-world'
 
@@ -272,7 +272,7 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		for (const [index, guard] of (Array.isArray(table.table.guards) ? table.table.guards : []).entries()) {
 			if (!isRecord(guard) || typeof guard.event !== 'string') continue
 			// 同一個事件錨在好幾份 Lifecycle 上時，每份 Lifecycle 各是一個目標（和路徑上的 guard 索引相同，`examples-check.ts`）。
-			const lifecycles = new Set(anchors.filter(anchor => anchor.kind === 'condition' && anchor.event === guard.event).map(anchor => anchor.lifecycleId))
+			const lifecycles = new Set(anchors.filter(isLifecycleAnchor).filter(anchor => anchor.kind === 'condition' && anchor.event === guard.event).map(anchor => anchor.lifecycleId))
 			for (const lifecycleId of lifecycles) {
 				const key = exampleTargetKey.guard(table.id, index, lifecycleId)
 				located.push({ kind: 'guard', path: `/decisionTable/guards/${index}`, table: table.id, event: guard.event, lifecycleId, direct: key, attempts: [key] })
@@ -280,7 +280,7 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		}
 	}
 	for (const [index, anchor] of anchors.entries()) {
-		if (anchor.kind !== 'invariant' || anchor.predicate === undefined) continue
+		if (!isLifecycleAnchor(anchor) || anchor.kind !== 'invariant' || anchor.predicate === undefined) continue
 		const anchorKey = `${ruleId}/${index}`
 		if (options.invariantIndexed && !options.invariantIndexed(anchorKey)) continue
 		const key = exampleTargetKey.invariant(anchorKey)

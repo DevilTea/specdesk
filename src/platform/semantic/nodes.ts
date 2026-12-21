@@ -7,6 +7,7 @@ import { normalizeExamples, type ExampleNumericLookup, type StoredExamples } fro
 import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
+import { withDefaultChanges, type OperationInput } from './operation'
 import { compareRules, rankBetween } from './rule-rank'
 import {
 	mapFragmentSlots,
@@ -30,7 +31,7 @@ import {
  *   （讀到的內容原樣寫回可以），不同時拒絕（`semantic.position_changed`）。這裡的單一寫入只把新的 Rule 加在同一個 Feature 的最後；
  *   指定位置、搬移和重新配發排序鍵在批次寫入。
  * - **正規化**：關係目標依 ID 排序（目標是集合，順序沒有意義；spec-tool 也排序），所以同樣的內容寫出同樣的位元組；
- *   `uiNotNeeded: false`、`normalizationNotNeeded: false` 等於沒有寫，Scenario 省略的 `given` 存成空陣列。重複的目標不合併，照 D250 拒絕。片段陣列（Rule 的
+ *   `uiNotNeeded: false`、`normalizationNotNeeded: false` 等於沒有寫，Scenario 省略的 `given`、操作的結果省略的 `changes` 存成空陣列。重複的目標不合併，照 D250 拒絕。片段陣列（Rule 的
  *   `statement`、名詞的 `definition`，F-03；Scenario 每一步的 `text`，F-06）相鄰的
  *   文字片段合併、空字串的片段拿掉，引用片段上讀取的輸出欄位忽略（21 §2〔推得：D258、D324〕）。這裡只收片段陣列：字串加上
  *   `{{ref:…}}` 的寫法只在 MCP 批次寫入的輸入邊界轉換（`batch.ts`，D342）。診斷的 `path` 一律對應呼叫端寫的位置：內容本身的檢查在排序和合併之前做，儲存引擎回報的關係種類錯誤換回
@@ -44,6 +45,7 @@ export type SemanticInput = Readonly<{
 	rule: Omit<SemanticData['rule'], 'parent' | 'rank' | 'uiNotNeeded' | 'normalizationNotNeeded'> & Readonly<{ parent?: string; rank?: string; uiNotNeeded?: boolean; normalizationNotNeeded?: boolean }>
 	scenario: Omit<SemanticData['scenario'], 'given'> & Readonly<{ given?: SemanticData['scenario']['given'] }>
 	noun: SemanticData['noun']
+	operation: OperationInput
 }>
 
 /** 讀到的節點；`diagnostics` 是內容本身的檢查結果，只有繞過服務修改過的檔案才會不是空的。 */
@@ -224,6 +226,8 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	Object.assign(data, mapFragmentSlots(kind, data, stripOutputFields))
 	// 寫入時省略的 `given` 等於空陣列（11 §2〔推得：D331〕）：在檢查之前補上，存檔一定有三段，省略和寫空陣列存成同樣的位元組。
 	if (kind === 'scenario' && !Object.hasOwn(data, 'given')) data.given = []
+	// 操作的結果省略的 `changes` 等於空陣列（11 §2〔推得：D331、D463〕，比照 `given`）。
+	if (kind === 'operation') withDefaultChanges(data)
 	// 只拒絕 A 級（無法存放，21 §4「問題的分級」，D472）；B 級照樣寫入，寫入的回應附診斷、validate 報 error。
 	const local = validateSemanticData(kind, data, { ...(current ? { id: current.id } : {}), scope: 'storage' })
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)

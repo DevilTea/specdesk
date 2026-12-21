@@ -51,7 +51,7 @@ const collapseAll = (): void => { open.value = new Set() }
 const glossaryQuery = shallowRef('')
 const glossary = computed(() => filterGlossary(props.tree.nouns, glossaryQuery.value))
 
-const empty = computed(() => props.tree.goals.length + features.value.length + props.tree.chapters.length + props.tree.nouns.length + props.tree.lifecycles.length === 0)
+const empty = computed(() => props.tree.goals.length + features.value.length + props.tree.chapters.length + props.tree.nouns.length + props.tree.lifecycles.length + props.tree.operations.length === 0)
 </script>
 
 <template>
@@ -252,6 +252,31 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
               :to="props.linkTo(lifecycle.id)"
               :current="props.selected === lifecycle.id"
               :deleted="lifecycle.deleted"
+            />
+          </li>
+        </ul>
+      </section>
+
+      <section
+        v-if="props.tree.operations.length"
+        class="space-y-1"
+        data-spec-outline-group="operations"
+      >
+        <h4 class="px-2 text-xs font-medium text-muted">
+          {{ t('spec.outline.operations') }}
+        </h4>
+        <ul class="space-y-0.5">
+          <li
+            v-for="operation in props.tree.operations"
+            :key="operation.id"
+          >
+            <SpecOutlineRow
+              kind="operation"
+              :node-id="operation.id"
+              :title="operation.title"
+              :to="props.linkTo(operation.id)"
+              :current="props.selected === operation.id"
+              :deleted="operation.deleted"
             />
           </li>
         </ul>

@@ -22,7 +22,7 @@ const props = defineProps<{
 	to?: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
-const KINDS = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'])
+const KINDS = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'operation', 'lifecycle'])
 const name = computed(() => props.names.get(props.id))
 const holderName = computed(() => props.holder === undefined ? undefined : props.names.get(props.holder))
 const kind = computed(() => props.kind ?? name.value?.kind ?? 'other')

@@ -15,7 +15,7 @@ import { type ChangedNode, EXAMPLE_ROW_KIND } from './readiness-view'
  */
 
 /** 分組的種類順序（語意節點）。 */
-export const SUMMARY_KINDS = ['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle', 'chapters'] as const
+export const SUMMARY_KINDS = ['story', 'feature', 'rule', 'scenario', 'noun', 'operation', 'lifecycle', 'chapters'] as const
 /** Asset 不是語意節點（D154）：自己一組，排在語意節點後面，不算進語意節點的總數。 */
 export type SummaryKind = typeof SUMMARY_KINDS[number] | 'asset' | 'other'
 

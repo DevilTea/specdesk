@@ -1,4 +1,5 @@
 import type { Diagnostic } from '../../domain/validation'
+import { isRecord } from '../../domain/validation'
 import type { Chapter } from '../../platform/semantic/chapters'
 import type { DerivedIndex } from '../../platform/derived-index/index'
 import { coverageWithDecisions } from '../../platform/handoff/context'
@@ -8,6 +9,7 @@ import { resourceDeleted } from '../../platform/semantic/anchors'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
+import { operationOutcomes } from '../../platform/semantic/operation'
 import type { SemanticSource } from '../../platform/semantic/nodes'
 import { featurePage, type FeaturePageView } from '../../platform/semantic/feature-page'
 import { ruleReadingExample, type RuleReadingExample } from '../../platform/semantic/rule-reading'
@@ -83,7 +85,27 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	readingText?: ReadingTextView
 	/** `readingText` 引用到的名詞滑過時顯示的定義和型別（以名詞 ID 為 key）。 */
 	nounHints?: Readonly<Record<string, NounHint>>
+	/**
+	 * Rule 才有：錨點和效果寫的操作結果的名稱（以結果 ID 為 key；D463）。讀回的錨點和效果存結果的 ID，畫面用這裡寫 `key` 和 `title`；找不到的結果（操作
+	 * 不存在、結果不在操作裡）不在裡面。沒有錨在操作上的錨點時沒有這個欄位。
+	 */
+	outcomes?: Readonly<Record<string, OutcomeLabel>>
 }>
+
+/** 操作的一個結果的名稱（{@link SemanticNodeSourceView.outcomes}）。 */
+export type OutcomeLabel = Readonly<{ key: string; title: string; kind: string; code: string; operation: string }>
+
+/** Rule 的錨點錨在哪些操作上，那些操作的結果的名稱（D463）。 */
+export function ruleOutcomeLabels(index: DerivedIndex, data: Readonly<Record<string, unknown>>): Readonly<{ outcomes?: Readonly<Record<string, OutcomeLabel>> }> {
+	const operations = new Set((Array.isArray(data.anchors) ? data.anchors : []).flatMap(anchor => isRecord(anchor) && typeof anchor.operationId === 'string' ? [anchor.operationId] : []))
+	if (operations.size === 0) return {}
+	const labels: Record<string, OutcomeLabel> = {}
+	for (const resource of index.resources) {
+		if (resource.kind !== 'operation' || !operations.has(resource.id)) continue
+		for (const outcome of operationOutcomes(resource.data)) labels[outcome.id] = { key: outcome.key, title: outcome.title, kind: outcome.kind, code: outcome.code, operation: resource.id }
+	}
+	return { outcomes: labels }
+}
 
 /** 一個 Scenario 的步驟，依段落，每一步一串 {@link ReadingSegment}。 */
 export type ReadingSteps = Readonly<Record<ScenarioSection, readonly (readonly ReadingSegment[])[]>>
@@ -279,7 +301,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 			return reading(idOrSlug, actor, at, async (index, context) => {
 				const source = indexSemanticSource(index)
 				const { view, diagnostics } = await readSemanticNodeById(source, id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true })
-				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun or Lifecycle in this source.`)
+				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun, operation or Lifecycle in this source.`)
 				const feature = view.node.kind === 'feature' ? await featurePage(index, source, view.node.id, (await coverageOf(index, context)).rows) : undefined
 				const scenario = view.node.kind === 'scenario' ? await scenarioReading(source, view.node.id, storedData(index, view.node.id, 'scenario') ?? {}) : undefined
 				return {
@@ -288,7 +310,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(view.rules ? { rules: view.rules.map(withoutRevision) } : {}),
 					...(view.node.kind === 'noun' ? { referencedBy: await nounReferences(index, id) } : {}),
 					...(feature ? { featurePage: feature } : {}),
-					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data) } : {}),
+					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data), ...ruleOutcomeLabels(index, storedData(index, view.node.id) ?? {}) } : {}),
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),
 					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),

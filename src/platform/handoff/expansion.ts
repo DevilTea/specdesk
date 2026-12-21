@@ -1,10 +1,11 @@
 import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-index/index'
-import { ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION } from '../semantic/anchors'
+import { ANCHOR_OPERATION_RELATION, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION } from '../semantic/anchors'
 import { decisionTableReferences } from '../semantic/decision-table'
 import { worldOutputs } from '../semantic/examples-columns'
 import { valueDependencies } from '../semantic/expression-impact'
 import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
 import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
+import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
 import { compareRules } from '../semantic/rule-rank'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../semantic/schema'
 
@@ -45,6 +46,11 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  * - 名詞 `definition` 文字的引用、statement 的引用只列參照，不沿它們展開〔推得：D330、D362〕；展開的名詞的 `definition` 引用到的目標列參照，
  *   `from` 是那個名詞。例子列的檢查另外讀到、但 Scenario 沒有引用的
  *   決策表（`eventPath` 上的 guard、輸入給齊的表，21 §5）不是引用，不展開。
+ *
+ * **操作**（D463；18 §2.1〔推得：D362、D463〕）：錨在操作上的 Rule 引用的操作當成定義展開（{@link HandoffExpansion.definitions}，種類 `operation`，沒有 `holder`），
+ * 依賴是 `params` 和結果的 `changes` 的名詞（和 Impact 的邊相同，D468 (3)）。範圍內的 Rule 的運算式讀 Lifecycle 狀態（`{ state, in }`）時，
+ * 那份 Lifecycle 比照決策表的 Lifecycle 欄整份帶進來；結果觸發事件的 Lifecycle、`creates` 的 Lifecycle 只列參照（Lifecycle 不遞迴）。錨在同一個操作上、
+ * 不在範圍內的 Rule（例如別的 Feature 的權限規則）只列參照，relation 是 {@link OPERATION_ANCHOR_RELATION}。
  *
  * **已軟刪除**（D58）：實際上已刪除的節點不展開、不列參照；指向它們的引用由 `readiness` 的「失效的關聯」回報（01 §3，D110）。
  *
@@ -87,7 +93,10 @@ export type ExpandedLifecycle = Readonly<{ id: string; relations: readonly strin
 /** 定義只在依賴鏈上走到（不是範圍內節點直接引用的）時，持有它的 Rule 列參照用的 relation。 */
 export const DEFINITION_DEPENDENCY_RELATION = 'definition.dependency'
 
-export type ExpandedDefinitionKind = 'noun' | 'formula' | 'predicate' | 'decisionTable'
+/** 錨在展開的操作上、不在範圍內的 Rule 列參照用的 relation（D463）。 */
+export const OPERATION_ANCHOR_RELATION = 'operation.anchor'
+
+export type ExpandedDefinitionKind = 'noun' | 'formula' | 'predicate' | 'decisionTable' | 'operation'
 
 /**
  * 沿依賴遞移展開的名詞或定義（D362）。`holder` 是持有公式、Predicate、決策表的 Rule（名詞沒有）；`from` 是引用它、或引用的定義依賴它的範圍內
@@ -129,11 +138,12 @@ function isScopeKind(kind: string): kind is HandoffScopeKind {
 const FIXTURE_RELATIONS: readonly string[] = Object.freeze([SCENARIO_FIXTURES_FIELD, EXAMPLES_REF_RELATIONS.fixture])
 
 /** 把 Lifecycle 整份帶進來的結構性引用（見檔頭）。 */
-const LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set([ANCHOR_RELATION, DECISION_TABLE_REF_RELATIONS.lifecycle, 'eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle])
+const LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set([ANCHOR_RELATION, DECISION_TABLE_REF_RELATIONS.lifecycle, 'eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle, EXPRESSION_REF_RELATIONS.state])
 
 /** 定義遞移展開的起點（見檔頭）。步驟文字的片段引用另外看目標是不是名詞。 */
 const DEFINITION_RELATIONS: ReadonlySet<string> = new Set([
 	...Object.values(EXPRESSION_REF_RELATIONS),
+	ANCHOR_OPERATION_RELATION,
 	ANCHOR_PREDICATE_RELATION,
 	DECISION_TABLE_REF_RELATIONS.noun,
 	DECISION_TABLE_REF_RELATIONS.formula,
@@ -276,6 +286,7 @@ class Expansion {
 		const world = indexWorld(this.#index)
 		const outputs = worldOutputs(world)
 		const definitionKind = (id: string): ExpandedDefinitionKind | undefined => {
+			if (this.live(id, 'operation')) return 'operation'
 			const noun = world.noun(id)
 			if (noun) return noun.deleted ? undefined : 'noun'
 			const definition = world.definition(id)
@@ -285,6 +296,7 @@ class Expansion {
 		}
 		/** 引用的目標算到哪個名詞或定義：欄位、enum 的值、決策表的輸出算到持有它的。沒有刪除的才算。 */
 		const definitionOf = (target: string): string | undefined => {
+			if (this.live(target, 'operation')) return target
 			if (world.noun(target) || world.definition(target) || world.decisionTable(target)) return definitionKind(target) ? target : undefined
 			const holder = outputs.get(target)?.table.id ?? world.enumValue(target)?.holder.id ?? this.#index.elements.get(target)?.find(item => !item.deleted)?.holder.id
 			return holder !== undefined && holder !== target && definitionKind(holder) && !world.rule(holder) ? holder : undefined
@@ -313,8 +325,8 @@ class Expansion {
 					const definition = definitionOf(reference.target)
 					if (definition !== undefined) {
 						root(node.id, definition)
-						// 名詞整個在 `definitions` 裡，不再列參照；公式、Predicate、決策表所在的 Rule 照下面列參照。
-						if (world.noun(definition)) continue
+						// 名詞和操作整個在 `definitions` 裡，不再列參照；公式、Predicate、決策表所在的 Rule 照下面列參照。
+						if (world.noun(definition) || definitionKind(definition) === 'operation') continue
 					}
 				}
 				if (this.has(reference.target)) continue
@@ -360,8 +372,21 @@ class Expansion {
 						if (reference.kind === 'lifecycle' && !this.has(reference.target) && this.live(reference.target, LIFECYCLE_RESOURCE_KIND)) refer(reference.target, LIFECYCLE_RESOURCE_KIND, DECISION_TABLE_REF_RELATIONS.lifecycle, node)
 					}
 				}
+				if (kind === 'operation') {
+					// 操作（D463）：依賴是 `params`、`changes` 的名詞；觸發事件和 `creates` 的 Lifecycle 只列參照。
+					for (const reference of operationReferences(this.#resources.get(id)?.data ?? {})) {
+						if (reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION) queue.push(reference.target)
+						else if ((reference.relation === OPERATION_EVENTS_RELATION || reference.relation === OPERATION_CREATES_RELATION) && !this.has(reference.target) && this.live(reference.target, LIFECYCLE_RESOURCE_KIND)) refer(reference.target, LIFECYCLE_RESOURCE_KIND, reference.relation, id)
+					}
+					continue
+				}
 				queue.push(...valueDependencies(world, id))
 			}
+		}
+		// 錨在展開的操作上、不在範圍內的 Rule（D463）：只列參照。
+		for (const [id, entry] of definitions) {
+			if (entry.kind !== 'operation') continue
+			for (const rule of this.referrers(id, ANCHOR_OPERATION_RELATION, 'rule')) if (!this.has(rule) && this.live(rule, 'rule')) refer(rule, 'rule', OPERATION_ANCHOR_RELATION, id)
 		}
 		// 錨定在帶進來的 Lifecycle 上的範圍外 Rule：`lifecycles[].anchors` 會列到，這裡列參照。
 		for (const id of lifecycles.keys()) {
@@ -377,7 +402,7 @@ class Expansion {
 			}
 		}
 		// 整份帶進來的 Lifecycle 和名詞不另外列參照（片段引用也指到它們時也一樣）。
-		for (const id of [...lifecycles.keys(), ...[...definitions].filter(([, entry]) => entry.kind === 'noun').map(([id]) => id)]) references.delete(id)
+		for (const id of [...lifecycles.keys(), ...[...definitions].filter(([, entry]) => entry.kind === 'noun' || entry.kind === 'operation').map(([id]) => id)]) references.delete(id)
 
 		const stories = new Map<string, Set<string>>()
 		for (const feature of storyFeatures) {
