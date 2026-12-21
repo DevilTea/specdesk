@@ -360,9 +360,9 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await r2.locator('[data-spec-matrix-targets]').innerText()).trim()).toBe('Example targets: Passed: 2')
 			expect((await matrix.locator(`[data-spec-matrix-row="${ids.r4}"] [data-spec-matrix-targets]`).innerText()).trim()).toBe('Text only: no target the examples can check (not modeled, or check it by hand)')
 			expect((await matrix.locator('[data-spec-matrix-targets-summary]').innerText()).trim()).toBe('Example targets: Passed: 2 · Rules with text only: 4')
-			// 操作的結果目標（D491 (2)）：摘要下面列整個 Workspace 的，沒有列命中的結果是缺口。
+			// 操作的結果目標（D491 (2)、D492 (1)）：摘要下面列整個 Workspace 的，沒有通過的列的結果是缺口；一個操作用單數。
 			const operations = matrix.locator('[data-spec-matrix-operations]')
-			expect((await operations.locator('summary').innerText()).trim()).toBe('Operation outcome targets: 1 operations · Not hit: 2 · outcomes no row hits: 2')
+			expect((await operations.locator('summary').innerText()).trim()).toBe('Operation outcome targets: 1 operation · Not hit: 2 · gaps (outcomes without a passing row): 2')
 			await operations.locator('summary').click()
 			expect(await operations.locator('[data-spec-matrix-outcome]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-outcome'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['opened', 'not_hit'], ['rejected', 'not_hit']])
 			expect((await operations.locator('[data-spec-matrix-outcome="opened"]').innerText()).trim()).toBe('opened: Not hit: coverage gap')

@@ -315,6 +315,8 @@ export type ReadinessInput = Readonly<{
 	/** 來源的診斷的比對鍵（和 {@link ReadinessBase.matchKey} 一起給）；沒給時照位置比。 */
 	diagnosticMatchKey?: (item: ValidationDiagnostic) => string
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
+	/** 範圍內的 Rule 錨定的操作（D492 (2)）：它們的結果目標的缺口（`coverage.gaps` 裡節點是操作的）照範圍內的算。 */
+	scopeOperations?: ReadonlySet<string>
 	/** 錨定在 {@link handoffAnchorIds} 和 {@link expandedDefinitionHolders} 上的留言串（多給的會略過）。 */
 	threads: readonly HandoffThread[]
 	/** 判斷豁免的效力（W-03h2，`waivers.ts`），和來源現在全部的已知矛盾（範圍外的也給：`inEffect` 要看那個矛盾還在不在）。 */
@@ -420,7 +422,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 
 	for (const [position, gap] of input.coverage.gaps.entries()) {
 		const at = gap.path ?? '/'
-		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, at, undefined, gap.message)) continue
+		if (!(inScope.has(gap.nodeId) || (gap.nodeKind === 'operation' && input.scopeOperations?.has(gap.nodeId) === true)) || !once('coverageGap', gap.code, gap.nodeId, at, undefined, gap.message)) continue
 		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: at }, message: gap.message, ...marked(coverageBefore[position]) })
 	}
 	for (const [position, finding] of input.coverage.findings.entries()) {

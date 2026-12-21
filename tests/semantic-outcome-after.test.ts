@@ -6,16 +6,19 @@ import type { JsonObject } from '../src/domain/validation'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { buildHandoffContext } from '../src/platform/handoff/context'
 import { expandHandoffScope } from '../src/platform/handoff/expansion'
 import { HANDOFF_ANALYSIS_ASSUMPTIONS } from '../src/platform/handoff/structured'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
-import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, type CoverageReport } from '../src/platform/semantic/coverage'
+import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, operationOutcomeGaps, type CoverageReport } from '../src/platform/semantic/coverage'
 import { examplesOf } from '../src/platform/semantic/examples'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { traceabilityView } from '../src/platform/semantic/traceability-view'
+import type { CoverageGapKind } from '../src/platform/workspace/settings'
 import { EXAMPLE_ROW_KIND, PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, refusal, revisionOf, stored, validate, write } from './support/expressions'
@@ -486,7 +489,7 @@ describe('PR #296 review: effects, names, Impact and diagnostics', () => {
 		const found = pick(await validate(engine), ['example.']).filter(item => item[1] !== 'example.invariant_out_of_scope')
 		expect(found.map(([level, code, at, path]) => [level, code, at, path.split('/').slice(0, 4).join('/')])).toEqual([['advisory', 'example.effect_conflict', file, '/examples/rows/0']])
 		expect(withoutLifecycleChecks(await validate(engine)).find(item => item.code === 'example.effect_conflict')).toMatchObject({ kind: 'knownContradiction' })
-		expect((await rowStatuses(engine, ids['tmp:s']!))[0]!['after.tokenCount']![0]).toBe('notEvaluable')
+		expect((await rowStatuses(engine, ids['tmp:s']!))[0]!['after.tokenCount']![0]).toBe('conflict')
 	})
 
 	it('keeps the value of a noun no outcome changes even when the outcome cannot be computed (D463 (1))', async () => {
@@ -626,5 +629,105 @@ describe('PR #296 review: operation outcome targets in the coverage report (D491
 		expect(outcomeNodes).toEqual(expect.arrayContaining([ids['tmp:op'], ids['tmp:perm'], ids['tmp:room']]))
 		// 結果欄不是 after 欄：不帶 after 的名詞以外的其他欄。
 		expect(outcomeNodes).not.toContain(ids['tmp:left'])
+	})
+})
+
+describe('PR #296 review round 2: gaps, handoff, rows without an outcome column (D492, D491 (2))', () => {
+	it('counts an outcome a row expects but the model does not give as a mismatch and a gap, like the Rule targets (D492 (1))', async () => {
+		// 唯一的一列預期 forbidden，模型算出 created；沒有別的列算出 forbidden。
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario([{ title: '寫錯的結果', values: { callerIsToken: false, tokenCount: '0', tokens: [] }, expect: { outcome: 'forbidden' } }]) }])
+		const report = await computeCoverage(await indexOf(engine))
+		const create = report.operations.find(row => row.nodeId === ids['tmp:op'])!
+		expect(create.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'mismatch'], ['forbidden', 'mismatch'], ['full', 'not_hit'], ['unavailable', 'not_hit']])
+		// 缺口是結果沒有「預期相符而且通過」的列：兩個不符和三個沒命中（revokeToken 的 revoked）都算。
+		expect(report.summary.operationOutcomes).toEqual({ operations: 2, counts: { not_hit: 3, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 2, passed: 0 }, gaps: 5 })
+		expect(operationOutcomeGaps(report.operations.filter(row => row.nodeId === ids['tmp:op']), true).map(gap => [gap.code, gap.nodeId, gap.nodeKind, gap.path, gap.blocking])).toEqual(['/outcomes/0', '/outcomes/1', '/outcomes/2', '/outcomes/3'].map(path => ['coverage.example_target', ids['tmp:op'], 'operation', path, true]))
+	})
+
+	it('lists the outcome gaps of the operations the scope\'s Rules anchor on in readiness when exampleTargets blocks, and nothing otherwise (D492 (2))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: '撤銷', summary: '撤銷 token。' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:revokeRule', data: { parent: 'tmp:g', statement: '只能撤銷自己的 token。', anchors: [{ operationId: 'revokeToken', kind: 'permission', outcome: 'revoked' }] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario() },
+		])
+		const index = await indexOf(engine)
+		const handoff = (scope: string, blockingCoverageGaps?: readonly CoverageGapKind[]) => buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope, gitCommit: 'commit-1', threads: async () => [], ...(blockingCoverageGaps ? { blockingCoverageGaps: new Set(blockingCoverageGaps) } : {}) })
+		const operationGaps = (list: readonly { kind: string; finding: { code: string; node?: string; path: string } }[]) => list.filter(item => item.finding.code === 'coverage.example_target' && (item.finding.node === ids['tmp:op'] || item.finding.node === ids['tmp:other'])).map(item => [item.kind, item.finding.node, item.finding.path])
+		// Feature f 的 Rule 錨定 createToken：只有 unavailable 沒有通過的列。revokeToken 不是 f 的 Rule 錨定的，不列。
+		const strict = await handoff(ids['tmp:f']!, ['exampleTargets'])
+		expect(operationGaps(strict.readiness.blocking)).toEqual([['coverageGap', ids['tmp:op'], '/outcomes/3']])
+		// 沒列 `exampleTargets`（預設、只列 testBasis）時照 Rule 的目標缺口的既有做法：不出現。
+		for (const loose of [await handoff(ids['tmp:f']!), await handoff(ids['tmp:f']!, ['testBasis'])]) {
+			expect(operationGaps(loose.readiness.blocking)).toEqual([])
+			expect(operationGaps(loose.readiness.advisory)).toEqual([])
+		}
+		// Feature g 的 Rule 錨定 revokeToken：它的 revoked 沒有列，是缺口。
+		expect(operationGaps((await handoff(ids['tmp:g']!, ['exampleTargets'])).readiness.blocking)).toEqual([['coverageGap', ids['tmp:other'], '/outcomes/0']])
+	})
+
+	it('hits the outcome targets with a row that has no outcome column, without counting it as evaluating the Rule (D455, D491 (2), D265)', async () => {
+		// 例子表只比對公式 left；受測的操作是 createToken，沒有結果欄、after 欄。Scenario 示範 perm。錨在操作上的 invariant 拿掉：它會讓 validate 也合成結果。
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario([]), then: ['看到剩下的數量'], examples: { inputs: ['callerIsToken', 'tokenCount'], expects: ['left'], rows: [
+			{ title: 'token 建立 token', source: 'requirement', values: { callerIsToken: true, tokenCount: '0' }, expect: { left: '5' } },
+		] } } }])
+		await softDelete(engine, 'rule', ids['tmp:inv']!)
+		const report = await computeCoverage(await indexOf(engine))
+		const perm = report.rows.find(row => row.nodeId === ids['tmp:perm'])!
+		// 列算出 forbidden：結果的錨點和它的 Predicate 從沒命中變成命中了但缺預期值。
+		expect(perm.exampleTargets.targets.map(target => [target.kind, target.result])).toEqual([['predicate', 'no_expected'], ['outcome', 'no_expected']])
+		expect(report.operations.find(row => row.nodeId === ids['tmp:op'])!.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'not_hit'], ['forbidden', 'no_expected'], ['full', 'not_hit'], ['unavailable', 'not_hit']])
+		// 只為目標合成的求值不算「列求值到這條 Rule」：perm 的 Scenario 依據照舊是宣告的關係（validate 也不合成這一列）。
+		expect(perm.evidence.filter(item => item.kind === 'scenario').map(item => item.level)).toEqual(['structure'])
+	})
+
+	it('marks the outcome targets of the rows after the composition budget runs out as unchecked, without using the validate budget', async () => {
+		// a：沒有預期欄的三列，validate 不求值；覆蓋為目標合成，每列兩次求值（perm、room 的 Predicate）。b：比對公式 left 的一列，示範 room。
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'scenario', alias: 'tmp:a', data: { ...scenario([]), then: ['看結果'], examples: { inputs: ['callerIsToken', 'tokenCount'], expects: [], rows: [
+				{ title: 'token 建立 token', source: 'requirement', values: { callerIsToken: true, tokenCount: '0' }, expect: {} },
+				{ title: '一般', source: 'requirement', values: { callerIsToken: false, tokenCount: '0' }, expect: {} },
+				{ title: '滿了', source: 'requirement', values: { callerIsToken: false, tokenCount: '5' }, expect: {} },
+			] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:b', data: { ...scenario([]), then: ['看到剩下的數量'], demonstrates: ['tmp:room'], examples: { inputs: ['callerIsToken', 'tokenCount'], expects: ['left'], rows: [
+				{ title: '剩下', source: 'requirement', values: { callerIsToken: false, tokenCount: '1' }, expect: { left: '4' } },
+			] } } },
+		])
+		await softDelete(engine, 'rule', ids['tmp:inv']!)
+		const report = await computeCoverage(await indexOf(engine), { examplesBudget: 2 })
+		// a 的第一列合成用完那份預算：forbidden 命中；之後的列可能給任何結果。
+		expect(report.operations.find(row => row.nodeId === ids['tmp:op'])!.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'unchecked'], ['forbidden', 'no_expected'], ['full', 'unchecked'], ['unavailable', 'unchecked']])
+		// validate 的預算沒有被合成用掉：b 的列照樣檢查，room 的依據是例子一致。
+		expect(report.rows.find(row => row.nodeId === ids['tmp:room'])!.evidence.filter(item => item.kind === 'scenario').map(item => item.level)).toEqual(['examples'])
+		const full = await computeCoverage(await indexOf(engine))
+		expect(full.operations.find(row => row.nodeId === ids['tmp:op'])!.outcomes.map(item => [item.key, item.result])).toEqual([['created', 'no_expected'], ['forbidden', 'no_expected'], ['full', 'no_expected'], ['unavailable', 'not_hit']])
+	})
+
+	it('shows two effects that disagree as a known contradiction in the row and on the operation invariant, like an effect out of range', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx2', data: { parent: 'tmp:f', statement: '另一個效果。', anchors: [{ operationId: 'createToken', kind: 'effect', outcome: 'created' }], expression: { effects: [{ outcome: 'created', set: { tokenCount: { op: 'add', args: [{ noun: 'tokenCount' }, int('2')] } } }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario([{ ...ROWS[0]!, expect: { outcome: 'created', 'after.tokenCount': '1' } }]) },
+		])
+		expect((await rowStatuses(engine, ids['tmp:s']!))[0]!['after.tokenCount']![0]).toBe('conflict')
+		// invariant 錨點：讀到矛盾的值的列在範圍裡（不是求不出而排除），錨點不算依據。
+		const report = await computeCoverage(await indexOf(engine))
+		const inv = report.rows.find(row => row.nodeId === ids['tmp:inv'])!
+		expect(inv.evidence.some(item => item.kind === 'invariant_anchor')).toBe(false)
+		expect(report.findings.filter(item => item.nodeId === ids['tmp:inv'] && item.code === 'anchor.invariant_examples_empty')).toEqual([])
+	})
+
+	it('keeps the operation outcome summary of the whole Workspace when the matrix filters a Feature', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: '其他', summary: '別的。' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:otherRule', data: { parent: 'tmp:g', statement: '別的規則。' } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario() },
+		])
+		const index = await indexOf(engine)
+		const report = await computeCoverage(index)
+		const all = await traceabilityView(index, report)
+		const filtered = await traceabilityView(index, report, { feature: ids['tmp:g']! })
+		expect(filtered.summary.counted).toBe(1)
+		expect(report.summary.operationOutcomes.counts.passed).toBe(3)
+		expect(filtered.summary.operationOutcomes).toEqual(report.summary.operationOutcomes)
+		expect(filtered.operations).toEqual(all.operations)
 	})
 })

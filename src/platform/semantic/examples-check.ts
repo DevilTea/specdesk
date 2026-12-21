@@ -107,7 +107,7 @@ export type ExampleFindingDetail = Readonly<{ row?: string; rows?: readonly stri
 /** 列怎麼進 invariant 錨點的範圍（D327）：落在錨定處，或 Scenario `demonstrates` 錨點所在的 Rule、在那份 Lifecycle 上沒有位置。 */
 export type InvariantScopeVia = 'position' | 'demonstrates'
 
-/** 一列對一筆 invariant 錨點的結果：Predicate 成立、不成立、求不出、超過上限或預算、依賴的公式超出範圍。 */
+/** 一列對一筆 invariant 錨點的結果：Predicate 成立、不成立、求不出、超過上限或預算、讀到已知矛盾的值（依賴的公式超出範圍，或 `effect` 給的操作後的值超出範圍、兩筆算得不同）。 */
 export type InvariantRowStatus = 'holds' | 'violated' | 'notEvaluable' | 'incomplete' | 'outOfRange'
 
 export type InvariantRowOutcome = Readonly<{ anchor: string; predicate: string; row: string; via: InvariantScopeVia; status: InvariantRowStatus }>
@@ -163,6 +163,11 @@ export type ExamplesContext = Readonly<{
 	collectFacts?: boolean
 	/** 編譯公式和 Predicate 時換掉的定義（規格 mutation 重新檢查例子列時用，`spec-mutation.ts`）。 */
 	replace?: CompiledReplacement
+	/**
+	 * 只為覆蓋多算的結果的合成（操作的結果目標，D491 (2)）用的預算：列沒有結果欄、after 欄，validate 不合成它的結果時，覆蓋另外合成；這些求值扣這份，不扣 `budget`，
+	 * 所以 validate 和覆蓋的預算用完在同一列。用完之後這種列的結果目標算還沒檢查。沒給時不限。
+	 */
+	outcomeTargetBudget?: { remaining: number }
 }>
 
 /** 一次 validate 的求值預算（單位是一次求值或一次 match；數值是實作細節）。 */
@@ -493,6 +498,17 @@ const NO_DEFINITIONS: ReadonlySet<string> = new Set()
 /** 一次求值的 {@link DefinitionTrace}：從 `id` 沿著 `reads` 走到的定義、它們裡面算到的比較；求值沒有成功或 `id` 的值求不出時，另外帶閉包。 */
 function traceFrom(id: string, outcome: EvaluationOutcome, closure: () => readonly string[]): DefinitionTrace {
 	if (!outcome.ok) return { definitions: NO_DEFINITIONS, thresholds: new Map(), attempted: closure() }
+	// 同一組輸入的求值結果是同一個物件（`prepareEvaluation` 記下的），經過的定義也相同：每個結果算一次。
+	let byId = traceMemo.get(outcome)
+	if (!byId) traceMemo.set(outcome, byId = new Map())
+	let found = byId.get(id)
+	if (!found) byId.set(id, found = traceOf(id, outcome, closure))
+	return found
+}
+
+const traceMemo = new WeakMap<EvaluationOutcome, Map<string, DefinitionTrace>>()
+
+function traceOf(id: string, outcome: Extract<EvaluationOutcome, { ok: true }>, closure: () => readonly string[]): DefinitionTrace {
 	const edges = new Map<string, string[]>()
 	for (const read of outcome.reads ?? []) edges.set(read.from, [...(edges.get(read.from) ?? []), read.to])
 	const definitions = new Set<string>([id])
@@ -518,8 +534,11 @@ function checkResultOf(status: ExampleResultStatus): ExampleCheckResult {
 /** `unverifiable`：讀到「已表達、模型不可驗」的操作後的值；`outOfRange`：讀到 `effect` 超出範圍的操作後的值；`conflict`：讀到兩筆 `effect` 算得不同的操作後的值（D464）。 */
 type DefinitionResult = Readonly<{ value?: EvaluationValue; missing?: readonly string[]; failed?: string; incomplete?: true; unverifiable?: true; outOfRange?: true; conflict?: true }>
 
-/** 一列的一個結果的狀態（讀取和試算用，和診斷同一份判斷）。`unverifiable` 是「已表達、模型不可驗」（D455 (3)、D464 (1)）。 */
-export type ExampleResultStatus = 'consistent' | 'mismatch' | 'infeasible' | 'outOfRange' | 'notEvaluable' | 'gap' | 'incomplete' | 'unverifiable'
+/**
+ * 一列的一個結果的狀態（讀取和試算用，和診斷同一份判斷）。`unverifiable` 是「已表達、模型不可驗」（D455 (3)、D464 (1)）；`conflict` 是同一個結果的兩筆 `effect`
+ * 算得不同（`example.effect_conflict`，和 `effect_out_of_range` 的 `outOfRange` 一樣是已知矛盾的狀態）。
+ */
+export type ExampleResultStatus = 'consistent' | 'mismatch' | 'infeasible' | 'outOfRange' | 'conflict' | 'notEvaluable' | 'gap' | 'incomplete' | 'unverifiable'
 
 /**
  * 一列的求值結果（24 §1「Scenario 附上每一列的求值結果、位置」，讀取和試算用）：每個預期欄的預期值、算出的值和狀態；路徑上每個有 guard 的條件事件
@@ -552,6 +571,15 @@ function shownValue(value: unknown): string {
 	return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
 }
 
+/** 同一份索引（`world`）共用的編譯（{@link consistency}），validate 和收集事實的分開。 */
+const preparedByWorld = new WeakMap<ExpressionWorld, Readonly<{ plain: Map<string, PreparedEvaluation>; collecting: Map<string, PreparedEvaluation> }>>()
+
+function sharedPrepared(world: ExpressionWorld, collect: boolean): Map<string, PreparedEvaluation> {
+	let found = preparedByWorld.get(world)
+	if (!found) preparedByWorld.set(world, found = { plain: new Map(), collecting: new Map() })
+	return collect ? found.collecting : found.plain
+}
+
 /** 診斷碼 → 讀取和試算的狀態。 */
 const STATUS_OF: Readonly<Record<string, ExampleResultStatus>> = Object.freeze({
 	'example.mismatch': 'mismatch',
@@ -562,7 +590,7 @@ const STATUS_OF: Readonly<Record<string, ExampleResultStatus>> = Object.freeze({
 	'example.evaluation_incomplete': 'incomplete',
 	'example.model_unverifiable': 'unverifiable',
 	'example.effect_out_of_range': 'outOfRange',
-	'example.effect_conflict': 'notEvaluable',
+	'example.effect_conflict': 'conflict',
 })
 
 /** 編譯時超過上限（節點、深度、位數）的診斷碼：檢查沒有完成，不是未完成（11 §7.4，和 Rule 的 `expression.limit` 相同）。 */
@@ -621,14 +649,16 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		if (!found) tables.set(table.id, found = context.compiledTable ? context.compiledTable(table.id) : compileTableForExamples(table, world, context.lifecycleDomains))
 		return found
 	}
-	// 公式和 Predicate 各自編譯一次（一個定義的錯誤不影響其他定義）。
-	const prepared = new Map<string, PreparedEvaluation>()
+	// 公式和 Predicate 各自編譯一次（一個定義的錯誤不影響其他定義）。沒有換掉定義、沒有調小上限時，同一份索引的 Scenario 共用編譯和它記下的求值結果
+	// （validate 和覆蓋各一份：覆蓋多記比較和讀到的定義）。
+	const prepared = context.replace === undefined && context.limits === undefined ? sharedPrepared(world, collect) : new Map<string, PreparedEvaluation>()
 	const preparedOf = (id: string) => {
 		let found = prepared.get(id)
 		if (!found) prepared.set(id, found = prepareEvaluation(world, [id], { ...(context.limits ? { limits: context.limits } : {}), ...(collect ? { comparisons: true, reads: true } : {}), ...(context.replace ? { replace: context.replace } : {}) }))
 		return found
 	}
 	const budget = context.budget ?? { remaining: Number.POSITIVE_INFINITY }
+	const outcomeTargetBudget = context.outcomeTargetBudget ?? { remaining: Number.POSITIVE_INFINITY }
 
 	// 受測的操作（D464 (1)、D490 (1)）：結果怎麼合成、after 怎麼算（見檔頭）。每個 Scenario 算一次。
 	const operation = operationUnderTest(data, id => world.operation(id)).id
@@ -809,6 +839,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		// 2–3. 編譯、求值（依需要，每個定義算一次）。
 		const values = new Map<string, Promise<DefinitionResult>>()
+		/**
+		 * 只為操作的結果目標合成結果（D491 (2)，見列的最後）：validate 不做這次合成，所以求值不算「列求值到這個定義」（證據層級，D265）、不記比較（邊界覆蓋），
+		 * 扣的是 `outcomeTargetBudget`；命中的目標照記。
+		 */
+		let targetsOnly = false
+		/** `targetsOnly` 時求完值的定義（公式的值不進邊界覆蓋）。 */
+		const targetsOnlySettled = new Set<string>()
 		/** 求完值的定義（收集時讀）。 */
 		const settled = new Map<string, DefinitionResult>()
 		/** 正在求值的定義和決策表（依賴繞回自己時不再往下算：循環是 B 級，由依賴圖報，D468）。 */
@@ -821,6 +858,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** 這一列命中的主張目標、它的檢查，和每個真正求值的定義經過的目標（實際讀到值的定義和算到的比較；D455 第 (1) 點，只在收集時）。 */
 		const hits = new Set<string>()
 		const checks: ExampleTargetCheck[] = []
+		/** 這一列沒有檢查、可能經過的目標（只為結果目標的合成預算用完時）。 */
+		const uncheckedTargets: string[] = []
 		const traces = new Map<string, DefinitionTrace>()
 		/** 預期欄和路徑上的 guard 的檢查：結果（讀取和試算的狀態）在這一列的比對都做完之後才定。 */
 		const pendingChecks: { shown: Readonly<{ status: ExampleResultStatus }>; direct: readonly string[]; upstream: readonly string[]; attempted: readonly string[] }[] = []
@@ -932,12 +971,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				else if (missing.length > 0) result = { missing: [...new Set(missing)] }
 				else {
 					// 真正求值時才算「列求值到這個定義」（證據層級，D265）：缺輸入、編譯不過時不算。
-					reach(id)
-					budget.remaining -= EVALUATION_COST
+					if (targetsOnly) outcomeTargetBudget.remaining -= EVALUATION_COST
+					else {
+						reach(id)
+						budget.remaining -= EVALUATION_COST
+					}
 					const outcome = ready.evaluate(given)
 					// 超過 bedrock 的上限（例如 list 的項目數超過 `maxListItems`，`expression.evaluation_limit`）是檢查沒有完成，不是未完成（11 §7.4）。
 					result = outcome.ok ? { value: outcome.results.get(id)! } : { failed: outcome.diagnostics.map(item => item.message).join('; '), ...(outcome.diagnostics.some(item => LIMIT_CODES.includes(item.code)) ? { incomplete: true as const } : {}) }
-					if (collect && outcome.ok) for (const record of outcome.comparisons ?? []) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
+					if (collect && outcome.ok && !targetsOnly) for (const record of outcome.comparisons ?? []) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
 					if (collect && (moment === finalCount || !traces.has(id))) {
 						// 命中、經過的只算實際讀到值的定義（`if` 沒走到的一邊不算）；中途失敗時還沒算到的算求不出值。
 						const trace = traceFrom(id, outcome, () => definitionKeysOf(id))
@@ -948,6 +990,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				}
 			}
 			if (moment === finalCount || !settled.has(id)) settled.set(id, result)
+			if (targetsOnly) targetsOnlySettled.add(id)
 			return result
 		}
 		const nounNames = (ids: readonly string[]) => ids.map(id => world.keyOf(id) ?? id).join(', ')
@@ -1232,9 +1275,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				literals[compiledName(column.id)] = literalFor(column.type, value as StoredValue) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
 			}
 			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give`, inputs: missing }
-			if (collect && !tableValues.has(table.id)) tableValues.set(table.id, rawValues)
-			reachedRules.add(table.rule)
-			budget.remaining -= EVALUATION_COST
+			if (collect && !targetsOnly && !tableValues.has(table.id)) tableValues.set(table.id, rawValues)
+			if (targetsOnly) outcomeTargetBudget.remaining -= EVALUATION_COST
+			else {
+				reachedRules.add(table.rule)
+				budget.remaining -= EVALUATION_COST
+			}
 			const matched = matchDecisionTable(check.compiled.handle, literals as never)
 			if (!matched.success) {
 				const infeasible = matched.diagnostics.flatMap(item => Array.isArray(item.details?.infeasible) ? item.details.infeasible as string[] : [])
@@ -1537,7 +1583,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			// 讀到兩筆 `effect` 算得不同的操作後的值：已知矛盾在 `effect` 上（D464 (2)）。
 			if (result.conflict) {
-				invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: row.id, via: 'position', status: 'notEvaluable' })
+				// 和超出範圍一樣是已知矛盾，不是求不出而排除（D355）：錨點不算依據。
+				invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: row.id, via: 'position', status: 'outOfRange' })
 				reportConflict([...afterEffects.values()].flat().join('\u0000'), rowAt, result.failed!, { layer: 'operation', ...(operation === undefined ? {} : { operation }) })
 				continue
 			}
@@ -1564,8 +1611,16 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		// 操作的結果目標（D491 (2)）：列的受測的操作是這個操作、算出的結果是它就命中；模型算不出的結果（外部系統、事件不可用決定的）看列的結果欄。結果欄不符時預期
 		// 和算出的結果都是直接的目標（比照 D476 (C)）；求不出結果時，結果欄預期的那個結果算求不出。
-		if (collect && tested && operation !== undefined) {
+		if (collect && tested && operation !== undefined && outcomeMemo === undefined && outcomeTargetBudget.remaining <= 0) {
+			// 只為結果目標的合成預算用完：這一列可能給任何一個結果，結果的合成可能經過的目標都算還沒檢查。
+			for (const item of outcomes) uncheckedTargets.push(exampleTargetKey.operationOutcome(operation, item.id))
+			uncheckedTargets.push(...operationTargetKeys())
+		}
+		else if (collect && tested && operation !== undefined) {
+			// validate 已經為結果欄、after 欄或 invariant 合成過就用那一次；沒有時只為目標合成（`targetsOnly`）。
+			targetsOnly = outcomeMemo === undefined
 			const computed = await actualOutcome()
+			targetsOnly = false
 			const target = (id: string) => exampleTargetKey.operationOutcome(operation, id)
 			const expected = typeof expectedOutcome === 'string' && outcomes.some(item => item.id === expectedOutcome) ? expectedOutcome : undefined
 			if (expected !== undefined && givenElsewhere.has(expected) && expected !== computed.id) {
@@ -1580,10 +1635,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		if (collect) {
 			const formulas = new Map<string, ExampleValue>()
-			for (const [id, result] of settled) if (result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
+			for (const [id, result] of settled) if (!targetsOnlySettled.has(id) && result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
 			rowFacts.push({ row: row.id, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
 			for (const pending of pendingChecks) checks.push({ result: checkResultOf(pending.shown.status), direct: pending.direct, upstream: pending.upstream, attempted: pending.attempted })
-			rowTargets.push({ row: row.id, hits: [...hits], checks })
+			rowTargets.push({ row: row.id, hits: [...hits], checks, ...(uncheckedTargets.length > 0 ? { unchecked: [...new Set(uncheckedTargets)] } : {}) })
 		}
 		finish()
 	}

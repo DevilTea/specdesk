@@ -700,6 +700,9 @@ export function evaluateDefinitions(world: ExpressionWorld, ids: readonly string
 /**
  * 編譯一次、對很多組輸入求值（例子表的每一列，W-03f）：{@link evaluateDefinitions} 拆成編譯和求值兩步，結果相同。`nouns` 是閉包讀值的名詞（求值要給的
  * 輸入；只當公式型別的名詞不在裡面，D468）。閉包有解析不到的引用、或定義本身有錯時回傳診斷。
+ *
+ * 求值是輸入的純函式：同一組輸入的結果記下來，同一份編譯再遇到時直接用（最多 {@link EVALUATION_MEMO_MAX} 組）。例子表的列大多只差在定義沒讀的欄位，
+ * 一個 Predicate 讀的名詞的組合遠比列少；結果的合成（D463 (3)）每一列都要算全部錨點的 Predicate，靠這個不重算（PR #296 review）。
  */
 export type PreparedEvaluation =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
@@ -713,7 +716,17 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
+	const memo = new Map<string, EvaluationOutcome>()
 	const evaluate = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
+		const key = memoKey(inputs)
+		let found = memo.get(key)
+		if (!found) {
+			found = evaluateInputs(inputs)
+			if (memo.size < EVALUATION_MEMO_MAX) memo.set(key, found)
+		}
+		return found
+	}
+	const evaluateInputs = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
@@ -746,6 +759,14 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		return { ok: true, results, ...(comparisons ? { comparisons } : {}), ...(reads ? { reads } : {}) }
 	}
 	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, evaluate }
+}
+
+/** 一份編譯最多記幾組輸入的求值結果（{@link prepareEvaluation}）。 */
+const EVALUATION_MEMO_MAX = 1024
+
+/** 一組求值輸入的 key：照 key 排序，沒有值（`undefined`）和沒給分開。 */
+function memoKey(inputs: Readonly<Record<string, unknown>>): string {
+	return JSON.stringify(Object.keys(inputs).sort().map(name => [name, inputs[name] === undefined ? 0 : 1, inputs[name] ?? null]))
 }
 
 /** 求值的輸入（以名詞、輸出 ID 或 {@link stateInputKey} 為 key，照 JSON Schema 寫）換成編譯後的名稱（{@link prepareEvaluation}、{@link prepareEffect} 共用）。 */

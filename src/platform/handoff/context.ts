@@ -4,10 +4,11 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { diagnosticMatchKeyIn } from '../derived-index/validate'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
-import { computeCoverage, exampleTargetGaps, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
+import { computeCoverage, exampleTargetGaps, operationOutcomeGaps, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
 import type { CoverageGapKind } from '../workspace/settings'
 import { summarizeNormalization, type NormalizationSummary } from '../semantic/normalization'
 import { FragmentDisplay } from '../semantic/fragment-display'
+import { anchorsOf, isOperationAnchor } from '../semantic/anchors'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
 import type { StoredDecisionTable } from '../semantic/decision-table'
 import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
@@ -402,8 +403,12 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 
 	const coverageInput = { policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true || input.blockingCoverageGaps?.has('testBasis') === true }
 	const coverage = await coverageWithDecisions({ index, ...coverageInput })
-	// D455 的目標缺口設定成擋 G2 時（D472）才列進 `readiness`；base 上也照同樣的規則算，`preExisting` 才比得出來（D459）。
-	const withTargetGaps = (report: Awaited<ReturnType<typeof coverageWithDecisions>>): Pick<CoverageReport, 'gaps' | 'findings'> => input.blockingCoverageGaps?.has('exampleTargets') === true ? { gaps: [...report.gaps, ...exampleTargetGaps(report.rows, true)], findings: report.findings } : report
+	// D455 的目標缺口設定成擋 G2 時（D472）才列進 `readiness`；base 上也照同樣的規則算，`preExisting` 才比得出來（D459）。操作的結果目標的缺口一樣（D492 (2)）：
+	// 範圍內的 Rule 錨定的操作。交接以 API operation 為範圍（D463 (5)）還沒有實作，實作時加上它找到的語意操作。
+	const scopeOperations: ReadonlySet<string> = new Set(expansion.nodes.filter(node => node.kind === 'rule').flatMap(node => anchorsOf(dataOf(node.id)).filter(isOperationAnchor).map(anchor => anchor.operationId)))
+	const withTargetGaps = (report: Awaited<ReturnType<typeof coverageWithDecisions>>): Pick<CoverageReport, 'gaps' | 'findings'> => input.blockingCoverageGaps?.has('exampleTargets') === true
+		? { gaps: [...report.gaps, ...exampleTargetGaps(report.rows, true), ...operationOutcomeGaps(report.operations.filter(operation => scopeOperations.has(operation.nodeId)), true)], findings: report.findings }
+		: report
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {
@@ -482,6 +487,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 		diagnosticMatchKey: diagnosticMatchKeyIn(index),
 		...(input.settingsUnreadable === undefined ? {} : { settingsUnreadable: input.settingsUnreadable }),
 		coverage: withTargetGaps(coverage),
+		scopeOperations,
 		threads,
 		waivers: { evaluator: waiverEvaluator(index, input.policy), contradictions: knownContradictionsIn(diagnostics) },
 		...(base === undefined ? {} : { base }),

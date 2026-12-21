@@ -2697,7 +2697,7 @@
       "targetPassedUpstream": "經過它的預期值一致",
       "targetInconclusive": "無法判斷：有關的列不符，看不出是不是它錯",
       "targetSuggestions": "建議的例子列 {count} 列（預期的值要照需求填）",
-      "operationsSummary": "操作的結果目標：{operations} 個操作 · {counts} · 沒有列命中的結果 {gaps} 個",
+      "operationsSummary": "操作的結果目標：{operations} 個操作 · {counts} · 缺口 {gaps} 個（結果沒有預期相符而且通過的列） | 操作的結果目標：{operations} 個操作 · {counts} · 缺口 {gaps} 個（結果沒有預期相符而且通過的列）",
       "operationOutcomePassed": "列算出的結果和結果欄一致",
       "operationOutcomeNoExpected": "有列命中，但沒有結果欄",
       "operationOutcomeGap": "覆蓋缺口"
@@ -2962,6 +2962,7 @@
         "mismatch": "矛盾",
         "infeasible": "不可能的組合",
         "outOfRange": "超出範圍",
+        "conflict": "效果互相矛盾",
         "notEvaluable": "算不出來",
         "gap": "沒有列回答",
         "incomplete": "沒有算完",

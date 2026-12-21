@@ -322,7 +322,7 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		located.push({ kind: 'effect', path: effect.path, ...(found ? { key: found.outcome.key, operationId: found.operation } : {}), outcome: effect.outcome, effect: effect.index, direct: key, attempts: [key] })
 	}
 	const counts = emptyTargetCounts()
-	const perRow = new Map<string, { ref: RowRef; best?: ExampleTargetRowResult }>()
+	const perRow = new Map<number, { ref: RowRef; best?: ExampleTargetRowResult }>()
 	const targets = located.map(({ direct, attempts, ...target }): ExampleTarget => {
 		// 證明走不到的分支沒有列命中得了：沒有做完、沒有檢查的計算不算進它。
 		const unreachable = target.kind === 'decision_branch' && options.unreachableBranches?.has(target.branch!) === true
@@ -353,9 +353,9 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 	}
 }
 
-function perRowEntry(perRow: Map<string, { ref: RowRef; best?: ExampleTargetRowResult }>, ref: RowRef): { ref: RowRef; best?: ExampleTargetRowResult } {
-	const key = `${ref.scenarioId}\u0000${ref.row}`
-	let entry = perRow.get(key)
-	if (!entry) perRow.set(key, entry = { ref })
+/** 列依 `order` 認（每一列在索引裡只有一個 `order`）。 */
+function perRowEntry(perRow: Map<number, { ref: RowRef; best?: ExampleTargetRowResult }>, ref: RowRef): { ref: RowRef; best?: ExampleTargetRowResult } {
+	let entry = perRow.get(ref.order)
+	if (!entry) perRow.set(ref.order, entry = { ref })
 	return entry
 }

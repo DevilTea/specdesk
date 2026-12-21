@@ -568,7 +568,7 @@ async function checkScenarioExamples(resource: IndexedResource, index: DerivedIn
  * 求值預算（設計第三版 §3.11）。`options.invariants` 加上連到 Predicate 的 invariant 錨點（W-03g1，validate 和覆蓋），`options.collectFacts` 收集每一列算到的
  * 比較和值（覆蓋的邊界覆蓋），`options.budget` 是呼叫端自己的一份預算（覆蓋的一次計算）。
  */
-export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}, options: Readonly<{ invariants?: boolean; collectFacts?: boolean; budget?: { remaining: number } }> = {}): ExamplesContext {
+export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}, options: Readonly<{ invariants?: boolean; collectFacts?: boolean; budget?: { remaining: number }; outcomeTargetBudget?: { remaining: number } }> = {}): ExamplesContext {
 	const world = indexWorld(index)
 	const lifecycleDomains = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
 	// 一次 validate 共用一份預算（`context.run`）；試算、讀取沒有 `run`，每次一份。
@@ -580,6 +580,7 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 	return {
 		...(options.invariants ? { invariants: indexInvariantAnchors(index) } : {}),
 		...(options.collectFacts ? { collectFacts: true } : {}),
+		...(options.outcomeTargetBudget ? { outcomeTargetBudget: options.outcomeTargetBudget } : {}),
 		world,
 		lifecycles: indexExampleLifecycles(index),
 		lifecycleDomains,

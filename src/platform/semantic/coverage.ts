@@ -259,13 +259,14 @@ export type CoverageFinding = Readonly<{
 /**
  * 覆蓋缺口（D265、D276 的第四種診斷；21 §4 的 E 級，D472）。`blocking` 照 Workspace 設定（{@link CoverageOptions.gapsBlock}），預設不擋。
  * `coverage.no_evidence` 是測試依據的缺口（沒有依據的 Rule）；`coverage.example_target` 是 D455 的目標缺口（{@link exampleTargetGaps}），`path` 是
- * 目標在 Rule 檔案裡的位置，覆蓋報告的 `gaps` 不列，只有設定成擋 G2 時交接的 `readiness` 才列。
+ * 目標在 Rule 檔案裡的位置，覆蓋報告的 `gaps` 不列，只有設定成擋 G2 時交接的 `readiness` 才列；操作的結果目標的缺口（{@link operationOutcomeGaps}，D492 (2)）同一個
+ * 診斷碼，節點是操作（`nodeKind: 'operation'`），位置是結果在操作檔案裡的位置。
  */
 export type CoverageGap = Readonly<{
 	category: 'coverage_gap'
 	code: 'coverage.no_evidence' | 'coverage.example_target'
 	nodeId: string
-	nodeKind: 'rule'
+	nodeKind: 'rule' | 'operation'
 	file: string
 	blocking: boolean
 	message: string
@@ -296,8 +297,26 @@ export function exampleTargetGaps(rows: readonly Pick<CoverageRow, 'nodeId' | 'n
 }
 
 /**
- * 操作的一個結果目標（11 §6〔共識：D491 (2)〕）：`outcome` 是結果 ID，`path` 是它在操作檔案裡的位置。結果照 D455 分：沒命中（`not_hit`，覆蓋缺口）、還沒檢查
+ * 操作的結果目標的缺口（D492 (1)、(2)）：每個操作的每個結果，結果在 {@link EXAMPLE_TARGET_GAP_RESULTS} 裡時一筆，診斷碼和 Rule 的目標缺口相同
+ * （`coverage.example_target`），節點是操作，位置是結果在操作檔案裡的位置。交接在 `handoff.blockingCoverageGaps` 列了 `exampleTargets` 時用（範圍內的 Rule 錨定的操作）。
+ */
+export function operationOutcomeGaps(operations: readonly Pick<CoverageOperationRow, 'nodeId' | 'file' | 'outcomes'>[], blocking: boolean): readonly CoverageGap[] {
+	return operations.flatMap(operation => operation.outcomes.filter(target => EXAMPLE_TARGET_GAP_RESULTS.has(target.result)).map((target): CoverageGap => ({
+		category: 'coverage_gap',
+		code: 'coverage.example_target',
+		nodeId: operation.nodeId,
+		nodeKind: 'operation',
+		file: operation.file,
+		blocking,
+		path: target.path,
+		message: `The outcome ${target.key} at ${target.path} of the operation ${operation.nodeId} has no example row that tests the operation and expects this outcome in a passing outcome column (result: ${target.result}; 11 §6, D491, D492).`,
+	})))
+}
+
+/**
+ * 操作的一個結果目標（11 §6〔共識：D491 (2)〕）：`outcome` 是結果 ID，`path` 是它在操作檔案裡的位置。結果照 D455 分：沒命中（`not_hit`）、還沒檢查
  * （`unchecked`，求值預算跳過的列可能給它）、命中了但缺結果欄（`no_expected`）、求不出（`not_evaluable`）、不符（`mismatch`）、通過（`passed`）。
+ * 缺口和 Rule 上的目標相同（D492 (1)）：結果在 {@link EXAMPLE_TARGET_GAP_RESULTS} 裡的都是（{@link operationOutcomeGaps}）。
  * `scenarios` 是有關的 Scenario（照檔案順序），和 Rule 的目標同一個形狀。
  */
 export type OperationOutcomeTarget = Readonly<{ outcome: string; key: string; kind: 'success' | 'failure'; source?: 'environment'; path: string; result: ExampleTargetResult; scenarios: readonly ExampleTargetScenario[] }>
@@ -305,14 +324,16 @@ export type OperationOutcomeTarget = Readonly<{ outcome: string; key: string; ki
 /** 一個沒有軟刪除的操作的結果目標（D491 (2)）：照結果在 `outcomes` 的順序；`counts` 是依結果分別數的目標數。 */
 export type CoverageOperationRow = Readonly<{ nodeId: string; nodeKind: 'operation'; key: string; file: string; outcomes: readonly OperationOutcomeTarget[]; counts: ExampleTargetCounts }>
 
-/** 操作的結果目標的摘要：操作數、依結果分別數的目標數，和沒有列命中的目標數（覆蓋缺口，D472 的 E 級）。 */
+/** 操作的結果目標的摘要：操作數、依結果分別數的目標數，和缺口數（結果沒有「預期相符而且通過」的列，D492 (1)；D472 的 E 級）。 */
 export type OperationOutcomeSummary = Readonly<{ operations: number; counts: ExampleTargetCounts; gaps: number }>
 
 /** 一組操作的 {@link OperationOutcomeSummary}。 */
 export function summarizeOperationOutcomes(operations: readonly Pick<CoverageOperationRow, 'counts'>[]): OperationOutcomeSummary {
 	const counts = emptyTargetCounts()
 	for (const operation of operations) for (const [result, count] of Object.entries(operation.counts) as [ExampleTargetResult, number][]) counts[result] += count
-	return { operations: operations.length, counts, gaps: counts.not_hit }
+	let gaps = 0
+	for (const result of EXAMPLE_TARGET_GAP_RESULTS) gaps += counts[result]
+	return { operations: operations.length, counts, gaps }
 }
 
 /** 依最強層級分別數的已覆蓋的 Rule（D451 第 (6) 點）：四個層級都列出，沒有的是 0。 */
@@ -695,7 +716,8 @@ type WorkspaceExamples = Readonly<{
  * 大小的求值預算（設計第三版 §3.11）。同一個 ID 有好幾份 Scenario 檔時用第一份。
  */
 async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE_BUDGET): Promise<WorkspaceExamples> {
-	const context = indexExamplesContext(index, {}, { invariants: true, collectFacts: true, budget: { remaining: budget } })
+	// 只為操作的結果目標合成結果（D491 (2)）另外一份同樣大小的預算，validate 和這裡的 `budget` 用完在同一列。
+	const context = indexExamplesContext(index, {}, { invariants: true, collectFacts: true, budget: { remaining: budget }, outcomeTargetBudget: { remaining: budget } })
 	// 和 validate 跑同樣的 Scenario 檔、同樣的順序（同一個 ID 有好幾份檔案時每一份都跑），預算用完的位置才相同；結果用每個 ID 的第一份。
 	const scenarios = new Map<string, ExamplesAnalysis>()
 	const analyses: ExamplesAnalysis[] = []

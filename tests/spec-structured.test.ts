@@ -189,7 +189,7 @@ describe('Lifecycle diagrams (P1-26, 11 §7.5)', () => {
 
 // 伺服器的型別多一個值，這裡少列就過不了型別檢查（`Record<型別, true>` 要每個值都有）。
 const all = <T extends string>(values: Record<T, true>): readonly string[] => Object.keys(values)
-const EXAMPLE_STATUSES = all<ExampleResultStatus>({ consistent: true, mismatch: true, infeasible: true, outOfRange: true, notEvaluable: true, gap: true, incomplete: true, unverifiable: true })
+const EXAMPLE_STATUSES = all<ExampleResultStatus>({ consistent: true, mismatch: true, infeasible: true, outOfRange: true, conflict: true, notEvaluable: true, gap: true, incomplete: true, unverifiable: true })
 const CLAIMS = all<ClaimCheck['claim']>({ range: true, defined: true, property: true })
 const CLAIM_STATUSES = all<ClaimCheck['status']>({ proved: true, sampled: true, counterexample: true, vacuous: true, incomplete: true })
 const ANALYSIS_STATUSES = all<DecisionTableAnalysisView['status']>({ complete: true, fallback: true, incomplete: true })

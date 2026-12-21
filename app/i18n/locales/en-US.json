@@ -2697,7 +2697,7 @@
       "targetPassedUpstream": "Expected values through it match",
       "targetInconclusive": "Inconclusive: a related row mismatches, so whether this one is wrong cannot be told",
       "targetSuggestions": "Suggested example rows: {count} (fill in the expected values from the requirement)",
-      "operationsSummary": "Operation outcome targets: {operations} operations · {counts} · outcomes no row hits: {gaps}",
+      "operationsSummary": "Operation outcome targets: {operations} operation · {counts} · gaps (outcomes without a passing row): {gaps} | Operation outcome targets: {operations} operations · {counts} · gaps (outcomes without a passing row): {gaps}",
       "operationOutcomePassed": "The computed outcome matches the outcome column",
       "operationOutcomeNoExpected": "Rows hit it, but none has an outcome column",
       "operationOutcomeGap": "coverage gap"
@@ -2962,6 +2962,7 @@
         "mismatch": "Mismatch",
         "infeasible": "Impossible combination",
         "outOfRange": "Out of range",
+        "conflict": "Effects disagree",
         "notEvaluable": "Cannot be evaluated",
         "gap": "No row answers",
         "incomplete": "Not finished",

@@ -26,7 +26,7 @@ import type { SpecSource } from '../../utils/spec-view'
  * - 只顯示現在這個篩選讀到的列：換篩選時不留著上一個篩選的列，後面幾頁只接在同一輪、同一個 commit 的第一頁後面。
  * - **範例的目標、命中和斷言**（D455 第 (1) 點）：依據欄底下另外列這條規則的主張目標依結果分別幾個，沒有任何目標時寫「只有文字」；每個目標的結果和有關的情境列在
  *   「檢查的細節」裡。只是報告，不改變這一列算不算有依據。
- * - **操作的結果目標**（D491 (2)）：摘要下面列整個 Workspace 的操作的結果目標依結果分別幾個、幾個沒有列命中（覆蓋缺口），展開後每個操作的每個結果一行。
+ * - **操作的結果目標**（D491 (2)、D492 (1)）：摘要下面列整個 Workspace 的操作的結果目標依結果分別幾個、幾個是缺口（沒有預期相符而且通過的列，和 Rule 的目標同一組結果），展開後每個操作的每個結果一行，缺口標出來。
  *   操作不屬於 Feature，篩選 Feature 時照樣列全部。
  */
 const props = defineProps<{
@@ -165,6 +165,8 @@ function targetScenarios(target: Pick<TraceabilityExampleTarget, 'scenarios'>): 
 		}),
 	}))
 }
+/** 目標的缺口算哪幾種結果（和 `coverage.ts` 的 `EXAMPLE_TARGET_GAP_RESULTS` 相同；操作的結果目標照 D492 (1)）。 */
+const TARGET_GAP_RESULTS: ReadonlySet<string> = new Set(['not_hit', 'no_expected', 'not_evaluable', 'inconclusive', 'mismatch'])
 /** 操作的一個結果目標的結果：通過時寫實際檢查了什麼（列算出的結果和結果欄一致，D265），其他照結果。 */
 const outcomeResultLabel = (outcome: TraceabilityOperationRow['outcomes'][number]): string => outcome.result === 'passed' ? t('spec.matrix.operationOutcomePassed') : outcome.result === 'no_expected' ? t('spec.matrix.operationOutcomeNoExpected') : label('spec.targetResult', outcome.result)
 /** 沒命中的門檻：同一條 Rule 的邊界覆蓋診斷裡建議的例子列數（目標只指向那一筆，不另外帶一份）。 */
@@ -277,7 +279,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
         data-spec-matrix-operations
       >
         <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
-          {{ t('spec.matrix.operationsSummary', { operations: view.workspace.operationOutcomes.operations, counts: targetCounts(view.workspace.operationOutcomes.counts) || t('spec.matrix.targetsNone'), gaps: view.workspace.operationOutcomes.gaps }) }}
+          {{ t('spec.matrix.operationsSummary', { operations: view.workspace.operationOutcomes.operations, counts: targetCounts(view.workspace.operationOutcomes.counts) || t('spec.matrix.targetsNone'), gaps: view.workspace.operationOutcomes.gaps }, view.workspace.operationOutcomes.operations) }}
         </summary>
         <ul class="mt-2 space-y-2 text-xs text-muted">
           <li
@@ -306,7 +308,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
                   <span><code
                     class="font-mono"
                     translate="no"
-                  >{{ outcome.key }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ outcomeResultLabel(outcome) }}</span><template v-if="outcome.result === 'not_hit'">{{ t('spec.matrix.targetResultSeparator') }}{{ t('spec.matrix.operationOutcomeGap') }}</template></span>
+                  >{{ outcome.key }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ outcomeResultLabel(outcome) }}</span><template v-if="TARGET_GAP_RESULTS.has(outcome.result)">{{ t('spec.matrix.targetResultSeparator') }}{{ t('spec.matrix.operationOutcomeGap') }}</template></span>
                 </span>
                 <span
                   v-for="group in targetScenarios(outcome)"
