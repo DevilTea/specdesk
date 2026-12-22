@@ -329,7 +329,7 @@ describe('the premise: replaced outcomes and reachable states (D495 (1))', () =>
 		])
 		const found = conclusions(await validate(engine))
 		expect(found.map(item => [item.kind, item.code, item.path])).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', '/outcomes/0']])
-		expect(found[0]!.message).toContain('no decision table decides')
+		expect(found[0]!.message).toContain('the decision table sizeTable has no single answer for some inputs (no rule answers them)')
 	})
 
 	it('computes the outputs of a decision table the premise reads, so a counterexample is real (D468)', async () => {
@@ -341,7 +341,7 @@ describe('the premise: replaced outcomes and reachable states (D495 (1))', () =>
 			] } } },
 			{ op: 'create', kind: 'operation', alias: 'tmp:enter', data: { key: 'enter', title: '進入', outcomes: [outcome('entered', 'success', { changes: ['tokenCount'] }), outcome('denied', 'failure')] } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:f', statement: '只有 VIP。', anchors: [{ operationId: 'enter', kind: 'condition' }], decisionTable: { key: 'enterTable', inputs: [{ output: 'levelTable.vip' }], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
-				{ key: 'no', when: { 'levelTable.vip': false }, then: { result: 'denied' } },
+				{ key: 'no', when: { 'levelTable.vip': false }, then: { result: 'denied' } }, { key: 'yes', when: { 'levelTable.vip': true }, then: { result: 'entered' } },
 			] } } },
 		]
 		const tier = (value: string) => ({ op: 'eq', args: [{ noun: 'memberTier' }, { literal: { type: 'enum', value } }] })

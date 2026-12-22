@@ -13,6 +13,7 @@ import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -199,6 +200,16 @@ describe('an invariant reading a value a decision table output determines (D468)
 		expect(await verdict(engine, ids['tmp:inv']!)).toMatchObject({ status: 'skipped', reason: 'state' })
 	})
 
+	it('takes a noun with a definition by its definition, even when the outcome lists it in its changes', async () => {
+		// changes 列了由定義算出的名詞（effect 不能寫它，D468）：值照定義，定義讀的 memberTier 沒有改，操作後不變。直接讀、經過表讀都一樣。
+		const isGold: readonly SemanticOperation[] = [{ op: 'create', kind: 'rule', alias: 'tmp:g', data: { parent: 'tmp:f', statement: 'gold。', expression: { predicates: { goldTier: { predicate: tier('gold') } } } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:isGold', data: noun('isGold', { type: 'boolean' }, { definedBy: { predicate: 'goldTier' } }) }]
+		for (const [changed, reads, extra] of [['isVip', { noun: 'isVip' }, [LEVEL, IS_VIP]], ['isVip', { output: 'vipTable.yes' }, [LEVEL, IS_VIP, echo('vipTable', 'isVip', 'isVip')]], ['isGold', { output: 'goldTable.yes' }, [...isGold, echo('goldTable', 'isGold', 'isGold')]]] as const) {
+			const { engine, ids } = await workspace([...extra, operation('touch', [outcome('done', 'success', { changes: [changed] })]), invariant('tmp:inv', 'touch', 'done', is(reads, true))])
+			expect(await verdict(engine, ids['tmp:inv']!)).toEqual({ status: 'proved' })
+		}
+	})
+
 	it('ignores a noun it only reads as a type: its value is not read', async () => {
 		// cnt 的型別照 otherCount 寫，值是 tokenCount；otherCount 在 changes 裡、沒有 effect，不影響：操作後 cnt 是 0，違反「至少 1」。
 		const { engine, ids } = await workspace([
@@ -262,11 +273,11 @@ describe('replacing outcomes when events are unavailable (D463 (3), D493 (2), D4
 		expect(await kinds((await go(...pair('go', 'ok', state('tmp:lamp', 'on')))).engine)).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', '/outcomes/0']])
 		const atLeastOne = { op: 'gte', args: [{ noun: 'tokenCount' }, int('1')] }
 		expect(await kinds((await go(effect('tmp:a', 'go', 'ok', { tokenCount: int('0') }), invariant('tmp:inv', 'go', 'ok', atLeastOne))).engine)).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant', '/anchors/0']])
-		// 確定的部分沒有反例：不能升到證明，也不是 vacuous（前提在確定的部分永遠不成立時，求不出的部分還沒查）。
+		// 確定的部分沒有反例：不能升到證明。Predicate 在任何輸入都不成立時，求不出的部分也不會發生，是 vacuous。
 		const keeps = await go(effect('tmp:a', 'go', 'ok', { tokenCount: int('1') }), invariant('tmp:inv', 'go', 'ok', atLeastOne))
 		expect(await verdict(keeps.engine, keeps.ids['tmp:inv']!)).toMatchObject({ status: 'incomplete' })
 		const vacuous = await go(effect('tmp:a', 'go', 'ok', { tokenCount: int('1') }), invariant('tmp:inv', 'go', 'ok', { op: 'gt', args: [{ noun: 'tokenCount' }, int('20')] }))
-		expect(await kinds(vacuous.engine)).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete', '/anchors/0']])
+		expect(await kinds(vacuous.engine)).toEqual([['unfinished', 'anchor.invariant_vacuous', '/anchors/0']])
 	})
 
 	it('checks an invariant in the certain part when the effects agree there', async () => {
@@ -413,7 +424,7 @@ describe('decision table outputs the premise reads (D468)', () => {
 	const enter = (tables: readonly SemanticOperation[], output: string) => workspace([...tables,
 		operation('enter', [outcome('entered', 'success', { changes: ['tokenCount'] }), outcome('denied', 'failure')]),
 		{ op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:f', statement: '只有允許的。', anchors: [{ operationId: 'enter', kind: 'condition' }], decisionTable: { key: 'enterTable', inputs: [output], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
-			{ key: 'no', when: { [output]: false }, then: { result: 'denied' } }] } } },
+			{ key: 'no', when: { [output]: false }, then: { result: 'denied' } }, { key: 'yes', when: { [output]: true }, then: { result: 'entered' } }] } } },
 		...pair('enter', 'entered', tier('basic'))])
 
 	it('follows a table that reads another table', async () => {
@@ -443,7 +454,7 @@ describe('decision table outputs the premise reads (D468)', () => {
 
 describe('nouns a decision table output determines, in the premise and the effects (D468)', () => {
 	const enter = (extra: readonly SemanticOperation[], condition: unknown) => workspace([LEVEL, IS_VIP, operation('enter', [outcome('entered', 'success', { changes: ['tokenCount'] }), outcome('denied', 'failure')]), ...extra, ...pair('enter', 'entered', condition)])
-	const gate: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:f', statement: '只有 VIP。', anchors: [{ operationId: 'enter', kind: 'condition' }], decisionTable: { key: 'enterTable', inputs: ['isVip'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'no', when: { isVip: false }, then: { result: 'denied' } }] } } }
+	const gate: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:f', statement: '只有 VIP。', anchors: [{ operationId: 'enter', kind: 'condition' }], decisionTable: { key: 'enterTable', inputs: ['isVip'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'no', when: { isVip: false }, then: { result: 'denied' } }, { key: 'yes', when: { isVip: true }, then: { result: 'entered' } }] } } }
 
 	it('computes the noun by the table in the condition table and in the effects', async () => {
 		// basic 時 isVip 是 false：選不到 entered。gold 時選得到。
@@ -723,7 +734,7 @@ describe('decision table inputs without a single answer (D468, D495 (1); PR #299
 			expect(await kinds((await buy(target, rank(sure), table)).engine)).toEqual([['knownContradiction', 'effect.conflict', path]])
 		}
 		// 更前面的 closed 已經擋掉 gold：表在那裡的矛盾不影響。
-		const closed: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:c', data: { parent: 'tmp:f', statement: '關門。', anchors: [{ operationId: 'buy', kind: 'condition' }], decisionTable: { key: 'closing', inputs: ['rank'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'g', when: { rank: 'gold' }, then: { result: 'closed' } }] } } }
+		const closed: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:c', data: { parent: 'tmp:f', statement: '關門。', anchors: [{ operationId: 'buy', kind: 'condition' }], decisionTable: { key: 'closing', inputs: ['rank'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'g', when: { rank: 'gold' }, then: { result: 'closed' } }, { key: 'o', when: { rank: ['silver', 'basic'] }, then: { result: 'small' } }] } } }
 		expect(await kinds((await buy('denied', rank('gold'), table, closed)).engine)).toEqual([])
 		// 另一條 Rule 在 gold 確定給 denied：不論表是 small 或 denied，結果都是 denied。
 		const also: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:d', data: { parent: 'tmp:f', statement: 'gold 拒絕。', anchors: [{ operationId: 'buy', kind: 'condition', outcome: 'denied', predicate: 'notGold' }], expression: { predicates: { notGold: { predicate: { op: 'not', args: [rank('gold')] } } } } } }
@@ -823,5 +834,174 @@ describe('claims that stay unproved or incomplete (PR #299 fourth review)', () =
 		expect(await go('ok', at('b', 's3'))).toEqual([['knownContradiction', 'effect.conflict', '/outcomes/0']])
 		expect(await go('no', at('a', 's0'))).toEqual([])
 		expect(await go('no', at('a', 's3'))).toEqual([['knownContradiction', 'effect.conflict', '/outcomes/1']])
+	})
+})
+
+describe('inputs a table that gives the outcome leaves unanswered (D463 (3), D495 (1), D388)', () => {
+	const RANKS = ['gold', 'silver', 'basic'] as const
+	const RANK: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:rank', data: noun('rank', { type: 'enum', values: [...RANKS] }) }
+	const FLAG: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:flag', data: noun('flag', { type: 'boolean' }) }
+	const rank = (value: string) => ({ op: 'eq', args: [{ noun: 'rank' }, { literal: { type: 'enum', value } }] })
+	const ACT = operation('act', [outcome('closed', 'failure', { changes: ['tokenCount'] }), outcome('entered', 'success', { changes: ['tokenCount'] }), outcome('denied', 'failure', { changes: ['tokenCount'] }), outcome('late', 'failure', { changes: ['tokenCount'] })])
+	/** 給結果的表：每列是（rank、結果）。 */
+	const table = (alias: string, rows: readonly (readonly [string, string])[], extra: Readonly<Record<string, unknown>> = {}): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: 'tmp:f', statement: `${alias} 的表。`, anchors: [{ operationId: 'act', kind: 'condition' }], decisionTable: { key: alias, inputs: ['rank'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: rows.map(([value, result], at) => ({ key: `r${'abcdef'[at]}`, when: { rank: value }, then: { result } })), ...extra } } })
+	/** gold 進得去、basic 拒絕；silver 沒有寫。 */
+	const ENTRY = table('entry', [['gold', 'entered'], ['basic', 'denied']])
+	const condition = (alias: string, target: string, predicate: unknown): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: 'tmp:f', statement: `${alias} 的條件。`, anchors: [{ operationId: 'act', kind: 'condition', outcome: target, predicate: alias }], expression: { predicates: { [alias]: { predicate } } } } })
+	const flagOn = (target: string) => condition('flagOn', target, is({ noun: 'flag' }, true))
+	const act = (...rules: readonly SemanticOperation[]) => workspace([RANK, FLAG, ACT, ...rules])
+	const incomplete = (at: number) => [['checkIncomplete', 'effect.conflict_check_incomplete', `/outcomes/${at}`]]
+	const conflict = (at: number) => [['knownContradiction', 'effect.conflict', `/outcomes/${at}`]]
+	const atLeastOne = { op: 'gte', args: [{ noun: 'tokenCount' }, int('1')] }
+	const keeps = invariant('tmp:inv', 'act', 'entered', atLeastOne)
+	const zeroOn = (when: unknown) => effect('tmp:zero', 'act', 'entered', { tokenCount: { op: 'if', condition: when, then: int('0'), else: int('1') } })
+
+	it('reports check incomplete where the effects differ only on inputs no row answers, and a conflict where a row answers', async () => {
+		const list = conclusions(await validate((await act(ENTRY, ...pair('act', 'entered', rank('silver')))).engine))
+		expect(list.map(item => [item.kind, item.code, item.path])).toEqual(incomplete(1))
+		expect(list[0]!.message).toContain('the decision table entry has no single answer for some inputs (no rule answers them)')
+		expect(await kinds((await act(ENTRY, ...pair('act', 'entered', rank('gold')))).engine)).toEqual(conflict(1))
+		expect(await kinds((await act(ENTRY, ...pair('act', 'denied', rank('silver')))).engine)).toEqual(incomplete(2))
+		expect(await kinds((await act(ENTRY, ...pair('act', 'denied', rank('basic')))).engine)).toEqual(conflict(2))
+	})
+
+	it('neither proves nor refutes an invariant broken only on inputs no row answers, until they are declared infeasible', async () => {
+		const open = await act(ENTRY, zeroOn(rank('silver')), keeps)
+		expect(await verdict(open.engine, open.ids['tmp:inv']!)).toMatchObject({ status: 'incomplete' })
+		const closed = await act(table('entry', [['gold', 'entered'], ['basic', 'denied']], { infeasible: [{ when: { rank: 'silver' }, why: [{ text: '沒有這種。' }] }] }), zeroOn(rank('silver')), keeps)
+		expect(await verdict(closed.engine, closed.ids['tmp:inv']!)).toEqual({ status: 'proved' })
+		// 補上答案之後才知道是真的矛盾。
+		const answered = await act(table('entry', [['gold', 'entered'], ['silver', 'entered'], ['basic', 'denied']]), zeroOn(rank('silver')), keeps)
+		expect(await verdict(answered.engine, answered.ids['tmp:inv']!)).toMatchObject({ status: 'counterexample' })
+	})
+
+	it('counts an input an earlier failure, or the same failure of another Rule, already decides', async () => {
+		// flag 是 false 時給 closed，比 entry 可能給的 denied 前面：silver 也確定是 closed。
+		const silverOff = all(rank('silver'), is({ noun: 'flag' }, false))
+		expect(await kinds((await act(ENTRY, flagOn('closed'), ...pair('act', 'closed', silverOff))).engine)).toEqual(conflict(0))
+		// 另一條 Rule 也給 denied：不論 entry 補成什麼都是 denied。
+		expect(await kinds((await act(ENTRY, flagOn('denied'), ...pair('act', 'denied', silverOff))).engine)).toEqual(conflict(2))
+		// late 在 denied 後面：entry 補成 denied 時就不是 late，求不出。
+		expect(await kinds((await act(ENTRY, flagOn('late'), ...pair('act', 'late', silverOff))).engine)).toEqual(incomplete(3))
+		// 更前面的 closed 擋掉整個 silver：缺口碰不到。
+		const noSilver = condition('noSilver', 'closed', { op: 'not', args: [rank('silver')] })
+		const proved = await act(ENTRY, noSilver, zeroOn(rank('silver')), keeps)
+		expect(await verdict(proved.engine, proved.ids['tmp:inv']!)).toEqual({ status: 'proved' })
+	})
+
+	it('leaves the outcomes a possible outcome is replaced by open too, and outcomes an outside system decides alone', async () => {
+		const go = (target: string, when: unknown) => workspace([...LIFECYCLES, RANK, FLAG, operation('act', [
+			outcome('entered', 'success', { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'lit' }] }), outcome('denied', 'failure'),
+			outcome('lit', 'failure', { changes: ['tokenCount'] }), outcome('down', 'failure', { source: 'environment', changes: ['tokenCount'] })]), ENTRY, ...pair('act', target, when)])
+		// 燈開著時 entered 換成 lit：gold 確定，silver 求不出。
+		expect(await kinds((await go('lit', all(rank('gold'), state('tmp:lamp', 'on')))).engine)).toEqual(conflict(2))
+		expect(await kinds((await go('lit', rank('silver'))).engine)).toEqual(incomplete(2))
+		expect(await kinds((await go('down', rank('silver'))).engine)).toEqual(conflict(3))
+	})
+
+	it('only looks at the rows and the inputs of this operation in a table with an operation column', async () => {
+		/** act 和 other 共用一張表；`missing` 的那個操作沒有寫 silver。 */
+		const shared = (missing: 'act' | 'other'): readonly SemanticOperation[] => [operation('other', [outcome('fine', 'success'), outcome('refused', 'failure')]),
+			{ op: 'create', kind: 'rule', alias: 'tmp:shared', data: { parent: 'tmp:f', statement: '共用。', anchors: [{ operationId: 'act', kind: 'condition' }, { operationId: 'other', kind: 'condition' }], decisionTable: { key: 'shared', inputs: [{ operation: true }, 'rank'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
+				{ key: 'ag', when: { operation: 'act', rank: missing === 'act' ? 'gold' : ['gold', 'silver'] }, then: { result: 'entered' } }, { key: 'ab', when: { operation: 'act', rank: 'basic' }, then: { result: 'denied' } },
+				{ key: 'og', when: { operation: 'other', rank: missing === 'other' ? 'gold' : ['gold', 'silver'] }, then: { result: 'fine' } }, { key: 'ob', when: { operation: 'other', rank: 'basic' }, then: { result: 'refused' } },
+			] } } }]
+		expect(await kinds((await act(...shared('act'), ...pair('act', 'entered', rank('silver')))).engine)).toEqual(incomplete(1))
+		expect(await kinds((await act(...shared('other'), ...pair('act', 'entered', rank('silver')))).engine)).toEqual(conflict(1))
+		const proved = await act(...shared('other'), zeroOn(rank('basic')), keeps)
+		expect(await verdict(proved.engine, proved.ids['tmp:inv']!)).toEqual({ status: 'proved' })
+	})
+
+	it('only counts unanswered combinations of Lifecycle states that some snapshot has', async () => {
+		// pair 的左右一起走：「左 l1、右 r0」走不到，表沒有寫它不算缺口。
+		const both = keyViewOf({ subject: { title: '一對', summary: '一起動' }, model: { kind: 'composition', id: 'both', defs: {
+			left: { kind: 'fsm', id: 'left', initial: 'l0', states: { l0: { on: { go: 'l1' } }, l1: { type: 'final' } } }, right: { kind: 'fsm', id: 'right', initial: 'r0', states: { r0: { on: { go: 'r1' } }, r1: { type: 'final' } } },
+		}, members: { left: 'left', right: 'right' }, events: { go: [{ member: 'left', event: 'go' }, { member: 'right', event: 'go' }] }, finalMembers: ['left', 'right'] } } as never)
+		const byState = (rows: readonly (readonly [string, string, string])[]): readonly SemanticOperation[] => [{ op: 'create', kind: 'lifecycle', alias: 'tmp:both', data: both },
+			{ op: 'create', kind: 'rule', alias: 'tmp:entry', data: { parent: 'tmp:f', statement: '看狀態。', anchors: [{ operationId: 'act', kind: 'condition' }], decisionTable: { key: 'entry', inputs: [{ lifecycleId: 'tmp:both', member: ['left'] }, { lifecycleId: 'tmp:both', member: ['right'] }], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: rows.map(([left, right, result], at) => ({ key: `r${'abc'[at]}`, when: { left, right }, then: { result } })) } } }]
+		const full = await act(...byState([['l0', 'r0', 'entered'], ['l1', 'r1', 'denied']]), zeroOn(rank('silver')), effect('tmp:other', 'act', 'denied', { tokenCount: int('1') }), invariant('tmp:inv', 'act', 'denied', atLeastOne))
+		expect(await verdict(full.engine, full.ids['tmp:inv']!)).toEqual({ status: 'proved' })
+		const half = await act(...byState([['l0', 'r0', 'entered']]), effect('tmp:other', 'act', 'entered', { tokenCount: int('1') }), keeps)
+		// 少了走得到的「左 l1、右 r1」；表只可能給 entered（通過），和例子列一樣當成通過。
+		expect(await verdict(half.engine, half.ids['tmp:inv']!)).toEqual({ status: 'proved' })
+		const missing = await act(...byState([['l0', 'r0', 'denied']]), effect('tmp:other', 'act', 'entered', { tokenCount: int('1') }), keeps)
+		expect(await verdict(missing.engine, missing.ids['tmp:inv']!)).toMatchObject({ status: 'incomplete' })
+	})
+
+	it('leaves the success open where a table reads an unanswered output, even when it refuses for every value', async () => {
+		// silver 時 vip 沒有值，entry 沒有答案（和例子列相同）：不知道會不會通過。
+		const levels: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:level', data: { parent: 'tmp:f', statement: '等級。', decisionTable: { key: 'levelTable', inputs: ['rank'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'g', when: { rank: 'gold' }, then: { vip: true } }, { key: 'b', when: { rank: 'basic' }, then: { vip: false } }] } } }
+		const refuse: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:entry', data: { parent: 'tmp:f', statement: '都拒絕。', anchors: [{ operationId: 'act', kind: 'condition' }], decisionTable: { key: 'entry', inputs: ['levelTable.vip'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'y', when: { 'levelTable.vip': true }, then: { result: 'denied' } }, { key: 'n', when: { 'levelTable.vip': false }, then: { result: 'denied' } }] } } }
+		expect(await kinds((await act(levels, refuse, ...pair('act', 'entered', rank('silver')))).engine)).toEqual(incomplete(1))
+	})
+
+	it('cannot tell the success where one of the tables that decide it has no answer', async () => {
+		// gold：first 給 small，second 沒有寫。second 可能給 large，所以不確定是 small（和例子列相同）。
+		const tables = (...rows: readonly (readonly [string, string])[]) => workspace([RANK, FLAG, operation('act', [outcome('small', 'success', { changes: ['tokenCount'] }), outcome('large', 'success')]),
+			table('first', [['gold', 'small'], ['silver', 'small'], ['basic', 'large']]), table('second', [...rows, ['silver', 'small'], ['basic', 'large']]), ...pair('act', 'small', rank('gold'))])
+		expect(await kinds((await tables()).engine)).toEqual(incomplete(0))
+		expect(await kinds((await tables(['gold', 'small'])).engine)).toEqual(conflict(0))
+	})
+
+	it('does not leave a check open for inputs that select the outcome for certain in another way, or that the invariant excludes', async () => {
+		// 燈關著時：entered 換成 down（silver 求不出 entered），但 down 本來就由外部決定，一定選到；兩個 effect 只在燈開著、選不到 down 時不同。
+		const other = await workspace([...LIFECYCLES, RANK, FLAG, operation('act', [
+			outcome('entered', 'success', { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOff', whenUnavailable: 'down' }] }), outcome('denied', 'failure'),
+			outcome('down', 'failure', { source: 'environment', changes: ['tokenCount'], events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'denied' }] })]), ENTRY, ...pair('act', 'down', state('tmp:lamp', 'on'))])
+		expect(await kinds(other.engine)).toEqual([])
+		// a、b 在燈開著、閘上膛時循環；a 的 invariant 只看燈關著的時候，那裡沒有求不出的快照。
+		const loop = await workspace([...LIFECYCLES, operation('go', [outcome('ok', 'success'),
+			outcome('a', 'failure', { source: 'environment', changes: ['tokenCount'], events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'b' }] }),
+			outcome('b', 'failure', { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'a' }] })]), effect('tmp:a', 'go', 'a', { tokenCount: int('1') }), invariant('tmp:inv', 'go', 'a', state('tmp:lamp', 'off'))])
+		expect(await verdict(loop.engine, loop.ids['tmp:inv']!)).toEqual({ status: 'proved' })
+	})
+
+	it('does not take an anchor that gives an outcome of another operation as passing', async () => {
+		const { engine, ids } = await act(flagOn('closed'), ...pair('act', 'entered', is({ noun: 'flag' }, false)))
+		expect(await kinds(engine)).toEqual([])
+		const id = ids['tmp:flagOn']!
+		const data = JSON.parse(JSON.stringify(await stored(engine, 'rule', id)))
+		data.anchors[0].outcome = ids['tmp:act']!.replace(/.$/, last => last === '0' ? '1' : '0')
+		await write(engine, [{ op: 'update', id, data }], { [id]: await revisionOf(engine, 'rule', id) })
+		clearDerivedIndexCache()
+		expect(await kinds(engine)).toEqual(incomplete(1))
+	})
+
+	// 例子列（#296）和模型層用同一套合成規則：每一組輸入，例子列算出結果 X 的，模型上 X 在那裡的反例是真的；例子列求不出的，模型上是檢查沒有完成。
+	it.each<[string, readonly SemanticOperation[]]>([
+		['an unanswered input and an earlier failure', [ENTRY, flagOn('closed')]],
+		['an unanswered input and the same failure of another Rule', [ENTRY, flagOn('denied')]],
+		['an unanswered input and a later failure', [ENTRY, flagOn('late')]],
+		['a table that only passes', [table('pass', [['gold', 'entered'], ['basic', 'entered']]), flagOn('denied')]],
+		['rules that contradict each other', [table('entry', [['gold', 'entered'], ['silver', 'denied'], ['silver', 'late'], ['basic', 'late']]), flagOn('closed')]],
+		['a table that reads an unanswered output', [
+			{ op: 'create', kind: 'rule', alias: 'tmp:level', data: { parent: 'tmp:f', statement: '等級。', decisionTable: { key: 'levelTable', inputs: ['rank'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'g', when: { rank: 'gold' }, then: { vip: true } }, { key: 'b', when: { rank: 'basic' }, then: { vip: false } }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:entry', data: { parent: 'tmp:f', statement: '都拒絕。', anchors: [{ operationId: 'act', kind: 'condition' }], decisionTable: { key: 'entry', inputs: ['levelTable.vip'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'y', when: { 'levelTable.vip': true }, then: { result: 'denied' } }, { key: 'n', when: { 'levelTable.vip': false }, then: { result: 'denied' } }] } } },
+			flagOn('closed')]],
+	])('agrees with the example rows on every input: %s', async (_, rules) => {
+		const cells = RANKS.flatMap(value => [true, false].map(flag => ({ value, flag, noun: `${value}${flag ? 'On' : 'Off'}` })))
+		const outcomes = [['closed', 'failure'], ['entered', 'success'], ['denied', 'failure'], ['late', 'failure']] as const
+		const changes = cells.map(cell => cell.noun)
+		const { engine, ids } = await workspace([RANK, FLAG, ...cells.map((cell): SemanticOperation => ({ op: 'create', kind: 'noun', alias: `tmp:${cell.noun}`, data: noun(cell.noun, { type: 'integer', min: '0', max: '9' }) })),
+			operation('act', outcomes.map(([key, kind]) => outcome(key, kind, { changes }))), ...rules,
+			...outcomes.flatMap(([key]) => [
+				effect(`tmp:${key}One`, 'act', key, Object.fromEntries(cells.map(cell => [cell.noun, int('1')]))),
+				effect(`tmp:${key}Two`, 'act', key, Object.fromEntries(cells.map(cell => [cell.noun, differ(all(rank(cell.value), is({ noun: 'flag' }, cell.flag)))]))),
+			]),
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '每一組', when: ['呼叫 {{ref:act}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:f'], examples: { inputs: ['rank', 'flag'], expects: [{ outcome: true }], rows: cells.map(cell => ({ title: cell.noun, source: 'derived', values: { rank: cell.value, flag: cell.flag }, expect: { outcome: 'entered' } })) } } },
+		])
+		const actual = (await readSemanticNodeById(engine, ids['tmp:s']!)).view!.examples!.rows!.map(row => row.expects[0]!.actual as string | undefined)
+		const found = conclusions(await validate(engine))
+		const codeAt = (at: number, cell: string) => found.find(item => item.path === `/outcomes/${at}` && item.target === ids[`tmp:${cell}`])?.code
+		const open = new Set<string>()
+		for (const [at, [key]] of outcomes.entries()) {
+			for (const [index, cell] of cells.entries()) {
+				const code = codeAt(at, cell.noun)
+				expect([key, cell.noun, code === 'effect.conflict']).toEqual([key, cell.noun, actual[index] === key])
+				if (code === 'effect.conflict_check_incomplete') open.add(key)
+			}
+		}
+		// 有一格求不出時，可能選到的結果有求不出的部分；每一格都算得出時沒有。
+		expect(open.size > 0).toBe(actual.includes(undefined))
 	})
 })
