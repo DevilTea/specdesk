@@ -1,4 +1,4 @@
-import { defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { effectReferences, PROPERTY_INVALID, ruleEffects, type RuleEffect, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
@@ -866,12 +866,18 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 	return { ok: true, nouns: new Set([...reads.nouns].filter(id => !reads.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, sets, apply }
 }
 
+/** 符合樣式的最短的文字（D497）；型別通過檢查，`maxLength` 一定放得下。 */
+function shortestMatch(pattern: string): string {
+	const described = describeExpressionPattern(pattern)
+	return described.valid ? described.matching[0] ?? '' : ''
+}
+
 /** 一個純量型別裡的一個值（bedrock 的輸入寫法）：`effect` 只寫不讀的名詞的佔位值。 */
 function placeholderOf(type: Exclude<ExpressionNoun['type'], Readonly<{ type: 'list' }>>): unknown {
 	switch (type.type) {
 		case 'boolean': return false
 		case 'enum': return type.values[0]
-		case 'text': return ''
+		case 'text': return type.pattern === undefined ? '' : shortestMatch(type.pattern)
 		case 'set': return []
 		case 'duration': return type.min ?? type.max ?? 'PT0S'
 		case 'instant': return type.min ?? type.max ?? '1970-01-01T00:00:00Z'
@@ -1099,6 +1105,9 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 				return `${value.op}(${args.map(item => node(item, list)).join(', ')})`
 			case 'if':
 				return `if ${predicate(value.condition, list)} then ${node(value.then, list)} else ${node(value.else, list)}`
+			// 不分大小寫（D497）：`ascii` 只有 A–Z。
+			case 'foldCase':
+				return `${node(value.arg, list)} ignoring ${value.letters === 'ascii' ? 'A–Z case' : 'case'}`
 			case 'sum': {
 				const listId = typeof value.list === 'string' ? value.list : undefined
 				return `sum of ${node(value.of, listId)} over ${listId ? name(listId) : '?'}${value.where ? ` where ${predicate(value.where, listId)}` : ''}`
@@ -1132,6 +1141,8 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 				return `(${args.map(item => predicate(item, list)).join(value.op === 'all' ? ' and ' : ' or ')})`
 			case 'not':
 				return `not ${predicate(args[0], list)}`
+			case 'matches':
+				return `${node(args[0], list)} matches the pattern ${String(value.pattern)}`
 			case 'in':
 				return `${node(args[0], list)} in {${Array.isArray(args[1]) ? args[1].map(item => node(item, list)).join(', ') : '?'}}`
 			default:
@@ -1144,7 +1155,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 
 /**
  * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
- * `text`、`text(40)`、`set`（D465–D467）。
+ * `text`、`text(40)`、`text(40) matching [a-z]+`（D497）、`set`（D465–D467）。
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
@@ -1153,7 +1164,7 @@ export function typeSummary(type: StoredNounType | StoredScalarType | undefined)
 	if (type.type === 'boolean') return 'boolean'
 	if (type.type === 'duration') return `duration(${type.scale ?? 0})`
 	if (type.type === 'instant' || type.type === 'set') return type.type
-	if (type.type === 'text') return type.maxLength === undefined ? 'text' : `text(${type.maxLength})`
+	if (type.type === 'text') return `text${type.maxLength === undefined ? '' : `(${type.maxLength})`}${type.pattern === undefined ? '' : ` matching ${type.pattern}`}`
 	const unit = type.unit ? ` ${formatExpressionUnit(type.unit)}` : ''
 	if (type.type === 'integer') return `integer${unit}`
 	if (type.type === 'decimal') return `decimal(${type.scale ?? 0})${unit}`

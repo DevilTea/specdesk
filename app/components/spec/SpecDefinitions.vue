@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
+import SpecPatterns from './SpecPatterns.vue'
 import SpecSection from './SpecSection.vue'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
@@ -154,6 +155,15 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
                 >{{ dependency.key }}</code>
                 <span class="ms-1 text-xs text-muted">{{ t(`spec.definitions.dependencyKind.${dependency.kind}`) }}</span>
               </span>
+            </dd>
+          </template>
+          <!-- 樣式的說明和例子（D497）：不會寫程式的人看這裡 -->
+          <template v-if="definition.patterns?.length">
+            <dt class="text-muted">
+              {{ t('spec.pattern.title') }}
+            </dt>
+            <dd data-spec-definition-patterns>
+              <SpecPatterns :patterns="definition.patterns" />
             </dd>
           </template>
           <template v-if="definition.dependencies.unresolved.length">

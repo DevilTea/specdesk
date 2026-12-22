@@ -12,7 +12,7 @@ import type { StoredNounType, StoredScalarType } from './noun-type'
  * - 目標不存在（`noun.defined_by_missing`）、種類不對（`noun.defined_by_kind`）、型別不同（`noun.defined_by_type`）是 B 級（D472）；目標所在的 Rule
  *   實際上已刪除只警告（`noun.defined_by_deleted`，D110）。
  * - 型別要完全相同（D485，{@link sameDefinedType}）：Predicate 是 boolean，公式是宣告的型別（`{ noun }` 換成那個名詞的型別），輸出是輸出的型別；比解析後的種類、
- *   scale、幣別、單位、`min`、`max`、`maxLength`、集合的 `of`、enum 值（同一組 enum 值 ID）。名詞沒有 `type` 也算不同。
+ *   scale、幣別、單位、`min`、`max`、`maxLength`、`pattern`（寫法相同才算相同）、集合的 `of`、enum 值（同一組 enum 值 ID）。名詞沒有 `type` 也算不同。
  *
  * **依賴圖**（`definition-graph.ts` 的 `definitionGraph`）：節點是有 `definedBy` 的名詞、公式和 Predicate、決策表；邊是名詞到它的 `definedBy`（輸出算那張表）、運算式的
  * `{ noun }`（只有有 `definedBy` 的名詞才往下走）、`{ formula }`、`{ predicate }`、`{ output }`，和決策表輸入欄的來源。公式型別的 `{ noun }` 是型別的引用，
@@ -77,7 +77,7 @@ function typeKey(type: StoredScalarType): string {
 	const out: Record<string, unknown> = { type: type.type }
 	if (type.type === 'enum') out.values = [...type.values].map(item => [item.id, item.value]).sort((a, b) => a[0]!.localeCompare(b[0]!))
 	if (type.type === 'decimal' || type.type === 'money' || type.type === 'duration') out.scale = typeof record.scale === 'number' ? record.scale : 0
-	for (const key of ['currency', 'unit', 'maxLength', 'of'] as const) if (record[key] !== undefined) out[key] = record[key]
+	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'of'] as const) if (record[key] !== undefined) out[key] = record[key]
 	for (const key of ['min', 'max'] as const) if (record[key] !== undefined) out[key] = bound(type, record[key])
 	return canonicalJson(out)
 }
@@ -99,6 +99,7 @@ export function describeStoredType(type: StoredNounType | StoredScalarType | und
 	if (record.min !== undefined) parts.push(`min ${String(record.min)}`)
 	if (record.max !== undefined) parts.push(`max ${String(record.max)}`)
 	if (typeof record.maxLength === 'number') parts.push(`maxLength ${record.maxLength}`)
+	if (typeof record.pattern === 'string') parts.push(`pattern ${record.pattern}`)
 	if (typeof record.of === 'string') parts.push(`of ${record.of}`)
 	if (type.type === 'enum') parts.push(`values ${type.values.map(item => item.value).join(', ')}`)
 	return parts.length > 0 ? `${type.type} (${parts.join(', ')})` : type.type

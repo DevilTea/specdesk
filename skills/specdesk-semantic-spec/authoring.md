@@ -102,7 +102,23 @@ A numeric noun type (`integer`, `decimal`, `money`) may carry a `unit`; the unit
 
 Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error does not refuse the write, even when every definition sits in this Rule: `validation` in the response lists it, and it is a validate error that blocks the merge until you fix it.
 
-**Time, text and sets** (D465, D466, D467): a noun type can also be `duration` (seconds, with `scale`), `instant` (UTC, whole seconds), `text` (one line, optional `maxLength`) or `set` (`of` names an enum noun by key, alias or ID). Write times in ISO 8601 (`PT90M`, `P1DT2H`, `2026-03-01T00:00:00Z`); durations take days, hours, minutes and seconds only, with no months or time zones, and a negative duration has a leading minus (`-P1D`). Values are stored as written and compared by seconds; results come back in the normal form (`P1DT1H1M1.5S`, zero is `PT0S`). `instant - instant` is a duration, and `instant ± duration` is an instant only when the duration is whole seconds: a duration with a `scale` gives `SCALE_MISMATCH` there, so `round` it to scale 0 first (D484). A duration never mixes with a `unit`. Text compares only with `eq` and `neq`. Sets use `contains`, `subset`, `isEmpty`, `union`, `intersect`, `difference` and `count`, never `eq`; examples rows and fixtures write a set as an array of enum values. Decision table columns and outputs take only boolean, integer, decimal, money and enum.
+**Time, text and sets** (D465, D466, D467): a noun type can also be `duration` (seconds, with `scale`), `instant` (UTC, whole seconds), `text` (one line, optional `maxLength` and `pattern`) or `set` (`of` names an enum noun by key, alias or ID). Write times in ISO 8601 (`PT90M`, `P1DT2H`, `2026-03-01T00:00:00Z`); durations take days, hours, minutes and seconds only, with no months or time zones, and a negative duration has a leading minus (`-P1D`). Values are stored as written and compared by seconds; results come back in the normal form (`P1DT1H1M1.5S`, zero is `PT0S`). `instant - instant` is a duration, and `instant ± duration` is an instant only when the duration is whole seconds: a duration with a `scale` gives `SCALE_MISMATCH` there, so `round` it to scale 0 first (D484). A duration never mixes with a `unit`. Text compares with `eq`, `neq` and, in code point order, `gt`, `gte`, `lt`, `lte`; it has no `in`. Sets use `contains`, `subset`, `isEmpty`, `union`, `intersect`, `difference` and `count`, never `eq`; examples rows and fixtures write a set as an array of enum values. Decision table columns and outputs take only boolean, integer, decimal, money and enum.
+
+**Text patterns and letter case** (D497). Use these instead of leaving "must look like" and "ignoring case" in prose:
+
+- A `pattern` on a text type says what every legal value looks like, so an input that breaks it cannot appear in an example row. When the requirement says what happens to a bad value ("reject a key that does not start with a lowercase letter"), leave the pattern off the input noun and test it with `matches` in a condition Predicate, so a row can hold the bad value.
+- `{ "op": "matches", "args": [<text>], "pattern": "..." }` matches the whole text. Leave out `^` and `$`. Supported: characters, `.`, `\d` `\w` `\s` and their capitals, `[...]`, `[^...]`, `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most 100), `|`, groups and `(?<name>...)`. Lookahead, lookbehind, back references, `\b` and `\p{...}` are refused; write two Predicates instead of a lookahead.
+- `{ "op": "foldCase", "arg": <text>, "letters": "ascii" }` removes letter case. Fold both sides of the comparison. Choose `ascii` for keys, codes and identifiers and `unicode` for names people type; the requirement decides, so ask when it only says "ignoring case".
+- Give rows on both sides: a text that matches, one that misses by one character, and lengths at the ends of a repeat. For `foldCase`, a pair that differs only in case. Mutants of the pattern repeats and a dropped `foldCase` that no row catches are reported as `example.weak`.
+- Claims that relate two different patterns stay at Sampled: the prover treats text as opaque.
+
+```json
+"expression": { "predicates": {
+  "keyIsWellFormed": { "predicate": { "op": "matches", "args": [{ "noun": "newKey" }], "pattern": "[a-z][A-Za-z0-9]*" } },
+  "keyIsFree": { "predicate": { "op": "not", "args": [{ "op": "exists", "list": "definitions", "holds": { "op": "eq", "args": [
+    { "op": "foldCase", "arg": { "field": "key" }, "letters": "ascii" },
+    { "op": "foldCase", "arg": { "noun": "newKey" }, "letters": "ascii" } ] } }] } } } }
+```
 
 ## 6. Decision table or formula
 

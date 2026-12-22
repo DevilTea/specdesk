@@ -16,6 +16,7 @@ import { exampleRowResults, type ExampleRowResult } from './examples-check'
 import { indexExamplesContext, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { nameMatch } from './names'
 import { compiledNamesToIds, nounJsonSchema, type StoredScalarType } from './noun-type'
+import { dataVersionsOf, expressionPatterns, typePatterns, type DataVersions, type PatternView } from './text-patterns'
 import { SemanticReadError } from './reads'
 
 /**
@@ -36,9 +37,9 @@ function typeInfo(type: StoredScalarType | Readonly<{ type: 'list' }> | undefine
 /**
  * 讀 Rule 時附上的每個公式和 Predicate：依賴（D330 的依賴圖）、由結構產生的文字（D306）和型別，以及每個自動推出的主張檢查到哪裡（`checks`，
  * W-03g2；11 §6〔共識：D312、D347 第 4 點、D360〕：證明或抽樣通過，是證據層級的顯示，不是驗證依據）。定義編譯不起來時沒有 `checks`；這次讀取的
- * 抽樣預算用完時也沒有，另外標 `checksSkipped`。
+ * 抽樣預算用完時也沒有，另外標 `checksSkipped`。`patterns` 是它的 `matches` 和直接寫的型別的樣式（D497），`dataVersions` 是用到的 Unicode 資料的版本（D500）。
  */
-export type DefinitionView = Readonly<{ kind: 'formula' | 'predicate'; id: string; key: string; title?: string; text?: string; dependencies: DefinitionDependencies; checks?: readonly ClaimCheck[]; checksSkipped?: true } & TypeInfo>
+export type DefinitionView = Readonly<{ kind: 'formula' | 'predicate'; id: string; key: string; title?: string; text?: string; dependencies: DefinitionDependencies; patterns?: readonly PatternView[]; dataVersions?: DataVersions; checks?: readonly ClaimCheck[]; checksSkipped?: true } & TypeInfo>
 
 /** 讀 Rule 時附上的每個作者撰寫的性質（W-03g2，D361）：檢查到哪裡，欄位同 {@link DefinitionView}。 */
 export type PropertyView = Readonly<{ id: string; key: string; title?: string; checks?: readonly ClaimCheck[]; checksSkipped?: true }>
@@ -55,6 +56,8 @@ export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budg
 	return world.definitionsOf(ruleId).map((definition) => {
 		const text = definitionText(world, definition.id)
 		const type = definition.element.formula ? formulaScalarType(world, definition.element.formula) : undefined
+		const patterns = [...typePatterns(definition.element.formula?.type), ...expressionPatterns(definition.element.formula?.expression ?? definition.element.predicate?.predicate)]
+		const dataVersions = dataVersionsOf(world, [definition.id])
 		return {
 			kind: definition.kind,
 			id: definition.id,
@@ -63,6 +66,8 @@ export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budg
 			...(text ? { text } : {}),
 			...(definition.kind === 'predicate' ? { type: 'boolean' } : typeInfo(type)),
 			dependencies: definitionDependencies(world, definition.id),
+			...(patterns.length > 0 ? { patterns } : {}),
+			...(dataVersions ? { dataVersions } : {}),
 			...checksOf(world, definition.id, budget),
 		}
 	})
@@ -77,14 +82,15 @@ export function rulePropertyViews(world: ExpressionWorld, ruleId: string, budget
 	}))
 }
 
-/** 讀名詞時附上的型別資訊和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */
-export type NounView = TypeInfo & Readonly<{ jsonSchema?: JsonObject }>
+/** 讀名詞時附上的型別資訊、文字的樣式的說明（D497）和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */
+export type NounView = TypeInfo & Readonly<{ patterns?: readonly PatternView[]; jsonSchema?: JsonObject }>
 
 export function nounView(world: ExpressionWorld, nounId: string): NounView | undefined {
 	const noun = world.noun(nounId)
 	if (!noun?.type) return undefined
 	const schema = nounJsonSchema(noun.type, world.universe, world.lists)
-	return { ...typeInfo(noun.type), ...(schema ? { jsonSchema: schema as JsonObject } : {}) }
+	const patterns = typePatterns(noun.type)
+	return { ...typeInfo(noun.type), ...(patterns.length > 0 ? { patterns } : {}), ...(schema ? { jsonSchema: schema as JsonObject } : {}) }
 }
 
 // ---- 查名稱 ----
@@ -171,6 +177,8 @@ export type EvaluationView = Readonly<{
 	scenario?: Readonly<{ id: string; rows?: readonly ExampleRowResult[]; unavailable?: 'noExamples' | 'deleted' | 'invalid'; reason?: string }>
 	results: readonly ((Readonly<{ name: string; kind: 'formula' | 'predicate'; id: string; rule: string }> & EvaluationValue) | (Readonly<{ name: string; kind: 'decisionTable'; id: string; rule: string }> & DecisionEvaluation))[]
 	comparisons?: readonly unknown[]
+	/** 結果用到的 Unicode 資料的版本（D500）：這些定義用到 `foldCase` 的 `unicode` 時才有。 */
+	dataVersions?: DataVersions
 	diagnostics: readonly Diagnostic[]
 	claim: string
 }>
@@ -328,7 +336,8 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 		})) : undefined
 		results.push({ ...head, status: matched.status, matched: matched.matched.map(rule => keyOf.get(idOf(rule)) ?? idOf(rule)), deciding: matched.deciding.map(rule => keyOf.get(idOf(rule)) ?? idOf(rule)), ...(outputs ? { outputs } : {}) })
 	}
-	return { results, ...(outcome.ok && 'comparisons' in outcome && outcome.comparisons ? { comparisons: outcome.comparisons } : {}), diagnostics: [], claim: EVALUATION_CLAIM }
+	const dataVersions = dataVersionsOf(world, [...ids, ...columnDefinitions])
+	return { results, ...(dataVersions ? { dataVersions } : {}), ...(outcome.ok && 'comparisons' in outcome && outcome.comparisons ? { comparisons: outcome.comparisons } : {}), diagnostics: [], claim: EVALUATION_CLAIM }
 }
 
 /** 一個欄的 match 輸入（`bedrock/decision` 的字面值）；沒有給值時是 undefined。`operation` 是操作欄的值（操作的 `key` 或 ID，D489 (2)）。 */

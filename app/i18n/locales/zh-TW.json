@@ -2958,6 +2958,49 @@
         "other": "引用"
       }
     },
+    "pattern": {
+      "title": "文字的樣式",
+      "matching": "符合：",
+      "failing": "不符合：",
+      "empty": "（空的文字）",
+      "quoted": "「{text}」",
+      "text": "「{text}」",
+      "one": "1 個{characters}",
+      "then": "，接著",
+      "or": "，或",
+      "nested": "（{part}）",
+      "count": {
+        "any": "任意個{characters}（可以沒有）",
+        "atLeast": "至少 {min} 個{characters}",
+        "optional": "最多 1 個{characters}",
+        "exactly": "{min} 個{characters}",
+        "range": "{min} 到 {max} 個{characters}"
+      },
+      "repeat": {
+        "any": "{part} 重複任意次（可以沒有）",
+        "atLeast": "{part} 重複至少 {min} 次",
+        "optional": "{part} 可以沒有",
+        "exactly": "{part} 重複 {min} 次",
+        "range": "{part} 重複 {min} 到 {max} 次"
+      },
+      "characters": {
+        "letter": "英文字母",
+        "lower": "小寫英文字母",
+        "upper": "大寫英文字母",
+        "digit": "數字",
+        "blank": "半形空白",
+        "text": "「{text}」",
+        "range": "「{from}」到「{to}」之間的字元",
+        "or": "{items}或{last}",
+        "not": "{characters}以外的字元",
+        "any": "任何字元",
+        "notDigit": "數字以外的字元",
+        "word": "英文字母、數字或底線",
+        "notWord": "英文字母、數字和底線以外的字元",
+        "space": "空白字元",
+        "notSpace": "空白以外的字元"
+      }
+    },
     "examples": {
       "title": "例子表",
       "notEvaluated": "這張例子表沒有求值：情境已刪除，或例子表不合法。下面只有表裡寫的內容。",
