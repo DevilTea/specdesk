@@ -17,7 +17,7 @@ import { contradictionScope } from '../src/platform/semantic/contradiction-scope
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
-import { checkOperationInvariant, effectConflictFindings, invariantProofFindings, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkEffectConflict, checkOperationInvariant, effectConflictFindings, effectConflictSubjects, invariantProofFindings, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -185,14 +185,17 @@ describe('effects that set an enum value (PR #299 fourth review; D375, D464 (2))
 		expect(await compare(effects('tickets', map({ status: when(isOpen, value('closed'), value('open')) }), map({ status: when({ op: 'eq', args: [{ field: 'status' }, value('closed')] }, value('open'), value('closed')) })))).toEqual([])
 	})
 
-	it('proves or refutes effects with several conditions, instead of leaving them to sampling', async () => {
-		// 幾層條件：直接比兩個 `if` 會超過證明的上限，逐支比就找得到反例。
-		const reads = [{ op: 'create', kind: 'noun', alias: 'tmp:left', data: noun('leftCount', { type: 'integer', min: '0', max: '3' }) }, { op: 'create', kind: 'noun', alias: 'tmp:right', data: noun('rightCount', { type: 'integer', min: '0', max: '3' }) }] as const
+	it('proves effects with several conditions equal, instead of leaving them to sampling', async () => {
+		// 每一支都等於原值：直接比兩個 `if` 會超過證明的上限，逐支比就證得出來。
+		const counts: readonly SemanticOperation[] = [{ op: 'create', kind: 'noun', alias: 'tmp:left', data: noun('leftCount', { type: 'integer', min: '0', max: '3' }) }, { op: 'create', kind: 'noun', alias: 'tmp:right', data: noun('rightCount', { type: 'integer', min: '0', max: '3' }) }]
 		const equal = { op: 'eq', args: [{ noun: 'leftCount' }, { noun: 'rightCount' }] }
-		const isTier = (name: string) => ({ op: 'eq', args: [{ noun: 'memberTier' }, value(name)] })
-		const nested = (last: string) => when({ op: 'all', args: [{ op: 'not', args: [isToken] }, equal] }, when(isTier('silver'), value('silver'), { noun: 'memberTier' }), when({ op: 'all', args: [equal, { op: 'lte', args: [{ noun: 'leftCount' }, int('1')] }] }, value(last), { noun: 'memberTier' }))
-		const found = conclusions(await validate((await workspace([...NOUNS, ...reads, ...effects('memberTier', nested('gold'), { noun: 'memberTier' })])).engine))
-		expect(found.map(item => [item.kind, item.code, item.sampling?.found])).toEqual([['knownContradiction', 'effect.conflict', 'proof']])
+		const keep = (name: string) => when({ op: 'eq', args: [{ noun: 'memberTier' }, value(name)] }, value(name), { noun: 'memberTier' })
+		const nested = when({ op: 'all', args: [{ op: 'not', args: [isToken] }, equal] }, keep('silver'), when({ op: 'all', args: [equal, { op: 'lte', args: [{ noun: 'leftCount' }, int('1')] }] }, keep('gold'), when({ op: 'gte', args: [{ noun: 'leftCount' }, { noun: 'rightCount' }] }, keep('basic'), { noun: 'memberTier' })))
+		const { engine, ids } = await workspace([...NOUNS, ...counts, ...effects('memberTier', nested, { noun: 'memberTier' })])
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		const [subject] = effectConflictSubjects(world, ids['tmp:set']!)
+		expect((await checkEffectConflict(world, subject!, indexLifecycleResolver(index))).verdict).toEqual({ status: 'proved' })
 	})
 
 	it('still needs the values a simplified comparison no longer reads', async () => {
