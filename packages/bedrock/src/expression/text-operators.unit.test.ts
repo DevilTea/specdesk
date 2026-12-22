@@ -414,3 +414,139 @@ describe('text patterns, case folding and order: samples and mutants (D497)', ()
 			.toMatchObject({ success: true })
 	})
 })
+
+// 公式宣告的 `maxLength` 比它讀的文字短時，求值會失敗（D484 (3)）；證明不能把「和字面值都不同的文字」一律當成放得進。
+describe('text longer than a formula declares (D467, D484)', () => {
+	const ONE: ExpressionNode = { literal: { type: 'integer', value: '1' } }
+	const base = { note: { type: { type: 'text' } }, five: { type: { type: 'text', maxLength: 5 } }, three: { type: { type: 'text', maxLength: 3 } }, n: { type: { type: 'integer', min: '0', max: '3' } } } as const
+	const positive = compared('gte', noun('n'), ONE)
+
+	it.each<[string, ExpressionNode]>([
+		['a text without a limit', noun('note')],
+		['a text with a wider limit', noun('five')],
+		['one side of an if', { op: 'if', condition: positive, then: noun('five'), else: noun('three') }],
+		['a formula without a limit', { formula: 'copy' }],
+	])('refutes that the value always fits: %s', (_, expression) => {
+		const handle = define({ nouns: base, formulas: { copy: { type: { type: 'text' }, expression: noun('five') }, f: { type: { type: 'text', maxLength: 3 }, expression } }, predicates: { reads: { predicate: compared('eq', { formula: 'f' }, noun('three')) } } })
+		for (const claim of [{ kind: 'range', formula: 'f' }, { kind: 'defined', formula: 'f' }, { kind: 'defined', predicate: 'reads' }] as const) {
+			expect(proveExpression(handle, claim), JSON.stringify(claim))
+				.toMatchObject({ status: 'counterexample' })
+		}
+	})
+
+	it('still proves it when the text fits, counting characters and not UTF-16 units', () => {
+		const handle = define({
+			nouns: base,
+			formulas: {
+				same: { type: { type: 'text', maxLength: 3 }, expression: noun('three') },
+				guarded: { type: { type: 'text', maxLength: 3 }, expression: { op: 'if', condition: compared('eq', noun('note'), noun('three')), then: noun('note'), else: text('😀😀😀') } },
+				short: { type: { type: 'text', maxLength: 3 }, expression: noun('note') },
+				after: { type: { type: 'text', maxLength: 4 }, expression: { formula: 'short' } },
+			},
+			predicates: { fits: { predicate: compared('eq', { formula: 'short' }, noun('note')) } },
+		})
+		for (const claim of [{ kind: 'range', formula: 'same' }, { kind: 'defined', formula: 'guarded' }, { kind: 'range', formula: 'after' }, { kind: 'range', formula: 'short', assume: 'fits' }, { kind: 'always', predicate: 'fits' }] as const) {
+			expect(proveExpression(handle, claim), JSON.stringify(claim))
+				.toMatchObject({ status: 'proved' })
+		}
+		// 自己讀的公式放不下時求不出值，是 `defined` 要回答的。
+		expect(proveExpression(handle, { kind: 'defined', formula: 'after' }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('keeps the proof when a complicated premise uses up the budget', () => {
+		const rows = { rows: { type: { type: 'list', maxItems: 2, fields: { t: { type: 'text' }, u: { type: 'text', maxLength: 2 } } } } } as const
+		const handle = define({
+			nouns: { ...base, ...rows },
+			formulas: {
+				one: { type: { type: 'text', maxLength: 1 }, expression: noun('note') },
+				two: { type: { type: 'text', maxLength: 3 }, expression: { op: 'if', condition: compared('eq', noun('three'), noun('three')), then: noun('three'), else: noun('note') } },
+				wide: { type: { type: 'text', maxLength: 2 }, expression: { formula: 'one' } },
+			},
+			predicates: { premise: { predicate: not({ op: 'forall', list: 'rows', holds: any(compared('eq', { formula: 'one' }, { field: 't' }), compared('neq', { field: 'u' }, { formula: 'two' }), compared('eq', { field: 't' }, noun('five'))) }) } },
+		})
+		// 求得出值的 `one` 最多 1 個字元，區間分析就看得出來。
+		expect(proveExpression(handle, { kind: 'range', formula: 'wide', assume: 'premise' }))
+			.toEqual({ status: 'proved', method: 'interval' })
+		expect(proveExpression(handle, { kind: 'range', formula: 'two', assume: 'premise' }, { limits: { maxCases: 60 } }))
+			.toEqual({ status: 'proved', method: 'linear' })
+	})
+
+	it('samples texts at the limit when the claim cannot be proved', () => {
+		const handle = define({
+			nouns: { ...base, rows: { type: { type: 'list', fields: { t: { type: 'text' } } } } },
+			formulas: { f: { type: { type: 'text', maxLength: 40 }, expression: { op: 'if', condition: { op: 'exists', list: 'rows', holds: compared('eq', { field: 't' }, text('x')) }, then: text('y'), else: noun('note') } } },
+		})
+		expect(checkExpression(handle, { kind: 'range', formula: 'f' }))
+			.toMatchObject({ status: 'counterexample', found: 'sample', inputs: { note: 'a'.repeat(41) } })
+	})
+
+	it('does not write a text as long as an extreme maxLength', () => {
+		const handle = define({ nouns: base, formulas: { f: { type: { type: 'text', maxLength: 4_000_000_000 }, expression: noun('note') }, g: { type: { type: 'text', maxLength: 4_000_000_000, pattern: '.*' }, expression: noun('note') } } })
+		for (const formula of ['f', 'g']) {
+			expect(checkExpression(handle, { kind: 'range', formula }), formula)
+				.toMatchObject({ status: 'sampled', proof: { reason: 'unconfirmed' } })
+		}
+	})
+
+	it('does not call a mutant equivalent when it fails on a text that is too long', () => {
+		const handle = define({ nouns: base, formulas: { f: { type: { type: 'text', maxLength: 3 }, expression: noun('note') } }, predicates: { p: { predicate: any(positive, compared('eq', { formula: 'f' }, noun('note'))) } } })
+		const assessed = assessExpressionMutants(handle, [], { within: { predicates: ['p'] } })
+		// `n ≥ 1` 改成 `n ≥ 2`：n 是 1 時多求了 f，note 太長就求不出值。
+		expect(assessed.success && assessed.results.map(result => [result.mutant.change, result.verdict]))
+			.toEqual([['decrease', 'equivalent'], ['increase', 'survived']])
+	})
+
+	it('agrees with evaluating every text around the limits', () => {
+		const values = ['', 'a', 'ab', '😀', '😀😀', '😀b', 'abc', '😀😀😀', 'abcd', 'zzzzzz']
+		const limit = fc.constantFrom(undefined, 1, 2, 3)
+		const typed = (maxLength: number | undefined) => ({ type: 'text', ...(maxLength === undefined ? {} : { maxLength }) }) as const
+		const node = (names: readonly string[]): fc.Arbitrary<ExpressionNode> => fc.oneof(
+			fc.constantFrom<ExpressionNode>(noun('x'), noun('y'), text('ab'), text('😀😀'), ...names.map(formula => ({ formula }))),
+			fc.tuple(fc.constantFrom(noun('x'), text('ab')), fc.constantFrom<ExpressionNode>(noun('x'), noun('y'), ...names.map(formula => ({ formula }))), fc.constantFrom(noun('x'), noun('y')))
+				.map(([a, b, c]): ExpressionNode => ({ op: 'if', condition: compared('eq', a, noun('y')), then: b, else: c })),
+		)
+		const seen = { proved: 0, counterexample: 0, incomplete: 0 }
+		fc.assert(fc.property(limit, limit, limit, limit, node([]), node(['f']), node(['f', 'g']), (x, y, f, g, first, second, held) => {
+			const handle = define({
+				nouns: { x: { type: typed(x) }, y: { type: typed(y) } },
+				formulas: { f: { type: typed(f), expression: first }, g: { type: typed(g), expression: second } },
+				predicates: { p: { predicate: compared('eq', held, noun('y')) } },
+				properties: { w: { followUp: { x: first }, holds: compared('neq', { noun: 'x', run: 'followUp' }, noun('y')) } },
+			})
+			const legal = (max: number | undefined): readonly string[] => values.filter(value => max === undefined || [...value].length <= max)
+			const all = legal(x)
+				.flatMap(a => legal(y)
+					.map(b => ({ x: a, y: b })))
+			const refuted = (claim: string): boolean => all.some((inputs) => {
+				if (claim === 'property') {
+					const result = evaluateExpressionProperty(handle, 'w', inputs)
+					return result.success && result.outcome === 'violated'
+				}
+				const result = evaluateExpression(handle, inputs)
+				if (!result.success)
+					throw new Error(JSON.stringify(result.diagnostics))
+				const p = result.predicates.p!
+				if (claim === 'always' || claim === 'never')
+					return p.status === 'value' && p.value === (claim === 'never')
+				const item = claim === 'assumed' || claim === 'range' ? result.formulas.g! : p
+				if (claim === 'assumed' && !(p.status === 'value' && p.value))
+					return false
+				return item.status === 'failed' && (claim === 'defined' || item.diagnostic.path[1] === 'g')
+			})
+			const claims = { always: { kind: 'always', predicate: 'p' }, never: { kind: 'never', predicate: 'p' }, defined: { kind: 'defined', predicate: 'p' }, range: { kind: 'range', formula: 'g' }, assumed: { kind: 'range', formula: 'g', assume: 'p' }, property: { kind: 'property', property: 'w' } } as const
+			for (const [name, claim] of Object.entries(claims)) {
+				const result = proveExpression(handle, claim, { limits })
+				seen[result.status]++
+				if (result.status === 'proved') {
+					expect(refuted(name), JSON.stringify({ name, x, y, f, g, first, second, held }))
+						.toBe(false)
+				}
+			}
+		}), { numRuns: 150, seed: 484 })
+		expect(seen.proved)
+			.toBeGreaterThan(100)
+		expect(seen.counterexample)
+			.toBeGreaterThan(100)
+	}, 60_000)
+})

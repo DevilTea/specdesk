@@ -175,6 +175,15 @@ function join(a: ValueRange, b: ValueRange): ValueRange {
 	return { kind: a.kind, values: [...new Set([...a.values, ...(b as EnumRange | SetRange).values])] } as EnumRange | SetRange
 }
 
+/** 求值成功時 text 公式的值域：可能的值只留放得進宣告的型別的（一個都放不進時求不出值，照原樣），長度不超過 `maxLength`，符合 `pattern`。 */
+function narrowed(body: TextRange, type: Extract<ExpressionScalarType, { type: 'text' }>): TextRange {
+	const kept = body.values?.filter(value => (type.maxLength === undefined || textLength(value) <= type.maxLength) && (type.pattern === undefined || matchesPattern(type.pattern, value)))
+	const values = kept && kept.length > 0 ? kept : body.values
+	const longest = Math.min(body.maxLength ?? Number.POSITIVE_INFINITY, type.maxLength ?? Number.POSITIVE_INFINITY)
+	const pattern = type.pattern ?? body.pattern
+	return { kind: 'text', ...(values ? { values } : {}), ...(Number.isFinite(longest) ? { maxLength: longest } : {}), ...(pattern === undefined ? {} : { pattern }) }
+}
+
 /** 一段文字一定符合、一定不符合這個樣式嗎（D497）：看得出可能的值時逐個比，否則只有型別的樣式剛好是這一個時才知道。 */
 function matching(range: TextRange, pattern: string): TruthRange {
 	if (range.values) {
@@ -438,13 +447,12 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		let within = true
 		let value = body
 		const type = formula.type as ExpressionScalarType
-		// text 的公式超過宣告的 `maxLength` 時求值失敗：值域看得出不會超過才算在範圍裡。
-		if (body.kind === 'text' && type.type === 'text' && type.maxLength !== undefined)
-			within = body.maxLength !== undefined && body.maxLength <= type.maxLength
-		if (body.kind === 'text' && type.type === 'text' && type.pattern !== undefined) {
-			within &&= !matching(body, type.pattern).mayBeFalse
-			if (mode === 'refined' && !body.values)
-				value = { ...body, pattern: type.pattern }
+		// text 的公式超過宣告的 `maxLength` 或不符合 `pattern` 時求值失敗：值域看得出一定放得進才算在範圍裡。
+		if (body.kind === 'text' && type.type === 'text') {
+			within = (type.maxLength === undefined || (body.maxLength !== undefined && body.maxLength <= type.maxLength))
+				&& (type.pattern === undefined || !matching(body, type.pattern).mayBeFalse)
+			if (mode === 'refined')
+				value = narrowed(body, type)
 		}
 		if (body.kind === 'number' && isNumericType(type)) {
 			const declared = typeRange(type) as NumberRange

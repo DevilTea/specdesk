@@ -17,10 +17,10 @@ import type { TimeKind } from './time'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionScalarType } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { diagnostic, getCompiled } from './definition'
-import { textUseOf } from './linear-text'
+import { longTexts, textUseOf } from './linear-text'
 import { fieldScalar, listType } from './lists'
 import { matchesPattern, patternTexts } from './pattern'
-import { checkClaim, claimNouns, proveExpression, readClaim } from './proof'
+import { checkClaim, claimNouns, proveExpression, rangesOf, readClaim } from './proof'
 import { NUMBER } from './shape'
 import { caseVariants, compareText, textLength } from './text'
 import { latticeOf, numericBound, secondsOf, shownNumber, timeOf } from './time'
@@ -186,7 +186,7 @@ function ascending(a: bigint, b: bigint): number {
 }
 
 /**
- * 定義用到樣式、`foldCase` 或文字的先後時 text 的候選值（D497）：原本的 `pool`，加上樣式產生的文字、只差大小寫的文字和緊接在每個字面值前後的文字。型別有
+ * 定義用到樣式、`foldCase` 或文字的先後，或有公式可能超過 `maxLength` 時 text 的候選值（D497）：原本的 `pool`，加上樣式產生的文字、只差大小寫的文字和緊接在每個字面值前後的文字。型別有
  * `pattern` 時只留符合的，由短到長，至少 `wanted` 個不同的（樣式湊得出來時）。
  */
 function textPool(type: Extract<ExpressionScalarType, { type: 'text' }>, pool: readonly string[], use: TextUse, wanted: number): readonly string[] {
@@ -195,7 +195,7 @@ function textPool(type: Extract<ExpressionScalarType, { type: 'text' }>, pool: r
 		return [...matching, ...failing]
 	})
 	const ordered = use.ordered ? ['', ...pool.flatMap(text => [`${text} `, `${text}~`])] : []
-	const all = [...pool, ...patterned, ...ordered]
+	const all = [...pool, ...patterned, ...ordered, ...longTexts(use.lengths, ['a'])]
 	const cased = use.letters.length > 0 ? ['b', 'Ab', ...all].flatMap(caseVariants) : []
 	const found = [...new Set([...all, ...cased])]
 	if (type.pattern === undefined)
@@ -205,13 +205,14 @@ function textPool(type: Extract<ExpressionScalarType, { type: 'text' }>, pool: r
 }
 
 /**
- * 「一次只動一個位置」時一定會試的文字（D497）：每個樣式的重複次數剛好在上下限和差一次的，再來是只差大小寫的字面值。這些是樣式和 `foldCase` 寫錯
+ * 「一次只動一個位置」時一定會試的文字（D497）：每個樣式的重複次數剛好在上下限和差一次的，再來是只差大小寫的字面值，和長度剛好在公式的 `maxLength` 兩側的。這些是樣式、`foldCase` 和長度寫錯
  * 時分得出來的輸入，只靠隨機不一定抽得到。
  */
 function firstTexts(type: Extract<ExpressionScalarType, { type: 'text' }>, literals: readonly string[], use: TextUse): readonly string[] {
 	const found = new Set([
 		...use.patterns.flatMap(pattern => patternTexts(pattern).bounds),
 		...(use.letters.length > 0 ? literals.flatMap(caseVariants) : []),
+		...longTexts(use.lengths, ['a']),
 	])
 	return [...found].filter(text => type.pattern === undefined || matchesPattern(type.pattern, text))
 }
@@ -269,7 +270,7 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 	if (!found) {
 		const numbers: Threshold[] = []
 		numbersIn(compiled.definition, numbers)
-		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled) }
+		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')) }
 		literals.set(compiled, found)
 	}
 	const { numbers: thresholds, texts, use } = found
