@@ -39,6 +39,9 @@ describe('transport values on one line (11 §2)', () => {
 		expect(transportValueText(3)).toBe('3')
 		expect(transportValueText(undefined)).toBe('')
 		expect(transportValueText(null)).toBe('')
+		// 沒有值（D498 (1)）：給了寫法就寫出來；沒有給的格照舊是空的。
+		expect(transportValueText(null, '沒有值')).toBe('沒有值')
+		expect(transportValueText(undefined, '沒有值')).toBe('')
 		expect(transportValueText([{ price: '500', quantity: '2' }, { price: '80', quantity: '1' }])).toBe('[{price: 500, quantity: 2}; {price: 80, quantity: 1}]')
 		expect(transportValueText([])).toBe('[]')
 	})

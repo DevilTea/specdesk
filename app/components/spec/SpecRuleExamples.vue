@@ -61,7 +61,7 @@ const valueOf = (item: (typeof rows.value)[number], id: string) => item.row.valu
 const boundaries = computed(() => view.value?.boundaries)
 
 const reasonLabel = (suggestion: Suggestion): string => te(`spec.ruleExamples.reason.${suggestion.reason}`) ? t(`spec.ruleExamples.reason.${suggestion.reason}`) : suggestion.reason
-const text = (value: unknown): string => transportValueText(value)
+const text = (value: unknown): string => transportValueText(value, t('spec.table.none'))
 
 // ---- Spec mutation：按了才算 ----
 const computing = useAction()
@@ -211,7 +211,7 @@ async function loadMutation(): Promise<void> {
                       translate="no"
                     >{{ (valueOf(item, definition.id) as { failed: string }).failed }}</code>
                   </template>
-                  <bdi v-else>{{ text((valueOf(item, definition.id) as { value: string | boolean | readonly string[] }).value) }}</bdi>
+                  <bdi v-else>{{ text((valueOf(item, definition.id) as { value: string | boolean | readonly string[] | null }).value) }}</bdi>
                 </td>
               </tr>
             </tbody>

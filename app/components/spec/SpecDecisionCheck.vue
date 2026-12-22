@@ -30,7 +30,7 @@ const ruleNames = computed(() => decisionRuleNames(props.table))
 const outputNames = computed(() => decisionOutputNames(props.table))
 const ruleName = (id: string): DecisionElementName => ruleNames.value.get(id) ?? { key: id }
 const outputName = (id: string): DecisionElementName => outputNames.value.get(id) ?? { key: id }
-const values = (list: readonly unknown[]): string => list.map(value => cellText(value, t('spec.table.or'))).join(t('common.listSeparator'))
+const values = (list: readonly unknown[]): string => list.map(value => cellText(value, { or: t('spec.table.or'), none: t('spec.table.none'), some: t('spec.table.some') })).join(t('common.listSeparator'))
 const existence = (value: Readonly<{ exists: boolean | 'unknown' }>): 'exists' | 'none' | 'unknown' => value.exists === true ? 'exists' : value.exists === false ? 'none' : 'unknown'
 const witness = (value: Readonly<{ exists: boolean | 'unknown'; witness?: unknown }>): readonly unknown[] => value.exists === true ? [value.witness] : []
 </script>

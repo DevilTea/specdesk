@@ -198,7 +198,7 @@ const hitPolicyLabel = (value: string): string => {
 /** 表格的格子。閱讀模式把 true／false 寫成是／否（D435 (4)）。 */
 const cell = (value: unknown): string => reading.value && typeof value === 'boolean'
 	? t(value ? 'spec.reading.yes' : 'spec.reading.no')
-	: cellText(value, t('spec.table.or'))
+	: cellText(value, { or: t('spec.table.or'), none: t('spec.table.none'), some: t('spec.table.some') })
 const tableLabels = computed(() => (table.value?.inputs ?? []).map(columnLabel))
 /** 這條 Rule 用到的 Unicode 資料的版本（D500），而且公式和性質的區塊沒有寫出來（只有效果或決策表用到、或那個區塊沒有顯示）。 */
 const ownDataVersions = computed(() => {
