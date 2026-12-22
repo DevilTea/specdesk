@@ -8,12 +8,13 @@ import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolv
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
+import { claimLimitText } from './claim-plan'
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, inputsBack, type Closure, type StateVariable } from './expression-compile'
 import { walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import type { SampledInputs, SamplingDetail } from './expression-sampling'
+import type { ClaimBudget, SampledInputs, SamplingDetail } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import type { StoredNounType } from './noun-type'
@@ -1075,7 +1076,7 @@ function show(inputs: SampledInputs): string {
 const foundBy = (found: 'proof' | 'sample') => found === 'proof' ? 'the proof layer' : 'sampling'
 
 /** 一個操作的兩個 `effect` 比對的診斷（位置是 `/outcomes/<i>`，`target` 是名詞）；`budget` 用完之後的比對列成檢查沒有完成。 */
-export async function effectConflictFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, budget: { remaining: number }): Promise<readonly ConclusionFinding[]> {
+export async function effectConflictFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, budget: ClaimBudget): Promise<readonly ConclusionFinding[]> {
 	const operation = world.operation(operationId)
 	if (!operation) return []
 	const findings: ConclusionFinding[] = []
@@ -1083,8 +1084,10 @@ export async function effectConflictFindings(world: ExpressionWorld, operationId
 		const path = `/outcomes/${subject.position}`
 		const outcome = operation.outcomes.find(item => item.id === subject.outcome)!
 		const shown = world.keyOf(subject.noun) ?? subject.noun
-		if (budget.remaining <= 0) {
-			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, target: subject.noun, message: `The sampling budget of this validation was used up, so the effects of the outcome ${outcome.key} on ${shown} were not compared (11 §7.4, D464).`, sampling: { claim: 'effect', budgetExhausted: true } })
+		const look = budget.gate?.look(world, { kind: 'effect', operation: subject.operation, outcome: subject.outcome, noun: subject.noun }, { node: operationId, path, target: subject.noun })
+		if (look === 'open') continue
+		if (look === 'skipped' || budget.remaining <= 0) {
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, target: subject.noun, message: `${look === 'skipped' ? claimLimitText() : 'The sampling budget of this validation was used up'}, so the effects of the outcome ${outcome.key} on ${shown} were not compared (11 §7.4, D464).`, sampling: { claim: 'effect', budgetExhausted: true } })
 			continue
 		}
 		const checked = await checkEffectConflict(world, subject, lifecycles)
@@ -1110,7 +1113,7 @@ export async function effectConflictFindings(world: ExpressionWorld, operationId
 }
 
 /** 一條 Rule 的錨在操作上的 invariant 的診斷（位置是 `/anchors/<i>`，`target` 是 Predicate）；`budget` 用完之後的錨點列成檢查沒有完成。 */
-export async function invariantProofFindings(world: ExpressionWorld, ruleId: string, lifecycles: LifecycleDomainResolver, budget: { remaining: number }): Promise<readonly ConclusionFinding[]> {
+export async function invariantProofFindings(world: ExpressionWorld, ruleId: string, lifecycles: LifecycleDomainResolver, budget: ClaimBudget): Promise<readonly ConclusionFinding[]> {
 	const findings: ConclusionFinding[] = []
 	for (const index of anchorsOf(world.rule(ruleId)?.data ?? {}).keys()) {
 		const subject = invariantSubject(world, ruleId, index)
@@ -1119,8 +1122,10 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 		const outcomeKey = world.outcome(subject.outcome)?.outcome.key ?? subject.outcome
 		const predicateKey = world.keyOf(subject.predicate) ?? subject.predicate
 		const base = { level: 'advisory' as const, path, target: subject.predicate }
-		if (budget.remaining <= 0) {
-			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `The sampling budget of this validation was used up, so the Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey} (11 §7.4, D464).`, sampling: { claim: 'invariant', definition: subject.predicate, budgetExhausted: true } })
+		const look = budget.gate?.look(world, { kind: 'invariant', rule: ruleId, index }, { node: ruleId, path, target: subject.predicate })
+		if (look === 'open') continue
+		if (look === 'skipped' || budget.remaining <= 0) {
+			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `${look === 'skipped' ? claimLimitText() : 'The sampling budget of this validation was used up'}, so the Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey} (11 §7.4, D464).`, sampling: { claim: 'invariant', definition: subject.predicate, budgetExhausted: true } })
 			continue
 		}
 		const checked = await checkOperationInvariant(world, subject, lifecycles)

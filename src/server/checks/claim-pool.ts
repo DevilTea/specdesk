@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads'
 
 import { diagnostics } from '../../logging/diagnostics'
-import { ClaimRunError, type ClaimExecutor } from '../../platform/semantic/claim-runner'
+import { ClaimRunError, type ClaimControl, type ClaimExecutor } from '../../platform/semantic/claim-runner'
 import type { ClaimJob } from '../../platform/semantic/claim-slice'
 
 /**
@@ -16,6 +16,8 @@ import type { ClaimJob } from '../../platform/semantic/claim-slice'
  * 時間只決定先算誰，不決定算到哪裡：停掉的一律從頭算完，結果和順序、機器速度無關（`claim-slice.ts`）。
  *
  * **死掉時**（例如記憶體用完）：正在算的主張在新的 worker 上重試一次，再死就丟出 {@link ClaimRunError}，別的照樣算。主張裡丟出的例外不重試，同樣的內容會再丟一次。
+ *
+ * **不再需要的**（`control.signal`，例如變更集又寫入、關閉了）：還沒開始的拿掉，正在算的停掉那個 worker，不佔著別人要的時間。
  */
 export type ClaimRequest = Readonly<{ id: number; job: Omit<ClaimJob, 'resources'> & Readonly<{ resources?: ClaimJob['resources'] }> }>
 /** `missing`：worker 沒有留著這份內容，要連內容再傳一次。 */
@@ -23,7 +25,7 @@ export type ClaimReply = Readonly<{ id: number; value?: unknown; error?: string;
 
 export type ClaimPool = Readonly<{ execute: ClaimExecutor; close(): Promise<void> }>
 
-type Entry = Readonly<{ id: number; job: ClaimJob; resolve: (value: unknown) => void; reject: (error: Error) => void }> & { attempts: number; slow: boolean }
+type Entry = Readonly<{ id: number; job: ClaimJob; control?: ClaimControl; resolve: (value: unknown) => void; reject: (error: Error) => void }> & { attempts: number; slow: boolean }
 /** 一個 worker 和它正在算的主張。`sent` 是最近傳過去的內容。 */
 type Slot = { readonly worker: Worker; readonly sent: Set<string>; running?: Readonly<{ entry: Entry; started: number }> }
 
@@ -82,6 +84,23 @@ export function createClaimPool(code: string): ClaimPool {
 		return true
 	}
 
+	/** 停掉一個 worker；它正在算的由呼叫端處理。 */
+	function stop(slot: Slot): void {
+		drop(slot)
+		void slot.worker.terminate()
+	}
+
+	/** 不再需要的主張：從佇列拿掉，或停掉正在算它的 worker。 */
+	function abandon(entry: Entry): void {
+		const at = queue.indexOf(entry)
+		const slot = slots.find(item => item.running?.entry === entry)
+		if (at < 0 && !slot) return
+		if (at >= 0) queue.splice(at, 1)
+		if (slot) stop(slot)
+		entry.reject(new ClaimRunError('Nothing needs this claim any more, so it was not checked.'))
+		advance()
+	}
+
 	function send(slot: Slot, entry: Entry): void {
 		const { resources, ...rest } = entry.job
 		const known = slot.sent.delete(entry.job.content)
@@ -103,8 +122,7 @@ export function createClaimPool(code: string): ClaimPool {
 		const latest = slots.filter(slot => !slot.running!.entry.slow).sort((a, b) => b.running!.started - a.running!.started)[0]
 		if (!latest) return undefined
 		const { entry } = latest.running!
-		drop(latest)
-		void latest.worker.terminate()
+		stop(latest)
 		entry.slow = true
 		entry.attempts--
 		queue.push(entry)
@@ -147,6 +165,7 @@ export function createClaimPool(code: string): ClaimPool {
 			const { slot, entry } = found
 			entry.attempts++
 			slot.running = { entry, started: performance.now() }
+			entry.control?.started()
 			slot.worker.ref()
 			try { send(slot, entry) }
 			catch (error) {
@@ -164,9 +183,11 @@ export function createClaimPool(code: string): ClaimPool {
 	}
 
 	return Object.freeze({
-		execute: (job: ClaimJob) => new Promise<unknown>((resolve, reject) => {
+		execute: (job: ClaimJob, control?: ClaimControl) => new Promise<unknown>((resolve, reject) => {
 			if (closed) return reject(new ClaimRunError('The server is shutting down, so the claim was not checked.'))
-			queue.push({ id: next++, job, resolve, reject, attempts: 0, slow: false })
+			const entry: Entry = { id: next++, job, ...(control ? { control } : {}), resolve, reject, attempts: 0, slow: false }
+			queue.push(entry)
+			control?.signal.addEventListener('abort', () => abandon(entry), { once: true })
 			advance()
 		}),
 		async close(): Promise<void> {

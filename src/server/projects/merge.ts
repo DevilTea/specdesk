@@ -12,7 +12,8 @@ import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type
 import { checkedOutBranch, createSquashCommit, mergeCandidates, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
-import { contradictionNodes, waivedContradictions, workspaceValidationDiagnostics } from './workspace-validation'
+import { checksPendingText, checksUnavailableText, contradictionNodes, openCheckDiagnostics, waivedContradictions, workspaceValidationDiagnostics, type OpenChecks } from './workspace-validation'
+import { claimsSettled, releaseClaims } from '../../platform/semantic/claim-runner'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import type { BackupSigner } from '../../platform/secret-key'
@@ -103,8 +104,9 @@ import type { ProjectWriteGate } from './write-gate'
  * 停止接受新的 merge（{@link MergeService.stopMerges}，`merge.stopped`），再等佇列清空（{@link MergeService.drainMergeQueue}）。
  * 刪除中的專案找不到。
  *
- * **等證明的時候**（D499）：合併前的限制要等影響到的主張算完，等的時候不佔 git 鎖，但照樣佔著變更集的鎖、目標分支的佇列和寫入閘門的共用。它們沒有等待上限，所以沒有人會因此失敗，
- * 只是一起等：同一個變更集的讀寫、同一個目標分支的 merge，以及封存和刪除（它們在等時，專案其他的寫入也排在後面）。補格式組 0a-2 改成先回應、放掉它們。
+ * **還沒算完的主張**（D499）：合併前的限制不等證明。影響到的主張還沒有結果時不 merge，回應 `merge.checks_pending` 和還剩幾個（算過、沒有結果的是 `merge.checks_unavailable`），在背景
+ * 繼續算，變更集的鎖、目標分支的佇列和寫入閘門都放掉；不記成「退回」，內容沒有問題。放掉之後最多等 {@link MergeServiceOptions.checksGraceMs}，算完了就從頭再做一次（fetch、同步、
+ * 檢查），所以小的主張不必再按一次；按的時候內容換了，照當時的內容重新檢查。
  */
 
 export type MergeServiceOptions = Readonly<{
@@ -128,6 +130,8 @@ export type MergeServiceOptions = Readonly<{
 	mergeSigner: () => BackupSigner
 	/** 測試用：在資料庫記下要 push 的 commit 之後、push 之前（丟出錯誤模擬崩潰）。 */
 	afterRecordPending?: (changeSetId: string, commit: string) => Promise<void>
+	/** 影響到的主張還沒算完時，放掉鎖之後最多等多久再試（預設 {@link CHECKS_GRACE_MS}）；0 是不等。 */
+	checksGraceMs?: number
 	/** 測試用：每一次 push 之前（例如讓遠端在這時候前進）。 */
 	beforePush?: (changeSetId: string, attempt: number) => Promise<void>
 	/** 測試用：push 成功之後、標成已 merge 之前（丟出錯誤模擬崩潰）。 */
@@ -152,6 +156,27 @@ export type MergeServiceOptions = Readonly<{
 	 */
 	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[], contains: (mergedCommit: string) => Promise<boolean>) => Promise<readonly DecisionBinding[]>
 }>
+
+/** 影響到的主張還沒算完時，merge 和分支合併在鎖外面等多久。 */
+export const CHECKS_GRACE_MS = 3000
+
+/** `run` 因為主張還沒算完停下來時，在鎖外面等一下再試；到了時間還沒算完就照原樣丟出去。 */
+export async function retryWhenChecked<T>(run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs = CHECKS_GRACE_MS): Promise<T> {
+	const until = performance.now() + graceMs
+	for (;;) {
+		try { return await run() }
+		catch (error) {
+			const keys = waitFor(error)
+			const left = until - performance.now()
+			if (keys.length === 0 || left <= 0) throw error
+			let timer: NodeJS.Timeout | undefined
+			let expired = false
+			await claimsSettled(keys, new Promise<void>((resolve) => { timer = setTimeout(() => { expired = true; resolve() }, left) }))
+			clearTimeout(timer)
+			if (expired) throw error
+		}
+	}
+}
 
 export type MergeResult = Readonly<{
 	changeSet: ChangeSetView
@@ -210,6 +235,9 @@ export function explicitRejection(detail: string): 'transient' | 'refused' | und
 	if (lines.length === 0) return undefined
 	return lines.every(line => /failed to update ref|reference already exists|reference does not exist|unpacker error|failed to lock|cannot lock ref|unable to (?:update|create|write|lock)|incorrect old value|stale info|fetch first|non-fast-forward|shallow update not allowed/iu.test(line)) ? 'transient' : 'refused'
 }
+
+/** 背景的主張記在誰身上（`claim-runner.ts`）：這個變更集的 merge。 */
+export const mergeOwner = (changeSetId: string) => `merge:${changeSetId}`
 
 type Merger = Readonly<{ identity: TrailerIdentity; tokenType: 'agent' | 'personal' | null; permissions: readonly string[]; audit: AuditActor }>
 
@@ -354,13 +382,14 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		if ((stopped.get(projectId) ?? 0) > 0) throw new MergeError('merge.stopped', 'The project is being archived, so it accepts no new merges (D185).')
 		if (closing) throw new MergeError('merge.stopped', 'The server is shutting down, so it accepts no new merges; merge again once it is back.')
 		const changeSets = options.changeSetService()
-		return track(projectId, changeSets.withChangeSetLock(projectId, id, async () => {
+		return retryWhenChecked(() => track(projectId, changeSets.withChangeSetLock(projectId, id, async () => {
 			const record = await requireOpen(projectId, id)
 			const outcome = await queue.run(queueKey(projectId, record.targetBranch), () => mergeQueued(projectId, id, actor))
+			releaseClaims(mergeOwner(id))
 			// 清理在離開目標分支的佇列之後（刪遠端的備份要連線，不讓下一個 merge 等它），仍然持有變更集的鎖。
 			await changeSets.cleanupMergedHeld(projectId, id)
 			return outcome
-		}))
+		})), error => error instanceof MergeError ? error.waitFor : [], options.checksGraceMs)
 	}
 
 	/** 在變更集的鎖和目標分支的佇列裡：fetch、確定上一次的結果、同步、檢查、push，non-fast-forward 時重做（有上限）。 */
@@ -413,8 +442,11 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const checked = await restrictions(projectId, record, repository)
 		if (checked.diagnostics.length > 0) {
 			await store.recordMergeRefused(projectId, id, { reason: 'restrictions', codes: [...new Set(checked.diagnostics.map(item => item.code))], sequence: record.writeSequence }, merger.audit)
-			throw new MergeError('merge.restrictions', `The change set cannot be merged yet: ${checked.diagnostics.filter(item => item.code.startsWith('merge.')).map(item => item.message).join(' ')}`, { diagnostics: checked.diagnostics })
+			throw new MergeError('merge.restrictions', `The change set cannot be merged yet: ${checked.diagnostics.filter(item => item.code.startsWith('merge.')).map(item => item.message).join(' ')}`, { diagnostics: [...checked.diagnostics, ...openCheckDiagnostics(checked.checks, 'merge')] })
 		}
+		// 還沒有結果的主張（D499）：不 merge，也不記成「退回」，內容沒有問題；背景已經在算。
+		if (checked.checks.unavailable.length > 0) throw new MergeError('merge.checks_unavailable', checksUnavailableText(checked.checks), { diagnostics: openCheckDiagnostics(checked.checks, 'merge') })
+		if (checked.checks.remaining > 0) throw new MergeError('merge.checks_pending', checksPendingText(checked.checks), { checksPending: { remaining: checked.checks.remaining }, waitFor: checked.checks.keys })
 		// 遠端的連線在記下 commit 之前準備好：解析不了遠端或認證時什麼都不記。
 		await remoteOf(projectId, repository)
 		const authors = await store.authors(id)
@@ -603,7 +635,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * （空的就是全部通過）、核准的計算結果（trailer 的 `Approved-By`），以及 merge 結果驗證裡只警告的診斷（`warnings`，最多列出
 	 * `MERGE_DIAGNOSTIC_LIST_LIMIT` 筆）。
 	 */
-	async function restrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ diagnostics: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; evaluation: ApprovalEvaluation; outerTree?: string }>> {
+	async function restrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ diagnostics: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; evaluation: ApprovalEvaluation; checks: OpenChecks; outerTree?: string }>> {
 		const found: Diagnostic[] = []
 		const store = await options.changeSets()
 		const settings = options.workspaceSettings()
@@ -691,6 +723,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			code: 'merge.invalid_result',
 			read: config => checkMergeCommits(work => local(projectId, work), clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config }),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
+			owner: mergeOwner(record.id),
 			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果包含那次 merge
 			// （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
 			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), mergedCommit => local(projectId, s => containsCommit(s, clone, mergedCommit, record.source ? [record.headCommit, record.source.commit] : [record.headCommit]))) : [], PRODUCT_IMPACT_POLICY) },
@@ -703,7 +736,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// 影響確認（22 §3、27 §3.1、D148、D149、D151、D152）：開著的影響確認串一律擋；每個受影響資源，這個變更集也改到它，或列在涵蓋它的最新
 		// 確認裡、確認之後上游沒有再被修改；受影響的分類都有成員擁有定案權限。
 		if (options.impactBlockers) found.push(...await options.impactBlockers(projectId, record.id))
-		return { diagnostics: found, warnings: validation.warnings, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
+		return { diagnostics: found, warnings: validation.warnings, evaluation, checks: validation.checks, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}
 
 	// ---- push 之後 ----

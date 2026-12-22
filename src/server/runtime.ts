@@ -19,6 +19,7 @@ import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tok
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from './projects/approvals'
 import { createAssetService, type AssetService } from './projects/assets'
 import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
+import { createClaimTracker, type ClaimTracker } from './projects/claim-tracker'
 import { createProjectGitLock } from './projects/git-lock'
 import type { ProjectContextExtension } from './projects/context'
 import { createDatabaseProjectLookup } from './projects/database-lookup'
@@ -76,6 +77,8 @@ export type ServerRuntime = Readonly<{
 	changeSets: ChangeSetService
 	/** Workspace 設定（P0-15，`projects/workspace-settings.ts`）：讀某個分支上的設定、寫入 Workspace 配置、未初始化 → 正常。 */
 	workspaceSettings: WorkspaceSettingsService
+	/** 開啟中的變更集的主張在背景算（D499，`projects/claim-tracker.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
+	claims: ClaimTracker
 	/** 核准（P0-12，`projects/approvals.ts`）。 */
 	approvals: ApprovalService
 	/** merge（P0-13，`projects/merge.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
@@ -180,12 +183,22 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 備份的簽章（D210）用平台設定的 `SPECDESK_SECRET_KEY` 導出的子金鑰；推或驗證備份時才讀。
 		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
 		// 確認之後上游又被修改時自動開新的影響確認串（P1-14，D152）。
-		afterWrite: async (projectId, changeSetId, actor, previousHead) => { await reviews.reconcileImpact(projectId, changeSetId, actor, previousHead) },
+		// 內容換了，主張重新在背景算（D499）；不等它。
+		afterWrite: async (projectId, changeSetId, actor, previousHead) => {
+			claims.changed(projectId, changeSetId)
+			await reviews.reconcileImpact(projectId, changeSetId, actor, previousHead)
+		},
 		// 同步、改目標之後：目標分支帶進來的新原因也要開影響確認串（P1-14，D302）。
-		afterSync: async (projectId, changeSetId, actor) => { await reviews.reconcileImpact(projectId, changeSetId, actor) },
+		afterSync: async (projectId, changeSetId, actor) => {
+			claims.changed(projectId, changeSetId)
+			await reviews.reconcileImpact(projectId, changeSetId, actor)
+		},
+		afterRemoved: changeSetId => claims.closed(changeSetId),
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})
+	// 開啟中的變更集的主張在背景算（D499）。
+	const claims: ClaimTracker = createClaimTracker({ changeSets: options.changeSetStore ?? getChangeSetStore, changeSetService: () => changeSets })
 	const workspaceSettings: WorkspaceSettingsService = createWorkspaceSettingsService({
 		projects: projectService,
 		repositories,
@@ -394,6 +407,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		removeProjectFiles: async (projectId: string) => {
 			// merge 服務記在記憶體裡的掃描結果（目標分支上的 merge）也丟掉，歸檔的快取也是。
 			merges.forgetProject(projectId)
+			claims.forgetProject(projectId)
 			archiveReader.forget(projectId)
 			const repository = await (await repositories()).repository(projectId)
 			if (repository) await removeLegacyRoster(dataDirectory, join(projectDataLayout(dataDirectory, projectId).clone, ...repository.workspacePath.split('/')))
@@ -440,6 +454,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		setup,
 		fetcher,
 		changeSets,
+		claims,
 		workspaceSettings,
 		approvals,
 		merges,
@@ -489,6 +504,7 @@ export async function closeServerRuntime(): Promise<void> {
 	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。merge 檢查個人 token 的權限時要用
 	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
 	// 定期歸檔先停（進行中的那一次結束），再等 merge（歸檔也排在 merge 的佇列裡）。
+	runtime?.claims.close()
 	await runtime?.reviewArchiver.close()
 	await runtime?.merges.close()
 	if (runtime) setWorkspacePersonalTokenPolicy(undefined)

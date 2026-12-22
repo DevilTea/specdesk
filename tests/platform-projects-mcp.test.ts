@@ -719,7 +719,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(detail.body.changeSet).toMatchObject({ writeSequence: 2, authors: [{ accountId: pm.id, via: `agent-token:${writer.id}`, categories: ['semantic'] }] })
 
 			// P1-04（D110）：目標不存在的引用照樣寫得進去；validate 回報 error（merge 會被擋），MCP 和 HTTP 是同一份結果。
-			expect((await tool(readerClient, 'validate_change_set', { changeSetId })).body).toEqual({ diagnostics: [], summary: { errors: 0, warnings: 0, advisories: 0 }, mergeBlocked: false, base: expect.stringMatching(/^[0-9a-f]{40}$/u), preExisting: { errors: 0, warnings: 0, advisories: 0 } })
+			expect((await tool(readerClient, 'validate_change_set', { changeSetId })).body).toEqual({ diagnostics: [], summary: { errors: 0, warnings: 0, advisories: 0 }, mergeBlocked: false, base: expect.stringMatching(/^[0-9a-f]{40}$/u), preExisting: { errors: 0, warnings: 0, advisories: 0 }, checks: { complete: true, total: 0, done: 0, running: 0, queued: 0, unavailable: 0, skipped: 0, open: [] } })
+			expect((await tool(readerClient, 'validate_change_set', { changeSetId, wait: true })).body).toMatchObject({ checks: { complete: true } })
 			const missing = generateUuidV7()
 			const dangling = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', ...steps, demonstrates: [missing] } }] })
 			// 24 §1：寫入成功，其他檢查結果附在回應的診斷裡（只看這一批寫到的資源）。

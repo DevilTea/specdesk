@@ -140,6 +140,32 @@ describe('claims checked in a worker thread (D499)', () => {
 		expect(second.starts()).toBe(2)
 	}, 20_000)
 
+	it('drops a claim nobody needs any more: a queued one never starts, and a running one gives its worker back', async () => {
+		const { execute } = pool(fake(GATED))
+		const [first, second, third] = [gated('first'), gated('second'), gated('third')]
+		const [stopFirst, stopThird] = [new AbortController(), new AbortController()]
+		const started: string[] = []
+		const run = (item: ReturnType<typeof gated>, signal: AbortSignal) => execute(item.job, { signal, started: () => { started.push(item.job.key) } })
+		const running = run(first, stopFirst.signal)
+		const refusedRunning = expect(running).rejects.toBeInstanceOf(ClaimRunError)
+		const kept = run(second, new AbortController().signal)
+		const queued = run(third, stopThird.signal)
+		const refusedQueued = expect(queued).rejects.toBeInstanceOf(ClaimRunError)
+		try {
+			await vi.waitFor(() => expect(first.starts()).toBe(1))
+			stopThird.abort()
+			stopFirst.abort()
+			await Promise.all([refusedRunning, refusedQueued])
+			// 讓出來的 worker 給別的主張用；停掉的不重試。
+			expect(await execute(small('other'))).toBe('other')
+		}
+		finally { second.release() }
+		expect(await kept).toBe('second')
+		expect(first.starts()).toBe(1)
+		expect(third.starts()).toBe(0)
+		expect(started).not.toContain('third')
+	})
+
 	it('wakes a waiting claim up even when the clock passes the limit between two looks (D499)', async () => {
 		const { execute } = pool(fake(GATED))
 		const held = gated('held')

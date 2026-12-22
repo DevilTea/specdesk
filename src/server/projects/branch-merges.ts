@@ -25,12 +25,13 @@ import { checkMergeCommits } from '../../platform/derived-index/merge-check'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
-import { contradictionNodes, waivedContradictions, workspaceValidationDiagnostics } from './workspace-validation'
+import { checksPendingText, checksUnavailableText, openCheckDiagnostics, contradictionNodes, waivedContradictions, workspaceValidationDiagnostics, type OpenChecks } from './workspace-validation'
+import { releaseClaims } from '../../platform/semantic/claim-runner'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
-import { explicitRejection, type MergeService } from './merge'
+import { explicitRejection, retryWhenChecked, type MergeService } from './merge'
 import { parseStoredRemote, type RemoteParseContext } from './setup'
 import type { WorkspaceSettingsRead, WorkspaceSettingsService } from './workspace-settings'
 import type { ProjectWriteGate } from './write-gate'
@@ -93,6 +94,8 @@ export type BranchMergeServiceOptions = Readonly<{
 	gitLock: ProjectGitLock
 	allowLocalRemotes?: boolean
 	git?: GitSessionOptions
+	/** 影響到的主張還沒算完時，放掉鎖之後最多等多久再試（和 `MergeServiceOptions.checksGraceMs` 相同）。 */
+	checksGraceMs?: number
 	/** merge 前的 fetch（`fetcher.fetchNow`；之後會呼叫 {@link BranchMergeService.afterFetch}）。 */
 	fetchNow: (projectId: string) => Promise<FetchOutcome>
 	/** 驗證來源分支上 commit 的簽章（D216，23 §5.1〔推得：D180、D216〕）。 */
@@ -153,6 +156,9 @@ type Attempt =
 	| Readonly<{ kind: 'retry' }>
 
 const BACKUP_BRANCH = /^specdesk\/[0-9a-f-]{36}$/u
+
+/** 背景的主張記在誰身上：一組來源和目的分支的合併（Git 的分支名稱不能有空白）。 */
+const checksOwner = (projectId: string, source: string, target: string) => `branch-merge:${projectId}:${source} ${target}`
 
 export function createBranchMergeService(options: BranchMergeServiceOptions): BranchMergeService {
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
@@ -301,7 +307,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		if (expected !== undefined && !isCommitId(expected)) throw new BranchMergeError('branch_merge.invalid_input', 'expectedSourceCommit is a full commit ID.')
 		await assertState(projectId, 'branch.merge')
 		const key = activeKey(projectId, target)
-		return options.merges().runTracked(projectId, target, () => new BranchMergeError('branch_merge.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).'), async () => {
+		return retryWhenChecked(() => options.merges().runTracked(projectId, target, () => new BranchMergeError('branch_merge.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).'), async () => {
 			active.set(key, (active.get(key) ?? 0) + 1)
 			try {
 				for (let attempt = 1; ; attempt++) {
@@ -317,6 +323,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 					}
 					const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, { source, target, expected }, actor, attempt))
 					if (outcome.kind === 'retry') continue
+					releaseClaims(checksOwner(projectId, source, target))
 					if (outcome.kind === 'merged') {
 						// 目的分支可能是專案預設分支：照剛推上去的遠端追蹤分支重新讀設定（不在寫入閘門和 git 鎖裡；失敗只記 log，下一次 fetch 再讀）。
 						await options.workspaceSettings().afterFetch(projectId).catch((error: unknown) => log.warn(`specdesk: re-reading the Workspace settings of project ${projectId} after a branch merge failed: ${error instanceof Error ? error.message : String(error)}`))
@@ -345,7 +352,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 				if (count > 0) active.set(key, count)
 				else active.delete(key)
 			}
-		})
+		}), error => error instanceof BranchMergeError ? error.waitFor : [], options.checksGraceMs)
 	}
 
 	async function attemptOnce(projectId: string, request: Readonly<{ source: string; target: string; expected: string | undefined }>, actor: ProjectActor, attempt: number): Promise<Attempt> {
@@ -423,8 +430,11 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			return refuseRestrictions(projectId, request, [{ code: 'branch_merge.outside_conflict', path: '/', message: `Files outside the Workspace conflict between ${target} and ${source} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).` }], who)
 		if (computed.externalCommits.length > 0 || computed.plan.conflicts.length > 0)
 			return { kind: 'open', plan: { base: D, head: computed.head, source: S, mergeBase: bases[0] ?? null, conflicts: computed.plan.conflicts, externalCommits: computed.externalCommits } }
-		const checked = await resultDiagnostics(projectId, computed.head, D, S, workspacePath)
-		if (checked.blocking.length > 0) return refuseRestrictions(projectId, request, checked.blocking, who)
+		const checked = await resultDiagnostics(projectId, computed.head, D, S, workspacePath, checksOwner(projectId, source, target))
+		if (checked.blocking.length > 0) return refuseRestrictions(projectId, request, [...checked.blocking, ...openCheckDiagnostics(checked.checks, 'branch_merge')], who)
+		// 還沒有結果的主張（D499）：和變更集的 merge 相同，不合併、不記成「退回」。
+		if (checked.checks.unavailable.length > 0) throw new BranchMergeError('branch_merge.checks_unavailable', checksUnavailableText(checked.checks), { diagnostics: openCheckDiagnostics(checked.checks, 'branch_merge') })
+		if (checked.checks.remaining > 0) throw new BranchMergeError('branch_merge.checks_pending', checksPendingText(checked.checks), { checksPending: { remaining: checked.checks.remaining }, waitFor: checked.checks.keys })
 		// 遠端的連線在記下 commit 之前準備好：解析不了遠端或認證時什麼都不記。
 		await remoteOf(projectId, repository)
 		const commit = await local(projectId, async g => createMergeCommit(g, clone, {
@@ -448,7 +458,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 	 * 沒有目標不存在的引用，D110；目的分支 `base` 上的內嵌節點 ID 仍然存在，11 §2〔推得：D252、D255〕；Asset 的一致性，20 §8）。
 	 * 已軟刪除的目標只警告（`warnings`）。不屬於任何資源的檔案（例如 uiux 留下的 `access-presets.json`，D122）不驗證。
 	 */
-	async function resultDiagnostics(projectId: string, commit: string, base: string, source: string, workspacePath: string): Promise<Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[] }>> {
+	async function resultDiagnostics(projectId: string, commit: string, base: string, source: string, workspacePath: string, owner: string): Promise<Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; checks: OpenChecks }>> {
 		const found: Diagnostic[] = []
 		const read = await options.workspaceSettings().readAt(projectId, { commit })
 		if (read.state !== 'valid') {
@@ -460,11 +470,12 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			code: 'branch_merge.invalid_result',
 			read: config => checkMergeCommits(work => local(projectId, work), clone, { result: commit, base, workspacePath, config }),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
+			owner,
 			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：來源分支上已經有、目的分支沒有的也算新的；有效的豁免涵蓋的不算。已經 merge 的變更集的豁免
 			// 要 merge 的結果包含那次 merge：目的分支或來源分支的歷史裡有那個 commit（D394、D482 (4)）。
 			contradictions: { code: 'branch_merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, null, contradictionNodes(merge), mergedCommit => local(projectId, g => containsCommit(g, clone, mergedCommit, [base, source]))) : [], PRODUCT_IMPACT_POLICY) },
 		})
-		return { blocking: [...found, ...validation.blocking], warnings: validation.warnings }
+		return { blocking: [...found, ...validation.blocking], warnings: validation.warnings, checks: validation.checks }
 	}
 
 	/** 結果不明之後再按：推同一個 commit（〔推得：D183〕）。本機找不到那個 commit 時推不出同一個 commit，回應結果不明。 */

@@ -17,7 +17,8 @@ import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anc
 import { lifecycleModelOf } from './lifecycle-model'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
-import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
+import { claimGate } from './claim-plan'
+import { anchorSamplingFindings, ruleSamplingFindings, type ClaimBudget } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
@@ -309,8 +310,6 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of await operationCompositionFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)，`operation-lifecycle.ts`）：讀事件的 Lifecycle（結構性引用，只看幾個資源的驗證照樣讀得到）。
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
-		// 同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`）：證明和抽樣，和公式的抽樣共用一次 validate 的預算。
-		found.push(...await claimFindings(resource, context, { code: 'effect.conflict_check_incomplete', path: '/outcomes' }, () => effectConflictFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))))
 	}
 	return found
 }
@@ -346,7 +345,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	found.push(...operationRuleFindings(resource, index))
 	found.push(...triggeredEventAnchorFindings(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))
-	found.push(...await anchorAssumeFindings(resource, index, context))
+	found.push(...anchorAssumeFindings(resource, index))
 	found.push(...idLikeFindings(resource, index, 'rule'))
 	found.push(...unmarkedNumberFindings(resource, index))
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
@@ -355,13 +354,6 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id, undefined, id => setOfTarget(index, id))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 效果（D463）：兩層的引用、型別和單位，`set` 寫了有 `definedBy` 的名詞。
 		for (const finding of effectCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
-		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
-		found.push(...await claimFindings(resource, context, { code: 'formula.sampling_incomplete', path: '/expression' }, () => ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))))
-	}
-	// 錨在操作上的 invariant 在結果的 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`）：讀錨在同一個操作上的 Rule（{@link SEMANTIC_INDEX_CONTRIBUTORS}
-	// 的 `targetReferrerKinds`）。已刪除的 Rule 不證。
-	if (!deleted && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
-		found.push(...await claimFindings(resource, context, { code: 'anchor.invariant_proof_incomplete', path: '/anchors' }, () => invariantProofFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))))
 	}
 	return found
 }
@@ -455,14 +447,39 @@ async function claimFindings(resource: IndexedResource, context: ValidationConte
 	}
 }
 
-/** 一次 validate 共用的抽樣預算（`context.run`）；沒有 `run` 時每次一份。 */
-function samplingBudget(context: ValidationContext): { remaining: number } {
-	let budget = context.run ? samplingBudgets.get(context.run) : undefined
-	if (!budget) {
-		budget = { remaining: SAMPLING_VALIDATE_BUDGET }
-		if (context.run) samplingBudgets.set(context.run, budget)
+/** 主張的閘門（`context.claims`）；沒有給時照上限等到有結果。 */
+const claimBudget = (context: ValidationContext): ClaimBudget => ({ remaining: Infinity, gate: context.claims ?? claimGate('wait') })
+
+/**
+ * 一條 Rule 的主張（{@link IndexContributor.claims}）：公式、Predicate、性質（W-03g2，11 §6）；寫了 `assume` 的 invariant 錨點，只有算進來的才抽樣（`invariant-anchors.ts`：
+ * Lifecycle 存在而且沒有軟刪除、錨定處解析得到、Predicate 現存）；錨在操作上的 invariant 在結果的 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`，讀錨在同一個操作上的
+ * Rule，{@link SEMANTIC_INDEX_CONTRIBUTORS} 的 `targetReferrerKinds`）。都是建議性診斷。內容本身不合法的、已刪除的、同一個 ID 的第二份檔案不檢查。
+ */
+async function ruleClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+	const world = indexWorld(index)
+	if (world.rule(resource.id)?.file !== resource.file || resourceDeleted(index, resource)) return []
+	const budget = claimBudget(context)
+	const found: ValidationDiagnostic[] = []
+	const anchors = anchorsOf(resource.data)
+	if (anchors.some(anchor => anchor.assume !== undefined)) {
+		const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
+		for (const [position, anchor] of anchors.entries()) {
+			if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined || !counted.has(position)) continue
+			found.push(...await claimFindings(resource, context, { code: 'anchor.sampling_incomplete', path: `/anchors/${position}/assume` }, () => anchorSamplingFindings(world, resource.id, position, budget)))
+		}
 	}
-	return budget
+	if (!diagnosticsFree(resource)) return found
+	if (Object.hasOwn(resource.data, 'expression'))
+		found.push(...await claimFindings(resource, context, { code: 'formula.sampling_incomplete', path: '/expression' }, () => ruleSamplingFindings(world, resource.id, budget)))
+	found.push(...await claimFindings(resource, context, { code: 'anchor.invariant_proof_incomplete', path: '/anchors' }, () => invariantProofFindings(world, resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), budget)))
+	return found
+}
+
+/** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`）。 */
+async function operationClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+	const world = indexWorld(index)
+	if (resource.deleted || fullSemanticCheck('operation', resource).length > 0 || world.operation(resource.id)?.file !== resource.file) return []
+	return claimFindings(resource, context, { code: 'effect.conflict_check_incomplete', path: '/outcomes' }, () => effectConflictFindings(world, resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), claimBudget(context)))
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */
@@ -481,21 +498,17 @@ function anchorPredicateFindings(resource: IndexedResource, index: DerivedIndex)
 
 /**
  * invariant 錨點的 `assume`（W-03g2；11 §6「抽樣和 `assume`」〔共識：D368〕）：`assume` 和連到的 Predicate 組合起來的錯誤（error，擋 merge；Rule 實際上已刪除時
- * 只警告），以及在 `assume` 下抽樣的結果（建議性）。只有算進來的錨點才抽樣（`invariant-anchors.ts`：Rule 沒有刪除、Lifecycle 存在而且沒有軟刪除、錨定處解析得到、
- * Predicate 現存）；抽樣和公式的抽樣共用一次 validate 的預算。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
+ * 只警告）。在 `assume` 下抽樣的結果是主張（{@link ruleClaims}）。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
  */
-async function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
 	const anchors = anchorsOf(resource.data)
 	if (!anchors.some(anchor => anchor.assume !== undefined)) return []
 	const world = indexWorld(index)
 	if (world.rule(resource.id)?.file !== resource.file) return []
-	const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
 	const found: ValidationDiagnostic[] = []
 	for (const [position, anchor] of anchors.entries()) {
 		if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) continue
 		for (const finding of compileAnchorAssume(world, resource.id, anchor.predicate, anchor.assume, `/anchors/${position}/assume`).findings) found.push({ ...finding, file: resource.file, node: resource.id })
-		if (!counted.has(position)) continue
-		found.push(...await claimFindings(resource, context, { code: 'anchor.sampling_incomplete', path: `/anchors/${position}/assume` }, () => anchorSamplingFindings(world, resource.id, position, samplingBudget(context))))
 	}
 	return found
 }
@@ -665,7 +678,6 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 }
 const budgets = new WeakMap<object, { remaining: number }>()
 const evaluationMemos = new WeakMap<object, EvaluationMemo>()
-const samplingBudgets = new WeakMap<object, { remaining: number }>()
 
 /** 一份索引裡連到 Predicate 的 invariant 錨點（`invariant-anchors.ts`）。每份索引建一次。 */
 export function indexInvariantAnchors(index: DerivedIndex): InvariantAnchorIndex {
@@ -827,6 +839,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		directory: SEMANTIC_DIRECTORIES[kind],
 		extract: (resource: IndexedResource) => extract(kind, resource),
 		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
+		...(kind === 'rule' ? { claims: ruleClaims } : kind === 'operation' ? { claims: operationClaims } : {}),
 		// 操作也是引用方（D463 (4)）：Lifecycle 的條件事件、Rule 的事件錨點和 `eventPath` 經過的事件要知道哪些操作觸發它。
 		...(kind === 'rule' || kind === 'operation' ? { referrerSource: true } : {}),
 		// 錨在操作上的 invariant 的證明（D464 (2)、D495）：讀錨在同一個操作上的其他 Rule（結果的合成和 `effect`），和操作的結果觸發、建立的 Lifecycle。

@@ -4,6 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
+import { claimLimitText, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { checkClaimResult, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
@@ -23,7 +24,10 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   分開，例子表的結果才不會隨抽樣用掉多少而變（覆蓋自己算例子表時用的是同一個數值）。結果依定義快取，預算照結果的成本扣，所以有沒有快取結果都一樣。
  */
 
-/** 一次 validate 的抽樣預算：一個樣本算 1，一次證明算 1。 */
+/** 一次檢查好幾個主張時的預算：`remaining` 是樣本數（一次證明算 1）；驗證不限樣本數，改由 `gate` 限主張的數量（`claim-plan.ts`，D499）。 */
+export type ClaimBudget = { remaining: number; readonly gate?: ClaimGate }
+
+/** 找邊界的建議列和讀一條 Rule 時的抽樣預算：一個樣本算 1，一次證明算 1。 */
 export const SAMPLING_VALIDATE_BUDGET = 200_000
 
 /** 試算輸入的寫法（名詞 ID → 值；list 的欄位用 `key`、enum 用傳輸值）。 */
@@ -206,11 +210,17 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 }
 
 /** 一條 Rule 的抽樣結果要扣的預算和診斷；`budget` 用完之後的定義不分析，列一筆檢查沒有完成。已刪除的 Rule 不分析（建議性診斷不列，D252）。 */
-export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, budget: { remaining: number }): Promise<readonly SamplingFinding[]> {
+export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, budget: ClaimBudget): Promise<readonly SamplingFinding[]> {
 	if (world.ruleDeleted(ruleId)) return []
 	const subjects: readonly (WorldDefinition | WorldProperty)[] = [...world.definitionsOf(ruleId), ...world.propertiesOf(ruleId)]
 	const findings: SamplingFinding[] = []
 	for (const [index, subject] of subjects.entries()) {
+		const look = budget.gate?.look(world, { kind: 'definition', id: subject.id }, { node: ruleId, path: subject.element.path })
+		if (look === 'open') continue
+		if (look === 'skipped') {
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `${claimLimitText()}, so this one was not proved or sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }), budgetExhausted: true } })
+			continue
+		}
 		if (budget.remaining <= 0) {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `The sampling budget of this validation was used up, so this and the ${subjects.length - index - 1} following formulas, predicates and properties of this rule were not sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }) } })
 			break
@@ -413,8 +423,11 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
  * 一筆錨點的抽樣結果的診斷（validate，建議性）：反例是已知矛盾；沒有樣本滿足 `assume` 是資訊；沒有檢查完是檢查沒有完成。抽樣通過不產生診斷（層級在覆蓋的
  * 結果裡）。`budget` 用完時不抽樣，列一筆檢查沒有完成。
  */
-export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: { remaining: number }): Promise<readonly SamplingFinding[]> {
+export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: ClaimBudget): Promise<readonly SamplingFinding[]> {
 	const at = `/anchors/${index}/assume`
+	const look = budget.gate?.look(world, { kind: 'anchor', rule: ruleId, index }, { node: ruleId, path: at })
+	if (look === 'open') return []
+	if (look === 'skipped') return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${claimLimitText()}, so the Predicate of this anchor was not sampled under its assume (11 §6).`, sampling: { claim: 'invariant', budgetExhausted: true } }]
 	if (budget.remaining <= 0) {
 		const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]
 		if (anchor?.assume === undefined) return []
