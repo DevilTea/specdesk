@@ -163,6 +163,11 @@ function witnessCondition(columns: readonly ResolvedColumn[], inputs: Readonly<R
 			continue
 		}
 		const source = column.kind === 'noun' ? { noun: column.target } : { formula: column.target }
+		// 沒給的欄（D498 (1)）。
+		if (literal.absent === true) {
+			parts.push({ op: 'not', args: [{ op: 'isPresent', args: [source] }] })
+			continue
+		}
 		const type = column.type
 		let value: unknown
 		if (type.type === 'boolean') value = { type: 'boolean', value: literal.value }
@@ -230,8 +235,8 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 				// 預期值用原本的定義算出來的值（列和它一致），不經過例子表的寫法。
 				const evaluated = evaluateExpression(handle, inputs as never, { formulas, predicates })
 				if (!evaluated.success) continue
-				const vector: { inputs: ExpressionMutantVector['inputs']; formulas: Record<string, string | boolean | readonly string[]>; predicates: Record<string, boolean> } = { inputs: inputs as never, formulas: {}, predicates: {} }
-				for (const [formula, item] of Object.entries(evaluated.formulas)) if (item.status === 'value') vector.formulas[formula] = item.value.type === 'set' ? item.value.values : item.value.value
+				const vector: { inputs: ExpressionMutantVector['inputs']; formulas: Record<string, string | boolean | readonly string[] | null>; predicates: Record<string, boolean> } = { inputs: inputs as never, formulas: {}, predicates: {} }
+				for (const [formula, item] of Object.entries(evaluated.formulas)) if (item.status === 'value') vector.formulas[formula] = item.value.type === 'absent' ? null : item.value.type === 'set' ? item.value.values : item.value.value
 				for (const [predicate, item] of Object.entries(evaluated.predicates)) if (item.status === 'value') vector.predicates[predicate] = item.value
 				if (Object.keys(vector.formulas).length + Object.keys(vector.predicates).length > 0) vectors.push(vector)
 			}

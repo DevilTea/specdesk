@@ -1,7 +1,7 @@
 import { DEFAULT_EXPRESSION_SAMPLING, findExpressionBoundaryInputs, getExpressionComparisons, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord } from '../../domain/validation'
-import type { UncoveredBoundary } from './boundary-coverage'
+import { ABSENT_END, type UncoveredBoundary } from './boundary-coverage'
 import type { StoredDecisionTable } from './decision-table'
 import { checkClaimResult } from './expression-check'
 import { closureOf, compileDefinitions, formulaScalarType } from './expression-compile'
@@ -64,9 +64,11 @@ function compiledOwner(world: ExpressionWorld, definition: string): OwnerCompile
 
 type Source = Readonly<{ noun: string }> | Readonly<{ formula: string }> | Readonly<{ predicate: string }>
 
-/** 「這個東西求得出值」的條件：名詞和公式是它等於自己，Predicate 是它成立或不成立。 */
-function evaluates(source: Source): unknown {
-	if ('predicate' in source) return { op: 'any', args: [source, { op: 'not', args: [source] }] }
+/** 「這個東西求得出值」的條件：名詞和公式是它等於自己，Predicate 是它成立或不成立；可以不給的沒有值也算求得出（D498 (1)）。 */
+function evaluates(world: ExpressionWorld, source: Source): unknown {
+	const either = (question: unknown) => ({ op: 'any', args: [question, { op: 'not', args: [question] }] })
+	if ('predicate' in source) return either(source)
+	if (scalarOf(world, source)?.optional) return either({ op: 'isPresent', args: [source] })
 	return { op: 'eq', args: [source, source] }
 }
 
@@ -75,10 +77,12 @@ function numeric(type: StoredScalarType | undefined): StoredNumericType | undefi
 }
 
 /** 一個名詞或公式等於某個值、`along` 也都求得出值的輸入：找到的、證明沒有的，或都不是。 */
-function valueInputs(world: ExpressionWorld, ruleId: string, source: Readonly<{ noun: string }> | Readonly<{ formula: string }>, type: StoredNumericType, value: string, along: readonly Source[]): Readonly<{ inputs?: SuggestedExampleRow['values']; unreachable: boolean; cost: number }> {
+function valueInputs(world: ExpressionWorld, ruleId: string, source: Readonly<{ noun: string }> | Readonly<{ formula: string }>, type: StoredNumericType | undefined, value: string, along: readonly Source[]): Readonly<{ inputs?: SuggestedExampleRow['values']; unreachable: boolean; cost: number }> {
+	if (value === ABSENT_END) return conditionInputs(world, ruleId, { op: 'all', args: [{ op: 'not', args: [{ op: 'isPresent', args: [source] }] }, ...along.map(other => evaluates(world, other))] })
+	if (!type) return { unreachable: false, cost: 0 }
 	const literal = { literal: { type: type.type, value, ...(type.type === 'money' ? { currency: type.currency } : {}), ...(type.unit === undefined ? {} : { unit: type.unit }) } }
 	const hit = { op: 'eq', args: [source, literal] }
-	return conditionInputs(world, ruleId, along.length === 0 ? hit : { op: 'all', args: [hit, ...along.map(evaluates)] })
+	return conditionInputs(world, ruleId, along.length === 0 ? hit : { op: 'all', args: [hit, ...along.map(other => evaluates(world, other))] })
 }
 
 /**
@@ -111,16 +115,18 @@ function tableSources(world: ExpressionWorld, ruleId: string): ReadonlyMap<strin
 	return sources
 }
 
-function typeOf(world: ExpressionWorld, source: Source): StoredNumericType | undefined {
+/** 名詞（純量）或公式的型別。 */
+function scalarOf(world: ExpressionWorld, source: Source): StoredScalarType | undefined {
 	if ('noun' in source) {
 		const type = world.noun(source.noun)?.type
-		return type && type.type !== 'list' ? numeric(type) : undefined
+		return type && type.type !== 'list' ? type : undefined
 	}
-	if ('formula' in source) {
-		const formula = world.definition(source.formula)?.element.formula
-		return formula ? numeric(formulaScalarType(world, formula)) : undefined
-	}
-	return undefined
+	const formula = 'formula' in source ? world.definition(source.formula)?.element.formula : undefined
+	return formula ? formulaScalarType(world, formula) : undefined
+}
+
+function typeOf(world: ExpressionWorld, source: Source): StoredNumericType | undefined {
+	return numeric(scalarOf(world, source))
 }
 
 function keyOf(missing: UncoveredBoundary): string {
@@ -182,7 +188,7 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 	let unreached = true
 	const source: Source = end.kind === 'noun' ? { noun: end.target } : { formula: end.target }
 	const type = typeOf(world, source)
-	if (!type) return NONE
+	if (!type && end.bound !== 'absent') return NONE
 	// 名詞的值只看算到這條 Rule 的列，而列算到這條 Rule 的方式不只一種：一種一種試，找到一組輸入就是建議；每一種都證明落不上去，才是走不到。
 	for (const way of end.kind === 'noun' ? waysToReach(world, ruleId, end.target) : [{ along: [], suggest: true, closes: true }]) {
 		// 不拿來建議的方式只用來確認「走不到」；前面已經有證不出來的，就不必再看。
@@ -190,7 +196,7 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 		const result = valueInputs(world, ruleId, source, type, end.value, way.along)
 		cost += result.cost
 		if (result.inputs) {
-			if (way.suggest) suggestions.push({ values: result.inputs, reason: 'boundary', note: `The ${end.kind} ${world.keyOf(end.target) ?? end.target} is at its declared ${end.bound} ${end.value}; fill in the expected values from the requirement.` })
+			if (way.suggest) suggestions.push({ values: result.inputs, reason: 'boundary', note: `The ${end.kind} ${world.keyOf(end.target) ?? end.target} ${end.bound === 'absent' ? 'has no value' : `is at its declared ${end.bound} ${end.value}`}; fill in the expected values from the requirement.` })
 			unreached = false
 			break
 		}

@@ -25,7 +25,7 @@ import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences } from './operation'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
-import { effectConflictFindings, invariantProofFindings } from './operation-conclusions'
+import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
@@ -360,6 +360,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	// 錨在操作上的 invariant 在結果的 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`）：讀錨在同一個操作上的 Rule（{@link SEMANTIC_INDEX_CONTRIBUTORS}
 	// 的 `targetReferrerKinds`）。已刪除的 Rule 不證。
 	if (!deleted && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
+		for (const finding of await effectValueFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 		for (const finding of await invariantProofFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found

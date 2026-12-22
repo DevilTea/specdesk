@@ -1,9 +1,9 @@
-import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableRule, type DecisionTableType, type DecisionTableWhen } from 'bedrock/decision'
+import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableInputType, type DecisionTableRule, type DecisionTableWhen } from 'bedrock/decision'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
-import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredValue, type StoredWhen, type ValueType } from './decision-table'
+import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredInput, type StoredWhen, type ValueType } from './decision-table'
 import { analysisView, compileForCheck, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import { bedrockType, compileCell, compiledName, idOf, storedRegion, type StoredRegion } from './decision-table-compile'
 import type { ExpressionWorld } from './expression-world'
@@ -50,7 +50,7 @@ const MAX_LISTED = 100
 type Piece = Readonly<{ rule: string; outcome: string; boxes: readonly StoredWhen[] }>
 
 /** 合成後的一個欄：key 是來源的識別，型別是 bedrock 的型別，`display` 給訊息；`source`、`value`、`label` 給推出的 guard（D463 (4)）。 */
-type ComposedColumn = { name: string; type: DecisionTableType; display: string; source: ComposedSource; value: ValueType; label: (value: StoredValue) => string }
+type ComposedColumn = { name: string; type: DecisionTableInputType; display: string; source: ComposedSource; value: ValueType; label: (value: StoredInput) => string }
 
 /**
  * 合成後的一個欄讀什麼：決策表的欄照它的來源（`kind` 是 `columnSourceKind`，Lifecycle 欄有 `member`），連到 Predicate 的錨點是那個 Predicate，只有文字的錨點是
@@ -215,7 +215,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 	const order = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
 	const successes = outcomes.filter(outcome => outcome.kind === 'success')
 	const columns = new Map<string, ComposedColumn>()
-	const column = (key: string, type: ValueType, display: string, source: ComposedSource, label: (value: StoredValue) => string = String) => {
+	const column = (key: string, type: ValueType, display: string, source: ComposedSource, label: (value: StoredInput) => string = String) => {
 		const found = columns.get(key)
 		if (found) return found.name
 		const made = { name: `c${columns.size}`, type: bedrockType(type), display, source, value: type, label }
@@ -290,7 +290,7 @@ function composedTable(outcomes: readonly StoredOutcome[], columns: ReadonlyMap<
 	const compileBox = (box: StoredWhen): DecisionTableWhen => Object.fromEntries(Object.entries(box).map(([name, cell]) => [name, compileCell(cell as StoredCell)]))
 	for (const piece of [...failures, ...deciding]) for (const box of piece.boxes) rules.push({ piece, rule: { id: `r${rules.length}`, when: compileBox(box), then: { o: compiledName(piece.outcome) } } })
 	if (successes.length === 1) rules.push({ piece: { rule: '', outcome: successes[0]!.id, boxes: [{}] }, rule: { id: `r${rules.length}`, then: { o: compiledName(successes[0]!.id) } } })
-	const inputs: Record<string, DecisionTableType> = Object.fromEntries([...columns.values()].map(item => [item.name, item.type]))
+	const inputs: Record<string, DecisionTableInputType> = Object.fromEntries([...columns.values()].map(item => [item.name, item.type]))
 	if (Object.keys(inputs).length === 0) inputs.c = { type: 'boolean' }
 	const base: Omit<DecisionTable, 'rules' | 'hitPolicy'> = {
 		inputs,
@@ -356,7 +356,7 @@ function positionOf(data: JsonObject, id: string): number {
 }
 
 /** 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。 */
-export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredValue) => string }>>; regions: ReadonlyMap<string, StoredRegion> }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredInput) => string }>>; regions: ReadonlyMap<string, StoredRegion> }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
 

@@ -5,7 +5,7 @@ import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/vali
 import type { DerivedIndex } from '../derived-index/index'
 import { matchDecisionTable } from 'bedrock/decision'
 
-import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, type StoredValue } from './decision-table'
+import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, type StoredInput } from './decision-table'
 import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { resolveOutputName } from './defined-by-key-view'
@@ -370,5 +370,5 @@ function columnInput(column: ResolvedColumn, world: ExpressionWorld, inputs: Rea
 	}
 	// enum 的傳輸值換成 enum 值的 ID；其他照給的寫法交給 bedrock 檢查。
 	if (column.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value)) value = column.type.values.find(item => item.value === value)?.id ?? value
-	return literalFor(column.type, value as StoredValue) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
+	return literalFor(column.type, value as StoredInput | null) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
 }

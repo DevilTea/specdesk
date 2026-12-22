@@ -1116,7 +1116,7 @@ function boundaryFinding(nodeId: string, file: string, missing: UncoveredBoundar
 	const never = suggested && suggested.unreachable.length > 0 ? ` No input can be on ${suggested.unreachable.join(', ')} (proved), so no example can cover it.` : ''
 	if (missing.kind === 'domainEnd') {
 		const end = missing.end
-		return { kind: 'information', code: 'example.boundary_uncovered', nodeId, nodeKind: 'rule', file, path: end.kind === 'formula' ? end.path : '', target: end.target, message: `No example row has the ${end.kind} ${world.keyOf(end.target) ?? end.target} at its declared ${end.bound} ${end.value} (a domain end) (11 §6, D328).${never}`, ...extra }
+		return { kind: 'information', code: 'example.boundary_uncovered', nodeId, nodeKind: 'rule', file, path: end.kind === 'formula' ? end.path : '', target: end.target, message: `No example row has the ${end.kind} ${world.keyOf(end.target) ?? end.target} ${end.bound === 'absent' ? 'without a value, and it is optional' : `at its declared ${end.bound} ${end.value} (a domain end)`} (11 §6, D328).${never}`, ...extra }
 	}
 	const site = missing.site
 	const what = site.kind === 'comparison' ? `the ${site.operator} comparison in ${world.keyOf(site.definition) ?? site.definition}` : `the decision table cell at ${site.path}`

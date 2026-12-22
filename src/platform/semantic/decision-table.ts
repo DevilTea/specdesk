@@ -33,6 +33,8 @@ import { isDecisionScalar, MAX_ENUM_VALUES, NOUN_TYPE_INVALID, validateNounType,
  * - **儲存格**：boolean 寫 `true`、`false`；enum 和 Lifecycle 欄存 enum 值或狀態的 ID；數值寫十進位字串，或區間
  *   `{ gt | gte, lt | lte }`（一邊或兩邊）；都可以寫成陣列表示聯集。數值是欄的來源型別的值，單位就是來源的單位，不另外寫（D359）。
  *   `then`、`deny.values`、`guards[].values` 的值寫法和單一的儲存格相同。
+ * - **沒有值**（D498 (1)）：來源可以不給（`optional`）的欄可以寫 `{ absent: true }`（沒有值）和 `{ absent: false }`（有值，不管多少）。沒有寫的欄是任何值，包括
+ *   沒有值；單一的值和區間只有在有值時成立。所以一張表沒有說沒給時怎麼辦，就是一個缺口。輸出一定有值，不能 `optional`。
  * - **元素 ID**：表、欄、輸出、規則、不可能的組合和直接寫的 enum 值都是工具配發的 UUIDv7，在這張表裡不重複；表和輸出的唯一範圍是整個
  *   Workspace，其他的是這張表（11 §2〔推得：D57、D352、D356〕），跨檔案的重複由 validate 報（20 §7）。
  * - **理由**：規則的 `why`（選填）和不可能的組合的 `why`（必填）是片段陣列（`fragments.ts`），留在 SpecDesk 的格式，不進 bedrock（D344 第 4 點）。
@@ -82,10 +84,15 @@ export type StoredColumn = Readonly<{ id: string; source: StoredColumnSource }>
 export type StoredOutputType = StoredScalarType | Readonly<{ noun: string }> | Readonly<{ outcome: true }>
 export type StoredOutput = Readonly<{ id: string; key: string; title?: string; type: StoredOutputType }>
 export type StoredInterval = Readonly<{ gt?: string; gte?: string; lt?: string; lte?: string }>
-export type StoredCondition = boolean | string | StoredInterval
+/** `optional` 的欄有沒有值（D498 (1)）：true 是沒有值，false 是有值。 */
+export type StoredAbsence = Readonly<{ absent: boolean }>
+export type StoredCondition = boolean | string | StoredInterval | StoredAbsence
 export type StoredCell = StoredCondition | readonly StoredCondition[]
 export type StoredWhen = Readonly<Record<string, StoredCell>>
 export type StoredValue = boolean | string
+/** 一個欄的輸入值（見證、例子列、試算）：沒有值時是 {@link NO_VALUE}（D498 (1)），本身也是一格合法的條件。 */
+export type StoredInput = StoredValue | Readonly<{ absent: true }>
+export const NO_VALUE: Readonly<{ absent: true }> = Object.freeze({ absent: true })
 export type StoredRule = Readonly<{ id: string; key: string; title?: string; when?: StoredWhen; then: Readonly<Record<string, StoredValue>>; why?: readonly unknown[] }>
 export type StoredInfeasible = Readonly<{ id: string; when: StoredWhen; why: readonly unknown[] }>
 export type StoredGuard = Readonly<{ event: string; output: string; values: readonly StoredValue[] }>
@@ -183,6 +190,11 @@ export function latticeScale(type: Readonly<{ type: string; scale?: number }>): 
 	return type.type === 'integer' ? 0 : type.scale ?? 0
 }
 
+/** 條件是不是在說有沒有值（D498 (1)）。 */
+export function isAbsence(condition: unknown): condition is StoredAbsence {
+	return isRecord(condition) && Object.hasOwn(condition, 'absent')
+}
+
 /** 欄或輸出看得到的型別：純量型別，或 Lifecycle 欄的狀態 ID（`states`）。 */
 export type ValueType = DecisionScalarType | Readonly<{ type: 'states'; states: readonly string[] }>
 
@@ -214,6 +226,10 @@ export function cellProblems(cell: unknown, type: ValueType, at: string): readon
 	const items = Array.isArray(cell) ? cell : [cell]
 	for (const [index, item] of items.entries()) {
 		const path = Array.isArray(cell) ? jsonPointer(at, index) : at
+		if (isAbsence(item)) {
+			if (!('optional' in type) || !type.optional) problems.push({ path, message: 'absent asks whether the column has a value, and this column always has one: make its source optional, or leave absent out (D498)' })
+			continue
+		}
 		if (isRecord(item)) {
 			if (type.type === 'boolean' || type.type === 'enum' || type.type === 'states') {
 				problems.push({ path, message: `An interval fits only a numeric column; this column is ${type.type === 'states' ? 'a Lifecycle member' : type.type}` })
@@ -451,7 +467,7 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
  * - **規則、不可能的組合、`deny`**（{@link decisionTableSize}，照 bedrock 的計法算編譯後的工作量和值的個數：ID 衍生的名稱是 33 個字元、
  *   數值字串照長度）：上限是工作量 {@link DECISION_TABLE_MAX_WORK}、值 {@link DECISION_TABLE_MAX_NODES}。
  * - **欄和輸出的型別**：來自別的資源，寫入時看不到；最壞是 64 欄加 64 個輸出、每個都是 {@link MAX_ENUM_VALUES} 個值的 enum，工作量
- *   128 ×（3 + 1 + 1,000 × 34）約 4,352,512、值約 128,512。
+ *   128 ×（4 + 2 + 1,000 × 34）約 4,352,768、值約 128,640（多的一個欄位是 `optional`）。
  * 兩部分加起來在 bedrock 的上限以內（測試 `tests/decision-tables.test.ts` 用上限邊界上的表和最壞的型別確認）。型別超過最壞情形時（例如狀態
  * 非常多的 Lifecycle 欄），define 回報檢查沒有完成（`decision-table-check.ts` 的 `decision_table.check_incomplete`）。
  */
@@ -460,7 +476,7 @@ export const DECISION_TABLE_MAX_NODES = 500_000
 /** ID 衍生的名稱（`x` 加上 32 個十六進位字元）在 bedrock 的計法裡的工作量：長度加一。 */
 const COMPILED_NAME_COST = 34
 /** 欄和輸出的型別最壞的工作量和值的個數（64 欄加 64 個輸出，每個都是 {@link MAX_ENUM_VALUES} 個值的 enum；見上）。 */
-export const DECISION_TABLE_WORST_TYPES = Object.freeze({ work: (DECISION_TABLE_MAX_INPUTS + DECISION_TABLE_MAX_OUTPUTS) * (3 + 1 + MAX_ENUM_VALUES * COMPILED_NAME_COST), nodes: (DECISION_TABLE_MAX_INPUTS + DECISION_TABLE_MAX_OUTPUTS) * (4 + MAX_ENUM_VALUES) })
+export const DECISION_TABLE_WORST_TYPES = Object.freeze({ work: (DECISION_TABLE_MAX_INPUTS + DECISION_TABLE_MAX_OUTPUTS) * (4 + 2 + MAX_ENUM_VALUES * COMPILED_NAME_COST), nodes: (DECISION_TABLE_MAX_INPUTS + DECISION_TABLE_MAX_OUTPUTS) * (5 + MAX_ENUM_VALUES) })
 
 /** 一個單一的值在編譯後的工作量：元素 ID 換成 ID 衍生的名稱，其他字串照長度加一，boolean 是一。 */
 function atomCost(value: unknown): number {
@@ -631,6 +647,11 @@ function outputType(value: unknown, path: string, add: Add, claim: (id: unknown,
 		add(jsonPointer(path, 'type'), 'An output has a scalar type: boolean, integer, decimal, money or enum (11 §8).')
 		return undefined
 	}
+	// 每一列都給每個輸出一個值（D498 (1)）。
+	if (isRecord(value) && Object.hasOwn(value, 'optional')) {
+		add(jsonPointer(path, 'optional'), 'An output always has a value, because every rule gives one; leave optional out, and give the case without a value its own output value (11 §8, D498).')
+		return undefined
+	}
 	const problems = validateNounType(value, path, scope)
 	for (const issue of problems) add(issue.path, issue.message, issue.code === NOUN_TYPE_INVALID ? DECISION_TABLE_INVALID : issue.code)
 	if (isRecord(value) && value.type === 'enum' && Array.isArray(value.values)) {
@@ -667,9 +688,15 @@ function cellShape(cell: unknown, at: string, add: Add, lifecycle: 'lifecycle' |
 				ok = false
 			}
 		}
+		else if (isAbsence(item)) {
+			if (Object.keys(item).length !== 1 || typeof item.absent !== 'boolean') {
+				add(path, 'absent stands alone: { absent: true } is a column without a value, { absent: false } is any value (11 §8, D498).')
+				ok = false
+			}
+		}
 		else if (isRecord(item)) ok = intervalShape(item, path, add) && ok
 		else if (!atomShape(item)) {
-			add(path, `${JSON.stringify(item)} is not a cell: write true or false, an enum value ID, a decimal string, or an interval { gt | gte, lt | lte } (11 §8).`)
+			add(path, `${JSON.stringify(item)} is not a cell: write true or false, an enum value ID, a decimal string, an interval { gt | gte, lt | lte }, or { absent: true } for a column without a value (11 §8).`)
 			ok = false
 		}
 	}

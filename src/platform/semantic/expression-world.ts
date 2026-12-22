@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, nounTypeElements, refReferences, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, nounTypeElements, refReferences, requiredType, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { operationOutcomes, type StoredOutcome } from './operation'
@@ -328,12 +328,13 @@ export function isElementId(value: unknown): value is string {
 	return isUuidV7(value)
 }
 
-/** 公式宣告的型別（`{ noun }` 換成那個名詞的純量型別）；解析不到時是 undefined。 */
+/** 公式宣告的型別（`{ noun }` 換成那個名詞的純量型別，`{ noun, optional: true }` 再加上可以不給，D498 (1)）；解析不到時是 undefined。 */
 export function formulaScalarType(world: ExpressionWorld, formula: StoredFormula): StoredScalarType | undefined {
 	const type = formula.type
 	if (isRecord(type) && Object.hasOwn(type, 'noun')) {
 		const noun = world.noun((type as Readonly<{ noun: string }>).noun)
-		return noun?.type && noun.type.type !== 'list' ? noun.type : undefined
+		if (!noun?.type || noun.type.type === 'list') return undefined
+		return (type as Readonly<{ optional?: true }>).optional ? { ...noun.type, optional: true } : noun.type
 	}
 	return type as StoredScalarType
 }
@@ -359,11 +360,12 @@ export function worldOutputs(world: ExpressionWorld): ReadonlyMap<string, WorldO
 	return found
 }
 
+/** 決策一定給一個值：`{ noun }` 沿用的型別不帶 `optional`（D498 (1)）。 */
 function outputType(type: unknown, world: ExpressionWorld): StoredScalarType | undefined {
 	if (!isRecord(type)) return undefined
 	if (Object.hasOwn(type, 'noun')) {
 		const noun = typeof type.noun === 'string' ? world.noun(type.noun) : undefined
-		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? noun.type : undefined
+		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? requiredType(noun.type) : undefined
 	}
 	return type.type === 'list' || !isDecisionScalar(type as unknown as StoredScalarType) ? undefined : type as unknown as StoredScalarType
 }

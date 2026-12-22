@@ -13,7 +13,7 @@ import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import type { StoredOutcome, StoredOutcomeEvent } from './operation'
 import { operationOutcomeRegions } from './operation-composition'
 import type { StoredBox, StoredRegion } from './decision-table-compile'
-import type { StoredCell, StoredValue, ValueType } from './decision-table'
+import type { StoredCell, StoredInput, ValueType } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { nounsReadBy } from './examples-check'
 
@@ -384,7 +384,7 @@ export function operationAvailabilityFindings(world: ExpressionWorld, operationI
 }
 
 /** 推出的 guard 的一個變數（和 guard 抽象的變數同一種 key：`<kind>\u0000<target>`，另一份 Lifecycle 的狀態再加 `\u0000<member>`）。 */
-export type DerivedVariable = Readonly<{ key: string; display: string; type: ValueType; label: (value: StoredValue) => string }>
+export type DerivedVariable = Readonly<{ key: string; display: string; type: ValueType; label: (value: StoredInput) => string }>
 
 /**
  * 一份 Lifecycle 的事件由操作推出的 guard（D463 (4)、D493 (4)）：`regions` 是事件（元素 ID）→ 事件可能發生的區域，以變數的 key 寫；讀這份 Lifecycle 自己狀態的欄

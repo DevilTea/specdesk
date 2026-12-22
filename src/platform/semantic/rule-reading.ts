@@ -34,7 +34,7 @@ export type RuleReadingExample =
 
 export type ReadingCell = Readonly<{ label: string; value: JsonValue }>
 /** 一個定義算出的值；`failed` 是求不出值時的原因代碼。 */
-export type ReadingResult = Readonly<{ id: string; label: string; kind: 'formula' | 'predicate' } & ({ value: string | boolean | readonly string[] } | { failed: string })>
+export type ReadingResult = Readonly<{ id: string; label: string; kind: 'formula' | 'predicate' } & ({ value: string | boolean | readonly string[] | null } | { failed: string })>
 
 export type AnchorFragment = Readonly<{ lifecycleId: string; lifecycleTitle: string; anchorKind: string }> & (
 	| Readonly<{ at: 'event'; event: ReadingEventView; transitions: readonly Readonly<{ from: ReadingStateView; to: ReadingStateView }>[] }>

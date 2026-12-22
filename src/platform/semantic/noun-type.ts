@@ -24,6 +24,8 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `list` | `fields`：`{ id, key, title?, type }` 的陣列（`type` 是上面的純量型別或 ref），至少一個；`maxItems`、`identity` 選填 |
  * | `ref`（只在 list 的欄位） | `list`：list 名詞的 ID；值是對方一筆的識別值（D467 (2)） |
  *
+ * - **可以不給**（D498 (1)）：純量和 ref 都可以加 `optional: true`（只收 true，必填就不寫）。沒給的值和 `false`、`"0"`、空的文字、空的集合都不同，直接拿來算
+ *   是求不出值。list 名詞本身不收（一定有值，可以是空的）；識別欄位寫成 `optional` 是 A 級。JSON Schema：欄位不列進 `required`，名詞本身可以是 null。
  * - **欄位和 enum 值是帶 ID 的元素**（D358）：工具配發的 UUIDv7，引用存 ID（公式的 `{ field }`、enum 字面值），改名只改名詞。欄位的
  *   `key` 和名詞的 `key` 寫法相同，同一個名詞裡的重複不分大小寫（D374）；enum 只有一個傳輸值 `value`，任意不空的一行字串，去掉前後空白之後不能是空的（D370）。元素 ID 在這個
  *   名詞裡唯一（11 §2：欄位和 enum 值的唯一範圍是持有它的名詞；跨檔案的重複由 validate 報）。
@@ -55,17 +57,20 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  */
 
 export type StoredEnumValue = Readonly<{ id: string; value: string; title?: string }>
-export type StoredNumericType = Readonly<{ type: 'integer' | 'decimal' | 'money'; scale?: number; currency?: string; min?: string; max?: string; unit?: ExpressionUnit }>
-export type StoredEnumType = Readonly<{ type: 'enum'; values: readonly StoredEnumValue[] }>
+/** 可以不給（D498 (1)）：名詞、list 的欄位和公式的型別都可以寫。 */
+export type StoredOptional = Readonly<{ optional?: true }>
+export type StoredNumericType = Readonly<{ type: 'integer' | 'decimal' | 'money'; scale?: number; currency?: string; min?: string; max?: string; unit?: ExpressionUnit }> & StoredOptional
+export type StoredEnumType = Readonly<{ type: 'enum'; values: readonly StoredEnumValue[] }> & StoredOptional
 /** 時間（D465）：duration 的 `scale` 預設 0；`min`、`max` 是 ISO 8601。 */
-export type StoredTimeType = Readonly<{ type: 'duration'; scale?: number; min?: string; max?: string }> | Readonly<{ type: 'instant'; min?: string; max?: string }>
+export type StoredTimeType = (Readonly<{ type: 'duration'; scale?: number; min?: string; max?: string }> | Readonly<{ type: 'instant'; min?: string; max?: string }>) & StoredOptional
 /** 一行文字（D467 (1)）；`pattern` 是整段文字要符合的樣式（D497）。 */
-export type StoredTextType = Readonly<{ type: 'text'; maxLength?: number; pattern?: string }>
+export type StoredTextType = Readonly<{ type: 'text'; maxLength?: number; pattern?: string }> & StoredOptional
 /** enum 值的集合（D466）：`of` 是 enum 名詞的 ID。 */
-export type StoredSetType = Readonly<{ type: 'set'; of: string }>
-export type StoredScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | StoredEnumType | StoredTimeType | StoredTextType | StoredSetType
+export type StoredSetType = Readonly<{ type: 'set'; of: string }> & StoredOptional
+export type StoredBooleanType = Readonly<{ type: 'boolean' }> & StoredOptional
+export type StoredScalarType = StoredBooleanType | StoredNumericType | StoredEnumType | StoredTimeType | StoredTextType | StoredSetType
 /** ref（D467 (2)）：list 的欄位指到另一個 list 名詞（`list` 是名詞 ID），值是對方一筆的識別值。 */
-export type StoredRefType = Readonly<{ type: 'ref'; list: string }>
+export type StoredRefType = Readonly<{ type: 'ref'; list: string }> & StoredOptional
 export type StoredFieldType = StoredScalarType | StoredRefType
 export type StoredField = Readonly<{ id: string; key: string; title?: string; type: StoredFieldType }>
 /** list（D306、D467）：`identity` 是識別欄位的 ID（選填）。 */
@@ -82,15 +87,15 @@ export const MAX_NOUN_FIELDS = 200
 export const MAX_ENUM_VALUES = 1000
 
 const SCALAR_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-	boolean: Object.freeze(['type']),
-	integer: Object.freeze(['type', 'min', 'max', 'unit']),
-	decimal: Object.freeze(['type', 'scale', 'min', 'max', 'unit']),
-	money: Object.freeze(['type', 'currency', 'scale', 'min', 'max', 'unit']),
-	enum: Object.freeze(['type', 'values']),
-	duration: Object.freeze(['type', 'scale', 'min', 'max']),
-	instant: Object.freeze(['type', 'min', 'max']),
-	text: Object.freeze(['type', 'maxLength', 'pattern']),
-	set: Object.freeze(['type', 'of']),
+	boolean: Object.freeze(['type', 'optional']),
+	integer: Object.freeze(['type', 'min', 'max', 'unit', 'optional']),
+	decimal: Object.freeze(['type', 'scale', 'min', 'max', 'unit', 'optional']),
+	money: Object.freeze(['type', 'currency', 'scale', 'min', 'max', 'unit', 'optional']),
+	enum: Object.freeze(['type', 'values', 'optional']),
+	duration: Object.freeze(['type', 'scale', 'min', 'max', 'optional']),
+	instant: Object.freeze(['type', 'min', 'max', 'optional']),
+	text: Object.freeze(['type', 'maxLength', 'pattern', 'optional']),
+	set: Object.freeze(['type', 'of', 'optional']),
 })
 
 /** 純量型別的種類（訊息用）。 */
@@ -177,7 +182,7 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 	}
 	if (!isRecord(value)) return [{ code: NOUN_TYPE_INVALID, path, message: 'type is an object such as { "type": "integer", "min": "0" } (11 §2).' }]
 	if (value.type === 'list') {
-		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
+		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list noun always has a value, an empty list when there is nothing; optional goes on a scalar noun or on a field of the list (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
 		const fields = value.fields
 		if (!Array.isArray(fields) || fields.length === 0) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'fields'), message: 'A list type has fields: a list of at least one { key, title?, type } (11 §2).' })
 		else if (fields.length > MAX_NOUN_FIELDS) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'fields'), message: `A list type has at most ${MAX_NOUN_FIELDS} fields.` })
@@ -235,8 +240,14 @@ const TYPE_CONTRADICTIONS: ReadonlySet<string> = new Set(['RANGE_INVALID', 'SCAL
 
 /** ref 欄位的型別（D467 (2)）：`{ type: "ref", list: <list 名詞的 ID> }`。指到的名詞由 validate 檢查（{@link refIssue}）。 */
 function refType(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[]): void {
-	for (const key of Object.keys(value)) if (key !== 'type' && key !== 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of a ref type; a ref is { "type": "ref", "list": <the ID of a list noun> } (11 §2, D467).` })
+	optionalFlag(value, path, issues)
+	for (const key of Object.keys(value)) if (key !== 'type' && key !== 'list' && key !== 'optional') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of a ref type; a ref is { "type": "ref", "list": <the ID of a list noun> } (11 §2, D467).` })
 	if (!isUuidV7(value.list)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'list'), message: 'A ref is { "type": "ref", "list": <the ID of a list noun with an identity> }; its value is the identity of an item of that list (11 §2, D467).' })
+}
+
+/** `optional`（D498 (1)）只收 true：必填就不寫。 */
+function optionalFlag(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[]): void {
+	if (Object.hasOwn(value, 'optional') && value.optional !== true) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'optional'), message: 'optional is true, or left out when the value is always given (11 §2, D498).' })
 }
 
 /**
@@ -249,6 +260,8 @@ function identity(value: unknown, fields: readonly unknown[], path: string, issu
 		issues.push({ code: NOUN_TYPE_INVALID, path, message: 'identity is the ID of a field of this list; that field\'s values are unique in the list (11 §2, D467).' })
 		return
 	}
+	// 每一筆都要認得出來（D498 (1)，A 級）。
+	if (isRecord(field.type) && Object.hasOwn(field.type, 'optional')) issues.push({ code: NOUN_TYPE_INVALID, path, message: `identity names the field ${String(field.key)}, which is optional; every item is recognized by its identity, so an identity field always has a value: leave optional out of it, or name another field (11 §2, D498).` })
 	const kind = isRecord(field.type) ? String(field.type.type) : undefined
 	if (kind === undefined || !IDENTITY_KINDS.has(kind)) contradictions.push({ code: NOUN_IDENTITY_TYPE, path, message: `identity names the field ${String(field.key)}, whose type is ${kind ?? 'not valid'}; an identity field is text, integer or enum, so the list has no identity until it is fixed, and refs to it are reported as noun.ref_kind (11 §2, D467, D472).` })
 }
@@ -265,6 +278,7 @@ function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: 
 		return
 	}
 	const allowed = SCALAR_FIELDS[value.type]!
+	optionalFlag(value, path, issues)
 	for (const key of Object.keys(value)) {
 		if (allowed.includes(key)) continue
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'unit' ? `A ${value.type} has no unit; only integer, decimal and money carry a unit (11 §2, D359).` : `${key} is not a field of a ${value.type} type (11 §2).` })
@@ -367,16 +381,18 @@ export function toBedrockType(type: StoredNounType, naming: 'id' | 'key', univer
 
 /** ref 欄位換成 bedrock 的型別（{@link RefConversion}）。 */
 function toBedrockRef(type: StoredRefType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): ExpressionFieldType {
-	if ('names' in refs) return { type: 'ref', list: refs.names(type.list) }
-	if (refs.self?.id === type.list) return { type: 'ref', list: refs.self.name }
+	const optional = type.optional ? { optional: true as const } : {}
+	if ('names' in refs) return { type: 'ref', list: refs.names(type.list), ...optional }
+	if (refs.self?.id === type.list) return { type: 'ref', list: refs.self.name, ...optional }
 	const target = identityField(refs.identity(type.list)?.type)
-	return target ? toBedrockScalar(target.type as StoredScalarType, naming, universe) : { type: 'text' }
+	return target ? { ...toBedrockScalar(target.type as StoredScalarType, naming, universe), ...optional } : { type: 'text', ...optional }
 }
 
-/** 欄位的值的型別（D467 (2)）：純量照原樣；ref 是對方識別欄位的型別，查不到對方或它沒有識別欄位時是 undefined。 */
+/** 欄位的值的型別（D467 (2)）：純量照原樣；ref 是對方識別欄位的型別（可不可以不給照 ref 自己的），查不到對方或它沒有識別欄位時是 undefined。 */
 export function fieldScalarType(type: StoredFieldType | undefined, lists: ListLookup | undefined): StoredScalarType | undefined {
 	if (type?.type !== 'ref') return type
-	return identityField(lists?.(type.list)?.type)?.type as StoredScalarType | undefined
+	const target = identityField(lists?.(type.list)?.type)?.type as StoredScalarType | undefined
+	return target && type.optional ? { ...target, optional: true } : target
 }
 
 /** list 的識別欄位（D467 (2)）；沒有、或指到的不是 text、integer、enum 欄位時是 undefined。 */
@@ -386,6 +402,12 @@ export function identityField(type: StoredListType | undefined): StoredField | u
 }
 
 export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
+	const given = toBedrockGiven(type, naming, universe)
+	return type.optional ? { ...given, optional: true } : given
+}
+
+/** 不看 `optional` 的部分。 */
+function toBedrockGiven(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
 	const bounds = (value: Readonly<{ min?: string; max?: string }>) => ({ ...(value.min === undefined ? {} : { min: value.min }), ...(value.max === undefined ? {} : { max: value.max }) })
 	switch (type.type) {
 		case 'boolean':
@@ -596,10 +618,10 @@ export function isRichType(type: Readonly<{ type: string }>): type is StoredRich
 /**
  * duration、instant、text、set 的值不合型別的原因（存放的寫法：集合是 enum 值 ID 的陣列，D358）。用 `bedrock/expression` 對同一個型別的輸入檢查；
  * `range` 是值本身寫對了、只是超出型別宣告的範圍或長度。合型別時是 undefined。集合的訊息寫傳輸值（`value`），不寫 enum 值 ID。
- * 同一個型別的定義只建一次（例子表每一格都要檢查）。
+ * 同一個型別的定義只建一次（例子表每一格都要檢查）。沒有值（`optional`，D498 (1)）由呼叫端先處理：這裡只看給了的值。
  */
 export function richValueProblem(value: unknown, type: StoredRichType, universe: SetUniverse): Readonly<{ message: string; range: boolean }> | undefined {
-	const scalar = toBedrockScalar(type, 'key', universe)
+	const scalar = toBedrockScalar(requiredType(type), 'key', universe)
 	const key = JSON.stringify(scalar)
 	let defined = richDefinitions.get(key)
 	if (!defined) {
@@ -625,6 +647,8 @@ const RICH_DEFINITION_CACHE = 256
 
 /** 兩個同型別的值相同（duration、instant 依秒數，`PT60S` 和 `PT1M` 相同；集合不看順序）。不是這些型別時用 `===`。 */
 export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, right: unknown): boolean {
+	// 沒有值（null 或省略，D498 (1)）只和沒有值相同。
+	if (left === undefined || left === null || right === undefined || right === null) return left === right
 	if (type.type === 'duration' || type.type === 'instant') {
 		const parse = type.type === 'duration' ? parseExpressionDuration : parseExpressionInstant
 		const a = typeof left === 'string' ? parse(left) : undefined
@@ -635,8 +659,16 @@ export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, r
 	return left === right
 }
 
+/** 同一個型別，一定有值（拿掉 `optional`，D498 (1)）。 */
+export function requiredType<T extends StoredOptional>(type: T): T {
+	if (!type.optional) return type
+	const { optional, ...rest } = type
+	void optional
+	return rest as T
+}
+
 /** 決策表的欄和輸出能用的純量型別（11 §8：`bedrock/decision` 的值域）。 */
-export type DecisionScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | StoredEnumType
+export type DecisionScalarType = StoredBooleanType | StoredNumericType | StoredEnumType
 
 /**
  * 決策表的欄和輸出只收 boolean、integer、decimal、money、enum（11 §8）：duration、instant、text 和集合的輸入欄和輸出都不收（D466、D484 (4)）；
