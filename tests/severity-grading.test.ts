@@ -155,6 +155,10 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect(newKnownContradictions([conflict, skipped], [])).toEqual([])
 		// 沒做完、但不是預算用完：照樣算。
 		expect(newKnownContradictions([conflict], [{ ...skipped, sampling: { claim: 'effect' } }])).toEqual([conflict])
+		// 同一個結果的另一個名詞（`target`）預算用完：這個名詞已經比過，照樣算。
+		const onCount = { ...conflict, target: 'count' }
+		expect(newKnownContradictions([onCount], [{ ...skipped, target: 'tokens' }])).toEqual([onCount])
+		expect(newKnownContradictions([onCount], [{ ...skipped, target: 'count' }])).toEqual([])
 	})
 
 	// D483 (2)：比對時例子表的列索引換成列 ID。在不符的列前面插一列通過的列，同一筆不符不算新的（merge 和 validate_change_set 的 `preExisting`）；

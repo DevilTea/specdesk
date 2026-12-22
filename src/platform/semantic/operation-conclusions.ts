@@ -4,39 +4,42 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor } from './anchors'
 import { activeProofLimits } from './check-limits'
-import type { StoredCell, StoredCondition, StoredInterval, ValueType } from './decision-table'
-import type { LifecycleDomainResolver } from './decision-table-check'
+import { localDefinitionTypes, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInterval, type StoredValue, type ValueType } from './decision-table'
+import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
 import { closureOf, compileDefinitions, inputsBack, type Closure } from './expression-compile'
 import { walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import type { SampledInputs, SamplingDetail } from './expression-sampling'
-import type { ExpressionWorld } from './expression-world'
+import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import type { StoredListType, StoredNounType } from './noun-type'
 import type { StoredOutcome } from './operation'
-import { operationOutcomeRegions, type OutcomeRegions } from './operation-composition'
+import { operationOutcomeRegions } from './operation-composition'
 import { lifecycleReach, type LifecycleReach } from './operation-lifecycle'
 import { operationAnchoredRules } from './operation-under-test'
 
 /**
  * 結論衝突的比對（建模擴充第 7 步；11 §7.4「建模擴充的新檢查」〔共識：D464 (2)、D495〕，D361）：模型上（不只是例子列）的兩種已知矛盾。
  *
- * - **兩個 `effect` 不一致**（`effect.conflict`）：同一個操作、同一個結果，有好幾條 Rule 的 `effect` 改同一個名詞。前提是合成選到這個結果的區域（D495 (1)），在區域裡
- *   找得到讓兩個運算式值不同的輸入就是已知矛盾。純量名詞照 D361 的性質證明：第一個 `effect` 當 `followUp`，`holds` 是「操作後的值等於另一個 `effect` 在操作前的值上
- *   算出的值」；list 名詞以欄位為單位（D495 (2)），只比兩個都用 `map` 改的欄位：`forall` 每一筆，兩個 `map` 算出的欄位值相同。好幾個 `effect` 時每一個都和第一個比
- *   （都相同就全部相同）。每個（結果、名詞）一筆，位置是操作的 `/outcomes/<i>`，`target` 是名詞。
- * - **`effect` 違反同一個結果的 invariant**（`anchor.effect_breaks_invariant`）：錨在操作上的 invariant 錨點，前提是合成選到這個結果的區域，再加上操作前的值滿足
+ * - **兩個 `effect` 不一致**（`effect.conflict`）：同一個操作、同一個結果，有好幾條 Rule 的 `effect` 改同一個名詞。前提是合成選到這個結果的情況（D495 (1)），在
+ *   前提下找得到讓兩個運算式值不同的輸入就是已知矛盾。兩個運算式在操作前的值上直接比（不經 `followUp`：算出的值超出名詞範圍也照樣比）；純量名詞比兩個值，list 名詞
+ *   以欄位為單位（D495 (2)），只比兩個都用 `map` 改的欄位：`forall` 每一筆，兩個 `map` 算出的欄位值相同。好幾個 `effect` 時每一對都比（只比共同欄位的相等不會
+ *   遞移）。每個（結果、名詞）一筆，位置是操作的 `/outcomes/<i>`，`target` 是名詞。
+ * - **`effect` 違反同一個結果的 invariant**（`anchor.effect_breaks_invariant`）：錨在操作上的 invariant 錨點，前提是合成選到這個結果的情況，再加上操作前的值滿足
  *   invariant；`followUp` 是這個結果的全部 `effect`（`changes` 列的名詞，好幾個 `effect` 改同一個 list 時照欄位合併），`holds` 是 invariant 的 Predicate 讀操作後的值
- *   （D361 的 `run: "followUp"`，D464 (2)）。位置是 invariant Rule 的 `/anchors/<i>`。
+ *   （D361 的 `run: "followUp"`，D464 (2)）；沒有 `effect` 時操作後的值就是操作前的值。位置是 invariant Rule 的 `/anchors/<i>`。
  *
- * **前提**（{@link outcomePremise}，D495 (1)）：合成後的 `first` 表上選到這個結果的區域（`operationOutcomeRegions`）轉成 Predicate：Predicate 欄換成那個 Predicate
- * （比 18 §2.1 各自獨立取值的假設更精確）；名詞、公式、決策表輸出的欄換成比較；別的 Lifecycle 的狀態欄換成 `{ state, in }`；只有文字的錨點投影掉（任何值都可能）。
- * `source: "environment"` 的結果不受限；`whenUnavailable` 換成的結果併上「事件在某個可達的快照不可用、會換成它的結果」的區域（遞移）。合成求不出、Lifecycle 讀不到或
- * 超過檢查預算時是檢查沒有完成。證明裡讀到的 Lifecycle 狀態變數只取可達的狀態（D355：只看列經過的快照）；可達快照列不出來時照全部狀態（已知限制，11 §7.4）。
+ * **前提**（{@link outcomePremise}，D495 (1)；D463 (3)、D493 (2)、D494）：每個決策表選到的結果 Y 的區域（合成後的 `first` 表，`operationOutcomeRegions` 的
+ * `selected`：好幾個 `success` 時沒有表決定的輸入不算）轉成 Predicate，再加上 Y 最後換成這個結果的狀態條件（{@link selectionStates}：Y 的事件依序都可用時是 Y，
+ * 不可用時換成 `whenUnavailable`；條件寫成操作之前的快照 `{ state, in }`），各個 Y 取聯集。區域的寫法：Predicate 欄換成那個 Predicate（比 18 §2.1 各自獨立取值
+ * 的假設更精確）；名詞、公式、決策表輸出的欄換成比較；別的 Lifecycle 的狀態欄換成 `{ state, in }`；只有文字的錨點投影掉（任何值都可能）。`source: "environment"`
+ * 的結果不受區域限制。合成求不出、Lifecycle 讀不到、狀態條件寫不出（可達快照列不出來等）或超過檢查預算時是檢查沒有完成，不放寬。證明裡讀到的決策表輸出照表算
+ * （{@link outputConstraint}，D468），讀到的 Lifecycle 狀態變數只取可達的狀態（D355：只看列經過的快照）；可達快照列不出來時照全部狀態（已知限制，11 §7.4）。
  *
  * **結果**（〔推得：D312、D347、D360、D361、D368、D472、D483 (3)、D491 (1)〕）：證明成立不報診斷（invariant 的證據層級升到證明）；證明層找到的反例是已知矛盾，抽樣找到的
  * 一樣是已知矛盾，只擋 G2（`sampling.found`）；抽樣沒有反例時 invariant 的層級是抽樣通過；沒有完成是檢查沒有完成（D 級）；前提證明了永遠不成立時，invariant 是未完成
- * （`anchor.invariant_vacuous`，比照 `property.vacuous`），兩個 `effect` 的比對不報（這個結果永遠不會被選到，合成的檢查另外報）。
+ * （`anchor.invariant_vacuous`，比照 `property.vacuous`），兩個 `effect` 的比對不報（這個結果永遠不會被選到，合成的檢查另外報）。讀到的決策表輸出寫不出條件時，
+ * 反例可能不是真的，改報檢查沒有完成。
  *
  * **不證的情況**（層級維持例子一致，不另外報）：invariant 讀到這個結果 `changes` 列了、卻沒有 `effect` 的名詞（「已表達、模型不可驗」）；讀到這個結果觸發或建立的
  * Lifecycle 的狀態（操作後的狀態不是名詞值的函數）；讀到兩個 `effect` 已知不一致的名詞（矛盾另外報，D355 (3)）。
@@ -80,12 +83,14 @@ function effectsOf(expression: unknown): readonly RuleEffect[] {
 const TRUE = Object.freeze({ op: 'eq', args: [{ literal: { type: 'boolean', value: true } }, { literal: { type: 'boolean', value: true } }] })
 const FALSE = Object.freeze({ op: 'not', args: [TRUE] })
 
-/** 合成選到一個結果的區域寫成的 Predicate（存放的格式）：`predicate` 沒有時是不受限。 */
+const allOf = (parts: readonly unknown[]): unknown => parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { op: 'all', args: parts }
+
+/** 合成選到一個結果的情況寫成的 Predicate（存放的格式）：`predicate` 沒有時是不受限。 */
 export type OutcomePremise = Readonly<{ status: 'complete'; predicate?: unknown }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const premiseCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomePremise>>>>()
 
-/** 合成選到這個結果的區域（見檔頭「前提」）。 */
+/** 合成選到這個結果的情況（見檔頭「前提」）。 */
 export function outcomePremise(world: ExpressionWorld, operationId: string, outcomeId: string, lifecycles: LifecycleDomainResolver): Promise<OutcomePremise> {
 	let byResolver = premiseCache.get(world)
 	if (!byResolver) premiseCache.set(world, byResolver = new WeakMap())
@@ -102,92 +107,192 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 	if (!operation) return { status: 'incomplete', reason: `the operation ${operationId} does not resolve` }
 	const composed = await operationOutcomeRegions(world, operationId, lifecycles)
 	if (composed.status !== 'complete') return { status: 'incomplete', reason: composed.reason }
-	const selected = replacedInto(world, operation.outcomes, outcomeId)
-	if ('reason' in selected) return { status: 'incomplete', reason: selected.reason }
-	const boxes: unknown[] = []
-	for (const outcome of selected.outcomes) {
-		for (const box of composed.regions.get(outcome) ?? []) {
-			const predicate = boxPredicate(composed, box)
-			if (predicate === undefined) return { status: 'complete' }
-			boxes.push(predicate)
+	const routes = selectionStates(world, operation, outcomeId, outcome => (composed.selected.get(outcome) ?? []).length > 0)
+	if ('reason' in routes) return { status: 'incomplete', reason: routes.reason }
+	const parts: unknown[] = []
+	for (const [outcome, state] of routes.states) {
+		const boxes: unknown[] = []
+		let whole = false
+		for (const box of composed.selected.get(outcome) ?? []) {
+			const predicate = boxPredicate(composed.columns, box)
+			if (predicate === undefined) whole = true
+			else boxes.push(predicate)
+		}
+		if (!whole && boxes.length === 0) continue
+		const region = whole ? undefined : boxes.length === 1 ? boxes[0] : { op: 'any', args: boxes }
+		if (region === undefined && state === undefined) return { status: 'complete' }
+		parts.push(allOf([...(region === undefined ? [] : [region]), ...(state === undefined ? [] : [state])]))
+	}
+	if (parts.length === 0) return { status: 'complete', predicate: FALSE }
+	return { status: 'complete', predicate: parts.length === 1 ? parts[0] : { op: 'any', args: parts } }
+}
+
+/** 好幾份 Lifecycle 的快照類別組合起來最多幾種（超過時前提求不出，檢查沒有完成）。 */
+const MAX_SNAPSHOT_COMBINATIONS = 256
+
+/** 一份 Lifecycle 的可達快照照「每個結果的事件從這裡依序走到哪裡停下」分成的一類。 */
+type SnapshotClass = Readonly<{ rows: readonly number[]; stops: ReadonlyMap<string, number> }>
+
+/**
+ * 選到 `target` 的路（D463 (3)、D493 (2)、D494）：每個決策表選到的結果 Y（`selected(Y)` 是它的區域不是空的）在哪些操作之前的快照最後變成 `target`。
+ * `states` 是 Y → 那些快照寫成的狀態條件（`{ state, in }`；undefined 是全部可達的快照，沒有列出的 Y 不會變成 `target`）。
+ *
+ * Y 的事件照 D494 依序判斷（同一份 Lifecycle 照 `events` 的順序走；`creates` 這份 Lifecycle 時從初始狀態，D493 (3)），都可用時是 Y；有不可用的照
+ * D493 (2) 換成 `whenUnavailable` 裡在 `outcomes` 順序最前面的，換成的結果再照同一條規則判斷。不可用的事件沒有 `whenUnavailable`（D463 (3) 的未完成）或遇到
+ * 循環（D493 (2) 的求不出）時，那些快照不選任何結果。可達的快照列不出來、Lifecycle 讀不到、member 不是每個快照都有、組合太多時寫不出狀態條件：前提不放寬，
+ * 檢查沒有完成。
+ */
+function selectionStates(world: ExpressionWorld, operation: WorldOperation, target: string, selected: (outcome: string) => boolean): Readonly<{ states: ReadonlyMap<string, unknown> }> | Readonly<{ reason: string }> {
+	const outcomes = operation.outcomes
+	if (!outcomes.some(outcome => (outcome.events ?? []).length > 0)) return { states: new Map(selected(target) ? [[target, undefined]] : []) }
+	const order = new Map(outcomes.map((outcome, at) => [outcome.id, at]))
+	const reaches = new Map<string, Extract<LifecycleReach, { status: 'complete' }>>()
+	for (const lifecycleId of new Set(outcomes.flatMap(outcome => (outcome.events ?? []).map(event => event.lifecycleId)))) {
+		const entry = world.lifecycle(lifecycleId)
+		if (!entry?.model || entry.deleted) return { reason: `the Lifecycle ${lifecycleId} that an outcome triggers does not resolve or is deleted, so which outcome is selected is unknown` }
+		const reach = lifecycleReach(entry.model)
+		if (reach.status !== 'complete') return { reason: `the reachable states of the Lifecycle ${world.keyOf(lifecycleId) ?? lifecycleId} ${reach.status === 'incomplete' ? 'go over the check budget' : 'cannot be listed (the model does not compile)'}, so which outcome is selected is unknown` }
+		reaches.set(lifecycleId, reach)
+	}
+	const eventsOn = (outcome: StoredOutcome, lifecycleId: string) => (outcome.events ?? []).filter(event => event.lifecycleId === lifecycleId).map(event => event.event)
+	// 從操作之前的快照判斷的 Lifecycle（有結果觸發它、而且不是由那個結果建立的）：可達的快照照每個結果停下的位置分類。
+	const stateful = [...reaches.keys()].filter(lifecycleId => outcomes.some(outcome => outcome.creates !== lifecycleId && eventsOn(outcome, lifecycleId).length > 0)).sort()
+	const classes = new Map<string, readonly SnapshotClass[]>()
+	let combinations = 1
+	for (const lifecycleId of stateful) {
+		const reach = reaches.get(lifecycleId)!
+		const byStops = new Map<string, { rows: number[]; stops: Map<string, number> }>()
+		for (const at of reach.rows.keys()) {
+			const stops = new Map<string, number>()
+			for (const outcome of outcomes) if (outcome.creates !== lifecycleId && eventsOn(outcome, lifecycleId).length > 0) stops.set(outcome.id, firstStop(reach, at, eventsOn(outcome, lifecycleId)))
+			const key = JSON.stringify([...stops])
+			const entry = byStops.get(key)
+			if (entry) entry.rows.push(at)
+			else byStops.set(key, { rows: [at], stops })
+		}
+		classes.set(lifecycleId, [...byStops.values()])
+		combinations *= byStops.size
+		if (combinations > MAX_SNAPSHOT_COMBINATIONS) return { reason: `the Lifecycles the outcomes trigger have more than ${MAX_SNAPSHOT_COMBINATIONS} combinations of snapshots that decide differently which outcome is selected` }
+	}
+	const routes = new Map<string, number[][]>()
+	const combination: number[] = []
+	const visit = (depth: number): void => {
+		if (depth < stateful.length) {
+			for (const at of classes.get(stateful[depth]!)!.keys()) {
+				combination[depth] = at
+				visit(depth + 1)
+			}
+			return
+		}
+		const stopOf = (outcome: StoredOutcome, lifecycleId: string): number => outcome.creates === lifecycleId
+			? firstStop(reaches.get(lifecycleId)!, 0, eventsOn(outcome, lifecycleId))
+			: classes.get(lifecycleId)![combination[stateful.indexOf(lifecycleId)]!]!.stops.get(outcome.id)!
+		for (const start of outcomes) {
+			if (!selected(start.id)) continue
+			const visited: string[] = []
+			let current: StoredOutcome | undefined = start
+			while (current) {
+				if (visited.includes(current.id)) {
+					current = undefined
+					break
+				}
+				visited.push(current.id)
+				const outcome: StoredOutcome = current
+				const unavailable = (outcome.events ?? []).filter((event, position) => stopOf(outcome, event.lifecycleId) === (outcome.events ?? []).slice(0, position).filter(item => item.lifecycleId === event.lifecycleId).length)
+				if (unavailable.length === 0) break
+				if (unavailable.some(event => event.whenUnavailable === undefined)) {
+					current = undefined
+					break
+				}
+				const next = unavailable.map(event => event.whenUnavailable!).reduce((left, right) => (order.get(right) ?? Infinity) < (order.get(left) ?? Infinity) ? right : left)
+				current = outcomes.find(item => item.id === next)
+			}
+			if (current?.id === target) routes.set(start.id, [...routes.get(start.id) ?? [], [...combination]])
 		}
 	}
-	if (boxes.length === 0) return { status: 'complete', predicate: FALSE }
-	return { status: 'complete', predicate: boxes.length === 1 ? boxes[0] : { op: 'any', args: boxes } }
+	visit(0)
+	const states = new Map<string, unknown>()
+	for (const [start, combinations] of routes) {
+		if (combinations.length === [...classes.values()].reduce((count, list) => count * list.length, 1)) {
+			states.set(start, undefined)
+			continue
+		}
+		const options: unknown[] = []
+		for (const picked of combinations) {
+			const parts: unknown[] = []
+			for (const [depth, lifecycleId] of stateful.entries()) {
+				const rows = classes.get(lifecycleId)![picked[depth]!]!.rows
+				const predicate = snapshotPredicate(world, lifecycleId, reaches.get(lifecycleId)!, rows)
+				if (typeof predicate === 'string') return { reason: predicate }
+				if (predicate !== undefined) parts.push(predicate)
+			}
+			options.push(allOf(parts) ?? TRUE)
+		}
+		states.set(start, options.length === 1 ? options[0] : { op: 'any', args: options })
+	}
+	return { states }
+}
+
+/** 從一個快照照順序走這些事件：第一個不可用的事件在這幾個事件裡的位置（全部可用時是事件的個數）。 */
+function firstStop(reach: Extract<LifecycleReach, { status: 'complete' }>, start: number, events: readonly string[]): number {
+	let at = start
+	for (const [position, event] of events.entries()) {
+		const next = reach.rows[at]!.next.get(event)
+		if (next === undefined) return position
+		at = next
+	}
+	return events.length
 }
 
 /**
- * 會變成這個結果的結果：它自己，加上事件在某個可達的快照不可用、`whenUnavailable` 指到它的結果（遞移，D463 (3)、D493 (2)、D494）。同一個結果好幾個事件同時不可用時
- * 照 `outcomes` 順序取最前面的；這裡只看「可能換成它」，好幾個同時不可用時一律算進來（只會放寬）。Lifecycle 讀不到或超過檢查預算時求不出。
+ * 一份 Lifecycle 的一組可達快照寫成的狀態條件（`{ state, in }`）：全部的快照是 undefined；只有一個 member 時是一個 `{ state, in }`，好幾個 member 時是每個快照
+ * 各個 member 的狀態都相同。不是每個快照都有同一組 member（巢狀的平行區域）時寫不出精確的條件，回傳原因。
  */
-function replacedInto(world: ExpressionWorld, outcomes: readonly StoredOutcome[], target: string): Readonly<{ outcomes: readonly string[] }> | Readonly<{ reason: string }> {
-	const found = new Set([target])
-	const queue = [target]
-	while (queue.length > 0) {
-		const into = queue.shift()!
-		for (const outcome of outcomes) {
-			if (found.has(outcome.id)) continue
-			const events = outcome.events ?? []
-			if (!events.some(event => event.whenUnavailable === into)) continue
-			const blocked = blockableEvents(world, outcome)
-			if ('reason' in blocked) return blocked
-			if (events.some((event, position) => event.whenUnavailable === into && blocked.positions.has(position))) {
-				found.add(outcome.id)
-				queue.push(outcome.id)
-			}
-		}
-	}
-	return { outcomes: [...found] }
+function snapshotPredicate(world: ExpressionWorld, lifecycleId: string, reach: Extract<LifecycleReach, { status: 'complete' }>, rows: readonly number[]): unknown {
+	if (rows.length === reach.rows.length) return undefined
+	const membersOf = (at: number) => reach.rows[at]!.states.map(item => JSON.stringify(item.member ?? [])).sort().join('|')
+	const members = membersOf(0)
+	if (reach.rows.some((_, at) => membersOf(at) !== members)) return `the Lifecycle ${world.keyOf(lifecycleId) ?? lifecycleId} has members that are not active in every snapshot, so the snapshots that select the outcome cannot be written as state conditions`
+	const variable = (member: readonly string[] | undefined) => ({ lifecycleId, ...(member && member.length > 0 ? { member } : {}) })
+	const first = reach.rows[rows[0]!]!.states
+	if (first.length === 1) return { state: variable(first[0]!.member), in: [...new Set(rows.map(at => reach.rows[at]!.states[0]!.state))] }
+	const options = rows.map(at => allOf(reach.rows[at]!.states.map(item => ({ state: variable(item.member), in: [item.state] }))))
+	return options.length === 1 ? options[0] : { op: 'any', args: options }
 }
 
-/** 一個結果的事件裡，在某個可達的快照會是第一個不可用的（同一份 Lifecycle 照順序走，D494；`creates` 的 Lifecycle 從初始狀態，D493 (3)）。 */
-function blockableEvents(world: ExpressionWorld, outcome: StoredOutcome): Readonly<{ positions: ReadonlySet<number> }> | Readonly<{ reason: string }> {
-	const positions = new Set<number>()
-	const groups = new Map<string, { position: number; event: string }[]>()
-	for (const [position, event] of (outcome.events ?? []).entries()) groups.set(event.lifecycleId, [...groups.get(event.lifecycleId) ?? [], { position, event: event.event }])
-	for (const [lifecycleId, events] of groups) {
-		const model = world.lifecycle(lifecycleId)?.model
-		if (!model || world.lifecycle(lifecycleId)?.deleted) return { reason: `the Lifecycle ${lifecycleId} that the outcome ${outcome.key} triggers does not resolve or is deleted, so whether the outcome is replaced is unknown` }
-		const reach = lifecycleReach(model)
-		if (reach.status !== 'complete') return { reason: `the reachable states of the Lifecycle ${lifecycleId} ${reach.status === 'incomplete' ? 'go over the check budget' : 'cannot be listed (the model does not compile)'}` }
-		for (const start of outcome.creates === lifecycleId ? [0] : reach.rows.map((_, at) => at)) {
-			let at = start
-			for (const item of events) {
-				const next = reach.rows[at]!.next.get(item.event)
-				if (next === undefined) {
-					positions.add(item.position)
-					break
-				}
-				at = next
-			}
-		}
-	}
-	return { positions }
-}
-
-type Columns = Extract<OutcomeRegions, { status: 'complete' }>['columns']
+/** 一欄讀什麼和它的型別（合成的表和決策表的欄共用）。 */
+type ColumnSource = Readonly<{ source: Readonly<{ kind: string; target: string; member?: readonly string[] }>; type: ValueType }>
 
 /** 區域的一個方塊寫成 Predicate；不受任何欄限制時是 undefined。 */
-function boxPredicate(composed: Extract<OutcomeRegions, { status: 'complete' }>, box: StoredRegion[number]): unknown {
+function boxPredicate(columns: ReadonlyMap<string, ColumnSource>, box: StoredRegion[number]): unknown {
 	const parts: unknown[] = []
 	for (const [name, cell] of Object.entries(box)) {
-		const part = cellPredicate(composed.columns, name, cell)
+		const column = columns.get(name)
+		const part = column === undefined ? undefined : cellPredicate(column, cell)
 		if (part !== undefined) parts.push(part)
 	}
-	if (parts.length === 0) return undefined
-	return parts.length === 1 ? parts[0] : { op: 'all', args: parts }
+	return allOf(parts)
 }
 
-/** 一格寫成 Predicate；只有文字的錨點的欄（任何值都可能）和認不得的欄是 undefined。 */
-function cellPredicate(columns: Columns, name: string, cell: StoredCell): unknown {
-	const column = columns.get(name)
-	if (!column) return undefined
+/** 區域（好幾個方塊）寫成 Predicate；有不受限的方塊時是 undefined，沒有方塊時是永遠不成立。 */
+function regionPredicate(columns: ReadonlyMap<string, ColumnSource>, region: StoredRegion): unknown {
+	const boxes: unknown[] = []
+	for (const box of region) {
+		const predicate = boxPredicate(columns, box)
+		if (predicate === undefined) return undefined
+		boxes.push(predicate)
+	}
+	return boxes.length === 0 ? FALSE : boxes.length === 1 ? boxes[0] : { op: 'any', args: boxes }
+}
+
+/** 一格寫成 Predicate；只有文字的錨點的欄、操作欄（任何值都可能）是 undefined。 */
+function cellPredicate(column: ColumnSource, cell: StoredCell): unknown {
 	const source = column.source
 	const conditions: readonly StoredCondition[] = Array.isArray(cell) ? cell : [cell as StoredCondition]
 	if (source.kind === 'text' || source.kind === 'operation') return undefined
 	if (source.kind === 'lifecycle') {
 		const states = conditions.filter((item): item is string => typeof item === 'string')
-		return { state: { lifecycleId: source.target, ...(source.member ? { member: source.member } : {}) }, in: states }
+		return { state: { lifecycleId: source.target, ...(source.member && source.member.length > 0 ? { member: source.member } : {}) }, in: states }
 	}
 	if (source.kind === 'predicate') {
 		const options = conditions.filter((item): item is boolean => typeof item === 'boolean')
@@ -213,6 +318,59 @@ function conditionPredicate(node: unknown, type: ValueType, condition: StoredCon
 function numericLiteral(type: ValueType, value: string): unknown {
 	const numeric = type as Readonly<{ type: string; currency?: string; unit?: unknown }>
 	return { literal: { type: numeric.type, value, ...(numeric.currency === undefined ? {} : { currency: numeric.currency }), ...(numeric.unit === undefined ? {} : { unit: numeric.unit }) } }
+}
+
+// ---- 決策表的輸出（D468）----
+
+const tableChecks = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<DecisionTableCheck | undefined>>>>()
+
+/** 一張表的檢查（validate 通過、引用解析得到時；依世界、Lifecycle 解析器快取）。 */
+function tableCheck(world: ExpressionWorld, table: WorldDecisionTable, lifecycles: LifecycleDomainResolver): Promise<DecisionTableCheck | undefined> {
+	let byResolver = tableChecks.get(world)
+	if (!byResolver) tableChecks.set(world, byResolver = new WeakMap())
+	let byTable = byResolver.get(lifecycles)
+	if (!byTable) byResolver.set(lifecycles, byTable = new Map())
+	let found = byTable.get(table.id)
+	if (!found) {
+		const rule = world.rule(table.rule)
+		found = !rule || table.deleted || validateDecisionTable(table.table, '', localDefinitionTypes(rule.data.expression)).length > 0
+			? Promise.resolve(undefined)
+			: checkDecisionTable(table.table as unknown as StoredDecisionTable, { world, lifecycles, rule: table.rule }, '/decisionTable')
+		byTable.set(table.id, found)
+	}
+	return found
+}
+
+/**
+ * 決策表的輸出照表算（D468「下游用算出來的值」）：證明裡輸出是一個變數，另外加上「輸出是 v 時輸入在表決定 v 的區域裡」（每個 v 一個選項，任一成立），表沒有答案
+ * （缺口）的輸入不成立。區域是表的精確分析（方塊代數）；表讀的定義、Lifecycle 照同樣的寫法，讀另一張表的輸出時由呼叫端再加那個輸出的條件。表不合法、沒有分析完、
+ * 有操作欄（只在受測的操作裡有值）時寫不出，回傳原因。
+ */
+async function outputConstraint(world: ExpressionWorld, outputId: string, lifecycles: LifecycleDomainResolver): Promise<Readonly<{ predicate: unknown }> | Readonly<{ reason: string }>> {
+	const output = worldOutputs(world).get(outputId)
+	const shown = output ? `${output.table.key}.${output.key}` : outputId
+	const check = output ? await tableCheck(world, output.table, lifecycles) : undefined
+	const groups = check?.analysis?.status === 'complete' ? check.analysis.outputs?.[outputId] : undefined
+	const type = check?.compiled?.outputs.find(item => item.id === outputId)?.type
+	if (!check?.compiled || !groups || !type) return { reason: `the decision table of the output ${shown} is not valid or its analysis did not finish` }
+	const inputs = new Map((check.compiled.table.inputs as readonly Readonly<{ id: string; source: Readonly<{ member?: readonly string[] }> }>[]).map(column => [column.id, column.source.member]))
+	const columns = new Map<string, ColumnSource>()
+	for (const column of check.compiled.columns) {
+		if (column.kind === 'operation') return { reason: `the decision table of the output ${shown} has an operation column, which has a value only for the operation under test` }
+		const member = inputs.get(column.id)
+		columns.set(column.id, { source: { kind: column.kind, target: column.target, ...(member ? { member } : {}) }, type: column.type })
+	}
+	const byValue = new Map<string, { value: StoredValue; region: StoredRegion[number][] }>()
+	for (const group of groups) {
+		for (const value of group.values) {
+			const key = JSON.stringify(value)
+			const entry = byValue.get(key) ?? { value, region: [] }
+			entry.region.push(...group.region)
+			byValue.set(key, entry)
+		}
+	}
+	const options = [...byValue.values()].map(entry => allOf([conditionPredicate({ output: outputId }, type, entry.value), ...[regionPredicate(columns, entry.region)].filter(item => item !== undefined)]))
+	return { predicate: options.length === 0 ? FALSE : options.length === 1 ? options[0] : { op: 'any', args: options } }
 }
 
 // ---- 證明（D361）----
@@ -251,19 +409,33 @@ function reachableRestrictions(world: ExpressionWorld, closure: Closure): readon
 
 const sameMember = (left: readonly string[] | undefined, right: readonly string[] | undefined) => (left ?? []).length === (right ?? []).length && (left ?? []).every((item, at) => item === right![at])
 
-/** 證明和抽樣一個性質（存放的格式）：前提加上可達狀態的限制。 */
-function proveProperty(world: ExpressionWorld, premise: unknown, property: StoredConclusionProperty): ConclusionCheck {
-	const assumeOf = (restrictions: readonly unknown[]) => {
-		const parts = [...(premise === undefined ? [] : [premise]), ...(property.assume === undefined ? [] : [property.assume]), ...restrictions]
-		return parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { op: 'all', args: parts }
+/**
+ * 證明和抽樣一個性質（存放的格式）：前提，加上讀到的決策表輸出照表算（{@link outputConstraint}，遞移）和可達狀態的限制。有輸出的條件寫不出時輸出是自由的變數：
+ * 證明成立照樣成立，反例卻可能不是真的，回報成檢查沒有完成（D464 (2)「算得出」不同的值）。
+ */
+async function proveProperty(world: ExpressionWorld, premise: unknown, property: StoredConclusionProperty, lifecycles: LifecycleDomainResolver): Promise<ConclusionCheck> {
+	const given = [...(premise === undefined ? [] : [premise]), ...(property.assume === undefined ? [] : [property.assume])]
+	const constraints: unknown[] = []
+	const covered = new Set<string>()
+	let loose: string | undefined
+	let closure: Closure
+	for (;;) {
+		const assume = allOf([...given, ...constraints])
+		closure = closureOf(world, [], referencesOf({ ...property, ...(assume === undefined ? {} : { assume }) }))
+		if (closure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve (validate reports it)' }, cost: 0 }
+		const added = [...closure.outputs].filter(id => !covered.has(id)).sort()
+		if (added.length === 0) break
+		for (const id of added) {
+			covered.add(id)
+			const constraint = await outputConstraint(world, id, lifecycles)
+			if ('reason' in constraint) loose ??= constraint.reason
+			else constraints.push(constraint.predicate)
+		}
 	}
-	const first: StoredConclusionProperty = { ...property, ...(assumeOf([]) === undefined ? {} : { assume: assumeOf([]) }) }
-	const firstClosure = closureOf(world, [], referencesOf(first))
-	if (firstClosure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve (validate reports it)' }, cost: 0 }
-	const restrictions = reachableRestrictions(world, firstClosure)
-	const assume = assumeOf(restrictions)
+	const restrictions = reachableRestrictions(world, closure)
+	const assume = allOf([...given, ...constraints, ...restrictions])
 	const stored: StoredConclusionProperty = { ...(assume === undefined ? {} : { assume }), ...(property.followUp ? { followUp: property.followUp } : {}), holds: property.holds }
-	const closure = restrictions.length === 0 ? firstClosure : closureOf(world, [], referencesOf(stored))
+	if (restrictions.length > 0) closure = closureOf(world, [], referencesOf(stored))
 	const compiled = compileDefinitions(world, closure, undefined, { properties: { [PROPERTY_NAME]: stored } })
 	if (!compiled.result.valid) {
 		const diagnostic = compiled.result.diagnostics[0]
@@ -282,7 +454,9 @@ function proveProperty(world: ExpressionWorld, premise: unknown, property: Store
 	switch (result.status) {
 		case 'proved': return { verdict: { status: 'proved' }, cost }
 		case 'sampled': return { verdict: { status: 'sampled', counts: result.counts }, cost }
-		case 'counterexample': return { verdict: { status: 'counterexample', found: result.found, inputs: inputsBack(world, result.inputs), ...(result.followUp ? { followUp: inputsBack(world, result.followUp) } : {}), minimal: result.minimal }, cost }
+		case 'counterexample':
+			if (loose !== undefined) return { verdict: { status: 'incomplete', reason: `${loose}, so the counterexample found treats the output as a free value and may not be real (D468)` }, cost }
+			return { verdict: { status: 'counterexample', found: result.found, inputs: inputsBack(world, result.inputs), ...(result.followUp ? { followUp: inputsBack(world, result.followUp) } : {}), minimal: result.minimal }, cost }
 		case 'incomplete':
 			// 「檢查不到任何輸入」的其他原因（第二組輸入永遠超出範圍、求值永遠失敗）是檢查沒有完成（D360、D361）。
 			if (result.reason === 'vacuous') return { verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost }
@@ -338,25 +512,27 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 	if (premise.status !== 'complete') return { verdict: { status: 'incomplete', reason: premise.reason }, cost: 0 }
 	const noun = world.noun(subject.noun)
 	if (!noun?.type) return { verdict: { status: 'incomplete', reason: `the noun ${subject.noun} has no type` }, cost: 0 }
-	const [first, ...others] = subject.effects
 	let cost = 0
 	let incomplete: string | undefined
 	let sampled: ExpressionSampleCounts | undefined
 	let vacuous = false
-	for (const other of others) {
-		const property = pairProperty(noun.type, subject.noun, first!, other)
-		if (property === undefined) continue
-		if ('reason' in property) {
-			incomplete ??= property.reason
-			continue
+	// 每一對都比：list 名詞只比兩個都改的欄位，相等不會遞移到沒有共同欄位的一對（D495 (2)）。
+	for (const [at, left] of subject.effects.entries()) {
+		for (const right of subject.effects.slice(at + 1)) {
+			const property = pairProperty(noun.type, subject.noun, left, right)
+			if (property === undefined) continue
+			if ('reason' in property) {
+				incomplete ??= property.reason
+				continue
+			}
+			const checked = await proveProperty(world, premise.predicate, property, lifecycles)
+			cost += checked.cost
+			const verdict = checked.verdict
+			if (verdict.status === 'counterexample') return { verdict: { ...verdict, pair: [left, right] }, cost }
+			if (verdict.status === 'incomplete') incomplete ??= verdict.reason
+			else if (verdict.status === 'sampled') sampled ??= verdict.counts
+			else if (verdict.status === 'vacuous') vacuous = true
 		}
-		const checked = proveProperty(world, premise.predicate, property)
-		cost += checked.cost
-		const verdict = checked.verdict
-		if (verdict.status === 'counterexample') return { verdict: { ...verdict, pair: [first!, other] }, cost }
-		if (verdict.status === 'incomplete') incomplete ??= verdict.reason
-		else if (verdict.status === 'sampled') sampled ??= verdict.counts
-		else if (verdict.status === 'vacuous') vacuous = true
 	}
 	if (incomplete !== undefined) return { verdict: { status: 'incomplete', reason: incomplete }, cost }
 	if (vacuous) return { verdict: { status: 'vacuous' }, cost }
@@ -364,17 +540,18 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 }
 
 /**
- * 兩個 `effect` 對一個名詞的比對寫成的性質：純量名詞用第一個當 `followUp`、`holds` 是兩個值相等（集合是互為子集合）；list 名詞只比兩個都改的欄位（D495 (2)），
- * `forall` 每一筆兩個 `map` 的欄位值相等。沒有共同的欄位時是 undefined（不比）；有一邊不是 `map`（整個 list 一起設定）時寫不出逐筆的比較，是檢查沒有完成。
+ * 兩個 `effect` 對一個名詞的比對寫成的性質：兩個運算式在操作前的值上直接比（不經 `followUp`，算出的值超出名詞範圍也照樣比），純量名詞是兩個值相等（集合是
+ * 互為子集合）；list 名詞只比兩個都改的欄位（D495 (2)），`forall` 每一筆兩個 `map` 的欄位值相等。沒有共同的欄位時是 undefined（不比）；有一邊不是 `map`
+ * （整個 list 一起設定）時寫不出逐筆的比較，是檢查沒有完成。
  */
 function pairProperty(type: StoredNounType, noun: string, first: EffectRef, other: EffectRef): StoredConclusionProperty | Readonly<{ reason: string }> | undefined {
 	const left = first.effect.set[noun]
 	const right = other.effect.set[noun]
 	if (type.type !== 'list') {
 		const equal = type.type === 'set'
-			? { op: 'all', args: [{ op: 'subset', args: [{ noun, run: 'followUp' }, right] }, { op: 'subset', args: [right, { noun, run: 'followUp' }] }] }
-			: { op: 'eq', args: [{ noun, run: 'followUp' }, right] }
-		return { followUp: { [noun]: left }, holds: equal }
+			? { op: 'all', args: [{ op: 'subset', args: [left, right] }, { op: 'subset', args: [right, left] }] }
+			: { op: 'eq', args: [left, right] }
+		return { holds: equal }
 	}
 	const leftSet = mapSet(left)
 	const rightSet = mapSet(right)
@@ -445,14 +622,19 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
 	if (premise.status !== 'complete') return { verdict: { status: 'incomplete', reason: premise.reason }, cost: 0 }
 	const followUp = mergedEffects(world, effects, outcome.changes)
+	// 沒有 `effect` 時操作後的值就是操作前的值（`changes` 沒列的維持原值，列了卻沒有 `effect` 的上面已經不證）。
+	const changed = Object.keys(followUp).length > 0
 	return proveProperty(world, premise.predicate, {
 		assume: { predicate: subject.predicate },
-		...(Object.keys(followUp).length > 0 ? { followUp } : {}),
-		holds: { predicate: subject.predicate, run: 'followUp' },
-	})
+		...(changed ? { followUp } : {}),
+		holds: changed ? { predicate: subject.predicate, run: 'followUp' } : { predicate: subject.predicate },
+	}, lifecycles)
 }
 
-/** 一個結果的全部 `effect` 合成一份 `followUp`：只取 `changes` 列的名詞；list 名詞的 `map` 以欄位為單位合併，同一個欄位取第一個（D495 (2)）。 */
+/**
+ * 一個結果的全部 `effect` 合成一份 `followUp`：只取 `changes` 列的名詞；list 名詞的 `map` 以欄位為單位合併，同一個欄位取第一個（D495 (2)）。同一個名詞的
+ * `effect` 每一對都比過，有不一致時呼叫端不證，所以取哪一個都一樣。
+ */
 function mergedEffects(world: ExpressionWorld, effects: readonly EffectRef[], changes: readonly string[]): Readonly<Record<string, unknown>> {
 	const followUp: Record<string, unknown> = {}
 	for (const { effect } of effects) {

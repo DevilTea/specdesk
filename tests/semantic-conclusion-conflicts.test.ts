@@ -1,11 +1,16 @@
 import { rm } from 'node:fs/promises'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
+import { canonicalJsonBytes } from '../src/domain/canonical-json'
+import type { JsonObject } from '../src/domain/validation'
+import { sha256Digest } from '../src/platform/derived-index/snapshot'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
+import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
@@ -13,11 +18,13 @@ import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/c
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { checkOperationInvariant, effectConflictFindings, invariantProofFindings, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, revisionOf, stored, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
+import { softDelete } from './support/semantic'
 
 // 驗收依據（建模擴充第 7 步「結論衝突的比對」，docs/plan/phase-1.md；11 §7.4〔共識：D464 (2)、D495〕；D361、D472、D355 (3)、D483 (3)）：
 // (1) 同一個操作、同一個結果，兩條 Rule 的 `effect` 改同一個名詞，在合成選到這個結果的區域裡值可能不同是已知矛盾（`effect.conflict`，操作的 `/outcomes/<i>`）；
@@ -29,6 +36,19 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (5) 證明和抽樣共用一次 validate 的預算，用完是檢查沒有完成（帶 `budgetExhausted`）。
 // (6) 覆蓋：範圍裡有例子列時證明升層級；反例、讀到兩個 `effect` 不一致的名詞（D355 (3)）時不算依據。
 // (7) 牽涉的節點、Impact（Q8）、只看幾個資源的驗證等於全量、交接展開的操作上的 `effect.conflict` 擋交接。
+// PR #299 第一輪 review：
+// (8) 好幾個 `effect` 每一對都比（list 只比共同欄位，相等不遞移）；兩個運算式直接比，不經 `followUp`。
+// (9) 結果沒有 `effect` 時操作後的值就是操作前的值。
+// (10) 前提照實際選到這個結果的情況（D495 (1)、D463 (3)、D493 (2)、D494）：觸發事件的結果要事件依序都可用；換到的結果只併上「事件不可用」的快照；
+//      好幾個 `success` 時沒有表決定的輸入不算；讀到的決策表輸出照表算（D468），反例都是真的。
+// (11) 覆蓋：預算用完時層級照例子一致，證明排在 Lifecycle 錨點的抽樣之後（另見 semantic-conclusion-budget.test.ts）。
+// (12) 結果觸發的 Lifecycle 改了也列進 Impact；牽涉的節點只在 invariant 錨點的位置上加上操作；新造成的已知矛盾照結果 ID、錨點的身分比。
+
+// 覆蓋呼叫證明的次數（範圍裡沒有例子列的 invariant 不證）：照原樣轉呼叫。
+vi.mock('../src/platform/semantic/operation-conclusions', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../src/platform/semantic/operation-conclusions')>()
+	return { ...actual, checkOperationInvariant: vi.fn(actual.checkOperationInvariant) }
+})
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -128,6 +148,39 @@ describe('two effects of an outcome on the same noun (D464 (2), D495)', () => {
 	})
 })
 
+describe('every pair of effects, compared directly (PR #299 review)', () => {
+	const map = (set: Readonly<Record<string, unknown>>) => ({ op: 'map', set })
+	const allSeen = { op: 'forall', list: 'tokens', holds: { op: 'eq', args: [{ field: 'seen' }, bool(true)] } }
+
+	it('compares every pair of list effects field by field, not only against the first', async () => {
+		// A 只改 active；B 把 seen 設成 true、C 設成 false：B 和 C 不一致，A 和兩個都一致。
+		const { engine, ids } = await workspace([
+			effectRule('tmp:a', { tokens: map({ active: bool(true) }) }),
+			effectRule('tmp:b', { tokens: map({ seen: bool(true) }) }),
+			effectRule('tmp:c', { tokens: map({ active: bool(true), seen: bool(false) }) }),
+			invariantRule('tmp:inv', allSeen),
+			scenario(FIRST),
+		])
+		const found = conclusions(await validate(engine))
+		expect(found.map(item => [item.code, item.target])).toEqual([['effect.conflict', ids['tmp:tokens']]])
+		expect(found[0]!.message).toContain(`Rule ${ids['tmp:b']}`)
+		expect(found[0]!.message).toContain(`Rule ${ids['tmp:c']}`)
+		// 「每筆 seen 都是 true」讀到不一致的名詞：不證、不算依據（D355 (3)）。
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		expect((await checkOperationInvariant(world, invariantSubject(world, ids['tmp:inv']!, 0)!, indexLifecycleResolver(index))).verdict).toMatchObject({ status: 'skipped', reason: 'conflict' })
+		expect((await computeCoverage(index)).rows.find(row => row.nodeId === ids['tmp:inv'])!.evidence.filter(item => item.kind === 'invariant_anchor')).toEqual([])
+	})
+
+	it('compares two values directly, even when one is out of the noun\'s range', async () => {
+		// 第一個 effect 永遠算出 10（超出 0..9）：經過 followUp 時每個樣本都被捨棄，比對做不完。
+		const { engine, ids } = await workspace([effectRule('tmp:a', { tokenCount: int('10') }), effectRule('tmp:b', { tokenCount: int('1') })])
+		const found = conclusions(await validate(engine))
+		expect(found.map(item => [item.kind, item.code, item.target])).toEqual([['knownContradiction', 'effect.conflict', ids['tmp:count']]])
+		expect(found[0]!.sampling).toMatchObject({ claim: 'effect', found: 'proof' })
+	})
+})
+
 describe('an effect that breaks an invariant of the same outcome (D464 (2), D495)', () => {
 	const atMostFive = { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] }
 
@@ -156,6 +209,22 @@ describe('an effect that breaks an invariant of the same outcome (D464 (2), D495
 		expect(conclusions(await validate(engine)).map(item => [item.kind, item.code])).toEqual([['unfinished', 'anchor.invariant_vacuous']])
 	})
 
+	it('checks an invariant on an outcome without effects against the values before the operation', async () => {
+		// full 不改任何名詞：操作後就是操作前，「滿了」在選到 full 時成立（tokenCount ≥ 5）。
+		const invariant = (predicate: unknown): SemanticOperation => ({ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: '滿了之後還是滿的。', anchors: [{ operationId: 'createToken', kind: 'invariant', outcome: 'full', predicate: 'big' }], expression: { predicates: { big: { predicate } } } } })
+		const { engine, ids } = await workspace([invariant({ op: 'gte', args: [{ noun: 'tokenCount' }, int('5')] })])
+		expect(conclusions(await validate(engine))).toEqual([])
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		expect((await checkOperationInvariant(world, invariantSubject(world, ids['tmp:inv']!, 0)!, indexLifecycleResolver(index))).verdict).toEqual({ status: 'proved' })
+	})
+
+	it('assumes the invariant holds before the operation', async () => {
+		// effect 照抄操作前的值：操作前 auditLogged 是 true 時操作後也是；不假設操作前成立的話 false 會是假的反例。
+		const { engine } = await workspace([effectRule('tmp:a', { auditLogged: { noun: 'auditLogged' } }), invariantRule('tmp:inv', { op: 'eq', args: [{ noun: 'auditLogged' }, bool(true)] })])
+		expect(conclusions(await validate(engine))).toEqual([])
+	})
+
 	it('does not prove an invariant that reads a noun the outcome changes without an effect', async () => {
 		const { engine } = await workspace([effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }), invariantRule('tmp:inv', { op: 'eq', args: [{ noun: 'auditLogged' }, bool(true)] })])
 		expect(conclusions(await validate(engine))).toEqual([])
@@ -174,6 +243,82 @@ describe('the premise: replaced outcomes and reachable states (D495 (1))', () =>
 		])
 		// 沒有 Rule 給 alreadyOn：它只在燈已經開著時由 lit 換過來，區域是 lit 的。
 		expect(conclusions(await validate(engine)).map(item => [item.code, item.file, item.path])).toEqual([['effect.conflict', `semantic/operations/${ids['tmp:light']}.json`, '/outcomes/1']])
+	})
+
+	it('selects an outcome only in the snapshots its events lead to it (D463 (3), D493 (2), D494)', async () => {
+		const differ = (state: string) => ({ op: 'if', condition: { state: { lifecycleId: 'tmp:lamp' }, in: [state] }, then: int('2'), else: int('1') })
+		const light = (alreadyOn: unknown, lit: unknown) => workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP },
+			{ op: 'create', kind: 'operation', alias: 'tmp:light', data: { key: 'lightLamp', title: '開燈', outcomes: [
+				outcome('lit', 'success', { changes: ['tokenCount'], events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'alreadyOn' }] }),
+				outcome('alreadyOn', 'failure', { changes: ['tokenCount'] }),
+			] } },
+			...([['tmp:a', 'alreadyOn', int('1')], ['tmp:b', 'alreadyOn', alreadyOn], ['tmp:c', 'lit', int('1')], ['tmp:d', 'lit', lit]] as const).map(([alias, target, value]): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的效果。`, anchors: [{ operationId: 'lightLamp', kind: 'effect', outcome: target }], expression: { effects: [{ outcome: target, set: { tokenCount: value } }] } } })),
+		])
+		// alreadyOn 只在燈開著時（turnOn 不可用）、lit 只在燈關著時：各自只在另一種狀態不一致，不是矛盾。
+		const apart = await light(differ('off'), differ('on'))
+		expect(conclusions(await validate(apart.engine))).toEqual([])
+		// 在會選到它的狀態不一致：兩個都報。
+		const together = await light(differ('on'), differ('off'))
+		expect(conclusions(await validate(together.engine)).map(item => [item.code, item.path])).toEqual([['effect.conflict', '/outcomes/0'], ['effect.conflict', '/outcomes/1']])
+	})
+
+	it('does not count inputs no decision table decides between several successes', async () => {
+		// small、large 兩個 success：表在 tokenCount < 3 選 small、≥ 5 選 large，3、4 沒有表決定（operation.success_undecided 另外報）。
+		const { engine } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:buy', data: { key: 'buy', title: '買', outcomes: [outcome('small', 'success', { changes: ['tokenCount'] }), outcome('large', 'success', { changes: ['tokenCount'] })] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:size', data: { parent: 'tmp:f', statement: '大小。', anchors: [{ operationId: 'buy', kind: 'condition' }], decisionTable: { key: 'sizeTable', inputs: ['tokenCount'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
+				{ key: 'few', when: { tokenCount: { lt: '3' } }, then: { result: 'small' } },
+				{ key: 'many', when: { tokenCount: { gte: '5' } }, then: { result: 'large' } },
+			] } } },
+			...(['tmp:a', 'tmp:b'] as const).map((alias, at): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的效果。`, anchors: [{ operationId: 'buy', kind: 'effect', outcome: 'small' }], expression: { effects: [{ outcome: 'small', set: { tokenCount: at === 0 ? int('1') : { op: 'if', condition: { op: 'gte', args: [{ noun: 'tokenCount' }, int('3')] }, then: int('2'), else: int('1') } } }] } } })),
+		])
+		expect(conclusions(await validate(engine))).toEqual([])
+	})
+
+	it('computes the outputs of a decision table the premise reads, so a counterexample is real (D468)', async () => {
+		// condition 表讀 levelTable.vip（gold 時 true）：vip 是 false 時被拒絕，所以 in 只在 gold 時選到。
+		const nouns: SemanticOperation[] = [
+			{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('memberTier', { type: 'enum', values: ['gold', 'basic'] }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:level', data: { parent: 'tmp:f', statement: '等級。', decisionTable: { key: 'levelTable', inputs: ['memberTier'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [
+				{ key: 'gold', when: { memberTier: 'gold' }, then: { vip: true } }, { key: 'basic', when: { memberTier: 'basic' }, then: { vip: false } },
+			] } } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:enter', data: { key: 'enter', title: '進入', outcomes: [outcome('entered', 'success', { changes: ['tokenCount'] }), outcome('denied', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:f', statement: '只有 VIP。', anchors: [{ operationId: 'enter', kind: 'condition' }], decisionTable: { key: 'enterTable', inputs: [{ output: 'levelTable.vip' }], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
+				{ key: 'no', when: { 'levelTable.vip': false }, then: { result: 'denied' } },
+			] } } },
+		]
+		const tier = (value: string) => ({ op: 'eq', args: [{ noun: 'memberTier' }, { literal: { type: 'enum', value } }] })
+		const enter = (when: string) => workspace([
+			...nouns,
+			...(['tmp:a', 'tmp:b'] as const).map((alias, at): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的效果。`, anchors: [{ operationId: 'enter', kind: 'effect', outcome: 'entered' }], expression: { effects: [{ outcome: 'entered', set: { tokenCount: at === 0 ? int('1') : { op: 'if', condition: tier(when), then: int('2'), else: int('1') } } }] } } })),
+		])
+		// 只在 basic 時不同：basic 時 vip 是 false、選不到 entered。
+		const basic = await enter('basic')
+		expect(conclusions(await validate(basic.engine))).toEqual([])
+		const gold = await enter('gold')
+		const found = conclusions(await validate(gold.engine))
+		expect(found.map(item => item.code)).toEqual(['effect.conflict'])
+		expect(Object.values(found[0]!.sampling!.inputs!)).toContain(true)
+	})
+
+	it('does not report a counterexample when the table of an output it reads cannot be analyzed', async () => {
+		// levelTable 的 Rule 軟刪除了（引用另外報）：寫不出 vip 的條件，vip 是自由的值，反例可能不是真的。
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('memberTier', { type: 'enum', values: ['gold', 'basic'] }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:level', data: { parent: 'tmp:f', statement: '等級。', decisionTable: { key: 'levelTable', inputs: ['memberTier'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [
+				{ key: 'gold', when: { memberTier: 'gold' }, then: { vip: true } }, { key: 'basic', when: { memberTier: 'basic' }, then: { vip: false } },
+			] } } },
+			effectRule('tmp:a', { tokenCount: { op: 'if', condition: { op: 'eq', args: [{ output: 'levelTable.vip' }, bool(true)] }, then: int('2'), else: int('1') } }),
+			effectRule('tmp:b', { tokenCount: int('1') }),
+		])
+		// 表還在時照表算：vip 在 gold 時是 true，兩個 effect 確實不同。
+		expect(conclusions(await validate(engine)).map(item => item.code)).toEqual(['effect.conflict'])
+		await softDelete(engine, 'rule', ids['tmp:level']!)
+		clearDerivedIndexCache()
+		const found = conclusions(await validate(engine))
+		expect(found.map(item => [item.kind, item.code, item.target])).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', ids['tmp:count']]])
+		expect(found[0]!.message).toContain('may not be real')
 	})
 
 	it('only reads the reachable states of a Lifecycle', async () => {
@@ -257,7 +402,10 @@ describe('coverage of an invariant anchored on an operation (D464 (2), D491 (1),
 		const { engine, ids } = await workspace([effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }), invariantRule('tmp:inv', { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] }), scenario(FIRST)])
 		expect(await evidence(engine, ids['tmp:inv']!)).toEqual(['proved'])
 		const empty = await workspace([effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }), invariantRule('tmp:inv', { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] })])
+		// 範圍裡沒有列：不證（結果反正不算依據）。
+		vi.mocked(checkOperationInvariant).mockClear()
 		expect(await evidence(empty.engine, empty.ids['tmp:inv']!)).toEqual([])
+		expect(vi.mocked(checkOperationInvariant)).not.toHaveBeenCalled()
 	})
 
 	it('raises the level to sampled when only sampling checks the effects', async () => {
@@ -301,6 +449,28 @@ describe('the nodes a conclusion conflict involves, Impact, focused validation a
 		for (const alias of ['tmp:op', 'tmp:a', 'tmp:b', 'tmp:perm', 'tmp:room', 'tmp:count', 'tmp:caller']) expect(onOperation).toContain(ids[alias])
 		const onRule = nodes(ids['tmp:keep']!, '/anchors/0')
 		for (const alias of ['tmp:keep', 'tmp:op', 'tmp:a', 'tmp:b', 'tmp:room']) expect(onRule).toContain(ids[alias])
+		// 豁免用的位置寫法（錨點內容的 digest）也一樣。
+		const anchor = ((await stored(engine, 'rule', ids['tmp:keep']!)).anchors as unknown[])[0]
+		expect(nodes(ids['tmp:keep']!, `/anchors/${sha256Digest(canonicalJsonBytes(anchor))}`)).toEqual(onRule)
+		// 同一條 Rule 別的位置（Predicate 的矛盾）照原本的範圍：不加上操作和錨在它上面的 Rule。
+		const elsewhere = nodes(ids['tmp:keep']!, '/expression/predicates/atMostFive')
+		expect(elsewhere).toContain(ids['tmp:keep'])
+		for (const alias of ['tmp:op', 'tmp:a', 'tmp:b', 'tmp:room']) expect(elsewhere).not.toContain(ids[alias])
+	})
+
+	it('binds a conflict to the Lifecycles the outcomes trigger or create', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE },
+			{ op: 'create', kind: 'operation', alias: 'tmp:light', data: { key: 'lightLamp', title: '開燈', outcomes: [
+				outcome('lit', 'success', { changes: ['tokenCount'], events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'alreadyOn' }], creates: 'tmp:gate' }),
+				outcome('alreadyOn', 'failure'),
+			] } },
+		])
+		const scope = contradictionScope(await indexOf(engine))
+		const onOperation = scope.of(ids['tmp:light']!, '/outcomes/0')!.map(unit => unit.node)
+		expect(onOperation).toContain(ids['tmp:lamp'])
+		expect(onOperation).toContain(ids['tmp:gate'])
 	})
 
 	it('lists the invariant and effect Rules on the same outcome when an effect or a condition Rule changes (21 §5)', async () => {
@@ -323,6 +493,38 @@ describe('the nodes a conclusion conflict involves, Impact, focused validation a
 		const roomData = await stored(engine, 'rule', room)
 		await write(engine, [{ op: 'update', id: room, data: { ...roomData, anchors: [{ operationId: ids['tmp:op'], kind: 'condition', outcome: ((await stored(engine, 'operation', ids['tmp:op']!)).outcomes as { id: string }[])[1]!.id, predicate: ((roomData.anchors as { predicate: string }[])[0]!).predicate }] } }], { [room]: await revisionOf(engine, 'rule', room) })
 		expect(viaAnchors(computeImpact(await indexOf(engine), [room], PRODUCT_IMPACT_POLICY, new Set(), beforeRoom))).toEqual([a, ids['tmp:b'], ids['tmp:inv'], ids['tmp:keep']].sort())
+	})
+
+	it('lists the invariant and effect Rules when only the anchor of a condition Rule changes (21 §5)', async () => {
+		// Predicate 不變，只把錨點的 outcome 從 full 換成 forbidden：結果的合成改了。
+		const { engine, ids } = await conflicting()
+		const room = ids['tmp:room']!
+		const base = await indexOf(engine)
+		const data = (await readSemanticNodeById(engine, room)).view!.node.data
+		await write(engine, [{ op: 'update', id: room, data: { ...data, anchors: (data.anchors as JsonObject[]).map(anchor => ({ ...anchor, outcome: 'forbidden' })) } }], { [room]: await revisionOf(engine, 'rule', room) })
+		expect(withoutLifecycleChecks(await validate(engine)).filter(item => item.node === room && item.level === 'error')).toEqual([])
+		const listed = computeImpact(await indexOf(engine), [room], PRODUCT_IMPACT_POLICY, new Set(), base).filter(node => node.via.some(via => via.relation === 'anchors.dependency' && via.changed === room)).map(node => node.id).sort()
+		expect(listed).toEqual([ids['tmp:a'], ids['tmp:b'], ids['tmp:inv'], ids['tmp:keep']].sort())
+	})
+
+	it('lists the invariant and effect Rules when a Lifecycle the outcomes trigger changes (21 §5, D493 (2))', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP },
+			{ op: 'create', kind: 'operation', alias: 'tmp:light', data: { key: 'lightLamp', title: '開燈', outcomes: [
+				outcome('lit', 'success', { changes: ['tokenCount'], events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'alreadyOn' }] }),
+				outcome('alreadyOn', 'failure', { changes: ['tokenCount'] }),
+			] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx', data: { parent: 'tmp:f', statement: '已經開著時加一。', anchors: [{ operationId: 'lightLamp', kind: 'effect', outcome: 'alreadyOn' }], expression: { effects: [{ outcome: 'alreadyOn', set: { tokenCount: int('1') } }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: '已經開著時最多 5 個。', anchors: [{ operationId: 'lightLamp', kind: 'invariant', outcome: 'alreadyOn', predicate: 'small' }], expression: { predicates: { small: { predicate: { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] } } } } } },
+		])
+		const lamp = ids['tmp:lamp']!
+		const base = await indexOf(engine)
+		// 燈開著時也能 turnOn（回到 off）：alreadyOn 再也選不到。
+		const always = keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off', turnOn: 'off' } } } } } as never)
+		await write(engine, [{ op: 'update', id: lamp, data: always }], { [lamp]: await revisionOf(engine, 'lifecycle', lamp) })
+		const listed = computeImpact(await indexOf(engine), [lamp], PRODUCT_IMPACT_POLICY, new Set(), base).filter(node => node.via.some(via => via.relation === 'anchors.dependency')).map(node => node.id).sort()
+		expect(listed).toEqual([ids['tmp:fx'], ids['tmp:inv']].sort())
+		expect(conclusions(await validate(engine)).map(item => item.code)).toEqual(['anchor.invariant_vacuous'])
 	})
 
 	it('gives the same diagnostics for the written operation or invariant Rule as a full validation', async () => {
@@ -355,5 +557,49 @@ describe('the nodes a conclusion conflict involves, Impact, focused validation a
 		const { engine, ids } = await conflicting()
 		const context = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [] })
 		expect(context.readiness.blocking.filter(item => item.finding.code === 'effect.conflict').map(item => [item.kind, item.finding.node, item.finding.path])).toEqual([['knownContradiction', ids['tmp:op'], '/outcomes/0']])
+	})
+
+	it('moves the conflict to advisory when a waiver on the operation\'s thread covers it (D411)', async () => {
+		const { engine, ids } = await conflicting()
+		const index = await indexOf(engine)
+		const op = ids['tmp:op']!
+		const found = knownContradictionsIn(await validationOf(index))
+		const bound = bindDecision(waiverEvaluator(index, PRODUCT_IMPACT_POLICY), found, { node: op, kind: 'operation' }, { kind: 'waive', finding: { code: 'effect.conflict', node: op, path: '/outcomes/0' } })
+		if (!bound.ok) throw new Error('the waiver does not bind')
+		const thread = { id: 't1', kind: 'review', anchor: { node: op }, state: 'resolved', blocking: true, changeSetId: null, decision: { text: '先照第一個 effect。', recordedAt: '2026-12-22T00:00:00.000Z', binding: bound.binding } }
+		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async (anchors: readonly string[]) => anchors.includes(op) ? [thread] as never : [] })
+		expect(context.readiness.blocking.filter(item => item.finding.code === 'effect.conflict')).toEqual([])
+		expect(context.readiness.advisory.filter(item => item.finding.code === 'effect.conflict').map(item => item.finding.node)).toEqual([op])
+	})
+
+	it('matches known contradictions by outcome ID and anchor identity, so inserting one before does not make them new (D483 (2))', async () => {
+		const { engine, ids } = await workspace([
+			effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }),
+			effectRule('tmp:b', { tokenCount: add({ noun: 'tokenCount' }, int('2')) }),
+			effectRule('tmp:c', { auditLogged: bool(false) }),
+			{ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: '建立之後有紀錄。', anchors: [{ operationId: 'createToken', kind: 'invariant', outcome: 'created', predicate: 'logged' }], expression: { predicates: {
+				logged: { predicate: { op: 'eq', args: [{ noun: 'auditLogged' }, bool(true)] } },
+				loose: { predicate: { op: 'lte', args: [{ noun: 'tokenCount' }, int('9')] } },
+			} } } },
+		])
+		const known = async (index: Awaited<ReturnType<typeof indexOf>>) => (await validationOf(index)).filter(item => item.kind === 'knownContradiction' && CODES.includes(item.code))
+		const baseIndex = await indexOf(engine)
+		expect((await known(baseIndex)).map(item => [item.code, item.path])).toEqual([['effect.conflict', '/outcomes/0'], ['anchor.effect_breaks_invariant', '/anchors/0']])
+		// 在前面插一個結果、在 invariant 前面插一個錨點：同一筆矛盾的位置變了，不是新的。
+		const op = ids['tmp:op']!
+		const inv = ids['tmp:inv']!
+		const opData = await stored(engine, 'operation', op)
+		const invData = (await readSemanticNodeById(engine, inv)).view!.node.data
+		await write(engine, [
+			{ op: 'update', id: op, data: { ...opData, outcomes: [outcome('pending', 'failure'), ...(opData.outcomes as Record<string, unknown>[])] } },
+			{ op: 'update', id: inv, data: { ...invData, anchors: [{ operationId: 'createToken', kind: 'invariant', outcome: 'forbidden', predicate: 'loose' }, ...(invData.anchors as JsonObject[])] } },
+		], { [op]: await revisionOf(engine, 'operation', op), [inv]: await revisionOf(engine, 'rule', inv) })
+		clearDerivedIndexCache()
+		const resultIndex = await indexOf(engine)
+		const result = await known(resultIndex)
+		expect(result.map(item => [item.code, item.path])).toEqual([['effect.conflict', '/outcomes/1'], ['anchor.effect_breaks_invariant', '/anchors/1']])
+		expect(newKnownContradictions(result, await known(baseIndex), { result: resultIndex, base: baseIndex })).toEqual([])
+		// 照位置比的話兩筆都是新的。
+		expect(newKnownContradictions(result, await known(baseIndex)).map(item => item.code)).toEqual(['effect.conflict', 'anchor.effect_breaks_invariant'])
 	})
 })

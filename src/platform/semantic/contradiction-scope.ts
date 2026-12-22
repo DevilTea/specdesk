@@ -1,5 +1,7 @@
+import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { sha256Digest } from '../derived-index/snapshot'
 import { anchorsOf, isOperationAnchor } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
@@ -30,8 +32,8 @@ import { lifecycleTriggers } from './operation-lifecycle'
  * - **Scenario 的其他位置**（`eventPath` 走不通）：Scenario 和 `eventPath` 的 Lifecycle。
  * - **Rule**（決策表的矛盾、公式超出範圍、性質和錨點的反例）：Rule、它的公式和 Predicate、決策表、性質和錨點（Lifecycle、Predicate、
  *   `assume`）的依賴。
- * - **錨在操作上的 invariant 的 Rule**（`effect` 之後不成立，D464 (2)、D495）：上一點，加上操作、錨在它上面的 Rule 和它們的依賴（同結果欄），和結果觸發、建立的
- *   Lifecycle。
+ * - **錨在操作上的 invariant 的錨點**（位置是那個錨點，`effect` 之後不成立，D464 (2)、D495）：上一點，加上操作、錨在它上面的 Rule 和它們的依賴（同結果欄），和
+ *   結果觸發、建立的 Lifecycle。同一條 Rule 其他位置的矛盾（決策表、公式）照上一點。
  * - **操作**（同一個結果的兩個 `effect` 不一致，D464 (2)、D495）：操作、錨在它上面的 Rule 和它們的依賴，和結果觸發、建立的 Lifecycle。
  * - **Lifecycle**（必要斷言失敗）：Lifecycle 自己，加上當它 guard 的每一張決策表的依賴（W-05，11 §7.4〔共識：D405〕：guard 抽象的結論讀這些
  *   表；矛盾是不是只在 guard 之下才有，位置看不出來，照「拿不準時寧可多綁」一律算進去）。
@@ -44,6 +46,8 @@ import { lifecycleTriggers } from './operation-lifecycle'
 export type ContradictionUnit = Readonly<{ node: string; row?: string }>
 
 const ROW_ID_POSITION = /^\/examples\/rows\/([^/]+)(?:\/expect\/([^/]+)$|\/|$)/u
+/** 錨點的位置：順序，或不隨順序改變的寫法（錨點內容的 digest，`decision-binding.ts` 的 `stableFindingPath`）。 */
+const ANCHOR_POSITION = /^\/anchors\/([^/]+)(?:\/|$)/u
 
 export type ContradictionScope = Readonly<{
 	/**
@@ -126,14 +130,25 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		}
 	}
 
-	const compute = (resource: IndexedResource, rowId: string | undefined, columnId: string | undefined): readonly ContradictionUnit[] => {
+	/** Rule 上這個位置的錨點在 `anchors` 裡的順序（位置不是錨點、或找不到時是 undefined）。 */
+	const anchorAt = (resource: IndexedResource, path: string): number | undefined => {
+		const position = ANCHOR_POSITION.exec(path)?.[1]
+		if (position === undefined) return undefined
+		const anchors = Array.isArray(resource.data.anchors) ? resource.data.anchors : []
+		if (/^\d+$/u.test(position)) return Number(position) < anchors.length ? Number(position) : undefined
+		const found = anchors.findIndex(anchor => isRecord(anchor) && sha256Digest(canonicalJsonBytes(anchor)) === position)
+		return found < 0 ? undefined : found
+	}
+
+	const compute = (resource: IndexedResource, rowId: string | undefined, columnId: string | undefined, anchorIndex: number | undefined): readonly ContradictionUnit[] => {
 		const nodes = new Set<string>([resource.id])
 		const seen = new Set<string>()
 		let row: ContradictionUnit | undefined
 		if (resource.kind === 'rule') {
 			ruleNodes(resource.id, nodes, seen)
-			// 錨在操作上的 invariant 在 `effect` 之後的反例（`anchor.effect_breaks_invariant`）：讀錨在同一個操作上的 Rule 和它們的依賴。
-			for (const anchor of anchorsOf(resource.data)) if (isOperationAnchor(anchor) && anchor.kind === 'invariant' && world.operation(anchor.operationId)) conclusionNodes(anchor.operationId, nodes, seen)
+			// 錨在操作上的 invariant 在 `effect` 之後的反例（`anchor.effect_breaks_invariant`，位置是那個錨點）：讀錨在同一個操作上的 Rule 和它們的依賴。
+			const anchor = anchorIndex === undefined ? undefined : anchorsOf(resource.data)[anchorIndex]
+			if (anchor && isOperationAnchor(anchor) && anchor.kind === 'invariant' && world.operation(anchor.operationId)) conclusionNodes(anchor.operationId, nodes, seen)
 		}
 		// 同一個結果的兩個 `effect` 不一致（`effect.conflict`）：操作和錨在它上面的 Rule 的依賴。
 		else if (resource.kind === 'operation') conclusionNodes(resource.id, nodes, seen)
@@ -186,10 +201,11 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 			const position = resource.kind === 'scenario' ? ROW_ID_POSITION.exec(path) : null
 			const rowId = position?.[1]
 			const columnId = position?.[2]
-			const key = `${node}\u0000${rowId ?? ''}\u0000${columnId ?? ''}`
+			const anchorIndex = resource.kind === 'rule' ? anchorAt(resource, path) : undefined
+			const key = `${node}\u0000${rowId ?? ''}\u0000${columnId ?? ''}\u0000${anchorIndex ?? ''}`
 			let units = cache.get(key)
 			if (!units) {
-				units = compute(resource, rowId, columnId)
+				units = compute(resource, rowId, columnId, anchorIndex)
 				cache.set(key, units)
 			}
 			return units

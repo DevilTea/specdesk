@@ -356,7 +356,13 @@ function positionOf(data: JsonObject, id: string): number {
 }
 
 /** 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。 */
-export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredValue) => string }>>; regions: ReadonlyMap<string, StoredRegion> }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type OutcomeRegions = Readonly<{
+	status: 'complete'
+	columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredValue) => string }>>
+	regions: ReadonlyMap<string, StoredRegion>
+	/** 確實選到這個結果的區域（結論衝突的比對用，D495 (1)）：`regions` 不併上好幾個 `success` 時沒有表決定的輸入。 */
+	selected: ReadonlyMap<string, StoredRegion>
+}> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
 
@@ -402,7 +408,9 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 		}
 		if (successes.length >= 2) undecided = storedRegion(composed.gaps)
 	}
-	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
+	// `success` 不會是 `source: "environment"`，先後不影響結果。
 	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
-	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions }
+	const selected = new Map(regions)
+	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
+	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, selected }
 }

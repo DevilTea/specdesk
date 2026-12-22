@@ -68,8 +68,9 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   Rule 在這個操作上的錨點連到的 Predicate、condition／permission Rule 的決策表和 `effect` 的 `set` 引用的名詞、定義（{@link exampleRowDependencies}，結果的合成、
  *   after 和錨在操作上的 invariant 都讀它們）。錨點和 `effect` 本身不是依賴圖的節點：錨在這個操作上的 Rule 是被改的資源（或給的 Feature 底下的），而且它在這個操作上的
  *   部分（錨點、`expression.effects`、決策表）和 base 不同時，測這個操作的每一列都受影響；沒有 base 時，測錨在給的 Rule 上的操作的列都受影響。
- * - **結論衝突的比對**（D464 (2)、D495；21 §5〔推得：D330、D357、D464、D495〕）：錨在一個操作上的 condition、permission Rule 和它們的決策表，或同一個結果上的 `effect` Rule
- *   改了（或它們讀的 Predicate、決策表、`effect` 引用的值被波及），錨在同一個操作、同一個結果上的 invariant 和 `effect` 的 Rule 受影響（{@link conclusionDependents}）。
+ * - **結論衝突的比對**（D464 (2)、D495；21 §5〔推得：D330、D357、D464、D493 (2)、D494、D495〕）：錨在一個操作上的 condition、permission Rule 和它們的決策表、這個操作的
+ *   結果觸發或建立的 Lifecycle（前提照它的可達快照判斷換成哪個結果），或同一個結果上的 `effect` Rule 改了（或它們讀的 Predicate、決策表、`effect` 引用的值被波及），
+ *   錨在同一個操作、同一個結果上的 invariant 和 `effect` 的 Rule 受影響（{@link conclusionDependents}）。
  * - **效果**（D463）：效果的 `set` 引用的名詞、公式、Predicate 值的語意改變或被波及時，持有效果的 Rule 受影響（relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那一筆效果），
  *   和性質相同。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
@@ -533,8 +534,10 @@ function conclusionDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 			return undefined
 		}
 		const dependencies = operationTestDependencies(world, operation)
+		// 結果觸發、建立的 Lifecycle（head 和 base 的操作都看）：前提照它們的可達快照判斷事件可不可用、換成哪個結果（D493 (2)、D494）。
+		const triggered = [world, ...(base ? [base] : [])].flatMap(side => (side.operation(operation)?.outcomes ?? []).flatMap(outcome => [...(outcome.events ?? []).map(event => event.lifecycleId), ...(outcome.creates === undefined ? [] : [outcome.creates])]))
 		const composition = changedRule(data => compositionPart(data, operation))
-			?? [...dependencies.tables, ...entries.flatMap(entry => entry.anchors.filter(anchor => (anchor.kind === 'condition' || anchor.kind === 'permission') && anchor.predicate !== undefined).map(anchor => anchor.predicate!))].map(changedBy).find(item => item !== undefined)
+			?? [...dependencies.tables, ...entries.flatMap(entry => entry.anchors.filter(anchor => (anchor.kind === 'condition' || anchor.kind === 'permission') && anchor.predicate !== undefined).map(anchor => anchor.predicate!)), ...triggered].map(changedBy).find(item => item !== undefined)
 		const byOutcome = new Map<string, string | undefined>()
 		const effectChange = (outcome: string): string | undefined => {
 			if (!byOutcome.has(outcome)) {

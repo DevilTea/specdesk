@@ -782,31 +782,13 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		sampling.remaining -= cost() ?? 0
 		return true
 	}
-	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點，D491 (1)）。另外照 `effect` 證明（D464 (2)、D495，
-	// `operation-conclusions.ts`，和 validate 同一份結果）：證明或抽樣通過時層級升上去，有反例、或讀到兩個 `effect` 不一致的名詞（D355 (3)）時不算依據；
-	// 預算用完沒有證明時和沒抽樣的定義一樣算沒有檢查完。
-	const lifecycles = indexLifecycleResolver(index)
+	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點，D491 (1)）。照 `effect` 的證明在範圍算完之後
+	// （見下面）。
 	for (const anchor of indexInvariantAnchors(index).operations()) {
 		const closure = closureOf(world, [anchor.predicate])
 		const predicateKey = world.keyOf(anchor.predicate)
 		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
-		const subject = invariantSubject(world, anchor.rule, anchor.index)
-		let proof: ConclusionVerdict | undefined
-		let unproved = false
-		if (subject) {
-			const key = `operation:${anchor.key}`
-			if (!charged.has(key) && sampling.remaining <= 0) unproved = true
-			else {
-				const checked = await checkOperationInvariant(world, subject, lifecycles)
-				if (!charged.has(key)) {
-					charged.add(key)
-					sampling.remaining -= checked.cost
-				}
-				proof = checked.verdict
-			}
-		}
-		if (proof?.status === 'counterexample' || (proof?.status === 'skipped' && proof.reason === 'conflict')) contradictions.add(anchor.predicate)
-		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked || unproved ? { unchecked: true } : {}), ...(proof ? { proof } : {}) })
+		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked ? { unchecked: true } : {}) })
 	}
 	for (const anchor of indexInvariantAnchors(index).all()) {
 		const closure = closureOf(world, [anchor.predicate])
@@ -839,6 +821,24 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		}
 	}
 	for (const [key, counts] of tally) invariants.set(key, { ...invariants.get(key)!, ...counts })
+	// 錨在操作上的 invariant 照 `effect` 的證明（D464 (2)、D495，`operation-conclusions.ts`，和 validate 同一份結果）：依據來自範圍裡的例子列，證明是補上去的
+	// （D491 (1)），所以範圍裡沒有列的不證，排在 Lifecycle 錨點的抽樣之後、不擠掉它；證明或抽樣通過時層級升上去，有反例、或讀到兩個 `effect` 不一致的名詞
+	// （D355 (3)）時不算依據；預算用完沒有證明時層級照例子一致。
+	const lifecycles = indexLifecycleResolver(index)
+	for (const anchor of indexInvariantAnchors(index).operations()) {
+		const scope = invariants.get(anchor.key)!
+		const subject = invariantScopeSize(scope) === 0 ? undefined : invariantSubject(world, anchor.rule, anchor.index)
+		const key = `operation:${anchor.key}`
+		if (!subject || (!charged.has(key) && sampling.remaining <= 0)) continue
+		const checked = await checkOperationInvariant(world, subject, lifecycles)
+		if (!charged.has(key)) {
+			charged.add(key)
+			sampling.remaining -= checked.cost
+		}
+		const proof: ConclusionVerdict = checked.verdict
+		const contradiction = proof.status === 'counterexample' || (proof.status === 'skipped' && proof.reason === 'conflict')
+		invariants.set(anchor.key, { ...scope, ...(contradiction ? { contradictions: [...new Set([...scope.contradictions, anchor.predicate])].sort() } : {}), proof })
+	}
 	return { scenarios, invariants, facts: [...scenarios.values()].flatMap(analysis => analysis.facts), targets: indexExampleTargets(scenarios) }
 }
 
