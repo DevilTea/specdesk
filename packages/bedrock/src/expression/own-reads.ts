@@ -66,7 +66,7 @@ export function ownReads(compiled: CompiledExpression, claim: { readonly kind: '
 		return { noun }
 	}
 
-	/** 運算式的值是哪一種；只有算式組成、看不出來時是 undefined。 */
+	/** 運算式的值是哪一種；看不出來時（乘除的單位和小數位數要另外算）是 undefined。 */
 	function typeOf(node: ExpressionNode, list: string | undefined): DeepReadonly<ExpressionScalarType> | undefined {
 		if ('literal' in node)
 			return typeOfLiteral(node.literal)
@@ -78,9 +78,36 @@ export function ownReads(compiled: CompiledExpression, claim: { readonly kind: '
 			return (followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type
 		if ('absent' in node)
 			return undefined
-		if (node.op === 'if')
-			return typeOf(node.then, list) ?? typeOf(node.else, list)
-		return node.op === 'coalesce' ? firstOf(node.args.map(arg => typeOf(arg, list))) : undefined
+		switch (node.op) {
+			case 'if':
+				return typeOf(node.then, list) ?? typeOf(node.else, list)
+			case 'coalesce':
+			case 'min':
+			case 'max':
+			case 'union':
+			case 'intersect':
+			case 'difference':
+				return firstOf(node.args.map(arg => typeOf(arg, list)))
+			case 'add':
+			case 'sub': {
+				// 時間點加減期間是時間點，兩個時間點相減是期間（D465）；其他的兩邊同一種。
+				const types = node.args.map(arg => typeOf(arg, list))
+				const instants = types.filter(type => type?.type === 'instant')
+				return instants.length === 2 ? { type: 'duration' } : instants[0] ?? firstOf(types)
+			}
+			case 'round':
+				return typeOf(node.arg, list)
+			case 'sum':
+			case 'unionOver':
+			case 'intersectOver':
+				return typeOf(node.of, node.list)
+			case 'count':
+				return { type: 'integer' }
+			case 'foldCase':
+				return { type: 'text' }
+			default:
+				return undefined
+		}
 	}
 	/** 沿 ref 讀時，經過的 ref 都有值的條件；一定都有值時是 undefined。 */
 	function reachable(node: { readonly field: string, readonly follow?: readonly string[] }, list: string): ExpressionPredicate | undefined {

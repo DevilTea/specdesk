@@ -356,6 +356,12 @@ describe('optional types and absent values: whether a value may be missing (D498
 		const up: ExpressionNode = { field: 'up', follow: ['up', 'k'] }
 		const parts: Record<string, ExpressionPredicate> = {
 			integer: compared('lt', { op: 'add', args: [noun('n'), integer(1)] }, { op: 'mul', args: [noun('n'), integer(2)] }),
+			arithmetic: compared('lt', maybe({ op: 'add', args: [noun('n'), integer(1)] }), { op: 'max', args: [maybe(noun('n')), { op: 'count', list: 'rows' }] }),
+			onlyArithmetic: compared('lt', maybe({ op: 'count', arg: noun('s') }), { op: 'round', arg: { op: 'sub', args: [noun('n'), integer(1)] }, scale: 0, rounding: 'down' }),
+			timeArithmetic: all(compared('lt', maybe({ op: 'sub', args: [noun('at'), noun('at')] }), noun('span')), compared('lt', maybe({ op: 'add', args: [noun('at'), noun('span')] }), noun('at'))),
+			folded: compared('eq', maybe({ op: 'foldCase', arg: noun('t'), letters: 'ascii' }), literal('text', 'a')),
+			sets: { op: 'isEmpty', args: [maybe({ op: 'union', args: [noun('s'), { op: 'unionOver', list: 'rows', of: field('tags') }] })] },
+			summed: compared('lt', maybe({ op: 'sum', list: 'rows', of: field('k') }), integer(3)),
 			absentLeaf: compared('lt', maybe(integer(1)), integer(2)),
 			nested: compared('lt', { op: 'coalesce', args: [noun('n'), maybe(noun('n'))] }, integer(2)),
 			round: compared('lt', { op: 'round', arg: noun('d'), scale: 0, rounding: 'floor' }, literal('decimal', '1.5', { unit: { kg: 1 } })),

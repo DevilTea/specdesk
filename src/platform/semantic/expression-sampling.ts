@@ -375,6 +375,7 @@ export function absentAt(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
 /** 證不出、也沒有找到，而別的失敗（除以 0、超出宣告的範圍）讓一部分輸入看不出來時，不能說沒有讀到。只是證不出、樣本都檢查到時不算（D360）。 */
 export function unsettledBy(result: Exclude<ExpressionCheckResult | ProofFailure, { status: 'counterexample' }>): Pick<AbsentReadResult, 'unsettled'> {
 	const failed = 'counts' in result ? result.counts?.failed ?? 0 : 0
+	if ('internal' in result) return { unsettled: `the check failed with an internal error (${result.internal})` }
 	const other = 'proof' in result && result.proof?.reason === 'unconfirmed'
 	if (failed === 0 && !other) return NOTHING_READ
 	return { unsettled: `evaluation fails for another reason (for example a division by zero, or a value outside its declared range)${failed > 0 ? ` on ${failed} sample(s)` : ''}, and nothing is known about the inputs where that happens first; fix that failure and check again` }
