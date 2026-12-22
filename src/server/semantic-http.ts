@@ -152,6 +152,11 @@ const impactPage = {
 }
 
 /** 語意 diff（MCP `get_changes`）。 */
+/** `validate`（24 §1）的參數，HTTP 和 MCP 共用。 */
+export const validateQuerySchema = z.object({
+	wait: z.boolean().optional().describe('Wait until every claim has a result, for at most 40 seconds, and then report; without it the report comes at once with what is known so far (D499).'),
+}).strict()
+
 export const changesQuerySchema = z.object({ base: baseCommit.optional(), ...impactPage }).strict()
 
 /** Impact（MCP `get_impact`）：`refs` 和 `base` 擇一（24 §1 的 `get_impact(refs | base)`）。 */
@@ -252,7 +257,9 @@ export async function searchSemanticNodesForHttp(event: H3Event, services: HttpS
 
 /** 變更集內容的驗證（P1-04，24 §1 的 `validate`；MCP `validate_change_set`）。 */
 export async function getChangeSetValidationForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
-	return runProjectRoute(event, async actor => semanticOf(services).validate(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
+	const parsed = projectQuery(event, validateQuerySchema, { wait: flag(getQuery(event).wait) })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, async actor => semanticOf(services).validate(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
 }
 
 /** 變更集的語意 diff（P1-13，24 §1 的 `get_changes`；MCP `get_changes`）。 */

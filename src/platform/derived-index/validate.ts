@@ -1,6 +1,8 @@
 import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { stableFindingPath } from '../reviews/decision-binding'
+import { breather } from '../semantic/breather'
+import { claimGate, type ClaimGate } from '../semantic/claim-plan'
 import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
 
@@ -63,8 +65,50 @@ function describe(node: IndexedNode): string {
 	return `${node.kind} ${node.file}`
 }
 
-/** 在一個衍生索引上驗證（不比對其他分支）。 */
-export async function validateDerivedIndex(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+/** 在一個衍生索引上驗證（不比對其他分支），主張等到有結果；沒有結果時丟出 `ClaimRunError`。 */
+export function validateDerivedIndex(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+	return validateWith(index, claimGate('wait'))
+}
+
+/**
+ * 在一個衍生索引上驗證，主張怎麼處理照 `gate`（D499）。閘門是 `now` 時馬上有結果：還沒有結果的主張不在診斷裡，記在 `gate.open`，**呼叫端一定要看它**，不能把這份診斷
+ * 當成全部。不是主張的檢查只看內容，每份索引算一次。
+ */
+export async function validateWith(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
+	const claims = await claimDiagnostics(index, gate)
+	return sortDiagnostics([...await contentDiagnostics(index), ...claims])
+}
+
+/** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間。主張很多時分段做，中間讓別的請求做事。 */
+export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
+	const context = { ...(index.config.context ?? {}), claims: gate }
+	const found: ValidationDiagnostic[] = []
+	const breathe = breather()
+	for (const contributor of index.config.contributors) {
+		if (!contributor.claims) continue
+		for (const resource of index.resources) {
+			if (resource.kind !== contributor.kind) continue
+			found.push(...await contributor.claims(resource, index, context))
+			await breathe()
+		}
+	}
+	return found
+}
+
+const contents = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
+
+/** 不是主張的檢查，每份索引算一次；失敗的不留著。 */
+function contentDiagnostics(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+	let found = contents.get(index)
+	if (!found) {
+		found = checkContent(index)
+		contents.set(index, found)
+		found.catch(() => contents.delete(index))
+	}
+	return found
+}
+
+async function checkContent(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
 	if (index.pendingAssetContent.length > 0) throw new TypeError('The Asset contents of this index are not checked yet; call withAssetContent first.')
 	const found: ValidationDiagnostic[] = [...index.diagnostics]
 
@@ -133,14 +177,16 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 
 	// 每次 validate 一個 `run`：check 共用一次 validate 的狀態（例子表的求值預算，W-03f）。
 	const context = { ...(index.config.context ?? {}), run: {} }
+	const breathe = breather()
 	for (const contributor of index.config.contributors) {
 		if (!contributor.check) continue
 		for (const resource of index.resources) {
 			if (resource.kind !== contributor.kind) continue
 			found.push(...await contributor.check(resource, index, context))
+			await breathe()
 		}
 	}
-	return sortDiagnostics(found)
+	return found
 }
 
 /**

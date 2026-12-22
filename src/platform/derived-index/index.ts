@@ -3,6 +3,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isJsonObject, jsonNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, ASSET_RESOURCE_KIND } from '../../persistence/assets'
+import { breather } from '../semantic/breather'
 import type { AssetDigest, SnapshotEntry, WorkspaceSnapshot } from './snapshot'
 
 /**
@@ -127,6 +128,8 @@ export type ValidationContext = Readonly<{
 	lifecycles?: (index: DerivedIndex) => import('../semantic/decision-table-check').LifecycleDomainResolver
 	/** 每次 validate 一個物件（`validate.ts` 給），check 用它共用一次 validate 的狀態，例如例子表的求值預算（W-03f）。 */
 	run?: object
+	/** {@link IndexContributor.claims} 用的閘門（`semantic/claim-plan.ts`）：哪些主張超過上限，和現在還沒有結果的怎麼記。 */
+	claims?: import('../semantic/claim-plan').ClaimGate
 	/**
 	 * 只看幾個資源的驗證（`focused.ts`，寫入的回應）：索引只有部分的資源。要讀整個 Workspace 才算得對的檢查照原本的分析，例如 Lifecycle 的
 	 * guard 抽象（W-05：決策表讀的名詞不一定在索引裡；11 §7.4〔推得：D405〕寫入的回應照舊只附原本的分析）。
@@ -150,6 +153,10 @@ export type IndexContributor = Readonly<{
 	extract(resource: IndexedResource): ContributedResource
 	/** 需要整個索引的檢查（例如決策表引用的 Lifecycle）。 */
 	check?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
+	/**
+	 * 主張（證明和抽樣，D499）的診斷。和 {@link check} 分開：check 的結果只看內容，每份索引算一次；主張在背景算，同一份索引會看好幾次，每次用當時已經有的結果。
+	 */
+	claims?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
 	/**
 	 * {@link check} 也讀引用這個資源的其他資源（例如 Lifecycle 的條件事件要有 Rule 的 condition 錨點，P1-18）。只看幾個資源的驗證
 	 * 寫到這種資源時，一起讀引用它的資源；引用方只能在 {@link referrerSource} 的集合裡。
@@ -500,6 +507,8 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		return true
 	}
 
+	// 解析很多檔案時分段做，中間讓別的請求做事；內容已經讀進來，讓出不影響結果。
+	const breathe = breather()
 	for (const contributor of config.contributors) {
 		const prefix = `${contributor.directory}/`
 		const files: { file: string; id: string; size: number }[] = []
@@ -521,6 +530,7 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		for (const batch of batches(files)) {
 			const contents = await snapshot.read(batch.map(item => item.file))
 			for (const { file, id } of batch) {
+				await breathe()
 				const bytes = contents.get(file)
 				const decoded = bytes ? decodeResource(bytes, id) : 'the file could not be read'
 				if (typeof decoded === 'string') {

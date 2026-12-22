@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -9,7 +9,6 @@ import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { SnapshotReadError } from '../src/platform/derived-index/snapshot'
-import { claimInSlice } from '../src/platform/semantic/claim-job'
 import { ClaimRunError, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { SEMANTIC_INDEX_CONTRIBUTORS } from '../src/platform/semantic/index-contributors'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -55,52 +54,19 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		return pushToRemote(remote, workTree => cpSync(source, join(workTree, '.specdesk/semantic'), { recursive: true }))
 	}
 
-	it('checks the claims of the merge result without holding the git lock, and checks again when the target moved meanwhile (D499)', async () => {
+	it('does not need the claims of the target branch that the change set does not affect (D499)', async () => {
 		const h = await harness()
 		await seedFormula(h.remote)
 		const changeSet = await approvedChangeSet(h)
-		const waiting: (() => void)[] = []
-		let held = true
-		let checked = 0
-		setClaimExecutor(async (job) => {
-			checked++
-			if (held) await new Promise<void>(resolve => waiting.push(resolve))
-			return claimInSlice(job)
+		// 兩邊讀到的內容相同：有沒有結果都不會是這個 merge 造成的，連要都不要。
+		let asked = 0
+		setClaimExecutor(async () => {
+			asked++
+			throw new ClaimRunError('the check worker stopped')
 		})
-		try {
-			const merging = h.merges.merge(h.projectId, changeSet.id, h.admin)
-			await vi.waitFor(() => expect(waiting).toHaveLength(1), { timeout: 20_000 })
-			// 主張還在算：什麼都沒有 push，git 鎖拿得到獨占區段（重新 clone 不必等證明）。
-			await h.gitLock.exclusive(h.projectId, async () => {})
-			// 這時目標分支前進，公式宣告的上限改了。
-			const moved = pushToRemote(h.remote, (workTree) => {
-				const directory = join(workTree, '.specdesk/semantic/rules')
-				const file = join(directory, readdirSync(directory)[0]!)
-				writeFileSync(file, readFileSync(file, 'utf8').replace(/"max":\s*"10"/u, '"max":"11"'))
-			})
-			expect(mergesOf(h.remote, changeSet.id)).toEqual([])
-			held = false
-			for (const release of waiting) release()
-			const result = await merging
-			// 推的是同步到新的目標分支之後、重新檢查過的內容。
-			expect(git(h.remote.path, 'rev-parse', `${result.commit}^@`).trim()).toBe(moved)
-			expect(checked).toBe(2)
-		}
+		try { expect((await h.merges.merge(h.projectId, changeSet.id, h.admin)).changeSet.state).toBe('merged') }
 		finally { useSlicedClaims() }
-	}, GIT_HEAVY_MS)
-
-	it('does not merge when a claim has no result, and merges once it has one (D499)', async () => {
-		const h = await harness()
-		const before = await seedFormula(h.remote)
-		const changeSet = await approvedChangeSet(h)
-		setClaimExecutor(async () => { throw new ClaimRunError('the check worker stopped') })
-		try {
-			await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toBeInstanceOf(ClaimRunError)
-			expect(remoteHead(h.remote)).toBe(before)
-			expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
-		}
-		finally { useSlicedClaims() }
-		expect((await h.merges.merge(h.projectId, changeSet.id, h.admin)).changeSet.state).toBe('merged')
+		expect(asked).toBe(0)
 	}, GIT_HEAVY_MS)
 
 	it('merges an approved change set as one squash commit with the trailers, closes it and cleans up (acceptance flow; D86, D128, D129, 23 §5)', async () => {

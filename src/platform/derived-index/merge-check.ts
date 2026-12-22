@@ -1,7 +1,9 @@
 import type { GitSession } from '../git/isolated-git'
+import { indexWorld } from '../semantic/index-contributors'
+import { claimGate, claimKeys, type OpenClaim } from '../semantic/claim-plan'
 import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import { gitTreeSnapshot } from './snapshot'
-import { diagnosticMatchKey, diagnosticMatchKeyIn, markPreExisting, stablePathIn, validationOf, vanishedNodes } from './validate'
+import { diagnosticMatchKey, diagnosticMatchKeyIn, markPreExisting, stablePathIn, validateWith, vanishedNodes } from './validate'
 
 /** merge 前驗證的結果（{@link validateMergeResult}）。 */
 export type MergeValidation = Readonly<{
@@ -11,6 +13,8 @@ export type MergeValidation = Readonly<{
 	contradictions: readonly ValidationDiagnostic[]
 	/** merge 的結果的衍生索引（判斷豁免的效力要用）。 */
 	result: DerivedIndex
+	/** 這個 merge 影響到、現在還沒有結果的主張（D499）：不是空的時候不能 merge，{@link diagnostics} 和 {@link contradictions} 也不是全部。 */
+	open: readonly OpenClaim[]
 }>
 
 /**
@@ -44,12 +48,31 @@ async function readMergeIndexes(session: GitSession, cwd: string, input: MergeCh
 }
 
 /**
- * {@link checkMergeResult} 驗證和比對的部分：不讀 Git，證明和抽樣要算很久時不佔 git 鎖（D499）。算的是讀進來的那兩個 commit，中途目標分支前進或變更集又寫入都不影響
- * 結果；merge 只推同一個 commit。有主張算不出來時整個丟錯（`ClaimRunError`），不會少一筆已知矛盾。
+ * {@link checkMergeResult} 驗證和比對的部分：不讀 Git，也不等主張（D499）。算的是讀進來的那兩個 commit，中途目標分支前進或變更集又寫入都不影響結果；merge 只推同一個 commit。
+ *
+ * **影響到的主張**：讀到的內容（鍵，`claim-slice.ts`）和目標分支上任何一個主張都不同的。兩邊鍵相同的主張結果一定相同，不會是新造成的，所以有沒有結果都不影響這個 merge：
+ * 目標分支上每次都算不出來的主張不擋不相干的 merge。影響到的主張沒有結果時記在 `open`。
+ *
+ * **目標分支那一邊**只在比「新造成的」時要：影響到的主張找到矛盾，而目標分支上同一個位置的主張還沒有結果時，不知道是不是本來就有，也記在 `open`；它算過、沒有結果時當成目標分支上沒有
+ * 這個矛盾，照新造成的擋。所以把算不出來的主張改好的變更集能 merge，改了之後還是矛盾的不會放過。
  */
-async function checkMergeIndexes({ result, base }: MergeIndexes): Promise<MergeValidation> {
-	const found = await validationOf(result)
-	return { diagnostics: [...found, ...vanishedNodes(base, result)], contradictions: newKnownContradictions(found, await validationOf(base), { result, base }), result }
+export async function checkMergeIndexes({ result, base }: MergeIndexes): Promise<MergeValidation> {
+	const gate = claimGate('now')
+	const found = await validateWith(result, gate)
+	const baseGate = claimGate('now')
+	const before = await validateWith(base, baseGate)
+	const unchanged = gate.open.length === 0 ? new Set<string>() : await claimKeys(indexWorld(base))
+	const open = gate.open.filter(item => !unchanged.has(item.key))
+	const fresh = newKnownContradictions(found, before, { result, base })
+	const [resultPath, basePath] = [stablePathIn(result), stablePathIn(base)]
+	const waiting = new Map(baseGate.open.filter(item => item.status.state !== 'unavailable').map(item => [placeOf(item, basePath), item]))
+	const unknown = fresh.flatMap(item => item.sampling && waiting.has(placeOf(item, resultPath)) ? [waiting.get(placeOf(item, resultPath))!] : [])
+	return {
+		diagnostics: [...found, ...vanishedNodes(base, result)],
+		contradictions: unknown.length === 0 ? fresh : fresh.filter(item => !(item.sampling && waiting.has(placeOf(item, resultPath)))),
+		result,
+		open: [...open, ...new Set(unknown)],
+	}
 }
 
 export type MergeCheckInput = Readonly<{ result: string; base: string; workspacePath: string; config: WorkspaceIndexConfig }>
@@ -75,14 +98,18 @@ export function newKnownContradictions(result: readonly ValidationDiagnostic[], 
 	const onUncheckedTable = (item: ValidationDiagnostic) => unchecked.has(item.node!) && (item.path === '/examples' || item.path.startsWith('/examples/'))
 	const resultPath = indexes ? stablePathIn(indexes.result) : (_node: string, path: string) => path
 	const basePath = indexes ? stablePathIn(indexes.base) : (_node: string, path: string) => path
-	const place = (item: ValidationDiagnostic, stable: (node: string, path: string) => string) => `${item.node}\u0000${stable(item.node!, item.path)}\u0000${item.target ?? ''}`
-	const exhausted = new Set([...result.flatMap(item => item.sampling?.budgetExhausted === true && item.node !== undefined ? [place(item, resultPath)] : []), ...base.flatMap(item => item.sampling?.budgetExhausted === true && item.node !== undefined ? [place(item, basePath)] : [])])
+	const exhausted = new Set([...result.flatMap(item => item.sampling?.budgetExhausted === true && item.node !== undefined ? [placeOf(item, resultPath)] : []), ...base.flatMap(item => item.sampling?.budgetExhausted === true && item.node !== undefined ? [placeOf(item, basePath)] : [])])
 	const counted = (item: ValidationDiagnostic) => item.kind === 'knownContradiction' && item.node !== undefined && item.sampling?.found !== 'sample'
-	const candidates = result.filter(item => counted(item) && !onUncheckedTable(item) && !exhausted.has(place(item, resultPath)))
+	const candidates = result.filter(item => counted(item) && !onUncheckedTable(item) && !exhausted.has(placeOf(item, resultPath)))
 	const before = indexes
 		? markPreExisting(candidates, base.filter(counted), diagnosticMatchKeyIn(indexes.result), diagnosticMatchKeyIn(indexes.base))
 		: markPreExisting(candidates, base.filter(counted), diagnosticMatchKey)
 	return candidates.filter((_, position) => !before[position])
+}
+
+/** 一筆診斷或一個主張的位置，兩份索引之間比得起來的寫法。 */
+function placeOf(item: Readonly<{ node?: string; path: string; target?: string }>, stable: (node: string, path: string) => string): string {
+	return `${item.node}\u0000${stable(item.node!, item.path)}\u0000${item.target ?? ''}`
 }
 
 /** 例子表的檢查沒有完成（`examples-check.ts`，11 §7.4）；預算用完的那一種另外帶 `example.budgetExhausted`。 */

@@ -434,6 +434,8 @@
       "agent_token": "Agent token 不能 merge。請在 Workbench merge，或用個人 token 透過 API merge。",
       "restrictions": "這個變更集還不能 merge，請看還沒達成的項目。",
       "new_contradiction": "這次 merge 會帶進目標分支原本沒有的已知矛盾。請修好，或請有定案權限的人在那個節點的 Review 留言串逐一豁免。",
+      "checks_pending": "這次 merge 影響到的主張還沒算完（證明和抽樣在背景算），還不知道會不會帶進新的矛盾，所以沒有 merge。算完後再 merge 一次。",
+      "checks_unavailable": "有這次 merge 影響到的主張沒有算出結果：檢查中途停了，所以沒有 merge。按下 merge 時已經重新開始算，請稍後再 merge 一次。如果還是沒有結果，請簡化或拿掉詳細資料列出的主張。",
       "push_rejected": "Git 主機因為權限或分支保護拒絕了這次 push。請讓服務的金鑰或 token 能 push 到目標分支（包括繞過分支保護），再 merge 一次。",
       "target_moving": "push 的期間目標分支一直有新的 commit，所以沒有 merge。請再試一次。",
       "push_failed": "merge 的 push 失敗了，沒有 merge。請再試一次。",
@@ -462,6 +464,8 @@
       "invalid_input": "請指定來源分支和目的分支。",
       "restrictions": "這次分支合併還不能執行，請看還沒達成的項目。",
       "new_contradiction": "這次分支合併會帶進目的分支原本沒有的已知矛盾。請修好，或請有定案權限的人在那個節點的 Review 留言串逐一豁免。",
+      "checks_pending": "這次分支合併影響到的主張還沒算完（證明和抽樣在背景算），還不知道會不會帶進新的矛盾，所以沒有合併。算完後再合併一次。",
+      "checks_unavailable": "有這次分支合併影響到的主張沒有算出結果：檢查中途停了，所以沒有合併。按下合併時已經重新開始算，請稍後再合併一次。如果還是沒有結果，請開變更集簡化或拿掉詳細資料列出的主張。",
       "up_to_date": "目的分支已經包含來源分支，沒有東西可以合併。",
       "source_moved": "你看過之後來源分支又前進了。請重新確認再合併一次。",
       "merge_change_set_open": "這兩條分支已經有一個開啟中的合併變更集。請先完成或放棄它。",
@@ -779,6 +783,7 @@
       "off_layout_file": "這個檔案不符合 Workspace 的版面，請移走或刪除。",
       "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。",
       "more_diagnostics": "還有更多筆診斷沒有列出，請用驗證讀取完整的清單。",
+      "check_unavailable": "這個主張沒有算出結果：檢查中途停了，還不知道它成不成立。稍後再 merge 一次會看到重新算的結果；還是沒有時，請簡化或拿掉它。",
       "too_large": "Workspace 的資源檔案太多太大，有些沒有讀取和檢查。"
     },
     "fixture": {
@@ -2941,7 +2946,7 @@
         "vacuous": "沒有輸入滿足假設條件",
         "incomplete": "沒有檢查完"
       },
-      "checksSkipped": "這次讀取沒有檢查：抽樣的預算用完了。",
+      "checksSkipped": "這次沒有檢查：這份內容要檢查的主張超過平台的數量上限。",
       "checksUnavailable": "現在沒有檢查結果，有矛盾也不會列出來。重新載入會再檢查一次。",
       "properties": "性質"
     },

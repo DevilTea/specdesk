@@ -7,8 +7,9 @@ import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { blocksMerge } from '../src/platform/derived-index/validate'
 import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
+import { claimsIn, claimSkipped } from '../src/platform/semantic/claim-plan'
 import { ruleDefinitionViews } from '../src/platform/semantic/expression-reads'
-import { claimChecks, ruleSamplingFindings, sampleDefinition, SAMPLING_VALIDATE_BUDGET } from '../src/platform/semantic/expression-sampling'
+import { claimChecks, ruleSamplingFindings, sampleDefinition } from '../src/platform/semantic/expression-sampling'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -189,12 +190,12 @@ describe('proof and sampling of formulas in validate (W-03g2 acceptance 1, 2, 4;
 		})
 		const all = await world()
 		// 預算照每個定義用掉的樣本和證明扣；有沒有快取結果都一樣。
-		const full = { remaining: SAMPLING_VALIDATE_BUDGET }
+		const full = { remaining: 200_000 }
 		const complete = await ruleSamplingFindings(all, rule, full)
-		const again = { remaining: SAMPLING_VALIDATE_BUDGET }
+		const again = { remaining: 200_000 }
 		expect(await ruleSamplingFindings(all, rule, again)).toEqual(complete)
 		expect(again.remaining).toBe(full.remaining)
-		expect(full.remaining).toBeLessThan(SAMPLING_VALIDATE_BUDGET)
+		expect(full.remaining).toBeLessThan(200_000)
 		// 只夠第一個定義：剩下的列一筆檢查沒有完成，寫明還有幾個沒抽樣。
 		const tight = { remaining: 1 }
 		const partial = await ruleSamplingFindings(all, rule, tight)
@@ -325,17 +326,21 @@ describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D3
 		expect(view.diagnostics).toEqual([])
 	})
 
-	it('leaves the checks out for a definition that does not compile, and marks them skipped when the budget of the read is used up', async () => {
+	it('leaves the checks out for a definition that does not compile, and marks the ones over the limit of claims as skipped', async () => {
 		const { engine, rule, world, idOf } = await workspace({ formulas: {
 			// 件數（整數）加金額：型別不相容，編譯不起來。
 			broken: { type: twd(), expression: { op: 'add', args: [{ noun: 'count' }, money('1')] } },
+			third: { type: { type: 'integer' }, expression: { op: 'add', args: [{ noun: 'count' }, integer('1')] } },
 		} })
 		const view = (await readSemanticNodeById(engine, rule)).view!
-		expect(view.definitions!.map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, undefined]])
+		expect(view.definitions!.map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, undefined], ['third', expect.arrayContaining([expect.objectContaining({ claim: 'defined' })]), undefined]])
 		expect(view.properties).toBeUndefined()
 		const all = await world()
-		expect((await ruleDefinitionViews(all, rule, { remaining: 0 })).map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, true]])
-		expect(await claimChecks(all, await idOf('broken'), { remaining: 10 })).toBeUndefined()
+		// 和 validate 同一個上限（`SPECDESK_CLAIM_LIMIT`）：超過的這裡也標沒有檢查。
+		setCheckLimits({ lifecycleWork: 4_000_000, proofCases: 4096, claims: claimsIn(all).length - 1 })
+		try { expect((await ruleDefinitionViews(all, rule)).filter(item => item.checksSkipped).map(item => [claimSkipped(all, { kind: 'definition', id: item.id }), item.checks])).toEqual([[true, undefined]]) }
+		finally { setCheckLimits(undefined) }
+		expect(await claimChecks(all, await idOf('broken'))).toBeUndefined()
 	})
 })
 

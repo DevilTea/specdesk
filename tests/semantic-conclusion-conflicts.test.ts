@@ -44,7 +44,7 @@ import { softDelete } from './support/semantic'
 // (9) 結果沒有 `effect` 時操作後的值就是操作前的值。
 // (10) 前提照實際選到這個結果的情況（D495 (1)、D463 (3)、D493 (2)、D494）：觸發事件的結果要事件依序都可用；換到的結果只併上「事件不可用」的快照；
 //      讀到的決策表輸出照表算（D468），反例都是真的。（好幾個 `success` 時沒有表決定的輸入：第二輪改成檢查沒有完成，見 semantic-conclusion-premise.test.ts。）
-// (11) 覆蓋：預算用完時層級照例子一致，證明排在 Lifecycle 錨點的抽樣之後（另見 semantic-conclusion-budget.test.ts）。
+// (11) 覆蓋：預算用完時層級照例子一致，證明排在 Lifecycle 錨點的抽樣之後（另見 semantic-coverage-claim-limit.test.ts）。
 // (12) 結果觸發的 Lifecycle 改了也列進 Impact；牽涉的節點只在 invariant 錨點的位置上加上操作；新造成的已知矛盾照結果 ID、錨點的身分比。
 
 // 覆蓋呼叫證明的次數（範圍裡沒有例子列的 invariant 不證）：照原樣轉呼叫。

@@ -22,7 +22,8 @@ import {
 	trimOneTrailingNewline,
 	type PlatformConfig,
 } from '../src/platform/config'
-import { activeCheckLimits, activeEventPathReplayWork, activeLifecycleAnalysisLimits, activeLifecycleLimits, activeProofLimits, CHECK_LIMITS_DEFAULT } from '../src/platform/semantic/check-limits'
+import { activeClaimLimit, CLAIM_LIMIT_CEILING, activeCheckLimits, activeEventPathReplayWork, activeLifecycleAnalysisLimits, activeLifecycleLimits, activeProofLimits, CHECK_LIMITS_DEFAULT } from '../src/platform/semantic/check-limits'
+import { RESULT_LIMIT } from '../src/platform/semantic/claim-runner'
 import { activeGuardLimits, GUARD_LIMITS_DEFAULT } from '../src/platform/semantic/guard-limits'
 import { clearSecretLiterals, redactCredentials, registerSecretLiterals } from '../src/server/access/credentials'
 import { installLogRedaction } from '../src/server/access/redaction'
@@ -91,7 +92,7 @@ describe('defaults', () => {
 			assetMaxBytes: 2 * 1024 * 1024,
 			// D415：guard 抽象的組合上限和工作量上限。
 			guardLimits: { combinations: 1_048_576, work: 50_000_000 },
-			checkLimits: { lifecycleWork: 4_000_000, proofCases: 4096 },
+			checkLimits: { lifecycleWork: 4_000_000, proofCases: 4096, claims: 5000 },
 		})
 		// 本機路徑當遠端預設關閉（23 §2〔推得：D26〕）；`specdesk dev` 也不會打開它。
 		expect(config.git).toEqual({ allowLocalRemotes: false })
@@ -121,6 +122,7 @@ describe('defaults', () => {
 			SPECDESK_GUARD_WORK_LIMIT: '2000000',
 			SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000',
 			SPECDESK_PROOF_CASE_LIMIT: '1024',
+			SPECDESK_CLAIM_LIMIT: '200',
 			SPECDESK_TRUST_PROXY: 'true',
 			SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
 			PORT: '4000',
@@ -138,7 +140,7 @@ describe('defaults', () => {
 			signInRateLimit: { maxAttempts: 5, windowSeconds: 300 },
 			assetMaxBytes: 1048576,
 			guardLimits: { combinations: 4096, work: 2_000_000 },
-			checkLimits: { lifecycleWork: 1_000_000, proofCases: 1024 },
+			checkLimits: { lifecycleWork: 1_000_000, proofCases: 1024, claims: 200 },
 		})
 	})
 })
@@ -648,30 +650,35 @@ describe('specdesk dev', () => {
 	})
 })
 
-describe('Lifecycle and proof limits (D421)', () => {
+describe('Lifecycle, proof and claim limits (D421, D499)', () => {
 	it('accepts each limit within its range and refuses values outside it', () => {
-		expect(loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '10000', SPECDESK_PROOF_CASE_LIMIT: '1' })).policy.checkLimits).toEqual({ lifecycleWork: 10_000, proofCases: 1 })
-		expect(loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000000', SPECDESK_PROOF_CASE_LIMIT: '1048576' })).policy.checkLimits).toEqual({ lifecycleWork: 1_000_000_000, proofCases: 1_048_576 })
-		expect(problemsOf(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '9999', SPECDESK_PROOF_CASE_LIMIT: '0' })).problems).toEqual([
+		expect(loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '10000', SPECDESK_PROOF_CASE_LIMIT: '1', SPECDESK_CLAIM_LIMIT: '1' })).policy.checkLimits).toEqual({ lifecycleWork: 10_000, proofCases: 1, claims: 1 })
+		expect(loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000000', SPECDESK_PROOF_CASE_LIMIT: '1048576', SPECDESK_CLAIM_LIMIT: '20000' })).policy.checkLimits).toEqual({ lifecycleWork: 1_000_000_000, proofCases: 1_048_576, claims: 20_000 })
+		expect(problemsOf(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '9999', SPECDESK_PROOF_CASE_LIMIT: '0', SPECDESK_CLAIM_LIMIT: '20001' })).problems).toEqual([
 			'SPECDESK_LIFECYCLE_WORK_LIMIT "9999" is not an integer from 10000 to 1000000000.',
 			'SPECDESK_PROOF_CASE_LIMIT "0" is not an integer from 1 to 1048576.',
+			'SPECDESK_CLAIM_LIMIT "20001" is not an integer from 1 to 20000.',
 		])
+		// 一個變更集和它的 base 全部的主張放得進結果的快取，不會互相擠掉、永遠算不齊。
+		expect(CLAIM_LIMIT_CEILING * 2).toBeLessThanOrEqual(RESULT_LIMIT)
 	})
 
 	it('puts the limits into effect with the configuration, the dependent limits in proportion, and back to the defaults when it is cleared', () => {
-		const config = loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000', SPECDESK_PROOF_CASE_LIMIT: '1024' }))
+		const config = loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000', SPECDESK_PROOF_CASE_LIMIT: '1024', SPECDESK_CLAIM_LIMIT: '200' }))
 		try {
 			setPlatformConfig(config)
-			expect(activeCheckLimits()).toEqual({ lifecycleWork: 1_000_000, proofCases: 1024 })
+			expect(activeCheckLimits()).toEqual({ lifecycleWork: 1_000_000, proofCases: 1024, claims: 200 })
+			expect(activeClaimLimit()).toBe(200)
 			// 原本固定的數值：Lifecycle 1,000,000 / 20,000 / 100,000，證明是 bedrock 的預設 1,024 / 2,000,000 / 10,000。
 			expect(activeLifecycleLimits()).toEqual({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
 			// 整合層檢查和 eventPath 重放也跟著走（D427）。
 			expect(activeLifecycleAnalysisLimits()).toEqual({ maxWork: 5_000_000, maxSnapshots: 5_000, maxTransitions: 25_000 })
 			expect(activeEventPathReplayWork()).toBe(250_000)
 			expect(activeProofLimits()).toEqual({ maxCases: 1024, maxWork: 2_000_000, maxNodes: 10_000 })
-			expect(describePlatformConfig(config).filter(entry => entry.name === 'SPECDESK_LIFECYCLE_WORK_LIMIT' || entry.name === 'SPECDESK_PROOF_CASE_LIMIT')).toEqual([
+			expect(describePlatformConfig(config).filter(entry => entry.name === 'SPECDESK_LIFECYCLE_WORK_LIMIT' || entry.name === 'SPECDESK_PROOF_CASE_LIMIT' || entry.name === 'SPECDESK_CLAIM_LIMIT')).toEqual([
 				{ name: 'SPECDESK_LIFECYCLE_WORK_LIMIT', category: 'policy', source: 'environment', secret: false, value: '1000000' },
 				{ name: 'SPECDESK_PROOF_CASE_LIMIT', category: 'policy', source: 'environment', secret: false, value: '1024' },
+				{ name: 'SPECDESK_CLAIM_LIMIT', category: 'policy', source: 'environment', secret: false, value: '200' },
 			])
 		}
 		finally {

@@ -124,6 +124,8 @@ export const REJECTION_CODE_RULES: Readonly<Record<string, RejectionCodeRule>> =
 	'merge.push_failed': 'transient',
 	'merge.result_unknown': 'transient',
 	'merge.fetch_failed': 'transient',
+	'merge.checks_pending': 'transient',
+	'merge.checks_unavailable': 'transient',
 	// 分支合併（`BRANCH_MERGE_ERROR_HTTP_STATUS` 的 `branch_merge.*`；`branch.*` 是建立長期分支，不是合併）
 	'branch_merge.restrictions': 'counted',
 	'branch_merge.agent_token': 'permission',
@@ -137,6 +139,8 @@ export const REJECTION_CODE_RULES: Readonly<Record<string, RejectionCodeRule>> =
 	'branch_merge.push_failed': 'transient',
 	'branch_merge.result_unknown': 'transient',
 	'branch_merge.fetch_failed': 'transient',
+	'branch_merge.checks_pending': 'transient',
+	'branch_merge.checks_unavailable': 'transient',
 })
 
 /**
@@ -155,6 +159,12 @@ export const NON_CONTENT_DIAGNOSTIC_RULES: Readonly<Record<string, Exclude<Rejec
 	'semantic.rank_conflicted': 'state',
 	// 這個 Workspace 沒有章的清單（`batch.ts` 的 `chapters`）：診斷碼就是 `semantic.invalid_batch`，只有這一處。
 	'semantic.invalid_batch': 'state',
+	// 主張還沒算完、算過沒有結果（D499）：不是內容的問題
+	'merge.checks_pending': 'state',
+	'merge.checks_unavailable': 'state',
+	'branch_merge.checks_pending': 'state',
+	'branch_merge.checks_unavailable': 'state',
+	'validation.check_unavailable': 'state',
 	// Workspace 設定
 	'workspace.invalid_change': 'input',
 	'workspace.not_initialized': 'state',

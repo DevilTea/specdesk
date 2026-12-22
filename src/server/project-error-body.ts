@@ -77,6 +77,7 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 				code: error.code,
 				message: error.message,
 				...(error.failure !== undefined ? { failure: error.failure } : {}),
+				...(error.checksPending !== undefined ? { checksPending: error.checksPending } : {}),
 				diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],
 			},
 		}
@@ -92,6 +93,7 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 				code: error.code,
 				message: error.message,
 				...(error.failure !== undefined ? { failure: error.failure } : {}),
+				...(error.checksPending !== undefined ? { checksPending: error.checksPending } : {}),
 				...(error.changeSetId !== undefined ? { changeSetId: error.changeSetId } : {}),
 				...(error.recordedSourceCommit !== undefined ? { recordedSourceCommit: error.recordedSourceCommit } : {}),
 				diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],

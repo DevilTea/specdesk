@@ -147,6 +147,15 @@ function seedsOf(world: ExpressionWorld, subject: ClaimSubject): readonly WorldR
 	return [...new Set([...seeds, ...[...named].flatMap(id => holdersOf(world, id))].filter((item): item is WorldResource => item !== undefined))]
 }
 
+const orders = new WeakMap<ExpressionWorld, ReadonlyMap<WorldResource, number>>()
+
+/** 每個資源在 Workspace 裡的順序；切出來的內容只排自己那幾個，不必每次走過全部的資源。 */
+function positionsOf(world: ExpressionWorld): ReadonlyMap<WorldResource, number> {
+	let found = orders.get(world)
+	if (!found) orders.set(world, found = new Map(world.resources.map((resource, position) => [resource, position])))
+	return found
+}
+
 type Slice = Readonly<{ content: string; limits: ClaimLimits; resources: readonly WorldResource[] }>
 /** 同一個世界裡，從同樣的資源切出來的內容相同：一條 Rule 的好幾個主張只切一次。 */
 const slices = new WeakMap<ExpressionWorld, Map<string, Slice>>()
@@ -180,7 +189,8 @@ function sliceOf(world: ExpressionWorld, subject: ClaimSubject): Slice {
 		for (const id of projected.ids) queue.push(...holdersOf(world, id))
 		if (scope === 'conclusions' && resource.kind === 'operation') queue.push(...rulesAnchoredOn(world, resource.id))
 	}
-	const ordered = world.resources.flatMap(resource => kept.has(resource) ? [kept.get(resource)!] : [])
+	const positions = positionsOf(world)
+	const ordered = [...kept].sort(([a], [b]) => positions.get(a)! - positions.get(b)!).map(([, projected]) => projected)
 	const limits: ClaimLimits = { checks, guard }
 	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, EXPRESSION_UNICODE_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, ordered.map(item => item.digest)])).digest('hex')
 	const slice: Slice = { content, limits, resources: ordered.map(item => item.resource) }
