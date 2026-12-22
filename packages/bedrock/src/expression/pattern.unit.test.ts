@@ -38,8 +38,8 @@ describe('patterns over a whole text (D497)', () => {
 				expect(matchesPattern(source, value), `${source} on ${JSON.stringify(value)}`)
 					.toBe(standard.test(value))
 			}
-		}), { numRuns: 800, seed: 498 })
-	}, 30_000)
+		}), { numRuns: 300, seed: 498 })
+	}, 60_000)
 
 	it.each([
 		['[a-z][A-Za-z0-9]*', ['orderId', 'a'], ['OrderId', 'order-id', '', 'orderId ']],

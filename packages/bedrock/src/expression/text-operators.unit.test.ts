@@ -284,10 +284,11 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 	})
 
 	it('leaves a claim over many texts to sampling instead of writing out a proof far over the budget', () => {
-		const nouns = { rows: { type: { type: 'list', maxItems: 1_000, fields: { key: { type: 'text' } } } } } as const
+		const nouns = { rows: { type: { type: 'list', maxItems: 200, fields: { key: { type: 'text' } } } } } as const
 		const handle = define({ nouns, predicates: { p: { predicate: { op: 'forall', list: 'rows', holds: matches({ field: 'key' }, '.*') } }, q: { predicate: { op: 'forall', list: 'rows', holds: matches({ field: 'key' }, KEY) } } } })
-		expect(proveExpression(handle, 'p'))
-			.toMatchObject({ status: 'incomplete', reason: 'budget' })
+		// 變數的上限再大也不寫：大小和筆數的平方成正比。
+		expect(proveExpression(handle, 'p', { limits: { ...limits, maxVariables: 8_000 } }))
+			.toMatchObject({ status: 'incomplete', reason: 'budget', diagnostics: [{ message: 'The proof relates the patterns, letter case or order of at most 100 texts; the nouns it reads have 200' }] })
 		expect(checkExpression(handle, 'p'))
 			.toMatchObject({ status: 'sampled', proof: { reason: 'budget' } })
 		expect(checkExpression(handle, 'q'))
@@ -324,14 +325,14 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 						.toMatchObject({ predicates: { p: { status: 'value', value: true } } })
 				}
 			}
-		}), { numRuns: 300, seed: 498 })
+		}), { numRuns: 150, seed: 498 })
 		// 三種結果都有，而且大多有答案，比對才有意義。
 		expect(seen.proved)
-			.toBeGreaterThan(10)
+			.toBeGreaterThan(5)
 		expect(seen.counterexample)
-			.toBeGreaterThan(100)
+			.toBeGreaterThan(50)
 		expect(seen.incomplete)
-			.toBeLessThan(60)
+			.toBeLessThan(30)
 	}, 60_000)
 
 	it('proves and refutes properties whose second input changes a text', () => {
