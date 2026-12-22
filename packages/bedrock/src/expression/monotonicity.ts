@@ -166,6 +166,9 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 				}
 				// list 的筆數：多一筆時不會變少；`where` 用到的輸入方向不知道。
 				return new Map([...unknown(value.where ? predicate(value.where, inner(value.list)) : []), [`item ${value.list}`, 'up']])
+			case 'foldCase':
+				return unknown(node(value.arg, list)
+					.keys())
 			case 'unionOver':
 			case 'intersectOver':
 				return unknown([...node(value.of, inner(value.list))

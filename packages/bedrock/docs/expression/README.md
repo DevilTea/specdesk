@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 4）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 5）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -29,11 +29,11 @@ const checked = defineExpression({
 })
 ```
 
-- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
+- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength` 和整段要符合的 `pattern`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
 - **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
 - **Expression**：字面值、`{ noun }`、`{ formula }`、只能在 `sum` 裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對 list 名詞加總，可以有 `where` 篩選，不能巢狀）。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
-- **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
+- **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外有 text 的 `matches`（整段符合樣式），可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
 - **名稱**：名詞、公式和 Predicate 共用同一個 namespace，都是 camelCase。
 - **性質**：`properties` 裡是要對所有輸入成立的主張，見「性質」。
 
@@ -74,6 +74,14 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 - `normalizeExpressionUnit(input)`：物件或字串轉成正規的存放形式，回傳 `{ ok: true, unit? }`（無量綱時沒有 `unit`）或 `{ ok: false, message }`。字串用 `*` 相乘、`^` 寫指數，最多一個 `/`。
 - `formatExpressionUnit(unit)`：正規的字串，名稱依碼位排序，負指數放到 `/` 後面，沒有分子時寫 `1`。
+
+## 文字的樣式和不分大小寫
+
+`matches`、型別的 `pattern` 和 `foldCase` 的寫法見 [wire-format.md](wire-format.md#文字的樣式)（D497）。
+
+`describeExpressionPattern(pattern, { maxLength? })` 給人看的說明：`{ valid: true, part, matching, failing }`。`part` 是樣式的結構（`ExpressionPatternPart`：固定的文字、幾種字元之一、重複、依序、選擇、命名的一段），呼叫端用自己的語言寫成句子；`matching`、`failing` 是工具產生的符合和不符合的例子，由短到長，各最多三個，`failing` 和符合的只差一個字或一次重複。不收的樣式是 `{ valid: false, message }`。同一個樣式每次的結果相同。
+
+`EXPRESSION_UNICODE_VERSION` 是 `foldCase` 的 `unicode` 用的 case folding 資料的 Unicode 版本（D500）。資料是 `packages/scripts/generate-case-folding.mjs` 從 Unicode 的 `CaseFolding.txt` 產生的 `case-folding-data.ts`，不用執行環境的 ICU，所以同一份定義在不同版本的 Node 上結果相同；升級時重跑腳本。
 
 ## 數值的正規形式
 
@@ -126,7 +134,7 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
 
-「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串），集合的每個子集合，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
+「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
 求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：四種主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
 
@@ -141,6 +149,8 @@ const moreQuantityNeverLowersSubtotal = {
 1. `interval`（區間分析）：由名詞的範圍算出每個公式的值的範圍、每個 Predicate 可能的真假。只能證明，不能給反例；不看 `assume`。
 2. `linear`（線性整數算術）：把值都換成格點上的整數，求主張的否定有沒有解。沒有解是證明；有解就是反例。list 依 `maxItems` 展開成每一筆各一組變數。集合拆成每個值一個 0/1 的變數（D466）：聯集、交集、差集用精確的線性限制定義，`subset`、`isEmpty` 逐值比，`contains` 的值是名詞或欄位時用每個值一個 0/1 的變數，`count` 是 0/1 的總和。逐值的主張在 36 個值、預設的上限內證得出來；逐值的恆等式加總之後的主張（例如排容原理 `count(a ∪ b) + count(a ∩ b) = count(a) + count(b)`）放鬆問題看不出來，會用完預算，回報沒有完成。
    list 的識別欄位和 ref（D467 (2)(3)）：識別值不重複寫成存在的筆依識別值嚴格遞增（結果和筆的順序無關，所以只看排好的順序不會漏掉反例；範圍兩端都有界時只限制存在的筆）；ref 對方也在主張用到的名詞裡時，每一筆 ref 對對方的每一筆一個 0/1 的變數，這一筆存在時剛好一個是 1、而且那一筆存在、識別值相等。`{ field, follow }` 讀到的值是新的變數，等於對到的那一筆的欄位。`count(list, where)`、`forall`、`exists` 是每一筆一個 0/1 的變數，`unionOver`、`intersectOver` 逐值。規模（每個 list 的 `maxItems` 都設成 n，預設的上限）：`forall` 推出另一個 `forall` 到 8 筆，`exists` 加 `count(list, where)` 到 7 筆，帶 `where` 的 `sum` 等於 0 到 4 筆，沿 ref 讀（兩份各 n 筆的 list）到 5 筆（約 1 秒），識別值不重複本身到 40 筆都在 50 毫秒內。
+
+   文字的樣式、`foldCase` 和先後（D497）：對字面值直接算；對「和字面值都不同」的文字，符不符合一個樣式、`foldCase` 的結果和先後的名次是未知數，只保證同一段文字、同一個樣式的結果相同，加上 `foldCase` 換過再換不變、先後是全序。**兩個不同的樣式之間的關係不推**：`[a-m]+` 符合時 `[a-z]+` 一定符合，證不出來，只到抽樣。反例要換回實際的文字，湊不出來時是 `unconfirmed`。規模（`maxCases` 4,096、`maxWork` 8,000,000，識別欄位是有 `pattern` 的 text）：「有一筆的 `key` 等於 x，x 就符合同一個樣式」到 3 筆（約 0.1 秒），4 筆用完預算；兩邊都 `foldCase` 再比「有一筆和 x 相同」只到 1 筆，2 筆以上只到抽樣。
 
 沒有完成的原因（`reason`）：
 
@@ -177,7 +187,7 @@ const moreQuantityNeverLowersSubtotal = {
 
 1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。
 2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。這一段最多用一半的 `samples`。
-3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取；集合是任意的子集合。
+3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取，定義用到樣式時加上由樣式反過來產生的文字（符合的、次數剛好在重複的下限和上限的、差一個字的），用到 `foldCase` 時加上只差大小寫的，型別有 `pattern` 時只留符合的（D497）；集合是任意的子集合。
 
 每個樣本都先修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆從原本的值往上、往下輪流找最近沒用過的值（enum、text 依候選值的順序），找不到時拿掉那一筆；ref 指不到的筆依筆的位置改指對方的某一筆，對方沒有任何一筆時拿掉；拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
 
@@ -256,6 +266,8 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 
 - 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細分不出來（整數和 `1.5` 比，移成 `1.4`、`1.6` 都和原本的等價，所以移成 `0.5`、`2.5`）；`in` 的選項照被測的那一邊。這裡的小數位數是型別上的：另一邊是 `x × 10` 這種實際上只落在更粗的格點上的算式時，移一格可能還是等價。其他位置（算式裡的常數）用字面值的值自己的小數位數（`2.0` 是 0 位）。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。duration、instant 的字面值也算數值字面值：依秒數移一個格點（例如和 scale 0 的 instant 比較時移一秒），`after` 寫成正規的 ISO 8601（`P1D` 移成 `PT23H59M59S`、`P1DT1S`）；instant 移出可以寫的範圍（0001–9999 年）的那一邊不產生。
 - 大小比較互換比較子（`toggle`）：`gte` 和 `gt` 互換、`lte` 和 `lt` 互換；`before` 和 `after` 是比較子。只在比較的兩邊都不直接是數值字面值時產生：有字面值時，在格點上 `gte v` 就是 `gt v − 格點`，和改字面值是同一個 mutant。`eq`、`neq` 不換。
+- `matches` 的樣式改一處重複的次數（`pattern`）：下限、上限各少一次、多一次（`{2,20}` 改成 `{1,20}`、`{3,20}`、`{2,19}`、`{2,21}`，`+` 改成 `*`、`{2,}`）；`before` 和 `after` 是整個樣式。改了之後符合的文字完全相同的不產生。型別的 `pattern` 不改（D497）。
+- 拿掉 `foldCase`（`caseSensitive`）：`before` 是它的 `letters`，`after` 是 `none`（D497）。
 
 順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生；除數改成 0 通得過，照樣產生，它在每一組輸入上都是求值失敗。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
 
@@ -276,7 +288,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 4。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 5。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

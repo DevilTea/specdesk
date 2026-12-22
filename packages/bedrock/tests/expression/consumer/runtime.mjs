@@ -4,7 +4,7 @@ function assert(condition, message) {
 	if (!condition)
 		throw new Error(message)
 }
-const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'parseExpressionDuration', 'parseExpressionInstant', 'proveExpression', 'sampleExpression']
+const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'EXPRESSION_UNICODE_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'defineExpression', 'describeExpressionPattern', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'parseExpressionDuration', 'parseExpressionInstant', 'proveExpression', 'sampleExpression']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), `Unexpected public exports: ${Object.keys(api)}`)
 const money = value => ({ literal: { type: 'money', currency: 'TWD', value } })
@@ -45,7 +45,7 @@ assert(api.proveExpression(bounded.data, 'feeCharged', { limits: { maxVariables:
 assert(same(api.analyzeExpressionRanges(bounded.data).formulas.charged, { type: 'number', min: '1', max: '11' }), 'Range analysis failed')
 assert(api.DEFAULT_EXPRESSION_PROOF_LIMITS.maxNodes === 10000, 'Proof limits failed')
 assert(!api.defineExpression({ nouns: { a: { type: { type: 'money', currency: 'TWD', scale: 0 } } }, formulas: { f: { type: { type: 'integer' }, expression: { noun: 'a' } } } }).valid, 'Currency check failed')
-assert(api.EXPRESSION_FORMAT_VERSION === 4, 'Format version failed')
+assert(api.EXPRESSION_FORMAT_VERSION === 5, 'Format version failed')
 const int = value => ({ literal: { type: 'integer', value } })
 const rich = api.defineExpression({
 	nouns: { price: { type: { type: 'integer', min: '0', max: '9' } }, fee: { type: { type: 'integer', min: '1', max: '2' } } },

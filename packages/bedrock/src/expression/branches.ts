@@ -67,6 +67,7 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			return
 		switch (value.op) {
 			case 'round':
+			case 'foldCase':
 				return node(value.arg, [...path, 'arg'], route)
 			case 'count':
 				if ('arg' in value)
@@ -109,7 +110,8 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			case 'contains':
 			case 'subset':
 			case 'isEmpty':
-				// 集合的運算不是比較，沒有切換點。
+			case 'matches':
+				// 集合的運算和樣式不是比較，沒有切換點。
 				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
 			case 'in':
 				node(value.args[0], [...path, 'args', 0], route)

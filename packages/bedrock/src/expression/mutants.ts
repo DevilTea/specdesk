@@ -1,5 +1,5 @@
 // 運算式的 mutant（W-03b3、D345 第 4 點、D360）：一次只改一處，數值字面值往下或往上一個格點、比較子 `gte`↔`gt`、
-// `lte`↔`lt` 互換；對一組測試向量判斷每個 mutant 有沒有被抓到。至少有一個向量在原本的定義上一致、在 mutant 上不一致
+// `lte`↔`lt` 互換，樣式的重複次數少一次或多一次，拿掉不分大小寫（D497）；對一組測試向量判斷每個 mutant 有沒有被抓到。至少有一個向量在原本的定義上一致、在 mutant 上不一致
 // 就算抓到。
 //
 // 沒抓到的 mutant 再分三種。「等價」的意思是：每一組合法輸入，原本的公式（或 Predicate）求得出值時，改過的也求得出同一個
@@ -13,11 +13,12 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
 import type { ExpressionSamplingOptions } from './sampling'
-import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
+import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileExpression, defineExpression, diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
+import { patternVariants, samePattern } from './pattern'
 import { claimNouns, defaultInput, rangesOf, readProofLimits, solveGoal } from './proof'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
@@ -30,10 +31,15 @@ export const DEFAULT_EXPRESSION_MUTANT_LIMIT = 200
 type NumericLiteral = Extract<ExpressionLiteral, { type: 'integer' | 'decimal' | 'money' | 'duration' | 'instant' }>
 type Toggled = 'gt' | 'gte' | 'lt' | 'lte'
 
-/** 改了什麼：字面值往下、往上一個格點（`before`、`after` 是字面值），或比較子互換（`before`、`after` 是比較子）。 */
+/**
+ * 改了什麼：字面值往下、往上一個格點（`before`、`after` 是字面值）；比較子互換（`before`、`after` 是比較子）；`matches` 的樣式改一處重複的
+ * 次數（`before`、`after` 是整個樣式）；拿掉 `foldCase`，改成分大小寫（`before` 是它的 `letters`，`after` 是 `none`）。
+ */
 export type ExpressionMutantChange
 	= | { change: 'decrease' | 'increase', before: ExpressionLiteral, after: ExpressionLiteral }
 		| { change: 'toggle', before: ExpressionComparisonOperator, after: ExpressionComparisonOperator }
+		| { change: 'pattern', before: string, after: string }
+		| { change: 'caseSensitive', before: ExpressionFoldLetters, after: 'none' }
 
 /** 一個 mutant：`path` 是被改的字面值或比較的位置，`definition` 是改過的定義。 */
 export type ExpressionMutant = ExpressionMutantChange & { path: SourcePath, definition: ExpressionDefinition }
@@ -104,7 +110,7 @@ interface Frame {
 	readonly depth: number
 }
 
-/** 可以改的一處：一個數值字面值（`step` 是格點的小數位數），或一個沒有字面值的大小比較。 */
+/** 可以改的一處：一個數值字面值（`step` 是格點的小數位數）、一個沒有字面值的大小比較、`matches` 的樣式，或一個 `foldCase`。 */
 interface Site {
 	readonly kind: 'formulas' | 'predicates'
 	readonly owner: string
@@ -113,6 +119,8 @@ interface Site {
 	readonly literal?: NumericLiteral
 	readonly step?: number
 	readonly operator?: Toggled
+	readonly matches?: Extract<ExpressionPredicate, { op: 'matches' }>
+	readonly folded?: Extract<ExpressionNode, { op: 'foldCase' }>
 }
 
 const TOGGLED = { gt: 'gte', gte: 'gt', lt: 'lte', lte: 'lt' } as const
@@ -140,6 +148,9 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 		const item = 'list' in value ? value.list : undefined
 		const inner = [...frames, { predicate: false, value, list, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
+			case 'foldCase':
+				yield { kind, owner, path, frames: inner, folded: value }
+				return yield* node(kind, owner, value.arg, [...path, 'arg'], inner, list)
 			case 'round':
 				return yield* node(kind, owner, value.arg, [...path, 'arg'], inner, list)
 			case 'count':
@@ -180,6 +191,9 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 			case 'forall':
 			case 'exists':
 				return yield* predicate(kind, owner, value.holds, [...path, 'holds'], inner, item)
+			case 'matches':
+				yield { kind, owner, path, frames: inner, matches: value }
+				return yield* node(kind, owner, value.args[0], [...path, 'args', 0], inner, list)
 			case 'in':
 				yield* node(kind, owner, value.args[0], [...path, 'args', 0], inner, list)
 				for (const [index, option] of value.args[1].entries())
@@ -247,6 +261,16 @@ function* candidatesOf(compiled: CompiledExpression, within: Within): Generator<
 				changes.push({ change, before: site.literal, after, replacement: { literal: after } })
 			}
 		}
+		else if (site.matches) {
+			// 改了之後符合的文字完全相同的（例如 `(?:a*)*` 裡面的 `*` 改成 `+`）不產生：沒有輸入分得出來。
+			for (const after of patternVariants(site.matches.pattern)) {
+				if (samePattern(site.matches.pattern, after) !== true)
+					changes.push({ change: 'pattern', before: site.matches.pattern, after, replacement: { ...site.matches, pattern: after } })
+			}
+		}
+		else if (site.folded) {
+			changes.push({ change: 'caseSensitive', before: site.folded.letters, after: 'none', replacement: site.folded.arg })
+		}
 		else {
 			const comparison = site.frames.at(-1)!.value as { op: Toggled, args: readonly [ExpressionNode, ExpressionNode] }
 			const after = TOGGLED[site.operator!]
@@ -306,8 +330,8 @@ function readWithin(options: ExpressionMutantOptions, definition: CompiledExpres
 const notValidated = { success: false as const, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Mutants require a validated definition')] }
 
 /**
- * 產生運算式的 mutant：每個 mutant 只改公式或 Predicate 裡的一處（性質不改），數值字面值往下或往上一個格點，或大小比較的
- * 比較子互換。照定義和運算式的順序產生，最多 `options.limit` 個（預設 200），還有更多時 `truncated` 是 true。
+ * 產生運算式的 mutant：每個 mutant 只改公式或 Predicate 裡的一處（性質不改），數值字面值往下或往上一個格點、大小比較的
+ * 比較子互換、`matches` 的樣式改一處重複的次數，或拿掉 `foldCase`。照定義和運算式的順序產生，最多 `options.limit` 個（預設 200），還有更多時 `truncated` 是 true。
  */
 export function generateExpressionMutants(handle: ValidatedExpressionDefinition, options: ExpressionMutantOptions = {}): ExpressionMutants {
 	const limit = readLimit(options)

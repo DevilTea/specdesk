@@ -21,6 +21,7 @@ import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { encodeExpression, Unsupported } from './linear'
+import { shortestText } from './pattern'
 import { analyzeRanges } from './ranges'
 import { numericBound, shownNumber, timeOf } from './time'
 
@@ -263,7 +264,7 @@ export function defaultInput(type: DeepReadonly<ExpressionValueType>): Expressio
 		case 'set':
 			return []
 		case 'text':
-			return ''
+			return type.pattern === undefined ? '' : shortestText(type.pattern)
 		default: {
 			const min = numericBound(type as NumericExpressionType, 'min')
 			const max = numericBound(type as NumericExpressionType, 'max')

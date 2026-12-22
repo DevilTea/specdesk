@@ -7,17 +7,22 @@
 //    0、呼叫端另外給的門檻和定義裡的每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個
 //    位置相同的常數排在前面。這一段最多用一半的預算。
 // 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的小值或整個範圍裡的值；純量的 enum 和 boolean 輪流取每個值。
-// duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)），
+// duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)）；定義用到
+// 樣式時加上由每個樣式反過來產生的符合和不符合的文字，用到 `foldCase` 時加上只差大小寫的文字，型別有 `pattern` 時只留符合的（D497）。
 // 集合是 enum 值的任意子集合（D466）。
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { TextUse } from './linear-text'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod } from './proof'
 import type { TimeKind } from './time'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionScalarType } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { diagnostic, getCompiled } from './definition'
+import { textUseOf } from './linear-text'
 import { fieldScalar, listType } from './lists'
+import { matchesPattern, patternTexts } from './pattern'
 import { checkClaim, claimNouns, proveExpression, readClaim } from './proof'
 import { NUMBER } from './shape'
+import { caseVariants, compareText, textLength } from './text'
 import { latticeOf, numericBound, secondsOf, shownNumber, timeOf } from './time'
 
 /** 抽樣的設定。 */
@@ -174,17 +179,36 @@ function textsIn(value: unknown, into: Set<string>): Set<string> {
 /** text 的候選值除了字面值，另外加幾個不同的短字串，讓兩個 text 可以不相等。 */
 const OTHER_TEXTS = 3
 
-const literals = new WeakMap<CompiledExpression, { readonly numbers: readonly Threshold[], readonly texts: readonly string[] }>()
+const literals = new WeakMap<CompiledExpression, { readonly numbers: readonly Threshold[], readonly texts: readonly string[], readonly use: TextUse | undefined }>()
 
 function ascending(a: bigint, b: bigint): number {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
 /**
+ * 定義用到樣式、`foldCase` 或文字的先後時 text 的候選值（D497）：原本的 `pool`，加上樣式產生的文字、只差大小寫的文字和緊接在每個字面值前後的文字。型別有
+ * `pattern` 時只留符合的，由短到長，至少 `wanted` 個不同的（樣式湊得出來時）。
+ */
+function textPool(type: Extract<ExpressionScalarType, { type: 'text' }>, pool: readonly string[], use: TextUse, wanted: number): readonly string[] {
+	const patterned = use.patterns.flatMap((pattern) => {
+		const { matching, failing } = patternTexts(pattern, pattern === type.pattern ? Math.max(12, wanted) : undefined)
+		return [...matching, ...failing]
+	})
+	const ordered = use.ordered ? ['', ...pool.flatMap(text => [`${text} `, `${text}~`])] : []
+	const all = [...pool, ...patterned, ...ordered]
+	const cased = use.letters.length > 0 ? ['b', 'Ab', ...all].flatMap(caseVariants) : []
+	const found = [...new Set([...all, ...cased])]
+	if (type.pattern === undefined)
+		return found
+	const matching = found.filter(text => matchesPattern(type.pattern!, text))
+	return matching.sort((a, b) => textLength(a) - textLength(b) || compareText(a, b))
+}
+
+/**
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
-function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], otherTexts = OTHER_TEXTS): Slot {
+function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], use: TextUse | undefined, otherTexts = OTHER_TEXTS): Slot {
 	if (type.type === 'boolean')
 		return { kind: 'boolean' }
 	if (type.type === 'enum' || type.type === 'set')
@@ -195,7 +219,8 @@ function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], te
 			if (!texts.includes(candidate.toString(36)))
 				others.push(candidate.toString(36))
 		}
-		return { kind: 'text', pool: [...others, ...texts].filter(text => type.maxLength === undefined || [...text].length <= type.maxLength) }
+		const pool = [...others, ...texts]
+		return { kind: 'text', pool: (use ? textPool(type, pool, use, otherTexts) : pool).filter(text => type.maxLength === undefined || [...text].length <= type.maxLength) }
 	}
 	const scale = latticeOf(type)
 	const time = timeOf(type)
@@ -228,14 +253,14 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 	if (!found) {
 		const numbers: Threshold[] = []
 		numbersIn(compiled.definition, numbers)
-		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort() }
+		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled) }
 		literals.set(compiled, found)
 	}
-	const { numbers: thresholds, texts } = found
+	const { numbers: thresholds, texts, use } = found
 	return nouns.map((name) => {
 		const type = compiled.definition.nouns[name]!.type
 		if (type.type !== 'list')
-			return [name, slotOf(type as ExpressionScalarType, thresholds, texts, extra)] as const
+			return [name, slotOf(type as ExpressionScalarType, thresholds, texts, extra, use)] as const
 		const cap = listCap(compiled, name)
 		const fields = Object.keys(type.fields)
 			.sort()
@@ -244,7 +269,7 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 				// 識別欄位和指到它的 ref 欄位的 text 要有足夠多個不同的值，每一筆的識別值才排得開；兩邊的候選值相同，ref 才對得到。
 				const identityOf = declared.type === 'ref' ? declared.list : type.identity === field ? name : undefined
 				const others = identityOf === undefined ? OTHER_TEXTS : Math.max(OTHER_TEXTS, listCap(compiled, identityOf))
-				return [field, slotOf(fieldScalar(compiled.definition, declared), thresholds, texts, extra, others)] as const
+				return [field, slotOf(fieldScalar(compiled.definition, declared), thresholds, texts, extra, use, others)] as const
 			})
 		const refs = Object.keys(type.fields)
 			.sort()

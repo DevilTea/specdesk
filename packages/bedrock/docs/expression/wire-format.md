@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 4**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）。舊版本的定義在新版本意思不變。
+> **格式版本 5**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -34,7 +34,7 @@
 | `{ "type": "enum", "values": [...] }` | | `values` 裡的一個字串 |
 | `{ "type": "duration" }` | `scale`（預設 0）、`min`、`max` 選填 | 期間，ISO 8601 的 `PnDTnHnMnS`，秒有 `10^-scale` 的格點 |
 | `{ "type": "instant" }` | `min`、`max` 選填 | UTC 的時間點，ISO 8601 的 `YYYY-MM-DDThh:mm:ssZ` |
-| `{ "type": "text" }` | `maxLength` 選填 | 一行文字 |
+| `{ "type": "text" }` | `maxLength`、`pattern` 選填 | 一行文字 |
 | `{ "type": "set", "values": [...] }` | | `values` 裡不重複的字串組成的陣列（可以是空的） |
 | `{ "type": "list", "fields": { "<key>": <純量型別或 ref> } }` | `maxItems`、`identity` 選填 | 欄位齊全的物件陣列 |
 
@@ -53,9 +53,21 @@
 
 - `duration`（D465）是期間，運算時是秒數：只收日、時、分、秒（`P30D`、`PT12H`、`P1DT0.5S`），1 天固定是 86400 秒，沒有年、月、週；至少一項，有 `T` 時後面至少一項，只有秒可以有小數，前面可以有 `-`（負的期間）。`scale` 是秒的小數位數（0 到 18），`min`、`max` 是同樣寫法的期間。不帶 `unit`。
 - `instant`（D465）是 UTC 的時間點，整數秒，只收 `YYYY-MM-DDThh:mm:ssZ`：年份 0001 到 9999、日期要存在、沒有閏秒、沒有時區和小數秒。沒有寫 `min`、`max` 時，範圍就是能寫的 0001-01-01T00:00:00Z 到 9999-12-31T23:59:59Z。不做月曆運算和時區換算。
-- `text`（D467）是一行文字，可以是空字串，規則和 enum 的值相同但不去掉空白、可以是空的。`maxLength` 是正整數，長度以 Unicode code point 計（和 JSON Schema 的 `maxLength` 相同）。
+- `text`（D467）是一行文字，可以是空字串，規則和 enum 的值相同但不去掉空白、可以是空的。`maxLength` 是正整數，長度以 Unicode code point 計（和 JSON Schema 的 `maxLength` 相同）。`pattern`（D497）是整段文字要符合的樣式，寫法見下面「文字的樣式」；沒有任何文字同時符合 `pattern` 和 `maxLength` 時是 `RANGE_INVALID`。
 - `set`（D466）是有限的值的集合，`values` 是可以放進去的值（不重複、至少一個，寫法和 enum 的值相同），值是 `values` 的子集合。
 - 四種都是純量型別，可以當名詞、list 的欄位和公式宣告的型別。
+
+### 文字的樣式
+
+型別的 `pattern` 和 Predicate 的 `matches` 用同一種寫法（D497）：ECMAScript 正規表示式（`u` 旗標）的子集，一律比對整段文字，和 `^(?:<樣式>)$` 的意思相同。不收的寫法是 `PATTERN_INVALID`，訊息說明是第幾個字元、改成什麼。
+
+- 字元本身；`^ $ \ . * + ? ( ) [ ] { } | /` 前面加 `\` 是字元本身；`\t` 是 tab。
+- 字元類別：`.`（任何字元）、`\d`（0–9）、`\w`（英文字母、數字、底線）、`\s`（ECMAScript 的空白字元）和相反的 `\D`、`\W`、`\S`；`[abc]`、`[a-z]`、`[^a-z]`，裡面可以放 `\d` 這類類別，`[` 要寫 `\[`，字元 `-` 寫在最前面、最後面或 `\-`。text 是一行文字，所以每一種類別都不含換行字元。
+- 重複：`*`、`+`、`?`、`{n}`、`{n,}`、`{n,m}`，寫出來的次數最多 100。後面可以加 `?`，整段比對時結果相同。
+- 選擇 `|`，括號 `(...)`、`(?:...)`，命名的一段 `(?<名稱>...)`（名稱是 camelCase，不重複）。
+- 不收：`^`、`$`、`\b`、`\B`、往前看、往後看、反向引用、旗標、`\p{...}`、換行字元。
+- 樣式不是空的；括號最多 50 層；重複展開之後最多 2,000 步。
+- 比對的時間和「文字長度 × 展開後的步數」成正比，不用 JavaScript 的 RegExp。一次求值裡每 32 步算 1 個 work；讀輸入時型別的 `pattern` 另外有一樣多的額度，用完是 `EVALUATION_LIMIT`。
 
 ### 單位
 
@@ -87,6 +99,7 @@
 | `{ "op": "if", "condition": <Predicate>, "then": a, "else": b }` | 條件 |
 | `{ "op": "sum", "list": "<list 名詞>", "of": a, "where"?: <Predicate> }` | 加總，不能巢狀 |
 | `{ "op": "union" \| "intersect" \| "difference", "args": [a, b] }` | 集合的聯集、交集、差集（`a` 減掉 `b`） |
+| `{ "op": "foldCase", "arg": a, "letters": "ascii" \| "unicode" }` | text `a` 不分大小寫的寫法；兩邊都換過再比，就是不分大小寫的比較 |
 | `{ "op": "count", "arg": a }` | 集合裡有幾個值（integer） |
 | `{ "op": "count", "list": "<list 名詞>", "where"?: <Predicate> }` | list 裡 `where` 成立的筆數，沒有 `where` 是全部的筆數（integer） |
 | `{ "op": "unionOver" \| "intersectOver", "list": "<list 名詞>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
@@ -104,6 +117,7 @@
 | --- | --- |
 | `{ "op": "eq" \| "neq" \| "gt" \| "gte" \| "lt" \| "lte", "args": [a, b] }` | 比較 |
 | `{ "op": "in", "args": [a, [b, ...]] }` | 等於其中一個；至少一個選項 |
+| `{ "op": "matches", "args": [a], "pattern": "<樣式>" }` | text `a` 整段符合樣式 |
 | `{ "op": "contains", "args": [集合, a] }` | `a`（enum）在集合裡 |
 | `{ "op": "subset", "args": [a, b] }` | 集合 `a` 的每個值都在 `b` 裡 |
 | `{ "op": "isEmpty", "args": [a] }` | 集合是空的 |
@@ -140,12 +154,13 @@
 - 公式宣告的型別要放得下推得的型別：同類、同幣別、同單位，小數位數不超過宣告（超過要明確 `round`），宣告 `integer` 時結果必須是整數。
 - 單位只是型別檢查：同一份定義去掉所有 `unit` 之後，求值的結果逐項相同。
 - 時間（D465）：`instant − instant` 是 duration（scale 0）；`instant ± duration` 是 instant，duration 要是整數秒（scale 0，帶小數秒的要先 `round`，否則是 `SCALE_MISMATCH`）；`duration ± duration` 是 duration，scale 取較細的；duration 乘、除不帶幣別、單位的數值還是 duration，duration 除以 duration 是不帶單位的數值。instant 不能乘除、`round`、`sum`。duration 和 instant 只和同一種時間比較、取 `min`、`max`、放進同一個 `if`，和數值混用是 `TYPE_MISMATCH`。
-- 文字（D467）：只能 `eq`、`neq`（不能比大小，也不能用 `in`），兩邊都要是 text。宣告的 `maxLength` 和數值的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`），不是型別錯誤。
+- 文字（D467、D497）：`eq`、`neq`，以及照碼位先後的 `gt`、`gte`、`lt`、`lte`（不看語系，也不是 UTF-16 單位的順序）；不能用 `in`，兩邊都要是 text。`matches` 和 `foldCase` 只收 text。宣告的 `maxLength`、`pattern` 和數值的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`），不是型別錯誤。
+- `foldCase`（D497）：`letters` 必填。`ascii` 只把 A–Z 換成 a–z；`unicode` 是 Unicode 完整的 case folding（CaseFolding.txt 的 C 和 F），不是轉小寫，也不看語系：`ΟΔΟΣ` 和 `οδοσ`、`STRASSE` 和 `straße` 都相同。結果可能比原本長。資料的版本是 `EXPRESSION_UNICODE_VERSION`（D500）。
 - 集合（D466）：`union`、`intersect`、`difference`、`subset` 兩邊的 `values` 要有交集（空集合的字面值和誰都相容），完全沒有交集時是 `TYPE_MISMATCH`；結果可能放進去的值是兩邊的聯集。`contains` 的值是 enum，要有可能在集合裡。集合不能用 `eq`、`neq`、`in` 和比大小比較，改用 `subset`、`contains`、`isEmpty`。宣告集合的公式，推得的值都要在宣告的 `values` 裡。
 
 ## 值
 
-`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；集合是 `uniqueItems` 的 `array`。有識別欄位的 list 帶 `x-bedrock-identity`（識別欄位的 key）；ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱），對方識別欄位的型別由呼叫端用 `expressionValueSchema` 的 `refs` 選項給（key 是 list 的名稱，沒給時是 `UNKNOWN_NOUN`）。識別值不重複、ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
+`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；有 `pattern` 時 schema 的 `pattern` 是 `^(?:<樣式>)$`（標準的 `pattern` 不是整段比對；命名的一段拿掉名稱），一行文字的規則放在 `allOf`；集合是 `uniqueItems` 的 `array`。有識別欄位的 list 帶 `x-bedrock-identity`（識別欄位的 key）；ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱），對方識別欄位的型別由呼叫端用 `expressionValueSchema` 的 `refs` 選項給（key 是 list 的名稱，沒給時是 `UNKNOWN_NOUN`）。識別值不重複、ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
 
 ### 正規形式
 

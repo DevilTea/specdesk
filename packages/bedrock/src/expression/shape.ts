@@ -6,6 +6,8 @@ import { onLattice } from '../core/lattice'
 import { isCurrency, isEnumValue, isScale, MAX_SCALE } from '../core/scalar'
 import { storedUnitProblem } from '../core/unit'
 import { compare, exact } from './arithmetic'
+import { readPattern } from './pattern'
+import { LINE_BREAKS } from './text'
 import { secondsOf } from './time'
 
 /** 預設上限。 */
@@ -158,7 +160,27 @@ function timeRange(value: Data, path: SourcePath, context: Context, kind: 'durat
 
 /** 一行文字（不含換行字元）；text 的值和字面值都照這一條。 */
 export function isLine(value: unknown): value is string {
-	return typeof value === 'string' && !/[\n\v\f\r\u0085\u2028\u2029]/.test(value)
+	return typeof value === 'string' && !LINE_BREAKS.some(code => value.includes(String.fromCharCode(code)))
+}
+
+/** 樣式（D497）要是收得下的寫法。 */
+function pattern(value: unknown, path: SourcePath, context: Context): boolean {
+	if (typeof value !== 'string')
+		return fail(context, 'SHAPE_INVALID', path, 'Expected a pattern: a string')
+	const read = readPattern(value)
+	return !('problem' in read) || fail(context, 'PATTERN_INVALID', path, read.problem)
+}
+
+/** text 的 `maxLength` 和 `pattern`：各自合法，而且至少有一段文字兩個都符合（否則型別自己矛盾，和 `min` 大於 `max` 一樣）。 */
+function textType(value: Data, path: SourcePath, context: Context): boolean {
+	if (value.pattern === undefined)
+		return true
+	if (!pattern(value.pattern, [...path, 'pattern'], context))
+		return false
+	const { shortest } = readPattern(value.pattern as string) as { shortest: number }
+	if (shortest <= ((value.maxLength ?? Number.MAX_SAFE_INTEGER) as number))
+		return true
+	return fail(context, 'RANGE_INVALID', path, Number.isFinite(shortest) ? `The shortest text the pattern matches has ${shortest} characters, more than maxLength` : 'No text matches the pattern')
 }
 
 /** enum 值的陣列：每一個都是合法的 enum 值，不重複。 */
@@ -212,8 +234,8 @@ function scalarType(value: unknown, path: SourcePath, context: Context): boolean
 				return timeRange(value, path, context, 'instant', 0)
 			break
 		case 'text':
-			if (keys(value, ['type'], ['maxLength']) && (value.maxLength === undefined || (Number.isSafeInteger(value.maxLength) && (value.maxLength as number) > 0)))
-				return true
+			if (keys(value, ['type'], ['maxLength', 'pattern']) && (value.maxLength === undefined || (Number.isSafeInteger(value.maxLength) && (value.maxLength as number) > 0)))
+				return textType(value, path, context)
 			break
 	}
 	return fail(context, 'SHAPE_INVALID', path, `Invalid ${value.type} type`)
@@ -372,6 +394,10 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 			if (keys(value, ['op', 'condition', 'then', 'else'], []))
 				return every([predicate(value.condition, [...path, 'condition'], context, depth + 1, inSum), child(value.then, 'then'), child(value.else, 'else')])
 			break
+		case 'foldCase':
+			if (keys(value, ['op', 'arg', 'letters'], []) && (value.letters === 'ascii' || value.letters === 'unicode'))
+				return child(value.arg, 'arg')
+			break
 		case 'union':
 		case 'intersect':
 		case 'difference':
@@ -436,6 +462,8 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 		return every(value.args.map((arg, index) => predicate(arg, [...path, 'args', index], context, depth + 1, inSum)))
 	if (op === 'not' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return predicate(value.args[0], [...path, 'args', 0], context, depth + 1, inSum)
+	if (op === 'matches' && keys(value, ['op', 'args', 'pattern'], []) && Array.isArray(value.args) && value.args.length === 1)
+		return every([pattern(value.pattern, [...path, 'pattern'], context), expression(value.args[0], 'args', 0)])
 	if (op === 'isEmpty' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return expression(value.args[0], 'args', 0)
 	// 量詞（D467 (3)）：對 list 的每一筆求 `holds`，不能巢狀（D487 (2)）。

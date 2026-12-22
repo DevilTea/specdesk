@@ -8,7 +8,9 @@ import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
+import { matchPattern, patternOf } from './pattern'
 import { digitCount, isLine, NUMBER } from './shape'
+import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 type Value
@@ -55,18 +57,19 @@ function rangeOf(type: NumericExpressionType): Interval {
 	}
 }
 
-/** text 的長度：Unicode code point 的個數（和 JSON Schema 的 `maxLength` 相同）。 */
-function textLength(value: string): number {
-	return [...value].length
-}
-
 /** 精確值寫成十進位字串，去掉結尾的零（比較兩邊的值用）。 */
 function plain(value: Exact): string {
 	const text = format(value, value.scale)
 	return text.includes('.') ? text.replace(/\.?0+$/, '') : text
 }
 
-function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number): Value | ExpressionDiagnostic {
+/** 比對樣式走幾步算 1 個 work（{@link ExpressionLimits} 的 `maxWork`）；運算一次處理很多個字元或數字時都照這個比例扣。 */
+const STEPS_PER_WORK = 32
+
+/** 讀輸入時還可以走幾步樣式的比對：和一次求值的 work 相同，輸入再多、再長也會停。 */
+interface PatternBudget { left: number }
+
+function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number, budget: PatternBudget): Value | ExpressionDiagnostic {
 	switch (type.type) {
 		case 'boolean':
 			return typeof raw === 'boolean' ? { kind: 'boolean', value: raw } : diagnostic('INPUT_INVALID', path, 'Expected a boolean')
@@ -77,6 +80,14 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 				return diagnostic('INPUT_INVALID', path, 'Expected one line of text')
 			if (type.maxLength !== undefined && textLength(raw) > type.maxLength)
 				return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected at most ${type.maxLength} characters`)
+			if (type.pattern !== undefined) {
+				const { matched, steps } = matchPattern(patternOf(type.pattern), raw)
+				budget.left -= steps
+				if (budget.left < 0)
+					return diagnostic('EVALUATION_LIMIT', path, 'Matching the patterns of the inputs exceeded the work limit', 'incomplete')
+				if (!matched)
+					return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected text that matches ${type.pattern}`)
+			}
 			return { kind: 'text', value: raw }
 		case 'set':
 			if (!Array.isArray(raw) || !raw.every(item => typeof item === 'string' && type.values.includes(item)) || new Set(raw).size !== raw.length)
@@ -104,6 +115,7 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 function readInputs(compiled: CompiledExpression, raw: unknown, needed: ReadonlySet<string>): Inputs | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
 	const inputs = new Map<string, Value | readonly Item[]>()
+	const budget: PatternBudget = { left: compiled.limits.maxWork * STEPS_PER_WORK }
 	if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
 		return [diagnostic('INPUT_INVALID', [], 'Expected an object of noun values')]
 	const record = raw as Readonly<Record<string, unknown>>
@@ -119,7 +131,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 		}
 		const value = record[name]
 		if (noun.type.type !== 'list') {
-			const read = scalarInput(value, noun.type as ExpressionScalarType, [name], compiled.limits.maxDigits)
+			const read = scalarInput(value, noun.type as ExpressionScalarType, [name], compiled.limits.maxDigits, budget)
 			if ('code' in read)
 				issues.push(read)
 			else
@@ -152,7 +164,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 					issues.push(diagnostic('INPUT_MISSING', [name, index, field], `Missing field ${field}`))
 					continue
 				}
-				const read = scalarInput((entry as Record<string, unknown>)[field], fieldScalar(compiled.definition, type), [name, index, field], compiled.limits.maxDigits)
+				const read = scalarInput((entry as Record<string, unknown>)[field], fieldScalar(compiled.definition, type), [name, index, field], compiled.limits.maxDigits, budget)
 				if ('code' in read)
 					issues.push(read)
 				else
@@ -305,6 +317,11 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			// 空的總和是 0。
 			return total ?? { kind: 'number', value: { n: 0n, scale: 0 } }
 		}
+		case 'foldCase': {
+			const text = evaluateNode(node.arg, [...path, 'arg'], state, item).value as string
+			tick(state, path, Math.ceil(text.length / STEPS_PER_WORK))
+			return { kind: 'text', value: foldText(text, node.letters) }
+		}
 		case 'union':
 		case 'intersect':
 		case 'difference': {
@@ -392,6 +409,8 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 			const b = members(evaluateNode(predicate.args[1], [...path, 'args', 1], state, item))
 			return [...a].every(value => b.has(value))
 		}
+		case 'matches':
+			return matched(predicate.pattern, evaluateNode(predicate.args[0], [...path, 'args', 0], state, item).value as string, path, state)
 		case 'isEmpty':
 			return members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)).size === 0
 		case 'forall':
@@ -410,12 +429,19 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 	}
 }
 
+/** 整段文字符不符合樣式（D497），依走的步數扣 work。 */
+function matched(pattern: string, text: string, path: SourcePath, state: Evaluator): boolean {
+	const result = matchPattern(patternOf(pattern), text)
+	tick(state, path, Math.ceil(result.steps / STEPS_PER_WORK))
+	return result.matched
+}
+
 function comparison(operator: ExpressionComparisonRecord['operator'], a: Value, b: Value): boolean {
 	if (operator === 'eq')
 		return equal(a, b)
 	if (operator === 'neq')
 		return !equal(a, b)
-	const order = compare(number(a).value, number(b).value)
+	const order = a.kind === 'text' ? compareText(a.value, (b as Extract<Value, { kind: 'text' }>).value) : compare(number(a).value, number(b).value)
 	return operator === 'gt' ? order > 0 : operator === 'gte' ? order >= 0 : operator === 'lt' ? order < 0 : order <= 0
 }
 
@@ -455,8 +481,8 @@ function formulaValue(name: string, state: Evaluator): Value {
 	try {
 		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type as ExpressionScalarType
-		if (!withinType(value, type))
-			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], type.type === 'text' ? `${name} is longer than ${type.maxLength} characters` : `${name} is outside ${rangeText(type as NumericExpressionType)}`))
+		if (!withinType(value, type, ['formulas', name], state))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value, type)))
 		state.formulas.set(name, value)
 		return value
 	}
@@ -581,12 +607,23 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 
 /**
  * 值放不放得進這個型別的範圍；型別檢查已經保證種類、幣別和小數位數，所以只剩數值的範圍（instant 是能寫的範圍）和 text 的
- * `maxLength` 要看。
+ * `maxLength`、`pattern` 要看。
  */
-function withinType(value: Value, type: ExpressionScalarType): boolean {
+function withinType(value: Value, type: ExpressionScalarType, path: SourcePath, state: Evaluator): boolean {
 	if (value.kind === 'text')
-		return type.type !== 'text' || type.maxLength === undefined || textLength(value.value) <= type.maxLength
+		return type.type !== 'text' || (fitsLength(value.value, type.maxLength) && (type.pattern === undefined || matched(type.pattern, value.value, path, state)))
 	return value.kind !== 'number' || !isNumericType(type) || intervalContains(rangeOf(type), plain(value.value))
+}
+
+function fitsLength(text: string, maxLength: number | undefined): boolean {
+	return maxLength === undefined || textLength(text) <= maxLength
+}
+
+/** 公式的值超出宣告的型別時的訊息。 */
+function outsideText(name: string, value: Value, type: ExpressionScalarType): string {
+	if (type.type !== 'text')
+		return `${name} is outside ${rangeText(type as NumericExpressionType)}`
+	return fitsLength(value.value as string, type.maxLength) ? `${name} does not match ${type.pattern}` : `${name} is longer than ${type.maxLength} characters`
 }
 
 /** 一個值寫成輸入的寫法：時間寫 ISO 8601，集合照型別的 `values` 的順序。 */
@@ -637,7 +674,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 			const type = compiled.definition.nouns[noun]!.type
 			if (type.type !== 'list') {
 				const value = evaluateNode(entry as ExpressionNode, at, source)
-				if (!withinType(value, type as ExpressionScalarType))
+				if (!withinType(value, type as ExpressionScalarType, at, source))
 					return outside(at)
 				next.set(noun, value)
 				continue
@@ -648,7 +685,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				const values = { ...item.values }
 				for (const [field, expression] of set) {
 					const value = evaluateNode(expression, [...at, 'set', field], source, item)
-					if (!withinType(value, fieldScalar(compiled.definition, type.fields[field]!)))
+					if (!withinType(value, fieldScalar(compiled.definition, type.fields[field]!), [...at, 'set', field], source))
 						return outside([...at, item.index, field])
 					values[field] = value
 				}
