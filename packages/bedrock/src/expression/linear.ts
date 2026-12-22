@@ -22,7 +22,7 @@ import { canonicalDecimal, ceilUnits, floorUnits, fromUnits } from '../core/latt
 import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
-import { textModel, textUseOf } from './linear-text'
+import { MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
 import { isNumericType, latticeOf, numericBound, numericLiteral, shownNumber, timeOf } from './time'
 
@@ -797,6 +797,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		for (let index = 0; index < count; index++)
 			others.push(otherText())
 	}
+	if (textUse && others.length > MAX_TEXT_MARKERS)
+		throw new Unsupported('budget', [], `The proof relates the patterns, letter case or order of at most ${MAX_TEXT_MARKERS} texts; the nouns it reads have ${others.length}`)
 	if (textUse)
 		texts = textModel({ use: textUse, literals: literalTexts, markers: others, newMarker: otherText, fresh, constraints })
 	for (const name of [...needed].sort()) {

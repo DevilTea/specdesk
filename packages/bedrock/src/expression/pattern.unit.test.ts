@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { describeExpressionPattern } from './index'
 import { matchesPattern, matchPattern, patternOf, patternTexts, patternVariants, readPattern, samePattern, shortestText } from './pattern'
 
-const problem = (source: string): string | undefined => {
+function problem(source: string): string | undefined {
 	const read = readPattern(source)
 	return 'problem' in read ? read.problem : undefined
 }
@@ -34,9 +34,10 @@ describe('patterns over a whole text (D497)', () => {
 			// 產生的文字只比短的：巢狀的重複在 JavaScript 的 RegExp 上會跑到指數時間。
 			for (const value of [...values, ...Object.values(patternTexts(source))
 				.flat()
-				.filter((generated: string) => generated.length <= 8)])
+				.filter((generated: string) => generated.length <= 8)]) {
 				expect(matchesPattern(source, value), `${source} on ${JSON.stringify(value)}`)
 					.toBe(standard.test(value))
+			}
 		}), { numRuns: 800, seed: 498 })
 	}, 30_000)
 
@@ -48,12 +49,14 @@ describe('patterns over a whole text (D497)', () => {
 		['[^@]+@(?<domain>.+)', ['x@y.com'], ['x', '@y']],
 		['a||b', ['', 'a', 'b'], ['ab']],
 	])('%s', (source, matching, failing) => {
-		for (const value of matching)
+		for (const value of matching) {
 			expect(matchesPattern(source, value), value)
 				.toBe(true)
-		for (const value of failing)
+		}
+		for (const value of failing) {
 			expect(matchesPattern(source, value), value)
 				.toBe(false)
+		}
 	})
 
 	it.each([

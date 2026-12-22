@@ -48,10 +48,16 @@ export function textUseOf(compiled: CompiledExpression): TextUse | undefined {
 	return patterns.size + letters.size > 0 || ordered ? { patterns: [...patterns].sort(), letters: [...letters].sort(), ordered } : undefined
 }
 
+/**
+ * 最多幾個 text 變數（list 的每一筆各算一個）：寫法的大小和它的平方成正比，而這麼多筆的主張本來就遠遠超過證明的預算，超過時直接回報
+ * 預算不夠，交給抽樣。
+ */
+export const MAX_TEXT_MARKERS = 100
 /** 標記互相不同的限制是兩兩一組；標記超過這個數時不寫（只會證不出來，不會證錯）。 */
 const MAX_DISTINCT_RANKS = 8
-/** 換回實際的文字最多試幾次。 */
+/** 換回實際的文字最多試幾次，總共最多看幾個候選；用完時每個標記取目前最合的一個。 */
 const ATTEMPTS = 8
+const MAX_TRIED = 20_000
 /** `foldCase` 的性質（結果再換一次不變）對每個標記逐個值寫；標記超過這個數時不寫（只會證不出來，不會證錯）。 */
 const MAX_RELATED_FOLDS = 4
 
@@ -267,6 +273,7 @@ export function textModel(options: {
 				const variable = folds.get(`${letters} ${marker}`)
 				return variable === undefined ? [] : [[letters, all[Number(model[variable]!)]!] as const]
 			})
+			let tried = 0
 			/** 從候選的第 `start` 個開始，每個標記挑最合的一個；`missed` 是合不上的項數。 */
 			const attempt = (start: number): { readonly chosen: ReadonlyMap<string, string>, readonly missed: number } => {
 				const chosen = new Map<string, string>()
@@ -286,7 +293,7 @@ export function textModel(options: {
 						}
 						if (!best || count < best.count)
 							best = { text, count }
-						if (count === 0)
+						if (count === 0 || ++tried >= MAX_TRIED)
 							break
 					}
 					missed += best!.count
@@ -300,6 +307,8 @@ export function textModel(options: {
 			}
 			let result = attempt(0)
 			for (let round = 1; round < ATTEMPTS && result.missed > 0; round++) {
+				if (tried >= MAX_TRIED)
+					break
 				const next = attempt(round * 7 % pool.length)
 				if (next.missed < result.missed)
 					result = next

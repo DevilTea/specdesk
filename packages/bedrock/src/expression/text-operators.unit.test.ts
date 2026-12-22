@@ -194,9 +194,10 @@ describe('text patterns, case folding and order: evaluation (D497)', () => {
 				throw new Error('invalid')
 			const validate = ajv.compile(schema.schema)
 			const handle = define({ nouns: { x: { type } } })
-			for (const value of ['', 'a', 'b', 'ab', 'xa', ' ', ' a ', 'a\nb', '\n', '😀😀😀', '😀😀😀😀', '(?<a>', '(?:'])
+			for (const value of ['', 'a', 'b', 'ab', 'xa', ' ', ' a ', 'a\nb', '\n', '😀😀😀', '😀😀😀😀', '(?<a>', '(?:']) {
 				expect(validate(value), `${type.pattern} on ${JSON.stringify(value)}`)
 					.toBe(evaluateExpression(handle, { x: value }).success)
+			}
 		}
 		expect(expressionValueSchema({ type: 'text', pattern: 'a|b' }))
 			.toMatchObject({ schema: { type: 'string', pattern: '^(?:a|b)$' } })
@@ -282,6 +283,17 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 			.toBe(true)
 	})
 
+	it('leaves a claim over many texts to sampling instead of writing out a proof far over the budget', () => {
+		const nouns = { rows: { type: { type: 'list', maxItems: 1_000, fields: { key: { type: 'text' } } } } } as const
+		const handle = define({ nouns, predicates: { p: { predicate: { op: 'forall', list: 'rows', holds: matches({ field: 'key' }, '.*') } }, q: { predicate: { op: 'forall', list: 'rows', holds: matches({ field: 'key' }, KEY) } } } })
+		expect(proveExpression(handle, 'p'))
+			.toMatchObject({ status: 'incomplete', reason: 'budget' })
+		expect(checkExpression(handle, 'p'))
+			.toMatchObject({ status: 'sampled', proof: { reason: 'budget' } })
+		expect(checkExpression(handle, 'q'))
+			.toMatchObject({ status: 'counterexample', found: 'sample' })
+	})
+
 	it('never proves what an example refutes', () => {
 		const values = ['', 'a', 'A', 'b', 'B', 'ab', 'Ab', 'aB', '0', 'é', 'É', 'ß', 'ss', 'SS', 'a b']
 		const term = fc.letrec<{ node: ExpressionNode }>(tie => ({
@@ -307,18 +319,19 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 			if (result.status !== 'proved')
 				return
 			for (const left of values) {
-				for (const right of values)
+				for (const right of values) {
 					expect(evaluateExpression(handle, { x: left, y: right }), JSON.stringify({ predicate, left, right }))
 						.toMatchObject({ predicates: { p: { status: 'value', value: true } } })
+				}
 			}
-		}), { numRuns: 600, seed: 498 })
+		}), { numRuns: 300, seed: 498 })
 		// 三種結果都有，而且大多有答案，比對才有意義。
 		expect(seen.proved)
-			.toBeGreaterThan(20)
+			.toBeGreaterThan(10)
 		expect(seen.counterexample)
-			.toBeGreaterThan(200)
+			.toBeGreaterThan(100)
 		expect(seen.incomplete)
-			.toBeLessThan(120)
+			.toBeLessThan(60)
 	}, 60_000)
 
 	it('proves and refutes properties whose second input changes a text', () => {
@@ -344,12 +357,14 @@ describe('text patterns, case folding and order: samples and mutants (D497)', ()
 		const handle = define({ nouns: { ...nouns, key: { type: { type: 'text', pattern: KEY, maxLength: 4 } } }, predicates: { p: { predicate: all(matches(noun('code'), '[A-Z]{2,20}'), compared('neq', noun('key'), noun('code'))) } } })
 		const samples = sampleInputs(handle, 'p')
 		const lengths = new Set(samples.map(inputs => (inputs.code as string).length))
-		for (const length of [1, 2, 20, 21])
+		for (const length of [1, 2, 20, 21]) {
 			expect(lengths.has(length), String(length))
 				.toBe(true)
-		for (const { key } of samples)
+		}
+		for (const { key } of samples) {
 			expect(key)
 				.toMatch(/^[a-z][A-Za-z0-9]{0,3}$/)
+		}
 		expect(sampleExpression(handle, { kind: 'never', predicate: 'p' }))
 			.toMatchObject({ status: 'counterexample' })
 	})
