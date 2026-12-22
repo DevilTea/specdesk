@@ -13,7 +13,7 @@ import { HANDOFF_ANALYSIS_ASSUMPTIONS } from '../src/platform/handoff/structured
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
-import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, operationOutcomeGaps, operationOutcomeIncomplete, OUTCOME_TARGETS_INCOMPLETE_CODE, type CoverageReport } from '../src/platform/semantic/coverage'
+import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, OPERATION_INVARIANT_PROOF_ASSUMPTION, operationOutcomeGaps, operationOutcomeIncomplete, OUTCOME_TARGETS_INCOMPLETE_CODE, type CoverageReport } from '../src/platform/semantic/coverage'
 import { examplesOf } from '../src/platform/semantic/examples'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
 import { indexExamplesContext } from '../src/platform/semantic/index-contributors'
@@ -254,9 +254,10 @@ describe('invariants anchored on an operation count as test basis (acceptance 6,
 		const { engine, ids } = await workspace()
 		const report = await computeCoverage(await indexOf(engine))
 		const evidence = invariantEvidence(report, ids['tmp:inv']!)
-		expect(evidence).toEqual([expect.objectContaining({ level: 'examples', operationId: ids['tmp:op'], outcome: await outcomeId(engine, ids['tmp:op']!, 'created') })])
+		// 照 `effect` 證得出（建模擴充第 7 步，D464 (2)、D495）：範圍裡有例子列，層級升到證明，假設多一條前提的說明。
+		expect(evidence).toEqual([expect.objectContaining({ level: 'proved', operationId: ids['tmp:op'], outcome: await outcomeId(engine, ids['tmp:op']!, 'created') })])
 		expect(evidence[0]!.claim).toContain('on 1 example row(s)')
-		expect(evidence[0]!.assumptions).toEqual([INVARIANT_EXAMPLES_ASSUMPTIONS[0]])
+		expect(evidence[0]!.assumptions).toEqual([INVARIANT_EXAMPLES_ASSUMPTIONS[0], OPERATION_INVARIANT_PROOF_ASSUMPTION])
 		expect(report.findings.filter(item => item.nodeId === ids['tmp:inv'] && item.kind !== 'information')).toEqual([])
 	})
 
@@ -492,6 +493,32 @@ describe('PR #296 review: effects, names, Impact and diagnostics', () => {
 		expect(found.map(([level, code, at, path]) => [level, code, at, path.split('/').slice(0, 4).join('/')])).toEqual([['advisory', 'example.effect_conflict', file, '/examples/rows/0']])
 		expect(withoutLifecycleChecks(await validate(engine)).find(item => item.code === 'example.effect_conflict')).toMatchObject({ kind: 'knownContradiction' })
 		expect((await rowStatuses(engine, ids['tmp:s']!))[0]!['after.tokenCount']![0]).toBe('conflict')
+	})
+
+	it('merges the effects on a list noun field by field and compares only the fields both change (D495 (2))', async () => {
+		const map = (set: Readonly<Record<string, unknown>>) => ({ op: 'map', set })
+		const setup = (second: Readonly<Record<string, unknown>>, expected: unknown) => workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:badges', data: noun('badges', { type: 'list', maxItems: 3, fields: [{ key: 'active', type: { type: 'boolean' } }, { key: 'seen', type: { type: 'boolean' } }] }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:mark', data: { key: 'markBadges', title: '標記徽章', outcomes: [outcome('marked', 'success', { changes: ['badges'] })] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fa', data: { parent: 'tmp:f', statement: '標記之後徽章都啟用。', anchors: [{ operationId: 'markBadges', kind: 'effect', outcome: 'marked' }], expression: { effects: [{ outcome: 'marked', set: { badges: map({ active: bool(true) }) } }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fb', data: { parent: 'tmp:f', statement: '標記之後徽章的另一個欄位。', anchors: [{ operationId: 'markBadges', kind: 'effect', outcome: 'marked' }], expression: { effects: [{ outcome: 'marked', set: { badges: map(second) } }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '標記', given: ['有 {{ref:badges}}'], when: ['呼叫 {{ref:markBadges}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:fa'], examples: { inputs: ['badges'], expects: [{ outcome: true }, { after: 'badges' }], rows: [
+				{ title: '一個徽章', source: 'requirement', values: { badges: [{ active: false, seen: false }] }, expect: { outcome: 'marked', 'after.badges': expected } },
+			] } } },
+		])
+		// 兩個 `effect` 改不同的欄位：不比，after 每個欄位取改它的 `effect`。
+		const { engine, ids } = await setup({ seen: bool(true) }, [{ active: true, seen: true }])
+		const codes = ['example.', 'effect.conflict']
+		expect(pick(await validate(engine), codes).filter(item => item[1] !== 'example.invariant_out_of_scope')).toEqual([])
+		expect((await rowStatuses(engine, ids['tmp:s']!))[0]!['after.badges']).toEqual(['consistent', [{ active: true, seen: true }]])
+		// 兩個都改 `active`、值不同：例子列和模型兩邊都報（D482 (2)）。
+		const shared = await setup({ active: bool(false), seen: bool(true) }, [{ active: true, seen: true }])
+		const found = pick(await validate(shared.engine), codes).filter(item => item[1] !== 'example.invariant_out_of_scope')
+		expect(found.map(([, code, file, path]) => [code, file, path.split('/').slice(0, 4).join('/')])).toEqual([
+			['effect.conflict', `semantic/operations/${shared.ids['tmp:mark']}.json`, '/outcomes/0'],
+			['example.effect_conflict', `semantic/scenarios/${shared.ids['tmp:s']}.json`, '/examples/rows/0'],
+		])
+		expect((await rowStatuses(shared.engine, shared.ids['tmp:s']!))[0]!['after.badges']![0]).toBe('conflict')
 	})
 
 	it('keeps the value of a noun no outcome changes even when the outcome cannot be computed (D463 (1))', async () => {

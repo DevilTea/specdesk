@@ -406,3 +406,57 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
 	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions }
 }
+
+/**
+ * 錨在一個操作上的一個來源（一個錨點或一張決定結果的表）對一組輸入給什麼（結論衝突的比對用，D495 (1)）。和例子列的合成同一套規則（`examples-check.ts` 的 `composeOutcome`）：
+ * 來源沒有答案時不算通過；它可能給的失敗結果（`possible`，`any` 是不知道）排在已知的失敗前面時，操作的結果求不出。
+ * - `anchor`：連到 Predicate 的錨點在 Predicate 不成立時給 `outcome`；沒有 `predicate` 的只有文字。`outcome` 不是這個操作的結果（`anchor.outcome_missing`）時沒有 `outcome`。
+ * - `table`：`rows` 是表決定每個結果的方塊，`gaps` 是沒有規則處理的，`contradictions` 是規則互相矛盾的，`infeasible` 是宣告不可能的；都以欄 ID 寫，只留適用這個操作的
+ *   （操作欄拿掉）。缺口照宣告的狀態算，走不到的組合由讀的一方排除。`problem` 是表不合法或分析沒有完成，每一組輸入都沒有答案。
+ */
+export type OutcomeSource = Readonly<{ rule: string; possible: ReadonlySet<string> | 'any' }> & (
+	| Readonly<{ kind: 'anchor'; outcome?: string; predicate?: string }>
+	| Readonly<{ kind: 'table'; table: string; columns: ReadonlyMap<string, Readonly<{ source: ComposedSource; type: ValueType }>>; rows: readonly Readonly<{ outcome: string; boxes: StoredRegion }>[]; gaps: StoredRegion; contradictions: StoredRegion; infeasible: StoredRegion; problem?: string }>
+)
+
+/** 一個操作的每個來源（{@link OutcomeSource}，依 `world.rules()` 和錨點的順序）。 */
+export async function operationOutcomeSources(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<readonly OutcomeSource[]> {
+	const outcomes = new Set((world.operation(operationId)?.outcomes ?? []).map(outcome => outcome.id))
+	const sources: OutcomeSource[] = []
+	for (const contributor of contributorsOf(world, operationId)) {
+		const { rule } = contributor
+		const { rows, analysis, problem } = await ruleTableOf(world, lifecycles, contributor)
+		if (!rows) {
+			for (const { outcome, predicate } of contributor.anchors) {
+				if (outcome === undefined) continue
+				const known = outcomes.has(outcome)
+				sources.push({ kind: 'anchor', rule, possible: known ? new Set([outcome]) : 'any', ...(known ? { outcome } : {}), ...(predicate === undefined ? {} : { predicate }) })
+			}
+			continue
+		}
+		const given = rows.filter(row => row.operations.includes(operationId)).flatMap(row => typeof row.outcome === 'string' ? [row.outcome] : [])
+		const base = { kind: 'table' as const, rule, table: world.decisionTableOf(rule)?.key ?? rule, possible: given.every(outcome => outcomes.has(outcome)) ? new Set(given) : 'any' as const }
+		if (!analysis) {
+			sources.push({ ...base, columns: new Map(), rows: [], gaps: [], contradictions: [], infeasible: [], problem: problem === 'invalid' ? 'is not valid or does not compile (validate reports why)' : 'is too large to analyze' })
+			continue
+		}
+		const { table, view, resolved, source, opColumn, output } = analysis
+		const own = (region: StoredRegion): StoredRegion => region.flatMap((box) => {
+			if (opColumn === undefined || !Object.hasOwn(box, opColumn)) return [box]
+			const cell = box[opColumn]!
+			return (Array.isArray(cell) ? cell : [cell]).includes(operationId) ? [Object.fromEntries(Object.entries(box).filter(([id]) => id !== opColumn))] : []
+		})
+		sources.push({
+			...base,
+			columns: new Map([...resolved].filter(([id]) => id !== opColumn).map(([id, column]) => {
+				const { member } = source.get(id) as Readonly<{ member?: readonly string[] }>
+				return [id, { source: { kind: column.kind, target: column.target, ...(member ? { member } : {}) }, type: column.type }]
+			})),
+			rows: (view.outputs?.[output] ?? []).flatMap(group => group.values.length === 1 && outcomes.has(String(group.values[0])) ? [{ outcome: String(group.values[0]), boxes: own(group.region) }] : []),
+			gaps: own(view.gaps ?? []),
+			contradictions: own((view.contradictions ?? []).flatMap(group => group.region)),
+			infeasible: own((table.infeasible ?? []).map(item => item.when)),
+		})
+	}
+	return sources
+}

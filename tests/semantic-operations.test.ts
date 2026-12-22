@@ -184,7 +184,8 @@ describe('anchors on an operation (acceptance 3)', () => {
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'rule', alias: 'tmp:perm', data: permission() },
 			{ op: 'create', kind: 'rule', alias: 'tmp:fx', data: effect() },
-			{ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: 'token 數不超過上限。', anchors: [{ operationId: 'createToken', kind: 'invariant', outcome: 'created', predicate: 'underLimit' }], expression: { predicates: { underLimit: { title: '沒超過', predicate: { op: 'lte', args: [{ noun: 'tokenCount' }, { noun: 'tokenLimit' }] } } } } } },
+			// 建立之後至少一個 token：照 `effect`（加一）證得出（建模擴充第 7 步，D464 (2)）。「不超過上限」沒有擋住滿了的條件，會是已知矛盾。
+			{ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: '建立之後至少有一個 token。', anchors: [{ operationId: 'createToken', kind: 'invariant', outcome: 'created', predicate: 'hasOne' }], expression: { predicates: { hasOne: { title: '至少一個', predicate: { op: 'gte', args: [{ noun: 'tokenCount' }, { literal: { type: 'integer', value: '1' } }] } } } } } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:text', data: { parent: 'tmp:f', statement: '帳號被停用時不能建立。', anchors: [{ operationId: 'createToken', kind: 'condition', outcome: 'forbidden' }] } },
 		])
 		const outcomes = (await stored(engine, 'operation', ids['tmp:op']!)).outcomes as JsonObject[]

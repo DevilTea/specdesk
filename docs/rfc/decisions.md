@@ -962,6 +962,14 @@
 | --- | --- | --- |
 | D494 | **同一份 Lifecycle 的好幾個事件依序判斷**（補充 D463 (3)、D493 (2)）：一個結果對同一份 Lifecycle 觸發的事件照 `events` 的順序走，第一個在操作之前的快照判斷可不可用，後面的在前一個走完的快照判斷；任何一個不可用，照 D493 (2) 換掉整個結果。不同的 Lifecycle 各自從操作之前的快照判斷。 | [11](domains/11-semantic-spec.md) §2、§6、§7.4 |
 
+## 2026-12-21（owner 在對話中確認結論衝突比對的前提和 list 的單位）
+
+背景：實作 D464 (2) 的結論衝突比對（建模擴充第 7 步）時，「條件都通過」的範圍沒有寫清楚：照字面，錨在失敗結果上的 invariant 永遠不會發生，兩個 `effect` 只在結果不會被選到的輸入上不同也會被報成已知矛盾。兩條 Rule 用 `map` 改同一個 list 名詞的不同欄位時，#296 的例子列整個名詞比，會報 `example.effect_conflict`。Claude 提出選項，owner 確認。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D495 | **結論衝突比對的前提和 list 的單位**（補充 D464 (1)(2)、D361）。(1) **前提是合成選到這個結果的區域**：兩個 `effect` 的比對和 `effect` 之後 invariant 的證明，前提都是 D463 (3) 合成選到這個結果的區域（單一 `success` 是條件都通過；失敗的結果是它是第一個被給出的失敗；好幾個 `success` 是決策表選到它；`source: "environment"` 的結果不受限；`whenUnavailable` 換成的結果併進換到它的區域），invariant 另外加上 before 滿足 invariant；合成求不出時是檢查沒有完成。例子：條件 `balance >= amount`，`debited` 的兩個 `effect` 寫 `balance - amount` 和 `max(0, balance - amount)`，只在不會選到 `debited` 的輸入上不同，不是已知矛盾。(2) **list 名詞以欄位為單位**：同一個結果的好幾個 `effect` 用 `map` 改同一個 list 名詞時，只比兩個都改的欄位；after 的每個欄位取改它的 `effect` 算出的值，沒有 `effect` 改的欄位照抄。例子列的 after 和 `example.effect_conflict`（#296）照這個改。 | [11](domains/11-semantic-spec.md) §2、§7.3、§7.4 |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

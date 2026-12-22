@@ -68,6 +68,9 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   Rule 在這個操作上的錨點連到的 Predicate、condition／permission Rule 的決策表和 `effect` 的 `set` 引用的名詞、定義（{@link exampleRowDependencies}，結果的合成、
  *   after 和錨在操作上的 invariant 都讀它們）。錨點和 `effect` 本身不是依賴圖的節點：錨在這個操作上的 Rule 是被改的資源（或給的 Feature 底下的），而且它在這個操作上的
  *   部分（錨點、`expression.effects`、決策表）和 base 不同時，測這個操作的每一列都受影響；沒有 base 時，測錨在給的 Rule 上的操作的列都受影響。
+ * - **結論衝突的比對**（D464 (2)、D495；21 §5〔推得：D330、D357、D464、D493 (2)、D494、D495〕）：錨在一個操作上的 condition、permission Rule 和它們的決策表、這個操作的
+ *   結果觸發或建立的 Lifecycle（前提照它的可達快照判斷換成哪個結果）、這些表（遞移）的 Lifecycle 欄讀的 Lifecycle，或同一個結果上的 `effect` Rule 改了（或它們讀的 Predicate、決策表、`effect` 引用的值被波及），
+ *   錨在同一個操作、同一個結果上的 invariant 和 `effect` 的 Rule 受影響（{@link conclusionDependents}）。
  * - **效果**（D463）：效果的 `set` 引用的名詞、公式、Predicate 值的語意改變或被波及時，持有效果的 Rule 受影響（relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那一筆效果），
  *   和性質相同。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
@@ -357,6 +360,7 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			result.push({ affected: entry.nodeId, file: entry.file, path: entry.path, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
 		}
 	}
+	result.push(...conclusionDependents(head, headWorld, baseWorld, changedBy, ruleSources))
 	// 持有效果的 Rule（見檔頭「效果」）：效果是終點，只看 head。
 	for (const rule of headWorld.rules()) {
 		if (!rule.file) continue
@@ -492,6 +496,87 @@ function operationPart(data: JsonObject | undefined, operation: string): string 
 	const anchors = (Array.isArray(data.anchors) ? data.anchors : []).filter(anchor => isRecord(anchor) && anchor.operationId === operation).map(anchor => canonicalJsonStringify(anchor)).sort()
 	const expression = isRecord(data.expression) ? data.expression.effects ?? null : null
 	return canonicalJsonStringify({ anchors, effects: expression, table: data.decisionTable ?? null })
+}
+
+/** 一條 Rule 在一個操作上的 condition、permission 部分：那些錨點和決策表（結果的合成讀它們，D463 (3)）。 */
+function compositionPart(data: JsonObject | undefined, operation: string): string {
+	if (!data) return ''
+	const anchors = (Array.isArray(data.anchors) ? data.anchors : []).filter(anchor => isRecord(anchor) && anchor.operationId === operation && (anchor.kind === 'condition' || anchor.kind === 'permission')).map(anchor => canonicalJsonStringify(anchor)).sort()
+	return canonicalJsonStringify({ anchors, table: anchors.length > 0 ? data.decisionTable ?? null : null })
+}
+
+/** 一條 Rule 在一個操作的一個結果上的 `effect` 部分：那些錨點和 `effect`。 */
+function effectPart(data: JsonObject | undefined, operation: string, outcome: string): string {
+	if (!data) return ''
+	const anchors = (Array.isArray(data.anchors) ? data.anchors : []).filter(anchor => isRecord(anchor) && anchor.operationId === operation && anchor.kind === 'effect' && anchor.outcome === outcome).map(anchor => canonicalJsonStringify(anchor)).sort()
+	return canonicalJsonStringify({ anchors, effects: anchors.length > 0 ? ruleEffects(data.expression).filter(effect => effect.outcome === outcome).map(effect => effect.set) : [] })
+}
+
+/**
+ * 這些名詞、定義和決策表讀到的決策表（遞移）的 Lifecycle 欄讀哪些 Lifecycle（11 §7.4「結論衝突的比對」：表的狀態欄只取可達的狀態）。依賴圖不記表的 Lifecycle 欄（{@link tableDependencies}），
+ * 公式和 Predicate 的 `{ state, in }` 才記，所以另外找。
+ */
+function tableLifecycles(world: ExpressionWorld, roots: readonly string[]): readonly string[] {
+	const found = new Set<string>()
+	const seen = new Set<string>()
+	const queue = [...roots]
+	while (queue.length > 0) {
+		const id = queue.pop()!
+		if (seen.has(id)) continue
+		seen.add(id)
+		const table = world.decisionTable(id)
+		if (table) for (const reference of decisionTableReferences(table.table)) if (reference.kind === 'lifecycle') found.add(reference.target)
+		queue.push(...valueDependencies(world, id))
+	}
+	return [...found].sort()
+}
+
+/**
+ * 結論衝突的比對（D464 (2)、D495，`operation-conclusions.ts`；21 §5〔推得：D330、D357、D464、D495〕）：錨在一個操作上的 condition、permission Rule 和它們的決策表
+ * （結果的合成），或同一個結果上的 `effect` Rule 改了（有 base 時那個部分和 base 不同，沒有 base 時是給的 Rule；部分讀到的 Predicate、決策表和 `effect` 引用的值被波及
+ * 也算），錨在同一個操作、同一個結果上的 invariant 和 `effect` 的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）。合成改了時這個操作的每個結果都算。
+ * 被改的 Rule 自己不列。
+ */
+function conclusionDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, changedBy: (id: string) => string | undefined, ruleSources: ReadonlyMap<string, string>): readonly ExpressionDependent[] {
+	const result: ExpressionDependent[] = []
+	for (const [operation, anchored] of operationAnchoredNodes(head)) {
+		const targets = anchored.filter(entry => !entry.deleted && (entry.anchor.kind === 'invariant' || entry.anchor.kind === 'effect') && entry.anchor.outcome !== undefined)
+		if (targets.length === 0) continue
+		const entries = [...operationAnchoredRules(world, operation), ...(base ? operationAnchoredRules(base, operation) : [])]
+		const rules = [...new Set(entries.map(entry => entry.rule))].sort()
+		const changedRule = (part: (data: JsonObject | undefined) => string): string | undefined => {
+			for (const rule of rules) {
+				const source = ruleSources.get(rule)
+				if (source === undefined) continue
+				if (!base || world.ruleDeleted(rule) !== base.ruleDeleted(rule) || part(world.rule(rule)?.data) !== part(base.rule(rule)?.data)) return source
+			}
+			return undefined
+		}
+		const dependencies = operationTestDependencies(world, operation)
+		// 結果觸發、建立的 Lifecycle（head 和 base 的操作都看）：前提照它們的可達快照判斷事件可不可用、換成哪個結果（D493 (2)、D494）。
+		const triggered = [world, ...(base ? [base] : [])].flatMap(side => (side.operation(operation)?.outcomes ?? []).flatMap(outcome => [...(outcome.events ?? []).map(event => event.lifecycleId), ...(outcome.creates === undefined ? [] : [outcome.creates])]))
+		const composed = [...dependencies.tables, ...entries.flatMap(entry => entry.anchors.filter(anchor => (anchor.kind === 'condition' || anchor.kind === 'permission') && anchor.predicate !== undefined).map(anchor => anchor.predicate!))]
+		const composition = changedRule(data => compositionPart(data, operation)) ?? [...composed, ...triggered, ...tableLifecycles(world, composed)].map(changedBy).find(item => item !== undefined)
+		const byOutcome = new Map<string, string | undefined>()
+		const effectChange = (outcome: string): string | undefined => {
+			if (!byOutcome.has(outcome)) {
+				const effects = dependencies.effects.filter(effect => effect.outcome === outcome)
+				byOutcome.set(outcome, changedRule(data => effectPart(data, operation, outcome)) ?? effects.flatMap((effect) => {
+					const read = referencedValues(world, effectReferences(effect))
+					return [...read, ...tableLifecycles(world, read)]
+				}).map(changedBy).find(item => item !== undefined))
+			}
+			return byOutcome.get(outcome)
+		}
+		const seen = new Set<string>()
+		for (const entry of targets) {
+			const source = composition ?? effectChange(entry.anchor.outcome!) ?? (entry.anchor.predicate === undefined ? undefined : tableLifecycles(world, [entry.anchor.predicate]).map(changedBy).find(item => item !== undefined))
+			if (source === undefined || source === entry.nodeId || seen.has(`${entry.nodeId}\u0000${entry.path}`)) continue
+			seen.add(`${entry.nodeId}\u0000${entry.path}`)
+			result.push({ affected: entry.nodeId, file: entry.file, path: entry.path, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
+		}
+	}
+	return result
 }
 
 /** 錨點的識別（D383）：Rule 和錨點的內容，不含它在 `anchors` 裡的位置。 */

@@ -25,6 +25,7 @@ import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences } from './operation'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
+import { effectConflictFindings, invariantProofFindings } from './operation-conclusions'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
@@ -307,6 +308,8 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of await operationCompositionFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)，`operation-lifecycle.ts`）：讀事件的 Lifecycle（結構性引用，只看幾個資源的驗證照樣讀得到）。
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`）：證明和抽樣，和公式的抽樣共用一次 validate 的預算。
+		for (const finding of await effectConflictFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -353,6 +356,11 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		for (const finding of effectCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
 		for (const finding of ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
+	}
+	// 錨在操作上的 invariant 在結果的 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`）：讀錨在同一個操作上的 Rule（{@link SEMANTIC_INDEX_CONTRIBUTORS}
+	// 的 `targetReferrerKinds`）。已刪除的 Rule 不證。
+	if (!deleted && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
+		for (const finding of await invariantProofFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -807,7 +815,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
 		// 操作也是引用方（D463 (4)）：Lifecycle 的條件事件、Rule 的事件錨點和 `eventPath` 經過的事件要知道哪些操作觸發它。
 		...(kind === 'rule' || kind === 'operation' ? { referrerSource: true } : {}),
-		...(kind === 'rule' ? { targetReferrerKinds: { [ANCHOR_RELATION]: ['operation'] } } : {}),
+		// 錨在操作上的 invariant 的證明（D464 (2)、D495）：讀錨在同一個操作上的其他 Rule（結果的合成和 `effect`），和操作的結果觸發、建立的 Lifecycle。
+		...(kind === 'rule' ? { targetReferrerKinds: { [ANCHOR_RELATION]: ['operation'], [ANCHOR_OPERATION_RELATION]: ['rule'] }, targetReferences: { [ANCHOR_OPERATION_RELATION]: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] } } : {}),
 		// 操作的結果的合成（D463 (3)）：要讀錨在它上面的 Rule，和那些 Rule 的決策表讀到的定義。
 		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),

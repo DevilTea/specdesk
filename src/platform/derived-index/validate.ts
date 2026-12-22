@@ -1,6 +1,8 @@
+import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { stableFindingPath } from '../reviews/decision-binding'
 import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel } from './index'
+import { sha256Digest } from './snapshot'
 
 /**
  * `validate`（P1-04、F-01；21 §4、20 §7、22 §3，D110、D58、D321）：在衍生索引上做確定性的結構檢查，回傳每一個問題和它的等級。
@@ -181,25 +183,52 @@ export function diagnosticMatchKey(item: ValidationDiagnostic): string {
 	return [item.level, item.code, item.file ?? '', item.path, item.node ?? '', item.target ?? ''].join('\u0000')
 }
 
+const OUTCOME_POSITION = /^\/outcomes\/(\d+)(\/.*)?$/u
+
 /**
- * {@link diagnosticMatchKey} 在一份索引上的版本（D483 (2)）：位置裡例子表的列索引換成那一列的 ID 再比（`stableFindingPath`，和豁免的 finding 同一種
- * 寫法），在不符的列前面插一列不會讓同一筆變成新的。診斷本身的 `path` 不變。找不到列 ID 時照原本的位置比。merge（新造成的已知矛盾）、
- * `validate_change_set` 和交接的 `preExisting`（D459）都用這一個，兩邊各用自己的索引。
+ * 一份索引上診斷位置不隨順序改變的寫法（D483 (2)，比照它推得）：例子表的列索引換成那一列的 ID（`stableFindingPath`，和豁免的 finding 同一種寫法）、Rule 的錨點換成
+ * 錨點內容的 digest（和豁免相同，`handoff/waivers.ts`）、操作的結果（`/outcomes/<i>`）換成結果的 ID。找不到時照原本的位置。
  */
-export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiagnostic) => string {
-	const rows = new Map<string, readonly (string | undefined)[]>()
-	const rowsOf = (node: string): readonly (string | undefined)[] => {
-		let found = rows.get(node)
+export function stablePathIn(index: DerivedIndex): (node: string, path: string) => string {
+	const resources = new Map<string, Readonly<Record<string, unknown>>>()
+	for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource.data)
+	const listOf = (node: string, field: string): readonly unknown[] => {
+		const data = resources.get(node)
+		const value = field === 'rows' ? (isRecord(data?.examples) ? data.examples.rows : undefined) : data?.[field]
+		return Array.isArray(value) ? value : []
+	}
+	const cached = new Map<string, readonly (string | undefined)[]>()
+	const ids = (node: string, field: 'rows' | 'anchors' | 'outcomes'): readonly (string | undefined)[] => {
+		const key = `${node}\u0000${field}`
+		let found = cached.get(key)
 		if (!found) {
-			const examples = index.resources.find(resource => resource.id === node)?.data.examples
-			const list = isRecord(examples) && Array.isArray(examples.rows) ? examples.rows : []
-			rows.set(node, found = list.map(row => isRecord(row) && typeof row.id === 'string' ? row.id : undefined))
+			const list = listOf(node, field)
+			cached.set(key, found = field === 'anchors'
+				? list.map(anchor => isRecord(anchor) ? sha256Digest(canonicalJsonBytes(anchor)) : undefined)
+				: list.map(item => isRecord(item) && typeof item.id === 'string' ? item.id : undefined))
 		}
 		return found
 	}
+	return (node, path) => {
+		const outcome = OUTCOME_POSITION.exec(path)
+		if (outcome) {
+			const id = ids(node, 'outcomes')[Number(outcome[1])]
+			return id === undefined ? path : `/outcomes/${id}${outcome[2] ?? ''}`
+		}
+		return stableFindingPath(path, position => ids(node, 'rows')[position], position => ids(node, 'anchors')[position])
+	}
+}
+
+/**
+ * {@link diagnosticMatchKey} 在一份索引上的版本（D483 (2)）：位置換成不隨順序改變的寫法再比（{@link stablePathIn}：例子列換成列 ID、錨點換成內容的 digest、
+ * 操作的結果換成結果 ID），在不符的列前面插一列、在前面插一個結果不會讓同一筆變成新的。診斷本身的 `path` 不變。merge（新造成的已知矛盾）、
+ * `validate_change_set` 和交接的 `preExisting`（D459）都用這一個，兩邊各用自己的索引。
+ */
+export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiagnostic) => string {
+	const stable = stablePathIn(index)
 	return (item) => {
 		const node = item.node
-		return node === undefined ? diagnosticMatchKey(item) : diagnosticMatchKey({ ...item, path: stableFindingPath(item.path, position => rowsOf(node)[position]) })
+		return node === undefined ? diagnosticMatchKey(item) : diagnosticMatchKey({ ...item, path: stable(node, item.path) })
 	}
 }
 
