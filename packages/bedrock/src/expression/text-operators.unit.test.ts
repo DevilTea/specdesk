@@ -2,7 +2,8 @@ import type { ExpressionDefinition, ExpressionNode, ExpressionPredicate, Validat
 import Ajv from 'ajv/dist/2020'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, defineExpression, evaluateExpression, evaluateExpressionProperty, EXPRESSION_UNICODE_VERSION, expressionValueSchema, generateExpressionMutants, proveExpression, sampleExpression } from './index'
+import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, defineExpression, evaluateExpression, evaluateExpressionProperty, EXPRESSION_UNICODE_VERSION, expressionValueSchema, findExpressionBoundaryInputs, generateExpressionMutants, proveExpression, sampleExpression } from './index'
+import { spend } from './pattern'
 import { sampleInputs } from './sampling'
 import { compareText, foldText } from './text'
 
@@ -221,6 +222,8 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 		['order is total', any(compared('lt', x, y), compared('eq', x, y), compared('gt', x, y))],
 		['neither before nor after is equal', implies(all(compared('lte', x, y), compared('gte', x, y)), compared('eq', x, y))],
 		['literals are in code point order', implies(all(compared('lt', x, text('B')), compared('gt', y, text('a'))), compared('lt', x, y))],
+		// `Ａ`（U+FF21）的碼位比 `😀`（U+1F600）小，但 UTF-16 的第一個單元比較大。
+		['literals outside the BMP come after the ones inside', implies(compared('gt', x, text('😀')), compared('gt', x, text('Ａ')))],
 	])('proves: %s', (_, predicate) => {
 		expect(proof(predicate))
 			.toMatchObject({ status: 'proved' })
@@ -266,6 +269,39 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 		}
 		expect(analyzeExpressionRanges(handle))
 			.toMatchObject({ success: true, predicates: { typed: { mayBeTrue: true, mayBeFalse: false } } })
+	})
+
+	it('forgets the pattern of a text after folding its case', () => {
+		const handle = define({
+			nouns: { code: { type: { type: 'text', pattern: '[A-Z]+' } } },
+			formulas: { folded: { type: { type: 'text', pattern: '[A-Z]+' }, expression: fold(noun('code')) } },
+			predicates: { p: { predicate: matches(fold(noun('code')), '[A-Z]+') } },
+		})
+		expect(analyzeExpressionRanges(handle))
+			.toMatchObject({ success: true, predicates: { p: { mayBeTrue: true, mayBeFalse: true } } })
+		for (const claim of ['p', { kind: 'range', formula: 'folded' }] as const) {
+			expect(checkExpression(handle, claim), JSON.stringify(claim))
+				.toMatchObject({ status: 'counterexample' })
+		}
+	})
+
+	it('knows that the Unicode folding can make a text longer', () => {
+		const handle = (name: number, formula: number, letters: 'ascii' | 'unicode' = 'unicode') => define({
+			nouns: { name: { type: { type: 'text', maxLength: name } } },
+			formulas: { folded: { type: { type: 'text', maxLength: formula }, expression: fold(noun('name'), letters) } },
+		})
+		const claim = { kind: 'range', formula: 'folded' } as const
+		// `ß` 換成 `ss`；一個字元最多變成三個（`ΐ`）。證明和抽樣各自都找得到。
+		for (const [name, formula] of [[10, 10], [10, 25], [4, 11], [1, 1]] as const) {
+			for (const result of [proveExpression(handle(name, formula), claim), sampleExpression(handle(name, formula), claim)]) {
+				expect(result, `${name} into ${formula}`)
+					.toMatchObject({ status: 'counterexample' })
+			}
+		}
+		expect(checkExpression(handle(10, 30), claim))
+			.toMatchObject({ status: 'sampled' })
+		expect(proveExpression(handle(10, 10, 'ascii'), claim))
+			.toMatchObject({ status: 'proved' })
 	})
 
 	it('proves claims over a list and gives legal counterexamples', () => {
@@ -353,6 +389,90 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 
 describe('text patterns, case folding and order: samples and mutants (D497)', () => {
 	const nouns = { code: { type: { type: 'text', maxLength: 30 } }, taken: { type: { type: 'text' } } } as const
+
+	// 每比對一段文字要走 10 萬步以上的樣式；步數的上限固定，結果和機器多快無關。
+	const HEAVY = `${'.{0,100}'.repeat(5)}${'.{100}'.repeat(5)}`
+
+	it('says that a check did not finish when matching its patterns takes too many steps', () => {
+		const handle = define({
+			nouns: { x: { type: { type: 'text' } }, y: { type: { type: 'text', pattern: HEAVY } } },
+			formulas: { f: { type: { type: 'text', pattern: HEAVY }, expression: { op: 'if', condition: matches(fold(noun('x')), HEAVY), then: fold(noun('x')), else: noun('y') } } },
+		})
+		const claim = { kind: 'defined', formula: 'f' } as const
+		const sampled = sampleExpression(handle, claim)
+		expect(sampled)
+			.toMatchObject({ status: 'incomplete', reason: 'budget', diagnostics: [{ code: 'SAMPLE_LIMIT', severity: 'incomplete', path: ['formulas', 'f'] }] })
+		// 檢查了幾個就寫幾個，沒有算進沒做完的那一個。
+		const { counts, diagnostics } = sampled as Extract<typeof sampled, { status: 'incomplete' }>
+		expect(counts!.samples)
+			.toBeGreaterThan(0)
+		expect(counts!.samples)
+			.toBeLessThan(200)
+		expect(diagnostics[0]!.message)
+			.toBe(`Matching the patterns took more than 10000000 steps, so only ${counts!.samples} of 200 samples were checked`)
+		expect(sampleExpression(handle, claim))
+			.toEqual(sampled)
+		expect(checkExpression(handle, claim))
+			.toMatchObject({ status: 'incomplete', reason: 'budget', proof: { reason: 'budget' } })
+		// 用完之前找到的反例照樣回報；縮小有自己的一份，也會用完。
+		expect(sampleExpression(handle, { kind: 'range', formula: 'f' }, { samples: 1 }))
+			.toMatchObject({ status: 'passed' })
+		expect(sampleExpression(define({ nouns: { y: { type: { type: 'text', pattern: HEAVY } } }, predicates: { p: { predicate: matches(noun('y'), 'a') } } }), 'p'))
+			.toMatchObject({ status: 'counterexample' })
+	}, 60_000)
+
+	it('does not decide a literal it has no steps left to match', () => {
+		const literal = (length: number): ExpressionNode => text('a'.repeat(length))
+		const handle = define({ nouns: { x: TEXTS.x! }, predicates: {
+			// 600 個字元符合 HEAVY，但比完要一百萬步以上：區間分析不知道，不能當成不符合。
+			fits: { predicate: matches(literal(600), HEAVY) },
+			many: { predicate: any(not(matches(noun('x'), HEAVY)), ...[600, 700, 800, 900].map(length => compared('eq', noun('x'), literal(length)))) },
+		} })
+		expect(analyzeExpressionRanges(handle))
+			.toMatchObject({ success: true, predicates: { fits: { mayBeTrue: true, mayBeFalse: true } } })
+		expect(proveExpression(handle, { kind: 'never', predicate: 'fits' }).status)
+			.not
+			.toBe('proved')
+		expect(evaluateExpression(handle, { x: '' }, { predicates: ['fits'] }))
+			.toMatchObject({ predicates: { fits: { status: 'value', value: true } } })
+		expect(proveExpression(handle, 'many'))
+			.toMatchObject({ status: 'incomplete', reason: 'budget', diagnostics: [{ code: 'PROOF_LIMIT', message: 'Matching the texts of the definition against its patterns took more than 2000000 steps' }] })
+	}, 60_000)
+
+	it('leaves what it has no steps left for unknown: mutants, branches and boundaries', () => {
+		const wide = Array.from({ length: 60 })
+			.fill('.{0,8}')
+			.join('') + '.{100}'.repeat(9)
+		const handle = define({
+			nouns: { x: { type: { type: 'text', pattern: wide } }, n: { type: { type: 'integer' } } },
+			formulas: { size: { type: { type: 'integer' }, expression: { op: 'if', condition: all(matches(noun('x'), wide), compared('gt', noun('n'), { op: 'mul', args: [noun('n'), noun('n')] })), then: noun('n'), else: { literal: { type: 'integer', value: '0' } } } } },
+		})
+		/** 做一件事，看比對樣式總共走了幾步。 */
+		const measured = <T>(run: () => T): { result: T, steps: number } => {
+			const budget = { left: Number.MAX_SAFE_INTEGER }
+			const result = spend(budget, run)!
+			return { result, steps: Number.MAX_SAFE_INTEGER - budget.left }
+		}
+		const { result: assessed, steps } = measured(() => assessExpressionMutants(handle, [{ inputs: { x: 'a'.repeat(900), n: '1' }, formulas: { size: '0' } }], { limit: 60 }))
+		expect(steps)
+			.toBeLessThan(120_000_000)
+		expect(assessed)
+			.toMatchObject({ success: true, status: 'incomplete' })
+		const unknown = assessed.success ? assessed.results.filter(result => result.verdict === 'unknown') : []
+		expect(unknown.at(-1))
+			.toMatchObject({ reason: 'budget', diagnostics: [{ code: 'SAMPLE_LIMIT', message: 'Matching the patterns ran out of steps before this mutant was assessed' }] })
+		const branches = measured(() => analyzeExpressionBranches(handle))
+		expect(branches.result)
+			.toMatchObject({ success: true, branches: [{ branch: 'then', status: 'unknown' }, { branch: 'else', status: 'reached' }] })
+		expect(branches.steps)
+			.toBeLessThan(30_000_000)
+		const path = ['formulas', 'size', 'expression', 'condition', 'args', 1]
+		const boundaries = measured(() => findExpressionBoundaryInputs(handle, [{ path, step: 1 }, { path, step: 0 }]))
+		expect(boundaries.result)
+			.toMatchObject({ success: true, points: [{ status: 'unknown' }, { status: 'found' }] })
+		expect(boundaries.steps)
+			.toBeLessThan(40_000_000)
+	}, 60_000)
 
 	it('samples texts that match and that miss by one, and only legal values of a typed noun', () => {
 		const handle = define({ nouns: { ...nouns, key: { type: { type: 'text', pattern: KEY, maxLength: 4 } } }, predicates: { p: { predicate: all(matches(noun('code'), '[A-Z]{2,20}'), compared('neq', noun('key'), noun('code'))) } } })
@@ -472,6 +592,26 @@ describe('text longer than a formula declares (D467, D484)', () => {
 			.toEqual({ status: 'proved', method: 'linear' })
 	})
 
+	it('still asks whether the formula itself fits when the budget is small, and keeps the counterexample of the wider search', () => {
+		const handle = define({
+			nouns: { note: base.note, two: { type: { type: 'text', maxLength: 2 } } },
+			formulas: { f: { type: { type: 'text', maxLength: 3 }, expression: noun('note') }, g: { type: { type: 'text', maxLength: 1 }, expression: noun('two') } },
+			predicates: { p: { predicate: compared('eq', { formula: 'f' }, noun('two')) } },
+		})
+		for (const maxCases of [1, 2, 3, 5]) {
+			for (const claim of [{ kind: 'range', formula: 'g' }, { kind: 'range', formula: 'g', assume: 'p' }] as const) {
+				expect(proveExpression(handle, claim, { limits: { maxCases } }).status, JSON.stringify({ maxCases, claim }))
+					.not
+					.toBe('proved')
+			}
+		}
+		// 第一次的寫法用完預算，比較寬的找到的輸入由求值器確認過，就是反例。
+		expect(proveExpression(handle, { kind: 'never', predicate: 'p' }, { limits: { maxCases: 2 } }))
+			.toMatchObject({ status: 'counterexample', method: 'linear' })
+		expect(proveExpression(handle, { kind: 'always', predicate: 'p' }, { limits: { maxCases: 5 } }))
+			.toMatchObject({ status: 'counterexample', method: 'linear' })
+	})
+
 	it('samples texts at the limit when the claim cannot be proved', () => {
 		const handle = define({
 			nouns: { ...base, rows: { type: { type: 'list', fields: { t: { type: 'text' } } } } },
@@ -535,12 +675,16 @@ describe('text longer than a formula declares (D467, D484)', () => {
 				return item.status === 'failed' && (claim === 'defined' || item.diagnostic.path[1] === 'g')
 			})
 			const claims = { always: { kind: 'always', predicate: 'p' }, never: { kind: 'never', predicate: 'p' }, defined: { kind: 'defined', predicate: 'p' }, range: { kind: 'range', formula: 'g' }, assumed: { kind: 'range', formula: 'g', assume: 'p' }, property: { kind: 'property', property: 'w' } } as const
-			for (const [name, claim] of Object.entries(claims)) {
-				const result = proveExpression(handle, claim, { limits })
-				seen[result.status]++
-				if (result.status === 'proved') {
-					expect(refuted(name), JSON.stringify({ name, x, y, f, g, first, second, held }))
-						.toBe(false)
+			// 預算很小的那幾次會改用比較寬的寫法再找（見 `solveGoal`），那條路也不能證錯。
+			for (const maxCases of [limits.maxCases, 2, 5]) {
+				for (const [name, claim] of Object.entries(claims)) {
+					const result = proveExpression(handle, claim, { limits: { ...limits, maxCases } })
+					if (maxCases === limits.maxCases)
+						seen[result.status]++
+					if (result.status === 'proved') {
+						expect(refuted(name), JSON.stringify({ maxCases, name, x, y, f, g, first, second, held }))
+							.toBe(false)
+					}
 				}
 			}
 		}), { numRuns: 150, seed: 484 })

@@ -10,6 +10,7 @@
 //    找到的輸入用求值器確認之後是存活，證不出來是不知道。
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { StepBudget } from './pattern'
 import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
 import type { ExpressionSamplingOptions } from './sampling'
@@ -18,7 +19,7 @@ import { compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileExpression, defineExpression, diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
-import { patternVariants, samePattern } from './pattern'
+import { patternVariants, samePattern, spend } from './pattern'
 import { claimNouns, defaultInput, rangesOf, readProofLimits, solveGoal } from './proof'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
@@ -85,7 +86,8 @@ export interface ExpressionMutantWitness {
  * - `equivalent`：原本求得出值的每一組輸入，mutant 都求得出同一個值，沒有向量抓得到；不算存活。`method` 是證明的方法。
  * - `survived`：沒有向量抓到。`witness` 是一組分得出兩邊的輸入（可以補成向量），`found` 是抽樣找到的還是證明層找到的，
  *   `minimal` 是它有沒有縮到局部最小。
- * - `unknown`：沒有向量抓到，抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。
+ * - `unknown`：沒有向量抓到，抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。比對樣式的步數
+ *   在輪到它之前就用完時也是（`reason` 是 `budget`）。
  */
 export type ExpressionMutantVerdict
 	= | { verdict: 'killed', vector: number }
@@ -251,8 +253,15 @@ interface Candidate {
 	readonly handle: ValidatedExpressionDefinition
 }
 
+/** 找出改了也沒差的樣式時，全部的位置總共最多走幾步；用完之後一律當成有差。 */
+const MAX_VARIANT_STEPS = 5_000_000
+/** 判斷一個 mutant 時求值和縮小最多比對幾步樣式，和一次判斷的全部 mutant 總共最多幾步。 */
+const MAX_MUTANT_STEPS = 5_000_000
+const MAX_ASSESSMENT_STEPS = 50_000_000
+
 /** 一處的每一種改法；改了之後通不過定義檢查的（例如超過位數的上限）不產生。 */
 function* candidatesOf(compiled: CompiledExpression, within: Within): Generator<Candidate> {
+	const comparing: StepBudget = { left: MAX_VARIANT_STEPS }
 	for (const site of sitesOf(compiled, within)) {
 		const changes: (ExpressionMutantChange & { replacement: ExpressionNode | ExpressionPredicate })[] = []
 		if (site.literal) {
@@ -264,7 +273,7 @@ function* candidatesOf(compiled: CompiledExpression, within: Within): Generator<
 		else if (site.matches) {
 			// 改了之後符合的文字完全相同的（例如 `(?:a*)*` 裡面的 `*` 改成 `+`）不產生：沒有輸入分得出來。
 			for (const after of patternVariants(site.matches.pattern)) {
-				if (samePattern(site.matches.pattern, after) !== true)
+				if (samePattern(site.matches.pattern, after, comparing) !== true)
 					changes.push({ change: 'pattern', before: site.matches.pattern, after, replacement: { ...site.matches, pattern: after } })
 			}
 		}
@@ -538,9 +547,14 @@ export function assessExpressionMutants(handle: ValidatedExpressionDefinition, v
 		return { success: false, diagnostics: [read] }
 	const analysis = rangesOf(compiled, 'refined')
 	const { candidates, truncated } = limited(compiled, limit, read.within)
+	let left = MAX_ASSESSMENT_STEPS
 	const results = candidates.map((candidate) => {
 		const { definition: _definition, ...mutant } = candidate.mutant
-		return { ...verdictOf(handle, compiled, candidate, usable, analysis, sampling, limits), mutant }
+		const share = Math.min(left, MAX_MUTANT_STEPS)
+		const steps: StepBudget = { left: share }
+		const verdict = verdictOf(handle, compiled, candidate, usable, analysis, sampling, limits, steps)
+		left -= share - steps.left
+		return { ...verdict, mutant }
 	})
 	return { success: true, status: results.some(result => result.verdict === 'unknown') ? 'incomplete' : 'complete', truncated, results }
 }
@@ -554,13 +568,21 @@ function verdictOf(
 	analysis: RangeAnalysis,
 	sampling: ExpressionSamplingOptions,
 	limits: ExpressionProofLimits,
+	steps: StepBudget,
 ): ExpressionMutantVerdict {
 	const { site } = candidate
-	const killer = usable.find(([, vector]) => !consistent(candidate.handle, vector))
-	if (killer)
-		return { verdict: 'killed', vector: killer[0] }
+	const unfinished: ExpressionMutantVerdict = { verdict: 'unknown', reason: 'budget', diagnostics: [diagnostic('SAMPLE_LIMIT', site.path, 'Matching the patterns ran out of steps before this mutant was assessed', 'incomplete')] }
+	for (const [index, vector] of usable) {
+		const kept = spend(steps, () => consistent(candidate.handle, vector))
+		if (kept === undefined)
+			return unfinished
+		if (!kept)
+			return { verdict: 'killed', vector: index }
+	}
 	if (unobservable(analysis, candidate))
 		return { verdict: 'equivalent', method: 'interval' }
+	if (steps.left === 0)
+		return unfinished
 	const target = { kind: 'defined' as const, ...(site.kind === 'formulas' ? { formula: site.owner } : { predicate: site.owner }) }
 	const request = { formulas: site.kind === 'formulas' ? [site.owner] : [], predicates: site.kind === 'predicates' ? [site.owner] : [] }
 	/** 原本求得出值，而 mutant 求不出或值不同時，回傳兩邊的結果。 */
@@ -576,14 +598,18 @@ function verdictOf(
 	}
 	const survived = (found: 'sample' | 'proof', start: ExpressionInputs): ExpressionMutantVerdict => {
 		// mutant 的定義裡有改過的字面值，縮小時用它的門檻。
-		const { inputs, minimal } = shrinkInputs(getCompiled(candidate.handle)!, target, start, item => compared(item) !== undefined, sampling)
+		const { inputs, minimal } = shrinkInputs(getCompiled(candidate.handle)!, target, start, item => compared(item) !== undefined, sampling, steps)
 		return { verdict: 'survived', found, witness: { inputs, [site.kind === 'formulas' ? 'formula' : 'predicate']: site.owner, ...compared(inputs)! }, minimal }
 	}
 	// 從 mutant 的定義抽樣：改過的字面值和它兩側的格點都在候選值裡。
 	const stream = inputStream(getCompiled(candidate.handle)!, target, sampling)
 	for (let count = 0; count < stream.samples; count++) {
 		const inputs = stream.next()
-		if (compared(inputs))
+		const found = spend(steps, () => ({ different: compared(inputs) !== undefined }))
+		// 比對樣式的步數用完時不再抽樣，問證明層。
+		if (!found)
+			break
+		if (found.different)
 			return survived('sample', inputs)
 	}
 	const goals = goalsOf(compiled, candidate)

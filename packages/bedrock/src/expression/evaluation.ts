@@ -2,13 +2,14 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
 import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
-import { matchPattern, patternOf } from './pattern'
+import { matchPattern, patternOf, spend } from './pattern'
 import { digitCount, isLine, NUMBER } from './shape'
 import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -66,10 +67,7 @@ function plain(value: Exact): string {
 /** 比對樣式走幾步算 1 個 work（{@link ExpressionLimits} 的 `maxWork`）；運算一次處理很多個字元或數字時都照這個比例扣。 */
 const STEPS_PER_WORK = 32
 
-/** 讀輸入時還可以走幾步樣式的比對：和一次求值的 work 相同，輸入再多、再長也會停。 */
-interface PatternBudget { left: number }
-
-function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number, budget: PatternBudget): Value | ExpressionDiagnostic {
+function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number, budget: StepBudget): Value | ExpressionDiagnostic {
 	switch (type.type) {
 		case 'boolean':
 			return typeof raw === 'boolean' ? { kind: 'boolean', value: raw } : diagnostic('INPUT_INVALID', path, 'Expected a boolean')
@@ -81,11 +79,10 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 			if (type.maxLength !== undefined && textLength(raw) > type.maxLength)
 				return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected at most ${type.maxLength} characters`)
 			if (type.pattern !== undefined) {
-				const { matched, steps } = matchPattern(patternOf(type.pattern), raw)
-				budget.left -= steps
-				if (budget.left < 0)
+				const result = spend(budget, () => matchPattern(patternOf(type.pattern!), raw))
+				if (!result)
 					return diagnostic('EVALUATION_LIMIT', path, 'Matching the patterns of the inputs exceeded the work limit', 'incomplete')
-				if (!matched)
+				if (!result.matched)
 					return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected text that matches ${type.pattern}`)
 			}
 			return { kind: 'text', value: raw }
@@ -115,7 +112,8 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 function readInputs(compiled: CompiledExpression, raw: unknown, needed: ReadonlySet<string>): Inputs | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
 	const inputs = new Map<string, Value | readonly Item[]>()
-	const budget: PatternBudget = { left: compiled.limits.maxWork * STEPS_PER_WORK }
+	// 讀輸入時比對樣式的步數和一次求值的 work 相同，輸入再多、再長也會停。
+	const budget: StepBudget = { left: compiled.limits.maxWork * STEPS_PER_WORK }
 	if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
 		return [diagnostic('INPUT_INVALID', [], 'Expected an object of noun values')]
 	const record = raw as Readonly<Record<string, unknown>>
@@ -431,9 +429,11 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 
 /** 整段文字符不符合樣式（D497），依走的步數扣 work。 */
 function matched(pattern: string, text: string, path: SourcePath, state: Evaluator): boolean {
-	const result = matchPattern(patternOf(pattern), text)
-	tick(state, path, Math.ceil(result.steps / STEPS_PER_WORK))
-	return result.matched
+	const { maxWork } = state.compiled.limits
+	const result = spend({ left: (maxWork - state.work) * STEPS_PER_WORK }, () => matchPattern(patternOf(pattern), text))
+	// 剩下的 work 不夠比完時，一樣是超過上限。
+	tick(state, path, result ? Math.ceil(result.steps / STEPS_PER_WORK) : maxWork + 1)
+	return result!.matched
 }
 
 function comparison(operator: ExpressionComparisonRecord['operator'], a: Value, b: Value): boolean {

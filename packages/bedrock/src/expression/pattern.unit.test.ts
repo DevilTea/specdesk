@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { describeExpressionPattern } from './index'
-import { matchesPattern, matchPattern, patternOf, patternTexts, patternVariants, readPattern, samePattern, shortestText } from './pattern'
+import { limitedMatcher, matchesPattern, matchPattern, patternOf, patternTexts, patternVariants, readPattern, samePattern, shortestText, spend } from './pattern'
 
 function problem(source: string): string | undefined {
 	const read = readPattern(source)
@@ -168,6 +168,92 @@ describe('patterns over a whole text (D497)', () => {
 		expect(samePattern('(?:.?a){90}.*', '(?:.?a){90}.+'))
 			.toBeUndefined()
 	}, 30_000)
+
+	it('leaves out a change that makes the pattern too large', () => {
+		// 剛好 2,000 步：次數多一次就收不下，少一次的才列。
+		expect(patternVariants('(?:a{20}){100}'))
+			.toEqual(['(?:a{20}){99}', '(?:a{19}){100}'])
+		const label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+		const largest = `${label}(?:\\.${label}){1,8}`
+		expect(readPattern(largest))
+			.toHaveProperty('program')
+		const variants = patternVariants(largest)
+		expect(variants.length)
+			.toBeGreaterThan(5)
+		for (const variant of variants) {
+			expect(readPattern(variant), variant)
+				.toHaveProperty('program')
+			expect(() => samePattern(largest, variant))
+				.not
+				.toThrow()
+		}
+	}, 30_000)
+
+	it('stops after a fixed number of steps, whatever the pattern', () => {
+		const heavy = '.{0,100}.{0,100}.{100}.{100}'
+		const cost = matchPattern(patternOf(heavy), 'a'.repeat(300)).steps
+		expect(cost)
+			.toBeGreaterThan(100_000)
+		const budget = { left: cost + 10 }
+		expect(spend(budget, () => matchesPattern(heavy, 'a'.repeat(300))))
+			.toBe(true)
+		expect(budget.left)
+			.toBe(10)
+		// 用完就停，之後的都不做；例外不會跑到外面。
+		expect(spend(budget, () => matchesPattern(heavy, 'a'.repeat(300))))
+			.toBeUndefined()
+		expect(budget.left)
+			.toBe(0)
+		expect(spend(budget, () => matchesPattern('a', 'a')))
+			.toBeUndefined()
+		// 外面那一層先用完時，裡面的不當成自己用完。
+		const [outer, inner] = [{ left: 100 }, { left: 1_000 }]
+		expect(spend(outer, () => spend(inner, () => matchesPattern(heavy, 'a'.repeat(300))) ?? 'inner'))
+			.toBeUndefined()
+		expect(() => spend({ left: 10 }, () => {
+			throw new Error('own')
+		}))
+			.toThrow('own')
+		// 沒有預算時照常比完。
+		expect(matchesPattern(heavy, 'a'.repeat(300)))
+			.toBe(true)
+
+		const matcher = limitedMatcher(cost + 10)
+		expect([matcher(heavy, 'a'.repeat(300)), matcher(heavy, 'b'.repeat(300)), matcher(heavy, 'a'.repeat(300))])
+			.toEqual([true, undefined, true])
+	})
+
+	it.each([
+		'.{0,100}.{0,100}.{100}.{100}',
+		'.{0,100}'.repeat(5) + '.{100}'.repeat(5),
+		'(?:.?){100}'.repeat(5) + '.{100}'.repeat(5),
+		`${'(?:.?){100}'.repeat(5)}${'.{100}'.repeat(5)}.*`,
+		`(?:${Array.from({ length: 200 })
+			.fill('.{1,2}')
+			.join('|')})*`,
+		'(?:(?:(?:a?){10}){10}){10}',
+	])('writes texts of a very large pattern in a bounded number of steps: %s', (source) => {
+		const budget = { left: Number.MAX_SAFE_INTEGER }
+		const { matching, failing, bounds } = spend(budget, () => patternTexts(source))!
+		// 三段合起來的上限，加上每一段最後超過的那一步。
+		expect(Number.MAX_SAFE_INTEGER - budget.left)
+			.toBeLessThan(1_010_000)
+		expect(matching)
+			.toContain(shortestText(source))
+		expect(bounds)
+			.toContain(shortestText(source))
+		for (const text of matching.slice(0, 5)) {
+			expect(matchesPattern(source, text))
+				.toBe(true)
+		}
+		for (const text of failing.slice(0, 5)) {
+			expect(matchesPattern(source, text))
+				.toBe(false)
+		}
+		const described = describeExpressionPattern(source)
+		expect(described.valid && described.matching.length)
+			.toBeGreaterThan(0)
+	})
 
 	it('describes a pattern for readers: its structure and examples', () => {
 		expect(describeExpressionPattern('[a-z][A-Za-z0-9]*'))

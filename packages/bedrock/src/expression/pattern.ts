@@ -317,8 +317,19 @@ function sizeOf(node: PatternNode): number {
 	return inner
 }
 
+const lengths = new WeakMap<PatternNode, number>()
+
 /** 符合的文字最短幾個字元；沒有文字符合時是無限大。 */
 function shortestOf(node: PatternNode): number {
+	const known = lengths.get(node)
+	if (known !== undefined)
+		return known
+	const length = measured(node)
+	lengths.set(node, length)
+	return length
+}
+
+function measured(node: PatternNode): number {
 	switch (node.kind) {
 		case 'chars':
 			return node.set.length > 0 ? 1 : Number.POSITIVE_INFINITY
@@ -428,68 +439,136 @@ export function patternOf(source: string): TextPattern {
 /** 目前走得到的步：`steps` 是吃字元的步，`done` 是走得到最後（比對成功）。 */
 interface States { readonly steps: readonly number[], readonly done: boolean }
 
-/** 從 `starts` 不吃字元走得到的步；`visit` 每走一步呼叫一次。`marks` 記這一輪走過的步（同一個樣式重複用，不必每個字元配置一次）。 */
-function reach(pattern: TextPattern, starts: readonly number[], visit?: () => void): States {
-	const { program, marks } = pattern
+/** 到目前為止走了幾步（每走到自動機的一步、每試一次字元各算一步）。比對的工作量只用它算，不看時間，所以同樣的輸入一定停在同一個地方。 */
+let walked = 0
+/** {@link walked} 到這個數時丟 {@link StepsSpent}；只有 {@link spend} 會設。 */
+let ceiling = Number.POSITIVE_INFINITY
+
+class StepsSpent extends Error {}
+
+/** 一段工作還可以走幾步。 */
+export interface StepBudget { left: number }
+
+/** 在 `budget` 之內做一段會比對樣式的工作，並扣掉它走的步數；用完時停下來，回傳 undefined。 */
+export function spend<T>(budget: StepBudget, run: () => T): T | undefined {
+	const [start, outer] = [walked, ceiling]
+	ceiling = Math.min(outer, start + budget.left)
+	try {
+		return run()
+	}
+	catch (error) {
+		// 外面那一層先用完時交給它處理。
+		if (!(error instanceof StepsSpent) || walked > outer)
+			throw error
+		return undefined
+	}
+	finally {
+		ceiling = outer
+		budget.left = Math.max(0, budget.left - (walked - start))
+	}
+}
+
+/** 記下不是比對、但一樣要花時間的工作（例如產生文字）。 */
+function walk(steps: number): void {
+	walked += steps
+	if (walked > ceiling)
+		throw new StepsSpent()
+}
+
+/** 從 `starts` 不吃字元走得到的步。`marks` 記這一輪走過的步（同一個樣式重複用，不必每個字元配置一次）。 */
+function reach({ program, marks }: TextPattern, starts: readonly number[]): States {
 	const round = ++marks[program.length]!
 	const steps: number[] = []
 	const stack = [...starts]
-	let done = false
-	while (stack.length) {
+	let [done, visited] = [false, 0]
+	while (stack.length > 0) {
 		const index = stack.pop()!
 		if (marks[index] === round)
 			continue
 		marks[index] = round
-		visit?.()
+		visited++
 		const step = program[index]
-		if (!step)
+		if (!step) {
 			done = true
-		else if ('set' in step)
+		}
+		else if ('set' in step) {
 			steps.push(index)
-		else
-			stack.push(...step.to)
+		}
+		else {
+			for (const target of step.to) {
+				if (marks[target] !== round)
+					stack.push(target)
+			}
+		}
 	}
+	walk(visited)
 	return { steps, done }
 }
 
-function advance(pattern: TextPattern, states: States, code: number, visit?: () => void): States {
+function advance(pattern: TextPattern, states: States, code: number): States {
 	const next: number[] = []
+	// 展開的重複用的是同一個集合，連在一起時只看一次字元在不在裡面。
+	let [last, inside]: [CharSet | undefined, boolean] = [undefined, false]
 	for (const index of states.steps) {
-		visit?.()
-		if (has((pattern.program[index] as { set: CharSet }).set, code))
+		const { set } = pattern.program[index] as { set: CharSet }
+		if (set !== last)
+			[last, inside] = [set, has(set, code)]
+		if (inside)
 			next.push(index + 1)
 	}
-	return reach(pattern, next, visit)
+	walk(states.steps.length)
+	return reach(pattern, next)
 }
 
 /** 整段文字符不符合樣式；`steps` 是走了幾步（和「文字長度 × 樣式的大小」成正比）。 */
 export function matchPattern(pattern: TextPattern, text: string): { readonly matched: boolean, readonly steps: number } {
-	let steps = 0
-	const visit = (): void => {
-		steps++
-	}
-	let states = reach(pattern, [0], visit)
+	const start = walked
+	let states = reach(pattern, [0])
 	for (const char of text) {
-		states = advance(pattern, states, char.codePointAt(0)!, visit)
+		states = advance(pattern, states, char.codePointAt(0)!)
 		if (states.steps.length === 0 && !states.done)
-			return { matched: false, steps }
+			return { matched: false, steps: walked - start }
 	}
-	return { matched: states.done, steps }
+	return { matched: states.done, steps: walked - start }
 }
 
 export function matchesPattern(source: string, text: string): boolean {
 	return matchPattern(patternOf(source), text).matched
 }
 
+/** 總共最多走 `steps` 步的比對：同一組樣式和文字只比一次；步數用完之後，還沒比過的都不知道（undefined）。 */
+export function limitedMatcher(steps: number): (source: string, text: string) => boolean | undefined {
+	const budget: StepBudget = { left: steps }
+	const known = new Map<string, boolean>()
+	return (source, text) => {
+		// 樣式和文字都沒有換行字元。
+		const key = `${source}\n${text}`
+		let result = known.get(key)
+		if (result === undefined) {
+			result = spend(budget, () => matchesPattern(source, text))
+			if (result !== undefined)
+				known.set(key, result)
+		}
+		return result
+	}
+}
+
 /** 比較兩個樣式最多走幾步。 */
 const MAX_COMPARE_STEPS = 100_000
 
 /**
- * 兩個樣式符合的文字完全相同：同時走兩個自動機，走得到的每一組狀態都一起成功或一起不成功。超過步數時不知道，回傳 undefined。
- * mutant 用它拿掉改了也沒差的樣式。
+ * 兩個樣式符合的文字完全相同：同時走兩個自動機，走得到的每一組狀態都一起成功或一起不成功。超過步數（或 `budget` 剩下的）時不知道，回傳
+ * undefined。mutant 用它拿掉改了也沒差的樣式。
  */
-export function samePattern(left: string, right: string): boolean | undefined {
-	const [a, b] = [patternOf(left), patternOf(right)]
+export function samePattern(left: string, right: string, budget: StepBudget = { left: MAX_COMPARE_STEPS }): boolean | undefined {
+	const own: StepBudget = { left: Math.min(budget.left, MAX_COMPARE_STEPS) }
+	const before = own.left
+	const result = spend(own, () => sameStates(patternOf(left), patternOf(right)))
+	budget.left -= before - own.left
+	return result
+}
+
+function sameStates(a: TextPattern, b: TextPattern): boolean {
 	// 每個集合的邊界把碼位切成幾段，同一段裡的字元走法相同，各取第一個。
 	const cuts = new Set<number>([0])
 	for (const step of [...a.program, ...b.program]) {
@@ -500,19 +579,13 @@ export function samePattern(left: string, right: string): boolean | undefined {
 		.sort((x, y) => x - y)
 	const key = (states: States): string => `${[...states.steps].sort((x, y) => x - y)
 		.join(',')}${states.done ? '!' : ''}`
-	let steps = 0
-	const visit = (): void => {
-		steps++
-	}
 	const queue: [States, States][] = [[reach(a, [0]), reach(b, [0])]]
 	const seen = new Set(queue.map(([x, y]) => `${key(x)}|${key(y)}`))
 	for (const [x, y] of queue) {
 		if (x.done !== y.done)
 			return false
 		for (const code of codes) {
-			const next: [States, States] = [advance(a, x, code, visit), advance(b, y, code, visit)]
-			if (steps > MAX_COMPARE_STEPS)
-				return undefined
+			const next: [States, States] = [advance(a, x, code), advance(b, y, code)]
 			const id = `${key(next[0])}|${key(next[1])}`
 			if (seen.has(id))
 				continue
@@ -530,15 +603,27 @@ const REPLACEMENTS = ['A', 'a', '0', '-', ' ', '_', '.']
 
 type Pick = (count: number) => number
 
+/** 每個集合可以挑的字元；展開的重複用同一個集合，只算一次。 */
+const choices = new WeakMap<CharSet, readonly string[]>()
+function choicesOf(set: CharSet): readonly string[] {
+	let found = choices.get(set)
+	if (!found) {
+		found = FRIENDLY.filter(char => has(set, char.codePointAt(0)!))
+		if (found.length === 0) {
+			// 不用代理對的一半：寫不成合法的 Unicode 文字。
+			const candidates = set.flatMap(([low, high]) => Array.from({ length: Math.min(8, high - low + 1) }, (_, index) => low + index))
+				.filter(code => code < 0xD800 || code > 0xDFFF)
+			found = (candidates.length > 0 ? candidates : [set[0]![0]]).map(code => String.fromCodePoint(code))
+		}
+		choices.set(set, found)
+	}
+	return found
+}
+
 /** 集合裡的一個字元：`pick(n)` 從 n 個候選裡挑一個。 */
 function charOf(set: CharSet, pick: Pick): string {
-	const friendly = FRIENDLY.filter(char => has(set, char.codePointAt(0)!))
-	if (friendly.length > 0)
-		return friendly[pick(friendly.length)]!
-	// 不用代理對的一半：寫不成合法的 Unicode 文字。
-	const candidates = set.flatMap(([low, high]) => Array.from({ length: Math.min(8, high - low + 1) }, (_, index) => low + index))
-		.filter(code => code < 0xD800 || code > 0xDFFF)
-	return String.fromCodePoint(candidates.length > 0 ? candidates[pick(candidates.length)]! : set[0]![0])
+	const found = choicesOf(set)
+	return found[pick(found.length)]!
 }
 
 /** 只要求 `path` 最後一個節點出現（重複時剛好 `count` 次），其他地方都取最短的文字；`path` 是從根到它的每一個節點。湊不出來時是 undefined。 */
@@ -546,6 +631,7 @@ function focused(root: PatternNode, path: readonly PatternNode[], count: number)
 	const focus = path.at(-1)
 	const contains = (item: PatternNode): boolean => path.includes(item)
 	const build = (item: PatternNode): string | undefined => {
+		walk(1)
 		if (item.kind === 'chars')
 			return item.set.length > 0 ? charOf(item.set, () => 0) : undefined
 		if (item.kind === 'choice') {
@@ -579,6 +665,7 @@ function randomText(root: PatternNode, pick: Pick): string | undefined {
 	let left = RANDOM_BUDGET
 	const build = (node: PatternNode): string | undefined => {
 		left--
+		walk(1)
 		if (node.kind === 'chars')
 			return node.set.length > 0 ? charOf(node.set, pick) : undefined
 		if (node.kind === 'choice') {
@@ -627,9 +714,13 @@ const MAX_NEAR = 24
 /** 最多替幾個重複和選擇產生剛好在次數邊界上的文字；樣式再大，產生的時間也有上限。 */
 const MAX_FOCUSED = 60
 
+/** 產生一個樣式的文字最多走幾步（產生和確認符不符合都算），三段各分到一部分：次數在邊界上的、隨機的和差一個字的。 */
+const TEXT_STEPS = { bounds: 500_000, random: 250_000, near: 250_000 }
+
 /**
  * 由樣式反過來產生的文字（抽樣和說明用），由短到長、不重複：`matching` 是符合的，包括每個重複的次數剛好在下限、上限的，至少 `wanted` 個（樣式
- * 湊得出那麼多時）；`failing` 是不符合的，次數少一次、多一次和差一個字的。同一個樣式每次的結果相同。
+ * 湊得出那麼多，而且步數夠時）；`failing` 是不符合的，次數少一次、多一次和差一個字的。樣式很大時步數（{@link TEXT_STEPS}）會先用完，只有用完之前
+ * 產生的，但最短的符合的文字一定有。同一個樣式每次的結果相同。
  */
 export function patternTexts(source: string, wanted = 12): PatternTexts {
 	const key = `${wanted}\n${source}`
@@ -638,7 +729,7 @@ export function patternTexts(source: string, wanted = 12): PatternTexts {
 		return known
 	const pattern = patternOf(source)
 	const matching = new Set<string>()
-	const failing = new Set<string>([''])
+	const failing = new Set<string>()
 	const bounds = new Set<string>()
 	const add = (text: string | undefined): void => {
 		if (text !== undefined)
@@ -649,8 +740,12 @@ export function patternTexts(source: string, wanted = 12): PatternTexts {
 		if (text !== undefined)
 			bounds.add(text)
 	}
-	bound(focused(pattern.root, [], 0))
-	add('')
+	// 最短的照樣式的結構湊出來，一定符合，不用再比對。
+	const shortest = focused(pattern.root, [], 0)
+	if (shortest !== undefined) {
+		matching.add(shortest)
+		bounds.add(shortest)
+	}
 	let left = MAX_FOCUSED
 	const visit = (node: PatternNode, path: readonly PatternNode[]): void => {
 		if (node.kind === 'chars' || left <= 0)
@@ -666,20 +761,24 @@ export function patternTexts(source: string, wanted = 12): PatternTexts {
 			visit(item, [...path, item])
 		}
 	}
-	visit(pattern.root, [pattern.root])
+	spend({ left: TEXT_STEPS.bounds }, () => visit(pattern.root, [pattern.root]))
 	const pick = pickerOf(source)
-	for (let count = 0; count < wanted * 20 && matching.size < wanted * 2; count++)
-		add(randomText(pattern.root, pick))
+	spend({ left: TEXT_STEPS.random }, () => {
+		for (let count = 0; count < wanted * 20 && matching.size < wanted * 2; count++)
+			add(randomText(pattern.root, pick))
+	})
 	const near = new Set<string>()
-	for (const text of [...matching].sort(byLength)
-		.slice(0, EDITED)) {
-		for (const edited of edits(text)) {
-			if (near.size < MAX_NEAR && !matching.has(edited) && !near.has(edited) && !matchPattern(pattern, edited).matched)
-				near.add(edited)
+	spend({ left: TEXT_STEPS.near }, () => {
+		for (const text of [...matching].sort(byLength)
+			.slice(0, EDITED)) {
+			for (const edited of edits(text)) {
+				if (near.size < MAX_NEAR && !matching.has(edited) && !near.has(edited) && !matchPattern(pattern, edited).matched)
+					near.add(edited)
+			}
 		}
-	}
-	failing.delete('')
-	const empty = matching.has('') ? [] : ['']
+	})
+	// 空的文字符不符合，看最短的就知道。
+	const empty = shortest === '' ? [] : ['']
 	const result = {
 		matching: [...matching].sort(byLength),
 		// 次數剛好差一次的一定留著，其餘用差一個字的補到上限。
@@ -697,7 +796,10 @@ export function shortestText(source: string): string {
 	return focused(patternOf(source).root, [], 0)!
 }
 
-/** 改樣式的一處重複：次數的下限、上限各少一次、多一次，`*` 和 `+` 互換（mutant 用，D497）。照位置的順序，回傳改過的整個樣式。 */
+/**
+ * 改樣式的一處重複：次數的下限、上限各少一次、多一次，`*` 和 `+` 互換（mutant 用，D497）。照位置的順序，回傳改過的整個樣式；改了之後收不下的
+ * （多一次就超過 {@link MAX_PROGRAM} 步）不列。
+ */
 export function patternVariants(source: string): readonly string[] {
 	const chars = [...source]
 	const found: string[] = []
@@ -720,7 +822,7 @@ export function patternVariants(source: string): readonly string[] {
 		node.items.forEach(visit)
 	}
 	visit(patternOf(source).root)
-	return [...new Set(found)].filter(variant => variant !== source)
+	return [...new Set(found)].filter(variant => variant !== source && !('problem' in readPattern(variant)))
 }
 
 /** 樣式的結構寫成說明用的部分：連續的單一字元合成一段文字。 */

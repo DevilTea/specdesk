@@ -24,11 +24,15 @@ import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
+import { limitedMatcher } from './pattern'
 import { isNumericType, latticeOf, numericBound, numericLiteral, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
 
 /** 翻不出來：`reason` 是原因，`path` 是定義裡的位置。 */
+/** 一次證明裡，定義的 text 字面值和樣式最多比對幾步；超過時證明沒有完成。 */
+const MAX_LITERAL_STEPS = 2_000_000
+
 export class Unsupported extends Error {
 	constructor(readonly reason: UnsupportedReason, readonly path: SourcePath, message: string) {
 		super(message)
@@ -188,6 +192,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	const textUse = textUseOf(compiled, raw, new Set(Object.keys(definition.formulas ?? {})
 		.filter(name => keys.has(`formula:${name}`) && (!bounded || bounded.has(name)))))
 	// 有長度、樣式這些限制時只算用到的公式和 Predicate 裡的：其他的字面值不影響結論，只會讓每個變數的值變多。
+	const matcher = limitedMatcher(MAX_LITERAL_STEPS)
 	const literalTexts = [...textLiterals(textUse
 		? [...keys].map((key) => {
 				const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
@@ -814,8 +819,14 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	}
 	if (textUse && others.length > MAX_TEXT_MARKERS && textUse.patterns.length + textUse.letters.length + Number(textUse.ordered) > 0)
 		throw new Unsupported('budget', [], `The proof relates the patterns, letter case or order of at most ${MAX_TEXT_MARKERS} texts; the nouns it reads have ${others.length}`)
-	if (textUse)
-		texts = textModel({ use: textUse, literals: literalTexts, markers: others, newMarker: otherText, fresh, constraints })
+	if (textUse) {
+		texts = textModel({ use: textUse, literals: literalTexts, markers: others, newMarker: otherText, fresh, constraints, matches: (pattern, value) => {
+			const result = matcher(pattern, value)
+			if (result === undefined)
+				throw new Unsupported('budget', [], `Matching the texts of the definition against its patterns took more than ${MAX_LITERAL_STEPS} steps`)
+			return result
+		} })
+	}
 	for (const name of [...needed].sort()) {
 		const type = definition.nouns[name]!.type
 		if (type.type !== 'list') {
@@ -903,7 +914,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		if (body.value.kind === 'enum' && type.type === 'text' && !raw.formulas.get(name)!.within) {
 			if (bounded && !bounded.has(name)) {
 				// 只看字面值，其他的值一律當成放得進（見 `bounded`）。
-				inRange = disjunction(body.value.cases.filter(({ value }) => !literalTexts.includes(value) || fitsText(type, value))
+				inRange = disjunction(body.value.cases.filter(({ value }) => !literalTexts.includes(value) || fitsText(type, value, matcher) !== false)
 					.map(({ when }) => when))
 			}
 			else {

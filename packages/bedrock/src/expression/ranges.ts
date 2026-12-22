@@ -6,7 +6,7 @@ import type { CompiledExpression } from './definition'
 import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
 import { followSteps, listType } from './lists'
-import { matchesPattern } from './pattern'
+import { matchesPattern, spend } from './pattern'
 import { compareText, foldText, textLength } from './text'
 import { isNumericType, numericBound, numericLiteral } from './time'
 
@@ -175,9 +175,17 @@ function join(a: ValueRange, b: ValueRange): ValueRange {
 	return { kind: a.kind, values: [...new Set([...a.values, ...(b as EnumRange | SetRange).values])] } as EnumRange | SetRange
 }
 
+/** 一段文字和一個樣式最多比對幾步。每次各算各的，結果才和算值域的順序無關。 */
+const MAX_VALUE_STEPS = 200_000
+
+/** 文字符不符合樣式；步數不夠時不知道，值域照可能符合、也可能不符合算。 */
+function fits(pattern: string, value: string): boolean | undefined {
+	return spend({ left: MAX_VALUE_STEPS }, () => matchesPattern(pattern, value))
+}
+
 /** 求值成功時 text 公式的值域：可能的值只留放得進宣告的型別的（一個都放不進時求不出值，照原樣），長度不超過 `maxLength`，符合 `pattern`。 */
 function narrowed(body: TextRange, type: Extract<ExpressionScalarType, { type: 'text' }>): TextRange {
-	const kept = body.values?.filter(value => (type.maxLength === undefined || textLength(value) <= type.maxLength) && (type.pattern === undefined || matchesPattern(type.pattern, value)))
+	const kept = body.values?.filter(value => (type.maxLength === undefined || textLength(value) <= type.maxLength) && (type.pattern === undefined || fits(type.pattern, value) !== false))
 	const values = kept && kept.length > 0 ? kept : body.values
 	const longest = Math.min(body.maxLength ?? Number.POSITIVE_INFINITY, type.maxLength ?? Number.POSITIVE_INFINITY)
 	const pattern = type.pattern ?? body.pattern
@@ -187,8 +195,8 @@ function narrowed(body: TextRange, type: Extract<ExpressionScalarType, { type: '
 /** 一段文字一定符合、一定不符合這個樣式嗎（D497）：看得出可能的值時逐個比，否則只有型別的樣式剛好是這一個時才知道。 */
 function matching(range: TextRange, pattern: string): TruthRange {
 	if (range.values) {
-		const results = range.values.map(value => matchesPattern(pattern, value))
-		return { kind: 'boolean', mayBeTrue: results.includes(true), mayBeFalse: results.includes(false) }
+		const results = range.values.map(value => fits(pattern, value))
+		return { kind: 'boolean', mayBeTrue: results.some(result => result !== false), mayBeFalse: results.some(result => result !== true) }
 	}
 	return { kind: 'boolean', mayBeTrue: true, mayBeFalse: range.pattern !== pattern }
 }

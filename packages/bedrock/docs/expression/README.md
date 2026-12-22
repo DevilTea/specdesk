@@ -79,7 +79,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 `matches`、型別的 `pattern` 和 `foldCase` 的寫法見 [wire-format.md](wire-format.md#文字的樣式)（D497）。
 
-`describeExpressionPattern(pattern, { maxLength? })` 給人看的說明：`{ valid: true, part, matching, failing }`。`part` 是樣式的結構（`ExpressionPatternPart`：固定的文字、幾種字元之一、重複、依序、選擇、命名的一段），呼叫端用自己的語言寫成句子；`matching`、`failing` 是工具產生的符合和不符合的例子，由短到長，各最多三個，`failing` 和符合的只差一個字或一次重複。不收的樣式是 `{ valid: false, message }`。同一個樣式每次的結果相同。
+`describeExpressionPattern(pattern, { maxLength? })` 給人看的說明：`{ valid: true, part, matching, failing }`。`part` 是樣式的結構（`ExpressionPatternPart`：固定的文字、幾種字元之一、重複、依序、選擇、命名的一段），呼叫端用自己的語言寫成句子；`matching`、`failing` 是工具產生的符合和不符合的例子，由短到長，各最多三個，`failing` 和符合的只差一個字或一次重複。不收的樣式是 `{ valid: false, message }`。同一個樣式每次的結果相同。產生文字有固定的步數上限（見下面「上限」），樣式很大時例子可能比較少，但符合的至少一個。
 
 `EXPRESSION_UNICODE_VERSION` 是 `foldCase` 的 `unicode` 用的 case folding 資料的 Unicode 版本（D500）。資料是 `packages/scripts/generate-case-folding.mjs` 從 Unicode 的 `CaseFolding.txt` 產生的 `case-folding-data.ts`，不用執行環境的 ICU，所以同一份定義在不同版本的 Node 上結果相同；升級時重跑腳本。
 
@@ -152,7 +152,7 @@ const moreQuantityNeverLowersSubtotal = {
 
    文字的樣式、`foldCase` 和先後（D497）：對字面值直接算；對「和字面值都不同」的文字，符不符合一個樣式、`foldCase` 的結果和先後的名次是未知數，只保證同一段文字、同一個樣式的結果相同，加上 `foldCase` 換過再換不變、先後是全序。**兩個不同的樣式之間的關係不推**：`[a-m]+` 符合時 `[a-z]+` 一定符合，證不出來，只到抽樣。反例要換回實際的文字，湊不出來時是 `unconfirmed`。規模（`maxCases` 4,096、`maxWork` 8,000,000，識別欄位是有 `pattern` 的 text）：「有一筆的 `key` 等於 x，x 就符合同一個樣式」到 3 筆（約 0.1 秒），4 筆用完預算；兩邊都 `foldCase` 再比「有一筆和 x 相同」只到 1 筆，2 筆以上只到抽樣。用到的名詞合起來超過 100 段文字（list 的每一筆、每個 text 欄位各算一段）時不寫出證明，直接是 `budget`。
 
-   text 公式的值可能超過宣告的 `maxLength` 時，每一段「和字面值都不同」的文字另外有長度，超過的輸入是 `range`、`defined` 的反例；抽樣也會試長度剛好在上限和多一個字元的文字（`maxLength` 在 1,000 以內時）。用完預算時會再用比較寬的寫法找一到三次（主張只問「求值成功」的公式不寫長度和樣式的限制；只看主張；只看前提），採用其中的證明和求值器確認過的反例，所以這種主張用完預算的時間最多是四倍。
+   text 公式的值可能超過宣告的 `maxLength` 時，每一段「和字面值都不同」的文字另外有長度，超過的輸入是 `range`、`defined` 的反例；抽樣也會試長度剛好在上限和多一個字元的文字，定義用到 `unicode` 時加上本來放得進、換過才超過的（`ß`、`ΐ`；`maxLength` 在 1,000 以內時）。用完預算時會再用比較寬的寫法找一到三次（主張只問「求值成功」的公式不寫長度和樣式的限制；只看主張；只看前提），採用其中的證明和求值器確認過的反例，所以這種主張用完預算的時間最多是四倍。
 
 沒有完成的原因（`reason`）：
 
@@ -208,6 +208,7 @@ const moreQuantityNeverLowersSubtotal = {
 | `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱 |
 | `no-samples` | `SAMPLE_LIMIT` | 沒有任何樣本檢查到主張：全部是前提不成立、被捨棄或求值失敗（D361） |
 | `limit` | `EVALUATION_LIMIT` | 主張是 `defined`，而且有樣本超過求值的上限。上限不在主張的範圍裡，所以這個樣本沒有檢查到，不能算通過（D395） |
+| `budget` | `SAMPLE_LIMIT` | 比對樣式的步數用完（見下面「上限」），沒有檢查完全部的樣本，檢查過的也沒有反例。`counts.samples` 是檢查了幾個（D497） |
 
 `DEFAULT_EXPRESSION_SAMPLING`（數值是暫定的）：`samples` 200、`shrinkSteps` 500。
 
@@ -268,7 +269,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 
 - 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細分不出來（整數和 `1.5` 比，移成 `1.4`、`1.6` 都和原本的等價，所以移成 `0.5`、`2.5`）；`in` 的選項照被測的那一邊。這裡的小數位數是型別上的：另一邊是 `x × 10` 這種實際上只落在更粗的格點上的算式時，移一格可能還是等價。其他位置（算式裡的常數）用字面值的值自己的小數位數（`2.0` 是 0 位）。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。duration、instant 的字面值也算數值字面值：依秒數移一個格點（例如和 scale 0 的 instant 比較時移一秒），`after` 寫成正規的 ISO 8601（`P1D` 移成 `PT23H59M59S`、`P1DT1S`）；instant 移出可以寫的範圍（0001–9999 年）的那一邊不產生。
 - 大小比較互換比較子（`toggle`）：`gte` 和 `gt` 互換、`lte` 和 `lt` 互換；`before` 和 `after` 是比較子。只在比較的兩邊都不直接是數值字面值時產生：有字面值時，在格點上 `gte v` 就是 `gt v − 格點`，和改字面值是同一個 mutant。`eq`、`neq` 不換。
-- `matches` 的樣式改一處重複的次數（`pattern`）：下限、上限各少一次、多一次（`{2,20}` 改成 `{1,20}`、`{3,20}`、`{2,19}`、`{2,21}`，`+` 改成 `*`、`{2,}`）；`before` 和 `after` 是整個樣式。改了之後符合的文字完全相同的不產生。型別的 `pattern` 不改（D497）。
+- `matches` 的樣式改一處重複的次數（`pattern`）：下限、上限各少一次、多一次（`{2,20}` 改成 `{1,20}`、`{3,20}`、`{2,19}`、`{2,21}`，`+` 改成 `*`、`{2,}`）；`before` 和 `after` 是整個樣式。改了之後符合的文字完全相同的，和展開後太大、收不下的都不產生。型別的 `pattern` 不改（D497）。
 - 拿掉 `foldCase`（`caseSensitive`）：`before` 是它的 `letters`，`after` 是 `none`（D497）。
 
 順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生；除數改成 0 通得過，照樣產生，它在每一組輸入上都是求值失敗。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
@@ -282,7 +283,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 - `{ verdict: 'killed', vector }`：抓到了。`vector` 是第一個在 mutant 上變成不一致的向量的索引。
 - `{ verdict: 'equivalent', method }`：等價，不算存活。「等價」是指原本求得出值的每一組合法輸入，mutant 也求得出相同的值，所以沒有向量抓得到。`method` 是 `interval`（區間分析看得出來：改的位置求值時走不到，或它外面有一層的值在兩邊都確定而且相同、改過之後也不會失敗）或 `linear`（證明層用線性整數算術證出來的）。
 - `{ verdict: 'survived', found, witness, minimal }`：存活。`witness` 是一組分得出兩邊的輸入：`inputs`、`formula` 或 `predicate`（看哪一個）、`before`（原本的值）和 `after`（mutant 的結果，可能是求值失敗）。可以拿它補成向量（D360）。`found` 是 `sample`（抽樣找到的）或 `proof`（證明層找到的），`minimal` 的意思和抽樣檢查的反例相同。
-- `{ verdict: 'unknown', reason, diagnostics }`：抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。
+- `{ verdict: 'unknown', reason, diagnostics }`：抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。比對樣式的步數在輪到這個 mutant 之前就用完時也是（`budget`、`SAMPLE_LIMIT`）。
 
 判斷的順序是向量、區間分析、抽樣、證明。抽樣只給被改的那個公式（或 Predicate）用到的名詞，設定和抽樣檢查相同；`limits` 是證明的上限。有任何一個 `unknown` 時 `status` 是 `incomplete`，否則是 `complete`。同一個 handle、向量和設定，結果一定相同。
 
@@ -301,5 +302,17 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 - `maxWork` 1,000,000：一次求值的 work。每個節點算 1；每個數值運算的結果另外依位數扣，每 32 位數字算 1。求一個性質時，來源輸入和第二組輸入各算一次求值，各有這麼多。
 - `maxListItems` 10,000：一個 list 輸入最多幾筆。
 - `maxDigits` 1,000：一個數值最多幾位數字（不算正負號和小數點）。輸入超過時整體失敗（`EVALUATION_LIMIT`）；運算結果超過時那個公式是 `failed`（`EVALUATION_LIMIT`），例如連續相乘造成的大數；定義裡的字面值超過時是 `DEFINITION_LIMIT`。
+
+比對樣式的工作量另外有固定的上限，不能調，也不看時間，所以結果和機器多快無關。單位是一步：比對一段文字的步數最多是「文字長度 × 樣式展開後的步數」的幾倍。
+
+| 工作 | 步數 | 用完時 |
+|---|---|---|
+| 產生一個樣式的文字（說明、抽樣和找反例用） | 1,000,000 | 只有用完之前產生的；最短的符合的文字一定有 |
+| 抽樣檢查一個主張；`if` 的分支、比較的切換點，每個公式或 Predicate 各一份 | 10,000,000 | 抽樣是 `budget`；分支和切換點改問證明層 |
+| 縮小一個反例 | 10,000,000 | 停在目前最小的，`minimal` 是 `false` |
+| 判斷一個 mutant；一次 `assessExpressionMutants` 全部 | 5,000,000；50,000,000 | 沒有做完的是 `unknown`（`budget`） |
+| 找出改了也沒差的樣式；每一次比較，和全部 | 100,000；5,000,000 | 當成有差 |
+| 一次證明裡比對定義的字面值；把解換回實際的文字 | 2,000,000；2,000,000 | 證明是 `budget`；反例是 `unconfirmed` |
+| 值域分析比對一段字面值 | 200,000 | 當成可能符合、也可能不符合 |
 
 上限用完的結果都是 `incomplete`，不代表輸入或定義有錯。求值時引用的公式也依「被引用的先」的順序算好再用，不會沿著引用鏈遞迴。

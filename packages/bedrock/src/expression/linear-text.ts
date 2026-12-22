@@ -13,7 +13,7 @@ import type { CompiledExpression } from './definition'
 import type { RangeAnalysis } from './ranges'
 import type { ExpressionFoldLetters, ExpressionScalarType } from './types'
 import { allOf, anyOf, constantLinear, disjunction, equalTo, FALSE, isTrue, lessOrEqual, lessThan, negate, TRUE, variableLinear } from '../core/linear-integer'
-import { matchesPattern, patternTexts } from './pattern'
+import { limitedMatcher, patternTexts } from './pattern'
 import { caseVariants, compareText, foldText, textLength } from './text'
 
 type TextType = Extract<ExpressionScalarType, { type: 'text' }>
@@ -23,9 +23,9 @@ export interface TextSymbol {
 	readonly variable?: { readonly index: number, readonly values: readonly string[] }
 }
 
-/** 一段文字放不放得進型別的 `maxLength` 和 `pattern`。 */
-export function fitsText(type: TextType, value: string): boolean {
-	return (type.maxLength === undefined || textLength(value) <= type.maxLength) && (type.pattern === undefined || matchesPattern(type.pattern, value))
+/** 一段文字放不放得進型別的 `maxLength` 和 `pattern`；`matches` 不知道時也不知道。 */
+export function fitsText<T extends boolean | undefined>(type: TextType, value: string, matches: (pattern: string, value: string) => T): T | boolean {
+	return (type.maxLength === undefined || textLength(value) <= type.maxLength) && (type.pattern === undefined || matches(type.pattern, value))
 }
 
 export interface TextUse {
@@ -70,10 +70,16 @@ export function textUseOf(compiled: CompiledExpression, raw: RangeAnalysis, chec
 /** 產生的文字最長幾個字元。 */
 const MAX_LONG_TEXT = 1_000
 
-/** 長度剛好在上限和多一個字元的文字（抽樣和換回實際的文字用）；上限太大時不產生，那麼長的文字沒有人看得懂。 */
-export function longTexts(lengths: readonly number[], chars: readonly string[]): readonly string[] {
+/**
+ * 長度剛好在上限和多一個字元的文字（抽樣和換回實際的文字用）；上限太大時不產生，那麼長的文字沒有人看得懂。`letters` 有 `unicode` 時加上本來
+ * 放得進、換過之後才超過的：剛好在上限、換過多一個字元的（`ß` 換成 `ss`），和換過會超過的最短的（`ΐ` 換成三個字元，沒有字元會變得更長）。
+ */
+export function longTexts(lengths: readonly number[], chars: readonly string[], letters: readonly ExpressionFoldLetters[]): readonly string[] {
 	return lengths.filter(length => length <= MAX_LONG_TEXT)
-		.flatMap(length => chars.flatMap(char => [char.repeat(length), char.repeat(length + 1)]))
+		.flatMap(length => [
+			...chars.flatMap(char => [char.repeat(length), char.repeat(length + 1)]),
+			...(letters.includes('unicode') ? [`${chars[0]!.repeat(Math.max(0, length - 1))}ß`, 'ΐ'.repeat(Math.floor(length / 3) + 1)] : []),
+		])
 }
 /**
  * 最多幾個 text 變數（list 的每一筆各算一個）：寫法的大小和它的平方成正比，而這麼多筆的主張本來就遠遠超過證明的預算，超過時直接回報
@@ -85,6 +91,8 @@ const MAX_DISTINCT_RANKS = 8
 /** 換回實際的文字最多試幾次，總共最多看幾個候選；用完時每個標記取目前最合的一個。 */
 const ATTEMPTS = 8
 const MAX_TRIED = 20_000
+/** 把一組解換回實際的文字時最多比對幾步；用完之後沒比過的當成不合，只會確認不了，不會回報錯的反例。 */
+const TEXT_SEARCH_STEPS = 2_000_000
 /** `foldCase` 的性質（結果再換一次不變）對每個標記逐個值寫；標記超過這個數時不寫（只會證不出來，不會證錯）。 */
 const MAX_RELATED_FOLDS = 4
 
@@ -94,10 +102,12 @@ export function textModel(options: {
 	/** 每個 text 變數的「其他的值」。 */
 	readonly markers: readonly string[]
 	readonly newMarker: () => string
+	/** 一段文字符不符合樣式；步數用完時由呼叫端丟例外，整個證明沒有完成。 */
+	readonly matches: (pattern: string, value: string) => boolean
 	readonly fresh: (bounds: IntegerVariable, path: SourcePath) => number
 	readonly constraints: LinearFormula[]
 }) {
-	const { use, markers, fresh, constraints } = options
+	const { use, markers, fresh, constraints, matches } = options
 	const literals = [...new Set([...options.literals, ...use.letters.flatMap(letters => options.literals.map(value => foldText(value, letters)))])].sort(compareText)
 	const known = new Set(literals)
 	/** `foldCase` 的結果是全新的文字時的標記：每個「其他的值」、每種 `letters` 各一個。 */
@@ -128,7 +138,7 @@ export function textModel(options: {
 	const rankResults = new Map<string, Linear>()
 
 	function valuesOf(type: TextType): readonly string[] {
-		return [...literals.filter(value => fitsText(type, value)), ...markers]
+		return [...literals.filter(value => fitsText(type, value, matches)), ...markers]
 	}
 
 	function symbolFor(variable: number, values: readonly string[]): TextSymbol {
@@ -139,7 +149,7 @@ export function textModel(options: {
 	/** 這個值符合樣式的條件。 */
 	function matching(value: string, pattern: string, path: SourcePath): LinearFormula {
 		if (known.has(value))
-			return matchesPattern(pattern, value) ? TRUE : FALSE
+			return matches(pattern, value) ? TRUE : FALSE
 		return lessOrEqual(constantLinear(1n), variableLinear(once(bits, `${value} ${pattern}`, () => fresh({ min: 0n, max: 1n }, path))))
 	}
 
@@ -275,6 +285,7 @@ export function textModel(options: {
 		 * 讓後面湊不出來時，從別的候選開始再試幾次。不一定每一項都湊得出來；湊不出來時主張由求值器確認不了，回報沒有確認。
 		 */
 		texts: (model: readonly bigint[]): ReadonlyMap<string, string> => {
+			const search = limitedMatcher(TEXT_SEARCH_STEPS)
 			const pool = candidates(use, literals, [...limits], 2 * markers.length)
 			const used = typed.map(({ type, variable, values }) => ({ type, value: values[Number(model[variable]!)]! }))
 			const wanted = [...new Set(used.map(entry => entry.value))].filter(value => !known.has(value))
@@ -282,10 +293,10 @@ export function textModel(options: {
 			const violations = (marker: string, text: string, chosen: ReadonlyMap<string, string>): number => {
 				const checks: boolean[] = [
 					...used.filter(entry => entry.value === marker)
-						.map(({ type }) => fitsText(type, text)),
+						.map(({ type }) => fitsText(type, text, search) === true),
 					...use.patterns.map((pattern) => {
 						const bit = bits.get(`${marker} ${pattern}`)
-						return bit === undefined || (model[bit] === 1n) === matchesPattern(pattern, text)
+						return bit === undefined || (model[bit] === 1n) === search(pattern, text)
 					}),
 				]
 				const length = lengths.get(marker)
@@ -355,6 +366,6 @@ function candidates(use: TextUse, literals: readonly string[], limits: readonly 
 	const patterned = use.patterns.flatMap(pattern => Object.values(patternTexts(pattern))
 		.flat()) as string[]
 	const ordered = use.ordered ? ['', ' ', '~', ...literals.flatMap(value => [`${value} `, `${value}0`, `${value}~`])] : []
-	const long = longTexts(limits, ['a', 'A', '0'])
+	const long = longTexts(limits, ['a', 'A', '0'], use.letters)
 	return [...new Set([...cased, ...numbers, ...patterned, ...(use.letters.length > 0 ? patterned.flatMap(caseVariants) : []), ...ordered, ...long])]
 }
