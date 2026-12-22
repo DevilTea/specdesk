@@ -318,13 +318,16 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
           - 每次都讓 worker 死掉的主張（例如記憶體用完）：現在連修掉它的變更集都不能 merge，因為目標分支那一邊也要算。要有辦法 merge 修正。
           - merge 等主張時還佔著變更集的鎖、目標分支的佇列和寫入閘門，改成先回應、放掉它們。
         - 0a-3 「新造成的」用重放判斷，Workbench 的標記和「算完後 merge」。
+        - 0b 要處理的例子（#304 review 記下的）：
+          - 好幾個可以不給的欄位讓證明提早用完預算。清單 `ls` 有四個 0–1000 的欄位 `q0`–`q3`，`tot` 是 `sum(q0 + q1 + q2 + q3)`，可以不給時每個欄位都寫 `coalesce(q, 0)`。預設上限下證到幾筆、花多久：性質「每一筆的 `q0` 加一，`tot` 不會變小」四個都必填時 5 筆（0.12 秒），都可以不給時只到 1 筆（0.05 秒），2 筆用完預算（0.45 秒）；「`sum(q0)` 不超過 `sum(q0 + q1)`」必填時 8 筆（0.03 秒），可以不給時 3 筆（0.16 秒），5 筆用完預算（1.0 秒）。用完之後照舊抽樣，不會證錯。
+          - 前提裡有除以名詞的條件時，證明層整個不處理，求不出值的輸入證不出不會發生，保守地算檢查沒有完成（D495 (1)）。
         - 狀態：0a-1 完成：#302（證明和抽樣改在 worker thread 算、照內容跨 commit 快取；行為見 [11](../rfc/domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」；D499）。0a-2、0a-3、0b 還沒開始。
       - 組 1 太大，拆成四個各自可以 merge 的部分，順序固定；每一部分涵蓋格式版本、檢查、MCP、Workbench、skill 和測試：
         - 1a 基本文字：型別的 `pattern`、`matches`、`foldCase`、文字照碼位的先後。形狀的欄位要用 `pattern`，`loosen` 要能拿掉它，所以排最前面。
         - 1b 沒給的值：純量名詞、list 欄位和公式的 `optional`，`{ absent: true }`、`isPresent`、`coalesce`，「可能讀到沒給的值」的提醒（D 級），決策表輸入欄的「沒有」一格（`bedrock/decision` 升版）。
         - 1c 資料形狀：`record`、欄位用 `{ noun }`、清單裡放清單（別處不能指進去）、`onlyIf`、JSON Schema 的 `if`／`then`、錨點 `shape`。
         - 1d 收進來的資料：`loosen`。
-        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；D498 (1)）；1c、1d 還沒開始。
+        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c、1d 還沒開始。
       - 狀態：組 0、組 1 進行中（上面），其他組還沒開始。
   8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。

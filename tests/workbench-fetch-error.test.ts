@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { diagnosticMessageKey, setDiagnosticLocalizer } from '../app/utils/diagnostic-copy'
+import { diagnosticMessageKey, diagnosticText, setDiagnosticLocalizer } from '../app/utils/diagnostic-copy'
 import { describeFetchError, formatFetchError } from '../app/utils/fetch-error'
 
 function fetchError(statusCode: number, data: unknown, message = `[POST] "/api/evidence/capture": ${statusCode} Unprocessable Entity`) {
@@ -62,6 +62,23 @@ describe('Git refusal copy by failure category', () => {
 		for (const part of key.split('.')) node = typeof node === 'object' ? node[part] : undefined
 		return typeof node === 'string' ? node : undefined
 	}
+
+	it('names the noun or field without a value, in the UI language or in the server words (D498)', () => {
+		const missing = { code: 'formula.value_absent', message: 'uses a value that is not given (lines.gift)', missing: 'lines.gift' }
+		const localizer = (source: boolean) => ({ sourceLocale: () => source, exact: (code: string, params: Readonly<Record<string, string>> = {}) => lookup(diagnosticMessageKey(code))?.replace(/\{(\w+)\}/gu, (_, name: string) => params[name] ?? '?'), namespace: () => 'namespace' })
+		try {
+			setDiagnosticLocalizer(localizer(false))
+			expect(diagnosticText(missing)).toBe(lookup('diagnostics.formula.value_absent__missing')!.replace('{name}', 'lines.gift'))
+			expect(diagnosticText({ code: missing.code, message: missing.message })).toBe(lookup('diagnostics.formula.value_absent'))
+			// 沒有這種句子的代碼照原本的。
+			expect(diagnosticText({ code: 'formula.evaluation_failure', missing: 'x' })).toBe(lookup('diagnostics.formula.evaluation_failure'))
+			setDiagnosticLocalizer(localizer(true))
+			expect(diagnosticText(missing)).toBe(missing.message)
+		}
+		finally {
+			setDiagnosticLocalizer(undefined)
+		}
+	})
 
 	it('uses diagnostics.<code>__<failure> before the copy for the code alone', () => {
 		setDiagnosticLocalizer({ sourceLocale: () => false, exact: code => lookup(diagnosticMessageKey(code)), namespace: () => 'namespace' })
