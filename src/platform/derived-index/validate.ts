@@ -1,6 +1,7 @@
 import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { stableFindingPath } from '../reviews/decision-binding'
+import { breather } from '../semantic/breather'
 import { claimGate, type ClaimGate } from '../semantic/claim-plan'
 import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
@@ -78,14 +79,17 @@ export async function validateWith(index: DerivedIndex, gate: ClaimGate): Promis
 	return sortDiagnostics([...await contentDiagnostics(index), ...claims])
 }
 
-/** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間。 */
+/** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間。主張很多時分段做，中間讓別的請求做事。 */
 export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
 	const context = { ...(index.config.context ?? {}), claims: gate }
 	const found: ValidationDiagnostic[] = []
+	const breathe = breather()
 	for (const contributor of index.config.contributors) {
 		if (!contributor.claims) continue
 		for (const resource of index.resources) {
-			if (resource.kind === contributor.kind) found.push(...await contributor.claims(resource, index, context))
+			if (resource.kind !== contributor.kind) continue
+			found.push(...await contributor.claims(resource, index, context))
+			await breathe()
 		}
 	}
 	return found
@@ -173,11 +177,13 @@ async function checkContent(index: DerivedIndex): Promise<readonly ValidationDia
 
 	// 每次 validate 一個 `run`：check 共用一次 validate 的狀態（例子表的求值預算，W-03f）。
 	const context = { ...(index.config.context ?? {}), run: {} }
+	const breathe = breather()
 	for (const contributor of index.config.contributors) {
 		if (!contributor.check) continue
 		for (const resource of index.resources) {
 			if (resource.kind !== contributor.kind) continue
 			found.push(...await contributor.check(resource, index, context))
+			await breathe()
 		}
 	}
 	return found

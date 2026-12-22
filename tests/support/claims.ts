@@ -31,7 +31,7 @@ export function holdClaims(options: Readonly<{ dies?: (job: ClaimJob) => boolean
 		const compute = () => { void claimInSlice(job).then(resolve, reject) }
 		if (open) return compute()
 		held.set(job, compute)
-		control?.signal.addEventListener('abort', () => {
+		control?.cancelled(() => {
 			if (!held.delete(job)) return
 			aborted.push(job)
 			reject(new ClaimRunError('not needed any more'))

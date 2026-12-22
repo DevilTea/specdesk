@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads'
 
 import { diagnostics } from '../../logging/diagnostics'
-import { ClaimRunError, type ClaimControl, type ClaimExecutor } from '../../platform/semantic/claim-runner'
+import { ClaimRunError, type ClaimControl, type ClaimExecutor, type ClaimUrgency } from '../../platform/semantic/claim-runner'
 import type { ClaimJob } from '../../platform/semantic/claim-slice'
 
 /**
@@ -17,7 +17,11 @@ import type { ClaimJob } from '../../platform/semantic/claim-slice'
  *
  * **死掉時**（例如記憶體用完）：正在算的主張在新的 worker 上重試一次，再死就丟出 {@link ClaimRunError}，別的照樣算。主張裡丟出的例外不重試，同樣的內容會再丟一次。
  *
- * **不再需要的**（`control.signal`，例如變更集又寫入、關閉了）：還沒開始的拿掉，正在算的停掉那個 worker，不佔著別人要的時間。
+ * **有人在等的先算**（{@link ClaimUrgency}）：排隊的分三級，讀取在等的（一次只要一個）、`wait` 在等的（可能是一整份內容）、背景的；同一級照要求的順序。等著的主張有人開始等時往前提
+ * （`control.raised`）。高的一級一直有主張時，低的每被越過 {@link PASS_LIMIT} 次就輪到一個，所以背景的一定算得到。背景的只用一個 worker：第二個留給有人在等的，不必等它空出來。已經在算的不為了讓位停掉；知道是慢的主張同時只算一個，也照這個順序挑。
+ *
+ * **不再需要的**（`control.cancelled`，例如變更集又寫入、關閉了）：還沒開始的拿掉，正在算的停掉那個 worker，不佔著別人要的時間。一次停很多個時全部拿掉之後才看下一個算誰，不會為了
+ * 馬上也要停的主張開 worker。
  */
 export type ClaimRequest = Readonly<{ id: number; job: Omit<ClaimJob, 'resources'> & Readonly<{ resources?: ClaimJob['resources'] }> }>
 /** `missing`：worker 沒有留著這份內容，要連內容再傳一次。 */
@@ -26,6 +30,9 @@ export type ClaimReply = Readonly<{ id: number; value?: unknown; error?: string;
 export type ClaimPool = Readonly<{ execute: ClaimExecutor; close(): Promise<void> }>
 
 type Entry = Readonly<{ id: number; job: ClaimJob; control?: ClaimControl; resolve: (value: unknown) => void; reject: (error: Error) => void }> & { attempts: number; slow: boolean }
+/** 排隊的主張：照要求的順序，拿掉任何一個都不用找。 */
+type Line = Readonly<Record<ClaimUrgency, Set<Entry>>>
+const LEVELS: readonly ClaimUrgency[] = ['read', 'wait', 'background']
 /** 一個 worker 和它正在算的主張。`sent` 是最近傳過去的內容。 */
 type Slot = { readonly worker: Worker; readonly sent: Set<string>; running?: Readonly<{ entry: Entry; started: number }> }
 
@@ -34,12 +41,24 @@ const ATTEMPTS = 2
 const WORKERS = 2
 /** 算超過這麼久的主張算慢的。 */
 export const SLOW_MS = 250
+/** 低的一級被越過幾次之後輪到它。 */
+export const PASS_LIMIT = 4
 /** 記幾份傳過的內容；worker 留的份數相同（`claim-job.ts` 的 `CLAIM_WORLD_LIMIT`），對不上時它回 `missing`。 */
 const SENT_LIMIT = 8
 
+/** 停掉的都用同一個錯誤：一次可能停幾千個，不替每個記一份呼叫堆疊。 */
+const ABANDONED = new ClaimRunError('Nothing needs this claim any more, so it was not checked.')
+
 /** `code` 是打包好的 worker（CommonJS，`bundle-claim-worker.mjs`）。 */
 export function createClaimPool(code: string): ClaimPool {
-	const queue: Entry[] = []
+	const line = (): Line => ({ read: new Set(), wait: new Set(), background: new Set() })
+	/** 還不知道快慢的，和知道是慢的。 */
+	const lines = { quick: line(), slow: line() }
+	/** 死掉之後要重試的，最先算。 */
+	const retries = new Set<Entry>()
+	/** 每一級在等的時候被更高的越過幾次。 */
+	const passed: Record<ClaimUrgency, number> = { read: 0, wait: 0, background: 0 }
+	let scheduled = false
 	const slots: Slot[] = []
 	let closed = false
 	let next = 0
@@ -67,7 +86,7 @@ export function createClaimPool(code: string): ClaimPool {
 			const entry = slot.running?.entry
 			if (entry) {
 				diagnostics.warn(`specdesk: the check worker stopped while it checked a claim (${failure ?? `exit code ${status}`}; attempt ${entry.attempts} of ${ATTEMPTS}).`)
-				if (entry.attempts < ATTEMPTS) queue.unshift(entry)
+				if (entry.attempts < ATTEMPTS) retries.add(entry)
 				else entry.reject(new ClaimRunError('The check worker stopped twice while it checked a claim, so there is no result; it is checked again the next time it is needed.'))
 			}
 			advance()
@@ -92,13 +111,50 @@ export function createClaimPool(code: string): ClaimPool {
 
 	/** 不再需要的主張：從佇列拿掉，或停掉正在算它的 worker。 */
 	function abandon(entry: Entry): void {
-		const at = queue.indexOf(entry)
 		const slot = slots.find(item => item.running?.entry === entry)
-		if (at < 0 && !slot) return
-		if (at >= 0) queue.splice(at, 1)
+		if (!unqueue(entry) && !slot) return
 		if (slot) stop(slot)
-		entry.reject(new ClaimRunError('Nothing needs this claim any more, so it was not checked.'))
+		entry.reject(ABANDONED)
+		// 同一次可能停很多個：都拿掉之後再看下一個算誰。
+		if (scheduled) return
+		scheduled = true
+		queueMicrotask(() => {
+			scheduled = false
+			advance()
+		})
+	}
+
+	function enqueue(entry: Entry): void {
+		lines[entry.slow ? 'slow' : 'quick'][entry.control?.urgency() ?? 'read'].add(entry)
+	}
+
+	function unqueue(entry: Entry): boolean {
+		return [retries, ...Object.values(lines).flatMap(of => LEVELS.map(level => of[level]))].some(set => set.delete(entry))
+	}
+
+	/** 有人開始等：排隊中的換到現在的那一級。 */
+	function raise(entry: Entry): void {
+		if (retries.has(entry) || !unqueue(entry)) return
+		enqueue(entry)
 		advance()
+	}
+
+	/** 這一種下一個算誰：最高的一級，或被越過太多次的。 */
+	function nextOf(kind: 'quick' | 'slow'): Entry | undefined {
+		const retry = [...retries].find(entry => entry.slow === (kind === 'slow'))
+		if (retry) return retry
+		const waiting = LEVELS.filter(level => lines[kind][level].size > 0)
+		const level = waiting.findLast(item => passed[item] >= PASS_LIMIT) ?? waiting[0]
+		return level && lines[kind][level].values().next().value
+	}
+
+	/** `entry` 開始算了：從佇列拿掉，記下它越過了哪幾級。 */
+	function take(entry: Entry): void {
+		const at = LEVELS.findIndex(level => lines.quick[level].has(entry) || lines.slow[level].has(entry))
+		unqueue(entry)
+		if (at < 0) return
+		passed[LEVELS[at]!] = 0
+		for (const level of LEVELS.slice(at + 1)) passed[level] = lines.quick[level].size + lines.slow[level].size > 0 ? passed[level] + 1 : 0
 	}
 
 	function send(slot: Slot, entry: Entry): void {
@@ -125,7 +181,7 @@ export function createClaimPool(code: string): ClaimPool {
 		stop(latest)
 		entry.slow = true
 		entry.attempts--
-		queue.push(entry)
+		enqueue(entry)
 		return open()
 	}
 
@@ -137,18 +193,18 @@ export function createClaimPool(code: string): ClaimPool {
 
 	/** 下一個能開始的主張和給它的 worker，照順序。慢的先看：它最多佔一個 worker，另一個隨時可以給別的主張，所以源源不絕的小主張也不會讓它一直等。 */
 	function pick(now: number): Readonly<{ slot: Slot; entry: Entry }> | undefined {
-		for (const slow of [true, false]) {
-			const entry = queue.find(item => item.slow === slow)
-			if (!entry) continue
+		for (const kind of ['slow', 'quick'] as const) {
+			const entry = nextOf(kind)
+			if (!entry || (lines[kind].background.has(entry) && passed.background < PASS_LIMIT && slots.some(slot => slot.running))) continue
 			let slot: Slot | undefined
-			try { slot = slow ? slotForSlow(now) : slotForQuick(now) }
+			try { slot = kind === 'slow' ? slotForSlow(now) : slotForQuick(now) }
 			catch (error) {
-				queue.splice(queue.indexOf(entry), 1)
+				unqueue(entry)
 				entry.reject(notStarted(error))
 				return pick(now)
 			}
 			if (!slot) continue
-			queue.splice(queue.indexOf(entry), 1)
+			take(entry)
 			return { slot, entry }
 		}
 		return undefined
@@ -176,7 +232,7 @@ export function createClaimPool(code: string): ClaimPool {
 		// 沒有工作的 worker 不擋程序結束。
 		for (const slot of slots) if (!slot.running) slot.worker.unref()
 		// 有還不知道快慢的在等：等正在算的都變成慢的，再看一次。
-		if (queue.some(entry => !entry.slow)) {
+		if (nextOf('quick')) {
 			const left = slots.flatMap(slot => slot.running && !isSlow(slot, now) ? [SLOW_MS - (now - slot.running.started)] : [])
 			if (left.length > 0) timer = setTimeout(advance, Math.max(1, Math.ceil(Math.max(...left))))
 		}
@@ -186,15 +242,18 @@ export function createClaimPool(code: string): ClaimPool {
 		execute: (job: ClaimJob, control?: ClaimControl) => new Promise<unknown>((resolve, reject) => {
 			if (closed) return reject(new ClaimRunError('The server is shutting down, so the claim was not checked.'))
 			const entry: Entry = { id: next++, job, ...(control ? { control } : {}), resolve, reject, attempts: 0, slow: false }
-			queue.push(entry)
-			control?.signal.addEventListener('abort', () => abandon(entry), { once: true })
+			enqueue(entry)
+			control?.cancelled(() => abandon(entry))
+			control?.raised(() => raise(entry))
 			advance()
 		}),
 		async close(): Promise<void> {
 			closed = true
 			clearTimeout(timer)
 			const stopping = slots.splice(0)
-			for (const entry of [...stopping.flatMap(slot => slot.running ? [slot.running.entry] : []), ...queue.splice(0)]) entry.reject(new ClaimRunError('The server is shutting down, so the claim was not checked.'))
+			const queued = [...retries, ...Object.values(lines).flatMap(of => LEVELS.flatMap(level => [...of[level]]))]
+			for (const entry of queued) unqueue(entry)
+			for (const entry of [...stopping.flatMap(slot => slot.running ? [slot.running.entry] : []), ...queued]) entry.reject(new ClaimRunError('The server is shutting down, so the claim was not checked.'))
 			await Promise.all(stopping.map(slot => slot.worker.terminate()))
 		},
 	})

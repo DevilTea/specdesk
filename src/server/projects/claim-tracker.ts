@@ -3,6 +3,7 @@ import { ChangeSetError, type ChangeSetStore } from '../../platform/change-sets/
 import type { WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { releaseClaims } from '../../platform/semantic/claim-runner'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
+import { branchMergeOwnersOf } from './branch-merges'
 import type { ChangeSetService } from './change-sets'
 import { mergeOwner } from './merge'
 import { changeSetOwner, requestChangeSetClaims } from './workspace-validation'
@@ -19,7 +20,7 @@ import { changeSetOwner, requestChangeSetClaims } from './workspace-validation'
 export type ClaimTracker = Readonly<{
 	changed(projectId: string, changeSetId: string): void
 	closed(changeSetId: string): void
-	/** 專案刪除：它的變更集都不再要。 */
+	/** 專案刪除：它的變更集和分支合併都不再要。 */
 	forgetProject(projectId: string): void
 	recoverOnStartup(): Promise<void>
 	/** 目前正在處理的都處理完（不等主張算完）。 */
@@ -90,6 +91,7 @@ export function createClaimTracker(options: ClaimTrackerOptions): ClaimTracker {
 		closed,
 		forgetProject(projectId: string) {
 			for (const [id, project] of [...projectOf]) if (project === projectId) closed(id)
+			releaseClaims(branchMergeOwnersOf(projectId))
 		},
 		async recoverOnStartup() {
 			const store = await options.changeSets()

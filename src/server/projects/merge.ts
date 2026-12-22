@@ -101,7 +101,7 @@ import type { ProjectWriteGate } from './write-gate'
  * （`merge.claimed`），交給人處理：放棄變更集，或看過之後解除（D218，{@link MergeService.dismissClaim}）。
  *
  * **專案狀態**（29 §8、D197、D185）：`changeset.merge`（未初始化也開放，給初始化變更集；封存和認證失效時拒絕）。封存流程先
- * 停止接受新的 merge（{@link MergeService.stopMerges}，`merge.stopped`），再等佇列清空（{@link MergeService.drainMergeQueue}）。
+ * 停止接受新的 merge（{@link MergeService.stopMerges}，`merge.stopped`；在鎖外面等主張算完的也停），再等佇列清空（{@link MergeService.drainMergeQueue}）。
  * 刪除中的專案找不到。
  *
  * **還沒算完的主張**（D499）：合併前的限制不等證明。影響到的主張還沒有結果時不 merge，回應 `merge.checks_pending` 和還剩幾個（算過、沒有結果的是 `merge.checks_unavailable`），在背景
@@ -157,26 +157,8 @@ export type MergeServiceOptions = Readonly<{
 	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[], contains: (mergedCommit: string) => Promise<boolean>) => Promise<readonly DecisionBinding[]>
 }>
 
-/** 影響到的主張還沒算完時，merge 和分支合併在鎖外面等多久。 */
+/** 影響到的主張還沒算完時，merge 和分支合併在鎖外面總共等多久（只算等的時間，不算重做的時間）。 */
 export const CHECKS_GRACE_MS = 3000
-
-/** `run` 因為主張還沒算完停下來時，在鎖外面等一下再試；到了時間還沒算完就照原樣丟出去。 */
-export async function retryWhenChecked<T>(run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs = CHECKS_GRACE_MS): Promise<T> {
-	const until = performance.now() + graceMs
-	for (;;) {
-		try { return await run() }
-		catch (error) {
-			const keys = waitFor(error)
-			const left = until - performance.now()
-			if (keys.length === 0 || left <= 0) throw error
-			let timer: NodeJS.Timeout | undefined
-			let expired = false
-			await claimsSettled(keys, new Promise<void>((resolve) => { timer = setTimeout(() => { expired = true; resolve() }, left) }))
-			clearTimeout(timer)
-			if (expired) throw error
-		}
-	}
-}
 
 export type MergeResult = Readonly<{
 	changeSet: ChangeSetView
@@ -218,6 +200,11 @@ export type MergeService = Readonly<{
 	 * 和變更集的 merge 依序執行。呼叫端照「變更集的鎖 → 這個佇列 → 寫入閘門 → git 鎖」的順序取得。
 	 */
 	withTargetQueue<T>(projectId: string, branch: string, run: () => Promise<T>): Promise<T>
+	/**
+	 * 變更集和分支合併的 merge 用（D499）：`run` 因為影響到的主張還沒算完停下來時（`waitFor` 從錯誤取出是哪些），在鎖外面最多等 `graceMs` 再重做。封存中、服務關閉中時丟出
+	 * `stopped`，正在等的也馬上停。
+	 */
+	whenChecked<T>(projectId: string, stopped: () => Error, run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs?: number): Promise<T>
 	/**
 	 * 分支合併（P0-14）用：和 {@link withTargetQueue} 一樣在目的分支的佇列裡執行，另外照 merge 的規則拒絕（封存中、服務關閉中：
 	 * `stopped` 丟出的錯誤）並算進進行中的 merge（封存和關閉會等它結束，D185）。
@@ -334,6 +321,62 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		return merger
 	}
 
+	/** 在鎖外面等主張算完的 merge（{@link whenChecked}），停止接受 merge 時叫醒。 */
+	const waiting = new Map<string, Set<() => void>>()
+	const accepts = (projectId: string) => !closing && (stopped.get(projectId) ?? 0) === 0
+	/** 封存、關機時：正在等的馬上停，不等主張算完。 */
+	const wake = (projectId?: string) => {
+		for (const [id, waiters] of waiting) if (projectId === undefined || id === projectId) for (const stop of [...waiters]) stop()
+	}
+
+	/**
+	 * `run` 因為影響到的主張還沒算完停下來時（`waitFor` 給出是哪些），在鎖外面等一下，算完了再從頭做一次；總共等 `graceMs`，到了還沒算完就照原樣丟出去。等的時候不算進行中的
+	 * merge（封存和關機不等它），所以每次做之前都重新看還接不接受，停止時正在等的也馬上丟 `stop()`：封存、關機說「沒有 merge 在進行」之後不會再 push。
+	 */
+	async function whenChecked<T>(projectId: string, stop: () => Error, run: () => Promise<T>, waitFor: (error: unknown) => readonly string[], graceMs = CHECKS_GRACE_MS): Promise<T> {
+		let left = graceMs
+		for (;;) {
+			if (!accepts(projectId)) throw stop()
+			try { return await run() }
+			catch (error) {
+				const keys = waitFor(error)
+				if (keys.length === 0 || left <= 0) throw error
+				const from = performance.now()
+				const outcome = await settledWithin(projectId, keys, left)
+				if (outcome === 'stopped') throw stop()
+				left -= performance.now() - from
+				if (outcome === 'expired') throw error
+			}
+		}
+	}
+
+	async function settledWithin(projectId: string, keys: readonly string[], graceMs: number): Promise<'settled' | 'expired' | 'stopped'> {
+		let outcome: 'settled' | 'expired' | 'stopped' = 'settled'
+		let waiters = waiting.get(projectId)
+		if (!waiters) waiting.set(projectId, waiters = new Set())
+		let timer: NodeJS.Timeout | undefined
+		let stop: (() => void) | undefined
+		const limit = new Promise<void>((resolve) => {
+			const end = (how: 'expired' | 'stopped') => {
+				outcome = how
+				resolve()
+			}
+			timer = setTimeout(end, graceMs, 'expired')
+			stop = () => end('stopped')
+		})
+		waiters.add(stop!)
+		try {
+			if (!accepts(projectId)) return 'stopped'
+			await claimsSettled(keys, limit)
+			return outcome
+		}
+		finally {
+			clearTimeout(timer)
+			waiters.delete(stop!)
+			if (waiters.size === 0 && waiting.get(projectId) === waiters) waiting.delete(projectId)
+		}
+	}
+
 	/** 操作的人和他現在在這個專案的權限（每次讀資料庫；token 重新計算）；不是成員或 token 失效時當成找不到專案。 */
 	async function resolveActor(projectId: string, actor: ProjectActor): Promise<Merger> {
 		if (actor.kind !== 'account') throw notFound()
@@ -379,10 +422,11 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		await resolveMerger(projectId, actor)
 		await assertState(projectId, 'changeset.merge')
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
-		if ((stopped.get(projectId) ?? 0) > 0) throw new MergeError('merge.stopped', 'The project is being archived, so it accepts no new merges (D185).')
-		if (closing) throw new MergeError('merge.stopped', 'The server is shutting down, so it accepts no new merges; merge again once it is back.')
+		const stopError = () => closing
+			? new MergeError('merge.stopped', 'The server is shutting down, so it accepts no new merges; merge again once it is back.')
+			: new MergeError('merge.stopped', 'The project is being archived, so it accepts no new merges (D185).')
 		const changeSets = options.changeSetService()
-		return retryWhenChecked(() => track(projectId, changeSets.withChangeSetLock(projectId, id, async () => {
+		return whenChecked(projectId, stopError, () => track(projectId, changeSets.withChangeSetLock(projectId, id, async () => {
 			const record = await requireOpen(projectId, id)
 			const outcome = await queue.run(queueKey(projectId, record.targetBranch), () => mergeQueued(projectId, id, actor))
 			releaseClaims(mergeOwner(id))
@@ -1003,6 +1047,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		afterFetch: (projectId: string) => recover(projectId, true),
 		async close() {
 			closing = true
+			wake()
 			for (;;) {
 				const all = [...inflight.values()].flatMap(set => [...set])
 				if (all.length === 0) return
@@ -1016,6 +1061,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		},
 		stopMerges(projectId: string) {
 			stopped.set(projectId, (stopped.get(projectId) ?? 0) + 1)
+			wake(projectId)
 		},
 		resumeMerges(projectId: string) {
 			const count = (stopped.get(projectId) ?? 0) - 1
@@ -1030,6 +1076,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			}
 		},
 		withTargetQueue: <T>(projectId: string, branch: string, run: () => Promise<T>) => queue.run(queueKey(projectId, branch), run),
+		whenChecked,
 		runTracked<T>(projectId: string, branch: string, stop: () => Error, run: () => Promise<T>): Promise<T> {
 			if ((stopped.get(projectId) ?? 0) > 0 || closing) return Promise.reject(stop())
 			return track(projectId, queue.run(queueKey(projectId, branch), run))

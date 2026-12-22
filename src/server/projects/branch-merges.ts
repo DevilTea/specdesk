@@ -31,7 +31,7 @@ import type { ChangeSetService, ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
-import { explicitRejection, retryWhenChecked, type MergeService } from './merge'
+import { explicitRejection, type MergeService } from './merge'
 import { parseStoredRemote, type RemoteParseContext } from './setup'
 import type { WorkspaceSettingsRead, WorkspaceSettingsService } from './workspace-settings'
 import type { ProjectWriteGate } from './write-gate'
@@ -157,8 +157,9 @@ type Attempt =
 
 const BACKUP_BRANCH = /^specdesk\/[0-9a-f-]{36}$/u
 
-/** 背景的主張記在誰身上：一組來源和目的分支的合併（Git 的分支名稱不能有空白）。 */
+/** 背景的主張記在誰身上：一組來源和目的分支的合併（Git 的分支名稱不能有空白）；{@link branchMergeOwnersOf} 是一個專案全部的。 */
 const checksOwner = (projectId: string, source: string, target: string) => `branch-merge:${projectId}:${source} ${target}`
+export const branchMergeOwnersOf = (projectId: string) => (owner: string) => owner.startsWith(`branch-merge:${projectId}:`)
 
 export function createBranchMergeService(options: BranchMergeServiceOptions): BranchMergeService {
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
@@ -307,7 +308,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		if (expected !== undefined && !isCommitId(expected)) throw new BranchMergeError('branch_merge.invalid_input', 'expectedSourceCommit is a full commit ID.')
 		await assertState(projectId, 'branch.merge')
 		const key = activeKey(projectId, target)
-		return retryWhenChecked(() => options.merges().runTracked(projectId, target, () => new BranchMergeError('branch_merge.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).'), async () => {
+		const stopError = () => new BranchMergeError('branch_merge.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).')
+		return options.merges().whenChecked(projectId, stopError, () => options.merges().runTracked(projectId, target, stopError, async () => {
 			active.set(key, (active.get(key) ?? 0) + 1)
 			try {
 				for (let attempt = 1; ; attempt++) {

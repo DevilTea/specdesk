@@ -1,16 +1,20 @@
 import { rm } from 'node:fs/promises'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { validateDerivedIndex, validateWith } from '../src/platform/derived-index/validate'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimGate, claimsIn, claimSkipped } from '../src/platform/semantic/claim-plan'
-import { claimsSettled, claimStatus, releaseClaims, requestClaims, runClaim } from '../src/platform/semantic/claim-runner'
-import type { ClaimSubject } from '../src/platform/semantic/claim-slice'
+import { claimOwners, claimsSettled, claimStatus, releaseClaims, requestClaims, runClaim } from '../src/platform/semantic/claim-runner'
+import type { ClaimJob, ClaimSubject } from '../src/platform/semantic/claim-slice'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { checkMergeIndexes } from '../src/platform/derived-index/merge-check'
+import type { JsonObject } from '../src/domain/validation'
+import type { ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { requestChangeSetClaims } from '../src/server/projects/workspace-validation'
+import { keyViewOf } from './support/lifecycle-elements'
 import { holdClaims, reads } from './support/claims'
-import { expressionWorkspace, indexOf, useSlicedClaims, write } from './support/expressions'
+import { expressionWorkspace, indexOf, revisionOf, useSlicedClaims, write } from './support/expressions'
 
 // 主張的狀態、背景的要求和數量的上限（D499，組 0a-2；research/logic-extension §1.5）。
 
@@ -32,7 +36,13 @@ async function workspace(rules: Readonly<Record<string, string>>) {
 	const index = await indexOf(engine)
 	const world = indexWorld(index)
 	const claim = (key: string): Readonly<{ world: typeof world; subject: ClaimSubject }> => ({ world, subject: claimsIn(world).find(item => item.holder === aliases[`tmp:${key}`])!.subject })
-	return { index, world, claim, ruleOf: (key: string) => aliases[`tmp:${key}`]! }
+	return { engine, aliases, index, world, claim, ruleOf: (key: string) => aliases[`tmp:${key}`]! }
+}
+/** 把一條 Rule 的公式改成加 `plus`，回傳寫好的 Workspace。 */
+async function rewriteFormula({ engine, aliases }: Readonly<{ engine: Awaited<ReturnType<typeof expressionWorkspace>>['engine']; aliases: Readonly<Record<string, string>> }>, key: string, plus: string) {
+	const rule = aliases[`tmp:${key}`]!
+	await write(engine, [{ op: 'update', id: rule, data: { parent: aliases['tmp:f']!, statement: key, expression: { formulas: { [key]: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'add', args: [{ noun: 'count' }, { literal: { type: 'integer', value: plus } }] } } } } } }], { [rule]: await revisionOf(engine, 'rule', rule) })
+	return engine
 }
 const limitTo = (claims: number) => setCheckLimits({ lifecycleWork: 4_000_000, proofCases: 4096, claims })
 const contradictions = (list: readonly Readonly<{ code: string; node?: string }>[]) => list.filter(item => item.code === 'formula.result_out_of_range').map(item => item.node)
@@ -43,15 +53,15 @@ describe('claims asked for in the background (D499)', () => {
 		const status = (key: string) => claimStatus(claim(key).world, claim(key).subject)!.status.state
 		const claims = holdClaims({ startsLater: true })
 		expect([status('a'), status('b')]).toEqual(['idle', 'idle'])
-		const keys = requestClaims('x', [claim('b'), claim('a')])
-		requestClaims('y', [claim('a')])
+		const keys = await requestClaims('x', [claim('b'), claim('a')])
+		await requestClaims('y', [claim('a')])
 		expect([status('a'), status('b')]).toEqual(['queued', 'queued'])
 		expect(claims.started.map(job => job.key)).toEqual(keys)
 		claims.release(reads('"b"'))
 		await claimsSettled([keys[0]!], new Promise(() => {}))
 		expect([status('a'), status('b')]).toEqual(['queued', 'done'])
 		const running = holdClaims()
-		requestClaims('x', [claim('a')])
+		await requestClaims('x', [claim('a')])
 		expect(status('a')).toBe('running')
 		running.open()
 	})
@@ -59,10 +69,10 @@ describe('claims asked for in the background (D499)', () => {
 	it('stops what no owner wants and nobody waits for, and nothing else', async () => {
 		const { claim } = await workspace({ a: '0', b: '0', c: '0' })
 		const claims = holdClaims()
-		requestClaims('x', [claim('a'), claim('b'), claim('c')])
-		requestClaims('y', [claim('b')])
+		await requestClaims('x', [claim('a'), claim('b'), claim('c')])
+		await requestClaims('y', [claim('b')])
 		const waited = runClaim(claim('c').world, claim('c').subject, () => undefined)
-		requestClaims('x', [])
+		await requestClaims('x', [])
 		expect(claims.aborted.map(reads('"a"'))).toEqual([true])
 		releaseClaims('y')
 		expect(claims.aborted).toHaveLength(2)
@@ -70,7 +80,7 @@ describe('claims asked for in the background (D499)', () => {
 		claims.open()
 		await waited
 		expect(claimStatus(claim('a').world, claim('a').subject)!.status.state).toBe('idle')
-		await claimsSettled(requestClaims('x', [claim('a')]), new Promise(() => {}))
+		await claimsSettled(await requestClaims('x', [claim('a')]), new Promise(() => {}))
 		expect(claimStatus(claim('a').world, claim('a').subject)!.status.state).toBe('done')
 	})
 
@@ -78,11 +88,11 @@ describe('claims asked for in the background (D499)', () => {
 		const { claim } = await workspace({ a: '0' })
 		const claims = holdClaims({ open: true, dies: () => true })
 		const forever = new Promise(() => {})
-		await claimsSettled(requestClaims('x', [claim('a')]), forever)
+		await claimsSettled(await requestClaims('x', [claim('a')]), forever)
 		expect(claimStatus(claim('a').world, claim('a').subject)!.status).toEqual({ state: 'unavailable', reason: 'the check worker stopped' })
-		await claimsSettled(requestClaims('x', [claim('a')]), forever)
+		await claimsSettled(await requestClaims('x', [claim('a')]), forever)
 		expect(claims.started).toHaveLength(1)
-		await claimsSettled(requestClaims('x', [claim('a')], { retry: true }), forever)
+		await claimsSettled(await requestClaims('x', [claim('a')], { retry: true }), forever)
 		expect(claims.started).toHaveLength(2)
 	})
 })
@@ -96,7 +106,7 @@ describe('a validation that does not wait (D499)', () => {
 		const gate = claimGate('now')
 		expect(contradictions(await validateWith(index, gate))).toEqual([])
 		expect(gate.open.map(item => [item.node, item.status.state])).toEqual([[ruleOf('a'), 'idle'], [ruleOf('b'), 'idle']])
-		const keys = requestClaims('x', gate.open)
+		const keys = await requestClaims('x', gate.open)
 		claims.release(reads('"a"'))
 		await claimsSettled([keys[0]!], new Promise(() => {}))
 		const half = claimGate('now')
@@ -110,6 +120,134 @@ describe('a validation that does not wait (D499)', () => {
 	})
 })
 
+/** 四種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；寫了 `assume` 的錨點。每一種都有反例。 */
+async function everyKind() {
+	const { engine } = await expressionWorkspace(cleanup)
+	const int = (value: string) => ({ literal: { type: 'integer', value } })
+	const atMost = (limit: string) => ({ predicates: { small: { predicate: { op: 'lte', args: [{ noun: 'count' }, int(limit)] } } } })
+	const effect = (alias: string, plus: string) => ({ op: 'create' as const, kind: 'rule' as const, alias, data: { parent: 'tmp:f', statement: alias, anchors: [{ operationId: 'add', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { count: { op: 'add', args: [{ noun: 'count' }, int(plus)] } } }] } } })
+	const { aliases } = await write(engine, [
+		{ op: 'create', kind: 'noun', data: { key: 'count', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
+		{ op: 'create', kind: 'noun', data: { key: 'total', title: '合計', definition: '合計。', type: { type: 'integer', min: '0', max: '9' } } },
+		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) },
+		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total'] }] } },
+		effect('tmp:one', '1'),
+		effect('tmp:two', '2'),
+		{ op: 'create', kind: 'rule', alias: 'tmp:total', data: { parent: 'tmp:f', statement: '合計加一。', anchors: [{ operationId: 'add', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { total: { op: 'add', args: [{ noun: 'total' }, int('1')] } } }] } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: '合計最多五。', anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'five' }], expression: { predicates: { five: { predicate: { op: 'lte', args: [{ noun: 'total' }, int('5')] } } } } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:lit', data: { parent: 'tmp:f', statement: '燈開著時很少。', anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'small', assume: { op: 'gte', args: [{ noun: 'count' }, int('5')] } }], expression: atMost('7') } },
+	])
+	const index = await indexOf(engine)
+	return { engine, index, world: indexWorld(index), ids: aliases }
+}
+
+describe('every kind of claim goes through the gate (D499)', () => {
+	it('leaves each kind out while it has no result and names it in the same place as its diagnostic', async () => {
+		const { index, world } = await everyKind()
+		const sampled = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.sampling)
+		const waited = await validateDerivedIndex(index)
+		expect(sampled(waited).map(item => item.code)).toEqual(expect.arrayContaining(['effect.conflict', 'anchor.effect_breaks_invariant', 'anchor.assume_counterexample']))
+		const claims = holdClaims()
+		const gate = claimGate('now')
+		expect(sampled(await validateWith(index, gate))).toEqual([])
+		const all = claimsIn(world).map(item => JSON.stringify(item.subject)).sort()
+		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'invariant', 'anchor']))
+		expect(gate.open.map(item => JSON.stringify(item.subject)).sort()).toEqual(all)
+		for (const item of sampled(waited)) expect(gate.open.some(open => open.node === item.node && item.path.startsWith(open.path) && open.target === item.target), `${item.code} ${item.path}`).toBe(true)
+		claims.open()
+		await claimsSettled(await requestClaims('x', gate.open), new Promise(() => {}))
+		expect(await validateWith(index, claimGate('now'))).toEqual(waited)
+	})
+
+	it('compares with the target branch by the stable place of an anchor, not by its position', async () => {
+		const { engine, ids } = await everyKind()
+		const rule = ids['tmp:inv']!
+		const onLamp = { lifecycleId: ids['tmp:lamp']!, state: 'on', kind: 'invariant', predicate: 'five' }
+		const onOperation = { operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'five' }
+		const rewrite = async (anchors: readonly JsonObject[]) => {
+			await write(engine, [{ op: 'update', id: rule, data: { parent: ids['tmp:f']!, statement: '合計最多五。', anchors, expression: { predicates: { five: { predicate: { op: 'lte', args: [{ noun: 'total' }, { literal: { type: 'integer', value: '5' } }] } } } } } as unknown as JsonObject }], { [rule]: await revisionOf(engine, 'rule', rule) })
+			return indexOf(engine)
+		}
+		const base = await rewrite([onLamp, onOperation])
+		const result = await rewrite([onOperation, onLamp])
+		const claims = holdClaims()
+		const known = await requestClaims('x', claimsIn(indexWorld(result)).map(item => ({ world: indexWorld(result), subject: item.subject })))
+		claims.release()
+		await claimsSettled(known, new Promise(() => {}))
+		// 結果這邊都算完了，目標分支那邊改過的還沒：錨點換了順序，還是同一筆，不能說是新的。
+		const first = await checkMergeIndexes({ result, base })
+		expect(first.contradictions).toEqual([])
+		// `effect` 的比對也讀到錨在這個操作上的 Rule，所以它在兩邊也不同。
+		expect(first.open.map(item => [item.node, item.path])).toEqual([[ids['tmp:op'], '/outcomes/0'], [rule, '/anchors/1']])
+		claims.open()
+		await claimsSettled(await requestClaims('y', first.open), new Promise(() => {}))
+		expect(await checkMergeIndexes({ result, base })).toMatchObject({ contradictions: [], open: [] })
+	})
+})
+
+describe('the order of the background and who still wants what (D499)', () => {
+	it('checks what the change set changed first, then the rest, then the target branch', async () => {
+		const base = await workspace({ kept: '0', changed: '0' })
+		const head = await indexOf(await rewriteFormula(base, 'changed', '1'))
+		const claims = holdClaims({ startsLater: true })
+		await requestChangeSetClaims('c', head, base.index)
+		const name = (job: ClaimJob) => `${reads('"changed"')(job) ? 'changed' : 'kept'}${reads('"value":"1"')(job) ? ' new' : ''}`
+		expect(claims.started.map(name)).toEqual(['changed new', 'kept', 'changed'])
+	})
+
+	it('forgets an owner once its claims are done or stopped, also when it is released or replaced while they are being queued', async () => {
+		const { claim } = await workspace({ a: '0', b: '0' })
+		const claims = holdClaims()
+		const first = requestClaims('x', [claim('a')])
+		const second = requestClaims('x', [claim('b')])
+		await Promise.all([first, second])
+		// 後來的那一次算數。
+		expect(claims.waiting().map(reads('"b"'))).toEqual([true])
+		const late = requestClaims('y', [claim('a')])
+		releaseClaims(owner => owner === 'y')
+		await late
+		expect(claimOwners()).toEqual(['x'])
+		claims.release()
+		await vi.waitFor(() => expect(claimOwners()).toEqual([]))
+		await requestClaims('x', [claim('b')])
+		expect(claimOwners()).toEqual([])
+	})
+
+	it('stops queueing the rest when the owner is released halfway', async () => {
+		const { world } = await workspace(Object.fromEntries(Array.from({ length: 20 }, (_, at) => [`f${at}`, String(at % 9)])))
+		const claims = holdClaims()
+		// 每一步都讓出，所以看得到排到一半。
+		let now = 0
+		const clock = vi.spyOn(performance, 'now').mockImplementation(() => now += 20)
+		try {
+			const queueing = requestClaims('x', claimsIn(world).map(item => ({ world, subject: item.subject })))
+			while (claims.started.length < 3) await new Promise(resolve => setImmediate(resolve))
+			releaseClaims('x')
+			await queueing
+			expect(claims.started.length).toBeLessThan(10)
+			expect(claims.waiting()).toEqual([])
+		}
+		finally { clock.mockRestore() }
+	})
+
+	it('lets other work run while it cuts and queues many claims', async () => {
+		const { index } = await workspace(Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`f${at}`, String(at % 9)])))
+		holdClaims()
+		let turns = 0
+		const timer = setInterval(() => { turns++ }, 0)
+		// 每一步都當成做了很久：時鐘每看一次就前進，一定讓出。
+		let now = 0
+		const clock = vi.spyOn(performance, 'now').mockImplementation(() => now += 20)
+		try { await requestChangeSetClaims('c', index, index) }
+		finally {
+			clock.mockRestore()
+			clearInterval(timer)
+		}
+		expect(turns).toBeGreaterThan(20)
+	})
+})
+
 describe('the limit on the number of claims (SPECDESK_CLAIM_LIMIT, D499)', () => {
 	it('checks the first claims in the order of the IDs, whatever is asked first, and says that the others were not checked', async () => {
 		const { index, world, claim, ruleOf } = await workspace({ a: '1', b: '1', c: '1' })
@@ -119,7 +257,7 @@ describe('the limit on the number of claims (SPECDESK_CLAIM_LIMIT, D499)', () =>
 		const gate = claimGate('now')
 		await validateWith(index, gate)
 		expect(gate.counts.skipped).toBe(1)
-		await claimsSettled(requestClaims('x', gate.open), new Promise(() => {}))
+		await claimsSettled(await requestClaims('x', gate.open), new Promise(() => {}))
 		expect(claims.started).toHaveLength(2)
 		const found = await validateWith(index, claimGate('now'))
 		expect(contradictions(found)).toEqual([ruleOf('a'), ruleOf('b')])

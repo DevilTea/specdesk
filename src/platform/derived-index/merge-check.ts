@@ -1,7 +1,6 @@
 import type { GitSession } from '../git/isolated-git'
 import { indexWorld } from '../semantic/index-contributors'
-import { claimGate, claimsIn, type OpenClaim } from '../semantic/claim-plan'
-import { claimStatus } from '../semantic/claim-runner'
+import { claimGate, claimKeys, type OpenClaim } from '../semantic/claim-plan'
 import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import { gitTreeSnapshot } from './snapshot'
 import { diagnosticMatchKey, diagnosticMatchKeyIn, markPreExisting, stablePathIn, validateWith, vanishedNodes } from './validate'
@@ -62,8 +61,7 @@ export async function checkMergeIndexes({ result, base }: MergeIndexes): Promise
 	const found = await validateWith(result, gate)
 	const baseGate = claimGate('now')
 	const before = await validateWith(base, baseGate)
-	const baseWorld = indexWorld(base)
-	const unchanged = gate.open.length === 0 ? new Set<string>() : new Set(claimsIn(baseWorld).flatMap(item => claimStatus(baseWorld, item.subject)?.key ?? []))
+	const unchanged = gate.open.length === 0 ? new Set<string>() : await claimKeys(indexWorld(base))
 	const open = gate.open.filter(item => !unchanged.has(item.key))
 	const fresh = newKnownContradictions(found, before, { result, base })
 	const [resultPath, basePath] = [stablePathIn(result), stablePathIn(base)]

@@ -1,4 +1,5 @@
 import { anchorsOf } from './anchors'
+import { breather } from './breather'
 import { activeClaimLimit, CLAIM_LIMIT_VARIABLE } from './check-limits'
 import { claimStatus, type ClaimStatus } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
@@ -54,6 +55,18 @@ function enumerate(world: ExpressionWorld): readonly PlannedClaim[] {
 export function claimsIn(world: ExpressionWorld): readonly PlannedClaim[] {
 	const { claims, limit } = planOf(world)
 	return claims.length > limit ? claims.slice(0, limit) : claims
+}
+
+/** 這份內容要檢查的主張的鍵（`claim-slice.ts`）：鍵相同的主張結果一定相同，用來看另一份內容改到了哪些。沒有裝執行的地方時是空的。 */
+export async function claimKeys(world: ExpressionWorld): Promise<ReadonlySet<string>> {
+	const keys = new Set<string>()
+	const breathe = breather()
+	for (const { subject } of claimsIn(world)) {
+		const key = claimStatus(world, subject)?.key
+		if (key !== undefined) keys.add(key)
+		await breathe()
+	}
+	return keys
 }
 
 /** 超過上限、不檢查的主張。 */

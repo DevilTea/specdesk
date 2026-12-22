@@ -3,9 +3,9 @@ import { ChangeSetError } from '../../platform/change-sets/store'
 import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import type { MergeValidation } from '../../platform/derived-index/merge-check'
-import { claimGate, claimsIn, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
+import { claimGate, claimKeys, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { indexWorld } from '../../platform/semantic/index-contributors'
-import { claimsSettled, claimStatus, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
+import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 import { blocksMerge, diagnosticMatchKeyIn, markPreExisting, summarizeValidation, claimDiagnostics, validateWith, type ValidationSummary } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
@@ -39,7 +39,7 @@ export type MergeValidationOutcome = Readonly<{ blocking: readonly Diagnostic[];
 
 /**
  * merge 影響到、還沒有結果的主張（D499）：`remaining` 是還在算和排隊中的數量，`keys` 是它們；`unavailable` 是算過、沒有結果的，每個一筆診斷。都是空的才能 merge。
- * 交出去之前已經要求在背景算（沒有結果的也再試一次）。
+ * 交出去之前已經要求在背景算；算過沒有結果的只有這時（按 merge）和 validate 帶 `wait` 時再算一次。
  */
 export type OpenChecks = Readonly<{ remaining: number; keys: readonly string[]; unavailable: readonly ValidationDiagnostic[] }>
 const NO_OPEN_CHECKS: OpenChecks = Object.freeze({ remaining: 0, keys: [], unavailable: [] })
@@ -47,15 +47,15 @@ const NO_OPEN_CHECKS: OpenChecks = Object.freeze({ remaining: 0, keys: [], unava
 /** 一個算過、沒有結果的主張的診斷。 */
 export function unavailableDiagnostic(index: DerivedIndex, claim: OpenClaim): ValidationDiagnostic {
 	const file = index.resolve(claim.node)[0]?.file
-	return { level: 'advisory', kind: 'checkIncomplete', code: 'validation.check_unavailable', path: claim.path, node: claim.node, ...(file === undefined ? {} : { file }), ...(claim.target === undefined ? {} : { target: claim.target }), message: `The check worker gave no result for this claim${claim.status.state === 'unavailable' ? ` (${claim.status.reason})` : ''}, so whether it holds is not known (D499). It is tried again; if it keeps failing, simplify or remove it.` }
+	return { level: 'advisory', kind: 'checkIncomplete', code: 'validation.check_unavailable', path: claim.path, node: claim.node, ...(file === undefined ? {} : { file }), ...(claim.target === undefined ? {} : { target: claim.target }), message: `The check worker gave no result for this claim${claim.status.state === 'unavailable' ? ` (${claim.status.reason})` : ''}, so whether it holds is not known (D499). Merging again, or validating with wait, tries it once more; if it keeps failing, simplify or remove it.` }
 }
 
-function openChecks(merge: MergeValidation, owner: string): OpenChecks {
+async function openChecks(merge: MergeValidation, owner: string): Promise<OpenChecks> {
 	if (merge.open.length === 0) {
 		releaseClaims(owner)
 		return NO_OPEN_CHECKS
 	}
-	requestClaims(owner, merge.open, { retry: true })
+	await requestClaims(owner, merge.open, { retry: true })
 	const unavailable = merge.open.filter(item => item.status.state === 'unavailable')
 	const pending = merge.open.filter(item => item.status.state !== 'unavailable')
 	return { remaining: pending.length, keys: pending.map(item => item.key), unavailable: unavailable.map(item => unavailableDiagnostic(merge.result, item)) }
@@ -70,7 +70,7 @@ export function openCheckDiagnostics(checks: OpenChecks, prefix: 'merge' | 'bran
 }
 
 export const checksPendingText = (checks: OpenChecks) => `${checks.remaining} claim(s) this merge affects are still being checked, so whether it brings a known contradiction is not known yet (D499). Merge again when they are done; validate with wait tells when.`
-export const checksUnavailableText = (checks: OpenChecks) => `${checks.unavailable.length} claim(s) this merge affects have no result, because the check worker stopped while checking them (D499). They are being tried again; if they keep failing, simplify or remove them in the change set.`
+export const checksUnavailableText = (checks: OpenChecks) => `${checks.unavailable.length} claim(s) this merge affects have no result, because the check worker stopped while checking them (D499). This merge started one more try; merge again in a moment for its result, and if they keep failing, simplify or remove them in a change set.`
 
 /** merge 的回應最多列出幾筆 error、幾筆 warning；其餘合成一筆 `validation.more_diagnostics`（帶總數），完整的清單用 `validate` 讀。 */
 export const MERGE_DIAGNOSTIC_LIST_LIMIT = 100
@@ -115,7 +115,7 @@ export async function workspaceValidationDiagnostics(input: Readonly<{ code: str
 		if (open.length > 0)
 			blocking.push({ code: input.contradictions.code, path: '/', message: `The merge brings ${open.length} known contradiction(s) that the target branch does not have (${shownOf(open)}); fix them, or have someone who may finalize waive each one by resolving a review thread on its node with a waive Decision (21 §4, 11 §7.4, D472).` }, ...limited(open, 'advisory'))
 	}
-	return { blocking, warnings, checks: merge && input.owner !== undefined ? openChecks(merge, input.owner) : NO_OPEN_CHECKS }
+	return { blocking, warnings, checks: merge && input.owner !== undefined ? await openChecks(merge, input.owner) : NO_OPEN_CHECKS }
 }
 
 function isMergeValidation(value: readonly ValidationDiagnostic[] | MergeValidation): value is MergeValidation {
@@ -251,7 +251,7 @@ async function checkChangeSet(changeSetId: string, index: DerivedIndex, base: De
 	const diagnostics = await validateWith(index, gate)
 	const baseGate = claimGate('now')
 	const baseDiagnostics = base ? await validateWith(base, baseGate) : undefined
-	return { diagnostics, ...(baseDiagnostics ? { baseDiagnostics } : {}), ...requestOpen(changeSetId, gate, baseGate, base, options) }
+	return { diagnostics, ...(baseDiagnostics ? { baseDiagnostics } : {}), ...await requestOpen(changeSetId, gate, baseGate, base, options) }
 }
 
 /**
@@ -262,19 +262,22 @@ export async function requestChangeSetClaims(changeSetId: string, index: Derived
 	const [gate, baseGate] = [claimGate('now'), claimGate('now')]
 	await claimDiagnostics(index, gate)
 	await claimDiagnostics(base, baseGate)
-	requestOpen(changeSetId, gate, baseGate, base)
+	await requestOpen(changeSetId, gate, baseGate, base)
 }
 
-function requestOpen(changeSetId: string, gate: ClaimGate, baseGate: ClaimGate, base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean }> = {}): ClaimState {
-	const world = base ? indexWorld(base) : undefined
-	const existing = new Set(world && gate.open.length > 0 ? claimsIn(world).flatMap(item => claimStatus(world, item.subject)?.key ?? []) : [])
+async function requestOpen(changeSetId: string, gate: ClaimGate, baseGate: ClaimGate, base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean }> = {}): Promise<ClaimState> {
+	const existing = base && gate.open.length > 0 ? await claimKeys(indexWorld(base)) : new Set<string>()
 	const byNode = (a: OpenClaim, b: OpenClaim) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0
 	const open = [...gate.open].sort(byNode)
 	const wanted = [...open.filter(item => !existing.has(item.key)), ...open.filter(item => existing.has(item.key)), ...[...baseGate.open].sort(byNode)]
-	return { gate, baseOpen: baseGate.open, keys: requestClaims(changeSetOwner(changeSetId), wanted, options) }
+	return { gate, baseOpen: baseGate.open, keys: await requestClaims(changeSetOwner(changeSetId), wanted, options) }
 }
 
 export function createWorkspaceValidationService(options: Readonly<{ changeSets: () => ChangeSetService; config?: WorkspaceIndexConfig; waitMs?: number }>): WorkspaceValidationService {
+	const stillOpen = async (idOrSlug: string, changeSetId: string, actor: ProjectActor) => {
+		try { return (await options.changeSets().view(idOrSlug, changeSetId, actor)).state === 'open' }
+		catch { return false }
+	}
 	return Object.freeze({
 		async validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: Readonly<{ wait?: boolean }> = {}): Promise<WorkspaceValidationReport> {
 			const config = options.config ?? PRODUCT_WORKSPACE_INDEX
@@ -294,16 +297,21 @@ export function createWorkspaceValidationService(options: Readonly<{ changeSets:
 				let timer: NodeJS.Timeout | undefined
 				let expired = false
 				const limit = new Promise<void>((resolve) => { timer = setTimeout(() => { expired = true; resolve() }, options.waitMs ?? VALIDATE_WAIT_MS) })
-				// 等完之後重新讀內容：等的時候變更集可能又寫入了，回的是現在的內容，不替舊的內容繼續排隊。
-				while (!expired && [...checked.gate.open, ...checked.baseOpen].some(item => item.status.state !== 'unavailable' || checked.keys.includes(item.key))) {
-					await claimsSettled(checked.keys, limit)
-					content = await read()
-					const again = await checkChangeSet(changeSetId, content.index, content.base?.index)
-					// 只剩算過沒有結果的：這次已經再試過。
-					checked = { ...again, keys: again.keys.filter(key => [...again.gate.open, ...again.baseOpen].some(item => item.key === key && item.status.state !== 'unavailable')) }
+				try {
+					// 等完之後重新讀內容：等的時候變更集可能又寫入了，回的是現在的內容，不替舊的內容繼續排隊。
+					while (!expired && [...checked.gate.open, ...checked.baseOpen].some(item => item.status.state !== 'unavailable' || checked.keys.includes(item.key))) {
+						await claimsSettled(checked.keys, limit)
+						content = await read()
+						const again = await checkChangeSet(changeSetId, content.index, content.base?.index)
+						// 只剩算過沒有結果的：這次已經再試過。
+						const open = new Set([...again.gate.open, ...again.baseOpen].flatMap(item => item.status.state === 'unavailable' ? [] : [item.key]))
+						checked = { ...again, keys: again.keys.filter(key => open.has(key)) }
+					}
 				}
-				clearTimeout(timer)
+				finally { clearTimeout(timer) }
 			}
+			// 檢查的途中變更集可能 merge 或放棄了：那時已經放掉的主張，不能因為這裡晚一步才要而留在背景。
+			if (!await stillOpen(idOrSlug, changeSetId, actor)) releaseClaims(changeSetOwner(changeSetId))
 			const { index, base } = content
 			const summary = summarizeValidation(checked.diagnostics)
 			const annotated = await annotateDiagnostics(index, checked.diagnostics, base && checked.baseDiagnostics ? { index: base.index, diagnostics: checked.baseDiagnostics } : undefined)

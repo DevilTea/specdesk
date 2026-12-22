@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ChangeSetStore } from '../src/platform/change-sets/store'
 import { MergeError } from '../src/platform/change-sets/merge'
 import type { ProjectService } from '../src/platform/projects/service'
+import { claimOwners } from '../src/platform/semantic/claim-runner'
 import type { FileNativePersistence } from '../src/persistence/file-native'
 import { applySemanticBatch, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { readNodeContentById } from '../src/platform/semantic/reads'
@@ -150,6 +151,87 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 		})
 	}, GIT_HEAVY_MS)
 
+	// 封存和關機說「沒有 merge 在進行」之後，不能再 push（D185）。
+	it.each(['archive', 'close'] as const)('stops a merge that waits for its claims when the project is archived or the server closes (%s), and pushes nothing afterwards', async (how) => {
+		const { h, feature, batch } = await setup({ merge: { checksGraceMs: 60_000 } })
+		const changeSet = await batch(added(feature, 'next', '1', '10'))
+		const before = remoteHead(h.remote)
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			const refused = pendingOf(h, changeSet.id)
+			await vi.waitFor(() => expect(claims.waiting()).toHaveLength(1), { timeout: 20_000 })
+			if (how === 'archive') {
+				h.merges.stopMerges(h.projectId)
+				await h.merges.drainMergeQueue(h.projectId)
+			}
+			else await h.merges.close()
+			// 不等主張算完就停。
+			expect(await refused).toMatchObject({ code: 'merge.stopped' })
+			expect(claims.waiting()).toHaveLength(1)
+			claims.open()
+			expect(remoteHead(h.remote)).toBe(before)
+			if (how === 'close') return
+			// 封存沒有完成、又開始接受 merge：照常。
+			h.merges.resumeMerges(h.projectId)
+			await mergeWhenChecked(h, changeSet.id)
+		})
+	}, GIT_HEAVY_MS)
+
+	it('does not even start to wait when the merges were stopped during the round', async () => {
+		let during: (() => void) | undefined
+		const { h, feature, batch } = await setup({ merge: { checksGraceMs: 60_000, reviewBlockers: async () => {
+			during?.()
+			return []
+		} } })
+		const changeSet = await batch(added(feature, 'next', '1', '10'))
+		const before = remoteHead(h.remote)
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			// 第一輪還在做時停止：封存等這一輪做完，之後就當成沒有 merge 在進行。
+			let drained: Promise<void> | undefined
+			during = () => {
+				h.merges.stopMerges(h.projectId)
+				drained = h.merges.drainMergeQueue(h.projectId)
+			}
+			expect(await pendingOf(h, changeSet.id)).toMatchObject({ code: 'merge.stopped' })
+			await drained
+			expect(claims.waiting()).toHaveLength(1)
+			expect(remoteHead(h.remote)).toBe(before)
+		})
+	}, GIT_HEAVY_MS)
+
+	it('counts the wait from when the locks are let go, not the time the first round took', async () => {
+		let slow = true
+		const { h, feature, batch } = await setup({ merge: { checksGraceMs: 2000, reviewBlockers: async () => {
+			// 第一輪本身就比等的上限久。
+			if (slow) await new Promise(resolve => setTimeout(resolve, 2500))
+			slow = false
+			return []
+		} } })
+		slow = false
+		const changeSet = await batch(added(feature, 'next', '1', '10'))
+		slow = true
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			const merging = merge(h, changeSet.id)
+			await vi.waitFor(() => expect(slow).toBe(false), { timeout: 20_000 })
+			await vi.waitFor(() => expect(claims.waiting()).toHaveLength(1), { timeout: 20_000 })
+			claims.open()
+			expect((await merging).changeSet.state).toBe('merged')
+		})
+	}, GIT_HEAVY_MS)
+
+	it('lists the unfinished claims next to the other restrictions, so they are not a surprise on the next attempt', async () => {
+		const { h, feature } = await setup()
+		const changeSet = await approvedChangeSet(h, { approve: false, write: async (engine) => { await applySemanticBatch(engine, await added(feature, 'next', '1', '10')(engine)) } })
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			const refused = await pendingOf(h, changeSet.id)
+			expect(refused.code).toBe('merge.restrictions')
+			expect(refused.diagnostics.map(item => item.code)).toEqual(['merge.approvals', 'approval.category_unsatisfied', 'merge.checks_pending'])
+		})
+	}, GIT_HEAVY_MS)
+
 	it('says that a claim has no result with its own code, tries it again, and merges once it has one', async () => {
 		const { h, feature, batch } = await setup()
 		const changeSet = await batch(added(feature, 'next', '1', '10'))
@@ -256,6 +338,82 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 			const last = await later
 			expect(last.checks.complete).toBe(true)
 			expect(last.diagnostics.filter(item => item.code === OUT_OF_RANGE)).toEqual([])
+		})
+	}, GIT_HEAVY_MS)
+
+	it('says in validate how many claims of the base are unfinished, because preExisting may be missing until then', async () => {
+		const { h, feature, batch } = await setup()
+		const first = await batch(added(feature, 'next', '1', '10'))
+		await mergeWhenChecked(h, first.id)
+		const changeSet = await batch(rewritten(feature, first.aliases['tmp:r']!, 'next', '2', '11'))
+		const service = createWorkspaceValidationService({ changeSets: () => h.service })
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).toMatchObject({ complete: false, total: 1, baseOpen: 1 })
+			claims.release(reads('"11"'))
+			await vi.waitFor(async () => expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).toMatchObject({ complete: true, baseOpen: 1 }))
+			claims.open()
+			await vi.waitFor(async () => expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).not.toHaveProperty('baseOpen'))
+			expect(claimOwners()).toEqual([])
+		})
+	}, GIT_HEAVY_MS)
+
+	it('keeps nothing in the background for a change set that was closed while it was validated', async () => {
+		const { h, feature, batch, tracker } = await setup({ track: true })
+		const changeSet = await batch(added(feature, 'next', '1', '10'))
+		await tracker().settled()
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			// 內容讀好之後、主張還沒要之前放棄。
+			let abandoned = false
+			const changeSets = { ...h.service, compareIndexes: async (...given: Parameters<typeof h.service.compareIndexes>) => {
+				const found = await h.service.compareIndexes(...given)
+				if (!abandoned) await h.service.abandon(h.projectId, changeSet.id, h.admin)
+				abandoned = true
+				return found
+			} }
+			await createWorkspaceValidationService({ changeSets: () => changeSets }).validate(h.projectId, changeSet.id, h.admin)
+			expect(claimOwners()).toEqual([])
+			expect(claims.waiting()).toEqual([])
+		})
+	}, GIT_HEAVY_MS)
+
+	it('ends a waiting validation at once when the change set is closed, and leaves no timer behind', async () => {
+		const { h, feature, batch } = await setup({ track: true })
+		const changeSet = await batch(added(feature, 'next', '1', '10'))
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			const timeouts = vi.spyOn(globalThis, 'setTimeout')
+			const cleared = vi.spyOn(globalThis, 'clearTimeout')
+			try {
+				const waiting = createWorkspaceValidationService({ changeSets: () => h.service, waitMs: 59_123 }).validate(h.projectId, changeSet.id, h.admin, { wait: true })
+				const ended = waiting.then(() => 'answered', (error: Error) => error)
+				await vi.waitFor(() => expect(timeouts.mock.calls.some(call => call[1] === 59_123)).toBe(true), { timeout: 20_000 })
+				await h.service.abandon(h.projectId, changeSet.id, h.admin)
+				expect(await ended).toBeInstanceOf(Error)
+				const timer = timeouts.mock.results[timeouts.mock.calls.findIndex(call => call[1] === 59_123)]!.value
+				expect(cleared.mock.calls.some(call => call[0] === timer)).toBe(true)
+				expect(claimOwners()).toEqual([])
+			}
+			finally {
+				timeouts.mockRestore()
+				cleared.mockRestore()
+			}
+		})
+	}, GIT_HEAVY_MS)
+
+	it('drops the claims an earlier merge attempt asked for when the content changes', async () => {
+		const { h, feature, batch, edit, tracker } = await setup({ track: true })
+		const changeSet = await batch(added(feature, 'first', '1', '10'))
+		await tracker().settled()
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			expect(await pendingOf(h, changeSet.id)).toMatchObject({ code: 'merge.checks_pending' })
+			expect(claimOwners()).toEqual([`merge:${changeSet.id}`])
+			await edit(changeSet.id, rewritten(feature, changeSet.aliases['tmp:r']!, 'second', '1', '10'))
+			await tracker().settled()
+			expect(claimOwners()).toEqual([`change-set:${changeSet.id}`])
+			expect(claims.waiting().map(reads('second'))).toEqual([true])
 		})
 	}, GIT_HEAVY_MS)
 

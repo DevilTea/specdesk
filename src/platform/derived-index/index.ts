@@ -3,6 +3,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isJsonObject, jsonNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, ASSET_RESOURCE_KIND } from '../../persistence/assets'
+import { breather } from '../semantic/breather'
 import type { AssetDigest, SnapshotEntry, WorkspaceSnapshot } from './snapshot'
 
 /**
@@ -506,6 +507,8 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		return true
 	}
 
+	// 解析很多檔案時分段做，中間讓別的請求做事；內容已經讀進來，讓出不影響結果。
+	const breathe = breather()
 	for (const contributor of config.contributors) {
 		const prefix = `${contributor.directory}/`
 		const files: { file: string; id: string; size: number }[] = []
@@ -527,6 +530,7 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		for (const batch of batches(files)) {
 			const contents = await snapshot.read(batch.map(item => item.file))
 			for (const { file, id } of batch) {
+				await breathe()
 				const bytes = contents.get(file)
 				const decoded = bytes ? decodeResource(bytes, id) : 'the file could not be read'
 				if (typeof decoded === 'string') {

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { BranchMergeError } from '../src/platform/change-sets/branch-merges'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
+import { claimOwners, releaseClaims } from '../src/platform/semantic/claim-runner'
+import { branchMergeOwnersOf } from '../src/server/projects/branch-merges'
 import { projectErrorReply } from '../src/server/project-error-body'
 import { CLI, GIT_HEAVY_MS, RELEASE, remoteHead, useBranchMergesSuite } from './support/branch-merges-suite'
 import { holdClaims } from './support/claims'
@@ -57,10 +59,24 @@ describe.each(TEST_DATABASE_KINDS)('the claims of a branch merge on %s', (kind) 
 			expect((await auditOf(h.projectId)).filter(entry => entry.action.includes('refused'))).toEqual([])
 			expect(remoteHead(h.remote, 'main')).toBe(before)
 			// 在鎖外面等一下：等的時候 git 鎖拿得到獨占，算完就合併。
-			const merging = merge(h.makeBranches({ checksGraceMs: 30_000 }))
+			const patient = h.makeBranches({ checksGraceMs: 30_000 })
+			const stopped = refusal(merge(patient))
+			await new Promise(resolve => setTimeout(resolve, 200))
+			h.merges.stopMerges(h.projectId)
+			await h.merges.drainMergeQueue(h.projectId)
+			// 封存時正在等的馬上停，之後不再推。
+			expect(await stopped).toMatchObject({ code: 'branch_merge.stopped' })
+			expect(remoteHead(h.remote, 'main')).toBe(before)
+			h.merges.resumeMerges(h.projectId)
+			expect(claimOwners()).toEqual([`branch-merge:${h.projectId}:${RELEASE} main`])
+			releaseClaims(branchMergeOwnersOf(h.projectId))
+			expect(claimOwners()).toEqual([])
+			const merging = merge(patient)
+			await vi.waitFor(() => expect(claims.waiting()).toHaveLength(1), { timeout: 20_000 })
 			await h.gitLock.exclusive(h.projectId, async () => {})
 			claims.open()
 			expect(await merging).toMatchObject({ kind: 'merged' })
+			expect(claimOwners()).toEqual([])
 			expect(remoteHead(h.remote, 'main')).not.toBe(before)
 		}
 		finally {

@@ -10,7 +10,7 @@ import { validateResources } from '../src/platform/derived-index/focused'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
-import { ClaimRunError, runClaim, setClaimExecutor } from '../src/platform/semantic/claim-runner'
+import { ClaimRunError, claimsSettled, releaseClaims, requestClaims, runClaim, setClaimExecutor, type ClaimControl, type ClaimUrgency } from '../src/platform/semantic/claim-runner'
 import { claimJob, type ClaimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
 import { computeCoverage } from '../src/platform/semantic/coverage'
 import { ruleSamplingFindings } from '../src/platform/semantic/expression-sampling'
@@ -18,7 +18,7 @@ import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/ex
 import { ruleSpecMutation } from '../src/platform/semantic/spec-mutation'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { bundleClaimWorker } from '../src/server/checks/bundle-claim-worker.mjs'
-import { createClaimPool, type ClaimPool } from '../src/server/checks/claim-pool'
+import { createClaimPool, PASS_LIMIT, SLOW_MS, type ClaimPool } from '../src/server/checks/claim-pool'
 import { expressionWorkspace, indexOf, useSlicedClaims, validate, write } from './support/expressions'
 import { makeDirectoryOutsideGit } from './support/git'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -49,6 +49,19 @@ const slowWorld = (limit = '1000', maxItems = 20) => new ExpressionWorld([
 const property: ClaimSubject = { kind: 'definition', id: id(SLOW) }
 const fast: ClaimSubject = { kind: 'definition', id: id(SLOW + 2) }
 
+/** 開過幾個 worker。 */
+const opened = vi.hoisted(() => ({ count: 0 }))
+vi.mock('node:worker_threads', async (original) => {
+	const actual = await original<typeof import('node:worker_threads')>()
+	class Worker extends actual.Worker {
+		constructor(...given: ConstructorParameters<typeof actual.Worker>) {
+			super(...given)
+			opened.count++
+		}
+	}
+	return { ...actual, default: { ...actual, Worker }, Worker }
+})
+
 let code: string
 beforeAll(async () => { code = await bundleClaimWorker() }, 60_000)
 const pools: ClaimPool[] = []
@@ -64,6 +77,15 @@ afterEach(async () => {
 
 /** 假的 worker：照 `body` 回應。 */
 const fake = (body: string) => `const { parentPort } = require('node:worker_threads'); parentPort.on('message', ({ id, job }) => { ${body} })`
+
+/** 很多個小主張，每條 Rule 一個。 */
+function many(count: number) {
+	const world = new ExpressionWorld([
+		resource('noun', 1, { key: 'n', type: { type: 'integer', min: '0', max: '9' } }),
+		...Array.from({ length: count }, (_, at) => resource('rule', 1000 + at, { parent: id(9), expression: { formulas: { [id(100_000 + at)]: { key: `f${at}`, type: { type: 'integer' }, expression: { op: 'add', args: [{ noun: id(1) }, int(String(at))] } } } } })),
+	])
+	return { world, items: Array.from({ length: count }, (_, at) => ({ world, subject: { kind: 'definition' as const, id: id(100_000 + at) } })) }
+}
 
 describe('claims checked in a worker thread (D499)', () => {
 	it('gives the result the claim has here, in any order, and keeps the calling thread free', async () => {
@@ -140,21 +162,23 @@ describe('claims checked in a worker thread (D499)', () => {
 		expect(second.starts()).toBe(2)
 	}, 20_000)
 
+	const control = (part: Partial<ClaimControl> = {}): ClaimControl => ({ started: () => {}, cancelled: () => {}, urgency: () => 'background', raised: () => {}, ...part })
+
 	it('drops a claim nobody needs any more: a queued one never starts, and a running one gives its worker back', async () => {
 		const { execute } = pool(fake(GATED))
 		const [first, second, third] = [gated('first'), gated('second'), gated('third')]
-		const [stopFirst, stopThird] = [new AbortController(), new AbortController()]
 		const started: string[] = []
-		const run = (item: ReturnType<typeof gated>, signal: AbortSignal) => execute(item.job, { signal, started: () => { started.push(item.job.key) } })
-		const running = run(first, stopFirst.signal)
+		const stops: Record<string, () => void> = {}
+		const run = (item: ReturnType<typeof gated>) => execute(item.job, control({ started: () => { started.push(item.job.key) }, cancelled: (stop) => { stops[item.job.key] = stop } }))
+		const running = run(first)
 		const refusedRunning = expect(running).rejects.toBeInstanceOf(ClaimRunError)
-		const kept = run(second, new AbortController().signal)
-		const queued = run(third, stopThird.signal)
+		const kept = run(second)
+		const queued = run(third)
 		const refusedQueued = expect(queued).rejects.toBeInstanceOf(ClaimRunError)
 		try {
 			await vi.waitFor(() => expect(first.starts()).toBe(1))
-			stopThird.abort()
-			stopFirst.abort()
+			stops.third!()
+			stops.first!()
 			await Promise.all([refusedRunning, refusedQueued])
 			// 讓出來的 worker 給別的主張用；停掉的不重試。
 			expect(await execute(small('other'))).toBe('other')
@@ -164,6 +188,92 @@ describe('claims checked in a worker thread (D499)', () => {
 		expect(first.starts()).toBe(1)
 		expect(third.starts()).toBe(0)
 		expect(started).not.toContain('third')
+	})
+
+	it('opens no worker for claims that are stopped together, however many are queued', async () => {
+		// 第一個停在 worker 上，其他的排隊。
+		setClaimExecutor(pool(fake('setTimeout(() => parentPort.postMessage({ id, value: { cost: 1 } }), 100)')).execute)
+		const before = opened.count
+		const { world, items } = many(400)
+		await requestClaims('x', items)
+		expect(opened.count - before).toBe(1)
+		releaseClaims('x')
+		await new Promise(resolve => setImmediate(resolve))
+		expect(opened.count - before).toBe(1)
+		// 停完之後照常算別的，只多開一個。
+		await runClaim(world, items[0]!.subject, () => undefined)
+		expect(opened.count - before).toBe(2)
+	})
+
+	it('checks a claim somebody waits for before the background ones, moves a queued one up when somebody starts to wait, and still reaches the background', async () => {
+		const { execute } = pool(fake(GATED))
+		const first = gated('first')
+		const started: string[] = []
+		const levels = new Map<string, ClaimUrgency>()
+		const raise = new Map<string, () => void>()
+		const run = (key: string, level: ClaimUrgency, job = small(key)) => {
+			levels.set(key, level)
+			return execute(job, control({ started: () => { started.push(key) }, urgency: () => levels.get(key)!, raised: (changed) => { raise.set(key, changed) } }))
+		}
+		const all = [run('first', 'background', first.job), ...['b1', 'b2', 'b3'].map(key => run(key, 'background')), run('w1', 'wait'), run('w2', 'wait')]
+		const reads = Array.from({ length: PASS_LIMIT + 1 }, (_, at) => `r${at}`)
+		all.push(...reads.map(key => run(key, 'read')))
+		// 在背景排在最後的，有人開始等。
+		levels.set('b3', 'read')
+		raise.get('b3')!()
+		first.release()
+		await Promise.all(all)
+		const order = started.slice(1)
+		expect(order.slice(0, PASS_LIMIT)).toEqual(reads.slice(0, PASS_LIMIT))
+		// 越過 PASS_LIMIT 次之後輪到背景的，再輪到 wait 的，讀取的一直在前面。
+		expect(order.slice(PASS_LIMIT, PASS_LIMIT + 2)).toEqual(['b1', 'w1'])
+		expect(order.indexOf('b3')).toBeLessThan(order.indexOf('b2'))
+		expect(order.indexOf('b3')).toBeLessThan(order.indexOf('w2'))
+	})
+
+	it('leaves the second worker to claims somebody waits for', async () => {
+		const { execute } = pool(fake(GATED))
+		const slow = [gated('slow 1'), gated('slow 2')]
+		const before = opened.count
+		const background = slow.map(item => execute(item.job, control()))
+		try {
+			await vi.waitFor(() => expect(slow[0]!.starts()).toBe(1))
+			// 久到第一個已經算慢的：背景的第二個還是等著，有人在等的馬上有 worker。
+			await new Promise(resolve => setTimeout(resolve, SLOW_MS + 50))
+			expect(await execute(small('read'), control({ urgency: () => 'read' }))).toBe('read')
+			expect(slow[1]!.starts()).toBe(0)
+		}
+		finally { for (const item of slow) item.release() }
+		expect(await Promise.all(background)).toEqual(['slow 1', 'slow 2'])
+		expect(slow.map(item => item.starts())).toEqual([1, 1])
+		expect(opened.count - before).toBe(2)
+	})
+
+	it('tells the pool who waits: a read, a wait for many, or nobody', async () => {
+		const { world, items } = many(3)
+		const seen: { key: string; now: () => ClaimUrgency; raised: number }[] = []
+		const done: (() => void)[] = []
+		setClaimExecutor((job, given) => new Promise((resolve) => {
+			const entry = { key: job.key, now: given!.urgency, raised: 0 }
+			given!.raised(() => { entry.raised++ })
+			seen.push(entry)
+			done.push(() => resolve({ cost: 1 }))
+		}))
+		const keys = await requestClaims('x', items.slice(0, 2))
+		expect(seen.map(item => item.now())).toEqual(['background', 'background'])
+		let leave!: () => void
+		const waiting = claimsSettled(keys.slice(1), new Promise<void>((resolve) => { leave = resolve }))
+		expect(seen.map(item => [item.now(), item.raised])).toEqual([['background', 0], ['wait', 1]])
+		const reading = runClaim(world, items[1]!.subject, () => undefined)
+		const fresh = runClaim(world, items[2]!.subject, () => undefined)
+		expect(seen.map(item => [item.now(), item.raised])).toEqual([['background', 0], ['read', 2], ['read', 0]])
+		leave()
+		await waiting
+		done[1]!()
+		done[2]!()
+		await Promise.all([reading, fresh])
+		expect(seen[0]!.now()).toBe('background')
+		done[0]!()
 	})
 
 	it('wakes a waiting claim up even when the clock passes the limit between two looks (D499)', async () => {
