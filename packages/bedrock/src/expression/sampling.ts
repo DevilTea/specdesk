@@ -5,7 +5,7 @@
 // 1. 角落：每個名詞都取下界或上界，list 是空的、一筆或取到上限。
 // 2. 一次只動一個位置：其他名詞留在下界、list 只有一筆，一個純量名詞或一個欄位輪流取它的候選值。候選值是範圍的兩端、
 //    0、呼叫端另外給的門檻和定義裡的每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個
-//    位置相同的常數排在前面。這一段最多用一半的預算。
+//    位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 輪流取樣式的邊界和只差大小寫的字面值（D497）。這一段最多用一半的預算。
 // 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的小值或整個範圍裡的值；純量的 enum 和 boolean 輪流取每個值。
 // duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)）；定義用到
 // 樣式時加上由每個樣式反過來產生的符合和不符合的文字，用到 `foldCase` 時加上只差大小寫的文字，型別有 `pattern` 時只留符合的（D497）。
@@ -86,8 +86,8 @@ type Slot
 	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[], readonly time?: TimeKind }
 		| { readonly kind: 'boolean' }
 		| { readonly kind: 'enum', readonly values: readonly string[] }
-		/** text 從 `pool` 裡取。 */
-		| { readonly kind: 'text', readonly pool: readonly string[] }
+		/** text 從 `pool` 裡取；`first` 是「一次只動一個位置」時依序試的（定義用到樣式、`foldCase` 或先後時才有，D497）。 */
+		| { readonly kind: 'text', readonly pool: readonly string[], readonly first: readonly string[] }
 		/** 集合是 `values` 的子集合，照 `values` 的順序。 */
 		| { readonly kind: 'set', readonly values: readonly string[] }
 /** list：`identity` 是識別欄位，`refs` 是每個 ref 欄位指到的 list（D467 (2)）。 */
@@ -205,6 +205,18 @@ function textPool(type: Extract<ExpressionScalarType, { type: 'text' }>, pool: r
 }
 
 /**
+ * 「一次只動一個位置」時一定會試的文字（D497）：每個樣式的重複次數剛好在上下限和差一次的，再來是只差大小寫的字面值。這些是樣式和 `foldCase` 寫錯
+ * 時分得出來的輸入，只靠隨機不一定抽得到。
+ */
+function firstTexts(type: Extract<ExpressionScalarType, { type: 'text' }>, literals: readonly string[], use: TextUse): readonly string[] {
+	const found = new Set([
+		...use.patterns.flatMap(pattern => patternTexts(pattern).bounds),
+		...(use.letters.length > 0 ? literals.flatMap(caseVariants) : []),
+	])
+	return [...found].filter(text => type.pattern === undefined || matchesPattern(type.pattern, text))
+}
+
+/**
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
@@ -220,7 +232,11 @@ function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], te
 				others.push(candidate.toString(36))
 		}
 		const pool = [...others, ...texts]
-		return { kind: 'text', pool: (use ? textPool(type, pool, use, otherTexts) : pool).filter(text => type.maxLength === undefined || [...text].length <= type.maxLength) }
+		const fits = (text: string): boolean => type.maxLength === undefined || [...text].length <= type.maxLength
+		return { kind: 'text', pool: (use ? textPool(type, pool, use, otherTexts) : pool).filter(fits), first: use
+			? firstTexts(type, texts, use)
+					.filter(fits)
+			: [] }
 	}
 	const scale = latticeOf(type)
 	const time = timeOf(type)
@@ -427,17 +443,21 @@ function* samplesOf(space: Space, random: Random, budget: number): Generator<Sam
 	yield* corners.filter(fresh)
 	// 一次只動一個位置：每個位置的第 1 個候選值、每個位置的第 2 個候選值……輪流，每個位置都輪得到。
 	const base = corners[4]!
-	const places: { readonly pool: readonly bigint[], readonly at: (value: bigint) => Sample }[] = []
+	const places: { readonly pool: readonly Cell[], readonly at: (value: Cell) => Sample }[] = []
+	/** 這個位置輪流取的候選值。 */
+	const tried = (slot: Slot): readonly Cell[] | undefined => slot.kind === 'number' ? slot.pool : slot.kind === 'text' ? slot.first : undefined
 	for (const [name, slot] of space) {
-		if (slot.kind === 'number') {
-			places.push({ pool: slot.pool, at: value => new Map(base)
+		if (slot.kind !== 'list') {
+			places.push({ pool: tried(slot) ?? [], at: value => new Map(base)
 				.set(name, value) })
+			continue
 		}
-		if (slot.kind !== 'list' || slot.cap === 0)
+		if (slot.cap === 0)
 			continue
 		for (const [field, fieldSlot] of slot.fields) {
-			if (fieldSlot.kind === 'number') {
-				places.push({ pool: fieldSlot.pool, at: value => new Map(base)
+			const pool = tried(fieldSlot)
+			if (pool) {
+				places.push({ pool, at: value => new Map(base)
 					.set(name, [{ ...(base.get(name) as readonly Row[])[0]!, [field]: value }]) })
 			}
 		}

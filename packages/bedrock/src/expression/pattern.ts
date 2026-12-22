@@ -607,7 +607,12 @@ function edits(text: string): string[] {
 		.concat(REPLACEMENTS.map(char => `${text}${char}`))
 }
 
-export interface PatternTexts { readonly matching: readonly string[], readonly failing: readonly string[] }
+export interface PatternTexts {
+	readonly matching: readonly string[]
+	readonly failing: readonly string[]
+	/** 重複的次數剛好在下限、上限和差一次的，以及每一種選擇各一個：抽樣一定會試的，符合和不符合的都有。 */
+	readonly bounds: readonly string[]
+}
 
 function byLength(a: string, b: string): number {
 	return textLength(a) - textLength(b) || compareText(a, b)
@@ -634,12 +639,18 @@ export function patternTexts(source: string, wanted = 12): PatternTexts {
 	const pattern = patternOf(source)
 	const matching = new Set<string>()
 	const failing = new Set<string>([''])
+	const bounds = new Set<string>()
 	const add = (text: string | undefined): void => {
 		if (text !== undefined)
 			(matchPattern(pattern, text).matched ? matching : failing).add(text)
 	}
+	const bound = (text: string | undefined): void => {
+		add(text)
+		if (text !== undefined)
+			bounds.add(text)
+	}
+	bound(focused(pattern.root, [], 0))
 	add('')
-	add(focused(pattern.root, [], 0))
 	let left = MAX_FOCUSED
 	const visit = (node: PatternNode, path: readonly PatternNode[]): void => {
 		if (node.kind === 'chars' || left <= 0)
@@ -647,11 +658,11 @@ export function patternTexts(source: string, wanted = 12): PatternTexts {
 		if (node.kind === 'repeat') {
 			left--
 			for (const count of new Set([node.min - 1, node.min, node.min + 1, ...(node.max === undefined ? [] : [node.max - 1, node.max, node.max + 1])]))
-				add(count < 0 ? undefined : focused(pattern.root, path, count))
+				bound(count < 0 ? undefined : focused(pattern.root, path, count))
 		}
 		for (const item of node.items) {
 			if (node.kind === 'choice' && left-- > 0)
-				add(focused(pattern.root, [...path, item], 1))
+				bound(focused(pattern.root, [...path, item], 1))
 			visit(item, [...path, item])
 		}
 	}
@@ -673,6 +684,7 @@ export function patternTexts(source: string, wanted = 12): PatternTexts {
 		matching: [...matching].sort(byLength),
 		// 次數剛好差一次的一定留著，其餘用差一個字的補到上限。
 		failing: [...new Set([...empty, ...failing, ...near])].sort(byLength),
+		bounds: [...bounds],
 	}
 	if (texts.size >= CACHE_LIMIT)
 		texts.clear()

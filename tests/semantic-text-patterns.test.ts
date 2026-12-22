@@ -174,6 +174,25 @@ describe('matches, foldCase and the order of text (acceptance 2, 3; D497)', () =
 	})
 })
 
+describe('operations that write a text with a pattern (acceptance 2; 11 §7.3, D463, D464)', () => {
+	it('computes the value after the effect, also for a noun the effect only writes, and reports one outside the pattern', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'renameKey', title: '改 key', params: ['newKey'], outcomes: [{ key: 'renamed', code: 'RENAMED', title: '改了', kind: 'success', changes: ['goodKey'] }, { key: 'malformed', code: 'MALFORMED', title: '寫法不對', kind: 'failure' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx', data: { parent: 'tmp:f', statement: '改了之後是新的 key。', anchors: [{ operationId: 'renameKey', kind: 'effect', outcome: 'renamed' }], expression: { effects: [{ outcome: 'renamed', set: { goodKey: { noun: 'newKey' } } }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:rename', data: { title: '改 key', when: ['呼叫 {{ref:renameKey}}'], then: ['看到結果'], demonstrates: ['tmp:fx'], examples: { inputs: ['newKey'], expects: [{ outcome: true }, { after: 'goodKey' }], rows: [
+				row({ newKey: 'orderId' }, { 'outcome': 'renamed', 'after.goodKey': 'orderId' }),
+				row({ newKey: 'Order-Id' }, { 'outcome': 'renamed', 'after.goodKey': 'Order-Id' }),
+			] } } },
+		])
+		const rows = (await readSemanticNodeById(engine, ids['tmp:rename']!)).view!.examples!.rows!
+		expect(rows[0]!.expects.map(item => [item.display, item.status])).toEqual([['outcome', 'consistent'], ['after.goodKey', 'consistent']])
+		expect(rows[0]!.expects[1]!.actual).toBe('orderId')
+		// 沒有「寫法不對」的條件擋下來：算出的值不符合名詞的樣式，和超出範圍一樣是已知矛盾。
+		const found = (await validate(engine)).filter(item => item.code === 'example.effect_out_of_range')
+		expect(found.map(item => [item.node, item.path.split('/').slice(0, 4).join('/')])).toEqual([[ids['tmp:rename'], '/examples/rows/1']])
+	})
+})
+
 describe('checks over text (acceptance 4; 11 §6, D345, D360)', () => {
 	it('lists the pattern repeats and the letter case no row notices, with rows that tell them apart', async () => {
 		const { engine, ids } = await workspace([
