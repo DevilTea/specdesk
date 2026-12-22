@@ -4,7 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor } from './anchors'
 import { activeProofLimits } from './check-limits'
-import { localDefinitionTypes, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInterval, type StoredValue, type ValueType } from './decision-table'
+import { columnSourceKind, columnSourceTarget, localDefinitionTypes, validateDecisionTable, type StoredCell, type StoredColumnSource, type StoredCondition, type StoredDecisionTable, type StoredInterval, type StoredValue, type ValueType } from './decision-table'
 import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
@@ -13,9 +13,9 @@ import { walkProperty, type ExpressionReference, type RuleEffect } from './expre
 import type { SampledInputs, SamplingDetail } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import type { StoredListType, StoredNounType } from './noun-type'
-import type { StoredOutcome } from './operation'
+import type { StoredOutcome, StoredOutcomeEvent } from './operation'
 import { operationOutcomeRegions } from './operation-composition'
-import { lifecycleReach, type LifecycleReach } from './operation-lifecycle'
+import { lifecycleReach, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
 import { operationAnchoredRules } from './operation-under-test'
 
 /**
@@ -30,11 +30,12 @@ import { operationAnchoredRules } from './operation-under-test'
  *   （D361 的 `run: "followUp"`，D464 (2)）；沒有 `effect` 時操作後的值就是操作前的值。位置是 invariant Rule 的 `/anchors/<i>`。
  *
  * **前提**（{@link outcomePremise}，D495 (1)；D463 (3)、D493 (2)、D494）：每個決策表選到的結果 Y 的區域（合成後的 `first` 表，`operationOutcomeRegions` 的
- * `selected`：好幾個 `success` 時沒有表決定的輸入不算）轉成 Predicate，再加上 Y 最後換成這個結果的狀態條件（{@link selectionStates}：Y 的事件依序都可用時是 Y，
- * 不可用時換成 `whenUnavailable`；條件寫成操作之前的快照 `{ state, in }`），各個 Y 取聯集。區域的寫法：Predicate 欄換成那個 Predicate（比 18 §2.1 各自獨立取值
+ * `selected`）轉成 Predicate，再加上 Y 最後換成這個結果的狀態條件（{@link selectionStates}：Y 的事件依序都可用時是 Y，不可用時換成 `whenUnavailable`；條件寫成
+ * 操作之前的快照 `{ state, in }`），各個 Y 取聯集。合成求不出時是檢查沒有完成：好幾個 `success` 時沒有表決定的輸入可能選到（或換到）這個結果、換結果求不出
+ * （循環、沒有 `whenUnavailable`）的路經過這個結果。區域的寫法：Predicate 欄換成那個 Predicate（比 18 §2.1 各自獨立取值
  * 的假設更精確）；名詞、公式、決策表輸出的欄換成比較；別的 Lifecycle 的狀態欄換成 `{ state, in }`；只有文字的錨點投影掉（任何值都可能）。`source: "environment"`
  * 的結果不受區域限制。合成求不出、Lifecycle 讀不到、狀態條件寫不出（可達快照列不出來等）或超過檢查預算時是檢查沒有完成，不放寬。證明裡讀到的決策表輸出照表算
- * （{@link outputConstraint}，D468），讀到的 Lifecycle 狀態變數只取可達的狀態（D355：只看列經過的快照）；可達快照列不出來時照全部狀態（已知限制，11 §7.4）。
+ * （{@link outputConstraint}，D468；只對操作前的值成立），讀到的 Lifecycle 狀態變數只取可達的狀態（D355：只看列經過的快照）；可達快照列不出來時照全部狀態（已知限制，11 §7.4）。
  *
  * **結果**（〔推得：D312、D347、D360、D361、D368、D472、D483 (3)、D491 (1)〕）：證明成立不報診斷（invariant 的證據層級升到證明）；證明層找到的反例是已知矛盾，抽樣找到的
  * 一樣是已知矛盾，只擋 G2（`sampling.found`）；抽樣沒有反例時 invariant 的層級是抽樣通過；沒有完成是檢查沒有完成（D 級）；前提證明了永遠不成立時，invariant 是未完成
@@ -42,7 +43,8 @@ import { operationAnchoredRules } from './operation-under-test'
  * 反例可能不是真的，改報檢查沒有完成。
  *
  * **不證的情況**（層級維持例子一致，不另外報）：invariant 讀到這個結果 `changes` 列了、卻沒有 `effect` 的名詞（「已表達、模型不可驗」）；讀到這個結果觸發或建立的
- * Lifecycle 的狀態（操作後的狀態不是名詞值的函數）；讀到兩個 `effect` 已知不一致的名詞（矛盾另外報，D355 (3)）。
+ * Lifecycle 的狀態（操作後的狀態不是名詞值的函數）；讀到的決策表輸出（遞移）讀這個結果 `changes` 的名詞或它觸發、建立的 Lifecycle（證明裡的輸出是操作前的值，
+ * `effect` 之後不重算，D468）；讀到兩個 `effect` 已知不一致的名詞（矛盾另外報，D355 (3)）。
  *
  * 結果依世界、Lifecycle 解析器快取，預算由呼叫端照 `cost` 扣（和 `expression-sampling.ts` 相同）。
  */
@@ -107,7 +109,8 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 	if (!operation) return { status: 'incomplete', reason: `the operation ${operationId} does not resolve` }
 	const composed = await operationOutcomeRegions(world, operationId, lifecycles)
 	if (composed.status !== 'complete') return { status: 'incomplete', reason: composed.reason }
-	const routes = selectionStates(world, operation, outcomeId, outcome => (composed.selected.get(outcome) ?? []).length > 0)
+	const undecided = composed.undecided.length > 0 ? operation.outcomes.filter(outcome => outcome.kind === 'success').map(outcome => outcome.id) : []
+	const routes = selectionStates(world, operation, outcomeId, outcome => (composed.selected.get(outcome) ?? []).length > 0, undecided)
 	if ('reason' in routes) return { status: 'incomplete', reason: routes.reason }
 	const parts: unknown[] = []
 	for (const [outcome, state] of routes.states) {
@@ -137,26 +140,55 @@ type SnapshotClass = Readonly<{ rows: readonly number[]; stops: ReadonlyMap<stri
  * 選到 `target` 的路（D463 (3)、D493 (2)、D494）：每個決策表選到的結果 Y（`selected(Y)` 是它的區域不是空的）在哪些操作之前的快照最後變成 `target`。
  * `states` 是 Y → 那些快照寫成的狀態條件（`{ state, in }`；undefined 是全部可達的快照，沒有列出的 Y 不會變成 `target`）。
  *
- * Y 的事件照 D494 依序判斷（同一份 Lifecycle 照 `events` 的順序走；`creates` 這份 Lifecycle 時從初始狀態，D493 (3)），都可用時是 Y；有不可用的照
- * D493 (2) 換成 `whenUnavailable` 裡在 `outcomes` 順序最前面的，換成的結果再照同一條規則判斷。不可用的事件沒有 `whenUnavailable`（D463 (3) 的未完成）或遇到
- * 循環（D493 (2) 的求不出）時，那些快照不選任何結果。可達的快照列不出來、Lifecycle 讀不到、member 不是每個快照都有、組合太多時寫不出狀態條件：前提不放寬，
- * 檢查沒有完成。
+ * 換結果的規則和例子列共用 {@link resolveUnavailable}：Y 的事件照 D494 依序判斷（同一份 Lifecycle 照 `events` 的順序走；`creates` 這份 Lifecycle 時從初始狀態，
+ * D493 (3)），都可用時是 Y；有不可用的照 D493 (2) 換成 `whenUnavailable` 裡在 `outcomes` 順序最前面的，換成的結果再照同一條規則判斷。
+ *
+ * 只看和 `target` 有關的結果：照 `whenUnavailable` 走得到 `target` 的結果（起點），和從它們走得到的結果。和 `target` 無關的結果的 Lifecycle 讀不到、組合太多，
+ * 不影響 `target`。
+ *
+ * 求不出時（不可用的事件沒有 `whenUnavailable`、指到不存在的結果、換結果遇到循環）照 D495 (1) 是檢查沒有完成，但只在那條路經過 `target` 時：`target` 可能就是
+ * 實際選到的那個。`undecided` 是合成沒有決定的 `success`（好幾個 `success` 時沒有表決定的輸入，D495 (1)）：它們在某個快照換成 `target`、或換的路經過
+ * `target` 又求不出時，同樣是檢查沒有完成。可達的快照列不出來、Lifecycle 讀不到、member 不是每個快照都有、組合太多時寫不出狀態條件：前提不放寬，檢查沒有完成。
  */
-function selectionStates(world: ExpressionWorld, operation: WorldOperation, target: string, selected: (outcome: string) => boolean): Readonly<{ states: ReadonlyMap<string, unknown> }> | Readonly<{ reason: string }> {
+function selectionStates(world: ExpressionWorld, operation: WorldOperation, target: string, selected: (outcome: string) => boolean, undecided: readonly string[]): Readonly<{ states: ReadonlyMap<string, unknown> }> | Readonly<{ reason: string }> {
 	const outcomes = operation.outcomes
-	if (!outcomes.some(outcome => (outcome.events ?? []).length > 0)) return { states: new Map(selected(target) ? [[target, undefined]] : []) }
-	const order = new Map(outcomes.map((outcome, at) => [outcome.id, at]))
+	const byId = new Map(outcomes.map(outcome => [outcome.id, outcome]))
+	const keyOf = (id: string) => byId.get(id)?.key ?? id
+	const successors = (outcome: StoredOutcome) => (outcome.events ?? []).flatMap(event => event.whenUnavailable !== undefined && byId.has(event.whenUnavailable) ? [event.whenUnavailable] : [])
+	// 起點：照 `whenUnavailable` 走得到 `target` 的結果（含 `target`）；有關的結果：從起點走得到的結果。
+	const starts = new Set([target])
+	let grew = true
+	while (grew) {
+		grew = false
+		for (const outcome of outcomes) {
+			if (starts.has(outcome.id) || !successors(outcome).some(id => starts.has(id))) continue
+			starts.add(outcome.id)
+			grew = true
+		}
+	}
+	const related = new Set(starts)
+	const queue = [...starts]
+	while (queue.length > 0) {
+		for (const id of successors(byId.get(queue.pop()!)!)) {
+			if (related.has(id)) continue
+			related.add(id)
+			queue.push(id)
+		}
+	}
+	const relevant = outcomes.filter(outcome => related.has(outcome.id))
+	const candidates = outcomes.filter(outcome => starts.has(outcome.id) && (selected(outcome.id) || undecided.includes(outcome.id)))
+	if (candidates.length === 0) return { states: new Map() }
 	const reaches = new Map<string, Extract<LifecycleReach, { status: 'complete' }>>()
-	for (const lifecycleId of new Set(outcomes.flatMap(outcome => (outcome.events ?? []).map(event => event.lifecycleId)))) {
+	for (const lifecycleId of new Set(relevant.flatMap(outcome => (outcome.events ?? []).map(event => event.lifecycleId)))) {
 		const entry = world.lifecycle(lifecycleId)
-		if (!entry?.model || entry.deleted) return { reason: `the Lifecycle ${lifecycleId} that an outcome triggers does not resolve or is deleted, so which outcome is selected is unknown` }
+		if (!entry?.model || entry.deleted) return { reason: `the Lifecycle ${lifecycleId} that an outcome triggers does not resolve or is deleted, so whether the outcome ${keyOf(target)} is selected is unknown` }
 		const reach = lifecycleReach(entry.model)
-		if (reach.status !== 'complete') return { reason: `the reachable states of the Lifecycle ${world.keyOf(lifecycleId) ?? lifecycleId} ${reach.status === 'incomplete' ? 'go over the check budget' : 'cannot be listed (the model does not compile)'}, so which outcome is selected is unknown` }
+		if (reach.status !== 'complete') return { reason: `the reachable states of the Lifecycle ${world.keyOf(lifecycleId) ?? lifecycleId} ${reach.status === 'incomplete' ? 'go over the check budget' : 'cannot be listed (the model does not compile)'}, so whether the outcome ${keyOf(target)} is selected is unknown` }
 		reaches.set(lifecycleId, reach)
 	}
 	const eventsOn = (outcome: StoredOutcome, lifecycleId: string) => (outcome.events ?? []).filter(event => event.lifecycleId === lifecycleId).map(event => event.event)
 	// 從操作之前的快照判斷的 Lifecycle（有結果觸發它、而且不是由那個結果建立的）：可達的快照照每個結果停下的位置分類。
-	const stateful = [...reaches.keys()].filter(lifecycleId => outcomes.some(outcome => outcome.creates !== lifecycleId && eventsOn(outcome, lifecycleId).length > 0)).sort()
+	const stateful = [...reaches.keys()].filter(lifecycleId => relevant.some(outcome => outcome.creates !== lifecycleId && eventsOn(outcome, lifecycleId).length > 0)).sort()
 	const classes = new Map<string, readonly SnapshotClass[]>()
 	let combinations = 1
 	for (const lifecycleId of stateful) {
@@ -164,7 +196,7 @@ function selectionStates(world: ExpressionWorld, operation: WorldOperation, targ
 		const byStops = new Map<string, { rows: number[]; stops: Map<string, number> }>()
 		for (const at of reach.rows.keys()) {
 			const stops = new Map<string, number>()
-			for (const outcome of outcomes) if (outcome.creates !== lifecycleId && eventsOn(outcome, lifecycleId).length > 0) stops.set(outcome.id, firstStop(reach, at, eventsOn(outcome, lifecycleId)))
+			for (const outcome of relevant) if (outcome.creates !== lifecycleId && eventsOn(outcome, lifecycleId).length > 0) stops.set(outcome.id, firstStop(reach, at, eventsOn(outcome, lifecycleId)))
 			const key = JSON.stringify([...stops])
 			const entry = byStops.get(key)
 			if (entry) entry.rows.push(at)
@@ -172,11 +204,14 @@ function selectionStates(world: ExpressionWorld, operation: WorldOperation, targ
 		}
 		classes.set(lifecycleId, [...byStops.values()])
 		combinations *= byStops.size
-		if (combinations > MAX_SNAPSHOT_COMBINATIONS) return { reason: `the Lifecycles the outcomes trigger have more than ${MAX_SNAPSHOT_COMBINATIONS} combinations of snapshots that decide differently which outcome is selected` }
+		if (combinations > MAX_SNAPSHOT_COMBINATIONS) return { reason: `the Lifecycles the outcomes trigger have more than ${MAX_SNAPSHOT_COMBINATIONS} combinations of snapshots that decide differently whether the outcome ${keyOf(target)} is selected` }
 	}
+	const eventName = (event: StoredOutcomeEvent) => `the event ${event.event} of the Lifecycle ${world.keyOf(event.lifecycleId) ?? event.lifecycleId}`
 	const routes = new Map<string, number[][]>()
 	const combination: number[] = []
+	let unsolved: string | undefined
 	const visit = (depth: number): void => {
+		if (unsolved !== undefined) return
 		if (depth < stateful.length) {
 			for (const at of classes.get(stateful[depth]!)!.keys()) {
 				combination[depth] = at
@@ -187,41 +222,47 @@ function selectionStates(world: ExpressionWorld, operation: WorldOperation, targ
 		const stopOf = (outcome: StoredOutcome, lifecycleId: string): number => outcome.creates === lifecycleId
 			? firstStop(reaches.get(lifecycleId)!, 0, eventsOn(outcome, lifecycleId))
 			: classes.get(lifecycleId)![combination[stateful.indexOf(lifecycleId)]!]!.stops.get(outcome.id)!
-		for (const start of outcomes) {
-			if (!selected(start.id)) continue
-			const visited: string[] = []
-			let current: StoredOutcome | undefined = start
-			while (current) {
-				if (visited.includes(current.id)) {
-					current = undefined
-					break
+		// 這個快照組合上每個事件可不可用（D494：同一份 Lifecycle 走到第一個不可用的就停，後面的沒有快照可以判斷）；`visited` 記換結果經過的結果。
+		let visited: string[] = []
+		const availability = (outcome: StoredOutcome): readonly EventAvailability[] => {
+			visited.push(outcome.id)
+			const events = outcome.events ?? []
+			return events.map((event, position): EventAvailability => {
+				const step = events.slice(0, position).filter(item => item.lifecycleId === event.lifecycleId).length
+				const stop = stopOf(outcome, event.lifecycleId)
+				return { status: step < stop ? 'available' : step === stop ? 'unavailable' : 'notReached' }
+			})
+		}
+		for (const start of candidates) {
+			visited = []
+			const resolved = resolveUnavailable(operation, start.id, availability, eventName)
+			if ('id' in resolved) {
+				if (resolved.id !== target) continue
+				if (undecided.includes(start.id)) {
+					unsolved = `no decision table decides between the success outcomes for some inputs (D463), and the outcome ${keyOf(target)} may be selected there${start.id === target ? '' : ` (${keyOf(start.id)} replaced by it)`}`
+					return
 				}
-				visited.push(current.id)
-				const outcome: StoredOutcome = current
-				const unavailable = (outcome.events ?? []).filter((event, position) => stopOf(outcome, event.lifecycleId) === (outcome.events ?? []).slice(0, position).filter(item => item.lifecycleId === event.lifecycleId).length)
-				if (unavailable.length === 0) break
-				if (unavailable.some(event => event.whenUnavailable === undefined)) {
-					current = undefined
-					break
-				}
-				const next = unavailable.map(event => event.whenUnavailable!).reduce((left, right) => (order.get(right) ?? Infinity) < (order.get(left) ?? Infinity) ? right : left)
-				current = outcomes.find(item => item.id === next)
+				routes.set(start.id, [...routes.get(start.id) ?? [], [...combination]])
+				continue
 			}
-			if (current?.id === target) routes.set(start.id, [...routes.get(start.id) ?? [], [...combination]])
+			if (!visited.includes(target)) continue
+			unsolved = `which outcome is selected cannot be resolved in some states before the operation (${resolved.reason}), and the outcome ${keyOf(target)} is on the way (D493 (2), D495 (1))`
+			return
 		}
 	}
 	visit(0)
+	if (unsolved !== undefined) return { reason: unsolved }
 	const states = new Map<string, unknown>()
-	for (const [start, combinations] of routes) {
-		if (combinations.length === [...classes.values()].reduce((count, list) => count * list.length, 1)) {
+	for (const [start, picked] of routes) {
+		if (picked.length === combinations) {
 			states.set(start, undefined)
 			continue
 		}
 		const options: unknown[] = []
-		for (const picked of combinations) {
+		for (const choice of picked) {
 			const parts: unknown[] = []
 			for (const [depth, lifecycleId] of stateful.entries()) {
-				const rows = classes.get(lifecycleId)![picked[depth]!]!.rows
+				const rows = classes.get(lifecycleId)![choice[depth]!]!.rows
 				const predicate = snapshotPredicate(world, lifecycleId, reaches.get(lifecycleId)!, rows)
 				if (typeof predicate === 'string') return { reason: predicate }
 				if (predicate !== undefined) parts.push(predicate)
@@ -371,6 +412,46 @@ async function outputConstraint(world: ExpressionWorld, outputId: string, lifecy
 	}
 	const options = [...byValue.values()].map(entry => allOf([conditionPredicate({ output: outputId }, type, entry.value), ...[regionPredicate(columns, entry.region)].filter(item => item !== undefined)]))
 	return { predicate: options.length === 0 ? FALSE : options.length === 1 ? options[0] : { op: 'any', args: options } }
+}
+
+/** 輸出的顯示名稱（`表.輸出`）。 */
+function outputName(world: ExpressionWorld, outputId: string): string {
+	const output = worldOutputs(world).get(outputId)
+	return output ? `${output.table.key}.${output.key}` : outputId
+}
+
+/**
+ * 決策表輸出讀的名詞和 Lifecycle（遞移：表讀的名詞、定義讀的名詞和狀態、表讀另一張表的輸出）。表的欄讀不出來時回傳原因。操作欄不算（受測的操作不是名詞值）。
+ */
+function outputReads(world: ExpressionWorld, outputIds: Iterable<string>): Readonly<{ nouns: ReadonlySet<string>; lifecycles: ReadonlySet<string> }> | Readonly<{ reason: string }> {
+	const nouns = new Set<string>()
+	const lifecycleIds = new Set<string>()
+	const seen = new Set<string>()
+	const queue = [...outputIds]
+	while (queue.length > 0) {
+		const id = queue.pop()!
+		if (seen.has(id)) continue
+		seen.add(id)
+		const inputs = worldOutputs(world).get(id)?.table.table.inputs
+		if (!Array.isArray(inputs)) return { reason: `the decision table of ${outputName(world, id)} does not resolve` }
+		const references: ExpressionReference[] = []
+		for (const [at, column] of inputs.entries()) {
+			const source = isRecord(column) && isRecord(column.source) ? column.source as StoredColumnSource : undefined
+			if (!source) return { reason: `a column of the decision table of ${outputName(world, id)} cannot be read` }
+			const kind = columnSourceKind(source)
+			const target = columnSourceTarget(source)
+			if (kind === 'operation') continue
+			if (kind === 'lifecycle') lifecycleIds.add(target)
+			else if (kind === 'output') queue.push(target)
+			else references.push({ path: `/inputs/${at}`, kind, target, definition: id })
+		}
+		const closure = closureOf(world, [], references)
+		for (const noun of closure.nouns) if (!closure.typeOnly.has(noun)) nouns.add(noun)
+		for (const noun of closure.substituted.keys()) nouns.add(noun)
+		for (const output of closure.outputs) queue.push(output)
+		for (const variable of closure.states.values()) lifecycleIds.add(variable.lifecycleId)
+	}
+	return { nouns, lifecycles: lifecycleIds }
 }
 
 // ---- 證明（D361）----
@@ -613,6 +694,16 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	// 讀到 `changes` 列了卻沒有 `effect` 的名詞：「已表達、模型不可驗」（D455 (3)、D464 (1)）。
 	const unverifiable = [...read.nouns].filter(noun => outcome.changes.includes(noun) && !effected.has(noun) && definedByOf(world.noun(noun)?.data) === undefined).sort()
 	if (unverifiable.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${unverifiable.map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the outcome ${outcome.key} lists in its changes and no effect computes` }, cost: 0 }
+	// 讀到的決策表輸出（遞移）讀這個結果改的名詞或 Lifecycle：證明裡輸出是操作前的值，`effect` 之後不會重算，操作後的輸出算不出來，照「已表達、模型不可驗」不證。
+	if (read.outputs.size > 0) {
+		const reads = outputReads(world, read.outputs)
+		const shown = [...read.outputs].map(id => outputName(world, id)).sort().join(', ')
+		if ('reason' in reads) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, and ${reads.reason}, so the output after the outcome ${outcome.key} cannot be computed` }, cost: 0 }
+		const lifecycle = [...reads.lifecycles].find(id => touched.has(id))
+		if (lifecycle !== undefined) return { verdict: { status: 'skipped', reason: 'state', detail: `the Predicate reads the output ${shown}, whose decision table reads the state of the Lifecycle ${world.keyOf(lifecycle) ?? lifecycle}, which the outcome ${outcome.key} changes` }, cost: 0 }
+		const changed = [...reads.nouns].filter(noun => outcome.changes.includes(noun)).sort()
+		if (changed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, whose decision table reads ${changed.map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the outcome ${outcome.key} changes; the output is not computed again after the effects` }, cost: 0 }
+	}
 	// 讀到兩個 `effect` 不一致的名詞（D355 (3)）；比對沒有完成時這個證明也不完整。
 	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && read.nouns.has(item.noun))) {
 		const verdict = (await checkEffectConflict(world, conflict, lifecycles)).verdict

@@ -40,7 +40,7 @@ import { softDelete } from './support/semantic'
 // (8) 好幾個 `effect` 每一對都比（list 只比共同欄位，相等不遞移）；兩個運算式直接比，不經 `followUp`。
 // (9) 結果沒有 `effect` 時操作後的值就是操作前的值。
 // (10) 前提照實際選到這個結果的情況（D495 (1)、D463 (3)、D493 (2)、D494）：觸發事件的結果要事件依序都可用；換到的結果只併上「事件不可用」的快照；
-//      好幾個 `success` 時沒有表決定的輸入不算；讀到的決策表輸出照表算（D468），反例都是真的。
+//      讀到的決策表輸出照表算（D468），反例都是真的。（好幾個 `success` 時沒有表決定的輸入：第二輪改成檢查沒有完成，見 semantic-conclusion-premise.test.ts。）
 // (11) 覆蓋：預算用完時層級照例子一致，證明排在 Lifecycle 錨點的抽樣之後（另見 semantic-conclusion-budget.test.ts）。
 // (12) 結果觸發的 Lifecycle 改了也列進 Impact；牽涉的節點只在 invariant 錨點的位置上加上操作；新造成的已知矛盾照結果 ID、錨點的身分比。
 
@@ -263,8 +263,8 @@ describe('the premise: replaced outcomes and reachable states (D495 (1))', () =>
 		expect(conclusions(await validate(together.engine)).map(item => [item.code, item.path])).toEqual([['effect.conflict', '/outcomes/0'], ['effect.conflict', '/outcomes/1']])
 	})
 
-	it('does not count inputs no decision table decides between several successes', async () => {
-		// small、large 兩個 success：表在 tokenCount < 3 選 small、≥ 5 選 large，3、4 沒有表決定（operation.success_undecided 另外報）。
+	it('does not compare where no decision table decides between several successes: check incomplete, not a conflict (D495 (1))', async () => {
+		// small、large 兩個 success：表在 tokenCount < 3 選 small、≥ 5 選 large，3、4 沒有表決定：合成求不出，small 可能被選到。
 		const { engine } = await workspace([
 			{ op: 'create', kind: 'operation', alias: 'tmp:buy', data: { key: 'buy', title: '買', outcomes: [outcome('small', 'success', { changes: ['tokenCount'] }), outcome('large', 'success', { changes: ['tokenCount'] })] } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:size', data: { parent: 'tmp:f', statement: '大小。', anchors: [{ operationId: 'buy', kind: 'condition' }], decisionTable: { key: 'sizeTable', inputs: ['tokenCount'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [
@@ -273,7 +273,9 @@ describe('the premise: replaced outcomes and reachable states (D495 (1))', () =>
 			] } } },
 			...(['tmp:a', 'tmp:b'] as const).map((alias, at): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的效果。`, anchors: [{ operationId: 'buy', kind: 'effect', outcome: 'small' }], expression: { effects: [{ outcome: 'small', set: { tokenCount: at === 0 ? int('1') : { op: 'if', condition: { op: 'gte', args: [{ noun: 'tokenCount' }, int('3')] }, then: int('2'), else: int('1') } } }] } } })),
 		])
-		expect(conclusions(await validate(engine))).toEqual([])
+		const found = conclusions(await validate(engine))
+		expect(found.map(item => [item.kind, item.code, item.path])).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', '/outcomes/0']])
+		expect(found[0]!.message).toContain('no decision table decides')
 	})
 
 	it('computes the outputs of a decision table the premise reads, so a counterexample is real (D468)', async () => {

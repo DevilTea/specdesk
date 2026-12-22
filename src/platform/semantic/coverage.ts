@@ -575,10 +575,11 @@ export const INVARIANT_EXAMPLES_ASSUMPTIONS: readonly string[] = Object.freeze([
 export const OPERATION_INVARIANT_ASSUMPTIONS: readonly string[] = Object.freeze([EXAMPLE_VALUES_ASSUMPTION])
 
 /**
- * 錨在操作上的 invariant 照 `effect` 證明或抽樣時多出來的假設（D464 (2)、D495 (1)）：前提是合成選到這個結果的區域，只有文字的錨點投影掉（任何值都可能），
- * 讀到的 Lifecycle 狀態只取可達的狀態。
+ * 錨在操作上的 invariant 照 `effect` 證明或抽樣時多出來的假設（D464 (2)、D495 (1)）：前提是合成選到這個結果的情況：決策表選到它（只有文字的錨點投影掉，任何值都可能），
+ * 而且操作之前的快照上它觸發的事件依序都可用，或決策表選到的結果的事件不可用、換成這個結果（D463 (3)、D493 (2)、D494）；讀到的決策表輸出照表算（值落在表給它的
+ * 區域裡，D468）；讀到的 Lifecycle 狀態只取可達的狀態。
  */
-export const OPERATION_INVARIANT_PROOF_ASSUMPTION = 'The inputs are those for which the composed outcome is the anchored outcome (text-only anchors are projected out: any value is possible) and the Predicate holds before the operation; Lifecycle states read are limited to reachable ones.'
+export const OPERATION_INVARIANT_PROOF_ASSUMPTION = 'The inputs are those for which the composed outcome is the anchored outcome: the decision tables select it (text-only anchors are projected out: any value is possible), and in the state before the operation its triggered events are all available in order, or an event of the outcome the tables select is unavailable and replaces it with this one (D463, D493, D494); the Predicate holds before the operation. Decision table outputs read lie in the region the table gives each value (D468); Lifecycle states read are limited to reachable ones.'
 
 /**
  * 一個錨點在 Lifecycle 欄的格子，和它是不是依據（invariant 錨點，D279）。`view` 是錨點所在的 Lifecycle（不存在時是 `undefined`）。

@@ -362,6 +362,8 @@ export type OutcomeRegions = Readonly<{
 	regions: ReadonlyMap<string, StoredRegion>
 	/** 確實選到這個結果的區域（結論衝突的比對用，D495 (1)）：`regions` 不併上好幾個 `success` 時沒有表決定的輸入。 */
 	selected: ReadonlyMap<string, StoredRegion>
+	/** 好幾個 `success` 時沒有表決定的輸入（合成沒有決定選哪個 `success`，D495 (1)）；只有一個 `success` 或沒有缺口時是空的。 */
+	undecided: StoredRegion
 }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
@@ -412,5 +414,5 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
 	const selected = new Map(regions)
 	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
-	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, selected }
+	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, selected, undecided }
 }
