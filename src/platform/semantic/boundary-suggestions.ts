@@ -1,8 +1,9 @@
-import { checkExpression, DEFAULT_EXPRESSION_SAMPLING, findExpressionBoundaryInputs, getExpressionComparisons, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { DEFAULT_EXPRESSION_SAMPLING, findExpressionBoundaryInputs, getExpressionComparisons, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord } from '../../domain/validation'
 import type { UncoveredBoundary } from './boundary-coverage'
 import type { StoredDecisionTable } from './decision-table'
+import { checkClaimResult } from './expression-check'
 import { closureOf, compileDefinitions, formulaScalarType } from './expression-compile'
 import { storedPredicateReferences } from './expression-format'
 import { inputsBack, type SuggestedExampleRow } from './expression-sampling'
@@ -90,7 +91,7 @@ export function conditionInputs(world: ExpressionWorld, ruleId: string, target: 
 	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [TARGET_NAME]: target } })
 	if (!compiled.result.valid) return { unreachable: false, cost: 0 }
 	// 「永遠不成立」的反例就是讓它成立的輸入。
-	const result = checkExpression(compiled.result.data, { kind: 'never', predicate: TARGET_NAME })
+	const result = checkClaimResult(compiled.result.data, { kind: 'never', predicate: TARGET_NAME }, {})
 	const cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	if (result.status === 'counterexample') return { inputs: inputsBack(world, result.inputs), unreachable: false, cost }
 	return { unreachable: result.status === 'proved', cost }

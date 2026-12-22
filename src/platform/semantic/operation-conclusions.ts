@@ -1,14 +1,14 @@
-import { checkExpression, proveExpression, type ExpressionCheckResult, type ExpressionSampleCounts } from 'bedrock/expression'
+import type { ExpressionSampleCounts } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor } from './anchors'
-import { activeProofLimits } from './check-limits'
 import { columnSourceKind, columnSourceTarget, localDefinitionTypes, validateDecisionTable, type StoredCell, type StoredColumnSource, type StoredCondition, type StoredDecisionTable, type StoredInterval, type ValueType } from './decision-table'
 import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
+import { checkClaimResult, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, inputsBack, type Closure, type StateVariable } from './expression-compile'
 import { walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import type { SampledInputs, SamplingDetail } from './expression-sampling'
@@ -99,7 +99,7 @@ const anyOf = (parts: readonly unknown[]): unknown => {
 	const rest = parts.filter(part => part !== FALSE)
 	return rest.includes(TRUE) ? TRUE : rest.length === 0 ? FALSE : rest.length === 1 ? rest[0] : { op: 'any', args: rest }
 }
-const notOf = (part: unknown): unknown => part === TRUE ? FALSE : part === FALSE ? TRUE : { op: 'not', args: [part] }
+const notOf = (part: unknown): unknown => part === TRUE ? FALSE : part === FALSE ? TRUE : isRecord(part) && part.op === 'not' && Array.isArray(part.args) ? part.args[0] : { op: 'not', args: [part] }
 
 /** 求不出的輸入和原因。 */
 type Undecided = Readonly<{ predicate: unknown; why: string }>
@@ -151,10 +151,11 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 }
 
 /**
- * 一個操作的合成（D463 (3)）：每個來源（{@link operationOutcomeSources}）確定給每個結果的條件（`gives`）、可能給的結果和沒有答案的輸入（`undecided`：表的缺口和矛盾、
- * 讀到的值求不出、整張表不合法），以及不會發生的組合。只有文字的錨點（`optional`）給不給都可能，投影掉。
+ * 一個操作的合成（D463 (3)）：每個來源（{@link operationOutcomeSources}）給每個結果的條件（`gives`）、可能給的結果和沒有答案的輸入（`undecided`：表的缺口和矛盾、讀到的值
+ * 求不出、整張表不合法），以及不會發生的組合。只有文字的錨點（`optional`）給不給都可能，投影掉。`partition` 是一張分析完的表：每個可能的輸入落在一個結果的列、缺口或矛盾裡，
+ * 所以不在 `unread` 裡時，落在一個結果的列就是表給那個結果。`unread` 是讀到的值求不出、或規則互相矛盾的輸入（矛盾的可能是別的輸出，那裡照樣落在一個結果的列裡）。
  */
-type ComposedSource = Readonly<{ possible: ReadonlySet<string> | 'any'; gives: ReadonlyMap<string, unknown>; optional?: string; undecided?: Undecided }>
+type ComposedSource = Readonly<{ possible: ReadonlySet<string> | 'any'; gives: ReadonlyMap<string, unknown>; optional?: string; undecided?: Undecided; partition?: Readonly<{ unread: unknown }> }>
 type Composition = Readonly<{ sources: readonly ComposedSource[]; feasible: unknown }>
 
 const compositions = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<Composition>>>>()
@@ -198,7 +199,7 @@ async function computeComposition(world: ExpressionWorld, operationId: string, l
 		const undecided = own === FALSE ? read : { predicate: anyOf([own, ...(read === undefined ? [] : [read.predicate])]), why: [`${shown} ${noSingleAnswer(source.gaps, source.contradictions)}`, ...(read === undefined ? [] : [read.why])].join('; ') }
 		const gives = new Map<string, unknown>()
 		for (const row of source.rows) gives.set(row.outcome, anyOf([gives.get(row.outcome) ?? FALSE, region(row.boxes)]))
-		sources.push({ possible, gives, ...(undecided === undefined ? {} : { undecided }) })
+		sources.push({ possible, gives, partition: { unread: anyOf([read?.predicate ?? FALSE, region(source.contradictions)]) }, ...(undecided === undefined ? {} : { undecided }) })
 		feasible.push(notOf(region(source.infeasible)))
 	}
 	return { sources, feasible: allOf(feasible) }
@@ -216,35 +217,51 @@ function selectionOf(operation: WorldOperation, composition: Composition, outcom
 	const order = new Map(operation.outcomes.map((item, index) => [item.id, index]))
 	const successes = operation.outcomes.filter(item => item.kind === 'success').map(item => item.id)
 	const earlier = new Set(operation.outcomes.filter(item => item.kind === 'failure' && (outcome.kind === 'success' || order.get(item.id)! < order.get(outcome.id)!)).map(item => item.id))
-	const may = (source: ComposedSource, wanted: Iterable<string>) => source.possible === 'any' || [...wanted].some(id => (source.possible as ReadonlySet<string>).has(id))
+	const may = (source: ComposedSource, wanted: ReadonlySet<string>) => source.possible === 'any' || [...wanted].some(id => (source.possible as ReadonlySet<string>).has(id))
 	const gives = (source: ComposedSource, wanted: Iterable<string>) => anyOf([...wanted].map(id => source.gives.get(id) ?? FALSE))
-	/** 有答案的條件；沒有答案又可能給 `wanted` 的來源才要求。 */
-	const answered = (source: ComposedSource, wanted: Iterable<string>) => source.undecided !== undefined && may(source, wanted) ? notOf(source.undecided.predicate) : TRUE
+	const all = new Set(operation.outcomes.map(item => item.id))
+	/**
+	 * 來源確定不給 `wanted` 裡的任何一個（有答案而且是別的）；不可能給它們時一定成立。分析完的表寫成「落在給別的結果的列裡」，和「有答案，而且不在給它們的列裡」是同一組輸入
+	 * （`partition`），但不必否定每一列：否定的列要逐列分情況，表一大證明就做不完。
+	 */
+	const avoids = (source: ComposedSource, wanted: ReadonlySet<string>): unknown => {
+		if (!may(source, wanted)) return TRUE
+		if (source.partition && source.possible !== 'any') return allOf([gives(source, [...all].filter(id => !wanted.has(id))), notOf(source.partition.unread)])
+		return allOf([notOf(gives(source, wanted)), source.undecided === undefined ? TRUE : notOf(source.undecided.predicate)])
+	}
+	/** 來源確定給 `id`（只有文字的錨點給不給都可能，當成給）。 */
+	const surely = (source: ComposedSource, id: string): unknown => source.optional === id ? TRUE : allOf([gives(source, [id]), source.partition ? notOf(source.partition.unread) : source.undecided === undefined ? TRUE : notOf(source.undecided.predicate)])
+	/** 來源沒有答案、又可能給 `wanted`。 */
+	const unanswered = (source: ComposedSource, wanted: ReadonlySet<string>): unknown => source.undecided !== undefined && may(source, wanted) ? source.undecided.predicate : FALSE
 	const certain: unknown[] = [composition.feasible]
 	const possible: unknown[] = [composition.feasible]
 	const relevant = new Set<Undecided>()
-	const note = (source: ComposedSource, wanted: Iterable<string>) => {
+	const note = (source: ComposedSource, wanted: ReadonlySet<string>) => {
 		if (source.undecided !== undefined && may(source, wanted)) relevant.add(source.undecided)
 	}
 	for (const source of composition.sources) {
 		note(source, earlier)
-		const passes = notOf(gives(source, earlier))
-		certain.push(allOf([passes, answered(source, earlier)]))
-		possible.push(anyOf([passes, notOf(answered(source, earlier))]))
+		certain.push(avoids(source, earlier))
+		possible.push(anyOf([avoids(source, earlier), unanswered(source, earlier)]))
 	}
-	/** 有來源確定給、可能給這個結果。 */
-	const chosen = (id: string) => anyOf(composition.sources.map(source => source.optional === id ? TRUE : allOf([gives(source, [id]), source.undecided === undefined ? TRUE : notOf(source.undecided.predicate)])))
 	if (outcome.kind === 'failure') {
-		for (const source of composition.sources) note(source, [outcome.id])
-		certain.push(chosen(outcome.id))
-		possible.push(anyOf([chosen(outcome.id), ...composition.sources.map(source => anyOf([gives(source, [outcome.id]), notOf(answered(source, [outcome.id]))]))]))
+		const own = new Set([outcome.id])
+		for (const source of composition.sources) note(source, own)
+		certain.push(anyOf(composition.sources.map(source => surely(source, outcome.id))))
+		possible.push(anyOf(composition.sources.flatMap(source => [surely(source, outcome.id), unanswered(source, own)])))
 	}
 	else if (successes.length > 1) {
-		for (const source of composition.sources) note(source, successes)
-		/** 表確定決定 `id`：有表給它、沒有表給別的 `success`，可能給 `success` 的表都有答案。 */
-		const decided = (id: string) => allOf([chosen(id), ...composition.sources.map(source => allOf([notOf(gives(source, successes.filter(other => other !== id))), answered(source, successes)]))])
-		certain.push(decided(outcome.id))
-		possible.push(...successes.filter(id => id !== outcome.id).map(id => notOf(decided(id))))
+		const every = new Set(successes)
+		for (const source of composition.sources) note(source, every)
+		// 表確定決定這個 `success`：有表給它，可能給 `success` 的表都有答案、而且沒有給別的。
+		certain.push(anyOf(composition.sources.map(source => surely(source, outcome.id))), ...composition.sources.map(source => avoids(source, new Set(successes.filter(id => id !== outcome.id)))), ...composition.sources.map(source => notOf(unanswered(source, every))))
+		// 可能是它：有表給它、有可能給 `success` 的表沒有答案、沒有表給任何 `success`，或好幾張表給別的、而且彼此不同。
+		const others = successes.filter(id => id !== outcome.id).map(id => anyOf(composition.sources.map(source => surely(source, id))))
+		possible.push(anyOf([
+			...composition.sources.flatMap(source => [surely(source, outcome.id), unanswered(source, every)]),
+			allOf(composition.sources.map(source => avoids(source, every))),
+			...others.flatMap((left, at) => others.slice(at + 1).map(right => allOf([left, right]))),
+		]))
 	}
 	const undecided = [...relevant, ...(outcome.kind === 'success' && successes.length > 1 ? [{ predicate: TRUE, why: 'no decision table decides between the success outcomes for some inputs, or several decide different ones' }] : [])]
 	return { certain: allOf(certain), possible: allOf(possible), undecided }
@@ -771,7 +788,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		const diagnostic = compiled.result.diagnostics[0]
 		return { closure, verdict: { status: 'incomplete', reason: `the check does not compile (${diagnostic ? `${diagnostic.code}: ${diagnostic.message}` : 'unknown'})` }, cost: 0 }
 	}
-	const result: ExpressionCheckResult = checkExpression(compiled.result.data, { kind: 'property', property: PROPERTY_NAME }, { limits: activeProofLimits() })
+	const result = checkClaimResult(compiled.result.data, { kind: 'property', property: PROPERTY_NAME })
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	// 前提是不是證明了永遠不成立，另外問一次（和 `expression-sampling.ts` 的性質相同）：bedrock 的「檢查不到任何輸入」不分原因，`holds` 是非線性時也不會回報檢查不到。
 	// 有反例、或有樣本檢查到 `holds` 時前提成立過，不必問。
@@ -779,7 +796,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 	if (!reached && assume !== TRUE) {
 		const never = compileDefinitions(world, closure, undefined, { predicates: { [ASSUME_NAME]: assume } })
 		cost += 1
-		if (never.result.valid && proveExpression(never.result.data, { kind: 'never', predicate: ASSUME_NAME }, { limits: activeProofLimits() }).status === 'proved') return { closure, verdict: { status: 'vacuous' }, cost }
+		if (never.result.valid && proveClaim(never.result.data, { kind: 'never', predicate: ASSUME_NAME }).status === 'proved') return { closure, verdict: { status: 'vacuous' }, cost }
 	}
 	switch (result.status) {
 		case 'proved': return { closure, verdict: { status: 'proved' }, cost }
@@ -788,7 +805,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		case 'incomplete':
 			// 「檢查不到任何輸入」的其他原因（第二組輸入永遠超出範圍、求值永遠失敗）是檢查沒有完成（D360、D361）。
 			if (result.reason === 'vacuous') return { closure, verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost }
-			return { closure, verdict: { status: 'incomplete', reason: incompleteReason(result.reason, result.counts) }, cost }
+			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : incompleteReason(result.reason, result.counts) }, cost }
 	}
 }
 
@@ -856,7 +873,9 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 				certain = false
 				continue
 			}
-			const checked = await proveProperty(world, premise, property, lifecycles)
+			// 化簡掉的分支讀到的值也要求得出，所以兩個 `effect` 的引用另外給。
+			const reads = [left, right].flatMap(item => referencesOf({ followUp: { [subject.noun]: item.effect.set[subject.noun] }, holds: TRUE }))
+			const checked = await proveProperty(world, premise, property, lifecycles, reads)
 			cost += checked.cost
 			const verdict = checked.verdict
 			if (verdict.status === 'counterexample') return { verdict: { ...verdict, pair: [left, right] }, cost }
@@ -891,16 +910,41 @@ function pairProperty(type: StoredNounType, noun: string, first: EffectRef, othe
 	return { holds: { op: 'forall', list: noun, holds: parts.length === 1 ? parts[0] : { op: 'all', args: parts } } }
 }
 
+/** 兩個運算式的 `if` 展開後最多幾對（超過時整個直接比）。 */
+const MAX_BRANCH_PAIRS = 64
+
+/** 運算式的 `if` 展開成每一支：走到那一支的條件（照求值的順序）和那一支的值。 */
+function branchesOf(value: unknown, conditions: readonly unknown[] = []): readonly Readonly<{ conditions: readonly unknown[]; value: unknown }>[] {
+	if (!isRecord(value) || value.op !== 'if') return [{ conditions, value }]
+	return [...branchesOf(value.then, [...conditions, value.condition]), ...branchesOf(value.else, [...conditions, notOf(value.condition)])]
+}
+
 /**
- * 兩個運算式的值相同（集合是互為子集合）。enum 和集合的兩邊先放寬成名詞（或欄位）的完整值域再比：bedrock 照 D375 把值沒有交集的比較當成型別錯誤，例如
- * `gold` 和 `basic`，但兩個 `effect` 設成不同的字面值正是要找的矛盾，不是寫錯的比較。`if` 的型別是兩支的聯集，所以寫成「永遠成立時是原本的運算式，否則是名詞」：值不變。
+ * 兩個運算式的值相同（集合是互為子集合）。`if` 展開成每一對分支各自比：「不走這一對，或兩個值相同」，和直接比兩個 `if` 等價（`any` 照順序求值，沒走到的分支不求值），但證明不必
+ * 在每個值上分情況，直接比時幾層 `if` 就會超過證明的上限。
+ *
+ * enum 的兩個字面值直接知道相不相同；其他的 enum 和集合先把兩邊放寬成名詞（或欄位）的完整值域再比：bedrock 照 D375 把值沒有交集的比較當成型別錯誤，例如 `gold` 和 `basic`，但兩個
+ * `effect` 設成不同的值正是要找的矛盾，不是寫錯的比較。`if` 的型別是兩支的聯集，所以寫成「永遠成立時是原本的運算式，否則是名詞」：值不變。
  * 不經 `followUp`：list 的 `map` 兩邊都要讀操作前那一筆的欄位。數值型別照舊直接比，算出的值超出名詞的範圍也比得到。
  */
 function sameValueOf(type: string, left: unknown, right: unknown, whole: unknown): unknown {
-	if (type !== 'enum' && type !== 'set' && type !== 'ref') return { op: 'eq', args: [left, right] }
-	const [a, b] = [left, right].map(value => ({ op: 'if', condition: TRUE, then: value, else: whole }))
-	return type === 'set' ? { op: 'all', args: [{ op: 'subset', args: [a, b] }, { op: 'subset', args: [b, a] }] } : { op: 'eq', args: [a, b] }
+	const widened = (value: unknown) => ({ op: 'if', condition: TRUE, then: value, else: whole })
+	if (type === 'set') {
+		const [a, b] = [widened(left), widened(right)]
+		return { op: 'all', args: [{ op: 'subset', args: [a, b] }, { op: 'subset', args: [b, a] }] }
+	}
+	const named = type === 'enum' || type === 'ref'
+	const same = (a: unknown, b: unknown): unknown => {
+		if (!named) return { op: 'eq', args: [a, b] }
+		const [x, y] = [enumLiteral(a), enumLiteral(b)]
+		return x !== undefined && y !== undefined ? x === y ? TRUE : FALSE : { op: 'eq', args: [widened(a), widened(b)] }
+	}
+	const [first, other] = [branchesOf(left), branchesOf(right)]
+	if (first.length * other.length > MAX_BRANCH_PAIRS) return same(left, right)
+	return allOf(first.flatMap(a => other.map(b => anyOf([...a.conditions, ...b.conditions].map(notOf).concat([same(a.value, b.value)])))))
 }
+
+const enumLiteral = (value: unknown): string | undefined => isRecord(value) && isRecord(value.literal) && value.literal.type === 'enum' && typeof value.literal.value === 'string' ? value.literal.value : undefined
 
 function mapSet(entry: unknown): Readonly<Record<string, unknown>> | undefined {
 	return isRecord(entry) && entry.op === 'map' && isRecord(entry.set) ? entry.set : undefined

@@ -17,7 +17,7 @@ import { contradictionScope } from '../src/platform/semantic/contradiction-scope
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
-import { checkOperationInvariant, effectConflictFindings, invariantProofFindings, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkEffectConflict, checkOperationInvariant, effectConflictFindings, effectConflictSubjects, invariantProofFindings, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -183,6 +183,49 @@ describe('effects that set an enum value (PR #299 fourth review; D375, D464 (2))
 		expect(await compare(effects('tickets', map({ status: when(isOpen, value('closed'), { field: 'status' }) }), map({ status: { field: 'status' } })))).toEqual(conflict)
 		// 不是 open 就是 closed：兩種寫法算出同一個值。
 		expect(await compare(effects('tickets', map({ status: when(isOpen, value('closed'), value('open')) }), map({ status: when({ op: 'eq', args: [{ field: 'status' }, value('closed')] }, value('open'), value('closed')) })))).toEqual([])
+	})
+
+	it('proves effects with several conditions equal, instead of leaving them to sampling', async () => {
+		// 每一支都等於原值：直接比兩個 `if` 會超過證明的上限，逐支比就證得出來。
+		const counts: readonly SemanticOperation[] = [{ op: 'create', kind: 'noun', alias: 'tmp:left', data: noun('leftCount', { type: 'integer', min: '0', max: '3' }) }, { op: 'create', kind: 'noun', alias: 'tmp:right', data: noun('rightCount', { type: 'integer', min: '0', max: '3' }) }]
+		const equal = { op: 'eq', args: [{ noun: 'leftCount' }, { noun: 'rightCount' }] }
+		const keep = (name: string) => when({ op: 'eq', args: [{ noun: 'memberTier' }, value(name)] }, value(name), { noun: 'memberTier' })
+		const nested = when({ op: 'all', args: [{ op: 'not', args: [isToken] }, equal] }, keep('silver'), when({ op: 'all', args: [equal, { op: 'lte', args: [{ noun: 'leftCount' }, int('1')] }] }, keep('gold'), when({ op: 'gte', args: [{ noun: 'leftCount' }, { noun: 'rightCount' }] }, keep('basic'), { noun: 'memberTier' })))
+		const { engine, ids } = await workspace([...NOUNS, ...counts, ...effects('memberTier', nested, { noun: 'memberTier' })])
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		const [subject] = effectConflictSubjects(world, ids['tmp:set']!)
+		expect((await checkEffectConflict(world, subject!, indexLifecycleResolver(index))).verdict).toEqual({ status: 'proved' })
+	})
+
+	it('still needs the values a simplified comparison no longer reads', async () => {
+		// 兩支都是 gold，比較化簡之後不讀 vip；silver 時 vip 沒有答案，第二個 effect 求不出。
+		const level: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:level', data: { parent: 'tmp:f', statement: '等級。', decisionTable: { key: 'levelTable', inputs: ['memberTier'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'g', when: { memberTier: 'gold' }, then: { vip: true } }, { key: 'b', when: { memberTier: 'basic' }, then: { vip: false } }] } } }
+		const byVip = when({ op: 'eq', args: [{ output: 'levelTable.vip' }, bool(true)] }, value('gold'), value('gold'))
+		expect(await compare([level, ...effects('memberTier', value('gold'), byVip)])).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', '/outcomes/0']])
+	})
+
+	it('compares a ref field by the item it names', async () => {
+		// view 的 app 指到 apps 的識別值：兩個 effect 指到不同的 app。
+		const lists: readonly SemanticOperation[] = [
+			{ op: 'create', kind: 'noun', alias: 'tmp:apps', data: noun('apps', { type: 'list', maxItems: 2, identity: 'name', fields: [{ key: 'name', type: { type: 'enum', values: ['web', 'admin'] } }] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:views', data: noun('views', { type: 'list', maxItems: 2, fields: [{ key: 'app', type: { type: 'ref', list: 'apps' } }] }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:move', data: { key: 'move', title: '搬移', outcomes: [outcome('done', 'success', { changes: ['views'] })] } }]
+		const move = (alias: string, app: string): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的效果。`, anchors: [{ operationId: 'move', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { views: { op: 'map', set: { app: value(app) } } } }] } } })
+		expect(await compare([...lists, move('tmp:a', 'web'), move('tmp:b', 'admin')])).toEqual(conflict)
+		expect(await compare([...lists, move('tmp:a', 'web'), move('tmp:b', 'web')])).toEqual([])
+	})
+
+	it('answers an invariant on a list field the effect sets to a value the Predicate does not name (D361)', async () => {
+		const map = (fields: Readonly<Record<string, unknown>>) => ({ op: 'map', set: fields })
+		const close = (status: unknown) => onSet('tmp:a', 'done', 'effect', {}, { effects: [{ outcome: 'done', set: { tickets: map({ status }) } }] })
+		const every = (holds: unknown) => onSet('tmp:inv', 'done', 'invariant', { predicate: 'p' }, { predicates: { p: { predicate: { op: 'forall', list: 'tickets', holds } } } })
+		const isOpen = { op: 'eq', args: [{ field: 'status' }, value('open')] }
+		expect(await compare([close(value('closed')), every(isOpen)])).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant', '/anchors/0']])
+		const kept = await workspace([...NOUNS, close(value('closed')), every({ op: 'not', args: [isOpen] }),
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '全部關閉', when: ['呼叫 {{ref:setTier}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:inv'], examples: { inputs: ['tickets'], expects: [{ outcome: true }], rows: [{ title: '一張', source: 'requirement', values: { tickets: [{ status: 'closed', tags: [] }] }, expect: { outcome: 'done' } }] } } }])
+		expect(conclusions(await validate(kept.engine))).toEqual([])
+		expect((await computeCoverage(await indexOf(kept.engine))).rows.find(row => row.nodeId === kept.ids['tmp:inv'])!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level)).toEqual(['proved'])
 	})
 
 	it('does not report the check as incomplete where the outcome is never selected', async () => {
