@@ -2938,6 +2938,7 @@
         "incomplete": "沒有檢查完"
       },
       "checksSkipped": "這次讀取沒有檢查：抽樣的預算用完了。",
+      "checksUnavailable": "現在沒有檢查結果，有矛盾也不會列出來。重新載入會再檢查一次。",
       "properties": "性質"
     },
     "noun": {

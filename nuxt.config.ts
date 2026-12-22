@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { defineNuxtConfig } from 'nuxt/config'
+import { bundleClaimWorker } from './src/server/checks/bundle-claim-worker.mjs'
 
 export default defineNuxtConfig({
 	ssr: false,
@@ -70,5 +71,7 @@ export default defineNuxtConfig({
 		// 平台資料庫的 SQLite 用 Node.js 內建的 node:sqlite（P0-04）。unenv 的內建模組清單沒有它，不列出來的話
 		// 建置會警告「could not be resolved」；它本來就是執行時由 Node.js 提供，不打包。
 		unenv: { external: ['node:sqlite'] },
+		// 證明和抽樣的 worker thread（D499）：打包成一段程式放進伺服器，`server/plugins/05-claim-worker.ts` 用它開 worker。
+		virtual: { '#claim-worker': async () => `export default ${JSON.stringify(await bundleClaimWorker())}` },
 	},
 })

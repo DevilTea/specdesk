@@ -24,7 +24,7 @@ import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
-import { checkMergeResult } from '../../platform/derived-index/merge-check'
+import { checkMergeCommits } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
 import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
@@ -102,6 +102,9 @@ import type { ProjectWriteGate } from './write-gate'
  * **專案狀態**（29 §8、D197、D185）：`changeset.merge`（未初始化也開放，給初始化變更集；封存和認證失效時拒絕）。封存流程先
  * 停止接受新的 merge（{@link MergeService.stopMerges}，`merge.stopped`），再等佇列清空（{@link MergeService.drainMergeQueue}）。
  * 刪除中的專案找不到。
+ *
+ * **等證明的時候**（D499）：合併前的限制要等影響到的主張算完，等的時候不佔 git 鎖，但照樣佔著變更集的鎖、目標分支的佇列和寫入閘門的共用。它們沒有等待上限，所以沒有人會因此失敗，
+ * 只是一起等：同一個變更集的讀寫、同一個目標分支的 merge，以及封存和刪除（它們在等時，專案其他的寫入也排在後面）。補格式組 0a-2 改成先回應、放掉它們。
  */
 
 export type MergeServiceOptions = Readonly<{
@@ -686,7 +689,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// merge）。已軟刪除的目標只警告（D58），merge 成功時放在回應的 `warnings`。
 		const validation = await workspaceValidationDiagnostics({
 			code: 'merge.invalid_result',
-			read: config => local(projectId, s => checkMergeResult(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config })),
+			read: config => checkMergeCommits(work => local(projectId, work), clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config }),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
 			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果包含那次 merge
 			// （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。

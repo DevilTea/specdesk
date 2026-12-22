@@ -43,6 +43,7 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-projects-branch-merges-basics.test.ts',
 	'tests/platform-projects-branch-merges-branches.test.ts',
 	'tests/platform-projects-branch-merges-checks.test.ts',
+	'tests/platform-projects-branch-merges-claims.test.ts',
 	'tests/platform-projects-branch-merges-records.test.ts',
 	'tests/platform-projects-branch-merges-signatures.test.ts',
 	'tests/platform-projects-change-sets-backup-recovery.test.ts',

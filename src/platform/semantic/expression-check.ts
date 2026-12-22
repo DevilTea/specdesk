@@ -1,4 +1,4 @@
-import { checkExpression, proveExpression, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDefinition, type ExpressionProofLimits, type ExpressionProofResult, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { checkExpression, proveExpression, type ExpressionCheckResult, type ExpressionClaim, type ExpressionProofLimits, type ExpressionProofResult, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord } from '../../domain/validation'
 import { activeProofLimits } from './check-limits'
@@ -28,10 +28,10 @@ export function proveClaim(handle: ValidatedExpressionDefinition, claim: Express
 }
 
 /**
- * 編譯後的定義裡會不會有沒有值的東西（D498 (1)）：有 `optional` 的型別，或寫了 `{ absent: true }`。都沒有時不必問「會不會讀到沒有的值」：答案一定是不會，既有的規格
+ * 一份定義（編譯後的，或存放的型別和運算式）裡會不會有沒有值的東西（D498 (1)）：有 `optional` 的型別，或寫了 `{ absent: true }`。都沒有時不必問「會不會讀到沒有的值」：答案一定是不會，既有的規格
  * 也不多花預算。
  */
-export function mayLackValue(definition: ExpressionDefinition): boolean {
+export function mayLackValue(definition: unknown): boolean {
 	const found = (value: unknown): boolean => Array.isArray(value) ? value.some(found) : isRecord(value) && (value.optional === true || value.absent === true || Object.values(value).some(found))
 	return found(definition)
 }

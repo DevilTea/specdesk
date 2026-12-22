@@ -16,7 +16,7 @@ import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
-import { nounView, ruleDefinitionViews, rulePropertyViews, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
+import { nounView, ruleDefinitionContents, rulePropertyContents, withClaimChecks, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
 import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
@@ -232,6 +232,11 @@ export type SemanticNodeView = Readonly<{
 	 * （`ruleExamples`）。
 	 */
 	boundaries?: readonly ScenarioBoundary[]
+	/**
+	 * 這次讀取裡要等證明的內容（`boundaries`、Workbench 的 `problems`、`contradictions` 和 Feature 頁的覆蓋）沒有結果，所以沒有列（D499）：不是沒有問題。再讀一次會重新算。
+	 * 公式、Predicate 和性質各自標在自己的 `checksUnavailable`。
+	 */
+	checksUnavailable?: true
 }>
 
 /**
@@ -286,7 +291,25 @@ export type SemanticNodeReadOptions = Readonly<{
  * {@link SemanticReadError}（`semantic.unreadable_resource`）。
  */
 export async function readSemanticNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+	return completeNodeRead(await findNodeById(source, id, options))
+}
+
+/** 讀好的節點，還沒有補上主張檢查到哪裡；`unchecked` 是要補時用的、同一次讀到的內容。 */
+export type NodeRead = Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[]; unchecked?: ExpressionWorld }>
+
+/** {@link readSemanticNodeById} 讀內容的部分：在鎖裡讀的呼叫端用它，放掉鎖之後再 {@link completeNodeRead}（D499：證明可能要算很久）。 */
+export function readNodeContentById(source: SemanticSource, id: string, options: SemanticNodeReadOptions = {}): Promise<NodeRead> {
 	return findNodeById(source, id, options)
+}
+
+/** 補上公式、Predicate 和性質檢查到哪裡（只用讀到的那一份內容，不再讀來源）。 */
+export async function completeNodeRead<Read extends NodeRead>(read: Read): Promise<Omit<Read, 'unchecked'>> {
+	const { unchecked, ...rest } = read
+	if (!unchecked || !rest.view) return rest
+	const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
+	const definitions = await withClaimChecks(unchecked, rest.view.definitions ?? [], budget)
+	const properties = await withClaimChecks(unchecked, rest.view.properties ?? [], budget)
+	return { ...rest, view: { ...rest.view, ...(rest.view.definitions ? { definitions } : {}), ...(rest.view.properties ? { properties } : {}) } }
 }
 
 /**
@@ -296,6 +319,12 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
  * 不替呼叫端挑一個。
  */
 export async function readSemanticNodeByKey(source: SemanticSource, key: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+	const read = await completeNodeRead(await readNodeContentByKey(source, key, options))
+	return { ...read, view: read.view }
+}
+
+/** {@link readSemanticNodeByKey} 讀內容的部分（{@link readNodeContentById}）。 */
+export async function readNodeContentByKey(source: SemanticSource, key: string, options: SemanticNodeReadOptions = {}): Promise<NodeRead & Readonly<{ view: SemanticNodeView }>> {
 	const unreadable: Readonly<{ kind: string; id: string }>[] = []
 	const resolved = await resolveName(source, key, unreadable)
 	const skipped = unreadable.map(item => ({ code: 'semantic.unreadable_resource', path: `${SEMANTIC_DIRECTORIES[item.kind as SemanticResourceKind] ?? item.kind}/${item.id}.json`, message: 'This file cannot be read, so it was left out when looking up the name; it was changed outside specdesk.' }))
@@ -307,9 +336,9 @@ export async function readSemanticNodeByKey(source: SemanticSource, key: string,
 		throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.${deleted}${files}`)
 	}
 	// 公式和 Predicate 的名稱讀到持有它的 Rule（W-03d）。
-	const found = await readSemanticNodeById(source, resolved.resource, options)
+	const found = await findNodeById(source, resolved.resource, options)
 	if (!found.view) throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.`)
-	return { view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
+	return { ...found, view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
 }
 
 /** 操作的讀取檢視（見檔頭）：名詞的 `key` 讀不到（不存在、讀不懂）時只有 `id`。 */
@@ -349,7 +378,7 @@ function ruleSummary(read: SemanticNodeRead<'rule'>, display: FragmentDisplay): 
 	}
 }
 
-async function findNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+async function findNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions): Promise<NodeRead> {
 	const skipped: Diagnostic[] = []
 	if (!isUuidV7(id)) return { diagnostics: skipped }
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {
@@ -397,6 +426,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		let properties: readonly PropertyView[] | undefined
 		let dataVersions: DataVersions | undefined
 		let typed: NounView | undefined
+		let unchecked: ExpressionWorld | undefined
 		let decisionTableColumns: readonly DecisionTableColumnName[] | undefined
 		let decisionTableCheck: DecisionTableCheckView | undefined
 		const linksPredicate = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.predicate === 'string')
@@ -407,11 +437,11 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			dataVersions = ruleDataVersions(world, id)
 			if (Object.hasOwn(read.data, 'expression')) {
 				data.expression = ruleExpressionKeyView(read.data.expression, world)
-				// 主張檢查到哪裡（W-03g2）：公式、Predicate 和性質共用這次讀取的抽樣預算。
-				const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
-				definitions = ruleDefinitionViews(world, id, budget)
-				const views = rulePropertyViews(world, id, budget)
+				// 主張檢查到哪裡（W-03g2）由 {@link completeNodeRead} 補上：要等證明，不在讀內容的鎖裡算（D499）。
+				definitions = ruleDefinitionContents(world, id)
+				const views = rulePropertyContents(world, id)
 				if (views.length > 0) properties = views
+				unchecked = world
 			}
 			// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄、值和輸出寫名稱，原樣寫回時存檔逐字相同。
 			if (Object.hasOwn(read.data, 'decisionTable')) {
@@ -477,6 +507,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				...(typed ? { noun: typed } : {}),
 			},
 			diagnostics: skipped,
+			...(unchecked ? { unchecked } : {}),
 		}
 	}
 	let lifecycle: LifecycleRead | undefined

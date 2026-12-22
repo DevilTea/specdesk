@@ -539,6 +539,15 @@ async function finalize(): Promise<void> {
           >
             {{ t('common.loading') }}
           </p>
+          <!-- 檢查沒有結果（D499）：不能看起來像沒有矛盾。 -->
+          <p
+            v-else-if="nodeView.data.value.checksUnavailable"
+            class="text-xs text-warning"
+            role="status"
+            data-thread-decision-unavailable
+          >
+            {{ t('spec.definitions.checksUnavailable') }}
+          </p>
           <p
             v-else
             class="text-xs text-muted"

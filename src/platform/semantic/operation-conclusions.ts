@@ -8,6 +8,8 @@ import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolv
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
+import { runClaim } from './claim-runner'
+import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, inputsBack, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
@@ -860,17 +862,27 @@ export function effectConflictSubjects(world: ExpressionWorld, operationId: stri
 	return subjects
 }
 
+/** 主張在哪裡算：執行主張的地方（`claim-runner.ts`，D499），或已經在那裡面、直接算。 */
+type ClaimPlace = 'executor' | 'here'
+
+/** 在 `where` 算一個主張；算不出來（`ClaimRunError`）時 `forget` 把它從快取拿掉，下一次重新算。 */
+function inPlace<Check extends ConclusionCheck>(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<Check>, forget: () => void): Promise<Check> {
+	const found = where === 'here' ? compute() : runClaim(world, claim, compute)
+	found.catch(forget)
+	return found
+}
+
 const conflictCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<ConclusionCheck>>>>()
 
 /** 一個（結果、名詞）的比對（見檔頭；依世界、Lifecycle 解析器快取）。 */
-export function checkEffectConflict(world: ExpressionWorld, subject: EffectConflictSubject, lifecycles: LifecycleDomainResolver): Promise<ConclusionCheck> {
+export function checkEffectConflict(world: ExpressionWorld, subject: EffectConflictSubject, lifecycles: LifecycleDomainResolver, where: ClaimPlace = 'executor'): Promise<ConclusionCheck> {
 	let byResolver = conflictCache.get(world)
 	if (!byResolver) conflictCache.set(world, byResolver = new WeakMap())
 	let bySubject = byResolver.get(lifecycles)
 	if (!bySubject) byResolver.set(lifecycles, bySubject = new Map())
 	const key = `${subject.operation}\u0000${subject.outcome}\u0000${subject.noun}`
 	let found = bySubject.get(key)
-	if (!found) bySubject.set(key, found = computeEffectConflict(world, subject, lifecycles))
+	if (!found) bySubject.set(key, found = inPlace(where, world, { kind: 'effect', operation: subject.operation, outcome: subject.outcome, noun: subject.noun }, () => computeEffectConflict(world, subject, lifecycles), () => bySubject.delete(key)))
 	return found
 }
 
@@ -1011,14 +1023,14 @@ export function invariantSubject(world: ExpressionWorld, ruleId: string, index: 
 const invariantCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<ConclusionCheck>>>>()
 
 /** 一筆錨在操作上的 invariant 的證明（見檔頭；依世界、Lifecycle 解析器快取）。 */
-export function checkOperationInvariant(world: ExpressionWorld, subject: InvariantSubject, lifecycles: LifecycleDomainResolver): Promise<ConclusionCheck> {
+export function checkOperationInvariant(world: ExpressionWorld, subject: InvariantSubject, lifecycles: LifecycleDomainResolver, where: ClaimPlace = 'executor'): Promise<ConclusionCheck> {
 	let byResolver = invariantCache.get(world)
 	if (!byResolver) invariantCache.set(world, byResolver = new WeakMap())
 	let bySubject = byResolver.get(lifecycles)
 	if (!bySubject) byResolver.set(lifecycles, bySubject = new Map())
 	const key = `${subject.rule}\u0000${subject.index}`
 	let found = bySubject.get(key)
-	if (!found) bySubject.set(key, found = computeInvariant(world, subject, lifecycles))
+	if (!found) bySubject.set(key, found = inPlace(where, world, { kind: 'invariant', rule: subject.rule, index: subject.index }, () => computeInvariant(world, subject, lifecycles), () => bySubject.delete(key)))
 	return found
 }
 
@@ -1053,7 +1065,7 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	// 讀到兩個 `effect` 不一致的名詞（D355 (3)）；比對沒有完成時這個證明也不完整，除非沒有完成的只有求不出的部分
 	// （`certain`）：確定的部分兩個 `effect` 一致，invariant 在那裡照樣查（D495 (1)）。
 	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && read.nouns.has(item.noun) && !read.typeOnly.has(item.noun))) {
-		const verdict = (await checkEffectConflict(world, conflict, lifecycles)).verdict
+		const verdict = (await checkEffectConflict(world, conflict, lifecycles, 'here')).verdict
 		if (verdict.status === 'counterexample') return { verdict: { status: 'skipped', reason: 'conflict', detail: `two effects of the outcome ${outcome.key} compute different values of ${world.keyOf(conflict.noun) ?? conflict.noun}` }, cost: 0 }
 		if (verdict.status === 'incomplete' && !verdict.certain) return { verdict: { status: 'incomplete', reason: `comparing the effects on ${world.keyOf(conflict.noun) ?? conflict.noun} did not finish (${verdict.reason})` }, cost: 0 }
 	}
@@ -1117,37 +1129,46 @@ function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown
 	return parts.length === 0 ? undefined : allOf(parts)
 }
 
-/** 一條 Rule 的每個 `effect` 在選到它的結果時會不會讀到沒給的值（見檔頭）；用不到 `optional` 的不問。`budget` 用完之後列成檢查沒有完成。 */
-export async function effectValueFindings(world: ExpressionWorld, ruleId: string, lifecycles: LifecycleDomainResolver, budget: { remaining: number }): Promise<readonly ConclusionFinding[]> {
+/** 一條 Rule 的一筆 `effect`（`index` 是它在 `expression.effects` 的位置）和它的結果、所在的操作。 */
+export type EffectValueSubject = Readonly<{ rule: string; effect: RuleEffect; operation: string; outcome: string }>
+/** `reported`：讀到沒有的值的是一個公式或 Predicate，它自己也報，不重複報；`owner` 是那個定義。 */
+export type EffectValueCheck = ConclusionCheck & Readonly<{ owner?: string; reported?: true }>
+
+/**
+ * 要問的 `effect`：結果解析得到、沒有寫由定義算出的名詞（B 級，另外報），而且用得到 `optional`（{@link mayLackValue}）。用不到的不問，既有的規格不多花預算。
+ */
+export function effectValueSubjects(world: ExpressionWorld, ruleId: string): readonly EffectValueSubject[] {
 	if (world.ruleDeleted(ruleId)) return []
-	const findings: ConclusionFinding[] = []
-	for (const effect of ruleEffects(world.rule(ruleId)?.data.expression)) {
+	return ruleEffects(world.rule(ruleId)?.data.expression).flatMap((effect): readonly EffectValueSubject[] => {
 		const target = world.outcome(effect.outcome)
-		const holds = setIsGiven(world, effect.set)
-		if (!target || holds === undefined || Object.keys(effect.set).some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) continue
-		const closure = closureOf(world, [], referencesOf({ holds }))
-		if (closure.problems.length > 0) continue
-		const compiled = compileDefinitions(world, closure, undefined, { predicates: { [PROPERTY_NAME]: holds } })
-		if (!compiled.result.valid || !mayLackValue(compiled.definition)) continue
-		const base = { level: 'advisory' as const, path: effect.path, target: effect.outcome }
-		if (budget.remaining <= 0) {
-			findings.push({ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `The sampling budget of this validation was used up, so whether this effect of the outcome ${target.outcome.key} uses a value that is not given was not checked (11 §6, D498).`, sampling: { claim: 'effect', budgetExhausted: true } })
-			continue
-		}
-		const premise = await outcomePremise(world, target.operation, effect.outcome, lifecycles)
-		const checked = await checkClaim(world, premise.status === 'complete' ? premise.certain : TRUE, { holds }, lifecycles, [], 'given')
-		budget.remaining -= checked.cost
-		const { verdict, owner } = checked
-		if (verdict.status !== 'counterexample' || reportsAbsent(world, owner)) continue
-		findings.push({
-			...base,
-			kind: 'unfinished',
-			code: 'effect.value_absent',
-			message: `For inputs that select the outcome ${target.outcome.key}, this effect ${ABSENT_READ}, or gives none to a noun or field that always has one: ${show(verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${ABSENT_FIX} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
-			sampling: { claim: 'effect', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
-		})
-	}
-	return findings
+		if (!target || Object.keys(effect.set).some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) return []
+		const closure = closureOf(world, [], referencesOf({ followUp: effect.set, holds: TRUE }))
+		if (closure.problems.length > 0) return []
+		const read = [effect.set, ...[...closure.nouns].map(noun => world.noun(noun)?.type), ...[...closure.definitions].map(id => { const { formula, predicate } = world.definition(id)!.element; return [formula?.type, formula?.expression, predicate?.predicate] })]
+		return mayLackValue(read) ? [{ rule: ruleId, effect, operation: target.operation, outcome: effect.outcome }] : []
+	})
+}
+
+const effectValueCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<EffectValueCheck>>>>()
+
+/** 一筆 `effect` 在選到它的結果時會不會讀到沒給的值（見檔頭；依世界、Lifecycle 解析器快取）。 */
+export function checkEffectValues(world: ExpressionWorld, subject: EffectValueSubject, lifecycles: LifecycleDomainResolver, where: ClaimPlace = 'executor'): Promise<EffectValueCheck> {
+	let byResolver = effectValueCache.get(world)
+	if (!byResolver) effectValueCache.set(world, byResolver = new WeakMap())
+	let bySubject = byResolver.get(lifecycles)
+	if (!bySubject) byResolver.set(lifecycles, bySubject = new Map())
+	const key = `${subject.rule}\u0000${subject.effect.index}`
+	let found = bySubject.get(key)
+	if (!found) bySubject.set(key, found = inPlace(where, world, { kind: 'effectValues', rule: subject.rule, index: subject.effect.index }, () => computeEffectValues(world, subject, lifecycles), () => bySubject.delete(key)))
+	return found
+}
+
+async function computeEffectValues(world: ExpressionWorld, subject: EffectValueSubject, lifecycles: LifecycleDomainResolver): Promise<EffectValueCheck> {
+	const holds = setIsGiven(world, subject.effect.set)
+	if (holds === undefined) return { verdict: { status: 'proved' }, cost: 0 }
+	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
+	const checked = await checkClaim(world, premise.status === 'complete' ? premise.certain : TRUE, { holds }, lifecycles, [], 'given')
+	return { ...checked, ...(checked.verdict.status === 'counterexample' && reportsAbsent(world, checked.owner) ? { reported: true as const } : {}) }
 }
 
 // ---- 診斷 ----
@@ -1190,6 +1211,30 @@ export async function effectConflictFindings(world: ExpressionWorld, operationId
 		else if (verdict.status === 'incomplete') {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, target: subject.noun, message: `The effects of the outcome ${outcome.key} on ${shown} were not compared: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'effect' } })
 		}
+	}
+	return findings
+}
+
+/** 一條 Rule 的 `effect` 會不會讀到沒給的值的診斷（位置是 `/expression/effects/<i>`，`target` 是結果）；`budget` 用完之後的列成檢查沒有完成。證不出又沒有反例時不報（D360）。 */
+export async function effectValueFindings(world: ExpressionWorld, ruleId: string, lifecycles: LifecycleDomainResolver, budget: { remaining: number }): Promise<readonly ConclusionFinding[]> {
+	const findings: ConclusionFinding[] = []
+	for (const subject of effectValueSubjects(world, ruleId)) {
+		const outcomeKey = world.outcome(subject.outcome)?.outcome.key ?? subject.outcome
+		const base = { level: 'advisory' as const, path: subject.effect.path, target: subject.outcome }
+		if (budget.remaining <= 0) {
+			findings.push({ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `The sampling budget of this validation was used up, so whether this effect of the outcome ${outcomeKey} uses a value that is not given was not checked (11 §6, D498).`, sampling: { claim: 'effect', budgetExhausted: true } })
+			continue
+		}
+		const { verdict, cost, owner, reported } = await checkEffectValues(world, subject, lifecycles)
+		budget.remaining -= cost
+		if (verdict.status !== 'counterexample' || reported) continue
+		findings.push({
+			...base,
+			kind: 'unfinished',
+			code: 'effect.value_absent',
+			message: `For inputs that select the outcome ${outcomeKey}, this effect ${ABSENT_READ}, or gives none to a noun or field that always has one: ${show(verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${ABSENT_FIX} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
+			sampling: { claim: 'effect', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
+		})
 	}
 	return findings
 }

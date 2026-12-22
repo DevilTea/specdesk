@@ -65,6 +65,9 @@ export class ExpressionWorld {
 	private readonly operationMap = new Map<string, WorldOperation>()
 	private readonly outcomeMap = new Map<string, WorldOutcome>()
 	private table?: NameTable
+	/** 給的資源，照原本的順序；同一個種類、ID 有好幾份時 {@link resource} 取第一份。 */
+	readonly resources: readonly WorldResource[]
+	private readonly resourceMap = new Map<string, WorldResource>()
 
 	/**
 	 * `names` 是名稱空間（選用）：只放了幾個資源的 Workspace 照整個來源的名稱表解析名稱（例如讀名詞的 `definedBy` 時只讀它指到的 Rule，`reads.ts`）；
@@ -73,7 +76,10 @@ export class ExpressionWorld {
 	constructor(resources: Iterable<WorldResource>, names?: NameTable) {
 		if (names) this.table = names
 		const rules: WorldResource[] = []
-		for (const resource of resources) {
+		this.resources = [...resources]
+		for (const resource of this.resources) {
+			const key = `${resource.kind}\u0000${resource.id}`
+			if (!this.resourceMap.has(key)) this.resourceMap.set(key, resource)
 			if (resource.kind === 'noun' && !this.nounMap.has(resource.id)) {
 				const type = resource.data.type
 				// 識別欄位的型別不對（`noun.identity_type`，B 級）時，這個 list 照樣有型別，只是當成沒有識別欄位（`identityField`）；指向它的 ref 照 `refIssue` 報。
@@ -140,6 +146,11 @@ export class ExpressionWorld {
 		if (rule.deleted) return true
 		const parent = rule.data[RULE_PARENT_FIELD]
 		return typeof parent === 'string' && this.featureDeleted.get(parent) === true
+	}
+
+	/** 一個資源（照種類和 ID）；不在這個來源裡時是 undefined。 */
+	resource(kind: string, id: string): WorldResource | undefined {
+		return this.resourceMap.get(`${kind}\u0000${id}`)
 	}
 
 	noun(id: string): WorldNoun | undefined {

@@ -21,7 +21,7 @@ import type { BackupSigner } from '../../platform/secret-key'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import type { ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
-import { checkMergeResult } from '../../platform/derived-index/merge-check'
+import { checkMergeCommits } from '../../platform/derived-index/merge-check'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
@@ -458,7 +458,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		const clone = layoutOf(projectId).clone
 		const validation = await workspaceValidationDiagnostics({
 			code: 'branch_merge.invalid_result',
-			read: config => local(projectId, g => checkMergeResult(g, clone, { result: commit, base, workspacePath, config })),
+			read: config => checkMergeCommits(work => local(projectId, work), clone, { result: commit, base, workspacePath, config }),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
 			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：來源分支上已經有、目的分支沒有的也算新的；有效的豁免涵蓋的不算。已經 merge 的變更集的豁免
 			// 要 merge 的結果包含那次 merge：目的分支或來源分支的歷史裡有那個 commit（D394、D482 (4)）。

@@ -190,14 +190,14 @@ describe('proof and sampling of formulas in validate (W-03g2 acceptance 1, 2, 4;
 		const all = await world()
 		// 預算照每個定義用掉的樣本和證明扣；有沒有快取結果都一樣。
 		const full = { remaining: SAMPLING_VALIDATE_BUDGET }
-		const complete = ruleSamplingFindings(all, rule, full)
+		const complete = await ruleSamplingFindings(all, rule, full)
 		const again = { remaining: SAMPLING_VALIDATE_BUDGET }
-		expect(ruleSamplingFindings(all, rule, again)).toEqual(complete)
+		expect(await ruleSamplingFindings(all, rule, again)).toEqual(complete)
 		expect(again.remaining).toBe(full.remaining)
 		expect(full.remaining).toBeLessThan(SAMPLING_VALIDATE_BUDGET)
 		// 只夠第一個定義：剩下的列一筆檢查沒有完成，寫明還有幾個沒抽樣。
 		const tight = { remaining: 1 }
-		const partial = ruleSamplingFindings(all, rule, tight)
+		const partial = await ruleSamplingFindings(all, rule, tight)
 		expect(partial.map(item => [item.kind, item.code, item.path])).toEqual([
 			['knownContradiction', 'formula.result_out_of_range', `/expression/formulas/${await idOf('payable')}`],
 			['checkIncomplete', 'formula.sampling_incomplete', `/expression/formulas/${await idOf('square')}`],
@@ -334,8 +334,8 @@ describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D3
 		expect(view.definitions!.map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, undefined]])
 		expect(view.properties).toBeUndefined()
 		const all = await world()
-		expect(ruleDefinitionViews(all, rule, { remaining: 0 }).map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, true]])
-		expect(claimChecks(all, await idOf('broken'), { remaining: 10 })).toBeUndefined()
+		expect((await ruleDefinitionViews(all, rule, { remaining: 0 })).map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, true]])
+		expect(await claimChecks(all, await idOf('broken'), { remaining: 10 })).toBeUndefined()
 	})
 })
 
