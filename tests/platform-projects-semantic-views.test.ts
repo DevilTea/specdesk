@@ -27,6 +27,7 @@ import type { DatabaseKind } from '../src/platform/database/connection'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { ClaimRunError, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
@@ -36,7 +37,7 @@ import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platf
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
-import { write } from './support/expressions'
+import { useSlicedClaims, write } from './support/expressions'
 import { createG0Project, type G0Project } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -535,7 +536,20 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
 			const made = written.body.aliases as Record<string, string>
 			const [fee, deposit, fees] = [made['tmp:fee']!, made['tmp:deposit']!, made['tmp:fees']!]
+			// 主張沒有結果時（D499）：Rule 和 Feature 的內容照樣回，標明沒有結果，不是沒有問題；下一次讀就算得出來。
+			setClaimExecutor(async () => { throw new ClaimRunError('the check worker stopped') })
+			try {
+				const unchecked = await view(`/nodes/${fee}`, { changeSetId })
+				expect(unchecked, JSON.stringify(unchecked.body)).toMatchObject({ status: 200, body: { checksUnavailable: true, node: { id: fee }, example: expect.anything() } })
+				expect(unchecked.body).not.toHaveProperty('problems')
+				expect(unchecked.body.definitions.map((item: Json) => [item.key, item.checksUnavailable, item.checks, item.checksSkipped])).toEqual([['fee', true, undefined, undefined], ['waived', true, undefined, undefined]])
+				const page = await view(`/nodes/${ids.x}`, { changeSetId })
+				expect(page).toMatchObject({ status: 200, body: { checksUnavailable: true, featurePage: { rules: expect.arrayContaining([expect.objectContaining({ id: fee })]) } } })
+				expect(page.body.featurePage.rules.every((rule: Json) => rule.mark === undefined && rule.covered === undefined)).toBe(true)
+			}
+			finally { useSlicedClaims() }
 			const shown = (await view(`/nodes/${fee}`, { changeSetId })).body
+			expect(shown).not.toHaveProperty('checksUnavailable')
 			const definition = Object.fromEntries(shown.definitions.map((item: Json) => [item.key, item.id])) as Record<string, string>
 			const rows = (await view(`/nodes/${fees}`, { changeSetId })).body.node.data.examples.rows.map((row: Json) => row.id)
 			const read = await view(`/rules/${fee}/examples`, { changeSetId })

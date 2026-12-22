@@ -18,6 +18,7 @@ import { nounHints, readingSegments, segmentNouns, stepSegments, type NounHint, 
 import { firstExampleRowSteps } from '../../platform/semantic/gherkin'
 import { SCENARIO_SECTIONS, type ScenarioSection } from '../../platform/semantic/schema'
 import { validationOf, waiverEvaluator } from '../../platform/handoff/waivers'
+import { ClaimRunError } from '../../platform/semantic/claim-runner'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
@@ -77,6 +78,10 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	 * （11 §7.4〔共識：D265、D278、D329〕；Issue #264）。沒有時沒有這個欄位。
 	 */
 	contradictions?: readonly NodeContradictionView[]
+	/**
+	 * 要等證明的內容沒有結果（D499）：`problems`、`contradictions` 和 Feature 頁的覆蓋都沒有列，不是沒有問題。公式、Predicate 和性質標在自己的 `checksUnavailable`。
+	 */
+	checksUnavailable?: true
 	/** Scenario 才有：閱讀模式第 2 層的步驟（第一列例子的值）和狀態圖上的路徑（11 §6〔共識：D435 (5)〕，`scenario-reading.ts`）。 */
 	scenarioReading?: ScenarioReadingView
 	/** Lifecycle 才有：`eventPath` 經過它的 Scenario 和各自的路徑（D435 (5)）。 */
@@ -284,6 +289,15 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 		return coverageWithDecisions({ index, policy, source: context.source, threads, lifecycles })
 	}
 
+	/** 要等證明的內容；沒有結果時是 undefined：讀節點時內容照樣回，標明沒有結果（和寫入的回應同一個理由，〔推得：D499〕）。 */
+	async function ifChecked<T>(check: () => Promise<T>): Promise<T | undefined> {
+		try { return await check() }
+		catch (error) {
+			if (error instanceof ClaimRunError) return undefined
+			throw error
+		}
+	}
+
 	return Object.freeze({
 		outline(idOrSlug, actor, at, outlineOptions = {}) {
 			return reading(idOrSlug, actor, at, async (index) => {
@@ -302,7 +316,9 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 				const source = indexSemanticSource(index)
 				const { view, diagnostics } = await readSemanticNodeById(source, id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true })
 				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun, operation or Lifecycle in this source.`)
-				const feature = view.node.kind === 'feature' ? await featurePage(index, source, view.node.id, (await coverageOf(index, context)).rows) : undefined
+				const coverage = view.node.kind === 'feature' ? await ifChecked(() => coverageOf(index, context)) : undefined
+				const feature = view.node.kind === 'feature' ? await featurePage(index, source, view.node.id, coverage?.rows ?? []) : undefined
+				const problems = await ifChecked(() => problemsOf(index, policy, view.node.id))
 				const scenario = view.node.kind === 'scenario' ? await scenarioReading(source, view.node.id, storedData(index, view.node.id, 'scenario') ?? {}) : undefined
 				return {
 					...view,
@@ -314,7 +330,8 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),
 					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),
-					...await problemsOf(index, policy, view.node.id),
+					...(problems ?? {}),
+					...(problems === undefined || (view.node.kind === 'feature' && coverage === undefined) ? { checksUnavailable: true as const } : {}),
 					diagnostics: [...view.diagnostics, ...diagnostics.filter(item => !view.diagnostics.includes(item))],
 				}
 			})

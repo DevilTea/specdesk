@@ -1,4 +1,5 @@
 import { DerivedIndex } from '../derived-index/index'
+import { boundarySuggestions, conditionInputs } from './boundary-suggestions'
 import { setCheckLimits } from './check-limits'
 import type { ClaimJob } from './claim-slice'
 import type { LifecycleDomainResolver } from './decision-table-check'
@@ -7,10 +8,17 @@ import { ExpressionWorld } from './expression-world'
 import { setGuardLimits } from './guard-limits'
 import { indexLifecycleResolver } from './index-contributors'
 import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject } from './operation-conclusions'
+import { assessExpressions, assessTable } from './spec-mutants'
 
 /** 最近用過的幾份世界：同一個操作的好幾個主張讀同樣的內容，合成和表的分析只算一次。 */
-const WORLD_LIMIT = 4
-const worlds = new Map<string, Readonly<{ world: ExpressionWorld; lifecycles: LifecycleDomainResolver }>>()
+export const CLAIM_WORLD_LIMIT = 8
+type Sliced = Readonly<{ world: ExpressionWorld; lifecycles: () => LifecycleDomainResolver }>
+const worlds = new Map<string, Sliced>()
+
+/** 這個執行緒還留著這份內容的世界：交主張來的一方不必再傳一次內容。 */
+export function holdsContent(content: string): boolean {
+	return worlds.has(content)
+}
 
 /** 測試用：丟掉留著的世界（測試換掉求解器的回答時，同樣的內容要重算）。 */
 export function clearClaimWorlds(): void {
@@ -29,24 +37,32 @@ export function claimInSlice(job: ClaimJob): Promise<unknown> {
 	return claimIn(worldOf(job), job)
 }
 
-function worldOf(job: ClaimJob) {
+function worldOf(job: ClaimJob): Sliced {
 	let found = worlds.get(job.content)
 	if (!found) {
-		const resources = job.resources.map(resource => ({ ...resource, file: resource.file ?? '' }))
-		found = { world: new ExpressionWorld(job.resources), lifecycles: indexLifecycleResolver(new DerivedIndex({ nodes: [], references: [], resources, diagnostics: [], config: { contributors: [] } })) }
+		let resolver: LifecycleDomainResolver | undefined
+		found = {
+			world: new ExpressionWorld(job.resources),
+			// 只讀公式的主張用不到，第一次要時才建。
+			lifecycles: () => resolver ??= indexLifecycleResolver(new DerivedIndex({ nodes: [], references: [], resources: job.resources.map(resource => ({ ...resource, file: resource.file ?? '' })), diagnostics: [], config: { contributors: [] } })),
+		}
 	}
 	worlds.delete(job.content)
 	worlds.set(job.content, found)
-	if (worlds.size > WORLD_LIMIT) worlds.delete(worlds.keys().next().value!)
+	if (worlds.size > CLAIM_WORLD_LIMIT) worlds.delete(worlds.keys().next().value!)
 	return found
 }
 
-async function claimIn({ world, lifecycles }: Readonly<{ world: ExpressionWorld; lifecycles: LifecycleDomainResolver }>, { subject }: ClaimJob): Promise<unknown> {
+async function claimIn({ world, lifecycles }: Sliced, { subject }: ClaimJob): Promise<unknown> {
 	switch (subject.kind) {
 		case 'definition': return sampleDefinition(world, subject.id)
 		case 'anchor': return sampleAnchor(world, subject.rule, subject.index)
-		case 'effect': return checkEffectConflict(world, required(effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)), lifecycles, 'here')
-		case 'invariant': return checkOperationInvariant(world, required(invariantSubject(world, subject.rule, subject.index)), lifecycles, 'here')
+		case 'effect': return checkEffectConflict(world, required(effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)), lifecycles(), 'here')
+		case 'invariant': return checkOperationInvariant(world, required(invariantSubject(world, subject.rule, subject.index)), lifecycles(), 'here')
+		case 'boundary': return boundarySuggestions(world, subject.rule, subject.missing)
+		case 'condition': return conditionInputs(world, subject.rule, subject.target)
+		case 'expressionMutants': return assessExpressions(world, subject.rule, subject.definitions, subject.vectors, subject.limit)
+		case 'tableMutants': return assessTable(world, subject.rule, subject.vectors, subject.limit, lifecycles())
 	}
 }
 

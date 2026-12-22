@@ -2,7 +2,7 @@ import { diagnostics as log } from '../../logging/diagnostics'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND, chaptersOf } from '../../platform/semantic/chapters'
 import type { FileNativePersistence } from '../../persistence/file-native'
-import { validateResources } from '../../platform/derived-index/focused'
+import { readForValidation, type ReadValidation } from '../../platform/derived-index/focused'
 import { buildDerivedIndex, type ValidationDiagnostic } from '../../platform/derived-index/index'
 import { engineSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
@@ -14,15 +14,18 @@ import { EXAMPLES_FIELD } from '../../platform/semantic/examples'
 import { nounReferences, scenarioBoundaries } from '../../platform/semantic/node-extras'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
+import { ClaimRunError } from '../../platform/semantic/claim-runner'
 import { indexGuardAbstraction, indexSemanticSource } from '../../platform/semantic/index-contributors'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
 import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
 import {
-	readSemanticNodeById,
-	readSemanticNodeByKey,
+	completeNodeRead,
+	readNodeContentById,
+	readNodeContentByKey,
 	searchSemanticNodes,
 	semanticOutline,
 	SemanticReadError,
+	type NodeRead,
 	type OutlineOptions,
 	type SearchOptions,
 	type SemanticNodeReadOptions,
@@ -35,7 +38,7 @@ import { lifecycleModelOf } from '../../platform/semantic/lifecycle-model'
 import { FEATURE_CHAPTER_FIELD, isSemanticStoredKind, LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
-import type { ChangeSetService, ChangeSetView } from './change-sets'
+import type { ChangeSetService, ChangeSetSnapshotSource, ChangeSetView } from './change-sets'
 import { createImpactService, type ImpactService } from './impact'
 import { createWorkspaceValidationService, type WorkspaceValidationReport } from './workspace-validation'
 
@@ -88,9 +91,9 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 
 /**
  * 寫入回應裡的 `validation`：Lifecycle 檔案上的項目，位置換成 key 檢視的名稱位置（D353：MCP 和 HTTP 的回應一律用名稱位置，同一個回應不混兩種
- * 座標〔推得：D353〕）；key 檢視轉不出來（內容不合法）時維持檔案裡的位置。獨立的 validate（看檔案、擋 merge）維持元素 ID 位置。
+ * 座標〔推得：D353〕），名稱照驗證時讀到的那一份內容（`read`）；key 檢視轉不出來（內容不合法）時維持檔案裡的位置。獨立的 validate（看檔案、擋 merge）維持元素 ID 位置。
  */
-async function withKeyViewPaths(engine: FileNativePersistence, validation: readonly ValidationDiagnostic[]): Promise<readonly ValidationDiagnostic[]> {
+function withKeyViewPaths(read: ReadValidation, validation: readonly ValidationDiagnostic[]): readonly ValidationDiagnostic[] {
 	const places = new Map<string, ((path: string) => string) | undefined>()
 	const result: ValidationDiagnostic[] = []
 	const ruleKeys = new Map<string, ReadonlyMap<string, string>>()
@@ -99,7 +102,7 @@ async function withKeyViewPaths(engine: FileNativePersistence, validation: reado
 		const ruleId = item.file?.startsWith(`${SEMANTIC_DIRECTORIES.rule}/`) && item.path.startsWith('/expression/') ? item.file.slice(SEMANTIC_DIRECTORIES.rule.length + 1, -'.json'.length) : undefined
 		if (ruleId !== undefined) {
 			if (!ruleKeys.has(ruleId)) {
-				const expression = (await engine.collection('rule').read(ruleId).catch(() => undefined))?.data.expression
+				const expression = read.resource(item.file!)?.data.expression
 				ruleKeys.set(ruleId, new Map([...ruleDefinitions(expression), ...ruleProperties(expression)].map(element => [element.id, element.key])))
 			}
 			const segments = item.path.split('/')
@@ -113,7 +116,7 @@ async function withKeyViewPaths(engine: FileNativePersistence, validation: reado
 			continue
 		}
 		if (!places.has(id)) {
-			const doc = lifecycleModelOf((await engine.collection(LIFECYCLE_RESOURCE_KIND).read(id).catch(() => undefined))?.data)?.doc
+			const doc = lifecycleModelOf(read.resource(item.file!)?.data)?.doc
 			places.set(id, doc ? lifecycleKeyViewPath(doc) : undefined)
 		}
 		const place = places.get(id)
@@ -173,15 +176,26 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
 				const written = result.resources.map(resource => resource.kind === CHAPTERS_RESOURCE_KIND ? CHAPTERS_PATH : `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`)
 				const orphaned = await orphanedFeatureFiles(engine, result, new Set(written))
-				const validation = [
-					...await writtenDiagnostics(engine, written),
+				return {
+					result,
+					diagnostics: await withGuardConclusions(engine, result),
+					// 內容在這裡（變更集的鎖和引擎的讀鎖裡）讀好；證明可能要算很久，放掉全部的鎖之後才算（D499）。
+					written: await readWritten(engine, written),
 					// 章的清單拿掉了還有 Feature 的章：那些 Feature 這一批沒有寫，一樣在回應裡帶 `semantic.chapter_missing`（11 §6「章」〔共識：D460〕）。
-					...(orphaned.length === 0 ? [] : (await writtenDiagnostics(engine, orphaned)).filter(item => item.code === 'semantic.chapter_missing')),
-				]
-				return { ...result, diagnostics: await withGuardConclusions(engine, result), validation: withAliases(withoutBatchDiagnostics(await withKeyViewPaths(engine, validation), result.diagnostics), result.aliases) }
+					orphaned: orphaned.length === 0 ? undefined : await readWritten(engine, orphaned),
+				}
 			},
 		})
-		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
+		const { result, diagnostics, written, orphaned } = outcome.result
+		const validation = [...await checkedDiagnostics(written), ...(await checkedDiagnostics(orphaned)).filter(item => item.code === 'semantic.chapter_missing')]
+		return {
+			...result,
+			diagnostics,
+			validation: withAliases(withoutBatchDiagnostics(validation, result.diagnostics), result.aliases),
+			written: outcome.written,
+			changeSet: outcome.changeSet,
+			overlaps: await options.changeSets().overlaps(projectId, changeSetId),
+		}
 	}
 
 	/** 這一批改了章的清單時，`chapter` 指到清單裡沒有的章、這一批沒有寫到的 Feature 檔案（沒有帶刪除標記的）。 */
@@ -233,15 +247,27 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		}
 	}
 
-	async function writtenDiagnostics(engine: FileNativePersistence, files: readonly string[]): Promise<readonly ValidationDiagnostic[]> {
+	const checkFailed = (error: unknown) => log.warn(`specdesk: checking the resources a semantic write changed failed; the write itself succeeded: ${error instanceof Error ? error.message : String(error)}`)
+
+	/** 讀這幾個檔案的驗證要的內容（在引擎的讀鎖裡）；{@link checkedDiagnostics} 之後用讀到的這一份算，不混到後來的寫入。 */
+	async function readWritten(engine: FileNativePersistence, files: readonly string[]): Promise<ReadValidation | undefined> {
 		try {
 			return await engine.withReadLock(async () => {
 				await engine.assertWritableUnlocked()
-				return validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files)
+				return readForValidation(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files)
 			})
 		}
 		catch (error) {
-			log.warn(`specdesk: checking the resources a semantic write changed failed; the write itself succeeded: ${error instanceof Error ? error.message : String(error)}`)
+			checkFailed(error)
+			return undefined
+		}
+	}
+
+	async function checkedDiagnostics(read: ReadValidation | undefined): Promise<readonly ValidationDiagnostic[]> {
+		if (!read) return []
+		try { return withKeyViewPaths(read, await read.validate()) }
+		catch (error) {
+			checkFailed(error)
 			return []
 		}
 	}
@@ -252,24 +278,41 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	 * Scenario 的邊界和建議的例子列（`boundaries`）。索引是變更集 head 的（`ChangeSetReader.headIndex`，從 Git 物件讀、照 tree 快取，
 	 * 不拿變更集的鎖），只在要用時建；和節點本身的讀取是兩次分開的讀取，中間有寫入時這些內容可能來自較新的 head。
 	 */
-	async function withIndexReads(view: SemanticNodeView, index: () => Promise<DerivedIndex>): Promise<SemanticNodeView> {
+	async function withIndexReads(view: SemanticNodeView, index: DerivedIndex | undefined): Promise<SemanticNodeView> {
+		if (!index) return view
 		if (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) {
-			const check = (await readSemanticNodeById(indexSemanticSource(await index()), view.node.id, { decisionTableCheck: true })).view?.decisionTableCheck
+			const check = (await readNodeContentById(indexSemanticSource(index), view.node.id, { decisionTableCheck: true })).view?.decisionTableCheck
 			return check ? { ...view, decisionTableCheck: check } : view
 		}
-		if (view.node.kind === 'noun') return { ...view, referencedBy: await nounReferences(await index(), view.node.id) }
+		if (view.node.kind === 'noun') return { ...view, referencedBy: await nounReferences(index, view.node.id) }
 		if (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD)) {
-			const loaded = await index()
-			return { ...view, boundaries: await scenarioBoundaries(loaded, await coverageWithoutDecisions(loaded), view.node.id) }
+			try { return { ...view, boundaries: await scenarioBoundaries(index, await coverageWithoutDecisions(index), view.node.id) } }
+			catch (error) {
+				// 內容照樣回（和寫入的回應同一個理由，〔推得：D499〕）：標明沒有結果，不能看起來像沒有邊界。
+				if (error instanceof ClaimRunError) return { ...view, checksUnavailable: true }
+				throw error
+			}
 		}
 		return view
 	}
 
-	async function node(idOrSlug: string, at: ContentAt, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
+	/** {@link withIndexReads} 要不要索引。 */
+	const needsIndex = (view: SemanticNodeView): boolean => (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) || view.node.kind === 'noun' || (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD))
+
+	/**
+	 * 讀一個節點：內容和要用的索引在 `readAt` 裡讀好（引擎的讀鎖、分支的 git 鎖），主張檢查到哪裡在放掉鎖之後用讀到的那一份算（D499）。
+	 */
+	async function readNode<Read extends NodeRead>(idOrSlug: string, at: ContentAt, actor: ProjectActor, read: (source: ChangeSetSnapshotSource) => Promise<Read>): Promise<Omit<Read, 'unchecked'>> {
 		const found = await readAt(idOrSlug, at, actor, async (reader) => {
-			const read = await reader.snapshot(source => readSemanticNodeById(source, id, readOptions))
-			return read.view ? { ...read, view: await withIndexReads(read.view, () => reader.headIndex(PRODUCT_WORKSPACE_INDEX)) } : read
+			const content = await reader.snapshot(read)
+			return { content, index: content.view && needsIndex(content.view) ? await reader.headIndex(PRODUCT_WORKSPACE_INDEX) : undefined }
 		})
+		const complete = await completeNodeRead(found.content)
+		return complete.view ? { ...complete, view: await withIndexReads(complete.view, found.index) } : complete
+	}
+
+	async function node(idOrSlug: string, at: ContentAt, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
+		const found = await readNode(idOrSlug, at, actor, source => readNodeContentById(source, id, readOptions))
 		if (!found.view) {
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
 			throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in ${sourceLabel(at)}.${skipped}`)
@@ -282,17 +325,14 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		// compareIndexes 先照讀變更集的規則檢查（不是成員、變更集不存在都在這裡擋下），再看 at。
 		const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX)
 		if (at !== 'base') throw new SemanticReadError('semantic.invalid_query', 'A change set\'s node can be read at its base (at=base). Leave at out to read the change set itself.')
-		const read = await readSemanticNodeById(indexSemanticSource(comparison.base.index), id, readOptions)
+		const read = await completeNodeRead(await readNodeContentById(indexSemanticSource(comparison.base.index), id, readOptions))
 		if (!read.view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node at this change set's base.`)
 		return read.view
 	}
 
 	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */
 	async function nodeByKey(idOrSlug: string, at: ContentAt, key: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
-		const found = await readAt(idOrSlug, at, actor, async (reader) => {
-			const read = await reader.snapshot(source => readSemanticNodeByKey(source, key, readOptions))
-			return { ...read, view: await withIndexReads(read.view, () => reader.headIndex(PRODUCT_WORKSPACE_INDEX)) }
-		})
+		const found = await readNode(idOrSlug, at, actor, source => readNodeContentByKey(source, key, readOptions))
 		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
 	}
 

@@ -1,3 +1,4 @@
+import { cp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { JsonObject } from '../../src/domain/validation'
@@ -66,6 +67,21 @@ export async function refusalOf(promise: Promise<unknown>): Promise<readonly Rea
 		throw error
 	}
 	throw new Error('expected a refusal')
+}
+
+/** 一份有一個公式（一個主張）的 Workspace，把 `semantic/` 複製到 `to` 底下（遠端的工作目錄）。 */
+export async function copyFormulaWorkspace(to: string): Promise<void> {
+	const temporary: string[] = []
+	try {
+		const { engine, root } = await expressionWorkspace(temporary)
+		await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key: 'count', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '加一。', expression: { formulas: { next: { type: { type: 'integer', min: '0', max: '10' }, expression: { op: 'add', args: [{ noun: 'count' }, { literal: { type: 'integer', value: '1' } }] } } } } } },
+		])
+		await cp(join(root, 'semantic'), to, { recursive: true })
+	}
+	finally { await Promise.all(temporary.map(path => rm(path, { recursive: true, force: true }))) }
 }
 
 export async function indexOf(engine: FileNativePersistence): Promise<DerivedIndex> {

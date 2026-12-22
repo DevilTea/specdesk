@@ -345,7 +345,7 @@ export function useBranchMergesSuite(kind: DatabaseKind) {
 			await registry.close()
 		})
 		await fetcher.fetchNow(g0.projectId)
-		return { ...g0, http, home, admin, service, approvals, merges, branches, makeBranches, holder, settings, fetcher, registry, settingsRole: roleOf('project-settings'), releaseRole: roleOf('release') }
+		return { ...g0, http, home, admin, service, approvals, merges, branches, makeBranches, holder, settings, fetcher, registry, gitLock, settingsRole: roleOf('project-settings'), releaseRole: roleOf('release') }
 	}
 
 	/** 在 `branch` 上走完一個變更集（寫入、標成可以審查、核准、merge）：分支上出現一個服務簽章的 squash commit。 */

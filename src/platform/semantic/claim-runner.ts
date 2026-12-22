@@ -30,8 +30,10 @@ export function setClaimExecutor(execute: ClaimExecutor | undefined): void {
 	active = execute ? { execute, results: new Map(), running: new Map() } : undefined
 }
 
-/** 一個主張的結果。`compute` 是在呼叫的執行緒上算的做法，只在沒有裝執行的地方時用。 */
-export async function runClaim<T>(world: ExpressionWorld, subject: ClaimSubject, compute: () => T | Promise<T>): Promise<T> {
+/**
+ * 一個主張的結果。`compute` 是在呼叫的執行緒上算的做法，只在沒有裝執行的地方時用。`keep: false` 是結果很大、呼叫端自己有快取的（規格 mutation）：不留在這裡，正在算的照樣共用。
+ */
+export async function runClaim<T>(world: ExpressionWorld, subject: ClaimSubject, compute: () => T | Promise<T>, options: Readonly<{ keep?: boolean }> = {}): Promise<T> {
 	const target = active
 	if (!target) return compute()
 	const job = claimJob(world, subject)
@@ -45,7 +47,7 @@ export async function runClaim<T>(world: ExpressionWorld, subject: ClaimSubject,
 	if (running) return running as Promise<T>
 	const started = target.execute(job).then((value) => {
 		const frozen = freeze(value)
-		target.results.set(job.key, { value: frozen })
+		if (options.keep !== false) target.results.set(job.key, { value: frozen })
 		if (target.results.size > RESULT_LIMIT) target.results.delete(target.results.keys().next().value!)
 		return frozen
 	}).finally(() => target.running.delete(job.key))

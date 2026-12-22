@@ -23,7 +23,7 @@ import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { TEST_DATABASE_KINDS } from './support/database'
-import { expressionWorkspace, useSlicedClaims, write } from './support/expressions'
+import { copyFormulaWorkspace, useSlicedClaims } from './support/expressions'
 import type { BareRepository } from './support/g0'
 import type { GitHttpServer } from './support/git-http-server'
 import { startSshServer } from './support/ssh-server'
@@ -49,15 +49,10 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 
 	/** 讓目標分支有一條帶公式的 Rule（驗證時有一個主張要算）。 */
 	async function seedFormula(remote: BareRepository): Promise<string> {
-		const temporary: string[] = []
-		cleanups.push(async () => { await Promise.all(temporary.map(path => rm(path, { recursive: true, force: true }))) })
-		const { engine, root } = await expressionWorkspace(temporary)
-		await write(engine, [
-			{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key: 'count', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
-			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '加一。', expression: { formulas: { next: { type: { type: 'integer', min: '0', max: '10' }, expression: { op: 'add', args: [{ noun: 'count' }, { literal: { type: 'integer', value: '1' } }] } } } } } },
-		])
-		return pushToRemote(remote, workTree => cpSync(join(root, 'semantic'), join(workTree, '.specdesk/semantic'), { recursive: true }))
+		const source = await makeDirectoryOutsideGit('specdesk-formula-')
+		cleanups.push(() => rm(source, { recursive: true, force: true }))
+		await copyFormulaWorkspace(source)
+		return pushToRemote(remote, workTree => cpSync(source, join(workTree, '.specdesk/semantic'), { recursive: true }))
 	}
 
 	it('checks the claims of the merge result without holding the git lock, and checks again when the target moved meanwhile (D499)', async () => {

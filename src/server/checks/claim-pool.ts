@@ -10,46 +10,59 @@ import type { ClaimJob } from '../../platform/semantic/claim-slice'
  * **為什麼是 worker thread**：bedrock 的一次證明是同步的，中途讓不出執行緒，用完預算要好幾秒（D488 量到 5–8.5 秒），在處理請求的執行緒上算，這段時間整個服務都不回應。
  * 把工作切成小段在主執行緒上輪流做要改 bedrock 的求解器；另開一個程序要多一份啟動和生命週期的管理，訊息一樣要序列化。worker thread 由作業系統排程，結果和直接呼叫相同。
  *
- * **一個 worker、一次一個主張**，照要求的順序：檢查不和處理請求的執行緒搶滿全部的核心，結果本來就和順序無關（`claim-slice.ts`）。第一次用到時才開。
+ * **慢的主張不擋別人的小主張**：平常只有一個 worker，照要求的順序一次一個。一個主張算超過 {@link SLOW_MS}、又有別的在等時，才開第二個 worker。一個 worker 留給還不知道快慢的
+ * 主張：知道是慢的（算過這麼久、停掉過的）要等別的慢主張算完才開始。兩個 worker 都被慢的主張佔住、又有還不知道快慢的在等時，把後開始的那一個停掉，之後從頭算，每個主張最多停
+ * 一次。一次驗證一次只交一個主張，所以小主張前面最多等別的呼叫端各一個 {@link SLOW_MS}，不等慢的主張算完。
+ * 時間只決定先算誰，不決定算到哪裡：停掉的一律從頭算完，結果和順序、機器速度無關（`claim-slice.ts`）。
  *
- * **死掉時**（例如記憶體用完）：正在算的主張在新的 worker 上重試一次，再死就丟出 {@link ClaimRunError}，排在後面的照樣算。主張裡丟出的例外不重試，同樣的內容會再丟一次。
+ * **死掉時**（例如記憶體用完）：正在算的主張在新的 worker 上重試一次，再死就丟出 {@link ClaimRunError}，別的照樣算。主張裡丟出的例外不重試，同樣的內容會再丟一次。
  */
-export type ClaimRequest = Readonly<{ id: number; job: ClaimJob }>
-export type ClaimReply = Readonly<{ id: number; value?: unknown; error?: string }>
+export type ClaimRequest = Readonly<{ id: number; job: Omit<ClaimJob, 'resources'> & Readonly<{ resources?: ClaimJob['resources'] }> }>
+/** `missing`：worker 沒有留著這份內容，要連內容再傳一次。 */
+export type ClaimReply = Readonly<{ id: number; value?: unknown; error?: string; missing?: true }>
 
 export type ClaimPool = Readonly<{ execute: ClaimExecutor; close(): Promise<void> }>
 
-type Entry = Readonly<{ id: number; job: ClaimJob; resolve: (value: unknown) => void; reject: (error: Error) => void }> & { attempts: number }
+type Entry = Readonly<{ id: number; job: ClaimJob; resolve: (value: unknown) => void; reject: (error: Error) => void }> & { attempts: number; slow: boolean }
+/** 一個 worker 和它正在算的主張。`sent` 是最近傳過去的內容。 */
+type Slot = { readonly worker: Worker; readonly sent: Set<string>; running?: Readonly<{ entry: Entry; started: number }> }
 
 /** 一個主張最多在幾個 worker 上試。 */
 const ATTEMPTS = 2
+const WORKERS = 2
+/** 算超過這麼久的主張算慢的。 */
+export const SLOW_MS = 250
+/** 記幾份傳過的內容；worker 留的份數相同（`claim-job.ts` 的 `CLAIM_WORLD_LIMIT`），對不上時它回 `missing`。 */
+const SENT_LIMIT = 8
 
 /** `code` 是打包好的 worker（CommonJS，`bundle-claim-worker.mjs`）。 */
 export function createClaimPool(code: string): ClaimPool {
 	const queue: Entry[] = []
-	let worker: Worker | undefined
-	let current: Entry | undefined
+	const slots: Slot[] = []
 	let closed = false
 	let next = 0
+	let timer: NodeJS.Timeout | undefined
 
-	function open(): Worker {
+	function open(): Slot {
 		// 不繼承環境變數和啟動參數（worker 不需要，也不該拿到機密）。
-		const opened = new Worker(code, { eval: true, env: {}, execArgv: [], argv: [], name: 'specdesk-claims' })
+		const slot: Slot = { worker: new Worker(code, { eval: true, env: {}, execArgv: [], argv: [], name: 'specdesk-claims' }), sent: new Set() }
 		let failure: string | undefined
-		opened.on('message', (reply: ClaimReply) => {
-			if (worker !== opened || current?.id !== reply.id) return
-			const entry = current
-			current = undefined
+		slot.worker.on('message', (reply: ClaimReply) => {
+			const entry = slot.running?.entry
+			if (!slots.includes(slot) || entry?.id !== reply.id) return
+			if (reply.missing) {
+				slot.sent.delete(entry.job.content)
+				return send(slot, entry)
+			}
+			delete slot.running
 			if (reply.error === undefined) entry.resolve(reply.value)
 			else entry.reject(new Error(reply.error))
 			advance()
 		})
-		opened.on('error', (error) => { failure = error instanceof Error ? error.message : String(error) })
-		opened.on('exit', (status) => {
-			if (worker !== opened) return
-			worker = undefined
-			const entry = current
-			current = undefined
+		slot.worker.on('error', (error) => { failure = error instanceof Error ? error.message : String(error) })
+		slot.worker.on('exit', (status) => {
+			if (!drop(slot)) return
+			const entry = slot.running?.entry
 			if (entry) {
 				diagnostics.warn(`specdesk: the check worker stopped while it checked a claim (${failure ?? `exit code ${status}`}; attempt ${entry.attempts} of ${ATTEMPTS}).`)
 				if (entry.attempts < ATTEMPTS) queue.unshift(entry)
@@ -57,41 +70,111 @@ export function createClaimPool(code: string): ClaimPool {
 			}
 			advance()
 		})
-		return opened
+		slots.push(slot)
+		return slot
 	}
 
-	function advance(): void {
-		if (closed || current) return
-		const entry = queue.shift()
-		// 沒有工作時不擋程序結束。
-		if (!entry) return void worker?.unref()
-		current = entry
-		entry.attempts++
-		try {
-			worker ??= open()
-			worker.ref()
-			worker.postMessage({ id: entry.id, job: entry.job } satisfies ClaimRequest)
+	/** 不再用這個 worker；已經拿掉的回傳 false。 */
+	function drop(slot: Slot): boolean {
+		const at = slots.indexOf(slot)
+		if (at < 0) return false
+		slots.splice(at, 1)
+		return true
+	}
+
+	function send(slot: Slot, entry: Entry): void {
+		const { resources, ...rest } = entry.job
+		const known = slot.sent.delete(entry.job.content)
+		slot.sent.add(entry.job.content)
+		if (slot.sent.size > SENT_LIMIT) slot.sent.delete(slot.sent.values().next().value!)
+		slot.worker.postMessage({ id: entry.id, job: known ? rest : { ...rest, resources } } satisfies ClaimRequest)
+	}
+
+	const isSlow = (slot: Slot, now: number) => slot.running !== undefined && (slot.running.entry.slow || now - slot.running.started >= SLOW_MS)
+
+	/** 給還不知道快慢的主張用的 worker：閒著的、還沒開的，或停掉一個慢主張空出來的；前面的可能馬上算完時沒有。 */
+	function slotForQuick(now: number): Slot | undefined {
+		const idle = slots.find(slot => !slot.running)
+		if (idle) return idle
+		if (slots.length === 0) return open()
+		if (!slots.every(slot => isSlow(slot, now))) return undefined
+		if (slots.length < WORKERS) return open()
+		// 停過一次的不再停，所以每個主張最後都算得完。
+		const latest = slots.filter(slot => !slot.running!.entry.slow).sort((a, b) => b.running!.started - a.running!.started)[0]
+		if (!latest) return undefined
+		const { entry } = latest.running!
+		drop(latest)
+		void latest.worker.terminate()
+		entry.slow = true
+		entry.attempts--
+		queue.push(entry)
+		return open()
+	}
+
+	/** 慢的主張只在沒有別的慢主張在算、有 worker 閒著時開始。 */
+	function slotForSlow(now: number): Slot | undefined {
+		if (slots.some(slot => isSlow(slot, now))) return undefined
+		return slots.find(slot => !slot.running) ?? (slots.length === 0 ? open() : undefined)
+	}
+
+	/** 下一個能開始的主張和給它的 worker，照順序。慢的先看：它最多佔一個 worker，另一個隨時可以給別的主張，所以源源不絕的小主張也不會讓它一直等。 */
+	function pick(now: number): Readonly<{ slot: Slot; entry: Entry }> | undefined {
+		for (const slow of [true, false]) {
+			const entry = queue.find(item => item.slow === slow)
+			if (!entry) continue
+			let slot: Slot | undefined
+			try { slot = slow ? slotForSlow(now) : slotForQuick(now) }
+			catch (error) {
+				queue.splice(queue.indexOf(entry), 1)
+				entry.reject(notStarted(error))
+				return pick(now)
+			}
+			if (!slot) continue
+			queue.splice(queue.indexOf(entry), 1)
+			return { slot, entry }
 		}
-		catch (error) {
-			current = undefined
-			entry.reject(new ClaimRunError(`The check worker could not start (${error instanceof Error ? error.message : String(error)}).`))
-			queueMicrotask(advance)
+		return undefined
+	}
+
+	const notStarted = (error: unknown) => new ClaimRunError(`The check worker could not start (${error instanceof Error ? error.message : String(error)}).`)
+
+	function advance(): void {
+		clearTimeout(timer)
+		if (closed) return
+		// 「還沒有誰算慢」和「還要等多久」要用同一個時間判斷：各讀一次時鐘，中間剛好跨過 `SLOW_MS` 時會兩邊都不成立，等著的就再也沒有人叫醒。
+		let now = performance.now()
+		for (let found = pick(now); found; found = pick(now = performance.now())) {
+			const { slot, entry } = found
+			entry.attempts++
+			slot.running = { entry, started: performance.now() }
+			slot.worker.ref()
+			try { send(slot, entry) }
+			catch (error) {
+				delete slot.running
+				entry.reject(notStarted(error))
+			}
+		}
+		// 沒有工作的 worker 不擋程序結束。
+		for (const slot of slots) if (!slot.running) slot.worker.unref()
+		// 有還不知道快慢的在等：等正在算的都變成慢的，再看一次。
+		if (queue.some(entry => !entry.slow)) {
+			const left = slots.flatMap(slot => slot.running && !isSlow(slot, now) ? [SLOW_MS - (now - slot.running.started)] : [])
+			if (left.length > 0) timer = setTimeout(advance, Math.max(1, Math.ceil(Math.max(...left))))
 		}
 	}
 
 	return Object.freeze({
 		execute: (job: ClaimJob) => new Promise<unknown>((resolve, reject) => {
 			if (closed) return reject(new ClaimRunError('The server is shutting down, so the claim was not checked.'))
-			queue.push({ id: next++, job, resolve, reject, attempts: 0 })
+			queue.push({ id: next++, job, resolve, reject, attempts: 0, slow: false })
 			advance()
 		}),
 		async close(): Promise<void> {
 			closed = true
-			const stopping = worker
-			worker = undefined
-			for (const entry of [...current ? [current] : [], ...queue.splice(0)]) entry.reject(new ClaimRunError('The server is shutting down, so the claim was not checked.'))
-			current = undefined
-			await stopping?.terminate()
+			clearTimeout(timer)
+			const stopping = slots.splice(0)
+			for (const entry of [...stopping.flatMap(slot => slot.running ? [slot.running.entry] : []), ...queue.splice(0)]) entry.reject(new ClaimRunError('The server is shutting down, so the claim was not checked.'))
+			await Promise.all(stopping.map(slot => slot.worker.terminate()))
 		},
 	})
 }

@@ -1,9 +1,8 @@
-import { assessDecisionTableMutants, defineDecisionTable, generateDecisionTableMutants, type DecisionTableMutant } from 'bedrock/decision'
-import { assessExpressionMutants, evaluateExpression, generateExpressionMutants, type ExpressionMutant, type ExpressionMutantVector } from 'bedrock/expression'
+import { defineDecisionTable, generateDecisionTableMutants, type DecisionTableMutant } from 'bedrock/decision'
+import { evaluateExpression, type ExpressionMutant, type ExpressionMutantVector } from 'bedrock/expression'
 
 import { isRecord, jsonPointer } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { conditionInputs } from './boundary-suggestions'
 import { workspaceExampleAnalyses } from './coverage'
 import type { DecisionTableCheck, ResolvedColumn } from './decision-table-check'
 import { idOf } from './decision-table-compile'
@@ -14,6 +13,7 @@ import { inputsBack, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import { indexExamplesContext } from './index-contributors'
 import { lifecycleCompiledName } from './lifecycle-elements'
+import { checkConditionInputs, checkExpressionMutants, checkTableMutants } from './spec-mutants'
 
 /**
  * 規格 mutation（W-03g2；11 §6「規格 mutation」〔推得：D345〕、歸屬〔共識：D360〕、設計第三版 §3.6）：把一條 Rule 的規格微調一處（運算式裡的數值字面值 ±格點、
@@ -222,10 +222,6 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 		const compiled = compileDefinitions(world, closure)
 		if (!compiled.result.valid) return unavailable('The Rule\'s formulas and predicates do not compile; validate reports why.')
 		const handle = compiled.result.data
-		const within = {
-			formulas: own.filter(definition => definition.kind === 'formula').map(definition => lifecycleCompiledName(definition.id)),
-			predicates: own.filter(definition => definition.kind === 'predicate').map(definition => lifecycleCompiledName(definition.id)),
-		}
 		const vectors: ExpressionMutantVector[] = []
 		for (const scenario of relevant) {
 			for (const facts of scenario.facts) {
@@ -243,11 +239,10 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 				if (Object.keys(vector.formulas).length + Object.keys(vector.predicates).length > 0) vectors.push(vector)
 			}
 		}
-		const generated = generateExpressionMutants(handle, { limit, within })
-		const assessed = assessExpressionMutants(handle, vectors, { limit, within })
-		if (!generated.success || !assessed.success) return unavailable('The Rule\'s formulas and predicates cannot be mutated (bedrock refused the query).')
-		truncated ||= generated.truncated
-		for (const [position, mutant] of generated.mutants.entries()) {
+		const assessed = await checkExpressionMutants(world, ruleId, [...ownIds, ...downstream], vectors, limit)
+		if (!assessed) return unavailable('The Rule\'s formulas and predicates cannot be mutated (bedrock refused the query).')
+		truncated ||= assessed.truncated
+		for (const [position, mutant] of assessed.mutants.entries()) {
 			const result = assessed.results[position]!
 			if (result.verdict === 'killed' || result.verdict === 'equivalent') {
 				count(result.verdict)
@@ -275,11 +270,10 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 		}
 		else {
 			const vectors = relevant.flatMap(scenario => scenario.facts.flatMap(facts => facts.decided.filter(item => item.table === table.id).map(item => ({ inputs: item.inputs, outputs: item.outputs }))))
-			const generated = generateDecisionTableMutants(compiled.handle, { limit: remaining })
-			const assessed = assessDecisionTableMutants(compiled.handle, vectors as never, { limit: remaining })
-			if (!generated.success || !assessed.success) return unavailable('The Rule\'s decision table cannot be mutated (bedrock refused the query).')
-			truncated ||= generated.truncated
-			for (const [position, mutant] of generated.mutants.entries()) {
+			const assessed = await checkTableMutants(world, ruleId, vectors, remaining, base.lifecycleDomains)
+			if (!assessed) return unavailable('The Rule\'s decision table cannot be mutated (bedrock refused the query).')
+			truncated ||= assessed.truncated
+			for (const [position, mutant] of assessed.mutants.entries()) {
 				const result = assessed.results[position]!
 				if (result.verdict === 'killed' || result.verdict === 'equivalent') {
 					count(result.verdict)
@@ -296,7 +290,7 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 				count(verdict)
 				if (verdict !== 'survived' || result.verdict !== 'survived') continue
 				const condition = witnessCondition(compiled.columns, result.witness.inputs)
-				const inputs = condition === undefined ? undefined : conditionInputs(world, ruleId, condition).inputs
+				const inputs = condition === undefined ? undefined : (await checkConditionInputs(world, ruleId, condition)).inputs
 				findings.push(tableFinding(ruleId, file, table.id, name(table.id), mutant, inputs))
 			}
 		}

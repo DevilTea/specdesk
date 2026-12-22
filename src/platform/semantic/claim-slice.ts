@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
+import type { UncoveredBoundary } from './boundary-coverage'
 import { activeCheckLimits, type CheckLimits } from './check-limits'
 import { worldOutputs, type ExpressionWorld, type WorldResource } from './expression-world'
 import { activeGuardLimits, type GuardAbstractionLimits } from './guard-limits'
@@ -30,6 +31,14 @@ export type ClaimSubject =
 	| Readonly<{ kind: 'effect'; operation: string; outcome: string; noun: string }>
 	/** 錨在操作上的 invariant 在 `effect` 之後的證明（`checkOperationInvariant`）。 */
 	| Readonly<{ kind: 'invariant'; rule: string; index: number }>
+	/** 一條 Rule 的一個沒涵蓋的邊界的建議列（`boundary-suggestions.ts`）。 */
+	| Readonly<{ kind: 'boundary'; rule: string; missing: UncoveredBoundary }>
+	/** 讓一個條件成立的輸入（`conditionInputs`；規格 mutation 的決策表見證）。 */
+	| Readonly<{ kind: 'condition'; rule: string; target: unknown }>
+	/** 一條 Rule 的公式和 Predicate 的 mutant（`spec-mutants.ts`）：連同讀到它們的下游定義一起編譯。 */
+	| Readonly<{ kind: 'expressionMutants'; rule: string; definitions: readonly string[]; vectors: readonly unknown[]; limit: number }>
+	/** 一條 Rule 的決策表的 mutant（`spec-mutants.ts`）。 */
+	| Readonly<{ kind: 'tableMutants'; rule: string; vectors: readonly unknown[]; limit: number }>
 
 export type ClaimLimits = Readonly<{ checks: CheckLimits; guard: GuardAbstractionLimits }>
 
@@ -46,7 +55,7 @@ const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 	operation: ['title', 'notes', 'derivedFrom'],
 	[LIFECYCLE_RESOURCE_KIND]: ['derivedFrom'],
 })
-/** 只讀定義的主張另外不讀的：錨點和 `effect`（{@link ClaimSubject} 的 `definition`、`anchor`）。 */
+/** 不讀操作的結論的主張另外不讀的：錨點和 `effect`。 */
 type Scope = 'definitions' | 'conclusions'
 
 type Projected = Readonly<{ resource: WorldResource; digest: string; ids: ReadonlySet<string> }>
@@ -126,24 +135,51 @@ function seedsOf(world: ExpressionWorld, subject: ClaimSubject): readonly WorldR
 	const seeds = subject.kind === 'definition'
 		? [world.resource('rule', world.definition(subject.id)?.rule ?? world.property(subject.id)?.rule ?? '')]
 		: subject.kind === 'effect' ? [world.resource('operation', subject.operation)] : [world.resource('rule', subject.rule)]
-	return seeds.filter((item): item is WorldResource => item !== undefined)
+	// 主張本身寫了 ID 的（邊界所在的定義、條件讀的名詞、一起編譯的下游定義）。
+	const named = new Set<string>()
+	if (subject.kind === 'boundary') collectIds(subject.missing, named)
+	else if (subject.kind === 'condition') collectIds(subject.target, named)
+	else if (subject.kind === 'expressionMutants') collectIds(subject.definitions, named)
+	return [...new Set([...seeds, ...[...named].flatMap(id => holdersOf(world, id))].filter((item): item is WorldResource => item !== undefined))]
 }
+
+type Slice = Readonly<{ content: string; limits: ClaimLimits; resources: readonly WorldResource[] }>
+/** 同一個世界裡，從同樣的資源切出來的內容相同：一條 Rule 的好幾個主張只切一次。 */
+const slices = new WeakMap<ExpressionWorld, Map<string, Slice>>()
 
 /** 切出一個主張讀得到的內容（見檔頭）。 */
 export function claimJob(world: ExpressionWorld, subject: ClaimSubject): ClaimJob {
-	const scope: Scope = subject.kind === 'definition' || subject.kind === 'anchor' ? 'definitions' : 'conclusions'
+	const { content, limits, resources } = sliceOf(world, subject)
+	const name = JSON.stringify(subject)
+	return { key: `${content}:${name.length > 200 ? createHash('sha256').update(name).digest('hex') : name}`, content, subject, limits, resources }
+}
+
+function sliceOf(world: ExpressionWorld, subject: ClaimSubject): Slice {
+	const scope: Scope = subject.kind === 'effect' || subject.kind === 'invariant' ? 'conclusions' : 'definitions'
+	const seeds = seedsOf(world, subject)
+	// 決策表的操作欄、guard 看所在的 Rule 的錨點。
+	const anchored = subject.kind === 'anchor' || subject.kind === 'tableMutants' ? subject.rule : undefined
+	const checks = activeCheckLimits()
+	const guard = activeGuardLimits()
+	let known = slices.get(world)
+	if (!known) slices.set(world, known = new Map())
+	const from = JSON.stringify([scope, anchored ?? null, seeds.map(item => [item.kind, item.id])])
+	const cached = known.get(from)
+	if (cached && cached.limits.checks === checks && cached.limits.guard === guard) return cached
 	const kept = new Map<WorldResource, Projected>()
-	const queue = [...seedsOf(world, subject)]
+	const queue = [...seeds]
 	while (queue.length > 0) {
 		const resource = queue.pop()!
 		if (kept.has(resource)) continue
-		const projected = project(resource, scope, subject.kind === 'anchor' && resource.kind === 'rule' && resource.id === subject.rule)
+		const projected = project(resource, scope, resource.kind === 'rule' && resource.id === anchored)
 		kept.set(resource, projected)
 		for (const id of projected.ids) queue.push(...holdersOf(world, id))
 		if (scope === 'conclusions' && resource.kind === 'operation') queue.push(...rulesAnchoredOn(world, resource.id))
 	}
 	const ordered = world.resources.flatMap(resource => kept.has(resource) ? [kept.get(resource)!] : [])
-	const limits: ClaimLimits = { checks: activeCheckLimits(), guard: activeGuardLimits() }
+	const limits: ClaimLimits = { checks, guard }
 	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, ordered.map(item => item.digest)])).digest('hex')
-	return { key: `${content}:${JSON.stringify(subject)}`, content, subject, limits, resources: ordered.map(item => item.resource) }
+	const slice: Slice = { content, limits, resources: ordered.map(item => item.resource) }
+	known.set(from, slice)
+	return slice
 }

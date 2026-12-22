@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { isRecord, type JsonObject } from '../src/domain/validation'
 import { DerivedIndex } from '../src/platform/derived-index/index'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { boundarySuggestions, conditionInputs } from '../src/platform/semantic/boundary-suggestions'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
 import { claimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
@@ -12,6 +13,7 @@ import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/ex
 import { setGuardLimits } from '../src/platform/semantic/guard-limits'
 import { indexLifecycleResolver } from '../src/platform/semantic/index-contributors'
 import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { assessExpressions, assessTable } from '../src/platform/semantic/spec-mutants'
 import { expressionWorkspace, indexOf, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
 
@@ -44,6 +46,8 @@ const WORKSPACE: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP },
 	{ op: 'create', kind: 'noun', alias: 'tmp:count', data: noun('itemCount', small) },
 	{ op: 'create', kind: 'noun', alias: 'tmp:spare', data: noun('spare', small) },
+	// 只有性質的 `followUp` 用它當欄位名稱（ID），別處都沒有引用。
+	{ op: 'create', kind: 'noun', alias: 'tmp:goal', data: noun('goal', small) },
 	{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('tier', { type: 'enum', values: ['gold', 'basic'] }) },
 	{ op: 'create', kind: 'noun', alias: 'tmp:held', data: noun('heldTiers', { type: 'set', of: 'tier' }) },
 	{ op: 'create', kind: 'noun', alias: 'tmp:apps', data: noun('apps', { type: 'list', maxItems: 2, identity: 'code', fields: [{ key: 'code', type: { type: 'enum', values: ['a', 'b'] } }, { key: 'weight', type: small }] }) },
@@ -52,6 +56,7 @@ const WORKSPACE: readonly SemanticOperation[] = [
 	rule('tmp:over', { expression: { formulas: { over: { type: { type: 'integer', min: '0', max: '5' }, expression: { op: 'add', args: [{ formula: 'base' }, int('1')] } } } } }),
 	rule('tmp:uses', { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ formula: 'over' }, int('1')] } } } } }),
 	rule('tmp:prop', { expression: { properties: { bounded: { assume: { op: 'lte', args: [{ formula: 'base' }, int('4')] }, holds: { op: 'lte', args: [{ noun: 'itemCount' }, int('2')] } } } } }),
+	rule('tmp:follow', { expression: { properties: { unrelated: { followUp: { goal: int('3') }, holds: { op: 'lte', args: [{ noun: 'itemCount' }, int('9')] } } } } }),
 	rule('tmp:lists', { expression: { predicates: { heavy: { predicate: { op: 'exists', list: 'views', holds: { op: 'gte', args: [{ field: 'app', follow: ['weight'] }, int('3')] } } }, holdsGold: { predicate: { op: 'contains', args: [{ noun: 'heldTiers' }, { literal: { type: 'enum', value: 'gold' } }] } } } } }),
 	rule('tmp:level', { decisionTable: { key: 'levelTable', inputs: ['tier'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'gold', when: { tier: 'gold' }, then: { vip: true } }, { key: 'basic', when: { tier: 'basic' }, then: { vip: false } }] } }),
 	{ op: 'create', kind: 'noun', alias: 'tmp:isVip', data: noun('isVip', { type: 'boolean' }, { definedBy: { output: 'levelTable.vip' } }) },
@@ -82,6 +87,7 @@ beforeAll(async () => {
 	const world = new ExpressionWorld(resources)
 	const definition = (key: string): ClaimSubject => ({ kind: 'definition', id: world.resolveName(key).status === 'found' ? (world.resolveName(key) as { id: string }).id : '' })
 	const property = world.propertiesOf(ids['tmp:prop']!)[0]!.id
+	const formula = world.definitionsOf(ids['tmp:over']!)[0]!
 	const added = world.operation(ids['tmp:op']!)!.outcomes[0]!.id
 	subjects = {
 		base: definition('base'),
@@ -92,9 +98,14 @@ beforeAll(async () => {
 		vipOrFew: definition('vipOrFew'),
 		spareLow: definition('spareLow'),
 		bounded: { kind: 'definition', id: property },
+		unrelated: { kind: 'definition', id: world.propertiesOf(ids['tmp:follow']!)[0]!.id },
 		lit: { kind: 'anchor', rule: ids['tmp:lit']!, index: 0 },
 		conflict: { kind: 'effect', operation: ids['tmp:op']!, outcome: added, noun: ids['tmp:count']! },
 		keeps: { kind: 'invariant', rule: ids['tmp:keeps']!, index: 0 },
+		end: { kind: 'boundary', rule: ids['tmp:over']!, missing: { kind: 'domainEnd', end: { kind: 'formula', target: formula.id, bound: 'max', value: '5', path: '' } } },
+		few: { kind: 'condition', rule: ids['tmp:vipRule']!, target: { op: 'lt', args: [{ noun: ids['tmp:count']! }, int('2')] } },
+		mutants: { kind: 'expressionMutants', rule: ids['tmp:base']!, definitions: [world.definitionsOf(ids['tmp:base']!)[0]!.id, formula.id], vectors: [], limit: 3 },
+		cells: { kind: 'tableMutants', rule: ids['tmp:level']!, vectors: [], limit: 3 },
 	}
 }, 30_000)
 
@@ -113,6 +124,10 @@ async function whole(of: readonly WorldResource[], subject: ClaimSubject): Promi
 			const found = invariantSubject(world, subject.rule, subject.index)
 			return found ? checkOperationInvariant(world, found, lifecycles, 'here') : 'absent'
 		}
+		case 'boundary': return boundarySuggestions(world, subject.rule, subject.missing)
+		case 'condition': return conditionInputs(world, subject.rule, subject.target)
+		case 'expressionMutants': return assessExpressions(world, subject.rule, subject.definitions, subject.vectors, subject.limit)
+		case 'tableMutants': return assessTable(world, subject.rule, subject.vectors, subject.limit, lifecycles)
 	}
 }
 const sliced = (of: readonly WorldResource[], subject: ClaimSubject) => claimInSlice(structuredClone(claimJob(new ExpressionWorld(of), subject)))
@@ -151,6 +166,10 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		expect(results.conflict).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.keeps).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.lit).toMatchObject({ verdict: { status: 'passed' } })
+		expect(results.unrelated).toMatchObject({ claims: { property: { status: 'proved' } } })
+		expect(results.end).toMatchObject({ suggestions: [{ reason: 'boundary' }] })
+		expect(results.few).toHaveProperty('inputs')
+		expect((results.mutants as { mutants: unknown[] }).mutants).toHaveLength(2)
 	}, 60_000)
 
 	it('stays the same after any single value of the Workspace changes', async () => {
@@ -206,15 +225,16 @@ function leaves(value: unknown, path: readonly string[] = []): readonly (readonl
 describe('the cache key of a claim (D499, A2 and A3)', () => {
 	const conclusions = ['conflict', 'keeps']
 	it.each<readonly [string, () => readonly WorldResource[], readonly string[]]>([
-		['the formula itself, and everything that reads it', () => swapped('tmp:base', '"value":"1"', '"value":"2"'), ['base', 'bounded', 'enough', 'lit', 'over']],
-		['a formula in the middle of the chain', () => swapped('tmp:over', '"max":"5"', '"max":"6"'), ['enough', 'over']],
+		['the formula itself, and everything that reads it', () => swapped('tmp:base', '"value":"1"', '"value":"2"'), ['base', 'bounded', 'enough', 'lit', 'over', 'end', 'mutants']],
+		['a formula in the middle of the chain', () => swapped('tmp:over', '"max":"5"', '"max":"6"'), ['enough', 'over', 'end', 'mutants']],
+		['a noun that only a followUp names, as a field name', () => swapped('tmp:goal', '"max":"9"', '"max":"8"'), ['unrelated']],
 		['a property', () => swapped('tmp:prop', '"value":"4"', '"value":"3"'), ['bounded']],
-		['a noun type', () => swapped('tmp:count', '"max":"9"', '"max":"8"'), ['base', 'bounded', 'conflict', 'enough', 'keeps', 'lit', 'over', 'vipOrFew']],
+		['a noun type', () => swapped('tmp:count', '"max":"9"', '"max":"8"'), ['base', 'bounded', 'conflict', 'enough', 'keeps', 'lit', 'over', 'vipOrFew', 'end', 'few', 'mutants', 'unrelated']],
 		['the key of a noun, which the messages show', () => swapped('tmp:spare', '"spare"', '"extra"'), ['spareLow']],
-		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'holdsGold', 'vipOrFew', 'heavy']],
+		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'holdsGold', 'vipOrFew', 'heavy', 'cells', 'few']],
 		['the list a ref names', () => swapped('tmp:apps', '"max":"9"', '"max":"8"'), ['heavy', 'holdsGold']],
-		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'vipOrFew']],
-		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'vipOrFew']],
+		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'vipOrFew', 'cells', 'few']],
+		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'vipOrFew', 'few']],
 		['the assume of an anchor', () => swapped('tmp:lit', '"value":"9"', '"value":"8"'), ['lit']],
 		['the outcomes of the operation', () => edited('tmp:op', (data) => { delete (data.outcomes as Record<string, unknown>[])[0]!.events }), ['conflict']],
 		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'lit']],
@@ -222,8 +242,8 @@ describe('the cache key of a claim (D499, A2 and A3)', () => {
 		['another effect on the operation', () => swapped('tmp:effect2', '"value":"2"', '"value":"1"'), ['conflict']],
 		['one Rule less on the operation', () => resources.filter(item => item.id !== ids['tmp:room']), ['conflict']],
 		['one Rule more on the operation', () => [...resources, { ...resources.find(item => item.id === ids['tmp:bumpEffect'])!, id: '01900000-0000-7000-8000-000000000001', file: 'semantic/rules/01900000-0000-7000-8000-000000000001.json' }], ['keeps']],
-		['a deleted Rule', () => flagged('tmp:base'), ['base', 'bounded', 'enough', 'lit', 'over']],
-		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew']],
+		['a deleted Rule', () => flagged('tmp:base'), ['base', 'bounded', 'enough', 'lit', 'over', 'end', 'mutants']],
+		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew', 'cells', 'end', 'mutants', 'unrelated', 'few']],
 	])('changes with %s', (_, change, expected) => {
 		expect(changedKeys(change())).toEqual([...expected].sort())
 	})

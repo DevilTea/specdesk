@@ -1,9 +1,14 @@
-import { rm } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { build } from 'esbuild'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { validateResources } from '../src/platform/derived-index/focused'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
 import { ClaimRunError, runClaim, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { claimJob, type ClaimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
@@ -15,6 +20,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { bundleClaimWorker } from '../src/server/checks/bundle-claim-worker.mjs'
 import { createClaimPool, type ClaimPool } from '../src/server/checks/claim-pool'
 import { expressionWorkspace, indexOf, useSlicedClaims, validate, write } from './support/expressions'
+import { makeDirectoryOutsideGit } from './support/git'
 import { keyViewOf } from './support/lifecycle-elements'
 
 // 主張在 worker thread 算（D499，組 0a-1）。驗收：
@@ -30,8 +36,8 @@ const is = (field: number) => ({ op: 'eq', args: [{ field: id(field) }, { litera
 
 /** 一個很慢的性質：明細很多筆的加總，證明要用完全部的工作量。 */
 const SLOW = 40
-const slowWorld = (limit = '1000') => new ExpressionWorld([
-	resource('noun', 1, { key: 'rows', type: { type: 'list', maxItems: 20, fields: [{ id: id(11), key: 'amount', type: { type: 'integer', min: '0', max: '100' } }, { id: id(12), key: 'paid', type: { type: 'boolean' } }, { id: id(13), key: 'gift', type: { type: 'boolean' } }] } }),
+const slowWorld = (limit = '1000', maxItems = 20) => new ExpressionWorld([
+	resource('noun', 1, { key: 'rows', type: { type: 'list', maxItems, fields: [{ id: id(11), key: 'amount', type: { type: 'integer', min: '0', max: '100' } }, { id: id(12), key: 'paid', type: { type: 'boolean' } }, { id: id(13), key: 'gift', type: { type: 'boolean' } }] } }),
 	resource('rule', 2, { parent: id(9), expression: {
 		formulas: {
 			[id(SLOW + 1)]: { key: 'paidTotal', type: { type: 'integer' }, expression: { op: 'sum', list: id(1), of: { field: id(11) }, where: is(12) } },
@@ -106,6 +112,91 @@ describe('claims checked in a worker thread (D499)', () => {
 		expect(seen[0]).toBe(2)
 	})
 
+	/** 照 `job.gate` 放行的主張：0 是等著，放行前佔住 worker；`job.starts` 記開始過幾次。 */
+	const GATED = 'if (job.starts) Atomics.add(job.starts, 0, 1); if (job.gate) Atomics.wait(job.gate, 0, 0); parentPort.postMessage({ id, value: job.key })'
+	const gated = (key: string) => {
+		const gate = new Int32Array(new SharedArrayBuffer(4))
+		const starts = new Int32Array(new SharedArrayBuffer(4))
+		return { job: { key, content: key, gate, starts } as unknown as ClaimJob, starts: () => starts[0], release: () => { Atomics.store(gate, 0, 1); Atomics.notify(gate, 0) } }
+	}
+	const small = (key: string) => ({ key, content: key }) as unknown as ClaimJob
+
+	it('does not make the small claims of others wait for a claim that takes long', async () => {
+		const { execute } = pool(fake(GATED))
+		const [first, second] = [gated('first'), gated('second')]
+		const slow = [execute(first.job), execute(second.job)]
+		try {
+			// 兩個慢的主張都沒有放行，別人的小主張照樣一個接一個算完。
+			for (const key of ['a', 'b', 'c']) expect(await execute(small(key))).toBe(key)
+			await vi.waitFor(() => expect([first.starts(), second.starts()]).toEqual([1, 1]))
+		}
+		finally {
+			first.release()
+			second.release()
+		}
+		// 停掉的從頭算完：每個最多停一次，結果一樣。
+		expect(await Promise.all(slow)).toEqual(['first', 'second'])
+		expect(first.starts()).toBe(1)
+		expect(second.starts()).toBe(2)
+	}, 20_000)
+
+	it('wakes a waiting claim up even when the clock passes the limit between two looks (D499)', async () => {
+		const { execute } = pool(fake(GATED))
+		const held = gated('held')
+		const clock = vi.spyOn(performance, 'now')
+		try {
+			// 每看一次時鐘就走 100 毫秒：第二個主張排進來時，前一眼還不算慢，再看一眼就超過了。
+			let time = 0
+			clock.mockImplementation(() => time += 100)
+			const slow = execute(held.job)
+			expect(await execute(small('a'))).toBe('a')
+			held.release()
+			expect(await slow).toBe('held')
+		}
+		finally {
+			clock.mockRestore()
+			held.release()
+		}
+	}, 10_000)
+
+	it('sends the content again when the worker no longer has it', async () => {
+		const { execute } = pool(fake('parentPort.postMessage(job.resources ? { id, value: job.resources } : { id, missing: true })'))
+		const job = { key: 'k', content: 'same', resources: ['the content'] } as unknown as ClaimJob
+		expect([await execute(job), await execute(job)]).toEqual([['the content'], ['the content']])
+	})
+
+	it('checks a claim under the limits of the job, not of the worker', async () => {
+		const { execute } = pool()
+		const status = async (proofCases: number) => {
+			setCheckLimits({ lifecycleWork: 4_000_000, proofCases })
+			const { claims } = await execute(claimJob(slowWorld('10', 2), property)) as { claims: { property: { status: string } } }
+			return claims.property.status
+		}
+		try { expect([await status(1), await status(4096), await status(1)]).toEqual(['sampled', 'proved', 'sampled']) }
+		finally { setCheckLimits(undefined) }
+	}, 60_000)
+
+	it('does not let one caller change a result the others share', async () => {
+		setClaimExecutor(async () => ({ list: [{ value: 1 }] }))
+		const world = slowWorld()
+		const found = await runClaim(world, fast, () => ({ list: [{ value: 0 }] }))
+		expect(() => { found.list[0]!.value = 2 }).toThrow(TypeError)
+		expect(await runClaim(world, fast, () => ({ list: [{ value: 0 }] }))).toEqual({ list: [{ value: 1 }] })
+	})
+
+	it('does not keep the process alive when there is nothing to check', async () => {
+		const directory = await makeDirectoryOutsideGit('specdesk-claims-')
+		try {
+			// 用過 worker、沒有呼叫 close 的程序自己結束。
+			const program = await build({ stdin: { contents: `import { createClaimPool } from './src/server/checks/claim-pool'\nconst pool = createClaimPool(${JSON.stringify(fake('parentPort.postMessage({ id, value: job.key })'))})\npool.execute({ key: 'done', content: 'c' }).then(value => console.log(value))`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', tsconfigRaw: {}, write: false })
+			const file = join(directory, 'program.cjs')
+			await writeFile(file, program.outputFiles[0]!.text)
+			const { stdout } = await promisify(execFile)(process.execPath, [file], { timeout: 15_000 })
+			expect(stdout.trim()).toBe('done')
+		}
+		finally { await rm(directory, { recursive: true, force: true }) }
+	}, 30_000)
+
 	it('gives an error, not a result, when the worker dies twice, and goes on with the other claims', async () => {
 		const { execute } = pool(fake('if (job.key === "dies") process.exit(7); parentPort.postMessage({ id, value: job.key })'))
 		const dying = execute({ key: 'dies' } as unknown as ClaimJob)
@@ -155,6 +246,7 @@ describe('claims checked in a worker thread (D499)', () => {
 				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
 				{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: lamp },
 				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '亮的時候不多。', anchors: [{ lifecycleId: 'tmp:lamp', kind: 'invariant', state: 'on', predicate: 'few' }], expression: { predicates: { few: { predicate: { op: 'lte', args: [{ noun: 'count' }, int('9')] } } } } } },
+				{ op: 'create', kind: 'scenario', data: { title: '算', when: ['算'], then: ['看到'], demonstrates: ['tmp:r'], examples: { inputs: ['count'], expects: ['few'], rows: [{ title: '五', source: 'requirement', values: { count: '5' }, expect: { few: true } }] } } },
 			])
 			const index = await indexOf(engine)
 			setClaimExecutor(async () => { throw new ClaimRunError('no result') })
@@ -162,7 +254,7 @@ describe('claims checked in a worker thread (D499)', () => {
 			await expect(ruleSpecMutation(index, aliases['tmp:r']!)).rejects.toBeInstanceOf(ClaimRunError)
 			useSlicedClaims()
 			expect((await computeCoverage(index)).rows).toHaveLength(1)
-			expect(await ruleSpecMutation(index, aliases['tmp:r']!)).toBeDefined()
+			expect((await ruleSpecMutation(index, aliases['tmp:r']!)).counts.mutants).toBeGreaterThan(0)
 		}
 		finally { await Promise.all(cleanup.map(path => rm(path, { recursive: true, force: true }))) }
 	}, 30_000)
