@@ -244,3 +244,69 @@ describe('proveExpression on authored properties', () => {
 			.toEqual(['formulas', 'ratios'])
 	})
 })
+
+describe('a map that sets an enum or set field (D361, D375)', () => {
+	// `map` 把欄位設成一個字面值時，Predicate 讀到的是那個值；值和 Predicate 裡的字面值沒有交集是性質要回答的問題，不是寫錯的比較。
+	const value = (name: string): ExpressionNode => ({ literal: { type: 'enum', value: name } })
+	const tags = (...values: string[]): ExpressionNode => ({ literal: { type: 'set', values } })
+	const every = (holds: ExpressionPredicate): ExpressionPredicate => ({ op: 'forall', list: 'tickets', holds })
+	const set = (fields: Record<string, ExpressionNode>): ExpressionProperty['followUp'] => ({ tickets: { op: 'map', set: fields } })
+	const define = (predicates: Record<string, ExpressionPredicate>, properties: Record<string, ExpressionProperty>): ExpressionDefinition => ({
+		nouns: {
+			tickets: { type: { type: 'list', maxItems: 2, fields: { status: { type: 'enum', values: ['open', 'closed', 'void'] }, tags: { type: 'set', values: ['a', 'b', 'c'] }, qty: { type: 'integer', min: '0', max: '9' } } } },
+		},
+		predicates: Object.fromEntries(Object.entries(predicates)
+			.map(([name, predicate]) => [name, { predicate }])),
+		properties,
+	})
+	const prove = (predicate: ExpressionPredicate, fields: Record<string, ExpressionNode>) =>
+		proveExpression(valid(define({ p: predicate }, { p1: { assume: { predicate: 'p' }, followUp: set(fields), holds: { predicate: 'p', run: 'followUp' } } })), { kind: 'property', property: 'p1' })
+
+	it('answers a comparison with a value the map never sets', () => {
+		expect(prove(every(is('neq', field('status'), value('open'))), { status: value('closed') }).status)
+			.toBe('proved')
+		expect(prove(every(is('eq', field('status'), value('open'))), { status: value('closed') }))
+			.toMatchObject({ status: 'counterexample' })
+		// 只有一支沒有交集：`if` 逐支比也一樣。
+		const mostly: ExpressionNode = { op: 'if', condition: is('eq', field('qty'), int('0')), then: value('closed'), else: field('status') }
+		expect(prove(every(is('neq', field('status'), value('void'))), { status: mostly }).status)
+			.toBe('proved')
+		expect(prove(every({ op: 'in', args: [field('status'), [value('open'), value('void')]] }), { status: value('closed') }))
+			.toMatchObject({ status: 'counterexample' })
+		expect(prove(is('lte', { op: 'count', list: 'tickets', where: is('eq', field('status'), value('void')) }, int('0')), { status: value('closed') }).status)
+			.toBe('proved')
+	})
+
+	it('answers set operations on a field the map sets to other values', () => {
+		expect(prove(every({ op: 'contains', args: [field('tags'), value('a')] }), { tags: tags('b') }))
+			.toMatchObject({ status: 'counterexample' })
+		expect(prove(every({ op: 'subset', args: [field('tags'), tags('b', 'c')] }), { tags: tags('b') }).status)
+			.toBe('proved')
+		expect(prove(every({ op: 'subset', args: [tags('a'), field('tags')] }), { tags: tags('b') }))
+			.toMatchObject({ status: 'counterexample' })
+		expect(prove(every({ op: 'isEmpty', args: [{ op: 'intersect', args: [field('tags'), tags('a')] }] }), { tags: tags('b') }).status)
+			.toBe('proved')
+	})
+
+	it('keeps every value of the field in the intersection over an empty list (D466)', () => {
+		// 空的 list 的交集是欄位的全部值（3 個），不是 `map` 設成的那一個。
+		const few = is('lte', { op: 'count', arg: { op: 'intersectOver', list: 'tickets', of: field('tags') } }, int('1'))
+		const handle = valid(define({ few }, { p1: { followUp: set({ tags: tags('b') }), holds: { predicate: 'few', run: 'followUp' } } }))
+		expect(evaluateExpressionProperty(handle, 'p1', { tickets: [] }))
+			.toMatchObject({ outcome: 'violated' })
+		expect(proveExpression(handle, { kind: 'property', property: 'p1' }))
+			.toMatchObject({ status: 'counterexample', inputs: { tickets: [] } })
+		const some = is('gte', { op: 'count', arg: { op: 'intersectOver', list: 'tickets', of: field('tags') } }, int('1'))
+		expect(prove(some, { tags: tags('b') }).status)
+			.toBe('proved')
+	})
+
+	it('still rejects the comparison when the author writes it (D375)', () => {
+		const written = (properties: Record<string, ExpressionProperty>, predicates: Record<string, ExpressionPredicate> = {}) =>
+			defineExpression(define(predicates, properties))
+		expect(written({}, { p: is('eq', value('open'), value('closed')) }))
+			.toMatchObject({ valid: false, diagnostics: [{ code: 'TYPE_MISMATCH' }] })
+		expect(written({ p1: { holds: every({ op: 'subset', args: [tags('a'), tags('b')] }) } }))
+			.toMatchObject({ valid: false, diagnostics: [{ code: 'TYPE_MISMATCH' }] })
+	})
+})

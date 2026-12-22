@@ -77,6 +77,8 @@ interface Context {
 	readonly sides: Map<string, readonly [number, number]>
 	readonly dimensions: Map<string, ComparisonDimension>
 	readonly universes: Map<string, readonly string[]>
+	/** 改寫出來的定義（`compileExpression` 的 `derived`）：不檢查 enum 和集合的值有沒有交集。 */
+	readonly derived: boolean
 }
 
 /** duration 的型別：秒數有 `scale` 位小數。 */
@@ -459,7 +461,7 @@ function isSet(type: StaticType | undefined, path: SourcePath, context: Context)
  * 的比較同一條規則，D375）。空的集合字面值沒有值，和任何集合都可以運算。
  */
 function setsOverlap(a: SetType, b: SetType, path: SourcePath, context: Context): boolean {
-	if (a.values.length === 0 || b.values.length === 0 || a.values.some(value => b.values.includes(value)))
+	if (context.derived || a.values.length === 0 || b.values.length === 0 || a.values.some(value => b.values.includes(value)))
 		return true
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of set {${a.values.join(', ')}} is a value of set {${b.values.join(', ')}}`))
 	return false
@@ -475,6 +477,8 @@ function branchesOf(type: EnumType): readonly (readonly string[])[] {
  * 值）。一邊是 `if` 時，每一支分別和另一邊檢查（巢狀的 `if` 已經展開）。
  */
 function overlapping(a: EnumType, b: EnumType, path: SourcePath, context: Context): boolean {
+	if (context.derived)
+		return true
 	const disjoint = (values: readonly string[], other: readonly string[]) => !values.some(value => other.includes(value))
 	// 兩邊都不是 if 時就是兩邊比；是 if 的一邊逐支和另一邊（整個）比。
 	const failures = (a.branches || !b.branches ? branchesOf(a) : [])
@@ -813,10 +817,13 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
 /**
  * 內部用：形狀合法的定義做引用、型別、幣別和單位的檢查，成功時回傳編譯結果。證明層把性質和分支改寫成多幾個
  * Predicate 的定義時也用它（那些名稱不是合法的名稱，不會和作者寫的撞名）。
+ *
+ * `derived` 是證明層改寫出來的定義：值沒有交集的比較不算型別錯誤。D375、D466 的規則抓的是作者寫錯的比較；改寫把欄位換成 `followUp` 給它的值
+ * （例如 `closed`）之後，和 Predicate 裡的 `open` 沒有交集只是性質的答案，不是寫錯。
  */
-export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>): CompiledExpression | readonly ExpressionDiagnostic[] {
+export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map() }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), derived }
 	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
 	if (!checkRefs(context))
 		return issues

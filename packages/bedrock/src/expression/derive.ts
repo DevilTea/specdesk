@@ -8,7 +8,8 @@
 // - `P#kept.<list>`：`map` 出來的欄位都在欄位的範圍裡（數出超出範圍的筆數，要是 0）。
 // - `P#run.<名稱>`：第二次求值的公式和 Predicate。只有（遞移地）依賴 `followUp` 改到的名詞的才需要複本，其餘兩次求值
 //   的結果相同，直接引用原本的。複本裡對改到的名詞的引用換成 `P#next.<名詞>`；`sum` 加總 `map` 過的 list 時，改到的
-//   欄位換成 `set` 的運算式（它讀的是來源那一筆的欄位，原樣放進去就對）。
+//   欄位換成 `set` 的運算式（它讀的是來源那一筆的欄位，原樣放進去就對）。空的 list 的 `intersectOver` 是原本可以放的全部值
+//   （D466），欄位換掉之後看不出來，所以另外寫一支。
 // - `P#holds`：`holds`，帶 `run` 的引用換成上面的複本。
 // - `P#reached`：`holds` 求得出值（不論真假），用來問「有沒有輸入走得到 `holds`」。
 import type { SourcePath } from '../core/types'
@@ -41,6 +42,9 @@ export interface DerivedProperty {
 /** 改寫時的狀態：`second` 是整段都讀第二組輸入；`list` 是正在逐筆求值的 list，`set` 是它被 `map` 改到的欄位。 */
 interface Mode { readonly second: boolean, readonly list?: string, readonly set?: Readonly<Record<string, ExpressionNode>> }
 
+const ONE: ExpressionNode = { literal: { type: 'integer', value: '1' } }
+const ALWAYS: ExpressionPredicate = { op: 'eq', args: [ONE, ONE] }
+
 const FIRST: Mode = { second: false }
 const SECOND: Mode = { second: true }
 
@@ -70,6 +74,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 	if (existing)
 		return existing
 	const { definition, dependencies } = compiled
+	/** 每個 `intersectOver` 在空的 list 時的值（D466），以它在定義裡的節點為 key。 */
+	const universes = new Map([...compiled.universes].map(([path, values]) => [(JSON.parse(path) as SourcePath).reduce<unknown>((at, step) => (at as Record<string | number, unknown>)[step], definition), values]))
 	const property = definition.properties![name]!
 	const followUp = property.followUp ?? {}
 	const changed = new Set(Object.keys(followUp))
@@ -126,8 +132,16 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 					return { ...value, arg: node(value.arg, mode) }
 				return { ...value, ...(value.where ? { where: predicate(value.where, each(value.list, mode)) } : {}) }
 			case 'unionOver':
-			case 'intersectOver':
 				return { ...value, of: node(value.of, each(value.list, mode)) }
+			case 'intersectOver': {
+				const inner = each(value.list, mode)
+				const over: ExpressionNode = { ...value, of: node(value.of, inner) }
+				if (!inner.set)
+					return over
+				// 欄位換成 `set` 的運算式之後，推得出來的值可能比原本少；空的 list 照原本的全部值（D466）。
+				inlined.add(owner)
+				return { op: 'if', condition: { op: 'exists', list: value.list, holds: ALWAYS }, then: over, else: { literal: { type: 'set', values: universes.get(value)! } } }
+			}
 			case 'min':
 			case 'max':
 				return { ...value, args: value.args.map(arg => node(arg, mode)) }
@@ -193,9 +207,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 		}
 		if (outside.length === 0)
 			continue
-		const one: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 		const zero: ExpressionNode = { literal: { type: 'integer', value: '0' } }
-		predicates[hidden(`kept.${noun}`)] = { predicate: { op: 'eq', args: [{ op: 'sum', list: noun, of: one, where: { op: 'any', args: outside } }, zero] } }
+		predicates[hidden(`kept.${noun}`)] = { predicate: { op: 'eq', args: [{ op: 'sum', list: noun, of: ONE, where: { op: 'any', args: outside } }, zero] } }
 		assume.push(hidden(`kept.${noun}`))
 	}
 	// 第二次求值的複本：依賴改到的名詞的每個公式和 Predicate 各一份（沒被 `holds` 用到的不會進到證明裡）。逐個改寫，不沿著引用遞迴。
@@ -217,7 +230,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 	predicates[hidden('reached')] = { predicate: { op: 'any', args: [{ predicate: hidden('holds') }, { op: 'not', args: [{ predicate: hidden('holds') }] }] } }
 
 	const derived: ExpressionDefinition = { nouns: definition.nouns as ExpressionDefinition['nouns'], formulas, predicates }
-	const result = compileExpression(derived, compiled.limits)
+	const result = compileExpression(derived, compiled.limits, true)
 	// 性質通過了型別檢查，改寫出來的定義一定也通過；不通過是這個檔案的錯。
 	if (!('order' in result))
 		throw new Error(`Internal error: the rewritten property ${name} does not compile: ${JSON.stringify(result)}`)
