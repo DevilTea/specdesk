@@ -1,9 +1,10 @@
-import { analyzeExpressionBranches, checkExpression, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, proveExpression, sampleExpression, type ExpressionCheckResult, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionCheckResult, type ExpressionClaim, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
+import { checkClaimResult, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
@@ -107,8 +108,8 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	const name = lifecycleCompiledName(id)
 	const findings: SamplingFinding[] = []
 	let cost = 0
-	const check = (claim: Parameters<typeof checkExpression>[1]): ExpressionCheckResult => {
-		const result = checkExpression(handle, claim, { limits: activeProofLimits() })
+	const check = (claim: ExpressionClaim): ExpressionCheckResult | ProofFailure => {
+		const result = checkClaimResult(handle, claim)
 		cost += 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 		return result
 	}
@@ -217,7 +218,7 @@ function assumeNeverHolds(world: ExpressionWorld, property: WorldProperty, closu
 	if (!isRecord(stored) || stored.assume === undefined) return undefined
 	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [PROPERTY_ASSUME_NAME]: stored.assume } })
 	if (!compiled.result.valid) return undefined
-	const proof = proveExpression(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME }, { limits: activeProofLimits() })
+	const proof = proveClaim(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME })
 	return { ...(proof.status === 'proved' ? { method: proof.method } : {}), cost: 1 }
 }
 
@@ -290,7 +291,7 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 	}
 }
 
-function verdictOf(world: ExpressionWorld, result: ExpressionCheckResult): ClaimVerdict {
+function verdictOf(world: ExpressionWorld, result: ExpressionCheckResult | ProofFailure): ClaimVerdict {
 	switch (result.status) {
 		case 'proved': return { status: 'proved', method: result.method }
 		case 'sampled': return { status: 'sampled', proof: result.proof.reason, counts: result.counts }
