@@ -121,6 +121,24 @@ Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error
     { "op": "foldCase", "arg": { "noun": "newKey" }, "letters": "ascii" } ] } }] } } } }
 ```
 
+**Values that may be left out** (D498). When the requirement says a value can be missing ("the expiry date is optional", "nobody assigned yet"), say so in the type instead of inventing a stand-in such as `0` or an empty text:
+
+- `"optional": true` goes on a scalar noun, a list field (a `ref` too) or a formula type. A list noun is empty instead; an identity field and a decision table output always have a value.
+- Using a missing value directly has no answer, and validate reports it with an input that does it (`formula.value_absent`, `property.value_absent`, `effect.value_absent`, `anchor.value_absent`; unfinished, does not block the merge). Decide from the requirement what no value means, then write it: ask `isPresent` first, give a default with `coalesce`, or leave such items out with `where`. When the requirement does not say, ask; do not pick a default yourself.
+- `all`, `any` and `if` stop at the first answer in the order written, so ask before you use: `any(not isPresent(x), now < x)`, not the other way round. `sum`, `count`, `forall` and `exists` compute every item, and one item without the value leaves the whole result without an answer.
+- `{ "absent": true }` is no value in an expression: a branch of `if`, the value of an optional formula, or what an effect sets a noun to ("clears the assignee"). Test for it with `isPresent`, never with `eq`.
+- A decision table column that may have no value needs a rule for it, or the table has a gap: `{ "absent": true }` matches no value and `{ "absent": false }` any value. A column left out of `when` matches both.
+- In an examples row, no value is `null` for a whole column, in `values` and in `expect`; leaving the column out is still a missing value. In a list item or example data, leave the field out. Give at least one row without the value: coverage lists an optional noun or formula that no row leaves empty (`example.boundary_uncovered`).
+
+```json
+"expression": { "predicates": { "couponIsValid": { "predicate": { "op": "any", "args": [
+    { "op": "not", "args": [{ "op": "isPresent", "args": [{ "noun": "couponExpiresAt" }] }] },
+    { "op": "lt", "args": [{ "noun": "now" }, { "noun": "couponExpiresAt" }] } ] } } },
+  "formulas": { "payable": { "type": { "type": "integer" }, "expression": { "op": "sub", "args": [
+    { "noun": "orderTotal" },
+    { "op": "coalesce", "args": [{ "noun": "couponAmount" }, { "literal": { "type": "integer", "value": "0" } }] } ] } } } }
+```
+
 ## 6. Decision table or formula
 
 Pick by the shape of the requirement:
