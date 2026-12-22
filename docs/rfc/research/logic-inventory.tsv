@@ -1,0 +1,785 @@
+n	rule_id	category	codes	reason
+1	01a276c4-ac9c-70fe-8e75-0d5c4ed850ef	A	lifecycle	草稿到可以審查是單向轉移，寫入不改狀態，照狀態機檢查
+2	01a284fc-23f7-729e-b3f1-562fa464c1be	A	formula	依分類取預設核准數的常數或小表
+3	01a276c4-ac9c-7100-9364-abafcc4231c7	A	operation,lifecycle	寫入、解衝突的效果是核准數歸零，沒有衝突的同步不列進 changes
+4	01a276c4-ac9c-7102-9252-872432ae3cce	P	failure,side-effect	merge 的各狀態和可用事件用 Lifecycle 寫得出來；重試、推送結果不明和重推同一個 commit 寫不出來
+5	01a276c4-ac9c-7103-83dd-8f648b66529f	A	operation,predicate,lifecycle	誰可以放棄是 permission，終點和結果不明的例外是狀態
+6	01a281a0-0f54-73bd-b5cb-316d0fd0e0c5	A	operation,predicate	使用 token 的條件是請求的專案等於 token 的專案
+7	01a281a0-0f54-73be-a839-b9c3a083402a	A	operation,predicate,lifecycle	建立 token 的呼叫者和專案狀態條件，不成立就是失敗結果
+8	01a281a0-0f54-73bf-abb0-132f74ae03c2	A	predicate	作者等於 token 的擁有者，不分 token 類型
+9	01a283f0-3365-772e-b5c0-5636a6f66e79	B	text-op,emit	顯示名稱由擁有者和 token 名稱拼成，文字拼接寫不出來
+10	01a283f0-5023-7423-9188-65eaeeaf4ba7	A	operation,set	要不要警告看選定權限和不能授予的權限有沒有交集；警告畫面屬於 UI；needs-nouns
+11	01a283f0-52a3-7159-a561-830abfbe085a	A	set,predicate	指引範圍等於限定職責和擁有者目前職責的交集，沒有限定時是全部職責；needs-nouns
+12	01a281a0-0f54-73c2-943d-45821371f811	A	operation,set	有效權限由選定權限和政策算出，改政策的效果不列選定權限；needs-nouns
+13	01a281a0-0f54-73c3-a0ac-a714027f65a8	A	operation,set,table	各動作要的權限組合和作者限制是有限條件加結果；needs-nouns
+14	01a281a0-0f54-73c4-9d06-a8da7a0c1a6c	A	operation,set,predicate	只有本人能調整，新權限受上限限制，類型不在 changes 裡
+15	01a281a0-0f54-73c5-bf46-1ccf3271df99	A	operation,predicate,lifecycle	本人和專案管理者的撤銷條件，封存中也通過
+16	01a283f0-5023-7427-a1b8-bbc10423b899	P	list-edit	撤銷來源對原因寫得成表；在操作紀錄加一筆，effect 寫不出來
+17	01a283f0-5023-7428-9cb6-1f0707707256	A	operation,lifecycle	從 CLI 發動撤銷是操作的 permission；列出只是查詢能力；needs-nouns
+18	01a283f0-52a3-7158-80b4-8ab1ea4b8418	A	time,lifecycle	now 大於等於到期日時發生到期，之後的狀態不能使用
+19	01a281a0-0f54-73c7-9541-bebf5852be21	A	operation,time,lifecycle	調低上限的效果加終止狀態，調回來不恢復
+20	01a281a0-0f55-742b-9bef-e71b3e9b0038	P	emit	失效和不恢復用操作效果加終止狀態寫得出來；事前要列出哪些 token 寫不出來
+21	01a28402-5a2b-7630-9765-fceb440a5fee	P	null	標題必填和清單至少一項寫得出來；「不給」和「給了空的」要分得開
+22	01a28402-5a2b-7631-943c-3b3559922ade	P	text-op,nested-quant	協定和帳密要拆 URL 文字；同一個主題裡連結不重複要兩兩比較
+23	01a28402-5a2b-7632-87d9-ca60857bf21d	A	operation	建立和讀取主題的條件不讀 UI 模組是否啟用，兩種設定都成功；needs-nouns
+24	01a28402-5a2b-7633-adb5-07f6b8c5cbf9	B	shape	說主題沒有所屬 Partition 這個欄位
+25	01a28402-5a2b-7634-929c-7a98c68cb292	A	operation,lifecycle	建立時的初始狀態和改回進行中的轉移；needs-nouns
+26	01a28402-5a2b-7635-8e50-1ccffe5287b0	D	流程約定	待確認問題要寫在留言串，是撰寫時放在哪裡的約定
+27	01a28402-5a2b-7636-baf1-086fc2e26c56	A	ref	主題有哪些草圖由草圖的 derivedFrom 反查，不另外存；needs-nouns
+28	01a28402-5a2b-7637-940c-393efdca272d	D	流程約定	Agent 整理規格時的做法
+29	01a28402-5a2b-7638-8cbe-216dda6fd9cc	A	predicate	是不是權威看節點種類和變更集有沒有 merge；needs-nouns
+30	01a28402-5a2b-7639-b6c3-b09b43c011e1	A	operation,formula,predicate	預設核准數是 0，merge 的條件比較核准數，其他條件照舊
+31	01a28402-5a2b-763a-bf5d-7e178db2cdf5	A	operation,ref,lifecycle	放棄的效果是把只在這個變更集裡的主題標成刪除，已 merge 的不變；needs-nouns
+32	01a28413-c7dd-72b0-89d1-bc4ada88b376	D	範圍說明	說明產品內建什麼、不依賴哪個套件
+33	01a28413-c7dd-72b1-8dcc-fe098a497930	B	shape	只在說節點用什麼檔案格式存
+34	01a28428-8e7e-7598-b104-38a2fa56b5b9	D	範圍說明	說明測試工具從哪裡取得 .feature 檔
+35	01a28413-c7dd-72b2-aec4-17acfadd89ee	B	shape	節點只有哪幾種、容器是哪一種，是資料模型的形狀
+36	01a28413-c7dd-72b3-9564-c9a4fbbd842b	B	shape	列出 Story 的欄位
+37	01a28413-c7dd-72b4-8fa0-e2bc4fa72648	B	shape,null	列出 Feature 的欄位和哪些選填
+38	01a28428-8e7e-7599-b46d-7482062b47f3	A	operation	各操作的 changes 沒有列 Feature 就是不變；needs-nouns
+39	01a28413-c7dd-72b5-ae10-6eb2644ba458	B	shape,null	列出 Scenario 的欄位和哪些選填
+40	01a28413-c7dd-72b6-b648-bdf851de5c9d	B	shape,null	列出 Rule 的欄位、選填和沒有的欄位
+41	01a28413-c7dd-72b7-a534-1c4613c96b88	B	shape	說 Rule 自己是節點，帶 parent 和 revision
+42	01a28428-8e7e-759a-81e3-8bb89ee7a8d6	A	ref,predicate	衝突等於有任何一條 Rule 兩邊都改過，一層 exists 就夠；needs-nouns
+43	01a28413-c7dd-72b8-bf0e-23a844e6a86d	B	order	依排序鍵再依 ID 決定清單順序，順序和文字大小都沒有值可以比
+44	01a28413-c7dd-72b9-95d8-ec1c8cea0df3	B	order	依指定位置算出夾在鄰居之間的鍵，要讀清單順序
+45	01a28413-c7dd-72ba-a2e8-a5b04fc46ebf	P	concurrency,order	兩邊各自新增不算衝突寫得出來；並行插入同一位置和之後的先後寫不出來
+46	01a28428-8e7e-759b-9cb9-791472aa9b7f	A	operation	軟刪除和復原 Feature 的 changes 不列 Rule；needs-nouns
+47	01a28413-c7dd-72bd-b1c2-235407a0c2e4	A	table	目標狀態對診斷等級的分類表；needs-nouns
+48	01a28428-8e7e-759c-8472-75153211e9c3	P	emit	哪些 Rule 算在內是一個 Predicate；輸出剛好列出這些東西寫不出來
+49	01a28413-c7dd-72be-84f5-1117fc602665	A	table	關係種類、來源種類和目標種類的允許組合；needs-nouns
+50	01a28413-c7dd-72bf-a3e8-81e092087142	A	ref,predicate	某個目標受不受約束等於它是 parent 或在 constrains 裡；needs-nouns
+51	01a28413-c7dd-72c0-9ea4-0311c7e057cc	A	operation,ref	constrains 有任何一筆等於 parent 或自己就拒絕；needs-nouns
+52	01a28413-c7dd-72c1-9f99-12e14437b442	P	null	寫了但是空的要拒絕、沒寫可以，兩者要分得開
+53	01a28413-c7dd-72c2-baaa-69b1bea02283	C	ui	閱讀模式用哪個例子的呈現
+54	01a28413-c7dd-72c4-a2bc-8b88740f4db3	B	order,lookup	依 ID 順序挑第一個符合條件的 Scenario，再依序退回後備
+55	01a28413-c7dd-72c5-baf0-4afd91a318bb	A	table	哪些欄位算進 digest、哪些變更讓引用方受影響或交接過期，是有限分類；needs-nouns
+56	01a28413-c7dd-72c6-81bb-70c1b4ddbe08	D	定義	說明哪一份內容是權威、哪一份是摘要
+57	01a28413-c7dd-72c7-895c-323ae3f7a7e2	B	emit	交接要包含這句說明
+58	01a28438-6612-7099-978b-16029ff97c03	P	text-op	違反就拒絕是操作結果；有沒有換行字元寫不出來
+59	01a28415-5c01-743c-be27-07b950732316	B	shape,null	列出名詞的欄位和哪些選填
+60	01a28415-5c01-743d-9ceb-7339c9d7bd23	P	text-op	違反就拒絕是操作結果；是不是一行寫不出來
+61	01a28428-8e7f-7689-b05f-a46e263c46bc	A	ref	顯示的文字等於引用目標的 title，沿 ref 讀欄位；needs-nouns
+62	01a28415-5c01-743e-bb63-7bc20382c90d	A	operation,ref	definition 不是空的，引用目標的種類是名詞或 Rule；needs-nouns
+63	01a28415-5c01-743f-ab60-c6963d50aadd	P	text-op	不合就拒絕是操作結果；key 的字元樣式寫不出來
+64	01a28415-5c01-7440-8043-b1f6b0afd96a	A	predicate	算不算進覆蓋看節點種類；needs-nouns
+65	01a28415-5c01-7441-bdaf-f63aaac737c7	B	shape,emit	說名詞沒有 parent 或群組欄位，以及怎麼分組列出
+66	01a28415-5c01-7442-b163-2cc9389a0c01	A	table	節點種類對分類的對照；needs-nouns
+67	01a28415-5c01-7443-b965-849dfe5f6d53	A	table,set	改到的欄位是不是只有 notes 和 derivedFrom，決定引用方受不受影響；needs-nouns
+68	01a28415-5c01-7444-bfd9-a5b0b7b6b11f	P	recursion	哪些改動算型別是分類表；沿依賴遞移到每一層寫不出來
+69	01a28415-5c01-7445-83b9-e3b07488ab22	A	operation,ref	引用的名詞沒有型別時 validate 報 error；needs-nouns
+70	01a28415-5c01-7446-ac93-33bee42c3658	B	shape,null	列出型別的種類和各自帶的參數
+71	01a28415-5c01-7447-92cb-e107617f8b98	A	operation	改 key 的效果只改 key，引用方不在 changes 裡；needs-nouns
+72	01a28415-5c01-7448-addc-4fa678703e73	P	text-op	各介面用同一個值寫得成相等；去掉前後空白和一行的規定寫不出來
+73	01a28415-5c01-7449-abda-e523ebd77f92	P	nested-quant,case	重複就是違反；清單內兩兩比較和不分大小寫寫不出來
+74	01a28415-5c01-744a-8bea-b9b0200482d7	B	lookup,list-edit,case	沒帶 id 的元素要從舊清單找出同 key 的那一筆拿 ID，再換掉整份清單
+75	01a28415-5c01-744b-92a6-1282379a3f4a	P	case	以某個 key 計數大於一就報 error 寫得出來；不分大小寫的比較寫不出來
+76	01a28415-5c01-744c-8261-1bea9deba594	P	text-op	數學上的值可以比；小數位數依型別變動、結尾零的寫法沒有值可以讀
+77	01a28433-d60f-767a-b7a4-e4e51dbd18ef	A	operation,table	不在格點上時寫入成功、validate 報 error；needs-nouns
+78	01a28415-5c01-744d-9f10-2ab7db4f9341	B	text-op	數值文字的正規形式怎麼產生
+79	01a28415-5c01-744e-b77a-5ba01b7eb549	P	nested-quant,text-op	min 大於 max、enum 沒有值寫得出來；重複和 ID 格式寫不出來
+80	01a28415-5c01-744f-a6d6-17a44799bbe8	A	operation,predicate	型別種類是 boolean 或 enum 而且帶單位時拒絕；needs-nouns
+81	01a28415-5c01-7450-a712-7208f3760d42	D	定義	說明單位名稱代表獨立的基本單位、沒有換算
+82	01a28415-5c01-7451-8264-34c9e9f36cd8	B	text-op	NFC 正規化之後再比較文字
+83	01a28415-5c01-7452-a7c7-61100438e430	P	text-op	不合就拒絕是操作結果；名稱的字元規則寫不出來
+84	01a28415-5c01-7453-a44b-c07a1f6989a1	B	text-op	單位字串的文法
+85	01a28415-5c01-7454-a9fe-9804821e9965	B	text-op,order	單位正規字串的組成和排序
+86	01a28415-5c01-7455-8a7a-8be76d5c01bf	B	text-op	多種無量綱寫法正規化成沒有單位
+87	01a28415-5c01-7456-83b9-9e111a5240ed	P	text-op	指數不是非零整數就拒絕寫得出來；字串文法和名稱規則寫不出來
+88	01a28415-5c01-7457-b36a-2d4c0d316efc	B	shape,emit	幣別存在哪個欄位、讀出時包含什麼
+89	01a28415-5c01-7458-a6d8-1bcc292d23c4	B	emit,text-op	JSON Schema 要輸出哪個欄位和什麼字串
+90	01a28415-5c01-7459-8a4e-e7b1cd1f733a	B	emit,text-op	JSON Schema 的輸出格式和 pattern
+91	01a28415-5c01-745a-8426-fb7a327e8396	B	shape	說值不另外寫單位，單位在型別上
+92	01a28416-f7d6-7362-a0a6-2dc6a3fdfc2d	A	table	元素種類對「在不在名稱空間」的分類；needs-nouns
+93	01a28416-f7d6-7363-81d7-3fa78b966020	P	case,nested-quant	同名不能並存；不分大小寫和清單內兩兩比較寫不出來
+94	01a28416-f7d7-70d1-9643-4cf5441e20d6	P	nested-quant,case	用整批之後的清單當輸入就能判斷；兩兩比較和不分大小寫寫不出來
+95	01a28416-f7d7-70d2-b57d-4f815558baf4	P	case	條件用 exists 寫得出來，不分大小寫的比較寫不出來
+96	01a28416-f7d7-70d4-834c-6aa09d331647	A	operation	改名的效果只改定義的 key，引用方不在 changes 裡；needs-nouns
+97	01a28416-f7d7-70d5-92c9-ee3db21ce6a2	A	table,predicate	目標的幾種狀態決定寫名稱還是寫 ID；needs-nouns
+98	01a28416-f7d7-70d6-91e8-6305749d3fd8	B	independence	分析結果和 seed 不受 key 影響，但分析結果本身沒有建模
+99	01a28416-f7d7-70d7-b712-87a374c9185c	A	operation	改寫的效果不改元素的 ID；needs-nouns
+100	01a28428-8e7f-768a-966e-f8ba247f05ba	A	operation,ref	以這個 ID 計數，出現在兩個以上資源時 validate 報 error；needs-nouns
+101	01a28416-f7d7-70d8-8011-827dc786bfb2	A	operation,table	找不找得到、格式對不對、有沒有別人用，決定採用或拒絕；needs-nouns
+102	01a28416-f7d7-70d9-8e6f-2dbb7a7d3adb	P	nested-quant	種類對唯一範圍是一張表；範圍內 ID 兩兩不同寫不出來
+103	01a28433-d60f-767c-a165-de89ffc016dc	P	open-set	帶的 id 和名詞欄位、enum 值的 ID 有交集就拒絕；needs-nouns
+104	01a28416-f7d7-70da-828d-1f25ec968217	B	shape	列出公式和 Predicate 的欄位、引用存什麼
+105	01a28416-f7d7-70db-ad9f-386a85479ce6	P	nested-quant,text-op	違反就拒絕是操作結果；key 重複和 ID 格式寫不出來
+106	01a28416-f7d7-70dd-91cf-f94a67416886	P	recursion,nested-quant	單一運算的同單位條件寫得出來；整棵運算式的推算和指數逐項合併寫不出來
+107	01a28416-f7d7-70de-a801-1e63b167e6c8	A	predicate	兩邊的單位要相等，零也一樣；needs-nouns
+108	01a28416-f7d7-70df-bc05-9cf7be6d62d4	A	predicate	宣告的單位等於推出的單位，把推出的單位當輸入；needs-nouns
+109	01a28428-8e7f-768d-9fe0-185fb0a502b1	B	text-op	從字面值的正規文字數出小數位數
+110	01a28416-f7d7-70e0-95b4-cb5e749c16ce	A	table	兩邊幣別和運算種類決定合法、錯誤碼或抵銷；needs-nouns
+111	01a28416-f7d7-70e1-a9a1-926733b72edd	P	recursion,nested-quant	沒有交集就報錯寫得出來；巢狀 if 逐支展開寫不出來
+112	01a28416-f7d7-70e2-aee5-cbbe8493444a	D	範圍說明	說明運算式這一版不支援什麼
+113	01a28428-8e7f-768b-a3ee-c1db28608647	B	shape	說資料形狀只有一個來源，其他 schema 由它產生
+114	01a28416-f7d7-70e3-ae02-491320fa73ad	B	shape	只在說版本欄位存在哪裡
+115	01a28428-8e7f-768c-bcbd-12dcfe105ed6	D	流程約定	說明格式改變時改哪裡、什麼時候升版本
+116	01a28417-9ea6-7657-bc78-f2b353a46510	A	operation,table	錯誤牽不牽涉其他資源，決定拒絕寫入或只報診斷；needs-nouns
+117	01a28417-9ea6-7659-ac66-3f32de5afebb	P	nested-quant	重複就拒絕；同一批新關係兩兩比較寫不出來
+118	01a28417-9ea6-765a-94b1-4c0b0c041596	A	operation,predicate	when 或 then 的步驟數是 0 就拒絕；needs-nouns
+119	01a28417-9ea6-765b-bc8e-9b30b84ef737	A	operation,table	錨點種類和目標種類的允許組合；needs-nouns
+120	01a28417-9ea6-765c-8a09-ecf1f928cc91	U	文件引用	只寫「本身不一致」，沒說是哪些情形；清單在別的 Rule，看不出這條自己要檢查什麼
+121	01a28417-9ea6-765d-ae6b-4e967cb58cbf	A	operation,ref	引用的 ID 不存在時寫入成功、validate 報 error；needs-nouns
+122	01a28433-d60f-7678-8ae9-2f480f6b09b0	A	operation,ref	用 key 找不到元素時拒絕；needs-nouns
+123	01a28417-9ea6-765e-8a21-8a71d13d3ffb	A	operation,predicate	輸入超出範圍時寫入成功、validate 報 error；needs-nouns
+124	01a28417-9ea6-765f-ae5e-8c515717c83c	P	nested-quant	違反就拒絕；兩欄重複和每一列都要有每一欄寫不出來
+125	01a28438-6612-7078-9674-0a2949452ef3	A	table	motivates 允許的目標種類；needs-nouns
+126	01a28438-6612-7079-bf45-d5211ff7945c	A	table	demonstrates 允許的目標種類；needs-nouns
+127	01a28438-6612-707a-b4ba-12f7cf8be54c	A	operation,predicate	目標數是 0 就拒絕，沒寫和空的結果相同；needs-nouns
+128	01a28438-6612-707b-9259-ed40f5050bc0	A	operation,predicate	目標數是 0 就拒絕，沒寫和空的結果相同；needs-nouns
+129	01a28438-6612-707c-8fa3-a975156b0781	A	ref,predicate	有沒有測試案例驗證只看 verifies，不看 demonstrates；needs-nouns
+130	01a28438-6612-707d-8a40-9fe1537465fa	A	ref,predicate	有沒有示範只看 demonstrates，不看 eventPath 經過的事件；needs-nouns
+131	01a28438-6612-707e-a21f-e3bfffdacdaa	A	table	governedBy 允許的來源和目標種類；needs-nouns
+132	01a28438-6612-707f-a255-0e0a4803451c	A	operation,predicate	沒有 Story 和 Scenario 時 validate 照樣沒有診斷；needs-nouns
+133	01a28438-6612-7080-a4b7-ee24915588bd	P	lookup	代號只能用在寫 ID 的地方寫得出來；把代號換成對應的 ID 要從清單取值
+134	01a28438-6612-7081-99a7-9b8b69cf4e70	B	emit	寫入回應要列出每個代號和 ID 的對照
+135	01a28438-6612-7082-944d-2ab722cafdc5	P	nested-quant	沒定義的代號用集合包含寫得出來；代號兩兩不重複寫不出來
+136	01a28438-6612-708f-a321-794d2e564b47	A	operation,predicate	建立時帶了 ID 就拒絕；needs-nouns
+137	01a28438-6612-7090-b531-e62ec9d1fc7a	A	operation	搬移的效果只改 parent，ID 不在 changes 裡；needs-nouns
+138	01a28438-6612-7091-b6d7-38edeffa4c8d	A	operation	重排的效果只改排序鍵；needs-nouns
+139	01a28438-6612-7092-bda1-2d5d36f9da9b	A	predicate	關係算不算新加，看寫入之前有沒有它，不看 Rule 有沒有搬移；needs-nouns
+140	01a28438-6612-7093-834c-d863b18be07a	A	operation	刪除和復原只改刪除標記，ID 不變；needs-nouns
+141	01a28439-d0c1-731b-983e-b2075e8e79b2	P	text-op	違反就拒絕是操作結果；有沒有換行字元寫不出來
+142	01a28439-d0c1-731c-a777-cac4bb2a03fb	P	text-op	違反就拒絕是操作結果；有沒有換行字元寫不出來
+143	01a28439-d0c1-731d-ab32-c8e32af79581	B	shape	說步驟沒有關鍵字欄位
+144	01a28439-d0c1-731e-a14a-3f7c64cb3de2	P	null	省略時存成空的；沒寫和空的要分得開
+145	01a28439-d0c1-731f-b8b1-ebfb853c4ee2	A	operation,predicate	存檔缺 given 時 validate 報 error；needs-nouns
+146	01a28439-d0c1-7320-85d4-e2fdf045da0f	A	operation,ref	引用目標的種類不是名詞時 validate 報 error；needs-nouns
+147	01a28439-d0c1-7321-8c9a-b3dde7d88d32	B	text-op	把字串解析成片段的寫法
+148	01a28439-d0c1-7323-9bbb-d7fff1412158	A	operation,ref	有任何一個片段是數值種類就拒絕；needs-nouns
+149	01a28439-d0c1-732e-8bff-24b4ab2f0505	B	emit,shape	匯出的範圍和產生幾個檔案
+150	01a28439-d0c1-732f-ba96-6795eafba134	B	emit	標頭要放哪個欄位
+151	01a28439-d0c1-7330-b91d-832175b4d668	P	emit	一個 Scenario 該不該匯出是 Predicate；輸出剛好列出這些寫不出來
+152	01a28439-d0c1-7331-8cc7-a435bb895911	B	order,emit	看步驟在清單裡的位置決定關鍵字
+153	01a28439-d0c1-7333-b7e3-29c3bc0afae4	P	text-op	不是一行就拒絕、不產生檔案；是不是一行寫不出來
+154	01a28439-d0c1-7334-be15-0f2ef36d5a72	B	emit,text-op	每個 Scenario 要輸出哪些 tag 和 tag 的文字
+155	01a28439-d0c1-7335-adc2-032d9e8a64f3	P	emit	目標要不要列是一個 Predicate；輸出剛好列出這些寫不出來
+156	01a28439-d0c1-7336-81a0-68359257d8bc	A	set	匯出的 tag 種類包含於三種；needs-nouns
+157	01a28439-d0c1-7337-9d86-8a1192d92aed	B	emit,text-op	每一列輸出成一個 Scenario 並帶指定文字的 tag
+158	01a28439-d0c1-7338-8d35-5de6e71747a6	B	text-op	把步驟文字裡的佔位換成值
+159	01a28439-d0c1-7339-b3fb-6669cef86dfa	A	operation	沒有指定語言時用英文；needs-nouns
+160	01a28439-d0c1-733a-ab4f-3bc74fb17019	A	operation,set	語言代碼不在支援的集合裡就拒絕；needs-nouns
+161	01a28439-d0c1-733b-95b2-669120f6d1d8	B	text-op	輸出的文字要符合外部的文法
+162	01a28439-d0c1-733c-9f0e-d3d9e3cfa906	A	set	匯出的語法元素種類和禁止的三種沒有交集；needs-nouns
+163	01a28439-d0c1-733d-afa5-b373571795a6	D	範圍說明	說明不提供反向匯入
+164	01a28439-d0c1-733e-a6d2-dc99efc22aa6	P	emit	參數決定要不要產生寫得出來；每份 Lifecycle 一個檔案寫不出來
+165	01a28439-d0c1-733f-a4c7-fa8c7246cec8	P	emit,nested-quant	三種來源是 Predicate；經過 Rule 和 Scenario 兩層找 Lifecycle，並剛好列出這些寫不出來
+166	01a2843a-f368-7681-91cc-264c3d9772ec	A	table	欄的位置和來源種類對應到收不收，兩個 enum 就能列完；needs-nouns
+167	01a2843a-f368-7682-88af-00ae5eb82346	A	operation,table	來源種類和欄的位置不合時回拒絕結果；needs-nouns
+168	01a2843a-f368-7683-bcde-9d63bd2254d8	A	operation,ref	用 exists 看其餘的欄有沒有同一個來源，一次看一欄；needs-nouns
+169	01a2843a-f368-7684-88fc-04935d47cc3c	A	operation,formula	count(列)=0 時拒絕；needs-nouns
+170	01a2843a-f368-7685-8c9b-0188d3c00d26	A	operation,formula	欄數 0 時結果仍是成功，是操作的條件；needs-nouns
+171	01a2843a-f368-7686-89d9-fe859bfa9689	P	open-set	key 的集合要包含於欄的集合，否則拒絕；needs-nouns
+172	01a2843a-f368-7687-a8d7-6beea72eaf7a	A	operation,table	source 用含「缺少」和「其他值」的 enum 表示，逐一對到收或拒絕；needs-nouns
+173	01a2843a-f368-7688-bd62-0878b930f936	P	open-set	expect 的 key 是預期欄的子集合就收；needs-nouns
+174	01a2843a-f368-7689-8882-675d924d9664	B	shape	只說值有「範例資料引用」這種寫法，是資料格式
+175	01a2843a-f368-768a-b0aa-90e79052b0ac	B	shape,text-op	各型別的值怎麼寫成字串，是編碼格式；型別不符的檢查在 188
+176	01a2843a-f368-768b-8702-360359939136	B	text-op	條件是「文字含換行字元」，text 只能比 eq、neq
+177	01a2843a-f368-768c-9c49-dc7bcab79d57	A	operation,ref	用 exists 看同一個 Scenario 其餘的列有沒有同 title，沒有 title 的不比；needs-nouns
+178	01a2843a-f368-768d-855c-c4d88d1a6ab0	A	operation,ref	用 exists 看列 ID 是否已被別的元素使用；needs-nouns
+179	01a2843a-f368-768e-9b29-efea40c61b41	A	operation,ref	一次看一列：之後的 ID 要等於舊列裡同 title 那筆的 ID，沒有就是新列，寫成 invariant；needs-nouns
+180	01a2843a-f368-768f-b267-68217521d84c	A	operation,lifecycle,ref	拿掉的列進入「不存在」，指向它的引用是「目標不存在」；needs-nouns
+181	01a2843a-f368-7690-b428-b32ee2d3eb1f	A	operation,lifecycle	帶原本 ID 寫回時從不存在回到存在，是同一個主體；needs-nouns
+182	01a2843a-f368-7691-b662-916936df96d7	B	shape	只說 eventPath 存在 Scenario 上、列上沒有
+183	01a2843a-f368-7692-bafd-59e23cd0997a	A	predicate	根是 FSM 等價於欄沒有 member；列要有狀態值；needs-nouns
+184	01a2843a-f368-7693-b621-2064001abc54	A	operation,ref	同一份 Lifecycle 有 eventPath 且 exists 它的狀態欄時拒絕；needs-nouns
+185	01a2843a-f368-7694-b388-f17457eae150	P	case	撞名就拒絕、都用 ID 就收，寫得出來；ASCII 小寫比較寫不出來
+186	01a2843a-f368-7695-82d6-97ada5843a7b	P	case,flow-data	「撞名就寫 ID」寫得出來；不分大小寫的比較，和「讀出再寫回會成功」的兩步流程寫不出來
+187	01a2843a-f368-7696-96b0-61e34b209883	A	operation,ref	來源不存在或種類不對時 validate 回 error，擋 merge；needs-nouns
+188	01a2843a-f368-7697-aa80-6186d48cf01b	A	operation,ref,formula	型別比 enum、scale 比數值、enum 值用 exists 查名詞的值；needs-nouns
+189	01a2843a-f368-7698-ab7d-a63dbb186e6c	A	operation,ref	範例資料不存在，或沿 ref 讀到的名詞和欄的名詞不同時報 error；needs-nouns
+190	01a2843a-f368-7699-9425-9538636945fa	A	operation,ref	引用的目標不存在時報 error；needs-nouns
+191	01a2843a-f368-769b-bd11-5aea00f391fc	A	table	報不報只由「落在不可能的組合」決定，另外兩個輸入取什麼值結果都一樣；已有部分名詞
+192	01a2843a-f368-769c-b7c9-15107ed44571	A	formula	同一列同一張表的報告數是 0 或 1，由命中的快照數算出；needs-nouns
+193	01a2843a-f368-769d-b3aa-c75d21b69a58	A	predicate	exists(經過的快照, 落在不可能的組合)；快照當 list 輸入，needs-nouns
+194	01a2843a-f368-769e-847b-e4ee0bdc4c8e	A	predicate,lifecycle	路徑經過帶 guard 的條件事件，而且缺輸入，就是未完成；已有部分名詞
+195	01a2843a-f368-769f-a855-c5d22d84aba0	P	emit	每個 guard 事件一筆可以用公式寫；一筆裡列出哪些輸入和列寫不出來
+196	01a2843b-ac7b-75b2-9314-be1b5e5770c4	B	shape	只說節點沒有狀態欄位
+197	01a2843b-ac7b-75b3-a85a-aa8a8c6c94a1	A	predicate,lifecycle	已核准等於已 merge 進目標分支，可以當 definedBy；needs-nouns
+198	01a2843b-ac7b-75b4-a14e-7a2b4b0be8f9	B	shape	只說節點不存哪些資訊
+199	01a2843b-ac7b-75b5-8026-00cd0c75988c	B	shape	沒有某個目錄，資源可以互相關聯，講的是存放和資料的範圍
+200	01a2843b-ac7b-75b6-8921-17dd0aea4d03	B	shape	只說 revision 存在每個資源上
+201	01a2843b-ac7b-75b7-97d0-b08760c8899e	B	shape	只說 repo 根目錄不會有鎖檔
+202	01a2843b-ac7b-75b8-9285-df1bea5eb89a	B	failure	寫到一半當掉、復原之後的跨檔原子性
+203	01a2843b-ac7b-75c1-913f-be78306ca349	D	流程約定	哪些契約用 Rule 寫，是撰寫指引
+204	01a2843b-ac7b-75c2-a183-f5cc11c8727b	D	流程約定	HTTP 形狀寫在哪裡，是撰寫指引
+205	01a2843b-ac7b-75c3-8467-bc99dcc3159e	D	流程約定	哪些 HTTP 約束寫成 Rule、怎麼連，是撰寫指引
+206	01a2843b-ac7b-75c4-8440-7514646501b6	D	流程約定	跨 Feature 的義務怎麼寫，是撰寫指引
+207	01a2843b-ac7b-75c5-bae5-df57e49d3db3	D	流程約定	暫時的標示做法；notes 寫明不是機械檢查的規則
+208	01a2843b-ac7b-75c6-b51f-d24b0651b7b8	D	流程約定	領域定義用哪種節點寫
+209	01a2843b-ac7b-75c7-872f-ec90d0da79c7	D	流程約定	同 brief 的判斷範例
+210	01a2843b-ac7b-75c8-9418-defc014b4964	D	範圍說明	語意規格不管哪些細節，要由人判斷
+211	01a2843b-ac7b-75c9-b7b4-176e2f4a7b66	D	流程約定	粒度的撰寫指引
+212	01a2843b-ac7b-75ca-ac41-32947a21062c	D	流程約定	粒度的撰寫指引
+213	01a2843b-ac7b-75cb-a948-57e44b256115	D	流程約定	要求歸在哪種節點，由作者判斷
+214	01a2843b-ac7b-75cc-be25-d8dc68a2ef45	D	流程約定	要求歸在哪種節點，由作者判斷
+215	01a2843b-ac7b-75cd-8e9b-43bfd4839e57	D	流程約定	不重寫已有的 Rule；「同一件事」由作者判斷
+216	01a2844e-fdcc-755c-9f76-5f1694f81fd5	B	shape	只說這些檢視是算出來的、不存資料
+217	01a2844e-fdcc-755d-89dc-e5aa83d30af2	P	emit	Scenario 掛在哪個節點底下用 ref 和 exists 寫得出來；整棵樹要列出什麼、怎麼分層寫不出來
+218	01a2844e-fdcc-755e-ab18-1f477c50863c	A	predicate,ref	一次看一條 Rule：count(矩陣的列, 是這條 Rule)=1；needs-nouns
+219	01a2844e-fdcc-755f-84e9-89422a9e7181	P	emit	單格的條件用 exists 寫得出來；矩陣有哪幾欄、每格列出哪些東西寫不出來
+220	01a2844e-fdcc-7560-b02a-7658f7662d31	B	independence	幾個地方用同一份計算，結果要一致
+221	01a2844e-fdcc-7561-8f24-e6eaa20401d2	A	predicate,ref	列出的條件是「沒有篩選，或 Rule 的 Feature 等於選的那個」；needs-nouns
+222	01a2844e-fdcc-7562-8464-5bfc1cb8ac5c	A	predicate	欄顯示等價於對應的模組有啟用；已有部分名詞
+223	01a2844e-fdcc-7563-ba2d-19e76c7fe900	B	recursion,emit	從一個節點往外一到兩層的鄰居，沿自我參照的圖走，再列出結果
+224	01a2844e-fdcc-7564-851d-d61a6256592b	B	independence	局部關聯圖和 Impact 用同一份索引
+225	01a2844e-fdcc-7565-b251-6054a9906bf3	D	範圍說明	不做全域關聯圖這個功能
+226	01a2844e-fdcc-7566-92ae-1b0050ee0c18	P	emit	沒指定來源就不能讀，可以寫成操作的條件；畫面寫出 commit 是輸出內容
+227	01a2844e-fdcc-7567-8e03-f572fe62bd7c	B	emit	要列出全部的關係和有索引的資源
+228	01a2844e-fdcc-7568-b2fb-67d1d045e1d4	A	formula	同 brief 的判斷範例，min(30, 總數) 和超過時的標示；needs-nouns
+229	01a2844e-fdcc-7569-b610-5d030dc9710b	A	formula	沒指定時 80、上限 200，邊界由公式算；needs-nouns
+230	01a2844e-fdcc-756a-8726-d13377c15fde	U		「只把它們列出來」的意思 RFC 沒說明（notes 寫不是定案的有「不做成連結」這種讀法）；是不展開就是 A，是不做連結就是 C
+231	01a2844e-fdcc-7576-abae-4daf93a12fed	C	ui	節點檢視的四層
+232	01a2844e-fdcc-7577-8247-f6a3dfb0c442	C	ui	模式和各層的顯示
+233	01a2844e-fdcc-7578-ba78-ef7942d60359	C	ui	閱讀模式下哪些診斷顯示成一行
+234	01a2844e-fdcc-7579-9868-e718a478d72a	C	ui	模式和各層的顯示
+235	01a2844e-fdcc-757a-b392-640bd9257bae	C	ui	畫面的初始模式
+236	01a2844e-fdcc-757b-8f2f-b9476fb66563	B	shape	模式只有一份、存在瀏覽器，不存伺服器
+237	01a2844e-fdcc-757c-ade7-cddb626127b0	B	independence	切換模式不影響大綱樹、MCP、validate 和交接的輸出，那些輸出沒有被建模
+238	01a2844e-fdcc-757d-be87-bf2c774c6a5a	C	ui	閱讀畫面的組成和排列
+239	01a2844e-fdcc-757e-af46-c5b2e620b3d0	B	emit,text-op	由 Story 的欄位拼成句子，每個 Story 一句
+240	01a2844e-fdcc-757f-8b73-0aaf71b878e4	A	table	由內文種類決定用哪種例子；決策表的檢查會抓到 notes 記的「同時有表和公式」沒定義；needs-nouns
+241	01a2844e-fdcc-7580-8a40-fe46096e8a92	B	order	取第一個符合的 Scenario 的第一列
+242	01a2844e-fdcc-7581-8631-b76a536e9a18	P	order	有指定就用指定的規則寫得出來；沒指定時取第一條規則要讀清單順序
+243	01a2844e-fdcc-7582-a24e-6262890f0028	C	ui	第三層的內容和表格呈現
+244	01a2844e-fdcc-7583-902e-5a8f82a4cf95	C	ui	哪些資訊只在作者模式顯示
+245	01a2844e-fdcc-7584-8f84-6a6f7fb2c6f5	C	ui	Scenario 各層的內容
+246	01a2844e-fdcc-7585-b75b-909f116432dd	C	ui	狀態圖的上色和編號
+247	01a2844e-fdcc-7586-9757-4266e12307bd	C	ui	佔位在不同層的顯示
+248	01a2844e-fdcc-7587-8260-9f81f061d87a	C	ui	Lifecycle 檢視的列表和點選後的標示
+249	01a2844e-fdcc-7588-91a0-db8ca2acbcaa	C	ui	狀態圖的標籤和滑過時的顯示
+250	01a2844e-fdcc-7589-9bb0-54b3cf8eadfb	C	ui	滑過或點選時的定義
+251	01a2844e-fdcc-758a-8c07-37b8308254fd	C	ui	pin 和留言數
+252	01a2844e-fdcc-758b-abc6-7dc86a0d903f	C	ui	滑過時的圖示
+253	01a2844e-fdcc-758c-bd8a-f86eee3c8582	A	formula	算的列數是 min(100, 列數)，值由既有的求值得到；needs-nouns
+254	01a2844e-fdcc-758d-8f5b-19f019d87e53	A	formula	列出數是 min(20, 總數)、min(50, 總數)；needs-nouns
+255	01a2844e-fdcc-758e-a1f6-749dda777da6	C	ui	狀態圖之外另有表格
+256	01a28451-0f5b-7542-888e-52f79c7d73af	A	predicate	exists(驗證依據, 已接受)；needs-nouns
+257	01a28451-0f5b-7543-9763-0ca63cb642c4	B	emit	列出每個依據和它的種類
+258	01a28451-0f5b-7544-bc59-a6cb8b6d2158	A	predicate,ref	有 demonstrates 的 Scenario 就有種類是 Scenario 的依據；needs-nouns
+259	01a28451-0f5b-7545-ad95-50ce2e1a2c10	A	predicate,ref	有 verifies 的測試案例就有種類是測試案例的依據；needs-nouns
+260	01a28451-0f5b-7546-bbe1-cb7f5d594603	A	predicate	表通過檢查器時算依據，種類是決策表；已有部分名詞
+261	01a28451-0f5b-7548-8c20-342715a85d0b	A	operation	「接受」是操作，effect 設定依據的種類和 Decision 的種類；needs-nouns
+262	01a28451-0f5b-7549-b24d-8dad34c45752	A	table	有缺口和設定兩個輸入決定擋不擋，預設不擋；needs-nouns
+263	01a28451-0f5b-754a-8060-7ae9d66c0723	A	predicate,lifecycle	Lifecycle 已軟刪除時，算依據和加標示都是否；已有部分名詞
+264	01a28451-0f5b-754b-ac29-e52ac5df1686	A	predicate	通過等於缺口數和矛盾數都是 0，其他結果不進條件；已有部分名詞
+265	01a28451-0f5b-754c-8c44-966a7288b690	A	table	截斷和錨定處在不在路徑上，決定檢查有沒有完成；已有部分名詞
+266	01a28451-0f5b-754d-b016-6996c7c48e92	A	predicate	可能的組合數是 0 就不通過；needs-nouns
+267	01a28451-0f5b-754e-864d-1d97b70d0dbc	A	table	permission 錨點而且事件可達時，格子狀態是「事件可達」、不算依據；已有部分名詞
+268	01a28451-0f5b-754f-acbe-a38809c639f0	A	predicate,ref	Rule 的依據只看直接指向它的 demonstrates；needs-nouns
+269	01a28451-0f5b-7550-99d6-2d04bca5e00b	P	emit	沒有 assertion 也算依據寫得出來；寫明檢查了什麼是輸出內容
+270	01a28451-0f5b-7551-a9f9-7d2f09cd6848	P	emit	digest 相同就涵蓋全部 FAIL，用 forall 寫得出來；主張要寫出豁免的 Decision 是輸出內容
+271	01a28451-0f5b-755e-9a0e-34819a9619c7	B	shape	只說依據帶一個四選一的欄位
+272	01a28451-0f5b-755f-9cf8-d6bb2cf51be0	B	shape	只說層級和種類是兩個分開的欄位
+273	01a28451-0f5b-7560-b1f5-89d35c53d24f	A	predicate	只有抽樣通過而且沒有被人接受時不算依據；needs-nouns
+274	01a28451-0f5b-7561-91fb-829494739684	A	formula	用 exists 從證明往下判斷，取最強的層級；needs-nouns
+275	01a28451-0f5b-7562-8035-960b08a439fe	A	formula	count(Rule, 最強層級等於某值)；最強層級當成欄位給值，needs-nouns
+276	01a28451-0f5b-7563-8b85-945e4105ef63	A	predicate	已覆蓋的條件不看層級；needs-nouns
+277	01a28451-0f5b-7564-8adb-22e35b73217e	A	predicate	forall(列, 一致) 而且有列求值到這條 Rule 的定義；needs-nouns
+278	01a28451-0f5b-7565-99e7-e1b830ecbef2	A	table	依據的種類決定層級是結構正確；needs-nouns
+279	01a28451-0f5b-7566-8fd3-ae30866da2e0	A	table	錨點連到別條 Rule 的 Predicate、Scenario 只示範錨點所在的 Rule 時，層級是結構正確；needs-nouns
+280	01a28451-0f5b-7567-b7ab-4147ffeac6fd	A	table	片段的種類決定證明能不能處理，不能就不標證明；needs-nouns
+281	01a28451-0f5b-7568-beaa-e896a34c224f	P	emit	證不出又沒有反例時不產生診斷，寫得出來；標出證不出的原因是輸出內容
+282	01a28451-0f5b-7569-a37d-8a251c7df718	P	emit	有機械檢查就加標示，寫得出來；標示要寫出實際檢查了什麼是輸出內容
+283	01a28451-0f5b-756a-b690-fd4ac2355e14	A	predicate	覆蓋的條件不含檢查標示；needs-nouns
+284	01a28451-0f5b-756b-8228-4b8396aa2f3a	A	predicate,ref,lifecycle	重放成功而且 demonstrates 這條 Rule 時加標示；needs-nouns
+285	01a28451-0f5b-756c-99e0-6805ad1a67bf	A	predicate,lifecycle	事件在路徑上而且沒有 assertion FAIL 時加標示；已有部分名詞
+286	01a28451-0f5b-756d-857c-b4e068c26d17	A	predicate	沒有缺口和矛盾時加標示；已有部分名詞
+287	01a28451-0f5b-756e-8d07-db9d860f66a5	P	emit,text-op	forall(列, 一致) 時加標示，寫得出來；把列數拼進固定文字寫不出來
+288	01a28451-0f5b-756f-8246-10bc5c8ab6c0	B	emit	每一列標出全部被接受的依據和種類
+289	01a28451-0f5b-7570-bf88-9f306d9c1135	C	ui	格子要看得出差別
+290	01a28451-0f5b-7571-9b51-958d0c6856ff	A	table	依據的種類決定標在欄裡還是 Rule 那一列；needs-nouns
+291	01a28452-bea0-74eb-b300-3ce6854f6015	A	predicate,ref	一次看一列：落在錨定處，或 demonstrates 進來而且沒有位置，就在範圍裡；已有部分名詞
+292	01a28452-bea0-74ec-a739-03662159d33f	A	predicate,lifecycle	狀態錨點用 exists 看經過的快照，事件錨點用 exists 看經過的事件；needs-nouns
+293	01a28452-bea0-74ed-9091-3a7b06250835	A	predicate	狀態欄的值等於錨點的狀態就算落在上面；needs-nouns
+294	01a28452-bea0-74ee-9a6b-e9cfecc42427	B	emit	證據要包含一句固定的假設說明
+295	01a28452-bea0-74f0-877d-85a13a9c22d4	P	recursion	矛盾是否落在一組定義上，用 exists 寫得出來；「依賴的公式、名詞」是遞移閉包
+296	01a28452-bea0-74f1-b3c5-f93c346c207a	A	predicate	範圍的列數是 0 就不算依據、算未完成；已有部分名詞
+297	01a28452-bea0-74f2-a574-60f10d253199	A	table	空範圍的未完成在覆蓋、validate、readiness 三個地方各自列不列；已有部分名詞
+298	01a28452-bea0-74f3-b98d-c1a14535b565	A	predicate	狀態欄的 member 路徑等於錨點的，或 eventPath 是那份 Lifecycle；needs-nouns
+299	01a28452-bea0-74f4-a834-93c0b2bdcad4	A	table	錨點種類、有沒有 eventPath、有沒有 demonstrates 決定位置和進不進範圍；已有部分名詞
+300	01a28452-bea0-74f5-b2b3-4832fa4bac49	A	predicate	預算用完而且還有列沒檢查完，就算檢查沒有完成；已有部分名詞
+301	01a28452-bea0-74f6-9701-f1f9c8fd1ac5	A	predicate	只數已經得到、沒豁免的必要 FAIL；已有部分名詞
+302	01a28452-bea0-74f7-9d03-db558db24325	A	table	Predicate 已刪除時不算依據、不檢查列，格子狀態是「Predicate 已刪除」；已有部分名詞
+303	01a28452-bea0-74f8-818f-fcbe854ba292	A	predicate,lifecycle	算不算依據由目前的刪除狀態決定，復原後照算；已有部分名詞
+304	01a28452-bea0-74f9-bd98-396379f643d0	A	formula	顯示的層級等於算出的層級；needs-nouns
+305	01a28452-bea0-74fa-818a-7a08d08163c8	A	table,formula	沒有 assume 時不抽樣、層級上限是例子求值一致，列數是公式；needs-nouns
+306	01a28452-bea0-74fb-9fb3-a68275715486	A	predicate	forall(用到的樣本, 滿足 assume)，沒有反例時層級是抽樣通過；needs-nouns
+307	01a28452-bea0-74fc-b438-1083317e1948	A	table	有 assume 而且抽樣找到反例時，診斷是已知矛盾；needs-nouns
+308	01a28452-bea0-74fd-95c0-e286d7ddb3e4	A	formula	捨棄數用 count，等於樣本總數時層級不變、多一筆資訊；needs-nouns
+309	01a28452-bea0-74fe-813c-133c02b84085	A	operation,ref	assume 的引用目標不存在時報 error、擋 merge；存 ID 是形狀的部分；needs-nouns
+310	01a28452-bea0-74ff-9193-f53f194e8bbd	A	operation	沒有 predicate 又寫了 assume 時拒絕；needs-nouns
+311	01a28454-36c5-77ea-9eb7-6969bdb8fe58	B	recursion,meta	從運算式樹找出全部邊界，要把運算式本身建成資料
+312	01a28454-36c5-77eb-b00a-bc2bc6b10f3d	A	table	邊界沒有例子時，結果的種類是資訊，不是四種診斷；已有部分名詞
+313	01a28454-36c5-77ec-9dcc-1c9bc3aa70ce	A	table	比較運算子的種類決定產不產生邊界；needs-nouns
+314	01a28454-36c5-77ed-9d65-d03f326c37b6	A	formula	count(改動的位置)=1；needs-nouns
+315	01a28454-36c5-77ee-bdc7-52386a7f18a2	A	table,formula	位置的種類和比較子決定改成什麼，數值是加減一個格點；needs-nouns
+316	01a28454-36c5-77ef-b390-7a2c71fef9ea	A	predicate	exists(列, 原本一致而且改後矛盾或求不出)；needs-nouns
+317	01a28454-36c5-77f0-9dc8-212b08ed2ca5	A	predicate	證明沒有影響時不算存活，證明的結果當輸入；needs-nouns
+318	01a28454-36c5-77f1-9479-30ea7f97f76f	P	emit	存活就列資訊、建議列要讓兩邊結果不同，寫得出來；附上建議列的內容寫不出來
+319	01a28454-36c5-77f2-b144-5e7940b88cd7	A	table	位置的種類決定能不能改；needs-nouns
+320	01a28454-36c5-77f3-8f58-2d70b908bc82	A	formula	單一值 v 的 mutant 端點是 [v-格點, v] 和 [v, v+格點] 兩個；needs-nouns
+321	01a28454-36c5-77f4-a8b9-9049eafac565	A	table	source 決定用哪一個提示；needs-nouns
+322	01a28454-36c5-77f5-a851-435c2a6d85ea	A	table	診斷種類只由矛盾決定，source 取什麼值都一樣；已有部分名詞
+323	01a28454-36c6-7637-8435-3ec84ec5a2d6	B	independence,engine	抽樣不讀例子表是「不讀某來源」；樣本由引擎產生，沒有值可以比
+324	01a28454-36c6-7638-b17e-257c521bb25a	B	engine	規定產生器的樣本分布，格式沒有「產生出來的樣本」這個值
+325	01a28454-36c6-7639-ac06-8410dae42984	B	engine,independence	縮小到局部最小和每次結果相同，都要比較引擎的好幾次執行
+326	01a28454-36c6-763a-b325-d4e2402f1dea	A	operation,predicate	改 key 的操作 changes 不列 digest；seed 等於 digest 用 eq；needs-nouns
+327	01a28454-36c6-763b-b170-13a3855be444	A	table	有沒有範圍、有沒有 if、推不推得出單調性，決定做哪幾項檢查；needs-nouns
+328	01a28454-36c6-763d-994a-7ce17576dfc1	A	predicate	種類是單調性時證據層級是證明、反例數是 0；needs-nouns
+329	01a28454-36c6-763e-bacd-b2e17d8293df	A	table	性質的種類對到檢查方式（型別檢查或抽樣），和 327 同一張表；needs-nouns
+330	01a28454-36c6-763f-bd09-8fc9bcfc7e93	P	emit	哪種失敗由證明或抽樣涵蓋可寫成表；標示要寫出什麼寫不出來
+331	01a28454-36c6-7640-8b11-830110d6e277	B	shape	性質有哪些欄位、存在哪裡
+332	01a28454-36c6-7641-be2f-605a304e934a	A	formula,predicate	捨棄數等於 count(樣本, assume 不成立)；needs-nouns
+333	01a28454-36c6-7642-a4d9-3a5910ad6c25	P	nested-list	沒列的名詞照抄可用 forall 比前後值；名詞的值本身是 list 時放不進每一筆
+334	01a28454-36c6-7643-b0fa-2269c4eb6092	A	formula	依 run 選讀來源輸入或第二組輸入，是 if 公式；needs-nouns
+335	01a28454-36c6-7644-830c-68c72c071828	A	formula,predicate	捨棄數等於 count(樣本, 第二組超出範圍)；needs-nouns
+336	01a28454-36c6-7645-9777-b57f9125728e	A	operation,ref	引用的目標是性質就拒絕；同一條 Rule 有同 key 用 exists；needs-nouns
+337	01a28454-36c6-7646-bb84-10c795b5b758	A	table	證得出、有沒有反例，決定標示的層級；needs-nouns
+338	01a28455-6d6f-74f9-8355-f630ade073d0	A	formula	count(rules, 有任一種結構化內文)，例子表不進條件；needs-nouns
+339	01a28455-6d6f-74fa-beb9-e2d720e02f6b	A	formula	分母是 count(rules, 沒標不需要正規化)；needs-nouns
+340	01a28455-6d6f-74fb-8b6e-3e4132d7a4b0	A	operation,ref	操作的 effect 改 digest，交接變舊、豁免和接受失效；needs-nouns
+341	01a28455-6d6f-74fd-960f-eca141f5cfdb	A	predicate	每個片段：列出等於沒被檢查到，用 forall；needs-nouns
+342	01a28455-6d6f-74fe-a47b-bc8bc157f58d	B	recursion	沿公式和 Predicate 的引用遞移收集
+343	01a28455-6d6f-74ff-99bd-6f2e3f2c517d	P	recursion	直接連到的條件用 ref 寫得出來；遞移時只跳過那一個寫不出來
+344	01a28455-6d6f-7500-9892-0f0d963ea635	B	text-op,nested-quant	NFKC 和取數字是文字處理；每個數字都要在字面值裡找到是巢狀量詞
+345	01a28455-6d6f-7501-8b45-92e0deb8dfb7	P	text-op	x 或 x/100 的比對是 Predicate；「緊接在前面」要看文字位置
+346	01a28455-6d6f-7502-8151-be7245ec2a0e	P	text-op	x 或 −x 的比對是 Predicate；前面緊接負號要看文字位置
+347	01a28455-6d6f-7503-92c3-ae9260b3b709	P	text-op	數字個數是 0 就不算出現寫得出來；取不取得出數字是文字處理
+348	01a28455-6d6f-7504-91c5-2da19c504b8e	A	predicate,operation	片段種類是文字而且含數字就列出，改寫種類後不列；含數字當輸入，辨識在 349；needs-nouns
+349	01a28455-6d6f-7505-befc-ec4c4da8baf7	B	text-op	辨識阿拉伯數字、全形和百分比符號
+350	01a28455-6d6f-7506-b5f6-f65062fa067e	A	predicate,ref	列出的條件是未刪除、沒標不需要正規化、屬於 statement；needs-nouns
+351	01a28455-6d6f-7507-91f0-8c633eff6f80	B	text-op,emit	連續數字切成項目，每片段一筆診斷
+352	01a28455-6d6f-7508-b8c7-ed87d416a4fc	A	predicate	落在像內部 ID 的字串裡的數字不列，用布林欄位或起訖位置寫；needs-nouns
+353	01a28455-6d6f-7509-b86f-08f80223ca3e	A	table	診斷種類對到等級和擋不擋寫入、merge、交付；needs-nouns
+354	01a28455-6d6f-750a-af81-104a3d88a221	A	table	顯示的地方對到列不列；needs-nouns
+355	01a28455-6d6f-750b-bfa6-c326fb9eceb8	A	operation,ref	改標的操作 effect 改 digest，交接變舊、豁免和接受失效；needs-nouns
+356	01a28455-6d6f-750c-8a3b-4a04b9a69dc8	A	table	提示的等級是資訊，不擋 merge 和交付；needs-nouns
+357	01a28455-6d6f-750d-9cdc-1c4f32e966f5	P	emit	哪個地方顯示寫得成表；各處要輸出的內容（比例、每筆提示）寫不出來
+358	01a28461-30fd-734a-aae2-5f703fff44eb	D		撰寫指引：Lifecycle 選用，沒有生命週期的寫成 Rule
+359	01a28461-30fd-734b-9850-3d480fb1e6f1	D		範圍說明：順序以哪個資源為準
+360	01a28461-30fd-734c-a615-95f447947841	D		範圍說明：條件和資料以哪個資源為準
+361	01a28461-30fd-734d-ad7c-a5e3707fd7ba	D		流程約定：文字和模型不一致時由 review 處理
+362	01a28461-30fd-734e-af7e-06aa02a84fdb	D		撰寫指引：什麼時候用 Lifecycle
+363	01a28461-30fd-734f-a5f1-b2b42fdbd452	D		撰寫指引：哪些內容不寫成狀態
+364	01a28461-30fd-7350-8605-f20be04dfd4c	D		撰寫指引：抽象版不另外手寫
+365	01a28461-30fd-7351-9a5e-14b9de7fb0a1	A	table	節點種類對到分類 ID；needs-nouns
+366	01a28461-30fd-7352-b7b1-00f6d763de90	P	shape	目標是單一狀態或事件時不成立寫得成操作條件；錨點的寫法是資料形狀
+367	01a28461-30fd-7353-8706-5a2be4479379	P	shape	刪除只標記已刪除是操作的 effect；一份一檔、有內部 ID 是存放形狀
+368	01a28461-30fd-7354-a8e9-d67aa4241c5a	P	text-op	拒絕是操作的失敗結果；「有換行字元」寫不出來
+369	01a28461-30fd-7355-92a8-ebfbfdf21635	P	text-op	拒絕是操作的失敗結果；「有換行字元」寫不出來
+370	01a28461-30fd-7356-8864-720be24c7755	A	ref	derivedFrom 的目標是主題，用 ref 欄位寫；needs-nouns
+371	01a28461-30fd-7357-b57d-2bec9858a7bd	D		撰寫指引：次數預設用具名事件
+372	01a28461-30fd-7358-881b-806deb41c290	D		撰寫指引：什麼時候可以用計數器 member
+373	01a28461-30fd-7359-8339-95ec5d4e360e	A	predicate,lifecycle	事件可用等於 forall(目的地, 可用)；計數器本身也能用 Lifecycle 合成表達；needs-nouns
+374	01a28461-30fd-735a-9a77-c0870cb9c202	D		範圍說明和撰寫指引：時間用具名事件，不做 timed automata
+375	01a28461-30fd-735b-9a13-e523d3e91e29	D		撰寫指引：計數器大小，明寫不擋
+376	01a28461-30fd-735c-a91b-5308ccfeaaa9	B	independence	標 final 不影響其他檢查結果，那些結果由分析引擎算出，沒有建模
+377	01a28461-30fd-735d-96ef-ebf6e01c9d77	D		撰寫指引：會歸零的計數器怎麼寫、檢查到的意思
+378	01a28461-30fd-735e-9f2d-54b8b4dc9d95	D		撰寫指引：上限是設定時用具名事件
+379	01a28461-30fd-735f-a61a-cd154769d53d	D		範圍說明：不做會看資料的 model checking
+380	01a28461-30fd-736c-b922-fe41602008f1	B	shape	存放格式和元素種類
+381	01a28461-30fd-736d-958e-8ded181cd6af	B	shape	檔案有哪些欄位
+382	01a28461-30fd-736e-bc68-d3eca9f67a95	B	shape	說明寫在哪裡、引用用元素 ID
+383	01a28461-30fd-736f-89b4-88de75dcd2c0	B	shape	初始狀態存在哪裡
+384	01a28461-30fd-7370-ac8a-8db0b857597e	A	operation,predicate	exists(事件, 不是根的公開事件而且帶標示) 就拒絕；needs-nouns
+385	01a28461-30fd-7371-b4f0-12e1c43584e1	B	shape	狀態有哪些選填欄位
+386	01a28461-30fd-7372-a024-11a22094ab2e	A	operation,predicate	exists(assertion, 沒寫 necessary) 就拒絕，沒寫用布林或 enum 值表示；needs-nouns
+387	01a28461-30fd-7373-ac3e-4024059c62a1	B	shape	共用的敘述只存一份
+388	01a28476-2dec-7110-8d8a-2ec8b1c062ce	B	text-op,order	沿路徑依序拼接 title，沒有就用 key
+389	01a28461-30fd-7374-883f-52dcfaf84d28	P	text-op	拒絕是操作的失敗結果；camelCase 樣式寫不出來
+390	01a28461-30fd-7375-91fa-4fd3d9b7928e	A	operation,predicate	加入元素時 exists(同範圍、同種類、同 key) 就拒絕；needs-nouns
+391	01a28461-30fd-7376-b2ab-76be5a7ac1e2	P	text-op	整份不重複可用 identity；小寫 UUIDv7 的格式寫不出來
+392	01a28461-30fd-7377-8402-0f8260f778af	A	operation,predicate	exists(members, machine 等於根) 就拒絕；needs-nouns
+393	01a28461-30fd-7378-825f-4a3dc5749890	B	nested-quant	存在事件，對所有轉換和 filter 都沒用到它
+394	01a28461-30fd-7379-83e0-3c4b901f18a8	A	predicate	根是合成就一定有 member 路徑；needs-nouns
+395	01a28461-30fd-737a-bc1b-c1161a32bea0	B	text-op,shape	路徑字串的拼法，以及存 ID
+396	01a28461-30fd-737b-aa17-9827ed793754	B	text-op	名稱是 x 接上去掉連字號的 ID
+397	01a28461-30fd-737c-997e-8c44d79df4ea	B	independence,engine	改 key 前後的分析結果相同，結果由引擎算出，沒有建模
+398	01a28461-30fd-737d-828a-c52a5bbc2310	P	emit,text-op	名稱對回元素 ID 用 ref 寫得出來；診斷訊息裡換掉名稱的輸出寫不出來
+399	01a28461-30fd-737e-84f2-7804d52a64cc	A	ref	檢查結果用 ref 指向 assertion，以 ID 為 identity；needs-nouns
+400	01a28461-30fd-737f-9ad9-97ba3b930682	A	set,table	欄位種類對到算不算進 digest；needs-nouns
+401	01a28461-30fd-7380-9488-e32815a3630a	A	operation	改說明或 key 的操作，changes 不列 digest 和交接的過期；needs-nouns
+402	01a28461-30fd-7381-8c5c-e4b5a9ad44ce	A	operation	改發動者或過渡步驟標示的 effect 改 digest、交接變舊；needs-nouns
+403	01a28461-30fd-7382-8f5b-833ffb12451a	P	recursion	寫入成功加診斷、兩層的鏈用 ref 找得到；遞移合併寫不出來
+404	01a28461-30fd-7383-8ab5-eafcf3badd8a	B	recursion	偵測 fold 的循環
+405	01a28461-30fd-7384-bc1a-6d6f6d10bde4	A	formula,operation	匯入後的 necessary 等於舊外殼有標必要；needs-nouns
+406	01a28461-30fd-7385-9af1-a1c86cd0c62d	P	nested-quant	單一 FSM 的外殼不同寫得出來；對每一台 FSM 比較它的各條路徑要巢狀
+407	01a28463-11fc-7066-a468-495d28287149	B	shape	key 檢視的資料形狀
+408	01a28463-11fc-7067-972e-9a80324e6a49	B	emit	讀取另外提供一種檢視
+409	01a28463-11fc-7068-a301-e8f56687a701	A	operation	effect 把元素清單整份換成輸入的清單；needs-nouns
+410	01a28463-11fd-7511-9df0-8f16e482297e	A	operation,ref	改名的 changes 只列 key，引用方不變；needs-nouns
+411	01a28463-11fd-7512-baa0-e3f108233bd7	P	nested-quant	改名、刪除加新增可各寫成操作；兩份清單依 ID 對齊要每一筆去另一份找
+412	01a28463-11fd-7513-b299-1bfe36bd5123	D		範圍說明：key 不屬於「名稱就是契約」，後果在 410
+413	01a28463-11fd-7514-b995-baa96750fe8d	A	table	回應的種類對到位置的寫法；needs-nouns
+414	01a28463-11fd-7515-b3bd-635bf463c96e	A	table	回應的種類對到位置的寫法，和 413 同一張表；needs-nouns
+415	01a28463-11fd-7516-b98c-1216961f3240	A	table	轉不出 key 檢視時用檔案位置；needs-nouns
+416	01a28463-11fd-7517-918a-c364b2d5dc0d	A	table	診斷種類對到指向的位置；needs-nouns
+417	01a28463-11fd-7518-8066-d2e4bd96b949	P	emit	整份寫回等於自己的版本是 effect；衝突時附上的內容寫不出來
+418	01a28463-11fd-7521-88d5-8adda2bb4be1	A	predicate	每種檢查的用量不超過上限；needs-nouns
+419	01a28476-2dec-710d-ae1e-b5a225fed2a2	A	operation,table	用完上限的階段決定寫入成功和診斷；needs-nouns
+420	01a28463-11fd-7522-87aa-4ea7bc6dc350	A	operation,table	編譯完成前用完上限就拒絕，和 419 同一張表；needs-nouns
+421	01a28463-11fd-7523-a4e3-b222f09c4272	A	formula	預設值寫成常數公式
+422	01a28463-11fd-7524-9c77-f347df7df221	A	formula	上限除以 50、除以 10
+423	01a28463-11fd-7525-a049-3ae2b874bc7e	A	formula,predicate	幾種檢查的工作量加總不超過同一個上限；needs-nouns
+424	01a28476-2deb-77c3-b0b0-0a363e9a79cd	A	table,formula	分析的種類決定用哪個上限；needs-nouns
+425	01a28463-11fd-7526-a646-554003efe289	A	formula	上限乘 5、除以 200、除以 40
+426	01a28463-11fd-7527-a089-e124aa2508ce	A	formula	上限除以 4
+427	01a28463-11fd-7528-b5f1-b4fe7427d3f6	B	emit	訊息要寫出設定名稱、現在的值和 1/4
+428	01a28463-11fd-7529-92a5-7b8a3095410a	B	independence	結果不受經過時間影響，檢查結果沒有建模
+429	01a28476-2deb-77bb-b69f-fd299306fd1d	A	table	主張的種類決定用平台設定或 bedrock 預設；needs-nouns
+430	01a28476-2deb-77bc-b455-bd6570447326	A	formula	預設值寫成常數公式
+431	01a28476-2deb-77bd-ac0f-b0080e4e560b	A	formula	上限照情況數的比例放大
+432	01a28476-2deb-77be-a21c-e2b3fd2e4e3f	A	table	主張的種類對到上限來源，和 433 同一張表；needs-nouns
+433	01a28476-2deb-77bf-ae3b-1a323957a9d5	A	table	主張的種類對到上限來源；needs-nouns
+434	01a28476-2deb-77c0-9ae1-b1ddc00c6f24	A	table	超過上限時證據改成抽樣；needs-nouns
+435	01a28463-11fd-7530-a091-fa26f0851f12	B	shape	錨點的欄位形狀
+436	01a28463-11fd-7531-9760-6b6e93333e32	A	predicate	根是 FSM 就沒有 member，和 394 相對；needs-nouns
+437	01a28463-11fd-7532-a15b-a37bfa05a62d	B	shape	錨點存元素 ID
+438	01a28463-11fd-7533-85db-8ec94c939452	P	text-op	拒絕是操作的失敗結果；小寫 UUIDv7 的格式寫不出來
+439	01a28463-11fd-7534-a2ac-e685ccfbc977	P	shape,emit	兩者都有時以 id 為準寫得成表；可接受的輸入形狀和輸出內容寫不出來
+440	01a28463-11fd-7535-8be6-7a960bc651ee	P	flow-data	key 對到元素用 exists 寫得出條件；要在同一批前面的寫入套用之後才判斷
+441	01a28463-11fd-7536-9e02-2e7c646899cc	A	operation,ref	用 key 寫而且 Lifecycle 不存在或讀不懂就整批拒絕，寫 ID 就成功；needs-nouns
+442	01a28463-11fd-7537-9de8-d3b4b61e3350	A	operation,ref	count(condition 錨點, 事件的 key 等於輸入) 至少 2 就拒絕；needs-nouns
+443	01a28463-11fd-7538-82d3-83bd14ff42ac	A	predicate,ref	forall(事件錨點, 指向的事件是公開事件)；needs-nouns
+444	01a28463-11fd-753a-b9df-1d0f55f9d19e	A	operation,ref	exists(condition 錨點, 事件不是條件事件) 時 validate 報 error；needs-nouns
+445	01a28463-11fd-753b-802e-916fb3d3199d	B	independence	覆蓋不受錨點種類影響，覆蓋沒有在這裡建模
+446	01a28463-11fd-753c-a754-7a31b08a1cc6	A	operation,predicate	加入錨點時 exists(相同的錨點) 就拒絕；needs-nouns
+447	01a28463-11fd-753d-9141-8d9fed2482e8	A	operation,predicate	加入 invariant 錨點時 exists(同 Lifecycle、同位置) 就拒絕；needs-nouns
+448	01a28463-11fd-753e-8d3b-515032338448	A	operation	換順序的操作 changes 不列 digest；needs-nouns
+449	01a28463-11fd-753f-ba2f-4d032a6e28f8	B	nested-quant	存在 guard，它的事件在 condition 錨點裡都找不到
+450	01a28463-11fd-7540-90a3-11062e02fc5a	B	shape	predicate 欄位選填、最多一個、存 ID
+451	01a28463-11fd-7541-b211-c6e2208ed3fc	P	text-op	不是 invariant 卻寫了 predicate 寫得出來；ID 格式不對寫不出來
+452	01a28463-11fd-7542-b3b9-fc556734fc73	A	operation,ref	指向的定義不存在或種類不對時 validate 報 error；needs-nouns
+453	01a28463-11fd-7543-b2b4-066a08cad9bf	B	shape	一條 Rule 可以有好幾筆錨點，是基數
+454	01a28463-11fd-7544-bb30-f1aa8f3634b7	B	nested-quant	每個條件事件至少有一條 condition Rule
+455	01a28463-11fd-7545-9752-ee10200568a1	A	predicate	Lifecycle 已刪除就沒有這種診斷；needs-nouns
+456	01a28463-11fd-7546-a0cb-da659476ed2f	A	operation,ref	寫入成功，exists(引用指向被刪的元素) 時 validate 報 error；needs-nouns
+457	01a28463-11fd-7547-a054-c3455789baac	P	flow-data,concurrency	單次 merge 的條件寫得出來；兩個變更集先後 merge 的序列寫不出來
+458	01a28463-11fd-7548-95ce-b330ad0e4ec4	A	table,ref	Lifecycle 已軟刪除時只警告；needs-nouns
+459	01a28465-18fb-714f-8ab1-e6b888f9c42e	P	recursion	沒有會改變狀態的可達轉換用 forall；可達性要遞移算
+460	01a28476-2dec-710f-a4c0-091a6b535aa6	B	emit	診斷訊息要寫明的內容
+461	01a28465-18fb-7150-a023-3f774b94b1e1	B	nested-quant	存在過渡步驟，它的非中斷出口數是 1
+462	01a28465-18fb-7151-877d-45b39330d577	B	nested-quant	存在過渡步驟，它的出口全部是中斷事件
+463	01a28465-18fb-7152-96fa-cfb0b34b092f	B	recursion,nested-quant	從每個可達狀態都走得到某個 final
+464	01a28465-18fb-7153-a14e-1c8a12ada5ec	B	nested-quant	存在兩筆轉換，粗狀態和事件相同、目的地不同
+465	01a28465-18fb-7154-8fe2-640f8091d936	A	predicate	exists(事件或狀態, 缺 title、發動者或敘述) 就產生診斷；needs-nouns
+466	01a28465-18fb-7155-b1d2-4dbeac832387	A	formula	完成等於 define() 完成而且 assertion 檢查完成；needs-nouns
+467	01a28465-18fb-715e-b452-acd3aa3055da	D		純定義：診斷分成四種，是 enum 的值
+468	01a28465-18fb-7160-b6c3-901fcb7074ee	A	table	決策表的 hit policy 和問題對到診斷種類；needs-nouns
+469	01a28465-18fb-7161-aaec-e3ca926dbf3e	A	table	決策表的問題對到診斷種類；needs-nouns
+470	01a28465-18fb-7162-a95e-db2a6f7a859d	A	table	決策表的問題對到資訊，不屬於四種；needs-nouns
+471	01a28465-18fb-7163-a35c-63a85774e26d	A	table	超過預算對到檢查沒有完成；needs-nouns
+472	01a28465-18fb-7164-b1b8-15cee8d3b83a	P	emit	預期和算出的值不同對到已知矛盾寫得出來；診斷要寫明在哪一種上不同寫不出來
+473	01a28465-18fb-7165-b62b-f809a6666a63	A	predicate,table	輸入都在範圍內而且結果超出範圍時是已知矛盾；needs-nouns
+474	01a28465-18fb-7166-ad7d-ff98aa63ad1f	A	table	預期求不出值對到未完成；needs-nouns
+475	01a28465-18fb-7167-8594-a257ea5ddb0b	A	table	沒有規則處理對到未完成；needs-nouns
+476	01a28465-18fb-7168-90bb-439df739984b	A	table	沒連到錨點或決策而且不成立對到未完成；needs-nouns
+477	01a28465-18fb-7169-9d3a-178abf36e4b4	A	table	落在矛盾區域時列算未完成、表算已知矛盾；needs-nouns
+478	01a28465-18fc-705d-ae39-ba9babd9aeaf	A	table	用完的預算或超過的上限對到檢查沒有完成；needs-nouns
+479	01a28465-18fc-705e-958e-b67e95310323	A	formula,predicate	sum(每列用量) 不超過一份預算；needs-nouns
+480	01a28465-18fc-7068-9726-d9d7af371f53	A	operation	resolve 是操作，留言串錨在節點上是條件，豁免成立是效果；needs-nouns
+481	01a28465-18fc-7069-963a-38fccec7360a	A	operation,table	定案權限和發起人種類決定准不准，是 permission；needs-nouns
+482	01a28465-18fc-706a-9c21-fb25f09b308c	B	shape	只在說豁免存成 Decision 的哪個種類、不加新資源
+483	01a28465-18fc-706b-b9bd-6b2bfa6093bc	B	shape	Decision 的 binds 有哪些欄位
+484	01a28465-18fc-706c-a51c-3f75602816cf	B	shape	finding 的欄位和位置的寫法；「改 key 不改變」依附在這個形狀上
+485	01a28465-18fc-706d-9505-78793572d519	A	predicate,ref	exists 綁定的 digest 不等於目前的，或 finding 不在目前的清單裡，就失效；needs-nouns
+486	01a28465-18fc-706e-942d-712f45ef8df3	A	operation,property	改說明或 key 的操作，changes 不含行為 digest，豁免的有效性不變；needs-nouns
+487	01a28465-18fc-706f-9a26-38dfb68626af	A	operation,predicate	牽涉的節點數大於 1 且沒有 finding 時拒絕；needs-nouns
+488	01a28465-18fc-7070-b96b-425d90cd5daa	A	predicate	涵蓋 =（沒寫 finding 或 finding 相同）且 digest 相同，有沒有寫用 boolean 表達；needs-nouns
+489	01a28465-18fc-7071-859a-f7578425c154	A	predicate	種類是 accept_as_evidence 推出沒有 finding；needs-nouns
+490	01a28465-18fc-7072-9e77-0092f69d9e25	B	recursion	牽涉的節點是依賴圖的遞移閉包
+491	01a28465-18fc-7073-8c5f-96dcacf871b0	B	recursion	一欄的依賴要沿公式、Predicate、決策表遞移展開
+492	01a28465-18fc-7074-9865-8d672a7bf0e5	B	recursion	整列加上錨點的依賴，同樣是遞移閉包
+493	01a28465-18fc-7075-972f-3874a35c4fc3	A	predicate,ref	集合固定是那個 Scenario 和那份 Lifecycle，forall 加 exists 寫得出來；needs-nouns
+494	01a28465-18fc-7076-be7d-cca6b45fc4f0	B	recursion	Rule 和它的公式、表、性質、錨點的依賴，是遞移閉包
+495	01a28465-18fc-7077-af96-a41cb950e2e5	A	predicate	集合只有那份 Lifecycle，每一筆都等於它；needs-nouns
+496	01a28467-08b4-760d-b8a0-f06930de6429	B	nested-quant,recursion	每個 guard 對「可達的快照」的全部輸入下結論，可達是遞移關係
+497	01a28467-08b4-760e-9b73-85571918607c	A	table	guard 的判定和表有沒有缺口、矛盾，決定是已知矛盾還是未完成；needs-nouns
+498	01a28467-08b4-760f-b404-369d75a8b6d1	A	predicate	表本身的診斷成立時不回報可達快照上的診斷；needs-nouns
+499	01a28467-08b4-7610-bacd-5adafa69640c	A	table	可達組合算不出來時，檢查狀態是沒有完成、缺口範圍用宣告的狀態；needs-nouns
+500	01a28467-08b4-7611-a305-33b638231b40	B	nested-quant	直積要說「A 的每一個和 B 的每一個都有一筆」
+501	01a28467-08b4-7612-b17a-30af2afb1f38	D		範圍說明：guard 抽象放在哪一層、哪些格式不動，是架構分工
+502	01a28467-08b4-7613-ac3e-e139c635aa50	B	independence	原本的分析結果不受 guard 抽象影響，那個結果沒有被建模
+503	01a28467-08b4-7614-a3ef-8bd319f42d4c	A	table	原本推翻、guard 之下走不到時，等級是資訊，附不附假設是 boolean 輸出；needs-nouns
+504	01a28467-08b4-7615-9ce8-789110e5ed18	P	emit	分級寫得成表；附上反例那一組的代表值是輸出內容
+505	01a28467-08b4-7616-b302-08e09b3cb64b	A	table	guard 之下走不到時狀態算未完成、路徑保留並標記；needs-nouns
+506	01a28467-08b4-7617-a526-de5fd833a079	B	emit	結果要附的假設說明
+507	01a28467-08b4-7618-92c9-71c5c7e68cde	B	emit	每一項結果要附的固定說明
+508	01a28467-08b4-7619-95d9-6eb2792b2ba4	A	formula	兩個上限的預設值是常數公式
+509	01a28467-08b4-761a-9706-3782d3bf4d81	P	emit	超過上限就回報沒有完成寫得出來；訊息要寫出設定名稱、查了幾組是輸出內容
+510	01a28467-08b4-761b-a9fe-ca65b7523005	A	table,predicate	表不能分析，或 forall 每一組都不可能，就是沒有完成；needs-nouns
+511	01a28467-08b4-761c-95cc-ea7267fabc51	A	predicate,ref	每一欄：讀自己的狀態就不是變數，否則變數等於來源；needs-nouns
+512	01a28467-08b4-761d-91e1-2075f900fdf0	B	nested-quant	每一類都有一個代表值、同一類的值落在同樣的區域，要兩層量詞
+513	01a28467-08b4-761e-a8b5-058d65191aeb	P	flow-data	區域種類決定邊存不存在是決策表；整條路徑上值不變寫不出來
+514	01a28467-08b4-761f-a5df-4f09cefb1179	A	predicate	exists 一張不讀自己狀態、落在不可能區域的表，就不算那一組；needs-nouns
+515	01a28467-08b4-7620-8ee8-44f3f00305d8	A	predicate	exists 一組不成立就不成立；needs-nouns
+516	01a28467-08b4-7621-aff0-5f0b2a6b1926	A	predicate	exists 一組成立就成立，巢狀 defs 照原本的結果；needs-nouns
+517	01a28467-08b4-7622-b2f6-ae3314c5fad4	A	predicate	可用 = 原本可用且邊沒被拿掉；deadEnd = 不是終點且 forall 出口都被拿掉；needs-nouns
+518	01a28467-08b4-7623-9a50-52cf91d60cb9	A	table	謂詞選 member 時取 member 自己的結論，選根時取 guard 之下的結論；needs-nouns
+519	01a28467-08b4-7624-8fee-8d2e1883326e	A	predicate	覆蓋的失敗等於 guard 之下的結論不成立；needs-nouns
+520	01a28467-08b4-7625-9a92-c24a8b9efbba	B	emit	寫入的回應包含哪一種分析
+521	01a28467-08b4-7626-a6b6-c074fdffce63	P	emit	標成 unreachableUnderGuards 的條件是 Predicate；交接附假設和結論是輸出內容
+522	01a28467-08b4-7627-9e43-298a8e88cc88	B	recursion	牽涉的節點加上決策表和它們的依賴，是遞移閉包
+523	01a28467-08b4-7639-a3ba-473366b96578	C	ui	Lifecycle 檢視有哪些圖和表；另外說了不儲存
+524	01a28467-08b4-763a-b97c-00e3fbdab3d3	D		範圍說明：狀態 × 操作表的權威歸屬
+525	01a28467-08b4-763b-a62f-705d98042dc3	A	operation,predicate	沒有答案的格子產生未完成的診斷，forall 格子；needs-nouns
+526	01a28467-08b4-763c-afb4-f9cc34cf9cde	D		流程約定：權限類的表用決策表寫，是建模方法
+527	01a28467-08b4-763d-bfb7-b5f0a7c7379a	B	shape	衍生 Scenario 不儲存，只在說存放
+528	01a28467-08b4-763e-bf30-5f9314a5dcd8	B	nested-quant,recursion	每個事件的每個不同效果各一個案例，而且是最短路徑
+529	01a28467-08b4-763f-982a-f43c74c021a5	B	flow-data,emit	Given、When、Then 的內容來自路徑每一步之後的狀態
+530	01a28467-08b4-7640-88fe-abbb52f6f2c7	P	emit	沒有改變狀態的條件寫得出來；Then 列出哪些敘述是輸出內容
+531	01a28467-08b4-7641-b6f8-9972d660661b	P	text-op,order	案例數大於 1 的條件寫得出來；標題拼接和第 k 個寫不出來
+532	01a28467-08b4-7642-abd9-9030bd4f351e	B	text-op,flow-data	tag 的拼接和路徑的同一性
+533	01a28467-08b4-7643-97d0-c2f2605bcf5d	B	text-op	摘要的位元組編碼
+534	01a28467-08b4-7644-ad93-dcfd4dae5097	B	text-op	空路徑的摘要輸入怎麼組
+535	01a28467-08b4-7645-be1e-88be1202f85f	P	order	改 key 的操作不改路徑摘要寫得出來；案例先後跟著 ID 衍生的名稱寫不出來
+536	01a28467-08b4-7646-9c33-4b93772d2237	A	formula,predicate	輸出筆數是 min(n, 1000)，n 大於 1000 時回報截斷；needs-nouns
+537	01a28467-08b4-7647-9ecb-336e502d66cd	B	nested-quant,recursion	每個可達事件都有一條路徑含有它，可達是遞移關係
+538	01a28467-08b4-7648-a350-f99b07873805	B	flow-data	從初始狀態照事件序列一步步重放
+539	01a28467-08b4-7649-9c00-d445c9ba36e6	A	operation	重放走不通時結果是已知矛盾；needs-nouns
+540	01a28476-2dec-710e-9bec-1256f5d73945	A	operation	重放超過預算時結果是沒有完成；needs-nouns
+541	01a28467-08b4-764a-8426-3a07cdda3fd1	A	operation,ref	指到不存在的報 error，已軟刪除的只警告；needs-nouns
+542	01a28467-08b4-764b-b42f-4b2df8d2eaa6	A	operation,predicate	事件筆數是 0 時拒絕；needs-nouns
+543	01a28467-08b4-764c-a484-cfe5518560cd	B	shape,emit	存 ID、輸出帶 { id, key }、狀態用路徑字串，都是形狀
+544	01a28467-08b4-764d-9dd9-50de7d5a82f6	A	operation,predicate	exists 一個事件的 key 或 ID 等於輸入就接受；needs-nouns
+545	01a28467-08b4-764e-ab44-6dd58859bd7b	B	order	輸出照 ID 衍生的名稱排序
+546	01a28471-820a-77a2-853d-d182c7811d02	B	shape	一條 Rule 最多放一張表，是欄位的形狀
+547	01a28471-820a-77a3-a8ea-13eb5a64c418	A	operation,predicate	有決策表、沒有 statement 時拒絕；兩者不一致由人 review，是流程約定；needs-nouns
+548	01a28471-820a-77a4-9059-9264ece0ce23	B	shape	存哪一種格式、什麼時候編譯
+549	01a284ff-c531-7486-b77b-dda83800da56	B	emit	診斷要寫哪一種識別
+550	01a28471-820a-77a5-b806-1ba313bc8ec7	A	predicate	hit policy 是三個值的 enum；needs-nouns
+551	01a28471-820a-77a6-b805-5c3b9238730b	A	predicate	命中 = forall 有寫的欄都成立，沒寫時空清單成立；needs-nouns
+552	01a28471-820a-77a9-95b2-de33490ae4a2	B	order	看規則的順序決定結果，還要比較換順序之後的結果
+553	01a28471-820a-77aa-bef9-603b189a470a	A	table,predicate	超出範圍或 exists 命中的不可能組合時是值域之外，列出的就是命中的那幾筆；needs-nouns
+554	01a28471-820a-77ab-834c-c5a24be5ad52	D		範圍說明：權限類的表只問准不准
+555	01a28471-820a-77ac-95ca-1cf76995a0ae	B	emit	匯出和交接的內容放哪些東西
+556	01a28472-362b-746b-afc9-31d7015018f8	B	shape	決策表有哪些欄位
+557	01a28472-362b-746c-ab0b-216da56f70ee	B	shape	輸入欄只存指向定義的引用
+558	01a28472-362b-746d-8893-33170868cf51	P	shape	來源種類對到哪一種值域寫得成表；「值域」本身（一組允許的值、可以無限大）沒有型別可放
+559	01a28472-362b-746e-936f-294d04883296	B	shape	輸入欄的引用怎麼存
+560	01a28472-362b-746f-aa83-2355bf878bf3	B	shape	輸出有哪些欄位、key 的範圍
+561	01a28472-362b-7470-a663-d9903beafc1d	B	shape	輸出值存 ID、MCP 寫值
+562	01a28472-362b-7471-afb8-521a290cb1ec	B	shape,order	規則有哪些欄位、保存寫入的順序
+563	01a28472-362b-7472-996a-69b35342a31c	B	shape	不可能的組合有哪些欄位
+564	01a28472-362b-7473-abbd-57bbf04534e5	P	case	沒帶 id 時沿用 key 相同那一個的 ID，用 exists 寫得出來；不分大小寫的比較寫不出來
+565	01a28472-362b-7474-9515-0507339301eb	B	shape	儲存格各種值的寫法
+566	01a28472-362b-7475-8218-7cf8bec81a17	P	shape	值落在區間裡是 Predicate；區間怎麼寫是形狀
+567	01a28472-362b-7476-9fdd-f17325cac6f7	A	formula,table	型別和 scale 決定間隔，scale 用表列舉；needs-nouns
+568	01a28472-362b-7477-9afe-4081a7dc4291	A	predicate,property	儲存格的部分在範圍外、值在範圍內，推出那個部分不成立；needs-nouns
+569	01a28472-362b-7478-b3ff-bf97d40e918a	B	shape	選填的欄位指自己表裡的規則
+570	01a284ff-c531-7488-994f-dd883a75ddf1	B	shape,case	存 ID、用 key 或 ID 寫，比對不分大小寫
+571	01a28472-362b-7479-9cf8-0881bfd61379	A	operation,predicate	沒有表，或 exists 找不到那條規則時拒絕；needs-nouns
+572	01a28472-362b-747a-b9df-77c215e1984c	A	operation	只改這個欄位的操作，changes 不含 digest、受影響和過期；needs-nouns
+573	01a28472-f081-7570-bd30-3625037ea63e	P	open-set	欄位集合包含於認得的欄位、必填欄位都在、清單不是空的；needs-nouns
+574	01a28472-f081-7571-819c-cc2fc9563748	P	text-op,case	ID 重複和拒絕寫得出來；ID、key 的樣式和不分大小寫寫不出來
+575	01a28472-f081-7572-97b8-7d2df3906cf5	A	operation,predicate	來源的種類不對，或同一個來源的欄數大於 1 時拒絕；needs-nouns
+576	01a28472-f081-7573-9272-95f0d04f13e5	P	case	有一欄用名稱寫、顯示名稱相同時拒絕；不分大小寫的比較寫不出來
+577	01a28472-f081-7574-b3a3-9cc13ff5b04c	P	case,flow-data	撞名時寫 ID 的條件寫得出來；不分大小寫和讀出再寫回寫不出來
+578	01a284ff-c531-7489-b6e4-ed18fb35b422	A	operation	改名或同步之後撞名，結果不含診斷；needs-nouns
+579	01a28472-f081-7575-9318-8180cf2c1dd5	P	open-set	when 的欄和 then 的 key 對表的欄和輸出比集合，理由不能空；needs-nouns
+580	01a28472-f081-7576-b4c8-ad307a6f49cf	A	operation,predicate	同邊兩個、兩邊都沒有、下界大於上界、聯集筆數 0 時拒絕；needs-nouns
+581	01a28472-f081-7578-a771-f2599f217680	A	operation,predicate	不是三種之一，或輸出不在這張表時拒絕；needs-nouns
+582	01a28472-f081-7579-8d5b-d4b88ee492e7	P	text-op	輸出不在這張表時拒絕寫得出來；ID 格式寫不出來
+583	01a28472-f081-757a-8b4d-dd957110e937	A	operation,predicate	enum 值不在清單、數值超出型別時拒絕；needs-nouns
+584	01a28472-f081-757b-879e-7f8c747b6cdb	A	operation,formula	筆數和上限比較，超過就拒絕；needs-nouns
+585	01a28472-f081-757c-8e7a-4476fde4f235	A	operation,formula	大小是筆數的加總加上固定的預留，超過上限就拒絕；needs-nouns
+586	01a28472-f081-757d-b87c-70f003318f97	A	operation,table	型別超過預留、工作量用完時，寫入成功、檢查沒有完成；needs-nouns
+587	01a28472-f081-757e-b833-70d173400d7a	A	property	寫入檢查和 validate 都通過推出引擎的定義條件成立；needs-nouns
+588	01a28472-f081-757f-bb7c-90867f1a052f	A	operation,ref	來源不存在或種類不對時，寫入成功、validate 報 error；needs-nouns
+589	01a28472-f081-7580-a28f-f341eb71ac06	A	operation,predicate,ref	值不在來源裡、種類不合或不在格點上時，validate 報 error；needs-nouns
+590	01a28472-f081-7581-8d30-53ad310abc56	A	operation,ref	來源已軟刪除時只報 warning；needs-nouns
+591	01a28473-e032-7101-911c-0687b33a3852	B	nested-quant,emit	要列出全部的缺口、重疊、矛盾，每一種都是對全部輸入和規則下結論
+592	01a28473-e032-7102-8313-731d9dd261d3	B	nested-quant,emit	結果是區域而且完整，要說每個有問題的輸入都在某個區域裡
+593	01a28473-e032-7103-9aea-8189550947c1	A	predicate,property	一組輸入在不可能的組合裡時，不是缺口、重疊或矛盾；needs-nouns
+594	01a28473-e032-7104-b2c1-f88ca1d1e57a	A	table,predicate	命中兩條以上時，依 forall 輸出是否相同分成重疊和矛盾；needs-nouns
+595	01a28473-e032-7105-afff-d3c6abb2d72b	B	nested-quant,order	「從來不是第一條」要對全部輸入和排在前面的規則下結論；只有「first 沒有矛盾」這半句寫得出來
+596	01a28473-e032-7106-ba5f-fd42752ac331	A	predicate	決定結果的那組規則 forall 輸出相同，否則是矛盾；needs-nouns
+597	01a28473-e032-7107-bf5a-c0e482babc85	A	operation	有診斷時寫入和 merge 的結果照樣成功；needs-nouns
+598	01a28473-e032-7108-a7fe-622e99780f74	A	predicate,lifecycle	回報 = 是缺口而且狀態組合可達；needs-nouns
+599	01a28473-e032-7109-9dec-abd44af04be0	A	table	超過預算時方法是 solver，找到的每一筆都有見證；needs-nouns
+600	01a28473-e032-710a-a553-15a35c700c4b	A	table	改用 solver 時每一種診斷是照列、沒算完或沒有檢查；needs-nouns
+601	01a28473-e032-710b-8ac3-f4bb5e9f45f0	A	table	solver 也超過預算時狀態是沒有完成，已有的區域標明不完整；needs-nouns
+602	01a28473-e032-710c-8b67-ca99b57f3a78	A	table	solver 的結果和有沒有超過預算，決定算不算通過；needs-nouns
+603	01a28473-e032-710d-9be9-cadb7bf25787	B	independence	檢查結果不讀其他 Rule 的表
+604	01a28473-e032-710f-b7d0-ba9661f102ce	P	shape	輸出值在 guard 的值裡就產生事件是集合的 contains；guard 有哪些欄位是形狀
+605	01a28473-e032-7110-bd14-e67e713bc839	B	shape	guard 存什麼、放在哪裡
+606	01a28473-e032-7111-a311-8e41f13d3889	A	predicate,set	不是缺口的輸入，值的集合相同的組剛好一個；needs-nouns
+607	01a28473-e032-7112-8296-f827c1f9cef1	A	table,set	subset 是產生、交集空的是不產生、其他兩邊都不算；needs-nouns
+608	01a28473-e032-7113-bec5-51611686ce8e	B	nested-quant	每個條件事件至少有一組輸入產生、一組不產生
+609	01a284fa-7287-7167-8306-0b03cbf655ea	C	ui	草圖是 stage 為 exploration 的 View，和正式 View 共用畫布和播放器
+610	01a284fa-7287-7168-b4aa-8c784050df5d	A	operation,lifecycle	丟棄走到已軟刪除，復原走回來；needs-nouns
+611	01a284fa-7287-7169-a1a2-a6136d83fab4	A	predicate	畫面和工具有沒有 = UI 模組有沒有啟用；needs-nouns
+612	01a284fa-7287-716a-9b98-6e279bb88bcf	A	operation,table	寫入草圖的 permission：只有 Agent 准；needs-nouns
+613	01a284fa-7287-716b-bd46-97f715c0fe37	C	ui	草圖 widget 的種類和命名空間
+614	01a284fa-7287-716c-97a6-15641daa74c6	C	ui	草圖 widget 怎麼渲染
+615	01a284fa-7287-716d-96ca-854cb21c255c	A	predicate	可以用 = 是草圖 widget，或符合 G1；沒有 Design System 也成立；needs-nouns
+616	01a284fa-7287-716e-83df-3179bf2c0c8c	C	ui	備註放在 widget 的 meta
+617	01a284fa-7287-716f-acae-ddc02c0a1573	A	operation,ref	沒有指定 Partition 時，建立的效果是 default；needs-nouns
+618	01a284fa-7287-7170-98e3-a2c9ea619c0d	A	operation,lifecycle	改 Partition 的條件是還沒轉正；needs-nouns
+619	01a284fa-7287-7171-b4c1-bba1c06d8364	C	ui	草圖的 Variant 和樹狀結構
+620	01a284fa-7287-7172-b309-a20769def704	C	ui	widget 的事件和 Flow 轉場
+621	01a284fa-7287-7173-a59f-350d7ee5f98d	C	ui	Flow 連到草圖和正式 View
+622	01a284fa-7287-7174-a701-c5ec139bacbb	P	shape	建立之後 forall widget 都有配發的 ID 寫得出來；簡化的樹是輸入的形狀
+623	01a284fa-7287-7175-895f-b4660d8ac776	A	predicate	需要 i18n key = 是正式 View 而且啟用 i18n 模組；needs-nouns
+624	01a284fa-7287-7176-82d2-8904c600ed79	A	operation	revision 不符時失敗、什麼都不改寫得出來；整批原子套用寫不出來（合併時改：全改或全不改是操作結果本來的意思）
+625	01a284fa-7287-7177-987d-aa6228a02969	C	ui	草圖板把同主題的草圖並排
+626	01a284fa-7287-7178-a913-0d869bc7ac89	A	lifecycle	留言串只有開啟和解決兩個狀態
+627	01a284fa-7287-7179-ae86-6aedf936565b	D		實測：約 1 秒是效能目標，不是驗收門檻
+628	01a284fa-7287-717a-b970-0617e562d4e0	D		範圍說明：不提供自由手繪，手繪稿用圖片 Asset
+629	01a284fa-7287-717b-bd92-12f34d80bca2	A	operation,formula	預設核准數是 0，核准數夠、有權限、其他限制通過才能 merge；needs-nouns
+630	01a284fa-7287-717c-9bf1-53a4148520cc	A	operation	操作和 stage 的改變寫得出來；同一個交易全部生效或全部不生效寫不出來（合併時改：全改或全不改是操作結果本來的意思）
+631	01a284fa-7287-717d-8f3f-fdcf8d09d658	A	operation,ref	changes 沒列 ID 就是不變，留言串的 ref 仍指得到；needs-nouns
+632	01a284fa-7287-717e-bdc8-beb2e164095c	A	operation,ref	轉正後 widget 屬於草圖所屬 Partition的 Design System；needs-nouns
+633	01a284fa-7287-717f-a94e-39e82d3a292d	P	list-edit	啟用模組的條件和目標字典寫得出來；把抽出的 key 新增進字典這個清單，effect 寫不出來
+634	01a284fa-7287-7181-bce1-b96063f7d35c	A	operation,predicate	完整性失敗回拒絕，不完整仍成功、只設診斷，merge 時擋；needs-nouns
+635	01a284fa-7287-7182-9842-816e94fb78f3	A	operation,predicate	寫入不擋、merge 的條件用 forall 要求沒有草圖 widget；needs-nouns
+636	01a284fa-7287-7185-9de4-352335eb4ebc	A	operation,ref	ID、名稱、父節點不在 changes；單一覆寫的屬性不在 catalog 就設診斷；needs-nouns
+637	01a284fa-7287-7186-98e6-43ad30423f8e	A	operation,ref	步驟的 ref 不變；單一轉場的事件不在 catalog 就設診斷；needs-nouns
+638	01a284fa-7287-7187-8799-2b38e229d70d	A	operation,ref	刪 widget 不改留言串，錨點狀態變成已移除；顯示的部分屬 ui；needs-nouns
+639	01a284fa-7287-7189-b0d0-c76892147c23	A	operation,ref	effect 用 map 把同一個草圖板的其他版本設成軟刪除；needs-nouns
+640	01a284fa-7287-718a-a2b1-cffb3c67e09e	A	lifecycle,predicate	權威由變更集是不是已 merge 決定；人審查的部分不是邏輯；needs-nouns
+641	01a284fa-7287-718b-81c9-6de6c3135b9c	A	predicate,table	轉正了草圖就套用正式 UI 分類的核准規則；needs-nouns
+642	01a284fa-7287-718c-ad6c-c4e98e7e6414	D		範圍說明：第一版不提供退回草圖
+643	01a28650-37f7-70d2-96dc-ad645c82b552	B	shape	套件由哪些部分組成
+644	01a28650-37f7-70d3-919f-c922dfed3d75	D		範圍說明：specdesk 不撰寫、不建置 Design System
+645	01a28650-37f7-70d4-b846-e8e29a0d8ab3	A	operation,table	誰、經過哪個管道可以匯入，是有限的組合；needs-nouns
+646	01a28650-37f7-70d5-9474-c2856ee3ebe7	B	shape	套件的檔案格式和 manifest 的位置
+647	01a28650-37f7-70d6-968e-aca6418dc2bc	B	shape	名稱和版本號存在 package.json，manifest 不重複
+648	01a28650-37f7-70d7-bbce-c1f646b2d4a0	B	emit,shape	檔案分開放，回應要帶正確的 content type
+649	01a28650-37f7-70d8-8912-93711a84b8c1	B	shape	export interface 要有哪些內容
+650	01a28686-1d42-7469-9f7e-1a41eb04534f	A	operation,predicate	major 不在支援範圍就不載入；needs-nouns
+651	01a28650-37f7-70d9-ade9-976b084082d3	B	shape	來源紀錄有哪些欄位、哪個選填
+652	01a28650-37f7-70da-938e-e8a4df981cb2	B	shape	catalog 每種 widget 有哪些欄位和 schema 的版本
+653	01a28650-37f7-70db-8b5c-fa094398056e	B	shape	catalog 裡內部互動的事件宣告；引用時的檢查寫在 744
+654	01a28650-37f7-70dc-a3f0-905e0877a650	B	shape	tokens 和主題的檔案格式
+655	01a28650-37f7-70dd-a094-d4ad5558bbb7	D		流程約定：DESIGN.md 的撰寫內容
+656	01a28650-37f7-70de-90dc-082015034db0	B	shape	套件不放哪些種類的內容
+657	01a28650-37f7-70df-afb6-21e822775124	A	predicate	forall 每次載入的來源只能是套件或預覽資源路徑；needs-nouns
+658	01a28650-37f7-70e0-80cc-f4607d6f066e	B	shape,emit	哪些相依標成 external、import map 要提供哪些
+659	01a28650-37f7-70e1-9661-cb0b69d8b253	P	shape	根節點的類型是內建 View widget 寫得出來；套件只提供根層級樣式是介面形狀
+660	01a28650-37f7-70e2-832a-35a9ad1f7db3	B	shape	套件入口輸出哪些東西、由誰組成 System
+661	01a28650-37f7-70e3-836c-2126aa0bc973	B	independence	相同的渲染情境每次擷取結果一樣，渲染結果沒有建模
+662	01a28650-37f7-70e4-8d59-08d3e83b4a5b	C	ui	根元素的屬性關掉動畫
+663	01a28650-37f7-70e5-a7cc-e31589f4404d	B	shape,emit	交給 renderer 的資料有哪些欄位
+664	01a28650-37f7-70e6-8ccf-8c4abe493f85	B	shape	manifest 宣告選用能力的欄位
+665	01a28650-37f7-70e7-9638-dc87005b6fb2	D		範圍說明：套件內建文字由套件自己負責
+666	01a28650-37f7-70e8-a5c4-849e02ca810e	C	ui	瀏覽套件的畫面要呈現哪些內容
+667	01a28650-37f7-70e9-b76b-f28cb24dd3b2	B	shape	manifest 的選填欄位
+668	01a28650-37f7-70ea-a0a2-33a63a29f269	D		範圍說明：不提供複製元件的指令
+669	01a28650-37f7-70eb-833d-9e6ea228ab2f	D		文件：要提供的說明文件和 skill
+670	01a28650-37f7-70ec-aab7-241fc2aa93f5	B	side-effect	讀取時不執行上傳的程式碼、不載入套件
+671	01a28650-37f7-70ed-a46a-3656ccfa7a35	P	side-effect	symlink、路徑、大小、數量的拒絕條件寫得出來；不執行 npm 腳本寫不出來
+672	01a28650-37f7-70ee-8663-22c77e8aec99	A	predicate,ref	各項檢查結果的 and，欄位指到 schema 用 ref；格式檢查本身當成 boolean；needs-nouns
+673	01a28650-37f7-70ef-902d-61789d75cf6b	A	operation,predicate	檢查沒過仍存入，G1 的 Predicate 不成立；needs-nouns
+674	01a28650-37f7-70f0-857a-ba66aa3cb849	A	operation,predicate	提供的版本不在範圍就不載入；版本範圍的語法要先拆成數值；needs-nouns
+675	01a28650-37f7-70f1-9fca-fdae8f35d7c3	A	operation,predicate	逐個類型比兩邊有沒有，不一致就載入失敗、G1 不成立；needs-nouns
+676	01a28650-37f7-70f2-bc48-b11d03ffaf12	P	independence	每份範例都渲染成功用 forall 寫得出來；上傳時不檢查、檢查在哪裡跑寫不出來
+677	01a28650-37f7-70f5-9130-7f215b514994	B	shape	資源有內部 ID 和目前版本的欄位
+678	01a28650-37f7-70f6-a1ac-6c271c55ab07	A	operation	已經有 Design System 時再建立仍成功；needs-nouns
+679	01a28650-37f7-70f7-b038-6e39f505844e	A	predicate,ref	單一 Partition的指定筆數不超過 1，不限制被幾個 Partition指定；needs-nouns
+680	01a28650-37f7-70f8-8ec6-3e7c82f21e33	B	digest	版本的身分由內容的 hash 算出，內容到 hash 的對應寫不出來
+681	01a28650-37f7-70f9-aca9-898e05ae576e	P	shape	隨變更集 merge 生效寫得出來；套件檔存在 Workspace 是存放位置
+682	01a28650-37f7-70fa-98c2-51aa3910635d	P	digest	hash 不符的條件可以當文字比；由內容算出 hash 寫不出來
+683	01a28650-37f7-70fb-81f6-314da155ab8f	A	operation,ref	單一版本在切換後沒有任何 Design System 引用就刪掉；needs-nouns
+684	01a28650-37f7-70fc-baea-6685b63d3b1f	A	operation,formula	大小超過上限就警告；needs-nouns
+685	01a28650-37f7-70fd-8980-0fabc95a86e2	A	operation,lifecycle	merge 的 effect 才改目前版本，之前維持原值；needs-nouns
+686	01a28650-37f7-70fe-846d-00b1e335bb72	P	emit	單一項目的新增、刪除、改變可以用決策表判斷；差異清單的內容寫不出來
+687	01a28650-37f7-7100-88fe-d44ac6143c97	A	table,predicate	單一 widget 照新增、刪除、props 改變決定要不要標；needs-nouns
+688	01a28650-37f7-7101-9118-eae1461b2553	A	operation,ref	單一 View 用到的類型不在新 catalog 就違反 G1、擋 merge；needs-nouns
+689	01a28650-37f7-7102-aefc-0cea4796c1b4	A	predicate,ref	選出的每個 viewport、主題都要是 Design System 支援的；needs-nouns
+690	01a28650-37f7-7103-891f-f514e8beadc1	A	predicate	新版本不在 manifest 宣告的範圍就列為受影響；needs-nouns
+691	01a28650-37f7-7104-8749-7531d34b08f4	A	predicate	每次執行的環境只能是預覽 iframe 或 headless Chromium；needs-nouns
+692	01a28650-37f7-7105-9c69-f8e755a0ec51	B	emit	iframe 要帶的 sandbox 屬性，以及它帶來的隔離
+693	01a28650-37f7-7106-a12f-fc07070a174b	B	emit	HTTP 回應要帶的 CSP
+694	01a28650-37f7-7107-8457-c1c0f038b881	P	emit	資源種類和來源能不能載入可以用決策表；CSP header 的內容寫不出來
+695	01a28650-37f7-7108-8d85-2fcc98478f0d	A	operation,time	now 小於到期時間才給資源，params 不含 cookie；needs-nouns
+696	01a28650-37f7-7109-b8f2-52d175e9bf1f	A	operation	Origin 等於 null 就拒絕；needs-nouns
+697	01a28650-37f7-710a-8243-7f8bb787d1bf	A	operation,predicate	來源、格式、大小都通過才接受；needs-nouns
+698	01a28650-37f7-710b-b77f-7722004eca6a	A	operation,predicate	訊息種類在定義的 enum 裡才接受；清單 RFC 只舉例；needs-nouns
+699	01a28650-37f7-710c-9162-0a34dce38b91	P	side-effect	每種用途的執行環境寫得出來；真的載入同一份文件寫不出來
+700	01a28650-37f7-710d-8add-351b5e836f39	P	side-effect	預覽資源路徑以外的請求擋掉寫得出來；獨立的 context、不帶憑證寫不出來
+701	01a28650-37f8-70a6-a364-2bdaa0dab550	P	emit	哪份字典、哪些範例資料屬於這個 View 寫得出來；輸出只含這些寫不出來
+702	01a28650-37f8-70a7-b093-2d03cb66551e	D		文件：部署文件要寫的內容，由人審查
+703	01a28667-ae25-7522-bb30-8e187b1c717b	B	shape	節點的欄位和巢狀的存法
+704	01a28667-ae25-7523-a7f4-3ff7b6f0563e	B	shape	草圖和正式 View 用同一種格式
+705	01a28667-ae25-7524-80da-9160263ff606	B	shape	ID 的格式和存放位置
+706	01a28667-ae25-7525-96af-882540e8e138	A	predicate,ref	同一個 View 裡 key 相同的筆數不超過 1；needs-nouns
+707	01a28667-ae25-7526-aecc-039cef504880	A	operation,ref	改 key 的 changes 不含引用方；needs-nouns
+708	01a28667-ae25-7527-a021-7ec5a1ad7696	B	shape	引用的欄位存 Widget ID
+709	01a28667-ae25-7528-a9ea-b8a886e6c4b1	B	shape	修改操作的輸入形狀，不收整棵樹
+710	01a28667-ae25-7529-a9b6-6e21ff06fb53	A	operation	expectedRevision 的比對寫得出來；整批原子套用寫不出來（合併時改：全改或全不改是操作結果本來的意思）
+711	01a28667-ae25-752a-948e-3a88657ac662	A	operation,ref	寫入後存的 ID 對到輸入的 ID 或 key，用操作後的 invariant 檢查；needs-nouns
+712	01a28667-ae25-752b-9527-d8664a88775b	P	side-effect	依 catalog 驗證寫得出來；不執行套件程式碼寫不出來
+713	01a28667-ae25-752c-96fd-e35f3116a074	A	predicate,ref	View 的 Partition ref 要指到存在的一筆；needs-nouns
+714	01a28667-ae25-752d-b536-5a8e823fad81	A	predicate	formal 必須符合 G1，核准狀態是另一個名詞；needs-nouns
+715	01a28667-ae25-752e-95c0-dd88dd6b38a2	A	operation,table	誰可以建立或轉成 formal，人和 Agent 都允許；needs-nouns
+716	01a28667-ae25-752f-8418-2b9a8a90bdba	A	lifecycle,predicate	權威由變更集 merge 決定，View 沒有核准狀態；needs-nouns
+717	01a28667-ae25-7530-8324-8e6622324504	B	shape	View Spec 有哪些欄位
+718	01a28667-ae25-7531-961e-af90718470cb	A	predicate,ref	目標的種類只能是 Rule 或 Feature，而且要存在；needs-nouns
+719	01a28667-ae25-7532-839c-971d16949e1c	A	predicate,ref	限定的 Variant、widget 要屬於這個 View；needs-nouns
+720	01a28667-ae25-7533-a8a6-afd24908ba18	A	predicate,ref	View 屬於某個 Feature 分組，由 realizes 用 exists 推出；needs-nouns
+721	01a28667-ae25-7534-86e1-f10c7d959f5b	B	shape	behavior 有哪些欄位；只講一件事是撰寫約定
+722	01a28667-ae25-7535-b7d6-8b1463eee298	A	predicate,ref	widgets、variants 指到存在的對象，事件屬於那個 widget；needs-nouns
+723	01a28667-ae25-7536-8e35-2b491551838a	A	operation,ref	elaborates 的 Rule 用 exists 檢查在同一個 View 的 realizes 裡；needs-nouns
+724	01a28667-ae25-7537-8eb4-c0aacb46cab6	B	emit	交接的內容不含 notes
+725	01a28667-ae25-7538-9ab2-112bd10a9047	B	shape	i18n 綁定只有一種寫法
+726	01a28667-ae25-753a-a2da-c70e062b0378	B	recursion	組成一棵樹：從根都走得到、沒有循環
+727	01a28667-ae25-753b-9c33-7dcac7be8226	A	predicate,ref	單一 Variant 的父節點筆數不超過 1；needs-nouns
+728	01a28667-ae25-753c-80c0-6003aabaadb4	A	operation,ref	搬移、改名的 changes 不含 ID 和引用方；needs-nouns
+729	01a28667-ae25-753d-a734-e88d9d6ba5ef	P	recursion,text-op	兄弟之間名稱唯一寫得出來；從根開始的路徑文字寫不出來
+730	01a28667-ae25-753e-96d4-69376f03d235	B	shape	Variant 的 description 欄位
+731	01a28667-ae25-753f-a421-72a058b0fb0c	B	recursion	實際狀態從根一路合併下來
+732	01a28667-ae25-7540-b300-fd5026183a47	D		純定義：沒有差異的 Variant 當成分組
+733	01a28667-ae25-7541-852f-0d55f67337a5	A	predicate,ref	Variant 的範例資料 ref 要存在，預覽和證據讀同一個 ref；needs-nouns
+734	01a28667-ae25-7542-a347-3d801eda5123	P	recursion,null	自己有就用自己的寫得出來；沒有時沿祖先往上找寫不出來
+735	01a28667-ae25-7543-8299-2fd0d939dc5e	A	predicate	沒寫或寫要就擷取；沒寫另用 boolean 表示；needs-nouns
+736	01a28667-ae25-7544-9795-694f72ba6caf	B	shape	留言錨點的選填欄位
+737	01a28667-ae25-7545-8ba7-fe4a278634f5	A	predicate,ref	步驟的目標種類、轉場的 widget 和事件都用 ref 檢查；needs-nouns
+738	01a28667-ae25-7546-8bed-eb3427e51e7c	A	predicate,ref	illustrates 的目標只能是存在的 Scenario；needs-nouns
+739	01a28667-ae25-7547-be30-7a871ebbcbfb	A	predicate,ref	realizes 的目標只能是存在的 Rule 或 Feature；needs-nouns
+740	01a28667-ae25-7548-b8c8-b9b8efb3489d	A	predicate,ref	有寫 invokes 時目標要是存在的 API operation；needs-nouns
+741	01a28667-ae25-7549-9fff-0a30b97f6cce	A	predicate,ref	導覽的來源是 View 裡 widget 的事件，目標是存在的 View 或 Variant；needs-nouns
+742	01a28667-ae25-754a-b023-cea22f6536bf	A	predicate,ref	對單一 View 用 exists 從導覽反查；needs-nouns
+743	01a28667-ae25-754b-bbd8-807634691f4b	B	shape	View 內的狀態轉換只有一種寫法：指向同一個 View 的導覽
+744	01a28667-ae25-754c-b5e6-f82574559689	A	operation,ref	引用的事件要用 exists 在 catalog 找得到；needs-nouns
+745	01a28667-ae25-754d-aed4-15603ce980b7	D		流程約定：skill 要教的內容
+746	01a28667-ae25-754e-adbc-519ba089ef9e	B	shape	根 widget 的輸入介面
+747	01a28667-ae25-754f-bc6e-7c45b9256552	C	ui	畫面套用 Variant 的狀態
+748	01a28667-ae25-7550-aea2-33b1d3151c16	C	ui	畫面把 widget 事件轉出來
+749	01a28667-ae25-7551-b094-28575fe8d55e	C	ui	切換渲染情境時不重新載入 iframe
+750	01a28667-ae25-7552-8bcb-9f9353b2c9db	D		流程約定：視覺政策寫在哪份文件
+751	01a28667-ae25-7553-9a37-c43d4290ff3b	D		流程約定：widget 共通語意寫在哪裡
+752	01a28667-ae25-7554-81c2-5141689949ae	D		流程約定：共通行為怎麼拆成 Rule
+753	01a28667-ae25-7555-8f62-77c84516c048	D		流程約定：purpose 的撰寫建議
+754	01a28667-ae25-7556-b501-fa3fa6a5db37	D		純定義：View 的切法
+755	01a28667-ae25-7557-92f8-e085a0c6b3cc	D		流程約定：Variant 和 View 怎麼分
+756	01a28667-ae25-7558-b0a4-eeee8bdd4bfb	D		範圍說明：切法是指引，不強制
+757	01a28667-ae25-755c-a202-7b735b8f077c	A	operation,predicate	有 ui.write 才能觸發，目標是三種之一；needs-nouns
+758	01a28667-ae25-755d-a26d-0c09414ff635	A	operation	擷取的 changes 不含變更集的內容；needs-nouns
+759	01a28667-ae25-755e-b96a-5a6b43147fc2	A	operation,predicate	摘要當成文字名詞，相等就沿用；摘要怎麼算不在這條；needs-nouns
+760	01a28667-ae25-755f-8703-0b79d83a9b0c	B	shape	不另外存翻譯內容
+761	01a28667-ae25-7560-bb96-3212747fc8db	B	shape	證據存在哪裡
+762	01a28667-ae25-7562-b3dd-d082f54d7552	A	predicate	單一渲染輸入改變了就列出；needs-nouns
+763	01a28686-9afb-7683-bfa6-df67cf87daca	A	operation,predicate	沒啟用 UI 模組時啟用 i18n 仍成功；needs-nouns
+764	01a28686-9afb-7684-bbfb-43c5f5499625	A	predicate	沒啟用就沒有字典的畫面和工具；needs-nouns
+765	01a28686-9afb-7685-a43f-97c4012fa48b	D		範圍說明：訊息語法和退回由 renderer 負責
+766	01a28686-9afb-7686-9b83-f6a1f9f8eb46	D		範圍說明：不內嵌也不依賴 x18n
+767	01a28686-9afb-7687-b8df-e3902fccfcfa	A	operation,ref	改顯示名稱的 changes 不含 ID 和引用方；needs-nouns
+768	01a28686-9afb-7688-a6f9-8e921086b379	B	shape	字典宣告的欄位
+769	01a28686-9afb-7689-97e4-54234b733105	B	shape	字典內容是扁平的 key 對文字
+770	01a28686-9afb-768a-95ce-454d71d5e4a0	B	text-op	key 裡的「.」沒有特殊意義，要有文字內容的條件才寫得出反例
+771	01a28686-9afb-768b-8134-c733b9052a9c	B	independence,text-op	寫入結果不受值裡的語法影響，值的內容寫不成條件
+772	01a28686-9afb-768c-bb90-0bc0303e6ae3	A	operation	改 key 和引用方用 map 寫得出來；同一個交易寫不出來（合併時改：全改或全不改是操作結果本來的意思）
+773	01a28686-9afb-768d-a2ea-9f49a93ba7e9	A	operation	改標籤和引用方用 map 寫得出來；原子性寫不出來（合併時改：全改或全不改是操作結果本來的意思）
+774	01a28686-9afb-768e-800d-084b9f3c2a1b	A	operation,lifecycle	字典的修改在 merge 時才生效；needs-nouns
+775	01a28686-9afb-768f-b808-ad48f4dbffbd	A	predicate,ref	單一 Partition的指定筆數不超過 1，不限制被幾個 Partition指定；needs-nouns
+776	01a28686-9afb-7690-b938-098431b259e7	A	predicate,ref	key 用 exists 在所屬 Partition的字典裡找；needs-nouns
+777	01a28686-9afb-7692-bad1-a4a75e7e053d	A	operation	建立 Workspace 時設定的初值是關；needs-nouns
+778	01a28686-9afb-7695-867d-c4a50fd9a6b2	C	ui	只要求顯示覆蓋率；分母 RFC 沒有定，公式還寫不了
+779	01a28686-9afb-7696-9583-39a053ea96bb	C	ui	把收到的事件顯示在 Checks
+780	01a28686-9afb-7697-addc-b9e0f48d2ea4	D		範圍說明：檔案是內部格式，不是對外介面
+781	01a28686-9afb-7698-a4d7-b9b764a2688e	A	operation,table	Agent 可以做的字典操作；needs-nouns
+782	01a28686-9afb-7699-815d-4da52a96f429	P	emit	單筆符不符合限制條件寫得出來；輸出整包寫不出來，可用的參數 RFC 沒有列
+783	01a28686-9afb-769a-b9c7-2adb7995928e	B	emit	輸出原始資料，不轉格式
+784	01a28686-9afb-769b-b958-63e13f245311	P	emit	key 被哪些 View 使用可以用 exists 反查；輸出要附上這份清單寫不出來
