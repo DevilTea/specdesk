@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
+import SpecDataVersions from './SpecDataVersions.vue'
+import SpecPatterns from './SpecPatterns.vue'
 import SpecSection from './SpecSection.vue'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
@@ -156,6 +158,15 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
               </span>
             </dd>
           </template>
+          <!-- 樣式的說明和例子（D497）：不會寫程式的人看這裡 -->
+          <template v-if="definition.patterns?.length">
+            <dt class="text-muted">
+              {{ t('spec.pattern.title') }}
+            </dt>
+            <dd data-spec-definition-patterns>
+              <SpecPatterns :patterns="definition.patterns" />
+            </dd>
+          </template>
           <template v-if="definition.dependencies.unresolved.length">
             <dt class="text-muted">
               {{ t('spec.definitions.unresolved') }}
@@ -168,6 +179,10 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
             </dd>
           </template>
         </dl>
+        <SpecDataVersions
+          v-if="definition.dataVersions"
+          :versions="definition.dataVersions"
+        />
         <ul
           v-if="!props.reading && definition.checks?.length"
           class="space-y-1"
@@ -236,6 +251,16 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
               translate="no"
             >{{ property.key }}</code>
           </p>
+          <div
+            v-if="property.patterns?.length"
+            data-spec-property-patterns
+          >
+            <SpecPatterns :patterns="property.patterns" />
+          </div>
+          <SpecDataVersions
+            v-if="property.dataVersions"
+            :versions="property.dataVersions"
+          />
           <div
             v-for="(check, index) in property.checks ?? []"
             :key="index"

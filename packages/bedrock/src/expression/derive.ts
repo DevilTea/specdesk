@@ -125,6 +125,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			case 'difference':
 				return { ...value, args: [node(value.args[0], mode), node(value.args[1], mode)] }
 			case 'round':
+			case 'foldCase':
 				return { ...value, arg: node(value.arg, mode) }
 			case 'count':
 				if ('arg' in value)
@@ -165,7 +166,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			case 'not':
 				return { op: 'not', args: [predicate(value.args[0], mode)] }
 			case 'isEmpty':
-				return { op: 'isEmpty', args: [node(value.args[0], mode)] }
+			case 'matches':
+				return { ...value, args: [node(value.args[0], mode)] }
 			case 'forall':
 			case 'exists':
 				return { ...value, holds: predicate(value.holds, each(value.list, mode)) }
@@ -195,7 +197,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 		for (const field of Object.keys(entry.set)
 			.sort()) {
 			const target = type.fields[field]! as ExpressionScalarType
-			// 範圍只有數值有。text 的 `maxLength` 不在這裡排除：證明看的輸入只會更多，證得出來的照樣成立，找到的反例由求值器確認。
+			// 範圍只有數值有。text 的 `maxLength`、`pattern` 不在這裡排除：證明看的輸入只會更多，證得出來的照樣成立，找到的反例由求值器確認。
 			if (!isNumericType(target))
 				continue
 			if (target.min !== undefined)

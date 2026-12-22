@@ -937,3 +937,49 @@ describe('the generated JSON Schema', () => {
 			.toMatchObject({ valid: true, schema: { items: { properties: { view: { 'x-bedrock-ref': 'views' } } } } })
 	})
 })
+
+// 空的 list 的 `intersectOver` 是型別上可以放的全部值（D466），不管每一筆的值域化簡成多小。
+describe('the intersection over an empty list in proofs (D466)', () => {
+	const LETTERS = ['A', 'B']
+	const letters = (...values: string[]): ExpressionNode => ({ literal: { type: 'set', values } })
+	const base = { n: { type: { type: 'integer', min: '0', max: '3' } }, rows: { type: { type: 'list', maxItems: 2, fields: { s: { type: 'set', values: LETTERS } } } } } as const
+	const atLeast = (value: string): ExpressionPredicate => ({ op: 'gte', args: [{ noun: 'n' }, integer(value)] })
+	/** 條件一定成立，所以每一筆的值域只剩 A。 */
+	const always = (other: ExpressionNode): ExpressionNode => ({ op: 'if', condition: atLeast('0'), then: letters('A'), else: other })
+
+	it.each<[string, ExpressionNode]>([
+		['literals', always(letters('A', 'B'))],
+		['a field', always(field('s'))],
+		['an operation of sets', { op: 'union', args: [letters('A'), { op: 'difference', args: [letters('A', 'B'), field('s')] }] }],
+		['a formula', always({ formula: 'both' })],
+	])('counts every value of the type when the list is empty: %s', (_, of) => {
+		const count: ExpressionNode = { op: 'count', arg: { op: 'intersectOver', list: 'rows', of } }
+		const handle = define({
+			nouns: base,
+			formulas: { both: { type: { type: 'set', values: LETTERS }, expression: letters('A') }, c: { type: { type: 'integer', max: '1' }, expression: count } },
+			predicates: { few: { predicate: { op: 'lte', args: [count, integer('1')] } } },
+		})
+		const empty = evaluateExpression(handle, { n: '0', rows: [] })
+		expect(empty)
+			.toMatchObject({ formulas: { c: { status: 'failed' } }, predicates: { few: { value: false } } })
+		for (const claim of [{ kind: 'always', predicate: 'few' }, { kind: 'range', formula: 'c' }, { kind: 'defined', formula: 'c' }] as const) {
+			expect(proveExpression(handle, claim), JSON.stringify(claim))
+				.toMatchObject({ status: 'counterexample', inputs: { rows: [] } })
+		}
+		expect(analyzeExpressionRanges(handle))
+			.toMatchObject({ predicates: { few: { mayBeFalse: true } } })
+	})
+
+	it('still proves what holds for every list, the empty one included', () => {
+		const handle = define({ nouns: base, predicates: {
+			two: { predicate: { op: 'lte', args: [{ op: 'count', arg: { op: 'intersectOver', list: 'rows', of: always(field('s')) } }, integer('2')] } },
+			has: { predicate: { op: 'contains', args: [{ op: 'intersectOver', list: 'rows', of: always(field('s')) }, enumValue('A')] } },
+			joined: { predicate: { op: 'lte', args: [{ op: 'count', arg: { op: 'unionOver', list: 'rows', of: always(field('s')) } }, integer('1')] } },
+			onlyB: { predicate: { op: 'lte', args: [{ op: 'count', arg: { op: 'intersectOver', list: 'rows', of: letters('B') } }, integer('1')] } },
+		} })
+		for (const predicate of ['two', 'has', 'joined', 'onlyB']) {
+			expect(proveExpression(handle, predicate), predicate)
+				.toMatchObject({ status: 'proved' })
+		}
+	})
+})

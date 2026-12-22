@@ -13,6 +13,7 @@ import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableF
 import type { StoredDecisionTable } from '../semantic/decision-table'
 import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
 import { readSemanticNodeById, type SemanticNodeView } from '../semantic/reads'
+import { ruleDataVersions, type DataVersions } from '../semantic/text-patterns'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
 import { expandHandoffScope, type ExpandedRole, type HandoffExpansion, type HandoffScopeErrorCode, type HandoffScopeKind } from './expansion'
 import { keepsItem, MATERIAL_FIELDS, normalizeMaterials, selects, type MaterialField, type SpecMaterial } from './materials'
@@ -134,6 +135,8 @@ export type HandoffItem = Readonly<{
 	evidence?: readonly CoverageEvidence[]
 	/** Rule：依據裡最強的層級（D451 第 (6) 點）；沒有依據時沒有。 */
 	strongestLevel?: EvidenceLevel
+	/** Rule：它的公式、Predicate、性質、效果和決策表用到的 Unicode 資料的版本（D500）；沒有用到時沒有。 */
+	dataVersions?: DataVersions
 	/** `detail: 'full'` 才有（{@link handoffItemContent}）。 */
 	content?: HandoffItemContent
 }>
@@ -147,6 +150,8 @@ export type HandoffItemContent = Readonly<{
 	definitions?: SemanticNodeView['definitions']
 	/** Rule：作者撰寫的性質檢查到哪裡（W-03g2）。 */
 	properties?: SemanticNodeView['properties']
+	/** Rule：用到的 Unicode 資料的版本（D500）；例子列的在 `examples` 裡。 */
+	dataVersions?: DataVersions
 	replay?: SemanticNodeView['replay']
 	examples?: SemanticNodeView['examples']
 	/** 名詞：型別的摘要和 JSON Schema。 */
@@ -437,6 +442,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 	const items = expansion.nodes.filter(node => materials === undefined || keepsItem(materials, node)).map((node): HandoffItem => {
 		const row = node.kind === 'rule' ? rows.get(node.id) : undefined
 		const parent = node.kind === 'rule' ? dataOf(node.id)[RULE_PARENT_FIELD] : undefined
+		const dataVersions = node.kind === 'rule' ? ruleDataVersions(indexWorld(index), node.id) : undefined
 		return Object.freeze({
 			ref: node.id,
 			kind: node.kind,
@@ -445,6 +451,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 			summary: summaryOf(node.kind, node.id),
 			uri: uriOf(node.id),
 			...(typeof parent === 'string' ? { parent } : {}),
+			...(dataVersions ? { dataVersions } : {}),
 			...(row ? { coverage: row.status, evidence: row.evidence, ...(row.strongestLevel !== undefined ? { strongestLevel: row.strongestLevel } : {}) } : {}),
 		})
 	})
@@ -572,6 +579,7 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 			...(view.node.stepsText === undefined ? {} : { stepsText: view.node.stepsText }),
 			...(view.definitions === undefined ? {} : { definitions: view.definitions }),
 			...(view.properties === undefined ? {} : { properties: view.properties }),
+			...(view.dataVersions === undefined ? {} : { dataVersions: view.dataVersions }),
 			...(view.replay === undefined ? {} : { replay: view.replay }),
 			...(view.examples === undefined ? {} : { examples: view.examples }),
 			...(view.noun === undefined ? {} : { noun: view.noun }),

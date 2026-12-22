@@ -66,7 +66,7 @@ const money = (value: string): JsonObject => ({ literal: { type: 'money', curren
 /**
  * `fees` 分支多出來的內容，都在訪客登記（Feature x）底下：押金（金額名詞）；手續費的 Rule（Predicate「免收」讀押金，公式「手續費」讀
  * 「免收」）；它的例子表三列，第三列的預期故意寫錯（押金 600 免收，預期卻寫 100），而且門檻 500 的下面那一側（499）沒有例子；訪客證的
- * Rule 是一張只回答管理員的決策表（訪客是缺口）。情境 opens 示範 r2、測操作 openDoor，預期 opened（沒有 Rule 錨定它，算出唯一的成功 opened，通過）。
+ * Rule 是一張只回答管理員的決策表（訪客是缺口）；訪客證編號（有樣式的文字名詞）和讀它的 Rule。情境 opens 示範 r2、測操作 openDoor，預期 opened（沒有 Rule 錨定它，算出唯一的成功 opened，通過）。
  */
 const fees = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'noun', alias: 'tmp:deposit', data: { key: 'deposit', title: '押金', definition: '訪客押的金額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
@@ -82,6 +82,11 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'scenario', alias: 'tmp:opens', data: { title: '管理員開門', when: ['呼叫 {{ref:openDoor}}'], then: ['門打開'], demonstrates: [ids.r2!], examples: { inputs: ['role'], expects: [{ outcome: true }], rows: [
 		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { outcome: 'opened' } },
 	] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:passCode', data: { key: 'passCode', title: '訪客證編號', definition: '印在訪客證上的編號。', type: { type: 'text', pattern: '[A-Z]{2}[0-9]+', maxLength: 10 } } },
+	rule('tmp:typed', feature, '輸入的編號不分大小寫，和訪客證上的相同才放行。', { expression: { predicates: { codeMatches: { title: '編號相同', predicate: { op: 'all', args: [
+		{ op: 'matches', args: [{ noun: 'passCode' }], pattern: 'VT.*' },
+		{ op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'ascii' }, { literal: { type: 'text', value: 'vt01' } }] },
+	] } } }, properties: { foldsTheSame: { title: '換過大小寫的相同', assume: { op: 'matches', args: [{ noun: 'passCode' }], pattern: 'VT[^0-4a-z]+' }, holds: { op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }, { op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }] } } } } }),
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
 ]
 
@@ -779,6 +784,26 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await deposit.locator('[data-spec-noun-values]').count()).toBe(0)
 			expect(await attributes(page, '[data-spec-noun-referenced] [data-spec-noun-reference]', 'data-spec-noun-reference')).toEqual([ids.fee, ids.fees])
 			expect(await deposit.locator(`[data-spec-noun-reference="${ids.fee}"]`).innerText()).toContain('formula or Predicate')
+
+			// 文字的樣式（D497）：寫成一句話，附工具產生的符合和不符合的例子；名詞和用 `matches` 的 Predicate 都有。
+			const code = await openNode(page, ids.passCode!, 'fees')
+			const patterns = code.locator('[data-spec-noun-patterns]')
+			await patterns.waitFor({ timeout: 15_000 })
+			expect((await patterns.locator('[data-spec-pattern-source]').innerText()).trim()).toBe('[A-Z]{2}[0-9]+')
+			expect((await patterns.locator('[data-spec-pattern-text]').innerText()).trim()).toBe('uppercase letter, exactly 2 times, then digit, 1 or more times')
+			for (const value of await texts(page, '[data-spec-noun-patterns] [data-spec-pattern-examples="matching"] code')) expect(value).toMatch(/^[A-Z]{2}[0-9]+$/u)
+			expect(await patterns.locator('[data-spec-pattern-examples="matching"] code').count()).toBeGreaterThan(0)
+			for (const value of await texts(page, '[data-spec-noun-patterns] [data-spec-pattern-examples="failing"] code')) expect(value).not.toMatch(/^[A-Z]{2}[0-9]+$/u)
+			expect(await patterns.locator('[data-spec-pattern-examples="failing"] code').count()).toBeGreaterThan(0)
+			const typed = await openNode(page, ids.typed!, 'fees')
+			await typed.locator('[data-spec-definition-patterns]').waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-definition-patterns] [data-spec-pattern-source]')).toEqual(['VT.*'])
+			expect(await texts(page, '[data-spec-definitions-compare] [data-spec-definition-text]')).toEqual(['編號相同 ⇔ (訪客證編號 matches the pattern /VT.*/ and 訪客證編號 ignoring A–Z case = vt01)'])
+
+			// 性質自己的樣式和用到的 Unicode 資料的版本（D500）；定義只用 `ascii`，沒有版本。
+			expect(await texts(page, '[data-spec-property-patterns] [data-spec-pattern-source]')).toEqual(['VT[^0-4a-z]+'])
+			expect(await texts(page, '[data-spec-property-patterns] [data-spec-pattern-text]')).toEqual(['“VT”, then character other than (lowercase letter or character from “0” to “4”), 1 or more times'])
+			expect(await texts(page, '[data-spec-data-versions]')).toEqual(['Letter case is ignored with the Unicode 17.0.0 data.'])
 
 			// 帶公式和 Predicate 的 Rule：人寫的 statement 和由結構產生的文字並排（D306）；型別、依賴、每個主張驗到哪裡。
 			const fee = await openNode(page, ids.fee!, 'fees')

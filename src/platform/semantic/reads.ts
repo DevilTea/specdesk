@@ -18,6 +18,7 @@ import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examples
 import { ruleExpressionKeyView } from './expression-key-view'
 import { nounView, ruleDefinitionViews, rulePropertyViews, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
 import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
+import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, lifecycleDomainResolver, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
@@ -189,6 +190,8 @@ export type SemanticNodeView = Readonly<{
 	unmarkedNumbers?: readonly UnmarkedNumbers[]
 	/** Rule 才有、而且有作者撰寫的性質時才有（W-03g2，D361）：每個性質檢查到哪裡。 */
 	properties?: readonly PropertyView[]
+	/** Rule 才有：它的公式、Predicate、性質、效果和決策表用到的 Unicode 資料的版本（D500）；沒有用到時沒有。 */
+	dataVersions?: DataVersions
 	/**
 	 * 有決策表的 Rule、而且要求了才有（`decisionTableColumns`；W-03i1）：每個欄的稱呼，順序和 `data.decisionTable.inputs` 相同。`key` 是
 	 * `data.decisionTable` 的 `when` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。
@@ -210,9 +213,9 @@ export type SemanticNodeView = Readonly<{
 	replay?: EventPathReplay
 	/**
 	 * 有例子表的 Scenario 才有（W-03f；24 §1「Scenario 附上每一列的求值結果、位置」）：每一列的求值結果，和 validate 的一致性檢查同一份判斷
-	 * （`examples-check.ts`）。例子表有 validate 的 error 或 Scenario 已刪除時沒有 `rows`。
+	 * （`examples-check.ts`）。例子表有 validate 的 error 或 Scenario 已刪除時沒有 `rows`。`dataVersions` 是這些結果用到的 Unicode 資料的版本（D500）。
 	 */
-	examples?: Readonly<{ rows?: readonly ExampleRowResult[] }>
+	examples?: Readonly<{ rows?: readonly ExampleRowResult[]; dataVersions?: DataVersions }>
 	/**
 	 * 有例子表的 Scenario、而且要求了才有（`examplesColumns`；W-03i2）：每個欄的稱呼，輸入欄在前、預期欄在後。`key` 是 `data.examples` 的
 	 * `values`、`expect` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。
@@ -380,7 +383,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the examples table; it was changed outside specdesk.' })
 			const lifecycles = await exampleLifecycles(source, read.data)
 			const rows = await exampleRowResults(read.data, read.deleted, { world, lifecycles, lifecycleDomains: lifecycleDomainResolver(source), fixture: await exampleFixtures(source, read.data) })
-			exampleResults = 'rows' in rows ? { rows: rows.rows } : {}
+			exampleResults = 'rows' in rows ? rows : {}
 			// 受測的操作（D464、D490）：結果欄和 after 欄的稱呼靠它解析。
 			const operation = operationUnderTest(read.data, id => world.operation(id)).id
 			data[EXAMPLES_FIELD] = examplesKeyView(read.data[EXAMPLES_FIELD], world, lifecycles, operation)
@@ -392,6 +395,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		// 公式和 Predicate、名詞的型別（W-03d）：key 檢視，以及依賴、由結構產生的文字和 JSON Schema。
 		let definitions: readonly DefinitionView[] | undefined
 		let properties: readonly PropertyView[] | undefined
+		let dataVersions: DataVersions | undefined
 		let typed: NounView | undefined
 		let decisionTableColumns: readonly DecisionTableColumnName[] | undefined
 		let decisionTableCheck: DecisionTableCheckView | undefined
@@ -400,6 +404,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas, predicates and decision table; it was changed outside specdesk.' })
+			dataVersions = ruleDataVersions(world, id)
 			if (Object.hasOwn(read.data, 'expression')) {
 				data.expression = ruleExpressionKeyView(read.data.expression, world)
 				// 主張檢查到哪裡（W-03g2）：公式、Predicate 和性質共用這次讀取的抽樣預算。
@@ -465,6 +470,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				...(examplesColumns ? { examplesColumns } : {}),
 				...(definitions ? { definitions } : {}),
 				...(properties ? { properties } : {}),
+				...(dataVersions ? { dataVersions } : {}),
 				...(unmarked.length > 0 ? { unmarkedNumbers: unmarked } : {}),
 				...(decisionTableColumns ? { decisionTableColumns } : {}),
 				...(decisionTableCheck ? { decisionTableCheck } : {}),
