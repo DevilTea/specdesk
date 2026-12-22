@@ -234,17 +234,19 @@ describe('the order of the background and who still wants what (D499)', () => {
 	it('lets other work run while it cuts and queues many claims', async () => {
 		const { index } = await workspace(Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`f${at}`, String(at % 9)])))
 		holdClaims()
-		let turns = 0
-		const timer = setInterval(() => { turns++ }, 0)
-		// 每一步都當成做了很久：時鐘每看一次就前進，一定讓出。
+		// 每一步都當成做了很久：時鐘每看一次就前進，每一步之後都要讓出。
 		let now = 0
 		const clock = vi.spyOn(performance, 'now').mockImplementation(() => now += 20)
-		try { await requestChangeSetClaims('c', index, index) }
+		const yields = vi.spyOn(globalThis, 'setImmediate')
+		try {
+			await requestChangeSetClaims('c', index, index)
+			// 60 條 Rule：找缺的主張、排隊時每條各讓出一次以上。
+			expect(yields.mock.calls.length).toBeGreaterThan(120)
+		}
 		finally {
 			clock.mockRestore()
-			clearInterval(timer)
+			yields.mockRestore()
 		}
-		expect(turns).toBeGreaterThan(20)
 	})
 })
 

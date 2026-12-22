@@ -27,6 +27,7 @@ import type { DatabaseKind } from '../src/platform/database/connection'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { ClaimRunError, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { createAccessGuardHandler } from '../src/server/access/http'
@@ -537,6 +538,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			const made = written.body.aliases as Record<string, string>
 			const [fee, deposit, fees] = [made['tmp:fee']!, made['tmp:deposit']!, made['tmp:fees']!]
 			// 主張沒有結果時（D499）：Rule 和 Feature 的內容照樣回，標明沒有結果，不是沒有問題；下一次讀就算得出來。
+			// 寫入之後在背景算的可能已經有結果、跟著索引留著：等它排完，索引重建，這次讀取才真的拿不到。
+			await getServerRuntime().claims.settled()
+			clearDerivedIndexCache()
 			setClaimExecutor(async () => { throw new ClaimRunError('the check worker stopped') })
 			try {
 				const unchecked = await view(`/nodes/${fee}`, { changeSetId })
