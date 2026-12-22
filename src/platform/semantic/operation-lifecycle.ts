@@ -97,7 +97,7 @@ export function candidateRows(reach: Extract<LifecycleReach, { status: 'complete
 export type EventAvailability = Readonly<{ status: 'available' | 'unavailable' | 'notReached' } | { status: 'unknown'; reason: string; incomplete?: true }>
 
 /** 從一個快照照順序走這些事件：第一個不可用的事件的位置（全部可用時是事件的個數）。 */
-function firstUnavailable(reach: Extract<LifecycleReach, { status: 'complete' }>, start: number, events: readonly string[]): number {
+export function firstUnavailable(reach: Extract<LifecycleReach, { status: 'complete' }>, start: number, events: readonly string[]): number {
 	let at = start
 	for (const [position, event] of events.entries()) {
 		const next = reach.rows[at]!.next.get(event)
@@ -196,8 +196,27 @@ export function operationHasConditionRules(world: ExpressionWorld, operationId: 
 	return operationConditionRules(world, operationId).length > 0
 }
 
-/** 換結果的結果：算得出的結果（`replaced` 是經過的結果），或求不出的原因（`incomplete` 是 Lifecycle 超過檢查預算）。 */
-export type ResolvedOutcome = Readonly<{ id: string; replaced: readonly string[] }> | Readonly<{ reason: string; incomplete?: true }>
+/**
+ * 換結果的結果：算得出的結果（`replaced` 是經過的結果），或求不出的原因（`incomplete` 是 Lifecycle 超過檢查預算）。求不出時 `among` 是仍然可能選到的結果：
+ * 循環上的結果；缺 `whenUnavailable`（或指到不存在的結果）的那個結果；可不可用定不下來時，那個結果（沒有確定不可用的事件，或定不下來的事件沒有 `whenUnavailable` 時）和它可能換成的結果（遞移）。
+ * 在那之前已經確定換掉的結果不在裡面（D493 (2)）。
+ */
+export type ResolvedOutcome = Readonly<{ id: string; replaced: readonly string[] }> | Readonly<{ reason: string; among: readonly string[]; incomplete?: true }>
+
+/** 從這些結果照 `whenUnavailable` 走得到的結果（含起點；不存在的結果不算）。 */
+export function replacementsFrom(operation: WorldOperation, starts: Iterable<string>): ReadonlySet<string> {
+	const byId = new Map(operation.outcomes.map(outcome => [outcome.id, outcome]))
+	const found = new Set<string>()
+	const queue = [...starts]
+	while (queue.length > 0) {
+		const id = queue.pop()!
+		const outcome = byId.get(id)
+		if (!outcome || found.has(id)) continue
+		found.add(id)
+		for (const event of outcome.events ?? []) if (event.whenUnavailable !== undefined) queue.push(event.whenUnavailable)
+	}
+	return found
+}
 
 /**
  * 事件不可用時換結果（D463 (3)、D493 (2)，見檔頭）。`availability` 回答一個結果的每個事件（和 `events` 同一個順序）可不可用：同一份 Lifecycle 的事件依序判斷
@@ -209,10 +228,10 @@ export function resolveUnavailable(operation: WorldOperation, start: string, ava
 	const visited: string[] = []
 	let current = start
 	for (;;) {
-		if (visited.includes(current)) return { reason: `the outcomes ${[...visited, current].map(keyOf).join(' → ')} replace each other because their triggered events are unavailable, a cycle (D493)` }
+		if (visited.includes(current)) return { reason: `the outcomes ${[...visited, current].map(keyOf).join(' → ')} replace each other because their triggered events are unavailable, a cycle (D493)`, among: visited.slice(visited.indexOf(current)) }
 		visited.push(current)
 		const outcome = operation.outcomes.find(item => item.id === current)
-		if (!outcome) return { reason: `the outcome ${current} is not an outcome of the operation` }
+		if (!outcome) return { reason: `the outcome ${current} is not an outcome of the operation`, among: visited.slice(-2, -1) }
 		const unavailable: StoredOutcomeEvent[] = []
 		const unknown: { event: StoredOutcomeEvent; reason: string; incomplete?: true }[] = []
 		const statuses = availability(outcome)
@@ -223,12 +242,16 @@ export function resolveUnavailable(operation: WorldOperation, start: string, ava
 		}
 		const rank = (event: StoredOutcomeEvent) => event.whenUnavailable === undefined ? -1 : order.get(event.whenUnavailable) ?? -1
 		const missing = unavailable.find(event => event.whenUnavailable === undefined)
-		if (missing) return { reason: `the outcome ${outcome.key} triggers ${eventName(missing)}, which is unavailable in the state before the operation, and the event has no whenUnavailable (D463)` }
+		if (missing) return { reason: `the outcome ${outcome.key} triggers ${eventName(missing)}, which is unavailable in the state before the operation, and the event has no whenUnavailable (D463)`, among: [current] }
 		if (unavailable.length === 0 && unknown.length === 0) return { id: current, replaced: visited.slice(0, -1) }
 		// 可不可用定不下來的事件：只有確定不可用的事件換成的結果排在它們可能換成的結果前面（或它們都可用也一樣）時才算得出。
 		const best = unavailable.length === 0 ? undefined : unavailable.reduce((left, right) => rank(right) < rank(left) ? right : left)
 		const blocking = unknown.filter(item => best === undefined || item.event.whenUnavailable === undefined || rank(item.event) < rank(best))
-		if (blocking.length > 0) return { reason: `whether ${blocking.map(item => `${eventName(item.event)} is available cannot be decided (${item.reason})`).join('; ')}`, ...(blocking.every(item => item.incomplete) ? { incomplete: true as const } : {}) }
+		if (blocking.length > 0) {
+			const next = [...(best === undefined ? [] : [best]), ...blocking.map(item => item.event)].flatMap(event => event.whenUnavailable ?? [])
+			const among = [...new Set([...(best === undefined || blocking.some(item => item.event.whenUnavailable === undefined) ? [current] : []), ...replacementsFrom(operation, next)])]
+			return { reason: `whether ${blocking.map(item => `${eventName(item.event)} is available cannot be decided (${item.reason})`).join('; ')}`, among, ...(blocking.every(item => item.incomplete) ? { incomplete: true as const } : {}) }
+		}
 		current = best!.whenUnavailable!
 	}
 }
@@ -247,7 +270,7 @@ export type BeforeCandidates = Readonly<{ reach: Extract<LifecycleReach, { statu
 export function resolveFromCandidates(operation: WorldOperation, start: string, before: (lifecycleId: string, created: boolean) => BeforeCandidates, eventName: (event: StoredOutcomeEvent) => string): ResolvedOutcome {
 	const keyOf = (id: string) => operation.outcomes.find(outcome => outcome.id === id)?.key ?? id
 	/** `disagree`：候選換成不同的結果。這個原因對整組候選都成立，往上不加「哪些候選狀態」。 */
-	type Solved = ResolvedOutcome | Readonly<{ reason: string; disagree: true }>
+	type Solved = ResolvedOutcome | Readonly<{ reason: string; among: readonly string[]; disagree: true }>
 	const solve = (restricted: ReadonlyMap<string, readonly number[]>): Solved => {
 		let split: Readonly<{ key: string; reach: Extract<LifecycleReach, { status: 'complete' }>; rows: readonly number[]; events: readonly string[]; given: string; describe: (rows: readonly number[]) => string; mixed: StoredOutcomeEvent }> | undefined
 		const availability = (outcome: StoredOutcome): readonly EventAvailability[] => {
@@ -284,14 +307,14 @@ export function resolveFromCandidates(operation: WorldOperation, start: string, 
 		for (const part of parts.values()) {
 			const result = solve(new Map([...restricted, [key, part]]))
 			if (!('id' in result)) return 'disagree' in result ? result : { ...result, reason: `from ${describe(part)}, some of the states ${given} allows: ${result.reason}` }
-			if (found !== undefined && result.id !== found) return { reason: `${eventName(mixed)} is available in some of the states ${given} allows and not in others, and the outcome then is ${keyOf(found)} or ${keyOf(result.id)} (D493 (2), D494)`, disagree: true }
+			if (found !== undefined && result.id !== found) return { reason: `${eventName(mixed)} is available in some of the states ${given} allows and not in others, and the outcome then is ${keyOf(found)} or ${keyOf(result.id)} (D493 (2), D494)`, among: [found, result.id], disagree: true }
 			found = result.id
 			for (const id of result.replaced) replaced.add(id)
 		}
 		return { id: found!, replaced: [...replaced] }
 	}
 	const solved = solve(new Map())
-	return 'disagree' in solved ? { reason: solved.reason } : solved
+	return 'disagree' in solved ? { reason: solved.reason, among: solved.among } : solved
 }
 
 export type AvailabilityFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; target?: string }>
