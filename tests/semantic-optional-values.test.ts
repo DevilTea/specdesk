@@ -8,6 +8,7 @@ import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { blocksMerge } from '../src/platform/derived-index/validate'
 import { computeImpact } from '../src/platform/impact/impact'
+import { buildHandoffContext, handoffContentReader } from '../src/platform/handoff/context'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { evaluateInIndex, listNames } from '../src/platform/semantic/expression-reads'
@@ -261,6 +262,18 @@ describe('examples, trial evaluation and example data (acceptance 2, 4, 8)', () 
 		const uncovered = (await report).findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === ids['tmp:r'] && item.message.includes('without a value'))
 		expect(uncovered.map(item => item.target).sort()).toEqual([ids['tmp:amount'], (await readSemanticNodeById(engine, ids['tmp:r']!)).view!.definitions!.find(item => item.key === 'appliedAmount')!.id].sort())
 		expect(uncovered.find(item => item.target === ids['tmp:amount'])!.suggestions![0]!.values).toMatchObject({ [ids['tmp:amount']!]: null })
+	})
+
+	it('hands off the type, the JSON Schema and the generated text that say a value may be missing', async () => {
+		const { engine, ids } = await workspace([rule('tmp:naive', { expression: { predicates: { stillValid: { predicate: notExpired } } } }), scenario(ROWS)])
+		const index = await indexOf(engine)
+		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { kind: 'branch', name: 'main' }, scope: ids['tmp:r']!, gitCommit: 'commit-1', revisionOf: () => undefined, threads: async () => [] } as unknown as Parameters<typeof buildHandoffContext>[0])
+		const handed = context.nouns.find(item => item.key === 'couponAmount')!
+		expect(handed.type).toBe('optional integer')
+		expect(handed.jsonSchema).toMatchObject({ anyOf: [{ type: 'string' }, { type: 'null' }] })
+		expect(context.definitions.find(item => item.key === 'appliedAmount')!.text).toContain('else no value')
+		const content = (await handoffContentReader(index)(ids['tmp:s']!))!
+		expect(JSON.stringify(content)).toContain('null')
 	})
 
 	it('mutates definitions that may have no value without failing', async () => {
