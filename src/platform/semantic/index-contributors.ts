@@ -30,7 +30,7 @@ import { effectConflictFindings, effectValueFindings, invariantProofFindings } f
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
-import { DEFINED_BY_FIELD, definedByOf, describeStoredType } from './defined-by'
+import { DEFINED_BY_FIELD, definedByOf, describeStoredType, sameDefinedType } from './defined-by'
 import { cycleFindings, resolveDefinedBy } from './definition-graph'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, featureKeyScenariosOf, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, WHEN_REF_TARGET_KINDS, type SemanticResourceKind } from './schema'
 import { statementUnmarkedNumbers, unmarkedNumberMessage } from './normalization'
@@ -773,8 +773,14 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 			found.push({ level, code: 'noun.defined_by_kind', message: `definedBy.${resolved.kind} names the ${resolved.actual} ${resolved.target}, not ${wanted} (11 §2, D468).`, ...at })
 			break
 		case 'type': {
-			const noun = world.noun(resource.id)
-			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(noun?.type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of and enum values (D485). Write the formula's or output's type as { noun: <this noun> }.`, ...at })
+			const type = world.noun(resource.id)?.type
+			// 決策表的輸出和 Predicate 一定有值（D498 (1)）：可以不給的名詞只能拿掉自己的 `optional`，把輸出的型別寫成 `{ noun }` 也不會相同。
+			const required = resolved.kind !== 'formula' && type !== undefined && type.type !== 'list' && type.optional === true ? { ...type, optional: undefined } : undefined
+			const fixes = [
+				...(required ? [`A ${resolved.kind === 'output' ? 'decision table output' : 'Predicate'} always has a value: remove optional from this noun's type.`] : []),
+				...(required && sameDefinedType(required, resolved.type) ? [] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
+			]
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values and optional (D485, D498). ${fixes.join(' ')}`, ...at })
 			break
 		}
 		default:

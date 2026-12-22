@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -59,6 +59,8 @@ const NOUNS: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'noun', alias: 'tmp:lines', data: noun('lines', '明細', { type: 'list', identity: 'sku', maxItems: 3, fields: [{ key: 'sku', type: { type: 'text' } }, { key: 'gift', type: { type: 'integer', min: '0', max: '9', optional: true } }] }) },
 	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '結帳', summary: '折價券的規則。' } },
 ]
+/** 範圍很大的流水號：只有剛好是某個數才會走到的地方，抽樣碰不到（ID 每次不同，抽樣的種子也不同，範圍小時偶爾會碰到）。 */
+const SERIAL: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:serial', data: noun('serial', '流水號', { type: 'integer', min: '0', max: '1000000000' }) }
 const notExpired = { op: 'lt', args: [{ noun: 'now' }, { noun: 'couponExpiresAt' }] }
 const VALID = { op: 'any', args: [not(given({ noun: 'couponExpiresAt' })), notExpired] }
 const rule = (alias: string, data: JsonObject): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的規則。`, ...data } as JsonObject })
@@ -78,6 +80,7 @@ async function workspace(extra: readonly SemanticOperation[] = []) {
 }
 type Workspace = Awaited<ReturnType<typeof workspace>>
 const found = async ({ engine, ids }: Workspace, alias: string) => (await validate(engine)).filter(item => item.node === ids[alias])
+const handoffReadiness = async ({ engine, ids }: Workspace, alias: string) => (await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids[alias]!, gitCommit: 'c', threads: async () => [] })).readiness.advisory
 const absences = (list: Awaited<ReturnType<typeof validate>>) => list.filter(item => item.code.includes('value_absent')).map(item => [item.level, item.kind, item.code, item.path.split('/').slice(0, 3).join('/')])
 
 const COLUMNS = { inputs: ['now', 'couponExpiresAt', 'couponAmount', 'orderTotal', 'lines'], expects: ['couponIsValid', 'payable', 'appliedAmount', 'gifts'] }
@@ -157,7 +160,31 @@ describe('optional types (acceptance 1, 2, 7; D498 (1), D472, D485)', () => {
 		])
 		const issues = (await validate(engine)).filter(item => item.code === 'noun.defined_by_type')
 		expect(issues.map(item => item.node)).toEqual([ids['tmp:diff']])
-		expect(issues[0]!.message).toContain('optional')
+		expect(issues[0]!.message).toContain('enum values and optional')
+		expect(issues[0]!.message).toContain('Write the formula\'s or output\'s type as { noun: <this noun> }.')
+		expect(issues[0]!.message).not.toContain('remove optional')
+	})
+
+	it('tells the author to drop optional from a noun that an output or a Predicate computes', async () => {
+		const off = (max: string) => ({ type: 'integer', min: '1', max, optional: true })
+		const computed = (alias: string, key: string, type: unknown, definedBy: JsonObject): SemanticOperation => ({ op: 'create', kind: 'noun', alias, data: noun(key, key, type, { definedBy }) })
+		const { engine, ids } = await workspace([
+			rule('tmp:t', { decisionTable: { key: 'fixed', inputs: ['couponAmount'], outputs: [{ key: 'off', type: { noun: 'couponAmount' } }], hitPolicy: 'unique', rules: [{ key: 'none', when: { couponAmount: ABSENT }, then: { off: '1' } }, { key: 'some', when: { couponAmount: { absent: false } }, then: { off: '5' } }] } }),
+			// 借同一個名詞的型別也不會相同：輸出一定有值。
+			computed('tmp:same', 'offSame', off('100'), { output: 'fixed.off' }),
+			computed('tmp:wider', 'offWider', off('200'), { output: 'fixed.off' }),
+			computed('tmp:flag', 'valid', { type: 'boolean', optional: true }, { predicate: 'couponIsValid' }),
+			computed('tmp:fine', 'offFine', { type: 'integer', min: '1', max: '100' }, { output: 'fixed.off' }),
+		])
+		const issues = (await validate(engine)).filter(item => item.code === 'noun.defined_by_type')
+		const message = (alias: string) => issues.find(item => item.node === ids[alias])?.message
+		const [remove, write_] = ['always has a value: remove optional from this noun\'s type.', 'Write the formula\'s or output\'s type']
+		expect(message('tmp:same')).toContain(`A decision table output ${remove}`)
+		expect(message('tmp:same')).not.toContain(write_)
+		expect(message('tmp:wider')).toContain(remove)
+		expect(message('tmp:wider')).toContain(write_)
+		expect(message('tmp:flag')).toContain(`A Predicate ${remove}`)
+		expect(message('tmp:fine')).toBe(undefined)
 	})
 
 	it('reports { absent: true } used as an operand, and a required formula that never has a value, as type errors (B)', async () => {
@@ -192,6 +219,82 @@ describe('using a value that is not given (acceptance 3; D498 (1))', () => {
 		const both = (await found(space, 'tmp:both')).filter(item => item.level === 'advisory')
 		expect(both.map(item => [item.code, item.path.split('/')[2]]).sort()).toEqual([['formula.evaluation_failure', 'formulas'], ['formula.value_absent', 'formulas']])
 	})
+
+	it('reports what a definition reads itself behind one that is reported, whatever the order (#304 review)', async () => {
+		const one = { predicate: 'earlier' }
+		const own = { op: 'gt', args: [amount, int(3)] }
+		const both = { op: 'all', args: [one, own] }
+		const reversed = { op: 'all', args: [own, one] }
+		const expiry = (item: { missing?: string }) => item.missing
+		for (const predicate of [both, reversed]) {
+			const space = await workspace([
+				rule('tmp:one', { expression: { predicates: { earlier: { predicate: notExpired } } } }),
+				rule('tmp:two', { expression: { predicates: { later: { predicate } } } }),
+				rule('tmp:three', { expression: { predicates: { onlyReads: { predicate: { op: 'any', args: [one, not(one)] } }, asks: { predicate: { op: 'all', args: [one, given(amount), own] } } } } }),
+				rule('tmp:p', { expression: { properties: { held: { holds: predicate }, premise: { assume: predicate, holds: { op: 'gte', args: [{ noun: 'orderTotal' }, int(0)] } } } } }),
+				rule('tmp:q', { expression: { properties: { reads: { holds: { op: 'any', args: [one, not(one)] } } } } }),
+			])
+			const list = await validate(space.engine)
+			const of = (alias: string) => list.filter(item => item.node === space.ids[alias] && item.level === 'advisory')
+			expect(of('tmp:one').map(item => [item.code, expiry(item)])).toEqual([['formula.value_absent', 'couponExpiresAt']])
+			expect(of('tmp:two').map(item => [item.code, expiry(item)]), JSON.stringify(predicate)).toEqual([['formula.value_absent', 'couponAmount']])
+			// 歸屬是自己，不是引用的那一個；反例的折抵金額沒有給。
+			expect(of('tmp:two')[0]!.sampling).toMatchObject({ definition: of('tmp:two')[0]!.path.split('/')[3], inputs: { [space.ids['tmp:amount']!]: null } })
+			expect(of('tmp:two')[0]!.message).not.toContain('(in ')
+			// 只引用、或自己先問過的不重複報。
+			expect(of('tmp:three')).toEqual([])
+			expect(of('tmp:p').filter(item => item.code !== 'property.counterexample').map(item => [item.code, expiry(item)])).toEqual([['property.value_absent', 'couponAmount'], ['property.value_absent', 'couponAmount']])
+			expect(of('tmp:q')).toEqual([])
+		}
+	}, 30_000)
+
+	it('names the noun or field that is not given, in the message and in both languages of the Workbench', async () => {
+		const space = await workspace([rule('tmp:naive', { expression: { predicates: { stillValid: { predicate: notExpired } }, formulas: { raw: { type: { type: 'integer' }, expression: { op: 'sum', list: 'lines', of: { field: 'gift' } } } } } })])
+		const naive = (await found(space, 'tmp:naive')).filter(item => item.code === 'formula.value_absent')
+		expect(naive.map(item => item.missing).sort()).toEqual(['couponExpiresAt', 'lines.gift'])
+		for (const item of naive) expect(item.message).toContain(`(${item.missing})`)
+		// 就緒檢查把它帶到 Workbench；兩個語系的句子都有 `{name}` 的位置。
+		const readiness = await handoffReadiness(space, 'tmp:naive')
+		expect(readiness.filter(item => item.finding.code === 'formula.value_absent').map(item => item.missing).sort()).toEqual(['couponExpiresAt', 'lines.gift'])
+		for (const locale of ['zh-TW', 'en-US']) {
+			const catalog = JSON.parse(await readFile(new URL(`../app/i18n/locales/${locale}.json`, import.meta.url), 'utf8')) as { diagnostics: Record<string, Record<string, string>> }
+			for (const group of ['formula', 'property', 'effect', 'anchor']) expect(catalog.diagnostics[group]!.value_absent__missing, `${locale} ${group}`).toContain('{name}')
+		}
+	})
+
+	it('reports it on the definition that finds it when the one that reads it does not know', async () => {
+		// 抽樣在 `rare` 碰不到 637；`later` 自己寫了 637，所以碰得到，讀到的是 `rare`，而 `rare` 自己沒有報。
+		const square = { op: 'mul', args: [{ noun: 'serial' }, { noun: 'serial' }] }
+		const space = await workspace([
+			SERIAL,
+			rule('tmp:rare', { expression: { predicates: { rare: { predicate: { op: 'any', args: [not({ op: 'eq', args: [square, int(405_769)] }), { op: 'gt', args: [amount, int(3)] }] } } } } }),
+			rule('tmp:later', { expression: { predicates: { later: { predicate: { op: 'all', args: [{ op: 'eq', args: [{ noun: 'serial' }, int(637)] }, { predicate: 'rare' }] } } } } }),
+		])
+		expect(absences(await found(space, 'tmp:rare'))).toEqual([])
+		const later = (await found(space, 'tmp:later')).filter(item => item.code === 'formula.value_absent')
+		expect(later.map(item => [item.missing, item.message.includes('(in ')])).toEqual([['couponAmount', true]])
+	}, 30_000)
+
+	it('says the check did not finish when another failure hides whether a value is missing', async () => {
+		// `orderTotal` 是 0 時先除以 0；只有 `serial` 是 637 時才讀到沒有的折抵金額，抽樣碰不到。
+		const quotient = (divisor: unknown) => ({ op: 'div', args: [int(10), divisor], scale: 2, rounding: 'half-up' })
+		const rare = (then: unknown) => ({ op: 'if', condition: { op: 'eq', args: [{ op: 'mul', args: [{ noun: 'serial' }, { noun: 'serial' }] }, int(405_769)] }, then, else: int(0) })
+		const formula = (key: string, expression: unknown) => ({ [key]: { type: { type: 'decimal', scale: 2 }, expression } })
+		const space = await workspace([
+			SERIAL,
+			rule('tmp:hidden', { expression: { formulas: formula('share', { op: 'add', args: [quotient({ noun: 'orderTotal' }), rare(amount)] }) } } as JsonObject),
+			rule('tmp:seen', { expression: { formulas: formula('plain', quotient({ noun: 'orderTotal' })) } } as JsonObject),
+			rule('tmp:refers', { expression: { predicates: { bigShare: { predicate: { op: 'gt', args: [{ formula: 'share' }, int(3)] } } } } } as JsonObject),
+			rule('tmp:p', { expression: { properties: { positive: { holds: { op: 'gte', args: [{ op: 'add', args: [quotient({ noun: 'orderTotal' }), rare(amount)] }, int(0)] } } } } } as JsonObject),
+		])
+		const codes = async (alias: string) => (await found(space, alias)).filter(item => item.level === 'advisory').map(item => [item.kind, item.code]).sort()
+		expect(await codes('tmp:hidden')).toEqual([['checkIncomplete', 'formula.sampling_incomplete'], ['information', 'formula.branch_not_sampled'], ['unfinished', 'formula.evaluation_failure']])
+		// 讀不到可以不給的值時沒有這個問題。
+		expect(await codes('tmp:seen')).toEqual([['unfinished', 'formula.evaluation_failure']])
+		// 只引用別的定義的，由那個定義自己說沒有查完。
+		expect(await codes('tmp:refers')).toEqual([])
+		expect(await codes('tmp:p')).toEqual([['checkIncomplete', 'property.sampling_incomplete']])
+	}, 30_000)
 
 	it('reports a property that uses it, or whose followUp gives none to a required noun', async () => {
 		const property = (holds: JsonObject, followUp?: JsonObject): JsonObject => ({ holds, ...(followUp ? { followUp } : {}) })
@@ -262,6 +365,18 @@ describe('examples, trial evaluation and example data (acceptance 2, 4, 8)', () 
 		const uncovered = (await report).findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === ids['tmp:r'] && item.message.includes('without a value'))
 		expect(uncovered.map(item => item.target).sort()).toEqual([ids['tmp:amount'], (await readSemanticNodeById(engine, ids['tmp:r']!)).view!.definitions!.find(item => item.key === 'appliedAmount')!.id].sort())
 		expect(uncovered.find(item => item.target === ids['tmp:amount'])!.suggestions![0]!.values).toMatchObject({ [ids['tmp:amount']!]: null })
+		// 有一列沒有折抵金額、折抵了多少也算出沒有值：兩個都不再列。
+		const covered = await workspace([scenario(ROWS)])
+		const later = (await computeCoverage(await indexOf(covered.engine))).findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === covered.ids['tmp:r'] && item.message.includes('without a value'))
+		expect(later).toEqual([])
+	})
+
+	it('suggests a row for an end that only a definition without a value reaches', async () => {
+		// 訂單金額是 0 時沒有值：算得出來（沒有值），所以這一列補得到 0 這個端點。
+		const paid = { type: { type: 'integer', optional: true }, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'orderTotal' }, int(0)] }, then: { noun: 'orderTotal' }, else: ABSENT } }
+		const space = await workspace([rule('tmp:z', { expression: { formulas: { paid } } }), { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '付款', given: ['有訂單'], when: ['付款'], then: ['看到金額'], demonstrates: ['tmp:z'], examples: { inputs: ['orderTotal'], expects: ['paid'], rows: [{ source: 'requirement', values: { orderTotal: '100' }, expect: { paid: '100' } }] } } as unknown as JsonObject }])
+		const low = (await computeCoverage(await indexOf(space.engine))).findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === space.ids['tmp:z'] && item.target === space.ids['tmp:total'] && item.suggestions?.some(suggestion => suggestion.values[space.ids['tmp:total']!] === '0'))
+		expect(low.length).toBe(1)
 	})
 
 	it('hands off the type, the JSON Schema and the generated text that say a value may be missing', async () => {
@@ -281,6 +396,14 @@ describe('examples, trial evaluation and example data (acceptance 2, 4, 8)', () 
 		const report = await ruleSpecMutation(await indexOf(engine), ids['tmp:r']!)
 		expect(report.status).toBe('complete')
 		expect(report.counts.killed).toBeGreaterThan(0)
+	})
+
+	it('suggests a row without a value for a table mutant that only such a row tells apart', async () => {
+		const table = { key: 'gate', inputs: ['couponAmount', 'orderTotal'], outputs: [{ key: 'level', type: { type: 'enum', values: ['none', 'some'] } }], hitPolicy: 'first', rules: [{ key: 'small', when: { couponAmount: ABSENT, orderTotal: { lt: '50' } }, then: { level: 'none' } }, { key: 'rest', then: { level: 'some' } }] }
+		const { engine, ids } = await workspace([rule('tmp:t', { decisionTable: table } as unknown as JsonObject), scenario([row({ couponAmount: '3' }, { 'gate.level': 'some' })], { inputs: COLUMNS.inputs, expects: ['gate.level'] })])
+		const report = await ruleSpecMutation(await indexOf(engine), ids['tmp:t']!)
+		const values = report.findings.flatMap(item => item.suggestions ?? []).map(item => item.values)
+		expect(values.map(item => [item[ids['tmp:amount']!], item[ids['tmp:total']!]]).sort()).toEqual([[null, '49'], [null, '50']])
 	})
 })
 
@@ -369,6 +492,31 @@ describe('operations: effects, their conflicts and the rows after them (acceptan
 		expect(absences(await found(kept, 'tmp:e'))).toEqual([])
 	})
 
+	it('reports what an effect reads itself behind a formula that is reported, whatever the order (#304 review)', async () => {
+		const half = { formula: 'half' }
+		const gift: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:gift', data: noun('giftCount', '贈品數', { type: 'integer', min: '0', max: '9', optional: true }) }
+		const formula = rule('tmp:h', { expression: { formulas: { half: { type: { type: 'integer' }, expression: { op: 'add', args: [amount, int(1)] } } } } })
+		const read = async (value: unknown) => {
+			const space = await workspace([OPERATION, gift, formula, effect('tmp:e', { orderTotal: value } as JsonObject)])
+			const list = await validate(space.engine)
+			expect(list.filter(item => item.node === space.ids['tmp:h']).map(item => [item.code, item.missing])).toEqual([['formula.value_absent', 'couponAmount']])
+			return list.filter(item => item.node === space.ids['tmp:e'] && item.level === 'advisory').map(item => [item.code, item.missing])
+		}
+		expect(await read({ op: 'min', args: [half, { noun: 'giftCount' }] })).toEqual([['effect.value_absent', 'giftCount']])
+		expect(await read({ op: 'min', args: [{ noun: 'giftCount' }, half] })).toEqual([['effect.value_absent', 'giftCount']])
+		expect(await read(half)).toEqual([])
+		expect(await read({ op: 'min', args: [half, { op: 'coalesce', args: [{ noun: 'giftCount' }, int(0)] }] })).toEqual([])
+	}, 30_000)
+
+	it('says the check did not finish when an effect fails for another reason first', async () => {
+		const quotient = { op: 'div', args: [int(10), { noun: 'orderTotal' }], scale: 0, rounding: 'down' }
+		const square = { op: 'mul', args: [{ noun: 'serial' }, { noun: 'serial' }] }
+		const hidden = { op: 'add', args: [quotient, { op: 'if', condition: { op: 'eq', args: [square, int(405_769)] }, then: amount, else: int(0) }] }
+		const space = await workspace([OPERATION, SERIAL, effect('tmp:e', { orderTotal: hidden } as JsonObject), effect('tmp:only', { couponAmount: { op: 'if', condition: { op: 'gt', args: [quotient, int(3)] }, then: int(1), else: int(2) } } as unknown as JsonObject)])
+		expect((await found(space, 'tmp:e')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'effect.value_check_incomplete']])
+		expect((await found(space, 'tmp:only')).filter(item => item.level === 'advisory').map(item => [item.kind, item.code])).toEqual([])
+	}, 30_000)
+
 	it('two effects agree when both set no value, and conflict when only one does', async () => {
 		const conflicts = async (first: unknown, second: unknown, premise: readonly SemanticOperation[] = [guard]) => {
 			const space = await workspace([OPERATION, ...premise, effect('tmp:a', { couponAmount: first } as JsonObject), effect('tmp:b', { couponAmount: second } as JsonObject)])
@@ -382,6 +530,52 @@ describe('operations: effects, their conflicts and the rows after them (acceptan
 		expect(await conflicts(amount, { op: 'coalesce', args: [amount, int(1)] }, [])).toEqual(['effect.conflict'])
 		expect(await conflicts({ op: 'if', condition: given(amount), then: ABSENT, else: int(5) }, ABSENT)).toEqual([])
 		expect(await conflicts({ op: 'if', condition: { op: 'gt', args: [{ op: 'coalesce', args: [amount, int(1)] }, int(50)] }, then: ABSENT, else: amount }, amount)).toEqual(['effect.conflict'])
+	}, 60_000)
+
+	const PARCELS: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:parcels', data: noun('parcels', '包裹', { type: 'list', identity: 'code', maxItems: 2, fields: [{ key: 'code', type: { type: 'text' } }, { key: 'count', type: { type: 'integer', min: '0', max: '9' } }, { key: 'spare', type: { type: 'integer', min: '0', max: '9', optional: true } }, { key: 'due', type: { type: 'instant', optional: true } }] }) }
+	const PACK: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:pack', data: { key: 'pack', title: '裝箱', outcomes: [outcome('packed', 'success', { changes: ['parcels'] }), outcome('refused', 'failure')] } as unknown as JsonObject }
+	const pack = (alias: string, set: JsonObject): SemanticOperation => rule(alias, { anchors: [{ operationId: 'pack', kind: 'effect', outcome: 'packed' }], expression: { effects: [{ outcome: 'packed', set: { parcels: { op: 'map', set } } }] } } as unknown as JsonObject)
+	const spare = { field: 'spare' }
+
+	it('compares the fields two effects map, with and without a value', async () => {
+		const conflicts = async (first: unknown, second: unknown) => {
+			const space = await workspace([PARCELS, PACK, pack('tmp:a', { spare: first } as JsonObject), pack('tmp:b', { spare: second } as JsonObject)])
+			return (await validate(space.engine)).filter(item => item.code.startsWith('effect.conflict')).map(item => item.code)
+		}
+		expect(await conflicts(ABSENT, ABSENT)).toEqual([])
+		expect(await conflicts(ABSENT, int(1))).toEqual(['effect.conflict'])
+		expect(await conflicts(spare, spare)).toEqual([])
+		expect(await conflicts(spare, { op: 'coalesce', args: [spare, int(0)] })).toEqual(['effect.conflict'])
+	}, 30_000)
+
+	it('reports a mapped field that uses a value that is not given, or gives none to a required field', async () => {
+		const reads = async (set: JsonObject) => {
+			const space = await workspace([PARCELS, PACK, pack('tmp:a', set)])
+			return (await found(space, 'tmp:a')).filter(item => item.code.startsWith('effect.')).map(item => [item.code, item.missing])
+		}
+		expect(await reads({ spare: { op: 'add', args: [spare, int(1)] } } as unknown as JsonObject)).toEqual([['effect.value_absent', 'parcels.spare']])
+		expect(await reads({ count: spare } as unknown as JsonObject)).toEqual([['effect.value_absent', 'parcels.spare']])
+		expect(await reads({ spare, count: { op: 'coalesce', args: [spare, int(0)] } } as unknown as JsonObject)).toEqual([])
+	}, 30_000)
+
+	it('puts the fields of two effects together in the rows after the operation, and tells no value from a value', async () => {
+		const DUE = '2026-07-01T00:00:00Z'
+		const mismatches = async (after: JsonObject, order: 'first' | 'last' = 'first', before: JsonObject = { spare: '3', due: DUE }) => {
+			const effects = [pack('tmp:a', { spare: ABSENT, due: { field: 'due' } } as unknown as JsonObject), pack('tmp:b', { count: { op: 'add', args: [{ field: 'count' }, int(1)] } } as unknown as JsonObject)]
+			const space = await workspace([PARCELS, PACK, ...(order === 'first' ? effects : effects.reverse()), { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '裝箱', given: ['有包裹'], when: ['做 {{ref:pack}}'], then: ['裝好'], demonstrates: ['tmp:a'], examples: { inputs: ['parcels'], expects: [{ outcome: true }, { after: 'parcels' }], rows: [{ source: 'requirement', values: { parcels: [{ code: 'x', count: '1', ...before }] }, expect: { outcome: 'packed', 'after.parcels': [{ code: 'x', count: '2', ...after }] } }] } } as unknown as JsonObject }])
+			const list = await found(space, 'tmp:s')
+			expect(list.filter(item => item.level === 'error' || item.code === 'example.not_evaluable')).toEqual([])
+			return list.filter(item => item.code === 'example.mismatch').length
+		}
+		for (const order of ['first', 'last'] as const) {
+			// `spare` 改成沒有值：另一個 effect 沒有改它，留下來的不是原本的 3。
+			expect(await mismatches({ due: DUE }, order), order).toBe(0)
+			expect(await mismatches({ spare: '3', due: DUE }, order), order).toBe(1)
+		}
+		// 時間的欄位有值和沒有值不同，兩個方向都要報。
+		expect(await mismatches({})).toBe(1)
+		expect(await mismatches({ due: DUE }, 'first', {})).toBe(1)
+		expect(await mismatches({}, 'first', {})).toBe(0)
 	}, 60_000)
 
 	it('keeps the inputs without a value in the premise a table gives, whatever the order of its rules', async () => {
@@ -421,6 +615,18 @@ describe('Lifecycle guards, anchors and Impact (acceptance 3, 5, 8)', () => {
 		expect(await unreachable({ gte: '50' }, [ABSENT, { lt: '50' }] as unknown as JsonObject)).toBe(0)
 		// 只有沒給時走得到。
 		expect(await unreachable(ABSENT, { absent: false }, ABSENT, { absent: false })).toBe(0)
+	})
+
+	it('checks a path event that an operation triggers only without a value', async () => {
+		const outcome = (key: string, kind: string, rest: JsonObject = {}) => ({ key, code: key.toUpperCase(), title: key, kind, ...rest })
+		const operation: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'skipCoupon', title: '不用折價券', outcomes: [outcome('skipped', 'success', { events: [{ lifecycleId: 'tmp:l', event: 'skip' }] }), outcome('hasOne', 'failure')] } as unknown as JsonObject }
+		const byTable = rule('tmp:t', { anchors: [{ operationId: 'skipCoupon', kind: 'condition' }], decisionTable: { key: 'maySkip', inputs: ['couponAmount'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'none', when: { couponAmount: ABSENT }, then: { result: 'skipped' } }, { key: 'some', when: { couponAmount: { absent: false } }, then: { result: 'hasOne' } }] } } as unknown as JsonObject)
+		const path: SemanticOperation = { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '跳過', given: ['沒有折價券'], when: ['結帳'], then: ['看到金額'], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:l', events: ['skip'] }, examples: { inputs: ['couponAmount'], expects: [], rows: [{ title: '沒有', source: 'requirement', values: { couponAmount: null }, expect: {} }, { title: '有', source: 'requirement', values: { couponAmount: '30' }, expect: {} }] } } as unknown as JsonObject }
+		const space = await workspace([{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: LIFECYCLE }, operation, byTable, path])
+		const list = await found(space, 'tmp:s')
+		expect(list.filter(item => item.level === 'error')).toEqual([])
+		// 只有第二列（有折價券）走不到。
+		expect(list.filter(item => item.code === 'example.mismatch' || item.code === 'example.not_evaluable').map(item => [item.code, item.path])).toEqual([['example.mismatch', '/examples/rows/1']])
 	})
 
 	it('reports an assume that uses a value nothing guarantees', async () => {

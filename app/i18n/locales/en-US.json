@@ -731,6 +731,7 @@
       "invariant_examples_empty": "No example row counts for an invariant anchor's Predicate, so the anchor is not verification evidence yet.",
       "assume_counterexample": "Some inputs satisfy the anchor's assume, but the anchor's Predicate is false.",
       "value_absent": "Some inputs make the anchor's assume use a value that is not given, so it has no answer there.",
+      "value_absent__missing": "Some inputs make the anchor's assume use a value that is not given ({name}), so it has no answer there.",
       "effect_breaks_invariant": "For some inputs that select the outcome and satisfy the invariant before the operation, the outcome's effects make the invariant false.",
       "invariant_proof_incomplete": "The invariant was not checked after the outcome's effects.",
       "invariant_vacuous": "No valid input both selects the outcome and satisfies the invariant before the operation, so checking it after the effects checks nothing.",
@@ -765,7 +766,7 @@
       "identity_type": "A list noun’s identity field must be a text, integer or enum field; until it is, the list has no identity.",
       "defined_by_missing": "A noun’s definedBy names something that does not exist; it must name a formula, predicate or decision table output.",
       "defined_by_kind": "A noun’s definedBy names something of the wrong kind for formula, predicate or output.",
-      "defined_by_type": "A noun computed by definedBy must have exactly its definition’s type: kind, scale, currency, unit, range, length, set and enum values, and whether the value may be left out.",
+      "defined_by_type": "A noun computed by definedBy must have exactly its definition’s type: kind, scale, currency, unit, range, length, set and enum values, and whether the value may be left out. A decision table output or a Predicate always has a value, so a noun computed by one cannot be optional.",
       "defined_by_deleted": "A noun’s definedBy names a definition whose Rule is deleted."
     },
     "validation": {
@@ -851,6 +852,7 @@
       "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range.",
       "evaluation_failure": "Some valid inputs make a formula or predicate impossible to compute, for example a division by 0.",
       "value_absent": "Some valid inputs make a formula or Predicate use a value that is not given, so it has no answer there. Ask whether there is a value first, or give a default.",
+      "value_absent__missing": "Some valid inputs make a formula or Predicate use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first, or give a default.",
       "branch_unreachable": "An if branch in a formula or predicate is proved unreachable: no valid inputs take it.",
       "branch_not_sampled": "Sampling did not take one if branch of a formula or predicate, and it is not proved unreachable.",
       "sampling_incomplete": "Sampling a formula or predicate did not finish."
@@ -862,6 +864,7 @@
       "counterexample": "Some valid inputs make an authored property false.",
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
       "value_absent": "Some valid inputs make a property use a value that is not given, so it has no answer there. Ask whether there is a value first, or give a default.",
+      "value_absent__missing": "Some valid inputs make a property use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first, or give a default.",
       "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded.",
       "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
     },
@@ -869,6 +872,7 @@
       "conflict": "Two effects of the same outcome compute different values of the same noun for some inputs that select the outcome.",
       "conflict_check_incomplete": "The effects of the outcome on this noun were not compared.",
       "value_absent": "For some inputs that select the outcome, an effect uses a value that is not given, or gives none to a noun that always has one.",
+      "value_absent__missing": "For some inputs that select the outcome, an effect uses a value that is not given ({name}), or gives none to a noun that always has one.",
       "value_check_incomplete": "Whether an effect uses a value that is not given was not checked.",
       "change_unlisted": "The effect changes a noun the outcome’s changes do not list.",
       "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set."
