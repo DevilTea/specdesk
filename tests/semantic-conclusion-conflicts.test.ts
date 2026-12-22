@@ -148,6 +148,60 @@ describe('two effects of an outcome on the same noun (D464 (2), D495)', () => {
 	})
 })
 
+describe('effects that set an enum value (PR #299 fourth review; D375, D464 (2))', () => {
+	// bedrock 把值沒有交集的 enum 比較當成型別錯誤（D375）；兩個 effect 設成不同的值是要找的矛盾，不是檢查沒有完成。
+	const value = (name: string) => ({ literal: { type: 'enum', value: name } })
+	const set = (...values: string[]) => ({ literal: { type: 'set', values } })
+	const isToken = { op: 'eq', args: [{ noun: 'callerIsToken' }, bool(true)] }
+	const when = (condition: unknown, then: unknown, other: unknown) => ({ op: 'if', condition, then, else: other })
+	const NOUNS: readonly SemanticOperation[] = [
+		{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('memberTier', { type: 'enum', values: ['gold', 'silver', 'basic'] }) },
+		{ op: 'create', kind: 'noun', alias: 'tmp:held', data: noun('heldTiers', { type: 'set', of: 'memberTier' }) },
+		{ op: 'create', kind: 'noun', alias: 'tmp:tickets', data: noun('tickets', { type: 'list', maxItems: 2, fields: [{ key: 'status', type: { type: 'enum', values: ['open', 'closed'] } }, { key: 'tags', type: { type: 'set', of: 'memberTier' } }] }) },
+		{ op: 'create', kind: 'operation', alias: 'tmp:set', data: { key: 'setTier', title: '設定等級', outcomes: [outcome('done', 'success', { changes: ['memberTier', 'heldTiers', 'tickets'] }), outcome('denied', 'failure', { changes: ['memberTier'] })] } },
+	]
+	const onSet = (alias: string, target: string, kind: string, extra: Readonly<Record<string, unknown>>, expression: unknown): SemanticOperation =>
+		({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的規則。`, anchors: [{ operationId: 'setTier', kind, outcome: target, ...extra }], expression } })
+	const effects = (noun: string, first: unknown, second: unknown, target = 'done') => ([['tmp:a', first], ['tmp:b', second]] as const).map(([alias, item]) => onSet(alias, target, 'effect', {}, { effects: [{ outcome: target, set: { [noun]: item } }] }))
+	const compare = async (rules: readonly SemanticOperation[]) => conclusions(await validate((await workspace([...NOUNS, ...rules])).engine)).map(item => [item.kind, item.code, item.path])
+	const conflict = [['knownContradiction', 'effect.conflict', '/outcomes/0']]
+
+	it('reports two different values as a conflict, for a scalar and a set', async () => {
+		expect(await compare(effects('memberTier', value('gold'), value('basic')))).toEqual(conflict)
+		expect(await compare(effects('memberTier', when(isToken, value('gold'), { noun: 'memberTier' }), value('basic')))).toEqual(conflict)
+		expect(await compare(effects('memberTier', when(isToken, value('gold'), value('basic')), value('basic')))).toEqual(conflict)
+		expect(await compare(effects('heldTiers', set('gold'), set('basic')))).toEqual(conflict)
+		expect(await compare(effects('memberTier', value('gold'), value('gold')))).toEqual([])
+	})
+
+	it('compares enum and set fields of a list item by item', async () => {
+		const map = (fields: Readonly<Record<string, unknown>>) => ({ op: 'map', set: fields })
+		expect(await compare(effects('tickets', map({ status: value('open') }), map({ status: value('closed') })))).toEqual(conflict)
+		expect(await compare(effects('tickets', map({ tags: set('gold') }), map({ tags: set('basic') })))).toEqual(conflict)
+		// 兩邊都讀操作前那一筆的欄位：open 的那一筆一個改成 closed、一個不變。
+		const isOpen = { op: 'eq', args: [{ field: 'status' }, value('open')] }
+		expect(await compare(effects('tickets', map({ status: when(isOpen, value('closed'), { field: 'status' }) }), map({ status: { field: 'status' } })))).toEqual(conflict)
+		// 不是 open 就是 closed：兩種寫法算出同一個值。
+		expect(await compare(effects('tickets', map({ status: when(isOpen, value('closed'), value('open')) }), map({ status: when({ op: 'eq', args: [{ field: 'status' }, value('closed')] }, value('open'), value('closed')) })))).toEqual([])
+	})
+
+	it('does not report the check as incomplete where the outcome is never selected', async () => {
+		// denied 的條件永遠成立：選不到 denied，兩個 effect 不比。
+		const always = onSet('tmp:c', 'denied', 'condition', { predicate: 'always' }, { predicates: { always: { predicate: { op: 'any', args: [isToken, { op: 'not', args: [isToken] }] } } } })
+		expect(await compare([always, ...effects('memberTier', value('gold'), value('basic'), 'denied')])).toEqual([])
+	})
+
+	it('does not leave an invariant on that noun incomplete', async () => {
+		const keeps = onSet('tmp:inv', 'done', 'invariant', { predicate: 'p' }, { predicates: { p: { predicate: { op: 'eq', args: [{ noun: 'memberTier' }, value('gold')] } } } })
+		expect(await compare([keeps, ...effects('memberTier', value('gold'), value('basic'))])).toEqual(conflict)
+		// 一致時照常證明：呼叫者是 token 或不是，兩個 effect 都是 gold。
+		const { engine, ids } = await workspace([...NOUNS, keeps, ...effects('memberTier', value('gold'), when(isToken, value('gold'), value('gold')))])
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		expect((await checkOperationInvariant(world, invariantSubject(world, ids['tmp:inv']!, 0)!, indexLifecycleResolver(index))).verdict).toEqual({ status: 'proved' })
+	})
+})
+
 describe('every pair of effects, compared directly (PR #299 review)', () => {
 	const map = (set: Readonly<Record<string, unknown>>) => ({ op: 'map', set })
 	const allSeen = { op: 'forall', list: 'tokens', holds: { op: 'eq', args: [{ field: 'seen' }, bool(true)] } }
@@ -304,8 +358,8 @@ describe('the premise: replaced outcomes and reachable states (D495 (1))', () =>
 		expect(Object.values(found[0]!.sampling!.inputs!)).toContain(true)
 	})
 
-	it('does not report a counterexample when the table of an output it reads cannot be analyzed', async () => {
-		// levelTable 的 Rule 軟刪除了（引用另外報）：寫不出 vip 的條件，vip 是自由的值，反例可能不是真的。
+	it('does not report a counterexample when the table of an output it reads was deleted', async () => {
+		// levelTable 的 Rule 軟刪除了（引用另外報）：vip 沒有值，讀它的 effect 求不出（D495 (1)）。
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('memberTier', { type: 'enum', values: ['gold', 'basic'] }) },
 			{ op: 'create', kind: 'rule', alias: 'tmp:level', data: { parent: 'tmp:f', statement: '等級。', decisionTable: { key: 'levelTable', inputs: ['memberTier'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [
@@ -320,7 +374,7 @@ describe('the premise: replaced outcomes and reachable states (D495 (1))', () =>
 		clearDerivedIndexCache()
 		const found = conclusions(await validate(engine))
 		expect(found.map(item => [item.kind, item.code, item.target])).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', ids['tmp:count']]])
-		expect(found[0]!.message).toContain('may not be real')
+		expect(found[0]!.message).toContain('levelTable.vip is not valid or was deleted')
 	})
 
 	it('only reads the reachable states of a Lifecycle', async () => {

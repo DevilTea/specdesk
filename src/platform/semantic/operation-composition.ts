@@ -46,8 +46,11 @@ export type CompositionFinding = Diagnostic & Readonly<{ level: 'advisory'; kind
 /** 一種診斷最多列出幾筆（其餘不列；和決策表的上限相同的量級）。 */
 const MAX_LISTED = 100
 
-/** 合成時一條 Rule 的一個來源給出的一個結果的區域（以合成後的欄的 key 寫的方塊）。 */
-type Piece = Readonly<{ rule: string; outcome: string; boxes: readonly StoredWhen[] }>
+/** 合成時一條 Rule 的一個來源給出的一個結果的區域（以合成後的欄的 key 寫的方塊）；`contested` 是那張表在這個區域互相矛盾，還給了別的結果（{@link Contested}）。 */
+type Piece = Readonly<{ rule: string; outcome: string; boxes: readonly StoredWhen[]; contested?: true }>
+
+/** 一張表對同一組輸入給出好幾個不同的結果的區域（重疊互相矛盾，`decision_table.contradiction`）：真的給哪一個不知道（結論衝突的比對用，D495 (1)）。 */
+type Contested = Readonly<{ outcomes: readonly string[]; boxes: readonly StoredWhen[] }>
 
 /** 合成後的一個欄：key 是來源的識別，型別是 bedrock 的型別，`display` 給訊息；`source`、`value`、`label` 給推出的 guard（D463 (4)）。 */
 type ComposedColumn = { name: string; type: DecisionTableType; display: string; source: ComposedSource; value: ValueType; label: (value: StoredValue) => string }
@@ -207,7 +210,7 @@ export async function operationCompositionFindings(world: ExpressionWorld, opera
 	return [...findings, ...composedFindings(composed, overlaps, failureRules, outcomes, order, position, given, givenElsewhere, keyOf)]
 }
 
-type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string }>
+type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; contested: readonly Contested[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string }>
 
 /** 合成後的表的欄、每條 Rule 給出的結果的區域和不可能的組合（`operationCompositionFindings` 和 {@link operationOutcomeRegions} 共用）。 */
 function composedPieces(world: ExpressionWorld, operationId: string, contributors: readonly Contributor[], tables: readonly RuleTable[]): ComposedPieces {
@@ -223,6 +226,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 		return made.name
 	}
 	const pieces: Piece[] = []
+	const contested: Contested[] = []
 	const infeasible: StoredWhen[] = []
 	/** 表有 validate 的 error 或編譯不出來（繞過服務寫的檔案，或 B 級的 error）：讀不出它給的結果的區域，不檢查被蓋掉和重疊。 */
 	let unchecked = false
@@ -264,12 +268,13 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 		for (const group of view.outputs?.[output] ?? []) {
 			const boxes = group.region.map(mapBox).filter((box): box is StoredWhen => box !== undefined)
 			if (boxes.length === 0) continue
+			if (group.values.length > 1) contested.push({ outcomes: group.values.filter((value): value is string => typeof value === 'string' && order.has(value)), boxes })
 			for (const value of group.values) {
 				const outcome = outcomes.find(item => item.id === value)
 				if (!outcome) continue
 				// 輸出成功的結果就是通過（D489 (2)）；只有好幾個 `success` 時才由表決定是哪一個。
 				if (outcome.kind === 'success' && successes.length < 2) continue
-				pieces.push({ rule: contributor.rule, outcome: outcome.id, boxes })
+				pieces.push({ rule: contributor.rule, outcome: outcome.id, boxes, ...(group.values.length > 1 ? { contested: true as const } : {}) })
 			}
 		}
 		for (const item of stored.infeasible ?? []) {
@@ -277,7 +282,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 			if (box) infeasible.push(box)
 		}
 	}
-	return { columns, pieces, infeasible, unchecked, ...(incomplete === undefined ? {} : { incomplete }) }
+	return { columns, pieces, contested, infeasible, unchecked, ...(incomplete === undefined ? {} : { incomplete }) }
 }
 
 /** 合成後的 `first` 表的列（失敗的結果在前、依 `outcomes` 的順序；唯一的 `success` 是最後的預設列）、欄和分析。 */
@@ -364,6 +369,17 @@ export type OutcomeRegions = Readonly<{
 	selected: ReadonlyMap<string, StoredRegion>
 	/** 好幾個 `success` 時沒有表決定的輸入（合成沒有決定選哪個 `success`，D495 (1)）；只有一個 `success` 或沒有缺口時是空的。 */
 	undecided: StoredRegion
+	/**
+	 * 表互相矛盾、合成沒有決定的輸入（D495 (1)）：可能選到 `outcomes` 裡的任何一個。一張表對同一組輸入給出不同的結果，或好幾張表決定不同的 `success`（和例子列的
+	 * 合成一致，`examples-check.ts`）；有更前面的失敗結果時已經決定了，不在裡面。`selected` 不含這些輸入，`regions` 照舊（推出的 guard 只能放寬）。
+	 */
+	contested: ReadonlySet<string>
+	/**
+	 * 合成後的 `first` 表的列（照順序；沒有 `outcome` 的是表互相矛盾的列）和不可能的組合：前面的列都不成立、自己的一列成立就選到那個結果。和 `selected` 是同一件事，但一列
+	 * 只寫它自己的條件；`selected` 切成互不相交的方塊，一個欄求不出時，靠別的列就確定的輸入看不出來（結論衝突的比對用，D495 (1)）。
+	 */
+	rows: readonly Readonly<{ outcome?: string; box: StoredWhen }>[]
+	infeasible: StoredRegion
 }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
@@ -390,7 +406,7 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	const contributors = contributorsOf(world, operationId)
 	const tables: RuleTable[] = []
 	for (const contributor of contributors) tables.push(await ruleTableOf(world, lifecycles, contributor))
-	const { columns, pieces, infeasible, unchecked, incomplete } = composedPieces(world, operationId, contributors, tables)
+	const { columns, pieces, contested, infeasible, unchecked, incomplete } = composedPieces(world, operationId, contributors, tables)
 	const key = typeof operation.data.key === 'string' ? operation.data.key : operationId
 	if (incomplete !== undefined) return { status: 'incomplete', reason: `the outcomes of the operation ${key} cannot be composed (${incomplete})` }
 	if (unchecked) return { status: 'incomplete', reason: `a decision table anchored on the operation ${key} is not valid or does not compile (validate reports why)` }
@@ -402,17 +418,74 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	if (rules.length > 0) {
 		const composed = analyze({ ...base, hitPolicy: 'first', rules: rules.map(item => item.rule) })
 		if (!composed) return { status: 'incomplete', reason: `the composed table of the operation ${key} is too large for the box algebra budget` }
-		for (const group of composed.outputs.o ?? []) {
-			const literal = group.values[0] as Readonly<{ value?: unknown }> | undefined
-			if (group.values.length !== 1 || typeof literal?.value !== 'string') continue
-			const outcome = idOf(literal.value)
-			regions.set(outcome, [...regions.get(outcome) ?? [], ...storedRegion(group.region)])
-		}
+		for (const [outcome, region] of outcomeRegionsOf(composed)) regions.set(outcome, region)
 		if (successes.length >= 2) undecided = storedRegion(composed.gaps)
 	}
+	// 分不出來（超過預算）時沒有確定的區域，每個結果都可能；`regions` 不受影響。
+	const decided = separateContested(outcomes, pieces, contested, rules, table => analyze({ ...base, ...table })) ?? { outcomes: new Set(outcomes.map(outcome => outcome.id)), selected: new Map<string, StoredRegion>(), rows: [] }
+	const selected = new Map(decided.selected ?? regions)
 	// `success` 不會是 `source: "environment"`，先後不影響結果。
-	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
-	const selected = new Map(regions)
+	for (const outcome of outcomes) if (outcome.source === 'environment') for (const target of [regions, selected]) target.set(outcome.id, [{}])
 	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
-	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, selected, undecided }
+	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, selected, undecided, contested: decided.outcomes, rows: decided.rows, infeasible }
+}
+
+/** 分析過的合成後的表裡每個結果的區域。 */
+function outcomeRegionsOf(composed: ComposedAnalysis): ReadonlyMap<string, StoredRegion> {
+	const regions = new Map<string, StoredRegion>()
+	for (const group of composed.outputs.o ?? []) {
+		const literal = group.values[0] as Readonly<{ value?: unknown }> | undefined
+		if (group.values.length !== 1 || typeof literal?.value !== 'string') continue
+		const outcome = idOf(literal.value)
+		regions.set(outcome, [...regions.get(outcome) ?? [], ...storedRegion(group.region)])
+	}
+	return regions
+}
+
+/** 合成後的表裡「表互相矛盾」的列輸出的值（不是任何結果的 ID）。 */
+const CONTESTED = 'contested'
+
+/**
+ * 把表互相矛盾的輸入（{@link OutcomeRegions} 的 `contested`）從每個結果的區域分出來：矛盾的區域不當成那張表給的結果，另外在 `first` 表裡、它可能給的最前面的失敗結果
+ * 之後插入一列。更前面的失敗結果，和別的來源確定給的同一個失敗結果，照樣先決定（不論那張表是哪一個答案，結果都一樣）。好幾張表（或同一張表）決定不同的 `success` 時，列放在決定
+ * `success` 的列之前。沒有矛盾時沒有 `selected`（照原本的區域）；超過預算時是 undefined。`rows` 是照順序的列。
+ */
+function separateContested(outcomes: readonly StoredOutcome[], pieces: readonly Piece[], contested: readonly Contested[], rules: readonly Readonly<{ piece: Piece; rule: DecisionTableRule }>[], analyze: (table: Pick<DecisionTable, 'rules' | 'hitPolicy'> & Partial<DecisionTable>) => ComposedAnalysis | undefined): Readonly<{ outcomes: ReadonlySet<string>; selected?: ReadonlyMap<string, StoredRegion>; rows: Extract<OutcomeRegions, { status: 'complete' }>['rows'] }> | undefined {
+	const order = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
+	const kindOf = (id: string) => outcomes[order.get(id)!]!.kind
+	/** 每一塊：從哪個失敗結果的位置開始不確定（只有 `success` 時在全部失敗結果之後）、可能的結果和方塊（bedrock 的寫法）。 */
+	const found = contested.map(item => ({ at: Math.min(...item.outcomes.filter(id => kindOf(id) === 'failure').map(id => order.get(id)!), Number.POSITIVE_INFINITY), outcomes: item.outcomes, boxes: item.boxes.map(box => Object.fromEntries(Object.entries(box).map(([name, cell]) => [name, compileCell(cell as StoredCell)])) as DecisionTableWhen) }))
+	const sure = rules.filter(item => item.piece.contested !== true)
+	const deciding = sure.filter(item => item.piece.rule !== '' && kindOf(item.piece.outcome) === 'success')
+	if (new Set(deciding.map(item => item.piece.outcome)).size > 1 && new Set(deciding.map(item => item.piece.rule)).size > 1) {
+		const overlapped = analyze({ hitPolicy: 'unique', rules: deciding.map(item => item.rule) })
+		if (!overlapped) return undefined
+		const outcomeOf = new Map(deciding.map(item => [item.rule.id, item.piece.outcome]))
+		for (const group of overlapped.contradictions) found.push({ at: Number.POSITIVE_INFINITY, outcomes: [...new Set(group.rules.map(id => outcomeOf.get(id)!))], boxes: group.region as readonly DecisionTableWhen[] as DecisionTableWhen[] })
+	}
+	const failures = sure.filter(item => kindOf(item.piece.outcome) === 'failure')
+	const rows = [
+		...failures.map(item => ({ at: order.get(item.piece.outcome)!, rank: 0, rule: item.rule })),
+		...found.flatMap((item, index) => item.boxes.map((when, box) => ({ at: item.at, rank: 1, rule: { id: `u${index}x${box}`, when, then: { o: CONTESTED } } }))),
+		...sure.filter(item => !failures.includes(item)).map(item => ({ at: Number.POSITIVE_INFINITY, rank: 2, rule: item.rule })),
+	].sort((left, right) => left.at === right.at ? left.rank - right.rank : left.at < right.at ? -1 : 1)
+	const pieceOf = new Map(rules.map(item => [item.rule.id, item.piece]))
+	const listed = rows.map(({ rule }) => ({ ...(pieceOf.has(rule.id) ? { outcome: pieceOf.get(rule.id)!.outcome } : {}), box: storedRegion([rule.when ?? {}])[0]! }))
+	if (found.length === 0) return { outcomes: new Set(), rows: listed }
+	const composed = analyze({ hitPolicy: 'first', rules: rows.map(item => item.rule), outputs: { o: { type: 'enum', values: [...outcomes.map(outcome => compiledName(outcome.id)), CONTESTED] } } })
+	if (!composed) return undefined
+	const regions = new Map(outcomeRegionsOf(composed))
+	const undecided = (regions.get(CONTESTED) ?? []).length > 0
+	regions.delete(CONTESTED)
+	if (!undecided) return { outcomes: new Set(), selected: regions, rows: listed }
+	// 不確定的一塊可能選到：它自己的結果，和（不是它給的那個失敗結果時）後面照順序輪到的失敗結果；它可能通過時還有 `success`。
+	const decides = new Set(composed.rules.filter(rule => rule.decides.length > 0).map(rule => rule.id))
+	const possible = new Set<string>()
+	for (const [index, item] of found.entries()) {
+		if (!item.boxes.some((_, box) => decides.has(`u${index}x${box}`))) continue
+		for (const id of item.outcomes) possible.add(id)
+		for (const piece of pieces) if (kindOf(piece.outcome) === 'failure' && order.get(piece.outcome)! > item.at) possible.add(piece.outcome)
+		if (item.outcomes.some(id => kindOf(id) === 'success')) for (const outcome of outcomes) if (outcome.kind === 'success') possible.add(outcome.id)
+	}
+	return { outcomes: possible, selected: regions, rows: listed }
 }
