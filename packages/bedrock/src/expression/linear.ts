@@ -4,7 +4,8 @@
 // duration、instant 是數值（秒數，D465）。集合拆成每個 enum 值一個 0/1 的變數，集合的運算逐值變成 boolean 的組合，`count` 是
 // 這些 0/1 值的加總（D466）。text 是不透明的值（D467 (1)）：當成 enum，可能的值是定義裡的 text 字面值，加上每個 text 變數各
 // 一個和字面值都不同的值（內部的標記字串撞到字面值時跳過），所以變數之間、變數和字面值之間的相等關係都表示得出來。兩邊都是
-// 同一份值的清單上的變數（名詞和欄位的 enum、可能的值相同的 text）時，相等就是兩個變數相等，不逐值拆情況。
+// 同一份值的清單上的變數（名詞和欄位的 enum、可能的值相同的 text）時，相等就是兩個變數相等，不逐值拆情況。定義用到樣式、
+// `foldCase` 或文字的先後時（D497），text 改由 linear-text.ts 翻。
 //
 // 每個運算式翻成兩樣東西：
 // - 值：數值是「整數線性式 / 10^scale」，boolean 是成立的條件，enum 是每個值成立的條件。
@@ -21,12 +22,17 @@ import { canonicalDecimal, ceilUnits, floorUnits, fromUnits } from '../core/latt
 import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
+import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
+import { limitedMatcher } from './pattern'
 import { isNumericType, latticeOf, numericBound, numericLiteral, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
 
 /** 翻不出來：`reason` 是原因，`path` 是定義裡的位置。 */
+/** 一次證明裡，定義的 text 字面值和樣式最多比對幾步；超過時證明沒有完成。 */
+const MAX_LITERAL_STEPS = 2_000_000
+
 export class Unsupported extends Error {
 	constructor(readonly reason: UnsupportedReason, readonly path: SourcePath, message: string) {
 		super(message)
@@ -158,8 +164,11 @@ function choose(condition: LinearFormula, then: LinearFormula, otherwise: Linear
 /**
  * 把 `targets` 列的公式和 Predicate、連同它們依賴的定義翻成整數線性公式。`raw` 是 `raw` 模式的區間分析；`maxVariables` 是
  * 變數（名詞、list 的每一筆和輔助變數）的上限，超過時丟 `Unsupported('budget')`。
+ *
+ * `bounded` 給了的話，不在裡面的 text 公式只檢查字面值，和字面值都不同的文字一律當成放得進宣告的型別：會多看一些其實求值失敗的輸入，所以只能用在
+ * 問題只問這些公式「求值成功」的時候，而且只有證得出來的結論算數。
  */
-export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysis, targets: { readonly formulas: readonly string[], readonly predicates: readonly string[] }, maxVariables: number): Encoding {
+export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysis, targets: { readonly formulas: readonly string[], readonly predicates: readonly string[] }, maxVariables: number, bounded?: ReadonlySet<string>): Encoding {
 	const { definition, dependencies } = compiled
 	const variables: IntegerVariable[] = []
 	const constraints: LinearFormula[] = []
@@ -167,8 +176,29 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	const predicates = new Map<string, EncodedPredicate>()
 	const scalars = new Map<string, { readonly type: ExpressionScalarType, readonly variable: number }>()
 	const lists = new Map<string, { readonly fields: Fields, readonly slots: readonly Slot[] }>()
+	// 用到的名詞照名稱的順序建變數，同一份定義每次編出來的變數編號都一樣。
+	const needed = new Set<string>()
+	const keys = new Set<string>()
+	for (const [kind, names] of [['formula', targets.formulas], ['predicate', targets.predicates]] as const) {
+		for (const name of names) {
+			const entry = dependencies[kind === 'formula' ? 'formulas' : 'predicates'][name]!
+			keys.add(`${kind}:${name}`)
+			entry.transitiveNouns.forEach(noun => needed.add(noun))
+			entry.transitiveFormulas.forEach(dependency => keys.add(`formula:${dependency}`))
+			entry.transitivePredicates.forEach(dependency => keys.add(`predicate:${dependency}`))
+		}
+	}
 	// text 可能的值：字面值，加上每個 text 變數各一個不同的值（`others`，換回輸入時是不和字面值重複的字串）。
-	const literalTexts = [...textLiterals(definition, new Set())].sort()
+	const textUse = textUseOf(compiled, raw, new Set(Object.keys(definition.formulas ?? {})
+		.filter(name => keys.has(`formula:${name}`) && (!bounded || bounded.has(name)))))
+	// 有長度、樣式這些限制時只算用到的公式和 Predicate 裡的：其他的字面值不影響結論，只會讓每個變數的值變多。
+	const matcher = limitedMatcher(MAX_LITERAL_STEPS)
+	const literalTexts = [...textLiterals(textUse
+		? [...keys].map((key) => {
+				const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
+				return kind === 'formula' ? definition.formulas![name] : definition.predicates![name]
+			})
+		: definition, new Set())].sort()
 	const others: string[] = []
 	// 標記用的字串要和每個字面值都不同（字面值可以是任何一行文字，包括 `\u0000` 開頭的），撞到時跳過。
 	let nextOther = 0
@@ -185,6 +215,11 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return [...literalTexts.filter(value => type.maxLength === undefined || [...value].length <= type.maxLength), ...others]
 	}
 
+	/** 用到樣式、`foldCase` 或文字的先後，或有公式可能超過 `maxLength` 時才有；「其他的值」數好之後才建得出來。 */
+	let texts: ReturnType<typeof textModel> | undefined
+	/** 目前建了幾個純量的 text 名詞。 */
+	let singles = 0
+
 	function fresh(bounds: IntegerVariable, path: SourcePath): number {
 		if (variables.length >= maxVariables)
 			throw new Unsupported('budget', path, `The proof needs more than ${maxVariables} variables`)
@@ -192,14 +227,20 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return variables.length - 1
 	}
 
-	/** 一個純量的變數；集合是每個值一個 0/1 的變數，回傳第一個的編號，其餘緊接在後面。 */
-	function scalarVariable(type: ExpressionScalarType, path: SourcePath): number {
+	/** 一個純量的變數；集合是每個值一個 0/1 的變數，回傳第一個的編號，其餘緊接在後面。`single` 是純量名詞（不是 list 的某一筆）。 */
+	function scalarVariable(type: ExpressionScalarType, path: SourcePath, single = false): number {
 		if (type.type === 'boolean')
 			return fresh({ min: 0n, max: 1n }, path)
 		if (type.type === 'enum')
 			return fresh({ min: 0n, max: BigInt(type.values.length - 1) }, path)
-		if (type.type === 'text')
-			return fresh({ min: 0n, max: BigInt(textValues(type).length - 1) }, path)
+		if (type.type === 'text') {
+			const count = (texts ? texts.valuesOf(type) : textValues(type)).length
+			// 標記可以互換：第 k 個純量名詞只用前 k 個標記，不會漏掉任何一種「哪些相同、哪些不同」，情況少很多。
+			const spare = texts && single ? others.length - ++singles : 0
+			const variable = fresh({ min: 0n, max: BigInt(count - 1 - spare) }, path)
+			texts?.declare(type, variable, single)
+			return variable
+		}
 		if (type.type === 'set') {
 			const first = variables.length
 			type.values.forEach(() => fresh({ min: 0n, max: 1n }, path))
@@ -218,6 +259,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		const linear = variableLinear(variable)
 		if (type.type === 'boolean')
 			return { kind: 'boolean', truth: lessOrEqual(constantLinear(1n), linear) }
+		if (type.type === 'text' && texts)
+			return { kind: 'enum', ...texts.symbolFor(variable, texts.valuesOf(type)) }
 		if (type.type === 'enum' || type.type === 'text') {
 			const values = type.type === 'enum' ? type.values : textValues(type)
 			return { kind: 'enum', cases: values.map((value, index) => ({ when: equalTo(linear, constantLinear(BigInt(index))), value })), variable: { index: variable, values } }
@@ -631,6 +674,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				}
 				return { value: { kind: 'number', linear: total, scale }, ok: conjunction(oks) }
 			}
+			case 'foldCase': {
+				const a = encodeNode(node.arg, [...path, 'arg'], slot) as Encoded<EnumSymbol>
+				return { value: { kind: 'enum', ...texts!.foldCase(a.value, node.letters, path) }, ok: a.ok }
+			}
 			case 'union':
 			case 'intersect':
 			case 'difference': {
@@ -708,6 +755,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				}
 				return { truth: disjunction(element.value.cases.map(({ when, value }) => allOf(when, inSet(member(set.value, value))))), ok }
 			}
+			case 'matches': {
+				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot) as Encoded<EnumSymbol>
+				return { truth: texts!.matches(a.value, predicate.pattern, path), ok: a.ok }
+			}
 			case 'subset': {
 				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot) as Encoded<SetSymbol>
 				const b = encodeNode(predicate.args[1], [...path, 'args', 1], slot) as Encoded<SetSymbol>
@@ -738,7 +789,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 					return { truth: direct ?? same(a.value, b.value), ok }
 				if (predicate.op === 'neq')
 					return { truth: direct ? negate(direct) : different(a.value, b.value), ok }
-				const [x, y] = aligned(a.value as NumberSymbol, b.value as NumberSymbol)
+				// text 比的是名次（D497）。
+				const [x, y] = a.value.kind === 'enum' ? [texts!.rank(a.value, path), texts!.rank(b.value as EnumSymbol, path)] : aligned(a.value as NumberSymbol, b.value as NumberSymbol)
 				switch (predicate.op) {
 					case 'lt':
 						return { truth: lessThan(x, y), ok }
@@ -753,18 +805,6 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		}
 	}
 
-	// 用到的名詞照名稱的順序建變數，同一份定義每次編出來的變數編號都一樣。
-	const needed = new Set<string>()
-	const keys = new Set<string>()
-	for (const [kind, names] of [['formula', targets.formulas], ['predicate', targets.predicates]] as const) {
-		for (const name of names) {
-			const entry = dependencies[kind === 'formula' ? 'formulas' : 'predicates'][name]!
-			keys.add(`${kind}:${name}`)
-			entry.transitiveNouns.forEach(noun => needed.add(noun))
-			entry.transitiveFormulas.forEach(dependency => keys.add(`formula:${dependency}`))
-			entry.transitivePredicates.forEach(dependency => keys.add(`predicate:${dependency}`))
-		}
-	}
 	// 每個 text 變數各一個「其他的值」：先數出要幾個（純量的名詞一個，list 的 text 欄位每一筆一個），變數才建得出值域。
 	for (const name of needed) {
 		const type = definition.nouns[name]!.type
@@ -777,10 +817,20 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		for (let index = 0; index < count; index++)
 			others.push(otherText())
 	}
+	if (textUse && others.length > MAX_TEXT_MARKERS && textUse.patterns.length + textUse.letters.length + Number(textUse.ordered) > 0)
+		throw new Unsupported('budget', [], `The proof relates the patterns, letter case or order of at most ${MAX_TEXT_MARKERS} texts; the nouns it reads have ${others.length}`)
+	if (textUse) {
+		texts = textModel({ use: textUse, literals: literalTexts, markers: others, newMarker: otherText, fresh, constraints, matches: (pattern, value) => {
+			const result = matcher(pattern, value)
+			if (result === undefined)
+				throw new Unsupported('budget', [], `Matching the texts of the definition against its patterns took more than ${MAX_LITERAL_STEPS} steps`)
+			return result
+		} })
+	}
 	for (const name of [...needed].sort()) {
 		const type = definition.nouns[name]!.type
 		if (type.type !== 'list') {
-			scalars.set(name, { type: type as ExpressionScalarType, variable: scalarVariable(type as ExpressionScalarType, ['nouns', name]) })
+			scalars.set(name, { type: type as ExpressionScalarType, variable: scalarVariable(type as ExpressionScalarType, ['nouns', name], true) })
 			continue
 		}
 		if (type.maxItems === undefined)
@@ -860,13 +910,26 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			}
 			inRange = conjunction(checks)
 		}
-		// text 的公式超過 `maxLength` 時求值失敗；變數的「其他的值」換回輸入時放得進。
-		if (body.value.kind === 'enum' && type.type === 'text' && type.maxLength !== undefined) {
-			inRange = disjunction(body.value.cases.filter(({ value }) => others.includes(value) || [...value].length <= type.maxLength!)
-				.map(({ when }) => when))
+		// text 的公式超過 `maxLength` 或不符合 `pattern` 時求值失敗；區間分析看得出一定放得進的不用寫。
+		if (body.value.kind === 'enum' && type.type === 'text' && !raw.formulas.get(name)!.within) {
+			if (bounded && !bounded.has(name)) {
+				// 只看字面值，其他的值一律當成放得進（見 `bounded`）。
+				inRange = disjunction(body.value.cases.filter(({ value }) => !literalTexts.includes(value) || fitsText(type, value, matcher) !== false)
+					.map(({ when }) => when))
+			}
+			else {
+				// 用一個 0/1 的變數代表「放得進」：同一個公式在前提裡要成立、在主張裡要不成立時馬上矛盾，不必把每個值拆開。不是 `bounded` 時一定有
+				// `texts`（{@link textUseOf}）。
+				const fits = inSet(variableLinear(fresh({ min: 0n, max: 1n }, ['formulas', name])))
+				const condition = texts!.inRange(body.value, type, ['formulas', name])
+				constraints.push(anyOf(allOf(fits, condition), allOf(negate(fits), negate(condition))))
+				inRange = fits
+			}
 		}
 		formulas.set(name, { value: body.value, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) })
 	}
+
+	texts?.finish()
 
 	// 「其他的值」換回輸入：和字面值都不同、彼此不同的短字串（`0`、`1`……，跳過字面值）。
 	const otherStrings = new Map<string, string>()
@@ -876,15 +939,15 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			otherStrings.set(others[otherStrings.size]!, text)
 	}
 
-	function scalarInput(type: ExpressionScalarType, model: readonly bigint[], variable: number): ExpressionInputScalar {
+	function scalarInput(type: ExpressionScalarType, model: readonly bigint[], variable: number, shown: ReadonlyMap<string, string>): ExpressionInputScalar {
 		const value = model[variable]!
 		if (type.type === 'boolean')
 			return value === 1n
 		if (type.type === 'enum')
 			return type.values[Number(value)]!
 		if (type.type === 'text') {
-			const text = textValues(type)[Number(value)]!
-			return otherStrings.get(text) ?? text
+			const text = (texts ? texts.valuesOf(type) : textValues(type))[Number(value)]!
+			return shown.get(text) ?? text
 		}
 		if (type.type === 'set')
 			return type.values.filter((_, index) => model[variable + index] === 1n)
@@ -896,11 +959,14 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		constraints,
 		formulas,
 		predicates,
-		inputs: model => Object.fromEntries([
-			...[...scalars].map(([name, { type, variable }]) => [name, scalarInput(type, model, variable)] as const),
-			...[...lists].map(([name, { fields, slots }]) => [name, slots.filter(entry => model[entry.present] === 1n)
-				.map(entry => Object.fromEntries(Object.keys(fields)
-					.map(field => [field, scalarInput(fields[field]!, model, entry.variables[field]!)] as const)))] as const),
-		]),
+		inputs: (model) => {
+			const shown = texts ? texts.texts(model) : otherStrings
+			return Object.fromEntries([
+				...[...scalars].map(([name, { type, variable }]) => [name, scalarInput(type, model, variable, shown)] as const),
+				...[...lists].map(([name, { fields, slots }]) => [name, slots.filter(entry => model[entry.present] === 1n)
+					.map(entry => Object.fromEntries(Object.keys(fields)
+						.map(field => [field, scalarInput(fields[field]!, model, entry.variables[field]!, shown)] as const)))] as const),
+			])
+		},
 	}
 }

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+import { EXPRESSION_UNICODE_VERSION } from 'bedrock/expression'
+
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
 import type { UncoveredBoundary } from './boundary-coverage'
@@ -45,7 +47,7 @@ export type ClaimLimits = Readonly<{ checks: CheckLimits; guard: GuardAbstractio
 /** 一個主張要算的全部東西；可以用 structured clone 交給別的執行緒。`content` 相同就是同樣的資源和設定（同一份世界可以重用），`key` 再加上是哪個主張。 */
 export type ClaimJob = Readonly<{ key: string; content: string; subject: ClaimSubject; limits: ClaimLimits; resources: readonly WorldResource[] }>
 
-/** 檢查的版本：同樣的內容算出來會不同時加一（結果只放在記憶體，換版本一定是新的程序；結果之後要是存下來，靠它失效）。 */
+/** 檢查的版本（鍵另外含 `foldCase` 用的 Unicode 資料的版本，D500）：同樣的內容算出來會不同時加一（結果只放在記憶體，換版本一定是新的程序；結果之後要是存下來，靠它失效）。 */
 export const CLAIM_CHECK_VERSION = 1
 
 /** 檢查不讀的欄位（文字和追溯用的關係）。Feature 只看刪除標記。 */
@@ -178,7 +180,7 @@ function sliceOf(world: ExpressionWorld, subject: ClaimSubject): Slice {
 	}
 	const ordered = world.resources.flatMap(resource => kept.has(resource) ? [kept.get(resource)!] : [])
 	const limits: ClaimLimits = { checks, guard }
-	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, ordered.map(item => item.digest)])).digest('hex')
+	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, EXPRESSION_UNICODE_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, ordered.map(item => item.digest)])).digest('hex')
 	const slice: Slice = { content, limits, resources: ordered.map(item => item.resource) }
 	known.set(from, slice)
 	return slice

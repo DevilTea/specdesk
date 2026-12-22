@@ -812,7 +812,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 }
 
 function incompleteReason(reason: string, counts: ExpressionSampleCounts | undefined): string {
-	const text = reason === 'no-samples' ? 'no sample reached the claim' : reason === 'limit' ? 'some samples exceeded the evaluation limits' : `the claim could not be checked (${reason})`
+	const text = reason === 'no-samples' ? 'no sample reached the claim' : reason === 'limit' ? 'some samples exceeded the evaluation limits' : reason === 'budget' ? 'matching the patterns used up the step budget' : `the claim could not be checked (${reason})`
 	return counts ? `${text} (${counts.samples} samples: ${counts.checked} checked, ${counts.unmet} outside the premise, ${counts.discarded} discarded, ${counts.failed} failed, ${counts.limited} over the limits)` : text
 }
 

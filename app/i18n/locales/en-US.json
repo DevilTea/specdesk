@@ -2959,6 +2959,54 @@
         "other": "reference"
       }
     },
+    "dataVersions": {
+      "unicode": "Letter case is ignored with the Unicode {version} data."
+    },
+    "pattern": {
+      "title": "Text pattern",
+      "matching": "Matches:",
+      "failing": "Does not match:",
+      "empty": "(empty text)",
+      "quoted": "“{text}”",
+      "text": "“{text}”",
+      "one": "one {characters}",
+      "then": ", then ",
+      "or": ", or ",
+      "nested": "({part})",
+      "count": {
+        "any": "{characters}, any number of times or not at all",
+        "atLeast": "{characters}, {min} or more times",
+        "optional": "{characters}, once or not at all",
+        "exactly": "{characters}, exactly {min} times",
+        "range": "{characters}, {min} to {max} times"
+      },
+      "repeat": {
+        "any": "{part}, any number of times or not at all",
+        "atLeast": "{part}, {min} or more times",
+        "optional": "{part}, once or not at all",
+        "exactly": "{part}, exactly {min} times",
+        "range": "{part}, {min} to {max} times"
+      },
+      "characters": {
+        "letter": "letter A–Z in either case",
+        "lower": "lowercase letter",
+        "upper": "uppercase letter",
+        "digit": "digit",
+        "blank": "space",
+        "tab": "tab character",
+        "code": "character {code}",
+        "text": "“{text}”",
+        "range": "character from {from} to {to}",
+        "or": "{items} or {last}",
+        "not": "character other than {characters}",
+        "any": "character of any kind",
+        "notDigit": "character that is not a digit",
+        "word": "letter, digit or underscore",
+        "notWord": "character that is not a letter, digit or underscore",
+        "space": "whitespace character",
+        "notSpace": "character that is not whitespace"
+      }
+    },
     "examples": {
       "title": "Example table",
       "notEvaluated": "This example table was not evaluated: the scenario is deleted or the table is not valid. The cells below show only what is written.",

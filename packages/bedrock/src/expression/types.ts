@@ -57,11 +57,34 @@ export interface ExpressionInstantType {
 	max?: string
 }
 
-/** 一行文字（D467 (1)）：`maxLength` 是最多幾個字元（Unicode code point）。只能比 `eq`、`neq`，證明時當成不透明的值。 */
+/**
+ * 一行文字（D467 (1)）：`maxLength` 是最多幾個字元（Unicode code point），`pattern` 是整段文字要符合的樣式（D497，寫法見
+ * pattern.ts）。比較是 `eq`、`neq` 和照碼位先後的 `gt`、`gte`、`lt`、`lte`；證明時當成不透明的值。
+ */
 export interface ExpressionTextType {
 	type: 'text'
 	maxLength?: number
+	pattern?: string
 }
+
+/** `foldCase` 換哪些字母（D497）：`ascii` 只有 A–Z，`unicode` 是 Unicode 完整的 case folding。 */
+export type ExpressionFoldLetters = 'ascii' | 'unicode'
+
+/** 樣式裡的一種字元（說明用）：一個字元、一段範圍，或一個類別（`digit`、`word` 只有 ASCII，`any` 是任何字元）。 */
+export type ExpressionPatternCharacters
+	= | { text: string }
+		| { from: string, to: string }
+		| { class: 'any' | 'digit' | 'notDigit' | 'word' | 'notWord' | 'space' | 'notSpace' }
+
+/** 樣式的結構（說明用，`describeExpressionPattern`）：連續的固定字元合成一段 `text`；`max` 沒寫是沒有上限。 */
+export type ExpressionPatternPart
+	= | { kind: 'text', text: string }
+		/** 這幾種字元裡的一個；`not` 是這幾種以外的一個。 */
+		| { kind: 'characters', not?: true, characters: readonly ExpressionPatternCharacters[] }
+		| { kind: 'repeat', part: ExpressionPatternPart, min: number, max?: number }
+		| { kind: 'sequence', parts: readonly ExpressionPatternPart[] }
+		| { kind: 'choice', options: readonly ExpressionPatternPart[] }
+		| { kind: 'group', name: string, part: ExpressionPatternPart }
 
 /**
  * enum 值的集合（D466）：`values` 是可以放進集合的 enum 值（寫法和 enum 的 `values` 相同）。值是不重複的 enum 值的陣列。名稱沿用
@@ -148,6 +171,8 @@ export type ExpressionNode
 		| { op: 'count', arg: ExpressionNode }
 		/** list 裡 `where` 成立的筆數（D467 (3)），沒有 `where` 是全部的筆數；結果是 integer。 */
 		| { op: 'count', list: string, where?: ExpressionPredicate }
+		/** 不分大小寫的寫法（D497）：兩邊都換過再比，就是不分大小寫的比較。 */
+		| { op: 'foldCase', arg: ExpressionNode, letters: ExpressionFoldLetters }
 		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
 		| { op: 'unionOver' | 'intersectOver', list: string, of: ExpressionNode }
 
@@ -159,6 +184,8 @@ export type ExpressionPredicate
 		| { op: 'in', args: readonly [ExpressionNode, readonly ExpressionNode[]] }
 		| { op: 'all' | 'any', args: readonly ExpressionPredicate[] }
 		| { op: 'not', args: readonly [ExpressionPredicate] }
+		/** 整段文字符合樣式（D497），寫法和 text 型別的 `pattern` 相同。 */
+		| { op: 'matches', args: readonly [ExpressionNode], pattern: string }
 		/** 集合包含這個 enum 值（D466）。 */
 		| { op: 'contains', args: readonly [ExpressionNode, ExpressionNode] }
 		/** 前一個集合的每個值都在後一個集合裡（D466）。 */
@@ -216,6 +243,7 @@ export type ExpressionDiagnosticCode
 		| 'NUMBER_INVALID'
 		| 'RANGE_INVALID'
 		| 'UNIT_INVALID'
+		| 'PATTERN_INVALID'
 		| 'UNKNOWN_NOUN'
 		| 'UNKNOWN_FORMULA'
 		| 'UNKNOWN_PREDICATE'

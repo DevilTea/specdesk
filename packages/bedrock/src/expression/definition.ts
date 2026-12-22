@@ -10,7 +10,7 @@ import { numericLiteral } from './time'
 
 /**
  * 靜態型別：數值統一成 number，帶整數旗標、小數位數、幣別和單位（沒有單位是無量綱）；duration、instant 是帶 `time` 的數值
- * （秒數，D465）。text 是不透明的一行文字，set 是 enum 值的集合（`values` 是可以放進集合的值）。
+ * （秒數，D465）。text 是一行文字，set 是 enum 值的集合（`values` 是可以放進集合的值）。
  */
 export type StaticType
 	= | { kind: 'boolean' }
@@ -403,6 +403,10 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 				return void context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'of'], 'Cannot add instants; sum durations instead'))
 			return of
 		}
+		case 'foldCase': {
+			const a = infer(node.arg, [...path, 'arg'], scope, context)
+			return isText(a, [...path, 'arg'], context) ? a : undefined
+		}
 		case 'union':
 		case 'intersect':
 		case 'difference': {
@@ -433,6 +437,13 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			return of
 		}
 	}
+}
+
+function isText(type: StaticType | undefined, path: SourcePath, context: Context): boolean {
+	if (type === undefined || type.kind === 'text')
+		return type !== undefined
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Expected text, found ${describe(type)}`))
+	return false
 }
 
 function isSet(type: StaticType | undefined, path: SourcePath, context: Context): type is SetType {
@@ -483,7 +494,7 @@ function overlapping(a: EnumType, b: EnumType, path: SourcePath, context: Contex
 }
 
 /**
- * 比較的兩邊：數值同類（包括同樣是 duration 或 instant）、同幣別、同單位；enum 的值要有交集；boolean、text 只能比相等。集合
+ * 比較的兩邊：數值同類（包括同樣是 duration 或 instant）、同幣別、同單位；enum 的值要有交集；text 照碼位比先後（D497）；boolean 只能比相等。集合
  * 不能直接比（D466 只有包含、子集合和是否為空），兩個集合相等寫成兩個方向的 `subset`。
  */
 function comparable(a: StaticType, b: StaticType, ordered: boolean, path: SourcePath, context: Context): boolean {
@@ -491,7 +502,7 @@ function comparable(a: StaticType, b: StaticType, ordered: boolean, path: Source
 		return sameDimension(a, b, path, context)
 	if (!ordered && a.kind === 'enum' && b.kind === 'enum')
 		return overlapping(a, b, path, context)
-	if (!ordered && a.kind === b.kind && a.kind !== 'set')
+	if (a.kind === b.kind && (a.kind === 'text' || (!ordered && a.kind !== 'set')))
 		return true
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, a.kind === 'set' || b.kind === 'set' ? 'Sets are compared with subset, contains and isEmpty' : ordered ? `Cannot order ${describe(a)} and ${describe(b)}` : `Cannot compare ${describe(a)} with ${describe(b)}`))
 	return false
@@ -512,9 +523,9 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 		case 'in': {
 			const left = infer(node.args[0], [...path, 'args', 0], scope, context)
 			const options = node.args[1].map((arg, index) => infer(arg, [...path, 'args', 1, index], scope, context))
-			// text 只能比 eq、neq（D467 (1)），集合用 contains（D466）。
+			// text 不收 in（D467 (1)），集合用 contains（D466）。
 			if (left?.kind === 'text' || left?.kind === 'set') {
-				context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'args', 0], left.kind === 'text' ? 'Text is compared with eq and neq' : 'Sets are compared with subset, contains and isEmpty'))
+				context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'args', 0], left.kind === 'text' ? 'Text is compared with eq, neq, gt, gte, lt, lte and matches' : 'Sets are compared with subset, contains and isEmpty'))
 				return false
 			}
 			if (left?.kind === 'number')
@@ -535,6 +546,8 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
 			return isSet(a, [...path, 'args', 0], context) && isSet(b, [...path, 'args', 1], context) && setsOverlap(a, b, path, context)
 		}
+		case 'matches':
+			return isText(infer(node.args[0], [...path, 'args', 0], scope, context), [...path, 'args', 0], context)
 		case 'isEmpty':
 			return isSet(infer(node.args[0], [...path, 'args', 0], scope, context), [...path, 'args', 0], context)
 		case 'all':

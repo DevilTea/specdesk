@@ -19,7 +19,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `enum` | `values`：`{ id, value, title? }` 的陣列，至少一個 |
  * | `duration` | `scale`（預設 0）、`min`、`max`（ISO 8601 的期間，例如 `PT1S`）選填（D465） |
  * | `instant` | `min`、`max`（ISO 8601 的 UTC 時間點，例如 `2026-01-01T00:00:00Z`）選填（D465） |
- * | `text` | `maxLength`（正整數）選填（D467） |
+ * | `text` | `maxLength`（正整數）、`pattern`（整段文字要符合的樣式，寫法見 `bedrock/expression` 的 wire format，D497）選填（D467） |
  * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466） |
  * | `list` | `fields`：`{ id, key, title?, type }` 的陣列（`type` 是上面的純量型別或 ref），至少一個；`maxItems`、`identity` 選填 |
  * | `ref`（只在 list 的欄位） | `list`：list 名詞的 ID；值是對方一筆的識別值（D467 (2)） |
@@ -41,7 +41,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *
  * **寫入時拒絕**（11 §2〔推得：D250、D358〕，{@link validateNounType}）：型別的形狀不對（包括不認得的欄位、boolean 或 enum 寫了 `unit`）；
  * 欄位的 `key` 或 enum 的 `value` 在同一個名詞裡重複；元素 ID 重複或格式不對；單位不是正規的存放形式。`min` 大於 `max`、範圍不在 `scale` 的
- * 格點上、enum 沒有值是型別定義自己矛盾，2026-12-18 D472 之後是 B 級：不擋寫入，validate 報 error（標成資料不一致，`grades.ts`）。純量本身的檢查（scale、幣別、格點、範圍、位數、單位名稱）交給 `bedrock/expression`：先把存放的形式換成
+ * 格點上、沒有文字同時符合 `pattern` 和 `maxLength`、enum 沒有值是型別定義自己矛盾，2026-12-18 D472 之後是 B 級：不擋寫入，validate 報 error（標成資料不一致，`grades.ts`）。純量本身的檢查（scale、幣別、格點、範圍、位數、單位名稱）交給 `bedrock/expression`：先把存放的形式換成
  * bedrock 的型別（名稱用 ID 衍生的名稱，D337、D343），再 `defineExpression`，診斷的位置換回存放的形式。
  *
  * **MCP 的 key 檢視**（{@link nounTypeFromKeyView}、{@link nounTypeKeyView}；11 §2〔推得：D342、D358、D367〕）：
@@ -59,8 +59,8 @@ export type StoredNumericType = Readonly<{ type: 'integer' | 'decimal' | 'money'
 export type StoredEnumType = Readonly<{ type: 'enum'; values: readonly StoredEnumValue[] }>
 /** 時間（D465）：duration 的 `scale` 預設 0；`min`、`max` 是 ISO 8601。 */
 export type StoredTimeType = Readonly<{ type: 'duration'; scale?: number; min?: string; max?: string }> | Readonly<{ type: 'instant'; min?: string; max?: string }>
-/** 一行文字（D467 (1)）。 */
-export type StoredTextType = Readonly<{ type: 'text'; maxLength?: number }>
+/** 一行文字（D467 (1)）；`pattern` 是整段文字要符合的樣式（D497）。 */
+export type StoredTextType = Readonly<{ type: 'text'; maxLength?: number; pattern?: string }>
 /** enum 值的集合（D466）：`of` 是 enum 名詞的 ID。 */
 export type StoredSetType = Readonly<{ type: 'set'; of: string }>
 export type StoredScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | StoredEnumType | StoredTimeType | StoredTextType | StoredSetType
@@ -89,7 +89,7 @@ const SCALAR_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 	enum: Object.freeze(['type', 'values']),
 	duration: Object.freeze(['type', 'scale', 'min', 'max']),
 	instant: Object.freeze(['type', 'min', 'max']),
-	text: Object.freeze(['type', 'maxLength']),
+	text: Object.freeze(['type', 'maxLength', 'pattern']),
 	set: Object.freeze(['type', 'of']),
 })
 
@@ -228,7 +228,7 @@ const NOUN_NAME = 'noun'
 const PLACEHOLDER_UNIVERSE: SetUniverse = enumNoun => [{ id: enumNoun, value: enumNoun }]
 
 /**
- * bedrock 的型別檢查裡屬於「型別定義自己矛盾」的診斷碼（11 §2〔共識：D472〕）：`min` 大於 `max`（`RANGE_INVALID`）、範圍的端點不在 `scale` 的格點上
+ * bedrock 的型別檢查裡屬於「型別定義自己矛盾」的診斷碼（11 §2〔共識：D472〕）：`min` 大於 `max`、沒有文字同時符合 `pattern` 和 `maxLength`（`RANGE_INVALID`）、範圍的端點不在 `scale` 的格點上
  * （`SCALE_MISMATCH`，型別本身只有範圍的端點會報）。其他（數值寫錯、scale 不合法、單位名稱不合法、位數超過上限）是 A 級的形狀或字面值。
  */
 const TYPE_CONTRADICTIONS: ReadonlySet<string> = new Set(['RANGE_INVALID', 'SCALE_MISMATCH'])
@@ -397,7 +397,7 @@ export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', un
 		case 'instant':
 			return { type: 'instant', ...bounds(type) }
 		case 'text':
-			return { type: 'text', ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }) }
+			return { type: 'text', ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }), ...(type.pattern === undefined ? {} : { pattern: type.pattern }) }
 		case 'set':
 			return { type: 'set', values: (universe(type.of) ?? []).map(item => naming === 'id' ? lifecycleCompiledName(item.id) : item.value) }
 		default: {

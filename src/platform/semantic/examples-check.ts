@@ -23,6 +23,7 @@ import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations 
 import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
 import type { StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
+import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 
 /**
@@ -284,7 +285,7 @@ export async function analyzeExamples(data: JsonObject, scenarioDeleted: boolean
 
 /** 每一列的求值結果，或沒有結果的原因（Scenario 沒有例子表、已刪除，或例子表有 validate 的 error：validate 報細節）。 */
 export type ExampleRowResults =
-	| Readonly<{ rows: readonly ExampleRowResult[] }>
+	| Readonly<{ rows: readonly ExampleRowResult[]; /** 結果用到的 Unicode 資料的版本（D500）。 */ dataVersions?: DataVersions }>
 	| Readonly<{ unavailable: 'noExamples' | 'deleted' | 'invalid'; reason: string }>
 
 /**
@@ -300,7 +301,10 @@ export async function exampleRowResults(data: JsonObject, scenarioDeleted: boole
 		const codes = [...new Set(prepared.findings.filter(finding => finding.level === 'error').map(finding => finding.code))]
 		return { unavailable: 'invalid', reason: `The examples table has validate errors (${codes.join(', ') || 'a column does not resolve'}), so its rows are not computed; validate reports where.` }
 	}
-	return { rows: (await consistency(data, examples, prepared.columns, context)).rows }
+	const used: Evaluated = { definitions: new Set(), effects: new Set() }
+	const { rows } = await consistency(data, examples, prepared.columns, context, used)
+	const dataVersions = dataVersionsOf(context.world, { ids: used.definitions, effects: used.effects })
+	return { rows, ...(dataVersions ? { dataVersions } : {}) }
 }
 
 /** 欄的兩層解析（見檔頭的表）；回傳這個欄能不能用來求值。 */
@@ -622,7 +626,10 @@ const STATUS_OF: Readonly<Record<string, ExampleResultStatus>> = Object.freeze({
 /** 編譯時超過上限（節點、深度、位數）的診斷碼：檢查沒有完成，不是未完成（11 §7.4，和 Rule 的 `expression.limit` 相同）。 */
 const LIMIT_CODES: readonly string[] = Object.freeze(['expression.definition_limit', 'expression.evaluation_limit'])
 
-async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; budgetExhausted: boolean; reached: ReadonlySet<string> }>> {
+/** 一張例子表求值時用到的定義和效果（決策表的欄也是照定義算的）。 */
+type Evaluated = Readonly<{ definitions: Set<string>; effects: Set<RuleEffect> }>
+
+async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext, used?: Evaluated): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; budgetExhausted: boolean; reached: ReadonlySet<string> }>> {
 	const world = context.world
 	/** 由定義算出的名詞（D468）：預期欄的 `{ noun }` 照它的定義比對，輸入照依賴算（`definition-graph.ts`）。 */
 	const graph = definitionGraph(world)
@@ -679,6 +686,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	// 覆蓋多記比較和讀到的定義）；求值結果記在這一次計算的 `context.evaluations`。
 	const prepared = context.replace === undefined && context.limits === undefined ? sharedPrepared(world, collect) : new Map<string, PreparedEvaluation>()
 	const preparedOf = (id: string) => {
+		used?.definitions.add(id)
 		let found = prepared.get(id)
 		if (!found) prepared.set(id, found = prepareEvaluation(world, [id], { ...(context.limits ? { limits: context.limits } : {}), ...(collect ? { comparisons: true, reads: true } : {}), ...(context.replace ? { replace: context.replace } : {}) }))
 		return found
@@ -714,6 +722,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	// 效果各自編譯一次。
 	const preparedEffects = new Map<RuleEffect, PreparedEffect>()
 	const effectOf = (effect: RuleEffect) => {
+		used?.effects.add(effect)
 		let found = preparedEffects.get(effect)
 		if (!found) preparedEffects.set(effect, found = prepareEffect(world, effect, context.limits))
 		return found

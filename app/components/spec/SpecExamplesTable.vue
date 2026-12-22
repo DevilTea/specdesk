@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import SpecDataVersions from './SpecDataVersions.vue'
 import SpecSection from './SpecSection.vue'
 import SpecThreadPin from './SpecThreadPin.vue'
 import type { RouteLocationRaw } from 'vue-router'
@@ -57,6 +58,10 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
     >
       {{ t('spec.examples.notEvaluated') }}
     </p>
+    <SpecDataVersions
+      v-if="props.results?.dataVersions"
+      :versions="props.results.dataVersions"
+    />
     <div class="overflow-x-auto rounded-lg border border-default">
       <table class="w-full text-sm">
         <thead>

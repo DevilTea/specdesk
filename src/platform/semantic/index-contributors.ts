@@ -773,7 +773,7 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 			break
 		case 'type': {
 			const noun = world.noun(resource.id)
-			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(noun?.type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, of and enum values (D485). Write the formula's or output's type as { noun: <this noun> }.`, ...at })
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(noun?.type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of and enum values (D485). Write the formula's or output's type as { noun: <this noun> }.`, ...at })
 			break
 		}
 		default:

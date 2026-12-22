@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import SpecPatterns from './SpecPatterns.vue'
 import SpecSection from './SpecSection.vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
@@ -8,7 +9,7 @@ import { nounElementNames, nounTypeLayout } from '../../utils/spec-structured'
 import { RELATION_KIND_ICONS, relationNodeKind } from '../../utils/spec-view'
 
 /**
- * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單的欄位、enum 的值、交接時給下游的
+ * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單的欄位、enum 的值、文字的樣式的說明和例子（D497）、交接時給下游的
  * JSON Schema，以及引用它的節點（決策表的欄、例子表、公式和 Predicate…）和用到的是哪個欄位或哪個值。沒有型別的名詞只有「被誰引用」。
  */
 const props = defineProps<{
@@ -74,7 +75,7 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
           </dd>
         </template>
         <template
-          v-for="setting in (layout?.settings ?? []).filter(item => !['currency', 'unit'].includes(item.name))"
+          v-for="setting in (layout?.settings ?? []).filter(item => !['currency', 'unit', ...(props.noun?.patterns?.length ? ['pattern'] : [])].includes(item.name))"
           :key="setting.name"
         >
           <dt class="text-muted">
@@ -143,6 +144,17 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
             >{{ field.type }}</code>
           </li>
         </ul>
+      </div>
+
+      <div
+        v-if="props.noun?.patterns?.length"
+        class="space-y-1"
+        data-spec-noun-patterns
+      >
+        <h5 class="text-xs font-medium text-muted">
+          {{ t('spec.pattern.title') }}
+        </h5>
+        <SpecPatterns :patterns="props.noun.patterns" />
       </div>
 
       <details

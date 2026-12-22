@@ -7,13 +7,15 @@
 // 走到」。證明這個 Predicate 永遠不成立就是走不到；找到的輸入用求值器確認真的走到才回報。
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { compileExpression, diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
+import { spend } from './pattern'
 import { claimNouns, defaultInput, readProofLimits, solveGoal } from './proof'
-import { inputStream } from './sampling'
+import { inputStream, MAX_SAMPLE_STEPS } from './sampling'
 
 /** 抽樣的種子、樣本數和另外給的門檻（意思和抽樣檢查的相同），以及證明的預算。 */
 export type ExpressionBranchOptions = Pick<ExpressionSamplingOptions, 'seed' | 'samples' | 'thresholds'> & { limits?: Partial<ExpressionProofLimits> }
@@ -67,6 +69,7 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			return
 		switch (value.op) {
 			case 'round':
+			case 'foldCase':
 				return node(value.arg, [...path, 'arg'], route)
 			case 'count':
 				if ('arg' in value)
@@ -109,7 +112,8 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			case 'contains':
 			case 'subset':
 			case 'isEmpty':
-				// 集合的運算不是比較，沒有切換點。
+			case 'matches':
+				// 集合的運算和樣式不是比較，沒有切換點。
 				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
 			case 'in':
 				node(value.args[0], [...path, 'args', 0], route)
@@ -216,9 +220,14 @@ export function analyzeExpressionBranches(handle: ValidatedExpressionDefinition,
 		const own = new Set(sites.flatMap(site => [key(site.path, 'then'), key(site.path, 'else')]))
 		const reached = new Map<string, ExpressionInputs>()
 		const stream = inputStream(compiled, target, sampling)
+		const steps: StepBudget = { left: MAX_SAMPLE_STEPS }
 		for (let count = 0; count < stream.samples && reached.size < own.size; count++) {
 			const inputs = stream.next()
-			for (const item of walked(inputs)) {
+			const taken = spend(steps, () => walked(inputs))
+			// 比對樣式的步數用完時不再抽樣，其餘的問證明層。
+			if (!taken)
+				break
+			for (const item of taken) {
 				if (own.has(item) && !reached.has(item))
 					reached.set(item, inputs)
 			}

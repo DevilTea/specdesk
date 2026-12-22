@@ -2,12 +2,13 @@
 // 數值是十進位字串，enum 是傳輸值，list 是欄位齊全的物件陣列。數值的格點和範圍寫成 pattern，所以標準的驗證器就能
 // 擋下格點之間和範圍外的值；帶單位的數值另外加 `x-bedrock-unit` 標註，值是正規的單位字串（D359、D367）。
 // duration、instant 是 ISO 8601 的字串（D465）：pattern 只寫文法和 duration 的小數位數，範圍寫在 `x-bedrock-min`、`x-bedrock-max`
-// 標註（ISO 8601 的寫法），標準的驗證器不檢查範圍，`description` 寫明這一點（D484 (6)）。text 是一行文字（`maxLength`），集合是不重複的 enum 值的陣列。
+// 標註（ISO 8601 的寫法），標準的驗證器不檢查範圍，`description` 寫明這一點（D484 (6)）。text 是一行文字（`maxLength`、`pattern`），集合是不重複的 enum 值的陣列。
 // list 的識別欄位寫在 `x-bedrock-identity`，ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱，D467 (2)）；識別值不重複、
 // ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
 import type { ExpressionDiagnostic, ExpressionLimits, ExpressionScalarType, ExpressionValueType } from './types'
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
+import { patternOf } from './pattern'
 import { diagnostic, IDENTITY_TYPES, readLimits, readShape } from './shape'
 import { latticeOf } from './time'
 
@@ -155,7 +156,12 @@ function scalarSchema(type: ExpressionScalarType, maxDigits: number): Expression
 		case 'enum':
 			return { type: 'string', enum: [...type.values] }
 		case 'text':
-			return { type: 'string', pattern: TEXT_PATTERN, ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }) }
+			return {
+				type: 'string',
+				// 標準的 `pattern` 不是整段比對，要包成 `^(?:…)$`（D497）；樣式裡的 `.`、`[^…]` 在標準的驗證器裡會比到換行字元，所以一行的規則另外列。
+				...(type.pattern === undefined ? { pattern: TEXT_PATTERN } : { pattern: patternOf(type.pattern).anchored, allOf: [{ pattern: TEXT_PATTERN }] }),
+				...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }),
+			}
 		case 'set':
 			return { type: 'array', items: { type: 'string', enum: [...type.values] }, uniqueItems: true }
 		case 'duration':

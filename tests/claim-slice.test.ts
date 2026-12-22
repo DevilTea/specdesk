@@ -57,6 +57,14 @@ const WORKSPACE: readonly SemanticOperation[] = [
 	rule('tmp:uses', { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ formula: 'over' }, int('1')] } } } } }),
 	rule('tmp:prop', { expression: { properties: { bounded: { assume: { op: 'lte', args: [{ formula: 'base' }, int('4')] }, holds: { op: 'lte', args: [{ noun: 'itemCount' }, int('2')] } } } } }),
 	rule('tmp:follow', { expression: { properties: { unrelated: { followUp: { goal: int('3') }, holds: { op: 'lte', args: [{ noun: 'itemCount' }, int('9')] } } } } }),
+	// 文字的樣式和不分大小寫（D497）：型別的 `pattern`、`matches`、`foldCase`。
+	{ op: 'create', kind: 'noun', alias: 'tmp:code', data: noun('orderCode', { type: 'text', maxLength: 6, pattern: '[A-Za-z]{2}[0-9]{1,3}' }) },
+	{ op: 'create', kind: 'noun', alias: 'tmp:other', data: noun('otherCode', { type: 'text', maxLength: 6, pattern: '[a-z]{2}[0-9]{1,3}' }) },
+	rule('tmp:codes', { expression: { predicates: { startsWithA: { predicate: { op: 'matches', args: [{ noun: 'orderCode' }], pattern: 'A.*' } } } } }),
+	rule('tmp:sameCode', { expression: { predicates: { sameCode: { predicate: eq({ op: 'foldCase', arg: { noun: 'orderCode' }, letters: 'unicode' }, { op: 'foldCase', arg: { noun: 'otherCode' }, letters: 'unicode' }) } }, properties: {
+		folded: { assume: { predicate: 'startsWithA' }, holds: { op: 'matches', args: [{ op: 'foldCase', arg: { noun: 'orderCode' }, letters: 'ascii' }], pattern: 'a.*' } },
+		wrong: { holds: { predicate: 'startsWithA' } },
+	} } }),
 	rule('tmp:lists', { expression: { predicates: { heavy: { predicate: { op: 'exists', list: 'views', holds: { op: 'gte', args: [{ field: 'app', follow: ['weight'] }, int('3')] } } }, holdsGold: { predicate: { op: 'contains', args: [{ noun: 'heldTiers' }, { literal: { type: 'enum', value: 'gold' } }] } } } } }),
 	rule('tmp:level', { decisionTable: { key: 'levelTable', inputs: ['tier'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'gold', when: { tier: 'gold' }, then: { vip: true } }, { key: 'basic', when: { tier: 'basic' }, then: { vip: false } }] } }),
 	{ op: 'create', kind: 'noun', alias: 'tmp:isVip', data: noun('isVip', { type: 'boolean' }, { definedBy: { output: 'levelTable.vip' } }) },
@@ -98,6 +106,10 @@ beforeAll(async () => {
 		vipOrFew: definition('vipOrFew'),
 		spareLow: definition('spareLow'),
 		bounded: { kind: 'definition', id: property },
+		startsWithA: definition('startsWithA'),
+		sameCode: definition('sameCode'),
+		...Object.fromEntries(world.propertiesOf(ids['tmp:sameCode']!).map(item => [item.element.key, { kind: 'definition' as const, id: item.id }])),
+		codeMutants: { kind: 'expressionMutants', rule: ids['tmp:codes']!, definitions: [world.definitionsOf(ids['tmp:codes']!)[0]!.id], vectors: [], limit: 3 },
 		unrelated: { kind: 'definition', id: world.propertiesOf(ids['tmp:follow']!)[0]!.id },
 		lit: { kind: 'anchor', rule: ids['tmp:lit']!, index: 0 },
 		conflict: { kind: 'effect', operation: ids['tmp:op']!, outcome: added, noun: ids['tmp:count']! },
@@ -167,6 +179,8 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		expect(results.keeps).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.lit).toMatchObject({ verdict: { status: 'passed' } })
 		expect(results.unrelated).toMatchObject({ claims: { property: { status: 'proved' } } })
+		expect(results.wrong).toMatchObject({ claims: { property: { status: 'counterexample' } } })
+		expect(results.folded).toMatchObject({ claims: { property: { status: 'sampled' } } })
 		expect(results.end).toMatchObject({ suggestions: [{ reason: 'boundary' }] })
 		expect(results.few).toHaveProperty('inputs')
 		expect((results.mutants as { mutants: unknown[] }).mutants).toHaveLength(2)
@@ -231,6 +245,9 @@ describe('the cache key of a claim (D499, A2 and A3)', () => {
 		['a property', () => swapped('tmp:prop', '"value":"4"', '"value":"3"'), ['bounded']],
 		['a noun type', () => swapped('tmp:count', '"max":"9"', '"max":"8"'), ['base', 'bounded', 'conflict', 'enough', 'keeps', 'lit', 'over', 'vipOrFew', 'end', 'few', 'mutants', 'unrelated']],
 		['the key of a noun, which the messages show', () => swapped('tmp:spare', '"spare"', '"extra"'), ['spareLow']],
+		['the pattern of a text noun', () => swapped('tmp:code', '{1,3}', '{1,2}'), ['codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
+		['the pattern of matches in a Predicate a property reads', () => swapped('tmp:codes', 'A.*', 'B.*'), ['codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
+		['the letters foldCase treats as equal', () => swapped('tmp:sameCode', '"ascii"', '"unicode"'), ['folded', 'sameCode', 'wrong']],
 		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'holdsGold', 'vipOrFew', 'heavy', 'cells', 'few']],
 		['the list a ref names', () => swapped('tmp:apps', '"max":"9"', '"max":"8"'), ['heavy', 'holdsGold']],
 		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'vipOrFew', 'cells', 'few']],
@@ -243,7 +260,7 @@ describe('the cache key of a claim (D499, A2 and A3)', () => {
 		['one Rule less on the operation', () => resources.filter(item => item.id !== ids['tmp:room']), ['conflict']],
 		['one Rule more on the operation', () => [...resources, { ...resources.find(item => item.id === ids['tmp:bumpEffect'])!, id: '01900000-0000-7000-8000-000000000001', file: 'semantic/rules/01900000-0000-7000-8000-000000000001.json' }], ['keeps']],
 		['a deleted Rule', () => flagged('tmp:base'), ['base', 'bounded', 'enough', 'lit', 'over', 'end', 'mutants']],
-		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew', 'cells', 'end', 'mutants', 'unrelated', 'few']],
+		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew', 'cells', 'end', 'mutants', 'unrelated', 'few', 'codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
 	])('changes with %s', (_, change, expected) => {
 		expect(changedKeys(change())).toEqual([...expected].sort())
 	})
