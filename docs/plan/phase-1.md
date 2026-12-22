@@ -321,7 +321,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
           - 每次都讓 worker 死掉的主張（例如記憶體用完）：0a-1 時連修掉它的變更集都不能 merge，因為目標分支那一邊也要算。要有辦法 merge 修正。
           - merge 等主張時還佔著變更集的鎖（0a-1）、目標分支的佇列和寫入閘門，改成先回應、放掉它們。
         - 0a-3 「新造成的」用重放判斷，Workbench 的標記和「算完後 merge」。
-        - 狀態：0a-1 完成：#302（證明和抽樣改在 worker thread 算、照內容跨 commit 快取；行為見 [11](../rfc/domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」；D499）。0a-2a 完成〔實作：本分支〕。0a-2b、0a-3、0b 還沒開始。
+        - 狀態：0a-1 完成：#302（證明和抽樣改在 worker thread 算、照內容跨 commit 快取；行為見 [11](../rfc/domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」；D499）。0a-2a 完成〔實作：#303〕。0a-2b、0a-3、0b 還沒開始。
       - 組 1 太大，拆成四個各自可以 merge 的部分，順序固定；每一部分涵蓋格式版本、檢查、MCP、Workbench、skill 和測試：
         - 1a 基本文字：型別的 `pattern`、`matches`、`foldCase`、文字照碼位的先後。形狀的欄位要用 `pattern`，`loosen` 要能拿掉它，所以排最前面。
         - 1b 沒給的值：純量名詞、list 欄位和公式的 `optional`，`{ absent: true }`、`isPresent`、`coalesce`，「可能讀到沒給的值」的提醒（D 級），決策表輸入欄的「沒有」一格（`bedrock/decision` 升版）。
