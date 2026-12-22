@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { useI18n } from '#imports'
 import type { PatternView } from '../../../src/platform/semantic/text-patterns'
-import { patternText } from '../../utils/spec-pattern'
+import { patternText, visibleText } from '../../utils/spec-pattern'
 
 /**
  * 文字的樣式（D497；11 §2）：樣式本身、由結構寫成的一句話，和工具產生的符合、不符合的例子。名詞的型別、公式和 Predicate 的 `matches` 共用。例子是資料，用插值顯示；
- * 空的文字和空白看不出來，空的另外寫明，有空白的加上引號。
+ * 空的文字和空白看不出來，空的另外寫明，頭尾有空白的加上引號，看不見的字元寫碼位。
  */
 const props = defineProps<{ patterns: readonly PatternView[] }>()
 const { t } = useI18n()
-const shown = (value: string): string => value === '' ? t('spec.pattern.empty') : value.trim() === value ? value : t('spec.pattern.quoted', { text: value })
+const shown = (value: string): string => value === '' ? t('spec.pattern.empty') : value.trim() === value ? visibleText(value) : t('spec.pattern.quoted', { text: visibleText(value) })
 </script>
 
 <template>

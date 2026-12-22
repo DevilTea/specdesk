@@ -111,6 +111,7 @@ Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error
 - `{ "op": "foldCase", "arg": <text>, "letters": "ascii" }` removes letter case. Fold both sides of the comparison. Choose `ascii` for keys, codes and identifiers and `unicode` for names people type; the requirement decides, so ask when it only says "ignoring case".
 - Give rows on both sides: a text that matches, one that misses by one character, and lengths at the ends of a repeat. For `foldCase`, a pair that differs only in case. Mutants of the pattern repeats and a dropped `foldCase` that no row catches are reported as `example.weak`.
 - Claims that relate two different patterns stay at Sampled: the prover treats text as opaque.
+- Checking a pattern has a fixed step budget. Long repeats next to each other (`.{0,100}.{0,100}.{100}`) can use it up, and the check then says it did not finish. Prefer `maxLength` for the length and a pattern for the characters.
 
 ```json
 "expression": { "predicates": {

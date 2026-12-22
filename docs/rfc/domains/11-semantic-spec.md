@@ -57,14 +57,16 @@
         - 型別的 `pattern` 和 Predicate 的 `{ op: "matches", args: [<文字>], pattern }`：整段文字符合樣式。樣式收字元類別、重複（最多 100 次）、選擇和命名的一段；不收往前看、往後看、反向引用。例如 key 的寫法是 `[a-z][A-Za-z0-9]*`，`why` 不能是空白是 `.*\S.*`。
         - `{ op: "foldCase", arg: <文字>, letters: "ascii" | "unicode" }`：不分大小寫的寫法，兩邊都換過再比。`letters` 必填，因為兩種結果不同：`ascii` 只有 A–Z，`unicode` 是 Unicode 完整的 case folding，不是轉小寫（`ΟΔΟΣ` 和 `οδοσ`、`STRASSE` 和 `straße` 相同）。
         - `gt`、`gte`、`lt`、`lte` 也可以比文字，照碼位的先後，不看語系。`in` 照舊不收文字（D484）。
-        - 比對時間固定〔推得：D415、D497〕：和文字長度成正比，不用 JavaScript 的 RegExp。
+        - 比對時間固定〔推得：D415、D497〕：和文字長度成正比，不用 JavaScript 的 RegExp。產生例子和抽樣比對樣式的步數也有固定的上限，不看時間；用完時照實寫檢查沒有完成（§7.4）。
         - Unicode 的資料放在 `bedrock/expression` 裡，版本跟著 specdesk；用到 `unicode` 的結果和交接寫出版本〔共識：D500〕。
         - 決策表照舊不收文字，先用 Predicate 變成 boolean（D484 (4)）。
         - 現況〔實作：#301〕：`bedrock/expression` 的 wire format 升到格式版本 5。樣式寫法的完整清單在 `packages/bedrock/docs/expression/wire-format.md`「文字的樣式」；設計沒寫、實作先採用比較窄的〔推得：D497〕：`\p{...}` 不收（要另外帶一份 Unicode 字元類別的資料），`^`、`$`、`\b` 不收並提示拿掉，括號最多 50 層、展開後最多 2,000 步。之後放寬是相容的改變。
           - 分級〔推得：D472、D484、D497〕：樣式的寫法不收、`foldCase` 沒寫 `letters` 是寫入拒絕（A 級）；沒有文字同時符合 `pattern` 和 `maxLength` 是型別自己矛盾（B 級，和 `min` 大於 `max` 相同）。`pattern` 和 `maxLength` 是同一種東西，值不符合時照既有的規則：例子列的輸入是 `example.input_out_of_range`，範例資料是 `fixture.value_mismatch`，公式算出來的是 `RESULT_OUT_OF_RANGE`（C 級的 `formula.result_out_of_range`），`followUp` 的是捨棄。
           - JSON Schema：`pattern` 寫成 `^(?:<樣式>)$`（標準的 `pattern` 不是整段比對），命名的一段拿掉名稱；不含換行字元的規則放在 `allOf`。
           - 抽樣從樣式反過來產生符合的、次數剛好在上下限的和差一個字的文字。證明只推「同一段文字、同一個樣式，結果相同」，加上 `foldCase` 換過再換不變、先後是全序；兩個樣式之間的關係不推，只到抽樣；反例湊不出實際的文字時是沒有確認（`unconfirmed`）。規模（specdesk 的預設上限）：list 的識別欄位有樣式時，「和某一筆相同就符合同一個樣式」證到 3 筆；兩邊都 `foldCase` 的 `exists` 只證到 1 筆，更多筆到抽樣。
-          - 名詞、公式和 Predicate 的讀取和交接附 `patterns`：樣式的結構和工具產生的符合、不符合的例子；Workbench 用介面語言寫成一句話（「1 個小寫英文字母，接著任意個英文字母或數字（可以沒有）」）和例子一起顯示。用到 `unicode` 時附 `dataVersions`。
+          - 名詞、公式和 Predicate 的讀取和交接附 `patterns`：樣式的結構和工具產生的符合、不符合的例子；Workbench 用介面語言寫成一句話（「1 個小寫英文字母，接著任意個英文字母或數字（可以沒有）」）和例子一起顯示；意思不同的樣式寫出來的句子不同，空的一支和看不見的字元（tab、全形空白）都寫出來。
+          - 用到 `unicode` 時附 `dataVersions`〔推得：D500〕：公式、Predicate、性質各自附，讀 Rule 和交接的 Rule 項目另外附整條的（包括效果和決策表），例子列的結果附在 `examples` 上，試算附在回應上。Workbench 寫在用到它的定義、性質和例子表旁邊，只有效果或決策表用到時寫在 Rule 上。
+          - 步數的上限（數值是實作細節，見 `packages/bedrock/docs/expression/README.md`「上限」）：展開後最大的樣式，產生說明約 0.03–0.1 秒，抽樣一個主張約 0.3 秒；沒有抽完是 `formula.sampling_incomplete`（檢查沒有完成），規格 mutation 沒有判斷完的是 `unknown`。
       - 現況〔實作：#289〕：`bedrock/expression` 的 wire format 升到格式版本 3，加上 `duration`、`instant`、`text`、`set` 的型別、字面值和運算（`union`、`intersect`、`difference`、`count`，Predicate 的 `contains`、`subset`、`isEmpty`）；`unionOver`、`intersectOver`、識別欄位和 ref 留到建模擴充第 3 步。名詞的型別、公式宣告的型別、試算、範例資料、由名詞產生的 JSON Schema 和例子表都收這四種：時間寫 ISO 8601，照寫的存；集合存 enum 值 ID 的陣列，MCP、JSON Schema 和範例資料寫傳輸值的陣列；`of` 在 MCP 可以寫名詞的 `key`、`tmp:` 代號或 ID，存 ID。
         - 分級（D472）：形狀和字面值寫錯是寫入拒絕；`min` 大於 `max`、端點不在格點上是 B 級；`of` 指到不存在的資源、不是 enum 的名詞是 validate 的 error（`noun.set_of_missing`、`noun.set_of_kind`），指到已刪除的名詞是 warning（`noun.set_of_deleted`），這樣的名詞在公式裡當成沒有型別。公式直接寫的集合型別 `of` 指錯時是同樣的判斷和說明（`expression.reference_missing`、`expression.reference_kind`，已刪除時 `expression.reference_deleted`）：兩者都依衍生索引的資源判斷種類，指到 Feature、Rule 等其他資源是種類錯，公式、enum 值這類內嵌元素的 ID 不是資源，當成不存在；`of` 指錯的公式不編譯，Rule 已刪除時也一樣。存放的集合值（例子表）裡不在 enum 的 ID 是值不合型別。`of` 是結構性引用（名詞的 `type.setOf`、公式的 `expression.setOf`）：只看幾個資源的驗證（寫入回應的 `validation`）讀到集合名詞時一起讀它指的 enum 名詞，結果和整個 Workspace 的驗證相同；enum 名詞改了，Impact 列出用它的集合名詞和 Rule。寫到 enum 名詞時，寫入回應只報寫到的檔案，集合名詞的問題由整個 Workspace 的 validate 報（和其他引用相同）。例子表的值寫入時不知道欄的型別，所以任何字串都收，合不合型別由 validate 檢查；十進位字串的正規化（D369）只套用在數值欄，text 欄的值照寫的存。
         - 決策表的欄和輸出只收 boolean、integer、decimal、money、enum：直接寫成新型別的輸出寫入拒絕，讀到新型別的欄或 `{ noun }` 輸出是 `decision_table.source_kind`。

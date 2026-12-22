@@ -41,8 +41,8 @@ function typeInfo(type: StoredScalarType | Readonly<{ type: 'list' }> | undefine
  */
 export type DefinitionView = Readonly<{ kind: 'formula' | 'predicate'; id: string; key: string; title?: string; text?: string; dependencies: DefinitionDependencies; patterns?: readonly PatternView[]; dataVersions?: DataVersions; checks?: readonly ClaimCheck[]; checksSkipped?: true } & TypeInfo>
 
-/** 讀 Rule 時附上的每個作者撰寫的性質（W-03g2，D361）：檢查到哪裡，欄位同 {@link DefinitionView}。 */
-export type PropertyView = Readonly<{ id: string; key: string; title?: string; checks?: readonly ClaimCheck[]; checksSkipped?: true }>
+/** 讀 Rule 時附上的每個作者撰寫的性質（W-03g2，D361）：檢查到哪裡、自己的 `matches` 的樣式和用到的 Unicode 資料的版本，欄位同 {@link DefinitionView}。 */
+export type PropertyView = Readonly<{ id: string; key: string; title?: string; patterns?: readonly PatternView[]; dataVersions?: DataVersions; checks?: readonly ClaimCheck[]; checksSkipped?: true }>
 
 /** 一個定義或性質的 `checks`：預算用完時標 `checksSkipped`。 */
 function checksOf(world: ExpressionWorld, id: string, budget: { remaining: number }): Readonly<{ checks?: readonly ClaimCheck[]; checksSkipped?: true }> {
@@ -57,7 +57,7 @@ export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budg
 		const text = definitionText(world, definition.id)
 		const type = definition.element.formula ? formulaScalarType(world, definition.element.formula) : undefined
 		const patterns = [...typePatterns(definition.element.formula?.type), ...expressionPatterns(definition.element.formula?.expression ?? definition.element.predicate?.predicate)]
-		const dataVersions = dataVersionsOf(world, [definition.id])
+		const dataVersions = dataVersionsOf(world, { ids: [definition.id] })
 		return {
 			kind: definition.kind,
 			id: definition.id,
@@ -74,12 +74,18 @@ export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budg
 }
 
 export function rulePropertyViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): readonly PropertyView[] {
-	return world.propertiesOf(ruleId).map(property => ({
-		id: property.id,
-		key: property.element.key,
-		...(property.element.title ? { title: property.element.title } : {}),
-		...checksOf(world, property.id, budget),
-	}))
+	return world.propertiesOf(ruleId).map((property) => {
+		const patterns = expressionPatterns(property.element)
+		const dataVersions = dataVersionsOf(world, { ids: [property.id] })
+		return {
+			id: property.id,
+			key: property.element.key,
+			...(property.element.title ? { title: property.element.title } : {}),
+			...(patterns.length > 0 ? { patterns } : {}),
+			...(dataVersions ? { dataVersions } : {}),
+			...checksOf(world, property.id, budget),
+		}
+	})
 }
 
 /** 讀名詞時附上的型別資訊、文字的樣式的說明（D497）和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */
@@ -172,9 +178,9 @@ export type DecisionEvaluation =
 export type EvaluationView = Readonly<{
 	/**
 	 * 給了 `scenario` 時：每一列的求值結果（和 validate 的一致性檢查同一份判斷，`examples-check.ts`）。Scenario 沒有例子表、已刪除，或例子表有 validate 的
-	 * error 時沒有 `rows`，`unavailable` 和 `reason` 說明原因。
+	 * error 時沒有 `rows`，`unavailable` 和 `reason` 說明原因。`dataVersions` 是這些列的結果用到的（D500）。
 	 */
-	scenario?: Readonly<{ id: string; rows?: readonly ExampleRowResult[]; unavailable?: 'noExamples' | 'deleted' | 'invalid'; reason?: string }>
+	scenario?: Readonly<{ id: string; rows?: readonly ExampleRowResult[]; dataVersions?: DataVersions; unavailable?: 'noExamples' | 'deleted' | 'invalid'; reason?: string }>
 	results: readonly ((Readonly<{ name: string; kind: 'formula' | 'predicate'; id: string; rule: string }> & EvaluationValue) | (Readonly<{ name: string; kind: 'decisionTable'; id: string; rule: string }> & DecisionEvaluation))[]
 	comparisons?: readonly unknown[]
 	/** 結果用到的 Unicode 資料的版本（D500）：這些定義用到 `foldCase` 的 `unicode` 時才有。 */
@@ -336,7 +342,7 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 		})) : undefined
 		results.push({ ...head, status: matched.status, matched: matched.matched.map(rule => keyOf.get(idOf(rule)) ?? idOf(rule)), deciding: matched.deciding.map(rule => keyOf.get(idOf(rule)) ?? idOf(rule)), ...(outputs ? { outputs } : {}) })
 	}
-	const dataVersions = dataVersionsOf(world, [...ids, ...columnDefinitions])
+	const dataVersions = dataVersionsOf(world, { ids, tables: tableIds.map(id => world.decisionTable(id)!.table) })
 	return { results, ...(dataVersions ? { dataVersions } : {}), ...(outcome.ok && 'comparisons' in outcome && outcome.comparisons ? { comparisons: outcome.comparisons } : {}), diagnostics: [], claim: EVALUATION_CLAIM }
 }
 

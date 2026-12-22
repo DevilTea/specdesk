@@ -1142,7 +1142,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 			case 'not':
 				return `not ${predicate(args[0], list)}`
 			case 'matches':
-				return `${node(args[0], list)} matches the pattern ${String(value.pattern)}`
+				return `${node(args[0], list)} matches the pattern /${String(value.pattern)}/`
 			case 'in':
 				return `${node(args[0], list)} in {${Array.isArray(args[1]) ? args[1].map(item => node(item, list)).join(', ') : '?'}}`
 			default:
@@ -1155,7 +1155,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 
 /**
  * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
- * `text`、`text(40)`、`text(40) matching [a-z]+`（D497）、`set`（D465–D467）。
+ * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）。
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
@@ -1164,7 +1164,7 @@ export function typeSummary(type: StoredNounType | StoredScalarType | undefined)
 	if (type.type === 'boolean') return 'boolean'
 	if (type.type === 'duration') return `duration(${type.scale ?? 0})`
 	if (type.type === 'instant' || type.type === 'set') return type.type
-	if (type.type === 'text') return `text${type.maxLength === undefined ? '' : `(${type.maxLength})`}${type.pattern === undefined ? '' : ` matching ${type.pattern}`}`
+	if (type.type === 'text') return `text${type.maxLength === undefined ? '' : `(${type.maxLength})`}${type.pattern === undefined ? '' : ` matching /${type.pattern}/`}`
 	const unit = type.unit ? ` ${formatExpressionUnit(type.unit)}` : ''
 	if (type.type === 'integer') return `integer${unit}`
 	if (type.type === 'decimal') return `decimal(${type.scale ?? 0})${unit}`

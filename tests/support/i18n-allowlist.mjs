@@ -41,6 +41,8 @@ export const ALLOWED_WORDS = [
 	'English',
 	// Proper nouns and standard terms zh-TW software keeps in Latin script.
 	'Git', 'Vue', 'Playwright', 'Cookie',
+	// 字元標準的名稱，不分大小寫用的資料寫出它的版本（11 §2，D500）。
+	'Unicode',
 	// The test format the semantic spec exports to (11 §2, D66); its keywords are themselves localized, the name is not.
 	'Gherkin',
 	// The HTTP auth scheme an MCP client must send literally (`Authorization: Bearer <token>`).

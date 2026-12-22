@@ -2958,6 +2958,9 @@
         "other": "reference"
       }
     },
+    "dataVersions": {
+      "unicode": "Letter case is ignored with the Unicode {version} data."
+    },
     "pattern": {
       "title": "Text pattern",
       "matching": "Matches:",
@@ -2989,8 +2992,10 @@
         "upper": "uppercase letter",
         "digit": "digit",
         "blank": "space",
+        "tab": "tab character",
+        "code": "character {code}",
         "text": "“{text}”",
-        "range": "character from “{from}” to “{to}”",
+        "range": "character from {from} to {to}",
         "or": "{items} or {last}",
         "not": "character other than {characters}",
         "any": "character of any kind",

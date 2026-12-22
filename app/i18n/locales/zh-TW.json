@@ -2958,6 +2958,9 @@
         "other": "引用"
       }
     },
+    "dataVersions": {
+      "unicode": "不分大小寫用的是 Unicode {version} 的資料。"
+    },
     "pattern": {
       "title": "文字的樣式",
       "matching": "符合：",
@@ -2989,8 +2992,10 @@
         "upper": "大寫英文字母",
         "digit": "數字",
         "blank": "半形空白",
+        "tab": "定位字元（tab）",
+        "code": "碼位 {code} 的字元",
         "text": "「{text}」",
-        "range": "「{from}」到「{to}」之間的字元",
+        "range": "{from}到{to}之間的字元",
         "or": "{items}或{last}",
         "not": "{characters}以外的字元",
         "any": "任何字元",

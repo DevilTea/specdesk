@@ -130,7 +130,7 @@ export type HandoffDefinition = Readonly<{
 	holder?: string
 	/** 公式、Predicate：由結構產生的文字（D306）。決策表沒有，表的內容用 `uri` 讀。 */
 	text?: string
-	/** 公式、Predicate：用到的樣式的說明（D497），和用到的 Unicode 資料的版本（D500）。 */
+	/** 公式、Predicate：用到的樣式的說明（D497）。公式、Predicate 和決策表（照它的欄的來源）：用到的 Unicode 資料的版本（D500）。 */
 	patterns?: readonly PatternView[]
 	dataVersions?: DataVersions
 	/** 直接依賴的名詞和定義（ID；都在 `nouns[]`、`definitions[]` 裡，已經刪除的除外）。 */
@@ -312,13 +312,14 @@ export function handoffDefinitions(index: DerivedIndex, expansion: HandoffExpans
 		const base = { ref: entry.id, kind: entry.kind, holder: entry.holder, uri: uriOf(entry.id), from: entry.from }
 		if (entry.kind === 'decisionTable') {
 			const table = world.decisionTable(entry.id)
-			return table ? [Object.freeze({ ...base, key: table.key, dependencies: dependencies(tableDependencies(world, table.table)), assumptions: decisionTableAssumptions(table.table) })] : []
+			const dataVersions = table && dataVersionsOf(world, { tables: [table.table] })
+			return table ? [Object.freeze({ ...base, key: table.key, ...(dataVersions ? { dataVersions } : {}), dependencies: dependencies(tableDependencies(world, table.table)), assumptions: decisionTableAssumptions(table.table) })] : []
 		}
 		const definition = world.definition(entry.id)
 		if (!definition) return []
 		const shown = definitionText(world, entry.id)
 		const patterns = [...typePatterns(definition.element.formula?.type), ...expressionPatterns(definition.element.formula?.expression ?? definition.element.predicate?.predicate)]
-		const dataVersions = dataVersionsOf(world, [entry.id])
+		const dataVersions = dataVersionsOf(world, { ids: [entry.id] })
 		return [Object.freeze({ ...base, key: definition.element.key, ...(definition.element.title === undefined ? {} : { title: definition.element.title }), ...(shown === undefined ? {} : { text: shown }), ...(patterns.length > 0 ? { patterns } : {}), ...(dataVersions ? { dataVersions } : {}), dependencies: dependencies(directDependencies(world, definition)) })]
 	})
 }

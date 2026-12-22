@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
+import SpecDataVersions from './SpecDataVersions.vue'
 import SpecPatterns from './SpecPatterns.vue'
 import SpecSection from './SpecSection.vue'
 import { useI18n } from '#imports'
@@ -178,6 +179,10 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
             </dd>
           </template>
         </dl>
+        <SpecDataVersions
+          v-if="definition.dataVersions"
+          :versions="definition.dataVersions"
+        />
         <ul
           v-if="!props.reading && definition.checks?.length"
           class="space-y-1"
@@ -246,6 +251,16 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
               translate="no"
             >{{ property.key }}</code>
           </p>
+          <div
+            v-if="property.patterns?.length"
+            data-spec-property-patterns
+          >
+            <SpecPatterns :patterns="property.patterns" />
+          </div>
+          <SpecDataVersions
+            v-if="property.dataVersions"
+            :versions="property.dataVersions"
+          />
           <div
             v-for="(check, index) in property.checks ?? []"
             :key="index"

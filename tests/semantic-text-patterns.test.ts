@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import enUS from '../app/i18n/locales/en-US.json'
 import zhTW from '../app/i18n/locales/zh-TW.json'
-import { patternText } from '../app/utils/spec-pattern'
+import { patternText, visibleText } from '../app/utils/spec-pattern'
 import type { JsonObject } from '../src/domain/validation'
-import { buildHandoffContext } from '../src/platform/handoff/context'
+import { buildHandoffContext, handoffContentReader } from '../src/platform/handoff/context'
 import { computeImpact } from '../src/platform/impact/impact'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
@@ -46,6 +46,13 @@ afterEach(async () => {
 const KEY = '[a-z][A-Za-z0-9]*'
 const noun = (key: string, title: string, type: unknown, rest: JsonObject = {}): JsonObject => ({ key, title, definition: `${title}。`, type, ...rest }) as JsonObject
 const fold = (arg: unknown, letters: string) => ({ op: 'foldCase', arg, letters })
+
+/** 樣式用一種語言寫成的句子。 */
+const say = (catalog: unknown, pattern: string): string => patternText(typePatterns({ type: 'text', pattern })[0]!.part, (key, params = {}) => {
+	const found = key.split('.').reduce<unknown>((value, segment) => (value as Record<string, unknown> | undefined)?.[segment], catalog)
+	if (typeof found !== 'string') throw new Error(`no copy for ${key}`)
+	return found.replaceAll(/\{(\w+)\}/gu, (_, name: string) => String(params[name]))
+})
 
 const NOUNS: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'noun', alias: 'tmp:newKey', data: noun('newKey', '新的 key', { type: 'text', maxLength: 64 }) },
@@ -112,11 +119,11 @@ describe('matches, foldCase and the order of text (acceptance 2, 3; D497)', () =
 		expect(read.definitions!.map(item => [item.key, item.text]).sort()).toEqual([
 			['comesFirst', '排在前面 ⇔ 新的 key < 另一個 key'],
 			['keyIsFree', 'key 沒有用過 ⇔ not some item of 現有的定義 has key ignoring A–Z case = 新的 key ignoring A–Z case'],
-			['keyIsWellFormed', `key 的寫法正確 ⇔ 新的 key matches the pattern ${KEY}`],
+			['keyIsWellFormed', `key 的寫法正確 ⇔ 新的 key matches the pattern /${KEY}/`],
 			['sameWord', '同一個字 ⇔ 新的 key ignoring case = 另一個 key ignoring case'],
 		])
 		const names = listNames(await indexOf(engine), { kinds: ['noun'] }).names
-		expect(names.find(item => item.name === 'goodKey')!.type).toBe(`text(64) matching ${KEY}`)
+		expect(names.find(item => item.name === 'goodKey')!.type).toBe(`text(64) matching /${KEY}/`)
 	})
 
 	it('evaluates them on given values and names the version of the Unicode data only when it is used', async () => {
@@ -259,21 +266,124 @@ describe('reading, handoff, impact and Workbench (acceptance 6, 7; D497, D500, D
 		expect(context.nouns.filter(item => item.patterns).map(item => item.key)).toEqual(['definitions'])
 	})
 
+	it('says which Unicode data every result used: properties, effects, tables, example rows and the handoff (D500)', async () => {
+		const version = { unicode: '17.0.0' }
+		const rule = (alias: string, data: JsonObject): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias}。`, ...data } })
+		const table = (key: string, predicate: string) => ({ key, inputs: [predicate], outputs: [{ key: 'allowed', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'yes', when: { [predicate]: true }, then: { allowed: true } }, { key: 'no', when: { [predicate]: false }, then: { allowed: false } }] })
+		const examples = (alias: string, demonstrates: string, table: JsonObject, when = '改'): SemanticOperation => ({ op: 'create', kind: 'scenario', alias, data: { title: alias, when: [when], then: ['看到結果'], demonstrates: [demonstrates], examples: table } })
+		const { engine, ids } = await workspace([
+			rule('tmp:claims', { expression: {
+				predicates: { short: { predicate: { op: 'matches', args: [{ noun: 'newKey' }], pattern: '.{1,3}' } } },
+				properties: {
+					keepsCase: { assume: { op: 'matches', args: [{ noun: 'newKey' }], pattern: '[a-z]+' }, holds: { op: 'any', args: [{ predicate: 'short' }, { op: 'not', args: [{ predicate: 'short' }] }] } },
+					foldsOnce: { followUp: { newKey: fold({ noun: 'newKey' }, 'unicode') }, holds: { op: 'eq', args: [fold({ noun: 'newKey' }, 'unicode'), fold({ noun: 'newKey', run: 'followUp' }, 'unicode')] } },
+					viaPredicate: { holds: { op: 'any', args: [{ predicate: 'sameWord' }, { op: 'not', args: [{ predicate: 'sameWord' }] }] } },
+				},
+			} } as JsonObject),
+			{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'normalizeKey', title: '統一大小寫', params: ['newKey'], outcomes: [{ key: 'normalized', code: 'OK', title: '改了', kind: 'success', changes: ['otherKey'] }, { key: 'refused', code: 'NO', title: '不收', kind: 'failure' }] } },
+			rule('tmp:fx', { anchors: [{ operationId: 'normalizeKey', kind: 'effect', outcome: 'normalized' }], expression: { effects: [{ outcome: 'normalized', set: { otherKey: fold({ noun: 'newKey' }, 'unicode') } }] } } as JsonObject),
+			rule('tmp:table', { decisionTable: table('wordTable', 'sameWord') } as JsonObject),
+			rule('tmp:plainTable', { decisionTable: table('keyTable', 'keyIsWellFormed') } as JsonObject),
+			examples('tmp:after', 'tmp:fx', { inputs: ['newKey'], expects: [{ after: 'otherKey' }], rows: [row({ newKey: 'STRAßE' }, { 'after.otherKey': 'strasse' })] } as JsonObject, '呼叫 {{ref:normalizeKey}}'),
+			examples('tmp:word', 'tmp:table', { inputs: ['newKey', 'otherKey'], expects: ['wordTable.allowed'], rows: [row({ newKey: 'STRASSE', otherKey: 'straße' }, { 'wordTable.allowed': true })] } as JsonObject),
+			examples('tmp:plain', 'tmp:plainTable', { inputs: ['newKey'], expects: ['keyTable.allowed', 'keyIsWellFormed'], rows: [row({ newKey: 'a' }, { 'keyTable.allowed': true, 'keyIsWellFormed': true })] } as JsonObject),
+		])
+		const read = async (alias: string) => (await readSemanticNodeById(engine, ids[alias]!)).view!
+		const claims = await read('tmp:claims')
+		const properties = Object.fromEntries(claims.properties!.map(item => [item.key, [item.patterns?.map(pattern => pattern.pattern), item.dataVersions]]))
+		expect(properties).toEqual({ keepsCase: [['[a-z]+'], undefined], foldsOnce: [undefined, version], viaPredicate: [undefined, version] })
+		expect(claims.definitions!.map(item => item.dataVersions)).toEqual([undefined])
+		expect([claims.dataVersions, (await read('tmp:fx')).dataVersions, (await read('tmp:table')).dataVersions, (await read('tmp:plainTable')).dataVersions]).toEqual([version, version, version, undefined])
+
+		for (const [alias, expected] of [['tmp:after', version], ['tmp:word', version], ['tmp:plain', undefined]] as const) {
+			const found = (await read(alias)).examples!
+			expect(found.rows!.flatMap(item => item.expects.map(cell => cell.status)), alias).toEqual(found.rows!.flatMap(item => item.expects.map(() => 'consistent')))
+			expect(found.dataVersions, alias).toEqual(expected)
+			expect((await evaluateInIndex(await indexOf(engine), { scenario: ids[alias]! })).scenario!.dataVersions, alias).toEqual(expected)
+		}
+		expect((await evaluateInIndex(await indexOf(engine), { definitions: ['wordTable'], inputs: { newKey: 'a', otherKey: 'A' } })).dataVersions).toEqual(version)
+
+		const index = await indexOf(engine)
+		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { kind: 'branch', name: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', revisionOf: () => undefined, threads: async () => [] } as unknown as Parameters<typeof buildHandoffContext>[0])
+		const used = (items: readonly Readonly<{ ref: string; dataVersions?: unknown }>[]) => items.filter(item => item.dataVersions).map(item => item.ref).sort()
+		expect(used(context.items)).toEqual(['tmp:claims', 'tmp:fx', 'tmp:r', 'tmp:table'].map(alias => ids[alias]!).sort())
+		const definitionIds = (names: readonly string[]) => listNames(index).names.filter(item => names.includes(item.name)).map(item => item.id).sort()
+		expect(used(context.definitions)).toEqual(definitionIds(['sameWord', 'wordTable']))
+		const content = handoffContentReader(index)
+		expect((await content(ids['tmp:fx']!))!.dataVersions).toEqual(version)
+		expect((await content(ids['tmp:claims']!))!.properties!.filter(item => item.dataVersions).map(item => item.key).sort()).toEqual(['foldsOnce', 'viaPredicate'])
+		expect((await content(ids['tmp:after']!))!.examples!.dataVersions).toEqual(version)
+	})
+
+	it('reads and validates a Rule with a very large pattern in bounded time, and says what it did not finish', async () => {
+		const heavy = `${'.{0,100}'.repeat(5)}${'.{100}'.repeat(5)}`
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:long', data: noun('longText', '很長的文字', { type: 'text', pattern: heavy }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:heavy', data: { parent: 'tmp:f', statement: '很大的樣式。', expression: { formulas: { kept: { type: { type: 'text', pattern: heavy }, expression: { op: 'if', condition: { op: 'matches', args: [fold({ noun: 'otherKey' }, 'ascii')], pattern: heavy }, then: fold({ noun: 'otherKey' }, 'ascii'), else: { noun: 'longText' } } } } } } as JsonObject },
+		])
+		const [definition] = (await readSemanticNodeById(engine, ids['tmp:heavy']!)).view!.definitions!
+		expect(definition!.patterns!.every(item => item.matching.length > 0)).toBe(true)
+		const unfinished = definition!.checks!.filter(check => check.status === 'incomplete')
+		expect(unfinished.length).toBeGreaterThan(0)
+		expect(unfinished[0]!.text).toBe('Not finished: matching its patterns used up the step budget before every sample was checked; validate reports it.')
+		const found = (await validate(engine)).filter(item => item.node === ids['tmp:heavy'] && item.code === 'formula.sampling_incomplete')
+		expect(found.map(item => [item.level, item.kind])).toEqual([['advisory', 'checkIncomplete']])
+		expect(found[0]!.message).toContain('Matching the patterns used up the step budget before every sample was checked')
+	}, 60_000)
+
 	it('writes a pattern as one sentence in both languages', () => {
-		const say = (catalog: unknown, pattern: string): string => patternText(typePatterns({ type: 'text', pattern })[0]!.part, (key, params = {}) => {
-			const found = key.split('.').reduce<unknown>((value, segment) => (value as Record<string, unknown> | undefined)?.[segment], catalog)
-			if (typeof found !== 'string') throw new Error(`no copy for ${key}`)
-			return found.replaceAll(/\{(\w+)\}/gu, (_, name: string) => String(params[name]))
-		})
 		expect(say(zhTW, KEY)).toBe('1 個小寫英文字母，接著任意個英文字母或數字（可以沒有）')
 		expect(say(enUS, KEY)).toBe('one lowercase letter, then letter A–Z in either case or digit, any number of times or not at all')
 		expect(say(zhTW, '.*\\S.*')).toBe('任意個任何字元（可以沒有），接著1 個空白以外的字元，接著任意個任何字元（可以沒有）')
 		expect(say(zhTW, '(?<area>[A-Z]{2})-\\d{4,6}|none')).toBe('2 個大寫英文字母，接著「-」，接著4 到 6 個數字，或「none」')
-		expect(say(zhTW, '(?:ab|[^x ])+[b-f_]?')).toBe('（「ab」，或1 個「x」或半形空白以外的字元） 重複至少 1 次，接著最多 1 個「b」到「f」之間的字元或「_」')
+		expect(say(zhTW, '(?:ab|[^x ])+[b-f_]?')).toBe('（「ab」，或1 個（「x」或半形空白）以外的字元） 重複至少 1 次，接著最多 1 個「b」到「f」之間的字元或「_」')
 		// 每一種寫法兩種語言都有文案。
 		for (const pattern of ['\\w\\W\\s\\S\\d\\D.', 'a*b+c?d{2}e{1,2}', '(?:ab)*(?:ab)+(?:ab)?(?:ab){2}(?:ab){1,2}', '[ a-zA-Z0-9_][^a-z][A-Z]'])
 			for (const catalog of [zhTW, enUS]) expect(say(catalog, pattern)).not.toBe('')
 	})
+
+	it('writes down what cannot be seen: an empty branch, a tab and other invisible characters', () => {
+		expect(say(zhTW, 'a|')).toBe('「a」，或（空的文字）')
+		expect(say(zhTW, '(?:)')).toBe('（空的文字）')
+		expect(say(zhTW, '()b')).toBe('（空的文字），接著「b」')
+		expect(say(zhTW, 'a\\tb')).toBe('「a」，接著1 個定位字元（tab），接著「b」')
+		expect(say(enUS, '[\\t ]+')).toBe('tab character or space, 1 or more times')
+		expect(say(zhTW, '\u3000')).toBe('1 個碼位 U+3000 的字元')
+		expect(say(enUS, '[\u200B-\u200D]')).toBe('one character from character U+200B to character U+200D')
+		expect(visibleText('a\tb\u3000 「c」')).toBe('a⟨U+0009⟩b⟨U+3000⟩ 「c」')
+	})
+
+	it('never writes the same sentence for patterns that match different texts', () => {
+		expect([say(zhTW, '[^a-z0-9]'), say(zhTW, '[a-z\\D]')]).toEqual(['1 個（小寫英文字母或數字）以外的字元', '1 個小寫英文字母或（數字以外的字元）'])
+		expect([say(enUS, '[^a-z0-9]'), say(enUS, '[a-z\\D]')]).toEqual(['one character other than (lowercase letter or digit)', 'one lowercase letter or (character that is not a digit)'])
+		// 看起來像、意思不同的一組。
+		const confusing = ['[^a-z0-9]', '[a-z\\D]', '[^a-z]', '[^0-9a-f]', '[a-f\\D]', '\\W', '[\\W_]', '[^\\w-]', '[\\w-]', '[^\\W-]', 'a', 'a|', 'a+', 'a*', '()b', '(?:)', 'b?', 'ab{2}', '(?:ab){2}', 'a|b{2}', '(?:a|b){2}', '(?:a{2}){3}', '(?:a{3}){2,3}', 'a(?:b|c)', 'ab|c', '\\t', ' ', '\u3000', '\u00A0', '\\s', '\\S', '.', 'a(?<n>b)', 'a」，接著「b', 'a”, then “b', '[「-」]', '「', '(?:ab)?c', '(?:ab?)c', '(?:a|b)?', '(?:a|)b', 'a(?:b|)']
+		for (const catalog of [zhTW, enUS]) {
+			const sentences = confusing.map(pattern => say(catalog, pattern))
+			expect(sentences.filter((sentence, index) => sentences.indexOf(sentence) !== index)).toEqual([])
+		}
+		// 把幾種寫法照每一種方式組起來：句子相同的，每一段短的文字的結果都要相同。
+		const atoms = ['a', 'ab', '[^ab]', '[a\\D]', '\\D', '(?:)', '[ab]', '(?<n>b)']
+		const wrapped = atoms.flatMap(atom => [atom, `(?:${atom})*`, `(?:${atom})?`, `(?:${atom}){2}`, `(?:${atom}|)`])
+		const patterns = [...wrapped, ...wrapped.flatMap(left => ['a', '[^ab]', '(?:ab)?', '(?:a|)', '1{2}'].flatMap(right => [`${left}${right}`, `${left}|${right}`, `(?:${left}${right}){2}`, `(?:${left}|${right})+`, `(?:${left}|${right})1`]))]
+		const chars = ['a', 'b', '1', '-']
+		const texts = Array.from({ length: 5 }).reduce<string[][]>(found => [...found, found.at(-1)!.flatMap(text => chars.map(char => text + char))], [['']]).flat()
+		const results = patterns.map((pattern) => {
+			const regular = new RegExp(`^(?:${pattern})$`, 'u')
+			return texts.map(text => regular.test(text) ? '1' : '0').join('')
+		})
+		expect(patterns.length).toBeGreaterThan(900)
+		for (const catalog of [zhTW, enUS]) {
+			const seen = new Map<string, number>()
+			for (const [index, pattern] of patterns.entries()) {
+				const sentence = say(catalog, pattern)
+				const other = seen.get(sentence)
+				if (other === undefined) seen.set(sentence, index)
+				else if (results[other] !== results[index]) throw new Error(`${patterns[other]} and ${pattern} both read ${sentence}`)
+			}
+			expect(seen.size).toBeGreaterThan(500)
+		}
+	}, 60_000)
 
 	it('treats a different pattern as a different type for definedBy, and passes a changed pattern on', async () => {
 		const computed = (key: string, pattern: string): readonly SemanticOperation[] => [
@@ -283,7 +393,8 @@ describe('reading, handoff, impact and Workbench (acceptance 6, 7; D497, D500, D
 		const { engine, ids } = await workspace([...computed('same', KEY), ...computed('different', '[a-z].*')])
 		const found = (await validate(engine)).filter(item => item.code === 'noun.defined_by_type')
 		expect(found.map(item => item.node)).toEqual([ids['tmp:different']])
-		expect(found[0]!.message).toContain('pattern [a-z].*')
+		expect(found[0]!.message).toContain('pattern /[a-z].*/')
+		expect(found[0]!.message).toContain('maxLength, pattern (compared as written), of')
 		const affected = computeImpact(await indexOf(engine), [ids['tmp:goodKey']!], PRODUCT_IMPACT_POLICY).map(item => item.id)
 		expect(affected).toEqual(expect.arrayContaining([ids['tmp:sameRule'], ids['tmp:differentRule']]))
 		const full = await validate(engine)

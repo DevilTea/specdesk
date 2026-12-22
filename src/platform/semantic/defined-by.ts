@@ -99,7 +99,7 @@ export function describeStoredType(type: StoredNounType | StoredScalarType | und
 	if (record.min !== undefined) parts.push(`min ${String(record.min)}`)
 	if (record.max !== undefined) parts.push(`max ${String(record.max)}`)
 	if (typeof record.maxLength === 'number') parts.push(`maxLength ${record.maxLength}`)
-	if (typeof record.pattern === 'string') parts.push(`pattern ${record.pattern}`)
+	if (typeof record.pattern === 'string') parts.push(`pattern /${record.pattern}/`)
 	if (typeof record.of === 'string') parts.push(`of ${record.of}`)
 	if (type.type === 'enum') parts.push(`values ${type.values.map(item => item.value).join(', ')}`)
 	return parts.length > 0 ? `${type.type} (${parts.join(', ')})` : type.type

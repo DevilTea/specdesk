@@ -1,7 +1,9 @@
 import { describeExpressionPattern, EXPRESSION_UNICODE_VERSION, type ExpressionPatternPart } from 'bedrock/expression'
 
 import { isRecord } from '../../domain/validation'
+import { decisionTableReferences } from './decision-table'
 import { closureOf } from './expression-compile'
+import { effectReferences, ruleEffects, type RuleEffect } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 
 /**
@@ -37,7 +39,7 @@ function* objectsIn(value: unknown): Generator<Readonly<Record<string, unknown>>
 	}
 }
 
-/** 一段運算式或 Predicate 裡 `matches` 的樣式，同一個樣式只列一次。 */
+/** 一段運算式、Predicate 或性質裡 `matches` 的樣式，同一個樣式只列一次。 */
 export function expressionPatterns(body: unknown): readonly PatternView[] {
 	const patterns = new Set<string>()
 	for (const item of objectsIn(body)) if (item.op === 'matches' && typeof item.pattern === 'string') patterns.add(item.pattern)
@@ -47,11 +49,32 @@ export function expressionPatterns(body: unknown): readonly PatternView[] {
 /** 結果用到的 Unicode 資料的版本（D500：結果和交接寫出用的是哪一版）。 */
 export type DataVersions = Readonly<{ unicode: string }>
 
-/** 這些定義（連同它們的閉包）用到 `foldCase` 的 `unicode` 時，用的是哪一版的資料；沒有用到時是 undefined。 */
-export function dataVersionsOf(world: ExpressionWorld, definitions: readonly string[]): DataVersions | undefined {
-	for (const id of new Set([...definitions, ...closureOf(world, definitions).definitions])) {
-		const element = world.definition(id)?.element
-		for (const item of objectsIn(element?.formula?.expression ?? element?.predicate?.predicate)) if (item.op === 'foldCase' && item.letters === 'unicode') return { unicode: EXPRESSION_UNICODE_VERSION }
-	}
+/** 用到什麼的結果：定義和性質的 ID、效果，和決策表（照它的欄的來源算）。 */
+export type DataVersionUses = Readonly<{ ids?: Iterable<string>; effects?: Iterable<RuleEffect>; tables?: Iterable<unknown> }>
+
+/** 這些定義、性質、效果和決策表（連同它們的閉包）用到 `foldCase` 的 `unicode` 時，用的是哪一版的資料；沒有用到時是 undefined。 */
+export function dataVersionsOf(world: ExpressionWorld, { ids = [], effects = [], tables = [] }: DataVersionUses): DataVersions | undefined {
+	const changed = [...effects]
+	const references = [
+		...changed.flatMap(effectReferences),
+		...[...tables].flatMap(decisionTableReferences).flatMap(({ kind, ...reference }) => kind === 'noun' || kind === 'formula' || kind === 'predicate' ? [{ ...reference, kind, definition: '' }] : []),
+	]
+	const closure = closureOf(world, ids, references)
+	const bodies = [
+		...[...closure.definitions].map(id => world.definition(id)?.element).map(element => element?.formula?.expression ?? element?.predicate?.predicate),
+		...[...closure.properties].map(id => world.property(id)?.element),
+		...changed.map(effect => effect.set),
+	]
+	for (const item of objectsIn(bodies)) if (item.op === 'foldCase' && item.letters === 'unicode') return { unicode: EXPRESSION_UNICODE_VERSION }
 	return undefined
+}
+
+/** 一條 Rule 的公式、Predicate、性質、效果和決策表用到的（{@link dataVersionsOf}）。 */
+export function ruleDataVersions(world: ExpressionWorld, ruleId: string): DataVersions | undefined {
+	const table = world.decisionTableOf(ruleId)
+	return dataVersionsOf(world, {
+		ids: [...world.definitionsOf(ruleId), ...world.propertiesOf(ruleId)].map(item => item.id),
+		effects: ruleEffects(world.rule(ruleId)?.data.expression),
+		tables: table ? [table.table] : [],
+	})
 }
