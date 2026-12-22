@@ -72,6 +72,16 @@ describe('optional types and absent values: definition (D498 (1))', () => {
 			.toEqual([['TYPE_MISMATCH', 'formulas/f']])
 		expect(codes(formula({ optional: true }, ABSENT)))
 			.toEqual([])
+		// 替代的值不必和比較的另一邊有交集；拿別的 enum 的值來替代照樣是型別錯誤（D375）。
+		const status = { status: { type: { type: 'enum', values: ['open', 'closed'], optional: true } } }
+		const word = (value: string): ExpressionNode => ({ literal: { type: 'enum', value } })
+		const isOpen = (fallback: ExpressionNode) => codes({ nouns: status, predicates: { p: { predicate: compared('eq', { op: 'coalesce', args: [noun('status'), fallback] }, word('open')) } } })
+		expect(isOpen(word('closed')))
+			.toEqual([])
+		expect(isOpen(word('red')))
+			.toEqual([['TYPE_MISMATCH', 'predicates/p/predicate']])
+		expect(codes({ nouns: status, predicates: { p: { predicate: compared('eq', { op: 'coalesce', args: [noun('status'), word('closed')] }, word('red')) } } }))
+			.toEqual([['TYPE_MISMATCH', 'predicates/p/predicate']])
 		// 可能沒有值的放進必填的公式不是型別錯誤，是要查的主張。
 		expect(codes(formula({}, noun('x'))))
 			.toEqual([])

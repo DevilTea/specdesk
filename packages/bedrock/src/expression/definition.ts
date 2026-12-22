@@ -251,6 +251,16 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 }
 
 /**
+ * `coalesce` 的 enum（D375、D498 (1)）：值都在其他運算元裡的那一個（例如「沒給時當成 closed」的 `closed`）不必和比較的另一邊有交集，替代的值本來就可以和它不同；
+ * 其他運算元照 `if` 的每一支檢查，所以拿別的 enum 的值來替代照樣是型別錯誤。
+ */
+function withoutDefaults(type: EnumType, operands: readonly (StaticType | undefined)[]): EnumType {
+	const enums = operands.filter((item): item is EnumType => item?.kind === 'enum')
+	const kept = enums.filter((item, index) => !item.values.every(value => enums.some((other, at) => at !== index && other.values.includes(value))))
+	return { kind: 'enum', values: type.values, ...(kept.length > 0 ? { branches: kept.flatMap(branchesOf) } : {}) }
+}
+
+/**
  * 時間的加減（D465）：instant − instant 是 duration；instant ± duration 是 instant；duration ± duration 是 duration。instant 是整數秒，
  * 所以和它加減的 duration 也要是整數秒（`scale` 0，不是的先 `round`）。其他組合是型別錯誤。
  */
@@ -398,7 +408,7 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			let result: StaticType | undefined = { kind: 'absent' }
 			for (const type of types)
 				result = result && type && merge(result, type, path, context)
-			return result
+			return result?.kind === 'enum' ? withoutDefaults(result, types) : result
 		}
 		case 'if': {
 			const condition = checkPredicate(node.condition, [...path, 'condition'], scope, context)

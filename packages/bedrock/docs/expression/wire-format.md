@@ -164,7 +164,7 @@
 - 乘除把單位的指數相加減，抵銷後是無量綱；`round`、`sum` 保留單位。換算寫成帶單位的字面值，例如公克換公斤是 `÷ 1000 g/kg`（`{ "literal": { "type": "decimal", "value": "1000", "unit": { "g": 1, "kg": -1 } } }`）。和帶單位的值加減、比較的字面值也要帶同樣的單位，`0` 也一樣。
 - 幣別：金額乘金額、數值除以金額是 `TYPE_MISMATCH`；同幣別的金額相除時幣別抵銷，單位照乘除另外計算。
 - 公式宣告的型別要放得下推得的型別：同類、同幣別、同單位，小數位數不超過宣告（超過要明確 `round`），宣告 `integer` 時結果必須是整數。
-- 沒有值（D498 (1)）：`{ "absent": true }` 和任何型別都合得起來（`if` 的兩支、`coalesce`），但是不能當運算元，拿來比較或計算是 `TYPE_MISMATCH`。可能沒有值的運算式放進必填的公式、名詞或欄位不是型別錯誤，是要查的主張（README 的 `given`）；一定沒有值的才是 `TYPE_MISMATCH`。`coalesce` 的運算元和 `if` 的兩支同一套規則。
+- 沒有值（D498 (1)）：`{ "absent": true }` 和任何型別都合得起來（`if` 的兩支、`coalesce`），但是不能當運算元，拿來比較或計算是 `TYPE_MISMATCH`。可能沒有值的運算式放進必填的公式、名詞或欄位不是型別錯誤，是要查的主張（README 的 `given`）；一定沒有值的才是 `TYPE_MISMATCH`。`coalesce` 的運算元和 `if` 的兩支同一套規則；enum 運算元的值都在其他運算元裡時（例如 `coalesce(status, "closed")` 的 `"closed"`），不必和比較的另一邊有交集。
 - 單位只是型別檢查：同一份定義去掉所有 `unit` 之後，求值的結果逐項相同。
 - 時間（D465）：`instant − instant` 是 duration（scale 0）；`instant ± duration` 是 instant，duration 要是整數秒（scale 0，帶小數秒的要先 `round`，否則是 `SCALE_MISMATCH`）；`duration ± duration` 是 duration，scale 取較細的；duration 乘、除不帶幣別、單位的數值還是 duration，duration 除以 duration 是不帶單位的數值。instant 不能乘除、`round`、`sum`。duration 和 instant 只和同一種時間比較、取 `min`、`max`、放進同一個 `if`，和數值混用是 `TYPE_MISMATCH`。
 - 文字（D467、D497）：`eq`、`neq`，以及照碼位先後的 `gt`、`gte`、`lt`、`lte`（不看語系，也不是 UTF-16 單位的順序）；不能用 `in`，兩邊都要是 text。`matches` 和 `foldCase` 只收 text。宣告的 `maxLength`、`pattern` 和數值的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`），不是型別錯誤。
