@@ -2928,6 +2928,7 @@
         "incomplete": "沒有檢查完"
       },
       "checksSkipped": "這次讀取沒有檢查：抽樣的預算用完了。",
+      "checksUnavailable": "現在沒有檢查結果，有矛盾也不會列出來。重新載入會再檢查一次。",
       "properties": "性質"
     },
     "noun": {
@@ -2956,6 +2957,54 @@
         "expression_field": "公式或 Predicate 讀的欄位",
         "expression_enumValue": "公式或 Predicate 用的值",
         "other": "引用"
+      }
+    },
+    "dataVersions": {
+      "unicode": "不分大小寫用的是 Unicode {version} 的資料。"
+    },
+    "pattern": {
+      "title": "文字的樣式",
+      "matching": "符合：",
+      "failing": "不符合：",
+      "empty": "（空的文字）",
+      "quoted": "「{text}」",
+      "text": "「{text}」",
+      "one": "1 個{characters}",
+      "then": "，接著",
+      "or": "，或",
+      "nested": "（{part}）",
+      "count": {
+        "any": "任意個{characters}（可以沒有）",
+        "atLeast": "至少 {min} 個{characters}",
+        "optional": "最多 1 個{characters}",
+        "exactly": "{min} 個{characters}",
+        "range": "{min} 到 {max} 個{characters}"
+      },
+      "repeat": {
+        "any": "{part} 重複任意次（可以沒有）",
+        "atLeast": "{part} 重複至少 {min} 次",
+        "optional": "{part} 可以沒有",
+        "exactly": "{part} 重複 {min} 次",
+        "range": "{part} 重複 {min} 到 {max} 次"
+      },
+      "characters": {
+        "letter": "英文字母",
+        "lower": "小寫英文字母",
+        "upper": "大寫英文字母",
+        "digit": "數字",
+        "blank": "半形空白",
+        "tab": "定位字元（tab）",
+        "code": "碼位 {code} 的字元",
+        "text": "「{text}」",
+        "range": "{from}到{to}之間的字元",
+        "or": "{items}或{last}",
+        "not": "{characters}以外的字元",
+        "any": "任何字元",
+        "notDigit": "數字以外的字元",
+        "word": "英文字母、數字或底線",
+        "notWord": "英文字母、數字和底線以外的字元",
+        "space": "空白字元",
+        "notSpace": "空白以外的字元"
       }
     },
     "examples": {

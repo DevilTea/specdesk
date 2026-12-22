@@ -4,7 +4,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf, isDerivableAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
-import { boundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
+import { checkBoundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableContext } from './decision-table-check'
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
@@ -13,7 +13,7 @@ import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type E
 import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
-import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
+import { checkAnchor, checkDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
@@ -732,7 +732,7 @@ type IndexCache = Readonly<{
 	facts: Map<string, LifecycleFacts>
 	tables: Map<string, Promise<DecisionTableFacts>>
 	replayed: ReadonlySet<string>
-	examples: { found?: Promise<WorkspaceExamples> }
+	examples: { rows?: Promise<ExampleAnalyses>; found?: Promise<WorkspaceExamples> }
 }>
 
 /**
@@ -747,11 +747,15 @@ type WorkspaceExamples = Readonly<{
 	targets: ExampleTargetIndex
 }>
 
+/** 例子表求值的結果，還沒有看主張（{@link exampleAnalyses}）：`scenarios` 是每個 ID 的第一份，`all` 是每一份檔案的。 */
+type ExampleAnalyses = Readonly<{ scenarios: ReadonlyMap<string, ExamplesAnalysis>; all: readonly ExamplesAnalysis[]; context: ReturnType<typeof indexExamplesContext> }>
+
 /**
  * 跑一次整個 Workspace 的例子表（每份索引一次）：沒有軟刪除、有例子表的 Scenario，依檔案順序（和 validate 相同，所以預算用完的地方也相同），共用一份和一次 validate 同樣
- * 大小的求值預算（設計第三版 §3.11）。同一個 ID 有好幾份 Scenario 檔時用第一份。
+ * 大小的求值預算（設計第三版 §3.11）。同一個 ID 有好幾份 Scenario 檔時用第一份。只求值、不用等證明，所以只要這一段的讀取（Rule 的例子、規格 mutation）不受主張有沒有結果影響
+ * （D499）。
  */
-async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE_BUDGET): Promise<WorkspaceExamples> {
+async function exampleAnalyses(index: DerivedIndex, budget = EXAMPLES_VALIDATE_BUDGET): Promise<ExampleAnalyses> {
 	// 只為操作的結果目標合成結果（D491 (2)）另外一份同樣大小的預算，validate 和這裡的 `budget` 用完在同一列。
 	const context = indexExamplesContext(index, {}, { invariants: true, collectFacts: true, budget: { remaining: budget }, outcomeTargetBudget: { remaining: budget } })
 	// 和 validate 跑同樣的 Scenario 檔、同樣的順序（同一個 ID 有好幾份檔案時每一份都跑），預算用完的位置才相同；結果用每個 ID 的第一份。
@@ -763,6 +767,11 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		analyses.push(analysis)
 		if (!scenarios.has(resource.id)) scenarios.set(resource.id, analysis)
 	}
+	return { scenarios, all: analyses, context }
+}
+
+/** 例子表的結果加上每筆 invariant 錨點的範圍和主張（{@link WorkspaceExamples}）；主張沒有結果時丟出 `ClaimRunError`。 */
+async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses, context }: ExampleAnalyses): Promise<WorkspaceExamples> {
 	// 已知矛盾所在的定義（公式、Predicate），整個 Workspace 的例子列（D355 第 3 點：不論在不在範圍裡）。
 	const contradicted = new Set<string>()
 	for (const analysis of analyses) {
@@ -776,12 +785,15 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 	// 同一份；這裡自己有一份和一次 validate 同樣大小的抽樣預算，每個定義、每筆錨點只扣一次，用完之後沒抽樣到的算檢查沒有完成。
 	const sampling = { remaining: SAMPLING_VALIDATE_BUDGET }
 	const charged = new Set<string>()
-	const within = (key: string, cost: () => number | undefined): boolean => {
-		if (charged.has(key)) return true
-		if (sampling.remaining <= 0) return false
-		charged.add(key)
-		sampling.remaining -= cost() ?? 0
-		return true
+	/** 這個主張的結果，第一次時扣它的成本；預算用完、沒有算時是 `skipped`。 */
+	const within = async <T extends Readonly<{ cost: number }>>(key: string, check: () => Promise<T | undefined>): Promise<T | undefined | 'skipped'> => {
+		if (!charged.has(key) && sampling.remaining <= 0) return 'skipped'
+		const checked = await check()
+		if (!charged.has(key)) {
+			charged.add(key)
+			sampling.remaining -= checked?.cost ?? 0
+		}
+		return checked
 	}
 	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點，D491 (1)）。照 `effect` 的證明在範圍算完之後
 	// （見下面）。
@@ -797,14 +809,16 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
 		let unsampled = false
 		for (const id of [...closure.definitions].sort()) {
-			if (!within(id, () => sampleDefinition(world, id)?.cost)) {
+			const sampled = await within(id, () => checkDefinition(world, id))
+			if (sampled === 'skipped') {
 				unsampled = true
 				continue
 			}
-			for (const finding of sampleDefinition(world, id)?.findings ?? []) if (finding.kind === 'knownContradiction') contradictions.add(finding.sampling.definition ?? id)
+			for (const finding of sampled?.findings ?? []) if (finding.kind === 'knownContradiction') contradictions.add(finding.sampling.definition ?? id)
 		}
-		const assumed = within(`anchor:${anchor.key}`, () => sampleAnchor(world, anchor.rule, anchor.index)?.cost) ? sampleAnchor(world, anchor.rule, anchor.index)?.verdict : undefined
-		if (!assumed && !charged.has(`anchor:${anchor.key}`) && anchorsOf(world.rule(anchor.rule)?.data ?? {})[anchor.index]?.assume !== undefined) unsampled = true
+		const underAssume = await within(`anchor:${anchor.key}`, () => checkAnchor(world, anchor.rule, anchor.index))
+		const assumed = underAssume === 'skipped' ? undefined : underAssume?.verdict
+		if (underAssume === 'skipped' && anchorsOf(world.rule(anchor.rule)?.data ?? {})[anchor.index]?.assume !== undefined) unsampled = true
 		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked || unsampled ? { unchecked: true } : {}), ...(assumed ? { sampling: assumed } : {}) })
 	}
 	const tally = new Map<string, { position: number; demonstrates: number; violated: string[]; unfinished: string[]; excluded: number; incomplete: number; outOfRange: number }>()
@@ -884,12 +898,36 @@ function indexCacheOf(index: DerivedIndex): IndexCache {
 	return found
 }
 
+/** {@link exampleAnalyses}，每份索引算一次；失敗的不留著。 */
+function indexedAnalyses(index: DerivedIndex): Promise<ExampleAnalyses> {
+	const cached = indexCacheOf(index).examples
+	if (cached.rows) return cached.rows
+	const pending = exampleAnalyses(index)
+	cached.rows = pending
+	pending.catch(() => {
+		if (cached.rows === pending) delete cached.rows
+	})
+	return pending
+}
+
+/** {@link workspaceExamples}，每份索引算一次。失敗的不留著：主張一時沒有結果（`ClaimRunError`）時，下一次重新算。 */
+function indexedExamples(index: DerivedIndex): Promise<WorkspaceExamples> {
+	const cached = indexCacheOf(index).examples
+	if (cached.found) return cached.found
+	const pending = indexedAnalyses(index).then(rows => workspaceExamples(index, rows))
+	cached.found = pending
+	pending.catch(() => {
+		if (cached.found === pending) delete cached.found
+	})
+	return pending
+}
+
 /**
  * 整個 Workspace 的例子表的分析（以 Scenario ID 為 key；每份索引算一次，和覆蓋共用同一份、同一份求值預算）。規格 mutation 用它找算到一條 Rule 的列
  * （`spec-mutation.ts`）。
  */
 export async function workspaceExampleAnalyses(index: DerivedIndex): Promise<ReadonlyMap<string, ExamplesAnalysis>> {
-	return (await (indexCacheOf(index).examples.found ??= workspaceExamples(index))).scenarios
+	return (await indexedAnalyses(index)).scenarios
 }
 
 /** 計算整份衍生索引的測試依據覆蓋和追溯矩陣（見檔頭）。 */
@@ -915,7 +953,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		return found
 	}
 	const replayed = cache.replayed
-	const examples = options.examplesBudget === undefined ? await (cache.examples.found ??= workspaceExamples(index)) : await workspaceExamples(index, options.examplesBudget)
+	const examples = options.examplesBudget === undefined ? await indexedExamples(index) : await workspaceExamples(index, await exampleAnalyses(index, options.examplesBudget))
 	const world = indexWorld(index)
 	const boundaryFacts = collectBoundaryFacts(world, examples.facts)
 	const suggestionBudget = { remaining: options.suggestionBudget ?? SAMPLING_VALIDATE_BUDGET }
@@ -1004,7 +1042,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		const uncoveredBoundaries: CoverageFinding[] = []
 		for (const missing of boundaries?.uncovered ?? []) {
 			// 建議的例子列（W-03g2）：整份覆蓋共用一份抽樣預算，照 Rule 的順序用；用完之後的邊界不找，標 `suggestionsSkipped`。
-			const suggested = suggestionBudget.remaining > 0 ? boundarySuggestions(world, nodeId, missing) : undefined
+			const suggested = suggestionBudget.remaining > 0 ? await checkBoundarySuggestions(world, nodeId, missing) : undefined
 			if (suggested) suggestionBudget.remaining -= suggested.cost
 			const finding = boundaryFinding(nodeId, resource.file, missing, world, suggested)
 			findings.push(finding)

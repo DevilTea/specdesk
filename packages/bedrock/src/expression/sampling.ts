@@ -5,19 +5,25 @@
 // 1. 角落：每個名詞都取下界或上界，list 是空的、一筆或取到上限。
 // 2. 一次只動一個位置：其他名詞留在下界、list 只有一筆，一個純量名詞或一個欄位輪流取它的候選值。候選值是範圍的兩端、
 //    0、呼叫端另外給的門檻和定義裡的每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個
-//    位置相同的常數排在前面。這一段最多用一半的預算。
+//    位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 輪流取樣式的邊界和只差大小寫的字面值（D497）。這一段最多用一半的預算。
 // 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的小值或整個範圍裡的值；純量的 enum 和 boolean 輪流取每個值。
-// duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)），
+// duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)）；定義用到
+// 樣式時加上由每個樣式反過來產生的符合和不符合的文字，用到 `foldCase` 時加上只差大小寫的文字，型別有 `pattern` 時只留符合的（D497）。
 // 集合是 enum 值的任意子集合（D466）。
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { TextUse } from './linear-text'
+import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod } from './proof'
 import type { TimeKind } from './time'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionScalarType } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { diagnostic, getCompiled } from './definition'
+import { longTexts, textUseOf } from './linear-text'
 import { fieldScalar, listType } from './lists'
-import { checkClaim, claimNouns, proveExpression, readClaim } from './proof'
+import { limitedMatcher, patternTexts, spend } from './pattern'
+import { checkClaim, claimNouns, proveExpression, rangesOf, readClaim } from './proof'
 import { NUMBER } from './shape'
+import { caseVariants, compareText, textLength } from './text'
 import { latticeOf, numericBound, secondsOf, shownNumber, timeOf } from './time'
 
 /** 抽樣的設定。 */
@@ -54,12 +60,13 @@ export interface ExpressionSampleCounts {
  *   `minimal` 是有沒有縮到局部最小：拿掉 list 的任何一筆、任何一個數值往 0（或範圍最靠近 0 的一端）走一格、enum 換成
  *   排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小的預算先用完時是 false。
  * - `incomplete`：`invalid` 是 handle 或主張不合法；`no-samples` 是沒有任何樣本檢查到主張（全部是前提不成立、捨棄或
- *   求值失敗）；`limit` 是主張是 `defined`、而且有樣本超過求值的上限（`diagnostics` 是那個上限）。
+ *   求值失敗）；`limit` 是主張是 `defined`、而且有樣本超過求值的上限（`diagnostics` 是那個上限）；`budget` 是比對樣式的步數用完，沒有
+ *   檢查完全部的樣本，也還沒找到反例（`counts` 是用完之前檢查的）。
  */
 export type ExpressionSampleResult
 	= | { status: 'passed', counts: ExpressionSampleCounts }
 		| { status: 'counterexample', inputs: ExpressionInputs, followUp?: ExpressionInputs, minimal: boolean, counts: ExpressionSampleCounts }
-		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit', counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
+		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit' | 'budget', counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
 
 /**
  * 先證明、證不出再抽樣的結果（D347 第 4 點）：
@@ -74,15 +81,15 @@ export type ExpressionCheckResult
 		| { status: 'incomplete', reason: 'vacuous', method: ExpressionProofMethod }
 		| { status: 'counterexample', found: 'proof' | 'sample', inputs: ExpressionInputs, followUp?: ExpressionInputs, minimal: boolean, counts?: ExpressionSampleCounts }
 		| { status: 'sampled', proof: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts: ExpressionSampleCounts }
-		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
+		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit' | 'budget', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
 
 /** 一個純量位置：數值用格點上的整數（值乘上 10^scale）表示，duration、instant 是秒數（`time`）。 */
 type Slot
 	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[], readonly time?: TimeKind }
 		| { readonly kind: 'boolean' }
 		| { readonly kind: 'enum', readonly values: readonly string[] }
-		/** text 從 `pool` 裡取。 */
-		| { readonly kind: 'text', readonly pool: readonly string[] }
+		/** text 從 `pool` 裡取；`first` 是「一次只動一個位置」時依序試的（定義用到樣式、`foldCase` 或先後時才有，D497）。 */
+		| { readonly kind: 'text', readonly pool: readonly string[], readonly first: readonly string[] }
 		/** 集合是 `values` 的子集合，照 `values` 的順序。 */
 		| { readonly kind: 'set', readonly values: readonly string[] }
 /** list：`identity` 是識別欄位，`refs` 是每個 ref 欄位指到的 list（D467 (2)）。 */
@@ -90,6 +97,7 @@ interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly 
 type Cell = bigint | boolean | string | readonly string[]
 type Row = Readonly<Record<string, Cell>>
 type Sample = ReadonlyMap<string, Cell | readonly Row[]>
+type Matcher = ReturnType<typeof limitedMatcher>
 type Space = readonly (readonly [string, Slot | ListSlot])[]
 
 /** 產生的 list 最多幾筆；`maxItems` 或求值的 `maxListItems` 比它小時取到比較小的那個。 */
@@ -99,6 +107,10 @@ const OPEN_LIST_CAP = 8
 /** 輪流取值的 enum 和 boolean 組合數超過這個數之後，後面的名詞改成隨機取。 */
 const CYCLE_LIMIT = 64
 const MASK = (1n << 64n) - 1n
+/** 抽樣檢查一個主張（或 mutant、分支、切換點）時最多比對幾步樣式；縮小反例另外有一份一樣多的。 */
+export const MAX_SAMPLE_STEPS = 10_000_000
+/** 挑 text 的候選值時最多比對幾步；用完之後沒比過的不當候選。 */
+const MAX_POOL_STEPS = 2_000_000
 
 /** 決定性的亂數：種子字串做 FNV-1a 雜湊，再用 64 位元的線性同餘產生器，每次取高 32 位元。 */
 function generator(seed: string) {
@@ -174,17 +186,51 @@ function textsIn(value: unknown, into: Set<string>): Set<string> {
 /** text 的候選值除了字面值，另外加幾個不同的短字串，讓兩個 text 可以不相等。 */
 const OTHER_TEXTS = 3
 
-const literals = new WeakMap<CompiledExpression, { readonly numbers: readonly Threshold[], readonly texts: readonly string[] }>()
+const literals = new WeakMap<CompiledExpression, { readonly numbers: readonly Threshold[], readonly texts: readonly string[], readonly use: TextUse | undefined }>()
 
 function ascending(a: bigint, b: bigint): number {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
 /**
+ * 定義用到樣式、`foldCase` 或文字的先後，或有公式可能超過 `maxLength` 時 text 的候選值（D497）：原本的 `pool`，加上樣式產生的文字、只差大小寫的文字和緊接在每個字面值前後的文字。型別有
+ * `pattern` 時只留符合的，由短到長，至少 `wanted` 個不同的（樣式湊得出來時）。
+ */
+function textPool(type: Extract<ExpressionScalarType, { type: 'text' }>, pool: readonly string[], use: TextUse, wanted: number, matches: Matcher): readonly string[] {
+	const patterned = use.patterns.flatMap((pattern) => {
+		const { matching, failing } = patternTexts(pattern, pattern === type.pattern ? Math.max(12, wanted) : undefined)
+		return [...matching, ...failing]
+	})
+	const ordered = use.ordered ? ['', ...pool.flatMap(text => [`${text} `, `${text}~`])] : []
+	const all = [...pool, ...patterned, ...ordered, ...longTexts(use.lengths, ['a'], use.letters)]
+	const cased = use.letters.length > 0 ? ['b', 'Ab', ...all].flatMap(caseVariants) : []
+	const found = [...new Set([...all, ...cased])]
+	if (type.pattern === undefined)
+		return found
+	// 由型別自己的樣式產生的一定符合，不用再比，步數用完時也至少有這些。
+	const own = new Set(patternTexts(type.pattern, Math.max(12, wanted)).matching)
+	const matching = found.filter(text => own.has(text) || matches(type.pattern!, text))
+	return matching.sort((a, b) => textLength(a) - textLength(b) || compareText(a, b))
+}
+
+/**
+ * 「一次只動一個位置」時一定會試的文字（D497）：每個樣式的重複次數剛好在上下限和差一次的，再來是只差大小寫的字面值，和長度剛好在公式的 `maxLength` 兩側的。這些是樣式、`foldCase` 和長度寫錯
+ * 時分得出來的輸入，只靠隨機不一定抽得到。
+ */
+function firstTexts(type: Extract<ExpressionScalarType, { type: 'text' }>, literals: readonly string[], use: TextUse, matches: Matcher): readonly string[] {
+	const found = new Set([
+		...use.patterns.flatMap(pattern => patternTexts(pattern).bounds),
+		...(use.letters.length > 0 ? literals.flatMap(caseVariants) : []),
+		...longTexts(use.lengths, ['a'], use.letters),
+	])
+	return [...found].filter(text => type.pattern === undefined || matches(type.pattern, text))
+}
+
+/**
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
-function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], otherTexts = OTHER_TEXTS): Slot {
+function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], use: TextUse | undefined, matches: Matcher, otherTexts = OTHER_TEXTS): Slot {
 	if (type.type === 'boolean')
 		return { kind: 'boolean' }
 	if (type.type === 'enum' || type.type === 'set')
@@ -195,7 +241,12 @@ function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], te
 			if (!texts.includes(candidate.toString(36)))
 				others.push(candidate.toString(36))
 		}
-		return { kind: 'text', pool: [...others, ...texts].filter(text => type.maxLength === undefined || [...text].length <= type.maxLength) }
+		const pool = [...others, ...texts]
+		const fits = (text: string): boolean => type.maxLength === undefined || [...text].length <= type.maxLength
+		return { kind: 'text', pool: (use ? textPool(type, pool, use, otherTexts, matches) : pool).filter(fits), first: use
+			? firstTexts(type, texts, use, matches)
+					.filter(fits)
+			: [] }
 	}
 	const scale = latticeOf(type)
 	const time = timeOf(type)
@@ -228,14 +279,15 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 	if (!found) {
 		const numbers: Threshold[] = []
 		numbersIn(compiled.definition, numbers)
-		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort() }
+		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')) }
 		literals.set(compiled, found)
 	}
-	const { numbers: thresholds, texts } = found
+	const { numbers: thresholds, texts, use } = found
+	const matches = limitedMatcher(MAX_POOL_STEPS)
 	return nouns.map((name) => {
 		const type = compiled.definition.nouns[name]!.type
 		if (type.type !== 'list')
-			return [name, slotOf(type as ExpressionScalarType, thresholds, texts, extra)] as const
+			return [name, slotOf(type as ExpressionScalarType, thresholds, texts, extra, use, matches)] as const
 		const cap = listCap(compiled, name)
 		const fields = Object.keys(type.fields)
 			.sort()
@@ -244,7 +296,7 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 				// 識別欄位和指到它的 ref 欄位的 text 要有足夠多個不同的值，每一筆的識別值才排得開；兩邊的候選值相同，ref 才對得到。
 				const identityOf = declared.type === 'ref' ? declared.list : type.identity === field ? name : undefined
 				const others = identityOf === undefined ? OTHER_TEXTS : Math.max(OTHER_TEXTS, listCap(compiled, identityOf))
-				return [field, slotOf(fieldScalar(compiled.definition, declared), thresholds, texts, extra, others)] as const
+				return [field, slotOf(fieldScalar(compiled.definition, declared), thresholds, texts, extra, use, matches, others)] as const
 			})
 		const refs = Object.keys(type.fields)
 			.sort()
@@ -402,17 +454,21 @@ function* samplesOf(space: Space, random: Random, budget: number): Generator<Sam
 	yield* corners.filter(fresh)
 	// 一次只動一個位置：每個位置的第 1 個候選值、每個位置的第 2 個候選值……輪流，每個位置都輪得到。
 	const base = corners[4]!
-	const places: { readonly pool: readonly bigint[], readonly at: (value: bigint) => Sample }[] = []
+	const places: { readonly pool: readonly Cell[], readonly at: (value: Cell) => Sample }[] = []
+	/** 這個位置輪流取的候選值。 */
+	const tried = (slot: Slot): readonly Cell[] | undefined => slot.kind === 'number' ? slot.pool : slot.kind === 'text' ? slot.first : undefined
 	for (const [name, slot] of space) {
-		if (slot.kind === 'number') {
-			places.push({ pool: slot.pool, at: value => new Map(base)
+		if (slot.kind !== 'list') {
+			places.push({ pool: tried(slot) ?? [], at: value => new Map(base)
 				.set(name, value) })
+			continue
 		}
-		if (slot.kind !== 'list' || slot.cap === 0)
+		if (slot.cap === 0)
 			continue
 		for (const [field, fieldSlot] of slot.fields) {
-			if (fieldSlot.kind === 'number') {
-				places.push({ pool: fieldSlot.pool, at: value => new Map(base)
+			const pool = tried(fieldSlot)
+			if (pool) {
+				places.push({ pool, at: value => new Map(base)
 					.set(name, [{ ...(base.get(name) as readonly Row[])[0]!, [field]: value }]) })
 			}
 		}
@@ -480,7 +536,7 @@ function sampleOf(space: Space, inputs: ExpressionInputs): Sample {
  * 把反例縮到局部最小：list 先清空、再一筆一筆拿掉；數值往最靠近 0 的值走（先直接換成目標，不行再用二分找還是反例的
  * 最近一格）；enum 換成排在前面的值；boolean 換成 false。整輪都沒有變化時停下來，那時每一種單步的縮小都不再是反例。
  */
-function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean, maxSteps: number): { shrunk: Sample, minimal: boolean } {
+function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean, maxSteps: number, steps: StepBudget = { left: MAX_SAMPLE_STEPS }): { shrunk: Sample, minimal: boolean } {
 	let current = start
 	const budget = { left: maxSteps, exhausted: false }
 	const attempt = (candidate: Sample): boolean => {
@@ -489,7 +545,11 @@ function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean,
 			return false
 		}
 		budget.left--
-		if (!fails(candidate))
+		// 比對樣式的步數用完時，這一個和後面的都沒有檢查。
+		const failed = spend(steps, () => fails(candidate))
+		if (failed === undefined)
+			[budget.left, budget.exhausted] = [0, true]
+		if (!failed)
 			return false
 		current = candidate
 		return true
@@ -584,7 +644,7 @@ function readSettings(options: ExpressionSamplingOptions): Settings {
 	return { seed: settings.seed, samples: settings.samples, shrinkSteps: settings.shrinkSteps, thresholds }
 }
 
-/** 縮小一個已知的反例，回傳縮小後的輸入和它的第二組輸入。 */
+/** 縮小一個已知的反例，回傳縮小後的輸入和它的第二組輸入。比對樣式的步數用完時停在目前最小的，`minimal` 是 false。 */
 function minimized(handle: ValidatedExpressionDefinition, target: ClaimTarget, space: Space, start: Sample, settings: Settings): { inputs: ExpressionInputs, followUp?: ExpressionInputs, minimal: boolean } {
 	const { shrunk, minimal } = shrink(space, start, candidate => checkClaim(handle, target, inputsOf(space, candidate)).outcome === 'counterexample', settings.shrinkSteps)
 	const inputs = inputsOf(space, shrunk)
@@ -617,12 +677,12 @@ export function inputStream(compiled: CompiledExpression, target: ClaimTarget, o
 
 /**
  * 內部用：把一組合法的輸入縮到局部最小，`fails` 是「還是要找的那種輸入」。mutant 的見證用它（主張寫成那個公式或 Predicate
- * 的 `defined`，只是用來決定有哪些名詞）。
+ * 的 `defined`，只是用來決定有哪些名詞）。`steps` 是還可以比對幾步樣式。
  */
-export function shrinkInputs(compiled: CompiledExpression, target: ClaimTarget, inputs: ExpressionInputs, fails: (inputs: ExpressionInputs) => boolean, options: ExpressionSamplingOptions): { inputs: ExpressionInputs, minimal: boolean } {
+export function shrinkInputs(compiled: CompiledExpression, target: ClaimTarget, inputs: ExpressionInputs, fails: (inputs: ExpressionInputs) => boolean, options: ExpressionSamplingOptions, steps: StepBudget): { inputs: ExpressionInputs, minimal: boolean } {
 	const settings = readSettings(options)
 	const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
-	const { shrunk, minimal } = shrink(space, sampleOf(space, inputs), candidate => fails(inputsOf(space, candidate)), settings.shrinkSteps)
+	const { shrunk, minimal } = shrink(space, sampleOf(space, inputs), candidate => fails(inputsOf(space, candidate)), settings.shrinkSteps, steps)
 	return { inputs: inputsOf(space, shrunk), minimal }
 }
 
@@ -643,10 +703,14 @@ export function repairInputs(handle: ValidatedExpressionDefinition, claim: Expre
 function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, target: ClaimTarget, settings: Settings): ExpressionSampleResult {
 	const { space, samples } = plan(compiled, target, settings)
 	const counts: ExpressionSampleCounts = { samples: 0, checked: 0, unmet: 0, discarded: 0, failed: 0, limited: 0 }
+	const subject = target.property !== undefined ? ['properties', target.property] : target.formula !== undefined ? ['formulas', target.formula] : ['predicates', target.predicate!]
+	const steps: StepBudget = { left: MAX_SAMPLE_STEPS }
 	let limit: ExpressionDiagnostic | undefined
 	while (counts.samples < settings.samples) {
 		const candidate = samples.next().value as Sample
-		const check = checkClaim(handle, target, inputsOf(space, candidate))
+		const check = spend(steps, () => checkClaim(handle, target, inputsOf(space, candidate)))
+		if (!check)
+			return { status: 'incomplete', reason: 'budget', counts, diagnostics: [diagnostic('SAMPLE_LIMIT', subject, `Matching the patterns took more than ${MAX_SAMPLE_STEPS} steps, so only ${counts.samples} of ${settings.samples} samples were checked`, 'incomplete')] }
 		counts.samples++
 		if (check.outcome === 'counterexample') {
 			counts.checked++
@@ -664,7 +728,6 @@ function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression
 	if (target.kind === 'defined' && limit)
 		return { status: 'incomplete', reason: 'limit', counts, diagnostics: [limit] }
 	if (counts.checked === 0) {
-		const subject = target.property !== undefined ? ['properties', target.property] : target.formula !== undefined ? ['formulas', target.formula] : ['predicates', target.predicate!]
 		const message = `No sample reached the claim: ${counts.unmet} unmet, ${counts.discarded} discarded, ${counts.failed} failed, ${counts.limited} over the evaluation limits`
 		return { status: 'incomplete', reason: 'no-samples', counts, diagnostics: [diagnostic('SAMPLE_LIMIT', subject, message, 'incomplete')] }
 	}

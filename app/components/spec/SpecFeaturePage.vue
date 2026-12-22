@@ -150,6 +150,14 @@ const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(
         v-if="props.reading && props.view.problems"
         :problems="props.view.problems"
       />
+      <p
+        v-if="props.view.checksUnavailable"
+        class="text-sm text-warning"
+        role="status"
+        data-spec-node-checks-unavailable
+      >
+        {{ t('spec.definitions.checksUnavailable') }}
+      </p>
       <!-- 作者模式：先講正確性，覆蓋放次要（D457 (6)、D460 (10)） -->
       <div
         v-if="!props.reading && correctness"

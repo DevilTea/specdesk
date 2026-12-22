@@ -4,6 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import SpecDecisionCheck from './SpecDecisionCheck.vue'
+import SpecDataVersions from './SpecDataVersions.vue'
 import SpecDefinitions from './SpecDefinitions.vue'
 import SpecExamplesTable from './SpecExamplesTable.vue'
 import SpecFeaturePage from './SpecFeaturePage.vue'
@@ -199,6 +200,12 @@ const cell = (value: unknown): string => reading.value && typeof value === 'bool
 	? t(value ? 'spec.reading.yes' : 'spec.reading.no')
 	: cellText(value, t('spec.table.or'))
 const tableLabels = computed(() => (table.value?.inputs ?? []).map(columnLabel))
+/** 這條 Rule 用到的 Unicode 資料的版本（D500），而且公式和性質的區塊沒有寫出來（只有效果或決策表用到、或那個區塊沒有顯示）。 */
+const ownDataVersions = computed(() => {
+	const definitions = view.value?.definitions ?? []
+	const listed = definitions.length > 0 && [...definitions, ...(reading.value ? [] : view.value?.properties ?? [])].some(item => item.dataVersions !== undefined)
+	return listed ? undefined : view.value?.dataVersions
+})
 /** 例子怎麼用到這條 Rule（在例子上的值、邊界、建議的例子列）：有公式、Predicate 或決策表的 Rule 才有。 */
 const exercised = computed(() => kind.value === 'rule' && ((view.value?.definitions?.length ?? 0) > 0 || table.value !== undefined))
 function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id: string }>): string {
@@ -515,6 +522,16 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           v-if="reading && view.problems"
           :problems="view.problems"
         />
+
+        <!-- 檢查沒有結果（D499）：矛盾和缺口沒有列出來，不是沒有 -->
+        <p
+          v-if="view.checksUnavailable"
+          class="text-sm text-warning"
+          role="status"
+          data-spec-node-checks-unavailable
+        >
+          {{ t('spec.definitions.checksUnavailable') }}
+        </p>
 
         <!-- 閱讀模式的 Rule：第 2 層一個例子，和展開第 3 層的按鈕 -->
         <section
@@ -943,6 +960,11 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :names="names"
           :link-to="props.linkTo"
           :reading="reading"
+        />
+        <!-- 只有效果或決策表用到時，上面的公式和性質看不到版本（D500） -->
+        <SpecDataVersions
+          v-if="ownDataVersions && !folded"
+          :versions="ownDataVersions"
         />
         <SpecRuleExamples
           v-if="exercised && !folded"

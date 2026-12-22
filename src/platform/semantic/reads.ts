@@ -16,8 +16,9 @@ import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
-import { nounView, ruleDefinitionViews, rulePropertyViews, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
+import { nounView, ruleDefinitionContents, rulePropertyContents, withClaimChecks, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
 import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
+import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, lifecycleDomainResolver, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
@@ -189,6 +190,8 @@ export type SemanticNodeView = Readonly<{
 	unmarkedNumbers?: readonly UnmarkedNumbers[]
 	/** Rule 才有、而且有作者撰寫的性質時才有（W-03g2，D361）：每個性質檢查到哪裡。 */
 	properties?: readonly PropertyView[]
+	/** Rule 才有：它的公式、Predicate、性質、效果和決策表用到的 Unicode 資料的版本（D500）；沒有用到時沒有。 */
+	dataVersions?: DataVersions
 	/**
 	 * 有決策表的 Rule、而且要求了才有（`decisionTableColumns`；W-03i1）：每個欄的稱呼，順序和 `data.decisionTable.inputs` 相同。`key` 是
 	 * `data.decisionTable` 的 `when` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。
@@ -210,9 +213,9 @@ export type SemanticNodeView = Readonly<{
 	replay?: EventPathReplay
 	/**
 	 * 有例子表的 Scenario 才有（W-03f；24 §1「Scenario 附上每一列的求值結果、位置」）：每一列的求值結果，和 validate 的一致性檢查同一份判斷
-	 * （`examples-check.ts`）。例子表有 validate 的 error 或 Scenario 已刪除時沒有 `rows`。
+	 * （`examples-check.ts`）。例子表有 validate 的 error 或 Scenario 已刪除時沒有 `rows`。`dataVersions` 是這些結果用到的 Unicode 資料的版本（D500）。
 	 */
-	examples?: Readonly<{ rows?: readonly ExampleRowResult[] }>
+	examples?: Readonly<{ rows?: readonly ExampleRowResult[]; dataVersions?: DataVersions }>
 	/**
 	 * 有例子表的 Scenario、而且要求了才有（`examplesColumns`；W-03i2）：每個欄的稱呼，輸入欄在前、預期欄在後。`key` 是 `data.examples` 的
 	 * `values`、`expect` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。
@@ -229,6 +232,11 @@ export type SemanticNodeView = Readonly<{
 	 * （`ruleExamples`）。
 	 */
 	boundaries?: readonly ScenarioBoundary[]
+	/**
+	 * 這次讀取裡要等證明的內容（`boundaries`、Workbench 的 `problems`、`contradictions` 和 Feature 頁的覆蓋）沒有結果，所以沒有列（D499）：不是沒有問題。再讀一次會重新算。
+	 * 公式、Predicate 和性質各自標在自己的 `checksUnavailable`。
+	 */
+	checksUnavailable?: true
 }>
 
 /**
@@ -283,7 +291,25 @@ export type SemanticNodeReadOptions = Readonly<{
  * {@link SemanticReadError}（`semantic.unreadable_resource`）。
  */
 export async function readSemanticNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+	return completeNodeRead(await findNodeById(source, id, options))
+}
+
+/** 讀好的節點，還沒有補上主張檢查到哪裡；`unchecked` 是要補時用的、同一次讀到的內容。 */
+export type NodeRead = Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[]; unchecked?: ExpressionWorld }>
+
+/** {@link readSemanticNodeById} 讀內容的部分：在鎖裡讀的呼叫端用它，放掉鎖之後再 {@link completeNodeRead}（D499：證明可能要算很久）。 */
+export function readNodeContentById(source: SemanticSource, id: string, options: SemanticNodeReadOptions = {}): Promise<NodeRead> {
 	return findNodeById(source, id, options)
+}
+
+/** 補上公式、Predicate 和性質檢查到哪裡（只用讀到的那一份內容，不再讀來源）。 */
+export async function completeNodeRead<Read extends NodeRead>(read: Read): Promise<Omit<Read, 'unchecked'>> {
+	const { unchecked, ...rest } = read
+	if (!unchecked || !rest.view) return rest
+	const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
+	const definitions = await withClaimChecks(unchecked, rest.view.definitions ?? [], budget)
+	const properties = await withClaimChecks(unchecked, rest.view.properties ?? [], budget)
+	return { ...rest, view: { ...rest.view, ...(rest.view.definitions ? { definitions } : {}), ...(rest.view.properties ? { properties } : {}) } }
 }
 
 /**
@@ -293,6 +319,12 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
  * 不替呼叫端挑一個。
  */
 export async function readSemanticNodeByKey(source: SemanticSource, key: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+	const read = await completeNodeRead(await readNodeContentByKey(source, key, options))
+	return { ...read, view: read.view }
+}
+
+/** {@link readSemanticNodeByKey} 讀內容的部分（{@link readNodeContentById}）。 */
+export async function readNodeContentByKey(source: SemanticSource, key: string, options: SemanticNodeReadOptions = {}): Promise<NodeRead & Readonly<{ view: SemanticNodeView }>> {
 	const unreadable: Readonly<{ kind: string; id: string }>[] = []
 	const resolved = await resolveName(source, key, unreadable)
 	const skipped = unreadable.map(item => ({ code: 'semantic.unreadable_resource', path: `${SEMANTIC_DIRECTORIES[item.kind as SemanticResourceKind] ?? item.kind}/${item.id}.json`, message: 'This file cannot be read, so it was left out when looking up the name; it was changed outside specdesk.' }))
@@ -304,9 +336,9 @@ export async function readSemanticNodeByKey(source: SemanticSource, key: string,
 		throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.${deleted}${files}`)
 	}
 	// 公式和 Predicate 的名稱讀到持有它的 Rule（W-03d）。
-	const found = await readSemanticNodeById(source, resolved.resource, options)
+	const found = await findNodeById(source, resolved.resource, options)
 	if (!found.view) throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.`)
-	return { view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
+	return { ...found, view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
 }
 
 /** 操作的讀取檢視（見檔頭）：名詞的 `key` 讀不到（不存在、讀不懂）時只有 `id`。 */
@@ -346,7 +378,7 @@ function ruleSummary(read: SemanticNodeRead<'rule'>, display: FragmentDisplay): 
 	}
 }
 
-async function findNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+async function findNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions): Promise<NodeRead> {
 	const skipped: Diagnostic[] = []
 	if (!isUuidV7(id)) return { diagnostics: skipped }
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {
@@ -380,7 +412,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the examples table; it was changed outside specdesk.' })
 			const lifecycles = await exampleLifecycles(source, read.data)
 			const rows = await exampleRowResults(read.data, read.deleted, { world, lifecycles, lifecycleDomains: lifecycleDomainResolver(source), fixture: await exampleFixtures(source, read.data) })
-			exampleResults = 'rows' in rows ? { rows: rows.rows } : {}
+			exampleResults = 'rows' in rows ? rows : {}
 			// 受測的操作（D464、D490）：結果欄和 after 欄的稱呼靠它解析。
 			const operation = operationUnderTest(read.data, id => world.operation(id)).id
 			data[EXAMPLES_FIELD] = examplesKeyView(read.data[EXAMPLES_FIELD], world, lifecycles, operation)
@@ -392,7 +424,9 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		// 公式和 Predicate、名詞的型別（W-03d）：key 檢視，以及依賴、由結構產生的文字和 JSON Schema。
 		let definitions: readonly DefinitionView[] | undefined
 		let properties: readonly PropertyView[] | undefined
+		let dataVersions: DataVersions | undefined
 		let typed: NounView | undefined
+		let unchecked: ExpressionWorld | undefined
 		let decisionTableColumns: readonly DecisionTableColumnName[] | undefined
 		let decisionTableCheck: DecisionTableCheckView | undefined
 		const linksPredicate = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.predicate === 'string')
@@ -400,13 +434,14 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas, predicates and decision table; it was changed outside specdesk.' })
+			dataVersions = ruleDataVersions(world, id)
 			if (Object.hasOwn(read.data, 'expression')) {
 				data.expression = ruleExpressionKeyView(read.data.expression, world)
-				// 主張檢查到哪裡（W-03g2）：公式、Predicate 和性質共用這次讀取的抽樣預算。
-				const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
-				definitions = ruleDefinitionViews(world, id, budget)
-				const views = rulePropertyViews(world, id, budget)
+				// 主張檢查到哪裡（W-03g2）由 {@link completeNodeRead} 補上：要等證明，不在讀內容的鎖裡算（D499）。
+				definitions = ruleDefinitionContents(world, id)
+				const views = rulePropertyContents(world, id)
 				if (views.length > 0) properties = views
+				unchecked = world
 			}
 			// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄、值和輸出寫名稱，原樣寫回時存檔逐字相同。
 			if (Object.hasOwn(read.data, 'decisionTable')) {
@@ -465,12 +500,14 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				...(examplesColumns ? { examplesColumns } : {}),
 				...(definitions ? { definitions } : {}),
 				...(properties ? { properties } : {}),
+				...(dataVersions ? { dataVersions } : {}),
 				...(unmarked.length > 0 ? { unmarkedNumbers: unmarked } : {}),
 				...(decisionTableColumns ? { decisionTableColumns } : {}),
 				...(decisionTableCheck ? { decisionTableCheck } : {}),
 				...(typed ? { noun: typed } : {}),
 			},
 			diagnostics: skipped,
+			...(unchecked ? { unchecked } : {}),
 		}
 	}
 	let lifecycle: LifecycleRead | undefined

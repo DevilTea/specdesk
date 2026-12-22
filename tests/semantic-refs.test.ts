@@ -192,7 +192,7 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		const view = (read.node.data.expression as { predicates: Record<string, { predicate: { list: string; holds: { args: unknown[] } } }> }).predicates.allMaterial!.predicate
 		expect(view.list).toBe('widgets')
 		expect(view.holds.args).toEqual([{ field: 'view', follow: ['app', 'designSystem'] }, { literal: { type: 'enum', value: 'MATERIAL' } }])
-		const texts = ruleDefinitionViews(indexWorld(await indexOf(engine)), ids['tmp:r']!).map(item => [item.key, item.text])
+		const texts = (await ruleDefinitionViews(indexWorld(await indexOf(engine)), ids['tmp:r']!)).map(item => [item.key, item.text])
 		expect(texts).toEqual(expect.arrayContaining([
 			['allMaterial', '都用 Material ⇔ every item of widgets 的名稱 has view.app.designSystem = MATERIAL'],
 			['bigWidgets', '大的元件 = count of widgets 的名稱 where size > 5'],
@@ -229,10 +229,10 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 			{ op: 'create', kind: 'rule', alias: 'tmp:unbounded', data: { parent: 'tmp:f', statement: '大小。', expression: { properties: { none: property('openWidgets') } } } },
 		])
 		const world = indexWorld(await indexOf(engine))
-		const check = (rule: string) => rulePropertyViews(world, ids[rule]!)[0]!.checks!.find(item => item.claim === 'property')!
-		expect(check('tmp:bounded')).toMatchObject({ status: 'proved', level: 'proved' })
-		expect(check('tmp:unbounded')).toMatchObject({ status: 'sampled', level: 'sampled' })
-		expect(check('tmp:unbounded').text).toContain('Sampled, not proved (a list it reads has no maxItems, so no proof limit covers it)')
+		const check = async (rule: string) => (await rulePropertyViews(world, ids[rule]!))[0]!.checks!.find(item => item.claim === 'property')!
+		expect(await check('tmp:bounded')).toMatchObject({ status: 'proved', level: 'proved' })
+		expect(await check('tmp:unbounded')).toMatchObject({ status: 'sampled', level: 'sampled' })
+		expect((await check('tmp:unbounded')).text).toContain('Sampled, not proved (a list it reads has no maxItems, so no proof limit covers it)')
 	})
 
 	it('adds the sentence about lists to a proof over its limits only when the claim reads a list', async () => {
@@ -249,9 +249,9 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		])
 		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, proofCases: 1 })
 		const world = indexWorld(await indexOf(engine))
-		const check = (rule: string) => rulePropertyViews(world, ids[rule]!)[0]!.checks!.find(item => item.claim === 'property')!.text
-		expect(check('tmp:lists')).toContain('Sampled, not proved (the proof went over its limits; with lists, only a few items per list are within them)')
-		expect(check('tmp:scalars')).toContain('Sampled, not proved (the proof went over its limits):')
+		const check = async (rule: string) => (await rulePropertyViews(world, ids[rule]!))[0]!.checks!.find(item => item.claim === 'property')!.text
+		expect(await check('tmp:lists')).toContain('Sampled, not proved (the proof went over its limits; with lists, only a few items per list are within them)')
+		expect(await check('tmp:scalars')).toContain('Sampled, not proved (the proof went over its limits):')
 	})
 })
 

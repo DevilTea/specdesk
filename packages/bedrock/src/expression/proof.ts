@@ -6,7 +6,6 @@
 // 宣告的範圍是 `range` 要回答的事，除以 0 和引用的公式超出範圍是 `defined` 要回答的事；超過求值的上限（位數、work、list 的
 // 筆數）是工具的限制，不在任何主張的範圍裡，`proved` 不保證那些輸入求得出值。反例一律先用求值器跑過一次，結果和主張的否定
 // 一致才回報。
-import type { LinearFormula } from '../core/linear-integer'
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
@@ -21,6 +20,7 @@ import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { encodeExpression, Unsupported } from './linear'
+import { shortestText } from './pattern'
 import { analyzeRanges } from './ranges'
 import { numericBound, shownNumber, timeOf } from './time'
 
@@ -263,7 +263,7 @@ export function defaultInput(type: DeepReadonly<ExpressionValueType>): Expressio
 		case 'set':
 			return []
 		case 'text':
-			return ''
+			return type.pattern === undefined ? '' : shortestText(type.pattern)
 		default: {
 			const min = numericBound(type as NumericExpressionType, 'min')
 			const max = numericBound(type as NumericExpressionType, 'max')
@@ -342,41 +342,79 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<
 	const { subject } = target
 	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: 'linear', diagnostics: readonly ExpressionDiagnostic[] } =>
 		({ status: 'incomplete', reason, method: 'linear', diagnostics: [diagnostic(code, path, message, 'incomplete')] })
-	let query: LinearFormula
-	let encoding
-	try {
-		encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
-			formulas: [...(target.formula === undefined ? [] : [target.formula]), ...target.require],
-			predicates: [...(target.predicate === undefined ? [] : [target.predicate]), ...target.assume],
-		}, limits.maxVariables)
+	/** 用一種寫法找一次；`bounded` 見 {@link encodeExpression}。`only` 是只看前提（不可能成立時，主張一定成立），或只看主張（沒有前提就成立時，有前提也成立）。 */
+	const search = (bounded?: ReadonlySet<string>, only?: 'premises' | 'claim'): ReturnType<typeof solveGoal> => {
+		// 不看的那一邊也不翻，它的輔助變數和限制才不會佔預算。
+		const [claimed, assume, require] = [only !== 'premises', only === 'claim' ? [] : target.assume, only === 'claim' ? [] : target.require]
+		let encoding
+		try {
+			encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
+				formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
+				predicates: [...(claimed && target.predicate !== undefined ? [target.predicate] : []), ...assume],
+			}, limits.maxVariables, bounded)
+		}
+		catch (error) {
+			if (!(error instanceof Unsupported))
+				throw error
+			return incomplete(error.reason, error.reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate(error.path), error.message)
+		}
+		const parts = [
+			...encoding.constraints,
+			...assume.map(name => allOf(encoding.predicates.get(name)!.truth, encoding.predicates.get(name)!.ok)),
+			...require.map(name => encoding.formulas.get(name)!.ok),
+		]
+		// 要找的是主張的否定：求值成功而且結果相反，或（`defined`）求值失敗。
+		if (claimed && target.formula === undefined) {
+			const predicate = encoding.predicates.get(target.predicate!)!
+			parts.push(target.kind === 'defined' ? negate(predicate.ok) : allOf(predicate.ok, target.kind === 'always' ? negate(predicate.truth) : predicate.truth))
+		}
+		else if (claimed) {
+			const formula = encoding.formulas.get(target.formula!)!
+			parts.push(target.kind === 'defined' ? negate(formula.ok) : allOf(formula.bodyOk, negate(formula.inRange)))
+		}
+		const query = conjunction(parts)
+		if (formulaSize(query, limits.maxSize) > limits.maxSize)
+			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
+		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork })
+		if (result.status === 'unsat')
+			return { status: 'proved', method: 'linear' }
+		if (result.status === 'unknown')
+			return incomplete('budget', 'PROOF_LIMIT', subject, 'The proof search ran out of budget')
+		return { status: 'candidate', inputs: encoding.inputs(result.model) }
 	}
-	catch (error) {
-		if (!(error instanceof Unsupported))
-			throw error
-		return incomplete(error.reason, error.reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate(error.path), error.message)
+	const result = search()
+	if (result.status !== 'incomplete' || result.reason !== 'budget')
+		return result
+	// 用完預算時，用比較寬、比較好解的寫法再找：看的輸入只會更多，所以證得出來照樣成立。只有 text 公式可能放不進宣告的型別時才需要。
+	const raw = rangesOf(target.compiled, 'raw').formulas
+	const doubtful = Object.entries(target.compiled.definition.formulas ?? {})
+		.flatMap(([name, { type }]) => type.type === 'text' && !raw.get(name)!.within ? [name] : [])
+	if (doubtful.length === 0)
+		return result
+	const bounded = negated(target)
+	// 主張只問「求值成功」的公式不寫長度和樣式的限制。找到的輸入可能其實求值失敗，由呼叫端用求值器確認。
+	const looser = doubtful.some(name => !bounded.has(name)) ? search(bounded) : result
+	if (looser.status === 'proved')
+		return looser
+	if (target.assume.length + target.require.length > 0) {
+		for (const only of ['claim', 'premises'] as const) {
+			const again = search(only === 'claim' ? undefined : new Set(), only)
+			if (again.status === 'proved')
+				return again
+		}
 	}
-	const assumed = conjunction([
-		...target.assume.map(name => allOf(encoding.predicates.get(name)!.truth, encoding.predicates.get(name)!.ok)),
-		...target.require.map(name => encoding.formulas.get(name)!.ok),
-	])
-	// 要找的是主張的否定：求值成功而且結果相反，或（`defined`）求值失敗。
-	if (target.formula === undefined) {
-		const predicate = encoding.predicates.get(target.predicate!)!
-		query = target.kind === 'defined' ? negate(predicate.ok) : allOf(predicate.ok, target.kind === 'always' ? negate(predicate.truth) : predicate.truth)
-	}
-	else {
-		const formula = encoding.formulas.get(target.formula)!
-		query = target.kind === 'defined' ? negate(formula.ok) : allOf(formula.bodyOk, negate(formula.inRange))
-	}
-	query = conjunction([...encoding.constraints, assumed, query])
-	if (formulaSize(query, limits.maxSize) > limits.maxSize)
-		return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
-	const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork })
-	if (result.status === 'unsat')
-		return { status: 'proved', method: 'linear' }
-	if (result.status === 'unknown')
-		return incomplete('budget', 'PROOF_LIMIT', subject, 'The proof search ran out of budget')
-	return { status: 'candidate', inputs: encoding.inputs(result.model) }
+	return looser.status === 'candidate' ? looser : result
+}
+
+/** 主張的否定會問「求值失敗」的公式：`range` 是那個公式自己，`defined` 是它和它依賴的全部，`always`、`never` 沒有。 */
+function negated(target: Goal): ReadonlySet<string> {
+	const own = target.formula === undefined ? [] : [target.formula]
+	if (target.kind === 'range')
+		return new Set(own)
+	if (target.kind !== 'defined')
+		return new Set()
+	const { formulas, predicates } = target.compiled.dependencies
+	return new Set([...own, ...(target.formula === undefined ? predicates[target.predicate!]! : formulas[target.formula]!).transitiveFormulas])
 }
 
 /**

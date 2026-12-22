@@ -8,6 +8,7 @@
 import type { SourcePath } from '../core/types'
 import type { ExpressionBranchOptions, Route } from './branches'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { StepBudget } from './pattern'
 import type { ExpressionProofIncompleteReason, ExpressionProofMethod } from './proof'
 import type { ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate } from './types'
@@ -16,8 +17,9 @@ import { exact, format, subtract } from './arithmetic'
 import { candidateInputs, reachGoal, routesIn } from './branches'
 import { diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
+import { spend } from './pattern'
 import { readProofLimits, solveGoal } from './proof'
-import { inputStream, shrinkInputs } from './sampling'
+import { inputStream, MAX_SAMPLE_STEPS, shrinkInputs } from './sampling'
 import { formatDuration } from './time'
 
 /** 一個切換點：`path` 是公式或 Predicate 裡一個數值比較的位置，`step` 是兩邊的差除以 `10^-scale`。 */
@@ -121,9 +123,11 @@ export function findExpressionBoundaryInputs(handle: ValidatedExpressionDefiniti
 			return found
 		}
 		const mark = (item: Wanted): string => `${item.key}\n${item.difference}`
+		// 同一個公式或 Predicate 的切換點共用：抽樣一份，縮小一份。
+		const [sampled, shrunk]: [StepBudget, StepBudget] = [{ left: MAX_SAMPLE_STEPS }, { left: MAX_SAMPLE_STEPS }]
 		const report = (item: Wanted, found: 'sample' | 'proof', inputs: ExpressionInputs): void => {
 			results[item.index] = { status: 'found', found, ...shrinkInputs(compiled, target, inputs, candidate => landed(candidate)
-				.has(mark(item)), sampling) }
+				.has(mark(item)), sampling, shrunk) }
 		}
 		const open = new Map(wanted.map(item => [mark(item), [] as Wanted[]]))
 		for (const item of wanted)
@@ -131,7 +135,11 @@ export function findExpressionBoundaryInputs(handle: ValidatedExpressionDefiniti
 		const stream = inputStream(compiled, target, sampling)
 		for (let count = 0; count < stream.samples && open.size > 0; count++) {
 			const inputs = stream.next()
-			for (const hit of landed(inputs)) {
+			const hits = spend(sampled, () => landed(inputs))
+			// 比對樣式的步數用完時不再抽樣，其餘的問證明層。
+			if (!hits)
+				break
+			for (const hit of hits) {
 				for (const item of open.get(hit) ?? [])
 					report(item, 'sample', inputs)
 				open.delete(hit)

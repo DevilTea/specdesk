@@ -371,7 +371,7 @@ export function useMergeSuite(kind: DatabaseKind) {
 			await registry.close()
 		})
 		const settingsRole = (await projects.listRoles(g0.projectId, CLI)).find(role => role.template === 'project-settings')!.id
-		return { ...g0, http, home, admin, service, approvals, merges, makeMerges, holder, settings, registry, fetcher, lifecycle, setup, settingsRole }
+		return { ...g0, http, home, admin, service, approvals, merges, makeMerges, holder, settings, registry, fetcher, gitLock, lifecycle, setup, settingsRole }
 	}
 
 	/** 開一個變更集、寫一次 Workspace 設定（`config`）、標成可以審查，再用「專案設定」職責核准（預設允許核准自己的變更）。 */

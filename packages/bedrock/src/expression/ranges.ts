@@ -3,9 +3,11 @@
 // 端點是精確十進位，不經過 JS number。
 import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
-import type { ExpressionComparisonOperator, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
+import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
 import { followSteps, listType } from './lists'
+import { matchesPattern, spend } from './pattern'
+import { compareText, foldText, textLength } from './text'
 import { isNumericType, numericBound, numericLiteral } from './time'
 
 /** 數值的值域：閉區間，沒有寫的一端是無界。 */
@@ -26,13 +28,15 @@ export interface EnumRange {
 	readonly values: readonly string[]
 }
 /**
- * text 的值域（D467 (1)）：`values` 是可能的值（只有字面值和它們的 `if` 才知道），`maxLength` 是最長幾個字元；沒寫的是不知道。
+ * text 的值域（D467 (1)）：`values` 是可能的值（只有字面值和它們的 `if`、`foldCase` 才知道），`maxLength` 是最長幾個字元，`pattern`
+ * 是一定符合的樣式（D497）；沒寫的是不知道。
  * duration、instant 是數值（秒數）。
  */
 export interface TextRange {
 	readonly kind: 'text'
 	readonly values?: readonly string[]
 	readonly maxLength?: number
+	readonly pattern?: string
 }
 /** 集合的值域（D466）：可以放進集合的值。 */
 export interface SetRange {
@@ -121,7 +125,7 @@ export function typeRange(type: ExpressionScalarType): ValueRange {
 		case 'enum':
 			return { kind: 'enum', values: type.values }
 		case 'text':
-			return { kind: 'text', ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }) }
+			return { kind: 'text', ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }), ...(type.pattern === undefined ? {} : { pattern: type.pattern }) }
 		case 'set':
 			return { kind: 'set', values: type.values }
 		default: {
@@ -165,9 +169,36 @@ function join(a: ValueRange, b: ValueRange): ValueRange {
 			kind: 'text',
 			...(a.values && other.values ? { values: [...new Set([...a.values, ...other.values])].sort() } : {}),
 			...(lengths.every(length => length !== undefined) ? { maxLength: Math.max(...lengths as number[]) } : {}),
+			...(a.pattern !== undefined && a.pattern === other.pattern ? { pattern: a.pattern } : {}),
 		}
 	}
 	return { kind: a.kind, values: [...new Set([...a.values, ...(b as EnumRange | SetRange).values])] } as EnumRange | SetRange
+}
+
+/** 一段文字和一個樣式最多比對幾步。每次各算各的，結果才和算值域的順序無關。 */
+const MAX_VALUE_STEPS = 200_000
+
+/** 文字符不符合樣式；步數不夠時不知道，值域照可能符合、也可能不符合算。 */
+function fits(pattern: string, value: string): boolean | undefined {
+	return spend({ left: MAX_VALUE_STEPS }, () => matchesPattern(pattern, value))
+}
+
+/** 求值成功時 text 公式的值域：可能的值只留放得進宣告的型別的（一個都放不進時求不出值，照原樣），長度不超過 `maxLength`，符合 `pattern`。 */
+function narrowed(body: TextRange, type: Extract<ExpressionScalarType, { type: 'text' }>): TextRange {
+	const kept = body.values?.filter(value => (type.maxLength === undefined || textLength(value) <= type.maxLength) && (type.pattern === undefined || fits(type.pattern, value) !== false))
+	const values = kept && kept.length > 0 ? kept : body.values
+	const longest = Math.min(body.maxLength ?? Number.POSITIVE_INFINITY, type.maxLength ?? Number.POSITIVE_INFINITY)
+	const pattern = type.pattern ?? body.pattern
+	return { kind: 'text', ...(values ? { values } : {}), ...(Number.isFinite(longest) ? { maxLength: longest } : {}), ...(pattern === undefined ? {} : { pattern }) }
+}
+
+/** 一段文字一定符合、一定不符合這個樣式嗎（D497）：看得出可能的值時逐個比，否則只有型別的樣式剛好是這一個時才知道。 */
+function matching(range: TextRange, pattern: string): TruthRange {
+	if (range.values) {
+		const results = range.values.map(value => fits(pattern, value))
+		return { kind: 'boolean', mayBeTrue: results.some(result => result !== false), mayBeFalse: results.some(result => result !== true) }
+	}
+	return { kind: 'boolean', mayBeTrue: true, mayBeFalse: range.pattern !== pattern }
 }
 
 /** 兩個值域之間可能的大小關係；boolean 和 enum 只有相等、不相等，不相等算在 `less`。 */
@@ -188,9 +219,12 @@ function relate(a: ValueRange, b: ValueRange): { less: boolean, equal: boolean, 
 			greater: false,
 		}
 	}
-	// text 的值不知道時，相等、不相等都有可能。集合不會被比較（型別檢查）。
-	if (a.kind === 'text' && (!a.values || !(b as TextRange).values))
-		return { less: true, equal: true, greater: false }
+	// text 的值不知道時，先後和相等都有可能；知道時照碼位比（D497）。集合不會被比較（型別檢查）。
+	if (a.kind === 'text') {
+		const orders = (a.values ?? []).flatMap(x => ((b as TextRange).values ?? []).map(y => compareText(x, y)))
+		const unknown = !a.values || !(b as TextRange).values
+		return { less: unknown || orders.some(order => order < 0), equal: unknown || orders.includes(0), greater: unknown || orders.some(order => order > 0) }
+	}
 	const own = (a as EnumRange).values
 	const values = (b as EnumRange).values
 	return {
@@ -227,6 +261,29 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 	function numbers(nodes: readonly ExpressionNode[], list: string | undefined): { ranges: NumberRange[], mayFail: boolean } {
 		const analyzed = nodes.map(node => analyzeNode(node, list))
 		return { ranges: analyzed.map(item => item.range as NumberRange), mayFail: analyzed.some(item => item.mayFail) }
+	}
+
+	/**
+	 * 集合的運算式依型別可以放的值（和 definition.ts 推的型別相同）：只看寫了哪些值，不看 `if` 走哪一支。空的 list 的 `intersectOver` 是這些值的
+	 * 全部（D466），不管每一筆的值域化簡成多小。
+	 */
+	function universe(node: ExpressionNode, list: string | undefined): readonly string[] {
+		const type = 'noun' in node
+			? definition.nouns[node.noun]!.type
+			: 'formula' in node
+				? definition.formulas![node.formula]!.type
+				: 'field' in node ? (followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type : undefined
+		if (type)
+			return (type as Extract<ExpressionScalarType, { type: 'set' }>).values
+		if ('literal' in node)
+			return (node.literal as Extract<ExpressionLiteral, { type: 'set' }>).values
+		// 型別檢查保證是集合，剩下的只有 `if`、集合的運算和逐筆的聯集、交集。
+		const { op } = node as { op: string }
+		const parts = op === 'if'
+			? [(node as { then: ExpressionNode }).then, (node as { else: ExpressionNode }).else]
+			: op === 'unionOver' || op === 'intersectOver' ? [(node as { of: ExpressionNode }).of] : (node as { args: readonly ExpressionNode[] }).args
+		const inner = op === 'unionOver' || op === 'intersectOver' ? (node as { list: string }).list : list
+		return [...new Set(parts.flatMap(part => universe(part, inner)))]
 	}
 
 	function analyzeNode(node: ExpressionNode, list: string | undefined): Analyzed<ValueRange> {
@@ -309,6 +366,14 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 				return { range: between(side(lowerEnd(of.range), -1), side(upperEnd(of.range), 1)), mayFail: of.mayFail || (where?.mayFail ?? false) }
 			}
+			case 'foldCase': {
+				const { range, mayFail } = analyzeNode(node.arg, list) as Analyzed<TextRange>
+				// 換過的文字長度可能不同，原本的樣式也不一定還符合。
+				const values = range.values && [...new Set(range.values.map(value => foldText(value, node.letters)))].sort()
+				// `ascii` 逐字換，長度不變。
+				const longest = values ? Math.max(0, ...values.map(textLength)) : node.letters === 'ascii' ? range.maxLength : undefined
+				return { range: { kind: 'text', ...(values ? { values } : {}), ...(longest === undefined ? {} : { maxLength: longest }) }, mayFail }
+			}
 			case 'union':
 			case 'intersect':
 			case 'difference': {
@@ -328,9 +393,9 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			}
 			case 'unionOver':
 			case 'intersectOver': {
-				// 結果只會是每一筆的集合可以放的值（交集在空的 list 時是全部的值，也是這些值）。
+				// 聯集只會是每一筆的集合裡的值。交集在空的 list 時是型別上可以放的全部值，可能比每一筆的值域大（例如 `if` 的條件一定成立）。
 				const { range, mayFail } = analyzeNode(node.of, node.list) as Analyzed<SetRange>
-				return { range: { kind: 'set', values: range.values }, mayFail }
+				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, node.list) }, mayFail }
 			}
 		}
 	}
@@ -371,6 +436,10 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 					mayFail: left.mayFail || options.some(option => option.mayFail),
 				}
 			}
+			case 'matches': {
+				const { range, mayFail } = analyzeNode(predicate.args[0], list) as Analyzed<TextRange>
+				return { range: matching(range, predicate.pattern), mayFail }
+			}
 			case 'contains':
 			case 'subset':
 			case 'isEmpty': {
@@ -409,9 +478,13 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		let within = true
 		let value = body
 		const type = formula.type as ExpressionScalarType
-		// text 的公式超過宣告的 `maxLength` 時求值失敗：值域看得出不會超過才算在範圍裡。
-		if (body.kind === 'text' && type.type === 'text' && type.maxLength !== undefined)
-			within = body.maxLength !== undefined && body.maxLength <= type.maxLength
+		// text 的公式超過宣告的 `maxLength` 或不符合 `pattern` 時求值失敗：值域看得出一定放得進才算在範圍裡。
+		if (body.kind === 'text' && type.type === 'text') {
+			within = (type.maxLength === undefined || (body.maxLength !== undefined && body.maxLength <= type.maxLength))
+				&& (type.pattern === undefined || !matching(body, type.pattern).mayBeFalse)
+			if (mode === 'refined')
+				value = narrowed(body, type)
+		}
 		if (body.kind === 'number' && isNumericType(type)) {
 			const declared = typeRange(type) as NumberRange
 			within = order(lowerEnd(declared), lowerEnd(body)) <= 0 && order(upperEnd(body), upperEnd(declared)) <= 0

@@ -1,3 +1,4 @@
+import { cp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { JsonObject } from '../../src/domain/validation'
@@ -6,6 +7,8 @@ import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic } from 
 import { engineSnapshot } from '../../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../../src/platform/derived-index/validate'
 import { applySemanticBatch, SemanticBatchError, type SemanticBatchResult, type SemanticOperation } from '../../src/platform/semantic/batch'
+import { claimInSlice, clearClaimWorlds } from '../../src/platform/semantic/claim-job'
+import { setClaimExecutor } from '../../src/platform/semantic/claim-runner'
 import { SemanticValidationError } from '../../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../src/product/workspace-index'
@@ -13,6 +16,14 @@ import { makeStorageProject } from './storage-project'
 
 // 公式、Predicate 和名詞的型別（W-03d）測試共用的小工具：一個暫時的 Workspace（暫時的資料目錄和 repo，不碰 owner 的資料）、批次寫入、
 // 驗證和衍生索引。
+
+// 證明和抽樣照伺服器上的方式算（D499）：每個主張只拿切出來的內容（`claim-slice.ts`），經過 structured clone 和 worker 一樣，只是在同一個執行緒上。所以用這個檔案的測試
+// 同時檢查切出來的內容夠不夠：少切一個依賴，結果就和測試的預期不同。結果依內容快取；測試換掉求解器這種不在內容裡的東西之後，再呼叫一次重來。
+export function useSlicedClaims(): void {
+	clearClaimWorlds()
+	setClaimExecutor(async job => structuredClone(await claimInSlice(structuredClone(job))))
+}
+useSlicedClaims()
 
 export async function expressionWorkspace(cleanup: string[]): Promise<Readonly<{ engine: FileNativePersistence; root: string }>> {
 	const project = await makeStorageProject(cleanup)
@@ -56,6 +67,21 @@ export async function refusalOf(promise: Promise<unknown>): Promise<readonly Rea
 		throw error
 	}
 	throw new Error('expected a refusal')
+}
+
+/** 一份有一個公式（一個主張）的 Workspace，把 `semantic/` 複製到 `to` 底下（遠端的工作目錄）。 */
+export async function copyFormulaWorkspace(to: string): Promise<void> {
+	const temporary: string[] = []
+	try {
+		const { engine, root } = await expressionWorkspace(temporary)
+		await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key: 'count', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '加一。', expression: { formulas: { next: { type: { type: 'integer', min: '0', max: '10' }, expression: { op: 'add', args: [{ noun: 'count' }, { literal: { type: 'integer', value: '1' } }] } } } } } },
+		])
+		await cp(join(root, 'semantic'), to, { recursive: true })
+	}
+	finally { await Promise.all(temporary.map(path => rm(path, { recursive: true, force: true }))) }
 }
 
 export async function indexOf(engine: FileNativePersistence): Promise<DerivedIndex> {

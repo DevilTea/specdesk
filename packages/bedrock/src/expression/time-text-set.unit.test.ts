@@ -276,14 +276,14 @@ describe('type rules (D465, D466, D467)', () => {
 			.toEqual(['TYPE_MISMATCH'])
 	})
 
-	it('compares text only for equality', () => {
+	it('compares text for equality and order, but not with in', () => {
 		expect(predicateCodes({ op: 'eq', args: [noun('name'), text('abc')] }))
 			.toEqual([])
 		expect(predicateCodes({ op: 'neq', args: [noun('name'), noun('note')] }))
 			.toEqual([])
 		for (const op of ['lt', 'lte', 'gt', 'gte']) {
 			expect(predicateCodes({ op, args: [noun('name'), noun('note')] }), op)
-				.toEqual(['TYPE_MISMATCH'])
+				.toEqual([])
 		}
 		expect(predicateCodes({ op: 'in', args: [noun('name'), [text('a')]] }))
 			.toEqual(['TYPE_MISMATCH'])

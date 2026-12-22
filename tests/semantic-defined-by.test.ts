@@ -366,7 +366,7 @@ describe('review fixes (D486)', () => {
 		const property = Object.keys(((await stored(engine, 'rule', ids['tmp:p']!)).expression as JsonObject).properties as JsonObject)[0]!
 		expect(found.map(item => [item.level, item.code, item.path])).toEqual([['error', 'property.follow_up_computed', `/expression/properties/${property}/followUp/${ids['tmp:fee']}`]])
 		// 不證、不抽樣：沒有任何結果說它成立。
-		expect(rulePropertyViews(indexWorld(await indexOf(engine)), ids['tmp:p']!).flatMap(view => view.checks ?? [])).toEqual([])
+		expect((await rulePropertyViews(indexWorld(await indexOf(engine)), ids['tmp:p']!)).flatMap(view => view.checks ?? [])).toEqual([])
 	})
 
 	it('resolves { output } names in one batch after the whole batch applies: new tables, renamed outputs and a new output taking the old name (review 4, D486 (2))', async () => {

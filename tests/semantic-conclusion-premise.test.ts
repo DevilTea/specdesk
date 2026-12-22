@@ -17,7 +17,7 @@ import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { expressionWorkspace, indexOf, revisionOf, stored, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, revisionOf, stored, useSlicedClaims, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
 
@@ -760,15 +760,18 @@ describe('decision table inputs without a single answer (D468, D495 (1); PR #299
 		// 不論 vip 是什麼都成立：證明成立。
 		expect(await verdict(engine, ids['tmp:inv']!)).toEqual({ status: 'proved' })
 		clearDerivedIndexCache()
+		useSlicedClaims()
 		for (const answer of [{ gap: true }, { gap: false, contradiction: true }]) {
 			solver.answer = answer
 			clearDerivedIndexCache()
+			useSlicedClaims()
 			expect(await verdict(engine, ids['tmp:inv']!)).toMatchObject({ status: 'incomplete' })
 		}
 		// 反例的 vip 可能不是真的。
 		const differs = await enter(answered, onlyVip, ...pair('enter', 'entered', rank('gold')))
 		solver.answer = { gap: false }
 		clearDerivedIndexCache()
+		useSlicedClaims()
 		const list = conclusions(await validate(differs.engine))
 		expect(list.map(item => item.code)).toEqual(['effect.conflict_check_incomplete'])
 		expect(list[0]!.message).toContain('may not be real')
