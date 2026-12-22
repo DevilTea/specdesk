@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 5）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 6）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -55,7 +55,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 求值
 
-`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
+`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
 
 ## 比較的位置和比較兩邊的值
 
@@ -116,7 +116,7 @@ const moreQuantityNeverLowersSubtotal = {
 | `violated` | `holds` 是 false，這組輸入是反例 |
 | `unmet` | `assume` 是 false，這組輸入不在性質的範圍裡 |
 | `discarded` | `followUp` 算出來的值超出名詞或欄位的範圍，這組輸入不算數。`diagnostic` 是 `INPUT_OUT_OF_RANGE`，`path` 指到 `followUp` 的那一項（list 另外帶明細的索引和欄位） |
-| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
+| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
 
 性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
@@ -129,14 +129,15 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'always', predicate }`：這個 Predicate 一定是 true。只寫名稱的字串是同一個意思。
 - `{ kind: 'never', predicate }`：這個 Predicate 一定是 false。
 - `{ kind: 'range', formula }`：這個公式的運算式算出來的值一定在公式宣告的 `min`、`max` 裡。沒有宣告範圍的公式一定成立。
-- `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
-- 上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
+- `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零、讀到沒有的值或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
+- `{ kind: 'given', formula }`、`{ kind: 'given', predicate }` 或 `{ kind: 'given', property }`：求值不會讀到沒有的值（D498 (1)）；性質包括前提、`followUp` 和 `holds`。反例是讀得到的一組輸入，例如沒有填到期日的折價券。`isPresent` 問過、`coalesce` 給了預設值、`where` 篩過的證得出來。證明證的是「求值不會失敗」，比主張強：因為別的原因（例如除以零）會失敗時證不出來，由抽樣找。
+- 除了性質，上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
 
-「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
+「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合，`optional` 的名詞和欄位另外包括沒有值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
-求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：四種主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
+求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：這些主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
 
 結果（`ExpressionProofResult`）是三種之一：
 
@@ -187,9 +188,9 @@ const moreQuantityNeverLowersSubtotal = {
 
 樣本依序是：
 
-1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。
-2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 的名詞或欄位也輪流取：每個樣式的重複次數剛好在上下限和差一次的文字，和只差大小寫的字面值（D497）。這一段最多用一半的 `samples`。
-3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取，定義用到樣式時加上由樣式反過來產生的文字（符合的、次數剛好在重複的下限和上限的、差一個字的），用到 `foldCase` 時加上只差大小寫的，型別有 `pattern` 時只留符合的（D497）；集合是任意的子集合。
+1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。有 `optional` 的名詞或欄位時，另外有全部沒有值的。
+2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 的名詞或欄位也輪流取：每個樣式的重複次數剛好在上下限和差一次的文字，和只差大小寫的字面值（D497）。`optional` 的位置先試沒有值。這一段最多用一半的 `samples`。
+3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取，定義用到樣式時加上由樣式反過來產生的文字（符合的、次數剛好在重複的下限和上限的、差一個字的），用到 `foldCase` 時加上只差大小寫的，型別有 `pattern` 時只留符合的（D497）；集合是任意的子集合。`optional` 的一半沒有值。
 
 每個樣本都先修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆從原本的值往上、往下輪流找最近沒用過的值（enum、text 依候選值的順序），找不到時拿掉那一筆；ref 指不到的筆依筆的位置改指對方的某一筆，對方沒有任何一筆時拿掉；拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
 
@@ -291,7 +292,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 5。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 6。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

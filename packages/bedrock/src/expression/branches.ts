@@ -89,6 +89,10 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 				if (value.where)
 					predicate(value.where, [...path, 'where'], { outer: route.outer, list: value.list, inner: [] })
 				return node(value.of, [...path, 'of'], { outer: route.outer, list: value.list, inner: value.where ? [value.where] : [] })
+			case 'coalesce':
+				// 走到第 n 個，前面的都沒有值（D498 (1)）。
+				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], along(route, value.args.slice(0, index)
+					.map(earlier => not({ op: 'isPresent', args: [earlier] })))))
 			default:
 				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
 		}
@@ -112,8 +116,9 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			case 'contains':
 			case 'subset':
 			case 'isEmpty':
+			case 'isPresent':
 			case 'matches':
-				// 集合的運算和樣式不是比較，沒有切換點。
+				// 集合的運算、有沒有值和樣式不是比較，沒有切換點。
 				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
 			case 'in':
 				node(value.args[0], [...path, 'args', 0], route)

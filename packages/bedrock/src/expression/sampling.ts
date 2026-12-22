@@ -84,7 +84,11 @@ export type ExpressionCheckResult
 		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit' | 'budget', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
 
 /** 一個純量位置：數值用格點上的整數（值乘上 10^scale）表示，duration、instant 是秒數（`time`）。 */
-type Slot
+type Slot = GivenSlot & {
+	/** 可以沒有值（D498 (1)）：值是 null。 */
+	readonly optional?: true
+}
+type GivenSlot
 	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[], readonly time?: TimeKind }
 		| { readonly kind: 'boolean' }
 		| { readonly kind: 'enum', readonly values: readonly string[] }
@@ -94,7 +98,8 @@ type Slot
 		| { readonly kind: 'set', readonly values: readonly string[] }
 /** list：`identity` 是識別欄位，`refs` 是每個 ref 欄位指到的 list（D467 (2)）。 */
 interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number, readonly identity?: string, readonly refs: readonly (readonly [string, string])[] }
-type Cell = bigint | boolean | string | readonly string[]
+/** 一個位置的值；null 是沒有值。 */
+type Cell = bigint | boolean | string | readonly string[] | null
 type Row = Readonly<Record<string, Cell>>
 type Sample = ReadonlyMap<string, Cell | readonly Row[]>
 type Matcher = ReturnType<typeof limitedMatcher>
@@ -230,7 +235,13 @@ function firstTexts(type: Extract<ExpressionScalarType, { type: 'text' }>, liter
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
-function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], use: TextUse | undefined, matches: Matcher, otherTexts = OTHER_TEXTS): Slot {
+function slotOf(type: ExpressionScalarType, optional: boolean, ...rest: SlotOptions): Slot {
+	const slot = givenSlot(type, ...rest)
+	return optional ? { ...slot, optional } : slot
+}
+
+type SlotOptions = [thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], use: TextUse | undefined, matches: Matcher, otherTexts?: number]
+function givenSlot(type: ExpressionScalarType, ...[thresholds, texts, extra, use, matches, otherTexts = OTHER_TEXTS]: SlotOptions): GivenSlot {
 	if (type.type === 'boolean')
 		return { kind: 'boolean' }
 	if (type.type === 'enum' || type.type === 'set')
@@ -287,7 +298,7 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 	return nouns.map((name) => {
 		const type = compiled.definition.nouns[name]!.type
 		if (type.type !== 'list')
-			return [name, slotOf(type as ExpressionScalarType, thresholds, texts, extra, use, matches)] as const
+			return [name, slotOf(type as ExpressionScalarType, type.optional === true, thresholds, texts, extra, use, matches)] as const
 		const cap = listCap(compiled, name)
 		const fields = Object.keys(type.fields)
 			.sort()
@@ -296,7 +307,7 @@ function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: 
 				// 識別欄位和指到它的 ref 欄位的 text 要有足夠多個不同的值，每一筆的識別值才排得開；兩邊的候選值相同，ref 才對得到。
 				const identityOf = declared.type === 'ref' ? declared.list : type.identity === field ? name : undefined
 				const others = identityOf === undefined ? OTHER_TEXTS : Math.max(OTHER_TEXTS, listCap(compiled, identityOf))
-				return [field, slotOf(fieldScalar(compiled.definition, declared), thresholds, texts, extra, use, matches, others)] as const
+				return [field, slotOf(fieldScalar(compiled.definition, declared), declared.optional === true, thresholds, texts, extra, use, matches, others)] as const
 			})
 		const refs = Object.keys(type.fields)
 			.sort()
@@ -365,7 +376,8 @@ function repaired(space: Space, sample: Sample): Sample {
 				let next: Row | undefined = row
 				for (const [field, target] of slot.refs) {
 					const targetSlot = space.find(([candidate]) => candidate === target)?.[1] as ListSlot | undefined
-					if (!next || !targetSlot)
+					// 沒有值的 ref 不指到任何一筆（D498 (1)）。
+					if (!next || !targetSlot || next[field] === null)
 						continue
 					const ids = rowsOf(target)
 						.map(item => item[targetSlot.identity!]!)
@@ -411,7 +423,12 @@ function cornerSample(space: Space, high: boolean, length: (cap: number) => numb
 		: Array.from({ length: length(slot.cap) }, () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, corner(fieldSlot, high)])))]))
 }
 
+/** 有值沒有值各一半：沒有值的情況只有一種，幾個樣本就碰得到。 */
 function randomCell(slot: Slot, random: Random): Cell {
+	return slot.optional && random.int(2) === 0 ? null : randomGiven(slot, random)
+}
+
+function randomGiven(slot: Slot, random: Random): Cell {
 	if (slot.kind === 'boolean')
 		return random.int(2) === 1
 	if (slot.kind === 'enum')
@@ -452,11 +469,22 @@ function* samplesOf(space: Space, random: Random, budget: number): Generator<Sam
 		cornerSample(space, false, cap => Math.min(1, cap)),
 	]
 	yield* corners.filter(fresh)
+	// 可以沒有值的位置全部沒有值，list 是一筆和取到上限（D498 (1)）。
+	if (space.some(([, slot]) => slot.kind === 'list' ? slot.fields.some(([, field]) => field.optional) : slot.optional)) {
+		const bare = (sample: Sample): Sample => new Map(space.map(([name, slot]) => [name, slot.kind !== 'list'
+			? slot.optional ? null : sample.get(name)!
+			: (sample.get(name) as readonly Row[]).map(row => ({ ...row, ...Object.fromEntries(slot.fields.filter(([, field]) => field.optional)
+					.map(([field]) => [field, null])) }))]))
+		yield* [bare(corners[4]!), bare(corners[2]!)].filter(fresh)
+	}
 	// 一次只動一個位置：每個位置的第 1 個候選值、每個位置的第 2 個候選值……輪流，每個位置都輪得到。
 	const base = corners[4]!
 	const places: { readonly pool: readonly Cell[], readonly at: (value: Cell) => Sample }[] = []
 	/** 這個位置輪流取的候選值。 */
-	const tried = (slot: Slot): readonly Cell[] | undefined => slot.kind === 'number' ? slot.pool : slot.kind === 'text' ? slot.first : undefined
+	const tried = (slot: Slot): readonly Cell[] | undefined => {
+		const given = slot.kind === 'number' ? slot.pool : slot.kind === 'text' ? slot.first : undefined
+		return slot.optional ? [null, ...given ?? []] : given
+	}
 	for (const [name, slot] of space) {
 		if (slot.kind !== 'list') {
 			places.push({ pool: tried(slot) ?? [], at: value => new Map(base)
@@ -495,7 +523,8 @@ function* samplesOf(space: Space, random: Random, budget: number): Generator<Sam
 				drawn.set(name, Array.from({ length }, () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, randomCell(fieldSlot, random)]))))
 				continue
 			}
-			const size = slot.kind === 'boolean' ? 2 : slot.kind === 'enum' ? slot.values.length : 0
+			// 可以沒有值的不輪流：先決定有沒有值，再隨機取。
+			const size = slot.optional ? 0 : slot.kind === 'boolean' ? 2 : slot.kind === 'enum' ? slot.values.length : 0
 			if (size === 0 || combinations > CYCLE_LIMIT) {
 				drawn.set(name, randomCell(slot, random))
 				continue
@@ -510,31 +539,39 @@ function* samplesOf(space: Space, random: Random, budget: number): Generator<Sam
 	}
 }
 
-function shownCell(slot: Slot, cell: Cell): ExpressionInputScalar {
+/** 一筆寫成輸入：沒有值的欄位省略（D498 (1)）。 */
+function shownRow(slot: ListSlot, row: Row): Readonly<Record<string, ExpressionInputScalar>> {
+	return Object.fromEntries(slot.fields.filter(([field]) => row[field] !== null)
+		.map(([field, fieldSlot]) => [field, shownCell(fieldSlot, row[field]!)]))
+}
+
+function shownCell(slot: Slot, cell: Exclude<Cell, null>): ExpressionInputScalar {
 	// instant 的範圍在能寫的範圍裡，所以寫得成 ISO 8601。
 	return slot.kind === 'number' ? shownNumber(slot.time, canonicalDecimal(fromUnits(cell as bigint, slot.scale)))! : cell as ExpressionInputScalar
 }
 
 function inputsOf(space: Space, sample: Sample): ExpressionInputs {
 	return Object.fromEntries(space.map(([name, slot]): [string, ExpressionInputValue] => [name, slot.kind !== 'list'
-		? shownCell(slot, sample.get(name) as Cell)
-		: (sample.get(name) as readonly Row[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, shownCell(fieldSlot, row[field]!)])))]))
+		? sample.get(name) === null ? null : shownCell(slot, sample.get(name) as Exclude<Cell, null>)
+		: (sample.get(name) as readonly Row[]).map(row => shownRow(slot, row))]))
 }
 
-function readCell(slot: Slot, value: ExpressionInputScalar): Cell {
+function readCell(slot: Slot, value: ExpressionInputScalar | null | undefined): Cell {
+	if (value === null || value === undefined)
+		return null
 	return slot.kind === 'number' ? toUnits(secondsOf(slot.time, value as string)!, slot.scale)! : value
 }
 
 /** 一組合法的輸入換成樣本。 */
 function sampleOf(space: Space, inputs: ExpressionInputs): Sample {
 	return new Map(space.map(([name, slot]): [string, Cell | readonly Row[]] => [name, slot.kind !== 'list'
-		? readCell(slot, inputs[name] as ExpressionInputScalar)
-		: (inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field]!)])))]))
+		? readCell(slot, inputs[name] as ExpressionInputScalar | null)
+		: (inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field])])))]))
 }
 
 /**
  * 把反例縮到局部最小：list 先清空、再一筆一筆拿掉；數值往最靠近 0 的值走（先直接換成目標，不行再用二分找還是反例的
- * 最近一格）；enum 換成排在前面的值；boolean 換成 false。整輪都沒有變化時停下來，那時每一種單步的縮小都不再是反例。
+ * 最近一格）；enum 換成排在前面的值；boolean 換成 false；可以沒有值的先換成沒有值。整輪都沒有變化時停下來，那時每一種單步的縮小都不再是反例。
  */
 function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean, maxSteps: number, steps: StepBudget = { left: MAX_SAMPLE_STEPS }): { shrunk: Sample, minimal: boolean } {
 	let current = start
@@ -555,6 +592,10 @@ function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean,
 		return true
 	}
 	const shrinkCell = (slot: Slot, cell: Cell, put: (value: Cell) => Sample): boolean => {
+		if (cell === null)
+			return false
+		if (slot.optional && attempt(put(null)))
+			return true
 		if (slot.kind === 'boolean')
 			return cell === true && attempt(put(false))
 		if (slot.kind === 'enum') {
@@ -725,7 +766,7 @@ function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression
 			limit ??= check.diagnostic
 	}
 	// 「求值不會失敗」的主張碰到求值的上限時不能算通過：上限不在主張的範圍裡，這個樣本沒有檢查到（D395）。
-	if (target.kind === 'defined' && limit)
+	if ((target.kind === 'defined' || target.kind === 'given') && limit)
 		return { status: 'incomplete', reason: 'limit', counts, diagnostics: [limit] }
 	if (counts.checked === 0) {
 		const message = `No sample reached the claim: ${counts.unmet} unmet, ${counts.discarded} discarded, ${counts.failed} failed, ${counts.limited} over the evaluation limits`

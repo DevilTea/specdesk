@@ -25,10 +25,10 @@ export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'
 export { checkExpressionShape, DEFAULT_EXPRESSION_LIMITS } from './shape'
 export { EXPRESSION_UNICODE_VERSION } from './text'
 export { parseDuration as parseExpressionDuration, parseInstant as parseExpressionInstant } from './time'
-export type { DeepReadonly, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDefinitionRef, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFieldType, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOutputValue, ExpressionPatternCharacters, ExpressionPatternPart, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionRefType, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
+export type { DeepReadonly, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDefinitionRef, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFieldType, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOptional, ExpressionOutputValue, ExpressionPatternCharacters, ExpressionPatternPart, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionRefType, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
 
 /**
  * wire format 的版本（D366）：`defineExpression` 接受的定義格式。格式改變時版本加一；呼叫端的編譯器以這個版本為目標，
  * 物件本身不帶版本。
  */
-export const EXPRESSION_FORMAT_VERSION = 5
+export const EXPRESSION_FORMAT_VERSION = 6

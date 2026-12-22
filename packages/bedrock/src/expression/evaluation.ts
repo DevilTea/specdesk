@@ -21,12 +21,15 @@ type Value
 		| { kind: 'text', value: string }
 		/** enum 值的集合（D466）。 */
 		| { kind: 'set', value: ReadonlySet<string> }
+		/** 沒有值（D498 (1)）。 */
+		| { kind: 'absent' }
+type Given = Exclude<Value, { kind: 'absent' }>
 /** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。 */
 interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string }
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
 
 /** 比較識別值用的字串：相等的值得到相同的字串（數值去掉結尾的零）。 */
-function valueKey(value: Value): string {
+function valueKey(value: Given): string {
 	return value.kind === 'number' ? plain(value.value) : String(value.value)
 }
 
@@ -35,12 +38,14 @@ const indexes = new WeakMap<readonly Item[], ReadonlyMap<string, Item>>()
 function itemWith(items: readonly Item[], identity: string, key: string): Item {
 	let index = indexes.get(items)
 	if (!index) {
-		index = new Map(items.map(item => [valueKey(item.values[identity]!), item]))
+		index = new Map(items.map(item => [valueKey(item.values[identity] as Given), item]))
 		indexes.set(items, index)
 	}
 	// 參照完整性在讀輸入時檢查過，沿 ref 讀到的 list 也一定是輸入（D487 (1)），所以一定找得到。
 	return index.get(key)!
 }
+
+const NO_VALUE: Value = Object.freeze({ kind: 'absent' })
 
 class Failure extends Error {
 	constructor(readonly diagnostic: ExpressionDiagnostic) {
@@ -129,6 +134,11 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 		}
 		const value = record[name]
 		if (noun.type.type !== 'list') {
+			// `optional` 的名詞沒有值時寫 null（D498 (1)）。
+			if (value === null && noun.type.optional) {
+				inputs.set(name, NO_VALUE)
+				continue
+			}
 			const read = scalarInput(value, noun.type as ExpressionScalarType, [name], compiled.limits.maxDigits, budget)
 			if ('code' in read)
 				issues.push(read)
@@ -158,6 +168,10 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 					issues.push(diagnostic('INPUT_UNEXPECTED', [name, index, key], `Unknown field ${JSON.stringify(key)}`))
 			}
 			for (const [field, type] of Object.entries(listType.fields)) {
+				if (!Object.hasOwn(entry, field) && type.optional) {
+					fields[field] = NO_VALUE
+					continue
+				}
 				if (!Object.hasOwn(entry, field)) {
 					issues.push(diagnostic('INPUT_MISSING', [name, index, field], `Missing field ${field}`))
 					continue
@@ -186,7 +200,7 @@ function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: S
 		if (Array.isArray(value))
 			lists.set(name, (value as readonly Item[]).map(item => item.values))
 	}
-	return integrityIssues(compiled.definition, lists, valueKey)
+	return integrityIssues(compiled.definition, lists, value => value.kind === 'absent' ? undefined : valueKey(value))
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
@@ -233,6 +247,19 @@ function number(value: Value): Extract<Value, { kind: 'number' }> {
 	return value as Extract<Value, { kind: 'number' }>
 }
 
+/** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
+function absent(path: SourcePath): Failure {
+	return new Failure(diagnostic('VALUE_ABSENT', path, 'There is no value here; ask with isPresent first, or give a value to use instead with coalesce'))
+}
+
+/** 運算元的值：拿來算、拿來比，所以一定要有值。 */
+function operand(node: ExpressionNode, path: SourcePath, state: Evaluator, item?: Item): Given {
+	const value = evaluateNode(node, path, state, item)
+	if (value.kind === 'absent')
+		throw absent(path)
+	return value
+}
+
 function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, item?: Item): Value {
 	tick(state, path)
 	if ('literal' in node) {
@@ -250,6 +277,8 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 				return { kind: 'number', value: exact(numericLiteral(literal), literal.type === 'integer') }
 		}
 	}
+	if ('absent' in node)
+		return NO_VALUE
 	if ('noun' in node)
 		return runOf(node, state).inputs.get(node.noun) as Value
 	if ('formula' in node) {
@@ -257,18 +286,18 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		return formulaValue(node.formula, runOf(node, state))
 	}
 	if ('field' in node)
-		return followed(node, state, item!)
+		return followed(node, path, state, item!)
 	switch (node.op) {
 		case 'add':
 		case 'sub': {
-			const a = number(evaluateNode(node.args[0], [...path, 'args', 0], state, item))
-			const b = number(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
+			const a = number(operand(node.args[0], [...path, 'args', 0], state, item))
+			const b = number(operand(node.args[1], [...path, 'args', 1], state, item))
 			return { kind: 'number', value: bounded(node.op === 'add' ? add(a.value, b.value) : subtract(a.value, b.value), path, state) }
 		}
 		case 'mul':
 		case 'div': {
-			const a = number(evaluateNode(node.args[0], [...path, 'args', 0], state, item))
-			const b = number(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
+			const a = number(operand(node.args[0], [...path, 'args', 0], state, item))
+			const b = number(operand(node.args[1], [...path, 'args', 1], state, item))
 			if (node.op === 'mul') {
 				const product = bounded(multiply(a.value, b.value), path, state)
 				return { kind: 'number', value: node.scale === undefined ? product : rescale(product, node.scale, node.rounding!) }
@@ -283,19 +312,27 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			}
 		}
 		case 'round': {
-			const a = number(evaluateNode(node.arg, [...path, 'arg'], state, item))
+			const a = number(operand(node.arg, [...path, 'arg'], state, item))
 			return { kind: 'number', value: bounded(rescale(a.value, node.scale, node.rounding), path, state) }
 		}
 		case 'min':
 		case 'max': {
 			let best: Extract<Value, { kind: 'number' }> | undefined
 			for (const [index, arg] of node.args.entries()) {
-				const value = number(evaluateNode(arg, [...path, 'args', index], state, item))
+				const value = number(operand(arg, [...path, 'args', index], state, item))
 				const order = best ? compare(value.value, best.value) : 0
 				if (!best || (node.op === 'min' ? order < 0 : order > 0))
 					best = value
 			}
 			return best!
+		}
+		case 'coalesce': {
+			for (const [index, arg] of node.args.entries()) {
+				const value = evaluateNode(arg, [...path, 'args', index], state, item)
+				if (value.kind !== 'absent')
+					return value
+			}
+			return NO_VALUE
 		}
 		case 'if': {
 			const branch = evaluatePredicate(node.condition, [...path, 'condition'], state, item) ? 'then' : 'else'
@@ -309,36 +346,36 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			for (const entry of items) {
 				if (node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry))
 					continue
-				const value = number(evaluateNode(node.of, [...path, 'of'], state, entry))
+				const value = number(operand(node.of, [...path, 'of'], state, entry))
 				total = total ? { ...total, value: bounded(add(total.value, value.value), path, state) } : value
 			}
 			// 空的總和是 0。
 			return total ?? { kind: 'number', value: { n: 0n, scale: 0 } }
 		}
 		case 'foldCase': {
-			const text = evaluateNode(node.arg, [...path, 'arg'], state, item).value as string
+			const text = operand(node.arg, [...path, 'arg'], state, item).value as string
 			tick(state, path, Math.ceil(text.length / STEPS_PER_WORK))
 			return { kind: 'text', value: foldText(text, node.letters) }
 		}
 		case 'union':
 		case 'intersect':
 		case 'difference': {
-			const a = members(evaluateNode(node.args[0], [...path, 'args', 0], state, item))
-			const b = members(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
+			const a = members(operand(node.args[0], [...path, 'args', 0], state, item))
+			const b = members(operand(node.args[1], [...path, 'args', 1], state, item))
 			const values = node.op === 'union' ? [...a, ...b] : [...a].filter(value => b.has(value) === (node.op === 'intersect'))
 			tick(state, path, Math.ceil((a.size + b.size) / 32))
 			return { kind: 'set', value: new Set(values) }
 		}
 		case 'count': {
 			if ('arg' in node)
-				return { kind: 'number', value: { n: BigInt(members(evaluateNode(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
+				return { kind: 'number', value: { n: BigInt(members(operand(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
 			const where = node.where
 			const matched = where ? eachItem(state, node.list, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : state.inputs.get(node.list) as readonly Item[]
 			return { kind: 'number', value: { n: BigInt(matched.filter(Boolean).length), scale: 0 } }
 		}
 		case 'unionOver':
 		case 'intersectOver': {
-			const sets = eachItem(state, node.list, entry => members(evaluateNode(node.of, [...path, 'of'], state, entry)))
+			const sets = eachItem(state, node.list, entry => members(operand(node.of, [...path, 'of'], state, entry)))
 			// 空的 list：聯集是空集合，交集是集合可以放的全部值（D466；和 `forall` 一樣，沒有一筆排除任何值）。
 			let values: ReadonlySet<string> = node.op === 'unionOver' ? new Set() : new Set(state.compiled.universes.get(JSON.stringify(path)))
 			for (const set of sets)
@@ -354,13 +391,16 @@ function eachItem<T>(state: Evaluator, list: string, each: (item: Item) => T): r
 	return (state.inputs.get(list) as readonly Item[]).map(each)
 }
 
-/** `{ field, follow }` 的值：這一筆的欄位，有 `follow` 時沿 ref 一步步換成對方那一筆的欄位（D467 (3)）。 */
-function followed(node: { readonly field: string, readonly follow?: readonly string[] }, state: Evaluator, item: Item): Value {
+/** `{ field, follow }` 的值：這一筆的欄位，有 `follow` 時沿 ref 一步步換成對方那一筆的欄位（D467 (3)）；經過的 ref 沒有值時求不出值。 */
+function followed(node: { readonly field: string, readonly follow?: readonly string[] }, path: SourcePath, state: Evaluator, item: Item): Value {
 	let current = item
 	let value = current.values[node.field]!
 	let type = item.list
 	let field = node.field
 	for (const next of node.follow ?? []) {
+		// 沿著沒有值的 ref 讀不到任何一筆。
+		if (value.kind === 'absent')
+			throw absent(path)
 		const target = (listType(state.compiled.definition, type)!.fields[field] as { list: string }).list
 		current = itemWith(state.inputs.get(target) as readonly Item[], listType(state.compiled.definition, target)!.identity!, valueKey(value))
 		value = current.values[next]!
@@ -375,7 +415,7 @@ function members(value: Value): ReadonlySet<string> {
 	return (value as Extract<Value, { kind: 'set' }>).value
 }
 
-function equal(a: Value, b: Value): boolean {
+function equal(a: Given, b: Given): boolean {
 	if (a.kind === 'number' && b.kind === 'number')
 		return compare(a.value, b.value) === 0
 	return a.value === b.value
@@ -395,22 +435,24 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 		case 'not':
 			return !evaluatePredicate(predicate.args[0], [...path, 'args', 0], state, item)
 		case 'in': {
-			const left = evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)
-			return predicate.args[1].some((option, index) => equal(left, evaluateNode(option, [...path, 'args', 1, index], state, item)))
+			const left = operand(predicate.args[0], [...path, 'args', 0], state, item)
+			return predicate.args[1].some((option, index) => equal(left, operand(option, [...path, 'args', 1, index], state, item)))
 		}
 		case 'contains': {
-			const set = members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item))
-			return set.has(evaluateNode(predicate.args[1], [...path, 'args', 1], state, item).value as string)
+			const set = members(operand(predicate.args[0], [...path, 'args', 0], state, item))
+			return set.has(operand(predicate.args[1], [...path, 'args', 1], state, item).value as string)
 		}
 		case 'subset': {
-			const a = members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item))
-			const b = members(evaluateNode(predicate.args[1], [...path, 'args', 1], state, item))
+			const a = members(operand(predicate.args[0], [...path, 'args', 0], state, item))
+			const b = members(operand(predicate.args[1], [...path, 'args', 1], state, item))
 			return [...a].every(value => b.has(value))
 		}
+		case 'isPresent':
+			return evaluateNode(predicate.args[0], [...path, 'args', 0], state, item).kind !== 'absent'
 		case 'matches':
-			return matched(predicate.pattern, evaluateNode(predicate.args[0], [...path, 'args', 0], state, item).value as string, path, state)
+			return matched(predicate.pattern, operand(predicate.args[0], [...path, 'args', 0], state, item).value as string, path, state)
 		case 'isEmpty':
-			return members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)).size === 0
+			return members(operand(predicate.args[0], [...path, 'args', 0], state, item)).size === 0
 		case 'forall':
 		case 'exists': {
 			// 每一筆都求（D487 (2) 不巢狀，所以 `item` 一定是 undefined）；空的 list 時 `forall` 成立、`exists` 不成立。
@@ -418,8 +460,8 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 			return predicate.op === 'forall' ? results.every(Boolean) : results.some(Boolean)
 		}
 		default: {
-			const a = evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)
-			const b = evaluateNode(predicate.args[1], [...path, 'args', 1], state, item)
+			const a = operand(predicate.args[0], [...path, 'args', 0], state, item)
+			const b = operand(predicate.args[1], [...path, 'args', 1], state, item)
 			const result = comparison(predicate.op, a, b)
 			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: item.index } : {}) })
 			return result
@@ -436,7 +478,7 @@ function matched(pattern: string, text: string, path: SourcePath, state: Evaluat
 	return result!.matched
 }
 
-function comparison(operator: ExpressionComparisonRecord['operator'], a: Value, b: Value): boolean {
+function comparison(operator: ExpressionComparisonRecord['operator'], a: Given, b: Given): boolean {
 	if (operator === 'eq')
 		return equal(a, b)
 	if (operator === 'neq')
@@ -446,7 +488,7 @@ function comparison(operator: ExpressionComparisonRecord['operator'], a: Value, 
 }
 
 /** 比較兩邊的值：數值是十進位（duration、instant 是秒數），其他照原樣。型別檢查保證集合不會被比較。 */
-function shown(value: Value): string | boolean {
+function shown(value: Given): string | boolean {
 	return value.kind === 'number' ? plain(value.value) : value.value as string | boolean
 }
 
@@ -481,7 +523,9 @@ function formulaValue(name: string, state: Evaluator): Value {
 	try {
 		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type as ExpressionScalarType
-		if (!withinType(value, type, ['formulas', name], state))
+		if (value.kind === 'absent' && !type.optional)
+			throw new Failure(diagnostic('VALUE_ABSENT', ['formulas', name], `${name} has no value; declare it optional, or give a value with coalesce`))
+		if (value.kind !== 'absent' && !withinType(value, type, ['formulas', name], state))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value, type)))
 		state.formulas.set(name, value)
 		return value
@@ -513,6 +557,8 @@ function predicateValue(name: string, state: Evaluator): boolean {
 }
 
 function output(value: Value, type: ExpressionScalarType): ExpressionOutputValue {
+	if (value.kind === 'absent')
+		return { type: 'absent' }
 	switch (type.type) {
 		case 'boolean':
 			return { type: 'boolean', value: value.value as boolean }
@@ -609,7 +655,7 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
  * 值放不放得進這個型別的範圍；型別檢查已經保證種類、幣別和小數位數，所以只剩數值的範圍（instant 是能寫的範圍）和 text 的
  * `maxLength`、`pattern` 要看。
  */
-function withinType(value: Value, type: ExpressionScalarType, path: SourcePath, state: Evaluator): boolean {
+function withinType(value: Given, type: ExpressionScalarType, path: SourcePath, state: Evaluator): boolean {
 	if (value.kind === 'text')
 		return type.type !== 'text' || (fitsLength(value.value, type.maxLength) && (type.pattern === undefined || matched(type.pattern, value.value, path, state)))
 	return value.kind !== 'number' || !isNumericType(type) || intervalContains(rangeOf(type), plain(value.value))
@@ -620,14 +666,14 @@ function fitsLength(text: string, maxLength: number | undefined): boolean {
 }
 
 /** 公式的值超出宣告的型別時的訊息。 */
-function outsideText(name: string, value: Value, type: ExpressionScalarType): string {
+function outsideText(name: string, value: Given, type: ExpressionScalarType): string {
 	if (type.type !== 'text')
 		return `${name} is outside ${rangeText(type as NumericExpressionType)}`
 	return fitsLength(value.value as string, type.maxLength) ? `${name} does not match ${type.pattern}` : `${name} is longer than ${type.maxLength} characters`
 }
 
 /** 一個值寫成輸入的寫法：時間寫 ISO 8601，集合照型別的 `values` 的順序。 */
-function shownScalar(value: Value, type: ExpressionScalarType): ExpressionInputScalar {
+function shownScalar(value: Given, type: ExpressionScalarType): ExpressionInputScalar {
 	if (value.kind === 'number')
 		return shownNumber(timeOf(type), plain(value.value))!
 	if (value.kind === 'set')
@@ -638,9 +684,10 @@ function shownScalar(value: Value, type: ExpressionScalarType): ExpressionInputS
 function shownInput(value: Value | readonly Item[], type: ExpressionValueType, definition: CompiledExpression['definition']): ExpressionInputValue {
 	if (type.type === 'list') {
 		return (value as readonly Item[]).map(entry => Object.fromEntries(Object.entries(entry.values)
+			.filter((field): field is [string, Given] => field[1].kind !== 'absent')
 			.map(([field, item]) => [field, shownScalar(item, fieldScalar(definition, type.fields[field]!))])))
 	}
-	return shownScalar(value as Value, type)
+	return (value as Value).kind === 'absent' ? null : shownScalar(value as Given, type)
 }
 
 /**
@@ -668,13 +715,21 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		if (!followUp)
 			return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], source) ? 'holds' : 'violated' }
 		const next = new Map(read)
+		/** 第二組輸入的一個值：放不進名詞或欄位的範圍時是 false；必填的沒有值是求不出值（D498 (1)）。 */
+		const kept = (value: Value, type: ExpressionScalarType, optional: boolean, at: SourcePath): boolean => {
+			if (value.kind !== 'absent')
+				return withinType(value, type, at, source)
+			if (!optional)
+				throw absent(at)
+			return true
+		}
 		const outside = (at: SourcePath): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, 'The follow-up value is outside the range of its type') })
 		for (const [noun, entry] of Object.entries(followUp)) {
 			const at: SourcePath = [...path, 'followUp', noun]
 			const type = compiled.definition.nouns[noun]!.type
 			if (type.type !== 'list') {
 				const value = evaluateNode(entry as ExpressionNode, at, source)
-				if (!withinType(value, type as ExpressionScalarType, at, source))
+				if (!kept(value, type as ExpressionScalarType, type.optional === true, at))
 					return outside(at)
 				next.set(noun, value)
 				continue
@@ -685,7 +740,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				const values = { ...item.values }
 				for (const [field, expression] of set) {
 					const value = evaluateNode(expression, [...at, 'set', field], source, item)
-					if (!withinType(value, fieldScalar(compiled.definition, type.fields[field]!), [...at, 'set', field], source))
+					if (!kept(value, fieldScalar(compiled.definition, type.fields[field]!), type.fields[field]!.optional === true, [...at, 'set', field]))
 						return outside([...at, item.index, field])
 					values[field] = value
 				}

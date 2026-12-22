@@ -203,8 +203,11 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 	if (!('data' in read))
 		return { valid: false, diagnostics: read.diagnostics }
 	const value = read.data as ExpressionValueType
-	if (value.type !== 'list')
-		return { valid: true, schema: freeze(scalarSchema(value, limits.maxDigits)) }
+	if (value.type !== 'list') {
+		const schema = scalarSchema(value, limits.maxDigits)
+		// `optional` 的名詞沒有值時是 null（D498 (1)）。
+		return { valid: true, schema: freeze(value.optional ? { anyOf: [schema, { type: 'null' }] } : schema) }
+	}
 	const keys = Object.keys(value.fields)
 	const properties: Record<string, unknown> = {}
 	const issues: ExpressionDiagnostic[] = []
@@ -227,7 +230,7 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 		return { valid: false, diagnostics: issues }
 	return { valid: true, schema: freeze({
 		type: 'array',
-		items: { type: 'object', properties, required: keys, additionalProperties: false },
+		items: { type: 'object', properties, required: keys.filter(key => !value.fields[key]!.optional), additionalProperties: false },
 		...(value.maxItems === undefined ? {} : { maxItems: value.maxItems }),
 		...(value.identity === undefined ? {} : { 'x-bedrock-identity': value.identity, 'description': `Items have distinct values of ${value.identity}; standard validators do not check this` }),
 	}) }

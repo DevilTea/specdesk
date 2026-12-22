@@ -103,7 +103,7 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 	const predicates = new Map<string, ReadonlySet<string>>()
 
 	function node(value: ExpressionNode, list: ListContext | undefined): Trend {
-		if ('literal' in value)
+		if ('literal' in value || 'absent' in value)
 			return NONE
 		if ('noun' in value)
 			return numeric(definition.nouns[value.noun]!.type) ? new Map([[`noun ${value.noun}`, 'up']]) : NONE
@@ -137,6 +137,8 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			}
 			case 'round':
 				return node(value.arg, list)
+			// `coalesce` 取第幾個看前面的有沒有值；有沒有值只由 `if` 的條件決定，條件讀的輸入那裡已經是不知道。
+			case 'coalesce':
 			case 'min':
 			case 'max':
 				return joined(value.args.map(arg => node(arg, list)))

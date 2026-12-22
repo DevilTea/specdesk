@@ -28,7 +28,17 @@ export interface ExpressionNumericRefinement extends ScalarRange {
  * - `money`：帶幣別的金額，最多 `scale` 位小數；不同幣別不能相加、比較。幣別不是單位，`unit` 另外計算。
  * - `enum`：`values` 是不重複、不空的一行字串（API 實際送的傳輸值，例如 `IN_PROGRESS`）。
  */
-export type ExpressionScalarType
+export type ExpressionScalarType = ExpressionGivenType & ExpressionOptional
+
+/**
+ * 名詞、list 的欄位和公式的型別可以加 `optional`（D498 (1)）：可以沒有值。沒有值和 `false`、`"0"`、空的文字、空的集合都不同；直接拿來算是求不出值
+ * （`VALUE_ABSENT`），先用 `isPresent` 問有沒有，或用 `coalesce` 給替代的值。
+ */
+export interface ExpressionOptional {
+	optional?: true
+}
+
+type ExpressionGivenType
 	= | BooleanScalarType
 		| (IntegerScalarType & ExpressionNumericRefinement)
 		| (DecimalScalarType & ExpressionNumericRefinement)
@@ -97,9 +107,9 @@ export interface ExpressionSetType {
 
 /**
  * list 的欄位指向另一個 list 的一筆（D467 (2)）：`list` 是同一份定義裡的 list 名詞，要宣告識別欄位；值是那一筆的識別值，型別就是對方
- * 識別欄位的型別。只能當 list 的欄位。
+ * 識別欄位的型別。只能當 list 的欄位。`optional` 是可以不指到任何一筆。
  */
-export interface ExpressionRefType {
+export interface ExpressionRefType extends ExpressionOptional {
 	type: 'ref'
 	list: string
 }
@@ -109,7 +119,7 @@ export type ExpressionFieldType = ExpressionScalarType | ExpressionRefType
 
 /**
  * 明細這種 record 的 list：`fields` 以欄位的 key 識別（key 是小寫開頭的 camelCase）；`identity` 是識別欄位的 key（D467 (2)），欄位的型別是
- * text、integer 或 enum，值在 list 裡不重複。list 是平的，一對多用子 list 的 ref 欄位表達。
+ * text、integer 或 enum，不能是 `optional`，值在 list 裡不重複。list 是平的，一對多用子 list 的 ref 欄位表達。
  */
 export interface ExpressionListType {
 	type: 'list'
@@ -151,6 +161,8 @@ export type ExpressionRun = 'followUp'
 
 export type ExpressionNode
 	= | { literal: ExpressionLiteral }
+		/** 沒有值（D498 (1)）：`if` 的一支、`followUp` 或 `optional` 的公式的值。拿來比較或計算是型別錯誤，問有沒有用 `isPresent`。 */
+		| { absent: true }
 		| { noun: string, run?: ExpressionRun }
 		| { formula: string, run?: ExpressionRun }
 		/**
@@ -171,6 +183,8 @@ export type ExpressionNode
 		| { op: 'count', arg: ExpressionNode }
 		/** list 裡 `where` 成立的筆數（D467 (3)），沒有 `where` 是全部的筆數；結果是 integer。 */
 		| { op: 'count', list: string, where?: ExpressionPredicate }
+		/** 第一個有值的（D498 (1)）；前面有值時後面的不求值，全部沒有值時沒有值。 */
+		| { op: 'coalesce', args: readonly ExpressionNode[] }
 		/** 不分大小寫的寫法（D497）：兩邊都換過再比，就是不分大小寫的比較。 */
 		| { op: 'foldCase', arg: ExpressionNode, letters: ExpressionFoldLetters }
 		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
@@ -184,6 +198,8 @@ export type ExpressionPredicate
 		| { op: 'in', args: readonly [ExpressionNode, readonly ExpressionNode[]] }
 		| { op: 'all' | 'any', args: readonly ExpressionPredicate[] }
 		| { op: 'not', args: readonly [ExpressionPredicate] }
+		/** 有沒有值（D498 (1)）。 */
+		| { op: 'isPresent', args: readonly [ExpressionNode] }
 		/** 整段文字符合樣式（D497），寫法和 text 型別的 `pattern` 相同。 */
 		| { op: 'matches', args: readonly [ExpressionNode], pattern: string }
 		/** 集合包含這個 enum 值（D466）。 */
@@ -264,6 +280,7 @@ export type ExpressionDiagnosticCode
 		| 'INPUT_UNEXPECTED'
 		| 'RESULT_OUT_OF_RANGE'
 		| 'DIVISION_BY_ZERO'
+		| 'VALUE_ABSENT'
 		| 'EVALUATION_LIMIT'
 		| 'QUERY_INVALID'
 		| 'PROOF_UNSUPPORTED'
@@ -280,10 +297,11 @@ export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosti
 
 /**
  * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601
- * 的字串，text 用字串，set 用 enum 值的陣列，list 用物件陣列。
+ * 的字串，text 用字串，set 用 enum 值的陣列，list 用物件陣列。`optional` 的名詞沒有值時寫 `null`（省略是漏寫），`optional` 的欄位沒有值時
+ * 省略（寫 `null` 是值不合型別）。
  */
 export type ExpressionInputScalar = string | boolean | readonly string[]
-export type ExpressionInputValue = ExpressionInputScalar | readonly Readonly<Record<string, ExpressionInputScalar>>[]
+export type ExpressionInputValue = ExpressionInputScalar | null | readonly Readonly<Record<string, ExpressionInputScalar>>[]
 export type ExpressionInputs = Readonly<Record<string, ExpressionInputValue>>
 
 /** 公式的結果：數值寫成宣告的 scale 的十進位字串（例如 money scale 2 是 `"1080.00"`）；單位見公式宣告的型別。 */
@@ -299,6 +317,8 @@ export type ExpressionOutputValue
 		| { type: 'text', value: string }
 		/** 照型別的 `values` 的順序。 */
 		| { type: 'set', values: readonly string[] }
+		/** `optional` 的公式沒有值。 */
+		| { type: 'absent' }
 
 export type ExpressionItemResult<T>
 	= | { status: 'value', value: T }
@@ -373,7 +393,7 @@ export interface ExpressionEvaluationRequest {
  * - `holds`、`violated`：前提成立、第二組輸入合法、`holds` 求得出值，結果是成立或不成立。
  * - `unmet`：前提不成立。
  * - `discarded`：第二組輸入超出名詞的範圍，這組來源輸入不算；`diagnostic` 指出是哪一個名詞或欄位。
- * - `failed`：前提、第二組輸入或 `holds` 求值失敗（除以 0、公式超出宣告的範圍、超過求值的上限）。
+ * - `failed`：前提、第二組輸入或 `holds` 求值失敗（除以 0、讀到沒有的值、公式超出宣告的範圍、超過求值的上限）。
  * `followUp` 是算出來的第二組輸入（性質有 `followUp`、而且算得出來時）。
  */
 export type ExpressionPropertyEvaluation
