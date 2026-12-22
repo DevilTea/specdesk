@@ -7,6 +7,7 @@ import { columnSourceKind, columnSourceTarget, isAbsence, localDefinitionTypes, 
 import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
+import { definedSource } from './definedness'
 import { definitionGraph } from './definition-graph'
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
@@ -17,6 +18,7 @@ import { ABSENT_FIX, ABSENT_READ, absentAt, absentText, missingOf, readsOptional
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import type { StoredNounType } from './noun-type'
+import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions'
 import type { StoredOutcome, StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
@@ -91,20 +93,6 @@ function effectsOf(expression: unknown): readonly RuleEffect[] {
 }
 
 // ---- 前提（D495 (1)）----
-
-const TRUE = Object.freeze({ op: 'eq', args: [{ literal: { type: 'boolean', value: true } }, { literal: { type: 'boolean', value: true } }] })
-const FALSE = Object.freeze({ op: 'not', args: [TRUE] })
-
-/** 都成立、任一成立、不成立（常數先化簡：沒有條件是永遠成立）。 */
-const allOf = (parts: readonly unknown[]): unknown => {
-	const rest = parts.filter(part => part !== TRUE)
-	return rest.includes(FALSE) ? FALSE : rest.length === 0 ? TRUE : rest.length === 1 ? rest[0] : { op: 'all', args: rest }
-}
-const anyOf = (parts: readonly unknown[]): unknown => {
-	const rest = parts.filter(part => part !== FALSE)
-	return rest.includes(TRUE) ? TRUE : rest.length === 0 ? FALSE : rest.length === 1 ? rest[0] : { op: 'any', args: rest }
-}
-const notOf = (part: unknown): unknown => part === TRUE ? FALSE : part === FALSE ? TRUE : isRecord(part) && part.op === 'not' && Array.isArray(part.args) ? part.args[0] : { op: 'not', args: [part] }
 
 /** 求不出的輸入和原因。 */
 type Undecided = Readonly<{ predicate: unknown; why: string }>
@@ -187,8 +175,10 @@ async function computeComposition(world: ExpressionWorld, operationId: string, l
 				sources.push({ possible, gives: new Map(), ...(source.outcome === undefined ? { undecided: { predicate: TRUE, why: dangling } } : { optional: source.outcome }) })
 				continue
 			}
-			const fails = notOf({ predicate: source.predicate })
-			const read = await undecidedIn(world, referencesOf({ holds: { predicate: source.predicate } }), lifecycles)
+			// 求不出值時不能算成立，也不能算不成立：先問求不求得出，前提才不會因為求到它而整個求不出、那些輸入默默不見（D495 (1)）。
+			const defined = definedSource(world, { predicate: source.predicate })
+			const fails = allOf([defined, notOf({ predicate: source.predicate })])
+			const read = withoutValue(defined, `the Predicate ${world.keyOf(source.predicate) ?? source.predicate} of the Rule ${source.rule}`, await undecidedIn(world, referencesOf({ holds: { predicate: source.predicate } }), lifecycles))
 			const undecided = source.outcome === undefined ? { predicate: anyOf([fails, ...(read === undefined ? [] : [read.predicate])]), why: dangling } : read
 			sources.push({ possible, gives: new Map(source.outcome === undefined ? [] : [[source.outcome, fails]]), ...(undecided === undefined ? {} : { undecided }) })
 			continue
@@ -198,8 +188,9 @@ async function computeComposition(world: ExpressionWorld, operationId: string, l
 			sources.push({ possible, gives: new Map(), undecided: { predicate: TRUE, why: `${shown} ${source.problem}` } })
 			continue
 		}
-		const region = (boxes: StoredRegion) => regionPredicate(source.columns, boxes)
-		const read = await undecidedIn(world, columnReferences([...source.columns.values()].map(column => column.source), source.rule), lifecycles)
+		const defined = columnsDefined(world, source.columns.values())
+		const region = (boxes: StoredRegion) => allOf([defined, regionPredicate(source.columns, boxes)])
+		const read = withoutValue(defined, `a value that ${shown} reads`, await undecidedIn(world, columnReferences([...source.columns.values()].map(column => column.source), source.rule), lifecycles))
 		const own = anyOf([region(source.gaps), region(source.contradictions)])
 		const undecided = own === FALSE ? read : { predicate: anyOf([own, ...(read === undefined ? [] : [read.predicate])]), why: [`${shown} ${noSingleAnswer(source.gaps, source.contradictions)}`, ...(read === undefined ? [] : [read.why])].join('; ') }
 		const gives = new Map<string, unknown>()
@@ -208,6 +199,17 @@ async function computeComposition(world: ExpressionWorld, operationId: string, l
 		feasible.push(notOf(region(source.infeasible)))
 	}
 	return { sources, feasible: allOf(feasible) }
+}
+
+/** 表的每一欄都求得出值的條件（可以不給的欄沒有值也算）：公式欄、Predicate 欄和由它們算出的名詞。 */
+function columnsDefined(world: ExpressionWorld, columns: Iterable<ColumnSource>): unknown {
+	return allOf([...columns].flatMap(({ source }) => source.kind === 'noun' || source.kind === 'formula' || source.kind === 'predicate' ? [definedSource(world, { [source.kind]: source.target })] : []))
+}
+
+/** 加上求不出值的輸入（`defined` 不成立）：讀到沒有的值、除以 0，或公式的值超出宣告的範圍（D495 (1)、D498 (1)）。 */
+function withoutValue(defined: unknown, what: string, read: Undecided | undefined): Undecided | undefined {
+	if (defined === TRUE) return read
+	return { predicate: anyOf([notOf(defined), ...(read === undefined ? [] : [read.predicate])]), why: [`${what} has no answer for some inputs (it uses a value that is not given, divides by zero, or leaves its declared range)`, ...(read === undefined ? [] : [read.why])].join('; ') }
 }
 
 const noSingleAnswer = (gaps: StoredRegion, contradictions: StoredRegion) => `has no single answer for some inputs (${[...(gaps.length > 0 ? ['no rule answers them'] : []), ...(contradictions.length > 0 ? ['its rules contradict each other'] : [])].join('; ')})`
@@ -529,7 +531,7 @@ function tableCheck(world: ExpressionWorld, table: WorldDecisionTable, lifecycle
  * 一個決策表輸出在證明裡怎麼寫（D468「下游用算出來的值」）：
  * - `constraint`：輸出是一個變數，它是 v 時輸入在表決定 v 的區域裡（每個 v 一個選項，任一成立），或在表沒有單一答案的區域（`undecided`）裡。宣告成 `infeasible` 的
  *   組合不會發生，兩邊都不在。區域是表的精確分析（方塊代數）；表讀的定義、Lifecycle 照同樣的寫法，讀另一張表的輸出時由呼叫端再加那個輸出的條件。
- * - `undecided`：表沒有單一答案的輸入（缺口，和互相矛盾的規則），那裡輸出求不出（D495 (1)）；`why` 是原因。表不合法、有操作欄（只在受測的操作裡有值）、在循環上，
+ * - `undecided`：表沒有單一答案的輸入（缺口，和互相矛盾的規則）和欄讀到的值求不出的輸入，那裡輸出求不出（D495 (1)）；`why` 是原因。表不合法、有操作欄（只在受測的操作裡有值）、在循環上，
  *   或分析沒有完成、有沒有缺口和矛盾不知道（或知道有、列不出在哪裡）時是全部的輸入，沒有 `constraint`。
  * - `free`：分析超過預算、但知道表沒有缺口也沒有矛盾：每個輸入都有值，只是寫不出是哪個，輸出當成自由的值（證明成立照樣成立，反例可能不是真的）。
  */
@@ -554,15 +556,19 @@ async function outputFacts(world: ExpressionWorld, outputId: string, lifecycles:
 		const member = inputs.get(column.id)
 		return [column.id, { source: { kind: column.kind, target: column.target, ...(member ? { member } : {}) }, type: column.type }]
 	}))
+	const defined = columnsDefined(world, columns.values())
 	const region = (boxes: StoredRegion) => regionPredicate(columns, boxes)
 	const gaps = analysis.gaps ?? []
 	const contradicted = (analysis.contradictions ?? []).flatMap(group => group.region)
-	const undecided = gaps.length + contradicted.length === 0 ? undefined : region([...gaps, ...contradicted])
+	// 欄讀到的值求不出時先停在這裡，後面的區域才不會求到它。
+	const unanswered = withoutValue(defined, `a value that ${shown} reads`, gaps.length + contradicted.length === 0 ? undefined : { predicate: region([...gaps, ...contradicted]), why: `${shown} ${noSingleAnswer(gaps, contradicted)}` })
+	const undecided = unanswered?.predicate
 	const options = [
+		...(defined === TRUE ? [] : [notOf(defined)]),
 		...groups.filter(group => group.values.length === 1).map(group => allOf([conditionPredicate({ output: outputId }, type, group.values[0]!), region(group.region)])),
 		...(undecided === undefined ? [] : [undecided]),
 	]
-	return { constraint: anyOf(options), ...(undecided === undefined ? {} : { undecided, why: `${shown} ${noSingleAnswer(gaps, contradicted)}` }) }
+	return { constraint: anyOf(options), ...(unanswered === undefined ? {} : { undecided, why: unanswered.why }) }
 }
 
 /**
@@ -985,7 +991,6 @@ function sameValueOf({ type, optional = false }: Readonly<{ type: string; option
 	return allOf(first.flatMap(a => other.map(b => anyOf([...a.conditions, ...b.conditions].map(notOf).concat([same(a.value, b.value)])))))
 }
 
-const isPresent = (node: unknown): unknown => ({ op: 'isPresent', args: [node] })
 
 /** 一定沒有值的寫法（D498 (1)）：`{ absent: true }`，和每一支、每一個都是它的 `if`、`coalesce`。 */
 function neverGiven(value: unknown): boolean {
