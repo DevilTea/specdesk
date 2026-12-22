@@ -3,7 +3,10 @@ import { ChangeSetError } from '../../platform/change-sets/store'
 import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import type { MergeValidation } from '../../platform/derived-index/merge-check'
-import { blocksMerge, diagnosticMatchKeyIn, markPreExisting, summarizeValidation, validationOf, type ValidationSummary } from '../../platform/derived-index/validate'
+import { claimGate, claimKeys, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
+import { indexWorld } from '../../platform/semantic/index-contributors'
+import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
+import { blocksMerge, diagnosticMatchKeyIn, markPreExisting, summarizeValidation, claimDiagnostics, validateWith, type ValidationSummary } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
@@ -32,7 +35,42 @@ import type { ChangeSetService } from './change-sets'
  *   （不比訊息：Lifecycle 的反例等文字可能因為不相關的修改而不同）。base 讀不到時（Git 資料遺失）不標，`base` 是 null。
  */
 
-export type MergeValidationOutcome = Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[] }>
+export type MergeValidationOutcome = Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; checks: OpenChecks }>
+
+/**
+ * merge 影響到、還沒有結果的主張（D499）：`remaining` 是還在算和排隊中的數量，`keys` 是它們；`unavailable` 是算過、沒有結果的，每個一筆診斷。都是空的才能 merge。
+ * 交出去之前已經要求在背景算；算過沒有結果的只有這時（按 merge）和 validate 帶 `wait` 時再算一次。
+ */
+export type OpenChecks = Readonly<{ remaining: number; keys: readonly string[]; unavailable: readonly ValidationDiagnostic[] }>
+const NO_OPEN_CHECKS: OpenChecks = Object.freeze({ remaining: 0, keys: [], unavailable: [] })
+
+/** 一個算過、沒有結果的主張的診斷。 */
+export function unavailableDiagnostic(index: DerivedIndex, claim: OpenClaim): ValidationDiagnostic {
+	const file = index.resolve(claim.node)[0]?.file
+	return { level: 'advisory', kind: 'checkIncomplete', code: 'validation.check_unavailable', path: claim.path, node: claim.node, ...(file === undefined ? {} : { file }), ...(claim.target === undefined ? {} : { target: claim.target }), message: `The check worker gave no result for this claim${claim.status.state === 'unavailable' ? ` (${claim.status.reason})` : ''}, so whether it holds is not known (D499). Merging again, or validating with wait, tries it once more; if it keeps failing, simplify or remove it.` }
+}
+
+async function openChecks(merge: MergeValidation, owner: string): Promise<OpenChecks> {
+	if (merge.open.length === 0) {
+		releaseClaims(owner)
+		return NO_OPEN_CHECKS
+	}
+	await requestClaims(owner, merge.open, { retry: true })
+	const unavailable = merge.open.filter(item => item.status.state === 'unavailable')
+	const pending = merge.open.filter(item => item.status.state !== 'unavailable')
+	return { remaining: pending.length, keys: pending.map(item => item.key), unavailable: unavailable.map(item => unavailableDiagnostic(merge.result, item)) }
+}
+
+/** 合併前限制裡「主張還沒有結果」的診斷（和其他限制一起回傳時用）；`prefix` 是 `merge` 或 `branch_merge`。 */
+export function openCheckDiagnostics(checks: OpenChecks, prefix: 'merge' | 'branch_merge'): readonly Diagnostic[] {
+	return [
+		...(checks.unavailable.length > 0 ? [{ code: `${prefix}.checks_unavailable`, path: '/', message: checksUnavailableText(checks) }, ...limited(checks.unavailable, 'advisory')] : []),
+		...(checks.remaining > 0 ? [{ code: `${prefix}.checks_pending`, path: '/', message: checksPendingText(checks) }] : []),
+	]
+}
+
+export const checksPendingText = (checks: OpenChecks) => `${checks.remaining} claim(s) this merge affects are still being checked, so whether it brings a known contradiction is not known yet (D499). Merge again when they are done; validate with wait tells when.`
+export const checksUnavailableText = (checks: OpenChecks) => `${checks.unavailable.length} claim(s) this merge affects have no result, because the check worker stopped while checking them (D499). This merge started one more try; merge again in a moment for its result, and if they keep failing, simplify or remove them in a change set.`
 
 /** merge 的回應最多列出幾筆 error、幾筆 warning；其餘合成一筆 `validation.more_diagnostics`（帶總數），完整的清單用 `validate` 讀。 */
 export const MERGE_DIAGNOSTIC_LIST_LIMIT = 100
@@ -55,14 +93,14 @@ function shownOf(list: readonly ValidationDiagnostic[]): string {
 
 /**
  * merge 的結果的驗證變成合併前限制（見檔頭）。`read` 回傳 {@link MergeValidation} 而且給了 `contradictions` 時，另外擋這個 merge 新造成、沒有被豁免的
- * 已知矛盾（後面接每一筆診斷，等級照舊是 `advisory`）；只回傳診斷時只看 `error`。
+ * 已知矛盾（後面接每一筆診斷，等級照舊是 `advisory`）；只回傳診斷時只看 `error`。影響到的主張還沒有結果時不等，記在 `checks`，用 `owner` 的名義在背景算（D499）。
  */
-export async function workspaceValidationDiagnostics(input: Readonly<{ code: string; config: WorkspaceIndexConfig; read: (config: WorkspaceIndexConfig) => Promise<readonly ValidationDiagnostic[] | MergeValidation>; contradictions?: NewContradictionCheck }>): Promise<MergeValidationOutcome> {
+export async function workspaceValidationDiagnostics(input: Readonly<{ code: string; config: WorkspaceIndexConfig; read: (config: WorkspaceIndexConfig) => Promise<readonly ValidationDiagnostic[] | MergeValidation>; contradictions?: NewContradictionCheck; owner?: string }>): Promise<MergeValidationOutcome> {
 	let read: readonly ValidationDiagnostic[] | MergeValidation
 	try { read = await input.read(input.config) }
 	catch (error) {
 		if (!(error instanceof SnapshotReadError)) throw error
-		return { blocking: [{ code: input.code, path: '/', message: `The result of the merge could not be read from Git to validate it (${error.message}).` }], warnings: [] }
+		return { blocking: [{ code: input.code, path: '/', message: `The result of the merge could not be read from Git to validate it (${error.message}).` }], warnings: [], checks: NO_OPEN_CHECKS }
 	}
 	const merge = isMergeValidation(read) ? read : undefined
 	const diagnostics = merge ? merge.diagnostics : read as readonly ValidationDiagnostic[]
@@ -77,7 +115,7 @@ export async function workspaceValidationDiagnostics(input: Readonly<{ code: str
 		if (open.length > 0)
 			blocking.push({ code: input.contradictions.code, path: '/', message: `The merge brings ${open.length} known contradiction(s) that the target branch does not have (${shownOf(open)}); fix them, or have someone who may finalize waive each one by resolving a review thread on its node with a waive Decision (21 §4, 11 §7.4, D472).` }, ...limited(open, 'advisory'))
 	}
-	return { blocking, warnings }
+	return { blocking, warnings, checks: merge && input.owner !== undefined ? await openChecks(merge, input.owner) : NO_OPEN_CHECKS }
 }
 
 function isMergeValidation(value: readonly ValidationDiagnostic[] | MergeValidation): value is MergeValidation {
@@ -110,6 +148,37 @@ export type ValidationDiagnosticView = ValidationDiagnostic & Readonly<{
 	preExisting?: true
 }>
 
+/** 一個現在沒有結果的主張（{@link ValidationChecks.open}）：在哪個節點的哪裡、是什麼、在做什麼。位置和它的診斷相同。 */
+export type OpenCheckView = Readonly<{
+	node: string
+	path: string
+	target?: string
+	/** `definition`：公式、Predicate 或性質；`anchor`：在 `assume` 下抽樣的 invariant 錨點；`effect`：兩個 `effect` 的比對；`invariant`：`effect` 之後的 invariant。 */
+	claim: 'definition' | 'anchor' | 'effect' | 'invariant'
+	/** `running` 還在算、`queued` 排隊中、`unavailable` 算過沒有結果（檢查的 worker 中途死掉）。 */
+	state: 'running' | 'queued' | 'unavailable'
+	resource?: Readonly<{ kind: string; id: string; title: string }>
+}>
+
+/**
+ * 主張（證明和抽樣）算到哪裡（D499）。`complete` 是 false 時，`diagnostics` 裡**沒有**那幾個主張會找到的矛盾，不能當成通過。
+ * `skipped` 是超過 `SPECDESK_CLAIM_LIMIT`、不檢查的（各有一筆檢查沒有完成的診斷），再等也一樣，不影響 `complete`。
+ */
+export type ValidationChecks = Readonly<{
+	complete: boolean
+	total: number
+	done: number
+	running: number
+	queued: number
+	unavailable: number
+	skipped: number
+	/** 沒有結果的主張，最多 {@link OPEN_CHECK_LIST_LIMIT} 個；上面的數量是全部。 */
+	open: readonly OpenCheckView[]
+	/** base 上還沒有結果的主張幾個：這段期間 `preExisting` 可能少標。沒有時沒有這個欄位。 */
+	baseOpen?: number
+}>
+export const OPEN_CHECK_LIST_LIMIT = 100
+
 export type WorkspaceValidationReport = Readonly<{
 	diagnostics: readonly ValidationDiagnosticView[]
 	summary: ValidationSummary
@@ -119,6 +188,7 @@ export type WorkspaceValidationReport = Readonly<{
 	base: string | null
 	/** `diagnostics` 裡標了 `preExisting` 的，每個等級幾筆；沒有 base 時是 null。 */
 	preExisting: ValidationSummary | null
+	checks: ValidationChecks
 }>
 
 /**
@@ -161,34 +231,129 @@ export async function annotateDiagnostics(index: DerivedIndex, diagnostics: read
 }
 
 export type WorkspaceValidationService = Readonly<{
-	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
+	/** `wait`：等到主張都算完，或等到這次呼叫的上限（{@link VALIDATE_WAIT_MS}），再回那時候有的；不給時馬上回。算過沒有結果的，`wait` 時再試一次。 */
+	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ wait?: boolean }>): Promise<WorkspaceValidationReport>
 }>
 
-export function createWorkspaceValidationService(options: Readonly<{ changeSets: () => ChangeSetService; config?: WorkspaceIndexConfig }>): WorkspaceValidationService {
+/** `wait` 最多等多久。MCP 的用戶端通常 60 秒沒有回應就放棄，留時間給前後的讀取和其他檢查。 */
+export const VALIDATE_WAIT_MS = 40_000
+
+/** 背景的主張記在誰身上（`claim-runner.ts`）：一個變更集目前的內容。 */
+export const changeSetOwner = (changeSetId: string) => `change-set:${changeSetId}`
+
+type ClaimState = Readonly<{ gate: ClaimGate; baseOpen: readonly OpenClaim[]; keys: readonly string[] }>
+/** 一個變更集的內容和 base 各自驗證一次，不等主張（{@link checkChangeSet}）。 */
+type ChangeSetCheck = ClaimState & Readonly<{ diagnostics: readonly ValidationDiagnostic[]; baseDiagnostics?: readonly ValidationDiagnostic[] }>
+
+/** 用現在有的結果驗證一個變更集的內容，還沒有的在背景算（{@link requestChangeSetClaims}）。 */
+async function checkChangeSet(changeSetId: string, index: DerivedIndex, base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean }> = {}): Promise<ChangeSetCheck> {
+	const gate = claimGate('now')
+	const diagnostics = await validateWith(index, gate)
+	const baseGate = claimGate('now')
+	const baseDiagnostics = base ? await validateWith(base, baseGate) : undefined
+	return { diagnostics, ...(baseDiagnostics ? { baseDiagnostics } : {}), ...await requestOpen(changeSetId, gate, baseGate, base, options) }
+}
+
+/**
+ * 在背景算一個變更集還沒有結果的主張，不做其他檢查（寫入之後和伺服器啟動時用，{@link ClaimState}）。這個變更集改到的（base 上沒有同樣的主張）先排隊，再來是其他的，最後是 base
+ * 上的（標 `preExisting` 用）；各自照 ID 的順序。變更集之前要的、現在的內容沒有的不再算（D499）。
+ */
+export async function requestChangeSetClaims(changeSetId: string, index: DerivedIndex, base: DerivedIndex): Promise<void> {
+	const [gate, baseGate] = [claimGate('now'), claimGate('now')]
+	await claimDiagnostics(index, gate)
+	await claimDiagnostics(base, baseGate)
+	await requestOpen(changeSetId, gate, baseGate, base)
+}
+
+async function requestOpen(changeSetId: string, gate: ClaimGate, baseGate: ClaimGate, base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean }> = {}): Promise<ClaimState> {
+	const existing = base && gate.open.length > 0 ? await claimKeys(indexWorld(base)) : new Set<string>()
+	const byNode = (a: OpenClaim, b: OpenClaim) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0
+	const open = [...gate.open].sort(byNode)
+	const wanted = [...open.filter(item => !existing.has(item.key)), ...open.filter(item => existing.has(item.key)), ...[...baseGate.open].sort(byNode)]
+	return { gate, baseOpen: baseGate.open, keys: await requestClaims(changeSetOwner(changeSetId), wanted, options) }
+}
+
+export function createWorkspaceValidationService(options: Readonly<{ changeSets: () => ChangeSetService; config?: WorkspaceIndexConfig; waitMs?: number }>): WorkspaceValidationService {
+	const stillOpen = async (idOrSlug: string, changeSetId: string, actor: ProjectActor) => {
+		try { return (await options.changeSets().view(idOrSlug, changeSetId, actor)).state === 'open' }
+		catch { return false }
+	}
 	return Object.freeze({
-		async validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport> {
+		async validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: Readonly<{ wait?: boolean }> = {}): Promise<WorkspaceValidationReport> {
 			const config = options.config ?? PRODUCT_WORKSPACE_INDEX
-			const index = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.derivedIndex(config))
-			// 驗證結果依衍生索引快取（22 §3「結果由衍生索引快取」；`validationOf`）：和 merge、交接、豁免讀同一份索引時共用。
-			const diagnostics = await validationOf(index)
-			const summary = summarizeValidation(diagnostics)
-			// base 上的同一組檢查（見檔頭）：Git 資料遺失時不標，照樣回傳 worktree 的結果。
-			let base: Readonly<{ commit: string; index: DerivedIndex; diagnostics: readonly ValidationDiagnostic[] }> | null = null
-			try {
-				const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, config)
-				base = { commit: comparison.base.commit, index: comparison.base.index, diagnostics: await validationOf(comparison.base.index) }
+			const read = async () => {
+				const index = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.derivedIndex(config))
+				// base 上的同一組檢查（見檔頭）：Git 資料遺失時不標，照樣回傳 worktree 的結果。
+				let base: Readonly<{ commit: string; index: DerivedIndex }> | null = null
+				try { base = (await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, config)).base }
+				catch (error) {
+					if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable')) throw error
+				}
+				return { index, base }
 			}
-			catch (error) {
-				if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable')) throw error
+			let content = await read()
+			let checked = await checkChangeSet(changeSetId, content.index, content.base?.index, { retry: input.wait === true })
+			if (input.wait === true) {
+				let timer: NodeJS.Timeout | undefined
+				let expired = false
+				const limit = new Promise<void>((resolve) => { timer = setTimeout(() => { expired = true; resolve() }, options.waitMs ?? VALIDATE_WAIT_MS) })
+				try {
+					// 等完之後重新讀內容：等的時候變更集可能又寫入了，回的是現在的內容，不替舊的內容繼續排隊。
+					while (!expired && [...checked.gate.open, ...checked.baseOpen].some(item => item.status.state !== 'unavailable' || checked.keys.includes(item.key))) {
+						await claimsSettled(checked.keys, limit)
+						content = await read()
+						const again = await checkChangeSet(changeSetId, content.index, content.base?.index)
+						// 只剩算過沒有結果的：這次已經再試過。
+						const open = new Set([...again.gate.open, ...again.baseOpen].flatMap(item => item.status.state === 'unavailable' ? [] : [item.key]))
+						checked = { ...again, keys: again.keys.filter(key => open.has(key)) }
+					}
+				}
+				finally { clearTimeout(timer) }
 			}
-			const annotated = await annotateDiagnostics(index, diagnostics, base ?? undefined)
+			// 檢查的途中變更集可能 merge 或放棄了：那時已經放掉的主張，不能因為這裡晚一步才要而留在背景。
+			if (!await stillOpen(idOrSlug, changeSetId, actor)) releaseClaims(changeSetOwner(changeSetId))
+			const { index, base } = content
+			const summary = summarizeValidation(checked.diagnostics)
+			const annotated = await annotateDiagnostics(index, checked.diagnostics, base && checked.baseDiagnostics ? { index: base.index, diagnostics: checked.baseDiagnostics } : undefined)
 			return {
 				diagnostics: annotated,
 				summary,
 				mergeBlocked: summary.errors > 0,
 				base: base?.commit ?? null,
 				preExisting: base ? summarizeValidation(annotated.filter(item => item.preExisting)) : null,
+				checks: await checksView(index, checked),
 			}
 		},
 	})
+}
+
+async function checksView(index: DerivedIndex, { gate, baseOpen }: ChangeSetCheck): Promise<ValidationChecks> {
+	// 剛才要求了的還沒有開始算，狀態是排隊中。
+	const stateOf = ({ status }: OpenClaim): OpenCheckView['state'] => status.state === 'running' || status.state === 'unavailable' ? status.state : 'queued'
+	const count = (state: OpenCheckView['state']) => gate.open.filter(claim => stateOf(claim) === state).length
+	const listed = gate.open.slice(0, OPEN_CHECK_LIST_LIMIT)
+	const resourceOf = (id: string) => index.resolve(id)[0]
+	const title = await nodeTitles(index, [...new Set(listed.map(claim => claim.node))].flatMap(id => resourceOf(id) ? [{ id, kind: resourceOf(id)!.kind }] : []))
+	const pendingOnBase = baseOpen.filter(claim => claim.status.state !== 'unavailable').length
+	return {
+		complete: gate.open.length === 0,
+		total: gate.counts.done + gate.counts.skipped + gate.open.length,
+		done: gate.counts.done,
+		running: count('running'),
+		queued: count('queued'),
+		unavailable: count('unavailable'),
+		skipped: gate.counts.skipped,
+		open: listed.map((claim) => {
+			const resource = resourceOf(claim.node)
+			return {
+				node: claim.node,
+				path: claim.path,
+				...(claim.target === undefined ? {} : { target: claim.target }),
+				claim: claim.subject.kind as OpenCheckView['claim'],
+				state: stateOf(claim),
+				...(resource ? { resource: { kind: resource.kind, id: claim.node, title: title({ id: claim.node, kind: resource.kind }) } } : {}),
+			}
+		}),
+		...(pendingOnBase > 0 ? { baseOpen: pendingOnBase } : {}),
+	}
 }

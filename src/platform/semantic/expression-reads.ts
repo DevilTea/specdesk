@@ -11,7 +11,8 @@ import { compiledName, idOf, literalFor, storedValue } from './decision-table-co
 import { resolveOutputName } from './defined-by-key-view'
 import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, stateDisplay, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import { ClaimRunError } from './claim-runner'
-import { claimChecks, SAMPLING_VALIDATE_BUDGET, type ClaimCheck } from './expression-sampling'
+import { claimSkipped } from './claim-plan'
+import { claimChecks, type ClaimCheck } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { exampleRowResults, type ExampleRowResult } from './examples-check'
 import { indexExamplesContext, indexLifecycleResolver, indexWorld } from './index-contributors'
@@ -37,8 +38,8 @@ function typeInfo(type: StoredScalarType | Readonly<{ type: 'list' }> | undefine
 
 /**
  * 讀 Rule 時附上的每個公式和 Predicate：依賴（D330 的依賴圖）、由結構產生的文字（D306）和型別，以及每個自動推出的主張檢查到哪裡（`checks`，
- * W-03g2；11 §6〔共識：D312、D347 第 4 點、D360〕：證明或抽樣通過，是證據層級的顯示，不是驗證依據）。定義編譯不起來時沒有 `checks`；這次讀取的
- * 抽樣預算用完時也沒有，另外標 `checksSkipped`；檢查的 worker 沒有給結果時標 `checksUnavailable`（D499）：不是預算用完，也不是通過，再讀一次會重新算。`patterns` 是它的
+ * W-03g2；11 §6〔共識：D312、D347 第 4 點、D360〕：證明或抽樣通過，是證據層級的顯示，不是驗證依據）。定義編譯不起來時沒有 `checks`；超過主張數量的上限
+ * （`claim-plan.ts`，和 validate 同一個）、不檢查的也沒有，另外標 `checksSkipped`；檢查的 worker 沒有給結果時標 `checksUnavailable`（D499）：不是超過上限，也不是通過，再讀一次會重新算。`patterns` 是它的
  * `matches` 和直接寫的型別的樣式（D497），`dataVersions` 是用到的 Unicode 資料的版本（D500）。
  */
 export type DefinitionView = Readonly<{ kind: 'formula' | 'predicate'; id: string; key: string; title?: string; text?: string; dependencies: DefinitionDependencies; patterns?: readonly PatternView[]; dataVersions?: DataVersions; checks?: readonly ClaimCheck[]; checksSkipped?: true; checksUnavailable?: true } & TypeInfo>
@@ -48,11 +49,11 @@ export type PropertyView = Readonly<{ id: string; key: string; title?: string; p
 
 type Checked = Readonly<{ checks?: readonly ClaimCheck[]; checksSkipped?: true; checksUnavailable?: true }>
 
-/** 一個定義或性質的 `checks`：預算用完時標 `checksSkipped`，沒有結果時標 `checksUnavailable`。 */
-async function checksOf(world: ExpressionWorld, id: string, budget: { remaining: number }): Promise<Checked> {
-	if (budget.remaining <= 0) return { checksSkipped: true }
+/** 一個定義或性質的 `checks`：超過上限時標 `checksSkipped`，沒有結果時標 `checksUnavailable`。 */
+async function checksOf(world: ExpressionWorld, id: string): Promise<Checked> {
+	if (claimSkipped(world, { kind: 'definition', id })) return { checksSkipped: true }
 	try {
-		const checks = await claimChecks(world, id, budget)
+		const checks = await claimChecks(world, id)
 		return checks && checks.length > 0 ? { checks } : {}
 	}
 	catch (error) {
@@ -98,23 +99,22 @@ export function rulePropertyContents(world: ExpressionWorld, ruleId: string): re
 }
 
 /**
- * 補上每個主張檢查到哪裡。會等證明算完，所以只用讀好的內容（`world`），不在鎖裡呼叫（D499）。依序算：`budget` 是這次讀取的抽樣預算，公式、Predicate 和性質共用，
- * 照順序扣。
+ * 補上每個主張檢查到哪裡。會等證明算完，所以只用讀好的內容（`world`），不在鎖裡呼叫（D499）。依序算。
  */
-export async function withClaimChecks<View extends DefinitionView | PropertyView>(world: ExpressionWorld, views: readonly View[], budget: { remaining: number }): Promise<readonly View[]> {
+export async function withClaimChecks<View extends DefinitionView | PropertyView>(world: ExpressionWorld, views: readonly View[]): Promise<readonly View[]> {
 	const checked: View[] = []
-	for (const view of views) checked.push({ ...view, ...await checksOf(world, view.id, budget) })
+	for (const view of views) checked.push({ ...view, ...await checksOf(world, view.id) })
 	return checked
 }
 
 /** {@link ruleDefinitionContents} 加上檢查的結果。 */
-export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): Promise<readonly DefinitionView[]> {
-	return withClaimChecks(world, ruleDefinitionContents(world, ruleId), budget)
+export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string): Promise<readonly DefinitionView[]> {
+	return withClaimChecks(world, ruleDefinitionContents(world, ruleId))
 }
 
 /** {@link rulePropertyContents} 加上檢查的結果。 */
-export function rulePropertyViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): Promise<readonly PropertyView[]> {
-	return withClaimChecks(world, rulePropertyContents(world, ruleId), budget)
+export function rulePropertyViews(world: ExpressionWorld, ruleId: string): Promise<readonly PropertyView[]> {
+	return withClaimChecks(world, rulePropertyContents(world, ruleId))
 }
 
 /** 讀名詞時附上的型別資訊、文字的樣式的說明（D497）和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */

@@ -148,7 +148,7 @@ export type SemanticService = Readonly<{
 	nodeByKey(idOrSlug: string, at: ContentAt, key: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	outline(idOrSlug: string, at: ContentAt, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, at: ContentAt, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
-	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
+	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ wait?: boolean }>): Promise<WorkspaceValidationReport>
 	/** 語意 diff（P1-13，24 §1 的 `get_changes(base?)`）。 */
 	changes: ImpactService['changes']
 	/** Impact（P1-13，24 §1 的 `get_impact(refs | base)`）。 */

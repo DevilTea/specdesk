@@ -63,6 +63,10 @@ export default defineNitroPlugin(() => {
 		void ready.then(() => runtime.merges.recoverOnStartup(), () => {})
 		// 崩潰前結果不明的分支合併也一樣（P0-14，23 §5.1〔推得：D183〕）。
 		void ready.then(() => runtime.branchMerges.recoverOnStartup(), () => {})
+		// 證明和抽樣的結果只在記憶體，開啟中的變更集重新排隊算（D499）。
+		void ready.then(() => runtime.claims.recoverOnStartup()).catch((error: unknown) => {
+			if (!instanceGuardFailed()) diagnostics.warn(`specdesk: could not queue the checks of the open change sets at startup: ${error instanceof Error ? error.message : String(error)}`)
+		})
 		// Review 的定期自動歸檔（P1-11，D99：每天一次，在離峰時段）。
 		runtime.reviewArchiver.start(ready)
 	})

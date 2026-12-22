@@ -60,6 +60,10 @@ export type MergeErrorCode
 		| 'merge.fetch_failed'
 	/** 專案正在封存，不再接受新的 merge（D185）。 */
 		| 'merge.stopped'
+	/** 這個 merge 影響到的主張還沒算完（D499）：沒有 merge，`checksPending` 是還剩幾個；算完再 merge 一次。 */
+		| 'merge.checks_pending'
+	/** 這個 merge 影響到的主張算過、沒有結果（檢查的 worker 中途死掉，D499）：`diagnostics` 是哪幾個；背景會再試一次。 */
+		| 'merge.checks_unavailable'
 
 export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> = Object.freeze({
 	'merge.agent_token': 403,
@@ -70,6 +74,8 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
 	'merge.result_unknown': 409,
 	'merge.fetch_failed': 502,
 	'merge.stopped': 409,
+	'merge.checks_pending': 409,
+	'merge.checks_unavailable': 409,
 })
 
 /** 合併前限制的診斷碼（上面的表格）。 */
@@ -97,13 +103,19 @@ export class MergeError extends Error {
 	readonly diagnostics: readonly Diagnostic[]
 	/** push 或 fetch 失敗的分類（D205：只帶分類，不帶 git 的輸出）。 */
 	readonly failure: string | undefined
+	/** `merge.checks_pending`：這個 merge 影響到的主張還剩幾個沒算完（D499）。 */
+	readonly checksPending: Readonly<{ remaining: number }> | undefined
+	/** 沒算完的主張（只在服務裡用，不回傳）：很快就會算完時等一下再試，不必讓人再按一次。 */
+	readonly waitFor: readonly string[]
 
-	constructor(code: MergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string }> = {}) {
+	constructor(code: MergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string; checksPending?: Readonly<{ remaining: number }>; waitFor?: readonly string[] }> = {}) {
 		super(message)
 		this.name = 'MergeError'
 		this.code = code
 		this.diagnostics = options.diagnostics ?? []
 		this.failure = options.failure
+		this.checksPending = options.checksPending
+		this.waitFor = options.waitFor ?? []
 	}
 }
 

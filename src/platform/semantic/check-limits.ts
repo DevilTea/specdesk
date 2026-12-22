@@ -14,17 +14,20 @@ import type { ExpressionProofLimits } from 'bedrock/expression'
  *   bedrock 預設的比例跟著走（每個情況約 1,953 工作量、約 9.8 個節點）：量到的主張要三個一起加大才證得出更長的 list，只調其中一個沒有用。
  *   變數數和式子大小用 bedrock 的預設。只用在 validate 的主張（`expression-sampling.ts`）；邊界建議和 mutation 測試照舊用 bedrock 的預設，
  *   它們一次要做很多個證明。
+ * - **主張數量的上限**（`SPECDESK_CLAIM_LIMIT`）：一份內容最多檢查幾個主張（`claim-plan.ts`，D499）。照 ID 的順序取前面的，其他的是檢查沒有完成，所以同樣的內容一定
+ *   檢查同樣的主張。每個主張有自己的證明上限，數量有上限，整份就一定算得完。預設值不是量出來的（理由在 `CLAIM_LIMIT_DEFAULT`）。
  *
- * 預設值和範圍的量測依據在 11 §7.2「上限」。
+ * 前兩個的預設值和範圍的量測依據在 11 §7.2「上限」。
  */
 export type LifecycleCheckLimits = Readonly<{ maxWork: number; maxSnapshots: number; maxTransitions: number }>
 /** 整合層檢查交給 bedrock 分析的上限（`lifecycle-lint.ts`），形狀和 {@link LifecycleCheckLimits} 相同。 */
 export type LifecycleAnalysisCheckLimits = LifecycleCheckLimits
 export type ProofCheckLimits = Readonly<Pick<ExpressionProofLimits, 'maxCases' | 'maxWork' | 'maxNodes'>>
-export type CheckLimits = Readonly<{ lifecycleWork: number; proofCases: number }>
+export type CheckLimits = Readonly<{ lifecycleWork: number; proofCases: number; claims?: number }>
 
 export const LIFECYCLE_WORK_LIMIT_VARIABLE = 'SPECDESK_LIFECYCLE_WORK_LIMIT'
 export const PROOF_CASE_LIMIT_VARIABLE = 'SPECDESK_PROOF_CASE_LIMIT'
+export const CLAIM_LIMIT_VARIABLE = 'SPECDESK_CLAIM_LIMIT'
 
 export const LIFECYCLE_WORK_LIMIT_DEFAULT = 4_000_000
 export const LIFECYCLE_WORK_LIMIT_MIN = 10_000
@@ -34,7 +37,16 @@ export const PROOF_CASE_LIMIT_DEFAULT = 4096
 export const PROOF_CASE_LIMIT_MIN = 1
 export const PROOF_CASE_LIMIT_CEILING = 1_048_576
 
-export const CHECK_LIMITS_DEFAULT: CheckLimits = Object.freeze({ lifecycleWork: LIFECYCLE_WORK_LIMIT_DEFAULT, proofCases: PROOF_CASE_LIMIT_DEFAULT })
+/**
+ * 主張數量的預設上限。這是估的，不是量的：`specdesk-spec` 現在只有 14 個主張，補格式之後可以檢查的 Rule 約 566 條（research/logic-extension §0.2），每條一到三個主張，
+ * 大約 600 到 1,700 個。取 5,000 是留三倍左右的空間，平常不會碰到；它只防一份寫壞或由工具大量產生的規格算不完。全部用完證明上限時每個約 3–6 秒，5,000 個是幾個小時。
+ */
+export const CLAIM_LIMIT_DEFAULT = 5000
+export const CLAIM_LIMIT_MIN = 1
+/** 一個變更集和它的 base 全部的主張都要放得進結果的快取（`claim-runner.ts` 的 `RESULT_LIMIT`）。 */
+export const CLAIM_LIMIT_CEILING = 20_000
+
+export const CHECK_LIMITS_DEFAULT: CheckLimits = Object.freeze({ lifecycleWork: LIFECYCLE_WORK_LIMIT_DEFAULT, proofCases: PROOF_CASE_LIMIT_DEFAULT, claims: CLAIM_LIMIT_DEFAULT })
 
 /** 工作量上限對應的三個 Lifecycle 上限。 */
 export function lifecycleLimitsFor(work: number): LifecycleCheckLimits {
@@ -78,6 +90,11 @@ export function setCheckLimits(limits: CheckLimits | undefined): void {
 /** 目前生效的設定；沒有載入平台設定時（測試、只用語意層的程式）是預設值。 */
 export function activeCheckLimits(): CheckLimits {
 	return active ?? CHECK_LIMITS_DEFAULT
+}
+
+/** 目前生效的主張數量上限。 */
+export function activeClaimLimit(): number {
+	return activeCheckLimits().claims ?? CLAIM_LIMIT_DEFAULT
 }
 
 /** 目前生效的 Lifecycle 上限（同一個物件，直到設定改變）。 */

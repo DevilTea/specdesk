@@ -434,6 +434,8 @@
       "agent_token": "Agent tokens cannot merge. Merge in the Workbench, or with a personal token through the API.",
       "restrictions": "The change set cannot be merged yet. See the items that are not met.",
       "new_contradiction": "The merge brings known contradictions the target branch does not have. Fix them, or have someone who may finalize waive each one in a Review thread on its node.",
+      "checks_pending": "Claims this merge affects are still being checked in the background, so whether it brings a new contradiction is not known yet and nothing was merged. Merge again when they are done.",
+      "checks_unavailable": "Some claims this merge affects have no result because their check stopped midway, so nothing was merged. Merging started them again: merge once more in a moment. If they still have no result, simplify or remove the ones listed in the details.",
       "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service key or token to push to the target branch, including past its protection, then merge again.",
       "target_moving": "The target branch kept moving while the merge was pushed, so nothing was merged. Try again.",
       "push_failed": "Pushing the merge failed, so nothing was merged. Try again.",
@@ -462,6 +464,8 @@
       "invalid_input": "Name the source and target branches.",
       "restrictions": "The branch merge cannot run yet; see the items not met.",
       "new_contradiction": "The branch merge brings known contradictions the target branch does not have. Fix them, or have someone who may finalize waive each one in a Review thread on its node.",
+      "checks_pending": "Claims this branch merge affects are still being checked in the background, so whether it brings a new contradiction is not known yet and nothing was merged. Merge again when they are done.",
+      "checks_unavailable": "Some claims this branch merge affects have no result because their check stopped midway, so nothing was merged. Merging started them again: merge once more in a moment. If they still have no result, open a change set that simplifies or removes the ones listed in the details.",
       "up_to_date": "The target branch already contains the source branch; there is nothing to merge.",
       "source_moved": "The source branch moved since you looked at it. Look at it again and merge again.",
       "merge_change_set_open": "A merge change set for these two branches is still open. Finish or abandon it first.",
@@ -777,6 +781,7 @@
       "off_layout_file": "This file is not part of the Workspace layout. Move or remove it.",
       "resource_vanished": "A resource file on the target branch is gone from the result of the merge; resources are only soft-deleted.",
       "more_diagnostics": "More diagnostics are not listed. Run the validation to read all of them.",
+      "check_unavailable": "This claim has no result because its check stopped midway, so whether it holds is not known. Merge again in a moment to see the result of the new attempt; if there is still none, simplify or remove it.",
       "too_large": "The Workspace has too many bytes of resource files, so some were not read or checked."
     },
     "fixture": {
@@ -2927,7 +2932,7 @@
         "vacuous": "No input meets the assumption",
         "incomplete": "Not finished"
       },
-      "checksSkipped": "Not verified in this read: the sampling budget was used up.",
+      "checksSkipped": "Not verified: this content has more claims to check than the platform allows.",
       "checksUnavailable": "There is no check result right now, so any contradictions are not listed. Reload to check again.",
       "properties": "Properties"
     },

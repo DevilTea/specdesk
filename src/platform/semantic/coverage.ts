@@ -5,6 +5,8 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf, isDerivableAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
 import { checkBoundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
+import { claimSkipped } from './claim-plan'
+import type { ClaimSubject } from './claim-slice'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableContext } from './decision-table-check'
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
@@ -13,7 +15,7 @@ import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type E
 import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
-import { checkAnchor, checkDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
+import { checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
@@ -414,7 +416,7 @@ export type CoverageOptions = Readonly<{
 	nodeDigest?: (nodeId: string) => string | undefined
 	/** 整個 Workspace 的例子表共用的求值預算（預設和一次 validate 相同，`EXAMPLES_VALIDATE_BUDGET`）；只給測試調小，給了就不快取例子表的結果。 */
 	examplesBudget?: number
-	/** 沒涵蓋的邊界找建議的例子列共用的抽樣預算（預設和一次 validate 的抽樣預算相同，`SAMPLING_VALIDATE_BUDGET`）；只給測試調小。 */
+	/** 沒涵蓋的邊界找建議的例子列共用的抽樣預算（預設 `SUGGESTION_SAMPLING_BUDGET`）；只給測試調小。 */
 	suggestionBudget?: number
 }>
 
@@ -533,7 +535,7 @@ const REPLAY_MARK = 'The Scenario\'s eventPath replayed on the Lifecycle model f
  *   Predicate、被排除的列數（資訊）；`incomplete`：求值超過上限或預算的列數；`outOfRange`：求 Predicate 時依賴的公式超出範圍的列數；
  * - `contradictions`：Predicate 和它依賴的公式、Predicate 上有已知矛盾的定義（整個 Workspace 的例子列，不論在不在這個範圍；加上這些定義的抽樣和範圍檢查
  *   找到的矛盾，W-03g2；D355 第 3 點）。
- * - `unchecked`：一次計算共用的求值預算用完、有 Scenario 的列沒有檢查，或抽樣的預算用完、閉包裡有定義沒有抽樣，所以「沒有已知矛盾」沒有查完（D276 的
+ * - `unchecked`：一次計算共用的求值預算用完、有 Scenario 的列沒有檢查，或閉包裡有定義超過主張數量的上限（`claim-plan.ts`）沒有檢查，所以「沒有已知矛盾」沒有查完（D276 的
  *   檢查沒有完成）。
  * - `sampling`：錨點寫了 `assume` 時，在 `assume` 下抽樣的結果（W-03g2，D368）；沒有寫、編譯不過或預算用完時沒有。
  */
@@ -781,20 +783,9 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 	const unchecked = analyses.some(analysis => analysis.budgetExhausted)
 	const world = context.world
 	const invariants = new Map<string, InvariantExamples>()
-	// 抽樣和範圍檢查（W-03g2）：每筆錨點的 Predicate 的閉包裡的定義各自的結果，和寫了 `assume` 的錨點在 `assume` 下的抽樣。結果每個 Workspace 快取，和 validate 是
-	// 同一份；這裡自己有一份和一次 validate 同樣大小的抽樣預算，每個定義、每筆錨點只扣一次，用完之後沒抽樣到的算檢查沒有完成。
-	const sampling = { remaining: SAMPLING_VALIDATE_BUDGET }
-	const charged = new Set<string>()
-	/** 這個主張的結果，第一次時扣它的成本；預算用完、沒有算時是 `skipped`。 */
-	const within = async <T extends Readonly<{ cost: number }>>(key: string, check: () => Promise<T | undefined>): Promise<T | undefined | 'skipped'> => {
-		if (!charged.has(key) && sampling.remaining <= 0) return 'skipped'
-		const checked = await check()
-		if (!charged.has(key)) {
-			charged.add(key)
-			sampling.remaining -= checked?.cost ?? 0
-		}
-		return checked
-	}
+	// 抽樣和範圍檢查（W-03g2）：每筆錨點的 Predicate 的閉包裡的定義各自的結果，和寫了 `assume` 的錨點在 `assume` 下的抽樣。和 validate 是同一份結果、同一個上限
+	// （`claim-plan.ts` 的主張數量，D499）：validate 查完的這裡就有，超過上限沒檢查的算檢查沒有完成。
+	const within = async <T>(subject: ClaimSubject, check: () => Promise<T | undefined>): Promise<T | undefined | 'skipped'> => claimSkipped(world, subject) ? 'skipped' : check()
 	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點，D491 (1)）。照 `effect` 的證明在範圍算完之後
 	// （見下面）。
 	for (const anchor of indexInvariantAnchors(index).operations()) {
@@ -809,14 +800,14 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
 		let unsampled = false
 		for (const id of [...closure.definitions].sort()) {
-			const sampled = await within(id, () => checkDefinition(world, id))
+			const sampled = await within({ kind: 'definition', id }, () => checkDefinition(world, id))
 			if (sampled === 'skipped') {
 				unsampled = true
 				continue
 			}
 			for (const finding of sampled?.findings ?? []) if (finding.kind === 'knownContradiction') contradictions.add(finding.sampling.definition ?? id)
 		}
-		const underAssume = await within(`anchor:${anchor.key}`, () => checkAnchor(world, anchor.rule, anchor.index))
+		const underAssume = await within({ kind: 'anchor', rule: anchor.rule, index: anchor.index }, () => checkAnchor(world, anchor.rule, anchor.index))
 		const assumed = underAssume === 'skipped' ? undefined : underAssume?.verdict
 		if (underAssume === 'skipped' && anchorsOf(world.rule(anchor.rule)?.data ?? {})[anchor.index]?.assume !== undefined) unsampled = true
 		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked || unsampled ? { unchecked: true } : {}), ...(assumed ? { sampling: assumed } : {}) })
@@ -837,19 +828,14 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 	}
 	for (const [key, counts] of tally) invariants.set(key, { ...invariants.get(key)!, ...counts })
 	// 錨在操作上的 invariant 照 `effect` 的證明（D464 (2)、D495，`operation-conclusions.ts`，和 validate 同一份結果）：依據來自範圍裡的例子列，證明是補上去的
-	// （D491 (1)），所以範圍裡沒有列的不證，排在 Lifecycle 錨點的抽樣之後、不擠掉它；證明或抽樣通過時層級升上去，有反例、或讀到兩個 `effect` 不一致的名詞
-	// （D355 (3)）時不算依據；預算用完沒有證明時層級照例子一致。
+	// （D491 (1)），所以範圍裡沒有列的不證；證明或抽樣通過時層級升上去，有反例、或讀到兩個 `effect` 不一致的名詞
+	// （D355 (3)）時不算依據；超過主張數量的上限、沒有證明時層級照例子一致。
 	const lifecycles = indexLifecycleResolver(index)
 	for (const anchor of indexInvariantAnchors(index).operations()) {
 		const scope = invariants.get(anchor.key)!
 		const subject = invariantScopeSize(scope) === 0 ? undefined : invariantSubject(world, anchor.rule, anchor.index)
-		const key = `operation:${anchor.key}`
-		if (!subject || (!charged.has(key) && sampling.remaining <= 0)) continue
+		if (!subject || claimSkipped(world, { kind: 'invariant', rule: anchor.rule, index: anchor.index })) continue
 		const checked = await checkOperationInvariant(world, subject, lifecycles)
-		if (!charged.has(key)) {
-			charged.add(key)
-			sampling.remaining -= checked.cost
-		}
 		const proof: ConclusionVerdict = checked.verdict
 		const contradiction = proof.status === 'counterexample' || (proof.status === 'skipped' && proof.reason === 'conflict')
 		invariants.set(anchor.key, { ...scope, ...(contradiction ? { contradictions: [...new Set([...scope.contradictions, anchor.predicate])].sort() } : {}), proof })
@@ -956,7 +942,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	const examples = options.examplesBudget === undefined ? await indexedExamples(index) : await workspaceExamples(index, await exampleAnalyses(index, options.examplesBudget))
 	const world = indexWorld(index)
 	const boundaryFacts = collectBoundaryFacts(world, examples.facts)
-	const suggestionBudget = { remaining: options.suggestionBudget ?? SAMPLING_VALIDATE_BUDGET }
+	const suggestionBudget = { remaining: options.suggestionBudget ?? SUGGESTION_SAMPLING_BUDGET }
 	const exampleLifecycles = indexExampleLifecycles(index)
 	const scenarioData = new Map<string, IndexedResource>()
 	for (const resource of index.resources) if (resource.kind === 'scenario' && !scenarioData.has(resource.id)) scenarioData.set(resource.id, resource)

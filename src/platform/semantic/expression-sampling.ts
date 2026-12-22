@@ -4,6 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
+import { claimLimitText, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { checkClaimResult, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
@@ -19,12 +20,15 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   超過求值上限、沒有樣本檢查到、預算用完是檢查沒有完成。證不出、抽樣也沒有反例時不產生診斷，只有層級（{@link ClaimVerdict}，D360）。
  * - **決定性**（D328、D337）：每個定義各自編譯自己的閉包，種子由 bedrock 用編譯後的定義算；編譯用 ID 衍生的名稱，所以改 `key` 不改變結果，
  *   結果也只看閉包，不看 Workspace 裡不相干的定義。
- * - **預算**（設計第三版 §3.11，數值是實作細節）：一次 validate 的抽樣共用一份預算（{@link SAMPLING_VALIDATE_BUDGET}），單位是一個樣本；和例子表的求值預算
- *   分開，例子表的結果才不會隨抽樣用掉多少而變（覆蓋自己算例子表時用的是同一個數值）。結果依定義快取，預算照結果的成本扣，所以有沒有快取結果都一樣。
+ * - **上限**：每個主張的證明和樣本有自己的上限；一份內容檢查幾個主張由 `claim-plan.ts` 限（D499），validate、覆蓋、交接和讀取都用它，所以 validate 檢查過的，其他地方不會說
+ *   沒檢查。找邊界的建議列另外有一份樣本數的預算（{@link SUGGESTION_SAMPLING_BUDGET}）。
  */
 
-/** 一次 validate 的抽樣預算：一個樣本算 1，一次證明算 1。 */
-export const SAMPLING_VALIDATE_BUDGET = 200_000
+/** 一次檢查好幾個主張時的預算：`gate` 限主張的數量（`claim-plan.ts`，D499）；`remaining` 是樣本數（一次證明算 1），驗證不限（`Infinity`）。 */
+export type ClaimBudget = { remaining: number; readonly gate?: ClaimGate }
+
+/** 一次覆蓋替沒涵蓋的邊界找建議的例子列用的抽樣預算：一個樣本算 1，一次證明算 1。 */
+export const SUGGESTION_SAMPLING_BUDGET = 200_000
 
 /** 試算輸入的寫法（名詞 ID → 值；list 的欄位用 `key`、enum 用傳輸值）。 */
 export { inputsBack }
@@ -54,7 +58,7 @@ export type BranchVerdict = Readonly<{ path: string; branch: 'then' | 'else'; st
 export type SamplingClaim = 'range' | 'defined' | 'branch' | 'property' | 'invariant' | 'effect'
 
 /**
- * 診斷附帶的資訊：哪個主張、矛盾歸屬的定義（D355 第 3 點）、反例和建議的例子列。`budgetExhausted` 是這次 validate 的抽樣預算用完而沒有檢查（比對 merge 新造成的
+ * 診斷附帶的資訊：哪個主張、矛盾歸屬的定義（D355 第 3 點）、反例和建議的例子列。`budgetExhausted` 是超過主張數量的上限（或給了樣本數的預算、用完了）而沒有檢查（比對 merge 新造成的
  * 已知矛盾時，同一個位置上的矛盾比不出是不是這次造成的，D483 (3)）。
  */
 export type SamplingDetail = Readonly<{
@@ -206,11 +210,17 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 }
 
 /** 一條 Rule 的抽樣結果要扣的預算和診斷；`budget` 用完之後的定義不分析，列一筆檢查沒有完成。已刪除的 Rule 不分析（建議性診斷不列，D252）。 */
-export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, budget: { remaining: number }): Promise<readonly SamplingFinding[]> {
+export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, budget: ClaimBudget): Promise<readonly SamplingFinding[]> {
 	if (world.ruleDeleted(ruleId)) return []
 	const subjects: readonly (WorldDefinition | WorldProperty)[] = [...world.definitionsOf(ruleId), ...world.propertiesOf(ruleId)]
 	const findings: SamplingFinding[] = []
 	for (const [index, subject] of subjects.entries()) {
+		const look = budget.gate?.look(world, { kind: 'definition', id: subject.id }, { node: ruleId, path: subject.element.path })
+		if (look === 'open') continue
+		if (look === 'skipped') {
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `${claimLimitText()}, so this one was not proved or sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }), budgetExhausted: true } })
+			continue
+		}
 		if (budget.remaining <= 0) {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `The sampling budget of this validation was used up, so this and the ${subjects.length - index - 1} following formulas, predicates and properties of this rule were not sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }) } })
 			break
@@ -413,8 +423,11 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
  * 一筆錨點的抽樣結果的診斷（validate，建議性）：反例是已知矛盾；沒有樣本滿足 `assume` 是資訊；沒有檢查完是檢查沒有完成。抽樣通過不產生診斷（層級在覆蓋的
  * 結果裡）。`budget` 用完時不抽樣，列一筆檢查沒有完成。
  */
-export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: { remaining: number }): Promise<readonly SamplingFinding[]> {
+export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: ClaimBudget): Promise<readonly SamplingFinding[]> {
 	const at = `/anchors/${index}/assume`
+	const look = budget.gate?.look(world, { kind: 'anchor', rule: ruleId, index }, { node: ruleId, path: at })
+	if (look === 'open') return []
+	if (look === 'skipped') return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${claimLimitText()}, so the Predicate of this anchor was not sampled under its assume (11 §6).`, sampling: { claim: 'invariant', budgetExhausted: true } }]
 	if (budget.remaining <= 0) {
 		const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]
 		if (anchor?.assume === undefined) return []
@@ -497,11 +510,9 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 /**
  * 一個公式、Predicate 或性質的每個主張檢查到哪裡。編譯不起來時是 undefined；預算用完時也是 undefined（`budget` 不再扣），呼叫端標示沒有算。
  */
-export async function claimChecks(world: ExpressionWorld, id: string, budget: { remaining: number }): Promise<readonly ClaimCheck[] | undefined> {
-	if (budget.remaining <= 0) return undefined
+export async function claimChecks(world: ExpressionWorld, id: string): Promise<readonly ClaimCheck[] | undefined> {
 	const result = await checkDefinition(world, id)
 	if (!result) return undefined
-	budget.remaining -= result.cost
 	return (['range', 'defined', 'property'] as const).flatMap((claim) => {
 		const verdict = result.claims[claim]
 		return verdict ? [claimCheck(claim, verdict, () => [...closureOf(world, [id]).nouns].some(noun => world.noun(noun)?.type?.type === 'list'))] : []

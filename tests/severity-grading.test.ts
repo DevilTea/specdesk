@@ -199,7 +199,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 	it('refuses with the operation\'s own code and lists the open contradictions, and lets the waived ones through', async () => {
 		const one = contradiction()
 		const other = contradiction({ node: 't', file: 'semantic/scenarios/t.json' })
-		const merge: MergeValidation = { diagnostics: [one, other], contradictions: [one, other], result: undefined as never }
+		const merge: MergeValidation = { diagnostics: [one, other], contradictions: [one, other], result: undefined as never, open: [] }
 		const run = (waived: readonly ValidationDiagnostic[]) => workspaceValidationDiagnostics({ code: 'merge.invalid_result', config: PRODUCT_WORKSPACE_INDEX, read: async () => merge, contradictions: { code: 'merge.new_contradiction', waived: async () => new Set(waived) } })
 		const open = await run([])
 		expect(open.blocking.map(item => [item.code, item.path])).toEqual([['merge.new_contradiction', '/'], [one.code, one.path], [other.code, other.path]])
@@ -209,7 +209,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect((await run([one, other])).blocking).toEqual([])
 		// B 級（error）不能豁免：豁免涵蓋的集合裡有它也照樣擋（21 §4 的表）。
 		const error: ValidationDiagnostic = { level: 'error', code: 'validation.target_kind', file: 'semantic/rules/r.json', node: 'r', path: '/derivedFrom/0', message: 'kind' }
-		const withError: MergeValidation = { diagnostics: [error, one], contradictions: [one], result: undefined as never }
+		const withError: MergeValidation = { diagnostics: [error, one], contradictions: [one], result: undefined as never, open: [] }
 		const blocked = await workspaceValidationDiagnostics({ code: 'merge.invalid_result', config: PRODUCT_WORKSPACE_INDEX, read: async () => withError, contradictions: { code: 'merge.new_contradiction', waived: async () => new Set([error, one]) } })
 		expect(blocked.blocking.map(item => item.code)).toEqual(['merge.invalid_result', 'validation.target_kind'])
 		// 驗證結果只是診斷（沒有比對 base）時照舊只看 error。
@@ -230,7 +230,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		const diagnostics = await validationOf(index)
 		const contradictions = diagnostics.filter(item => item.kind === 'knownContradiction' && item.node === scenario)
 		expect(contradictions.map(item => item.code)).toEqual(['example.mismatch'])
-		const merge: MergeValidation = { diagnostics, contradictions, result: index }
+		const merge: MergeValidation = { diagnostics, contradictions, result: index, open: [] }
 		const evaluator = waiverEvaluator(index, PRODUCT_IMPACT_POLICY)
 		const bound = bindDecision(evaluator, knownContradictionsIn(diagnostics), { node: scenario, kind: 'scenario' }, { kind: 'waive', finding: { code: contradictions[0]!.code, node: scenario, path: contradictions[0]!.path } })
 		if (!bound.ok) throw new Error(bound.message)
@@ -243,7 +243,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		clearDerivedIndexCache()
 		const changed = await indexOf(engine)
 		const after = (await validationOf(changed)).filter(item => item.kind === 'knownContradiction' && item.node === scenario)
-		expect([...waivedContradictions({ diagnostics: after, contradictions: after, result: changed }, [bound.binding], PRODUCT_IMPACT_POLICY)]).toEqual([])
+		expect([...waivedContradictions({ diagnostics: after, contradictions: after, result: changed, open: [] }, [bound.binding], PRODUCT_IMPACT_POLICY)]).toEqual([])
 	})
 })
 

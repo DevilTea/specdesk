@@ -5,7 +5,7 @@ import { inspect } from 'node:util'
 
 import { parseBindHost, parseConfiguredOrigin, resolveNetworkConfig, type NetworkConfig, type NetworkProvenance, type NetworkSettingLabels, type NetworkSettingSource } from '../server/network-access'
 import { decodeSecretKey, SECRET_KEY_GENERATE_HINT, SecretKeyring } from './secret-key'
-import { LIFECYCLE_WORK_LIMIT_CEILING, LIFECYCLE_WORK_LIMIT_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, LIFECYCLE_WORK_LIMIT_VARIABLE, PROOF_CASE_LIMIT_CEILING, PROOF_CASE_LIMIT_DEFAULT, PROOF_CASE_LIMIT_MIN, PROOF_CASE_LIMIT_VARIABLE, setCheckLimits, type CheckLimits } from './semantic/check-limits'
+import { CLAIM_LIMIT_CEILING, CLAIM_LIMIT_DEFAULT, CLAIM_LIMIT_MIN, CLAIM_LIMIT_VARIABLE, LIFECYCLE_WORK_LIMIT_CEILING, LIFECYCLE_WORK_LIMIT_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, LIFECYCLE_WORK_LIMIT_VARIABLE, PROOF_CASE_LIMIT_CEILING, PROOF_CASE_LIMIT_DEFAULT, PROOF_CASE_LIMIT_MIN, PROOF_CASE_LIMIT_VARIABLE, setCheckLimits, type CheckLimits } from './semantic/check-limits'
 import { GUARD_COMBINATION_LIMIT_CEILING, GUARD_COMBINATION_LIMIT_DEFAULT, GUARD_COMBINATION_LIMIT_MIN, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_CEILING, GUARD_WORK_LIMIT_DEFAULT, GUARD_WORK_LIMIT_MIN, GUARD_WORK_LIMIT_VARIABLE, setGuardLimits, type GuardAbstractionLimits } from './semantic/guard-limits'
 
 /**
@@ -180,6 +180,7 @@ export const CONFIG_VARIABLES: readonly Readonly<{ name: string; category: Confi
 	{ name: GUARD_WORK_LIMIT_VARIABLE, category: 'policy', secret: false },
 	{ name: LIFECYCLE_WORK_LIMIT_VARIABLE, category: 'policy', secret: false },
 	{ name: PROOF_CASE_LIMIT_VARIABLE, category: 'policy', secret: false },
+	{ name: CLAIM_LIMIT_VARIABLE, category: 'policy', secret: false },
 ])
 
 export const DEFAULT_SQLITE_FILE_NAME = 'specdesk.sqlite'
@@ -528,6 +529,7 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 		checkLimits: Object.freeze({
 			lifecycleWork: reader.integer(LIFECYCLE_WORK_LIMIT_VARIABLE, LIFECYCLE_WORK_LIMIT_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, LIFECYCLE_WORK_LIMIT_CEILING),
 			proofCases: reader.integer(PROOF_CASE_LIMIT_VARIABLE, PROOF_CASE_LIMIT_DEFAULT, PROOF_CASE_LIMIT_MIN, PROOF_CASE_LIMIT_CEILING),
+			claims: reader.integer(CLAIM_LIMIT_VARIABLE, CLAIM_LIMIT_DEFAULT, CLAIM_LIMIT_MIN, CLAIM_LIMIT_CEILING),
 		}),
 	})
 	if (providers.length === 0 && reader.problems.every(problem => !problem.startsWith('SPECDESK_AUTH_PROVIDERS')))
@@ -581,6 +583,7 @@ function displayValue(config: PlatformConfig, name: string): string {
 		case GUARD_WORK_LIMIT_VARIABLE: return String(config.policy.guardLimits.work)
 		case LIFECYCLE_WORK_LIMIT_VARIABLE: return String(config.policy.checkLimits.lifecycleWork)
 		case PROOF_CASE_LIMIT_VARIABLE: return String(config.policy.checkLimits.proofCases)
+		case CLAIM_LIMIT_VARIABLE: return String(config.policy.checkLimits.claims)
 		default: throw new Error(`Unknown platform configuration variable ${name}.`)
 	}
 }

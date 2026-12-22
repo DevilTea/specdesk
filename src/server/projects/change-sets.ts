@@ -456,6 +456,8 @@ export type ChangeSetServiceOptions = Readonly<{
 	 * 執行的人；fetch 之後的自動同步沒有執行的人，是 undefined。丟出的錯誤只記 log。
 	 */
 	afterSync?: (projectId: string, changeSetId: string, actor: ProjectActor | undefined) => Promise<void>
+	/** 變更集在本機的 Git 資料刪掉時（merge、放棄之後）：在背景算的主張不再要（D499）。 */
+	afterRemoved?: (changeSetId: string) => void
 }>
 
 export type ChangeSetService = Readonly<{
@@ -1794,6 +1796,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	/** 刪掉變更集在本機的 Git 資料：worktree、ref、儲存引擎的狀態目錄。備份鏈的 ref 留給刪除遠端備份用。 */
 	async function removeGitData(projectId: string, id: string): Promise<void> {
+		options.afterRemoved?.(id)
 		await closeEngine(projectId, id)
 		const clone = layoutOf(projectId).clone
 		const worktree = worktreeOf(projectId, id)

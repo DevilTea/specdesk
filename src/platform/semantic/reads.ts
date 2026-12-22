@@ -17,7 +17,6 @@ import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from '.
 import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
 import { nounView, ruleDefinitionContents, rulePropertyContents, withClaimChecks, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
-import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
@@ -306,9 +305,8 @@ export function readNodeContentById(source: SemanticSource, id: string, options:
 export async function completeNodeRead<Read extends NodeRead>(read: Read): Promise<Omit<Read, 'unchecked'>> {
 	const { unchecked, ...rest } = read
 	if (!unchecked || !rest.view) return rest
-	const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
-	const definitions = await withClaimChecks(unchecked, rest.view.definitions ?? [], budget)
-	const properties = await withClaimChecks(unchecked, rest.view.properties ?? [], budget)
+	const definitions = await withClaimChecks(unchecked, rest.view.definitions ?? [])
+	const properties = await withClaimChecks(unchecked, rest.view.properties ?? [])
 	return { ...rest, view: { ...rest.view, ...(rest.view.definitions ? { definitions } : {}), ...(rest.view.properties ? { properties } : {}) } }
 }
 
