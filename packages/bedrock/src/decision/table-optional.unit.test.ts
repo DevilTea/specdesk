@@ -1,7 +1,7 @@
 import type { DecisionTable, DecisionTableAnalysis, DecisionTableCell, DecisionTableCondition, DecisionTableInputs, DecisionTableInputType, DecisionTableRegion, DecisionTableRule } from './table-types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { analyzeDecisionTable, assessDecisionTableMutants, compareDecisionTables, defineDecisionTable, matchDecisionTable } from './index'
+import { analyzeDecisionTable, assessDecisionTableMutants, compareDecisionTables, defineDecisionTable, generateDecisionTableMutants, matchDecisionTable } from './index'
 import { compiledTable } from './table'
 import { analyzeTable, DEFAULT_TABLE_LIMITS } from './table-analysis'
 
@@ -192,11 +192,17 @@ describe('optional columns (D498 (1))', () => {
 				const { result } = outcome(table, row)
 				return /^\d$/.test(result) ? [{ inputs: literals(row), outputs: { o: { type: 'integer' as const, value: result } } }] : []
 			})
+			const generated = generateDecisionTableMutants(handle)
+			if (!generated.success)
+				throw new Error(JSON.stringify(generated))
 			for (const given of [[], vectors]) {
 				const assessed = assessDecisionTableMutants(handle, given)
 				if (!assessed.success)
 					throw new Error(JSON.stringify(assessed))
-				for (const result of assessed.results) {
+				for (const [position, result] of assessed.results.entries()) {
+					const { table: mutated } = generated.mutants[position]!
+					expect(result.verdict === 'equivalent', `${JSON.stringify(result.mutant)} ${context}`)
+						.toBe(rows.every(row => outcome(table, row).result === outcome(mutated, row).result))
 					seen.add(result.verdict)
 					if (result.verdict === 'killed') {
 						expect(given.length)
@@ -225,6 +231,18 @@ describe('optional columns (D498 (1))', () => {
 			.toEqual([[1, 'decrease', 'survived'], [1, 'increase', 'survived']])
 		expect(assess([null, 2, 3]))
 			.toEqual([[1, 'decrease', 'killed'], [1, 'increase', 'killed']])
+	})
+
+	it('keeps the inputs without a value in the changed cell', () => {
+		// 改成 `gt 1` 沒有差別：同一格還有 `gte 0`。改過的那一格要留著「沒有值」，不然會以為沒有值時結果變了。
+		const table: DecisionTable = { inputs: { n: { type: 'integer', min: '0', max: '4', optional: true } }, outputs: { o: { type: 'integer' } }, hitPolicy: 'first', rules: [
+			{ id: 'a', when: { n: [{ absent: true }, { gte: '1' }, { gte: '0' }] }, then: { o: '1' } },
+			{ id: 'b', then: { o: '0' } },
+		] }
+		const result = assessDecisionTableMutants(define(table), [])
+		expect(result.success && result.results.filter(item => item.mutant.path.at(-2) === 1)
+			.map(item => item.verdict))
+			.toEqual(['equivalent', 'equivalent'])
 	})
 
 	it('asks what happens without a value, and keeps no value apart from false and zero', () => {

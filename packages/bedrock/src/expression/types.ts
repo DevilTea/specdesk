@@ -293,7 +293,12 @@ export type ExpressionDiagnosticCode
  */
 export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosticCode, 'error' | 'incomplete', SourcePath> {
 	related?: readonly SourcePath[]
+	/** `VALUE_ABSENT`：沒有給的是哪一個（{@link ExpressionAbsentSource}）；直接寫 `{ absent: true }` 時沒有。 */
+	absent?: ExpressionAbsentSource
 }
+
+/** 沒有值的來源（D498 (1)）：沒有給的名詞、list 的欄位，或自己寫了 `{ absent: true }` 的公式。 */
+export type ExpressionAbsentSource = { noun: string } | { list: string, field: string } | { formula: string }
 
 /**
  * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601

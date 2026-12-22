@@ -16,7 +16,7 @@ import type { NumberRange } from './ranges'
 import type { ExpressionDiagnostic, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { diagnostic, getCompiled } from './definition'
 import { followSteps, listType, scalarFields } from './lists'
-import { rangesOf } from './proof'
+import { rangesOf } from './ranges'
 import { isNumericType } from './time'
 
 /**

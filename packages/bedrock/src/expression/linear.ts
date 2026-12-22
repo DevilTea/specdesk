@@ -18,14 +18,14 @@ import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
 import type { NumberRange, RangeAnalysis } from './ranges'
 import type { ExpressionInputs, ExpressionInputScalar, ExpressionNode, ExpressionPredicate, ExpressionRoundingMode, ExpressionScalarType } from './types'
-import { canonicalDecimal, ceilUnits, floorUnits, fromUnits } from '../core/lattice'
+import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
 import { limitedMatcher } from './pattern'
-import { isNumericType, latticeOf, numericBound, numericLiteral, shownNumber, timeOf } from './time'
+import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
 
@@ -97,6 +97,10 @@ export interface Encoding {
 	readonly predicates: ReadonlyMap<string, EncodedPredicate>
 	/** 把一組解換回名詞的輸入；數值寫成正規的十進位字串（D369）。 */
 	readonly inputs: (model: readonly bigint[]) => ExpressionInputs
+	/**
+	 * 反過來：一組合法的輸入（有翻到的每個名詞）對應的名詞變數的值，用來核對限制有沒有排除它。沒有值的位置和 list 裡不存在的筆不限制；輔助變數不列。
+	 */
+	readonly known: (inputs: ExpressionInputs) => ReadonlyMap<number, bigint>
 }
 
 const TEN = 10n
@@ -517,7 +521,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return variable === undefined ? TRUE : inSet(variableLinear(variable))
 	}
 
-	/** 型別的任意一個值：一定沒有值的公式被引用時用，那裡的值沒有意義。 */
+	/**
+	 * 型別的某一個值：一定沒有值的公式被引用時用。那裡的值沒有意義，但要落在 `raw` 分析給它的值域裡：算到它的輔助變數用那個值域定界，放不進去時限制
+	 * 無解，什麼主張都會「證得出來」。
+	 */
 	function placeholder(type: ExpressionScalarType): Symbolic {
 		if (type.type === 'boolean')
 			return { kind: 'boolean', truth: FALSE }
@@ -527,7 +534,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return { kind: 'enum', cases: [{ when: TRUE, value: literalTexts[0] ?? others[0] ?? otherText() }] }
 		if (type.type === 'set')
 			return { kind: 'set', members: new Map() }
-		return { kind: 'number', linear: ZERO, scale: scaleOf(type) }
+		const scale = scaleOf(type)
+		const [min, max] = [numericBound(type, 'min'), numericBound(type, 'max')]
+		return { kind: 'number', linear: constantLinear(min !== undefined ? ceilUnits(min, scale) : max !== undefined ? floorUnits(max, scale) : 0n), scale }
 	}
 
 	/** 這一筆算不算：這一筆存在而且 `where` 成立，0 或 1。 */
@@ -699,10 +708,11 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				}
 			}
 			case 'coalesce': {
-				// 從最後一個往前合：前面有值就是它，否則是後面的結果；前面有值時後面的不求值。
+				// 從最後一個往前合：前面有值就是它，否則是後面的結果；前面有值時後面的不求值。每一步的值域是從這一個開始的那一段：整個 `coalesce` 的值域不包括
+				// 一定有值的運算元後面的那些，放不下它們的值。
 				const args = node.args.map((arg, index) => encodeNode(arg, [...path, 'args', index], slot))
-				return args.reduceRight((rest, arg) => ({
-					value: chosen(arg.present, arg.value, rest.value, node, path, slot),
+				return args.reduceRight((rest, arg, index) => ({
+					value: chosen(arg.present, arg.value, rest.value, { op: 'coalesce', args: node.args.slice(index) }, path, slot),
 					ok: allOf(arg.ok, anyOf(arg.present, rest.ok)),
 					present: anyOf(arg.present, rest.present),
 				}))
@@ -900,6 +910,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	}
 	if (textUse && others.length > MAX_TEXT_MARKERS && textUse.patterns.length + textUse.letters.length + Number(textUse.ordered) > 0)
 		throw new Unsupported('budget', [], `The proof relates the patterns, letter case or order of at most ${MAX_TEXT_MARKERS} texts; the nouns it reads have ${others.length}`)
+	// 沒有任何字面值，也沒有讀到 text 名詞時，文字只會來自一定沒有值的公式：給一個字面值當佔位的值，`foldCase` 的結果才有值可以放。
+	if (textUse && literalTexts.length + others.length === 0)
+		literalTexts.push('')
 	if (textUse) {
 		texts = textModel({ use: textUse, literals: literalTexts, markers: others, newMarker: otherText, fresh, constraints, matches: (pattern, value) => {
 			const result = matcher(pattern, value)
@@ -1048,11 +1061,71 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return shownNumber(timeOf(type), canonicalDecimal(fromUnits(value, scaleOf(type))))!
 	}
 
+	function known(inputs: ExpressionInputs): ReadonlyMap<number, bigint> {
+		const values = new Map<number, bigint>()
+		// 不是字面值的文字依序用一個標記，同樣的文字用同一個。純量的名詞照建變數的順序先配，第 k 個只會用到前 k 個標記（見 scalarVariable）。
+		const markers = new Map<string, string>()
+		const marked = (text: string): string => {
+			if (texts ? texts.literal(text) : literalTexts.includes(text))
+				return text
+			if (!markers.has(text))
+				markers.set(text, others[markers.size]!)
+			return markers.get(text)!
+		}
+		const put = (into: Map<number, bigint>, type: ExpressionScalarType, variable: number, value: ExpressionInputScalar): void => {
+			if (type.type === 'set')
+				type.values.forEach((item, index) => into.set(variable + index, (value as readonly string[]).includes(item) ? 1n : 0n))
+			else if (type.type === 'boolean')
+				into.set(variable, value === true ? 1n : 0n)
+			else if (type.type === 'enum')
+				into.set(variable, BigInt(type.values.indexOf(value as string)))
+			else if (type.type === 'text')
+				into.set(variable, BigInt((texts ? texts.valuesOf(type) : textValues(type)).indexOf(marked(value as string))))
+			else
+				into.set(variable, toUnits(secondsOf(timeOf(type), value as string)!, scaleOf(type))!)
+		}
+		for (const [name, { type, variable, given }] of scalars) {
+			const value = inputs[name] as ExpressionInputScalar | null
+			if (given !== undefined)
+				values.set(given, value === null ? 0n : 1n)
+			if (value !== null)
+				put(values, type, variable, value)
+		}
+		for (const [name, { fields, slots }] of lists) {
+			const rows = inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]
+			const { identity } = listType(definition, name)!
+			// 每個欄位的值先從 0 開始編號（集合有好幾個），照識別值的變數排好（{@link increasing}）之後才知道是哪一筆的變數。
+			const placed = rows.map(row => new Map(Object.keys(fields)
+				.map((field) => {
+					const cell = new Map<number, bigint>()
+					if (row[field] !== undefined)
+						put(cell, fields[field]!, 0, row[field])
+					return [field, cell] as const
+				})))
+			if (identity !== undefined) {
+				const bounds = slots.length > 0 ? variables[slots[0]!.variables[identity]!]! : {}
+				const direction = bounds.max === undefined || bounds.min !== undefined ? 1 : -1
+				const at = (entry: typeof placed[number]): bigint => entry.get(identity)!.get(0)!
+				placed.sort((a, b) => at(a) < at(b) ? -direction : direction)
+			}
+			for (const [index, slot] of slots.entries()) {
+				values.set(slot.present, index < placed.length ? 1n : 0n)
+				for (const [field, cell] of placed[index] ?? []) {
+					if (slot.given[field] !== undefined)
+						values.set(slot.given[field], cell.size === 0 ? 0n : 1n)
+					cell.forEach((value, offset) => values.set(slot.variables[field]! + offset, value))
+				}
+			}
+		}
+		return values
+	}
+
 	return {
 		variables,
 		constraints,
 		formulas,
 		predicates,
+		known,
 		inputs: (model) => {
 			const shown = texts ? texts.texts(model) : otherStrings
 			return Object.fromEntries([

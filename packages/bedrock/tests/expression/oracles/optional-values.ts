@@ -9,12 +9,18 @@ export type PlainInputs = Readonly<Record<string, Plain | readonly PlainRow[]>>
 
 /** 求不出值的原因，和 diagnostic code 相同；`formula` 是超出範圍或沒有值的公式。 */
 export class Failed extends Error {
-	constructor(readonly code: 'VALUE_ABSENT' | 'RESULT_OUT_OF_RANGE' | 'DISCARDED', readonly formula?: string) {
+	constructor(readonly code: 'VALUE_ABSENT' | 'DIVISION_BY_ZERO' | 'RESULT_OUT_OF_RANGE' | 'DISCARDED', readonly formula?: string) {
 		super(code)
 	}
 }
 
 type Field = ExpressionScalarType | { type: 'ref', list: string, optional?: true }
+
+/** 產生器只寫 JavaScript 的意思也相同的樣式。 */
+function fits(pattern: string, value: string): boolean {
+	return new RegExp(`^(?:${pattern})$`, 'u')
+		.test(value)
+}
 
 /** 值（不是沒有值）在不在型別裡。 */
 export function belongs(definition: ExpressionDefinition, type: Field, value: Exclude<Plain, null>): boolean {
@@ -27,7 +33,7 @@ export function belongs(definition: ExpressionDefinition, type: Field, value: Ex
 	if (type.type === 'enum')
 		return type.values.includes(value as string)
 	if (type.type === 'text')
-		return typeof value === 'string' && (type.maxLength === undefined || [...value].length <= type.maxLength)
+		return typeof value === 'string' && (type.maxLength === undefined || [...value].length <= type.maxLength) && (type.pattern === undefined || fits(type.pattern, value))
 	const { min, max } = type as { min?: string, max?: string }
 	return typeof value === 'number' && (min === undefined || value >= Number(min)) && (max === undefined || value <= Number(max))
 }
@@ -63,6 +69,20 @@ export interface Evaluated {
 	readonly predicate: (name: string) => boolean
 	readonly truth: (predicate: ExpressionPredicate, item?: Item) => boolean
 	readonly node: (node: ExpressionNode, item?: Item) => Plain
+}
+
+/** 好幾筆求不出值而且原因不同時，整個算哪一個（不看是哪一筆）：排在前面的先。 */
+const REASONS = ['VALUE_ABSENT', 'DIVISION_BY_ZERO', 'RESULT_OUT_OF_RANGE', 'DISCARDED'] as const
+/** 每一筆都求。 */
+function every<T>(items: readonly PlainRow[], each: (row: PlainRow) => T): T[] {
+	const results = items.map(row => attempt(() => each(row)))
+	const failures = results.filter(item => item instanceof Failed)
+	for (const reason of REASONS) {
+		const found = failures.find(item => item.code === reason)
+		if (found)
+			throw found
+	}
+	return results as T[]
 }
 
 /** 一組輸入上的求值；`next` 是第二組輸入（性質的 `run: "followUp"`）。 */
@@ -103,6 +123,17 @@ export function evaluator(definition: ExpressionDefinition, inputs: PlainInputs,
 				return (given(value.args[0], item) as number) + (given(value.args[1], item) as number)
 			case 'sub':
 				return (given(value.args[0], item) as number) - (given(value.args[1], item) as number)
+			case 'div': {
+				// 產生器只寫往 0 捨入成整數的除法。
+				const [a, b] = [given(value.args[0], item) as number, given(value.args[1], item) as number]
+				if (b === 0)
+					throw new Failed('DIVISION_BY_ZERO')
+				return Math.trunc(a / b) + 0
+			}
+			case 'foldCase':
+				// 產生器只有 ASCII 字母；抽樣和證明另外會找 `unicode` 換過會變長的字元。
+				return (given(value.arg, item) as string).replace(/[A-Z]/g, letter => letter.toLowerCase())
+					.replace(/[\u00DF\u0390]/g, letter => value.letters === 'ascii' ? letter : letter === '\u00DF' ? 'ss' : '\u03B9\u0308\u0301')
 			case 'max':
 				return Math.max(...value.args.map(arg => given(arg, item) as number))
 			case 'if':
@@ -117,14 +148,13 @@ export function evaluator(definition: ExpressionDefinition, inputs: PlainInputs,
 			}
 			case 'sum':
 				// 每一筆都求；`where` 成立才求 `of`。
-				return rows(value.list)
-					.reduce((total, row) => {
-						const entry = { row, list: value.list }
-						return value.where && !truth(value.where, entry) ? total : total + (given(value.of, entry) as number)
-					}, 0)
+				return every(rows(value.list), (row) => {
+					const entry = { row, list: value.list }
+					return value.where && !truth(value.where, entry) ? 0 : given(value.of, entry) as number
+				})
+					.reduce((total, item) => total + item, 0)
 			case 'count':
-				return rows((value as { list: string }).list)
-					.map(row => 'where' in value && value.where ? truth(value.where, { row, list: value.list }) : true)
+				return every(rows((value as { list: string }).list), row => 'where' in value && value.where ? truth(value.where, { row, list: value.list }) : true)
 					.filter(Boolean).length
 			default:
 				throw new Error(`the oracle does not know ${value.op}`)
@@ -150,13 +180,13 @@ export function evaluator(definition: ExpressionDefinition, inputs: PlainInputs,
 				return !truth(value.args[0], item)
 			case 'isPresent':
 				return node(value.args[0], item) !== null
+			case 'matches':
+				return fits(value.pattern, given(value.args[0], item) as string)
 			case 'forall':
-				return rows(value.list)
-					.map(row => truth(value.holds, { row, list: value.list }))
+				return every(rows(value.list), row => truth(value.holds, { row, list: value.list }))
 					.every(Boolean)
 			case 'exists':
-				return rows(value.list)
-					.map(row => truth(value.holds, { row, list: value.list }))
+				return every(rows(value.list), row => truth(value.holds, { row, list: value.list }))
 					.some(Boolean)
 			case 'in': {
 				const left = given(value.args[0], item)
@@ -245,7 +275,7 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 				second[noun] = place(type, first.node(entry as ExpressionNode))
 				continue
 			}
-			second[noun] = (inputs[noun] as readonly PlainRow[]).map((row) => {
+			second[noun] = every(inputs[noun] as readonly PlainRow[], (row) => {
 				const changed: Record<string, Plain> = { ...row }
 				for (const [field, expression] of Object.entries((entry as ExpressionListMap).set))
 					changed[field] = place(type.fields[field]!, first.node(expression, { row, list: noun }))
@@ -314,18 +344,27 @@ export function randomOf(seed: number): Random {
 
 type Kind = 'integer' | 'boolean' | 'enum' | 'text'
 const ENUM = ['p', 'q', 'r']
-const TEXTS = ['', 'a', 'b', 'ab', 'abc']
+const TEXTS = ['', 'a', 'b', 'ab', 'abc', 'A']
+/** 每一個都放得進 `TEXTS` 的某個長度不超過 1 的值。 */
+const PATTERNS = ['a*', '[ab]*', '[A-Z]?']
 
 function typeOf(kind: Kind, optional: boolean, random: Random): ExpressionScalarType {
+	// 整數的範圍有時候不包括 0，也不和別的範圍重疊：值域放錯時才看得出來。
+	const from = random.chance(70) ? 0 : random.pick([4, 9, -7])
 	const own: ExpressionScalarType = kind === 'integer'
-		? { type: 'integer', min: '0', max: String(1 + random.int(3)) }
-		: kind === 'boolean' ? { type: 'boolean' } : kind === 'enum' ? { type: 'enum', values: ENUM } : { type: 'text', ...(random.chance(50) ? { maxLength: 1 + random.int(2) } : {}) }
+		? { type: 'integer', min: String(from), max: String(from + 1 + random.int(3)) }
+		: kind === 'boolean' ? { type: 'boolean' } : kind === 'enum' ? { type: 'enum', values: ENUM } : { type: 'text', ...(random.chance(50) ? { maxLength: 1 + random.int(2) } : {}), ...(random.chance(20) ? { pattern: random.pick(PATTERNS) } : {}) }
 	return optional ? { ...own, optional: true } : own
 }
 
-/** 一份隨機的定義，型別檢查一定通過；`list` 沒有給時不用清單。 */
+/**
+ * 一份隨機的定義，型別檢查一定通過；`list` 沒有給時不用清單。有時候有一個一定沒有值的公式 `n`；它是 text 時，名詞和字面值有時候都沒有文字，文字只會
+ * 從它來。
+ */
 export function randomDefinition(random: Random): ExpressionDefinition {
-	const kinds: readonly Kind[] = ['integer', 'boolean', 'enum', 'text']
+	const missing = random.chance(35) ? random.pick(['integer', 'integer', 'text', 'boolean', 'enum'] as const) : undefined
+	const bare = missing === 'text' && random.chance(60)
+	const kinds: readonly Kind[] = bare ? ['integer', 'boolean', 'enum'] : ['integer', 'boolean', 'enum', 'text']
 	const scalars: Record<string, Kind> = {}
 	const nouns: Record<string, { type: ExpressionDefinition['nouns'][string]['type'] }> = {}
 	for (const name of ['x', 'y', 'z', 'w'].slice(0, 1 + random.int(4))) {
@@ -348,7 +387,7 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 
 	const literal = (kind: Kind): ExpressionNode => kind === 'integer'
 		? { literal: { type: 'integer', value: String(random.int(4)) } }
-		: kind === 'boolean' ? { literal: { type: 'boolean', value: random.chance(50) } } : kind === 'enum' ? { literal: { type: 'enum', value: random.pick(ENUM) } } : { literal: { type: 'text', value: random.pick(TEXTS) } }
+		: kind === 'boolean' ? { literal: { type: 'boolean', value: random.chance(50) } } : kind === 'enum' ? { literal: { type: 'enum', value: random.pick(ENUM) } } : bare ? { formula: 'n' } : { literal: { type: 'text', value: random.pick(TEXTS) } }
 	/** 直接讀得到的這一種值；`list` 是目前的一筆所在的清單，`run` 是第二組輸入。 */
 	const sources = (kind: Kind, list: string | undefined, run: boolean): ExpressionNode[] => {
 		const of = (names: Readonly<Record<string, Kind>>): string[] => Object.keys(names)
@@ -372,11 +411,15 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 		const inner = (): ExpressionNode => node(kind, depth - 1, list, run)
 		const roll = random.int(kind === 'integer' ? 8 : 4)
 		if (roll === 0)
-			return { op: 'coalesce', args: random.chance(20) ? [{ absent: true }, inner()] : [inner(), inner()] }
+			return { op: 'coalesce', args: [...(random.chance(20) ? [{ absent: true } as const] : [inner()]), ...Array.from({ length: 1 + random.int(3) }, inner)] }
 		if (roll <= 2)
 			return { op: 'if', condition: truth(depth - 1, list, run), then: inner(), else: random.chance(35) ? { absent: true } : inner() }
+		if (kind === 'text' && random.chance(40))
+			return { op: 'foldCase', arg: inner(), letters: random.pick(['ascii', 'unicode']) }
 		if (kind !== 'integer' || roll === 3)
 			return inner()
+		if (random.chance(15))
+			return { op: 'div', args: [inner(), random.chance(70) ? literal('integer') : inner()], scale: 0, rounding: 'down' }
 		if (roll <= 5)
 			return { op: random.pick(['add', 'sub'] as const), args: [inner(), inner()] }
 		if (roll === 6 || list !== undefined || !lists.rows)
@@ -388,13 +431,15 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 	function truth(depth: number, list: string | undefined, run = false): ExpressionPredicate {
 		const roll = random.int(depth <= 0 ? 4 : 9)
 		if (roll <= 1) {
-			const kind = random.pick(kinds)
+			const kind = random.pick([...kinds, ...(missing ? [missing] : [])])
 			const found = sources(kind, list, run)
 			return { op: 'isPresent', args: [found.length > 0 ? random.pick(found) : node(kind, depth, list, run)] }
 		}
 		if (roll <= 3) {
 			const kind = random.pick(['integer', 'integer', 'enum', 'text', 'boolean'] as const)
-			const op = kind === 'integer' ? random.pick(['eq', 'neq', 'lt', 'gte'] as const) : random.pick(['eq', 'neq'] as const)
+			if (kind === 'text' && random.chance(30))
+				return { op: 'matches', args: [node(kind, depth - 1, list, run)], pattern: random.pick(PATTERNS) }
+			const op = kind === 'integer' || (kind === 'text' && random.chance(30)) ? random.pick(['eq', 'neq', 'lt', 'gte'] as const) : random.pick(['eq', 'neq'] as const)
 			return { op, args: [node(kind, depth - 1, list, run), node(kind, depth - 1, list, run)] }
 		}
 		if (roll <= 6)
@@ -407,6 +452,10 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 		if (list === undefined && lists.rows)
 			return { op: random.pick(['forall', 'exists'] as const), list: 'rows', holds: truth(1, 'rows', run) }
 		return { op: 'in', args: [node('integer', 0, list, run), [literal('integer'), node('integer', 0, list, run)]] }
+	}
+	if (missing) {
+		formulas.n = { type: typeOf(missing, true, random), expression: random.chance(60) ? { absent: true } : { op: 'if', condition: { op: 'lt', args: [node('integer', 0, undefined), node('integer', 0, undefined)] }, then: { absent: true }, else: { absent: true } } }
+		known.n = missing
 	}
 	for (const name of ['f', 'g'].slice(0, 1 + random.int(2))) {
 		const kind = random.pick(['integer', 'integer', 'boolean', 'enum', 'text'] as const)
@@ -444,8 +493,9 @@ export function randomInputs(definition: ExpressionDefinition, random: Random): 
 		if (type.type === 'enum')
 			return random.pick(type.values)
 		if (type.type === 'text')
-			return random.pick([...TEXTS, 'z', 'ba'].filter(text => type.maxLength === undefined || text.length <= type.maxLength))
-		return random.int(Number((type as { max: string }).max) + 1)
+			return random.pick([...TEXTS, 'z', 'ba'].filter(text => (type.maxLength === undefined || text.length <= type.maxLength) && (type.pattern === undefined || fits(type.pattern, text))))
+		const { min, max } = type as { min: string, max: string }
+		return Number(min) + random.int(Number(max) - Number(min) + 1)
 	}
 	return Object.fromEntries(Object.entries(definition.nouns)
 		.map(([name, { type }]) => {

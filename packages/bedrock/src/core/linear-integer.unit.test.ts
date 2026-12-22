@@ -1,7 +1,7 @@
 import type { IntegerBudget, IntegerVariable, Linear, LinearFormula } from './linear-integer'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, lessOrEqual, lessThan, negate, scaleLinear, solveIntegerFormula, TRUE, variableLinear } from './linear-integer'
+import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, lessOrEqual, lessThan, negate, satisfiableWith, scaleLinear, solveIntegerFormula, TRUE, variableLinear } from './linear-integer'
 
 // 整數線性公式的判定程序（D345 第 2 點）：小值域上和暴力列舉比較，解一定要真的滿足公式。
 const budget: IntegerBudget = { nodes: 10_000, cases: 10_000, work: 10_000_000 }
@@ -344,6 +344,45 @@ describe('solveIntegerFormula', () => {
 			.toBeGreaterThan(40)
 		expect(seen.unknown)
 			.toBeLessThan(20)
+	})
+
+	it('agrees with enumeration once some variables are known', () => {
+		const seen = { sat: 0, unsat: 0, unknown: 0 }
+		fc.assert(fc.property(boxes.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length), fc.tuple(...variables.map(({ min, max }) => fc.option(fc.bigInt({ min: min! - 1n, max: max! + 1n }), { nil: undefined }))))), ([variables, formula, values]) => {
+			const known = new Map(values.flatMap((value, index) => value === undefined ? [] : [[index, value] as const]))
+			const fixed = variables.map((bounds, index): IntegerVariable => {
+				const value = known.get(index)
+				// 已知的值超出變數的界時無解：界是空的。
+				return value === undefined ? bounds : { min: value > bounds.min! ? value : bounds.min!, max: value < bounds.max! ? value : bounds.max! }
+			})
+			const status = satisfiableWith(variables, formula, known, budget)
+			seen[status]++
+			expect(status)
+				.toBe(fixed.every(({ min, max }) => min! <= max!) && satisfiable(fixed, formula) ? 'sat' : 'unsat')
+		}), { numRuns: 1_000, seed: 20261222 })
+		expect(Math.min(seen.sat, seen.unsat))
+			.toBeGreaterThan(100)
+	})
+
+	it('works out the other variables from the known ones without searching', () => {
+		// z = 3x + y，w 是 z 除以 2 往下取整，u 是 w 和 5 比較小的那個：知道 x、y 之後一路算得出來，不用解任何放鬆問題。
+		const [z, w, u] = [variableLinear(2), variableLinear(3), variableLinear(4)]
+		const formula = allOf(
+			equalTo(z, addLinear(scaleLinear(x, 3n), y)),
+			lessOrEqual(scaleLinear(w, 2n), z),
+			lessThan(z, addLinear(scaleLinear(w, 2n), of(2n))),
+			lessOrEqual(u, w),
+			lessOrEqual(u, of(5n)),
+			anyOf(equalTo(u, w), equalTo(u, of(5n))),
+		)
+		const variables = Array.from({ length: 5 }, () => ({}))
+		// 剩下的公式是真：只花一個節點確認。
+		expect(satisfiableWith(variables, formula, new Map([[0, 4n], [1, 1n]]), { nodes: 1, cases: 0, work: 0 }))
+			.toBe('sat')
+		expect(satisfiableWith(variables, allOf(formula, lessThan(u, of(5n))), new Map([[0, 4n], [1, 1n]]), { nodes: 0, cases: 0, work: 0 }))
+			.toBe('unsat')
+		expect(satisfiableWith(variables, formula, new Map([[0, 4n]]), { nodes: 0, cases: 0, work: 0 }))
+			.toBe('unknown')
 	})
 
 	it('gives the same answer for the same input', () => {

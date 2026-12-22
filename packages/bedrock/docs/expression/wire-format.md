@@ -51,6 +51,7 @@
 - 直接拿沒有的值來算、來比是求不出值（`VALUE_ABSENT`），不當成不成立，也不當成 0。先用 `isPresent` 問有沒有，或用 `coalesce` 給替代的值。
 - `optional` 只能是 `true`，不是的話就不寫。識別欄位一定有值，list 名詞也不能寫 `optional`（都是 `SHAPE_INVALID`）。
 - 沒有寫 `optional` 的公式算出來沒有值時也是 `VALUE_ABSENT`。
+- `VALUE_ABSENT` 的 diagnostic 另外有 `absent`，寫出沒有值的是哪一個：`{ "noun" }`、`{ "list", "field" }`，或自己寫了 `{ "absent": true }` 的公式 `{ "formula" }`。值經過公式、`if`、`coalesce`（全部沒有值時取第一個）時是原本沒有給的那個名詞或欄位。
 
 ### 識別欄位和 ref
 
@@ -116,7 +117,7 @@
 | `{ "op": "unionOver" \| "intersectOver", "list": "<list 名詞>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
 
 - 兩種 `count` 由形狀分辨：有 `arg` 是集合的，有 `list` 是 list 的。
-- 逐筆求值的地方：`sum` 的 `of`、`where`，list 的 `count` 的 `where`，`unionOver`、`intersectOver` 的 `of`，`forall`、`exists` 的 `holds`，以及性質的 `map`。每一筆都求，不提早停：任何一筆求不出值時整個求不出值，所以結果不隨筆的順序改變；先用 `where` 篩掉沒有值的就求得出。這幾個運算不能放在另一個逐筆求值的地方裡（`NESTED_SUM`，D487 (2)），裡面也不能引用具名的 Predicate（`FIELD_OUTSIDE_LIST`）；每一筆只讀自己的欄位和沿 ref 讀到的欄位。
+- 逐筆求值的地方：`sum` 的 `of`、`where`，list 的 `count` 的 `where`，`unionOver`、`intersectOver` 的 `of`，`forall`、`exists` 的 `holds`，以及性質的 `map`。每一筆都求，不提早停：任何一筆求不出值時整個求不出值，所以結果不隨筆的順序改變。好幾筆因為不同的原因求不出值時，原因依序取 `VALUE_ABSENT`、`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`（超過求值的上限時停在那裡）；`map` 有一筆求不出值時整個性質求不出值，不管別筆有沒有超出範圍。先用 `where` 篩掉沒有值的就求得出。這幾個運算不能放在另一個逐筆求值的地方裡（`NESTED_SUM`，D487 (2)），裡面也不能引用具名的 Predicate（`FIELD_OUTSIDE_LIST`）；每一筆只讀自己的欄位和沿 ref 讀到的欄位。
 - 沿 ref 讀（D467 (3)）：`{ "field": "view", "follow": ["app", "designSystem"] }` 讀這一筆的 `view`（ref）指到的那一筆的 `app`（ref）指到的那一筆的 `designSystem`。`field` 和 `follow` 除了最後一個都要是 ref 欄位（否則是 `TYPE_MISMATCH`），每一個都要是那個 list 的欄位（否則是 `UNKNOWN_FIELD`）。經過的 list 也是這個公式或 Predicate 要的輸入（記在依賴圖裡）。經過的 ref 沒有值時是 `VALUE_ABSENT`。
 
 - `rounding` 是 `half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。

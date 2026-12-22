@@ -4,7 +4,7 @@ import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
@@ -21,9 +21,10 @@ type Value
 		| { kind: 'text', value: string }
 		/** enum 值的集合（D466）。 */
 		| { kind: 'set', value: ReadonlySet<string> }
-		/** 沒有值（D498 (1)）。 */
-		| { kind: 'absent' }
+		/** 沒有值（D498 (1)）；`from` 是沒有給的名詞或欄位。 */
+		| { kind: 'absent', from?: ExpressionAbsentSource }
 type Given = Exclude<Value, { kind: 'absent' }>
+type Absent = Extract<Value, { kind: 'absent' }>
 /** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。 */
 interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string }
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
@@ -136,7 +137,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 		if (noun.type.type !== 'list') {
 			// `optional` 的名詞沒有值時寫 null（D498 (1)）。
 			if (value === null && noun.type.optional) {
-				inputs.set(name, NO_VALUE)
+				inputs.set(name, { kind: 'absent', from: { noun: name } })
 				continue
 			}
 			const read = scalarInput(value, noun.type as ExpressionScalarType, [name], compiled.limits.maxDigits, budget)
@@ -169,7 +170,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 			}
 			for (const [field, type] of Object.entries(listType.fields)) {
 				if (!Object.hasOwn(entry, field) && type.optional) {
-					fields[field] = NO_VALUE
+					fields[field] = { kind: 'absent', from: { list: name, field } }
 					continue
 				}
 				if (!Object.hasOwn(entry, field)) {
@@ -248,15 +249,15 @@ function number(value: Value): Extract<Value, { kind: 'number' }> {
 }
 
 /** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
-function absent(path: SourcePath): Failure {
-	return new Failure(diagnostic('VALUE_ABSENT', path, 'There is no value here; ask with isPresent first, or give a value to use instead with coalesce'))
+function absent(path: SourcePath, value: Absent, message = 'There is no value here; ask with isPresent first, or give a value to use instead with coalesce'): Failure {
+	return new Failure({ ...diagnostic('VALUE_ABSENT', path, message), ...(value.from ? { absent: value.from } : {}) })
 }
 
 /** 運算元的值：拿來算、拿來比，所以一定要有值。 */
 function operand(node: ExpressionNode, path: SourcePath, state: Evaluator, item?: Item): Given {
 	const value = evaluateNode(node, path, state, item)
 	if (value.kind === 'absent')
-		throw absent(path)
+		throw absent(path, value)
 	return value
 }
 
@@ -327,12 +328,14 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			return best!
 		}
 		case 'coalesce': {
+			let missing: Absent | undefined
 			for (const [index, arg] of node.args.entries()) {
 				const value = evaluateNode(arg, [...path, 'args', index], state, item)
 				if (value.kind !== 'absent')
 					return value
+				missing ??= value.from && value
 			}
-			return NO_VALUE
+			return missing ?? NO_VALUE
 		}
 		case 'if': {
 			const branch = evaluatePredicate(node.condition, [...path, 'condition'], state, item) ? 'then' : 'else'
@@ -341,13 +344,13 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			return evaluateNode(node[branch], [...path, branch], state, item)
 		}
 		case 'sum': {
-			const items = state.inputs.get(node.list) as readonly Item[]
+			const values = eachItem(state.inputs.get(node.list) as readonly Item[], entry => node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry)
+				? undefined
+				: number(operand(node.of, [...path, 'of'], state, entry)))
 			let total: Extract<Value, { kind: 'number' }> | undefined
-			for (const entry of items) {
-				if (node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry))
-					continue
-				const value = number(operand(node.of, [...path, 'of'], state, entry))
-				total = total ? { ...total, value: bounded(add(total.value, value.value), path, state) } : value
+			for (const value of values) {
+				if (value)
+					total = total ? { ...total, value: bounded(add(total.value, value.value), path, state) } : value
 			}
 			// 空的總和是 0。
 			return total ?? { kind: 'number', value: { n: 0n, scale: 0 } }
@@ -370,12 +373,13 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			if ('arg' in node)
 				return { kind: 'number', value: { n: BigInt(members(operand(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
 			const where = node.where
-			const matched = where ? eachItem(state, node.list, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : state.inputs.get(node.list) as readonly Item[]
+			const items = state.inputs.get(node.list) as readonly Item[]
+			const matched = where ? eachItem(items, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : items
 			return { kind: 'number', value: { n: BigInt(matched.filter(Boolean).length), scale: 0 } }
 		}
 		case 'unionOver':
 		case 'intersectOver': {
-			const sets = eachItem(state, node.list, entry => members(operand(node.of, [...path, 'of'], state, entry)))
+			const sets = eachItem(state.inputs.get(node.list) as readonly Item[], entry => members(operand(node.of, [...path, 'of'], state, entry)))
 			// 空的 list：聯集是空集合，交集是集合可以放的全部值（D466；和 `forall` 一樣，沒有一筆排除任何值）。
 			let values: ReadonlySet<string> = node.op === 'unionOver' ? new Set() : new Set(state.compiled.universes.get(JSON.stringify(path)))
 			for (const set of sets)
@@ -386,9 +390,31 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 	}
 }
 
-/** 對 list 的每一筆求值（全部都求，不提早停：任何一筆求不出值時整個求不出值，和 `sum` 相同）。 */
-function eachItem<T>(state: Evaluator, list: string, each: (item: Item) => T): readonly T[] {
-	return (state.inputs.get(list) as readonly Item[]).map(each)
+/** 好幾筆求不出值而且原因不同時，整個算哪一個：排在前面的先。 */
+const FAILURE_ORDER: readonly string[] = ['VALUE_ABSENT', 'DIVISION_BY_ZERO', 'RESULT_OUT_OF_RANGE']
+
+/**
+ * 對 list 的每一筆求值（全部都求，不提早停：任何一筆求不出值時整個求不出值）。結果和原因都不隨清單的順序改變：好幾筆求不出值時照 {@link FAILURE_ORDER}，同一種原因取
+ * 位置排在前面的。超過上限時沒有辦法再往下求，直接停。
+ */
+function eachItem<T>(items: readonly Item[], each: (item: Item) => T): readonly T[] {
+	const results: T[] = []
+	let failed: { readonly failure: Failure, readonly key: string } | undefined
+	for (const item of items) {
+		try {
+			results.push(each(item))
+		}
+		catch (error) {
+			if (!(error instanceof Failure) || error.diagnostic.code === 'EVALUATION_LIMIT')
+				throw error
+			const key = `${FAILURE_ORDER.indexOf(error.diagnostic.code)} ${JSON.stringify([error.diagnostic.path, error.diagnostic.absent ?? null])}`
+			if (!failed || key < failed.key)
+				failed = { failure: error, key }
+		}
+	}
+	if (failed)
+		throw failed.failure
+	return results
 }
 
 /** `{ field, follow }` 的值：這一筆的欄位，有 `follow` 時沿 ref 一步步換成對方那一筆的欄位（D467 (3)）；經過的 ref 沒有值時求不出值。 */
@@ -400,7 +426,7 @@ function followed(node: { readonly field: string, readonly follow?: readonly str
 	for (const next of node.follow ?? []) {
 		// 沿著沒有值的 ref 讀不到任何一筆。
 		if (value.kind === 'absent')
-			throw absent(path)
+			throw absent(path, value)
 		const target = (listType(state.compiled.definition, type)!.fields[field] as { list: string }).list
 		current = itemWith(state.inputs.get(target) as readonly Item[], listType(state.compiled.definition, target)!.identity!, valueKey(value))
 		value = current.values[next]!
@@ -456,7 +482,7 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 		case 'forall':
 		case 'exists': {
 			// 每一筆都求（D487 (2) 不巢狀，所以 `item` 一定是 undefined）；空的 list 時 `forall` 成立、`exists` 不成立。
-			const results = eachItem(state, predicate.list, entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
+			const results = eachItem(state.inputs.get(predicate.list) as readonly Item[], entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
 			return predicate.op === 'forall' ? results.every(Boolean) : results.some(Boolean)
 		}
 		default: {
@@ -524,11 +550,13 @@ function formulaValue(name: string, state: Evaluator): Value {
 		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type as ExpressionScalarType
 		if (value.kind === 'absent' && !type.optional)
-			throw new Failure(diagnostic('VALUE_ABSENT', ['formulas', name], `${name} has no value; declare it optional, or give a value with coalesce`))
+			throw absent(['formulas', name], value, `${name} has no value; declare it optional, or give a value with coalesce`)
 		if (value.kind !== 'absent' && !withinType(value, type, ['formulas', name], state))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value, type)))
-		state.formulas.set(name, value)
-		return value
+		// 沒有值的公式：來源是沒有給的名詞或欄位；自己寫了 `{ absent: true }` 的是這個公式。
+		const result: Value = value.kind === 'absent' && !value.from ? { kind: 'absent', from: { formula: name } } : value
+		state.formulas.set(name, result)
+		return result
 	}
 	catch (error) {
 		if (error instanceof Failure)
@@ -602,6 +630,11 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
+	return evaluateCompiled(compiled, inputs, request)
+}
+
+/** 內部用：{@link evaluateExpression}，直接給編譯結果（證明層改寫出來的定義沒有 handle）。 */
+export function evaluateCompiled(compiled: CompiledExpression, inputs: unknown, request: ExpressionEvaluationRequest = {}): ExpressionEvaluationResult {
 	const formulas = request.formulas ?? Object.keys(compiled.definition.formulas ?? {})
 	const predicates = request.predicates ?? Object.keys(compiled.definition.predicates ?? {})
 	const unknown = [
@@ -720,7 +753,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 			if (value.kind !== 'absent')
 				return withinType(value, type, at, source)
 			if (!optional)
-				throw absent(at)
+				throw absent(at, value)
 			return true
 		}
 		const outside = (at: SourcePath): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, 'The follow-up value is outside the range of its type') })
@@ -731,22 +764,25 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				const value = evaluateNode(entry as ExpressionNode, at, source)
 				if (!kept(value, type as ExpressionScalarType, type.optional === true, at))
 					return outside(at)
-				next.set(noun, value)
+				next.set(noun, value.kind === 'absent' ? { kind: 'absent', from: { noun } } : value)
 				continue
 			}
 			const set = Object.entries((entry as { set: Readonly<Record<string, ExpressionNode>> }).set)
-			const items: Item[] = []
-			for (const item of read.get(noun) as readonly Item[]) {
+			// 有一筆求不出值時整個求不出值，不管別筆有沒有放不進範圍的：先遇到哪一筆不影響結果。
+			const items = eachItem(read.get(noun) as readonly Item[], (item): Item | SourcePath => {
 				const values = { ...item.values }
 				for (const [field, expression] of set) {
 					const value = evaluateNode(expression, [...at, 'set', field], source, item)
 					if (!kept(value, fieldScalar(compiled.definition, type.fields[field]!), type.fields[field]!.optional === true, [...at, 'set', field]))
-						return outside([...at, item.index, field])
-					values[field] = value
+						return [...at, item.index, field]
+					values[field] = value.kind === 'absent' ? { kind: 'absent', from: { list: noun, field } } : value
 				}
-				items.push({ values, index: item.index, list: noun })
-			}
-			next.set(noun, items)
+				return { values, index: item.index, list: noun }
+			})
+			const misfit = items.find((item): item is SourcePath => Array.isArray(item))
+			if (misfit)
+				return outside(misfit)
+			next.set(noun, items as readonly Item[])
 		}
 		second = next
 		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。

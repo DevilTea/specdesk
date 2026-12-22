@@ -67,6 +67,13 @@ export function getCompiled(handle: unknown): CompiledExpression | undefined {
 	return handles.get(handle as ValidatedExpressionDefinition)
 }
 
+/** 內部用：編譯結果（作者寫的，或改寫出來的）的 handle。 */
+export function handleOf(compiled: CompiledExpression): ValidatedExpressionDefinition {
+	const handle = Object.freeze({ definition: compiled.definition }) as unknown as ValidatedExpressionDefinition
+	handles.set(handle, compiled)
+	return handle
+}
+
 export { diagnostic }
 
 interface Context {
@@ -920,9 +927,7 @@ export function defineExpression(input: unknown, options: { limits?: Partial<Exp
 	const compiled = compileExpression(definition, limits)
 	if (!('order' in compiled))
 		return { valid: false, diagnostics: compiled }
-	const handle = Object.freeze({ definition }) as unknown as ValidatedExpressionDefinition
-	handles.set(handle, compiled)
-	return { valid: true, data: handle, diagnostics: [] }
+	return { valid: true, data: handleOf(compiled), diagnostics: [] }
 }
 
 /** 名詞、公式和 Predicate 的依賴圖（定義時就算好）。 */

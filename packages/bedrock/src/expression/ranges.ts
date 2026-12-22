@@ -548,8 +548,10 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		const type = formula.type as ExpressionScalarType
 		const analyzed = analyzeNode(formula.expression, undefined)
 		const { mayBeAbsent, mayBePresent } = presence(analyzed)
-		// 一定沒有值的公式：引用它的地方要知道是哪一種值，給宣告的範圍。
-		const body = analyzed.range.kind === 'none' ? typeRange(type) : analyzed.range
+		// 一定沒有值的公式：引用它的地方要知道是哪一種值，給宣告的範圍。`raw` 的 text 不給長度和樣式：線性編碼裡佔位的文字（linear.ts 的 `placeholder`）
+		// 不一定符合，值域說一定符合時，用到它的輔助變數會放不進去。
+		const declaredRange = mode === 'raw' && type.type === 'text' ? { kind: 'text' } as const : typeRange(type)
+		const body = analyzed.range.kind === 'none' ? declaredRange : analyzed.range
 		let within = true
 		let value = body
 		// text 的公式超過宣告的 `maxLength` 或不符合 `pattern` 時求值失敗：值域看得出一定放得進才算在範圍裡。
@@ -574,4 +576,12 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		formulas.set(name, { body, value, within, mayFail: analyzed.mayFail || !within || (mayBeAbsent && !type.optional), mayBeAbsent: mayBeAbsent && type.optional === true, mayBePresent })
 	}
 	return { formulas, predicates, node: (node, list) => analyzeNode(node, list).range, analyzed: analyzeNode, truth: analyzePredicate }
+}
+
+const analyses = new WeakMap<CompiledExpression, { raw?: RangeAnalysis, refined?: RangeAnalysis }>()
+/** 一份定義的區間分析，同一份只算一次。 */
+export function rangesOf(compiled: CompiledExpression, mode: 'raw' | 'refined'): RangeAnalysis {
+	const cached = analyses.get(compiled) ?? {}
+	analyses.set(compiled, cached)
+	return cached[mode] ??= analyzeRanges(compiled, mode)
 }

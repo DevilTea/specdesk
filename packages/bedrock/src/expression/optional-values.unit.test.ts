@@ -1,9 +1,10 @@
-import type { PlainInputs } from '../../tests/expression/oracles/optional-values'
+import type { PlainInputs, PlainRow } from '../../tests/expression/oracles/optional-values'
 import type { ExpressionClaim, ExpressionDefinition, ExpressionNode, ExpressionPredicate } from './index'
 import Ajv from 'ajv/dist/2020'
 import { describe, expect, it } from 'vitest'
 import { attempt, evaluator, Failed, fromInputs, legal, outcomeOf, propertyOutcome, randomDefinition, randomInputs, randomOf, toInputs } from '../../tests/expression/oracles/optional-values'
 import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, defineExpression, evaluateExpression, evaluateExpressionProperty, expressionValueSchema, findExpressionBoundaryInputs, generateExpressionMutants, getExpressionComparisons, proveExpression, sampleExpression } from './index'
+import { AUDIT_FAILED } from './proof-audit'
 
 // 沒有的值（D498 (1)；設計 research/logic-extension.md §2.3、§17.2）：直接拿來算是求不出值（`VALUE_ABSENT`），不默默當成不成立或通過；`isPresent` 問有沒有，
 // `coalesce` 給替代的值；逐筆的運算每一筆都求，結果不隨清單的順序改變。
@@ -193,6 +194,43 @@ describe('optional types and absent values: evaluation (D498 (1))', () => {
 			.toBe(true)
 	})
 
+	it('reports the same reason in every order when items fail for different reasons (17.2)', () => {
+		const quotient: ExpressionNode = { op: 'div', args: [integer(6), field('m')], scale: 0, rounding: 'down' }
+		const handle = define({
+			nouns: { rows: { type: { type: 'list', fields: { n: { type: 'integer', min: '0', max: '3', optional: true }, m: { type: 'integer', min: '0', max: '3' } } } } },
+			formulas: { total: { type: { type: 'integer' }, expression: { op: 'sum', list: 'rows', of: { op: 'add', args: [field('n'), quotient] } } } },
+			predicates: { every: { predicate: { op: 'forall', list: 'rows', holds: compared('gt', field('n'), quotient) } } },
+			properties: {
+				raised: { followUp: { rows: { op: 'map', set: { m: { op: 'add', args: [field('n'), integer(1)] } } } }, holds: compared('eq', integer(1), integer(1)) },
+				divided: { followUp: { rows: { op: 'map', set: { m: { op: 'add', args: [field('n'), quotient] } } } }, holds: compared('eq', integer(1), integer(1)) },
+			},
+		})
+		// 一筆沒有 `n`；一筆的 `m` 是 0；一筆加一之後超過 3。
+		const rows = [{ m: '1' }, { n: '3', m: '0' }, { n: '3', m: '3' }]
+		for (const order of [[0, 1], [1, 0], [0, 1, 2], [2, 1, 0], [1, 2, 0]]) {
+			const inputs = { rows: order.map(index => rows[index]) }
+			expect(evaluateExpression(handle, inputs), String(order))
+				.toMatchObject({ formulas: { total: { diagnostic: { code: 'VALUE_ABSENT' } } }, predicates: { every: { diagnostic: { code: 'VALUE_ABSENT' } } } })
+			// 有一筆求不出值就是求不出值，不管別筆超出範圍的先不先遇到。
+			for (const property of ['raised', 'divided']) {
+				expect(evaluateExpressionProperty(handle, property, inputs), `${property} ${order}`)
+					.toMatchObject({ success: true, outcome: 'failed', diagnostic: { code: 'VALUE_ABSENT' } })
+			}
+		}
+		for (const order of [[1, 2], [2, 1]]) {
+			expect(evaluateExpressionProperty(handle, 'divided', { rows: order.map(index => rows[index]) }), String(order))
+				.toMatchObject({ outcome: 'failed', diagnostic: { code: 'DIVISION_BY_ZERO' } })
+			expect(evaluateExpressionProperty(handle, 'raised', { rows: order.map(index => rows[index]) }), String(order))
+				.toMatchObject({ outcome: 'discarded' })
+		}
+		// 超過求值的上限不能再往下求：不管先後都是超過上限。
+		const limited = defineExpression({ nouns: { rows: { type: { type: 'list', fields: { n: { type: 'integer', optional: true } } } } }, formulas: { s: { type: { type: 'integer' }, expression: { op: 'sum', list: 'rows', of: { op: 'mul', args: [field('n'), field('n')] } } } } }, { limits: { maxDigits: 4 } })
+		for (const list of [[{}, { n: '1000' }], [{ n: '1000' }, {}]]) {
+			expect(limited.valid && evaluateExpression(limited.data, { rows: list }))
+				.toMatchObject({ formulas: { s: { diagnostic: { code: 'EVALUATION_LIMIT' } } } })
+		}
+	})
+
 	it('treats a follow-up that leaves out a required value as no answer, not as a passed property', () => {
 		const handle = define({ nouns: { x: { type: { type: 'integer', min: '0', max: '3', optional: true } }, y: { type: { type: 'integer', min: '0', max: '3' } } }, properties: {
 			required: { followUp: { y: noun('x') }, holds: compared('gte', { noun: 'y', run: 'followUp' }, integer(0)) },
@@ -256,6 +294,145 @@ describe('optional types and absent values: whether a value may be missing (D498
 			.toMatchObject({ success: true, formulas: { small: { type: 'number', min: '0', max: '1', mayBeAbsent: true } } })
 	})
 
+	it('finds what a definition itself reads behind a reference that reads nothing, in every order', () => {
+		const nouns: ExpressionDefinition['nouns'] = Object.fromEntries((['a', 'c'] as const).map(name => [name, { type: { type: 'integer', min: '0', max: '9', optional: true } }]))
+		const one: ExpressionPredicate = { predicate: 'one' }
+		const own = compared('gt', noun('c'), integer(0))
+		const asked = (first: ExpressionPredicate, two: ExpressionPredicate, options = { own: true }) => checkExpression(define({ nouns, predicates: { one: { predicate: first }, two: { predicate: two } } }), { kind: 'given', predicate: 'two', ...options })
+		const reads = compared('lt', noun('a'), integer(5))
+		for (const two of [all(one, own), all(own, one), any(not(one), own)]) {
+			expect(asked(reads, two), JSON.stringify(two))
+				.toMatchObject({ status: 'counterexample', inputs: { c: null }, diagnostic: { code: 'VALUE_ABSENT', path: ['predicates', 'two', 'predicate', expect.anything(), expect.anything(), expect.anything(), expect.anything()], absent: { noun: 'c' } } })
+		}
+		// 不寫 `own` 時停在引用的那一個。
+		expect(asked(reads, all(one, own), {} as never))
+			.toMatchObject({ status: 'counterexample', diagnostic: { path: ['predicates', 'one', 'predicate', 'args', 0], absent: { noun: 'a' } } })
+		// 自己沒有讀到沒有的值，或引用的先問過有沒有：不報，不管引用的那一個還有沒有別的地方會讀到。
+		for (const [first, two] of [[reads, any(one, not(one))], [reads, all(one, present(noun('c')), own)], [all(reads, present(noun('c'))), all(one, own)], [present(noun('c')), all(one, own)]] as const) {
+			expect(asked(first, two).status, JSON.stringify([first, two]))
+				.toBe('proved')
+		}
+		// 自己和引用的讀同一個名詞，也不看順序。
+		for (const two of [all(one, compared('gt', noun('a'), integer(0))), all(compared('gt', noun('a'), integer(0)), one)]) {
+			expect(asked(reads, two), JSON.stringify(two))
+				.toMatchObject({ status: 'counterexample', diagnostic: { path: expect.arrayContaining(['two']), absent: { noun: 'a' } } })
+		}
+		// 抽樣和證明各自也收得下。
+		const handle = define({ nouns, predicates: { one: { predicate: reads }, two: { predicate: all(one, own) }, free: { predicate: one } } })
+		for (const result of [proveExpression(handle, { kind: 'given', predicate: 'two', own: true }), sampleExpression(handle, { kind: 'given', predicate: 'two', own: true })]) {
+			expect(result)
+				.toMatchObject({ status: 'counterexample', inputs: { c: null } })
+			expect(Object.keys((result as { inputs: object }).inputs))
+				.toEqual(['a', 'c'])
+		}
+		// 前提照原本的：前提求不出值的輸入不算。
+		expect(checkExpression(handle, { kind: 'given', predicate: 'two', assume: 'free', own: true }))
+			.toMatchObject({ status: 'counterexample', inputs: { a: '0', c: null } })
+		expect(checkExpression(handle, { kind: 'given', predicate: 'free', own: true }).status)
+			.toBe('proved')
+		expect(checkExpression(handle, { kind: 'given', predicate: 'missing', own: true }))
+			.toMatchObject({ status: 'incomplete', reason: 'invalid' })
+	})
+
+	it('gives every kind of operand in a reference a value when it asks for own reads', () => {
+		// 引用的每一種寫法讀到沒有的值時都當成有值：自己沒有讀到任何沒有的值的引用一律證得出來或抽樣沒有反例，不會有反例。
+		const literal = (type: string, value: string | string[], rest: object = {}): ExpressionNode => ({ literal: { type, ...(type === 'set' ? { values: value } : { value }), ...rest } } as never)
+		const type = (rest: object) => ({ type: { optional: true, ...rest } as never })
+		const nouns: ExpressionDefinition['nouns'] = {
+			n: type({ type: 'integer', min: '0', max: '9' }),
+			d: type({ type: 'decimal', scale: 2, unit: { kg: 1 }, min: '0', max: '9' }),
+			m: type({ type: 'money', currency: 'TWD', scale: 0, min: '0', max: '9' }),
+			t: type({ type: 'text' }),
+			e: type({ type: 'enum', values: ['a', 'b'] }),
+			b: type({ type: 'boolean' }),
+			s: type({ type: 'set', values: ['a', 'b'] }),
+			at: type({ type: 'instant' }),
+			span: type({ type: 'duration', scale: 0 }),
+			go: { type: { type: 'boolean' } },
+			rows: { type: { type: 'list', maxItems: 2, identity: 'id', fields: { id: { type: 'enum', values: ['p', 'q'] }, up: { type: 'ref', list: 'rows', optional: true }, k: { type: 'integer', min: '0', max: '9', optional: true }, tags: { type: 'set', values: ['a', 'b'], optional: true } } } },
+		}
+		const go = compared('eq', noun('go'), literal('boolean', true as never))
+		const maybe = (then: ExpressionNode): ExpressionNode => ({ op: 'if', condition: go, then, else: ABSENT })
+		const up: ExpressionNode = { field: 'up', follow: ['up', 'k'] }
+		const parts: Record<string, ExpressionPredicate> = {
+			integer: compared('lt', { op: 'add', args: [noun('n'), integer(1)] }, { op: 'mul', args: [noun('n'), integer(2)] }),
+			absentLeaf: compared('lt', maybe(integer(1)), integer(2)),
+			nested: compared('lt', { op: 'coalesce', args: [noun('n'), maybe(noun('n'))] }, integer(2)),
+			round: compared('lt', { op: 'round', arg: noun('d'), scale: 0, rounding: 'floor' }, literal('decimal', '1.5', { unit: { kg: 1 } })),
+			decimalLeaf: compared('lt', maybe(literal('decimal', '1.25', { unit: { kg: 1 } })), noun('d')),
+			money: compared('lt', maybe(literal('money', '3', { currency: 'TWD' })), noun('m')),
+			text: { op: 'matches', args: [{ op: 'foldCase', arg: noun('t'), letters: 'ascii' }], pattern: 'a*' },
+			textLeaf: compared('eq', maybe(literal('text', 'x')), noun('t')),
+			enum: { op: 'in', args: [noun('n'), [maybe(integer(1)), noun('n')]] },
+			enumLeaf: compared('eq', noun('e'), maybe(literal('enum', 'a'))),
+			boolean: compared('eq', noun('b'), maybe(literal('boolean', false as never))),
+			set: { op: 'subset', args: [{ op: 'union', args: [noun('s'), maybe(literal('set', ['a']))] }, noun('s')] },
+			contains: { op: 'contains', args: [noun('s'), noun('e')] },
+			empty: { op: 'isEmpty', args: [noun('s')] },
+			time: compared('lt', noun('at'), maybe(literal('instant', '2026-01-01T00:00:00Z'))),
+			duration: compared('lt', noun('span'), maybe(literal('duration', 'PT1H'))),
+			counted: compared('lt', { op: 'count', arg: noun('s') }, integer(2)),
+			formula: compared('lt', { formula: 'sum' }, { formula: 'may' }),
+			follow: { op: 'forall', list: 'rows', holds: compared('gte', up, field('k')) },
+			followPresent: { op: 'exists', list: 'rows', holds: present(up) },
+			overs: { op: 'subset', args: [{ op: 'intersectOver', list: 'rows', of: field('tags') }, { op: 'unionOver', list: 'rows', of: field('tags') }] },
+			rowCount: compared('gt', { op: 'count', list: 'rows', where: compared('gt', field('k'), integer(1)) }, { op: 'count', list: 'rows' }),
+		}
+		const names = Object.keys(parts)
+		const handle = define({
+			nouns,
+			formulas: { sum: { type: { type: 'integer' }, expression: { op: 'sum', list: 'rows', of: field('k'), where: compared('gt', field('k'), integer(0)) } }, may: { type: { type: 'integer', optional: true }, expression: maybe(noun('n')) }, required: { type: { type: 'integer' }, expression: maybe(noun('n')) } },
+			predicates: { ...Object.fromEntries(names.map(name => [name, { predicate: parts[name]! }])), must: { predicate: compared('gt', { formula: 'required' }, integer(1)) }, ...Object.fromEntries([...names, 'must'].map(name => [`${name}Used`, { predicate: { predicate: name } }])) },
+			properties: { p: { followUp: { go: literal('boolean', true as never) }, holds: any({ predicate: 'nested', run: 'followUp' }, not({ predicate: 'nested' })) } },
+		})
+		for (const name of [...names, 'must']) {
+			// 它自己真的會讀到沒有的值；引用它的只有它有問題。
+			expect(checkExpression(handle, { kind: 'given', predicate: name === 'must' ? 'mustUsed' : name }).status, name)
+				.toBe('counterexample')
+			expect(['proved', 'sampled'], name)
+				.toContain(checkExpression(handle, { kind: 'given', predicate: `${name}Used`, own: true }).status)
+			expect(sampleExpression(handle, { kind: 'given', predicate: `${name}Used`, own: true }), name)
+				.toMatchObject({ status: 'passed', counts: { failed: 0 } })
+		}
+		expect(checkExpression(handle, { kind: 'given', property: 'p' }))
+			.toMatchObject({ status: 'counterexample', diagnostic: { absent: { noun: 'n' } } })
+		expect(checkExpression(handle, { kind: 'given', property: 'p', own: true }).status)
+			.toBe('proved')
+	})
+
+	it('names the noun, field or formula without a value', () => {
+		const source = (definition: ExpressionDefinition, inputs: Record<string, unknown>, name = 'p') => {
+			const result = evaluateExpression(define(definition), inputs)
+			const item = result.success ? result.predicates[name]! : undefined
+			return item?.status === 'failed' ? item.diagnostic.absent : item
+		}
+		const nouns: ExpressionDefinition['nouns'] = { a: { type: { type: 'integer', optional: true } }, b: { type: { type: 'integer', optional: true } }, rows: { type: { type: 'list', identity: 'id', fields: { id: { type: 'integer' }, up: { type: 'ref', list: 'rows', optional: true }, k: { type: 'integer', optional: true } } } } }
+		const inputs = { a: null, b: null, rows: [{ id: '1' }] }
+		const p = (predicate: ExpressionPredicate, formulas: ExpressionDefinition['formulas'] = {}): ExpressionDefinition => ({ nouns, formulas, predicates: { p: { predicate } } })
+		const zero = integer(0)
+		expect(source(p(compared('gt', { op: 'coalesce', args: [ABSENT, noun('b'), noun('a')] }, zero)), inputs))
+			.toEqual({ noun: 'b' })
+		expect(source(p({ op: 'forall', list: 'rows', holds: compared('gt', field('k'), zero) }), inputs))
+			.toEqual({ list: 'rows', field: 'k' })
+		expect(source(p({ op: 'forall', list: 'rows', holds: compared('gt', { field: 'up', follow: ['k'] }, zero) }), inputs))
+			.toEqual({ list: 'rows', field: 'up' })
+		// 公式沒有值時是它讀的那個名詞；自己寫了沒有值時是公式。
+		const formula = (expression: ExpressionNode) => p(compared('gt', { formula: 'f' }, zero), { f: { type: { type: 'integer', optional: true }, expression } })
+		expect(source(formula(noun('a')), inputs))
+			.toEqual({ noun: 'a' })
+		expect(source(formula(ABSENT), inputs))
+			.toEqual({ formula: 'f' })
+		// 第二組輸入沒有值的名詞和欄位。
+		const next = define({ ...p(compared('gt', noun('a'), zero)), properties: {
+			noun: { followUp: { a: ABSENT }, holds: { predicate: 'p', run: 'followUp' } },
+			field: { followUp: { rows: { op: 'map', set: { k: noun('a') } } }, holds: compared('gt', { formula: 'total', run: 'followUp' }, zero) },
+		}, formulas: { total: { type: { type: 'integer' }, expression: { op: 'sum', list: 'rows', of: field('k') } } } })
+		expect(evaluateExpressionProperty(next, 'noun', { a: '1' }))
+			.toMatchObject({ outcome: 'failed', diagnostic: { absent: { noun: 'a' } } })
+		expect(evaluateExpressionProperty(next, 'field', { a: null, rows: [{ id: '1', k: '2' }] }))
+			.toMatchObject({ outcome: 'failed', diagnostic: { absent: { list: 'rows', field: 'k' } } })
+	})
+
 	it('proves what a missing value cannot break', () => {
 		const nouns: ExpressionDefinition['nouns'] = { a: { type: { type: 'integer', min: '0', max: '9', optional: true } }, b: { type: { type: 'integer', min: '0', max: '9', optional: true } } }
 		const left: ExpressionDefinition = { nouns, formulas: {
@@ -296,6 +473,56 @@ describe('optional types and absent values: whether a value may be missing (D498
 			.toMatchObject({ status: 'counterexample', inputs: { views: [{ id: expect.any(String) }] } })
 	})
 
+	it('does not prove a claim because the encoding leaves no input to look at', () => {
+		// 每一個都有合法的輸入讓主張不成立；從前輔助變數或佔位的值放不進給它的範圍，限制無解，兩個相反的主張都「證得出來」。
+		const amount = (min: number, max: number, optional = false) => ({ type: { type: 'integer', min: String(min), max: String(max), ...(optional ? { optional } : {}) } as const })
+		const both = (definition: ExpressionDefinition, predicate = 'p') => (['always', 'never'] as const).map(kind => proveExpression(define(definition), { kind, predicate }).status)
+		const undecided = ['counterexample', 'counterexample']
+		// 必填的放第一個：後面的會員價和 0 不在 100–200 裡。
+		const nouns = { base: amount(100, 200), member: amount(1, 50, true), coupon: amount(1, 50, true), total: amount(0, 1000), x: amount(0, 9) }
+		const price: ExpressionDefinition = { nouns, formulas: { price: { type: { type: 'integer' }, expression: { op: 'coalesce', args: [noun('base'), noun('member'), integer(0)] } } }, predicates: {
+			p: { predicate: compared('gt', noun('total'), { formula: 'price' }) },
+			reads: { predicate: compared('gt', noun('coupon'), { formula: 'price' }) },
+		} }
+		expect(both(price))
+			.toEqual(undecided)
+		expect(proveExpression(define(price), { kind: 'given', predicate: 'reads' }))
+			.toMatchObject({ status: 'counterexample', inputs: { coupon: null } })
+		// 一定沒有值、宣告的範圍不包括 0 的公式。
+		const f: ExpressionNode = { formula: 'f' }
+		const small = compared('lt', noun('x'), integer(3))
+		for (const [min, max] of [[5, 9], [-9, -5]] as const) {
+			for (const expression of [ABSENT, { op: 'coalesce', args: [ABSENT, ABSENT] }] satisfies ExpressionNode[]) {
+				for (const used of [
+					{ op: 'max', args: [f, noun('x')] },
+					{ op: 'min', args: [f, noun('x')] },
+					{ op: 'div', args: [{ op: 'add', args: [f, noun('x')] }, integer(3)], scale: 0, rounding: 'down' },
+					{ op: 'coalesce', args: [f, noun('member'), noun('x')] },
+					{ op: 'if', condition: small, then: f, else: { op: 'add', args: [f, integer(1)] } },
+				] satisfies ExpressionNode[]) {
+					// 用到它的那一邊只在 x 不小於 3 時求值，那裡求不出值或不成立。
+					const definition: ExpressionDefinition = { nouns, formulas: { f: { ...amount(min, max, true), expression } }, predicates: { p: { predicate: any(small, all(present(f), compared('lt', used, integer(6)))) } } }
+					expect(both(definition), JSON.stringify([min, expression, used]))
+						.toEqual(undecided)
+				}
+			}
+		}
+		// 一定沒有值的文字：定義裡沒有任何文字、宣告的樣式不符合佔位的文字。
+		const text = (type: object, predicate: ExpressionPredicate, extra: ExpressionDefinition['nouns'] = {}): ExpressionDefinition => ({ nouns: { ...nouns, ...extra }, formulas: { f: { type: { type: 'text', optional: true, ...type }, expression: ABSENT } }, predicates: { p: { predicate } } })
+		for (const letters of ['ascii', 'unicode'] as const) {
+			const folded: ExpressionPredicate = { op: 'matches', args: [{ op: 'foldCase', arg: f, letters }], pattern: 'a|A' }
+			expect(both(text({}, any(small, all(present(f), folded)))), letters)
+				.toEqual(undecided)
+			expect(proveExpression(define(text({}, folded)), { kind: 'given', predicate: 'p' }).status, letters)
+				.toBe('counterexample')
+		}
+		const matching: ExpressionNode = { op: 'if', condition: { op: 'matches', args: [f], pattern: '[ab]+' }, then: integer(1), else: noun('x') }
+		const guarded: ExpressionNode = { op: 'if', condition: present(f), then: { op: 'max', args: [matching, noun('x')] }, else: noun('x') }
+		// x 是 0、`t` 不是 `zz` 時不成立。
+		expect(proveExpression(define(text({ pattern: '[ab]+' }, any(compared('gte', guarded, integer(1)), compared('eq', noun('t'), { literal: { type: 'text', value: 'zz' } })), { t: { type: { type: 'text' } } })), 'p').status)
+			.toBe('counterexample')
+	})
+
 	it('assesses mutants of optional and set formulas without failing', () => {
 		const same: ExpressionNode = { literal: { type: 'set', values: ['a'] } }
 		const handle = define({ nouns: { x: { type: { type: 'integer', min: '0', max: '3', optional: true } } }, formulas: {
@@ -313,6 +540,29 @@ describe('optional types and absent values: whether a value may be missing (D498
 		// 沒有值時當成 0 改成 1、−1 都不到門檻；門檻往上改會讓 3 沒有值，往下改會讓 2 有值。
 		expect(verdicts('kept'))
 			.toEqual(['equivalent', 'equivalent', 'survived', 'killed'])
+	})
+
+	it('tells a mutant apart by the inputs where only one side has a value', () => {
+		const amount = (max: string) => ({ type: { type: 'integer', min: '0', max } as const })
+		const handle = define({ nouns: { x: amount('9'), a: amount('1000000'), b: amount('1000000') }, formulas: {
+			// 有值時一定是 5，改了門檻之後有沒有值不同：看值域不能說沒有差別。
+			five: { type: { type: 'integer', optional: true }, expression: { op: 'if', condition: compared('gt', noun('x'), integer(4)), then: integer(5), else: ABSENT } },
+			// 只有加起來剛好是 1234567 時不同，抽樣抽不到，由證明層找：原本沒有值，改過之後有值。
+			rare: { type: { type: 'integer', optional: true }, expression: { op: 'if', condition: compared('gt', { op: 'add', args: [noun('a'), noun('b')] }, integer(1_234_567)), then: noun('a'), else: ABSENT } },
+		} })
+		const assessed = assessExpressionMutants(handle, [])
+		if (!assessed.success)
+			throw new Error(JSON.stringify(assessed))
+		const found = (name: string) => assessed.results.filter(item => item.mutant.path[1] === name && JSON.stringify(item.mutant.path)
+			.includes('condition'))
+		expect(found('five')
+			.map(item => item.verdict))
+			.toEqual(['survived', 'survived'])
+		expect(found('rare'))
+			.toMatchObject([
+				{ verdict: 'survived', found: 'proof', witness: { before: { type: 'absent' }, after: { status: 'value', value: { type: 'integer' } } } },
+				{ verdict: 'survived', found: 'proof', witness: { before: { type: 'integer' }, after: { status: 'value', value: { type: 'absent' } } } },
+			])
 	})
 
 	it('reaches branches and boundaries that need a missing value', () => {
@@ -372,11 +622,14 @@ describe('optional types and absent values: whether a value may be missing (D498
 })
 
 describe('optional values against an independent evaluator', () => {
-	it.each([[1, 4_096], [2, 2], [3, 12]])('evaluates, proves, samples and bounds random definitions the same way (seed %i, %i cases)', (seed, maxCases) => {
+	// 平常跑三個種子；`OPTIONAL_VALUES_SEED` 是第一個種子，`OPTIONAL_VALUES_CASES` 是每個種子幾份定義。
+	const first = Number(process.env.OPTIONAL_VALUES_SEED ?? 1)
+	const cases = Number(process.env.OPTIONAL_VALUES_CASES ?? 90)
+	it.each([[first, 4_096], [first + 1, 2], [first + 2, 12]])('evaluates, proves, samples and bounds random definitions the same way (seed %i, %i cases)', (seed, maxCases) => {
 		const seen = new Map<string, number>()
 		const count = (key: string): void => void seen.set(key, (seen.get(key) ?? 0) + 1)
 		const limits = { maxCases, maxWork: 2_000_000 }
-		for (let index = 0; index < 90; index++) {
+		for (let index = 0; index < cases; index++) {
 			const random = randomOf(seed * 1_000_000 + index)
 			const definition = randomDefinition(random)
 			const defined = defineExpression(definition)
@@ -416,6 +669,20 @@ describe('optional values against an independent evaluator', () => {
 					expect(evaluateExpressionProperty(handle, 'r', toInputs(definition, item)), `${JSON.stringify(item)} ${context}`)
 						.toMatchObject({ success: true, outcome: outcomeOf(propertyOutcome(definition, 'r', item)) })
 				}
+				if (Array.isArray(item.rows) && item.rows.length > 1) {
+					// 清單倒過來，每個值、每個求不出值的原因都一樣（§17.2）。
+					const reversed = toInputs(definition, { ...item, rows: [...item.rows as readonly PlainRow[]].reverse() })
+					expect(evaluateExpression(handle, reversed), `${JSON.stringify(item)} ${context}`)
+						.toEqual(result)
+					if (definition.properties) {
+						const outcome = (from: unknown) => {
+							const found = evaluateExpressionProperty(handle, 'r', from)
+							return found.success && [found.outcome, found.outcome === 'failed' && found.diagnostic]
+						}
+						expect(outcome(reversed), `${JSON.stringify(item)} ${context}`)
+							.toEqual(outcome(toInputs(definition, item)))
+					}
+				}
 			}
 			const predicates = Object.keys(definition.predicates!)
 			const claims: Exclude<ExpressionClaim, string>[] = [
@@ -440,6 +707,8 @@ describe('optional values against an independent evaluator', () => {
 				}
 				const result = checkExpression(handle, claim, { limits, samples: 40 })
 				count(`${claim.kind} ${result.status}`)
+				expect(JSON.stringify(result), `${JSON.stringify(claim)} ${context}`)
+					.not.toContain(AUDIT_FAILED)
 				if (result.status === 'proved') {
 					expect(inputs.find(refuted), `${JSON.stringify(claim)} ${context}`)
 						.toBeUndefined()
@@ -451,11 +720,41 @@ describe('optional values against an independent evaluator', () => {
 						.toEqual([true, true])
 				}
 			}
+			// 只問自己直接讀到的（`own`）：反例一定是自己讀到的，原本的定義在那裡也求不出值；證得出來時沒有一組輸入是自己讀到的。
+			for (const name of [...predicates, ...Object.keys(definition.formulas!)]) {
+				const claim: ExpressionClaim = name in definition.predicates! ? { kind: 'given', predicate: name, own: true } : { kind: 'given', formula: name, own: true }
+				const result = checkExpression(handle, claim, { limits, samples: 40 })
+				count(`own ${result.status}`)
+				expect(JSON.stringify(result), `${JSON.stringify(claim)} ${context}`)
+					.not.toContain(AUDIT_FAILED)
+				const failed = (inputs: unknown): readonly [string, unknown] | undefined => {
+					const evaluated = evaluateExpression(handle, inputs)
+					const item = evaluated.success ? evaluated.predicates[name] ?? evaluated.formulas[name] : undefined
+					return item?.status === 'failed' ? [item.diagnostic.code, item.diagnostic.path[1]] : undefined
+				}
+				if (result.status === 'proved') {
+					expect(inputs.find(item => failed(toInputs(definition, item))
+						?.join(' ') === `VALUE_ABSENT ${name}`), `${JSON.stringify(claim)} ${context}`)
+						.toBeUndefined()
+				}
+				if (result.status === 'counterexample') {
+					expect([result.diagnostic?.code, result.diagnostic?.path[1]], `${JSON.stringify(claim)} ${context}`)
+						.toEqual(['VALUE_ABSENT', name])
+					expect(Object.keys(result.inputs)
+						.every(noun => noun in definition.nouns))
+						.toBe(true)
+					const item: PlainInputs = { ...randomInputs(definition, random), ...fromInputs(definition, result.inputs) }
+					expect(failed(toInputs(definition, item))?.[0], `${JSON.stringify([claim, result])} ${context}`)
+						.toBe('VALUE_ABSENT')
+				}
+			}
 			if (index % 5 === 0) {
 				const generated = generateExpressionMutants(handle, { limit: 6 })
 				const assessed = assessExpressionMutants(handle, [], { limits, samples: 40, limit: 6 })
 				if (!generated.success || !assessed.success)
 					throw new Error(context)
+				expect(JSON.stringify([assessed, analyzeExpressionBranches(handle, { limits, samples: 5 })]), context)
+					.not.toContain(AUDIT_FAILED)
 				for (const [position, { verdict }] of assessed.results.entries()) {
 					count(`mutant ${verdict}`)
 					if (verdict !== 'equivalent')

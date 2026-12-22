@@ -1,0 +1,202 @@
+// 只問一個定義自己直接讀到的（主張 `given` 的 `own`，D498 (1)）。
+//
+// 引用的公式或 Predicate 自己會讀到沒有的值時，求值停在那裡：引用它的定義後面還讀了什麼，要看寫的順序才看得到。這裡改寫出一份定義：引用的（遞移地）
+// 公式和 Predicate 換成複本 `<名稱>#given`，複本裡拿沒有的值來算的地方改用一個任意的值（多出來的名詞 `#given.<編號>`），所以複本不會讀到沒有的值；其餘的
+// 求值（包括 `isPresent`）照原本的。被問的定義自己不改，它讀到沒有的值還是求不出。前提（`assume`）照原本的定義，不用複本。
+import type { DeepReadonly } from '../core/types'
+import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { ExpressionClaim } from './proof'
+import type { ExpressionDefinition, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
+import { compileExpression, handleOf } from './definition'
+import { followSteps, listType } from './lists'
+
+const COPY = '#given'
+const FRESH = '#given.'
+
+/** 定義裡的名稱：複本換回原本的。 */
+export function originalName(name: string): string {
+	return name.endsWith(COPY) ? name.slice(0, -COPY.length) : name
+}
+
+/** 拿掉多出來的名詞。 */
+export function originalInputs(inputs: ExpressionInputs): ExpressionInputs {
+	return Object.fromEntries(Object.entries(inputs)
+		.filter(([name]) => !name.startsWith(FRESH)))
+}
+
+function required(type: DeepReadonly<ExpressionScalarType>): ExpressionScalarType {
+	const { optional: _optional, ...rest } = type
+	return rest as ExpressionScalarType
+}
+
+function typeOfLiteral(literal: ExpressionLiteral): ExpressionScalarType {
+	switch (literal.type) {
+		case 'enum':
+			return { type: 'enum', values: [literal.value] }
+		case 'set':
+			return { type: 'set', values: literal.values }
+		case 'boolean':
+		case 'text':
+		case 'instant':
+			return { type: literal.type }
+		case 'integer':
+			return { type: 'integer', ...(literal.unit === undefined ? {} : { unit: literal.unit }) }
+		default: {
+			const scale = /\.(\d+)/.exec(literal.value)?.[1]!.length ?? 0
+			return { type: literal.type, scale, ...('currency' in literal ? { currency: literal.currency } : {}), ...('unit' in literal && literal.unit !== undefined ? { unit: literal.unit } : {}) } as ExpressionScalarType
+		}
+	}
+}
+
+const firstOf = <T>(items: readonly (T | undefined)[]): T | undefined => items.find(item => item !== undefined)
+
+export interface OwnReads {
+	readonly handle: ValidatedExpressionDefinition
+	readonly claim: ExpressionClaim
+}
+
+/** 把帶 `own` 的主張換成改寫出來的定義上的同一個主張。`claim` 已經讀過、指得到定義。 */
+export function ownReads(compiled: CompiledExpression, claim: { readonly kind: 'given', readonly formula?: string, readonly predicate?: string, readonly property?: string, readonly assume?: string }): OwnReads {
+	const definition = compiled.definition as ExpressionDefinition
+	const nouns: Record<string, ExpressionDefinition['nouns'][string]> = { ...definition.nouns }
+	let count = 0
+	const fresh = (type: DeepReadonly<ExpressionScalarType>): ExpressionNode => {
+		const noun = `${FRESH}${count++}`
+		nouns[noun] = { type: required(type) }
+		return { noun }
+	}
+
+	/** 運算式的值是哪一種；只有算式組成、看不出來時是 undefined。 */
+	function typeOf(node: ExpressionNode, list: string | undefined): DeepReadonly<ExpressionScalarType> | undefined {
+		if ('literal' in node)
+			return typeOfLiteral(node.literal)
+		if ('noun' in node)
+			return definition.nouns[node.noun]!.type as ExpressionScalarType
+		if ('formula' in node)
+			return definition.formulas![node.formula]!.type
+		if ('field' in node)
+			return (followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type
+		if ('absent' in node)
+			return undefined
+		if (node.op === 'if')
+			return typeOf(node.then, list) ?? typeOf(node.else, list)
+		return node.op === 'coalesce' ? firstOf(node.args.map(arg => typeOf(arg, list))) : undefined
+	}
+	/** 沿 ref 讀時，經過的 ref 都有值的條件；一定都有值時是 undefined。 */
+	function reachable(node: { readonly field: string, readonly follow?: readonly string[] }, list: string): ExpressionPredicate | undefined {
+		const keys = [node.field, ...node.follow ?? []]
+		const { steps } = followSteps(definition, list, node.field, node.follow) as { steps: readonly { list: string, field: string }[] }
+		const passed = steps.slice(0, -1)
+			.flatMap((step, at): ExpressionPredicate[] => listType(definition, step.list)!.fields[step.field]!.optional
+				? [{ op: 'isPresent', args: [{ field: node.field, ...(at === 0 ? {} : { follow: keys.slice(1, at + 1) }) }] }]
+				: [])
+		return passed.length === 0 ? undefined : passed.length === 1 ? passed[0]! : { op: 'all', args: passed }
+	}
+
+	/** 複本裡的運算式。`operand` 是拿它來算（一定要有值），`expected` 是看不出是哪一種值時用的型別。 */
+	function node(value: ExpressionNode, list: string | undefined, operand: boolean, expected?: DeepReadonly<ExpressionScalarType>): ExpressionNode {
+		if ('literal' in value)
+			return value
+		if ('absent' in value)
+			return operand && expected ? fresh(expected) : value
+		if ('noun' in value || 'formula' in value || 'field' in value) {
+			const type = typeOf(value, list)!
+			const read: ExpressionNode = 'formula' in value ? { formula: `${value.formula}${COPY}` } : value
+			const optional = 'field' in value ? lastOptional(value, list!) : type.optional === true
+			const given: ExpressionNode = operand && optional ? { op: 'coalesce', args: [read, fresh(type)] } : read
+			const condition = 'field' in value ? reachable(value, list!) : undefined
+			return condition ? { op: 'if', condition, then: given, else: fresh(type) } : given
+		}
+		const inner = (item: ExpressionNode, type?: DeepReadonly<ExpressionScalarType>): ExpressionNode => node(item, list, true, type)
+		switch (value.op) {
+			case 'if': {
+				const type = expected ?? typeOf(value, list)
+				return { ...value, condition: predicate(value.condition, list), then: node(value.then, list, operand, type), else: node(value.else, list, operand, type) }
+			}
+			case 'coalesce': {
+				const type = expected ?? typeOf(value, list)
+				return { ...value, args: value.args.map((arg, index) => node(arg, list, operand && index === value.args.length - 1, type)) }
+			}
+			case 'sum':
+				return { ...value, of: node(value.of, value.list, true), ...(value.where ? { where: predicate(value.where, value.list) } : {}) }
+			case 'unionOver':
+			case 'intersectOver':
+				return { ...value, of: node(value.of, value.list, true) }
+			case 'count':
+				return 'arg' in value ? { ...value, arg: inner(value.arg) } : { ...value, ...(value.where ? { where: predicate(value.where, value.list) } : {}) }
+			case 'round':
+			case 'foldCase':
+				return { ...value, arg: inner(value.arg) }
+			default: {
+				const type = firstOf(value.args.map(arg => typeOf(arg, list)))
+				return { ...value, args: value.args.map(arg => inner(arg, value.op === 'mul' || value.op === 'div' ? undefined : type)) } as ExpressionNode
+			}
+		}
+	}
+	function lastOptional(value: { readonly field: string, readonly follow?: readonly string[] }, list: string): boolean {
+		const { list: at, field } = (followSteps(definition, list, value.field, value.follow) as { steps: readonly { list: string, field: string }[] }).steps.at(-1)!
+		return listType(definition, at)!.fields[field]!.optional === true
+	}
+	function predicate(value: ExpressionPredicate, list: string | undefined): ExpressionPredicate {
+		if ('predicate' in value)
+			return { predicate: `${value.predicate}${COPY}` }
+		switch (value.op) {
+			case 'all':
+			case 'any':
+				return { op: value.op, args: value.args.map(arg => predicate(arg, list)) }
+			case 'not':
+				return { op: 'not', args: [predicate(value.args[0], list)] }
+			case 'isPresent':
+				return { op: 'isPresent', args: [node(value.args[0], list, false)] }
+			case 'forall':
+			case 'exists':
+				return { ...value, holds: predicate(value.holds, value.list) }
+			case 'in': {
+				const [left, options] = value.args
+				const type = firstOf([left, ...options].map(arg => typeOf(arg, list)))
+				return { op: 'in', args: [node(left, list, true, type), options.map(option => node(option, list, true, type))] }
+			}
+			default: {
+				const type = firstOf(value.args.map(arg => typeOf(arg, list)))
+				return { ...value, args: value.args.map(arg => node(arg, list, true, type)) } as unknown as ExpressionPredicate
+			}
+		}
+	}
+
+	/** 被問的定義自己：只把引用換成複本。 */
+	const redirected = <T>(value: T): T => {
+		if (Array.isArray(value))
+			return value.map(redirected) as T
+		if (typeof value !== 'object' || value === null)
+			return value
+		const reference = value as { formula?: unknown, predicate?: unknown }
+		if (typeof reference.formula === 'string')
+			return { ...value, formula: `${reference.formula}${COPY}` }
+		if (typeof reference.predicate === 'string')
+			return { ...value, predicate: `${reference.predicate}${COPY}` }
+		return 'literal' in value
+			? value
+			: Object.fromEntries(Object.entries(value)
+				.map(([key, item]) => [key, redirected(item)])) as T
+	}
+	const formulas: Record<string, ExpressionFormula> = { ...definition.formulas }
+	const predicates: Record<string, ExpressionPredicateDefinition> = { ...definition.predicates }
+	for (const [name, formula] of Object.entries(definition.formulas ?? {})) {
+		// 不是 `optional` 的公式一定要有值。
+		formulas[`${name}${COPY}`] = { type: formula.type, expression: node(formula.expression, undefined, !formula.type.optional, formula.type) }
+	}
+	for (const [name, item] of Object.entries(definition.predicates ?? {}))
+		predicates[`${name}${COPY}`] = { predicate: predicate(item.predicate, undefined) }
+	const properties: Record<string, ExpressionProperty> = {}
+	if (claim.property !== undefined)
+		properties[claim.property] = redirected(definition.properties![claim.property]!)
+	else if (claim.formula !== undefined)
+		formulas[claim.formula] = { ...definition.formulas![claim.formula]!, expression: redirected(definition.formulas![claim.formula]!.expression) }
+	else
+		predicates[claim.predicate!] = { predicate: redirected(definition.predicates![claim.predicate!]!.predicate) }
+	const derived = compileExpression({ nouns, formulas, predicates, ...(claim.property === undefined ? {} : { properties }) }, compiled.limits, true)
+	// 原本的定義通過檢查，複本只多了同一種型別的 `coalesce`，一定也通過；不通過是這個檔案的錯。
+	if (!('order' in derived))
+		throw new Error(`Internal error: the definition for own reads does not compile: ${JSON.stringify(derived)}`)
+	return { handle: handleOf(derived), claim: claim as ExpressionClaim }
+}
