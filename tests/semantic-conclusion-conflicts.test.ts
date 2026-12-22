@@ -185,6 +185,46 @@ describe('effects that set an enum value (PR #299 fourth review; D375, D464 (2))
 		expect(await compare(effects('tickets', map({ status: when(isOpen, value('closed'), value('open')) }), map({ status: when({ op: 'eq', args: [{ field: 'status' }, value('closed')] }, value('open'), value('closed')) })))).toEqual([])
 	})
 
+	it('proves or refutes effects with several conditions, instead of leaving them to sampling', async () => {
+		// 幾層條件：直接比兩個 `if` 會超過證明的上限，逐支比就找得到反例。
+		const reads = [{ op: 'create', kind: 'noun', alias: 'tmp:left', data: noun('leftCount', { type: 'integer', min: '0', max: '3' }) }, { op: 'create', kind: 'noun', alias: 'tmp:right', data: noun('rightCount', { type: 'integer', min: '0', max: '3' }) }] as const
+		const equal = { op: 'eq', args: [{ noun: 'leftCount' }, { noun: 'rightCount' }] }
+		const isTier = (name: string) => ({ op: 'eq', args: [{ noun: 'memberTier' }, value(name)] })
+		const nested = (last: string) => when({ op: 'all', args: [{ op: 'not', args: [isToken] }, equal] }, when(isTier('silver'), value('silver'), { noun: 'memberTier' }), when({ op: 'all', args: [equal, { op: 'lte', args: [{ noun: 'leftCount' }, int('1')] }] }, value(last), { noun: 'memberTier' }))
+		const found = conclusions(await validate((await workspace([...NOUNS, ...reads, ...effects('memberTier', nested('gold'), { noun: 'memberTier' })])).engine))
+		expect(found.map(item => [item.kind, item.code, item.sampling?.found])).toEqual([['knownContradiction', 'effect.conflict', 'proof']])
+	})
+
+	it('still needs the values a simplified comparison no longer reads', async () => {
+		// 兩支都是 gold，比較化簡之後不讀 vip；silver 時 vip 沒有答案，第二個 effect 求不出。
+		const level: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:level', data: { parent: 'tmp:f', statement: '等級。', decisionTable: { key: 'levelTable', inputs: ['memberTier'], outputs: [{ key: 'vip', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'g', when: { memberTier: 'gold' }, then: { vip: true } }, { key: 'b', when: { memberTier: 'basic' }, then: { vip: false } }] } } }
+		const byVip = when({ op: 'eq', args: [{ output: 'levelTable.vip' }, bool(true)] }, value('gold'), value('gold'))
+		expect(await compare([level, ...effects('memberTier', value('gold'), byVip)])).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', '/outcomes/0']])
+	})
+
+	it('compares a ref field by the item it names', async () => {
+		// view 的 app 指到 apps 的識別值：兩個 effect 指到不同的 app。
+		const lists: readonly SemanticOperation[] = [
+			{ op: 'create', kind: 'noun', alias: 'tmp:apps', data: noun('apps', { type: 'list', maxItems: 2, identity: 'name', fields: [{ key: 'name', type: { type: 'enum', values: ['web', 'admin'] } }] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:views', data: noun('views', { type: 'list', maxItems: 2, fields: [{ key: 'app', type: { type: 'ref', list: 'apps' } }] }) },
+			{ op: 'create', kind: 'operation', alias: 'tmp:move', data: { key: 'move', title: '搬移', outcomes: [outcome('done', 'success', { changes: ['views'] })] } }]
+		const move = (alias: string, app: string): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias} 的效果。`, anchors: [{ operationId: 'move', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { views: { op: 'map', set: { app: value(app) } } } }] } } })
+		expect(await compare([...lists, move('tmp:a', 'web'), move('tmp:b', 'admin')])).toEqual(conflict)
+		expect(await compare([...lists, move('tmp:a', 'web'), move('tmp:b', 'web')])).toEqual([])
+	})
+
+	it('answers an invariant on a list field the effect sets to a value the Predicate does not name (D361)', async () => {
+		const map = (fields: Readonly<Record<string, unknown>>) => ({ op: 'map', set: fields })
+		const close = (status: unknown) => onSet('tmp:a', 'done', 'effect', {}, { effects: [{ outcome: 'done', set: { tickets: map({ status }) } }] })
+		const every = (holds: unknown) => onSet('tmp:inv', 'done', 'invariant', { predicate: 'p' }, { predicates: { p: { predicate: { op: 'forall', list: 'tickets', holds } } } })
+		const isOpen = { op: 'eq', args: [{ field: 'status' }, value('open')] }
+		expect(await compare([close(value('closed')), every(isOpen)])).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant', '/anchors/0']])
+		const kept = await workspace([...NOUNS, close(value('closed')), every({ op: 'not', args: [isOpen] }),
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '全部關閉', when: ['呼叫 {{ref:setTier}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:inv'], examples: { inputs: ['tickets'], expects: [{ outcome: true }], rows: [{ title: '一張', source: 'requirement', values: { tickets: [{ status: 'closed', tags: [] }] }, expect: { outcome: 'done' } }] } } }])
+		expect(conclusions(await validate(kept.engine))).toEqual([])
+		expect((await computeCoverage(await indexOf(kept.engine))).rows.find(row => row.nodeId === kept.ids['tmp:inv'])!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level)).toEqual(['proved'])
+	})
+
 	it('does not report the check as incomplete where the outcome is never selected', async () => {
 		// denied 的條件永遠成立：選不到 denied，兩個 effect 不比。
 		const always = onSet('tmp:c', 'denied', 'condition', { predicate: 'always' }, { predicates: { always: { predicate: { op: 'any', args: [isToken, { op: 'not', args: [isToken] }] } } } })
