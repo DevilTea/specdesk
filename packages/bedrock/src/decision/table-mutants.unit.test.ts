@@ -500,7 +500,7 @@ describe('assessDecisionTableMutants against the brute-force oracle', () => {
 					.toBe(same ? 'equivalent' : 'survived')
 				if (result.verdict === 'survived') {
 					const witness = Object.fromEntries(Object.entries(result.witness.inputs)
-						.map(([name, item]) => [name, item.value]))
+						.map(([name, item]) => [name, (item as DecisionLiteral).value]))
 					expect(oracleOutcome(table, exclude, witness), context)
 						.not
 						.toBe(oracleOutcome(mutant, exclude, witness))

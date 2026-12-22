@@ -1,6 +1,6 @@
 # R0 wire format（已接受）
 
-> **格式版本 1**（`DECISION_FORMAT_VERSION`）。這個版本號涵蓋 `bedrock/decision` 接受的兩種格式：這份文件的決策圖和 [決策表](table-format.md)。物件本身不帶版本號；任何一種格式改變時版本號加一。
+> **格式版本 2**（`DECISION_FORMAT_VERSION`）。這個版本號涵蓋 `bedrock/decision` 接受的兩種格式：這份文件的決策圖和 [決策表](table-format.md)。物件本身不帶版本號；任何一種格式改變時版本號加一。版本 2 只改了決策表（可以沒有值的輸入欄），決策圖和版本 1 相同。
 
 R0 的語意已經接受；這份文件記錄接受的具體 JSON 寫法。schema 只處理結構，不處理圖的引用、範圍、契約或語意上的合法性。
 

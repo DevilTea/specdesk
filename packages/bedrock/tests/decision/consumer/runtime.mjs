@@ -61,7 +61,7 @@ const table = api.defineDecisionTable({
 	hitPolicy: 'unique',
 	rules: [{ id: 'low', when: { total: { lt: '1000' } }, then: { band: 'low' } }, { id: 'high', when: { total: { gte: '900' } }, then: { band: 'high' } }],
 })
-assert(table.valid && api.DECISION_FORMAT_VERSION === 1, 'Decision table define failed')
+assert(table.valid && api.DECISION_FORMAT_VERSION === 2, 'Decision table define failed')
 assert(api.matchDecisionTable(table.data, { total: { type: 'money', currency: 'TWD', value: '999' } }).status === 'contradiction', 'Decision table match failed')
 assert(api.matchDecisionTable(table.data, { total: { type: 'money', currency: 'TWD', value: '1000' } }).outputs?.band.value === 'high', 'Decision table output failed')
 assert(!api.matchDecisionTable({ ...table.data }, {}).success, 'Forged table handle accepted')
