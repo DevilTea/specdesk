@@ -13,7 +13,7 @@ import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type E
 import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
-import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
+import { checkAnchor, checkDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
@@ -776,12 +776,15 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 	// 同一份；這裡自己有一份和一次 validate 同樣大小的抽樣預算，每個定義、每筆錨點只扣一次，用完之後沒抽樣到的算檢查沒有完成。
 	const sampling = { remaining: SAMPLING_VALIDATE_BUDGET }
 	const charged = new Set<string>()
-	const within = (key: string, cost: () => number | undefined): boolean => {
-		if (charged.has(key)) return true
-		if (sampling.remaining <= 0) return false
-		charged.add(key)
-		sampling.remaining -= cost() ?? 0
-		return true
+	/** 這個主張的結果，第一次時扣它的成本；預算用完、沒有算時是 `skipped`。 */
+	const within = async <T extends Readonly<{ cost: number }>>(key: string, check: () => Promise<T | undefined>): Promise<T | undefined | 'skipped'> => {
+		if (!charged.has(key) && sampling.remaining <= 0) return 'skipped'
+		const checked = await check()
+		if (!charged.has(key)) {
+			charged.add(key)
+			sampling.remaining -= checked?.cost ?? 0
+		}
+		return checked
 	}
 	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點，D491 (1)）。照 `effect` 的證明在範圍算完之後
 	// （見下面）。
@@ -797,14 +800,16 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
 		let unsampled = false
 		for (const id of [...closure.definitions].sort()) {
-			if (!within(id, () => sampleDefinition(world, id)?.cost)) {
+			const sampled = await within(id, () => checkDefinition(world, id))
+			if (sampled === 'skipped') {
 				unsampled = true
 				continue
 			}
-			for (const finding of sampleDefinition(world, id)?.findings ?? []) if (finding.kind === 'knownContradiction') contradictions.add(finding.sampling.definition ?? id)
+			for (const finding of sampled?.findings ?? []) if (finding.kind === 'knownContradiction') contradictions.add(finding.sampling.definition ?? id)
 		}
-		const assumed = within(`anchor:${anchor.key}`, () => sampleAnchor(world, anchor.rule, anchor.index)?.cost) ? sampleAnchor(world, anchor.rule, anchor.index)?.verdict : undefined
-		if (!assumed && !charged.has(`anchor:${anchor.key}`) && anchorsOf(world.rule(anchor.rule)?.data ?? {})[anchor.index]?.assume !== undefined) unsampled = true
+		const underAssume = await within(`anchor:${anchor.key}`, () => checkAnchor(world, anchor.rule, anchor.index))
+		const assumed = underAssume === 'skipped' ? undefined : underAssume?.verdict
+		if (underAssume === 'skipped' && anchorsOf(world.rule(anchor.rule)?.data ?? {})[anchor.index]?.assume !== undefined) unsampled = true
 		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked || unsampled ? { unchecked: true } : {}), ...(assumed ? { sampling: assumed } : {}) })
 	}
 	const tally = new Map<string, { position: number; demonstrates: number; violated: string[]; unfinished: string[]; excluded: number; incomplete: number; outOfRange: number }>()
@@ -884,12 +889,24 @@ function indexCacheOf(index: DerivedIndex): IndexCache {
 	return found
 }
 
+/** {@link workspaceExamples}，每份索引算一次。失敗的不留著：主張一時沒有結果（`ClaimRunError`）時，下一次重新算。 */
+function indexedExamples(index: DerivedIndex): Promise<WorkspaceExamples> {
+	const cached = indexCacheOf(index).examples
+	if (cached.found) return cached.found
+	const pending = workspaceExamples(index)
+	cached.found = pending
+	pending.catch(() => {
+		if (cached.found === pending) delete cached.found
+	})
+	return pending
+}
+
 /**
  * 整個 Workspace 的例子表的分析（以 Scenario ID 為 key；每份索引算一次，和覆蓋共用同一份、同一份求值預算）。規格 mutation 用它找算到一條 Rule 的列
  * （`spec-mutation.ts`）。
  */
 export async function workspaceExampleAnalyses(index: DerivedIndex): Promise<ReadonlyMap<string, ExamplesAnalysis>> {
-	return (await (indexCacheOf(index).examples.found ??= workspaceExamples(index))).scenarios
+	return (await indexedExamples(index)).scenarios
 }
 
 /** 計算整份衍生索引的測試依據覆蓋和追溯矩陣（見檔頭）。 */
@@ -915,7 +932,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		return found
 	}
 	const replayed = cache.replayed
-	const examples = options.examplesBudget === undefined ? await (cache.examples.found ??= workspaceExamples(index)) : await workspaceExamples(index, options.examplesBudget)
+	const examples = options.examplesBudget === undefined ? await indexedExamples(index) : await workspaceExamples(index, options.examplesBudget)
 	const world = indexWorld(index)
 	const boundaryFacts = collectBoundaryFacts(world, examples.facts)
 	const suggestionBudget = { remaining: options.suggestionBudget ?? SAMPLING_VALIDATE_BUDGET }

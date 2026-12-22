@@ -255,13 +255,13 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		// 預算用完：不抽樣，列一筆檢查沒有完成，預算不再扣。
 		const world = indexWorld(await indexOf(engine))
 		const spent = { remaining: 0 }
-		expect(anchorSamplingFindings(world, rule, 0, spent).map(entry => [entry.kind, entry.code, entry.path])).toEqual([['checkIncomplete', 'anchor.sampling_incomplete', '/anchors/0/assume']])
+		expect((await anchorSamplingFindings(world, rule, 0, spent)).map(entry => [entry.kind, entry.code, entry.path])).toEqual([['checkIncomplete', 'anchor.sampling_incomplete', '/anchors/0/assume']])
 		expect(spent.remaining).toBe(0)
 		// 有預算時照結果的成本扣，不論有沒有快取。
 		const first = { remaining: 1000 }
 		const second = { remaining: 1000 }
-		anchorSamplingFindings(world, rule, 0, first)
-		anchorSamplingFindings(world, rule, 0, second)
+		await anchorSamplingFindings(world, rule, 0, first)
+		await anchorSamplingFindings(world, rule, 0, second)
 		expect(first.remaining).toBe(second.remaining)
 		expect(first.remaining).toBeLessThan(1000)
 	})

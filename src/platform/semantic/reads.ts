@@ -404,8 +404,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				data.expression = ruleExpressionKeyView(read.data.expression, world)
 				// 主張檢查到哪裡（W-03g2）：公式、Predicate 和性質共用這次讀取的抽樣預算。
 				const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
-				definitions = ruleDefinitionViews(world, id, budget)
-				const views = rulePropertyViews(world, id, budget)
+				definitions = await ruleDefinitionViews(world, id, budget)
+				const views = await rulePropertyViews(world, id, budget)
 				if (views.length > 0) properties = views
 			}
 			// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄、值和輸出寫名稱，原樣寫回時存檔逐字相同。

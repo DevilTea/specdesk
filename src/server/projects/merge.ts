@@ -24,7 +24,7 @@ import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
-import { checkMergeResult } from '../../platform/derived-index/merge-check'
+import { checkMergeIndexes, readMergeIndexes } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
 import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
@@ -686,7 +686,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// merge）。已軟刪除的目標只警告（D58），merge 成功時放在回應的 `warnings`。
 		const validation = await workspaceValidationDiagnostics({
 			code: 'merge.invalid_result',
-			read: config => local(projectId, s => checkMergeResult(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config })),
+			// 讀 Git 時才拿 git 鎖；證明和抽樣在鎖外算（D499）。
+			read: async config => checkMergeIndexes(await local(projectId, s => readMergeIndexes(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config }))),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
 			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果包含那次 merge
 			// （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。

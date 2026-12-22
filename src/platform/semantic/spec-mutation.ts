@@ -95,9 +95,16 @@ export function ruleSpecMutation(index: DerivedIndex, ruleId: string, options: S
 	let known = cache.get(index)
 	if (!known) cache.set(index, known = new Map())
 	const key = `${ruleId}\0${limit}\0${budget}`
-	let found = known.get(key)
-	if (!found) known.set(key, found = compute(index, ruleId, limit, budget))
-	return found
+	const found = known.get(key)
+	if (found) return found
+	const pending = compute(index, ruleId, limit, budget)
+	known.set(key, pending)
+	// 失敗的不留著（下一次重算）。
+	const kept = known
+	pending.catch(() => {
+		if (kept.get(key) === pending) kept.delete(key)
+	})
+	return pending
 }
 
 type Verdict = 'killed' | 'equivalent' | 'survived' | 'unknown'

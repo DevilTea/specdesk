@@ -44,18 +44,20 @@ export type DefinitionView = Readonly<{ kind: 'formula' | 'predicate'; id: strin
 export type PropertyView = Readonly<{ id: string; key: string; title?: string; checks?: readonly ClaimCheck[]; checksSkipped?: true }>
 
 /** 一個定義或性質的 `checks`：預算用完時標 `checksSkipped`。 */
-function checksOf(world: ExpressionWorld, id: string, budget: { remaining: number }): Readonly<{ checks?: readonly ClaimCheck[]; checksSkipped?: true }> {
+async function checksOf(world: ExpressionWorld, id: string, budget: { remaining: number }): Promise<Readonly<{ checks?: readonly ClaimCheck[]; checksSkipped?: true }>> {
 	if (budget.remaining <= 0) return { checksSkipped: true }
-	const checks = claimChecks(world, id, budget)
+	const checks = await claimChecks(world, id, budget)
 	return checks && checks.length > 0 ? { checks } : {}
 }
 
 /** `budget` 是這次讀取的抽樣預算，公式、Predicate 和性質共用（{@link rulePropertyViews}）。 */
-export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): readonly DefinitionView[] {
-	return world.definitionsOf(ruleId).map((definition) => {
+export async function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): Promise<readonly DefinitionView[]> {
+	const views: DefinitionView[] = []
+	// 依序算：預算照定義的順序扣。
+	for (const definition of world.definitionsOf(ruleId)) {
 		const text = definitionText(world, definition.id)
 		const type = definition.element.formula ? formulaScalarType(world, definition.element.formula) : undefined
-		return {
+		views.push({
 			kind: definition.kind,
 			id: definition.id,
 			key: definition.element.key,
@@ -63,18 +65,23 @@ export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budg
 			...(text ? { text } : {}),
 			...(definition.kind === 'predicate' ? { type: 'boolean' } : typeInfo(type)),
 			dependencies: definitionDependencies(world, definition.id),
-			...checksOf(world, definition.id, budget),
-		}
-	})
+			...await checksOf(world, definition.id, budget),
+		})
+	}
+	return views
 }
 
-export function rulePropertyViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): readonly PropertyView[] {
-	return world.propertiesOf(ruleId).map(property => ({
-		id: property.id,
-		key: property.element.key,
-		...(property.element.title ? { title: property.element.title } : {}),
-		...checksOf(world, property.id, budget),
-	}))
+export async function rulePropertyViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): Promise<readonly PropertyView[]> {
+	const views: PropertyView[] = []
+	for (const property of world.propertiesOf(ruleId)) {
+		views.push({
+			id: property.id,
+			key: property.element.key,
+			...(property.element.title ? { title: property.element.title } : {}),
+			...await checksOf(world, property.id, budget),
+		})
+	}
+	return views
 }
 
 /** 讀名詞時附上的型別資訊和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */
