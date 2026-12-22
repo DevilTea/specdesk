@@ -3,7 +3,7 @@
 // 端點是精確十進位，不經過 JS number。
 import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
-import type { ExpressionComparisonOperator, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
+import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
 import { followSteps, listType } from './lists'
 import { matchesPattern } from './pattern'
@@ -255,6 +255,29 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		return { ranges: analyzed.map(item => item.range as NumberRange), mayFail: analyzed.some(item => item.mayFail) }
 	}
 
+	/**
+	 * 集合的運算式依型別可以放的值（和 definition.ts 推的型別相同）：只看寫了哪些值，不看 `if` 走哪一支。空的 list 的 `intersectOver` 是這些值的
+	 * 全部（D466），不管每一筆的值域化簡成多小。
+	 */
+	function universe(node: ExpressionNode, list: string | undefined): readonly string[] {
+		const type = 'noun' in node
+			? definition.nouns[node.noun]!.type
+			: 'formula' in node
+				? definition.formulas![node.formula]!.type
+				: 'field' in node ? (followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type : undefined
+		if (type)
+			return (type as Extract<ExpressionScalarType, { type: 'set' }>).values
+		if ('literal' in node)
+			return (node.literal as Extract<ExpressionLiteral, { type: 'set' }>).values
+		// 型別檢查保證是集合，剩下的只有 `if`、集合的運算和逐筆的聯集、交集。
+		const { op } = node as { op: string }
+		const parts = op === 'if'
+			? [(node as { then: ExpressionNode }).then, (node as { else: ExpressionNode }).else]
+			: op === 'unionOver' || op === 'intersectOver' ? [(node as { of: ExpressionNode }).of] : (node as { args: readonly ExpressionNode[] }).args
+		const inner = op === 'unionOver' || op === 'intersectOver' ? (node as { list: string }).list : list
+		return [...new Set(parts.flatMap(part => universe(part, inner)))]
+	}
+
 	function analyzeNode(node: ExpressionNode, list: string | undefined): Analyzed<ValueRange> {
 		if ('literal' in node) {
 			const literal = node.literal
@@ -362,9 +385,9 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			}
 			case 'unionOver':
 			case 'intersectOver': {
-				// 結果只會是每一筆的集合可以放的值（交集在空的 list 時是全部的值，也是這些值）。
+				// 聯集只會是每一筆的集合裡的值。交集在空的 list 時是型別上可以放的全部值，可能比每一筆的值域大（例如 `if` 的條件一定成立）。
 				const { range, mayFail } = analyzeNode(node.of, node.list) as Analyzed<SetRange>
-				return { range: { kind: 'set', values: range.values }, mayFail }
+				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, node.list) }, mayFail }
 			}
 		}
 	}
