@@ -315,7 +315,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
         - 1b 沒給的值：純量名詞、list 欄位和公式的 `optional`，`{ absent: true }`、`isPresent`、`coalesce`，「可能讀到沒給的值」的提醒（D 級），決策表輸入欄的「沒有」一格（`bedrock/decision` 升版）。
         - 1c 資料形狀：`record`、欄位用 `{ noun }`、清單裡放清單（別處不能指進去）、`onlyIf`、JSON Schema 的 `if`／`then`、錨點 `shape`。
         - 1d 收進來的資料：`loosen`。
-        - 狀態：1a 完成：本分支（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b–1d 還沒開始。
+        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b–1d 還沒開始。
       - 狀態：組 1 進行中（上面），其他組還沒開始。
   8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。
