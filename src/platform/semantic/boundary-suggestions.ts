@@ -3,6 +3,7 @@ import { DEFAULT_EXPRESSION_SAMPLING, findExpressionBoundaryInputs, getExpressio
 import { isRecord } from '../../domain/validation'
 import type { UncoveredBoundary } from './boundary-coverage'
 import type { StoredDecisionTable } from './decision-table'
+import { runClaim } from './claim-runner'
 import { checkClaimResult } from './expression-check'
 import { closureOf, compileDefinitions, formulaScalarType } from './expression-compile'
 import { storedPredicateReferences } from './expression-format'
@@ -137,6 +138,18 @@ export function boundarySuggestions(world: ExpressionWorld, ruleId: string, miss
 	const hit = known.get(key)
 	if (hit) return hit
 	const found = suggest(world, ruleId, missing)
+	known.set(key, found)
+	return found
+}
+
+/** {@link boundarySuggestions} 的結果，在執行主張的地方算（`claim-runner.ts`，D499）；算不出來時丟出 `ClaimRunError`。 */
+export async function checkBoundarySuggestions(world: ExpressionWorld, ruleId: string, missing: UncoveredBoundary): Promise<BoundarySuggestions> {
+	const key = `${ruleId}\0${keyOf(missing)}`
+	const hit = cache.get(world)?.get(key)
+	if (hit) return hit
+	const found = await runClaim(world, { kind: 'boundary', rule: ruleId, missing }, () => boundarySuggestions(world, ruleId, missing))
+	let known = cache.get(world)
+	if (!known) cache.set(world, known = new Map())
 	known.set(key, found)
 	return found
 }

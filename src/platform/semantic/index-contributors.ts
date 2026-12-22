@@ -4,6 +4,7 @@ import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResour
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
+import { ClaimRunError } from './claim-runner'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
@@ -309,7 +310,7 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		// 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)，`operation-lifecycle.ts`）：讀事件的 Lifecycle（結構性引用，只看幾個資源的驗證照樣讀得到）。
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`）：證明和抽樣，和公式的抽樣共用一次 validate 的預算。
-		for (const finding of await effectConflictFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
+		found.push(...await claimFindings(resource, context, { code: 'effect.conflict_check_incomplete', path: '/outcomes' }, () => effectConflictFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))))
 	}
 	return found
 }
@@ -345,7 +346,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	found.push(...operationRuleFindings(resource, index))
 	found.push(...triggeredEventAnchorFindings(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))
-	found.push(...anchorAssumeFindings(resource, index, context))
+	found.push(...await anchorAssumeFindings(resource, index, context))
 	found.push(...idLikeFindings(resource, index, 'rule'))
 	found.push(...unmarkedNumberFindings(resource, index))
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
@@ -355,12 +356,12 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		// 效果（D463）：兩層的引用、型別和單位，`set` 寫了有 `definedBy` 的名詞。
 		for (const finding of effectCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
-		for (const finding of ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
+		found.push(...await claimFindings(resource, context, { code: 'formula.sampling_incomplete', path: '/expression' }, () => ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))))
 	}
 	// 錨在操作上的 invariant 在結果的 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`）：讀錨在同一個操作上的 Rule（{@link SEMANTIC_INDEX_CONTRIBUTORS}
 	// 的 `targetReferrerKinds`）。已刪除的 Rule 不證。
 	if (!deleted && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
-		for (const finding of await invariantProofFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
+		found.push(...await claimFindings(resource, context, { code: 'anchor.invariant_proof_incomplete', path: '/anchors' }, () => invariantProofFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))))
 	}
 	return found
 }
@@ -441,6 +442,19 @@ function operationKey(world: ExpressionWorld, id: string): string {
 	return typeof key === 'string' ? key : id
 }
 
+/**
+ * 一個資源的主張的診斷（D499）。執行主張的地方沒有結果（`ClaimRunError`，例如 worker 死掉）時：
+ * - 整個 Workspace 的驗證（validate、merge、交接）丟出去，不能當成沒有矛盾；
+ * - 寫入的回應（`focused`）不能讓已經成功的寫入失敗，也不擋任何事：其他診斷照樣列，這幾個主張列一筆檢查沒有完成，講明還沒有結果。
+ */
+async function claimFindings(resource: IndexedResource, context: ValidationContext, missing: Readonly<{ code: string; path: string }>, check: () => Promise<readonly (Diagnostic & Readonly<{ level: 'advisory' }>)[]>): Promise<readonly ValidationDiagnostic[]> {
+	try { return (await check()).map(finding => ({ ...finding, file: resource.file, node: resource.id })) }
+	catch (error) {
+		if (context.focused !== true || !(error instanceof ClaimRunError)) throw error
+		return [{ ...missing, level: 'advisory', kind: 'checkIncomplete', message: `The proofs and samples here have no result, so contradictions they would find are not listed: ${error.message} Run validate to check them again; the merge does not pass without a result (11 §6, D499).`, file: resource.file, node: resource.id }]
+	}
+}
+
 /** 一次 validate 共用的抽樣預算（`context.run`）；沒有 `run` 時每次一份。 */
 function samplingBudget(context: ValidationContext): { remaining: number } {
 	let budget = context.run ? samplingBudgets.get(context.run) : undefined
@@ -470,7 +484,7 @@ function anchorPredicateFindings(resource: IndexedResource, index: DerivedIndex)
  * 只警告），以及在 `assume` 下抽樣的結果（建議性）。只有算進來的錨點才抽樣（`invariant-anchors.ts`：Rule 沒有刪除、Lifecycle 存在而且沒有軟刪除、錨定處解析得到、
  * Predicate 現存）；抽樣和公式的抽樣共用一次 validate 的預算。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
  */
-function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): readonly ValidationDiagnostic[] {
+async function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	const anchors = anchorsOf(resource.data)
 	if (!anchors.some(anchor => anchor.assume !== undefined)) return []
 	const world = indexWorld(index)
@@ -481,7 +495,7 @@ function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, co
 		if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) continue
 		for (const finding of compileAnchorAssume(world, resource.id, anchor.predicate, anchor.assume, `/anchors/${position}/assume`).findings) found.push({ ...finding, file: resource.file, node: resource.id })
 		if (!counted.has(position)) continue
-		for (const finding of anchorSamplingFindings(world, resource.id, position, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
+		found.push(...await claimFindings(resource, context, { code: 'anchor.sampling_incomplete', path: `/anchors/${position}/assume` }, () => anchorSamplingFindings(world, resource.id, position, samplingBudget(context))))
 	}
 	return found
 }

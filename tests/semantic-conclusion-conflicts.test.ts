@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { canonicalJsonBytes } from '../src/domain/canonical-json'
 import type { JsonObject } from '../src/domain/validation'
 import { sha256Digest } from '../src/platform/derived-index/snapshot'
@@ -13,6 +14,8 @@ import { buildHandoffContext } from '../src/platform/handoff/context'
 import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { claimInSlice } from '../src/platform/semantic/claim-job'
+import { ClaimRunError, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
@@ -21,7 +24,7 @@ import { checkEffectConflict, checkOperationInvariant, effectConflictFindings, e
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { expressionWorkspace, indexOf, revisionOf, stored, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, revisionOf, stored, useSlicedClaims, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
@@ -121,6 +124,23 @@ describe('two effects of an outcome on the same noun (D464 (2), D495)', () => {
 		const { engine } = await workspace([effectRule('tmp:a', { tokenCount: differs }), effectRule('tmp:b', { tokenCount: add({ noun: 'tokenCount' }, int('1')) })])
 		expect(conclusions(await validate(engine))).toEqual([])
 	})
+
+	it('checks the comparison and the invariant of the same index again after they had no result (D499)', async () => {
+		const { engine } = await workspace([effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }), effectRule('tmp:b', { tokenCount: add({ noun: 'tokenCount' }, int('2')) }), invariantRule('tmp:inv', { op: 'eq', args: [{ noun: 'auditLogged' }, bool(true)] })])
+		const index = await indexOf(engine)
+		try {
+			// Rule 在操作前面驗證：invariant 沒有結果時停在它，補上之後才輪到 `effect` 的比對。
+			for (const missing of ['invariant', 'effect']) {
+				setClaimExecutor(async (job) => {
+					if (job.subject.kind === missing) throw new ClaimRunError('no result')
+					return claimInSlice(job)
+				})
+				await expect(validateDerivedIndex(index), missing).rejects.toBeInstanceOf(ClaimRunError)
+			}
+		}
+		finally { useSlicedClaims() }
+		expect(conclusions(await validateDerivedIndex(index)).map(item => item.code)).toContain('effect.conflict')
+	}, 30_000)
 
 	it('compares a set noun as a set', async () => {
 		const set = (...values: string[]) => ({ literal: { type: 'set', values } })

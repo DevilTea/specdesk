@@ -17,14 +17,37 @@ export type MergeValidation = Readonly<{
  * merge 前的驗證（P1-04；22 §3「merge 之後的結果通過全部驗證：schema、圖完整性……沒有目標不存在的引用（D110）」、「指向已軟刪除
  * 資源的引用只警告」）：從 Git 物件讀 merge 的結果（`result`）建衍生索引、驗證，再和目標分支（`base`）比對資源檔
  * （21 §4〔共識：D321〕〔推得：D58〕：D321 之後 Rule 是自己的資源檔，原本內嵌節點 ID 的檢查併進這一條）。變更集的 merge（結果是同步之後的 head，base 是目標分支目前的 commit）、合併變更集和分支合併
- * （結果是以資源為單位合併的 commit，base 是目的分支）都呼叫這裡。呼叫端持有 repo 的鎖（`gitLock.shared`）。
+ * （結果是以資源為單位合併的 commit，base 是目的分支）都呼叫這裡。呼叫端持有 repo 的鎖（`gitLock.shared`），
+ * 或用 {@link checkMergeCommits}，只在讀 Git 時持有。
  *
  * 目標分支也照樣驗證，比出這個 merge 新造成的已知矛盾（21 §4「問題的分級」C 級〔共識：D472〕，22 §3）。成本是兩份 Workspace 的語意檔案各讀一次、
  * 各驗證一次（O(檔案數)）；索引照 tree 快取，驗證結果依索引快取（`validationOf`，22 §3「結果由衍生索引快取」），Asset 的 digest 依 blob OID 快取。
  */
 export async function checkMergeResult(session: GitSession, cwd: string, input: MergeCheckInput): Promise<MergeValidation> {
-	const result = await buildDerivedIndex(await gitTreeSnapshot(session, cwd, { commit: input.result, workspacePath: input.workspacePath }), input.config)
-	const base = await buildDerivedIndex(await gitTreeSnapshot(session, cwd, { commit: input.base, workspacePath: input.workspacePath }), input.config)
+	return checkMergeIndexes(await readMergeIndexes(session, cwd, input))
+}
+
+/**
+ * {@link checkMergeResult}，但只在讀 Git 時拿 git 鎖（`inGitLock` 在鎖裡開一個 session）；證明和抽樣可能要算很久，在鎖外算（D499）。變更集、合併變更集的 merge 和分支合併都用它。
+ */
+export async function checkMergeCommits(inGitLock: (read: (session: GitSession) => Promise<MergeIndexes>) => Promise<MergeIndexes>, cwd: string, input: MergeCheckInput): Promise<MergeValidation> {
+	return checkMergeIndexes(await inGitLock(session => readMergeIndexes(session, cwd, input)))
+}
+
+/** merge 的結果和目標分支的衍生索引。 */
+export type MergeIndexes = Readonly<{ result: DerivedIndex; base: DerivedIndex }>
+
+/** {@link checkMergeResult} 讀 Git 的部分：呼叫端持有 repo 的鎖（`gitLock.shared`）。讀完之後索引不再碰 Git，可以放掉鎖再 {@link checkMergeIndexes}。 */
+async function readMergeIndexes(session: GitSession, cwd: string, input: MergeCheckInput): Promise<MergeIndexes> {
+	const read = async (commit: string) => buildDerivedIndex(await gitTreeSnapshot(session, cwd, { commit, workspacePath: input.workspacePath }), input.config)
+	return { result: await read(input.result), base: await read(input.base) }
+}
+
+/**
+ * {@link checkMergeResult} 驗證和比對的部分：不讀 Git，證明和抽樣要算很久時不佔 git 鎖（D499）。算的是讀進來的那兩個 commit，中途目標分支前進或變更集又寫入都不影響
+ * 結果；merge 只推同一個 commit。有主張算不出來時整個丟錯（`ClaimRunError`），不會少一筆已知矛盾。
+ */
+async function checkMergeIndexes({ result, base }: MergeIndexes): Promise<MergeValidation> {
 	const found = await validationOf(result)
 	return { diagnostics: [...found, ...vanishedNodes(base, result)], contradictions: newKnownContradictions(found, await validationOf(base), { result, base }), result }
 }

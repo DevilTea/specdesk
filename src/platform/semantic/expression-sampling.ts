@@ -4,6 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
+import { runClaim } from './claim-runner'
 import { checkClaimResult, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
@@ -94,6 +95,21 @@ export function sampleDefinition(world: ExpressionWorld, id: string): Definition
 	// 先佔位：閉包不會有循環（編譯時已經擋下），這裡只防萬一。
 	results.set(id, null)
 	const result = compute(world, id)
+	results.set(id, result ?? null)
+	return result
+}
+
+/**
+ * {@link sampleDefinition} 的結果，在執行主張的地方算（`claim-runner.ts`，D499；伺服器上是 worker thread，不佔住處理請求的執行緒）。算完放進同一份快取，之後的
+ * {@link sampleDefinition} 直接拿到。算不出來時丟出 `ClaimRunError`。
+ */
+export async function checkDefinition(world: ExpressionWorld, id: string): Promise<DefinitionSampling | undefined> {
+	const known = cache.get(world)
+	if (known?.has(id)) return known.get(id) ?? undefined
+	if (!world.definition(id) && !world.property(id)) return undefined
+	const result = await runClaim(world, { kind: 'definition', id }, () => sampleDefinition(world, id))
+	let results = cache.get(world)
+	if (!results) cache.set(world, results = new Map())
 	results.set(id, result ?? null)
 	return result
 }
@@ -190,7 +206,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 }
 
 /** 一條 Rule 的抽樣結果要扣的預算和診斷；`budget` 用完之後的定義不分析，列一筆檢查沒有完成。已刪除的 Rule 不分析（建議性診斷不列，D252）。 */
-export function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, budget: { remaining: number }): readonly SamplingFinding[] {
+export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, budget: { remaining: number }): Promise<readonly SamplingFinding[]> {
 	if (world.ruleDeleted(ruleId)) return []
 	const subjects: readonly (WorldDefinition | WorldProperty)[] = [...world.definitionsOf(ruleId), ...world.propertiesOf(ruleId)]
 	const findings: SamplingFinding[] = []
@@ -199,7 +215,7 @@ export function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, bud
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `The sampling budget of this validation was used up, so this and the ${subjects.length - index - 1} following formulas, predicates and properties of this rule were not sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }) } })
 			break
 		}
-		const sampled = sampleDefinition(world, subject.id)
+		const sampled = await checkDefinition(world, subject.id)
 		if (!sampled) continue
 		budget.remaining -= sampled.cost
 		findings.push(...sampled.findings)
@@ -359,6 +375,20 @@ export function sampleAnchor(world: ExpressionWorld, ruleId: string, index: numb
 	return result
 }
 
+/** {@link sampleAnchor} 的結果，在執行主張的地方算（{@link checkDefinition}）。沒有寫 `assume` 的錨點沒有這個主張。 */
+export async function checkAnchor(world: ExpressionWorld, ruleId: string, index: number): Promise<AnchorSampling | undefined> {
+	const key = `${ruleId}/${index}`
+	const known = anchorCache.get(world)
+	if (known?.has(key)) return known.get(key) ?? undefined
+	const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]
+	if (anchor?.kind !== 'invariant' || anchor.assume === undefined) return undefined
+	const result = await runClaim(world, { kind: 'anchor', rule: ruleId, index }, () => sampleAnchor(world, ruleId, index))
+	let results = anchorCache.get(world)
+	if (!results) anchorCache.set(world, results = new Map())
+	results.set(key, result ?? null)
+	return result
+}
+
 function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): AnchorSampling | undefined {
 	const rule = world.rule(ruleId)
 	const anchor = rule && anchorsOf(rule.data)[index]
@@ -383,14 +413,14 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
  * 一筆錨點的抽樣結果的診斷（validate，建議性）：反例是已知矛盾；沒有樣本滿足 `assume` 是資訊；沒有檢查完是檢查沒有完成。抽樣通過不產生診斷（層級在覆蓋的
  * 結果裡）。`budget` 用完時不抽樣，列一筆檢查沒有完成。
  */
-export function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: { remaining: number }): readonly SamplingFinding[] {
+export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: { remaining: number }): Promise<readonly SamplingFinding[]> {
 	const at = `/anchors/${index}/assume`
 	if (budget.remaining <= 0) {
 		const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]
 		if (anchor?.assume === undefined) return []
 		return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: 'The sampling budget of this validation was used up, so the Predicate of this anchor was not sampled under its assume (11 §6).', sampling: { claim: 'invariant', ...(anchor.predicate === undefined ? {} : { definition: anchor.predicate }) } }]
 	}
-	const sampled = sampleAnchor(world, ruleId, index)
+	const sampled = await checkAnchor(world, ruleId, index)
 	if (!sampled) return []
 	budget.remaining -= sampled.cost
 	const { verdict, predicate } = sampled
@@ -467,9 +497,9 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 /**
  * 一個公式、Predicate 或性質的每個主張檢查到哪裡。編譯不起來時是 undefined；預算用完時也是 undefined（`budget` 不再扣），呼叫端標示沒有算。
  */
-export function claimChecks(world: ExpressionWorld, id: string, budget: { remaining: number }): readonly ClaimCheck[] | undefined {
+export async function claimChecks(world: ExpressionWorld, id: string, budget: { remaining: number }): Promise<readonly ClaimCheck[] | undefined> {
 	if (budget.remaining <= 0) return undefined
-	const result = sampleDefinition(world, id)
+	const result = await checkDefinition(world, id)
 	if (!result) return undefined
 	budget.remaining -= result.cost
 	return (['range', 'defined', 'property'] as const).flatMap((claim) => {

@@ -267,6 +267,17 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 			expect(tagsOf(`@spec:examples:${ids.s2}`)).toBe(2)
 			for (const row of rowIds) expect(tagsOf(`@spec:id:${row}`)).toBe(1)
 			expect((await admin.http('POST', `/api/projects/${slug}/change-sets/${readSet}/abandon`)).status).toBe(200)
+
+			// 建置後的伺服器把證明交給 worker thread（D499，`server/plugins/05-claim-worker.ts`）：伺服器沒有別的地方可以算，worker 起不來時這兩個呼叫都會失敗或沒有結果。
+			const formulaSet = (await call('open_change_set', { title: '公式' })).changeSet.id as string
+			const formula = await call('write_semantic_nodes', { changeSetId: formulaSet, operations: [
+				{ op: 'create', kind: 'noun', data: { key: 'doorCount', title: '門數', definition: '門的數量。', type: { type: 'integer', min: '0', max: '9' } } },
+				{ op: 'create', kind: 'rule', data: { parent: ids.f, statement: '多一扇門。', expression: { formulas: { moreDoors: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'add', args: [{ noun: 'doorCount' }, { literal: { type: 'integer', value: '1' } }] } } } } } },
+			] })
+			const outOfRange = (list: unknown) => (list as Json[]).filter(item => item.code === 'formula.result_out_of_range').length
+			expect(outOfRange(formula.validation)).toBe(1)
+			expect(outOfRange((await call('validate_change_set', { changeSetId: formulaSet })).diagnostics)).toBe(1)
+			expect((await admin.http('POST', `/api/projects/${slug}/change-sets/${formulaSet}/abandon`)).status).toBe(200)
 		}
 		finally {
 			await agent.close()

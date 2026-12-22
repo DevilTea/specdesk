@@ -8,6 +8,8 @@ import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolv
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
+import { runClaim } from './claim-runner'
+import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, inputsBack, type Closure, type StateVariable } from './expression-compile'
 import { walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
@@ -838,17 +840,27 @@ export function effectConflictSubjects(world: ExpressionWorld, operationId: stri
 	return subjects
 }
 
+/** 主張在哪裡算：執行主張的地方（`claim-runner.ts`，D499），或已經在那裡面、直接算。 */
+type ClaimPlace = 'executor' | 'here'
+
+/** 在 `where` 算一個主張；算不出來（`ClaimRunError`）時 `forget` 把它從快取拿掉，下一次重新算。 */
+function inPlace(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<ConclusionCheck>, forget: () => void): Promise<ConclusionCheck> {
+	const found = where === 'here' ? compute() : runClaim(world, claim, compute)
+	found.catch(forget)
+	return found
+}
+
 const conflictCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<ConclusionCheck>>>>()
 
 /** 一個（結果、名詞）的比對（見檔頭；依世界、Lifecycle 解析器快取）。 */
-export function checkEffectConflict(world: ExpressionWorld, subject: EffectConflictSubject, lifecycles: LifecycleDomainResolver): Promise<ConclusionCheck> {
+export function checkEffectConflict(world: ExpressionWorld, subject: EffectConflictSubject, lifecycles: LifecycleDomainResolver, where: ClaimPlace = 'executor'): Promise<ConclusionCheck> {
 	let byResolver = conflictCache.get(world)
 	if (!byResolver) conflictCache.set(world, byResolver = new WeakMap())
 	let bySubject = byResolver.get(lifecycles)
 	if (!bySubject) byResolver.set(lifecycles, bySubject = new Map())
 	const key = `${subject.operation}\u0000${subject.outcome}\u0000${subject.noun}`
 	let found = bySubject.get(key)
-	if (!found) bySubject.set(key, found = computeEffectConflict(world, subject, lifecycles))
+	if (!found) bySubject.set(key, found = inPlace(where, world, { kind: 'effect', operation: subject.operation, outcome: subject.outcome, noun: subject.noun }, () => computeEffectConflict(world, subject, lifecycles), () => bySubject.delete(key)))
 	return found
 }
 
@@ -969,14 +981,14 @@ export function invariantSubject(world: ExpressionWorld, ruleId: string, index: 
 const invariantCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<ConclusionCheck>>>>()
 
 /** 一筆錨在操作上的 invariant 的證明（見檔頭；依世界、Lifecycle 解析器快取）。 */
-export function checkOperationInvariant(world: ExpressionWorld, subject: InvariantSubject, lifecycles: LifecycleDomainResolver): Promise<ConclusionCheck> {
+export function checkOperationInvariant(world: ExpressionWorld, subject: InvariantSubject, lifecycles: LifecycleDomainResolver, where: ClaimPlace = 'executor'): Promise<ConclusionCheck> {
 	let byResolver = invariantCache.get(world)
 	if (!byResolver) invariantCache.set(world, byResolver = new WeakMap())
 	let bySubject = byResolver.get(lifecycles)
 	if (!bySubject) byResolver.set(lifecycles, bySubject = new Map())
 	const key = `${subject.rule}\u0000${subject.index}`
 	let found = bySubject.get(key)
-	if (!found) bySubject.set(key, found = computeInvariant(world, subject, lifecycles))
+	if (!found) bySubject.set(key, found = inPlace(where, world, { kind: 'invariant', rule: subject.rule, index: subject.index }, () => computeInvariant(world, subject, lifecycles), () => bySubject.delete(key)))
 	return found
 }
 
@@ -1011,7 +1023,7 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	// 讀到兩個 `effect` 不一致的名詞（D355 (3)）；比對沒有完成時這個證明也不完整，除非沒有完成的只有求不出的部分
 	// （`certain`）：確定的部分兩個 `effect` 一致，invariant 在那裡照樣查（D495 (1)）。
 	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && read.nouns.has(item.noun) && !read.typeOnly.has(item.noun))) {
-		const verdict = (await checkEffectConflict(world, conflict, lifecycles)).verdict
+		const verdict = (await checkEffectConflict(world, conflict, lifecycles, 'here')).verdict
 		if (verdict.status === 'counterexample') return { verdict: { status: 'skipped', reason: 'conflict', detail: `two effects of the outcome ${outcome.key} compute different values of ${world.keyOf(conflict.noun) ?? conflict.noun}` }, cost: 0 }
 		if (verdict.status === 'incomplete' && !verdict.certain) return { verdict: { status: 'incomplete', reason: `comparing the effects on ${world.keyOf(conflict.noun) ?? conflict.noun} did not finish (${verdict.reason})` }, cost: 0 }
 	}

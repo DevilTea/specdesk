@@ -2928,6 +2928,7 @@
         "incomplete": "Not finished"
       },
       "checksSkipped": "Not verified in this read: the sampling budget was used up.",
+      "checksUnavailable": "There is no check result right now, so any contradictions are not listed. Reload to check again.",
       "properties": "Properties"
     },
     "noun": {

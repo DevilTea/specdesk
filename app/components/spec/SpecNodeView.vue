@@ -523,6 +523,16 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :problems="view.problems"
         />
 
+        <!-- 檢查沒有結果（D499）：矛盾和缺口沒有列出來，不是沒有 -->
+        <p
+          v-if="view.checksUnavailable"
+          class="text-sm text-warning"
+          role="status"
+          data-spec-node-checks-unavailable
+        >
+          {{ t('spec.definitions.checksUnavailable') }}
+        </p>
+
         <!-- 閱讀模式的 Rule：第 2 層一個例子，和展開第 3 層的按鈕 -->
         <section
           v-if="ruleReading && view.example"
