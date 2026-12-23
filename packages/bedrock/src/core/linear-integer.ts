@@ -1,6 +1,7 @@
 // 整數線性公式的可滿足性（D345 第 2 點的判定程序）。公式是線性的「≤ 0」「= 0」用 and、or 組起來；變數都是整數，可以有上下界。
 // 做法：
-// - or 逐一拆情況（深度優先）；每個情況先解有理數的放鬆問題（exact simplex，Bland 規則，一定會停），放鬆問題無解就剪掉。
+// - 每個情況先用變數的界和已有的限制互相收緊（{@link propagate}）：or 裡一定不成立的選項刪掉，只剩一個就直接採用，已經成立的 or 不用拆。
+// - 再解有理數的放鬆問題（exact simplex，Bland 規則，一定會停），放鬆問題無解就剪掉；有解就挑選項最少的 or 逐一拆（深度優先）。
 // - 沒有 or 之後做分支定界：放鬆問題的解有變數不是整數時，把它切成「≤ 下取整」和「≥ 下取整 + 1」兩個子問題。
 // - 係數先除以最大公因數再取整（整數解才滿足的切割），單一變數的式子直接變成變數的界。
 // 「無解」只在每一個情況、每一個子問題的放鬆問題都無解時才回報，所以不會把有解說成無解；變數有界時子問題有限，一定會停，
@@ -179,7 +180,7 @@ export interface IntegerVariable {
 
 /**
  * 預算：`nodes` 是解放鬆問題的次數，`cases` 是 or 拆出的情況數，`work` 是 simplex 的運算量（建表和 pivot 時每動一個係數算 1，
- * 和花的時間成正比，所以問題再大，預算用完的時間也差不多）。
+ * 和花的時間成正比，所以問題再大，預算用完的時間也差不多）；用界收緊時每看一個係數也算 1。
  */
 export interface IntegerBudget {
 	readonly nodes: number
@@ -219,21 +220,47 @@ function smaller(a: bigint | undefined, b: bigint): bigint {
 	return a === undefined || b < a ? b : a
 }
 
-/** 把一個 `≤ 0` 或 `= 0` 放進節點；和已有的限制矛盾時回傳 false。 */
-function assert(node: Node, kind: 'le' | 'eq', linear: Linear): boolean {
+/** 一個 `≤ 0` 或 `= 0` 換成「`min ≤ Σ 係數 × 變數 ≤ max`」：係數除以最大公因數，第一個變數的係數是正的。`key` 一樣就是同一個線性組合。 */
+interface NormalAtom extends Row {
+	readonly key: string
+	readonly entries: readonly (readonly [number, bigint])[]
+}
+
+// 同一個式子物件只換一次；`false` 是等式的常數除不盡，沒有整數解。
+const normals = new WeakMap<LinearFormula, NormalAtom | false>()
+
+function normalize(formula: LinearFormula & { kind: 'le' | 'eq' }): NormalAtom | false {
+	const known = normals.get(formula)
+	if (known !== undefined)
+		return known
+	const { kind, linear } = formula
 	const divisor = gcdOf(linear.terms.values())
-	// 除以最大公因數：Σ (a/g) x ≤ ⌊−c/g⌋；等式的常數除不盡時沒有整數解。
-	if (kind === 'eq' && linear.constant % divisor !== 0n)
+	let result: NormalAtom | false = false
+	// 除以最大公因數：Σ (a/g) x ≤ ⌊−c/g⌋。
+	if (kind === 'le' || linear.constant % divisor === 0n) {
+		let max: bigint | undefined = floorDivide(-linear.constant, divisor)
+		let min: bigint | undefined = kind === 'eq' ? max : undefined
+		const sorted = [...linear.terms].sort(([a], [b]) => a - b)
+		// 第一個變數的係數一律是正的，同一個線性組合才會合併成同一列。
+		const flip = sorted[0]![1] < 0n
+		const entries = sorted.map(([variable, coefficient]) => [variable, coefficient / (flip ? -divisor : divisor)] as const)
+		if (flip)
+			[min, max] = [-max, min === undefined ? undefined : -min]
+		const key = entries.map(([variable, coefficient]) => `${variable}:${coefficient}`)
+			.join(',')
+		result = { key, entries, coefficients: new Map(entries), ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) }
+	}
+	normals.set(formula, result)
+	return result
+}
+
+/** 把一個 `≤ 0` 或 `= 0` 放進節點；和已有的限制矛盾時回傳 false。 */
+function assert(node: Node, formula: LinearFormula & { kind: 'le' | 'eq' }): boolean {
+	const normal = normalize(formula)
+	if (normal === false)
 		return false
-	let max: bigint | undefined = floorDivide(-linear.constant, divisor)
-	let min: bigint | undefined = kind === 'eq' ? max : undefined
-	const entries = [...linear.terms].sort(([a], [b]) => a - b)
-	// 第一個變數的係數一律是正的，同一個線性組合才會合併成同一列。
-	const flip = entries[0]![1] < 0n
-	const coefficients = new Map(entries.map(([variable, coefficient]) => [variable, coefficient / (flip ? -divisor : divisor)] as const))
-	if (flip)
-		[min, max] = [max === undefined ? undefined : -max, min === undefined ? undefined : -min]
-	if (coefficients.size === 1) {
+	const { key, entries, coefficients, min, max } = normal
+	if (entries.length === 1) {
 		const variable = entries[0]![0]
 		if (min !== undefined)
 			node.lower[variable] = larger(node.lower[variable], min)
@@ -241,8 +268,6 @@ function assert(node: Node, kind: 'le' | 'eq', linear: Linear): boolean {
 			node.upper[variable] = smaller(node.upper[variable], max)
 		return node.lower[variable] === undefined || node.upper[variable] === undefined || node.lower[variable] <= node.upper[variable]
 	}
-	const key = [...coefficients].map(([variable, coefficient]) => `${variable}:${coefficient}`)
-		.join(',')
 	const known = node.rows.get(key)
 	const low = min === undefined ? known?.min : larger(known?.min, min)
 	const high = max === undefined ? known?.max : smaller(known?.max, max)
@@ -271,9 +296,169 @@ function drain(node: Node): boolean {
 			if (formula.kind === 'le' ? formula.linear.constant > 0n : formula.linear.constant !== 0n)
 				return false
 		}
-		else if (!assert(node, formula.kind, formula.linear)) {
+		else if (!assert(node, formula)) {
 			return false
 		}
+	}
+	return true
+}
+
+/** 變數的界之內，`Σ 係數 × 變數` 最小、最大是多少；`openMin`、`openMax` 是那一邊沒有界的項數（有的話 `min`、`max` 只加了有界的項）。 */
+function reach(entries: Iterable<readonly [number, bigint]>, node: Node): { min: bigint, max: bigint, openMin: number, openMax: number } {
+	const result = { min: 0n, max: 0n, openMin: 0, openMax: 0 }
+	for (const [variable, coefficient] of entries) {
+		const [low, high] = coefficient > 0n ? [node.lower[variable], node.upper[variable]] : [node.upper[variable], node.lower[variable]]
+		if (low === undefined)
+			result.openMin++
+		else
+			result.min += coefficient * low
+		if (high === undefined)
+			result.openMax++
+		else
+			result.max += coefficient * high
+	}
+	return result
+}
+
+/** 照節點現在的界和限制，式子一定成立（true）、一定不成立（false），還是看不出來（undefined）。只看得出來時才下結論，不會說錯。 */
+function decide(root: LinearFormula, node: Node, spend: (work: number) => void): boolean | undefined {
+	// 深度可能很大，用明確的堆疊。每一層記到目前為止的結果：and 從 true 開始，遇到 false 就停；or 相反。
+	const stack: { formula: LinearFormula & { kind: 'and' | 'or' }, next: number, open: boolean }[] = []
+	let result: boolean | undefined
+	let formula: LinearFormula | undefined = root
+	for (;;) {
+		if (formula !== undefined) {
+			if (formula.kind === 'and' || formula.kind === 'or') {
+				stack.push({ formula, next: 0, open: false })
+				result = formula.kind === 'and'
+			}
+			else {
+				result = decideAtom(formula, node, spend)
+			}
+			formula = undefined
+		}
+		const top = stack.at(-1)
+		if (top === undefined)
+			return result
+		const settled = top.formula.kind === 'or'
+		if (top.next > 0 && result === undefined)
+			top.open = true
+		if ((top.next > 0 && result === settled) || top.next === top.formula.args.length) {
+			result = result === settled && top.next > 0 ? settled : top.open ? undefined : !settled
+			stack.pop()
+			// 外層要看到這個結果：上一層的 next 已經大於 0。
+			continue
+		}
+		formula = top.formula.args[top.next++]
+	}
+}
+
+function decideAtom(formula: LinearFormula & { kind: 'le' | 'eq' }, node: Node, spend: (work: number) => void): boolean | undefined {
+	if (formula.linear.terms.size === 0)
+		return formula.kind === 'le' ? formula.linear.constant <= 0n : formula.linear.constant === 0n
+	const normal = normalize(formula)
+	if (normal === false)
+		return false
+	spend(normal.entries.length)
+	const range = reach(normal.entries, node)
+	// 同一個線性組合已經有限制時，限制也是它的界。
+	const row = node.rows.get(normal.key)
+	let low = range.openMin > 0 ? undefined : range.min
+	let high = range.openMax > 0 ? undefined : range.max
+	if (row?.min !== undefined)
+		low = larger(low, row.min)
+	if (row?.max !== undefined)
+		high = smaller(high, row.max)
+	if ((normal.max !== undefined && low !== undefined && low > normal.max) || (normal.min !== undefined && high !== undefined && high < normal.min))
+		return false
+	return (normal.max === undefined || (high !== undefined && high <= normal.max)) && (normal.min === undefined || (low !== undefined && low >= normal.min)) ? true : undefined
+}
+
+/** 收緊最多幾輪：界很寬時（x < y、y < x）每一輪只動 1，不能等它停；停下來不影響對錯，剩下的交給放鬆問題。 */
+const PROPAGATION_ROUNDS = 16
+
+/** 用一列限制收緊其他變數的界；矛盾時回傳 undefined，否則回傳有沒有收緊。 */
+function tighten(row: Row, node: Node): boolean | undefined {
+	let changed = false
+	const range = reach(row.coefficients, node)
+	if ((row.max !== undefined && range.openMin === 0 && range.min > row.max) || (row.min !== undefined && range.openMax === 0 && range.max < row.min))
+		return undefined
+	for (const [variable, coefficient] of row.coefficients) {
+		const up = coefficient > 0n
+		const [low, high] = up ? [node.lower[variable], node.upper[variable]] : [node.upper[variable], node.lower[variable]]
+		// 其他項都取最小時，這一項最多是 row.max − 其他；取最大時最少是 row.min − 其他。
+		const most = row.max === undefined || range.openMin > (low === undefined ? 1 : 0) ? undefined : row.max - (low === undefined ? range.min : range.min - coefficient * low)
+		const least = row.min === undefined || range.openMax > (high === undefined ? 1 : 0) ? undefined : row.min - (high === undefined ? range.max : range.max - coefficient * high)
+		const top = up ? most : least
+		const bottom = up ? least : most
+		if (top !== undefined) {
+			const bound = floorDivide(up ? top : -top, up ? coefficient : -coefficient)
+			if (node.upper[variable] === undefined || bound < node.upper[variable]) {
+				node.upper[variable] = bound
+				changed = true
+			}
+		}
+		if (bottom !== undefined) {
+			const bound = -floorDivide(up ? -bottom : bottom, up ? coefficient : -coefficient)
+			if (node.lower[variable] === undefined || bound > node.lower[variable]) {
+				node.lower[variable] = bound
+				changed = true
+			}
+		}
+		if (changed) {
+			if (node.lower[variable] !== undefined && node.upper[variable] !== undefined && node.lower[variable] > node.upper[variable])
+				return undefined
+			// 這一列的範圍跟著變；下一個變數用新的界算。
+			Object.assign(range, reach(row.coefficients, node))
+		}
+	}
+	return changed
+}
+
+/**
+ * 變數的界和限制互相收緊，直到沒有變化（最多 {@link PROPAGATION_ROUNDS} 輪）：限制收緊變數的界；or 裡一定不成立的選項刪掉，只剩一個就採用，
+ * 有一個一定成立就不用拆。矛盾時回傳 false。每一步都只拿掉不可能的情況，不會少掉解。
+ */
+function propagate(node: Node, spend: (work: number) => void): boolean {
+	if (!drain(node))
+		return false
+	for (let round = 0; round < PROPAGATION_ROUNDS; round++) {
+		let changed = false
+		for (const row of node.rows.values()) {
+			spend(row.coefficients.size)
+			const result = tighten(row, node)
+			if (result === undefined)
+				return false
+			changed ||= result
+		}
+		const waiting = node.ors.splice(0)
+		for (const item of waiting) {
+			const left: LinearFormula[] = []
+			let satisfied = false
+			for (const option of item.args) {
+				const answer = decide(option, node, spend)
+				if (answer === true) {
+					satisfied = true
+					break
+				}
+				if (answer === undefined)
+					left.push(option)
+			}
+			if (satisfied)
+				continue
+			if (left.length === 0)
+				return false
+			if (left.length > 1) {
+				node.ors.push(left.length === item.args.length ? item : { kind: 'or', args: left })
+				continue
+			}
+			node.pending.push(left[0]!)
+			if (!drain(node))
+				return false
+			changed = true
+		}
+		if (!changed)
+			break
 	}
 	return true
 }
@@ -372,6 +557,12 @@ function relaxation(node: Node, spend: (work: number) => void): readonly Rationa
 	}
 }
 
+/** 式子在一組值上成不成立。 */
+function holdsAt(root: LinearFormula, model: readonly bigint[], spend: (work: number) => void): boolean {
+	const point: Node = { lower: [...model], upper: [...model], rows: new Map(), pending: [], ors: [] }
+	return decide(root, point, spend) === true
+}
+
 function child(node: Node, pending: readonly LinearFormula[], ors: Node['ors']): Node {
 	return { lower: [...node.lower], upper: [...node.upper], rows: new Map(node.rows), pending: [...pending], ors: [...ors] }
 }
@@ -384,36 +575,48 @@ export function solveIntegerFormula(variables: readonly IntegerVariable[], formu
 	let nodes = 0
 	let cases = 0
 	let work = 0
+	const spend = (amount: number): void => {
+		work += amount
+		if (work > budget.work)
+			throw new BudgetExceeded()
+	}
 	const stack: Node[] = [{ lower: variables.map(variable => variable.min), upper: variables.map(variable => variable.max), rows: new Map(), pending: [formula], ors: [] }]
 	if (variables.some(variable => variable.min !== undefined && variable.max !== undefined && variable.min > variable.max))
 		return { status: 'unsat' }
 	try {
 		while (stack.length > 0) {
 			const node = stack.pop()!
-			if (!drain(node))
+			if (!propagate(node, spend))
 				continue
 			if (++nodes > budget.nodes)
 				throw new BudgetExceeded()
-			const solution = relaxation(node, (amount) => {
-				work += amount
-				if (work > budget.work)
-					throw new BudgetExceeded()
-			})
+			const solution = relaxation(node, spend)
 			if (!solution)
 				continue
+			const fractional = solution.findIndex(value => !isIntegerRational(value))
+			const model = fractional < 0 ? solution.map(value => value.n) : undefined
 			if (node.ors.length > 0) {
-				const [first, ...rest] = node.ors
-				cases += first!.args.length
+				// 還沒拆的 or 剛好都成立時，這組值就是解。
+				if (model && node.ors.every(item => holdsAt(item, model, spend)))
+					return { status: 'sat', model }
+				// 選項最少的先拆，一樣少時照寫的順序。
+				let fewest = 0
+				for (const [index, item] of node.ors.entries()) {
+					if (item.args.length < node.ors[fewest]!.args.length)
+						fewest = index
+				}
+				const chosen = node.ors[fewest]!
+				const rest = node.ors.filter((_, index) => index !== fewest)
+				cases += chosen.args.length
 				if (cases > budget.cases)
 					throw new BudgetExceeded()
 				// 後放的先處理：倒著放，情況照寫的順序試。
-				for (const option of [...first!.args].reverse())
+				for (const option of [...chosen.args].reverse())
 					stack.push(child(node, [option], rest))
 				continue
 			}
-			const fractional = solution.findIndex(value => !isIntegerRational(value))
-			if (fractional < 0)
-				return { status: 'sat', model: solution.map(value => value.n) }
+			if (model)
+				return { status: 'sat', model }
 			const floor = floorRational(solution[fractional]!)
 			const above = child(node, [], [])
 			above.lower[fractional] = floor + 1n
@@ -431,11 +634,12 @@ export function solveIntegerFormula(variables: readonly IntegerVariable[], formu
 }
 
 /** 變數的界之內，這個線性式最小、最大是多少；沒有界的那一邊是 undefined。 */
-function extent(linear: Linear, lower: readonly (bigint | undefined)[], upper: readonly (bigint | undefined)[]): { readonly min: bigint | undefined, readonly max: bigint | undefined } {
+export function extent(linear: Linear, boundsOf: (variable: number) => IntegerVariable): { readonly min: bigint | undefined, readonly max: bigint | undefined } {
 	let min: bigint | undefined = linear.constant
 	let max: bigint | undefined = linear.constant
 	for (const [variable, coefficient] of linear.terms) {
-		const [low, high] = coefficient > 0n ? [lower[variable], upper[variable]] : [upper[variable], lower[variable]]
+		const bounds = boundsOf(variable)
+		const [low, high] = coefficient > 0n ? [bounds.min, bounds.max] : [bounds.max, bounds.min]
 		min = min === undefined || low === undefined ? undefined : min + coefficient * low
 		max = max === undefined || high === undefined ? undefined : max + coefficient * high
 	}
@@ -473,7 +677,7 @@ export function satisfiableWith(variables: readonly IntegerVariable[], formula: 
 					results.set(current, combine(current.kind, current.args.map(arg => results.get(arg)!)))
 				continue
 			}
-			const { min, max } = extent(current.linear, lower, upper)
+			const { min, max } = extent(current.linear, variable => ({ min: lower[variable], max: upper[variable] }))
 			const never = (min !== undefined && min > 0n) || (current.kind === 'eq' && max !== undefined && max < 0n)
 			const always = max !== undefined && max <= 0n && (current.kind === 'le' || (max === 0n && min === 0n))
 			if (never || always) {
@@ -503,7 +707,7 @@ export function satisfiableWith(variables: readonly IntegerVariable[], formula: 
 				continue
 			const [[variable, coefficient]] = [...item.linear.terms] as [[number, bigint]]
 			const node: Node = { lower: [lower[variable]], upper: [upper[variable]], rows: new Map(), pending: [], ors: [] }
-			if (!assert(node, item.kind, { terms: new Map([[0, coefficient]]), constant: item.linear.constant }))
+			if (!assert(node, { kind: item.kind, linear: { terms: new Map([[0, coefficient]]), constant: item.linear.constant } }))
 				return 'unsat'
 			changed ||= node.lower[0] !== lower[variable] || node.upper[0] !== upper[variable]
 			lower[variable] = node.lower[0]

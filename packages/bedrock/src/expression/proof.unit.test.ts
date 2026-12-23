@@ -470,14 +470,14 @@ describe('proveExpression: not completed', () => {
 	})
 
 	it('runs out of case splits on a claim with many independent choices', () => {
-		// 12 個各自獨立的二選一，要找的組合只有一個，放鬆問題擋不掉。
+		// 12 個各自是 0 或 9，和是 50：9 的倍數湊不出來，但界和放鬆問題都看不出來，要把組合拆完。
 		const count = 12
 		const choices = valid({
 			nouns: Object.fromEntries(Array.from({ length: count }, (_, index) => [`n${index}`, { type: { type: 'integer', min: '0', max: '9' } }])),
 			predicates: {
 				allEdges: { predicate: { op: 'all', args: Array.from({ length: count }, (_, index): ExpressionPredicate => ({ op: 'any', args: [is('lte', noun(`n${index}`), int('0')), is('gte', noun(`n${index}`), int('9'))] })) } },
 				oddSum: { predicate: is('eq', Array.from({ length: count }, (_, index) => noun(`n${index}`))
-					.reduce((sum, item) => ({ op: 'add', args: [sum, item] })), int('5')) },
+					.reduce((sum, item) => ({ op: 'add', args: [sum, item] })), int('50')) },
 				clash: { predicate: { op: 'all', args: [{ predicate: 'allEdges' }, { predicate: 'oddSum' }] } },
 			},
 		})

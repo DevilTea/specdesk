@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 
 import enUS from '../app/i18n/locales/en-US.json'
 import zhTW from '../app/i18n/locales/zh-TW.json'
@@ -15,6 +15,7 @@ import { blocksMerge } from '../src/platform/derived-index/validate'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches } from '../src/platform/semantic/coverage'
 import { evaluateInIndex, listNames } from '../src/platform/semantic/expression-reads'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { NOUN_TYPE_INVALID, validateNounType } from '../src/platform/semantic/noun-type'
@@ -316,6 +317,9 @@ describe('reading, handoff, impact and Workbench (acceptance 6, 7; D497, D500, D
 	})
 
 	it('reads and validates a Rule with a very large pattern in bounded time, and says what it did not finish', async () => {
+		// 預設上限下證明做得完；證明也用完預算時才輪到抽樣，所以把證明的上限調到最小。
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, proofCases: 1 })
+		onTestFinished(() => setCheckLimits(undefined))
 		const heavy = `${'.{0,100}'.repeat(5)}${'.{100}'.repeat(5)}`
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'noun', alias: 'tmp:long', data: noun('longText', '很長的文字', { type: 'text', pattern: heavy }) },
