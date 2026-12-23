@@ -20,7 +20,8 @@ import type { StoredScalarType } from './noun-type'
  * - **涵蓋**：每個切換點都有一列落在上面，門檻才算「兩側都有例子」。算的列是整個 Workspace 裡求值時實際算到那個比較（或 match 了那張表）的列，來自例子表的一致性
  *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}）；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
  * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀值的純量名詞、決策表的名詞欄宣告的 `min`、`max`（由定義算出的名詞不算，D468）；有一列的值剛好是那個端點
- *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。
+ *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。可以不給的名詞和公式（`optional`，D498 (1)）多一個端點「沒有值」（`bound: "absent"`），任何純量型別都算
+ *   〔推得：D328、D498 (1)〕。
  * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列（D347 第 3 點）在 `boundary-suggestions.ts`。
  */
 
@@ -29,8 +30,11 @@ export type BoundarySite =
 	| Readonly<{ kind: 'comparison'; definition: string; path: string; operator: string; scale: number; steps: readonly (-1 | 0 | 1)[] }>
 	| Readonly<{ kind: 'decision'; table: string; column: string; path: string; points: readonly string[] }>
 
-/** 一個值域端點：名詞或公式宣告的 `min`、`max`。 */
-export type DomainEnd = Readonly<{ kind: 'noun' | 'formula'; target: string; bound: 'min' | 'max'; value: string; path: string }>
+/** 一個值域端點：名詞或公式宣告的 `min`、`max`，或可以不給的（`optional`）沒有值（`absent`，`value` 是 {@link ABSENT_END}）。 */
+export type DomainEnd = Readonly<{ kind: 'noun' | 'formula'; target: string; bound: 'min' | 'max' | 'absent'; value: string; path: string }>
+
+/** 「沒有值」這個端點的 `value`（不會和十進位字串相同）。 */
+export const ABSENT_END = 'no value'
 
 /** 沒涵蓋的門檻：`missing` 是缺的切換點（比較寫成 `d = <差>`，決策表是欄的值）；比較另外有 `steps`，是缺的切換點各自的格點倍數，順序和 `missing` 相同。 */
 export type UncoveredBoundary =
@@ -126,6 +130,7 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 				const value = numericBound(type, bound)
 				if (value !== undefined) ends.push({ kind: 'formula', target: definition.id, bound, value, path: `${definition.element.path}/type/${bound}` })
 			}
+			if (type?.optional) ends.push({ kind: 'formula', target: definition.id, bound: 'absent', value: ABSENT_END, path: `${definition.element.path}/type/optional` })
 		}
 	}
 	const table = world.decisionTableOf(ruleId)
@@ -171,6 +176,7 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 			const value = type && type.type !== 'list' ? numericBound(type, bound) : undefined
 			if (value !== undefined) ends.push({ kind: 'noun', target: noun, bound, value, path: `/type/${bound}` })
 		}
+		if (type && type.type !== 'list' && type.optional) ends.push({ kind: 'noun', target: noun, bound: 'absent', value: ABSENT_END, path: '/type/optional' })
 	}
 	const found: RuleBoundaries = { sites, ends }
 	cache.set(ruleId, found)
@@ -237,6 +243,7 @@ export function collectBoundaryFacts(world: ExpressionWorld, facts: readonly Exa
 			const rule = world.definition(id)?.rule
 			if (rule) reached.add(rule)
 			if (isDecimalString(value)) add(formulaValues, id, canonical(value))
+			else if (value === null) add(formulaValues, id, ABSENT_END)
 		}
 		for (const [table, values] of row.tables) {
 			const rule = world.decisionTable(table)?.rule
@@ -245,7 +252,10 @@ export function collectBoundaryFacts(world: ExpressionWorld, facts: readonly Exa
 		}
 		for (const rule of reached) {
 			rows.set(rule, (rows.get(rule) ?? 0) + 1)
-			for (const [noun, value] of row.nouns) if (isDecimalString(value)) add(nounValues, `${rule}\0${noun}`, canonical(value))
+			for (const [noun, value] of row.nouns) {
+				if (isDecimalString(value)) add(nounValues, `${rule}\0${noun}`, canonical(value))
+				else if (value === null) add(nounValues, `${rule}\0${noun}`, ABSENT_END)
+			}
 		}
 	}
 	return { rowsOf: rule => rows.get(rule) ?? 0, differences, columnValues, formulaValues, nounValues }

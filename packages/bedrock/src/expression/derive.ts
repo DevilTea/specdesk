@@ -26,6 +26,8 @@ export interface DerivedProperty {
 	readonly compiled: CompiledExpression
 	readonly holds: string
 	readonly reached: string
+	/** 前提成立時，`followUp` 的每個運算式都求得出值；沒有 `followUp` 時沒有（「會不會讀到沒有的值」用，D498 (1)）。 */
+	readonly steps?: string
 	/** 要求值成功而且成立的 Predicate：前提，以及每個 `map` 的欄位範圍。 */
 	readonly assume: readonly string[]
 	/** 要求值成功的公式：第二組輸入的每個純量名詞。 */
@@ -44,6 +46,17 @@ interface Mode { readonly second: boolean, readonly list?: string, readonly set?
 
 const ONE: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 const ALWAYS: ExpressionPredicate = { op: 'eq', args: [ONE, ONE] }
+
+const NEVER: ExpressionPredicate = { op: 'not', args: [ALWAYS] }
+
+/** 一定沒有值的寫法（D498 (1)）：`{ absent: true }`，和每一支、每一個都是它的 `if`、`coalesce`。 */
+function alwaysAbsent(node: ExpressionNode): boolean {
+	if ('absent' in node)
+		return true
+	if (!('op' in node))
+		return false
+	return node.op === 'if' ? alwaysAbsent(node.then) && alwaysAbsent(node.else) : node.op === 'coalesce' && node.args.every(alwaysAbsent)
+}
 
 const FIRST: Mode = { second: false }
 const SECOND: Mode = { second: true }
@@ -66,11 +79,15 @@ function boundLiteral(type: NumericExpressionType, bound: string): ExpressionNod
 	return { literal }
 }
 
-/** 一個性質改寫出來的定義；同一份定義的同一個性質只改寫一次。 */
-export function deriveProperty(compiled: CompiledExpression, name: string): DerivedProperty {
+/**
+ * 一個性質改寫出來的定義；同一份定義的同一個性質只改寫一次。`asked` 是問會不會讀到沒有的值（{@link DerivedProperty.steps}）：只有這時才多出那個 Predicate，
+ * 它的字面值會讓其他主張多看幾種情況。
+ */
+export function deriveProperty(compiled: CompiledExpression, name: string, asked = false): DerivedProperty {
 	const known = cache.get(compiled) ?? new Map<string, DerivedProperty>()
 	cache.set(compiled, known)
-	const existing = known.get(name)
+	const id = asked ? `${name}?` : name
+	const existing = known.get(id)
 	if (existing)
 		return existing
 	const { definition, dependencies } = compiled
@@ -95,7 +112,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 	}
 
 	function node(value: ExpressionNode, mode: Mode): ExpressionNode {
-		if ('literal' in value)
+		if ('literal' in value || 'absent' in value)
 			return value
 		if ('noun' in value)
 			return (mode.second || value.run) && changed.has(value.noun) ? { formula: hidden(`next.${value.noun}`) } : { noun: value.noun }
@@ -113,7 +130,9 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			if (!mode.set || !Object.hasOwn(mode.set, value.field))
 				return value
 			inlined.add(owner)
-			return mode.set[value.field]!
+			const set = mode.set[value.field]!
+			// 一定沒有值的運算式沒有型別，不能放進比較裡；另一支留著原本的欄位，型別就和原本相同。
+			return alwaysAbsent(set) ? { op: 'if', condition: NEVER, then: value, else: set } : set
 		}
 		switch (value.op) {
 			case 'add':
@@ -144,6 +163,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			}
 			case 'min':
 			case 'max':
+			case 'coalesce':
 				return { ...value, args: value.args.map(arg => node(arg, mode)) }
 			case 'if':
 				return { ...value, condition: predicate(value.condition, mode), then: node(value.then, mode), else: node(value.else, mode) }
@@ -166,6 +186,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			case 'not':
 				return { op: 'not', args: [predicate(value.args[0], mode)] }
 			case 'isEmpty':
+			case 'isPresent':
 			case 'matches':
 				return { ...value, args: [node(value.args[0], mode)] }
 			case 'forall':
@@ -198,12 +219,17 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			.sort()) {
 			const target = type.fields[field]! as ExpressionScalarType
 			// 範圍只有數值有。text 的 `maxLength`、`pattern` 不在這裡排除：證明看的輸入只會更多，證得出來的照樣成立，找到的反例由求值器確認。
-			if (!isNumericType(target))
+			if (!isNumericType(target) || alwaysAbsent(entry.set[field]!))
 				continue
+			// `optional` 的欄位沒有值是合法的，不算超出範圍（D498 (1)）；必填的沒有值時求值失敗，那組輸入本來就不算。
+			const beyond = (op: 'lt' | 'gt', bound: string): ExpressionPredicate => {
+				const compared: ExpressionPredicate = { op, args: [entry.set[field]!, boundLiteral(target, bound)] }
+				return target.optional ? { op: 'all', args: [{ op: 'isPresent', args: [entry.set[field]!] }, compared] } : compared
+			}
 			if (target.min !== undefined)
-				outside.push({ op: 'lt', args: [entry.set[field]!, boundLiteral(target, target.min)] })
+				outside.push(beyond('lt', target.min))
 			if (target.max !== undefined)
-				outside.push({ op: 'gt', args: [entry.set[field]!, boundLiteral(target, target.max)] })
+				outside.push(beyond('gt', target.max))
 		}
 		if (outside.length === 0)
 			continue
@@ -226,6 +252,28 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 		}
 	}
 	owner = ''
+	// 「成立或不成立」：求得出來就成立，求不出來時整個 Predicate 求不出值。
+	const evaluated = (question: ExpressionPredicate): ExpressionPredicate => ({ op: 'any', args: [question, { op: 'not', args: [question] }] })
+	const evaluates = (entry: ExpressionNode): ExpressionPredicate => evaluated({ op: 'isPresent', args: [entry] })
+	const steps = (asked ? [...changed].sort() : [])
+		.flatMap((noun): ExpressionPredicate[] => {
+			const entry = followUp[noun]! as ExpressionNode | ExpressionListMap
+			const type = definition.nouns[noun]!.type
+			// 必填的沒有值時求值失敗：和自己比，沒有值就求不出來（集合不能比，問是不是空的）。
+			const needed = (item: ExpressionNode, set: boolean): ExpressionPredicate => set ? { op: 'isEmpty', args: [item] } : { op: 'eq', args: [item, item] }
+			if (!isMap(entry) || type.type !== 'list') {
+				const item = node(entry as ExpressionNode, FIRST)
+				return [type.type !== 'list' && type.optional ? evaluates(item) : evaluated(needed(item, type.type === 'set'))]
+			}
+			return Object.keys(entry.set)
+				.sort()
+				.map((field) => {
+					const item = entry.set[field]!
+					return { op: 'forall', list: noun, holds: type.fields[field]!.optional ? evaluates(item) : evaluated(needed(item, type.fields[field]!.type === 'set')) }
+				})
+		})
+	if (steps.length > 0)
+		predicates[hidden('steps')] = { predicate: { op: 'all', args: steps } }
 	predicates[hidden('holds')] = { predicate: predicate(property.holds as ExpressionPredicate, FIRST) }
 	predicates[hidden('reached')] = { predicate: { op: 'any', args: [{ predicate: hidden('holds') }, { op: 'not', args: [{ predicate: hidden('holds') }] }] } }
 
@@ -243,6 +291,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 		const part = target.slice(prefix.length)
 		if (part === 'assume' || part === 'holds')
 			return ['properties', name, part, ...rest]
+		if (part === 'steps')
+			return ['properties', name, 'followUp']
 		if (part.startsWith('next.'))
 			return ['properties', name, 'followUp', part.slice('next.'.length), ...rest]
 		if (part.startsWith('kept.'))
@@ -254,7 +304,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 	// 只有 `holds` 用到的複本才算：沒用到的複本不進證明。
 	const used = result.dependencies.predicates[hidden('holds')]!
 	const blocked = [...used.transitiveFormulas, ...used.transitivePredicates].some(item => unsupported.has(item))
-	const output: DerivedProperty = { compiled: result, holds: hidden('holds'), reached: hidden('reached'), assume, require, locate, ...(blocked ? { unsupported: { path: ['properties', name], message: 'The property reads along a ref that its followUp changes, which the proof does not cover' } } : {}) }
-	known.set(name, output)
+	const output: DerivedProperty = { compiled: result, holds: hidden('holds'), reached: hidden('reached'), ...(steps.length > 0 ? { steps: hidden('steps') } : {}), assume, require, locate, ...(blocked ? { unsupported: { path: ['properties', name], message: 'The property reads along a ref that its followUp changes, which the proof does not cover' } } : {}) }
+	known.set(id, output)
 	return output
 }

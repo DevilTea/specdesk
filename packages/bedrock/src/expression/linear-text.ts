@@ -211,6 +211,8 @@ export function textModel(options: {
 
 	return {
 		valuesOf,
+		/** 是不是字面值（包括字面值 `foldCase` 的結果）；其他的文字用標記代表。 */
+		literal: (value: string): boolean => known.has(value),
 		symbolFor,
 		/** 登記一個 text 型別的變數：它是某個標記時，那個標記符合型別的 `pattern`、不超過 `maxLength`（{@link finish} 寫成限制）。 */
 		declare: (type: TextType, variable: number, single: boolean): void => {

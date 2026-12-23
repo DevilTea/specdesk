@@ -9,11 +9,11 @@ import { readSemanticNodeById } from './reads'
  * - `{ text }`：文字（引用了不是名詞的目標時是目標的顯示文字）。
  * - `{ text, noun }`：名詞的引用，`text` 是名詞的 title。已刪除或不存在的名詞只是文字。
  * - `{ text, value }`：步驟裡值的佔位。`value` 是欄的名稱，`text` 是填進去的值；還沒填（`text` 是空字串）時畫面顯示欄名的小標籤。填進去的值
- *   是 boolean 時另帶 `flag`，畫面寫成「是／否」。
+ *   是 boolean 時另帶 `flag`，畫面寫成「是／否」；沒給（D498 (1)）時 `flag` 是 null，畫面寫成「沒有值」。
  *
  * 只讀、不改任何東西。
  */
-export type ReadingSegment = Readonly<{ text: string; noun?: string; value?: string; flag?: boolean }>
+export type ReadingSegment = Readonly<{ text: string; noun?: string; value?: string; flag?: boolean | null }>
 
 /** 名詞滑過時顯示的內容：title、`key`、定義的顯示字串和型別（key 檢視的 `data.type`）。 */
 export type NounHint = Readonly<{ title: string; key?: string; definition: string; type?: JsonValue }>
@@ -25,7 +25,7 @@ type Shown = Readonly<Record<string, unknown>>
  * `fill` 給一個欄的值（填好的步驟）；沒有給、或給 `undefined` 時那段是空的欄名小標籤。`columnName` 把片段裡的欄（ID 或名稱）換成名稱。
  * `flag` 給值是 boolean 的欄的值。
  */
-export function readingSegments(fragments: unknown, fill?: (column: string) => string | undefined, columnName: (column: string) => string = column => column, flag?: (column: string) => boolean | undefined): readonly ReadingSegment[] {
+export function readingSegments(fragments: unknown, fill?: (column: string) => string | undefined, columnName: (column: string) => string = column => column, flag?: (column: string) => boolean | null | undefined): readonly ReadingSegment[] {
 	if (!Array.isArray(fragments)) return []
 	const segments: ReadingSegment[] = []
 	const push = (segment: ReadingSegment) => {
@@ -77,7 +77,7 @@ const VALUE_OPEN = '{{value:'
  * `{{value:<欄的名稱>}}`），欄的名稱從顯示字串對齊取出。`values` 是第一列例子的值（以欄 ID 為 key）；沒有給時佔位是欄名的小標籤。`flags` 是
  * 值是 boolean 的欄。
  */
-export function stepSegments(fragments: unknown, shown: string, values?: Readonly<Record<string, string>>, flags?: Readonly<Record<string, boolean>>): readonly ReadingSegment[] {
+export function stepSegments(fragments: unknown, shown: string, values?: Readonly<Record<string, string>>, flags?: Readonly<Record<string, boolean | null>>): readonly ReadingSegment[] {
 	const names = new Map<string, string>()
 	let position = 0
 	for (const fragment of Array.isArray(fragments) ? fragments as readonly unknown[] : []) {

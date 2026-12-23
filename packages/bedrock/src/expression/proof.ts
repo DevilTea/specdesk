@@ -10,6 +10,8 @@ import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { DerivedProperty } from './derive'
+import type { Encoding } from './linear'
+import type { OwnReads } from './own-reads'
 import type { RangeAnalysis, ValueRange } from './ranges'
 import type { NumericExpressionType } from './time'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionScalarType, ExpressionValueType } from './types'
@@ -20,15 +22,20 @@ import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { encodeExpression, Unsupported } from './linear'
+import { originalInputs, ownReads } from './own-reads'
 import { shortestText } from './pattern'
-import { analyzeRanges } from './ranges'
+import { AUDIT_FAILED, auditProof } from './proof-audit'
+import { rangesOf } from './ranges'
 import { numericBound, shownNumber, timeOf } from './time'
 
 /**
  * 要證明的主張；`assume` 是前提（一個 Predicate 的名稱），只看前提求值成功而且成立的輸入。
  * - `always`、`never`：這個 Predicate 求得出值時一定成立、一定不成立。只給名稱（字串）時是 `always`。
  * - `range`：這個公式的運算式求得出值時，值一定在公式宣告的範圍裡。
- * - `defined`：這個公式或 Predicate 的求值不會因為除以 0 或超出宣告的範圍而失敗。
+ * - `defined`：這個公式或 Predicate 的求值不會因為除以 0、讀到沒有的值或超出宣告的範圍而失敗。
+ * - `given`：這個公式、Predicate 或性質（前提、`followUp` 和 `holds`）的求值不會讀到沒有的值（D498 (1)）。證明證的是更強的「求值不會失敗」；因為別的
+ *   原因失敗時證不出來，由抽樣找。`own` 是只問它自己直接讀到的：它引用的公式和 Predicate 讀到沒有的值時當成有值（own-reads.ts）；不寫時停在求值先
+ *   遇到的那一個，可能在引用的定義裡。
  * - `property`：定義裡的這個性質成立（D361）：前提成立、第二組輸入在名詞的範圍裡、`holds` 求得出值時，`holds` 一定成立。
  *   前提寫在性質裡，不另外給 `assume`。
  * - `vacuous`：這個性質沒有任何輸入走得到 `holds`（前提不成立、第二組輸入超出範圍或求值失敗）。「反例」是一組走得到的
@@ -40,6 +47,9 @@ export type ExpressionClaim
 		| { readonly kind: 'range', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly predicate: string, readonly assume?: string }
+		| { readonly kind: 'given', readonly formula: string, readonly assume?: string, readonly own?: boolean }
+		| { readonly kind: 'given', readonly predicate: string, readonly assume?: string, readonly own?: boolean }
+		| { readonly kind: 'given', readonly property: string, readonly own?: boolean }
 		| { readonly kind: 'property' | 'vacuous', readonly property: string }
 
 /** 每個主張的預算；用完時回報沒有完成（`budget`）。 */
@@ -84,13 +94,17 @@ export type ExpressionProofResult
  * 值域：數值是閉區間（正規的十進位字串，沒有寫的一端是無界），duration、instant 的兩端寫 ISO 8601，boolean 是可能的真假，
  * enum 是可能的值，text 是可能的值（知道時才有），集合是可以放進去的值。
  */
-export type ExpressionValueRange
-	= | { type: 'number', min?: string, max?: string }
-		| { type: 'duration' | 'instant', min?: string, max?: string }
-		| { type: 'boolean', mayBeTrue: boolean, mayBeFalse: boolean }
-		| { type: 'enum', values: readonly string[] }
-		| { type: 'text', values?: readonly string[] }
-		| { type: 'set', values: readonly string[] }
+export type ExpressionValueRange = (
+	| { type: 'number', min?: string, max?: string }
+	| { type: 'duration' | 'instant', min?: string, max?: string }
+	| { type: 'boolean', mayBeTrue: boolean, mayBeFalse: boolean }
+	| { type: 'enum', values: readonly string[] }
+	| { type: 'text', values?: readonly string[] }
+	| { type: 'set', values: readonly string[] }
+) & {
+	/** 有值時的值域；`optional` 的公式可能沒有值時是 true（D498 (1)）。 */
+	mayBeAbsent?: true
+}
 
 export type ExpressionRangesResult
 	= | { success: true, formulas: Readonly<Record<string, ExpressionValueRange>>, predicates: Readonly<Record<string, { mayBeTrue: boolean, mayBeFalse: boolean }>> }
@@ -98,7 +112,7 @@ export type ExpressionRangesResult
 
 /** 讀進來的主張。 */
 export interface ClaimTarget {
-	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'property' | 'vacuous'
+	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'given' | 'property' | 'vacuous'
 	readonly formula?: string
 	readonly predicate?: string
 	readonly assume?: string
@@ -135,14 +149,6 @@ export interface ClaimCheck {
 	readonly followUp?: ExpressionInputs
 }
 
-const analyses = new WeakMap<CompiledExpression, { raw?: RangeAnalysis, refined?: RangeAnalysis }>()
-/** 內部用：一份定義的區間分析，同一份只算一次。 */
-export function rangesOf(compiled: CompiledExpression, mode: 'raw' | 'refined'): RangeAnalysis {
-	const cached = analyses.get(compiled) ?? {}
-	analyses.set(compiled, cached)
-	return cached[mode] ??= analyzeRanges(compiled, mode)
-}
-
 function decimal(value: Exact): string {
 	return canonicalDecimal(format(value, value.scale))
 }
@@ -158,7 +164,9 @@ function shown(range: ValueRange, type: ExpressionScalarType): ExpressionValueRa
 		return { type: 'boolean', mayBeTrue: range.mayBeTrue, mayBeFalse: range.mayBeFalse }
 	if (range.kind === 'text')
 		return { type: 'text', ...(range.values ? { values: range.values } : {}) }
-	return { type: range.kind, values: range.values }
+	// 公式一定沒有值時值域是宣告的範圍（ranges.ts），所以這裡不會是 `none`。
+	const { kind, values } = range as Exclude<ValueRange, { kind: 'number' | 'boolean' | 'text' | 'none' }>
+	return { type: kind, values }
 }
 
 /**
@@ -172,7 +180,7 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 	const analysis = rangesOf(compiled, 'refined')
 	const formulas: Record<string, ExpressionValueRange> = Object.create(null)
 	for (const [name, formula] of analysis.formulas)
-		formulas[name] = shown(formula.value, compiled.definition.formulas![name]!.type as ExpressionScalarType)
+		formulas[name] = { ...shown(formula.value, compiled.definition.formulas![name]!.type as ExpressionScalarType), ...(formula.mayBeAbsent ? { mayBeAbsent: true } : {}) }
 	const predicates: Record<string, { mayBeTrue: boolean, mayBeFalse: boolean }> = Object.create(null)
 	for (const [name, { range }] of analysis.predicates)
 		predicates[name] = { mayBeTrue: range.mayBeTrue, mayBeFalse: range.mayBeFalse }
@@ -188,10 +196,10 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	if (typeof claim !== 'object' || claim === null)
 		return known('predicates', claim) ?? { kind: 'always', predicate: claim as string }
 	const { kind, formula, predicate, assume, property } = claim as Record<string, unknown>
-	if (kind === 'property' || kind === 'vacuous')
+	if (kind === 'property' || kind === 'vacuous' || (kind === 'given' && property !== undefined))
 		return known('properties', property) ?? { kind, property: property as string }
-	const onFormula = kind === 'range' || (kind === 'defined' && formula !== undefined)
-	if (kind !== 'always' && kind !== 'never' && kind !== 'range' && kind !== 'defined')
+	const onFormula = kind === 'range' || ((kind === 'defined' || kind === 'given') && formula !== undefined)
+	if (kind !== 'always' && kind !== 'never' && kind !== 'range' && kind !== 'defined' && kind !== 'given')
 		return diagnostic('QUERY_INVALID', [], `Unknown claim kind ${JSON.stringify(kind)}`)
 	const issue = (onFormula ? known('formulas', formula) : known('predicates', predicate)) ?? (assume === undefined ? undefined : known('predicates', assume))
 	if (issue)
@@ -203,6 +211,15 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	}
 }
 
+/** 帶 `own` 的 `given`：在改寫出來的定義上問（{@link ownReads}）。別的主張、不合法的主張是 undefined，照原本的路走。 */
+export function askedOwn(handle: ValidatedExpressionDefinition, claim: ExpressionClaim): OwnReads | undefined {
+	const compiled = getCompiled(handle)
+	if (!compiled || typeof claim !== 'object' || claim === null || claim.kind !== 'given' || !claim.own)
+		return undefined
+	const target = readClaim(compiled, claim)
+	return 'code' in target ? undefined : ownReads(compiled, { ...target, kind: 'given' })
+}
+
 export function readProofLimits(options: Partial<ExpressionProofLimits> | undefined): ExpressionProofLimits {
 	const limits = { ...DEFAULT_EXPRESSION_PROOF_LIMITS, ...options }
 	for (const key of Object.keys(DEFAULT_EXPRESSION_PROOF_LIMITS) as (keyof ExpressionProofLimits)[]) {
@@ -212,7 +229,23 @@ export function readProofLimits(options: Partial<ExpressionProofLimits> | undefi
 	return limits
 }
 
-/** 主張換成要解的問題：性質和「走不走得到」在改寫出來的定義上問，其他的直接在原本的定義上問。 */
+/**
+ * 主張換成要解的問題，每一個都證得出來才是證明：性質和「走不走得到」在改寫出來的定義上問，其他的直接在原本的定義上問。性質「會不會讀到沒有的值」照求值的
+ * 順序分成三個：前提、`followUp`、`holds`。
+ */
+function goalsOf(compiled: CompiledExpression, target: ClaimTarget): readonly [Goal, ...Goal[]] {
+	if (target.kind !== 'given' || target.property === undefined)
+		return [goalOf(compiled, target.kind === 'given' ? { ...target, kind: 'defined' } : target)]
+	const derived = deriveProperty(compiled, target.property, true)
+	const shared = { compiled: derived.compiled, kind: 'defined' as const, subject: ['properties', target.property], locate: derived.locate }
+	const first = derived.assume.filter(name => name.endsWith('#assume'))
+	return [
+		{ ...shared, predicate: derived.holds, assume: derived.assume, require: derived.require, ...(derived.unsupported ? { unsupported: derived.unsupported } : {}) },
+		...first.map((name): Goal => ({ ...shared, predicate: name, assume: [], require: [] })),
+		...(derived.steps === undefined ? [] : [{ ...shared, predicate: derived.steps, assume: first, require: [] }]),
+	]
+}
+
 function goalOf(compiled: CompiledExpression, target: ClaimTarget): Goal {
 	if (target.kind === 'property' || target.kind === 'vacuous') {
 		const derived = deriveProperty(compiled, target.property!)
@@ -229,7 +262,7 @@ function goalOf(compiled: CompiledExpression, target: ClaimTarget): Goal {
 	}
 	return {
 		compiled,
-		kind: target.kind,
+		kind: target.kind as Goal['kind'],
 		...(target.formula === undefined ? { predicate: target.predicate! } : { formula: target.formula }),
 		assume: target.assume === undefined ? [] : [target.assume],
 		require: [],
@@ -295,10 +328,14 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
 			return { outcome: 'limited', diagnostic: result.diagnostics[0]! }
 		const followUp = result.followUp ? { followUp: result.followUp } : {}
 		if (result.outcome === 'failed' || result.outcome === 'discarded') {
+			if (target.kind === 'given')
+				return { outcome: result.outcome === 'discarded' ? 'discarded' : givenOutcome(result.diagnostic), diagnostic: result.diagnostic, ...followUp }
 			const outcome = result.outcome === 'failed' ? failure(result.diagnostic).outcome : 'discarded'
 			// 「走不走得到」只問有沒有走到 `holds`：前提不成立、捨棄和求值失敗都是沒走到。
 			return { outcome: target.kind === 'vacuous' && outcome !== 'limited' ? 'holds' : outcome, diagnostic: result.diagnostic, ...followUp }
 		}
+		if (target.kind === 'given')
+			return { outcome: result.outcome === 'unmet' ? 'unmet' : 'holds', ...followUp }
 		if (target.kind === 'vacuous')
 			return { outcome: result.outcome === 'unmet' ? 'holds' : 'counterexample', ...followUp }
 		return { outcome: result.outcome === 'violated' ? 'counterexample' : result.outcome, ...followUp }
@@ -322,11 +359,18 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
 		const refuted = (target.kind === 'always' && item.value === false) || (target.kind === 'never' && item.value === true)
 		return { outcome: refuted ? 'counterexample' : 'holds' }
 	}
+	if (target.kind === 'given')
+		return { outcome: givenOutcome(item.diagnostic), diagnostic: item.diagnostic }
 	const { code, path } = item.diagnostic
 	const refuted = target.kind === 'range'
 		? code === 'RESULT_OUT_OF_RANGE' && path.length === 2 && path[1] === target.formula
-		: target.kind === 'defined' && (code === 'RESULT_OUT_OF_RANGE' || code === 'DIVISION_BY_ZERO')
+		: target.kind === 'defined' && (code === 'RESULT_OUT_OF_RANGE' || code === 'DIVISION_BY_ZERO' || code === 'VALUE_ABSENT')
 	return refuted ? { outcome: 'counterexample', diagnostic: item.diagnostic } : failure(item.diagnostic)
+}
+
+/** 「不會讀到沒有的值」的主張：求值因為讀到沒有的值失敗是反例，別的原因失敗不是。 */
+function givenOutcome({ code }: ExpressionDiagnostic): ClaimOutcome {
+	return code === 'VALUE_ABSENT' ? 'counterexample' : code === 'EVALUATION_LIMIT' ? 'limited' : 'failed'
 }
 
 /**
@@ -336,17 +380,20 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
 export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<ExpressionProofResult, { status: 'counterexample' }> | { status: 'candidate', inputs: ExpressionInputs } {
 	if (target.unsupported)
 		return { status: 'incomplete', reason: 'unsupported', diagnostics: [diagnostic('PROOF_UNSUPPORTED', target.unsupported.path, target.unsupported.message, 'incomplete')] }
-	const analysis = rangesOf(target.compiled, 'refined')
-	if (provedByRanges(analysis, target))
-		return { status: 'proved', method: 'interval' }
 	const { subject } = target
-	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: 'linear', diagnostics: readonly ExpressionDiagnostic[] } =>
-		({ status: 'incomplete', reason, method: 'linear', diagnostics: [diagnostic(code, path, message, 'incomplete')] })
+	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string, method: ExpressionProofMethod = 'linear'): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: ExpressionProofMethod, diagnostics: readonly ExpressionDiagnostic[] } =>
+		({ status: 'incomplete', reason, method, diagnostics: [diagnostic(code, path, message, 'incomplete')] })
+	/** 證出來之後先核對（proof-audit.ts）；對不上時不能當成證明。 */
+	const proved = (method: ExpressionProofMethod, encoding?: Encoding): ReturnType<typeof solveGoal> => auditProof(target, encoding)
+		? { status: 'proved', method }
+		: incomplete('unconfirmed', 'PROOF_LIMIT', subject, AUDIT_FAILED, method)
+	if (provedByRanges(rangesOf(target.compiled, 'refined'), target))
+		return proved('interval')
 	/** 用一種寫法找一次；`bounded` 見 {@link encodeExpression}。`only` 是只看前提（不可能成立時，主張一定成立），或只看主張（沒有前提就成立時，有前提也成立）。 */
 	const search = (bounded?: ReadonlySet<string>, only?: 'premises' | 'claim'): ReturnType<typeof solveGoal> => {
 		// 不看的那一邊也不翻，它的輔助變數和限制才不會佔預算。
 		const [claimed, assume, require] = [only !== 'premises', only === 'claim' ? [] : target.assume, only === 'claim' ? [] : target.require]
-		let encoding
+		let encoding: Encoding
 		try {
 			encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
 				formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
@@ -377,7 +424,7 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
 		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork })
 		if (result.status === 'unsat')
-			return { status: 'proved', method: 'linear' }
+			return proved('linear', encoding)
 		if (result.status === 'unknown')
 			return incomplete('budget', 'PROOF_LIMIT', subject, 'The proof search ran out of budget')
 		return { status: 'candidate', inputs: encoding.inputs(result.model) }
@@ -423,16 +470,38 @@ function negated(target: Goal): ReadonlySet<string> {
  */
 export function proveExpression(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionProofResult {
 	const limits = readProofLimits(options.limits)
+	const own = askedOwn(handle, claim)
+	if (own) {
+		const result = proveExpression(own.handle, own.claim, options)
+		return result.status === 'counterexample' ? { ...result, inputs: originalInputs(result.inputs) } : result
+	}
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { status: 'incomplete', reason: 'invalid', diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Proof requires a validated definition')] }
 	const claimed = readClaim(compiled, claim)
 	if ('code' in claimed)
 		return { status: 'incomplete', reason: 'invalid', diagnostics: [claimed] }
-	const target = goalOf(compiled, claimed)
+	const goals = goalsOf(compiled, claimed)
+	const [target] = goals
 	// 「走不走得到」另外看前提：區間分析說前提不可能成立時，就沒有輸入走得到。
-	if (claimed.kind === 'vacuous' && target.assume.some(name => !rangesOf(target.compiled, 'refined').predicates.get(name)!.range.mayBeTrue))
+	if (claimed.kind === 'vacuous' && target.assume.some(name => !rangesOf(target.compiled, 'refined').predicates.get(name)!.range.mayBeTrue) && auditProof(target))
 		return { status: 'proved', method: 'interval' }
+	let method: ExpressionProofMethod = 'interval'
+	let unproved: Extract<ExpressionProofResult, { status: 'incomplete' }> | undefined
+	for (const goal of goals) {
+		const result = proveGoal(handle, compiled, claimed, goal, limits)
+		if (result.status === 'counterexample')
+			return result
+		if (result.status === 'incomplete')
+			unproved ??= result
+		else if (result.method === 'linear')
+			method = 'linear'
+	}
+	return unproved ?? { status: 'proved', method }
+}
+
+/** 證明主張的一個問題；找到的輸入用求值器確認是主張的反例。 */
+function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, target: Goal, limits: ExpressionProofLimits): ExpressionProofResult {
 	const solved = solveGoal(target, limits)
 	if (solved.status !== 'candidate')
 		return solved

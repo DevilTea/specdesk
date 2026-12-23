@@ -197,9 +197,20 @@ function scale(value: Data, path: SourcePath, context: Context): boolean {
 	return isScale(value.scale) || fail(context, 'SHAPE_INVALID', [...path, 'scale'], `Expected an integer scale from 0 to ${MAX_SCALE}`)
 }
 
-function scalarType(value: unknown, path: SourcePath, context: Context): boolean {
-	if (!record(value) || typeof value.type !== 'string')
+/** 型別的 `optional` 拿掉之後的其餘欄位（D498 (1)）；寫錯時回報，回傳 undefined。 */
+function withoutOptional(value: Data, path: SourcePath, context: Context): Data | undefined {
+	if (!Object.hasOwn(value, 'optional'))
+		return value
+	const { optional, ...rest } = value
+	return optional === true ? rest : void fail(context, 'SHAPE_INVALID', [...path, 'optional'], 'optional is true or left out')
+}
+
+function scalarType(input: unknown, path: SourcePath, context: Context): boolean {
+	if (!record(input) || typeof input.type !== 'string')
 		return fail(context, 'SHAPE_INVALID', path, 'Expected a type')
+	const value = withoutOptional(input, path, context)
+	if (!value)
+		return false
 	switch (value.type) {
 		case 'boolean':
 			if (keys(value, ['type'], []))
@@ -238,16 +249,19 @@ function scalarType(value: unknown, path: SourcePath, context: Context): boolean
 				return textType(value, path, context)
 			break
 	}
-	return fail(context, 'SHAPE_INVALID', path, `Invalid ${value.type} type`)
+	return fail(context, 'SHAPE_INVALID', path, `Invalid ${input.type} type`)
 }
 
 /** 識別欄位的型別（D467 (2)）：text、integer 或 enum。 */
 export const IDENTITY_TYPES: ReadonlySet<string> = new Set(['text', 'integer', 'enum'])
 
 /** list 的欄位：純量，或指向另一個 list 的 ref（D467 (2)；`list` 指到什麼由 `defineExpression` 檢查）。 */
-function fieldType(value: unknown, path: SourcePath, context: Context): boolean {
-	if (!record(value) || value.type !== 'ref')
-		return scalarType(value, path, context)
+function fieldType(input: unknown, path: SourcePath, context: Context): boolean {
+	if (!record(input) || input.type !== 'ref')
+		return scalarType(input, path, context)
+	const value = withoutOptional(input, path, context)
+	if (!value)
+		return false
 	if (!keys(value, ['type', 'list'], []) || typeof value.list !== 'string')
 		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "ref", list: <list noun> }')
 	return NAME.test(value.list) || fail(context, 'NAME_INVALID', [...path, 'list'], 'Names are camelCase identifiers')
@@ -270,6 +284,9 @@ function valueType(value: unknown, path: SourcePath, context: Context): boolean 
 	const identity = typeof value.identity === 'string' && Object.hasOwn(fields, value.identity) ? fields[value.identity] : undefined
 	if (!record(identity) || !IDENTITY_TYPES.has(identity.type as string))
 		return fail(context, 'SHAPE_INVALID', [...path, 'identity'], 'identity is the key of a field of this list whose type is text, integer or enum')
+	// 每一筆都要認得出來，識別欄位一定有值（D498 (1)）。
+	if (identity.optional !== undefined)
+		return fail(context, 'SHAPE_INVALID', [...path, 'fields', value.identity as string, 'optional'], 'The identity of a list always has a value; it cannot be optional')
 	return ok
 }
 
@@ -356,6 +373,8 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	if (!record(value))
 		return fail(context, 'SHAPE_INVALID', path, 'Expected an expression')
 	const child = (item: unknown, key: string | number, ...rest: (string | number)[]): boolean => node(item, [...path, key, ...rest], context, depth + 1, inSum)
+	if (Object.hasOwn(value, 'absent'))
+		return (keys(value, ['absent'], []) && value.absent === true) || fail(context, 'SHAPE_INVALID', path, 'Expected { absent: true }')
 	if (Object.hasOwn(value, 'literal'))
 		return keys(value, ['literal'], []) ? literal(value.literal, [...path, 'literal'], context) : fail(context, 'SHAPE_INVALID', path, 'Unexpected fields next to literal')
 	for (const reference of ['noun', 'formula', 'field'] as const) {
@@ -388,6 +407,10 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 		case 'min':
 		case 'max':
 			if (keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length > 0)
+				return every(value.args.map((arg, index) => child(arg, 'args', index)))
+			break
+		case 'coalesce':
+			if (keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length > 1)
 				return every(value.args.map((arg, index) => child(arg, 'args', index)))
 			break
 		case 'if':
@@ -464,7 +487,7 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 		return predicate(value.args[0], [...path, 'args', 0], context, depth + 1, inSum)
 	if (op === 'matches' && keys(value, ['op', 'args', 'pattern'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return every([pattern(value.pattern, [...path, 'pattern'], context), expression(value.args[0], 'args', 0)])
-	if (op === 'isEmpty' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
+	if ((op === 'isEmpty' || op === 'isPresent') && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return expression(value.args[0], 'args', 0)
 	// 量詞（D467 (3)）：對 list 的每一筆求 `holds`，不能巢狀（D487 (2)）。
 	if ((op === 'forall' || op === 'exists') && keys(value, ['op', 'list', 'holds'], []) && typeof value.list === 'string') {

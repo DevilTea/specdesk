@@ -19,14 +19,16 @@
  * `failure` is the failure category a Git refusal carries (`auth`, `push_denied`, ...): a catalog
  * entry `diagnostics.<code>__<failure>` wins over the one for the code alone, so one code can say
  * different things for a refused credential and a credential without write access (D227).
+ * `missing` names the noun or list field without a value (D498): a catalog entry
+ * `diagnostics.<code>__missing` with `{name}` wins over the one for the code alone.
  */
-export type DiagnosticLike = Readonly<{ code?: string; message?: string; localized?: boolean; failure?: string }>
+export type DiagnosticLike = Readonly<{ code?: string; message?: string; localized?: boolean; failure?: string; missing?: string }>
 
 export type DiagnosticLocalizer = Readonly<{
 	/** True when the UI language is the one server messages are written in (en-US). */
 	sourceLocale: () => boolean
 	/** The catalog sentence for this exact code, if the catalog maps it. */
-	exact: (code: string) => string | undefined
+	exact: (code: string, params?: Readonly<Record<string, string>>) => string | undefined
 	/** The catalog sentence for this code's namespace (or the generic one). */
 	namespace: (code: string | undefined) => string
 }>
@@ -57,7 +59,9 @@ export function diagnosticText(diagnostic: DiagnosticLike, fallback?: string): s
 	const message = diagnostic.message?.trim() || undefined
 	if (!localizer || (diagnostic.localized && message)) return message ?? fallback ?? diagnostic.code ?? ''
 	const exact = diagnostic.code
-		? (diagnostic.failure ? localizer.exact(`${diagnostic.code}__${diagnostic.failure}`) : undefined) ?? localizer.exact(diagnostic.code)
+		? (diagnostic.failure ? localizer.exact(`${diagnostic.code}__${diagnostic.failure}`) : undefined)
+			?? (diagnostic.missing ? localizer.exact(`${diagnostic.code}__missing`, { name: diagnostic.missing }) : undefined)
+			?? localizer.exact(diagnostic.code)
 		: undefined
 	if (localizer.sourceLocale()) return message ?? exact ?? fallback ?? localizer.namespace(diagnostic.code)
 	return exact ?? fallback ?? localizer.namespace(diagnostic.code)

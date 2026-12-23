@@ -18,14 +18,14 @@ import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
 import type { NumberRange, RangeAnalysis } from './ranges'
 import type { ExpressionInputs, ExpressionInputScalar, ExpressionNode, ExpressionPredicate, ExpressionRoundingMode, ExpressionScalarType } from './types'
-import { canonicalDecimal, ceilUnits, floorUnits, fromUnits } from '../core/lattice'
+import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
 import { limitedMatcher } from './pattern'
-import { isNumericType, latticeOf, numericBound, numericLiteral, shownNumber, timeOf } from './time'
+import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
 
@@ -54,17 +54,32 @@ interface EnumSymbol { readonly kind: 'enum', readonly cases: readonly { readonl
  */
 interface SetSymbol { readonly kind: 'set', readonly members: ReadonlyMap<string, Linear> }
 type Symbolic = NumberSymbol | TruthSymbol | EnumSymbol | SetSymbol
-interface Encoded<T = Symbolic> { readonly value: T, readonly ok: LinearFormula }
+/**
+ * `present` 是求值成功時有值的條件（D498 (1)），沒有值時 `value` 沒有意義；`value` 只有一定沒有值的運算式（`{ absent: true }`）沒有。沒有值不算求值失敗，拿來算
+ * （{@link Operand}）才算。
+ */
+interface Encoded { readonly value: Symbolic | undefined, readonly ok: LinearFormula, readonly present: LinearFormula }
+/** 運算元：沒有值時求值失敗，所以 `ok` 包括有值。 */
+interface Operand<T = Symbolic> { readonly value: T, readonly ok: LinearFormula }
 /**
  * 逐筆求值時的一筆：list 名詞、欄位的值的型別（ref 是對方識別欄位的型別）、變數，以及「這一筆存在」的 0/1 變數。
  */
-interface Slot { readonly list: string, readonly fields: Fields, readonly variables: Readonly<Record<string, number>>, readonly present: number }
+interface Slot {
+	readonly list: string
+	readonly fields: Fields
+	readonly variables: Readonly<Record<string, number>>
+	readonly present: number
+	/** `optional` 的欄位有沒有值的 0/1 變數（D498 (1)）；沒列的欄位一定有值。 */
+	readonly given: Readonly<Record<string, number>>
+}
 
 export interface EncodedFormula {
 	readonly value: Symbolic
-	/** 運算式本身求值成功。 */
+	/** 有值的條件；只有 `optional` 的公式會沒有值（D498 (1)）。 */
+	readonly present: LinearFormula
+	/** 運算式本身求值成功（不是 `optional` 的公式要有值）。 */
 	readonly bodyOk: LinearFormula
-	/** 值在宣告的範圍裡。 */
+	/** 值在宣告的範圍裡，或沒有值。 */
 	readonly inRange: LinearFormula
 	/** 公式求值成功：運算式成功，而且值在宣告的範圍裡。 */
 	readonly ok: LinearFormula
@@ -82,6 +97,10 @@ export interface Encoding {
 	readonly predicates: ReadonlyMap<string, EncodedPredicate>
 	/** 把一組解換回名詞的輸入；數值寫成正規的十進位字串（D369）。 */
 	readonly inputs: (model: readonly bigint[]) => ExpressionInputs
+	/**
+	 * 反過來：一組合法的輸入（有翻到的每個名詞）對應的名詞變數的值，用來核對限制有沒有排除它。沒有值的位置和 list 裡不存在的筆不限制；輔助變數不列。
+	 */
+	readonly known: (inputs: ExpressionInputs) => ReadonlyMap<number, bigint>
 }
 
 const TEN = 10n
@@ -174,7 +193,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	const constraints: LinearFormula[] = []
 	const formulas = new Map<string, EncodedFormula>()
 	const predicates = new Map<string, EncodedPredicate>()
-	const scalars = new Map<string, { readonly type: ExpressionScalarType, readonly variable: number }>()
+	const scalars = new Map<string, { readonly type: ExpressionScalarType, readonly variable: number, readonly given?: number }>()
 	const lists = new Map<string, { readonly fields: Fields, readonly slots: readonly Slot[] }>()
 	// 用到的名詞照名稱的順序建變數，同一份定義每次編出來的變數編號都一樣。
 	const needed = new Set<string>()
@@ -453,14 +472,21 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	 * `{ field, follow }`（D467 (3)）：沿每一步的 ref 找到對方那一筆，最後一個欄位的值用新的變數表示，等於對到的那一筆的欄位（集合逐值）。
 	 * 這一筆不存在時對不到任何一筆，新的變數不受限制，用到它的地方都先看這一筆存不存在。
 	 */
-	const copies = new Map<string, number>()
-	function followed(node: { readonly field: string, readonly follow: readonly string[] }, path: SourcePath, slot: Slot): Symbolic {
+	const copies = new Map<string, { readonly value: number, readonly given: number | undefined }>()
+	function followed(node: { readonly field: string, readonly follow: readonly string[] }, path: SourcePath, slot: Slot): Encoded {
 		const keys = [node.field, ...node.follow]
-		let current = { list: slot.list, variable: slot.variables[node.field]!, key: `${slot.list}#${slot.variables[node.field]}` }
+		let current = { list: slot.list, variable: slot.variables[node.field]!, given: slot.given[node.field], key: `${slot.list}#${slot.variables[node.field]}` }
+		/** 這一步對得到對方的一筆：這一筆存在，而且走到這裡的每個 ref 都有值（D498 (1)）。 */
+		let exists = variableLinear(slot.present)
+		const oks: LinearFormula[] = []
 		let type = slot.fields[node.field]!
 		for (const [at, next] of node.follow.entries()) {
 			const target = (listType(definition, current.list)!.fields[keys[at]!] as { list: string }).list
-			const bits = matchesOf(current.key, variableLinear(current.variable), variables[current.variable]!, target, variableLinear(slot.present), path)
+			if (current.given !== undefined) {
+				exists = combineBits('intersect', exists, variableLinear(current.given), path)
+				oks.push(givenOf(current.given))
+			}
+			const bits = matchesOf(current.key, variableLinear(current.variable), variables[current.variable]!, target, exists, path)
 			const targetSlots = lists.get(target)!
 			type = targetSlots.fields[next]!
 			const key = `${current.key}>${next}`
@@ -474,12 +500,43 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 						constraints.push(equalWhen(bits[index]!, variableLinear(created + offset), variableLinear(source), variables[source]!))
 					}
 				})
-				copies.set(key, created)
-				copy = created
+				const optional = listType(definition, target)!.fields[next]!.optional === true
+				const given = optional ? fresh({ min: 0n, max: 1n }, path) : undefined
+				if (given !== undefined) {
+					targetSlots.slots.forEach((entry, index) => {
+						const source = entry.given[next]!
+						constraints.push(equalWhen(bits[index]!, variableLinear(given), variableLinear(source), variables[source]!))
+					})
+				}
+				copy = { value: created, given }
+				copies.set(key, copy)
 			}
-			current = { list: target, variable: copy, key }
+			current = { list: target, variable: copy.value, given: copy.given, key }
 		}
-		return symbolOf(type, current.variable)
+		return { value: symbolOf(type, current.variable), ok: conjunction(oks), present: givenOf(current.given) }
+	}
+
+	/** 有沒有值的條件：沒有這個變數時一定有值。 */
+	function givenOf(variable: number | undefined): LinearFormula {
+		return variable === undefined ? TRUE : inSet(variableLinear(variable))
+	}
+
+	/**
+	 * 型別的某一個值：一定沒有值的公式被引用時用。那裡的值沒有意義，但要落在 `raw` 分析給它的值域裡：算到它的輔助變數用那個值域定界，放不進去時限制
+	 * 無解，什麼主張都會「證得出來」。
+	 */
+	function placeholder(type: ExpressionScalarType): Symbolic {
+		if (type.type === 'boolean')
+			return { kind: 'boolean', truth: FALSE }
+		if (type.type === 'enum')
+			return { kind: 'enum', cases: [{ when: TRUE, value: type.values[0]! }] }
+		if (type.type === 'text')
+			return { kind: 'enum', cases: [{ when: TRUE, value: literalTexts[0] ?? others[0] ?? otherText() }] }
+		if (type.type === 'set')
+			return { kind: 'set', members: new Map() }
+		const scale = scaleOf(type)
+		const [min, max] = [numericBound(type, 'min'), numericBound(type, 'max')]
+		return { kind: 'number', linear: constantLinear(min !== undefined ? ceilUnits(min, scale) : max !== undefined ? floorUnits(max, scale) : 0n), scale }
 	}
 
 	/** 這一筆算不算：這一筆存在而且 `where` 成立，0 或 1。 */
@@ -493,39 +550,95 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return counted
 	}
 
-	function numberOf(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Encoded<NumberSymbol> {
-		return encodeNode(node, path, slot) as Encoded<NumberSymbol>
+	/** 運算元：拿來算的值，沒有值時求值失敗（D498 (1)）。型別檢查保證它不是一定沒有值的運算式。 */
+	function operandOf<T = Symbolic>(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Operand<T> {
+		const { value, ok, present } = encodeNode(node, path, slot)
+		return { value: value as T, ok: allOf(ok, present) }
+	}
+
+	function numberOf(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Operand<NumberSymbol> {
+		return operandOf(node, path, slot)
+	}
+
+	/**
+	 * `condition` 成立時是 `then` 的值，不成立時是 `otherwise` 的值（`if` 和 `coalesce`）；`node` 是整個運算式，它的值域是輔助變數的上下界。一邊沒有值域
+	 * （一定沒有值）時就是另一邊的值：走到那一邊時值沒有意義。
+	 */
+	function chosen(condition: LinearFormula, then: Symbolic | undefined, otherwise: Symbolic | undefined, node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Symbolic | undefined {
+		if (!then || !otherwise)
+			return then ?? otherwise
+		if (isTrue(condition) || isFalse(condition))
+			return isTrue(condition) ? then : otherwise
+		if (then.kind === 'boolean')
+			return { kind: 'boolean', truth: choose(condition, then.truth, (otherwise as TruthSymbol).truth) }
+		if (then.kind === 'set') {
+			// 兩支不同的值各一個新的 0/1 變數，整組照條件等於其中一支（一個析取）。
+			const [x, y] = [then, otherwise as SetSymbol]
+			const values = [...new Set([...x.members.keys(), ...y.members.keys()])]
+			const members = new Map<string, Linear>()
+			const left: LinearFormula[] = []
+			const right: LinearFormula[] = []
+			for (const value of values) {
+				const [a, b] = [member(x, value), member(y, value)]
+				if (isTrue(equalTo(a, b))) {
+					members.set(value, a)
+					continue
+				}
+				const bit = variableLinear(fresh({ min: 0n, max: 1n }, path))
+				members.set(value, bit)
+				left.push(equalTo(bit, a))
+				right.push(equalTo(bit, b))
+			}
+			if (left.length > 0)
+				constraints.push(anyOf(allOf(condition, conjunction(left)), allOf(negate(condition), conjunction(right))))
+			return { kind: 'set', members }
+		}
+		if (then.kind === 'enum') {
+			// 同一個值的條件合在一起，值的個數不會超過 enum 的值。
+			const cases = new Map<string, LinearFormula[]>()
+			for (const [guard, branch] of [[condition, then], [negate(condition), otherwise as EnumSymbol]] as const) {
+				for (const { when, value } of branch.cases)
+					cases.set(value, [...(cases.get(value) ?? []), allOf(guard, when)])
+			}
+			return { kind: 'enum', cases: [...cases].map(([value, options]) => ({ when: disjunction(options), value })) }
+		}
+		const [x, y, scale] = aligned(then, otherwise as NumberSymbol)
+		const result = variableLinear(fresh(boundsOf(node, slot, scale), path))
+		constraints.push(anyOf(allOf(condition, equalTo(result, x)), allOf(negate(condition), equalTo(result, y))))
+		return { kind: 'number', linear: result, scale }
 	}
 
 	function encodeNode(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Encoded {
+		if ('absent' in node)
+			return { value: undefined, ok: TRUE, present: FALSE }
 		if ('literal' in node) {
 			const literal = node.literal
 			if (literal.type === 'boolean')
-				return { value: { kind: 'boolean', truth: literal.value ? TRUE : FALSE }, ok: TRUE }
+				return { value: { kind: 'boolean', truth: literal.value ? TRUE : FALSE }, ok: TRUE, present: TRUE }
 			if (literal.type === 'enum' || literal.type === 'text')
-				return { value: { kind: 'enum', cases: [{ when: TRUE, value: literal.value }] }, ok: TRUE }
+				return { value: { kind: 'enum', cases: [{ when: TRUE, value: literal.value }] }, ok: TRUE, present: TRUE }
 			if (literal.type === 'set')
-				return { value: { kind: 'set', members: new Map(literal.values.map(value => [value, ONE])) }, ok: TRUE }
+				return { value: { kind: 'set', members: new Map(literal.values.map(value => [value, ONE])) }, ok: TRUE, present: TRUE }
 			const value = exact(numericLiteral(literal))
-			return { value: { kind: 'number', linear: constantLinear(value.n), scale: value.scale }, ok: TRUE }
+			return { value: { kind: 'number', linear: constantLinear(value.n), scale: value.scale }, ok: TRUE, present: TRUE }
 		}
 		if ('noun' in node) {
 			const noun = scalars.get(node.noun)!
-			return { value: symbolOf(noun.type, noun.variable), ok: TRUE }
+			return { value: symbolOf(noun.type, noun.variable), ok: TRUE, present: givenOf(noun.given) }
 		}
 		if ('formula' in node) {
 			const formula = formulas.get(node.formula)!
-			return { value: formula.value, ok: formula.ok }
+			return { value: formula.value, ok: formula.ok, present: formula.present }
 		}
 		if ('field' in node)
-			return { value: node.follow ? followed(node as { field: string, follow: readonly string[] }, path, slot!) : symbolOf(slot!.fields[node.field]!, slot!.variables[node.field]!), ok: TRUE }
+			return node.follow ? followed(node as { field: string, follow: readonly string[] }, path, slot!) : { value: symbolOf(slot!.fields[node.field]!, slot!.variables[node.field]!), ok: TRUE, present: givenOf(slot!.given[node.field]) }
 		switch (node.op) {
 			case 'add':
 			case 'sub': {
 				const a = numberOf(node.args[0], [...path, 'args', 0], slot)
 				const b = numberOf(node.args[1], [...path, 'args', 1], slot)
 				const [x, y, scale] = aligned(a.value, b.value)
-				return { value: { kind: 'number', linear: addLinear(x, y, node.op === 'add' ? 1n : -1n), scale }, ok: allOf(a.ok, b.ok) }
+				return { value: { kind: 'number', linear: addLinear(x, y, node.op === 'add' ? 1n : -1n), scale }, ok: allOf(a.ok, b.ok), present: TRUE }
 			}
 			case 'mul': {
 				const a = numberOf(node.args[0], [...path, 'args', 0], slot)
@@ -537,10 +650,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const scale = a.value.scale + b.value.scale
 				const ok = allOf(a.ok, b.ok)
 				if (node.scale === undefined)
-					return { value: { kind: 'number', linear: product, scale }, ok }
+					return { value: { kind: 'number', linear: product, scale }, ok, present: TRUE }
 				if (node.scale >= scale)
-					return { value: { kind: 'number', linear: scaleLinear(product, TEN ** BigInt(node.scale - scale)), scale: node.scale }, ok }
-				return { value: { kind: 'number', linear: rounded(product, TEN ** BigInt(scale - node.scale), node.rounding!, boundsOf(node, slot, node.scale), path), scale: node.scale }, ok }
+					return { value: { kind: 'number', linear: scaleLinear(product, TEN ** BigInt(node.scale - scale)), scale: node.scale }, ok, present: TRUE }
+				return { value: { kind: 'number', linear: rounded(product, TEN ** BigInt(scale - node.scale), node.rounding!, boundsOf(node, slot, node.scale), path), scale: node.scale }, ok, present: TRUE }
 			}
 			case 'div': {
 				const a = numberOf(node.args[0], [...path, 'args', 0], slot)
@@ -550,19 +663,19 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const scale = node.scale!
 				const divisor = b.value.linear.constant
 				if (divisor === 0n)
-					return { value: { kind: 'number', linear: constantLinear(0n), scale }, ok: FALSE }
+					return { value: { kind: 'number', linear: constantLinear(0n), scale }, ok: FALSE, present: TRUE }
 				// (a / 10^sa) / (b / 10^sb) 在 scale 的整數單位是 a × 10^(sb + scale) / (b × 10^sa)；除數是負的時候上下一起變號。
 				const direction = divisor < 0n ? -1n : 1n
 				const numerator = scaleLinear(a.value.linear, direction * TEN ** BigInt(b.value.scale + scale))
 				const denominator = direction * divisor * TEN ** BigInt(a.value.scale)
-				return { value: { kind: 'number', linear: rounded(numerator, denominator, node.rounding!, boundsOf(node, slot, scale), path), scale }, ok: allOf(a.ok, b.ok) }
+				return { value: { kind: 'number', linear: rounded(numerator, denominator, node.rounding!, boundsOf(node, slot, scale), path), scale }, ok: allOf(a.ok, b.ok), present: TRUE }
 			}
 			case 'round': {
 				const a = numberOf(node.arg, [...path, 'arg'], slot)
 				const linear = node.scale >= a.value.scale
 					? scaleLinear(a.value.linear, TEN ** BigInt(node.scale - a.value.scale))
 					: rounded(a.value.linear, TEN ** BigInt(a.value.scale - node.scale), node.rounding, boundsOf(node, slot, node.scale), path)
-				return { value: { kind: 'number', linear, scale: node.scale }, ok: a.ok }
+				return { value: { kind: 'number', linear, scale: node.scale }, ok: a.ok, present: TRUE }
 			}
 			case 'min':
 			case 'max': {
@@ -571,64 +684,38 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const linears = args.map(arg => scaleLinear(arg.value.linear, TEN ** BigInt(scale - arg.value.scale)))
 				const ok = conjunction(args.map(arg => arg.ok))
 				if (linears.length === 1)
-					return { value: { kind: 'number', linear: linears[0]!, scale }, ok }
+					return { value: { kind: 'number', linear: linears[0]!, scale }, ok, present: TRUE }
 				// 每一個都不隨輸入改變時直接算出來，結果還是常數，外面的乘、除才留在片段裡。
 				if (linears.every(linear => linear.terms.size === 0)) {
 					const constants = linears.map(linear => linear.constant)
 					const pick = constants.reduce((a, b) => (node.op === 'min' ? b < a : b > a) ? b : a)
-					return { value: { kind: 'number', linear: constantLinear(pick), scale }, ok }
+					return { value: { kind: 'number', linear: constantLinear(pick), scale }, ok, present: TRUE }
 				}
 				// 結果不超過（min）或不小於（max）每一個，而且等於其中一個。
 				const result = variableLinear(fresh(boundsOf(node, slot, scale), path))
 				constraints.push(conjunction(linears.map(linear => node.op === 'min' ? lessOrEqual(result, linear) : lessOrEqual(linear, result))))
 				constraints.push(disjunction(linears.map(linear => equalTo(result, linear))))
-				return { value: { kind: 'number', linear: result, scale }, ok }
+				return { value: { kind: 'number', linear: result, scale }, ok, present: TRUE }
 			}
 			case 'if': {
 				const condition = encodePredicate(node.condition, [...path, 'condition'], slot)
 				const then = encodeNode(node.then, [...path, 'then'], slot)
 				const otherwise = encodeNode(node.else, [...path, 'else'], slot)
-				const ok = allOf(condition.ok, choose(condition.truth, then.ok, otherwise.ok))
-				if (isTrue(condition.truth) || isFalse(condition.truth))
-					return { value: (isTrue(condition.truth) ? then : otherwise).value, ok }
-				if (then.value.kind === 'boolean')
-					return { value: { kind: 'boolean', truth: choose(condition.truth, then.value.truth, (otherwise.value as TruthSymbol).truth) }, ok }
-				if (then.value.kind === 'set') {
-					// 兩支不同的值各一個新的 0/1 變數，整組照條件等於其中一支（一個析取）。
-					const [x, y] = [then.value, otherwise.value as SetSymbol]
-					const values = [...new Set([...x.members.keys(), ...y.members.keys()])]
-					const members = new Map<string, Linear>()
-					const left: LinearFormula[] = []
-					const right: LinearFormula[] = []
-					for (const value of values) {
-						const [a, b] = [member(x, value), member(y, value)]
-						if (isTrue(equalTo(a, b))) {
-							members.set(value, a)
-							continue
-						}
-						const bit = variableLinear(fresh({ min: 0n, max: 1n }, path))
-						members.set(value, bit)
-						left.push(equalTo(bit, a))
-						right.push(equalTo(bit, b))
-					}
-					if (left.length > 0)
-						constraints.push(anyOf(allOf(condition.truth, conjunction(left)), allOf(negate(condition.truth), conjunction(right))))
-					return { value: { kind: 'set', members }, ok }
+				return {
+					value: chosen(condition.truth, then.value, otherwise.value, node, path, slot),
+					ok: allOf(condition.ok, choose(condition.truth, then.ok, otherwise.ok)),
+					present: choose(condition.truth, then.present, otherwise.present),
 				}
-				if (then.value.kind === 'enum') {
-					// 同一個值的條件合在一起，值的個數不會超過 enum 的值。
-					const cases = new Map<string, LinearFormula[]>()
-					const branches = [[condition.truth, then.value], [negate(condition.truth), otherwise.value as EnumSymbol]] as const
-					for (const [guard, branch] of branches) {
-						for (const { when, value } of branch.cases)
-							cases.set(value, [...(cases.get(value) ?? []), allOf(guard, when)])
-					}
-					return { value: { kind: 'enum', cases: [...cases].map(([value, options]) => ({ when: disjunction(options), value })) }, ok }
-				}
-				const [x, y, scale] = aligned(then.value, otherwise.value as NumberSymbol)
-				const result = variableLinear(fresh(boundsOf(node, slot, scale), path))
-				constraints.push(anyOf(allOf(condition.truth, equalTo(result, x)), allOf(negate(condition.truth), equalTo(result, y))))
-				return { value: { kind: 'number', linear: result, scale }, ok }
+			}
+			case 'coalesce': {
+				// 從最後一個往前合：前面有值就是它，否則是後面的結果；前面有值時後面的不求值。每一步的值域是從這一個開始的那一段：整個 `coalesce` 的值域不包括
+				// 一定有值的運算元後面的那些，放不下它們的值。
+				const args = node.args.map((arg, index) => encodeNode(arg, [...path, 'args', index], slot))
+				return args.reduceRight((rest, arg, index) => ({
+					value: chosen(arg.present, arg.value, rest.value, { op: 'coalesce', args: node.args.slice(index) }, path, slot),
+					ok: allOf(arg.ok, anyOf(arg.present, rest.ok)),
+					present: anyOf(arg.present, rest.present),
+				}))
 			}
 			case 'sum': {
 				const list = lists.get(node.list)!
@@ -672,24 +759,24 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 					}
 					total = addLinear(total, term)
 				}
-				return { value: { kind: 'number', linear: total, scale }, ok: conjunction(oks) }
+				return { value: { kind: 'number', linear: total, scale }, ok: conjunction(oks), present: TRUE }
 			}
 			case 'foldCase': {
-				const a = encodeNode(node.arg, [...path, 'arg'], slot) as Encoded<EnumSymbol>
-				return { value: { kind: 'enum', ...texts!.foldCase(a.value, node.letters, path) }, ok: a.ok }
+				const a = operandOf<EnumSymbol>(node.arg, [...path, 'arg'], slot)
+				return { value: { kind: 'enum', ...texts!.foldCase(a.value, node.letters, path) }, ok: a.ok, present: TRUE }
 			}
 			case 'union':
 			case 'intersect':
 			case 'difference': {
-				const a = encodeNode(node.args[0], [...path, 'args', 0], slot) as Encoded<SetSymbol>
-				const b = encodeNode(node.args[1], [...path, 'args', 1], slot) as Encoded<SetSymbol>
-				return { value: combined(node.op, a.value, b.value, path), ok: allOf(a.ok, b.ok) }
+				const a = operandOf<SetSymbol>(node.args[0], [...path, 'args', 0], slot)
+				const b = operandOf<SetSymbol>(node.args[1], [...path, 'args', 1], slot)
+				return { value: combined(node.op, a.value, b.value, path), ok: allOf(a.ok, b.ok), present: TRUE }
 			}
 			case 'count': {
 				if ('arg' in node) {
-					const a = encodeNode(node.arg, [...path, 'arg'], slot) as Encoded<SetSymbol>
+					const a = operandOf<SetSymbol>(node.arg, [...path, 'arg'], slot)
 					const total = [...a.value.members.values()].reduce((sum, bit) => addLinear(sum, bit), ZERO)
-					return { value: { kind: 'number', linear: total, scale: 0 }, ok: a.ok }
+					return { value: { kind: 'number', linear: total, scale: 0 }, ok: a.ok, present: TRUE }
 				}
 				// list 的筆數（D467 (3)）：每一筆算不算的 0/1 加起來；每一筆都求 `where`。
 				let total = ZERO
@@ -699,19 +786,19 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 					oks.push(anyOf(negate(inSet(variableLinear(item.present))), where.ok))
 					total = addLinear(total, countedOf(item, where.truth, path))
 				}
-				return { value: { kind: 'number', linear: total, scale: 0 }, ok: conjunction(oks) }
+				return { value: { kind: 'number', linear: total, scale: 0 }, ok: conjunction(oks), present: TRUE }
 			}
 			case 'unionOver':
 			case 'intersectOver': {
 				// 每一筆的集合逐值合起來（D466）：聯集是「存在而且在裡面」的或，交集是「不存在或在裡面」的且。
-				const items = lists.get(node.list)!.slots.map(item => ({ present: variableLinear(item.present), of: encodeNode(node.of, [...path, 'of'], item) as Encoded<SetSymbol> }))
+				const items = lists.get(node.list)!.slots.map(item => ({ present: variableLinear(item.present), of: operandOf<SetSymbol>(node.of, [...path, 'of'], item) }))
 				const values = node.op === 'unionOver'
 					? [...new Set(items.flatMap(item => [...item.of.value.members.keys()]))]
 					: compiled.universes.get(JSON.stringify(path))!
 				const members = new Map(values.map(value => [value, items.reduce((bit, item) => node.op === 'unionOver'
 					? combineBits('union', bit, combineBits('intersect', item.present, member(item.of.value, value), path), path)
 					: combineBits('intersect', bit, combineBits('union', addLinear(ONE, item.present, -1n), member(item.of.value, value), path), path), node.op === 'unionOver' ? ZERO : ONE)]))
-				return { value: { kind: 'set', members }, ok: conjunction(items.map(item => anyOf(negate(inSet(item.present)), item.of.ok))) }
+				return { value: { kind: 'set', members }, ok: conjunction(items.map(item => anyOf(negate(inSet(item.present)), item.of.ok))), present: TRUE }
 			}
 		}
 	}
@@ -733,16 +820,16 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				return { truth: negate(arg.truth), ok: arg.ok }
 			}
 			case 'in': {
-				const left = encodeNode(predicate.args[0], [...path, 'args', 0], slot)
-				const options = predicate.args[1].map((option, index) => encodeNode(option, [...path, 'args', 1, index], slot))
+				const left = operandOf(predicate.args[0], [...path, 'args', 0], slot)
+				const options = predicate.args[1].map((option, index) => operandOf(option, [...path, 'args', 1, index], slot))
 				const matches = options.map(option => sameVariable(left.value, option.value) ?? same(left.value, option.value))
 				// 選項照順序比，比到相等就停。
 				const ok = options.reduceRight((rest, option, index) => allOf(option.ok, anyOf(matches[index]!, rest)), TRUE)
 				return { truth: disjunction(matches), ok: allOf(left.ok, ok) }
 			}
 			case 'contains': {
-				const set = encodeNode(predicate.args[0], [...path, 'args', 0], slot) as Encoded<SetSymbol>
-				const element = encodeNode(predicate.args[1], [...path, 'args', 1], slot) as Encoded<EnumSymbol>
+				const set = operandOf<SetSymbol>(predicate.args[0], [...path, 'args', 0], slot)
+				const element = operandOf<EnumSymbol>(predicate.args[1], [...path, 'args', 1], slot)
 				const ok = allOf(set.ok, element.ok)
 				const bits = element.value.cases.length > 1 ? oneHot(element.value.cases, path) : undefined
 				if (bits) {
@@ -755,17 +842,21 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				}
 				return { truth: disjunction(element.value.cases.map(({ when, value }) => allOf(when, inSet(member(set.value, value))))), ok }
 			}
+			case 'isPresent': {
+				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot)
+				return { truth: a.present, ok: a.ok }
+			}
 			case 'matches': {
-				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot) as Encoded<EnumSymbol>
+				const a = operandOf<EnumSymbol>(predicate.args[0], [...path, 'args', 0], slot)
 				return { truth: texts!.matches(a.value, predicate.pattern, path), ok: a.ok }
 			}
 			case 'subset': {
-				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot) as Encoded<SetSymbol>
-				const b = encodeNode(predicate.args[1], [...path, 'args', 1], slot) as Encoded<SetSymbol>
+				const a = operandOf<SetSymbol>(predicate.args[0], [...path, 'args', 0], slot)
+				const b = operandOf<SetSymbol>(predicate.args[1], [...path, 'args', 1], slot)
 				return { truth: conjunction([...a.value.members].map(([value, bit]) => lessOrEqual(bit, member(b.value, value)))), ok: allOf(a.ok, b.ok) }
 			}
 			case 'isEmpty': {
-				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot) as Encoded<SetSymbol>
+				const a = operandOf<SetSymbol>(predicate.args[0], [...path, 'args', 0], slot)
 				// 逐值寫：否定是「某個值在裡面」的析取，每一種情況的放鬆問題通常馬上就看得出矛盾。
 				return { truth: conjunction([...a.value.members.values()].map(bit => lessOrEqual(bit, ZERO))), ok: a.ok }
 			}
@@ -781,8 +872,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				}
 			}
 			default: {
-				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot)
-				const b = encodeNode(predicate.args[1], [...path, 'args', 1], slot)
+				const a = operandOf(predicate.args[0], [...path, 'args', 0], slot)
+				const b = operandOf(predicate.args[1], [...path, 'args', 1], slot)
 				const ok = allOf(a.ok, b.ok)
 				const direct = sameVariable(a.value, b.value)
 				if (predicate.op === 'eq')
@@ -819,6 +910,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	}
 	if (textUse && others.length > MAX_TEXT_MARKERS && textUse.patterns.length + textUse.letters.length + Number(textUse.ordered) > 0)
 		throw new Unsupported('budget', [], `The proof relates the patterns, letter case or order of at most ${MAX_TEXT_MARKERS} texts; the nouns it reads have ${others.length}`)
+	// 沒有任何字面值，也沒有讀到 text 名詞時，文字只會來自一定沒有值的公式：給一個字面值當佔位的值，`foldCase` 的結果才有值可以放。
+	if (textUse && literalTexts.length + others.length === 0)
+		literalTexts.push('')
 	if (textUse) {
 		texts = textModel({ use: textUse, literals: literalTexts, markers: others, newMarker: otherText, fresh, constraints, matches: (pattern, value) => {
 			const result = matcher(pattern, value)
@@ -830,7 +924,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	for (const name of [...needed].sort()) {
 		const type = definition.nouns[name]!.type
 		if (type.type !== 'list') {
-			scalars.set(name, { type: type as ExpressionScalarType, variable: scalarVariable(type as ExpressionScalarType, ['nouns', name], true) })
+			const variable = scalarVariable(type as ExpressionScalarType, ['nouns', name], true)
+			scalars.set(name, { type: type as ExpressionScalarType, variable, ...(type.optional ? { given: fresh({ min: 0n, max: 1n }, ['nouns', name]) } : {}) })
 			continue
 		}
 		if (type.maxItems === undefined)
@@ -843,10 +938,14 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			if (index > 0)
 				constraints.push(lessOrEqual(variableLinear(present), variableLinear(slots[index - 1]!.present)))
 			const entries: Record<string, number> = Object.create(null)
+			const given: Record<string, number> = Object.create(null)
 			for (const field of Object.keys(fields)
-				.sort())
+				.sort()) {
 				entries[field] = scalarVariable(fields[field]!, ['nouns', name])
-			slots.push({ list: name, fields, present, variables: entries })
+				if (type.fields[field]!.optional)
+					given[field] = fresh({ min: 0n, max: 1n }, ['nouns', name])
+			}
+			slots.push({ list: name, fields, present, variables: entries, given })
 		}
 		lists.set(name, { fields, slots })
 	}
@@ -860,8 +959,12 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			const ref = type.fields[field]!
 			if (ref.type !== 'ref' || !lists.has(ref.list))
 				continue
-			for (const slot of slots)
-				matchesOf(`${name}#${slot.variables[field]}`, variableLinear(slot.variables[field]!), variables[slot.variables[field]!]!, ref.list, variableLinear(slot.present), ['nouns', name])
+			for (const slot of slots) {
+				// 沒有值的 ref 不指到任何一筆（D498 (1)）。
+				const given = slot.given[field]
+				const exists = given === undefined ? variableLinear(slot.present) : combineBits('intersect', variableLinear(slot.present), variableLinear(given), ['nouns', name])
+				matchesOf(`${name}#${slot.variables[field]}`, variableLinear(slot.variables[field]!), variables[slot.variables[field]!]!, ref.list, exists, ['nouns', name])
+			}
 		}
 	}
 	/**
@@ -889,8 +992,11 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			continue
 		}
 		const formula = definition.formulas![name]!
-		const body = encodeNode(formula.expression, ['formulas', name, 'expression'], undefined)
 		const type = formula.type as ExpressionScalarType
+		const encoded = encodeNode(formula.expression, ['formulas', name, 'expression'], undefined)
+		// 不是 `optional` 的公式沒有值時求不出值（D498 (1)）；是的話沒有值不算超出範圍。
+		const present = type.optional ? encoded.present : TRUE
+		const body = { value: encoded.value ?? placeholder(type), ok: type.optional ? encoded.ok : allOf(encoded.ok, encoded.present) }
 		let inRange = TRUE
 		if (body.value.kind === 'number' && isNumericType(type)) {
 			const bound = (text: string): NumberSymbol => {
@@ -926,7 +1032,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				inRange = fits
 			}
 		}
-		formulas.set(name, { value: body.value, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) })
+		inRange = anyOf(negate(present), inRange)
+		formulas.set(name, { value: body.value, present, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) })
 	}
 
 	texts?.finish()
@@ -954,17 +1061,78 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return shownNumber(timeOf(type), canonicalDecimal(fromUnits(value, scaleOf(type))))!
 	}
 
+	function known(inputs: ExpressionInputs): ReadonlyMap<number, bigint> {
+		const values = new Map<number, bigint>()
+		// 不是字面值的文字依序用一個標記，同樣的文字用同一個。純量的名詞照建變數的順序先配，第 k 個只會用到前 k 個標記（見 scalarVariable）。
+		const markers = new Map<string, string>()
+		const marked = (text: string): string => {
+			if (texts ? texts.literal(text) : literalTexts.includes(text))
+				return text
+			if (!markers.has(text))
+				markers.set(text, others[markers.size]!)
+			return markers.get(text)!
+		}
+		const put = (into: Map<number, bigint>, type: ExpressionScalarType, variable: number, value: ExpressionInputScalar): void => {
+			if (type.type === 'set')
+				type.values.forEach((item, index) => into.set(variable + index, (value as readonly string[]).includes(item) ? 1n : 0n))
+			else if (type.type === 'boolean')
+				into.set(variable, value === true ? 1n : 0n)
+			else if (type.type === 'enum')
+				into.set(variable, BigInt(type.values.indexOf(value as string)))
+			else if (type.type === 'text')
+				into.set(variable, BigInt((texts ? texts.valuesOf(type) : textValues(type)).indexOf(marked(value as string))))
+			else
+				into.set(variable, toUnits(secondsOf(timeOf(type), value as string)!, scaleOf(type))!)
+		}
+		for (const [name, { type, variable, given }] of scalars) {
+			const value = inputs[name] as ExpressionInputScalar | null
+			if (given !== undefined)
+				values.set(given, value === null ? 0n : 1n)
+			if (value !== null)
+				put(values, type, variable, value)
+		}
+		for (const [name, { fields, slots }] of lists) {
+			const rows = inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]
+			const { identity } = listType(definition, name)!
+			// 每個欄位的值先從 0 開始編號（集合有好幾個），照識別值的變數排好（{@link increasing}）之後才知道是哪一筆的變數。
+			const placed = rows.map(row => new Map(Object.keys(fields)
+				.map((field) => {
+					const cell = new Map<number, bigint>()
+					if (row[field] !== undefined)
+						put(cell, fields[field]!, 0, row[field])
+					return [field, cell] as const
+				})))
+			if (identity !== undefined) {
+				const bounds = slots.length > 0 ? variables[slots[0]!.variables[identity]!]! : {}
+				const direction = bounds.max === undefined || bounds.min !== undefined ? 1 : -1
+				const at = (entry: typeof placed[number]): bigint => entry.get(identity)!.get(0)!
+				placed.sort((a, b) => at(a) < at(b) ? -direction : direction)
+			}
+			for (const [index, slot] of slots.entries()) {
+				values.set(slot.present, index < placed.length ? 1n : 0n)
+				for (const [field, cell] of placed[index] ?? []) {
+					if (slot.given[field] !== undefined)
+						values.set(slot.given[field], cell.size === 0 ? 0n : 1n)
+					cell.forEach((value, offset) => values.set(slot.variables[field]! + offset, value))
+				}
+			}
+		}
+		return values
+	}
+
 	return {
 		variables,
 		constraints,
 		formulas,
 		predicates,
+		known,
 		inputs: (model) => {
 			const shown = texts ? texts.texts(model) : otherStrings
 			return Object.fromEntries([
-				...[...scalars].map(([name, { type, variable }]) => [name, scalarInput(type, model, variable, shown)] as const),
+				...[...scalars].map(([name, { type, variable, given }]) => [name, given !== undefined && model[given] === 0n ? null : scalarInput(type, model, variable, shown)] as const),
 				...[...lists].map(([name, { fields, slots }]) => [name, slots.filter(entry => model[entry.present] === 1n)
 					.map(entry => Object.fromEntries(Object.keys(fields)
+						.filter(field => entry.given[field] === undefined || model[entry.given[field]] === 1n)
 						.map(field => [field, scalarInput(fields[field]!, model, entry.variables[field]!, shown)] as const)))] as const),
 			])
 		},

@@ -20,7 +20,8 @@ import { compare, exact, format } from './arithmetic'
 import { compileExpression, defineExpression, diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
 import { patternVariants, samePattern, spend } from './pattern'
-import { claimNouns, defaultInput, rangesOf, readProofLimits, solveGoal } from './proof'
+import { claimNouns, defaultInput, readProofLimits, solveGoal } from './proof'
+import { rangesOf } from './ranges'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
 import { numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -63,11 +64,11 @@ export type ExpressionMutants
 
 /**
  * 測試向量：一組輸入和預期的結果，可以只寫一部分的公式和 Predicate。公式的預期值是十進位字串（數值，依數學上的值比較）、
- * enum 的值或 boolean；Predicate 的是 boolean。`inputs` 要有寫到的公式和 Predicate 用到的名詞。
+ * enum 的值或 boolean，`optional` 的公式沒有值時是 null；Predicate 的是 boolean。`inputs` 要有寫到的公式和 Predicate 用到的名詞。
  */
 export interface ExpressionMutantVector {
 	inputs: ExpressionInputs
-	formulas?: Readonly<Record<string, string | boolean | readonly string[]>>
+	formulas?: Readonly<Record<string, string | boolean | readonly string[] | null>>
 	predicates?: Readonly<Record<string, boolean>>
 }
 
@@ -380,9 +381,9 @@ function readVectors(vectors: unknown, definition: CompiledExpression['definitio
 			for (const [name, value] of Object.entries(expected)) {
 				if (!Object.hasOwn(definition[kind] ?? {}, name))
 					return bad([index, kind, name], `Unknown ${kind === 'formulas' ? 'formula' : 'predicate'} ${JSON.stringify(name)}`)
-				const formulaValue = typeof value === 'string' || (Array.isArray(value) && value.every(item => typeof item === 'string'))
+				const formulaValue = value === null || typeof value === 'string' || (Array.isArray(value) && value.every(item => typeof item === 'string'))
 				if (typeof value !== 'boolean' && (kind === 'predicates' || !formulaValue))
-					return bad([index, kind, name], kind === 'formulas' ? 'Expected a decimal string, an enum value, text, an ISO 8601 time, a list of set values or a boolean' : 'Expected a boolean')
+					return bad([index, kind, name], kind === 'formulas' ? 'Expected a decimal string, an enum value, text, an ISO 8601 time, a list of set values, a boolean, or null for no value' : 'Expected a boolean')
 			}
 		}
 	}
@@ -393,7 +394,10 @@ function readVectors(vectors: unknown, definition: CompiledExpression['definitio
  * 結果和預期的值相同：數值依數學上的值比較，duration、instant 依秒數比較（ISO 8601 的寫法可以不同，`PT24H` 和 `P1D` 相同），
  * 集合不管順序。
  */
-function sameValue(value: ExpressionOutputValue | boolean, expected: string | boolean | readonly string[]): boolean {
+function sameValue(value: ExpressionOutputValue | boolean, expected: string | boolean | readonly string[] | null): boolean {
+	// 沒有值的預期寫 null（D498 (1)）。
+	if (typeof value !== 'boolean' && value.type === 'absent')
+		return expected === null
 	if (typeof value === 'boolean' || value.type === 'boolean' || value.type === 'enum' || value.type === 'text')
 		return (typeof value === 'boolean' ? value : value.value) === expected
 	if (value.type === 'set')
@@ -411,7 +415,7 @@ function sameValue(value: ExpressionOutputValue | boolean, expected: string | bo
 function sameOutput(a: ExpressionOutputValue | boolean, b: ExpressionOutputValue | boolean): boolean {
 	if (typeof a === 'boolean' || typeof b === 'boolean')
 		return a === b
-	return sameValue(a, b.type === 'set' ? b.values : b.value)
+	return sameValue(a, b.type === 'absent' ? null : b.type === 'set' ? b.values : b.value)
 }
 
 /** 向量在一份定義上一致：寫到的每個公式和 Predicate 都求得出值，而且和預期的相同。 */
@@ -426,7 +430,10 @@ function consistent(handle: ValidatedExpressionDefinition, vector: ExpressionMut
 		}))
 }
 
-function definite(range: ValueRange): string | undefined {
+function definite({ range, mayBeAbsent }: Analyzed<ValueRange>): string | undefined {
+	// 可能沒有值時不確定（D498 (1)）。
+	if (mayBeAbsent || range.kind === 'none')
+		return undefined
 	if (range.kind === 'boolean')
 		return range.mayBeTrue === range.mayBeFalse ? undefined : String(range.mayBeTrue)
 	if (range.kind === 'enum' || range.kind === 'text')
@@ -449,8 +456,8 @@ function unobservable(analysis: RangeAnalysis, candidate: Candidate): boolean {
 			frame.predicate ? analysis.truth(value as ExpressionPredicate, frame.list) : analysis.analyzed(value as ExpressionNode, frame.list)
 		const before = inside(frame.value)
 		const after = inside(replaced(frame.value, within, replacement))
-		const pinned = definite(before.range)
-		if (!after.mayFail && pinned !== undefined && pinned === definite(after.range))
+		const pinned = definite(before)
+		if (!after.mayFail && pinned !== undefined && pinned === definite(after))
 			return true
 		// 這一層的哪一個子節點通往被改的位置；被改的比較自己那一層沒有。
 		const value = frame.value
@@ -494,7 +501,11 @@ function goalsOf(compiled: CompiledExpression, candidate: Candidate): { same: Go
 	if (site.kind === 'formulas') {
 		const original = definition.formulas![site.owner]! as ExpressionFormula
 		formulas[AFTER] = { type: original.type, expression: replaced(original.expression, site.path.slice(3), candidate.replacement) }
-		predicates[SAME] = { predicate: { op: 'eq', args: [{ formula: site.owner }, { formula: AFTER }] } }
+		const [before, after]: [ExpressionNode, ExpressionNode] = [{ formula: site.owner }, { formula: AFTER }]
+		// 集合不能用 `eq` 比，相等是互相包含（D466）；`optional` 的公式兩邊都沒有值也算相同（D498 (1)）。
+		const equal: ExpressionPredicate = original.type.type === 'set' ? { op: 'all', args: [{ op: 'subset', args: [before, after] }, { op: 'subset', args: [after, before] }] } : { op: 'eq', args: [before, after] }
+		const given = (item: ExpressionNode): ExpressionPredicate => ({ op: 'isPresent', args: [item] })
+		predicates[SAME] = { predicate: original.type.optional ? { op: 'any', args: [{ op: 'all', args: [given(before), given(after), equal] }, { op: 'all', args: [not(given(before)), not(given(after))] }] } : equal }
 	}
 	else {
 		const original = definition.predicates![site.owner]! as ExpressionPredicateDefinition

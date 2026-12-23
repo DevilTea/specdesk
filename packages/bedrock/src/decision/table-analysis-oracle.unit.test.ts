@@ -1,5 +1,5 @@
 import type { CompiledWhen } from './table-define'
-import type { DecisionTable, DecisionTableAnalysis, DecisionTableCell, DecisionTableCondition, DecisionTableRegion, DecisionTableValue, DecisionTableWhen } from './table-types'
+import type { DecisionTable, DecisionTableAnalysis, DecisionTableCell, DecisionTableCondition, DecisionTableInputs, DecisionTableRegion, DecisionTableValue, DecisionTableWhen } from './table-types'
 import type { DecisionLiteral } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
@@ -48,9 +48,9 @@ function expand(table: DecisionTable, region: DecisionTableRegion, inputs: reado
 const sorted = (set: Set<string> | undefined): string[] => [...(set ?? [])].sort()
 
 /** 見證的字面值換回決策表的值。 */
-function plain(witness: Readonly<Record<string, DecisionLiteral>>): Record<string, DecisionTableValue> {
+function plain(witness: DecisionTableInputs): Record<string, DecisionTableValue> {
 	return Object.fromEntries(Object.entries(witness)
-		.map(([name, literal]) => [name, literal.value]))
+		.map(([name, literal]) => [name, (literal as DecisionLiteral).value]))
 }
 
 const withExclusions = tableArbitrary.chain(table => fc.tuple(fc.constant(table), fc.array(whenArbitrary(table.inputs, 1), { maxLength: 2 })))

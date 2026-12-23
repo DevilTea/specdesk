@@ -118,6 +118,10 @@ const values = computed(() => (layout.value?.values ?? []).map(value => value.ti
             class="font-mono"
             translate="no"
           >{{ typeText }}</code>
+          <span
+            v-if="layout?.optional"
+            class="ms-2 text-xs"
+          >{{ t('spec.noun.optional') }}</span>
         </p>
         <p
           v-if="values.length"

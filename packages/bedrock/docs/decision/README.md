@@ -130,7 +130,7 @@ if (checked.valid) {
 | `optimizeDecision` | 保守地改寫沒有 call 的圖，回傳驗證過的快照和節點數 |
 | `defineDecisionTable` | 檢查決策表的格式，取得不可變、受信任的 handle；缺口和矛盾不影響結果 |
 | `matchDecisionTable` | 對一組輸入回傳命中的規則、依 hit policy 決定的狀態（決定、缺口、矛盾）和輸出 |
-| `DECISION_FORMAT_VERSION` | 決策圖和決策表的格式版本，目前是 1 |
+| `DECISION_FORMAT_VERSION` | 決策圖和決策表的格式版本，目前是 2 |
 
 建立時會區分不合法的 definition 和沒有驗證的 definition
 （例如資源用完）。兩者都不能透過公開 API 求值。

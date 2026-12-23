@@ -189,7 +189,7 @@ const withoutRevision = <T extends Readonly<{ revision: unknown }>>(value: T): O
 const storedData = (index: DerivedIndex, id: string, kind = 'rule') => index.resources.find(resource => resource.kind === kind && resource.id === id)?.data
 
 /** 讀取輸出的 Scenario（key 檢視的 `data` 和顯示字串）的步驟分段；`values` 是第一列例子的值（以欄 ID 為 key）。 */
-function readingSteps(data: Readonly<Record<string, unknown>>, stepsText: Readonly<Record<ScenarioSection, readonly string[]>> | undefined, values?: Readonly<Record<string, string>>, flags?: Readonly<Record<string, boolean>>): ReadingSteps {
+function readingSteps(data: Readonly<Record<string, unknown>>, stepsText: Readonly<Record<ScenarioSection, readonly string[]>> | undefined, values?: Readonly<Record<string, string>>, flags?: Readonly<Record<string, boolean | null>>): ReadingSteps {
 	const section = (name: ScenarioSection) => {
 		const list = Array.isArray(data[name]) ? data[name] as readonly unknown[] : []
 		return list.map((step, index) => stepSegments(typeof step === 'object' && step !== null ? (step as Readonly<{ text?: unknown }>).text : undefined, stepsText?.[name][index] ?? '', values, flags))

@@ -19,7 +19,7 @@ const props = defineProps<{
 const { t } = useI18n()
 const rows = computed(() => props.boxes.map(box => decisionBoxCells(props.layout, props.names, box)))
 const extra = computed(() => rows.value.some(row => row.rest.length > 0))
-const cell = (value: unknown): string => cellText(value, t('spec.table.or'))
+const cell = (value: unknown): string => cellText(value, { or: t('spec.table.or'), none: t('spec.table.none'), some: t('spec.table.some') })
 </script>
 
 <template>

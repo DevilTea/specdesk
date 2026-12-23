@@ -429,3 +429,87 @@ export function solveIntegerFormula(variables: readonly IntegerVariable[], formu
 	}
 	return { status: 'unsat' }
 }
+
+/** 變數的界之內，這個線性式最小、最大是多少；沒有界的那一邊是 undefined。 */
+function extent(linear: Linear, lower: readonly (bigint | undefined)[], upper: readonly (bigint | undefined)[]): { readonly min: bigint | undefined, readonly max: bigint | undefined } {
+	let min: bigint | undefined = linear.constant
+	let max: bigint | undefined = linear.constant
+	for (const [variable, coefficient] of linear.terms) {
+		const [low, high] = coefficient > 0n ? [lower[variable], upper[variable]] : [upper[variable], lower[variable]]
+		min = min === undefined || low === undefined ? undefined : min + coefficient * low
+		max = max === undefined || high === undefined ? undefined : max + coefficient * high
+	}
+	return { min, max }
+}
+
+/**
+ * 有些變數的值已經知道（`known`：變數的編號到值）時，公式有沒有解。輔助變數大多由已知的變數一路算得出來，所以先反覆代入：由界就看得出真假的式子換成常數，只剩
+ * 一個變數的等式和不等式收緊那個變數的界，界收到一個值就是知道了。沒有新的變化時，剩下的交給 {@link solveIntegerFormula}。
+ */
+export function satisfiableWith(variables: readonly IntegerVariable[], formula: LinearFormula, known: ReadonlyMap<number, bigint>, budget: IntegerBudget): IntegerResult['status'] {
+	const lower = variables.map(variable => variable.min)
+	const upper = variables.map(variable => variable.max)
+	for (const [variable, value] of known) {
+		if ((lower[variable] !== undefined && value < lower[variable]) || (upper[variable] !== undefined && value > upper[variable]))
+			return 'unsat'
+		lower[variable] = value
+		upper[variable] = value
+	}
+	/** 代入已經知道的值，換掉由界看得出真假的式子。同一個物件只算一次；公式的深度可能很大，用明確的堆疊走訪。 */
+	const reduced = (root: LinearFormula): LinearFormula => {
+		const results = new Map<LinearFormula, LinearFormula>()
+		const stack = [root]
+		while (stack.length > 0) {
+			const current = stack.at(-1)!
+			if (results.has(current)) {
+				stack.pop()
+				continue
+			}
+			if (current.kind === 'and' || current.kind === 'or') {
+				const waiting = current.args.filter(arg => !results.has(arg))
+				for (const arg of waiting)
+					stack.push(arg)
+				if (waiting.length === 0)
+					results.set(current, combine(current.kind, current.args.map(arg => results.get(arg)!)))
+				continue
+			}
+			const { min, max } = extent(current.linear, lower, upper)
+			const never = (min !== undefined && min > 0n) || (current.kind === 'eq' && max !== undefined && max < 0n)
+			const always = max !== undefined && max <= 0n && (current.kind === 'le' || (max === 0n && min === 0n))
+			if (never || always) {
+				results.set(current, never ? FALSE : TRUE)
+				continue
+			}
+			let { constant } = current.linear
+			const terms = new Map<number, bigint>()
+			for (const [variable, coefficient] of current.linear.terms) {
+				if (lower[variable] !== undefined && lower[variable] === upper[variable])
+					constant += coefficient * lower[variable]
+				else
+					terms.set(variable, coefficient)
+			}
+			results.set(current, atom(current.kind, { terms, constant }))
+		}
+		return results.get(root)!
+	}
+	let rest = formula
+	for (let changed = true; changed;) {
+		changed = false
+		rest = reduced(rest)
+		if (isFalse(rest))
+			return 'unsat'
+		for (const item of rest.kind === 'and' ? rest.args : [rest]) {
+			if ((item.kind !== 'le' && item.kind !== 'eq') || item.linear.terms.size !== 1)
+				continue
+			const [[variable, coefficient]] = [...item.linear.terms] as [[number, bigint]]
+			const node: Node = { lower: [lower[variable]], upper: [upper[variable]], rows: new Map(), pending: [], ors: [] }
+			if (!assert(node, item.kind, { terms: new Map([[0, coefficient]]), constant: item.linear.constant }))
+				return 'unsat'
+			changed ||= node.lower[0] !== lower[variable] || node.upper[0] !== upper[variable]
+			lower[variable] = node.lower[0]
+			upper[variable] = node.upper[0]
+		}
+	}
+	const bounds = lower.map((min, index): IntegerVariable => ({ ...(min === undefined ? {} : { min }), ...(upper[index] === undefined ? {} : { max: upper[index] }) }))
+	return solveIntegerFormula(bounds, rest, budget).status
+}

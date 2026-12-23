@@ -20,13 +20,13 @@ const props = defineProps<{
 const { t } = useI18n()
 
 /** 決策表的格：區間和清單照表格的寫法，真假寫成是、否。 */
-const cellValue = (value: unknown): string => typeof value === 'boolean' ? t(value ? 'spec.reading.yes' : 'spec.reading.no') : cellText(value, t('spec.table.or'))
+const cellValue = (value: unknown): string => typeof value === 'boolean' ? t(value ? 'spec.reading.yes' : 'spec.reading.no') : cellText(value, { or: t('spec.table.or'), none: t('spec.table.none'), some: t('spec.table.some') })
 /** 例子列的值：傳輸格式，真假寫成是、否。 */
-const inputValue = (value: unknown): string => typeof value === 'boolean' ? t(value ? 'spec.reading.yes' : 'spec.reading.no') : transportValueText(value)
+const inputValue = (value: unknown): string => typeof value === 'boolean' ? t(value ? 'spec.reading.yes' : 'spec.reading.no') : transportValueText(value, t('spec.table.none'))
 const resultValue = (result: ReadingResult): string => {
 	if ('failed' in result) return t('spec.reading.example.failed')
 	if (typeof result.value === 'boolean') return result.kind === 'predicate' ? t(result.value ? 'spec.reading.example.holds' : 'spec.reading.example.fails') : t(result.value ? 'spec.reading.yes' : 'spec.reading.no')
-	return transportValueText(result.value)
+	return transportValueText(result.value, t('spec.table.none'))
 }
 /** 一格寫進句子的樣子：哪一個句型（真假寫成「欄：是／否」，接在欄名後面寫「是否」讀起來像問句；其他寫成「欄是值」），值的前後要不要空格。 */
 type Item = Readonly<{ label: string; value: string; keypath: string; lead: boolean; trail: boolean }>
@@ -48,7 +48,14 @@ const items = (cells: readonly Readonly<{ label: string; value: string; keypath:
 	const next = shown[at + MARK.length] ?? (index < cells.length - 1 ? t('spec.reading.example.and')[0] : end)
 	return { ...cell, lead: cjkGap(at > 0 ? shown[at - 1] : undefined, cell.value[0]), trail: cjkGap(cell.value.at(-1), next) }
 })
-const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string, end: string | undefined) => items(cells.map(cell => ({ label: cell.label, value: format(cell.value), keypath: typeof cell.value === 'boolean' ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell' })), end)
+/** 一格只說有沒有值時是 true（沒有）或 false（有），其他是 undefined（D498 (1)）：null，或決策表的 `{ absent }`。 */
+const absence = (value: unknown): boolean | undefined => value === null ? true : typeof value === 'object' && !Array.isArray(value) && typeof (value as Readonly<{ absent?: unknown }>).absent === 'boolean' ? (value as Readonly<{ absent: boolean }>).absent : undefined
+/** 有沒有值的格寫成「折抵金額沒有值」，不寫「折抵金額是沒有值」。 */
+const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string, end: string | undefined) => items(cells.map((cell) => {
+	const none = absence(cell.value)
+	if (none !== undefined) return { label: cell.label, value: t(none ? 'spec.reading.example.cellNone' : 'spec.reading.example.cellSome'), keypath: 'spec.reading.example.cellAbsence' }
+	return { label: cell.label, value: format(cell.value), keypath: typeof cell.value === 'boolean' ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell' }
+}), end)
 
 const table = computed(() => {
 	if (props.example.kind !== 'table') return undefined
@@ -59,7 +66,7 @@ const table = computed(() => {
 const sentence = computed(() => table.value?.sentence ?? 'spec.reading.example.tableSentence')
 const values = computed(() => {
 	if (props.example.kind !== 'values') return undefined
-	const results = items(props.example.results.map(result => ({ label: result.label, value: resultValue(result), keypath: result.kind === 'predicate' && 'value' in result && typeof result.value === 'boolean' ? 'spec.reading.example.predicate' : 'spec.reading.example.cell' })), undefined)
+	const results = items(props.example.results.map(result => 'value' in result && result.value === null ? { label: result.label, value: t('spec.reading.example.cellNone'), keypath: 'spec.reading.example.cellAbsence' } : ({ label: result.label, value: resultValue(result), keypath: result.kind === 'predicate' && 'value' in result && typeof result.value === 'boolean' ? 'spec.reading.example.predicate' : 'spec.reading.example.cell' })), undefined)
 	return { ...props.example, inputs: pairs(props.example.inputs, inputValue, undefined), shown: results }
 })
 const fragments = computed(() => props.example.kind === 'anchor' ? props.example.fragments : [])

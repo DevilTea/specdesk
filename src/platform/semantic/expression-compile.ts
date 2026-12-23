@@ -6,7 +6,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { compiledNamesToIds, fieldScalarType, refReferences, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, fieldScalarType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -651,7 +651,7 @@ export const ANCHOR_ASSUME_NAME = 'anchorAssume'
  * - `handle`：兩邊都編譯得過時的定義；`assume` 的名稱是 {@link ANCHOR_ASSUME_NAME}。
  * `predicate` 要是現存的 Predicate（不是的話由錨點的兩層解析報，這裡回空的結果）。
  */
-export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, predicate: string, assume: unknown, at: string, limits?: CompileLimits): Readonly<{ findings: readonly ExpressionFinding[]; handle?: ValidatedExpressionDefinition }> {
+export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, predicate: string, assume: unknown, at: string, limits?: CompileLimits): Readonly<{ findings: readonly ExpressionFinding[]; handle?: ValidatedExpressionDefinition; definition?: ExpressionDefinition }> {
 	if (world.definition(predicate)?.kind !== 'predicate') return { findings: [] }
 	const level = world.ruleDeleted(ruleId) ? 'warning' as const : 'error' as const
 	const references = storedPredicateReferences(assume, at, predicate)
@@ -671,14 +671,15 @@ export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, pred
 		if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
 		findings.push({ level, code: 'expression.composition_invalid', path: pointer, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (21 §4, D110${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
 	}
-	return compiled.result.valid ? { findings, handle: compiled.result.data } : { findings }
+	return compiled.result.valid ? { findings, handle: compiled.result.data, definition: compiled.definition } : { findings }
 }
 
 // ---- 試算 ----
 
 /** 試算的一個結果：公式的值（數值是十進位字串；帶幣別、正規的單位字串，D367）或 Predicate 的真假，或求不出值的原因。 */
 export type EvaluationValue =
-	| Readonly<{ status: 'value'; type: string; value: string | boolean | readonly string[]; currency?: string; unit?: string }>
+	/** `type` 是 `absent`、`value` 是 null 時沒有值（`optional` 的公式，D498 (1)）。 */
+	| Readonly<{ status: 'value'; type: string; value: string | boolean | readonly string[] | null; currency?: string; unit?: string }>
 	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
 /** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（定義 ID；`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
@@ -1003,6 +1004,7 @@ function enumBack(world: ExpressionWorld, value: string | boolean): string | boo
 }
 
 function outputValue(world: ExpressionWorld, type: StoredScalarType, value: ExpressionOutputValue): EvaluationValue {
+	if (value.type === 'absent') return { status: 'value', type: 'absent', value: null }
 	const unit = 'unit' in type && type.unit ? formatExpressionUnit(type.unit as ExpressionUnit) : undefined
 	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間照原樣（text 不會是 ID 衍生的名稱以外的東西被誤換：只有 enum 和集合換回傳輸值）。
 	if (value.type === 'set') return { status: 'value', type: 'set', value: value.values.map(item => enumBack(world, item) as string) }
@@ -1071,6 +1073,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	}
 	const node = (value: unknown, list?: string): string => {
 		if (!isRecord(value)) return '?'
+		if (value.absent === true) return 'no value'
 		if (isRecord(value.literal)) return literal(value.literal)
 		if (typeof value.noun === 'string') return name(value.noun)
 		if (typeof value.formula === 'string') return name(value.formula)
@@ -1102,6 +1105,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 				return `round(${node(value.arg, list)}, ${String(value.scale)}, ${String(value.rounding)})`
 			case 'min':
 			case 'max':
+			case 'coalesce':
 				return `${value.op}(${args.map(item => node(item, list)).join(', ')})`
 			case 'if':
 				return `if ${predicate(value.condition, list)} then ${node(value.then, list)} else ${node(value.else, list)}`
@@ -1141,6 +1145,8 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 				return `(${args.map(item => predicate(item, list)).join(value.op === 'all' ? ' and ' : ' or ')})`
 			case 'not':
 				return `not ${predicate(args[0], list)}`
+			case 'isPresent':
+				return `${node(args[0], list)} has a value`
 			case 'matches':
 				return `${node(args[0], list)} matches the pattern /${String(value.pattern)}/`
 			case 'in':
@@ -1155,10 +1161,11 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 
 /**
  * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
- * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）。
+ * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）；可以不給的前面加 `optional`（D498 (1)）。
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
+	if (type.type !== 'list' && type.optional) return `optional ${typeSummary(requiredType(type))}`
 	if (type.type === 'list') return `list(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'enum') return `enum(${type.values.length})`
 	if (type.type === 'boolean') return 'boolean'

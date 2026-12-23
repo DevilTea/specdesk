@@ -3,12 +3,12 @@ import { matchDecisionTable } from 'bedrock/decision'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { compareDecimals, isDecimalString, localDefinitionTypes, validateDecisionTable, valueProblem, type StoredCell, type StoredDecisionTable, type StoredValue, type ValueType } from './decision-table'
+import { compareDecimals, isDecimalString, localDefinitionTypes, NO_VALUE, validateDecisionTable, valueProblem, type StoredCell, type StoredDecisionTable, type StoredInput, type StoredValue, type ValueType } from './decision-table'
 import { compileForCheck, uncompiledReason, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue, type StoredRegion } from './decision-table-compile'
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
-import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
+import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup, type ExampleValueType } from './examples-columns'
 import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EvaluationMemo, type EvaluationOutcome, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
 import { ruleEffects, type RuleEffect } from './expression-format'
 import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from './expression-world'
@@ -40,7 +40,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * | `example.lifecycle_missing`、`example.member_missing` | error（Lifecycle 已軟刪除時 member 不存在是 warning） | 狀態欄的 Lifecycle、member 不存在 |
  * | `example.lifecycle_deleted` | warning | 狀態欄的 Lifecycle 已軟刪除 |
  * | `example.state_missing` | error（Lifecycle 已軟刪除時 warning） | 狀態欄的值不是那台 FSM 的狀態 |
- * | `example.value_invalid` | error | 值的型別或 scale 不對、enum 值不屬於那個名詞、list 的欄位不對（預期欄也檢查型別，不檢查範圍） |
+ * | `example.value_invalid` | error | 值的型別或 scale 不對、enum 值不屬於那個名詞、list 的欄位不對、一定有值的欄寫了 `null`（D498 (1)）（預期欄也檢查型別，不檢查範圍） |
  * | `example.input_out_of_range` | error | 輸入超出名詞的範圍（D314、D318；list 超過 `maxItems` 也算） |
  * | `example.fixture_type` | error | 範例資料的名詞不是這個欄的名詞（D333；範例資料不存在、已刪除是 validate 的一般規則） |
  * | `example.operation_multiple` | error | `when` 的 ref 指到兩個以上的操作（受測的操作最多一個，D464 (1)、D490 (1)；位置是 `/when`） |
@@ -57,7 +57,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * | `example.mismatch` | 已知矛盾 | 預期和算出的值不同（`layer` 是 `formula`、`predicate`、`decision`）；決策產生的條件事件和 Scenario 的路徑不同（`layer: 'lifecycle'`）；路徑經過由操作觸發的事件，這一列的值卻不在推出的 guard 裡（`layer: 'operation'`，D463 (4)） |
  * | `example.infeasible` | 已知矛盾 | 這一列落在決策表宣告的不可能的組合裡（D371：不可能的組合是值域之外，不是「沒有規則」） |
  * | `formula.result_out_of_range` | 已知矛盾 | 輸入都在範圍內時公式算出超出宣告範圍的結果（D314） |
- * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡；路徑上的 guard 缺輸入時每個 guard 事件合併成一筆（D381） |
+ * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、用到沒給的值（D498 (1)）、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡；路徑上的 guard 缺輸入時每個 guard 事件合併成一筆（D381） |
  * | `example.decision_gap` | 未完成 | 這一列的條件組合沒有規則處理 |
  * | `example.evaluation_incomplete` | 檢查沒有完成 | 求值或決策表的檢查用完預算，或超過編譯、求值的上限（例如 list 的項目數超過 `maxListItems`） |
  * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`），after 的名詞列在結果的 `changes`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
@@ -259,7 +259,7 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 				continue
 			}
 			if (!type || type.type === 'list') continue
-			const problem = typedValueProblem(value, type, entry!.info, false)
+			const problem = value === null ? notGivenProblem(type) : typedValueProblem(value, type, entry!.info, false)
 			if (problem) add('error', 'example.value_invalid', `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, `${problem}; the expected column ${entry!.info.display} has that type (11 §2, D110).`)
 		}
 	}
@@ -446,6 +446,12 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 		return
 	}
 	const describe = `the column ${info.display} reads the noun ${info.target}`
+	// 沒給（D498 (1)）。
+	if (value === null) {
+		const problem = notGivenProblem(type)
+		if (problem) add('error', 'example.value_invalid', path, `${problem}; ${describe} (11 §2, D110).`)
+		return
+	}
 	if (type.type === 'list') {
 		if (!Array.isArray(value)) {
 			add('error', 'example.value_invalid', path, `The noun is a list: write a list of items keyed by field; ${describe} (11 §2, D110).`)
@@ -461,7 +467,9 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 			for (const field of Object.keys(item)) if (!type.fields.some(candidate => candidate.id === field)) add('error', 'example.value_invalid', jsonPointer(itemAt, field), `${field} is not a field of the noun ${info.display} (D358, D110).`)
 			for (const field of type.fields) {
 				if (!Object.hasOwn(item, field.id)) {
-					add('error', 'example.value_invalid', itemAt, `The item has no value for the field ${field.key}; every item gives every field (D358, D110).`)
+					// 可以不給的欄位（D498 (1)）。
+					if (field.type.optional) continue
+					add('error', 'example.value_invalid', itemAt, `The item has no value for the field ${field.key}; every item gives every field that is not optional (D358, D110).`)
 					continue
 				}
 				// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
@@ -484,6 +492,11 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 		const range = typedValueProblem(entry, scalarType, info, true)
 		if (range) add('error', 'example.input_out_of_range', at, `${range}: the input is outside the range the noun declares, so the example is written wrong; ${what} (D314, D318).`)
 	}
+}
+
+/** 沒給（`null`，D498 (1)）但這個欄的型別一定有值的原因；可以不給時是 undefined。 */
+function notGivenProblem(type: ExampleValueType): string | undefined {
+	return 'optional' in type && type.optional ? undefined : `null means the value is not given, but this ${type.type} always has one: write a value${type.type === 'list' ? ' ([] is an empty list)' : ', or make the type optional'} (D498)`
 }
 
 /**
@@ -598,6 +611,7 @@ const EVALUATION_COST = 1
 
 /** 例子表裡的值的顯示（after 欄，JSON Schema 的寫法）。 */
 function shownValue(value: unknown): string {
+	if (value === null) return NOT_GIVEN
 	return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
 }
 
@@ -1061,7 +1075,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		const stateInputName = (lifecycleId: string, member: readonly string[] | undefined): string => `the state of ${memberName(lifecycleId, member)} (no state column of it, and the eventPath does not reach it)`
 		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉）。 */
-		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredValue } | { missing: string } | { failed: string; incomplete?: true }> | 'free'> => {
+		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput } | { missing: string } | { failed: string; incomplete?: true }> | 'free'> => {
 			if (pathDerived?.status !== 'complete') return 'free'
 			const variable = pathDerived.variables.get(key)
 			const display = variable?.display ?? key
@@ -1071,7 +1085,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				return state === undefined ? { missing: `the state of ${memberName(eventPath!.lifecycleId, member)}` } : { value: state }
 			}
 			const [kind, target, member] = key.split('\u0000') as [string, string, string | undefined]
-			const asStored = (value: unknown): StoredValue => variable?.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value) ? variable.type.values.find(item => item.value === value)?.id ?? value : value as StoredValue
+			// 沒給（D498 (1)）是 {@link NO_VALUE}。
+			const asStored = (value: unknown): StoredInput => value === null ? NO_VALUE : variable?.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value) ? variable.type.values.find(item => item.value === value)?.id ?? value : value as StoredValue
 			switch (kind) {
 				case 'text': return 'free'
 				case 'lifecycle': {
@@ -1477,7 +1492,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				}
 				rawValues.set(column.id, value)
 				if (column.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value)) value = column.type.values.find(item => item.value === value)?.id ?? value
-				literals[compiledName(column.id)] = literalFor(column.type, value as StoredValue) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
+				literals[compiledName(column.id)] = literalFor(column.type, value as StoredInput | null) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
 			}
 			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give`, inputs: missing }
 			if (collect && !targetsOnly && !tableValues.has(table.id)) tableValues.set(table.id, rawValues)
@@ -1650,7 +1665,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				continue
 			}
 			const region = pathDerived.regions.get(step.event) ?? []
-			const known = new Map<string, StoredValue>()
+			const known = new Map<string, StoredInput>()
 			const missingInputs: string[] = []
 			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
 			for (const key of new Set(region.flatMap(box => Object.keys(box)))) {
@@ -1758,7 +1773,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			shown.actual = value.value
 			if (!sameComputed(world, expected, value))
-				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${Array.isArray(value.value) ? JSON.stringify(value.value) : String(value.value)}${after ? ` after ${opKey}` : ''}.`, extra)
+				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${shownValue(value.value)}${after ? ` after ${opKey}` : ''}.`, extra)
 			else if (!after) expectedDefinitions.push(target)
 		}
 		// 6. 給齊了輸入的其他決策表（D380）：這一列寫出這個組合就是主張它會發生，落在宣告的不可能的組合裡是已知矛盾（D379）。表有 `eventPath` 那份
@@ -2390,8 +2405,8 @@ function sameMember(left: readonly string[] | undefined, right: readonly string[
 	return (left ?? []).join('.') === (right ?? []).join('.')
 }
 
-/** 例子表的一個值（存放的寫法）：boolean、字串，或集合的 enum 值 ID 陣列（D466）。 */
-export type ExampleValue = StoredValue | readonly string[]
+/** 例子表的一個值（存放的寫法）：boolean、字串，集合的 enum 值 ID 陣列（D466），或 null（沒給，D498 (1)）。 */
+export type ExampleValue = null | StoredValue | readonly string[]
 
 /** 兩個存放的值相同（數值依數學上的值，D369）。 */
 function sameStored(left: unknown, right: unknown): boolean {
@@ -2411,9 +2426,12 @@ function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<
 	return sameStored(expected, value.value)
 }
 
+const NOT_GIVEN = 'no value'
+
 /** 值的顯示：enum 值和狀態寫傳輸值或 `key`；集合寫成傳輸值的 JSON 陣列。 */
 function label(world: ExpressionWorld, value: unknown): string {
 	if (value === undefined) return '(nothing)'
+	if (value === null) return NOT_GIVEN
 	if (Array.isArray(value)) return JSON.stringify(value.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item))
 	if (typeof value === 'string' && isUuidV7(value)) return world.enumValue(value)?.value ?? value
 	return String(value)
@@ -2462,7 +2480,11 @@ function mergeListFields(base: unknown, other: unknown, fields: readonly string[
 		const from = other[index]
 		if (!isRecord(item) || !isRecord(from)) return item
 		const copy: Record<string, unknown> = { ...item }
-		for (const field of fields) copy[field] = from[field]
+		for (const field of fields) {
+			// 沒有值的欄位不寫（D498 (1)）。
+			if (Object.hasOwn(from, field)) copy[field] = from[field]
+			else delete copy[field]
+		}
 		return copy
 	})
 }

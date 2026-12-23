@@ -12,7 +12,7 @@ import { sampleAnchor, sampleDefinition } from '../src/platform/semantic/express
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
 import { setGuardLimits } from '../src/platform/semantic/guard-limits'
 import { indexLifecycleResolver } from '../src/platform/semantic/index-contributors'
-import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effectConflictSubjects, effectValueSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { assessExpressions, assessTable } from '../src/platform/semantic/spec-mutants'
 import { expressionWorkspace, indexOf, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -80,6 +80,13 @@ const WORKSPACE: readonly SemanticOperation[] = [
 	rule('tmp:bumpEffect', { anchors: [{ operationId: 'bump', kind: 'effect', outcome: 'bumped' }], expression: { effects: [{ outcome: 'bumped', set: { itemCount: { op: 'add', args: [{ noun: 'itemCount' }, int('1')] } } }] } }),
 	rule('tmp:keeps', { anchors: [{ operationId: 'bump', kind: 'invariant', outcome: 'bumped', predicate: 'below' }], expression: { predicates: { below: { predicate: { op: 'lte', args: [{ noun: 'itemCount' }, int('8')] } } } } }),
 	rule('tmp:lit', { anchors: [{ lifecycleId: 'tmp:lamp', kind: 'invariant', state: 'on', predicate: 'below', assume: { op: 'lte', args: [{ formula: 'base' }, int('9')] } }] }),
+	// 沒給的值（D498 (1)）：讀到它的定義，和同一個操作的 `effect` 會不會讀到它（condition 保證有時不會）。
+	{ op: 'create', kind: 'noun', alias: 'tmp:coupon', data: noun('coupon', { ...small, optional: true }) },
+	{ op: 'create', kind: 'noun', alias: 'tmp:due', data: noun('amountDue', { type: 'integer' }) },
+	{ op: 'create', kind: 'operation', alias: 'tmp:pay', data: { key: 'pay', title: '付款', outcomes: [outcome('paid', 'success', { changes: ['amountDue'] }), outcome('tooSmall', 'failure')] } },
+	rule('tmp:payRule', { parent: 'tmp:g', anchors: [{ operationId: 'pay', kind: 'condition', outcome: 'tooSmall', predicate: 'dueLeft' }], expression: { predicates: { dueLeft: { predicate: { op: 'gt', args: [{ noun: 'amountDue' }, int('0')] } } } } }),
+	rule('tmp:payEffect', { parent: 'tmp:g', anchors: [{ operationId: 'pay', kind: 'effect', outcome: 'paid' }], expression: { effects: [{ outcome: 'paid', set: { amountDue: { op: 'sub', args: [{ noun: 'amountDue' }, { noun: 'coupon' }] } } }] } }),
+	rule('tmp:couponRule', { parent: 'tmp:g', expression: { predicates: { couponSmall: { predicate: { op: 'lt', args: [{ noun: 'coupon' }, int('5')] } } } } }),
 	rule('tmp:apart', { parent: 'tmp:g', expression: { predicates: { spareLow: { predicate: { op: 'lt', args: [{ noun: 'spare' }, int('9')] } } } } }),
 ]
 
@@ -105,6 +112,8 @@ beforeAll(async () => {
 		holdsGold: definition('holdsGold'),
 		vipOrFew: definition('vipOrFew'),
 		spareLow: definition('spareLow'),
+		couponSmall: definition('couponSmall'),
+		pays: { kind: 'effectValues', rule: ids['tmp:payEffect']!, index: 0 },
 		bounded: { kind: 'definition', id: property },
 		startsWithA: definition('startsWithA'),
 		sameCode: definition('sameCode'),
@@ -131,6 +140,10 @@ async function whole(of: readonly WorldResource[], subject: ClaimSubject): Promi
 		case 'effect': {
 			const found = effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)
 			return found ? checkEffectConflict(world, found, lifecycles, 'here') : 'absent'
+		}
+		case 'effectValues': {
+			const found = effectValueSubjects(world, subject.rule).find(item => item.effect.index === subject.index)
+			return found ? checkEffectValues(world, found, lifecycles, 'here') : 'absent'
 		}
 		case 'invariant': {
 			const found = invariantSubject(world, subject.rule, subject.index)
@@ -178,6 +191,8 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		expect(results.conflict).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.keeps).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.lit).toMatchObject({ verdict: { status: 'passed' } })
+		expect(results.pays).toMatchObject({ verdict: { status: 'counterexample' } })
+		expect(results.couponSmall).toMatchObject({ findings: [{ code: 'formula.value_absent' }] })
 		expect(results.unrelated).toMatchObject({ claims: { property: { status: 'proved' } } })
 		expect(results.wrong).toMatchObject({ claims: { property: { status: 'counterexample' } } })
 		expect(results.folded).toMatchObject({ claims: { property: { status: 'sampled' } } })
@@ -252,6 +267,8 @@ describe('the cache key of a claim (D499, A2 and A3)', () => {
 		['the list a ref names', () => swapped('tmp:apps', '"max":"9"', '"max":"8"'), ['heavy', 'holdsGold']],
 		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'vipOrFew', 'cells', 'few']],
 		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'vipOrFew', 'few']],
+		['whether a noun may be left out', () => edited('tmp:coupon', (data) => { delete (data.type as Record<string, unknown>).optional }), ['couponSmall', 'pays']],
+		['the condition on the outcome of an effect', () => swapped('tmp:payRule', '"value":"0"', '"value":"1"'), ['pays']],
 		['the assume of an anchor', () => swapped('tmp:lit', '"value":"9"', '"value":"8"'), ['lit']],
 		['the outcomes of the operation', () => edited('tmp:op', (data) => { delete (data.outcomes as Record<string, unknown>[])[0]!.events }), ['conflict']],
 		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'lit']],

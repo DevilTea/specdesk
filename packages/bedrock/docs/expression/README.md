@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 5）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 6）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -55,7 +55,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 求值
 
-`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
+`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
 
 ## 比較的位置和比較兩邊的值
 
@@ -116,7 +116,7 @@ const moreQuantityNeverLowersSubtotal = {
 | `violated` | `holds` 是 false，這組輸入是反例 |
 | `unmet` | `assume` 是 false，這組輸入不在性質的範圍裡 |
 | `discarded` | `followUp` 算出來的值超出名詞或欄位的範圍，這組輸入不算數。`diagnostic` 是 `INPUT_OUT_OF_RANGE`，`path` 指到 `followUp` 的那一項（list 另外帶明細的索引和欄位） |
-| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
+| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
 
 性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
@@ -129,14 +129,16 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'always', predicate }`：這個 Predicate 一定是 true。只寫名稱的字串是同一個意思。
 - `{ kind: 'never', predicate }`：這個 Predicate 一定是 false。
 - `{ kind: 'range', formula }`：這個公式的運算式算出來的值一定在公式宣告的 `min`、`max` 裡。沒有宣告範圍的公式一定成立。
-- `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
-- 上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
+- `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零、讀到沒有的值或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
+- `{ kind: 'given', formula }`、`{ kind: 'given', predicate }` 或 `{ kind: 'given', property }`：求值不會讀到沒有的值（D498 (1)）；性質包括前提、`followUp` 和 `holds`。反例是讀得到的一組輸入，例如沒有填到期日的折價券。`isPresent` 問過、`coalesce` 給了預設值、`where` 篩過的證得出來。證明證的是「求值不會失敗」，比主張強：因為別的原因（例如除以零）會失敗時證不出來，由抽樣找。
+  加上 `own: true` 只問它自己直接讀到的：它引用的（遞移地）公式和 Predicate 讀到沒有的值時當成有任意的值，其餘照原本的求值（包括它們問的 `isPresent`）；前提不變。不寫時求值停在先遇到的那一個，引用的 Predicate 自己就會讀到沒有的值時，後面還讀了什麼要看寫的順序才看得到。反例的 `inputs` 只列作者寫的名詞，在那裡照原本的定義求值也是 `VALUE_ABSENT`，但可能停在引用的那一個；自己讀到的位置看反例的 `diagnostic`。
+- 除了性質，上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
 
-「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
+「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合，`optional` 的名詞和欄位另外包括沒有值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
-求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：四種主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
+求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：這些主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
 
 結果（`ExpressionProofResult`）是三種之一：
 
@@ -154,6 +156,8 @@ const moreQuantityNeverLowersSubtotal = {
 
    text 公式的值可能超過宣告的 `maxLength` 時，每一段「和字面值都不同」的文字另外有長度，超過的輸入是 `range`、`defined` 的反例；抽樣也會試長度剛好在上限和多一個字元的文字，定義用到 `unicode` 時加上本來放得進、換過才超過的（`ß`、`ΐ`；`maxLength` 在 1,000 以內時）。用完預算時會再用比較寬的寫法找一到三次（主張只問「求值成功」的公式不寫長度和樣式的限制；只看主張；只看前提），採用其中的證明和求值器確認過的反例，所以這種主張用完預算的時間最多是四倍。
 
+   證出來的主張（兩種方法都是）回傳前先核對：拿 10 組合法的輸入（每個位置的兩端、空的和取滿的 list、可以沒有值的全部沒有值，最多 7 組，其餘隨機；同一份定義每次都一樣），求值的結果不能是反例；`linear` 另外把名詞的變數定成這組輸入，編碼的限制要有解。編碼寫錯時限制會排除一部分或全部的合法輸入，剩下的裡面找不到反例，什麼都「證得出來」；核對不過時回報 `unconfirmed`，不當成證明。這是抽查：只排除少數輸入、10 組裡剛好沒有的，看不出來。量到的成本：隨機的小定義每個主張平均 0.4–0.7 毫秒，用到 list、時間的測試平均 4–7 毫秒，最慢的一個約 0.09 秒；同一份定義的輸入只產生一次。
+
 沒有完成的原因（`reason`）：
 
 | `reason` | diagnostic code | 意思 |
@@ -163,7 +167,7 @@ const moreQuantityNeverLowersSubtotal = {
 | `unbounded-list` | `PROOF_UNSUPPORTED` | 主張依賴的 `sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver` 用到沒有 `maxItems` 的 list，或沿 ref 讀到這樣的 list |
 | `unsupported` | `PROOF_UNSUPPORTED` | 性質的第二次求值沿 ref 讀，而 `followUp` 改到它讀到的 list 或 ref 欄位（第二組輸入的參照完整性不在證明裡）。抽樣照常檢查 |
 | `budget` | `PROOF_LIMIT` | 用完上限（見下） |
-| `unconfirmed` | `PROOF_LIMIT` | 找到的反例用 `evaluateExpression` 重算時沒有成立，例如反例的 list 比求值的 `maxListItems` 長，或性質的 `followUp` 改了識別欄位或 ref、第二組輸入違反參照完整性而被捨棄 |
+| `unconfirmed` | `PROOF_LIMIT` | 找到的反例用 `evaluateExpression` 重算時沒有成立，例如反例的 list 比求值的 `maxListItems` 長，或性質的 `followUp` 改了識別欄位或 ref、第二組輸入違反參照完整性而被捨棄。證明沒有通過上面的核對時也是，訊息會寫明是證明層的錯 |
 
 乘以常數、除以常數、`round`（六種捨入方式）、`min`、`max`、`if`、`sum`（含 `where`）、list 的 `count`、`unionOver`、`intersectOver`、`{ field, follow }` 和所有的 Predicate（包括 `forall`、`exists`）都在片段裡。「常數」是不隨輸入改變的值：字面值，以及字面值的加減乘除、`round`、`min`、`max`。沒有完成不代表主張不成立，只代表這一層證據拿不到。
 
@@ -187,9 +191,9 @@ const moreQuantityNeverLowersSubtotal = {
 
 樣本依序是：
 
-1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。
-2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 的名詞或欄位也輪流取：每個樣式的重複次數剛好在上下限和差一次的文字，和只差大小寫的字面值（D497）。這一段最多用一半的 `samples`。
-3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取，定義用到樣式時加上由樣式反過來產生的文字（符合的、次數剛好在重複的下限和上限的、差一個字的），用到 `foldCase` 時加上只差大小寫的，型別有 `pattern` 時只留符合的（D497）；集合是任意的子集合。
+1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。有 `optional` 的名詞或欄位時，另外有全部沒有值的。
+2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 的名詞或欄位也輪流取：每個樣式的重複次數剛好在上下限和差一次的文字，和只差大小寫的字面值（D497）。`optional` 的位置先試沒有值。這一段最多用一半的 `samples`。
+3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取，定義用到樣式時加上由樣式反過來產生的文字（符合的、次數剛好在重複的下限和上限的、差一個字的），用到 `foldCase` 時加上只差大小寫的，型別有 `pattern` 時只留符合的（D497）；集合是任意的子集合。`optional` 的一半沒有值。
 
 每個樣本都先修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆從原本的值往上、往下輪流找最近沒用過的值（enum、text 依候選值的順序），找不到時拿掉那一筆；ref 指不到的筆依筆的位置改指對方的某一筆，對方沒有任何一筆時拿掉；拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
 
@@ -198,7 +202,7 @@ const moreQuantityNeverLowersSubtotal = {
 結果（`ExpressionSampleResult`）：
 
 - `{ status: 'passed', counts }`：檢查到的樣本都沒有反例。
-- `{ status: 'counterexample', inputs, followUp?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
+- `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given` 時 `diagnostic` 是在那裡讀到沒有的值的診斷。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
 - `{ status: 'incomplete', reason, counts?, diagnostics }`：沒有完成。
 
 `counts` 是樣本的去向：`samples` 是總數，`checked` 是檢查到主張的，`unmet` 是前提不成立的，`discarded` 是性質的第二組輸入超出範圍的（D361），`failed` 是求值失敗而主張不把它當反例的，`limited` 是超過求值上限的。
@@ -217,7 +221,7 @@ const moreQuantityNeverLowersSubtotal = {
 `checkExpression(handle, claim, { limits?, seed?, samples?, shrinkSteps?, thresholds? })` 把兩層接起來（D347 第 4 點）：先呼叫 `proveExpression`（`limits` 是它的上限），證不出來才抽樣。結果（`ExpressionCheckResult`）：
 
 - `{ status: 'proved', method }`：證明。
-- `{ status: 'counterexample', found, inputs, followUp?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。
+- `{ status: 'counterexample', found, inputs, followUp?, diagnostic?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。
 - `{ status: 'sampled', proof, counts }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
 - `{ status: 'incomplete', reason, proof?, counts?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。
 - `{ status: 'incomplete', reason: 'vacuous', method }`：主張是性質，而且證明了它什麼都檢查不到（`vacuous` 的主張是 `proved`，`method` 是那個證明的方法）：前提不會成立、第二組輸入一定超出範圍，或求值一定失敗（D360 第 2 點、D361）。這種性質沒有反例，但不算證明。
@@ -291,7 +295,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 5。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 6。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

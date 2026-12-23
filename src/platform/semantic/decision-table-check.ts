@@ -7,6 +7,7 @@ import {
 	cellProblems,
 	columnSourceKind,
 	columnSourceTarget,
+	isAbsence,
 	isOutcomeType,
 	localDefinitionTypes,
 	validateDecisionTable,
@@ -14,6 +15,7 @@ import {
 	type StoredCell,
 	type StoredColumn,
 	type StoredDecisionTable,
+	type StoredInput,
 	type StoredOutput,
 	type StoredValue,
 	type StoredWhen,
@@ -26,7 +28,7 @@ import { ExpressionWorld, worldFromSource, worldOutputs } from './expression-wor
 import { lifecycleDomainResolver } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { readSemanticNode, type SemanticSource } from './nodes'
-import { compiledNamesToIds, decisionScalar, isDecisionScalar, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, decisionScalar, isDecisionScalar, requiredType, type StoredScalarType } from './noun-type'
 import { decidingOperations, OPERATION_COLUMN_DISPLAY, operationColumnOf, rowOperations } from './operation-table'
 
 /**
@@ -43,7 +45,7 @@ import { decidingOperations, OPERATION_COLUMN_DISPLAY, operationColumnOf, rowOpe
  * | `decision_table.lifecycle_missing`、`member_missing` | error | 欄引用的 Lifecycle、member 不存在 |
  * | `decision_table.lifecycle_deleted` | warning | Lifecycle 已軟刪除；照樣分析 |
  * | `decision_table.state_missing` | error（Lifecycle 已軟刪除時 warning） | 儲存格的狀態不是那台 FSM 的狀態 |
- * | `decision_table.cell_type` | error | 儲存格不合欄的型別：不在來源的 enum 裡、數值欄寫了非數值、非數值欄寫了區間、端點或單一值不在格點上（範圍外的值不算） |
+ * | `decision_table.cell_type` | error | 儲存格不合欄的型別：不在來源的 enum 裡、數值欄寫了非數值、非數值欄寫了區間、端點或單一值不在格點上（範圍外的值不算）、一定有值的欄寫了 `absent`（D498 (1)） |
  * | `decision_table.value_type` | error | 輸出寫 `{ noun }` 時，`then`、`deny.values`、`guards[].values` 的值不合那個型別（包括範圍） |
  * | `decision_table.outcome_missing` | error | 結果的輸出（`{ outcome: true }`，D489 (2)）的值不是那一列的操作的結果（`deny.values`、`guards[].values`：不是錨定的操作的結果） |
  *
@@ -114,7 +116,7 @@ export function soloContext(ruleId: string, ruleData: JsonObject, lifecycles: Li
 }
 
 /** 一個解析好的欄：型別、顯示名稱、值的顯示和來源是否已軟刪除。`model` 是 Lifecycle 欄的模型（解析器有給時）。 */
-export type ResolvedColumn = Readonly<{ id: string; kind: ReturnType<typeof columnSourceKind>; target: string; display: string; type: ValueType; deleted: boolean; label: (value: StoredValue) => string; model?: LifecycleModel }>
+export type ResolvedColumn = Readonly<{ id: string; kind: ReturnType<typeof columnSourceKind>; target: string; display: string; type: ValueType; deleted: boolean; label: (value: StoredInput) => string; model?: LifecycleModel }>
 export type ResolvedOutput = Readonly<{ id: string; key: string; type: ValueType; label: (value: StoredValue) => string }>
 
 /** 一種診斷最多列出幾筆，其餘合成一筆 `decision_table.more_findings`。 */
@@ -141,7 +143,7 @@ export type DecisionTableAnalysisView = Readonly<{
 	/** 跨模型的檢查（P1-33，`cross-model-check.ts`）：表有 Lifecycle 欄、解析器有給模型時才有。`complete` 時 `gap`、`gaps` 只算可達的組合。 */
 	reachable?: CrossModelView
 }>
-export type Existence = Readonly<{ exists: true; witness: Readonly<Record<string, StoredValue>> }> | Readonly<{ exists: false }> | Readonly<{ exists: 'unknown' }>
+export type Existence = Readonly<{ exists: true; witness: Readonly<Record<string, StoredInput>> }> | Readonly<{ exists: false }> | Readonly<{ exists: 'unknown' }>
 
 /** 編譯好的表（給檢查、試算和行為差異用）。 */
 export type CompiledDecisionTable = Readonly<{ table: StoredDecisionTable; columns: readonly ResolvedColumn[]; outputs: readonly ResolvedOutput[]; bedrock: DecisionTable; handle: ValidatedDecisionTable }>
@@ -276,7 +278,7 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 	const world = context.world
 	const kind = columnSourceKind(column.source)
 	const target = columnSourceTarget(column.source)
-	const enumLabel = (value: StoredValue) => typeof value === 'string' ? world.enumValue(value)?.value ?? value : String(value)
+	const enumLabel = (value: StoredInput) => typeof value === 'string' ? world.enumValue(value)?.value ?? value : typeof value === 'object' ? NO_VALUE_TEXT : String(value)
 	if (kind === 'operation') {
 		// 操作欄（D489 (2)）：值域是錨定的操作；錨定的操作不存在或種類不對時由錨點報，這裡不編譯。
 		const operations = decidingOperations(context.rule === undefined ? undefined : world.rule(context.rule)?.data.anchors)
@@ -363,6 +365,7 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 }
 
 function resolveOutputType(output: StoredOutput, world: ExpressionWorld, path: string, add: (level: DecisionTableFindingLevel, code: string, path: string, message: string, target?: string) => void): ValueType | undefined {
+	// 每一列都給每個輸出一個值：沿用可以不給的名詞的型別時也一定有值（D498 (1)）。
 	if (!Object.hasOwn(output.type, 'noun')) return decisionScalar(output.type as StoredScalarType)
 	const target = (output.type as Readonly<{ noun: string }>).noun
 	const at = jsonPointer(path, 'noun')
@@ -380,7 +383,7 @@ function resolveOutputType(output: StoredOutput, world: ExpressionWorld, path: s
 		return undefined
 	}
 	if (noun.deleted) add('warning', 'decision_table.source_deleted', at, `The output type names the noun ${target}, which is deleted (D58, D110).`, target)
-	return noun.type
+	return requiredType(noun.type)
 }
 
 /** 決策表收不進的型別（11 §8；集合照 D466 先用 `contains`、`subset` 變成 boolean）。 */
@@ -494,7 +497,7 @@ export function analysisFindings(compiled: CompiledDecisionTable, analysis: Deci
 		// 沒有列出來的那幾筆和列出來的同一種。
 		if (items.length > DECISION_TABLE_FINDING_LIST_LIMIT) advisory(kind, 'decision_table.more_findings', jsonPointer(at, 'rules'), `${items.length - DECISION_TABLE_FINDING_LIST_LIMIT} more ${code} findings are not listed.`)
 	}
-	const witness = (inputs: Readonly<Record<string, StoredValue>>) => describe(Object.fromEntries(Object.entries(inputs).map(([column, value]) => [column, value])))
+	const witness = (inputs: Readonly<Record<string, StoredInput>>) => describe(Object.fromEntries(Object.entries(inputs).map(([column, value]) => [column, value])))
 	if (analysis.status === 'complete') {
 		limited('unfinished', 'decision_table.gap', analysis.gaps!, box => ({ path: jsonPointer(at, 'rules'), message: `No rule answers ${describe(box)} (11 §8).` }))
 		limited('information', 'decision_table.overlap', analysis.overlaps!, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${rulesOf(group.rules)} all answer ${region(group.region)} with the same outputs; a unique table answers each input with one rule.` }))
@@ -549,11 +552,22 @@ export function describeBox(box: StoredWhen, columns: readonly ResolvedColumn[])
 	for (const column of columns) {
 		if (!Object.hasOwn(box, column.id)) continue
 		const conditions = cellConditions(box[column.id] as StoredCell)
-		const shown = conditions.map(condition => typeof condition === 'object' ? intervalText(condition) : column.label(condition))
+		if (conditions.length === 1 && isAbsence(conditions[0])) {
+			parts.push(`${column.display} has ${absenceText(conditions[0])}`)
+			continue
+		}
+		const shown = conditions.map(condition => isAbsence(condition) ? absenceText(condition) : typeof condition === 'object' ? intervalText(condition) : column.label(condition))
 		const single = conditions.length === 1 && typeof conditions[0] !== 'object'
 		parts.push(single ? `${column.display}=${shown[0]}` : conditions.length === 1 ? `${column.display} in ${shown[0]}` : `${column.display} in {${shown.join(', ')}}`)
 	}
 	return parts.length > 0 ? parts.join(', ') : 'every input'
+}
+
+const NO_VALUE_TEXT = 'no value'
+
+/** 有沒有值（D498 (1)）。 */
+function absenceText({ absent }: Readonly<{ absent: boolean }>): string {
+	return absent ? NO_VALUE_TEXT : 'a value'
 }
 
 /** 區間寫成數學的寫法：`[5, 9]`、`(0, ∞)`、`(−∞, 100)`。 */

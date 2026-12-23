@@ -315,7 +315,7 @@ describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D3
 		expect(of(view.properties!)).toEqual({ right: [['property', 'sampled', 'sampled']], squares: [['property', 'proved', 'proved']], never: [['property', 'vacuous', '']] })
 		// 證明：寫方法；「求值不失敗」寫明證明涵蓋的是什麼（D395）。
 		expect(text(view.definitions!, 'fee', 'range')).toBe('Proved by interval analysis: the result is within the declared range for every valid input.')
-		expect(text(view.definitions!, 'fee', 'defined')).toBe('Proved by interval analysis: for every valid input, evaluation does not divide by zero and no value leaves its declared range. The proof covers only these two failures; the digit limits of evaluation are not part of it (D395).')
+		expect(text(view.definitions!, 'fee', 'defined')).toBe('Proved by interval analysis: for every valid input, evaluation does not divide by zero, does not use a value that is not given, and no value leaves its declared range. The proof covers only these failures; the digit limits of evaluation are not part of it (D395).')
 		// 抽樣通過：寫為什麼沒有證明、檢查了幾個樣本（D360「抽樣通過；證明：處理不了（非線性）」）。
 		expect(text(view.definitions!, 'square', 'range')).toBe('Sampled, not proved (the definition is nonlinear): the result was within the declared range on 200 of 200 random valid input(s).')
 		expect(text(view.properties!, 'right', 'property')).toMatch(/^Sampled, not proved \(the definition is nonlinear\): the property held on \d+ of 200 random valid input\(s\)( \(.+\))?\.$/u)

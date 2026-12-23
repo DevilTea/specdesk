@@ -19,6 +19,8 @@ export type StaticType
 		| { kind: 'enum', values: readonly string[], branches?: readonly (readonly string[])[] }
 		| { kind: 'text' }
 		| { kind: 'set', values: readonly string[] }
+		/** 一定沒有值（`{ absent: true }` 和兩支都是它的 `if`，D498 (1)）；可能沒有值的運算式是它有值時的型別，會不會沒有值是要查的主張。 */
+		| { kind: 'absent' }
 type NumberType = Extract<StaticType, { kind: 'number' }>
 type EnumType = Extract<StaticType, { kind: 'enum' }>
 type SetType = Extract<StaticType, { kind: 'set' }>
@@ -63,6 +65,13 @@ const handles = new WeakMap<ValidatedExpressionDefinition, CompiledExpression>()
 export function getCompiled(handle: unknown): CompiledExpression | undefined {
 	// WeakMap.get 對不是物件的 key 回傳 undefined，不會丟例外。
 	return handles.get(handle as ValidatedExpressionDefinition)
+}
+
+/** 內部用：編譯結果（作者寫的，或改寫出來的）的 handle。 */
+export function handleOf(compiled: CompiledExpression): ValidatedExpressionDefinition {
+	const handle = Object.freeze({ definition: compiled.definition }) as unknown as ValidatedExpressionDefinition
+	handles.set(handle, compiled)
+	return handle
 }
 
 export { diagnostic }
@@ -115,6 +124,8 @@ export function staticOf(type: ExpressionScalarType): StaticType {
 }
 
 function describe(type: StaticType): string {
+	if (type.kind === 'absent')
+		return 'no value'
 	if (type.kind !== 'number')
 		return type.kind
 	if (type.time)
@@ -225,6 +236,8 @@ function checkRefs(context: Context): boolean {
 }
 
 function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context): StaticType | undefined {
+	if (a.kind === 'absent' || b.kind === 'absent')
+		return a.kind === 'absent' ? b : a
 	if (a.kind === 'number' && b.kind === 'number') {
 		if (!sameDimension(a, b, path, context))
 			return undefined
@@ -242,6 +255,16 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 		return a
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot combine ${describe(a)} with ${describe(b)}`))
 	return undefined
+}
+
+/**
+ * `coalesce` 的 enum（D375、D498 (1)）：值都在其他運算元裡的那一個（例如「沒給時當成 closed」的 `closed`）不必和比較的另一邊有交集，替代的值本來就可以和它不同；
+ * 其他運算元照 `if` 的每一支檢查，所以拿別的 enum 的值來替代照樣是型別錯誤。
+ */
+function withoutDefaults(type: EnumType, operands: readonly (StaticType | undefined)[]): EnumType {
+	const enums = operands.filter((item): item is EnumType => item?.kind === 'enum')
+	const kept = enums.filter((item, index) => !item.values.every(value => enums.some((other, at) => at !== index && other.values.includes(value))))
+	return { kind: 'enum', values: type.values, ...(kept.length > 0 ? { branches: kept.flatMap(branchesOf) } : {}) }
 }
 
 /**
@@ -312,6 +335,8 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 	const deps = context.direct.get(scope.owner)!
 	if ('literal' in node)
 		return literalType(node.literal)
+	if ('absent' in node)
+		return { kind: 'absent' }
 	if ('noun' in node) {
 		const name = node.noun
 		const noun = Object.hasOwn(context.definition.nouns, name) ? context.definition.nouns[name] : undefined
@@ -384,6 +409,13 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 					return undefined
 			}
 			return result
+		}
+		case 'coalesce': {
+			const types = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
+			let result: StaticType | undefined = { kind: 'absent' }
+			for (const type of types)
+				result = result && type && merge(result, type, path, context)
+			return result?.kind === 'enum' ? withoutDefaults(result, types) : result
 		}
 		case 'if': {
 			const condition = checkPredicate(node.condition, [...path, 'condition'], scope, context)
@@ -498,6 +530,10 @@ function overlapping(a: EnumType, b: EnumType, path: SourcePath, context: Contex
  * 不能直接比（D466 只有包含、子集合和是否為空），兩個集合相等寫成兩個方向的 `subset`。
  */
 function comparable(a: StaticType, b: StaticType, ordered: boolean, path: SourcePath, context: Context): boolean {
+	if (a.kind === 'absent' || b.kind === 'absent') {
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, '{ absent: true } is not compared with anything; ask whether there is a value with isPresent'))
+		return false
+	}
 	if (a.kind === 'number' && b.kind === 'number')
 		return sameDimension(a, b, path, context)
 	if (!ordered && a.kind === 'enum' && b.kind === 'enum')
@@ -546,6 +582,8 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
 			return isSet(a, [...path, 'args', 0], context) && isSet(b, [...path, 'args', 1], context) && setsOverlap(a, b, path, context)
 		}
+		case 'isPresent':
+			return infer(node.args[0], [...path, 'args', 0], scope, context) !== undefined
 		case 'matches':
 			return isText(infer(node.args[0], [...path, 'args', 0], scope, context), [...path, 'args', 0], context)
 		case 'isEmpty':
@@ -584,13 +622,21 @@ function formulaType(name: string, context: Context): StaticType | undefined {
 	const formula: ExpressionFormula = context.definition.formulas![name]!
 	const declared = staticOf(formula.type)
 	const inferred = infer(formula.expression, ['formulas', name, 'expression'], { owner: key }, context)
-	const ok = inferred !== undefined && fits(inferred, declared, ['formulas', name], context)
+	const ok = inferred !== undefined && fits(inferred, formula.type, ['formulas', name], context)
 	context.formulaTypes.set(name, ok ? declared : null)
 	return ok ? declared : undefined
 }
 
 /** 推得的型別要放得進宣告的型別：同類、同幣別、同單位，小數位數不超過宣告（超過要明確 round）。 */
-function fits(inferred: StaticType, declared: StaticType, path: SourcePath, context: Context, target = 'formula'): boolean {
+function fits(inferred: StaticType, type: ExpressionScalarType, path: SourcePath, context: Context, target = 'formula'): boolean {
+	const declared = staticOf(type)
+	if (inferred.kind === 'absent') {
+		// 可能沒有值的放進必填的地方是要查的主張（求值時 VALUE_ABSENT）；一定沒有值的是寫錯。
+		if (type.optional)
+			return true
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `The expression never has a value but the ${target} is not optional`))
+		return false
+	}
 	if (declared.kind === 'number' && inferred.kind === 'number') {
 		if (!sameDimension(inferred, declared, path, context))
 			return false
@@ -781,7 +827,7 @@ function checkProperty(name: string, context: Context): void {
 		if (!isMap || type.type !== 'list') {
 			const inferred = infer(entry as ExpressionNode, at, scope, context)
 			if (inferred)
-				fits(inferred, staticOf(type as ExpressionScalarType), at, context, 'noun')
+				fits(inferred, type as ExpressionScalarType, at, context, 'noun')
 			continue
 		}
 		for (const [field, expression] of Object.entries(entry.set)) {
@@ -794,7 +840,7 @@ function checkProperty(name: string, context: Context): void {
 			// ref 欄位放的是對方的識別值（D467 (2)），型別照對方識別欄位的型別。ref 指不到時名詞的檢查已經回報。
 			const scalar = target.type === 'ref' ? identityType(context.definition, target.list) : target
 			if (inferred && scalar)
-				fits(inferred, staticOf(scalar), [...at, 'set', field], context, 'field')
+				fits(inferred, target.type === 'ref' ? { ...scalar, ...(target.optional ? { optional: true } : {}) } : scalar, [...at, 'set', field], context, 'field')
 		}
 	}
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)
@@ -881,9 +927,7 @@ export function defineExpression(input: unknown, options: { limits?: Partial<Exp
 	const compiled = compileExpression(definition, limits)
 	if (!('order' in compiled))
 		return { valid: false, diagnostics: compiled }
-	const handle = Object.freeze({ definition }) as unknown as ValidatedExpressionDefinition
-	handles.set(handle, compiled)
-	return { valid: true, data: handle, diagnostics: [] }
+	return { valid: true, data: handleOf(compiled), diagnostics: [] }
 }
 
 /** 名詞、公式和 Predicate 的依賴圖（定義時就算好）。 */
