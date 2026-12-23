@@ -76,6 +76,8 @@ const filter = computed({
 })
 
 const label = (prefix: string, value: string): string => te(`${prefix}.${value}`) ? t(`${prefix}.${value}`) : value
+/** 一項證據的層級；限定大小寫出最多幾筆。 */
+const levelLabel = (evidence: Readonly<{ level: EvidenceLevel; size?: number }>): string => evidence.size === undefined ? label('spec.level', evidence.level) : t('spec.matrix.boundedSize', { size: evidence.size })
 const markLabel = (mark: CoverageCheckMark): string => label('spec.mark', mark.source)
 /** 依層級由弱到強列出每個層級的條數，給摘要列用；數量是零的也列，才看得出哪一層一條都沒有。 */
 const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'bounded', 'proved']
@@ -143,7 +145,7 @@ type Detail = Readonly<{ key: string; heading: string; claim: string; assumption
 /** 一列的「檢查的細節」：每一筆依據和每一個檢查標示，伺服器寫的主張和假設原樣列出（英文）。 */
 function details(row: TraceabilityRow): readonly Detail[] {
 	const list: Detail[] = []
-	for (const [index, evidence] of row.evidence.entries()) list.push({ key: `e${index}`, heading: `${label('spec.evidence', evidence.kind)} · ${label('spec.level', evidence.level)}`, claim: evidence.claim, assumptions: evidence.assumptions })
+	for (const [index, evidence] of row.evidence.entries()) list.push({ key: `e${index}`, heading: `${label('spec.evidence', evidence.kind)} · ${levelLabel(evidence)}`, claim: evidence.claim, assumptions: evidence.assumptions })
 	const marks: CoverageCheckMark[] = [...row.marks]
 	for (const cell of row.scenarios) marks.push(...[cell.mark, cell.examplesMark].filter((mark): mark is CoverageCheckMark => mark !== undefined))
 	for (const cell of row.lifecycle) if (cell.mark) marks.push(cell.mark)
@@ -522,7 +524,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
                       <UBadge
                         color="neutral"
                         variant="outline"
-                        :label="t('spec.matrix.level', { level: label('spec.level', evidence.level) })"
+                        :label="t('spec.matrix.level', { level: levelLabel(evidence) })"
                         :data-spec-evidence-level="evidence.level"
                       />
                     </li>

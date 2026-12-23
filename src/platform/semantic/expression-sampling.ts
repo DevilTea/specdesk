@@ -613,8 +613,9 @@ export type ClaimCheck = Readonly<{
 	status: ClaimVerdict['status'] | 'bounded'
 	/** 通過時的證據層級：抽樣通過、限定大小或證明。沒通過、沒做完時沒有。 */
 	level?: 'sampled' | 'bounded' | 'proved'
-	/** 層級是限定大小時，每份 list 最多幾筆的輸入全部查過。 */
+	/** 每份 list 最多幾筆的輸入全部查過（限定大小）；`unreached` 時那個大小碰不到前提或門檻，層級仍然是抽樣通過。 */
 	size?: number
+	unreached?: ExpressionBounded['unreached']
 	text: string
 }>
 
@@ -637,9 +638,9 @@ const CLAIM_TEXT = {
 	property: { proved: 'the property holds for every valid input that satisfies its assume.', sampled: 'the property held' },
 } as const
 
-/** 限定大小的句子：查完幾筆；碰不到要緊的地方時寫明不算查到（D496 (2)）。 */
-export function boundedText({ size, unreached }: ExpressionBounded): string {
-	if (unreached === undefined) return `Holds for every valid input with at most ${size} item(s) in each list; longer lists were not finished.`
+/** 限定大小的句子：查完幾筆；碰不到要緊的地方時寫明不算查到（D496 (2)）。`proved` 是主張成立的說法（一句，句點結尾）。 */
+export function boundedText({ size, unreached }: ExpressionBounded, proved: string): string {
+	if (unreached === undefined) return `With at most ${size} item(s) in each list, ${proved} Longer lists were not finished.`
 	return `Inputs with at most ${size} item(s) in each list were all checked, but ${unreached === 'premise' ? 'none of them was found to satisfy the assume' : 'none of them was found to reach one of the limits the claim compares with'}, so this does not count as evidence for that size.`
 }
 
@@ -655,8 +656,8 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 			const why = `${NOT_PROVED[verdict.proof]}${verdict.proof === 'budget' && readsList() ? LIST_BUDGET_NOTE : ''}`
 			const sampled = `${CLAIM_TEXT[claim].sampled} on ${counts.checked} of ${counts.samples} random valid input(s)${skipped}.`
 			const { bounded } = verdict
-			if (bounded && !bounded.unreached) return { claim, status: 'bounded', level: 'bounded', size: bounded.size, text: `${boundedText(bounded)} Not proved for longer lists (${why}); there, ${sampled}` }
-			return { claim, status: 'sampled', level: 'sampled', text: `Sampled, not proved (${why}): ${sampled}${bounded ? ` ${boundedText(bounded)}` : ''}` }
+			if (bounded && !bounded.unreached) return { claim, status: 'bounded', level: 'bounded', size: bounded.size, text: `${boundedText(bounded, CLAIM_TEXT[claim].proved)} Not proved for longer lists (${why}). Random sampling, which takes mostly short lists, found no counterexample either: ${sampled}` }
+			return { claim, status: 'sampled', level: 'sampled', ...(bounded ? { size: bounded.size, unreached: bounded.unreached } : {}), text: `Sampled, not proved (${why}): ${sampled}${bounded ? ` ${boundedText(bounded, CLAIM_TEXT[claim].proved)}` : ''}` }
 		}
 		case 'counterexample': return { claim, status: 'counterexample', text: `Not passed: ${verdict.found === 'proof' ? 'the proof' : 'sampling'} found a valid input that is a counterexample; validate reports it.` }
 		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (proved by ${PROOF_METHOD[verdict.method]}), so nothing was checked; validate reports it.` }

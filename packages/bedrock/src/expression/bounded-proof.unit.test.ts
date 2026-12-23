@@ -183,6 +183,97 @@ describe('proveWithinSize', () => {
 			.toBeUndefined()
 	})
 
+	describe('thresholds that a single item is compared with', () => {
+		const field = (name: string): ExpressionNode => ({ field: name })
+		const count: ExpressionNode = { op: 'count', list: 'rows' }
+		const reach = (predicate: ExpressionPredicate, formula: ExpressionNode = count) => {
+			const result = defineExpression({
+				nouns: {
+					rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '60', max: '100' } } } },
+					rooms: { type: { type: 'list', fields: { cap: { type: 'integer', min: '60', max: '100' }, low: { type: 'integer', min: '0', max: '9' } } } },
+				},
+				formulas: { n: { type: { type: 'integer', min: '0' }, expression: formula } },
+				predicates: { p: { predicate } },
+			} as ExpressionDefinition)
+			if (!result.valid)
+				throw new Error(JSON.stringify(result.diagnostics))
+			const found = proveWithinSize(result.data, 'p')
+			if (found.status !== 'bounded')
+				throw new Error(JSON.stringify(found))
+			return found.bounded.unreached
+		}
+
+		// 名額放在清單的欄位裡：61 筆報名、容量 60 的教室就不成立，50 筆以內碰不到。
+		it('asks for an item that reaches it when the other side reads a list', () => {
+			expect(reach({ op: 'forall', list: 'rooms', holds: is('gte', field('cap'), ref('n')) }))
+				.toBe('threshold')
+			expect(reach(is('eq', { op: 'count', list: 'rows', where: is('lte', field('v'), ref('n')) }, int('0'))))
+				.toBe('threshold')
+			expect(reach(is('eq', { op: 'sum', list: 'rows', of: { op: 'if', condition: is('gt', ref('n'), int('60')), then: int('5'), else: int('0') } }, int('0'))))
+				.toBe('threshold')
+			// 每一間都有一筆碰得到。
+			expect(reach({ op: 'forall', list: 'rooms', holds: { op: 'any', args: [is('gte', field('low'), ref('n')), is('lt', field('low'), ref('n'))] } }))
+				.toBeUndefined()
+			// 只讀欄位的和筆數無關：欄位永遠到不了 200 也不算碰不到。
+			expect(reach(is('lte', { op: 'count', list: 'rows', where: is('gt', field('v'), int('99')) }, { op: 'count', list: 'rows', where: is('gt', field('v'), int('70')) })))
+				.toBeUndefined()
+		})
+
+		it('counts crossing it as reaching it, and still sees one that is out of reach', () => {
+			const times = (factor: string): ExpressionNode => ({ op: 'mul', args: [ref('n'), int(factor)] })
+			// 一箱 6 瓶、上限 100 瓶：96 之後是 102，永遠不會剛好相等。
+			expect(reach({ op: 'any', args: [is('lte', times('6'), int('100')), is('gt', ref('n'), int('16'))] }))
+				.toBeUndefined()
+			expect(reach({ op: 'any', args: [is('lte', times('6'), int('600')), is('gt', ref('n'), int('60'))] }))
+				.toBe('threshold')
+		})
+
+		it('includes the items of in, and rounding that has not left zero', () => {
+			expect(reach({ op: 'not', args: [{ op: 'in', args: [ref('n'), [int('60')]] }] }))
+				.toBe('threshold')
+			// 100 筆時四捨五入成 1，乘回去是 200；50 筆以內一直是 0。
+			expect(reach(is('lte', { op: 'mul', args: [ref('n'), int('200')] }, count), { op: 'div', args: [count, int('200')], scale: 0, rounding: 'half-up' }))
+				.toBe('threshold')
+		})
+	})
+
+	it('asks every question of a claim at each size, not only the first', () => {
+		// 性質的 `holds` 不讀可以不給的欄位；前提讀，1 筆沒有值就求不出來。
+		const result = defineExpression({
+			nouns: { rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '100', optional: true } } } } },
+			formulas: { all: { type: { type: 'integer', min: '0' }, expression: { op: 'count', list: 'rows' } } },
+			predicates: { read: { predicate: { op: 'forall', list: 'rows', holds: is('gte', { field: 'v' }, int('0')) } } },
+			properties: { r: { assume: { predicate: 'read' }, holds: is('gte', ref('all'), int('0')) } },
+		} as unknown as ExpressionDefinition)
+		if (!result.valid)
+			throw new Error(JSON.stringify(result.diagnostics))
+		const found = proveWithinSize(result.data, { kind: 'given', property: 'r' })
+		if (found.status !== 'counterexample')
+			throw new Error(JSON.stringify(found))
+		expect(found.inputs.rows)
+			.toEqual([{}])
+	})
+
+	it('says nothing about a record when one of its fields was not finished at any size', () => {
+		const square: ExpressionNode = { op: 'sum', list: 'rows', of: { op: 'mul', args: [{ field: 'v' }, { field: 'v' }] } }
+		const zeroIf = (condition: ExpressionPredicate): ExpressionNode => ({ op: 'if', condition, then: int('0'), else: int('1') })
+		const result = defineExpression({
+			nouns: { rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '100' } } } } },
+			formulas: { f: { type: { type: 'record', fields: { easy: { type: 'integer', min: '0', max: '0' }, hard: { type: 'integer', min: '0', max: '0' } } }, expression: { record: {
+				easy: zeroIf(is('lte', over('50'), over('20'))),
+				hard: zeroIf(is('gte', square, { op: 'sum', list: 'rows', of: { field: 'v' } })),
+			} } } },
+		} as ExpressionDefinition)
+		if (!result.valid)
+			throw new Error(JSON.stringify(result.diagnostics))
+		const checked = checkExpression(result.data, { kind: 'range', formula: 'f' }, { limits: { maxCases: 200 } })
+		expect(checked.status)
+			.toBe('sampled')
+		expect(checked)
+			.not
+			.toHaveProperty('bounded')
+	})
+
 	it('goes up from no items for a list with maxItems too', () => {
 		expect(proveWithinSize(rows(fewer, 100), 'p', { limits: { maxCases: 60 } }))
 			.toEqual({ status: 'bounded', bounded: { size: expect.any(Number) } })

@@ -234,7 +234,7 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		const unbounded = await check('tmp:unbounded')
 		expect(unbounded).toMatchObject({ status: 'bounded', level: 'bounded' })
 		expect(unbounded.size).toBeGreaterThan(3)
-		expect(unbounded.text).toContain(`Holds for every valid input with at most ${unbounded.size} item(s) in each list; longer lists were not finished. Not proved for longer lists (a list it reads has no maxItems, so no proof limit covers it); there, the property held on`)
+		expect(unbounded.text).toContain(`With at most ${unbounded.size} item(s) in each list, the property holds for every valid input that satisfies its assume. Longer lists were not finished. Not proved for longer lists (a list it reads has no maxItems, so no proof limit covers it). Random sampling, which takes mostly short lists, found no counterexample either: the property held on`)
 	})
 
 	it('does not count a size that cannot reach the limit the claim compares with, and says so (D496 (2), logic-extension §1.3)', async () => {
@@ -251,8 +251,8 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		const check = async (rule: string) => (await rulePropertyViews(world, ids[rule]!))[0]!.checks!.find(item => item.claim === 'property')!
 		expect(await check('tmp:full1')).toMatchObject({ status: 'bounded', level: 'bounded' })
 		const far = await check('tmp:full60')
-		expect(far).toMatchObject({ status: 'sampled', level: 'sampled' })
-		expect(far.size).toBeUndefined()
+		expect(far).toMatchObject({ status: 'sampled', level: 'sampled', unreached: 'threshold' })
+		expect(far.size).toBeGreaterThan(0)
 		expect(far.text).toMatch(/Inputs with at most \d+ item\(s\) in each list were all checked, but none of them was found to reach one of the limits the claim compares with, so this does not count/u)
 	})
 

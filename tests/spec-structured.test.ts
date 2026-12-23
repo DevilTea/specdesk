@@ -236,6 +236,7 @@ describe('every value the server reports has its own sentence in both languages 
 		...EXAMPLE_STATUSES.map(status => `spec.examples.status.${status}`),
 		...CLAIMS.map(claim => `spec.definitions.claim.${claim}`),
 		...EVIDENCE_LEVELS.map(level => `spec.level.${level}`),
+		...['premise', 'threshold'].map(place => `spec.definitions.unreached.${place}`),
 		...CLAIM_STATUSES.map(status => `spec.definitions.status.${status}`),
 		...ANALYSIS_STATUSES.map(status => `spec.tableCheck.status.${status}`),
 		...LIFECYCLE_STATUSES.map(status => `spec.lifecycle.check.status.${status}`),

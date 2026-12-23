@@ -377,7 +377,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await r2.locator('[data-spec-matrix-strongest]').innerText()).trim()).toBe('Strongest level: proved')
 			const strongest = await attributes(page, '[data-spec-matrix-strongest]', 'data-spec-matrix-strongest')
 			expect(strongest).toHaveLength(3)
-			const LEVEL_LABELS = { structure: 'structurally correct', examples: 'examples evaluate consistently', sampled: 'sampling passed', proved: 'proved' } as const
+			const LEVEL_LABELS = { structure: 'structurally correct', examples: 'examples evaluate consistently', sampled: 'sampling passed', bounded: 'holds within a limited size', proved: 'proved' } as const
 			const counted = Object.entries(LEVEL_LABELS).map(([level, text]) => `${text}: ${strongest.filter(item => item === level).length}`).join(' · ')
 			expect((await matrix.locator('[data-spec-matrix-levels]').innerText()).trim()).toBe(`Rules with a basis by strongest level: ${counted}`)
 			// 範例的目標、命中和斷言（D455 第 (1) 點）：r2 的決策表分支依結果數，沒有目標的 Rule 寫「只有文字」；細節列出每個目標的結果和有關的情境列。

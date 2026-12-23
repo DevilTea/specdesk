@@ -2739,6 +2739,7 @@
       "strongest": "最強層級：{level}",
       "byLevel": "有依據的規則依最強層級：{levels}",
       "byLevelWorkspace": "整個 Workspace：{levels}",
+      "boundedSize": "每份清單最多 {size} 筆時全部成立",
       "levelCount": "{level} {count} 條",
       "levelSeparator": " · ",
       "emptyCell": "沒有",
@@ -2975,6 +2976,10 @@
         "range": "結果在宣告的範圍內",
         "defined": "求值不會除以零，也不會超出宣告的範圍",
         "property": "性質成立"
+      },
+      "unreached": {
+        "premise": "抽樣通過；每份清單最多 {size} 筆全部查過，但這個大小沒有輸入滿足前提，不算數",
+        "threshold": "抽樣通過；每份清單最多 {size} 筆全部查過，但這個大小碰不到主張比較的門檻，不算數"
       },
       "status": {
         "proved": "證明",

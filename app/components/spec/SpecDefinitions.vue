@@ -28,7 +28,8 @@ const props = defineProps<{
 }>()
 const { t, te } = useI18n()
 const claimLabel = (check: Check): string => te(`spec.definitions.claim.${check.claim}`) ? t(`spec.definitions.claim.${check.claim}`) : check.claim
-const statusLabel = (check: Check): string => te(`spec.definitions.status.${check.status}`) ? t(`spec.definitions.status.${check.status}`, { size: check.size ?? 0 }) : check.status
+/** 查完了幾筆、但那個大小碰不到前提或門檻的，照實寫在標籤上，和只有抽樣的分得出來（D496 (2)）。 */
+const statusLabel = (check: Check): string => check.unreached !== undefined ? t(`spec.definitions.unreached.${check.unreached}`, { size: check.size ?? 0 }) : te(`spec.definitions.status.${check.status}`) ? t(`spec.definitions.status.${check.status}`, { size: check.size ?? 0 }) : check.status
 const statusColor = (check: Check): 'success' | 'warning' | 'neutral' => check.status === 'proved' || check.status === 'bounded' || check.status === 'sampled' ? 'success' : check.status === 'counterexample' ? 'warning' : 'neutral'
 /** 依賴要連到哪裡：名詞連到名詞；別條 Rule 的公式或 Predicate 連到那條 Rule；同一條 Rule 的不連。 */
 const target = (dependency: Definition['dependencies']['direct'][number]): string | undefined =>

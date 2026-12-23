@@ -139,7 +139,8 @@ export type EvidenceLevel = 'structure' | 'examples' | 'sampled' | 'bounded' | '
 /** 證據層級由弱到強（D306 的四層加 D496 (2) 的限定大小）：{@link strongestEvidenceLevel} 和摘要的 `byLevel` 照這個順序。 */
 export const EVIDENCE_LEVELS: readonly EvidenceLevel[] = Object.freeze(['structure', 'examples', 'sampled', 'bounded', 'proved'])
 
-type EvidenceBase = Readonly<{ level: EvidenceLevel; claim: string; assumptions: readonly string[] }>
+/** `size`：層級是限定大小時，操作前每份 list 最多幾筆。 */
+type EvidenceBase = Readonly<{ level: EvidenceLevel; claim: string; assumptions: readonly string[]; size?: number }>
 
 /** 一個被接受的驗證依據（11 §6 的表）：種類、層級、主張和假設（D265、D312）。 */
 export type CoverageEvidence =
@@ -1067,9 +1068,9 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				const proofClaim = proof?.status === 'proved'
 					? ` Proved: for every valid input that selects ${place} and satisfies the Predicate before the operation, the Predicate still holds after the outcome's effects (D361, D464, D495).`
 					: proof?.status === 'sampled'
-						? ` Sampled: the Predicate still holds after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place} and satisfy it before the operation; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded)} The size is the one before the operation (D496).` : ''}`
+						? ` Sampled: the Predicate still holds after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place} and satisfy it before the operation; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, 'the Predicate still holds after the outcome\'s effects for every such input.')} The size is the one before the operation (D496).` : ''}`
 						: ' Nothing was sampled or proved.'
-				evidence.push({ kind: 'invariant_anchor', level, operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, OPERATION_INVARIANT_PROOF_ASSUMPTION] })
+				evidence.push({ kind: 'invariant_anchor', level, ...(level === 'bounded' && proof?.status === 'sampled' ? { size: proof.bounded!.size } : {}), operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, OPERATION_INVARIANT_PROOF_ASSUMPTION] })
 				continue
 			}
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
