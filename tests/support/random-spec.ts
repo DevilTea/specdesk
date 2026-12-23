@@ -19,6 +19,8 @@ export function generate(r: Rng): R[] {
 	let nk = 0
 	const noun = (key: string, type: any, extra: any = {}) => add('noun', uid(), { key: `${key}${nk++}`, title: `T ${key}`, definition: text('d'), type, ...extra })
 	const ints: string[] = []; for (let i = 0; i < 2 + r.n(2); i++) ints.push(noun('n', { type: 'integer', min: '0', max: String(3 + r.n(8)) }))
+	// 可以沒給的值（D498 (1)）：直接拿來算、先問有沒有、給預設值都有。
+	const opts: string[] = r.chance(.7) ? [noun('o', { type: 'integer', min: '0', max: String(3 + r.n(5)), optional: true })] : []
 	const bools: string[] = [noun('b', { type: 'boolean' })]
 	type En = { id: string; values: string[] }
 	const enums: En[] = []; for (let i = 0; i < 1 + r.n(2); i++) { const values = Array.from({ length: 2 + r.n(2) }, (_, k) => ({ id: uid(), value: `v${k}` })); enums.push({ id: noun('e', { type: 'enum', values }), values: values.map(v => v.id) }) }
@@ -47,7 +49,7 @@ export function generate(r: Rng): R[] {
 	const forms: { id: string }[] = []; const preds: string[] = []
 	const outInts: string[] = []; const outBools: string[] = []; const outEnums: { id: string; of: En }[] = []
 	const compIdx: string[] = []; const compBool: string[] = []
-	const intLeaf = (): any => { const o = r.n(10); if (o < 5) return { noun: r.pick([...ints, ...compIdx]) }; if (o < 7 && forms.length) return { formula: r.pick(forms).id }; if (o < 8 && outInts.length) return { output: r.pick(outInts) }; return int(r.n(5)) }
+	const intLeaf = (): any => { const o = r.n(10); if (o < 2 && opts.length) return r.chance(.5) ? { noun: opts[0] } : { op: 'coalesce', args: [{ noun: opts[0] }, int(r.n(3))] }; if (o < 5) return { noun: r.pick([...ints, ...compIdx]) }; if (o < 7 && forms.length) return { formula: r.pick(forms).id }; if (o < 8 && outInts.length) return { output: r.pick(outInts) }; return int(r.n(5)) }
 	const rowInt = (l: Li): any => l.ref && r.chance(.5) ? { field: l.ref.field, follow: [r.pick(l.ref.to.ints)] } : r.chance(.8) ? { field: r.pick(l.ints) } : int(r.n(4))
 	const rowPred = (l: Li): any => l.bools.length && r.chance(.3) ? { op: 'eq', args: [{ field: r.pick(l.bools) }, bool(true)] } : { op: r.pick(['lte', 'gt', 'eq']), args: [rowInt(l), r.chance(.3) ? { noun: r.pick(ints) } : int(r.n(5))] }
 	const intEx = (d: number): any => { if (d <= 0 || r.chance(.35)) return intLeaf(); const o = r.n(12)
@@ -61,6 +63,7 @@ export function generate(r: Rng): R[] {
 	const pred = (d: number): any => { const o = r.n(16)
 		if (d > 0 && o < 4) return { op: r.pick(['all', 'any']), args: [pred(d - 1), pred(d - 1)] }
 		if (d > 0 && o < 5) return { op: 'not', args: [pred(d - 1)] }
+		if (o < 6 && opts.length && r.chance(.3)) return { op: 'isPresent', args: [{ noun: opts[0] }] }
 		if (o < 6 && preds.length) return { predicate: r.pick(preds) }
 		if (o < 7) { const [x, e] = enumLeaf(); return { op: r.pick(['eq', 'ne']), args: [x, { literal: { type: 'enum', value: r.pick(e.values) } }] } }
 		if (o < 8) return { op: 'eq', args: [r.pick([{ noun: r.pick([...bools, ...compBool]) }, ...outBools.map(id => ({ output: id }))]), bool(r.chance(.5))] }

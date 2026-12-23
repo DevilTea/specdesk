@@ -406,7 +406,7 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 		})
 	}, GIT_HEAVY_MS)
 
-	it('drops the claims an earlier merge attempt asked for when the content changes', async () => {
+	it('drops the claims earlier merge attempts and reads asked for when the content changes or the change set is closed', async () => {
 		const { h, feature, batch, edit, tracker } = await setup({ track: true })
 		const changeSet = await batch(added(feature, 'first', '1', '10'))
 		await tracker().settled()
@@ -428,6 +428,11 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 			tracker().changed(h.projectId, changeSet.id)
 			await tracker().settled()
 			expect(claims.waiting().map(reads('second'))).toEqual([true])
+			// 關閉時，這個變更集的讀取和交接要的也放掉。
+			await requestClaims(`${sourceOwner(h.projectId, { changeSetId: changeSet.id }, 'c')}node`, gate.open)
+			expect(claimOwners()).toHaveLength(2)
+			await h.service.abandon(h.projectId, changeSet.id, h.admin)
+			expect([claimOwners(), claims.waiting()]).toEqual([[], []])
 		})
 	}, GIT_HEAVY_MS)
 

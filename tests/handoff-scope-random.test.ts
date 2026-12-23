@@ -7,7 +7,6 @@ import type { WorkspaceSnapshot } from '../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { buildHandoffContext, handoffContentReader } from '../src/platform/handoff/context'
 import { HandoffScopeError } from '../src/platform/handoff/expansion'
-import { knownContradictionsIn } from '../src/platform/handoff/waivers'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimGate, type ClaimGate } from '../src/platform/semantic/claim-plan'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
@@ -19,7 +18,10 @@ import { generate, mutate, rng, type R } from './support/random-spec'
 
 // 隨機對照（D499，組 0a-2b）：交接只看範圍內的主張，等到它們都有結果時，內容、證據、`readiness` 和 `preExisting` 要和全部算完時相同；範圍內的矛盾一個都不能少。
 // `HANDOFF_SCOPE_SEEDS` 調大種子的數量。
-const SEEDS = Number(process.env.HANDOFF_SCOPE_SEEDS ?? 4)
+const SEEDS = Number(process.env.HANDOFF_SCOPE_SEEDS ?? 16)
+
+/** 公式或 Predicate 上的位置，抓它的 ID。 */
+const DEFINITION_PATH = /^\/expression\/(?:formulas|predicates)\/([^/]+)/u
 
 afterEach(() => {
 	useSlicedClaims()
@@ -57,7 +59,7 @@ describe('handoffs of random specs (D499)', () => {
 		}
 		const all = await read()
 		useSlicedClaims()
-		const contradictions = knownContradictionsIn(await validateDerivedIndex(all.head))
+		const diagnostics = await validateDerivedIndex(all.head)
 		await validateDerivedIndex(all.base)
 		for (const scope of after.filter(item => ['feature', 'scenario', 'lifecycle'].includes(item.kind))) {
 			let expected: Awaited<ReturnType<typeof handoff>>
@@ -71,10 +73,14 @@ describe('handoffs of random specs (D499)', () => {
 			const only = await read()
 			const found = await whenChecked(`scope:${scope.id}`, (gate, baseGate) => handoff(only.head, only.base, scope.id, gate, baseGate), 100_000)
 			expect(found).toEqual({ state: 'complete', value: expected })
-			// 範圍內的 Rule 上整份驗證找到的矛盾都在 `readiness` 裡。
+			// 上面的兩邊用同一個範圍，範圍漏掉一種主張時會一起漏，所以另外和整份驗證比：範圍內的 Rule 上每一筆證明和抽樣的結果（資訊除外），和帶進來的公式、Predicate、操作上的已知矛盾
+			// （D411、D423、D495），都在 `readiness` 裡。
 			const rules = new Set(expected.context.items.filter(item => item.kind === 'rule').map(item => item.ref))
+			const definitions = new Set(expected.context.definitions.map(item => item.ref))
 			const listed = new Set([...expected.context.readiness.blocking, ...expected.context.readiness.advisory].map(item => `${item.finding.code} ${item.finding.node} ${item.finding.path}`))
-			expect(contradictions.filter(item => rules.has(item.node) && !listed.has(`${item.code} ${item.node} ${item.path}`))).toEqual([])
+			const needed = diagnostics.filter(item => (item.sampling !== undefined && item.kind !== 'information' && rules.has(item.node!))
+				|| (item.kind === 'knownContradiction' && (rules.has(item.node!) || definitions.has(item.node!) || definitions.has(DEFINITION_PATH.exec(item.path)?.[1] ?? ''))))
+			expect(needed.map(item => `${item.code} ${item.node} ${item.path}`).filter(item => !listed.has(item))).toEqual([])
 		}
 	}, 120_000)
 })
