@@ -36,7 +36,7 @@ import type { ClaimGate } from '../../platform/semantic/claim-plan'
 import { sourceOwner } from './claim-owners'
 import { isCurrent, whenChecked } from './claim-wait'
 import { releaseClaims } from '../../platform/semantic/claim-runner'
-import { unavailableDiagnostic } from './workspace-validation'
+import { limited, unavailableDiagnostic } from './workspace-validation'
 import type { ProjectGitLock } from './git-lock'
 import type { ReviewService } from './reviews'
 import { createSpecSourceReader, type SpecAt } from './spec-source'
@@ -152,6 +152,9 @@ type Loaded = Readonly<{
 	base?: Readonly<{ commit: string; index: DerivedIndex }> | null
 }>
 
+/** 一次讀取：誰讀的、讀到的內容。 */
+type Reading = Readonly<{ idOrSlug: string; actor: ProjectActor; projectId: string; loaded: Loaded }>
+
 export function createHandoffService(options: HandoffServiceOptions): HandoffService {
 	const config = options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX
 	const policy = options.impactPolicy ?? PRODUCT_IMPACT_POLICY
@@ -235,17 +238,22 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 
 	/**
 	 * 範圍內的主張全部有結果才有交接（18 §2.1、11 §6，D499）：`readiness`、證據的層級和 `preExisting` 都讀它們，少一個就會少列矛盾。等不到時丟出 `handoff.checks_pending`，算過沒有
-	 * 結果時丟出 `handoff.checks_unavailable`，不給半份材料。內容在 `load` 讀好，等的時候不佔 git 鎖。
+	 * 結果時丟出 `handoff.checks_unavailable`，不給半份材料。內容在 `load` 讀好，等的時候不佔 git 鎖；等過之後再確認一次還讀得到這個來源。`part` 是這次讀的是哪一部分：要的主張不同的讀取
+	 * 用不同的名稱，才不會互相取消。
 	 */
-	async function checked<T>(projectId: string, loaded: Loaded, scope: string, part: string, compute: (gate: ClaimGate, baseGate: ClaimGate) => Promise<T>): Promise<T> {
+	async function checked<T>({ idOrSlug, actor, projectId, loaded }: Reading, scope: string, part: string, compute: (gate: ClaimGate, baseGate: ClaimGate) => Promise<T>): Promise<T> {
 		const owner = `${sourceOwner(projectId, loaded.source, loaded.commit)}handoff:${scope}:${part}`
 		const found = await whenChecked(owner, compute, options.checksWaitMs)
 		if (found.state !== 'complete' && !await isCurrent(options.changeSets, projectId, loaded.source, loaded.commit)) releaseClaims(owner)
+		if (found.state !== 'complete' || found.waited) await sources.recheck(idOrSlug, actor, loaded.source)
 		if (found.state === 'complete') return found.value
 		if (found.state === 'pending')
 			throw new HandoffRequestError('handoff.checks_pending', `${found.remaining} claim(s) in the scope of this handoff are still being checked, so whether they bring a known contradiction and how strong the evidence is are not known yet (D499). Nothing is handed over until they are done; ask again in a moment, the check goes on in the background.`, { checksPending: { remaining: found.remaining } })
-		throw new HandoffRequestError('handoff.checks_unavailable', `${found.claims.length} claim(s) in the scope of this handoff have no result, because the check worker stopped while checking them (D499), so nothing is handed over. Asking again tries them once more; if they keep failing, simplify or remove them in a change set.`, { diagnostics: found.claims.map(claim => unavailableDiagnostic(loaded.index, claim)) })
+		throw new HandoffRequestError('handoff.checks_unavailable', `${found.claims.length} claim(s) in the scope of this handoff have no result, because the check worker stopped while checking them (D499), so nothing is handed over. Asking again tries them once more; if they keep failing, simplify or remove them in a change set.`, { diagnostics: limited(found.claims.map(claim => unavailableDiagnostic(loaded.index, claim)), 'advisory', 'claims without a result') })
 	}
+
+	/** 整份交接要哪些主張：選的材料、帶不帶內容、有沒有和 base 比。 */
+	const partOf = (query: HandoffQuery, withBase: boolean) => JSON.stringify([query.materials ?? null, query.detail ?? null, withBase])
 
 	async function inputOf(projectId: string, loaded: Loaded, scope: string): Promise<HandoffInput> {
 		const { gaps: blockingCoverageGaps, unreadable } = await blockingGapsOf(projectId, loaded)
@@ -309,7 +317,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			const projectId = await begin(idOrSlug, actor)
 			const loaded = await load(projectId, sourceOf(query.at), query.scope, materialsOf(query.materials), previousCommitOf(query.gitCommit), true)
 			const input = await inputOf(projectId, loaded, query.scope)
-			return checked(projectId, loaded, query.scope, '', async (gate, baseGate) => {
+			return checked({ idOrSlug, actor, projectId, loaded }, query.scope, partOf(query, true), async (gate, baseGate) => {
 				const context = await buildHandoffMaterials({ ...input, gate, baseGate })
 				const stale = staleOf(query.contextId, currentOf(loaded, context), loaded.previous)
 				return { ...context, ...await structured(loaded, context, query.detail, gate), items: await withContent(loaded, context.items, query.detail, gate), totalItems: context.items.length, ...(stale ? { stale } : {}) }
@@ -320,7 +328,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			const projectId = await begin(idOrSlug, actor)
 			const loaded = await load(projectId, sourceOf(query.at), query.scope, materialsOf(query.materials), previousCommitOf(query.gitCommit), query.cursor === undefined)
 			const input = await inputOf(projectId, loaded, query.scope)
-			return checked(projectId, loaded, query.scope, '', async (gate, baseGate) => {
+			return checked({ idOrSlug, actor, projectId, loaded }, query.scope, partOf(query, query.cursor === undefined), async (gate, baseGate) => {
 			const context = await buildHandoffMaterials({ ...input, gate, baseGate })
 			const page = pageHandoffItems(context.items, context.contextId, { ...(query.cursor === undefined ? {} : { cursor: query.cursor }), ...(query.limit === undefined ? {} : { limit: query.limit }) })
 			const stale = staleOf(page.cursorContextId ?? query.contextId, currentOf(loaded, context), loaded.previous)
@@ -352,7 +360,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 				?? expansion.definitions.find(definition => definition.id === parts.ref)?.kind
 				?? (expansion.stories.some(story => story.id === parts.ref) ? 'story' : expansion.fixtures.some(fixture => fixture.id === parts.ref) ? FIXTURE_RESOURCE_KIND : undefined)
 				: undefined)
-			const content = kind === undefined ? undefined : await checked(projectId, loaded, parts.scope, parts.ref, gate => handoffContentReader(loaded.index, loaded.revisionOf, gate)(parts.ref))
+			const content = kind === undefined ? undefined : await checked({ idOrSlug, actor, projectId, loaded }, parts.scope, parts.ref, gate => handoffContentReader(loaded.index, loaded.revisionOf, gate)(parts.ref))
 			if (kind === undefined || !content)
 				throw new HandoffRequestError('handoff.ref_not_in_context', `${parts.ref} is not part of the spec materials of ${parts.scope} as they are now${contextId === parts.contextId ? '' : ' (they changed since this uri was returned)'}; read them again.`)
 			const digest = pinned.resources.find(resource => resource.ref === parts.ref)?.digest

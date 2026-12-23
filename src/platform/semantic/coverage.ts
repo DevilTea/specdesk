@@ -659,12 +659,13 @@ function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited:
 	// 在 `assume` 下抽樣找到的反例也是這個 Predicate 的已知矛盾（11 §6〔推得：D327、D361、D368〕）。
 	if (examples.sampling?.status === 'counterexample') return { cell: cell('assume_counterexample') }
 	if (examples.contradictions.length > 0) return { cell: cell('predicate_contradiction') }
+	// 沒有列時，主張算完也不會是依據（只會另外找到矛盾）：直接說沒有列，不說還在檢查。
+	if (invariantScopeSize(examples) === 0) return { cell: cell('examples_empty') }
 	// 還不知道有沒有矛盾：不算依據，也不算沒有依據（列標 `undecided`）。
 	if (examples.undecided !== undefined) return { cell: cell(examples.undecided === 'pending' ? 'checks_pending' : 'checks_unavailable') }
 	// 範圍裡有列沒檢查完，或預算用完、別的 Scenario 的列沒檢查（可能有 Predicate 依賴上的矛盾沒發現）：檢查沒有完成（D276）。
 	if (examples.incomplete > 0 || examples.unchecked === true) return { cell: cell('check_incomplete') }
 	if (examples.unfinished.length > 0) return { cell: cell('examples_unfinished') }
-	if (invariantScopeSize(examples) === 0) return { cell: cell('examples_empty') }
 	const waived = view.necessaryFailures.length > 0 ? ` The failing necessary assertion(s) ${view.necessaryFailures.join(', ')} are waived by Decision ${view.waiver} (D278).` : ''
 	const rows = examples.position + examples.demonstrates
 	const excluded = examples.excluded > 0 ? ` ${examples.excluded} row(s) at the anchored place cannot compute the Predicate and are left out (D355).` : ''

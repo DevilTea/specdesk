@@ -1030,6 +1030,56 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		}
 	})
 
+	it('keeps nothing in the background for a version that was written over while it was read, and reads it even when that cannot be told (D499)', async () => {
+		const { h, pm, id, feature } = await claimHarness()
+		const { aliases } = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } }] }, pm)
+		const reading = (after: () => Promise<unknown>, view = h.service.view) => createSemanticService({ changeSets: () => ({ ...h.service, view, read: async (...given: Parameters<typeof h.service.read>) => {
+			const found = await h.service.read(...given)
+			await after()
+			return found
+		} } as typeof h.service) })
+		const claims = holdClaims()
+		try {
+			const written = reading(() => h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'feature', data: { title: 'G', summary: 'S' } }] }, pm))
+			expect((await written.node(h.projectId, id, aliases['tmp:r']!, pm)).definitions![0]!.checksPending).toBe(true)
+			expect([claims.waiting(), claimOwners()]).toEqual([[], []])
+			const unknown = reading(async () => {}, async () => { throw new Error('the database is away') })
+			expect((await unknown.node(h.projectId, id, aliases['tmp:r']!, pm)).definitions![0]!.checksPending).toBe(true)
+			expect([claims.waiting(), claimOwners()]).toEqual([[], []])
+			// 還是現在的內容：留著算。
+			await reading(async () => {}).node(h.projectId, id, aliases['tmp:r']!, pm)
+			expect(claims.waiting()).toHaveLength(1)
+		}
+		finally {
+			claims.open()
+			useSlicedClaims()
+		}
+	})
+
+	it('does not call the checks complete when only the diagnostics of the write miss a claim (D499)', async () => {
+		const { h, pm, id, feature } = await claimHarness()
+		const claims = holdClaims()
+		try {
+			const first = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } }] }, pm)
+			const rule = first.aliases['tmp:r']!
+			await h.semantic.validate(h.projectId, id, pm)
+			claims.release()
+			await vi.waitFor(async () => expect((await h.semantic.validate(h.projectId, id, pm)).checks.complete).toBe(true))
+			// 影響到的主張和診斷是分開看的。這裡讓前者看到寫入之前的內容（都有結果），後者看到寫入之後的（還沒有）。
+			const semantic = createSemanticService({ changeSets: () => ({ ...h.service, compareIndexes: async (...given: Parameters<typeof h.service.compareIndexes>) => {
+				const found = await h.service.compareIndexes(...given)
+				return found.since ? { ...found, since: { ...found.since, head: found.since.base } } : found
+			} }) })
+			const changed = await semantic.write(h.projectId, id, { operations: [{ op: 'update', id: rule, data: { parent: feature, ...counted('next', '8') } }], expectedRevisions: { [rule]: first.resources[0]!.revision } }, pm)
+			expect(changed.validation.map(item => item.code)).not.toContain('formula.result_out_of_range')
+			expect(changed.checks).toMatchObject({ complete: false, open: [{ node: rule }] })
+		}
+		finally {
+			claims.open()
+			useSlicedClaims()
+		}
+	})
+
 	it('leaves the source of a branch read before it checks the claims (D499)', async () => {
 		const { h, pm, id, feature } = await claimHarness()
 		const { aliases } = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } }] }, pm)

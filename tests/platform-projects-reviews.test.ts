@@ -41,6 +41,7 @@ import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '.
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
+import { claimOwners } from '../src/platform/semantic/claim-runner'
 import { holdClaims, reads } from './support/claims'
 import { useSlicedClaims, write } from './support/expressions'
 import { createBareRepository, createG0Project } from './support/g0'
@@ -959,5 +960,46 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			claims.open()
 			useSlicedClaims()
 		}
+	})
+
+	it('does not wait for a waiver that cannot hold, asks again who may record it after waiting, and leaves nothing behind for a closed change set (D499)', async () => {
+		const formula = { parent: FEATURE, statement: '加一。', expression: { formulas: { bad: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'add', args: [{ noun: 'amount' }, { literal: { type: 'integer', value: '1' } }] } } } } }
+		const setup = async (checksWaitMs: number) => {
+			const h = await harness({ checksWaitMs })
+			const pm = await h.member('pm')
+			const { id } = await h.service.open(h.projectId, { title: '公式' }, pm)
+			const rule = (await h.semantic.write(h.projectId, id, { operations: [
+				{ op: 'create', kind: 'noun', data: { key: 'amount', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: formula },
+			] }, pm)).aliases['tmp:r']!
+			const at = { changeSetId: id }
+			const thread = (await h.reviews.open(h.projectId, { anchor: { node: rule }, at, body: '先這樣。', blocking: false }, pm)).thread.id
+			const waive = (finding?: Readonly<{ code: string; node: string; path: string }>) => h.reviews.resolve(h.projectId, thread, { at, decision: { body: '下一版改。', kind: 'waive', ...(finding ? { finding } : {}) } }, pm)
+			return { h, pm, id, rule, thread, waive }
+		}
+		try {
+			const patient = await setup(60_000)
+			const claims = holdClaims()
+			// 算完也不會成立的請求馬上拒絕，不要主張。
+			expect(await refusal(patient.waive({ code: 'formula.result_out_of_range', node: FEATURE, path: '/statement' }))).toMatchObject({ code: 'review.invalid_input' })
+			expect(claims.started).toEqual([])
+			// 等的時候拿掉了權限：算完了也不記。
+			const waiting = refusal(patient.waive())
+			await vi.waitFor(() => expect(claims.waiting()).toHaveLength(1), { timeout: 20_000 })
+			await projects.setMemberRoles(patient.h.projectId, patient.pm.accountId, [await patient.h.roleId('qa')], CLI)
+			claims.release()
+			expect(await waiting).toMatchObject({ code: 'auth.scope_denied' })
+			expect((await patient.h.reviews.get(patient.h.projectId, patient.thread, patient.h.admin)).thread.state).toBe('open')
+			// 等不到，變更集也關閉了：不留在背景。
+			const brief = await setup(1500)
+			clearDerivedIndexCache()
+			const left = holdClaims()
+			const closed = refusal(brief.waive())
+			await vi.waitFor(() => expect(left.waiting()).toHaveLength(1), { timeout: 20_000 })
+			await brief.h.service.abandon(brief.h.projectId, brief.id, brief.pm)
+			expect(await closed).toMatchObject({ code: 'review.checks_pending' })
+			expect([left.waiting(), claimOwners()]).toEqual([[], []])
+		}
+		finally { useSlicedClaims() }
 	})
 })

@@ -40,7 +40,8 @@ import type { ChangeSetOverlap } from './change-set-overlaps'
 import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
 import type { ChangeSetService, ChangeSetSnapshotSource, ChangeSetView } from './change-sets'
 import { createImpactService, type ImpactService } from './impact'
-import { requestOpen } from './claim-wait'
+import { sourceOwner } from './claim-owners'
+import { isCurrent, requestOpen } from './claim-wait'
 import { createWorkspaceValidationService, NOTHING_CHECKED, UNKNOWN_CHECKS, writtenChecks, type ValidationChecks, type WorkspaceValidationReport } from './workspace-validation'
 
 /**
@@ -321,13 +322,12 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	/** {@link withIndexReads} 要不要索引。 */
 	const needsIndex = (view: SemanticNodeView): boolean => (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) || view.node.kind === 'noun' || (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD))
 
-	/** 讀取不等主張（D499）：內容馬上回，沒有結果的標出來，在背景算，下一次讀就有。讀完時變更集已經關閉的不留在背景。 */
-	async function withoutWaiting<T>(idOrSlug: string, at: ContentAt, actor: ProjectActor, node: string | undefined, use: (gate: ClaimGate) => Promise<T>): Promise<T> {
+	/** 讀取不等主張（D499）：內容馬上回，沒有結果的標出來，在背景算，下一次讀就有。讀完時變更集已經關閉或又寫入的不留在背景。 */
+	async function withoutWaiting<T>(idOrSlug: string, { projectId, source, commit }: ContentReader['origin'], actor: ProjectActor, node: string | undefined, use: (gate: ClaimGate) => Promise<T>): Promise<T> {
 		const gate = claimGate('now')
 		const found = await use(gate)
-		const changeSetId = typeof at === 'string' ? at : 'changeSetId' in at ? at.changeSetId : undefined
-		const owner = `${changeSetId === undefined ? `branch:${idOrSlug}:` : `preview:${changeSetId}:`}read:${node ?? ''}`
-		await requestOpen(owner, gate.open, async () => changeSetId === undefined || (await options.changeSets().view(idOrSlug, changeSetId, actor)).state === 'open')
+		const changeSets = async () => ({ get: (_: string, id: string) => options.changeSets().view(idOrSlug, id, actor) })
+		await requestOpen(`${sourceOwner(projectId, source, commit)}read:${node ?? ''}`, gate.open, () => isCurrent(changeSets, projectId, source, commit))
 		return found
 	}
 
@@ -337,9 +337,9 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	async function readNode<Read extends NodeRead>(idOrSlug: string, at: ContentAt, actor: ProjectActor, read: (source: ChangeSetSnapshotSource) => Promise<Read>): Promise<Omit<Read, 'unchecked'>> {
 		const found = await readAt(idOrSlug, at, actor, async (reader) => {
 			const content = await reader.snapshot(read)
-			return { content, index: content.view && needsIndex(content.view) ? await reader.headIndex(PRODUCT_WORKSPACE_INDEX) : undefined }
+			return { origin: reader.origin, content, index: content.view && needsIndex(content.view) ? await reader.headIndex(PRODUCT_WORKSPACE_INDEX) : undefined }
 		})
-		return withoutWaiting(idOrSlug, at, actor, found.content.view?.node.id, async (gate) => {
+		return withoutWaiting(idOrSlug, found.origin, actor, found.content.view?.node.id, async (gate) => {
 			const complete = await completeNodeRead(found.content, gate)
 			return complete.view ? { ...complete, view: await withIndexReads(complete.view, found.index, gate) } : complete
 		})
@@ -360,7 +360,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX)
 		if (at !== 'base') throw new SemanticReadError('semantic.invalid_query', 'A change set\'s node can be read at its base (at=base). Leave at out to read the change set itself.')
 		const content = await readNodeContentById(indexSemanticSource(comparison.base.index), id, readOptions)
-		const read = await withoutWaiting(idOrSlug, changeSetId, actor, `base:${id}`, gate => completeNodeRead(content, gate))
+		const read = await withoutWaiting(idOrSlug, { projectId: idOrSlug, source: { changeSetId }, commit: comparison.changeSet.headCommit }, actor, `base:${id}`, gate => completeNodeRead(content, gate))
 		if (!read.view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node at this change set's base.`)
 		return read.view
 	}

@@ -89,7 +89,7 @@ async function more(): Promise<void> {
 }
 
 // 還有主張在檢查時自己更新；載入過後面幾頁時不動，以免把看到一半的清單收回去。
-useWhilePending(() => first.data.value, () => extra.value.length === 0 && view.value?.rows.some(row => row.checksPending) === true, first.refresh, () => `${props.feature ?? ''} ${props.commit ?? ''}`)
+useWhilePending(() => first.data.value, () => extra.value.length === 0 && view.value?.checksPending === true, first.refresh, () => `${props.feature ?? ''} ${props.commit ?? ''}`)
 
 const rows = computed(() => [...(view.value?.rows ?? []), ...extra.value])
 /** 每一列，連同它前面要不要放 Feature 的標題列（換了 Feature 才放）和它的「檢查的細節」。 */

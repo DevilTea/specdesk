@@ -1,4 +1,4 @@
-import type { ChangeSetStore } from '../../platform/change-sets/store'
+import type { ChangeSetRecord } from '../../platform/change-sets/store'
 import type { HandoffSource } from '../../platform/handoff/pinned'
 import { claimGate, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
@@ -14,7 +14,8 @@ import { claimsSettled, releaseClaims, requestClaims } from '../../platform/sema
 export const CLAIM_WAIT_MS = 40_000
 
 export type ClaimWait<T> =
-	| Readonly<{ state: 'complete'; value: T }>
+	/** `waited`：等過，等的期間權限和來源可能變了。 */
+	| Readonly<{ state: 'complete'; value: T; waited: boolean }>
 	/** 還剩幾個沒算完。 */
 	| Readonly<{ state: 'pending'; remaining: number }>
 	/** 算過沒有結果的。 */
@@ -40,9 +41,9 @@ export async function whenChecked<T>(owner: string, compute: (gate: ClaimGate, o
 			const waits = (claim: OpenClaim) => first || claim.status.state !== 'unavailable'
 			const pending = unique([...gate.open, ...optional.open].filter(waits))
 			if (pending.length === 0) {
-				if (gate.open.length > 0) return { state: 'unavailable', claims: gate.open }
+				if (gate.open.length > 0) return { state: 'unavailable', claims: unique(gate.open) }
 				releaseClaims(owner)
-				return { state: 'complete', value }
+				return { state: 'complete', value, waited: !first }
 			}
 			if (expired) return { state: 'pending', remaining: pending.length }
 			await claimsSettled(await requestClaims(owner, pending, { retry: first }), limit)
@@ -65,7 +66,7 @@ export async function requestOpen(owner: string, claims: readonly OpenClaim[], c
 }
 
 /** 這個來源的這個 commit 還是現在要看的：長期分支一律是；變更集要開著、而且沒有再寫入。查不到時當成不是，只是少算一次。 */
-export async function isCurrent(changeSets: () => Promise<Pick<ChangeSetStore, 'get'>>, projectId: string, source: HandoffSource, commit: string): Promise<boolean> {
+export async function isCurrent(changeSets: () => Promise<Readonly<{ get: (projectId: string, id: string) => Promise<Pick<ChangeSetRecord, 'state' | 'headCommit'> | undefined> }>>, projectId: string, source: HandoffSource, commit: string): Promise<boolean> {
 	if (!('changeSetId' in source)) return true
 	try {
 		const record = await (await changeSets()).get(projectId, source.changeSetId)

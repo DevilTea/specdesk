@@ -72,7 +72,7 @@ describe('handoffs of random specs (D499)', () => {
 			holdClaims({ open: true })
 			const only = await read()
 			const found = await whenChecked(`scope:${scope.id}`, (gate, baseGate) => handoff(only.head, only.base, scope.id, gate, baseGate), 100_000)
-			expect(found).toEqual({ state: 'complete', value: expected })
+			expect(found).toEqual({ state: 'complete', value: expected, waited: expect.any(Boolean) })
 			// 上面的兩邊用同一個範圍，範圍漏掉一種主張時會一起漏，所以另外和整份驗證比：範圍內的 Rule 上每一筆證明和抽樣的結果（資訊除外），和帶進來的公式、Predicate、操作上的已知矛盾
 			// （D411、D423、D495），都在 `readiness` 裡。
 			const rules = new Set(expected.context.items.filter(item => item.kind === 'rule').map(item => item.ref))

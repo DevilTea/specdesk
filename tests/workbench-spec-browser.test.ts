@@ -831,6 +831,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await formula.locator('[data-spec-definition-depends="direct"] a').count()).toBe(0)
 			expect(await formula.locator(`[data-spec-definition-depends="indirect"] [data-spec-node-link="${ids.deposit}"]`).innerText()).toContain('押金')
 			expect(await definitions.locator(`[data-spec-definition-kind="predicate"] [data-spec-definition-depends="direct"] [data-spec-node-link="${ids.deposit}"]`).count()).toBe(1)
+			// 證明在背景算（D499）：頁面先出來，算完自己補上。
+			await definitions.locator('[data-spec-definition-check]').nth(2).waitFor({ timeout: 30_000 })
 			expect(await attributes(page, '[data-spec-definition][data-spec-definition-kind="formula"] [data-spec-definition-check]', 'data-spec-check-claim')).toEqual(['range', 'defined'])
 			expect(await attributes(page, '[data-spec-definition] [data-spec-definition-check]', 'data-spec-check-status')).toEqual(['proved', 'proved', 'proved'])
 			expect(await formula.locator('[data-spec-check-claim="range"]').innerText()).toContain('The result stays within the declared range')
@@ -851,6 +853,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			// 例子還沒涵蓋的地方帶著建議的例子列（只顯示，不儲存）。
 			expect(await attributes(page, '[data-spec-rule-examples-findings] [data-spec-finding]', 'data-spec-finding')).toEqual(['example.boundary_uncovered'])
 			const suggested = examples.locator('[data-spec-rule-examples-findings] [data-spec-suggested-row]')
+			await suggested.first().waitFor({ timeout: 30_000 })
 			expect(await suggested.count()).toBe(1)
 			expect(await suggested.innerText()).toContain('Suggested example row')
 			expect(await suggested.innerText()).toContain('boundary')

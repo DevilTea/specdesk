@@ -131,9 +131,12 @@ export type DecisionAnchor = Readonly<{ node: string; row?: string; kind: string
  * - `waive` 寫了 `finding`：`finding` 的節點就是錨點的節點（11 §7.4：在錨定該節點的留言串 resolve）；錨點是例子列時位置要在那一列；
  *   那個版本要有這個已知矛盾。綁定它牽涉的每個節點。
  * - `waive` 沒寫 `finding`：綁定錨點一個節點，涵蓋只牽涉它自己的全部已知矛盾；那個版本沒有這種矛盾時不記錄（會是一份沒有作用的豁免）。
+ *
+ * 不能記錄只是因為沒有這個矛盾時 `mayAppear` 是 true：`contradictions` 不完整時（有主張還沒算完，D499）補齊之後可能就有。其他原因補齊也一樣。
  */
-export function bindDecision(evaluator: WaiverEvaluator, contradictions: readonly KnownContradiction[], anchor: DecisionAnchor, request: DecisionRequest): Readonly<{ ok: true; binding: DecisionBinding }> | Readonly<{ ok: false; message: string }> {
+export function bindDecision(evaluator: WaiverEvaluator, contradictions: readonly KnownContradiction[], anchor: DecisionAnchor, request: DecisionRequest): Readonly<{ ok: true; binding: DecisionBinding }> | Readonly<{ ok: false; message: string; mayAppear?: true }> {
 	const refuse = (message: string) => ({ ok: false as const, message })
+	const unknown = (message: string) => ({ ok: false as const, message, mayAppear: true as const })
 	const unit = { node: anchor.node, ...(anchor.row === undefined ? {} : { row: anchor.row }) }
 	if (request.kind === 'accept_as_evidence') {
 		if (request.finding) return refuse('accept_as_evidence takes no finding: it accepts other verification evidence for the Rule as a whole (11 §6, §7.4).')
@@ -147,7 +150,7 @@ export function bindDecision(evaluator: WaiverEvaluator, contradictions: readonl
 		const finding = { code: request.finding.code, node: request.finding.node, path: evaluator.stablePath(request.finding.node, request.finding.path) }
 		if (finding.node !== anchor.node) return refuse('finding.node must be the node this thread is anchored on: a waiver is recorded on a thread anchored on the node that reports the contradiction (11 §7.4).')
 		if (anchor.row !== undefined && finding.path !== `/examples/rows/${anchor.row}` && !finding.path.startsWith(`/examples/rows/${anchor.row}/`)) return refuse('This thread is anchored on an example row, so finding.path must be on that row (/examples/rows/<row>...).')
-		if (!on.some(item => item.code === finding.code && evaluator.stablePath(item.node, item.path) === finding.path)) return refuse(`That version has no known contradiction ${finding.code} at ${finding.path} on this node; copy code and path from a known contradiction that validate or the handoff readiness reports there (11 §7.4).`)
+		if (!on.some(item => item.code === finding.code && evaluator.stablePath(item.node, item.path) === finding.path)) return unknown(`That version has no known contradiction ${finding.code} at ${finding.path} on this node; copy code and path from a known contradiction that validate or the handoff readiness reports there (11 §7.4).`)
 		const binds = evaluator.involved(finding.node, finding.path)
 		if (!binds || !binds.some(bind => bind.node === unit.node && bind.row === unit.row)) return refuse('The anchor of this thread is not part of that contradiction in that version.')
 		if (binds.length > DECISION_BINDS_MAX) return refuse(`That contradiction involves ${binds.length} nodes, more than a Decision can bind (${DECISION_BINDS_MAX}).`)
@@ -157,7 +160,7 @@ export function bindDecision(evaluator: WaiverEvaluator, contradictions: readonl
 	if (!digest) return refuse('The anchor of this thread is not in that version.')
 	const binding: DecisionBinding = { kind: 'waive', binds: [digest] }
 	if (!on.some(item => evaluator.covers(binding, item))) {
-		return refuse(on.length === 0
+		return unknown(on.length === 0
 			? 'That version has no known contradiction on this node, so there is nothing to waive (11 §7.4).'
 			: 'Every known contradiction on this node in that version involves other nodes too, so the waiver must name the one it waives: pass finding { code, node, path } copied from validate or the handoff readiness (11 §7.4, D329).')
 	}

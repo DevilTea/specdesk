@@ -130,8 +130,8 @@ describe.each(TEST_DATABASE_KINDS)('handoffs while claims have no result on %s',
 			expect(error).toMatchObject({ code: 'handoff.checks_unavailable', diagnostics: [{ code: 'validation.check_unavailable', node: ids['tmp:next'] }] })
 			expect(error.checksPending).toBeUndefined()
 			expect(claims.started).toHaveLength(1)
-			// 再要一次會再算一次。
-			await refused(handoff.context(h.projectId, h.admin, { at, scope: ids['tmp:f']! }))
+			// 再要一次會再算一次；好幾個地方要同一個主張時只列一次。
+			expect((await refused(handoff.context(h.projectId, h.admin, { at, scope: ids['tmp:f']!, detail: 'full' }))).diagnostics).toHaveLength(1)
 			expect(claims.started).toHaveLength(2)
 			// 別的 Feature 照常交接，完全不碰範圍外的主張。
 			const other = await handoff.context(h.projectId, h.admin, { at, scope: ids['tmp:g']!, detail: 'full' })
@@ -172,8 +172,33 @@ describe.each(TEST_DATABASE_KINDS)('handoffs while claims have no result on %s',
 			const waiting = refused(handoff.context(h.projectId, h.admin, { at: { changeSetId: id }, scope: ids['tmp:f']! }))
 			await vi.waitFor(() => expect(claims.waiting()).toHaveLength(1), { timeout: 20_000 })
 			await h.service.abandon(h.projectId, id, h.admin)
-			expect(await waiting).toMatchObject({ code: 'handoff.checks_pending' })
+			expect(await waiting).toMatchObject({ code: 'handoff.source_not_found' })
 			expect([claims.waiting(), claimOwners()]).toEqual([[], []])
+		})
+	}, GIT_HEAVY_MS)
+
+	it('hands nothing to someone who may not read the project any more, or from a change set closed, by the time the claims are done', async () => {
+		const { h, id, ids, handoff } = await setup(60_000)
+		const query = { at: { changeSetId: id }, scope: ids['tmp:f']! }
+		const membership = vi.spyOn(projects, 'membership')
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			try {
+				const removed = handoff.context(h.projectId, h.admin, query).then(() => undefined, (error: unknown) => error)
+				await vi.waitFor(() => expect(claims.waiting()).toHaveLength(1), { timeout: 20_000 })
+				membership.mockResolvedValue(undefined)
+				claims.release()
+				expect(await removed).toMatchObject({ code: 'project.not_found' })
+			}
+			finally { membership.mockRestore() }
+			clearDerivedIndexCache()
+			const again = holdClaims()
+			const closed = refused(handoff.context(h.projectId, h.admin, query))
+			await vi.waitFor(() => expect(again.waiting()).toHaveLength(1), { timeout: 20_000 })
+			// 這裡沒有接背景的追蹤，關閉不會停掉主張：算完了也不給。
+			await h.service.abandon(h.projectId, id, h.admin)
+			again.release()
+			expect(await closed).toMatchObject({ code: 'handoff.source_not_found' })
 		})
 	}, GIT_HEAVY_MS)
 })

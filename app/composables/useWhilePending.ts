@@ -16,6 +16,8 @@ export function useWhilePending(data: () => unknown, pending: () => boolean, ref
 			timer = setTimeout(tick, PENDING_REFRESH_MS)
 			return
 		}
+		// 等的時候可能不用再讀了（例如矩陣載入了後面幾頁，重讀會把它們收回去）。
+		if (!pending()) return
 		left -= 1
 		void refresh()
 	}

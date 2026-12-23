@@ -10,7 +10,7 @@ import { claimDiagnostics } from '../src/platform/derived-index/validate'
 import { claimGate } from '../src/platform/semantic/claim-plan'
 import { claimOwners, requestClaims } from '../src/platform/semantic/claim-runner'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { sourceOwner, waiverOwner } from '../src/server/projects/claim-owners'
+import { sourceOwner } from '../src/server/projects/claim-owners'
 import type { FileNativePersistence } from '../src/persistence/file-native'
 import { applySemanticBatch, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { readNodeContentById } from '../src/platform/semantic/reads'
@@ -417,7 +417,7 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 			const { index } = (await h.service.compareIndexesHeld(h.projectId, changeSet.id, PRODUCT_WORKSPACE_INDEX)).head
 			const gate = claimGate('now')
 			await claimDiagnostics(index, gate)
-			const others = [`${sourceOwner(h.projectId, { branch: 'main' }, 'c')}node`, waiverOwner(h.projectId, 't')]
+			const others = [`${sourceOwner(h.projectId, { branch: 'main' }, 'c')}node`, `${sourceOwner(h.projectId, { branch: 'main' }, 'c')}waiver:t`]
 			for (const owner of [`${sourceOwner(h.projectId, { changeSetId: changeSet.id }, 'c')}node`, ...others]) await requestClaims(owner, gate.open)
 			expect(claimOwners()).toHaveLength(4)
 			await edit(changeSet.id, rewritten(feature, changeSet.aliases['tmp:r']!, 'second', '1', '10'))

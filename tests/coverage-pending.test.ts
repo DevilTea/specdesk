@@ -72,6 +72,11 @@ describe('coverage while claims have no result (D499)', () => {
 		expect(partial.gaps.map(gap => gap.nodeId)).toEqual(complete.gaps.map(gap => gap.nodeId))
 		// 追溯矩陣和 Feature 頁照樣帶出來，Feature 頁不說有沒有依據。
 		expect((await traceabilityView(index, partial, { feature: ids['tmp:f']! })).rows.find(item => item.rule.id === ids['tmp:lit'])).toMatchObject({ status: 'undecided', checksPending: true })
+		// 不在這一頁的列還在檢查時也說，畫面才知道要再讀；別的 Feature 的不算。
+		const paged = await Promise.all([0, 1].map(offset => traceabilityView(index, partial, { feature: ids['tmp:f']!, offset, limit: 1 })))
+		expect(paged.map(view => [view.rows.length, view.checksPending])).toEqual([[1, true], [1, true]])
+		expect(paged.filter(view => view.rows[0]!.checksPending)).toHaveLength(1)
+		expect(await traceabilityView(index, complete)).not.toHaveProperty('checksPending')
 		const page = await featurePage(index, indexSemanticSource(index), ids['tmp:f']!, partial.rows)
 		const lit = page.rules.find(rule => rule.id === ids['tmp:lit'])!
 		expect(lit).toMatchObject({ checksPending: true })
@@ -89,6 +94,17 @@ describe('coverage while claims have no result (D499)', () => {
 		const again = claimGate('now')
 		expect(await coverageWithoutDecisions(index, again)).toEqual(complete)
 		expect(again.open).toEqual([])
+	})
+
+	it('calls an anchor no row reaches a gap at once: its claims cannot turn it into evidence', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const lit = OPERATIONS.find(item => (item as { alias?: string }).alias === 'tmp:lit') as Extract<SemanticOperation, { op: 'create' }>
+		const { aliases } = await write(engine, [...OPERATIONS, { ...lit, alias: 'tmp:off', data: { ...lit.data, anchors: [{ lifecycleId: 'tmp:lamp', state: 'off', kind: 'invariant', predicate: 'dark' }], expression: { predicates: { dark: (lit.data as { expression: { predicates: { within: object } } }).expression.predicates.within } } } } as SemanticOperation])
+		const index = await indexOf(engine)
+		holdClaims()
+		const report = await coverageWithoutDecisions(index, claimGate('now'))
+		expect(report.rows.find(row => row.nodeId === aliases['tmp:off'])).toMatchObject({ status: 'gap', lifecycle: [{ status: 'examples_empty' }] })
+		expect(report.rows.find(row => row.nodeId === aliases['tmp:lit'])).toMatchObject({ status: 'undecided' })
 	})
 
 	it('tells a claim without a result from one that is still being checked', async () => {
@@ -156,7 +172,7 @@ describe('waiting for every claim (D499)', () => {
 			expect(await whenChecked('w', compute, 50)).toEqual({ state: 'pending', remaining: 2 })
 			expect(claimOwners()).toEqual(['w'])
 			claims.open()
-			expect(await whenChecked('w', compute, 60_000)).toEqual({ state: 'complete', value: 'covered' })
+			expect(await whenChecked('w', compute, 60_000)).toEqual({ state: 'complete', value: 'covered', waited: expect.any(Boolean) })
 			expect(claims.started).toHaveLength(2)
 			expect(claimOwners()).toEqual([])
 			clearDerivedIndexCache()

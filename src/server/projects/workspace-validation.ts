@@ -65,7 +65,7 @@ async function openChecks(merge: MergeValidation, owner: string): Promise<OpenCh
 /** 合併前限制裡「主張還沒有結果」的診斷（和其他限制一起回傳時用）；`prefix` 是 `merge` 或 `branch_merge`。 */
 export function openCheckDiagnostics(checks: OpenChecks, prefix: 'merge' | 'branch_merge'): readonly Diagnostic[] {
 	return [
-		...(checks.unavailable.length > 0 ? [{ code: `${prefix}.checks_unavailable`, path: '/', message: checksUnavailableText(checks) }, ...limited(checks.unavailable, 'advisory')] : []),
+		...(checks.unavailable.length > 0 ? [{ code: `${prefix}.checks_unavailable`, path: '/', message: checksUnavailableText(checks) }, ...limited(checks.unavailable, 'advisory', 'claims without a result')] : []),
 		...(checks.remaining > 0 ? [{ code: `${prefix}.checks_pending`, path: '/', message: checksPendingText(checks) }] : []),
 	]
 }
@@ -76,9 +76,8 @@ export const checksUnavailableText = (checks: OpenChecks) => `${checks.unavailab
 /** merge 的回應最多列出幾筆 error、幾筆 warning；其餘合成一筆 `validation.more_diagnostics`（帶總數），完整的清單用 `validate` 讀。 */
 export const MERGE_DIAGNOSTIC_LIST_LIMIT = 100
 
-function limited(list: readonly ValidationDiagnostic[], level: 'error' | 'warning' | 'advisory'): readonly ValidationDiagnostic[] {
+export function limited(list: readonly ValidationDiagnostic[], level: 'error' | 'warning' | 'advisory', what = level === 'error' ? 'errors' : level === 'warning' ? 'warnings' : 'new known contradictions'): readonly ValidationDiagnostic[] {
 	if (list.length <= MERGE_DIAGNOSTIC_LIST_LIMIT) return list
-	const what = level === 'error' ? 'errors' : level === 'warning' ? 'warnings' : 'new known contradictions'
 	return [...list.slice(0, MERGE_DIAGNOSTIC_LIST_LIMIT), { level, code: 'validation.more_diagnostics', path: '/', message: `${list.length - MERGE_DIAGNOSTIC_LIST_LIMIT} more ${what} are not listed (${list.length} in all); read them with validate.` }]
 }
 
