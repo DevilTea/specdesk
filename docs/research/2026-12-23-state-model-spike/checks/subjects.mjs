@@ -1,0 +1,41 @@
+// 主體的手寫小規格：每一題寫明預期的結論和理由
+import { load, check, word, whole } from '../engine/model.mjs'
+const n=noun=>({noun}),op=(o,...args)=>({op:o,args}),i=v=>({literal:{type:'integer',value:String(v)}}),b=v=>({literal:{type:'boolean',value:v}}),st=(l,...s)=>({state:{lifecycleId:l},in:s}),hap=(o,q)=>({happens:{operationId:o,...(q?{outcome:q}:{})}}),not=x=>op('not',x)
+const P={},N=(key,type,x={})=>({kind:'noun',data:{key,type,...x}}),I={type:'integer',min:'0'},B={type:'boolean'},own={lifecycleId:'cs'};let pc=0
+const L=(key,initial,states,x={})=>({kind:'lifecycle',data:{key,initial,states,...x}})
+/** o(key, params, {cond:[...], set:{}, ev:[[l,e]], creates, fail:{set}, choices, env, must}) */
+const o=(key,params,{cond=[],perm=[],set={},ev=[],creates,choices,must=[],env}={})=>{const pre={},A=[],add=(p,kind)=>{const k='q'+pc++;pre[k]={predicate:p};A.push({operationId:key,kind,outcome:'no',predicate:k})};if(cond.length)add(cond.length>1?op('all',...cond):cond[0],'condition');perm.forEach(p=>add(p,'permission'));const outs=[...(A.length||ev.length?[{key:'no',kind:'failure',changes:[]}]:[]),...(env?[{key:'down',kind:'failure',source:'environment',changes:Object.keys(env)}]:[]),{key:'ok',kind:'success',changes:Object.keys(set).filter(k=>set[k]!==undefined),...(ev.length?{events:ev.map(([lifecycleId,event])=>({lifecycleId,event,whenUnavailable:'no'}))}:{}),...(creates?{creates}:{}),...(choices?{choices}:{})}];const E=[];const clean=x=>Object.fromEntries(Object.entries(x).filter(([,v])=>v!==null));if(Object.keys(clean(set)).length){E.push({outcome:'ok',set:clean(set)});A.push({operationId:key,kind:'effect',outcome:'ok'})}if(env){E.push({outcome:'down',set:env});A.push({operationId:key,kind:'effect',outcome:'down'})}for(const m of must)A.push({operationId:key,kind:'mustRun',...m});return[{kind:'operation',data:{key,params,outcomes:outs}},{kind:'rule',data:{anchors:A,expression:{predicates:pre,effects:E}}}]}
+const C=c=>({kind:'rule',data:{expression:{claims:{c}}}})
+const inc=k=>op('add',n(k),i(1)),dec=k=>op('sub',n(k),i(1)),inv=assert=>({kind:'invariant',assert}),CS=L('cs','open',{open:{on:{merge:'merged',close:'closed'}},merged:{type:'final'},closed:{type:'final'}})
+const appr=(per,x={})=>[CS,N('ok',I,{initial:'0',per}),...o('open',[],{creates:'cs',...x}),...o('approve',[],{cond:[st('cs','open')],set:{ok:inc('ok')}}),...o('revoke',[],{cond:[op('gt',n('ok'),i(0)),st('cs','open')],set:{ok:dec('ok')}}),...o('merge',[],{cond:[op('gte',n('ok'),i(1))],ev:[['cs','merge']]}),...o('close',[],{ev:[['cs','close']]})]
+const count=(x={})=>[CS,N('n',I,{initial:'0',per:'system'}),...o('open',[],{creates:'cs',set:{n:inc('n')},...x}),...o('close',[],{ev:[['cs','close']],set:{n:dec('n')}}),...o('merge',[],{ev:[['cs','merge']]})]
+const fails=(per,x={})=>[N('acc',{type:'text'}),N('tries',I,{initial:'0',per}),N('locked',B,{initial:false,per}),...o('fail',['acc'],{cond:[op('eq',n('locked'),b(false)),op('lt',n('tries'),i(2))],set:{tries:inc('tries')}}),...o('lock',['acc'],{cond:[op('gte',n('tries'),i(2))],set:{locked:b(true)}}),...o('login',['acc'],{cond:[op('eq',n('locked'),b(false))],set:{tries:i(0)}})]
+export const cases=[
+ ['每一個變更集：merge 時一定有核准',[...appr(own),C(inv(op('any',not(st('cs','merged')),op('gte',n('ok'),i(1)))))],'成立'],
+ ['核准數寫成全部共用：別的變更集撤回，這一個已經 merge',[...appr('system'),C(inv(op('any',not(st('cs','merged')),op('gte',n('ok'),i(1)))))],'不成立'],
+ ['核准數沒寫屬於誰',[...appr(undefined),C(inv(op('any',not(st('cs','merged')),op('gte',n('ok'),i(1)))))],'沒有查完'],
+ ['merge 走得到',[...appr(own),C({kind:'reachability',assert:st('cs','merged')})],'成立'],
+ ['核准忘了加一：merge 走不到，擋',[CS,N('ok',I,{initial:'0',per:own}),...o('open',[],{creates:'cs'}),...o('approve',[],{cond:[st('cs','open')],set:{ok:n('ok')}}),...o('merge',[],{cond:[op('gte',n('ok'),i(1))],ev:[['cs','merge']]}),C({kind:'reachability',assert:st('cs','merged')})],'不成立'],
+ ['同上，核准數沒寫：不擋',[CS,N('ok',I,{initial:'0'}),...o('open',[],{creates:'cs'}),...o('approve',[],{cond:[st('cs','open')],set:{ok:n('ok')}}),...o('merge',[],{cond:[op('gte',n('ok'),i(1))],ev:[['cs','merge']]}),C({kind:'reachability',assert:st('cs','merged')})],'沒有查完'],
+ ['建立時 effect 蓋過 initial',[...appr(own,{set:{ok:i(1)}}),C({kind:'absence',after:hap('open','ok'),until:hap('revoke','ok'),never:op('eq',n('ok'),i(0))})],'成立'],
+ ['建立時沒有 effect：用 initial',[...appr(own),C({kind:'invariant',assert:op('any',op('gt',n('ok'),i(0)),not(hap('open','ok')))})],'不成立'],
+ ['initial 和 effect 都沒有：不知道',[CS,N('flag',B,{per:own}),...o('open',[],{creates:'cs'}),...o('merge',[],{ev:[['cs','merge']],set:{flag:b(true)}}),C(inv(op('any',not(st('cs','merged')),n('flag'))))],'成立'],
+ ['initial 和 effect 都沒有：讀到它',[CS,N('flag',B,{per:own}),...o('open',[],{creates:'cs'}),...o('merge',[],{ev:[['cs','merge']],set:{flag:b(true)}}),C(inv(op('any',n('flag'),st('cs','merged'))))],'沒有查完'],
+ ['開著的個數不小於 0：要放兩個',[...count(),C(inv(op('gte',n('n'),i(0))))],'成立'],
+ ['merge 也該減一卻忘了：開著的個數等於 0 時不會有開著的',[...count(),C(inv(op('any',op('gt',n('n'),i(0)),not(st('cs','open')))))],'成立'],
+ ['最多開 1 個，建立時沒有檢查',[...count(),C(inv(op('lte',n('n'),i(1))))],'不成立'],
+ ['最多開 2 個，建立時有檢查',[...count({cond:[op('lt',n('n'),i(2))]}),C(inv(op('lte',n('n'),i(2))))],'成立'],
+ ['happens 只算這一個：merge 之後不會再 merge',[...appr(own),C({kind:'absence',after:hap('merge','ok'),never:hap('merge','ok')})],'成立'],
+ ['關掉之後不會再核准這一個',[...appr(own),C({kind:'absence',after:hap('close','ok'),never:hap('approve','ok')})],'成立'],
+ ['每個帳號：鎖了就沒辦法登入',[...fails({noun:'acc'}),C({kind:'absence',after:n('locked'),never:hap('login','ok')})],'成立'],
+ ['每個帳號：連錯不超過 2 次',[...fails({noun:'acc'}),C(inv(op('lte',n('tries'),i(2))))],'成立'],
+ ['每個帳號：走得到鎖住',[...fails({noun:'acc'}),C({kind:'reachability',assert:n('locked')})],'成立'],
+ ['最後一定退款：each 列主體',[L('pay','paid',{paid:{on:{refund:'refunded'}},refunded:{type:'final'}}),...o('send',[],{ev:[['pay','refund']],must:[{each:[{lifecycleId:'pay'}]}]}),C({kind:'eventually',when:st('pay','paid'),assert:st('pay','refunded')})],'成立'],
+ ['最後一定退款：each 沒列主體',[L('pay','paid',{paid:{on:{refund:'refunded'}},refunded:{type:'final'}}),...o('send',[],{ev:[['pay','refund']],must:[{}]}),C({kind:'eventually',when:st('pay','paid'),assert:st('pay','refunded')})],'沒有查完'],
+ ['兩種主體沒有對應：付款退了，訂單取消',[L('order','open',{open:{on:{cancel:'gone'}},gone:{type:'final'}}),L('pay','paid',{paid:{on:{refund:'refunded'}},refunded:{type:'final'}}),...o('cancel',[],{ev:[['order','cancel'],['pay','refund']]}),C(inv(op('any',not(st('order','gone')),st('pay','refunded'))))],'沒有查完'],
+ ['兩種主體寫明對應',[L('order','open',{open:{on:{cancel:'gone'}},gone:{type:'final'}}),L('pay','paid',{paid:{on:{refund:'refunded'}},refunded:{type:'final'}},{per:{lifecycleId:'order'}}),...o('cancel',[],{ev:[['order','cancel'],['pay','refund']]}),C(inv(op('any',not(st('order','gone')),st('pay','refunded'))))],'成立'],
+ ['維護模式只有一份',[CS,L('mode','on',{on:{on:{stop:'off'}},off:{on:{start:'on'}}},{per:'system'}),...o('open',[],{creates:'cs',cond:[st('mode','on')]}),...o('stop',[],{ev:[['mode','stop']]}),...o('start',[],{ev:[['mode','start']]}),...o('merge',[],{ev:[['cs','merge']],cond:[st('mode','on')]}),C({kind:'absence',after:st('mode','off'),until:st('mode','on'),never:hap('merge','ok')})],'成立'],
+ ['減一沒有檢查：數字往下沒有下限',[N('x',{type:'integer'},{initial:'0',per:'system'}),...o('up',[],{set:{x:inc('x')}}),...o('down',[],{set:{x:dec('x')}}),C(inv(op('gte',n('x'),i(0))))],'不成立'],
+ ['一次加五，不超過 3',[N('x',I,{initial:'0',per:'system'}),...o('up',[],{set:{x:op('add',n('x'),i(5))}}),...o('down',[],{cond:[op('gt',n('x'),i(0))],set:{x:op('sub',n('x'),i(5))}}),C(inv(op('lte',n('x'),i(3))))],'不成立'],
+]
+if(process.argv[1].endsWith('subjects.mjs')){let bad=0;const only=process.argv[2];for(const pm of[false,true])for(const[t,batch,want]of cases){if(only&&!t.includes(only))continue;let r;try{r=await check(load(batch),'c',{pm,stages:true,maxMs:10000,maxStates:30000})}catch(e){r={verdict:'丟出 '+e.stack.split('\n').slice(0,3).join(' | ')}}const okk=r.verdict===want;if(!okk)bad++;if(!okk||only||!pm)console.log(okk?'✔':'✘',pm?'[產品]':'',t,'→',r.verdict,r.why??'','｜第',r.stage,'段',r.states,r.limits?.join('；')??'',r.notes?.length?'提醒：'+r.notes.join('；'):'',r.cex?whole(r.cex).steps.map(word).join(' → ')+(r.cex.loop?' ｜'+r.cex.loop.map(word).join(' → '):''):'',!okk&&r.maybe?'可能：'+r.maybe.steps.map(word).join(' → '):'')}console.log(bad?`${bad} 題不對`:'全部符合')}

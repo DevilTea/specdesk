@@ -1,0 +1,93 @@
+{
+  "id": "01a2819e-c66b-7603-8f45-efbfae07dfb7",
+  "machines": {
+    "01a2819e-c66c-70b6-ab25-a7e612ab727c": {
+      "assertions": {
+        "01a2819e-c66c-70c2-96cf-eda993d9ad96": {
+          "assert": {
+            "is": "01a2819e-c66c-70b8-b61a-6c38a0f2718e",
+            "kind": "state"
+          },
+          "key": "canRevoke",
+          "kind": "reachability",
+          "necessary": true,
+          "title": "有效的 token 走得到已撤銷"
+        }
+      },
+      "events": {
+        "01a2819e-c66c-70bb-ba84-8245e6463bd4": {
+          "initiator": "user",
+          "key": "adjust",
+          "title": "本人調整權限、限定的職責或名稱"
+        },
+        "01a2819e-c66c-70bc-9444-ca18da0e7383": {
+          "initiator": "user",
+          "key": "revoke",
+          "title": "撤銷"
+        },
+        "01a2819e-c66c-70bd-85e9-e2d80de96662": {
+          "initiator": "service",
+          "key": "maxLifetimeLowered",
+          "title": "平台調低最長效期，這個 token 的總效期超過新的上限"
+        },
+        "01a2819e-c66c-70be-876d-e1d266215c54": {
+          "initiator": "environment",
+          "key": "expire",
+          "title": "到了到期日"
+        },
+        "01a2819e-c66c-70bf-9243-bd0e3764531f": {
+          "initiator": "user",
+          "key": "ownerRemoved",
+          "title": "擁有者被移出專案"
+        },
+        "01a2819e-c66c-70c0-a3a5-bc3a4d2eda35": {
+          "initiator": "user",
+          "key": "ownerDisabled",
+          "title": "擁有者的帳號被停用"
+        }
+      },
+      "initial": "01a2819e-c66c-70b7-abe3-696c5981d057",
+      "key": "token",
+      "kind": "fsm",
+      "states": {
+        "01a2819e-c66c-70b7-abe3-696c5981d057": {
+          "key": "active",
+          "narrative": "還沒到期、沒有被撤銷，擁有者仍是專案成員、帳號沒有停用。",
+          "on": {
+            "01a2819e-c66c-70bb-ba84-8245e6463bd4": "01a2819e-c66c-70b7-abe3-696c5981d057",
+            "01a2819e-c66c-70bc-9444-ca18da0e7383": "01a2819e-c66c-70b8-b61a-6c38a0f2718e",
+            "01a2819e-c66c-70bd-85e9-e2d80de96662": "01a2819e-c66c-70b8-b61a-6c38a0f2718e",
+            "01a2819e-c66c-70be-876d-e1d266215c54": "01a2819e-c66c-70b9-839b-b552b8913909",
+            "01a2819e-c66c-70bf-9243-bd0e3764531f": "01a2819e-c66c-70ba-988b-3d59777c1220",
+            "01a2819e-c66c-70c0-a3a5-bc3a4d2eda35": "01a2819e-c66c-70ba-988b-3d59777c1220"
+          },
+          "title": "有效"
+        },
+        "01a2819e-c66c-70b8-b61a-6c38a0f2718e": {
+          "final": true,
+          "key": "revoked",
+          "narrative": "被本人、專案管理者或 CLI 撤銷，或平台調低最長效期時總效期超過新的上限而撤銷；不會恢復（D199、D200、D450）。",
+          "title": "已撤銷"
+        },
+        "01a2819e-c66c-70b9-839b-b552b8913909": {
+          "final": true,
+          "key": "expired",
+          "narrative": "過了建立時帶的到期日（D186）。",
+          "title": "已到期"
+        },
+        "01a2819e-c66c-70ba-988b-3d59777c1220": {
+          "final": true,
+          "key": "ownerGone",
+          "narrative": "擁有者被移出專案或帳號被停用，token 一併失效；之後重新加入或恢復帳號，token 也不會回來，要另外建立（22 §1.2、29 §2）。",
+          "title": "擁有者已不在專案"
+        }
+      },
+      "title": "token 的狀態"
+    }
+  },
+  "root": "01a2819e-c66c-70b6-ab25-a7e612ab727c",
+  "subject": {
+    "summary": "一個 token 從建立（有效）到撤銷、到期，或擁有者被移出專案、帳號被停用而失效的過程（22 §1.2、29 §2）。權限的增減不改變狀態：實際的權限每次請求重新計算，見「實際權限」那條 Rule。",
+    "title": "token"
+  }
+}

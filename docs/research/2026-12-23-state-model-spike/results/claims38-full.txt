@@ -1,0 +1,42 @@
+	A1	invariant	成立		第 1 段	31	230ms	設定 approvalsRequired＝1；先當成不知道：hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3
+	A2	invariant	成立		第 1 段	12	86ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A3	absence	成立		第 2 段	996	1820ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3
+	A4	recoverability	成立		第 1 段	11	44ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A5	reachability	成立		第 2 段	512	462ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3
+	A6	eventually	成立		第 1 段	11	73ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A7	absence	成立		第 1 段	11	79ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A8	absence	成立		第 1 段	13	120ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A9	absence	成立		第 1 段	11	68ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A10	invariant	成立		第 1 段	18	54ms	先當成不知道：approvalsRequired、approvalsGiven、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A11	eventually	不成立		第 2 段	841	1135ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3
+   反例：openChangeSet()→opened → markReady(true)→ready → write(false,0)→written → approve(false)→approved → merge(true)→accepted  ｜
+	A12	invariant	成立		第 1 段	68	278ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid；openBlockingThreads 最多到 2
+	B1	absence	成立		第 2 段	78	174ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B2	invariant	不成立		第 3 段	2054	1836ms	newMax 只試了 1、2、364、365、366、3649、3650；tokenLifetimeDays 只試了 1、2、364、365、366；每一種主體最多 2 個
+   反例：createToken()→created → createToken〔token：第 2 個〕()→created → setMaxLifetime〔token：第 2 個〕(1)→changed
+	B3	absence	成立		第 2 段	18	61ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B4	invariant	成立		第 2 段	16	63ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B5	reachability	成立		第 2 段	15	37ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B6	invariant	成立		第 2 段	86	141ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B7	invariant	成立		第 2 段	88	112ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B8	recoverability	成立		第 2 段	16	46ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	C1	invariant	成立		第 1 段	19	47ms	topics 最多 2 筆
+	C2	recoverability	成立		第 1 段	206	253ms	先當成不知道：abandoned；topics 最多 2 筆
+	C3	recoverability	成立		第 1 段	12	17ms	rules 最多 2 筆
+	C4	absence	成立		第 1 段	70	88ms	先當成不知道：abandoned；topics 最多 2 筆
+	D1	absence	成立		第 1 段	42	21ms
+	D2	absence	成立		第 1 段	48	23ms
+	D3	invariant	成立		第 1 段	2	7ms	先當成不知道：findingPresent
+	E1	invariant	成立		第 1 段	27	24ms	先當成不知道：packageLoads
+	E2	absence	成立		第 3 段	4719	3017ms	每一種主體最多 2 個	packageLoads 沒有寫屬於誰，別的主體讀到的當成不知道
+	E3	eventually	不成立		第 2 段	153	30ms
+   反例：  ｜
+	E4	recoverability	成立		第 2 段	63	36ms
+	F1	invariant	成立		第 2 段	8636	19448ms	categories 最多 2 筆；approvals 最多 2 筆
+	F2	invariant	成立		第 1 段	183	1142ms	先當成不知道：categories、merged；approvals 最多 2 筆；approvals 的筆數碰不到操作條件的門檻
+	F3	recoverability	成立		第 2 段	5053	9435ms	categories 最多 1 筆；approvals 最多 2 筆
+	G1	invariant	成立		第 1 段	48	40ms	時間每 262800 分鐘一格；時間每 131400 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；先當成不知道：maxLifetime
+	G2	invariant	成立		第 1 段	184	195ms	時間每 175200 分鐘一格；時間每 87600 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；設定 maxLifetime＝P365D
+	G3	reachability	成立		第 2 段	11	13ms	時間每 262800 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；設定 maxLifetime＝P365D
+	G4	invariant	成立		第 1 段	254	92ms	時間每 175200 分鐘一格；時間每 87600 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；先當成不知道：maxLifetime
+{"7":{"成立":7},"31":{"成立":28,"不成立":3}}

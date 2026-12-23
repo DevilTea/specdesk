@@ -1,0 +1,148 @@
+import { truth, replay, internals } from './oracle.mjs'
+let S = Number(process.argv[2] ?? 1)
+const count = Number(process.argv[3] ?? 300), t00 = Date.now(), budgetMs = Number(process.argv[4] ?? 240000)
+let s0 = 0
+const rnd = () => { s0 = (s0 * 1103515245 + 12345) & 0x7fffffff; return (s0 >>> 8) / 0x800000 }
+const ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)], P = p => rnd() < p
+const lit = (type, value) => ({ literal: { type, value } })
+const L = v => typeof v === 'number' ? lit('integer', String(v)) : typeof v === 'boolean' ? lit('boolean', v) : lit('text', v)
+const o = (op, ...args) => ({ op, args }), N = noun => ({ noun }), F = field => ({ field, of: 'r' })
+const ex = (holds) => ({ op: 'exists', list: 'items', as: 'r', ...(holds ? { holds } : {}) })
+function gen(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const timed = P(0.35), b = [], preds = {}, anchors = []
+  const noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } })
+  noun('n', { type: 'integer', min: '0', max: '2' }, P(0.7) ? { initial: '0' } : {})
+  noun('f', { type: 'boolean' }, P(0.5) ? { initial: false } : { outside: P(0.5) ? 'free' : 'fixed' })
+  noun('items', { type: 'list', identity: 'id', ...(P(0.2) ? { ordered: true } : {}), fields: { id: { type: 'text' }, k: { type: 'boolean' } } }, { initial: P(0.5) ? [{ id: 'a', k: false }] : [] })
+  if (P(0.3)) noun('cur', { type: P(0.5) ? 'text' : 'ref', list: 'items', optional: true }, { initial: null })
+  const cur = b.some(x => x.data.key === 'cur')
+  // 編號有時是整數（照名字處理）、有時上下限都有寫（照數字）
+  const idt = pick([{ type: 'text' }, { type: 'text' }, { type: 'integer' }, { type: 'integer', min: '1' }, { type: 'integer', min: '1', max: '2' }])
+  { const it = b.find(z => z.data.key === 'items').data, cu = b.find(z => z.data.key === 'cur')?.data; it.type.fields.id = idt; if (idt.type === 'integer') for (const z of it.initial) z.id = '1'; if (cu?.type.type === 'text') cu.type = { ...idt, optional: true } }
+  noun('log', { type: 'list', fields: { k: { type: 'boolean' } } }, { initial: [] })
+  noun('w', idt); noun('it', { type: 'ref', list: 'items' }); noun('x', idt); noun('v', { type: 'integer', min: '0', max: '2' }); noun('p', idt); noun('en', { type: 'enum', values: ['X', 'Y'] }); noun('u', { type: 'text' }); noun('acct', seed % 2 ? { type: 'text' } : { type: 'enum', values: ['A', 'B'] })
+  const dated = timed && P(0.3)
+  if (timed) noun('when', { type: 'instant' })
+  if (timed) { noun('now', { type: 'instant' }, { outside: 'increasing' }); noun('at', { type: 'instant', optional: true }, { initial: null }) }
+  const lc = P(0.4)
+  if (lc) b.push({ kind: 'lifecycle', data: { key: 'l', initial: 's', states: { s: { on: { go: 't', ...(P(0.4) ? { zap: 'u' } : {}) } }, t: { on: P(0.5) ? { back: 's' } : {} }, u: {} } } })
+  const atomS = () => pick([() => N('f'), () => o('eq', N('n'), L(ri(3))), () => o('lt', N('n'), L(1 + ri(2))), () => ex(), () => o(pick(['lte', 'lt', 'eq']), { op: 'count', list: pick(['log', 'items']), as: 'r' }, L(ri(3))), () => ex(o('not', F('k'))), () => ex(F('k')),
+    ...(cur ? [() => o('isPresent', N('cur'))] : []), ...(dated ? [() => o(pick(['lt', 'gte']), N('now'), lit('instant', '2026-01-01T00:00:00Z'))] : []), ...(timed ? [() => o('isPresent', N('at')), () => o('all', o('isPresent', N('at')), o(pick(['lte', 'gt', 'lt']), o('sub', N('now'), N('at')), lit('duration', pick(['PT1H', 'PT2H']))))] : []),
+    ...(claimMode && lc ? [() => ({ state: { lifecycleId: 'l' }, in: [pick(['s', 't', 'u'])] })] : [])])()
+  let claimMode = false
+  const pred = (f) => { const x = f(), r = rnd(); return r < 0.25 ? o('not', x) : r < 0.4 ? o(pick(['all', 'any']), x, f()) : x }
+  const nops = 2 + ri(2), ops = []
+  let id = 0
+  const addPred = e => { const k = `q${id++}`; preds[k] = { predicate: e }; return k }
+  const effects = []
+  for (let i = 0; i < nops; i++) {
+    const key = `op${i}`, params = P(0.25) ? ['en'] : [], outs = []
+    const kind = pick(['reg', 'mk', 'rm', 'mark', 'setn', 'flag', 'inc', 'log', ...(timed ? ['book'] : [])])
+    const setFor = () => {
+      const st = {}, ch = []
+      if (kind === 'reg') { if (!params.includes('w')) params.push('w'); st.items = { edit: { add: [{ record: { id: N('w'), k: L(false) } }] } } }
+      if (kind === 'mk') { ch.push({ noun: 'x', fresh: true }); st.items = { edit: { add: [{ record: { id: N('x'), k: L(false) } }] } }; if (cur && P(0.4)) st.cur = N('x') }
+      if (kind === 'rm') { if (!params.includes('it')) params.push('it'); st.items = { edit: { remove: { as: 'r', where: o('eq', F('id'), N('it')) } } }; if (cur) st.cur = { absent: true } }
+      if (kind === 'mark') { const q = pick(['w', 'it']); if (!params.includes(q)) params.push(q); st.items = { edit: { change: { as: 'r', where: o('eq', F('id'), N(q)), set: { k: L(P(0.7)) } } } } }
+      if (kind === 'setn') { if (!params.includes('v')) params.push('v'); st.n = N('v') }
+      if (kind === 'log') st.log = { edit: { add: [{ record: { k: L(false) } }] } }
+      if (kind === 'book') { if (!params.includes('when')) params.push('when'); st.at = N('when') }
+      if (kind === 'flag') st.f = L(P(0.7))
+      if (kind === 'inc') st.n = P(0.3) ? { op: 'if', condition: o('lt', N('n'), L(2)), then: o('add', N('n'), L(1)), else: N('n') } : o('add', N('n'), L(1))
+      if (timed && kind !== 'book' && P(0.4)) st.at = P(0.7) ? N('now') : { absent: true }
+      return [st, ch]
+    }
+    const ev = () => lc && P(0.35) ? { events: [{ lifecycleId: 'l', event: pick(['go', 'back']), ...(P(0.8) ? { whenUnavailable: 'no' } : {}) }] } : {}
+    const [st, ch] = setFor()
+    outs.push({ key: 'ok', kind: 'success', changes: Object.keys(st), ...(ch.length ? { choices: ch } : {}), ...ev(), ...(lc && P(0.25) ? { creates: 'l' } : {}) })
+    const noisy = P(0.25) // 有改東西的失敗：算不算「做了」要看選不選得到成功
+    outs.push({ key: 'no', kind: 'failure', changes: noisy ? ['log'] : [], ...(lc && P(0.05) ? { creates: 'l' } : {}) })
+    if (noisy) effects.push([key, 'no', { log: { edit: { add: [{ record: { k: L(true) } }] } } }])
+    if (P(0.06)) params.push('u')
+    if (Object.keys(st).length) effects.push([key, 'ok', st])
+    if (P(0.4)) { const e = pick([{}, { n: L(ri(3)) }, { f: L(true) }].slice(0, 3)); if (e.f && b.find(z => z.data.key === 'f').data.outside === 'fixed') delete e.f; outs.push({ key: 'env', kind: 'failure', source: 'environment', changes: Object.keys(e) }); if (Object.keys(e).length) effects.push([key, 'env', e]) }
+    if (kind === 'reg') anchors.push({ operationId: key, kind: 'condition', outcome: 'no', predicate: addPred(o('not', ex(o('eq', F('id'), N('w'))))) })
+    if (kind === 'inc' && P(0.8)) anchors.push({ operationId: key, kind: 'condition', outcome: 'no', predicate: addPred(o('lt', N('n'), L(2))) })
+    if (P(0.5)) anchors.push({ operationId: key, kind: 'condition', outcome: 'no', predicate: addPred(pred(atomS)) })
+    b.push({ kind: 'operation', data: { key, params, outcomes: outs } }); ops.push({ key, params, outs })
+  }
+  const fx = b.find(z => z.data.key === 'f').data
+  if (fx.outside === 'fixed' && ops.some(q => q.outs.some(u => u.changes.includes('f')))) { delete fx.outside; fx.initial = false }
+  for (const q of ops) if (P(0.55)) { const each = q.params.length && P(0.5) ? { each: P(0.5) ? [q.params[0]] : [...q.params] } : {}; anchors.push({ operationId: q.key, kind: 'mustRun', ...each, ...(timed && P(0.6) ? { within: pick(['PT1H', 'PT2H']) } : {}), ...(P(0.35) ? { outcome: 'ok' } : {}) }) }
+  // 屬於誰：會變的名詞和 Lifecycle 隨機選整個系統一份、每一個 l 一份、每一個 acct 一份
+  const lcPer = lc ? pick([undefined, undefined, 'system', { noun: 'acct' }]) : 'system', L_ = b.find(z => z.kind === 'lifecycle')
+  if (L_ && lcPer) L_.data.per = lcPer
+  const changed = new Set(ops.flatMap(q => q.outs.flatMap(u => u.changes)))
+  for (const z of b) if (z.kind === 'noun' && (changed.has(z.data.key) || (z.data.outside && z.data.outside !== 'increasing' && P(0.5)))) {
+    z.data.per = lc && lcPer !== 'system' && P(0.45) ? { lifecycleId: 'l' } : P(0.15) ? { noun: 'acct' } : 'system'
+  }
+  if (P(0.03)) { const z = b.find(z => z.kind === 'noun' && changed.has(z.data.key)); if (z) delete z.data.per }
+  // 用名詞指出來的主體：操作多半帶那個參數
+  const byAcct = new Set(b.filter(z => z.kind === 'noun' && z.data.per?.noun).map(z => z.data.key)), sure = new Set()
+  for (const q of ops) {
+    if (timed && q.key === 'x') continue
+    const uses = q.outs.some(u => u.changes.some(c => byAcct.has(c)) || ((u.events || u.creates) && lcPer?.noun))
+    if ((uses && P(0.85)) || P(0.05)) q.params.push('acct')
+    if (lc && lcPer !== 'system' && q.outs.some(u => u.events)) sure.add(q.key)
+  }
+  for (const a of anchors) if (a.kind === 'mustRun' && sure.has(a.operationId) && P(0.7)) a.each = [...(a.each ?? []), { lifecycleId: 'l' }]
+  b.push({ kind: 'rule', data: { anchors, expression: { predicates: preds } } })
+  for (const [operationId, outcome, set] of effects) b.push({ kind: 'rule', data: { anchors: [{ operationId, kind: 'effect', outcome }], expression: { effects: [{ outcome, set }] } } })
+  claimMode = true
+  const fr = P(0.4) && !(seed % 2 && b.some(z => z.data.per?.noun)) // 兩個名字都各問一次會太慢
+  const catom = () => { const q = pick(ops); const r = rnd()
+    if (fr && r < 0.35) return ex(o('eq', F('id'), N('p')))
+    if (r < 0.55) { const pn = q.params.find(z => z === 'w' || z === 'it'); return { happens: { operationId: q.key, ...(P(0.6) ? { outcome: pick(q.outs).key } : {}), ...(fr && pn && P(0.7) ? { with: { [pn]: N('p') } } : {}) } } }
+    return atomS() }
+  const cp = () => pred(catom)
+  const kind = pick(['invariant', 'eventually', 'eventually', 'absence', 'recoverability', 'reachability'])
+  const c = { kind, ...(fr ? { for: ['p'] } : {}) }
+  if (kind === 'absence') { c.after = cp(); if (P(0.6)) c.until = cp(); c.never = cp() } else { if (kind !== 'invariant' && kind !== 'reachability') c.when = P(0.3) ? L(true) : cp(); c.assert = cp() }
+  b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
+  return { b, timed, kind }
+}
+const tally = {}, times = []
+let bad = 0, done = 0
+const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
+for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
+  const seed = S + i
+  const { b, timed, kind } = gen(seed)
+  const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, ...(timed ? { tickSeconds: 3600 } : {}) }
+  const t = performance.now()
+  let a
+  r1.runs = []
+  try { a = truth(b, 'c', {}, r1) } catch (e) { rep(seed, `例外 ${e.stack}`); continue }
+  times.push([performance.now() - t, a.states, seed]); done++
+  tally[`${kind}:${a.verdict}`] = (tally[`${kind}:${a.verdict}`] ?? 0) + 1
+  const sure = x => kind === 'reachability' ? x.verdictIfGiven === 'holds' : x.verdictIfGiven === 'fails'
+  if (kind === 'reachability' ? a.verdictIfGiven === 'holds' : a.verdictIfGiven === 'fails') { const p = replay(b, 'c', {}, a.cex, { tickSeconds: r1.tickSeconds }); if (!p.ok) rep(seed, `反例重放不過（${kind}）：${p.why}`, a.cex) }
+  for (const extraNames of [0, 4]) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, extraNames }); if (z.complete && a.complete && ((z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven) || z.vacuous !== a.vacuous)) rep(seed, `名字多 ${extraNames} 個：${z.verdict}，多 2 個：${a.verdict}`, [z.reason, a.reason]) }
+  // 放兩個主體時，一個就有的確定反例還在
+  if (sure(a) && kind !== 'reachability' && r1.subjects === 1 && i % 2 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, subjects: 2, maxStates: 500 }); if (z.verdictIfGiven !== 'fails' && z.complete) rep(seed, `一個主體是 ${a.verdictIfGiven}，兩個是 ${z.verdictIfGiven}（${kind}）`, a.cex) }
+  if (sure(a)) {
+    if (i % 3 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, size: { items: 2, log: 2 }, maxStates: 500 }); if (z.verdictIfGiven === (kind === 'reachability' ? 'fails' : 'holds')) rep(seed, `N=1 是 ${a.verdict}，N=2 是 ${z.verdict}（${kind}）`, a.cex) }
+    if (timed && i % 3 === 1) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, tickSeconds: 1800 }); if (z.verdictIfGiven === (kind === 'reachability' ? 'fails' : 'holds')) rep(seed, `一小時一格 ${a.verdict}，半小時一格 ${z.verdict}（${kind}）`, a.cex) }
+  }
+  // 說成立時：隨便走，每次碰到以前走過的節點就當成圈，重放都要不過
+  if (a.verdict === 'holds' && kind !== 'reachability' && kind !== 'recoverability') {
+    for (let q = 0; q < 12; q++) {
+      if (!r1.runs.length) break
+      const slot = pick(r1.runs), { f } = slot
+      if (!slot.g.starts.length) continue
+      const start = pick(slot.g.starts), es = []; let n = start
+      const seen = new Map([[n, 0]])
+      for (let k = 0; k < 14; k++) {
+        const c = n.edges.filter(e => e.def); if (!c.length) break
+        const e = pick(P(0.5) ? c : c.filter(e => e.call).length ? c.filter(e => e.call) : c); es.push(e); n = e.to
+        const cut = seen.get(n)
+        if (kind === 'eventually') { if (cut !== undefined && !n.mid) { const p = replay(b, 'c', {}, internals.toCex(slot.m, f, { start, edges: es.slice(0, cut), loop: es.slice(cut) }), { tickSeconds: r1.tickSeconds }); if (p.ok) { rep(seed, '說成立，但隨便走出來的圈重放過了', internals.toCex(slot.m, f, { start, edges: es.slice(0, cut), loop: es.slice(cut) })); break } } }
+        seen.set(n, es.length)
+      }
+      if (kind !== 'eventually' && es.length) { const c = internals.toCex(slot.m, f, { start, edges: es }), p = replay(b, 'c', {}, c, { tickSeconds: r1.tickSeconds }); if (p.ok) rep(seed, '說成立，但隨便走出來的反例重放過了', c); else if (!/assert 確定不成立|確定發生 never/.test(p.why)) rep(seed, `隨便走的步驟重放不收：${p.why}`, c) }
+    }
+  }
+}
+times.sort((a, b) => a[0] - b[0])
+console.log(`跑了 ${done} 份，問題 ${bad}`, JSON.stringify(tally))
+console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]?.[0].toFixed(0), times[Math.floor(times.length * 0.9)]?.[0].toFixed(0), times.at(-1)?.map(x => Math.round(x)))

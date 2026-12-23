@@ -1,0 +1,39 @@
+	A1	invariant	沒有查完	沒有寫屬於誰：approvalsGiven、hasChanges、changesOutsideWorkspace、openBlockingThreads、unconfirmedImpacts	第 2 段	0	20ms
+	A2	invariant	成立		第 1 段	12	154ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A3	absence	沒有查完	沒有寫屬於誰：approvalsGiven、hasChanges、changesOutsideWorkspace、openBlockingThreads、unconfirmedImpacts	第 2 段	0	9ms
+	A4	recoverability	成立		第 1 段	11	54ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A5	reachability	沒有查完	沒有寫屬於誰：approvalsGiven、hasChanges、changesOutsideWorkspace、openBlockingThreads、unconfirmedImpacts	第 2 段	11	67ms
+	A6	eventually	成立		第 1 段	11	40ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A7	absence	成立		第 1 段	11	38ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A8	absence	成立		第 1 段	13	37ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A9	absence	成立		第 1 段	11	44ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts
+	A10	invariant	沒有查完	沒有寫屬於誰：approvalsGiven、hasChanges、changesOutsideWorkspace、openBlockingThreads、unconfirmedImpacts	第 2 段	0	4ms
+	A11	eventually	沒有查完	沒有寫屬於誰：approvalsGiven、hasChanges、changesOutsideWorkspace、openBlockingThreads、unconfirmedImpacts	第 2 段	11	49ms
+	A12	invariant	沒有查完	沒有寫屬於誰：approvalsGiven、hasChanges、changesOutsideWorkspace、openBlockingThreads、unconfirmedImpacts	第 2 段	0	3ms
+	B1	absence	沒有查完	沒有寫屬於誰：permissionSelected	第 2 段	6	62ms
+	B2	invariant	沒有查完	沒有寫屬於誰：maxLifetimeDays	第 2 段	0	1ms
+	B3	absence	成立		第 2 段	18	40ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B4	invariant	沒有查完	沒有寫屬於誰：revokeLog	第 2 段	0	2ms
+	B5	reachability	成立		第 2 段	15	31ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	B6	invariant	沒有查完	沒有寫屬於誰：permissionSelected	第 2 段	0	7ms
+	B7	invariant	沒有查完	沒有寫屬於誰：permissionSelected	第 2 段	0	2ms
+	B8	recoverability	成立		第 2 段	16	36ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2
+	C1	invariant	沒有查完	沒有寫屬於誰：topics、abandoned	第 2 段	0	1ms
+	C2	recoverability	沒有查完	沒有寫屬於誰：topics、abandoned	第 2 段	0	1ms
+	C3	recoverability	沒有查完	沒有寫屬於誰：rules	第 2 段	0	1ms
+	C4	absence	沒有查完	沒有寫屬於誰：topics、abandoned	第 2 段	0	5ms
+	D1	absence	沒有查完	沒有寫屬於誰：nodeDigest、boundDigest、waived	第 2 段	0	1ms
+	D2	absence	沒有查完	沒有寫屬於誰：nodeDigest、boundDigest、waived	第 2 段	0	1ms
+	D3	invariant	沒有查完	沒有寫屬於誰：waived、boundDigest、nodeDigest	第 2 段	0	0ms
+	E1	invariant	沒有查完	沒有寫屬於誰：draftVersion、capturedVersion、currentVersion	第 2 段	0	1ms
+	E2	absence	沒有查完	沒有寫屬於誰：currentVersion、draftVersion、capturedVersion	第 2 段	0	1ms
+	E3	eventually	沒有查完	沒有寫屬於誰：draftVersion、capturedVersion	第 2 段	0	0ms
+	E4	recoverability	沒有查完	沒有寫屬於誰：draftVersion、capturedVersion	第 2 段	0	0ms
+	F1	invariant	沒有查完	沒有寫屬於誰：categories、approvals、merged	第 2 段	0	1ms
+	F2	invariant	沒有查完	沒有寫屬於誰：categories、approvals、merged	第 2 段	0	1ms
+	F3	recoverability	沒有查完	沒有寫屬於誰：categories、approvals、merged	第 2 段	0	1ms
+	G1	invariant	沒有查完	沒有寫屬於誰：tokenExpiresAt	第 2 段	0	2ms
+	G2	invariant	沒有查完	沒有寫屬於誰：tokenExpiresAt、createdAt	第 2 段	0	0ms
+	G3	reachability	沒有查完	沒有寫屬於誰：tokenExpiresAt	第 2 段	0	0ms
+	G4	invariant	沒有查完	沒有寫屬於誰：tokenExpiresAt、createdAt	第 2 段	0	0ms
+{"7":{"沒有查完":7},"31":{"沒有查完":22,"成立":9}}
