@@ -1,4 +1,4 @@
-import type { PlainInputs, PlainRow } from '../../tests/expression/oracles/optional-values'
+import type { ExpressionDefinition as PlainDefinition, PlainInputs, PlainRow } from '../../tests/expression/oracles/optional-values'
 import type { ExpressionClaim, ExpressionDefinition, ExpressionNode, ExpressionPredicate } from './index'
 import Ajv from 'ajv/dist/2020'
 import { describe, expect, it } from 'vitest'
@@ -767,14 +767,14 @@ describe('optional values against an independent evaluator', () => {
 						continue
 					const { definition: changed, path: [kind, name] } = generated.mutants[position]!
 					for (const item of inputs) {
-						const value = (source: ExpressionDefinition) => attempt(() => kind === 'formulas'
+						const value = (source: PlainDefinition) => attempt(() => kind === 'formulas'
 							? evaluator(source, item)
 									.formula(name as string)
 							: evaluator(source, item)
 									.predicate(name as string))
 						const before = value(definition)
 						if (!(before instanceof Failed)) {
-							expect(value(changed), context)
+							expect(value(changed as PlainDefinition), context)
 								.toBe(before)
 						}
 					}

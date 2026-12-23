@@ -206,7 +206,7 @@ function everyInput(definition: ExpressionDefinition, nouns: readonly string[]):
 	const choices = nouns.map((name): readonly ExpressionInputValue[] => {
 		const type = definition.nouns[name]!.type
 		if (type.type !== 'list')
-			return domain(type)
+			return domain(type as ExpressionScalarType)
 		const fields = Object.keys(type.fields)
 		const rows = product(fields.map(field => domain(type.fields[field] as ExpressionScalarType)))
 			.map(row => Object.fromEntries(fields.map((field, index) => [field, row[index]!])))
@@ -302,7 +302,7 @@ describe('range analysis on random definitions (W-03b2 acceptance 1)', () => {
 					.map(([name, noun]): [string, ExpressionInputValue] => {
 						const type = noun.type
 						if (type.type !== 'list')
-							return [name, scalar(type)]
+							return [name, scalar(type as ExpressionScalarType)]
 						return [name, Array.from({ length: random.int(0, type.maxItems ?? 4) }, () => Object.fromEntries(Object.entries(type.fields)
 							.map(([field, fieldType]) => [field, scalar(fieldType as ExpressionScalarType)])))]
 					}))
@@ -563,7 +563,7 @@ describe('structural monotonicity on random small definitions (W-03b3 acceptance
 					/** 比這組輸入「大」的每一組輸入：那個名詞或欄位換成更大的值，或 list 多一筆。 */
 					const larger: ExpressionInputs[] = []
 					if (type.type !== 'list') {
-						for (const value of domain(type)
+						for (const value of domain(type as ExpressionScalarType)
 							.filter(candidate => compareDecimal(candidate as string, inputs[entry.noun] as string) > 0))
 							larger.push({ ...inputs, [entry.noun]: value })
 					}
@@ -751,7 +751,7 @@ function windowOf(definition: ExpressionDefinition): ExpressionDefinition {
 			.map(([name, noun]) => [name, {
 				...noun,
 				type: noun.type.type !== 'list'
-					? scalar(noun.type)
+					? scalar(noun.type as ExpressionScalarType)
 					: {
 							...noun.type,
 							maxItems: Math.min(noun.type.maxItems ?? 1, 1),
