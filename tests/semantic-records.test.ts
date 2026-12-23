@@ -9,6 +9,8 @@ import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
 import { computeImpact } from '../src/platform/impact/impact'
 import { sameDefinedType } from '../src/platform/semantic/defined-by'
+import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
+import { claimJob } from '../src/platform/semantic/claim-slice'
 import { directDependencies } from '../src/platform/semantic/expression-impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
@@ -195,6 +197,11 @@ describe('record types (acceptance 1; D498 (3), D472, D485)', () => {
 		const mismatch = (await validate(space.engine)).filter(item => item.code === 'noun.defined_by_type')
 		expect(mismatch).toHaveLength(1)
 		expect(mismatch[0]!.message).toContain('record { status: integer')
+		expect(mismatch[0]!.message).not.toContain('different IDs')
+		// 兩邊各自寫一樣的欄位：寫出來相同，要說為什麼不同（D504）。
+		const fields = { type: 'record', fields: [{ key: 'left', type: { type: 'boolean' } }] }
+		const twice = await workspace([noun('tmp:twice', 'twice', fields, { definedBy: { formula: 'makeTwice' } }), rule('tmp:p', { expression: { formulas: { makeTwice: { type: fields, expression: { record: { left: { literal: { type: 'boolean', value: true } } } } } } } } as unknown as JsonObject)])
+		expect((await validate(twice.engine)).filter(item => item.code === 'noun.defined_by_type').map(item => item.message)).toEqual([expect.stringContaining('fields and enum values written in two places have different IDs')])
 		// 公式的型別寫成 `{ noun: <這個名詞> }` 就相同。
 		const borrowed = await workspace([
 			noun('tmp:pair', 'pair', { type: 'record', fields: [{ key: 'left', type: { noun: 'httpStatus' } }, { key: 'right', type: { type: 'boolean' } }] }, { definedBy: { formula: 'makePair' } }),
@@ -532,6 +539,27 @@ describe('operations over records (acceptance 5; D463, D464, D495, D498)', () =>
 		const space = await workspace([noun('tmp:wide', 'wide', { type: 'record', fields }), rule('tmp:n', { expression: { formulas, properties: { always: holds(0), sometimes: holds(3) } } } as unknown as JsonObject)])
 		// 每多一層就把條件乘上欄位數時，這裡會用完記憶體。
 		expect((await found(space, 'tmp:n')).map(item => item.code)).toEqual(['property.counterexample'])
+	}, 30_000)
+
+	it('a conflict and its claim depend on the nouns the fields take their types from, two levels down', async () => {
+		const space = await workspace([
+			noun('tmp:outer', 'outer', { type: 'record', fields: [{ key: 'in', type: { noun: 'response' } }] }),
+			{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'reply', title: '回應', outcomes: [outcome('sent', 'success', { changes: ['outer'] })] } as unknown as JsonObject },
+			...[200, 201].map(status => rule(`tmp:e${status}`, { anchors: [{ operationId: 'reply', kind: 'effect', outcome: 'sent' }], expression: { effects: [{ outcome: 'sent', set: { outer: { record: { in: { record: { status: int(status) } } } } } }] } } as unknown as JsonObject)),
+		])
+		const state = async () => {
+			const index = await indexOf(space.engine)
+			const world = indexWorld(index)
+			const [subject] = effectConflictSubjects(world, space.ids['tmp:op']!)
+			return { nodes: contradictionScope(index).of(space.ids['tmp:op']!, '/outcomes/0')!.map(unit => unit.node), key: claimJob(world, { kind: 'effect', operation: space.ids['tmp:op']!, outcome: subject!.outcome, noun: subject!.noun }).key }
+		}
+		expect((await validate(space.engine)).map(item => item.code)).toContain('effect.conflict')
+		const before = await state()
+		for (const alias of ['tmp:op', 'tmp:e200', 'tmp:e201', 'tmp:outer', 'tmp:response', 'tmp:status']) expect(before.nodes, alias).toContain(space.ids[alias])
+		await update(space, 'tmp:logs', data => ({ ...data, definition: '不相干的修改。' }))
+		expect((await state()).key).toBe(before.key)
+		await update(space, 'tmp:status', data => ({ ...data, type: { type: 'integer', min: '100', max: '598' } }))
+		expect((await state()).key).not.toBe(before.key)
 	}, 30_000)
 
 	it('reports an effect that reads a value nothing guarantees, with the whole path', async () => {

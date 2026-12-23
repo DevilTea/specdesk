@@ -430,7 +430,7 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 				if (!field && !isUuidV7(key)) {
 					issues.push({ code: 'semantic.expression_ref_unresolved', path: jsonPointer(record.path, key), message: record.fields
 						? `${JSON.stringify(key)} is not a field of the record this value goes into; its fields are ${record.fields.map(item => item.key).join(', ')} (D358, D498).`
-						: `Nothing here says which record this value is, so ${JSON.stringify(key)} cannot be found: put it where the type is known (a formula whose type is the record, or the other side of a comparison with one), or write the field ID (D358, D498).` })
+						: `Nothing here says which record this value is, so ${JSON.stringify(key)} cannot be found: put it where the type is known (a formula whose type is the record, or the other side of a comparison with one), or write the field ID. If the type names a noun, validate reports when that noun cannot be used here, for example a list (D358, D498).` })
 				}
 				else if ([...names.values()].includes(id)) issues.push({ code: 'semantic.expression_invalid', path: jsonPointer(record.path, key), message: `This record gives the field ${field?.key ?? id} more than once (11 §2, D498).` })
 				names.set(key, id)

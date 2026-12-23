@@ -830,11 +830,14 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 			const type = world.noun(resource.id)?.type
 			// 決策表的輸出和 Predicate 一定有值（D498 (1)）：可以不給的名詞只能拿掉自己的 `optional`，把輸出的型別寫成 `{ noun }` 也不會相同。
 			const required = resolved.kind !== 'formula' && type !== undefined && type.type !== 'list' && type.optional === true ? { ...type, optional: undefined } : undefined
+			// 兩邊各自寫了一樣的欄位或 enum 值：寫出來看不出差別，要說不同的是 ID。
+			const [own, wants] = [describeStoredType(type), describeStoredType(resolved.type)]
 			const fixes = [
+				...(own === wants ? ['They read the same, but fields and enum values written in two places have different IDs, so they are different types (D485, D504).'] : []),
 				...(required ? [`A ${resolved.kind === 'output' ? 'decision table output' : 'Predicate'} always has a value: remove optional from this noun's type.`] : []),
 				...(required && sameDefinedType(required, resolved.type) ? [] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
 			]
-			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values and optional (D485, D498). ${fixes.join(' ')}`, ...at })
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values and optional (D485, D498). ${fixes.join(' ')}`, ...at })
 			break
 		}
 		default:
