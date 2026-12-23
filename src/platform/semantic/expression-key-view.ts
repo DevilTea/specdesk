@@ -327,16 +327,20 @@ type ResolveName = (kinds: readonly string[], name: string, at: string, what: st
  */
 function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveName, issues: Diagnostic[]) {
 	/** 訊息裡逐筆讀的清單的寫法。 */
-	const listText = (list: StoredListSource | undefined): string => list === undefined ? '(unknown)' : listSourceText(world, list)
-	/** 運算的 `list`：名詞的名稱、`record` 名詞裡面的清單（`{ noun, follow }`，D508），或外面那一筆裡面的清單（`{ field, of }`，D487 (2)）；`source` 是解析得到的那一份。 */
+	const listText = (list: StoredListSource): string => listSourceText(world, list)
+	/** 運算的 `list`：名詞的名稱、`record` 名詞裡面的清單（`{ noun, follow }`，D508），或外面那一筆裡面的清單（`{ field, of }`，D487 (2)）；`source` 是解析得到的那一份。沒有 `source` 時已經報過錯，逐筆讀的欄位不再報。 */
 	const listOf = (value: unknown, at: string, items: ReachedItem | undefined): Readonly<{ list: unknown; source?: StoredListSource }> => {
 		if (typeof value === 'string') {
 			const target = resolve(['noun'], value, at, 'The list')
 			return target === undefined ? { list: value } : { list: target, source: target }
 		}
-		if (!isInnerListForm(value) && !isItemListForm(value)) return { list: value }
+		if (!isInnerListForm(value) && !isItemListForm(value)) {
+			issues.push({ code: 'semantic.expression_invalid', path: at, message: 'list is the name of a list noun, { noun, follow } for a list inside a record noun, or { field, of?, follow? } for a list inside an item that is read here (11 §2, D487, D508).' })
+			return { list: value }
+		}
+		const reported = issues.length
 		const list = node(value, at, items)
-		const source = listSourceOf(list, items)
+		const source = issues.length > reported ? undefined : listSourceOf(list, items)
 		return { list, ...(source ? { source } : {}) }
 	}
 	const node = (value: unknown, at: string, items?: ReachedItem): unknown => {
@@ -364,18 +368,22 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 				issues.push({ code: 'semantic.expression_invalid', path: `${at}/of`, message: `of: ${JSON.stringify(value.of)} is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver or intersectOver that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).` })
 				return value
 			}
+			if (inItem && !item) {
+				issues.push({ code: 'semantic.expression_invalid', path: `${at}/field`, message: 'No item is read here, so { field } has nothing to read: it goes inside a sum, count, forall, exists, unionOver or intersectOver over a list, or inside a map. Read a field of a record noun with { noun, follow } (11 §2, D467, D498).' })
+				return value
+			}
 			const head: Record<string, unknown> = {}
 			for (const kind of ['noun', 'formula'] as const) if (typeof value[kind] === 'string') head[kind] = resolve([kind], value[kind], `${at}/${kind}`, `The ${kind} reference`) ?? value[kind]
 			const read = fieldRead({ ...value, ...head }, items, lookup)!
 			const path = valuePath(read.start, read.steps, lookup.noun, writtenField)
-			// 名稱解析不到的名詞、公式已經報過，後面的欄位不再報。
-			const known = inItem || Object.values(head).every(isUuidV7)
+			// 名稱解析不到的名詞、公式和清單已經報過，後面的欄位不再報。
+			const known = inItem ? item?.list !== undefined : Object.values(head).every(isUuidV7)
 			const ids = read.steps.map((step, index) => {
 				const found = path[index]?.field
 				if (found) return found.id
 				if (typeof step === 'string' && isUuidV7(step)) return step
 				// 只報第一個解析不到的一步：之後的每一步都跟著解析不到。
-				if (known && path.slice(0, index).every(item => item?.field)) issues.push({ code: 'semantic.expression_ref_unresolved', path: inItem && index === 0 ? `${at}/field` : `${at}/follow/${index - (inItem ? 1 : 0)}`, message: followProblem(step, path[index]?.fields, index === 0 ? undefined : path[index - 1]?.field, inItem && index === 0 ? listText(item?.list) : undefined, index === 0 && typeof head.noun === 'string' ? droppedTypeNote(world, head.noun) : '', inItem && value.of === undefined && items?.outer !== undefined) })
+				if (known && path.slice(0, index).every(item => item?.field)) issues.push({ code: 'semantic.expression_ref_unresolved', path: inItem && index === 0 ? `${at}/field` : `${at}/follow/${index - (inItem ? 1 : 0)}`, message: followProblem(step, path[index]?.fields, index === 0 ? undefined : path[index - 1]?.field, inItem && index === 0 && item?.list !== undefined ? listText(item.list) : undefined, index === 0 && typeof head.noun === 'string' ? droppedTypeNote(world, head.noun) : '', inItem && value.of === undefined && items?.outer !== undefined) })
 				return step
 			})
 			if (inItem) return { ...value, field: ids[0], ...(Array.isArray(value.follow) ? { follow: ids.slice(1) } : {}) }
@@ -468,6 +476,8 @@ const namesOf = (items: ReachedItem | undefined): readonly string[] => items ? [
 /** 讀欄位的一步找不到欄位的說明：`fields` 是那裡有的欄位（不能再往下走時沒有）`previous` 是前一步的欄位，`dropped` 是起點的名詞沒有型別的原因（{@link droppedTypeNote}），`list` 是逐筆讀的 list（第一步寫 `{ field }` 時），`unnamed` 是讀得到不只一筆、卻沒有寫是哪一筆。 */
 function followProblem(step: unknown, fields: readonly StoredField[] | undefined, previous: StoredField | undefined, list: string | undefined, dropped: string, unnamed: boolean): string {
 	const name = `The field ${JSON.stringify(step)}`
+	// 清單寫錯了別的東西：指出要改的是 `list`，不是這個欄位。
+	if (list !== undefined && !fields) return `${name} cannot be read: ${list} is not a list, so change the list of the operator that reads it (a list inside an item is reached through records only, not along a ref) (D467, D487).`
 	if (list !== undefined) return `${name} is not a field of the list ${list} this sum, count, forall, exists, unionOver or intersectOver reads${unnamed ? '; more than one item can be read here, so name each with as and say which one with of' : ''} (D358, D467).`
 	if (previous?.type.type === 'ref') return `${name} is not a field of the list that the ref before it points to; each step of follow is a field of the list the previous ref points to (D358, D467).`
 	// 名詞的型別指錯了別的名詞（B 級，D472）：查不到它的欄位，說明要先改哪裡。

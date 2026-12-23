@@ -9,6 +9,7 @@ import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches } from '../src/platform/semantic/coverage'
+import { definitionText } from '../src/platform/semantic/expression-compile'
 import { evaluateInIndex, rulePropertyViews } from '../src/platform/semantic/expression-reads'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
@@ -175,6 +176,23 @@ describe('names that cannot be resolved are refused on write (2; D472)', () => {
 		expect(none!.message).toContain('name the item with as')
 	})
 
+	it('says that the list is wrong, not the field read from it', async () => {
+		const over = (list: unknown) => refused(each('forall', 'orders', 'order', each('forall', list, 'line', op('gt', of('line', 'qty'), int(0)))))
+		const [scalar, ...more] = await over(of('order', 'size'))
+		expect(more).toEqual([])
+		expect(scalar!.message).toContain('orders.size is not a list, so change the list')
+		// 清單的名稱寫錯時只報清單。
+		const list = `${BASE}/holds/list`
+		expect((await over(of('order', 'linez'))).map(item => item.path)).toEqual([`${list}/field`])
+		expect((await over({ ...linesOf('order'), run: 'followUp' })).map(item => [item.path, item.message.startsWith('list is the name of a list noun')])).toEqual([[`${list}`, true]])
+		// 清單不能經過 ref。
+		const [ref] = await refused(each('forall', 'owners', 'o', each('forall', of('o', 'file', 'path'), 'x', op('gt', of('x', 'qty'), int(0)))))
+		expect(ref!.message).toContain('owners.file.path is not a list')
+		// 不在任何一筆裡。
+		for (const outside of [op('gt', of('order', 'size'), int(0)), op('gt', { field: 'size' }, int(0))]) expect((await refused(outside)).map(item => [item.path, item.message.startsWith('No item is read here')])).toEqual([[`${BASE}/args/0/field`, true]])
+		expect((await refused(each('forall', linesOf('order'), 'line', op('gt', of('line', 'qty'), int(0))))).map(item => item.path)).toEqual([`${BASE}/list/field`])
+	}, 30_000)
+
 	it('refuses a name used twice, and a field that does not say which item it reads', async () => {
 		expect((await refused(inner('order', op('gt', of('order', 'qty'), int(0))))).map(item => item.path)).toEqual([`${BASE}/holds/as`])
 		expect((await refused(inner('line', op('gt', { field: 'qty' }, int(0))))).map(item => item.path)).toEqual([`${BASE}/holds/holds/args/0`])
@@ -217,6 +235,43 @@ describe('values that may not be given, and effects (4; D463, D495, D498 (1))', 
 		expect(await compare(outer('order', 'line'), outer('line', 'order'))).toEqual([])
 		expect(await compare(outer('order', 'line'), first)).toEqual(['effect.conflict'])
 	}, 60_000)
+
+	it('joins effects that name their items differently: the after column, the invariant and onlyIf', async () => {
+		// 三個 effect 各改一個欄位，代號互相對調；`percent` 只有 `kind` 是 PERCENT 時才有。
+		const parts = noun('tmp:parts', 'parts', { type: 'list', identity: 'id', maxItems: 2, fields: [{ key: 'id', type: text }, { key: 'kind', type: { type: 'enum', values: [{ value: 'PERCENT' }, { value: 'NONE' }] } }, { key: 'percent', type: { ...quantity, onlyIf: { kind: ['PERCENT'] } } }, { key: 'size', type: quantity }, { key: 'lines', type: LINES }] })
+		const operation: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'recount', title: '重算', outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success', changes: ['parts'] }] } as unknown as JsonObject }
+		const change = (alias: string, map: object) => rule(alias, { anchors: [{ operationId: 'recount', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { parts: { op: 'map', ...map } } }] } })
+		const big = (item: string, line: string) => ({ op: 'count', list: linesOf(item), as: line, where: op('gte', of(line, 'qty'), of(item, 'size')) })
+		const some = (item: string, line: string) => each('exists', linesOf(item), line, op('gte', of(line, 'qty'), of(item, 'size')))
+		const code = (value: string) => ({ literal: { type: 'enum', value } })
+		const model = (percentWhen: (item: string, line: string) => unknown, percent = '1') => workspace([
+			parts,
+			operation,
+			change('tmp:kind', { as: 'item1', set: { kind: { op: 'if', condition: some('item1', 'item0'), then: code('PERCENT'), else: code('NONE') } } }),
+			change('tmp:percent', { as: 'item0', set: { percent: { op: 'if', condition: percentWhen('item0', 'item1'), then: big('item0', 'item1'), else: { absent: true } } } }),
+			change('tmp:size', { as: 'p', set: { size: { op: 'count', list: linesOf('p'), as: 'q', where: op('gte', of('q', 'qty'), int(0)) } } }),
+			rule('tmp:i', { anchors: [{ operationId: 'recount', kind: 'invariant', outcome: 'done', predicate: 'counted' }], expression: { predicates: { counted: { predicate: each('forall', 'parts', 'p', op('all', op('eq', of('p', 'size'), { op: 'count', list: linesOf('p') }), op('any', op('eq', of('p', 'kind'), code('NONE')), op('gte', of('p', 'percent'), int(1))))) } } } }),
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '重算', given: ['有 {{value:parts}}'], when: ['執行 {{ref:recount}}'], then: ['算好'], demonstrates: ['tmp:kind'], examples: { inputs: ['parts'], expects: [{ after: 'parts' }], rows: [{ source: 'requirement', values: { parts: [{ ...order('1', 3, ['a', 1], ['b', 4]), kind: 'NONE' }] }, expect: { 'after.parts': [{ ...order('1', 2, ['a', 1], ['b', 4]), kind: 'PERCENT', percent }] } }] } } as unknown as JsonObject },
+		])
+		const problems = async (space: Workspace) => (await validate(space.engine)).filter(item => /^(?:effect|anchor|example)\./u.test(item.code) && !/uncovered|boundary/u.test(item.code)).map(item => [item.code, Object.keys(space.ids).find(alias => space.ids[alias] === item.node)])
+		expect(await problems(await model(some))).toEqual([])
+		expect(await problems(await model(some, '2'))).toEqual([['example.mismatch', 'tmp:s']])
+		// 條件不同：有的時候 kind 是 PERCENT 卻沒有 percent。
+		expect((await problems(await model(() => op('gt', { field: 'size' }, int(5))))).map(item => item[0])).toContain('effect.value_absent')
+	}, 60_000)
+
+	it('reads a nested map back by key, and shows whose field it reads', async () => {
+		const kinds = noun('tmp:kinds', 'kinds', { type: 'enum', values: [{ value: 'BIG' }, { value: 'SMALL' }] })
+		const boxes = noun('tmp:boxes', 'boxes', { type: 'list', maxItems: 2, fields: [{ key: 'kind', type: { noun: 'kinds' } }, { key: 'size', type: quantity }, { key: 'items', type: { type: 'list', maxItems: 2, fields: [{ key: 'want', type: { noun: 'kinds' } }] } }] })
+		const both = (box: string, item: string) => op('all', op('eq', of(item, 'want'), of(box, 'kind')), op('eq', of(box, 'kind'), { literal: { type: 'enum', value: 'BIG' } }))
+		const set = { boxes: { op: 'map', as: 'b', set: { size: { op: 'count', list: of('b', 'items'), as: 'i', where: both('b', 'i') } } } }
+		const holds = each('forall', 'boxes', 'b', each('forall', of('b', 'items'), 'i', both('b', 'i')))
+		const { engine, ids } = await workspace([kinds, boxes, rule('tmp:n', { expression: { predicates: { same: { predicate: holds } }, properties: { counted: { followUp: set, holds: { predicate: 'same' } } } } })])
+		const view = (await readSemanticNodeById(engine, ids['tmp:n']!)).view!
+		expect(view.node.data.expression).toMatchObject({ predicates: { same: { predicate: holds } }, properties: { counted: { followUp: set } } })
+		const world = indexWorld(await indexOf(engine))
+		expect(definitionText(world, world.definitionsOf(ids['tmp:n']!)[0]!.id)).toContain('every item b in boxes has every item i in b.items has (i.want = b.kind and b.kind = ')
+	})
 
 	it('checks an invariant after the effect, and the after column of an example', async () => {
 		const invariant = rule('tmp:i', { anchors: [{ operationId: 'recount', kind: 'invariant', outcome: 'done', predicate: 'sized' }] })
