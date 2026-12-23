@@ -297,8 +297,8 @@ export type ReadinessBase = Readonly<{
 	diagnostics: readonly ValidationDiagnostic[]
 	/** base 上用同樣的參數算的覆蓋。 */
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
-	/** base 上診斷的比對鍵（例子表的列換成列 ID，`diagnosticMatchKeyIn`，D483 (2)）；沒給時照位置比。 */
-	matchKey?: (item: ValidationDiagnostic) => string
+	/** 來源的每一筆診斷在 base 上是不是就有（`preExistingIn`，D483 (2)、D505），和 {@link ReadinessInput.diagnostics} 一一對應；沒給時照位置比。 */
+	preExisting?: readonly boolean[]
 }>
 
 type CoverageMatch = Readonly<{ code: string; node: string; path: string; target?: string }>
@@ -328,8 +328,6 @@ export type ReadinessInput = Readonly<{
 	 * 狀態（`readAt` 的 `state`，例如 `invalid`）。設定不合法本身由 validate 在 merge 擋。
 	 */
 	settingsUnreadable?: string
-	/** 來源的診斷的比對鍵（和 {@link ReadinessBase.matchKey} 一起給）；沒給時照位置比。 */
-	diagnosticMatchKey?: (item: ValidationDiagnostic) => string
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
 	/** 範圍內的 Rule 錨定的操作（D492 (2)）：它們的結果目標的缺口和沒有查完的提醒（`coverage.gaps`、`coverage.findings` 裡節點是操作的）照範圍內的算。 */
 	scopeOperations?: ReadonlySet<string>
@@ -353,7 +351,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const advisory: ReadinessEntry[] = []
 	// base 上就有的（D459）：逐筆比來源的全部診斷和覆蓋報告，和 validate 標的是同樣的診斷。
 	const base = input.base ?? undefined
-	const diagnosticsBefore = base ? markPreExisting(input.diagnostics, base.diagnostics, input.diagnosticMatchKey ?? diagnosticMatchKey, base.matchKey ?? diagnosticMatchKey) : []
+	const diagnosticsBefore = base ? base.preExisting ?? markPreExisting(input.diagnostics, base.diagnostics, diagnosticMatchKey) : []
 	const coverageBefore = base ? markPreExisting(coverageMatches(input.coverage), coverageMatches(base.coverage), coverageMatchKey) : []
 	const marked = (before: boolean | undefined) => before === true ? { preExisting: true as const } : {}
 	const danglingLinks: HandoffDanglingLink[] = []

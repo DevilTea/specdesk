@@ -1,7 +1,8 @@
 import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { diagnosticMatchKeyIn, validateWith } from '../derived-index/validate'
+import { preExistingIn } from '../derived-index/new-contradictions'
+import { validateWith } from '../derived-index/validate'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
 import { computeCoverage, type CoverageOptions, exampleTargetGaps, operationOutcomeGaps, operationOutcomeIncomplete, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
@@ -562,13 +563,12 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 		? undefined
 		: input.base === null
 			? null
-			: await Promise.all([validateWith(input.base.index, claims.only(baseGate)), coverageWithDecisions({ index: input.base.index, ...coverageInput, gate: baseGate })]).then(([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: withTargetGaps(baseCoverage), matchKey: diagnosticMatchKeyIn(input.base!.index) }))
+			: await Promise.all([validateWith(input.base.index, claims.only(baseGate)), coverageWithDecisions({ index: input.base.index, ...coverageInput, gate: baseGate })]).then(async ([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: withTargetGaps(baseCoverage), preExisting: await preExistingIn({ index: input.base!.index, diagnostics: baseDiagnostics }, { index, diagnostics }, baseGate) }))
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
 		pinned: whole,
 		diagnostics,
-		diagnosticMatchKey: diagnosticMatchKeyIn(index),
 		...(input.settingsUnreadable === undefined ? {} : { settingsUnreadable: input.settingsUnreadable }),
 		coverage: withTargetGaps(coverage),
 		scopeOperations,

@@ -1,5 +1,6 @@
 import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
+import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { effectReferences, formulaTypeReferences, PROPERTY_INVALID, ruleEffects, type RuleEffect, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
 import { definedByOf } from './defined-by'
@@ -920,6 +921,25 @@ function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown)
 		return scalarType.values.find(item => lifecycleCompiledName(item.id) === raw)?.value ?? raw
 	}
 	return mapTypedValue(value, type, world.lists, { field: (name, fields) => fields.find(candidate => lifecycleCompiledName(candidate.id) === name), name: field => field.key, scalar })
+}
+
+/** {@link inputsBack} 反過來：換回 ID 衍生的名稱，拿到另一份內容上求值（`replay.ts`）時不受改 `key` 影響。名詞以外的（輸出、狀態）值本來就沒有換。 */
+export function inputsAgain(world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>): ExpressionInputs {
+	return Object.fromEntries(Object.entries(inputs).map(([id, value]) => {
+		const type = world.noun(id)?.type
+		return [isUuidV7(id) ? lifecycleCompiledName(id) : id, type ? inputValue(world, type, value) : value]
+	})) as ExpressionInputs
+}
+
+/** 只留這份定義宣告的名詞和欄位：輸入來自另一份內容時，那裡可能多了幾個。少的不補。 */
+export function declaredInputs({ nouns }: ExpressionDefinition, inputs: ExpressionInputs): ExpressionInputs {
+	const kept = (type: unknown, value: unknown): unknown => {
+		if (!isRecord(type) || !isRecord(type.fields)) return value
+		const { fields } = type
+		const item = (entry: unknown) => isRecord(entry) ? Object.fromEntries(Object.entries(entry).filter(([name]) => Object.hasOwn(fields, name)).map(([name, inner]) => [name, kept(fields[name], inner)])) : entry
+		return Array.isArray(value) ? value.map(item) : item(value)
+	}
+	return Object.fromEntries(Object.entries(inputs).filter(([name]) => Object.hasOwn(nouns, name)).map(([name, value]) => [name, kept(nouns[name]!.type, value)])) as ExpressionInputs
 }
 
 /**

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { EXPRESSION_UNICODE_VERSION } from 'bedrock/expression'
+import { EXPRESSION_UNICODE_VERSION, type ExpressionInputs } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
@@ -43,6 +43,12 @@ export type ClaimSubject =
 	| Readonly<{ kind: 'expressionMutants'; rule: string; definitions: readonly string[]; vectors: readonly unknown[]; limit: number }>
 	/** 一條 Rule 的決策表的 mutant（`spec-mutants.ts`）。 */
 	| Readonly<{ kind: 'tableMutants'; rule: string; vectors: readonly unknown[]; limit: number }>
+
+	/** 別份內容上找到的反例，在這份內容上重放（`replay.ts`，D505）；`inputs` 用 ID 衍生的名稱。 */
+	| Readonly<{ kind: 'replay'; of: ReplayedClaim; inputs: ExpressionInputs }>
+
+/** 找得到已知矛盾的主張；`owner` 是超出宣告範圍的公式（問的是別的公式或 Predicate 時不是它自己），性質沒有。 */
+export type ReplayedClaim = (Extract<ClaimSubject, { kind: 'definition' }> & Readonly<{ owner?: string }>) | Extract<ClaimSubject, { kind: 'anchor' | 'effect' | 'invariant' }>
 
 export type ClaimLimits = Readonly<{ checks: CheckLimits; guard: GuardAbstractionLimits }>
 
@@ -135,7 +141,7 @@ function rulesAnchoredOn(world: ExpressionWorld, operation: string): readonly Wo
 	return found.get(operation) ?? []
 }
 
-function seedsOf(world: ExpressionWorld, subject: ClaimSubject): readonly WorldResource[] {
+function seedsOf(world: ExpressionWorld, subject: Exclude<ClaimSubject, { kind: 'replay' }>): readonly WorldResource[] {
 	const seeds = subject.kind === 'definition'
 		? [world.resource('rule', world.definition(subject.id)?.rule ?? world.property(subject.id)?.rule ?? '')]
 		: subject.kind === 'effect' ? [world.resource('operation', subject.operation)] : [world.resource('rule', subject.rule)]
@@ -167,7 +173,9 @@ export function claimJob(world: ExpressionWorld, subject: ClaimSubject): ClaimJo
 	return { key: `${content}:${name.length > 200 ? createHash('sha256').update(name).digest('hex') : name}`, content, subject, limits, resources }
 }
 
-function sliceOf(world: ExpressionWorld, subject: ClaimSubject): Slice {
+function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
+	// 重放讀的和它重放的主張一樣。
+	const subject = asked.kind === 'replay' ? asked.of : asked
 	const scope: Scope = subject.kind === 'effect' || subject.kind === 'effectValues' || subject.kind === 'invariant' ? 'conclusions' : 'definitions'
 	const seeds = seedsOf(world, subject)
 	// 決策表的操作欄、guard 看所在的 Rule 的錨點。

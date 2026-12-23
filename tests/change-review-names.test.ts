@@ -15,6 +15,8 @@ import { semanticDiff, type NodeChange } from '../src/platform/impact/semantic-d
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import type { ChangeSetComparison } from '../src/server/projects/change-sets'
 import { withTitles } from '../src/server/projects/impact'
+import { preExistingIn } from '../src/platform/derived-index/new-contradictions'
+import { claimGate } from '../src/platform/semantic/claim-plan'
 import { annotateDiagnostics } from '../src/server/projects/workspace-validation'
 import { keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
@@ -64,7 +66,8 @@ describe('validate diagnostics a reader can place (handoff §1.2.20)', () => {
 		const scenario = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [missing] } }] })
 		const scenarioId = scenario.aliases['tmp:s']!
 		const head = await indexOf(engine)
-		const annotated = await annotateDiagnostics(head, await validateDerivedIndex(head), { index: baseIndex, diagnostics: base })
+		const found = await validateDerivedIndex(head)
+		const annotated = await annotateDiagnostics(head, found, await preExistingIn({ index: baseIndex, diagnostics: base }, { index: head, diagnostics: found }, claimGate('wait')))
 
 		const lifecycleItem = annotated.find(item => item.code === 'lifecycle.condition_event_unanchored')
 		expect(lifecycleItem).toMatchObject({
@@ -80,7 +83,7 @@ describe('validate diagnostics a reader can place (handoff §1.2.20)', () => {
 
 		// 沒有 base 時不標；同一筆診斷在 base 上只有一筆時，head 上兩筆只標一筆。
 		expect((await annotateDiagnostics(head, [unanchored])).some(item => item.preExisting)).toBe(false)
-		expect((await annotateDiagnostics(head, [unanchored, unanchored], { index: baseIndex, diagnostics: [unanchored] })).map(item => item.preExisting === true)).toEqual([true, false])
+		expect((await annotateDiagnostics(head, [unanchored, unanchored], await preExistingIn({ index: baseIndex, diagnostics: [unanchored] }, { index: head, diagnostics: [unanchored, unanchored] }, claimGate('wait')))).map(item => item.preExisting === true)).toEqual([true, false])
 	})
 })
 

@@ -1,0 +1,299 @@
+import { rm } from 'node:fs/promises'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { checkMergeIndexes, type MergeValidation } from '../src/platform/derived-index/merge-check'
+import { preExistingIn, replayedOn } from '../src/platform/derived-index/new-contradictions'
+import { validateDerivedIndex, validateWith } from '../src/platform/derived-index/validate'
+import type { JsonObject } from '../src/domain/validation'
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { setCheckLimits } from '../src/platform/semantic/check-limits'
+import { claimGate, claimsIn } from '../src/platform/semantic/claim-plan'
+import { claimsSettled, requestClaims } from '../src/platform/semantic/claim-runner'
+import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
+import { lifecycleCompiledName } from '../src/platform/semantic/lifecycle-elements'
+import { replayClaim } from '../src/platform/semantic/replay'
+import { holdClaims, reads } from './support/claims'
+import { expressionWorkspace, indexOf, revisionOf, stored, useSlicedClaims, write } from './support/expressions'
+import { keyViewOf } from './support/lifecycle-elements'
+import { softDelete } from './support/semantic'
+
+// 驗收依據（D472、D499、D505；research/logic-extension.md §1.5、state-model.md §5.4）：
+// - 結果上的反例拿到目標分支重放：那裡也不成立就是本來就有的，不擋；那裡成立，或沒有這個主張，就是新造成的。重放不出來（輸入在那裡不合法、讀到別的名詞）時看目標分支自己查的
+//   結果：查完了、沒有這個矛盾，就是新的；沒有查完就分不出來，不擋 merge（state-model.md §5.4、D483 (3)）。
+// - 名詞、欄位和 enum 的值照 ID 對，改 `key` 不影響；目標分支沒有的欄位拿掉。決策表的輸出用目標分支的表決定的值。
+// - 抽樣找到的反例和證明找到的一樣，新造成的擋 merge；例子表的規則不變。
+// - `preExisting` 和 merge 一致；重放還沒算完時是還沒有結果，不說是新的。
+
+const cleanup: string[] = []
+afterEach(async () => {
+	useSlicedClaims()
+	setCheckLimits(undefined)
+	clearDerivedIndexCache()
+	for (const path of cleanup.splice(0)) await rm(path, { recursive: true, force: true })
+})
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- 測試直接改存檔的 JSON。
+type Data = Record<string, any>
+type Engine = Awaited<ReturnType<typeof expressionWorkspace>>['engine']
+const int = (value: string) => ({ literal: { type: 'integer', value } })
+const op = (name: string, ...args: unknown[]) => ({ op: name, args })
+const COUNT = { noun: 'count' }
+const TOTAL = { noun: 'total' }
+const noun = (key: string, type: unknown): SemanticOperation => ({ op: 'create', kind: 'noun', alias: `tmp:${key}`, data: { key, title: key, definition: `${key}。`, type } })
+const rule = (alias: string, data: Data): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: alias, ...data } })
+const range = (max: string, min = '0') => ({ type: 'integer', min, max })
+const formula = (max: string, expression: unknown) => ({ expression: { formulas: { next: { type: range(max), expression } } } })
+const BASE: readonly SemanticOperation[] = [
+	noun('count', range('9')),
+	noun('total', range('9')),
+	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+]
+const ADD: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:add', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total'] }] } }
+const effect = (alias: string, set: Data) => rule(alias, { anchors: [{ operationId: 'add', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set }] } })
+
+type Change = Readonly<{ kind: 'rule' | 'noun' | 'operation' | 'lifecycle'; alias: string; data: (data: Data) => Data }>
+type Sides = Readonly<{ base: DerivedIndex; result: DerivedIndex; ids: Readonly<Record<string, string>>; engine: Engine }>
+
+/** 改公式、Predicate 或性質的內容；照 `key` 寫回去，ID 才會是原來的（批次寫入照 `key` 對）。 */
+const edited = (section: 'formulas' | 'predicates' | 'properties', edit: (item: Data) => Data) => (data: Data): Data => ({ ...data, expression: { ...data.expression, [section]: Object.fromEntries(Object.values(data.expression[section] as Data).map((item: Data) => {
+	const { key, ...rest } = edit(item)
+	return [key as string, rest]
+})) } })
+
+/** 目標分支和 merge 的結果：同一份 Workspace 改之前和改之後。 */
+async function sides(operations: readonly SemanticOperation[], changes: readonly Change[], extra: readonly SemanticOperation[] = []): Promise<Sides> {
+	const { engine } = await expressionWorkspace(cleanup)
+	const { aliases: ids } = await write(engine, [...BASE, ...operations])
+	const base = await indexOf(engine)
+	for (const change of changes) {
+		const id = ids[change.alias]!
+		const data = structuredClone(await stored(engine, change.kind, id)) as Data
+		await write(engine, [{ op: 'update', id, data: change.data(data) as JsonObject }], { [id]: await revisionOf(engine, change.kind, id) })
+	}
+	const more = extra.length === 0 ? {} : (await write(engine, extra.map(item => ({ ...item, data: { ...(item as { data: Data }).data, parent: ids['tmp:f']! } }) as SemanticOperation))).aliases
+	clearDerivedIndexCache()
+	return { base, result: await indexOf(engine), ids: { ...ids, ...more }, engine }
+}
+
+const contradictions = async (index: DerivedIndex) => (await validateDerivedIndex(index)).filter(item => item.kind === 'knownContradiction')
+/** 結果上帶輸入的已知矛盾，各自在目標分支上重放的結果。 */
+async function origins({ base, result }: Pick<Sides, 'base' | 'result'>) {
+	const found = (await contradictions(result)).filter(item => item.sampling?.inputs !== undefined)
+	const said = await replayedOn(base, result, found, claimGate('wait'))
+	return found.map((item, position) => [item.code, said[position]])
+}
+
+/** 算到沒有還在等的為止的 merge 檢查。 */
+async function merged(indexes: Pick<Sides, 'base' | 'result'>): Promise<MergeValidation> {
+	for (let round = 0; round < 6; round++) {
+		const checked = await checkMergeIndexes(indexes)
+		if (checked.open.length === 0) return checked
+		await claimsSettled(await requestClaims(`merge-${round}`, checked.open), new Promise(() => {}))
+	}
+	throw new Error('the merge check never settled')
+}
+
+const plus = (value: string) => op('add', COUNT, int(value))
+
+describe('a counterexample replayed on the target branch (D505)', () => {
+	it('was there before when the same inputs break the same formula there, and is new when they do not', async () => {
+		// 寫法不同、意思相同：一樣超出範圍。
+		expect(await origins(await sides([rule('tmp:r', formula('8', plus('1')))], [{ kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, expression: { op: 'add', args: [...item.expression.args].reverse() } })) }]))).toEqual([['formula.result_out_of_range', 'before']])
+		expect(await origins(await sides([rule('tmp:r', formula('10', plus('1')))], [{ kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, type: range('8') })) }]))).toEqual([['formula.result_out_of_range', 'new']])
+	})
+
+	it('is new when the target branch does not have the claim, and cannot be replayed when the inputs are not allowed there', async () => {
+		expect(await origins(await sides([], [], [rule('tmp:r', { expression: { formulas: { next: { type: range('8'), expression: plus('1') } } } })]))).toEqual([['formula.result_out_of_range', 'new']])
+		// 目標分支的數量最多 9，加一還在範圍內；放寬之後才有超出的輸入，在那裡不合法。
+		expect(await origins(await sides([rule('tmp:r', formula('10', plus('1')))], [{ kind: 'noun', alias: 'tmp:count', data: data => ({ ...data, type: { ...data.type, max: '20' } }) }]))).toEqual([['formula.result_out_of_range', 'unknown']])
+	})
+
+	it('compares the formula that is out of range, not only the one that was asked', async () => {
+		// `asked` 用到的 `inner` 超出範圍；在目標分支上超出的是 `asked` 自己。
+		const both = (inner: string, asked: string) => ({ expression: { formulas: { inner: { type: range(inner), expression: plus('1') }, asked: { type: range(asked), expression: op('add', { formula: 'inner' }, int('0')) } } } })
+		const swap = (inner: string, asked: string): Change => ({ kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, type: range(item.key === 'inner' ? inner : asked) })) })
+		const { base, result, ids } = await sides([rule('tmp:r', both('20', '8'))], [swap('8', '20')])
+		const said = await origins({ base, result })
+		expect(said.length).toBeGreaterThan(0)
+		expect(new Set(said.map(item => item[1]))).toEqual(new Set(['new']))
+		// 同一組輸入算 `asked`：結果上超出的是 `inner`，目標分支上是 `asked`。
+		const id = (key: string) => indexWorld(base).definitionsOf(ids['tmp:r']!).find(item => item.element.key === key)!.id
+		const count = { [lifecycleCompiledName(ids['tmp:count']!)]: '9' }
+		const replayed = (index: DerivedIndex, owner: string) => replayClaim(indexWorld(index), { kind: 'replay', of: { kind: 'definition', id: id('asked'), owner: id(owner) }, inputs: count }, () => indexLifecycleResolver(index))
+		expect([await replayed(result, 'inner'), await replayed(base, 'inner'), await replayed(base, 'asked')]).toEqual(['broken', 'holds', 'broken'])
+	})
+
+	it('follows nouns, fields and enum values by ID when their keys change, and leaves out fields the target branch does not have', async () => {
+		const items = noun('items', { type: 'list', maxItems: 3, fields: [
+			{ key: 'price', title: '單價', type: range('9') },
+			{ key: 'kind', title: '種類', type: { type: 'enum', values: [{ value: 'big', title: '大' }, { value: 'small', title: '小' }] } },
+		] })
+		const sum = rule('tmp:r', formula('8', { op: 'sum', list: 'items', of: { op: 'if', condition: op('eq', { field: 'kind' }, { literal: { type: 'enum', value: 'big' } }), then: { field: 'price' }, else: int('0') } }))
+		const renamed: Change = { kind: 'noun', alias: 'tmp:items', data: data => ({ ...data, key: 'lines', type: { ...data.type, fields: [
+			{ ...data.type.fields[0], key: 'cost' },
+			{ ...data.type.fields[1], key: 'size', type: { ...data.type.fields[1].type, values: data.type.fields[1].type.values.map((value: Data) => value.value === 'big' ? { ...value, value: 'huge' } : value) } },
+			{ key: 'note', title: '備註', type: range('3') },
+		] } }) }
+		expect(await origins(await sides([items, sum], [renamed]))).toEqual([['formula.result_out_of_range', 'before']])
+	})
+
+	it('replays a property and an anchor with an assumption', async () => {
+		const property = (alias: string, limit: string) => rule(alias, { expression: { properties: { small: { holds: op('lte', COUNT, int(limit)) } } } })
+		const limitOf = (limit: string): Change => ({ kind: 'rule', alias: 'tmp:p', data: edited('properties', item => ({ ...item, holds: op('lte', item.holds.args[0], int(limit)) })) })
+		expect(await origins(await sides([property('tmp:p', '7')], [limitOf('8')]))).toEqual([['property.counterexample', 'before']])
+		expect(await origins(await sides([property('tmp:p', '9')], [limitOf('8')]))).toEqual([['property.counterexample', 'new']])
+
+		const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) }
+		const lit = (limit: string) => rule('tmp:lit', { anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'few', assume: op('gte', COUNT, int('5')) }], expression: { predicates: { few: { predicate: op('lte', COUNT, int(limit)) } } } })
+		const few = (limit: string): Change => ({ kind: 'rule', alias: 'tmp:lit', data: edited('predicates', item => ({ ...item, predicate: op('lte', item.predicate.args[0], int(limit)) })) })
+		expect(await origins(await sides([lamp, lit('7')], [few('8')]))).toEqual([['anchor.assume_counterexample', 'before']])
+		expect(await origins(await sides([lamp, lit('9')], [few('8')]))).toEqual([['anchor.assume_counterexample', 'new']])
+	})
+
+	it('replays what an operation concludes: effects that disagree and an invariant they break', async () => {
+		const setTo = (alias: string, value: string): Change => ({ kind: 'rule', alias, data: data => ({ ...data, expression: { effects: data.expression.effects.map((item: Data) => ({ ...item, set: Object.fromEntries(Object.keys(item.set as Data).map(id => [id, int(value)])) })) } }) })
+		const pair = (one: string, two: string) => [ADD, effect('tmp:one', { count: int(one) }), effect('tmp:two', { count: int(two) })]
+		expect(await origins(await sides(pair('1', '2'), [setTo('tmp:two', '3')]))).toEqual([['effect.conflict', 'before']])
+		expect(await origins(await sides(pair('1', '1'), [setTo('tmp:two', '3')]))).toEqual([['effect.conflict', 'new']])
+
+		const five = rule('tmp:inv', { anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'five' }], expression: { predicates: { five: { predicate: op('lte', TOTAL, int('5')) } } } })
+		expect(await origins(await sides([ADD, effect('tmp:set', { total: int('7') }), five], [setTo('tmp:set', '8')]))).toEqual([['anchor.effect_breaks_invariant', 'before']])
+		expect(await origins(await sides([ADD, effect('tmp:set', { total: int('4') }), five], [setTo('tmp:set', '8')]))).toEqual([['anchor.effect_breaks_invariant', 'new']])
+	})
+
+	it('is new when the state in the counterexample cannot be reached on the target branch', async () => {
+		const model = (stuck: boolean) => keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: stuck ? 'off' : 'on' } }, on: { on: { turnOff: 'off' } } } } } as never)
+		const lit = { op: 'if', condition: { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] }, then: int('2'), else: int('1') }
+		const both = await sides([{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: model(false) }, ADD, effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: lit })], [{ kind: 'lifecycle', alias: 'tmp:lamp', data: () => model(true) }])
+		// 改之後 on 走不到：那一份沒有矛盾。拿改之前的反例到改之後的內容上重放。
+		expect(await contradictions(both.result)).toEqual([])
+		expect(await origins({ base: both.result, result: both.base })).toEqual([['effect.conflict', 'new']])
+		expect(await origins({ base: both.base, result: both.base })).toEqual([['effect.conflict', 'before']])
+	})
+
+	it('is new when the states in the counterexample are each reachable on the target branch, but not together (D355)', async () => {
+		const pair = (together: boolean) => keyViewOf({ subject: { title: '一對', summary: '兩個' }, model: { kind: 'composition', id: 'both', defs: {
+			side: { kind: 'fsm', id: 'side', initial: 'off', states: { off: { on: { go: 'on' } }, on: { on: { back: 'off' } } } },
+		}, members: { left: 'side', right: 'side' }, events: together
+			? { go: [{ member: 'left', event: 'go' }, { member: 'right', event: 'go' }], back: [{ member: 'left', event: 'back' }, { member: 'right', event: 'back' }] }
+			: { goLeft: [{ member: 'left', event: 'go' }], goRight: [{ member: 'right', event: 'go' }], back: [{ member: 'left', event: 'back' }, { member: 'right', event: 'back' }] } } } as never)
+		const at = (member: string, value: string) => ({ state: { lifecycleId: 'tmp:pair', member: [member] }, in: [value] })
+		const only = { op: 'if', condition: { op: 'all', args: [at('left', 'on'), at('right', 'off')] }, then: int('2'), else: int('1') }
+		const both = await sides([{ op: 'create', kind: 'lifecycle', alias: 'tmp:pair', data: pair(false) }, ADD, effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: only })], [{ kind: 'lifecycle', alias: 'tmp:pair', data: () => pair(true) }])
+		expect(await contradictions(both.result)).toEqual([])
+		expect(await origins({ base: both.result, result: both.base })).toEqual([['effect.conflict', 'new']])
+		expect(await origins({ base: both.base, result: both.base })).toEqual([['effect.conflict', 'before']])
+	})
+
+	it('is new when the Rule is deleted on the target branch', async () => {
+		const both = await sides([rule('tmp:r', formula('8', plus('1')))], [])
+		await softDelete(both.engine, 'rule', both.ids['tmp:r']!)
+		clearDerivedIndexCache()
+		expect(await origins({ base: await indexOf(both.engine), result: both.base })).toEqual([['formula.result_out_of_range', 'new']])
+	})
+
+	it('uses what the target branch decides for a decision table output, not the output in the counterexample', async () => {
+		// `effect` 只在表的輸出是 true 時不一致；反例裡的輸出是結果的表決定的。
+		const table = (yes: boolean) => ({ key: 'sizeTable', inputs: ['flag'], outputs: [{ key: 'big', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [
+			{ key: 'y', when: { flag: true }, then: { big: yes } }, { key: 'n', when: { flag: false }, then: { big: false } },
+		] })
+		const when = { op: 'if', condition: op('eq', { output: 'sizeTable.big' }, { literal: { type: 'boolean', value: true } }), then: int('2'), else: int('1') }
+		const content = (yes: boolean) => [noun('flag', { type: 'boolean' }), rule('tmp:table', { decisionTable: table(yes) }), ADD, effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: when })]
+		expect(await origins(await sides(content(false), [{ kind: 'rule', alias: 'tmp:table', data: data => ({ ...data, decisionTable: table(true) }) }]))).toEqual([['effect.conflict', 'new']])
+		// 表沒有改，改的是另一條 `effect` 的寫法：目標分支的表對同一組輸入也決定 true。
+		const same: Change = { kind: 'rule', alias: 'tmp:one', data: data => ({ ...data, expression: { effects: data.expression.effects.map((item: Data) => ({ ...item, set: Object.fromEntries(Object.keys(item.set as Data).map(id => [id, op('add', int('1'), int('0'))])) })) } }) }
+		expect(await origins(await sides(content(true), [same]))).toEqual([['effect.conflict', 'before']])
+		// 目標分支的表決定 false，可是 false 時也不一致：反例裡寫的 true 不是那裡的值，照那裡的值看才知道本來就有。
+		const either = { ...when, else: int('3') }
+		const decided = [noun('flag', { type: 'boolean' }), rule('tmp:table', { decisionTable: table(false) }), ADD, effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: either })]
+		const found = await sides(decided, [{ kind: 'rule', alias: 'tmp:table', data: data => ({ ...data, decisionTable: { ...table(true), rules: [{ key: 'y', when: { flag: true }, then: { big: true } }, { key: 'n', when: { flag: false }, then: { big: true } }] } }) }])
+		expect(await origins(found)).toEqual([['effect.conflict', 'before']])
+	})
+})
+
+describe('what a merge blocks and what validate marks (D472, D505)', () => {
+	const rewrite = (max: string, value: string): Change => ({ kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, type: range(max), expression: { op: 'add', args: [item.expression.args[0], int(value)] } })) })
+	const codes = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.sampling).map(item => item.code)
+
+	/** 目標分支上讀到 `marker` 的主張每次都讓 worker 死掉，重放照算：那一邊有沒有矛盾只能靠重放知道。 */
+	const blindTo = (marker: string) => holdClaims({ open: true, dies: job => job.subject.kind !== 'replay' && reads(marker)(job) })
+
+	it('does not block a contradiction the target branch has but could not find, marks it as preExisting, and blocks one it does not have', async () => {
+		const known = async (both: Sides) => {
+			blindTo('"value":"4"')
+			const checked = await merged(both)
+			const [base, result] = await Promise.all([both.base, both.result].map(async index => ({ index, diagnostics: await validateWith(index, claimGate('now')) })))
+			// 目標分支自己查不出這個矛盾。
+			expect(base!.diagnostics.filter(item => item.kind === 'knownContradiction')).toEqual([])
+			const marks = await preExistingIn(base!, result!, claimGate('wait'))
+			// `preExisting` 和 merge 說的一致。
+			expect(result!.diagnostics.filter((item, position) => item.kind === 'knownContradiction' && !marks[position])).toEqual(checked.contradictions)
+			expect(codes(result!.diagnostics.filter(item => item.kind === 'knownContradiction'))).toEqual(['formula.result_out_of_range'])
+			useSlicedClaims()
+			return codes(checked.contradictions)
+		}
+		expect(await known(await sides([rule('tmp:r', formula('3', plus('4')))], [rewrite('3', '5')]))).toEqual([])
+		expect(await known(await sides([rule('tmp:r', formula('13', plus('4')))], [rewrite('13', '5')]))).toEqual(['formula.result_out_of_range'])
+	})
+
+	it('does not say new while the replay is unfinished, and names it', async () => {
+		const both = await sides([], [], [rule('tmp:r', { expression: { formulas: { next: { type: range('8'), expression: plus('1') } } } })])
+		// 沒有這個主張：不用重放，馬上知道是新的。
+		await validateDerivedIndex(both.result)
+		await validateDerivedIndex(both.base)
+		expect(codes((await checkMergeIndexes(both)).contradictions)).toEqual(['formula.result_out_of_range'])
+
+		const changed = await sides([rule('tmp:r', formula('13', plus('4')))], [rewrite('13', '5')])
+		const claims = holdClaims()
+		const known = await requestClaims('x', (await checkMergeIndexes(changed)).open)
+		claims.release()
+		await claimsSettled(known, new Promise(() => {}))
+		const first = await checkMergeIndexes(changed)
+		expect(first.contradictions).toEqual([])
+		expect(first.open.map(item => [item.subject.kind, item.node, item.path.startsWith('/expression/formulas/')])).toContainEqual(['replay', changed.ids['tmp:r'], true])
+		// 目標分支自己已經算完、只剩重放時也一樣。
+		const own = await requestClaims('y', claimsIn(indexWorld(changed.base)).map(item => ({ world: indexWorld(changed.base), subject: item.subject })))
+		claims.release(job => job.subject.kind !== 'replay')
+		await claimsSettled(own, new Promise(() => {}))
+		expect(await checkMergeIndexes(changed)).toMatchObject({ contradictions: [], open: [{ subject: { kind: 'replay' } }] })
+		claims.open()
+		expect(codes((await merged(changed)).contradictions)).toEqual(['formula.result_out_of_range'])
+	})
+
+	it('does not block one it cannot replay where the target branch did not finish checking, but does where it did', async () => {
+		// 數量的範圍從 9 放寬到 20：反例的數量在目標分支不合法。
+		const wider: Change = { kind: 'noun', alias: 'tmp:count', data: data => ({ ...data, type: { ...data.type, max: '20' } }) }
+		const both = await sides([rule('tmp:r', formula('10', plus('1')))], [wider])
+		expect(codes((await merged(both)).contradictions)).toEqual(['formula.result_out_of_range'])
+		// 目標分支上那個公式排在後面，超過主張數量的上限、沒有查；變更集刪掉前面的 Rule，它才進到上限以內。
+		const overLimit = async (changes: readonly Change[], max: string) => {
+			const limited = await sides([rule('tmp:first', { expression: { formulas: { first: { type: range('10'), expression: plus('0') } } } }), rule('tmp:r', formula(max, plus('1')))], changes)
+			await softDelete(limited.engine, 'rule', limited.ids['tmp:first']!)
+			clearDerivedIndexCache()
+			const indexes = { base: limited.base, result: await indexOf(limited.engine) }
+			setCheckLimits({ lifecycleWork: 4_000_000, proofCases: 4096, claims: 1 })
+			const said = codes((await merged(indexes)).contradictions)
+			expect((await validateWith(indexes.base, claimGate('now'))).filter(item => item.kind === 'checkIncomplete').map(item => [item.node, item.sampling?.budgetExhausted])).toEqual([[limited.ids['tmp:r'], true]])
+			setCheckLimits(undefined)
+			return said
+		}
+		// 重放不出來：分不出新舊，不擋。
+		expect(await overLimit([wider], '10')).toEqual([])
+		// 重放得出來：那裡成立的是新的，那裡也不成立的不是。
+		expect(await overLimit([rewrite('10', '5')], '10')).toEqual(['formula.result_out_of_range'])
+		expect(await overLimit([rewrite('8', '2')], '3')).toEqual([])
+	})
+
+	it('blocks a new contradiction only sampling finds, like a proved one, and not one that was there', async () => {
+		// 立方：證明層證不出，靠抽樣找到（`found` 是 `sample`）。
+		const cube = (limit: string) => formula(limit, op('mul', op('mul', COUNT, COUNT), op('mul', TOTAL, op('add', COUNT, TOTAL))))
+		const limit = (max: string): Change => ({ kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, type: range(max) })) })
+		const fresh = await sides([rule('tmp:r', cube('99999'))], [limit('700')])
+		const checked = await merged(fresh)
+		expect(checked.contradictions.map(item => [item.code, item.sampling?.found])).toEqual([['formula.result_out_of_range', 'sample']])
+		const old = await sides([rule('tmp:r', cube('700'))], [limit('701')])
+		expect((await merged(old)).contradictions).toEqual([])
+	})
+})

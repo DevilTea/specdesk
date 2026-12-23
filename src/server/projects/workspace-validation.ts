@@ -7,7 +7,8 @@ import { changeSetOwner } from './claim-owners'
 import { claimGate, claimKeys, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { indexWorld } from '../../platform/semantic/index-contributors'
 import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
-import { blocksMerge, diagnosticMatchKeyIn, markPreExisting, summarizeValidation, claimDiagnostics, validateWith, type ValidationSummary } from '../../platform/derived-index/validate'
+import { preExistingIn } from '../../platform/derived-index/new-contradictions'
+import { blocksMerge, summarizeValidation, claimDiagnostics, validateWith, type ValidationSummary } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
@@ -33,7 +34,8 @@ import type { ChangeSetService } from './change-sets'
  * - **讀的人看得懂**（{@link annotateDiagnostics}，24 §1 的工具輸出是實作細節；判讀記在 handoff §1.2.20）：每一筆診斷另外帶所在的資源
  *   （`resource`：種類、ID、標題），Lifecycle 檔案裡的診斷另外帶 key 檢視的位置（`keyPath`；`path` 照 D353 維持元素格式）；和變更集的
  *   base（目標分支同步到的 commit）上同樣的檢查比，同一個等級、診斷碼、檔案、位置、節點和目標的診斷在 base 上就有時標 `preExisting`
- *   （不比訊息：Lifecycle 的反例等文字可能因為不相關的修改而不同）。base 讀不到時（Git 資料遺失）不標，`base` 是 null。
+ *   （不比訊息：Lifecycle 的反例等文字可能因為不相關的修改而不同）。已知矛盾在 base 的同一個位置上沒有時，
+ *   反例拿到 base 重放，那裡也不成立的一樣標（D505，和 merge 相同）。base 讀不到時（Git 資料遺失）不標，`base` 是 null。
  */
 
 export type MergeValidationOutcome = Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; checks: OpenChecks }>
@@ -192,10 +194,9 @@ export type WorkspaceValidationReport = Readonly<{
 }>
 
 /**
- * 替診斷補上所在的資源、Lifecycle 的 key 檢視位置，給了 `base` 的診斷時標出 base 上就有的（見檔頭）。同樣的診斷在 base 上有幾筆，就最多標
- * 幾筆。
+ * 替診斷補上所在的資源、Lifecycle 的 key 檢視位置；`preExisting`（`preExistingIn`，和 `diagnostics` 一一對應）標出 base 上就有的（見檔頭）。
  */
-export async function annotateDiagnostics(index: DerivedIndex, diagnostics: readonly ValidationDiagnostic[], base?: Readonly<{ index: DerivedIndex; diagnostics: readonly ValidationDiagnostic[] }>): Promise<readonly ValidationDiagnosticView[]> {
+export async function annotateDiagnostics(index: DerivedIndex, diagnostics: readonly ValidationDiagnostic[], preExisting: readonly boolean[] = []): Promise<readonly ValidationDiagnosticView[]> {
 	const byFile = new Map<string, Readonly<{ kind: string; id: string }>>()
 	for (const resource of index.resources) if (!byFile.has(resource.file)) byFile.set(resource.file, { kind: resource.kind, id: resource.id })
 	for (const asset of index.assets.values()) if (!byFile.has(asset.file)) byFile.set(asset.file, { kind: 'asset', id: asset.id })
@@ -215,8 +216,6 @@ export async function annotateDiagnostics(index: DerivedIndex, diagnostics: read
 		keyPaths.set(file, convert)
 		return convert
 	}
-	// 比對規則和交接的 `readiness` 共用（`markPreExisting`，D459；例子表的列用列 ID 比，D483 (2)）。
-	const preExisting = base ? markPreExisting(diagnostics, base.diagnostics, diagnosticMatchKeyIn(index), diagnosticMatchKeyIn(base.index)) : []
 	return diagnostics.map((item, position) => {
 		const at = item.file === undefined ? undefined : byFile.get(item.file)
 		const convert = at?.kind === LIFECYCLE_RESOURCE_KIND ? keyPathOf(item.file!) : null
@@ -240,7 +239,7 @@ export const VALIDATE_WAIT_MS = 40_000
 
 type ClaimState = Readonly<{ gate: ClaimGate; baseOpen: readonly OpenClaim[]; keys: readonly string[] }>
 /** 一個變更集的內容和 base 各自驗證一次，不等主張（{@link checkChangeSet}）。 */
-type ChangeSetCheck = ClaimState & Readonly<{ diagnostics: readonly ValidationDiagnostic[]; baseDiagnostics?: readonly ValidationDiagnostic[] }>
+type ChangeSetCheck = ClaimState & Readonly<{ diagnostics: readonly ValidationDiagnostic[]; preExisting?: readonly boolean[] }>
 
 /** 用現在有的結果驗證一個變更集的內容，還沒有的在背景算（{@link requestChangeSetClaims}）。 */
 async function checkChangeSet(changeSetId: string, index: DerivedIndex, base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean }> = {}): Promise<ChangeSetCheck> {
@@ -248,7 +247,8 @@ async function checkChangeSet(changeSetId: string, index: DerivedIndex, base: De
 	const diagnostics = await validateWith(index, gate)
 	const baseGate = claimGate('now')
 	const baseDiagnostics = base ? await validateWith(base, baseGate) : undefined
-	return { diagnostics, ...(baseDiagnostics ? { baseDiagnostics } : {}), ...await requestOpen(changeSetId, gate, baseGate, base, options) }
+	const preExisting = base && baseDiagnostics ? await preExistingIn({ index: base, diagnostics: baseDiagnostics }, { index, diagnostics }, baseGate) : undefined
+	return { diagnostics, ...(preExisting ? { preExisting } : {}), ...await requestOpen(changeSetId, gate, baseGate, base, options) }
 }
 
 /**
@@ -311,7 +311,7 @@ export function createWorkspaceValidationService(options: Readonly<{ changeSets:
 			if (!await stillOpen(idOrSlug, changeSetId, actor)) releaseClaims(changeSetOwner(changeSetId))
 			const { index, base } = content
 			const summary = summarizeValidation(checked.diagnostics)
-			const annotated = await annotateDiagnostics(index, checked.diagnostics, base && checked.baseDiagnostics ? { index: base.index, diagnostics: checked.baseDiagnostics } : undefined)
+			const annotated = await annotateDiagnostics(index, checked.diagnostics, checked.preExisting)
 			return {
 				diagnostics: annotated,
 				summary,

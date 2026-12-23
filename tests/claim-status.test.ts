@@ -194,8 +194,8 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		// 結果這邊都算完了，目標分支那邊改過的還沒：錨點換了順序，還是同一筆，不能說是新的。
 		const first = await checkMergeIndexes({ result, base })
 		expect(first.contradictions).toEqual([])
-		// `effect` 的比對也讀到錨在這個操作上的 Rule，所以它在兩邊也不同。
-		expect(first.open.map(item => [item.node, item.path])).toEqual([[ids['tmp:op'], '/outcomes/0'], [rule, '/anchors/1']])
+		// `effect` 的比對也讀到錨在這個操作上的 Rule，所以它在兩邊也不同。等的是把反例拿到目標分支重放（D505），位置是結果上的。
+		expect(first.open.map(item => [item.subject.kind, item.node, item.path])).toEqual([['replay', ids['tmp:op'], '/outcomes/0'], ['replay', rule, '/anchors/0']])
 		claims.open()
 		await claimsSettled(await requestClaims('y', first.open), new Promise(() => {}))
 		expect(await checkMergeIndexes({ result, base })).toMatchObject({ contradictions: [], open: [] })

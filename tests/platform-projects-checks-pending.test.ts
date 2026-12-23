@@ -296,6 +296,13 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 				expect(await pendingOf(h, changed.id)).toMatchObject({ code: 'merge.checks_pending', checksPending: { remaining: 1 } })
 				expect(both.started).toHaveLength(2)
 			}, { timeout: 20_000 })
+			// 先把反例（數量 7）拿到目標分支重放（D505）：那裡是 8，沒有超出，所以再等目標分支自己的結果；它在同一個位置有別的反例，就不是新的。
+			expect(both.started[1]!.subject.kind).toBe('replay')
+			both.release()
+			await vi.waitFor(async () => {
+				expect(await pendingOf(h, changed.id)).toMatchObject({ code: 'merge.checks_pending', checksPending: { remaining: 1 } })
+				expect(both.started.map(job => job.subject.kind)).toEqual(['definition', 'replay', 'definition'])
+			}, { timeout: 20_000 })
 			both.release()
 			await mergeWhenChecked(h, changed.id)
 		})
