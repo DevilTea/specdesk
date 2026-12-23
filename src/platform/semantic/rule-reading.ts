@@ -2,7 +2,7 @@ import { isRecord, type JsonObject, type JsonValue } from '../../domain/validati
 import type { DerivedIndex } from '../derived-index/index'
 import { workspaceExampleAnalyses } from './coverage'
 import { decisionTableColumnNames } from './decision-table-key-view'
-import { prepareEvaluation } from './expression-compile'
+import { prepareEvaluation, type EvaluationPlainValue } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
 import { stateView, eventView, type ReadingEventView, type ReadingStateView } from './feature-reading'
 import type { LifecycleCompositionElement, LifecycleFsmElement, LifecycleMachineElement, LifecycleMemberPath } from './lifecycle-elements'
@@ -34,7 +34,7 @@ export type RuleReadingExample =
 
 export type ReadingCell = Readonly<{ label: string; value: JsonValue }>
 /** 一個定義算出的值；`failed` 是求不出值時的原因代碼。 */
-export type ReadingResult = Readonly<{ id: string; label: string; kind: 'formula' | 'predicate' } & ({ value: string | boolean | readonly string[] | null } | { failed: string })>
+export type ReadingResult = Readonly<{ id: string; label: string; kind: 'formula' | 'predicate' } & ({ value: EvaluationPlainValue | null } | { failed: string })>
 
 export type AnchorFragment = Readonly<{ lifecycleId: string; lifecycleTitle: string; anchorKind: string }> & (
 	| Readonly<{ at: 'event'; event: ReadingEventView; transitions: readonly Readonly<{ from: ReadingStateView; to: ReadingStateView }>[] }>

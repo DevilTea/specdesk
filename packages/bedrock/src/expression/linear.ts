@@ -25,6 +25,7 @@ import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
 import { limitedMatcher } from './pattern'
+import { notLowered } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
@@ -42,6 +43,21 @@ export class Unsupported extends Error {
 type Fields = Readonly<Record<string, ExpressionScalarType>>
 interface NumberSymbol { readonly kind: 'number', readonly linear: Linear, readonly scale: number }
 interface TruthSymbol { readonly kind: 'boolean', readonly truth: LinearFormula }
+/** 展開出來的定義裡，公式的條件裡面一個「或」超過這個大小就用一個變數代表。 */
+const MAX_REPEATED_SIZE = 32
+const sizes = new WeakMap<LinearFormula, number>()
+function sizeOf(formula: LinearFormula): number {
+	if (formula.kind !== 'and' && formula.kind !== 'or')
+		return 1
+	const known = sizes.get(formula) ?? formula.args.reduce((sum, arg) => sum + sizeOf(arg), 1)
+	sizes.set(formula, known)
+	return known
+}
+/** 攤平的條件，同一個只留一份。 */
+function once(formulas: readonly LinearFormula[]): readonly LinearFormula[] {
+	return [...new Set(formulas.flatMap(item => item.kind === 'and' && item.args.length > 0 ? item.args : [item]))]
+}
+
 /**
  * enum（和當成 enum 的 text）：每個值成立的條件。`variable` 只在值直接是一個名詞或欄位的變數時有：變數的值是 `values` 裡的位置，
  * 剛好涵蓋變數的範圍（{@link symbolOf} 建的）。
@@ -632,7 +648,20 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		}
 		if ('field' in node)
 			return node.follow ? followed(node as { field: string, follow: readonly string[] }, path, slot!) : { value: symbolOf(slot!.fields[node.field]!, slot!.variables[node.field]!), ok: TRUE, present: givenOf(slot!.given[node.field]) }
+		if ('record' in node)
+			return notLowered()
 		switch (node.op) {
+			case 'checked': {
+				const evaluated = (node.evaluated ?? []).map((item, index) => encodeNode(item, [...path, 'evaluated', index], slot).ok)
+				const needs = (node.needs ?? []).map((item, index) => operandOf(item, [...path, 'needs', index], slot).ok)
+				const arg = encodeNode(node.arg, [...path, 'arg'], slot)
+				return {
+					value: arg.value,
+					ok: conjunction(once([...evaluated, ...needs, arg.ok, ...(node.required ? [arg.present] : [])])),
+					// `certain` 的一定有值，和值域分析一致：輔助變數的上下界是照那邊的結論訂的。
+					present: node.required || node.certain ? TRUE : arg.present,
+				}
+			}
 			case 'add':
 			case 'sub': {
 				const a = numberOf(node.args[0], [...path, 'args', 0], slot)
@@ -921,11 +950,26 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return result
 		} })
 	}
+	/**
+	 * 有沒有值的 0/1 變數；一定有值時沒有。受外層的 `record` 限制的（{@link ExpressionWithin}）：必填的和外層的標記同一個變數，可以不給的不超過外層的。標記的名稱排在裡面的欄位前面
+	 * （`#` 小於 `.`），所以照名稱建變數時外層的已經有了。
+	 */
+	function givenVariable(type: ExpressionScalarType, outer: (name: string) => number, path: SourcePath): number | undefined {
+		if (!type.optional)
+			return undefined
+		if (type.within !== undefined && type.tied)
+			return outer(type.within)
+		const given = fresh({ min: 0n, max: 1n }, path)
+		if (type.within !== undefined)
+			constraints.push(lessOrEqual(variableLinear(given), variableLinear(outer(type.within))))
+		return given
+	}
 	for (const name of [...needed].sort()) {
 		const type = definition.nouns[name]!.type
 		if (type.type !== 'list') {
 			const variable = scalarVariable(type as ExpressionScalarType, ['nouns', name], true)
-			scalars.set(name, { type: type as ExpressionScalarType, variable, ...(type.optional ? { given: fresh({ min: 0n, max: 1n }, ['nouns', name]) } : {}) })
+			const given = givenVariable(type as ExpressionScalarType, within => scalars.get(within)!.given!, ['nouns', name])
+			scalars.set(name, { type: type as ExpressionScalarType, variable, ...(given === undefined ? {} : { given }) })
 			continue
 		}
 		if (type.maxItems === undefined)
@@ -942,8 +986,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			for (const field of Object.keys(fields)
 				.sort()) {
 				entries[field] = scalarVariable(fields[field]!, ['nouns', name])
-				if (type.fields[field]!.optional)
-					given[field] = fresh({ min: 0n, max: 1n }, ['nouns', name])
+				const variable = givenVariable(type.fields[field]! as ExpressionScalarType, within => given[within]!, ['nouns', name])
+				if (variable !== undefined)
+					given[field] = variable
 			}
 			slots.push({ list: name, fields, present, variables: entries, given })
 		}
@@ -980,6 +1025,26 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return lessOrEqual(constantLinear(1n - span), addLinear(addLinear(b, a, -1n), variableLinear(slot.present), -span))
 		}
 		return bounds.max === undefined ? lessThan(a, b) : lessThan(b, a)
+	}
+
+	const names = new Map<LinearFormula, LinearFormula>()
+	/**
+	 * 讓一個公式的條件可以被引用很多次：同時要成立的攤平後各留一份（不會比定義裡的限制多），裡面太大的「或」換成一個 0/1 的變數，限制它和那個「或」同時成立或不成立。平的不換：
+	 * 換了求解要多分一次情況。
+	 */
+	function named(condition: LinearFormula, path: SourcePath): LinearFormula {
+		return conjunction(once([condition])
+			.map((part) => {
+				if (sizeOf(part) <= MAX_REPEATED_SIZE)
+					return part
+				let bit = names.get(part)
+				if (!bit) {
+					bit = inSet(variableLinear(fresh({ min: 0n, max: 1n }, path)))
+					constraints.push(anyOf(allOf(bit, part), allOf(negate(bit), negate(part))))
+					names.set(part, bit)
+				}
+				return bit
+			}))
 	}
 
 	// 照「被引用的先」的順序翻，引用的地方直接查表。
@@ -1032,8 +1097,16 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				inRange = fits
 			}
 		}
-		inRange = anyOf(negate(present), inRange)
-		formulas.set(name, { value: body.value, present, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) })
+		if (!compiled.expanded) {
+			inRange = anyOf(negate(present), inRange)
+			formulas.set(name, { value: body.value, present, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) })
+			continue
+		}
+		// 展開出來的定義：讀一個欄位要整筆求得出值，一層層讀下去時同樣的條件會乘上欄位數，所以先整理過（named）。區間分析看得出一定在範圍裡的不寫。
+		const given = named(present, ['formulas', name])
+		const bodyOk = named(body.ok, ['formulas', name])
+		inRange = raw.formulas.get(name)!.within ? TRUE : anyOf(negate(given), inRange)
+		formulas.set(name, { value: body.value, present: given, bodyOk, inRange, ok: allOf(bodyOk, inRange) })
 	}
 
 	texts?.finish()

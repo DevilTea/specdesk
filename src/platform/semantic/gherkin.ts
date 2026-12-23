@@ -298,8 +298,8 @@ async function exampleValues(source: GherkinSource, scenarios: readonly (Scenari
 		// 沒給（D498 (1)）：和資料契約的寫法相同。
 		if (value === null) return 'null'
 		if (info?.kind === 'outcome' && typeof value === 'string') return world.outcome(value)?.outcome.code ?? value
-		// list 和集合（D466）寫成 JSON：list 的欄位用 `key`，enum 和集合的值用傳輸值。
-		if (type?.type === 'list' || type?.type === 'set') return JSON.stringify(storedToSchemaValue(value, type, world.universe, world.lists))
+		// list、`record` 和集合（D466）寫成 JSON：欄位用 `key`，enum 和集合的值用傳輸值。
+		if (type?.type === 'list' || type?.type === 'record' || type?.type === 'set') return JSON.stringify(storedToSchemaValue(value, type, world.universe, world.lists))
 		if (type?.type === 'states') return typeof value === 'string' ? info?.model?.keyOf(value) ?? value : String(value)
 		if (typeof value === 'string' && isUuidV7(value)) return type?.type === 'enum' ? String(storedToSchemaValue(value, type as StoredScalarType, world.universe)) : world.enumValue(value)?.value ?? value
 		return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)

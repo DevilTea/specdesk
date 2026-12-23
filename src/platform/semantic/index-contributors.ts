@@ -15,10 +15,10 @@ import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
-import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
+import { expressionReferences, inlineTypeElements, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
+import { isIdentityType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldIssue, nounFieldReferences, nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -114,6 +114,11 @@ export const NOUN_SET_OF_RELATION = 'type.setOf'
  * 有 ref 的 list 名詞時一起讀它指到的名詞（`followedRelations`，遞移），型別才解析得到，結果和整個 Workspace 的驗證相同。
  */
 export const NOUN_REF_RELATION = 'type.ref'
+/**
+ * 欄位沿用型別的名詞（`{ noun }`，D498 (3)）：`type.noun`，結構性引用，存在、種類、循環和軟刪除由名詞的檢查（`noun.field_noun_*`）報。只看幾個資源的驗證讀到名詞時一起讀它沿用的名詞
+ * （`followedRelations`，遞移），型別才解析得到。公式直接寫的 `record` 沿用的名詞是 `expression.typeNoun`，照一般規則。
+ */
+export const NOUN_FIELD_NOUN_RELATION = 'type.noun'
 export const EXPRESSION_SET_OF_RELATION = 'expression.setOf'
 
 /**
@@ -188,7 +193,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		}
 		// 性質也是帶 ID 的元素（D361）：同一個 ID 出現在兩個檔案時擋 merge，和公式、Predicate 相同（11 §2）。
 		for (const property of ruleProperties(data.expression)) elements.push({ id: property.id, kind: 'property', path: property.path })
-		for (const value of inlineEnumValues(data.expression)) elements.push({ id: value.id, kind: 'enumValue', path: value.path })
+		for (const element of inlineTypeElements(data.expression)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
 		// statement 的引用片段（F-03，21 §2〔共識：D324〕，`fragments.ts`）：每個不同的目標一筆結構性引用，位置是第一次出現的片段，
 		// 目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
 		for (const { id: target, index } of fragmentRefs(data.statement))
@@ -269,6 +274,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			references.push({ path: reference.path, relation: NOUN_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		for (const reference of refReferences(data.type))
 			references.push({ path: reference.path, relation: NOUN_REF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+		for (const reference of nounFieldReferences(data.type))
+			references.push({ path: reference.path, relation: NOUN_FIELD_NOUN_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		const definedBy = definedByOf(data)
 		if (definedBy) references.push({ path: `/${DEFINED_BY_FIELD}/${definedBy.kind}`, relation: NOUN_DEFINED_BY_RELATION, category: 'structural', target: definedBy.target, resolvedBy: 'contributor', element: true })
 	}
@@ -741,6 +748,56 @@ function refFindings(resource: IndexedResource, index: DerivedIndex): readonly V
 	return found
 }
 
+/**
+ * 欄位沿用型別的名詞（`{ noun }`，D485、D498 (3)，11 §2）：要指到純量或 `record` 名詞。不存在（`noun.field_noun_missing`）、不是名詞、沒有型別或是 list（`noun.field_noun_kind`）、
+ * 沿著這些欄位繞回自己（`noun.field_noun_cycle`）、換成實際的型別之後太大（`noun.field_noun_limit`），或拿它當識別欄位而型別不合（`noun.identity_type`）是 B 級的資料不一致
+ * （D472）：error，擋 merge 和 G2；這個名詞本身已刪除時只警告（D483）。指到已刪除的名詞是 warning（`noun.field_noun_deleted`，D110）。指錯時這個名詞在公式裡當成沒有型別。
+ */
+function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const references = nounFieldReferences(resource.data.type)
+	if (references.length === 0) return []
+	const found: ValidationDiagnostic[] = []
+	const holderDeleted = resourceDeleted(index, resource)
+	const level = holderDeleted ? 'warning' as const : 'error' as const
+	const world = indexWorld(index)
+	let cyclic = false
+	for (const reference of references) {
+		const target = setOfTarget(index, reference.target)
+		const problem = nounFieldIssue(reference.target, target)
+		const at = { path: reference.path, file: resource.file, node: resource.id, target: reference.target }
+		if (problem) found.push({ level, code: target ? 'noun.field_noun_kind' : 'noun.field_noun_missing', message: problem, ...at })
+		else if (fieldNounReaches(world, reference.target, resource.id)) {
+			cyclic = true
+			found.push({ level, code: 'noun.field_noun_cycle', message: `This field takes the type of the noun ${reference.target}, whose own fields lead back to this noun, so the type would never end; take the type of a noun that does not contain this one, or point at an item of a list with a ref (11 §2, D498).`, ...at })
+		}
+		else if (target?.deleted && !holderDeleted) found.push({ level: 'warning', code: 'noun.field_noun_deleted', message: `noun names the noun ${reference.target}, which is deleted; the field keeps its type, but restore the noun or point noun at a live one (D110, D498).`, ...at })
+	}
+	if (world.noun(resource.id)?.file !== resource.file) return found
+	const type = world.noun(resource.id)?.type
+	const at = { file: resource.file, node: resource.id }
+	// 每個名詞自己都有型別，合起來卻太大：循環裡的、或沿用的名詞自己有問題時，先修那個。
+	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
+	const list = resource.data.type as unknown as Readonly<{ type?: unknown; identity?: unknown; fields: readonly Readonly<{ id: string; type: unknown }>[] }>
+	const position = list.type === 'list' && list.identity !== undefined ? list.fields.findIndex(field => field.id === list.identity) : -1
+	const identity = type?.type === 'list' && position >= 0 && isRecord(list.fields[position]!.type) && Object.hasOwn(list.fields[position]!.type, 'noun') ? type.fields[position] : undefined
+	if (identity && !isIdentityType(identity.type)) found.push({ level, code: NOUN_IDENTITY_TYPE, path: '/type/identity', message: `identity names the field ${identity.key}, which takes the type of a noun that is ${identity.type.optional ? 'optional' : `a ${identity.type.type}`}; an identity is a field of type integer, text or enum that every item has (11 §2, D467, D498).`, ...at })
+	return found
+}
+
+/** 從 `from` 沿著沿用型別的欄位走不走得到 `target`。 */
+function fieldNounReaches(world: ExpressionWorld, from: string, target: string): boolean {
+	const seen = new Set<string>()
+	const queue = [from]
+	while (queue.length > 0) {
+		const id = queue.pop()!
+		if (id === target) return true
+		if (seen.has(id)) continue
+		seen.add(id)
+		queue.push(...nounFieldReferences(world.noun(id)?.data.type).map(reference => reference.target))
+	}
+	return false
+}
+
 const DEFINED_BY_LABEL: Readonly<Record<string, string>> = Object.freeze({ formula: 'a formula', predicate: 'a predicate', output: 'a decision table output' })
 
 /**
@@ -773,11 +830,14 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 			const type = world.noun(resource.id)?.type
 			// 決策表的輸出和 Predicate 一定有值（D498 (1)）：可以不給的名詞只能拿掉自己的 `optional`，把輸出的型別寫成 `{ noun }` 也不會相同。
 			const required = resolved.kind !== 'formula' && type !== undefined && type.type !== 'list' && type.optional === true ? { ...type, optional: undefined } : undefined
+			// 兩邊各自寫了一樣的欄位或 enum 值：寫出來看不出差別，要說不同的是 ID。
+			const [own, wants] = [describeStoredType(type), describeStoredType(resolved.type)]
 			const fixes = [
+				...(own === wants ? ['They read the same, but fields and enum values written in two places have different IDs, so they are different types (D485, D504).'] : []),
 				...(required ? [`A ${resolved.kind === 'output' ? 'decision table output' : 'Predicate'} always has a value: remove optional from this noun's type.`] : []),
 				...(required && sameDefinedType(required, resolved.type) ? [] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
 			]
-			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values and optional (D485, D498). ${fixes.join(' ')}`, ...at })
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values and optional (D485, D498). ${fixes.join(' ')}`, ...at })
 			break
 		}
 		default:
@@ -804,7 +864,7 @@ function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
 const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
 	rule: (resource, index, context) => checkRule(resource, index, context),
-	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...definedByFindings(resource, index)],
+	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...fieldNounFindings(resource, index), ...definedByFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
 	operation: async (resource, index, context) => checkOperation(resource, index, context),
@@ -840,7 +900,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
-		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
 		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),

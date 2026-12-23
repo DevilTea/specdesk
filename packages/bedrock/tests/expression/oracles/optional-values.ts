@@ -1,6 +1,14 @@
 // 沒有的值（D498 (1)）的對照：照 docs/expression/wire-format.md 的語意另外寫一份求值，不用 src 的任何程式。給 optional-values.unit.test.ts 拿隨機的定義
 // 和輸入，跟求值、證明、抽樣、值域和 mutant 的結果比。只收這裡的產生器會寫出來的運算。
-import type { ExpressionDefinition, ExpressionListMap, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from '../../../src/expression/types'
+import type { ExpressionDefinition as Definition, ExpressionListMap, ExpressionListType, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from '../../../src/expression/types'
+
+/** 這裡的產生器不寫 `record`；有 `record` 的定義由 records.ts 對照。 */
+type Defined<K extends 'nouns' | 'formulas'> = NonNullable<Definition[K]>[string]
+export type ExpressionDefinition = Omit<Definition, 'nouns' | 'formulas'> & {
+	readonly nouns: Readonly<Record<string, Defined<'nouns'> & { type: ExpressionScalarType | FlatList }>>
+	readonly formulas?: Readonly<Record<string, Defined<'formulas'> & { type: ExpressionScalarType }>>
+}
+type FlatList = Omit<ExpressionListType, 'fields'> & { fields: Readonly<Record<string, Field>> }
 
 /** 一個值；null 是沒有值。整數直接用 number（產生器的數都很小）。 */
 export type Plain = number | string | boolean | null
@@ -118,6 +126,8 @@ export function evaluator(definition: ExpressionDefinition, inputs: PlainInputs,
 			}
 			return row[field] ?? null
 		}
+		if ('record' in value)
+			throw new Error('the oracle does not know records')
 		switch (value.op) {
 			case 'add':
 				return (given(value.args[0], item) as number) + (given(value.args[1], item) as number)

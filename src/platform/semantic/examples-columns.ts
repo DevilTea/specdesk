@@ -2,11 +2,11 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord } from '../../domain/validation'
 import type { ValueType } from './decision-table'
 import { exampleColumnKind, exampleColumnTarget, type ExampleColumnKind, type StoredExpectSource, type StoredInputSource } from './examples'
-import { formulaScalarType } from './expression-compile'
+import { formulaValueType } from './expression-compile'
 import { worldOutputs, type ExpressionWorld, type WorldOutput } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
-import { fieldScalarType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { fieldValueType, mapTypedValue, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
 
 /**
  * 例子表的欄怎麼對到其他資源（W-03f；11 §2「例子表」，`examples.ts`）：欄的顯示名稱、型別，以及值在存放的寫法（存 ID）和 key 檢視的寫法（傳輸值、
@@ -15,6 +15,7 @@ import { fieldScalarType, type ListLookup, type SetUniverse, type StoredEnumValu
  * - **顯示名稱**（設計第三版 §10：實作細節）：名詞、公式、Predicate 是定義的 `key`；決策表的輸出是 `<表的 key>.<輸出的 key>`（設計第三版 §2.4 的
  *   `paymentDecision.allowed`）；狀態欄是 member 的 `key` 路徑，根是 FSM 時是根機器的 `key`（和決策表的 Lifecycle 欄相同）。
  * - **型別**：名詞的型別（純量或 list）、公式宣告的型別、Predicate 是 boolean、輸出的型別（直接寫的純量型別或 `{ noun }`），狀態欄是那台 FSM 的狀態。
+ * - **`record`**（D498 (3)）：和 list 的一筆相同，存以欄位 ID 為 key 的物件，key 檢視寫欄位的 `key`；沒有值的欄位省略。
  * - **集合**（D466）：存 enum 值 ID 的陣列，key 檢視寫傳輸值的陣列；值域是 `of` 指到的 enum 名詞（`universe`）。
  * - **ref**（D467）：list 的 ref 欄位的值是對方識別欄位的值，照那個欄位的型別轉換（enum 識別存 enum 值 ID，key 檢視寫傳輸值；`lists`）。
  * - **結果欄和 after 欄**（D464、D490 (2)）：顯示名稱是 `outcome` 和 `after.<名詞 key>`。結果欄的型別是受測的操作的結果，當成一個 enum：存結果 ID，key 檢視寫結果的
@@ -24,8 +25,8 @@ import { fieldScalarType, type ListLookup, type SetUniverse, type StoredEnumValu
 /** 讀 Lifecycle 的模型（同步；呼叫端先載入）。`deleted` 是 Lifecycle 已軟刪除。 */
 export type ExampleLifecycleLookup = (id: string) => Readonly<{ deleted: boolean; model?: LifecycleModel }> | undefined
 
-/** 欄看得到的型別：純量（含狀態）或 list 名詞。 */
-export type ExampleValueType = ValueType | StoredScalarType | StoredListType
+/** 欄看得到的型別：純量（含狀態）、`record`，或 list 名詞。 */
+export type ExampleValueType = ValueType | StoredNounType
 
 export { worldOutputs, type WorldOutput }
 
@@ -95,7 +96,7 @@ export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource
 		default: {
 			const definition = world.definition(target)
 			if (!definition || definition.kind !== kind) return { ...base, display: target, resolved: false }
-			const type: StoredScalarType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaScalarType(world, definition.element.formula!)
+			const type: StoredValueType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaValueType(world, definition.element.formula!)
 			return { ...base, display: definition.element.key, resolved: true, ...(type ? { type } : {}) }
 		}
 	}
@@ -108,8 +109,8 @@ export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource
 export function exampleColumnNumeric(info: ExampleColumnInfo | undefined, field?: string): boolean | undefined {
 	const type = info?.type
 	if (!type) return undefined
-	const scalar = type.type === 'list' ? (field === undefined ? undefined : fieldScalarType(type.fields.find(candidate => candidate.id === field)?.type, info?.lists)) : type
-	if (!scalar) return undefined
+	const scalar = field === undefined ? type : exampleField(type, field, info?.lists)
+	if (!scalar || scalar.type === 'list' || scalar.type === 'record') return undefined
 	return scalar.type === 'integer' || scalar.type === 'decimal' || scalar.type === 'money'
 }
 
@@ -146,20 +147,19 @@ function scalarToKey(value: unknown, type: StoredScalarType | ValueType | undefi
 export function storedToKeyValue(value: unknown, info: ExampleColumnInfo | undefined): unknown {
 	const type = info?.type
 	if (!type) return value
-	if (type.type === 'list') {
-		if (!Array.isArray(value)) return value
-		return value.map((item) => {
-			if (!isRecord(item)) return item
-			const out: Record<string, unknown> = {}
-			for (const [field, entry] of Object.entries(item)) {
-				const found = type.fields.find(candidate => candidate.id === field)
-				const name = found && type.fields.filter(candidate => candidate.key.toLowerCase() === found.key.toLowerCase()).length === 1 && !Object.hasOwn(out, found.key) ? found.key : field
-				out[name] = scalarToKey(entry, fieldScalarType(found?.type, info?.lists), info)
-			}
-			return out
-		})
-	}
-	return scalarToKey(value, type, info)
+	if (type.type !== 'list' && type.type !== 'record') return scalarToKey(value, type, info)
+	if (isFixtureValue(value)) return value
+	return mapTypedValue(value, type, info?.lists, {
+		field: (name, fields) => fields.find(candidate => candidate.id === name),
+		// 只有一個欄位 `fixture` 的一筆會和引用範例資料的 `{ fixture }` 分不出來，所以最外層的這個欄位寫 ID。
+		name: (field, fields, taken, top) => fields.filter(candidate => candidate.key.toLowerCase() === field.key.toLowerCase()).length === 1 && !Object.hasOwn(taken, field.key) && !(top && field.key === 'fixture') ? field.key : field.id,
+		scalar: (entry, scalar) => scalarToKey(entry, scalar, info),
+	})
+}
+
+/** 引用範例資料的 `{ fixture: <ID 或代號> }`；一筆資料剛好也叫 `fixture` 的欄位用欄位 ID 寫。 */
+export function isFixtureValue(value: unknown): value is Readonly<{ fixture: string }> {
+	return isRecord(value) && Object.keys(value).length === 1 && typeof value.fixture === 'string'
 }
 
 /** 一個傳輸值或狀態 `key` 換成 ID；找不到時回報。ID、boolean、數值照原樣。 */
@@ -190,28 +190,22 @@ function scalarToStored(value: unknown, type: StoredScalarType | ValueType | und
 export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undefined): Readonly<{ value: unknown; problems: readonly Readonly<{ at: readonly (string | number)[]; message: string }>[] }> {
 	const type = info?.type
 	if (!type) return { value, problems: [] }
-	if (type.type === 'list') {
-		if (!Array.isArray(value)) return { value, problems: [] }
+	if ((type.type === 'list' || type.type === 'record') && !isFixtureValue(value)) {
 		const problems: { at: (string | number)[]; message: string }[] = []
-		const items = value.map((item, index) => {
-			if (!isRecord(item)) return item
-			const out: Record<string, unknown> = {}
-			for (const [name, entry] of Object.entries(item)) {
-				const field = type.fields.find(candidate => candidate.id === name) ?? type.fields.find(candidate => candidate.key.toLowerCase() === name.toLowerCase())
-				if (!field) {
-					problems.push({ at: [index, name], message: `${JSON.stringify(name)} is not a field of the noun ${info!.display} (${type.fields.map(candidate => candidate.key).join(', ')}); write a field key or field ID (D358).` })
-					out[name] = entry
-					continue
-				}
-				const converted = scalarToStored(entry, fieldScalarType(field.type, info?.lists), info)
-				if (converted.problem) problems.push({ at: [index, name], message: converted.problem })
-				out[field.id] = converted.value
-			}
-			return out
+		const converted = mapTypedValue(value, type, info?.lists, {
+			field: (name, fields) => fields.find(candidate => candidate.id === name) ?? fields.find(candidate => candidate.key.toLowerCase() === name.toLowerCase()),
+			name: field => field.id,
+			scalar: (entry, scalar, path) => {
+				const result = scalarToStored(entry, scalar, info)
+				if (result.problem) problems.push({ at: [...path], message: result.problem })
+				return result.value
+			},
+			unknown: (name, fields, path) => problems.push({ at: [...path], message: `${JSON.stringify(name)} is not a field of the noun ${info!.display} (${fields.map(candidate => candidate.key).join(', ')}); write a field key or field ID (D358).` }),
+			repeated: (field, path) => problems.push({ at: [...path], message: `This value gives the field ${field.key} more than once; write it once (D358).` }),
 		})
-		return { value: items, problems }
+		return { value: converted, problems }
 	}
-	if (isRecord(value)) return { value, problems: [] }
+	if (type.type === 'list' || type.type === 'record' || isRecord(value)) return { value, problems: [] }
 	const converted = scalarToStored(value, type, info)
 	return { value: converted.value, problems: converted.problem ? [{ at: [], message: converted.problem }] : [] }
 }
@@ -221,23 +215,25 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
  * 部分照原樣。
  */
 export function storedToSchemaValue(value: unknown, type: StoredNounType, universe: SetUniverse, lists?: ListLookup): unknown {
-	const scalar = (entry: unknown, scalarType: StoredScalarType | undefined) => {
-		if (scalarType?.type === 'set' && Array.isArray(entry)) {
+	const scalar = (entry: unknown, scalarType: StoredScalarType) => {
+		if (scalarType.type === 'set' && Array.isArray(entry)) {
 			const values = universe(scalarType.of) ?? []
 			return entry.map(item => values.find(candidate => candidate.id === item)?.value ?? item)
 		}
-		if (scalarType?.type !== 'enum' || typeof entry !== 'string') return entry
+		if (scalarType.type !== 'enum' || typeof entry !== 'string') return entry
 		return scalarType.values.find(item => item.id === entry)?.value ?? entry
 	}
-	if (type.type !== 'list') return scalar(value, type)
-	if (!Array.isArray(value)) return value
-	return value.map((item) => {
-		if (!isRecord(item)) return item
-		const out: Record<string, unknown> = {}
-		for (const [field, entry] of Object.entries(item)) {
-			const found = type.fields.find(candidate => candidate.id === field)
-			out[found?.key ?? field] = scalar(entry, fieldScalarType(found?.type, lists))
-		}
-		return out
-	})
+	return mapTypedValue(value, type, lists, { field: (name, fields) => fields.find(candidate => candidate.id === name), name: field => field.key, scalar })
+}
+
+/** list 或 `record` 裡面的一個欄位（欄位 ID，不管在第幾層）的值的型別。 */
+export function exampleField(type: ExampleValueType, field: string, lists: ListLookup | undefined): StoredNounType | undefined {
+	if (type.type !== 'list' && type.type !== 'record') return undefined
+	for (const candidate of type.fields) {
+		const inside = fieldValueType(candidate.type, lists)
+		if (candidate.id === field) return inside
+		const found = inside?.type === 'record' ? exampleField(inside, field, lists) : undefined
+		if (found) return found
+	}
+	return undefined
 }

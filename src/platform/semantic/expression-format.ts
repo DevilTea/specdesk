@@ -5,7 +5,7 @@ import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type J
 import type { CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { compiledNamesToIds, NOUN_TYPE_INVALID, storedUnitIssue, validateNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, NOUN_TYPE_INVALID, nounFieldReferences, normalizeStoredNounType, nounTypeElements, storedUnitIssue, validateNounType, type NounTypeElement, type StoredNounType, type StoredValueType } from './noun-type'
 
 /**
  * Rule 的 `expression`：公式和 Predicate 的存放格式（W-03d；11 §2「公式和 Predicate」〔推得：D57、D321、D324、D343〕，D343、D344）。
@@ -46,7 +46,7 @@ import { compiledNamesToIds, NOUN_TYPE_INVALID, storedUnitIssue, validateNounTyp
  */
 
 /** 存放的公式和 Predicate。 */
-export type StoredFormula = Readonly<{ key: string; title?: string; type: StoredScalarType | Readonly<{ noun: string; optional?: true }>; expression: unknown }>
+export type StoredFormula = Readonly<{ key: string; title?: string; type: StoredValueType | Readonly<{ noun: string; optional?: true }>; expression: unknown }>
 export type StoredPredicate = Readonly<{ key: string; title?: string; predicate: unknown }>
 /** 存放的性質（D361）。`followUp` 的 key 是名詞 ID；list 名詞的值是 `{ op: 'map', set: { <欄位 ID>: 運算式 } }`。 */
 export type StoredProperty = Readonly<{ key: string; title?: string; assume?: unknown; followUp?: Readonly<Record<string, unknown>>; holds: unknown }>
@@ -100,6 +100,10 @@ export type ExpressionReference = Readonly<{
 	 * （第一個在 `list` 裡，之後每一個在前一個 ref 指到的 list 裡）。欄位在哪個 list 要用名詞的型別解析（`expression-compile.ts` 的 {@link followedList}）。
 	 */
 	via?: readonly string[]
+	/** 讀名詞或公式的 `record` 裡面的欄位（`{ noun, follow }`、`{ formula, follow }`，D498 (3)）：`via` 從哪裡開始走（不在 `list` 的一筆裡）。 */
+	base?: Readonly<{ kind: 'noun' | 'formula'; id: string }>
+	/** `{ record: { <欄位 ID>: … } }` 寫的欄位：屬於哪一個 `record` 由它要放進去的地方決定，交給 bedrock 的型別檢查。 */
+	written?: true
 	/** 引用所在的定義（公式、Predicate 或性質的 ID；效果是它的結果 ID）。 */
 	definition: string
 	/** `state`（D463）：`target` 是 Lifecycle 的 ID，`member` 是 member 路徑，`states` 是 `in` 列的狀態 ID。 */
@@ -201,18 +205,32 @@ export function walkNode(value: unknown, path: string, context: WalkContext, lis
 		}
 		return value
 	}
-	// 沿 ref 讀（D467 (3)）：`{ field, follow }`，`follow` 的每一步也是欄位 ID。
+	// 組一筆 `record`（D498 (3)）：`{ record: { <欄位 ID>: <運算式> } }`。
+	if (Object.hasOwn(value, 'record') && isRecord(value.record) && Object.keys(value).length === 1) {
+		const record: Record<string, unknown> = {}
+		for (const [field, item] of Object.entries(value.record)) {
+			const at = jsonPointer(`${path}/record`, field)
+			const id = isUuidV7(field) ? field : undefined
+			if (id === undefined) idAt(context, field, at, 'field', 'A field of a record')
+			else context.references.push({ path: at, kind: 'field', target: id, definition: context.definition, written: true })
+			record[id === undefined ? field : refName(context, 'field', id)] = walkNode(item, at, context, list)
+		}
+		return { record }
+	}
+	// 沿 ref 或 `record` 讀（D467 (3)、D498 (3)）：`{ field, follow }`，`follow` 的每一步也是欄位 ID。
 	if (Object.hasOwn(value, 'field') && Array.isArray(value.follow) && Object.keys(value).every(key => key === 'field' || key === 'follow' || key === 'run')) {
 		const first = idAt(context, value.field, `${path}/field`, 'field', 'A field reference', list)
-		const via: string[] = typeof value.field === 'string' ? [value.field] : []
-		const follow = value.follow.map((step, index) => {
-			const id = isUuidV7(step) ? step : undefined
-			if (id === undefined) idAt(context, step, `${path}/follow/${index}`, 'field', 'A field read along a ref', list)
-			else context.references.push({ path: `${path}/follow/${index}`, kind: 'field', target: id, definition: context.definition, ...(list ? { list } : {}), via: [...via] })
-			if (typeof step === 'string') via.push(step)
-			return id === undefined ? step : refName(context, 'field', id)
-		})
+		const follow = walkFollow(value.follow, path, context, typeof value.field === 'string' ? [value.field] : [], list ? { list } : {})
 		return { ...value, field: first === undefined ? value.field : refName(context, 'field', first), follow }
+	}
+	// 讀名詞、公式的 `record` 裡面的欄位（D498 (3)）：`{ noun, follow }`、`{ formula, follow }`，性質的 `holds` 裡可以另外帶 `run`。
+	for (const kind of ['noun', 'formula'] as const) {
+		if (!Object.hasOwn(value, kind) || !Array.isArray(value.follow) || !Object.keys(value).every(key => key === kind || key === 'follow' || key === 'run')) continue
+		const id = idAt(context, value[kind], `${path}/${kind}`, kind, `A ${kind} reference`)
+		const follow = walkFollow(value.follow, path, context, [], id === undefined ? {} : { base: { kind, id } })
+		const substituted = id !== undefined && kind === 'noun' ? context.substitute?.(id, value.run, list) : undefined
+		if (isRecord(substituted)) return { ...substituted, follow }
+		return { ...value, [kind]: id === undefined ? value[kind] : refName(context, kind, id), follow }
 	}
 	// 引用：只有一個 key，或另外帶 `run`（性質的 `holds` 裡讀第二組輸入，D361；能不能寫、值對不對由 bedrock 的形狀檢查報）。
 	if (Object.keys(value).length === 1 || (Object.keys(value).length === 2 && Object.hasOwn(value, 'run'))) {
@@ -255,6 +273,24 @@ export function walkNode(value: unknown, path: string, context: WalkContext, lis
 	if (Object.hasOwn(value, 'arg')) copy.arg = walkNode(value.arg, `${path}/arg`, context, list)
 	if (Array.isArray(value.args)) copy.args = value.args.map((item, index) => walkNode(item, `${path}/args/${index}`, context, list))
 	return copy
+}
+
+/** 公式型別沿用的名詞：`{ noun }`，和直接寫的 `record` 的欄位的 `{ noun }`（D498 (3)）。 */
+export function formulaTypeReferences(type: unknown, path: string, definition: string): readonly ExpressionReference[] {
+	if (isRecord(type) && Object.hasOwn(type, 'noun')) return typeof type.noun === 'string' ? [{ path: `${path}/noun`, kind: 'typeNoun', target: type.noun, definition }] : []
+	return nounFieldReferences(type, path).map(reference => ({ ...reference, kind: 'typeNoun' as const, definition }))
+}
+
+/** `follow` 的每一步是欄位 ID；記成引用，`via` 是走到這一步經過的欄位。 */
+function walkFollow(steps: readonly unknown[], path: string, context: WalkContext, start: readonly string[], from: Pick<ExpressionReference, 'list' | 'base'>): readonly unknown[] {
+	const via = [...start]
+	return steps.map((step, index) => {
+		const id = isUuidV7(step) ? step : undefined
+		if (id === undefined) idAt(context, step, `${path}/follow/${index}`, 'field', 'A field read along a ref or a record')
+		else context.references.push({ path: `${path}/follow/${index}`, kind: 'field', target: id, definition: context.definition, ...from, via: [...via] })
+		if (typeof step === 'string') via.push(step)
+		return id === undefined ? step : refName(context, 'field', id)
+	})
 }
 
 export function walkPredicate(value: unknown, path: string, context: WalkContext, list?: string): unknown {
@@ -389,8 +425,7 @@ export function expressionReferences(expression: unknown): readonly ExpressionRe
 	for (const definition of ruleDefinitions(expression)) {
 		const context: WalkContext = { definition: definition.id, references }
 		if (definition.formula) {
-			const type = definition.formula.type
-			if (isRecord(type) && Object.hasOwn(type, 'noun') && isUuidV7((type as Record<string, unknown>).noun)) references.push({ path: `${definition.path}/type/noun`, kind: 'typeNoun', target: (type as Readonly<{ noun: string }>).noun, definition: definition.id })
+			references.push(...formulaTypeReferences(definition.formula.type, `${definition.path}/type`, definition.id).filter(reference => isUuidV7(reference.target)))
 			walkNode(definition.formula.expression, `${definition.path}/expression`, context)
 		}
 		else walkPredicate(definition.predicate?.predicate, `${definition.path}/predicate`, context)
@@ -400,17 +435,14 @@ export function expressionReferences(expression: unknown): readonly ExpressionRe
 	return references
 }
 
-/** 公式直接寫的型別裡的元素（直接寫的 enum 的值，D358）：ID 和位置。 */
+/** 公式直接寫的型別裡的元素（D358）：enum 的值、`record` 的欄位，ID 和位置。 */
+export function inlineTypeElements(expression: unknown): readonly (NounTypeElement & Readonly<{ definition: string }>)[] {
+	return ruleDefinitions(expression).flatMap(definition => nounTypeElements(definition.formula?.type, `${definition.path}/type`).map(element => ({ ...element, definition: definition.id })))
+}
+
+/** {@link inlineTypeElements} 裡的 enum 值。 */
 export function inlineEnumValues(expression: unknown): readonly Readonly<{ id: string; value: string; path: string; definition: string }>[] {
-	const found: { id: string; value: string; path: string; definition: string }[] = []
-	for (const definition of ruleDefinitions(expression)) {
-		const type = definition.formula?.type as Record<string, unknown> | undefined
-		if (!isRecord(type) || type.type !== 'enum' || !Array.isArray(type.values)) continue
-		for (const [index, item] of type.values.entries()) {
-			if (isRecord(item) && isUuidV7(item.id) && typeof item.value === 'string') found.push({ id: item.id, value: item.value, path: `${definition.path}/type/values/${index}`, definition: definition.id })
-		}
-	}
-	return found
+	return inlineTypeElements(expression).flatMap(element => element.kind === 'enumValue' && element.value !== undefined ? [{ id: element.id, value: element.value, path: element.path, definition: element.definition }] : [])
 }
 
 /**
@@ -598,22 +630,20 @@ function validateEffects(list: unknown, at: string, issues: Diagnostic[]): numbe
 	return list.length
 }
 
-/** 公式的型別：純量型別（直接寫的 enum 的值是帶 ID 的元素），或 `{ noun: <名詞 ID>, optional? }`。 */
+/** 公式的型別：純量或 `record` 型別（直接寫的 enum 的值和 `record` 的欄位是帶 ID 的元素），或 `{ noun: <名詞 ID>, optional? }`。 */
 function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: (id: string, at: string) => void, scope: CheckScope): void {
 	if (isRecord(value) && Object.hasOwn(value, 'noun')) {
 		if (Object.keys(value).some(key => key !== 'noun' && key !== 'optional')) issues.push({ code: EXPRESSION_INVALID, path, message: 'A type taken from a noun is { noun: <noun ID> }, with optional: true when the formula may have no value (11 §2, D498).' })
 		else if (Object.hasOwn(value, 'optional') && value.optional !== true) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'optional'), message: 'optional is true, or left out when the value is always given (11 §2, D498).' })
-		else if (!isUuidV7(value.noun)) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of a scalar noun (D324).' })
+		else if (!isUuidV7(value.noun)) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of a scalar or record noun (D324).' })
 		return
 	}
 	if (isRecord(value) && value.type === 'list') {
-		issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'type'), message: 'A formula has a scalar type: boolean, integer, decimal, money, enum, duration, instant, text or set (11 §2).' })
+		issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'type'), message: 'A formula has a scalar type (boolean, integer, decimal, money, enum, duration, instant, text or set) or a record type, not a list (11 §2, D498).' })
 		return
 	}
 	for (const issue of validateNounType(value, path, scope)) issues.push({ ...issue, code: issue.code === NOUN_TYPE_INVALID ? EXPRESSION_INVALID : issue.code })
-	if (isRecord(value) && value.type === 'enum' && Array.isArray(value.values)) {
-		for (const [index, item] of value.values.entries()) if (isRecord(item) && isUuidV7(item.id)) claim(item.id, `${path}/values/${index}`)
-	}
+	for (const element of nounTypeElements(value, path)) claim(element.id, element.path)
 }
 
 /**
@@ -637,7 +667,7 @@ export function storedPredicateReferences(value: unknown, path: string, owner: s
 /** bedrock 的只檢查形狀的入口（引用已經換成 ID 衍生的名稱）；診斷換回 Rule 裡的位置。 */
 function shape(value: unknown, kind: 'expression' | 'predicate', path: string, issues: Diagnostic[]): void {
 	const result = checkExpressionShape(value, kind)
-	for (const diagnostic of result.diagnostics) issues.push({ code: EXPRESSION_INVALID, path: diagnostic.path.reduce<string>((pointer, segment) => jsonPointer(pointer, segment), path), message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` })
+	for (const diagnostic of result.diagnostics) issues.push({ code: EXPRESSION_INVALID, path: diagnostic.path.reduce<string>((pointer, segment) => jsonPointer(pointer, compiledNamesToIds(String(segment))), path), message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` })
 }
 
 /** 寫入時的正規化（D369）：一段運算式或 Predicate 裡的數值字面值轉成正規形式。給已經通過檢查的內容用。 */
@@ -658,10 +688,7 @@ export function normalizeExpressionLiterals(value: unknown): unknown {
 export function normalizeRuleExpression(expression: StoredRuleExpression): JsonObject {
 	const node = normalizeExpressionLiterals
 	const bound = (type: unknown): unknown => {
-		if (!isRecord(type) || Object.hasOwn(type, 'noun')) return type
-		const copy: Record<string, unknown> = { ...type }
-		for (const key of ['min', 'max']) if (typeof copy[key] === 'string' && NUMBER.test(copy[key] as string)) copy[key] = canonicalExpressionDecimal(copy[key] as string)
-		return copy
+		return !isRecord(type) || Object.hasOwn(type, 'noun') ? type : normalizeStoredNounType(type as unknown as StoredNounType)
 	}
 	const result: Record<string, unknown> = {}
 	if (expression.formulas) result.formulas = Object.fromEntries(Object.entries(expression.formulas).map(([id, formula]) => [id, { ...formula, type: bound(formula.type), expression: node(formula.expression) }]))

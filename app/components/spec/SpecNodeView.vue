@@ -645,6 +645,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :noun="view.noun"
           :referenced-by="view.referencedBy"
           :link-to="props.linkTo"
+          :noun-name="id => names.get(id)?.title"
         />
 
         <!-- Lifecycle：經過這裡的 Scenario，點一個標出它的路徑（D435 (5)） -->

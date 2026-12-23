@@ -48,11 +48,11 @@ const items = (cells: readonly Readonly<{ label: string; value: string; keypath:
 	const next = shown[at + MARK.length] ?? (index < cells.length - 1 ? t('spec.reading.example.and')[0] : end)
 	return { ...cell, lead: cjkGap(at > 0 ? shown[at - 1] : undefined, cell.value[0]), trail: cjkGap(cell.value.at(-1), next) }
 })
-/** 一格只說有沒有值時是 true（沒有）或 false（有），其他是 undefined（D498 (1)）：null，或決策表的 `{ absent }`。 */
-const absence = (value: unknown): boolean | undefined => value === null ? true : typeof value === 'object' && !Array.isArray(value) && typeof (value as Readonly<{ absent?: unknown }>).absent === 'boolean' ? (value as Readonly<{ absent: boolean }>).absent : undefined
+/** 一格只說有沒有值時是 true（沒有）或 false（有），其他是 undefined（D498 (1)）：null，或決策表的 `{ absent }`。例子列的物件是一筆 `record`，欄位可能就叫 `absent`。 */
+const absence = (value: unknown, cell: boolean): boolean | undefined => value === null ? true : cell && typeof value === 'object' && !Array.isArray(value) && typeof (value as Readonly<{ absent?: unknown }>).absent === 'boolean' ? (value as Readonly<{ absent: boolean }>).absent : undefined
 /** 有沒有值的格寫成「折抵金額沒有值」，不寫「折抵金額是沒有值」。 */
-const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string, end: string | undefined) => items(cells.map((cell) => {
-	const none = absence(cell.value)
+const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string, end: string | undefined, table: boolean) => items(cells.map((cell) => {
+	const none = absence(cell.value, table)
 	if (none !== undefined) return { label: cell.label, value: t(none ? 'spec.reading.example.cellNone' : 'spec.reading.example.cellSome'), keypath: 'spec.reading.example.cellAbsence' }
 	return { label: cell.label, value: format(cell.value), keypath: typeof cell.value === 'boolean' ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell' }
 }), end)
@@ -60,14 +60,14 @@ const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string
 const table = computed(() => {
 	if (props.example.kind !== 'table') return undefined
 	const sentence = props.example.when.length ? 'spec.reading.example.tableSentence' : 'spec.reading.example.tableAlways'
-	return { sentence, when: pairs(props.example.when, cellValue, charAfter(sentence, 'when')), then: pairs(props.example.then, cellValue, charAfter(sentence, 'then')), why: props.example.why }
+	return { sentence, when: pairs(props.example.when, cellValue, charAfter(sentence, 'when'), true), then: pairs(props.example.then, cellValue, charAfter(sentence, 'then'), true), why: props.example.why }
 })
 /** 決策表那一句的句型（有條件時「…時，…。」，沒有時「一律…。」）。 */
 const sentence = computed(() => table.value?.sentence ?? 'spec.reading.example.tableSentence')
 const values = computed(() => {
 	if (props.example.kind !== 'values') return undefined
 	const results = items(props.example.results.map(result => 'value' in result && result.value === null ? { label: result.label, value: t('spec.reading.example.cellNone'), keypath: 'spec.reading.example.cellAbsence' } : ({ label: result.label, value: resultValue(result), keypath: result.kind === 'predicate' && 'value' in result && typeof result.value === 'boolean' ? 'spec.reading.example.predicate' : 'spec.reading.example.cell' })), undefined)
-	return { ...props.example, inputs: pairs(props.example.inputs, inputValue, undefined), shown: results }
+	return { ...props.example, inputs: pairs(props.example.inputs, inputValue, undefined, false), shown: results }
 })
 const fragments = computed(() => props.example.kind === 'anchor' ? props.example.fragments : [])
 

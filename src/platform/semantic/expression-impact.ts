@@ -11,13 +11,13 @@ import { exampleInputTables, guardsOnPath, invariantRowScope, operationLifecycle
 import { worldOutputs } from './examples-columns'
 import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
-import { effectReferences, ruleEffects, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
+import { effectReferences, type ExpressionReference, formulaTypeReferences, ruleEffects, storedPredicateReferences, walkNode, walkPredicate, walkProperty } from './expression-format'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
-import { refReferences, setReferences } from './noun-type'
+import { typeReferences } from './noun-type'
 import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationOutcomes, operationReferences } from './operation'
 import { operationAnchoredRules, operationTestDependencies, operationUnderTest, type OperationLookup } from './operation-under-test'
 import { lifecycleTriggers } from './operation-lifecycle'
@@ -174,9 +174,8 @@ export function nounDependencies(world: ExpressionWorld, nounId: string): readon
 	const noun = world.noun(nounId)
 	if (!noun) return []
 	const found = new Set<string>()
-	for (const reference of setReferences(noun.data.type)) found.add(reference.target)
-	// ref 指到的 list 名詞（D467 (2)、D468 (3)）：它的型別（識別欄位）決定 ref 的值。
-	for (const reference of refReferences(noun.data.type)) found.add(reference.target)
+	// ref 指到的 list 名詞（D467 (2)、D468 (3)）的識別欄位決定 ref 的值；欄位沿用的名詞（`{ noun }`，D498 (3)）就是那個欄位的型別。
+	for (const reference of typeReferences(noun.data.type)) found.add(reference.target)
 	const definedBy = definedByOf(noun.data)
 	if (definedBy) found.add(definedBy.kind === 'output' ? worldOutputs(world).get(definedBy.target)?.table.id ?? definedBy.target : definedBy.target)
 	found.delete(nounId)
@@ -197,8 +196,8 @@ export function directDependencies(world: ExpressionWorld, definition: WorldDefi
 	const references: ExpressionReference[] = []
 	const context = { definition: definition.id, references }
 	if (definition.element.formula) {
-		const type = definition.element.formula.type
-		if (isRecord(type) && typeof (type as Record<string, unknown>).noun === 'string') references.push({ path: '', kind: 'typeNoun', target: (type as Readonly<{ noun: string }>).noun, definition: definition.id })
+		// 公式沿用的名詞，和直接寫的 `record` 的欄位沿用的（D498 (3)）。
+		references.push(...formulaTypeReferences(definition.element.formula.type, '', definition.id))
 		walkNode(definition.element.formula.expression, '', context)
 	}
 	else walkPredicate(definition.element.predicate?.predicate, '', context)
@@ -384,13 +383,13 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 }
 
 /**
- * 範例資料沿 ref、`set.of` 受影響（見檔頭「範例資料」）：從值的語意改變的名詞出發，沿「持有 ref 或集合的名詞 → 它指到的名詞」的反向走，走到的名詞（不含出發的名詞，
+ * 範例資料沿 ref、`set.of`、欄位沿用的名詞受影響（見檔頭「範例資料」）：從值的語意改變的名詞出發，沿「持有 ref、集合或沿用它的欄位的名詞 → 它指到的名詞」的反向走，走到的名詞（不含出發的名詞，
  * 它們的範例資料照 D147 直接受影響）的範例資料。
  */
 function fixtureDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, seeds: ReadonlyMap<string, string>): readonly ExpressionDependent[] {
 	const holders = new Map<string, string[]>()
 	for (const noun of world.nouns()) {
-		for (const reference of [...setReferences(noun.data.type), ...refReferences(noun.data.type)]) {
+		for (const reference of typeReferences(noun.data.type)) {
 			if (reference.target !== noun.id) holders.set(reference.target, [...(holders.get(reference.target) ?? []), noun.id])
 		}
 	}

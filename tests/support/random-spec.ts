@@ -1,5 +1,5 @@
 /* eslint-disable */
-// 隨機的規格內容（只給對照用）：名詞、公式、Predicate、性質、決策表、Lifecycle、操作、例子表，互相引用，也有不合法和已刪除的。同一個種子得到同樣的內容。寫得很密、沒有型別，因為只
+// 隨機的規格內容（只給對照用）：名詞（包括 `record`）、公式、Predicate、性質、決策表、Lifecycle、操作、例子表，互相引用，也有不合法和已刪除的。同一個種子得到同樣的內容。寫得很密、沒有型別，因為只
 // 拿來產生資料；要看的是用它的測試。`generate` 產生一份，`mutate` 改一處。
 export type R = { kind: string; id: string; deleted: boolean; data: any; file: string }
 export function rng(seed: number) { let a = seed >>> 0; const next = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -25,11 +25,23 @@ export function generate(r: Rng): R[] {
 	type En = { id: string; values: string[] }
 	const enums: En[] = []; for (let i = 0; i < 1 + r.n(2); i++) { const values = Array.from({ length: 2 + r.n(2) }, (_, k) => ({ id: uid(), value: `v${k}` })); enums.push({ id: noun('e', { type: 'enum', values }), values: values.map(v => v.id) }) }
 	const sets = r.chance(.6) ? [{ of: enums[0]!, id: noun('s', { type: 'set', of: enums[0]!.id }) }] : []
-	type Li = { id: string; ints: string[]; bools: string[]; ref?: { field: string; to: Li } }
+	// `record`（D498 (3)）：裡面的一筆可以不給，欄位直接寫或沿用另一個名詞的型別；讀裡面、問有沒有、整筆比較、整筆算出來和整筆設成新的值都有。
+	type Rec = { id: string; status: string; body: string; code: string; opt: string }
+	const recs: Rec[] = []
+	const small = (max: number, extra: any = {}) => ({ type: 'integer', min: '0', max: String(max), ...extra })
+	if (r.chance(.6)) {
+		const [status, body, code, opt] = [uid(), uid(), uid(), uid()] as const
+		const inner = { type: 'record', fields: [{ id: code, key: 'code', type: r.chance(.3) ? { noun: ints[0] } : small(4) }, { id: opt, key: 'opt', type: small(3, { optional: true }) }] }
+		const shared = r.chance(.5) ? noun('rp', inner) : undefined
+		recs.push({ id: noun('rc', { type: 'record', fields: [{ id: status, key: 'status', type: small(5) }, { id: body, key: 'body', type: shared ? { noun: shared, optional: true } : { ...inner, optional: true } }] }), status, body, code, opt })
+	}
+	const recForms: { id: string; of: Rec }[] = []
+	type Li = { id: string; place?: string[]; ints: string[]; bools: string[]; ref?: { field: string; to: Li } }
 	const lists: Li[] = []
 	if (r.chance(.7)) {
 		const code = uid(); const w = uid(); const on = uid()
-		const base: Li = { id: noun('l', { type: 'list', maxItems: 2, identity: code, fields: [{ id: code, key: 'code', type: { type: 'integer', min: '0', max: '5' } }, { id: w, key: 'w', type: { type: 'integer', min: '0', max: '5' } }, { id: on, key: 'on', type: { type: 'boolean' } }] }), ints: [w, code], bools: [on] }
+		const at = r.chance(.4) ? [uid(), uid()] : undefined
+		const base: Li = { ...(at ? { place: at } : {}), id: noun('l', { type: 'list', maxItems: 2, identity: code, fields: [{ id: code, key: 'code', type: { type: 'integer', min: '0', max: '5' } }, { id: w, key: 'w', type: { type: 'integer', min: '0', max: '5' } }, { id: on, key: 'on', type: { type: 'boolean' } }, ...(at ? [{ id: at[0], key: 'at', type: { type: 'record', fields: [{ id: at[1], key: 'x', type: small(3) }] } }] : [])] }), ints: [w, code], bools: [on] }
 		lists.push(base)
 		if (r.chance(.6)) { const ref = uid(); const q = uid(); lists.push({ id: noun('m', { type: 'list', maxItems: 2, fields: [{ id: ref, key: 'app', type: { type: 'ref', list: base.id } }, { id: q, key: 'q', type: { type: 'integer', min: '0', max: '4' } }] }), ints: [q], bools: [], ref: { field: ref, to: base } }) }
 	}
@@ -49,8 +61,12 @@ export function generate(r: Rng): R[] {
 	const forms: { id: string }[] = []; const preds: string[] = []
 	const outInts: string[] = []; const outBools: string[] = []; const outEnums: { id: string; of: En }[] = []
 	const compIdx: string[] = []; const compBool: string[] = []
-	const intLeaf = (): any => { const o = r.n(10); if (o < 2 && opts.length) return r.chance(.5) ? { noun: opts[0] } : { op: 'coalesce', args: [{ noun: opts[0] }, int(r.n(3))] }; if (o < 5) return { noun: r.pick([...ints, ...compIdx]) }; if (o < 7 && forms.length) return { formula: r.pick(forms).id }; if (o < 8 && outInts.length) return { output: r.pick(outInts) }; return int(r.n(5)) }
-	const rowInt = (l: Li): any => l.ref && r.chance(.5) ? { field: l.ref.field, follow: [r.pick(l.ref.to.ints)] } : r.chance(.8) ? { field: r.pick(l.ints) } : int(r.n(4))
+	const recSource = (rec: Rec): any => { const own = recForms.filter(form => form.of === rec); return own.length && r.chance(.4) ? { formula: r.pick(own).id } : { noun: rec.id } }
+	const recLeaf = (): any => { const rec = r.pick(recs); const from = recSource(rec); const o = r.n(4); return o < 2 ? { ...from, follow: [rec.status] } : o < 3 ? { op: 'if', condition: { op: 'isPresent', args: [{ ...from, follow: [rec.body] }] }, then: { ...from, follow: [rec.body, rec.code] }, else: int(r.n(3)) } : { ...from, follow: [rec.body, r.pick([rec.code, rec.opt])] } }
+	const recEx = (d: number): any => { const rec = recs[0]!; if (r.chance(.25)) return recSource(rec); const body = { record: { [rec.code]: intEx(d - 1), ...(r.chance(.5) ? { [rec.opt]: intEx(0) } : {}) } }
+		return { record: { [rec.status]: intEx(d - 1), ...(r.chance(.7) ? { [rec.body]: r.chance(.4) ? { op: 'if', condition: pred(0), then: body, else: { ...recSource(rec), follow: [rec.body] } } : body } : {}) } } }
+	const intLeaf = (): any => { if (recs.length && r.chance(.2)) return recLeaf(); const o = r.n(10); if (o < 2 && opts.length) return r.chance(.5) ? { noun: opts[0] } : { op: 'coalesce', args: [{ noun: opts[0] }, int(r.n(3))] }; if (o < 5) return { noun: r.pick([...ints, ...compIdx]) }; if (o < 7 && forms.length) return { formula: r.pick(forms).id }; if (o < 8 && outInts.length) return { output: r.pick(outInts) }; return int(r.n(5)) }
+	const rowInt = (l: Li): any => l.place && r.chance(.3) ? { field: l.place[0], follow: [l.place[1]] } : l.ref && r.chance(.5) ? { field: l.ref.field, follow: [r.pick(l.ref.to.ints)] } : r.chance(.8) ? { field: r.pick(l.ints) } : int(r.n(4))
 	const rowPred = (l: Li): any => l.bools.length && r.chance(.3) ? { op: 'eq', args: [{ field: r.pick(l.bools) }, bool(true)] } : { op: r.pick(['lte', 'gt', 'eq']), args: [rowInt(l), r.chance(.3) ? { noun: r.pick(ints) } : int(r.n(5))] }
 	const intEx = (d: number): any => { if (d <= 0 || r.chance(.35)) return intLeaf(); const o = r.n(12)
 		if (o < 6) return { op: r.pick(['add', 'sub', 'add', 'mul']), args: [intEx(d - 1), intEx(d - 1)] }
@@ -60,7 +76,7 @@ export function generate(r: Rng): R[] {
 		return intLeaf() }
 	const enumLeaf = (): [any, En] => { if (outEnums.length && r.chance(.3)) { const o = r.pick(outEnums); return [{ output: o.id }, o.of] } const e = r.pick(enums); return [{ noun: e.id }, e] }
 	const stateP = (): any => { const l = r.pick(lcs); const m = r.pick(l.machines); return { state: { lifecycleId: l.id, ...(m.member ? { member: m.member } : {}) }, in: r.chance(.6) ? [r.pick(m.states)] : [...new Set([r.pick(m.states), r.pick(m.states)])] } }
-	const pred = (d: number): any => { const o = r.n(16)
+	const pred = (d: number): any => { if (recs.length && r.chance(.12)) { const rec = recs[0]!; return r.chance(.5) ? { op: 'isPresent', args: [{ ...recSource(rec), follow: [rec.body] }] } : { op: r.pick(['eq', 'neq']), args: [{ noun: rec.id }, d > 0 ? recEx(d - 1) : recSource(rec)] } } const o = r.n(16)
 		if (d > 0 && o < 4) return { op: r.pick(['all', 'any']), args: [pred(d - 1), pred(d - 1)] }
 		if (d > 0 && o < 5) return { op: 'not', args: [pred(d - 1)] }
 		if (o < 6 && opts.length && r.chance(.3)) return { op: 'isPresent', args: [{ noun: opts[0] }] }
@@ -93,6 +109,7 @@ export function generate(r: Rng): R[] {
 		const val = () => kind === 0 ? r.chance(.5) : kind === 1 ? r.pick(e.values) : String(r.n(4))
 		rule({ decisionTable: { id: uid(), key: `t${nk++}`, inputs: cols.map(c => ({ id: c.id, source: c.s })), outputs: [{ id: out0, key: 'o', type }], hitPolicy: r.pick(['first', 'first', 'unique']), rules: tableRows(cols, () => ({ [out0]: val() })) } })
 		if (kind === 0) { outBools.push(out0); if (r.chance(.4)) compBool.push(noun('cb', { type: 'boolean' }, { definedBy: { output: out0 } })) } else if (kind === 1) outEnums.push({ id: out0, of: e }); else outInts.push(out0) }
+	if (recs.length) for (let i = 0; i < r.n(3); i++) { const id = uid(); rule({ expression: { formulas: { [id]: { key: `rf${nk++}`, type: { noun: recs[0]!.id }, expression: recEx(1) } } } }); recForms.push({ id, of: recs[0]! }) }
 	for (let i = 0; i < 4 + r.n(5); i++) {
 		const o = r.n(8)
 		if (o < 3) { const f = formula(); const p = r.chance(.3) ? predicate() : undefined; rule({ expression: { formulas: f.el, ...(p ? { predicates: p.el } : {}) } }); forms.push({ id: f.id }); if (p) preds.push(p.id); if (r.chance(.25)) { const el: any = Object.values(f.el)[0]; if (el.type.type) compIdx.push(noun('ci', el.type, { definedBy: { formula: f.id } })) } }
@@ -101,7 +118,7 @@ export function generate(r: Rng): R[] {
 		else { const id = uid(); const target = r.pick(ints); const l = lists[0]; rule({ expression: { properties: { [id]: { key: 'prop', ...(r.chance(.6) ? { assume: pred(1) } : {}), ...(r.chance(.5) ? { followUp: l && r.chance(.4) ? { [l.id]: { op: 'map', set: { [l.ints[0]!]: { op: 'add', args: [{ field: l.ints[0]! }, int(1)] } } } } : { [target]: intEx(1) }, holds: { op: 'lte', args: [{ noun: target }, { noun: target, run: 'followUp' }] } } : { holds: pred(1) }) } } } }) }
 	}
 	for (let i = 0; i < 1 + r.n(2); i++) {
-		const outs = Array.from({ length: 2 + r.n(3) }, () => uid()); const changes = [r.pick(ints), ...(lists.length && r.chance(.5) ? [lists[0]!.id] : []), ...(r.chance(.3) ? [enums[0]!.id] : [])]
+		const outs = Array.from({ length: 2 + r.n(3) }, () => uid()); const changes = [r.pick(ints), ...(lists.length && r.chance(.5) ? [lists[0]!.id] : []), ...(r.chance(.3) ? [enums[0]!.id] : []), ...(recs.length && r.chance(.5) ? [recs[0]!.id] : [])]
 		const oid = uid()
 		const events = (self: number) => { if (!lcs.length || r.chance(.5)) return {}; const l = r.pick(lcs); return { events: Array.from({ length: 1 + r.n(2) }, () => { const w = outs[r.n(outs.length)]!; return { lifecycleId: l.id, event: r.pick(l.events), ...(r.chance(.7) && w !== outs[self] ? { whenUnavailable: w } : {}) } }), ...(r.chance(.15) ? { creates: l.id } : {}) } }
 		const two = r.chance(.3)
@@ -111,7 +128,7 @@ export function generate(r: Rng): R[] {
 		if (r.chance(.45)) { const cols = sources(true).map(s => ({ ...s, id: uid() })); const oc = uid(); const outc = uid(); const extra = r.chance(.5) ? uid() : undefined; const withOp = ops.length > 1 && r.chance(.6); const targets = withOp ? ops : [op]
 			const rules: any[] = []; for (const t of targets) for (const row of tableRows(cols, () => ({ [outc]: r.pick(t.outcomes), ...(extra ? { [extra]: r.chance(.5) } : {}) }))) rules.push({ ...row, key: `${row.key}x${rules.length}`, when: { ...(row.when ?? {}), ...(withOp ? { [oc]: t.id } : {}) } })
 			rule({ anchors: targets.map(t => ({ operationId: t.id, kind: 'condition' })), decisionTable: { id: uid(), key: `ot${nk++}`, inputs: [...(withOp ? [{ id: oc, source: { operation: true } }] : []), ...cols.map(c => ({ id: c.id, source: c.s }))], outputs: [{ id: outc, key: 'res', type: { outcome: true } }, ...(extra ? [{ id: extra, key: 'ex', type: { type: 'boolean' } }] : [])], hitPolicy: 'first', rules } }); if (extra) { outBools.push(extra); if (r.chance(.5)) compBool.push(noun('cx', { type: 'boolean' }, { definedBy: { output: extra } })) } }
-		for (let k = 0; k < 1 + r.n(3); k++) { const oc = r.chance(.8) ? outs[0]! : r.pick(outs); const n0 = op.changes[0]!; const set: any = { [n0]: intEx(1) }; if (op.changes.includes(lists[0]?.id ?? '-') && r.chance(.6)) set[lists[0]!.id] = { op: 'map', set: { [lists[0]!.ints[0]!]: r.chance(.5) ? { op: 'add', args: [{ field: lists[0]!.ints[0]! }, int(r.n(2))] } : intLeaf() } }; if (op.changes.includes(enums[0]!.id) && r.chance(.7)) set[enums[0]!.id] = { literal: { type: 'enum', value: r.pick(enums[0]!.values) } }
+		for (let k = 0; k < 1 + r.n(3); k++) { const oc = r.chance(.8) ? outs[0]! : r.pick(outs); const n0 = op.changes[0]!; const set: any = { [n0]: intEx(1) }; if (op.changes.includes(lists[0]?.id ?? '-') && r.chance(.6)) set[lists[0]!.id] = { op: 'map', set: { [lists[0]!.ints[0]!]: r.chance(.5) ? { op: 'add', args: [{ field: lists[0]!.ints[0]! }, int(r.n(2))] } : intLeaf() } }; if (recs.length && op.changes.includes(recs[0]!.id) && r.chance(.8)) set[recs[0]!.id] = recEx(1); if (op.changes.includes(enums[0]!.id) && r.chance(.7)) set[enums[0]!.id] = { literal: { type: 'enum', value: r.pick(enums[0]!.values) } }
 			rule({ anchors: [{ operationId: oid, kind: 'effect', outcome: oc }], expression: { effects: [{ outcome: oc, set }] } }) }
 		for (let k = 0; k < 1 + r.n(2); k++) { const p = predicate(); rule({ anchors: [{ operationId: oid, kind: 'invariant', outcome: r.chance(.8) ? outs[0] : r.pick(outs), predicate: preds.length && r.chance(.3) ? r.pick(preds) : p.id }], expression: { predicates: p.el } }) }
 	}

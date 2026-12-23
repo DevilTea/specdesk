@@ -1,5 +1,5 @@
 import { defineDecisionTable, generateDecisionTableMutants, type DecisionTableMutant } from 'bedrock/decision'
-import { evaluateExpression, type ExpressionMutant, type ExpressionMutantVector } from 'bedrock/expression'
+import { evaluateExpression, type ExpressionExpectedValue, type ExpressionMutant, type ExpressionMutantVector, type ExpressionOutputValue } from 'bedrock/expression'
 
 import { isRecord, jsonPointer } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
@@ -248,8 +248,8 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 				// 預期值用原本的定義算出來的值（列和它一致），不經過例子表的寫法。
 				const evaluated = evaluateExpression(handle, inputs as never, { formulas, predicates })
 				if (!evaluated.success) continue
-				const vector: { inputs: ExpressionMutantVector['inputs']; formulas: Record<string, string | boolean | readonly string[] | null>; predicates: Record<string, boolean> } = { inputs: inputs as never, formulas: {}, predicates: {} }
-				for (const [formula, item] of Object.entries(evaluated.formulas)) if (item.status === 'value') vector.formulas[formula] = item.value.type === 'absent' ? null : item.value.type === 'set' ? item.value.values : item.value.value
+				const vector: { inputs: ExpressionMutantVector['inputs']; formulas: Record<string, ExpressionExpectedValue | null>; predicates: Record<string, boolean> } = { inputs: inputs as never, formulas: {}, predicates: {} }
+				for (const [formula, item] of Object.entries(evaluated.formulas)) if (item.status === 'value') vector.formulas[formula] = expectedOf(item.value)
 				for (const [predicate, item] of Object.entries(evaluated.predicates)) if (item.status === 'value') vector.predicates[predicate] = item.value
 				if (Object.keys(vector.formulas).length + Object.keys(vector.predicates).length > 0) vectors.push(vector)
 			}
@@ -312,6 +312,13 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 	}
 
 	return { rule: ruleId, status: truncated || counts.unknown > 0 ? 'incomplete' : 'complete', counts, truncated, findings }
+}
+
+/** 公式算出的值寫成測試向量的預期值：沒有值是 null，`record`（D498 (3)）是物件，沒有值的欄位省略。 */
+function expectedOf(value: ExpressionOutputValue): ExpressionExpectedValue | null {
+	if (value.type === 'absent') return null
+	if (value.type === 'record') return Object.fromEntries(Object.entries(value.fields).flatMap(([field, item]) => item.type === 'absent' ? [] : [[field, expectedOf(item)!]]))
+	return value.type === 'set' ? value.values : value.value
 }
 
 function expressionFinding(world: ExpressionWorld, ruleId: string, file: string, mutant: ExpressionMutant, place: ReturnType<ReturnType<typeof compileDefinitions>['locate']>, inputs: SuggestedExampleRow['values'], name: (id: string) => string): SpecMutationFinding {

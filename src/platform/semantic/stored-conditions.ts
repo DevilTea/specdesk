@@ -16,4 +16,27 @@ export const anyOf = (parts: readonly unknown[]): unknown => {
 }
 export const notOf = (part: unknown): unknown => part === TRUE ? FALSE : part === FALSE ? TRUE : isRecord(part) && part.op === 'not' && Array.isArray(part.args) ? part.args[0] : { op: 'not', args: [part] }
 
+/** 讀一筆 `record` 的運算式（不是 `if`、`coalesce`）的一個欄位（D498 (3)）：直接組的取那個欄位的運算式，省略的是沒有值；其他沿它讀進去。 */
+export const readField = (value: unknown, field: string): unknown => {
+	if (!isRecord(value) || value.absent === true) return ABSENT
+	if (isRecord(value.record)) return value.record[field] ?? ABSENT
+	return { ...value, follow: [...(Array.isArray(value.follow) ? value.follow : []), field] }
+}
+const ABSENT = Object.freeze({ absent: true })
+
+/** 一筆 `record` 的運算式選到的每一筆（`if` 的兩支、`coalesce` 的每一個），和選到它的條件（照求值的順序）。 */
+export function recordChoices(value: unknown, conditions: readonly unknown[] = []): readonly Readonly<{ conditions: readonly unknown[]; value: unknown }>[] {
+	if (isRecord(value) && value.op === 'if') return [...recordChoices(value.then, [...conditions, value.condition]), ...recordChoices(value.else, [...conditions, notOf(value.condition)])]
+	if (!isRecord(value) || value.op !== 'coalesce' || !Array.isArray(value.args)) return [{ conditions, value }]
+	const found: Readonly<{ conditions: readonly unknown[]; value: unknown }>[] = []
+	let before = conditions
+	for (const [index, item] of (value.args as readonly unknown[]).entries()) {
+		const given = isPresent(item)
+		// 最後一個沒有值時就是整個沒有值，不必再分。
+		found.push(...recordChoices(item, index === (value.args as readonly unknown[]).length - 1 ? before : [...before, given]))
+		before = [...before, notOf(given)]
+	}
+	return found
+}
+
 export const isPresent = (node: unknown): unknown => ({ op: 'isPresent', args: [node] })

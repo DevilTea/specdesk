@@ -2,7 +2,7 @@ import { canonicalExpressionDecimal, parseExpressionDuration, parseExpressionIns
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
-import type { StoredNounType, StoredScalarType } from './noun-type'
+import type { StoredFieldType, StoredNounType, StoredScalarType, StoredValueType } from './noun-type'
 
 /**
  * 由定義算出的名詞和定義之間的依賴（建模擴充第 2 步；11 §2「由定義算出的名詞」〔共識：D468、D485〕、§8、21 §5「建模擴充的邊」〔共識：D468〕）。
@@ -72,18 +72,24 @@ function bound(type: Readonly<{ type: string }>, value: unknown): string | undef
 }
 
 /** 型別裡決定值的部分（D485）：enum 值只比 ID 和傳輸值（`title` 是說明文字），順序不算；`scale` 沒寫是 0。 */
-function typeKey(type: StoredScalarType): string {
+function typeKey(type: StoredValueType): string {
+	return canonicalJson(typeParts(type))
+}
+
+/** 欄位（`record` 的，D498 (3)）比 ID、`key` 和型別，順序不算：同一個欄位 ID 才是同一個欄位，和 enum 值相同。 */
+function typeParts(type: StoredFieldType): Readonly<Record<string, unknown>> {
 	const record = type as Readonly<Record<string, unknown>>
 	const out: Record<string, unknown> = { type: type.type }
 	if (type.type === 'enum') out.values = [...type.values].map(item => [item.id, item.value]).sort((a, b) => a[0]!.localeCompare(b[0]!))
+	if (type.type === 'record') out.fields = Object.fromEntries(type.fields.map(field => [field.id, { key: field.key, type: typeParts(field.type) }]))
 	if (type.type === 'decimal' || type.type === 'money' || type.type === 'duration') out.scale = typeof record.scale === 'number' ? record.scale : 0
 	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'of', 'optional'] as const) if (record[key] !== undefined) out[key] = record[key]
 	for (const key of ['min', 'max'] as const) if (record[key] !== undefined) out[key] = bound(type, record[key])
-	return canonicalJson(out)
+	return out
 }
 
 /** 名詞的型別和定義的型別是否完全相同（D485）。名詞沒有型別、或是 list 時是 false。 */
-export function sameDefinedType(noun: StoredNounType | undefined, definition: StoredScalarType): boolean {
+export function sameDefinedType(noun: StoredNounType | undefined, definition: StoredValueType): boolean {
 	return noun !== undefined && noun.type !== 'list' && typeKey(noun) === typeKey(definition)
 }
 
@@ -91,6 +97,7 @@ export function sameDefinedType(noun: StoredNounType | undefined, definition: St
 export function describeStoredType(type: StoredNounType | StoredScalarType | undefined): string {
 	if (!type) return 'no type'
 	if (type.type === 'list') return 'a list'
+	if (type.type === 'record') return `${type.optional ? 'optional ' : ''}record { ${type.fields.map(field => `${field.key}: ${field.type.type === 'ref' ? 'ref' : describeStoredType(field.type)}`).join('; ')} }`
 	const record = type as Readonly<Record<string, unknown>>
 	const parts: string[] = []
 	if (typeof record.scale === 'number') parts.push(`scale ${record.scale}`)

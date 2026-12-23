@@ -9,7 +9,7 @@ import { nounElementNames, nounTypeLayout } from '../../utils/spec-structured'
 import { RELATION_KIND_ICONS, relationNodeKind } from '../../utils/spec-view'
 
 /**
- * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單的欄位、enum 的值、文字的樣式的說明和例子（D497）、交接時給下游的
+ * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單和 `record` 的欄位、enum 的值、文字的樣式的說明和例子（D497）、交接時給下游的
  * JSON Schema，以及引用它的節點（決策表的欄、例子表、公式和 Predicate…）和用到的是哪個欄位或哪個值。沒有型別的名詞只有「被誰引用」。
  */
 const props = defineProps<{
@@ -18,9 +18,11 @@ const props = defineProps<{
 	noun?: SemanticNodeSourceView['noun']
 	referencedBy?: SemanticNodeSourceView['referencedBy']
 	linkTo: (id: string) => RouteLocationRaw
+	/** 欄位沿用的名詞的名稱（型別裡是 ID）；查不到時照寫 ID。 */
+	nounName?: (id: string) => string | undefined
 }>()
 const { t, te } = useI18n()
-const layout = computed(() => nounTypeLayout(props.type, props.noun?.jsonSchema))
+const layout = computed(() => nounTypeLayout(props.type, props.noun?.jsonSchema, props.nounName))
 const elements = computed(() => nounElementNames(layout.value))
 const schema = computed(() => props.noun?.jsonSchema === undefined ? '' : JSON.stringify(props.noun.jsonSchema, null, 2))
 const usedIn = (relation: string): string => {
@@ -130,7 +132,7 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
         data-spec-noun-fields
       >
         <h5 class="text-xs font-medium text-muted">
-          {{ t('spec.noun.fields') }}
+          {{ t(layout.kind === 'list' ? 'spec.noun.fields' : 'spec.noun.recordFields') }}
         </h5>
         <ul class="divide-y divide-default rounded-lg border border-default text-sm">
           <li

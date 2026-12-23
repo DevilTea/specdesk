@@ -19,6 +19,7 @@ import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, Expres
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { followSteps } from './lists'
+import { alwaysAbsent, notLowered } from './records'
 import { isNumericType } from './time'
 
 export interface DerivedProperty {
@@ -48,15 +49,6 @@ const ONE: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 const ALWAYS: ExpressionPredicate = { op: 'eq', args: [ONE, ONE] }
 
 const NEVER: ExpressionPredicate = { op: 'not', args: [ALWAYS] }
-
-/** 一定沒有值的寫法（D498 (1)）：`{ absent: true }`，和每一支、每一個都是它的 `if`、`coalesce`。 */
-function alwaysAbsent(node: ExpressionNode): boolean {
-	if ('absent' in node)
-		return true
-	if (!('op' in node))
-		return false
-	return node.op === 'if' ? alwaysAbsent(node.then) && alwaysAbsent(node.else) : node.op === 'coalesce' && node.args.every(alwaysAbsent)
-}
 
 const FIRST: Mode = { second: false }
 const SECOND: Mode = { second: true }
@@ -127,14 +119,24 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 					unsupported.add(owner)
 				}
 			}
-			if (!mode.set || !Object.hasOwn(mode.set, value.field))
+			// 沿著被改的 ref 讀的留著原本的：整個性質已經標成證不了，換成 ref 的新值會連型別都不對。
+			if (value.follow || !mode.set || !Object.hasOwn(mode.set, value.field))
 				return value
 			inlined.add(owner)
 			const set = mode.set[value.field]!
 			// 一定沒有值的運算式沒有型別，不能放進比較裡；另一支留著原本的欄位，型別就和原本相同。
 			return alwaysAbsent(set) ? { op: 'if', condition: NEVER, then: value, else: set } : set
 		}
+		if ('record' in value)
+			return notLowered()
 		switch (value.op) {
+			case 'checked':
+				return {
+					...value,
+					...(value.evaluated ? { evaluated: value.evaluated.map(item => node(item, mode)) } : {}),
+					...(value.needs ? { needs: value.needs.map(item => node(item, mode)) } : {}),
+					arg: node(value.arg, mode),
+				}
 			case 'add':
 			case 'sub':
 			case 'mul':

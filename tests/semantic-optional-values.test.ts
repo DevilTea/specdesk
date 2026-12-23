@@ -14,7 +14,7 @@ import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/c
 import { evaluateInIndex, listNames } from '../src/platform/semantic/expression-reads'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
 import { clearNameCache } from '../src/platform/semantic/names'
-import { fieldScalarType, NOUN_TYPE_INVALID, validateNounType } from '../src/platform/semantic/noun-type'
+import { fieldValueType, NOUN_TYPE_INVALID, validateNounType } from '../src/platform/semantic/noun-type'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { ruleSpecMutation } from '../src/platform/semantic/spec-mutation'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
@@ -102,8 +102,8 @@ describe('optional types (acceptance 1, 2, 7; D498 (1), D472, D485)', () => {
 		expect(validateNounType({ type: 'list', fields, identity: id(1) })).toEqual([])
 		// ref 的值照對方識別欄位的型別，可不可以不給照 ref 自己的。
 		const target = { type: { type: 'list' as const, identity: id(1), fields: [{ id: id(1), key: 'a', type: { type: 'text' as const } }] } }
-		expect(fieldScalarType({ type: 'ref', list: id(8), optional: true }, () => target)).toEqual({ type: 'text', optional: true })
-		expect(fieldScalarType({ type: 'ref', list: id(8) }, () => target)).toEqual({ type: 'text' })
+		expect(fieldValueType({ type: 'ref', list: id(8), optional: true }, () => target)).toEqual({ type: 'text', optional: true })
+		expect(fieldValueType({ type: 'ref', list: id(8) }, () => target)).toEqual({ type: 'text' })
 		expect(storage({ type: 'list', fields, optional: true })).toEqual([[NOUN_TYPE_INVALID, '/type/optional']])
 		expect(storage({ type: 'list', fields: [{ ...fields[0]!, type: { type: 'text', optional: true } }], identity: id(1) })).toEqual([[NOUN_TYPE_INVALID, '/type/identity']])
 	})

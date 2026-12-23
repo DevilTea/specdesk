@@ -7,10 +7,10 @@ import type { ClaimTarget, ExpressionClaim, ExpressionProofIncompleteReason, Exp
 import type { Cell, Row, Sample, Slot, Space } from './samples'
 import type { ExpressionDiagnostic, ExpressionInputs } from './types'
 import { diagnostic, getCompiled } from './definition'
-import { originalInputs, originalName } from './own-reads'
+import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
 import { askedOwn, checkClaim, claimNouns, proveExpression, readClaim } from './proof'
-import { anchor, generator, inputsOf, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
+import { anchor, generator, inputsOf, nested, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
 import { NUMBER } from './shape'
 
 /** 抽樣的設定。 */
@@ -96,7 +96,9 @@ function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean,
 		current = candidate
 		return true
 	}
-	const shrinkCell = (slot: Slot, cell: Cell, put: (value: Cell) => Sample): boolean => {
+	const shrinkCell = (slot: Slot, cell: Cell, change: (value: Cell) => Sample): boolean => {
+		// 外層的 `record` 換成沒有給時，裡面的也跟著沒有值。
+		const put = (value: Cell): Sample => value === null ? nested(space, change(value)) : change(value)
 		if (cell === null)
 			return false
 		if (slot.optional && attempt(put(null)))
@@ -274,16 +276,21 @@ function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression
 	return { status: 'passed', counts }
 }
 
-/** 改寫出來的定義（own-reads.ts）上的反例換回作者寫的：拿掉多出來的名詞，複本的名稱換回原本的。 */
+/** 改寫出來的定義（own-reads.ts）上的結果換回作者寫的：拿掉多出來的名詞，診斷指到原本的定義。 */
 function withoutCopies<T extends ExpressionSampleResult | ExpressionCheckResult>(result: T): T {
-	if (result.status !== 'counterexample')
-		return result
-	const { followUp, diagnostic: found } = result
+	if (result.status === 'counterexample') {
+		const { followUp, diagnostic: found } = result
+		return {
+			...result,
+			inputs: originalInputs(result.inputs),
+			...(followUp ? { followUp: originalInputs(followUp) } : {}),
+			...(found ? { diagnostic: originalDiagnostic(found) } : {}),
+		}
+	}
 	return {
 		...result,
-		inputs: originalInputs(result.inputs),
-		...(followUp ? { followUp: originalInputs(followUp) } : {}),
-		...(found ? { diagnostic: { ...found, path: found.path.map(item => typeof item === 'string' ? originalName(item) : item) } } : {}),
+		...('diagnostics' in result ? { diagnostics: result.diagnostics.map(originalDiagnostic) } : {}),
+		...('proof' in result && result.proof ? { proof: { ...result.proof, diagnostics: result.proof.diagnostics.map(originalDiagnostic) } } : {}),
 	}
 }
 

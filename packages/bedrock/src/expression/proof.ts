@@ -22,7 +22,7 @@ import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { encodeExpression, Unsupported } from './linear'
-import { originalInputs, ownReads } from './own-reads'
+import { originalDiagnostic, originalInputs, ownReads } from './own-reads'
 import { shortestText } from './pattern'
 import { AUDIT_FAILED, auditProof } from './proof-audit'
 import { rangesOf } from './ranges'
@@ -35,7 +35,7 @@ import { numericBound, shownNumber, timeOf } from './time'
  * - `defined`：這個公式或 Predicate 的求值不會因為除以 0、讀到沒有的值或超出宣告的範圍而失敗。
  * - `given`：這個公式、Predicate 或性質（前提、`followUp` 和 `holds`）的求值不會讀到沒有的值（D498 (1)）。證明證的是更強的「求值不會失敗」；因為別的
  *   原因失敗時證不出來，由抽樣找。`own` 是只問它自己直接讀到的：它引用的公式和 Predicate 讀到沒有的值時當成有值（own-reads.ts）；不寫時停在求值先
- *   遇到的那一個，可能在引用的定義裡。
+ *   遇到的那一個，可能在引用的定義裡。內部用：`own` 是公式的名稱時，那幾個公式也算它自己的。
  * - `property`：定義裡的這個性質成立（D361）：前提成立、第二組輸入在名詞的範圍裡、`holds` 求得出值時，`holds` 一定成立。
  *   前提寫在性質裡，不另外給 `assume`。
  * - `vacuous`：這個性質沒有任何輸入走得到 `holds`（前提不成立、第二組輸入超出範圍或求值失敗）。「反例」是一組走得到的
@@ -47,7 +47,7 @@ export type ExpressionClaim
 		| { readonly kind: 'range', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly predicate: string, readonly assume?: string }
-		| { readonly kind: 'given', readonly formula: string, readonly assume?: string, readonly own?: boolean }
+		| { readonly kind: 'given', readonly formula: string, readonly assume?: string, readonly own?: boolean | readonly string[] }
 		| { readonly kind: 'given', readonly predicate: string, readonly assume?: string, readonly own?: boolean }
 		| { readonly kind: 'given', readonly property: string, readonly own?: boolean }
 		| { readonly kind: 'property' | 'vacuous', readonly property: string }
@@ -101,6 +101,8 @@ export type ExpressionValueRange = (
 	| { type: 'enum', values: readonly string[] }
 	| { type: 'text', values?: readonly string[] }
 	| { type: 'set', values: readonly string[] }
+	/** 每個欄位各自的值域。 */
+	| { type: 'record', fields: Readonly<Record<string, ExpressionValueRange>> }
 ) & {
 	/** 有值時的值域；`optional` 的公式可能沒有值時是 true（D498 (1)）。 */
 	mayBeAbsent?: true
@@ -217,7 +219,7 @@ export function askedOwn(handle: ValidatedExpressionDefinition, claim: Expressio
 	if (!compiled || typeof claim !== 'object' || claim === null || claim.kind !== 'given' || !claim.own)
 		return undefined
 	const target = readClaim(compiled, claim)
-	return 'code' in target ? undefined : ownReads(compiled, { ...target, kind: 'given' })
+	return 'code' in target ? undefined : ownReads(compiled, Array.isArray(claim.own) ? claim.own as readonly string[] : [], { ...target, kind: 'given' })
 }
 
 export function readProofLimits(options: Partial<ExpressionProofLimits> | undefined): ExpressionProofLimits {
@@ -303,6 +305,19 @@ export function defaultInput(type: DeepReadonly<ExpressionValueType>): Expressio
 			return shownNumber(timeOf(type), min !== undefined && compare(exact(min), exact('0')) > 0 ? min : max !== undefined && compare(exact(max), exact('0')) < 0 ? max : '0')!
 		}
 	}
+}
+
+/**
+ * 證明層找到的輸入只有編碼用到的名詞，其餘的 `nouns` 補上合法的預設值；外層的 `record` 沒有給時裡面的也沒有值（types.ts 的 {@link ExpressionWithin}，外層的名稱排在前面）。
+ */
+export function completed(compiled: CompiledExpression, nouns: readonly string[], found: ExpressionInputs): ExpressionInputs {
+	const inputs: Record<string, ExpressionInputValue> = {}
+	for (const noun of nouns) {
+		const { type } = compiled.definition.nouns[noun]!
+		const { within } = type as ExpressionScalarType
+		inputs[noun] = Object.hasOwn(found, noun) ? found[noun]! : within !== undefined && inputs[within] === null ? null : defaultInput(type)
+	}
+	return inputs
 }
 
 /** 主張求值時要給的名詞。 */
@@ -473,7 +488,9 @@ export function proveExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	const own = askedOwn(handle, claim)
 	if (own) {
 		const result = proveExpression(own.handle, own.claim, options)
-		return result.status === 'counterexample' ? { ...result, inputs: originalInputs(result.inputs) } : result
+		return result.status === 'counterexample'
+			? { ...result, inputs: originalInputs(result.inputs) }
+			: result.status === 'incomplete' ? { ...result, diagnostics: result.diagnostics.map(originalDiagnostic) } : result
 	}
 	const compiled = getCompiled(handle)
 	if (!compiled)
@@ -509,8 +526,7 @@ function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpr
 	const found = solved.inputs
 	const inputs = claimed.property === undefined
 		? found
-		: Object.fromEntries(claimNouns(compiled, claimed)
-				.map(noun => [noun, Object.hasOwn(found, noun) ? found[noun]! : defaultInput(compiled.definition.nouns[noun]!.type)]))
+		: completed(compiled, claimNouns(compiled, claimed), found)
 	if (checkClaim(handle, claimed, inputs).outcome !== 'counterexample')
 		return { status: 'incomplete', reason: 'unconfirmed', method: 'linear', diagnostics: [diagnostic('PROOF_LIMIT', target.subject, 'A candidate counterexample could not be confirmed by evaluation', 'incomplete')] }
 	return { status: 'counterexample', method: 'linear', inputs }

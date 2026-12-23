@@ -30,7 +30,7 @@ import { decorateLifecycleRefs, decorateStateRefs, type LifecycleModelSource } f
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName, sourceNameTable } from './names'
-import { nounTypeKeyView, refReferences, setReferences } from './noun-type'
+import { nounTypeKeyView, typeReferences } from './noun-type'
 import { operationUnderTest } from './operation-under-test'
 import { DEFINED_BY_FIELD, definedByOf } from './defined-by'
 import { definedByKeyView } from './defined-by-key-view'
@@ -465,11 +465,11 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
 			data.type = nounTypeKeyView(read.data.type)
-			// 集合（D466）的值域要讀 `of` 指到的 enum 名詞，ref（D467）要讀 `list` 指到的 list 名詞（遞移：它的 ref 和集合也要解析得到）：只多讀那幾個名詞
+			// 集合（D466）的值域要讀 `of` 指到的 enum 名詞，ref（D467）要讀 `list` 指到的 list 名詞（遞移：它的 ref 和集合也要解析得到），欄位沿用的名詞（`{ noun }`，D498 (3)）要讀那個名詞的型別：只多讀那幾個名詞
 			// （讀不懂或不存在時這個名詞當成沒有型別，和公式裡相同）。
 			const resources: WorldResource[] = [{ kind: 'noun', id, deleted: read.deleted, data: read.data }]
 			const seen = new Set([id])
-			const pending = [...setReferences(read.data.type), ...refReferences(read.data.type)].map(reference => reference.target)
+			const pending = typeReferences(read.data.type).map(reference => reference.target)
 			while (pending.length > 0) {
 				const target = pending.shift()!
 				if (seen.has(target)) continue
@@ -480,7 +480,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				})
 				if (!stored || !isRecord(stored.data)) continue
 				resources.push({ kind: 'noun', id: target, deleted: stored.deleted, data: stored.data as JsonObject })
-				pending.push(...[...setReferences(stored.data.type), ...refReferences(stored.data.type)].map(reference => reference.target))
+				pending.push(...typeReferences(stored.data.type).map(reference => reference.target))
 			}
 			typed = nounView(new ExpressionWorld(resources), id)
 		}

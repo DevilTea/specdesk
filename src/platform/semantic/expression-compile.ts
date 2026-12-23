@@ -1,12 +1,12 @@
 import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { effectReferences, PROPERTY_INVALID, ruleEffects, type RuleEffect, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
+import { effectReferences, formulaTypeReferences, PROPERTY_INVALID, ruleEffects, type RuleEffect, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
-import { droppedTypeNote, ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
+import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { compiledNamesToIds, fieldScalarType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, nounFieldReferences, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type StoredListType, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -29,12 +29,12 @@ import { nameMatch } from './names'
  *   不再是閉包的名詞。性質的 `followUp` 改的名詞照舊是名詞。
  */
 
-export { formulaScalarType }
+export { formulaValueType }
 
 export type CompileLimits = Partial<ExpressionLimits>
 
 /** 一個引用解析不到的原因：目標不存在、種類不對（不是名詞、公式或 Predicate，或是沒有型別、不是純量的名詞）。 */
-export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'fieldMissing' | 'notRef' | 'memberMissing' | 'stateMissing'; detail?: string }>
+export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'fieldMissing' | 'notRef' | 'tooLarge' | 'memberMissing' | 'stateMissing'; detail?: string }>
 
 /**
  * `{ state, in }`（D463 (2)）讀的一個狀態變數：一份 Lifecycle 的一個 member（根是 FSM 時沒有 `member`）。編譯成一個 enum 名詞，值域是那台 FSM 宣告的全部狀態
@@ -99,7 +99,7 @@ function referencesOf(definition: WorldDefinition | WorldProperty): readonly Exp
 	}
 	if (definition.element.formula) {
 		const type = definition.element.formula.type
-		if (isRecord(type) && Object.hasOwn(type, 'noun') && typeof (type as Record<string, unknown>).noun === 'string') references.push({ path: `${definition.element.path}/type/noun`, kind: 'typeNoun', target: (type as Readonly<{ noun: string }>).noun, definition: definition.id })
+		references.push(...formulaTypeReferences(type, `${definition.element.path}/type`, definition.id))
 		walkNode(definition.element.formula.expression, `${definition.element.path}/expression`, context)
 	}
 	else walkPredicate(definition.element.predicate?.predicate, `${definition.element.path}/predicate`, context)
@@ -181,19 +181,16 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 					break
 				}
 				case 'field': {
-					// 沿 ref 讀的一步（D467 (3)）：欄位在 ref 指到的 list 裡，那個 list 的值也是要讀的輸入。
-					const followed = reference.via ? followedList(world, reference.list, reference.via) : undefined
-					if (followed && 'notRef' in followed) {
-						problems.push({ reference, reason: 'notRef' })
-						break
-					}
-					const listId = followed ? followed.list : reference.list
-					const list = listId === undefined ? undefined : world.noun(listId)
-					if (list?.type?.type === 'list' && !list.type.fields.some(field => field.id === reference.target)) problems.push({ reference, reason: 'fieldMissing' })
-					else if (followed && list?.type?.type === 'list') {
-						nouns.add(list.id)
-						read.add(list.id)
-						push(entry.nouns, list.id)
+					// 欄位寫的值是不是在它要放進去的 `record` 裡，由 bedrock 的型別檢查（D498 (3)）。
+					if (reference.written) break
+					// 沿 ref 或 `record` 讀的一步（D467 (3)、D498 (3)）：經過 ref 時，那個 list 的值也是要讀的輸入。
+					const step = referencedField(world, reference)
+					if (step === 'notRef') problems.push({ reference, reason: 'notRef' })
+					else if (step && !step.field) problems.push({ reference, reason: 'fieldMissing' })
+					else if (step?.list !== undefined && reference.via) {
+						nouns.add(step.list)
+						read.add(step.list)
+						push(entry.nouns, step.list)
 					}
 					break
 				}
@@ -233,6 +230,10 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 		const entry = { nouns: [] as string[], formulas: [] as string[], predicates: [] as string[], outputs: [] as string[] }
 		direct.set(id, entry)
 		take(entry, referencesOf(definition))
+		// 公式直接寫的 `record` 沿用的名詞都有型別，但換成實際的型別之後太大（{@link resolveNounTypes}）。
+		const type = 'kind' in definition ? definition.element.formula?.type : undefined
+		const inline = type === undefined || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
+		if (inline.length > 0 && inline.every(reference => (world.noun(reference.target)?.type?.type ?? 'list') !== 'list') && !formulaValueType(world, (definition as WorldDefinition).element.formula!)) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: inline[0]!.target, definition: id }, reason: 'tooLarge' })
 	}
 	const readTables = new Set([...outputs].map(id => worldOutputs(world).get(id)?.table.id))
 	for (const { reference, table } of tableValues) if (!readTables.has(table)) problems.push({ reference, reason: 'missing' })
@@ -250,19 +251,25 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 }
 
 /**
- * 沿 ref 讀的一步（{@link ExpressionReference.via}）所在的 list 名詞：從 `list` 照 `via` 的 ref 欄位走。走到一半的欄位不存在、或名詞沒有型別時是 undefined
- * （引用本身的問題另外報，或交給 bedrock 報）；經過的欄位不是 ref 時是 `notRef`。
+ * 讀的一個欄位（`{ field }`，或 `follow` 的一步）走到哪裡（{@link valuePath}）：那一步能寫的欄位、所在的 list 名詞，和那個欄位（沒有這個欄位時沒有 `field`）。
+ * 前面的欄位不存在、或名詞沒有型別時是 undefined（那個問題另外報）；前一步不能再往下走（不是 ref 也不是 `record`）時是 `notRef`。
  */
-export function followedList(world: ExpressionWorld, list: string | undefined, via: readonly string[]): Readonly<{ list: string }> | Readonly<{ notRef: string }> | undefined {
-	let current = list
-	for (const fieldId of via) {
-		const type = current === undefined ? undefined : world.noun(current)?.type
-		const field = type?.type === 'list' ? type.fields.find(item => item.id === fieldId) : undefined
-		if (!field) return undefined
-		if (field.type.type !== 'ref') return { notRef: fieldId }
-		current = field.type.list
+export function referencedField(world: ExpressionWorld, reference: Pick<ExpressionReference, 'target' | 'list' | 'via' | 'base'>): ValuePathStep | 'notRef' | undefined {
+	const { base, list, via = [] } = reference
+	const steps = [...via, reference.target]
+	const nounType = (id: string) => world.noun(id)?.type
+	if (base) {
+		const definition = base.kind === 'formula' ? world.definition(base.id)?.element.formula : undefined
+		const type = base.kind === 'noun' ? nounType(base.id) : definition && formulaValueType(world, definition)
+		if (type && type.type !== 'record') return 'notRef'
+		return last(valuePath({ type }, steps, nounType))
 	}
-	return current === undefined ? undefined : { list: current }
+	return list === undefined ? undefined : last(valuePath({ list }, steps, nounType))
+}
+
+/** 路徑的最後一步；前一步有欄位、卻走不下去時是 `notRef`。 */
+function last(path: readonly (ValuePathStep | undefined)[]): ValuePathStep | 'notRef' | undefined {
+	return path.at(-1) ?? (path.at(-2)?.field ? 'notRef' : undefined)
 }
 
 /** 性質的 `followUp` 改的名詞（照舊是名詞，不換成定義）。 */
@@ -363,9 +370,9 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		const definition = world.definition(id)!
 		const context = compileContext(closure, id, hidden)
 		if (definition.element.formula) {
-			const type = formulaScalarType(world, definition.element.formula)
+			const type = formulaValueType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
-				type: type ? toBedrockScalar(type, 'id', world.universe) : { type: 'boolean' },
+				type: type ? toBedrockValue(type, 'id', world.universe) : { type: 'boolean' },
 				expression: walkNode(definition.element.formula.expression, '', context) as ExpressionFormula['expression'],
 			}
 		}
@@ -385,6 +392,11 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	return { definition, result, locate: path => locate(world, path) }
 }
 
+/** `base` 底下的位置，ID 衍生的名稱換回 ID。 */
+function storedPointer(base: string, path: SourcePath): string {
+	return path.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), base)
+}
+
 function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 	const [section, name, ...rest] = path
 	const id = typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
@@ -392,12 +404,12 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 	if (section === 'nouns') {
 		const noun = world.noun(id)
 		if (!noun?.type) return undefined
-		return { kind: 'noun', id, pointer: rest[0] === 'type' ? storedTypePath(noun.type, '/type', rest.slice(1)) : '/type' }
+		return { kind: 'noun', id, pointer: rest[0] === 'type' ? storedTypePath(noun.data.type as StoredNounType, '/type', rest.slice(1)) : '/type' }
 	}
 	if (section === 'properties') {
 		const property = world.property(id)
 		// `followUp` 的名詞、`map` 的欄位在 bedrock 的位置裡是 ID 衍生的名稱，換回 ID。
-		return property ? { kind: 'rule', id: property.rule, pointer: rest.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), property.element.path), definition: id } : undefined
+		return property ? { kind: 'rule', id: property.rule, pointer: storedPointer(property.element.path, rest), definition: id } : undefined
 	}
 	const definition = world.definition(id)
 	if (!definition) return undefined
@@ -405,9 +417,10 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 	let pointer: string
 	if (rest[0] === 'type' && definition.element.formula) {
 		const type = definition.element.formula.type
-		pointer = isRecord(type) && Object.hasOwn(type, 'noun') ? `${base}/type` : storedTypePath(type as StoredScalarType, `${base}/type`, rest.slice(1))
+		pointer = isRecord(type) && Object.hasOwn(type, 'noun') ? `${base}/type` : storedTypePath(type as StoredValueType, `${base}/type`, rest.slice(1))
 	}
-	else pointer = rest.reduce<string>((at, segment) => jsonPointer(at, segment), base)
+	// `{ record }` 的欄位在 bedrock 的位置裡是 ID 衍生的名稱，換回 ID。
+	else pointer = storedPointer(base, rest)
 	return { kind: 'rule', id: definition.rule, pointer, definition: id }
 }
 
@@ -417,9 +430,8 @@ function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolea
 	for (const id of closure.definitions) if (world.definition(id)?.rule !== rule) return false
 	for (const id of closure.properties) if (world.property(id)?.rule !== rule) return false
 	for (const id of [...closure.definitions, ...closure.properties]) {
-		// 直接寫的集合型別（D466）讀 `of` 指到的 enum 名詞的值，不在這條 Rule 裡。
-		const type = world.definition(id)?.element.formula?.type
-		if (isRecord(type) && (type as Readonly<{ type?: unknown }>).type === 'set') return false
+		// 直接寫的集合型別（D466）讀 `of` 指到的 enum 名詞的值，不在這條 Rule 裡；`record` 的欄位沿用的名詞已經在 {@link Closure.nouns}。
+		if (setReferences(world.definition(id)?.element.formula?.type).length > 0) return false
 		for (const reference of referencesOf((world.definition(id) ?? world.property(id))!)) {
 			if (reference.kind === 'field') return false
 			if (reference.kind === 'enumValue') {
@@ -446,7 +458,7 @@ export function localExpressionIssues(id: string, data: JsonObject, limits?: Com
 	// 編譯的工作量用完（`incomplete`）是檢查沒有完成（D 級），不是內容的錯（設計 §13.4，D472）：validate 報 `expression.limit`（{@link ruleCompositionFindings}）。
 	return compiled.result.diagnostics.filter(diagnostic => diagnostic.severity !== 'incomplete').map((diagnostic) => {
 		const place = compiled.locate(diagnostic.path)
-		return { code: diagnostic.path[0] === 'properties' ? PROPERTY_INVALID : 'semantic.expression_invalid', path: place?.pointer ?? '/expression', message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` }
+		return { code: diagnostic.path[0] === 'properties' ? PROPERTY_INVALID : 'semantic.expression_invalid', path: place?.pointer ?? '/expression', message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)} (11 §2).` }
 	})
 }
 
@@ -499,12 +511,12 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 			if (diagnostic.severity !== 'incomplete' && local) continue
 			if (diagnostic.severity === 'incomplete') {
 				if (findings.some(item => item.code === 'expression.limit' && item.path === definitions.find(definition => definition.id === root)!.element.path)) continue
-				findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: definitions.find(definition => definition.id === root)!.element.path, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)}; the formula or predicate was not checked (11 §6).` })
+				findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: definitions.find(definition => definition.id === root)!.element.path, message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}; the formula or predicate was not checked (11 §6).` })
 				continue
 			}
 			if (place?.definition !== root) continue
 			if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === place.pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
-			findings.push({ level: level('error'), code: 'expression.composition_invalid', path: place.pointer, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (21 §4, D110${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
+			findings.push({ level: level('error'), code: 'expression.composition_invalid', path: place.pointer, message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)} (21 §4, D110${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
 		}
 	}
 	return findings
@@ -542,14 +554,14 @@ export function effectCompositionFindings(world: ExpressionWorld, ruleId: string
 		const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { followUp: effect.set, holds: EFFECT_HOLDS } } })
 		for (const diagnostic of compiled.result.diagnostics) {
 			if (diagnostic.severity === 'incomplete') {
-				if (!findings.some(item => item.code === 'expression.limit' && item.path === effect.path)) findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: effect.path, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)}; the effect was not checked (11 §6).` })
+				if (!findings.some(item => item.code === 'expression.limit' && item.path === effect.path)) findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: effect.path, message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}; the effect was not checked (11 §6).` })
 				continue
 			}
 			const [section, name, head, ...rest] = diagnostic.path
 			if (section !== 'properties' || name !== EFFECT_PROPERTY_NAME || head !== 'followUp') continue
-			const pointer = rest.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), `${effect.path}/set`)
+			const pointer = storedPointer(`${effect.path}/set`, rest)
 			if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
-			findings.push({ level, code: 'expression.composition_invalid', path: pointer, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §7.3, 21 §4, D463${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
+			findings.push({ level, code: 'expression.composition_invalid', path: pointer, message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)} (11 §7.3, 21 §4, D463${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
 		}
 	}
 	return findings
@@ -599,11 +611,11 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
-			: problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar noun' : 'only sum reads a list noun, and a followUp changes one with map'} (11 §2, 21 §2).`
+			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'only sum reads a list noun, and a followUp changes one with map'} (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
-	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs, but a field before ${reference.target} is not a ref (11 §2, D467).` }
-	if (reference.kind === 'field' && reference.via) return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list that the ref before it points to (D358, D467, 21 §2).` }
+	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs and into records, but ${reference.via && reference.via.length > 0 ? `the field before ${reference.target}` : `the ${reference.base?.kind ?? 'noun'} before ${reference.target}`} is neither (11 §2, D467, D498).` }
+	if (reference.kind === 'field' && reference.via) return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the record it is read from, or of the list that the ref before it points to (D358, D467, D498, 21 §2).` }
 	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list} that this sum, count, forall, exists, unionOver, intersectOver or followUp map reads (D358, D467, 21 §2).` }
 	if (reference.kind === 'enumValue') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a value of any enum this formula or predicate can read; a value of a decision table output is read only together with { output } of that table (D358, D468, 21 §2).` }
 	// Lifecycle 的狀態（D463 (2)）：Lifecycle 不存在、member 路徑解析不到 FSM、`in` 的狀態不在那台 FSM 裡（21 §2 的兩層解析，B 級）。
@@ -622,10 +634,9 @@ function deletedReferenceFindings(world: ExpressionWorld, references: readonly E
 	const findings: ExpressionFinding[] = []
 	for (const reference of references) {
 		if (reference.kind === 'field') {
-			const followed = reference.via ? followedList(world, reference.list, reference.via) : undefined
-			const listId = followed && 'list' in followed ? followed.list : reference.via ? undefined : reference.list
-			const list = listId === undefined ? undefined : world.noun(listId)
-			if (list?.deleted && list.type?.type === 'list' && (list.type as StoredListType).fields.some(field => field.id === reference.target)) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `${reference.target} is a field of the deleted noun ${list.id} (D58, D110).` })
+			const step = reference.written ? undefined : referencedField(world, reference)
+			const list = typeof step === 'object' && step.field && step.list !== undefined ? world.noun(step.list) : undefined
+			if (list?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `${reference.target} is a field of the deleted noun ${list.id} (D58, D110).` })
 		}
 		// 讀已軟刪除的 Lifecycle 的狀態（D463 (2)）：只警告（D58、D110）。
 		if (reference.kind === 'state' && world.lifecycle(reference.target)?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `The state predicate reads the Lifecycle ${reference.target}, which is deleted (D58, D110).` })
@@ -662,24 +673,27 @@ export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, pred
 	const compiled = compileDefinitions(world, closure, limits, { predicates: { [ANCHOR_ASSUME_NAME]: assume } })
 	for (const diagnostic of compiled.result.diagnostics) {
 		if (diagnostic.severity === 'incomplete') {
-			if (!findings.some(item => item.code === 'expression.limit')) findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: at, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)}; the assume was not checked (11 §6).` })
+			if (!findings.some(item => item.code === 'expression.limit')) findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: at, message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}; the assume was not checked (11 §6).` })
 			continue
 		}
 		const [section, name, head, ...rest] = diagnostic.path
 		if (section !== 'predicates' || name !== ANCHOR_ASSUME_NAME) continue
 		const pointer = (head === 'predicate' || head === undefined ? rest : [head, ...rest]).reduce<string>((pointerAt, segment) => jsonPointer(pointerAt, segment), at)
 		if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
-		findings.push({ level, code: 'expression.composition_invalid', path: pointer, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (21 §4, D110${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
+		findings.push({ level, code: 'expression.composition_invalid', path: pointer, message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)} (21 §4, D110${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
 	}
 	return compiled.result.valid ? { findings, handle: compiled.result.data, definition: compiled.definition } : { findings }
 }
 
 // ---- 試算 ----
 
+/** 一個值的寫法，和試算的輸入相同：數值、時間、文字是字串，enum 是傳輸值，集合是傳輸值的陣列；`record` 以欄位的 `key` 為 key，沒有值的欄位不列（D498 (3)）。 */
+export type EvaluationPlainValue = string | boolean | readonly string[] | Readonly<{ [field: string]: EvaluationPlainValue }>
+
 /** 試算的一個結果：公式的值（數值是十進位字串；帶幣別、正規的單位字串，D367）或 Predicate 的真假，或求不出值的原因。 */
 export type EvaluationValue =
 	/** `type` 是 `absent`、`value` 是 null 時沒有值（`optional` 的公式，D498 (1)）。 */
-	| Readonly<{ status: 'value'; type: string; value: string | boolean | readonly string[] | null; currency?: string; unit?: string }>
+	| Readonly<{ status: 'value'; type: string; value: EvaluationPlainValue | null; currency?: string; unit?: string }>
 	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
 /** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（定義 ID；`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
@@ -710,7 +724,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const closure = closureOf(world, ids)
 	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
 	const compiled = compileDefinitions(world, closure, options.limits, options.replace ? { replace: options.replace } : {})
-	if (!compiled.result.valid) return { ok: false, diagnostics: compiled.result.diagnostics.map(diagnostic => ({ code: `expression.${diagnostic.code.toLowerCase()}`, path: compiled.locate(diagnostic.path)?.pointer ?? '', message: compiledNamesToIds(diagnostic.message) })) }
+	if (!compiled.result.valid) return { ok: false, diagnostics: compiled.result.diagnostics.map(diagnostic => ({ code: `expression.${diagnostic.code.toLowerCase()}`, path: compiled.locate(diagnostic.path)?.pointer ?? '', message: shownMessage(world, diagnostic.message) })) }
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
@@ -722,13 +736,13 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		const results = new Map<string, EvaluationValue>()
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
 			const id = lifecycleElementIdOfName(name)!
-			const type = formulaScalarType(world, world.definition(id)!.element.formula!)!
-			if (item.status === 'failed') results.set(id, failedValue(item.diagnostic))
+			const type = formulaValueType(world, world.definition(id)!.element.formula!)!
+			if (item.status === 'failed') results.set(id, failedValue(world, item.diagnostic))
 			else results.set(id, outputValue(world, type, item.value))
 		}
 		for (const [name, item] of Object.entries(evaluated.predicates)) {
 			const id = lifecycleElementIdOfName(name)!
-			results.set(id, item.status === 'failed' ? failedValue(item.diagnostic) : { status: 'value', type: 'boolean', value: item.value })
+			results.set(id, item.status === 'failed' ? failedValue(world, item.diagnostic) : { status: 'value', type: 'boolean', value: item.value })
 		}
 		const comparisons = options.comparisons ? (evaluated.comparisons ?? []).map((record: ExpressionComparisonRecord) => {
 			const place = compiled.locate(record.path)
@@ -837,7 +851,7 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { followUp: effect.set, holds: EFFECT_HOLDS } } })
 	if (!compiled.result.valid) {
 		const incomplete = compiled.result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete')
-		return { ok: false, reason: `it does not compile (${compiled.result.diagnostics.map(diagnostic => compiledNamesToIds(diagnostic.message)).join('; ')})${incomplete ? '' : '; validate reports why'}`, ...(incomplete ? { incomplete: true as const } : {}) }
+		return { ok: false, reason: `it does not compile (${compiled.result.diagnostics.map(diagnostic => shownMessage(world, diagnostic.message)).join('; ')})${incomplete ? '' : '; validate reports why'}`, ...(incomplete ? { incomplete: true as const } : {}) }
 	}
 	const handle = compiled.result.data
 	// 只被 `set` 寫、沒被讀的純量名詞不是輸入（D463 (1)：`set` 給的是操作後的值）；例子表只要給 `effect` 真的讀的名詞（`map` 的 list 要讀它的項目）。
@@ -859,8 +873,8 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
 			return { status: 'failed', message: result.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states).message).join('; '), ...(result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete' || diagnostic.code === 'EVALUATION_LIMIT') ? { incomplete: true as const } : {}) }
 		}
-		if (result.outcome === 'discarded') return { status: 'discarded', message: compiledNamesToIds(result.diagnostic.message) }
-		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${compiledNamesToIds(result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
+		if (result.outcome === 'discarded') return { status: 'discarded', message: shownMessage(world, result.diagnostic.message) }
+		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${shownMessage(world, result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
 		const after = result.followUp ? inputsBack(world, result.followUp) : {}
 		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])) }
 	}
@@ -873,7 +887,7 @@ function shortestMatch(pattern: string): string {
 	return described.valid ? described.matching[0] ?? '' : ''
 }
 
-/** 一個純量型別裡的一個值（bedrock 的輸入寫法）：`effect` 只寫不讀的名詞的佔位值。 */
+/** 一個純量或 `record` 型別裡的一個值（bedrock 的輸入寫法）：`effect` 只寫不讀的名詞的佔位值。 */
 function placeholderOf(type: Exclude<ExpressionNoun['type'], Readonly<{ type: 'list' }>>): unknown {
 	switch (type.type) {
 		case 'boolean': return false
@@ -882,6 +896,7 @@ function placeholderOf(type: Exclude<ExpressionNoun['type'], Readonly<{ type: 'l
 		case 'set': return []
 		case 'duration': return type.min ?? type.max ?? 'PT0S'
 		case 'instant': return type.min ?? type.max ?? '1970-01-01T00:00:00Z'
+		case 'record': return Object.fromEntries(Object.entries(type.fields).flatMap(([name, field]) => field.optional || field.type === 'ref' ? [] : [[name, placeholderOf(field)]]))
 		default: return type.min ?? type.max ?? '0'
 	}
 }
@@ -898,35 +913,23 @@ export function inputsBack(world: ExpressionWorld, inputs: ExpressionInputs): Re
 }
 
 function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
-	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
+	const scalar = (raw: unknown, scalarType: StoredScalarType): unknown => {
 		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值。
 		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => world.setUniverse(scalarType.of)?.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item)
 		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
 		return scalarType.values.find(item => lifecycleCompiledName(item.id) === raw)?.value ?? raw
 	}
-	if (type.type !== 'list') return scalar(type, value)
-	if (!Array.isArray(value)) return value
-	return value.map((item) => {
-		if (!isRecord(item)) return item
-		const row: Record<string, unknown> = {}
-		for (const [name, raw] of Object.entries(item)) {
-			const field = type.fields.find(candidate => lifecycleCompiledName(candidate.id) === name)
-			// ref（D467）的值是對方識別欄位的值。
-			const fieldType = field ? fieldScalarType(field.type, world.lists) : undefined
-			row[field ? field.key : name] = fieldType ? scalar(fieldType, raw) : raw
-		}
-		return row
-	})
+	return mapTypedValue(value, type, world.lists, { field: (name, fields) => fields.find(candidate => lifecycleCompiledName(candidate.id) === name), name: field => field.key, scalar })
 }
 
 /**
  * 求不出值的一項（W-03g1）：`definition` 是診斷位置指到的公式或 Predicate（`['formulas', <名稱>]`）。依賴的公式超出宣告範圍時，失敗的是求值的那一項，矛盾所在的
  * 卻是那個依賴的公式（D314），一致性檢查照它歸屬矛盾，不論從哪一項發現（11 §6〔共識：D355〕第 3 點）。
  */
-function failedValue(diagnostic: ExpressionDiagnostic): Extract<EvaluationValue, { status: 'failed' }> {
+function failedValue(world: ExpressionWorld, diagnostic: ExpressionDiagnostic): Extract<EvaluationValue, { status: 'failed' }> {
 	const [section, name] = diagnostic.path
 	const definition = (section === 'formulas' || section === 'predicates') && typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
-	return { status: 'failed', code: diagnostic.code, message: compiledNamesToIds(diagnostic.message), ...(definition === undefined ? {} : { definition }) }
+	return { status: 'failed', code: diagnostic.code, message: shownMessage(world, diagnostic.message), ...(definition === undefined ? {} : { definition }) }
 }
 
 /** 一組名詞的值（以名詞 ID 為 key，照名詞的 JSON Schema 寫）換成編譯後的輸入：只留 `nouns` 裡有型別的名詞。 */
@@ -939,32 +942,20 @@ export function compiledInputs(world: ExpressionWorld, nouns: ReadonlySet<string
 	return inputs
 }
 
-/** 輸入的值換成編譯後的寫法：list 的欄位 `key` 換成欄位 ID 衍生的名稱，enum 的傳輸值換成 enum 值 ID 衍生的名稱；其他照原樣交給 bedrock 檢查。 */
+/** 輸入的值換成編譯後的寫法：list 和 `record` 的欄位 `key` 換成欄位 ID 衍生的名稱，enum 的傳輸值換成 enum 值 ID 衍生的名稱；其他照原樣交給 bedrock 檢查。 */
 function inputValue(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
 	const transport = (values: readonly Readonly<{ id: string; value: string }>[], raw: unknown): unknown => {
 		if (typeof raw !== 'string') return raw
 		const found = values.find(item => item.value === raw)
 		return found ? lifecycleCompiledName(found.id) : raw
 	}
-	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
+	const scalar = (raw: unknown, scalarType: StoredScalarType): unknown => {
 		if (scalarType.type === 'enum') return transport(scalarType.values, raw)
 		// 集合（D466）：陣列裡的每個傳輸值換成那個 enum 的值。
 		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => transport(world.setUniverse(scalarType.of) ?? [], item))
 		return raw
 	}
-	if (type.type !== 'list') return scalar(type, value)
-	if (!Array.isArray(value)) return value
-	return value.map((item) => {
-		if (!isRecord(item)) return item
-		const out: Record<string, unknown> = {}
-		for (const [key, raw] of Object.entries(item)) {
-			const field = type.fields.find(candidate => candidate.key === key)
-			// ref（D467）的值是對方識別欄位的值，照那個欄位的型別換。
-			const fieldType = field ? fieldScalarType(field.type, world.lists) : undefined
-			out[field ? lifecycleCompiledName(field.id) : key] = fieldType ? scalar(fieldType, raw) : raw
-		}
-		return out
-	})
+	return mapTypedValue(value, type, world.lists, { field: (key, fields) => fields.find(candidate => candidate.key === key), name: field => lifecycleCompiledName(field.id), scalar })
 }
 
 /** bedrock 的輸入診斷換回名詞 ID 和欄位的 `key`。 */
@@ -983,13 +974,31 @@ function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
 	}
 	const nounId = typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
 	const noun = nounId ? world.noun(nounId) : undefined
+	const fields = typeFieldsDeep(noun?.type)
 	const segments = rest.map((segment) => {
-		if (typeof segment !== 'string' || noun?.type?.type !== 'list') return segment
-		const fieldId = lifecycleElementIdOfName(segment)
-		return (noun.type as StoredListType).fields.find(field => field.id === fieldId)?.key ?? segment
+		const fieldId = typeof segment === 'string' ? lifecycleElementIdOfName(segment) : undefined
+		return fieldId === undefined ? segment : fields.find(field => field.id === fieldId)?.key ?? segment
 	})
 	const path = [nounId ?? name, ...segments].filter(segment => segment !== undefined).reduce<string>((at, segment) => jsonPointer(at, segment as string | number), '')
-	return { code: `expression.${diagnostic.code.toLowerCase()}`, path, message: enumMessage(world, compiledNamesToIds(diagnostic.message)) }
+	return { code: `expression.${diagnostic.code.toLowerCase()}`, path, message: enumMessage(world, shownMessage(world, diagnostic.message)) }
+}
+
+/**
+ * 訊息裡的編譯名稱換回看得懂的寫法：`record` 的欄位（D498 (3)）是 `key`，其他是 ID。欄位對不起來、而兩邊有同名的欄位時，是兩個名詞各自寫了一樣的形狀：
+ * 只看 `key` 看不出哪裡不同，所以說明要共用一個名詞（D504）。
+ */
+export function shownMessage(world: ExpressionWorld, message: string): string {
+	const ids = new Map<string, string>()
+	let twins = false
+	const shown = compiledNamesToIds(message).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
+		const key = world.recordFieldKey(id)
+		if (key === undefined) return id
+		if ((ids.get(key) ?? id) !== id) twins = true
+		ids.set(key, id)
+		return key
+	})
+	if (!twins || !/with different fields|^Unknown field/u.test(message)) return shown
+	return `${shown.replace(/(only one of them has )(.+)$/u, (_, head: string, list: string) => head + [...new Set(list.split(', '))].join(', '))}. Fields with the same name here belong to different records: two nouns that each write the same fields are different types. Write the shared shape as one noun and use { noun } in both places (D504)`
 }
 
 /** 訊息裡的 enum 值 ID 換成傳輸值（輸入的錯誤給呼叫端看的是它寫的值）。 */
@@ -1003,7 +1012,15 @@ function enumBack(world: ExpressionWorld, value: string | boolean): string | boo
 	return id ? world.enumValue(id)?.value ?? id : value
 }
 
-function outputValue(world: ExpressionWorld, type: StoredScalarType, value: ExpressionOutputValue): EvaluationValue {
+function outputValue(world: ExpressionWorld, type: StoredValueType, value: ExpressionOutputValue): Extract<EvaluationValue, { status: 'value' }> {
+	if (value.type === 'record') {
+		const fields = type.type === 'record' ? type.fields : []
+		return { status: 'value', type: 'record', value: Object.fromEntries(Object.entries(value.fields).flatMap(([name, item]) => {
+			const field = fields.find(candidate => lifecycleCompiledName(candidate.id) === name)
+			const inside = field && field.type.type !== 'ref' ? outputValue(world, field.type, item).value : null
+			return field && inside !== null ? [[field.key, inside]] : []
+		})) }
+	}
 	if (value.type === 'absent') return { status: 'value', type: 'absent', value: null }
 	const unit = 'unit' in type && type.unit ? formatExpressionUnit(type.unit as ExpressionUnit) : undefined
 	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間照原樣（text 不會是 ID 衍生的名稱以外的東西被誤換：只有 enum 和集合換回傳輸值）。
@@ -1064,6 +1081,12 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		const found = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields.find(item => item.id === field) : undefined
 		return found ? (found.title ?? found.key) : field
 	}
+	/** `follow` 的每一步的名稱，前面加上起點。 */
+	const pathText = (start: string, path: readonly (ValuePathStep | undefined)[], steps: readonly unknown[]): string => [start, ...steps.map((step, index) => {
+		const field = path[index]?.field
+		return field ? field.title ?? field.key : typeof step === 'string' ? step : '?'
+	})].join('.')
+	const nounType = (target: string) => world.noun(target)?.type
 	const literal = (value: Record<string, unknown>): string => {
 		if (value.type === 'enum') return typeof value.value === 'string' ? (world.enumValue(value.value)?.value ?? value.value) : '?'
 		if (value.type === 'boolean') return String(value.value)
@@ -1075,21 +1098,20 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		if (!isRecord(value)) return '?'
 		if (value.absent === true) return 'no value'
 		if (isRecord(value.literal)) return literal(value.literal)
-		if (typeof value.noun === 'string') return name(value.noun)
-		if (typeof value.formula === 'string') return name(value.formula)
+		if (typeof value.noun === 'string') return Array.isArray(value.follow) ? pathText(name(value.noun), valuePath({ type: nounType(value.noun) }, value.follow, nounType), value.follow) : name(value.noun)
+		if (typeof value.formula === 'string') {
+			if (!Array.isArray(value.follow)) return name(value.formula)
+			const formula = world.definition(value.formula)?.element.formula
+			return pathText(name(value.formula), valuePath({ type: formula && formulaValueType(world, formula) }, value.follow, nounType), value.follow)
+		}
+		// 組一筆 `record`（D498 (3)）：`{ 欄位: 值, … }`。
+		if (isRecord(value.record)) return `{ ${Object.entries(value.record).map(([field, item]) => `${world.fieldLabel(field) ?? field}: ${node(item, list)}`).join(', ')} }`
 		// 決策表的輸出（D468）：`<表>.<輸出>`。
 		if (typeof value.output === 'string') return world.keyOf(value.output) ?? value.output
 		if (typeof value.field === 'string') {
 			// 沿 ref 讀（D467 (3)）：`欄位.欄位`，每一步的欄位在前一步的 ref 指到的 list 裡。
 			if (!Array.isArray(value.follow)) return fieldName(list, value.field)
-			const names = [fieldName(list, value.field)]
-			const via: string[] = [value.field]
-			for (const step of value.follow) {
-				const followed = followedList(world, list, via)
-				names.push(typeof step === 'string' ? fieldName(followed && 'list' in followed ? followed.list : undefined, step) : '?')
-				via.push(String(step))
-			}
-			return names.join('.')
+			return pathText(fieldName(list, value.field), list === undefined ? [] : valuePath({ list }, [value.field, ...value.follow], nounType).slice(1), value.follow)
 		}
 		const listName = (id: unknown) => typeof id === 'string' ? name(id) : '?'
 		const args = Array.isArray(value.args) ? value.args : []
@@ -1160,13 +1182,14 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 }
 
 /**
- * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
+ * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`、`record(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
  * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）；可以不給的前面加 `optional`（D498 (1)）。
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
 	if (type.type !== 'list' && type.optional) return `optional ${typeSummary(requiredType(type))}`
 	if (type.type === 'list') return `list(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
+	if (type.type === 'record') return `record(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'enum') return `enum(${type.values.length})`
 	if (type.type === 'boolean') return 'boolean'
 	if (type.type === 'duration') return `duration(${type.scale ?? 0})`

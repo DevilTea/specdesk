@@ -10,6 +10,7 @@ import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale,
 import { diagnostic, getCompiled } from './definition'
 import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
 import { matchPattern, patternOf, spend } from './pattern'
+import { notLowered } from './records'
 import { digitCount, isLine, NUMBER } from './shape'
 import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -249,6 +250,10 @@ function number(value: Value): Extract<Value, { kind: 'number' }> {
 }
 
 /** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
+/** 一定要有值的公式或欄位沒有值。 */
+function neededText(name: string): string {
+	return `${name} has no value; declare it optional, or give a value with coalesce`
+}
 function absent(path: SourcePath, value: Absent, message = 'There is no value here; ask with isPresent first, or give a value to use instead with coalesce'): Failure {
 	return new Failure({ ...diagnostic('VALUE_ABSENT', path, message), ...(value.from ? { absent: value.from } : {}) })
 }
@@ -288,7 +293,18 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 	}
 	if ('field' in node)
 		return followed(node, path, state, item!)
+	if ('record' in node)
+		return notLowered()
 	switch (node.op) {
+		case 'checked': {
+			// 一筆 `record` 的每個欄位，和清單的每一筆同一條規則。
+			eachItem([...(node.evaluated ?? []).entries()], ([index, value]) => evaluateNode(value, [...path, 'evaluated', index], state, item))
+			node.needs?.forEach((value, index) => operand(value, [...path, 'needs', index], state, item))
+			const value = evaluateNode(node.arg, [...path, 'arg'], state, item)
+			if (node.required && value.kind === 'absent')
+				throw absent(path, value, neededText(node.required))
+			return value
+		}
 		case 'add':
 		case 'sub': {
 			const a = number(operand(node.args[0], [...path, 'args', 0], state, item))
@@ -397,7 +413,7 @@ const FAILURE_ORDER: readonly string[] = ['VALUE_ABSENT', 'DIVISION_BY_ZERO', 'R
  * 對 list 的每一筆求值（全部都求，不提早停：任何一筆求不出值時整個求不出值）。結果和原因都不隨清單的順序改變：好幾筆求不出值時照 {@link FAILURE_ORDER}，同一種原因取
  * 位置排在前面的。超過上限時沒有辦法再往下求，直接停。
  */
-function eachItem<T>(items: readonly Item[], each: (item: Item) => T): readonly T[] {
+function eachItem<T, V = Item>(items: readonly V[], each: (item: V) => T): readonly T[] {
 	const results: T[] = []
 	let failed: { readonly failure: Failure, readonly key: string } | undefined
 	for (const item of items) {
@@ -550,7 +566,7 @@ function formulaValue(name: string, state: Evaluator): Value {
 		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type as ExpressionScalarType
 		if (value.kind === 'absent' && !type.optional)
-			throw absent(['formulas', name], value, `${name} has no value; declare it optional, or give a value with coalesce`)
+			throw absent(['formulas', name], value, neededText(name))
 		if (value.kind !== 'absent' && !withinType(value, type, ['formulas', name], state))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value, type)))
 		// 沒有值的公式：來源是沒有給的名詞或欄位；自己寫了 `{ absent: true }` 的是這個公式。
@@ -720,7 +736,7 @@ function shownInput(value: Value | readonly Item[], type: ExpressionValueType, d
 			.filter((field): field is [string, Given] => field[1].kind !== 'absent')
 			.map(([field, item]) => [field, shownScalar(item, fieldScalar(definition, type.fields[field]!))])))
 	}
-	return (value as Value).kind === 'absent' ? null : shownScalar(value as Given, type)
+	return (value as Value).kind === 'absent' ? null : shownScalar(value as Given, type as ExpressionScalarType)
 }
 
 /**
