@@ -222,7 +222,10 @@ const moreQuantityNeverLowersSubtotal = {
 
 - `{ status: 'proved', method }`：證明。
 - `{ status: 'counterexample', found, inputs, followUp?, diagnostic?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。
-- `{ status: 'sampled', proof, counts }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
+- `{ status: 'sampled', proof, counts, bounded? }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
+  - `bounded` 是限定大小（D496 (2)）：`{ size, unreached? }`，每份 list 最多 `size` 筆的合法輸入裡主張全部成立，更多筆沒有查完。原因是 `budget` 或 `unbounded-list`、主張讀 list、而且至少查完 1 筆時才有。
+  - 做法：從 0 筆往上一個大小一個大小證明，所有的大小共用一份 `limits`，最多查到 50 筆。數值照舊是整個範圍；限定的是輸入，不是 `maxItems`，也不限制性質的第二組輸入。途中找到的反例筆數最少，回報成 `counterexample`（`found: 'proof'`）。
+  - `unreached` 有寫時不能當成查到了：這個大小裡，前提沒有成立過（`premise`），或有和 list 有關的門檻碰不到（`threshold`），或在另一份 `limits` 裡沒有確認碰得到。門檻是比較的兩邊相等（嚴格的比較和 `neq` 是相等或差一格）、`min`／`max` 換運算元的地方、`range` 和 `defined` 的主張看的公式宣告的上下界；逐筆的比較（讀欄位的）和區間分析已經排除的不算。例子：名額至少 60 個時，50 筆以內怎樣都不會超收。
 - `{ status: 'incomplete', reason, proof?, counts?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。
 - `{ status: 'incomplete', reason: 'vacuous', method }`：主張是性質，而且證明了它什麼都檢查不到（`vacuous` 的主張是 `proved`，`method` 是那個證明的方法）：前提不會成立、第二組輸入一定超出範圍，或求值一定失敗（D360 第 2 點、D361）。這種性質沒有反例，但不算證明。
 

@@ -133,6 +133,11 @@ function member(set: SetSymbol, value: string): Linear {
 	return set.members.get(value) ?? ZERO
 }
 
+/** 一份 list 展開幾筆：`maxItems` 和限定的大小比較小的那個；兩個都沒有時展開不了。 */
+function listSize(maxItems: number | undefined, size: number | undefined): number | undefined {
+	return maxItems === undefined || size === undefined ? maxItems ?? size : Math.min(maxItems, size)
+}
+
 /** 0/1 的線性式是 1。 */
 function inSet(bit: Linear): LinearFormula {
 	return lessOrEqual(ONE, bit)
@@ -202,8 +207,10 @@ function choose(condition: LinearFormula, then: LinearFormula, otherwise: Linear
  *
  * `bounded` 給了的話，不在裡面的 text 公式只檢查字面值，和字面值都不同的文字一律當成放得進宣告的型別：會多看一些其實求值失敗的輸入，所以只能用在
  * 問題只問這些公式「求值成功」的時候，而且只有證得出來的結論算數。
+ *
+ * `size` 給了的話，每份 list 只看最多 `size` 筆的輸入（限定大小，bounded-proof.ts）；沒有 `maxItems` 的 list 也展開得了。
  */
-export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysis, targets: { readonly formulas: readonly string[], readonly predicates: readonly string[] }, maxVariables: number, bounded?: ReadonlySet<string>): Encoding {
+export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysis, targets: { readonly formulas: readonly string[], readonly predicates: readonly string[] }, maxVariables: number, bounded?: ReadonlySet<string>, size?: number): Encoding {
 	const { definition, dependencies } = compiled
 	const variables: IntegerVariable[] = []
 	const constraints: LinearFormula[] = []
@@ -986,7 +993,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			? 1
 			: type.type === 'list'
 				? Object.values(scalarFields(definition, type))
-					.filter(field => field.type === 'text').length * (type.maxItems ?? 0)
+					.filter(field => field.type === 'text').length * (listSize(type.maxItems, size) ?? 0)
 				: 0
 		for (let index = 0; index < count; index++)
 			others.push(otherText())
@@ -1026,11 +1033,12 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			scalars.set(name, { type: type as ExpressionScalarType, variable, ...(given === undefined ? {} : { given }) })
 			continue
 		}
-		if (type.maxItems === undefined)
+		const count = listSize(type.maxItems, size)
+		if (count === undefined)
 			throw new Unsupported('unbounded-list', ['nouns', name], `The list ${name} has no maxItems, so sums over it cannot be expanded`)
 		const fields = scalarFields(definition, type)
 		const slots: Slot[] = []
-		for (let index = 0; index < type.maxItems; index++) {
+		for (let index = 0; index < count; index++) {
 			const present = fresh({ min: 0n, max: 1n }, ['nouns', name])
 			// 存在的筆排在前面：前一筆不存在時，這一筆也不存在。
 			if (index > 0)

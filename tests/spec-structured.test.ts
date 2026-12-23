@@ -3,6 +3,7 @@ import { decisionBoxCells, decisionOutputNames, decisionRuleNames, exampleTableL
 import { decisionTableLayout } from '../app/utils/spec-view'
 import enUS from '../app/i18n/locales/en-US.json'
 import zhTW from '../app/i18n/locales/zh-TW.json'
+import { EVIDENCE_LEVELS } from '../src/platform/semantic/coverage'
 import type { DecisionTableAnalysisView } from '../src/platform/semantic/decision-table-check'
 import type { ExampleResultStatus } from '../src/platform/semantic/examples-check'
 import type { ClaimCheck, SuggestedExampleRow } from '../src/platform/semantic/expression-sampling'
@@ -216,7 +217,7 @@ describe('Lifecycle diagrams (P1-26, 11 §7.5)', () => {
 const all = <T extends string>(values: Record<T, true>): readonly string[] => Object.keys(values)
 const EXAMPLE_STATUSES = all<ExampleResultStatus>({ consistent: true, mismatch: true, infeasible: true, outOfRange: true, conflict: true, notEvaluable: true, gap: true, incomplete: true, unverifiable: true })
 const CLAIMS = all<ClaimCheck['claim']>({ range: true, defined: true, property: true })
-const CLAIM_STATUSES = all<ClaimCheck['status']>({ proved: true, sampled: true, counterexample: true, vacuous: true, incomplete: true })
+const CLAIM_STATUSES = all<ClaimCheck['status']>({ proved: true, bounded: true, sampled: true, counterexample: true, vacuous: true, incomplete: true })
 const ANALYSIS_STATUSES = all<DecisionTableAnalysisView['status']>({ complete: true, fallback: true, incomplete: true })
 const LIFECYCLE_STATUSES = all<LifecycleCheck['status']>({ complete: true, incomplete: true, invalid: true })
 const UNAVAILABLE_REASONS = all<Unavailable['reason']>({ budget: true, invalid: true, fold_cycle: true })
@@ -234,6 +235,7 @@ describe('every value the server reports has its own sentence in both languages 
 	const keys = [
 		...EXAMPLE_STATUSES.map(status => `spec.examples.status.${status}`),
 		...CLAIMS.map(claim => `spec.definitions.claim.${claim}`),
+		...EVIDENCE_LEVELS.map(level => `spec.level.${level}`),
 		...CLAIM_STATUSES.map(status => `spec.definitions.status.${status}`),
 		...ANALYSIS_STATUSES.map(status => `spec.tableCheck.status.${status}`),
 		...LIFECYCLE_STATUSES.map(status => `spec.lifecycle.check.status.${status}`),

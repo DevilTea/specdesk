@@ -6,6 +6,7 @@
 // 宣告的範圍是 `range` 要回答的事，除以 0 和引用的公式超出範圍是 `defined` 要回答的事；超過求值的上限（位數、work、list 的
 // 筆數）是工具的限制，不在任何主張的範圍裡，`proved` 不保證那些輸入求得出值。反例一律先用求值器跑過一次，結果和主張的否定
 // 一致才回報。
+import type { IntegerBudget } from '../core/linear-integer'
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
@@ -235,7 +236,7 @@ export function readProofLimits(options: Partial<ExpressionProofLimits> | undefi
  * 主張換成要解的問題，每一個都證得出來才是證明：性質和「走不走得到」在改寫出來的定義上問，其他的直接在原本的定義上問。性質「會不會讀到沒有的值」照求值的
  * 順序分成三個：前提、`followUp`、`holds`。
  */
-function goalsOf(compiled: CompiledExpression, target: ClaimTarget): readonly [Goal, ...Goal[]] {
+export function goalsOf(compiled: CompiledExpression, target: ClaimTarget): readonly [Goal, ...Goal[]] {
 	if (target.kind !== 'given' || target.property === undefined)
 		return [goalOf(compiled, target.kind === 'given' ? { ...target, kind: 'defined' } : target)]
 	const derived = deriveProperty(compiled, target.property, true)
@@ -248,7 +249,7 @@ function goalsOf(compiled: CompiledExpression, target: ClaimTarget): readonly [G
 	]
 }
 
-function goalOf(compiled: CompiledExpression, target: ClaimTarget): Goal {
+export function goalOf(compiled: CompiledExpression, target: ClaimTarget): Goal {
 	if (target.kind === 'property' || target.kind === 'vacuous') {
 		const derived = deriveProperty(compiled, target.property!)
 		return {
@@ -392,14 +393,14 @@ function givenOutcome({ code }: ExpressionDiagnostic): ClaimOutcome {
  * 解一個問題：證明（`proved`）、沒有完成（`incomplete`），或一組可能的反例（`candidate`：滿足否定的輸入，只有編碼用到的
  * 名詞；還沒用求值器確認，確認由呼叫端做）。
  */
-export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<ExpressionProofResult, { status: 'counterexample' }> | { status: 'candidate', inputs: ExpressionInputs } {
+export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: IntegerBudget) => void): Exclude<ExpressionProofResult, { status: 'counterexample' }> | { status: 'candidate', inputs: ExpressionInputs } {
 	if (target.unsupported)
 		return { status: 'incomplete', reason: 'unsupported', diagnostics: [diagnostic('PROOF_UNSUPPORTED', target.unsupported.path, target.unsupported.message, 'incomplete')] }
 	const { subject } = target
 	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string, method: ExpressionProofMethod = 'linear'): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: ExpressionProofMethod, diagnostics: readonly ExpressionDiagnostic[] } =>
 		({ status: 'incomplete', reason, method, diagnostics: [diagnostic(code, path, message, 'incomplete')] })
 	/** 證出來之後先核對（proof-audit.ts）；對不上時不能當成證明。 */
-	const proved = (method: ExpressionProofMethod, encoding?: Encoding): ReturnType<typeof solveGoal> => auditProof(target, encoding)
+	const proved = (method: ExpressionProofMethod, encoding?: Encoding): ReturnType<typeof solveGoal> => auditProof(target, encoding, size)
 		? { status: 'proved', method }
 		: incomplete('unconfirmed', 'PROOF_LIMIT', subject, AUDIT_FAILED, method)
 	if (provedByRanges(rangesOf(target.compiled, 'refined'), target))
@@ -413,7 +414,7 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<
 			encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
 				formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
 				predicates: [...(claimed && target.predicate !== undefined ? [target.predicate] : []), ...assume],
-			}, limits.maxVariables, bounded)
+			}, limits.maxVariables, bounded, size)
 		}
 		catch (error) {
 			if (!(error instanceof Unsupported))
@@ -437,7 +438,7 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<
 		const query = conjunction(parts)
 		if (formulaSize(query, limits.maxSize) > limits.maxSize)
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
-		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork })
+		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, used)
 		if (result.status === 'unsat')
 			return proved('linear', encoding)
 		if (result.status === 'unknown')
@@ -445,7 +446,8 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<
 		return { status: 'candidate', inputs: encoding.inputs(result.model) }
 	}
 	const result = search()
-	if (result.status !== 'incomplete' || result.reason !== 'budget')
+	// 限定大小時每一份預算都要算進去，用完就停在前一個大小，不換寫法再找。
+	if (result.status !== 'incomplete' || result.reason !== 'budget' || size !== undefined)
 		return result
 	// 用完預算時，用比較寬、比較好解的寫法再找：看的輸入只會更多，所以證得出來照樣成立。只有 text 公式可能放不進宣告的型別時才需要。
 	const raw = rangesOf(target.compiled, 'raw').formulas
@@ -518,8 +520,8 @@ export function proveExpression(handle: ValidatedExpressionDefinition, claim: Ex
 }
 
 /** 證明主張的一個問題；找到的輸入用求值器確認是主張的反例。 */
-function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, target: Goal, limits: ExpressionProofLimits): ExpressionProofResult {
-	const solved = solveGoal(target, limits)
+export function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: IntegerBudget) => void): ExpressionProofResult {
+	const solved = solveGoal(target, limits, size, used)
 	if (solved.status !== 'candidate')
 		return solved
 	// 改寫出來的定義可能用不到性質的某個名詞（例如第二組輸入把它換成常數），求值時仍然要給：補上預設值。

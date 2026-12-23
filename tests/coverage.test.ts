@@ -198,7 +198,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		for (const evidence of several.evidence) expect(evidence.claim.length).toBeGreaterThan(0)
 
 		expect(report.columns).toEqual(['scenario', 'lifecycle'])
-		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, byLevel: { structure: 5, examples: 0, sampled: 0, proved: 3 }, normalization: { counted: 16, structured: 13, notNeeded: 0, hints: 0 }, exampleTargets: { counts: { not_hit: 9, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 0 }, textOnly: 11 }, operationOutcomes: { operations: 0, counts: { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 0 }, gaps: 0 } })
+		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, byLevel: { structure: 5, examples: 0, sampled: 0, bounded: 0, proved: 3 }, normalization: { counted: 16, structured: 13, notNeeded: 0, hints: 0 }, exampleTargets: { counts: { not_hit: 9, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 0 }, textOnly: 11 }, operationOutcomes: { operations: 0, counts: { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 0 }, gaps: 0 } })
 	})
 
 	it('marks each covered Rule with its strongest evidence level and counts the covered Rules by it, without changing what counts as covered (D451 (6); D264, D306)', async () => {
@@ -223,6 +223,8 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		expect(strongestEvidenceLevel([{ level: 'structure' }])).toBe('structure')
 		expect(strongestEvidenceLevel([{ level: 'sampled' }, { level: 'structure' }, { level: 'examples' }])).toBe('sampled')
 		expect(strongestEvidenceLevel([{ level: 'examples' }, { level: 'proved' }, { level: 'sampled' }])).toBe('proved')
+		expect(strongestEvidenceLevel([{ level: 'bounded' }, { level: 'sampled' }])).toBe('bounded')
+		expect(strongestEvidenceLevel([{ level: 'bounded' }, { level: 'proved' }])).toBe('proved')
 	})
 
 	// D451 第 (6) 點：例子列求值到 Rule 的定義時最強是例子求值一致；錨點寫了 `assume`、抽樣通過時是抽樣通過；只被 `demonstrates`、
@@ -262,7 +264,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		expect(rowOf('tmp:text').evidence.map(item => [item.kind, item.level])).toEqual([['scenario', 'structure']])
 		expect(rowOf('tmp:subtotal').status).toBe('gap')
 		expect(rowOf('tmp:subtotal')).not.toHaveProperty('strongestLevel')
-		expect(report.summary).toMatchObject({ counted: 4, covered: 3, gaps: 1, byLevel: { structure: 1, examples: 1, sampled: 1, proved: 0 } })
+		expect(report.summary).toMatchObject({ counted: 4, covered: 3, gaps: 1, byLevel: { structure: 1, examples: 1, sampled: 1, bounded: 0, proved: 0 } })
 	})
 
 	it('reports a condition Rule without other evidence as a coverage gap, even when its event is on a derived path (acceptance 4)', async () => {

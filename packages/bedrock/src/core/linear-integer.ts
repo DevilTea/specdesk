@@ -566,15 +566,19 @@ function child(node: Node, pending: readonly LinearFormula[], ors: Node['ors']):
 
 /**
  * 找一組整數解讓公式成立。`variables` 是每個變數的上下界（沒有寫的一邊沒有界），公式裡的變數索引要在這個範圍裡。
- * 回傳 `sat` 和一組解、`unsat`，或預算用完時的 `unknown`。同樣的輸入一定得到同樣的結果。
+ * 回傳 `sat` 和一組解、`unsat`，或預算用完時的 `unknown`。同樣的輸入一定得到同樣的結果。`used` 收到用掉的預算（好幾個問題共用一份預算時用）。
  */
-export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget): IntegerResult {
-	let nodes = 0
-	let cases = 0
-	let work = 0
+export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, used?: (budget: IntegerBudget) => void): IntegerResult {
+	const spent = { nodes: 0, cases: 0, work: 0 }
+	const result = search(variables, formula, budget, spent)
+	used?.(spent)
+	return result
+}
+
+function search(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, spent: { nodes: number, cases: number, work: number }): IntegerResult {
 	const spend = (amount: number): void => {
-		work += amount
-		if (work > budget.work)
+		spent.work += amount
+		if (spent.work > budget.work)
 			throw new BudgetExceeded()
 	}
 	const stack: Node[] = [{ lower: variables.map(variable => variable.min), upper: variables.map(variable => variable.max), rows: new Map(), pending: [formula], ors: [] }]
@@ -585,7 +589,7 @@ export function solveIntegerFormula(variables: readonly IntegerVariable[], formu
 			const node = stack.pop()!
 			if (!propagate(node, spend))
 				continue
-			if (++nodes > budget.nodes)
+			if (++spent.nodes > budget.nodes)
 				throw new BudgetExceeded()
 			const solution = relaxation(node, spend)
 			if (!solution)
@@ -604,8 +608,8 @@ export function solveIntegerFormula(variables: readonly IntegerVariable[], formu
 				}
 				const chosen = node.ors[fewest]!
 				const rest = node.ors.filter((_, index) => index !== fewest)
-				cases += chosen.args.length
-				if (cases > budget.cases)
+				spent.cases += chosen.args.length
+				if (spent.cases > budget.cases)
 					throw new BudgetExceeded()
 				// 後放的先處理：倒著放，情況照寫的順序試。
 				for (const option of [...chosen.args].reverse())

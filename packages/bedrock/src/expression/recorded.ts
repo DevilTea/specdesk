@@ -1,6 +1,7 @@
 // 對外的求值、值域、證明和抽樣（D498 (3)）：用到 `record` 的定義在展開之後的上面算（lowering.ts），輸入、結果、反例和診斷換回作者寫的（record-map.ts）。沒有用到
 // `record` 的定義直接交給原本的模組，結果完全相同。
 import type { DeepReadonly } from '../core/types'
+import type { ExpressionBounded } from './bounded-proof'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ExpressionMonotonicityResult } from './monotonicity'
 import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
@@ -180,6 +181,17 @@ function liftOutcome<T extends Outcome>(compiled: CompiledExpression, lowered: L
 	}
 }
 
+/** 合起來查到的大小是每一個裡最小的（證明了的不限制大小）；有一個沒有查到，整個主張就沒有。 */
+function withBounded<T extends Outcome>(combined: T, results: readonly Outcome[]): T {
+	const { bounded: _, ...rest } = combined as T & { bounded?: ExpressionBounded }
+	const all = results.flatMap(result => result.status === 'sampled' ? ['bounded' in result ? result.bounded : undefined] : [])
+	const known = all.filter(item => item !== undefined)
+	if (known.length < all.length || known.length === 0)
+		return rest as unknown as T
+	const unreached = known.find(item => item.unreached)?.unreached
+	return { ...rest, bounded: { size: Math.min(...known.map(item => item.size)), ...(unreached ? { unreached } : {}) } } as unknown as T
+}
+
 /** 對展開之後的每個主張各問一次；有反例就停。結果合成一個，`worst` 是愈前面愈要回報的。 */
 function asked<T extends Outcome>(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, ask: (handle: ValidatedExpressionDefinition, claim: ExpressionClaim) => T, worst: (result: T) => number): T {
 	const compiled = getCompiled(handle)
@@ -200,7 +212,7 @@ function asked<T extends Outcome>(handle: ValidatedExpressionDefinition, claim: 
 	const combined = counts.length > 1 && 'counts' in first
 		? { ...first, counts: { samples: total('samples'), checked: total('checked'), unmet: total('unmet'), discarded: total('discarded'), failed: total('failed'), limited: total('limited') } }
 		: first
-	return liftOutcome(compiled, lowered, combined)
+	return liftOutcome(compiled, lowered, combined.status === 'sampled' ? withBounded(combined, results) : combined)
 }
 
 /** 反例、沒有完成、用線性算術證的、用區間分析證的。 */

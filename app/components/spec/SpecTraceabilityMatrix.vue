@@ -78,7 +78,7 @@ const filter = computed({
 const label = (prefix: string, value: string): string => te(`${prefix}.${value}`) ? t(`${prefix}.${value}`) : value
 const markLabel = (mark: CoverageCheckMark): string => label('spec.mark', mark.source)
 /** 依層級由弱到強列出每個層級的條數，給摘要列用；數量是零的也列，才看得出哪一層一條都沒有。 */
-const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'proved']
+const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'bounded', 'proved']
 const levelCounts = (counts: CoverageLevelCounts): string => LEVELS.map(level => t('spec.matrix.levelCount', { level: label('spec.level', level), count: counts[level] })).join(t('spec.matrix.levelSeparator'))
 
 const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', accepted: 'i-lucide-user-check' }
@@ -89,12 +89,13 @@ const statusIcon = (status: CoverageAnchorStatus): string => POSITIVE.has(status
 const statusTone = (status: CoverageAnchorStatus): string => POSITIVE.has(status) ? 'text-success' : NEUTRAL.has(status) ? 'text-muted' : 'text-warning'
 /**
  * 最強層級的語氣（D451 第 (6) 點：讓人看得出一條 Rule 只到結構）：只到結構是中性、和只是資訊的錨點狀態同一個圖示；證明是成功；例子求值一致、
- * 抽樣通過在兩者之間。圖示照錨點狀態的用法，顏色之外文字寫出層級。
+ * 抽樣通過、限定大小在兩者之間。圖示照錨點狀態的用法，顏色之外文字寫出層級。
  */
 const STRONGEST_BADGE: Readonly<Record<EvidenceLevel, Readonly<{ color: 'neutral' | 'info' | 'success'; icon: string }>>> = {
 	structure: { color: 'neutral', icon: 'i-lucide-info' },
 	examples: { color: 'info', icon: 'i-lucide-circle-check' },
 	sampled: { color: 'info', icon: 'i-lucide-circle-check' },
+	bounded: { color: 'info', icon: 'i-lucide-circle-check' },
 	proved: { color: 'success', icon: 'i-lucide-circle-check' },
 }
 

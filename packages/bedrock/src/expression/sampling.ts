@@ -1,11 +1,13 @@
 // 抽樣（W-03b3、D347 第 1 點、D328）：依名詞的型別和範圍產生合法輸入，拿去檢查一個主張；找到反例時縮到局部最小。
 // 同一份定義、主張、種子和預算，產生的樣本、找到的反例和縮小的結果一定相同：亂數只用這裡的產生器，不讀時間和環境。
 // 樣本怎麼產生見 samples.ts。
+import type { ExpressionBounded } from './bounded-proof'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod } from './proof'
 import type { Cell, Row, Sample, Slot, Space } from './samples'
 import type { ExpressionDiagnostic, ExpressionInputs } from './types'
+import { proveWithinSize } from './bounded-proof'
 import { diagnostic, getCompiled } from './definition'
 import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
@@ -60,7 +62,7 @@ export type ExpressionSampleResult
  * 先證明、證不出再抽樣的結果（D347 第 4 點）：
  * - `proved`：證明。
  * - `counterexample`：反例，縮小過；`found` 是證明層找到的還是抽樣找到的。
- * - `sampled`：證不出（`proof` 是原因），抽樣沒有反例。
+ * - `sampled`：證不出（`proof` 是原因），抽樣沒有反例。`bounded` 是限定大小查到幾筆（bounded-proof.ts）：證不出的原因是預算用完或 list 沒有 `maxItems`，而且至少查完一筆時才有。
  * - `incomplete`：主張不合法，或證不出、抽樣也沒有完成（`proof` 是證不出的原因）。`vacuous` 是主張是性質、而且證明了沒有
  *   任何輸入檢查得到它（前提不會成立、第二組輸入一定超出範圍，或求值一定失敗）；`method` 是這個證明的方法。
  */
@@ -68,7 +70,7 @@ export type ExpressionCheckResult
 	= | { status: 'proved', method: ExpressionProofMethod }
 		| { status: 'incomplete', reason: 'vacuous', method: ExpressionProofMethod }
 		| { status: 'counterexample', found: 'proof' | 'sample', inputs: ExpressionInputs, followUp?: ExpressionInputs, diagnostic?: ExpressionDiagnostic, minimal: boolean, counts?: ExpressionSampleCounts }
-		| { status: 'sampled', proof: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts: ExpressionSampleCounts }
+		| { status: 'sampled', proof: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts: ExpressionSampleCounts, bounded?: ExpressionBounded }
 		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit' | 'budget', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
 
 /** 抽樣檢查一個主張（或 mutant、分支、切換點）時最多比對幾步樣式；縮小反例另外有一份一樣多的。 */
@@ -338,16 +340,24 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	// 什麼都檢查不到的性質也證得出來（沒有輸入可以反駁），這時不能回報成證明。
 	if (proof.status === 'proved')
 		return vacuous() ?? proof
-	if (proof.status === 'counterexample') {
+	const refuted = (inputs: ExpressionInputs): ExpressionCheckResult => {
 		const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
-		return { status: 'counterexample', found: 'proof', ...minimized(handle, target, space, sampleOf(space, proof.inputs), settings) }
+		return { status: 'counterexample', found: 'proof', ...minimized(handle, target, space, sampleOf(space, inputs), settings) }
 	}
+	if (proof.status === 'counterexample')
+		return refuted(proof.inputs)
+	// 整個範圍查不完、又讀 list 的，從 0 筆往上查到做得完的大小。
+	const within = proof.reason === 'budget' || proof.reason === 'unbounded-list' ? proveWithinSize(handle, claim, budget) : { status: 'none' as const }
+	if (within.status === 'counterexample')
+		return refuted(within.inputs)
+	if (within.status === 'proved')
+		return vacuous() ?? within
 	const unproved = { reason: proof.reason, diagnostics: proof.diagnostics }
 	const result = run(handle, compiled, target, settings)
 	if (result.status === 'counterexample')
 		return { ...result, found: 'sample' }
 	if (result.status === 'passed')
-		return { status: 'sampled', proof: unproved, counts: result.counts }
+		return { status: 'sampled', proof: unproved, counts: result.counts, ...(within.status === 'bounded' ? { bounded: within.bounded } : {}) }
 	// 沒有樣本檢查到性質：證得出它本來就檢查不到任何輸入時，回報那個證明，不是「樣本不夠」。
 	return (result.reason === 'no-samples' ? vacuous() : undefined) ?? { ...result, proof: unproved }
 }

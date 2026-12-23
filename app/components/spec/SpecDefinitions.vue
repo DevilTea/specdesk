@@ -28,8 +28,8 @@ const props = defineProps<{
 }>()
 const { t, te } = useI18n()
 const claimLabel = (check: Check): string => te(`spec.definitions.claim.${check.claim}`) ? t(`spec.definitions.claim.${check.claim}`) : check.claim
-const statusLabel = (check: Check): string => te(`spec.definitions.status.${check.status}`) ? t(`spec.definitions.status.${check.status}`) : check.status
-const statusColor = (check: Check): 'success' | 'warning' | 'neutral' => check.status === 'proved' || check.status === 'sampled' ? 'success' : check.status === 'counterexample' ? 'warning' : 'neutral'
+const statusLabel = (check: Check): string => te(`spec.definitions.status.${check.status}`) ? t(`spec.definitions.status.${check.status}`, { size: check.size ?? 0 }) : check.status
+const statusColor = (check: Check): 'success' | 'warning' | 'neutral' => check.status === 'proved' || check.status === 'bounded' || check.status === 'sampled' ? 'success' : check.status === 'counterexample' ? 'warning' : 'neutral'
 /** 依賴要連到哪裡：名詞連到名詞；別條 Rule 的公式或 Predicate 連到那條 Rule；同一條 Rule 的不連。 */
 const target = (dependency: Definition['dependencies']['direct'][number]): string | undefined =>
 	dependency.kind === 'noun' ? dependency.id : dependency.rule !== undefined && dependency.rule !== props.ruleId ? dependency.rule : undefined

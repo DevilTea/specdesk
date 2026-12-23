@@ -18,7 +18,7 @@ import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type E
 import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
-import { checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
+import { boundedText, checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
@@ -131,13 +131,13 @@ export type CoverageEvidenceKind = 'scenario' | 'decision_table' | 'invariant_an
 
 /**
  * 證據層級（11 §6「證據層級和依據種類分開標示」〔共識：D312〕，D306 的四層；18 §2.1〔推得：D264、D265、D306、D312、D368〕）：`structure` 結構正確、`examples`
- * 例子求值一致、`sampled` 抽樣通過、`proved` 證明。W-03g1 產生的層級：Scenario `demonstrates` 是 `structure`，例子表每一列都一致（`examplesMark`）而且列實際求值到這條 Rule 的定義時是 `examples`；衍生路徑的證據、人接受的其他依據是 `structure`；invariant 錨點連到
+ * 例子求值一致、`sampled` 抽樣通過、`bounded` 限定大小（每份 list 最多幾筆的輸入全部成立，D496 (2)）、`proved` 證明。W-03g1 產生的層級：Scenario `demonstrates` 是 `structure`，例子表每一列都一致（`examplesMark`）而且列實際求值到這條 Rule 的定義時是 `examples`；衍生路徑的證據、人接受的其他依據是 `structure`；invariant 錨點連到
  * Predicate 時是 `examples`；決策表通過檢查器是 `proved`（18 §2.1：方塊代數在格點上精確）。`sampled` 和公式的證明在 W-03g2。
  */
-export type EvidenceLevel = 'structure' | 'examples' | 'sampled' | 'proved'
+export type EvidenceLevel = 'structure' | 'examples' | 'sampled' | 'bounded' | 'proved'
 
-/** 證據層級由弱到強（D306 的四層）：{@link strongestEvidenceLevel} 和摘要的 `byLevel` 照這個順序。 */
-export const EVIDENCE_LEVELS: readonly EvidenceLevel[] = Object.freeze(['structure', 'examples', 'sampled', 'proved'])
+/** 證據層級由弱到強（D306 的四層加 D496 (2) 的限定大小）：{@link strongestEvidenceLevel} 和摘要的 `byLevel` 照這個順序。 */
+export const EVIDENCE_LEVELS: readonly EvidenceLevel[] = Object.freeze(['structure', 'examples', 'sampled', 'bounded', 'proved'])
 
 type EvidenceBase = Readonly<{ level: EvidenceLevel; claim: string; assumptions: readonly string[] }>
 
@@ -392,7 +392,7 @@ export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps:
 
 /** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）；`operations` 是操作的結果目標。 */
 export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
-	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, proved: 0 }
+	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, bounded: 0, proved: 0 }
 	let covered = 0
 	let undecided = 0
 	for (const row of rows) {
@@ -1063,11 +1063,11 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				const examplesClaim = `Examples agree: the Predicate ${scope.predicateKey ?? scope.predicate} holds after the operation on ${scope.position} example row(s) that test it with the model giving ${place}, and the Predicate and the formulas it reads have no known contradiction (D327, D355, D464).`
 				// 照 `effect` 的證明（D464 (2)、D495）：範圍裡要先有例子列（D491 (1)），證明或抽樣通過時層級升上去，主張和假設寫出前提。
 				const proof = scope.proof
-				const level = proof?.status === 'proved' ? 'proved' as const : proof?.status === 'sampled' ? 'sampled' as const : 'examples' as const
+				const level = proof?.status === 'proved' ? 'proved' as const : proof?.status === 'sampled' ? (proof.bounded && !proof.bounded.unreached ? 'bounded' as const : 'sampled' as const) : 'examples' as const
 				const proofClaim = proof?.status === 'proved'
 					? ` Proved: for every valid input that selects ${place} and satisfies the Predicate before the operation, the Predicate still holds after the outcome's effects (D361, D464, D495).`
 					: proof?.status === 'sampled'
-						? ` Sampled: the Predicate still holds after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place} and satisfy it before the operation; this is sampling, not a proof (D361, D464, D495).`
+						? ` Sampled: the Predicate still holds after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place} and satisfy it before the operation; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded)} The size is the one before the operation (D496).` : ''}`
 						: ' Nothing was sampled or proved.'
 				evidence.push({ kind: 'invariant_anchor', level, operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, OPERATION_INVARIANT_PROOF_ASSUMPTION] })
 				continue

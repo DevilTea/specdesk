@@ -171,7 +171,7 @@ ImplementationContext
     readiness.blocking[]、advisory[]: + finding { code, node, path }, waiver?
     ```
 
-  - **證據層級**〔推得：D264、D265、D306、D312、D368〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`proved`）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`，錨點寫了 `assume` 而且抽樣沒有反例時是 `sampled`（[11](11-semantic-spec.md) §6，D368）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
+  - **證據層級**〔推得：D264、D265、D306、D312、D368〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`bounded`、`proved`，由弱到強；`bounded` 是限定大小，`claim` 寫出最多幾筆，D496 (2)）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`，錨點寫了 `assume` 而且抽樣沒有反例時是 `sampled`（[11](11-semantic-spec.md) §6，D368）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
   - **假設說明**加上三條〔推得：D263、D265、D312、D355〕：決策表的欄各自獨立取值，不推論公式之間的關聯（可能多報缺口，不會漏報）；「抽樣通過」不是證明；例子的值在整條事件序列上視為不變（2026-12-18 由 D464 修訂：改成「`eventPath` 上的值不變；受測的操作照 `effect` 改值」）。
     - 現況〔實作：#296〕：交接的假設說明和 invariant 錨點的例子一致證據都改成這一句。
     - 2026-12-18 由 D463 補充：操作的結果由好幾條 Rule 合成（[11](11-semantic-spec.md) §7.4「操作的結果」），合成後的表照樣沿用「欄各自獨立取值」這一條；決策表的輸出當別的表的輸入時（D468），上游的輸出也照這一條〔共識：D463、D468〕。

@@ -2807,6 +2807,7 @@
       "structure": "結構正確",
       "examples": "例子求值一致",
       "sampled": "抽樣通過",
+      "bounded": "限定大小內全部成立",
       "proved": "證明"
     },
     "mark": {
@@ -2978,6 +2979,7 @@
       "status": {
         "proved": "證明",
         "sampled": "抽樣通過",
+        "bounded": "每份清單最多 {size} 筆時全部成立；更多筆沒有查完",
         "counterexample": "找到反例",
         "vacuous": "沒有輸入滿足假設條件",
         "incomplete": "沒有檢查完"

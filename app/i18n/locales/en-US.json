@@ -2807,6 +2807,7 @@
       "structure": "structurally correct",
       "examples": "examples evaluate consistently",
       "sampled": "sampling passed",
+      "bounded": "holds within a limited size",
       "proved": "proved"
     },
     "mark": {
@@ -2978,6 +2979,7 @@
       "status": {
         "proved": "Proved",
         "sampled": "Sampling passed",
+        "bounded": "Holds with at most {size} item(s) in each list; longer lists were not finished",
         "counterexample": "Counterexample found",
         "vacuous": "No input meets the assumption",
         "incomplete": "Not finished"

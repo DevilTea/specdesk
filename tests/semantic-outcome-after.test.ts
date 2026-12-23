@@ -104,9 +104,9 @@ const scenario = (rows: readonly Row[] = ROWS, extra: Readonly<Record<string, un
 	...extra,
 })
 
-async function workspace(extra: readonly SemanticOperation[] = [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario() }]) {
+async function workspace(extra: readonly SemanticOperation[] = [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario() }], base: readonly SemanticOperation[] = BASE) {
 	const { engine } = await expressionWorkspace(cleanup)
-	const result = await write(engine, [...BASE, ...extra])
+	const result = await write(engine, [...base, ...extra])
 	return { engine, ids: result.aliases }
 }
 
@@ -259,6 +259,23 @@ describe('invariants anchored on an operation count as test basis (acceptance 6,
 		expect(evidence[0]!.claim).toContain('on 1 example row(s)')
 		expect(evidence[0]!.assumptions).toEqual([INVARIANT_EXAMPLES_ASSUMPTIONS[0], OPERATION_INVARIANT_PROOF_ASSUMPTION])
 		expect(report.findings.filter(item => item.nodeId === ids['tmp:inv'] && item.kind !== 'information')).toEqual([])
+	})
+
+	it('states the largest size it finished when the invariant reads a list without maxItems (D496 (2))', async () => {
+		// 清單沒有 maxItems，證不完；操作把每一筆都改成啟用，所以操作之後啟用的筆數就是全部的筆數。
+		const open = { op: 'create', kind: 'noun', alias: 'tmp:seen', data: noun('sessions', { type: 'list', fields: [{ key: 'active', type: { type: 'boolean' } }] }) } as const
+		const active = { op: 'count', list: 'sessions', where: { op: 'eq', args: [{ field: 'active' }, bool(true)] } }
+		const rows = [{ title: '一個工作階段', values: { callerIsToken: false, tokenCount: '0', tokens: [], sessions: [{ active: false }] }, expect: { outcome: 'created' } }]
+		const { engine, ids } = await workspace([
+			open,
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx2', data: { parent: 'tmp:f', statement: '建立之後工作階段都啟用。', anchors: [{ operationId: 'createToken', kind: 'effect', outcome: 'created' }], expression: { effects: [{ outcome: 'created', set: { sessions: { op: 'map', set: { active: bool(true) } } } }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:inv2', data: { parent: 'tmp:f', statement: '建立之後沒有停用的工作階段。', anchors: [{ operationId: 'createToken', kind: 'invariant', outcome: 'created', predicate: 'allActive' }], expression: { predicates: { allActive: { predicate: { op: 'eq', args: [active, { op: 'count', list: 'sessions' }] } } } } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario(rows), examples: { inputs: ['callerIsToken', 'tokenCount', 'tokens', 'sessions'], expects: [{ outcome: true }], rows: rows.map(row => ({ ...row, source: 'requirement' })) } } },
+		] as unknown as readonly SemanticOperation[], JSON.parse(JSON.stringify(BASE).replace('"changes":["tokenCount",', '"changes":["sessions","tokenCount",')) as readonly SemanticOperation[])
+		const report = await computeCoverage(await indexOf(engine))
+		const [evidence] = invariantEvidence(report, ids['tmp:inv2']!)
+		expect(evidence).toMatchObject({ level: 'bounded', operationId: ids['tmp:op'] })
+		expect(evidence!.claim).toMatch(/Holds for every valid input with at most [1-9]\d* item\(s\) in each list; longer lists were not finished\. The size is the one before the operation/u)
 	})
 
 	it('is unfinished when no row reaches the outcome, and a violated Predicate after the operation is a contradiction', async () => {

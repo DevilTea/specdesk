@@ -1,4 +1,4 @@
-import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionAbsentSource, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionAbsentSource, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionBounded, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
@@ -46,7 +46,8 @@ export type SuggestedExampleRow = Readonly<{ values: SampledInputs; reason: 'cou
 /** 一個主張的結果（層級的顯示用，D347 第 4 點、D360）。 */
 export type ClaimVerdict =
 	| Readonly<{ status: 'proved'; method: ExpressionProofMethod }>
-	| Readonly<{ status: 'sampled'; proof: ExpressionProofIncompleteReason; counts: ExpressionSampleCounts }>
+	/** `bounded`：每份 list 最多幾筆的輸入全部查過了（限定大小，D496 (2)）；`unreached` 時那個大小碰不到要緊的地方，不算查到。 */
+	| Readonly<{ status: 'sampled'; proof: ExpressionProofIncompleteReason; counts: ExpressionSampleCounts; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; cause?: Readonly<{ code: string; definition?: string }> }>
 	| Readonly<{ status: 'vacuous'; method: ExpressionProofMethod }>
 	| Readonly<{ status: 'incomplete'; reason: 'invalid' | 'no-samples' | 'limit' | 'budget'; proof?: ExpressionProofIncompleteReason; counts?: ExpressionSampleCounts }>
@@ -455,7 +456,7 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 function verdictOf(world: ExpressionWorld, result: ExpressionCheckResult | ProofFailure): ClaimVerdict {
 	switch (result.status) {
 		case 'proved': return { status: 'proved', method: result.method }
-		case 'sampled': return { status: 'sampled', proof: result.proof.reason, counts: result.counts }
+		case 'sampled': return { status: 'sampled', proof: result.proof.reason, counts: result.counts, ...(result.bounded ? { bounded: result.bounded } : {}) }
 		case 'counterexample': return { status: 'counterexample', found: result.found, inputs: inputsBack(world, result.inputs), ...(result.followUp ? { followUp: inputsBack(world, result.followUp) } : {}), minimal: result.minimal }
 		case 'incomplete':
 			if (result.reason === 'vacuous') return { status: 'vacuous', method: result.method }
@@ -609,9 +610,11 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
  */
 export type ClaimCheck = Readonly<{
 	claim: 'range' | 'defined' | 'property'
-	status: ClaimVerdict['status']
-	/** 通過時的證據層級：抽樣通過或證明。沒通過、沒做完時沒有。 */
-	level?: 'sampled' | 'proved'
+	status: ClaimVerdict['status'] | 'bounded'
+	/** 通過時的證據層級：抽樣通過、限定大小或證明。沒通過、沒做完時沒有。 */
+	level?: 'sampled' | 'bounded' | 'proved'
+	/** 層級是限定大小時，每份 list 最多幾筆的輸入全部查過。 */
+	size?: number
 	text: string
 }>
 
@@ -634,6 +637,12 @@ const CLAIM_TEXT = {
 	property: { proved: 'the property holds for every valid input that satisfies its assume.', sampled: 'the property held' },
 } as const
 
+/** 限定大小的句子：查完幾筆；碰不到要緊的地方時寫明不算查到（D496 (2)）。 */
+export function boundedText({ size, unreached }: ExpressionBounded): string {
+	if (unreached === undefined) return `Holds for every valid input with at most ${size} item(s) in each list; longer lists were not finished.`
+	return `Inputs with at most ${size} item(s) in each list were all checked, but ${unreached === 'premise' ? 'none of them was found to satisfy the assume' : 'none of them was found to reach one of the limits the claim compares with'}, so this does not count as evidence for that size.`
+}
+
 function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList: () => boolean): ClaimCheck {
 	switch (verdict.status) {
 		case 'proved': return { claim, status: 'proved', level: 'proved', text: `Proved by ${PROOF_METHOD[verdict.method]}: ${CLAIM_TEXT[claim].proved}` }
@@ -644,7 +653,10 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 			const rest = parts.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`).join(', ')
 			const skipped = rest ? ` (${rest})` : ''
 			const why = `${NOT_PROVED[verdict.proof]}${verdict.proof === 'budget' && readsList() ? LIST_BUDGET_NOTE : ''}`
-			return { claim, status: 'sampled', level: 'sampled', text: `Sampled, not proved (${why}): ${CLAIM_TEXT[claim].sampled} on ${counts.checked} of ${counts.samples} random valid input(s)${skipped}.` }
+			const sampled = `${CLAIM_TEXT[claim].sampled} on ${counts.checked} of ${counts.samples} random valid input(s)${skipped}.`
+			const { bounded } = verdict
+			if (bounded && !bounded.unreached) return { claim, status: 'bounded', level: 'bounded', size: bounded.size, text: `${boundedText(bounded)} Not proved for longer lists (${why}); there, ${sampled}` }
+			return { claim, status: 'sampled', level: 'sampled', text: `Sampled, not proved (${why}): ${sampled}${bounded ? ` ${boundedText(bounded)}` : ''}` }
 		}
 		case 'counterexample': return { claim, status: 'counterexample', text: `Not passed: ${verdict.found === 'proof' ? 'the proof' : 'sampling'} found a valid input that is a counterexample; validate reports it.` }
 		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (proved by ${PROOF_METHOD[verdict.method]}), so nothing was checked; validate reports it.` }

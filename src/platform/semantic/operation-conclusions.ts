@@ -1,4 +1,4 @@
-import { evaluateExpressionProperty, type ExpressionInputs, type ExpressionSampleCounts } from 'bedrock/expression'
+import { evaluateExpressionProperty, type ExpressionInputs, type ExpressionBounded, type ExpressionSampleCounts } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
@@ -66,7 +66,8 @@ export type ConclusionFinding = Diagnostic & Readonly<{ level: 'advisory'; kind:
 /** 一次檢查的結果。 */
 export type ConclusionVerdict =
 	| Readonly<{ status: 'proved' }>
-	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts }>
+	/** `bounded`：操作前每份 list 最多幾筆的輸入全部查過了（限定大小，D496 (2)）。 */
+	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; pair?: readonly [EffectRef, EffectRef] }>
 	/** `certain`：確定選到這個結果的情況查完了、沒有反例，沒有完成的只有求不出的部分（D495 (1)）。 */
 	| Readonly<{ status: 'incomplete'; reason: string; certain?: true }>
@@ -884,7 +885,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 	}
 	switch (result.status) {
 		case 'proved': return { closure, verdict: { status: 'proved' }, cost }
-		case 'sampled': return { closure, verdict: { status: 'sampled', counts: result.counts }, cost, ...absent }
+		case 'sampled': return { closure, verdict: { status: 'sampled', counts: result.counts, ...(result.bounded ? { bounded: result.bounded } : {}) }, cost, ...absent }
 		case 'counterexample': return { closure, raw: result.inputs, verdict: { status: 'counterexample', found: result.found, inputs: inputsBack(world, result.inputs), ...(result.followUp ? { followUp: inputsBack(world, result.followUp) } : {}), minimal: result.minimal }, cost, ...absent }
 		case 'incomplete':
 			// 「檢查不到任何輸入」的其他原因（第二組輸入永遠超出範圍、求值永遠失敗）是檢查沒有完成（D360、D361）。
@@ -960,7 +961,7 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 	let incomplete: string | undefined
 	/** 沒有完成的一對都只差求不出的部分（{@link ConclusionVerdict} 的 `certain`）。 */
 	let certain = true
-	let sampled: ExpressionSampleCounts | undefined
+	let sampled: Extract<ConclusionVerdict, { status: 'sampled' }> | undefined
 	let vacuous = false
 	// 每一對都比：list 名詞只比兩個都改的欄位，相等不會遞移到沒有共同欄位的一對（D495 (2)）。
 	for (const [at, left] of subject.effects.entries()) {
@@ -982,13 +983,22 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 				if (incomplete === undefined || (certain && !verdict.certain)) incomplete = verdict.reason
 				certain &&= verdict.certain === true
 			}
-			else if (verdict.status === 'sampled') sampled ??= verdict.counts
+			else if (verdict.status === 'sampled') sampled = sampled ? weaker(sampled, verdict) : verdict
 			else if (verdict.status === 'vacuous') vacuous = true
 		}
 	}
 	if (incomplete !== undefined) return { verdict: { status: 'incomplete', reason: incomplete, ...(certain ? { certain } : {}) }, cost }
 	if (vacuous) return { verdict: { status: 'vacuous' }, cost }
-	return { verdict: sampled ? { status: 'sampled', counts: sampled } : { status: 'proved' }, cost }
+	return { verdict: sampled ?? { status: 'proved' }, cost }
+}
+
+/** 兩次抽樣通過合成一個：樣本數用前一個的，限定大小取比較小的；有一個沒有查到就沒有。 */
+function weaker(first: Extract<ConclusionVerdict, { status: 'sampled' }>, second: Extract<ConclusionVerdict, { status: 'sampled' }>): Extract<ConclusionVerdict, { status: 'sampled' }> {
+	const { bounded: left, ...rest } = first
+	const right = second.bounded
+	if (!left || !right) return rest
+	const unreached = left.unreached ?? right.unreached
+	return { ...rest, bounded: { size: Math.min(left.size, right.size), ...(unreached ? { unreached } : {}) } }
 }
 
 /**
