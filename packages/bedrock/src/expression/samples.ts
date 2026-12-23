@@ -229,7 +229,9 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 	if (!found) {
 		const numbers: Threshold[] = []
 		numbersIn(compiled.definition, numbers)
-		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')) }
+		// 重複的門檻不會多出候選值，只會讓每個位置多算；欄位很多的 `record` 差很多。
+		found = { numbers: [...new Map(numbers.map(item => [`${item.kind} ${item.value}`, item]))
+			.values()], texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')) }
 		literals.set(compiled, found)
 	}
 	const { numbers: thresholds, texts, use } = found

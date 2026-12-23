@@ -157,7 +157,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				const checked: ExpressionNode = {
 					...rest,
 					...(value.evaluated ? { evaluated: value.evaluated.map(item => node(item, list, false)) } : {}),
-					arg: node(value.arg, list, operand || required === true, type),
+					arg: node(value.arg, list, operand || required !== undefined, type),
 				}
 				// 要有值的沒有值時是讀到沒有的值：複本裡換成任意的值。
 				if (!needs || !type)
@@ -238,8 +238,10 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 	const formulas: Record<string, ExpressionFormula> = { ...definition.formulas }
 	const predicates: Record<string, ExpressionPredicateDefinition> = { ...definition.predicates }
 	for (const [name, formula] of Object.entries(definition.formulas ?? {})) {
-		// 不是 `optional` 的公式一定要有值。
-		formulas[`${name}${COPY}`] = { type: formula.type, expression: node(formula.expression, undefined, !formula.type.optional, formula.type as ExpressionScalarType) }
+		// 不是 `optional` 的公式一定要有值；可以不給的 `record` 裡必填的欄位，外層有給時一定要有值。
+		const outer = compiled.tied?.get(name)
+		const copied = node(formula.expression, undefined, !formula.type.optional || outer !== undefined, formula.type as ExpressionScalarType)
+		formulas[`${name}${COPY}`] = { type: formula.type, expression: outer === undefined ? copied : { op: 'if', condition: { op: 'isPresent', args: [{ formula: `${outer}${COPY}` }] }, then: copied, else: { absent: true } } }
 	}
 	for (const [name, item] of Object.entries(definition.predicates ?? {}))
 		predicates[`${name}${COPY}`] = { predicate: predicate(item.predicate, undefined) }

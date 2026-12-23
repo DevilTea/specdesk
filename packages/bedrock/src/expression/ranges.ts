@@ -355,8 +355,8 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				const { mayBeAbsent, mayBePresent } = node.certain ? { mayBeAbsent: false, mayBePresent: true } : presence(arg)
 				return {
 					range: arg.range,
-					mayFail: (node.evaluated ?? []).some(item => analyzeNode(item, list).mayFail) || (node.needs ?? []).some(item => operand(item, list).mayFail) || arg.mayFail || (node.required === true && mayBeAbsent),
-					mayBeAbsent: mayBeAbsent && node.required !== true,
+					mayFail: (node.evaluated ?? []).some(item => analyzeNode(item, list).mayFail) || (node.needs ?? []).some(item => operand(item, list).mayFail) || arg.mayFail || (node.required !== undefined && mayBeAbsent),
+					mayBeAbsent: mayBeAbsent && node.required === undefined,
 					mayBePresent,
 				}
 			}

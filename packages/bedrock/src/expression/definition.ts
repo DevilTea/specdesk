@@ -67,6 +67,10 @@ export interface CompiledExpression {
 	readonly universes: ReadonlyMap<string, readonly string[]>
 	/** 用到 `record`：型別，或運算式裡直接寫的。 */
 	readonly records: boolean
+	/** 用到展開 `record` 用的內部運算（`checked`）：是展開出來的定義，或從它改寫出來的。 */
+	readonly expanded: boolean
+	/** 只有展開出來的定義才有：{@link LoweredDefinition} 的 `tied`。 */
+	readonly tied?: ReadonlyMap<string, string>
 	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
 	readonly properties: ReadonlyMap<string, readonly string[]>
 	/** 用到 `record` 的定義（D498 (3)）：展開成純量的定義和它的編譯結果。其他模組都在展開之後的上面算，結果由 recorded.ts 換回來。 */
@@ -100,6 +104,8 @@ interface Context {
 	readonly universes: Map<string, readonly string[]>
 	/** 運算式裡直接寫了 `{ record }`。 */
 	written: boolean
+	/** 運算式裡有 `checked`。 */
+	expanded: boolean
 	/** 改寫出來的定義（`compileExpression` 的 `derived`）：不檢查 enum 和集合的值有沒有交集。 */
 	readonly derived: boolean
 }
@@ -137,11 +143,16 @@ export function staticOf(type: ExpressionScalarType): StaticType {
 	}
 }
 
-/** 欄位和公式宣告的型別：`record` 逐欄算，ref 是對方識別欄位的型別。 */
+const recordStatics = new WeakMap<ExpressionDefinition, WeakMap<object, StaticType>>()
+/** 欄位和公式宣告的型別：`record` 逐欄算，ref 是對方識別欄位的型別。同一個 `record` 的只算一次，被引用很多次時才不會每次都走過全部的欄位。 */
 function staticField(definition: ExpressionDefinition, type: FieldType): StaticType {
 	if (isRecordType(type)) {
-		return { kind: 'record', fields: Object.fromEntries(Object.entries(type.fields)
+		const known = recordStatics.get(definition) ?? new WeakMap<object, StaticType>()
+		recordStatics.set(definition, known)
+		const found: StaticType = known.get(type) ?? { kind: 'record', fields: Object.fromEntries(Object.entries(type.fields)
 			.map(([key, field]) => [key, { type: staticField(definition, field), optional: field.optional === true }])) }
+		known.set(type, found)
+		return found
 	}
 	return staticOf(fieldScalar(definition, type as ExpressionScalarType | ExpressionRefType))
 }
@@ -523,6 +534,7 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			return of
 		}
 		case 'checked': {
+			context.expanded = true
 			const before = (['evaluated', 'needs'] as const).flatMap(key => (node[key] ?? []).map((item, index) => infer(item, [...path, key, index], scope, context)))
 			const arg = infer(node.arg, [...path, 'arg'], scope, context)
 			return before.every(Boolean) ? arg : undefined
@@ -1016,7 +1028,7 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  */
 export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, derived }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, expanded: false, derived }
 	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
 	if (!checkRefs(context))
 		return issues
@@ -1058,7 +1070,7 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>), properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>), expanded: context.expanded, properties })
 }
 
 /**
@@ -1081,7 +1093,7 @@ export function compileWithRecords(definition: ExpressionDefinition, limits: Rea
 	// 作者寫的通過了型別檢查，展開之後一定也通過；不通過是 lowering.ts 的錯。
 	if (!('order' in result))
 		throw new Error(`Internal error: the definition with its records written out does not compile: ${JSON.stringify(result)}`)
-	return Object.freeze({ ...compiled, lowered: { ...lowered, compiled: result } })
+	return Object.freeze({ ...compiled, lowered: { ...lowered, compiled: Object.freeze({ ...result, tied: lowered.tied }) } })
 }
 
 /**

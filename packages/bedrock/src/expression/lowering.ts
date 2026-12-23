@@ -37,6 +37,8 @@ export interface LoweredDefinition {
 	readonly origins: ReadonlyMap<object, Origin>
 	/** `record` 公式展開成的全部公式；第一個是 `f#record`。 */
 	readonly parts: ReadonlyMap<string, readonly string[]>
+	/** 可以不給的 `record` 裡必填的欄位的公式 → 外層有沒有給的公式（有給就一定要有值）。 */
+	readonly tied: ReadonlyMap<string, string>
 	/** 展開前後完全相同的公式和 Predicate（`formulas:<名稱>`、`predicates:<名稱>`）。 */
 	readonly unchanged: ReadonlySet<string>
 }
@@ -93,7 +95,24 @@ interface RecordView {
 	readonly presence: ExpressionNode
 	readonly sure: boolean
 	readonly plain?: boolean
-	readonly fields: ReadonlyMap<string, View>
+	readonly fields: Fields
+}
+/** 一筆的每個欄位，用到才展開：只問有沒有給時不用替每個欄位建節點。 */
+interface Fields {
+	readonly keys: () => readonly string[]
+	readonly get: (key: string) => View | undefined
+}
+function fieldsOf(keys: () => readonly string[], make: (key: string) => View | undefined): Fields {
+	const known = new Map<string, View | undefined>()
+	let all: readonly string[] | undefined
+	return {
+		keys: () => all ??= keys(),
+		get: (key) => {
+			if (!known.has(key))
+				known.set(key, make(key))
+			return known.get(key)
+		},
+	}
 }
 const ABSENT: View = Object.freeze({ kind: 'absent' })
 
@@ -120,7 +139,14 @@ function isPlain(view: View): boolean {
 }
 
 function keysOf(views: readonly View[]): readonly string[] {
-	return [...new Set(views.flatMap(view => view.kind === 'record' ? [...view.fields.keys()] : []))]
+	return [...new Set(views.flatMap(view => view.kind === 'record' ? view.fields.keys() : []))]
+}
+
+/** 照 key 排的欄位。 */
+function sortedEntries<T>(fields: Readonly<Record<string, T>>): readonly (readonly [string, T])[] {
+	return Object.keys(fields)
+		.sort()
+		.map(key => [key, fields[key]!] as const)
 }
 
 /** 展開一份通過型別檢查的定義；節點數或深度超過上限時丟出 {@link LoweringLimit}。 */
@@ -131,6 +157,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 	const maxNodes = limits.maxNodes * NODES_FACTOR
 	const maxDepth = limits.maxDepth * DEPTH_FACTOR
 	let total = 0
+	let built = 0
 	let touched = false
 
 	function measure(value: unknown): readonly [number, number] {
@@ -150,6 +177,9 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 	function made<T extends object>(value: T, path: SourcePath, exact = false): T {
 		const [size, depth] = measure(value)
 		if (size + 1 > maxNodes || depth + 1 > maxDepth)
+			throw new LoweringLimit()
+		// 建了沒有放進定義的也算：花的時間和記憶體才有上限。
+		if (++built > maxNodes)
 			throw new LoweringLimit()
 		measured.set(value, [size + 1, depth + 1])
 		origins.set(value, { path, exact })
@@ -191,8 +221,9 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			given: presence,
 			presence,
 			sure: !type.optional,
-			fields: new Map(Object.entries(type.fields)
-				.map(([key, field]) => [key, stored(base, field, [...keys, key], path, read, optional || type.optional === true, type.optional ? presence : outer)])),
+			fields: fieldsOf(() => Object.keys(type.fields), key => Object.hasOwn(type.fields, key)
+				? stored(base, type.fields[key]!, [...keys, key], path, read, optional || type.optional === true, type.optional ? presence : outer)
+				: undefined),
 		}
 	}
 	/** 經過的 `record` 都要有給（`needs`），否則是讀到沒有的值。 */
@@ -231,7 +262,11 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		const names = segments.map(segment => segment.keys.join('.'))
 		const read = (parts: readonly string[]): ExpressionNode => made({ field: parts[0]!, ...(parts.length > 1 ? { follow: parts.slice(1) } : {}) }, path, true)
 		touched ||= isRecordType(type) || segments.some(segment => segment.keys.length > 1)
-		const needs = segments.flatMap((segment, at) => segment.passed.map(keys => read([...names.slice(0, at), `${keys.join('.')}${MARK}`])))
+		// 純量自己就讀得到前面的 ref 有沒有值；`record` 必填時有沒有給是常數，要另外問。
+		const needs = segments.flatMap((segment, at) => [
+			...segment.passed.map(keys => read([...names.slice(0, at), `${keys.join('.')}${MARK}`])),
+			...(isRecordType(type) && at < segments.length - 1 ? [read(names.slice(0, at + 1))] : []),
+		])
 		const { keys, passed } = segments.at(-1)!
 		return guarded(stored(keys[0]!, type, keys.slice(1), path, name => read([...names.slice(0, -1), name]), passed.length > 0), needs, path)
 	}
@@ -245,13 +280,9 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			return { kind: 'scalar', node: choose.field(views.map(view => presenceOf(view, path))), sure, ...(scalars.some(view => view.loose) ? { loose: true } : {}), ...(scalars.some(view => view.set) ? { set: true } : {}) }
 		}
 		touched = true
-		const fields = new Map<string, View>()
-		for (const key of keysOf(views)) {
-			fields.set(key, chosen(views.map(view => pick(view, key)), path, views.every(view => sureOf(view, key)), {
-				field: choose.field,
-				whole: choose.field,
-			}))
-		}
+		const fields = fieldsOf(() => keysOf(views), key => views.some(view => view.kind === 'record' && view.fields.get(key))
+			? chosen(views.map(view => pick(view, key)), path, views.every(view => sureOf(view, key)), { field: choose.field, whole: choose.field })
+			: undefined)
 		return { kind: 'record', given: choose.whole(views.map(view => givenOf(view, path))), presence: choose.whole(views.map(view => presenceOf(view, path))), sure, plain: views.every(isPlain), fields }
 	}
 	const sureView = (view: View): boolean => view.kind !== 'absent' && view.sure
@@ -264,7 +295,11 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			return chosen(views, path, sure, { field: first, whole: first })
 		// 選到哪一筆看整筆有沒有給，不是看每個欄位：前面那一筆有給、這個欄位沒有值時，不能拿後面那一筆的。
 		const conditions = views.map(item => present(givenOf(item, path), path))
-		const field = (nodes: readonly ExpressionNode[]): ExpressionNode => nodes.reduceRight((rest, node, index) => sureView(views[index]!) ? node : made({ op: 'if', condition: conditions[index]!, then: node, else: rest }, path))
+		const field = (nodes: readonly ExpressionNode[]): ExpressionNode => nodes.reduceRight((rest, node, index) => {
+			// 一定有給的後面不會選到，不用留；但它沒有寫這個欄位、只有後面的有時要留著：全部沒有值的運算式沒有型別，必填的欄位沒有值是求值的事。
+			const last = sureView(views[index]!) && (!alwaysAbsent(node) || alwaysAbsent(rest))
+			return last ? node : made({ op: 'if', condition: conditions[index]!, then: node, else: rest }, path)
+		})
 		return chosen(views, path, sure, { field, whole: first })
 	}
 
@@ -280,12 +315,15 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			return field(value, path, list!)
 		if ('record' in value) {
 			touched = true
-			const fields = new Map(Object.entries(value.record)
+			// 好幾個欄位都求不出值時算哪一個，看的是位置：照 key 排，和寫的順序無關。
+			const written = new Map(sortedEntries(value.record)
 				.map(([key, item]) => [key, view(item, [...path, 'record', key], list)] as const))
-			const evaluated = [...fields.values()].filter(item => item.kind !== 'absent')
+			const items = [...written.values()]
+			const fields: Fields = { keys: () => Object.keys(value.record), get: key => written.get(key) }
+			const evaluated = items.filter(item => item.kind !== 'absent')
 				.map(item => givenOf(item, path))
 			const presence = markAt(path)
-			return { kind: 'record', presence, given: evaluated.length === 0 ? presence : made({ op: 'checked', evaluated, arg: presence }, path), sure: true, plain: [...fields.values()].every(isPlain), fields }
+			return { kind: 'record', presence, given: evaluated.length === 0 ? presence : made({ op: 'checked', evaluated, arg: presence }, path), sure: true, plain: items.every(isPlain), fields }
 		}
 		if ('op' in value && value.op === 'if') {
 			const condition = predicate(value.condition, [...path, 'condition'], list)
@@ -398,14 +436,14 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 	 * 放進 `type` 時必填的都要有值；一定有值的不用問。每一個都是一個運算式，求得出來就是符合。`scope` 是外層可以不給的那一筆有沒有給（沒有給時裡面的不用有值）；`skip` 是
 	 * 外層都必填的純量由宣告的型別檢查，不列。
 	 */
-	function requirements(from: View, type: RecordType, path: SourcePath, scope: ExpressionPredicate | undefined, skip: boolean, given: (keys: readonly string[], view: View) => ExpressionNode, keys: readonly string[] = []): readonly ExpressionNode[] {
-		return Object.entries(type.fields)
+	function requirements(base: string, from: View, type: RecordType, path: SourcePath, scope: ExpressionPredicate | undefined, skip: boolean, given: (keys: readonly string[], view: View) => ExpressionNode, keys: readonly string[] = []): readonly ExpressionNode[] {
+		return sortedEntries(type.fields)
 			.flatMap(([key, declared]): readonly ExpressionNode[] => {
 				const [found, sure, at] = [pick(from, key), sureOf(from, key), [...keys, key]]
-				const own = declared.optional || sure || (skip && !isRecordType(declared)) ? [] : [required(presenceOf(found, path), path, scope)]
+				const own = declared.optional || sure || (skip && !isRecordType(declared)) ? [] : [required(nameOf(base, at), presenceOf(found, path), path, scope)]
 				if (!isRecordType(declared))
 					return own
-				return [...own, ...requirements(found, declared, path, declared.optional && !sure ? present(given(at, found), path) : scope, skip && !declared.optional, given, at)]
+				return [...own, ...requirements(base, found, declared, path, declared.optional && !sure ? present(given(at, found), path) : scope, skip && !declared.optional, given, at)]
 			})
 	}
 	/** `first` 求得出值之後才看 `then`：整筆求不出值時，欄位自己的失敗沒有意義。 */
@@ -413,8 +451,8 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		const inside: ExpressionNode = then.length === 0 ? arg : made({ op: 'checked', evaluated: then, arg }, path)
 		return first.length === 0 ? inside : made({ op: 'checked', evaluated: first, arg: inside }, path)
 	}
-	function required(arg: ExpressionNode, path: SourcePath, scope: ExpressionPredicate | undefined): ExpressionNode {
-		const node: ExpressionNode = made({ op: 'checked', arg, required: true }, path)
+	function required(name: string, arg: ExpressionNode, path: SourcePath, scope: ExpressionPredicate | undefined): ExpressionNode {
+		const node: ExpressionNode = made({ op: 'checked', arg, required: name }, path)
 		return scope ? made({ op: 'if', condition: scope, then: node, else: absentAt(path) }, path) : node
 	}
 
@@ -428,8 +466,8 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		const known = sureView(from)
 		const first = from.kind === 'absent' ? [] : [givenOf(from, path)]
 		const checks = [
-			...(type.optional || known ? [] : [required(presenceOf(from, path), path, undefined)]),
-			...requirements(from, type, path, type.optional && !known ? present(presenceOf(from, path), path) : undefined, false, (_, item) => presenceOf(item, path)),
+			...(type.optional || known ? [] : [required(base, presenceOf(from, path), path, undefined)]),
+			...requirements(base, from, type, path, type.optional && !known ? present(presenceOf(from, path), path) : undefined, false, (_, item) => presenceOf(item, path)),
 		]
 		return flatten(base, type)
 			.map(({ name, keys }, index) => {
@@ -439,6 +477,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 	}
 
 	const parts = new Map<string, readonly string[]>()
+	const tied = new Map<string, string>()
 	const unchanged = new Set<string>()
 	const nouns: Record<string, ExpressionNoun> = {}
 	for (const [name, noun] of Object.entries(definition.nouns)) {
@@ -472,9 +511,14 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		const body = add(`${name}${BODY}`, { ...MARK_TYPE, ...(type.optional ? { optional: true } : {}) }, isPlain(from) ? presenceOf(from, path) : givenOf(from, path))
 		const items = flatten(name, type)
 			.filter(flat => flat.keys.length > 0)
-			.map(({ name: target, keys, type: { within: _within, tied: _tied, ...declared } }) => add(target, declared as ExpressionScalarType, presenceOf(inner(from, keys), path)))
-		const checks = requirements(from, type, path, type.optional && !sureView(from) ? present(read(body), path) : undefined, !type.optional, keys => read(`${nameOf(name, keys)}${MARK}`))
-		const whole = add(`${name}${MARK}`, { ...MARK_TYPE, ...(type.optional ? { optional: true } : {}) }, staged([read(body)], [...items.map(read), ...checks], read(body), path))
+			.map(({ name: target, keys, type: { within, tied: must, ...declared } }) => {
+				if (must)
+					tied.set(target, within === `${name}${MARK}` ? body : within!)
+				return add(target, declared as ExpressionScalarType, presenceOf(inner(from, keys), path))
+			})
+		const checks = requirements(name, from, type, path, type.optional && !sureView(from) ? present(read(body), path) : undefined, !type.optional, keys => read(`${nameOf(name, keys)}${MARK}`))
+		const whole = add(`${name}${MARK}`, { ...MARK_TYPE, ...(type.optional ? { optional: true } : {}) }, staged([read(body)], [...[...items].sort()
+			.map(read), ...checks], read(body), path))
 		parts.set(name, [whole, body, ...items])
 	}
 
@@ -516,6 +560,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		definition: { nouns, formulas, predicates, ...(definition.properties ? { properties } : {}) },
 		origins,
 		parts,
+		tied,
 		unchanged,
 	}
 }

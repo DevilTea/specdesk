@@ -250,6 +250,10 @@ function number(value: Value): Extract<Value, { kind: 'number' }> {
 }
 
 /** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
+/** 一定要有值的公式或欄位沒有值。 */
+function neededText(name: string): string {
+	return `${name} has no value; declare it optional, or give a value with coalesce`
+}
 function absent(path: SourcePath, value: Absent, message = 'There is no value here; ask with isPresent first, or give a value to use instead with coalesce'): Failure {
 	return new Failure({ ...diagnostic('VALUE_ABSENT', path, message), ...(value.from ? { absent: value.from } : {}) })
 }
@@ -298,7 +302,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			node.needs?.forEach((value, index) => operand(value, [...path, 'needs', index], state, item))
 			const value = evaluateNode(node.arg, [...path, 'arg'], state, item)
 			if (node.required && value.kind === 'absent')
-				throw absent(path, value)
+				throw absent(path, value, neededText(node.required))
 			return value
 		}
 		case 'add':
@@ -562,7 +566,7 @@ function formulaValue(name: string, state: Evaluator): Value {
 		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type as ExpressionScalarType
 		if (value.kind === 'absent' && !type.optional)
-			throw absent(['formulas', name], value, `${name} has no value; declare it optional, or give a value with coalesce`)
+			throw absent(['formulas', name], value, neededText(name))
 		if (value.kind !== 'absent' && !withinType(value, type, ['formulas', name], state))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value, type)))
 		// 沒有值的公式：來源是沒有給的名詞或欄位；自己寫了 `{ absent: true }` 的是這個公式。

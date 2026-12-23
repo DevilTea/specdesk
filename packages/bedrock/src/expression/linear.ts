@@ -43,6 +43,21 @@ export class Unsupported extends Error {
 type Fields = Readonly<Record<string, ExpressionScalarType>>
 interface NumberSymbol { readonly kind: 'number', readonly linear: Linear, readonly scale: number }
 interface TruthSymbol { readonly kind: 'boolean', readonly truth: LinearFormula }
+/** 展開出來的定義裡，公式的條件裡面一個「或」超過這個大小就用一個變數代表。 */
+const MAX_REPEATED_SIZE = 32
+const sizes = new WeakMap<LinearFormula, number>()
+function sizeOf(formula: LinearFormula): number {
+	if (formula.kind !== 'and' && formula.kind !== 'or')
+		return 1
+	const known = sizes.get(formula) ?? formula.args.reduce((sum, arg) => sum + sizeOf(arg), 1)
+	sizes.set(formula, known)
+	return known
+}
+/** 攤平的條件，同一個只留一份。 */
+function once(formulas: readonly LinearFormula[]): readonly LinearFormula[] {
+	return [...new Set(formulas.flatMap(item => item.kind === 'and' && item.args.length > 0 ? item.args : [item]))]
+}
+
 /**
  * enum（和當成 enum 的 text）：每個值成立的條件。`variable` 只在值直接是一個名詞或欄位的變數時有：變數的值是 `values` 裡的位置，
  * 剛好涵蓋變數的範圍（{@link symbolOf} 建的）。
@@ -642,7 +657,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const arg = encodeNode(node.arg, [...path, 'arg'], slot)
 				return {
 					value: arg.value,
-					ok: allOf(...evaluated, ...needs, arg.ok, ...(node.required ? [arg.present] : [])),
+					ok: conjunction(once([...evaluated, ...needs, arg.ok, ...(node.required ? [arg.present] : [])])),
 					// `certain` 的一定有值，和值域分析一致：輔助變數的上下界是照那邊的結論訂的。
 					present: node.required || node.certain ? TRUE : arg.present,
 				}
@@ -1012,6 +1027,26 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return bounds.max === undefined ? lessThan(a, b) : lessThan(b, a)
 	}
 
+	const names = new Map<LinearFormula, LinearFormula>()
+	/**
+	 * 讓一個公式的條件可以被引用很多次：同時要成立的攤平後各留一份（不會比定義裡的限制多），裡面太大的「或」換成一個 0/1 的變數，限制它和那個「或」同時成立或不成立。平的不換：
+	 * 換了求解要多分一次情況。
+	 */
+	function named(condition: LinearFormula, path: SourcePath): LinearFormula {
+		return conjunction(once([condition])
+			.map((part) => {
+				if (sizeOf(part) <= MAX_REPEATED_SIZE)
+					return part
+				let bit = names.get(part)
+				if (!bit) {
+					bit = inSet(variableLinear(fresh({ min: 0n, max: 1n }, path)))
+					constraints.push(anyOf(allOf(bit, part), allOf(negate(bit), negate(part))))
+					names.set(part, bit)
+				}
+				return bit
+			}))
+	}
+
 	// 照「被引用的先」的順序翻，引用的地方直接查表。
 	for (const key of compiled.order) {
 		if (!keys.has(key))
@@ -1062,8 +1097,16 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				inRange = fits
 			}
 		}
-		inRange = anyOf(negate(present), inRange)
-		formulas.set(name, { value: body.value, present, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) })
+		if (!compiled.expanded) {
+			inRange = anyOf(negate(present), inRange)
+			formulas.set(name, { value: body.value, present, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) })
+			continue
+		}
+		// 展開出來的定義：讀一個欄位要整筆求得出值，一層層讀下去時同樣的條件會乘上欄位數，所以先整理過（named）。區間分析看得出一定在範圍裡的不寫。
+		const given = named(present, ['formulas', name])
+		const bodyOk = named(body.ok, ['formulas', name])
+		inRange = raw.formulas.get(name)!.within ? TRUE : anyOf(negate(given), inRange)
+		formulas.set(name, { value: body.value, present: given, bodyOk, inRange, ok: allOf(bodyOk, inRange) })
 	}
 
 	texts?.finish()

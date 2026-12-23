@@ -189,9 +189,9 @@ export type ExpressionNode
 		| { record: Readonly<Record<string, ExpressionNode>> }
 		/**
 		 * 內部用，形狀檢查不收：`record` 展開之後的求值順序（lowering.ts）。依序：`evaluated` 每一個都要求得出來（沒有值也可以；好幾個求不出時，算哪一個和寫的順序無關）；
-		 * `needs` 每一個都要有值，否則是讀到沒有的值；最後是 `arg` 的值，`required` 時一定要有值。`certain` 只給分析看：前面都通過時 `arg` 一定有值。
+		 * `needs` 每一個都要有值，否則是讀到沒有的值；最後是 `arg` 的值，`required` 是一定要有值，寫的是訊息裡的名稱（`f.a`）。`certain` 只給分析看：前面都通過時 `arg` 一定有值。
 		 */
-		| { op: 'checked', evaluated?: readonly ExpressionNode[], needs?: readonly ExpressionNode[], arg: ExpressionNode, required?: true, certain?: true }
+		| { op: 'checked', evaluated?: readonly ExpressionNode[], needs?: readonly ExpressionNode[], arg: ExpressionNode, required?: string, certain?: true }
 		/**
 		 * 只能出現在對 list 逐筆求值的地方（`sum` 的 `of`、`where`，`count` 的 `where`，`forall`、`exists` 的 `holds`，`unionOver`、
 		 * `intersectOver` 的 `of`）：目前這一筆的欄位。`follow` 沿 ref 讀對方那一筆的欄位（D467 (3)）：`field` 和 `follow` 除了最後一個

@@ -314,7 +314,144 @@ describe('claims about records', () => {
 	})
 })
 
+describe('records found wrong by review', () => {
+	const small = { type: 'integer', min: '0', max: '9' }
+	const optional = { ...small, optional: true }
+	const failure = (handle: ReturnType<typeof define>, inputs: object, name: string): unknown => {
+		const result = evaluateExpression(handle, inputs)
+		if (!result.success)
+			throw new Error(JSON.stringify(result.diagnostics))
+		const found = result.predicates[name]!
+		return found.status === 'value' ? found.value : [found.diagnostic.code, found.diagnostic.absent]
+	}
+
+	it('does not read a required record along a ref that has no value', () => {
+		const nouns = {
+			apps: { type: { type: 'list', maxItems: 1, identity: 'id', fields: { id: { type: 'text' }, limits: { type: 'record', fields: { seats: small } } } } },
+			views: { type: { type: 'list', maxItems: 1, fields: { n: small, app: { type: 'ref', list: 'apps', optional: true } } } },
+		}
+		const limits = { field: 'app', follow: ['limits'] }
+		const pair = (n: unknown, l: unknown, turned: boolean): object => ({ record: turned ? { l, n } : { n, l } })
+		const same = (turned: boolean): object => ({ op: 'eq', args: [pair({ field: 'n' }, limits, turned), pair(integer(2), { record: { seats: integer(1) } }, turned)] })
+		const predicates = Object.fromEntries(Object.entries({ whole: { op: 'isPresent', args: [limits] }, inside: { op: 'isPresent', args: [{ record: { l: limits } }] }, same: same(false), turned: same(true) })
+			.map(([name, holds]) => [name, { predicate: { op: 'exists', list: 'views', holds } }]))
+		const handle = define({ nouns, predicates })
+		for (const predicate of Object.keys(predicates)) {
+			expect(failure(handle, { apps: [], views: [{ n: '0' }] }, predicate), predicate)
+				.toEqual(['VALUE_ABSENT', { list: 'views', field: 'app' }])
+			for (const claim of [{ kind: 'given', predicate }, { kind: 'defined', predicate }] as const) {
+				expect(proveExpression(handle, claim).status, `${claim.kind} ${predicate}`)
+					.toBe('counterexample')
+			}
+		}
+		expect(failure(handle, { apps: [{ id: 'a', limits: { seats: '1' } }], views: [{ n: '2', app: 'a' }] }, 'same'))
+			.toBe(true)
+	})
+
+	it('takes a coalesce whose first record leaves out a required field as a value that is never given', () => {
+		const address = { type: 'record', fields: { zip: small, city: small } }
+		const body = { op: 'coalesce', args: [{ record: { zip: { noun: 'x' } } }, { noun: 'home' }] }
+		const handle = define({
+			nouns: { home: { type: address }, x: { type: small } },
+			formulas: { f: { type: address, expression: body } },
+			properties: { p: { followUp: { home: body }, holds: { op: 'isPresent', args: [{ noun: 'home', run: 'followUp' }] } } },
+		})
+		expect(evaluateExpression(handle, { home: { zip: '1', city: '2' }, x: '3' }))
+			.toMatchObject({ formulas: { f: { status: 'failed', diagnostic: { code: 'VALUE_ABSENT', message: expect.stringContaining('f.city has no value') } } } })
+		for (const claim of [{ kind: 'given', formula: 'f' }, { kind: 'given', property: 'p' }] as const) {
+			expect(checkExpression(handle, claim).status)
+				.toBe('counterexample')
+		}
+	})
+
+	it.each([
+		['the record', { type: 'record', fields: { a: small }, optional: true }, { record: { a: { noun: 'n' } } }, ['a']],
+		['a record inside', { type: 'record', fields: { c: { type: 'record', fields: { a: small }, optional: true } } }, { record: { c: { record: { a: { noun: 'n' } } } } }, ['c', 'a']],
+	])('blames the formula that reads a missing value, not its reader, when %s is optional', (_, type, expression, follow) => {
+		const outer = { formula: 'f', ...(follow.length > 1 ? { follow: follow.slice(0, -1) } : {}) }
+		const least = { op: 'gte', args: [{ formula: 'f', follow }, integer(0)] }
+		const handle = define({ nouns: { n: { type: optional } }, formulas: { f: { type, expression } }, predicates: { asked: { predicate: { op: 'all', args: [{ op: 'isPresent', args: [outer] }, least] } }, direct: { predicate: least } } })
+		expect(checkExpression(handle, { kind: 'given', formula: 'f', own: true }).status)
+			.toBe('counterexample')
+		expect(checkExpression(handle, { kind: 'given', predicate: 'asked', own: true }).status)
+			.toBe('proved')
+	})
+
+	it('still blames a reader that does not ask whether the optional record is there', () => {
+		const handle = define({ nouns: { r: { type: { type: 'record', fields: { a: small }, optional: true } } }, formulas: { f: { type: { type: 'record', fields: { a: small }, optional: true }, expression: { noun: 'r' } } }, predicates: { p: { predicate: { op: 'gte', args: [{ formula: 'f', follow: ['a'] }, integer(0)] } } } })
+		expect(checkExpression(handle, { kind: 'given', predicate: 'p', own: true }).status)
+			.toBe('counterexample')
+	})
+
+	it('names the same missing field whatever the order they are written in', () => {
+		const found = [['a', 'b'], ['b', 'a']].map((keys) => {
+			const fields = (values: Readonly<Record<string, unknown>>): object => Object.fromEntries(keys.map(key => [key, values[key]]))
+			const plus = (noun: string): object => ({ op: 'add', args: [{ noun }, integer(1)] })
+			const handle = define({
+				nouns: { n: { type: optional }, m: { type: optional } },
+				formulas: { f: { type: { type: 'record', fields: fields({ a: small, b: small }), optional: true }, expression: { record: fields({ a: { noun: 'n' }, b: { noun: 'm' } }) } } },
+				predicates: { p: { predicate: { op: 'isPresent', args: [{ record: fields({ a: plus('n'), b: plus('m') }) }] } } },
+			})
+			return evaluateExpression(handle, { n: null, m: null })
+		})
+		expect(found[1])
+			.toEqual(found[0])
+		expect(found[0])
+			.toMatchObject({ formulas: { f: { diagnostic: { absent: { noun: 'n' }, message: expect.stringMatching(/^f\.a has no value/) } } } })
+	})
+
+	it('reports the range of a field even where another field fails', () => {
+		const handle = define({ nouns: { x: { type: { type: 'integer', min: '0', max: '1' } } }, formulas: { f: { type: { type: 'record', fields: { a: small, b: { type: 'integer', min: '1', max: '9' } } }, expression: { record: { a: { op: 'div', args: [integer(1), { noun: 'x' }], scale: 0, rounding: 'down' }, b: { noun: 'x' } } } } } })
+		for (const claim of [{ kind: 'range', formula: 'f' }, { kind: 'defined', formula: 'f' }] as const) {
+			expect(checkExpression(handle, claim))
+				.toMatchObject({ status: 'counterexample', inputs: { x: '0' } })
+		}
+	})
+})
+
 describe('the limits of records', () => {
+	it('proves over formulas that build a record out of one another, without multiplying the conditions at every step', () => {
+		// 修正前每多一層條件就乘上欄位數，十幾層就用完記憶體；可以不給的一層層問有沒有給，預算會先用完。
+		const chain = (fields: number, steps: number, value: (read: (index: number) => ExpressionNode) => ExpressionNode, optional = false): ReturnType<typeof define> => {
+			const keys = Array.from({ length: fields }, (_, index) => `f${index}`)
+			const type = { type: 'record', fields: Object.fromEntries(keys.map(key => [key, { type: 'integer', min: '0', max: '9' }])), ...(optional ? { optional } : {}) }
+			const formulas = Object.fromEntries(Array.from({ length: steps }, (_, step) => {
+				const source = step === 0 ? { noun: 'q' } : { formula: `g${step - 1}` }
+				const record = { record: Object.fromEntries(keys.map((key, index) => [key, value(offset => ({ ...source, follow: [keys[(index + offset) % fields]!] }))])) }
+				return [`g${step}`, { type, expression: optional ? { op: 'if', condition: { op: 'isPresent', args: [source] }, then: record, else: { absent: true } } : record }]
+			}))
+			const last = `g${steps - 1}`
+			return define({ nouns: { q: { type } }, formulas, predicates: { p: { predicate: { op: 'any', args: [...(optional ? [{ op: 'not', args: [{ op: 'isPresent', args: [{ formula: last }] }] }] : []), { op: 'gte', args: [{ formula: last, follow: ['f0'] }, integer(3)] }] } } }, properties: { s: { holds: { predicate: 'p' } } } })
+		}
+		expect(proveExpression(chain(3, 14, read => read(0)), { kind: 'always', predicate: 'p' }).status)
+			.toBe('counterexample')
+		// 區間分析看不出放得進範圍的。
+		const moved = chain(4, 12, read => ({ op: 'sub', args: [{ op: 'add', args: [read(0), read(1)] }, read(2)] }))
+		expect(proveExpression(moved, { kind: 'defined', formula: 'g11' }).status)
+			.toBe('counterexample')
+		// 性質和 `own` 在改寫出來的定義上問，照樣要有上限。
+		const given = chain(3, 8, read => read(0), true)
+		for (const claim of [{ kind: 'always', predicate: 'p' }, { kind: 'property', property: 's' }] as const) {
+			expect(proveExpression(given, claim).status, claim.kind)
+				.toBe('counterexample')
+		}
+		expect(proveExpression(given, { kind: 'given', predicate: 'p', own: true }).status)
+			.toBe('proved')
+	})
+
+	it('does not write out the fields that are not read, however often a wide record is named', () => {
+		const wide = (type: string): number => {
+			const fields = Object.fromEntries(Array.from({ length: 1_000 }, (_, index) => [`f${index}`, { type: 'boolean' }]))
+			const started = performance.now()
+			define({ nouns: { r: { type: type === 'record' ? { type, fields, optional: true } : { type, optional: true } } }, predicates: { p: { predicate: { op: 'all', args: Array.from({ length: 4_000 }, () => ({ op: 'isPresent', args: [{ noun: 'r' }] })) } } } })
+			return performance.now() - started
+		}
+		wide('boolean')
+		// 修正前是 5 秒以上，純量約 0.03 秒。
+		expect(wide('record'))
+			.toBeLessThan(1_500)
+	})
+
 	it('stops a definition that grows too much when it is written out field by field', () => {
 		const wide = { type: 'record', fields: Object.fromEntries(Array.from({ length: 40 }, (_, index) => [`a${index}`, { type: 'integer' }])) }
 		const chain = (depth: number): ExpressionNode => depth === 0 ? { noun: 'r' } : { op: 'if', condition: { op: 'eq', args: [{ noun: 'r' }, { noun: 's' }] }, then: chain(depth - 1), else: { noun: 's' } }
