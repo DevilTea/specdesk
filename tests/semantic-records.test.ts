@@ -8,10 +8,13 @@ import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
 import { computeImpact } from '../src/platform/impact/impact'
+import { sameDefinedType } from '../src/platform/semantic/defined-by'
+import { directDependencies } from '../src/platform/semantic/expression-impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { evaluateInIndex } from '../src/platform/semantic/expression-reads'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
+import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { worldFromSource } from '../src/platform/semantic/expression-world'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { lifecycleDomainResolver } from '../src/platform/semantic/lifecycle-check'
@@ -102,6 +105,13 @@ describe('record types (acceptance 1; D498 (3), D472, D485)', () => {
 	const field = (n: number, key: string, type: unknown) => ({ id: id(n), key, type })
 	const text = { type: 'text' }
 
+	it('compares every field of a computed noun with its definition by ID, key and type (D485)', () => {
+		const type = (...fields: unknown[]) => ({ type: 'record', fields }) as never
+		const pair = type(field(1, 'a', text), field(2, 'b', { type: 'integer' }))
+		expect(sameDefinedType(pair, type(field(2, 'b', { type: 'integer' }), field(1, 'a', text)))).toBe(true)
+		for (const other of [type(field(1, 'a', text)), type(field(1, 'a', text), field(3, 'b', { type: 'integer' })), type(field(1, 'a', text), field(2, 'c', { type: 'integer' })), type(field(1, 'a', text), field(2, 'b', { type: 'integer', max: '3' })), type(field(1, 'a', text), field(2, 'b', { type: 'integer', optional: true }))]) expect(sameDefinedType(pair, other)).toBe(false)
+	})
+
 	it('refuses a wrong shape (A), and takes a ref only inside a list item', () => {
 		expect(storage({ type: 'record', fields: [field(1, 'a', text), field(2, 'b', { type: 'record', optional: true, fields: [field(3, 'a', { noun: id(9), optional: true })] })] })).toEqual([])
 		expect(storage({ type: 'record', fields: [] })).not.toEqual([])
@@ -149,7 +159,7 @@ describe('record types (acceptance 1; D498 (3), D472, D485)', () => {
 		const space = await workspace()
 		await softDelete(space.engine, 'noun', space.ids['tmp:status']!)
 		expect((await found(space, 'tmp:response')).map(item => [item.level, item.code])).toEqual([['warning', 'noun.field_noun_deleted']])
-	})
+	}, 30_000)
 
 	it('reports nouns whose fields lead back to themselves, and a type that grows too large (B)', async () => {
 		const part = (key: string, of?: string) => noun(`tmp:${key}`, key, { type: 'record', fields: [{ key: 'v', type: { type: 'integer' } }, ...(of ? [{ key: 'next', type: { noun: of, optional: true } }] : [])] })
@@ -257,6 +267,24 @@ describe('expressions over records (acceptance 2, 3; D498 (3), D358, D374)', () 
 		expect(wrong[0]!.message).not.toMatch(/n_[0-9a-f]{8}/u)
 	})
 
+	it('two nouns that each write the same fields are different types, and the error says to share one noun (D504)', async () => {
+		const fields = [{ key: 'x', type: { type: 'integer' } }, { key: 'y', type: { type: 'text', optional: true } }]
+		const messages = async (two: unknown, expression: unknown) => (await found(await workspace([noun('tmp:shape', 'shape', { type: 'record', fields }), noun('tmp:one', 'one', { type: 'record', fields: [{ key: 'in', type: { noun: 'shape' } }] }), noun('tmp:two', 'two', two), rule('tmp:n', { expression } as unknown as JsonObject)]), 'tmp:n')).filter(item => item.level === 'error').map(item => item.message)
+		const own = { type: 'record', fields: [{ key: 'in', type: { type: 'record', fields } }] }
+		const shared = { type: 'record', fields: [{ key: 'in', type: { noun: 'shape' } }] }
+		const inside = (key: string) => ({ noun: key, follow: ['in'] })
+		const compare = { predicates: { p: { predicate: op('eq', inside('one'), inside('two')) } } }
+		const assign = { formulas: { p: { type: { noun: 'shape' }, expression: inside('two') } } }
+		const [compared, ...rest] = await messages(own, compare)
+		expect(rest).toEqual([])
+		expect(compared).toContain('only one of them has x, y. Fields with the same name here belong to different records')
+		expect(compared).toContain('Write the shared shape as one noun')
+		expect((await messages(own, assign)).join('\n')).toContain('Write the shared shape as one noun')
+		for (const expression of [compare, assign]) expect(await messages(shared, expression)).toEqual([])
+		// 真的少了欄位時不提共用名詞。
+		expect((await messages(shared, { formulas: { p: { type: { noun: 'shape' }, expression: { record: { y: { literal: { type: 'text', value: 'a' } } } } } } })).join('\n')).not.toContain('shared shape')
+	}, 30_000)
+
 	it('finds the record a value goes into from the other side, the other branch, an effect or the field it is in', async () => {
 		const { engine } = await workspace([rule('tmp:n', { expression: {
 			formulas: { x: { type: { noun: 'response' }, expression: op('coalesce', { noun: 'cached', follow: ['last'] }, { record: { status: int(200) } }) } },
@@ -319,6 +347,10 @@ describe('examples, example data and reports over records (acceptance 4; D312, D
 		const wrong = await rowFindings([{ ...ROWS[0], expect: { status: '200', normalized: { status: '200', body: { code: 'ok' } }, found: true } }])
 		expect(wrong.map(item => [item.level, item.code])).toEqual([['advisory', 'example.mismatch']])
 		expect(wrong[0]!.message).toContain('"retry"')
+		// 預期值的欄位型別不對是已知矛盾，指到那個欄位；不會只說算出來不同。
+		const typed = await rowFindings([{ ...ROWS[0], expect: { normalized: { status: 'abc', body: { code: 'ok' } } } }], { inputs: ['response'], expects: ['normalized'] })
+		expect(typed.map(item => [item.level, item.code])).toEqual([['error', 'example.value_invalid']])
+		expect(typed[0]!.path).toMatch(/^\/examples\/rows\/0\/expect\/[^/]+\/[^/]+$/u)
 	}, 30_000)
 
 	it('reports a wrong value inside a record at its field', async () => {
@@ -329,7 +361,7 @@ describe('examples, example data and reports over records (acceptance 4; D312, D
 		expect(await refusal(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', body: { code: 'gone' } } }, expect: {} }], { inputs: ['response'], expects: [] })]))).toEqual([['semantic.examples_ref_unresolved', '/operations/6/data/examples/rows/0/values/response/body/code']])
 		expect(await at({ status: '200', body: {} })).toEqual([['example.value_invalid', `${base}/<column>`]])
 		// 沒有值是省略那個欄位，寫 null 是寫錯（和清單的一筆相同）。
-		expect((await refusal(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', body: null } }, expect: {} }], { inputs: ['response'], expects: [] })])))[0]![0]).toBe('semantic.examples_invalid')
+		expect((await refusalOf(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', body: null } }, expect: {} }], { inputs: ['response'], expects: [] })])))[0]).toMatchObject({ code: 'semantic.examples_invalid', message: expect.stringContaining('leave the field out of the record') })
 		expect((await refusal(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', extra: '1' } }, expect: {} }], { inputs: ['response'], expects: [] })])))[0]![1]).toBe('/operations/6/data/examples/rows/0/values/response/extra')
 		expect(await at('200')).toEqual([['example.value_invalid', base]])
 		expect(await at(null)).toEqual([['example.value_invalid', base]])
@@ -387,6 +419,9 @@ describe('examples, example data and reports over records (acceptance 4; D312, D
 		expect(full.counts.killed).toBeGreaterThan(0)
 		const weak = await run([{ ...ROWS[0], expect: { found: true } }], { inputs: ['response'], expects: ['found'] })
 		expect(weak.counts.killed).toBeLessThan(full.counts.killed)
+		// 只看整筆的結果，而且離門檻很遠：改門檻看不出來，不能因為預期值是一筆 `record` 就算抓到。
+		const far = await run([{ source: 'requirement', values: { response: { status: '200' } }, expect: { normalized: { status: '200' } } }], { inputs: ['response'], expects: ['normalized'] })
+		expect(far.counts.survived).toBeGreaterThan(0)
 	}, 60_000)
 
 	it('hands off the nouns the fields take their types from, and reaches them in Impact', async () => {
@@ -409,6 +444,8 @@ describe('examples, example data and reports over records (acceptance 4; D312, D
 		expect(computeImpact(index, [ids['tmp:status']!], PRODUCT_IMPACT_POLICY).map(item => item.id)).toContain(ids['tmp:n'])
 		const definition = (await readSemanticNodeById(engine, ids['tmp:n']!)).view!.definitions![0]!
 		expect(definition.dependencies.direct).toMatchObject([{ kind: 'noun', key: 'httpStatus' }])
+		const world = indexWorld(index)
+		expect(directDependencies(world, world.definition(definition.id)!)).toEqual([ids['tmp:status']])
 	})
 
 	it('a focused validation says the same as the full one', async () => {

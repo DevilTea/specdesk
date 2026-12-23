@@ -977,9 +977,22 @@ function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
 	return { code: `expression.${diagnostic.code.toLowerCase()}`, path, message: enumMessage(world, shownMessage(world, diagnostic.message)) }
 }
 
-/** 訊息裡的編譯名稱換回看得懂的寫法：`record` 的欄位（D498 (3)）是 `key`，其他是 ID。 */
+/**
+ * 訊息裡的編譯名稱換回看得懂的寫法：`record` 的欄位（D498 (3)）是 `key`，其他是 ID。欄位對不起來、而兩邊有同名的欄位時，是兩個名詞各自寫了一樣的形狀：
+ * 只看 `key` 看不出哪裡不同，所以說明要共用一個名詞（D504）。
+ */
 function shownMessage(world: ExpressionWorld, message: string): string {
-	return compiledNamesToIds(message).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, id => world.recordFieldKey(id) ?? id)
+	const ids = new Map<string, string>()
+	let twins = false
+	const shown = compiledNamesToIds(message).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
+		const key = world.recordFieldKey(id)
+		if (key === undefined) return id
+		if ((ids.get(key) ?? id) !== id) twins = true
+		ids.set(key, id)
+		return key
+	})
+	if (!twins || !/with different fields|^Unknown field/u.test(message)) return shown
+	return `${shown.replace(/(only one of them has )(.+)$/u, (_, head: string, list: string) => head + [...new Set(list.split(', '))].join(', '))}. Fields with the same name here belong to different records: two nouns that each write the same fields are different types. Write the shared shape as one noun and use { noun } in both places (D504)`
 }
 
 /** 訊息裡的 enum 值 ID 換成傳輸值（輸入的錯誤給呼叫端看的是它寫的值）。 */
