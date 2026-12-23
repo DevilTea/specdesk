@@ -661,13 +661,17 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	 * 和寫在哪裡無關；位置只用在翻不出來的說明，指第一個遇到的。
 	 */
 	const encodedNodes = new Map<Slot | undefined, Map<string, Encoded>>()
+	// 每一筆都翻同一批節點物件：寫法只算一次、共用同一個字串，清單很長、運算式很大時才不會用完記憶體。
+	const nodeKeys = new WeakMap<ExpressionNode, string>()
 	function encodeNode(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Encoded {
 		if (!('op' in node))
 			return encodeOperation(node, path, slot)
 		let known = encodedNodes.get(slot)
 		if (!known)
 			encodedNodes.set(slot, known = new Map())
-		const key = JSON.stringify(node)
+		let key = nodeKeys.get(node)
+		if (key === undefined)
+			nodeKeys.set(node, key = JSON.stringify(node))
 		let encoded = known.get(key)
 		if (!encoded)
 			known.set(key, encoded = encodeOperation(node, path, slot))

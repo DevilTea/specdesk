@@ -321,8 +321,8 @@ describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D3
 describe('the proof case limit is a platform setting (11 §6, D421)', () => {
 	afterEach(() => { setCheckLimits(undefined) })
 
-	// 驗收依據（D421）：validate 裡主張的證明用平台設定的案例上限，預設 4,096（bedrock 的預設是 1,024）。量測（11 §6「證明的上限」）：一份最多 4 筆的 list 上
-	// 帶篩選的加總，1,024 個案例證不出、4,096 個證得出。主張是「每張訂單的退款不超過已付、每筆退款都指得到訂單時，退款合計不超過已付合計」。
+	// 驗收依據（D421）：validate 裡主張的證明用平台設定的案例上限，預設 4,096（bedrock 的預設是 1,024）。這裡看設定真的有傳到證明：一份最多 4 筆的 list 上
+	// 帶篩選的加總，預設證得出，調到 2 個案例就證不出。主張是「每張訂單的退款不超過已付、每筆退款都指得到訂單時，退款合計不超過已付合計」。
 	it('proves a filtered-sum property over four items under the default and only samples it under a very small limit', async () => {
 		const present = { op: 'eq', args: [{ noun: 'present' }, { literal: { type: 'boolean', value: true } }] }
 		const { engine } = await expressionWorkspace(cleanup)

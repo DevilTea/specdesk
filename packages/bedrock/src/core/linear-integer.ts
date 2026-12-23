@@ -405,12 +405,9 @@ function tighten(row: Row, node: Node): boolean | undefined {
 				changed = true
 			}
 		}
-		if (changed) {
-			if (node.lower[variable] !== undefined && node.upper[variable] !== undefined && node.lower[variable] > node.upper[variable])
-				return undefined
-			// 這一列的範圍跟著變；下一個變數用新的界算。
-			Object.assign(range, reach(row.coefficients, node))
-		}
+		// 後面的變數照舊用這一輪開始時的範圍算：只會收得比較鬆，下一輪補上。每個變數都重算整列的話，成本是項數的平方。
+		if (node.lower[variable] !== undefined && node.upper[variable] !== undefined && node.lower[variable] > node.upper[variable])
+			return undefined
 	}
 	return changed
 }
