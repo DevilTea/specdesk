@@ -5,10 +5,11 @@
 // 求值（包括 `isPresent`）照原本的。被問的定義自己不改，它讀到沒有的值還是求不出。前提（`assume`）照原本的定義，不用複本。
 import type { DeepReadonly } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { Reach } from './lists'
 import type { ExpressionClaim } from './proof'
 import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
-import { followSteps, listType } from './lists'
+import { entering, followSteps, listType, readFrom } from './lists'
 import { listName, notLowered, renamed } from './records'
 
 const COPY = '#given'
@@ -76,7 +77,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 	}
 
 	/** 運算式的值是哪一種；看不出來時（乘除的單位和小數位數要另外算）是 undefined。 */
-	function typeOf(node: ExpressionNode, list: string | undefined): DeepReadonly<ExpressionScalarType> | undefined {
+	function typeOf(node: ExpressionNode, list: Reach<string> | undefined): DeepReadonly<ExpressionScalarType> | undefined {
 		if ('literal' in node)
 			return typeOfLiteral(node.literal)
 		if ('noun' in node)
@@ -84,7 +85,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		if ('formula' in node)
 			return definition.formulas![node.formula]!.type as ExpressionScalarType
 		if ('field' in node)
-			return (followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type
+			return (followSteps(definition, readFrom(node, list), node.field, node.follow) as { type: ExpressionScalarType }).type
 		if ('absent' in node)
 			return undefined
 		if ('record' in node)
@@ -113,7 +114,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 			case 'sum':
 			case 'unionOver':
 			case 'intersectOver':
-				return typeOf(node.of, listName(node.list))
+				return typeOf(node.of, entering(listName(node.list), node, list))
 			case 'count':
 				return { type: 'integer' }
 			case 'foldCase':
@@ -123,18 +124,18 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		}
 	}
 	/** 沿 ref 讀時，經過的 ref 都有值的條件；一定都有值時是 undefined。 */
-	function reachable(node: { readonly field: string, readonly follow?: readonly string[] }, list: string): ExpressionPredicate | undefined {
+	function reachable(node: { readonly field: string, readonly of?: string, readonly follow?: readonly string[] }, list: Reach<string>): ExpressionPredicate | undefined {
 		const keys = [node.field, ...node.follow ?? []]
-		const { steps } = followSteps(definition, list, node.field, node.follow) as { steps: readonly { list: string, field: string }[] }
+		const { steps } = followSteps(definition, readFrom(node, list), node.field, node.follow) as { steps: readonly { list: string, field: string }[] }
 		const passed = steps.slice(0, -1)
 			.flatMap((step, at): ExpressionPredicate[] => listType(definition, step.list)!.fields[step.field]!.optional
-				? [{ op: 'isPresent', args: [{ field: node.field, ...(at === 0 ? {} : { follow: keys.slice(1, at + 1) }) }] }]
+				? [{ op: 'isPresent', args: [{ field: node.field, ...(node.of === undefined ? {} : { of: node.of }), ...(at === 0 ? {} : { follow: keys.slice(1, at + 1) }) }] }]
 				: [])
 		return passed.length === 0 ? undefined : passed.length === 1 ? passed[0]! : { op: 'all', args: passed }
 	}
 
 	/** 複本裡的運算式。`operand` 是拿它來算（一定要有值），`expected` 是看不出是哪一種值時用的型別。 */
-	function node(value: ExpressionNode, list: string | undefined, operand: boolean, expected?: DeepReadonly<ExpressionScalarType>): ExpressionNode {
+	function node(value: ExpressionNode, list: Reach<string> | undefined, operand: boolean, expected?: DeepReadonly<ExpressionScalarType>): ExpressionNode {
 		if ('literal' in value)
 			return value
 		if ('absent' in value)
@@ -173,12 +174,12 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				return { ...value, args: value.args.map((arg, index) => node(arg, list, operand && index === value.args.length - 1, type)) }
 			}
 			case 'sum':
-				return { ...value, of: node(value.of, listName(value.list), true), ...(value.where ? { where: predicate(value.where, listName(value.list)) } : {}) }
+				return { ...value, of: node(value.of, entering(listName(value.list), value, list), true), ...(value.where ? { where: predicate(value.where, entering(listName(value.list), value, list)) } : {}) }
 			case 'unionOver':
 			case 'intersectOver':
-				return { ...value, of: node(value.of, listName(value.list), true) }
+				return { ...value, of: node(value.of, entering(listName(value.list), value, list), true) }
 			case 'count':
-				return 'arg' in value ? { ...value, arg: inner(value.arg) } : { ...value, ...(value.where ? { where: predicate(value.where, listName(value.list)) } : {}) }
+				return 'arg' in value ? { ...value, arg: inner(value.arg) } : { ...value, ...(value.where ? { where: predicate(value.where, entering(listName(value.list), value, list)) } : {}) }
 			case 'round':
 			case 'foldCase':
 				return { ...value, arg: inner(value.arg) }
@@ -188,11 +189,11 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 			}
 		}
 	}
-	function lastOptional(value: { readonly field: string, readonly follow?: readonly string[] }, list: string): boolean {
-		const { list: at, field } = (followSteps(definition, list, value.field, value.follow) as { steps: readonly { list: string, field: string }[] }).steps.at(-1)!
+	function lastOptional(value: { readonly field: string, readonly of?: string, readonly follow?: readonly string[] }, list: Reach<string>): boolean {
+		const { list: at, field } = (followSteps(definition, readFrom(value, list), value.field, value.follow) as { steps: readonly { list: string, field: string }[] }).steps.at(-1)!
 		return listType(definition, at)!.fields[field]!.optional === true
 	}
-	function predicate(value: ExpressionPredicate, list: string | undefined): ExpressionPredicate {
+	function predicate(value: ExpressionPredicate, list: Reach<string> | undefined): ExpressionPredicate {
 		if ('predicate' in value)
 			return { predicate: `${value.predicate}${COPY}` }
 		switch (value.op) {
@@ -205,7 +206,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				return { op: 'isPresent', args: [node(value.args[0], list, false)] }
 			case 'forall':
 			case 'exists':
-				return { ...value, holds: predicate(value.holds, listName(value.list)) }
+				return { ...value, holds: predicate(value.holds, entering(listName(value.list), value, list)) }
 			case 'in': {
 				const [left, options] = value.args
 				const type = firstOf([left, ...options].map(arg => typeOf(arg, list)))

@@ -10,6 +10,7 @@
 //    找到的輸入用求值器確認之後是存活，證不出來是不知道。
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
@@ -19,7 +20,7 @@ import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiag
 import { canonicalDecimal, compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileWithRecords, defineExpression, diagnostic, getCompiled } from './definition'
-import { fieldScalar } from './lists'
+import { entering, fieldScalar } from './lists'
 import { patternVariants, samePattern, spend } from './pattern'
 import { claimNouns, completed, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
@@ -116,8 +117,8 @@ export type ExpressionMutantAssessment
 interface Frame {
 	readonly predicate: boolean
 	readonly value: ExpressionNode | ExpressionPredicate
-	readonly list: string | undefined
-	readonly item?: string
+	readonly list: Reach<string> | undefined
+	readonly item?: Reach<string>
 	readonly depth: number
 }
 
@@ -135,8 +136,8 @@ interface Site {
 }
 
 /** 這一層自己逐筆求值的 list。 */
-function itemOf(value: ExpressionNode | ExpressionPredicate): string | undefined {
-	return !('list' in value) ? undefined : typeof value.list === 'string' ? value.list : [value.list.noun, ...value.list.follow].join('.')
+function itemOf(value: ExpressionNode | ExpressionPredicate, outer: Reach<string> | undefined): Reach<string> | undefined {
+	return !('list' in value) ? undefined : entering(typeof value.list === 'string' ? value.list : [value.list.noun, ...value.list.follow].join('.'), value, outer)
 }
 
 const TOGGLED = { gt: 'gte', gte: 'gt', lt: 'lte', lte: 'lt' } as const
@@ -154,7 +155,7 @@ function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
 function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site> {
 	const { definition } = compiled
 
-	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], list: string | undefined, scale?: number): Generator<Site> {
+	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], list: Reach<string> | undefined, scale?: number): Generator<Site> {
 		if (isNumeric(value)) {
 			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(numericLiteral(value.literal)).scale }
 			return
@@ -166,7 +167,7 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 		}
 		if (!('op' in value) || value.op === 'checked')
 			return
-		const item = itemOf(value)
+		const item = itemOf(value, list)
 		const inner = [...frames, { predicate: false, value, list, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
 			case 'foldCase':
@@ -197,10 +198,10 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 		}
 	}
 
-	function* predicate(kind: Site['kind'], owner: string, value: ExpressionPredicate, path: SourcePath, frames: readonly Frame[], list: string | undefined): Generator<Site> {
+	function* predicate(kind: Site['kind'], owner: string, value: ExpressionPredicate, path: SourcePath, frames: readonly Frame[], list: Reach<string> | undefined): Generator<Site> {
 		if ('predicate' in value)
 			return
-		const item = itemOf(value)
+		const item = itemOf(value, list)
 		const inner = [...frames, { predicate: true, value, list, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
 			case 'all':

@@ -3,10 +3,10 @@
 // 端點是精確十進位，不經過 JS number。
 import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
-import type { FollowStep } from './lists'
+import type { FollowStep, Reach } from './lists'
 import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
-import { followSteps, listType } from './lists'
+import { entering, followSteps, listType, readFrom } from './lists'
 import { matchesPattern, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { compareText, foldText, textLength } from './text'
@@ -86,11 +86,11 @@ export interface RangeAnalysis {
 	readonly formulas: ReadonlyMap<string, FormulaRange>
 	readonly predicates: ReadonlyMap<string, Analyzed<TruthRange>>
 	/** 任意一個運算式的值域；在逐筆求值的地方時要給那個 list 名詞。 */
-	readonly node: (node: ExpressionNode, list?: string) => ValueRange
+	readonly node: (node: ExpressionNode, list?: Reach<string>) => ValueRange
 	/** 任意一個運算式的值域和會不會失敗。運算式可以不在定義裡（例如改過一處的複本），引用的公式照這份定義的。 */
-	readonly analyzed: (node: ExpressionNode, list?: string) => Analyzed<ValueRange>
+	readonly analyzed: (node: ExpressionNode, list?: Reach<string>) => Analyzed<ValueRange>
 	/** 任意一個條件可能的真假和會不會失敗。 */
-	readonly truth: (predicate: ExpressionPredicate, list?: string) => Analyzed<TruthRange>
+	readonly truth: (predicate: ExpressionPredicate, list?: Reach<string>) => Analyzed<TruthRange>
 }
 
 /**
@@ -282,13 +282,13 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 	const formulas = new Map<string, FormulaRange>()
 	const predicates = new Map<string, Analyzed<TruthRange>>()
 
-	function numbers(nodes: readonly ExpressionNode[], list: string | undefined): { ranges: NumberRange[], mayFail: boolean } {
+	function numbers(nodes: readonly ExpressionNode[], list: Reach<string> | undefined): { ranges: NumberRange[], mayFail: boolean } {
 		const analyzed = nodes.map(node => operand(node, list))
 		return { ranges: analyzed.map(item => item.range as NumberRange), mayFail: analyzed.some(item => item.mayFail) }
 	}
 
 	/** 運算元：沒有值時求值失敗（D498 (1)）。 */
-	function operand(node: ExpressionNode, list: string | undefined): Analyzed<ValueRange> {
+	function operand(node: ExpressionNode, list: Reach<string> | undefined): Analyzed<ValueRange> {
 		const analyzed = analyzeNode(node, list)
 		return { range: analyzed.range, mayFail: analyzed.mayFail || presence(analyzed).mayBeAbsent }
 	}
@@ -297,12 +297,12 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 	 * 集合的運算式依型別可以放的值（和 definition.ts 推的型別相同）：只看寫了哪些值，不看 `if` 走哪一支。空的 list 的 `intersectOver` 是這些值的
 	 * 全部（D466），不管每一筆的值域化簡成多小。
 	 */
-	function universe(node: ExpressionNode, list: string | undefined): readonly string[] {
+	function universe(node: ExpressionNode, list: Reach<string> | undefined): readonly string[] {
 		const type = 'noun' in node
 			? definition.nouns[node.noun]!.type
 			: 'formula' in node
 				? definition.formulas![node.formula]!.type
-				: 'field' in node ? (followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type : undefined
+				: 'field' in node ? (followSteps(definition, readFrom(node, list), node.field, node.follow) as { type: ExpressionScalarType }).type : undefined
 		if (type)
 			return (type as Extract<ExpressionScalarType, { type: 'set' }>).values
 		if ('literal' in node)
@@ -316,11 +316,11 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		const parts = op === 'if'
 			? [(node as { then: ExpressionNode }).then, (node as { else: ExpressionNode }).else]
 			: op === 'unionOver' || op === 'intersectOver' ? [(node as { of: ExpressionNode }).of] : (node as { args: readonly ExpressionNode[] }).args
-		const inner = op === 'unionOver' || op === 'intersectOver' ? (node as { list: string }).list : list
+		const inner = op === 'unionOver' || op === 'intersectOver' ? entering((node as { list: string }).list, node as { as?: string }, list) : list
 		return [...new Set(parts.flatMap(part => universe(part, inner)))]
 	}
 
-	function analyzeNode(node: ExpressionNode, list: string | undefined): Analyzed<ValueRange> {
+	function analyzeNode(node: ExpressionNode, list: Reach<string> | undefined): Analyzed<ValueRange> {
 		if ('literal' in node) {
 			const literal = node.literal
 			if (literal.type === 'boolean')
@@ -345,7 +345,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			return { range: formula.value, mayFail: formula.mayFail, mayBeAbsent: formula.mayBeAbsent, mayBePresent: formula.mayBePresent }
 		}
 		if ('field' in node) {
-			const { steps, type } = followSteps(definition, list!, node.field, node.follow) as { steps: readonly FollowStep[], type: ExpressionScalarType }
+			const { steps, type } = followSteps(definition, readFrom(node, list), node.field, node.follow) as { steps: readonly FollowStep[], type: ExpressionScalarType }
 			const optional = steps.map(step => listType(definition, step.list)!.fields[step.field]!.optional === true)
 			// 經過的 ref 沒有值時求不出值。
 			return { range: typeRange(type), mayFail: optional.slice(0, -1)
@@ -438,8 +438,8 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 			}
 			case 'sum': {
-				const of = operand(node.of, listName(node.list)) as Analyzed<NumberRange>
-				const where = node.where ? analyzePredicate(node.where, listName(node.list)) : undefined
+				const of = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<NumberRange>
+				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
 				const count = listType(definition, listName(node.list))!.maxItems
 				// 每一筆貢獻的是它的值或 0（被 `where` 篩掉、或沒有這一筆）；沒有筆數上限時，會變動的那一邊沒有界。
 				const side = (end: End, direction: -1 | 1): End => {
@@ -472,20 +472,20 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 					return { range: { kind: 'number', lower: ZERO, upper: { n: BigInt(range.values.length), scale: 0 } }, mayFail }
 				}
 				// list 的筆數最多是 `maxItems`，沒有上限時沒有界。
-				const where = node.where ? analyzePredicate(node.where, listName(node.list)) : undefined
+				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
 				const count = listType(definition, listName(node.list))!.maxItems
 				return { range: { kind: 'number', lower: ZERO, ...(count === undefined ? {} : { upper: { n: BigInt(count), scale: 0 } }) }, mayFail: where?.mayFail ?? false }
 			}
 			case 'unionOver':
 			case 'intersectOver': {
 				// 聯集只會是每一筆的集合裡的值。交集在空的 list 時是型別上可以放的全部值，可能比每一筆的值域大（例如 `if` 的條件一定成立）。
-				const { range, mayFail } = operand(node.of, listName(node.list)) as Analyzed<SetRange>
-				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, listName(node.list)) }, mayFail }
+				const { range, mayFail } = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<SetRange>
+				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, entering(listName(node.list), node, list)) }, mayFail }
 			}
 		}
 	}
 
-	function analyzePredicate(predicate: ExpressionPredicate, list: string | undefined): Analyzed<TruthRange> {
+	function analyzePredicate(predicate: ExpressionPredicate, list: Reach<string> | undefined): Analyzed<TruthRange> {
 		if ('predicate' in predicate)
 			return predicates.get(predicate.predicate)!
 		switch (predicate.op) {
@@ -540,7 +540,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'forall':
 			case 'exists': {
 				// 空的 list 時 `forall` 成立、`exists` 不成立；有筆數時看每一筆的 `holds`。
-				const { range, mayFail } = analyzePredicate(predicate.holds, listName(predicate.list))
+				const { range, mayFail } = analyzePredicate(predicate.holds, entering(listName(predicate.list), predicate, list))
 				const empty = listType(definition, listName(predicate.list))!.maxItems === 0
 				return {
 					range: predicate.op === 'forall'

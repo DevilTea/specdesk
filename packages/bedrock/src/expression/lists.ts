@@ -5,6 +5,24 @@ import type { ExpressionDefinition, ExpressionFieldType, ExpressionListType, Exp
 
 type Definition = DeepReadonly<ExpressionDefinition>
 
+/**
+ * 逐筆求值時讀得到的幾筆：`item` 是最裡面的，`outer` 是它外面的；`as` 是這一筆的代號。求值時一筆是值，型別檢查和分析時是清單的名稱，證明時是一組變數：挑哪一筆只有這一份。
+ */
+export interface Reach<T> { readonly item: T, readonly as?: string, readonly outer?: Reach<T> }
+
+/** 進到 `operator`（逐筆的運算）的一筆裡面。 */
+export function entering<T>(item: T, operator: { readonly as?: string }, outer: Reach<T> | undefined): Reach<T> {
+	return { item, ...(operator.as === undefined ? {} : { as: operator.as }), ...(outer ? { outer } : {}) }
+}
+
+/** `{ field, of }` 讀的那一筆。形狀檢查保證 `of` 找得到；沒有寫時是最裡面的（外面不只一筆時不能省略）。 */
+export function readFrom<T>(node: { readonly of?: string }, reach: Reach<T> | undefined): T {
+	let found = reach!
+	while (node.of !== undefined && found.as !== node.of)
+		found = found.outer!
+	return found.item
+}
+
 /** 一個 list 名詞的型別；不存在或不是 list 時是 undefined。 */
 export function listType(definition: Definition, name: string): ExpressionListType | undefined {
 	const noun = Object.hasOwn(definition.nouns, name) ? definition.nouns[name] : undefined
