@@ -279,7 +279,7 @@ describe('the reports (4)', () => {
 		const read = (rule = data) => ruleReadingExample(index, indexWorld(index), indexSemanticSource(index), space.ids['tmp:r']!, rule, rule)
 		expect(await read()).toEqual({ kind: 'anchor', fragments: [{ at: 'fields', nounId: space.ids['tmp:file'], nounTitle: 'tableFile', anchorKind: 'shape', fields: ['title', 'infeasible › why'] }] })
 		// 手改壞的欄位沒有名稱可以寫，不當掉。
-		expect(await read({ ...data, anchors: [{ nounId: space.ids['tmp:file']!, kind: 'shape', fields: [null, 'why', []] }] })).toMatchObject({ fragments: [{ at: 'fields', fields: [] }] })
+		expect(await read({ ...data, anchors: [{ nounId: space.ids['tmp:file']!, kind: 'shape', fields: [null, 'why', [], ...(data.anchors as unknown as { fields: string[][] }[])[0]!.fields.slice(0, 1)] }] })).toMatchObject({ fragments: [{ at: 'fields', fields: ['title'], missing: 3 }] })
 		expect(DANGLING_LINK_CODES.has('anchor.field_missing')).toBe(true)
 	})
 

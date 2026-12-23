@@ -2565,6 +2565,7 @@
         "incoming": "經過{events}進入",
         "outgoing": "之後可以{events}",
         "fields": "講的是{fields}",
+        "fieldsMissing": "（有 {n} 個欄位在名詞裡找不到） | （有 {n} 個欄位在名詞裡找不到）",
         "event": "「{event}」"
       },
       "problems": {

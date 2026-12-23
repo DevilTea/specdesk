@@ -23,7 +23,7 @@ import { shapeField } from './shape-anchors'
  *   `rule-examples-view.ts`；一列沒有給齊任何一個定義的輸入時往下找）：這一列給的、這條 Rule 的定義要讀的名詞和值，以及算出的每個公式和
  *   Predicate。
  * - `anchor`：只有錨點時，每個錨點在狀態圖上的一小段：事件錨點是這個事件的轉換（從哪些狀態到哪個狀態），狀態錨點是這個狀態和進出它的事件；錨在名詞上的
- *   （`shape`，11 §7.3）是名詞和它講的欄位。
+ *   （`shape`，11 §7.3）是名詞和它講的欄位，`missing` 是名詞裡找不到的有幾個。
  * - `none`：都沒有（畫面寫「還沒有例子」）。
  *
  * 值照傳輸格式（十進位字串、enum 的值、boolean）。只讀。
@@ -42,7 +42,7 @@ export type AnchorFragment = Readonly<{ lifecycleId: string; lifecycleTitle: str
 	| Readonly<{ at: 'event'; event: ReadingEventView; transitions: readonly Readonly<{ from: ReadingStateView; to: ReadingStateView }>[] }>
 	| Readonly<{ at: 'state'; state: ReadingStateView; incoming: readonly ReadingEventView[]; outgoing: readonly ReadingEventView[] }>
 	| Readonly<{ at: 'unresolved' }>
-) | Readonly<{ at: 'fields'; nounId: string; nounTitle: string; anchorKind: string; fields: readonly string[] }>
+) | Readonly<{ at: 'fields'; nounId: string; nounTitle: string; anchorKind: string; fields: readonly string[]; missing?: number }>
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const isObject = (value: unknown): value is JsonObject => isRecord(value)
@@ -229,7 +229,7 @@ async function anchorFragments(world: ExpressionWorld, source: SemanticSource, d
 			const noun = world.noun(anchor.nounId)
 			const paths = (Array.isArray(anchor.fields) ? anchor.fields : []).map(path => Array.isArray(path) ? shapeField(noun?.type, path) : undefined)
 			const fields = paths.flatMap(path => path?.length ? [path.map(field => text(field.title) || field.key).join(' › ')] : [])
-			fragments.push({ at: 'fields', nounId: anchor.nounId, nounTitle: text(noun?.data.title) || (world.keyOf(anchor.nounId) ?? ''), anchorKind: text(anchor.kind), fields })
+			fragments.push({ at: 'fields', nounId: anchor.nounId, nounTitle: text(noun?.data.title) || (world.keyOf(anchor.nounId) ?? ''), anchorKind: text(anchor.kind), fields, ...(fields.length < paths.length ? { missing: paths.length - fields.length } : {}) })
 			continue
 		}
 		const lifecycleId = text(anchor.lifecycleId)

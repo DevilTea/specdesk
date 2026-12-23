@@ -2565,6 +2565,7 @@
         "incoming": "Entered by {events}",
         "outgoing": "then {events}",
         "fields": "about {fields}",
+        "fieldsMissing": "({n} field is no longer in the noun) | ({n} fields are no longer in the noun)",
         "event": "“{event}”"
       },
       "problems": {
