@@ -57,8 +57,8 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 			const item = result.predicates[name]!
 			return [name, item.status === 'failed' ? { status: 'failed', diagnostic: liftDiagnostic(lowered, item.diagnostic) } : item]
 		}))),
-		// 同一個 `if`、同一個比較展開之後可能有好幾份，每一份的結果都一樣；為了展開另外加的不列。
-		...(result.comparisons ? { comparisons: distinct(lifted(lowered, result.comparisons), record => JSON.stringify([record.path, record.item ?? null])) } : {}),
+		// 同一個 `if`、同一個比較展開之後可能有好幾份，每一份的結果都一樣；為了展開另外加的不列。裡面的清單，外面不同筆的同一個位置兩邊的值不同時各列一次。
+		...(result.comparisons ? { comparisons: distinct(lifted(lowered, result.comparisons), record => JSON.stringify(record)) } : {}),
 		...(result.branches ? { branches: distinct(lifted(lowered, result.branches), record => JSON.stringify([record.path, record.branch])) } : {}),
 		...(result.reads
 			? { reads: distinct(result.reads.map(({ from, to }) => ({ from: owner(from), to: owner(to) }))
@@ -90,7 +90,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {
 		...result,
-		...(result.followUp ? { followUp: liftInputs(compiled.definition, result.followUp, given.places) } : {}),
+		...(result.followUp ? { followUp: liftInputs(compiled.definition, result.followUp) } : {}),
 		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
 	} as ExpressionPropertyEvaluation
 }

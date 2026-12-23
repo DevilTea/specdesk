@@ -14,11 +14,12 @@
 // - `P#reached`：`holds` 求得出值（不論真假），用來問「有沒有輸入走得到 `holds`」。
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
+import type { Reach } from './lists'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
+import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
-import { followSteps } from './lists'
+import { entering, followSteps, readFrom } from './lists'
 import { alwaysAbsent, listName, notLowered, onlyIfOf, renamed } from './records'
 import { isNumericType } from './time'
 
@@ -42,8 +43,10 @@ export interface DerivedProperty {
 	readonly unsupported?: { readonly path: SourcePath, readonly message: string }
 }
 
-/** 改寫時的狀態：`second` 是整段都讀第二組輸入；`list` 是正在逐筆求值的 list，`set` 是它被 `map` 改到的欄位。 */
-interface Mode { readonly second: boolean, readonly list?: string, readonly set?: Readonly<Record<string, ExpressionNode>> }
+/** 改寫時的狀態：`second` 是整段都讀第二組輸入；`list` 是讀得到的每一筆。 */
+interface Mode { readonly second: boolean, readonly list?: Reach<Row> }
+/** 一筆：`name` 是它的 list，`as` 是改寫之後的代號，`map` 是改到它的 `followUp`。 */
+interface Row { readonly name: string, readonly as?: string, readonly map?: ExpressionListMap }
 
 const ONE: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 const ALWAYS: ExpressionPredicate = { op: 'eq', args: [ONE, ONE] }
@@ -97,10 +100,21 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 	let owner = ''
 	/** 第二次求值沿著被改的 ref 讀的複本（D467 (3)）。 */
 	const unsupported = new Set<string>()
+	let rows = 0
 	/** 逐筆求值的地方：第二次求值時 `map` 過的 list 的欄位換成 `set` 的運算式。 */
-	const each = (list: string, mode: Mode): Mode => {
+	const each = (operator: { readonly list: ExpressionListSource, readonly as?: string }, mode: Mode): Mode => {
+		const list = listName(operator.list)
 		const entry = mode.second && Object.hasOwn(followUp, list) ? followUp[list]! : undefined
-		return { second: mode.second, list, ...(entry && isMap(entry) ? { set: entry.set } : {}) }
+		// 巢狀或取了代號的重新取：`set` 的運算式換進來之後，裡面的代號不會和外面的相同。
+		const as = mode.list || operator.as !== undefined || (entry && isMap(entry) && entry.as !== undefined) ? `row${++rows}` : undefined
+		const row: Row = { name: list, ...(as === undefined ? {} : { as }), ...(entry && isMap(entry) ? { map: entry } : {}) }
+		return { second: mode.second, list: entering(row, operator, mode.list) }
+	}
+	/** 逐筆的運算改寫之後的代號，和它讀的是外面哪一筆裡面的清單。 */
+	const named = ({ within }: { readonly within?: ExpressionWithinItem }, { list }: Mode): { readonly as?: string, readonly within?: ExpressionWithinItem } => {
+		const { item, outer } = list!
+		const of = within && readFrom(within, outer).as
+		return { ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}) }
 	}
 
 	function node(value: ExpressionNode, mode: Mode): ExpressionNode {
@@ -112,20 +126,26 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			return { formula: mode.second || value.run ? second('formulas', value.formula) : value.formula }
 		if ('field' in value) {
 			// 第二次求值沿 ref 讀：經過的 ref 被改了，或讀到的 list 被改了時，讀的不是第二組輸入（D467 (3)）。
+			const row = readFrom(value, mode.list)
+			const { of: _of, ...rest } = value
+			const read: ExpressionNode = { ...rest, ...(row.as === undefined ? {} : { of: row.as }) }
+			const changes = row.map?.set
 			if (value.follow && mode.second) {
-				const { steps } = followSteps(definition, mode.list!, value.field, value.follow) as { steps: readonly { list: string }[] }
-				if ((mode.set && Object.hasOwn(mode.set, value.field)) || steps.slice(1)
+				const { steps } = followSteps(definition, row.name, value.field, value.follow) as { steps: readonly { list: string }[] }
+				if ((changes && Object.hasOwn(changes, value.field)) || steps.slice(1)
 					.some(step => changed.has(step.list))) {
 					unsupported.add(owner)
 				}
 			}
 			// 沿著被改的 ref 讀的留著原本的：整個性質已經標成證不了，換成 ref 的新值會連型別都不對。
-			if (value.follow || !mode.set || !Object.hasOwn(mode.set, value.field))
-				return value
+			if (value.follow || !changes || !Object.hasOwn(changes, value.field))
+				return read
 			inlined.add(owner)
-			const set = mode.set[value.field]!
+			// `set` 的運算式讀的是來源那一筆（第一組輸入）：只看得到這一筆，用它改寫之後的代號。
+			const { map: _map, ...source } = row
+			const set = node(changes[value.field]!, { second: false, list: entering<Row>(source, row.map!, undefined) })
 			// 一定沒有值的運算式沒有型別，不能放進比較裡；另一支留著原本的欄位，型別就和原本相同。
-			return alwaysAbsent(set) ? { op: 'if', condition: NEVER, then: value, else: set } : set
+			return alwaysAbsent(set) ? { op: 'if', condition: NEVER, then: read, else: set } : set
 		}
 		if ('record' in value)
 			return notLowered()
@@ -148,20 +168,24 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'round':
 			case 'foldCase':
 				return { ...value, arg: node(value.arg, mode) }
-			case 'count':
+			case 'count': {
 				if ('arg' in value)
 					return { ...value, arg: node(value.arg, mode) }
-				return { ...value, ...(value.where ? { where: predicate(value.where, each(listName(value.list), mode)) } : {}) }
-			case 'unionOver':
-				return { ...value, of: node(value.of, each(listName(value.list), mode)) }
+				const counted = each(value, mode)
+				return { ...value, ...named(value, counted), ...(value.where ? { where: predicate(value.where, counted) } : {}) }
+			}
+			case 'unionOver': {
+				const inner = each(value, mode)
+				return { ...value, ...named(value, inner), of: node(value.of, inner) }
+			}
 			case 'intersectOver': {
-				const inner = each(listName(value.list), mode)
-				const over: ExpressionNode = { ...value, of: node(value.of, inner) }
-				if (!inner.set)
+				const inner = each(value, mode)
+				const over: ExpressionNode = { ...value, ...named(value, inner), of: node(value.of, inner) }
+				if (!inner.list!.item.map)
 					return over
 				// 欄位換成 `set` 的運算式之後，推得出來的值可能比原本少；空的 list 照原本的全部值（D466）。
 				inlined.add(owner)
-				return { op: 'if', condition: { op: 'exists', list: listName(value.list), holds: ALWAYS }, then: over, else: { literal: { type: 'set', values: universes.get(value)! } } }
+				return { op: 'if', condition: { op: 'exists', list: listName(value.list), ...named(value, inner), holds: ALWAYS }, then: over, else: { literal: { type: 'set', values: universes.get(value)! } } }
 			}
 			case 'min':
 			case 'max':
@@ -170,8 +194,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'if':
 				return { ...value, condition: predicate(value.condition, mode), then: node(value.then, mode), else: node(value.else, mode) }
 			case 'sum': {
-				const inner = each(listName(value.list), mode)
-				return { ...value, of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
+				const inner = each(value, mode)
+				return { ...value, ...named(value, inner), of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
 			}
 		}
 	}
@@ -192,8 +216,10 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'matches':
 				return { ...value, args: [node(value.args[0], mode)] }
 			case 'forall':
-			case 'exists':
-				return { ...value, holds: predicate(value.holds, each(listName(value.list), mode)) }
+			case 'exists': {
+				const inner = each(value, mode)
+				return { ...value, ...named(value, inner), holds: predicate(value.holds, inner) }
+			}
 			default:
 				return { op: value.op, args: [node(value.args[0], mode), node(value.args[1], mode)] }
 		}
@@ -245,7 +271,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		if (outside.length === 0)
 			continue
 		const zero: ExpressionNode = { literal: { type: 'integer', value: '0' } }
-		predicates[hidden(`kept.${noun}`)] = { predicate: { op: 'eq', args: [{ op: 'sum', list: noun, of: ONE, where: { op: 'any', args: outside } }, zero] } }
+		predicates[hidden(`kept.${noun}`)] = { predicate: { op: 'eq', args: [{ op: 'sum', list: noun, ...(entry.as === undefined ? {} : { as: entry.as }), of: ONE, where: { op: 'any', args: outside } }, zero] } }
 		assume.push(hidden(`kept.${noun}`))
 	}
 	// 第二次求值的複本：依賴改到的名詞的每個公式和 Predicate 各一份（沒被 `holds` 用到的不會進到證明裡）。逐個改寫，不沿著引用遞迴。
@@ -280,7 +306,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 				.sort()
 				.map((field) => {
 					const item = entry.set[field]!
-					return { op: 'forall', list: noun, holds: type.fields[field]!.optional ? evaluates(item) : evaluated(needed(item, type.fields[field]!.type === 'set')) }
+					return { op: 'forall', list: noun, ...(entry.as === undefined ? {} : { as: entry.as }), holds: type.fields[field]!.optional ? evaluates(item) : evaluated(needed(item, type.fields[field]!.type === 'set')) }
 				})
 		})
 	if (steps.length > 0)

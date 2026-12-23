@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 9）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 10）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -31,7 +31,7 @@ const checked = defineExpression({
 
 - **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength` 和整段要符合的 `pattern`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
 - **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
-- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在 `sum` 裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對 list 名詞加總，可以有 `where` 篩選，不能巢狀）。
+- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外有 text 的 `matches`（整段符合樣式），可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
 - **名稱**：名詞、公式和 Predicate 共用同一個 namespace，都是 camelCase。
@@ -51,7 +51,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ### 只檢查形狀
 
-`checkExpressionShape(input, kind?, { limits? })` 只檢查形狀，不讀引用和型別：JSON 相容、欄位齊全、數值和單位的文法、名稱、捨入的寫法、`field` 和巢狀 `sum` 的位置。`kind` 是 `definition`（預設）、`type`、`expression` 或 `predicate`，可以只檢查一個片段；引用的名詞、公式和 Predicate 不必存在，幣別、單位和 scale 的相容性要等 `defineExpression`。
+`checkExpressionShape(input, kind?, { limits? })` 只檢查形狀，不讀引用和型別：JSON 相容、欄位齊全、數值和單位的文法、名稱、捨入的寫法、`field` 的位置、每一筆的代號。`kind` 是 `definition`（預設）、`type`、`expression` 或 `predicate`，可以只檢查一個片段；引用的名詞、公式和 Predicate 不必存在，幣別、單位和 scale 的相容性要等 `defineExpression`。
 
 ## 求值
 
@@ -151,6 +151,8 @@ const moreQuantityNeverLowersSubtotal = {
 1. `interval`（區間分析）：由名詞的範圍算出每個公式的值的範圍、每個 Predicate 可能的真假。只能證明，不能給反例；不看 `assume`。
 2. `linear`（線性整數算術）：把值都換成格點上的整數，求主張的否定有沒有解。沒有解是證明；有解就是反例。list 依 `maxItems` 展開成每一筆各一組變數。集合拆成每個值一個 0/1 的變數（D466）：聯集、交集、差集用精確的線性限制定義，`subset`、`isEmpty` 逐值比，`contains` 的值是名詞或欄位時用每個值一個 0/1 的變數，`count` 是 0/1 的總和。逐值的主張在 36 個值、預設的上限內證得出來；逐值的恆等式加總之後的主張（例如排容原理 `count(a ∪ b) + count(a ∩ b) = count(a) + count(b)`）放鬆問題看不出來，會用完預算，回報沒有完成。
    list 的識別欄位和 ref（D467 (2)(3)）：識別值不重複寫成存在的筆依識別值嚴格遞增（結果和筆的順序無關，所以只看排好的順序不會漏掉反例；範圍兩端都有界時只限制存在的筆）；ref 對方也在主張用到的名詞裡時，每一筆 ref 對對方的每一筆一個 0/1 的變數，這一筆存在時剛好一個是 1、而且那一筆存在、識別值相等。`{ field, follow }` 讀到的值是新的變數，等於對到的那一筆的欄位。`count(list, where)`、`forall`、`exists` 是每一筆一個 0/1 的變數，`unionOver`、`intersectOver` 逐值。規模（每個 list 的 `maxItems` 都設成 n，預設的上限）：`forall` 推出另一個 `forall` 到 8 筆，`exists` 加 `count(list, where)` 到 7 筆，帶 `where` 的 `sum` 等於 0 到 4 筆，沿 ref 讀（兩份各 n 筆的 list）到 5 筆（約 1 秒），識別值不重複本身到 40 筆都在 50 毫秒內。
+
+   逐筆的運算放在另一個裡面時，裡面那一個對外面的每一筆各展開一次，所以大小相乘。規模（預設的上限，每份清單都 n 筆）：「每個檔案都有一位已核准的 owner」推出「每個檔案都有 owner」（三份清單，三層）到 8 筆（約 0.2 秒）；每一筆裡面的清單，兩層 `forall` 推出較寬的兩層 `forall` 到 4 筆。
 
    文字的樣式、`foldCase` 和先後（D497）：對字面值直接算；對「和字面值都不同」的文字，符不符合一個樣式、`foldCase` 的結果和先後的名次是未知數，只保證同一段文字、同一個樣式的結果相同，加上 `foldCase` 換過再換不變、先後是全序。**兩個不同的樣式之間的關係不推**：`[a-m]+` 符合時 `[a-z]+` 一定符合，證不出來，只到抽樣。反例要換回實際的文字，湊不出來時是 `unconfirmed`。規模（`maxCases` 4,096、`maxWork` 8,000,000，識別欄位是有 `pattern` 的 text）：「有一筆的 `key` 等於 x，x 就符合同一個樣式」到 3 筆（約 0.1 秒），4 筆用完預算；兩邊都 `foldCase` 再比「有一筆和 x 相同」只到 1 筆，2 筆以上只到抽樣。用到的名詞合起來超過 100 段文字（list 的每一筆、每個 text 欄位各算一段）時不寫出證明，直接是 `budget`。
 
@@ -277,6 +279,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 
 - 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細分不出來（整數和 `1.5` 比，移成 `1.4`、`1.6` 都和原本的等價，所以移成 `0.5`、`2.5`）；`in` 的選項照被測的那一邊。這裡的小數位數是型別上的：另一邊是 `x × 10` 這種實際上只落在更粗的格點上的算式時，移一格可能還是等價。其他位置（算式裡的常數）用字面值的值自己的小數位數（`2.0` 是 0 位）。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。duration、instant 的字面值也算數值字面值：依秒數移一個格點（例如和 scale 0 的 instant 比較時移一秒），`after` 寫成正規的 ISO 8601（`P1D` 移成 `PT23H59M59S`、`P1DT1S`）；instant 移出可以寫的範圍（0001–9999 年）的那一邊不產生。
 - 大小比較互換比較子（`toggle`）：`gte` 和 `gt` 互換、`lte` 和 `lt` 互換；`before` 和 `after` 是比較子。只在比較的兩邊都不直接是數值字面值時產生：有字面值時，在格點上 `gte v` 就是 `gt v − 格點`，和改字面值是同一個 mutant。`eq`、`neq` 不換。
+- 量詞互換（`quantifier`）：`forall` 和 `exists` 互換，其他照舊；`before` 和 `after` 是量詞（D487 (2)）。
 - `matches` 的樣式改一處重複的次數（`pattern`）：下限、上限各少一次、多一次（`{2,20}` 改成 `{1,20}`、`{3,20}`、`{2,19}`、`{2,21}`，`+` 改成 `*`、`{2,}`）；`before` 和 `after` 是整個樣式。改了之後符合的文字完全相同的，和展開後太大、收不下的都不產生。型別的 `pattern` 不改（D497）。
 - 拿掉 `foldCase`（`caseSensitive`）：`before` 是它的 `letters`，`after` 是 `none`（D497）。
 
@@ -304,7 +307,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 - 名詞 `r` 的欄位變成 `r.a`、`r.c.d`，可以不給的 record 多一個標記 `r#record`。裡面的欄位用型別的 `within`（外層的標記）和 `tied`（必填，和外層一起有或沒有）記住限制；抽樣、縮小反例和線性編碼都照它，產生的輸入才合法。
 - 公式 `f` 的每個欄位各一個公式，加上 `f#body`（整筆有沒有給）和 `f#record`（求得出值就是整筆求得出值）；讀 `f` 的任何欄位都先要 `f#record`。好幾個欄位都求不出值時，回報的原因和清單的好幾筆相同（讀到沒有的值、除以 0、超出範圍依序；同一種時固定取其中一個），和欄位寫的順序無關。
 - record 名詞 `order` 裡的清單 `lines` 變成 list 名詞 `order.lines`，逐筆的運算直接讀它；經過的 record 和清單自己有沒有給，由運算外面的檢查先問。整份清單當成一個值時用代號 `order.lines#list`：一個 enum，值是清單的名稱，有值就是有給，公式選到哪一份就是哪一個名稱，求完值再換成那一份的每一筆。運算式不會改清單的內容，所以知道是哪一份就夠了。
-- list 的每一筆裡面的清單沒有運算式讀，只檢查值：全部的筆接成一份（`orders.lines`）讓求值的輸入檢查順便看型別、範圍和 ref，識別值和 `maxItems` 照每一份各自檢查。反例和樣本裡寫成空的；性質的第二組輸入照原本的內容寫。
+- list 的每一筆裡面的清單，全部的筆接成一份 list 名詞（`orders.lines`），每一筆多一個欄位記住自己屬於外面第幾筆（`#owner`）；逐筆的運算讀它時只看屬於外面那一筆的。識別值和 `maxItems` 照每一份各自算。沒有運算式讀到內容時，反例和樣本裡寫成空的；性質的第二組輸入照原本的內容寫。
 - 公式一個接一個組 `record` 時，線性編碼裡同樣的條件只留一份，太大的「或」用一個變數代表，大小不會隨層數相乘。每一層都可以不給的疊到十幾層時，證明仍可能用完預算（`incomplete`）。
 - `range` 對每個欄位各問一次，每個都證得出來才是證明。只看那個欄位自己的運算式：別的欄位求不出值的輸入照樣算，所以反例的輸入整筆求值可能先因為別的原因失敗（那個原因由 `defined` 報）；其他主張問 `f#record`。`if` 的分支和比較可能展開成好幾份：走到其中一份就是走到，每一份都證明走不到才是走不到。巢狀的整筆比較份數會相乘，所以最多逐份問 8 次，更多時合成一個問題（走到其中任何一份）：次數有上限，但合成的比較難證，可能是 `unknown`。
 
@@ -312,7 +315,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 9。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 10。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

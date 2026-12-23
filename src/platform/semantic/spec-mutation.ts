@@ -43,9 +43,9 @@ import { checkConditionInputs, checkExpressionMutants, checkTableMutants } from 
  */
 export type SpecMutationStatus = 'complete' | 'incomplete' | 'noExamples' | 'unavailable'
 
-export type SpecMutationChange = Readonly<{ layer: 'expression' | 'decisionTable'; change: 'decrease' | 'increase' | 'toggle' | 'pattern' | 'caseSensitive'; before: string; after: string }>
+export type SpecMutationChange = Readonly<{ layer: 'expression' | 'decisionTable'; change: ExpressionMutant['change']; before: string; after: string }>
 
-/** 一個存活的 mutant（「例子太弱」）。位置是 Rule 裡被改的字面值、比較、`matches`、`foldCase`（D497）或決策表的儲存格；`target` 是被改的公式、Predicate 或決策表。 */
+/** 一個存活的 mutant（「例子太弱」）。位置是 Rule 裡被改的字面值、比較、`matches`、`foldCase`（D497）、量詞（D487 (2)）或決策表的儲存格；`target` 是被改的公式、Predicate 或決策表。 */
 export type SpecMutationFinding = Readonly<{
 	kind: 'information'
 	code: 'example.weak'
@@ -329,7 +329,7 @@ function expressionFinding(world: ExpressionWorld, ruleId: string, file: string,
 		? `the comparison ${before} changed to ${after}`
 		: mutant.change === 'pattern'
 			? `the pattern ${before} changed to ${after}`
-			: mutant.change === 'caseSensitive' ? `foldCase (${before}) removed, so that letter case counts` : `the value ${before} changed to ${after}`
+			: mutant.change === 'quantifier' ? `${before} changed to ${after}` : mutant.change === 'caseSensitive' ? `foldCase (${before}) removed, so that letter case counts` : `the value ${before} changed to ${after}`
 	const owner = place?.definition === undefined ? 'the definition' : name(place.definition)
 	const kind = place?.definition === undefined ? 'definition' : world.definition(place.definition)?.kind ?? 'definition'
 	return {

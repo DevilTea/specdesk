@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, fieldValueType, itemStart, listSourceOf, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type InnerListSource, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, itemRead, itemStart, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -294,10 +294,10 @@ function isFollowUpTarget(reference: ExpressionReference): boolean {
  * bedrock 不讓那裡引用具名的 Predicate（`FIELD_OUTSIDE_LIST`，作者在每一筆裡直接寫具名的 Predicate 照舊拒絕），所以換成一個取值成 boolean 的隱藏公式
  * （{@link derivedPredicateName}），和由公式算出的名詞一樣用 `{ formula }` 引用。名詞的值和每一筆無關，它的定義照自己的規則檢查（D487 (2)）。
  */
-function substitutedNode(substitution: Substitution, run: unknown, noun: string, list: StoredListSource | undefined, hidden: Map<string, string>): unknown {
+function substitutedNode(substitution: Substitution, run: unknown, noun: string, inItem: boolean, hidden: Map<string, string>): unknown {
 	const extra = run === undefined ? {} : { run }
 	if (substitution.kind === 'formula') return { formula: lifecycleCompiledName(substitution.target), ...extra }
-	if (list !== undefined) {
+	if (inItem) {
 		hidden.set(derivedPredicateName(noun), substitution.target)
 		return { formula: derivedPredicateName(noun), ...extra }
 	}
@@ -326,9 +326,9 @@ function compileContext(closure: Closure, definition: string, hidden: Map<string
 	return {
 		definition,
 		references: [],
-		substitute: (noun, run, list) => {
+		substitute: (noun, run, inItem) => {
 			const substitution = closure.substituted.get(noun)
-			return substitution ? substitutedNode(substitution, run, noun, list, hidden) : undefined
+			return substitution ? substitutedNode(substitution, run, noun, inItem, hidden) : undefined
 		},
 		// `{ state, in }`（D463 (2)）：那個狀態變數的 `in`，狀態是 enum 字面值（狀態 ID 衍生的名稱）。解析不到時閉包有問題，不會編譯到這裡。
 		state: (reference) => {
@@ -626,9 +626,10 @@ function inlineSetOfFindings(setOfTarget: SetOfTargetLookup, definition: WorldDe
 	return findings
 }
 
-/** 訊息裡 `record` 名詞裡面的清單的寫法：`名詞.欄位`（`key`，D508）。 */
-export function listSourceText(world: ExpressionWorld, source: InnerListSource): string {
-	return [world.keyOf(source.noun) ?? source.noun, ...source.follow.map(step => world.fieldOf(step)?.key ?? step)].join('.')
+/** 訊息裡一筆裡面的清單的寫法：`名詞.欄位`（`key`，D508）；外面的 list 名詞寫 ID，和直接讀它時相同。 */
+export function listSourceText(world: ExpressionWorld, source: StoredListSource): string {
+	if (typeof source === 'string') return source
+	return ['item' in source ? typeof source.item === 'string' ? world.keyOf(source.item) ?? source.item : listSourceText(world, source.item) : world.keyOf(source.noun) ?? source.noun, ...source.follow.map(step => world.fieldOf(step)?.key ?? step)].join('.')
 }
 
 /** 一個解析不到的引用的診斷（兩層的引用和種類）；一般規則已經報的（名詞、公式、Predicate 不存在或種類不對）是 undefined。 */
@@ -1139,19 +1140,23 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		return other ? (other.element.title ?? other.element.key) : target
 	}
 	const nounType = (target: string) => world.noun(target)?.type
-	const fieldName = (list: StoredListSource | undefined, field: string): string => {
-		const found = list === undefined ? undefined : valuePath(itemStart(list, nounType), [field], nounType)[0]?.field
-		return found ? (found.title ?? found.key) : field
-	}
 	/** `follow` 的每一步的名稱，前面加上起點。 */
 	const pathText = (start: string, path: readonly (ValuePathStep | undefined)[], steps: readonly unknown[]): string => [start, ...steps.map((step, index) => {
 		const field = path[index]?.field
 		return field ? field.title ?? field.key : typeof step === 'string' ? step : '?'
 	})].join('.')
-	/** 逐筆讀的清單的名稱：list 名詞，或 `名詞.欄位`（D508）。 */
-	const sourceName = (list: StoredListSource | undefined): string => {
-		if (list === undefined) return '?'
-		return typeof list === 'string' ? name(list) : pathText(name(list.noun), valuePath({ type: nounType(list.noun) }, list.follow, nounType), list.follow)
+	/** 讀一筆的欄位（D467 (3)）：`欄位.欄位`，每一步的欄位在前一步的 ref 指到的 list 裡；寫了代號時前面加代號（D487 (2)）。 */
+	const fieldText = (value: Readonly<Record<string, unknown>>, items: ReachedItem | undefined): string => {
+		const list = itemRead(value, items)?.list
+		const steps = [value.field, ...(Array.isArray(value.follow) ? value.follow : [])]
+		const path = pathText('', list === undefined ? [] : valuePath(itemStart(list, nounType), steps, nounType), steps)
+		return typeof value.of === 'string' ? `${value.of}${path}` : path.slice(1)
+	}
+	/** 逐筆讀的清單：list 名詞，或 `名詞.欄位`（D508），前面是這一筆的代號。 */
+	const sourceName = (operator: Readonly<Record<string, unknown>>, items: ReachedItem | undefined): string => {
+		const { list, as } = operator
+		const text = typeof list === 'string' ? name(list) : !isRecord(list) ? '?' : typeof list.field === 'string' ? fieldText(list, items) : typeof list.noun === 'string' && Array.isArray(list.follow) ? pathText(name(list.noun), valuePath({ type: nounType(list.noun) }, list.follow, nounType), list.follow) : '?'
+		return typeof as === 'string' ? `${as} in ${text}` : text
 	}
 	const literal = (value: Record<string, unknown>): string => {
 		if (value.type === 'enum') return typeof value.value === 'string' ? (world.enumValue(value.value)?.value ?? value.value) : '?'
@@ -1160,7 +1165,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		const suffix = value.type === 'money' ? ` ${String(value.currency)}${unit ? (unit.startsWith('1/') ? unit.slice(1) : `·${unit}`) : ''}` : unit ? ` ${unit}` : ''
 		return `${String(value.value)}${suffix}`
 	}
-	const node = (value: unknown, list?: StoredListSource): string => {
+	const node = (value: unknown, items?: ReachedItem): string => {
 		if (!isRecord(value)) return '?'
 		if (value.absent === true) return 'no value'
 		if (isRecord(value.literal)) return literal(value.literal)
@@ -1171,14 +1176,10 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 			return pathText(name(value.formula), valuePath({ type: formula && formulaValueType(world, formula) }, value.follow, nounType), value.follow)
 		}
 		// 組一筆 `record`（D498 (3)）：`{ 欄位: 值, … }`。
-		if (isRecord(value.record)) return `{ ${Object.entries(value.record).map(([field, item]) => `${world.fieldLabel(field) ?? field}: ${node(item, list)}`).join(', ')} }`
+		if (isRecord(value.record)) return `{ ${Object.entries(value.record).map(([field, item]) => `${world.fieldLabel(field) ?? field}: ${node(item, items)}`).join(', ')} }`
 		// 決策表的輸出（D468）：`<表>.<輸出>`。
 		if (typeof value.output === 'string') return world.keyOf(value.output) ?? value.output
-		if (typeof value.field === 'string') {
-			// 沿 ref 讀（D467 (3)）：`欄位.欄位`，每一步的欄位在前一步的 ref 指到的 list 裡。
-			if (!Array.isArray(value.follow)) return fieldName(list, value.field)
-			return pathText(fieldName(list, value.field), list === undefined ? [] : valuePath(itemStart(list, nounType), [value.field, ...value.follow], nounType).slice(1), value.follow)
-		}
+		if (typeof value.field === 'string') return fieldText(value, items)
 		const args = Array.isArray(value.args) ? value.args : []
 		switch (value.op) {
 			case 'add':
@@ -1186,60 +1187,57 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 			case 'mul':
 			case 'div': {
 				const rounding = typeof value.scale === 'number' ? `[scale ${value.scale}, ${String(value.rounding)}]` : ''
-				return `(${node(args[0], list)} ${OPERATORS[value.op]} ${node(args[1], list)})${rounding}`
+				return `(${node(args[0], items)} ${OPERATORS[value.op]} ${node(args[1], items)})${rounding}`
 			}
 			case 'round':
-				return `round(${node(value.arg, list)}, ${String(value.scale)}, ${String(value.rounding)})`
+				return `round(${node(value.arg, items)}, ${String(value.scale)}, ${String(value.rounding)})`
 			case 'min':
 			case 'max':
 			case 'coalesce':
-				return `${value.op}(${args.map(item => node(item, list)).join(', ')})`
+				return `${value.op}(${args.map(item => node(item, items)).join(', ')})`
 			case 'if':
-				return `if ${predicate(value.condition, list)} then ${node(value.then, list)} else ${node(value.else, list)}`
+				return `if ${predicate(value.condition, items)} then ${node(value.then, items)} else ${node(value.else, items)}`
 			// 不分大小寫（D497）：`ascii` 只有 A–Z。
 			case 'foldCase':
-				return `${node(value.arg, list)} ignoring ${value.letters === 'ascii' ? 'A–Z case' : 'case'}`
+				return `${node(value.arg, items)} ignoring ${value.letters === 'ascii' ? 'A–Z case' : 'case'}`
 			case 'sum': {
-				const listId = listSourceOf(value.list)
-				return `sum of ${node(value.of, listId)} over ${sourceName(listId)}${value.where ? ` where ${predicate(value.where, listId)}` : ''}`
+				const item = enterItem(value, items)
+				return `sum of ${node(value.of, item)} over ${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, item)}` : ''}`
 			}
 			case 'count': {
-				if (!Object.hasOwn(value, 'list')) return `count(${node(value.arg, list)})`
-				const listId = listSourceOf(value.list)
-				return `count of ${sourceName(listId)}${value.where ? ` where ${predicate(value.where, listId)}` : ''}`
+				if (!Object.hasOwn(value, 'list')) return `count(${node(value.arg, items)})`
+				return `count of ${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, enterItem(value, items))}` : ''}`
 			}
 			case 'unionOver':
 			case 'intersectOver': {
-				const listId = listSourceOf(value.list)
-				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, listId)} over ${sourceName(listId)}`
+				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, enterItem(value, items))} over ${sourceName(value, items)}`
 			}
 			default:
 				return '?'
 		}
 	}
-	const predicate = (value: unknown, list?: StoredListSource): string => {
+	const predicate = (value: unknown, items?: ReachedItem): string => {
 		if (!isRecord(value)) return '?'
 		if (typeof value.predicate === 'string') return name(value.predicate)
 		const args = Array.isArray(value.args) ? value.args : []
 		switch (value.op) {
 			case 'forall':
 			case 'exists': {
-				const listId = listSourceOf(value.list)
-				return `${value.op === 'forall' ? 'every item of' : 'some item of'} ${sourceName(listId)} has ${predicate(value.holds, listId)}`
+				return `${value.op === 'forall' ? 'every item' : 'some item'} ${typeof value.as === 'string' ? '' : 'of '}${sourceName(value, items)} has ${predicate(value.holds, enterItem(value, items))}`
 			}
 			case 'all':
 			case 'any':
-				return `(${args.map(item => predicate(item, list)).join(value.op === 'all' ? ' and ' : ' or ')})`
+				return `(${args.map(item => predicate(item, items)).join(value.op === 'all' ? ' and ' : ' or ')})`
 			case 'not':
-				return `not ${predicate(args[0], list)}`
+				return `not ${predicate(args[0], items)}`
 			case 'isPresent':
-				return `${node(args[0], list)} has a value`
+				return `${node(args[0], items)} has a value`
 			case 'matches':
-				return `${node(args[0], list)} matches the pattern /${String(value.pattern)}/`
+				return `${node(args[0], items)} matches the pattern /${String(value.pattern)}/`
 			case 'in':
-				return `${node(args[0], list)} in {${Array.isArray(args[1]) ? args[1].map(item => node(item, list)).join(', ') : '?'}}`
+				return `${node(args[0], items)} in {${Array.isArray(args[1]) ? args[1].map(item => node(item, items)).join(', ') : '?'}}`
 			default:
-				return typeof value.op === 'string' && OPERATORS[value.op] ? `${node(args[0], list)} ${OPERATORS[value.op]} ${node(args[1], list)}` : '?'
+				return typeof value.op === 'string' && OPERATORS[value.op] ? `${node(args[0], items)} ${OPERATORS[value.op]} ${node(args[1], items)}` : '?'
 		}
 	}
 	const label = definition.element.title ?? definition.element.key

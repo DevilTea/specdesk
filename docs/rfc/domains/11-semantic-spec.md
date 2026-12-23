@@ -90,7 +90,7 @@
       - **裡面的清單：`record` 的欄位、清單的每一筆的欄位可以是清單**〔共識：D498 (3)、D508〕〔推得：D467、D472、D485、D498〕（補格式組 1c-2）：例如「訂單」是一筆 `record`，裡面有總額和明細的清單。欄位直接寫 `{ type: "list", fields, maxItems?, identity? }`，或寫 `{ noun: <清單名詞> }` 沿用；都可以加 `optional: true`，沒有值和空的清單不同。清單名詞自己照舊不能不給。
         - **只屬於那一筆**：識別值在那一份清單裡不重複，兩張訂單可以有同樣的明細編號；別的地方的 ref 不能指進去。裡面的清單的欄位可以有 ref，指到別的 list 名詞。要被別處引用的，照舊寫成一個 list 名詞加 ref 欄位。
         - **逐筆讀**：`count`、`sum`、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 除了 list 名詞，也可以寫 `{ noun: <record 名詞>, follow: [<欄位>, …] }`，走到的要是清單。清單或它外面的 `record` 可以不給時先用 `isPresent` 問，沒有值時求不出值。由 `definedBy` 算出的名詞裡面的清單不能這樣讀，是種類錯（`expression.reference_kind`）：去讀公式取得清單的那個名詞。
-        - **清單的每一筆裡面的清單只有宣告**〔共識：D508 (1)〕：範例資料和例子列檢查它的值，`isPresent` 可以問；公式去讀裡面的每一筆是型別錯誤（B 級，擋 merge），訊息說明它只有宣告，要等巢狀量詞（組 2）。讀名詞時（`get_semantic_node`、交接、Workbench）的 `declaredOnly` 列出這些欄位的路徑。
+        - **清單的每一筆裡面的清單**：範例資料和例子列檢查它的值，`isPresent` 可以問〔共識：D508 (1)〕；巢狀的逐筆運算讀它的每一筆，`list` 寫 `{ field, of?, follow? }`（下面「代號和巢狀」）〔推得：D487、D508〕。補格式組 2a 之前它只有宣告、公式讀不到，讀名詞時的 `declaredOnly` 列出它們；讀得到之後這個欄位拿掉了。
         - **不能整筆比**〔共識：D508 (2)〕：清單，和裡面有清單的 `record`，用 `eq`、`neq` 比是型別錯誤（組 2 才定順序算不算）。例子列的期望值和算出來的只差裡面的清單的順序時，列檢查沒有完成（`example.evaluation_incomplete`），不算對也不算錯。
         - **組一筆**：`{ record }` 的清單欄位的值是同一種型別的整份清單：list 名詞、`{ noun, follow }`、`{ formula, follow }`，或包在 `if`、`coalesce` 裡。整份清單不能放在別的地方。
         - **`effect` 和 `followUp` 不改裡面的清單**：清單欄位只能照抄同一個名詞的同一個欄位，或把可以不給的設成沒有值；寫別的是型別錯誤。list 名詞的 `map` 也一樣：每一筆裡面的清單照抄寫 `{ field, follow? }`，不寫那個欄位就是照舊。操作會改每一筆的，寫成自己的 list 名詞。兩個 `effect` 的清單欄位因此只差有沒有值，其他欄位照逐欄比；比不完時列檢查沒有完成。
@@ -122,8 +122,16 @@
       - **識別欄位和 ref**〔共識：D467〕：list 名詞可以宣告識別欄位 `identity`（`text`、`integer` 或 `enum`）；欄位可以是 `{ ref: <list 名詞> }`；list 維持平的，一對多用子 list 的 ref 欄位表達。運算 `forall`、`exists`、`count(list, where)`，可以沿 ref 讀對方的欄位。ref 指到不存在的一筆是 B 級的資料不一致（下面「寫入時就拒絕的錯誤」）。例子列精確求值到 `examples`，PBT 產生符合參照完整性的資料到 `sampled`，在證明上限內才到 `proved`，超過時照實回報（[research/modeling-extension](../research/modeling-extension.md) §5）。
         - **例子列和範例資料的 ref 檢查**〔共識：D487〕：例子列裡的 ref 對同一列裡目標 list 名詞的值檢查（直接寫的值或 `{ fixture }`）；這一列沒有給目標的值時不檢查這個 ref。運算式沿 ref 讀對方的欄位時，目標本來就是要的輸入，沒給是既有的「例子列缺欄位要的值」（B 級）。範例資料單獨存在時只檢查識別值重複和指向自己這個 list 的 ref；指向別的 list 的 ref 等被例子列引用時才在那一列檢查。不加持久欄位。例：範例資料只有 `widgets`（`view: "v9"`），沒有 `views` 的資料，單獨存在時不報；例子列同時給了 `widgets` 和 `views`、`views` 裡沒有 `v9` 時報。
           - 沿 ref 讀時目標沒給〔推得：D487、D312〕：目標 list 不是這張例子表的欄時，照 D312 第 5 點是未完成（`example.not_evaluable`，D 級），和閉包裡其他不是輸入欄的名詞一樣；目標是這張表的輸入欄、這一列沒給值時，才是「例子列缺欄位要的值」（B 級）。
-        - **這一步量詞不巢狀**〔共識：D487〕：`forall`、`exists`、`count(list, where)`、`sum` 都不能放在另一個量詞的每一筆 Predicate 裡，也不能放在另一個 `sum` 的 `of` 裡；每一筆只能讀自己的欄位和沿 ref 讀到的欄位。以後要巢狀時加綁定名稱，是相容的擴充。例：「每個 View 至少有一個 widget」（`forall(views, v => exists(widgets, …))`）暫時寫不出來。
-        - 現況〔實作：#291〕：`bedrock/expression` 的 wire format 升到格式版本 4。list 型別加 `identity`（欄位的名稱，欄位是 `text`、`integer` 或 `enum`），欄位型別加 `{ type: "ref", list }`；運算式加 `{ op: "count", list, where? }`（`{ op: "count", arg }` 照舊是集合的個數，兩種由形狀分辨）、`{ op: "unionOver" | "intersectOver", list, of }`（D466；空的 list 的交集是集合可以放的全部值），Predicate 加 `{ op: "forall" | "exists", list, holds }`，每一筆裡用 `{ field, follow: [...] }` 沿 ref 讀對方的欄位。`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver` 互相不巢狀，每一筆裡也不能直接寫具名的 Predicate（D487 (2)）。由定義算出的名詞（D468）和每一筆無關，公式算出的和 Predicate 算出的都可以在每一筆裡讀，它的定義照自己的規則檢查：specdesk 把 Predicate 算出的名詞在每一筆裡編譯成取值成 boolean 的隱藏公式（`if (Predicate) then true else false`），和公式算出的名詞一樣用公式引用。
+        - ~~**這一步量詞不巢狀**〔共識：D487〕~~（補格式組 2a 照 D487 (2) 預留的方式加上代號之後可以巢狀，見下一點）：`forall`、`exists`、`count(list, where)`、`sum` 都不能放在另一個量詞的每一筆 Predicate 裡，也不能放在另一個 `sum` 的 `of` 裡。
+        - **代號和巢狀**〔推得：D487 (2)〕（補格式組 2a）：逐筆的運算（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）都能放在另一個的每一筆裡。`as` 替這一筆取代號，欄位的 `of` 說讀的是哪一筆。例：「每個 View 至少有一個 widget」寫成 `{ op: forall, list: views, as: v, holds: { op: exists, list: widgets, as: w, holds: { op: eq, args: [{ field: view, of: w }, { field: id, of: v }] } } }`。
+          - 只讀得到一筆時，`as` 和 `of` 都可以不寫，既有的寫法、存的內容和 digest 不變。讀得到不只一筆時，每個欄位都要寫 `of`。
+          - 代號的寫法和 `key` 相同，只在那個運算裡有效，不能和外面的代號相同。代號重複、不存在、沒寫是哪一筆，寫入就拒絕（A 級）。
+          - 一筆裡面的清單寫 `list: { field, of?, follow? }`，`follow` 只能往 `record` 裡面走，不能經過 ref。`loosen` 放寬過的名詞裡面的清單也讀得到。
+          - `effect` 和性質的 `followUp` 的 `map` 也可以寫 `as`。好幾個 `effect` 改同一個 list 時各取各的代號，比對看內容，不看代號叫什麼。
+          - 每一筆裡照舊不能直接寫具名的 Predicate。
+          - 不重複的寫法是「和它一樣的只有一筆」：每一筆 `a`，同一個 list 裡和 `a` 相同的 `b` 有 1 筆。
+          - 現況〔實作：組 2a〕：`bedrock/expression` 格式版本 10；「三份清單巢狀三層」的主張在平台的預設上限內，每份清單 4 筆以上可以查完。每一筆裡讀由 Predicate 算出的名詞照舊可以。
+        - 現況〔實作：#291〕：`bedrock/expression` 的 wire format 升到格式版本 4。list 型別加 `identity`（欄位的名稱，欄位是 `text`、`integer` 或 `enum`），欄位型別加 `{ type: "ref", list }`；運算式加 `{ op: "count", list, where? }`（`{ op: "count", arg }` 照舊是集合的個數，兩種由形狀分辨）、`{ op: "unionOver" | "intersectOver", list, of }`（D466；空的 list 的交集是集合可以放的全部值），Predicate 加 `{ op: "forall" | "exists", list, holds }`，每一筆裡用 `{ field, follow: [...] }` 沿 ref 讀對方的欄位。`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver` 在格式版本 10 之前互相不巢狀，每一筆裡也不能直接寫具名的 Predicate（D487 (2)）。由定義算出的名詞（D468）和每一筆無關，公式算出的和 Predicate 算出的都可以在每一筆裡讀，它的定義照自己的規則檢查：specdesk 把 Predicate 算出的名詞在每一筆裡編譯成取值成 boolean 的隱藏公式（`if (Predicate) then true else false`），和公式算出的名詞一樣用公式引用。
           - specdesk 的存放：`identity` 存欄位 ID，ref 存 `{ type: "ref", list: <list 名詞 ID> }`（和 `set` 的 `of` 同一種寫法），`follow` 存欄位 ID；MCP 寫 key、`tmp:` 代號或 ID。讀回時名詞型別的 `identity` 和 ref 的 `list` 照存的寫 ID（和 `set` 的 `of` 一樣），運算式的 `field`、`follow` 寫 key；Workbench 的名詞型別畫面把 ref 寫成 list 名詞的 key（取自由名詞產生的 JSON Schema 的 `x-bedrock-ref`，拿不到時寫 ID）。ref 的值存對方識別欄位的值（enum 的識別欄位存值 ID，D358），範例資料、例子列和試算寫傳輸值。
           - 分級（D472）：`identity` 指到這個 list 沒有的欄位、ref 的形狀不對、最上層的名詞是 ref 是寫入拒絕（A 級）；`identity` 指到不是 text、integer、enum 的欄位是型別錯誤，寫得進去，validate 報 `noun.identity_type`（B 級），改好之前這個 list 照樣有型別、當成沒有識別欄位，指到它的 ref 照下面報 `noun.ref_kind`；ref 的 `list` 指到不存在的資源是 `noun.ref_missing`，不是 list 名詞或沒有識別欄位是 `noun.ref_kind`（B 級，擋 merge 和 G2），指到已刪除的 list 名詞是 warning（`noun.ref_deleted`），這樣的名詞在公式裡當成沒有型別（指到它的名詞也一樣，一路推到不再變）；讀它的公式、例子表的欄和範例資料報「沒有型別」（`expression.reference_kind`、`example.column_kind`、`fixture.noun_kind`）時，訊息加一句它的型別本身合法、是它的 ref 或集合指到的名詞有問題。識別值重複、ref 指不到任何一筆：範例資料是 `fixture.value_mismatch`，例子列是 `example.value_invalid`，訊息寫明是哪一種、哪一筆；整數的識別值依數值比（`1` 和 `1.0` 相同）。試算的輸入違反時是 `expression.input_invalid`。
           - 依賴圖（D468 (3)）：ref 到目標 list 是結構性引用（名詞的 `type.ref`）。公式的依賴、Impact、交接展開沿 ref 遞移到目標 list（讀 widgets 的公式在 apps 改了時也受影響）；名詞之間的 `type.ref` 和 `set.of` 一樣，Impact 只列直接引用的那一層名詞。目標的型別改變經 ref 或 `set.of` 傳到的名詞（一路遞移），以它為型別的範例資料也受影響（relation `fixture.dependency`），和那個名詞自己的型別改了時一樣；讀它的例子列照例子列的依賴受影響；只改說明文字不算〔推得：D330、D333〕。只看幾個資源的驗證讀到名詞時一起讀 ref 指的 list 名詞（一路遞移），結果和整個 Workspace 的驗證相同。交接展開的名詞的 ref 指到已刪除的 list 是 `noun.ref_deleted`，擋交接（D486 (3)）。
@@ -233,7 +241,7 @@
   - 結構化內容是權威、statement 是摘要的規則同樣適用〔推得：D261、D312〕。
   - 名詞是資料形狀的唯一來源；現在不擴充實體、關係和 aggregate 邊界，細節見 [26](../cross-cutting/26-packaging-migration.md) §8.1 第 6 題〔共識：D313〕。W-03 之後的 spike 研究跨 aggregate 的 `ref`、`forall` 和外層引用，結果可能修訂 D313 的時機，要 owner 確認〔共識：D345〕。
     - 2026-12-18 由 D467 修訂：list 可以宣告識別欄位、用 `ref` 欄位指向別的 list，加上 `forall`、`exists`、`count(list, where)`（上面「識別欄位和 ref」）；下一條「筆數和 0 的比較」的寫法改寫成 `forall`、`exists`，編譯結果相同〔共識：D467〕。
-      - 量詞這一步不巢狀，ref 只在例子列給了目標 list 時檢查（上面「識別欄位和 ref」）〔共識：D487〕。現況〔實作：#291〕：skill 的撰寫方法改用 `forall`、`exists`、`count(list, where)`；沿 ref 讀和「筆數和 0 的比較」的證明規模見上面的現況。
+      - 量詞用代號巢狀（組 2a 之前不巢狀），ref 只在例子列給了目標 list 時檢查（上面「識別欄位和 ref」）〔共識：D487〕。現況〔實作：#291〕：skill 的撰寫方法改用 `forall`、`exists`、`count(list, where)`；沿 ref 讀和「筆數和 0 的比較」的證明規模見上面的現況。
     - 2026-12-15 研究完（S-01）：D313 不變，現在不加跨 aggregate 的 `ref`、`forall`；單一 list 的「每一筆都符合」「至少一筆符合」寫成筆數和 0 的比較（`sum` 加 `where`），寫進 skill 的撰寫方法，並寫明建在帶篩選的 `sum` 上的主張，明細大約 4 筆以上時證據多半只到「例子」或「抽樣通過」〔共識：D420〕。2026-12-15 D421 之後 specdesk 預設的證明上限是 bedrock 預設的 4 倍，4 筆證得出，大約 5 筆以上才是這樣〔推得：D421〕。
     - 作者撰寫的性質的 `followUp` 可以用 `map` 改 list 每一筆的欄位：只在同一個 list 裡逐筆轉換，不引用別的 aggregate，也沒有量詞，在上面單一 aggregate 的界線內，是 sum、篩選之外新增的運算〔共識：D361〕。
   - ~~這是語意規格之後的發展方向（D306），實作還沒授權，見 [26](../cross-cutting/26-packaging-migration.md) §8.1〔推得：D306、D312〕。~~ 2026-12-07 授權：排在恢復第 1 階段之前，先做基礎重構再做 W-03〔共識：D320〕。
@@ -470,7 +478,7 @@
   - 介面上的標籤寫成「衍生路徑的依據」，避免和 Evidence 資源混淆〔推得：D264〕。
   - **形狀的錨點**〔推得：D264、D265、D455、D472、D496、D508〕（補格式組 1c-3，照 [research/logic-extension](../research/logic-extension.md) §2.4）：Rule 說的是資料的形狀（有哪些欄位、哪些一定要有）時，依據是「形狀」。
     - **層級**：指到的欄位都存在是結構正確；每個欄位都至少有一份範例資料或一列例子用到它、而且值合得上型別時，是例子求值一致。不同的欄位可以由不同的範例用到。範例資料和例子列的值（包括預期值）用同一套檢查：型別、範圍、識別值重複，不合的不算；有 error 的格子也不算；可以不給的欄位沒有給，不算用到；清單是空的，裡面的欄位不算用到。
-    - 清單每一筆裡面的清單（「只有宣告」，§2）也照這樣檢查：公式還讀不到，範例的值查得到〔共識：D508 (1)〕。
+    - 清單每一筆裡面的清單（§2）也照這樣檢查〔共識：D508 (1)〕。
     - 指到不存在的欄位，或名詞已經刪除時，不算依據。
     - **分開數**：這種 Rule 大多屬於「只有宣告」：檢查的是型別，錨點自己沒有可以反駁的主張。覆蓋的摘要另外數依據只有形狀的 Rule（`shapeOnly`），`byLevel` 照舊把它們算進去。
     - 它也是一個主張目標（`shape`）：每個欄位都有範例用到是通過，否則是沒命中。範例資料也算，所以可以通過而沒有列出情境。
@@ -537,7 +545,7 @@
     - 可以不給的名詞和公式多一個值域端點「沒有值」〔推得：D328、D498 (1)〕：沒有任何一列不給它時列成資訊，附建議的例子列。不分型別，數值以外的也算。
   - **規格的 mutation 測試**〔共識：D345〕：工具自動微調公式和決策表的常數、比較子（例如門檻 ±1、`≥` 改 `>`），看例子能不能發現；抓不到的列成「例子太弱」的提示，量測例子的強度，和邊界覆蓋一起用。微調的通用部分照 D344 可以放進 bedrock；「例子太弱」的提示是 SpecDesk 的概念，留在 specdesk。~~提示的歸屬（是否和邊界覆蓋一樣只列成資訊）、微調的種類和預算由 W-03 的設計定案〔待討論〕。~~ 2026-12-09 定下：
     - **歸屬**〔共識：D360〕：存活的 mutant（「例子太弱」）列成資訊，和邊界覆蓋相同，附上能分辨兩者的建議例子列。
-    - **微調的種類**〔推得：D345〕：運算式裡的數值字面值 ±格點；比較子 `gte`↔`gt`、`lte`↔`lt`；`matches` 的樣式一處重複的次數少一次或多一次、拿掉 `foldCase`〔推得：D345、D497〕；決策表數值儲存格的端點 ±格點、開閉互換；一次只改一處。至少有一列在改過的規格上從一致變成矛盾，就算抓到；改過的規格讓原本一致的列求不出值（未完成）時也算抓到，例子一樣分辨得出這個改動〔推得：D345、D360〕；區間分析證明改了也不影響任何可能輸入的 mutant 排除，不算存活。產生 mutant、對一組通用的測試向量判斷存活在 bedrock；把列轉成測試向量和提示在 specdesk。
+    - **微調的種類**〔推得：D345〕：運算式裡的數值字面值 ±格點；比較子 `gte`↔`gt`、`lte`↔`lt`；`matches` 的樣式一處重複的次數少一次或多一次、拿掉 `foldCase`〔推得：D345、D497〕；量詞 `forall`↔`exists`〔推得：D345、D487〕；決策表數值儲存格的端點 ±格點、開閉互換；一次只改一處。至少有一列在改過的規格上從一致變成矛盾，就算抓到；改過的規格讓原本一致的列求不出值（未完成）時也算抓到，例子一樣分辨得出這個改動〔推得：D345、D360〕；區間分析證明改了也不影響任何可能輸入的 mutant 排除，不算存活。產生 mutant、對一組通用的測試向量判斷存活在 bedrock；把列轉成測試向量和提示在 specdesk。
       - 決策表的 mutant 只改規則的儲存格，不改不可能的組合：改不可能的組合會讓例子落進值域之外，依 D371 是「例子和不可能的組合衝突」，不是從一致變成矛盾。例如宣告「年齡 < 18 × 金卡」不可能時，不產生「年齡 < 19 × 金卡」〔共識：D372〕。
       - 儲存格寫單一的值 v 時當成閉區間 v～v 套用端點 ±格點，往內移會變空的不產生，所以只產生 v−格點～v 和 v～v+格點：「件數 = 3 → 免運」產生「件數 2～3」「件數 3～4」，不產生「件數 = 2」「件數 = 4」；量的是門檻兩側有沒有例子，和 D328 的邊界覆蓋一致〔共識：D373〕。
       - 改完之後涵蓋的值（格點上、欄的範圍裡）相同的 mutant 只留一個，例如 integer 欄的 `lt 51` 和 `lte 50`：實作細節（`packages/bedrock/docs/decision/table-analysis.md`）。

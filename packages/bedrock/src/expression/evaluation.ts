@@ -2,13 +2,14 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
+import { entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listType, OWNER, readFrom } from './lists'
 import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
@@ -27,8 +28,26 @@ type Value
 		| { kind: 'absent', from?: ExpressionAbsentSource }
 type Given = Exclude<Value, { kind: 'absent' }>
 type Absent = Extract<Value, { kind: 'absent' }>
-/** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。 */
-interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string }
+/** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。清單接成一份時 `own` 是它在自己的那一份裡是第幾筆。 */
+interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string, readonly own?: number }
+/** 接成一份的清單照外面那一層的第幾筆分開；同一份值只分一次。 */
+const owned = new WeakMap<readonly Item[], ReadonlyMap<number, readonly Item[]>>()
+function itemsWithin(items: readonly Item[], owner: number): readonly Item[] {
+	const groups = owned.get(items) ?? new Map([...groupedByOwner(items, ({ values }) => Number(plain((values[OWNER] as Extract<Value, { kind: 'number' }>).value)))]
+		.map(([index, own]) => [index, own.map((item, position): Item => ({ ...item, own: position }))]))
+	owned.set(items, groups)
+	return groups.get(owner) ?? []
+}
+/** `operator` 讀的清單。 */
+function itemsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Item[] {
+	const items = state.inputs.get(listName(operator.list)) as readonly Item[]
+	return operator.within ? itemsWithin(items, readFrom(operator.within, outer).index) : items
+}
+/** {@link itemsOf} 的每一筆，各自接在外面的那幾筆裡面。 */
+function readings(operator: { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Reach<Item>[] {
+	return itemsOf(operator, state, outer)
+		.map(item => entering(item, operator, outer))
+}
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
 
 /** 比較識別值用的字串：相等的值得到相同的字串（數值去掉結尾的零）。 */
@@ -281,14 +300,14 @@ function absent(path: SourcePath, value: Absent, message = 'There is no value he
 }
 
 /** 運算元的值：拿來算、拿來比，所以一定要有值。 */
-function operand(node: ExpressionNode, path: SourcePath, state: Evaluator, item?: Item): Given {
+function operand(node: ExpressionNode, path: SourcePath, state: Evaluator, item?: Reach<Item>): Given {
 	const value = evaluateNode(node, path, state, item)
 	if (value.kind === 'absent')
 		throw absent(path, value)
 	return value
 }
 
-function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, item?: Item): Value {
+function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, item?: Reach<Item>): Value {
 	tick(state, path)
 	if ('literal' in node) {
 		const literal = node.literal
@@ -314,7 +333,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		return formulaValue(node.formula, runOf(node, state))
 	}
 	if ('field' in node)
-		return followed(node, path, state, item!)
+		return followed(node, path, state, readFrom(node, item))
 	if ('record' in node)
 		return notLowered()
 	switch (node.op) {
@@ -382,7 +401,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			return evaluateNode(node[branch], [...path, branch], state, item)
 		}
 		case 'sum': {
-			const values = eachItem(state.inputs.get(listName(node.list)) as readonly Item[], entry => node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry)
+			const values = eachItem(readings(node, state, item), entry => node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry)
 				? undefined
 				: number(operand(node.of, [...path, 'of'], state, entry)))
 			let total: Extract<Value, { kind: 'number' }> | undefined
@@ -411,13 +430,16 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			if ('arg' in node)
 				return { kind: 'number', value: { n: BigInt(members(operand(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
 			const where = node.where
-			const items = state.inputs.get(listName(node.list)) as readonly Item[]
-			const matched = where ? eachItem(items, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : items
-			return { kind: 'number', value: { n: BigInt(matched.filter(Boolean).length), scale: 0 } }
+			// 沒有 `where` 時只要筆數，不用走過每一筆。
+			const matched = where
+				? eachItem(readings(node, state, item), entry => evaluatePredicate(where, [...path, 'where'], state, entry))
+						.filter(Boolean)
+				: itemsOf(node, state, item)
+			return { kind: 'number', value: { n: BigInt(matched.length), scale: 0 } }
 		}
 		case 'unionOver':
 		case 'intersectOver': {
-			const sets = eachItem(state.inputs.get(listName(node.list)) as readonly Item[], entry => members(operand(node.of, [...path, 'of'], state, entry)))
+			const sets = eachItem(readings(node, state, item), entry => members(operand(node.of, [...path, 'of'], state, entry)))
 			// 空的 list：聯集是空集合，交集是集合可以放的全部值（D466；和 `forall` 一樣，沒有一筆排除任何值）。
 			let values: ReadonlySet<string> = node.op === 'unionOver' ? new Set() : new Set(state.compiled.universes.get(JSON.stringify(path)))
 			for (const set of sets)
@@ -485,7 +507,7 @@ function equal(a: Given, b: Given): boolean {
 	return a.value === b.value
 }
 
-function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, state: Evaluator, item?: Item): boolean {
+function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, state: Evaluator, item?: Reach<Item>): boolean {
 	tick(state, path)
 	if ('predicate' in predicate) {
 		noteRead(state, 'predicate', predicate.predicate)
@@ -519,15 +541,15 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 			return members(operand(predicate.args[0], [...path, 'args', 0], state, item)).size === 0
 		case 'forall':
 		case 'exists': {
-			// 每一筆都求（D487 (2) 不巢狀，所以 `item` 一定是 undefined）；空的 list 時 `forall` 成立、`exists` 不成立。
-			const results = eachItem(state.inputs.get(listName(predicate.list)) as readonly Item[], entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
+			// 每一筆都求；空的 list 時 `forall` 成立、`exists` 不成立。
+			const results = eachItem(readings(predicate, state, item), entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
 			return predicate.op === 'forall' ? results.every(Boolean) : results.some(Boolean)
 		}
 		default: {
 			const a = operand(predicate.args[0], [...path, 'args', 0], state, item)
 			const b = operand(predicate.args[1], [...path, 'args', 1], state, item)
 			const result = comparison(predicate.op, a, b)
-			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: item.index } : {}) })
+			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: item.item.own ?? item.item.index } : {}) })
 			return result
 		}
 	}
@@ -837,7 +859,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 			const items = eachItem(read.get(noun) as readonly Item[], (item): Item | SourcePath => {
 				const values = { ...item.values }
 				for (const [field, expression] of set) {
-					const value = evaluateNode(expression, [...at, 'set', field], source, item)
+					const value = evaluateNode(expression, [...at, 'set', field], source, entering(item, entry as ExpressionListMap, undefined))
 					if (!kept(value, fieldScalar(compiled.definition, type.fields[field]!), type.fields[field]!.optional === true, [...at, 'set', field]))
 						return [...at, item.index, field]
 					values[field] = value.kind === 'absent' ? { kind: 'absent', from: { list: noun, field } } : value

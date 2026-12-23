@@ -77,7 +77,7 @@ describe('checkExpressionShape', () => {
 		expect(codes({ nouns: {}, formulas: { f: { type: { type: 'integer' }, expression: { op: 'div', args: [{ noun: 'a' }, { noun: 'b' }], scale: 2 } } } }))
 			.toEqual([['ROUNDING_REQUIRED', ['formulas', 'f', 'expression']]])
 		expect(codes({ nouns: {}, formulas: { f: { type: { type: 'integer' }, expression: { op: 'sum', list: 'a', of: { op: 'sum', list: 'b', of: { field: 'x' } } } } } }))
-			.toEqual([['NESTED_SUM', ['formulas', 'f', 'expression', 'of']]])
+			.toEqual([['UNKNOWN_ITEM', ['formulas', 'f', 'expression', 'of', 'of']]])
 		expect(codes({ nouns: {}, predicates: { p: { predicate: { op: 'eq', args: [{ op: 'sum', list: 'a', of: { field: 'x' }, where: { predicate: 'q' } }, { noun: 'n' }] } } } }))
 			.toEqual([['FIELD_OUTSIDE_LIST', ['predicates', 'p', 'predicate', 'args', 0, 'where']]])
 		expect(codes({ nouns: {}, predicates: { p: { predicate: { op: 'in', args: [{ noun: 'a' }, []] } } } }))

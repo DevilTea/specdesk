@@ -9,7 +9,7 @@ import { nounElementNames, nounTypeLayout } from '../../utils/spec-structured'
 import { RELATION_KIND_ICONS, relationNodeKind } from '../../utils/spec-view'
 
 /**
- * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單和 `record` 的欄位、只有宣告的清單（D508）、enum 的值、文字的樣式的說明和例子（D497）、交接時給下游的
+ * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單和 `record` 的欄位、enum 的值、文字的樣式的說明和例子（D497）、交接時給下游的
  * JSON Schema，以及引用它的節點（決策表的欄、例子表、公式和 Predicate…）和用到的是哪個欄位或哪個值。沒有型別的名詞只有「被誰引用」。
  */
 const props = defineProps<{
@@ -195,17 +195,6 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
             ><bdi>{{ t('spec.noun.onlyIf', { field: field.onlyIf.field, values: field.onlyIf.values.join(t('common.listSeparator')) }) }}</bdi></span>
           </li>
         </ul>
-        <p
-          v-if="props.noun?.declaredOnly?.length"
-          class="text-xs text-muted"
-          data-spec-noun-declared-only
-        >
-          {{ t('spec.noun.declaredOnly') }}
-          <code
-            class="font-mono"
-            translate="no"
-          >{{ props.noun.declaredOnly.join(', ') }}</code>
-        </p>
       </div>
 
       <div

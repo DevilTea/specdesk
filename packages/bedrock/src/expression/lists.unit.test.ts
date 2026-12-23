@@ -78,7 +78,7 @@ describe('shape of identity, ref and follow', () => {
 			.toEqual(['NAME_INVALID ["fields","parent","list"] Names are camelCase identifiers'])
 	})
 
-	it('checks follow and keeps fields and quantifiers out of one another (D487 (2))', () => {
+	it('checks follow, and asks which item a field belongs to when quantifiers are nested', () => {
 		const sum: ExpressionNode = { op: 'sum', list: 'l', of: field('a', 'b') }
 		expect(shape(sum, 'expression'))
 			.toEqual([])
@@ -88,7 +88,7 @@ describe('shape of identity, ref and follow', () => {
 		}
 		expect(shape(field('a'), 'expression'))
 			.toEqual(['FIELD_OUTSIDE_LIST [] field is only allowed inside sum, count, forall, exists, unionOver and intersectOver'])
-		const nested = 'sum, count, forall, exists, unionOver and intersectOver cannot be nested inside one another (D487)'
+		const nested = 'More than one item is in reach here; name each with as on its operator, and say which one this field belongs to with of'
 		const inner: Record<string, ExpressionNode | ExpressionPredicate> = {
 			count: { op: 'count', list: 'm' },
 			unionOver: { op: 'unionOver', list: 'm', of: field('s') },
@@ -96,14 +96,14 @@ describe('shape of identity, ref and follow', () => {
 		}
 		for (const node of Object.values(inner)) {
 			expect(shape({ op: 'sum', list: 'l', of: node }, 'expression'))
-				.toEqual([`NESTED_SUM ["of"] ${nested}`])
+				.toEqual('of' in node ? [`UNKNOWN_ITEM ["of","of"] ${nested}`] : [])
 			expect(shape(node, 'expression'))
 				.toEqual([])
 		}
 		expect(shape({ op: 'forall', list: 'l', holds: { op: 'exists', list: 'm', holds: { op: 'eq', args: [field('a'), integer('1')] } } }, 'predicate'))
-			.toEqual([`NESTED_SUM ["holds"] ${nested}`])
+			.toEqual([`UNKNOWN_ITEM ["holds","holds","args",0] ${nested}`])
 		expect(shape({ op: 'count', list: 'l', where: { op: 'forall', list: 'm', holds: { op: 'eq', args: [field('a'), integer('1')] } } }, 'expression'))
-			.toEqual([`NESTED_SUM ["where"] ${nested}`])
+			.toEqual([`UNKNOWN_ITEM ["where","holds","args",0] ${nested}`])
 		expect(shape({ op: 'exists', list: 'l', holds: { predicate: 'p' } }, 'predicate'))
 			.toEqual(['FIELD_OUTSIDE_LIST ["holds"] A named predicate cannot be used inside sum, count, forall, exists, unionOver or intersectOver'])
 		expect(shape({ op: 'count', list: 'l', where: { op: 'gt', args: [field('a'), integer('1')] } }, 'expression'))
@@ -899,8 +899,10 @@ describe('analyses', () => {
 				'["formulas","all","expression","args",1]',
 				'["formulas","shared","expression","arg","of","condition","args",1]',
 				'["formulas","shared","expression","arg","of","condition","args",1]',
+				'["predicates","p","predicate"]',
 				'["predicates","p","predicate","holds","args",1]',
 				'["predicates","p","predicate","holds","args",1]',
+				'["predicates","q","predicate"]',
 				'["predicates","q","predicate","holds","args",1]',
 				'["predicates","q","predicate","holds","args",1]',
 			])

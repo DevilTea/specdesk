@@ -276,16 +276,15 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 	})
 })
 
-describe('no nested quantifiers, and nouns computed by a definition in the per-item parts (D487 (2), D468)', () => {
+describe('fields that do not say which item they read, and nouns computed by a definition in the per-item parts (D487 (2), D468)', () => {
 	const rule = (alias: string, expression: unknown): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: 'x。', expression } as JsonObject })
 
-	it('refuses a quantifier inside a per-item part and a named predicate there on write', async () => {
+	it('refuses a field that does not say which of two items it reads, and a named predicate in a per-item part, on write', async () => {
 		const { engine, ids } = await workspace()
 		const at = (expression: unknown) => refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: ids['tmp:f']!, statement: 'x。', expression } as JsonObject }]))
 		const size = { op: 'eq', args: [{ field: 'size' }, integer('1')] }
-		// forall 裡放 exists、forall 裡放 count：巢狀（NESTED_SUM）。
-		expect(await at({ predicates: { p: { predicate: { op: 'forall', list: 'views', holds: { op: 'exists', list: 'widgets', holds: size } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds']])
-		expect(await at({ predicates: { p: { predicate: { op: 'forall', list: 'views', holds: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('0')] } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds/args/0']])
+		// forall 裡放 exists：`size` 沒寫是哪一筆的。
+		expect(await at({ predicates: { p: { predicate: { op: 'forall', list: 'views', holds: { op: 'exists', list: 'widgets', holds: size } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds/holds/args/0']])
 		// 每一筆裡直接寫具名的 Predicate。
 		expect(await at({ predicates: { q: { predicate: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('0')] } }, p: { predicate: { op: 'forall', list: 'views', holds: { predicate: 'q' } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds']])
 	})

@@ -50,6 +50,7 @@ describe('the condition for having an answer (1)', () => {
 		noun('kinds', { type: 'enum', values: ['x', 'y'] }),
 		noun('tags', { type: 'set', of: 'kinds', optional: true }),
 		noun('rows', { type: 'list', identity: 'id', maxItems: 2, fields: [{ key: 'id', type: small() }, { key: 'up', type: { type: 'ref', list: 'rows', optional: true } }, { key: 'k', type: small({ optional: true }) }, { key: 'm', type: small() }] }),
+		noun('cells', { type: 'list', maxItems: 2, fields: [{ key: 'c', type: small() }] }),
 		noun('computed', small({ max: '1' }), { definedBy: { formula: 'limited' } }),
 		FEATURE,
 	]
@@ -63,6 +64,8 @@ describe('the condition for having an answer (1)', () => {
 	}
 	const f = (key: string) => ({ formula: key })
 	const list = (holds: unknown, name = 'forall') => ({ op: name, list: 'rows', holds })
+	const of = (item: string, key: string) => ({ field: key, of: item })
+	const each = (as: string, holds: unknown, name = 'forall') => ({ ...list(holds, name), as })
 	const PREDICATES: Readonly<Record<string, unknown>> = {
 		direct: op('lt', n('a'), n('b')),
 		asked: op('all', given(n('a')), op('lt', n('a'), n('b'))),
@@ -78,6 +81,10 @@ describe('the condition for having an answer (1)', () => {
 		outOfRange: op('gte', f('limited'), int(0)),
 		computedNoun: op('gte', n('computed'), int(1)),
 		textLimits: given(f('short')),
+		nestedOuter: each('r', each('s', op('gt', of('s', 'm'), of('r', 'k')), 'exists')),
+		nestedOuterAsked: each('r', op('any', op('not', given(of('r', 'k'))), each('s', op('gte', of('s', 'm'), of('r', 'k'))))),
+		nestedInner: each('r', op('gt', { op: 'sum', list: 'rows', as: 's', of: of('s', 'k'), where: op('gte', of('s', 'm'), of('r', 'm')) }, int(0))),
+		nestedOuterOnly: each('r', op('any', op('eq', of('r', 'm'), int(0)), { ...each('s', op('gte', of('r', 'k'), of('s', 'c')), 'exists'), list: 'cells' })),
 		nested: op('all', { predicate: 'direct' }, { predicate: 'divided' }),
 		defaulted: op('lt', op('coalesce', n('a'), quotient(int(2), n('b'))), int(2)),
 		branch: op('lt', when(op('eq', n('b'), int(0)), int(1), quotient(int(2), n('b'))), int(2)),
@@ -112,7 +119,8 @@ describe('the condition for having an answer (1)', () => {
 		const fields = (world.noun(ids['tmp:rows']!)!.type as unknown as { fields: { id: string; key: string }[] }).fields
 		const compiledRow = (row: Readonly<Record<string, number>>) => Object.fromEntries(Object.entries(row).map(([key, value]) => [lifecycleCompiledName(fields.find(item => item.key === key)!.id), String(value)]))
 		const tag = world.setUniverse(ids['tmp:kinds']!)!.map(item => lifecycleCompiledName(item.id))
-		const inputs = (values: Readonly<Record<string, unknown>>) => Object.fromEntries(Object.entries(values).map(([key, value]) => [lifecycleCompiledName(ids[`tmp:${key}`]!), value]))
+		const cell = (world.noun(ids['tmp:cells']!)!.type as unknown as { fields: { id: string }[] }).fields[0]!.id
+		const inputs = (values: Readonly<Record<string, unknown>>) => Object.fromEntries(Object.entries({ ...values, cells: [{ [lifecycleCompiledName(cell)]: '1' }] }).map(([key, value]) => [lifecycleCompiledName(ids[`tmp:${key}`]!), value]))
 		const scalars = [null, '0', '1', '2'].flatMap(a => ['0', '1', '2'].flatMap(b => ([[null, null], ['', []], ['A', [tag[0]]], ['aa', [tag[1]]], ['b', tag]] as const).map(([word, tags]) => ({ a, b, word, tags, rows: [] as unknown[] }))))
 		const lists = rowsOf.flatMap(rows => ['0', '1', '2'].map(b => ({ a: '1', b, word: 'a', tags: [], rows: rows.map(row => compiledRow(row as unknown as Record<string, number>)) })))
 		const cases = [...scalars, ...lists]
@@ -138,7 +146,7 @@ describe('the condition for having an answer (1)', () => {
 			}
 		}
 		// 每一個都至少有一組輸入求得出；除了先問過的，都有一組求不出。
-		const always = ['asked', 'branch', 'followedAsked', 'presentFormula']
+		const always = ['asked', 'branch', 'followedAsked', 'nestedOuterAsked', 'presentFormula']
 		for (const key of Object.keys(PREDICATES)) expect([...seen.get(key)!].sort(), key).toEqual(always.includes(key) ? [true] : [false, true])
 		for (const key of always) expect(definedSource(world, { predicate: byKey[key]! }), key).toBe(TRUE)
 	}, 60_000)

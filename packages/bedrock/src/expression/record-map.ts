@@ -7,7 +7,7 @@ import type { ExpressionAbsentSource, ExpressionDiagnostic, ExpressionInputRecor
 import { canonicalDecimal } from '../core/lattice'
 import { diagnostic, handleOf } from './definition'
 import { shownOutput } from './evaluation'
-import { fieldScalar, integrityMessage } from './lists'
+import { fieldScalar, groupedByOwner, integrityMessage, OWNER } from './lists'
 import { BODY, flatten, LIST, MARK, nameOf } from './lowering'
 import { defaultInput } from './proof'
 import { isListType, isRecordType, listsIn, mayLack, onlyIfOf, walkRecord } from './records'
@@ -136,8 +136,15 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 			sink.write(`${name}${MARK}`, 'given')
 		fields(value, type, base, keys, path, sink)
 	}
-	/** 一份清單的每一筆展開；`target` 是它展開之後的名稱。每一筆裡面的清單接進 `target.欄位`，運算式讀不到，只讓核心檢查值和 ref。 */
-	function rows(target: string, type: DeepReadonly<ExpressionListType>, value: readonly unknown[], path: SourcePath): readonly unknown[] {
+	/** 每一筆裡面的清單接成的每一份先備好：外面一筆都沒有時也是空的一份，不是沒有給。 */
+	function prepare(target: string, type: DeepReadonly<ExpressionListType>): void {
+		for (const [keys, inner] of listsIn(type.fields as Readonly<Record<string, FieldType>>)) {
+			inputs[nameOf(target, keys)] = []
+			prepare(nameOf(target, keys), inner)
+		}
+	}
+	/** 一份清單的每一筆展開；`target` 是它展開之後的名稱，`before` 是接成一份時前面已經有幾筆。每一筆裡面的清單接進 `target.欄位`，寫明屬於第幾筆。 */
+	function rows(target: string, type: DeepReadonly<ExpressionListType>, value: readonly unknown[], path: SourcePath, before = 0): readonly unknown[] {
 		return value.map((entry, index) => {
 			if (!isObject(entry))
 				return entry
@@ -149,7 +156,7 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 				missing: () => {},
 				list: (name, inner, items = [], where) => {
 					sameIdentity(inner, items, where)
-					pool(`${target}${name}`, inner, items, where)
+					pool(`${target}${name}`, inner, items, where, before + index)
 				},
 			})
 			return row
@@ -157,20 +164,20 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 	}
 	/** 接成一份之後的筆數也有上限：每一份各自沒有超過，合起來還是可能很多。 */
 	const full = new Set<string>()
-	function pool(name: string, type: InnerListType, items: readonly unknown[], path: SourcePath): void {
+	function pool(name: string, type: InnerListType, items: readonly unknown[], path: SourcePath, owner: number): void {
 		const known = places.get(name) ?? []
 		places.set(name, known)
-		inputs[name] ??= []
 		if (full.has(name))
 			return
 		if (known.length + items.length > limits.maxListItems) {
 			full.add(name)
 			return void issues.push(diagnostic('EVALUATION_LIMIT', path, `The lists of this field hold more than ${limits.maxListItems} items in total`, 'incomplete'))
 		}
+		const before = known.length
 		for (const index of items.keys())
 			known.push([...path, index])
-		for (const row of rows(name, type, items, path))
-			(inputs[name] as unknown[]).push(row)
+		for (const row of rows(name, type, items, path, before))
+			(inputs[name] as unknown[]).push(isObject(row) ? { ...row, [OWNER]: String(owner) } : row)
 	}
 	/** 識別值在自己的那一份裡不重複；接成一份之後核心看不出來。整數照數學上的值比；文字和 enum 的 `1.1`、`1.10` 是兩個值。 */
 	function sameIdentity({ identity, fields }: InnerListType, items: readonly unknown[], path: SourcePath): void {
@@ -201,6 +208,7 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 		missing: name => void (inputs[name] = null),
 		list: (name, type, items = [], path) => {
 			places.set(name, items.map((_, index): SourcePath => [...path, index]))
+			prepare(name, type)
 			inputs[name] = rows(name, type, items, path)
 		},
 	}
@@ -223,6 +231,8 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 		// 不是 list 的、太長的和不是物件的筆原樣交給核心回報。
 		const plain = !Object.values(type.fields)
 			.some(field => isRecordType(field) || isListType(field) || field.onlyIf !== undefined)
+		if (!plain)
+			prepare(name, type)
 		inputs[name] = plain || !Array.isArray(value) || value.length > limits.maxListItems ? value : rows(name, type, value, [name])
 	}
 	return { inputs, issues, places }
@@ -264,19 +274,16 @@ function isField(lowered: Lowered, name: string): boolean {
 /**
  * 展開之後的一組輸入換回作者寫的。只有一部分欄位的 `record`（主張用不到其他的）補成合法的一筆：可以不給的省略，必填的寫預設值；一個欄位都沒有的名詞不列。
  *
- * 每一筆裡面的清單不影響結果，寫成空的；`places` 是這組輸入從哪一組作者寫的輸入來（性質的第二組輸入），有的時候照那一組的內容寫。
+ * 每一筆裡面的清單照 `#owner` 分回原本的那一筆；主張用不到的寫成空的。
  */
-export function liftInputs(definition: DeepReadonly<CompiledExpression['definition']>, inputs: ExpressionInputs, places?: Places): ExpressionInputs {
-	/** 接成一份的清單照原本是哪一份分開。 */
-	const pools = new Map<string, ExpressionInputRecord[]>()
-	for (const [name, paths] of places ?? []) {
-		const items = inputs[name] as readonly ExpressionInputRecord[]
-		for (const [index, path] of paths.entries()) {
-			const key = JSON.stringify(path.slice(0, -1))
-			const own = pools.get(key) ?? []
-			pools.set(key, own)
-			own.push(items[index]!)
-		}
+export function liftInputs(definition: DeepReadonly<CompiledExpression['definition']>, inputs: ExpressionInputs): ExpressionInputs {
+	/** 接成一份的清單，每一筆和它在那一份裡的位置，照屬於外面的第幾筆分開；同一份只分一次。 */
+	type Placed = readonly [number, ExpressionInputRecord]
+	const pools = new Map<string, ReadonlyMap<number, readonly Placed[]>>()
+	const pooled = (name: string, owner: number): readonly Placed[] => {
+		const groups = pools.get(name) ?? groupedByOwner([...((inputs[name] ?? []) as readonly ExpressionInputRecord[]).entries()], ([, row]) => Number(row[OWNER]))
+		pools.set(name, groups)
+		return groups.get(owner) ?? []
 	}
 	type Read = (name: string) => ExpressionInputScalar | null | undefined
 	type Lists = (name: string, type: InnerListType, keys: readonly string[]) => readonly ExpressionInputRecord[] | undefined
@@ -323,9 +330,9 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 		return Object.fromEntries(Object.keys(type.fields)
 			.flatMap(key => Object.hasOwn(result, key) ? [[key, result[key]!]] : []))
 	}
-	/** 一份清單的每一筆；`path` 是它在作者寫的輸入裡的位置。 */
-	const rows = (type: DeepReadonly<ExpressionListType>, items: readonly ExpressionInputRecord[], path: SourcePath): readonly ExpressionInputRecord[] =>
-		items.map((row, index) => {
+	/** 一份清單的每一筆；`name` 是它展開之後的名稱。 */
+	const rows = (type: DeepReadonly<ExpressionListType>, items: Iterable<Placed>, name: string): readonly ExpressionInputRecord[] =>
+		[...items].map(([index, row]) => {
 			const read = (name: string): ExpressionInputScalar | null => Object.hasOwn(row, name) ? row[name] as ExpressionInputScalar : null
 			return Object.fromEntries(Object.entries(type.fields)
 				.flatMap(([key, field]) => {
@@ -334,8 +341,8 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 					if (read(`${key}${isListType(field) ? LIST : MARK}`) === null && mayLack(field))
 						return []
 					const inner = (list: InnerListType, keys: readonly string[]): readonly ExpressionInputRecord[] => {
-						const at = [...path, index, ...keys]
-						return rows(list, pools.get(JSON.stringify(at)) ?? [], at)
+						const target = nameOf(name, keys)
+						return rows(list, pooled(target, index), target)
 					}
 					return [[key, isListType(field) ? inner(field, [key]) : record(field, key, [], read, (_, list, keys) => inner(list, [key, ...keys]))]]
 				}))
@@ -344,7 +351,7 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 	for (const [name, { type }] of Object.entries(definition.nouns)) {
 		if (type.type === 'list') {
 			if (Object.hasOwn(inputs, name))
-				result[name] = rows(type, inputs[name] as readonly ExpressionInputRecord[], [name])
+				result[name] = rows(type, (inputs[name] as readonly ExpressionInputRecord[]).entries(), name)
 			continue
 		}
 		if (!isRecordType(type)) {
@@ -359,7 +366,7 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 		}
 		result[name] = type.optional && inputs[`${name}${MARK}`] === null
 			? null
-			: record(type, name, [], target => inputs[target] as ExpressionInputScalar | null | undefined, (target, list, keys) => Object.hasOwn(inputs, target) ? rows(list, inputs[target] as readonly ExpressionInputRecord[], [name, ...keys]) : undefined)
+			: record(type, name, [], target => inputs[target] as ExpressionInputScalar | null | undefined, (target, list) => Object.hasOwn(inputs, target) ? rows(list, (inputs[target] as readonly ExpressionInputRecord[]).entries(), target) : undefined)
 	}
 	return result
 }

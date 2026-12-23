@@ -64,7 +64,7 @@ export interface ExpressionProofLimits {
 	maxWork: number
 	/** 整數變數的個數：名詞、list 展開的每一筆和輔助變數。 */
 	maxVariables: number
-	/** 公式展開之後的節點數。 */
+	/** 公式展開之後的節點數；巢狀的逐筆運算邊展開邊數，超過就停。 */
 	maxSize: number
 }
 
@@ -424,7 +424,7 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 			encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
 				formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
 				predicates: [...(claimed && target.predicate !== undefined ? [target.predicate] : []), ...assume],
-			}, limits.maxVariables, bounded, size)
+			}, limits, bounded, size)
 		}
 		catch (error) {
 			if (!(error instanceof Unsupported))
@@ -448,7 +448,7 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 		const query = conjunction(parts)
 		if (formulaSize(query, limits.maxSize) > limits.maxSize)
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
-		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, used)
+		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, used, encoding.nested)
 		if (result.status === 'unsat')
 			return proved('linear', encoding)
 		if (result.status === 'unknown')

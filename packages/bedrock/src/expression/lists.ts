@@ -5,6 +5,51 @@ import type { ExpressionDefinition, ExpressionFieldType, ExpressionListType, Exp
 
 type Definition = DeepReadonly<ExpressionDefinition>
 
+/**
+ * 逐筆求值時讀得到的幾筆：`item` 是最裡面的，`outer` 是它外面的；`as` 是這一筆的代號。求值時一筆是值，型別檢查和分析時是清單的名稱，證明時是一組變數：挑哪一筆只有這一份。
+ */
+export interface Reach<T> { readonly item: T, readonly as?: string, readonly outer?: Reach<T> }
+
+/** 接成一份的清單裡（{@link ExpressionPool}），這一筆屬於外面那一層的第幾筆，從 0 起算。 */
+export const OWNER = '#owner'
+
+/** 一份清單最多幾筆；接成一份的是每一份各自的上限。沒有上限時是 undefined。 */
+export function itemLimit(type: DeepReadonly<ExpressionListType>): number | undefined {
+	return type.inside ? type.inside.maxItems : type.maxItems
+}
+
+/** 一份清單的識別欄位；接成一份的只在每一份裡面不重複。 */
+export function identityOf(type: DeepReadonly<ExpressionListType>): string | undefined {
+	return type.inside ? type.inside.identity : type.identity
+}
+
+/** 接成一份的清單的每一筆，照屬於外面那一層的第幾筆分開。 */
+export function groupedByOwner<T>(items: readonly T[], ownerOf: (item: T) => number): ReadonlyMap<number, readonly T[]> {
+	const groups = new Map<number, T[]>()
+	for (const item of items) {
+		const owner = ownerOf(item)
+		const own = groups.get(owner)
+		if (own)
+			own.push(item)
+		else
+			groups.set(owner, [item])
+	}
+	return groups
+}
+
+/** 進到 `operator`（逐筆的運算）的一筆裡面。 */
+export function entering<T>(item: T, operator: { readonly as?: string }, outer: Reach<T> | undefined): Reach<T> {
+	return { item, ...(operator.as === undefined ? {} : { as: operator.as }), ...(outer ? { outer } : {}) }
+}
+
+/** `{ field, of }` 讀的那一筆。形狀檢查保證 `of` 找得到；沒有寫時是最裡面的（外面不只一筆時不能省略）。 */
+export function readFrom<T>(node: { readonly of?: string }, reach: Reach<T> | undefined): T {
+	let found = reach!
+	while (node.of !== undefined && found.as !== node.of)
+		found = found.outer!
+	return found.item
+}
+
 /** 一個 list 名詞的型別；不存在或不是 list 時是 undefined。 */
 export function listType(definition: Definition, name: string): ExpressionListType | undefined {
 	const noun = Object.hasOwn(definition.nouns, name) ? definition.nouns[name] : undefined

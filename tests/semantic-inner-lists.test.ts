@@ -24,7 +24,7 @@ import { softDelete } from './support/semantic'
 // 驗收依據（補格式組 1c-2 的清單裡的清單，docs/plan/phase-1.md；設計 docs/rfc/research/logic-extension.md §2.2；D498 (3)、D504、D508）：
 // (1) `record` 和 list 的欄位可以是清單，直接寫或沿用 list 名詞的型別。寫錯的形狀是 A 級。
 // (2) `sum`、`count`、`forall` 等的 `list` 可以寫 `{ noun, follow }`；寫 `key`、存 ID，讀回來原樣寫回存檔不變。
-// (3) 清單的每一筆裡面的清單只有宣告：值照樣檢查，公式去讀就拒絕，並說明要等巢狀的量詞（D508 (1)）。
+// (3) 清單的每一筆裡面的清單值照樣檢查（D508 (1)）；整份拿來比是型別錯誤，逐筆讀見 `semantic-item-names.test.ts`（D487 (2)）。
 // (4) 裡面有清單的 `record` 不能整筆比（D508 (2)）：例子列只有順序不同時是檢查沒有完成。
 // (5) 兩份清單各自寫的欄位不是同一種型別，要共用就引用同一個 list 名詞（D508 (3)）。
 // (6) 例子列、範例資料、覆蓋、規格 mutation、Gherkin、交接、Impact、`effect` 都收得到。
@@ -156,15 +156,16 @@ describe('expressions over a list inside a record (2, 3, 4; D508)', () => {
 		expect(await run({ total: '0', lines: [], gifts: [line('a', 0), line('b', 0)] })).toMatchObject({ sum: '0', big: '0', filled: true, many: true })
 	})
 
-	it('refuses to read a list inside an item, a computed list, and to compare what holds a list', async () => {
+	it('refuses to read a list inside an item as a whole, a computed list, and to compare what holds a list', async () => {
 		const problem = async (predicate: unknown) => (await found(await workspace([expression('tmp:n', { predicates: { x: { predicate } } })]), 'tmp:n')).filter(item => item.level === 'error').map(item => item.message)
 		const items = (holds: unknown) => ({ op: 'forall', list: 'batches', holds })
-		expect((await problem(items(op('eq', { field: 'lines' }, { field: 'lines' })))).join('\n')).toMatch(/lines is a list inside each item of .*declared only/u)
+		expect((await problem(items(op('eq', { field: 'lines' }, { field: 'lines' })))).join('\n')).toMatch(/lines is a list inside each item of .*over \{ field, of \}/u)
 		expect(await problem(items(given({ field: 'lines' })))).toEqual([])
 		expect((await problem(op('eq', { noun: 'order' }, { noun: 'order' }))).join('\n')).toContain('D508')
 		expect((await problem(op('eq', LINES, LINES))).join('\n')).toContain('D508')
 		const refused = async (predicate: unknown) => (await refusalOf(workspace([expression('tmp:n', { predicates: { x: { predicate } } })]))).map(item => item.path)
-		expect(await refused(items({ op: 'exists', list: { field: 'lines' }, holds: given({ field: 'sku' }) }))).not.toEqual([])
+		// 讀得到兩筆卻沒寫是哪一筆（D487 (2)）。
+		expect(await refused(items({ op: 'exists', list: { field: 'lines' }, holds: given({ field: 'sku' }) }))).toEqual(['/operations/6/data/expression/predicates/x/predicate/holds/holds/args/0'])
 		expect(await refused({ op: 'exists', list: { formula: 'gifted', follow: ['lines'] }, holds: given({ field: 'sku' }) })).not.toEqual([])
 		expect(await refused({ op: 'exists', list: at('nothing'), holds: given({ field: 'sku' }) })).toContain('/operations/6/data/expression/predicates/x/predicate/list/follow/0')
 		expect(await refused({ op: 'exists', list: LINES, holds: given({ field: 'nothing' }) })).toEqual(['/operations/6/data/expression/predicates/x/predicate/holds/args/0/field'])
@@ -218,7 +219,7 @@ describe('examples, example data and reports (6; D312, D487, D508)', () => {
 		expect(dangling![2]).toContain('The ref product of item 1 of order.lines is "q"')
 	}, 60_000)
 
-	it('checks the lists inside the items of a list, which formulas cannot read (D508 (1))', async () => {
+	it('checks the lists inside the items of a list (D508 (1))', async () => {
 		const { engine, ids } = await workspace()
 		const fixture = async (name: string, alias: string, value: unknown) => (await engine.collection('fixture').create({ name, noun: ids[alias]!, value: value as JsonObject })).id
 		const batch = (...lines: unknown[]) => ({ n: '1', lines })
@@ -243,9 +244,6 @@ describe('examples, example data and reports (6; D312, D487, D508)', () => {
 		expect((await exportGherkin(engine, { id: ids['tmp:f']! })).files.map(item => item.content).join('\n')).toContain('訂單是 {"total":"3","lines":[{"sku":"a","qty":"1"},{"sku":"b","qty":"2"}]}')
 		const view = (await readSemanticNodeById(engine, ids['tmp:order']!)).view!
 		expect(view.noun!.jsonSchema).toMatchObject({ type: 'object', required: ['total', 'lines'], properties: { lines: { type: 'array', maxItems: 3, items: { required: ['sku', 'qty'] } }, gifts: { type: 'array', items: { required: ['sku', 'qty'] } } } })
-		// 只有宣告的是清單的每一筆裡面的清單（D508 (1)），`record` 名詞裡的讀得到。
-		expect(view.noun).not.toHaveProperty('declaredOnly')
-		expect((await readSemanticNodeById(engine, ids['tmp:batches']!)).view!.noun!.declaredOnly).toEqual(['lines'])
 	})
 
 	it('lists an optional list as an end, suggests a row, and finds what no row would notice', async () => {

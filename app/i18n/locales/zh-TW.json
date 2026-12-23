@@ -3013,7 +3013,6 @@
       "values": "列舉值",
       "fields": "清單每一項的欄位",
       "recordFields": "欄位",
-      "declaredOnly": "只有宣告：範例資料和例子表會檢查這些清單的值，公式目前還讀不到裡面。",
       "jsonSchema": "JSON Schema",
       "given": "有沒有值",
       "optional": "可以不給",

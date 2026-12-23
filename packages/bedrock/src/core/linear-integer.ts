@@ -15,12 +15,12 @@ export interface Linear {
 	readonly constant: bigint
 }
 
-/** `le` 是「線性式 ≤ 0」，`eq` 是「線性式 = 0」。空的 `and` 是真，空的 `or` 是假。 */
+/** `le` 是「線性式 ≤ 0」，`eq` 是「線性式 = 0」。空的 `and` 是真，空的 `or` 是假。`late` 見 {@link splitLast}。 */
 export type LinearFormula
 	= | { readonly kind: 'le', readonly linear: Linear }
 		| { readonly kind: 'eq', readonly linear: Linear }
 		| { readonly kind: 'and', readonly args: readonly LinearFormula[] }
-		| { readonly kind: 'or', readonly args: readonly LinearFormula[] }
+		| { readonly kind: 'or', readonly args: readonly LinearFormula[], readonly late?: true }
 
 export const TRUE: LinearFormula = Object.freeze({ kind: 'and', args: Object.freeze([]) })
 export const FALSE: LinearFormula = Object.freeze({ kind: 'or', args: Object.freeze([]) })
@@ -108,6 +108,13 @@ export function conjunction(args: readonly LinearFormula[]): LinearFormula {
 /** 至少一個成立；會攤平巢狀的 or，去掉假，有真就是真。 */
 export function disjunction(args: readonly LinearFormula[]): LinearFormula {
 	return combine('or', args)
+}
+
+/**
+ * 同一個「或」，但是搜尋時別的「或」都拆完了才拆它：給「不相等就是大於或小於」這種多半不影響結論、一拆就讓情況數相乘的限制用。只影響順序，不影響有沒有解。
+ */
+export function splitLast(formula: LinearFormula): LinearFormula {
+	return formula.kind === 'or' && formula.args.length > 1 ? { ...formula, late: true } : formula
 }
 
 /** `conjunction` 的不定參數寫法，給參數少的地方用。 */
@@ -201,13 +208,36 @@ interface Row {
 	readonly max?: bigint
 }
 
+/** 還沒拆的「或」；`origin` 是刪掉選項之前的那一個。 */
+type Or = LinearFormula & { readonly kind: 'or', readonly origin?: LinearFormula }
 /** 搜尋的一個節點：變數的界、多變數的限制、還沒處理的式子（全部要成立）和還沒拆的 or。 */
 interface Node {
 	readonly lower: (bigint | undefined)[]
 	readonly upper: (bigint | undefined)[]
 	readonly rows: Map<string, Row>
 	readonly pending: LinearFormula[]
-	readonly ors: (LinearFormula & { kind: 'or' })[]
+	readonly ors: Or[]
+	/** 上次檢查之後界或限制有變的變數，和還沒檢查過的 or：只看和它們有關的，不必每次從頭看。沒有時每次都全部看。少看只會少刪選項，不會刪錯。 */
+	readonly changes?: { touched: Set<number>, readonly fresh: Set<Or> }
+}
+
+const mentioned = new WeakMap<LinearFormula, ReadonlySet<number>>()
+/** 公式用到的變數。 */
+function variablesOf(formula: LinearFormula): ReadonlySet<number> {
+	let known = mentioned.get(formula)
+	if (!known) {
+		known = new Set(formula.kind === 'and' || formula.kind === 'or' ? formula.args.flatMap(arg => [...variablesOf(arg)]) : formula.linear.terms.keys())
+		mentioned.set(formula, known)
+	}
+	return known
+}
+
+function meets(changed: ReadonlySet<number>, variables: { readonly has: (variable: number) => boolean }): boolean {
+	for (const variable of changed) {
+		if (variables.has(variable))
+			return true
+	}
+	return false
 }
 
 class BudgetExceeded extends Error {}
@@ -262,12 +292,15 @@ function assert(node: Node, formula: LinearFormula & { kind: 'le' | 'eq' }): boo
 	const { key, entries, coefficients, min, max } = normal
 	if (entries.length === 1) {
 		const variable = entries[0]![0]
+		node.changes?.touched.add(variable)
 		if (min !== undefined)
 			node.lower[variable] = larger(node.lower[variable], min)
 		if (max !== undefined)
 			node.upper[variable] = smaller(node.upper[variable], max)
 		return node.lower[variable] === undefined || node.upper[variable] === undefined || node.lower[variable] <= node.upper[variable]
 	}
+	if (node.changes)
+		entries.forEach(([variable]) => node.changes!.touched.add(variable))
 	const known = node.rows.get(key)
 	const low = min === undefined ? known?.min : larger(known?.min, min)
 	const high = max === undefined ? known?.max : smaller(known?.max, max)
@@ -287,10 +320,13 @@ function drain(node: Node): boolean {
 		else if (formula.kind === 'or') {
 			if (formula.args.length === 0)
 				return false
-			if (formula.args.length === 1)
+			if (formula.args.length === 1) {
 				node.pending.push(formula.args[0]!)
-			else
-				node.ors.push(formula as LinearFormula & { kind: 'or' })
+			}
+			else {
+				node.ors.push(formula as Or)
+				node.changes?.fresh.add(formula as Or)
+			}
 		}
 		else if (formula.linear.terms.size === 0) {
 			if (formula.kind === 'le' ? formula.linear.constant > 0n : formula.linear.constant !== 0n)
@@ -374,6 +410,21 @@ function decideAtom(formula: LinearFormula & { kind: 'le' | 'eq' }, node: Node, 
 	return (normal.max === undefined || (high !== undefined && high <= normal.max)) && (normal.min === undefined || (low !== undefined && low >= normal.min)) ? true : undefined
 }
 
+const likelihoods = new WeakMap<LinearFormula, number>()
+/** 粗略估計公式多容易成立：每個式子當成一半，彼此無關。只用來決定先拆哪一個 or，不影響有沒有解。 */
+function likelihood(formula: LinearFormula): number {
+	if (formula.kind !== 'and' && formula.kind !== 'or')
+		return 0.5
+	let known = likelihoods.get(formula)
+	if (known === undefined) {
+		known = formula.kind === 'and'
+			? formula.args.reduce((all, arg) => all * likelihood(arg), 1)
+			: 1 - formula.args.reduce((none, arg) => none * (1 - likelihood(arg)), 1)
+		likelihoods.set(formula, known)
+	}
+	return known
+}
+
 /** 收緊最多幾輪：界很寬時（x < y、y < x）每一輪只動 1，不能等它停；停下來不影響對錯，剩下的交給放鬆問題。 */
 const PROPAGATION_ROUNDS = 16
 
@@ -395,6 +446,7 @@ function tighten(row: Row, node: Node): boolean | undefined {
 			const bound = floorDivide(up ? top : -top, up ? coefficient : -coefficient)
 			if (node.upper[variable] === undefined || bound < node.upper[variable]) {
 				node.upper[variable] = bound
+				node.changes?.touched.add(variable)
 				changed = true
 			}
 		}
@@ -402,6 +454,7 @@ function tighten(row: Row, node: Node): boolean | undefined {
 			const bound = -floorDivide(up ? -bottom : bottom, up ? coefficient : -coefficient)
 			if (node.lower[variable] === undefined || bound > node.lower[variable]) {
 				node.lower[variable] = bound
+				node.changes?.touched.add(variable)
 				changed = true
 			}
 		}
@@ -416,12 +469,20 @@ function tighten(row: Row, node: Node): boolean | undefined {
  * 變數的界和限制互相收緊，直到沒有變化（最多 {@link PROPAGATION_ROUNDS} 輪）：限制收緊變數的界；or 裡一定不成立的選項刪掉，只剩一個就採用，
  * 有一個一定成立就不用拆。矛盾時回傳 false。每一步都只拿掉不可能的情況，不會少掉解。
  */
-function propagate(node: Node, spend: (work: number) => void): boolean {
+function propagate(node: Node, spend: (work: number) => void, blame: (item: Or) => void): boolean {
 	if (!drain(node))
 		return false
 	for (let round = 0; round < PROPAGATION_ROUNDS; round++) {
 		let changed = false
+		const { changes } = node
+		const due = changes?.touched
+		if (changes)
+			changes.touched = new Set()
 		for (const row of node.rows.values()) {
+			if (due && !meets(due, row.coefficients)) {
+				spend(1)
+				continue
+			}
 			spend(row.coefficients.size)
 			const result = tighten(row, node)
 			if (result === undefined)
@@ -430,6 +491,14 @@ function propagate(node: Node, spend: (work: number) => void): boolean {
 		}
 		const waiting = node.ors.splice(0)
 		for (const item of waiting) {
+			if (changes && due && !changes.fresh.delete(item)) {
+				const variables = variablesOf(item.origin ?? item)
+				if (!meets(due, variables) && !meets(changes.touched, variables)) {
+					spend(1)
+					node.ors.push(item)
+					continue
+				}
+			}
 			const left: LinearFormula[] = []
 			let satisfied = false
 			for (const option of item.args) {
@@ -443,18 +512,22 @@ function propagate(node: Node, spend: (work: number) => void): boolean {
 			}
 			if (satisfied)
 				continue
-			if (left.length === 0)
+			if (left.length === 0) {
+				blame(item)
 				return false
+			}
 			if (left.length > 1) {
-				node.ors.push(left.length === item.args.length ? item : { kind: 'or', args: left })
+				node.ors.push(left.length === item.args.length ? item : { ...item, args: left, origin: item.origin ?? item })
 				continue
 			}
 			node.pending.push(left[0]!)
-			if (!drain(node))
+			if (!drain(node)) {
+				blame(item)
 				return false
+			}
 			changed = true
 		}
-		if (!changed)
+		if (changes ? changes.touched.size + changes.fresh.size === 0 : !changed)
 			break
 	}
 	return true
@@ -561,36 +634,55 @@ function holdsAt(root: LinearFormula, model: readonly bigint[], spend: (work: nu
 }
 
 function child(node: Node, pending: readonly LinearFormula[], ors: Node['ors']): Node {
-	return { lower: [...node.lower], upper: [...node.upper], rows: new Map(node.rows), pending: [...pending], ors: [...ors] }
+	return { lower: [...node.lower], upper: [...node.upper], rows: new Map(node.rows), pending: [...pending], ors: [...ors], ...(node.changes ? { changes: { touched: new Set(node.changes.touched), fresh: new Set(node.changes.fresh) } } : {}) }
 }
 
 /**
  * 找一組整數解讓公式成立。`variables` 是每個變數的上下界（沒有寫的一邊沒有界），公式裡的變數索引要在這個範圍裡。
  * 回傳 `sat` 和一組解、`unsat`，或預算用完時的 `unknown`。同樣的輸入一定得到同樣的結果。`used` 收到用掉的預算（好幾個問題共用一份預算時用）。
+ *
+ * `focused` 換一種拆法，同一個條件出現在很多個 or 裡的公式（巢狀的量詞）情況少很多，`cases` 只算沒有馬上矛盾的：試後面的選項時記下前面的都不成立，同樣的情況不會找第二次；最不容易成立、最常造成矛盾的 or 先拆。沒有開時的順序和用掉的預算不能變：既有主張證到哪裡靠它。
  */
-export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, used?: (budget: IntegerBudget) => void): IntegerResult {
+export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, used?: (budget: IntegerBudget) => void, focused = false): IntegerResult {
 	const spent = { nodes: 0, cases: 0, work: 0 }
-	const result = search(variables, formula, budget, spent)
+	const result = search(variables, formula, budget, spent, focused)
 	used?.(spent)
 	return result
 }
 
-function search(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, spent: { nodes: number, cases: number, work: number }): IntegerResult {
+function search(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, spent: { nodes: number, cases: number, work: number }, focused: boolean): IntegerResult {
 	const spend = (amount: number): void => {
 		spent.work += amount
 		if (spent.work > budget.work)
 			throw new BudgetExceeded()
 	}
-	const stack: Node[] = [{ lower: variables.map(variable => variable.min), upper: variables.map(variable => variable.max), rows: new Map(), pending: [formula], ors: [] }]
+	const stack: Node[] = [{ lower: variables.map(variable => variable.min), upper: variables.map(variable => variable.max), rows: new Map(), pending: [formula], ors: [], ...(focused ? { changes: { touched: new Set(), fresh: new Set() } } : {}) }]
 	if (variables.some(variable => variable.min !== undefined && variable.max !== undefined && variable.min > variable.max))
 		return { status: 'unsat' }
+	const tried = (options: number): void => {
+		spent.cases += options
+		if (spent.cases > budget.cases)
+			throw new BudgetExceeded()
+	}
+	/** 每個 or 造成幾次矛盾。 */
+	const blamed = new Map<LinearFormula, number>()
+	const blame = (item: Or): void => {
+		if (!focused)
+			return
+		const origin = item.origin ?? item
+		blamed.set(origin, (blamed.get(origin) ?? 0) + 1)
+	}
+	const weight = (item: Or): number => (blamed.get(item.origin ?? item) ?? 0) + 1
 	try {
 		while (stack.length > 0) {
 			const node = stack.pop()!
-			if (!propagate(node, spend))
+			if (!propagate(node, spend, blame))
 				continue
 			if (++spent.nodes > budget.nodes)
 				throw new BudgetExceeded()
+			// 一試就矛盾的選項很便宜，已經算在 work 裡。
+			if (focused)
+				tried(1)
 			const solution = relaxation(node, spend)
 			if (!solution)
 				continue
@@ -600,20 +692,24 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 				// 還沒拆的 or 剛好都成立時，這組值就是解。
 				if (model && node.ors.every(item => holdsAt(item, model, spend)))
 					return { status: 'sat', model }
-				// 選項最少的先拆，一樣少時照寫的順序。
+				// 選項最少的先拆，一樣少時照寫的順序。`focused` 時最不容易成立、最常造成矛盾的先拆，標了 `late` 的排在最後。
 				let fewest = 0
 				for (const [index, item] of node.ors.entries()) {
-					if (item.args.length < node.ors[fewest]!.args.length)
+					const best = node.ors[fewest]!
+					if (!focused ? item.args.length < best.args.length : item.late === best.late ? likelihood(item) * weight(best) <= likelihood(best) * weight(item) : best.late)
 						fewest = index
 				}
 				const chosen = node.ors[fewest]!
 				const rest = node.ors.filter((_, index) => index !== fewest)
-				spent.cases += chosen.args.length
-				if (spent.cases > budget.cases)
-					throw new BudgetExceeded()
+				if (!focused)
+					tried(chosen.args.length)
 				// 後放的先處理：倒著放，情況照寫的順序試。
-				for (const option of [...chosen.args].reverse())
-					stack.push(child(node, [option], rest))
+				for (const [index, option] of [...chosen.args.entries()].reverse()) {
+					stack.push(child(node, focused
+						? [option, ...chosen.args.slice(0, index)
+								.map(negate)]
+						: [option], rest))
+				}
 				continue
 			}
 			if (model)
@@ -621,8 +717,10 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			const floor = floorRational(solution[fractional]!)
 			const above = child(node, [], [])
 			above.lower[fractional] = floor + 1n
+			above.changes?.touched.add(fractional)
 			const below = child(node, [], [])
 			below.upper[fractional] = floor
+			below.changes?.touched.add(fractional)
 			stack.push(above, below)
 		}
 	}

@@ -187,9 +187,9 @@ describe('authored properties: definition', () => {
 			.toEqual(['SHAPE_INVALID properties/bad/followUp/items'])
 		expect(codes(shop({ bad: { followUp: { items: { op: 'map', set: [] } as never }, holds: zeroCoupon.holds } })))
 			.toEqual(['SHAPE_INVALID properties/bad/followUp/items'])
-		// map 的運算式在明細裡：可以用 field，不能再包 sum。
+		// map 的運算式在明細裡：可以用 field；再包 sum 時要說讀的是哪一筆。
 		expect(codes(shop({ bad: { followUp: { items: { op: 'map', set: { quantity: { op: 'sum', list: 'items', of: field('quantity') } } } }, holds: zeroCoupon.holds } })))
-			.toEqual(['NESTED_SUM properties/bad/followUp/items/set/quantity'])
+			.toEqual(['UNKNOWN_ITEM properties/bad/followUp/items/set/quantity/of'])
 		expect(codes(shop({ bad: { followUp: { coupon: field('quantity') }, holds: zeroCoupon.holds } })))
 			.toEqual(['FIELD_OUTSIDE_LIST properties/bad/followUp/coupon'])
 		expect(codes(shop({ good: { ...zeroCoupon, description: 'ok' } })))

@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 9**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）。舊版本的定義在新版本意思不變。
+> **格式版本 10**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -77,7 +77,7 @@ record 和 list 的欄位可以是另一份清單（D498 (3)、D508），寫法�
 
 - 這份清單只屬於那一筆：識別值在那一筆的清單裡不重複，別筆的可以相同；ref 只能指到 list 名詞，指不進裡面的清單。巢狀的深度和 record 合起來算同一個上限。
 - record 名詞裡的清單用 `{ "noun": "order", "follow": ["lines"] }` 逐筆讀，見「運算式」。
-- **list 的每一筆裡面的清單只有宣告**：值照型別檢查（欄位、範圍、`maxItems`、識別值、ref），運算式讀不到它的內容，只能用 `isPresent` 問有沒有給。`"list": { "field": … }` 是 `NESTED_SUM`，其他地方讀它、或整筆拿出裡面有它的 record，是 `TYPE_MISMATCH`；例外是 `followUp` 的 `map` 照抄自己那一份。全部的筆裡同一個欄位的清單加起來也不能超過 `maxListItems`（`EVALUATION_LIMIT`）。
+- list 的每一筆裡面的清單用 `{ "field": "lines", "of": "order" }` 逐筆讀，寫在逐筆讀外面那一份的運算裡面，見「逐筆求值」。整份只能用 `isPresent` 問有沒有給，或在 `followUp` 的 `map` 照抄自己那一份；其他地方拿出整份、或整筆拿出裡面有它的 record，是 `TYPE_MISMATCH`。全部的筆裡同一個欄位的清單加起來不能超過 `maxListItems`（`EVALUATION_LIMIT`）。
 - 沒有值的清單和空的清單不同：逐筆讀一份沒有值的清單是 `VALUE_ABSENT`。
 - 整份清單可以當成一個值，但是只能放進 record 的清單欄位（直接寫、`if` 或 `coalesce` 選），或用 `isPresent` 問。沒有清單的字面值，公式宣告的型別也不能直接是 list。
 - **清單、裡面有清單的 record 不能用 `eq`、`neq` 比**（`TYPE_MISMATCH`）：順序算不算還沒有定（D508 (2)）。
@@ -91,7 +91,7 @@ record 和 list 的欄位可以是另一份清單（D498 (3)、D508），寫法�
 - 直接拿沒有的值來算、來比是求不出值（`VALUE_ABSENT`），不當成不成立，也不當成 0。先用 `isPresent` 問有沒有，或用 `coalesce` 給替代的值。
 - `optional` 只能是 `true`，不是的話就不寫。識別欄位一定有值，list 名詞也不能寫 `optional`（都是 `SHAPE_INVALID`）。
 - 沒有寫 `optional` 的公式算出來沒有值時也是 `VALUE_ABSENT`。
-- `VALUE_ABSENT` 的 diagnostic 另外有 `absent`，寫出沒有值的是哪一個：`{ "noun" }`、`{ "list", "field" }`，或自己寫了 `{ "absent": true }` 的公式 `{ "formula" }`；是 record 裡面的欄位時另外有 `follow`，從那個名詞、欄位或公式往裡面走的 key；是 record 裡的清單的一筆時，`list` 是 `{ "noun", "follow" }`。值經過公式、`if`、`coalesce`（全部沒有值時取第一個）時是原本沒有給的那個名詞或欄位。
+- `VALUE_ABSENT` 的 diagnostic 另外有 `absent`，寫出沒有值的是哪一個：`{ "noun" }`、`{ "list", "field" }`，或自己寫了 `{ "absent": true }` 的公式 `{ "formula" }`；是 record 裡面的欄位時另外有 `follow`，從那個名詞、欄位或公式往裡面走的 key；清單在一筆裡面時（record 名詞裡的，或清單每一筆裡面的），`list` 是 `{ "noun", "follow" }`，從最外面的名詞一路走到那份清單。值經過公式、`if`、`coalesce`（全部沒有值時取第一個）時是原本沒有給的那個名詞或欄位。
 
 ### 別的欄位是某些值時才有
 
@@ -164,7 +164,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 | `{ "noun": "<名稱>", "follow"?: ["<key>", ...], "run"? }` | 名詞的值（list 是整份，見「裡面的清單」）；`follow` 讀 record 裡面的欄位，`run` 見「性質」 |
 | `{ "formula": "<名稱>", "follow"?: ["<key>", ...], "run"? }` | 公式的值；`follow`、`run` 同上 |
 | `{ "record": { "<key>": <運算式>, ... } }` | 組一筆 record，見「record 的運算」 |
-| `{ "field": "<key>", "follow"?: ["<key>", ...] }` | 只能在逐筆求值的地方（見下面）：目前這一筆的欄位；`follow` 見「沿 ref 讀」，也可以讀 record 裡面的欄位 |
+| `{ "field": "<key>", "of"?: "<代號>", "follow"?: ["<key>", ...] }` | 只能在逐筆求值的地方（見下面）：這一筆的欄位，`of` 是哪一筆；`follow` 見「沿 ref 讀」，也可以讀 record 裡面的欄位 |
 | `{ "op": "add" \| "sub", "args": [a, b] }` | 加減 |
 | `{ "op": "mul", "args": [a, b], "scale"?, "rounding"? }` | 乘；給了 `scale` 就要給 `rounding` |
 | `{ "op": "div", "args": [a, b], "scale", "rounding" }` | 除；一定要給 `scale` 和 `rounding` |
@@ -173,16 +173,47 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 | `{ "op": "if", "condition": <Predicate>, "then": a, "else": b }` | 條件 |
 | `{ "absent": true }` | 沒有值；放在 `if` 的一支、`followUp` 或 `optional` 的公式 |
 | `{ "op": "coalesce", "args": [a, b, ...] }` | 第一個有值的，至少兩個運算元；全部沒有值時沒有值 |
-| `{ "op": "sum", "list": <清單>, "of": a, "where"?: <Predicate> }` | 加總，不能巢狀 |
+| `{ "op": "sum", "list": <清單>, "as"?: "<代號>", "of": a, "where"?: <Predicate> }` | 加總 |
 | `{ "op": "union" \| "intersect" \| "difference", "args": [a, b] }` | 集合的聯集、交集、差集（`a` 減掉 `b`） |
 | `{ "op": "foldCase", "arg": a, "letters": "ascii" \| "unicode" }` | text `a` 不分大小寫的寫法；兩邊都換過再比，就是不分大小寫的比較 |
 | `{ "op": "count", "arg": a }` | 集合裡有幾個值（integer） |
-| `{ "op": "count", "list": <清單>, "where"?: <Predicate> }` | list 裡 `where` 成立的筆數，沒有 `where` 是全部的筆數（integer） |
-| `{ "op": "unionOver" \| "intersectOver", "list": <清單>, "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
+| `{ "op": "count", "list": <清單>, "as"?: "<代號>", "where"?: <Predicate> }` | list 裡 `where` 成立的筆數，沒有 `where` 是全部的筆數（integer） |
+| `{ "op": "unionOver" \| "intersectOver", "list": <清單>, "as"?: "<代號>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
 
-- `list` 的 `<清單>` 是 list 名詞的名稱，或 record 名詞裡面的清單 `{ "noun": "<record 名詞>", "follow": ["<key>", ...] }`（`follow` 至少一個，最後一個是清單欄位）。經過的 record 或清單自己沒有值時求不出值（`VALUE_ABSENT`），和空的清單不同。不能讀公式算出來的清單（`SHAPE_INVALID`）。
+- `list` 的 `<清單>` 是三種之一：list 名詞的名稱；record 名詞裡面的清單 `{ "noun": "<record 名詞>", "follow": ["<key>", ...] }`（`follow` 至少一個，最後一個是清單欄位）；外面讀到的那一筆裡面的清單 `{ "field": "<key>", "of"?: "<代號>", "follow"?: ["<key>", ...] }`（`follow` 往 record 欄位裡面走，最後一個是清單欄位；不能經過 ref，那是 `TYPE_MISMATCH`）。經過的 record 或清單自己沒有值時求不出值（`VALUE_ABSENT`），和空的清單不同。不能讀公式算出來的清單（`SHAPE_INVALID`）。
 - 兩種 `count` 由形狀分辨：有 `arg` 是集合的，有 `list` 是 list 的。
-- 逐筆求值的地方：`sum` 的 `of`、`where`，list 的 `count` 的 `where`，`unionOver`、`intersectOver` 的 `of`，`forall`、`exists` 的 `holds`，以及性質的 `map`。每一筆都求，不提早停：任何一筆求不出值時整個求不出值，所以結果不隨筆的順序改變。好幾筆因為不同的原因求不出值時，原因依序取 `VALUE_ABSENT`、`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`（超過求值的上限時停在那裡）；`map` 有一筆求不出值時整個性質求不出值，不管別筆有沒有超出範圍。先用 `where` 篩掉沒有值的就求得出。這幾個運算不能放在另一個逐筆求值的地方裡（`NESTED_SUM`，D487 (2)），裡面也不能引用具名的 Predicate（`FIELD_OUTSIDE_LIST`）；每一筆只讀自己的欄位和沿 ref 讀到的欄位。
+- 逐筆求值的地方：`sum` 的 `of`、`where`，list 的 `count` 的 `where`，`unionOver`、`intersectOver` 的 `of`，`forall`、`exists` 的 `holds`，以及性質的 `map`。每一筆都求，不提早停：任何一筆求不出值時整個求不出值，所以結果不隨筆的順序改變。好幾筆因為不同的原因求不出值時，原因依序取 `VALUE_ABSENT`、`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`（超過求值的上限時停在那裡）；`map` 有一筆求不出值時整個性質求不出值，不管別筆有沒有超出範圍。先用 `where` 篩掉沒有值的就求得出。裡面不能引用具名的 Predicate（`FIELD_OUTSIDE_LIST`）。
+- 代號和巢狀（D487 (2)）：逐筆的運算可以放在另一個逐筆求值的地方裡，這時裡面讀得到好幾筆，`as` 替每一筆取代號，欄位用 `of` 說讀的是哪一筆。只有一筆時兩個都可以不寫；讀得到不只一筆時欄位的 `of` 一定要寫（`UNKNOWN_ITEM`，寫了不存在的代號也是）。代號是 camelCase，不能和外面的代號相同（`NAME_INVALID`）；代號只在那個運算裡面有用，可以和名詞同名。運算的 `list` 和 `as` 屬於它自己，`list` 的 `of` 只能寫外面的代號。例如「每一條規則都至少有一位 owner 核准」：
+
+  ```json
+  {
+  	"op": "forall",
+  	"list": "rules",
+  	"as": "rule",
+  	"holds": {
+  		"op": "exists",
+  		"list": "approvals",
+  		"as": "approval",
+  		"holds": { "op": "eq", "args": [{ "field": "path", "of": "approval" }, { "field": "path", "of": "rule" }] }
+  	}
+  }
+  ```
+
+  「每一張訂單的每一筆明細數量都大於 0」讀的是訂單裡面的清單：
+
+  ```json
+  {
+  	"op": "forall",
+  	"list": "orders",
+  	"as": "order",
+  	"holds": {
+  		"op": "forall",
+  		"list": { "field": "lines", "of": "order" },
+  		"as": "line",
+  		"holds": { "op": "gt", "args": [{ "field": "quantity", "of": "line" }, { "literal": { "type": "integer", "value": "0" } }] }
+  	}
+  }
+  ```
 - 沿 ref 讀（D467 (3)）：`{ "field": "view", "follow": ["app", "designSystem"] }` 讀這一筆的 `view`（ref）指到的那一筆的 `app`（ref）指到的那一筆的 `designSystem`。`field` 和 `follow` 除了最後一個都要是 ref 或 record 欄位（否則是 `TYPE_MISMATCH`），每一個都要是目前走到的那個 list 或 record 的欄位（否則是 `UNKNOWN_FIELD`）；走到 record 是往它裡面走，走到 ref 是換到對方那一筆。經過的 list 也是這個公式或 Predicate 要的輸入（記在依賴圖裡）。經過的 ref 或 record 沒有值時是 `VALUE_ABSENT`。
 - record 的運算（D498 (3)）：`{ "record": { ... } }` 每個欄位寫一個運算式。省略可以不給的欄位就是沒有值；省略必填的欄位、寫了型別裡沒有的 key 是型別錯誤。整筆是一起算的：有一個欄位求不出值，整筆就求不出值，之後讀這個公式的其他欄位也是；好幾個欄位因為不同的原因求不出值時，原因的先後和逐筆求值相同。`if` 和 `coalesce` 選的是整筆：`coalesce` 選到前面那一筆時，那一筆沒有值的欄位不會拿後面那一筆的來補。
 
@@ -202,7 +233,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 | `{ "op": "isEmpty", "args": [a] }` | 集合是空的 |
 | `{ "op": "all" \| "any", "args": [p, ...] }` | 至少一個 Predicate |
 | `{ "op": "not", "args": [p] }` | 否定 |
-| `{ "op": "forall" \| "exists", "list": <清單>, "holds": p }` | list 的每一筆都（`forall`）或至少一筆（`exists`）讓 `p` 成立；空的 list 時 `forall` 成立、`exists` 不成立 |
+| `{ "op": "forall" \| "exists", "list": <清單>, "as"?: "<代號>", "holds": p }` | list 的每一筆都（`forall`）或至少一筆（`exists`）讓 `p` 成立；空的 list 時 `forall` 成立、`exists` 不成立 |
 | `{ "predicate": "<名稱>", "run"? }` | 引用別的 Predicate；不能在逐筆求值的地方；`run` 見「性質」 |
 
 ## 性質
@@ -212,14 +243,14 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 ```text
 {
   "assume"?: <Predicate>,
-  "followUp"?: { "<名詞>": <運算式> | { "op": "map", "set": { "<欄位>": <運算式> } } },
+  "followUp"?: { "<名詞>": <運算式> | { "op": "map", "as"?: "<代號>", "set": { "<欄位>": <運算式> } } },
   "holds": <Predicate>,
   "description": "選填"
 }
 ```
 
 - `assume`：只看讓它成立的輸入。省略時看所有輸入。
-- `followUp`：第二組輸入怎麼由第一組算出來。純量和 record 的名詞寫運算式；list 名詞寫 `map`，`set` 至少一個欄位，裡面的運算式對每一筆明細各求一次，可以用 `{ "field" }` 讀那一筆原本的欄位，不能用 `sum`。沒列到的名詞和欄位照抄第一組的值。record 名詞裡面的清單只能照抄自己原本的那一份（`{ "noun", "follow" }`），或在可以不給時改成沒有值；list 的一筆裡面的清單也一樣，照抄寫 `{ "field", "follow"? }`。運算式都用第一組輸入求值。
+- `followUp`：第二組輸入怎麼由第一組算出來。純量和 record 的名詞寫運算式；list 名詞寫 `map`，`set` 至少一個欄位，裡面的運算式對每一筆明細各求一次，可以用 `{ "field" }` 讀那一筆原本的欄位；裡面有逐筆的運算時用 `as` 替那一筆取代號。沒列到的名詞和欄位照抄第一組的值。record 名詞裡面的清單只能照抄自己原本的那一份（`{ "noun", "follow" }`），或在可以不給時改成沒有值；list 的一筆裡面的清單也一樣，照抄寫 `{ "field", "follow"? }`。運算式都用第一組輸入求值。
 - `holds`：要成立的 Predicate。性質有 `followUp` 時，`holds` 裡對名詞、公式和 Predicate 的引用可以加 `"run": "followUp"`，讀第二組輸入算出來的值；沒有加的讀第一組。`run` 只能出現在這裡，值只有 `"followUp"` 一種。`map` 把 enum、集合欄位設成的值和 `holds` 比的字面值沒有交集，是性質的答案（成立或反例），不是下面「型別規則」的 `TYPE_MISMATCH`；作者自己寫的比較照型別規則檢查。
 - `followUp` 的值要放得進那個名詞或欄位的型別（規則和公式宣告的型別相同，範圍除外）。算出來的值超出名詞或欄位的範圍時，那一組輸入不算數：既不是成立，也不是反例。必填的名詞或欄位算出來沒有值時，性質求不出值（`VALUE_ABSENT`）。
 - `assume`、`followUp`、`holds` 裡可以引用公式和 Predicate；性質不出現在依賴圖和比較的位置裡。

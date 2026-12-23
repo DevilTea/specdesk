@@ -549,7 +549,7 @@ describe('lists inside records (D508)', () => {
 		['the items of something else', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: from(['customer']) } } } }, 'TYPE_MISMATCH formulas/f/expression/list: order.customer is not a list'],
 		['the items of a field that does not exist', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: from(['items']) } } } }, 'UNKNOWN_FIELD formulas/f/expression/list/follow/0: Unknown field "items" of order'],
 		['an unknown noun', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: from(['items'], 'cart') } } } }, 'UNKNOWN_NOUN formulas/f/expression/list: Unknown noun "cart"'],
-		['the list inside each item', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: { field: 'lines' } } } } }, expect.stringMatching(/^NESTED_SUM formulas\/f\/expression\/list: The list inside each item is declared only/)],
+		['the list inside an item outside the items', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: { field: 'lines' } } } } }, expect.stringMatching(/^FIELD_OUTSIDE_LIST formulas\/f\/expression\/list: A list inside an item is only read inside/)],
 		['the list of a formula', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: { formula: 'g', follow: ['lines'] } } } } }, expect.stringMatching(/^SHAPE_INVALID formulas\/f\/expression\/list: A list is read from a noun/)],
 		['a list as a formula', { nouns, formulas: { f: { type: line, expression: from(['lines']) } } }, expect.stringMatching(/^SHAPE_INVALID formulas\/f\/type/)],
 		['an equality of records that hold a list', { nouns, predicates: { p: { predicate: { op: 'eq', args: [{ noun: 'order' }, { noun: 'order' }] } } } }, expect.stringMatching(/^TYPE_MISMATCH predicates\/p\/predicate: Field lines: Lists cannot be compared as a whole yet/)],
@@ -600,7 +600,7 @@ describe('lists inside records (D508)', () => {
 		expect(evaluateExpression(define(definition), { orders: [{ lines }, {}, { lines }, { lines: [] }] }))
 			.toMatchObject({ success: true, formulas: { given: { value: { value: '3' } } } })
 		expect(problems({ ...definition, formulas: { f: { type: order, expression: { record: { customer: { literal: { type: 'text', value: '' } } } } }, g: { type: integerType, expression: { op: 'count', list: 'orders', where: { op: 'eq', args: [{ field: 'lines' }, { field: 'lines' }] } } } } }))
-			.toEqual(['TYPE_MISMATCH formulas/f: The record has no lines, which the formula requires', ...Array.from({ length: 2 }, () => expect.stringMatching(/lines is a list inside each item of orders. It is declared only/))])
+			.toEqual(['TYPE_MISMATCH formulas/f: The record has no lines, which the formula requires', ...Array.from({ length: 2 }, () => expect.stringMatching(/lines is a list inside each item of orders. Read its items with/))])
 	})
 
 	it('stops when the lists inside the items hold too many items together', () => {
@@ -795,15 +795,15 @@ describe('lists inside records (D508)', () => {
 			.toEqual({ type: 'integer', value: '3' })
 		// 放在條件裡的不算。
 		expect(problems({ nouns: { items }, predicates: { p: { predicate: { op: 'exists', list: 'items', holds: given({ op: 'if', condition: { op: 'gt', args: [own, integer(1)] }, then: own, else: own }) } } } }))
-			.toEqual([expect.stringMatching(/condition\/args\/0: l is a list inside each item of items\. It is declared only/)])
+			.toEqual([expect.stringMatching(/condition\/args\/0: l is a list inside each item of items\. Read its items with/)])
 	})
 
-	it('says that a list inside each item is declared only, however it is read', () => {
+	it('says how to read a list inside each item when it is read as a value', () => {
 		const read = (node: object) => problems({ nouns: { orders: { type: { type: 'list', fields: { box: { type: 'record', fields: { lines: line } } } } } }, predicates: { p: { predicate: { op: 'exists', list: 'orders', holds: { op: 'gt', args: [node, integer(1)] } } } } })
 		expect(read({ field: 'box', follow: ['lines', 'quantity'] }))
-			.toEqual([expect.stringMatching(/args\/0\/follow\/0: box\.lines is a list inside each item of orders\. It is declared only/)])
+			.toEqual([expect.stringMatching(/args\/0\/follow\/0: box\.lines is a list inside each item of orders\. Read its items with/)])
 		expect(read({ field: 'box', follow: ['lines'] }))
-			.toEqual([expect.stringMatching(/box\.lines is a list inside each item of orders\. It is declared only/)])
+			.toEqual([expect.stringMatching(/box\.lines is a list inside each item of orders\. Read its items with/)])
 	})
 
 	it('compares an expected list only as far as the order does not matter', () => {

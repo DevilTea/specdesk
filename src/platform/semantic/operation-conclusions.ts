@@ -19,6 +19,7 @@ import { ABSENT_FIX, ABSENT_READ, absentAt, absentText, missingOf, readsOptional
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { holdsInnerList, mayLack, onlyIfOf, requiredType, type StoredField, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
+import { everyItem, listMap, mapSet } from './list-map'
 import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 import type { StoredOutcome, StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
@@ -1029,7 +1030,7 @@ function pairProperty(world: ExpressionWorld, type: StoredNounType, noun: string
 	}
 	return compared(() => {
 		const parts = shared.map(field => sameWhole(field.type, leftSet[field.id], rightSet[field.id], { field: field.id }, tooMany))
-		return { op: 'forall', list: noun, holds: parts.length === 1 ? parts[0] : { op: 'all', args: parts } }
+		return everyItem(noun, parts.length === 1 ? parts[0] : { op: 'all', args: parts })
 	})
 }
 
@@ -1124,10 +1125,6 @@ function neverGiven(value: unknown): boolean {
 }
 
 const enumLiteral = (value: unknown): string | undefined => isRecord(value) && isRecord(value.literal) && value.literal.type === 'enum' && typeof value.literal.value === 'string' ? value.literal.value : undefined
-
-function mapSet(entry: unknown): Readonly<Record<string, unknown>> | undefined {
-	return isRecord(entry) && entry.op === 'map' && isRecord(entry.set) ? entry.set : undefined
-}
 
 // ---- `effect` 之後的 invariant ----
 
@@ -1231,7 +1228,7 @@ function mergedEffects(world: ExpressionWorld, effects: readonly EffectRef[], ch
 			const left = mapSet(existing)
 			const right = mapSet(value)
 			if (world.noun(noun)?.type?.type !== 'list' || !left || !right) continue
-			followUp[noun] = { op: 'map', set: { ...right, ...left } }
+			followUp[noun] = listMap({ ...right, ...left })
 		}
 	}
 	return followUp
@@ -1313,9 +1310,9 @@ function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown
 			const known = governor !== undefined && Object.hasOwn(mapped, governor) && !Object.hasOwn(own, governor) ? definedInItem(world, noun, mapped[governor]) : { holds: TRUE, outside: TRUE }
 			const asked = conditionalGiven(field.type, type.fields, read(field.id), read, known.holds)
 			if (known.outside === TRUE) items.push(...asked)
-			else if (asked.length > 0) apart.push(anyOf([notOf(known.outside), { op: 'forall', list: noun, holds: allOf(asked) }]))
+			else if (asked.length > 0) apart.push(anyOf([notOf(known.outside), everyItem(noun, allOf(asked))]))
 		}
-		return [...(items.length === 0 ? [] : [{ op: 'forall', list: noun, holds: allOf(items) }]), ...apart]
+		return [...(items.length === 0 ? [] : [everyItem(noun, allOf(items))]), ...apart]
 	})
 	return parts.length === 0 ? undefined : allOf(parts)
 }
