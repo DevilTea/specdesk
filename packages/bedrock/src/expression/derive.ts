@@ -19,7 +19,7 @@ import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, Expres
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { followSteps } from './lists'
-import { alwaysAbsent, listName, notLowered } from './records'
+import { alwaysAbsent, listName, notLowered, onlyIfOf, renamed } from './records'
 import { isNumericType } from './time'
 
 export interface DerivedProperty {
@@ -211,7 +211,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		const entry = followUp[noun]! as ExpressionNode | ExpressionListMap
 		const type = definition.nouns[noun]!.type
 		if (!isMap(entry) || type.type !== 'list') {
-			formulas[hidden(`next.${noun}`)] = { type: type as ExpressionScalarType, expression: node(entry as ExpressionNode, FIRST) }
+			formulas[hidden(`next.${noun}`)] = { type: renamed(type as ExpressionScalarType, other => hidden(`next.${other}`)), expression: node(entry as ExpressionNode, FIRST) }
 			require.push(hidden(`next.${noun}`))
 			continue
 		}
@@ -220,6 +220,15 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		for (const field of Object.keys(entry.set)
 			.sort()) {
 			const target = type.fields[field]! as ExpressionScalarType
+			// 改完之後 `onlyIf` 的條件不成立卻有值，也不是合法的輸入。
+			const condition = onlyIfOf(target)
+			if (condition && !alwaysAbsent(entry.set[field]!)) {
+				const governor: ExpressionNode = Object.hasOwn(entry.set, condition.key) ? entry.set[condition.key]! : { field: condition.key }
+				const given: ExpressionPredicate = { op: 'isPresent', args: [entry.set[field]!] }
+				outside.push(alwaysAbsent(governor)
+					? given
+					: { op: 'all', args: [given, { op: 'not', args: [{ op: 'all', args: [{ op: 'isPresent', args: [governor] }, { op: 'in', args: [governor, condition.values.map((value): ExpressionNode => ({ literal: { type: 'enum', value } }))] }] }] }] })
+			}
 			// 範圍只有數值有。text 的 `maxLength`、`pattern` 不在這裡排除：證明看的輸入只會更多，證得出來的照樣成立，找到的反例由求值器確認。
 			if (!isNumericType(target) || alwaysAbsent(entry.set[field]!))
 				continue
@@ -248,7 +257,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 				continue
 			owner = copy
 			if (kind === 'formula')
-				formulas[copy] = { type: definition.formulas![target]!.type as ExpressionScalarType, expression: node(definition.formulas![target]!.expression as ExpressionNode, SECOND) }
+				formulas[copy] = { type: renamed(definition.formulas![target]!.type as ExpressionScalarType, other => second('formulas', other)), expression: node(definition.formulas![target]!.expression as ExpressionNode, SECOND) }
 			else
 				predicates[copy] = { predicate: predicate(definition.predicates![target]!.predicate as ExpressionPredicate, SECOND) }
 		}

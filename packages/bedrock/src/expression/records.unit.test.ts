@@ -845,13 +845,13 @@ describe('records against an independent evaluator', () => {
 	// 平常跑三個種子；`RECORDS_SEED` 是第一個種子，`RECORDS_CASES` 是每個種子幾份定義。
 	const first = Number(process.env.RECORDS_SEED ?? 1)
 	const cases = Number(process.env.RECORDS_CASES ?? 60)
-	it.each([[first, 4_096, false], [first + 1, 2, false], [first + 2, 64, false], [first + 3, 4_096, true], [first + 4, 64, true]])('evaluates, proves, samples and bounds random definitions the same way (seed %i, %i cases, lists inside: %s)', (seed, maxCases, lists) => {
+	it.each([[first, 4_096, false, false], [first + 1, 2, false, false], [first + 2, 64, false, false], [first + 3, 4_096, true, false], [first + 4, 64, true, false], [first + 5, 4_096, false, true], [first + 6, 64, true, true]] as const)('evaluates, proves, samples and bounds random definitions the same way (seed %i, %i cases, lists inside: %s, onlyIf: %s)', (seed, maxCases, lists, conditional) => {
 		const seen = new Map<string, number>()
 		const count = (key: string): void => void seen.set(key, (seen.get(key) ?? 0) + 1)
 		const limits = { maxCases, maxWork: 1_000_000 }
 		for (let index = 0; index < cases; index++) {
 			const random = randomOf(seed * 1_000_000 + index)
-			const definition = randomDefinition(random, lists)
+			const definition = randomDefinition(random, lists, conditional)
 			const defined = defineExpression(definition)
 			if (!defined.valid) {
 				// 產生器不看 enum 有沒有交集（D375）；其他的都要通過。

@@ -8,7 +8,7 @@ import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, E
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
 import { followSteps, listType } from './lists'
 import { matchesPattern, spend } from './pattern'
-import { listName, notLowered } from './records'
+import { listName, notLowered, onlyIfOf } from './records'
 import { compareText, foldText, textLength } from './text'
 import { isNumericType, numericBound, numericLiteral } from './time'
 
@@ -73,6 +73,8 @@ export interface FormulaRange {
 	readonly value: ValueRange
 	/** 運算式的值域整個落在宣告的範圍裡。 */
 	readonly within: boolean
+	/** 有 `onlyIf` 的公式（展開 `record` 之後）：有值時條件一定成立。沒有 `onlyIf` 的一定是。 */
+	readonly allowed: boolean
 	/** 求這個公式可能失敗。 */
 	readonly mayFail: boolean
 	/** 引用這個公式時有沒有值（{@link Analyzed}）；只有 `optional` 的公式會沒有值。 */
@@ -590,7 +592,10 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		}
 		// 沒有值時沒有超不超出範圍的問題；不是 `optional` 的公式沒有值時求不出值。
 		within ||= !mayBePresent
-		formulas.set(name, { body, value, within, mayFail: analyzed.mayFail || !within || (mayBeAbsent && !type.optional), mayBeAbsent: mayBeAbsent && type.optional === true, mayBePresent: mayBePresent || (mode === 'raw' && !type.optional) })
+		const condition = onlyIfOf(type)
+		const governor = condition && formulas.get(condition.key)!
+		const allowed = !condition || !mayBePresent || (!governor!.mayBeAbsent && (governor!.value as EnumRange).values.every(item => condition.values.includes(item)))
+		formulas.set(name, { body, value, within, allowed, mayFail: analyzed.mayFail || !within || !allowed || (mayBeAbsent && !type.optional), mayBeAbsent: mayBeAbsent && type.optional === true, mayBePresent: mayBePresent || (mode === 'raw' && !type.optional) })
 	}
 	return { formulas, predicates, node: (node, list) => analyzeNode(node, list).range, analyzed: analyzeNode, truth: analyzePredicate }
 }

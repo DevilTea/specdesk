@@ -8,14 +8,14 @@ import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, Exp
 import type { Lowered } from './record-map'
 import type { FieldType, RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionPropertyEvaluation } from './types'
+import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation } from './types'
 import { getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
 import * as monotonicity from './monotonicity'
 import * as proof from './proof'
 import { followUpIssue, inputIssues, liftDiagnostic, liftInputs, liftResult, listOutputs, loweredHandle, lowerInputs, originOf, partsOf, splitName, wholeOf } from './record-map'
-import { isListType, isRecordType } from './records'
+import { isListType, isRecordType, mayLack } from './records'
 import * as sampling from './sampling'
 
 /** 照 key 去掉重複的，留第一個。 */
@@ -107,7 +107,7 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 	const result = proof.analyzeExpressionRanges(loweredHandle(lowered))
 	if (!result.success)
 		return result
-	const absent = (type: DeepReadonly<{ optional?: true }>, name: string): { mayBeAbsent?: true } => type.optional && result.formulas[name]!.mayBeAbsent ? { mayBeAbsent: true } : {}
+	const absent = (type: DeepReadonly<ExpressionOptional>, name: string): { mayBeAbsent?: true } => mayLack(type) && result.formulas[name]!.mayBeAbsent ? { mayBeAbsent: true } : {}
 	const record = (type: RecordType, formula: string, keys: readonly string[]): ExpressionValueRange => ({
 		type: 'record',
 		fields: Object.fromEntries(Object.entries(type.fields)

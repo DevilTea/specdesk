@@ -99,8 +99,8 @@ function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean,
 		return true
 	}
 	const shrinkCell = (slot: Slot, cell: Cell, change: (value: Cell) => Sample): boolean => {
-		// 外層的 `record` 換成沒有給時，裡面的也跟著沒有值。
-		const put = (value: Cell): Sample => value === null ? nested(space, change(value)) : change(value)
+		// 外層的 `record` 換成沒有給時，裡面的也跟著沒有值；`onlyIf` 看的欄位換了值時，受它決定的跟著有值或沒有值。
+		const put = (value: Cell): Sample => nested(space, change(value))
 		if (cell === null)
 			return false
 		if (slot.optional && attempt(put(null)))

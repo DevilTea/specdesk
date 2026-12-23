@@ -255,13 +255,52 @@ function scalarType(input: unknown, path: SourcePath, context: Context): boolean
 /** 識別欄位的型別（D467 (2)）：text、integer 或 enum。 */
 export const IDENTITY_TYPES: ReadonlySet<string> = new Set(['text', 'integer', 'enum'])
 
-/** 一組欄位：key 合法，每一個都是欄位的型別。 */
+/** 一組欄位：key 合法，每一個都是欄位的型別，`onlyIf` 看的是同一筆的 enum 欄位。 */
 function fieldTypes(fields: Data, path: SourcePath, context: Context, inList: boolean, depth: number): boolean {
-	return every(Object.entries(fields)
+	const ok = every(Object.entries(fields)
 		.map(([field, type]) => every([
 			NAME.test(field) || fail(context, 'NAME_INVALID', [...path, 'fields', field], 'Field keys are camelCase identifiers'),
 			fieldType(type, [...path, 'fields', field], context, inList, depth),
 		])))
+	return ok && every(Object.keys(fields)
+		.map(field => onlyIf(fields as Readonly<Record<string, Data>>, field, [...path, 'fields', field, 'onlyIf'], context)))
+}
+
+/** 欄位的 `onlyIf`（D498 (3)）：剛好看一個同一筆的 enum 欄位，值是它的一部分；不能和 `optional` 一起寫，也不能繞回自己。 */
+function onlyIf(fields: Readonly<Record<string, Data>>, field: string, path: SourcePath, context: Context): boolean {
+	const type = fields[field]!
+	if (!Object.hasOwn(type, 'onlyIf'))
+		return true
+	const given = type.onlyIf
+	const [entry, ...others] = record(given) ? Object.entries(given) : []
+	if (!entry || others.length > 0)
+		return fail(context, 'SHAPE_INVALID', path, 'onlyIf is { <enum field of the same item>: [<its values>] } with exactly one field')
+	if (Object.hasOwn(type, 'optional'))
+		return fail(context, 'SHAPE_INVALID', path, 'A field with onlyIf is required when its condition holds and left out otherwise; it cannot be optional as well')
+	const [key, values] = entry
+	const governor = Object.hasOwn(fields, key) ? fields[key]! : undefined
+	if (governor?.type !== 'enum')
+		return fail(context, 'SHAPE_INVALID', [...path, key], `onlyIf names ${JSON.stringify(key)}, which is not an enum field of the same item`)
+	if (!enumValues(values) || values.length === 0 || !values.every(value => (governor.values as readonly string[]).includes(value)))
+		return fail(context, 'SHAPE_INVALID', [...path, key], `Expected one or more different values of ${key}`)
+	// 沿著看的欄位走，回到自己時沒有一個欄位能先決定。
+	const seen = new Set<string>()
+	for (let at: string | undefined = key; at !== undefined && !seen.has(at);) {
+		if (at === field)
+			return fail(context, 'SHAPE_INVALID', path, `onlyIf of ${field} depends on itself`)
+		seen.add(at)
+		const next: unknown = fields[at]?.onlyIf
+		at = record(next) ? Object.keys(next)[0] : undefined
+	}
+	return true
+}
+
+/** 欄位的型別拿掉 `onlyIf` 的其餘部分：它在每個欄位都看過之後才檢查（{@link onlyIf}）。 */
+function withoutOnlyIf(input: unknown): unknown {
+	if (!record(input) || !Object.hasOwn(input, 'onlyIf'))
+		return input
+	const { onlyIf: _onlyIf, ...rest } = input
+	return rest
 }
 
 /** 一筆 `record`（D498 (3)）：`fields` 至少一個欄位，可以是另一筆 `record`。巢狀的深度和運算式同一個上限。 */
@@ -277,7 +316,8 @@ function recordType(input: Data, path: SourcePath, context: Context, inList: boo
 }
 
 /** list 和 `record` 的欄位：純量、`record`、裡面的清單，或指向另一個 list 的 ref（D467 (2)；`list` 指到什麼由 `defineExpression` 檢查）。ref 只能在 list 的一筆裡面。 */
-function fieldType(input: unknown, path: SourcePath, context: Context, inList: boolean, depth: number): boolean {
+function fieldType(raw: unknown, path: SourcePath, context: Context, inList: boolean, depth: number): boolean {
+	const input = withoutOnlyIf(raw)
 	if (record(input) && input.type === 'record')
 		return recordType(input, path, context, inList, depth)
 	if (record(input) && input.type === 'list') {
@@ -321,6 +361,8 @@ function listType(value: Data, path: SourcePath, context: Context, depth: number
 	// 每一筆都要認得出來，識別欄位一定有值（D498 (1)）。
 	if (identity.optional !== undefined)
 		return fail(context, 'SHAPE_INVALID', [...path, 'fields', value.identity as string, 'optional'], 'The identity of a list always has a value; it cannot be optional')
+	if (identity.onlyIf !== undefined)
+		return fail(context, 'SHAPE_INVALID', [...path, 'fields', value.identity as string, 'onlyIf'], 'The identity of a list always has a value; it cannot have onlyIf')
 	return ok
 }
 

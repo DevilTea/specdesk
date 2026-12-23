@@ -1,6 +1,6 @@
 // `record` 和裡面的清單（D498 (3)、D508）的對照：照 docs/expression/wire-format.md 的語意直接對巢狀的值求值，不展開，也不用 src 的任何程式。給 records.unit.test.ts 拿隨機的定義和輸入，跟求值、
 // 證明、抽樣、值域、分支和 mutant 的結果比。只收這裡的產生器會寫出來的運算。
-import type { ExpressionDefinition, ExpressionFieldType, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionPredicate, ExpressionRecordType, ExpressionScalarType } from '../../../src/expression/types'
+import type { ExpressionDefinition, ExpressionFieldType, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionOptional, ExpressionPredicate, ExpressionRecordType, ExpressionScalarType } from '../../../src/expression/types'
 import type { Random } from './optional-values'
 
 /** 一個值；null 是沒有值，集合是排好的陣列。整數直接用 number。求不出值的欄位先放著 {@link Failed}，要用到整筆時才算失敗。 */
@@ -22,6 +22,8 @@ export class Failed extends Error {
 		this.codes = new Set(codes)
 	}
 }
+/** `onlyIf` 的條件不成立卻有值。 */
+class Misplaced extends Failed {}
 function together(failures: readonly Failed[]): void {
 	if (failures.length > 0)
 		throw new Failed(...failures.flatMap(item => [...item.codes]))
@@ -60,16 +62,38 @@ function identityOf(definition: ExpressionDefinition, list: string): ExpressionS
 	return target.fields[target.identity!] as ExpressionScalarType
 }
 
+/** `onlyIf` 的條件成不成立；沒有 `onlyIf` 時是 undefined，看的欄位求不出值時是那個失敗。 */
+function condition(field: ExpressionFieldType, row: RecordValue): boolean | Failed | undefined {
+	const [entry] = Object.entries(field.onlyIf ?? {})
+	if (!entry)
+		return undefined
+	const governor = row[entry[0]] ?? null
+	return governor instanceof Failed ? governor : governor !== null && entry[1].includes(governor as string)
+}
+/** 一筆的每個欄位；`onlyIf` 的條件成立時必填，不成立時不能有值。 */
+function rowMisfits(definition: ExpressionDefinition, fields: Fields, row: RecordValue, outside: Code): Failed[] {
+	return Object.entries(fields)
+		.flatMap(([key, field]) => {
+			const value = row[key] ?? null
+			const holds = condition(field, row)
+			if (holds === undefined || value instanceof Failed)
+				return misfits(definition, field, value, outside)
+			if (holds instanceof Failed)
+				return [holds]
+			return value === null
+				? holds ? [new Failed('VALUE_ABSENT')] : []
+				: [...misfits(definition, field, value, outside), ...(holds ? [] : [new Misplaced(outside)])]
+		})
+}
+
 /** 放進宣告的型別時的失敗：必填的沒有值，或值不在範圍裡。 */
 function misfits(definition: ExpressionDefinition, type: ExpressionFieldType, value: Value | Failed, outside: Code): Failed[] {
 	if (value instanceof Failed)
 		return [value]
 	if (value === null)
 		return type.optional ? [] : [new Failed('VALUE_ABSENT')]
-	if (type.type === 'record') {
-		return Object.entries(type.fields)
-			.flatMap(([key, field]) => misfits(definition, field, (value as RecordValue)[key] ?? null, outside))
-	}
+	if (type.type === 'record')
+		return rowMisfits(definition, type.fields, value as RecordValue, outside)
 	if (type.type === 'list')
 		return listFits(definition, type, (value as Items).rows) ? [] : [new Failed(outside)]
 	return belongs(type.type === 'ref' ? identityOf(definition, type.list) : type, value) ? [] : [new Failed(outside)]
@@ -77,8 +101,7 @@ function misfits(definition: ExpressionDefinition, type: ExpressionFieldType, va
 function listFits(definition: ExpressionDefinition, type: ExpressionListType, rows: readonly Row[]): boolean {
 	return rows.length <= type.maxItems!
 		&& (type.identity === undefined || new Set(rows.map(row => row[type.identity!])).size === rows.length)
-		&& rows.every(row => Object.entries(type.fields)
-			.every(([field, declared]) => misfits(definition, declared, row[field] ?? null, 'DISCARDED').length === 0))
+		&& rows.every(row => rowMisfits(definition, type.fields, row, 'DISCARDED').length === 0)
 }
 function belongs(type: ExpressionScalarType, value: Value): boolean {
 	if (type.type === 'boolean')
@@ -302,13 +325,42 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 		if (property.assume && !first.truth(property.assume))
 			return 'unmet'
 		const second: Record<string, Value | readonly Row[]> = { ...inputs }
-		const place = (type: ExpressionFieldType, value: Value): Value => {
-			together(failuresIn(value))
-			// 求不出值的先算，放不進範圍的是捨棄。
-			const failures = misfits(definition, type, value, 'DISCARDED')
+		// 求不出值的先算，放不進範圍的是捨棄。
+		const settle = (failures: readonly Failed[]): void => {
 			together(failures.filter(item => !item.codes.has('DISCARDED')))
 			together(failures)
+		}
+		const place = (type: ExpressionFieldType, value: Value): Value => {
+			together(failuresIn(value))
+			// 不該有卻有值的等每個名詞都算完才看（下面的 {@link legal}）。
+			settle(misfits(definition, type, value, 'DISCARDED')
+				.filter(item => !(item instanceof Misplaced)))
 			return shaped(type, value)
+		}
+		/** 改完的一筆：照寫的順序放每個欄位（`onlyIf` 看的是改完的值），最後才看不該有卻有值的。 */
+		const changed = (type: ExpressionListType, row: Row, set: ExpressionListMap['set']): Row => {
+			const written = Object.fromEntries(Object.entries(set)
+				.map(([field, expression]) => [field, attempt(() => whole(first.node(expression, { row, type })))]))
+			const after: RecordValue = { ...row, ...written }
+			const needed = Object.keys(type.fields)
+				.filter(field => !(field in set) && Object.keys(type.fields[field]!.onlyIf ?? {})
+					.some(by => by in set))
+			for (const field of [...Object.keys(set), ...needed]) {
+				const declared = type.fields[field]!
+				const value = after[field] ?? null
+				const holds = condition(declared, after)
+				together([value, holds].filter(item => item instanceof Failed))
+				if (value === null ? holds : field in set) {
+					settle(misfits(definition, { ...declared, onlyIf: undefined, optional: undefined } as unknown as ExpressionFieldType, value, 'DISCARDED')
+						.filter(item => !(item instanceof Misplaced)))
+				}
+				else if (value === null && holds === undefined) {
+					settle(misfits(definition, declared, value, 'DISCARDED'))
+				}
+			}
+			settle(rowMisfits(definition, type.fields, after, 'DISCARDED'))
+			return Object.fromEntries(Object.entries(after)
+				.map(([field, value]) => [field, shaped(type.fields[field]!, value as Value)]))
 		}
 		for (const [noun, entry] of Object.entries(property.followUp ?? {})) {
 			const { type } = definition.nouns[noun]!
@@ -316,8 +368,7 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 				second[noun] = place(type, first.node(entry as ExpressionNode))
 				continue
 			}
-			const rows = (inputs[noun] as readonly Row[]).map(row => attempt(() => ({ ...row, ...Object.fromEntries(Object.entries((entry as ExpressionListMap).set)
-				.map(([field, expression]) => [field, place(type.fields[field]!, first.node(expression, { row, type }))])) })))
+			const rows = (inputs[noun] as readonly Row[]).map(row => attempt(() => changed(type, row, (entry as ExpressionListMap).set)))
 			const failures = rows.filter(item => item instanceof Failed)
 			together(failures.filter(item => !item.codes.has('DISCARDED')))
 			together(failures)
@@ -407,15 +458,15 @@ function scalarType(kind: Kind, random: Random): ExpressionScalarType {
 	}
 	return kind === 'boolean' ? { type: 'boolean' } : kind === 'enum' ? { type: 'enum', values: ENUM } : kind === 'set' ? { type: 'set', values: ENUM } : { type: 'text', maxLength: 1 + random.int(2) }
 }
-/** 照一種值寫一個型別；每個欄位可不可以不給各自決定。 */
-function typeOf(shape: Shape, optional: boolean, random: Random): Exclude<ExpressionFieldType, { type: 'ref' }> {
+/** 照一種值寫一個型別；每個欄位可不可以不給各自決定，`finish` 最後改一筆的欄位。 */
+function drawnType(shape: Shape, optional: boolean, random: Random, finish: <T extends ExpressionFieldType>(fields: Readonly<Record<string, T>>) => Readonly<Record<string, T>>): Exclude<ExpressionFieldType, { type: 'ref' }> {
 	return {
 		...(shape instanceof Lines
 			? shape.type
 			: typeof shape === 'string'
 				? scalarType(shape, random)
-				: { type: 'record', fields: Object.fromEntries(Object.entries(shape)
-						.map(([key, field]) => [key, typeOf(field, random.chance(50), random)])) }),
+				: { type: 'record', fields: finish(Object.fromEntries(Object.entries(shape)
+						.map(([key, field]) => [key, drawnType(field, random.chance(50), random, finish)]))) }),
 		...(optional ? { optional: true } : {}),
 	}
 }
@@ -425,7 +476,7 @@ function shapeOf(type: ExpressionFieldType): Shape {
 				.map(([key, field]) => [key, shapeOf(field)]))
 		: type.type === 'list' ? linesOf(type) : type.type === 'ref' ? 'enum' : type.type as Kind
 }
-function linesOf({ optional: _, ...type }: ExpressionListType & { optional?: true }): Lines {
+function linesOf({ optional: _, onlyIf: _onlyIf, ...type }: ExpressionListType & ExpressionOptional): Lines {
 	return new Lines(type)
 }
 
@@ -433,21 +484,50 @@ function linesOf({ optional: _, ...type }: ExpressionListType & { optional?: tru
  * 一份隨機的定義：名詞有兩個同一種 `record`（可不可以不給不一定相同）、純量和有時候一份清單（一筆裡有 `record`，`record` 裡有時候有 ref），公式和性質都寫得到 `record`。
  * `lists` 是 `record` 裡也有清單（每一處都是同一種，清單名詞 `top` 也是），清單的一筆裡有時候又有清單。
  */
-export function randomDefinition(random: Random, lists = false): ExpressionDefinition {
+export function randomDefinition(random: Random, lists = false, conditional = false): ExpressionDefinition {
+	/** 同一個 key 的條件大多相同，兩筆互相放的時候才有機會合。 */
+	const usual = new Map<string, readonly string[]>()
+	const some = (values: readonly string[]): readonly string[] => {
+		const chosen = values.filter(() => random.chance(50))
+		return chosen.length > 0 ? chosen : [random.pick(values)]
+	}
+	/** 讓一組欄位的一部分由同一筆的 enum 欄位決定有沒有；`identity` 一定要有。 */
+	function governed<T extends ExpressionFieldType>(fields: Readonly<Record<string, T>>, identity?: string): Readonly<Record<string, T>> {
+		if (!conditional)
+			return fields
+		const result: Record<string, T> = { ...fields }
+		const enums = Object.keys(fields)
+			.filter(key => fields[key]!.type === 'enum')
+		for (const [key, { optional: _, ...field }] of Object.entries(fields)) {
+			// 只看排在前面的 enum，就不會繞回自己。
+			const governor = enums.filter(item => item !== key && (fields[key]!.type !== 'enum' || item < key))
+			if (key === identity || governor.length === 0 || !random.chance(60))
+				continue
+			const by = random.pick(governor)
+			const { values } = fields[by] as unknown as { values: readonly string[] }
+			const id = `${key} ${by} ${values.length}`
+			usual.set(id, usual.get(id) ?? some(values))
+			result[key] = { ...field, onlyIf: { [by]: random.chance(80) ? usual.get(id)! : some(values) } } as unknown as T
+		}
+		return result
+	}
+	function typeOf(shape: Shape, optional: boolean, random: Random): Exclude<ExpressionFieldType, { type: 'ref' }> {
+		return drawnType(shape, optional, random, governed)
+	}
 	const kind = (): Kind => random.pick(['integer', 'integer', 'boolean', 'enum', 'text', 'set'] as const)
 	const [hasRows, hasTop] = lists ? [random.chance(60), random.chance(50)] : [undefined, false]
 	const lines = lists
-		? new Lines({ type: 'list', maxItems: 1 + random.int(2), ...(random.chance(60) ? { identity: 'k' } : {}), fields: {
+		? new Lines({ type: 'list', maxItems: 1 + random.int(2), ...(random.chance(60) ? { identity: 'k' } : {}), fields: governed<ExpressionFieldType>({
 				k: { type: 'enum', values: ['p', 'q'] },
 				n: typeOf('integer', random.chance(40), random) as ExpressionScalarType,
 				...(random.chance(40) ? { t: typeOf(kind(), random.chance(40), random) } : {}),
 				...(hasRows && random.chance(50) ? { up: { type: 'ref', list: 'rows', optional: true } } : {}),
 				...(random.chance(40) ? { w: { type: 'record', fields: { z: { type: 'integer', min: '0', max: '2' } }, optional: true } } : {}),
 				...(random.chance(40) ? { sub: { type: 'list', maxItems: 2, identity: 'u', fields: { u: { type: 'enum', values: ['p', 'q'] }, ...(hasRows ? { up: { type: 'ref', list: 'rows' } } : {}) }, ...(random.chance(50) ? { optional: true } : {}) } } : {}),
-			} })
+			}, 'k') })
 		: undefined
-	const inner: Shape = { d: 'integer', ...(random.chance(50) ? { e: kind() } : {}), ...(lines && random.chance(40) ? { m: lines } : {}) }
-	const outer: Shape = { a: 'integer', ...(random.chance(50) ? { b: kind() } : {}), ...(random.chance(60) ? { c: inner } : {}), ...(lines && (!hasTop || random.chance(70)) ? { l: lines } : {}) }
+	const inner: Shape = { ...(conditional ? { a0: 'enum' } : {}), d: 'integer', ...(random.chance(50) ? { e: kind() } : {}), ...(lines && random.chance(40) ? { m: lines } : {}) }
+	const outer: Shape = { ...(conditional && random.chance(80) ? { a0: 'enum' } : {}), a: 'integer', ...(random.chance(50) ? { b: kind() } : {}), ...(random.chance(60) ? { c: inner } : {}), ...(lines && (!hasTop || random.chance(70)) ? { l: lines } : {}) }
 	const nouns: Record<string, { type: ExpressionDefinition['nouns'][string]['type'] }> = {
 		r: { type: typeOf(outer, random.chance(60), random) },
 		...(random.chance(70) ? { s: { type: typeOf(outer, random.chance(50), random) } } : {}),
@@ -459,11 +539,12 @@ export function randomDefinition(random: Random, lists = false): ExpressionDefin
 	if (hasRows ?? random.chance(50)) {
 		const line = typeOf(inner, random.chance(60), random) as Extract<ExpressionFieldType, { type: 'record' }>
 		const linked = random.chance(50)
-		nouns.rows = { type: { type: 'list', maxItems: 1 + random.int(2), identity: 'id', fields: {
+		nouns.rows = { type: { type: 'list', maxItems: 1 + random.int(2), identity: 'id', fields: governed<ExpressionFieldType>({
 			id: { type: 'enum', values: ['p', 'q'] },
 			n: typeOf('integer', random.chance(50), random),
 			v: linked ? { ...line, fields: { ...line.fields, up: { type: 'ref', list: 'rows', optional: true } } } : line,
-		} } }
+			...(conditional ? { o: typeOf('enum', random.chance(40), random), t: typeOf(kind(), random.chance(40), random) } : {}),
+		}, 'id') } }
 	}
 	const formulas: Record<string, { type: ExpressionScalarType | ExpressionRecordType, expression: ExpressionNode }> = {}
 	const predicates: Record<string, { predicate: ExpressionPredicate }> = {}
@@ -529,16 +610,38 @@ export function randomDefinition(random: Random, lists = false): ExpressionDefin
 				return { literal: { type: 'text', value: random.pick(['', 'a', 'ab', 'abc']) } }
 		}
 	}
+	/** 有 `onlyIf` 的排在它看的欄位後面。 */
+	const entriesOf = (shape: { readonly [field: string]: Shape }, type: ExpressionFieldType | undefined): (readonly [string, Shape])[] => {
+		const depthOf = (key: string): number => {
+			const [by] = type?.type === 'record' ? Object.keys(type.fields[key]?.onlyIf ?? {}) : []
+			return by === undefined ? 0 : 1 + depthOf(by)
+		}
+		return Object.entries(shape)
+			.sort(([a], [b]) => depthOf(a) - depthOf(b))
+	}
 	/** `type` 是要放進去的型別：只有可以不給的欄位才省略或寫沒有值。 */
 	function node(shape: Shape, depth: number, list: Context, run = false, type?: ExpressionFieldType): ExpressionNode {
 		const found = sources(shape, list, run)
+		/** 這一筆裡寫成字面值的 enum 欄位。 */
+		const drawn = new Map<string, string>()
 		const written = (): ExpressionNode => shape instanceof Lines
 			? found.length > 0 ? random.pick(found) : { absent: true }
 			: typeof shape === 'string'
 				? literal(shape)
-				: { record: Object.fromEntries(Object.entries(shape)
+				: { record: Object.fromEntries(entriesOf(shape, type)
 						.flatMap(([key, field]) => {
 							const declared = type?.type === 'record' ? type.fields[key] : undefined
+							const [by] = Object.entries(declared?.onlyIf ?? {})
+							if (by) {
+								// 看的欄位寫成字面值時，大多照條件寫。
+								const chosen = drawn.get(by[0])
+								const wanted = chosen === undefined || random.chance(15) ? random.chance(50) : by[1].includes(chosen)
+								return wanted ? [[key, node(field, depth - 1, list, run, declared)]] : random.chance(50) ? [] : [[key, { absent: true }]]
+							}
+							if (field === 'enum' && conditional && random.chance(75)) {
+								drawn.set(key, random.pick(ENUM))
+								return [[key, { literal: { type: 'enum', value: drawn.get(key)! } }]]
+							}
 							if (declared?.optional && random.chance(30))
 								return random.chance(50) ? [] : [[key, { absent: true }]]
 							return [[key, node(field, depth - 1, list, run, declared)]]
@@ -604,7 +707,7 @@ export function randomDefinition(random: Random, lists = false): ExpressionDefin
 	const followUp: Record<string, ExpressionNode | ExpressionListMap> = {}
 	/** 裡面的清單只能照抄自己的，或改成沒有值。 */
 	const kept = (declared: ExpressionFieldType, own: (follow: readonly string[]) => ExpressionNode, list: Context, follow: readonly string[] = []): ExpressionNode => {
-		if (declared.optional && random.chance(20))
+		if ((declared.optional || declared.onlyIf) && random.chance(20))
 			return { absent: true }
 		if (declared.type === 'list')
 			return own(follow)
@@ -628,6 +731,14 @@ export function randomDefinition(random: Random, lists = false): ExpressionDefin
 		const moved: Record<string, ExpressionNode> = random.chance(40) ? { id: { op: 'if', condition: { op: 'eq', args: [{ field: 'id' }, enumOf('p')] }, then: enumOf('q'), else: enumOf('p') } } : {}
 		followUp.rows = { op: 'map', set: random.chance(70) ? { ...moved, v: kept(fields.v!, follow => ({ field: 'v', ...(follow.length > 0 ? { follow } : {}) }), nouns.rows.type as ExpressionListType) } : { ...moved, n: node('integer', 1, nouns.rows.type as ExpressionListType) } }
 	}
+	// 只換看的欄位，或和受它決定的一起換。
+	if (conditional && nouns.rows && random.chance(40)) {
+		const type = nouns.rows.type as ExpressionListType
+		followUp.rows = { op: 'map', set: {
+			o: type.fields.o!.optional && random.chance(20) ? { absent: true } : node('enum', 1, type),
+			...(random.chance(50) ? { n: random.chance(30) && (type.fields.n!.optional || type.fields.n!.onlyIf) ? { absent: true } : node('integer', 1, type) } : {}),
+		} }
+	}
 	if (hasTop && random.chance(30))
 		followUp.top = { op: 'map', set: { n: node('integer', 1, lines!.type), ...(lines!.type.fields.sub && random.chance(50) ? { sub: kept(lines!.type.fields.sub, () => ({ field: 'sub' }), lines!.type) } : {}) } }
 	const run = Object.keys(followUp).length > 0
@@ -636,15 +747,36 @@ export function randomDefinition(random: Random, lists = false): ExpressionDefin
 
 /** 一組隨機的合法輸入。 */
 export function randomInputs(definition: ExpressionDefinition, random: Random): Inputs {
-	const idsOf = (type: ExpressionListType): readonly string[] => (random.chance(50) ? ['p', 'q'] : ['q', 'p']).slice(0, random.int(type.maxItems! + 1))
+	// 有 `onlyIf` 的 ref 在條件成立時要指得到一筆。
+	const linked = JSON.stringify(definition.nouns)
+		.includes('"type":"ref","list":"rows","onlyIf"')
+	const idsOf = (type: ExpressionListType): readonly string[] => (random.chance(50) ? ['p', 'q'] : ['q', 'p']).slice(0, type === definition.nouns.rows?.type && linked ? 1 + random.int(type.maxItems!) : random.int(type.maxItems! + 1))
 	// `record` 裡的清單可能有 ref，要先知道對方有哪幾筆。
-	const early = definition.nouns.rows && Object.values(definition.nouns)
-		.some(({ type }) => type.type !== 'list' && holdsLines(shapeOf(type as ExpressionFieldType)))
+	const early = definition.nouns.rows && (linked || Object.values(definition.nouns)
+		.some(({ type }) => type.type !== 'list' && holdsLines(shapeOf(type as ExpressionFieldType))))
 		? idsOf(definition.nouns.rows.type as ExpressionListType)
 		: undefined
 	function rowsOf(type: ExpressionListType, own: readonly string[], ids: readonly string[]): readonly Row[] {
-		return own.map(id => Object.fromEntries(Object.entries(type.fields)
-			.map(([field, declared]) => [field, field === type.identity ? id : value(declared, ids)])))
+		return own.map(id => governed(type.fields, Object.fromEntries(Object.entries(type.fields)
+			.map(([field, declared]) => [field, field === type.identity ? id : value(declared, ids)])), ids) as Row)
+	}
+	/** 有 `onlyIf` 的照看的欄位決定有沒有值。 */
+	function governed(fields: Fields, row: Record<string, Value>, ids: readonly string[]): RecordValue {
+		const settled = new Set<string>()
+		const settle = (key: string): Value => {
+			const [by] = Object.entries(fields[key]!.onlyIf ?? {})
+			if (by && !settled.has(key)) {
+				settled.add(key)
+				if (!by[1].includes(settle(by[0]) as string))
+					row[key] = null
+				else if (row[key] === null)
+					row[key] = value({ ...fields[key]!, onlyIf: undefined } as unknown as ExpressionFieldType, ids)
+			}
+			return row[key]!
+		}
+		Object.keys(fields)
+			.forEach(settle)
+		return row
 	}
 	function value(type: ExpressionFieldType, ids: readonly string[]): Value {
 		if (type.optional && (random.chance(40) || (type.type === 'ref' && ids.length === 0)))
@@ -657,8 +789,8 @@ export function randomInputs(definition: ExpressionDefinition, random: Random): 
 					? []
 					: rowsOf(type, idsOf(type), ids))
 			case 'record':
-				return Object.fromEntries(Object.entries(type.fields)
-					.map(([key, field]) => [key, value(field, ids)]))
+				return governed(type.fields, Object.fromEntries(Object.entries(type.fields)
+					.map(([key, field]) => [key, value(field, ids)])), ids)
 			case 'ref':
 				return random.pick(ids)
 			case 'boolean':

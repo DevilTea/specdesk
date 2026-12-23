@@ -1,7 +1,7 @@
 // `record` 的型別（D498 (3)）：沿欄位的 key 走進去、展開成一層一層的欄位。型別檢查、展開（lowering.ts）和 JSON Schema 共用，「哪一個欄位、經過哪些可以沒有值的 `record`」
 // 只有一份。
 import type { DeepReadonly } from '../core/types'
-import type { ExpressionDefinition, ExpressionFieldType, ExpressionInnerListType, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionRecordType } from './types'
+import type { ExpressionDefinition, ExpressionFieldType, ExpressionInnerListType, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionOnlyIf, ExpressionOptional, ExpressionRecordType } from './types'
 
 type Definition = DeepReadonly<ExpressionDefinition>
 export type FieldType = DeepReadonly<ExpressionFieldType>
@@ -15,6 +15,23 @@ export function isRecordType(type: { readonly type: string } | undefined): type 
 /** `record` 或 list 的一筆裡面的清單（D498 (3)）。 */
 export function isListType(type: { readonly type: string } | undefined): type is InnerListType {
 	return type?.type === 'list'
+}
+
+/** 這個欄位可能沒有值：可以不給，或有沒有由另一個欄位決定（`onlyIf`）。 */
+export function mayLack(type: DeepReadonly<ExpressionOptional>): boolean {
+	return type.optional === true || type.onlyIf !== undefined
+}
+
+/** `onlyIf` 看的欄位和它的值（形狀檢查保證剛好一個）。 */
+export function onlyIfOf(type: { readonly onlyIf?: DeepReadonly<ExpressionOnlyIf> }): { readonly key: string, readonly values: readonly string[] } | undefined {
+	const [entry] = type.onlyIf ? Object.entries(type.onlyIf) : []
+	return entry && { key: entry[0], values: entry[1] }
+}
+
+/** 展開之後的型別改寫成另一份的：`onlyIf` 看的欄位也換成那一份的名稱。 */
+export function renamed<T extends ExpressionOptional>(type: T, rename: (name: string) => string): T {
+	const condition = onlyIfOf(type)
+	return condition ? { ...type, onlyIf: { [rename(condition.key)]: condition.values } } : type
 }
 
 const listed = new WeakMap<object, boolean>()
@@ -61,7 +78,7 @@ export function notLowered(): never {
 	throw new Error('Internal error: a record reached the scalar core')
 }
 
-/** 有沒有 `record` 的型別：名詞、list 的欄位，或公式；list 的欄位是清單也算。 */
+/** 有沒有 `record` 的型別：名詞、list 的欄位，或公式；list 的欄位是清單、有 `onlyIf` 也算。 */
 export function hasRecordTypes(definition: Definition): boolean {
 	for (const name in definition.nouns) {
 		const type = definition.nouns[name]!.type
@@ -69,7 +86,7 @@ export function hasRecordTypes(definition: Definition): boolean {
 			return true
 		if (type.type === 'list') {
 			for (const field in type.fields) {
-				if (type.fields[field]!.type === 'record' || type.fields[field]!.type === 'list')
+				if (type.fields[field]!.type === 'record' || type.fields[field]!.type === 'list' || type.fields[field]!.onlyIf)
 					return true
 			}
 		}
@@ -93,7 +110,7 @@ export function walkRecord(start: FieldType, keys: readonly string[]): RecordWal
 	for (const [at, key] of keys.entries()) {
 		if (!isRecordType(type))
 			return { error: { at, reason: 'not-record' } }
-		if (type.optional)
+		if (mayLack(type))
 			passed.push(keys.slice(0, at))
 		const next: FieldType | undefined = Object.hasOwn(type.fields, key) ? type.fields[key] : undefined
 		if (!next)
@@ -135,7 +152,7 @@ export function walkFields(definition: Definition, list: ItemSource, field: stri
 			return { segments, type }
 		}
 		if (isRecordType(type)) {
-			if (type.optional)
+			if (mayLack(type))
 				passed = [...passed, keys]
 			fields = type.fields
 			continue

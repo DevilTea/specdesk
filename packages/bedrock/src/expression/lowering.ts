@@ -4,6 +4,7 @@
 // 名稱（帶 `.`、`#` 的都不是合法的名稱，不會和作者寫的撞名）：
 // - 名詞 `r` 的欄位是名詞 `r.a`、`r.c.d`；list 的 `record` 欄位是欄位 `response.status`。
 // - 可以不給的 `record` 多一個標記 `r#record`（裡面的是 `r.c#record`）：只有一種值的 enum，有值就是那一筆有給。裡面的欄位用型別的 `within`、`tied` 記住受它限制。
+// - 有 `onlyIf` 的欄位是可以沒有值的，型別留著 `onlyIf`，看的欄位換成展開之後的名稱（同一層的名詞、公式，或同一個 list 的欄位）。
 // - 公式 `f` 每個欄位一個公式，加上 `f#body`（那一筆有沒有給）和 `f#record`。`f#record` 求得出值，就是整筆求得出值（每個欄位都求得出來、放得進宣告的型別，必填的都有值），有值
 //   就是有給；讀 `f` 的任何欄位都先要它（內部的運算 `checked`）。
 //
@@ -15,7 +16,7 @@
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { FieldType, InnerListType, ItemSource, RecordType } from './records'
 import type { ExpressionDefinition, ExpressionFormula, ExpressionLimits, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionNoun, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionRefType, ExpressionRun, ExpressionScalarType } from './types'
-import { alwaysAbsent, isListType, isRecordType, listsIn, notLowered, walkFields, walkRecord } from './records'
+import { alwaysAbsent, isListType, isRecordType, listsIn, mayLack, notLowered, onlyIfOf, walkFields, walkRecord } from './records'
 
 /** 標記的名稱結尾。 */
 export const MARK = '#record'
@@ -64,13 +65,16 @@ export function nameOf(base: string, keys: readonly string[]): string {
 /** 一個型別展開成的每一個純量，外層的在裡面的前面；不是 `record` 時就是它自己，清單是它的代號。`lists` 是代號可能的值，沒有寫時只有它自己。 */
 export function flatten(base: string, type: FieldType, keys: readonly string[] = [], within?: string, lists?: readonly string[]): readonly Flat[] {
 	const name = nameOf(base, keys)
+	const condition = onlyIfOf(type)
+	// 看的是同一筆的欄位：list 的一筆的欄位自己就是開頭。
+	const lacking = { ...(mayLack(type) ? { optional: true } : {}), ...(condition ? { onlyIf: { [keys.length === 0 ? condition.key : nameOf(base, [...keys.slice(0, -1), condition.key])]: condition.values } } : {}) }
 	if (!isRecordType(type))
-		return [{ name: isListType(type) ? `${name}${LIST}` : name, keys, mark: false, type: { ...(isListType(type) ? { type: 'enum', values: lists ?? [name], ...(type.optional ? { optional: true } : {}) } : type), ...(within === undefined ? {} : { optional: true, within, ...(type.optional ? {} : { tied: true }) }) } as Flat['type'] }]
+		return [{ name: isListType(type) ? `${name}${LIST}` : name, keys, mark: false, type: { ...(isListType(type) ? { type: 'enum', values: lists ?? [name] } : type), ...lacking, ...(within === undefined ? {} : { optional: true, within, ...(mayLack(type) ? {} : { tied: true }) }) } as Flat['type'] }]
 	const mark = `${name}${MARK}`
 	return [
-		...(type.optional ? [{ name: mark, keys, mark: true, type: { ...MARK_TYPE, optional: true, ...(within === undefined ? {} : { within }) } as ExpressionScalarType }] : []),
+		...(mayLack(type) ? [{ name: mark, keys, mark: true, type: { ...MARK_TYPE, ...lacking, ...(within === undefined ? {} : { within }) } as ExpressionScalarType }] : []),
 		...Object.entries(type.fields)
-			.flatMap(([key, field]) => flatten(base, field, [...keys, key], type.optional ? mark : within, lists)),
+			.flatMap(([key, field]) => flatten(base, field, [...keys, key], mayLack(type) ? mark : within, lists)),
 	]
 }
 
@@ -218,17 +222,18 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 	 */
 	function stored(base: string, type: FieldType, keys: readonly string[], path: SourcePath, read: (name: string) => ExpressionNode, optional = false, outer?: ExpressionNode): ScalarView | RecordView {
 		if (!isRecordType(type)) {
-			const loose = optional && !type.optional
-			return { kind: 'scalar', node: read(`${nameOf(base, keys)}${isListType(type) ? LIST : ''}`), sure: !type.optional, ...(loose ? { loose } : {}), ...(type.type === 'set' ? { set: true } : {}) }
+			const loose = optional && !mayLack(type)
+			return { kind: 'scalar', node: read(`${nameOf(base, keys)}${isListType(type) ? LIST : ''}`), sure: !mayLack(type), ...(loose ? { loose } : {}), ...(type.type === 'set' ? { set: true } : {}) }
 		}
-		const presence = type.optional ? read(`${nameOf(base, keys)}${MARK}`) : outer ?? markAt(path)
+		const lacking = mayLack(type)
+		const presence = lacking ? read(`${nameOf(base, keys)}${MARK}`) : outer ?? markAt(path)
 		return {
 			kind: 'record',
 			given: presence,
 			presence,
-			sure: !type.optional,
+			sure: !lacking,
 			fields: fieldsOf(() => Object.keys(type.fields), key => Object.hasOwn(type.fields, key)
-				? stored(base, type.fields[key]!, [...keys, key], path, read, optional || type.optional === true, type.optional ? presence : outer)
+				? stored(base, type.fields[key]!, [...keys, key], path, read, optional || lacking, lacking ? presence : outer)
 				: undefined),
 		}
 	}
@@ -276,7 +281,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		touched = true
 		const { type, passed } = walkRecord(definition.nouns[list.noun]!.type as FieldType, list.follow) as { type: InnerListType, passed: readonly (readonly string[])[] }
 		const name = nameOf(list.noun, list.follow)
-		const needs = [...passed.map(keys => `${nameOf(list.noun, keys)}${MARK}`), ...(type.optional ? [`${name}${LIST}`] : [])]
+		const needs = [...passed.map(keys => `${nameOf(list.noun, keys)}${MARK}`), ...(mayLack(type) ? [`${name}${LIST}`] : [])]
 		return { list: { name, type }, needs: needs.map(noun => made({ noun }, [...path, 'list'])) }
 	}
 
@@ -479,11 +484,25 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		return sortedEntries(type.fields)
 			.flatMap(([key, declared]): readonly ExpressionNode[] => {
 				const [found, sure, at] = [pick(from, key), sureOf(from, key), [...keys, key]]
-				const own = declared.optional || sure || (skip && !isRecordType(declared)) ? [] : [required(nameOf(base, at), presenceOf(found, path), path, scope)]
+				const own = declared.optional || sure || (skip && !isRecordType(declared) && !declared.onlyIf) ? [] : demanded(nameOf(base, at), found, declared, part => pick(from, part), path, scope)
 				if (!isRecordType(declared))
 					return own
-				return [...own, ...requirements(base, found, declared, path, declared.optional && !sure ? present(given(at, found), path) : scope, skip && !declared.optional, given, at)]
+				return [...own, ...requirements(base, found, declared, path, mayLack(declared) && !sure ? present(given(at, found), path) : scope, skip && !mayLack(declared), given, at)]
 			})
+	}
+	/** 必填的要有值；有 `onlyIf` 的在條件成立時才必填，`sibling` 是同一筆的欄位。不該有卻有值的由宣告的型別檢查（放不進去）。 */
+	function demanded(name: string, found: View, declared: FieldType, sibling: (key: string) => View, path: SourcePath, scope: ExpressionPredicate | undefined): readonly ExpressionNode[] {
+		const condition = onlyIfOf(declared)
+		const governor = condition ? sibling(condition.key) : undefined
+		if (governor && never(governor))
+			return []
+		const holds = condition && governor ? chosenBy(governor, condition.values, path) : undefined
+		return [required(name, presenceOf(found, path), path, scope && holds ? made({ op: 'all', args: [scope, holds] } as ExpressionPredicate, path) : holds ?? scope)]
+	}
+	/** `onlyIf` 的條件：看的欄位有值，而且是這幾個值之一。 */
+	function chosenBy(governor: View, values: readonly string[], path: SourcePath): ExpressionPredicate {
+		const node = presenceOf(governor, path)
+		return made({ op: 'all', args: [present(node, path), made({ op: 'in', args: [node, values.map((value): ExpressionNode => made({ literal: { type: 'enum', value } }, path))] }, path)] }, path)
 	}
 	/** `first` 求得出值之後才看 `then`：整筆求不出值時，欄位自己的失敗沒有意義。 */
 	function staged(first: readonly ExpressionNode[], then: readonly ExpressionNode[], arg: ExpressionNode, path: SourcePath): ExpressionNode {
@@ -505,14 +524,33 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		const known = sureView(from)
 		const first = from.kind === 'absent' ? [] : [givenOf(from, path)]
 		const checks = [
-			...(type.optional || known ? [] : [required(base, presenceOf(from, path), path, undefined)]),
-			...requirements(base, from, type, path, type.optional && !known ? present(presenceOf(from, path), path) : undefined, false, (_, item) => presenceOf(item, path)),
+			// 有 `onlyIf` 的由呼叫端看條件（{@link governed}）。
+			...(mayLack(type) || known ? [] : [required(base, presenceOf(from, path), path, undefined)]),
+			...requirements(base, from, type, path, mayLack(type) && !known ? present(presenceOf(from, path), path) : undefined, false, (_, item) => presenceOf(item, path)),
 		]
 		return flatten(base, type)
 			.map(({ name, keys }, index) => {
 				const arg = presenceOf(inner(from, keys), path)
 				return [name, index === 0 && from.kind !== 'absent' ? staged(first, checks, arg, path) : arg] as const
 			})
+	}
+
+	/**
+	 * `map` 改了有 `onlyIf` 的欄位，或改了它看的欄位：改完之後條件成立時一定要有值。沒有改的那一個照原本的值看。條件不成立卻還有值的不是合法的輸入，由求值和證明
+	 * 排除（和超出範圍相同）。
+	 */
+	function governed(set: Map<string, ExpressionNode>, written: Readonly<Record<string, ExpressionNode>>, items: ItemSource, path: SourcePath): void {
+		for (const [key, declared] of Object.entries(items.type.fields as Readonly<Record<string, FieldType>>)) {
+			const condition = onlyIfOf(declared)
+			if (!condition || !(Object.hasOwn(written, key) || Object.hasOwn(written, condition.key)))
+				continue
+			touched = true
+			const at: SourcePath = [...path, 'set', Object.hasOwn(written, key) ? key : condition.key]
+			const after = (field: string): View => Object.hasOwn(written, field) ? view(written[field]!, [...path, 'set', field], items) : view(made({ field }, at), at, items)
+			const own = after(key)
+			const target = flatten(key, declared)[0]!.name
+			set.set(target, staged(demanded(key, own, declared, after, at, undefined), [], set.get(target) ?? presenceOf(own, at), at))
+		}
 	}
 
 	const parts = new Map<string, readonly string[]>()
@@ -597,12 +635,14 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 				continue
 			}
 			const items: ItemSource = { name: noun, type }
-			const set = Object.entries((entry as ExpressionListMap).set)
+			const written = (entry as ExpressionListMap).set
+			const set = new Map(Object.entries(written)
 				.flatMap(([key, node]) => {
 					const [at, declared]: [SourcePath, FieldType] = [[...path, 'set', key], type.fields[key]!]
 					// 裡面的清單只能照抄自己或設成沒有值（definition.ts）：設的是問有沒有給的代號，內容不變。
 					return isRecordType(declared) ? assigned(key, declared, node, at, items) : [[isListType(declared) ? `${key}${LIST}` : key, scalar(node, at, items)] as const]
-				})
+				}))
+			governed(set, written, items, path)
 			followUp[noun] = root(made({ op: 'map', set: Object.fromEntries(set) }, path))
 		}
 		properties[name] = made({
