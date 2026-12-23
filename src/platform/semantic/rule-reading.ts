@@ -10,6 +10,7 @@ import type { LifecycleModel } from './lifecycle-model'
 import type { SemanticSource } from './nodes'
 import { loadedLifecycles } from './reads'
 import { RULE_DECISION_TABLE_EXAMPLE_FIELD } from './schema'
+import { shapeField } from './shape-anchors'
 
 /**
  * Rule 在閱讀模式的第 2 層：一個例子（11 §6「節點檢視的分層和兩種模式」〔共識：D435 (4)〕〔推得：D439 (7)〕〔共識：D440〕）。依內容的種類取一種，先後是
@@ -21,7 +22,8 @@ import { RULE_DECISION_TABLE_EXAMPLE_FIELD } from './schema'
  * - `values`：有例子表、算到這條 Rule 的 Scenario 裡，示範這條 Rule 的先、再依 ID，第一個的第一列（「算到」和「在例子上的值」同一份判斷，
  *   `rule-examples-view.ts`；一列沒有給齊任何一個定義的輸入時往下找）：這一列給的、這條 Rule 的定義要讀的名詞和值，以及算出的每個公式和
  *   Predicate。
- * - `anchor`：只有錨點時，每個錨點在狀態圖上的一小段：事件錨點是這個事件的轉換（從哪些狀態到哪個狀態），狀態錨點是這個狀態和進出它的事件。
+ * - `anchor`：只有錨點時，每個錨點在狀態圖上的一小段：事件錨點是這個事件的轉換（從哪些狀態到哪個狀態），狀態錨點是這個狀態和進出它的事件；錨在名詞上的
+ *   （`shape`，11 §7.3）是名詞和它講的欄位，`missing` 是名詞裡找不到的有幾個。
  * - `none`：都沒有（畫面寫「還沒有例子」）。
  *
  * 值照傳輸格式（十進位字串、enum 的值、boolean）。只讀。
@@ -40,7 +42,7 @@ export type AnchorFragment = Readonly<{ lifecycleId: string; lifecycleTitle: str
 	| Readonly<{ at: 'event'; event: ReadingEventView; transitions: readonly Readonly<{ from: ReadingStateView; to: ReadingStateView }>[] }>
 	| Readonly<{ at: 'state'; state: ReadingStateView; incoming: readonly ReadingEventView[]; outgoing: readonly ReadingEventView[] }>
 	| Readonly<{ at: 'unresolved' }>
-)
+) | Readonly<{ at: 'fields'; nounId: string; nounTitle: string; anchorKind: string; fields: readonly string[]; missing?: number }>
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const isObject = (value: unknown): value is JsonObject => isRecord(value)
@@ -69,7 +71,7 @@ export async function ruleReadingExample(index: DerivedIndex, world: ExpressionW
 		if (values) return values
 	}
 	if (Array.isArray(data.anchors) && data.anchors.length > 0) {
-		const fragments = await anchorFragments(source, data)
+		const fragments = await anchorFragments(world, source, data)
 		if (fragments.length > 0) return { kind: 'anchor', fragments }
 	}
 	return { kind: 'none' }
@@ -218,11 +220,18 @@ async function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId
 	return undefined
 }
 
-async function anchorFragments(source: SemanticSource, data: JsonObject): Promise<readonly AnchorFragment[]> {
+async function anchorFragments(world: ExpressionWorld, source: SemanticSource, data: JsonObject): Promise<readonly AnchorFragment[]> {
 	const lifecycles = await loadedLifecycles(source, data)
 	const titles = new Map<string, string>()
 	const fragments: AnchorFragment[] = []
 	for (const anchor of (data.anchors as readonly unknown[]).filter(isRecord)) {
+		if (typeof anchor.nounId === 'string') {
+			const noun = world.noun(anchor.nounId)
+			const paths = (Array.isArray(anchor.fields) ? anchor.fields : []).map(path => Array.isArray(path) ? shapeField(noun?.type, path) : undefined)
+			const fields = paths.flatMap(path => path?.length ? [path.map(field => text(field.title) || field.key).join(' › ')] : [])
+			fragments.push({ at: 'fields', nounId: anchor.nounId, nounTitle: text(noun?.data.title) || (world.keyOf(anchor.nounId) ?? ''), anchorKind: text(anchor.kind), fields, ...(fields.length < paths.length ? { missing: paths.length - fields.length } : {}) })
+			continue
+		}
 		const lifecycleId = text(anchor.lifecycleId)
 		const model = lifecycles(lifecycleId)
 		if (!titles.has(lifecycleId)) titles.set(lifecycleId, model?.doc.subject.title ?? '')

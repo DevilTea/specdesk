@@ -7,6 +7,7 @@ import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredDocument, StoredResource } from '../../persistence/file-native'
 import { isAnchorPredicateName, resolveAnchorPredicateName } from './anchor-predicate-key-view'
 import { ANCHOR_ASSUME_INVALID } from './anchors'
+import { missingFieldText, resolveShapeField } from './shape-anchors'
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableWhySlots, mapDecisionTableWhy } from './decision-table'
 import { DEFINED_BY_FIELD } from './defined-by'
@@ -449,11 +450,12 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		return entry.placeholder
 	}
 	const nounList = (value: unknown, path: string): unknown => Array.isArray(value) ? value.map((item, index) => keyed(item, `${path}/${index}`, 'nounPaths')) : value
-	// Rule 的 `anchors[].lifecycleId`（P1-18、11 §7.3；24 §1 列出的寫內部 ID 的位置之一）；錨在操作上的 `operationId`（D463）也可以寫操作的 `key`。
+	// Rule 的 `anchors[].lifecycleId`（P1-18、11 §7.3；24 §1 列出的寫內部 ID 的位置之一）；錨在操作上的 `operationId`（D463）、錨在名詞上的 `nounId` 也可以寫 `key`。
 	const anchors = (value: unknown, path: string): unknown => Array.isArray(value)
 		? value.map((anchor, index) => {
 			if (!isRecord(anchor)) return anchor
 			if (Object.hasOwn(anchor, 'operationId')) return { ...anchor, operationId: keyed(anchor.operationId, `${path}/${index}/operationId`, 'operationPaths') }
+			if (Object.hasOwn(anchor, 'nounId')) return { ...anchor, nounId: keyed(anchor.nounId, `${path}/${index}/nounId`, 'nounPaths') }
 			return Object.hasOwn(anchor, 'lifecycleId') ? { ...anchor, lifecycleId: ref(anchor.lifecycleId, `${path}/${index}/lifecycleId`) } : anchor
 		})
 		: value
@@ -715,6 +717,7 @@ class Batch {
 	 * 錨在操作上的錨點用結果的 `key` 寫的 `outcome`（D489）：先換成暫時的 ID，整批套用之後（`operationId` 解析好了）在那個操作的結果裡找（{@link resolveAnchorOutcomes}）。
 	 * 以 Rule 的 ID 為 key，每次改寫 Rule 時重記。
 	 */
+	private readonly pendingAnchorFields = new Map<string, readonly Readonly<{ placeholder: string; name: string; path: string }>[]>()
 	private readonly pendingAnchorOutcomes = new Map<string, readonly Readonly<{ placeholder: string; key: string; path: string }>[]>()
 	/**
 	 * 這一批名詞用名稱寫的 `definedBy`（D468，`defined-by-key-view.ts`）：公式、Predicate、決策表的輸出可能在同一批才建立，所以先換成指向暫時 ID 的 `definedBy`
@@ -1051,10 +1054,11 @@ class Batch {
 				ids.set(entry.placeholder, found.id)
 				continue
 			}
+			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
 			for (const path of entry.nounPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the noun's internal ID, or rename all but one first.` })
-				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; an operation's params and changes name nouns (11 §2, D463).` })
-				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} is not the key of a live noun in this change set after this batch; an operation's params and changes name nouns (11 §2, D463).${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
+				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; ${nounPlace(path)}.` })
+				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} is not the key of a live noun in this change set after this batch; ${nounPlace(path)}.${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
 			}
 			for (const path of entry.operationPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `operationId: ${JSON.stringify(entry.key)} names more than one live definition (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the operation's internal ID, or rename all but one first.` })
@@ -1110,8 +1114,11 @@ class Batch {
 				if (Array.isArray(data.outcomes)) data.outcomes = data.outcomes.map(outcome => isRecord(outcome) && Array.isArray(outcome.changes) ? { ...outcome, changes: outcome.changes.map(swapId) } : outcome)
 				working.data = data as JsonObject
 			}
-			if (working.kind === 'rule' && Array.isArray(working.data.anchors) && working.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.operationId === 'string' && ids.has(anchor.operationId)))
-				working.data = { ...working.data, anchors: working.data.anchors.map(anchor => isRecord(anchor) && typeof anchor.operationId === 'string' && ids.has(anchor.operationId) ? { ...anchor, operationId: ids.get(anchor.operationId)! } : anchor) }
+			for (const field of ['operationId', 'nounId']) {
+				const named = (anchor: unknown): anchor is JsonObject => isRecord(anchor) && typeof anchor[field] === 'string' && ids.has(anchor[field])
+				if (working.kind === 'rule' && Array.isArray(working.data.anchors) && working.data.anchors.some(named))
+					working.data = { ...working.data, anchors: working.data.anchors.map(anchor => named(anchor) ? { ...anchor, [field]: ids.get(anchor[field] as string)! } : anchor) }
+			}
 		}
 		for (const working of this.resources.values()) {
 			if (working.kind === 'noun' && isRecord(working.data.type) && typeReferences(working.data.type).some(reference => ids.has(reference.target))) working.data = { ...working.data, type: swapOf(working.data.type) as JsonObject }
@@ -1369,11 +1376,14 @@ class Batch {
 		this.pendingAnchorPredicates.delete(id)
 		this.pendingAnchorAssumes.delete(id)
 		this.pendingAnchorOutcomes.delete(id)
+		this.pendingAnchorFields.delete(id)
+		const namesFields = (anchor: Readonly<Record<string, unknown>>) => Object.hasOwn(anchor, 'nounId') && Array.isArray(anchor.fields) && anchor.fields.some(field => typeof field === 'string')
 		const outcomeKey = (anchor: Readonly<Record<string, unknown>>) => Object.hasOwn(anchor, 'operationId') && typeof anchor.outcome === 'string' && !isUuidV7(anchor.outcome)
-		if (!Array.isArray(input.anchors) || !input.anchors.some(anchor => isRecord(anchor) && (isAnchorPredicateName(anchor.predicate) || isRecord(anchor.assume) || outcomeKey(anchor)))) return input
+		if (!Array.isArray(input.anchors) || !input.anchors.some(anchor => isRecord(anchor) && (isAnchorPredicateName(anchor.predicate) || isRecord(anchor.assume) || outcomeKey(anchor) || namesFields(anchor)))) return input
 		const pending: { placeholder: string; name: string; path: string }[] = []
 		const assumes: { placeholder: string; input: unknown; path: string }[] = []
 		const outcomes: { placeholder: string; key: string; path: string }[] = []
+		const fields: { placeholder: string; name: string; path: string }[] = []
 		const anchors = input.anchors.map((anchor, position) => {
 			if (!isRecord(anchor)) return anchor
 			let interim = anchor
@@ -1382,6 +1392,15 @@ class Batch {
 				const placeholder = this.generateId()
 				outcomes.push({ placeholder, key: anchor.outcome as string, path: `/operations/${index}/data/anchors/${position}/outcome` })
 				interim = { ...interim, outcome: placeholder }
+			}
+			// 形狀的錨點（11 §7.3）的 `fields` 寫欄位 `key` 的路徑。
+			if (namesFields(anchor)) {
+				interim = { ...interim, fields: (anchor.fields as readonly unknown[]).map((field, at) => {
+					if (typeof field !== 'string') return field
+					const placeholder = this.generateId()
+					fields.push({ placeholder, name: field, path: `/operations/${index}/data/anchors/${position}/fields/${at}` })
+					return [placeholder]
+				}) }
 			}
 			if (isAnchorPredicateName(anchor.predicate)) {
 				const placeholder = this.generateId()
@@ -1398,7 +1417,38 @@ class Batch {
 		if (pending.length > 0) this.pendingAnchorPredicates.set(id, pending)
 		if (assumes.length > 0) this.pendingAnchorAssumes.set(id, assumes)
 		if (outcomes.length > 0) this.pendingAnchorOutcomes.set(id, outcomes)
+		if (fields.length > 0) this.pendingAnchorFields.set(id, fields)
 		return { ...input, anchors }
+	}
+
+	/**
+	 * 這一批形狀的錨點用 `key` 的路徑寫的 `fields` 在整批套用之後的名詞裡換成欄位 ID 的路徑（`shape-anchors.ts`）。名詞沒有這個欄位、或同一個欄位寫了兩次時整批拒絕，位置是請求裡的
+	 * 位置。
+	 */
+	private async resolveAnchorFields(): Promise<void> {
+		if (this.pendingAnchorFields.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const issues: Diagnostic[] = []
+		for (const [rule, entries] of this.pendingAnchorFields) {
+			const working = this.resources.get(rule)
+			if (!working || !Array.isArray(working.data.anchors)) continue
+			const base = entries[0]!.path.slice(0, entries[0]!.path.indexOf('/anchors/'))
+			working.data = { ...working.data, anchors: working.data.anchors.map((anchor, position) => {
+				if (!isRecord(anchor) || typeof anchor.nounId !== 'string' || !Array.isArray(anchor.fields)) return anchor
+				const noun = world.noun(anchor.nounId)
+				const seen = new Set<string>()
+				return { ...anchor, fields: anchor.fields.map((path, at) => {
+					const entry = Array.isArray(path) ? entries.find(item => item.placeholder === path[0]) : undefined
+					const found = entry ? resolveShapeField(noun?.type, entry.name) : path as readonly string[]
+					if (entry && !found) issues.push({ code: 'semantic.ref_key_unresolved', path: entry.path, message: noun ? missingFieldText(world.keyOf(noun.id) ?? noun.id, noun.type, JSON.stringify(entry.name)) : `${JSON.stringify(entry.name)} cannot be resolved because the anchor's nounId ${String(anchor.nounId)} is not a noun in this change set after this batch.` })
+					const key = (found ?? []).join('.')
+					if (found && seen.has(key)) issues.push({ code: 'semantic.invalid_value', path: `${base}/anchors/${position}/fields/${at}`, message: `fields lists the same field twice (${entry?.name ?? key}).` })
+					seen.add(key)
+					return found ?? path
+				}) as JsonValue }
+			}) }
+		}
+		if (issues.length > 0) throw invalidNode('A shape anchor names a field that does not resolve; nothing was written.', issues)
 	}
 
 	/** 整批套用之後的操作內容（這一批的版本優先）；不存在、不是操作或讀不懂時是 undefined。 */
@@ -1544,6 +1594,7 @@ class Batch {
 	async resolveExpressions(): Promise<void> {
 		await this.resolveNounConditions()
 		await this.resolveAnchorOutcomes()
+		await this.resolveAnchorFields()
 		await this.resolveRuleContent()
 		await this.resolveDefinedBy()
 		await this.resolveAnchorPredicates()

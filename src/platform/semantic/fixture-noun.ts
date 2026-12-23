@@ -24,20 +24,27 @@ import { toBedrockType, type ListLookup, type SetUniverse, type StoredNounType }
  * - 範例資料本身實際上已刪除時，error 降成 warning（21 §4〔共識：D257〕）。
  */
 export function fixtureValueIssues(type: StoredNounType, value: unknown, universe: SetUniverse, lists: ListLookup = () => undefined, self?: Readonly<{ id: string; key: string }>): readonly Diagnostic[] {
+	return fixtureValueCheck(type, universe, lists, self)(value)
+}
+
+/** {@link fixtureValueIssues}，同一個名詞檢查好幾個值時型別只換一次。 */
+export function fixtureValueCheck(type: StoredNounType, universe: SetUniverse, lists: ListLookup = () => undefined, self?: Readonly<{ id: string; key: string }>): (value: unknown) => readonly Diagnostic[] {
 	const name = 'value'
 	// ref 換成對方識別欄位的型別、拿掉識別欄位：bedrock 只檢查型別，參照完整性在下面照 D487 (1) 的範圍檢查。
 	const converted = toBedrockType(type, 'key', universe, { identity: lists })
 	const { identity: _identity, ...checked } = converted as typeof converted & { identity?: string }
 	void _identity
 	const defined = defineExpression({ nouns: { [name]: { type: checked } } })
-	if (!defined.valid) return [{ code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, message: 'The noun\'s type cannot be checked (it is not valid); fix the noun first (19 §4).' }]
-	const result = evaluateExpression(defined.data, { [name]: value }, { formulas: [], predicates: [] })
-	if (result.success) {
-		if (type.type !== 'list' || !Array.isArray(value)) return []
-		const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, value, at: (steps: readonly IntegrityStep[]) => steps.reduce<string>((at, step) => jsonPointer(at, typeof step === 'number' ? step : step.key), '/value') }
-		return listIntegrityProblems([list]).map(problem => ({ code: 'fixture.value_mismatch', path: problem.path, message: problem.message }))
+	if (!defined.valid) return () => [{ code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, message: 'The noun\'s type cannot be checked (it is not valid); fix the noun first (19 §4).' }]
+	return (value) => {
+		const result = evaluateExpression(defined.data, { [name]: value }, { formulas: [], predicates: [] })
+		if (result.success) {
+			if (type.type !== 'list' || !Array.isArray(value)) return []
+			const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, value, at: (steps: readonly IntegrityStep[]) => steps.reduce<string>((at, step) => jsonPointer(at, typeof step === 'number' ? step : step.key), '/value') }
+			return listIntegrityProblems([list]).map(problem => ({ code: 'fixture.value_mismatch', path: problem.path, message: problem.message }))
+		}
+		return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of enum values, list and record fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))
 	}
-	return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of enum values, list and record fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))
 }
 
 /** 衍生索引上的檢查（產品設定給範例資料的 contributor 用）。 */

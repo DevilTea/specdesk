@@ -4,6 +4,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue
 import { operationKeyView } from './operation'
 import { PersistenceError } from '../../persistence/errors'
 import { anchorPredicateKeyView } from './anchor-predicate-key-view'
+import { shapeAnchorKeyView } from './shape-anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { decisionTableReferences } from './decision-table'
@@ -431,7 +432,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		let decisionTableColumns: readonly DecisionTableColumnName[] | undefined
 		let decisionTableCheck: DecisionTableCheckView | undefined
 		const linksPredicate = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.predicate === 'string')
-		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable') || linksPredicate)) {
+		const onNoun = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.nounId === 'string')
+		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable') || linksPredicate || onNoun)) {
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas, predicates and decision table; it was changed outside specdesk.' })
@@ -460,6 +462,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			}
 			// invariant 錨點連到的 Predicate（W-03g1，`anchor-predicate-key-view.ts`）：寫回會解析回同一個 ID 時寫名稱。
 			if (linksPredicate) data.anchors = anchorPredicateKeyView(data.anchors, id, world) as JsonValue
+			// 形狀的錨點（`shape-anchors.ts`）：欄位寫 `key` 的路徑。
+			if (onNoun) data.anchors = shapeAnchorKeyView(data.anchors, world) as JsonValue
 			// `{ state, in }`（D463 (2)）：key 檢視之後，`member`、`in` 換成 `{ id, key }`。
 			if (Object.hasOwn(read.data, 'expression')) Object.assign(data, { expression: (await decorateStateRefs({ expression: data.expression }, lifecycleModels(source))).expression })
 		}
