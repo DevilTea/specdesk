@@ -336,7 +336,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
               3. 清掉產品用不到的分支：`ClaimBudget.remaining` 和「sampling budget of this validation was used up」的訊息；`src/platform/semantic/index-contributors.ts` 的 `claimFindings` 裡給寫入用的那一段（`context.focused`，寫入改用不等的閘門之後走不到）；只剩測試在用的 `validationOf`。
               4. 補改壞證明。做過、會紅的：交接在還沒算完時照樣給、範圍改成整份內容、漏掉展開的定義或操作、不等 base、base 沒有結果時擋住、`undecided` 當成缺口、不完整的覆蓋留在快取、Feature 頁把還不知道的當成沒有依據、矩陣的標示不見、寫入沒列別的 Rule、不知道時說算完、`checksPending` 沒標、讀節點和索引的順序不同。還沒做的：豁免不等就拒絕或等了別的節點、Workbench 節點檢視的標示不見、關閉變更集之後還留在背景、舊版本的讀取沒放掉、等待的計時器沒清、建議列的預算；以及 `effectValues` 和隨機對照本身。
               5. 在瀏覽器看過節點頁、追溯矩陣、交接準備度和豁免的表單在還沒算完時的樣子，再跑瀏覽器測試。
-              6. 跑 `pnpm check` 和 PostgreSQL 的測試，開 PR。分支合併的測試要 git 2.38 以上。
+              6. 跑 `pnpm check` 和 PostgreSQL 的測試，開 PR。分支合併的測試要 git 2.38 以上。這個分支還沒跑過 CI；用 git 2.34 跑時，除了分支合併的測試，`tests/platform-projects-g0.test.ts` 有兩個「marks the credentials failed…」也失敗（`failure` 是 `local`），在 #303 的程式上一樣失敗，原因還沒查，以 CI 為準。要先 build 的測試（`-acceptance`、`-cli`、`-http`、`-browser`）也還沒跑。
             - **已經決定的判讀**〔推得：D499〕：
               - 交接的 base 上算過沒有結果的主張不擋，那個位置不標 `preExisting`（比照 merge 的「新造成的」）；還沒算完的一樣要等。
               - 記錄豁免時，現在的結果裡已經有那個矛盾就馬上記；沒有才等，最多 40 秒。等過之後重新確認權限。「接受為驗證依據」不等。
