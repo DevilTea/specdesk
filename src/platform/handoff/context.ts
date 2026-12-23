@@ -9,8 +9,7 @@ import type { CoverageGapKind } from '../workspace/settings'
 import { summarizeNormalization, type NormalizationSummary } from '../semantic/normalization'
 import { FragmentDisplay } from '../semantic/fragment-display'
 import { anchorsOf, isOperationAnchor } from '../semantic/anchors'
-import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
-import type { StoredDecisionTable } from '../semantic/decision-table'
+import { ruleDecisionTableReport, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
 import { claimGate, onlyClaims, type ClaimGate } from '../semantic/claim-plan'
 import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
 import { completeNodeRead, readNodeContentById, type SemanticNodeView } from '../semantic/reads'
@@ -635,7 +634,8 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 		const revision = revisionOf?.((definition ?? table)!.file ?? '') ?? ''
 		const data = found.view.node.data
 		if (table) {
-			const check = await checkDecisionTable(table.table as unknown as StoredDecisionTable, { world, lifecycles: indexLifecycleResolver(index), rule: holder }, '/decisionTable')
+			// 檔案被繞過服務改壞的表不分析，回報哪裡不合法。
+			const check = await ruleDecisionTableReport(world.rule(holder)!.data, { world, lifecycles: indexLifecycleResolver(index), rule: holder })
 			const diagnostics: readonly DecisionTableFinding[] = check.findings
 			return { revision, data: { decisionTable: data.decisionTable ?? null }, ...(check.analysis ? { analysis: check.analysis } : {}), diagnostics }
 		}

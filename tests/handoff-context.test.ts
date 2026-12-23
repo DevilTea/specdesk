@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -329,6 +329,20 @@ describe('pinned and staleness (W-03h1 acceptance 1 to 3; 18 §2.1, D281, D357)'
 		for (const reference of built.references) expect(built.pinned.resources.some(resource => resource.ref === reference.ref)).toBe(false)
 		expect(built.contextId).toBe(handoffContextId(MAIN, ids.f!, built.pinned))
 		expect(built.contextId).toMatch(/^hc1-[0-9a-f]{32}$/u)
+	})
+
+	it('says what is wrong with a decision table that was broken outside specdesk instead of failing (18 §2)', async () => {
+		const workspace = await doorWorkspace()
+		const access = ((await stored(workspace.engine, 'rule', workspace.ids.r2!)).decisionTable as JsonObject).id as string
+		const file = join(workspace.root, `semantic/rules/${workspace.ids.r2!}.json`)
+		const rule = JSON.parse(readFileSync(file, 'utf8')) as { decisionTable: JsonObject }
+		for (const broken of [{ ...rule.decisionTable, inputs: undefined }, { ...rule.decisionTable, inputs: [] }]) {
+			writeFileSync(file, JSON.stringify({ ...rule, decisionTable: broken }))
+			clearDerivedIndexCache()
+			const content = await handoffItemContent(await indexOf(workspace.engine), access)
+			expect(content!.diagnostics.map(item => (item as { level?: string }).level)).toContain('invalid')
+			expect(content).not.toHaveProperty('analysis')
+		}
 	})
 
 	it('goes stale when a pinned digest changes, and names what changed (D281)', async () => {
