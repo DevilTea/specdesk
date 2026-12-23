@@ -60,7 +60,7 @@ function isMap(entry: ExpressionNode | ExpressionListMap): entry is ExpressionLi
 }
 
 /** 欄位範圍的一端寫成和欄位同型別的字面值（時間的範圍本來就是 ISO 8601 的字面值）。 */
-function boundLiteral(type: NumericExpressionType, bound: string): ExpressionNode {
+export function boundLiteral(type: NumericExpressionType, bound: string): ExpressionNode {
 	if (type.type === 'duration' || type.type === 'instant')
 		return { literal: { type: type.type, value: bound } }
 	const value = canonicalDecimal(bound)

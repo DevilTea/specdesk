@@ -46,7 +46,7 @@ import type { HandoffExpansion } from './expansion'
 /** 整份交接的假設說明（18 §2.1「假設說明加上三條」）。 */
 export const HANDOFF_ANALYSIS_ASSUMPTIONS: readonly string[] = Object.freeze([
 	...DECISION_TABLE_ASSUMPTIONS,
-	'A sampled check that found no counterexample is not a proof: it only says the sampled inputs passed.',
+	'A sampled check that found no counterexample is not a proof: it only says the sampled inputs passed. A bounded check covers every input up to the stated number of items in each list, and says nothing about longer lists.',
 	EXAMPLE_VALUES_ASSUMPTION,
 ])
 

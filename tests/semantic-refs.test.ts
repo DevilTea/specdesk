@@ -220,7 +220,7 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		expect(duplicate.diagnostics?.length).toBe(1)
 	})
 
-	it('proves a property over bounded lists and samples it over a list without maxItems (D467 (3), D360)', async () => {
+	it('proves a property over bounded lists and checks it up to a size over a list without maxItems (D467 (3), D360, D496 (2))', async () => {
 		// 性質：每個元件都不大時，沒有大的元件（forall 和 exists 互相否定）；要逐一列舉才證得出，不是值域推得出的。
 		const property = (list: string) => ({ assume: { op: 'forall', list, holds: { op: 'lte', args: [{ field: 'size' }, integer('5')] } }, holds: { op: 'not', args: [{ op: 'exists', list, holds: { op: 'gt', args: [{ field: 'size' }, integer('5')] } }] } })
 		const { engine, ids } = await workspace([
@@ -231,8 +231,29 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		const world = indexWorld(await indexOf(engine))
 		const check = async (rule: string) => (await rulePropertyViews(world, ids[rule]!))[0]!.checks!.find(item => item.claim === 'property')!
 		expect(await check('tmp:bounded')).toMatchObject({ status: 'proved', level: 'proved' })
-		expect(await check('tmp:unbounded')).toMatchObject({ status: 'sampled', level: 'sampled' })
-		expect((await check('tmp:unbounded')).text).toContain('Sampled, not proved (a list it reads has no maxItems, so no proof limit covers it)')
+		const unbounded = await check('tmp:unbounded')
+		expect(unbounded).toMatchObject({ status: 'bounded', level: 'bounded' })
+		expect(unbounded.size).toBeGreaterThan(3)
+		expect(unbounded.text).toContain(`With at most ${unbounded.size} item(s) in each list, the property holds for every valid input that satisfies its assume. Longer lists were not finished. Not proved for longer lists (a list it reads has no maxItems, so no proof limit covers it). Random sampling, which takes mostly short lists, found no counterexample either: the property held on`)
+	})
+
+	it('does not count a size that cannot reach the limit the claim compares with, and says so (D496 (2), logic-extension §1.3)', async () => {
+		// 名額至少 60：查得完的筆數碰不到，不能說查過了。
+		const full = (min: string) => ({ holds: { op: 'any', args: [{ op: 'lte', args: [{ op: 'count', list: 'openWidgets', where: { op: 'gt', args: [{ field: 'size' }, integer('5')] } }, { noun: `seats${min}` }] }, { op: 'gt', args: [{ op: 'count', list: 'openWidgets' }, { noun: `seats${min}` }] }] } })
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:open', data: noun('openWidgets', { type: 'list', fields: [{ key: 'size', type: { type: 'integer', min: '0', max: '9' } }] }) },
+			...['1', '60'].flatMap((min): SemanticOperation[] => [
+				{ op: 'create', kind: 'noun', alias: `tmp:seats${min}`, data: noun(`seats${min}`, { type: 'integer', min, max: '99' }) },
+				{ op: 'create', kind: 'rule', alias: `tmp:full${min}`, data: { parent: 'tmp:f', statement: '名額。', expression: { properties: { fits: full(min) } } } as unknown as JsonObject },
+			]),
+		])
+		const world = indexWorld(await indexOf(engine))
+		const check = async (rule: string) => (await rulePropertyViews(world, ids[rule]!))[0]!.checks!.find(item => item.claim === 'property')!
+		expect(await check('tmp:full1')).toMatchObject({ status: 'bounded', level: 'bounded' })
+		const far = await check('tmp:full60')
+		expect(far).toMatchObject({ status: 'sampled', level: 'sampled', unreached: 'threshold' })
+		expect(far.size).toBeGreaterThan(0)
+		expect(far.text).toMatch(/Inputs with at most \d+ item\(s\) in each list were all checked, but none of them was found to reach one of the limits the claim compares with, so this does not count/u)
 	})
 
 	it('adds the sentence about lists to a proof over its limits only when the claim reads a list', async () => {
@@ -250,7 +271,7 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, proofCases: 1 })
 		const world = indexWorld(await indexOf(engine))
 		const check = async (rule: string) => (await rulePropertyViews(world, ids[rule]!))[0]!.checks!.find(item => item.claim === 'property')!.text
-		expect(await check('tmp:lists')).toContain('Sampled, not proved (the proof went over its limits; with lists, only a few items per list are within them)')
+		expect(await check('tmp:lists')).toContain('(the proof went over its limits; with lists, only a few items per list are within them)')
 		expect(await check('tmp:scalars')).toContain('Sampled, not proved (the proof went over its limits):')
 	})
 })

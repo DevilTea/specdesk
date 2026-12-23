@@ -2739,6 +2739,7 @@
       "strongest": "Strongest level: {level}",
       "byLevel": "Rules with a basis by strongest level: {levels}",
       "byLevelWorkspace": "Whole Workspace: {levels}",
+      "boundedSize": "holds with at most {size} item(s) in each list",
       "levelCount": "{level}: {count}",
       "levelSeparator": " · ",
       "emptyCell": "None",
@@ -2807,6 +2808,7 @@
       "structure": "structurally correct",
       "examples": "examples evaluate consistently",
       "sampled": "sampling passed",
+      "bounded": "holds within a limited size",
       "proved": "proved"
     },
     "mark": {
@@ -2975,9 +2977,14 @@
         "defined": "Evaluation never divides by zero or leaves a declared range",
         "property": "The property holds"
       },
+      "unreached": {
+        "premise": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none was found that satisfies the assumption, so that does not count",
+        "threshold": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none was found that reaches a limit the claim compares with, so that does not count"
+      },
       "status": {
         "proved": "Proved",
         "sampled": "Sampling passed",
+        "bounded": "Holds with at most {size} item(s) in each list; longer lists were not finished",
         "counterexample": "Counterexample found",
         "vacuous": "No input meets the assumption",
         "incomplete": "Not finished"

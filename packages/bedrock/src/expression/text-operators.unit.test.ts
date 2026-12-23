@@ -328,8 +328,11 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 			.toMatchObject({ status: 'incomplete', reason: 'budget', diagnostics: [{ message: 'The proof relates the patterns, letter case or order of at most 100 texts; the nouns it reads have 200' }] })
 		expect(checkExpression(handle, 'p'))
 			.toMatchObject({ status: 'sampled', proof: { reason: 'budget' } })
+		expect(sampleExpression(handle, 'q'))
+			.toMatchObject({ status: 'counterexample' })
+		// 整個範圍寫不出來，限定大小先找到筆數最少的反例。
 		expect(checkExpression(handle, 'q'))
-			.toMatchObject({ status: 'counterexample', found: 'sample' })
+			.toMatchObject({ status: 'counterexample', found: 'proof', inputs: { rows: [{ key: expect.any(String) }] } })
 	})
 
 	it('never proves what an example refutes', () => {
@@ -619,8 +622,10 @@ describe('text longer than a formula declares (D467, D484)', () => {
 			nouns: { ...base, rows: { type: { type: 'list', fields: { t: { type: 'text' } } } } },
 			formulas: { f: { type: { type: 'text', maxLength: 40 }, expression: { op: 'if', condition: { op: 'exists', list: 'rows', holds: compared('eq', { field: 't' }, text('x')) }, then: text('y'), else: noun('note') } } },
 		})
+		expect(sampleExpression(handle, { kind: 'range', formula: 'f' }))
+			.toMatchObject({ status: 'counterexample', inputs: { note: 'a'.repeat(41) } })
 		expect(checkExpression(handle, { kind: 'range', formula: 'f' }))
-			.toMatchObject({ status: 'counterexample', found: 'sample', inputs: { note: 'a'.repeat(41) } })
+			.toMatchObject({ status: 'counterexample', found: 'proof', inputs: { note: 'a'.repeat(41), rows: [] } })
 	})
 
 	it('does not write a text as long as an extreme maxLength', () => {

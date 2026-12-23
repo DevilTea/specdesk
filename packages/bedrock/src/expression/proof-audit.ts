@@ -77,9 +77,12 @@ function refutes(goal: Goal, inputs: ExpressionInputs): boolean {
 		: goal.kind === 'defined' && code !== 'EVALUATION_LIMIT'
 }
 
-/** 證出來的主張過不過得了核對。`encoding` 是證它用的編碼，用區間分析證出來的沒有。 */
-export function auditProof(goal: Goal, encoding?: Encoding): boolean {
+/** 證出來的主張過不過得了核對。`encoding` 是證它用的編碼，用區間分析證出來的沒有；`size` 是限定大小的證明看到幾筆。 */
+export function auditProof(goal: Goal, encoding?: Encoding, size?: number): boolean {
+	// 限定大小的證明只看筆數在範圍裡的輸入；空的 list 一定有，所以不會一組都沒有。
 	const samples = auditInputs(goal.compiled, nounsOf(goal))
+		.filter(inputs => size === undefined || Object.values(inputs)
+			.every(value => !Array.isArray(value) || value.length <= size || value.every(item => typeof item === 'string')))
 	const steps = { left: AUDIT_STEPS }
 	if (samples.some(inputs => spend(steps, () => refutes(goal, inputs)) === true))
 		return false

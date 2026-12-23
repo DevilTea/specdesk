@@ -2739,6 +2739,7 @@
       "strongest": "最強層級：{level}",
       "byLevel": "有依據的規則依最強層級：{levels}",
       "byLevelWorkspace": "整個 Workspace：{levels}",
+      "boundedSize": "每份清單最多 {size} 筆時全部成立",
       "levelCount": "{level} {count} 條",
       "levelSeparator": " · ",
       "emptyCell": "沒有",
@@ -2807,6 +2808,7 @@
       "structure": "結構正確",
       "examples": "例子求值一致",
       "sampled": "抽樣通過",
+      "bounded": "限定大小內全部成立",
       "proved": "證明"
     },
     "mark": {
@@ -2975,9 +2977,14 @@
         "defined": "求值不會除以零，也不會超出宣告的範圍",
         "property": "性質成立"
       },
+      "unreached": {
+        "premise": "抽樣通過；每份清單最多 {size} 筆全部查過，但沒有找到滿足前提的輸入，不算數",
+        "threshold": "抽樣通過；每份清單最多 {size} 筆全部查過，但沒有找到碰得到比較門檻的輸入，不算數"
+      },
       "status": {
         "proved": "證明",
         "sampled": "抽樣通過",
+        "bounded": "每份清單最多 {size} 筆時全部成立；更多筆沒有查完",
         "counterexample": "找到反例",
         "vacuous": "沒有輸入滿足假設條件",
         "incomplete": "沒有檢查完"

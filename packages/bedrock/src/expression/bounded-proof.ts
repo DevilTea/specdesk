@@ -1,0 +1,279 @@
+// 限定大小（D496 (2)、D306 的第五層）：主張證不出來時，只看每份 list 最多 n 筆的輸入，從 0 筆往上一個大小一個大小證明，記下做完的最大筆數。限定的是輸入，不是名詞的 `maxItems`：
+// 數值照舊是整個範圍，操作或第二組輸入多一筆也算在裡面。
+//
+// 「n 筆以內全部成立」可能只是還碰不到要緊的地方，例如名額至少 60 個時，50 筆以內怎樣都不會超收。所以成立之後再問一次：在這個大小裡，前提會不會成立、和 list 有關的每個門檻
+// 碰不碰得到（{@link Threshold}）。有一個碰不到（或沒有確認碰得到），就不能算查到。
+//
+// 已知的限制：門檻一個一個問，合起來才要緊的（每人最多一個權限、合起來要湊滿 60 個）看不出來；捨入只看結果離不離得開 0，兩邊相等之後還要再很多筆才跨過去的（`ceil(n/60) <= 1` 要 61 筆），或同時加了別的數，就看不出來。反過來，被前提擋住的門檻、
+// 兩邊永遠差一截的比較會算成碰不到，那個主張就停在抽樣通過：說得少，不會說錯。
+import type { IntegerBudget } from '../core/linear-integer'
+import type { DeepReadonly, SourcePath } from '../core/types'
+import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { ClaimTarget, ExpressionClaim, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
+import type { NumericExpressionType } from './time'
+import type { ExpressionDefinition, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
+import { compileExpression, getCompiled, handleOf } from './definition'
+import { boundLiteral } from './derive'
+import { evaluateExpression } from './evaluation'
+import { originalInputs } from './own-reads'
+import { askedOwn, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
+import { rangesOf } from './ranges'
+import { formatDuration } from './time'
+
+/** 最多查到幾筆：有些主張每個大小都很快證得出來，要有一個停的地方。 */
+export const MAX_BOUNDED_SIZE = 50
+/** 一個主張最多問幾個門檻；更多時當成沒有確認碰得到。 */
+const MAX_THRESHOLDS = 64
+const HIDDEN = '#reach'
+
+/**
+ * 一個門檻：`near` 是剛好在門檻上（兩邊相等，或嚴格的比較差一格）；`sides` 是門檻的兩邊，兩邊各有輸入就是跨過去了（一箱 6 瓶、上限 100 瓶時，96 之後是 102，永遠不會剛好相等）。
+ */
+interface Threshold {
+	readonly near: ExpressionPredicate
+	readonly sides?: readonly [ExpressionPredicate, ExpressionPredicate]
+}
+
+/**
+ * 每份 list 最多 `size` 筆的合法輸入裡，主張全部成立；更多筆沒有查完。`unreached` 是這個大小碰不到（或沒有確認碰得到）的地方：前提（`premise`）或比較的門檻（`threshold`）；有的時候
+ * 這個結果不能當成查到了。
+ */
+export interface ExpressionBounded {
+	readonly size: number
+	readonly unreached?: 'premise' | 'threshold'
+}
+
+/**
+ * `bounded` 見 {@link ExpressionBounded}；`counterexample` 的反例是筆數最少的；`proved` 是查到的大小已經涵蓋每一份 list 的 `maxItems`；`none` 是連一筆都沒有查完，或主張沒有用到 list。
+ */
+export type ExpressionBoundedResult
+	= | { status: 'proved', method: ExpressionProofMethod }
+		| { status: 'bounded', bounded: ExpressionBounded }
+		| { status: 'counterexample', method: ExpressionProofMethod, inputs: ExpressionInputs }
+		| { status: 'none' }
+
+/** 好幾個問題共用的一份預算。 */
+class Shared {
+	private readonly left: Pick<ExpressionProofLimits, 'maxNodes' | 'maxCases' | 'maxWork'>
+	constructor(private readonly limits: ExpressionProofLimits) {
+		this.left = { maxNodes: limits.maxNodes, maxCases: limits.maxCases, maxWork: limits.maxWork }
+	}
+
+	get now(): ExpressionProofLimits {
+		return { ...this.limits, ...this.left }
+	}
+
+	readonly spend = (used: IntegerBudget): void => {
+		this.left.maxNodes = Math.max(0, this.left.maxNodes - used.nodes)
+		this.left.maxCases = Math.max(0, this.left.maxCases - used.cases)
+		this.left.maxWork = Math.max(0, this.left.maxWork - used.work)
+	}
+}
+
+/**
+ * 從 0 筆往上證明主張，直到用完預算；所有的大小共用一份 `limits`，門檻碰不碰得到另外一份。給 `proveExpression` 證不出來的主張用。同樣的定義、主張和預算一定得到同樣的結果。
+ */
+export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionBoundedResult {
+	const limits = readProofLimits(options.limits)
+	const own = askedOwn(handle, claim)
+	if (own) {
+		const result = proveWithinSize(own.handle, own.claim, options)
+		return result.status === 'counterexample' ? { ...result, inputs: originalInputs(result.inputs) } : result
+	}
+	const compiled = getCompiled(handle)
+	const claimed = compiled && readClaim(compiled, claim)
+	if (!compiled || !claimed || 'code' in claimed)
+		return { status: 'none' }
+	const largest = Math.max(-1, ...claimNouns(compiled, claimed)
+		.flatMap((name) => {
+			const { type } = compiled.definition.nouns[name]!
+			return type.type === 'list' ? [type.maxItems ?? Number.POSITIVE_INFINITY] : []
+		}))
+	if (largest < 0)
+		return { status: 'none' }
+	const goals = goalsOf(compiled, claimed)
+	const budget = new Shared(limits)
+	let done = 0
+	for (let size = 0; size <= Math.min(largest, MAX_BOUNDED_SIZE); size++) {
+		const open = goals.map(goal => () => proveGoal(handle, compiled, claimed, goal, budget.now, size, budget.spend))
+			.reduce<ReturnType<typeof proveGoal> | undefined>((found, ask) => {
+				if (found)
+					return found
+				const result = ask()
+				return result.status === 'proved' ? undefined : result
+			}, undefined)
+		if (open?.status === 'counterexample')
+			return open
+		if (open)
+			break
+		if (size === largest)
+			return { status: 'proved', method: 'linear' }
+		done = size
+	}
+	if (done === 0)
+		return { status: 'none' }
+	const unreached = missed(compiled, claimed, goals, done, limits)
+	return { status: 'bounded', bounded: { size: done, ...(unreached ? { unreached } : {}) } }
+}
+
+/** 這個大小碰不到的地方；都碰得到時是 undefined。 */
+function missed(compiled: CompiledExpression, claimed: ClaimTarget, goals: readonly Goal[], size: number, limits: ExpressionProofLimits): ExpressionBounded['unreached'] {
+	const budget = new Shared(limits)
+	// 前提：性質問走不走得到 `holds`，其他的問 `assume` 會不會成立。
+	const premise = claimed.property === undefined
+		? claimed.assume === undefined ? undefined : goalOf(compiled, { kind: 'never', predicate: claimed.assume })
+		: goalOf(compiled, { kind: 'vacuous', property: claimed.property })
+	if (premise && !reached(premise, size, budget))
+		return 'premise'
+	for (const goal of goals) {
+		const asked = thresholdsOf(goal)
+		if (asked.length > MAX_THRESHOLDS)
+			return 'threshold'
+		for (const threshold of asked) {
+			const near = withPredicate(goal, threshold.near)
+			const sides = threshold.sides?.map(side => withPredicate(goal, side)) ?? []
+			// 區間分析說怎樣都碰不到、也只會在一邊的，不是這個大小的問題。
+			if (near && excluded(near) && (sides.length === 0 || sides.some(side => side && excluded(side))))
+				continue
+			const touched = (near && reached(near, size, budget)) || (sides.length > 0 && sides.every(side => side && reached(side, size, budget)))
+			if (!touched)
+				return 'threshold'
+		}
+	}
+	return undefined
+}
+
+/** 區間分析（不管幾筆）說這個 Predicate 不會成立。 */
+function excluded(goal: Goal): boolean {
+	return !rangesOf(goal.compiled, 'refined').predicates.get(HIDDEN)!.range.mayBeTrue
+}
+
+/** 有沒有這個大小的輸入讓 `goal` 的 Predicate 成立（`goal` 說它不會成立）；找到的輸入用求值器確認。 */
+function reached(goal: Goal, size: number, budget: Shared): boolean {
+	const solved = solveGoal(goal, budget.now, size, budget.spend)
+	if (solved.status !== 'candidate')
+		return false
+	const predicates = [goal.predicate!, ...goal.assume]
+	const nouns = [...new Set([
+		...predicates.flatMap(name => goal.compiled.dependencies.predicates[name]!.transitiveNouns),
+		...goal.require.flatMap(name => goal.compiled.dependencies.formulas[name]!.transitiveNouns),
+	])].sort()
+	const result = evaluateExpression(handleOf(goal.compiled), completed(goal.compiled, nouns, solved.inputs), { formulas: goal.require, predicates })
+	return result.success
+		&& predicates.every((name) => {
+			const item = result.predicates[name]!
+			return item.status === 'value' && item.value
+		})
+		&& goal.require.every(name => result.formulas[name]!.status === 'value')
+}
+
+/** 同一個問題，改問這個 Predicate 會不會成立；寫不成合法的 Predicate 時是 undefined（當成沒有確認）。 */
+function withPredicate(goal: Goal, asked: ExpressionPredicate): Goal | undefined {
+	const { nouns, formulas, predicates } = goal.compiled.definition as ExpressionDefinition
+	const compiled = compileExpression({ nouns, ...(formulas ? { formulas } : {}), predicates: { ...predicates, [HIDDEN]: { predicate: asked } } }, goal.compiled.limits, true)
+	if (!('order' in compiled))
+		return undefined
+	const { formula: _, ...rest } = goal
+	return { ...rest, compiled, kind: 'never', predicate: HIDDEN }
+}
+
+/**
+ * 主張和它的前提用到的公式、Predicate 裡，和 list 有關的門檻。逐筆比的只有讀到清單的值時才算（例如 `forall` 裡比每間教室的容量和報名人數），這時問的是有沒有一筆碰得到；
+ * 只讀欄位和純量的和筆數無關，不列。
+ */
+function thresholdsOf(goal: Goal): readonly Threshold[] {
+	const { compiled } = goal
+	const { definition, dependencies } = compiled
+	const used = { formulas: new Set<string>(), predicates: new Set<string>() }
+	const use = (kind: 'formulas' | 'predicates', name: string): void => {
+		used[kind].add(name)
+		dependencies[kind][name]!.transitiveFormulas.forEach(item => used.formulas.add(item))
+		dependencies[kind][name]!.transitivePredicates.forEach(item => used.predicates.add(item))
+	}
+	if (goal.formula !== undefined)
+		use('formulas', goal.formula)
+	for (const name of [...(goal.predicate === undefined ? [] : [goal.predicate]), ...goal.assume])
+		use('predicates', name)
+	goal.require.forEach(name => use('formulas', name))
+	const isList = (name: string): boolean => definition.nouns[name]!.type.type === 'list'
+	const readsList = (value: unknown): boolean => {
+		if (typeof value !== 'object' || value === null)
+			return false
+		const { list, formula, predicate } = value as Record<string, unknown>
+		return typeof list === 'string'
+			|| (typeof formula === 'string' && dependencies.formulas[formula]!.transitiveNouns.some(isList))
+			|| (typeof predicate === 'string' && dependencies.predicates[predicate]!.transitiveNouns.some(isList))
+			|| Object.values(value)
+				.some(readsList)
+	}
+	const found = new Map<string, Threshold>()
+	const sites = new Map(compiled.comparisons.map(site => [JSON.stringify(site.path), site]))
+	/** 兩邊相等、一邊大、另一邊大。 */
+	const between = (left: ExpressionNode, right: ExpressionNode, near: ExpressionPredicate = { op: 'eq', args: [left, right] }): Threshold =>
+		({ near, sides: [{ op: 'lt', args: [left, right] }, { op: 'gt', args: [left, right] }] })
+	/** 位置在 `path` 的比較的門檻；不是數值的比較時是空的。 */
+	const compared = (value: unknown, path: SourcePath): readonly Threshold[] => {
+		const { op, args } = value as { op?: unknown, args: readonly [ExpressionNode, ExpressionNode | readonly ExpressionNode[]] }
+		const key = JSON.stringify(path)
+		if (op === 'in')
+			return compiled.sides.has(key) ? (args[1] as readonly ExpressionNode[]).map(item => between(args[0], item)) : []
+		const site = sites.get(key)
+		if (!site || site.operand !== 'number')
+			return []
+		const [left, right] = args as readonly [ExpressionNode, ExpressionNode]
+		// 嚴格的比較和「不等於」成立的時候兩邊本來就不會相等，差一格就是碰到門檻。
+		if (site.operator === 'eq' || site.operator === 'lte' || site.operator === 'gte')
+			return [between(left, right)]
+		const step = site.scale! === 0 ? '1' : `0.${'0'.repeat(site.scale! - 1)}1`
+		const { currency, unit } = compiled.dimensions.get(key)!
+		const apart = (difference: string): ExpressionPredicate => ({ op: 'eq', args: [{ op: 'sub', args: [left, right] }, { literal: site.time
+			? { type: 'duration', value: formatDuration(difference) }
+			: { ...(currency === undefined ? { type: difference.includes('.') ? 'decimal' : 'integer' } : { type: 'money', currency }), value: difference, ...(unit === undefined ? {} : { unit }) } as ExpressionLiteral }] })
+		return [between(left, right, { op: 'any', args: [{ op: 'eq', args: [left, right] }, apart(step), apart(`-${step}`)] })]
+	}
+	const walk = (value: unknown, path: SourcePath, list?: string): void => {
+		if (typeof value !== 'object' || value === null)
+			return
+		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, rounding?: unknown }
+		const here = [...compared(value, path)]
+		// `min`、`max` 換成另一個運算元的地方也是門檻，例如 `min(報名人數, 名額)`。
+		if (node.op === 'min' || node.op === 'max') {
+			node.args!.forEach((left, index) => node.args!.slice(index + 1)
+				.forEach(right => here.push(between(left, right))))
+		}
+		// 捨入（和除法、乘法帶的捨入）：結果一直是 0 時，還沒看到它跳一格。
+		if (node.rounding !== undefined)
+			here.push({ near: { op: 'neq', args: [value as ExpressionNode, { op: 'sub', args: [value as ExpressionNode, value as ExpressionNode] }] } })
+		for (const threshold of here) {
+			if (!readsList(threshold.near))
+				continue
+			const some = (holds: ExpressionPredicate): ExpressionPredicate => list === undefined ? holds : { op: 'exists', list, holds }
+			const asked: Threshold = { near: some(threshold.near), ...(threshold.sides ? { sides: [some(threshold.sides[0]), some(threshold.sides[1])] } : {}) }
+			found.set(JSON.stringify(asked), asked)
+		}
+		for (const [key, item] of Object.entries(value))
+			walk(item, [...path, Array.isArray(value) ? Number(key) : key], typeof node.list === 'string' ? node.list : list)
+	}
+	const add = (threshold: Threshold): void => {
+		if (readsList(threshold.near))
+			found.set(JSON.stringify(threshold), threshold)
+	}
+	for (const name of [...used.formulas].sort()) {
+		const { type, expression } = definition.formulas![name]!
+		walk(expression, ['formulas', name, 'expression'])
+		// 公式宣告的範圍：「在範圍裡」問的是它自己的，「求值不失敗」還有它用到的每一個。
+		if (goal.kind === 'defined' || (goal.kind === 'range' && name === goal.formula)) {
+			boundsOf(type as DeepReadonly<ExpressionScalarType>)
+				.forEach(bound => add({ near: { op: 'eq', args: [{ formula: name }, bound] } }))
+		}
+	}
+	for (const name of [...used.predicates].sort())
+		walk(definition.predicates![name]!.predicate, ['predicates', name, 'predicate'])
+	return [...found.values()]
+}
+
+/** 型別寫了的上下界。 */
+function boundsOf(type: DeepReadonly<ExpressionScalarType>): readonly ExpressionNode[] {
+	const { min, max } = type as { min?: string, max?: string }
+	return [min, max].flatMap(bound => bound === undefined ? [] : [boundLiteral(type as NumericExpressionType, bound)])
+}

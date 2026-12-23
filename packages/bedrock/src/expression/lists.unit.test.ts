@@ -425,7 +425,7 @@ describe('proofs and samples', () => {
 
 	it('reports an unbounded list and samples with integrity-respecting inputs', () => {
 		const handle = define({ nouns: nouns(), predicates: { p: { predicate: { op: 'forall', list: 'widgets', holds: { op: 'gte', args: [{ op: 'add', args: [field('view', 'app', 'budget'), field('size')] }, field('size')] } } } } })
-		const checked = checkExpression(handle, { kind: 'always', predicate: 'p' }, { samples: 60 })
+		const checked = checkExpression(handle, { kind: 'always', predicate: 'p' }, { samples: 60, limits: { maxWork: 100_000 } })
 		expect(checked)
 			.toMatchObject({ status: 'sampled', proof: { reason: 'unbounded-list' } })
 		const counts = (checked as { counts: { checked: number, limited: number } }).counts
