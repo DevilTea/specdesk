@@ -142,6 +142,63 @@ describe('the condition for having an answer (1)', () => {
 		for (const key of Object.keys(PREDICATES)) expect([...seen.get(key)!].sort(), key).toEqual(always.includes(key) ? [true] : [false, true])
 		for (const key of always) expect(definedSource(world, { predicate: byKey[key]! }), key).toBe(TRUE)
 	}, 60_000)
+
+	it('agrees with the evaluator over records too (D498 (3))', async () => {
+		const at = (...follow: string[]) => ({ noun: 'box', follow })
+		const of = (key: string, ...follow: string[]) => ({ formula: key, follow })
+		const box = { type: 'record', optional: true, fields: [{ key: 'size', type: small() }, { key: 'in', type: { type: 'record', optional: true, fields: [{ key: 'x', type: small() }, { key: 'y', type: small({ optional: true }) }] } }] }
+		const tight = { type: 'record', fields: [{ key: 'low', type: small({ max: '1' }) }, { key: 'deep', type: { type: 'record', fields: [{ key: 'z', type: small({ max: '1' }) }] } }] }
+		const formulas = {
+			same: { type: { noun: 'box' }, expression: { noun: 'box' } },
+			built: { type: { noun: 'box' }, expression: { record: { size: int(1), in: { record: { x: at('in', 'x') } } } } },
+			tight: { type: tight, expression: { record: { low: n('b'), deep: { record: { z: int(1) } } } } },
+			tightDeep: { type: tight, expression: { record: { low: int(0), deep: { record: { z: n('b') } } } } },
+			chosen: { type: tight, expression: when(op('gt', n('b'), int(1)), { record: { low: int(1), deep: { record: { z: int(0) } } } }, { record: { low: n('b'), deep: { record: { z: n('b') } } } }) },
+			partly: { type: { noun: 'box' }, expression: when(op('gt', n('b'), int(1)), ABSENT, { record: { size: n('b') } }) },
+		}
+		const predicates: Readonly<Record<string, unknown>> = {
+			whole: given(n('box')),
+			size: op('gt', at('size'), int(0)),
+			inner: given(at('in')),
+			innerField: op('gte', at('in', 'x'), int(1)),
+			innerOptional: op('gte', at('in', 'y'), int(1)),
+			askedInner: op('all', given(n('box')), given(at('in')), op('gte', at('in', 'x'), int(1))),
+			throughFormula: op('gt', of('same', 'size'), int(0)),
+			builtField: op('gt', of('built', 'size'), int(0)),
+			tightField: op('gte', of('tight', 'deep', 'z'), int(0)),
+			tightDeepField: op('gte', of('tightDeep', 'low'), int(0)),
+			chosenField: op('gte', of('chosen', 'low'), int(0)),
+			partlyField: op('gte', of('partly', 'size'), int(0)),
+			equalFields: op('eq', n('box'), { record: { size: int(1), in: { record: { x: at('in', 'x') } } } }),
+		}
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases: ids } = await write(engine, [noun('b', small()), noun('box', box), FEATURE, rule('tmp:r', { expression: { formulas, predicates: Object.fromEntries(Object.entries(predicates).map(([key, predicate]) => [key, { predicate }])) } })])
+		expect((await validate(engine)).filter(item => item.level === 'error')).toEqual([])
+		const world = indexWorld(await indexOf(engine))
+		const { fields } = world.noun(ids['tmp:box']!)!.type as unknown as { fields: { id: string; key: string; type: { fields?: { id: string; key: string }[] } }[] }
+		const name = (key: string, inside = fields as readonly { id: string; key: string }[]) => lifecycleCompiledName(inside.find(item => item.key === key)!.id)
+		const inner = fields[1]!.type.fields!
+		const boxes = [null, ...['0', '1'].flatMap(size => [{ [name('size')]: size }, ...['0', '1'].flatMap(x => [{}, { [name('y', inner)]: '1' }].map(y => ({ [name('size')]: size, [name('in')]: { [name('x', inner)]: x, ...y } })))])]
+		const always = ['whole', 'askedInner', 'chosenField']
+		for (const { id, element } of world.definitionsOf(ids['tmp:r']!).filter(item => item.kind === 'predicate')) {
+			const key = element.predicate!.key
+			const condition = definedSource(world, { predicate: id })
+			const references: ExpressionReference[] = []
+			walkPredicate(condition, '', { definition: '', references })
+			const compiled = compileDefinitions(world, closureOf(world, [id], references), undefined, { predicates: { condition } })
+			if (!compiled.result.valid) throw new Error(`${key} ${JSON.stringify(compiled.result.diagnostics)}`)
+			const seen = new Set<boolean>()
+			for (const value of boxes) for (const b of ['0', '1', '2']) {
+				const inputs = Object.fromEntries([[ids['tmp:b']!, b] as const, [ids['tmp:box']!, value] as const].map(([noun_, item]) => [lifecycleCompiledName(noun_), item] as const).filter(([noun_]) => Object.hasOwn(compiled.definition.nouns, noun_)))
+				const result = evaluateExpression(compiled.result.data, inputs, { formulas: [], predicates: [lifecycleCompiledName(id), 'condition'] })
+				if (!result.success) throw new Error(`${key} ${JSON.stringify([inputs, result.diagnostics])}`)
+				const answered = result.predicates[lifecycleCompiledName(id)]!.status === 'value'
+				expect(result.predicates.condition, `${key} ${JSON.stringify(inputs)}`).toEqual({ status: 'value', value: answered })
+				seen.add(answered)
+			}
+			expect([...seen].sort(), key).toEqual(always.includes(key) ? [true] : [false, true])
+		}
+	}, 60_000)
 })
 
 describe('premises that have no answer for some inputs (2, 3)', () => {
