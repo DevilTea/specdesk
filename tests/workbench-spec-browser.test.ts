@@ -97,6 +97,12 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ title: '沒帶', source: 'requirement', values: { voucher: null }, expect: { 'voucherLevel.level': 'none' } },
 		{ title: '有帶', source: 'requirement', values: { voucher: '30' }, expect: { 'voucherLevel.level': 'some' } },
 	] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:receipt', data: { key: 'receipt', title: '收據', definition: '登記之後給訪客的收據。', type: { type: 'record', fields: [{ key: 'deposit', title: '押金', type: { noun: 'deposit' } }, { key: 'refund', title: '退費', type: { type: 'record', optional: true, fields: [{ key: 'amount', title: '金額', type: { noun: 'deposit' } }, { key: 'voucher', type: { noun: 'voucher' } }] } }] } } },
+	rule('tmp:receiptRule', feature, '有退費才要簽名。', { expression: { predicates: { signs: { title: '要簽名', predicate: { op: 'isPresent', args: [{ noun: 'receipt', follow: ['refund'] }] } } } } }),
+	{ op: 'create', kind: 'scenario', alias: 'tmp:receipts', data: { title: '有沒有退費', given: ['收據是 {{value:receipt}}'], when: ['訪客離開'], then: ['看要不要簽名'], demonstrates: ['tmp:receiptRule'], examples: { inputs: ['receipt'], expects: ['signs'], rows: [
+		{ title: '沒有退費', source: 'requirement', values: { receipt: { deposit: '100' } }, expect: { signs: false } },
+		{ title: '有退費', source: 'requirement', values: { receipt: { deposit: '600', refund: { amount: '600' } } }, expect: { signs: true } },
+	] } } },
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
 ]
 
@@ -792,7 +798,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await deposit.locator('[data-spec-noun-type]').innerText()).toContain('Currency')
 			expect(await deposit.locator('[data-spec-noun-setting]').count()).toBe(2)
 			expect(await deposit.locator('[data-spec-noun-values]').count()).toBe(0)
-			expect(await attributes(page, '[data-spec-noun-referenced] [data-spec-noun-reference]', 'data-spec-noun-reference')).toEqual([ids.fee, ids.fees])
+			expect(await attributes(page, '[data-spec-noun-referenced] [data-spec-noun-reference]', 'data-spec-noun-reference')).toEqual([ids.receipt, ids.fee, ids.fees])
+			expect(await deposit.locator(`[data-spec-noun-reference="${ids.receipt}"]`).innerText()).toContain('type of a noun’s field')
 			expect(await deposit.locator(`[data-spec-noun-reference="${ids.fee}"]`).innerText()).toContain('formula or Predicate')
 
 			// 文字的樣式（D497）：寫成一句話，附工具產生的符合和不符合的例子；名詞和用 `matches` 的 Predicate 都有。
@@ -933,6 +940,33 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const example = reading.locator('[data-spec-reading-rule-example] [data-spec-rule-example]')
 			await example.waitFor({ timeout: 15_000 })
 			expect((await example.locator('[data-spec-rule-example-when]').innerText()).replace(/\s+/gu, ' ')).toContain('has no value')
+			await reading.locator('[data-spec-mode="author"]').click()
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+	it('shows a record: every field with its whole path and the noun it borrows, and records in example rows (D498 (3))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const noun = await openNode(page, ids.receipt!, 'fees')
+			const fields = noun.locator('[data-spec-noun-fields]')
+			await fields.waitFor({ timeout: 15_000 })
+			const text = (await fields.innerText()).replace(/\s+/gu, ' ')
+			for (const part of ['refund.amount', 'refund.voucher', '= 押金', '= 折抵金額']) expect(text).toContain(part)
+			expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-7/u)
+			// 自己可以不給的（退費），和沿用的名詞可以不給的（折抵金額）。
+			expect(await texts(page, '[data-spec-noun-field-optional]')).toEqual(['may be left out', 'may be left out'])
+
+			const scenario = await openNode(page, ids.receipts!, 'fees')
+			await scenario.locator('[data-spec-examples-row]').first().waitFor({ timeout: 15_000 })
+			const rows = await texts(page, '[data-spec-examples-row]')
+			expect(rows[0]).not.toContain('refund')
+			expect(rows[1]).toContain('refund')
+			expect(rows.join()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-7/u)
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent', 'consistent'])
+			await scenario.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			await scenario.locator('[data-spec-step-filled]').first().waitFor({ timeout: 15_000 })
+			const reading = await openNode(page, ids.receiptRule!, 'fees')
+			await reading.locator('[data-spec-reading-rule-example]').first().waitFor({ timeout: 15_000 })
 			await reading.locator('[data-spec-mode="author"]').click()
 		}
 		finally { await close(context, page) }

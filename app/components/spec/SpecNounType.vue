@@ -18,9 +18,11 @@ const props = defineProps<{
 	noun?: SemanticNodeSourceView['noun']
 	referencedBy?: SemanticNodeSourceView['referencedBy']
 	linkTo: (id: string) => RouteLocationRaw
+	/** 欄位沿用的名詞的名稱（型別裡是 ID）；查不到時照寫 ID。 */
+	nounName?: (id: string) => string | undefined
 }>()
 const { t, te } = useI18n()
-const layout = computed(() => nounTypeLayout(props.type, props.noun?.jsonSchema))
+const layout = computed(() => nounTypeLayout(props.type, props.noun?.jsonSchema, props.nounName))
 const elements = computed(() => nounElementNames(layout.value))
 const schema = computed(() => props.noun?.jsonSchema === undefined ? '' : JSON.stringify(props.noun.jsonSchema, null, 2))
 const usedIn = (relation: string): string => {

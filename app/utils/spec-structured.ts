@@ -181,11 +181,12 @@ export type NounTypeLayout = Readonly<{
 
 /**
  * 一個欄位的型別寫成一行字：種類，加上幣別或單位，加上範圍（`[0, 100]`、`≥ 1`）。ref（D467）加上指到的 list 名詞：`listKey` 是它的 key，
- * 沒有時寫 key 檢視裡的 ID。沿用另一個名詞的型別（`{ noun }`，D498 (3)）時寫那個名詞的名稱。
+ * 沒有時寫 key 檢視裡的 ID。沿用另一個名詞的型別（`{ noun }`，D498 (3)）時寫那個名詞的名稱：key 檢視裡是 ID，名稱由 `nounName` 查，查不到時寫 ID。
  */
-export function scalarTypeText(type: unknown, listKey?: string): string {
+export function scalarTypeText(type: unknown, listKey?: string, nounName?: (id: string) => string | undefined): string {
 	if (!isJson(type)) return ''
-	if (type.type === undefined && text(type.noun)) return `= ${text(type.noun)}`
+	const borrowed = type.type === undefined ? text(type.noun) : undefined
+	if (borrowed) return `= ${nounName?.(borrowed) ?? borrowed}`
 	const parts = [text(type.type) ?? '']
 	const list = type.type === 'ref' ? listKey ?? text(type.list) : undefined
 	if (list) parts.push(`→ ${list}`)
@@ -202,9 +203,9 @@ export function scalarTypeText(type: unknown, listKey?: string): string {
 
 /**
  * 名詞的型別（key 檢視的 `data.type`）排成畫面要的樣子：種類、設定、清單和 `record` 的欄位、enum 的值。`record` 裡面的欄位接在它後面，`key` 寫完整的路徑（`body.code`，和提醒的寫法相同；D498 (3)）。沒有型別或格式不對時回傳 undefined。`jsonSchema` 是
- * 由名詞產生的 JSON Schema（讀取的 `noun.jsonSchema`）：ref 欄位從它的 `x-bedrock-ref` 拿到指到的 list 名詞的 key（D467），沒有時寫 ID。
+ * 由名詞產生的 JSON Schema（讀取的 `noun.jsonSchema`）：ref 欄位從它的 `x-bedrock-ref` 拿到指到的 list 名詞的 key（D467），沒有時寫 ID。`nounName` 見 {@link scalarTypeText}。
  */
-export function nounTypeLayout(type: unknown, jsonSchema?: unknown): NounTypeLayout | undefined {
+export function nounTypeLayout(type: unknown, jsonSchema?: unknown, nounName?: (id: string) => string | undefined): NounTypeLayout | undefined {
 	if (!isJson(type) || typeof type.type !== 'string') return undefined
 	const settings = Object.entries(type).filter(([name]) => !['type', 'fields', 'values', 'unit', 'optional'].includes(name)).map(([name, value]) => ({ name, value: transportValueText(value) }))
 	if (isJson(type.unit)) settings.push({ name: 'unit', value: Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·') })
@@ -214,7 +215,7 @@ export function nounTypeLayout(type: unknown, jsonSchema?: unknown): NounTypeLay
 		const id = text(field.id) ?? `${place}${String(index)}`
 		// 沿用的名詞可以不給時欄位也可以不給：型別裡看不出來，看由名詞產生的 JSON Schema 有沒有要求它。
 		const borrowed = isJson(field.type) && field.type.type === undefined && schemaRequires(jsonSchema, path) === false
-		const shown = { id, key: path.join('.'), ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type, refListKey(jsonSchema, path)), ...(borrowed || (isJson(field.type) && field.type.optional === true) ? { optional: true as const } : {}) }
+		const shown = { id, key: path.join('.'), ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type, refListKey(jsonSchema, path), nounName), ...(borrowed || (isJson(field.type) && field.type.optional === true) ? { optional: true as const } : {}) }
 		return [shown, ...(isJson(field.type) && field.type.type === 'record' ? fieldsOf(field.type, path, `${id}.`) : [])]
 	})
 	const fields = fieldsOf(type, [], '')
