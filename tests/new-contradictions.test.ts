@@ -388,6 +388,20 @@ describe('what a merge blocks and what validate marks (D472, D505)', () => {
 		expect(await round()).toEqual({ contradictions: ['formula.result_out_of_range'], open: [] })
 	})
 
+	it('does not wait forever when neither the replay nor the target branch has a result: it counts as new (D499)', async () => {
+		const both = await sides([rule('tmp:r', formula('13', plus('4')))], [rewrite('13', '5')])
+		// 凡是讀到目標分支那個公式的都讓 worker 死掉；只靠 merge 自己要的主張，也要走得到結論。
+		holdClaims({ open: true, dies: reads('"value":"4"') })
+		const rounds: MergeValidation[] = []
+		for (let round = 0; round < 6; round++) {
+			const checked = await checkMergeIndexes(both)
+			rounds.push(checked)
+			await claimsSettled(await requestClaims('merge', checked.open, { retry: true }), new Promise(() => {}))
+		}
+		expect(codes(rounds.at(-1)!.contradictions)).toEqual(['formula.result_out_of_range'])
+		expect(rounds.at(-1)!.open).toEqual([])
+	})
+
 	it('blocks a new contradiction only sampling finds, like a proved one, and not one that was there', async () => {
 		// 立方：證明層證不出，靠抽樣找到（`found` 是 `sample`）。
 		const cube = (limit: string) => formula(limit, op('mul', op('mul', COUNT, COUNT), op('mul', TOTAL, op('add', COUNT, TOTAL))))

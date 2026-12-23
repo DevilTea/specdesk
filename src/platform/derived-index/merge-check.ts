@@ -79,13 +79,15 @@ export async function checkMergeIndexes({ result, base }: MergeIndexes): Promise
 		const origin = origins[position]
 		return origin === 'new' || (origin === 'unknown' && !unsettled(item)) || (origin === 'unavailable' && deadToo(item))
 	})
+	// 重放沒有結果時也要目標分支自己的主張：它也算不出來，才知道不用再等重放。
+	const stuck = fresh.filter((_, position) => origins[position] === 'unavailable')
 	const awaited = new Set(fresh.flatMap((item, position) => origins[position] === 'pending' || (origins[position] === 'unavailable' && !deadToo(item)) ? [placeOf(item, resultPath)] : []))
 	const waitingFor = (item: ValidationDiagnostic) => item.sampling ? waiting.get(placeOf(item, resultPath)) : undefined
 	return {
 		diagnostics: [...found, ...vanishedNodes(base, result)],
 		contradictions: caused.filter(item => !waitingFor(item)),
 		result,
-		open: [...open, ...replays.open.filter(item => awaited.has(placeOf(item, resultPath))), ...new Set(caused.flatMap(item => waitingFor(item) ?? []))],
+		open: [...open, ...replays.open.filter(item => awaited.has(placeOf(item, resultPath))), ...new Set([...caused, ...stuck].flatMap(item => waitingFor(item) ?? []))],
 	}
 }
 
