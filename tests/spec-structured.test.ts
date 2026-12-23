@@ -145,6 +145,26 @@ describe('noun type layout (P1-26, 11 §2)', () => {
 		expect(nounElementNames(undefined).size).toBe(0)
 	})
 
+	it('lists the fields inside records with their whole path (D498 (3))', () => {
+		const integer = { type: 'integer', min: '100', max: '599' }
+		const body = { type: 'record', optional: true, fields: [{ id: 'f3', key: 'code', type: { type: 'text' } }, { id: 'f4', key: 'price', title: '金額', type: { noun: 'price' } }] }
+		const type = { type: 'record', fields: [{ id: 'f1', key: 'status', type: integer }, { id: 'f2', key: 'body', type: body }] }
+		const layout = nounTypeLayout(type)!
+		expect(layout.fields).toEqual([
+			{ id: 'f1', key: 'status', type: 'integer [100, 599]' },
+			{ id: 'f2', key: 'body', type: 'record', optional: true },
+			{ id: 'f3', key: 'body.code', type: 'text' },
+			{ id: 'f4', key: 'body.price', title: '金額', type: '= price' },
+		])
+		expect(nounElementNames(layout).get('f4')).toBe('body.price')
+		// 沿用的名詞可以不給：型別只寫名稱，從產生的 JSON Schema 看得出來；整筆可以不給的名詞也一樣。
+		const schema = { type: 'object', required: ['status'], properties: { status: {}, body: { required: ['code'], properties: { code: {}, price: {} } } } }
+		for (const shown of [schema, { anyOf: [schema, { type: 'null' }] }]) expect(nounTypeLayout(type, shown)!.fields.map(field => field.optional ?? false)).toEqual([false, true, false, true])
+		// 清單每一筆裡的 `record` 裡的 ref。
+		const rows = { type: 'list', fields: [{ id: 'f1', key: 'place', type: { type: 'record', fields: [{ id: 'f2', key: 'view', type: { type: 'ref', list: 'n-views' } }] } }] }
+		expect(nounTypeLayout(rows, { items: { properties: { place: { properties: { view: { 'x-bedrock-ref': 'views' } } } } } })!.fields.map(field => [field.key, field.type])).toEqual([['place', 'record'], ['place.view', 'ref → views']])
+	})
+
 	it('writes the identity of a list as its field key and a ref field with its list (D467)', () => {
 		const widgets = nounTypeLayout({ type: 'list', identity: 'f1', fields: [{ id: 'f1', key: 'code', type: { type: 'text' } }, { id: 'f2', key: 'view', type: { type: 'ref', list: 'n-views' } }] })!
 		expect(widgets.settings).toEqual([{ name: 'identity', value: 'code' }])

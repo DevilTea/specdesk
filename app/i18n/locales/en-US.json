@@ -2974,6 +2974,7 @@
       "unit": "Unit",
       "values": "Values",
       "fields": "Fields of each item",
+      "recordFields": "Fields",
       "jsonSchema": "JSON Schema",
       "given": "Given",
       "optional": "may be left out",
