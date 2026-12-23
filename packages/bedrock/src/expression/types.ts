@@ -364,8 +364,8 @@ export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosti
 	absent?: ExpressionAbsentSource
 }
 
-/** 沒有值的來源（D498 (1)）：沒有給的名詞、list 的欄位，或自己寫了 `{ absent: true }` 的公式；`follow` 是 `record` 裡面的哪一個欄位（D498 (3)）。 */
-export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: ExpressionListSource, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] }
+/** 沒有值的來源（D498 (1)）：沒有給的名詞、list 的欄位，或自己寫了 `{ absent: true }` 的公式；`follow` 是 `record` 裡面的哪一個欄位（D498 (3)）。清單在一筆裡面時，`list.noun` 是最外面的名詞、`list.follow` 一路走到那份清單。 */
+export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: string | { noun: string, follow: readonly string[] }, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] }
 
 /**
  * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601
