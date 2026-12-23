@@ -43,7 +43,7 @@ const KNOWN_MENTIONS: Readonly<Record<string, number>> = {
 describe('format version and wire format document', () => {
 	it('exports the format version that the wire format document describes (D366)', () => {
 		expect(expression.EXPRESSION_FORMAT_VERSION)
-			.toBe(6)
+			.toBe(7)
 		expect(read('docs/expression/wire-format.md'))
 			.toContain(`**格式版本 ${expression.EXPRESSION_FORMAT_VERSION}**（\`EXPRESSION_FORMAT_VERSION\`）`)
 		expect(read('docs/expression/README.md'))

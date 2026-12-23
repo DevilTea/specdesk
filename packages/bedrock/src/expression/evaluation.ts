@@ -293,12 +293,9 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		return notLowered()
 	switch (node.op) {
 		case 'checked': {
-			for (const [index, { when, absent: source }] of (node.given ?? []).entries()) {
-				if (!evaluatePredicate(when, [...path, 'given', index, 'when'], state, item))
-					throw absent(path, { kind: 'absent', ...(source ? { from: source } : {}) })
-			}
 			// 一筆 `record` 的每個欄位，和清單的每一筆同一條規則。
-			eachItem(node.formulas ?? [], name => formulaValue(name, runOf(node, state)))
+			eachItem([...(node.evaluated ?? []).entries()], ([index, value]) => evaluateNode(value, [...path, 'evaluated', index], state, item))
+			node.needs?.forEach((value, index) => operand(value, [...path, 'needs', index], state, item))
 			const value = evaluateNode(node.arg, [...path, 'arg'], state, item)
 			if (node.required && value.kind === 'absent')
 				throw absent(path, value)

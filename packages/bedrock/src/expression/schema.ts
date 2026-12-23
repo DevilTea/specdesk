@@ -3,9 +3,10 @@
 // 擋下格點之間和範圍外的值；帶單位的數值另外加 `x-bedrock-unit` 標註，值是正規的單位字串（D359、D367）。
 // duration、instant 是 ISO 8601 的字串（D465）：pattern 只寫文法和 duration 的小數位數，範圍寫在 `x-bedrock-min`、`x-bedrock-max`
 // 標註（ISO 8601 的寫法），標準的驗證器不檢查範圍，`description` 寫明這一點（D484 (6)）。text 是一行文字（`maxLength`、`pattern`），集合是不重複的 enum 值的陣列。
-// list 的識別欄位寫在 `x-bedrock-identity`，ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱，D467 (2)）；識別值不重複、
+// record 是 `additionalProperties: false` 的物件，可以不給的欄位不在 `required` 裡（D498 (3)）。list 的識別欄位寫在 `x-bedrock-identity`，ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱，D467 (2)）；識別值不重複、
 // ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
-import type { ExpressionDiagnostic, ExpressionLimits, ExpressionScalarType, ExpressionValueType } from './types'
+import type { SourcePath } from '../core/types'
+import type { ExpressionDiagnostic, ExpressionFieldType, ExpressionLimits, ExpressionScalarType, ExpressionValueType } from './types'
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
 import { patternOf } from './pattern'
@@ -203,34 +204,41 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 	if (!('data' in read))
 		return { valid: false, diagnostics: read.diagnostics }
 	const value = read.data as ExpressionValueType
-	if (value.type !== 'list') {
-		const schema = scalarSchema(value as ExpressionScalarType, limits.maxDigits)
-		// `optional` 的名詞沒有值時是 null（D498 (1)）。
-		return { valid: true, schema: freeze(value.optional ? { anyOf: [schema, { type: 'null' }] } : schema) }
-	}
-	const keys = Object.keys(value.fields)
-	const properties: Record<string, unknown> = {}
 	const issues: ExpressionDiagnostic[] = []
-	for (const key of keys) {
-		const field = value.fields[key]!
-		if (field.type !== 'ref') {
-			properties[key] = scalarSchema(field as ExpressionScalarType, limits.maxDigits)
-			continue
-		}
+	/** 一筆：list 的一筆，或一個 `record`。 */
+	const objectSchema = (fields: Readonly<Record<string, ExpressionFieldType>>, path: SourcePath): ExpressionJsonSchema => ({
+		type: 'object',
+		properties: Object.fromEntries(Object.entries(fields)
+			.map(([key, field]) => [key, fieldSchema(field, [...path, 'fields', key])])),
+		required: Object.keys(fields)
+			.filter(key => !fields[key]!.optional),
+		additionalProperties: false,
+	})
+	function fieldSchema(field: ExpressionFieldType, path: SourcePath): ExpressionJsonSchema {
+		if (field.type === 'record')
+			return objectSchema(field.fields, path)
+		if (field.type !== 'ref')
+			return scalarSchema(field, limits.maxDigits)
 		// ref（D467 (2)）：值是對方識別欄位的值，對方識別欄位的型別由呼叫端給（`refs`，key 是 list 的名稱）。
 		const identity = options.refs && Object.hasOwn(options.refs, field.list) ? readShape(options.refs[field.list], 'type', limits) : undefined
 		const scalar = identity && 'data' in identity ? identity.data as ExpressionValueType : undefined
 		if (!scalar || !IDENTITY_TYPES.has(scalar.type)) {
-			issues.push(diagnostic('UNKNOWN_NOUN', ['fields', key, 'list'], `Expected refs.${field.list}: the type of the identity of ${field.list} (text, integer or enum)`))
-			continue
+			issues.push(diagnostic('UNKNOWN_NOUN', [...path, 'list'], `Expected refs.${field.list}: the type of the identity of ${field.list} (text, integer or enum)`))
+			return {}
 		}
-		properties[key] = { ...scalarSchema(scalar as ExpressionScalarType, limits.maxDigits), 'x-bedrock-ref': field.list, 'description': `The identity of an item of ${field.list}; standard validators do not check that the item exists` }
+		return { ...scalarSchema(scalar as ExpressionScalarType, limits.maxDigits), 'x-bedrock-ref': field.list, 'description': `The identity of an item of ${field.list}; standard validators do not check that the item exists` }
 	}
+	if (value.type !== 'list') {
+		const schema = fieldSchema(value, [])
+		// `optional` 的名詞沒有值時是 null（D498 (1)）。
+		return { valid: true, schema: freeze(value.optional ? { anyOf: [schema, { type: 'null' }] } : schema) }
+	}
+	const items = objectSchema(value.fields, [])
 	if (issues.length)
 		return { valid: false, diagnostics: issues }
 	return { valid: true, schema: freeze({
 		type: 'array',
-		items: { type: 'object', properties, required: keys.filter(key => !value.fields[key]!.optional), additionalProperties: false },
+		items,
 		...(value.maxItems === undefined ? {} : { maxItems: value.maxItems }),
 		...(value.identity === undefined ? {} : { 'x-bedrock-identity': value.identity, 'description': `Items have distinct values of ${value.identity}; standard validators do not check this` }),
 	}) }

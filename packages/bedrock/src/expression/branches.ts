@@ -9,12 +9,14 @@ import type { SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
+import type { Core } from './record-map'
 import type { ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { compileExpression, diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
 import { spend } from './pattern'
-import { claimNouns, defaultInput, readProofLimits, solveGoal } from './proof'
+import { claimNouns, completed, readProofLimits, solveGoal } from './proof'
+import { coreOf } from './record-map'
 import { inputStream, MAX_SAMPLE_STEPS } from './sampling'
 
 /** 抽樣的種子、樣本數和另外給的門檻（意思和抽樣檢查的相同），以及證明的預算。 */
@@ -65,14 +67,18 @@ function along(route: Route, conditions: readonly ExpressionPredicate[]): Route 
  */
 export function routesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, isPredicate: boolean, visit: { branch?: (site: Site) => void, comparison?: (path: SourcePath, route: Route) => void }): void {
 	function node(value: ExpressionNode, path: SourcePath, route: Route): void {
+		if ('record' in value) {
+			return Object.entries(value.record)
+				.forEach(([key, field]) => node(field, [...path, 'record', key], route))
+		}
 		if (!('op' in value))
 			return
 		switch (value.op) {
-			case 'checked': {
-				const given = (value.given ?? []).map(item => item.when)
-				given.forEach((when, index) => predicate(when, [...path, 'given', index, 'when'], along(route, given.slice(0, index))))
-				return node(value.arg, [...path, 'arg'], along(route, given))
-			}
+			case 'checked':
+				// 前面的求不出來或沒有值時整個求不出值，不是走到別的地方。
+				for (const key of ['evaluated', 'needs'] as const)
+					value[key]?.forEach((item, index) => node(item, [...path, key, index], route))
+				return node(value.arg, [...path, 'arg'], route)
 			case 'round':
 			case 'foldCase':
 				return node(value.arg, [...path, 'arg'], route)
@@ -148,6 +154,29 @@ function sitesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, i
 	return sites
 }
 
+/** 展開之後的每一份 `if`，key 是作者寫的位置；走到那裡的條件完全相同的只留一份。 */
+function copiesOf(core: Core, kind: 'formulas' | 'predicates', owner: string): ReadonlyMap<string, readonly Site[]> {
+	const { definition } = core.compiled
+	const copies = new Map<string, Map<string, Site>>()
+	for (const name of core.parts(kind, owner)) {
+		const sites = kind === 'formulas'
+			? sitesIn(definition.formulas![name]!.expression as ExpressionNode, ['formulas', name, 'expression'], false)
+			: sitesIn(definition.predicates![name]!.predicate as ExpressionPredicate, ['predicates', name, 'predicate'], true)
+		for (const site of sites) {
+			const path = core.origin(site.path)
+			if (!path)
+				continue
+			const key = JSON.stringify(path)
+			const known = copies.get(key) ?? new Map<string, Site>()
+			copies.set(key, known)
+			const same = JSON.stringify([site.route, site.condition])
+			if (!known.has(same))
+				known.set(same, site)
+		}
+	}
+	return new Map([...copies].map(([key, sites]) => [key, [...sites.values()]]))
+}
+
 const HIDDEN = '#branch'
 
 /** 「求這個公式或 Predicate 求得出值，而且走到這個分支」寫成證明層的問題：多出來的 Predicate 永遠不成立，就是走不到。 */
@@ -174,7 +203,7 @@ export function reachGoal(compiled: CompiledExpression, kind: 'formulas' | 'pred
 		[HIDDEN]: { predicate: { op: 'all', args: [...outer, reached, ...succeeds] } },
 	}
 	const derived: ExpressionDefinition = { nouns: definition.nouns as ExpressionDefinition['nouns'], formulas: definition.formulas as NonNullable<ExpressionDefinition['formulas']>, predicates }
-	const result = compileExpression(derived, compiled.limits)
+	const result = compileExpression(derived, compiled.limits, true)
 	// 條件都是從通過型別檢查的定義裡抄出來的，多出來的 Predicate 一定也通過；不通過是這個檔案的錯。
 	if (!('order' in result))
 		throw new Error(`Internal error: the condition at ${JSON.stringify(subject)} does not compile: ${JSON.stringify(result)}`)
@@ -192,13 +221,14 @@ export function reachGoal(compiled: CompiledExpression, kind: 'formulas' | 'pred
 
 /** 內部用：證明層找到的輸入只有編碼用到的名詞，其餘 `target` 求值要的名詞補上預設值。 */
 export function candidateInputs(compiled: CompiledExpression, target: ClaimTarget, solved: ExpressionInputs): ExpressionInputs {
-	return Object.fromEntries(claimNouns(compiled, target)
-		.map(noun => [noun, Object.hasOwn(solved, noun) ? solved[noun]! : defaultInput(compiled.definition.nouns[noun]!.type)]))
+	return completed(compiled, claimNouns(compiled, target), solved)
 }
 
 /**
  * 每個公式和 Predicate 裡每個 `if` 的兩個分支走不走得到，照定義的順序列出。先抽樣，沒走到的再問證明層。性質（`properties`）
  * 裡的 `if` 不分析。同一份定義和設定，結果一定相同。
+ *
+ * 用到 `record` 的定義在展開之後的上面分析（D498 (3)）：同一個 `if` 每個欄位各有一份（`copies`），走到其中一份就是走到，每一份都走不到才是走不到。
  */
 export function analyzeExpressionBranches(handle: ValidatedExpressionDefinition, options: ExpressionBranchOptions = {}): ExpressionBranchesResult {
 	const { limits: proofLimits, ...sampling } = options
@@ -207,6 +237,7 @@ export function analyzeExpressionBranches(handle: ValidatedExpressionDefinition,
 	if (!compiled)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Branch analysis requires a validated definition')] }
 	const { definition } = compiled
+	const core = coreOf(handle, compiled)
 	const branches: ExpressionBranch[] = []
 	const owners = [
 		...Object.keys(definition.formulas ?? {})
@@ -217,19 +248,23 @@ export function analyzeExpressionBranches(handle: ValidatedExpressionDefinition,
 	for (const [kind, owner, sites] of owners) {
 		if (sites.length === 0)
 			continue
-		const target = { kind: 'defined' as const, ...(kind === 'formulas' ? { formula: owner } : { predicate: owner }) }
+		const whole = core.whole(kind, owner)
+		const target = { kind: 'defined' as const, ...(kind === 'formulas' ? { formula: whole } : { predicate: whole }) }
 		const key = (path: SourcePath, branch: string): string => `${JSON.stringify(path)}${branch}`
 		/** 這組輸入求得出值時走過的分支；求不出值時是空的。 */
 		const walked = (inputs: ExpressionInputs): Set<string> => {
-			const result = evaluateExpression(handle, inputs, { formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [], branches: true })
-			if (!result.success || result[kind][owner]!.status !== 'value')
+			const result = evaluateExpression(core.handle, inputs, { formulas: kind === 'formulas' ? [whole] : [], predicates: kind === 'predicates' ? [whole] : [], branches: true })
+			if (!result.success || result[kind][whole]!.status !== 'value')
 				return new Set()
-			return new Set(result.branches!.map(record => key(record.path, record.branch)))
+			return new Set(result.branches!.flatMap((record) => {
+				const path = core.origin(record.path)
+				return path ? [key(path, record.branch)] : []
+			}))
 		}
 		// 求值也會記下引用到的公式裡的分支；那些在輪到它們自己時才看。
 		const own = new Set(sites.flatMap(site => [key(site.path, 'then'), key(site.path, 'else')]))
 		const reached = new Map<string, ExpressionInputs>()
-		const stream = inputStream(compiled, target, sampling)
+		const stream = inputStream(core.compiled, target, sampling)
 		const steps: StepBudget = { left: MAX_SAMPLE_STEPS }
 		for (let count = 0; count < stream.samples && reached.size < own.size; count++) {
 			const inputs = stream.next()
@@ -242,32 +277,42 @@ export function analyzeExpressionBranches(handle: ValidatedExpressionDefinition,
 					reached.set(item, inputs)
 			}
 		}
+		const copies = core.compiled === compiled ? undefined : copiesOf(core, kind, owner)
 		for (const site of sites) {
 			for (const branch of ['then', 'else'] as const) {
 				const entry = { path: site.path, branch }
 				const sampled = reached.get(key(site.path, branch))
 				if (sampled) {
-					branches.push({ ...entry, status: 'reached', found: 'sample', inputs: sampled })
+					branches.push({ ...entry, status: 'reached', found: 'sample', inputs: core.inputs(sampled) })
 					continue
 				}
-				const solved = solveGoal(goalOf(compiled, kind, owner, site, branch), limits)
-				if (solved.status === 'proved') {
-					branches.push({ ...entry, status: 'unreachable', method: solved.method })
-					continue
+				const unconfirmed = (message: string): ExpressionBranch => ({ ...entry, status: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', site.path, message, 'incomplete')] })
+				const asked = copies ? copies.get(JSON.stringify(site.path)) ?? [] : [site]
+				let method: ExpressionProofMethod = 'interval'
+				// 展開之後找不到這個 `if` 時什麼都沒有證，不能說走不到。
+				let open = asked.length === 0 ? unconfirmed('The branch has no counterpart once the records are written out field by field') : undefined
+				let found: ExpressionBranch | undefined
+				for (const copy of asked) {
+					const solved = solveGoal(goalOf(core.compiled, kind, whole, copy, branch), limits)
+					if (solved.status === 'proved') {
+						if (solved.method === 'linear')
+							method = 'linear'
+						continue
+					}
+					if (solved.status === 'incomplete') {
+						open ??= { ...entry, status: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: core.diagnostics(solved.diagnostics) }
+						continue
+					}
+					// 用求值器確認真的走到才算。
+					const inputs = candidateInputs(core.compiled, target, solved.inputs)
+					if (walked(inputs)
+						.has(key(site.path, branch))) {
+						found = { ...entry, status: 'reached', found: 'proof', inputs: core.inputs(inputs) }
+						break
+					}
+					open ??= unconfirmed('A candidate input for the branch could not be confirmed by evaluation')
 				}
-				if (solved.status === 'incomplete') {
-					branches.push({ ...entry, status: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics })
-					continue
-				}
-				// 用求值器確認真的走到才算。
-				const inputs = candidateInputs(compiled, target, solved.inputs)
-				if (walked(inputs)
-					.has(key(site.path, branch))) {
-					branches.push({ ...entry, status: 'reached', found: 'proof', inputs })
-				}
-				else {
-					branches.push({ ...entry, status: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', site.path, 'A candidate input for the branch could not be confirmed by evaluation', 'incomplete')] })
-				}
+				branches.push(found ?? open ?? { ...entry, status: 'unreachable', method })
 			}
 		}
 	}

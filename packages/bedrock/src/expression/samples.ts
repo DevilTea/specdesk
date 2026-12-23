@@ -12,7 +12,7 @@
 import type { CompiledExpression } from './definition'
 import type { TextUse } from './linear-text'
 import type { TimeKind } from './time'
-import type { ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionScalarType } from './types'
+import type { ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionOptional, ExpressionScalarType, ExpressionWithin } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { longTexts, textUseOf } from './linear-text'
 import { fieldScalar, listType } from './lists'
@@ -26,6 +26,8 @@ import { latticeOf, numericBound, secondsOf, shownNumber, timeOf } from './time'
 export type Slot = GivenSlot & {
 	/** 可以沒有值（D498 (1)）：值是 null。 */
 	readonly optional?: true
+	/** 受外層的 `record` 限制的欄位（types.ts 的 {@link ExpressionWithin}）：這個位置沒有值時，它也沒有值。必填的不列 `optional`。 */
+	readonly within?: string
 }
 type GivenSlot
 	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[], readonly time?: TimeKind }
@@ -172,9 +174,9 @@ function firstTexts(type: Extract<ExpressionScalarType, { type: 'text' }>, liter
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
-function slotOf(type: ExpressionScalarType, optional: boolean, ...rest: SlotOptions): Slot {
+function slotOf(type: ExpressionScalarType, { optional, within, tied }: ExpressionOptional & ExpressionWithin, ...rest: SlotOptions): Slot {
 	const slot = givenSlot(type, ...rest)
-	return optional ? { ...slot, optional } : slot
+	return optional || within !== undefined ? { ...slot, ...(optional && !tied ? { optional } : {}), ...(within === undefined ? {} : { within }) } : slot
 }
 
 type SlotOptions = [thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], use: TextUse | undefined, matches: Matcher, otherTexts?: number]
@@ -235,7 +237,7 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 	return nouns.map((name) => {
 		const type = compiled.definition.nouns[name]!.type
 		if (type.type !== 'list')
-			return [name, slotOf(type as ExpressionScalarType, type.optional === true, thresholds, texts, extra, use, matches)] as const
+			return [name, slotOf(type as ExpressionScalarType, type as ExpressionScalarType, thresholds, texts, extra, use, matches)] as const
 		const cap = listCap(compiled, name)
 		const fields = Object.keys(type.fields)
 			.sort()
@@ -244,7 +246,7 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 				// 識別欄位和指到它的 ref 欄位的 text 要有足夠多個不同的值，每一筆的識別值才排得開；兩邊的候選值相同，ref 才對得到。
 				const identityOf = declared.type === 'ref' ? declared.list : type.identity === field ? name : undefined
 				const others = identityOf === undefined ? OTHER_TEXTS : Math.max(OTHER_TEXTS, listCap(compiled, identityOf))
-				return [field, slotOf(fieldScalar(compiled.definition, declared), declared.optional === true, thresholds, texts, extra, use, matches, others)] as const
+				return [field, slotOf(fieldScalar(compiled.definition, declared), declared as ExpressionScalarType, thresholds, texts, extra, use, matches, others)] as const
 			})
 		const refs = Object.keys(type.fields)
 			.sort()
@@ -506,8 +508,37 @@ export function sampleOf(space: Space, inputs: ExpressionInputs): Sample {
 		: (inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field])])))]))
 }
 
-/** 每個樣本都修成符合參照完整性的輸入。 */
+/** 樣本照外層的 `record` 有沒有給修正：外層沒有值時裡面的都沒有值。沒有 `within` 的樣本原樣回傳。 */
+export function nested(space: Space, sample: Sample): Sample {
+	const bound = ([, slot]: readonly [string, Slot]): boolean => slot.within !== undefined
+	const cleared = <T extends Readonly<Record<string, Cell>>>(slots: readonly (readonly [string, Slot])[], cells: T): T => {
+		const result: Record<string, Cell> = { ...cells }
+		const slotAt = new Map(slots)
+		for (const [name, { within }] of slots) {
+			for (let outer = within; outer !== undefined && result[name] !== null; outer = slotAt.get(outer)!.within) {
+				if (result[outer] === null)
+					result[name] = null
+			}
+		}
+		return result as T
+	}
+	if (!space.some(([name, slot]) => slot.kind === 'list' ? slot.fields.some(bound) : bound([name, slot])))
+		return sample
+	const scalars = space.filter((entry): entry is readonly [string, Slot] => entry[1].kind !== 'list')
+	const result = new Map(sample)
+	if (scalars.some(bound)) {
+		for (const [name, cell] of Object.entries(cleared(scalars, Object.fromEntries(scalars.map(([key]) => [key, sample.get(key) as Cell])))))
+			result.set(name, cell)
+	}
+	for (const [name, slot] of space) {
+		if (slot.kind === 'list' && slot.fields.some(bound))
+			result.set(name, (sample.get(name) as readonly Row[]).map(row => cleared(slot.fields, row)))
+	}
+	return result
+}
+
+/** 每個樣本都修成合法的輸入：外層的 `record` 沒有給時裡面的都沒有值，並符合參照完整性。 */
 export function* repairedSamples(space: Space, samples: Generator<Sample>): Generator<Sample> {
 	for (const sample of samples)
-		yield repaired(space, sample)
+		yield repaired(space, nested(space, sample))
 }

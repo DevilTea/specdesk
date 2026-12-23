@@ -637,12 +637,14 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return notLowered()
 		switch (node.op) {
 			case 'checked': {
-				const given = (node.given ?? []).map((item, index) => encodePredicate(item.when, [...path, 'given', index, 'when'], slot))
+				const evaluated = (node.evaluated ?? []).map((item, index) => encodeNode(item, [...path, 'evaluated', index], slot).ok)
+				const needs = (node.needs ?? []).map((item, index) => operandOf(item, [...path, 'needs', index], slot).ok)
 				const arg = encodeNode(node.arg, [...path, 'arg'], slot)
 				return {
 					value: arg.value,
-					ok: allOf(...given.map(item => allOf(item.ok, item.truth)), ...(node.formulas ?? []).map(name => formulas.get(name)!.ok), arg.ok, ...(node.required ? [arg.present] : [])),
-					present: node.required ? TRUE : arg.present,
+					ok: allOf(...evaluated, ...needs, arg.ok, ...(node.required ? [arg.present] : [])),
+					// `certain` 的一定有值，和值域分析一致：輔助變數的上下界是照那邊的結論訂的。
+					present: node.required || node.certain ? TRUE : arg.present,
 				}
 			}
 			case 'add':
@@ -933,11 +935,26 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return result
 		} })
 	}
+	/**
+	 * 有沒有值的 0/1 變數；一定有值時沒有。受外層的 `record` 限制的（{@link ExpressionWithin}）：必填的和外層的標記同一個變數，可以不給的不超過外層的。標記的名稱排在裡面的欄位前面
+	 * （`#` 小於 `.`），所以照名稱建變數時外層的已經有了。
+	 */
+	function givenVariable(type: ExpressionScalarType, outer: (name: string) => number, path: SourcePath): number | undefined {
+		if (!type.optional)
+			return undefined
+		if (type.within !== undefined && type.tied)
+			return outer(type.within)
+		const given = fresh({ min: 0n, max: 1n }, path)
+		if (type.within !== undefined)
+			constraints.push(lessOrEqual(variableLinear(given), variableLinear(outer(type.within))))
+		return given
+	}
 	for (const name of [...needed].sort()) {
 		const type = definition.nouns[name]!.type
 		if (type.type !== 'list') {
 			const variable = scalarVariable(type as ExpressionScalarType, ['nouns', name], true)
-			scalars.set(name, { type: type as ExpressionScalarType, variable, ...(type.optional ? { given: fresh({ min: 0n, max: 1n }, ['nouns', name]) } : {}) })
+			const given = givenVariable(type as ExpressionScalarType, within => scalars.get(within)!.given!, ['nouns', name])
+			scalars.set(name, { type: type as ExpressionScalarType, variable, ...(given === undefined ? {} : { given }) })
 			continue
 		}
 		if (type.maxItems === undefined)
@@ -954,8 +971,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			for (const field of Object.keys(fields)
 				.sort()) {
 				entries[field] = scalarVariable(fields[field]!, ['nouns', name])
-				if (type.fields[field]!.optional)
-					given[field] = fresh({ min: 0n, max: 1n }, ['nouns', name])
+				const variable = givenVariable(type.fields[field]! as ExpressionScalarType, within => given[within]!, ['nouns', name])
+				if (variable !== undefined)
+					given[field] = variable
 			}
 			slots.push({ list: name, fields, present, variables: entries, given })
 		}

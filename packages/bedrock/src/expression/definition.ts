@@ -1,12 +1,14 @@
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Unit } from '../core/unit'
+import type { LoweredDefinition } from './lowering'
 import type { FieldType } from './records'
 import type { TimeKind } from './time'
 import type { ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
 import { fieldScalar, identityType, listType } from './lists'
-import { isRecordType, walkFields, walkRecord } from './records'
+import { lowerDefinition, LoweringLimit } from './lowering'
+import { hasRecordTypes, isRecordType, walkFields, walkRecord } from './records'
 import { diagnostic, readLimits, readShape } from './shape'
 import { numericLiteral } from './time'
 
@@ -21,8 +23,8 @@ export type StaticType
 		| { kind: 'enum', values: readonly string[], branches?: readonly (readonly string[])[] }
 		| { kind: 'text' }
 		| { kind: 'set', values: readonly string[] }
-		/** 一筆 `record`（D498 (3)）：每個欄位的型別和可不可以沒有值。 */
-		| { kind: 'record', fields: Readonly<Record<string, StaticField>> }
+		/** 一筆 `record`（D498 (3)）：每個欄位的型別和可不可以沒有值；`written` 是直接寫的 `{ record }`，沒有寫的欄位就是沒有值。 */
+		| { kind: 'record', fields: Readonly<Record<string, StaticField>>, written?: true }
 		/** 一定沒有值（`{ absent: true }` 和兩支都是它的 `if`，D498 (1)）；可能沒有值的運算式是它有值時的型別，會不會沒有值是要查的主張。 */
 		| { kind: 'absent' }
 export interface StaticField { readonly type: StaticType, readonly optional: boolean }
@@ -63,8 +65,12 @@ export interface CompiledExpression {
 	readonly dimensions: ReadonlyMap<string, ComparisonDimension>
 	/** 每個 `intersectOver` 的集合可以放的值（空的 list 的交集是這些值，D466），key 是它的 path 的 JSON。 */
 	readonly universes: ReadonlyMap<string, readonly string[]>
+	/** 用到 `record`：型別，或運算式裡直接寫的。 */
+	readonly records: boolean
 	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
 	readonly properties: ReadonlyMap<string, readonly string[]>
+	/** 用到 `record` 的定義（D498 (3)）：展開成純量的定義和它的編譯結果。其他模組都在展開之後的上面算，結果由 recorded.ts 換回來。 */
+	readonly lowered?: LoweredDefinition & { readonly compiled: CompiledExpression }
 }
 
 const handles = new WeakMap<ValidatedExpressionDefinition, CompiledExpression>()
@@ -92,6 +98,8 @@ interface Context {
 	readonly sides: Map<string, readonly [number, number]>
 	readonly dimensions: Map<string, ComparisonDimension>
 	readonly universes: Map<string, readonly string[]>
+	/** 運算式裡直接寫了 `{ record }`。 */
+	written: boolean
 	/** 改寫出來的定義（`compileExpression` 的 `derived`）：不檢查 enum 和集合的值有沒有交集。 */
 	readonly derived: boolean
 }
@@ -275,26 +283,45 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 	if (a.kind === 'boolean' && b.kind === 'boolean')
 		return a
 	if (a.kind === 'record' && b.kind === 'record') {
-		if (!sameKeys(a, b, path, context, 'Cannot combine records'))
+		if (!sameKeys(a, b, path, context, 'Cannot combine records', false))
 			return undefined
 		const fields: Record<string, StaticField> = {}
-		for (const [key, field] of Object.entries(a.fields)) {
-			const other = b.fields[key]!
-			const type = merge(field.type, other.type, path, context)
+		for (const key of Object.keys({ ...a.fields, ...b.fields })) {
+			const [field, other] = [fieldOf(a, key), fieldOf(b, key)]
+			const type = inField(key, context, () => merge(field.type, other.type, path, context))
 			if (!type)
 				return undefined
-			fields[key] = { type, optional: field.optional || other.optional || field.type.kind === 'absent' || other.type.kind === 'absent' }
+			fields[key] = { type, optional: field.optional || other.optional }
 		}
-		return { kind: 'record', fields }
+		return { kind: 'record', fields, ...(a.written && b.written ? { written: true } : {}) }
 	}
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot combine ${describe(a)} with ${describe(b)}`))
 	return undefined
 }
 
-/** 兩筆 `record` 的欄位（key）相同，否則回報哪些只有一邊有。 */
-function sameKeys(a: RecordStatic, b: RecordStatic, path: SourcePath, context: Context, what: string): boolean {
+/** 檢查 `record` 的一個欄位：這時回報的訊息前面寫出是哪一個欄位（巢狀的寫完整的路徑，例如 `response.status`）。 */
+function inField<T>(key: string, context: Context, check: () => T): T {
+	const before = context.issues.length
+	const result = check()
+	for (const issue of context.issues.splice(before)) {
+		const nested = /^Field [\w.]+: /.test(issue.message)
+		context.issues.push({ ...issue, message: nested ? `Field ${key}.${issue.message.slice('Field '.length)}` : `Field ${key}: ${issue.message}` })
+	}
+	return result
+}
+
+/** `record` 的一個欄位；沒有寫的是沒有值（{@link sameKeys} 通過之後才用）。 */
+function fieldOf(record: RecordStatic, key: string): StaticField {
+	return Object.hasOwn(record.fields, key) ? record.fields[key]! : { type: { kind: 'absent' }, optional: true }
+}
+
+/**
+ * 兩筆 `record` 的欄位（key）相同，否則回報哪些只有一邊有。直接寫的 `{ record }` 可以省略欄位，就是沒有值（D498 (3)）；`strict`（比較）時只能省略另一邊可以沒有值的：省略一定有值的，
+ * 兩邊永遠不同，是寫錯。
+ */
+function sameKeys(a: RecordStatic, b: RecordStatic, path: SourcePath, context: Context, what: string, strict: boolean): boolean {
 	const only = (x: RecordStatic, y: RecordStatic): string[] => Object.keys(x.fields)
-		.filter(key => !Object.hasOwn(y.fields, key))
+		.filter(key => !Object.hasOwn(y.fields, key) && !(y.written && (!strict || x.fields[key]!.optional)))
 	const extra = [...only(a, b), ...only(b, a)].sort()
 	if (extra.length === 0)
 		return true
@@ -403,6 +430,7 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 		return type && (node.follow ? inside(context.definition.formulas![node.formula]!.type, node.formula, node.follow, path, context) : type)
 	}
 	if ('record' in node) {
+		context.written = true
 		const fields: Record<string, StaticField> = {}
 		let ok = true
 		for (const [key, value] of Object.entries(node.record)) {
@@ -410,7 +438,7 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			ok = type !== undefined && ok
 			fields[key] = { type: type ?? { kind: 'absent' }, optional: type?.kind === 'absent' }
 		}
-		return ok ? { kind: 'record', fields } : undefined
+		return ok ? { kind: 'record', fields, written: true } : undefined
 	}
 	if ('field' in node) {
 		// 形狀檢查保證 field 只在逐筆求值的地方；list 不合法時不會往下推，所以這裡一定有 list。
@@ -495,14 +523,9 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			return of
 		}
 		case 'checked': {
-			const given = (node.given ?? []).map((item, index) => checkPredicate(item.when, [...path, 'given', index, 'when'], scope, context))
-			for (const name of node.formulas ?? []) {
-				deps.formulas.add(name)
-				if (!formulaType(name, context))
-					return undefined
-			}
+			const before = (['evaluated', 'needs'] as const).flatMap(key => (node[key] ?? []).map((item, index) => infer(item, [...path, key, index], scope, context)))
 			const arg = infer(node.arg, [...path, 'arg'], scope, context)
-			return given.every(Boolean) ? arg : undefined
+			return before.every(Boolean) ? arg : undefined
 		}
 		case 'foldCase': {
 			const a = infer(node.arg, [...path, 'arg'], scope, context)
@@ -629,12 +652,12 @@ function comparable(a: StaticType, b: StaticType, ordered: boolean, path: Source
 
 /** 兩筆 `record`：欄位相同，每個欄位都比得起來。集合的欄位逐值比；一邊一定沒有值的欄位也比得起來（另一邊有沒有值）。 */
 function comparableRecords(a: RecordStatic, b: RecordStatic, path: SourcePath, context: Context): boolean {
-	return sameKeys(a, b, path, context, 'Cannot compare records') && Object.entries(a.fields)
-		.map(([key, field]) => {
-			const [x, y] = [field.type, b.fields[key]!.type]
+	return sameKeys(a, b, path, context, 'Cannot compare records', true) && Object.keys({ ...a.fields, ...b.fields })
+		.map((key) => {
+			const [x, y] = [fieldOf(a, key).type, fieldOf(b, key).type]
 			if (x.kind === 'absent' || y.kind === 'absent')
 				return true
-			return x.kind === 'set' && y.kind === 'set' ? setsOverlap(x, y, path, context) : comparable(x, y, false, path, context)
+			return inField(key, context, () => x.kind === 'set' && y.kind === 'set' ? setsOverlap(x, y, path, context) : comparable(x, y, false, path, context))
 		})
 		.every(Boolean)
 }
@@ -762,6 +785,8 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 	}
 	if (declared.kind === 'record' && inferred.kind === 'record') {
 		const { fields } = type as ExpressionRecordType
+		/** 巢狀的欄位寫完整的路徑。 */
+		const inner = (key: string): string => target.startsWith('field ') ? `${target}.${key}` : `field ${key}`
 		let ok = true
 		for (const key of Object.keys(inferred.fields)
 			.filter(item => !Object.hasOwn(fields, item))) {
@@ -773,7 +798,7 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 			// 沒有寫的欄位就是沒有值（D498 (3)）。
 			const given = Object.hasOwn(inferred.fields, key) ? inferred.fields[key]!.type : undefined
 			if (given || field.optional) {
-				ok = fits(given ?? { kind: 'absent' }, field, path, context, `field ${key}`) && ok
+				ok = fits(given ?? { kind: 'absent' }, field, path, context, inner(key)) && ok
 				continue
 			}
 			context.issues.push(diagnostic('TYPE_MISMATCH', path, `The record has no ${key}, which the ${target} requires`))
@@ -991,7 +1016,7 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  */
 export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), derived }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, derived }
 	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
 	if (!checkRefs(context))
 		return issues
@@ -1033,7 +1058,30 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>), properties })
+}
+
+/**
+ * 內部用：{@link compileExpression}，用到 `record` 的另外展開（lowering.ts）。沒有用到的完全不經過展開。
+ */
+export function compileWithRecords(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
+	const compiled = compileExpression(definition, limits, derived)
+	if (!('order' in compiled) || !compiled.records)
+		return compiled
+	let lowered: LoweredDefinition
+	try {
+		lowered = lowerDefinition(definition, limits)
+	}
+	catch (error) {
+		if (error instanceof LoweringLimit)
+			return [diagnostic('DEFINITION_LIMIT', [], 'The definition exceeds its node or depth limit once its records are written out field by field', 'incomplete')]
+		throw error
+	}
+	const result = compileExpression(lowered.definition, limits, true)
+	// 作者寫的通過了型別檢查，展開之後一定也通過；不通過是 lowering.ts 的錯。
+	if (!('order' in result))
+		throw new Error(`Internal error: the definition with its records written out does not compile: ${JSON.stringify(result)}`)
+	return Object.freeze({ ...compiled, lowered: { ...lowered, compiled: result } })
 }
 
 /**
@@ -1046,7 +1094,7 @@ export function defineExpression(input: unknown, options: { limits?: Partial<Exp
 	if (!('data' in read))
 		return { valid: false, diagnostics: read.diagnostics }
 	const definition = read.data as ExpressionDefinition
-	const compiled = compileExpression(definition, limits)
+	const compiled = compileWithRecords(definition, limits)
 	if (!('order' in compiled))
 		return { valid: false, diagnostics: compiled }
 	return { valid: true, data: handleOf(compiled), diagnostics: [] }

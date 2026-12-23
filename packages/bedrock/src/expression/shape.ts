@@ -255,29 +255,55 @@ function scalarType(input: unknown, path: SourcePath, context: Context): boolean
 /** 識別欄位的型別（D467 (2)）：text、integer 或 enum。 */
 export const IDENTITY_TYPES: ReadonlySet<string> = new Set(['text', 'integer', 'enum'])
 
-/** list 的欄位：純量，或指向另一個 list 的 ref（D467 (2)；`list` 指到什麼由 `defineExpression` 檢查）。 */
-function fieldType(input: unknown, path: SourcePath, context: Context): boolean {
+/** 一組欄位：key 合法，每一個都是欄位的型別。 */
+function fieldTypes(fields: Data, path: SourcePath, context: Context, inList: boolean, depth: number): boolean {
+	return every(Object.entries(fields)
+		.map(([field, type]) => every([
+			NAME.test(field) || fail(context, 'NAME_INVALID', [...path, 'fields', field], 'Field keys are camelCase identifiers'),
+			fieldType(type, [...path, 'fields', field], context, inList, depth),
+		])))
+}
+
+/** 一筆 `record`（D498 (3)）：`fields` 至少一個欄位，可以是另一筆 `record`。巢狀的深度和運算式同一個上限。 */
+function recordType(input: Data, path: SourcePath, context: Context, inList: boolean, depth: number): boolean {
+	if (depth > context.limits.maxDepth)
+		throw new Limit('definition')
+	const value = withoutOptional(input, path, context)
+	if (!value)
+		return false
+	if (!keys(value, ['type', 'fields'], []) || !record(value.fields) || Object.keys(value.fields).length === 0)
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "record", fields: { <field>: <type> } } with at least one field')
+	return fieldTypes(value.fields, path, context, inList, depth + 1)
+}
+
+/** list 和 `record` 的欄位：純量、`record`，或指向另一個 list 的 ref（D467 (2)；`list` 指到什麼由 `defineExpression` 檢查）。ref 只能在 list 的一筆裡面。 */
+function fieldType(input: unknown, path: SourcePath, context: Context, inList: boolean, depth: number): boolean {
+	if (record(input) && input.type === 'record')
+		return recordType(input, path, context, inList, depth)
 	if (!record(input) || input.type !== 'ref')
 		return scalarType(input, path, context)
 	const value = withoutOptional(input, path, context)
 	if (!value)
 		return false
+	if (!inList)
+		return fail(context, 'SHAPE_INVALID', path, 'A ref is only allowed in the items of a list')
 	if (!keys(value, ['type', 'list'], []) || typeof value.list !== 'string')
 		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "ref", list: <list noun> }')
 	return NAME.test(value.list) || fail(context, 'NAME_INVALID', [...path, 'list'], 'Names are camelCase identifiers')
 }
 
+/** 公式的型別（名詞另外可以是 list）：純量或 `record`。 */
+function itemType(value: unknown, path: SourcePath, context: Context): boolean {
+	return record(value) && value.type === 'record' ? recordType(value, path, context, false, 1) : scalarType(value, path, context)
+}
+
 function valueType(value: unknown, path: SourcePath, context: Context): boolean {
 	if (!record(value) || value.type !== 'list')
-		return scalarType(value, path, context)
+		return itemType(value, path, context)
 	if (!keys(value, ['type', 'fields'], ['maxItems', 'identity']) || !record(value.fields) || Object.keys(value.fields).length === 0 || (value.maxItems !== undefined && (!Number.isSafeInteger(value.maxItems) || (value.maxItems as number) < 0)))
 		return fail(context, 'SHAPE_INVALID', path, 'Expected a list with fields, an optional maxItems and an optional identity')
 	const fields = value.fields
-	const ok = every(Object.entries(fields)
-		.map(([field, type]) => every([
-			NAME.test(field) || fail(context, 'NAME_INVALID', [...path, 'fields', field], 'Field keys are camelCase identifiers'),
-			fieldType(type, [...path, 'fields', field], context),
-		])))
+	const ok = fieldTypes(fields, path, context, true, 1)
 	if (value.identity === undefined)
 		return ok
 	// 識別欄位是這個 list 的一個 text、integer 或 enum 欄位（D467 (2)）。
@@ -380,14 +406,24 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	for (const reference of ['noun', 'formula', 'field'] as const) {
 		if (!Object.hasOwn(value, reference))
 			continue
-		if (!keys(value, [reference], reference === 'field' ? ['follow'] : ['run']) || typeof value[reference] !== 'string')
+		if (!keys(value, [reference], reference === 'field' ? ['follow'] : ['run', 'follow']) || typeof value[reference] !== 'string')
 			return fail(context, 'SHAPE_INVALID', path, `Expected { ${reference}: <name> }`)
 		if (!run(value, path, context))
 			return false
-		// `follow` 沿 ref 讀對方的欄位（D467 (3)）：至少一個欄位的 key。
+		// `follow` 沿 ref 讀對方的欄位（D467 (3)），或讀 `record` 裡面的欄位（D498 (3)）：至少一個欄位的 key。
 		if (value.follow !== undefined && (!Array.isArray(value.follow) || value.follow.length === 0 || !value.follow.every(item => typeof item === 'string' && NAME.test(item))))
 			return fail(context, 'SHAPE_INVALID', [...path, 'follow'], 'Expected follow: a list of at least one field key')
 		return reference !== 'field' || inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum, count, forall, exists, unionOver and intersectOver')
+	}
+	// 組一筆 `record`（D498 (3)）；哪些欄位可以省略看它放到哪裡，由 `defineExpression` 檢查。
+	if (Object.hasOwn(value, 'record')) {
+		if (!keys(value, ['record'], []) || !record(value.record))
+			return fail(context, 'SHAPE_INVALID', path, 'Expected { record: { <field>: <expression> } }')
+		return every(Object.entries(value.record)
+			.map(([field, item]) => every([
+				NAME.test(field) || fail(context, 'NAME_INVALID', [...path, 'record', field], 'Field keys are camelCase identifiers'),
+				child(item, 'record', field),
+			])))
 	}
 	switch (value.op) {
 		case 'add':
@@ -551,7 +587,7 @@ function definition(value: unknown, context: Context): boolean {
 	}
 	for (const [name, formula] of Object.entries((value.formulas ?? {}) as Data)) {
 		ok = (described(formula, ['type', 'expression'])
-			? every([scalarType(formula.type, ['formulas', name, 'type'], context), node(formula.expression, ['formulas', name, 'expression'], context, 1, false)])
+			? every([itemType(formula.type, ['formulas', name, 'type'], context), node(formula.expression, ['formulas', name, 'expression'], context, 1, false)])
 			: fail(context, 'SHAPE_INVALID', ['formulas', name], 'Expected { type, expression, description? }')) && ok
 	}
 	for (const [name, entry] of Object.entries((value.predicates ?? {}) as Data)) {

@@ -1,0 +1,521 @@
+// 把用到 `record` 的定義展開成純量的定義（D498 (3)）。求值、值域、證明、抽樣、分支和邊界只認得純量，都在展開之後的定義上算；結果由 recorded.ts 換回作者寫的。型別檢查在
+// 作者寫的定義上做（definition.ts），通過之後才展開。
+//
+// 名稱（帶 `.`、`#` 的都不是合法的名稱，不會和作者寫的撞名）：
+// - 名詞 `r` 的欄位是名詞 `r.a`、`r.c.d`；list 的 `record` 欄位是欄位 `response.status`。
+// - 可以不給的 `record` 多一個標記 `r#record`（裡面的是 `r.c#record`）：只有一種值的 enum，有值就是那一筆有給。裡面的欄位用型別的 `within`、`tied` 記住受它限制。
+// - 公式 `f` 每個欄位一個公式，加上 `f#body`（那一筆有沒有給）和 `f#record`。`f#record` 求得出值，就是整筆求得出值（每個欄位都求得出來、放得進宣告的型別，必填的都有值），有值
+//   就是有給；讀 `f` 的任何欄位都先要它（內部的運算 `checked`）。
+//
+// 一個 `record` 的運算式換成一個 {@link View}：每個欄位各是一個純量的運算式。`if` 每個欄位各寫一次；同一個運算式會在好幾個欄位裡重複出現，展開之後的節點數和深度都有上限。
+import type { DeepReadonly, SourcePath } from '../core/types'
+import type { FieldType, RecordType } from './records'
+import type { ExpressionDefinition, ExpressionFormula, ExpressionLimits, ExpressionListMap, ExpressionListType, ExpressionNode, ExpressionNoun, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionRefType, ExpressionRun, ExpressionScalarType } from './types'
+import { alwaysAbsent, isRecordType, notLowered, walkFields, walkRecord } from './records'
+
+/** 標記的名稱結尾。 */
+export const MARK = '#record'
+/** 公式那一筆有沒有給。 */
+export const BODY = '#body'
+const GIVEN = 'given'
+const MARK_TYPE = Object.freeze({ type: 'enum', values: Object.freeze([GIVEN]) }) as ExpressionScalarType
+
+/** 展開之後的節點數、深度最多是作者的上限的幾倍。 */
+const NODES_FACTOR = 8
+const DEPTH_FACTOR = 8
+
+export class LoweringLimit extends Error {}
+
+/** 展開之後的一個節點是從哪裡來的。`exact` 是作者寫的那個節點本身（`if` 可能有好幾份），不是為了展開另外加的。 */
+export interface Origin {
+	readonly path: SourcePath
+	readonly exact: boolean
+}
+
+export interface LoweredDefinition {
+	readonly definition: ExpressionDefinition
+	readonly origins: ReadonlyMap<object, Origin>
+	/** `record` 公式展開成的全部公式；第一個是 `f#record`。 */
+	readonly parts: ReadonlyMap<string, readonly string[]>
+	/** 展開前後完全相同的公式和 Predicate（`formulas:<名稱>`、`predicates:<名稱>`）。 */
+	readonly unchanged: ReadonlySet<string>
+}
+
+/** 展開出來的一個名詞、欄位或公式：`keys` 是它在 `record` 裡的位置，`mark` 是可以不給的 `record` 的標記。 */
+export interface Flat {
+	readonly name: string
+	readonly keys: readonly string[]
+	readonly type: ExpressionScalarType | ExpressionRefType
+	readonly mark: boolean
+}
+
+export function nameOf(base: string, keys: readonly string[]): string {
+	return [base, ...keys].join('.')
+}
+
+/** 一個型別展開成的每一個純量，外層的在裡面的前面；不是 `record` 時就是它自己。 */
+export function flatten(base: string, type: FieldType, keys: readonly string[] = [], within?: string): readonly Flat[] {
+	const name = nameOf(base, keys)
+	if (!isRecordType(type))
+		return [{ name, keys, mark: false, type: { ...type, ...(within === undefined ? {} : { optional: true, within, ...(type.optional ? {} : { tied: true }) }) } as Flat['type'] }]
+	const mark = `${name}${MARK}`
+	return [
+		...(type.optional ? [{ name: mark, keys, mark: true, type: { ...MARK_TYPE, optional: true, ...(within === undefined ? {} : { within }) } as ExpressionScalarType }] : []),
+		...Object.entries(type.fields)
+			.flatMap(([key, field]) => flatten(base, field, [...keys, key], type.optional ? mark : within)),
+	]
+}
+
+/**
+ * 一個運算式展開之後的樣子。
+ * - `absent`：`{ absent: true }`，整筆或這個欄位沒有值。
+ * - `scalar`：一個純量的運算式；放在 `record` 的位置時，是一定沒有值的 `if`。
+ * - `record`：`given` 求得出值就是整筆求得出值，有值就是有給；`presence` 只回答有沒有給，不管每個欄位求不求得出來。`fields` 沒有列的欄位沒有值。
+ *
+ * `sure` 是外層那一筆有給時它一定有值；`fields` 的運算式要在外層那一筆有給、而且整筆求得出值時才有意義。`plain` 是例外：每個欄位各自求不出值就是整筆求不出值的原因，
+ * 不用先問整筆（直接寫的 `{ record }`，和只從它們選的）。
+ */
+type View
+	= | { readonly kind: 'absent' }
+		| ScalarView
+		| RecordView
+interface ScalarView {
+	readonly kind: 'scalar'
+	readonly node: ExpressionNode
+	readonly sure: boolean
+	/** 一定有值，但是光看型別看不出來（可以不給的 `record` 裡必填的欄位）。 */
+	readonly loose?: boolean
+	readonly set?: boolean
+}
+interface RecordView {
+	readonly kind: 'record'
+	readonly given: ExpressionNode
+	readonly presence: ExpressionNode
+	readonly sure: boolean
+	readonly plain?: boolean
+	readonly fields: ReadonlyMap<string, View>
+}
+const ABSENT: View = Object.freeze({ kind: 'absent' })
+
+/** 裡面的一個欄位；整筆沒有值時欄位也沒有。 */
+function pick(view: View, key: string): View {
+	return view.kind === 'record' ? view.fields.get(key) ?? ABSENT : view
+}
+
+/** 整筆有給時，這個欄位一定有值。整筆一定沒有值時不用看。 */
+function sureOf(view: View, key: string): boolean {
+	if (view.kind !== 'record')
+		return true
+	const field = pick(view, key)
+	return field.kind !== 'absent' && field.sure
+}
+
+/** 一定沒有值。 */
+function never(view: View): boolean {
+	return view.kind === 'absent' || (view.kind === 'scalar' && alwaysAbsent(view.node))
+}
+
+function isPlain(view: View): boolean {
+	return view.kind !== 'record' || view.plain === true
+}
+
+function keysOf(views: readonly View[]): readonly string[] {
+	return [...new Set(views.flatMap(view => view.kind === 'record' ? [...view.fields.keys()] : []))]
+}
+
+/** 展開一份通過型別檢查的定義；節點數或深度超過上限時丟出 {@link LoweringLimit}。 */
+export function lowerDefinition(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>): LoweredDefinition {
+	const origins = new Map<object, Origin>()
+	/** 每個節點展開成樹之後的節點數和深度：同一個物件可以放在好幾個地方，每一處都算。 */
+	const measured = new Map<object, readonly [number, number]>()
+	const maxNodes = limits.maxNodes * NODES_FACTOR
+	const maxDepth = limits.maxDepth * DEPTH_FACTOR
+	let total = 0
+	let touched = false
+
+	function measure(value: unknown): readonly [number, number] {
+		if (typeof value !== 'object' || value === null)
+			return [0, 0]
+		const known = measured.get(value)
+		if (known)
+			return known
+		let [size, depth] = [0, 0]
+		for (const item of Object.values(value)) {
+			const [inner, deep] = measure(item)
+			size += inner
+			depth = Math.max(depth, deep)
+		}
+		return [size, depth]
+	}
+	function made<T extends object>(value: T, path: SourcePath, exact = false): T {
+		const [size, depth] = measure(value)
+		if (size + 1 > maxNodes || depth + 1 > maxDepth)
+			throw new LoweringLimit()
+		measured.set(value, [size + 1, depth + 1])
+		origins.set(value, { path, exact })
+		return value
+	}
+	/** 放進定義裡的一個根。 */
+	function root<T>(value: T): T {
+		total += measure(value)[0]
+		if (total > maxNodes)
+			throw new LoweringLimit()
+		return value
+	}
+
+	const markAt = (path: SourcePath): ExpressionNode => made({ literal: { type: 'enum', value: GIVEN } }, path)
+	const absentAt = (path: SourcePath): ExpressionNode => made({ absent: true }, path)
+	const present = (node: ExpressionNode, path: SourcePath): ExpressionPredicate => made({ op: 'isPresent', args: [node] }, path)
+
+	/** 有沒有值，不管 `record` 的欄位求不求得出來。 */
+	function presenceOf(view: View, path: SourcePath): ExpressionNode {
+		return view.kind === 'absent' ? absentAt(path) : view.kind === 'scalar' ? view.node : view.presence
+	}
+	/** 有沒有值；`record` 要整筆求得出值。 */
+	function givenOf(view: View, path: SourcePath): ExpressionNode {
+		return view.kind === 'record' ? view.given : presenceOf(view, path)
+	}
+
+	/**
+	 * 讀存起來的一個（名詞、欄位或公式展開成的）；`read` 用展開之後的名稱讀。`optional` 是外層有可以不給的；`outer` 是這次讀的東西裡面，外層最近一個可以不給的有沒有給：必填的
+	 * `record` 跟著它，否則整筆沒有值時裡面的還會算有給。
+	 */
+	function stored(base: string, type: FieldType, keys: readonly string[], path: SourcePath, read: (name: string) => ExpressionNode, optional = false, outer?: ExpressionNode): ScalarView | RecordView {
+		if (!isRecordType(type)) {
+			const loose = optional && !type.optional
+			return { kind: 'scalar', node: read(nameOf(base, keys)), sure: !type.optional, ...(loose ? { loose } : {}), ...(type.type === 'set' ? { set: true } : {}) }
+		}
+		const presence = type.optional ? read(`${nameOf(base, keys)}${MARK}`) : outer ?? markAt(path)
+		return {
+			kind: 'record',
+			given: presence,
+			presence,
+			sure: !type.optional,
+			fields: new Map(Object.entries(type.fields)
+				.map(([key, field]) => [key, stored(base, field, [...keys, key], path, read, optional || type.optional === true, type.optional ? presence : outer)])),
+		}
+	}
+	/** 經過的 `record` 都要有給（`needs`），否則是讀到沒有的值。 */
+	function guarded(view: ScalarView | RecordView, needs: readonly ExpressionNode[], path: SourcePath): View {
+		if (needs.length === 0)
+			return view
+		const guard = (arg: ExpressionNode, sure: boolean): ExpressionNode => made({ op: 'checked', needs, arg, ...(sure ? { certain: true } : {}) }, path)
+		if (view.kind === 'scalar')
+			return { kind: 'scalar', node: guard(view.node, view.sure), sure: view.sure, ...(view.set ? { set: true } : {}) }
+		const presence = guard(view.presence, view.sure)
+		return { ...view, given: presence, presence }
+	}
+
+	/** 讀名詞或公式，`follow` 往 `record` 裡面走。 */
+	function reference(kind: 'noun' | 'formula', name: string, follow: readonly string[] | undefined, run: ExpressionRun | undefined, path: SourcePath): View {
+		const type = (kind === 'noun' ? definition.nouns[name]! : definition.formulas![name]!).type as FieldType
+		const read = (target: string): ExpressionNode => made({ [kind]: target, ...(run ? { run } : {}) } as unknown as ExpressionNode, path, true)
+		if (!isRecordType(type))
+			return stored(name, type, [], path, read)
+		touched = true
+		const { type: found, passed } = walkRecord(type, follow ?? []) as { type: FieldType, passed: readonly (readonly string[])[] }
+		const view = stored(name, found, follow ?? [], path, read, passed.length > 0)
+		const marks = passed.map(keys => read(`${nameOf(name, keys)}${MARK}`))
+		if (kind === 'noun')
+			return guarded(view, marks, path)
+		// 公式的任何欄位都要整筆求得出值（`f#record`）；整筆可以不給時它就是標記。
+		const whole = read(`${name}${MARK}`)
+		if (!follow)
+			return { ...view as RecordView, given: whole, presence: whole }
+		return guarded(view, [whole, ...marks.slice(type.optional ? 1 : 0)], path)
+	}
+
+	/** `{ field, follow }`：每一段（換到另一個 list 之前）的欄位接成一個名稱。 */
+	function field(value: Extract<ExpressionNode, { field: string }>, path: SourcePath, list: string): View {
+		const { segments, type } = walkFields(definition as DeepReadonly<ExpressionDefinition>, list, value.field, value.follow) as Extract<ReturnType<typeof walkFields>, { segments: unknown }>
+		const names = segments.map(segment => segment.keys.join('.'))
+		const read = (parts: readonly string[]): ExpressionNode => made({ field: parts[0]!, ...(parts.length > 1 ? { follow: parts.slice(1) } : {}) }, path, true)
+		touched ||= isRecordType(type) || segments.some(segment => segment.keys.length > 1)
+		const needs = segments.flatMap((segment, at) => segment.passed.map(keys => read([...names.slice(0, at), `${keys.join('.')}${MARK}`])))
+		const { keys, passed } = segments.at(-1)!
+		return guarded(stored(keys[0]!, type, keys.slice(1), path, name => read([...names.slice(0, -1), name]), passed.length > 0), needs, path)
+	}
+
+	/**
+	 * 幾個運算式選一個（`if` 的兩支、`coalesce`）：有 `record` 時每個欄位各選一次。`scalar` 選純量，`presence` 選有沒有給，`given` 另外要選到的整筆求得出值。
+	 */
+	function chosen(views: readonly View[], path: SourcePath, sure: boolean, choose: { readonly field: (nodes: readonly ExpressionNode[]) => ExpressionNode, readonly whole: (nodes: readonly ExpressionNode[]) => ExpressionNode }): ScalarView | RecordView {
+		if (views.every(view => view.kind !== 'record')) {
+			const scalars = views.filter((view): view is ScalarView => view.kind === 'scalar')
+			return { kind: 'scalar', node: choose.field(views.map(view => presenceOf(view, path))), sure, ...(scalars.some(view => view.loose) ? { loose: true } : {}), ...(scalars.some(view => view.set) ? { set: true } : {}) }
+		}
+		touched = true
+		const fields = new Map<string, View>()
+		for (const key of keysOf(views)) {
+			fields.set(key, chosen(views.map(view => pick(view, key)), path, views.every(view => sureOf(view, key)), {
+				field: choose.field,
+				whole: choose.field,
+			}))
+		}
+		return { kind: 'record', given: choose.whole(views.map(view => givenOf(view, path))), presence: choose.whole(views.map(view => presenceOf(view, path))), sure, plain: views.every(isPlain), fields }
+	}
+	const sureView = (view: View): boolean => view.kind !== 'absent' && view.sure
+
+	function coalesce(value: Extract<ExpressionNode, { op: 'coalesce' }>, path: SourcePath, list: string | undefined): View {
+		const views = value.args.map((arg, index) => view(arg, [...path, 'args', index], list))
+		const sure = views.some(sureView)
+		const first = (nodes: readonly ExpressionNode[]): ExpressionNode => made({ op: 'coalesce', args: nodes }, path, true)
+		if (views.every(item => item.kind !== 'record'))
+			return chosen(views, path, sure, { field: first, whole: first })
+		// 選到哪一筆看整筆有沒有給，不是看每個欄位：前面那一筆有給、這個欄位沒有值時，不能拿後面那一筆的。
+		const conditions = views.map(item => present(givenOf(item, path), path))
+		const field = (nodes: readonly ExpressionNode[]): ExpressionNode => nodes.reduceRight((rest, node, index) => sureView(views[index]!) ? node : made({ op: 'if', condition: conditions[index]!, then: node, else: rest }, path))
+		return chosen(views, path, sure, { field, whole: first })
+	}
+
+	/** 作者寫的運算式展開之後的樣子；`list` 是目前在逐筆求值的 list。 */
+	function view(value: ExpressionNode, path: SourcePath, list: string | undefined): View {
+		if ('absent' in value)
+			return ABSENT
+		if ('noun' in value)
+			return reference('noun', value.noun, value.follow, value.run, path)
+		if ('formula' in value)
+			return reference('formula', value.formula, value.follow, value.run, path)
+		if ('field' in value)
+			return field(value, path, list!)
+		if ('record' in value) {
+			touched = true
+			const fields = new Map(Object.entries(value.record)
+				.map(([key, item]) => [key, view(item, [...path, 'record', key], list)] as const))
+			const evaluated = [...fields.values()].filter(item => item.kind !== 'absent')
+				.map(item => givenOf(item, path))
+			const presence = markAt(path)
+			return { kind: 'record', presence, given: evaluated.length === 0 ? presence : made({ op: 'checked', evaluated, arg: presence }, path), sure: true, plain: [...fields.values()].every(isPlain), fields }
+		}
+		if ('op' in value && value.op === 'if') {
+			const condition = predicate(value.condition, [...path, 'condition'], list)
+			const branches = [view(value.then, [...path, 'then'], list), view(value.else, [...path, 'else'], list)]
+			const choose = ([then, otherwise]: readonly ExpressionNode[]): ExpressionNode => made({ op: 'if', condition, then: then!, else: otherwise! }, path, true)
+			return chosen(branches, path, branches.every(sureView), { field: choose, whole: choose })
+		}
+		if ('op' in value && value.op === 'coalesce')
+			return coalesce(value, path, list)
+		const isSet = 'literal' in value ? value.literal.type === 'set' : ['union', 'intersect', 'difference', 'unionOver', 'intersectOver'].includes(value.op)
+		return { kind: 'scalar', node: made(computed(value, path, list), path, true), sure: true, ...(isSet ? { set: true } : {}) }
+	}
+
+	/** 純量的位置：型別檢查保證不是 `record`。 */
+	function scalar(value: ExpressionNode, path: SourcePath, list: string | undefined): ExpressionNode {
+		const found = view(value, path, list)
+		return found.kind === 'record' ? notLowered() : presenceOf(found, path)
+	}
+
+	/** 結果一定是純量、一定有值的運算：只展開運算元。 */
+	function computed(value: Extract<ExpressionNode, { literal: unknown } | { op: unknown }>, path: SourcePath, list: string | undefined): ExpressionNode {
+		if ('literal' in value)
+			return { ...value }
+		switch (value.op) {
+			case 'round':
+			case 'foldCase':
+				return { ...value, arg: scalar(value.arg, [...path, 'arg'], list) }
+			case 'count':
+				if ('arg' in value)
+					return { ...value, arg: scalar(value.arg, [...path, 'arg'], list) }
+				return { ...value, ...(value.where ? { where: predicate(value.where, [...path, 'where'], value.list) } : {}) }
+			case 'sum':
+				return { ...value, of: scalar(value.of, [...path, 'of'], value.list), ...(value.where ? { where: predicate(value.where, [...path, 'where'], value.list) } : {}) }
+			case 'unionOver':
+			case 'intersectOver':
+				return { ...value, of: scalar(value.of, [...path, 'of'], value.list) }
+			case 'checked':
+			case 'if':
+			case 'coalesce':
+				return notLowered()
+			default:
+				return { ...value, args: value.args.map((arg, index) => scalar(arg, [...path, 'args', index], list)) } as ExpressionNode
+		}
+	}
+
+	function predicate(value: ExpressionPredicate, path: SourcePath, list: string | undefined): ExpressionPredicate {
+		if ('predicate' in value)
+			return made({ ...value }, path, true)
+		switch (value.op) {
+			case 'all':
+			case 'any':
+				return made({ op: value.op, args: value.args.map((arg, index) => predicate(arg, [...path, 'args', index], list)) }, path, true)
+			case 'not':
+				return made({ op: 'not', args: [predicate(value.args[0], [...path, 'args', 0], list)] }, path, true)
+			case 'forall':
+			case 'exists':
+				return made({ ...value, holds: predicate(value.holds, [...path, 'holds'], value.list) }, path, true)
+			case 'in':
+				return made({ op: 'in', args: [scalar(value.args[0], [...path, 'args', 0], list), value.args[1].map((option, index) => scalar(option, [...path, 'args', 1, index], list))] }, path, true)
+			case 'isPresent':
+				return made({ op: 'isPresent', args: [givenOf(view(value.args[0], [...path, 'args', 0], list), path)] }, path, true)
+			case 'eq':
+			case 'neq': {
+				const [a, b] = value.args.map((arg, index) => view(arg, [...path, 'args', index], list)) as [View, View]
+				if (a.kind !== 'record' && b.kind !== 'record')
+					return made({ op: value.op, args: [presenceOf(a, path), presenceOf(b, path)] }, path, true)
+				touched = true
+				const same = sameRecord(a, b, path)
+				return value.op === 'eq' ? same : made({ op: 'not', args: [same] }, path)
+			}
+			default:
+				return made({ ...value, args: value.args.map((arg, index) => scalar(arg, [...path, 'args', index], list)) } as unknown as ExpressionPredicate, path, true)
+		}
+	}
+
+	/** 兩筆 `record` 相同：兩邊都要有給，而且整筆求得出值，否則求不出值；之後每個欄位相同，兩邊都沒有值也算相同。 */
+	function sameRecord(a: View, b: View, path: SourcePath): ExpressionPredicate {
+		const yes = made({ literal: { type: 'boolean', value: true } } as ExpressionNode, path)
+		const both = made({ op: 'checked', needs: [givenOf(a, path), givenOf(b, path)], arg: yes, certain: true } as ExpressionNode, path)
+		return made({ op: 'all', args: [made({ op: 'eq', args: [both, yes] } as ExpressionPredicate, path), ...sameFields(a, b, path)] }, path)
+	}
+	function sameFields(a: View, b: View, path: SourcePath): readonly ExpressionPredicate[] {
+		return keysOf([a, b])
+			.flatMap(key => sameField(pick(a, key), sureOf(a, key), pick(b, key), sureOf(b, key), path))
+	}
+	function sameField(a: View, sureA: boolean, b: View, sureB: boolean, path: SourcePath): readonly ExpressionPredicate[] {
+		const missing = (item: View): ExpressionPredicate => made({ op: 'not', args: [present(presenceOf(item, path), path)] }, path)
+		// 一定沒有值的沒有型別，不能放進比較裡：只問另一邊是不是也沒有值。
+		if (never(a) || never(b)) {
+			return [a, b].filter(item => !never(item))
+				.map(missing)
+		}
+		const equal = a.kind === 'scalar' && b.kind === 'scalar' ? [sameScalar(a, sureA, b, sureB, path)] : sameFields(a, b, path)
+		if (sureA && sureB)
+			return equal
+		const here = [a, b].map(item => present(presenceOf(item, path), path))
+		return [made({ op: 'any', args: [made({ op: 'all', args: [...here, ...equal] }, path), made({ op: 'all', args: [missing(a), missing(b)] }, path)] }, path)]
+	}
+	function sameScalar(a: ScalarView, sureA: boolean, b: ScalarView, sureB: boolean, path: SourcePath): ExpressionPredicate {
+		// 走到這裡時兩邊都有值：告訴分析，免得它看型別以為可能沒有。
+		const known = (item: ScalarView, sure: boolean): ExpressionNode => sure && !item.loose ? item.node : made({ op: 'checked', arg: item.node, certain: true }, path)
+		const args = [known(a, sureA), known(b, sureB)] as const
+		// 集合不能用 `eq` 比，相等是互相包含（D466）。
+		if (a.set || b.set)
+			return made({ op: 'all', args: [made({ op: 'subset', args }, path), made({ op: 'subset', args: [args[1], args[0]] }, path)] }, path)
+		return made({ op: 'eq', args }, path)
+	}
+
+	/**
+	 * 放進 `type` 時必填的都要有值；一定有值的不用問。每一個都是一個運算式，求得出來就是符合。`scope` 是外層可以不給的那一筆有沒有給（沒有給時裡面的不用有值）；`skip` 是
+	 * 外層都必填的純量由宣告的型別檢查，不列。
+	 */
+	function requirements(from: View, type: RecordType, path: SourcePath, scope: ExpressionPredicate | undefined, skip: boolean, given: (keys: readonly string[], view: View) => ExpressionNode, keys: readonly string[] = []): readonly ExpressionNode[] {
+		return Object.entries(type.fields)
+			.flatMap(([key, declared]): readonly ExpressionNode[] => {
+				const [found, sure, at] = [pick(from, key), sureOf(from, key), [...keys, key]]
+				const own = declared.optional || sure || (skip && !isRecordType(declared)) ? [] : [required(presenceOf(found, path), path, scope)]
+				if (!isRecordType(declared))
+					return own
+				return [...own, ...requirements(found, declared, path, declared.optional && !sure ? present(given(at, found), path) : scope, skip && !declared.optional, given, at)]
+			})
+	}
+	/** `first` 求得出值之後才看 `then`：整筆求不出值時，欄位自己的失敗沒有意義。 */
+	function staged(first: readonly ExpressionNode[], then: readonly ExpressionNode[], arg: ExpressionNode, path: SourcePath): ExpressionNode {
+		const inside: ExpressionNode = then.length === 0 ? arg : made({ op: 'checked', evaluated: then, arg }, path)
+		return first.length === 0 ? inside : made({ op: 'checked', evaluated: first, arg: inside }, path)
+	}
+	function required(arg: ExpressionNode, path: SourcePath, scope: ExpressionPredicate | undefined): ExpressionNode {
+		const node: ExpressionNode = made({ op: 'checked', arg, required: true }, path)
+		return scope ? made({ op: 'if', condition: scope, then: node, else: absentAt(path) }, path) : node
+	}
+
+	/** 沿 `keys` 走到裡面。 */
+	const inner = (from: View, keys: readonly string[]): View => keys.reduce(pick, from)
+
+	/** 一筆 `record` 放進名詞或 list 的欄位（`followUp`）：展開成的每一個各自的值。整筆求不求得出值、必填的有沒有值，由第一個檢查。 */
+	function assigned(base: string, type: RecordType, value: ExpressionNode, path: SourcePath, list: string | undefined): readonly (readonly [string, ExpressionNode])[] {
+		touched = true
+		const from = view(value, path, list)
+		const known = sureView(from)
+		const first = from.kind === 'absent' ? [] : [givenOf(from, path)]
+		const checks = [
+			...(type.optional || known ? [] : [required(presenceOf(from, path), path, undefined)]),
+			...requirements(from, type, path, type.optional && !known ? present(presenceOf(from, path), path) : undefined, false, (_, item) => presenceOf(item, path)),
+		]
+		return flatten(base, type)
+			.map(({ name, keys }, index) => {
+				const arg = presenceOf(inner(from, keys), path)
+				return [name, index === 0 && from.kind !== 'absent' ? staged(first, checks, arg, path) : arg] as const
+			})
+	}
+
+	const parts = new Map<string, readonly string[]>()
+	const unchanged = new Set<string>()
+	const nouns: Record<string, ExpressionNoun> = {}
+	for (const [name, noun] of Object.entries(definition.nouns)) {
+		if (noun.type.type !== 'list') {
+			for (const flat of flatten(name, noun.type as FieldType))
+				nouns[flat.name] = { type: flat.type as ExpressionScalarType }
+			continue
+		}
+		const fields = Object.entries(noun.type.fields)
+			.flatMap(([key, type]) => flatten(key, type))
+			.map(flat => [flat.name, flat.type] as const)
+		nouns[name] = { type: { ...noun.type as ExpressionListType, fields: Object.fromEntries(fields) } }
+	}
+
+	const formulas: Record<string, ExpressionFormula> = {}
+	for (const [name, { type, expression }] of Object.entries(definition.formulas ?? {})) {
+		const path: SourcePath = ['formulas', name, 'expression']
+		const add = (target: string, declared: ExpressionScalarType, body: ExpressionNode): string => {
+			formulas[target] = made({ type: declared, expression: root(body) }, ['formulas', name])
+			return target
+		}
+		touched = false
+		if (!isRecordType(type)) {
+			add(name, type as ExpressionScalarType, scalar(expression, path, undefined))
+			if (!touched)
+				unchanged.add(`formulas:${name}`)
+			continue
+		}
+		const from = view(expression, path, undefined)
+		const read = (target: string): ExpressionNode => made({ formula: target }, path)
+		const body = add(`${name}${BODY}`, { ...MARK_TYPE, ...(type.optional ? { optional: true } : {}) }, isPlain(from) ? presenceOf(from, path) : givenOf(from, path))
+		const items = flatten(name, type)
+			.filter(flat => flat.keys.length > 0)
+			.map(({ name: target, keys, type: { within: _within, tied: _tied, ...declared } }) => add(target, declared as ExpressionScalarType, presenceOf(inner(from, keys), path)))
+		const checks = requirements(from, type, path, type.optional && !sureView(from) ? present(read(body), path) : undefined, !type.optional, keys => read(`${nameOf(name, keys)}${MARK}`))
+		const whole = add(`${name}${MARK}`, { ...MARK_TYPE, ...(type.optional ? { optional: true } : {}) }, staged([read(body)], [...items.map(read), ...checks], read(body), path))
+		parts.set(name, [whole, body, ...items])
+	}
+
+	const predicates: Record<string, ExpressionPredicateDefinition> = {}
+	for (const [name, item] of Object.entries(definition.predicates ?? {})) {
+		touched = false
+		predicates[name] = made({ predicate: root(predicate(item.predicate, ['predicates', name, 'predicate'], undefined)) }, ['predicates', name])
+		if (!touched)
+			unchanged.add(`predicates:${name}`)
+	}
+
+	const properties: Record<string, ExpressionProperty> = {}
+	for (const [name, property] of Object.entries(definition.properties ?? {})) {
+		const base: SourcePath = ['properties', name]
+		const followUp: Record<string, ExpressionNode | ExpressionListMap> = {}
+		for (const [noun, entry] of Object.entries(property.followUp ?? {})) {
+			const path: SourcePath = [...base, 'followUp', noun]
+			const { type } = definition.nouns[noun]!
+			if (type.type !== 'list') {
+				for (const [target, node] of isRecordType(type) ? assigned(noun, type, entry as ExpressionNode, path, undefined) : [[noun, scalar(entry as ExpressionNode, path, undefined)] as const])
+					followUp[target] = root(node)
+				continue
+			}
+			const set = Object.entries((entry as ExpressionListMap).set)
+				.flatMap(([key, node]) => {
+					const [at, declared]: [SourcePath, FieldType] = [[...path, 'set', key], type.fields[key]!]
+					return isRecordType(declared) ? assigned(key, declared, node, at, noun) : [[key, scalar(node, at, noun)] as const]
+				})
+			followUp[noun] = root(made({ op: 'map', set: Object.fromEntries(set) }, path))
+		}
+		properties[name] = made({
+			...(property.assume ? { assume: root(predicate(property.assume, [...base, 'assume'], undefined)) } : {}),
+			...(property.followUp ? { followUp } : {}),
+			holds: root(predicate(property.holds, [...base, 'holds'], undefined)),
+		}, base)
+	}
+
+	return {
+		definition: { nouns, formulas, predicates, ...(definition.properties ? { properties } : {}) },
+		origins,
+		parts,
+		unchanged,
+	}
+}

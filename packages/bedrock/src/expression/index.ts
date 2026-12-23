@@ -8,27 +8,26 @@ export type { ExpressionBranch, ExpressionBranchesResult, ExpressionBranchOption
 export { analyzeExpressionBranches } from './branches'
 export type { DefineExpressionResult, ValidatedExpressionDefinition } from './definition'
 export { defineExpression, getExpressionComparisons, getExpressionDependencies } from './definition'
-export { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 export type { ExpressionMonotonicity, ExpressionMonotonicityResult } from './monotonicity'
-export { analyzeExpressionMonotonicity } from './monotonicity'
-export type { ExpressionMutant, ExpressionMutantAssessment, ExpressionMutantChange, ExpressionMutantOptions, ExpressionMutants, ExpressionMutantVector, ExpressionMutantVerdict, ExpressionMutantWitness } from './mutants'
+export type { ExpressionExpectedValue, ExpressionMutant, ExpressionMutantAssessment, ExpressionMutantChange, ExpressionMutantOptions, ExpressionMutants, ExpressionMutantVector, ExpressionMutantVerdict, ExpressionMutantWitness } from './mutants'
 export { assessExpressionMutants, DEFAULT_EXPRESSION_MUTANT_LIMIT, generateExpressionMutants } from './mutants'
 export type { ExpressionPatternDescription } from './pattern'
 export { describeExpressionPattern } from './pattern'
 export type { ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
-export { analyzeExpressionRanges, DEFAULT_EXPRESSION_PROOF_LIMITS, proveExpression } from './proof'
+export { DEFAULT_EXPRESSION_PROOF_LIMITS } from './proof'
+export { analyzeExpressionMonotonicity, analyzeExpressionRanges, checkExpression, evaluateExpression, evaluateExpressionProperty, proveExpression, sampleExpression } from './recorded'
 export type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-export { checkExpression, DEFAULT_EXPRESSION_SAMPLING, sampleExpression } from './sampling'
+export { DEFAULT_EXPRESSION_SAMPLING } from './sampling'
 export type { ExpressionJsonSchema, ExpressionValueSchemaResult } from './schema'
 export { expressionValueSchema } from './schema'
 export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'
 export { checkExpressionShape, DEFAULT_EXPRESSION_LIMITS } from './shape'
 export { EXPRESSION_UNICODE_VERSION } from './text'
 export { parseDuration as parseExpressionDuration, parseInstant as parseExpressionInstant } from './time'
-export type { DeepReadonly, ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDefinitionRef, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFieldType, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOptional, ExpressionOutputValue, ExpressionPatternCharacters, ExpressionPatternPart, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionRefType, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
+export type { DeepReadonly, ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDefinitionRef, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFieldType, ExpressionFoldLetters, ExpressionFormula, ExpressionInputRecord, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOptional, ExpressionOutputValue, ExpressionPatternCharacters, ExpressionPatternPart, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionRecordType, ExpressionRefType, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
 
 /**
  * wire format 的版本（D366）：`defineExpression` 接受的定義格式。格式改變時版本加一；呼叫端的編譯器以這個版本為目標，
  * 物件本身不帶版本。
  */
-export const EXPRESSION_FORMAT_VERSION = 6
+export const EXPRESSION_FORMAT_VERSION = 7

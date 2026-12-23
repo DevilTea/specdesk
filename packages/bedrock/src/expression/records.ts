@@ -1,7 +1,7 @@
 // `record` 的型別（D498 (3)）：沿欄位的 key 走進去、展開成一層一層的欄位。型別檢查、展開（lowering.ts）和 JSON Schema 共用，「哪一個欄位、經過哪些可以沒有值的 `record`」
 // 只有一份。
 import type { DeepReadonly } from '../core/types'
-import type { ExpressionDefinition, ExpressionFieldType, ExpressionListType, ExpressionRecordType } from './types'
+import type { ExpressionDefinition, ExpressionFieldType, ExpressionListType, ExpressionNode, ExpressionRecordType } from './types'
 
 type Definition = DeepReadonly<ExpressionDefinition>
 export type FieldType = DeepReadonly<ExpressionFieldType>
@@ -11,18 +11,40 @@ export function isRecordType(type: { readonly type: string } | undefined): type 
 	return type?.type === 'record'
 }
 
+/** 一定沒有值的寫法（D498 (1)）：`{ absent: true }`，和每一支、每一個都是它的 `if`、`coalesce`。 */
+export function alwaysAbsent(node: DeepReadonly<ExpressionNode>): boolean {
+	if ('absent' in node)
+		return true
+	if (!('op' in node))
+		return false
+	if (node.op === 'checked')
+		return !node.required && alwaysAbsent(node.arg)
+	return node.op === 'if' ? alwaysAbsent(node.then) && alwaysAbsent(node.else) : node.op === 'coalesce' && node.args.every(alwaysAbsent)
+}
+
 /** 展開之後的定義裡沒有 `record`；走到這裡是 lowering.ts 的錯。 */
 export function notLowered(): never {
 	throw new Error('Internal error: a record reached the scalar core')
 }
 
-/** 型別裡有沒有 `record`（名詞、list 的欄位，或公式）。 */
-export function usesRecords(definition: Definition): boolean {
-	const found = (type: DeepReadonly<{ type: string }>): boolean => type.type === 'record' || (type.type === 'list' && Object.values((type as ExpressionListType).fields)
-		.some(found))
-	return Object.values(definition.nouns)
-		.some(noun => found(noun.type)) || Object.values(definition.formulas ?? {})
-		.some(formula => found(formula.type))
+/** 有沒有 `record` 的型別：名詞、list 的欄位，或公式。 */
+export function hasRecordTypes(definition: Definition): boolean {
+	for (const name in definition.nouns) {
+		const type = definition.nouns[name]!.type
+		if (type.type === 'record')
+			return true
+		if (type.type === 'list') {
+			for (const field in type.fields) {
+				if (type.fields[field]!.type === 'record')
+					return true
+			}
+		}
+	}
+	for (const name in definition.formulas) {
+		if (definition.formulas[name]!.type.type === 'record')
+			return true
+	}
+	return false
 }
 
 /** 走到的欄位。`passed` 是經過的（不含最後一個）可以沒有值的 `record`，每一個是從頭開始的 key；`at` 是第幾個 key 走不下去。 */

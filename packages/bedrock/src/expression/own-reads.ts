@@ -6,18 +6,22 @@
 import type { DeepReadonly } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ExpressionClaim } from './proof'
-import type { ExpressionDefinition, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
+import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
 import { followSteps, listType } from './lists'
 import { notLowered } from './records'
 
 const COPY = '#given'
 const FRESH = '#given.'
-const copied = (name: string): string => `${name}${COPY}`
 
-/** 定義裡的名稱：複本換回原本的。 */
-export function originalName(name: string): string {
-	return name.endsWith(COPY) ? name.slice(0, -COPY.length) : name
+/** 改寫出來的定義上的診斷換回作者寫的：複本裡的運算式和原本的不一樣，位置只指到那一個定義。 */
+export function originalDiagnostic(issue: ExpressionDiagnostic): ExpressionDiagnostic {
+	const { path: [kind, name], absent } = issue
+	return {
+		...issue,
+		...(typeof name === 'string' && name.endsWith(COPY) ? { path: [kind!, name.slice(0, -COPY.length)] } : {}),
+		...(absent && 'formula' in absent && absent.formula.endsWith(COPY) ? { absent: { ...absent, formula: absent.formula.slice(0, -COPY.length) } } : {}),
+	}
 }
 
 /** 拿掉多出來的名詞。 */
@@ -148,14 +152,17 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		const inner = (item: ExpressionNode, type?: DeepReadonly<ExpressionScalarType>): ExpressionNode => node(item, list, true, type)
 		switch (value.op) {
 			case 'checked': {
-				// 條件不成立時是讀到沒有的值：複本裡換成任意的值。
 				const type = typeOf(value.arg, list) ?? expected
-				const arg = node(value.arg, list, operand || value.required === true, type)
-				const { given, required: _required, ...rest } = value
-				const checked: ExpressionNode = { ...rest, ...(value.formulas ? { formulas: value.formulas.map(copied) } : {}), arg }
-				if (!given || !type)
+				const { needs, required, certain: _certain, ...rest } = value
+				const checked: ExpressionNode = {
+					...rest,
+					...(value.evaluated ? { evaluated: value.evaluated.map(item => node(item, list, false)) } : {}),
+					arg: node(value.arg, list, operand || required === true, type),
+				}
+				// 要有值的沒有值時是讀到沒有的值：複本裡換成任意的值。
+				if (!needs || !type)
 					return checked
-				return { op: 'if', condition: { op: 'all', args: given.map(item => predicate(item.when, list)) }, then: checked, else: fresh(type) }
+				return { op: 'if', condition: { op: 'all', args: needs.map((item): ExpressionPredicate => ({ op: 'isPresent', args: [node(item, list, false)] })) }, then: checked, else: fresh(type) }
 			}
 			case 'if': {
 				const type = expected ?? typeOf(value, list)
@@ -226,7 +233,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		return 'literal' in value
 			? value
 			: Object.fromEntries(Object.entries(value)
-				.map(([key, item]) => [key, key === 'formulas' ? (item as readonly string[]).map(name => own.has(name) ? name : copied(name)) : redirected(item)])) as T
+				.map(([key, item]) => [key, redirected(item)])) as T
 	}
 	const formulas: Record<string, ExpressionFormula> = { ...definition.formulas }
 	const predicates: Record<string, ExpressionPredicateDefinition> = { ...definition.predicates }

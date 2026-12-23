@@ -22,7 +22,7 @@ import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { encodeExpression, Unsupported } from './linear'
-import { originalInputs, ownReads } from './own-reads'
+import { originalDiagnostic, originalInputs, ownReads } from './own-reads'
 import { shortestText } from './pattern'
 import { AUDIT_FAILED, auditProof } from './proof-audit'
 import { rangesOf } from './ranges'
@@ -101,6 +101,8 @@ export type ExpressionValueRange = (
 	| { type: 'enum', values: readonly string[] }
 	| { type: 'text', values?: readonly string[] }
 	| { type: 'set', values: readonly string[] }
+	/** 每個欄位各自的值域。 */
+	| { type: 'record', fields: Readonly<Record<string, ExpressionValueRange>> }
 ) & {
 	/** 有值時的值域；`optional` 的公式可能沒有值時是 true（D498 (1)）。 */
 	mayBeAbsent?: true
@@ -305,6 +307,19 @@ export function defaultInput(type: DeepReadonly<ExpressionValueType>): Expressio
 	}
 }
 
+/**
+ * 證明層找到的輸入只有編碼用到的名詞，其餘的 `nouns` 補上合法的預設值；外層的 `record` 沒有給時裡面的也沒有值（types.ts 的 {@link ExpressionWithin}，外層的名稱排在前面）。
+ */
+export function completed(compiled: CompiledExpression, nouns: readonly string[], found: ExpressionInputs): ExpressionInputs {
+	const inputs: Record<string, ExpressionInputValue> = {}
+	for (const noun of nouns) {
+		const { type } = compiled.definition.nouns[noun]!
+		const { within } = type as ExpressionScalarType
+		inputs[noun] = Object.hasOwn(found, noun) ? found[noun]! : within !== undefined && inputs[within] === null ? null : defaultInput(type)
+	}
+	return inputs
+}
+
 /** 主張求值時要給的名詞。 */
 export function claimNouns(compiled: CompiledExpression, target: ClaimTarget): readonly string[] {
 	if (target.property !== undefined)
@@ -473,7 +488,9 @@ export function proveExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	const own = askedOwn(handle, claim)
 	if (own) {
 		const result = proveExpression(own.handle, own.claim, options)
-		return result.status === 'counterexample' ? { ...result, inputs: originalInputs(result.inputs) } : result
+		return result.status === 'counterexample'
+			? { ...result, inputs: originalInputs(result.inputs) }
+			: result.status === 'incomplete' ? { ...result, diagnostics: result.diagnostics.map(originalDiagnostic) } : result
 	}
 	const compiled = getCompiled(handle)
 	if (!compiled)
@@ -509,8 +526,7 @@ function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpr
 	const found = solved.inputs
 	const inputs = claimed.property === undefined
 		? found
-		: Object.fromEntries(claimNouns(compiled, claimed)
-				.map(noun => [noun, Object.hasOwn(found, noun) ? found[noun]! : defaultInput(compiled.definition.nouns[noun]!.type)]))
+		: completed(compiled, claimNouns(compiled, claimed), found)
 	if (checkClaim(handle, claimed, inputs).outcome !== 'counterexample')
 		return { status: 'incomplete', reason: 'unconfirmed', method: 'linear', diagnostics: [diagnostic('PROOF_LIMIT', target.subject, 'A candidate counterexample could not be confirmed by evaluation', 'incomplete')] }
 	return { status: 'counterexample', method: 'linear', inputs }

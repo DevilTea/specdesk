@@ -123,7 +123,7 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 		if ('record' in value)
 			return notLowered()
 		switch (value.op) {
-			// 條件和要求得出的公式只決定求不求得出值。
+			// 前面的只決定求不求得出值。
 			case 'checked':
 				return node(value.arg, list)
 			case 'add':

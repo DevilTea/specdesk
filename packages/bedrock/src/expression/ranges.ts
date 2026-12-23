@@ -351,12 +351,11 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			return notLowered()
 		switch (node.op) {
 			case 'checked': {
-				const given = (node.given ?? []).map(item => analyzePredicate(item.when, list))
 				const arg = analyzeNode(node.arg, list)
-				const { mayBeAbsent, mayBePresent } = presence(arg)
+				const { mayBeAbsent, mayBePresent } = node.certain ? { mayBeAbsent: false, mayBePresent: true } : presence(arg)
 				return {
 					range: arg.range,
-					mayFail: given.some(item => item.mayFail || item.range.mayBeFalse) || (node.formulas ?? []).some(name => formulas.get(name)!.mayFail) || arg.mayFail || (node.required === true && mayBeAbsent),
+					mayFail: (node.evaluated ?? []).some(item => analyzeNode(item, list).mayFail) || (node.needs ?? []).some(item => operand(item, list).mayFail) || arg.mayFail || (node.required === true && mayBeAbsent),
 					mayBeAbsent: mayBeAbsent && node.required !== true,
 					mayBePresent,
 				}
