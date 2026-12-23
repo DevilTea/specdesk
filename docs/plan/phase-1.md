@@ -424,7 +424,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
             - 1c-1：單調性的結果要不要列 `record` 的欄位。建議：先不列，只是少一項資訊。程式照建議做，之後要加不影響既有的格式。
             - 1c-2：清單每一筆裡面的清單，組 2 之前公式讀不到。照樣收，範例資料和例子列檢查得到，標成「只有宣告」；去讀它是型別錯誤，訊息說要等巢狀量詞（owner 決定，D508 (1)；型別錯誤照 D472 是 B 級）。錨點 `shape` 做到 1c-3 時也要檢查它。
             - 1c-2：含清單的 `record` 能不能用 `eq` 比。組 2 之前是型別錯誤；兩個 `effect` 寫成同一個運算式時算一致，其他列檢查沒有完成（owner 決定，D508 (2)）。
-            - 1c-3：`onlyIf` 看的欄位自己可以不給、而且沒有值時。建議：條件不成立，受它限制的欄位不能給。
+            - 1c-3：`onlyIf` 看的欄位自己可以不給、而且沒有值時：條件不成立，受它限制的欄位不能給（owner 決定，D509）。
         - 1d 收進來的資料：`loosen`。
         - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 完成（`bedrock/expression` 格式版本 7；D498 (3)），1c-2 裡面的清單完成（`bedrock/expression` 格式版本 8；D508），1c-3 還沒開始；1d 還沒開始。
       - 狀態：組 0、組 1 進行中（上面），其他組還沒開始。
