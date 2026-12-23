@@ -60,6 +60,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
     | 決策表的儲存格 → enum 值、Lifecycle 的狀態 | Rule | 兩層 |
     | invariant 錨點的 `predicate` → Predicate | Rule | 一般規則 |
     | invariant 錨點的 `assume` 的引用 → 名詞、公式、Predicate | Rule | 一般規則（[11](../domains/11-semantic-spec.md) §6，D368） |
+    | 形狀的錨點 `nounId` → 名詞 | Rule | 一般規則；`fields` 的欄位不存在是 B 級（[11](../domains/11-semantic-spec.md) §7.3） |
     | 作者撰寫的性質的引用 → 名詞、公式、Predicate | Rule | 一般規則 |
     | 例子表的欄 → 名詞、公式、Predicate、決策表的輸出、Lifecycle 的 member | Scenario | 一般規則；輸出和 member 是兩層 |
     | 例子列的值 → enum 值、名詞的欄位、範例資料 | Scenario（列） | 兩層；範例資料是一般規則，它的名詞和欄的名詞不同是 error |
@@ -127,6 +128,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 - 錨點是結構性引用，原則上照上表「不參與覆蓋率計算」〔推得：D95、D264〕。
 - ~~**例外**〔D242〕：錨定在轉換上的 permission、invariant Rule，以及錨定在狀態上的 invariant Rule（D248），可以由衍生路徑示範，顯示成「衍生」~~：2026-12-03 依 D264 改成下一條。
 - **例外**〔共識：D264〕：G2 的測試依據覆蓋承認 invariant 錨點當驗證依據：錨點所在的 Lifecycle 檢查通過時算；和 merifold assertion 的精確連結照 D261 的時機決定，在那之前只對錨定在狀態或事件上的 invariant Rule，描述成「衍生路徑的證據」（見 [11](../domains/11-semantic-spec.md) §6）。permission Rule 不再算，錨定的事件可達只顯示「事件可達」。上表「不參與覆蓋率計算」在這個情況有例外。
+  - 錨在名詞上的 `shape` 錨點也是例外：指到的欄位都存在時算「形狀」的依據（[11](../domains/11-semantic-spec.md) §6「形狀的錨點」）〔推得：D264、D496〕。
   - 通過檢查器的決策表也是一種驗證依據（D264），但決策表是 Rule~~、Clause~~ 本身的內容，不是結構性引用，所以不是這一點的例外〔推得：D95、D264〕。
 - 檢查標示（[11](../domains/11-semantic-spec.md) §6）也用到錨點、`eventPath` 和決策表，但它不影響覆蓋算不算通過，所以不是這一點的例外〔共識：D250、D265〕。
 - **交接的展開**〔共識：D250〕：上表說關聯「作為交接的展開規則」，但結構性引用也能帶進交接內容，例如範例資料（`fixtures[]`，D93）。第 1 階段新增的結構性引用怎麼展開，見 [18](../domains/18-handoff.md) §2.1。

@@ -451,6 +451,7 @@
   | 測試案例 | 有測試案例 `verifies` 它（D90） |
   | 決策表 | 它的決策表通過檢查器（§8） |
   | invariant 錨點 | 錨點所在的 Lifecycle 檢查通過。和 merifold assertion 的精確連結照 D261 的時機決定（§9）；在那之前只對錨定在狀態或事件上的 invariant Rule，描述成「衍生路徑的證據」。「檢查通過」要同時滿足三個條件：錨定的事件或狀態出現在衍生路徑上（§7.5）；那份 Lifecycle 的檢查有完成（不是檢查沒有完成）；沒有未豁免的必要 assertion FAIL（D279） |
+  | 形狀 | 錨在名詞上的 `shape` 錨點（§7.3），指到的欄位都存在；見下面「形狀的錨點」〔推得：D264、D496〕 |
   | 其他 | 人在 review 接受的其他依據，例如指標和門檻、人工檢查；記錄方式見 §7.4「豁免已知矛盾」，Decision 的種類是「接受為驗證依據」（D278） |
 
   - permission Rule 不再算「衍生」覆蓋：錨定的事件可達時顯示「事件可達」，不算示範。錨點的種類只描述用途，不再決定覆蓋（D261）。
@@ -462,6 +463,13 @@
   - 可能的組合是 0 個的決策表（例如全部宣告成不可能）不算通過檢查器；衍生路徑被截斷時，不在列出路徑上的錨點算「檢查沒有完成」，列出路徑上的照樣算〔推得：D264、D276〕。
   - Scenario `demonstrates` Feature~~ 或 Contract~~ 時，不展開到底下的 Rule~~、Clause~~；一份豁免涵蓋那個 `model` digest 下全部的必要 assertion FAIL，主張裡寫出豁免的 Decision〔推得：D84、D265、D278〕。
   - 介面上的標籤寫成「衍生路徑的依據」，避免和 Evidence 資源混淆〔推得：D264〕。
+  - **形狀的錨點**〔推得：D264、D265、D455、D472、D496、D508〕（補格式組 1c-3，照 [research/logic-extension](../research/logic-extension.md) §2.4）：Rule 說的是資料的形狀（有哪些欄位、哪些一定要有）時，依據是「形狀」。
+    - **層級**：指到的欄位都存在是結構正確；每個欄位都至少有一份範例資料或一列例子用到它、而且值合得上型別時，是例子求值一致。不同的欄位可以由不同的範例用到。值不合型別的範例資料、有 error 的格子不算；可以不給的欄位沒有給，不算用到；清單是空的，裡面的欄位不算用到。
+    - 清單每一筆裡面的清單（「只有宣告」，§2）也照這樣檢查：公式還讀不到，範例的值查得到〔共識：D508 (1)〕。
+    - 指到不存在的欄位，或名詞已經刪除時，不算依據。
+    - **分開數**：這種 Rule 大多屬於「只有宣告」：檢查的是型別，錨點自己沒有可以反駁的主張。覆蓋的摘要另外數依據只有形狀的 Rule（`shapeOnly`），`byLevel` 照舊把它們算進去。
+    - 它也是一個主張目標（`shape`）：每個欄位都有範例用到是通過，否則是沒命中。範例資料也算，所以可以通過而沒有列出情境。
+    - 例子：Rule 寫「每一筆不可能的組合都有理由」，錨在 `infeasible.why`。`why` 拿掉的話擋 merge；有一份範例檔案寫了一筆不可能的組合和它的理由，層級就是例子求值一致。
   - **invariant 錨點連到 Predicate 時**〔共識：D312〕：上表 invariant 錨點的第二個條件「那份 Lifecycle 的檢查有完成」換成「Predicate 在例子表上都成立，而且沒有已知矛盾」；顯示時照 D265 寫明實際的層級（例子一致或抽樣通過），不寫「經過檢查」。寫法見 §7.3。
     - ~~「例子表都成立」指哪些例子，W-03 設計時決定，開工前提出設計給 owner 確認〔時機已定：D318〕。~~ 2026-12-07 由 D327 決定如下。
     - 「例子表都成立」的範圍〔共識：D327〕：整個 Workspace 裡落在錨定處的例子列，加上 `demonstrates` 錨點所在 Rule~~（或 Clause）~~的 Scenario 裡、在那份 Lifecycle 上沒有位置的列；範圍至少要有一列。~~「落在錨定處」怎麼從列的事件序列和預期狀態判斷，由 W-03 的設計定案〔待討論〕。~~ 2026-12-09 由 D355 定下判斷方式：
@@ -703,6 +711,12 @@
   - ~~一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 指的是哪一個並不明確，寫入時拒絕；作者要改名或拆開這條 Rule，guard 的格式維持 §8 的寫法〔共識：D274〕。~~ 2026-12-07 由 D323 拿掉這個限制：guard 引用事件元素的 ID，不會有歧義〔共識：D323〕。
   - 語意節點和 Lifecycle 都可以用 `derivedFrom` 指向主題（21 §3「資源 → 主題」）；~~Rule、Clause 是內嵌節點，不帶 `derivedFrom`〔推得：D250〕。~~ ~~D321 之後 Rule、Clause 是自己的資源，要不要帶 `derivedFrom` 由 F-00 定案〔待討論〕。~~ D321 之後 Rule 是自己的資源，照樣可以帶 `derivedFrom`（§2）〔推得：D95、D321〕。
 - 錨點存在 Rule~~、Clause~~ 上（D95 的原則 1），是結構性引用，不是新的關係〔推得：D95、D242〕；目標檢查、衍生索引、Impact 照 [21](../cross-cutting/21-relations.md) 處理。
+- **錨在名詞上**〔推得：D264、D323、D472、D489 (1)、D496〕（修訂 D489 (1)：錨點多一種 `shape`；照 [research/logic-extension](../research/logic-extension.md) §2.4）：`{ nounId, kind: "shape", fields }`，說這條 Rule 講的是名詞的哪些欄位。算不算依據照 §6「形狀的錨點」。
+  - `fields` 至少一個，每一個是欄位的路徑：可以走進 `record`、清單的每一筆（包括清單裡的清單）和 `{ noun }` 沿用的型別，不沿 ref 走到對方的清單。存欄位 ID 的陣列；MCP 寫 `"infeasible.why"`，讀回來也是，所以改名不影響。`nounId` 存名詞 ID，MCP 可以寫 `key` 或 `tmp:` 代號。
+  - 一條 Rule 對一個名詞只寫一筆，要的欄位都寫在裡面；可以和別種錨點放在同一條 Rule。
+  - 沒有欄位的名詞（整數、文字、enum）沒有東西可以錨。那種要求寫在型別裡（範圍、樣式），Rule 在文字裡引用名詞。
+  - A 級：少了 `nounId` 或 `fields`、路徑不是欄位 ID 的陣列、同一個欄位寫兩次、同一個名詞兩筆（`semantic.duplicate_anchor`）、帶別種錨點的欄位；用 `key` 寫而解析不到時整批拒絕（`semantic.ref_key_unresolved`）。B 級：欄位之後被拿掉（`anchor.field_missing`）；Rule 或名詞已經刪除時降成 warning。名詞不存在、不是名詞、已經刪除照結構性引用的一般規則。
+  - 名詞、它沿用的名詞改了，錨在上面的 Rule 受影響；交接把名詞和它沿用的名詞帶進來。
 - ~~D242 的「衍生」算 `event` 錨點的 permission、invariant Rule，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule（D248）~~：2026-12-03 改成 §6 的驗證依據：invariant 錨點是一種驗證依據，permission 錨點只顯示「事件可達」，不算覆蓋（D264）。
 - **invariant 錨點可以連到 Predicate**〔共識：D312〕：invariant 錨點可以連到一個 Predicate（§2「名詞、公式和 Predicate」）；這時算不算驗證依據照 §6「invariant 錨點連到 Predicate 時」。和 Lifecycle assertion 的直接連結仍照 D261 延到 dogfood 之後。
   - ~~錨點上引用 Predicate 的欄位寫法由 W-03 的設計定案，見 [26](../cross-cutting/26-packaging-migration.md) §8.1〔待討論〕；~~ Predicate 用內部 ID 引用（D324）。2026-12-09 定下寫法〔推得：D110、D250、D312、D324〕：錨點加選填的 `predicate`，存 Predicate 的 ID，MCP 寫名稱，例如 `{ lifecycleId, state, kind: "invariant", predicate, assume? }`；一筆錨點最多一個 Predicate；選填的 `assume` 見 §6（D368）。非 invariant 的錨點寫了 `predicate`、ID 格式不對，寫入時拒絕；Predicate 不存在或不是 Predicate 是 validate 的 error。
