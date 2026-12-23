@@ -318,6 +318,37 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
             - 交接最多等 40 秒，還沒算完回 409 `handoff.checks_pending` 和還剩幾個。
             - 只看交接範圍內的主張；範圍外的還沒算完或算不出來都不擋。
             - 寫入回應的「這次影響到」包含讀到它的別的 Rule 的主張；欄位沿用 validate 的 `checks`。
+            - **做到哪裡**（2026-12-23，分支 `feat/writes-not-waiting`，還沒開 PR）：下面「完成」的都有程式和測試。每個讀取點怎麼回在 [11](../rfc/domains/11-semantic-spec.md) §6 的表和 [18](../rfc/domains/18-handoff.md) §2.1「還沒算完時」，標〔實作：本分支〕的就是這個分支。
+
+              | 驗收 | 狀態 | 主要的程式和測試 |
+              | --- | --- | --- |
+              | 寫入不等，`checks` 列出影響到、還沒有結果的主張（包含讀到它的別的 Rule）；已經有結果的照列 | 完成 | `src/server/projects/semantic.ts`、`workspace-validation.ts` 的 `writtenChecks`；`tests/platform-projects-semantic.test.ts` |
+              | 交接（整份、分頁、`uri`）等不到就回 409，不給半份材料；沒有結果是另一個代碼；只看範圍內 | 完成 | `src/platform/handoff/context.ts` 的 `handoffClaims`、`src/server/projects/claim-wait.ts` 的 `whenChecked`；`tests/platform-projects-handoff-checks.test.ts` |
+              | 不完整的結果不快取、不能變成「沒有矛盾」：`readiness`、`preExisting`、豁免、覆蓋 | 完成 | 同上，和 `tests/coverage-pending.test.ts`、`tests/platform-projects-reviews.test.ts` |
+              | 讀節點、覆蓋、追溯、Feature 頁、Rule 的例子馬上回，沒有結果的標出來，在背景算 | 完成 | `src/platform/semantic/coverage.ts`、`src/server/projects/semantic-views.ts` |
+              | Workbench 顯示「還在檢查」並自己重讀；兩個語系的文案 | 寫好了，沒有在瀏覽器裡看過 | `app/composables/useWhilePending.ts`；`tests/while-pending.test.ts` |
+              | MCP 說明、skill | 完成 | `src/mcp/tools.ts`、`skills/specdesk-semantic-spec/` |
+              | 隨機對照：只算範圍內和全部算完的交接相同 | 跑過，沒有進版控 | 和 #303 的程式比，90 組隨機的變更集和 base、約 700 份交接（含內容和 `preExisting`）完全相同。產生器沒有放進 repo，接手時要重寫；固定的例子在 `tests/coverage-pending.test.ts` |
+              | 每個關鍵行為改壞會紅 | 沒做完 | 見下一步 |
+            - **下一步**，照順序：
+              1. 併 main 的 #304（多一種主張 `effectValues`：`effect` 會不會讀到沒給的值）。文字衝突只有這份計畫，但有兩處不會衝突、要自己改：`src/platform/semantic/operation-conclusions.ts` 的 `effectValueFindings` 比對 `look === 'open'`，這個分支的閘門改成回 `pending`、`unavailable`、`outside`，要換成 `withoutResult(look)`（typecheck 會報）；`src/platform/semantic/claim-plan.ts` 的 `limited()` 列出要受數量上限管的主張種類，要加上 `effectValues`，漏了不會報錯，超過上限時就不會標「沒有檢查」。寫入「影響到」的矛盾清單（`src/mcp/tools.ts`、skill、11 §6）也加上它。
+              2. 確認 `effectValues` 進了三個地方：寫入回應的 `checks`、交接的範圍（它的位置在持有 `effect` 的 Rule 上，`handoffClaims` 照 Rule 收）、`tests/claim-status.test.ts` 的「每一種主張」。操作的合成條件求不出值時現在是檢查沒有完成，交接的 `readiness` 會多出這種項目，確認不是矛盾。
+              3. 清掉產品用不到的分支：`ClaimBudget.remaining` 和「sampling budget of this validation was used up」的訊息；`src/platform/semantic/index-contributors.ts` 的 `claimFindings` 裡給寫入用的那一段（`context.focused`，寫入改用不等的閘門之後走不到）；只剩測試在用的 `validationOf`。
+              4. 補改壞證明，至少：交接在還沒算完時照樣給、範圍改成整份內容、漏掉展開的定義或操作、`undecided` 當成缺口、不完整的覆蓋留在快取、寫入沒列別的 Rule、讀節點的 `checksPending` 沒標、豁免不等就拒絕、base 沒有結果時擋住交接。
+              5. 在瀏覽器看過節點頁、追溯矩陣、交接準備度和豁免的表單在還沒算完時的樣子，再跑瀏覽器測試。
+              6. 跑 `pnpm check` 和 PostgreSQL 的測試，開 PR。分支合併的測試要 git 2.38 以上。
+            - **已經決定的判讀**〔推得：D499〕：
+              - 交接的 base 上算過沒有結果的主張不擋，那個位置不標 `preExisting`（比照 merge 的「新造成的」）；還沒算完的一樣要等。
+              - 記錄豁免時，現在的結果裡已經有那個矛盾就馬上記；沒有才等，最多 40 秒。等過之後重新確認權限。「接受為驗證依據」不等。
+              - 沒有別的依據、錨點的主張又還沒有結果的 Rule，覆蓋狀態是新的 `undecided`，不算有依據也不算缺口；摘要多一個 `undecided`。
+              - 寫入回應的 `validation` 只列寫到的資源的診斷；別的 Rule 的矛盾只在 validate 列。
+              - 讀取完全不等，連很快就算完的也不等；算過沒有結果的，每次讀會再算一次。規格 mutation 是要求了才算，照舊等到算完，沒有時間上限。
+              - 伺服器關閉時不拿掉執行主張的地方，之後的主張都是「沒有結果」；拿掉的話會改在主執行緒上算，擋住關閉。
+            - **還沒決定**：
+              - 抽樣找到的反例要不要擋 merge：重放判斷做好之後（0a-3 之前）再問 owner，現在照舊。
+              - Workbench 重讀 40 次（約 2 分鐘）之後就停，要人重新載入；要不要改成伺服器通知，留給 0a-3。
+              - `main` 上每次都算不出來的主張，每次有人讀到它就會再停掉一次 worker；人多時要不要隔一段時間才重試。
+            - **知道、還沒處理的**：交接第一次算整份內容每個節點的 digest 時，處理請求的執行緒停約 0.15 秒（規格 683 條 Rule 時），超過 50 毫秒的目標；不是這一步造成的。
         - 0a-2 已經定的方向：
           - 改到的 Rule 先排隊；超過總預算的是哪些，一律照 ID 的順序決定，同樣的內容結果才相同。0b 讓 bedrock 回報工作量之前，總預算先限制主張的數量（`SPECDESK_CLAIM_LIMIT`，預設 5,000 是估的）；0b 有工作量之後，總預算和這個預設值再重新定。
           - worker 沒有結果時 merge 回專用的代碼，和 `checksPending` 分開（0a-1 時是一般的伺服器錯誤）。
