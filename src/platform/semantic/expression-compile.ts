@@ -1,4 +1,4 @@
-import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, fieldValueType, itemStart, listSourceOf, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldReferences, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type InnerListSource, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, fieldValueType, itemStart, listSourceOf, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type InnerListSource, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -413,7 +413,7 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 	if (section === 'nouns') {
 		const noun = world.noun(id)
 		if (!noun?.type) return undefined
-		return { kind: 'noun', id, pointer: rest[0] === 'type' ? storedTypePath(noun.data.type as StoredNounType, '/type', rest.slice(1)) : '/type' }
+		return { kind: 'noun', id, pointer: rest[0] === 'type' ? storedTypePath(noun.data.type as unknown as StoredNounType, '/type', rest.slice(1)) : '/type' }
 	}
 	if (section === 'properties') {
 		const property = world.property(id)
@@ -505,6 +505,9 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 		// 沿用來的識別欄位型別不對（D508）：和名詞一樣是 `noun.identity_type`；那份清單當成沒有識別欄位，照樣編譯。
 		if ('kind' in definition && definition.element.formula)
 			for (const issue of borrowedIdentityIssues(definition.element.formula.type, formulaValueType(world, definition.element.formula) as StoredFieldType | undefined, `${definition.element.path}/type`)) findings.push({ level: level('error'), code: NOUN_IDENTITY_TYPE, ...issue })
+		// 同樣沿用來的 `onlyIf` 看的欄位（D509）：不是有那些值的 enum 時，受它決定的欄位當成可以不給。
+		if ('kind' in definition && definition.element.formula)
+			for (const issue of onlyIfIssues(definition.element.formula.type, noun => world.noun(noun)?.type, `${definition.element.path}/type`)) findings.push({ level: level('error'), code: NOUN_ONLY_IF, ...issue })
 		// 性質的 `followUp` 寫了有 `definedBy` 的名詞（D486 (1)）：B 級；這個性質不編譯、不檢查（不然 followUp 給的值被定義蓋掉，錯的主張也證得出來）。
 		const computed = 'kind' in definition ? [] : computedFollowUps(world, definition)
 		for (const noun of computed) findings.push({ level: level('error'), code: 'property.follow_up_computed', path: jsonPointer(`${definition.element.path}/followUp`, noun), target: noun, message: `followUp changes ${world.keyOf(noun) ?? noun}, a noun computed by its definedBy, which is not a free input; change the nouns its definition reads instead (D486, 11 §6).` })
@@ -912,7 +915,7 @@ function shortestMatch(pattern: string): string {
 }
 
 /** 一個純量或 `record` 型別裡的一個值（bedrock 的輸入寫法）：`effect` 只寫不讀的名詞的佔位值。 */
-function placeholderOf(type: ExpressionNoun['type']): unknown {
+function placeholderOf(type: ExpressionNoun['type'] | ExpressionRecordType['fields'][string]): unknown {
 	switch (type.type) {
 		case 'boolean': return false
 		case 'enum': return type.values[0]
@@ -921,7 +924,17 @@ function placeholderOf(type: ExpressionNoun['type']): unknown {
 		case 'duration': return type.min ?? type.max ?? 'PT0S'
 		case 'instant': return type.min ?? type.max ?? '1970-01-01T00:00:00Z'
 		case 'list': return []
-		case 'record': return Object.fromEntries(Object.entries(type.fields).flatMap(([name, field]) => field.optional || field.type === 'ref' ? [] : [[name, placeholderOf(field)]]))
+		// 名詞或公式的 `record` 裡沒有 ref。
+		case 'ref': return undefined
+		case 'record': {
+			// 有 `onlyIf` 的欄位（D509）：看的欄位的佔位值是那幾個值之一時才給。
+			const given = (name: string): boolean => {
+				const field = type.fields[name]!
+				if (field.optional) return false
+				return Object.entries(field.onlyIf ?? {}).every(([key, values]) => given(key) && values.includes(String(placeholderOf(type.fields[key]!))))
+			}
+			return Object.fromEntries(Object.keys(type.fields).filter(given).map(name => [name, placeholderOf(type.fields[name]!)]))
+		}
 		default: return type.min ?? type.max ?? '0'
 	}
 }

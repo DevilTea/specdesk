@@ -3006,6 +3006,7 @@
       "jsonSchema": "JSON Schema",
       "given": "Given",
       "optional": "may be left out",
+      "onlyIf": "given only when {field} is one of: {values}",
       "optionalHint": "May be left out. No value is not the same as 0, an empty text or an empty set, and using it directly has no answer.",
       "jsonSchemaHint": "The Schema a Handoff gives downstream for a value of this noun.",
       "referencedBy": "Referenced by",

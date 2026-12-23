@@ -31,6 +31,9 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   （{@link resolveNounTypes}），其他地方看到的 {@link StoredNounType} 都已經換好。
  * - **可以不給**（D498 (1)）：純量、`record` 和 ref 都可以加 `optional: true`（只收 true，必填就不寫）。沒給的值和 `false`、`"0"`、空的文字、空的集合都不同，直接拿來算
  *   是求不出值。list 名詞本身不收（一定有值，可以是空的）；識別欄位寫成 `optional` 是 A 級。JSON Schema：欄位不列進 `required`，名詞本身可以是 null。
+ * - **別的欄位是某些值時才有**（D509）：欄位的型別（包括 `{ noun }`、ref 和裡面的清單）可以寫 `onlyIf: { <欄位 ID>: [<enum 值 ID>, …] }`，看同一筆的一個 enum 欄位：是這幾個值時
+ *   必填，其他時候（包括那個欄位自己沒有值）不能給。不能和 `optional` 一起寫，識別欄位不能有，不能繞回自己；看的欄位不存在、值不是那個欄位直接寫的 enum 的值也是 A 級。看的欄位不是
+ *   enum，或值不是它沿用的 enum 名詞的值是 B 級（`noun.only_if`，{@link onlyIfIssues}），修好之前當成 `optional`（{@link resolveNounTypes}）。沿用的名詞可以不給時，寫了 `onlyIf` 就照 `onlyIf`。
  * - **欄位和 enum 值是帶 ID 的元素**（D358）：工具配發的 UUIDv7，引用存 ID（公式的 `{ field }`、enum 字面值），改名只改名詞。欄位的
  *   `key` 和名詞的 `key` 寫法相同，同一個名詞裡的重複不分大小寫（D374）；enum 只有一個傳輸值 `value`，任意不空的一行字串，去掉前後空白之後不能是空的（D370）。元素 ID 在這個
  *   名詞裡唯一（11 §2：欄位和 enum 值的唯一範圍是持有它的名詞；跨檔案的重複由 validate 報）。
@@ -59,11 +62,14 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * - 字串的文法不對、單位名稱不合法、指數不是非零整數時拒絕（11 §2〔推得：D250、D367〕）。
  * - list 的 `identity` 可以寫欄位的 `key` 或 ID，存欄位 ID；ref 的 `list` 和集合的 `of` 一樣可以寫名詞的 `key`、`tmp:` 代號或 ID（`batch.ts` 換成 ID，D467）。
  *   輸出照存放的寫 ID。
+ * - `onlyIf`（D509）可以寫欄位的 `key` 和 enum 的傳輸值，或 ID；輸出寫 `key` 和傳輸值。看的欄位沿用 enum 名詞時，值在整批套用之後才換（{@link resolveOnlyIfValues}）。
  */
 
 export type StoredEnumValue = Readonly<{ id: string; value: string; title?: string }>
-/** 可以不給（D498 (1)）：名詞、list 的欄位和公式的型別都可以寫。 */
-export type StoredOptional = Readonly<{ optional?: true }>
+/** 同一筆的哪個 enum 欄位（欄位 ID）是哪些值（enum 值 ID）時才有這個欄位（D509）；剛好一個 key。 */
+export type StoredOnlyIf = Readonly<Record<string, readonly string[]>>
+/** 可以不給（D498 (1)）：名詞、list 的欄位和公式的型別都可以寫 `optional`；`onlyIf`（D509）只有欄位的型別可以寫，兩個不會同時有。 */
+export type StoredOptional = Readonly<{ optional?: true; onlyIf?: StoredOnlyIf }>
 export type StoredNumericType = Readonly<{ type: 'integer' | 'decimal' | 'money'; scale?: number; currency?: string; min?: string; max?: string; unit?: ExpressionUnit }> & StoredOptional
 export type StoredEnumType = Readonly<{ type: 'enum'; values: readonly StoredEnumValue[] }> & StoredOptional
 /** 時間（D465）：duration 的 `scale` 預設 0；`min`、`max` 是 ISO 8601。 */
@@ -101,18 +107,18 @@ export const MAX_RECORD_DEPTH = 16
 export const MAX_RESOLVED_FIELDS = 1000
 
 const SCALAR_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-	boolean: Object.freeze(['type', 'optional']),
-	integer: Object.freeze(['type', 'min', 'max', 'unit', 'optional']),
-	decimal: Object.freeze(['type', 'scale', 'min', 'max', 'unit', 'optional']),
-	money: Object.freeze(['type', 'currency', 'scale', 'min', 'max', 'unit', 'optional']),
-	enum: Object.freeze(['type', 'values', 'optional']),
-	duration: Object.freeze(['type', 'scale', 'min', 'max', 'optional']),
-	instant: Object.freeze(['type', 'min', 'max', 'optional']),
-	text: Object.freeze(['type', 'maxLength', 'pattern', 'optional']),
-	set: Object.freeze(['type', 'of', 'optional']),
+	boolean: Object.freeze(['type', 'optional', 'onlyIf']),
+	integer: Object.freeze(['type', 'min', 'max', 'unit', 'optional', 'onlyIf']),
+	decimal: Object.freeze(['type', 'scale', 'min', 'max', 'unit', 'optional', 'onlyIf']),
+	money: Object.freeze(['type', 'currency', 'scale', 'min', 'max', 'unit', 'optional', 'onlyIf']),
+	enum: Object.freeze(['type', 'values', 'optional', 'onlyIf']),
+	duration: Object.freeze(['type', 'scale', 'min', 'max', 'optional', 'onlyIf']),
+	instant: Object.freeze(['type', 'min', 'max', 'optional', 'onlyIf']),
+	text: Object.freeze(['type', 'maxLength', 'pattern', 'optional', 'onlyIf']),
+	set: Object.freeze(['type', 'of', 'optional', 'onlyIf']),
 })
 
-const RECORD_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'optional'])
+const RECORD_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'optional', 'onlyIf'])
 
 /** 純量型別的種類（訊息用）。 */
 const SCALAR_KINDS = 'boolean | integer | decimal | money | enum | duration | instant | text | set'
@@ -123,7 +129,7 @@ const SCALAR_KINDS = 'boolean | integer | decimal | money | enum | duration | in
  */
 export type SetUniverse = (enumNoun: string) => readonly StoredEnumValue[] | undefined
 const LIST_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'maxItems', 'identity'])
-const INNER_LIST_FIELDS: readonly string[] = Object.freeze([...LIST_FIELDS, 'optional'])
+const INNER_LIST_FIELDS: readonly string[] = Object.freeze([...LIST_FIELDS, 'optional', 'onlyIf'])
 
 /** 識別欄位可以用的型別（D467 (2)）。 */
 const IDENTITY_KINDS: ReadonlySet<string> = new Set(['text', 'integer', 'enum'])
@@ -143,6 +149,9 @@ export type RefConversion = Readonly<{ names: (listNoun: string) => string }> | 
 
 /** 只檢查型別本身時：ref 換成 `text`。 */
 const PLACEHOLDER_REFS: RefConversion = Object.freeze({ identity: () => undefined })
+
+/** `onlyIf` 看的欄位不是 enum，或值不是它沿用的 enum 名詞的值（B 級，D472、D509）。 */
+export const NOUN_ONLY_IF = 'noun.only_if'
 
 /** 寫入時拒絕的診斷碼（設計第三版 §3.9 的 `semantic.noun_type_invalid`）。 */
 export const NOUN_TYPE_INVALID = 'semantic.noun_type_invalid'
@@ -217,11 +226,12 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 				title(field, fieldAt, issues)
 				fieldType(field.type, jsonPointer(fieldAt, 'type'), inList, depth)
 			}
+			conditions(fields, at, issues, contradictions)
 		}
 	}
-	const recordType = (record: Readonly<Record<string, unknown>>, at: string, inList: boolean, depth: number): void => {
+	const recordType = (record: Readonly<Record<string, unknown>>, at: string, inList: boolean, depth: number, field: boolean): void => {
 		for (const key of Object.keys(record)) if (!RECORD_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a record type; it has fields and optional (11 §2, D498).` })
-		optionalFlag(record, at, issues)
+		optionalFlag(record, at, issues, field)
 		if (depth > MAX_RECORD_DEPTH) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: DEEP_NESTING })
 		else checkFields(record.fields, jsonPointer(at, 'fields'), 'record', inList, depth)
 	}
@@ -232,30 +242,30 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 		if (Array.isArray(fields) && fields.length > 0 && fields.length <= MAX_NOUN_FIELDS && Object.hasOwn(list, 'identity')) identity(list.identity, fields, jsonPointer(at, 'identity'), issues, contradictions)
 	}
 	const innerListType = (list: Readonly<Record<string, unknown>>, at: string, depth: number): void => {
-		for (const key of Object.keys(list)) if (!INNER_LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a list inside a record or an item; it has fields, maxItems, identity and optional (11 §2, D498, D508).` })
-		optionalFlag(list, at, issues)
+		for (const key of Object.keys(list)) if (!INNER_LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a list inside a record or an item; it has fields, maxItems, identity, and optional or onlyIf (11 §2, D498, D508, D509).` })
+		optionalFlag(list, at, issues, true)
 		if (depth > MAX_RECORD_DEPTH) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: DEEP_NESTING })
 		else listFields(list, at, depth)
 	}
 	const fieldType = (type: unknown, at: string, inList: boolean, depth: number): void => {
 		if (isRecord(type) && Object.hasOwn(type, 'noun')) {
-			for (const key of Object.keys(type)) if (key !== 'noun' && key !== 'optional') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: 'A field that takes the type of a noun is { noun: <noun ID> }, with optional: true when the field may be left out (11 §2, D485, D498).' })
-			optionalFlag(type, at, issues)
+			for (const key of Object.keys(type)) if (key !== 'noun' && key !== 'optional' && key !== 'onlyIf') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: 'A field that takes the type of a noun is { noun: <noun ID> }, with optional: true when the field may be left out, or onlyIf when another field decides (11 §2, D485, D498, D509).' })
+			optionalFlag(type, at, issues, true)
 			if (!isUuidV7(type.noun)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of the noun whose type the field takes (11 §2, D324, D498, D508).' })
 		}
-		else if (isRecord(type) && type.type === 'record') recordType(type, at, inList, depth + 1)
+		else if (isRecord(type) && type.type === 'record') recordType(type, at, inList, depth + 1, true)
 		else if (isRecord(type) && type.type === 'list') innerListType(type, at, depth + 1)
 		else if (isRecord(type) && type.type === 'ref') {
 			if (inList) refType(type, at, issues)
 			else issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'type'), message: 'A ref is the type of a field inside an item of a list noun, not of a field of a record noun or formula (11 §2, D467, D498).' })
 		}
-		else scalar(type, at, issues, claim, emptyEnums)
+		else scalar(type, at, issues, claim, emptyEnums, true)
 	}
 	if (value.type === 'list') {
 		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list noun always has a value, an empty list when there is nothing; optional goes on a scalar or record noun, or on a field (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
 		listFields(value, path, 0)
 	}
-	else if (value.type === 'record') recordType(value, path, false, 1)
+	else if (value.type === 'record') recordType(value, path, false, 1, false)
 	else if (isRecord(value) && value.type === 'ref') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'type'), message: 'A ref is the type of a field of a list noun, not of a noun (11 §2, D467).' })
 	else scalar(value, path, issues, claim, emptyEnums)
 	for (const at of emptyEnums) contradictions.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'values'), message: 'An enum has values: a list of at least one { value, title? } (11 §2).' })
@@ -291,14 +301,100 @@ const TYPE_CONTRADICTIONS: ReadonlySet<string> = new Set(['RANGE_INVALID', 'SCAL
 
 /** ref 欄位的型別（D467 (2)）：`{ type: "ref", list: <list 名詞的 ID> }`。指到的名詞由 validate 檢查（{@link refIssue}）。 */
 function refType(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[]): void {
-	optionalFlag(value, path, issues)
-	for (const key of Object.keys(value)) if (key !== 'type' && key !== 'list' && key !== 'optional') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of a ref type; a ref is { "type": "ref", "list": <the ID of a list noun> } (11 §2, D467).` })
+	optionalFlag(value, path, issues, true)
+	for (const key of Object.keys(value)) if (key !== 'type' && key !== 'list' && key !== 'optional' && key !== 'onlyIf') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of a ref type; a ref is { "type": "ref", "list": <the ID of a list noun> } (11 §2, D467).` })
 	if (!isUuidV7(value.list)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'list'), message: 'A ref is { "type": "ref", "list": <the ID of a list noun with an identity> }; its value is the identity of an item of that list (11 §2, D467).' })
 }
 
-/** `optional`（D498 (1)）只收 true：必填就不寫。 */
-function optionalFlag(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[]): void {
+/** `optional`（D498 (1)）只收 true：必填就不寫。`onlyIf`（D509）只有欄位的型別（`field`）可以寫，而且不能和 `optional` 一起；它的內容要看同一筆的欄位（{@link conditions}）。 */
+function optionalFlag(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[], field: boolean): void {
 	if (Object.hasOwn(value, 'optional') && value.optional !== true) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'optional'), message: 'optional is true, or left out when the value is always given (11 §2, D498).' })
+	if (!Object.hasOwn(value, 'onlyIf')) return
+	if (!field) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'onlyIf'), message: 'onlyIf goes on the type of a field of a list or a record, and looks at another field of the same item or record; a noun or a formula has no other field to look at (11 §2, D509).' })
+	else if (Object.hasOwn(value, 'optional')) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'onlyIf'), message: 'Write optional or onlyIf, not both: onlyIf already says when the field is given (required) and when it is not (11 §2, D509).' })
+}
+
+const isOnlyIfShape = (value: unknown): value is StoredOnlyIf => isRecord(value) && Object.keys(value).length === 1 && Object.values(value).every(values => Array.isArray(values) && values.length > 0 && values.every(item => typeof item === 'string'))
+
+/** 一份欄位的 `onlyIf`（D509）：形狀、看的欄位在不在同一筆裡、值是不是它直接寫的 enum 的值、有沒有繞回自己。看的欄位不是 enum 是 B 級；沿用名詞的欄位由 validate 看（{@link onlyIfIssues}）。 */
+function conditions(fields: readonly unknown[], path: string, issues: Diagnostic[], contradictions: Diagnostic[]): void {
+	const owners = new Map<string, string>()
+	const found = fields.flatMap((field, index) => isRecord(field) && isRecord(field.type) && Object.hasOwn(field.type, 'onlyIf')
+		? [{ field, value: field.type.onlyIf, at: jsonPointer(jsonPointer(jsonPointer(path, index), 'type'), 'onlyIf') }]
+		: [])
+	for (const { field, value, at } of found) {
+		if (!isOnlyIfShape(value)) {
+			issues.push({ code: NOUN_TYPE_INVALID, path: at, message: 'onlyIf is { <one enum field of the same item or record>: [<its values that give this field>] }, with exactly one field and at least one value (11 §2, D509).' })
+			continue
+		}
+		const [key, values] = Object.entries(value)[0]!
+		const governor = fields.find(item => isRecord(item) && item.id === key)
+		if (!isUuidV7(key) || !isRecord(governor)) {
+			issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `onlyIf names ${JSON.stringify(key)}, which is not a field of the same item or record; the fields are ${fields.flatMap(item => isRecord(item) ? [String(item.key)] : []).join(', ')} (11 §2, D509).` })
+			continue
+		}
+		if (typeof field.id === 'string') owners.set(field.id, key)
+		if (new Set(values).size !== values.length) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: 'onlyIf names each value once (11 §2, D509).' })
+		if (!isRecord(governor.type)) continue
+		if (Object.hasOwn(governor.type, 'noun')) {
+			for (const [index, item] of values.entries()) if (!isUuidV7(item)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, key), index), message: `${JSON.stringify(item)} is not a value of the noun ${String(governor.type.noun)}, whose type the field ${String(governor.key)} takes; onlyIf names values of that enum, which the noun lists (11 §2, D358, D509).` })
+			continue
+		}
+		if (governor.type.type !== 'enum') {
+			contradictions.push({ code: NOUN_ONLY_IF, path: jsonPointer(at, key), message: `onlyIf looks at the field ${String(governor.key)}, whose type is ${String(governor.type.type)}; it looks at an enum field, so until it is fixed the field ${String(field.key)} is treated as optional (11 §2, D472, D509).` })
+			continue
+		}
+		const declared = Array.isArray(governor.type.values) ? governor.type.values.filter(isRecord) : []
+		for (const [index, item] of values.entries()) {
+			if (!declared.some(entry => entry.id === item)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, key), index), message: `${JSON.stringify(item)} is not a value of the field ${String(governor.key)}; its values are ${declared.map(entry => String(entry.value)).join(', ') || '(none)'} (11 §2, D509).` })
+		}
+	}
+	for (const { field, at } of found) {
+		// 沿著看的欄位走；每個欄位最多看一個，走過的步數不會超過欄位數。
+		let next = typeof field.id === 'string' ? owners.get(field.id) : undefined
+		for (let steps = 0; next !== undefined && next !== field.id && steps < owners.size; steps++) next = owners.get(next)
+		if (next !== undefined && next === field.id) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: `Whether the field ${String(field.key)} is given depends on itself: following onlyIf leads back to it (11 §2, D509).` })
+	}
+}
+
+/** 一個欄位的 `onlyIf` 看的欄位和值；看的欄位不是 enum、或值不是它的（B 級）時是 undefined。`fields` 是同一筆的欄位（`{ noun }` 已經換成實際的型別）。 */
+export function onlyIfOf(type: Readonly<{ onlyIf?: StoredOnlyIf }>, fields: readonly StoredField[]): Readonly<{ field: StoredField; values: readonly StoredEnumValue[] }> | undefined {
+	const entry = type.onlyIf && Object.entries(type.onlyIf)[0]
+	const field = entry && fields.find(item => item.id === entry[0])
+	if (!entry || field?.type.type !== 'enum') return undefined
+	const { values } = field.type
+	const chosen = entry[1].flatMap(id => values.filter(value => value.id === id))
+	return chosen.length === entry[1].length ? { field, values: chosen } : undefined
+}
+
+/** 這個值可能沒有：寫了 `optional`（D498），或有 `onlyIf`（D509）。 */
+export function mayLack(type: StoredOptional | undefined): boolean {
+	return type?.optional === true || type?.onlyIf !== undefined
+}
+
+/** `onlyIf` 的條件寫成文字：`kind is PERCENT or FIXED`。 */
+export function onlyIfText({ field, values }: Readonly<{ field: StoredField; values: readonly StoredEnumValue[] }>): string {
+	return `${field.key} is ${values.map(value => value.value).join(' or ')}`
+}
+
+/** 沿用名詞的 enum 欄位被 `onlyIf` 看、但那個名詞不是 enum 或沒有那個值（`noun.only_if`，B 級）：在存放形式裡的位置和說明。直接寫的欄位寫入時已經看過。 */
+export function onlyIfIssues(stored: unknown, noun: (id: string) => StoredNounType | undefined, path: string): readonly Readonly<{ path: string; message: string }>[] {
+	if (!isRecord(stored) || (stored.type !== 'list' && stored.type !== 'record') || !Array.isArray(stored.fields)) return []
+	const fields = stored.fields as readonly Readonly<{ id: string; key: string; type: Readonly<Record<string, unknown>> }>[]
+	return fields.flatMap((field, index) => {
+		const at = `${path}/fields/${index}/type`
+		const inside = onlyIfIssues(field.type, noun, at)
+		const [key, values] = isOnlyIfShape(field.type.onlyIf) ? Object.entries(field.type.onlyIf)[0]! : []
+		const governor = fields.find(item => item.id === key)
+		if (!governor || !values || typeof governor.type.noun !== 'string') return inside
+		const type = noun(governor.type.noun)
+		// 沒有型別的名詞另外報（`noun.field_noun_*`）。
+		if (!type) return inside
+		const tail = `until it is fixed the field ${field.key} is treated as optional (11 §2, D472, D509).`
+		if (type.type !== 'enum') return [...inside, { path: `${at}/onlyIf/${key}`, message: `onlyIf looks at the field ${governor.key}, which takes the type of a noun that is ${type.type}, not enum; ${tail}` }]
+		const missing = values.filter(value => !type.values.some(item => item.id === value))
+		return missing.length === 0 ? inside : [...inside, { path: `${at}/onlyIf/${key}`, message: `onlyIf names ${missing.join(', ')}, not a value of the enum noun ${governor.type.noun} that the field ${governor.key} takes its type from; its values are ${type.values.map(item => item.value).join(', ') || '(none)'}; ${tail}` }]
+	})
 }
 
 /**
@@ -313,6 +409,7 @@ function identity(value: unknown, fields: readonly unknown[], path: string, issu
 	}
 	// 每一筆都要認得出來（D498 (1)，A 級）。
 	if (isRecord(field.type) && Object.hasOwn(field.type, 'optional')) issues.push({ code: NOUN_TYPE_INVALID, path, message: `identity names the field ${String(field.key)}, which is optional; every item is recognized by its identity, so an identity field always has a value: leave optional out of it, or name another field (11 §2, D498).` })
+	if (isRecord(field.type) && Object.hasOwn(field.type, 'onlyIf')) issues.push({ code: NOUN_TYPE_INVALID, path, message: `identity names the field ${String(field.key)}, which has onlyIf; every item is recognized by its identity, so an identity field always has a value (11 §2, D467, D509).` })
 	// 沿用名詞的型別（`{ noun }`）要看那個名詞才知道，由 validate 檢查（{@link identityTypeIssue}）。
 	if (isRecord(field.type) && Object.hasOwn(field.type, 'noun')) return
 	const kind = isRecord(field.type) ? String(field.type.type) : undefined
@@ -325,13 +422,13 @@ function title(element: Readonly<Record<string, unknown>>, at: string, issues: D
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'title'), message: 'title is one line of text that is not empty; leave it out when there is none.' })
 }
 
-function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: unknown, at: string) => void, emptyEnums: Set<string>): void {
+function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: unknown, at: string) => void, emptyEnums: Set<string>, field = false): void {
 	if (!isRecord(value) || typeof value.type !== 'string' || !Object.hasOwn(SCALAR_FIELDS, value.type)) {
 		issues.push({ code: NOUN_TYPE_INVALID, path: isRecord(value) ? jsonPointer(path, 'type') : path, message: `A type is { "type": ${SCALAR_KINDS} } (a noun may also be a record or a list of fields) (11 §2).` })
 		return
 	}
 	const allowed = SCALAR_FIELDS[value.type]!
-	optionalFlag(value, path, issues)
+	optionalFlag(value, path, issues, field)
 	for (const key of Object.keys(value)) {
 		if (allowed.includes(key)) continue
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'unit' ? `A ${value.type} has no unit; only integer, decimal and money carry a unit (11 §2, D359).` : `${key} is not a field of a ${value.type} type (11 §2).` })
@@ -441,12 +538,16 @@ export function toBedrockValue(type: StoredValueType, naming: 'id' | 'key', univ
 
 function bedrockFields(fields: readonly StoredField[], naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): Record<string, ExpressionFieldType> {
 	const result: Record<string, ExpressionFieldType> = {}
+	const nameOf = (field: StoredField): string => naming === 'id' ? lifecycleCompiledName(field.id) : field.key
 	for (const field of fields) {
-		result[naming === 'id' ? lifecycleCompiledName(field.id) : field.key] = field.type.type === 'ref'
+		const given: ExpressionFieldType = field.type.type === 'ref'
 			? toBedrockRef(field.type, naming, universe, refs)
 			// 只檢查型別本身時（{@link validateNounType}）沿用的名詞還沒換成實際的型別。
 			: Object.hasOwn(field.type, 'noun') ? { type: 'text' }
 				: field.type.type === 'list' ? { ...toBedrockList(field.type, naming, universe, refs), ...(field.type.optional ? { optional: true } : {}) } : toBedrockValue(field.type, naming, universe, refs)
+		const condition = onlyIfOf(field.type, fields)
+		// 看的欄位不是 enum（B 級），或只檢查型別本身時沿用名詞的欄位還沒換成實際的型別：當成可以不給。
+		result[nameOf(field)] = condition ? { ...given, onlyIf: { [nameOf(condition.field)]: condition.values.map(value => naming === 'id' ? lifecycleCompiledName(value.id) : value.value) } } : field.type.onlyIf ? { ...given, optional: true } : given
 	}
 	return result
 }
@@ -464,7 +565,7 @@ function toBedrockRef(type: StoredRefType, naming: 'id' | 'key', universe: SetUn
 export function fieldValueType(type: StoredFieldType | undefined, lists: ListLookup | undefined): StoredNounType | undefined {
 	if (type?.type !== 'ref') return type
 	const target = identityField(lists?.(type.list)?.type)?.type as StoredScalarType | undefined
-	return target && type.optional ? { ...target, optional: true } : target
+	return target && mayLack(type) ? { ...target, ...(type.optional ? { optional: true } : { onlyIf: type.onlyIf! }) } : target
 }
 
 /** list 的識別欄位（D467 (2)）；沒有、或指到的不是 text、integer、enum 欄位時是 undefined。 */
@@ -493,7 +594,7 @@ export function borrowedIdentityIssues(stored: unknown, type: StoredFieldType | 
 
 /** 能當識別欄位的型別（D467 (2)）：integer、text 或 enum，而且一定有值。 */
 export function isIdentityType(type: StoredFieldType): boolean {
-	return IDENTITY_KINDS.has(type.type) && !type.optional
+	return IDENTITY_KINDS.has(type.type) && !mayLack(type)
 }
 
 export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
@@ -645,7 +746,7 @@ export function nounTypeFromKeyView(input: unknown, existing: unknown, newId: ()
 	const typeOf = (value: unknown, at: string, field: string | undefined): unknown => {
 		if (!isRecord(value)) return value
 		const inside = fieldsOf(value)
-		if (inside) return withIdentity({ ...value, fields: convertFields(inside, jsonPointer(at, 'fields'), field) })
+		if (inside) return withIdentity({ ...value, fields: withConditions(convertFields(inside, jsonPointer(at, 'fields'), field)) })
 		let copy: Record<string, unknown> = { ...value }
 		if (Object.hasOwn(copy, 'unit') && ['integer', 'decimal', 'money'].includes(String(copy.type))) {
 			const parsed = normalizeExpressionUnit(copy.unit)
@@ -682,12 +783,80 @@ function withIdentity(type: Readonly<Record<string, unknown>> & Readonly<{ field
 	return isRecord(found) ? { ...type, identity: found.id } : type
 }
 
-/** 存放的型別換成 MCP 的 key 檢視：元素帶 `id`，`unit` 寫正規字串（不含幣別，11 §2〔推得：D359、D367〕）。 */
-export function nounTypeKeyView(type: unknown): JsonValue {
+/** `onlyIf`（D509）可以寫欄位的 `key` 和 enum 的傳輸值：換成 ID。`valuesOf` 給看的欄位的 enum 值；還不知道的（沿用名詞的）和找不到的照原樣。 */
+function convertConditions(fields: readonly unknown[], valuesOf: (type: Readonly<Record<string, unknown>>) => readonly unknown[] | undefined): readonly unknown[] {
+	return fields.map((field) => {
+		if (!isRecord(field) || !isRecord(field.type) || !isRecord(field.type.onlyIf)) return field
+		const onlyIf = Object.fromEntries(Object.entries(field.type.onlyIf).map(([key, values]) => {
+			const governor = fields.find(item => isRecord(item) && (item.id === key || (typeof item.key === 'string' && asciiLower(item.key) === asciiLower(key))))
+			if (!isRecord(governor)) return [key, values]
+			const declared = isRecord(governor.type) ? valuesOf(governor.type) : undefined
+			const idOf = (value: unknown) => {
+				const found = declared?.find(item => isRecord(item) && item.value === value)
+				return isRecord(found) ? found.id : value
+			}
+			return [String(governor.id), Array.isArray(values) && declared ? values.map(idOf) : values]
+		}))
+		return { ...field, type: { ...field.type, onlyIf } }
+	})
+}
+
+/** 直接寫的 enum 的值；沿用名詞的不知道。 */
+const inlineValues = (type: Readonly<Record<string, unknown>>): readonly unknown[] | undefined => type.type === 'enum' && Array.isArray(type.values) ? type.values : undefined
+const withConditions = (fields: readonly unknown[]): readonly unknown[] => convertConditions(fields, inlineValues)
+
+/** `onlyIf` 看的欄位沿用名詞時，寫的每個值換成 `mapped`（D509）；直接寫的 enum 的值不動。沒有這種欄位時回傳同一個物件。 */
+export function mapOnlyIfValues(type: unknown, mapped: (value: string) => string): unknown {
+	if (!isRecord(type) || (type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return type
+	const fields = type.fields as readonly unknown[]
+	const converted = fields.map((field) => {
+		if (!isRecord(field)) return field
+		const inside = mapOnlyIfValues(field.type, mapped)
+		if (!isRecord(inside) || !isRecord(inside.onlyIf)) return inside === field.type ? field : { ...field, type: inside }
+		const onlyIf = Object.fromEntries(Object.entries(inside.onlyIf).map(([key, values]) => {
+			const governor = fields.find(item => isRecord(item) && item.id === key)
+			const borrowed = isRecord(governor) && isRecord(governor.type) && Object.hasOwn(governor.type, 'noun')
+			return [key, borrowed && Array.isArray(values) ? values.map(value => typeof value === 'string' ? mapped(value) : value) : values]
+		}))
+		return { ...field, type: { ...inside, onlyIf } }
+	})
+	return converted.every((field, index) => field === fields[index]) ? type : { ...type, fields: converted }
+}
+
+/**
+ * `onlyIf` 看的欄位沿用 enum 名詞時，用傳輸值寫的值換成 ID（D509）。整批套用、名詞的名稱都換成 ID 之後才知道那個名詞的值，所以和 {@link nounTypeFromKeyView} 分開；沒有要換的時回傳同一個物件。
+ */
+export function resolveOnlyIfValues(type: unknown, noun: (id: string) => unknown): unknown {
+	if (!isRecord(type) || (type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return type
+	const pending = (value: unknown): boolean => isRecord(value) && ((isRecord(value.onlyIf) && Object.values(value.onlyIf).some(values => Array.isArray(values) && values.some(item => typeof item === 'string' && !isUuidV7(item)))) || (Array.isArray(value.fields) && value.fields.some(field => isRecord(field) && pending(field.type))))
+	if (!pending(type)) return type
+	const fields = type.fields.map(field => isRecord(field) ? { ...field, type: resolveOnlyIfValues(field.type, noun) } : field)
+	return { ...type, fields: convertConditions(fields, (governor) => {
+		const target = typeof governor.noun === 'string' ? noun(governor.noun) : governor
+		return isRecord(target) ? inlineValues(target) : undefined
+	}) }
+}
+
+/** 存放的型別換成 MCP 的 key 檢視：元素帶 `id`，`unit` 寫正規字串（不含幣別，11 §2〔推得：D359、D367〕），`onlyIf` 寫欄位的 `key` 和傳輸值（D509）；`noun` 給沿用的 enum 名詞的型別，查不到的值寫 ID。 */
+export function nounTypeKeyView(type: unknown, noun: (id: string) => unknown = () => undefined): JsonValue {
 	if (!isRecord(type)) return type as JsonValue
 	const copy: JsonObject = { ...(type as JsonObject) }
 	if (isRecord(type.unit)) copy.unit = formatExpressionUnit(type.unit as ExpressionUnit)
-	if ((type.type === 'list' || type.type === 'record') && Array.isArray(type.fields)) copy.fields = type.fields.map(field => isRecord(field) ? { ...(field as JsonObject), type: nounTypeKeyView(field.type) } : field as JsonValue)
+	if ((type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return copy
+	const fields = type.fields as readonly unknown[]
+	copy.fields = fields.map((field) => {
+		if (!isRecord(field)) return field as JsonValue
+		const view = nounTypeKeyView(field.type, noun)
+		if (!isRecord(field.type) || !isRecord(field.type.onlyIf)) return { ...(field as JsonObject), type: view }
+		const onlyIf = Object.fromEntries(Object.entries(field.type.onlyIf).map(([key, values]) => {
+			const governor = fields.find(item => isRecord(item) && item.id === key)
+			if (!isRecord(governor) || !isRecord(governor.type)) return [key, values]
+			const target = typeof governor.type.noun === 'string' ? noun(governor.type.noun) : governor.type
+			const declared = isRecord(target) ? inlineValues(target) : undefined
+			return [String(governor.key), Array.isArray(values) ? values.map(id => declared?.find((item): item is Readonly<Record<string, unknown>> => isRecord(item) && item.id === id)?.value ?? id) : values]
+		}))
+		return { ...(field as JsonObject), type: { ...(view as JsonObject), onlyIf: onlyIf as JsonValue } }
+	})
 	return copy
 }
 
@@ -758,11 +927,12 @@ export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, r
 	return left === right
 }
 
-/** 同一個型別，一定有值（拿掉 `optional`，D498 (1)）。 */
+/** 同一個型別，一定有值（拿掉 `optional` 和 `onlyIf`，D498 (1)、D509）。 */
 export function requiredType<T extends StoredOptional>(type: T): T {
-	if (!type.optional) return type
-	const { optional, ...rest } = type
+	if (!mayLack(type)) return type
+	const { optional, onlyIf, ...rest } = type
 	void optional
+	void onlyIf
 	return rest as T
 }
 
@@ -876,14 +1046,14 @@ export function valuePath(start: ValuePathStart, steps: readonly unknown[], noun
 	})
 }
 
-/** 一個值的型別裡每個純量欄位（遞迴；不進裡面的清單）：走到它的欄位，和可以不給的 `record`、清單欄位本身。`record` 本身是空的路徑，不列。 */
+/** 一個值的型別裡每個純量欄位（遞迴；不進裡面的清單）：走到它的欄位，和可以沒有的 `record`、清單欄位本身。`record` 本身是空的路徑，不列。 */
 export function recordLeaves(type: StoredNounType | undefined): readonly Readonly<{ follow: readonly StoredField[]; type: StoredNounType }>[] {
 	if (type?.type !== 'record') return []
 	return type.fields.flatMap((field): readonly Readonly<{ follow: readonly StoredField[]; type: StoredNounType }>[] => {
 		if (field.type.type === 'ref') return []
-		if (field.type.type === 'list') return field.type.optional ? [{ follow: [field], type: field.type }] : []
+		if (field.type.type === 'list') return mayLack(field.type) ? [{ follow: [field], type: field.type }] : []
 		if (field.type.type !== 'record') return [{ follow: [field], type: field.type }]
-		return [...(field.type.optional ? [{ follow: [field], type: field.type }] : []), ...recordLeaves(field.type).map(leaf => ({ ...leaf, follow: [field, ...leaf.follow] }))]
+		return [...(mayLack(field.type) ? [{ follow: [field], type: field.type }] : []), ...recordLeaves(field.type).map(leaf => ({ ...leaf, follow: [field, ...leaf.follow] }))]
 	})
 }
 
@@ -1004,6 +1174,7 @@ export function resolveNounTypes(types: ReadonlyMap<string, unknown>): ReadonlyM
 		if (Object.hasOwn(type, 'noun')) {
 			const target = nounType(type.noun as string)
 			if (!target) return undefined
+			if (type.onlyIf) return { ...target, type: { ...requiredType(target.type), onlyIf: type.onlyIf } as StoredFieldType }
 			return type.optional ? { ...target, type: { ...target.type, optional: true } as StoredFieldType } : target
 		}
 		if (type.type !== 'list' && type.type !== 'record') return { type: type as unknown as StoredFieldType, fields: 0, depth: 0 }
@@ -1017,15 +1188,22 @@ export function resolveNounTypes(types: ReadonlyMap<string, unknown>): ReadonlyM
 			depth = Math.max(depth, inside.depth)
 			converted.push(inside.type === field.type ? field : { ...field, type: inside.type as StoredFieldType })
 		}
-		return { type: { ...type, fields: converted } as unknown as StoredNounType, fields, depth: depth + 1 }
+		// `onlyIf` 看的欄位不是 enum、或沒有那個值（B 級，D509）：修好之前當成可以不給。
+		const settled = converted.map(field => field.type.onlyIf === undefined || onlyIfOf(field.type, converted) ? field : { ...field, type: { ...requiredType(field.type), optional: true } as StoredFieldType })
+		return { type: { ...type, fields: settled } as unknown as StoredNounType, fields, depth: depth + 1 }
 	}
 	const result = new Map<string, StoredNounType>()
 	for (const [id, type] of types) {
 		// 沒有沿用的照原本的物件：既有的規格不多做、結果也不變。
-		const found = nounFieldReferences(type).length === 0 ? type as StoredNounType : nounType(id)?.type as StoredNounType | undefined
+		const found = nounFieldReferences(type).length === 0 && !brokenOnlyIf(type as StoredNounType) ? type as StoredNounType : nounType(id)?.type as StoredNounType | undefined
 		if (found) result.set(id, found)
 	}
 	return result
+}
+
+/** 直接寫的型別裡有沒有看的欄位不是 enum 的 `onlyIf`（B 級，D509）。 */
+export function brokenOnlyIf(type: StoredFieldType | undefined): boolean {
+	return (type?.type === 'list' || type?.type === 'record') && type.fields.some(field => (field.type.onlyIf !== undefined && !onlyIfOf(field.type, type.fields)) || brokenOnlyIf(field.type))
 }
 
 /**

@@ -40,3 +40,22 @@ export function recordChoices(value: unknown, conditions: readonly unknown[] = [
 }
 
 export const isPresent = (node: unknown): unknown => ({ op: 'isPresent', args: [node] })
+
+/**
+ * 一個有值的 enum 運算式是不是這幾個值（enum 值 ID）之一（`onlyIf` 的條件，D509）。`if`、`coalesce` 逐支看：`if` 的每一支都要和比較的另一邊有交集（D375），整個拿去比會是型別錯誤。
+ * 字面值馬上知道，讀到的值直接比。
+ */
+export function isAmong(value: unknown, values: readonly string[]): unknown {
+	if (!isRecord(value) || value.absent === true) return FALSE
+	if (isRecord(value.literal)) return values.includes(String(value.literal.value)) ? TRUE : FALSE
+	const either = (condition: unknown, then: unknown, otherwise: unknown): unknown => {
+		const [yes, no] = [isAmong(then, values), isAmong(otherwise, values)]
+		return yes === no ? yes : allOf([anyOf([notOf(condition), yes]), anyOf([condition, no])])
+	}
+	if (value.op === 'if') return either(value.condition, value.then, value.else)
+	if (value.op === 'coalesce' && Array.isArray(value.args)) {
+		const [first, ...rest] = value.args as unknown[]
+		return rest.length === 0 ? isAmong(first, values) : either(isPresent(first), first, { op: 'coalesce', args: rest })
+	}
+	return { op: 'in', args: [value, values.map(item => ({ literal: { type: 'enum', value: item } }))] }
+}

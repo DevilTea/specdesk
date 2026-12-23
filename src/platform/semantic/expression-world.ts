@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, nounFieldReferences, nounTypeElements, refReferences, requiredType, resolveNounTypes, setReferences, typeFieldsDeep, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
+import { brokenOnlyIf, identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, nounTypeElements, refReferences, requiredType, resolveNounTypes, setReferences, typeFieldsDeep, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { operationOutcomes, type StoredOutcome } from './operation'
@@ -84,7 +84,8 @@ export class ExpressionWorld {
 			if (resource.kind === 'noun' && !this.nounMap.has(resource.id)) {
 				const type = resource.data.type
 				// 識別欄位的型別不對（`noun.identity_type`，B 級）時，這個 list 照樣有型別，只是當成沒有識別欄位（`identityField`）；指向它的 ref 照 `refIssue` 報。
-				const valid = type !== undefined && validateNounType(type).every(issue => issue.code === NOUN_IDENTITY_TYPE)
+				// `onlyIf` 看的欄位不是 enum（`noun.only_if`，B 級）時也有型別，那個欄位當成可以不給（`resolveNounTypes`）。
+				const valid = type !== undefined && validateNounType(type).every(issue => issue.code === NOUN_IDENTITY_TYPE || issue.code === NOUN_ONLY_IF)
 				this.nounMap.set(resource.id, { id: resource.id, data: resource.data, deleted: resource.deleted, ...(resource.file ? { file: resource.file } : {}) })
 				if (valid) types.set(resource.id, type)
 				for (const element of valid ? nounTypeElements(type) : []) {
@@ -411,7 +412,7 @@ export function formulaValueType(world: ExpressionWorld, formula: StoredFormula)
 		if (!noun?.type || noun.type.type === 'list') return undefined
 		return (type as Readonly<{ optional?: true }>).optional ? { ...noun.type, optional: true } : noun.type
 	}
-	return nounFieldReferences(type).length === 0 ? type as StoredValueType : world.resolveType(type) as StoredValueType | undefined
+	return nounFieldReferences(type).length === 0 && !brokenOnlyIf(type as StoredValueType) ? type as StoredValueType : world.resolveType(type) as StoredValueType | undefined
 }
 
 /** 一個決策表的輸出：持有它的表、輸出本身（存放的內容）和看得到的型別。 */

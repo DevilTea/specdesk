@@ -29,7 +29,7 @@ import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { OPERATION_RESOURCE_KIND, operationFromKeyView, operationOutcomes, outcomeKeyMatch } from './operation'
 import { tableDecidesOutcome } from './operation-table'
 import { operationUnderTest, whenRefs } from './operation-under-test'
-import { nounTypeElements, nounTypeFromKeyView, typeReferences } from './noun-type'
+import { mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveOnlyIfValues, typeReferences, validateNounType } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
@@ -721,6 +721,8 @@ class Batch {
 	 * 讓內容檢查照常做，整批套用之後才解析（{@link resolveDefinedBy}）。以名詞的 ID 為 key，每次改寫名詞時重記。
 	 */
 	private readonly pendingDefinedBy = new Map<string, Readonly<{ placeholder: string; input: unknown; path: string }>>()
+	/** 名詞的 `onlyIf` 用傳輸值寫的值（暫時 ID → 寫的值，{@link resolveNounConditions}）；每次改寫名詞時重記。 */
+	private readonly pendingConditions = new Map<string, Readonly<{ written: ReadonlyMap<string, string>; path: string }>>()
 	/**
 	 * 這一批 Scenario 的 `examples`（key 檢視）和步驟（值的佔位可能寫名稱），整批套用之後才換成存放的形式（{@link resolveExpressions}，W-03f）。
 	 * `steps` 是這個操作寫的三段步驟（代號已經換好）。
@@ -1288,12 +1290,22 @@ class Batch {
 	/** 名詞的 `type`（換成存放的形式）和用名稱寫的 `definedBy`（換成暫時 ID，整批套用之後解析，D468）。 */
 	private nounKeyViews(index: number, id: string, input: Data, working: Working | undefined): Data {
 		this.pendingDefinedBy.delete(id)
+		this.pendingConditions.delete(id)
 		if (!isRecord(input)) return input
 		let result: Data = input
 		if (Object.hasOwn(input, 'type')) {
 			const converted = nounTypeFromKeyView(input.type, working?.data.type, this.generateId)
 			if (converted.issues.length > 0) throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: the noun type is not valid. Nothing was written.`, converted.issues.map(item => ({ ...item, path: `/operations/${index}/data${item.path}` })))
-			result = { ...result, type: converted.type }
+			// `onlyIf` 看的欄位沿用 enum 名詞時（D509），用傳輸值寫的值先換成暫時 ID，整批套用之後才知道那個名詞的值（{@link resolveNounConditions}）。
+			const written = new Map<string, string>()
+			const type = mapOnlyIfValues(converted.type, (value) => {
+				if (isUuidV7(value)) return value
+				const placeholder = this.generateId()
+				written.set(placeholder, value)
+				return placeholder
+			})
+			if (written.size > 0) this.pendingConditions.set(id, { written, path: `/operations/${index}/data/type` })
+			result = { ...result, type }
 		}
 		const definedBy = input[DEFINED_BY_FIELD]
 		if (isRecord(definedBy) && Object.keys(definedBy).length === 1 && definedByHasNames(definedBy)) {
@@ -1302,6 +1314,21 @@ class Batch {
 			result = { ...result, [DEFINED_BY_FIELD]: { [Object.keys(definedBy)[0]!]: placeholder } }
 		}
 		return result
+	}
+
+	/** 名詞的 `onlyIf` 用傳輸值寫的值（{@link nounKeyViews}）照整批套用之後的 enum 名詞換成 ID（D509）；換不到時整批拒絕。 */
+	private async resolveNounConditions(): Promise<void> {
+		if (this.pendingConditions.size === 0) return
+		const nouns = new Map((await this.worldResources()).filter(resource => resource.kind === 'noun').map(resource => [resource.id, resource.data.type]))
+		const issues: Diagnostic[] = []
+		for (const [noun, { written, path }] of this.pendingConditions) {
+			const working = this.resources.get(noun)
+			if (!working) continue
+			const type = resolveOnlyIfValues(mapOnlyIfValues(working.data.type, value => written.get(value) ?? value), id => nouns.get(id))
+			issues.push(...validateNounType(type, path, 'storage'))
+			working.data = { ...working.data, type: type as JsonObject }
+		}
+		if (issues.length > 0) throw invalidNode('A noun type\'s onlyIf names a value that its enum noun does not have; nothing was written.', issues)
 	}
 
 	/**
@@ -1503,6 +1530,7 @@ class Batch {
 	 * 位置是 key 檢視裡的位置。
 	 */
 	async resolveExpressions(): Promise<void> {
+		await this.resolveNounConditions()
 		await this.resolveAnchorOutcomes()
 		await this.resolveRuleContent()
 		await this.resolveDefinedBy()

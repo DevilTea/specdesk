@@ -5,8 +5,8 @@ import { closureOf, compileDefinitions } from './expression-compile'
 import { walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { itemStart, listSourceOf, valuePath, type StoredListSource, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
-import { allOf, anyOf, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
+import { itemStart, listSourceOf, mayLack, onlyIfOf, valuePath, type StoredListSource, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { allOf, anyOf, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
  * 「求得出值」寫成的 Predicate（存放的格式；D495 (1)、D498 (1)）。
@@ -76,7 +76,7 @@ function formulaDefined(world: ExpressionWorld, formula: Readonly<{ type?: unkno
 	return allOf([...scope.outside, body.ok, ...required, within === TRUE ? TRUE : anyOf([notOf(body.given), within])])
 }
 
-/** 有值的一筆放進宣告的 `record`（D498 (3)）：每個必填的欄位有值，給了的欄位在宣告的範圍裡。 */
+/** 有值的一筆放進宣告的 `record`（D498 (3)）：每個必填的欄位有值，給了的欄位在宣告的範圍裡；有 `onlyIf` 的欄位照條件（D509）。 */
 function fieldsFit(world: ExpressionWorld, type: Extract<StoredValueType, { type: 'record' }>, expression: unknown, scope: Scope): unknown {
 	return allOf(recordChoices(expression).map(({ conditions, value }) => {
 		// 這一支沒有值：沒有欄位要看（能不能沒有值由放它的地方看）。
@@ -87,7 +87,14 @@ function fieldsFit(world: ExpressionWorld, type: Extract<StoredValueType, { type
 			const { given } = nodeOf(world, inside, scope)
 			// 裡面的清單（D508）整份照放，型別相同就在範圍裡。
 			const fit = field.type.type === 'list' ? TRUE : field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(field.type, inside)
-			return allOf([field.type.optional ? TRUE : given, fit === TRUE ? TRUE : anyOf([notOf(given), fit])])
+			const condition = onlyIfOf(field.type, type.fields)
+			const read = condition && readField(value, condition.field.id)
+			const applies = condition ? allOf([nodeOf(world, read, scope).given, isAmong(read, condition.values.map(item => item.id))]) : TRUE
+			return allOf([
+				field.type.optional ? TRUE : anyOf([notOf(applies), given]),
+				anyOf([notOf(given), applies]),
+				fit === TRUE ? TRUE : anyOf([notOf(given), fit]),
+			])
 		}))
 		return fits === TRUE ? TRUE : anyOf([...conditions.map(notOf), fits])
 	}))
@@ -223,7 +230,7 @@ function pathOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>
 	const passed: unknown[] = !inList && start.type?.type === 'record' && start.type.optional ? [isPresent(head)] : []
 	for (const [at, step] of path.entries()) {
 		const read = at + (inList ? 0 : 1)
-		const given = step?.field?.type.optional === true ? isPresent({ ...head, ...(read === 0 ? {} : { follow: follow.slice(0, read) }) }) : TRUE
+		const given = mayLack(step?.field?.type) ? isPresent({ ...head, ...(read === 0 ? {} : { follow: follow.slice(0, read) }) }) : TRUE
 		if (at === path.length - 1) return { ok: allOf(passed), given }
 		passed.push(given)
 	}

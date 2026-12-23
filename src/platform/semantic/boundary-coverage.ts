@@ -6,7 +6,7 @@ import type { ExampleRowFacts } from './examples-check'
 import { definedByOf } from './defined-by'
 import { closureOf, compileDefinitions, formulaValueType } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
-import { recordLeaves, type StoredField, type StoredNounType, type StoredNumericType, type StoredValueType } from './noun-type'
+import { mayLack, recordLeaves, type StoredField, type StoredNounType, type StoredNumericType, type StoredValueType } from './noun-type'
 
 /**
  * 邊界覆蓋（W-03g1；11 §6「邊界覆蓋」〔共識：D328〕：沒有例子的邊界只列成資訊，不屬於 §7.4 的四種；邊界的定義是實作細節，照設計第三版 §3.5，dogfood 時可以調整
@@ -189,7 +189,7 @@ function typeEnds(kind: DomainEnd['kind'], target: string, type: StoredNounType 
 			const value = numericBound(at, bound)
 			if (value !== undefined) found.push({ ...base, bound, value, path: `${where}/${bound}` })
 		}
-		if (at?.optional) found.push({ ...base, bound: 'absent', value: ABSENT_END, path: `${where}/optional` })
+		if (mayLack(at)) found.push({ ...base, bound: 'absent', value: ABSENT_END, path: `${where}/${at!.optional ? 'optional' : 'onlyIf'}` })
 		return found
 	}
 	const place = (follow: readonly StoredField[]): string => {

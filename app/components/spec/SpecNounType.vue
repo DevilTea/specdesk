@@ -157,6 +157,11 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
               class="text-xs text-muted"
               data-spec-noun-field-optional
             >{{ t('spec.noun.optional') }}</span>
+            <span
+              v-if="field.onlyIf"
+              class="text-xs text-muted"
+              data-spec-noun-field-only-if
+            ><bdi>{{ t('spec.noun.onlyIf', { field: field.onlyIf.field, values: field.onlyIf.values.join(t('common.listSeparator')) }) }}</bdi></span>
           </li>
         </ul>
         <p

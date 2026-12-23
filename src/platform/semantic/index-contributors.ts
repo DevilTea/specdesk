@@ -18,7 +18,7 @@ import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, r
 import { expressionReferences, inlineTypeElements, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { borrowedIdentityIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldIssue, nounFieldReferences, nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
+import { borrowedIdentityIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -754,7 +754,7 @@ function refFindings(resource: IndexedResource, index: DerivedIndex): readonly V
 
 /**
  * 欄位沿用型別的名詞（`{ noun }`，D485、D498 (3)，11 §2）：要指到有型別的名詞（list 名詞是裡面的清單，D508）。不存在（`noun.field_noun_missing`）、不是名詞或沒有型別（`noun.field_noun_kind`）、
- * 沿著這些欄位繞回自己（`noun.field_noun_cycle`）、換成實際的型別之後太大（`noun.field_noun_limit`），或拿它當識別欄位而型別不合（`noun.identity_type`）是 B 級的資料不一致
+ * 沿著這些欄位繞回自己（`noun.field_noun_cycle`）、換成實際的型別之後太大（`noun.field_noun_limit`），拿它當識別欄位而型別不合（`noun.identity_type`），或 `onlyIf` 看它而它不是有那些值的 enum（`noun.only_if`，D509）是 B 級的資料不一致
  * （D472）：error，擋 merge 和 G2；這個名詞本身已刪除時只警告（D483）。指到已刪除的名詞是 warning（`noun.field_noun_deleted`，D110）。指錯時這個名詞在公式裡當成沒有型別。
  */
 function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
@@ -782,6 +782,7 @@ function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): read
 	// 每個名詞自己都有型別，合起來卻太大：循環裡的、或沿用的名詞自己有問題時，先修那個。
 	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
 	for (const { path, message } of borrowedIdentityIssues(resource.data.type, type, '/type')) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message, ...at })
+	for (const { path, message } of onlyIfIssues(resource.data.type, noun => world.noun(noun)?.type, '/type')) found.push({ level, code: NOUN_ONLY_IF, path, message, ...at })
 	return found
 }
 
@@ -838,7 +839,7 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 				...(required ? [`A ${resolved.kind === 'output' ? 'decision table output' : 'Predicate'} always has a value: remove optional from this noun's type.`] : []),
 				...(required && sameDefinedType(required, resolved.type) ? [] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
 			]
-			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values and optional (D485, D498). ${fixes.join(' ')}`, ...at })
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values, optional and onlyIf (D485, D498, D509). ${fixes.join(' ')}`, ...at })
 			break
 		}
 		default:

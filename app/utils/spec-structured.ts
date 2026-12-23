@@ -165,8 +165,8 @@ export function exampleTableLayout(examples: unknown, names: readonly ExampleCol
 
 // ---- 名詞的型別 ----
 
-/** `optional`：可以不給（D498 (1)）。 */
-export type NounField = Readonly<{ id: string; key: string; title?: string; type: string; optional?: true }>
+/** `optional`：可以不給（D498 (1)）。`onlyIf`：同一筆的 `field`（沒有 `title` 時是 `key`）是這幾個值時才有，而且必填（D509）。 */
+export type NounField = Readonly<{ id: string; key: string; title?: string; type: string; optional?: true; onlyIf?: Readonly<{ field: string; values: readonly string[] }> }>
 export type NounEnumValue = Readonly<{ id: string; value: string; title?: string }>
 export type NounTypeLayout = Readonly<{
 	/** 型別的種類（`money`、`enum`、`list` 這些，資料裡的寫法）。 */
@@ -216,8 +216,9 @@ export function nounTypeLayout(type: unknown, jsonSchema?: unknown, nounName?: (
 		const path = [...above, text(field.key) ?? '']
 		const id = text(field.id) ?? `${place}${String(index)}`
 		// 沿用的名詞可以不給時欄位也可以不給：型別裡看不出來，看由名詞產生的 JSON Schema 有沒有要求它。
-		const borrowed = isJson(field.type) && field.type.type === undefined && schemaRequires(jsonSchema, path) === false
-		const shown = { id, key: path.join('.'), ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type, refListKey(jsonSchema, path), nounName), ...(borrowed || (isJson(field.type) && field.type.optional === true) ? { optional: true as const } : {}) }
+		const condition = isJson(field.type) ? onlyIfOf(field.type.onlyIf, record.fields as readonly unknown[]) : undefined
+		const borrowed = !condition && isJson(field.type) && field.type.type === undefined && schemaRequires(jsonSchema, path) === false
+		const shown = { id, key: path.join('.'), ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type, refListKey(jsonSchema, path), nounName), ...(borrowed || (isJson(field.type) && field.type.optional === true) ? { optional: true as const } : {}), ...(condition ? { onlyIf: condition } : {}) }
 		return [shown, ...(isJson(field.type) && (field.type.type === 'record' || field.type.type === 'list') ? fieldsOf(field.type, path, `${id}.`) : [])]
 	})
 	const fields = fieldsOf(type, [], '')
@@ -231,6 +232,14 @@ export function nounTypeLayout(type: unknown, jsonSchema?: unknown, nounName?: (
 		return { id: text(item.id) ?? String(index), value: text(item.value) ?? '', ...(title === undefined ? {} : { title }) }
 	})
 	return { kind: type.type, settings, fields, values, ...(type.optional === true ? { optional: true as const } : {}) }
+}
+
+/** 欄位的 `onlyIf`（key 檢視：`{ <欄位的 key>: [<值>] }`，D509）：看的欄位寫 `title`，沒有時寫 `key`。 */
+function onlyIfOf(value: unknown, fields: readonly unknown[]): NounField['onlyIf'] {
+	const [key, values] = isJson(value) ? Object.entries(value)[0] ?? [] : []
+	if (key === undefined || !Array.isArray(values)) return undefined
+	const governor = fields.filter(isJson).find(field => field.key === key || field.id === key)
+	return { field: text(governor?.title) ?? text(governor?.key) ?? key, values: values.map(value => transportValueText(value)) }
 }
 
 /** 由名詞產生的 JSON Schema 裡 `path` 這個欄位的 schema：list（裡面的也是）從每一筆開始走，可以不給的 `record` 名詞從值的那一支開始。 */

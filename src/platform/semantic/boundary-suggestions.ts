@@ -9,7 +9,7 @@ import { closureOf, compileDefinitions, formulaValueType } from './expression-co
 import { storedPredicateReferences } from './expression-format'
 import { inputsBack, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
-import { fieldValueType, valuePath, type StoredNounType, type StoredNumericType } from './noun-type'
+import { fieldValueType, mayLack, valuePath, type StoredNounType, type StoredNumericType } from './noun-type'
 
 /**
  * 沒涵蓋的邊界的建議的例子列（W-03g2；11 §6、§7.4〔推得：D347 第 3 點〕、設計第三版 §3.5「缺的切換點附建議的例子列」、§3.7）：每個缺的切換點、值域端點各找
@@ -69,7 +69,7 @@ type Source = Readonly<{ noun: string; follow?: readonly string[] }> | Readonly<
 function evaluates(world: ExpressionWorld, source: Source): unknown {
 	const either = (question: unknown) => ({ op: 'any', args: [question, { op: 'not', args: [question] }] })
 	if ('predicate' in source) return either(source)
-	if (valueTypeOf(world, source)?.optional) return either({ op: 'isPresent', args: [source] })
+	if (mayLack(valueTypeOf(world, source))) return either({ op: 'isPresent', args: [source] })
 	return { op: 'eq', args: [source, source] }
 }
 

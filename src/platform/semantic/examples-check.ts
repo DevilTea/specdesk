@@ -17,7 +17,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
-import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, onlyIfOf, onlyIfText, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
@@ -485,8 +485,23 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 			if (!Object.hasOwn(item, field.id)) {
 				// 可以不給的欄位（D498 (1)）。
 				if (field.type.optional) continue
+				const condition = onlyIfOf(field.type, declared)
+				if (condition) {
+					// 條件成立才必填（D509）；看的欄位沒有值時不成立。
+					if (condition.values.some(value => value.id === item[condition.field.id])) add('error', 'example.value_invalid', at, `The ${owner} has no value for the field ${within}${field.key}, which is given when ${onlyIfText(condition)} (D509, D110).`)
+					continue
+				}
 				add('error', 'example.value_invalid', at, `The ${owner} has no value for the field ${within}${field.key}; every ${owner} gives every field that is not optional (D358, D110).`)
 				continue
+			}
+			const condition = onlyIfOf(field.type, declared)
+			if (condition && !condition.values.some(value => value.id === item[condition.field.id])) {
+				// 看的欄位的值本身寫錯時，那一個另外報，這裡不說它該不該有。
+				const governor = item[condition.field.id]
+				if (governor === undefined || (condition.field.type as StoredEnumType).values.some(value => value.id === governor)) {
+					add('error', 'example.value_invalid', jsonPointer(at, field.id), `The field ${within}${field.key} is given only when ${onlyIfText(condition)}${governor === undefined ? `, and this ${owner} has no ${condition.field.key}` : ''}: leave it out (D509, D110).`)
+					continue
+				}
 			}
 			// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
 			const fieldType = fieldValueType(field.type, info.lists)
