@@ -77,7 +77,7 @@ record 和 list 的欄位可以是另一份清單（D498 (3)、D508），寫法�
 
 - 這份清單只屬於那一筆：識別值在那一筆的清單裡不重複，別筆的可以相同；ref 只能指到 list 名詞，指不進裡面的清單。巢狀的深度和 record 合起來算同一個上限。
 - record 名詞裡的清單用 `{ "noun": "order", "follow": ["lines"] }` 逐筆讀，見「運算式」。
-- **list 的每一筆裡面的清單只有宣告**：值照型別檢查（欄位、範圍、`maxItems`、識別值、ref），運算式讀不到它的內容，只能用 `isPresent` 問有沒有給。`"list": { "field": … }` 是 `NESTED_SUM`，其他地方讀它、或整筆拿出裡面有它的 record，是 `TYPE_MISMATCH`。全部的筆裡同一個欄位的清單加起來也不能超過 `maxListItems`（`EVALUATION_LIMIT`）。
+- **list 的每一筆裡面的清單只有宣告**：值照型別檢查（欄位、範圍、`maxItems`、識別值、ref），運算式讀不到它的內容，只能用 `isPresent` 問有沒有給。`"list": { "field": … }` 是 `NESTED_SUM`，其他地方讀它、或整筆拿出裡面有它的 record，是 `TYPE_MISMATCH`；例外是 `followUp` 的 `map` 照抄自己那一份。全部的筆裡同一個欄位的清單加起來也不能超過 `maxListItems`（`EVALUATION_LIMIT`）。
 - 沒有值的清單和空的清單不同：逐筆讀一份沒有值的清單是 `VALUE_ABSENT`。
 - 整份清單可以當成一個值，但是只能放進 record 的清單欄位（直接寫、`if` 或 `coalesce` 選），或用 `isPresent` 問。沒有清單的字面值，公式宣告的型別也不能直接是 list。
 - **清單、裡面有清單的 record 不能用 `eq`、`neq` 比**（`TYPE_MISMATCH`）：順序算不算還沒有定（D508 (2)）。
@@ -196,7 +196,7 @@ record 和 list 的欄位可以是另一份清單（D498 (3)、D508），寫法�
 ```
 
 - `assume`：只看讓它成立的輸入。省略時看所有輸入。
-- `followUp`：第二組輸入怎麼由第一組算出來。純量和 record 的名詞寫運算式；list 名詞寫 `map`，`set` 至少一個欄位，裡面的運算式對每一筆明細各求一次，可以用 `{ "field" }` 讀那一筆原本的欄位，不能用 `sum`。沒列到的名詞和欄位照抄第一組的值。record 名詞裡面的清單只能照抄自己原本的那一份（`{ "noun", "follow" }`），或在可以不給時改成沒有值；list 的一筆裡面的清單不能改。運算式都用第一組輸入求值。
+- `followUp`：第二組輸入怎麼由第一組算出來。純量和 record 的名詞寫運算式；list 名詞寫 `map`，`set` 至少一個欄位，裡面的運算式對每一筆明細各求一次，可以用 `{ "field" }` 讀那一筆原本的欄位，不能用 `sum`。沒列到的名詞和欄位照抄第一組的值。record 名詞裡面的清單只能照抄自己原本的那一份（`{ "noun", "follow" }`），或在可以不給時改成沒有值；list 的一筆裡面的清單也一樣，照抄寫 `{ "field", "follow"? }`。運算式都用第一組輸入求值。
 - `holds`：要成立的 Predicate。性質有 `followUp` 時，`holds` 裡對名詞、公式和 Predicate 的引用可以加 `"run": "followUp"`，讀第二組輸入算出來的值；沒有加的讀第一組。`run` 只能出現在這裡，值只有 `"followUp"` 一種。`map` 把 enum、集合欄位設成的值和 `holds` 比的字面值沒有交集，是性質的答案（成立或反例），不是下面「型別規則」的 `TYPE_MISMATCH`；作者自己寫的比較照型別規則檢查。
 - `followUp` 的值要放得進那個名詞或欄位的型別（規則和公式宣告的型別相同，範圍除外）。算出來的值超出名詞或欄位的範圍時，那一組輸入不算數：既不是成立，也不是反例。必填的名詞或欄位算出來沒有值時，性質求不出值（`VALUE_ABSENT`）。
 - `assume`、`followUp`、`holds` 裡可以引用公式和 Predicate；性質不出現在依賴圖和比較的位置裡。

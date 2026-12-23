@@ -600,7 +600,8 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			const set = Object.entries((entry as ExpressionListMap).set)
 				.flatMap(([key, node]) => {
 					const [at, declared]: [SourcePath, FieldType] = [[...path, 'set', key], type.fields[key]!]
-					return isRecordType(declared) ? assigned(key, declared, node, at, items) : [[key, scalar(node, at, items)] as const]
+					// 裡面的清單只能照抄自己或設成沒有值（definition.ts）：設的是問有沒有給的代號，內容不變。
+					return isRecordType(declared) ? assigned(key, declared, node, at, items) : [[isListType(declared) ? `${key}${LIST}` : key, scalar(node, at, items)] as const]
 				})
 			followUp[noun] = root(made({ op: 'map', set: Object.fromEntries(set) }, path))
 		}

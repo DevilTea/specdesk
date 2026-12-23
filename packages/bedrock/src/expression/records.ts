@@ -112,7 +112,7 @@ export interface FieldSegment {
 }
 export type FieldWalk
 	= | { readonly segments: readonly FieldSegment[], readonly type: FieldType }
-		| { readonly error: { readonly at: number, readonly reason: 'unknown-field' | 'not-followed', readonly list: string, readonly field: string } }
+		| { readonly error: { readonly at: number, readonly reason: 'unknown-field' | 'not-followed', readonly list: string, readonly field: string, readonly type?: FieldType } }
 
 /**
  * `{ field, follow }`：從 `list` 的一筆開始，經過 `record` 的欄位時往裡面走，經過 ref 時換成對方那一筆（D467 (3)、D498 (3)）。`error` 的 `at` 是第幾個 key（0 是 `field`）：欄位不存在，
@@ -141,7 +141,7 @@ export function walkFields(definition: Definition, list: ItemSource, field: stri
 			continue
 		}
 		if (type.type !== 'ref')
-			return { error: { at, reason: 'not-followed', list: current, field: key } }
+			return { error: { at, reason: 'not-followed', list: current, field: key, type } }
 		segments.push({ list: current, keys, passed })
 		current = type.list
 		keys = []

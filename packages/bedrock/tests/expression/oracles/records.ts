@@ -602,26 +602,31 @@ export function randomDefinition(random: Random, lists = false): ExpressionDefin
 	if (!random.chance(60))
 		return { nouns, formulas, predicates }
 	const followUp: Record<string, ExpressionNode | ExpressionListMap> = {}
+	/** 裡面的清單只能照抄自己的，或改成沒有值。 */
+	const kept = (declared: ExpressionFieldType, own: (follow: readonly string[]) => ExpressionNode, list: Context, follow: readonly string[] = []): ExpressionNode => {
+		if (declared.optional && random.chance(20))
+			return { absent: true }
+		if (declared.type === 'list')
+			return own(follow)
+		if (!holdsLines(shapeOf(declared)))
+			return node(shapeOf(declared), 1, list, false, declared)
+		// 整筆照抄，或逐欄寫。
+		return list && random.chance(30)
+			? own(follow)
+			: { record: Object.fromEntries(Object.entries((declared as { fields: Fields }).fields)
+					.map(([key, field]) => [key, kept(field, own, list, [...follow, key])])) }
+	}
 	if (random.chance(70)) {
 		const noun = random.pick(['r', 'r', 'x'])
 		const type = nouns[noun]!.type as ExpressionFieldType
-		/** 裡面的清單只能照抄自己的，或改成沒有值。 */
-		const kept = (declared: ExpressionFieldType, follow: readonly string[]): ExpressionNode => {
-			if (declared.type === 'list')
-				return declared.optional && random.chance(20) ? { absent: true } : { noun, follow }
-			if (!holdsLines(shapeOf(declared)))
-				return node(shapeOf(declared), 1, false, false, declared)
-			return { record: Object.fromEntries(Object.entries((declared as { fields: Fields }).fields)
-				.map(([key, field]) => [key, kept(field, [...follow, key])])) }
-		}
-		followUp[noun] = type.optional && random.chance(20) ? { absent: true } : kept(type, [])
+		followUp[noun] = type.optional && random.chance(20) ? { absent: true } : kept(type, follow => ({ noun, follow }), false)
 	}
 	if (nouns.rows && random.chance(50)) {
 		const { fields } = nouns.rows.type as ExpressionListType
-		followUp.rows = { op: 'map', set: random.chance(70) && !holdsLines(shapeOf(fields.v!)) ? { v: node(shapeOf(fields.v!), 1, nouns.rows.type as ExpressionListType, false, fields.v!) } : { n: node('integer', 1, nouns.rows.type as ExpressionListType) } }
+		followUp.rows = { op: 'map', set: random.chance(70) ? { v: kept(fields.v!, follow => ({ field: 'v', ...(follow.length > 0 ? { follow } : {}) }), nouns.rows.type as ExpressionListType) } : { n: node('integer', 1, nouns.rows.type as ExpressionListType) } }
 	}
 	if (hasTop && random.chance(30))
-		followUp.top = { op: 'map', set: { n: node('integer', 1, lines!.type) } }
+		followUp.top = { op: 'map', set: { n: node('integer', 1, lines!.type), ...(lines!.type.fields.sub && random.chance(50) ? { sub: kept(lines!.type.fields.sub, () => ({ field: 'sub' }), lines!.type) } : {}) } }
 	const run = Object.keys(followUp).length > 0
 	return { nouns, formulas, predicates, properties: { r: { ...(random.chance(50) ? { assume: truth(1, false) } : {}), ...(run ? { followUp } : {}), holds: truth(2, false, run) } } }
 }

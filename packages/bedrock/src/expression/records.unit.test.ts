@@ -642,6 +642,127 @@ describe('lists inside records (D508)', () => {
 			.toMatchObject({ outcome: 'discarded', diagnostic: { path: ['properties', 'r', 'followUp', 'parts', 0, 'uses', 0, 'part'] } })
 	})
 
+	it('keeps a list only when every value it can take is that same list', () => {
+		const kept = (value: unknown, extra: object = {}) => problems({ nouns: { ...nouns, cart: { type: line } }, ...extra, properties: { r: { followUp: { order: { record: { customer: from(['customer']), lines: value } } }, holds: { op: 'gte', args: [{ ...total }, integer(0)] } } } })
+		const some = { op: 'gt', args: [total, integer(1)] }
+		const [own, other] = [from(['lines']), from(['returned'])]
+		expect(kept({ op: 'if', condition: some, then: own, else: own }))
+			.toEqual([])
+		const chosen = [[own, other], [other, own], [own, { noun: 'cart' }], [{ noun: 'cart' }, own]]
+		for (const value of [...chosen.map(([then, otherwise]) => ({ op: 'if', condition: some, then, else: otherwise })), { op: 'coalesce', args: [other, own] }]) {
+			expect(kept(value), JSON.stringify(value))
+				.toEqual([expect.stringMatching(/^TYPE_MISMATCH properties\/r\/followUp\/order: Field lines: followUp keeps the lists/)])
+		}
+		expect(kept({ formula: 'f', follow: ['lines'] }, { formulas: { f: { type: order, expression: { noun: 'order' } } } }))
+			.toEqual([expect.stringMatching(/followUp keeps the lists/)])
+	})
+
+	// 沒有 `record`、也沒有裡面的清單時，整份清單的 `isPresent` 照樣要算得出來、證得出來。
+	it('asks whether a list noun is given in a definition without any record', () => {
+		const orders = { type: { type: 'list', maxItems: 2, fields: { n: { type: 'integer', min: '0', max: '3' } } } }
+		const asked = { op: 'isPresent', args: [{ noun: 'orders' }] }
+		const x = { type: { type: 'integer', min: '0', max: '3' } }
+		const handle = define({ nouns: { orders, x }, formulas: { f: { type: integerType, expression: { op: 'if', condition: asked, then: { noun: 'x' }, else: integer(9) } } }, predicates: { asked: { predicate: asked }, small: { predicate: { op: 'lt', args: [{ formula: 'f' }, integer(4)] } } }, properties: {
+			other: { followUp: { x: integer(1) }, holds: { op: 'isPresent', args: [{ noun: 'orders', run: 'followUp' }] } },
+			mapped: { followUp: { orders: { op: 'map', set: { n: integer(1) } } }, holds: { op: 'isPresent', args: [{ noun: 'orders', run: 'followUp' }] } },
+		} })
+		expect(evaluateExpression(handle, { orders: [], x: '2' }))
+			.toMatchObject({ success: true, formulas: { f: { value: { value: '2' } } }, predicates: { asked: { value: true } } })
+		for (const claim of [{ kind: 'always', predicate: 'asked' }, { kind: 'always', predicate: 'small' }, { kind: 'property', property: 'other' }, { kind: 'property', property: 'mapped' }] as const) {
+			expect(checkExpression(handle, claim), JSON.stringify(claim))
+				.toMatchObject({ status: 'proved' })
+		}
+		expect(checkExpression(handle, { kind: 'never', predicate: 'asked' }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('lets a followUp take away the optional list inside each item, and nothing else', () => {
+		const orders = { type: { type: 'list', maxItems: 2, fields: { n: { type: 'integer', min: '0', max: '3' }, lines: { ...line, optional: true }, always: line } } }
+		const given = (run: object) => ({ op: 'count', list: 'orders', where: { op: 'isPresent', args: [{ field: 'lines' }] }, ...run })
+		const property = (set: object) => ({ nouns: { orders }, formulas: { given: { type: integerType, expression: given({}) } }, properties: { r: { followUp: { orders: { op: 'map', set } }, holds: { op: 'eq', args: [{ formula: 'given', run: 'followUp' }, integer(0)] } } } })
+		const handle = define(property({ lines: { absent: true } }))
+		expect(evaluateExpressionProperty(handle, 'r', { orders: [{ n: '1', lines, always: [] }, { n: '2', always: lines }] }))
+			.toEqual({ success: true, outcome: 'holds', followUp: { orders: [{ n: '1', always: [] }, { n: '2', always: lines }] } })
+		expect(checkExpression(handle, { kind: 'property', property: 'r' }))
+			.toMatchObject({ status: 'proved' })
+		expect(checkExpression(define(property({ n: integer(1) })), { kind: 'property', property: 'r' }))
+			.toMatchObject({ status: 'counterexample' })
+		expect(problems(property({ always: { absent: true } })))
+			.toEqual([expect.stringMatching(/^TYPE_MISMATCH properties\/r\/followUp\/orders\/set\/always/)])
+		expect(problems(property({ lines: { field: 'lines' }, always: { field: 'always' } })))
+			.toEqual([])
+		expect(problems(property({ lines: { field: 'always' } })))
+			.toEqual(['TYPE_MISMATCH properties/r/followUp/orders/set/lines: followUp keeps the lists inside each item as they are; write {"field":"lines"} for this list'])
+	})
+
+	it('changes a record field of an item around the required list inside it', () => {
+		const box = { type: 'record', fields: { k: { type: 'integer', min: '0', max: '3' }, deep: line } }
+		const items = { type: 'list', identity: 'id', maxItems: 2, fields: { id: { type: 'text' }, up: { type: 'ref', list: 'items' }, box, other: box } }
+		const property = (value: unknown) => ({ nouns: { items: { type: items } }, properties: { r: { followUp: { items: { op: 'map', set: { box: value } } }, holds: { predicate: 'ones', run: 'followUp' } } }, predicates: { ones: { predicate: { op: 'forall', list: 'items', holds: { op: 'eq', args: [{ field: 'box', follow: ['k'] }, integer(1)] } } } } })
+		const kept = { field: 'box', follow: ['deep'] }
+		const handle = define(property({ record: { k: integer(1), deep: kept } }))
+		const inputs = { items: [{ id: 'a', up: 'b', box: { k: '0', deep: lines }, other: { k: '0', deep: [] } }, { id: 'b', up: 'b', box: { k: '2', deep: [] }, other: { k: '0', deep: [] } }] }
+		expect(evaluateExpressionProperty(handle, 'r', inputs))
+			.toEqual({ success: true, outcome: 'holds', followUp: { items: inputs.items.map(item => ({ ...item, box: { ...item.box, k: '1' } })) } })
+		expect(checkExpression(handle, { kind: 'property', property: 'r' }))
+			.toMatchObject({ status: 'proved' })
+		const some = { op: 'gt', args: [{ field: 'box', follow: ['k'] }, integer(1)] }
+		expect(problems(property({ op: 'if', condition: some, then: { field: 'box' }, else: { record: { k: integer(1), deep: kept } } })))
+			.toEqual([])
+		// 別的欄位的、沿 ref 讀到的別的那一筆的，都不是自己那一份。
+		for (const value of [{ field: 'other', follow: ['deep'] }, { field: 'up', follow: ['box', 'deep'] }]) {
+			expect(problems(property({ record: { k: integer(1), deep: value } })))
+				.toEqual(['TYPE_MISMATCH properties/r/followUp/items/set/box: Field deep: followUp keeps the lists inside each item as they are; write {"field":"box","follow":["deep"]} for this list'])
+		}
+		// 照抄之外照舊讀不到。
+		expect(problems(property({ record: { k: { op: 'if', condition: { op: 'eq', args: [kept, kept] }, then: integer(1), else: integer(0) }, deep: kept } })))
+			.not.toEqual([])
+	})
+
+	it('compares the identities inside an item as their type does', () => {
+		const check = (type: object, ...ids: string[]) => {
+			const list = { type: 'list', identity: 'v', fields: { v: type } }
+			const run = (noun: object, value: unknown) => {
+				const result = evaluateExpression(define({ nouns: { apps: { type: noun }, x: { type: integerType } }, predicates: { p: { predicate: { op: 'isPresent', args: [{ noun: 'apps' }] } } } }), { apps: value })
+				return result.success
+					? 'ok'
+					: result.diagnostics.map(item => item.code)
+							.join()
+			}
+			const rows = ids.map(v => ({ v }))
+			return [run(list, rows), run({ type: 'record', fields: { versions: list } }, { versions: rows }), run({ type: 'list', fields: { versions: list } }, [{ versions: rows }])]
+		}
+		expect(check({ type: 'text' }, '1.1', '1.10'))
+			.toEqual(['ok', 'ok', 'ok'])
+		expect(check({ type: 'enum', values: ['1', '1.0'] }, '1', '1.0'))
+			.toEqual(['ok', 'ok', 'ok'])
+		expect(check(integerType, '1', '1.0'))
+			.toEqual(['INPUT_INVALID', 'INPUT_INVALID', 'INPUT_INVALID'])
+	})
+
+	it('asks whether a value built around the list of an item is given', () => {
+		const items = { type: { type: 'list', maxItems: 3, fields: { k: { ...integerType, optional: true }, l: { ...line, optional: true } } } }
+		const count = (value: unknown, rows: object[]) => formula({ nouns: { items, x: { type: { type: 'record', fields: { customer: { type: 'text' } } } } } }, integerType, { op: 'count', list: 'items', where: { op: 'isPresent', args: [value] } }, { items: rows, x: { customer: 'c' } })
+		const rows = [{ k: '1', l: lines }, { k: '2' }, {}]
+		const own = { field: 'l' }
+		const given = (args: unknown) => ({ op: 'isPresent', args: [args] })
+		expect(count({ op: 'if', condition: given({ field: 'k' }), then: own, else: { absent: true } }, rows))
+			.toEqual({ type: 'integer', value: '1' })
+		expect(count({ record: { a: integer(1), l: own } }, rows))
+			.toEqual({ type: 'integer', value: '3' })
+		// 放在條件裡的不算。
+		expect(problems({ nouns: { items }, predicates: { p: { predicate: { op: 'exists', list: 'items', holds: given({ op: 'if', condition: { op: 'gt', args: [own, integer(1)] }, then: own, else: own }) } } } }))
+			.toEqual([expect.stringMatching(/condition\/args\/0: l is a list inside each item of items\. It is declared only/)])
+	})
+
+	it('says that a list inside each item is declared only, however it is read', () => {
+		const read = (node: object) => problems({ nouns: { orders: { type: { type: 'list', fields: { box: { type: 'record', fields: { lines: line } } } } } }, predicates: { p: { predicate: { op: 'exists', list: 'orders', holds: { op: 'gt', args: [node, integer(1)] } } } } })
+		expect(read({ field: 'box', follow: ['lines', 'quantity'] }))
+			.toEqual([expect.stringMatching(/args\/0\/follow\/0: box\.lines is a list inside each item of orders\. It is declared only/)])
+		expect(read({ field: 'box', follow: ['lines'] }))
+			.toEqual([expect.stringMatching(/box\.lines is a list inside each item of orders\. It is declared only/)])
+	})
+
 	it('compares an expected list only as far as the order does not matter', () => {
 		const handle = define({ nouns: { ...nouns, spare: { type: line } }, formulas: { f: { type: order, expression: { record: { customer: from(['customer']), lines: { op: 'if', condition: { op: 'gt', args: [total, integer(4)] }, then: from(['lines']), else: { noun: 'spare' } } } } } } })
 		const inputs = (spare: readonly object[]) => ({ order: { customer: 'x', lines }, spare }) as unknown as ExpressionInputs

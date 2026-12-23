@@ -281,8 +281,10 @@ interface Scope {
 	readonly list?: ItemSource
 	/** 可以是整份清單的位置：`record` 的欄位、`isPresent`，和 `eq`、`neq`（不能比的原因由它們回報）。 */
 	readonly whole?: true
-	/** 直接放在 `isPresent` 裡：每一筆裡面的清單也可以問有沒有給。 */
+	/** `isPresent` 問的值：每一筆裡面的清單也可以問有沒有給，包括放進 `record` 的欄位的。 */
 	readonly presence?: true
+	/** 性質的 `map` 設的值：這一筆裡面的清單可以照抄（內容讀不到，只能原樣留著）。 */
+	readonly copies?: true
 	readonly owner: string
 }
 
@@ -476,9 +478,14 @@ function within(scope: Scope, keep: boolean): Scope {
 	return keep || !scope.whole ? scope : { owner: scope.owner, ...(scope.list ? { list: scope.list } : {}) }
 }
 
+const declaredOnly = (keys: readonly string[], verb: 'is' | 'holds', list: string): string => `${keys.join('.')} ${verb} a list inside each item of ${list}. It is declared only: its values are checked against their type, but an expression cannot read it until quantifiers can be nested (D508)`
+
 /** 推運算式的型別。 */
 function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Context): StaticType | undefined {
 	const found = inferred(node, path, 'op' in node ? within(scope, node.op === 'if' || node.op === 'coalesce') : scope, context)
+	if (found?.kind === 'list' && scope.whole)
+		// 整份清單當成值要用代號（lowering.ts），所以沒有 `record` 的定義也要展開。
+		context.written = true
 	if (found?.kind !== 'list' || scope.whole)
 		return found
 	const name = 'noun' in node ? node.noun : 'formula' in node ? node.formula : ''
@@ -531,8 +538,10 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 		// 形狀檢查保證 field 只在逐筆求值的地方；list 不合法時不會往下推，所以這裡一定有 list。
 		const read = walkFields(context.definition, scope.list!, node.field, node.follow)
 		if ('error' in read) {
-			const { at, reason, field, list } = read.error
+			const { at, reason, field, list, type } = read.error
 			const where = at === 0 ? path : [...path, 'follow', at - 1]
+			if (type && isListType(type))
+				return void context.issues.push(diagnostic('TYPE_MISMATCH', where, declaredOnly([node.field, ...(node.follow ?? []).slice(0, at)], 'is', scope.list!.name)))
 			return void context.issues.push(reason === 'not-followed'
 				? diagnostic('TYPE_MISMATCH', where, `${field} of ${list} is neither a ref nor a record; follow reads along refs and into records`)
 				: diagnostic('UNKNOWN_FIELD', where, `Unknown field ${JSON.stringify(field)}`))
@@ -540,8 +549,11 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 		// 沿 ref 讀到的 list 也是輸入（D487 (1)：讀到對方那一筆時對方是必要的輸入）。
 		read.segments.slice(1)
 			.forEach(segment => deps.nouns.add(segment.list))
+		if (holdsList(read.type) && scope.whole && scope.copies)
+			// 沿 ref 讀到別的那一筆的清單時，名稱從 ref 欄位開始，不會和自己的相同。
+			return located(staticField(context.definition, read.type), [node.field, ...node.follow ?? []].join('.'))
 		if (holdsList(read.type) && !scope.presence)
-			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, `${[node.field, ...node.follow ?? []].join('.')} ${isListType(read.type) ? 'is' : 'holds'} a list inside each item of ${scope.list!.name}. It is declared only: its values are checked against their type, but an expression cannot read it until quantifiers can be nested (D508)`))
+			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, declaredOnly([node.field, ...node.follow ?? []], isListType(read.type) ? 'is' : 'holds', scope.list!.name)))
 		return staticField(context.definition, read.type)
 	}
 	switch (node.op) {
@@ -594,7 +606,7 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			return result?.kind === 'enum' ? withoutDefaults(result, types) : result
 		}
 		case 'if': {
-			const condition = checkPredicate(node.condition, [...path, 'condition'], scope, context)
+			const condition = checkPredicate(node.condition, [...path, 'condition'], within(scope, false), context)
 			const a = infer(node.then, [...path, 'then'], scope, context)
 			const b = infer(node.else, [...path, 'else'], scope, context)
 			return condition && a && b ? merge(a, b, path, context) : undefined
@@ -809,7 +821,7 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, around: Sco
 			return isSet(a, [...path, 'args', 0], context) && isSet(b, [...path, 'args', 1], context) && setsOverlap(a, b, path, context)
 		}
 		case 'isPresent':
-			return infer(node.args[0], [...path, 'args', 0], { ...scope, whole: true, ...('field' in node.args[0] ? { presence: true } : {}) }, context) !== undefined
+			return infer(node.args[0], [...path, 'args', 0], { ...scope, whole: true, presence: true }, context) !== undefined
 		case 'matches':
 			return isText(infer(node.args[0], [...path, 'args', 0], scope, context), [...path, 'args', 0], context)
 		case 'isEmpty':
@@ -925,20 +937,18 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 /**
  * `followUp` 改 `record` 名詞時，裡面的清單只能照抄原本的那一份，或改成沒有值：換成別的清單、改裡面的筆要等清單的改寫（組 3）。`name` 是名詞和走到的欄位，list 的一筆裡面的沒有。
  */
-function keepsLists(inferred: StaticType, type: FieldType, name: string | undefined, path: SourcePath, context: Context): void {
+function keepsLists(inferred: StaticType, type: FieldType, name: string, inItem: boolean, path: SourcePath, context: Context): void {
 	if (!holdsList(type) || inferred.kind === 'absent')
 		return
 	if (inferred.kind === 'record') {
 		for (const [key, field] of Object.entries((type as ExpressionRecordType).fields))
-			inField(key, context, () => keepsLists(fieldOf(inferred, key).type, field, name && `${name}.${key}`, path, context))
+			inField(key, context, () => keepsLists(fieldOf(inferred, key).type, field, `${name}.${key}`, inItem, path, context))
 		return
 	}
 	const { from } = inferred as Extract<StaticType, { kind: 'list' }>
 	if (from?.length !== 1 || from[0] !== name) {
-		context.issues.push(diagnostic('TYPE_MISMATCH', path, name === undefined
-			? 'followUp cannot change the list inside each item yet; leave its field out'
-			: `followUp keeps the lists inside a record as they are; write ${JSON.stringify({ noun: name.split('.')[0], follow: name.split('.')
-				.slice(1) })} for this list`))
+		const [first, ...rest] = name.split('.')
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `followUp keeps the lists inside ${inItem ? 'each item' : 'a record'} as they are; write ${JSON.stringify({ [inItem ? 'field' : 'noun']: first, ...(rest.length > 0 ? { follow: rest } : {}) })} for this list`))
 	}
 }
 
@@ -1105,7 +1115,7 @@ function checkProperty(name: string, context: Context): void {
 		if (!isMap || type.type !== 'list') {
 			const inferred = infer(entry as ExpressionNode, at, scope, context)
 			if (inferred && fits(inferred, type as ExpressionFieldType, at, context, 'noun'))
-				keepsLists(inferred, type as FieldType, noun, at, context)
+				keepsLists(inferred, type as FieldType, noun, false, at, context)
 			continue
 		}
 		for (const [field, expression] of Object.entries(entry.set)) {
@@ -1114,10 +1124,10 @@ function checkProperty(name: string, context: Context): void {
 				context.issues.push(diagnostic('UNKNOWN_FIELD', [...at, 'set', field], `Unknown field ${JSON.stringify(field)}`))
 				continue
 			}
-			const inferred = infer(expression, [...at, 'set', field], { owner: key, list: { name: noun, type }, whole: true }, context)
+			const inferred = infer(expression, [...at, 'set', field], { owner: key, list: { name: noun, type }, whole: true, copies: true }, context)
 			// ref 欄位放的是對方的識別值（D467 (2)），型別照對方識別欄位的型別；ref 指不到的定義在前面就停了。
 			if (inferred && fits(inferred, target, [...at, 'set', field], context, 'field'))
-				keepsLists(inferred, target, undefined, [...at, 'set', field], context)
+				keepsLists(inferred, target, field, true, [...at, 'set', field], context)
 		}
 	}
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)

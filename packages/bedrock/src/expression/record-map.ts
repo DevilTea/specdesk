@@ -146,19 +146,22 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 			full.add(name)
 			return void issues.push(diagnostic('EVALUATION_LIMIT', path, `The lists of this field hold more than ${limits.maxListItems} items in total`, 'incomplete'))
 		}
-		known.push(...items.map((_, index): SourcePath => [...path, index]))
-		;(inputs[name] as unknown[]).push(...rows(name, type, items, path))
+		for (const index of items.keys())
+			known.push([...path, index])
+		for (const row of rows(name, type, items, path))
+			(inputs[name] as unknown[]).push(row)
 	}
-	/** 識別值在自己的那一份裡不重複；接成一份之後核心看不出來。數值照數學上的值比。 */
-	function sameIdentity({ identity }: InnerListType, items: readonly unknown[], path: SourcePath): void {
+	/** 識別值在自己的那一份裡不重複；接成一份之後核心看不出來。整數照數學上的值比；文字和 enum 的 `1.1`、`1.10` 是兩個值。 */
+	function sameIdentity({ identity, fields }: InnerListType, items: readonly unknown[], path: SourcePath): void {
 		if (identity === undefined)
 			return
+		const numeric = fields[identity]?.type === 'integer'
 		const seen = new Map<string, number>()
 		for (const [index, item] of items.entries()) {
 			const value = isObject(item) ? item[identity] : undefined
 			if (typeof value !== 'string')
 				continue
-			const key = NUMBER.test(value) ? canonicalDecimal(value) : value
+			const key = numeric && NUMBER.test(value) ? canonicalDecimal(value) : value
 			const first = seen.get(key)
 			if (first === undefined)
 				seen.set(key, index)
