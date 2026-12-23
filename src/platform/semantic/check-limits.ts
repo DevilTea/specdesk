@@ -14,8 +14,8 @@ import type { ExpressionProofLimits } from 'bedrock/expression'
  *   bedrock 預設的比例跟著走（每個情況約 1,953 工作量、約 9.8 個節點）：量到的主張要三個一起加大才證得出更長的 list，只調其中一個沒有用。
  *   變數數和式子大小用 bedrock 的預設。只用在 validate 的主張（`expression-sampling.ts`）；邊界建議和 mutation 測試照舊用 bedrock 的預設，
  *   它們一次要做很多個證明。
- * - **主張數量的上限**（`SPECDESK_CLAIM_LIMIT`）：一份內容最多檢查幾個主張（`claim-plan.ts`，D499）。照 ID 的順序取前面的，其他的是檢查沒有完成，所以同樣的內容一定
- *   檢查同樣的主張。每個主張有自己的證明上限，數量有上限，整份就一定算得完。預設值不是量出來的（理由在 `CLAIM_LIMIT_DEFAULT`）。
+ * - **主張數量的上限**（`SPECDESK_CLAIM_LIMIT`）：一份內容最多檢查幾個主張（`claim-plan.ts`，D499、D507）。照 ID 的順序取前面的，其他的是檢查沒有完成，所以同樣的內容一定
+ *   檢查同樣的主張。每個主張有自己的證明上限，數量有上限，整份就一定算得完。預設值的理由在 `CLAIM_LIMIT_DEFAULT`。
  *
  * 前兩個的預設值和範圍的量測依據在 11 §7.2「上限」。
  */
@@ -38,8 +38,9 @@ export const PROOF_CASE_LIMIT_MIN = 1
 export const PROOF_CASE_LIMIT_CEILING = 1_048_576
 
 /**
- * 主張數量的預設上限。這是估的，不是量的：`specdesk-spec` 現在只有 14 個主張，補格式之後可以檢查的 Rule 約 566 條（research/logic-extension §0.2），每條一到三個主張，
- * 大約 600 到 1,700 個。取 5,000 是留三倍左右的空間，平常不會碰到；它只防一份寫壞或由工具大量產生的規格算不完。全部用完證明上限時每個約 3–6 秒，5,000 個是幾個小時。
+ * 主張數量的預設上限（D507）。數量是估的：`specdesk-spec` 現在只有 14 個主張，補格式之後可以檢查的 Rule 約 566 條（research/logic-extension §0.2），每條一到三個主張，
+ * 大約 600 到 1,700 個。取 5,000 是留三倍左右的空間，平常不會碰到；它只防一份寫壞或由工具大量產生的規格算不完。5,000 個很小的主張全部重算連 validate 約 5 秒；
+ * 用完證明上限的主張量到最久 5.9 秒，5,000 個都這樣時推算約 8 小時（11 §6）。
  */
 export const CLAIM_LIMIT_DEFAULT = 5000
 export const CLAIM_LIMIT_MIN = 1
