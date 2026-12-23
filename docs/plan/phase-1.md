@@ -380,7 +380,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
             - 寫得進去的模型不能讓驗證、覆蓋、讀取、規格 mutation 丟例外；都有固定的步數上限。
             - 沒用到新格式的既有內容，結果、digest 和效能不變。
             - 結論不隨清單、Rule、欄位和條件寫的順序改變；提醒寫出完整的路徑（例如 `response.status`）。
-          - 1c-1 的做法〔推得：D344、D498〕（做到一半，在 `feat/data-shapes`）：
+          - 1c-1 的做法〔推得：D344、D498〕：
             - 型別檢查看得懂 `record`；求值、值域、證明、抽樣、性質、分支和邊界不改寫成巢狀的，由新的 `packages/bedrock/src/expression/lowering.ts` 把定義展開成純量的定義再算，`index.ts` 匯出的函式外面包一層，把輸入、結果、反例和診斷的位置換回作者寫的。沒有 `record` 的定義不經過這一層，結果和效能不變。
             - 展開：名詞 `r` 的欄位變成 `r.a`、`r.c.d`，清單的欄位變成 `response.status`；可以不給的 `record` 多一個 boolean `r#given`，裡面的欄位用型別的 `within`、`tied` 記住受它限制。公式 `f` 每個欄位一個公式，加上 `f#given`、`f#ok`；讀 `f` 的任何欄位都先要 `f#ok` 求得出值（內部的運算 `checked`）。
             - 證明的 `given` 變數、抽樣的樣本和縮小反例都要照 `within`、`tied`，否則會產生不合法的輸入。
@@ -393,20 +393,19 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
             - 欄位寫 `{ noun }` 時，那個名詞可以不給，欄位就可以不給，和公式借型別相同。
             - ref 只能在清單的一筆裡面（包括那一筆裡的 `record`），不能在 `record` 名詞裡。
             - 決策表的輸入欄照舊只收純量，要用 `record` 的欄位時先寫成公式。
-          - 1c-1 做到哪裡（2026-12-23，`feat/data-shapes` 的 `wip:` commit；分支不能 merge）：
-            - 做了：`types.ts` 的 `record` 型別、`{ record }`、`follow`、內部的 `checked`、`within`、`tied`；`records.ts` 沿欄位走；`definition.ts` 的型別檢查；求值、值域、線性編碼、性質改寫、分支、單調、只問自己讀到的（`own-reads.ts`）、規格 mutation 的走訪都認得 `checked` 或 `record`。
-            - 還沒做：`shape.ts` 還不收 `record`、`{ record }` 和名詞、公式的 `follow`，所以新格式還寫不進去；`lowering.ts` 和 `index.ts` 的外層；抽樣和線性編碼照 `within`、`tied`；JSON Schema；mutant 的等價證明；格式版本升到 7；對照用的求值器和隨機產生器；`packages/bedrock/docs/expression/`；整個平台、Workbench、MCP 說明、skill 和 RFC 11。這些新程式還沒有任何測試。
-            - 會紅的：`tsconfig.expression.tests.json` 的型別檢查（`monotonicity.unit.test.ts`、`proof-properties.unit.test.ts` 和 `tests/expression/oracles/optional-values.ts` 把名詞、公式的型別當成純量）。
-            - 下一步依序：(1) 修好上面的型別檢查；(2) `shape.ts` 收新格式；(3) 寫 `lowering.ts`，先接 `evaluateExpression`，用獨立的求值器和隨機定義對照；(4) `within`、`tied` 進抽樣、縮小反例和線性編碼，證明的核對要能抓到漏掉的；(5) 其餘匯出的函式、JSON Schema、mutant、文件；(6) 平台。
-            - 要跑的檢查：`pnpm packages:check`、`pnpm check`、`node docs/rfc/tools/check.mjs`；改了 bedrock 之後，平台的測試要先重新 build。
+          - 1c-1 做完的（2026-12-23）：`bedrock/expression` 格式版本 7；平台、Workbench、MCP 說明、skill、RFC 11 §2。實作時另外定的〔推得：D358、D360、D498〕：
+            - 整筆比較和選整筆的 `if` 會讓同一個分支展開成很多份，巢狀時份數相乘。走不走得到最多逐份證明 8 次，更多時合成一個問題；合成的比較難證，證不出時照舊是沒有完成。
+            - 兩個 `effect` 的比對：有一個欄位求不出值時整筆求不出值，那組輸入不算不一致。
+            - 對照：套件和平台各有一個不共用程式碼的求值器，窮舉小的值域和實作比。前提只讓很少的輸入通過時，抽樣可能沒碰到、證明也用完預算，這時照 D360 不報，層級是「抽樣」；測試要求它不能是「已證明」。
           - 還沒決定的問題（建議標在後面，實作到時再定；影響對外格式的先問 owner）：
-            - 1c-1：欄位寫 `{ noun }` 指到清單名詞時怎麼辦。建議：1c-2 之前是 B 級，說明清單還不能放進欄位。
-            - 1c-1：單調性的結果要不要列 `record` 的欄位。建議：先不列，只是少一項資訊。
+            - 1c-1：欄位寫 `{ noun }` 指到清單名詞時怎麼辦。建議：1c-2 之前是 B 級，說明清單還不能放進欄位。已問 owner，還沒回答；程式先照建議做。
+            - 1c-1：兩個名詞各自寫了相同欄位的 `record` 算不算同一種型別。建議：不算，和 enum 相同，要共用就寫 `{ noun }`。已問 owner，還沒回答；程式先照建議做。
+            - 1c-1：單調性的結果要不要列 `record` 的欄位。建議：先不列，只是少一項資訊。程式照建議做，之後要加不影響既有的格式。
             - 1c-2：清單每一筆裡面的清單，組 2 之前公式讀不到。建議：照樣收，範例資料、例子列和錨點 `shape` 檢查得到，報告標成「只有宣告」；讀它是 A 級，訊息說要等巢狀量詞。
             - 1c-2：含清單的 `record` 能不能用 `eq` 比。清單相同的定義在設計 §3.3（組 2）。建議：組 2 之前是型別錯誤；兩個 `effect` 寫成同一個運算式時算一致，其他列檢查沒有完成。
             - 1c-3：`onlyIf` 看的欄位自己可以不給、而且沒有值時。建議：條件不成立，受它限制的欄位不能給。
         - 1d 收進來的資料：`loosen`。
-        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 做到一半，在 `feat/data-shapes`（不能 merge；拆法、已定的規則和下一步在分支上的這份計畫）；1d 還沒開始。
+        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 完成（`bedrock/expression` 格式版本 7；D498 (3)），1c-2、1c-3 還沒開始；1d 還沒開始。
       - 狀態：組 0、組 1 進行中（上面），其他組還沒開始。
   8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。
