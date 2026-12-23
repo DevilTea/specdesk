@@ -24,6 +24,10 @@ export const AUDIT_FAILED = 'The proof contradicts an input that the evaluator a
 const AUDITED_INPUTS = 10
 /** 一組輸入代進限制之後剩下的問題最多解多久；名詞都定下來之後幾乎沒有東西要拆，用完時這一組不算數，至少要有一組確定有解。 */
 const AUDIT_BUDGET = { nodes: 1_000, cases: 1_000, work: 200_000 }
+/** 照位置比兩份清單的，每一組位置都有自己的限制，名詞定下來之後要推的也多。 */
+const PAIRED_AUDIT_BUDGET = { ...AUDIT_BUDGET, work: 1_000_000 }
+/** 照位置比的，每一組都用完預算時的說明：沒有核對到，不是對不上。 */
+export const AUDIT_UNFINISHED = 'The proof could not be checked against the inputs that the evaluator accepts within its budget'
 /** 用求值器核對一個主張時最多比對幾步樣式。 */
 const AUDIT_STEPS = 1_000_000
 
@@ -79,7 +83,7 @@ function refutes(goal: Goal, inputs: ExpressionInputs): boolean {
 }
 
 /** 證出來的主張過不過得了核對。`encoding` 是證它用的編碼，用區間分析證出來的沒有；`size` 是限定大小的證明看到幾筆。 */
-export function auditProof(goal: Goal, encoding?: Encoding, size?: number): boolean {
+export function auditProof(goal: Goal, encoding?: Encoding, size?: number): boolean | 'unfinished' {
 	// 限定大小的證明只看筆數在範圍裡的輸入；空的 list 一定有，所以不會一組都沒有。
 	const samples = auditInputs(goal.compiled, nounsOf(goal))
 		.filter(inputs => size === undefined || Object.entries(inputs)
@@ -100,6 +104,8 @@ export function auditProof(goal: Goal, encoding?: Encoding, size?: number): bool
 	if (!encoding)
 		return true
 	const constraints = conjunction(encoding.constraints)
-	const statuses = samples.map(inputs => satisfiableWith(encoding.variables, constraints, encoding.known(inputs), AUDIT_BUDGET))
+	const statuses = samples.map(inputs => satisfiableWith(encoding.variables, constraints, encoding.known(inputs), encoding.ordered ? PAIRED_AUDIT_BUDGET : AUDIT_BUDGET))
+	if (encoding.ordered && statuses.every(status => status === 'unknown'))
+		return 'unfinished'
 	return !statuses.includes('unsat') && statuses.includes('sat')
 }

@@ -255,11 +255,17 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 		return { ...scalarSchema(scalar as ExpressionScalarType, limits.maxDigits), 'x-bedrock-ref': field.list, 'description': `The identity of an item of ${field.list}; standard validators do not check that the item exists` }
 	}
 	function listSchema(list: ExpressionListType, path: SourcePath): ExpressionJsonSchema {
+		const notes = [
+			...(list.identity === undefined ? [] : [`Items have distinct values of ${list.identity}; standard validators do not check this`]),
+			...(list.ordered ? ['The order of the items is part of the value'] : []),
+		]
 		return {
 			type: 'array',
 			items: objectSchema(list.fields, path),
 			...(list.maxItems === undefined ? {} : { maxItems: list.maxItems }),
-			...(list.identity === undefined ? {} : { 'x-bedrock-identity': list.identity, 'description': `Items have distinct values of ${list.identity}; standard validators do not check this` }),
+			...(list.identity === undefined ? {} : { 'x-bedrock-identity': list.identity }),
+			...(list.ordered ? { 'x-bedrock-ordered': true } : {}),
+			...(notes.length === 0 ? {} : { description: notes.join('. ') }),
 		}
 	}
 	const schema = fieldSchema(value, [])

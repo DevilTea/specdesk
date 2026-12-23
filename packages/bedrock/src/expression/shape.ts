@@ -348,8 +348,10 @@ function valueType(value: unknown, path: SourcePath, context: Context): boolean 
 }
 
 function listType(value: Data, path: SourcePath, context: Context, depth: number): boolean {
-	if (!keys(value, ['type', 'fields'], ['maxItems', 'identity']) || !record(value.fields) || Object.keys(value.fields).length === 0 || (value.maxItems !== undefined && (!Number.isSafeInteger(value.maxItems) || (value.maxItems as number) < 0)))
-		return fail(context, 'SHAPE_INVALID', path, 'Expected a list with fields, an optional maxItems and an optional identity')
+	if (!keys(value, ['type', 'fields'], ['maxItems', 'identity', 'ordered']) || !record(value.fields) || Object.keys(value.fields).length === 0 || (value.maxItems !== undefined && (!Number.isSafeInteger(value.maxItems) || (value.maxItems as number) < 0)))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected a list with fields, an optional maxItems, an optional identity and an optional ordered')
+	if (value.ordered !== undefined && value.ordered !== true)
+		return fail(context, 'SHAPE_INVALID', [...path, 'ordered'], 'ordered is true or left out')
 	const fields = value.fields
 	const ok = fieldTypes(fields, path, context, true, depth)
 	if (value.identity === undefined)
@@ -479,11 +481,16 @@ function entered(value: Data, path: SourcePath, context: Context, items: Items):
 	return [...items, name]
 }
 
+/** `key` 寫的要是外面某一筆的代號。 */
+function namesItem(value: Data, key: 'of' | 'position', path: SourcePath, context: Context, items: Items): boolean {
+	const names = items.filter(item => item !== undefined)
+	return names.includes(value[key] as string) || fail(context, 'UNKNOWN_ITEM', [...path, key], `${key} names no item here; ${names.length === 0 ? 'name the item with as on the operator that reads the list' : `the items are ${names.join(', ')}`}`)
+}
+
 /** `{ field, of }` 讀哪一筆：`of` 要是外面某一筆的代號；外面不只一筆時不能省略。 */
 function readsItem(value: Data, path: SourcePath, context: Context, items: Items): boolean {
-	const names = items.filter(item => item !== undefined)
 	if (value.of !== undefined)
-		return (typeof value.of === 'string' && names.includes(value.of)) || fail(context, 'UNKNOWN_ITEM', [...path, 'of'], `of names no item here; ${names.length === 0 ? 'name the item with as on the operator that reads the list' : `the items are ${names.join(', ')}`}`)
+		return namesItem(value, 'of', path, context, items)
 	return items.length === 1 || fail(context, 'UNKNOWN_ITEM', path, 'More than one item is in reach here; name each with as on its operator, and say which one this field belongs to with of')
 }
 
@@ -509,6 +516,11 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 		if (reference !== 'field')
 			return true
 		return items.length === 0 ? fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum, count, forall, exists, unionOver and intersectOver') : readsItem(value, path, context, items)
+	}
+	if (Object.hasOwn(value, 'position')) {
+		if (!keys(value, ['position'], []) || typeof value.position !== 'string')
+			return fail(context, 'SHAPE_INVALID', path, 'Expected { position: <item> }')
+		return items.length === 0 ? fail(context, 'FIELD_OUTSIDE_LIST', path, 'position is only allowed inside sum, count, forall, exists, unionOver, intersectOver and map') : namesItem(value, 'position', path, context, items)
 	}
 	// 組一筆 `record`（D498 (3)）；哪些欄位可以省略看它放到哪裡，由 `defineExpression` 檢查。
 	if (Object.hasOwn(value, 'record')) {

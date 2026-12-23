@@ -7,7 +7,7 @@ import type { TimeKind } from './time'
 import type { ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
-import { entering, fieldScalar, identityType, listType, readFrom } from './lists'
+import { entering, fieldScalar, identityType, isOrdered, listType, readFrom } from './lists'
 import { lowerDefinition, LoweringLimit } from './lowering'
 import { hasRecordTypes, holdsList, isListType, isRecordType, mayLack, walkFields, walkRecord } from './records'
 import { diagnostic, readLimits, readShape } from './shape'
@@ -27,7 +27,7 @@ export type StaticType
 		/** 一筆 `record`（D498 (3)）：每個欄位的型別和可不可以沒有值；`written` 是直接寫的 `{ record }`，沒有寫的欄位就是沒有值。 */
 		| { kind: 'record', fields: Readonly<Record<string, StaticField>>, written?: true }
 		/**
-		 * 整份清單（D498 (3)）：只能放進 `record` 的清單欄位。`from` 是它來自哪一個 list 名詞或 `record` 名詞裡的清單（`order.lines`），不知道時沒有（公式的）。
+		 * 整份清單（D498 (3)）：只能放進 `record` 的清單欄位，或和同一種型別的清單比相不相同。`from` 是它來自哪一個 list 名詞或 `record` 名詞裡的清單（`order.lines`），不知道時沒有（公式的）。
 		 */
 		| { kind: 'list', type: DeepReadonly<ExpressionListType>, from?: readonly string[] }
 		/** 一定沒有值（`{ absent: true }` 和兩支都是它的 `if`，D498 (1)）；可能沒有值的運算式是它有值時的型別，會不會沒有值是要查的主張。 */
@@ -113,8 +113,6 @@ interface Context {
 	expanded: boolean
 	/** 改寫出來的定義（`compileExpression` 的 `derived`）：不檢查 enum 和集合的值有沒有交集。 */
 	readonly derived: boolean
-	/** 兩份清單可以用 `eq` 比：只有 mutant 的「改了之後相同」這樣問，是同一份才算相同。 */
-	readonly wholeLists: boolean
 	/** 名詞裡有清單的欄位的型別，帶著每份清單來自哪裡；key 是 `order.lines`。 */
 	readonly located: Map<string, StaticType>
 }
@@ -180,7 +178,7 @@ function located(type: StaticType, name: string): StaticType {
 
 const listKeys = new WeakMap<object, string>()
 /**
- * 兩份清單的型別相同：每個欄位、識別欄位和 `maxItems` 都一樣，清單自己什麼時候可以不給不算。欄位在平台上以 ID 命名，所以只有引用同一個清單名詞的才會相同（D508 (3)）。
+ * 兩份清單的型別相同：每個欄位、識別欄位、`maxItems` 和 `ordered` 都一樣，清單自己什麼時候可以不給不算。欄位在平台上以 ID 命名，所以只有引用同一個清單名詞的才會相同（D508 (3)）。
  */
 function sameList(a: DeepReadonly<ExpressionListType>, b: DeepReadonly<ExpressionListType>): boolean {
 	const key = (type: DeepReadonly<ExpressionListType>): string => {
@@ -280,8 +278,10 @@ function literalType(literal: ExpressionLiteral): StaticType {
 interface Scope {
 	/** 在逐筆求值的地方（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`，性質的 `map`）時，讀得到的每一筆的清單。 */
 	readonly list?: Reach<ItemSource>
-	/** 可以是整份清單的位置：`record` 的欄位、`isPresent`，和 `eq`、`neq`（不能比的原因由它們回報）。 */
+	/** 可以是整份清單的位置：`record` 的欄位、`isPresent`，和 `eq`、`neq`（型別不同時的原因由它們回報）。 */
 	readonly whole?: true
+	/** `eq`、`neq` 比的值：這一筆裡面的清單可以整份比，包括放進 `record` 的欄位的。 */
+	readonly compared?: true
 	/** `isPresent` 問的值：每一筆裡面的清單也可以問有沒有給，包括放進 `record` 的欄位的。 */
 	readonly presence?: true
 	/** 性質的 `map` 設的值：這一筆裡面的清單可以照抄（內容讀不到，只能原樣留著）。 */
@@ -494,7 +494,7 @@ function within(scope: Scope, keep: boolean): Scope {
 	return keep || !scope.whole ? scope : { owner: scope.owner, ...(scope.list ? { list: scope.list } : {}) }
 }
 
-const declaredOnly = (keys: readonly string[], verb: 'is' | 'holds', list: string): string => `${keys.join('.')} ${verb} a list inside each item of ${list}. Read its items with ${LIST_READERS} over { field, of }; as a whole it can only be asked for with isPresent, or left as it is in a map`
+const declaredOnly = (keys: readonly string[], verb: 'is' | 'holds', list: string): string => `${keys.join('.')} ${verb} a list inside each item of ${list}. Read its items with ${LIST_READERS} over { field, of }; as a whole it can only be compared with eq and neq, asked for with isPresent, or left as it is in a map`
 
 /** 推運算式的型別。 */
 function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Context): StaticType | undefined {
@@ -577,9 +577,17 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 		if (holdsList(read.type) && scope.whole && scope.copies)
 			// 沿 ref 讀到別的那一筆的清單時，名稱從 ref 欄位開始，不會和自己的相同。
 			return located(staticField(context.definition, read.type), ['', node.field, ...node.follow ?? []].join('.'))
-		if (holdsList(read.type) && !scope.presence)
+		if (holdsList(read.type) && scope.compared && read.segments.length > 1)
+			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, `${[node.field, ...node.follow ?? []].join('.')} goes through a ref; a list is only read from the item it belongs to`))
+		if (holdsList(read.type) && !scope.presence && !scope.compared)
 			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, declaredOnly([node.field, ...node.follow ?? []], isListType(read.type) ? 'is' : 'holds', source.name)))
 		return staticField(context.definition, read.type)
+	}
+	if ('position' in node) {
+		const { name, type } = readFrom({ of: node.position }, scope.list)
+		return isOrdered(type)
+			? { kind: 'number', integer: true, scale: 0 }
+			: void context.issues.push(diagnostic('TYPE_MISMATCH', path, `The order of the items of ${name} is not part of its value, so an item has no position; declare "ordered": true on the list`))
 	}
 	switch (node.op) {
 		case 'add':
@@ -770,8 +778,8 @@ function comparable(a: StaticType, b: StaticType, ordered: boolean, path: Source
 	}
 	if (a.kind === 'number' && b.kind === 'number')
 		return sameDimension(a, b, path, context)
-	if (a.kind === 'list' && b.kind === 'list')
-		return comparableLists(path, context)
+	if (!ordered && a.kind === 'list' && b.kind === 'list')
+		return comparableLists(a.type, b.type, path, context)
 	if (!ordered && a.kind === 'enum' && b.kind === 'enum')
 		return overlapping(a, b, path, context)
 	if (!ordered && a.kind === 'record' && b.kind === 'record')
@@ -782,21 +790,21 @@ function comparable(a: StaticType, b: StaticType, ordered: boolean, path: Source
 	return false
 }
 
-const NO_LIST_EQUALITY = 'Lists cannot be compared as a whole yet, nor can records that hold one: whether their order matters is not settled. Compare the fields that are not lists (D508)'
-
-function comparableLists(path: SourcePath, context: Context): boolean {
-	if (!context.wholeLists)
-		context.issues.push(diagnostic('TYPE_MISMATCH', path, NO_LIST_EQUALITY))
-	return context.wholeLists
+/** 兩份清單：同一種型別才比得起來（{@link sameList}），怎樣算相同看型別的 `ordered`（lowering.ts）。 */
+function comparableLists(a: DeepReadonly<ExpressionListType>, b: DeepReadonly<ExpressionListType>, path: SourcePath, context: Context): boolean {
+	if (sameList(a, b))
+		return true
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot compare two lists of different types; ${SAME_LIST}`))
+	return false
 }
 
-/** 兩筆 `record`：欄位相同，每個欄位都比得起來。裡面有清單的不行（D508 (2)）。集合的欄位逐值比；一邊一定沒有值的欄位也比得起來（另一邊有沒有值）。 */
+/** 兩筆 `record`：欄位相同，每個欄位都比得起來，清單的欄位照 {@link comparableLists}。集合的欄位逐值比；一邊一定沒有值的欄位也比得起來（另一邊有沒有值）。 */
 function comparableRecords(a: RecordStatic, b: RecordStatic, path: SourcePath, context: Context): boolean {
 	return sameKeys(a, b, path, context, 'Cannot compare records', true) && Object.keys({ ...a.fields, ...b.fields })
 		.map((key) => {
 			const [x, y] = [fieldOf(a, key).type, fieldOf(b, key).type]
 			if (x.kind === 'absent' || y.kind === 'absent')
-				return (x.kind !== 'list' && y.kind !== 'list') || inField(key, context, () => comparableLists(path, context))
+				return true
 			return inField(key, context, () => x.kind === 'set' && y.kind === 'set' ? setsOverlap(x, y, path, context) : comparable(x, y, false, path, context))
 		})
 		.every(Boolean)
@@ -863,11 +871,11 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, around: Sco
 			return inner !== undefined && checkPredicate(node.holds, [...path, 'holds'], inner, context)
 		}
 		default: {
-			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], node.op === 'eq' || node.op === 'neq' ? { ...scope, whole: true } : scope, context))
+			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], node.op === 'eq' || node.op === 'neq' ? { ...scope, whole: true, compared: true } : scope, context))
 			if (!a || !b || !comparable(a, b, node.op !== 'eq' && node.op !== 'neq', path, context))
 				return false
-			// 兩筆 `record` 是不是相同，不是有切換點的比較。
-			if (a.kind === 'record')
+			// 兩筆 `record`、兩份清單是不是相同，不是有切換點的比較。
+			if (a.kind === 'record' || a.kind === 'list')
 				return true
 			context.comparisons.push({ path, operator: node.op, operand: a.kind as ExpressionComparisonSite['operand'], ...(a.kind === 'number' ? { scale: Math.max(a.scale, (b as NumberType).scale), ...(a.time ? { time: a.time } : {}) } : {}), perItem: scope.list !== undefined })
 			if (a.kind === 'number') {
@@ -1185,9 +1193,9 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  * `derived` 是證明層改寫出來的定義：值沒有交集的比較不算型別錯誤。D375、D466 的規則抓的是作者寫錯的比較；改寫把欄位換成 `followUp` 給它的值
  * （例如 `closed`）之後，和 Predicate 裡的 `open` 沒有交集只是性質的答案，不是寫錯。
  */
-export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false, wholeLists = false): CompiledExpression | readonly ExpressionDiagnostic[] {
+export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, expanded: false, derived, wholeLists, located: new Map() }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, expanded: false, derived, located: new Map() }
 	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
 	if (!checkRefs(context))
 		return issues
@@ -1233,15 +1241,15 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 }
 
 /**
- * 內部用：{@link compileExpression}，用到 `record` 的另外展開（lowering.ts）。沒有用到的完全不經過展開。
+ * 內部用：{@link compileExpression}，用到 `record` 的另外展開（lowering.ts）。沒有用到的完全不經過展開。`bySource` 是哪一個 Predicate 裡的整份清單只比是不是同一份（{@link lowerDefinition}）。
  */
-export function compileWithRecords(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false, wholeLists = false): CompiledExpression | readonly ExpressionDiagnostic[] {
-	const compiled = compileExpression(definition, limits, derived, wholeLists)
+export function compileWithRecords(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false, bySource?: string): CompiledExpression | readonly ExpressionDiagnostic[] {
+	const compiled = compileExpression(definition, limits, derived)
 	if (!('order' in compiled) || !compiled.records)
 		return compiled
 	let lowered: LoweredDefinition
 	try {
-		lowered = lowerDefinition(definition, limits)
+		lowered = lowerDefinition(definition, limits, bySource)
 	}
 	catch (error) {
 		if (error instanceof LoweringLimit)

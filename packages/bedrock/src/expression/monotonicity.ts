@@ -3,7 +3,7 @@
 //
 // 說法：公式 F 對一個輸入是 `nondecreasing`，是指任兩組合法輸入 A、B，B 只有那個輸入比 A 大（其餘相同），F 在兩組上都
 // 求得出值時，F(A) <= F(B)。`nonincreasing` 反過來。「那個輸入」有三種：一個數值名詞；list 裡某一筆的一個數值欄位；
-// list 多一筆（放在哪裡都一樣，加總和順序無關）。
+// list 多一筆（可以插在任何位置）。
 //
 // 做法是對運算式做抽象解釋，每個節點對每個輸入記「不減、不增、不知道」（沒記就是和它無關）：
 // - 加、`min`、`max`、`round` 和捨入保持方向；減把右邊反過來。
@@ -11,6 +11,7 @@
 // - `if` 的條件和這個輸入有關就是不知道（條件會翻）；無關時兩次求值走同一支，取兩支的方向。
 // - `sum` 的篩選條件和這個輸入有關就是不知道；無關時每一筆的方向就是加總的方向。多一筆時，加進來的那一項是 `of` 的值
 //   或 0，所以看 `of` 的正負號。
+// - `{ position }` 對「多一筆」是不知道：插在前面時後面每一筆的位置都多 1，插在後面時不變，加總的篩選和值會跟著變。
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { Reach } from './lists'
 import type { NumberRange } from './ranges'
@@ -130,6 +131,8 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			const { name, fields } = readFrom(value, list)
 			return numeric(fields[value.field]!) ? new Map([[`field ${name} ${value.field}`, 'up']]) : NONE
 		}
+		if ('position' in value)
+			return unknown([`item ${readFrom({ of: value.position }, list).name}`])
 		const range = (operand: ExpressionNode): Sign => signOf(ranges.node(operand, list && names(list)) as NumberRange)
 		if ('record' in value)
 			return notLowered()

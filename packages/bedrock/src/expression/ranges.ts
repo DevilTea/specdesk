@@ -351,6 +351,11 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			return { range: typeRange(type), mayFail: optional.slice(0, -1)
 				.includes(true), mayBeAbsent: optional.at(-1)! }
 		}
+		if ('position' in node) {
+			// 上限是 0 筆的清單讀不到任何一筆，值域照樣不能是空的。
+			const limit = itemLimit(listType(definition, readFrom({ of: node.position }, list))!)
+			return { range: { kind: 'number', lower: { n: 1n, scale: 0 }, ...(limit === undefined ? {} : { upper: { n: BigInt(Math.max(1, limit)), scale: 0 } }) }, mayFail: false }
+		}
 		if ('record' in node)
 			return notLowered()
 		switch (node.op) {

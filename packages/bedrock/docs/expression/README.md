@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 10）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 11）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -31,7 +31,7 @@ const checked = defineExpression({
 
 - **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength` 和整段要符合的 `pattern`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
 - **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
-- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆。
+- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆；`{ position }` 是那一筆在宣告了 `ordered` 的清單裡是第幾筆。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外有 text 的 `matches`（整段符合樣式），可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
 - **名稱**：名詞、公式和 Predicate 共用同一個 namespace，都是 camelCase。
@@ -68,7 +68,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 由型別產生 JSON Schema
 
-`expressionValueSchema(type, { limits? })` 由名詞的型別產生值的 JSON Schema（draft 2020-12，不帶 `$schema`，可以放進 OpenAPI 3.1 的 component）。值的寫法和 `evaluateExpression` 的輸入相同：數值是十進位字串，格點和範圍寫成 `pattern`，所以標準的驗證器就會擋下格點之間、範圍外和位數超過 `maxDigits` 的值，格點上的值可以有結尾的零；enum 是 `enum`；list 是 `array`，項目是欄位齊全、沒有多餘欄位的 `object`；record 也是這種 `object`，裡面的清單是巢狀的 `array`。帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）；嚴格模式的驗證器要先允許這個關鍵字（例如 Ajv 的 `addKeyword('x-bedrock-unit')`）。型別不合法時回傳形狀檢查的 diagnostics。
+`expressionValueSchema(type, { limits? })` 由名詞的型別產生值的 JSON Schema（draft 2020-12，不帶 `$schema`，可以放進 OpenAPI 3.1 的 component）。值的寫法和 `evaluateExpression` 的輸入相同：數值是十進位字串，格點和範圍寫成 `pattern`，所以標準的驗證器就會擋下格點之間、範圍外和位數超過 `maxDigits` 的值，格點上的值可以有結尾的零；enum 是 `enum`；list 是 `array`，項目是欄位齊全、沒有多餘欄位的 `object`；record 也是這種 `object`，裡面的清單是巢狀的 `array`，宣告 `ordered` 的帶 `"x-bedrock-ordered": true`。帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）；嚴格模式的驗證器要先允許這個關鍵字（例如 Ajv 的 `addKeyword('x-bedrock-unit')`）。型別不合法時回傳形狀檢查的 diagnostics。
 
 ## 單位的正規化和格式化
 
@@ -151,6 +151,8 @@ const moreQuantityNeverLowersSubtotal = {
 1. `interval`（區間分析）：由名詞的範圍算出每個公式的值的範圍、每個 Predicate 可能的真假。只能證明，不能給反例；不看 `assume`。
 2. `linear`（線性整數算術）：把值都換成格點上的整數，求主張的否定有沒有解。沒有解是證明；有解就是反例。list 依 `maxItems` 展開成每一筆各一組變數。集合拆成每個值一個 0/1 的變數（D466）：聯集、交集、差集用精確的線性限制定義，`subset`、`isEmpty` 逐值比，`contains` 的值是名詞或欄位時用每個值一個 0/1 的變數，`count` 是 0/1 的總和。逐值的主張在 36 個值、預設的上限內證得出來；逐值的恆等式加總之後的主張（例如排容原理 `count(a ∪ b) + count(a ∩ b) = count(a) + count(b)`）放鬆問題看不出來，會用完預算，回報沒有完成。
    list 的識別欄位和 ref（D467 (2)(3)）：識別值不重複寫成存在的筆依識別值嚴格遞增（結果和筆的順序無關，所以只看排好的順序不會漏掉反例；範圍兩端都有界時只限制存在的筆）；ref 對方也在主張用到的名詞裡時，每一筆 ref 對對方的每一筆一個 0/1 的變數，這一筆存在時剛好一個是 1、而且那一筆存在、識別值相等。`{ field, follow }` 讀到的值是新的變數，等於對到的那一筆的欄位。`count(list, where)`、`forall`、`exists` 是每一筆一個 0/1 的變數，`unionOver`、`intersectOver` 逐值。規模（每個 list 的 `maxItems` 都設成 n，預設的上限）：`forall` 推出另一個 `forall` 到 8 筆，`exists` 加 `count(list, where)` 到 7 筆，帶 `where` 的 `sum` 等於 0 到 4 筆，沿 ref 讀（兩份各 n 筆的 list）到 5 筆（約 1 秒），識別值不重複本身到 40 筆都在 50 毫秒內。
+
+   整份清單的 `eq`、`neq` 展開成巢狀的逐筆運算，求值和證明看同一個式子：筆數相同，再加上每個位置的那一筆相同（有 `ordered`）、每一筆在另一份裡有相同的（沒有 `ordered`、有識別欄位），或每一筆在兩份裡出現的次數相同（其他的）。讀 `position` 或照位置比的，宣告了 `ordered` 的清單不能照識別值排，改成每兩筆的識別值不同。規模（預設的上限，三個純量欄位）：相同推出筆數相同，有 `ordered` 的到 100 筆（約 1.5 秒），沒有的到 15 筆（約 0.5 秒）；相同推出加總相同，有 `ordered` 的到 5 筆，沒有的有識別欄位到 4 筆、沒有識別欄位到 2 筆。放不下的是 `incomplete`，反例多半由抽樣找到。求值時有 `ordered` 的工作量和筆數成正比，沒有的和筆數的平方成正比：四個純量欄位的兩份清單，沒有識別欄位的約 300 筆、有識別欄位的約 400 筆以內算得完，再多是 `EVALUATION_LIMIT`。
 
    逐筆的運算放在另一個裡面時，裡面那一個對外面的每一筆各展開一次，所以大小相乘。規模（預設的上限，每份清單都 n 筆）：「每個檔案都有一位已核准的 owner」推出「每個檔案都有 owner」（三份清單，三層）到 8 筆（約 0.2 秒）；每一筆裡面的清單，兩層 `forall` 推出較寬的兩層 `forall` 到 4 筆。
 
@@ -269,7 +271,7 @@ handle 不合法時是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALID
 
 `direction` 是 `nondecreasing`（結果不會變小）或 `nonincreasing`（結果不會變大）。意思是：任兩組合法輸入只差在這個輸入，公式在兩組上都求得出值時，結果照這個方向排。例如各項不是負數的 `sum`，多一筆明細、或任何一筆的金額變大，結果都不會變小。
 
-沒有列的組合是推不出來，或公式和那個輸入無關，不代表不單調。公式是 record 的，和 record 裡面的欄位不列（讀這些欄位的數值公式照樣列它和其他輸入的關係）。推不出來的情況：`if` 的條件或 `sum` 的篩選條件和這個輸入有關；乘除的另一邊可能是正的也可能是負的；同一個輸入在兩邊的方向相反。只看數值的公式。
+沒有列的組合是推不出來，或公式和那個輸入無關，不代表不單調。`position` 不推：在前面插一筆時後面的位置都會變。公式是 record 的，和 record 裡面的欄位不列（讀這些欄位的數值公式照樣列它和其他輸入的關係）。推不出來的情況：`if` 的條件或 `sum` 的篩選條件和這個輸入有關；乘除的另一邊可能是正的也可能是負的；同一個輸入在兩邊的方向相反。只看數值的公式。
 
 ## Mutant
 
@@ -287,7 +289,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 
 `within` 是 `{ formulas?, predicates? }`，各是名稱的陣列：給了的話只改列出的公式和 Predicate 裡的位置（沒列的那一種一個都不改），`limit` 只算它們的。一份定義裡只有一部分是要量的對象、其餘是它依賴的東西時用它；判斷時向量照樣看整份定義，所以依賴它的公式的預期值也抓得到它的 mutant。
 
-`assessExpressionMutants(handle, vectors, { limit?, within?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值、text、ISO 8601 的時間、集合的值的陣列、boolean，record 是列出有值的欄位的物件，裡面的清單是物件的陣列）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`），時間依秒數比較（`PT24H` 等於 `P1D`），集合不管順序。record 裡的清單要連順序都相同才算一致；只有順序不同時，在 mutant 上也不算不一致（順序算不算還沒有定，D508），所以不會因為這樣算抓到。在原本的定義上就不一致的向量不用。同一套比法另外匯出成 `compareExpressionValue(handle, formula, value, expected)`，結果是 `same`、`unordered`（只差清單裡的順序）或 `different`。向量從哪裡來是呼叫端的事。
+`assessExpressionMutants(handle, vectors, { limit?, within?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值、text、ISO 8601 的時間、集合的值的陣列、boolean，record 是列出有值的欄位的物件，裡面的清單是物件的陣列）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`），時間依秒數比較（`PT24H` 等於 `P1D`），集合不管順序。record 裡的清單照它自己有沒有宣告 `ordered` 比：有宣告的順序不同就是不一致，沒有宣告的只有順序不同還是一致。在原本的定義上就不一致的向量不用。同一套比法另外匯出成 `compareExpressionValue(handle, formula, value, expected)`，結果是 `same`、`unordered` 或 `different`。`unordered` 也算相同：只有沒有宣告 `ordered` 的清單順序不同，另外分出來讓呼叫端可以提醒「這份清單沒有宣告順序」。向量從哪裡來是呼叫端的事。
 
 結果是 `{ success: true, status, truncated, results }`，`results` 照產生的順序，每一項是 `mutant`（`path`、`change`、`before`、`after`）加上：
 
@@ -315,7 +317,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 10。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 11。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

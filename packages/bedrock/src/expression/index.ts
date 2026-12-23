@@ -31,4 +31,4 @@ export type { DeepReadonly, ExpressionAbsentSource, ExpressionBranchRecord, Expr
  * wire format 的版本（D366）：`defineExpression` 接受的定義格式。格式改變時版本加一；呼叫端的編譯器以這個版本為目標，
  * 物件本身不帶版本。
  */
-export const EXPRESSION_FORMAT_VERSION = 10
+export const EXPRESSION_FORMAT_VERSION = 11

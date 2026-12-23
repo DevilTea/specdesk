@@ -86,6 +86,8 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 			return definition.formulas![node.formula]!.type as ExpressionScalarType
 		if ('field' in node)
 			return (followSteps(definition, readFrom(node, list), node.field, node.follow) as { type: ExpressionScalarType }).type
+		if ('position' in node)
+			return { type: 'integer' }
 		if ('absent' in node)
 			return undefined
 		if ('record' in node)
@@ -136,7 +138,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 
 	/** 複本裡的運算式。`operand` 是拿它來算（一定要有值），`expected` 是看不出是哪一種值時用的型別。 */
 	function node(value: ExpressionNode, list: Reach<string> | undefined, operand: boolean, expected?: DeepReadonly<ExpressionScalarType>): ExpressionNode {
-		if ('literal' in value)
+		if ('literal' in value || 'position' in value)
 			return value
 		if ('absent' in value)
 			return operand && expected ? fresh(expected) : value

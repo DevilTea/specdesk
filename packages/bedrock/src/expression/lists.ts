@@ -23,6 +23,20 @@ export function identityOf(type: DeepReadonly<ExpressionListType>): string | und
 	return type.inside ? type.inside.identity : type.identity
 }
 
+/** 順序算不算內容（型別的 `ordered`）；接成一份的是每一份各自的順序。 */
+export function isOrdered(type: DeepReadonly<ExpressionListType>): boolean {
+	return (type.inside ? type.inside.ordered : type.ordered) === true
+}
+
+/** 運算式（展開之後的）看不看清單的順序：讀 `{ position }`，或照位置比兩份清單。 */
+export function readsOrder(value: unknown): boolean {
+	if (typeof value !== 'object' || value === null)
+		return false
+	const { position, at } = value as Record<string, unknown>
+	return typeof position === 'string' || typeof at === 'string' || Object.values(value)
+		.some(readsOrder)
+}
+
 /** 接成一份的清單的每一筆，照屬於外面那一層的第幾筆分開。 */
 export function groupedByOwner<T>(items: readonly T[], ownerOf: (item: T) => number): ReadonlyMap<number, readonly T[]> {
 	const groups = new Map<number, T[]>()
@@ -44,10 +58,14 @@ export function entering<T>(item: T, operator: { readonly as?: string }, outer: 
 
 /** `{ field, of }` 讀的那一筆。形狀檢查保證 `of` 找得到；沒有寫時是最裡面的（外面不只一筆時不能省略）。 */
 export function readFrom<T>(node: { readonly of?: string }, reach: Reach<T> | undefined): T {
+	return reachedFrom(node, reach).item
+}
+/** {@link readFrom} 的那一筆，連同它的代號和外面的。 */
+export function reachedFrom<T>(node: { readonly of?: string }, reach: Reach<T> | undefined): Reach<T> {
 	let found = reach!
 	while (node.of !== undefined && found.as !== node.of)
 		found = found.outer!
-	return found.item
+	return found
 }
 
 /** 一個 list 名詞的型別；不存在或不是 list 時是 undefined。 */

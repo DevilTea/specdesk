@@ -20,7 +20,7 @@ import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiag
 import { canonicalDecimal, compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileWithRecords, defineExpression, diagnostic, getCompiled } from './definition'
-import { entering, fieldScalar, readFrom } from './lists'
+import { entering, fieldScalar, isOrdered, readFrom } from './lists'
 import { patternVariants, samePattern, spend } from './pattern'
 import { claimNouns, completed, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
@@ -75,7 +75,7 @@ export interface ExpressionExpectedRecord { readonly [field: string]: Expression
 
 /**
  * 測試向量：一組輸入和預期的結果，可以只寫一部分的公式和 Predicate。公式的預期值是十進位字串（數值，依數學上的值比較）、
- * enum 的值或 boolean，裡面有清單的 `record` 要連順序也相同才算一致（{@link compareExpressionValue}），`optional` 的公式沒有值時是 null；Predicate 的是 boolean。`inputs` 要有寫到的公式和 Predicate 用到的名詞。
+ * enum 的值或 boolean，裡面的清單照它宣告的 `ordered` 比（{@link compareExpressionValue}），`optional` 的公式沒有值時是 null；Predicate 的是 boolean。`inputs` 要有寫到的公式和 Predicate 用到的名詞。
  */
 export interface ExpressionMutantVector {
 	inputs: ExpressionInputs
@@ -434,10 +434,12 @@ function isExpected(value: unknown): value is ExpressionExpectedValue {
 			.every(isExpected)
 }
 
-/** 兩個值的關係：`unordered` 是只有清單裡的順序不同，順序算不算還沒有定（D508）。 */
+/**
+ * 兩個值的關係，每一份清單照它自己的宣告比。`unordered` 也算相同：只有沒有宣告 `ordered` 的清單順序不同，另外分出來讓呼叫端可以提醒「這份清單沒有宣告順序」。有宣告的順序不同是 `different`。
+ */
 export type ExpressionValueRelation = 'same' | 'unordered' | 'different'
 
-/** 輸入的寫法、預期值和求值的結果換成同一種寫法；值不合型別時是 undefined。`sorted` 是不管清單裡的順序。 */
+/** 輸入的寫法、預期值和求值的結果換成同一種寫法；值不合型別時是 undefined。`sorted` 是沒有宣告 `ordered` 的清單不管順序。 */
 function normal(definition: CompiledExpression['definition'], type: FieldType, value: unknown, sorted: boolean): string | undefined {
 	const object = (fields: RecordType['fields'], item: unknown): string | undefined => {
 		if (!isObject(item) || Object.keys(item)
@@ -453,7 +455,7 @@ function normal(definition: CompiledExpression['definition'], type: FieldType, v
 		return object(type.fields, value)
 	if (isListType(type)) {
 		const items = Array.isArray(value) ? value.map(item => object(type.fields, item)) : [undefined]
-		return items.includes(undefined) ? undefined : JSON.stringify(sorted ? items.sort() : items)
+		return items.includes(undefined) ? undefined : JSON.stringify(sorted && !isOrdered(type) ? items.sort() : items)
 	}
 	const scalar = fieldScalar(definition, type)
 	if (scalar.type === 'boolean' || scalar.type === 'enum' || scalar.type === 'text')
@@ -467,7 +469,7 @@ function normal(definition: CompiledExpression['definition'], type: FieldType, v
 }
 
 /**
- * 一個公式的兩個值（輸入的寫法；沒有值是 null）的關係。裡面有清單的 `record` 只有連順序都一樣才是 `same`，筆數或內容不同才是 `different`。值不合型別時是 `different`。
+ * 一個公式的兩個值（輸入的寫法；沒有值是 null）的關係。連順序都一樣是 `same`，照定義相同、但是有清單的順序不一樣是 `unordered`，其他的和值不合型別時是 `different`。
  */
 function relation(definition: CompiledExpression['definition'], type: FieldType, a: unknown, b: unknown): ExpressionValueRelation {
 	if (a === null || b === null)
@@ -518,7 +520,7 @@ function sameValue(value: ExpressionOutputValue | boolean, expected: ExpressionE
 	return NUMBER.test(expected) && compareDecimal(value.value, expected) === 0
 }
 
-/** 兩個結果分不出不同（mutant 和原本的定義比）；只有清單裡的順序不同也算分不出來。 */
+/** 兩個結果相同（mutant 和原本的定義比）。 */
 function sameOutput(handle: ValidatedExpressionDefinition, owner: string, a: ExpressionOutputValue | boolean, b: ExpressionOutputValue | boolean): boolean {
 	if (typeof a === 'boolean' || typeof b === 'boolean')
 		return a === b
@@ -534,7 +536,7 @@ function expectedOf(value: Exclude<ExpressionOutputValue, { type: 'absent' }>): 
 		.map(([key, field]) => [key, expectedOf(field as Exclude<ExpressionOutputValue, { type: 'absent' }>)]))
 }
 
-/** 向量和一份定義的關係：寫到的每個公式和 Predicate 都求得出值，而且和預期的相同時是 `same`；只有清單裡的順序不同時是 `unordered`，不能說一致，也不能說不一致。 */
+/** 向量和一份定義的關係：寫到的每個公式和 Predicate 都求得出值，而且和預期的相同時是 `same` 或 `unordered`（{@link ExpressionValueRelation}，兩個都是一致），其他的是 `different`。 */
 function consistency(handle: ValidatedExpressionDefinition, vector: ExpressionMutantVector): ExpressionValueRelation {
 	const result = evaluateExpression(handle, vector.inputs, { formulas: Object.keys(vector.formulas ?? {}), predicates: Object.keys(vector.predicates ?? {}) })
 	if (!result.success)
@@ -609,8 +611,10 @@ const OK = '#ok'
 /**
  * 把改過的公式（或 Predicate）放進原本的定義，寫成證明層的兩個問題：`same` 是「兩邊都求得出值時值相同」，`defined` 是
  * 「原本求得出值時改過的也求得出」。兩個都證得出來，就沒有輸入分得出兩邊。用到 `record` 的定義加上改過的那一份之後，展開可能超過上限，這時是 undefined。
+ *
+ * `bySource` 是整份清單只比是不是同一份：便宜很多，證得出來就算數；反例要用求值器確認，確認不了時再照內容問一次。
  */
-function goalsOf(compiled: CompiledExpression, candidate: Candidate): { same: Goal, defined: Goal } | undefined {
+function goalsOf(compiled: CompiledExpression, candidate: Candidate, bySource: boolean): { same: Goal, defined: Goal } | undefined {
 	const { definition } = compiled
 	const { site } = candidate
 	const root: SourcePath = site.path.slice(0, 3)
@@ -635,7 +639,7 @@ function goalsOf(compiled: CompiledExpression, candidate: Candidate): { same: Go
 		// 原本的 Predicate 求得出值：它成立或不成立。
 		predicates[OK] = { predicate: { op: 'any', args: [before, not(before)] } }
 	}
-	const derived = compileWithRecords({ nouns: definition.nouns as ExpressionDefinition['nouns'], formulas, predicates }, compiled.limits, false, true)
+	const derived = compileWithRecords({ nouns: definition.nouns as ExpressionDefinition['nouns'], formulas, predicates }, compiled.limits, false, bySource ? SAME : undefined)
 	if (!('order' in derived) && derived[0]!.code === 'DEFINITION_LIMIT')
 		return undefined
 	// mutant 已經通過定義檢查，多出來的公式和 Predicate 一定也通過；不通過是這個檔案的錯。
@@ -678,7 +682,7 @@ export function assessExpressionMutants(handle: ValidatedExpressionDefinition, v
 		return { success: false, diagnostics: [checked] }
 	// 在原本的定義上就不一致的向量，什麼 mutant 都不算它抓到的。
 	const usable = checked.map((vector, index) => [index, vector] as const)
-		.filter(([, vector]) => consistency(handle, vector) === 'same')
+		.filter(([, vector]) => consistency(handle, vector) !== 'different')
 	const read = readWithin(options, compiled.definition)
 	if ('code' in read)
 		return { success: false, diagnostics: [read] }
@@ -753,11 +757,15 @@ function verdictOf(
 		if (found.different)
 			return survived('sample', inputs)
 	}
-	const goals = goalsOf(compiled, candidate)
+	const oversized: ExpressionMutantVerdict = { verdict: 'unknown', reason: 'budget', diagnostics: [diagnostic('PROOF_LIMIT', site.path, 'The definition and its mutant together exceed the node or depth limit once their records are written out field by field', 'incomplete')] }
+	const lists = site.kind === 'formulas' && holdsList(compiled.definition.formulas![site.owner]!.type as FieldType)
+	const goals = goalsOf(compiled, candidate, lists)
 	if (!goals)
-		return { verdict: 'unknown', reason: 'budget', diagnostics: [diagnostic('PROOF_LIMIT', site.path, 'The definition and its mutant together exceed the node or depth limit once their records are written out field by field', 'incomplete')] }
+		return oversized
+	const pending: { readonly goal: Goal, readonly bySource: boolean }[] = [{ goal: goals.same, bySource: lists }, { goal: goals.defined, bySource: false }]
 	let method: ExpressionProofMethod = 'interval'
-	for (const goal of [goals.same, goals.defined]) {
+	while (pending.length > 0) {
+		const { goal, bySource } = pending.shift()!
 		const solved = solveGoal(goal, limits)
 		if (solved.status === 'incomplete')
 			return { verdict: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics }
@@ -766,6 +774,14 @@ function verdictOf(
 			const inputs = completed(core.compiled, claimNouns(core.compiled, target), solved.inputs)
 			if (compared(inputs))
 				return survived('proof', inputs)
+			if (bySource) {
+				// 兩份不同的清單，內容可能一定相同。
+				const contents = goalsOf(compiled, candidate, false)
+				if (!contents)
+					return oversized
+				pending.unshift({ goal: contents.same, bySource: false })
+				continue
+			}
 			return { verdict: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', site.path, 'A candidate input that tells the mutant apart could not be confirmed by evaluation', 'incomplete')] }
 		}
 		if (solved.method === 'linear')
