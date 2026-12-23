@@ -8,6 +8,7 @@ import { projectPayload, routeParam, runProjectRoute } from './projects-http'
 import { APPROVAL_ROLES_MAX, type ApprovalService } from './projects/approvals'
 import { TITLE_MAX_LENGTH, type ChangeSetService } from './projects/change-sets'
 import type { MergeService } from './projects/merge'
+import type { MergeWaits } from './projects/merge-waits'
 import { getServerRuntime } from './runtime'
 
 /**
@@ -48,6 +49,10 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss`：`{ commit }` 解除自稱的 merge（D218）：建立者或有
  *   `changeset.merge` 的人看過那個 commit、確認不是這個變更集的 merge 之後；`commit` 不是目前標記的那一個時 409
  *   `change_set.merge_claim_changed`。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/merge-wait`：`{ writeSequence, targetGeneration }`「算完後 merge」（D506，`projects/merge-waits.ts`），只接受 session。
+ *   已經算完就直接 merge，回應 `{ changeSet, merged: { commit, recovered } }`；還沒算完時由伺服器等，回應 `{ changeSet, merged: null }`，之後看 `changeSet.mergeWait`。
+ *   別的限制沒過時和 `merge` 相同。版本不是現在的時 409 `merge.changed`。
+ * - `DELETE /api/projects/:slug/change-sets/:changeSetId/merge-wait`：取消，或收起停下來的原因。也只接受 session。
  */
 
 export type HttpChangeSetServices = Readonly<{ changeSets: () => ChangeSetService }>
@@ -180,6 +185,24 @@ export async function dismissMergeClaimForHttp(event: H3Event, services: HttpMer
 	const body = await projectPayload(event, dismissClaimSchema)
 	if (!body.ok) return body.response
 	return runProjectRoute(event, async actor => ({ changeSet: await services.merges().dismissClaim(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor) }))
+}
+
+export type HttpMergeWaitServices = Readonly<{ mergeWaits: () => MergeWaits }>
+
+const mergeWaitDefaults: HttpMergeWaitServices = { mergeWaits: () => getServerRuntime().mergeWaits }
+const mergeWaitSchema = z.object({ writeSequence: z.number().int().min(0), targetGeneration: z.number().int().min(0) }).strict()
+
+export async function startMergeWaitForHttp(event: H3Event, services: HttpMergeWaitServices = mergeWaitDefaults) {
+	const body = await projectPayload(event, mergeWaitSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async (actor) => {
+		const { changeSet, merged } = await services.mergeWaits().start(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor)
+		return { changeSet, merged: merged ? { commit: merged.commit, recovered: merged.recovered } : null }
+	}, 200, { countRejections: 'merge' })
+}
+
+export function cancelMergeWaitForHttp(event: H3Event, services: HttpMergeWaitServices = mergeWaitDefaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.mergeWaits().cancel(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
 }
 
 export function restoreChangeSetBackupForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {

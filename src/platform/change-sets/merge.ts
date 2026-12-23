@@ -64,6 +64,10 @@ export type MergeErrorCode
 		| 'merge.checks_pending'
 	/** 這個 merge 影響到的主張算過、沒有結果（檢查的 worker 中途死掉，D499）：`diagnostics` 是哪幾個；背景會再試一次。 */
 		| 'merge.checks_unavailable'
+	/** 內容或目標已經不是按的人看到的那個版本，或這次「算完後 merge」已經取消（D506）：沒有 merge，看過現在的內容再按一次。 */
+		| 'merge.changed'
+	/** 「算完後 merge」只給登入 Workbench 的人用（D506）；token 用 validate 等到算完再 merge。 */
+		| 'merge.wait_needs_session'
 
 export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> = Object.freeze({
 	'merge.agent_token': 403,
@@ -76,6 +80,8 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
 	'merge.stopped': 409,
 	'merge.checks_pending': 409,
 	'merge.checks_unavailable': 409,
+	'merge.changed': 409,
+	'merge.wait_needs_session': 403,
 })
 
 /** 合併前限制的診斷碼（上面的表格）。 */

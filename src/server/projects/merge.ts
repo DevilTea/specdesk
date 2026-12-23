@@ -4,7 +4,7 @@ import { diagnostics as log } from '../../logging/diagnostics'
 import type { AuditActor, AuditEventInput } from '../../platform/accounts/audit'
 import type { ApprovalEvaluation } from '../../platform/change-sets/approvals'
 import { MERGE_PUSH_ATTEMPTS, MergeError, pushDeniedGuidance, pushRejectedGuidance, type MergeRestrictionCode } from '../../platform/change-sets/merge'
-import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
+import { activeMergeWait, ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseApprovedBy, parseIdentity, parseMergeMessage, specdeskTrailerLines, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, containsCommit, isAncestor, isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
@@ -107,7 +107,7 @@ import type { ProjectWriteGate } from './write-gate'
  *
  * **還沒算完的主張**（D499）：合併前的限制不等證明。影響到的主張還沒有結果時不 merge，回應 `merge.checks_pending` 和還剩幾個（算過、沒有結果的是 `merge.checks_unavailable`），在背景
  * 繼續算，變更集的鎖、目標分支的佇列和寫入閘門都放掉；不記成「退回」，內容沒有問題。放掉之後最多等 {@link MergeServiceOptions.checksGraceMs}，算完了就從頭再做一次（fetch、同步、
- * 檢查），所以小的主張不必再按一次；按的時候內容換了，照當時的內容重新檢查。
+ * 檢查），所以小的主張不必再按一次；按的時候內容換了，照當時的內容重新檢查。「算完後 merge」（D506，`merge-waits.ts`）用同一個流程一直等到算完，但內容換了就不 merge（{@link MergeIntent}）。
  */
 
 export type MergeServiceOptions = Readonly<{
@@ -174,8 +174,16 @@ export type MergeResult = Readonly<{
 	warnings: readonly ValidationDiagnostic[]
 }>
 
+/** 這次 merge 是照哪一個版本按的（D506）：變更集在鎖裡已經不是它時丟出 `merge.changed`，不 merge。 */
+export type MergeIntent = Readonly<{
+	/** 按的人看到的寫入序號和目標世代（D182）。 */
+	seen: Readonly<{ writeSequence: number; targetGeneration: number }>
+	/** 「算完後 merge」的那一次：取消或換掉之後不再 merge；影響到的主張一直等到算完，不限時間。 */
+	waitId?: string
+}>
+
 export type MergeService = Readonly<{
-	merge(idOrSlug: string, id: string, actor: ProjectActor): Promise<MergeResult>
+	merge(idOrSlug: string, id: string, actor: ProjectActor, intent?: MergeIntent): Promise<MergeResult>
 	/** 每次 fetch 之後（在變更集的同步之前）：照遠端 Git 確定還沒確定的 merge，找出自稱的 merge，主要 worktree 跟上遠端。 */
 	afterFetch(projectId: string): Promise<void>
 	/** 服務關閉時：不再接受新的 merge，等進行中和排隊中的 merge 結束（push 到一半不中斷）。 */
@@ -359,7 +367,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				outcome = how
 				resolve()
 			}
-			timer = setTimeout(end, graceMs, 'expired')
+			if (Number.isFinite(graceMs)) timer = setTimeout(end, graceMs, 'expired')
 			stop = () => end('stopped')
 		})
 		waiters.add(stop!)
@@ -413,7 +421,16 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 
 	// ---- merge ----
 
-	async function merge(idOrSlug: string, id: string, actor: ProjectActor): Promise<MergeResult> {
+	/** 按的人看過的還是不是現在的內容（D506）。在變更集的鎖裡問：寫入、改目標和取消都要同一把鎖，問過之後到 push 之前不會變。 */
+	function assertIntent(record: ChangeSetRecord, intent: MergeIntent | undefined): void {
+		if (intent === undefined) return
+		const { seen, waitId } = intent
+		if (record.writeSequence !== seen.writeSequence || record.targetGeneration !== seen.targetGeneration)
+			throw new MergeError('merge.changed', 'The content or the target of the change set has changed since the version this merge was asked for, so nothing was merged (D506). Look at the current version and merge again.')
+		if (waitId !== undefined && activeMergeWait(record)?.id !== waitId) throw new MergeError('merge.changed', 'This merge was cancelled while it waited for the checks (D506); nothing was merged.')
+	}
+
+	async function merge(idOrSlug: string, id: string, actor: ProjectActor, intent?: MergeIntent): Promise<MergeResult> {
 		const project = await (await options.projects()).findProject(idOrSlug)
 		if (!project) throw notFound()
 		const projectId = project.id
@@ -426,18 +443,19 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const changeSets = options.changeSetService()
 		return whenChecked(projectId, stopError, () => track(projectId, changeSets.withChangeSetLock(projectId, id, async () => {
 			const record = await requireOpen(projectId, id)
-			const outcome = await queue.run(queueKey(projectId, record.targetBranch), () => mergeQueued(projectId, id, actor))
+			const outcome = await queue.run(queueKey(projectId, record.targetBranch), () => mergeQueued(projectId, id, actor, intent))
 			releaseClaims(mergeOwner(id))
 			// 清理在離開目標分支的佇列之後（刪遠端的備份要連線，不讓下一個 merge 等它），仍然持有變更集的鎖。
 			await changeSets.cleanupMergedHeld(projectId, id)
 			return outcome
-		})), error => error instanceof MergeError ? error.waitFor : [], options.checksGraceMs)
+		})), error => error instanceof MergeError ? error.waitFor : [], intent?.waitId === undefined ? options.checksGraceMs : Infinity)
 	}
 
 	/** 在變更集的鎖和目標分支的佇列裡：fetch、確定上一次的結果、同步、檢查、push，non-fast-forward 時重做（有上限）。 */
-	async function mergeQueued(projectId: string, id: string, actor: ProjectActor): Promise<MergeResult> {
+	async function mergeQueued(projectId: string, id: string, actor: ProjectActor, intent: MergeIntent | undefined): Promise<MergeResult> {
 		for (let attempt = 1; ; attempt++) {
 			await assertState(projectId, 'changeset.merge')
+			assertIntent(await requireOpen(projectId, id), intent)
 			const fetched = await options.fetchNow(projectId)
 			if (!fetched.fetched) {
 				// 例如認證剛失效、專案剛封存：先回應狀態的拒絕。
@@ -448,7 +466,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 					throw new MergeError('merge.result_unknown', 'Fetching the repository before the merge failed, and an earlier push of this change set has an unknown result, so whether it lands is still not known (D244); the change set cannot change until a fetch settles it, and merging again pushes the same commit.', { failure: fetchFailureCategory(fetched) })
 				throw new MergeError('merge.fetch_failed', 'Fetching the repository before the merge failed, so nothing was merged (23 §2: a merge always fetches first); try again later.', { failure: fetchFailureCategory(fetched) })
 			}
-			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, id, actor, attempt))
+			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, id, actor, attempt, intent))
 			if (outcome.kind === 'done') {
 				await afterLanded(projectId, outcome.target, outcome.result.commit)
 				return outcome.result
@@ -456,7 +474,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		}
 	}
 
-	async function attemptOnce(projectId: string, id: string, actor: ProjectActor, attempt: number): Promise<AttemptOutcome> {
+	async function attemptOnce(projectId: string, id: string, actor: ProjectActor, attempt: number, intent: MergeIntent | undefined): Promise<AttemptOutcome> {
 		await assertState(projectId, 'changeset.merge')
 		const merger = await resolveMerger(projectId, actor)
 		const store = await options.changeSets()
@@ -481,6 +499,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		}
 		await options.changeSetService().syncHeld(projectId, id, merger.audit)
 		record = await requireOpen(projectId, id)
+		// 同步時照 Git 改正紀錄（`recordRecovered`）也算內容換了。
+		assertIntent(record, intent)
 		const checked = await restrictions(projectId, record, repository)
 		if (checked.diagnostics.length > 0) {
 			await store.recordMergeRefused(projectId, id, { reason: 'restrictions', codes: [...new Set(checked.diagnostics.map(item => item.code))], sequence: record.writeSequence }, merger.audit)

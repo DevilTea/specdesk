@@ -28,6 +28,7 @@ import { removeLegacyRoster } from './projects/leftovers'
 import { projectDataLayout } from './projects/layout'
 import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHooks } from './projects/lifecycle'
 import { createMergeService, type MergeService } from './projects/merge'
+import { createMergeWaits, type MergeWaits } from './projects/merge-waits'
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
 import { createHandoffService, type HandoffService } from './projects/handoff'
@@ -83,6 +84,8 @@ export type ServerRuntime = Readonly<{
 	approvals: ApprovalService
 	/** merge（P0-13，`projects/merge.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
 	merges: MergeService
+	/** 「算完後 merge」（D506，`projects/merge-waits.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
+	mergeWaits: MergeWaits
 	/** 分支合併和建立長期分支（P0-14，`projects/branch-merges.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
 	branchMerges: BranchMergeService
 	/** Asset（P1-07，`projects/assets.ts`）：變更集裡的上傳、替換、軟刪除和讀取。 */
@@ -312,6 +315,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		contradictionWaivers: (projectId, changeSetId, anchorIds, contains) => reviews.mergeWaivers(projectId, changeSetId, anchorIds, contains),
 		...(options.git ? { git: options.git } : {}),
 	})
+	// 「算完後 merge」（D506）：等影響到的主張算完，再用同一個 merge 流程。
+	const mergeWaits: MergeWaits = createMergeWaits({ projects: projectService, changeSets: options.changeSetStore ?? getChangeSetStore, changeSetService: () => changeSets, merges: () => merges })
 	// 分支合併（P0-14）：排進 merge 的目的分支佇列（23 §5 第 6 點），合併變更集交給變更集服務。
 	const branchMerges: BranchMergeService = createBranchMergeService({
 		projects: projectService,
@@ -458,6 +463,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		workspaceSettings,
 		approvals,
 		merges,
+		mergeWaits,
 		branchMerges,
 		// Asset（P1-07）：寫入都經過變更集服務；單檔大小上限是平台設定（D249），每次寫入讀一次。
 		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes, branches: () => branchContent }),
@@ -505,8 +511,11 @@ export async function closeServerRuntime(): Promise<void> {
 	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
 	// 定期歸檔先停（進行中的那一次結束），再等 merge（歸檔也排在 merge 的佇列裡）。
 	runtime?.claims.close()
+	// 還在等檢查算完的 merge 留在資料庫，重啟之後接著等（D506）；merge 服務關閉時叫醒它們。
+	runtime?.mergeWaits.close()
 	await runtime?.reviewArchiver.close()
 	await runtime?.merges.close()
+	await runtime?.mergeWaits.settled()
 	if (runtime) setWorkspacePersonalTokenPolicy(undefined)
 	await runtime?.fetcher.close()
 	await runtime?.changeSets.close()

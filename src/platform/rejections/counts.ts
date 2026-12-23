@@ -126,6 +126,8 @@ export const REJECTION_CODE_RULES: Readonly<Record<string, RejectionCodeRule>> =
 	'merge.fetch_failed': 'transient',
 	'merge.checks_pending': 'transient',
 	'merge.checks_unavailable': 'transient',
+	'merge.changed': 'transient',
+	'merge.wait_needs_session': 'permission',
 	// 分支合併（`BRANCH_MERGE_ERROR_HTTP_STATUS` 的 `branch_merge.*`；`branch.*` 是建立長期分支，不是合併）
 	'branch_merge.restrictions': 'counted',
 	'branch_merge.agent_token': 'permission',

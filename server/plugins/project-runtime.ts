@@ -61,6 +61,10 @@ export default defineNitroPlugin(() => {
 		runtime.fetcher.start(ready)
 		// 崩潰前結果不明的 merge 照遠端 Git 確定（P0-13，23 §5 第 5 點：服務啟動時）。
 		void ready.then(() => runtime.merges.recoverOnStartup(), () => {})
+		// 關閉之前還在等檢查算完的 merge 接著等（D506）；結果不明的先在上面確定，兩邊用同一把鎖，順序不影響結果。
+		void ready.then(() => runtime.mergeWaits.recoverOnStartup()).catch((error: unknown) => {
+			if (!instanceGuardFailed()) diagnostics.warn(`specdesk: could not resume the merges that wait for their checks at startup: ${error instanceof Error ? error.message : String(error)}`)
+		})
 		// 崩潰前結果不明的分支合併也一樣（P0-14，23 §5.1〔推得：D183〕）。
 		void ready.then(() => runtime.branchMerges.recoverOnStartup(), () => {})
 		// 證明和抽樣的結果只在記憶體，開啟中的變更集重新排隊算（D499）。
