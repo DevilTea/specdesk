@@ -158,7 +158,7 @@ export interface ExpressionListType {
 
 /**
  * `record` 或 list 的一筆裡面的清單（D498 (3)、D508）：只屬於那一筆，識別值在那一筆的清單裡不重複，別處的 ref 指不進來。`record` 名詞裡的用
- * `{ noun, follow }` 逐筆讀；list 的每一筆裡面的只檢查值的形狀，運算式讀不到。
+ * `{ noun, follow }` 逐筆讀，list 的每一筆裡面的用 `{ field, of }`。
  */
 export interface ExpressionInnerListType extends ExpressionListType, ExpressionOptional {}
 
@@ -333,7 +333,6 @@ export type ExpressionDiagnosticCode
 		| 'FIELD_OUTSIDE_LIST'
 		/** `of` 不是外面任何一筆的代號，或外面不只一筆卻沒有寫 `of`。 */
 		| 'UNKNOWN_ITEM'
-		| 'NESTED_SUM'
 		| 'REFERENCE_CYCLE'
 		| 'TYPE_MISMATCH'
 		| 'CURRENCY_MISMATCH'

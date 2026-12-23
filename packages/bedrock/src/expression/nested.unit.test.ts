@@ -291,6 +291,31 @@ describe('properties and mutants', () => {
 			.toBe(true)
 	})
 
+	it('swaps one quantifier at a time, and tells which examples miss it', () => {
+		const handle = defined({ ...review, predicates: { approved: review.predicates!.approved! } })
+		const verdicts = (vectors: Parameters<typeof assessExpressionMutants>[1]) => {
+			const result = assessExpressionMutants(handle, vectors)
+			return result.success ? result.results.map(({ mutant, verdict }) => [mutant.path.join('/'), mutant.change, mutant.before, mutant.after, verdict]) : result.diagnostics
+		}
+		const example = (paths: readonly string[], approvals: readonly string[], approved: boolean) => ({
+			inputs: { files: paths.map(path => ({ path })), owners: [{ path: 'a', person: 'ann' }, { path: 'b', person: 'bo' }], approvals: approvals.map(person => ({ person })) },
+			predicates: { approved },
+		})
+		const outer = 'predicates/approved/predicate'
+		const swaps = (first: string) => [
+			[outer, 'quantifier', 'forall', 'exists', first],
+			[`${outer}/holds/args/0/args/0`, 'quantifier', 'exists', 'forall', 'killed'],
+			[`${outer}/holds/args/1`, 'quantifier', 'exists', 'forall', 'killed'],
+			[`${outer}/holds/args/1/holds/args/1`, 'quantifier', 'exists', 'forall', 'killed'],
+		]
+		const few = [example(['a'], [], false), example(['a'], ['ann'], true), example(['a'], ['ann', 'bo'], true)]
+		// 每一列都只有一個檔案，分不出「每一個」和「任何一個」。
+		expect(verdicts(few))
+			.toEqual(swaps('survived'))
+		expect(verdicts([...few, example(['a', 'b'], ['ann'], false)]))
+			.toEqual(swaps('killed'))
+	})
+
 	it('reads the lists inside a record noun', () => {
 		const lines = { type: 'list', maxItems: 2, fields: { sku: text, parts: { type: 'record', fields: { n: { type: 'integer', min: '0', max: '1' } } } } } as const
 		const record = defined({

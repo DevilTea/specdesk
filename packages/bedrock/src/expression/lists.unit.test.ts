@@ -899,8 +899,10 @@ describe('analyses', () => {
 				'["formulas","all","expression","args",1]',
 				'["formulas","shared","expression","arg","of","condition","args",1]',
 				'["formulas","shared","expression","arg","of","condition","args",1]',
+				'["predicates","p","predicate"]',
 				'["predicates","p","predicate","holds","args",1]',
 				'["predicates","p","predicate","holds","args",1]',
+				'["predicates","q","predicate"]',
 				'["predicates","q","predicate","holds","args",1]',
 				'["predicates","q","predicate","holds","args",1]',
 			])
