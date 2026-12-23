@@ -102,6 +102,8 @@ export type ExpressionValueRange = (
 	| { type: 'enum', values: readonly string[] }
 	| { type: 'text', values?: readonly string[] }
 	| { type: 'set', values: readonly string[] }
+	/** 裡面的清單：不分析有哪幾筆。 */
+	| { type: 'list' }
 	/** 每個欄位各自的值域。 */
 	| { type: 'record', fields: Readonly<Record<string, ExpressionValueRange>> }
 ) & {

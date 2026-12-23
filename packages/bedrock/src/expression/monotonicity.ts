@@ -17,7 +17,7 @@ import type { ExpressionDiagnostic, ExpressionNode, ExpressionPredicate, Express
 import { diagnostic, getCompiled } from './definition'
 import { followSteps, listType, scalarFields } from './lists'
 import { rangesOf } from './ranges'
-import { notLowered } from './records'
+import { listName, notLowered } from './records'
 import { isNumericType } from './time'
 
 /**
@@ -155,12 +155,12 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 				return result
 			}
 			case 'sum': {
-				const of = node(value.of, inner(value.list))
-				const filter = value.where ? predicate(value.where, inner(value.list)) : new Set<string>()
-				const item = `item ${value.list}`
+				const of = node(value.of, inner(listName(value.list)))
+				const filter = value.where ? predicate(value.where, inner(listName(value.list))) : new Set<string>()
+				const item = `item ${listName(value.list)}`
 				const result = new Map(of)
 				// 多一筆：原本的每一筆照 `of` 對「多一筆」的方向變（引用的公式也加總這個 list 時才有關），再加上新的那一項。
-				const added = signOf(ranges.node(value.of, value.list) as NumberRange)
+				const added = signOf(ranges.node(value.of, listName(value.list)) as NumberRange)
 				const fresh: Direction = added === 'nonnegative' ? 'up' : added === 'nonpositive' ? 'down' : 'unknown'
 				result.set(item, of.has(item) && of.get(item) !== fresh ? 'unknown' : fresh)
 				for (const input of filter)
@@ -173,14 +173,14 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 						.keys())
 				}
 				// list 的筆數：多一筆時不會變少；`where` 用到的輸入方向不知道。
-				return new Map([...unknown(value.where ? predicate(value.where, inner(value.list)) : []), [`item ${value.list}`, 'up']])
+				return new Map([...unknown(value.where ? predicate(value.where, inner(listName(value.list))) : []), [`item ${listName(value.list)}`, 'up']])
 			case 'foldCase':
 				return unknown(node(value.arg, list)
 					.keys())
 			case 'unionOver':
 			case 'intersectOver':
-				return unknown([...node(value.of, inner(value.list))
-					.keys(), `item ${value.list}`])
+				return unknown([...node(value.of, inner(listName(value.list)))
+					.keys(), `item ${listName(value.list)}`])
 			case 'union':
 			case 'intersect':
 			case 'difference':
@@ -205,7 +205,7 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			case 'forall':
 			case 'exists':
 				// 多一筆或每一筆的值都可能改變真假。
-				return new Set([...predicate(value.holds, { name: value.list, fields: scalarFields(definition, listType(definition, value.list)!) }), `item ${value.list}`])
+				return new Set([...predicate(value.holds, { name: listName(value.list), fields: scalarFields(definition, listType(definition, listName(value.list))!) }), `item ${listName(value.list)}`])
 			default:
 				return new Set(value.args.flatMap(arg => [...node(arg, list)
 					.keys()]))

@@ -19,7 +19,7 @@ import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, Expres
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { followSteps } from './lists'
-import { alwaysAbsent, notLowered } from './records'
+import { alwaysAbsent, listName, notLowered } from './records'
 import { isNumericType } from './time'
 
 export interface DerivedProperty {
@@ -151,17 +151,17 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'count':
 				if ('arg' in value)
 					return { ...value, arg: node(value.arg, mode) }
-				return { ...value, ...(value.where ? { where: predicate(value.where, each(value.list, mode)) } : {}) }
+				return { ...value, ...(value.where ? { where: predicate(value.where, each(listName(value.list), mode)) } : {}) }
 			case 'unionOver':
-				return { ...value, of: node(value.of, each(value.list, mode)) }
+				return { ...value, of: node(value.of, each(listName(value.list), mode)) }
 			case 'intersectOver': {
-				const inner = each(value.list, mode)
+				const inner = each(listName(value.list), mode)
 				const over: ExpressionNode = { ...value, of: node(value.of, inner) }
 				if (!inner.set)
 					return over
 				// 欄位換成 `set` 的運算式之後，推得出來的值可能比原本少；空的 list 照原本的全部值（D466）。
 				inlined.add(owner)
-				return { op: 'if', condition: { op: 'exists', list: value.list, holds: ALWAYS }, then: over, else: { literal: { type: 'set', values: universes.get(value)! } } }
+				return { op: 'if', condition: { op: 'exists', list: listName(value.list), holds: ALWAYS }, then: over, else: { literal: { type: 'set', values: universes.get(value)! } } }
 			}
 			case 'min':
 			case 'max':
@@ -170,7 +170,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'if':
 				return { ...value, condition: predicate(value.condition, mode), then: node(value.then, mode), else: node(value.else, mode) }
 			case 'sum': {
-				const inner = each(value.list, mode)
+				const inner = each(listName(value.list), mode)
 				return { ...value, of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
 			}
 		}
@@ -193,7 +193,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 				return { ...value, args: [node(value.args[0], mode)] }
 			case 'forall':
 			case 'exists':
-				return { ...value, holds: predicate(value.holds, each(value.list, mode)) }
+				return { ...value, holds: predicate(value.holds, each(listName(value.list), mode)) }
 			default:
 				return { op: value.op, args: [node(value.args[0], mode), node(value.args[1], mode)] }
 		}

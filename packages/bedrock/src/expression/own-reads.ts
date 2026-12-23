@@ -9,7 +9,7 @@ import type { ExpressionClaim } from './proof'
 import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
 import { followSteps, listType } from './lists'
-import { notLowered } from './records'
+import { listName, notLowered } from './records'
 
 const COPY = '#given'
 const FRESH = '#given.'
@@ -113,7 +113,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 			case 'sum':
 			case 'unionOver':
 			case 'intersectOver':
-				return typeOf(node.of, node.list)
+				return typeOf(node.of, listName(node.list))
 			case 'count':
 				return { type: 'integer' }
 			case 'foldCase':
@@ -173,12 +173,12 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				return { ...value, args: value.args.map((arg, index) => node(arg, list, operand && index === value.args.length - 1, type)) }
 			}
 			case 'sum':
-				return { ...value, of: node(value.of, value.list, true), ...(value.where ? { where: predicate(value.where, value.list) } : {}) }
+				return { ...value, of: node(value.of, listName(value.list), true), ...(value.where ? { where: predicate(value.where, listName(value.list)) } : {}) }
 			case 'unionOver':
 			case 'intersectOver':
-				return { ...value, of: node(value.of, value.list, true) }
+				return { ...value, of: node(value.of, listName(value.list), true) }
 			case 'count':
-				return 'arg' in value ? { ...value, arg: inner(value.arg) } : { ...value, ...(value.where ? { where: predicate(value.where, value.list) } : {}) }
+				return 'arg' in value ? { ...value, arg: inner(value.arg) } : { ...value, ...(value.where ? { where: predicate(value.where, listName(value.list)) } : {}) }
 			case 'round':
 			case 'foldCase':
 				return { ...value, arg: inner(value.arg) }
@@ -205,7 +205,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				return { op: 'isPresent', args: [node(value.args[0], list, false)] }
 			case 'forall':
 			case 'exists':
-				return { ...value, holds: predicate(value.holds, value.list) }
+				return { ...value, holds: predicate(value.holds, listName(value.list)) }
 			case 'in': {
 				const [left, options] = value.args
 				const type = firstOf([left, ...options].map(arg => typeOf(arg, list)))

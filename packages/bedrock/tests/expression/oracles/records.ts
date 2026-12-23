@@ -1,10 +1,14 @@
-// `record`（D498 (3)）的對照：照 docs/expression/wire-format.md 的語意直接對巢狀的值求值，不展開，也不用 src 的任何程式。給 records.unit.test.ts 拿隨機的定義和輸入，跟求值、
+// `record` 和裡面的清單（D498 (3)、D508）的對照：照 docs/expression/wire-format.md 的語意直接對巢狀的值求值，不展開，也不用 src 的任何程式。給 records.unit.test.ts 拿隨機的定義和輸入，跟求值、
 // 證明、抽樣、值域、分支和 mutant 的結果比。只收這裡的產生器會寫出來的運算。
-import type { ExpressionDefinition, ExpressionFieldType, ExpressionListMap, ExpressionListType, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from '../../../src/expression/types'
+import type { ExpressionDefinition, ExpressionFieldType, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionPredicate, ExpressionRecordType, ExpressionScalarType } from '../../../src/expression/types'
 import type { Random } from './optional-values'
 
 /** 一個值；null 是沒有值，集合是排好的陣列。整數直接用 number。求不出值的欄位先放著 {@link Failed}，要用到整筆時才算失敗。 */
-export type Value = number | string | boolean | null | readonly string[] | RecordValue
+export type Value = number | string | boolean | null | readonly string[] | RecordValue | Items
+/** 一整份清單當成一個值。 */
+export class Items {
+	constructor(readonly rows: readonly Row[]) {}
+}
 export interface RecordValue { readonly [field: string]: Value | Failed }
 export type Row = Readonly<Record<string, Value>>
 export type Inputs = Readonly<Record<string, Value | readonly Row[]>>
@@ -34,7 +38,7 @@ export function attempt<T>(run: () => T): T | Failed {
 }
 
 function isRecord(value: unknown): value is RecordValue {
-	return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Failed)
+	return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Failed) && !(value instanceof Items)
 }
 function failuresIn(value: Value | Failed): Failed[] {
 	return value instanceof Failed
@@ -66,7 +70,15 @@ function misfits(definition: ExpressionDefinition, type: ExpressionFieldType, va
 		return Object.entries(type.fields)
 			.flatMap(([key, field]) => misfits(definition, field, (value as RecordValue)[key] ?? null, outside))
 	}
+	if (type.type === 'list')
+		return listFits(definition, type, (value as Items).rows) ? [] : [new Failed(outside)]
 	return belongs(type.type === 'ref' ? identityOf(definition, type.list) : type, value) ? [] : [new Failed(outside)]
+}
+function listFits(definition: ExpressionDefinition, type: ExpressionListType, rows: readonly Row[]): boolean {
+	return rows.length <= type.maxItems!
+		&& (type.identity === undefined || new Set(rows.map(row => row[type.identity!])).size === rows.length)
+		&& rows.every(row => Object.entries(type.fields)
+			.every(([field, declared]) => misfits(definition, declared, row[field] ?? null, 'DISCARDED').length === 0))
 }
 function belongs(type: ExpressionScalarType, value: Value): boolean {
 	if (type.type === 'boolean')
@@ -92,6 +104,8 @@ function shaped(type: ExpressionFieldType, value: Value): Value {
 function refsIn(type: ExpressionFieldType, value: Value): (readonly [string, Value])[] {
 	if (value === null)
 		return []
+	if (type.type === 'list')
+		return (value as Items).rows.flatMap(row => refsIn({ type: 'record', fields: type.fields }, row))
 	return type.type === 'ref'
 		? [[type.list, value]]
 		: type.type === 'record'
@@ -104,19 +118,13 @@ function refsIn(type: ExpressionFieldType, value: Value): (readonly [string, Val
 export function legal(definition: ExpressionDefinition, inputs: Inputs): boolean {
 	return Object.entries(definition.nouns)
 		.every(([name, { type }]) => {
-			if (type.type !== 'list')
-				return misfits(definition, type, inputs[name] as Value, 'DISCARDED').length === 0
-			const rows = inputs[name] as readonly Row[]
-			if (rows.length > type.maxItems! || (type.identity !== undefined && new Set(rows.map(row => row[type.identity!])).size !== rows.length))
-				return false
-			return rows.every(row => Object.entries(type.fields)
-				.every(([field, declared]) => misfits(definition, declared, row[field] ?? null, 'DISCARDED').length === 0
-					&& refsIn(declared, row[field] ?? null)
-						.every(([list, id]) => (inputs[list] as readonly Row[]).some(other => other[(definition.nouns[list]!.type as ExpressionListType).identity!] === id))))
+			const value = (type.type === 'list' ? new Items(inputs[name] as readonly Row[]) : inputs[name]) as Value
+			return misfits(definition, type, value, 'DISCARDED').length === 0 && refsIn(type, value)
+				.every(([list, id]) => (inputs[list] as readonly Row[]).some(other => other[(definition.nouns[list]!.type as ExpressionListType).identity!] === id))
 		})
 }
 
-interface Item { readonly row: Row, readonly list: string }
+interface Item { readonly row: Row, readonly type: ExpressionListType }
 export interface Evaluated {
 	readonly formula: (name: string) => Value
 	readonly predicate: (name: string) => boolean
@@ -124,8 +132,10 @@ export interface Evaluated {
 	readonly node: (node: ExpressionNode, item?: Item) => Value
 }
 
-/** 兩個值相同；`record` 逐欄比，兩邊都沒有值也算相同。 */
+/** 兩個值相同；`record` 逐欄比，兩邊都沒有值也算相同；清單連順序一起比。 */
 export function same(a: Value, b: Value): boolean {
+	if (a instanceof Items && b instanceof Items)
+		return a.rows.length === b.rows.length && a.rows.every((row, index) => same(row, b.rows[index]!))
 	if (isRecord(a) && isRecord(b)) {
 		return Object.keys({ ...a, ...b })
 			.every(key => same((a[key] ?? null) as Value, (b[key] ?? null) as Value))
@@ -140,11 +150,7 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 			throw new Failed('VALUE_ABSENT')
 		return found
 	}
-	function every<T>(list: string, each: (item: Item) => T): T[] {
-		const results = (inputs[list] as readonly Row[]).map(row => attempt(() => each({ row, list })))
-		together(results.filter(item => item instanceof Failed))
-		return results as T[]
-	}
+	const nounOf = (name: string): Value => definition.nouns[name]!.type.type === 'list' ? new Items(inputs[name] as readonly Row[]) : inputs[name] as Value
 	/** 往 `record` 裡面走：那一筆沒有值時求不出值。 */
 	const step = (value: Value, key: string): Value => {
 		if (value === null)
@@ -154,6 +160,16 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 			throw found
 		return found
 	}
+	function every<T>(list: ExpressionListSource, each: (item: Item) => T): T[] {
+		const [name, follow] = typeof list === 'string' ? [list, []] : [list.noun, list.follow]
+		const found = follow.reduce(step, nounOf(name))
+		if (found === null)
+			throw new Failed('VALUE_ABSENT')
+		const type = follow.reduce<ExpressionFieldType>((at, key) => (at as { fields: Fields }).fields[key]!, definition.nouns[name]!.type) as ExpressionListType
+		const results = (found as Items).rows.map(row => attempt(() => each({ row, type })))
+		together(results.filter(item => item instanceof Failed))
+		return results as T[]
+	}
 	function node(value: ExpressionNode, item?: Item): Value {
 		if ('absent' in value)
 			return null
@@ -162,19 +178,18 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 			return literal.type === 'integer' ? Number(literal.value) : literal.type === 'set' ? [...literal.values].sort() : (literal as { value: string | boolean }).value
 		}
 		if ('noun' in value)
-			return value.run ? next!.node({ noun: value.noun, ...(value.follow ? { follow: value.follow } : {}) }) : (value.follow ?? []).reduce(step, inputs[value.noun] as Value)
+			return value.run ? next!.node({ noun: value.noun, ...(value.follow ? { follow: value.follow } : {}) }) : (value.follow ?? []).reduce(step, nounOf(value.noun))
 		if ('formula' in value)
 			return (value.follow ?? []).reduce(step, value.run ? next!.formula(value.formula) : formula(value.formula))
 		if ('field' in value) {
-			let { list } = item!
-			let type: ExpressionFieldType = (definition.nouns[list]!.type as ExpressionListType).fields[value.field]!
-			let found: Value = item!.row[value.field] ?? null
+			let type: ExpressionFieldType = item!.type.fields[value.field]!
+			let found: Value = (item!.row[value.field] ?? null) as Value
 			for (const key of value.follow ?? []) {
 				if (found === null)
 					throw new Failed('VALUE_ABSENT')
 				let fields: Fields
 				if (type.type === 'ref') {
-					list = type.list
+					const { list } = type
 					const target = definition.nouns[list]!.type as ExpressionListType
 					found = (inputs[list] as readonly Row[]).find(other => other[target.identity!] === found)!
 					fields = target.fields
@@ -279,8 +294,8 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 	return { formula, predicate, truth, node }
 }
 
-/** 一個性質在一組輸入上的結果。 */
-export function propertyOutcome(definition: ExpressionDefinition, name: string, inputs: Inputs): 'holds' | 'violated' | 'unmet' | Failed {
+/** 一個性質在一組輸入上的結果；`shown` 收到算出來的第二組輸入。 */
+export function propertyOutcome(definition: ExpressionDefinition, name: string, inputs: Inputs, shown?: (second: Inputs) => void): 'holds' | 'violated' | 'unmet' | Failed {
 	const property = definition.properties![name]!
 	const first = evaluator(definition, inputs)
 	return attempt(() => {
@@ -302,7 +317,7 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 				continue
 			}
 			const rows = (inputs[noun] as readonly Row[]).map(row => attempt(() => ({ ...row, ...Object.fromEntries(Object.entries((entry as ExpressionListMap).set)
-				.map(([field, expression]) => [field, place(type.fields[field]!, first.node(expression, { row, list: noun }))])) })))
+				.map(([field, expression]) => [field, place(type.fields[field]!, first.node(expression, { row, type }))])) })))
 			const failures = rows.filter(item => item instanceof Failed)
 			together(failures.filter(item => !item.codes.has('DISCARDED')))
 			together(failures)
@@ -310,6 +325,7 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 		}
 		if (!legal(definition, second))
 			throw new Failed('DISCARDED')
+		shown?.(second)
 		return evaluator(definition, inputs, evaluator(definition, second))
 			.truth(property.holds)
 			? 'holds'
@@ -320,7 +336,7 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 /** 換成 bedrock 的輸入。 */
 export function toInputs(definition: ExpressionDefinition, inputs: Inputs): Record<string, unknown> {
 	function shown(value: Value): unknown {
-		return typeof value === 'number' ? String(value) : isRecord(value) ? row(value) : value
+		return typeof value === 'number' ? String(value) : isRecord(value) ? row(value) : value instanceof Items ? value.rows.map(row) : value
 	}
 	function row(value: RecordValue): unknown {
 		return Object.fromEntries(Object.entries(value)
@@ -339,6 +355,8 @@ function fromInput(definition: ExpressionDefinition, type: ExpressionFieldType, 
 		return Object.fromEntries(Object.entries(type.fields)
 			.map(([key, field]) => [key, fromInput(definition, field, (value as Record<string, unknown>)[key])]))
 	}
+	if (type.type === 'list')
+		return new Items((value as readonly unknown[]).map(row => fromInput(definition, { type: 'record', fields: type.fields }, row) as Row))
 	if (type.type === 'ref')
 		return fromInput(definition, identityOf(definition, type.list), value)
 	return type.type === 'integer' ? Number(value) : type.type === 'set' ? [...value as string[]].sort() : value as string | boolean
@@ -349,11 +367,10 @@ export function fromInputs(definition: ExpressionDefinition, inputs: Readonly<Re
 			const { type } = definition.nouns[name]!
 			return [name, type.type !== 'list'
 				? fromInput(definition, type, value)
-				: (value as readonly Record<string, unknown>[]).map(row => Object.fromEntries(Object.entries(type.fields)
-						.map(([field, declared]) => [field, fromInput(definition, declared, row[field])])))]
+				: (fromInput(definition, type, value) as Items).rows]
 		}))
 }
-interface Output { readonly type: string, readonly value?: unknown, readonly values?: readonly string[], readonly fields?: Readonly<Record<string, Output>> }
+interface Output { readonly type: string, readonly value?: unknown, readonly values?: readonly string[], readonly fields?: Readonly<Record<string, Output>>, readonly items?: readonly Output[] }
 export function fromOutput(output: Output): Value {
 	if (output.type === 'absent')
 		return null
@@ -361,14 +378,25 @@ export function fromOutput(output: Output): Value {
 		return Object.fromEntries(Object.entries(output.fields!)
 			.map(([key, field]) => [key, fromOutput(field)]))
 	}
+	if (output.type === 'list')
+		return new Items(output.items!.map(item => fromOutput(item) as Row))
 	return output.type === 'integer' ? Number(output.value) : output.type === 'set' ? [...output.values!].sort() : output.value as string | boolean
 }
 
 // ---- 產生器 ----
 
 type Kind = 'integer' | 'boolean' | 'enum' | 'text' | 'set'
-/** 一種值：純量，或每個欄位各是一種的 `record`。 */
-type Shape = Kind | { readonly [field: string]: Shape }
+/** 一種值：純量，每個欄位各是一種的 `record`，或裡面的清單。 */
+type Shape = Kind | Lines | { readonly [field: string]: Shape }
+class Lines {
+	constructor(readonly type: ExpressionListType) {}
+}
+function holdsLines(shape: Shape): boolean {
+	return shape instanceof Lines || (typeof shape !== 'string' && Object.values(shape)
+		.some(holdsLines))
+}
+/** 正在逐筆的清單。 */
+type Context = ExpressionListType | false
 interface Source { readonly node: ExpressionNode, readonly shape: Shape }
 const ENUM = ['p', 'q', 'r']
 
@@ -382,10 +410,12 @@ function scalarType(kind: Kind, random: Random): ExpressionScalarType {
 /** 照一種值寫一個型別；每個欄位可不可以不給各自決定。 */
 function typeOf(shape: Shape, optional: boolean, random: Random): Exclude<ExpressionFieldType, { type: 'ref' }> {
 	return {
-		...(typeof shape === 'string'
-			? scalarType(shape, random)
-			: { type: 'record', fields: Object.fromEntries(Object.entries(shape)
-					.map(([key, field]) => [key, typeOf(field, random.chance(50), random)])) }),
+		...(shape instanceof Lines
+			? shape.type
+			: typeof shape === 'string'
+				? scalarType(shape, random)
+				: { type: 'record', fields: Object.fromEntries(Object.entries(shape)
+						.map(([key, field]) => [key, typeOf(field, random.chance(50), random)])) }),
 		...(optional ? { optional: true } : {}),
 	}
 }
@@ -393,23 +423,40 @@ function shapeOf(type: ExpressionFieldType): Shape {
 	return type.type === 'record'
 		? Object.fromEntries(Object.entries(type.fields)
 				.map(([key, field]) => [key, shapeOf(field)]))
-		: type.type === 'ref' ? 'enum' : type.type as Kind
+		: type.type === 'list' ? linesOf(type) : type.type === 'ref' ? 'enum' : type.type as Kind
+}
+function linesOf({ optional: _, ...type }: ExpressionListType & { optional?: true }): Lines {
+	return new Lines(type)
 }
 
 /**
  * 一份隨機的定義：名詞有兩個同一種 `record`（可不可以不給不一定相同）、純量和有時候一份清單（一筆裡有 `record`，`record` 裡有時候有 ref），公式和性質都寫得到 `record`。
+ * `lists` 是 `record` 裡也有清單（每一處都是同一種，清單名詞 `top` 也是），清單的一筆裡有時候又有清單。
  */
-export function randomDefinition(random: Random): ExpressionDefinition {
+export function randomDefinition(random: Random, lists = false): ExpressionDefinition {
 	const kind = (): Kind => random.pick(['integer', 'integer', 'boolean', 'enum', 'text', 'set'] as const)
-	const inner: Shape = { d: 'integer', ...(random.chance(50) ? { e: kind() } : {}) }
-	const outer: Shape = { a: 'integer', ...(random.chance(50) ? { b: kind() } : {}), ...(random.chance(60) ? { c: inner } : {}) }
+	const [hasRows, hasTop] = lists ? [random.chance(60), random.chance(50)] : [undefined, false]
+	const lines = lists
+		? new Lines({ type: 'list', maxItems: 1 + random.int(2), ...(random.chance(60) ? { identity: 'k' } : {}), fields: {
+				k: { type: 'enum', values: ['p', 'q'] },
+				n: typeOf('integer', random.chance(40), random) as ExpressionScalarType,
+				...(random.chance(40) ? { t: typeOf(kind(), random.chance(40), random) } : {}),
+				...(hasRows && random.chance(50) ? { up: { type: 'ref', list: 'rows', optional: true } } : {}),
+				...(random.chance(40) ? { w: { type: 'record', fields: { z: { type: 'integer', min: '0', max: '2' } }, optional: true } } : {}),
+				...(random.chance(40) ? { sub: { type: 'list', maxItems: 2, identity: 'u', fields: { u: { type: 'enum', values: ['p', 'q'] }, ...(hasRows ? { up: { type: 'ref', list: 'rows' } } : {}) }, ...(random.chance(50) ? { optional: true } : {}) } } : {}),
+			} })
+		: undefined
+	const inner: Shape = { d: 'integer', ...(random.chance(50) ? { e: kind() } : {}), ...(lines && random.chance(40) ? { m: lines } : {}) }
+	const outer: Shape = { a: 'integer', ...(random.chance(50) ? { b: kind() } : {}), ...(random.chance(60) ? { c: inner } : {}), ...(lines && (!hasTop || random.chance(70)) ? { l: lines } : {}) }
 	const nouns: Record<string, { type: ExpressionDefinition['nouns'][string]['type'] }> = {
 		r: { type: typeOf(outer, random.chance(60), random) },
 		...(random.chance(70) ? { s: { type: typeOf(outer, random.chance(50), random) } } : {}),
 		x: { type: typeOf('integer', random.chance(40), random) },
 		...(random.chance(50) ? { y: { type: typeOf(kind(), random.chance(40), random) } } : {}),
 	}
-	if (random.chance(50)) {
+	if (hasTop)
+		nouns.top = { type: lines!.type }
+	if (hasRows ?? random.chance(50)) {
 		const line = typeOf(inner, random.chance(60), random) as Extract<ExpressionFieldType, { type: 'record' }>
 		const linked = random.chance(50)
 		nouns.rows = { type: { type: 'list', maxItems: 1 + random.int(2), identity: 'id', fields: {
@@ -418,39 +465,51 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 			v: linked ? { ...line, fields: { ...line.fields, up: { type: 'ref', list: 'rows', optional: true } } } : line,
 		} } }
 	}
-	const formulas: Record<string, { type: Exclude<ExpressionFieldType, { type: 'ref' }>, expression: ExpressionNode }> = {}
+	const formulas: Record<string, { type: ExpressionScalarType | ExpressionRecordType, expression: ExpressionNode }> = {}
 	const predicates: Record<string, { predicate: ExpressionPredicate }> = {}
 
-	const equal = (a: Shape, b: Shape): boolean => typeof a === 'string' || typeof b === 'string'
-		? a === b
-		: Object.keys(a).length === Object.keys(b).length && Object.keys(a)
-			.every(key => key in b && equal(a[key]!, b[key]!))
+	const equal = (a: Shape, b: Shape): boolean => a instanceof Lines || b instanceof Lines
+		? a instanceof Lines && b instanceof Lines && JSON.stringify(a.type) === JSON.stringify(b.type)
+		: typeof a === 'string' || typeof b === 'string'
+			? a === b
+			: Object.keys(a).length === Object.keys(b).length && Object.keys(a)
+				.every(key => key in b && equal(a[key]!, b[key]!))
 	/** 一個名詞、公式或欄位，和它裡面的每一個欄位。 */
 	const within = (shape: Shape, make: (follow: readonly string[]) => ExpressionNode, follow: readonly string[] = []): Source[] => [
 		{ node: make(follow), shape },
-		...(typeof shape === 'string'
+		...(typeof shape === 'string' || shape instanceof Lines
 			? []
 			: Object.entries(shape)
 					.flatMap(([key, field]) => within(field, make, [...follow, key]))),
 	]
-	const sources = (shape: Shape, list: boolean, run: boolean): ExpressionNode[] => {
+	/** 可以逐筆讀的清單：清單名詞，和 `record` 名詞裡面的。 */
+	const readable = (): (readonly [ExpressionListSource, ExpressionListType])[] => Object.entries(nouns)
+		.flatMap(([noun, { type }]): (readonly [ExpressionListSource, ExpressionListType])[] => type.type === 'list'
+			? [[noun, type]]
+			: within(shapeOf(type as ExpressionFieldType), follow => ({ noun, follow }))
+					.flatMap(({ node, shape }) => shape instanceof Lines ? [[node as { noun: string, follow: readonly string[] }, shape.type] as const] : []))
+	const sources = (shape: Shape, list: Context, run: boolean): ExpressionNode[] => {
 		const second = run && random.chance(60) ? { run: 'followUp' as const } : {}
 		const path = (follow: readonly string[]) => follow.length > 0 ? { follow } : {}
 		return [
+			...(hasTop && shape instanceof Lines ? [{ node: { noun: 'top', ...second }, shape: lines! }] : []),
 			...Object.entries(nouns)
 				.filter(([, { type }]) => type.type !== 'list')
 				.flatMap(([noun, { type }]) => within(shapeOf(type as ExpressionFieldType), follow => ({ noun, ...path(follow), ...second }))),
 			...Object.entries(formulas)
 				.flatMap(([formula, { type }]) => within(shapeOf(type), follow => ({ formula, ...path(follow), ...second }))),
 			...(list
-				? Object.entries((nouns.rows!.type as ExpressionListType).fields)
+				? Object.entries(list.fields)
 						.flatMap(([name, type]) => [
 							...within(shapeOf(type), follow => ({ field: name, ...path(follow) })),
+							...(type.type === 'ref' && list !== nouns.rows!.type ? [{ node: { field: name, follow: ['n'] }, shape: 'integer' as const }, { node: { field: name, follow: ['v', 'd'] }, shape: 'integer' as const }] : []),
 							// 沿 `record` 裡的 ref 讀到另一筆，再往它的 `record` 裡面走。
-							...((nouns.rows!.type as { fields: Record<string, { fields?: object }> }).fields.v!.fields && 'up' in (nouns.rows!.type as { fields: Record<string, { fields: object }> }).fields.v!.fields && random.chance(40)
+							...(list === nouns.rows?.type && (nouns.rows!.type as { fields: Record<string, { fields?: object }> }).fields.v!.fields && 'up' in (nouns.rows!.type as { fields: Record<string, { fields: object }> }).fields.v!.fields && random.chance(40)
 								? within(shapeOf(type), follow => ({ field: 'v', follow: ['up', name, ...follow] }))
 								: []),
 						])
+						// 每一筆裡面的清單讀不到，有它的 `record` 也不能整筆拿出來。
+						.filter(source => !holdsLines(source.shape))
 				: []),
 		].filter(source => equal(source.shape, shape))
 			.map(source => source.node)
@@ -471,17 +530,19 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 		}
 	}
 	/** `type` 是要放進去的型別：只有可以不給的欄位才省略或寫沒有值。 */
-	function node(shape: Shape, depth: number, list: boolean, run = false, type?: ExpressionFieldType): ExpressionNode {
+	function node(shape: Shape, depth: number, list: Context, run = false, type?: ExpressionFieldType): ExpressionNode {
 		const found = sources(shape, list, run)
-		const written = (): ExpressionNode => typeof shape === 'string'
-			? literal(shape)
-			: { record: Object.fromEntries(Object.entries(shape)
-					.flatMap(([key, field]) => {
-						const declared = type?.type === 'record' ? type.fields[key] : undefined
-						if (declared?.optional && random.chance(30))
-							return random.chance(50) ? [] : [[key, { absent: true }]]
-						return [[key, node(field, depth - 1, list, run, declared)]]
-					})) }
+		const written = (): ExpressionNode => shape instanceof Lines
+			? found.length > 0 ? random.pick(found) : { absent: true }
+			: typeof shape === 'string'
+				? literal(shape)
+				: { record: Object.fromEntries(Object.entries(shape)
+						.flatMap(([key, field]) => {
+							const declared = type?.type === 'record' ? type.fields[key] : undefined
+							if (declared?.optional && random.chance(30))
+								return random.chance(50) ? [] : [[key, { absent: true }]]
+							return [[key, node(field, depth - 1, list, run, declared)]]
+						})) }
 		if (depth <= 0 || random.chance(35))
 			return found.length > 0 && random.chance(80) ? random.pick(found) : written()
 		const again = (): ExpressionNode => node(shape, depth - 1, list, run, type)
@@ -496,15 +557,28 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 			return { op: 'union', args: [again(), again()] }
 		if (roll === 3)
 			return { op: 'div', args: [again(), again()], scale: 0, rounding: 'down' }
-		return roll === 4 && !list && nouns.rows ? { op: 'sum', list: 'rows', of: node('integer', 0, true, run), ...(random.chance(50) ? { where: truth(1, true, run) } : {}) } : { op: 'add', args: [again(), again()] }
+		const source = roll === 4 && !list ? someList() : undefined
+		return source ? { op: 'sum', list: source[0], of: node('integer', 0, source[1], run), ...(random.chance(50) ? { where: truth(1, source[1], run) } : {}) } : { op: 'add', args: [again(), again()] }
 	}
-	function truth(depth: number, list: boolean, run = false): ExpressionPredicate {
-		const roll = random.int(depth <= 0 ? 5 : 9)
+	function someList(): readonly [ExpressionListSource, ExpressionListType] | undefined {
+		return lists ? random.pick(readable()) : nouns.rows && ['rows', nouns.rows.type as ExpressionListType]
+	}
+	function truth(depth: number, list: Context, run = false): ExpressionPredicate {
+		const nested = list && lists
+			? Object.keys(list.fields)
+					.filter(key => holdsLines(shapeOf(list.fields[key]!)))
+			: []
+		// 每一筆裡面的清單只能問有沒有給。
+		if (nested.length > 0 && random.chance(15))
+			return { op: 'isPresent', args: [{ field: random.pick(nested) }] }
+		const roll = random.int(depth <= 0 ? 5 : lists ? 11 : 9)
 		const shape = (): Shape => random.pick([outer, outer, inner, 'integer', 'enum'] as const)
 		if (roll <= 1)
 			return { op: 'isPresent', args: [node(shape(), random.int(2), list, run)] }
 		if (roll <= 3) {
-			const chosen = shape()
+			const drawn = shape()
+			// 裡面有清單的不能整筆比（D508 (2)）。
+			const chosen = holdsLines(drawn) ? 'integer' : drawn
 			const op = chosen === 'integer' ? random.pick(['eq', 'lt', 'gte'] as const) : random.pick(['eq', 'neq'] as const)
 			return { op, args: [node(chosen, depth - 1, list, run), node(chosen, depth - 1, list, run)] }
 		}
@@ -514,10 +588,11 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 			return { op: random.pick(['all', 'any'] as const), args: [truth(depth - 1, list, run), truth(depth - 1, list, run)] }
 		if (roll === 7)
 			return { op: 'not', args: [truth(depth - 1, list, run)] }
-		return !list && nouns.rows ? { op: random.pick(['forall', 'exists'] as const), list: 'rows', holds: truth(1, true, run) } : predicates.p && !list ? { predicate: 'p', ...(run ? { run: 'followUp' as const } : {}) } : { op: 'isPresent', args: [node('integer', 0, list, run)] }
+		const source = list ? undefined : someList()
+		return source ? { op: random.pick(['forall', 'exists'] as const), list: source[0], holds: truth(1, source[1], run) } : predicates.p && !list ? { predicate: 'p', ...(run ? { run: 'followUp' as const } : {}) } : { op: 'isPresent', args: [node('integer', 0, list, run)] }
 	}
 	const define = (name: string, shape: Shape): void => {
-		const type = typeOf(shape, random.chance(50), random)
+		const type = typeOf(shape, random.chance(50), random) as ExpressionScalarType | ExpressionRecordType
 		formulas[name] = { type, expression: node(shape, 2, false, false, type) }
 	}
 	define('f', random.chance(80) ? outer : inner)
@@ -530,22 +605,49 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 	if (random.chance(70)) {
 		const noun = random.pick(['r', 'r', 'x'])
 		const type = nouns[noun]!.type as ExpressionFieldType
-		followUp[noun] = type.optional && random.chance(20) ? { absent: true } : node(shapeOf(type), 1, false, false, type)
+		/** 裡面的清單只能照抄自己的，或改成沒有值。 */
+		const kept = (declared: ExpressionFieldType, follow: readonly string[]): ExpressionNode => {
+			if (declared.type === 'list')
+				return declared.optional && random.chance(20) ? { absent: true } : { noun, follow }
+			if (!holdsLines(shapeOf(declared)))
+				return node(shapeOf(declared), 1, false, false, declared)
+			return { record: Object.fromEntries(Object.entries((declared as { fields: Fields }).fields)
+				.map(([key, field]) => [key, kept(field, [...follow, key])])) }
+		}
+		followUp[noun] = type.optional && random.chance(20) ? { absent: true } : kept(type, [])
 	}
 	if (nouns.rows && random.chance(50)) {
 		const { fields } = nouns.rows.type as ExpressionListType
-		followUp.rows = { op: 'map', set: random.chance(70) ? { v: node(shapeOf(fields.v!), 1, true, false, fields.v!) } : { n: node('integer', 1, true) } }
+		followUp.rows = { op: 'map', set: random.chance(70) && !holdsLines(shapeOf(fields.v!)) ? { v: node(shapeOf(fields.v!), 1, nouns.rows.type as ExpressionListType, false, fields.v!) } : { n: node('integer', 1, nouns.rows.type as ExpressionListType) } }
 	}
+	if (hasTop && random.chance(30))
+		followUp.top = { op: 'map', set: { n: node('integer', 1, lines!.type) } }
 	const run = Object.keys(followUp).length > 0
 	return { nouns, formulas, predicates, properties: { r: { ...(random.chance(50) ? { assume: truth(1, false) } : {}), ...(run ? { followUp } : {}), holds: truth(2, false, run) } } }
 }
 
 /** 一組隨機的合法輸入。 */
 export function randomInputs(definition: ExpressionDefinition, random: Random): Inputs {
-	const value = (type: ExpressionFieldType, ids: readonly string[]): Value => {
-		if (type.optional && random.chance(40))
+	const idsOf = (type: ExpressionListType): readonly string[] => (random.chance(50) ? ['p', 'q'] : ['q', 'p']).slice(0, random.int(type.maxItems! + 1))
+	// `record` 裡的清單可能有 ref，要先知道對方有哪幾筆。
+	const early = definition.nouns.rows && Object.values(definition.nouns)
+		.some(({ type }) => type.type !== 'list' && holdsLines(shapeOf(type as ExpressionFieldType)))
+		? idsOf(definition.nouns.rows.type as ExpressionListType)
+		: undefined
+	function rowsOf(type: ExpressionListType, own: readonly string[], ids: readonly string[]): readonly Row[] {
+		return own.map(id => Object.fromEntries(Object.entries(type.fields)
+			.map(([field, declared]) => [field, field === type.identity ? id : value(declared, ids)])))
+	}
+	function value(type: ExpressionFieldType, ids: readonly string[]): Value {
+		if (type.optional && (random.chance(40) || (type.type === 'ref' && ids.length === 0)))
 			return null
 		switch (type.type) {
+			case 'list':
+				// 每一筆都要指到對方的一筆時，對方是空的就一筆都不能有。
+				return new Items(ids.length === 0 && Object.values(type.fields)
+					.some(field => field.type === 'ref' && !field.optional)
+					? []
+					: rowsOf(type, idsOf(type), ids))
 			case 'record':
 				return Object.fromEntries(Object.entries(type.fields)
 					.map(([key, field]) => [key, value(field, ids)]))
@@ -568,10 +670,9 @@ export function randomInputs(definition: ExpressionDefinition, random: Random): 
 	return Object.fromEntries(Object.entries(definition.nouns)
 		.map(([name, { type }]) => {
 			if (type.type !== 'list')
-				return [name, value(type, [])]
-			const ids = (random.chance(50) ? ['p', 'q'] : ['q', 'p']).slice(0, random.int(type.maxItems! + 1))
-			return [name, ids.map(id => Object.fromEntries(Object.entries(type.fields)
-				.map(([field, declared]) => [field, field === type.identity ? id : value(declared, ids)])))]
+				return [name, value(type, early ?? [])]
+			const own = name === 'rows' && early ? early : idsOf(type)
+			return [name, rowsOf(type, own, name === 'rows' ? own : early ?? [])]
 		}))
 }
 

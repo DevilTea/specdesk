@@ -120,7 +120,7 @@ describe('shape of identity, ref and follow', () => {
 			[{ op: 'intersectOver', list: 'l', of: field('s'), extra: 1 }, 'expression'],
 		] as const) {
 			expect(shape(value, kind), JSON.stringify(value))
-				.toEqual([expect.stringMatching(/^SHAPE_INVALID \[\] /u)])
+				.toEqual([expect.stringMatching(value.list === 3 ? /^SHAPE_INVALID \["list"\] Expected the name of a list noun/u : /^SHAPE_INVALID \[\] /u)])
 		}
 		for (const ref of [{ type: 'ref', list: 3 }, { type: 'ref' }, { type: 'ref', list: 'l', extra: 1 }]) {
 			expect(shape({ type: 'list', fields: { r: ref } }, 'type'), JSON.stringify(ref))

@@ -10,7 +10,7 @@ import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale,
 import { diagnostic, getCompiled } from './definition'
 import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
 import { matchPattern, patternOf, spend } from './pattern'
-import { notLowered } from './records'
+import { listName, notLowered } from './records'
 import { digitCount, isLine, NUMBER } from './shape'
 import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -360,7 +360,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			return evaluateNode(node[branch], [...path, branch], state, item)
 		}
 		case 'sum': {
-			const values = eachItem(state.inputs.get(node.list) as readonly Item[], entry => node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry)
+			const values = eachItem(state.inputs.get(listName(node.list)) as readonly Item[], entry => node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry)
 				? undefined
 				: number(operand(node.of, [...path, 'of'], state, entry)))
 			let total: Extract<Value, { kind: 'number' }> | undefined
@@ -389,13 +389,13 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			if ('arg' in node)
 				return { kind: 'number', value: { n: BigInt(members(operand(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
 			const where = node.where
-			const items = state.inputs.get(node.list) as readonly Item[]
+			const items = state.inputs.get(listName(node.list)) as readonly Item[]
 			const matched = where ? eachItem(items, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : items
 			return { kind: 'number', value: { n: BigInt(matched.filter(Boolean).length), scale: 0 } }
 		}
 		case 'unionOver':
 		case 'intersectOver': {
-			const sets = eachItem(state.inputs.get(node.list) as readonly Item[], entry => members(operand(node.of, [...path, 'of'], state, entry)))
+			const sets = eachItem(state.inputs.get(listName(node.list)) as readonly Item[], entry => members(operand(node.of, [...path, 'of'], state, entry)))
 			// 空的 list：聯集是空集合，交集是集合可以放的全部值（D466；和 `forall` 一樣，沒有一筆排除任何值）。
 			let values: ReadonlySet<string> = node.op === 'unionOver' ? new Set() : new Set(state.compiled.universes.get(JSON.stringify(path)))
 			for (const set of sets)
@@ -498,7 +498,7 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 		case 'forall':
 		case 'exists': {
 			// 每一筆都求（D487 (2) 不巢狀，所以 `item` 一定是 undefined）；空的 list 時 `forall` 成立、`exists` 不成立。
-			const results = eachItem(state.inputs.get(predicate.list) as readonly Item[], entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
+			const results = eachItem(state.inputs.get(listName(predicate.list)) as readonly Item[], entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
 			return predicate.op === 'forall' ? results.every(Boolean) : results.some(Boolean)
 		}
 		default: {
@@ -625,6 +625,14 @@ function output(value: Value, type: ExpressionScalarType): ExpressionOutputValue
 			return { type: 'set', values: type.values.filter(item => members(value)
 				.has(item)) }
 	}
+}
+
+/** 已經檢查過的一個輸入值寫成結果的格式。 */
+export function shownOutput(type: ExpressionScalarType, raw: unknown): ExpressionOutputValue {
+	// 樣式在讀輸入時比過了，不再比一次。
+	return type.type === 'text'
+		? { type: 'text', value: raw as string }
+		: output(scalarInput(raw, type, [], Number.POSITIVE_INFINITY, { left: 0 }) as Value, type)
 }
 
 function item<T>(run: () => T): ExpressionItemResult<T> {

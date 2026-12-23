@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 7）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 8）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -68,7 +68,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 由型別產生 JSON Schema
 
-`expressionValueSchema(type, { limits? })` 由名詞的型別產生值的 JSON Schema（draft 2020-12，不帶 `$schema`，可以放進 OpenAPI 3.1 的 component）。值的寫法和 `evaluateExpression` 的輸入相同：數值是十進位字串，格點和範圍寫成 `pattern`，所以標準的驗證器就會擋下格點之間、範圍外和位數超過 `maxDigits` 的值，格點上的值可以有結尾的零；enum 是 `enum`；list 是 `array`，項目是欄位齊全、沒有多餘欄位的 `object`；record 也是這種 `object`。帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）；嚴格模式的驗證器要先允許這個關鍵字（例如 Ajv 的 `addKeyword('x-bedrock-unit')`）。型別不合法時回傳形狀檢查的 diagnostics。
+`expressionValueSchema(type, { limits? })` 由名詞的型別產生值的 JSON Schema（draft 2020-12，不帶 `$schema`，可以放進 OpenAPI 3.1 的 component）。值的寫法和 `evaluateExpression` 的輸入相同：數值是十進位字串，格點和範圍寫成 `pattern`，所以標準的驗證器就會擋下格點之間、範圍外和位數超過 `maxDigits` 的值，格點上的值可以有結尾的零；enum 是 `enum`；list 是 `array`，項目是欄位齊全、沒有多餘欄位的 `object`；record 也是這種 `object`，裡面的清單是巢狀的 `array`。帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）；嚴格模式的驗證器要先允許這個關鍵字（例如 Ajv 的 `addKeyword('x-bedrock-unit')`）。型別不合法時回傳形狀檢查的 diagnostics。
 
 ## 單位的正規化和格式化
 
@@ -183,7 +183,7 @@ const moreQuantityNeverLowersSubtotal = {
 
 ### 值的範圍
 
-`analyzeExpressionRanges(handle)` 回傳區間分析的結果：`formulas` 裡每個公式是 `{ type: 'number', min?, max? }`（沒有 `min` 或 `max` 是那一邊沒有界）、`{ type: 'duration' | 'instant', min?, max? }`（兩端寫 ISO 8601）、`{ type: 'boolean', mayBeTrue, mayBeFalse }`、`{ type: 'enum', values }`、`{ type: 'text', values? }`（只有知道可能的值時才有 `values`）或 `{ type: 'set', values }`（可能放進去的值），公式是 record 時是 `{ type: 'record', fields }`，每個欄位各一個。`predicates` 裡每個 Predicate 是 `{ mayBeTrue, mayBeFalse }`。範圍是保守的：求值成功時的值一定在裡面，但範圍裡的值不一定都出現。數值公式的範圍不會超出宣告的 `min`、`max`。
+`analyzeExpressionRanges(handle)` 回傳區間分析的結果：`formulas` 裡每個公式是 `{ type: 'number', min?, max? }`（沒有 `min` 或 `max` 是那一邊沒有界）、`{ type: 'duration' | 'instant', min?, max? }`（兩端寫 ISO 8601）、`{ type: 'boolean', mayBeTrue, mayBeFalse }`、`{ type: 'enum', values }`、`{ type: 'text', values? }`（只有知道可能的值時才有 `values`）或 `{ type: 'set', values }`（可能放進去的值），公式是 record 時是 `{ type: 'record', fields }`，每個欄位各一個，裡面的清單只寫 `{ type: 'list' }`（不分析有哪幾筆）。`predicates` 裡每個 Predicate 是 `{ mayBeTrue, mayBeFalse }`。範圍是保守的：求值成功時的值一定在裡面，但範圍裡的值不一定都出現。數值公式的範圍不會超出宣告的 `min`、`max`。
 
 ## 抽樣檢查
 
@@ -284,7 +284,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 
 `within` 是 `{ formulas?, predicates? }`，各是名稱的陣列：給了的話只改列出的公式和 Predicate 裡的位置（沒列的那一種一個都不改），`limit` 只算它們的。一份定義裡只有一部分是要量的對象、其餘是它依賴的東西時用它；判斷時向量照樣看整份定義，所以依賴它的公式的預期值也抓得到它的 mutant。
 
-`assessExpressionMutants(handle, vectors, { limit?, within?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值、text、ISO 8601 的時間、集合的值的陣列、boolean，record 是列出有值的欄位的物件）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`），時間依秒數比較（`PT24H` 等於 `P1D`），集合不管順序。在原本的定義上就不一致的向量不用。向量從哪裡來是呼叫端的事。
+`assessExpressionMutants(handle, vectors, { limit?, within?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值、text、ISO 8601 的時間、集合的值的陣列、boolean，record 是列出有值的欄位的物件，裡面的清單是物件的陣列）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`），時間依秒數比較（`PT24H` 等於 `P1D`），集合不管順序。record 裡的清單要連順序都相同才算一致；只有順序不同時，在 mutant 上也不算不一致（順序算不算還沒有定，D508），所以不會因為這樣算抓到。在原本的定義上就不一致的向量不用。同一套比法另外匯出成 `compareExpressionValue(handle, formula, value, expected)`，結果是 `same`、`unordered`（只差清單裡的順序）或 `different`。向量從哪裡來是呼叫端的事。
 
 結果是 `{ success: true, status, truncated, results }`，`results` 照產生的順序，每一項是 `mutant`（`path`、`change`、`before`、`after`）加上：
 
@@ -303,6 +303,8 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 - 名詞 `r` 的欄位變成 `r.a`、`r.c.d`，可以不給的 record 多一個標記 `r#record`。裡面的欄位用型別的 `within`（外層的標記）和 `tied`（必填，和外層一起有或沒有）記住限制；抽樣、縮小反例和線性編碼都照它，產生的輸入才合法。
 - 公式 `f` 的每個欄位各一個公式，加上 `f#body`（整筆有沒有給）和 `f#record`（求得出值就是整筆求得出值）；讀 `f` 的任何欄位都先要 `f#record`。好幾個欄位都求不出值時，回報的原因和清單的好幾筆相同（讀到沒有的值、除以 0、超出範圍依序；同一種時固定取其中一個），和欄位寫的順序無關。
+- record 名詞 `order` 裡的清單 `lines` 變成 list 名詞 `order.lines`，逐筆的運算直接讀它；經過的 record 和清單自己有沒有給，由運算外面的檢查先問。整份清單當成一個值時用代號 `order.lines#list`：一個 enum，值是清單的名稱，有值就是有給，公式選到哪一份就是哪一個名稱，求完值再換成那一份的每一筆。運算式不會改清單的內容，所以知道是哪一份就夠了。
+- list 的每一筆裡面的清單沒有運算式讀，只檢查值：全部的筆接成一份（`orders.lines`）讓求值的輸入檢查順便看型別、範圍和 ref，識別值和 `maxItems` 照每一份各自檢查。反例和樣本裡寫成空的；性質的第二組輸入照原本的內容寫。
 - 公式一個接一個組 `record` 時，線性編碼裡同樣的條件只留一份，太大的「或」用一個變數代表，大小不會隨層數相乘。每一層都可以不給的疊到十幾層時，證明仍可能用完預算（`incomplete`）。
 - `range` 對每個欄位各問一次，每個都證得出來才是證明。只看那個欄位自己的運算式：別的欄位求不出值的輸入照樣算，所以反例的輸入整筆求值可能先因為別的原因失敗（那個原因由 `defined` 報）；其他主張問 `f#record`。`if` 的分支和比較可能展開成好幾份：走到其中一份就是走到，每一份都證明走不到才是走不到。巢狀的整筆比較份數會相乘，所以最多逐份問 8 次，更多時合成一個問題（走到其中任何一份）：次數有上限，但合成的比較難證，可能是 `unknown`。
 
@@ -317,10 +319,10 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 `DEFAULT_EXPRESSION_LIMITS`（數值是暫定的）：
 
 - `maxNodes` 10,000：一份定義裡的運算式節點總數。
-- `maxDepth` 64：一個運算式或 record 型別的巢狀深度（不含引用，引用照順序處理）。
+- `maxDepth` 64：一個運算式，或 record 和 list 型別的巢狀深度（不含引用，引用照順序處理）。
 - 用到 record 的定義在內部展開成純量的定義再算（見下面「record 的做法」），展開之後的節點數和深度各是上面兩個上限的 8 倍。
 - `maxWork` 1,000,000：一次求值的 work。每個節點算 1；每個數值運算的結果另外依位數扣，每 32 位數字算 1。求一個性質時，來源輸入和第二組輸入各算一次求值，各有這麼多。
-- `maxListItems` 10,000：一個 list 輸入最多幾筆。
+- `maxListItems` 10,000：一個 list 輸入最多幾筆；每一筆裡面的清單，同一個欄位加起來也是這麼多。
 - `maxDigits` 1,000：一個數值最多幾位數字（不算正負號和小數點）。輸入超過時整體失敗（`EVALUATION_LIMIT`）；運算結果超過時那個公式是 `failed`（`EVALUATION_LIMIT`），例如連續相乘造成的大數；定義裡的字面值超過時是 `DEFINITION_LIMIT`。
 
 比對樣式的工作量另外有固定的上限，不能調，也不看時間，所以結果和機器多快無關。單位是一步：比對一段文字的步數最多是「文字長度 × 樣式展開後的步數」的幾倍。

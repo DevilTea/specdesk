@@ -6,7 +6,7 @@
 // record 是 `additionalProperties: false` 的物件，可以不給的欄位不在 `required` 裡（D498 (3)）。list 的識別欄位寫在 `x-bedrock-identity`，ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱，D467 (2)）；識別值不重複、
 // ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
 import type { SourcePath } from '../core/types'
-import type { ExpressionDiagnostic, ExpressionFieldType, ExpressionLimits, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionDiagnostic, ExpressionFieldType, ExpressionLimits, ExpressionListType, ExpressionScalarType, ExpressionValueType } from './types'
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
 import { patternOf } from './pattern'
@@ -217,6 +217,8 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 	function fieldSchema(field: ExpressionFieldType, path: SourcePath): ExpressionJsonSchema {
 		if (field.type === 'record')
 			return objectSchema(field.fields, path)
+		if (field.type === 'list')
+			return listSchema(field, path)
 		if (field.type !== 'ref')
 			return scalarSchema(field, limits.maxDigits)
 		// ref（D467 (2)）：值是對方識別欄位的值，對方識別欄位的型別由呼叫端給（`refs`，key 是 list 的名稱）。
@@ -228,18 +230,17 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 		}
 		return { ...scalarSchema(scalar as ExpressionScalarType, limits.maxDigits), 'x-bedrock-ref': field.list, 'description': `The identity of an item of ${field.list}; standard validators do not check that the item exists` }
 	}
-	if (value.type !== 'list') {
-		const schema = fieldSchema(value, [])
-		// `optional` 的名詞沒有值時是 null（D498 (1)）。
-		return { valid: true, schema: freeze(value.optional ? { anyOf: [schema, { type: 'null' }] } : schema) }
+	function listSchema(list: ExpressionListType, path: SourcePath): ExpressionJsonSchema {
+		return {
+			type: 'array',
+			items: objectSchema(list.fields, path),
+			...(list.maxItems === undefined ? {} : { maxItems: list.maxItems }),
+			...(list.identity === undefined ? {} : { 'x-bedrock-identity': list.identity, 'description': `Items have distinct values of ${list.identity}; standard validators do not check this` }),
+		}
 	}
-	const items = objectSchema(value.fields, [])
+	const schema = fieldSchema(value, [])
 	if (issues.length)
 		return { valid: false, diagnostics: issues }
-	return { valid: true, schema: freeze({
-		type: 'array',
-		items,
-		...(value.maxItems === undefined ? {} : { maxItems: value.maxItems }),
-		...(value.identity === undefined ? {} : { 'x-bedrock-identity': value.identity, 'description': `Items have distinct values of ${value.identity}; standard validators do not check this` }),
-	}) }
+	// `optional` 的名詞沒有值時是 null（D498 (1)）；list 名詞不能是 `optional`。
+	return { valid: true, schema: freeze(value.type !== 'list' && value.optional ? { anyOf: [schema, { type: 'null' }] } : schema) }
 }

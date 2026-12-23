@@ -158,13 +158,13 @@ export function evaluator(definition: ExpressionDefinition, inputs: PlainInputs,
 			}
 			case 'sum':
 				// 每一筆都求；`where` 成立才求 `of`。
-				return every(rows(value.list), (row) => {
-					const entry = { row, list: value.list }
+				return every(rows(value.list as string), (row) => {
+					const entry = { row, list: value.list as string }
 					return value.where && !truth(value.where, entry) ? 0 : given(value.of, entry) as number
 				})
 					.reduce((total, item) => total + item, 0)
 			case 'count':
-				return every(rows((value as { list: string }).list), row => 'where' in value && value.where ? truth(value.where, { row, list: value.list }) : true)
+				return every(rows((value as { list: string }).list), row => 'where' in value && value.where ? truth(value.where, { row, list: value.list as string }) : true)
 					.filter(Boolean).length
 			default:
 				throw new Error(`the oracle does not know ${value.op}`)
@@ -193,10 +193,10 @@ export function evaluator(definition: ExpressionDefinition, inputs: PlainInputs,
 			case 'matches':
 				return fits(value.pattern, given(value.args[0], item) as string)
 			case 'forall':
-				return every(rows(value.list), row => truth(value.holds, { row, list: value.list }))
+				return every(rows(value.list as string), row => truth(value.holds, { row, list: value.list as string }))
 					.every(Boolean)
 			case 'exists':
-				return every(rows(value.list), row => truth(value.holds, { row, list: value.list }))
+				return every(rows(value.list as string), row => truth(value.holds, { row, list: value.list as string }))
 					.some(Boolean)
 			case 'in': {
 				const left = given(value.args[0], item)
