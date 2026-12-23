@@ -180,31 +180,33 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 	return found
 }
 
-/** 一個型別宣告的端點：自己的，和 `record` 裡面每個欄位的。`stored` 是存放的型別（沿用名詞的欄位還是 `{ noun }`），`path` 是它的位置。 */
+/** 一個型別宣告的端點：自己的，和 `record` 裡面每個欄位的。`stored` 是存放的型別（沿用名詞的欄位還是 `{ noun }`），`path` 是它的位置；設定寫在沿用的名詞裡時，位置是這裡的型別。 */
 function typeEnds(kind: DomainEnd['kind'], target: string, type: StoredNounType | undefined, stored: unknown, path: string): readonly DomainEnd[] {
-	const own = (at: StoredNounType | undefined, where: string, follow: readonly StoredField[]): readonly DomainEnd[] => {
+	const own = (at: StoredNounType | undefined, follow: readonly StoredField[]): readonly DomainEnd[] => {
+		const where = place(follow)
+		const setting = (name: string) => isRecord(where.stored) && Object.hasOwn(where.stored, name) ? `${where.path}/${name}` : where.path
 		const base = { kind, target, ...(follow.length === 0 ? {} : { follow: follow.map(field => field.id) }) }
 		const found: DomainEnd[] = []
 		for (const bound of ['min', 'max'] as const) {
 			const value = numericBound(at, bound)
-			if (value !== undefined) found.push({ ...base, bound, value, path: `${where}/${bound}` })
+			if (value !== undefined) found.push({ ...base, bound, value, path: setting(bound) })
 		}
-		if (mayLack(at)) found.push({ ...base, bound: 'absent', value: ABSENT_END, path: `${where}/${at!.optional ? 'optional' : 'onlyIf'}` })
+		if (mayLack(at)) found.push({ ...base, bound: 'absent', value: ABSENT_END, path: setting(at!.optional ? 'optional' : 'onlyIf') })
 		return found
 	}
-	const place = (follow: readonly StoredField[]): string => {
+	const place = (follow: readonly StoredField[]): Readonly<{ path: string; stored: unknown }> => {
 		let at = path
 		let current = stored
 		for (const field of follow) {
 			const fields = isRecord(current) && Array.isArray(current.fields) ? current.fields : []
 			const index = fields.findIndex(item => isRecord(item) && item.id === field.id)
-			if (index < 0) return at
+			if (index < 0) return { path: at, stored: current }
 			at = `${at}/fields/${index}/type`
 			current = (fields[index] as Readonly<{ type?: unknown }>).type
 		}
-		return at
+		return { path: at, stored: current }
 	}
-	return [...own(type, path, []), ...recordLeaves(type).flatMap(leaf => own(leaf.type, place(leaf.follow), leaf.follow))]
+	return [...own(type, []), ...recordLeaves(type).flatMap(leaf => own(leaf.type, leaf.follow))]
 }
 
 function numericBound(type: StoredNounType | undefined, bound: 'min' | 'max'): string | undefined {

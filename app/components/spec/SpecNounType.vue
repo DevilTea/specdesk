@@ -54,6 +54,32 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
             >{{ props.noun?.type || layout?.kind }}</code>
           </dd>
         </template>
+        <template v-if="layout?.loosened">
+          <dt class="text-muted">
+            {{ t('spec.noun.loosenedFrom') }}
+          </dt>
+          <dd data-spec-noun-loosened-from>
+            <ULink
+              :to="props.linkTo(layout.loosened.noun)"
+              class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              :data-spec-node-link="layout.loosened.noun"
+            >
+              <bdi>{{ props.nounName?.(layout.loosened.noun) ?? layout.loosened.noun }}</bdi>
+            </ULink>
+          </dd>
+          <dt class="text-muted">
+            {{ t('spec.noun.loosenedFields') }}
+          </dt>
+          <dd data-spec-noun-loosened-fields>
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ layout.loosened.fields.join(', ') }}</code>
+            <p class="text-xs text-muted">
+              {{ t('spec.noun.loosenedHint') }}
+            </p>
+          </dd>
+        </template>
         <template v-if="layout?.optional">
           <dt class="text-muted">
             {{ t('spec.noun.given') }}
@@ -157,6 +183,11 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
               class="text-xs text-muted"
               data-spec-noun-field-optional
             >{{ t('spec.noun.optional') }}</span>
+            <span
+              v-if="field.loosen"
+              class="text-xs text-muted"
+              data-spec-noun-field-loosen
+            ><bdi>{{ t('spec.noun.loosen', { fields: field.loosen.join(t('common.listSeparator')) }) }}</bdi></span>
             <span
               v-if="field.onlyIf"
               class="text-xs text-muted"

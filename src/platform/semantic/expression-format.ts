@@ -5,7 +5,7 @@ import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type J
 import type { CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { compiledNamesToIds, NOUN_TYPE_INVALID, isInnerListForm, nounFieldReferences, normalizeStoredNounType, nounTypeElements, storedUnitIssue, validateNounType, type InnerListSource, type NounTypeElement, type StoredListSource, type StoredNounType, type StoredValueType } from './noun-type'
+import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, isInnerListForm, nounFieldReferences, normalizeStoredNounType, nounTypeElements, storedUnitIssue, validateNounType, type InnerListSource, type NounTypeElement, type StoredListSource, type StoredNounType, type StoredValueType } from './noun-type'
 
 /**
  * Rule 的 `expression`：公式和 Predicate 的存放格式（W-03d；11 §2「公式和 Predicate」〔推得：D57、D321、D324、D343〕，D343、D344）。
@@ -664,6 +664,11 @@ function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: 
 	}
 	if (isRecord(value) && value.type === 'list') {
 		issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'type'), message: 'A formula has a scalar type (boolean, integer, decimal, money, enum, duration, instant, text or set) or a record type, not a list (11 §2, D498).' })
+		return
+	}
+	// 公式的型別沒有自己的放寬：把放寬後的形狀寫成名詞，再用 `{ noun }` 引用（11 §2「`loosen`」）。
+	if (hasLoosen(value)) {
+		issues.push({ code: EXPRESSION_INVALID, path, message: 'loosen goes on the type of a noun or of its fields; write the looser shape as a noun and take its type here with { noun: <noun> } (11 §2).' })
 		return
 	}
 	for (const issue of validateNounType(value, path, scope)) issues.push({ ...issue, code: issue.code === NOUN_TYPE_INVALID ? EXPRESSION_INVALID : issue.code })

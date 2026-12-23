@@ -1055,7 +1055,7 @@ export function shownMessage(world: ExpressionWorld, message: string): string {
 		return key
 	})
 	// 兩份清單的型別不同（D508 (3)）：平台上「同一份清單」就是同一個 list 名詞。
-	if (/two lists have the same type only/u.test(message)) return `${shown}: write the list as one list noun and use { noun } for the field in both places (D508)`
+	if (/two lists have the same type only/u.test(message)) return `${shown}: write the list as one list noun and use { noun } for the field in both places (D508); a list that is loosened, or that has a loosened field, is not the same type as the original list, so read its items instead (11 §2)`
 	if (!twins || !/with different fields|^Unknown field/u.test(message)) return shown
 	return `${shown.replace(/(only one of them has )(.+)$/u, (_, head: string, list: string) => head + [...new Set(list.split(', '))].join(', '))}. Fields with the same name here belong to different records: two nouns that each write the same fields are different types. Write the shared shape as one noun and use { noun } in both places (D504)`
 }

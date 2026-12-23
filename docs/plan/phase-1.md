@@ -438,7 +438,12 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
             - 1c-2：含清單的 `record` 能不能用 `eq` 比。組 2 之前是型別錯誤；兩個 `effect` 寫成同一個運算式時算一致，其他列檢查沒有完成（owner 決定，D508 (2)）。
             - 1c-3：`onlyIf` 看的欄位自己可以不給、而且沒有值時：條件不成立，受它限制的欄位不能給（owner 決定，D509）。
         - 1d 收進來的資料：`loosen`。
-        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 完成（`bedrock/expression` 格式版本 7；D498 (3)），1c-2 裡面的清單完成：#317（`bedrock/expression` 格式版本 8；D508），1c-3a `onlyIf` 完成：#318（`bedrock/expression` 格式版本 9；D509），1c-3b 錨點 `shape` 完成：#319；1d 還沒開始。
+          - 做完的（2026-12-24）：平台、JSON Schema、Workbench、MCP 說明、skill、RFC 11 §2；`bedrock/expression` 沒有改（換成實際的型別時就放寬）。實作時另外定的〔推得：D313、D472、D504 (1)〕：
+            - 名詞自己的型別和欄位的型別都可以寫；公式的型別不行，要先寫成名詞。
+            - `maxLength`、`maxItems` 也算範圍，一起放寬；enum 的值不放寬。
+            - 清單的識別欄位不能放寬（B 級）。
+            - 放寬過的清單不能整份代入嚴格的清單，是型別錯誤（D508 (3)）；要逐筆讀。
+        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 完成（`bedrock/expression` 格式版本 7；D498 (3)），1c-2 裡面的清單完成：#317（`bedrock/expression` 格式版本 8；D508），1c-3a `onlyIf` 完成：#318（`bedrock/expression` 格式版本 9；D509），1c-3b 錨點 `shape` 完成：#319；1d `loosen` 完成：#320。
       - 狀態：組 0、組 1 進行中（上面），其他組還沒開始。
   8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。

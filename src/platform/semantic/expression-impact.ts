@@ -103,7 +103,8 @@ function typeValue(type: unknown): unknown {
 	const copy: Record<string, unknown> = {}
 	for (const [key, item] of Object.entries(type)) {
 		if (key === 'title') continue
-		copy[key] = typeValue(item)
+		// `loosen` 是一組欄位，順序不影響型別。
+		copy[key] = key === 'loosen' && Array.isArray(item) ? item.map(path => JSON.stringify(path)).sort() : typeValue(item)
 	}
 	return copy
 }

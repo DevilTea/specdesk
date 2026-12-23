@@ -165,8 +165,8 @@ export function exampleTableLayout(examples: unknown, names: readonly ExampleCol
 
 // ---- 名詞的型別 ----
 
-/** `optional`：可以不給（D498 (1)）。`onlyIf`：同一筆的 `field`（沒有 `title` 時是 `key`）是這幾個值時才有，而且必填（D509）。 */
-export type NounField = Readonly<{ id: string; key: string; title?: string; type: string; optional?: true; onlyIf?: Readonly<{ field: string; values: readonly string[] }> }>
+/** `optional`：可以不給（D498 (1)）。`onlyIf`：同一筆的 `field`（沒有 `title` 時是 `key`）是這幾個值時才有，而且必填（D509）。`loosen`：沿用的名詞裡在這裡放寬的欄位（11 §2）。 */
+export type NounField = Readonly<{ id: string; key: string; title?: string; type: string; optional?: true; loosen?: readonly string[]; onlyIf?: Readonly<{ field: string; values: readonly string[] }> }>
 export type NounEnumValue = Readonly<{ id: string; value: string; title?: string }>
 export type NounTypeLayout = Readonly<{
 	/** 型別的種類（`money`、`enum`、`list` 這些，資料裡的寫法）。 */
@@ -177,7 +177,12 @@ export type NounTypeLayout = Readonly<{
 	values: readonly NounEnumValue[]
 	/** 可以不給（D498 (1)）。 */
 	optional?: true
+	/** 整個型別由另一個名詞（`noun` 是 ID）放寬而來，和放寬的欄位（11 §2）；這時沒有自己的欄位。 */
+	loosened?: Readonly<{ noun: string; fields: readonly string[] }>
 }>
+
+/** key 檢視的 `loosen`：找不到的欄位是 ID 的陣列。 */
+const loosenOf = (value: unknown): readonly string[] => Array.isArray(value) ? value.map(item => Array.isArray(item) ? item.join('.') : transportValueText(item)) : []
 
 /**
  * 一個欄位的型別寫成一行字：種類，加上幣別或單位，加上範圍（`[0, 100]`、`≥ 1`）。ref（D467）加上指到的 list 名詞：`listKey` 是它的 key，
@@ -208,6 +213,7 @@ export function scalarTypeText(type: unknown, listKey?: string, nounName?: (id: 
  * 由名詞產生的 JSON Schema（讀取的 `noun.jsonSchema`）：ref 欄位從它的 `x-bedrock-ref` 拿到指到的 list 名詞的 key（D467），沒有時寫 ID。`nounName` 見 {@link scalarTypeText}。
  */
 export function nounTypeLayout(type: unknown, jsonSchema?: unknown, nounName?: (id: string) => string | undefined): NounTypeLayout | undefined {
+	if (isJson(type) && typeof type.noun === 'string') return { kind: '', settings: [], fields: [], values: [], loosened: { noun: type.noun, fields: loosenOf(type.loosen) } }
 	if (!isJson(type) || typeof type.type !== 'string') return undefined
 	const settings = Object.entries(type).filter(([name]) => !['type', 'fields', 'values', 'unit', 'optional'].includes(name)).map(([name, value]) => ({ name, value: transportValueText(value) }))
 	if (isJson(type.unit)) settings.push({ name: 'unit', value: Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·') })
@@ -218,7 +224,7 @@ export function nounTypeLayout(type: unknown, jsonSchema?: unknown, nounName?: (
 		// 沿用的名詞可以不給時欄位也可以不給：型別裡看不出來，看由名詞產生的 JSON Schema 有沒有要求它。
 		const condition = isJson(field.type) ? onlyIfOf(field.type.onlyIf, record.fields as readonly unknown[]) : undefined
 		const borrowed = !condition && isJson(field.type) && field.type.type === undefined && schemaRequires(jsonSchema, path) === false
-		const shown = { id, key: path.join('.'), ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type, refListKey(jsonSchema, path), nounName), ...(borrowed || (isJson(field.type) && field.type.optional === true) ? { optional: true as const } : {}), ...(condition ? { onlyIf: condition } : {}) }
+		const shown = { id, key: path.join('.'), ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type, refListKey(jsonSchema, path), nounName), ...(borrowed || (isJson(field.type) && field.type.optional === true) ? { optional: true as const } : {}), ...(isJson(field.type) && field.type.loosen !== undefined ? { loosen: loosenOf(field.type.loosen) } : {}), ...(condition ? { onlyIf: condition } : {}) }
 		return [shown, ...(isJson(field.type) && (field.type.type === 'record' || field.type.type === 'list') ? fieldsOf(field.type, path, `${id}.`) : [])]
 	})
 	const fields = fieldsOf(type, [], '')
