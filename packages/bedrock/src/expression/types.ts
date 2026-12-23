@@ -28,7 +28,16 @@ export interface ExpressionNumericRefinement extends ScalarRange {
  * - `money`：帶幣別的金額，最多 `scale` 位小數；不同幣別不能相加、比較。幣別不是單位，`unit` 另外計算。
  * - `enum`：`values` 是不重複、不空的一行字串（API 實際送的傳輸值，例如 `IN_PROGRESS`）。
  */
-export type ExpressionScalarType = ExpressionGivenType & ExpressionOptional
+export type ExpressionScalarType = ExpressionGivenType & ExpressionOptional & ExpressionWithin
+
+/**
+ * 內部用，形狀檢查不收：`record` 展開之後（lowering.ts）一個欄位有沒有值受外層的 `record` 限制。`within` 是外層「有沒有給」的那個 boolean（同一層的名詞，或同一個
+ * list 的欄位）：它是 false 時這個欄位一定沒有值（這個欄位自己是 boolean 而且一定有值時是 false）。`tied` 是必填的欄位：外層有給時一定有值。
+ */
+export interface ExpressionWithin {
+	within?: string
+	tied?: true
+}
 
 /**
  * 名詞、list 的欄位和公式的型別可以加 `optional`（D498 (1)）：可以沒有值。沒有值和 `false`、`"0"`、空的文字、空的集合都不同；直接拿來算是求不出值
@@ -114,8 +123,16 @@ export interface ExpressionRefType extends ExpressionOptional {
 	list: string
 }
 
-/** list 的欄位的型別：純量，或 ref。 */
-export type ExpressionFieldType = ExpressionScalarType | ExpressionRefType
+/**
+ * 一筆有欄位的資料（D498 (3)）：`fields` 以欄位的 key 識別，沒有列的欄位不能出現。欄位可以是另一筆 `record`；ref 只能出現在 list 的一筆裡面。
+ */
+export interface ExpressionRecordType extends ExpressionOptional {
+	type: 'record'
+	fields: Readonly<Record<string, ExpressionFieldType>>
+}
+
+/** list 和 `record` 的欄位的型別：純量、ref，或 `record`。 */
+export type ExpressionFieldType = ExpressionScalarType | ExpressionRefType | ExpressionRecordType
 
 /**
  * 明細這種 record 的 list：`fields` 以欄位的 key 識別（key 是小寫開頭的 camelCase）；`identity` 是識別欄位的 key（D467 (2)），欄位的型別是
@@ -128,9 +145,10 @@ export interface ExpressionListType {
 	identity?: string
 }
 
-/** 名詞的型別：純量，或 list。 */
+/** 名詞的型別：純量、`record`，或 list。 */
 export type ExpressionValueType
 	= | ExpressionScalarType
+		| ExpressionRecordType
 		| ExpressionListType
 
 export interface ExpressionNoun {
@@ -163,12 +181,20 @@ export type ExpressionNode
 	= | { literal: ExpressionLiteral }
 		/** 沒有值（D498 (1)）：`if` 的一支、`followUp` 或 `optional` 的公式的值。拿來比較或計算是型別錯誤，問有沒有用 `isPresent`。 */
 		| { absent: true }
-		| { noun: string, run?: ExpressionRun }
-		| { formula: string, run?: ExpressionRun }
+		/** `follow` 讀 `record` 名詞、公式裡面的欄位（D498 (3)），例如 `{ noun: "response", follow: ["status"] }`；經過的 `record` 沒有值時求不出值。 */
+		| { noun: string, run?: ExpressionRun, follow?: readonly string[] }
+		| { formula: string, run?: ExpressionRun, follow?: readonly string[] }
+		/** 組一筆 `record`（D498 (3)）：欄位的 key → 值；可以不給的欄位省略就是沒有值。 */
+		| { record: Readonly<Record<string, ExpressionNode>> }
+		/**
+		 * 內部用，形狀檢查不收：`record` 展開之後的求值順序（lowering.ts）。依序：`given` 的每一個條件要成立，否則是讀到沒有的值（`absent` 是哪一個）；`formulas`
+		 * 每一個都要求得出值；最後是 `arg` 的值，`required` 時一定要有值。
+		 */
+		| { op: 'checked', given?: readonly { readonly when: ExpressionPredicate, readonly absent?: ExpressionAbsentSource }[], formulas?: readonly string[], run?: ExpressionRun, required?: true, arg: ExpressionNode }
 		/**
 		 * 只能出現在對 list 逐筆求值的地方（`sum` 的 `of`、`where`，`count` 的 `where`，`forall`、`exists` 的 `holds`，`unionOver`、
 		 * `intersectOver` 的 `of`）：目前這一筆的欄位。`follow` 沿 ref 讀對方那一筆的欄位（D467 (3)）：`field` 和 `follow` 除了最後一個
-		 * 都要是 ref 欄位，例如 `{ field: "view", follow: ["app", "designSystem"] }` 是 `w.view.app.designSystem`。
+		 * 都要是 ref 欄位或 `record` 欄位，例如 `{ field: "view", follow: ["app", "designSystem"] }` 是 `w.view.app.designSystem`。
 		 */
 		| { field: string, follow?: readonly string[] }
 		| { op: 'add' | 'sub', args: readonly [ExpressionNode, ExpressionNode] }
@@ -213,7 +239,7 @@ export type ExpressionPredicate
 		| { predicate: string, run?: ExpressionRun }
 
 export interface ExpressionFormula {
-	type: ExpressionScalarType
+	type: ExpressionScalarType | ExpressionRecordType
 	expression: ExpressionNode
 	description?: string
 }

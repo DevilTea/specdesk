@@ -204,7 +204,7 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 		return { valid: false, diagnostics: read.diagnostics }
 	const value = read.data as ExpressionValueType
 	if (value.type !== 'list') {
-		const schema = scalarSchema(value, limits.maxDigits)
+		const schema = scalarSchema(value as ExpressionScalarType, limits.maxDigits)
 		// `optional` 的名詞沒有值時是 null（D498 (1)）。
 		return { valid: true, schema: freeze(value.optional ? { anyOf: [schema, { type: 'null' }] } : schema) }
 	}
@@ -214,7 +214,7 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 	for (const key of keys) {
 		const field = value.fields[key]!
 		if (field.type !== 'ref') {
-			properties[key] = scalarSchema(field, limits.maxDigits)
+			properties[key] = scalarSchema(field as ExpressionScalarType, limits.maxDigits)
 			continue
 		}
 		// ref（D467 (2)）：值是對方識別欄位的值，對方識別欄位的型別由呼叫端給（`refs`，key 是 list 的名稱）。

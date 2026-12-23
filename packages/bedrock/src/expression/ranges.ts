@@ -8,6 +8,7 @@ import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, E
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
 import { followSteps, listType } from './lists'
 import { matchesPattern, spend } from './pattern'
+import { notLowered } from './records'
 import { compareText, foldText, textLength } from './text'
 import { isNumericType, numericBound, numericLiteral } from './time'
 
@@ -305,6 +306,8 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		// 型別檢查保證是集合，剩下的只有 `if`、`coalesce`、集合的運算和逐筆的聯集、交集。
 		if ('absent' in node)
 			return []
+		if ('op' in node && node.op === 'checked')
+			return universe(node.arg, list)
 		const { op } = node as { op: string }
 		const parts = op === 'if'
 			? [(node as { then: ExpressionNode }).then, (node as { else: ExpressionNode }).else]
@@ -344,7 +347,20 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			return { range: typeRange(type), mayFail: optional.slice(0, -1)
 				.includes(true), mayBeAbsent: optional.at(-1)! }
 		}
+		if ('record' in node)
+			return notLowered()
 		switch (node.op) {
+			case 'checked': {
+				const given = (node.given ?? []).map(item => analyzePredicate(item.when, list))
+				const arg = analyzeNode(node.arg, list)
+				const { mayBeAbsent, mayBePresent } = presence(arg)
+				return {
+					range: arg.range,
+					mayFail: given.some(item => item.mayFail || item.range.mayBeFalse) || (node.formulas ?? []).some(name => formulas.get(name)!.mayFail) || arg.mayFail || (node.required === true && mayBeAbsent),
+					mayBeAbsent: mayBeAbsent && node.required !== true,
+					mayBePresent,
+				}
+			}
 			case 'add':
 			case 'sub': {
 				const { ranges: [a, b], mayFail } = numbers(node.args, list) as { ranges: [NumberRange, NumberRange], mayFail: boolean }

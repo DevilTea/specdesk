@@ -9,9 +9,11 @@ import type { ExpressionClaim } from './proof'
 import type { ExpressionDefinition, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
 import { followSteps, listType } from './lists'
+import { notLowered } from './records'
 
 const COPY = '#given'
 const FRESH = '#given.'
+const copied = (name: string): string => `${name}${COPY}`
 
 /** 定義裡的名稱：複本換回原本的。 */
 export function originalName(name: string): string {
@@ -25,7 +27,7 @@ export function originalInputs(inputs: ExpressionInputs): ExpressionInputs {
 }
 
 function required(type: DeepReadonly<ExpressionScalarType>): ExpressionScalarType {
-	const { optional: _optional, ...rest } = type
+	const { optional: _optional, within: _within, tied: _tied, ...rest } = type
 	return rest as ExpressionScalarType
 }
 
@@ -55,8 +57,11 @@ export interface OwnReads {
 	readonly claim: ExpressionClaim
 }
 
-/** 把帶 `own` 的主張換成改寫出來的定義上的同一個主張。`claim` 已經讀過、指得到定義。 */
-export function ownReads(compiled: CompiledExpression, claim: { readonly kind: 'given', readonly formula?: string, readonly predicate?: string, readonly property?: string, readonly assume?: string }): OwnReads {
+/**
+ * 把帶 `own` 的主張換成改寫出來的定義上的同一個主張。`claim` 已經讀過、指得到定義。`selves` 是也算它自己的公式：一筆 `record` 展開成好幾個公式（lowering.ts），它們之間的
+ * 引用不換成複本。
+ */
+export function ownReads(compiled: CompiledExpression, selves: readonly string[], claim: { readonly kind: 'given', readonly formula?: string, readonly predicate?: string, readonly property?: string, readonly assume?: string }): OwnReads {
 	const definition = compiled.definition as ExpressionDefinition
 	const nouns: Record<string, ExpressionDefinition['nouns'][string]> = { ...definition.nouns }
 	let count = 0
@@ -73,12 +78,16 @@ export function ownReads(compiled: CompiledExpression, claim: { readonly kind: '
 		if ('noun' in node)
 			return definition.nouns[node.noun]!.type as ExpressionScalarType
 		if ('formula' in node)
-			return definition.formulas![node.formula]!.type
+			return definition.formulas![node.formula]!.type as ExpressionScalarType
 		if ('field' in node)
 			return (followSteps(definition, list!, node.field, node.follow) as { type: ExpressionScalarType }).type
 		if ('absent' in node)
 			return undefined
+		if ('record' in node)
+			return notLowered()
 		switch (node.op) {
+			case 'checked':
+				return typeOf(node.arg, list)
 			case 'if':
 				return typeOf(node.then, list) ?? typeOf(node.else, list)
 			case 'coalesce':
@@ -134,8 +143,20 @@ export function ownReads(compiled: CompiledExpression, claim: { readonly kind: '
 			const condition = 'field' in value ? reachable(value, list!) : undefined
 			return condition ? { op: 'if', condition, then: given, else: fresh(type) } : given
 		}
+		if ('record' in value)
+			return notLowered()
 		const inner = (item: ExpressionNode, type?: DeepReadonly<ExpressionScalarType>): ExpressionNode => node(item, list, true, type)
 		switch (value.op) {
+			case 'checked': {
+				// 條件不成立時是讀到沒有的值：複本裡換成任意的值。
+				const type = typeOf(value.arg, list) ?? expected
+				const arg = node(value.arg, list, operand || value.required === true, type)
+				const { given, required: _required, ...rest } = value
+				const checked: ExpressionNode = { ...rest, ...(value.formulas ? { formulas: value.formulas.map(copied) } : {}), arg }
+				if (!given || !type)
+					return checked
+				return { op: 'if', condition: { op: 'all', args: given.map(item => predicate(item.when, list)) }, then: checked, else: fresh(type) }
+			}
 			case 'if': {
 				const type = expected ?? typeOf(value, list)
 				return { ...value, condition: predicate(value.condition, list), then: node(value.then, list, operand, type), else: node(value.else, list, operand, type) }
@@ -190,6 +211,7 @@ export function ownReads(compiled: CompiledExpression, claim: { readonly kind: '
 		}
 	}
 
+	const own = new Set([...selves, ...(claim.formula === undefined ? [] : [claim.formula])])
 	/** 被問的定義自己：只把引用換成複本。 */
 	const redirected = <T>(value: T): T => {
 		if (Array.isArray(value))
@@ -198,19 +220,19 @@ export function ownReads(compiled: CompiledExpression, claim: { readonly kind: '
 			return value
 		const reference = value as { formula?: unknown, predicate?: unknown }
 		if (typeof reference.formula === 'string')
-			return { ...value, formula: `${reference.formula}${COPY}` }
+			return own.has(reference.formula) ? value : { ...value, formula: `${reference.formula}${COPY}` }
 		if (typeof reference.predicate === 'string')
 			return { ...value, predicate: `${reference.predicate}${COPY}` }
 		return 'literal' in value
 			? value
 			: Object.fromEntries(Object.entries(value)
-				.map(([key, item]) => [key, redirected(item)])) as T
+				.map(([key, item]) => [key, key === 'formulas' ? (item as readonly string[]).map(name => own.has(name) ? name : copied(name)) : redirected(item)])) as T
 	}
 	const formulas: Record<string, ExpressionFormula> = { ...definition.formulas }
 	const predicates: Record<string, ExpressionPredicateDefinition> = { ...definition.predicates }
 	for (const [name, formula] of Object.entries(definition.formulas ?? {})) {
 		// 不是 `optional` 的公式一定要有值。
-		formulas[`${name}${COPY}`] = { type: formula.type, expression: node(formula.expression, undefined, !formula.type.optional, formula.type) }
+		formulas[`${name}${COPY}`] = { type: formula.type, expression: node(formula.expression, undefined, !formula.type.optional, formula.type as ExpressionScalarType) }
 	}
 	for (const [name, item] of Object.entries(definition.predicates ?? {}))
 		predicates[`${name}${COPY}`] = { predicate: predicate(item.predicate, undefined) }
@@ -218,7 +240,7 @@ export function ownReads(compiled: CompiledExpression, claim: { readonly kind: '
 	if (claim.property !== undefined)
 		properties[claim.property] = redirected(definition.properties![claim.property]!)
 	else if (claim.formula !== undefined)
-		formulas[claim.formula] = { ...definition.formulas![claim.formula]!, expression: redirected(definition.formulas![claim.formula]!.expression) }
+		own.forEach((name) => { formulas[name] = { ...definition.formulas![name]!, expression: redirected(definition.formulas![name]!.expression) } })
 	else
 		predicates[claim.predicate!] = { predicate: redirected(definition.predicates![claim.predicate!]!.predicate) }
 	const derived = compileExpression({ nouns, formulas, predicates, ...(claim.property === undefined ? {} : { properties }) }, compiled.limits, true)

@@ -35,7 +35,7 @@ import { numericBound, shownNumber, timeOf } from './time'
  * - `defined`：這個公式或 Predicate 的求值不會因為除以 0、讀到沒有的值或超出宣告的範圍而失敗。
  * - `given`：這個公式、Predicate 或性質（前提、`followUp` 和 `holds`）的求值不會讀到沒有的值（D498 (1)）。證明證的是更強的「求值不會失敗」；因為別的
  *   原因失敗時證不出來，由抽樣找。`own` 是只問它自己直接讀到的：它引用的公式和 Predicate 讀到沒有的值時當成有值（own-reads.ts）；不寫時停在求值先
- *   遇到的那一個，可能在引用的定義裡。
+ *   遇到的那一個，可能在引用的定義裡。內部用：`own` 是公式的名稱時，那幾個公式也算它自己的。
  * - `property`：定義裡的這個性質成立（D361）：前提成立、第二組輸入在名詞的範圍裡、`holds` 求得出值時，`holds` 一定成立。
  *   前提寫在性質裡，不另外給 `assume`。
  * - `vacuous`：這個性質沒有任何輸入走得到 `holds`（前提不成立、第二組輸入超出範圍或求值失敗）。「反例」是一組走得到的
@@ -47,7 +47,7 @@ export type ExpressionClaim
 		| { readonly kind: 'range', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly formula: string, readonly assume?: string }
 		| { readonly kind: 'defined', readonly predicate: string, readonly assume?: string }
-		| { readonly kind: 'given', readonly formula: string, readonly assume?: string, readonly own?: boolean }
+		| { readonly kind: 'given', readonly formula: string, readonly assume?: string, readonly own?: boolean | readonly string[] }
 		| { readonly kind: 'given', readonly predicate: string, readonly assume?: string, readonly own?: boolean }
 		| { readonly kind: 'given', readonly property: string, readonly own?: boolean }
 		| { readonly kind: 'property' | 'vacuous', readonly property: string }
@@ -217,7 +217,7 @@ export function askedOwn(handle: ValidatedExpressionDefinition, claim: Expressio
 	if (!compiled || typeof claim !== 'object' || claim === null || claim.kind !== 'given' || !claim.own)
 		return undefined
 	const target = readClaim(compiled, claim)
-	return 'code' in target ? undefined : ownReads(compiled, { ...target, kind: 'given' })
+	return 'code' in target ? undefined : ownReads(compiled, Array.isArray(claim.own) ? claim.own as readonly string[] : [], { ...target, kind: 'given' })
 }
 
 export function readProofLimits(options: Partial<ExpressionProofLimits> | undefined): ExpressionProofLimits {
