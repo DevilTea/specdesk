@@ -219,26 +219,28 @@ export type ExpressionNode
 		 * 只能出現在對 list 逐筆求值的地方（`sum` 的 `of`、`where`，`count` 的 `where`，`forall`、`exists` 的 `holds`，`unionOver`、
 		 * `intersectOver` 的 `of`）：目前這一筆的欄位。`follow` 沿 ref 讀對方那一筆的欄位（D467 (3)）：`field` 和 `follow` 除了最後一個
 		 * 都要是 ref 欄位或 `record` 欄位，例如 `{ field: "view", follow: ["app", "designSystem"] }` 是 `w.view.app.designSystem`。
+		 * `of` 是哪一筆的代號（逐筆運算的 `as`）：外面還有別的一筆時一定要寫，只有一筆時可以省略。
 		 */
-		| { field: string, follow?: readonly string[] }
+		| { field: string, of?: string, follow?: readonly string[] }
 		| { op: 'add' | 'sub', args: readonly [ExpressionNode, ExpressionNode] }
 		| { op: 'mul' | 'div', args: readonly [ExpressionNode, ExpressionNode], scale?: number, rounding?: ExpressionRoundingMode }
 		| { op: 'round', arg: ExpressionNode, scale: number, rounding: ExpressionRoundingMode }
 		| { op: 'min' | 'max', args: readonly ExpressionNode[] }
 		| { op: 'if', condition: ExpressionPredicate, then: ExpressionNode, else: ExpressionNode }
-		| { op: 'sum', list: ExpressionListSource, of: ExpressionNode, where?: ExpressionPredicate }
+		/** `as` 替這一筆取代號，裡面的 `{ field, of }` 用它說讀哪一筆；逐筆的運算可以放在另一個的裡面（D487 (2) 的擴充）。 */
+		| { op: 'sum', list: ExpressionListSource, as?: string, of: ExpressionNode, where?: ExpressionPredicate }
 		/** 集合的聯集、交集、差集（D466）。 */
 		| { op: 'union' | 'intersect' | 'difference', args: readonly [ExpressionNode, ExpressionNode] }
 		/** 集合裡有幾個值（D466），結果是 integer。 */
 		| { op: 'count', arg: ExpressionNode }
 		/** list 裡 `where` 成立的筆數（D467 (3)），沒有 `where` 是全部的筆數；結果是 integer。 */
-		| { op: 'count', list: ExpressionListSource, where?: ExpressionPredicate }
+		| { op: 'count', list: ExpressionListSource, as?: string, where?: ExpressionPredicate }
 		/** 第一個有值的（D498 (1)）；前面有值時後面的不求值，全部沒有值時沒有值。 */
 		| { op: 'coalesce', args: readonly ExpressionNode[] }
 		/** 不分大小寫的寫法（D497）：兩邊都換過再比，就是不分大小寫的比較。 */
 		| { op: 'foldCase', arg: ExpressionNode, letters: ExpressionFoldLetters }
 		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
-		| { op: 'unionOver' | 'intersectOver', list: ExpressionListSource, of: ExpressionNode }
+		| { op: 'unionOver' | 'intersectOver', list: ExpressionListSource, as?: string, of: ExpressionNode }
 
 export type ExpressionComparisonOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'
 
@@ -259,7 +261,7 @@ export type ExpressionPredicate
 		/** 集合是空的（D466）。 */
 		| { op: 'isEmpty', args: readonly [ExpressionNode] }
 		/** list 的每一筆都（`forall`）或至少一筆（`exists`）讓 `holds` 成立（D467 (3)）；空的 list 時 `forall` 成立、`exists` 不成立。 */
-		| { op: 'forall' | 'exists', list: ExpressionListSource, holds: ExpressionPredicate }
+		| { op: 'forall' | 'exists', list: ExpressionListSource, as?: string, holds: ExpressionPredicate }
 		| { predicate: string, run?: ExpressionRun }
 
 export interface ExpressionFormula {
@@ -276,6 +278,8 @@ export interface ExpressionPredicateDefinition {
 /** `followUp` 裡 list 名詞的寫法：每一筆明細照 `set` 改欄位（運算式讀的是來源那一筆的欄位），沒列的欄位照抄（D361）。 */
 export interface ExpressionListMap {
 	op: 'map'
+	/** 來源那一筆的代號：`set` 裡有逐筆的運算時用。 */
+	as?: string
 	set: Readonly<Record<string, ExpressionNode>>
 }
 
@@ -315,6 +319,8 @@ export type ExpressionDiagnosticCode
 		| 'UNKNOWN_PREDICATE'
 		| 'UNKNOWN_FIELD'
 		| 'FIELD_OUTSIDE_LIST'
+		/** `of` 不是外面任何一筆的代號，或外面不只一筆卻沒有寫 `of`。 */
+		| 'UNKNOWN_ITEM'
 		| 'NESTED_SUM'
 		| 'REFERENCE_CYCLE'
 		| 'TYPE_MISMATCH'

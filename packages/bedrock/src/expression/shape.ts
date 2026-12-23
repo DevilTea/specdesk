@@ -459,11 +459,34 @@ function listSource(value: unknown, path: SourcePath, context: Context): boolean
 		|| fail(context, 'SHAPE_INVALID', path, 'Expected the name of a list noun, or { noun: <record noun>, follow: [<field>, ...] } for a list inside a record')
 }
 
-function node(value: unknown, path: SourcePath, context: Context, depth: number, inSum: boolean): boolean {
+/** 逐筆求值的地方，外到內每一筆的代號；沒有取代號的是 undefined。空的是不在逐筆求值的地方。 */
+type Items = readonly (string | undefined)[]
+
+/** 逐筆運算的 `as` 加進外面的那幾筆；代號寫錯或和外面的重複時回報、回傳 undefined。 */
+function entered(value: Data, path: SourcePath, context: Context, items: Items): Items | undefined {
+	const name = value.as
+	if (name === undefined)
+		return [...items, undefined]
+	if (typeof name !== 'string' || !NAME.test(name))
+		return void fail(context, 'NAME_INVALID', [...path, 'as'], 'as is a camelCase identifier')
+	if (items.includes(name))
+		return void fail(context, 'NAME_INVALID', [...path, 'as'], `${name} is already the name of an item outside this one; give each item its own name`)
+	return [...items, name]
+}
+
+/** `{ field, of }` 讀哪一筆：`of` 要是外面某一筆的代號；外面不只一筆時不能省略。 */
+function readsItem(value: Data, path: SourcePath, context: Context, items: Items): boolean {
+	const names = items.filter(item => item !== undefined)
+	if (value.of !== undefined)
+		return (typeof value.of === 'string' && names.includes(value.of)) || fail(context, 'UNKNOWN_ITEM', [...path, 'of'], `of names no item here; ${names.length === 0 ? 'name the item with as on the operator that reads the list' : `the items are ${names.join(', ')}`}`)
+	return items.length === 1 || fail(context, 'UNKNOWN_ITEM', path, 'More than one item is in reach here; name each with as on its operator, and say which one this field belongs to with of')
+}
+
+function node(value: unknown, path: SourcePath, context: Context, depth: number, items: Items): boolean {
 	enter(context, depth)
 	if (!record(value))
 		return fail(context, 'SHAPE_INVALID', path, 'Expected an expression')
-	const child = (item: unknown, key: string | number, ...rest: (string | number)[]): boolean => node(item, [...path, key, ...rest], context, depth + 1, inSum)
+	const child = (item: unknown, key: string | number, ...rest: (string | number)[]): boolean => node(item, [...path, key, ...rest], context, depth + 1, items)
 	if (Object.hasOwn(value, 'absent'))
 		return (keys(value, ['absent'], []) && value.absent === true) || fail(context, 'SHAPE_INVALID', path, 'Expected { absent: true }')
 	if (Object.hasOwn(value, 'literal'))
@@ -471,14 +494,16 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	for (const reference of ['noun', 'formula', 'field'] as const) {
 		if (!Object.hasOwn(value, reference))
 			continue
-		if (!keys(value, [reference], reference === 'field' ? ['follow'] : ['run', 'follow']) || typeof value[reference] !== 'string')
+		if (!keys(value, [reference], reference === 'field' ? ['of', 'follow'] : ['run', 'follow']) || typeof value[reference] !== 'string')
 			return fail(context, 'SHAPE_INVALID', path, `Expected { ${reference}: <name> }`)
 		if (!run(value, path, context))
 			return false
 		// `follow` 沿 ref 讀對方的欄位（D467 (3)），或讀 `record` 裡面的欄位（D498 (3)）：至少一個欄位的 key。
 		if (value.follow !== undefined && (!Array.isArray(value.follow) || value.follow.length === 0 || !value.follow.every(item => typeof item === 'string' && NAME.test(item))))
 			return fail(context, 'SHAPE_INVALID', [...path, 'follow'], 'Expected follow: a list of at least one field key')
-		return reference !== 'field' || inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum, count, forall, exists, unionOver and intersectOver')
+		if (reference !== 'field')
+			return true
+		return items.length === 0 ? fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum, count, forall, exists, unionOver and intersectOver') : readsItem(value, path, context, items)
 	}
 	// 組一筆 `record`（D498 (3)）；哪些欄位可以省略看它放到哪裡，由 `defineExpression` 檢查。
 	if (Object.hasOwn(value, 'record')) {
@@ -516,7 +541,7 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 			break
 		case 'if':
 			if (keys(value, ['op', 'condition', 'then', 'else'], []))
-				return every([predicate(value.condition, [...path, 'condition'], context, depth + 1, inSum), child(value.then, 'then'), child(value.else, 'else')])
+				return every([predicate(value.condition, [...path, 'condition'], context, depth + 1, items), child(value.then, 'then'), child(value.else, 'else')])
 			break
 		case 'foldCase':
 			if (keys(value, ['op', 'arg', 'letters'], []) && (value.letters === 'ascii' || value.letters === 'unicode'))
@@ -531,34 +556,31 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 		case 'count':
 			if (keys(value, ['op', 'arg'], []))
 				return child(value.arg, 'arg')
-			// list 的筆數（D467 (3)）：和 `sum` 一樣逐筆求 `where`，不能巢狀（D487 (2)）。
-			if (keys(value, ['op', 'list'], ['where'])) {
-				if (!listSource(value.list, [...path, 'list'], context))
+			// list 的筆數（D467 (3)）：和 `sum` 一樣逐筆求 `where`。
+			if (keys(value, ['op', 'list'], ['as', 'where'])) {
+				const inner = entered(value, path, context, items)
+				if (!listSource(value.list, [...path, 'list'], context) || !inner)
 					return false
-				if (inSum)
-					return nested(context, path)
-				return value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, true)
+				return value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, inner)
 			}
 			break
 		case 'unionOver':
 		case 'intersectOver':
-			if (keys(value, ['op', 'list', 'of'], [])) {
-				if (!listSource(value.list, [...path, 'list'], context))
+			if (keys(value, ['op', 'list', 'of'], ['as'])) {
+				const inner = entered(value, path, context, items)
+				if (!listSource(value.list, [...path, 'list'], context) || !inner)
 					return false
-				if (inSum)
-					return nested(context, path)
-				return node(value.of, [...path, 'of'], context, depth + 1, true)
+				return node(value.of, [...path, 'of'], context, depth + 1, inner)
 			}
 			break
 		case 'sum':
-			if (keys(value, ['op', 'list', 'of'], ['where'])) {
-				if (!listSource(value.list, [...path, 'list'], context))
+			if (keys(value, ['op', 'list', 'of'], ['as', 'where'])) {
+				const inner = entered(value, path, context, items)
+				if (!listSource(value.list, [...path, 'list'], context) || !inner)
 					return false
-				if (inSum)
-					return fail(context, 'NESTED_SUM', path, 'sum cannot be nested inside another sum')
 				return every([
-					value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, true),
-					node(value.of, [...path, 'of'], context, depth + 1, true),
+					value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, inner),
+					node(value.of, [...path, 'of'], context, depth + 1, inner),
 				])
 			}
 			break
@@ -566,22 +588,17 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed expression')
 }
 
-/** 逐筆求值的運算放在另一個逐筆求值的地方（D487 (2)：這一步量詞不巢狀）。 */
-function nested(context: Context, path: SourcePath): false {
-	return fail(context, 'NESTED_SUM', path, 'sum, count, forall, exists, unionOver and intersectOver cannot be nested inside one another (D487)')
-}
-
-function predicate(value: unknown, path: SourcePath, context: Context, depth: number, inSum: boolean): boolean {
+function predicate(value: unknown, path: SourcePath, context: Context, depth: number, items: Items): boolean {
 	enter(context, depth)
 	if (!record(value))
 		return fail(context, 'SHAPE_INVALID', path, 'Expected a predicate')
-	const expression = (item: unknown, ...rest: (string | number)[]): boolean => node(item, [...path, ...rest], context, depth + 1, inSum)
+	const expression = (item: unknown, ...rest: (string | number)[]): boolean => node(item, [...path, ...rest], context, depth + 1, items)
 	if (Object.hasOwn(value, 'predicate')) {
 		if (!keys(value, ['predicate'], ['run']) || typeof value.predicate !== 'string')
 			return fail(context, 'SHAPE_INVALID', path, 'Expected { predicate: <name> }')
 		if (!run(value, path, context))
 			return false
-		return !inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'A named predicate cannot be used inside sum, count, forall, exists, unionOver or intersectOver')
+		return items.length === 0 || fail(context, 'FIELD_OUTSIDE_LIST', path, 'A named predicate cannot be used inside sum, count, forall, exists, unionOver or intersectOver')
 	}
 	const op = value.op
 	if (typeof op === 'string' && (COMPARISONS.has(op) || op === 'contains' || op === 'subset') && pair(value))
@@ -589,20 +606,19 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 	if (op === 'in' && pair(value) && Array.isArray(value.args[1]) && value.args[1].length > 0)
 		return every([expression(value.args[0], 'args', 0), ...(value.args[1] as unknown[]).map((option, index) => expression(option, 'args', 1, index))])
 	if ((op === 'all' || op === 'any') && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length > 0)
-		return every(value.args.map((arg, index) => predicate(arg, [...path, 'args', index], context, depth + 1, inSum)))
+		return every(value.args.map((arg, index) => predicate(arg, [...path, 'args', index], context, depth + 1, items)))
 	if (op === 'not' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
-		return predicate(value.args[0], [...path, 'args', 0], context, depth + 1, inSum)
+		return predicate(value.args[0], [...path, 'args', 0], context, depth + 1, items)
 	if (op === 'matches' && keys(value, ['op', 'args', 'pattern'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return every([pattern(value.pattern, [...path, 'pattern'], context), expression(value.args[0], 'args', 0)])
 	if ((op === 'isEmpty' || op === 'isPresent') && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return expression(value.args[0], 'args', 0)
-	// 量詞（D467 (3)）：對 list 的每一筆求 `holds`，不能巢狀（D487 (2)）。
-	if ((op === 'forall' || op === 'exists') && keys(value, ['op', 'list', 'holds'], [])) {
-		if (!listSource(value.list, [...path, 'list'], context))
+	// 量詞（D467 (3)）：對 list 的每一筆求 `holds`。
+	if ((op === 'forall' || op === 'exists') && keys(value, ['op', 'list', 'holds'], ['as'])) {
+		const inner = entered(value, path, context, items)
+		if (!listSource(value.list, [...path, 'list'], context) || !inner)
 			return false
-		if (inSum)
-			return nested(context, path)
-		return predicate(value.holds, [...path, 'holds'], context, depth + 1, true)
+		return predicate(value.holds, [...path, 'holds'], context, depth + 1, inner)
 	}
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed predicate')
 }
@@ -615,25 +631,29 @@ function described(value: unknown, required: readonly string[]): value is Data {
 function property(value: unknown, path: SourcePath, context: Context): boolean {
 	if (!record(value) || !keys(value, ['holds'], ['assume', 'followUp', 'description']) || (value.description !== undefined && typeof value.description !== 'string') || (value.followUp !== undefined && !record(value.followUp)))
 		return fail(context, 'SHAPE_INVALID', path, 'Expected { holds, assume?, followUp?, description? }')
-	const results = [value.assume === undefined || predicate(value.assume, [...path, 'assume'], context, 1, false)]
+	const results = [value.assume === undefined || predicate(value.assume, [...path, 'assume'], context, 1, [])]
 	for (const [noun, entry] of Object.entries((value.followUp ?? {}) as Data)) {
 		const at = [...path, 'followUp', noun]
 		if (!record(entry) || entry.op !== 'map') {
-			results.push(node(entry, at, context, 1, false))
+			results.push(node(entry, at, context, 1, []))
 			continue
 		}
 		enter(context, 1)
-		if (!keys(entry, ['op', 'set'], []) || !record(entry.set) || Object.keys(entry.set).length === 0) {
+		const inner = entered(entry, at, context, [])
+		if (!keys(entry, ['op', 'set'], ['as']) || !record(entry.set) || Object.keys(entry.set).length === 0) {
 			results.push(fail(context, 'SHAPE_INVALID', at, 'Expected { op: "map", set: { <field>: <expression> } }'))
+		}
+		else if (!inner) {
+			results.push(false)
 		}
 		else {
 			results.push(...Object.entries(entry.set)
-				.map(([field, item]) => node(item, [...at, 'set', field], context, 2, true)))
+				.map(([field, item]) => node(item, [...at, 'set', field], context, 2, inner)))
 		}
 	}
 	context.run = value.followUp !== undefined
 	try {
-		results.push(predicate(value.holds, [...path, 'holds'], context, 1, false))
+		results.push(predicate(value.holds, [...path, 'holds'], context, 1, []))
 	}
 	finally {
 		context.run = false
@@ -660,12 +680,12 @@ function definition(value: unknown, context: Context): boolean {
 	}
 	for (const [name, formula] of Object.entries((value.formulas ?? {}) as Data)) {
 		ok = (described(formula, ['type', 'expression'])
-			? every([itemType(formula.type, ['formulas', name, 'type'], context), node(formula.expression, ['formulas', name, 'expression'], context, 1, false)])
+			? every([itemType(formula.type, ['formulas', name, 'type'], context), node(formula.expression, ['formulas', name, 'expression'], context, 1, [])])
 			: fail(context, 'SHAPE_INVALID', ['formulas', name], 'Expected { type, expression, description? }')) && ok
 	}
 	for (const [name, entry] of Object.entries((value.predicates ?? {}) as Data)) {
 		ok = (described(entry, ['predicate'])
-			? predicate(entry.predicate, ['predicates', name, 'predicate'], context, 1, false)
+			? predicate(entry.predicate, ['predicates', name, 'predicate'], context, 1, [])
 			: fail(context, 'SHAPE_INVALID', ['predicates', name], 'Expected { predicate, description? }')) && ok
 	}
 	// 性質不被引用，名稱自成一個名稱空間。
@@ -697,8 +717,8 @@ export function readShape(input: unknown, kind: ExpressionShapeKind, limits: Rea
 			: kind === 'type'
 				? valueType(data, [], context)
 				: kind === 'expression'
-					? node(data, [], context, 1, false)
-					: predicate(data, [], context, 1, false)
+					? node(data, [], context, 1, [])
+					: predicate(data, [], context, 1, [])
 		return valid ? { data } : { diagnostics: issues }
 	}
 	catch (error) {
