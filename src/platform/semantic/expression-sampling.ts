@@ -167,7 +167,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			})
 		}
 		else if (unsettled !== undefined && !findings.some(finding => finding.code === 'property.sampling_incomplete')) {
-			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: subject.element.path, message: `Whether this property ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'property', property: subject.id } })
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: subject.element.path, message: `Whether this property ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'defined', property: subject.id } })
 		}
 		return { id, claims: { property: verdict }, branches: [], findings, cost }
 	}
@@ -582,7 +582,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 				sampling: { claim: 'invariant', definition: predicate, inputs: read.inputs, minimal: read.minimal, found: read.found },
 			}]
 		: unsettled !== undefined && verdict.status !== 'incomplete'
-			? [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Whether the assume of this anchor ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'invariant', definition: predicate } }]
+			? [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Whether the assume of this anchor ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: predicate } }]
 			: []
 	if (verdict.status === 'counterexample') {
 		return [...missing, {

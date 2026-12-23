@@ -107,7 +107,7 @@ export type ClaimGate = Readonly<{
 	counts: Readonly<{ done: number; skipped: number }>
 }>
 
-/** 只算進驗證的主張有數量的上限；沒涵蓋的邊界的建議列、規格 mutation 不算（檔頭）。每一種都要列出來：漏了的話，超過上限時不會標沒有檢查。 */
+/** 只算進驗證的主張有數量的上限；沒涵蓋的邊界的建議列、規格 mutation 和重放（只求值一次）不算（檔頭）。每一種都要列出來：漏了的話，超過上限時不會標沒有檢查。 */
 const LIMITED: Readonly<Record<ClaimSubject['kind'], boolean>> = {
 	definition: true,
 	anchor: true,
@@ -118,6 +118,7 @@ const LIMITED: Readonly<Record<ClaimSubject['kind'], boolean>> = {
 	condition: false,
 	expressionMutants: false,
 	tableMutants: false,
+	replay: false,
 }
 
 export function claimGate(mode: 'wait' | 'now'): ClaimGate {

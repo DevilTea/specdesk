@@ -6,10 +6,12 @@ import { clearFocusedCache, validateResources } from '../src/platform/derived-in
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
+import { replayedOn } from '../src/platform/derived-index/new-contradictions'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
+import { claimGate } from '../src/platform/semantic/claim-plan'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
@@ -33,7 +35,7 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (9)（第三輪）讀到同一份 Lifecycle 好幾個 member 的狀態時，反例要在可達的快照裡；可達快照列不出來時不報反例（D355）。
 // (10)（第四輪）讀到的表沒有單一答案的輸入（缺口、互相矛盾）是求不出（D495 (1)）：確定的部分有反例照樣是已知矛盾；沒有反例、而前提碰得到那些輸入時是檢查沒有完成，
 //      不是證明成立，也不是前提永遠不成立。宣告成 infeasible 的組合不會發生；只有無關的 effect 讀到時不影響。
-// (6) merge 前比對時，base 的預算用完的位置用 base 的索引換成結果 ID；Impact 看 base 的操作觸發的 Lifecycle。
+// (6) merge 前比對時，base 超過上限而沒有檢查的位置上的矛盾也算，靠重放分新舊（D505）；Impact 看 base 的操作觸發的 Lifecycle。
 
 /** 有值時，決策表的分析當成超過方塊代數的預算、改用 solver 的結果（真的超過要上千列）。 */
 const solver = vi.hoisted((): { answer?: Readonly<{ gap: boolean; contradiction?: boolean }> } => ({}))
@@ -565,7 +567,7 @@ describe('merge and Impact (D483 (3), 21 §5)', () => {
 		expect(newKnownContradictions(after, before, { result, base })).toEqual([])
 	})
 
-	it('places a check the budget skipped on the base by the base index', async () => {
+	it('counts a contradiction where the base skipped the check: replaying it on the base tells whether it is new (D505)', async () => {
 		const { engine, ids } = await workspace([
 			operation('buy', [outcome('bought', 'success', { changes: ['tokenCount'] }), outcome('refused', 'failure', { source: 'environment' })]),
 			...pair('buy', 'bought', tier('gold')),
@@ -578,12 +580,11 @@ describe('merge and Impact (D483 (3), 21 §5)', () => {
 		const resultIndex = await indexOf(engine)
 		const result = (await validateDerivedIndex(resultIndex)).filter(item => item.code === 'effect.conflict')
 		expect(result.map(item => item.path)).toEqual(['/outcomes/1'])
-		// base 在 bought（base 的 /outcomes/0）預算用完：同一個結果的矛盾比不出是不是新的，只擋 G2。
+		// base 在 bought（base 的 /outcomes/0）超過上限、沒有檢查：比位置分不出新舊，留給重放；base 有同樣的矛盾，所以不是新的。
 		const skipped = (path: string): ValidationDiagnostic => ({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, node: op, target: ids['tmp:count']!, message: 'budget', sampling: { claim: 'effect', budgetExhausted: true } })
 		const indexes = { result: resultIndex, base: baseIndex }
-		expect(newKnownContradictions(result, [skipped('/outcomes/0')], indexes)).toEqual([])
-		// base 的 /outcomes/1 是 refused：不是同一個結果，矛盾照樣是新的。
-		expect(newKnownContradictions(result, [skipped('/outcomes/1')], indexes).map(item => item.path)).toEqual(['/outcomes/1'])
+		expect(newKnownContradictions(result, [skipped('/outcomes/0')], indexes).map(item => item.path)).toEqual(['/outcomes/1'])
+		expect(await replayedOn(baseIndex, resultIndex, result, claimGate('wait'))).toEqual(['before'])
 	})
 
 	it('lists the Rules when a Lifecycle a decision table column reads changes, like a Predicate reading the same state', async () => {
