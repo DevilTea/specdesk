@@ -464,7 +464,6 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			if (Object.hasOwn(read.data, 'expression')) Object.assign(data, { expression: (await decorateStateRefs({ expression: data.expression }, lifecycleModels(source))).expression })
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
-			data.type = nounTypeKeyView(read.data.type)
 			// 集合（D466）的值域要讀 `of` 指到的 enum 名詞，ref（D467）要讀 `list` 指到的 list 名詞（遞移：它的 ref 和集合也要解析得到），欄位沿用的名詞（`{ noun }`，D498 (3)）要讀那個名詞的型別：只多讀那幾個名詞
 			// （讀不懂或不存在時這個名詞當成沒有型別，和公式裡相同）。
 			const resources: WorldResource[] = [{ kind: 'noun', id, deleted: read.deleted, data: read.data }]
@@ -482,6 +481,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				resources.push({ kind: 'noun', id: target, deleted: stored.deleted, data: stored.data as JsonObject })
 				pending.push(...typeReferences(stored.data.type).map(reference => reference.target))
 			}
+			data.type = nounTypeKeyView(read.data.type, noun => resources.find(resource => resource.id === noun)?.data.type)
 			typed = nounView(new ExpressionWorld(resources), id)
 		}
 		// 操作（D463）：`params`、`changes` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。

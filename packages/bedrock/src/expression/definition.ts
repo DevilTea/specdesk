@@ -8,7 +8,7 @@ import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
 import { fieldScalar, identityType, listType } from './lists'
 import { lowerDefinition, LoweringLimit } from './lowering'
-import { hasRecordTypes, holdsList, isListType, isRecordType, walkFields, walkRecord } from './records'
+import { hasRecordTypes, holdsList, isListType, isRecordType, mayLack, walkFields, walkRecord } from './records'
 import { diagnostic, readLimits, readShape } from './shape'
 import { numericLiteral } from './time'
 
@@ -158,7 +158,7 @@ function staticField(definition: ExpressionDefinition, type: FieldType): StaticT
 		const known = recordStatics.get(definition) ?? new WeakMap<object, StaticType>()
 		recordStatics.set(definition, known)
 		const found: StaticType = known.get(type) ?? { kind: 'record', fields: Object.fromEntries(Object.entries(type.fields)
-			.map(([key, field]) => [key, { type: staticField(definition, field), optional: field.optional === true }])) }
+			.map(([key, field]) => [key, { type: staticField(definition, field), optional: mayLack(field) }])) }
 		known.set(type, found)
 		return found
 	}
@@ -179,11 +179,11 @@ function located(type: StaticType, name: string): StaticType {
 
 const listKeys = new WeakMap<object, string>()
 /**
- * 兩份清單的型別相同：每個欄位、識別欄位和 `maxItems` 都一樣，清單自己可不可以不給不算。欄位在平台上以 ID 命名，所以只有引用同一個清單名詞的才會相同（D508 (3)）。
+ * 兩份清單的型別相同：每個欄位、識別欄位和 `maxItems` 都一樣，清單自己什麼時候可以不給不算。欄位在平台上以 ID 命名，所以只有引用同一個清單名詞的才會相同（D508 (3)）。
  */
 function sameList(a: DeepReadonly<ExpressionListType>, b: DeepReadonly<ExpressionListType>): boolean {
 	const key = (type: DeepReadonly<ExpressionListType>): string => {
-		const known = listKeys.get(type) ?? stable({ ...type, optional: undefined })
+		const known = listKeys.get(type) ?? stable({ ...type, optional: undefined, onlyIf: undefined })
 		listKeys.set(type, known)
 		return known
 	}
@@ -506,8 +506,16 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			return void context.issues.push(diagnostic('UNKNOWN_NOUN', path, `Unknown noun ${JSON.stringify(name)}`))
 		deps.nouns.add(name)
 		// `record` 展開之後的欄位受外層「有沒有給」限制，讀它就要一起看外層（lowering.ts）。
-		for (let outer = (noun.type as ExpressionScalarType).within; outer !== undefined; outer = (context.definition.nouns[outer]!.type as ExpressionScalarType).within)
-			deps.nouns.add(outer)
+		// 有 `onlyIf` 的也要看決定它有沒有的欄位。
+		const governed = [name]
+		for (const each of governed) {
+			const { within: outer, onlyIf } = context.definition.nouns[each]!.type as ExpressionScalarType
+			for (const other of [...(outer === undefined ? [] : [outer]), ...Object.keys(onlyIf ?? {})]) {
+				if (!governed.includes(other))
+					governed.push(other)
+				deps.nouns.add(other)
+			}
+		}
 		const found = inside(noun.type, name, node.follow, path, context)
 		if (!found || !holdsList((walkRecord(noun.type as FieldType, node.follow ?? []) as { type: FieldType }).type))
 			return found
@@ -859,8 +867,8 @@ function formulaType(name: string, context: Context): StaticType | undefined {
 	if (context.formulaTypes.has(name))
 		return context.formulaTypes.get(name) ?? undefined
 	const key = `formula:${name}`
-	context.direct.set(key, { nouns: new Set(), formulas: new Set(), predicates: new Set() })
 	const formula: ExpressionFormula = context.definition.formulas![name]!
+	context.direct.set(key, { nouns: new Set(), formulas: new Set(Object.keys(formula.type.onlyIf ?? {})), predicates: new Set() })
 	const declared = staticField(context.definition, formula.type)
 	const inferred = infer(formula.expression, ['formulas', name, 'expression'], { owner: key }, context)
 	const ok = inferred !== undefined && fits(inferred, formula.type, ['formulas', name], context)
@@ -873,7 +881,7 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 	const declared = staticField(context.definition, type)
 	if (inferred.kind === 'absent') {
 		// 可能沒有值的放進必填的地方是要查的主張（求值時 VALUE_ABSENT）；一定沒有值的是寫錯。
-		if (type.optional)
+		if (mayLack(type))
 			return true
 		context.issues.push(diagnostic('TYPE_MISMATCH', path, `The expression never has a value but the ${target} is not optional`))
 		return false
@@ -913,7 +921,7 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 		for (const [key, field] of Object.entries(fields)) {
 			// 沒有寫的欄位就是沒有值（D498 (3)）。
 			const given = Object.hasOwn(inferred.fields, key) ? inferred.fields[key]!.type : undefined
-			if (given || field.optional) {
+			if (given || mayLack(field)) {
 				ok = fits(given ?? { kind: 'absent' }, field, path, context, inner(key)) && ok
 				continue
 			}
@@ -1017,7 +1025,11 @@ function dependencies(context: Context, order: readonly string[]): ExpressionDep
 function referenceOrder(definition: ExpressionDefinition): { order: readonly string[], blocked: readonly string[], cyclic: ReadonlySet<string> } {
 	const nodes = [
 		...Object.entries(definition.formulas ?? {})
-			.map(([name, formula]) => [`formula:${name}`, formula.expression] as const),
+			// 展開出來的公式有 `onlyIf` 時，放不放得進去要看另一個欄位的公式。
+			.map(([name, { type, expression }]) => [`formula:${name}`, type.onlyIf
+				? [expression, ...Object.keys(type.onlyIf)
+						.map(formula => ({ formula }))]
+				: expression] as const),
 		...Object.entries(definition.predicates ?? {})
 			.map(([name, entry]) => [`predicate:${name}`, entry.predicate] as const),
 	]

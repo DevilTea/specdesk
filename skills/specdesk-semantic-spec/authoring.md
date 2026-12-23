@@ -149,6 +149,14 @@ Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error
 - Decision table columns do not take a record: name the field with a formula and use that formula as the column. A `ref` is a field only inside the items of a list.
 - In rows and example data a record is an object with the field keys: `{ "status": "200", "body": { "code": "ok" } }`. Give a row for each optional record inside it left out.
 
+**Fields that exist only in some cases** (D509). When the requirement says "a percentage discount has a rate, a fixed discount has an amount", do not make both fields `optional`: say when each one exists.
+
+- `{ "key": "percent", "type": { "type": "integer", "onlyIf": { "kind": ["PERCENT"] } } }`: the field is required when `kind` of the same item or record is one of these values, and may not be given otherwise. When `kind` itself is left out, the field may not be given either.
+- The condition names exactly one enum field of the same item or record, with values of that enum. A condition on several fields, a number or a field elsewhere is a Predicate, not a shape: write it as an `invariant` Rule.
+- Ask the condition before you read the field: `if kind eq PERCENT then percent …` always has a value; reading `percent` without asking is `formula.value_absent`. In a `sum` or `count`, put the condition in `where`.
+- A formula or an effect that builds the record changes both together: setting `kind` to `FIXED` needs `amount` and leaves out `percent`. Leaving out a field that the new `kind` needs is `effect.value_absent` or `formula.value_absent`; keeping one that it rules out is `formula.result_out_of_range` for a formula. For an effect, validate finds that only through an examples row that reaches it (`example.effect_out_of_range`), so give a row for each change of `kind`.
+- Give at least one row for each kind.
+
 **Lists inside a record** (D508). `{ "key": "lines", "type": { "noun": "orderLines" } }` or a list type written in place, `"optional": true` or not:
 
 - Name one list noun in every field that holds the same kind of list. Two lists that each write the same fields have different types, so one cannot go where the other is expected.

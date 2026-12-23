@@ -7,7 +7,7 @@ import { columnSourceKind, columnSourceTarget, isAbsence, localDefinitionTypes, 
 import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
-import { definedSource } from './definedness'
+import { definedInItem, definedSource } from './definedness'
 import { definitionGraph } from './definition-graph'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
@@ -18,12 +18,12 @@ import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } 
 import { ABSENT_FIX, ABSENT_READ, absentAt, absentText, missingOf, readsOptional, reportsAbsent, unsettledBy, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { holdsInnerList, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
-import { allOf, anyOf, FALSE, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
+import { holdsInnerList, mayLack, onlyIfOf, requiredType, type StoredField, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
+import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 import type { StoredOutcome, StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
-import { operationAnchoredRules } from './operation-under-test'
+import { jointEffect, operationAnchoredRules } from './operation-under-test'
 
 /**
  * 結論衝突的比對（建模擴充第 7 步；11 §7.4「建模擴充的新檢查」〔共識：D464 (2)、D495〕，D361）：模型上（不只是例子列）的兩種已知矛盾。
@@ -1060,8 +1060,9 @@ function branchesOf(value: unknown, conditions: readonly unknown[] = []): readon
  * `effect` 設成不同的值正是要找的矛盾，不是寫錯的比較。`if` 的型別是兩支的聯集，所以寫成「永遠成立時是原本的運算式，否則是名詞」：值不變。
  * 不經 `followUp`：list 的 `map` 兩邊都要讀操作前那一筆的欄位。數值型別照舊直接比，算出的值超出名詞的範圍也比得到。
  */
-function sameValueOf(declared: Readonly<{ type: string; optional?: boolean }>, left: unknown, right: unknown, whole: unknown, open: Open): unknown {
-	const { type, optional = false } = declared
+function sameValueOf(declared: StoredFieldType, left: unknown, right: unknown, whole: unknown, open: Open): unknown {
+	const { type } = declared
+	const optional = mayLack(declared)
 	const widened = (value: unknown) => ({ op: 'if', condition: TRUE, then: value, else: whole })
 	/**
 	 * 可以不給的名詞或欄位（D498 (1)）：兩個都設成沒有是一樣，只有一個是不一樣；都有值時照 `given` 比。必填的有一邊沒有值時操作後的值求不出來，和其他求不出的輸入一樣
@@ -1077,9 +1078,9 @@ function sameValueOf(declared: Readonly<{ type: string; optional?: boolean }>, l
 	// 一筆 `record`（D498 (3)）：選到的每一對各自比，逐欄位照欄位的型別比（同一個欄位 ID 的 enum 設成不同的值也比得出來）。
 	if (type === 'record') {
 		const [first, other] = [recordChoices(left), recordChoices(right)]
-		const fields = (declared as StoredRecordType).fields
+		const { fields } = declared
 		const sameFields = (a: unknown, b: unknown) => compared(a, b, () => allOf(fields.map(field => sameValueOf(field.type, readField(a, field.id), readField(b, field.id), readField(whole, field.id), open))))
-		if (first.length * other.length > MAX_BRANCH_PAIRS && holdsInnerList(declared as StoredRecordType)) {
+		if (first.length * other.length > MAX_BRANCH_PAIRS && holdsInnerList(declared)) {
 			open.pairs = true
 			return TRUE
 		}
@@ -1250,6 +1251,20 @@ function valueGiven(type: StoredFieldType, value: unknown): readonly unknown[] {
 		: [evaluated(type.type === 'set' ? { op: 'isEmpty', args: [value] } : { op: 'eq', args: [value, value] })]
 }
 
+/**
+ * 有 `onlyIf` 的欄位（D509）：求得出，而且條件成立時有值；`read` 讀同一筆的一個欄位。條件不成立卻有值是超出宣告的型別，和算出的值超出範圍一樣不在這裡問（例子列照 `discarded` 報）。
+ * `known` 是看的欄位求得出、而且有值的條件：它由別的 `effect` 改時，求不出值是那個 `effect` 的問題，不問。
+ */
+function conditionalGiven(type: StoredFieldType, fields: readonly StoredField[], value: unknown, read: (field: string) => unknown, known: unknown = TRUE): readonly unknown[] {
+	const condition = onlyIfOf(type, fields)
+	if (!condition) return valueGiven(type, value)
+	const governor = read(condition.field.id)
+	const applies = neverGiven(governor) ? FALSE : allOf([mayLack(condition.field.type) ? isPresent(governor) : TRUE, isAmong(governor, condition.values.map(item => item.id))])
+	const asked = neverGiven(value) ? [] : [evaluated(isPresent(value))]
+	const required = neverGiven(value) ? NEVER_GIVEN : allOf(valueGiven(requiredType(type), value))
+	return applies === FALSE ? asked : [...asked, anyOf([notOf(known), notOf(applies), required])]
+}
+
 /** 一筆 `record`（D498 (3)）：整筆求得出值，選到的那一筆有值時必填的欄位也有值。 */
 function recordGiven(type: StoredRecordType, value: unknown): readonly unknown[] {
 	if (neverGiven(value)) return type.optional ? [] : [evaluated({ op: 'eq', args: [value, value] })]
@@ -1258,7 +1273,7 @@ function recordGiven(type: StoredRecordType, value: unknown): readonly unknown[]
 		if (neverGiven(chosen)) return []
 		const parts = type.fields.flatMap((field): readonly unknown[] => {
 			const inside = readField(chosen, field.id)
-			return field.type.optional && neverGiven(inside) ? [] : valueGiven(field.type, inside)
+			return field.type.optional && neverGiven(inside) ? [] : conditionalGiven(field.type, type.fields, inside, other => readField(chosen, other))
 		})
 		if (parts.length === 0) return []
 		const literal = isRecord(chosen) && isRecord(chosen.record)
@@ -1270,20 +1285,37 @@ function recordGiven(type: StoredRecordType, value: unknown): readonly unknown[]
 const YES = { literal: { type: 'boolean', value: true } }
 
 /** 有值時成立，沒有值時求不出來：不能和自己比的值（清單、裡面有清單的 `record`）用。 */
-const needed = (value: unknown): unknown => ({ op: 'eq', args: [{ op: 'if', condition: isPresent(value), then: YES, else: { absent: true } }, YES] })
+const needed = (value: unknown): unknown => answeredIf(isPresent(value))
+const answeredIf = (condition: unknown): unknown => ({ op: 'eq', args: [{ op: 'if', condition, then: YES, else: { absent: true } }, YES] })
+/** 永遠求不出來：該有值的地方寫了 `{ absent: true }`。 */
+const NEVER_GIVEN = answeredIf(FALSE)
 
 /**
  * 「`set` 的每個運算式都求得出值，而且必填的名詞和欄位有值」寫成的 Predicate：每個運算式寫成「成立或不成立」，求得出來就成立，求不出來時整個求不出值。`optional` 的問有沒有
- * 值；必填的和自己比（集合問是不是空的），沒有值就求不出來。一定沒有值、又可以不給的不用問。沒有要問的是 undefined。
+ * 值；必填的和自己比（集合問是不是空的），沒有值就求不出來。一定沒有值、又可以不給的不用問。沒有要問的是 undefined。`joint` 是同一個結果的別的 `effect` 也算進來的 `set`（{@link jointEffect}）：
+ * `onlyIf` 照它看，別的 `effect` 改的欄位由那一個問。
  */
-function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>): unknown {
+function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>, joint: Readonly<Record<string, unknown>>): unknown {
 	const parts = Object.keys(set).sort().flatMap((noun): readonly unknown[] => {
 		const type = world.noun(noun)?.type
 		if (!type) return []
 		if (type.type !== 'list') return valueGiven(type, set[noun])
-		const mapped = mapSet(set[noun])
-		const items = type.fields.flatMap(field => mapped && Object.hasOwn(mapped, field.id) ? valueGiven(field.type, mapped[field.id]) : [])
-		return items.length === 0 ? [] : [{ op: 'forall', list: noun, holds: allOf(items) }]
+		const own = mapSet(set[noun]) ?? {}
+		const mapped = mapSet(joint[noun]) ?? own
+		// `map` 之後那一筆的值：沒有改的欄位照原本的。只改了 `onlyIf` 看的欄位時，受它決定、沒有別的 `effect` 改的欄位也要問（D509）。
+		const read = (field: string): unknown => Object.hasOwn(mapped, field) ? mapped[field] : { field }
+		const touched = (field: StoredField): boolean => Object.hasOwn(own, field.id) || (!Object.hasOwn(mapped, field.id) && Object.keys(field.type.onlyIf ?? {}).some(other => Object.hasOwn(own, other)))
+		// 看的欄位由別的 `effect` 改、求得出值又要看和那一筆無關的條件時，那個欄位另外問。
+		const items: unknown[] = []
+		const apart: unknown[] = []
+		for (const field of type.fields.filter(touched)) {
+			const governor = onlyIfOf(field.type, type.fields)?.field.id
+			const known = governor !== undefined && Object.hasOwn(mapped, governor) && !Object.hasOwn(own, governor) ? definedInItem(world, noun, mapped[governor]) : { holds: TRUE, outside: TRUE }
+			const asked = conditionalGiven(field.type, type.fields, read(field.id), read, known.holds)
+			if (known.outside === TRUE) items.push(...asked)
+			else if (asked.length > 0) apart.push(anyOf([notOf(known.outside), { op: 'forall', list: noun, holds: allOf(asked) }]))
+		}
+		return [...(items.length === 0 ? [] : [{ op: 'forall', list: noun, holds: allOf(items) }]), ...apart]
 	})
 	return parts.length === 0 ? undefined : allOf(parts)
 }
@@ -1323,7 +1355,8 @@ export function checkEffectValues(world: ExpressionWorld, subject: EffectValueSu
 }
 
 async function computeEffectValues(world: ExpressionWorld, subject: EffectValueSubject, lifecycles: LifecycleDomainResolver): Promise<EffectValueCheck> {
-	const holds = setIsGiven(world, subject.effect.set)
+	const joint = jointEffect(world, subject.effect, outcomeEffects(world, subject.operation, subject.outcome).map(item => item.effect)).effect
+	const holds = setIsGiven(world, subject.effect.set, joint.set)
 	if (holds === undefined) return { verdict: { status: 'proved' }, cost: 0 }
 	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
 	const ask = (claim: ConclusionClaim) => checkClaim(world, premise.status === 'complete' ? premise.certain : TRUE, { holds }, lifecycles, [], claim)

@@ -46,7 +46,15 @@ export interface ExpressionWithin {
  */
 export interface ExpressionOptional {
 	optional?: true
+	/** 只有 list 和 `record` 的欄位可以寫，見 {@link ExpressionOnlyIf}。 */
+	onlyIf?: ExpressionOnlyIf
 }
+
+/**
+ * 同一筆的另一個欄位決定有沒有這個欄位（D498 (3)、D509）：`{ "kind": ["PERCENT"] }` 是同一筆的 `kind` 是這幾個值時才有，而且必填；其他時候不能給，`kind` 自己沒有值時也是。
+ * 剛好一個 key，是同一筆的 enum 欄位；不能和 `optional` 一起寫。展開之後（lowering.ts）key 是展開的名稱，而且一定帶 `optional`。
+ */
+export type ExpressionOnlyIf = Readonly<Record<string, readonly string[]>>
 
 type ExpressionGivenType
 	= | BooleanScalarType

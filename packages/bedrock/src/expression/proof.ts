@@ -27,6 +27,7 @@ import { originalDiagnostic, originalInputs, ownReads } from './own-reads'
 import { shortestText } from './pattern'
 import { AUDIT_FAILED, auditProof } from './proof-audit'
 import { rangesOf } from './ranges'
+import { onlyIfOf } from './records'
 import { numericBound, shownNumber, timeOf } from './time'
 
 /**
@@ -283,8 +284,10 @@ function provedByRanges(analysis: RangeAnalysis, target: Goal): boolean {
 			return !analysis.predicates.get(target.predicate!)!.range.mayBeFalse
 		case 'never':
 			return !analysis.predicates.get(target.predicate!)!.range.mayBeTrue
-		case 'range':
-			return analysis.formulas.get(target.formula!)!.within
+		case 'range': {
+			const { within, allowed } = analysis.formulas.get(target.formula!)!
+			return within && allowed
+		}
 		case 'defined':
 			return !(target.formula === undefined ? analysis.predicates.get(target.predicate!)! : analysis.formulas.get(target.formula)!).mayFail
 	}
@@ -311,15 +314,20 @@ export function defaultInput(type: DeepReadonly<ExpressionValueType>): Expressio
 }
 
 /**
- * 證明層找到的輸入只有編碼用到的名詞，其餘的 `nouns` 補上合法的預設值；外層的 `record` 沒有給時裡面的也沒有值（types.ts 的 {@link ExpressionWithin}，外層的名稱排在前面）。
+ * 證明層找到的輸入只有編碼用到的名詞，其餘的 `nouns` 補上合法的預設值；外層的 `record` 沒有給、或 `onlyIf` 的條件不成立時沒有值（types.ts 的 {@link ExpressionWithin}）。
  */
 export function completed(compiled: CompiledExpression, nouns: readonly string[], found: ExpressionInputs): ExpressionInputs {
 	const inputs: Record<string, ExpressionInputValue> = {}
-	for (const noun of nouns) {
+	const fill = (noun: string): ExpressionInputValue => {
+		if (Object.hasOwn(inputs, noun))
+			return inputs[noun]!
 		const { type } = compiled.definition.nouns[noun]!
 		const { within } = type as ExpressionScalarType
-		inputs[noun] = Object.hasOwn(found, noun) ? found[noun]! : within !== undefined && inputs[within] === null ? null : defaultInput(type)
+		const condition = type.type === 'list' ? undefined : onlyIfOf(type)
+		const lacking = (): boolean => (within !== undefined && fill(within) === null) || (condition !== undefined && !condition.values.includes(fill(condition.key) as string))
+		return inputs[noun] = Object.hasOwn(found, noun) ? found[noun]! : lacking() ? null : defaultInput(type)
 	}
+	nouns.forEach(fill)
 	return inputs
 }
 

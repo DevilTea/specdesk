@@ -10,6 +10,7 @@ import type { ExpressionDiagnostic, ExpressionFieldType, ExpressionLimits, Expre
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
 import { patternOf } from './pattern'
+import { mayLack, onlyIfOf } from './records'
 import { diagnostic, IDENTITY_TYPES, readLimits, readShape } from './shape'
 import { latticeOf } from './time'
 
@@ -194,6 +195,25 @@ function freeze<T>(value: T): T {
 	return value
 }
 
+/** `onlyIf` 寫成 `if`、`then`、`else`（D498 (3)）：條件相同的欄位合成一段。看的欄位沒有值時條件不成立（D509），所以 `if` 要寫 `required`。 */
+function onlyIfSchemas(fields: Readonly<Record<string, ExpressionFieldType>>): readonly ExpressionJsonSchema[] {
+	const groups = new Map<string, { readonly key: string, readonly values: readonly string[], readonly fields: string[] }>()
+	for (const [name, field] of Object.entries(fields)) {
+		const condition = onlyIfOf(field)
+		if (!condition)
+			continue
+		const id = JSON.stringify([condition.key, [...condition.values].sort()])
+		const group = groups.get(id) ?? { ...condition, fields: [] }
+		groups.set(id, group)
+		group.fields.push(name)
+	}
+	return [...groups.values()].map(group => ({
+		if: { properties: { [group.key]: { enum: group.values } }, required: [group.key] },
+		then: { required: group.fields },
+		else: { properties: Object.fromEntries(group.fields.map(field => [field, false])) },
+	}))
+}
+
 /**
  * 名詞的型別產生值的 JSON Schema（draft 2020-12，不帶 `$schema`，可以直接放進 OpenAPI 3.1 的 component）。型別不合法時
  * 回傳形狀檢查的 diagnostics。
@@ -206,14 +226,18 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 	const value = read.data as ExpressionValueType
 	const issues: ExpressionDiagnostic[] = []
 	/** 一筆：list 的一筆，或一個 `record`。 */
-	const objectSchema = (fields: Readonly<Record<string, ExpressionFieldType>>, path: SourcePath): ExpressionJsonSchema => ({
-		type: 'object',
-		properties: Object.fromEntries(Object.entries(fields)
-			.map(([key, field]) => [key, fieldSchema(field, [...path, 'fields', key])])),
-		required: Object.keys(fields)
-			.filter(key => !fields[key]!.optional),
-		additionalProperties: false,
-	})
+	const objectSchema = (fields: Readonly<Record<string, ExpressionFieldType>>, path: SourcePath): ExpressionJsonSchema => {
+		const conditions = onlyIfSchemas(fields)
+		return {
+			type: 'object',
+			properties: Object.fromEntries(Object.entries(fields)
+				.map(([key, field]) => [key, fieldSchema(field, [...path, 'fields', key])])),
+			required: Object.keys(fields)
+				.filter(key => !mayLack(fields[key]!)),
+			additionalProperties: false,
+			...(conditions.length > 0 ? { allOf: conditions } : {}),
+		}
+	}
 	function fieldSchema(field: ExpressionFieldType, path: SourcePath): ExpressionJsonSchema {
 		if (field.type === 'record')
 			return objectSchema(field.fields, path)

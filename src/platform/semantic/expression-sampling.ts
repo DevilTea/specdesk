@@ -9,7 +9,7 @@ import { runClaim } from './claim-runner'
 import { checkClaimResult, mayLackValue, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
 import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
-import { itemStart, valuePath } from './noun-type'
+import { itemStart, mayLack, valuePath } from './noun-type'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 
@@ -359,7 +359,7 @@ export function readsOptional(world: ExpressionWorld, parts: Readonly<{ expressi
 	walkPredicate(parts.predicate, '', context)
 	walkProperty(parts.property, '', context)
 	// `record` 裡面可以不給的欄位也算（D498 (3)）：整筆放進別的地方時讀得到。
-	const optional = (type: unknown): boolean => isRecord(type) && (type.optional === true || (typeof type.noun === 'string' && optional(world.noun(type.noun)?.type)) || (type.type === 'record' && Array.isArray(type.fields) && type.fields.some(field => isRecord(field) && optional(field.type))))
+	const optional = (type: unknown): boolean => isRecord(type) && (mayLack(type) || (typeof type.noun === 'string' && optional(world.noun(type.noun)?.type)) || (type.type === 'record' && Array.isArray(type.fields) && type.fields.some(field => isRecord(field) && optional(field.type))))
 	return references.some(({ path, kind, target, list, items, via }) => {
 		// `followUp`、`set` 改的名詞是寫，不是讀。
 		if (/^\/followUp\/[^/]+$/u.test(path)) return false

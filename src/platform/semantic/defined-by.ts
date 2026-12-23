@@ -2,7 +2,7 @@ import { canonicalExpressionDecimal, parseExpressionDuration, parseExpressionIns
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
-import type { StoredField, StoredFieldType, StoredNounType, StoredScalarType, StoredValueType } from './noun-type'
+import { onlyIfOf, onlyIfText, type StoredField, type StoredFieldType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
 
 /**
  * 由定義算出的名詞和定義之間的依賴（建模擴充第 2 步；11 §2「由定義算出的名詞」〔共識：D468、D485〕、§8、21 §5「建模擴充的邊」〔共識：D468〕）。
@@ -86,6 +86,8 @@ function typeParts(type: StoredFieldType): Readonly<Record<string, unknown>> {
 	if (type.type === 'record' || type.type === 'list') out.fields = Object.fromEntries(type.fields.map(field => [field.id, { key: field.key, type: typeParts(field.type) }]))
 	if (type.type === 'decimal' || type.type === 'money' || type.type === 'duration') out.scale = typeof record.scale === 'number' ? record.scale : 0
 	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'of', 'optional'] as const) if (record[key] !== undefined) out[key] = record[key]
+	// 條件（D509）的值不算順序。
+	if (type.onlyIf) out.onlyIf = Object.fromEntries(Object.entries(type.onlyIf).map(([key, values]) => [key, [...values].sort()]))
 	for (const key of ['min', 'max'] as const) if (record[key] !== undefined) out[key] = bound(type, record[key])
 	return out
 }
@@ -97,7 +99,11 @@ export function sameDefinedType(noun: StoredNounType | undefined, definition: St
 
 /** 欄位的摘要；裡面的清單（D508）寫出它的欄位。 */
 function describeFields(fields: readonly StoredField[]): string {
-	return `{ ${fields.map(({ key, type }) => `${key}: ${type.type === 'ref' ? 'ref' : type.type === 'list' ? `${type.optional ? 'optional ' : ''}list of ${describeFields(type.fields)}` : describeStoredType(type)}`).join('; ')} }`
+	const condition = (type: StoredFieldType): string => {
+		const found = onlyIfOf(type, fields)
+		return found ? ` only if ${onlyIfText(found)}` : ''
+	}
+	return `{ ${fields.map(({ key, type }) => `${key}: ${type.type === 'ref' ? 'ref' : type.type === 'list' ? `${type.optional ? 'optional ' : ''}list of ${describeFields(type.fields)}` : describeStoredType(type)}${condition(type)}`).join('; ')} }`
 }
 
 /** 訊息用的型別摘要。 */

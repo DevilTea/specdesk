@@ -3006,6 +3006,7 @@
       "jsonSchema": "JSON Schema",
       "given": "有沒有值",
       "optional": "可以不給",
+      "onlyIf": "「{field}」是 {values} 時才有",
       "optionalHint": "可以不給。沒有值和 0、空的文字、空的集合不同，直接拿來算求不出結果。",
       "jsonSchemaHint": "Handoff 給下游的、這個名詞的值的 Schema。",
       "referencedBy": "被誰引用",

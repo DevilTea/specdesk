@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 8**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）。舊版本的定義在新版本意思不變。
+> **格式版本 9**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -92,6 +92,29 @@ record 和 list 的欄位可以是另一份清單（D498 (3)、D508），寫法�
 - `optional` 只能是 `true`，不是的話就不寫。識別欄位一定有值，list 名詞也不能寫 `optional`（都是 `SHAPE_INVALID`）。
 - 沒有寫 `optional` 的公式算出來沒有值時也是 `VALUE_ABSENT`。
 - `VALUE_ABSENT` 的 diagnostic 另外有 `absent`，寫出沒有值的是哪一個：`{ "noun" }`、`{ "list", "field" }`，或自己寫了 `{ "absent": true }` 的公式 `{ "formula" }`；是 record 裡面的欄位時另外有 `follow`，從那個名詞、欄位或公式往裡面走的 key；是 record 裡的清單的一筆時，`list` 是 `{ "noun", "follow" }`。值經過公式、`if`、`coalesce`（全部沒有值時取第一個）時是原本沒有給的那個名詞或欄位。
+
+### 別的欄位是某些值時才有
+
+list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum 欄位是哪些值時才有，例如折扣的種類決定有百分比還是金額（D509）：
+
+```json
+{
+	"type": "record",
+	"fields": {
+		"kind": { "type": "enum", "values": ["PERCENT", "FIXED", "NONE"] },
+		"percent": { "type": "integer", "min": "0", "max": "100", "onlyIf": { "kind": ["PERCENT"] } },
+		"amount": { "type": "integer", "min": "0", "onlyIf": { "kind": ["FIXED"] } }
+	}
+}
+```
+
+- 條件成立時必填，不成立時不能有值。看的欄位自己沒有值時，條件不成立（D509）。
+- 剛好寫一個 key，是同一筆裡的 enum 欄位；值是它的 `values` 的一部分，至少一個、不重複。看的欄位可以是 `optional`，也可以自己有 `onlyIf`，一個接一個，但不能繞回自己。
+- 不能和 `optional` 一起寫；識別欄位不能有；名詞和公式自己的型別不能寫（它們裡面的欄位可以）。以上違反都是 `SHAPE_INVALID`。
+- 輸入：條件成立卻沒給是 `INPUT_MISSING`，不成立卻給了是 `INPUT_UNEXPECTED`；看的欄位自己不合型別時只報那個欄位。
+- 公式算出的 record：條件成立的欄位沒有值是 `VALUE_ABSENT`；不成立的欄位有值是 `RESULT_OUT_OF_RANGE`，和超出宣告的範圍一樣由 `range` 這個 claim 檢查。
+- `followUp` 改了看的欄位或受它決定的欄位時照改完的值再看一次：該有卻沒有是求不出值（`VALUE_ABSENT`），不該有卻有值時那一組輸入不算數。
+- 直接讀有 `onlyIf` 的欄位和讀 `optional` 的欄位相同；有前提說明看的欄位是哪個值時，證明知道它一定有值。
 
 ### 識別欄位和 ref
 
@@ -218,7 +241,7 @@ record 和 list 的欄位可以是另一份清單（D498 (3)、D508），寫法�
 
 ## 值
 
-`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；record 是欄位齊全、沒有多餘欄位的物件；list 和裡面的清單是這種物件的陣列。`optional` 的名詞沒有值時寫 `null`，省略是漏寫（`INPUT_MISSING`）；`optional` 的欄位沒有值時省略，寫 `null` 是 `INPUT_INVALID`。JSON Schema 把前者寫成 `anyOf` 加上 `null`，後者不列進 `required`；record 是 `additionalProperties: false` 的 `object`。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；有 `pattern` 時 schema 的 `pattern` 是 `^(?:<樣式>)$`（標準的 `pattern` 不是整段比對；命名的一段拿掉名稱），一行文字的規則放在 `allOf`；集合是 `uniqueItems` 的 `array`。有識別欄位的 list 帶 `x-bedrock-identity`（識別欄位的 key）；ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱），對方識別欄位的型別由呼叫端用 `expressionValueSchema` 的 `refs` 選項給（key 是 list 的名稱，沒給時是 `UNKNOWN_NOUN`）。識別值不重複、ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
+`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；record 是欄位齊全、沒有多餘欄位的物件；list 和裡面的清單是這種物件的陣列。`optional` 的名詞沒有值時寫 `null`，省略是漏寫（`INPUT_MISSING`）；`optional` 的欄位沒有值時省略，寫 `null` 是 `INPUT_INVALID`。JSON Schema 把前者寫成 `anyOf` 加上 `null`，後者不列進 `required`；有 `onlyIf` 的欄位也不列，條件寫在 `allOf` 的 `if`、`then`、`else`；record 是 `additionalProperties: false` 的 `object`。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；有 `pattern` 時 schema 的 `pattern` 是 `^(?:<樣式>)$`（標準的 `pattern` 不是整段比對；命名的一段拿掉名稱），一行文字的規則放在 `allOf`；集合是 `uniqueItems` 的 `array`。有識別欄位的 list 帶 `x-bedrock-identity`（識別欄位的 key）；ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱），對方識別欄位的型別由呼叫端用 `expressionValueSchema` 的 `refs` 選項給（key 是 list 的名稱，沒給時是 `UNKNOWN_NOUN`）。識別值不重複、ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
 
 ### 正規形式
 

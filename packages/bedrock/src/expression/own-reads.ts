@@ -9,7 +9,7 @@ import type { ExpressionClaim } from './proof'
 import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
 import { followSteps, listType } from './lists'
-import { listName, notLowered } from './records'
+import { listName, notLowered, renamed } from './records'
 
 const COPY = '#given'
 const FRESH = '#given.'
@@ -31,7 +31,7 @@ export function originalInputs(inputs: ExpressionInputs): ExpressionInputs {
 }
 
 function required(type: DeepReadonly<ExpressionScalarType>): ExpressionScalarType {
-	const { optional: _optional, within: _within, tied: _tied, ...rest } = type
+	const { optional: _optional, onlyIf: _onlyIf, within: _within, tied: _tied, ...rest } = type
 	return rest as ExpressionScalarType
 }
 
@@ -244,7 +244,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		// 不是 `optional` 的公式一定要有值；可以不給的 `record` 裡必填的欄位，外層有給時一定要有值。
 		const outer = compiled.tied?.get(name)
 		const copied = node(formula.expression, undefined, !formula.type.optional || outer !== undefined, formula.type as ExpressionScalarType)
-		formulas[`${name}${COPY}`] = { type: formula.type, expression: outer === undefined ? copied : { op: 'if', condition: { op: 'isPresent', args: [{ formula: `${outer}${COPY}` }] }, then: copied, else: { absent: true } } }
+		formulas[`${name}${COPY}`] = { type: renamed(formula.type as ExpressionScalarType, other => `${other}${COPY}`), expression: outer === undefined ? copied : { op: 'if', condition: { op: 'isPresent', args: [{ formula: `${outer}${COPY}` }] }, then: copied, else: { absent: true } } }
 	}
 	for (const [name, item] of Object.entries(definition.predicates ?? {}))
 		predicates[`${name}${COPY}`] = { predicate: predicate(item.predicate, undefined) }

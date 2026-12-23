@@ -7,7 +7,7 @@ import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { asciiLower, fieldValueType, isInnerListForm, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, validateNounType, valuePath, type ListLookup, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { asciiLower, fieldValueType, isInnerListForm, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -162,9 +162,9 @@ type EnumLiteral = Readonly<{ path: string; value: unknown; assign: (value: stri
  * 集合（D466）：集合字面值的每一項比照 enum 字面值，另一邊是集合的值域：`union`、`intersect`、`difference`、`subset` 的另一個運算元、`contains`
  * 的元素（反過來，`contains` 的元素是 enum 字面值時，另一邊是集合的值域）、`if` 的另一支或公式宣告的集合型別。
  *
- * `{ record }`（D498 (3)）要放進哪一個 `record` 照同一個走法看，它的每個欄位要放的是那個欄位的型別。
+ * `{ record }`（D498 (3)）要放進哪一個 `record` 照同一個走法看，它的每個欄位要放的是那個欄位的型別。`items` 是整個運算式逐筆讀的 list（`map` 的 `set`，D361、D463）。
  */
-function typedParts(root: unknown, kind: DefinitionKind, base: string, declared: StoredNounType | undefined, lookup: TypeLookup): Readonly<{ literals: readonly EnumLiteral[]; records: readonly RecordLiteral[] }> {
+function typedParts(root: unknown, kind: DefinitionKind, base: string, declared: StoredNounType | undefined, lookup: TypeLookup, items?: StoredListSource): Readonly<{ literals: readonly EnumLiteral[]; records: readonly RecordLiteral[] }> {
 	const found: EnumLiteral[] = []
 	const records: RecordLiteral[] = []
 	const staticType = (value: unknown, list: StoredListSource | undefined): Expected | undefined => {
@@ -253,8 +253,8 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 			node(args[1], `${at}/args/1`, list, staticType(args[0], list))
 		}
 	}
-	if (kind === 'formula') node(root, base, undefined, expectedOf(declared, lookup))
-	else predicate(root, base, undefined)
+	if (kind === 'formula') node(root, base, items, expectedOf(declared, lookup))
+	else predicate(root, base, items)
 	return { literals: found, records }
 }
 
@@ -431,9 +431,9 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 	// enum 字面值的傳輸值：先看比較的另一邊是哪個 enum（引用已經換成 ID），看不出來時才在這個定義用到的 enum 裡找。
 	// `{ record }`（D498 (3)）的 key 看它放進去的 `record` 換成欄位 ID；換過的名稱記在 `recordNames`，診斷的位置要換回寫的名稱。
 	const recordNames = new Map<string, string>()
-	const resolveByType = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredNounType | undefined, what: string): void => {
+	const resolveByType = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredNounType | undefined, what: string, items?: StoredListSource): void => {
 		let fallback: readonly EnumValue[] | undefined
-		const { literals, records } = typedParts(converted, kind, bodyAt, declared, lookup)
+		const { literals, records } = typedParts(converted, kind, bodyAt, declared, lookup, items)
 		for (const record of records) {
 			const names = new Map<string, string>()
 			for (const key of record.keys) {
@@ -600,7 +600,8 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			const previous = existing.find(definition => definition.id === entry.id)?.formula?.type
 			const written = nounTypeFromKeyView(type, isRecord(previous) && !Object.hasOwn(previous, 'noun') ? previous : undefined, newId, jsonPointer(entry.at, 'type'))
 			const named = typeNames(written.type, jsonPointer(entry.at, 'type'), nounByName)
-			const converted = { type: named.type, issues: [...written.issues, ...named.issues] }
+			// `onlyIf` 看的欄位沿用 enum 名詞時，名詞換成 ID 之後才知道它的值（D509）。
+			const converted = { type: resolveOnlyIfValues(named.type, noun => world.noun(noun)?.type), issues: [...written.issues, ...named.issues] }
 			convertedTypes.set(entry.id, converted)
 			// `record` 的欄位可以沿用名詞的型別（`{ noun }`，D498 (3)）：換成實際的型別；寫錯的由內容檢查報，這裡當成看不出型別。
 			const usable = isRecord(converted.type) && (converted.type.type !== 'record' || validateNounType(converted.type, '/type', 'storage').length === 0)
@@ -694,7 +695,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 							continue
 						}
 						set[stored] = node(fieldValue, fieldAt, target)
-						resolveByType(set[stored], 'formula', fieldAt, fieldValueType(field?.type, listsOf(lookup)), what === 'followUp' ? 'property' : 'effect')
+						resolveByType(set[stored], 'formula', fieldAt, fieldValueType(field?.type, listsOf(lookup)), what === 'followUp' ? 'property' : 'effect', target)
 					}
 					followUp[target ?? name] = { ...value, set }
 				}
@@ -847,7 +848,7 @@ function readers(expression: unknown, world: ExpressionWorld) {
 	const shown = (body: unknown, kind: DefinitionKind, declared: StoredNounType | undefined, list?: StoredListSource): unknown => {
 		const display = structuredClone(body) as unknown
 		let fallback: readonly EnumValue[] | undefined
-		const { literals, records } = typedParts(display, kind, '', declared, lookup)
+		const { literals, records } = typedParts(display, kind, '', declared, lookup, list)
 		for (const record of records) if (record.fields) record.rename(new Map(record.keys.map(key => [key, shownField(record.fields!, key)])))
 		for (const literal of literals) {
 			const id = literal.value
@@ -886,7 +887,7 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 			for (const [field, item] of Object.entries(rest)) {
 				if (field === 'type') {
 					const type = item as StoredFormula['type']
-					view.type = isRecord(type) && Object.hasOwn(type, 'noun') ? { ...type, noun: name((type as Readonly<{ noun: string }>).noun, ['noun']) } : nounTypeKeyView(type)
+					view.type = isRecord(type) && Object.hasOwn(type, 'noun') ? { ...type, noun: name((type as Readonly<{ noun: string }>).noun, ['noun']) } : nounTypeKeyView(type, noun => world.noun(noun)?.type)
 				}
 				else if (field === 'expression' || field === 'predicate') view[field] = shown(body, kind, declared)
 				else view[field] = item

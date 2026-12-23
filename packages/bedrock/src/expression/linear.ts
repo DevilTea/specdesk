@@ -25,7 +25,7 @@ import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
 import { limitedMatcher } from './pattern'
-import { listName, notLowered } from './records'
+import { listName, notLowered, onlyIfOf } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
@@ -1025,6 +1025,28 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			constraints.push(lessOrEqual(variableLinear(given), variableLinear(outer(type.within))))
 		return given
 	}
+	/**
+	 * 有 `onlyIf` 的有沒有值，就是看的欄位是不是那幾個值之一（沒有值時不是，D509）。全部寫成線性的式子，不拆情況：兩個值的 enum 直接用它的變數，更多的用每個值一個的 0/1 變數。
+	 */
+	function governed(given: number, condition: NonNullable<ReturnType<typeof onlyIfOf>>, governor: { readonly type: ExpressionScalarType, readonly variable: number, readonly given?: number | undefined }, path: SourcePath): void {
+		const { values } = governor.type as Extract<ExpressionScalarType, { type: 'enum' }>
+		const chosen = values.map(value => condition.values.includes(value))
+		const variable = variableLinear(governor.variable)
+		const bits = (): readonly Linear[] => {
+			const found = oneHot((symbolOf(governor.type, governor.variable) as EnumSymbol).cases, path)!
+			return values.flatMap((value, index) => chosen[index] ? [found.get(value)!] : [])
+		}
+		const holds = chosen.every(Boolean)
+			? ONE
+			: values.length === 2
+				? chosen[1] ? variable : addLinear(ONE, variable, -1n)
+				: bits()
+						.reduce((sum, bit) => addLinear(sum, bit), ZERO)
+		if (governor.given === undefined)
+			return void constraints.push(equalTo(variableLinear(given), holds))
+		const other = variableLinear(governor.given)
+		constraints.push(lessOrEqual(variableLinear(given), holds), lessOrEqual(variableLinear(given), other), lessOrEqual(addLinear(addLinear(holds, other), ONE, -1n), variableLinear(given)))
+	}
 	for (const name of [...needed].sort()) {
 		const type = definition.nouns[name]!.type
 		if (type.type !== 'list') {
@@ -1052,9 +1074,19 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				if (variable !== undefined)
 					given[field] = variable
 			}
+			for (const field in fields) {
+				const condition = onlyIfOf(type.fields[field]!)
+				if (condition)
+					governed(given[field]!, condition, { type: fields[condition.key]!, variable: entries[condition.key]!, given: given[condition.key] }, ['nouns', name])
+			}
 			slots.push({ list: name, fields, present, variables: entries, given })
 		}
 		lists.set(name, { fields, slots })
+	}
+	for (const [name, { type, given }] of scalars) {
+		const condition = onlyIfOf(type)
+		if (condition)
+			governed(given!, condition, scalars.get(condition.key)!, ['nouns', name])
 	}
 	// 參照完整性（D467 (2)）：識別值不重複，ref 指到對方存在的一筆（對方也在這次的輸入裡時，和求值相同，D487 (1)）。
 	for (const [name, { slots }] of [...lists].sort(([a], [b]) => a < b ? -1 : 1)) {
@@ -1167,7 +1199,16 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		// 展開出來的定義：讀一個欄位要整筆求得出值，一層層讀下去時同樣的條件會乘上欄位數，所以先整理過（named）。區間分析看得出一定在範圍裡的不寫。
 		const given = named(present, ['formulas', name])
 		const bodyOk = named(body.ok, ['formulas', name])
-		inRange = raw.formulas.get(name)!.within ? TRUE : anyOf(negate(given), inRange)
+		const { within, allowed } = raw.formulas.get(name)!
+		inRange = within ? TRUE : anyOf(negate(given), inRange)
+		// 有 `onlyIf` 的有值時，看的欄位要是那幾個值之一。
+		const condition = onlyIfOf(type)
+		if (condition && !allowed) {
+			const governor = formulas.get(condition.key)!
+			const chosen = named(allOf(governor.present, disjunction((governor.value as EnumSymbol).cases.filter(({ value }) => condition.values.includes(value))
+				.map(({ when }) => when))), ['formulas', name])
+			inRange = allOf(inRange, anyOf(negate(given), chosen))
+		}
 		formulas.set(name, { value: body.value, present: given, bodyOk, inRange, ok: allOf(bodyOk, inRange) })
 	}
 

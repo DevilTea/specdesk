@@ -4,14 +4,14 @@ import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
 import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
-import { listName, notLowered } from './records'
+import { listName, notLowered, onlyIfOf } from './records'
 import { digitCount, isLine, NUMBER } from './shape'
 import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -274,7 +274,7 @@ function number(value: Value): Extract<Value, { kind: 'number' }> {
 /** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
 /** 一定要有值的公式或欄位沒有值。 */
 function neededText(name: string): string {
-	return `${name} has no value; declare it optional, or give a value with coalesce`
+	return `${name} has no value; give a value with coalesce, or declare in its type when it may have none (optional, onlyIf)`
 }
 function absent(path: SourcePath, value: Absent, message = 'There is no value here; ask with isPresent first, or give a value to use instead with coalesce'): Failure {
 	return new Failure({ ...diagnostic('VALUE_ABSENT', path, message), ...(value.from ? { absent: value.from } : {}) })
@@ -591,6 +591,8 @@ function formulaValue(name: string, state: Evaluator): Value {
 			throw absent(['formulas', name], value, neededText(name))
 		if (value.kind !== 'absent' && !withinType(value, type, ['formulas', name], state))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], outsideText(name, value, type)))
+		if (value.kind !== 'absent' && !allowed(type, other => formulaValue(other, state)))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], misplacedText(name, type)))
 		// 沒有值的公式：來源是沒有給的名詞或欄位；自己寫了 `{ absent: true }` 的是這個公式。
 		const result: Value = value.kind === 'absent' && !value.from ? { kind: 'absent', from: { formula: name } } : value
 		state.formulas.set(name, result)
@@ -740,6 +742,21 @@ function withinType(value: Given, type: ExpressionScalarType, path: SourcePath, 
 	return value.kind !== 'number' || !isNumericType(type) || intervalContains(rangeOf(type), plain(value.value))
 }
 
+/** 有 `onlyIf` 的可不可以有值：看的欄位有值，而且是那幾個值之一（D498 (3)、D509）。 */
+function allowed(type: ExpressionOptional, read: (name: string) => Value): boolean {
+	const condition = onlyIfOf(type)
+	if (!condition)
+		return true
+	const governor = read(condition.key)
+	return governor.kind === 'enum' && condition.values.includes(governor.value)
+}
+
+/** 有值，但是 `onlyIf` 說這時不能有。 */
+function misplacedText(name: string, type: ExpressionOptional): string {
+	const { key, values } = onlyIfOf(type)!
+	return `${name} has a value, but it is given only when ${key} is ${values.join(' or ')}`
+}
+
 function fitsLength(text: string, maxLength: number | undefined): boolean {
 	return maxLength === undefined || textLength(text) <= maxLength
 }
@@ -825,12 +842,21 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 						return [...at, item.index, field]
 					values[field] = value.kind === 'absent' ? { kind: 'absent', from: { list: noun, field } } : value
 				}
+				// 改完之後條件不成立卻有值的，不是合法的輸入。
+				const misplaced = set.find(([field]) => values[field]!.kind !== 'absent' && !allowed(type.fields[field]!, other => values[other]!))
+				if (misplaced)
+					return [...at, item.index, misplaced[0]]
 				return { values, index: item.index, list: noun }
 			})
 			const misfit = items.find((item): item is SourcePath => Array.isArray(item))
 			if (misfit)
 				return outside(misfit)
 			next.set(noun, items as readonly Item[])
+		}
+		for (const noun of Object.keys(followUp)) {
+			const { type } = compiled.definition.nouns[noun]!
+			if (type.type !== 'list' && (next.get(noun) as Value).kind !== 'absent' && !allowed(type, other => next.get(other) as Value))
+				return outside([...path, 'followUp', noun])
 		}
 		second = next
 		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。

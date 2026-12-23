@@ -160,7 +160,7 @@ describe('optional types (acceptance 1, 2, 7; D498 (1), D472, D485)', () => {
 		])
 		const issues = (await validate(engine)).filter(item => item.code === 'noun.defined_by_type')
 		expect(issues.map(item => item.node)).toEqual([ids['tmp:diff']])
-		expect(issues[0]!.message).toContain('enum values and optional')
+		expect(issues[0]!.message).toContain('enum values, optional and onlyIf')
 		expect(issues[0]!.message).toContain('Write the formula\'s or output\'s type as { noun: <this noun> }.')
 		expect(issues[0]!.message).not.toContain('remove optional')
 	})

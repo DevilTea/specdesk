@@ -388,7 +388,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
           - 一個 PR 太大，再拆成三步，順序固定，每一步 merge 之後寫得進去的都檢查得到、讀得到：
             - 1c-1 `record`：名詞、欄位和公式的型別；欄位的型別寫 `{ noun }`，沿用另一個純量或 `record` 名詞；`{ noun, follow }`、`{ formula, follow }` 讀裡面的欄位；`{ record }` 組一筆；兩筆 `record` 用 `eq`、`neq` 比。
             - 1c-2 清單裡的清單：`record` 和清單的欄位可以是清單，或沿用清單名詞；逐筆的運算可以讀 `record` 名詞裡的清單。清單每一筆裡面的清單要等組 2 的巢狀量詞才讀得到，在那之前是「只有宣告」，讀它要拒絕並說明。
-            - 1c-3 `onlyIf`、JSON Schema 的 `if`／`then`、錨點 `shape`。
+            - 1c-3 `onlyIf`、JSON Schema 的 `if`／`then`、錨點 `shape`。兩部分互不相依，分成兩個 PR：1c-3a 是 `onlyIf` 和 JSON Schema，1c-3b 是錨點 `shape`。
           - 每一步的驗收：
             - 每一面都做完：格式版本、型別檢查、求值、值域、證明、抽樣、mutant、分支、邊界、性質、JSON Schema；平台的寫入、讀取、名稱和 ID 的換算、公式、例子列、範例資料、`effect`、結論衝突、`definedBy`、決策表的欄、邊界覆蓋、規格 mutation、Lifecycle 的 guard、Impact、交接、Gherkin、切內容；Workbench、兩個語系、MCP 說明、skill、RFC。
             - 隨機產生的定義和獨立的求值器比，產生器造得出這一步的每一種組合；先把關鍵邏輯改壞，確認比得出來。證明的核對涵蓋新的編碼。
@@ -418,6 +418,13 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
             - `effect`、`followUp` 只能照抄或拿掉裡面的清單。所以兩個編譯得過的 `effect` 的清單都有值時一定是同一份，只要比有沒有值；`effect` 編譯不過時列檢查沒有完成。
             - 例子列只差裡面的清單的順序時列檢查沒有完成，因為順序算不算還沒有定。
             - 對照：套件和平台各有一個不共用程式碼的求值器，窮舉小的值域和實作比；改壞的關鍵邏輯都要被抓到。
+          - 1c-3a 做完的（2026-12-24）：`bedrock/expression` 格式版本 9；平台、Workbench、MCP 說明、skill、RFC 11 §2。實作時另外定的〔推得：D472、D498、D509〕：
+            - 算出的一筆在條件不成立時仍有那個欄位，是超出宣告的型別（`formula.result_out_of_range`，C 級），和其他不合宣告範圍的值相同。同一筆又少了該有的欄位時兩件都報。
+            - 看的欄位不是 enum，或沿用的 enum 名詞沒有那個值，是 B 級（`noun.only_if`），修好之前那個欄位當成可以不給。
+            - `effect` 的 `map` 只改了看的欄位時，受它決定的欄位照改完的那一筆看；同一個結果的好幾個 `effect` 分開改時，照合起來的那一筆看（D495 (2)）。缺的欄位由改它的 `effect` 報，沒有人改的由改了看的欄位的那個報。
+            - `effect` 留下不該有的欄位，要例子列碰到才報（`example.effect_out_of_range`），和其他超出範圍的值相同。
+            - 順帶修好：`map` 裡和同一筆的 enum 欄位比較時，用名稱寫的值照那個欄位的 enum 找，不必那個 enum 剛好在別處用到。
+            - 對照：套件和平台各有一個不共用程式碼的求值器，窮舉小的值域和實作比；改壞的關鍵邏輯都要被抓到。
           - 還沒決定的問題（建議標在後面，實作到時再定；影響對外格式的先問 owner）：
             - 1c-1：欄位寫 `{ noun }` 指到清單名詞時怎麼辦。1c-2 之前是 B 級，說明清單還不能放進欄位（owner 決定，D504 (2)）。
             - 1c-1：兩個名詞各自寫了相同欄位的 `record` 算不算同一種型別。不算，和 enum 相同，要共用就寫 `{ noun }`（owner 決定，D504 (1)）。清單也不算（owner 決定，D508 (3)）。
@@ -426,7 +433,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
             - 1c-2：含清單的 `record` 能不能用 `eq` 比。組 2 之前是型別錯誤；兩個 `effect` 寫成同一個運算式時算一致，其他列檢查沒有完成（owner 決定，D508 (2)）。
             - 1c-3：`onlyIf` 看的欄位自己可以不給、而且沒有值時：條件不成立，受它限制的欄位不能給（owner 決定，D509）。
         - 1d 收進來的資料：`loosen`。
-        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 完成（`bedrock/expression` 格式版本 7；D498 (3)），1c-2 裡面的清單完成（`bedrock/expression` 格式版本 8；D508），1c-3 還沒開始；1d 還沒開始。
+        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 完成（`bedrock/expression` 格式版本 7；D498 (3)），1c-2 裡面的清單完成：#317（`bedrock/expression` 格式版本 8；D508），1c-3a `onlyIf` 完成：#318（`bedrock/expression` 格式版本 9；D509），1c-3b 錨點 `shape` 還沒開始；1d 還沒開始。
       - 狀態：組 0、組 1 進行中（上面），其他組還沒開始。
   8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。

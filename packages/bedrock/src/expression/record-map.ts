@@ -10,7 +10,7 @@ import { shownOutput } from './evaluation'
 import { fieldScalar, integrityMessage } from './lists'
 import { BODY, flatten, LIST, MARK, nameOf } from './lowering'
 import { defaultInput } from './proof'
-import { isListType, isRecordType, listsIn, walkRecord } from './records'
+import { isListType, isRecordType, listsIn, mayLack, onlyIfOf, walkRecord } from './records'
 import { NUMBER } from './shape'
 
 export type Lowered = LoweredDefinition & { readonly compiled: CompiledExpression }
@@ -70,6 +70,14 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 		return { inputs: raw, issues, places }
 	const inputs: Record<string, unknown> = {}
 	const { limits, definition: { nouns } } = compiled
+	/** `onlyIf` 的條件成不成立；看的欄位的值本身就不合法時不知道（undefined），那裡另外回報。 */
+	function governs(value: Readonly<Record<string, unknown>>, type: RecordType, field: FieldType): boolean | undefined {
+		const { key, values } = onlyIfOf(field)!
+		const governor = Object.hasOwn(value, key) ? value[key] : undefined
+		if (governor === undefined && mayLack(type.fields[key]!))
+			return false
+		return (type.fields[key] as { readonly values: readonly unknown[] }).values.includes(governor) ? values.includes(governor as string) : undefined
+	}
 	/** 一筆 `record` 的每個欄位。 */
 	function fields(value: Readonly<Record<string, unknown>>, type: RecordType, base: string, keys: readonly string[], path: SourcePath, sink: Sink): void {
 		for (const key of Object.keys(value)) {
@@ -77,9 +85,22 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 				issues.push(diagnostic('INPUT_UNEXPECTED', [...path, key], `Unknown field ${JSON.stringify(key)}`))
 		}
 		for (const [key, field] of Object.entries(type.fields)) {
+			const condition = onlyIfOf(field)
+			if (condition) {
+				const holds = governs(value, type, field)
+				const when = `${condition.key} is ${condition.values.join(' or ')}`
+				if (holds === false && Object.hasOwn(value, key)) {
+					issues.push(diagnostic('INPUT_UNEXPECTED', [...path, key], `${key} is given only when ${when}`))
+					continue
+				}
+				if (holds && !Object.hasOwn(value, key)) {
+					issues.push(diagnostic('INPUT_MISSING', [...path, key], `Missing field ${key}: it is required when ${when}`))
+					continue
+				}
+			}
 			if (Object.hasOwn(value, key))
 				given(value[key], field, base, [...keys, key], [...path, key], sink)
-			else if (field.optional)
+			else if (mayLack(field))
 				absent(field, base, [...keys, key], [...path, key], sink)
 			else
 				issues.push(diagnostic('INPUT_MISSING', [...path, key], `Missing field ${key}`))
@@ -111,7 +132,7 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 			return sink.write(name, value === null ? undefined : value)
 		if (!isObject(value))
 			return void issues.push(diagnostic('INPUT_INVALID', path, 'Expected an object'))
-		if (type.optional)
+		if (mayLack(type))
 			sink.write(`${name}${MARK}`, 'given')
 		fields(value, type, base, keys, path, sink)
 	}
@@ -201,7 +222,7 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 		}
 		// 不是 list 的、太長的和不是物件的筆原樣交給核心回報。
 		const plain = !Object.values(type.fields)
-			.some(field => isRecordType(field) || isListType(field))
+			.some(field => isRecordType(field) || isListType(field) || field.onlyIf !== undefined)
 		inputs[name] = plain || !Array.isArray(value) || value.length > limits.maxListItems ? value : rows(name, type, value, [name])
 	}
 	return { inputs, issues, places }
@@ -262,28 +283,45 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 	/** `read` 沒有值時是 null；undefined 是主張用不到。`lists` 是裡面的一份清單，undefined 也是用不到。 */
 	function record(type: RecordType, base: string, keys: readonly string[], read: Read, lists: Lists): ExpressionInputRecord {
 		const result: Record<string, ExpressionInputRecord[string]> = {}
-		for (const [key, field] of Object.entries(type.fields)) {
+		/** `onlyIf` 看的欄位先填：主張用不到、所以是補上的時候，有沒有值照補上的那個值看。 */
+		const filled = new Set<string>()
+		const needed = (field: FieldType): boolean => {
+			const condition = onlyIfOf(field)
+			if (!condition)
+				return !field.optional
+			fill(condition.key)
+			return condition.values.includes(result[condition.key] as string)
+		}
+		function fill(key: string): void {
+			if (filled.has(key))
+				return
+			filled.add(key)
+			const field = type.fields[key]!
 			const at = [...keys, key]
 			const name = nameOf(base, at)
 			if (isRecordType(field)) {
-				if (!field.optional || (read(`${name}${MARK}`) ?? null) !== null)
+				if (needed(field) || (read(`${name}${MARK}`) ?? null) !== null)
 					result[key] = record(field, base, at, read, lists)
-				continue
+				return
 			}
 			if (isListType(field)) {
 				const mark = read(`${name}${LIST}`)
-				const items = mark === null ? undefined : lists(name, field, at)
-				if (items || mark || !field.optional)
+				const items = mark === null || (field.onlyIf && !mark && !needed(field)) ? undefined : lists(name, field, at)
+				if (items || mark || needed(field))
 					result[key] = items ?? []
-				continue
+				return
 			}
 			const value = read(name)
 			if (value !== undefined && value !== null)
 				result[key] = value
-			else if (!field.optional)
+			else if (needed(field))
 				result[key] = defaultInput(field as ExpressionScalarType) as ExpressionInputScalar
 		}
-		return result
+		Object.keys(type.fields)
+			.forEach(fill)
+		// 照宣告的順序寫，和先填哪一個無關。
+		return Object.fromEntries(Object.keys(type.fields)
+			.flatMap(key => Object.hasOwn(result, key) ? [[key, result[key]!]] : []))
 	}
 	/** 一份清單的每一筆；`path` 是它在作者寫的輸入裡的位置。 */
 	const rows = (type: DeepReadonly<ExpressionListType>, items: readonly ExpressionInputRecord[], path: SourcePath): readonly ExpressionInputRecord[] =>
@@ -293,7 +331,7 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 				.flatMap(([key, field]) => {
 					if (!isRecordType(field) && !isListType(field))
 						return Object.hasOwn(row, key) ? [[key, row[key]!]] : []
-					if (read(`${key}${isListType(field) ? LIST : MARK}`) === null && field.optional)
+					if (read(`${key}${isListType(field) ? LIST : MARK}`) === null && mayLack(field))
 						return []
 					const inner = (list: InnerListType, keys: readonly string[]): readonly ExpressionInputRecord[] => {
 						const at = [...path, index, ...keys]
@@ -406,7 +444,7 @@ export function liftResult(lowered: Lowered, type: FieldType, formula: string, r
 		for (const [key, field] of Object.entries(inner.fields)) {
 			const at = [...keys, key]
 			if (isRecordType(field)) {
-				if (!field.optional || value(`${nameOf(formula, at)}${MARK}`).type !== 'absent')
+				if (!mayLack(field) || value(`${nameOf(formula, at)}${MARK}`).type !== 'absent')
 					fields[key] = record(field, at)
 				continue
 			}

@@ -25,7 +25,7 @@ import { claimNouns, completed, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
 import { coreOf, originOf, wholeOf } from './record-map'
 import { evaluateExpression } from './recorded'
-import { holdsList, isListType, isRecordType, notLowered } from './records'
+import { holdsList, isListType, isRecordType, mayLack, notLowered } from './records'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
 import { numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -428,7 +428,7 @@ function normal(definition: CompiledExpression['definition'], type: FieldType, v
 		}
 		const cells = Object.keys(fields)
 			.sort()
-			.map(key => Object.hasOwn(item, key) ? normal(definition, fields[key]!, item[key], sorted) : fields[key]!.optional ? '' : undefined)
+			.map(key => Object.hasOwn(item, key) ? normal(definition, fields[key]!, item[key], sorted) : mayLack(fields[key]!) ? '' : undefined)
 		return cells.includes(undefined) ? undefined : JSON.stringify(cells)
 	}
 	if (isRecordType(type))

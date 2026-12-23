@@ -18,6 +18,7 @@ import { longTexts, textUseOf } from './linear-text'
 import { fieldScalar, listType } from './lists'
 import { limitedMatcher, patternTexts } from './pattern'
 import { rangesOf } from './ranges'
+import { onlyIfOf } from './records'
 import { NUMBER } from './shape'
 import { caseVariants, compareText, textLength } from './text'
 import { latticeOf, numericBound, secondsOf, shownNumber, timeOf } from './time'
@@ -28,6 +29,8 @@ export type Slot = GivenSlot & {
 	readonly optional?: true
 	/** 受外層的 `record` 限制的欄位（types.ts 的 {@link ExpressionWithin}）：這個位置沒有值時，它也沒有值。必填的不列 `optional`。 */
 	readonly within?: string
+	/** 有 `onlyIf` 的欄位（D498 (3)）：`key` 這個位置是這幾個值時一定有值，其他時候一定沒有。不列 `optional`。 */
+	readonly onlyIf?: { readonly key: string, readonly values: readonly string[] }
 }
 type GivenSlot
 	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[], readonly time?: TimeKind }
@@ -174,9 +177,11 @@ function firstTexts(type: Extract<ExpressionScalarType, { type: 'text' }>, liter
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
-function slotOf(type: ExpressionScalarType, { optional, within, tied }: ExpressionOptional & ExpressionWithin, ...rest: SlotOptions): Slot {
+function slotOf(type: ExpressionScalarType, declared: ExpressionOptional & ExpressionWithin, ...rest: SlotOptions): Slot {
 	const slot = givenSlot(type, ...rest)
-	return optional || within !== undefined ? { ...slot, ...(optional && !tied ? { optional } : {}), ...(within === undefined ? {} : { within }) } : slot
+	const { optional, within, tied } = declared
+	const onlyIf = onlyIfOf(declared)
+	return optional || within !== undefined ? { ...slot, ...(optional && !tied && !onlyIf ? { optional } : {}), ...(within === undefined ? {} : { within }), ...(onlyIf ? { onlyIf } : {}) } : slot
 }
 
 type SlotOptions = [thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[], use: TextUse | undefined, matches: Matcher, otherTexts?: number]
@@ -510,18 +515,45 @@ export function sampleOf(space: Space, inputs: ExpressionInputs): Sample {
 		: (inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field])])))]))
 }
 
-/** 樣本照外層的 `record` 有沒有給修正：外層沒有值時裡面的都沒有值。沒有 `within` 的樣本原樣回傳。 */
+/** 一個位置最簡單的值：`onlyIf` 的條件變成成立時，它和裡面必填的都要補上。 */
+function simplest(slot: Slot): Cell {
+	switch (slot.kind) {
+		case 'boolean':
+			return false
+		case 'number':
+			return anchor(slot)
+		case 'enum':
+			return slot.values[0]!
+		case 'text':
+			return slot.pool[0]!
+		case 'set':
+			return []
+	}
+}
+
+/**
+ * 樣本照外層的 `record` 有沒有給、和 `onlyIf` 修正：外層沒有值時裡面的都沒有值；`onlyIf` 的條件不成立時沒有值，成立時有值。沒有 `within`、`onlyIf` 的樣本原樣回傳。
+ */
 export function nested(space: Space, sample: Sample): Sample {
-	const bound = ([, slot]: readonly [string, Slot]): boolean => slot.within !== undefined
+	const bound = ([, slot]: readonly [string, Slot]): boolean => slot.within !== undefined || slot.onlyIf !== undefined
 	const cleared = <T extends Readonly<Record<string, Cell>>>(slots: readonly (readonly [string, Slot])[], cells: T): T => {
 		const result: Record<string, Cell> = { ...cells }
 		const slotAt = new Map(slots)
-		for (const [name, { within }] of slots) {
-			for (let outer = within; outer !== undefined && result[name] !== null; outer = slotAt.get(outer)!.within) {
-				if (result[outer] === null)
-					result[name] = null
-			}
+		const settled = new Set<string>()
+		// 決定它的（外層的標記、`onlyIf` 看的欄位）先修正好。
+		const settle = (name: string): Cell => {
+			if (settled.has(name))
+				return result[name]!
+			settled.add(name)
+			const slot = slotAt.get(name)!
+			const outside = slot.within !== undefined && settle(slot.within) === null
+			if (outside || (slot.onlyIf && !slot.onlyIf.values.includes(settle(slot.onlyIf.key) as string)))
+				result[name] = null
+			else if (!slot.optional && result[name] === null)
+				result[name] = simplest(slot)
+			return result[name]!
 		}
+		slots.forEach(([name]) => settle(name))
 		return result as T
 	}
 	if (!space.some(([name, slot]) => slot.kind === 'list' ? slot.fields.some(bound) : bound([name, slot])))
@@ -539,8 +571,12 @@ export function nested(space: Space, sample: Sample): Sample {
 	return result
 }
 
-/** 每個樣本都修成合法的輸入：外層的 `record` 沒有給時裡面的都沒有值，並符合參照完整性。 */
+/** 每個樣本都修成合法的輸入：外層的 `record` 沒有給時裡面的都沒有值，`onlyIf` 的條件成立時才有值，並符合參照完整性。 */
 export function* repairedSamples(space: Space, samples: Generator<Sample>): Generator<Sample> {
-	for (const sample of samples)
-		yield repaired(space, nested(space, sample))
+	// 補參照完整性會換掉識別值；`onlyIf` 看的是識別欄位時要再修一次，第二次識別值已經不重複，不會再換。
+	const again = space.some(([, slot]) => slot.kind === 'list' && slot.fields.some(([, field]) => field.onlyIf && field.onlyIf.key === slot.identity))
+	for (const sample of samples) {
+		const once = repaired(space, nested(space, sample))
+		yield again ? repaired(space, nested(space, once)) : once
+	}
 }

@@ -17,10 +17,10 @@ import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
-import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, onlyIfOf, onlyIfText, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
-import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
+import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
 import type { StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
@@ -485,8 +485,23 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 			if (!Object.hasOwn(item, field.id)) {
 				// 可以不給的欄位（D498 (1)）。
 				if (field.type.optional) continue
+				const condition = onlyIfOf(field.type, declared)
+				if (condition) {
+					// 條件成立才必填（D509）；看的欄位沒有值時不成立。
+					if (condition.values.some(value => value.id === item[condition.field.id])) add('error', 'example.value_invalid', at, `The ${owner} has no value for the field ${within}${field.key}, which is given when ${onlyIfText(condition)} (D509, D110).`)
+					continue
+				}
 				add('error', 'example.value_invalid', at, `The ${owner} has no value for the field ${within}${field.key}; every ${owner} gives every field that is not optional (D358, D110).`)
 				continue
+			}
+			const condition = onlyIfOf(field.type, declared)
+			if (condition && !condition.values.some(value => value.id === item[condition.field.id])) {
+				// 看的欄位的值本身寫錯時，那一個另外報，這裡不說它該不該有。
+				const governor = item[condition.field.id]
+				if (governor === undefined || (condition.field.type as StoredEnumType).values.some(value => value.id === governor)) {
+					add('error', 'example.value_invalid', jsonPointer(at, field.id), `The field ${within}${field.key} is given only when ${onlyIfText(condition)}${governor === undefined ? `, and this ${owner} has no ${condition.field.key}` : ''}: leave it out (D509, D110).`)
+					continue
+				}
 			}
 			// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
 			const fieldType = fieldValueType(field.type, info.lists)
@@ -766,6 +781,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const operationInvariants: readonly OperationInvariantAnchor[] = operation !== undefined && context.invariants ? context.invariants.onOperation(operation) : []
 	// 效果各自編譯一次。
 	const preparedEffects = new Map<RuleEffect, PreparedEffect>()
+	/** 有 `onlyIf` 關係的欄位分給好幾個 `effect` 改時，合起來的那一筆（D509）。 */
+	const jointEffects = new Map<RuleEffect, ReturnType<typeof jointEffect>>()
+	const jointOf = (own: RuleEffect) => {
+		let found = jointEffects.get(own)
+		if (!found) jointEffects.set(own, found = jointEffect(world, own, (effectsOf.get(own.outcome) ?? []).map(item => item.effect)))
+		return found
+	}
 	const effectOf = (effect: RuleEffect) => {
 		used?.effects.add(effect)
 		let found = preparedEffects.get(effect)
@@ -1406,8 +1428,17 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const keys = effects.map(item => exampleTargetKey.effect(item.rule, item.effect.index))
 			afterEffects.set(nounId, keys)
 			for (const item of effects) {
-				const applied = await applyEffect(item.rule, item.effect)
-				const name = `the effect at ${item.effect.path} of the Rule ${item.rule}`
+				let applied = await applyEffect(item.rule, item.effect)
+				let name = `the effect at ${item.effect.path} of the Rule ${item.rule}`
+				// 單獨算不合 `onlyIf` 時，看和別的 `effect` 合起來的那一筆（D509）；每一個單獨都合，合起來也一定合。之後仍以欄位為單位合併（D495 (2)）。
+				const joint = applied.status === 'failed' || applied.status === 'discarded' ? jointOf(item.effect) : undefined
+				if (joint && joint.with.length > 0 && (applied.status === 'failed' || applied.status === 'discarded')) {
+					const together = await applyEffect(item.rule, joint.effect)
+					// 合起來還是同一個問題，就是這一個自己的。
+					if (!('message' in together) || together.message !== applied.message)
+						name = `the map that ${name} makes together with ${joint.with.map(effect => `the effect at ${effect.path} of the Rule ${effects.find(other => other.effect === effect)?.rule}`).join(' and ')}`
+					applied = together
+				}
 				if (applied.status === 'missing') return { missing: applied.nouns }
 				if (applied.status === 'failed') return { failed: `${name} cannot be computed (${applied.message})`, ...(applied.incomplete ? { incomplete: true as const } : {}) }
 				if (applied.status === 'discarded') return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }
