@@ -16,8 +16,8 @@ import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } 
 import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
-import { listIntegrityProblems, type IntegrityList } from './list-integrity'
-import { compiledNamesToIds, fieldValueType, isRichType, richValueProblem, sameRichValue, sameTypedValue, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
+import { listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
+import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
@@ -420,21 +420,21 @@ function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, fie
 }
 
 /**
- * 參照完整性要看的一格（{@link listIntegrityProblems}）：讀 list 名詞的輸入欄，直接寫的值或 `{ fixture }`（範例資料的名詞要是這個欄的名詞），值換成
+ * 參照完整性要看的一格（{@link listIntegrityProblems}）：讀 list 名詞、裡面有清單的 `record` 名詞（D508）的輸入欄，直接寫的值或 `{ fixture }`（範例資料的名詞要是這個欄的名詞），值換成
  * JSON Schema 的寫法。範例資料的問題報在那一格（`{ fixture }`），訊息寫第幾筆。
  */
 function integrityList(value: unknown, info: ExampleColumnInfo, at: string, context: ExamplesContext): IntegrityList | undefined {
 	const type = info.type
-	if (info.kind !== 'noun' || type?.type !== 'list') return undefined
+	if (info.kind !== 'noun' || (type?.type !== 'list' && !(type?.type === 'record' && holdsInnerList(type)))) return undefined
 	const world = context.world
 	const base = { id: info.target, key: info.display, type }
+	const where = (steps: readonly IntegrityStep[]) => steps.reduce<string>((path, step) => jsonPointer(path, typeof step === 'number' ? step : step.id), at)
 	if (isRecord(value) && typeof value.fixture === 'string') {
 		const fixture = context.fixture(value.fixture)
-		if (!fixture || fixture.noun !== info.target || !Array.isArray(fixture.value)) return undefined
-		return { ...base, items: fixture.value, at: () => jsonPointer(at, 'fixture'), checkedAlone: true }
+		if (!fixture || fixture.noun !== info.target) return undefined
+		return { ...base, value: fixture.value, at: () => jsonPointer(at, 'fixture'), checkedAlone: true }
 	}
-	if (!Array.isArray(value)) return undefined
-	return { ...base, items: storedToSchemaValue(value, type, world.universe, world.lists) as readonly unknown[], at: (index, follow = []) => follow.reduce((where, field) => jsonPointer(where, field.id), jsonPointer(at, index)) }
+	return { ...base, value: storedToSchemaValue(value, type, world.universe, world.lists), at: where }
 }
 
 /** 一個輸入值的型別、範圍、範例資料和狀態。 */
@@ -476,7 +476,7 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 		}
 		return
 	}
-	entered(value, type as StoredValueType, path, describe, '')
+	entered(value, type, path, describe, '')
 
 	/** 一筆（list 的一筆、`record`）的欄位；`within` 是前面經過的欄位的 `key`（`body.`）。 */
 	function fields(item: Readonly<Record<string, unknown>>, declared: readonly StoredField[], at: string, within: string, owner: 'item' | 'record') {
@@ -494,7 +494,16 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 		}
 	}
 
-	function entered(entry: unknown, valueType: StoredValueType, at: string, what: string, within: string) {
+	function entered(entry: unknown, valueType: StoredNounType, at: string, what: string, within: string) {
+		if (valueType.type === 'list') {
+			if (!Array.isArray(entry)) return add('error', 'example.value_invalid', at, `The value is a list: write a list of items keyed by field ([] is an empty list); ${what} (11 §2, D110, D508).`)
+			if (!expected && valueType.maxItems !== undefined && entry.length > valueType.maxItems) add('error', 'example.input_out_of_range', at, `The list has ${entry.length} items, more than its maxItems ${valueType.maxItems}; ${what} (D314, D318, D508).`)
+			for (const [index, item] of entry.entries()) {
+				if (isRecord(item)) fields(item, valueType.fields, jsonPointer(at, index), within, 'item')
+				else add('error', 'example.value_invalid', jsonPointer(at, index), `A list item is an object keyed by field; ${what} (11 §2, D110).`)
+			}
+			return
+		}
 		if (valueType.type !== 'record') return scalar(entry, valueType, at, what)
 		if (!isRecord(entry)) {
 			add('error', 'example.value_invalid', at, `The value is a record: write an object keyed by field; ${what} (11 §2, D110).`)
@@ -1638,7 +1647,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			shown.actual = value.value as ExampleCellValue
 			const wanted = storedToSchemaValue(expected, type, world.universe, world.lists)
-			if (!sameSchemaValue(world, type, wanted, value.value))
+			const relation = schemaValueRelation(world, type, wanted, value.value)
+			if (relation === 'unordered') report('checkIncomplete', 'example.evaluation_incomplete', at, `${info.display} was not compared: ${notCompared(shownValue(wanted), shownValue(value.value))}`, extra)
+			else if (relation === 'different')
 				report('knownContradiction', 'example.mismatch', at, `${info.display}: the row expects ${shownValue(wanted)}, and the model computes ${shownValue(value.value)} after ${opKey} gives ${outcomeKey(outcome.id)} (D464).`, extra)
 		}
 
@@ -1795,7 +1806,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			shown.actual = value.value
 			const declared = entry.info.type
-			if (!sameComputed(world, expected, value, declared?.type === 'states' ? undefined : declared))
+			const relation = computedRelation(world, expected, value, declared?.type === 'states' ? undefined : declared)
+			if (relation === 'unordered') report('checkIncomplete', 'example.evaluation_incomplete', at, `${entry.info.display} was not compared: ${notCompared(label(world, expected), shownValue(value.value))}`, extra)
+			else if (relation === 'different')
 				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${shownValue(value.value)}${after ? ` after ${opKey}` : ''}.`, extra)
 			else if (!after) expectedDefinitions.push(target)
 		}
@@ -2439,11 +2452,15 @@ function sameStored(left: unknown, right: unknown): boolean {
 
 /**
  * 存放的預期值和算出的值相同：enum 的預期存 ID，算出的是傳輸值；數值依數學上的值；duration、instant 依秒數；集合存 enum 值 ID 的陣列，算出的是
- * 傳輸值的陣列，不看順序（D465、D466）。
+ * 傳輸值的陣列，不看順序（D465、D466）。`record` 裡面的清單只有順序不同時是 `unordered`（{@link typedValueRelation}，D508 (2)）。
  */
-function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>, type: StoredNounType | undefined): boolean {
+function computedRelation(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>, type: StoredNounType | undefined): ReturnType<typeof typedValueRelation> {
 	// `record`（D498 (3)）：存放的寫法（欄位 ID、enum 值 ID）換成和算出的值一樣的寫法再逐欄位比。
-	if (value.type === 'record') return type !== undefined && expected !== null && sameSchemaValue(world, type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value)
+	if (value.type === 'record') return type !== undefined && expected !== null ? schemaValueRelation(world, type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value) : 'different'
+	return sameComputed(world, expected, value) ? 'same' : 'different'
+}
+
+function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>): boolean {
 	if (value.type === 'set') return Array.isArray(expected) && sameRichValue(value, expected.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item), value.value)
 	if (value.type === 'duration' || value.type === 'instant') return sameRichValue(value, expected, value.value)
 	if (value.type === 'text') return expected === value.value
@@ -2483,11 +2500,21 @@ export type ExampleCellValue = ExampleValue | readonly Readonly<Record<string, u
  * 兩個照名詞的 JSON Schema 寫的值相同（after 欄，D464）：數值依數學上的值，duration、instant 依秒數，集合不看順序，list 逐筆逐欄位比（順序要相同），`record` 逐欄位比。
  */
 function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown, only?: ReadonlySet<string>): boolean {
-	return sameTypedValue(type, left, right, world.lists, (scalarType, a, b) => {
-		if (isDecimalString(a) && isDecimalString(b)) return compareDecimals(a, b) === 0
-		return scalarType && isRichType(scalarType) ? sameRichValue(scalarType, a, b) : a === b
-	}, only)
+	return sameTypedValue(type, left, right, world.lists, sameSchemaScalar, only)
 }
+
+/** {@link sameSchemaValue}，裡面的清單只有順序不同時是 `unordered`（D508 (2)）。 */
+function schemaValueRelation(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown): ReturnType<typeof typedValueRelation> {
+	return typedValueRelation(type, left, right, world.lists, sameSchemaScalar)
+}
+
+function sameSchemaScalar(type: StoredScalarType | undefined, left: unknown, right: unknown): boolean {
+	if (isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
+	return type && isRichType(type) ? sameRichValue(type, left, right) : left === right
+}
+
+/** 裡面的清單只有順序不同，不能說相同也不能說不同的說明（D508 (2)）。 */
+const notCompared = (expected: string, computed: string): string => `the row expects ${expected} and the model computes ${computed}, which hold the same items in a different order in a list inside the value. Whether that order matters is not defined yet, so this is neither a match nor a mismatch; write the items in the computed order to have the value checked (D508).`
 
 /**
  * 一筆 `effect` 對 list 名詞改的欄位（key）：`map` 的 `set` 列的欄位；不是 `map`（整個 list 一起設定）時算改了每個欄位，和任何 `map` 的 `effect` 都重疊

@@ -18,7 +18,7 @@ import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } 
 import { ABSENT_FIX, ABSENT_READ, absentAt, absentText, missingOf, readsOptional, reportsAbsent, unsettledBy, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import type { StoredFieldType, StoredNounType, StoredRecordType, StoredValueType } from './noun-type'
+import { holdsInnerList, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
 import { allOf, anyOf, FALSE, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 import type { StoredOutcome, StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
@@ -966,7 +966,7 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 	// 每一對都比：list 名詞只比兩個都改的欄位，相等不會遞移到沒有共同欄位的一對（D495 (2)）。
 	for (const [at, left] of subject.effects.entries()) {
 		for (const right of subject.effects.slice(at + 1)) {
-			const property = pairProperty(noun.type, subject.noun, left, right)
+			const property = pairProperty(world, noun.type, subject.noun, left, right)
 			if (property === undefined) continue
 			if ('reason' in property) {
 				incomplete ??= property.reason
@@ -1005,18 +1005,42 @@ function weaker(first: Extract<ConclusionVerdict, { status: 'sampled' }>, second
  * 兩個 `effect` 對一個名詞的比對寫成的性質：兩個運算式在操作前的值上直接比（不經 `followUp`，算出的值超出名詞範圍也照樣比），純量名詞是兩個值相等（集合是
  * 互為子集合）；list 名詞只比兩個都改的欄位（D495 (2)），`forall` 每一筆兩個 `map` 的欄位值相等。沒有共同的欄位時是 undefined（不比）；有一邊不是 `map`
  * （整個 list 一起設定）時寫不出逐筆的比較，是檢查沒有完成。
+ *
+ * 裡面的清單（D508）只能照抄自己原本的那一份或改成沒有值（bedrock 的 `followUp`），所以兩個都有值時一定是同一份；有一個 `effect` 不是這樣寫（編譯不過，validate 另外報）時是檢查沒有完成。
  */
-function pairProperty(type: StoredNounType, noun: string, first: EffectRef, other: EffectRef): StoredConclusionProperty | Readonly<{ reason: string }> | undefined {
+function pairProperty(world: ExpressionWorld, type: StoredNounType, noun: string, first: EffectRef, other: EffectRef): StoredConclusionProperty | Readonly<{ reason: string }> | undefined {
 	const left = first.effect.set[noun]
 	const right = other.effect.set[noun]
-	if (type.type !== 'list') return { holds: sameWhole(type, left, right, { noun }) }
+	const unkept = (): Readonly<{ reason: string }> | undefined => [left, right].every(value => keepsLists(world, noun, value)) ? undefined : { reason: 'one of the effects does more to a list inside the value than keep it, and two lists cannot be compared yet (D508)' }
+	const tooMany: Open = { pairs: false }
+	const compared = (holds: () => unknown): StoredConclusionProperty | Readonly<{ reason: string }> => {
+		const written = holds()
+		return tooMany.pairs ? { reason: `the effects choose between more than ${MAX_BRANCH_PAIRS} pairs of values that hold a list, which cannot be compared as a whole yet (D508)` } : { holds: written }
+	}
+	if (type.type !== 'list') return (holdsInnerList(type) ? unkept() : undefined) ?? compared(() => sameWhole(type, left, right, { noun }, tooMany))
 	const leftSet = mapSet(left)
 	const rightSet = mapSet(right)
 	if (!leftSet || !rightSet) return { reason: 'one of the effects sets the whole list instead of mapping its fields, which the field-by-field comparison does not cover' }
 	const shared = type.fields.filter(field => Object.hasOwn(leftSet, field.id) && Object.hasOwn(rightSet, field.id))
 	if (shared.length === 0) return undefined
-	const parts = shared.map(field => sameWhole(field.type, leftSet[field.id], rightSet[field.id], { field: field.id }))
-	return { holds: { op: 'forall', list: noun, holds: parts.length === 1 ? parts[0] : { op: 'all', args: parts } } }
+	if (shared.some(field => field.type.type === 'list' || holdsInnerList(field.type))) {
+		const open = unkept()
+		if (open) return open
+	}
+	return compared(() => {
+		const parts = shared.map(field => sameWhole(field.type, leftSet[field.id], rightSet[field.id], { field: field.id }, tooMany))
+		return { op: 'forall', list: noun, holds: parts.length === 1 ? parts[0] : { op: 'all', args: parts } }
+	})
+}
+
+/** 裡面有清單的 `record` 展開後太多對：整筆不能直接比（D508 (2)），比對寫不出來。 */
+type Open = { pairs: boolean }
+
+/** 這個運算式設給名詞時編譯得過：裡面的清單照抄自己原本的那一份，或改成沒有值（D508）。 */
+function keepsLists(world: ExpressionWorld, noun: string, value: unknown): boolean {
+	const property = { followUp: { [noun]: value }, holds: TRUE }
+	const closure = closureOf(world, [], referencesOf(property))
+	return closure.problems.length === 0 && compileDefinitions(world, closure, undefined, { properties: { keepsLists: property } }).result.valid
 }
 
 /** 兩個運算式的 `if` 展開後最多幾對（超過時整個直接比）。 */
@@ -1036,7 +1060,7 @@ function branchesOf(value: unknown, conditions: readonly unknown[] = []): readon
  * `effect` 設成不同的值正是要找的矛盾，不是寫錯的比較。`if` 的型別是兩支的聯集，所以寫成「永遠成立時是原本的運算式，否則是名詞」：值不變。
  * 不經 `followUp`：list 的 `map` 兩邊都要讀操作前那一筆的欄位。數值型別照舊直接比，算出的值超出名詞的範圍也比得到。
  */
-function sameValueOf(declared: Readonly<{ type: string; optional?: boolean }>, left: unknown, right: unknown, whole: unknown): unknown {
+function sameValueOf(declared: Readonly<{ type: string; optional?: boolean }>, left: unknown, right: unknown, whole: unknown, open: Open): unknown {
 	const { type, optional = false } = declared
 	const widened = (value: unknown) => ({ op: 'if', condition: TRUE, then: value, else: whole })
 	/**
@@ -1048,11 +1072,17 @@ function sameValueOf(declared: Readonly<{ type: string; optional?: boolean }>, l
 		if (neverGiven(a) || neverGiven(b)) return neverGiven(a) && neverGiven(b) ? TRUE : notOf(isPresent(neverGiven(a) ? b : a))
 		return anyOf([allOf([notOf(isPresent(a)), notOf(isPresent(b))]), allOf([isPresent(a), isPresent(b), given()])])
 	}
+	// 裡面的清單（D508）：都有值時是同一份（{@link pairProperty} 先確認過）。
+	if (type === 'list') return compared(left, right, () => TRUE)
 	// 一筆 `record`（D498 (3)）：選到的每一對各自比，逐欄位照欄位的型別比（同一個欄位 ID 的 enum 設成不同的值也比得出來）。
 	if (type === 'record') {
 		const [first, other] = [recordChoices(left), recordChoices(right)]
 		const fields = (declared as StoredRecordType).fields
-		const sameFields = (a: unknown, b: unknown) => compared(a, b, () => allOf(fields.map(field => sameValueOf(field.type, readField(a, field.id), readField(b, field.id), readField(whole, field.id)))))
+		const sameFields = (a: unknown, b: unknown) => compared(a, b, () => allOf(fields.map(field => sameValueOf(field.type, readField(a, field.id), readField(b, field.id), readField(whole, field.id), open))))
+		if (first.length * other.length > MAX_BRANCH_PAIRS && holdsInnerList(declared as StoredRecordType)) {
+			open.pairs = true
+			return TRUE
+		}
 		if (first.length * other.length > MAX_BRANCH_PAIRS) return compared(left, right, () => ({ op: 'eq', args: [widened(left), widened(right)] }))
 		return allOf(first.flatMap(a => other.map(b => anyOf([...a.conditions, ...b.conditions].map(notOf).concat([sameFields(a.value, b.value)])))))
 	}
@@ -1078,8 +1108,8 @@ function sameValueOf(declared: Readonly<{ type: string; optional?: boolean }>, l
  * {@link sameValueOf}，加上 `record`（D498 (3)）整筆都要求得出值：有一個欄位求不出值，操作後的整筆就求不出來，前面的欄位不同也不算不同。照原樣讀的一筆每個欄位一起求得出或
  * 求不出，不另外問。
  */
-function sameWhole(type: StoredFieldType | StoredValueType, left: unknown, right: unknown, whole: unknown): unknown {
-	const same = sameValueOf(type, left, right, whole)
+function sameWhole(type: StoredFieldType | StoredValueType, left: unknown, right: unknown, whole: unknown, open: Open): unknown {
+	const same = sameValueOf(type, left, right, whole, open)
 	if (type.type !== 'record') return same
 	const asked = (value: unknown) => isRecord(value) && ['noun', 'formula', 'field'].some(kind => typeof value[kind] === 'string') ? [] : recordGiven(type, value)
 	return allOf([...asked(left), ...asked(right), same])
@@ -1213,6 +1243,8 @@ const evaluated = (question: unknown): unknown => ({ op: 'any', args: [question,
 
 /** 放進 `type` 的值求得出，而且必填的有值（寫成 {@link setIsGiven} 的條件）。 */
 function valueGiven(type: StoredFieldType, value: unknown): readonly unknown[] {
+	// 裡面的清單不能和自己比（D508 (2)）。
+	if (type.type === 'list' && !type.optional) return [evaluated(needed(value))]
 	return type.type === 'record' ? recordGiven(type, value) : type.optional
 		? neverGiven(value) ? [] : [evaluated(isPresent(value))]
 		: [evaluated(type.type === 'set' ? { op: 'isEmpty', args: [value] } : { op: 'eq', args: [value, value] })]
@@ -1224,7 +1256,7 @@ function recordGiven(type: StoredRecordType, value: unknown): readonly unknown[]
 	const fields = recordChoices(value).flatMap(({ conditions, value: chosen }): readonly unknown[] => {
 		// 這一支沒有值：能不能沒有值由整筆的問題看，沒有欄位要問。
 		if (neverGiven(chosen)) return []
-		const parts = type.fields.flatMap((field) => {
+		const parts = type.fields.flatMap((field): readonly unknown[] => {
 			const inside = readField(chosen, field.id)
 			return field.type.optional && neverGiven(inside) ? [] : valueGiven(field.type, inside)
 		})
@@ -1232,8 +1264,13 @@ function recordGiven(type: StoredRecordType, value: unknown): readonly unknown[]
 		const literal = isRecord(chosen) && isRecord(chosen.record)
 		return [anyOf([...conditions.map(notOf), ...(literal || !type.optional ? [] : [notOf(isPresent(chosen))]), allOf(parts)])]
 	})
-	return [evaluated(type.optional ? isPresent(value) : { op: 'eq', args: [value, value] }), ...fields]
+	return [evaluated(type.optional ? isPresent(value) : holdsInnerList(type) ? needed(value) : { op: 'eq', args: [value, value] }), ...fields]
 }
+
+const YES = { literal: { type: 'boolean', value: true } }
+
+/** 有值時成立，沒有值時求不出來：不能和自己比的值（清單、裡面有清單的 `record`）用。 */
+const needed = (value: unknown): unknown => ({ op: 'eq', args: [{ op: 'if', condition: isPresent(value), then: YES, else: { absent: true } }, YES] })
 
 /**
  * 「`set` 的每個運算式都求得出值，而且必填的名詞和欄位有值」寫成的 Predicate：每個運算式寫成「成立或不成立」，求得出來就成立，求不出來時整個求不出值。`optional` 的問有沒有

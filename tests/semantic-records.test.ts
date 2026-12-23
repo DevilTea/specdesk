@@ -120,7 +120,7 @@ describe('record types (acceptance 1; D498 (3), D472, D485)', () => {
 		expect(storage({ type: 'record', fields: [field(1, 'a', text), field(2, 'A', text)] })).toEqual(['/type/fields/1/key'])
 		expect(storage({ type: 'record', fields: [field(1, 'a', { type: 'record', fields: [field(1, 'b', text)] })] })).toEqual(['/type/fields/0/type/fields/0/id'])
 		expect(storage({ type: 'record', fields: [field(1, 'a', { noun: 'x' })] })).toEqual(['/type/fields/0/type/noun'])
-		expect(storage({ type: 'record', fields: [field(1, 'a', { type: 'list', fields: [field(2, 'b', text)] })] })).toEqual(['/type/fields/0/type/type'])
+		expect(storage({ type: 'record', fields: [field(1, 'a', { type: 'list', fields: [field(2, 'b', text)] })] })).toEqual([])
 		expect(storage({ type: 'record', maxItems: 3, fields: [field(1, 'a', text)] })).toEqual(['/type/maxItems'])
 		const ref = { type: 'record', fields: [field(1, 'up', { type: 'ref', list: id(8) })] }
 		expect(storage(ref)).toEqual(['/type/fields/0/type/type'])
@@ -130,7 +130,7 @@ describe('record types (acceptance 1; D498 (3), D472, D485)', () => {
 		expect(storage(deep)).toHaveLength(1)
 	})
 
-	it('reports a field noun that names nothing, a list, a noun without a type or a deleted noun (B), and says why a formula has no type', async () => {
+	it('reports a field noun that names nothing, a noun without a type or a deleted noun (B), and says why a formula has no type', async () => {
 		const reads = { statement: '讀 holder。', expression: { formulas: { n: { type: { type: 'integer' }, expression: { noun: 'holder', follow: ['n'] } } } } } as unknown as JsonObject
 		const reader = rule('tmp:x', reads)
 		const problems = async (fields: readonly unknown[], extra: readonly SemanticOperation[] = []) => {
@@ -143,15 +143,17 @@ describe('record types (acceptance 1; D498 (3), D472, D485)', () => {
 			const all = await validate(space.engine)
 			return { holder: all.filter(item => item.node === space.ids['tmp:h']).map(item => [item.level, item.code, item.path]), rule: all.filter(item => item.node === space.ids['tmp:x']).map(item => item.message).join('\n') }
 		}
-		const list = await problems([{ key: 'all', type: { noun: 'logs' } }])
-		expect(list.holder).toEqual([['error', 'noun.field_noun_kind', '/type/fields/1/type/noun']])
-		expect(list.rule).toContain('a field noun, ref list or set of in it names a noun with a problem')
-		// 這時候才寫的公式，說明先改哪裡。
-		const early = await workspace()
-		expect((await refusalOf(write(early.engine, [noun('tmp:h', 'holder', { type: 'record', fields: [{ key: 'n', type: { type: 'integer' } }, { key: 'all', type: { noun: 'logs' } }] }), rule('tmp:x', { ...reads, parent: early.ids['tmp:f']! })])))[0]!.message).toContain('The field "n" cannot be found. Its own type is valid, but a field noun')
 		const { type: _type, ...wordsOnly } = (noun('tmp:w', 'words', {}) as Readonly<{ data: JsonObject }>).data
 		void _type
-		expect((await problems([{ key: 'w', type: { noun: 'words' } }], [{ op: 'create', kind: 'noun', alias: 'tmp:w', data: wordsOnly }])).holder).toEqual([['error', 'noun.field_noun_kind', '/type/fields/1/type/noun']])
+		const words: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:w', data: wordsOnly }
+		const untyped = await problems([{ key: 'all', type: { noun: 'words' } }], [words])
+		expect(untyped.holder).toEqual([['error', 'noun.field_noun_kind', '/type/fields/1/type/noun']])
+		expect(untyped.rule).toContain('a field noun, ref list or set of in it names a noun with a problem')
+		// 這時候才寫的公式，說明先改哪裡。
+		const early = await workspace()
+		expect((await refusalOf(write(early.engine, [words, noun('tmp:h', 'holder', { type: 'record', fields: [{ key: 'n', type: { type: 'integer' } }, { key: 'all', type: { noun: 'words' } }] }), rule('tmp:x', { ...reads, parent: early.ids['tmp:f']! })])))[0]!.message).toContain('The field "n" cannot be found. Its own type is valid, but a field noun')
+		// 指到 list 名詞的是裡面的清單（D508）。
+		expect((await problems([{ key: 'all', type: { noun: 'logs' } }])).holder).toEqual([])
 		expect((await problems([{ key: 'g', type: { noun: id(77) } }])).holder).toEqual([['error', 'noun.field_noun_missing', '/type/fields/1/type/noun']])
 		expect((await problems([{ key: 'g', type: { noun: 'httpStatus' } }])).holder).toEqual([])
 		// 名稱找不到是寫入拒絕，和其他引用相同。

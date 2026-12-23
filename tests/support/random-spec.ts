@@ -26,14 +26,19 @@ export function generate(r: Rng): R[] {
 	const enums: En[] = []; for (let i = 0; i < 1 + r.n(2); i++) { const values = Array.from({ length: 2 + r.n(2) }, (_, k) => ({ id: uid(), value: `v${k}` })); enums.push({ id: noun('e', { type: 'enum', values }), values: values.map(v => v.id) }) }
 	const sets = r.chance(.6) ? [{ of: enums[0]!, id: noun('s', { type: 'set', of: enums[0]!.id }) }] : []
 	// `record`（D498 (3)）：裡面的一筆可以不給，欄位直接寫或沿用另一個名詞的型別；讀裡面、問有沒有、整筆比較、整筆算出來和整筆設成新的值都有。
-	type Rec = { id: string; status: string; body: string; code: string; opt: string }
+	// 有時另外有裡面的清單（D508）：`inner` 是清單欄位，沿用的 list 名詞（`shared`）和自己寫的都有，可以不給。
+	type Rec = { id: string; status: string; body: string; code: string; opt: string; inner?: { field: string; q: string; optional: boolean; shared?: string } }
 	const recs: Rec[] = []
 	const small = (max: number, extra: any = {}) => ({ type: 'integer', min: '0', max: String(max), ...extra })
 	if (r.chance(.6)) {
 		const [status, body, code, opt] = [uid(), uid(), uid(), uid()] as const
 		const inner = { type: 'record', fields: [{ id: code, key: 'code', type: r.chance(.3) ? { noun: ints[0] } : small(4) }, { id: opt, key: 'opt', type: small(3, { optional: true }) }] }
 		const shared = r.chance(.5) ? noun('rp', inner) : undefined
-		recs.push({ id: noun('rc', { type: 'record', fields: [{ id: status, key: 'status', type: small(5) }, { id: body, key: 'body', type: shared ? { noun: shared, optional: true } : { ...inner, optional: true } }] }), status, body, code, opt })
+		const own = r.chance(.6) ? { field: uid(), q: uid(), optional: r.chance(.4) } : undefined
+		const rows = own && { type: 'list', maxItems: 2, ...(r.chance(.4) ? { identity: own.q } : {}), fields: [{ id: own.q, key: 'q', type: small(3) }, { id: uid(), key: 'z', type: small(2, { optional: true }) }] }
+		const lender = own && r.chance(.5) ? noun('li', rows) : undefined
+		const innerField = own ? [{ id: own.field, key: 'rows', type: { ...(lender ? { noun: lender } : rows), ...(own.optional ? { optional: true } : {}) } }] : []
+		recs.push({ id: noun('rc', { type: 'record', fields: [{ id: status, key: 'status', type: small(5) }, { id: body, key: 'body', type: shared ? { noun: shared, optional: true } : { ...inner, optional: true } }, ...innerField] }), status, body, code, opt, ...(own ? { inner: { ...own, ...(lender ? { shared: lender } : {}) } } : {}) })
 	}
 	const recForms: { id: string; of: Rec }[] = []
 	type Li = { id: string; place?: string[]; ints: string[]; bools: string[]; ref?: { field: string; to: Li } }
@@ -41,7 +46,7 @@ export function generate(r: Rng): R[] {
 	if (r.chance(.7)) {
 		const code = uid(); const w = uid(); const on = uid()
 		const at = r.chance(.4) ? [uid(), uid()] : undefined
-		const base: Li = { ...(at ? { place: at } : {}), id: noun('l', { type: 'list', maxItems: 2, identity: code, fields: [{ id: code, key: 'code', type: { type: 'integer', min: '0', max: '5' } }, { id: w, key: 'w', type: { type: 'integer', min: '0', max: '5' } }, { id: on, key: 'on', type: { type: 'boolean' } }, ...(at ? [{ id: at[0], key: 'at', type: { type: 'record', fields: [{ id: at[1], key: 'x', type: small(3) }] } }] : [])] }), ints: [w, code], bools: [on] }
+		const base: Li = { ...(at ? { place: at } : {}), id: noun('l', { type: 'list', maxItems: 2, identity: code, fields: [{ id: code, key: 'code', type: { type: 'integer', min: '0', max: '5' } }, { id: w, key: 'w', type: { type: 'integer', min: '0', max: '5' } }, { id: on, key: 'on', type: { type: 'boolean' } }, ...(at ? [{ id: at[0], key: 'at', type: { type: 'record', fields: [{ id: at[1], key: 'x', type: small(3) }] } }] : []), ...(r.chance(.3) ? [{ id: uid(), key: 'parts', type: { type: 'list', maxItems: 2, optional: true, fields: [{ id: uid(), key: 'k', type: small(2) }] } }] : [])] }), ints: [w, code], bools: [on] }
 		lists.push(base)
 		if (r.chance(.6)) { const ref = uid(); const q = uid(); lists.push({ id: noun('m', { type: 'list', maxItems: 2, fields: [{ id: ref, key: 'app', type: { type: 'ref', list: base.id } }, { id: q, key: 'q', type: { type: 'integer', min: '0', max: '4' } }] }), ints: [q], bools: [], ref: { field: ref, to: base } }) }
 	}
@@ -64,19 +69,22 @@ export function generate(r: Rng): R[] {
 	const recSource = (rec: Rec): any => { const own = recForms.filter(form => form.of === rec); return own.length && r.chance(.4) ? { formula: r.pick(own).id } : { noun: rec.id } }
 	const recLeaf = (): any => { const rec = r.pick(recs); const from = recSource(rec); const o = r.n(4); return o < 2 ? { ...from, follow: [rec.status] } : o < 3 ? { op: 'if', condition: { op: 'isPresent', args: [{ ...from, follow: [rec.body] }] }, then: { ...from, follow: [rec.body, rec.code] }, else: int(r.n(3)) } : { ...from, follow: [rec.body, r.pick([rec.code, rec.opt])] } }
 	const recEx = (d: number): any => { const rec = recs[0]!; if (r.chance(.25)) return recSource(rec); const body = { record: { [rec.code]: intEx(d - 1), ...(r.chance(.5) ? { [rec.opt]: intEx(0) } : {}) } }
-		return { record: { [rec.status]: intEx(d - 1), ...(r.chance(.7) ? { [rec.body]: r.chance(.4) ? { op: 'if', condition: pred(0), then: body, else: { ...recSource(rec), follow: [rec.body] } } : body } : {}) } } }
+		return { record: { [rec.status]: intEx(d - 1), ...(r.chance(.7) ? { [rec.body]: r.chance(.4) ? { op: 'if', condition: pred(0), then: body, else: { ...recSource(rec), follow: [rec.body] } } : body } : {}), ...(rec.inner && !(rec.inner.optional && r.chance(.3)) ? { [rec.inner.field]: r.chance(.1) && rec.inner.shared ? { noun: rec.inner.shared } : { noun: rec.id, follow: [rec.inner.field] } } : {}) } } }
+	const innerList = (): any => { const rec = recs[0]!; return { list: { noun: rec.id, follow: [rec.inner!.field] }, holds: { op: r.pick(['lte', 'gt', 'eq']), args: [{ field: rec.inner!.q }, r.chance(.3) ? { noun: r.pick(ints) } : int(r.n(4))] }, q: { field: rec.inner!.q } } }
 	const intLeaf = (): any => { if (recs.length && r.chance(.2)) return recLeaf(); const o = r.n(10); if (o < 2 && opts.length) return r.chance(.5) ? { noun: opts[0] } : { op: 'coalesce', args: [{ noun: opts[0] }, int(r.n(3))] }; if (o < 5) return { noun: r.pick([...ints, ...compIdx]) }; if (o < 7 && forms.length) return { formula: r.pick(forms).id }; if (o < 8 && outInts.length) return { output: r.pick(outInts) }; return int(r.n(5)) }
 	const rowInt = (l: Li): any => l.place && r.chance(.3) ? { field: l.place[0], follow: [l.place[1]] } : l.ref && r.chance(.5) ? { field: l.ref.field, follow: [r.pick(l.ref.to.ints)] } : r.chance(.8) ? { field: r.pick(l.ints) } : int(r.n(4))
 	const rowPred = (l: Li): any => l.bools.length && r.chance(.3) ? { op: 'eq', args: [{ field: r.pick(l.bools) }, bool(true)] } : { op: r.pick(['lte', 'gt', 'eq']), args: [rowInt(l), r.chance(.3) ? { noun: r.pick(ints) } : int(r.n(5))] }
 	const intEx = (d: number): any => { if (d <= 0 || r.chance(.35)) return intLeaf(); const o = r.n(12)
 		if (o < 6) return { op: r.pick(['add', 'sub', 'add', 'mul']), args: [intEx(d - 1), intEx(d - 1)] }
+		if (recs[0]?.inner && r.chance(.3)) { const { list, holds, q } = innerList(); return r.chance(.5) ? { op: 'sum', list, of: q, ...(r.chance(.4) ? { where: holds } : {}) } : { op: 'count', list, ...(r.chance(.5) ? { where: holds } : {}) } }
 		if (o < 7) return { op: 'div', args: [intEx(d - 1), intEx(d - 1)], scale: 0, rounding: 'half-up' }
 		if (o < 9) return { op: 'if', condition: pred(d - 1), then: intEx(d - 1), else: intEx(d - 1) }
 		if (lists.length && o < 11) { const l = r.pick(lists); return r.chance(.5) ? { op: 'sum', list: l.id, of: rowInt(l), ...(r.chance(.4) ? { where: rowPred(l) } : {}) } : { op: 'count', list: l.id, ...(r.chance(.5) ? { where: rowPred(l) } : {}) } }
 		return intLeaf() }
 	const enumLeaf = (): [any, En] => { if (outEnums.length && r.chance(.3)) { const o = r.pick(outEnums); return [{ output: o.id }, o.of] } const e = r.pick(enums); return [{ noun: e.id }, e] }
 	const stateP = (): any => { const l = r.pick(lcs); const m = r.pick(l.machines); return { state: { lifecycleId: l.id, ...(m.member ? { member: m.member } : {}) }, in: r.chance(.6) ? [r.pick(m.states)] : [...new Set([r.pick(m.states), r.pick(m.states)])] } }
-	const pred = (d: number): any => { if (recs.length && r.chance(.12)) { const rec = recs[0]!; return r.chance(.5) ? { op: 'isPresent', args: [{ ...recSource(rec), follow: [rec.body] }] } : { op: r.pick(['eq', 'neq']), args: [{ noun: rec.id }, d > 0 ? recEx(d - 1) : recSource(rec)] } } const o = r.n(16)
+	const pred = (d: number): any => { if (recs[0]?.inner && r.chance(.12)) { const { list, holds } = innerList(); return r.chance(.3) ? { op: 'isPresent', args: [list] } : { op: r.pick(['forall', 'exists']), list, holds } }
+		if (recs.length && r.chance(.12)) { const rec = recs[0]!; return r.chance(.5) ? { op: 'isPresent', args: [{ ...recSource(rec), follow: [rec.body] }] } : { op: r.pick(['eq', 'neq']), args: [{ noun: rec.id }, d > 0 ? recEx(d - 1) : recSource(rec)] } } const o = r.n(16)
 		if (d > 0 && o < 4) return { op: r.pick(['all', 'any']), args: [pred(d - 1), pred(d - 1)] }
 		if (d > 0 && o < 5) return { op: 'not', args: [pred(d - 1)] }
 		if (o < 6 && opts.length && r.chance(.3)) return { op: 'isPresent', args: [{ noun: opts[0] }] }

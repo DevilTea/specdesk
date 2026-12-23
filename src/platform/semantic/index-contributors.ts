@@ -18,7 +18,7 @@ import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, r
 import { expressionReferences, inlineTypeElements, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { isIdentityType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldIssue, nounFieldReferences, nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
+import { isIdentityType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldIssue, nounFieldReferences, nounTypeElements, refIssue, refReferences, setOfIssue, setReferences, type StoredField, type StoredFieldType } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -749,7 +749,7 @@ function refFindings(resource: IndexedResource, index: DerivedIndex): readonly V
 }
 
 /**
- * 欄位沿用型別的名詞（`{ noun }`，D485、D498 (3)，11 §2）：要指到純量或 `record` 名詞。不存在（`noun.field_noun_missing`）、不是名詞、沒有型別或是 list（`noun.field_noun_kind`）、
+ * 欄位沿用型別的名詞（`{ noun }`，D485、D498 (3)，11 §2）：要指到有型別的名詞（list 名詞是裡面的清單，D508）。不存在（`noun.field_noun_missing`）、不是名詞或沒有型別（`noun.field_noun_kind`）、
  * 沿著這些欄位繞回自己（`noun.field_noun_cycle`）、換成實際的型別之後太大（`noun.field_noun_limit`），或拿它當識別欄位而型別不合（`noun.identity_type`）是 B 級的資料不一致
  * （D472）：error，擋 merge 和 G2；這個名詞本身已刪除時只警告（D483）。指到已刪除的名詞是 warning（`noun.field_noun_deleted`，D110）。指錯時這個名詞在公式裡當成沒有型別。
  */
@@ -777,11 +777,20 @@ function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): read
 	const at = { file: resource.file, node: resource.id }
 	// 每個名詞自己都有型別，合起來卻太大：循環裡的、或沿用的名詞自己有問題時，先修那個。
 	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
-	const list = resource.data.type as unknown as Readonly<{ type?: unknown; identity?: unknown; fields: readonly Readonly<{ id: string; type: unknown }>[] }>
-	const position = list.type === 'list' && list.identity !== undefined ? list.fields.findIndex(field => field.id === list.identity) : -1
-	const identity = type?.type === 'list' && position >= 0 && isRecord(list.fields[position]!.type) && Object.hasOwn(list.fields[position]!.type, 'noun') ? type.fields[position] : undefined
-	if (identity && !isIdentityType(identity.type)) found.push({ level, code: NOUN_IDENTITY_TYPE, path: '/type/identity', message: `identity names the field ${identity.key}, which takes the type of a noun that is ${identity.type.optional ? 'optional' : `a ${identity.type.type}`}; an identity is a field of type integer, text or enum that every item has (11 §2, D467, D498).`, ...at })
+	for (const { path, identity } of borrowedIdentities(resource.data.type, type, '/type'))
+		if (!isIdentityType(identity.type)) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message: `identity names the field ${identity.key}, which takes the type of a noun that is ${identity.type.optional ? 'optional' : `a ${identity.type.type}`}; an identity is a field of type integer, text or enum that every item has (11 §2, D467, D498).`, ...at })
 	return found
+}
+
+/** 沿用名詞的型別（`{ noun }`）的識別欄位：清單自己的和裡面每份清單的（D508）。整份沿用別的名詞的欄位不看，那個名詞自己會報。 */
+function borrowedIdentities(stored: unknown, type: StoredFieldType | undefined, path: string): readonly Readonly<{ path: string; identity: StoredField }>[] {
+	if (!isRecord(stored) || (stored.type !== 'list' && stored.type !== 'record') || !Array.isArray(stored.fields) || (type?.type !== 'list' && type?.type !== 'record')) return []
+	return (stored.fields as readonly Readonly<{ id: string; type: unknown }>[]).flatMap((field, index) => {
+		const resolved = type.fields[index]
+		if (!resolved || !isRecord(field.type)) return []
+		if (Object.hasOwn(field.type, 'noun')) return stored.type === 'list' && stored.identity === field.id ? [{ path: `${path}/identity`, identity: resolved }] : []
+		return borrowedIdentities(field.type, resolved.type, `${path}/fields/${index}/type`)
+	})
 }
 
 /** 從 `from` 沿著沿用型別的欄位走不走得到 `target`。 */

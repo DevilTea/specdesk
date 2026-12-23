@@ -6,7 +6,7 @@ import type { DerivedIndex, IndexedResource, ValidationDiagnostic } from '../der
 import { FIXTURE_NOUN_FIELD } from '../fixtures/fixture'
 import { droppedTypeNote } from './expression-world'
 import { indexWorld } from './index-contributors'
-import { listIntegrityProblems } from './list-integrity'
+import { listIntegrityProblems, type IntegrityStep } from './list-integrity'
 import { toBedrockType, type ListLookup, type SetUniverse, type StoredNounType } from './noun-type'
 
 /**
@@ -34,7 +34,7 @@ export function fixtureValueIssues(type: StoredNounType, value: unknown, univers
 	const result = evaluateExpression(defined.data, { [name]: value }, { formulas: [], predicates: [] })
 	if (result.success) {
 		if (type.type !== 'list' || !Array.isArray(value)) return []
-		const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, items: value, at: (index: number, follow: readonly Readonly<{ key: string }>[] = []) => follow.reduce((at, field) => jsonPointer(at, field.key), jsonPointer('/value', index)) }
+		const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, value, at: (steps: readonly IntegrityStep[]) => steps.reduce<string>((at, step) => jsonPointer(at, typeof step === 'number' ? step : step.key), '/value') }
 		return listIntegrityProblems([list]).map(problem => ({ code: 'fixture.value_mismatch', path: problem.path, message: problem.message }))
 	}
 	return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of enum values, list and record fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))

@@ -209,6 +209,7 @@ function referencedValues(world: ExpressionWorld, references: readonly Expressio
 	const found = new Set<string>()
 	for (const reference of references) {
 		if (reference.kind === 'field') {
+			// `record` 名詞裡面的清單的一筆（D508）：逐筆讀的那個名詞另外有一筆引用。
 			if (reference.list !== undefined) found.add(reference.list)
 		}
 		else if (reference.kind === 'enumValue') {

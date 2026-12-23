@@ -2,7 +2,7 @@ import { canonicalExpressionDecimal, parseExpressionDuration, parseExpressionIns
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
-import type { StoredFieldType, StoredNounType, StoredScalarType, StoredValueType } from './noun-type'
+import type { StoredField, StoredFieldType, StoredNounType, StoredScalarType, StoredValueType } from './noun-type'
 
 /**
  * 由定義算出的名詞和定義之間的依賴（建模擴充第 2 步；11 §2「由定義算出的名詞」〔共識：D468、D485〕、§8、21 §5「建模擴充的邊」〔共識：D468〕）。
@@ -81,7 +81,9 @@ function typeParts(type: StoredFieldType): Readonly<Record<string, unknown>> {
 	const record = type as Readonly<Record<string, unknown>>
 	const out: Record<string, unknown> = { type: type.type }
 	if (type.type === 'enum') out.values = [...type.values].map(item => [item.id, item.value]).sort((a, b) => a[0]!.localeCompare(b[0]!))
-	if (type.type === 'record') out.fields = Object.fromEntries(type.fields.map(field => [field.id, { key: field.key, type: typeParts(field.type) }]))
+	// 裡面的清單（D508）另外比識別欄位和筆數上限。
+	if (type.type === 'list') Object.assign(out, { identity: type.identity, maxItems: type.maxItems })
+	if (type.type === 'record' || type.type === 'list') out.fields = Object.fromEntries(type.fields.map(field => [field.id, { key: field.key, type: typeParts(field.type) }]))
 	if (type.type === 'decimal' || type.type === 'money' || type.type === 'duration') out.scale = typeof record.scale === 'number' ? record.scale : 0
 	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'of', 'optional'] as const) if (record[key] !== undefined) out[key] = record[key]
 	for (const key of ['min', 'max'] as const) if (record[key] !== undefined) out[key] = bound(type, record[key])
@@ -93,11 +95,16 @@ export function sameDefinedType(noun: StoredNounType | undefined, definition: St
 	return noun !== undefined && noun.type !== 'list' && typeKey(noun) === typeKey(definition)
 }
 
+/** 欄位的摘要；裡面的清單（D508）寫出它的欄位。 */
+function describeFields(fields: readonly StoredField[]): string {
+	return `{ ${fields.map(({ key, type }) => `${key}: ${type.type === 'ref' ? 'ref' : type.type === 'list' ? `${type.optional ? 'optional ' : ''}list of ${describeFields(type.fields)}` : describeStoredType(type)}`).join('; ')} }`
+}
+
 /** 訊息用的型別摘要。 */
 export function describeStoredType(type: StoredNounType | StoredScalarType | undefined): string {
 	if (!type) return 'no type'
 	if (type.type === 'list') return 'a list'
-	if (type.type === 'record') return `${type.optional ? 'optional ' : ''}record { ${type.fields.map(field => `${field.key}: ${field.type.type === 'ref' ? 'ref' : describeStoredType(field.type)}`).join('; ')} }`
+	if (type.type === 'record') return `${type.optional ? 'optional ' : ''}record ${describeFields(type.fields)}`
 	const record = type as Readonly<Record<string, unknown>>
 	const parts: string[] = []
 	if (typeof record.scale === 'number') parts.push(`scale ${record.scale}`)
