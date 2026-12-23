@@ -273,6 +273,8 @@
       "too_many_messages": "This thread has as many messages as it can hold. Resolve or dismiss it, and open a new thread to continue.",
       "impact_nothing_to_confirm": "Every affected resource of this category is already listed in an impact confirmation thread, so there is nothing to open.",
       "impact_stale": "The change set was written to after you read the list. Read it again, then confirm.",
+      "checks_pending": "Some claims on this node are still being checked, so whether it has this contradiction is not known yet and nothing was recorded. Try again in a moment.",
+      "checks_unavailable": "Some claims on this node have no result because their check stopped midway, so whether it has this contradiction is not known and nothing was recorded. Trying again starts them once more. If they still have no result, open a change set that simplifies or removes that claim.",
       "impact_self_confirm": "This project requires approvers who are not authors, so the person who changed the upstream cannot confirm the impact.",
       "open_blocking_thread": "A blocking review thread in the handoff scope is still open or ready."
     },
@@ -635,6 +637,8 @@
       "ref_not_in_context": "This node is no longer part of the handoff. Read the handoff again.",
       "source_not_found": "The source of the handoff does not exist. Name a long-lived branch or an open change set.",
       "source_unavailable": "The source of the handoff cannot be read right now. Try again.",
+      "checks_pending": "Some claims in the scope of this handoff are still being checked, so whether they bring a contradiction is not known yet and nothing can be handed over. Try again in a moment; the check goes on in the background.",
+      "checks_unavailable": "Some claims in the scope of this handoff have no result because their check stopped midway, so nothing can be handed over. Trying again starts them once more. If they still have no result, open a change set that simplifies or removes the ones listed in the details.",
       "scope_not_found": "The scope of the handoff does not exist in this source.",
       "scope_deleted": "The scope of the handoff is deleted; a deleted node cannot be a scope.",
       "scope_kind": "The scope of a handoff is a Feature, Rule, Scenario or Lifecycle."
@@ -2687,6 +2691,11 @@
         "lifecycle": "Lifecycle"
       },
       "gap": "Gap: no basis",
+      "undecidedPending": "Not known yet: still checking",
+      "undecidedUnavailable": "Not known: the check has no result",
+      "morePending": "More evidence is still being checked; the strongest level may be higher",
+      "moreUnavailable": "Some evidence has no check result; the strongest level may be higher",
+      "undecided": "{undecided} not known yet",
       "level": "Level: {level}",
       "strongest": "Strongest level: {level}",
       "byLevel": "Rules with a basis by strongest level: {levels}",
@@ -2780,6 +2789,8 @@
       "predicate_deleted": "The linked Predicate is deleted",
       "event_reachable": "Event reachable (not a basis)",
       "not_on_derived_path": "Not on a derived path",
+      "checks_pending": "Still checking the Predicate for contradictions",
+      "checks_unavailable": "The check of the Predicate for contradictions has no result",
       "check_incomplete": "The Lifecycle check did not finish",
       "necessary_assertion_failed": "A necessary assertion of the Lifecycle fails",
       "lifecycle_deleted": "The Lifecycle is deleted",
@@ -2933,6 +2944,7 @@
         "incomplete": "Not finished"
       },
       "checksSkipped": "Not verified: this content has more claims to check than the platform allows.",
+      "checksPending": "Still checking. A contradiction may not be listed yet; this updates by itself when the check is done.",
       "checksUnavailable": "There is no check result right now, so any contradictions are not listed. Reload to check again.",
       "properties": "Properties"
     },
@@ -3064,6 +3076,8 @@
       "suggested": "Suggested example row",
       "suggestedWith": "Suggested example row ({reason})",
       "suggestedHint": "Suggestions are only shown, not saved. Fill in the expected values from the requirement.",
+      "suggestionsPending": "Still looking for example rows to suggest.",
+      "suggestionsUnavailable": "The suggested example rows could not be computed. Reload to try again.",
       "reason": {
         "counterexample": "counterexample",
         "boundary": "boundary",

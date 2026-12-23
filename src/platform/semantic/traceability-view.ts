@@ -71,6 +71,9 @@ export type TraceabilityRow = Readonly<{
 	evidence: readonly CoverageEvidence[]
 	/** 依據裡最強的層級（D451 第 (6) 點）；缺口的列沒有。 */
 	strongestLevel?: EvidenceLevel
+	/** 有依據的主張還在算、或算過沒有結果（D499，{@link CoverageRow}）：`evidence` 可能少列，`strongestLevel` 可能更高。 */
+	checksPending?: true
+	checksUnavailable?: true
 	scenarios: readonly TraceabilityScenarioCell[]
 	lifecycle: readonly TraceabilityLifecycleCell[]
 	/** Rule 本身那一列的檢查標示（決策表）。 */
@@ -165,6 +168,8 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			status: row.status,
 			evidence: row.evidence,
 			...(row.strongestLevel !== undefined ? { strongestLevel: row.strongestLevel } : {}),
+			...(row.checksPending ? { checksPending: true as const } : {}),
+			...(row.checksUnavailable ? { checksUnavailable: true as const } : {}),
 			scenarios: row.scenarios.map(cell => ({ ...cell, title: titleOf(scenarios.get(cell.scenarioId)?.data) })),
 			lifecycle: row.lifecycle.map((cell, position) => {
 				const shown = decorated[position]?.display

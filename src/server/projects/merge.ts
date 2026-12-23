@@ -13,6 +13,7 @@ import { checkedOutBranch, createSquashCommit, mergeCandidates, pushToBranch, re
 import type { GitFailure } from '../../platform/git/operations'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { checksPendingText, checksUnavailableText, contradictionNodes, openCheckDiagnostics, waivedContradictions, workspaceValidationDiagnostics, type OpenChecks } from './workspace-validation'
+import { mergeOwner } from './claim-owners'
 import { claimsSettled, releaseClaims } from '../../platform/semantic/claim-runner'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
@@ -222,9 +223,6 @@ export function explicitRejection(detail: string): 'transient' | 'refused' | und
 	if (lines.length === 0) return undefined
 	return lines.every(line => /failed to update ref|reference already exists|reference does not exist|unpacker error|failed to lock|cannot lock ref|unable to (?:update|create|write|lock)|incorrect old value|stale info|fetch first|non-fast-forward|shallow update not allowed/iu.test(line)) ? 'transient' : 'refused'
 }
-
-/** 背景的主張記在誰身上（`claim-runner.ts`）：這個變更集的 merge。 */
-export const mergeOwner = (changeSetId: string) => `merge:${changeSetId}`
 
 type Merger = Readonly<{ identity: TrailerIdentity; tokenType: 'agent' | 'personal' | null; permissions: readonly string[]; audit: AuditActor }>
 

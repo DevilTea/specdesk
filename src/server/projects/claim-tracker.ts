@@ -5,8 +5,8 @@ import { releaseClaims } from '../../platform/semantic/claim-runner'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { branchMergeOwnersOf } from './branch-merges'
 import type { ChangeSetService } from './change-sets'
-import { mergeOwner } from './merge'
-import { changeSetOwner, requestChangeSetClaims } from './workspace-validation'
+import { projectOwnersOf, changeSetOwner, mergeOwner, previewOwnersOf } from './claim-owners'
+import { requestChangeSetClaims } from './workspace-validation'
 
 /**
  * 開啟中的變更集的主張在背景算（D499，phase-1 的 0a-2）：不用等有人來驗證，算完的結果 validate、merge 都用得到。
@@ -58,8 +58,9 @@ export function createClaimTracker(options: ClaimTrackerOptions): ClaimTracker {
 	function changed(projectId: string, id: string): void {
 		if (stopped) return
 		projectOf.set(id, projectId)
-		// 上一次按 merge 時要的是舊的內容。
+		// 上一次按 merge、上一次讀取和交接要的是舊的內容。
 		releaseClaims(mergeOwner(id))
+		releaseClaims(previewOwnersOf(id))
 		const current = running.get(id)
 		if (current) {
 			current.again = true
@@ -84,6 +85,7 @@ export function createClaimTracker(options: ClaimTrackerOptions): ClaimTracker {
 		projectOf.delete(id)
 		releaseClaims(changeSetOwner(id))
 		releaseClaims(mergeOwner(id))
+		releaseClaims(previewOwnersOf(id))
 	}
 
 	return Object.freeze({
@@ -92,6 +94,7 @@ export function createClaimTracker(options: ClaimTrackerOptions): ClaimTracker {
 		forgetProject(projectId: string) {
 			for (const [id, project] of [...projectOf]) if (project === projectId) closed(id)
 			releaseClaims(branchMergeOwnersOf(projectId))
+			releaseClaims(projectOwnersOf(projectId))
 		},
 		async recoverOnStartup() {
 			const store = await options.changeSets()

@@ -5,7 +5,10 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf, isDerivableAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
 import { checkBoundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
-import { claimSkipped } from './claim-plan'
+import { DEFAULT_EXPRESSION_SAMPLING } from 'bedrock/expression'
+
+import { breather } from './breather'
+import { claimGate, type ClaimGate } from './claim-plan'
 import type { ClaimSubject } from './claim-slice'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableContext } from './decision-table-check'
@@ -169,6 +172,7 @@ export type CoverageScenarioCell = Readonly<{ scenarioId: string; mark?: Coverag
  *     `assume_counterexample`：有樣本滿足 `assume` 而 Predicate 不成立（已知矛盾，D368）；
  *   - `predicate_violated`：範圍裡有列 Predicate 不成立（已知矛盾，D327）；`predicate_contradiction`：Predicate 或它依賴的公式上有其他已知矛盾（D355 第 3 點）；
  *   - `examples_unfinished`：依 `demonstrates` 進來的列求不出 Predicate（未完成，D355 第 2 點）；`examples_empty`：範圍是空的（未完成）；
+ *   - `checks_pending`、`checks_unavailable`：Predicate 或它依賴的公式的主張還沒算完、算過沒有結果（D499），還不知道有沒有已知矛盾，所以不算依據；
  *   - `check_incomplete`：範圍裡有列的求值超過上限或預算；`predicate_unresolved`：Predicate 解析不到或不是 Predicate（validate 的 error）；
  *     `predicate_deleted`：Predicate 所在的 Rule 實際上已刪除（validate 只警告；不算依據，比照所在的 Lifecycle 已軟刪除，11 §6〔共識：D384〕），復原後自動回來。
  */
@@ -186,6 +190,8 @@ export type CoverageAnchorStatus =
 	| 'event_reachable'
 	| 'not_on_derived_path'
 	| 'check_incomplete'
+	| 'checks_pending'
+	| 'checks_unavailable'
 	| 'necessary_assertion_failed'
 	| 'lifecycle_deleted'
 	| 'lifecycle_missing'
@@ -195,7 +201,8 @@ export type CoverageAnchorStatus =
 /** Lifecycle 欄的一格：`event`、`state` 是元素 ID，`member` 是狀態的 member 路徑（D323）。 */
 export type CoverageLifecycleCell = Readonly<{ lifecycleId: string; kind: AnchorKind; event?: string; state?: string; member?: readonly string[]; predicate?: string; status: CoverageAnchorStatus; mark?: CoverageCheckMark }>
 
-export type CoverageRowStatus = 'covered' | 'gap'
+/** `undecided`：現在沒有依據，但有 invariant 錨點的主張還沒有結果（D499）：可能有依據，也可能是缺口，不算進任何一邊。 */
+export type CoverageRowStatus = 'covered' | 'gap' | 'undecided'
 
 /**
  * 一條 Rule 的依據裡最強的層級（11 §6「每條 Rule 最強的層級」〔共識：D451〕）：照 {@link EVIDENCE_LEVELS} 的順序取最強的一個；沒有依據時沒有。
@@ -214,8 +221,13 @@ export type CoverageRow = Readonly<{
 	parent: string
 	/** Rule 的檔案（D321 之後每條 Rule 一個檔案）。 */
 	file: string
-	/** `covered`：至少一個依據；`gap`：沒有依據（覆蓋缺口）。 */
+	/** `covered`：至少一個依據；`gap`：沒有依據（覆蓋缺口）；`undecided`：還不知道（{@link CoverageRowStatus}）。 */
 	status: CoverageRowStatus
+	/**
+	 * 有 invariant 錨點的主張還在算、或算過沒有結果（D499）：那些錨點還沒算成依據，也沒有算成矛盾，所以 `evidence` 可能少列、`strongestLevel` 可能更高。
+	 */
+	checksPending?: true
+	checksUnavailable?: true
 	/** 被接受的驗證依據，依 Scenario、決策表、invariant 錨點、其他的順序。 */
 	evidence: readonly CoverageEvidence[]
 	/** `evidence` 裡最強的層級（D451 第 (6) 點，{@link strongestEvidenceLevel}）；缺口的列沒有。 */
@@ -258,6 +270,9 @@ export type CoverageFinding = Readonly<{
 	unreachable?: readonly string[]
 	/** 這次的抽樣預算用完，沒有找建議的例子列。 */
 	suggestionsSkipped?: true
+	/** 建議的例子列還在算、或算過沒有結果（D499），所以沒有列。 */
+	suggestionsPending?: true
+	suggestionsUnavailable?: true
 }>
 
 /**
@@ -369,22 +384,24 @@ export function summarizeOperationOutcomes(operations: readonly Pick<CoverageOpe
 export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
 
 /**
- * 覆蓋的摘要：`counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule），`covered`、`gaps` 是有依據和沒有依據的列；`byLevel` 把 `covered` 的列依
+ * 覆蓋的摘要：`counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule），`covered`、`gaps` 是有依據和沒有依據的列，`undecided` 是主張還沒有結果、還不知道的（D499；沒有時沒有這個欄位）；`byLevel` 把 `covered` 的列依
  * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`normalization` 是正規化覆蓋率（W-07，D402）；`exampleTargets` 是這些列的主張目標依結果分別數，和沒有任何
  * 目標的列數（D455 第 (1) 點）；`operationOutcomes` 是操作的結果目標（D491 (2)，操作不屬於 Feature，追溯矩陣篩選 Feature 時照樣是整個 Workspace 的）。
  */
-export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary }>
+export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; undecided?: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary }>
 
 /** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）；`operations` 是操作的結果目標。 */
 export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
 	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, proved: 0 }
 	let covered = 0
+	let undecided = 0
 	for (const row of rows) {
+		if (row.status === 'undecided') undecided += 1
 		if (row.status !== 'covered') continue
 		covered += 1
 		if (row.strongestLevel !== undefined) byLevel[row.strongestLevel] += 1
 	}
-	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations) }
+	return { counted: rows.length, covered, gaps: rows.length - covered - undecided, ...(undecided > 0 ? { undecided } : {}), byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations) }
 }
 
 export type CoverageReport = Readonly<{
@@ -418,6 +435,12 @@ export type CoverageOptions = Readonly<{
 	examplesBudget?: number
 	/** 沒涵蓋的邊界找建議的例子列共用的抽樣預算（預設 `SUGGESTION_SAMPLING_BUDGET`）；只給測試調小。 */
 	suggestionBudget?: number
+	/** 主張怎麼看（`claim-plan.ts`）：預設等到有結果；`now` 的閘門不等，沒有結果的標在列和發現上，`open` 不是空的時候結果不完整、不能快取。 */
+	gate?: ClaimGate
+	/**
+	 * 只算這幾條 Rule 的列、缺口和發現，而且不找建議的例子列（交接的範圍，D499）：別的 Rule 的主張有沒有結果都不影響。算出來的列和整份覆蓋裡的同一列相同，除了沒有建議列。
+	 */
+	rules?: ReadonlySet<string>
 }>
 
 // ---- Lifecycle ----
@@ -551,6 +574,8 @@ export type InvariantExamples = Readonly<{
 	outOfRange: number
 	contradictions: readonly string[]
 	unchecked?: boolean
+	/** Predicate 的閉包、`assume` 或 `effect` 之後的證明有主張還沒有結果（D499）：`pending` 還在算，`unavailable` 算過沒有結果。 */
+	undecided?: 'pending' | 'unavailable'
 	sampling?: AnchorSamplingVerdict
 	/** 錨在操作上的 invariant 在 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`）：沒有做（不證、預算用完）時沒有。 */
 	proof?: ConclusionVerdict
@@ -634,6 +659,8 @@ function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited:
 	// 在 `assume` 下抽樣找到的反例也是這個 Predicate 的已知矛盾（11 §6〔推得：D327、D361、D368〕）。
 	if (examples.sampling?.status === 'counterexample') return { cell: cell('assume_counterexample') }
 	if (examples.contradictions.length > 0) return { cell: cell('predicate_contradiction') }
+	// 還不知道有沒有矛盾：不算依據，也不算沒有依據（列標 `undecided`）。
+	if (examples.undecided !== undefined) return { cell: cell(examples.undecided === 'pending' ? 'checks_pending' : 'checks_unavailable') }
 	// 範圍裡有列沒檢查完，或預算用完、別的 Scenario 的列沒檢查（可能有 Predicate 依賴上的矛盾沒發現）：檢查沒有完成（D276）。
 	if (examples.incomplete > 0 || examples.unchecked === true) return { cell: cell('check_incomplete') }
 	if (examples.unfinished.length > 0) return { cell: cell('examples_unfinished') }
@@ -763,17 +790,19 @@ async function exampleAnalyses(index: DerivedIndex, budget = EXAMPLES_VALIDATE_B
 	// 和 validate 跑同樣的 Scenario 檔、同樣的順序（同一個 ID 有好幾份檔案時每一份都跑），預算用完的位置才相同；結果用每個 ID 的第一份。
 	const scenarios = new Map<string, ExamplesAnalysis>()
 	const analyses: ExamplesAnalysis[] = []
+	const breathe = breather()
 	for (const resource of index.resources) {
 		if (resource.kind !== 'scenario' || resource.deleted || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
 		const analysis = await analyzeExamples(resource.data, false, context)
 		analyses.push(analysis)
+		await breathe()
 		if (!scenarios.has(resource.id)) scenarios.set(resource.id, analysis)
 	}
 	return { scenarios, all: analyses, context }
 }
 
-/** 例子表的結果加上每筆 invariant 錨點的範圍和主張（{@link WorkspaceExamples}）；主張沒有結果時丟出 `ClaimRunError`。 */
-async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses, context }: ExampleAnalyses): Promise<WorkspaceExamples> {
+/** 例子表的結果加上每筆 invariant 錨點的範圍和主張（{@link WorkspaceExamples}）；`gate` 等結果時，主張算不出來丟出 `ClaimRunError`；`rules` 只算這幾條 Rule 的錨點。 */
+async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses, context }: ExampleAnalyses, gate: ClaimGate = claimGate('wait'), rules?: ReadonlySet<string>): Promise<WorkspaceExamples> {
 	// 已知矛盾所在的定義（公式、Predicate），整個 Workspace 的例子列（D355 第 3 點：不論在不在範圍裡）。
 	const contradicted = new Set<string>()
 	for (const analysis of analyses) {
@@ -785,32 +814,44 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 	const invariants = new Map<string, InvariantExamples>()
 	// 抽樣和範圍檢查（W-03g2）：每筆錨點的 Predicate 的閉包裡的定義各自的結果，和寫了 `assume` 的錨點在 `assume` 下的抽樣。和 validate 是同一份結果、同一個上限
 	// （`claim-plan.ts` 的主張數量，D499）：validate 查完的這裡就有，超過上限沒檢查的算檢查沒有完成。
-	const within = async <T>(subject: ClaimSubject, check: () => Promise<T | undefined>): Promise<T | undefined | 'skipped'> => claimSkipped(world, subject) ? 'skipped' : check()
+	const within = async <T>(subject: ClaimSubject, holder: string, path: string, check: () => Promise<T | undefined>): Promise<T | undefined | 'skipped' | 'pending' | 'unavailable'> => {
+		const look = gate.look(world, subject, { node: holder, path })
+		return look === 'ready' ? check() : look === 'outside' ? 'pending' : look
+	}
+	const breathe = breather()
+	const counted = (anchor: Readonly<{ rule: string }>) => rules === undefined || rules.has(anchor.rule)
+	/** 還在算的比算過沒有結果的優先寫：等一下就可能有答案。 */
+	const undecidedOf = (found: readonly unknown[]): Pick<InvariantExamples, 'undecided'> => found.includes('pending') ? { undecided: 'pending' } : found.includes('unavailable') ? { undecided: 'unavailable' } : {}
 	// 錨在操作上的 invariant（D463、D464）：範圍的計算一樣；不在 `assume` 下抽樣（D368 的抽樣只開給 Lifecycle 的錨點，D491 (1)）。照 `effect` 的證明在範圍算完之後
 	// （見下面）。
-	for (const anchor of indexInvariantAnchors(index).operations()) {
+	for (const anchor of indexInvariantAnchors(index).operations().filter(counted)) {
 		const closure = closureOf(world, [anchor.predicate])
 		const predicateKey = world.keyOf(anchor.predicate)
 		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
 		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked ? { unchecked: true } : {}) })
 	}
-	for (const anchor of indexInvariantAnchors(index).all()) {
+	for (const anchor of indexInvariantAnchors(index).all().filter(counted)) {
+		await breathe()
 		const closure = closureOf(world, [anchor.predicate])
 		const predicateKey = world.keyOf(anchor.predicate)
 		const contradictions = new Set([...closure.definitions].filter(id => contradicted.has(id)))
 		let unsampled = false
+		const looked: unknown[] = []
 		for (const id of [...closure.definitions].sort()) {
-			const sampled = await within({ kind: 'definition', id }, () => checkDefinition(world, id))
-			if (sampled === 'skipped') {
-				unsampled = true
-				continue
-			}
+			const definition = world.definition(id)
+			const sampled = await within({ kind: 'definition', id }, definition?.rule ?? anchor.rule, definition?.element.path ?? '', () => checkDefinition(world, id))
+			looked.push(sampled)
+			if (sampled === 'skipped') unsampled = true
+			if (typeof sampled === 'string') continue
 			for (const finding of sampled?.findings ?? []) if (finding.kind === 'knownContradiction') contradictions.add(finding.sampling.definition ?? id)
 		}
-		const underAssume = await within({ kind: 'anchor', rule: anchor.rule, index: anchor.index }, () => checkAnchor(world, anchor.rule, anchor.index))
-		const assumed = underAssume === 'skipped' ? undefined : underAssume?.verdict
-		if (underAssume === 'skipped' && anchorsOf(world.rule(anchor.rule)?.data ?? {})[anchor.index]?.assume !== undefined) unsampled = true
-		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked || unsampled ? { unchecked: true } : {}), ...(assumed ? { sampling: assumed } : {}) })
+		// 沒有寫 `assume` 的錨點沒有這個主張，不問。
+		const assumes = anchorsOf(world.rule(anchor.rule)?.data ?? {})[anchor.index]?.assume !== undefined
+		const underAssume = assumes ? await within({ kind: 'anchor', rule: anchor.rule, index: anchor.index }, anchor.rule, `/anchors/${anchor.index}/assume`, () => checkAnchor(world, anchor.rule, anchor.index)) : undefined
+		looked.push(underAssume)
+		const assumed = typeof underAssume === 'string' ? undefined : underAssume?.verdict
+		if (underAssume === 'skipped') unsampled = true
+		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...contradictions].sort(), ...(unchecked || unsampled ? { unchecked: true } : {}), ...undecidedOf(looked), ...(assumed ? { sampling: assumed } : {}) })
 	}
 	const tally = new Map<string, { position: number; demonstrates: number; violated: string[]; unfinished: string[]; excluded: number; incomplete: number; outOfRange: number }>()
 	for (const analysis of scenarios.values()) {
@@ -831,11 +872,16 @@ async function workspaceExamples(index: DerivedIndex, { scenarios, all: analyses
 	// （D491 (1)），所以範圍裡沒有列的不證；證明或抽樣通過時層級升上去，有反例、或讀到兩個 `effect` 不一致的名詞
 	// （D355 (3)）時不算依據；超過主張數量的上限、沒有證明時層級照例子一致。
 	const lifecycles = indexLifecycleResolver(index)
-	for (const anchor of indexInvariantAnchors(index).operations()) {
+	for (const anchor of indexInvariantAnchors(index).operations().filter(counted)) {
+		await breathe()
 		const scope = invariants.get(anchor.key)!
 		const subject = invariantScopeSize(scope) === 0 ? undefined : invariantSubject(world, anchor.rule, anchor.index)
-		if (!subject || claimSkipped(world, { kind: 'invariant', rule: anchor.rule, index: anchor.index })) continue
-		const checked = await checkOperationInvariant(world, subject, lifecycles)
+		if (!subject) continue
+		const checked = await within({ kind: 'invariant', rule: anchor.rule, index: anchor.index }, anchor.rule, `/anchors/${anchor.index}`, () => checkOperationInvariant(world, subject, lifecycles))
+		if (checked === undefined || typeof checked === 'string') {
+			invariants.set(anchor.key, { ...scope, ...undecidedOf([checked]) })
+			continue
+		}
 		const proof: ConclusionVerdict = checked.verdict
 		const contradiction = proof.status === 'counterexample' || (proof.status === 'skipped' && proof.reason === 'conflict')
 		invariants.set(anchor.key, { ...scope, ...(contradiction ? { contradictions: [...new Set([...scope.contradictions, anchor.predicate])].sort() } : {}), proof })
@@ -939,7 +985,12 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		return found
 	}
 	const replayed = cache.replayed
-	const examples = options.examplesBudget === undefined ? await indexedExamples(index) : await workspaceExamples(index, await exampleAnalyses(index, options.examplesBudget))
+	const examples = options.examplesBudget !== undefined
+		? await workspaceExamples(index, await exampleAnalyses(index, options.examplesBudget), options.gate, options.rules)
+		// 只算一部分、或可能不完整的不放進每份索引的快取（例子表求值的那一段照樣共用）。
+		: options.gate || options.rules ? await workspaceExamples(index, await indexedAnalyses(index), options.gate, options.rules) : await indexedExamples(index)
+	const gate = options.gate ?? claimGate('wait')
+	const breathe = breather()
 	const world = indexWorld(index)
 	const boundaryFacts = collectBoundaryFacts(world, examples.facts)
 	const suggestionBudget = { remaining: options.suggestionBudget ?? SUGGESTION_SAMPLING_BUDGET }
@@ -959,8 +1010,10 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	const rows: CoverageRow[] = []
 	const seen = new Set<string>()
 	for (const resource of index.resources) {
-		if (resource.kind !== 'rule' || !isUuidV7(resource.id) || resourceDeleted(index, resource) || seen.has(resource.id)) continue
+		if (resource.kind !== 'rule' || !isUuidV7(resource.id) || resourceDeleted(index, resource) || seen.has(resource.id) || (options.rules && !options.rules.has(resource.id))) continue
 		seen.add(resource.id)
+		await breathe()
+		const undecided: ('pending' | 'unavailable')[] = []
 		const item = resource.data
 		const nodeId = resource.id
 		const evidence: CoverageEvidence[] = []
@@ -1000,6 +1053,10 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 					continue
 				}
 				// 依據：範圍裡沒有列不成立、Predicate 和它依賴的定義沒有其他已知矛盾、都檢查完（D327、D355）。
+				if (scope.undecided !== undefined && scope.violated.length === 0 && scope.contradictions.length === 0) {
+					undecided.push(scope.undecided)
+					continue
+				}
 				if (scope.violated.length > 0 || scope.contradictions.length > 0 || scope.incomplete > 0 || scope.outOfRange > 0 || scope.unchecked === true) continue
 				const excluded = scope.excluded > 0 ? ` ${scope.excluded} row(s) test the operation but cannot compute the outcome or the Predicate and are left out (D355).` : ''
 				const examplesClaim = `Examples agree: the Predicate ${scope.predicateKey ?? scope.predicate} holds after the operation on ${scope.position} example row(s) that test it with the model giving ${place}, and the Predicate and the formulas it reads have no known contradiction (D327, D355, D464).`
@@ -1017,6 +1074,8 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
 			const result = anchorCell(anchor, viewOf(anchor.lifecycleId), scope, anchor.kind === 'invariant' && anchor.predicate !== undefined && world.definition(anchor.predicate)?.kind === 'predicate' && world.definition(anchor.predicate)!.deleted)
 			lifecycle.push(result.cell)
+			if (result.cell.status === 'checks_pending') undecided.push('pending')
+			else if (result.cell.status === 'checks_unavailable') undecided.push('unavailable')
 			if (result.evidence) evidence.push(result.evidence)
 			// 範圍是空的（11 §6〔推得：D276、D327、D355〕）：未完成，不論其他條件。
 			if (scope && invariantScopeSize(scope) === 0) {
@@ -1028,8 +1087,10 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		const uncoveredBoundaries: CoverageFinding[] = []
 		for (const missing of boundaries?.uncovered ?? []) {
 			// 建議的例子列（W-03g2）：整份覆蓋共用一份抽樣預算，照 Rule 的順序用；用完之後的邊界不找，標 `suggestionsSkipped`。
-			const suggested = suggestionBudget.remaining > 0 ? await checkBoundarySuggestions(world, nodeId, missing) : undefined
-			if (suggested) suggestionBudget.remaining -= suggested.cost
+			// 還沒有結果的先照一次抽樣的成本扣，才不會把算完之後輪不到的也排進背景。
+			const look = options.rules !== undefined || suggestionBudget.remaining <= 0 ? 'skipped' : gate.look(world, { kind: 'boundary', rule: nodeId, missing }, { node: nodeId, path: '' })
+			const suggested = look === 'ready' ? await checkBoundarySuggestions(world, nodeId, missing) : look === 'outside' ? 'pending' : look
+			suggestionBudget.remaining -= typeof suggested === 'string' ? suggested === 'skipped' ? 0 : DEFAULT_EXPRESSION_SAMPLING.samples : suggested.cost
 			const finding = boundaryFinding(nodeId, resource.file, missing, world, suggested)
 			findings.push(finding)
 			uncoveredBoundaries.push(finding)
@@ -1051,7 +1112,9 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			nodeKind: 'rule',
 			parent: ruleParentOf(item) ?? '',
 			file: resource.file,
-			status: evidence.length > 0 ? 'covered' : 'gap',
+			status: evidence.length > 0 ? 'covered' : undecided.length > 0 ? 'undecided' : 'gap',
+			...(undecided.includes('pending') ? { checksPending: true as const } : {}),
+			...(undecided.includes('unavailable') ? { checksUnavailable: true as const } : {}),
 			evidence,
 			...(strongestLevel !== undefined ? { strongestLevel } : {}),
 			scenarios,
@@ -1133,10 +1196,11 @@ function readsDeletedLifecycle(data: JsonObject, lifecycles: ExampleLifecycleLoo
 }
 
 /** 沒有例子的門檻或值域端點（資訊，D328）。 */
-function boundaryFinding(nodeId: string, file: string, missing: UncoveredBoundary, world: ExpressionWorld, suggested: BoundarySuggestions | undefined): CoverageFinding {
+function boundaryFinding(nodeId: string, file: string, missing: UncoveredBoundary, world: ExpressionWorld, found: BoundarySuggestions | 'skipped' | 'pending' | 'unavailable'): CoverageFinding {
+	const suggested = typeof found === 'string' ? undefined : found
 	const extra = suggested
 		? { ...(suggested.suggestions.length > 0 ? { suggestions: suggested.suggestions } : {}), ...(suggested.unreachable.length > 0 ? { unreachable: suggested.unreachable } : {}) }
-		: { suggestionsSkipped: true as const }
+		: found === 'pending' ? { suggestionsPending: true as const } : found === 'unavailable' ? { suggestionsUnavailable: true as const } : { suggestionsSkipped: true as const }
 	const never = suggested && suggested.unreachable.length > 0 ? ` No input can be on ${suggested.unreachable.join(', ')} (proved), so no example can cover it.` : ''
 	if (missing.kind === 'domainEnd') {
 		const end = missing.end

@@ -16,6 +16,7 @@ import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
+import type { ClaimGate } from './claim-plan'
 import { nounView, ruleDefinitionContents, rulePropertyContents, withClaimChecks, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
 import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
@@ -236,6 +237,8 @@ export type SemanticNodeView = Readonly<{
 	 * 公式、Predicate 和性質各自標在自己的 `checksUnavailable`。
 	 */
 	checksUnavailable?: true
+	/** 同上，但還在算（D499）：過一下再讀。公式、Predicate 和性質標在自己的 `checksPending`，沒涵蓋的邊界的建議列標在 `suggestionsPending`。 */
+	checksPending?: true
 }>
 
 /**
@@ -301,12 +304,12 @@ export function readNodeContentById(source: SemanticSource, id: string, options:
 	return findNodeById(source, id, options)
 }
 
-/** 補上公式、Predicate 和性質檢查到哪裡（只用讀到的那一份內容，不再讀來源）。 */
-export async function completeNodeRead<Read extends NodeRead>(read: Read): Promise<Omit<Read, 'unchecked'>> {
+/** 補上公式、Predicate 和性質檢查到哪裡（只用讀到的那一份內容，不再讀來源）；`gate` 是 `now` 時不等，沒有結果的標出來（{@link withClaimChecks}）。 */
+export async function completeNodeRead<Read extends NodeRead>(read: Read, gate?: ClaimGate): Promise<Omit<Read, 'unchecked'>> {
 	const { unchecked, ...rest } = read
 	if (!unchecked || !rest.view) return rest
-	const definitions = await withClaimChecks(unchecked, rest.view.definitions ?? [])
-	const properties = await withClaimChecks(unchecked, rest.view.properties ?? [])
+	const definitions = await withClaimChecks(unchecked, rest.view.node.id, rest.view.definitions ?? [], gate)
+	const properties = await withClaimChecks(unchecked, rest.view.node.id, rest.view.properties ?? [], gate)
 	return { ...rest, view: { ...rest.view, ...(rest.view.definitions ? { definitions } : {}), ...(rest.view.properties ? { properties } : {}) } }
 }
 

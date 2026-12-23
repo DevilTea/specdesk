@@ -401,7 +401,8 @@ export type WriteContext = Readonly<{
 	conflicts: readonly Readonly<{ path: string; kind: string; key: string }>[]
 }>
 
-export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView }>
+/** `commits`：這次寫入之前和之後的 head；沒有產生寫入時沒有。 */
+export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView; commits?: Readonly<{ before: string; after: string }> }>
 
 export type ChangeSetServiceOptions = Readonly<{
 	projects: () => Promise<ProjectService>
@@ -1711,7 +1712,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					return { result, written: false, changeSet: await viewFor(record) }
 				}
 				scheduleBackup(project.id, id)
-				return { result, written: true, changeSet: await viewFor(updated) }
+				return { result, written: true, changeSet: await viewFor(updated), commits: { before: record.headCommit, after: updated.headCommit } }
 			})
 		}).then(async (outcome) => {
 			if (outcome.written) await runAfterWrite(project.id, id, actor, previousHead)

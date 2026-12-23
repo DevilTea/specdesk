@@ -132,12 +132,12 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 	if (error instanceof ReviewError) {
 		// Review 留言串（P1-10）的錯誤。
 		const status = REVIEW_ERROR_HTTP_STATUS[error.code]
-		return { status, body: { status: status === 404 ? 'not_found' : status === 403 || status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+		return { status, body: { status: status === 404 ? 'not_found' : status === 403 || status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }], ...(error.checksPending !== undefined ? { checksPending: error.checksPending } : {}) } }
 	}
 	if (error instanceof HandoffScopeError || error instanceof HandoffRequestError) {
 		// 交接（W-03h1）的錯誤：範圍、來源、`uri` 和 `cursor`。
 		const status = HANDOFF_ERROR_HTTP_STATUS[error.code]
-		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }, ...(error instanceof HandoffRequestError ? error.diagnostics ?? [] : [])], ...(error instanceof HandoffRequestError && error.checksPending !== undefined ? { checksPending: error.checksPending } : {}) } }
 	}
 	if (error instanceof SemanticViewError) {
 		// Workbench 的語意規格畫面（W-03i1）：來源不對、找不到或暫時讀不到。

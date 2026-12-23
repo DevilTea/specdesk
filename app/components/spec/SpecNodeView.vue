@@ -22,6 +22,7 @@ import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
+import { useWhilePending } from '../../composables/useWhilePending'
 import { useSpecCommit } from '../../composables/useSpecCommit'
 import { useSpecMode } from '../../composables/useSpecMode'
 import { useSpecThreadPins } from '../../composables/useSpecThreadPins'
@@ -75,6 +76,12 @@ const view = computed(() => read.data.value?.node.id === props.nodeId ? read.dat
 /** 讀取失敗，而且沒有正在重讀（換節點時上一個節點的錯誤不留在畫面上）。 */
 const failed = computed(() => read.error.value !== undefined && !read.loading.value)
 useSpecCommit(() => view.value, () => props.commit, read.refresh, commit => emit('commit', commit))
+/** 節點、公式、性質或 Feature 頁的 Rule 有一個還在檢查（D499）。 */
+const pending = computed(() => {
+	const shown = view.value
+	return shown !== undefined && (shown.checksPending === true || [...shown.definitions ?? [], ...shown.properties ?? [], ...shown.featurePage?.rules ?? [], ...shown.featurePage?.constraints ?? []].some(item => item.checksPending === true))
+})
+useWhilePending(() => read.data.value, () => pending.value, read.refresh, () => `${props.nodeId} ${props.commit ?? ''}`)
 const node = computed(() => view.value?.node)
 const kind = computed(() => specNodeKind(node.value?.kind ?? ''))
 const data = computed<Readonly<Record<string, unknown>>>(() => node.value?.data ?? {})
@@ -524,6 +531,14 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
         />
 
         <!-- 檢查沒有結果（D499）：矛盾和缺口沒有列出來，不是沒有 -->
+        <p
+          v-if="view.checksPending"
+          class="text-sm text-warning"
+          role="status"
+          data-spec-node-checks-pending
+        >
+          {{ t('spec.definitions.checksPending') }}
+        </p>
         <p
           v-if="view.checksUnavailable"
           class="text-sm text-warning"

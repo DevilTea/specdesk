@@ -14,7 +14,7 @@ import { EXAMPLES_FIELD } from '../../platform/semantic/examples'
 import { nounReferences, scenarioBoundaries } from '../../platform/semantic/node-extras'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
-import { ClaimRunError } from '../../platform/semantic/claim-runner'
+import { claimGate, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { indexGuardAbstraction, indexSemanticSource } from '../../platform/semantic/index-contributors'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
 import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
@@ -40,7 +40,8 @@ import type { ChangeSetOverlap } from './change-set-overlaps'
 import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
 import type { ChangeSetService, ChangeSetSnapshotSource, ChangeSetView } from './change-sets'
 import { createImpactService, type ImpactService } from './impact'
-import { createWorkspaceValidationService, type WorkspaceValidationReport } from './workspace-validation'
+import { requestOpen } from './claim-wait'
+import { createWorkspaceValidationService, NOTHING_CHECKED, UNKNOWN_CHECKS, writtenChecks, type ValidationChecks, type WorkspaceValidationReport } from './workspace-validation'
 
 /**
  * 語意節點的服務（P1-03；24 §1、D9、D67、D223、D230）：批次寫入和聚焦的讀取，都在一個變更集裡。
@@ -74,6 +75,11 @@ export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
 	 * `diagnostics` 是批次寫入自己的檢查結果（Lifecycle 的 `define()` warning 等，P1-17）。
 	 */
 	validation: readonly ValidationDiagnostic[]
+	/**
+	 * 這次寫入影響到的主張（證明和抽樣）算到哪裡（D499）：寫到的資源自己的，加上讀到這次改的內容的別的 Rule。寫入不等它們；`complete` 是 false 時 `validation` 少了它們會找到的
+	 * 矛盾，不能當成通過。`validation` 只列寫到的資源的診斷，別的 Rule 的矛盾要用 `validate` 看。
+	 */
+	checks: ValidationChecks
 }>
 
 /**
@@ -187,14 +193,34 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 			},
 		})
 		const { result, diagnostics, written, orphaned } = outcome.result
-		const validation = [...await checkedDiagnostics(written), ...(await checkedDiagnostics(orphaned)).filter(item => item.code === 'semantic.chapter_missing')]
+		// 先看哪些主張有結果，再列診斷：中間算完的會列出來、又寫成還沒有結果，不會反過來少列（D499）。
+		const affected = await affectedClaims(projectId, changeSetId, actor, outcome.commits, new Set(result.resources.map(resource => resource.id)))
+		const gate = claimGate('now')
+		const validation = [...await checkedDiagnostics(written, gate), ...(await checkedDiagnostics(orphaned, gate)).filter(item => item.code === 'semantic.chapter_missing')]
 		return {
 			...result,
 			diagnostics,
 			validation: withAliases(withoutBatchDiagnostics(validation, result.diagnostics), result.aliases),
+			checks: await affected(gate.open),
 			written: outcome.written,
 			changeSet: outcome.changeSet,
 			overlaps: await options.changeSets().overlaps(projectId, changeSetId),
+		}
+	}
+
+	/**
+	 * 這次寫入影響到的主張算到哪裡（{@link writtenChecks}），包括讀到這次改的內容的別的 Rule。寫入之後已經在背景排隊（`claim-tracker.ts`），這裡不等。讀不到兩邊的索引時說不知道
+	 * （`complete` 是 false），不讓已經成功的寫入失敗。
+	 */
+	async function affectedClaims(projectId: string, changeSetId: string, actor: ProjectActor, commits: Readonly<{ before: string; after: string }> | undefined, written: ReadonlySet<string>): Promise<(also: readonly OpenClaim[]) => Promise<ValidationChecks>> {
+		if (!commits) return async also => also.length === 0 ? NOTHING_CHECKED : UNKNOWN_CHECKS
+		try {
+			const { since } = await options.changeSets().compareIndexes(projectId, changeSetId, actor, PRODUCT_WORKSPACE_INDEX, { since: { base: commits.before, head: commits.after } })
+			return (await writtenChecks(since!.base.index, since!.head.index, written)).view
+		}
+		catch (error) {
+			checkFailed(error)
+			return async () => UNKNOWN_CHECKS
 		}
 	}
 
@@ -263,9 +289,9 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		}
 	}
 
-	async function checkedDiagnostics(read: ReadValidation | undefined): Promise<readonly ValidationDiagnostic[]> {
+	async function checkedDiagnostics(read: ReadValidation | undefined, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
 		if (!read) return []
-		try { return withKeyViewPaths(read, await read.validate()) }
+		try { return withKeyViewPaths(read, await read.validate(gate)) }
 		catch (error) {
 			checkFailed(error)
 			return []
@@ -278,7 +304,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	 * Scenario 的邊界和建議的例子列（`boundaries`）。索引是變更集 head 的（`ChangeSetReader.headIndex`，從 Git 物件讀、照 tree 快取，
 	 * 不拿變更集的鎖），只在要用時建；和節點本身的讀取是兩次分開的讀取，中間有寫入時這些內容可能來自較新的 head。
 	 */
-	async function withIndexReads(view: SemanticNodeView, index: DerivedIndex | undefined): Promise<SemanticNodeView> {
+	async function withIndexReads(view: SemanticNodeView, index: DerivedIndex | undefined, gate: ClaimGate): Promise<SemanticNodeView> {
 		if (!index) return view
 		if (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) {
 			const check = (await readNodeContentById(indexSemanticSource(index), view.node.id, { decisionTableCheck: true })).view?.decisionTableCheck
@@ -286,12 +312,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		}
 		if (view.node.kind === 'noun') return { ...view, referencedBy: await nounReferences(index, view.node.id) }
 		if (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD)) {
-			try { return { ...view, boundaries: await scenarioBoundaries(index, await coverageWithoutDecisions(index), view.node.id) } }
-			catch (error) {
-				// 內容照樣回（和寫入的回應同一個理由，〔推得：D499〕）：標明沒有結果，不能看起來像沒有邊界。
-				if (error instanceof ClaimRunError) return { ...view, checksUnavailable: true }
-				throw error
-			}
+			// 邊界覆蓋馬上有；建議的例子列要證明，還沒有結果的標在那一筆上（D499）。
+			return { ...view, boundaries: await scenarioBoundaries(index, await coverageWithoutDecisions(index, gate), view.node.id) }
 		}
 		return view
 	}
@@ -299,16 +321,28 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	/** {@link withIndexReads} 要不要索引。 */
 	const needsIndex = (view: SemanticNodeView): boolean => (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) || view.node.kind === 'noun' || (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD))
 
+	/** 讀取不等主張（D499）：內容馬上回，沒有結果的標出來，在背景算，下一次讀就有。讀完時變更集已經關閉的不留在背景。 */
+	async function withoutWaiting<T>(idOrSlug: string, at: ContentAt, actor: ProjectActor, node: string | undefined, use: (gate: ClaimGate) => Promise<T>): Promise<T> {
+		const gate = claimGate('now')
+		const found = await use(gate)
+		const changeSetId = typeof at === 'string' ? at : 'changeSetId' in at ? at.changeSetId : undefined
+		const owner = `${changeSetId === undefined ? `branch:${idOrSlug}:` : `preview:${changeSetId}:`}read:${node ?? ''}`
+		await requestOpen(owner, gate.open, async () => changeSetId === undefined || (await options.changeSets().view(idOrSlug, changeSetId, actor)).state === 'open')
+		return found
+	}
+
 	/**
-	 * 讀一個節點：內容和要用的索引在 `readAt` 裡讀好（引擎的讀鎖、分支的 git 鎖），主張檢查到哪裡在放掉鎖之後用讀到的那一份算（D499）。
+	 * 讀一個節點：內容和要用的索引在 `readAt` 裡讀好（引擎的讀鎖、分支的 git 鎖），主張檢查到哪裡在放掉鎖之後用讀到的那一份看（D499）。
 	 */
 	async function readNode<Read extends NodeRead>(idOrSlug: string, at: ContentAt, actor: ProjectActor, read: (source: ChangeSetSnapshotSource) => Promise<Read>): Promise<Omit<Read, 'unchecked'>> {
 		const found = await readAt(idOrSlug, at, actor, async (reader) => {
 			const content = await reader.snapshot(read)
 			return { content, index: content.view && needsIndex(content.view) ? await reader.headIndex(PRODUCT_WORKSPACE_INDEX) : undefined }
 		})
-		const complete = await completeNodeRead(found.content)
-		return complete.view ? { ...complete, view: await withIndexReads(complete.view, found.index) } : complete
+		return withoutWaiting(idOrSlug, at, actor, found.content.view?.node.id, async (gate) => {
+			const complete = await completeNodeRead(found.content, gate)
+			return complete.view ? { ...complete, view: await withIndexReads(complete.view, found.index, gate) } : complete
+		})
 	}
 
 	async function node(idOrSlug: string, at: ContentAt, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
@@ -325,7 +359,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		// compareIndexes 先照讀變更集的規則檢查（不是成員、變更集不存在都在這裡擋下），再看 at。
 		const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX)
 		if (at !== 'base') throw new SemanticReadError('semantic.invalid_query', 'A change set\'s node can be read at its base (at=base). Leave at out to read the change set itself.')
-		const read = await completeNodeRead(await readNodeContentById(indexSemanticSource(comparison.base.index), id, readOptions))
+		const content = await readNodeContentById(indexSemanticSource(comparison.base.index), id, readOptions)
+		const read = await withoutWaiting(idOrSlug, changeSetId, actor, `base:${id}`, gate => completeNodeRead(content, gate))
 		if (!read.view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node at this change set's base.`)
 		return read.view
 	}

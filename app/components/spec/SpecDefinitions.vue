@@ -225,6 +225,13 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
           {{ t('spec.definitions.checksSkipped') }}
         </p>
         <p
+          v-if="!props.reading && definition.checksPending"
+          class="text-xs text-warning"
+          data-spec-checks-pending
+        >
+          {{ t('spec.definitions.checksPending') }}
+        </p>
+        <p
           v-if="!props.reading && definition.checksUnavailable"
           class="text-xs text-warning"
           data-spec-checks-unavailable
@@ -302,6 +309,13 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
             class="text-xs text-muted"
           >
             {{ t('spec.definitions.checksSkipped') }}
+          </p>
+          <p
+            v-if="property.checksPending"
+            class="text-xs text-warning"
+            data-spec-checks-pending
+          >
+            {{ t('spec.definitions.checksPending') }}
           </p>
           <p
             v-if="property.checksUnavailable"

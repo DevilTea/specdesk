@@ -4,7 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
-import { claimLimitText, type ClaimGate } from './claim-plan'
+import { claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { checkClaimResult, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
@@ -216,7 +216,7 @@ export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: strin
 	const findings: SamplingFinding[] = []
 	for (const [index, subject] of subjects.entries()) {
 		const look = budget.gate?.look(world, { kind: 'definition', id: subject.id }, { node: ruleId, path: subject.element.path })
-		if (look === 'open') continue
+		if (withoutResult(look)) continue
 		if (look === 'skipped') {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `${claimLimitText()}, so this one was not proved or sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }), budgetExhausted: true } })
 			continue
@@ -426,7 +426,7 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
 export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: ClaimBudget): Promise<readonly SamplingFinding[]> {
 	const at = `/anchors/${index}/assume`
 	const look = budget.gate?.look(world, { kind: 'anchor', rule: ruleId, index }, { node: ruleId, path: at })
-	if (look === 'open') return []
+	if (withoutResult(look)) return []
 	if (look === 'skipped') return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${claimLimitText()}, so the Predicate of this anchor was not sampled under its assume (11 §6).`, sampling: { claim: 'invariant', budgetExhausted: true } }]
 	if (budget.remaining <= 0) {
 		const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]

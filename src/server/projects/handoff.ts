@@ -32,6 +32,11 @@ import type { TokenService } from '../../platform/projects/tokens'
 import type { ProjectRepositoryStore } from '../../platform/repositories/store'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
+import type { ClaimGate } from '../../platform/semantic/claim-plan'
+import { sourceOwner } from './claim-owners'
+import { isCurrent, whenChecked } from './claim-wait'
+import { releaseClaims } from '../../platform/semantic/claim-runner'
+import { unavailableDiagnostic } from './workspace-validation'
 import type { ProjectGitLock } from './git-lock'
 import type { ReviewService } from './reviews'
 import { createSpecSourceReader, type SpecAt } from './spec-source'
@@ -123,6 +128,8 @@ export type HandoffServiceOptions = Readonly<{
 	dataDirectory: string
 	gitLock: ProjectGitLock
 	git?: GitSessionOptions
+	/** 範圍內的主張還沒有結果時最多等多久（預設 {@link CLAIM_WAIT_MS}）。 */
+	checksWaitMs?: number
 	/** 衍生索引的設定；預設是產品的設定。 */
 	workspaceIndex?: WorkspaceIndexConfig
 	/** 節點 digest 的規則；預設是產品的設定（和語意 diff、Review 留言串相同，D247）。 */
@@ -226,6 +233,20 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		return read.state === 'valid' ? { gaps: blockingCoverageGapsOf(read.settings) } : { gaps: new Set(), unreadable: read.state }
 	}
 
+	/**
+	 * 範圍內的主張全部有結果才有交接（18 §2.1、11 §6，D499）：`readiness`、證據的層級和 `preExisting` 都讀它們，少一個就會少列矛盾。等不到時丟出 `handoff.checks_pending`，算過沒有
+	 * 結果時丟出 `handoff.checks_unavailable`，不給半份材料。內容在 `load` 讀好，等的時候不佔 git 鎖。
+	 */
+	async function checked<T>(projectId: string, loaded: Loaded, scope: string, part: string, compute: (gate: ClaimGate, baseGate: ClaimGate) => Promise<T>): Promise<T> {
+		const owner = `${sourceOwner(projectId, loaded.source, loaded.commit)}handoff:${scope}:${part}`
+		const found = await whenChecked(owner, compute, options.checksWaitMs)
+		if (found.state !== 'complete' && !await isCurrent(options.changeSets, projectId, loaded.source, loaded.commit)) releaseClaims(owner)
+		if (found.state === 'complete') return found.value
+		if (found.state === 'pending')
+			throw new HandoffRequestError('handoff.checks_pending', `${found.remaining} claim(s) in the scope of this handoff are still being checked, so whether they bring a known contradiction and how strong the evidence is are not known yet (D499). Nothing is handed over until they are done; ask again in a moment, the check goes on in the background.`, { checksPending: { remaining: found.remaining } })
+		throw new HandoffRequestError('handoff.checks_unavailable', `${found.claims.length} claim(s) in the scope of this handoff have no result, because the check worker stopped while checking them (D499), so nothing is handed over. Asking again tries them once more; if they keep failing, simplify or remove them in a change set.`, { diagnostics: found.claims.map(claim => unavailableDiagnostic(loaded.index, claim)) })
+	}
+
 	async function inputOf(projectId: string, loaded: Loaded, scope: string): Promise<HandoffInput> {
 		const { gaps: blockingCoverageGaps, unreadable } = await blockingGapsOf(projectId, loaded)
 		return {
@@ -251,17 +272,17 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		return { contextId: presented, pinnedAt: previous.commit, changes: compareHandoffPins(previous.tracked, current.tracked) }
 	}
 
-	// 一次讀取（一個 `Loaded`）共用一個內容讀取器：項目、Lifecycle、定義從同一條 Rule 取內容時，那條 Rule 的檢視只算一次。
-	const readers = new WeakMap<Loaded, ReturnType<typeof handoffContentReader>>()
-	function readerOf(loaded: Loaded): ReturnType<typeof handoffContentReader> {
-		let read = readers.get(loaded)
-		if (!read) readers.set(loaded, read = handoffContentReader(loaded.index, loaded.revisionOf))
+	// 一次計算（一個閘門）共用一個內容讀取器：項目、Lifecycle、定義從同一條 Rule 取內容時，那條 Rule 的檢視只算一次。
+	const readers = new WeakMap<ClaimGate, ReturnType<typeof handoffContentReader>>()
+	function readerOf(loaded: Loaded, gate: ClaimGate): ReturnType<typeof handoffContentReader> {
+		let read = readers.get(gate)
+		if (!read) readers.set(gate, read = handoffContentReader(loaded.index, loaded.revisionOf, gate))
 		return read
 	}
 
-	async function withContent<Entry extends Readonly<{ ref: string }>>(loaded: Loaded, items: readonly Entry[], detail: HandoffDetail | undefined): Promise<readonly (Entry & Readonly<{ content?: HandoffItemContent }>)[]> {
+	async function withContent<Entry extends Readonly<{ ref: string }>>(loaded: Loaded, items: readonly Entry[], detail: HandoffDetail | undefined, gate: ClaimGate): Promise<readonly (Entry & Readonly<{ content?: HandoffItemContent }>)[]> {
 		if (detail !== 'full') return items
-		const read = readerOf(loaded)
+		const read = readerOf(loaded, gate)
 		const full: (Entry & Readonly<{ content?: HandoffItemContent }>)[] = []
 		for (const item of items) {
 			const content = await read(item.ref)
@@ -271,10 +292,10 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 	}
 
 	/** `detail: 'full'`：帶進來的 Lifecycle 和展開的定義也附上內容（名詞的摘要已經是全部）。沒選的材料照樣不帶。 */
-	async function structured<Context extends HandoffMaterials>(loaded: Loaded, context: Context, detail: HandoffDetail | undefined): Promise<Pick<Context, 'lifecycles' | 'definitions'>> {
+	async function structured<Context extends HandoffMaterials>(loaded: Loaded, context: Context, detail: HandoffDetail | undefined, gate: ClaimGate): Promise<Pick<Context, 'lifecycles' | 'definitions'>> {
 		return {
-			...(context.lifecycles === undefined ? {} : { lifecycles: await withContent(loaded, context.lifecycles, detail) }),
-			...(context.definitions === undefined ? {} : { definitions: await withContent(loaded, context.definitions, detail) }),
+			...(context.lifecycles === undefined ? {} : { lifecycles: await withContent(loaded, context.lifecycles, detail, gate) }),
+			...(context.definitions === undefined ? {} : { definitions: await withContent(loaded, context.definitions, detail, gate) }),
 		} as Pick<Context, 'lifecycles' | 'definitions'>
 	}
 
@@ -287,26 +308,32 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		async context(idOrSlug: string, actor: ProjectActor, query: HandoffQuery): Promise<HandoffMaterialsView> {
 			const projectId = await begin(idOrSlug, actor)
 			const loaded = await load(projectId, sourceOf(query.at), query.scope, materialsOf(query.materials), previousCommitOf(query.gitCommit), true)
-			const context = await buildHandoffMaterials(await inputOf(projectId, loaded, query.scope))
-			const stale = staleOf(query.contextId, currentOf(loaded, context), loaded.previous)
-			return { ...context, ...await structured(loaded, context, query.detail), items: await withContent(loaded, context.items, query.detail), totalItems: context.items.length, ...(stale ? { stale } : {}) }
+			const input = await inputOf(projectId, loaded, query.scope)
+			return checked(projectId, loaded, query.scope, '', async (gate, baseGate) => {
+				const context = await buildHandoffMaterials({ ...input, gate, baseGate })
+				const stale = staleOf(query.contextId, currentOf(loaded, context), loaded.previous)
+				return { ...context, ...await structured(loaded, context, query.detail, gate), items: await withContent(loaded, context.items, query.detail, gate), totalItems: context.items.length, ...(stale ? { stale } : {}) }
+			})
 		},
 
 		async page(idOrSlug: string, actor: ProjectActor, query: HandoffPageQuery): Promise<HandoffPageView> {
 			const projectId = await begin(idOrSlug, actor)
 			const loaded = await load(projectId, sourceOf(query.at), query.scope, materialsOf(query.materials), previousCommitOf(query.gitCommit), query.cursor === undefined)
-			const context = await buildHandoffMaterials(await inputOf(projectId, loaded, query.scope))
+			const input = await inputOf(projectId, loaded, query.scope)
+			return checked(projectId, loaded, query.scope, '', async (gate, baseGate) => {
+			const context = await buildHandoffMaterials({ ...input, gate, baseGate })
 			const page = pageHandoffItems(context.items, context.contextId, { ...(query.cursor === undefined ? {} : { cursor: query.cursor }), ...(query.limit === undefined ? {} : { limit: query.limit }) })
 			const stale = staleOf(page.cursorContextId ?? query.contextId, currentOf(loaded, context), loaded.previous)
 			const rest = {
-				items: await withContent(loaded, page.items, query.detail),
+				items: await withContent(loaded, page.items, query.detail, gate),
 				totalItems: context.items.length,
 				...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
 				...(stale ? { stale } : {}),
 			}
 			// 之後的頁只帶項目：表頭在第一頁（24 §1「考慮上下文大小和分頁」）。
 			if (query.cursor !== undefined) return { contextId: context.contextId, ...rest }
-			return { ...context, ...await structured(loaded, context, query.detail), ...rest }
+			return { ...context, ...await structured(loaded, context, query.detail, gate), ...rest }
+			})
 		},
 
 		async read(idOrSlug: string, actor: ProjectActor, query: HandoffReadQuery): Promise<HandoffReadView> {
@@ -325,7 +352,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 				?? expansion.definitions.find(definition => definition.id === parts.ref)?.kind
 				?? (expansion.stories.some(story => story.id === parts.ref) ? 'story' : expansion.fixtures.some(fixture => fixture.id === parts.ref) ? FIXTURE_RESOURCE_KIND : undefined)
 				: undefined)
-			const content = kind === undefined ? undefined : await handoffContentReader(loaded.index, loaded.revisionOf)(parts.ref)
+			const content = kind === undefined ? undefined : await checked(projectId, loaded, parts.scope, parts.ref, gate => handoffContentReader(loaded.index, loaded.revisionOf, gate)(parts.ref))
 			if (kind === undefined || !content)
 				throw new HandoffRequestError('handoff.ref_not_in_context', `${parts.ref} is not part of the spec materials of ${parts.scope} as they are now${contextId === parts.contextId ? '' : ' (they changed since this uri was returned)'}; read them again.`)
 			const digest = pinned.resources.find(resource => resource.ref === parts.ref)?.digest

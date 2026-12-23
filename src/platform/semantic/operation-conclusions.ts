@@ -8,7 +8,7 @@ import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolv
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
-import { claimLimitText } from './claim-plan'
+import { claimLimitText, withoutResult } from './claim-plan'
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, proveClaim } from './expression-check'
@@ -1085,7 +1085,7 @@ export async function effectConflictFindings(world: ExpressionWorld, operationId
 		const outcome = operation.outcomes.find(item => item.id === subject.outcome)!
 		const shown = world.keyOf(subject.noun) ?? subject.noun
 		const look = budget.gate?.look(world, { kind: 'effect', operation: subject.operation, outcome: subject.outcome, noun: subject.noun }, { node: operationId, path, target: subject.noun })
-		if (look === 'open') continue
+		if (withoutResult(look)) continue
 		if (look === 'skipped' || budget.remaining <= 0) {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, target: subject.noun, message: `${look === 'skipped' ? claimLimitText() : 'The sampling budget of this validation was used up'}, so the effects of the outcome ${outcome.key} on ${shown} were not compared (11 §7.4, D464).`, sampling: { claim: 'effect', budgetExhausted: true } })
 			continue
@@ -1123,7 +1123,7 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 		const predicateKey = world.keyOf(subject.predicate) ?? subject.predicate
 		const base = { level: 'advisory' as const, path, target: subject.predicate }
 		const look = budget.gate?.look(world, { kind: 'invariant', rule: ruleId, index }, { node: ruleId, path, target: subject.predicate })
-		if (look === 'open') continue
+		if (withoutResult(look)) continue
 		if (look === 'skipped' || budget.remaining <= 0) {
 			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `${look === 'skipped' ? claimLimitText() : 'The sampling budget of this validation was used up'}, so the Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey} (11 §7.4, D464).`, sampling: { claim: 'invariant', definition: subject.predicate, budgetExhausted: true } })
 			continue

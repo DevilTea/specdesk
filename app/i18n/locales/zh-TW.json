@@ -273,6 +273,8 @@
       "too_many_messages": "這個留言串的訊息已經到上限。請解決或駁回它，再開新的留言串繼續討論。",
       "impact_nothing_to_confirm": "這個分類的受影響資源都已經列在影響確認串裡，不需要再開一串。",
       "impact_stale": "你看過清單之後，變更集又有新的寫入。請重新讀取清單再確認。",
+      "checks_pending": "這個節點還有主張沒有檢查完，還不知道有沒有這個矛盾，所以沒有記錄。過一下再試一次。",
+      "checks_unavailable": "這個節點有主張沒有算出結果：檢查中途停了，還不知道有沒有這個矛盾，所以沒有記錄。再試一次會重新算；如果還是沒有結果，請開變更集簡化或拿掉那個主張。",
       "impact_self_confirm": "這個專案設定成核准人必須不是作者，改動上游的人不能自己確認影響。",
       "open_blocking_thread": "交接範圍裡有還沒定案的阻擋性留言串。"
     },
@@ -635,6 +637,8 @@
       "ref_not_in_context": "這個節點已經不在這份交接裡，請重新讀取交接。",
       "source_not_found": "交接的來源不存在，請指定長期分支或開啟中的變更集。",
       "source_unavailable": "現在讀不到交接的來源，請再試一次。",
+      "checks_pending": "交接範圍裡還有主張沒有檢查完，還不知道有沒有矛盾，所以還不能交接。過一下再試一次，檢查會在背景繼續。",
+      "checks_unavailable": "交接範圍裡有主張沒有算出結果：檢查中途停了，所以不能交接。再試一次會重新算；如果還是沒有結果，請開變更集簡化或拿掉詳細資料列出的主張。",
       "scope_not_found": "交接的範圍在這個來源裡不存在。",
       "scope_deleted": "交接的範圍已經刪除，已刪除的節點不能當範圍。",
       "scope_kind": "交接的範圍只能是功能、規則、情境或 Lifecycle。"
@@ -2687,6 +2691,11 @@
         "lifecycle": "Lifecycle"
       },
       "gap": "缺口：沒有依據",
+      "undecidedPending": "還不知道有沒有依據：還在檢查",
+      "undecidedUnavailable": "還不知道有沒有依據：沒有算出結果",
+      "morePending": "還有依據在檢查，最強層級可能更高",
+      "moreUnavailable": "有依據沒有算出結果，最強層級可能更高",
+      "undecided": "還不知道 {undecided} 條",
       "level": "層級：{level}",
       "strongest": "最強層級：{level}",
       "byLevel": "有依據的規則依最強層級：{levels}",
@@ -2780,6 +2789,8 @@
       "predicate_deleted": "連到的 Predicate 已刪除",
       "event_reachable": "事件可達（不算依據）",
       "not_on_derived_path": "不在衍生路徑上",
+      "checks_pending": "還在檢查 Predicate 有沒有矛盾",
+      "checks_unavailable": "沒有算出 Predicate 有沒有矛盾",
       "check_incomplete": "Lifecycle 的檢查沒有完成",
       "necessary_assertion_failed": "Lifecycle 有必要的檢查條件不成立",
       "lifecycle_deleted": "Lifecycle 已刪除",
@@ -2933,6 +2944,7 @@
         "incomplete": "沒有檢查完"
       },
       "checksSkipped": "這次沒有檢查：這份內容要檢查的主張超過平台的數量上限。",
+      "checksPending": "還在檢查。有矛盾的話，可能還沒列出來；算完會自己更新。",
       "checksUnavailable": "現在沒有檢查結果，有矛盾也不會列出來。重新載入會再檢查一次。",
       "properties": "性質"
     },
@@ -3064,6 +3076,8 @@
       "suggested": "建議的例子列",
       "suggestedWith": "建議的例子列（{reason}）",
       "suggestedHint": "建議只顯示，不會儲存；預期的值要照需求填。",
+      "suggestionsPending": "建議的例子列還在算。",
+      "suggestionsUnavailable": "建議的例子列沒有算出來。重新載入會再算一次。",
       "reason": {
         "counterexample": "反例",
         "boundary": "邊界",

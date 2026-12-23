@@ -10,6 +10,7 @@ import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
+import { useWhilePending } from '../../composables/useWhilePending'
 import { useSpecCommit } from '../../composables/useSpecCommit'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import type { SpecSource } from '../../utils/spec-view'
@@ -86,6 +87,9 @@ async function more(): Promise<void> {
 	extra.value = [...extra.value, ...page.rows]
 	nextOffset.value = page.nextOffset
 }
+
+// 還有主張在檢查時自己更新；載入過後面幾頁時不動，以免把看到一半的清單收回去。
+useWhilePending(() => first.data.value, () => extra.value.length === 0 && view.value?.rows.some(row => row.checksPending) === true, first.refresh, () => `${props.feature ?? ''} ${props.commit ?? ''}`)
 
 const rows = computed(() => [...(view.value?.rows ?? []), ...extra.value])
 /** 每一列，連同它前面要不要放 Feature 的標題列（換了 Feature 才放）和它的「檢查的細節」。 */
@@ -233,6 +237,10 @@ function details(row: TraceabilityRow): readonly Detail[] {
         data-spec-matrix-summary
       >
         {{ t('spec.matrix.summary', { counted: view.summary.counted, covered: view.summary.covered, gaps: view.summary.gaps }) }}
+        <span
+          v-if="view.summary.undecided"
+          data-spec-matrix-undecided-count
+        >· {{ t('spec.matrix.undecided', { undecided: view.summary.undecided }) }}</span>
         <span
           v-if="props.feature"
           class="text-muted"
@@ -505,6 +513,14 @@ function details(row: TraceabilityRow): readonly Detail[] {
                     :label="t('spec.matrix.gap')"
                     data-spec-matrix-gap
                   />
+                  <UBadge
+                    v-else-if="item.row.status === 'undecided'"
+                    color="warning"
+                    variant="subtle"
+                    icon="i-lucide-circle-dashed"
+                    :label="item.row.checksPending ? t('spec.matrix.undecidedPending') : t('spec.matrix.undecidedUnavailable')"
+                    data-spec-matrix-undecided
+                  />
                   <ul
                     v-else
                     class="space-y-1.5"
@@ -520,6 +536,13 @@ function details(row: TraceabilityRow): readonly Detail[] {
                         :label="t('spec.matrix.strongest', { level: label('spec.level', item.row.strongestLevel) })"
                         :data-spec-matrix-strongest="item.row.strongestLevel"
                       />
+                    </li>
+                    <li
+                      v-if="item.row.checksPending || item.row.checksUnavailable"
+                      class="text-xs text-warning"
+                      data-spec-matrix-more
+                    >
+                      {{ item.row.checksPending ? t('spec.matrix.morePending') : t('spec.matrix.moreUnavailable') }}
                     </li>
                     <li
                       v-for="(evidence, index) in item.row.evidence"

@@ -17,7 +17,7 @@ import { ProjectError, ProjectService, type ProjectActor } from '../src/platform
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
-import { ClaimRunError, setClaimExecutor } from '../src/platform/semantic/claim-runner'
+import { claimOwners, ClaimRunError, setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { createSemanticNode } from '../src/platform/semantic/nodes'
 import { rankBetween } from '../src/platform/semantic/rule-rank'
 import { SemanticBatchError } from '../src/platform/semantic/batch'
@@ -34,6 +34,7 @@ import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createSemanticService, guardedLifecycles } from '../src/server/projects/semantic'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { holdClaims } from './support/claims'
 import { useSlicedClaims } from './support/expressions'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
@@ -841,7 +842,13 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		] }, pm)
 		const ruleId = written.aliases['tmp:r']!
 		const paths = (list: readonly { code: string; path: string }[]) => list.filter(item => item.code === 'property.counterexample').map(item => item.path)
-		expect(paths(written.validation)).toEqual(['/expression/properties/wrong'])
+		// 寫入不等抽樣（D499）：還沒有結果的先列在 `checks`，位置一樣是名稱。
+		expect(paths(written.validation)).toEqual([])
+		expect(written.checks.open.map(item => item.path)).toEqual(expect.arrayContaining(['/expression/properties/wrong', '/expression/formulas/payable']))
+		await h.semantic.validate(h.projectId, opened.id, pm, { wait: true })
+		const rule = (await h.semantic.node(h.projectId, opened.id, ruleId, pm))
+		const rewritten = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ruleId, data: { ...rule.node.data, statement: '應付金額是價格減掉折價券。' } as never }], expectedRevisions: { [ruleId]: rule.resource.revision } }, pm)
+		expect(paths(rewritten.validation)).toEqual(['/expression/properties/wrong'])
 		const stored = (await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data as { expression: { properties: Record<string, { id: string }> } }
 		expect(paths((await h.semantic.validate(h.projectId, opened.id, pm)).diagnostics)).toEqual([`/expression/properties/${stored.expression.properties.wrong!.id}`])
 	})
@@ -912,20 +919,6 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(feature).toMatchObject({ node: { kind: 'feature' }, rules: [], diagnostics: [expect.objectContaining({ code: 'semantic.unreadable_resource', path: `semantic/rules/${created.aliases['tmp:x']}.json` })] })
 	})
 
-	/** 執行主張的地方由測試放行：第一個主張等到 `release()`，之後的直接算（D499）。 */
-	function heldClaims() {
-		let release: (() => void) | undefined
-		let first = true
-		setClaimExecutor(async (job) => {
-			if (first) {
-				first = false
-				await new Promise<void>((resolve) => { release = resolve })
-			}
-			return claimInSlice(job)
-		})
-		return { waiting: () => vi.waitFor(() => expect(release).toBeDefined(), { timeout: 20_000 }), release: () => release?.() }
-	}
-
 	const counted = (key: string, max: string) => ({ statement: `${key} 的說明。`, expression: { formulas: { [key]: { type: { type: 'integer', min: '0', max }, expression: { op: 'add', args: [{ noun: 'count' }, { literal: { type: 'integer', value: '1' } }] } } } } })
 
 	/** 變更集裡有一個名詞和一個 Feature；`free` 確認這時候沒有人佔著任何一把鎖。 */
@@ -946,58 +939,94 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 	}
 	const outOfRange = (outcome: Readonly<{ validation: readonly Readonly<{ code: string; path: string }>[] }>) => outcome.validation.filter(item => item.code === 'formula.result_out_of_range').map(item => item.path)
 
-	it('answers a write from the content it wrote, and holds no lock while the claims are checked (D499)', async () => {
+	it('answers a write without waiting: names every claim it affects that has no result, in other Rules too, and lists what is already known (D499)', async () => {
 		const { h, pm, id, feature, free } = await claimHarness()
-		const claims = heldClaims()
+		const claims = holdClaims()
 		try {
-			let rule = ''
-			const slow = h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } }] }, pm)
-			await claims.waiting()
+			const first = await h.semantic.write(h.projectId, id, { operations: [
+				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:other', data: { parent: feature, statement: '用到 next。', expression: { formulas: { twice: { type: { type: 'integer' }, expression: { op: 'add', args: [{ formula: 'next' }, { formula: 'next' }] } } } } } },
+			] }, pm)
+			const [rule, other] = [first.aliases['tmp:r']!, first.aliases['tmp:other']!]
 			await free()
-			// 證明還沒算完，同一個變更集的讀和寫都照常；這一次把那條 Rule 改好、公式也改了名稱。
-			rule = (await h.semantic.outline(h.projectId, id, pm)).entries.flatMap(entry => entry.rules ?? [])[0]!.id
-			const read = await h.semantic.node(h.projectId, id, feature, pm)
-			expect(read.rules).toHaveLength(1)
-			const revision = read.rules![0]!.revision
-			const later = await h.semantic.write(h.projectId, id, { operations: [{ op: 'update', id: rule, data: { parent: feature, ...counted('renamed', '10') } }], expectedRevisions: { [rule]: revision } }, pm)
-			expect(outOfRange(later)).toEqual([])
-			claims.release()
-			// 先寫的那一次照自己寫的內容回答：有反例，位置是那時的名稱。
-			expect(outOfRange(await slow)).toEqual(['/expression/formulas/next'])
+			// 反例還沒找到：不在診斷裡，講明還沒有結果。位置是名稱，和 `validation` 的寫法相同。
+			expect(outOfRange(first)).toEqual([])
+			expect(first.checks).toMatchObject({ complete: false, total: 2, done: 0, queued: 2 })
+			expect(first.checks.open.map(item => [item.node, item.path, item.state, item.resource?.title])).toEqual([[rule, '/expression/formulas/next', 'queued', 'next 的說明。'], [other, '/expression/formulas/twice', 'queued', '用到 next。']])
+			claims.open()
+			expect((await h.semantic.validate(h.projectId, id, pm, { wait: true })).checks).toMatchObject({ complete: true })
+			// 只改說明：定義沒變，用已經有的結果，反例照列。
+			const reworded = await h.semantic.write(h.projectId, id, { operations: [{ op: 'update', id: rule, data: { parent: feature, ...counted('next', '9'), statement: '換一種說法。' } }], expectedRevisions: { [rule]: first.resources.find(item => item.id === rule)!.revision } }, pm)
+			expect(outOfRange(reworded)).toEqual(['/expression/formulas/next'])
+			expect(reworded.checks).toEqual({ complete: true, total: 1, done: 1, running: 0, queued: 0, unavailable: 0, skipped: 0, open: [] })
+			// 改了公式：讀到它的另一條 Rule 沒有寫到，它的主張也要重算。
+			const held = holdClaims()
+			await h.semantic.validate(h.projectId, id, pm)
+			held.release()
+			await vi.waitFor(async () => expect((await h.semantic.validate(h.projectId, id, pm)).checks.complete).toBe(true))
+			const changed = await h.semantic.write(h.projectId, id, { operations: [{ op: 'update', id: rule, data: { parent: feature, ...counted('next', '10') } }], expectedRevisions: { [rule]: reworded.resources[0]!.revision } }, pm)
+			expect(changed.checks).toMatchObject({ complete: false, total: 2 })
+			expect(changed.checks.open.map(item => item.node)).toEqual([rule, other])
+			// 不相干的寫入：兩邊讀到的內容相同，沒有影響到任何主張。
+			const unrelated = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'feature', data: { title: 'G', summary: 'S' } }] }, pm)
+			expect(unrelated.checks).toEqual({ complete: true, total: 0, done: 0, running: 0, queued: 0, unavailable: 0, skipped: 0, open: [] })
+			held.open()
 		}
 		finally {
-			claims.release()
+			claims.open()
 			useSlicedClaims()
 		}
 	})
 
-	it('reads a Rule from one version of the content, and holds no lock while its claims are checked (D499)', async () => {
-		const { h, pm, id, feature, free } = await claimHarness()
-		const { aliases, resources } = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } }] }, pm)
-		const rule = aliases['tmp:r']!
-		const by = {
-			id: () => h.semantic.node(h.projectId, id, rule, pm),
-			name: () => h.semantic.nodeByKey(h.projectId, id, 'next', pm),
+	it('says it does not know, and keeps the write, when the claims it affects cannot be worked out (D499)', async () => {
+		const { h, pm, id, feature } = await claimHarness()
+		const semantic = createSemanticService({ changeSets: () => ({ ...h.service, compareIndexes: async () => { throw new Error('git failed') } }) })
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const written = await semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', data: { parent: feature, ...counted('next', '9') } }] }, pm)
+			expect(written).toMatchObject({ written: true, checks: { complete: false } })
 		}
-		let revision = resources.find(resource => resource.id === rule)!.revision
-		for (const [name, read] of Object.entries(by)) {
-			const claims = heldClaims()
+		finally { warn.mockRestore() }
+	})
+
+	it('reads a Rule at once, says that its claims are still being checked, holds no lock, and shows them on a later read (D499)', async () => {
+		const { h, pm, id, feature, free } = await claimHarness()
+		const { aliases } = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } }] }, pm)
+		const rule = aliases['tmp:r']!
+		for (const read of [() => h.semantic.node(h.projectId, id, rule, pm), () => h.semantic.nodeByKey(h.projectId, id, 'next', pm)]) {
+			const claims = holdClaims()
 			try {
-				const slow = read()
-				await claims.waiting()
+				const first = await read()
+				expect(first.definitions!.map(item => [item.key, item.checksPending, item.checks])).toEqual([['next', true, undefined]])
 				await free()
-				const fixed = await h.semantic.write(h.projectId, id, { operations: [{ op: 'update', id: rule, data: { parent: feature, ...counted('renamed', '10') } }], expectedRevisions: { [rule]: revision } }, pm)
-				claims.release()
-				const found = await slow
-				expect(found.resource.revision, name).toBe(revision)
-				expect(found.definitions!.map(item => [item.key, item.checks!.map(check => check.status)]), name).toEqual([['next', ['counterexample', 'counterexample']]])
-				const back = await h.semantic.write(h.projectId, id, { operations: [{ op: 'update', id: rule, data: { parent: feature, ...counted('next', '9') } }], expectedRevisions: { [rule]: fixed.resources[0]!.revision } }, pm)
-				revision = back.resources[0]!.revision
+				// 讀了就在背景算，下一次讀有結果。
+				expect(claims.waiting()).toHaveLength(1)
+				claims.open()
+				await vi.waitFor(async () => expect((await read()).definitions!.map(item => [item.key, item.checksPending, item.checks?.map(check => check.status)])).toEqual([['next', undefined, ['counterexample', 'counterexample']]]))
 			}
 			finally {
-				claims.release()
+				claims.open()
 				useSlicedClaims()
 			}
+		}
+	})
+
+	it('keeps nothing in the background for a change set that was closed while it was read (D499)', async () => {
+		const { h, pm, id, feature } = await claimHarness()
+		const { aliases } = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, ...counted('next', '9') } }] }, pm)
+		const semantic = createSemanticService({ changeSets: () => ({ ...h.service, read: async (...given: Parameters<typeof h.service.read>) => {
+			const found = await h.service.read(...given)
+			await h.service.abandon(h.projectId, id, pm)
+			return found
+		} } as typeof h.service) })
+		const claims = holdClaims()
+		try {
+			expect((await semantic.node(h.projectId, id, aliases['tmp:r']!, pm)).definitions![0]!.checksPending).toBe(true)
+			expect([claims.waiting(), claimOwners()]).toEqual([[], []])
+		}
+		finally {
+			claims.open()
+			useSlicedClaims()
 		}
 	})
 
@@ -1017,7 +1046,10 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			seen.push(inside)
 			return claimInSlice(job)
 		})
-		try { expect((await semantic.node(h.projectId, { branch: 'main' }, aliases['tmp:r']!, pm)).definitions![0]!.checks).toHaveLength(2) }
+		try {
+			expect((await semantic.node(h.projectId, { branch: 'main' }, aliases['tmp:r']!, pm)).definitions![0]!.checksPending).toBe(true)
+			await vi.waitFor(() => expect(seen).toHaveLength(1))
+		}
 		finally { useSlicedClaims() }
 		expect(seen).toEqual([0])
 	})
@@ -1030,20 +1062,34 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		] }, pm)
 		setClaimExecutor(async () => { throw new ClaimRunError('the check worker stopped') })
 		try {
-			const rule = await h.semantic.node(h.projectId, id, aliases['tmp:r']!, pm)
+			// 第一次讀在背景要，死掉之後的讀才知道沒有結果。
+			const rule = await vi.waitFor(async () => {
+				const found = await h.semantic.node(h.projectId, id, aliases['tmp:r']!, pm)
+				expect(found.definitions![0]!.checksPending).toBeUndefined()
+				return found
+			})
 			for (const item of [...rule.definitions!, ...rule.properties!]) {
 				expect(item.checksUnavailable).toBe(true)
-				expect([item.checks, item.checksSkipped]).toEqual([undefined, undefined])
+				expect([item.checks, item.checksSkipped, item.checksPending]).toEqual([undefined, undefined, undefined])
 			}
 			expect(rule.definitions![0]).toMatchObject({ key: 'next', text: expect.any(String) })
-			const scenario = await h.semantic.node(h.projectId, id, aliases['tmp:s']!, pm)
-			expect(scenario).toMatchObject({ checksUnavailable: true, examples: expect.anything() })
-			expect(scenario.boundaries).toBeUndefined()
+			// 邊界覆蓋不用等證明，照樣有；只有建議的例子列標沒有結果。
+			await vi.waitFor(async () => {
+				const scenario = await h.semantic.node(h.projectId, id, aliases['tmp:s']!, pm)
+				expect(scenario).toMatchObject({ examples: expect.anything(), boundaries: [{ rule: { id: aliases['tmp:r'] }, boundaries: { domainEnds: { covered: 0 } } }] })
+				const findings = scenario.boundaries![0]!.findings
+				expect(findings.length).toBeGreaterThan(0)
+				expect(findings.map(item => [item.suggestionsUnavailable, item.suggestions])).toEqual(findings.map(() => [true, undefined]))
+			})
 		}
 		finally { useSlicedClaims() }
-		const again = await h.semantic.node(h.projectId, id, aliases['tmp:r']!, pm)
-		expect(again.definitions![0]!.checksUnavailable).toBeUndefined()
-		expect(again.definitions![0]!.checks).toHaveLength(2)
-		expect((await h.semantic.node(h.projectId, id, aliases['tmp:s']!, pm)).boundaries).toHaveLength(1)
+		await vi.waitFor(async () => {
+			const again = await h.semantic.node(h.projectId, id, aliases['tmp:r']!, pm)
+			expect(again.definitions![0]!.checksUnavailable).toBeUndefined()
+			expect(again.definitions![0]!.checks).toHaveLength(2)
+			const findings = (await h.semantic.node(h.projectId, id, aliases['tmp:s']!, pm)).boundaries![0]!.findings
+			expect(findings.some(item => item.suggestionsPending || item.suggestionsUnavailable)).toBe(false)
+			expect(findings.some(item => (item.suggestions?.length ?? 0) > 0)).toBe(true)
+		})
 	})
 })

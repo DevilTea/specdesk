@@ -9,6 +9,7 @@ import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
+import { useWhilePending } from '../../composables/useWhilePending'
 import { transportValueText } from '../../utils/spec-structured'
 import type { SpecSource } from '../../utils/spec-view'
 
@@ -50,6 +51,7 @@ watch(() => [props.nodeId, props.commit], () => {
 	void read.refresh()
 })
 const view = computed(() => !stale.value && read.data.value?.rule === props.nodeId ? read.data.value : undefined)
+useWhilePending(() => read.data.value, () => view.value?.findings.some(finding => finding.suggestionsPending) === true, read.refresh, () => [props.nodeId, props.commit].join(' '))
 const failed = computed(() => read.error.value !== undefined && !read.loading.value)
 
 /** 一個 Scenario 一組（表格裡一個 `tbody`，Scenario 的名稱是那一組的列標頭）。 */
@@ -274,6 +276,13 @@ async function loadMutation(): Promise<void> {
               class="text-xs text-muted"
             >
               {{ t('spec.ruleExamples.suggestedHint') }}
+            </p>
+            <p
+              v-else-if="finding.suggestionsPending || finding.suggestionsUnavailable"
+              class="text-xs text-muted"
+              :data-spec-suggestions="finding.suggestionsPending ? 'pending' : 'unavailable'"
+            >
+              {{ finding.suggestionsPending ? t('spec.ruleExamples.suggestionsPending') : t('spec.ruleExamples.suggestionsUnavailable') }}
             </p>
           </template>
         </SpecFindings>

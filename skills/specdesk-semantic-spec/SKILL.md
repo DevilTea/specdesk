@@ -22,7 +22,7 @@ In authoring.md, sections 10 to 18 are the method (sentence patterns and anchors
 2. Read before writing: `get_semantic_outline`, `search_semantic_nodes`, `find_semantic_names`, the topics behind the area. Reading needs no change set: `at: { branch: "main" }` reads the merged spec (as of the service's last fetch), `at: { changeSetId }` reads a change set.
 3. Every write names a change set: `open_change_set` or pick one from `list_change_sets`. There is no default change set.
 4. Before changing something others use, `get_impact` with `refs`.
-5. Write one coherent unit per `write_semantic_nodes` batch. Place each new Feature in a chapter and list its key Scenarios (authoring.md section 10).
+5. Write one coherent unit per `write_semantic_nodes` batch. Place each new Feature in a chapter and list its key Scenarios (authoring.md section 10). The response answers before proofs and samples are done: `checks` counts the claims the batch affects, in other Rules too, and while `checks.complete` is false `validation` is missing whatever they would find.
 6. `validate_change_set` with `wait: true` until `checks.complete` is true, `get_changes`, `get_impact`; raise what you could not settle on review threads.
 7. `mark_change_set_ready`. Approving and merging are done by people, not through these tools.
 
