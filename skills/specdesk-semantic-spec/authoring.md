@@ -211,7 +211,7 @@ Automatic claims need no authoring (11 §6, D347): the result stays in the decla
 
 - It first tries to prove the claim (interval analysis, linear integer arithmetic, unrolling a list that has `maxItems`). If it cannot, it samples inputs from the noun types, biased toward range ends and thresholds, with a seed taken from the compiled definition, so results are deterministic and renaming keys does not change them.
 - A counterexample is shrunk to a small input and reported as `property.counterexample`, a known contradiction, with a suggested row. Fix the property, the formula or the requirement; never weaken the property just to silence it.
-- No counterexample: the level shows on `get_semantic_node` under `properties[].checks` (`proved`, `bounded` with its `size`, or `sampled`, with why it was not proved, such as nonlinear or a list without `maxItems`; `sampled` with `size` and `unreached` means every input up to that size was checked, but none satisfies the assumption (`premise`) or gets to a limit the claim compares with (`threshold`), so it does not count). This is not a diagnostic and not verification evidence by itself (D312, D360).
+- No counterexample: the level shows on `get_semantic_node` under `properties[].checks` (`proved`, `bounded` with its `size`, or `sampled`, with why it was not proved, such as nonlinear or a list without `maxItems`; `sampled` with `size` and `unreached` means every input up to that size was checked, but none was found that satisfies the assumption (`premise`) or gets to a limit the claim compares with (`threshold`), so it does not count). This is not a diagnostic and not verification evidence by itself (D312, D360).
 
 **Vacuous and empty properties**:
 

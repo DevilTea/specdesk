@@ -2978,8 +2978,8 @@
         "property": "The property holds"
       },
       "unreached": {
-        "premise": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none satisfies the assumption, so that does not count",
-        "threshold": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none reaches a limit the claim compares with, so that does not count"
+        "premise": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none was found that satisfies the assumption, so that does not count",
+        "threshold": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none was found that reaches a limit the claim compares with, so that does not count"
       },
       "status": {
         "proved": "Proved",
