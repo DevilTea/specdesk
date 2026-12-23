@@ -1308,7 +1308,10 @@ class Batch {
 			})
 			if (written.size > 0) this.pendingConditions.set(id, { written, path: `/operations/${index}/data/type` })
 			const source = JSON.stringify(input.type)
-			for (const [field, key] of fieldKeysOf(type)) if (!source.includes(`{${JSON.stringify(field)}:`)) this.onlyIfKeys.set(field, key)
+			for (const [field, key] of fieldKeysOf(type)) {
+				if (source.includes(`{${JSON.stringify(field)}:`)) this.onlyIfKeys.delete(field)
+				else this.onlyIfKeys.set(field, key)
+			}
 			result = { ...result, type }
 		}
 		const definedBy = input[DEFINED_BY_FIELD]

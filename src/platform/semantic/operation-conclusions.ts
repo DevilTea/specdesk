@@ -7,7 +7,7 @@ import { columnSourceKind, columnSourceTarget, isAbsence, localDefinitionTypes, 
 import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
-import { definedSource } from './definedness'
+import { definedInItem, definedSource } from './definedness'
 import { definitionGraph } from './definition-graph'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
@@ -1253,15 +1253,16 @@ function valueGiven(type: StoredFieldType, value: unknown): readonly unknown[] {
 
 /**
  * 有 `onlyIf` 的欄位（D509）：求得出，而且條件成立時有值；`read` 讀同一筆的一個欄位。條件不成立卻有值是超出宣告的型別，和算出的值超出範圍一樣不在這裡問（例子列照 `discarded` 報）。
+ * `known` 是看的欄位求得出、而且有值的條件：它由別的 `effect` 改時，求不出值是那個 `effect` 的問題，不問。
  */
-function conditionalGiven(type: StoredFieldType, fields: readonly StoredField[], value: unknown, read: (field: string) => unknown): readonly unknown[] {
+function conditionalGiven(type: StoredFieldType, fields: readonly StoredField[], value: unknown, read: (field: string) => unknown, known: unknown = TRUE): readonly unknown[] {
 	const condition = onlyIfOf(type, fields)
 	if (!condition) return valueGiven(type, value)
 	const governor = read(condition.field.id)
 	const applies = neverGiven(governor) ? FALSE : allOf([mayLack(condition.field.type) ? isPresent(governor) : TRUE, isAmong(governor, condition.values.map(item => item.id))])
 	const asked = neverGiven(value) ? [] : [evaluated(isPresent(value))]
 	const required = neverGiven(value) ? NEVER_GIVEN : allOf(valueGiven(requiredType(type), value))
-	return applies === FALSE ? asked : [...asked, anyOf([notOf(applies), required])]
+	return applies === FALSE ? asked : [...asked, anyOf([notOf(known), notOf(applies), required])]
 }
 
 /** 一筆 `record`（D498 (3)）：整筆求得出值，選到的那一筆有值時必填的欄位也有值。 */
@@ -1304,8 +1305,17 @@ function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown
 		// `map` 之後那一筆的值：沒有改的欄位照原本的。只改了 `onlyIf` 看的欄位時，受它決定、沒有別的 `effect` 改的欄位也要問（D509）。
 		const read = (field: string): unknown => Object.hasOwn(mapped, field) ? mapped[field] : { field }
 		const touched = (field: StoredField): boolean => Object.hasOwn(own, field.id) || (!Object.hasOwn(mapped, field.id) && Object.keys(field.type.onlyIf ?? {}).some(other => Object.hasOwn(own, other)))
-		const items = type.fields.flatMap(field => touched(field) ? conditionalGiven(field.type, type.fields, read(field.id), read) : [])
-		return items.length === 0 ? [] : [{ op: 'forall', list: noun, holds: allOf(items) }]
+		// 看的欄位由別的 `effect` 改、求得出值又要看和那一筆無關的條件時，那個欄位另外問。
+		const items: unknown[] = []
+		const apart: unknown[] = []
+		for (const field of type.fields.filter(touched)) {
+			const governor = onlyIfOf(field.type, type.fields)?.field.id
+			const known = governor !== undefined && Object.hasOwn(mapped, governor) && !Object.hasOwn(own, governor) ? definedInItem(world, noun, mapped[governor]) : { holds: TRUE, outside: TRUE }
+			const asked = conditionalGiven(field.type, type.fields, read(field.id), read, known.holds)
+			if (known.outside === TRUE) items.push(...asked)
+			else if (asked.length > 0) apart.push(anyOf([notOf(known.outside), { op: 'forall', list: noun, holds: allOf(asked) }]))
+		}
+		return [...(items.length === 0 ? [] : [{ op: 'forall', list: noun, holds: allOf(items) }]), ...apart]
 	})
 	return parts.length === 0 ? undefined : allOf(parts)
 }
@@ -1345,7 +1355,7 @@ export function checkEffectValues(world: ExpressionWorld, subject: EffectValueSu
 }
 
 async function computeEffectValues(world: ExpressionWorld, subject: EffectValueSubject, lifecycles: LifecycleDomainResolver): Promise<EffectValueCheck> {
-	const joint = jointEffect(world, subject.effect, outcomeEffects(world, subject.operation, subject.outcome).map(item => item.effect))
+	const joint = jointEffect(world, subject.effect, outcomeEffects(world, subject.operation, subject.outcome).map(item => item.effect)).effect
 	const holds = setIsGiven(world, subject.effect.set, joint.set)
 	if (holds === undefined) return { verdict: { status: 'proved' }, cost: 0 }
 	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)

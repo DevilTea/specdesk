@@ -23,6 +23,13 @@ export function definedSource(world: ExpressionWorld, source: Readonly<Record<st
 	return nodeOf(world, source, { outside: [] }).ok
 }
 
+/** `list` 的一筆上，一個運算式求得出而且有值的條件；`outside` 是和那一筆無關的條件（逐筆的運算不能放在另一個裡面，所以要在外面問）。 */
+export function definedInItem(world: ExpressionWorld, list: StoredListSource, value: unknown): Readonly<{ holds: unknown; outside: unknown }> {
+	const outside: unknown[] = []
+	const holds = operand(world, value, { list, outside })
+	return { holds, outside: allOf(outside) }
+}
+
 /** `ok`：求得出（可以是沒有值）；`given`：`ok` 成立時有沒有值。 */
 type Definedness = Readonly<{ ok: unknown; given: unknown }>
 type Reference = Readonly<{ kind: 'formula' | 'predicate'; target: string }>

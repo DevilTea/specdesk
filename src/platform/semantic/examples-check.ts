@@ -781,11 +781,14 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const operationInvariants: readonly OperationInvariantAnchor[] = operation !== undefined && context.invariants ? context.invariants.onOperation(operation) : []
 	// 效果各自編譯一次。
 	const preparedEffects = new Map<RuleEffect, PreparedEffect>()
-	const jointEffects = new Map<RuleEffect, RuleEffect>()
-	const effectOf = (own: RuleEffect) => {
-		// 有 `onlyIf` 關係的欄位分給好幾個 `effect` 改時，照合起來的那一筆算（D509）；之後仍以欄位為單位合併（D495 (2)）。
-		let effect = jointEffects.get(own)
-		if (!effect) jointEffects.set(own, effect = jointEffect(world, own, (effectsOf.get(own.outcome) ?? []).map(item => item.effect)))
+	/** 有 `onlyIf` 關係的欄位分給好幾個 `effect` 改時，合起來的那一筆（D509）。 */
+	const jointEffects = new Map<RuleEffect, ReturnType<typeof jointEffect>>()
+	const jointOf = (own: RuleEffect) => {
+		let found = jointEffects.get(own)
+		if (!found) jointEffects.set(own, found = jointEffect(world, own, (effectsOf.get(own.outcome) ?? []).map(item => item.effect)))
+		return found
+	}
+	const effectOf = (effect: RuleEffect) => {
 		used?.effects.add(effect)
 		let found = preparedEffects.get(effect)
 		if (!found) preparedEffects.set(effect, found = prepareEffect(world, effect, context.limits))
@@ -1425,8 +1428,17 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const keys = effects.map(item => exampleTargetKey.effect(item.rule, item.effect.index))
 			afterEffects.set(nounId, keys)
 			for (const item of effects) {
-				const applied = await applyEffect(item.rule, item.effect)
-				const name = `the effect at ${item.effect.path} of the Rule ${item.rule}`
+				let applied = await applyEffect(item.rule, item.effect)
+				let name = `the effect at ${item.effect.path} of the Rule ${item.rule}`
+				// 單獨算不合 `onlyIf` 時，看和別的 `effect` 合起來的那一筆（D509）；每一個單獨都合，合起來也一定合。之後仍以欄位為單位合併（D495 (2)）。
+				const joint = applied.status === 'failed' || applied.status === 'discarded' ? jointOf(item.effect) : undefined
+				if (joint && joint.with.length > 0 && (applied.status === 'failed' || applied.status === 'discarded')) {
+					const together = await applyEffect(item.rule, joint.effect)
+					// 合起來還是同一個問題，就是這一個自己的。
+					if (!('message' in together) || together.message !== applied.message)
+						name = `the map that ${name} makes together with ${joint.with.map(effect => `the effect at ${effect.path} of the Rule ${effects.find(other => other.effect === effect)?.rule}`).join(' and ')}`
+					applied = together
+				}
 				if (applied.status === 'missing') return { missing: applied.nouns }
 				if (applied.status === 'failed') return { failed: `${name} cannot be computed (${applied.message})`, ...(applied.incomplete ? { incomplete: true as const } : {}) }
 				if (applied.status === 'discarded') return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }

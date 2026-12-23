@@ -275,8 +275,9 @@ describe('examples and reports (5)', () => {
 describe('several effects that map one list (4; D495, D509)', () => {
 	const PARTS = { type: 'list', identity: 'id', maxItems: 3, fields: [{ key: 'id', type: { type: 'text' } }, { key: 'kind', type: KIND }, { key: 'percent', type: PERCENT }, { key: 'amount', type: AMOUNT }] }
 	const effect = (alias: string, set: object) => rule(alias, { anchors: [{ operationId: 'run', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { parts: { op: 'map', set } } }] } })
-	const model = async (sets: readonly object[], rows: readonly JsonObject[] = []) => workspace([
-		noun('tmp:parts', 'parts', PARTS),
+	const model = async (sets: readonly object[], rows: readonly JsonObject[] = [], extra: readonly SemanticOperation[] = [], parts: readonly SemanticOperation[] = [noun('tmp:parts', 'parts', PARTS)]) => workspace([
+		...parts,
+		...extra,
 		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'run', title: '執行', outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success', changes: ['parts'] }] } as unknown as JsonObject },
 		...sets.map((set, index) => effect(`tmp:e${index}`, set)),
 		...(rows.length > 0 ? [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '改', given: ['有 {{value:parts}}'], when: ['執行 {{ref:run}}'], then: ['改完'], demonstrates: ['tmp:e0'], examples: { inputs: ['parts'], expects: [{ after: 'parts' }], rows } } } as unknown as SemanticOperation] : []),
@@ -297,6 +298,31 @@ describe('several effects that map one list (4; D495, D509)', () => {
 		// 兩個都沒有改的欄位由改 kind 的那一個報；有人改的欄位由改它的那一個報。
 		expect(await problems(await model([{ kind: code('PERCENT') }, { amount: ABSENT }]))).toEqual([['effect.value_absent', 'tmp:e0']])
 		expect(await problems(await model([{ kind: code('PERCENT') }, { percent: ABSENT, amount: ABSENT }]))).toEqual([['effect.value_absent', 'tmp:e1']])
+	})
+
+	it('do not blame one for a value that another one cannot compute', async () => {
+		const extra = [noun('tmp:nn', 'nn', { type: 'integer', min: '0', max: '3', optional: true }), expression('tmp:pick', { formulas: { pick: { type: { noun: 'discountKind' }, expression: when(op('eq', { noun: 'nn' }, int(1)), code('PERCENT'), code('NONE')) } } })]
+		const inPlace = when(op('eq', { noun: 'nn' }, int(1)), code('PERCENT'), code('NONE'))
+		for (const own of [{ percent: int(5), amount: int(3) }, { percent: ABSENT, amount: ABSENT }]) {
+			expect(await problems(await model([own, { kind: inPlace }], [], extra)), JSON.stringify(own)).toEqual(Object.hasOwn(own.percent, 'absent') ? [['effect.value_absent', 'tmp:e0'], ['effect.value_absent', 'tmp:e1']] : [['effect.value_absent', 'tmp:e1']])
+		}
+		// 求不出值的原因和那一筆無關（引用的公式）時也一樣。
+		const kinds = [noun('tmp:parts', 'parts', { ...PARTS, fields: PARTS.fields.map(field => field.key === 'kind' ? { key: 'kind', type: { noun: 'discountKind' } } : field) })]
+		expect(await problems(await model([{ percent: int(5), amount: int(3) }, { kind: { formula: 'pick' } }], [], extra, kinds))).not.toContainEqual(['effect.value_absent', 'tmp:e0'])
+		// 公式求不出值的輸入不會蓋掉這一個自己缺的。
+		expect(await problems(await model([{ percent: ABSENT, amount: ABSENT }, { kind: { formula: 'pick' } }], [], extra, kinds))).toContainEqual(['effect.value_absent', 'tmp:e0'])
+	})
+
+	it('an examples row names the one that is wrong', async () => {
+		const says = async (before: object, sets: readonly object[]) => {
+			const space = await model(sets, [row(before, before)])
+			return (await found(space, 'tmp:s')).filter(item => /range|evaluable/u.test(item.code)).map(item => [item.code, ...['tmp:e0', 'tmp:e1'].filter(alias => item.message.includes(space.ids[alias]!))])
+		}
+		const before = { kind: 'PERCENT', percent: '5' }
+		expect(await says(before, [{ kind: code('PERCENT') }, { percent: int(999) }])).toEqual([['example.effect_out_of_range', 'tmp:e1']])
+		expect(await says(before, [{ kind: code('PERCENT') }, { percent: op('min', { field: 'amount' }, int(3)) }])).toEqual([['example.not_evaluable', 'tmp:e1']])
+		// 一個單獨算不出來、合起來又是別的問題時，兩個都寫。
+		expect(await says({ kind: 'NONE' }, [{ kind: code('PERCENT') }, { percent: int(999) }])).toEqual([['example.effect_out_of_range', 'tmp:e0', 'tmp:e1']])
 	})
 
 	it('a value that the condition rules out is found by an examples row that reaches it, not without one', async () => {
@@ -400,8 +426,16 @@ describe('operations against an independent evaluator (4, 6)', () => {
 			const mapped = (tree: Tree, other: Tree) => inputs.map((input): ReturnType<typeof checked> => {
 				const [own, joint] = [tree.record!, { ...other.record!, ...tree.record! }]
 				const value = (key: 'k' | 'p' | 'q') => Object.hasOwn(joint, key) ? evaluate(joint[key]!, input) as string | number | undefined : input[key]
+				// 別的 `effect` 給的 k 求不出值時由那一個報，不算在這一個。
+				const governor = () => {
+					try { return value('k') as string | undefined }
+					catch (error) {
+						if (!(error instanceof Absent) || Object.hasOwn(own, 'k')) throw error
+						return undefined
+					}
+				}
 				try {
-					const wanted = wants({ k: value('k') as string | undefined })
+					const wanted = wants({ k: governor() })
 					const lacks = (key: 'p' | 'q') => wanted[key] && value(key) === undefined && (Object.hasOwn(own, key) || (!Object.hasOwn(joint, key) && Object.hasOwn(own, 'k')))
 					if ((required && Object.hasOwn(own, 'k') && value('k') === undefined) || lacks('p') || lacks('q')) return { absent: true }
 					return { value: Object.fromEntries(Object.keys(own).map(key => [key, value(key as 'k' | 'p' | 'q')])) as Rec }
