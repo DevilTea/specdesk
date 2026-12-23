@@ -38,14 +38,14 @@ export type ExpressionBranchesResult
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 /**
- * 內部用：走到一個位置要成立的條件：`outer` 是逐筆求值（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）外面的；在逐筆求值
- * 的地方時，`list` 是那個 list，`inner` 是每一筆上的。
+ * 內部用：走到一個位置要成立的條件：`outer` 是逐筆求值（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）外面的；`items` 是外到內
+ * 每一層逐筆求值的 list、代號，和在那一筆上要成立的（可以讀那一筆和更外面的）。
  */
 export interface Route {
 	readonly outer: readonly ExpressionPredicate[]
-	readonly list?: ExpressionListSource
-	readonly inner: readonly ExpressionPredicate[]
+	readonly items: readonly RouteItem[]
 }
+interface RouteItem { readonly list: ExpressionListSource, readonly as?: string, readonly conditions: readonly ExpressionPredicate[] }
 
 export interface Site {
 	readonly path: SourcePath
@@ -58,7 +58,13 @@ function not(predicate: ExpressionPredicate): ExpressionPredicate {
 }
 
 function along(route: Route, conditions: readonly ExpressionPredicate[]): Route {
-	return route.list === undefined ? { ...route, outer: [...route.outer, ...conditions] } : { ...route, inner: [...route.inner, ...conditions] }
+	const last = route.items.at(-1)
+	return last === undefined ? { ...route, outer: [...route.outer, ...conditions] } : { ...route, items: [...route.items.slice(0, -1), { ...last, conditions: [...last.conditions, ...conditions] }] }
+}
+
+/** 走進逐筆的運算的一筆；`conditions` 是那一筆上要先成立的。 */
+function into(route: Route, { list, as }: { readonly list: ExpressionListSource, readonly as?: string }, conditions: readonly ExpressionPredicate[] = []): Route {
+	return { ...route, items: [...route.items, { list, ...(as === undefined ? {} : { as }), conditions }] }
 }
 
 /**
@@ -86,10 +92,10 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 				if ('arg' in value)
 					return node(value.arg, [...path, 'arg'], route)
 				// list 的筆數：`where` 每一筆都會求。
-				return value.where && predicate(value.where, [...path, 'where'], { outer: route.outer, list: value.list, inner: [] })
+				return value.where && predicate(value.where, [...path, 'where'], into(route, value))
 			case 'unionOver':
 			case 'intersectOver':
-				return node(value.of, [...path, 'of'], { outer: route.outer, list: value.list, inner: [] })
+				return node(value.of, [...path, 'of'], into(route, value))
 			case 'if':
 				visit.branch?.({ path, condition: value.condition, route })
 				predicate(value.condition, [...path, 'condition'], route)
@@ -98,8 +104,8 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			case 'sum':
 				// `where` 每一筆都會求；`of` 只有通過 `where` 的那幾筆會求。
 				if (value.where)
-					predicate(value.where, [...path, 'where'], { outer: route.outer, list: value.list, inner: [] })
-				return node(value.of, [...path, 'of'], { outer: route.outer, list: value.list, inner: value.where ? [value.where] : [] })
+					predicate(value.where, [...path, 'where'], into(route, value))
+				return node(value.of, [...path, 'of'], into(route, value, value.where ? [value.where] : []))
 			case 'coalesce':
 				// 走到第 n 個，前面的都沒有值（D498 (1)）。
 				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], along(route, value.args.slice(0, index)
@@ -123,7 +129,7 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			case 'forall':
 			case 'exists':
 				// 每一筆都會求 `holds`（不短路）。
-				return predicate(value.holds, [...path, 'holds'], { outer: route.outer, list: value.list, inner: [] })
+				return predicate(value.holds, [...path, 'holds'], into(route, value))
 			case 'contains':
 			case 'subset':
 			case 'isEmpty':
@@ -142,9 +148,9 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 	}
 
 	if (isPredicate)
-		predicate(root as ExpressionPredicate, base, { outer: [], inner: [] })
+		predicate(root as ExpressionPredicate, base, { outer: [], items: [] })
 	else
-		node(root as ExpressionNode, base, { outer: [], inner: [] })
+		node(root as ExpressionNode, base, { outer: [], items: [] })
 }
 
 /** 一個運算式裡的每個 `if`，照文件的順序。 */
@@ -229,9 +235,9 @@ function reachGoal(compiled: CompiledExpression, kind: 'formulas' | 'predicates'
 	const subject = reaches[0]!.path
 	const one: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 	const zero: ExpressionNode = { literal: { type: 'integer', value: '0' } }
-	const steps = ({ route: { outer, list, inner }, taken }: Reach): readonly ExpressionPredicate[] => [...outer, list === undefined
-		? taken
-		: { op: 'gt', args: [{ op: 'sum', list, of: one, where: { op: 'all', args: [...inner, taken] } }, zero] }]
+	// 由裡往外包：外面有一筆，那一筆上的條件成立，而且裡面也有一筆。
+	const steps = ({ route: { outer, items }, taken }: Reach): readonly ExpressionPredicate[] => [...outer, items.reduceRight<ExpressionPredicate>((reached, { list, as, conditions }) =>
+		({ op: 'gt', args: [{ op: 'sum', list, ...(as === undefined ? {} : { as }), of: one, where: { op: 'all', args: [...conditions, reached] } }, zero] }), taken)]
 	const reached = reaches.length === 1 ? steps(reaches[0]!) : [{ op: 'any' as const, args: reaches.map(reach => ({ op: 'all' as const, args: steps(reach) })) }]
 	// Predicate 求得出值：它成立或不成立。公式求得出值用問題的 `require`。
 	const succeeds: ExpressionPredicate[] = kind === 'predicates' ? [{ op: 'any', args: [{ predicate: owner }, not({ predicate: owner })] }] : []

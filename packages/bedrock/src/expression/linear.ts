@@ -20,7 +20,7 @@ import type { Reach } from './lists'
 import type { NumberRange, RangeAnalysis } from './ranges'
 import type { ExpressionInputs, ExpressionInputScalar, ExpressionNode, ExpressionPredicate, ExpressionRoundingMode, ExpressionScalarType } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
-import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, extent, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
+import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, extent, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, splitLast, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
@@ -118,6 +118,17 @@ export interface Encoding {
 	 * 反過來：一組合法的輸入（有翻到的每個名詞）對應的名詞變數的值，用來核對限制有沒有排除它。沒有值的位置和 list 裡不存在的筆不限制；輔助變數不列。
 	 */
 	readonly known: (inputs: ExpressionInputs) => ReadonlyMap<number, bigint>
+	/** 有逐筆的運算放在另一個裡面：用另一種拆法解（{@link solveIntegerFormula} 的 `focused`）。 */
+	readonly nested: boolean
+}
+
+/** 運算式裡有沒有逐筆的運算放在另一個裡面。 */
+function nestedIn(value: unknown, inside = false): boolean {
+	if (typeof value !== 'object' || value === null)
+		return false
+	const operator = 'op' in value && 'list' in value
+	return (operator && inside) || Object.values(value)
+		.some(item => nestedIn(item, inside || operator))
 }
 
 const TEN = 10n
@@ -231,6 +242,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			entry.transitivePredicates.forEach(dependency => keys.add(`predicate:${dependency}`))
 		}
 	}
+	const nested = [...keys].some((key) => {
+		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
+		return nestedIn(kind === 'formula' ? definition.formulas![name]!.expression : definition.predicates![name]!.predicate)
+	})
 	// text 可能的值：字面值，加上每個 text 變數各一個不同的值（`others`，換回輸入時是不和字面值重複的字串）。
 	const textUse = textUseOf(compiled, raw, new Set(Object.keys(definition.formulas ?? {})
 		.filter(name => keys.has(`formula:${name}`) && (!bounded || bounded.has(name)))))
@@ -500,6 +515,30 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		// 0 和 1 代進去的真假決定條件是「等於 1」還是「等於 0」；兩個都成立或都不成立的不是這種條件。
 		const [zero, one] = [condition.linear.constant <= 0n, condition.linear.constant + condition.linear.terms.get(variable!)! <= 0n]
 		return zero === one ? undefined : one ? bit : addLinear(ONE, bit, -1n)
+	}
+
+	const equalities = new Map<string, LinearFormula>()
+	/**
+	 * 巢狀的逐筆運算裡的「相等」：同一對值只建一個 0/1 變數，1 是相等。每一筆配每一筆時，同一個比較會出現在很多個「或」裡，直接寫的話每一處都要重新分「等於、大於、小於」。
+	 * 沒有巢狀的照舊直接寫，寫法和結果都不變。
+	 */
+	function shared(equal: LinearFormula, path: SourcePath): LinearFormula {
+		if (equal.kind !== 'eq')
+			return equal
+		const terms = [...equal.linear.terms].sort(([a], [b]) => a - b)
+		const sign = terms[0]![1] < 0n ? -1n : 1n
+		const key = [equal.linear.constant * sign, ...terms.map(([variable, coefficient]) => `${variable}:${coefficient * sign}`)].join(' ')
+		const known = equalities.get(key)
+		if (known)
+			return known
+		const bit = variableLinear(fresh({ min: 0n, max: 1n }, path))
+		const { linear } = equal
+		constraints.push(
+			equalAt(bit, linear, ZERO) ?? splitLast(anyOf(negate(inSet(bit)), equal)),
+			splitLast(anyOf(inSet(bit), lessThan(linear, ZERO), lessThan(ZERO, linear))),
+		)
+		equalities.set(key, inSet(bit))
+		return inSet(bit)
 	}
 
 	/** `bit` 是 1 時兩個值相等，寫成線性的不等式；差的範圍照變數的上下界算，有一邊沒有界時沒有。 */
@@ -986,6 +1025,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const b = operandOf(predicate.args[1], [...path, 'args', 1], slot)
 				const ok = allOf(a.ok, b.ok)
 				const direct = sameVariable(a.value, b.value)
+				if (slot?.outer && (predicate.op === 'eq' || predicate.op === 'neq')) {
+					const equal = shared(direct ?? same(a.value, b.value), path)
+					return { truth: predicate.op === 'eq' ? equal : negate(equal), ok }
+				}
 				if (predicate.op === 'eq')
 					return { truth: direct ?? same(a.value, b.value), ok }
 				if (predicate.op === 'neq')
@@ -1322,6 +1365,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		formulas,
 		predicates,
 		known,
+		nested,
 		inputs: (model) => {
 			const shown = texts ? texts.texts(model) : otherStrings
 			return Object.fromEntries([

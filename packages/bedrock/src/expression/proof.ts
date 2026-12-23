@@ -448,7 +448,7 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 		const query = conjunction(parts)
 		if (formulaSize(query, limits.maxSize) > limits.maxSize)
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
-		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, used)
+		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, used, encoding.nested)
 		if (result.status === 'unsat')
 			return proved('linear', encoding)
 		if (result.status === 'unknown')

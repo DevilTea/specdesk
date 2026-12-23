@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { proveWithinSize } from './bounded-proof'
 import { defineExpression } from './definition'
 import { evaluateExpressionProperty } from './evaluation'
-import { assessExpressionMutants, checkExpression, checkExpressionShape, evaluateExpression, proveExpression } from './index'
+import { analyzeExpressionBranches, assessExpressionMutants, checkExpression, checkExpressionShape, evaluateExpression, proveExpression } from './index'
 
 const field = (name: string, of?: string): ExpressionNode => ({ field: name, ...(of === undefined ? {} : { of }) })
 const eq = (a: ExpressionNode, b: ExpressionNode): ExpressionPredicate => ({ op: 'eq', args: [a, b] })
@@ -119,6 +119,7 @@ const inputs: readonly ExpressionInputs[] = contents(1)
 		.map(b => ({ a, b })))
 const nouns = { a: { type: row(1) }, b: { type: row(1) } }
 const read = (list: string, name: string): ExpressionNode => ({ op: 'sum', list, as: name, of: field('n', name) })
+const plusOne = (node: ExpressionNode): ExpressionNode => ({ op: 'add', args: [node, int(1)] })
 const claims: Readonly<Record<string, ExpressionPredicate>> = {
 	exists: each('forall', 'a', 'x', each('exists', 'b', 'y', eq(field('n', 'y'), field('n', 'x')))),
 	swapped: each('exists', 'b', 'y', each('forall', 'a', 'x', eq(field('n', 'y'), field('n', 'x')))),
@@ -128,6 +129,8 @@ const claims: Readonly<Record<string, ExpressionPredicate>> = {
 	self: { op: 'forall', list: 'a', as: 'x', holds: eq({ op: 'count', list: 'a', as: 'y', where: eq(field('n', 'y'), field('n', 'x')) }, int(1)) },
 	selfAtLeastOne: { op: 'forall', list: 'a', as: 'x', holds: { op: 'gte', args: [{ op: 'count', list: 'a', as: 'y', where: eq(field('n', 'y'), field('n', 'x')) }, int(1)] } },
 	largest: { op: 'forall', list: 'a', as: 'x', holds: { op: 'lte', args: [field('n', 'x'), read('a', 'y')] } },
+	// 兩個比較只差一個常數：不是同一個條件。
+	apart: each('forall', 'a', 'x', each('forall', 'b', 'y', { op: 'any', args: [eq(field('n', 'x'), field('n', 'y')), eq(field('n', 'x'), plusOne(field('n', 'y'))), eq(plusOne(field('n', 'x')), field('n', 'y'))] })),
 	three: each('forall', 'a', 'x', each('forall', 'b', 'y', each('exists', 'a', 'z', { op: 'any', args: [eq(field('n', 'z'), field('n', 'x')), eq(field('n', 'z'), field('n', 'y'))] }))),
 }
 
@@ -152,6 +155,70 @@ describe('proofs agree with evaluating every input', () => {
 		expect(new Set(Object.keys(claims)
 			.map(holds)))
 			.toEqual(new Set([true, false]))
+	})
+
+	it('agrees on random nested claims', () => {
+		// 文字欄位最多出現三段，三個不同的值就涵蓋每一種「哪些相同、哪些不同」。
+		const cell = { n: { type: 'integer', min: '0', max: '1' }, t: text } as const
+		const lists = { a: { type: { type: 'list', maxItems: 2, fields: cell } }, b: { type: { type: 'list', maxItems: 1, fields: cell } } } as const
+		const rows = ['0', '1'].flatMap(n => ['p', 'q', 'r'].map(t => ({ n, t })))
+		const b = [[], ...rows.map(item => [item])]
+		const every: readonly ExpressionInputs[] = [...b, ...rows.flatMap(first => rows.map(second => [first, second]))]
+			.flatMap(a => b.map(item => ({ a, b: item })))
+		let state = 20261224
+		const int = (max: number): number => {
+			state = (Math.imul(state ^ (state >>> 15), 0x2C1B3C6D) + 0x6D2B79F5) >>> 0
+			return (state >>> 8) % max
+		}
+		const pick = <T>(items: readonly T[]): T => items[int(items.length)]!
+		function number(around: readonly string[], depth: number): ExpressionNode {
+			if (depth > 0 && int(3) === 0) {
+				const as = `x${around.length}`
+				const inner = [...around, as]
+				const list = pick(['a', 'b'])
+				return pick([
+					(): ExpressionNode => ({ op: 'count', list, as, where: predicate(inner, depth - 1) }),
+					(): ExpressionNode => ({ op: 'sum', list, as, of: number(inner, depth - 1) }),
+					(): ExpressionNode => ({ op: 'sum', list, as, of: number(inner, 0), where: predicate(inner, depth - 1) }),
+				])()
+			}
+			return around.length > 0 && int(3) > 0 ? field('n', pick(around)) : { literal: { type: 'integer', value: String(int(3)) } }
+		}
+		function predicate(around: readonly string[], depth: number): ExpressionPredicate {
+			const as = `x${around.length}`
+			const choice = int(10)
+			if (depth > 0 && choice < 5)
+				return each(pick(['forall', 'exists']), pick(['a', 'b']), as, predicate([...around, as], depth - 1))
+			if (depth > 0 && choice < 7)
+				return { op: pick(['all', 'any']), args: [predicate(around, depth - 1), predicate(around, depth - 1)] }
+			if (depth > 0 && choice === 7)
+				return not(predicate(around, depth - 1))
+			if (around.length > 0 && choice % 2 === 0)
+				return { op: pick(['eq', 'neq']), args: [field('t', pick(around)), field('t', pick(around))] }
+			return { op: pick(['eq', 'neq', 'lt', 'gte']), args: [number(around, depth), number(around, depth)] }
+		}
+		const seen = { proved: 0, counterexample: 0, incomplete: 0 }
+		for (let run = 0; run < 300; run++) {
+			const root = each(pick(['forall', 'exists']), 'a', 'x0', each(pick(['forall', 'exists']), pick(['a', 'b']), 'x1', predicate(['x0', 'x1'], 2)))
+			const claimed = defined({ nouns: lists, predicates: { p: { predicate: root } } })
+			const always = every.every((input) => {
+				const result = evaluateExpression(claimed, input)
+				const item = result.success ? result.predicates.p : undefined
+				if (item?.status !== 'value')
+					throw new Error(`No value: ${JSON.stringify(root)}`)
+				return item.value
+			})
+			const { status } = proveExpression(claimed, { kind: 'always', predicate: 'p' })
+			seen[status]++
+			if (status !== 'incomplete') {
+				expect([JSON.stringify(root), status])
+					.toEqual([JSON.stringify(root), always ? 'proved' : 'counterexample'])
+			}
+		}
+		expect(Math.min(seen.proved, seen.counterexample), JSON.stringify(seen))
+			.toBeGreaterThan(10)
+		expect(seen.incomplete, JSON.stringify(seen))
+			.toBeLessThan(20)
 	})
 
 	it('finds what the wrong rule of collaboration 59 lets through', () => {
@@ -180,6 +247,41 @@ describe('properties and mutants', () => {
 		expect(outcomes).not.toContain('error')
 		expect(proveExpression(handle, { kind: 'property', property }).status)
 			.toBe(outcomes.includes('violated') ? 'counterexample' : 'proved')
+	})
+
+	it('tells which branches inside a nested quantifier are reached', () => {
+		const sum = (condition: ExpressionPredicate): ExpressionNode => ({ op: 'sum', list: 'a', as: 'x', of: { op: 'sum', list: 'b', as: 'y', where: eq(field('n', 'x'), int(1)), of: { op: 'if', condition, then: field('n', 'y'), else: int(0) } } })
+		const branches = (condition: ExpressionPredicate) => {
+			const result = analyzeExpressionBranches(defined({ nouns, formulas: { f: { type: { type: 'integer' }, expression: sum(condition) } } }), { samples: 0 })
+			return result.success ? result.branches.map(item => item.status) : result.diagnostics
+		}
+		expect(branches(eq(field('n', 'y'), field('n', 'x'))))
+			.toEqual(['reached', 'reached'])
+		// 篩選讓外面那一筆一定是 1，加起來不會是 0。
+		expect(branches(eq({ op: 'add', args: [field('n', 'x'), field('n', 'y')] }, int(0))))
+			.toEqual(['unreachable', 'reached'])
+	})
+
+	it('asks whether a threshold that reads the outer item is reached within the size', () => {
+		const open = { type: 'list', fields: { n: { type: 'integer', min: '0', max: '9' } } } as const
+		const bounded = (most: number) => proveWithinSize(defined({
+			nouns: { a: { type: open }, b: { type: open } },
+			predicates: { p: { predicate: { op: 'forall', list: 'a', as: 'x', holds: { op: 'any', args: [{ op: 'lt', args: [{ op: 'count', list: 'b', as: 'y', where: eq(field('n', 'y'), field('n', 'x')) }, int(most)] }, { op: 'gte', args: [{ op: 'count', list: 'b' }, int(most)] }] } } } },
+		}), { kind: 'always', predicate: 'p' }, { limits: { maxVariables: 150 } })
+		const near = bounded(2)
+		expect(near.status === 'proved' || (near.status === 'bounded' && near.bounded.unreached === undefined))
+			.toBe(true)
+		// 門檻在第二層裡，讀的是最外面那一筆。
+		const deep = proveWithinSize(defined({
+			nouns: { a: { type: open }, b: { type: open } },
+			predicates: { p: { predicate: each('forall', 'a', 'x', each('forall', 'b', 'y', { op: 'any', args: [{ op: 'lt', args: [{ op: 'count', list: 'b', as: 'z', where: eq(field('n', 'z'), field('n', 'x')) }, int(2)] }, { op: 'gte', args: [{ op: 'count', list: 'b' }, int(2)] }] })) } },
+		}), { kind: 'always', predicate: 'p' }, { limits: { maxVariables: 150 } })
+		expect(deep)
+			.toMatchObject({ status: 'bounded' })
+		expect(deep.status === 'bounded' && deep.bounded.unreached)
+			.toBeUndefined()
+		expect(bounded(1000))
+			.toMatchObject({ status: 'bounded', bounded: { unreached: 'threshold' } })
 	})
 
 	it('judges a change inside a nested quantifier', () => {

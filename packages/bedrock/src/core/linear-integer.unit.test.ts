@@ -1,7 +1,7 @@
 import type { IntegerBudget, IntegerVariable, Linear, LinearFormula } from './linear-integer'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, lessOrEqual, lessThan, negate, satisfiableWith, scaleLinear, solveIntegerFormula, TRUE, variableLinear } from './linear-integer'
+import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, lessOrEqual, lessThan, negate, satisfiableWith, scaleLinear, solveIntegerFormula, splitLast, TRUE, variableLinear } from './linear-integer'
 
 // 整數線性公式的判定程序（D345 第 2 點）：小值域上和暴力列舉比較，解一定要真的滿足公式。
 const budget: IntegerBudget = { nodes: 10_000, cases: 10_000, work: 10_000_000 }
@@ -338,7 +338,7 @@ describe('solveIntegerFormula', () => {
 			.toEqual({ status: 'unsat' })
 	})
 
-	it('agrees with enumeration when the numbers are too large for floating point', () => {
+	it.each([false, true])('agrees with enumeration when the numbers are too large for floating point (focused: %s)', (focused) => {
 		// 小範圍的問題整個搬到很大的數字上：每個變數換成「倍數 × 小的變數 + 位移」，答案不變，列舉小的那一邊當標準答案。
 		const seen = { sat: 0, unsat: 0 }
 		const shifts = fc.tuple(fc.constantFrom(1n, 3n, 10n ** 9n, 10n ** 18n + 9n), fc.bigInt({ min: -(10n ** 20n), max: 10n ** 20n }))
@@ -357,7 +357,7 @@ describe('solveIntegerFormula', () => {
 				return linear.terms.size === 0 ? (item.kind === 'le' ? linear.constant <= 0n : linear.constant === 0n) ? TRUE : FALSE : { kind: item.kind, linear }
 			}
 			const links = moved.map(([scale, shift], index) => equalTo(variableLinear(count + index), addLinear(scaleLinear(variableLinear(index), scale), of(shift))))
-			const result = solveIntegerFormula([...variables, ...variables.map(() => ({}))], allOf(...links, replace(formula)), budget)
+			const result = solveIntegerFormula([...variables, ...variables.map(() => ({}))], allOf(...links, replace(formula)), budget, undefined, focused)
 			const expected = satisfiable(variables, formula) ? 'sat' : 'unsat'
 			expect(result.status)
 				.toBe(expected)
@@ -390,9 +390,40 @@ describe('solveIntegerFormula', () => {
 			.toEqual({ status: 'unsat' })
 	})
 
-	it('agrees with brute-force enumeration on small boxes', () => {
+	it('agrees with enumeration when the same conditions are shared by many choices', () => {
+		// 幾個條件重複出現在很多個 or 裡，有的標成最後才拆：巢狀的量詞翻出來就是這種形狀。
+		const shared = fc.tuple(boxes, fc.integer({ min: 3, max: 6 }))
+			.chain(([variables, count]) => fc.tuple(
+				fc.constant(variables),
+				fc.array(fc.tuple(fc.constantFrom('le' as const, 'eq' as const), linears(variables.length))
+					.map(([kind, linear]): LinearFormula => ({ kind, linear })), { minLength: count, maxLength: count }),
+				fc.array(fc.tuple(fc.array(fc.array(fc.tuple(fc.nat(), fc.boolean()), { minLength: 1, maxLength: 3 }), { minLength: 2, maxLength: 4 }), fc.boolean()), { minLength: 3, maxLength: 8 }),
+			))
+			.map(([variables, atoms, choices]) => [variables, allOf(...choices.map(([options, late]) => {
+				const choice = anyOf(...options.map(option => allOf(...option.map(([index, holds]) => holds ? atoms[index % atoms.length]! : negate(atoms[index % atoms.length]!)))))
+				return late ? splitLast(choice) : choice
+			}))] as const)
+		const seen = { sat: 0, unsat: 0 }
+		fc.assert(fc.property(shared, ([variables, formula]) => {
+			const expected = satisfiable(variables, formula) ? 'sat' : 'unsat'
+			seen[expected]++
+			for (const focused of [false, true]) {
+				const result = solveIntegerFormula(variables, formula, budget, undefined, focused)
+				expect(result.status)
+					.toBe(expected)
+				if (result.status === 'sat') {
+					expect(holds(formula, result.model))
+						.toBe(true)
+				}
+			}
+		}), { numRuns: 1_500, seed: 20261224 })
+		expect(Math.min(seen.sat, seen.unsat))
+			.toBeGreaterThan(200)
+	})
+
+	it.each([false, true])('agrees with brute-force enumeration on small boxes (focused: %s)', (focused) => {
 		fc.assert(fc.property(boxes.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length))), ([variables, formula]) => {
-			const result = solveIntegerFormula(variables, formula, budget)
+			const result = solveIntegerFormula(variables, formula, budget, undefined, focused)
 			expect(result.status)
 				.toBe(satisfiable(variables, formula) ? 'sat' : 'unsat')
 			if (result.status === 'sat') {
@@ -404,14 +435,14 @@ describe('solveIntegerFormula', () => {
 		}), { numRuns: 500, seed: 20261213 })
 	})
 
-	it('never gives a wrong answer when variables have no bounds', () => {
+	it.each([false, true])('never gives a wrong answer when variables have no bounds (focused: %s)', (focused) => {
 		// 沒有界的那一邊用 −6..6 的視窗列舉：sat 的解要真的滿足公式和有寫的界，unsat 時視窗裡不能有解。
 		const open = fc.array(fc.tuple(fc.option(fc.bigInt({ min: -3n, max: 1n }), { nil: undefined }), fc.option(fc.bigInt({ min: 1n, max: 5n }), { nil: undefined })), { minLength: 1, maxLength: 3 })
 			.map(bounds => bounds.map(([min, max]): IntegerVariable => ({ ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) })))
 		// 只算至少有一個變數少一邊的界的那些：每個變數都有界的在上一個測試比過了。
 		const seen = { sat: 0, unsat: 0, unknown: 0 }
 		fc.assert(fc.property(open.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length))), ([variables, formula]) => {
-			const result = solveIntegerFormula(variables, formula, budget)
+			const result = solveIntegerFormula(variables, formula, budget, undefined, focused)
 			if (variables.some(({ min, max }) => min === undefined || max === undefined))
 				seen[result.status]++
 			if (result.status === 'sat') {
@@ -471,6 +502,18 @@ describe('solveIntegerFormula', () => {
 			.toBe('unsat')
 		expect(satisfiableWith(variables, formula, new Map([[0, 4n]]), { nodes: 0, cases: 0, work: 0 }))
 			.toBe('unknown')
+	})
+
+	it('keeps the order of the search when it is not focused', () => {
+		// 選項少的先拆，一樣少時照寫的順序：先試 y 的第一個選項，用掉的情況數也固定。
+		const box = [{ min: 0n, max: 9n }, { min: 0n, max: 9n }]
+		const apart = (value: Linear, ...options: bigint[]): LinearFormula => anyOf(...options.map(option => equalTo(value, of(option))))
+		const formula = allOf(apart(x, 7n, 5n, 3n), apart(y, 8n, 2n), apart(addLinear(x, y), 7n, 5n))
+		let used: IntegerBudget | undefined
+		expect(solveIntegerFormula(box, formula, budget, spent => used = { ...spent }))
+			.toEqual({ status: 'sat', model: [5n, 2n] })
+		expect(used)
+			.toEqual({ nodes: 2, cases: 2, work: 28 })
 	})
 
 	it('gives the same answer for the same input', () => {

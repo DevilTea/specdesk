@@ -148,8 +148,17 @@ function excluded(goal: Goal): boolean {
 	return !rangesOf(goal.compiled, 'refined').predicates.get(HIDDEN)!.range.mayBeTrue
 }
 
-/** 有沒有這個大小的輸入讓 `goal` 的 Predicate 成立（`goal` 說它不會成立）；找到的輸入用求值器確認。 */
+/** 從 1 筆往上，問到第一個碰得到的大小：小的碰得到，大的就碰得到，而且小的便宜得多。 */
 function reached(goal: Goal, size: number, budget: Shared): boolean {
+	for (let some = 1; some < size; some *= 2) {
+		if (reachedWithin(goal, some, budget))
+			return true
+	}
+	return reachedWithin(goal, size, budget)
+}
+
+/** 有沒有這個大小的輸入讓 `goal` 的 Predicate 成立（`goal` 說它不會成立）；找到的輸入用求值器確認。 */
+function reachedWithin(goal: Goal, size: number, budget: Shared): boolean {
 	const solved = solveGoal(goal, budget.now, size, budget.spend)
 	if (solved.status !== 'candidate')
 		return false
@@ -231,10 +240,11 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 			: { ...(currency === undefined ? { type: difference.includes('.') ? 'decimal' : 'integer' } : { type: 'money', currency }), value: difference, ...(unit === undefined ? {} : { unit }) } as ExpressionLiteral }] })
 		return [between(left, right, { op: 'any', args: [{ op: 'eq', args: [left, right] }, apart(step), apart(`-${step}`)] })]
 	}
-	const walk = (value: unknown, path: SourcePath, list?: string): void => {
+	/** `around` 是外到內每一層逐筆求值的 list 和代號。 */
+	const walk = (value: unknown, path: SourcePath, around: readonly { readonly list: string, readonly as?: string }[]): void => {
 		if (typeof value !== 'object' || value === null)
 			return
-		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, rounding?: unknown }
+		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, rounding?: unknown }
 		const here = [...compared(value, path)]
 		// `min`、`max` 換成另一個運算元的地方也是門檻，例如 `min(報名人數, 名額)`。
 		if (node.op === 'min' || node.op === 'max') {
@@ -247,12 +257,14 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 		for (const threshold of here) {
 			if (!readsList(threshold.near))
 				continue
-			const some = (holds: ExpressionPredicate): ExpressionPredicate => list === undefined ? holds : { op: 'exists', list, holds }
+			// 每一層都有一筆碰得到；由裡往外包，才讀得到外面那幾筆。
+			const some = (holds: ExpressionPredicate): ExpressionPredicate => around.reduceRight<ExpressionPredicate>((inside, item) => ({ op: 'exists', ...item, holds: inside }), holds)
 			const asked: Threshold = { near: some(threshold.near), ...(threshold.sides ? { sides: [some(threshold.sides[0]), some(threshold.sides[1])] } : {}) }
 			found.set(JSON.stringify(asked), asked)
 		}
+		const inside = typeof node.list === 'string' ? [...around, { list: node.list, ...(node.as === undefined ? {} : { as: node.as }) }] : around
 		for (const [key, item] of Object.entries(value))
-			walk(item, [...path, Array.isArray(value) ? Number(key) : key], typeof node.list === 'string' ? node.list : list)
+			walk(item, [...path, Array.isArray(value) ? Number(key) : key], inside)
 	}
 	const add = (threshold: Threshold): void => {
 		if (readsList(threshold.near))
@@ -260,7 +272,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 	}
 	for (const name of [...used.formulas].sort()) {
 		const { type, expression } = definition.formulas![name]!
-		walk(expression, ['formulas', name, 'expression'])
+		walk(expression, ['formulas', name, 'expression'], [])
 		// 公式宣告的範圍：「在範圍裡」問的是它自己的，「求值不失敗」還有它用到的每一個。
 		if (goal.kind === 'defined' || (goal.kind === 'range' && name === goal.formula)) {
 			boundsOf(type as DeepReadonly<ExpressionScalarType>)
@@ -268,7 +280,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 		}
 	}
 	for (const name of [...used.predicates].sort())
-		walk(definition.predicates![name]!.predicate, ['predicates', name, 'predicate'])
+		walk(definition.predicates![name]!.predicate, ['predicates', name, 'predicate'], [])
 	return [...found.values()]
 }
 
