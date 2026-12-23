@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { compiledNamesToIds, fieldValueType, itemStart, listSourceOf, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, nounFieldReferences, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type InnerListSource, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, fieldValueType, itemStart, listSourceOf, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldReferences, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type InnerListSource, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -502,6 +502,9 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
 		const setOf = 'kind' in definition ? inlineSetOfFindings(setOfTarget, definition, level) : []
 		findings.push(...setOf)
+		// 沿用來的識別欄位型別不對（D508）：和名詞一樣是 `noun.identity_type`；那份清單當成沒有識別欄位，照樣編譯。
+		if ('kind' in definition && definition.element.formula)
+			for (const issue of borrowedIdentityIssues(definition.element.formula.type, formulaValueType(world, definition.element.formula) as StoredFieldType | undefined, `${definition.element.path}/type`)) findings.push({ level: level('error'), code: NOUN_IDENTITY_TYPE, ...issue })
 		// 性質的 `followUp` 寫了有 `definedBy` 的名詞（D486 (1)）：B 級；這個性質不編譯、不檢查（不然 followUp 給的值被定義蓋掉，錯的主張也證得出來）。
 		const computed = 'kind' in definition ? [] : computedFollowUps(world, definition)
 		for (const noun of computed) findings.push({ level: level('error'), code: 'property.follow_up_computed', path: jsonPointer(`${definition.element.path}/followUp`, noun), target: noun, message: `followUp changes ${world.keyOf(noun) ?? noun}, a noun computed by its definedBy, which is not a free input; change the nouns its definition reads instead (D486, 11 §6).` })
@@ -632,7 +635,7 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
-			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver or intersectOver reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'only sum reads a list noun, and a followUp changes one with map'} (11 §2, 21 §2).`
+			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver or intersectOver reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'an expression reads its items with sum, count, forall, exists, unionOver or intersectOver, a record field can take it whole, and an effect or a followUp changes it with map'} (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
 	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs and into records, but ${reference.via && reference.via.length > 0 ? `the field before ${reference.target}` : `the ${reference.base?.kind ?? 'noun'} before ${reference.target}`} is neither (11 §2, D467, D498).` }
@@ -1031,7 +1034,7 @@ function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
 export function shownMessage(world: ExpressionWorld, message: string): string {
 	const ids = new Map<string, string>()
 	let twins = false
-	const shown = compiledNamesToIds(message).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
+	const shown = compiledNamesToIds(message).replaceAll(/"noun":"([^"]+)"/gu, (text, id: string) => world.keyOf(id) === undefined ? text : `"noun":${JSON.stringify(world.keyOf(id))}`).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
 		const key = world.recordFieldKey(id)
 		if (key === undefined) return id
 		if ((ids.get(key) ?? id) !== id) twins = true

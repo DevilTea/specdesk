@@ -32,7 +32,7 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   Lifecycle 欄是對 Lifecycle 資源的直接引用，照 D147 已經在 Impact 裡。都從存放的格式算，所以有錯、編譯不過的定義照樣算得出 Impact。整個
  *   Workspace 一張圖，從衍生索引算。
  * - **建模擴充的邊**（21 §5〔共識：D468〕）：名詞到它的 `definedBy`（公式、Predicate，或輸出所在的決策表）；`set` 名詞（包括 list 欄位的集合）到它的 `of`；list 名詞到它的
- *   ref 欄位指到的 list 名詞（D467 (2)）；公式、Predicate 和決策表的
+ *   ref 欄位指到的 list 名詞（D467 (2)）；公式直接寫的型別的 `of` 和 ref 也一樣；公式、Predicate 和決策表的
  *   輸入欄到 `{ output }` 的輸出所在的決策表（輸出不是節點，算到持有它的表，和例子表的輸出欄一致）。名詞的值包括 `definedBy`（{@link valueDigest}）。
  *   這樣「定義改了 → 由它算出的名詞 → 讀那個名詞的公式、決策表、例子列」沿同一張圖遞移，交接（D362）和矛盾檢查的範圍也用同一份（{@link valueDependencies}）。
  * - **值的語意改變**（{@link valueDigest}）：名詞的 `type`（包括單位、欄位的 `key`、enum 的 `value`；不含元素的 `title`，那是說明文字）；
@@ -201,7 +201,9 @@ export function directDependencies(world: ExpressionWorld, definition: WorldDefi
 		walkNode(definition.element.formula.expression, '', context)
 	}
 	else walkPredicate(definition.element.predicate?.predicate, '', context)
-	return referencedValues(world, references, definition.id)
+	// 公式直接寫的型別裡，集合的 `of` 和清單的 ref 指到的名詞（D466、D508）：對方的型別改了，公式的值域跟著變，和名詞的型別相同。
+	const typed = typeReferences(definition.element.formula?.type).map(reference => reference.target)
+	return [...new Set([...referencedValues(world, references, definition.id), ...typed])].sort()
 }
 
 /** 一組運算式的引用指到的名詞和定義（見檔頭的依賴圖）。`self` 是寫這些引用的定義：自己直接寫的 enum 的值不算依賴。 */

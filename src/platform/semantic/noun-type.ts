@@ -473,6 +473,24 @@ export function identityField(type: StoredListType | undefined): StoredField | u
 	return field && isIdentityType(field.type) ? field : undefined
 }
 
+/** 沿用名詞的型別（`{ noun }`）的識別欄位：清單自己的和裡面每份清單的（D508）。整份沿用別的名詞的欄位不看，那個名詞自己會報。 */
+function borrowedIdentities(stored: unknown, type: StoredFieldType | undefined, path: string): readonly Readonly<{ path: string; identity: StoredField }>[] {
+	if (!isRecord(stored) || (stored.type !== 'list' && stored.type !== 'record') || !Array.isArray(stored.fields) || (type?.type !== 'list' && type?.type !== 'record')) return []
+	return (stored.fields as readonly Readonly<{ id: string; type: unknown }>[]).flatMap((field, index) => {
+		const resolved = type.fields[index]
+		if (!resolved || !isRecord(field.type)) return []
+		if (Object.hasOwn(field.type, 'noun')) return stored.type === 'list' && stored.identity === field.id ? [{ path: `${path}/identity`, identity: resolved }] : []
+		return borrowedIdentities(field.type, resolved.type, `${path}/fields/${index}/type`)
+	})
+}
+
+/** 沿用來的識別欄位的型別不能當識別欄位（`noun.identity_type`，B 級）：在存放形式裡的位置和說明。 */
+export function borrowedIdentityIssues(stored: unknown, type: StoredFieldType | undefined, path: string): readonly Readonly<{ path: string; message: string }>[] {
+	return borrowedIdentities(stored, type, path)
+		.filter(({ identity }) => !isIdentityType(identity.type))
+		.map(({ path: at, identity }) => ({ path: at, message: `identity names the field ${identity.key}, which takes the type of a noun that is ${identity.type.optional ? 'optional' : `a ${identity.type.type}`}; an identity is a field of type integer, text or enum that every item has (11 §2, D467, D498).` }))
+}
+
 /** 能當識別欄位的型別（D467 (2)）：integer、text 或 enum，而且一定有值。 */
 export function isIdentityType(type: StoredFieldType): boolean {
 	return IDENTITY_KINDS.has(type.type) && !type.optional

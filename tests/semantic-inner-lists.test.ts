@@ -3,8 +3,9 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { JsonObject, JsonValue } from '../src/domain/validation'
-import { clearFocusedCache } from '../src/platform/derived-index/focused'
+import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
+import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
@@ -16,6 +17,7 @@ import { validateNounType } from '../src/platform/semantic/noun-type'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { ruleSpecMutation } from '../src/platform/semantic/spec-mutation'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, refusal, refusalOf, stored, validate, write } from './support/expressions'
 import { softDelete } from './support/semantic'
 
@@ -329,6 +331,91 @@ describe('operations over lists (6; D463, D464, D495, D508)', () => {
 		expect(await row({ total: '1', lines: [line('b', 1), line('a', 1)] })).toEqual(['example.evaluation_incomplete'])
 		expect(await row({ total: '1', lines: [line('a', 1)] })).toEqual(['example.mismatch'])
 	}, 60_000)
+})
+
+describe('operations that map a list noun whose items hold lists (6; D495, D508)', () => {
+	// 每一筆有可以沒有的贈品，和裡面有必填明細的盒子。
+	const BOXES = noun('tmp:boxes', 'boxes', { type: 'list', maxItems: 2, fields: [
+		{ key: 'n', type: quantity },
+		{ key: 'gifts', type: { noun: 'cart', optional: true } },
+		{ key: 'extra', type: { noun: 'cart', optional: true } },
+		{ key: 'box', type: { type: 'record', fields: [{ key: 'k', type: quantity }, { key: 'deep', type: { type: 'list', maxItems: 2, fields: [{ key: 'q', type: quantity }] } }] } },
+	] })
+	const OPERATION: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'pack', title: '裝箱', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['boxes'] }] } as unknown as JsonObject }
+	const map = (set: object) => ({ op: 'map', set })
+	const effect = (alias: string, set: object): SemanticOperation => rule(alias, { anchors: [{ operationId: 'pack', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { boxes: map(set) } }] } } as unknown as JsonObject)
+	const property = (set: object, holds: unknown): SemanticOperation => expression('tmp:p', { predicates: { ones: { predicate: { op: 'forall', list: 'boxes', holds } } }, properties: { kept: { followUp: { boxes: map(set) }, holds: { predicate: 'ones', run: 'followUp' } } } })
+	const DEEP = { field: 'box', follow: ['deep'] }
+	const box = (k: unknown) => ({ box: { record: { k, deep: DEEP } } })
+	const findings = async (...operations: SemanticOperation[]) => {
+		const space = await workspace([BOXES, OPERATION, ...operations])
+		return (await validate(space.engine)).filter(item => ['tmp:a', 'tmp:b', 'tmp:p', 'tmp:op'].some(alias => item.node === space.ids[alias])).map(item => [item.code, item.message] as const)
+	}
+	const codes = async (...operations: SemanticOperation[]) => (await findings(...operations)).map(([code]) => code)
+
+	it('takes away the optional list of each item, in an effect, in two effects and in a followUp', async () => {
+		const without = { gifts: ABSENT }
+		expect(await codes(effect('tmp:a', without))).toEqual([])
+		expect(await codes(effect('tmp:a', without), effect('tmp:b', without))).toEqual([])
+		expect(await codes(effect('tmp:a', without), effect('tmp:b', { gifts: { field: 'gifts' } }))).toEqual(['effect.conflict'])
+		expect(await codes(property(without, op('not', given({ field: 'gifts' }))))).toEqual([])
+		expect(await codes(property({ n: int(1) }, op('not', given({ field: 'gifts' }))))).toEqual(['property.counterexample'])
+	}, 60_000)
+
+	it('changes a record field of an item around the list it keeps, and names the fields by key when it does not keep it', async () => {
+		expect(await codes(effect('tmp:a', box(int(1))))).toEqual([])
+		expect(await codes(effect('tmp:a', box(int(1))), effect('tmp:b', box(int(1))))).toEqual([])
+		expect(await codes(effect('tmp:a', box(int(1))), effect('tmp:b', box(int(2))))).toEqual(['effect.conflict'])
+		expect(await codes(effect('tmp:a', box(int(1))), effect('tmp:b', { box: { field: 'box' } }))).toEqual(['effect.conflict'])
+		expect(await codes(property(box(int(1)), op('eq', { field: 'box', follow: ['k'] }, int(1))))).toEqual([])
+		const said = async (set: object) => (await findings(effect('tmp:a', set))).find(([code]) => code === 'expression.composition_invalid')![1]
+		expect(await said({ gifts: { field: 'extra' } })).toContain('followUp keeps the lists inside each item as they are; write {"field":"gifts"} for this list')
+		expect(await said({ n: when(op('eq', { field: 'box' }, { field: 'box' }), int(1), int(2)) })).toContain('box holds a list inside each item of')
+	}, 60_000)
+
+	it('says the comparison stopped at an effect that is not valid, whatever is wrong with it', async () => {
+		const wrong = await findings(effect('tmp:a', { ...box({ literal: { type: 'text', value: 'x' } }) }), effect('tmp:b', box(int(1))))
+		expect(wrong.map(([code]) => code).sort()).toEqual(['effect.conflict_check_incomplete', 'expression.composition_invalid'])
+		expect(wrong.find(([code]) => code === 'effect.conflict_check_incomplete')![1]).toContain('is not valid for this noun, which is reported on its own')
+	}, 30_000)
+})
+
+describe('lists in the type a formula writes in place (6; D466, D467, D508)', () => {
+	const inPlace = (list: object) => expression('tmp:x', { formulas: { made: { type: { type: 'record', fields: [{ key: 'n', type: quantity }, { key: 'rows', type: { type: 'list', optional: true, ...list } }] }, expression: { record: { n: int(1) } } } } })
+
+	it('reaches the list noun its ref names: Impact, the handoff, and the validation of that Rule alone', async () => {
+		const space = await workspace([
+			noun('tmp:uniq', 'uniq', { type: 'list', identity: 'k', fields: [{ key: 'k', type: { type: 'text' } }] }),
+			noun('tmp:color', 'color', { type: 'enum', values: ['red', 'blue'] }),
+			inPlace({ fields: [{ key: 'up', type: { type: 'ref', list: 'uniq' } }, { key: 'colors', type: { type: 'set', of: 'color' } }] }),
+			// 只看用到這條公式的 Rule 時，公式的型別指到的名詞也要一起讀。
+			expression('tmp:y', { predicates: { one: { predicate: op('gt', { formula: 'made', follow: ['n'] }, int(0)) } } }),
+		])
+		const { engine, ids } = space
+		const focused = async (alias = 'tmp:x') => {
+			const file = `semantic/rules/${ids[alias]}.json`
+			clearFocusedCache()
+			return engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))
+		}
+		expect(await found(space, 'tmp:x')).toEqual([])
+		expect(await focused()).toEqual([])
+		expect(await focused('tmp:y')).toEqual(await found(space, 'tmp:y'))
+		const index = await indexOf(engine)
+		for (const alias of ['tmp:uniq', 'tmp:color']) expect(computeImpact(index, [ids[alias]!], PRODUCT_IMPACT_POLICY).map(item => item.id), alias).toContain(ids['tmp:x'])
+		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { kind: 'branch', name: 'main' }, scope: ids['tmp:x']!, gitCommit: 'commit-1', revisionOf: () => undefined, threads: async () => [] } as unknown as Parameters<typeof buildHandoffContext>[0])
+		expect(context.nouns.map(item => item.key).sort()).toEqual(['color', 'uniq'])
+		await softDelete(engine, 'noun', ids['tmp:uniq']!)
+		const whole = await found(space, 'tmp:x')
+		expect(whole.map(item => [item.level, item.code])).toEqual([['warning', 'expression.reference_deleted']])
+		expect(await focused()).toEqual(whole)
+	}, 30_000)
+
+	it('reports an identity that takes a type that cannot be one, like a noun does (B)', async () => {
+		const flag = noun('tmp:flag', 'flag', { type: 'boolean' })
+		const list = (type: object) => ({ identity: 'up', fields: [{ key: 'up', type }] })
+		expect((await found(await workspace([flag, inPlace(list({ noun: 'flag' }))]), 'tmp:x')).map(item => [item.level, item.code, item.path!.replace(/formulas\/[^/]+/u, 'formulas/*')])).toEqual([['error', 'noun.identity_type', '/expression/formulas/*/type/fields/1/type/identity']])
+		expect(await found(await workspace([noun('tmp:code', 'code', { type: 'text' }), inPlace(list({ noun: 'code' }))]), 'tmp:x')).toEqual([])
+	}, 30_000)
 })
 
 describe('other places that read types (6)', () => {

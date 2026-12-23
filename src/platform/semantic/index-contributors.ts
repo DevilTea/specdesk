@@ -18,7 +18,7 @@ import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, r
 import { expressionReferences, inlineTypeElements, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { isIdentityType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldIssue, nounFieldReferences, nounTypeElements, refIssue, refReferences, setOfIssue, setReferences, type StoredField, type StoredFieldType } from './noun-type'
+import { borrowedIdentityIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldIssue, nounFieldReferences, nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -120,6 +120,8 @@ export const NOUN_REF_RELATION = 'type.ref'
  */
 export const NOUN_FIELD_NOUN_RELATION = 'type.noun'
 export const EXPRESSION_SET_OF_RELATION = 'expression.setOf'
+/** 公式直接寫的型別裡的清單的 ref 欄位 → 它指到的 list 名詞（D467、D508）：和名詞的 `type.ref` 相同，存在、種類和軟刪除由 Rule 的檢查報。 */
+export const EXPRESSION_REF_RELATION = 'expression.ref'
 
 /**
  * 名詞的 `definedBy` → 公式、Predicate 或決策表的輸出（D468）：內嵌元素的結構性引用，存在、種類、型別（D485）和軟刪除由名詞的檢查報（`noun.defined_by_*`，
@@ -190,6 +192,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
 			for (const reference of setReferences(definition.formula?.type, `${definition.path}/type`))
 				references.push({ path: reference.path, relation: EXPRESSION_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+			for (const reference of refReferences(definition.formula?.type, `${definition.path}/type`))
+				references.push({ path: reference.path, relation: EXPRESSION_REF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		}
 		// 性質也是帶 ID 的元素（D361）：同一個 ID 出現在兩個檔案時擋 merge，和公式、Predicate 相同（11 §2）。
 		for (const property of ruleProperties(data.expression)) elements.push({ id: property.id, kind: 'property', path: property.path })
@@ -777,20 +781,8 @@ function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): read
 	const at = { file: resource.file, node: resource.id }
 	// 每個名詞自己都有型別，合起來卻太大：循環裡的、或沿用的名詞自己有問題時，先修那個。
 	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
-	for (const { path, identity } of borrowedIdentities(resource.data.type, type, '/type'))
-		if (!isIdentityType(identity.type)) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message: `identity names the field ${identity.key}, which takes the type of a noun that is ${identity.type.optional ? 'optional' : `a ${identity.type.type}`}; an identity is a field of type integer, text or enum that every item has (11 §2, D467, D498).`, ...at })
+	for (const { path, message } of borrowedIdentityIssues(resource.data.type, type, '/type')) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message, ...at })
 	return found
-}
-
-/** 沿用名詞的型別（`{ noun }`）的識別欄位：清單自己的和裡面每份清單的（D508）。整份沿用別的名詞的欄位不看，那個名詞自己會報。 */
-function borrowedIdentities(stored: unknown, type: StoredFieldType | undefined, path: string): readonly Readonly<{ path: string; identity: StoredField }>[] {
-	if (!isRecord(stored) || (stored.type !== 'list' && stored.type !== 'record') || !Array.isArray(stored.fields) || (type?.type !== 'list' && type?.type !== 'record')) return []
-	return (stored.fields as readonly Readonly<{ id: string; type: unknown }>[]).flatMap((field, index) => {
-		const resolved = type.fields[index]
-		if (!resolved || !isRecord(field.type)) return []
-		if (Object.hasOwn(field.type, 'noun')) return stored.type === 'list' && stored.identity === field.id ? [{ path: `${path}/identity`, identity: resolved }] : []
-		return borrowedIdentities(field.type, resolved.type, `${path}/fields/${index}/type`)
-	})
 }
 
 /** 從 `from` 沿著沿用型別的欄位走不走得到 `target`。 */
@@ -910,7 +902,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
 		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
-		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
+		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION, EXPRESSION_REF_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 		// 受測的操作（D464）：錨在它上面的 Rule 和它們的閉包（`EXAMPLES_OPERATION_RELATION`）。

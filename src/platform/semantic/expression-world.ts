@@ -207,14 +207,14 @@ export class ExpressionWorld {
 		return this.fieldLabels.get(id)
 	}
 
-	/** `record` 和裡面的清單的欄位，以及清單欄位（名詞或公式直接寫的型別裡的，在第幾層都可以；D498 (3)、D508）的 `key`；其他欄位（list 名詞的純量欄位）是 undefined。 */
+	/** `record` 和裡面的清單的欄位，以及清單欄位和 `record` 欄位（名詞或公式直接寫的型別裡的，在第幾層都可以；D498 (3)、D508）的 `key`；其他欄位（list 名詞的純量欄位）是 undefined。 */
 	recordFieldKey(id: string): string | undefined {
 		if (!this.recordKeys) {
 			this.recordKeys = new Map()
 			const visit = (type: StoredNounType | undefined, inner = false): void => {
 				if (type?.type !== 'list' && type?.type !== 'record') return
 				for (const field of type.fields) {
-					if ((inner || type.type === 'record' || field.type.type === 'list') && !this.recordKeys!.has(field.id)) this.recordKeys!.set(field.id, field.key)
+					if ((inner || type.type === 'record' || field.type.type === 'list' || field.type.type === 'record') && !this.recordKeys!.has(field.id)) this.recordKeys!.set(field.id, field.key)
 					visit(field.type as StoredNounType, inner || field.type.type === 'list')
 				}
 			}

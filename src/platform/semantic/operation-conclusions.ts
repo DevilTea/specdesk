@@ -1011,7 +1011,7 @@ function weaker(first: Extract<ConclusionVerdict, { status: 'sampled' }>, second
 function pairProperty(world: ExpressionWorld, type: StoredNounType, noun: string, first: EffectRef, other: EffectRef): StoredConclusionProperty | Readonly<{ reason: string }> | undefined {
 	const left = first.effect.set[noun]
 	const right = other.effect.set[noun]
-	const unkept = (): Readonly<{ reason: string }> | undefined => [left, right].every(value => keepsLists(world, noun, value)) ? undefined : { reason: 'one of the effects does more to a list inside the value than keep it, and two lists cannot be compared yet (D508)' }
+	const unkept = (): Readonly<{ reason: string }> | undefined => [left, right].every(value => keepsLists(world, noun, value)) ? undefined : { reason: 'one of the effects is not valid for this noun, which is reported on its own; when the value holds a list, an effect can only keep that list or leave it without a value (D508)' }
 	const tooMany: Open = { pairs: false }
 	const compared = (holds: () => unknown): StoredConclusionProperty | Readonly<{ reason: string }> => {
 		const written = holds()
