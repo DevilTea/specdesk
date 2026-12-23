@@ -9,6 +9,7 @@ import { runClaim } from './claim-runner'
 import { checkClaimResult, mayLackValue, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
 import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
+import { itemStart, valuePath } from './noun-type'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 
@@ -359,14 +360,15 @@ export function readsOptional(world: ExpressionWorld, parts: Readonly<{ expressi
 	walkProperty(parts.property, '', context)
 	// `record` 裡面可以不給的欄位也算（D498 (3)）：整筆放進別的地方時讀得到。
 	const optional = (type: unknown): boolean => isRecord(type) && (type.optional === true || (typeof type.noun === 'string' && optional(world.noun(type.noun)?.type)) || (type.type === 'record' && Array.isArray(type.fields) && type.fields.some(field => isRecord(field) && optional(field.type))))
-	return references.some(({ path, kind, target, list, via }) => {
+	return references.some(({ path, kind, target, list, items, via }) => {
 		// `followUp`、`set` 改的名詞是寫，不是讀。
 		if (/^\/followUp\/[^/]+$/u.test(path)) return false
 		if (kind === 'noun') return optional(world.noun(target)?.type)
 		if (kind === 'formula') return optional(world.definition(target)?.element.formula?.type)
 		if (kind !== 'field') return false
-		const type = list === undefined ? undefined : world.noun(list)?.type
-		return via !== undefined || (type?.type === 'list' && type.fields.some(field => field.id === target && optional(field.type)))
+		// `items`：`record` 名詞裡面的清單的一筆（D508）。
+		const step = list === undefined && items === undefined ? undefined : valuePath(itemStart(list ?? items!, id => world.noun(id)?.type), [target], id => world.noun(id)?.type)[0]
+		return via !== undefined || optional(step?.field?.type)
 	})
 }
 
@@ -392,8 +394,10 @@ function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | und
 		return (id === undefined ? undefined : world.keyOf(id) ?? id) ?? name
 	}
 	if (!source) return undefined
-	const start = 'formula' in source ? source.formula : 'noun' in source ? source.noun : source.list
-	const steps = [...('list' in source ? [source.field] : []), ...(source.follow ?? [])]
+	// `record` 裡面的清單的一筆（D508）：從名詞開始寫完整的路徑。
+	const list = 'list' in source ? typeof source.list === 'string' ? { noun: source.list, follow: [] } : source.list : undefined
+	const start = 'formula' in source ? source.formula : 'noun' in source ? source.noun : list!.noun
+	const steps = [...(list?.follow ?? []), ...('list' in source ? [source.field] : []), ...(source.follow ?? [])]
 	return [keyOf(start), ...steps.map((step) => {
 		const id = lifecycleElementIdOfName(step)
 		return (id === undefined ? undefined : world.fieldOf(id)?.key) ?? step

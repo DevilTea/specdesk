@@ -11,7 +11,7 @@ import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { Core } from './record-map'
 import type { ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
+import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionListSource, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { compileExpression, diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
 import { spend } from './pattern'
@@ -43,7 +43,7 @@ export type ExpressionBranchesResult
  */
 export interface Route {
 	readonly outer: readonly ExpressionPredicate[]
-	readonly list?: string
+	readonly list?: ExpressionListSource
 	readonly inner: readonly ExpressionPredicate[]
 }
 

@@ -11,11 +11,11 @@ import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleRes
 import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionPropertyEvaluation } from './types'
 import { getCompiled } from './definition'
 import * as evaluation from './evaluation'
-import { MARK, nameOf } from './lowering'
+import { LIST, MARK, nameOf } from './lowering'
 import * as monotonicity from './monotonicity'
 import * as proof from './proof'
-import { inputIssues, liftDiagnostic, liftInputs, liftResult, loweredHandle, lowerInputs, originOf, partsOf, splitName, wholeOf } from './record-map'
-import { isRecordType } from './records'
+import { followUpIssue, inputIssues, liftDiagnostic, liftInputs, liftResult, listOutputs, loweredHandle, lowerInputs, originOf, partsOf, splitName, wholeOf } from './record-map'
+import { isListType, isRecordType } from './records'
 import * as sampling from './sampling'
 
 /** 照 key 去掉重複的，留第一個。 */
@@ -47,11 +47,12 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	const given = lowerInputs(compiled, inputs, needed)
 	const result = evaluation.evaluateExpression(loweredHandle(lowered), given.inputs, { ...request, formulas: formulas.flatMap(name => partsOf(lowered, name)), predicates })
 	if (!result.success || given.issues.length > 0)
-		return { success: false, diagnostics: inputIssues(lowered, given.issues, result.success ? [] : result.diagnostics) }
+		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
+	const lists = listOutputs(compiled, inputs)
 	const owner = ({ kind, name }: ExpressionDefinitionRef): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name })
 	return {
 		success: true,
-		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, liftResult(lowered, definition.formulas![name]!.type as FieldType, name, target => result.formulas[target]!)]))),
+		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, liftResult(lowered, definition.formulas![name]!.type as FieldType, name, target => result.formulas[target]!, lists)]))),
 		predicates: Object.assign(Object.create(null), Object.fromEntries(predicates.map((name) => {
 			const item = result.predicates[name]!
 			return [name, item.status === 'failed' ? { status: 'failed', diagnostic: liftDiagnostic(lowered, item.diagnostic) } : item]
@@ -84,13 +85,13 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	if (!compiled || !lowered || !needed)
 		return evaluation.evaluateExpressionProperty(handle, property, inputs)
 	const given = lowerInputs(compiled, inputs, needed)
-	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs)
+	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs, given.places)
 	if (!result.success || given.issues.length > 0)
-		return { success: false, diagnostics: inputIssues(lowered, given.issues, result.success ? [] : result.diagnostics) }
+		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {
 		...result,
-		...(result.followUp ? { followUp: liftInputs(compiled.definition, result.followUp) } : {}),
-		...('diagnostic' in result ? { diagnostic: liftDiagnostic(lowered, result.diagnostic) } : {}),
+		...(result.followUp ? { followUp: liftInputs(compiled.definition, result.followUp, given.places) } : {}),
+		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
 	} as ExpressionPropertyEvaluation
 }
 
@@ -114,6 +115,8 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 				const name = nameOf(formula, [...keys, key])
 				if (isRecordType(field))
 					return [key, { ...record(field, formula, [...keys, key]), ...absent(field, `${name}${MARK}`) }]
+				if (isListType(field))
+					return [key, { type: 'list', ...absent(field, `${name}${LIST}`) }]
 				const { mayBeAbsent: _, ...range } = result.formulas[name]!
 				return [key, { ...range, ...absent(field, name) }]
 			})),

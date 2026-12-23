@@ -5,7 +5,7 @@ import { closureOf, compileDefinitions } from './expression-compile'
 import { walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { valuePath, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { itemStart, listSourceOf, valuePath, type StoredListSource, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
 import { allOf, anyOf, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
@@ -26,8 +26,8 @@ export function definedSource(world: ExpressionWorld, source: Readonly<Record<st
 /** `ok`：求得出（可以是沒有值）；`given`：`ok` 成立時有沒有值。 */
 type Definedness = Readonly<{ ok: unknown; given: unknown }>
 type Reference = Readonly<{ kind: 'formula' | 'predicate'; target: string }>
-/** `list` 是正在逐筆求值的 list 名詞；`outside` 收集和那一筆無關的條件：逐筆的運算不能放在另一個裡面。 */
-type Scope = Readonly<{ list?: string; outside: unknown[] }>
+/** `list` 是正在逐筆求值的清單（list 名詞，或 `record` 名詞裡面的清單，D508）；`outside` 收集和那一筆無關的條件：逐筆的運算不能放在另一個裡面。 */
+type Scope = Readonly<{ list?: StoredListSource; outside: unknown[] }>
 
 const ALWAYS: Definedness = { ok: TRUE, given: TRUE }
 /** `pattern` 的重複次數最多寫到幾（bedrock 的上限）。 */
@@ -85,7 +85,8 @@ function fieldsFit(world: ExpressionWorld, type: Extract<StoredValueType, { type
 			if (field.type.type === 'ref') return TRUE
 			const inside = readField(value, field.id)
 			const { given } = nodeOf(world, inside, scope)
-			const fit = field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(field.type, inside)
+			// 裡面的清單（D508）整份照放，型別相同就在範圍裡。
+			const fit = field.type.type === 'list' ? TRUE : field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(field.type, inside)
 			return allOf([field.type.optional ? TRUE : given, fit === TRUE ? TRUE : anyOf([notOf(given), fit])])
 		}))
 		return fits === TRUE ? TRUE : anyOf([...conditions.map(notOf), fits])
@@ -144,10 +145,12 @@ function operand(world: ExpressionWorld, value: unknown, scope: Scope): unknown 
 	return allOf([ok, given])
 }
 
-/** `list` 的每一筆都成立；沒有要問的時候是永遠成立。 */
-function each(list: string, holds: (scope: Scope) => unknown, outer: Scope): unknown {
+/** `list` 的每一筆都成立；沒有要問的時候是永遠成立。`record` 裡面的清單（D508）要先有值。寫法不對的不問（validate 另外報）。 */
+function each(world: ExpressionWorld, written: unknown, holds: (scope: Scope) => unknown, outer: Scope): unknown {
+	const list = listSourceOf(written)
+	if (list === undefined) return TRUE
 	const inside = holds({ list, outside: outer.outside })
-	return inside === TRUE ? TRUE : { op: 'forall', list, holds: inside }
+	return allOf([typeof list === 'string' ? TRUE : operand(world, list, outer), inside === TRUE ? TRUE : { op: 'forall', list, holds: inside }])
 }
 
 function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedness {
@@ -158,19 +161,19 @@ function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedne
 		// 由公式或 Predicate 算出的名詞（D468）就是那個定義；由輸出算出的一定有值。
 		const computed = definitionGraph(world).computed(value.noun)
 		if (computed && computed.kind !== 'output') return nodeOf(world, { [computed.kind]: computed.target, ...(Array.isArray(value.follow) ? { follow: value.follow } : {}) }, scope)
-		if (Array.isArray(value.follow)) return pathOf(world, value, { type: world.noun(value.noun)?.type }, scope)
+		if (Array.isArray(value.follow)) return pathOf(world, value, { type: world.noun(value.noun)?.type })
 		return { ok: TRUE, given: isOptional(world, world.noun(value.noun)?.type) ? isPresent(value) : TRUE }
 	}
 	if (typeof value.predicate === 'string') return { ok: referenced(world, { kind: 'predicate', target: value.predicate }, scope), given: TRUE }
 	if (typeof value.formula === 'string') {
 		const ok = referenced(world, { kind: 'formula', target: value.formula }, scope)
 		if (Array.isArray(value.follow)) {
-			const path = pathOf(world, value, { type: resolvedType(world, world.definition(value.formula)?.element.formula?.type) }, scope)
+			const path = pathOf(world, value, { type: resolvedType(world, world.definition(value.formula)?.element.formula?.type) })
 			return { ...path, ok: allOf([ok, path.ok]) }
 		}
 		return { ok, given: isOptional(world, world.definition(value.formula)?.element.formula?.type) ? isPresent(value) : TRUE }
 	}
-	if (typeof value.field === 'string') return scope.list === undefined ? ALWAYS : pathOf(world, value, { list: scope.list }, scope)
+	if (typeof value.field === 'string') return scope.list === undefined ? ALWAYS : pathOf(world, value, itemStart(scope.list, id => world.noun(id)?.type))
 	const args = Array.isArray(value.args) ? value.args as readonly unknown[] : []
 	const all = (items: readonly unknown[]): Definedness => ({ ok: allOf(items.map(item => operand(world, item, scope))), given: TRUE })
 	switch (value.op) {
@@ -191,9 +194,9 @@ function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedne
 		case 'unionOver':
 		case 'intersectOver':
 		case 'count': {
-			if (typeof value.list !== 'string') return all([value.arg])
-			const { list, where, of } = value
-			return { ok: each(list, (inside) => {
+			if (listSourceOf(value.list) === undefined) return all([value.arg])
+			const { where, of } = value
+			return { ok: each(world, value.list, (inside) => {
 				const filter = where === undefined ? TRUE : predicateOk(world, where, inside)
 				const item = of === undefined ? TRUE : operand(world, of, inside)
 				return allOf([filter, item === TRUE || where === undefined ? item : anyOf([notOf(where), item])])
@@ -210,12 +213,11 @@ function choose(condition: unknown, then: unknown, otherwise: unknown): unknown 
 }
 
 /** `{ field, follow }`、`{ noun, follow }`、`{ formula, follow }`：經過的 ref、`record` 都要有值（D467 (3)、D498 (3)）。 */
-function pathOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, start: ValuePathStart, scope: Scope): Definedness {
-	void scope
+function pathOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, start: ValuePathStart): Definedness {
 	const { follow: written, ...head } = value
 	const follow = Array.isArray(written) ? written as readonly unknown[] : []
 	// `{ field }` 自己就是路徑的第一步；名詞和公式先看整筆有沒有值。
-	const inList = 'list' in start
+	const inList = !('type' in start)
 	const steps = inList ? [value.field, ...follow] : follow
 	const path = valuePath(start, steps, id => world.noun(id)?.type)
 	const passed: unknown[] = !inList && start.type?.type === 'record' && start.type.optional ? [isPresent(head)] : []
@@ -247,7 +249,7 @@ function predicateOk(world: ExpressionWorld, value: unknown, scope: Scope): unkn
 			return allOf([args[0], ...(Array.isArray(args[1]) ? args[1] as readonly unknown[] : [])].map(item => operand(world, item, scope)))
 		case 'forall':
 		case 'exists':
-			return typeof value.list === 'string' ? each(value.list, inside => predicateOk(world, value.holds, inside), scope) : TRUE
+			return each(world, value.list, inside => predicateOk(world, value.holds, inside), scope)
 		default:
 			return allOf(args.map(item => operand(world, item, scope)))
 	}

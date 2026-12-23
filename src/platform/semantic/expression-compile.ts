@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { compiledNamesToIds, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, nounFieldReferences, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type StoredListType, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, fieldValueType, itemStart, listSourceOf, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, nounFieldReferences, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type InnerListSource, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -35,7 +35,7 @@ export { formulaValueType }
 export type CompileLimits = Partial<ExpressionLimits>
 
 /** 一個引用解析不到的原因：目標不存在、種類不對（不是名詞、公式或 Predicate，或是沒有型別、不是純量的名詞）。 */
-export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'fieldMissing' | 'notRef' | 'tooLarge' | 'memberMissing' | 'stateMissing'; detail?: string }>
+export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'computedList' | 'fieldMissing' | 'notRef' | 'tooLarge' | 'memberMissing' | 'stateMissing'; detail?: string }>
 
 /**
  * `{ state, in }`（D463 (2)）讀的一個狀態變數：一份 Lifecycle 的一個 member（根是 FSM 時沒有 `member`）。編譯成一個 enum 名詞，值域是那台 FSM 宣告的全部狀態
@@ -144,7 +144,9 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 						break
 					}
 					if (reference.kind === 'list' && noun.type.type !== 'list') problems.push({ reference, reason: 'notList' })
-					else if (reference.kind !== 'list' && noun.type.type === 'list') problems.push({ reference, reason: 'notScalar' })
+					else if (reference.kind !== 'list' && noun.type.type === 'list' && !reference.whole) problems.push({ reference, reason: 'notScalar' })
+					// 逐筆讀的清單要是輸入：由定義算出的名詞換成公式之後，公式的清單讀不到（D508）。
+					else if (reference.source && graph.substitute(noun.id)) problems.push({ reference, reason: 'computedList' })
 					else if (reference.kind === 'noun' && graph.substitute(noun.id) && !isFollowUpTarget(reference)) {
 						// 由定義算出的名詞（D468）：換成那個定義，閉包往定義走。
 						const substitution = graph.substitute(noun.id)!
@@ -234,7 +236,12 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 		// 公式直接寫的 `record` 沿用的名詞都有型別，但換成實際的型別之後太大（{@link resolveNounTypes}）。
 		const type = 'kind' in definition ? definition.element.formula?.type : undefined
 		const inline = type === undefined || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
-		if (inline.length > 0 && inline.every(reference => (world.noun(reference.target)?.type?.type ?? 'list') !== 'list') && !formulaValueType(world, (definition as WorldDefinition).element.formula!)) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: inline[0]!.target, definition: id }, reason: 'tooLarge' })
+		if (inline.length > 0 && inline.every(reference => world.noun(reference.target)?.type !== undefined) && !formulaValueType(world, (definition as WorldDefinition).element.formula!)) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: inline[0]!.target, definition: id }, reason: 'tooLarge' })
+	}
+	// 公式直接寫的型別裡的清單可以有 ref（D508）：它指到的 list 名詞也要宣告。
+	for (const id of definitions) {
+		const formula = world.definition(id)?.element.formula
+		for (const reference of formula ? refReferences(formulaValueType(world, formula)) : []) if (world.noun(reference.target)?.type) nouns.add(reference.target)
 	}
 	const readTables = new Set([...outputs].map(id => worldOutputs(world).get(id)?.table.id))
 	for (const { reference, table } of tableValues) if (!readTables.has(table)) problems.push({ reference, reason: 'missing' })
@@ -255,8 +262,9 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
  * 讀的一個欄位（`{ field }`，或 `follow` 的一步）走到哪裡（{@link valuePath}）：那一步能寫的欄位、所在的 list 名詞，和那個欄位（沒有這個欄位時沒有 `field`）。
  * 前面的欄位不存在、或名詞沒有型別時是 undefined（那個問題另外報）；前一步不能再往下走（不是 ref 也不是 `record`）時是 `notRef`。
  */
-export function referencedField(world: ExpressionWorld, reference: Pick<ExpressionReference, 'target' | 'list' | 'via' | 'base'>): ValuePathStep | 'notRef' | undefined {
-	const { base, list, via = [] } = reference
+export function referencedField(world: ExpressionWorld, reference: Pick<ExpressionReference, 'target' | 'list' | 'items' | 'via' | 'base'>): ValuePathStep | 'notRef' | undefined {
+	const { base, via = [] } = reference
+	const list = reference.list ?? reference.items
 	const steps = [...via, reference.target]
 	const nounType = (id: string) => world.noun(id)?.type
 	if (base) {
@@ -265,7 +273,7 @@ export function referencedField(world: ExpressionWorld, reference: Pick<Expressi
 		if (type && type.type !== 'record') return 'notRef'
 		return last(valuePath({ type }, steps, nounType))
 	}
-	return list === undefined ? undefined : last(valuePath({ list }, steps, nounType))
+	return list === undefined ? undefined : last(valuePath(itemStart(list, nounType), steps, nounType))
 }
 
 /** 路徑的最後一步；前一步有欄位、卻走不下去時是 `notRef`。 */
@@ -286,7 +294,7 @@ function isFollowUpTarget(reference: ExpressionReference): boolean {
  * bedrock 不讓那裡引用具名的 Predicate（`FIELD_OUTSIDE_LIST`，作者在每一筆裡直接寫具名的 Predicate 照舊拒絕），所以換成一個取值成 boolean 的隱藏公式
  * （{@link derivedPredicateName}），和由公式算出的名詞一樣用 `{ formula }` 引用。名詞的值和每一筆無關，它的定義照自己的規則檢查（D487 (2)）。
  */
-function substitutedNode(substitution: Substitution, run: unknown, noun: string, list: string | undefined, hidden: Map<string, string>): unknown {
+function substitutedNode(substitution: Substitution, run: unknown, noun: string, list: StoredListSource | undefined, hidden: Map<string, string>): unknown {
 	const extra = run === undefined ? {} : { run }
 	if (substitution.kind === 'formula') return { formula: lifecycleCompiledName(substitution.target), ...extra }
 	if (list !== undefined) {
@@ -373,7 +381,7 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		if (definition.element.formula) {
 			const type = formulaValueType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
-				type: type ? toBedrockValue(type, 'id', world.universe) : { type: 'boolean' },
+				type: type ? toBedrockValue(type, 'id', world.universe, { names: lifecycleCompiledName }) : { type: 'boolean' },
 				expression: walkNode(definition.element.formula.expression, '', context) as ExpressionFormula['expression'],
 			}
 		}
@@ -432,7 +440,7 @@ function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolea
 	for (const id of closure.properties) if (world.property(id)?.rule !== rule) return false
 	for (const id of [...closure.definitions, ...closure.properties]) {
 		// 直接寫的集合型別（D466）讀 `of` 指到的 enum 名詞的值，不在這條 Rule 裡；`record` 的欄位沿用的名詞已經在 {@link Closure.nouns}。
-		if (setReferences(world.definition(id)?.element.formula?.type).length > 0) return false
+		if (setReferences(world.definition(id)?.element.formula?.type).length > 0 || refReferences(world.definition(id)?.element.formula?.type).length > 0) return false
 		for (const reference of referencesOf((world.definition(id) ?? world.property(id))!)) {
 			if (reference.kind === 'field') return false
 			if (reference.kind === 'enumValue') {
@@ -494,6 +502,9 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
 		const setOf = 'kind' in definition ? inlineSetOfFindings(setOfTarget, definition, level) : []
 		findings.push(...setOf)
+		// 沿用來的識別欄位型別不對（D508）：和名詞一樣是 `noun.identity_type`；那份清單當成沒有識別欄位，照樣編譯。
+		if ('kind' in definition && definition.element.formula)
+			for (const issue of borrowedIdentityIssues(definition.element.formula.type, formulaValueType(world, definition.element.formula) as StoredFieldType | undefined, `${definition.element.path}/type`)) findings.push({ level: level('error'), code: NOUN_IDENTITY_TYPE, ...issue })
 		// 性質的 `followUp` 寫了有 `definedBy` 的名詞（D486 (1)）：B 級；這個性質不編譯、不檢查（不然 followUp 給的值被定義蓋掉，錯的主張也證得出來）。
 		const computed = 'kind' in definition ? [] : computedFollowUps(world, definition)
 		for (const noun of computed) findings.push({ level: level('error'), code: 'property.follow_up_computed', path: jsonPointer(`${definition.element.path}/followUp`, noun), target: noun, message: `followUp changes ${world.keyOf(noun) ?? noun}, a noun computed by its definedBy, which is not a free input; change the nouns its definition reads instead (D486, 11 §6).` })
@@ -602,7 +613,19 @@ function inlineSetOfFindings(setOfTarget: SetOfTargetLookup, definition: WorldDe
 		if (problem) findings.push({ level: level('error'), code: target ? 'expression.reference_kind' : 'expression.reference_missing', path: reference.path, target: reference.target, message: problem })
 		else if (target?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).` })
 	}
+	// 裡面的清單的 ref（D508）：和名詞型別的 `noun.ref_*` 同樣的判斷。
+	for (const reference of refReferences(definition.element.formula?.type, `${definition.element.path}/type`)) {
+		const target = setOfTarget(reference.target)
+		const problem = refIssue(reference.target, target)
+		if (problem) findings.push({ level: level('error'), code: target ? 'expression.reference_kind' : 'expression.reference_missing', path: reference.path, target: reference.target, message: problem })
+		else if (target?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `list names the list noun ${reference.target}, which is deleted; restore it or point the ref at a live list noun (D110, D467).` })
+	}
 	return findings
+}
+
+/** 訊息裡 `record` 名詞裡面的清單的寫法：`名詞.欄位`（`key`，D508）。 */
+export function listSourceText(world: ExpressionWorld, source: InnerListSource): string {
+	return [world.keyOf(source.noun) ?? source.noun, ...source.follow.map(step => world.fieldOf(step)?.key ?? step)].join('.')
 }
 
 /** 一個解析不到的引用的診斷（兩層的引用和種類）；一般規則已經報的（名詞、公式、Predicate 不存在或種類不對）是 undefined。 */
@@ -612,12 +635,12 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
-			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'only sum reads a list noun, and a followUp changes one with map'} (11 §2, 21 §2).`
+			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver or intersectOver reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'an expression reads its items with sum, count, forall, exists, unionOver or intersectOver, a record field can take it whole, and an effect or a followUp changes it with map'} (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
 	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs and into records, but ${reference.via && reference.via.length > 0 ? `the field before ${reference.target}` : `the ${reference.base?.kind ?? 'noun'} before ${reference.target}`} is neither (11 §2, D467, D498).` }
 	if (reference.kind === 'field' && reference.via) return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the record it is read from, or of the list that the ref before it points to (D358, D467, D498, 21 §2).` }
-	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list} that this sum, count, forall, exists, unionOver, intersectOver or followUp map reads (D358, D467, 21 §2).` }
+	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list ?? (reference.items ? listSourceText(world, reference.items) : '(unknown)')} that this sum, count, forall, exists, unionOver, intersectOver or followUp map reads (D358, D467, 21 §2).` }
 	if (reference.kind === 'enumValue') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a value of any enum this formula or predicate can read; a value of a decision table output is read only together with { output } of that table (D358, D468, 21 §2).` }
 	// Lifecycle 的狀態（D463 (2)）：Lifecycle 不存在、member 路徑解析不到 FSM、`in` 的狀態不在那台 FSM 裡（21 §2 的兩層解析，B 級）。
 	if (reference.kind === 'state') {
@@ -688,8 +711,8 @@ export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, pred
 
 // ---- 試算 ----
 
-/** 一個值的寫法，和試算的輸入相同：數值、時間、文字是字串，enum 是傳輸值，集合是傳輸值的陣列；`record` 以欄位的 `key` 為 key，沒有值的欄位不列（D498 (3)）。 */
-export type EvaluationPlainValue = string | boolean | readonly string[] | Readonly<{ [field: string]: EvaluationPlainValue }>
+/** 一個值的寫法，和試算的輸入相同：數值、時間、文字是字串，enum 是傳輸值，集合是傳輸值的陣列；`record` 以欄位的 `key` 為 key，沒有值的欄位不列（D498 (3)），裡面的清單是每一筆的陣列（D508）。 */
+export type EvaluationPlainValue = string | boolean | readonly EvaluationPlainValue[] | Readonly<{ [field: string]: EvaluationPlainValue }>
 
 /** 試算的一個結果：公式的值（數值是十進位字串；帶幣別、正規的單位字串，D367）或 Predicate 的真假，或求不出值的原因。 */
 export type EvaluationValue =
@@ -889,7 +912,7 @@ function shortestMatch(pattern: string): string {
 }
 
 /** 一個純量或 `record` 型別裡的一個值（bedrock 的輸入寫法）：`effect` 只寫不讀的名詞的佔位值。 */
-function placeholderOf(type: Exclude<ExpressionNoun['type'], Readonly<{ type: 'list' }>>): unknown {
+function placeholderOf(type: ExpressionNoun['type']): unknown {
 	switch (type.type) {
 		case 'boolean': return false
 		case 'enum': return type.values[0]
@@ -897,6 +920,7 @@ function placeholderOf(type: Exclude<ExpressionNoun['type'], Readonly<{ type: 'l
 		case 'set': return []
 		case 'duration': return type.min ?? type.max ?? 'PT0S'
 		case 'instant': return type.min ?? type.max ?? '1970-01-01T00:00:00Z'
+		case 'list': return []
 		case 'record': return Object.fromEntries(Object.entries(type.fields).flatMap(([name, field]) => field.optional || field.type === 'ref' ? [] : [[name, placeholderOf(field)]]))
 		default: return type.min ?? type.max ?? '0'
 	}
@@ -1010,13 +1034,15 @@ function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
 export function shownMessage(world: ExpressionWorld, message: string): string {
 	const ids = new Map<string, string>()
 	let twins = false
-	const shown = compiledNamesToIds(message).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
+	const shown = compiledNamesToIds(message).replaceAll(/"noun":"([^"]+)"/gu, (text, id: string) => world.keyOf(id) === undefined ? text : `"noun":${JSON.stringify(world.keyOf(id))}`).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
 		const key = world.recordFieldKey(id)
 		if (key === undefined) return id
 		if ((ids.get(key) ?? id) !== id) twins = true
 		ids.set(key, id)
 		return key
 	})
+	// 兩份清單的型別不同（D508 (3)）：平台上「同一份清單」就是同一個 list 名詞。
+	if (/two lists have the same type only/u.test(message)) return `${shown}: write the list as one list noun and use { noun } for the field in both places (D508)`
 	if (!twins || !/with different fields|^Unknown field/u.test(message)) return shown
 	return `${shown.replace(/(only one of them has )(.+)$/u, (_, head: string, list: string) => head + [...new Set(list.split(', '))].join(', '))}. Fields with the same name here belong to different records: two nouns that each write the same fields are different types. Write the shared shape as one noun and use { noun } in both places (D504)`
 }
@@ -1032,12 +1058,15 @@ function enumBack(world: ExpressionWorld, value: string | boolean): string | boo
 	return id ? world.enumValue(id)?.value ?? id : value
 }
 
-function outputValue(world: ExpressionWorld, type: StoredValueType, value: ExpressionOutputValue): Extract<EvaluationValue, { status: 'value' }> {
+function outputValue(world: ExpressionWorld, type: StoredNounType, value: ExpressionOutputValue): Extract<EvaluationValue, { status: 'value' }> {
+	// 裡面的清單（D508）：每一筆照清單的欄位寫。
+	if (value.type === 'list') return { status: 'value', type: 'list', value: value.items.map(item => outputValue(world, type, item).value!) }
 	if (value.type === 'record') {
-		const fields = type.type === 'record' ? type.fields : []
+		const fields = type.type === 'record' || type.type === 'list' ? type.fields : []
 		return { status: 'value', type: 'record', value: Object.fromEntries(Object.entries(value.fields).flatMap(([name, item]) => {
 			const field = fields.find(candidate => lifecycleCompiledName(candidate.id) === name)
-			const inside = field && field.type.type !== 'ref' ? outputValue(world, field.type, item).value : null
+			const fieldType = fieldValueType(field?.type, world.lists)
+			const inside = fieldType ? outputValue(world, fieldType, item).value : null
 			return field && inside !== null ? [[field.key, inside]] : []
 		})) }
 	}
@@ -1096,9 +1125,9 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		const other = world.definition(target)
 		return other ? (other.element.title ?? other.element.key) : target
 	}
-	const fieldName = (list: string | undefined, field: string): string => {
-		const noun = list === undefined ? undefined : world.noun(list)
-		const found = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields.find(item => item.id === field) : undefined
+	const nounType = (target: string) => world.noun(target)?.type
+	const fieldName = (list: StoredListSource | undefined, field: string): string => {
+		const found = list === undefined ? undefined : valuePath(itemStart(list, nounType), [field], nounType)[0]?.field
 		return found ? (found.title ?? found.key) : field
 	}
 	/** `follow` 的每一步的名稱，前面加上起點。 */
@@ -1106,7 +1135,11 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		const field = path[index]?.field
 		return field ? field.title ?? field.key : typeof step === 'string' ? step : '?'
 	})].join('.')
-	const nounType = (target: string) => world.noun(target)?.type
+	/** 逐筆讀的清單的名稱：list 名詞，或 `名詞.欄位`（D508）。 */
+	const sourceName = (list: StoredListSource | undefined): string => {
+		if (list === undefined) return '?'
+		return typeof list === 'string' ? name(list) : pathText(name(list.noun), valuePath({ type: nounType(list.noun) }, list.follow, nounType), list.follow)
+	}
 	const literal = (value: Record<string, unknown>): string => {
 		if (value.type === 'enum') return typeof value.value === 'string' ? (world.enumValue(value.value)?.value ?? value.value) : '?'
 		if (value.type === 'boolean') return String(value.value)
@@ -1114,7 +1147,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		const suffix = value.type === 'money' ? ` ${String(value.currency)}${unit ? (unit.startsWith('1/') ? unit.slice(1) : `·${unit}`) : ''}` : unit ? ` ${unit}` : ''
 		return `${String(value.value)}${suffix}`
 	}
-	const node = (value: unknown, list?: string): string => {
+	const node = (value: unknown, list?: StoredListSource): string => {
 		if (!isRecord(value)) return '?'
 		if (value.absent === true) return 'no value'
 		if (isRecord(value.literal)) return literal(value.literal)
@@ -1131,9 +1164,8 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		if (typeof value.field === 'string') {
 			// 沿 ref 讀（D467 (3)）：`欄位.欄位`，每一步的欄位在前一步的 ref 指到的 list 裡。
 			if (!Array.isArray(value.follow)) return fieldName(list, value.field)
-			return pathText(fieldName(list, value.field), list === undefined ? [] : valuePath({ list }, [value.field, ...value.follow], nounType).slice(1), value.follow)
+			return pathText(fieldName(list, value.field), list === undefined ? [] : valuePath(itemStart(list, nounType), [value.field, ...value.follow], nounType).slice(1), value.follow)
 		}
-		const listName = (id: unknown) => typeof id === 'string' ? name(id) : '?'
 		const args = Array.isArray(value.args) ? value.args : []
 		switch (value.op) {
 			case 'add':
@@ -1155,32 +1187,32 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 			case 'foldCase':
 				return `${node(value.arg, list)} ignoring ${value.letters === 'ascii' ? 'A–Z case' : 'case'}`
 			case 'sum': {
-				const listId = typeof value.list === 'string' ? value.list : undefined
-				return `sum of ${node(value.of, listId)} over ${listId ? name(listId) : '?'}${value.where ? ` where ${predicate(value.where, listId)}` : ''}`
+				const listId = listSourceOf(value.list)
+				return `sum of ${node(value.of, listId)} over ${sourceName(listId)}${value.where ? ` where ${predicate(value.where, listId)}` : ''}`
 			}
 			case 'count': {
 				if (!Object.hasOwn(value, 'list')) return `count(${node(value.arg, list)})`
-				const listId = typeof value.list === 'string' ? value.list : undefined
-				return `count of ${listName(value.list)}${value.where ? ` where ${predicate(value.where, listId)}` : ''}`
+				const listId = listSourceOf(value.list)
+				return `count of ${sourceName(listId)}${value.where ? ` where ${predicate(value.where, listId)}` : ''}`
 			}
 			case 'unionOver':
 			case 'intersectOver': {
-				const listId = typeof value.list === 'string' ? value.list : undefined
-				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, listId)} over ${listName(value.list)}`
+				const listId = listSourceOf(value.list)
+				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, listId)} over ${sourceName(listId)}`
 			}
 			default:
 				return '?'
 		}
 	}
-	const predicate = (value: unknown, list?: string): string => {
+	const predicate = (value: unknown, list?: StoredListSource): string => {
 		if (!isRecord(value)) return '?'
 		if (typeof value.predicate === 'string') return name(value.predicate)
 		const args = Array.isArray(value.args) ? value.args : []
 		switch (value.op) {
 			case 'forall':
 			case 'exists': {
-				const listId = typeof value.list === 'string' ? value.list : undefined
-				return `${value.op === 'forall' ? 'every item of' : 'some item of'} ${listId ? name(listId) : '?'} has ${predicate(value.holds, listId)}`
+				const listId = listSourceOf(value.list)
+				return `${value.op === 'forall' ? 'every item of' : 'some item of'} ${sourceName(listId)} has ${predicate(value.holds, listId)}`
 			}
 			case 'all':
 			case 'any':
@@ -1207,7 +1239,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
-	if (type.type !== 'list' && type.optional) return `optional ${typeSummary(requiredType(type))}`
+	if (type.optional) return `optional ${typeSummary(requiredType(type))}`
 	if (type.type === 'list') return `list(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'record') return `record(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'enum') return `enum(${type.values.length})`

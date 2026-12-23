@@ -25,7 +25,7 @@ import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
 import { limitedMatcher } from './pattern'
-import { notLowered } from './records'
+import { listName, notLowered } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
@@ -808,7 +808,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				}))
 			}
 			case 'sum': {
-				const list = lists.get(node.list)!
+				const list = lists.get(listName(node.list))!
 				let total = constantLinear(0n)
 				let scale = 0
 				const oks: LinearFormula[] = []
@@ -871,7 +871,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				// list 的筆數（D467 (3)）：每一筆算不算的 0/1 加起來；每一筆都求 `where`。
 				let total = ZERO
 				const oks: LinearFormula[] = []
-				for (const item of lists.get(node.list)!.slots) {
+				for (const item of lists.get(listName(node.list))!.slots) {
 					const where = node.where ? encodePredicate(node.where, [...path, 'where'], item) : { truth: TRUE, ok: TRUE }
 					oks.push(anyOf(negate(inSet(variableLinear(item.present))), where.ok))
 					total = addLinear(total, countedOf(item, where.truth, path))
@@ -881,7 +881,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			case 'unionOver':
 			case 'intersectOver': {
 				// 每一筆的集合逐值合起來（D466）：聯集是「存在而且在裡面」的或，交集是「不存在或在裡面」的且。
-				const items = lists.get(node.list)!.slots.map(item => ({ present: variableLinear(item.present), of: operandOf<SetSymbol>(node.of, [...path, 'of'], item) }))
+				const items = lists.get(listName(node.list))!.slots.map(item => ({ present: variableLinear(item.present), of: operandOf<SetSymbol>(node.of, [...path, 'of'], item) }))
 				const values = node.op === 'unionOver'
 					? [...new Set(items.flatMap(item => [...item.of.value.members.keys()]))]
 					: compiled.universes.get(JSON.stringify(path))!
@@ -953,7 +953,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			case 'forall':
 			case 'exists': {
 				// 每一筆：不存在，或 `holds` 成立（`forall`）；存在而且成立（`exists`）。每一筆都求值，不短路。
-				const items = lists.get(predicate.list)!.slots.map(item => ({ present: inSet(variableLinear(item.present)), holds: encodePredicate(predicate.holds, [...path, 'holds'], item) }))
+				const items = lists.get(listName(predicate.list))!.slots.map(item => ({ present: inSet(variableLinear(item.present)), holds: encodePredicate(predicate.holds, [...path, 'holds'], item) }))
 				return {
 					truth: predicate.op === 'forall'
 						? conjunction(items.map(item => anyOf(negate(item.present), item.holds.truth)))

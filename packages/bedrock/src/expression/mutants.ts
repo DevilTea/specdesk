@@ -13,16 +13,19 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { StepBudget } from './pattern'
 import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
+import type { FieldType, RecordType } from './records'
 import type { ExpressionSamplingOptions } from './sampling'
 import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
-import { compareDecimal } from '../core/lattice'
+import { canonicalDecimal, compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileWithRecords, defineExpression, diagnostic, getCompiled } from './definition'
+import { fieldScalar } from './lists'
 import { patternVariants, samePattern, spend } from './pattern'
 import { claimNouns, completed, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
 import { coreOf, originOf, wholeOf } from './record-map'
 import { evaluateExpression } from './recorded'
+import { holdsList, isListType, isRecordType, notLowered } from './records'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
 import { numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -63,12 +66,13 @@ export type ExpressionMutants
 	= | { success: true, mutants: readonly ExpressionMutant[], truncated: boolean }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
-/** 公式的預期值；`record` 是物件，沒有值的欄位省略（和輸入的寫法相同）。 */
-export type ExpressionExpectedValue = string | boolean | readonly string[] | { readonly [field: string]: ExpressionExpectedValue }
+/** 公式的預期值；`record` 是物件，沒有值的欄位省略，裡面的清單是物件陣列（和輸入的寫法相同）。 */
+export type ExpressionExpectedValue = string | boolean | readonly string[] | ExpressionExpectedRecord
+export interface ExpressionExpectedRecord { readonly [field: string]: ExpressionExpectedValue | readonly ExpressionExpectedRecord[] }
 
 /**
  * 測試向量：一組輸入和預期的結果，可以只寫一部分的公式和 Predicate。公式的預期值是十進位字串（數值，依數學上的值比較）、
- * enum 的值或 boolean，`optional` 的公式沒有值時是 null；Predicate 的是 boolean。`inputs` 要有寫到的公式和 Predicate 用到的名詞。
+ * enum 的值或 boolean，裡面有清單的 `record` 要連順序也相同才算一致（{@link compareExpressionValue}），`optional` 的公式沒有值時是 null；Predicate 的是 boolean。`inputs` 要有寫到的公式和 Predicate 用到的名詞。
  */
 export interface ExpressionMutantVector {
 	inputs: ExpressionInputs
@@ -107,7 +111,7 @@ export type ExpressionMutantAssessment
 
 /**
  * 從根到被改的位置一路上的每一層（包含被改的比較自己）：`depth` 是這一層的 path 長度，`list` 是這一層所在的逐筆求值的 list
- * 名詞（不在逐筆求值的地方時沒有），`item` 是這一層自己逐筆求值的 list（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）。
+ * 名詞（`record` 名詞裡的清單是 `order.lines`；不在逐筆求值的地方時沒有），`item` 是這一層自己逐筆求值的 list（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）。
  */
 interface Frame {
 	readonly predicate: boolean
@@ -128,6 +132,11 @@ interface Site {
 	readonly operator?: Toggled
 	readonly matches?: Extract<ExpressionPredicate, { op: 'matches' }>
 	readonly folded?: Extract<ExpressionNode, { op: 'foldCase' }>
+}
+
+/** 這一層自己逐筆求值的 list。 */
+function itemOf(value: ExpressionNode | ExpressionPredicate): string | undefined {
+	return !('list' in value) ? undefined : typeof value.list === 'string' ? value.list : [value.list.noun, ...value.list.follow].join('.')
 }
 
 const TOGGLED = { gt: 'gte', gte: 'gt', lt: 'lte', lte: 'lt' } as const
@@ -157,7 +166,7 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 		}
 		if (!('op' in value) || value.op === 'checked')
 			return
-		const item = 'list' in value ? value.list : undefined
+		const item = itemOf(value)
 		const inner = [...frames, { predicate: false, value, list, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
 			case 'foldCase':
@@ -191,7 +200,7 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 	function* predicate(kind: Site['kind'], owner: string, value: ExpressionPredicate, path: SourcePath, frames: readonly Frame[], list: string | undefined): Generator<Site> {
 		if ('predicate' in value)
 			return
-		const item = 'list' in value ? value.list : undefined
+		const item = itemOf(value)
 		const inner = [...frames, { predicate: true, value, list, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
 			case 'all':
@@ -402,9 +411,65 @@ function isExpected(value: unknown): value is ExpressionExpectedValue {
 	if (typeof value === 'string' || typeof value === 'boolean')
 		return true
 	return Array.isArray(value)
-		? value.every(item => typeof item === 'string')
+		? value.every(item => typeof item === 'string') || value.every(item => isObject(item) && isExpected(item))
 		: isObject(value) && Object.values(value)
 			.every(isExpected)
+}
+
+/** 兩個值的關係：`unordered` 是只有清單裡的順序不同，順序算不算還沒有定（D508）。 */
+export type ExpressionValueRelation = 'same' | 'unordered' | 'different'
+
+/** 輸入的寫法、預期值和求值的結果換成同一種寫法；值不合型別時是 undefined。`sorted` 是不管清單裡的順序。 */
+function normal(definition: CompiledExpression['definition'], type: FieldType, value: unknown, sorted: boolean): string | undefined {
+	const object = (fields: RecordType['fields'], item: unknown): string | undefined => {
+		if (!isObject(item) || Object.keys(item)
+			.some(key => !Object.hasOwn(fields, key))) {
+			return undefined
+		}
+		const cells = Object.keys(fields)
+			.sort()
+			.map(key => Object.hasOwn(item, key) ? normal(definition, fields[key]!, item[key], sorted) : fields[key]!.optional ? '' : undefined)
+		return cells.includes(undefined) ? undefined : JSON.stringify(cells)
+	}
+	if (isRecordType(type))
+		return object(type.fields, value)
+	if (isListType(type)) {
+		const items = Array.isArray(value) ? value.map(item => object(type.fields, item)) : [undefined]
+		return items.includes(undefined) ? undefined : JSON.stringify(sorted ? items.sort() : items)
+	}
+	const scalar = fieldScalar(definition, type)
+	if (scalar.type === 'boolean' || scalar.type === 'enum' || scalar.type === 'text')
+		return (scalar.type === 'boolean' ? typeof value === 'boolean' : typeof value === 'string') ? JSON.stringify(value) : undefined
+	if (scalar.type === 'set')
+		return Array.isArray(value) && value.every(item => typeof item === 'string') ? JSON.stringify([...value].sort()) : undefined
+	if (typeof value !== 'string')
+		return undefined
+	const text = scalar.type === 'duration' || scalar.type === 'instant' ? secondsOf(scalar.type, value) : NUMBER.test(value) ? value : undefined
+	return text === undefined ? undefined : canonicalDecimal(text)
+}
+
+/**
+ * 一個公式的兩個值（輸入的寫法；沒有值是 null）的關係。裡面有清單的 `record` 只有連順序都一樣才是 `same`，筆數或內容不同才是 `different`。值不合型別時是 `different`。
+ */
+function relation(definition: CompiledExpression['definition'], type: FieldType, a: unknown, b: unknown): ExpressionValueRelation {
+	if (a === null || b === null)
+		return a === b ? 'same' : 'different'
+	const equal = (sorted: boolean): boolean => {
+		const found = normal(definition, type, a, sorted)
+		return found !== undefined && found === normal(definition, type, b, sorted)
+	}
+	return equal(false) ? 'same' : equal(true) ? 'unordered' : 'different'
+}
+
+/** 求值的結果和預期的值的關係；`formula` 是已驗證的定義裡的公式。 */
+export function compareExpressionValue(handle: ValidatedExpressionDefinition, formula: string, value: ExpressionOutputValue, expected: ExpressionExpectedValue | null): ExpressionValueRelation {
+	const definition = getCompiled(handle)?.definition
+	const type = definition?.formulas && Object.hasOwn(definition.formulas, formula) ? definition.formulas[formula]!.type as FieldType : undefined
+	return definition && type
+		? holdsList(type)
+			? relation(definition, type, value.type === 'absent' ? null : expectedOf(value), expected)
+			: sameValue(value, expected) ? 'same' : 'different'
+		: 'different'
 }
 
 /**
@@ -421,8 +486,11 @@ function sameValue(value: ExpressionOutputValue | boolean, expected: ExpressionE
 	}
 	if (typeof value === 'boolean' || value.type === 'boolean' || value.type === 'enum' || value.type === 'text')
 		return (typeof value === 'boolean' ? value : value.value) === expected
+	// 裡面有清單的用 {@link relation} 比。
+	if (value.type === 'list')
+		return notLowered()
 	if (value.type === 'set')
-		return Array.isArray(expected) && expected.length === value.values.length && value.values.every(item => expected.includes(item))
+		return Array.isArray(expected) && expected.length === value.values.length && value.values.every(item => (expected as readonly unknown[]).includes(item))
 	if (typeof expected !== 'string')
 		return false
 	if (value.type === 'duration' || value.type === 'instant') {
@@ -432,13 +500,15 @@ function sameValue(value: ExpressionOutputValue | boolean, expected: ExpressionE
 	return NUMBER.test(expected) && compareDecimal(value.value, expected) === 0
 }
 
-/** 兩個結果相同（mutant 和原本的定義比）。 */
-function sameOutput(a: ExpressionOutputValue | boolean, b: ExpressionOutputValue | boolean): boolean {
+/** 兩個結果分不出不同（mutant 和原本的定義比）；只有清單裡的順序不同也算分不出來。 */
+function sameOutput(handle: ValidatedExpressionDefinition, owner: string, a: ExpressionOutputValue | boolean, b: ExpressionOutputValue | boolean): boolean {
 	if (typeof a === 'boolean' || typeof b === 'boolean')
 		return a === b
-	return sameValue(a, b.type === 'absent' ? null : expectedOf(b))
+	return compareExpressionValue(handle, owner, a, b.type === 'absent' ? null : expectedOf(b)) !== 'different'
 }
 function expectedOf(value: Exclude<ExpressionOutputValue, { type: 'absent' }>): ExpressionExpectedValue {
+	if (value.type === 'list')
+		return value.items.map(expectedOf) as unknown as ExpressionExpectedValue
 	if (value.type !== 'record')
 		return value.type === 'set' ? value.values : value.value
 	// 沒有值的欄位不列。
@@ -446,16 +516,19 @@ function expectedOf(value: Exclude<ExpressionOutputValue, { type: 'absent' }>): 
 		.map(([key, field]) => [key, expectedOf(field as Exclude<ExpressionOutputValue, { type: 'absent' }>)]))
 }
 
-/** 向量在一份定義上一致：寫到的每個公式和 Predicate 都求得出值，而且和預期的相同。 */
-function consistent(handle: ValidatedExpressionDefinition, vector: ExpressionMutantVector): boolean {
+/** 向量和一份定義的關係：寫到的每個公式和 Predicate 都求得出值，而且和預期的相同時是 `same`；只有清單裡的順序不同時是 `unordered`，不能說一致，也不能說不一致。 */
+function consistency(handle: ValidatedExpressionDefinition, vector: ExpressionMutantVector): ExpressionValueRelation {
 	const result = evaluateExpression(handle, vector.inputs, { formulas: Object.keys(vector.formulas ?? {}), predicates: Object.keys(vector.predicates ?? {}) })
 	if (!result.success)
-		return false
-	return (['formulas', 'predicates'] as const).every(kind => Object.entries(vector[kind] ?? {})
-		.every(([name, expected]) => {
+		return 'different'
+	const found = (['formulas', 'predicates'] as const).flatMap(kind => Object.entries(vector[kind] ?? {})
+		.map(([name, expected]): ExpressionValueRelation => {
 			const item = result[kind][name]!
-			return item.status === 'value' && sameValue(item.value, expected)
+			if (item.status !== 'value')
+				return 'different'
+			return typeof item.value === 'boolean' ? item.value === expected ? 'same' : 'different' : compareExpressionValue(handle, name, item.value, expected)
 		}))
+	return found.includes('different') ? 'different' : found.includes('unordered') ? 'unordered' : 'same'
 }
 
 function definite({ range, mayBeAbsent }: Analyzed<ValueRange>): string | undefined {
@@ -544,7 +617,7 @@ function goalsOf(compiled: CompiledExpression, candidate: Candidate): { same: Go
 		// 原本的 Predicate 求得出值：它成立或不成立。
 		predicates[OK] = { predicate: { op: 'any', args: [before, not(before)] } }
 	}
-	const derived = compileWithRecords({ nouns: definition.nouns as ExpressionDefinition['nouns'], formulas, predicates }, compiled.limits)
+	const derived = compileWithRecords({ nouns: definition.nouns as ExpressionDefinition['nouns'], formulas, predicates }, compiled.limits, false, true)
 	if (!('order' in derived) && derived[0]!.code === 'DEFINITION_LIMIT')
 		return undefined
 	// mutant 已經通過定義檢查，多出來的公式和 Predicate 一定也通過；不通過是這個檔案的錯。
@@ -587,7 +660,7 @@ export function assessExpressionMutants(handle: ValidatedExpressionDefinition, v
 		return { success: false, diagnostics: [checked] }
 	// 在原本的定義上就不一致的向量，什麼 mutant 都不算它抓到的。
 	const usable = checked.map((vector, index) => [index, vector] as const)
-		.filter(([, vector]) => consistent(handle, vector))
+		.filter(([, vector]) => consistency(handle, vector) === 'same')
 	const read = readWithin(options, compiled.definition)
 	if ('code' in read)
 		return { success: false, diagnostics: [read] }
@@ -619,10 +692,10 @@ function verdictOf(
 	const { site } = candidate
 	const unfinished: ExpressionMutantVerdict = { verdict: 'unknown', reason: 'budget', diagnostics: [diagnostic('SAMPLE_LIMIT', site.path, 'Matching the patterns ran out of steps before this mutant was assessed', 'incomplete')] }
 	for (const [index, vector] of usable) {
-		const kept = spend(steps, () => consistent(candidate.handle, vector))
+		const kept = spend(steps, () => consistency(candidate.handle, vector))
 		if (kept === undefined)
 			return unfinished
-		if (!kept)
+		if (kept === 'different')
 			return { verdict: 'killed', vector: index }
 	}
 	// 值域是在展開之後的定義上算的，只看得懂沒有用到 `record` 的公式和 Predicate；其他的由證明層判斷。
@@ -643,7 +716,7 @@ function verdictOf(
 		const value = (before[site.kind][site.owner] as { value: ExpressionOutputValue | boolean }).value
 		const after = evaluateExpression(candidate.handle, inputs, request)
 		const item: ExpressionItemResult<ExpressionOutputValue | boolean> = after.success ? after[site.kind][site.owner]! : { status: 'failed', diagnostic: after.diagnostics[0]! }
-		const same = item.status === 'value' && sameOutput(item.value, value)
+		const same = item.status === 'value' && sameOutput(handle, site.owner, item.value, value)
 		return same ? undefined : { before: value, after: item }
 	}
 	const survived = (found: 'sample' | 'proof', start: ExpressionInputs): ExpressionMutantVerdict => {

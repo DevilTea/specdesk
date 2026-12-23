@@ -314,10 +314,11 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 	return { rule: ruleId, status: truncated || counts.unknown > 0 ? 'incomplete' : 'complete', counts, truncated, findings }
 }
 
-/** 公式算出的值寫成測試向量的預期值：沒有值是 null，`record`（D498 (3)）是物件，沒有值的欄位省略。 */
+/** 公式算出的值寫成測試向量的預期值：沒有值是 null，`record`（D498 (3)）是物件，沒有值的欄位省略，裡面的清單（D508）是陣列。 */
 function expectedOf(value: ExpressionOutputValue): ExpressionExpectedValue | null {
 	if (value.type === 'absent') return null
 	if (value.type === 'record') return Object.fromEntries(Object.entries(value.fields).flatMap(([field, item]) => item.type === 'absent' ? [] : [[field, expectedOf(item)!]]))
+	if (value.type === 'list') return value.items.map(item => expectedOf(item)!) as unknown as ExpressionExpectedValue
 	return value.type === 'set' ? value.values : value.value
 }
 

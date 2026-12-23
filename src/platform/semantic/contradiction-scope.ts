@@ -115,7 +115,7 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		const dependencies = operationTestDependencies(world, operation)
 		for (const rule of dependencies.rules) nodes.add(rule)
 		for (const id of [...dependencies.predicates, ...dependencies.tables]) expand(id, nodes, seen)
-		for (const effect of dependencies.effects) for (const reference of effectReferences(effect)) expand(reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.list ?? reference.target, nodes, seen)
+		for (const effect of dependencies.effects) for (const reference of effectReferences(effect)) expand(reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.list ?? reference.items?.noun ?? reference.target, nodes, seen)
 	}
 
 	/**

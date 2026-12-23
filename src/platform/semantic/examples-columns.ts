@@ -232,7 +232,7 @@ export function exampleField(type: ExampleValueType, field: string, lists: ListL
 	for (const candidate of type.fields) {
 		const inside = fieldValueType(candidate.type, lists)
 		if (candidate.id === field) return inside
-		const found = inside?.type === 'record' ? exampleField(inside, field, lists) : undefined
+		const found = inside?.type === 'record' || inside?.type === 'list' ? exampleField(inside, field, lists) : undefined
 		if (found) return found
 	}
 	return undefined

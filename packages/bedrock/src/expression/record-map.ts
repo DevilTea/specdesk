@@ -2,12 +2,16 @@
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { LoweredDefinition } from './lowering'
-import type { FieldType, RecordType } from './records'
+import type { FieldType, InnerListType, RecordType } from './records'
 import type { ExpressionAbsentSource, ExpressionDiagnostic, ExpressionInputRecord, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListType, ExpressionOutputValue, ExpressionScalarType } from './types'
+import { canonicalDecimal } from '../core/lattice'
 import { diagnostic, handleOf } from './definition'
-import { BODY, flatten, MARK, nameOf } from './lowering'
+import { shownOutput } from './evaluation'
+import { fieldScalar, integrityMessage } from './lists'
+import { BODY, flatten, LIST, MARK, nameOf } from './lowering'
 import { defaultInput } from './proof'
-import { isRecordType } from './records'
+import { isListType, isRecordType, listsIn, walkRecord } from './records'
+import { NUMBER } from './shape'
 
 export type Lowered = LoweredDefinition & { readonly compiled: CompiledExpression }
 
@@ -26,7 +30,7 @@ export function wholeOf(lowered: Lowered, formula: string): string {
 
 /** 展開之後的名稱換回來：`r.c#record` 是 `r` 的 `c`。 */
 export function splitName(name: string): readonly [string, ...string[]] {
-	return name.replace(/#(?:record|body)$/, '')
+	return name.replace(/#(?:record|body|list)$/, '')
 		.split('.') as [string, ...string[]]
 }
 
@@ -38,48 +42,132 @@ function startsWith(path: SourcePath, prefix: SourcePath): boolean {
 	return prefix.every((segment, index) => path[index] === segment)
 }
 
+/** 展開之後的 list 名詞（`record` 名詞裡的清單，和每一筆裡的清單接成的一份）的每一筆在作者寫的輸入裡的位置。 */
+type Places = ReadonlyMap<string, readonly SourcePath[]>
+
 export interface LoweredInputs {
 	readonly inputs: unknown
 	readonly issues: readonly ExpressionDiagnostic[]
+	readonly places: Places
+}
+
+/** 一個型別展開成的純量寫到哪裡：名詞，或 list 的一筆。 */
+interface Sink {
+	readonly write: (name: string, item: unknown) => void
+	/** 可以不給的沒有給時寫什麼：名詞要寫 null，list 的欄位省略。 */
+	readonly missing: (name: string) => void
+	/** 裡面的一份清單；沒有給時 `value` 是 undefined。 */
+	readonly list: (name: string, type: InnerListType, value: readonly unknown[] | undefined, path: SourcePath) => void
 }
 
 /**
- * 作者寫的輸入展開成純量的。純量的值不在這裡檢查，照樣交給核心；這裡只檢查 `record` 的那一層（是不是物件、有沒有多寫或漏寫），`needed` 是一定要給的名詞。
+ * 作者寫的輸入展開成純量的。純量的值不在這裡檢查，照樣交給核心；這裡只檢查 `record` 和裡面的清單那一層（是不是物件、陣列，有沒有多寫或漏寫），`needed` 是一定要給的名詞。
  */
 export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: Iterable<string>): LoweredInputs {
 	const issues: ExpressionDiagnostic[] = []
+	const places = new Map<string, SourcePath[]>()
 	if (!isObject(raw))
-		return { inputs: raw, issues }
+		return { inputs: raw, issues, places }
 	const inputs: Record<string, unknown> = {}
-	const { nouns } = compiled.definition
-	/** 一筆 `record` 的每個欄位；`write` 寫進展開之後的名稱，`missing` 是可以不給的沒有給時寫什麼（名詞要寫 null，list 的欄位省略）。 */
-	function fields(value: Readonly<Record<string, unknown>>, type: RecordType, base: string, keys: readonly string[], path: SourcePath, write: (name: string, item: unknown) => void, missing: (name: string) => void): void {
+	const { limits, definition: { nouns } } = compiled
+	/** 一筆 `record` 的每個欄位。 */
+	function fields(value: Readonly<Record<string, unknown>>, type: RecordType, base: string, keys: readonly string[], path: SourcePath, sink: Sink): void {
 		for (const key of Object.keys(value)) {
 			if (!Object.hasOwn(type.fields, key))
 				issues.push(diagnostic('INPUT_UNEXPECTED', [...path, key], `Unknown field ${JSON.stringify(key)}`))
 		}
 		for (const [key, field] of Object.entries(type.fields)) {
 			if (Object.hasOwn(value, key))
-				given(value[key], field, base, [...keys, key], [...path, key], write, missing)
+				given(value[key], field, base, [...keys, key], [...path, key], sink)
 			else if (field.optional)
-				absent(field, base, [...keys, key], missing)
+				absent(field, base, [...keys, key], [...path, key], sink)
 			else
 				issues.push(diagnostic('INPUT_MISSING', [...path, key], `Missing field ${key}`))
 		}
 	}
-	function absent(type: FieldType, base: string, keys: readonly string[], missing: (name: string) => void): void {
+	function absent(type: FieldType, base: string, keys: readonly string[], path: SourcePath, sink: Sink): void {
 		flatten(base, type, keys)
-			.forEach(flat => missing(flat.name))
+			.forEach(flat => sink.missing(flat.name))
+		if (isListType(type))
+			return sink.list(nameOf(base, keys), type, undefined, path)
+		if (isRecordType(type)) {
+			listsIn(type.fields, keys)
+				.forEach(([at, list]) => sink.list(nameOf(base, at), list, undefined, path))
+		}
 	}
-	function given(value: unknown, type: FieldType, base: string, keys: readonly string[], path: SourcePath, write: (name: string, item: unknown) => void, missing: (name: string) => void): void {
+	function given(value: unknown, type: FieldType, base: string, keys: readonly string[], path: SourcePath, sink: Sink): void {
+		const name = nameOf(base, keys)
+		if (isListType(type)) {
+			if (!Array.isArray(value))
+				return void issues.push(diagnostic('INPUT_INVALID', path, 'Expected a list'))
+			const limit = Math.min(type.maxItems ?? Number.POSITIVE_INFINITY, limits.maxListItems)
+			if (value.length > limit)
+				return void issues.push(diagnostic(value.length > limits.maxListItems ? 'EVALUATION_LIMIT' : 'INPUT_OUT_OF_RANGE', path, `Expected at most ${limit} items`, value.length > limits.maxListItems ? 'incomplete' : 'error'))
+			sink.write(`${name}${LIST}`, name)
+			return sink.list(name, type, value, path)
+		}
 		// 欄位沒有值是省略，不是 null；換成 undefined，核心就會照型別回報（名詞的 null 是合法的）。
 		if (!isRecordType(type))
-			return write(nameOf(base, keys), value === null ? undefined : value)
+			return sink.write(name, value === null ? undefined : value)
 		if (!isObject(value))
 			return void issues.push(diagnostic('INPUT_INVALID', path, 'Expected an object'))
 		if (type.optional)
-			write(`${nameOf(base, keys)}${MARK}`, 'given')
-		fields(value, type, base, keys, path, write, missing)
+			sink.write(`${name}${MARK}`, 'given')
+		fields(value, type, base, keys, path, sink)
+	}
+	/** 一份清單的每一筆展開；`target` 是它展開之後的名稱。每一筆裡面的清單接進 `target.欄位`，運算式讀不到，只讓核心檢查值和 ref。 */
+	function rows(target: string, type: DeepReadonly<ExpressionListType>, value: readonly unknown[], path: SourcePath): readonly unknown[] {
+		return value.map((entry, index) => {
+			if (!isObject(entry))
+				return entry
+			const row: Record<string, unknown> = {}
+			const at: SourcePath = [...path, index]
+			fields(entry, { type: 'record', fields: type.fields }, '', [], at, {
+				// 名稱從欄位開始；清單的代號是它的名稱，也一樣。
+				write: (name, cell) => void (row[name.slice(1)] = name.endsWith(LIST) ? (cell as string).slice(1) : cell),
+				missing: () => {},
+				list: (name, inner, items = [], where) => {
+					sameIdentity(inner, items, where)
+					pool(`${target}${name}`, inner, items, where)
+				},
+			})
+			return row
+		})
+	}
+	/** 接成一份之後的筆數也有上限：每一份各自沒有超過，合起來還是可能很多。 */
+	const full = new Set<string>()
+	function pool(name: string, type: InnerListType, items: readonly unknown[], path: SourcePath): void {
+		const known = places.get(name) ?? []
+		places.set(name, known)
+		inputs[name] ??= []
+		if (full.has(name))
+			return
+		if (known.length + items.length > limits.maxListItems) {
+			full.add(name)
+			return void issues.push(diagnostic('EVALUATION_LIMIT', path, `The lists of this field hold more than ${limits.maxListItems} items in total`, 'incomplete'))
+		}
+		for (const index of items.keys())
+			known.push([...path, index])
+		for (const row of rows(name, type, items, path))
+			(inputs[name] as unknown[]).push(row)
+	}
+	/** 識別值在自己的那一份裡不重複；接成一份之後核心看不出來。整數照數學上的值比；文字和 enum 的 `1.1`、`1.10` 是兩個值。 */
+	function sameIdentity({ identity, fields }: InnerListType, items: readonly unknown[], path: SourcePath): void {
+		if (identity === undefined)
+			return
+		const numeric = fields[identity]?.type === 'integer'
+		const seen = new Map<string, number>()
+		for (const [index, item] of items.entries()) {
+			const value = isObject(item) ? item[identity] : undefined
+			if (typeof value !== 'string')
+				continue
+			const key = numeric && NUMBER.test(value) ? canonicalDecimal(value) : value
+			const first = seen.get(key)
+			if (first === undefined)
+				seen.set(key, index)
+			else
+				issues.push(diagnostic('INPUT_INVALID', [...path, index, identity], integrityMessage({ kind: 'duplicate', list: '', index, field: identity, key, other: first })))
+		}
 	}
 
 	for (const key of Object.keys(raw)) {
@@ -87,6 +175,14 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 			issues.push(diagnostic('INPUT_UNEXPECTED', [key], `Unknown noun ${JSON.stringify(key)}`))
 	}
 	const wanted = new Set(needed)
+	const top: Sink = {
+		write: (name, item) => void (inputs[name] = item),
+		missing: name => void (inputs[name] = null),
+		list: (name, type, items = [], path) => {
+			places.set(name, items.map((_, index): SourcePath => [...path, index]))
+			inputs[name] = rows(name, type, items, path)
+		},
+	}
 	for (const [name, { type }] of Object.entries(nouns)) {
 		if (!Object.hasOwn(raw, name)) {
 			if (wanted.has(name))
@@ -95,62 +191,49 @@ export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: 
 		}
 		const value = raw[name]
 		if (type.type !== 'list') {
-			const write = (target: string, item: unknown): void => void (inputs[target] = item)
-			const missing = (target: string): void => write(target, null)
 			if (!isRecordType(type))
 				inputs[name] = value
 			else if (value === null && type.optional)
-				absent(type, name, [], missing)
+				absent(type, name, [], [name], top)
 			else
-				given(value, type, name, [], [name], write, missing)
+				given(value, type, name, [], [name], top)
 			continue
 		}
 		// 不是 list 的、太長的和不是物件的筆原樣交給核心回報。
-		if (!Array.isArray(value) || value.length > compiled.limits.maxListItems || !Object.values(type.fields)
-			.some(isRecordType)) {
-			inputs[name] = value
-			continue
-		}
-		inputs[name] = value.map((entry: unknown, index) => {
-			if (!isObject(entry))
-				return entry
-			const row: Record<string, unknown> = {}
-			for (const [key, item] of Object.entries(entry)) {
-				const field = Object.hasOwn(type.fields, key) ? type.fields[key]! : undefined
-				if (!field)
-					issues.push(diagnostic('INPUT_UNEXPECTED', [name, index, key], `Unknown field ${JSON.stringify(key)}`))
-				else if (isRecordType(field))
-					given(item, field, key, [], [name, index, key], (target, cell) => void (row[target] = cell), () => {})
-				else
-					row[key] = item
-			}
-			for (const [key, field] of Object.entries(type.fields)) {
-				if (isRecordType(field) && !field.optional && !Object.hasOwn(entry, key))
-					issues.push(diagnostic('INPUT_MISSING', [name, index, key], `Missing field ${key}`))
-			}
-			return row
-		})
+		const plain = !Object.values(type.fields)
+			.some(field => isRecordType(field) || isListType(field))
+		inputs[name] = plain || !Array.isArray(value) || value.length > limits.maxListItems ? value : rows(name, type, value, [name])
 	}
-	return { inputs, issues }
+	return { inputs, issues, places }
+}
+
+/** 核心回報的一個輸入位置（名詞、第幾筆、欄位）換成作者寫的。 */
+function placeOf(places: Places, [noun, index, field]: SourcePath): SourcePath {
+	const row = typeof index === 'number' ? places.get(noun as string)?.[index] : undefined
+	return [...row ?? [...typeof noun === 'string' ? splitName(noun) : [], ...index === undefined ? [] : [index]], ...typeof field === 'string' ? splitName(field) : []]
 }
 
 /** 核心回報的輸入診斷換成作者寫的位置，和 {@link lowerInputs} 的合起來；同一個位置已經回報過的不再報一次。 */
-export function inputIssues(lowered: Lowered, own: readonly ExpressionDiagnostic[], core: readonly ExpressionDiagnostic[]): readonly ExpressionDiagnostic[] {
+export function inputIssues(lowered: Lowered, { issues: own, places }: LoweredInputs, core: readonly ExpressionDiagnostic[]): readonly ExpressionDiagnostic[] {
 	return [
 		...own,
-		...core.map((issue) => {
-			const [noun, index, field] = issue.path
-			const path: SourcePath = [...typeof noun === 'string' ? splitName(noun) : [], ...index === undefined ? [] : [index], ...typeof field === 'string' ? splitName(field) : []]
-			return { ...issue, path, message: authored(lowered, issue.message) }
-		})
+		...core.map(issue => ({ ...issue, path: placeOf(places, issue.path), message: authored(lowered, issue.message) }))
 			.filter(issue => !own.some(item => startsWith(issue.path, item.path))),
 	]
+}
+
+/** 性質的第二組輸入的診斷：指到裡面的清單的某一筆時，換成作者寫的位置。 */
+export function followUpIssue(lowered: Lowered, { places }: LoweredInputs, issue: ExpressionDiagnostic): ExpressionDiagnostic {
+	const { path } = issue
+	return path[2] === 'followUp' && typeof path[4] === 'number' && places.has(path[3] as string)
+		? { ...issue, path: [...path.slice(0, 3), ...placeOf(places, path.slice(3))], message: authored(lowered, issue.message) }
+		: liftDiagnostic(lowered, issue)
 }
 
 /** 訊息裡展開之後的名稱換回來。 */
 function authored(lowered: Lowered, message: string): string {
 	const { nouns, formulas } = lowered.definition
-	return message.replace(/([\w.-]+)#(?:record|body)/g, (whole, name: string) => Object.hasOwn(nouns, whole) || Object.hasOwn(formulas ?? {}, whole) || isField(lowered, whole) ? name : whole)
+	return message.replace(/([\w.-]+)#(?:record|body|list)/g, (whole, name: string) => Object.hasOwn(nouns, whole) || Object.hasOwn(formulas ?? {}, whole) || isField(lowered, whole) ? name : whole)
 }
 function isField(lowered: Lowered, name: string): boolean {
 	return Object.values(lowered.definition.nouns)
@@ -159,19 +242,42 @@ function isField(lowered: Lowered, name: string): boolean {
 
 /**
  * 展開之後的一組輸入換回作者寫的。只有一部分欄位的 `record`（主張用不到其他的）補成合法的一筆：可以不給的省略，必填的寫預設值；一個欄位都沒有的名詞不列。
+ *
+ * 每一筆裡面的清單不影響結果，寫成空的；`places` 是這組輸入從哪一組作者寫的輸入來（性質的第二組輸入），有的時候照那一組的內容寫。
  */
-export function liftInputs(definition: DeepReadonly<CompiledExpression['definition']>, inputs: ExpressionInputs): ExpressionInputs {
-	/** `read` 沒有值時是 null；undefined 是主張用不到。 */
-	function record(type: RecordType, base: string, keys: readonly string[], read: (name: string) => ExpressionInputScalar | null | undefined): ExpressionInputRecord {
-		const result: Record<string, ExpressionInputScalar | ExpressionInputRecord> = {}
+export function liftInputs(definition: DeepReadonly<CompiledExpression['definition']>, inputs: ExpressionInputs, places?: Places): ExpressionInputs {
+	/** 接成一份的清單照原本是哪一份分開。 */
+	const pools = new Map<string, ExpressionInputRecord[]>()
+	for (const [name, paths] of places ?? []) {
+		const items = inputs[name] as readonly ExpressionInputRecord[]
+		for (const [index, path] of paths.entries()) {
+			const key = JSON.stringify(path.slice(0, -1))
+			const own = pools.get(key) ?? []
+			pools.set(key, own)
+			own.push(items[index]!)
+		}
+	}
+	type Read = (name: string) => ExpressionInputScalar | null | undefined
+	type Lists = (name: string, type: InnerListType, keys: readonly string[]) => readonly ExpressionInputRecord[] | undefined
+	/** `read` 沒有值時是 null；undefined 是主張用不到。`lists` 是裡面的一份清單，undefined 也是用不到。 */
+	function record(type: RecordType, base: string, keys: readonly string[], read: Read, lists: Lists): ExpressionInputRecord {
+		const result: Record<string, ExpressionInputRecord[string]> = {}
 		for (const [key, field] of Object.entries(type.fields)) {
 			const at = [...keys, key]
+			const name = nameOf(base, at)
 			if (isRecordType(field)) {
-				if (!field.optional || (read(`${nameOf(base, at)}${MARK}`) ?? null) !== null)
-					result[key] = record(field, base, at, read)
+				if (!field.optional || (read(`${name}${MARK}`) ?? null) !== null)
+					result[key] = record(field, base, at, read, lists)
 				continue
 			}
-			const value = read(nameOf(base, at))
+			if (isListType(field)) {
+				const mark = read(`${name}${LIST}`)
+				const items = mark === null ? undefined : lists(name, field, at)
+				if (items || mark || !field.optional)
+					result[key] = items ?? []
+				continue
+			}
+			const value = read(name)
 			if (value !== undefined && value !== null)
 				result[key] = value
 			else if (!field.optional)
@@ -179,11 +285,28 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 		}
 		return result
 	}
+	/** 一份清單的每一筆；`path` 是它在作者寫的輸入裡的位置。 */
+	const rows = (type: DeepReadonly<ExpressionListType>, items: readonly ExpressionInputRecord[], path: SourcePath): readonly ExpressionInputRecord[] =>
+		items.map((row, index) => {
+			const read = (name: string): ExpressionInputScalar | null => Object.hasOwn(row, name) ? row[name] as ExpressionInputScalar : null
+			return Object.fromEntries(Object.entries(type.fields)
+				.flatMap(([key, field]) => {
+					if (!isRecordType(field) && !isListType(field))
+						return Object.hasOwn(row, key) ? [[key, row[key]!]] : []
+					if (read(`${key}${isListType(field) ? LIST : MARK}`) === null && field.optional)
+						return []
+					const inner = (list: InnerListType, keys: readonly string[]): readonly ExpressionInputRecord[] => {
+						const at = [...path, index, ...keys]
+						return rows(list, pools.get(JSON.stringify(at)) ?? [], at)
+					}
+					return [[key, isListType(field) ? inner(field, [key]) : record(field, key, [], read, (_, list, keys) => inner(list, [key, ...keys]))]]
+				}))
+		})
 	const result: Record<string, ExpressionInputValue> = {}
 	for (const [name, { type }] of Object.entries(definition.nouns)) {
 		if (type.type === 'list') {
 			if (Object.hasOwn(inputs, name))
-				result[name] = (inputs[name] as readonly ExpressionInputRecord[]).map(row => liftRow(type as DeepReadonly<ExpressionListType>, row, record))
+				result[name] = rows(type, inputs[name] as readonly ExpressionInputRecord[], [name])
 			continue
 		}
 		if (!isRecordType(type)) {
@@ -191,22 +314,16 @@ export function liftInputs(definition: DeepReadonly<CompiledExpression['definiti
 				result[name] = inputs[name]!
 			continue
 		}
-		if (!flatten(name, type)
-			.some(flat => Object.hasOwn(inputs, flat.name))) {
+		if (![...flatten(name, type)
+			.map(flat => flat.name), ...listsIn(type.fields)
+			.map(([keys]) => nameOf(name, keys))].some(target => Object.hasOwn(inputs, target))) {
 			continue
 		}
-		result[name] = type.optional && inputs[`${name}${MARK}`] === null ? null : record(type, name, [], target => inputs[target] as ExpressionInputScalar | null | undefined)
+		result[name] = type.optional && inputs[`${name}${MARK}`] === null
+			? null
+			: record(type, name, [], target => inputs[target] as ExpressionInputScalar | null | undefined, (target, list, keys) => Object.hasOwn(inputs, target) ? rows(list, inputs[target] as readonly ExpressionInputRecord[], [name, ...keys]) : undefined)
 	}
 	return result
-}
-function liftRow(type: DeepReadonly<ExpressionListType>, row: ExpressionInputRecord, record: (type: RecordType, base: string, keys: readonly string[], read: (name: string) => ExpressionInputScalar | null | undefined) => ExpressionInputRecord): ExpressionInputRecord {
-	const read = (name: string): ExpressionInputScalar | null => Object.hasOwn(row, name) ? row[name] as ExpressionInputScalar : null
-	return Object.fromEntries(Object.entries(type.fields)
-		.flatMap(([key, field]) => {
-			if (!isRecordType(field))
-				return Object.hasOwn(row, key) ? [[key, row[key]!]] : []
-			return field.optional && read(`${key}${MARK}`) === null ? [] : [[key, record(field, key, [], read)]]
-		}))
 }
 
 /** 展開之後的位置換回作者寫的：往下走，取最深的一個有來源的節點。`exact` 是不是作者寫的那個節點本身。 */
@@ -236,7 +353,8 @@ function sourceOf(source: ExpressionAbsentSource): ExpressionAbsentSource {
 	const follow = (keys: readonly string[]): { follow?: readonly string[] } => keys.length > 0 ? { follow: keys } : {}
 	if ('list' in source) {
 		const [field, ...keys] = splitName(source.field)
-		return { list: source.list, field, ...follow(keys) }
+		const [noun, ...inside] = splitName(source.list as string)
+		return { list: inside.length > 0 ? { noun, follow: inside } : noun, field, ...follow(keys) }
 	}
 	if ('noun' in source) {
 		const [noun, ...keys] = splitName(source.noun)
@@ -251,8 +369,31 @@ export function liftDiagnostic(lowered: Lowered, issue: ExpressionDiagnostic): E
 	return { ...issue, path: originOf(lowered, issue.path).path, message: authored(lowered, issue.message), ...(issue.absent ? { absent: sourceOf(issue.absent) } : {}) }
 }
 
-/** 一個公式的結果；`read` 是展開之後每個公式的結果。 */
-export function liftResult(lowered: Lowered, type: FieldType, formula: string, read: (name: string) => ExpressionItemResult<ExpressionOutputValue>): ExpressionItemResult<ExpressionOutputValue> {
+type ListOutput = Extract<ExpressionOutputValue, { type: 'list' }>
+/** 一組作者寫的輸入（已經檢查過）裡的一份清單，寫成結果的格式；`name` 是代號的值（`orders`、`order.lines`）。 */
+export function listOutputs({ definition }: CompiledExpression, raw: unknown): (name: string) => ListOutput {
+	const known = new Map<string, ListOutput>()
+	const items = (type: DeepReadonly<ExpressionListType>, value: unknown): ListOutput => ({ type: 'list', items: (value as readonly unknown[]).map(row => record(type.fields, row)) })
+	function record(fields: RecordType['fields'], value: unknown): Extract<ExpressionOutputValue, { type: 'record' }> {
+		const row = value as Readonly<Record<string, unknown>>
+		return { type: 'record', fields: Object.fromEntries(Object.entries(fields)
+			.filter(([key]) => Object.hasOwn(row, key))
+			.map(([key, field]) => [key, isListType(field) ? items(field, row[key]) : isRecordType(field) ? record(field.fields, row[key]) : shownOutput(fieldScalar(definition, field), row[key])])) }
+	}
+	return (name) => {
+		const [noun, ...keys] = splitName(name)
+		const { type } = definition.nouns[noun]!
+		const found = known.get(name) ?? items(
+			(type.type === 'list' ? type : (walkRecord(type as FieldType, keys) as { type: InnerListType }).type),
+			keys.reduce((value: unknown, key) => (value as Readonly<Record<string, unknown>>)[key], (raw as Readonly<Record<string, unknown>>)[noun]),
+		)
+		known.set(name, found)
+		return found
+	}
+}
+
+/** 一個公式的結果；`read` 是展開之後每個公式的結果，`lists` 是代號指的那一份清單。 */
+export function liftResult(lowered: Lowered, type: FieldType, formula: string, read: (name: string) => ExpressionItemResult<ExpressionOutputValue>, lists: (name: string) => ListOutput): ExpressionItemResult<ExpressionOutputValue> {
 	const whole = read(wholeOf(lowered, formula))
 	if (whole.status === 'failed')
 		return { status: 'failed', diagnostic: liftDiagnostic(lowered, whole.diagnostic) }
@@ -269,9 +410,9 @@ export function liftResult(lowered: Lowered, type: FieldType, formula: string, r
 					fields[key] = record(field, at)
 				continue
 			}
-			const item = value(nameOf(formula, at))
+			const item = value(`${nameOf(formula, at)}${isListType(field) ? LIST : ''}`)
 			if (item.type !== 'absent')
-				fields[key] = item
+				fields[key] = isListType(field) ? lists((item as Extract<ExpressionOutputValue, { type: 'enum' }>).value) : item
 		}
 		return { type: 'record', fields }
 	}

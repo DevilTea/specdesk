@@ -355,14 +355,22 @@ function setShape(value: unknown): boolean {
 	return Array.isArray(value) && value.every(item => isUuidV7(item))
 }
 
-/** list 的一筆或 `record`（D498 (3)）的寫法：以欄位 ID 為 key；值是單一的值、集合，或裡面的一筆 `record`。 */
+/** list 的一筆或 `record`（D498 (3)）的寫法：以欄位 ID 為 key；值是單一的值、集合、裡面的一筆 `record`，或裡面的清單（D508）。 */
 function fieldsShape(item: Readonly<Record<string, unknown>>, itemAt: string, owner: 'A list item' | 'A record', add: Add, depth = 1): void {
-	if (depth > MAX_RECORD_DEPTH + 1) return add(itemAt, `Records are nested more than ${MAX_RECORD_DEPTH} deep.`)
+	if (depth > MAX_RECORD_DEPTH + 1) return add(itemAt, `Records and the lists inside them are nested more than ${MAX_RECORD_DEPTH} deep.`)
 	for (const [field, entry] of Object.entries(item)) {
 		if (!isUuidV7(field)) add(jsonPointer(itemAt, field), `${field} is not a field ID: ${owner === 'A record' ? 'records are' : 'list items are'} keyed by the noun's field IDs (D358); write_semantic_nodes also takes field keys.`)
 		else if (entry === null) add(jsonPointer(itemAt, field), `null is not a field value: leave the field out of the ${owner === 'A record' ? 'record' : 'item'} when an optional field has no value (11 §2, D498).`)
 		else if (isRecord(entry)) fieldsShape(entry, jsonPointer(itemAt, field), 'A record', add, depth + 1)
-		else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, or a record keyed by field ID.`)
+		else if (Array.isArray(entry) && entry.some(isRecord)) {
+			const listAt = jsonPointer(itemAt, field)
+			if (entry.length > EXAMPLES_MAX_LIST_ITEMS) add(listAt, `A list value has at most ${EXAMPLES_MAX_LIST_ITEMS} items.`, EXAMPLES_TOO_LARGE)
+			for (const [index, inner] of entry.entries()) {
+				if (isRecord(inner)) fieldsShape(inner, jsonPointer(listAt, index), 'A list item', add, depth + 1)
+				else add(jsonPointer(listAt, index), 'A list item is an object keyed by field ID (D358).')
+			}
+		}
+		else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record keyed by field ID, or a list of items keyed by field ID.`)
 	}
 }
 

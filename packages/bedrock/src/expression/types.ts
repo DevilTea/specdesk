@@ -132,12 +132,12 @@ export interface ExpressionRecordType extends ExpressionOptional {
 	fields: Readonly<Record<string, ExpressionFieldType>>
 }
 
-/** list 和 `record` 的欄位的型別：純量、ref，或 `record`。 */
-export type ExpressionFieldType = ExpressionScalarType | ExpressionRefType | ExpressionRecordType
+/** list 和 `record` 的欄位的型別：純量、ref、`record`，或裡面的清單。 */
+export type ExpressionFieldType = ExpressionScalarType | ExpressionRefType | ExpressionRecordType | ExpressionInnerListType
 
 /**
  * 明細這種 record 的 list：`fields` 以欄位的 key 識別（key 是小寫開頭的 camelCase）；`identity` 是識別欄位的 key（D467 (2)），欄位的型別是
- * text、integer 或 enum，不能是 `optional`，值在 list 裡不重複。list 是平的，一對多用子 list 的 ref 欄位表達。
+ * text、integer 或 enum，不能是 `optional`，值在 list 裡不重複。一筆裡面可以再有清單（{@link ExpressionInnerListType}）。
  */
 export interface ExpressionListType {
 	type: 'list'
@@ -145,6 +145,12 @@ export interface ExpressionListType {
 	maxItems?: number
 	identity?: string
 }
+
+/**
+ * `record` 或 list 的一筆裡面的清單（D498 (3)、D508）：只屬於那一筆，識別值在那一筆的清單裡不重複，別處的 ref 指不進來。`record` 名詞裡的用
+ * `{ noun, follow }` 逐筆讀；list 的每一筆裡面的只檢查值的形狀，運算式讀不到。
+ */
+export interface ExpressionInnerListType extends ExpressionListType, ExpressionOptional {}
 
 /** 名詞的型別：純量、`record`，或 list。 */
 export type ExpressionValueType
@@ -178,11 +184,19 @@ export type ExpressionLiteral
  */
 export type ExpressionRun = 'followUp'
 
+/**
+ * 逐筆求值的運算讀哪一份清單：list 名詞的名稱，或 `record` 名詞裡面的清單（D498 (3)），例如 `{ noun: "order", follow: ["lines"] }`；經過的 `record` 或清單自己沒有值時求不出值。
+ */
+export type ExpressionListSource = string | { noun: string, follow: readonly string[] }
+
 export type ExpressionNode
 	= | { literal: ExpressionLiteral }
 		/** 沒有值（D498 (1)）：`if` 的一支、`followUp` 或 `optional` 的公式的值。拿來比較或計算是型別錯誤，問有沒有用 `isPresent`。 */
 		| { absent: true }
-		/** `follow` 讀 `record` 名詞、公式裡面的欄位（D498 (3)），例如 `{ noun: "response", follow: ["status"] }`；經過的 `record` 沒有值時求不出值。 */
+		/**
+		 * `follow` 讀 `record` 名詞、公式裡面的欄位（D498 (3)），例如 `{ noun: "response", follow: ["status"] }`；經過的 `record` 沒有值時求不出值。名詞是
+		 * list、或讀到清單時是整份清單：只能放進 `record` 的清單欄位，或問有沒有值。
+		 */
 		| { noun: string, run?: ExpressionRun, follow?: readonly string[] }
 		| { formula: string, run?: ExpressionRun, follow?: readonly string[] }
 		/** 組一筆 `record`（D498 (3)）：欄位的 key → 值；可以不給的欄位省略就是沒有值。 */
@@ -190,8 +204,9 @@ export type ExpressionNode
 		/**
 		 * 內部用，形狀檢查不收：`record` 展開之後的求值順序（lowering.ts）。依序：`evaluated` 每一個都要求得出來（沒有值也可以；好幾個求不出時，算哪一個和寫的順序無關）；
 		 * `needs` 每一個都要有值，否則是讀到沒有的值；最後是 `arg` 的值，`required` 是一定要有值，寫的是訊息裡的名稱（`f.a`）。`certain` 只給分析看：前面都通過時 `arg` 一定有值。
+		 * `reads` 是 `arg` 代表的那份清單：求值不看它，但它是這個運算式用到的名詞，反例和樣本要有它的內容。
 		 */
-		| { op: 'checked', evaluated?: readonly ExpressionNode[], needs?: readonly ExpressionNode[], arg: ExpressionNode, required?: string, certain?: true }
+		| { op: 'checked', reads?: string, evaluated?: readonly ExpressionNode[], needs?: readonly ExpressionNode[], arg: ExpressionNode, required?: string, certain?: true }
 		/**
 		 * 只能出現在對 list 逐筆求值的地方（`sum` 的 `of`、`where`，`count` 的 `where`，`forall`、`exists` 的 `holds`，`unionOver`、
 		 * `intersectOver` 的 `of`）：目前這一筆的欄位。`follow` 沿 ref 讀對方那一筆的欄位（D467 (3)）：`field` 和 `follow` 除了最後一個
@@ -203,19 +218,19 @@ export type ExpressionNode
 		| { op: 'round', arg: ExpressionNode, scale: number, rounding: ExpressionRoundingMode }
 		| { op: 'min' | 'max', args: readonly ExpressionNode[] }
 		| { op: 'if', condition: ExpressionPredicate, then: ExpressionNode, else: ExpressionNode }
-		| { op: 'sum', list: string, of: ExpressionNode, where?: ExpressionPredicate }
+		| { op: 'sum', list: ExpressionListSource, of: ExpressionNode, where?: ExpressionPredicate }
 		/** 集合的聯集、交集、差集（D466）。 */
 		| { op: 'union' | 'intersect' | 'difference', args: readonly [ExpressionNode, ExpressionNode] }
 		/** 集合裡有幾個值（D466），結果是 integer。 */
 		| { op: 'count', arg: ExpressionNode }
 		/** list 裡 `where` 成立的筆數（D467 (3)），沒有 `where` 是全部的筆數；結果是 integer。 */
-		| { op: 'count', list: string, where?: ExpressionPredicate }
+		| { op: 'count', list: ExpressionListSource, where?: ExpressionPredicate }
 		/** 第一個有值的（D498 (1)）；前面有值時後面的不求值，全部沒有值時沒有值。 */
 		| { op: 'coalesce', args: readonly ExpressionNode[] }
 		/** 不分大小寫的寫法（D497）：兩邊都換過再比，就是不分大小寫的比較。 */
 		| { op: 'foldCase', arg: ExpressionNode, letters: ExpressionFoldLetters }
 		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
-		| { op: 'unionOver' | 'intersectOver', list: string, of: ExpressionNode }
+		| { op: 'unionOver' | 'intersectOver', list: ExpressionListSource, of: ExpressionNode }
 
 export type ExpressionComparisonOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'
 
@@ -236,7 +251,7 @@ export type ExpressionPredicate
 		/** 集合是空的（D466）。 */
 		| { op: 'isEmpty', args: readonly [ExpressionNode] }
 		/** list 的每一筆都（`forall`）或至少一筆（`exists`）讓 `holds` 成立（D467 (3)）；空的 list 時 `forall` 成立、`exists` 不成立。 */
-		| { op: 'forall' | 'exists', list: string, holds: ExpressionPredicate }
+		| { op: 'forall' | 'exists', list: ExpressionListSource, holds: ExpressionPredicate }
 		| { predicate: string, run?: ExpressionRun }
 
 export interface ExpressionFormula {
@@ -325,16 +340,16 @@ export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosti
 }
 
 /** 沒有值的來源（D498 (1)）：沒有給的名詞、list 的欄位，或自己寫了 `{ absent: true }` 的公式；`follow` 是 `record` 裡面的哪一個欄位（D498 (3)）。 */
-export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: string, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] }
+export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: ExpressionListSource, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] }
 
 /**
  * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601
  * 的字串，text 用字串，set 用 enum 值的陣列，list 用物件陣列。`optional` 的名詞沒有值時寫 `null`（省略是漏寫），`optional` 的欄位沒有值時
- * 省略（寫 `null` 是值不合型別）。`record` 是物件，裡面的欄位和 list 的一筆同一種寫法。
+ * 省略（寫 `null` 是值不合型別）。`record` 是物件，裡面的欄位和 list 的一筆同一種寫法；裡面的清單是物件陣列。
  */
 export type ExpressionInputScalar = string | boolean | readonly string[]
 /** 一筆：`record` 的值，或 list 的一筆。 */
-export interface ExpressionInputRecord { readonly [field: string]: ExpressionInputScalar | ExpressionInputRecord }
+export interface ExpressionInputRecord { readonly [field: string]: ExpressionInputScalar | ExpressionInputRecord | readonly ExpressionInputRecord[] }
 export type ExpressionInputValue = ExpressionInputScalar | null | ExpressionInputRecord | readonly ExpressionInputRecord[]
 export type ExpressionInputs = Readonly<Record<string, ExpressionInputValue>>
 
@@ -353,6 +368,8 @@ export type ExpressionOutputValue
 		| { type: 'set', values: readonly string[] }
 		/** 一筆 `record`：沒有值的欄位不列。 */
 		| { type: 'record', fields: Readonly<Record<string, ExpressionOutputValue>> }
+		/** `record` 裡面的清單：每一筆照輸入的順序。 */
+		| { type: 'list', items: readonly { type: 'record', fields: Readonly<Record<string, ExpressionOutputValue>> }[] }
 		/** `optional` 的公式沒有值。 */
 		| { type: 'absent' }
 

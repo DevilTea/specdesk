@@ -9,7 +9,7 @@ import { closureOf, compileDefinitions, formulaValueType } from './expression-co
 import { storedPredicateReferences } from './expression-format'
 import { inputsBack, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
-import { fieldValueType, valuePath, type StoredNumericType, type StoredValueType } from './noun-type'
+import { fieldValueType, valuePath, type StoredNounType, type StoredNumericType } from './noun-type'
 
 /**
  * 沒涵蓋的邊界的建議的例子列（W-03g2；11 §6、§7.4〔推得：D347 第 3 點〕、設計第三版 §3.5「缺的切換點附建議的例子列」、§3.7）：每個缺的切換點、值域端點各找
@@ -73,7 +73,7 @@ function evaluates(world: ExpressionWorld, source: Source): unknown {
 	return { op: 'eq', args: [source, source] }
 }
 
-function numeric(type: StoredValueType | undefined): StoredNumericType | undefined {
+function numeric(type: StoredNounType | undefined): StoredNumericType | undefined {
 	return type && (type.type === 'integer' || type.type === 'decimal' || type.type === 'money') ? type : undefined
 }
 
@@ -116,8 +116,8 @@ function tableSources(world: ExpressionWorld, ruleId: string): ReadonlyMap<strin
 	return sources
 }
 
-/** 名詞（不是 list）、公式，或它們的 `record` 裡面一個欄位的型別。 */
-function valueTypeOf(world: ExpressionWorld, source: Source): StoredValueType | undefined {
+/** 名詞（不是 list）、公式，或它們的 `record` 裡面一個欄位（可以是裡面的清單，D508）的型別。 */
+function valueTypeOf(world: ExpressionWorld, source: Source): StoredNounType | undefined {
 	const formula = 'formula' in source ? world.definition(source.formula)?.element.formula : undefined
 	const type = 'noun' in source ? world.noun(source.noun)?.type : formula && formulaValueType(world, formula)
 	if ('predicate' in source || !type || type.type === 'list') return undefined

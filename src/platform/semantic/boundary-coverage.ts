@@ -181,8 +181,8 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 }
 
 /** 一個型別宣告的端點：自己的，和 `record` 裡面每個欄位的。`stored` 是存放的型別（沿用名詞的欄位還是 `{ noun }`），`path` 是它的位置。 */
-function typeEnds(kind: DomainEnd['kind'], target: string, type: StoredValueType | undefined, stored: unknown, path: string): readonly DomainEnd[] {
-	const own = (at: StoredValueType | undefined, where: string, follow: readonly StoredField[]): readonly DomainEnd[] => {
+function typeEnds(kind: DomainEnd['kind'], target: string, type: StoredNounType | undefined, stored: unknown, path: string): readonly DomainEnd[] {
+	const own = (at: StoredNounType | undefined, where: string, follow: readonly StoredField[]): readonly DomainEnd[] => {
 		const base = { kind, target, ...(follow.length === 0 ? {} : { follow: follow.map(field => field.id) }) }
 		const found: DomainEnd[] = []
 		for (const bound of ['min', 'max'] as const) {
@@ -207,7 +207,7 @@ function typeEnds(kind: DomainEnd['kind'], target: string, type: StoredValueType
 	return [...own(type, path, []), ...recordLeaves(type).flatMap(leaf => own(leaf.type, place(leaf.follow), leaf.follow))]
 }
 
-function numericBound(type: StoredValueType | undefined, bound: 'min' | 'max'): string | undefined {
+function numericBound(type: StoredNounType | undefined, bound: 'min' | 'max'): string | undefined {
 	if (!type || (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money')) return undefined
 	const value = type[bound]
 	return isDecimalString(value) ? canonical(value) : undefined

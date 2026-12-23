@@ -9,8 +9,9 @@ import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
+import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
-import { notLowered } from './records'
+import { listName, notLowered } from './records'
 import { digitCount, isLine, NUMBER } from './shape'
 import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -195,14 +196,35 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 	return problems.length ? problems : inputs
 }
 
-/** 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面。 */
-function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath): readonly ExpressionDiagnostic[] {
+/**
+ * 第二組輸入裡，`list` 的這一筆所在的裡面的清單是不是被 `followUp` 拿掉了：設的只有問有沒有給的代號（lowering.ts），內容還在，但是不算這組輸入的一部分。
+ * `record` 名詞裡的清單看同名的代號；list 的每一筆裡面的清單接成一份，要照 `places` 找到是哪一筆的。
+ */
+function removedFrom(inputs: Inputs, places: ReadonlyMap<string, readonly SourcePath[]> | undefined): (list: string, index: number) => boolean {
+	const absent = (value: Value | readonly Item[] | undefined): boolean => value !== undefined && !Array.isArray(value) && (value as Value).kind === 'absent'
+	const gone = [...inputs].filter(([name, value]) => name.endsWith(LIST) && absent(value))
+		.map(([name]) => name.slice(0, -LIST.length))
+	return (list, index) => {
+		if (gone.some(name => list === name || list.startsWith(`${name}.`)))
+			return true
+		const [noun, row, ...rest] = places?.get(list)?.[index] ?? []
+		const items = inputs.get(noun as string)
+		if (typeof row !== 'number' || !Array.isArray(items))
+			return false
+		const field = rest.slice(0, rest.findIndex(key => typeof key === 'number'))
+		return absent((items as readonly Item[])[row]!.values[`${field.join('.')}${LIST}`])
+	}
+}
+
+/** 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面，`removed` 是不算的那些筆。 */
+function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath, removed?: (list: string, index: number) => boolean): readonly ExpressionDiagnostic[] {
 	const lists = new Map<string, readonly Readonly<Record<string, Value>>[]>()
 	for (const [name, value] of inputs) {
 		if (Array.isArray(value))
 			lists.set(name, (value as readonly Item[]).map(item => item.values))
 	}
 	return integrityIssues(compiled.definition, lists, value => value.kind === 'absent' ? undefined : valueKey(value))
+		.filter(issue => !removed?.(issue.list, issue.index))
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
@@ -360,7 +382,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			return evaluateNode(node[branch], [...path, branch], state, item)
 		}
 		case 'sum': {
-			const values = eachItem(state.inputs.get(node.list) as readonly Item[], entry => node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry)
+			const values = eachItem(state.inputs.get(listName(node.list)) as readonly Item[], entry => node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry)
 				? undefined
 				: number(operand(node.of, [...path, 'of'], state, entry)))
 			let total: Extract<Value, { kind: 'number' }> | undefined
@@ -389,13 +411,13 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			if ('arg' in node)
 				return { kind: 'number', value: { n: BigInt(members(operand(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
 			const where = node.where
-			const items = state.inputs.get(node.list) as readonly Item[]
+			const items = state.inputs.get(listName(node.list)) as readonly Item[]
 			const matched = where ? eachItem(items, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : items
 			return { kind: 'number', value: { n: BigInt(matched.filter(Boolean).length), scale: 0 } }
 		}
 		case 'unionOver':
 		case 'intersectOver': {
-			const sets = eachItem(state.inputs.get(node.list) as readonly Item[], entry => members(operand(node.of, [...path, 'of'], state, entry)))
+			const sets = eachItem(state.inputs.get(listName(node.list)) as readonly Item[], entry => members(operand(node.of, [...path, 'of'], state, entry)))
 			// 空的 list：聯集是空集合，交集是集合可以放的全部值（D466；和 `forall` 一樣，沒有一筆排除任何值）。
 			let values: ReadonlySet<string> = node.op === 'unionOver' ? new Set() : new Set(state.compiled.universes.get(JSON.stringify(path)))
 			for (const set of sets)
@@ -498,7 +520,7 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 		case 'forall':
 		case 'exists': {
 			// 每一筆都求（D487 (2) 不巢狀，所以 `item` 一定是 undefined）；空的 list 時 `forall` 成立、`exists` 不成立。
-			const results = eachItem(state.inputs.get(predicate.list) as readonly Item[], entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
+			const results = eachItem(state.inputs.get(listName(predicate.list)) as readonly Item[], entry => evaluatePredicate(predicate.holds, [...path, 'holds'], state, entry))
 			return predicate.op === 'forall' ? results.every(Boolean) : results.some(Boolean)
 		}
 		default: {
@@ -627,6 +649,14 @@ function output(value: Value, type: ExpressionScalarType): ExpressionOutputValue
 	}
 }
 
+/** 已經檢查過的一個輸入值寫成結果的格式。 */
+export function shownOutput(type: ExpressionScalarType, raw: unknown): ExpressionOutputValue {
+	// 樣式在讀輸入時比過了，不再比一次。
+	return type.type === 'text'
+		? { type: 'text', value: raw as string }
+		: output(scalarInput(raw, type, [], Number.POSITIVE_INFINITY, { left: 0 }) as Value, type)
+}
+
 function item<T>(run: () => T): ExpressionItemResult<T> {
 	try {
 		return { status: 'value', value: run() }
@@ -742,8 +772,10 @@ function shownInput(value: Value | readonly Item[], type: ExpressionValueType, d
 /**
  * 對一組來源輸入求一個性質（D361）：先求前提，再照 `followUp` 算出第二組輸入（沒列的名詞照抄），最後求 `holds`；
  * `run: "followUp"` 的引用在第二組輸入上另外求值。第二組輸入超出名詞的範圍時是 `discarded`。輸入要寫性質用到的名詞。
+ *
+ * `places` 是展開的輸入裡，接成一份的清單的每一筆在作者寫的輸入的位置（record-map.ts）。
  */
-export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
+export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, places?: ReadonlyMap<string, readonly SourcePath[]>): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
@@ -802,7 +834,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		}
 		second = next
 		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。
-		const broken = integrityProblems(compiled, next, [...path, 'followUp'])
+		const broken = integrityProblems(compiled, next, [...path, 'followUp'], removedFrom(next, places))
 		if (broken.length)
 			return { success: true, outcome: 'discarded', diagnostic: broken[0]! }
 		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), predicates: new Map(), work: 0 } }

@@ -8,7 +8,7 @@ import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, E
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
 import { followSteps, listType } from './lists'
 import { matchesPattern, spend } from './pattern'
-import { notLowered } from './records'
+import { listName, notLowered } from './records'
 import { compareText, foldText, textLength } from './text'
 import { isNumericType, numericBound, numericLiteral } from './time'
 
@@ -436,9 +436,9 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 			}
 			case 'sum': {
-				const of = operand(node.of, node.list) as Analyzed<NumberRange>
-				const where = node.where ? analyzePredicate(node.where, node.list) : undefined
-				const count = listType(definition, node.list)!.maxItems
+				const of = operand(node.of, listName(node.list)) as Analyzed<NumberRange>
+				const where = node.where ? analyzePredicate(node.where, listName(node.list)) : undefined
+				const count = listType(definition, listName(node.list))!.maxItems
 				// 每一筆貢獻的是它的值或 0（被 `where` 篩掉、或沒有這一筆）；沒有筆數上限時，會變動的那一邊沒有界。
 				const side = (end: End, direction: -1 | 1): End => {
 					if (sign(end) !== direction || count === 0)
@@ -470,15 +470,15 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 					return { range: { kind: 'number', lower: ZERO, upper: { n: BigInt(range.values.length), scale: 0 } }, mayFail }
 				}
 				// list 的筆數最多是 `maxItems`，沒有上限時沒有界。
-				const where = node.where ? analyzePredicate(node.where, node.list) : undefined
-				const count = listType(definition, node.list)!.maxItems
+				const where = node.where ? analyzePredicate(node.where, listName(node.list)) : undefined
+				const count = listType(definition, listName(node.list))!.maxItems
 				return { range: { kind: 'number', lower: ZERO, ...(count === undefined ? {} : { upper: { n: BigInt(count), scale: 0 } }) }, mayFail: where?.mayFail ?? false }
 			}
 			case 'unionOver':
 			case 'intersectOver': {
 				// 聯集只會是每一筆的集合裡的值。交集在空的 list 時是型別上可以放的全部值，可能比每一筆的值域大（例如 `if` 的條件一定成立）。
-				const { range, mayFail } = operand(node.of, node.list) as Analyzed<SetRange>
-				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, node.list) }, mayFail }
+				const { range, mayFail } = operand(node.of, listName(node.list)) as Analyzed<SetRange>
+				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, listName(node.list)) }, mayFail }
 			}
 		}
 	}
@@ -538,8 +538,8 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'forall':
 			case 'exists': {
 				// 空的 list 時 `forall` 成立、`exists` 不成立；有筆數時看每一筆的 `holds`。
-				const { range, mayFail } = analyzePredicate(predicate.holds, predicate.list)
-				const empty = listType(definition, predicate.list)!.maxItems === 0
+				const { range, mayFail } = analyzePredicate(predicate.holds, listName(predicate.list))
+				const empty = listType(definition, listName(predicate.list))!.maxItems === 0
 				return {
 					range: predicate.op === 'forall'
 						? { kind: 'boolean', mayBeTrue: true, mayBeFalse: !empty && range.mayBeFalse }
