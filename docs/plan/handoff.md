@@ -569,7 +569,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 | 分支 | 內容 | 狀態 | 下一步第一件事 |
 | --- | --- | --- | --- |
-| `feat/data-shapes` | 組 1c-1：`record`（D498 (3)） | 做完，等 review 和 merge；兩題影響格式的問題已由 owner 決定（D504） | 接 1c-2 |
+| `feat/data-shapes` | 組 1c-1：`record`（D498 (3)） | 做完，獨立 review 的發現已處理，等 merge（PR #308）；兩題影響格式的問題已由 owner 決定（D504） | 接 1c-2 |
 | `docs/state-model-ownership` | 狀態模型照 D503 改（名詞加 `per`），附試做的程式和獨立驗算 | 文字改完，prototype 還有錯，隨機對照只跑了 200 份（目標 2,000 份以上），7 份不同還沒修；**不能當定稿** | 讀分支上 `docs/rfc/research/state-model.md` 開頭的「進行中」和 `docs/research/2026-12-23-state-model-spike/README.md` 的接續步驟；先修「先少放資料」沒查被省略的資料會不會不合型別（31 條主張裡 21 條的成立靠它） |
 
 建議的順序：`feat/data-shapes` merge 之後，照 phase-1「補格式」：0a-3、0b、1c-2、1c-3、1d、組 2、3、5、6、7，再做建模擴充第 8 步。狀態模型可以同時做，它只改文件。
