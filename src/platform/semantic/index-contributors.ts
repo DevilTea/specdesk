@@ -19,7 +19,7 @@ import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, r
 import { expressionReferences, inlineTypeElements, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { borrowedIdentityIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
+import { borrowedIdentityIssues, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -788,6 +788,7 @@ function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): read
 	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
 	for (const { path, message } of borrowedIdentityIssues(resource.data.type, type, '/type')) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message, ...at })
 	for (const { path, message } of onlyIfIssues(resource.data.type, noun => world.noun(noun)?.type, '/type')) found.push({ level, code: NOUN_ONLY_IF, path, message, ...at })
+	for (const { path, message } of loosenIssues(resource.data.type, id => world.noun(id) && { key: world.keyOf(id) ?? id, type: world.noun(id)!.type })) found.push({ level, code: NOUN_LOOSEN, path, message, ...at })
 	return found
 }
 
@@ -865,7 +866,9 @@ function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
 	const node = nodes.find(item => item.kind === 'noun') ?? nodes[0]
 	if (!node) return undefined
 	const resource = node.kind === 'noun' ? index.resources.find(item => item.kind === 'noun' && item.id === id && item.file === node.file) : undefined
-	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type: resource.data.type } : {}) }
+	// 由另一個名詞放寬而來的型別（`loosen`）要看實際的型別才知道是不是清單。
+	const type = resource && isRecord(resource.data.type) && Object.hasOwn(resource.data.type, 'noun') ? indexWorld(index).noun(id)?.type ?? resource.data.type : resource?.data.type
+	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type } : {}) }
 }
 
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */

@@ -108,6 +108,8 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ title: '沒有退費', source: 'requirement', values: { receipt: { deposit: '100' } }, expect: { signs: false } },
 		{ title: '有退費', source: 'requirement', values: { receipt: { deposit: '600', refund: { amount: '600' } } }, expect: { signs: true } },
 	] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:written', data: { key: 'writtenReceipt', title: '填寫的收據', definition: '還沒檢查的收據。', type: { noun: 'tmp:receipt', loosen: ['deposit', 'refund.voucher'] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:envelope', data: { key: 'envelope', title: '信封', definition: '裝收據。', type: { type: 'record', fields: [{ key: 'inside', type: { noun: 'receipt', loosen: ['deposit'] } }] } } },
 	rule('tmp:receiptShape', feature, '收據一定有押金，折抵金額可以沒有。', { anchors: [{ nounId: 'receipt', kind: 'shape', fields: ['deposit', 'refund.voucher'] }] }),
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
 ]
@@ -974,6 +976,16 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const reading = await openNode(page, ids.receiptRule!, 'fees')
 			await reading.locator('[data-spec-reading-rule-example]').first().waitFor({ timeout: 15_000 })
 			await reading.locator('[data-spec-mode="author"]').click()
+
+			// 放寬自另一個名詞的型別（11 §2「`loosen`」）：原本的名詞、放寬的欄位；欄位的型別放寬時寫在欄位旁。
+			const written = await openNode(page, ids.written!, 'fees')
+			const from = written.locator('[data-spec-noun-loosened-from]')
+			await from.waitFor({ timeout: 15_000 })
+			expect((await from.innerText()).trim()).toBe('收據')
+			expect((await written.locator('[data-spec-noun-loosened-fields] code').innerText()).trim()).toBe('deposit, refund.voucher')
+			const envelope = await openNode(page, ids.envelope!, 'fees')
+			await envelope.locator('[data-spec-noun-field-loosen]').waitFor({ timeout: 15_000 })
+			expect((await envelope.locator('[data-spec-noun-field-loosen]').innerText()).trim()).toBe('loosened here: deposit')
 
 			// 錨在名詞的形狀上的 Rule（11 §7.3）：名詞和欄位；追溯矩陣的依據、目標，和依據只有形狀的條數。
 			const shape = await openNode(page, ids.receiptShape!, 'fees')

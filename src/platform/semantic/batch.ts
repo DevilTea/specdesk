@@ -30,7 +30,7 @@ import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { OPERATION_RESOURCE_KIND, operationFromKeyView, operationOutcomes, outcomeKeyMatch } from './operation'
 import { tableDecidesOutcome } from './operation-table'
 import { operationUnderTest, whenRefs } from './operation-under-test'
-import { fieldKeysOf, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveOnlyIfValues, typeReferences, validateNounType } from './noun-type'
+import { fieldKeysOf, mapLoosen, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveLoosenField, resolveOnlyIfValues, typeReferences, validateNounType } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
@@ -499,6 +499,8 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	}
 	const setOf = (value: unknown, path: string): unknown => {
 		if (!isRecord(value)) return value
+		// 整個型別由另一個名詞放寬而來（`{ noun, loosen }`）。
+		if (Object.hasOwn(value, 'noun')) return fieldNoun(value, path)
 		if ((value.type === 'list' || value.type === 'record') && Array.isArray(value.fields)) {
 			return { ...value, fields: value.fields.map((field, at) => {
 				if (!isRecord(field) || !isRecord(field.type)) return field
@@ -724,6 +726,8 @@ class Batch {
 	 * 讓內容檢查照常做，整批套用之後才解析（{@link resolveDefinedBy}）。以名詞的 ID 為 key，每次改寫名詞時重記。
 	 */
 	private readonly pendingDefinedBy = new Map<string, Readonly<{ placeholder: string; input: unknown; path: string }>>()
+	/** 名詞的 `loosen` 用 `key` 的路徑寫的欄位（暫時 ID → 寫的路徑和位置，{@link resolveLoosen}）；每次改寫名詞時重記。 */
+	private readonly pendingLoosen = new Map<string, ReadonlyMap<string, Readonly<{ name: string; path: string }>>>()
 	/** 名詞的 `onlyIf` 用傳輸值寫的值（暫時 ID → 寫的值，{@link resolveNounConditions}）；每次改寫名詞時重記。 */
 	private readonly pendingConditions = new Map<string, Readonly<{ written: ReadonlyMap<string, string>; path: string }>>()
 	/** `onlyIf` 用 `key` 寫的欄位（配發的 ID → 寫的 `key`）：診斷的位置換回作者寫的（{@link writtenPath}）。 */
@@ -1300,6 +1304,7 @@ class Batch {
 	private nounKeyViews(index: number, id: string, input: Data, working: Working | undefined): Data {
 		this.pendingDefinedBy.delete(id)
 		this.pendingConditions.delete(id)
+		this.pendingLoosen.delete(id)
 		if (!isRecord(input)) return input
 		let result: Data = input
 		if (Object.hasOwn(input, 'type')) {
@@ -1319,7 +1324,16 @@ class Batch {
 				if (source.includes(`{${JSON.stringify(field)}:`)) this.onlyIfKeys.delete(field)
 				else this.onlyIfKeys.set(field, key)
 			}
-			result = { ...result, type }
+			// `loosen` 用 `key` 的路徑寫的欄位先換成暫時 ID，整批套用之後在沿用的名詞裡解析（{@link resolveLoosen}）。
+			const loosen = new Map<string, Readonly<{ name: string; path: string }>>()
+			const placed = mapLoosen(type, (item, _target, at) => {
+				if (typeof item !== 'string') return item
+				const placeholder = this.generateId()
+				loosen.set(placeholder, { name: item, path: `/operations/${index}/data${at}` })
+				return [placeholder]
+			})
+			if (loosen.size > 0) this.pendingLoosen.set(id, loosen)
+			result = { ...result, type: placed }
 		}
 		const definedBy = input[DEFINED_BY_FIELD]
 		if (isRecord(definedBy) && Object.keys(definedBy).length === 1 && definedByHasNames(definedBy)) {
@@ -1348,6 +1362,31 @@ class Batch {
 			working.data = { ...working.data, type: type as JsonObject }
 		}
 		if (issues.length > 0) throw invalidNode('A noun type\'s onlyIf names a value that its enum noun does not have; nothing was written.', issues)
+	}
+
+	/** 名詞的 `loosen` 用 `key` 的路徑寫的欄位（{@link nounKeyViews}）照整批套用之後沿用的名詞換成 ID；換不到、或同一個欄位寫了兩次時整批拒絕。 */
+	private async resolveLoosen(): Promise<void> {
+		if (this.pendingLoosen.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const storedType = (id: string) => world.noun(id)?.data.type
+		const issues: Diagnostic[] = []
+		for (const [id, entries] of this.pendingLoosen) {
+			const working = this.resources.get(id)
+			if (!working) continue
+			const seen = new Set<string>()
+			const type = mapLoosen(working.data.type, (item, target, at) => {
+				const entry = Array.isArray(item) ? entries.get(String(item[0])) : undefined
+				const noun = typeof target === 'string' ? world.noun(target) : undefined
+				const found = entry ? resolveLoosenField(target, entry.name, storedType) : item as readonly string[]
+				if (entry && !found) issues.push({ code: 'semantic.ref_key_unresolved', path: entry.path, message: missingFieldText(world.keyOf(String(target)) ?? String(target), noun?.type, JSON.stringify(entry.name)) })
+				const key = `${at.slice(0, at.lastIndexOf('/'))}\u0000${(found ?? []).join('.')}`
+				if (found && seen.has(key)) issues.push({ code: 'semantic.invalid_value', path: entry?.path ?? at, message: `loosen lists the same field twice (${entry?.name ?? found.join('.')}).` })
+				seen.add(key)
+				return found ?? item
+			})
+			working.data = { ...working.data, type: type as JsonObject }
+		}
+		if (issues.length > 0) throw invalidNode('A noun\'s loosen names a field that does not resolve; nothing was written.', issues)
 	}
 
 	/**
@@ -1593,6 +1632,7 @@ class Batch {
 	 */
 	async resolveExpressions(): Promise<void> {
 		await this.resolveNounConditions()
+		await this.resolveLoosen()
 		await this.resolveAnchorOutcomes()
 		await this.resolveAnchorFields()
 		await this.resolveRuleContent()

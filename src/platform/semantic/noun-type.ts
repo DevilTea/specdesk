@@ -153,6 +153,9 @@ const PLACEHOLDER_REFS: RefConversion = Object.freeze({ identity: () => undefine
 /** `onlyIf` 看的欄位不是 enum，或值不是它沿用的 enum 名詞的值（B 級，D472、D509）。 */
 export const NOUN_ONLY_IF = 'noun.only_if'
 
+/** `loosen` 指到的欄位不存在，或是識別欄位（B 級，D472）。 */
+export const NOUN_LOOSEN = 'noun.loosen'
+
 /** 寫入時拒絕的診斷碼（設計第三版 §3.9 的 `semantic.noun_type_invalid`）。 */
 export const NOUN_TYPE_INVALID = 'semantic.noun_type_invalid'
 /** list 的 `identity` 指到的欄位不是 text、integer、enum（B 級，D472）。 */
@@ -249,8 +252,9 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 	}
 	const fieldType = (type: unknown, at: string, inList: boolean, depth: number): void => {
 		if (isRecord(type) && Object.hasOwn(type, 'noun')) {
-			for (const key of Object.keys(type)) if (key !== 'noun' && key !== 'optional' && key !== 'onlyIf') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: 'A field that takes the type of a noun is { noun: <noun ID> }, with optional: true when the field may be left out, or onlyIf when another field decides (11 §2, D485, D498, D509).' })
+			for (const key of Object.keys(type)) if (key !== 'noun' && key !== 'optional' && key !== 'onlyIf' && key !== 'loosen') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: 'A field that takes the type of a noun is { noun: <noun ID> }, with optional: true when the field may be left out, or onlyIf when another field decides (11 §2, D485, D498, D509).' })
 			optionalFlag(type, at, issues, true)
+			if (Object.hasOwn(type, 'loosen')) loosenShape(type.loosen, jsonPointer(at, 'loosen'), issues)
 			if (!isUuidV7(type.noun)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of the noun whose type the field takes (11 §2, D324, D498, D508).' })
 		}
 		else if (isRecord(type) && type.type === 'record') recordType(type, at, inList, depth + 1, true)
@@ -260,6 +264,14 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 			else issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'type'), message: 'A ref is the type of a field inside an item of a list noun, not of a field of a record noun or formula (11 §2, D467, D498).' })
 		}
 		else scalar(type, at, issues, claim, emptyEnums, true)
+	}
+	// 名詞自己的型別由另一個名詞放寬而來（11 §2「`loosen`」）：實際的型別要讀那個名詞才知道（{@link resolveNounTypes}），這裡只看寫法。
+	if (Object.hasOwn(value, 'noun')) {
+		for (const key of Object.keys(value)) if (key !== 'noun' && key !== 'loosen') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: `${key} does not go with noun: a noun whose type is a looser form of another noun's is { noun: <noun ID>, loosen: [<field path>, …] } (11 §2).` })
+		if (!isUuidV7(value.noun)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of the noun whose type is loosened (11 §2, D324).' })
+		if (Object.hasOwn(value, 'loosen')) loosenShape(value.loosen, jsonPointer(path, 'loosen'), issues)
+		else issues.push({ code: NOUN_TYPE_INVALID, path, message: 'A noun does not take the whole type of another noun: use that noun itself, or write loosen with the fields that may be left out here (11 §2).' })
+		return issues
 	}
 	if (value.type === 'list') {
 		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list noun always has a value, an empty list when there is nothing; optional goes on a scalar or record noun, or on a field (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
@@ -312,6 +324,24 @@ function optionalFlag(value: Readonly<Record<string, unknown>>, path: string, is
 	if (!Object.hasOwn(value, 'onlyIf')) return
 	if (!field) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'onlyIf'), message: 'onlyIf goes on the type of a field of a list or a record, and looks at another field of the same item or record; a noun or a formula has no other field to look at (11 §2, D509).' })
 	else if (Object.hasOwn(value, 'optional')) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'onlyIf'), message: 'Write optional or onlyIf, not both: onlyIf already says when the field is given (required) and when it is not (11 §2, D509).' })
+}
+
+/** `loosen` 的寫法：至少一條欄位 ID 的路徑，不重複。欄位在不在要讀沿用的名詞才知道（B 級，{@link loosenIssues}）。 */
+function loosenShape(value: unknown, path: string, issues: Diagnostic[]): void {
+	if (!Array.isArray(value) || value.length === 0) {
+		issues.push({ code: NOUN_TYPE_INVALID, path, message: 'loosen lists the fields that may be left out here, as paths from the noun down, such as ["infeasible.why"]; at least one (11 §2).' })
+		return
+	}
+	const seen = new Set<string>()
+	for (const [index, item] of value.entries()) {
+		if (!Array.isArray(item) || item.length === 0 || !item.every(isUuidV7)) {
+			issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, index), message: 'A field of loosen is stored as the IDs of the fields from the noun down (D323); write_semantic_nodes takes keys joined with dots, such as "infeasible.why", in the type of a noun (11 §2).' })
+			continue
+		}
+		const key = item.join('.')
+		if (seen.has(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, index), message: 'loosen names each field once (11 §2).' })
+		seen.add(key)
+	}
 }
 
 const isOnlyIfShape = (value: unknown): value is StoredOnlyIf => isRecord(value) && Object.keys(value).length === 1 && Object.values(value).every(values => Array.isArray(values) && values.length > 0 && values.every(item => typeof item === 'string'))
@@ -482,6 +512,8 @@ function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: 
 export function storedTypePath(type: StoredNounType, path: string, rest: readonly (string | number)[]): string {
 	let pointer = path
 	let current: unknown = type
+	// 整個型別由另一個名詞放寬而來：裡面的部分在那個名詞裡。
+	if (isRecord(type) && Object.hasOwn(type, 'noun')) return jsonPointer(pointer, 'noun')
 	for (let index = 0; index < rest.length; index++) {
 		const segment = rest[index]!
 		if (segment === 'fields' && isRecord(current) && (current.type === 'list' || current.type === 'record') && index + 1 < rest.length) {
@@ -837,11 +869,60 @@ export function resolveOnlyIfValues(type: unknown, noun: (id: string) => unknown
 	}) }
 }
 
+/** 型別裡每個 `loosen` 的每一項換成 `mapped` 的結果（`target` 是它放寬的名詞，`at` 是那一項的位置）；沒有 `loosen` 時回傳同一個物件。 */
+export function mapLoosen(type: unknown, mapped: (item: unknown, target: unknown, at: string) => unknown, path = '/type'): unknown {
+	if (!isRecord(type)) return type
+	if (Object.hasOwn(type, 'noun')) return Array.isArray(type.loosen) ? { ...type, loosen: type.loosen.map((item: unknown, index) => mapped(item, type.noun, jsonPointer(jsonPointer(path, 'loosen'), index))) } : type
+	if ((type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return type
+	const fields = type.fields as readonly unknown[]
+	const converted = fields.map((field, index) => {
+		if (!isRecord(field)) return field
+		const inside = mapLoosen(field.type, mapped, jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type'))
+		return inside === field.type ? field : { ...field, type: inside }
+	})
+	return converted.every((field, index) => field === fields[index]) ? type : { ...type, fields: converted }
+}
+
+/** 型別裡有沒有 `loosen`。 */
+export function hasLoosen(type: unknown): boolean {
+	let found = false
+	mapLoosen(type, (item) => {
+		found = true
+		return item
+	})
+	return found
+}
+
+/**
+ * 沿著名詞 `target` 存放的型別走一條路徑（沿用的名詞由 `noun` 查存放的型別），每一段寫欄位 ID 或 `key`；走不到時是 undefined。讀取和寫入都用這個走法：
+ * 沿用的名詞有 B 級的問題、換不成實際的型別時，讀出來的照樣寫得回去。
+ */
+function walkStoredFields(target: unknown, path: readonly unknown[], noun: (id: string) => unknown): readonly Readonly<{ id: string; key: string }>[] | undefined {
+	const found: { id: string; key: string }[] = []
+	let here = typeof target === 'string' ? noun(target) : undefined
+	for (const step of path) {
+		// 沿用的名詞自己又沿用別的名詞；指成循環時走到上限就停。
+		for (let hops = 0; isRecord(here) && typeof here.noun === 'string' && hops < MAX_RESOLVED_FIELDS; hops++) here = noun(here.noun)
+		const field: unknown = isRecord(here) && Array.isArray(here.fields) ? here.fields.find(item => isRecord(item) && (item.id === step || (typeof item.key === 'string' && typeof step === 'string' && asciiLower(item.key) === asciiLower(step)))) : undefined
+		if (!isRecord(field) || typeof field.key !== 'string' || typeof field.id !== 'string') return undefined
+		found.push({ id: field.id, key: field.key })
+		here = field.type
+	}
+	return found
+}
+
+/** `loosen` 的一項（`"infeasible.why"`，每一段是 `key` 或 ID）換成欄位 ID 的路徑；`noun` 給名詞存放的型別。 */
+export function resolveLoosenField(target: unknown, written: string, noun: (id: string) => unknown): readonly string[] | undefined {
+	return walkStoredFields(target, written.split('.'), noun)?.map(field => field.id)
+}
+
 /** 存放的型別換成 MCP 的 key 檢視：元素帶 `id`，`unit` 寫正規字串（不含幣別，11 §2〔推得：D359、D367〕），`onlyIf` 寫欄位的 `key` 和傳輸值（D509）；`noun` 給沿用的 enum 名詞的型別，查不到的值寫 ID。 */
 export function nounTypeKeyView(type: unknown, noun: (id: string) => unknown = () => undefined): JsonValue {
 	if (!isRecord(type)) return type as JsonValue
 	const copy: JsonObject = { ...(type as JsonObject) }
 	if (isRecord(type.unit)) copy.unit = formatExpressionUnit(type.unit as ExpressionUnit)
+	// `loosen` 寫欄位 `key` 的路徑；找不到的欄位照存的寫 ID。
+	if (Object.hasOwn(type, 'noun')) return mapLoosen(copy, (item, target) => Array.isArray(item) ? walkStoredFields(target, item, noun)?.map(field => field.key).join('.') ?? item : item) as JsonValue
 	if ((type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return copy
 	const fields = type.fields as readonly unknown[]
 	copy.fields = fields.map((field) => {
@@ -1137,11 +1218,10 @@ export function refReferences(type: unknown, path = '/type'): readonly Readonly<
 		: refReferences(field.type, field.path))
 }
 
-/** 沿用別的名詞的型別的欄位（`{ noun }`，D498 (3)）指到的名詞，和它在存放形式裡的位置。 */
+/** 沿用別的名詞的型別的欄位（`{ noun }`，D498 (3)）、或整個型別由它放寬而來（`{ noun, loosen }`）時指到的名詞，和它在存放形式裡的位置。 */
 export function nounFieldReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string }>[] {
-	return typeFields(type, path).flatMap(field => isRecord(field.type) && Object.hasOwn(field.type, 'noun')
-		? isUuidV7(field.type.noun) ? [{ path: jsonPointer(field.path, 'noun'), target: field.type.noun }] : []
-		: nounFieldReferences(field.type, field.path))
+	if (isRecord(type) && Object.hasOwn(type, 'noun')) return isUuidV7(type.noun) ? [{ path: jsonPointer(path, 'noun'), target: type.noun }] : []
+	return typeFields(type, path).flatMap(field => nounFieldReferences(field.type, field.path))
 }
 
 /** 型別指到的全部名詞：集合的 `of`、ref 的 `list`、欄位的 `{ noun }`。 */
@@ -1172,8 +1252,9 @@ export function resolveNounTypes(types: ReadonlyMap<string, unknown>): ReadonlyM
 	}
 	const resolve = (type: Readonly<Record<string, unknown>>): Resolved | undefined => {
 		if (Object.hasOwn(type, 'noun')) {
-			const target = nounType(type.noun as string)
-			if (!target) return undefined
+			const borrowed = nounType(type.noun as string)
+			if (!borrowed) return undefined
+			const target = Array.isArray(type.loosen) ? { ...borrowed, type: loosened(borrowed.type, type.loosen as readonly (readonly string[])[]) } : borrowed
 			if (type.onlyIf) return { ...target, type: { ...requiredType(target.type), onlyIf: type.onlyIf } as StoredFieldType }
 			return type.optional ? { ...target, type: { ...target.type, optional: true } as StoredFieldType } : target
 		}
@@ -1199,6 +1280,45 @@ export function resolveNounTypes(types: ReadonlyMap<string, unknown>): ReadonlyM
 		if (found) result.set(id, found)
 	}
 	return result
+}
+
+/** 只看值本身的限制（樣式、範圍、長度、筆數）：放寬的欄位都不檢查。 */
+const LIMITS: ReadonlySet<string> = new Set(['min', 'max', 'pattern', 'maxLength', 'maxItems', 'onlyIf'])
+
+/**
+ * 把 `paths` 的欄位放寬（`loosen`，11 §2）：可以不給，也不檢查樣式和範圍；型別的種類、`scale`、單位、enum 的值照舊。欄位的 ID 不變，所以和原本的名詞是同一種型別（D504 (1)）。指到不
+ * 存在的欄位、識別欄位的路徑不放寬（{@link loosenIssues}）。
+ */
+function loosened<Type extends StoredFieldType | StoredNounType>(type: Type, paths: readonly (readonly string[])[]): Type {
+	if (type.type !== 'list' && type.type !== 'record') return type
+	return { ...type, fields: type.fields.map((field) => {
+		const own = paths.filter(path => path[0] === field.id)
+		if (own.length === 0) return field
+		const inside = loosened(field.type, own.filter(path => path.length > 1).map(path => path.slice(1)))
+		if (!own.some(path => path.length === 1) || (type.type === 'list' && type.identity === field.id)) return { ...field, type: inside }
+		return { ...field, type: { ...Object.fromEntries(Object.entries(inside).filter(([key]) => !LIMITS.has(key))), optional: true } as StoredFieldType }
+	}) }
+}
+
+/** `loosen` 指到不存在的欄位或識別欄位（B 級，D472）：在存放形式裡的位置和說明。`noun` 給沿用的名詞實際的型別，沒有型別時那個名詞自己會報。 */
+export function loosenIssues(stored: unknown, noun: (id: string) => Readonly<{ key: string; type?: StoredNounType }> | undefined): readonly Readonly<{ path: string; message: string }>[] {
+	const found: { path: string; message: string }[] = []
+	mapLoosen(stored, (item, target, path) => {
+		const source = typeof target === 'string' ? noun(target) : undefined
+		if (!source?.type || !Array.isArray(item)) return item
+		let here: StoredFieldType | StoredNounType | undefined = source.type
+		let holder: StoredFieldType | StoredNounType | undefined
+		let field: StoredField | undefined
+		for (const step of item) {
+			holder = here
+			field = here?.type === 'list' || here?.type === 'record' ? here.fields.find(candidate => candidate.id === step) : undefined
+			here = field?.type
+		}
+		if (!field) found.push({ path, message: `loosen names ${item.join('.')}, which is not a field of the noun ${source.key}; until it is fixed nothing is loosened there (11 §2, D472).` })
+		else if (holder?.type === 'list' && holder.identity === field.id) found.push({ path, message: `loosen names ${field.key}, the identity of its list; an identity always has a value, so it is not loosened (11 §2, D467).` })
+		return item
+	})
+	return found
 }
 
 /** 直接寫的型別裡有沒有看的欄位不是 enum 的 `onlyIf`（B 級，D509）。 */

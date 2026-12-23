@@ -58,8 +58,8 @@ const MAX_LISTED_FIELDS = 30
 /** 名詞沒有這個欄位的說明（寫入時解析名稱和 validate 共用）。 */
 export function missingFieldText(noun: string, type: StoredNounType | undefined, written: string): string {
 	const paths = fieldPaths(type)
-	if (paths.length === 0) return `${written} is not a field of the noun ${noun}: ${type ? 'its type has no fields' : 'it has no valid type'}; a shape anchor names fields of a list or record noun (11 §7.3).`
-	return `${written} is not a field of the noun ${noun}; its fields are ${paths.slice(0, MAX_LISTED_FIELDS).join(', ')}${paths.length > MAX_LISTED_FIELDS ? ', …' : ''} (11 §7.3).`
+	if (paths.length === 0) return `${written} is not a field of the noun ${noun}: ${type ? 'its type has no fields' : 'it has no valid type'}; only a list or record noun has fields (11 §2).`
+	return `${written} is not a field of the noun ${noun}; its fields are ${paths.slice(0, MAX_LISTED_FIELDS).join(', ')}${paths.length > MAX_LISTED_FIELDS ? ', …' : ''} (11 §2).`
 }
 
 /** `shape` 錨點指到的欄位不存在（B 級；Rule 或名詞實際上已刪除時是 warning）。名詞本身的問題由結構性引用報。 */
