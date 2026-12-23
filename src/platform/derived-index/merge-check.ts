@@ -55,7 +55,8 @@ async function readMergeIndexes(session: GitSession, cwd: string, input: MergeCh
  * 目標分支上每次都算不出來的主張不擋不相干的 merge。影響到的主張沒有結果時記在 `open`。
  *
  * **目標分支那一邊**只在比「新造成的」時要。目標分支的同一個位置上沒有的矛盾，先把反例拿到目標分支重放（`new-contradictions.ts`，D505）：那裡也不成立就是本來就有的。重放不出來、而目標分支自己
- * 在那個位置也沒有查完（檢查沒有完成）時分不出來，不算新造成的，只擋 G2（D483 (3)）。重放還沒算完時記在 `open`。重放之後那裡成立，而目標分支上同一個位置的主張還沒有結果時，它可能有別的反例，也記在 `open`；它算過、沒有結果時當成目標分支上沒有這個矛盾，照新造成的擋。所以把算不出來的主張
+ * 對同一個主張也沒有查完（檢查沒有完成）時分不出來，不算新造成的，只擋 G2（D483 (3)）。重放還沒算完、或算過沒有結果時記在 `open`；
+ * 目標分支上那個主張自己也算過沒有結果時不等重放，照下面的當成新造成的。重放之後那裡成立，而目標分支上同一個位置的主張還沒有結果時，它可能有別的反例，也記在 `open`；它算過、沒有結果時當成目標分支上沒有這個矛盾，照新造成的擋。所以把算不出來的主張
  * 改好的變更集能 merge，改了之後還是矛盾的不會放過。
  */
 export async function checkMergeIndexes({ result, base }: MergeIndexes): Promise<MergeValidation> {
@@ -70,15 +71,21 @@ export async function checkMergeIndexes({ result, base }: MergeIndexes): Promise
 	const origins = await replayedOn(base, result, fresh, replays)
 	const [resultPath, basePath] = [stablePathIn(result), stablePathIn(base)]
 	const waiting = new Map(baseGate.open.filter(item => item.status.state !== 'unavailable').map(item => [placeOf(item, basePath), item]))
-	const unchecked = new Set(before.filter(item => item.kind === 'checkIncomplete' && item.sampling && item.node !== undefined).map(item => placeOf(item, basePath)))
-	const caused = fresh.filter((item, position) => origins[position] === 'new' || (origins[position] === 'unknown' && !unchecked.has(placeOf(item, resultPath))))
+	const incomplete = before.filter(item => item.kind === 'checkIncomplete' && item.sampling && item.node !== undefined)
+	const unsettled = (item: ValidationDiagnostic) => incomplete.some(other => sameClaim(item, other) && placeOf(other, basePath) === placeOf(item, resultPath))
+	const dead = new Set(baseGate.open.filter(item => item.status.state === 'unavailable').map(item => placeOf(item, basePath)))
+	const deadToo = (item: ValidationDiagnostic) => dead.has(placeOf(item, resultPath))
+	const caused = fresh.filter((item, position) => {
+		const origin = origins[position]
+		return origin === 'new' || (origin === 'unknown' && !unsettled(item)) || (origin === 'unavailable' && deadToo(item))
+	})
+	const awaited = new Set(fresh.flatMap((item, position) => origins[position] === 'pending' || (origins[position] === 'unavailable' && !deadToo(item)) ? [placeOf(item, resultPath)] : []))
 	const waitingFor = (item: ValidationDiagnostic) => item.sampling ? waiting.get(placeOf(item, resultPath)) : undefined
 	return {
 		diagnostics: [...found, ...vanishedNodes(base, result)],
 		contradictions: caused.filter(item => !waitingFor(item)),
 		result,
-		// 重放算過沒有結果的已經當成新造成的，不等它。
-		open: [...open, ...replays.open.filter(item => item.status.state !== 'unavailable'), ...new Set(caused.flatMap(item => waitingFor(item) ?? []))],
+		open: [...open, ...replays.open.filter(item => awaited.has(placeOf(item, resultPath))), ...new Set(caused.flatMap(item => waitingFor(item) ?? []))],
 	}
 }
 
@@ -107,6 +114,15 @@ export function newKnownContradictions(result: readonly ValidationDiagnostic[], 
 		? markPreExisting(candidates, base.filter(counted), diagnosticMatchKeyIn(indexes.result), diagnosticMatchKeyIn(indexes.base))
 		: markPreExisting(candidates, base.filter(counted), diagnosticMatchKey)
 	return candidates.filter((_, position) => !before[position])
+}
+
+/**
+ * 另一邊的「檢查沒有完成」（同一個位置）說的是不是這筆矛盾的主張：公式的範圍和求不求得出值在同一個位置，分開算。超過主張數量的上限時全部都沒有查；範圍沒有查完時只報範圍，
+ * 所以求值時才發現的超出範圍（`defined`）看到哪一種都算。
+ */
+export function sameClaim(item: ValidationDiagnostic, incomplete: ValidationDiagnostic): boolean {
+	const [claim, other] = [item.sampling?.claim, incomplete.sampling]
+	return other?.budgetExhausted === true || claim === 'defined' || other?.claim === claim
 }
 
 /** 一筆診斷或一個主張的位置，兩份索引之間比得起來的寫法。 */

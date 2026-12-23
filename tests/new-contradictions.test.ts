@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
-import { checkMergeIndexes, type MergeValidation } from '../src/platform/derived-index/merge-check'
+import { checkMergeIndexes, sameClaim, type MergeValidation } from '../src/platform/derived-index/merge-check'
 import { preExistingIn, replayedOn } from '../src/platform/derived-index/new-contradictions'
 import { validateDerivedIndex, validateWith } from '../src/platform/derived-index/validate'
 import type { JsonObject } from '../src/domain/validation'
@@ -187,6 +187,17 @@ describe('a counterexample replayed on the target branch (D505)', () => {
 		expect(await origins({ base: both.base, result: both.base })).toEqual([['effect.conflict', 'before']])
 	})
 
+	it('cannot be replayed when the reachable states of the target branch cannot be listed', async () => {
+		const states = Array.from({ length: 8 }, (_, at) => `s${at}`)
+		const step = { kind: 'fsm', id: 'step', initial: 's0', states: Object.fromEntries(states.map((state, at) => [state, { on: { go: states[(at + 1) % 8] } }])) }
+		const model = (names: readonly string[]) => keyViewOf({ subject: { title: '步驟', summary: '各走各的' }, model: { kind: 'composition', id: 'steps', defs: { step }, members: Object.fromEntries(names.map(name => [name, 'step'])), events: Object.fromEntries(names.map(name => [`go${name.toUpperCase()}`, [{ member: name, event: 'go' }]])) } } as never)
+		const at = { op: 'if', condition: { state: { lifecycleId: 'tmp:steps', member: ['a'] }, in: ['s1'] }, then: int('2'), else: int('1') }
+		const both = await sides([{ op: 'create', kind: 'lifecycle', alias: 'tmp:steps', data: model(['a', 'b', 'c']) }, ADD, effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: at })], [{ kind: 'lifecycle', alias: 'tmp:steps', data: () => model(['a']) }])
+		setCheckLimits({ lifecycleWork: 10_000, proofCases: 4096, claims: 5000 })
+		expect(await origins(both)).toEqual([['effect.conflict', 'unknown']])
+		expect((await merged(both)).contradictions).toEqual([])
+	})
+
 	it('is new when the Rule is deleted on the target branch', async () => {
 		const both = await sides([rule('tmp:r', formula('8', plus('1')))], [])
 		await softDelete(both.engine, 'rule', both.ids['tmp:r']!)
@@ -284,6 +295,97 @@ describe('what a merge blocks and what validate marks (D472, D505)', () => {
 		// 重放得出來：那裡成立的是新的，那裡也不成立的不是。
 		expect(await overLimit([rewrite('10', '5')], '10')).toEqual(['formula.result_out_of_range'])
 		expect(await overLimit([rewrite('8', '2')], '3')).toEqual([])
+	})
+
+	// 目標分支的操作有一部分求不出（表有缺口、條件讀可以不給的名詞）時，它自己的檢查是沒有完成；反例落在求得出的部分，照樣分得出新舊。
+	describe('where part of the operation has no answer on the target branch (D495 (1))', () => {
+		const TWO: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:add', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total'] }, { key: 'no', code: 'NO', title: '不行', kind: 'failure' }] } }
+		const gated = (predicate: unknown) => rule('tmp:gate', { anchors: [{ operationId: 'add', kind: 'condition', outcome: 'no', predicate: 'ok' }], expression: { predicates: { ok: { predicate } } } })
+		const row = (key: string, flag: boolean, big: boolean) => ({ key, when: { flag }, then: { big } })
+		const table = (...rules: unknown[]) => ({ key: 'sizeTable', inputs: ['flag'], outputs: [{ key: 'big', type: { type: 'boolean' } }], hitPolicy: 'unique', rules })
+		const big = op('eq', { output: 'sizeTable.big' }, { literal: { type: 'boolean', value: true } })
+		const setTo = (alias: string, value: string): Change => ({ kind: 'rule', alias, data: data => ({ ...data, expression: { effects: data.expression.effects.map((item: Data) => ({ ...item, set: Object.fromEntries(Object.keys(item.set as Data).map(id => [id, int(value)])) })) } }) })
+		const pair = (one: string, two: string) => [effect('tmp:one', { count: int(one) }), effect('tmp:two', { count: int(two) })]
+		const withGap = (predicate: unknown, ...rules: readonly SemanticOperation[]) => [noun('flag', { type: 'boolean' }), rule('tmp:table', { decisionTable: table(row('y', true, true)) }), TWO, gated(predicate), ...rules]
+		const incomplete = async (index: DerivedIndex, code: string) => expect((await validateDerivedIndex(index)).map(item => item.code)).toContain(code)
+
+		it('blocks effects made to disagree, and an invariant made to break', async () => {
+			const effects = await sides(withGap(big, ...pair('1', '1')), [setTo('tmp:two', '3')])
+			await incomplete(effects.base, 'effect.conflict_check_incomplete')
+			expect(await origins(effects)).toEqual([['effect.conflict', 'new']])
+			expect(codes((await merged(effects)).contradictions)).toEqual(['effect.conflict'])
+			expect(await origins(await sides(withGap(big, ...pair('1', '2')), [setTo('tmp:two', '3')]))).toEqual([['effect.conflict', 'before']])
+
+			const five = rule('tmp:inv', { anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'five' }], expression: { predicates: { five: { predicate: op('lte', TOTAL, int('5')) } } } })
+			const breaks = await sides(withGap(big, effect('tmp:set', { total: int('4') }), five), [setTo('tmp:set', '8')])
+			await incomplete(breaks.base, 'anchor.invariant_proof_incomplete')
+			expect(codes((await merged(breaks)).contradictions)).toEqual(['anchor.effect_breaks_invariant'])
+		})
+
+		it('blocks one the target branch certainly did not reach', async () => {
+			// 兩個 `effect` 只在數量超過 3 時不同；條件原本不讓它發生，放寬之後才會。
+			const differs = { op: 'if', condition: op('gt', COUNT, int('3')), then: int('2'), else: int('1') }
+			const upTo = (limit: string) => op('all', big, op('lte', COUNT, int(limit)))
+			const wider: Change = { kind: 'rule', alias: 'tmp:gate', data: edited('predicates', item => ({ ...item, predicate: op('all', item.predicate.args[0], op('lte', COUNT, int('9'))) })) }
+			const both = await sides(withGap(upTo('3'), effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: differs })), [{ ...wider, data: (data) => {
+				const next = wider.data(data)
+				const [, { predicate }] = Object.entries(next.expression.predicates as Data)[0] as [string, Data]
+				predicate.args[1].args[0] = (Object.values(data.expression.predicates as Data)[0] as Data).predicate.args[1].args[0]
+				return next
+			} }])
+			await incomplete(both.base, 'effect.conflict_check_incomplete')
+			expect(await origins(both)).toEqual([['effect.conflict', 'new']])
+			expect(codes((await merged(both)).contradictions)).toEqual(['effect.conflict'])
+		})
+
+		it('blocks one where the condition reads a value that may not be given', async () => {
+			const both = await sides([noun('extra', { ...range('9'), optional: true }), TWO, gated(op('gte', { noun: 'extra' }, int('1'))), ...pair('1', '1')], [setTo('tmp:two', '3')])
+			await incomplete(both.base, 'effect.conflict_check_incomplete')
+			expect(codes((await merged(both)).contradictions)).toEqual(['effect.conflict'])
+		})
+
+		it('does not call it new when the counterexample falls in the part without an answer', async () => {
+			// 目標分支的表沒有寫 false：那裡不知道會選到哪個結果。變更集補上那一列、拿掉 true 的。
+			const both = await sides(withGap(big, ...pair('1', '2')), [{ kind: 'rule', alias: 'tmp:table', data: data => ({ ...data, decisionTable: table(row('y', true, false), row('n', false, true)) }) }])
+			expect(await origins(both)).toEqual([['effect.conflict', 'unknown']])
+		})
+	})
+
+	it('looks at whether the same claim was checked, not at another claim in the same place', async () => {
+		// 目標分支上公式的範圍查完了、沒有完成的只是求不求得出值時，算查完了。
+		const claimAt = (item: Partial<ValidationDiagnostic>): ValidationDiagnostic => ({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: '/x', node: 'n', message: 'm', ...item })
+		const range = claimAt({ kind: 'knownContradiction', sampling: { claim: 'range' } })
+		expect(sameClaim(range, claimAt({ sampling: { claim: 'defined' } }))).toBe(false)
+		expect(sameClaim(range, claimAt({ sampling: { claim: 'range' } }))).toBe(true)
+		expect(sameClaim(range, claimAt({ sampling: { claim: 'defined', budgetExhausted: true } }))).toBe(true)
+		expect(sameClaim(claimAt({ sampling: { claim: 'defined' } }), claimAt({ sampling: { claim: 'range' } }))).toBe(true)
+
+		// 數量最多 9 時不會超過 14；除以合計，合計是 0 時求不出值，所以「讀到沒給的值」沒有結論。數量放寬到 20 之後才超過。
+		const divided = op('add', COUNT, { op: 'div', args: [op('coalesce', { noun: 'extra' }, int('0')), TOTAL], scale: 0, rounding: 'half-up' })
+		const both = await sides([noun('extra', { type: 'integer', min: '0', max: '3', optional: true }), rule('tmp:r', formula('14', divided))], [{ kind: 'noun', alias: 'tmp:count', data: data => ({ ...data, type: { ...data.type, max: '20' } }) }])
+		expect((await validateDerivedIndex(both.base)).filter(item => item.sampling && item.kind === 'checkIncomplete').map(item => item.sampling!.claim)).toEqual(['defined'])
+		expect(await origins(both)).toEqual([['formula.result_out_of_range', 'unknown']])
+		expect(codes((await merged(both)).contradictions)).toEqual(['formula.result_out_of_range'])
+	})
+
+	it('says that a replay has no result instead of calling it new, and tries it again', async () => {
+		const both = await sides([rule('tmp:r', formula('10', plus('1')))], [rewrite('10', '5')])
+		let dying = true
+		holdClaims({ open: true, dies: job => dying && job.subject.kind === 'replay' })
+		const round = async () => {
+			const checked = await checkMergeIndexes(both)
+			await claimsSettled(await requestClaims('merge', checked.open, { retry: true }), new Promise(() => {}))
+			return { contradictions: codes(checked.contradictions), open: checked.open.map(item => [item.subject.kind, item.status.state]) }
+		}
+		await round()
+		await round()
+		await round()
+		expect(await round()).toEqual({ contradictions: [], open: [['replay', 'unavailable']] })
+		dying = false
+		// 重放說那裡成立之後，再等目標分支自己的結果。
+		await round()
+		await round()
+		expect(await round()).toEqual({ contradictions: ['formula.result_out_of_range'], open: [] })
 	})
 
 	it('blocks a new contradiction only sampling finds, like a proved one, and not one that was there', async () => {

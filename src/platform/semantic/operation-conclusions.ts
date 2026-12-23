@@ -703,16 +703,16 @@ const sameMember = (left: readonly string[] | undefined, right: readonly string[
 /**
  * 反例裡的 Lifecycle 狀態是不是真的走得到（D355）：同一份 Lifecycle 讀到的每個 member 的狀態要在同一個可達的快照裡。{@link reachableRestrictions} 逐個 member 限制，
  * 好幾個 member 時會留下走不到的組合。走得到時是 undefined；走不到時 `joint` 是把那份 Lifecycle 限制在可達組合的條件（組合太多時沒有）；可達快照列不出來時
- * 不知道是不是真的，也沒有 `joint`。
+ * 不知道是不是真的（`unlisted`），也沒有 `joint`。
  */
-function unreachableStates(world: ExpressionWorld, closure: Closure, inputs: Readonly<Record<string, unknown>>): Readonly<{ reason: string; joint?: unknown }> | undefined {
+function unreachableStates(world: ExpressionWorld, closure: Closure, inputs: Readonly<Record<string, unknown>>): Readonly<{ reason: string; joint?: unknown; unlisted?: true }> | undefined {
 	const byLifecycle = new Map<string, StateVariable[]>()
 	for (const variable of closure.states.values()) byLifecycle.set(variable.lifecycleId, [...byLifecycle.get(variable.lifecycleId) ?? [], variable])
 	for (const [lifecycleId, variables] of [...byLifecycle].sort(([a], [b]) => a < b ? -1 : 1)) {
 		const model = world.lifecycle(lifecycleId)?.model
 		const reach: LifecycleReach = model ? lifecycleReach(model) : { status: 'invalid' }
 		const shown = world.keyOf(lifecycleId) ?? lifecycleId
-		if (reach.status !== 'complete') return { reason: `the reachable states of the Lifecycle ${shown} ${reach.status === 'incomplete' ? 'go over the check budget' : 'cannot be listed (the model does not compile)'}, so the counterexample found may be in a state the Lifecycle never reaches (D355)` }
+		if (reach.status !== 'complete') return { unlisted: true, reason: `the reachable states of the Lifecycle ${shown} ${reach.status === 'incomplete' ? 'go over the check budget' : 'cannot be listed (the model does not compile)'}, so the counterexample found may be in a state the Lifecycle never reaches (D355)` }
 		const stateIn = (states: CompleteReach['rows'][number]['states'], variable: StateVariable) => states.find(item => sameMember(item.member, variable.member))?.state
 		if (reach.rows.some(row => variables.every(variable => stateIn(row.states, variable) !== undefined && lifecycleCompiledName(stateIn(row.states, variable)!) === inputs[variable.name]))) continue
 		const tuples = new Map<string, unknown>()
@@ -738,8 +738,15 @@ async function proveProperty(world: ExpressionWorld, premise: Extract<OutcomePre
 	const inside = allOf([premise.certain, claim === undefined ? TRUE : notOf(claim.predicate)])
 	const checked = await checkClaim(world, inside, property, lifecycles, reads, 'property', replay)
 	if (checked.verdict.status === 'counterexample') return checked
-	// 重放：有求不出的部分時，前提不成立可能是落在那裡，不能說成立。
-	if (replay) return premise.open.length > 0 || claim !== undefined ? { ...checked, verdict: NOT_REPLAYED } : checked
+	if (replay) {
+		if (checked.verdict.status !== 'vacuous') return checked
+		// 確定的部分不包括這組輸入：落在求不出的部分時不知道成不成立。
+		for (const predicate of [...premise.open.map(part => part.predicate), ...(claim === undefined ? [] : [allOf([premise.possible, claim.predicate])])]) {
+			const outside = await checkClaim(world, predicate, { ...(property.assume === undefined ? {} : { assume: property.assume }), holds: FALSE }, lifecycles, reads, 'property', replay)
+			if (outside.verdict.status !== 'vacuous') return { ...checked, verdict: NOT_REPLAYED }
+		}
+		return checked
+	}
 	let cost = checked.cost
 	/** 在這個前提和性質的 `assume` 之下有沒有輸入（證明得出沒有時是 true）：問「永遠不成立」的反例。 */
 	const empty = async (given: unknown): Promise<boolean> => {
@@ -818,11 +825,12 @@ export type ReplayOutcome = 'broken' | 'holds' | 'unknown'
 const MAX_REPLAY_OUTPUTS = 256
 const NOT_REPLAYED: ConclusionVerdict = { status: 'incomplete', reason: 'the given inputs cannot be evaluated here' }
 
-const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' ? 'holds' : 'unknown'
+const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : 'unknown'
 
 /**
  * 在一組前提下，給的輸入（另一份內容上的反例，`replay.ts`）是不是也讓性質不成立。決策表的輸出不照給的值：那是另一份內容的表決定的。`answers` 是這份內容的表可能給的值，每一種都試；
- * 前提裡有輸出和輸入的關係，只有表真的決定的那一種成立。由輸出算出的名詞（`outputNouns`）跟著它。狀態要在走得到的組合裡。這組輸入之下成立時是 `proved`，算不出來時是 {@link NOT_REPLAYED}。
+ * 前提裡有輸出和輸入的關係，只有表真的決定的那一種成立。由輸出算出的名詞（`outputNouns`）跟著它。狀態要在走得到的組合裡。這組輸入之下前提和性質都成立時是
+ * `proved`，前提不成立（或狀態確定走不到）時是 `vacuous`，算不出來、或不知道狀態走不走得到時是 {@link NOT_REPLAYED}。
  */
 function replayOnce(world: ExpressionWorld, premises: readonly unknown[], property: StoredConclusionProperty, given: ExpressionInputs, answers: ReadonlyMap<string, OutputFacts['values']>, outputNouns: ReadonlyMap<string, string>): ConclusionVerdict {
 	const stored: StoredConclusionProperty = { assume: allOf(premises), ...(property.followUp ? { followUp: property.followUp } : {}), holds: property.holds }
@@ -840,9 +848,15 @@ function replayOnce(world: ExpressionWorld, premises: readonly unknown[], proper
 		const inputs = declaredInputs(definition, attempt as ExpressionInputs)
 		const evaluated = evaluateExpressionProperty(result.data, PROPERTY_NAME, inputs)
 		if (!evaluated.success || evaluated.outcome === 'discarded' || evaluated.outcome === 'failed') known = false
-		else if (evaluated.outcome === 'violated' && !unreachableStates(world, closure, inputs)) return { status: 'counterexample', found: 'sample', inputs: inputsBack(world, inputs), minimal: false }
+		// 前提成立的那一種輸出就是表決定的，其他的不用再試。
+		else if (evaluated.outcome === 'holds') return { status: 'proved' }
+		else if (evaluated.outcome === 'violated') {
+			const unreachable = unreachableStates(world, closure, inputs)
+			if (!unreachable) return { status: 'counterexample', found: 'sample', inputs: inputsBack(world, inputs), minimal: false }
+			if (unreachable.unlisted) known = false
+		}
 	}
-	return known ? { status: 'proved' } : NOT_REPLAYED
+	return known ? { status: 'vacuous' } : NOT_REPLAYED
 }
 
 /**
