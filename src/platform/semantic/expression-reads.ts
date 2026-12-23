@@ -17,7 +17,7 @@ import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { exampleRowResults, type ExampleRowResult } from './examples-check'
 import { indexExamplesContext, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { nameMatch } from './names'
-import { compiledNamesToIds, nounJsonSchema, type StoredNounType } from './noun-type'
+import { compiledNamesToIds, declaredOnlyLists, nounJsonSchema, type StoredNounType } from './noun-type'
 import { dataVersionsOf, expressionPatterns, typePatterns, type DataVersions, type PatternView } from './text-patterns'
 import { SemanticReadError } from './reads'
 
@@ -124,15 +124,16 @@ export function rulePropertyViews(world: ExpressionWorld, ruleId: string): Promi
 	return withClaimChecks(world, ruleId, rulePropertyContents(world, ruleId))
 }
 
-/** 讀名詞時附上的型別資訊、文字的樣式的說明（D497）和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */
-export type NounView = TypeInfo & Readonly<{ patterns?: readonly PatternView[]; jsonSchema?: JsonObject }>
+/** 讀名詞時附上的型別資訊、文字的樣式的說明（D497）、只有宣告的清單（D508 (1)，沒有時不寫）和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */
+export type NounView = TypeInfo & Readonly<{ patterns?: readonly PatternView[]; declaredOnly?: readonly string[]; jsonSchema?: JsonObject }>
 
 export function nounView(world: ExpressionWorld, nounId: string): NounView | undefined {
 	const noun = world.noun(nounId)
 	if (!noun?.type) return undefined
 	const schema = nounJsonSchema(noun.type, world.universe, world.lists)
 	const patterns = typePatterns(noun.type)
-	return { ...typeInfo(noun.type), ...(patterns.length > 0 ? { patterns } : {}), ...(schema ? { jsonSchema: schema as JsonObject } : {}) }
+	const declaredOnly = declaredOnlyLists(noun.type)
+	return { ...typeInfo(noun.type), ...(patterns.length > 0 ? { patterns } : {}), ...(declaredOnly.length > 0 ? { declaredOnly } : {}), ...(schema ? { jsonSchema: schema as JsonObject } : {}) }
 }
 
 // ---- 查名稱 ----

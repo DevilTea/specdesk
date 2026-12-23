@@ -168,6 +168,17 @@ describe('noun type layout (P1-26, 11 §2)', () => {
 		expect(nounTypeLayout(rows, { items: { properties: { place: { properties: { view: { 'x-bedrock-ref': 'views' } } } } } })!.fields.map(field => [field.key, field.type])).toEqual([['place', 'record'], ['place.view', 'ref → views']])
 	})
 
+	it('lists the fields of a list inside a record or an item with their whole path (D508)', () => {
+		const lines = { type: 'list', maxItems: 5, optional: true, fields: [{ id: 'f2', key: 'sku', type: { type: 'text' } }, { id: 'f3', key: 'gift', type: { noun: 'n-gift' } }, { id: 'f4', key: 'view', type: { type: 'ref', list: 'n-views' } }] }
+		const schema = { type: 'array', items: { required: ['sku'], properties: { sku: {}, gift: {}, view: { 'x-bedrock-ref': 'views' } } } }
+		const shown = [['lines', 'list maxItems 5', true], ['lines.sku', 'text', false], ['lines.gift', '= n-gift', true], ['lines.view', 'ref → views', false]]
+		const fields = (type: unknown, jsonSchema: unknown) => nounTypeLayout(type, jsonSchema)!.fields.map(field => [field.key, field.type, field.optional ?? false])
+		const record = { type: 'object', required: [], properties: { lines: schema } }
+		expect(fields({ type: 'record', fields: [{ id: 'f1', key: 'lines', type: lines }] }, record)).toEqual(shown)
+		expect(fields({ type: 'record', optional: true, fields: [{ id: 'f1', key: 'lines', type: lines }] }, { anyOf: [record, { type: 'null' }] })).toEqual(shown)
+		expect(fields({ type: 'list', fields: [{ id: 'f1', key: 'lines', type: lines }] }, { type: 'array', items: record })).toEqual(shown)
+	})
+
 	it('writes the identity of a list as its field key and a ref field with its list (D467)', () => {
 		const widgets = nounTypeLayout({ type: 'list', identity: 'f1', fields: [{ id: 'f1', key: 'code', type: { type: 'text' } }, { id: 'f2', key: 'view', type: { type: 'ref', list: 'n-views' } }] })!
 		expect(widgets.settings).toEqual([{ name: 'identity', value: 'code' }])

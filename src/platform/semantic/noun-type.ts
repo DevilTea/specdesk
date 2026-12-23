@@ -767,6 +767,18 @@ export function holdsInnerList(type: StoredFieldType | undefined): boolean {
 }
 
 /**
+ * 只有宣告的清單（D508 (1)）：清單的每一筆裡面的清單，寫成欄位 `key` 的路徑（`lines.parts`）。範例資料和例子列會檢查它的值，公式在有巢狀量詞之前讀不到裡面。
+ */
+export function declaredOnlyLists(type: StoredFieldType | undefined, above: readonly string[] = [], inItem = false): readonly string[] {
+	if (type?.type !== 'list' && type?.type !== 'record') return []
+	const item = inItem || type.type === 'list'
+	return type.fields.flatMap((field) => {
+		const path = [...above, field.key]
+		return [...(item && field.type.type === 'list' ? [path.join('.')] : []), ...declaredOnlyLists(field.type, path, item)]
+	})
+}
+
+/**
  * 兩個照 JSON Schema 寫的值的關係：{@link sameTypedValue} 是 `same`；只有裡面的清單的順序不同是 `unordered`，順序算不算還沒有定（D508 (2)），不能說相同，也不能說不同；其他是
  * `different`。list 名詞自己的順序照舊要相同。
  */

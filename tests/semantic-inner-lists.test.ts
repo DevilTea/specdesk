@@ -241,6 +241,9 @@ describe('examples, example data and reports (6; D312, D487, D508)', () => {
 		expect((await exportGherkin(engine, { id: ids['tmp:f']! })).files.map(item => item.content).join('\n')).toContain('訂單是 {"total":"3","lines":[{"sku":"a","qty":"1"},{"sku":"b","qty":"2"}]}')
 		const view = (await readSemanticNodeById(engine, ids['tmp:order']!)).view!
 		expect(view.noun!.jsonSchema).toMatchObject({ type: 'object', required: ['total', 'lines'], properties: { lines: { type: 'array', maxItems: 3, items: { required: ['sku', 'qty'] } }, gifts: { type: 'array', items: { required: ['sku', 'qty'] } } } })
+		// 只有宣告的是清單的每一筆裡面的清單（D508 (1)），`record` 名詞裡的讀得到。
+		expect(view.noun).not.toHaveProperty('declaredOnly')
+		expect((await readSemanticNodeById(engine, ids['tmp:batches']!)).view!.noun!.declaredOnly).toEqual(['lines'])
 	})
 
 	it('lists an optional list as an end, suggests a row, and finds what no row would notice', async () => {

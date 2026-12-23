@@ -98,6 +98,11 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ title: '有帶', source: 'requirement', values: { voucher: '30' }, expect: { 'voucherLevel.level': 'some' } },
 	] } } },
 	{ op: 'create', kind: 'noun', alias: 'tmp:receipt', data: { key: 'receipt', title: '收據', definition: '登記之後給訪客的收據。', type: { type: 'record', fields: [{ key: 'deposit', title: '押金', type: { noun: 'deposit' } }, { key: 'refund', title: '退費', type: { type: 'record', optional: true, fields: [{ key: 'amount', title: '金額', type: { noun: 'deposit' } }, { key: 'voucher', type: { noun: 'voucher' } }] } }] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:luggage', data: { key: 'luggage', title: '行李', definition: '寄放的行李。', type: { type: 'record', fields: [{ key: 'bags', title: '袋子', type: { type: 'list', maxItems: 3, fields: [{ key: 'weight', title: '重量', type: { type: 'integer', min: '0', max: '99' } }, { key: 'tags', type: { type: 'list', optional: true, fields: [{ key: 'code', type: { type: 'text' } }] } }] } }] } } },
+	rule('tmp:luggageRule', feature, '超過 20 公斤的袋子要另外放。', { expression: { formulas: { heavy: { title: '太重的袋數', type: { type: 'integer' }, expression: { op: 'count', list: { noun: 'luggage', follow: ['bags'] }, where: { op: 'gt', args: [{ field: 'weight' }, { literal: { type: 'integer', value: '20' } }] } } } } } }),
+	{ op: 'create', kind: 'scenario', alias: 'tmp:luggages', data: { title: '有一袋太重', given: ['行李是 {{value:luggage}}'], when: ['寄放行李'], then: ['太重的有 {{value:heavy}} 袋'], demonstrates: ['tmp:luggageRule'], examples: { inputs: ['luggage'], expects: ['heavy'], rows: [
+		{ title: '兩袋', source: 'requirement', values: { luggage: { bags: [{ weight: '21', tags: [{ code: 'A1' }] }, { weight: '5' }] } }, expect: { heavy: '1' } },
+	] } } },
 	rule('tmp:receiptRule', feature, '有退費才要簽名。', { expression: { predicates: { signs: { title: '要簽名', predicate: { op: 'isPresent', args: [{ noun: 'receipt', follow: ['refund'] }] } } } } }),
 	{ op: 'create', kind: 'scenario', alias: 'tmp:receipts', data: { title: '有沒有退費', given: ['收據是 {{value:receipt}}'], when: ['訪客離開'], then: ['看要不要簽名'], demonstrates: ['tmp:receiptRule'], examples: { inputs: ['receipt'], expects: ['signs'], rows: [
 		{ title: '沒有退費', source: 'requirement', values: { receipt: { deposit: '100' } }, expect: { signs: false } },
@@ -968,6 +973,34 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const reading = await openNode(page, ids.receiptRule!, 'fees')
 			await reading.locator('[data-spec-reading-rule-example]').first().waitFor({ timeout: 15_000 })
 			await reading.locator('[data-spec-mode="author"]').click()
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+	it('shows a list inside a record: its fields with their whole path, what is declared only, and the values in example rows (D508)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const noun = await openNode(page, ids.luggage!, 'fees')
+			const fields = noun.locator('[data-spec-noun-fields]')
+			await fields.waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-noun-fields] li code:first-child')).toEqual(['bags', 'bags.weight', 'bags.tags', 'bags.tags.code'])
+			const text = (await fields.innerText()).replace(/\s+/gu, ' ')
+			expect(text).toContain('list maxItems 3')
+			expect((await noun.locator('[data-spec-noun-declared-only]').innerText()).replace(/\s+/gu, ' ')).toMatch(/^Declared only: .* bags\.tags$/u)
+
+			const rule = await openNode(page, ids.luggageRule!, 'fees')
+			await rule.getByText('行李.袋子').first().waitFor({ timeout: 15_000 })
+			expect(await rule.innerText()).not.toMatch(/\[object Object\]/u)
+
+			const scenario = await openNode(page, ids.luggages!, 'fees')
+			await scenario.locator('[data-spec-examples-row]').first().waitFor({ timeout: 15_000 })
+			const rows = await texts(page, '[data-spec-examples-row]')
+			for (const part of ['weight', '21', 'A1']) expect(rows[0]).toContain(part)
+			expect(rows.join()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-7|\[object Object\]/u)
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent'])
+			await scenario.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			await scenario.locator('[data-spec-step-filled]').first().waitFor({ timeout: 15_000 })
+			expect((await texts(page, '[data-spec-step-filled]')).join(' ')).not.toMatch(/\[object Object\]/u)
+			await scenario.locator('[data-spec-mode="author"]').click()
 		}
 		finally { await close(context, page) }
 	}, 120_000)
