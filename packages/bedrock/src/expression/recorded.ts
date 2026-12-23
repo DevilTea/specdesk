@@ -85,7 +85,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	if (!compiled || !lowered || !needed)
 		return evaluation.evaluateExpressionProperty(handle, property, inputs)
 	const given = lowerInputs(compiled, inputs, needed)
-	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs)
+	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs, given.places)
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {

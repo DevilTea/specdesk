@@ -719,6 +719,49 @@ describe('lists inside records (D508)', () => {
 			.not.toEqual([])
 	})
 
+	// 清單被拿掉之後，裡面原本指到誰都不重要。
+	it('does not check the refs of a list the followUp takes away', () => {
+		const parts = { type: { type: 'list', identity: 'id', maxItems: 2, fields: { id: { type: 'integer', min: '0', max: '30' } } } }
+		const uses = { type: 'list', maxItems: 2, optional: true, fields: { part: { type: 'ref', list: 'parts' }, sub: { type: 'list', fields: { again: { type: 'ref', list: 'parts' } } } } }
+		const moved = { parts: { op: 'map', set: { id: { op: 'add', args: [{ field: 'id' }, integer(10)] } } } }
+		const never = { op: 'lt', args: [integer(1), integer(0)] }
+		const used = [{ part: '1', sub: [{ again: '1' }] }]
+		const outcome = (type: object, followUp: object, value: unknown, assume?: object) => {
+			const handle = define({ nouns: { parts, o: { type } }, properties: { r: { ...(assume ? { assume } : {}), followUp: { ...moved, ...followUp }, holds: never } } })
+			const result = evaluateExpressionProperty(handle, 'r', { parts: [{ id: '1' }], o: value })
+			return [result.success && result.outcome, checkExpression(handle, { kind: 'property', property: 'r' }).status]
+		}
+		const record = { type: 'record', fields: { k: integerType, uses } }
+		const list = (field: object) => ({ type: 'list', maxItems: 2, fields: { k: integerType, ...field } })
+		const kept = { noun: 'o', follow: ['uses'] }
+		const some = { op: 'all', args: [{ op: 'isPresent', args: [kept] }, { op: 'gt', args: [{ op: 'count', list: kept }, integer(0)] }] }
+		expect(outcome(record, { o: { record: { k: { noun: 'o', follow: ['k'] }, uses: { absent: true } } } }, { k: '1', uses: used }, some))
+			.toEqual(['violated', 'counterexample'])
+		expect(outcome(list({ uses }), { o: { op: 'map', set: { uses: { absent: true } } } }, [{ k: '1', uses: used }]))
+			.toEqual(['violated', 'counterexample'])
+		expect(outcome(list({ box: { type: 'record', optional: true, fields: { uses } } }), { o: { op: 'map', set: { box: { absent: true } } } }, [{ k: '1' }, { k: '2', box: { uses: used } }]))
+			.toEqual(['violated', 'counterexample'])
+		// 只拿掉一筆的，另一筆的照樣檢查；沒有拿掉的也是。
+		const first = { op: 'if', condition: { op: 'eq', args: [{ field: 'k' }, integer(1)] }, then: { absent: true }, else: { field: 'uses' } }
+		expect(outcome(list({ uses }), { o: { op: 'map', set: { uses: first } } }, [{ k: '1', uses: used }, { k: '2', uses: used }])[0])
+			.toBe('discarded')
+		expect(outcome(list({ uses }), { o: { op: 'map', set: { uses: first } } }, [{ k: '1', uses: used }, { k: '2' }])[0])
+			.toBe('violated')
+		expect(outcome(record, {}, { k: '1', uses: used }, some)[0])
+			.toBe('discarded')
+	})
+
+	it('does not take a noun for the field of the same name', () => {
+		const orders = { type: { type: 'list', maxItems: 2, fields: { lines: line, box: { type: 'record', fields: { lines: line } } } } }
+		const map = (set: object) => problems({ nouns: { orders, lines: { type: line }, box: { type: { type: 'record', fields: { lines: line } } } }, properties: { r: { followUp: { orders: { op: 'map', set } }, holds: { op: 'gte', args: [integer(1), integer(0)] } } } })
+		expect(map({ lines: { noun: 'lines' } }))
+			.toEqual([expect.stringMatching(/followUp keeps the lists inside each item as they are; write \{"field":"lines"\}/)])
+		expect(map({ box: { noun: 'box' } }))
+			.toEqual([expect.stringMatching(/Field lines: followUp keeps the lists inside each item as they are; write \{"field":"box","follow":\["lines"\]\}/)])
+		expect(map({ lines: { field: 'lines' }, box: { field: 'box' } }))
+			.toEqual([])
+	})
+
 	it('compares the identities inside an item as their type does', () => {
 		const check = (type: object, ...ids: string[]) => {
 			const list = { type: 'list', identity: 'v', fields: { v: type } }

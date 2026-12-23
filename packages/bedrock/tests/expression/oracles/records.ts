@@ -623,7 +623,10 @@ export function randomDefinition(random: Random, lists = false): ExpressionDefin
 	}
 	if (nouns.rows && random.chance(50)) {
 		const { fields } = nouns.rows.type as ExpressionListType
-		followUp.rows = { op: 'map', set: random.chance(70) ? { v: kept(fields.v!, follow => ({ field: 'v', ...(follow.length > 0 ? { follow } : {}) }), nouns.rows.type as ExpressionListType) } : { n: node('integer', 1, nouns.rows.type as ExpressionListType) } }
+		// 有時候連識別值也換：指到它的 ref 斷掉時不算，除非那份清單一起被拿掉。
+		const enumOf = (value: string): ExpressionNode => ({ literal: { type: 'enum', value } })
+		const moved: Record<string, ExpressionNode> = random.chance(40) ? { id: { op: 'if', condition: { op: 'eq', args: [{ field: 'id' }, enumOf('p')] }, then: enumOf('q'), else: enumOf('p') } } : {}
+		followUp.rows = { op: 'map', set: random.chance(70) ? { ...moved, v: kept(fields.v!, follow => ({ field: 'v', ...(follow.length > 0 ? { follow } : {}) }), nouns.rows.type as ExpressionListType) } : { ...moved, n: node('integer', 1, nouns.rows.type as ExpressionListType) } }
 	}
 	if (hasTop && random.chance(30))
 		followUp.top = { op: 'map', set: { n: node('integer', 1, lines!.type), ...(lines!.type.fields.sub && random.chance(50) ? { sub: kept(lines!.type.fields.sub, () => ({ field: 'sub' }), lines!.type) } : {}) } }

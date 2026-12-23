@@ -167,7 +167,7 @@ function staticField(definition: ExpressionDefinition, type: FieldType): StaticT
 	return staticOf(fieldScalar(definition, type as ExpressionScalarType | ExpressionRefType))
 }
 
-/** 名詞裡的清單記下是哪一份；`name` 是名詞和走到的欄位。 */
+/** 名詞或一筆裡面的清單記下是哪一份；`name` 是名詞和走到的欄位，這一筆的欄位前面是空的（`.lines`），才不會和同名的名詞混在一起。 */
 function located(type: StaticType, name: string): StaticType {
 	if (type.kind === 'list')
 		return { ...type, from: [name] }
@@ -551,7 +551,7 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			.forEach(segment => deps.nouns.add(segment.list))
 		if (holdsList(read.type) && scope.whole && scope.copies)
 			// 沿 ref 讀到別的那一筆的清單時，名稱從 ref 欄位開始，不會和自己的相同。
-			return located(staticField(context.definition, read.type), [node.field, ...node.follow ?? []].join('.'))
+			return located(staticField(context.definition, read.type), ['', node.field, ...node.follow ?? []].join('.'))
 		if (holdsList(read.type) && !scope.presence)
 			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, declaredOnly([node.field, ...node.follow ?? []], isListType(read.type) ? 'is' : 'holds', scope.list!.name)))
 		return staticField(context.definition, read.type)
@@ -935,20 +935,22 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 }
 
 /**
- * `followUp` 改 `record` 名詞時，裡面的清單只能照抄原本的那一份，或改成沒有值：換成別的清單、改裡面的筆要等清單的改寫（組 3）。`name` 是名詞和走到的欄位，list 的一筆裡面的沒有。
+ * `followUp` 改 `record` 名詞時，裡面的清單只能照抄原本的那一份，或改成沒有值：換成別的清單、改裡面的筆要等清單的改寫（組 3）。`name` 是哪一份（{@link located}）。
  */
-function keepsLists(inferred: StaticType, type: FieldType, name: string, inItem: boolean, path: SourcePath, context: Context): void {
+function keepsLists(inferred: StaticType, type: FieldType, name: string, path: SourcePath, context: Context): void {
 	if (!holdsList(type) || inferred.kind === 'absent')
 		return
 	if (inferred.kind === 'record') {
 		for (const [key, field] of Object.entries((type as ExpressionRecordType).fields))
-			inField(key, context, () => keepsLists(fieldOf(inferred, key).type, field, `${name}.${key}`, inItem, path, context))
+			inField(key, context, () => keepsLists(fieldOf(inferred, key).type, field, `${name}.${key}`, path, context))
 		return
 	}
 	const { from } = inferred as Extract<StaticType, { kind: 'list' }>
 	if (from?.length !== 1 || from[0] !== name) {
-		const [first, ...rest] = name.split('.')
-		context.issues.push(diagnostic('TYPE_MISMATCH', path, `followUp keeps the lists inside ${inItem ? 'each item' : 'a record'} as they are; write ${JSON.stringify({ [inItem ? 'field' : 'noun']: first, ...(rest.length > 0 ? { follow: rest } : {}) })} for this list`))
+		const [noun, ...follow] = name.split('.')
+		const [field, ...rest] = follow
+		const own = noun ? { noun, follow } : { field, ...(rest.length > 0 ? { follow: rest } : {}) }
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `followUp keeps the lists inside ${noun ? 'a record' : 'each item'} as they are; write ${JSON.stringify(own)} for this list`))
 	}
 }
 
@@ -1115,7 +1117,7 @@ function checkProperty(name: string, context: Context): void {
 		if (!isMap || type.type !== 'list') {
 			const inferred = infer(entry as ExpressionNode, at, scope, context)
 			if (inferred && fits(inferred, type as ExpressionFieldType, at, context, 'noun'))
-				keepsLists(inferred, type as FieldType, noun, false, at, context)
+				keepsLists(inferred, type as FieldType, noun, at, context)
 			continue
 		}
 		for (const [field, expression] of Object.entries(entry.set)) {
@@ -1127,7 +1129,7 @@ function checkProperty(name: string, context: Context): void {
 			const inferred = infer(expression, [...at, 'set', field], { owner: key, list: { name: noun, type }, whole: true, copies: true }, context)
 			// ref 欄位放的是對方的識別值（D467 (2)），型別照對方識別欄位的型別；ref 指不到的定義在前面就停了。
 			if (inferred && fits(inferred, target, [...at, 'set', field], context, 'field'))
-				keepsLists(inferred, target, field, true, [...at, 'set', field], context)
+				keepsLists(inferred, target, `.${field}`, [...at, 'set', field], context)
 		}
 	}
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)

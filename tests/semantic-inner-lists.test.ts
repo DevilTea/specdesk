@@ -299,7 +299,7 @@ describe('operations over lists (6; D463, D464, D495, D508)', () => {
 		const all = await validate(space.engine)
 		const [error] = all.filter(item => item.node === space.ids['tmp:a'] && item.level === 'error')
 		expect(error).toMatchObject({ code: 'expression.composition_invalid' })
-		expect(error!.message).toContain('followUp keeps the lists inside a record as they are')
+		expect(error!.message).toContain('followUp keeps the lists inside a record as they are; write {"noun":"order","follow":["gifts"]} for this list')
 		expect(all.filter(item => item.code.startsWith('effect.conflict')).map(item => item.code)).toEqual(['effect.conflict_check_incomplete'])
 	}, 30_000)
 
@@ -371,6 +371,27 @@ describe('operations that map a list noun whose items hold lists (6; D495, D508)
 		const said = async (set: object) => (await findings(effect('tmp:a', set))).find(([code]) => code === 'expression.composition_invalid')![1]
 		expect(await said({ gifts: { field: 'extra' } })).toContain('followUp keeps the lists inside each item as they are; write {"field":"gifts"} for this list')
 		expect(await said({ n: when(op('eq', { field: 'box' }, { field: 'box' }), int(1), int(2)) })).toContain('box holds a list inside each item of')
+	}, 60_000)
+
+	// 被拿掉的清單裡的 ref 不再算數：同一個結果把它指到的那一筆換了識別值也沒關係。
+	it('computes the row after an effect that takes a list away and renames what its refs name', async () => {
+		const uses = { type: 'list', maxItems: 2, optional: true, fields: [{ key: 'part', type: { type: 'ref', list: 'parts' } }] }
+		const nouns = [
+			noun('tmp:parts', 'parts', { type: 'list', identity: 'id', maxItems: 2, fields: [{ key: 'id', type: { type: 'integer', min: '0', max: '30' } }] }),
+			noun('tmp:bags', 'bags', { type: 'list', maxItems: 2, fields: [{ key: 'n', type: quantity }, { key: 'uses', type: uses }] }),
+			noun('tmp:bill', 'bill', { type: 'record', fields: [{ key: 'n', type: quantity }, { key: 'uses', type: uses }] }),
+		]
+		const move: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:move', data: { key: 'move', title: '換號', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['parts', 'bags', 'bill'] }] } as unknown as JsonObject }
+		const row = async (set: object, after: object) => {
+			const given = { parts: [{ id: '1' }], bags: [{ n: '1', uses: [{ part: '1' }] }], bill: { n: '1', uses: [{ part: '1' }] } }
+			const space = await workspace([...nouns, move, rule('tmp:e', { anchors: [{ operationId: 'move', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { parts: map({ id: op('add', { field: 'id' }, int(10)) }), ...set } }] } } as unknown as JsonObject),
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '換號', given: ['有東西'], when: ['做 {{ref:move}}'], then: ['換好'], demonstrates: ['tmp:e'], examples: { inputs: Object.keys(given), expects: [{ outcome: true }, ...Object.keys(after).map(key => ({ after: key }))], rows: [{ source: 'requirement', values: given, expect: { outcome: 'done', ...Object.fromEntries(Object.entries(after).map(([key, value]) => [`after.${key}`, value])) } }] } } as unknown as JsonObject }])
+			return (await found(space, 'tmp:s')).filter(item => item.path?.startsWith('/examples/rows')).map(item => item.code)
+		}
+		const bill = { record: { n: { noun: 'bill', follow: ['n'] }, uses: ABSENT } }
+		expect(await row({ bags: map({ uses: ABSENT }), bill }, { bags: [{ n: '1' }], bill: { n: '1' } })).toEqual([])
+		// 留著的清單照樣檢查。
+		expect(await row({ bags: map({ n: int(1) }) }, { bags: [{ n: '1', uses: [{ part: '1' }] }] })).toEqual(['example.effect_out_of_range'])
 	}, 60_000)
 
 	it('says the comparison stopped at an effect that is not valid, whatever is wrong with it', async () => {

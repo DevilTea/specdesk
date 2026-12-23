@@ -9,6 +9,7 @@ import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { fieldScalar, integrityIssues, integrityMessage, listType } from './lists'
+import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered } from './records'
 import { digitCount, isLine, NUMBER } from './shape'
@@ -195,14 +196,35 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 	return problems.length ? problems : inputs
 }
 
-/** 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面。 */
-function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath): readonly ExpressionDiagnostic[] {
+/**
+ * 第二組輸入裡，`list` 的這一筆所在的裡面的清單是不是被 `followUp` 拿掉了：設的只有問有沒有給的代號（lowering.ts），內容還在，但是不算這組輸入的一部分。
+ * `record` 名詞裡的清單看同名的代號；list 的每一筆裡面的清單接成一份，要照 `places` 找到是哪一筆的。
+ */
+function removedFrom(inputs: Inputs, places: ReadonlyMap<string, readonly SourcePath[]> | undefined): (list: string, index: number) => boolean {
+	const absent = (value: Value | readonly Item[] | undefined): boolean => value !== undefined && !Array.isArray(value) && (value as Value).kind === 'absent'
+	const gone = [...inputs].filter(([name, value]) => name.endsWith(LIST) && absent(value))
+		.map(([name]) => name.slice(0, -LIST.length))
+	return (list, index) => {
+		if (gone.some(name => list === name || list.startsWith(`${name}.`)))
+			return true
+		const [noun, row, ...rest] = places?.get(list)?.[index] ?? []
+		const items = inputs.get(noun as string)
+		if (typeof row !== 'number' || !Array.isArray(items))
+			return false
+		const field = rest.slice(0, rest.findIndex(key => typeof key === 'number'))
+		return absent((items as readonly Item[])[row]!.values[`${field.join('.')}${LIST}`])
+	}
+}
+
+/** 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面，`removed` 是不算的那些筆。 */
+function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath, removed?: (list: string, index: number) => boolean): readonly ExpressionDiagnostic[] {
 	const lists = new Map<string, readonly Readonly<Record<string, Value>>[]>()
 	for (const [name, value] of inputs) {
 		if (Array.isArray(value))
 			lists.set(name, (value as readonly Item[]).map(item => item.values))
 	}
 	return integrityIssues(compiled.definition, lists, value => value.kind === 'absent' ? undefined : valueKey(value))
+		.filter(issue => !removed?.(issue.list, issue.index))
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
@@ -750,8 +772,10 @@ function shownInput(value: Value | readonly Item[], type: ExpressionValueType, d
 /**
  * 對一組來源輸入求一個性質（D361）：先求前提，再照 `followUp` 算出第二組輸入（沒列的名詞照抄），最後求 `holds`；
  * `run: "followUp"` 的引用在第二組輸入上另外求值。第二組輸入超出名詞的範圍時是 `discarded`。輸入要寫性質用到的名詞。
+ *
+ * `places` 是展開的輸入裡，接成一份的清單的每一筆在作者寫的輸入的位置（record-map.ts）。
  */
-export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
+export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, places?: ReadonlyMap<string, readonly SourcePath[]>): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
@@ -810,7 +834,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		}
 		second = next
 		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。
-		const broken = integrityProblems(compiled, next, [...path, 'followUp'])
+		const broken = integrityProblems(compiled, next, [...path, 'followUp'], removedFrom(next, places))
 		if (broken.length)
 			return { success: true, outcome: 'discarded', diagnostic: broken[0]! }
 		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), predicates: new Map(), work: 0 } }
