@@ -11,6 +11,7 @@ import MentionPicker from './MentionPicker.vue'
 import { useAction } from '../../composables/useAction'
 import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
+import { useWhilePending } from '../../composables/useWhilePending'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
 import { contradictionKey, decisionField, decisionKindsFor, decisionRefusalReason, findingRow, waivableContradictions, type DecisionFormKind } from '../../utils/decision-kinds'
@@ -163,6 +164,7 @@ const nodeView = useResource(async () => {
 	if (!props.nodeApi || !anchorNode.value || decisionKind.value !== 'waive') return undefined
 	return await $fetch<SemanticNodeSourceView>(`${props.nodeApi}/${encodeURIComponent(anchorNode.value.node)}`, { query: { ...props.at }, cache: 'no-store' })
 }, t('changeSet.threads.decision.waive.loadError'))
+useWhilePending(() => nodeView.data.value, () => decisionKind.value === 'waive' && nodeView.data.value?.checksPending === true, nodeView.refresh, () => props.at)
 const waivable = computed(() => waivableContradictions(nodeView.data.value?.contradictions, anchorNode.value?.row))
 /** 挑的矛盾（`contradictionKey`）；清單重新讀之後不在裡面的就清掉。 */
 const chosen = shallowRef('')
@@ -539,21 +541,21 @@ async function finalize(): Promise<void> {
           >
             {{ t('common.loading') }}
           </p>
-          <!-- 檢查沒有結果（D499）：不能看起來像沒有矛盾。 -->
           <p
-            v-else-if="nodeView.data.value.checksUnavailable"
-            class="text-xs text-warning"
-            role="status"
-            data-thread-decision-unavailable
-          >
-            {{ t('spec.definitions.checksUnavailable') }}
-          </p>
-          <p
-            v-else
+            v-else-if="!nodeView.data.value.checksPending && !nodeView.data.value.checksUnavailable"
             class="text-xs text-muted"
             data-thread-decision-nothing
           >
             {{ anchorNode?.row === undefined ? t('changeSet.threads.decision.waive.none') : t('changeSet.threads.decision.waive.noneRow') }}
+          </p>
+          <!-- 還在檢查、檢查沒有結果（D499）：清單可能不完整，不能看起來像沒有（別的）矛盾。 -->
+          <p
+            v-if="nodeView.data.value?.checksPending || nodeView.data.value?.checksUnavailable"
+            class="text-xs text-warning"
+            role="status"
+            :data-thread-decision-checks="nodeView.data.value.checksPending ? 'pending' : 'unavailable'"
+          >
+            {{ nodeView.data.value.checksPending ? t('spec.definitions.checksPending') : t('spec.definitions.checksUnavailable') }}
           </p>
         </div>
         <UAlert

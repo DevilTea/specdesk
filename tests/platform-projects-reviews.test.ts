@@ -40,7 +40,10 @@ import { createTopicService } from '../src/server/projects/topics'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
-import { write } from './support/expressions'
+import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
+import { claimOwners } from '../src/platform/semantic/claim-runner'
+import { holdClaims, reads } from './support/claims'
+import { useSlicedClaims, write } from './support/expressions'
 import { createBareRepository, createG0Project } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
@@ -140,7 +143,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 	 * README（未初始化）；`prepare`：另外寫進遠端的 Workspace；`beforePush`：merge 每次 push 之前。留言串服務看到的變更集服務模擬重新 clone
 	 * 之後的狀態：已經關閉的變更集讀不到它改了什麼（base 到 head 的 commit 不在了）。
 	 */
-	async function harness(options: Readonly<{ empty?: boolean; prepare?: (workspace: string) => Promise<void>; beforePush?: (changeSetId: string) => Promise<void>; onWaivers?: (contains: (mergedCommit: string) => Promise<boolean>) => void }> = {}) {
+	async function harness(options: Readonly<{ empty?: boolean; prepare?: (workspace: string) => Promise<void>; beforePush?: (changeSetId: string) => Promise<void>; onWaivers?: (contains: (mergedCommit: string) => Promise<boolean>) => void; checksWaitMs?: number }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -209,6 +212,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			return service.changedCategories(projectId, record)
 		} }
 		const reviews = createReviewService({
+			...(options.checksWaitMs === undefined ? {} : { checksWaitMs: options.checksWaitMs }),
 			projects: async () => projects,
 			changeSets: async () => store,
 			changeSetService: () => afterReclone,
@@ -909,5 +913,103 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect((await later(true)).map(binding => binding.finding?.node)).toEqual([scenario])
 		expect(await later(false)).toEqual([])
 		expect(asked).toEqual([mergedCommit, mergedCommit])
+	})
+
+	// 豁免要那個版本真的有這個矛盾（D499、11 §7.4）：還沒算完時不能說沒有，也不能記一份不確定的。
+	it('records a waiver as soon as the contradiction is known, waits for the node\'s own claims otherwise, and says so when they are not done (D499)', async () => {
+		const formula = (key: string, max: string) => ({ parent: FEATURE, statement: `${key} 的說明。`, expression: { formulas: { [key]: { type: { type: 'integer', min: '0', max }, expression: { op: 'add', args: [{ noun: 'amount' }, { literal: { type: 'integer', value: '1' } }] } } } } })
+		let ids: Readonly<Record<string, string>> = {}
+		const h = await harness({ checksWaitMs: 200, prepare: async (workspace) => {
+			const engine = new FileNativePersistence({ worktreeRoot: dirname(workspace), dataDirectory: join(base, `engine-${randomBytes(4).toString('hex')}`), schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
+			ids = (await write(engine, [
+				{ op: 'create', kind: 'noun', data: { key: 'amount', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:bad', data: formula('bad', '9') },
+				{ op: 'create', kind: 'rule', alias: 'tmp:other', data: formula('other', '10') },
+			])).aliases
+		} })
+		const pm = await h.member('pm')
+		const rule = ids['tmp:bad']!
+		const at = { branch: 'main' }
+		const open = async () => (await h.reviews.open(h.projectId, { anchor: { node: rule }, at, body: '先這樣。', blocking: false }, pm)).thread.id
+		const { id: reading } = await h.service.open(h.projectId, { title: 'read' }, pm)
+		const { data } = (await h.semantic.node(h.projectId, reading, rule, pm)).node as unknown as { data: { expression: { formulas: Record<string, { id: string }> } } }
+		const finding = { code: 'formula.result_out_of_range', node: rule, path: `/expression/formulas/${data.expression.formulas.bad!.id}` }
+		const waive = (thread: string) => h.reviews.resolve(h.projectId, thread, { at, decision: { body: '下一版改。', kind: 'waive', finding } }, pm)
+		const claims = holdClaims()
+		try {
+			const thread = await open()
+			// 只等錨點的節點自己的主張；到了時間還沒算完：不記，留言串還開著。
+			expect(await refusal(waive(thread))).toMatchObject({ code: 'review.checks_pending', checksPending: { remaining: 1 } })
+			expect(claims.waiting().map(reads('bad'))).toEqual([true])
+			expect((await h.reviews.get(h.projectId, thread, pm)).thread.state).toBe('open')
+			// 別的 Rule 的主張沒有結果不影響。
+			claims.release()
+			await vi.waitFor(async () => expect((await waive(thread)).thread.state).toBe('resolved'))
+			expect(claims.started).toHaveLength(1)
+			// 「接受為驗證依據」不看矛盾，不用等。
+			const accepted = await open()
+			const fresh = holdClaims()
+			expect((await h.reviews.resolve(h.projectId, accepted, { at, decision: { body: '人工確認過。', kind: 'accept_as_evidence' } }, pm)).thread.state).toBe('resolved')
+			expect(fresh.started).toEqual([])
+			// 檢查中途停了：另一個代碼。
+			holdClaims({ open: true, dies: () => true })
+			clearDerivedIndexCache()
+			expect(await refusal(waive(await open()))).toMatchObject({ code: 'review.checks_unavailable' })
+		}
+		finally {
+			claims.open()
+			useSlicedClaims()
+		}
+	})
+
+	it('does not wait for a waiver that cannot hold, asks again who may record it after waiting, and leaves nothing behind for a closed change set (D499)', async () => {
+		const formula = { parent: FEATURE, statement: '加一。', expression: { formulas: { bad: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'add', args: [{ noun: 'amount' }, { literal: { type: 'integer', value: '1' } }] } } } } }
+		const setup = async (checksWaitMs: number) => {
+			const h = await harness({ checksWaitMs })
+			const pm = await h.member('pm')
+			const { id } = await h.service.open(h.projectId, { title: '公式' }, pm)
+			const rule = (await h.semantic.write(h.projectId, id, { operations: [
+				{ op: 'create', kind: 'noun', data: { key: 'amount', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: formula },
+			] }, pm)).aliases['tmp:r']!
+			const at = { changeSetId: id }
+			const thread = (await h.reviews.open(h.projectId, { anchor: { node: rule }, at, body: '先這樣。', blocking: false }, pm)).thread.id
+			const waive = (finding?: Readonly<{ code: string; node: string; path: string }>) => h.reviews.resolve(h.projectId, thread, { at, decision: { body: '下一版改。', kind: 'waive', ...(finding ? { finding } : {}) } }, pm)
+			return { h, pm, id, rule, thread, waive }
+		}
+		try {
+			const patient = await setup(60_000)
+			const claims = holdClaims()
+			// 算完也不會成立的請求馬上拒絕，不要主張。
+			expect(await refusal(patient.waive({ code: 'formula.result_out_of_range', node: FEATURE, path: '/statement' }))).toMatchObject({ code: 'review.invalid_input' })
+			expect(claims.started).toEqual([])
+			// 等的時候拿掉了權限：算完了也不記。
+			const waiting = refusal(patient.waive())
+			await vi.waitFor(() => expect(claims.waiting()).toHaveLength(1), { timeout: 20_000 })
+			await projects.setMemberRoles(patient.h.projectId, patient.pm.accountId, [await patient.h.roleId('qa')], CLI)
+			claims.release()
+			expect(await waiting).toMatchObject({ code: 'auth.scope_denied' })
+			expect((await patient.h.reviews.get(patient.h.projectId, patient.thread, patient.h.admin)).thread.state).toBe('open')
+			// 等不到，變更集也關閉了：不留在背景。
+			const brief = await setup(10_000)
+			clearDerivedIndexCache()
+			const left = holdClaims()
+			const closed = refusal(brief.waive())
+			await vi.waitFor(() => expect(left.waiting()).toHaveLength(1), { timeout: 20_000 })
+			await brief.h.service.abandon(brief.h.projectId, brief.id, brief.pm)
+			expect(await closed).toMatchObject({ code: 'review.version_not_found' })
+			expect([left.waiting(), claimOwners()]).toEqual([[], []])
+			// 等到了，但是變更集已經關閉：也不記。
+			const late = await setup(60_000)
+			clearDerivedIndexCache()
+			const done = holdClaims()
+			const abandoned = refusal(late.waive())
+			await vi.waitFor(() => expect(done.waiting()).toHaveLength(1), { timeout: 20_000 })
+			await late.h.service.abandon(late.h.projectId, late.id, late.pm)
+			done.release()
+			expect(await abandoned).toMatchObject({ code: 'review.version_not_found' })
+			expect((await late.h.reviews.get(late.h.projectId, late.thread, late.pm)).thread.state).toBe('open')
+		}
+		finally { useSlicedClaims() }
 	})
 })

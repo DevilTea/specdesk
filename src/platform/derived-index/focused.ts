@@ -3,7 +3,8 @@ import { isJsonObject, jsonNestingExceeds, type JsonObject } from '../../domain/
 import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import { buildDerivedIndex, DerivedIndex, MAX_RESOURCE_BYTES, MAX_SNAPSHOT_ASSET_BYTES, MAX_SNAPSHOT_JSON_BYTES, MAX_ASSET_CONTENT_BYTES, type IndexContributor, type IndexedNode, type IndexedResource, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import type { SnapshotEntry, WorkspaceSnapshot } from './snapshot'
-import { validateDerivedIndex } from './validate'
+import { claimGate, type ClaimGate } from '../semantic/claim-plan'
+import { validateWith } from './validate'
 
 /**
  * 只看幾個資源的驗證（P1-04、F-01；24 §1：批次寫入成功時，其他檢查結果附在回應的診斷裡）。結果等於整個 Workspace 的驗證篩選到這些
@@ -87,10 +88,10 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 }
 
 /** 讀好的內容（{@link readForValidation}）：`resource` 查讀進來的資源，`validate` 只用讀好的內容算，不再讀 `source`。 */
-export type ReadValidation = Readonly<{ resource: (file: string) => IndexedResource | undefined; validate: () => Promise<readonly ValidationDiagnostic[]> }>
+export type ReadValidation = Readonly<{ resource: (file: string) => IndexedResource | undefined; validate: (gate?: ClaimGate) => Promise<readonly ValidationDiagnostic[]> }>
 
 /**
- * {@link validateResources} 讀內容的部分：呼叫端在鎖裡呼叫，放掉鎖之後再 `validate()`（D499：證明可能要算很久，不能佔著鎖）。結果對應讀的那一刻的內容，之後的寫入不影響。
+ * {@link validateResources} 讀內容的部分：呼叫端在鎖裡呼叫，放掉鎖之後再 `validate()`（D499）。`validate` 預設等主張都有結果，要算很久，不能佔著鎖；給 `now` 的閘門時不等，沒有結果的記在閘門的 `open`。結果對應讀的那一刻的內容，之後的寫入不影響。
  */
 export async function readForValidation(source: WorkspaceSnapshot, config: WorkspaceIndexConfig, files: readonly string[]): Promise<ReadValidation> {
 	if (files.length === 0) return { resource: () => undefined, validate: async () => [] }
@@ -369,7 +370,7 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 	const resources = new Map(index.resources.map(resource => [resource.file, resource]))
 	return {
 		resource: file => resources.get(file),
-		validate: async () => {
+		validate: async (gate: ClaimGate = claimGate('wait')) => {
 			const nodes = new Set([...index.nodes.values()].flat().filter(node => written.has(node.file)).map(node => node.id))
 			// 上層已軟刪除的警告每個上層一筆、位置是上層的檔案（`validate.ts`）：寫到的資源的上層的那一筆也列出，訊息改成只講這次寫到的資源
 			// （聚焦的索引只讀進寫到的檔案，數量不是那個上層底下的全部）。
@@ -377,7 +378,7 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 			for (const reference of index.references) {
 				if (reference.container && written.has(reference.file)) containers.set(reference.target, [...(containers.get(reference.target) ?? []), reference.source.id])
 			}
-			const found = (await validateDerivedIndex(index)).flatMap((item) => {
+			const found = (await validateWith(index, gate)).flatMap((item) => {
 				if (item.code === 'validation.target_deleted' && item.node !== undefined && containers.has(item.node) && !(item.file !== undefined && written.has(item.file))) {
 					const ids = [...new Set(containers.get(item.node))].sort()
 					const container = index.resolve(item.node).find(node => node.deleted)

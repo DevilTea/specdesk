@@ -59,6 +59,9 @@ export type FeatureRuleView = Readonly<{
 	mark?: RuleMark
 	/** 測試依據覆蓋（D264）：有沒有被接受的驗證依據。覆蓋裡沒有這條 Rule 時沒有。 */
 	covered?: boolean
+	/** 這條 Rule 有證據的主張還在算、或算過沒有結果（D499）：沒有 `covered` 時還不知道有沒有依據。 */
+	checksPending?: true
+	checksUnavailable?: true
 }>
 
 /**
@@ -81,8 +84,8 @@ export type FeatureScenarioView = Readonly<{
 	results: Readonly<Record<string, ScenarioRuleResult>>
 }>
 
-/** 作者模式的頁首摘要（D457 (6)、D460 (10)）：自己的 Rule 依標記的條數（先講正確性），和覆蓋（`covered` 條有驗證依據，共 `counted` 條）。 */
-export type FeatureCorrectnessSummary = Readonly<Record<RuleMark, number> & { covered: number; counted: number }>
+/** 作者模式的頁首摘要（D457 (6)、D460 (10)）：自己的 Rule 依標記的條數（先講正確性），和覆蓋（`covered` 條有驗證依據，共 `counted` 條；`undecided` 是主張還沒有結果、還不知道的，不算在 `counted`，沒有時沒有這個欄位）。 */
+export type FeatureCorrectnessSummary = Readonly<Record<RuleMark, number> & { covered: number; counted: number; undecided?: number }>
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const list = (value: unknown): readonly string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
@@ -143,7 +146,9 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 			id: rule.id,
 			statement: statement({ id: rule.id, kind: 'rule' }),
 			...(other ? { feature: { id: parent, title: owner ? titleOf(owner) : '' } } : {}),
-			...(row ? { mark: ruleMark(row.exampleTargets), covered: row.status === 'covered' } : {}),
+			...(row ? { mark: ruleMark(row.exampleTargets), ...(row.status === 'undecided' ? {} : { covered: row.status === 'covered' }) } : {}),
+			...(row?.checksPending ? { checksPending: true as const } : {}),
+			...(row?.checksUnavailable ? { checksUnavailable: true as const } : {}),
 		}
 	}
 
@@ -220,6 +225,7 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 
 	const own = ownRules.map(rule => ruleView(rule, false))
 	const summary = { verified: 0, mismatch: 0, partial: 0, text_only: 0, covered: 0, counted: 0 }
+	const undecided = own.filter(rule => rule.mark !== undefined && rule.covered === undefined).length
 	for (const rule of own) {
 		if (rule.mark) summary[rule.mark] += 1
 		if (rule.covered !== undefined) {
@@ -238,6 +244,6 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 		nouns,
 		lifecycles,
 		diagrams,
-		summary,
+		summary: { ...summary, ...(undecided > 0 ? { undecided } : {}) },
 	}
 }

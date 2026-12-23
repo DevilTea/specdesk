@@ -11,7 +11,7 @@ import type { JsonObject } from '../src/domain/validation'
 import { sha256Digest } from '../src/platform/derived-index/snapshot'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
-import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
+import { bindDecision, knownContradictionsIn, waiverEvaluator } from '../src/platform/handoff/waivers'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
@@ -20,7 +20,7 @@ import { contradictionScope } from '../src/platform/semantic/contradiction-scope
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
-import { checkEffectConflict, checkOperationInvariant, effectConflictFindings, effectConflictSubjects, invariantProofFindings, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -485,26 +485,6 @@ describe('invariants that are not proved (11 §7.4)', () => {
 	})
 })
 
-describe('the sampling budget (11 §7.4, D483 (3))', () => {
-	it('lists the checks after the budget runs out as check incomplete, marked budgetExhausted', async () => {
-		const { engine, ids } = await workspace([
-			effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }),
-			effectRule('tmp:b', { tokenCount: add({ noun: 'tokenCount' }, int('2')) }),
-			invariantRule('tmp:inv', { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] }),
-		])
-		const index = await indexOf(engine)
-		const world = indexWorld(index)
-		const conflicts = await effectConflictFindings(world, ids['tmp:op']!, indexLifecycleResolver(index), { remaining: 0 })
-		expect(conflicts.map(item => [item.kind, item.code, item.path, item.sampling.budgetExhausted])).toEqual([['checkIncomplete', 'effect.conflict_check_incomplete', '/outcomes/0', true]])
-		const invariants = await invariantProofFindings(world, ids['tmp:inv']!, indexLifecycleResolver(index), { remaining: 0 })
-		expect(invariants.map(item => [item.kind, item.code, item.path, item.sampling.budgetExhausted])).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete', '/anchors/0', true]])
-		// 預算夠時照常檢查，扣掉用掉的。
-		const budget = { remaining: 1_000 }
-		expect((await effectConflictFindings(world, ids['tmp:op']!, indexLifecycleResolver(index), budget)).map(item => item.code)).toEqual(['effect.conflict'])
-		expect(budget.remaining).toBeLessThan(1_000)
-	})
-})
-
 type Engine = Awaited<ReturnType<typeof workspace>>['engine']
 
 /** 例子表：測 createToken，三列（建立、被拒絕、滿了）。 */
@@ -682,7 +662,7 @@ describe('the nodes a conclusion conflict involves, Impact, focused validation a
 		const { engine, ids } = await conflicting()
 		const index = await indexOf(engine)
 		const op = ids['tmp:op']!
-		const found = knownContradictionsIn(await validationOf(index))
+		const found = knownContradictionsIn(await validateDerivedIndex(index))
 		const bound = bindDecision(waiverEvaluator(index, PRODUCT_IMPACT_POLICY), found, { node: op, kind: 'operation' }, { kind: 'waive', finding: { code: 'effect.conflict', node: op, path: '/outcomes/0' } })
 		if (!bound.ok) throw new Error('the waiver does not bind')
 		const thread = { id: 't1', kind: 'review', anchor: { node: op }, state: 'resolved', blocking: true, changeSetId: null, decision: { text: '先照第一個 effect。', recordedAt: '2026-12-22T00:00:00.000Z', binding: bound.binding } }
@@ -701,7 +681,7 @@ describe('the nodes a conclusion conflict involves, Impact, focused validation a
 				loose: { predicate: { op: 'lte', args: [{ noun: 'tokenCount' }, int('9')] } },
 			} } } },
 		])
-		const known = async (index: Awaited<ReturnType<typeof indexOf>>) => (await validationOf(index)).filter(item => item.kind === 'knownContradiction' && CODES.includes(item.code))
+		const known = async (index: Awaited<ReturnType<typeof indexOf>>) => (await validateDerivedIndex(index)).filter(item => item.kind === 'knownContradiction' && CODES.includes(item.code))
 		const baseIndex = await indexOf(engine)
 		expect((await known(baseIndex)).map(item => [item.code, item.path])).toEqual([['effect.conflict', '/outcomes/0'], ['anchor.effect_breaks_invariant', '/anchors/0']])
 		// 在前面插一個結果、在 invariant 前面插一個錨點：同一筆矛盾的位置變了，不是新的。

@@ -159,7 +159,8 @@ const statusText = computed(() => {
 /** `version` 是範圍清單讀到的版本：結果照它記，讀的途中版本變了時結果就是過期的。 */
 async function readOne(scope: ReadinessScope, version: string): Promise<Result> {
 	try {
-		const context = await $fetch<HandoffContextView>(props.handoffApi, { query: { scope: scope.id, changeSetId: props.changeSetId }, cache: 'no-store' })
+		// 還有主張沒算完時，伺服器等到 40 秒才回 409（D499）。`$fetch` 預設會把 409 的 GET 自動再送一次，人就要等兩倍的時間才看到原因，所以不自動重試。
+		const context = await $fetch<HandoffContextView>(props.handoffApi, { query: { scope: scope.id, changeSetId: props.changeSetId }, cache: 'no-store', retry: false })
 		return { version, readiness: context.readiness }
 	}
 	catch (cause) {
@@ -418,7 +419,7 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
             >
               <template #description>
                 <WbErrorDescription
-                  :headline="row.result.error.message"
+                  :headline="t('changeSet.readiness.scopeError')"
                   :diagnostics="row.result.error.diagnostics"
                   :status-code="row.result.error.statusCode"
                 />

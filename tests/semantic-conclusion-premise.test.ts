@@ -3,10 +3,10 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
-import { validationOf } from '../src/platform/handoff/waivers'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
@@ -560,7 +560,7 @@ describe('merge and Impact (D483 (3), 21 §5)', () => {
 		await write(engine, [{ op: 'update', id, data }], { [id]: await revisionOf(engine, 'operation', id) })
 		clearDerivedIndexCache()
 		const result = await indexOf(engine)
-		const [after, before] = [await validationOf(result), await validationOf(base)]
+		const [after, before] = [await validateDerivedIndex(result), await validateDerivedIndex(base)]
 		expect([before, after].map(list => list.filter(item => item.code === 'effect.conflict').length)).toEqual([1, 1])
 		expect(newKnownContradictions(after, before, { result, base })).toEqual([])
 	})
@@ -576,7 +576,7 @@ describe('merge and Impact (D483 (3), 21 §5)', () => {
 		await write(engine, [{ op: 'update', id: op, data: { ...data, outcomes: [outcome('pending', 'failure', { source: 'environment' }), ...(data.outcomes as Record<string, unknown>[])] } }], { [op]: await revisionOf(engine, 'operation', op) })
 		clearDerivedIndexCache()
 		const resultIndex = await indexOf(engine)
-		const result = (await validationOf(resultIndex)).filter(item => item.code === 'effect.conflict')
+		const result = (await validateDerivedIndex(resultIndex)).filter(item => item.code === 'effect.conflict')
 		expect(result.map(item => item.path)).toEqual(['/outcomes/1'])
 		// base 在 bought（base 的 /outcomes/0）預算用完：同一個結果的矛盾比不出是不是新的，只擋 G2。
 		const skipped = (path: string): ValidationDiagnostic => ({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, node: op, target: ids['tmp:count']!, message: 'budget', sampling: { claim: 'effect', budgetExhausted: true } })

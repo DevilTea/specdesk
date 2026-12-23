@@ -4,7 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
-import { claimLimitText, type ClaimGate } from './claim-plan'
+import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { checkClaimResult, mayLackValue, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
@@ -28,9 +28,6 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * - **上限**：每個主張的證明和樣本有自己的上限；一份內容檢查幾個主張由 `claim-plan.ts` 限（D499），validate、覆蓋、交接和讀取都用它，所以 validate 檢查過的，其他地方不會說
  *   沒檢查。找邊界的建議列另外有一份樣本數的預算（{@link SUGGESTION_SAMPLING_BUDGET}）。
  */
-
-/** 一次檢查好幾個主張時的預算：`gate` 限主張的數量（`claim-plan.ts`，D499）；`remaining` 是樣本數（一次證明算 1），驗證不限（`Infinity`）。 */
-export type ClaimBudget = { remaining: number; readonly gate?: ClaimGate }
 
 /** 一次覆蓋替沒涵蓋的邊界找建議的例子列用的抽樣預算：一個樣本算 1，一次證明算 1。 */
 export const SUGGESTION_SAMPLING_BUDGET = 200_000
@@ -82,7 +79,7 @@ export type SamplingDetail = Readonly<{
 /** `missing`：沒有給的名詞或欄位（`<名詞>` 或 `<list>.<欄位>` 的 `key`），讀到沒有的值的提醒才有（{@link absentName}）；Workbench 照介面語言的句子也寫出來。 */
 export type SamplingFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; missing?: string; sampling: SamplingDetail }>
 
-/** 一個公式、Predicate 或性質的全部結果。`cost` 是它用掉的預算。 */
+/** 一個公式、Predicate 或性質的全部結果。`cost` 是用掉的樣本數（一次證明算 1）。 */
 export type DefinitionSampling = Readonly<{
 	id: string
 	claims: Readonly<{ range?: ClaimVerdict; defined?: ClaimVerdict; property?: ClaimVerdict }>
@@ -253,25 +250,20 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	return { id, claims, branches, findings, cost }
 }
 
-/** 一條 Rule 的抽樣結果要扣的預算和診斷；`budget` 用完之後的定義不分析，列一筆檢查沒有完成。已刪除的 Rule 不分析（建議性診斷不列，D252）。 */
-export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, budget: ClaimBudget): Promise<readonly SamplingFinding[]> {
+/** 一條 Rule 的公式、Predicate 和性質的診斷；哪些要等、哪些不檢查由 `gate` 決定（沒有給時照數量的上限等到有結果）。已刪除的 Rule 不分析（建議性診斷不列，D252）。 */
+export async function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, gate: ClaimGate = claimGate('wait')): Promise<readonly SamplingFinding[]> {
 	if (world.ruleDeleted(ruleId)) return []
 	const subjects: readonly (WorldDefinition | WorldProperty)[] = [...world.definitionsOf(ruleId), ...world.propertiesOf(ruleId)]
 	const findings: SamplingFinding[] = []
-	for (const [index, subject] of subjects.entries()) {
-		const look = budget.gate?.look(world, { kind: 'definition', id: subject.id }, { node: ruleId, path: subject.element.path })
-		if (look === 'open') continue
+	for (const subject of subjects) {
+		const look = gate.look(world, { kind: 'definition', id: subject.id }, { node: ruleId, path: subject.element.path })
+		if (withoutResult(look)) continue
 		if (look === 'skipped') {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `${claimLimitText()}, so this one was not proved or sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }), budgetExhausted: true } })
 			continue
 		}
-		if (budget.remaining <= 0) {
-			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `The sampling budget of this validation was used up, so this and the ${subjects.length - index - 1} following formulas, predicates and properties of this rule were not sampled (11 §6).`, sampling: { claim: 'kind' in subject ? 'defined' : 'property', ...('kind' in subject ? { definition: subject.id } : { property: subject.id }) } })
-			break
-		}
 		const sampled = await checkDefinition(world, subject.id)
 		if (!sampled) continue
-		budget.remaining -= sampled.cost
 		findings.push(...sampled.findings)
 	}
 	return findings
@@ -568,21 +560,15 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
 
 /**
  * 一筆錨點的抽樣結果的診斷（validate，建議性）：反例是已知矛盾；沒有樣本滿足 `assume` 是資訊；沒有檢查完是檢查沒有完成。抽樣通過不產生診斷（層級在覆蓋的
- * 結果裡）。`budget` 用完時不抽樣，列一筆檢查沒有完成。
+ * 結果裡）。`gate` 同 {@link ruleSamplingFindings}。
  */
-export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: ClaimBudget): Promise<readonly SamplingFinding[]> {
+export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, gate: ClaimGate = claimGate('wait')): Promise<readonly SamplingFinding[]> {
 	const at = `/anchors/${index}/assume`
-	const look = budget.gate?.look(world, { kind: 'anchor', rule: ruleId, index }, { node: ruleId, path: at })
-	if (look === 'open') return []
+	const look = gate.look(world, { kind: 'anchor', rule: ruleId, index }, { node: ruleId, path: at })
+	if (withoutResult(look)) return []
 	if (look === 'skipped') return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${claimLimitText()}, so the Predicate of this anchor was not sampled under its assume (11 §6).`, sampling: { claim: 'invariant', budgetExhausted: true } }]
-	if (budget.remaining <= 0) {
-		const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]
-		if (anchor?.assume === undefined) return []
-		return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: 'The sampling budget of this validation was used up, so the Predicate of this anchor was not sampled under its assume (11 §6).', sampling: { claim: 'invariant', ...(anchor.predicate === undefined ? {} : { definition: anchor.predicate }) } }]
-	}
 	const sampled = await checkAnchor(world, ruleId, index)
 	if (!sampled) return []
-	budget.remaining -= sampled.cost
 	const { verdict, predicate, absent: { read, unsettled } } = sampled
 	const missing: readonly SamplingFinding[] = read
 		? [{

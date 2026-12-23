@@ -107,23 +107,18 @@ describe('claims checked in a worker thread (D499)', () => {
 		expect(await other.execute(claimJob(world, property))).toEqual(slow)
 	}, 60_000)
 
-	it('reuses a result for the same content in another Workspace, computes it once at a time, and charges the same budget', async () => {
+	it('reuses a result for the same content in another Workspace, and computes it once at a time', async () => {
 		const jobs: ClaimJob[] = []
 		setClaimExecutor(async (job) => { jobs.push(job); return structuredClone(await claimInSlice(job)) })
-		const spend = async (world: ExpressionWorld) => {
-			const budget = { remaining: 200_000 }
-			const findings = await ruleSamplingFindings(world, id(2), budget)
-			return { findings, spent: 200_000 - budget.remaining }
-		}
-		const [first, second] = await Promise.all([spend(slowWorld()), spend(slowWorld())])
+		const findings = (world: ExpressionWorld) => ruleSamplingFindings(world, id(2))
+		const [first, second] = await Promise.all([findings(slowWorld()), findings(slowWorld())])
 		expect(jobs).toHaveLength(3)
-		const third = await spend(slowWorld())
+		const third = await findings(slowWorld())
 		expect(jobs).toHaveLength(3)
-		expect(first.spent).toBeGreaterThan(0)
 		expect([second, third]).toEqual([first, first])
-		// 沒有 worker 時在這裡算，結果和扣的預算相同。
+		// 沒有 worker 時在這裡算，結果相同。
 		setClaimExecutor(undefined)
-		expect(await spend(slowWorld())).toEqual(first)
+		expect(await findings(slowWorld())).toEqual(first)
 	}, 60_000)
 
 	it('checks the claim again on a new worker when the worker dies once', async () => {
@@ -348,13 +343,13 @@ describe('claims checked in a worker thread (D499)', () => {
 			return claimInSlice(job)
 		})
 		const world = slowWorld()
-		await expect(ruleSamplingFindings(world, id(2), { remaining: 200_000 })).rejects.toBeInstanceOf(ClaimRunError)
+		await expect(ruleSamplingFindings(world, id(2))).rejects.toBeInstanceOf(ClaimRunError)
 		await expect(runClaim(world, fast, () => 'here')).rejects.toBeInstanceOf(ClaimRunError)
 		dead = false
-		expect(await ruleSamplingFindings(world, id(2), { remaining: 200_000 })).toEqual([])
+		expect(await ruleSamplingFindings(world, id(2))).toEqual([])
 	}, 60_000)
 
-	it('says in the answer of a write that there is no result, keeps the other diagnostics, and refuses a whole validation', async () => {
+	it('refuses a validation that waits, of a few resources or of everything, when a claim has no result', async () => {
 		const cleanup: string[] = []
 		try {
 			const { engine } = await expressionWorkspace(cleanup)
@@ -366,7 +361,7 @@ describe('claims checked in a worker thread (D499)', () => {
 			const focused = () => engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [`semantic/rules/${aliases['tmp:r']!}.json`]))
 			expect((await focused()).map(item => [item.kind, item.code])).toEqual([['knownContradiction', 'formula.result_out_of_range'], ['information', 'semantic.text_number_unmarked']])
 			setClaimExecutor(async () => { throw new ClaimRunError('no result') })
-			expect((await focused()).map(item => [item.kind, item.code, item.path])).toEqual([['checkIncomplete', 'formula.sampling_incomplete', '/expression'], ['information', 'semantic.text_number_unmarked', '/statement/0/text']])
+			await expect(focused()).rejects.toBeInstanceOf(ClaimRunError)
 			await expect(validate(engine)).rejects.toBeInstanceOf(ClaimRunError)
 		}
 		finally { await Promise.all(cleanup.map(path => rm(path, { recursive: true, force: true }))) }

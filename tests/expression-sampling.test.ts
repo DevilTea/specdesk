@@ -9,7 +9,7 @@ import { blocksMerge } from '../src/platform/derived-index/validate'
 import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimsIn, claimSkipped } from '../src/platform/semantic/claim-plan'
 import { ruleDefinitionViews } from '../src/platform/semantic/expression-reads'
-import { claimChecks, ruleSamplingFindings, sampleDefinition } from '../src/platform/semantic/expression-sampling'
+import { claimChecks, sampleDefinition } from '../src/platform/semantic/expression-sampling'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -178,32 +178,6 @@ describe('proof and sampling of formulas in validate (W-03g2 acceptance 1, 2, 4;
 		// Rule 軟刪除之後，建議性診斷不列（D252）。
 		await write(engine, [{ op: 'delete', id: rule }], { [rule]: await revisionOf(engine, 'rule', rule) })
 		expect((await validate(engine)).filter(item => item.sampling)).toEqual([])
-	})
-
-	it('stops when the sampling budget of one validation is used up', async () => {
-		const { rule, world, idOf } = await workspace({
-			formulas: {
-				payable: { type: twd({ min: '0' }), expression: { op: 'sub', args: [{ formula: 'subtotal' }, { noun: 'coupon' }] } },
-				square: { type: { type: 'integer', min: '0' }, expression: { op: 'mul', args: [{ noun: 'count' }, { noun: 'count' }] } },
-				third: { type: { type: 'integer' }, expression: { op: 'add', args: [{ noun: 'count' }, integer('1')] } },
-			},
-		})
-		const all = await world()
-		// 預算照每個定義用掉的樣本和證明扣；有沒有快取結果都一樣。
-		const full = { remaining: 200_000 }
-		const complete = await ruleSamplingFindings(all, rule, full)
-		const again = { remaining: 200_000 }
-		expect(await ruleSamplingFindings(all, rule, again)).toEqual(complete)
-		expect(again.remaining).toBe(full.remaining)
-		expect(full.remaining).toBeLessThan(200_000)
-		// 只夠第一個定義：剩下的列一筆檢查沒有完成，寫明還有幾個沒抽樣。
-		const tight = { remaining: 1 }
-		const partial = await ruleSamplingFindings(all, rule, tight)
-		expect(partial.map(item => [item.kind, item.code, item.path])).toEqual([
-			['knownContradiction', 'formula.result_out_of_range', `/expression/formulas/${await idOf('payable')}`],
-			['checkIncomplete', 'formula.sampling_incomplete', `/expression/formulas/${await idOf('square')}`],
-		])
-		expect(partial[1]!.message).toContain('this and the 1 following')
 	})
 })
 

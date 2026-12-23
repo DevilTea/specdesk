@@ -151,6 +151,14 @@ const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(
         :problems="props.view.problems"
       />
       <p
+        v-if="props.view.checksPending"
+        class="text-sm text-warning"
+        role="status"
+        data-spec-node-checks-pending
+      >
+        {{ t('spec.definitions.checksPending') }}
+      </p>
+      <p
         v-if="props.view.checksUnavailable"
         class="text-sm text-warning"
         role="status"
@@ -175,6 +183,10 @@ const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(
           data-spec-feature-coverage
         >
           {{ t('spec.featurePage.coverage', { covered: correctness.covered, counted: correctness.counted }) }}
+          <span
+            v-if="correctness.undecided"
+            data-spec-feature-undecided
+          >{{ t('spec.matrix.undecided', { undecided: correctness.undecided }) }}</span>
         </p>
       </div>
       <!-- 作者模式：失效的關鍵情境（D460 (1)：切換器跳過它，閱讀模式不提） -->

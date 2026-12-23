@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createApp, createRouter, toNodeListener } from 'h3'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import signInRoute from '../server/api/auth/sign-in.post'
 import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
@@ -103,6 +103,13 @@ const SEED: readonly SemanticOperation[] = [
 	] } }),
 	{ op: 'create', kind: 'story', alias: 'tmp:st', data: { title: '管好出入口', actor: '管理員', goal: '控制誰能進門', value: '辦公室安全', motivates: ['tmp:f'] } },
 ]
+
+/** 讀到要等證明的內容都有結果為止（讀取不等，D499）。 */
+const ready = <T>(read: () => Promise<T>): Promise<T> => vi.waitFor(async () => {
+	const found = await read()
+	expect(JSON.stringify(found)).not.toMatch(/"(?:suggestions|checks)Pending":true/u)
+	return found
+}, { timeout: 20_000 })
 
 describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP on %s (W-03i1, P1-26)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind: DatabaseKind) => {
 	let database: TestDatabaseTarget
@@ -543,20 +550,32 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			clearDerivedIndexCache()
 			setClaimExecutor(async () => { throw new ClaimRunError('the check worker stopped') })
 			try {
-				const unchecked = await view(`/nodes/${fee}`, { changeSetId })
-				expect(unchecked, JSON.stringify(unchecked.body)).toMatchObject({ status: 200, body: { checksUnavailable: true, node: { id: fee }, example: expect.anything() } })
+				// 第一次讀馬上回，標「還在檢查」；死掉之後標「沒有結果」。
+				expect((await view(`/nodes/${fee}`, { changeSetId })).body).toMatchObject({ checksPending: true, node: { id: fee } })
+				const unchecked = await vi.waitFor(async () => {
+					const found = await ready(() => view(`/nodes/${fee}`, { changeSetId }))
+					expect(found, JSON.stringify(found.body)).toMatchObject({ status: 200, body: { checksUnavailable: true, node: { id: fee }, example: expect.anything() } })
+					return found
+				})
+				expect(unchecked.body).not.toHaveProperty('checksPending')
+				// 按了才算的規格 mutation 算到一半停了：說沒有結果，不是伺服器錯誤。
+				expect((await view(`/rules/${fee}/examples`, { changeSetId, mutation: 'true' })).body.mutation).toMatchObject({ status: 'unavailable', reason: expect.stringContaining('ask again') })
 				expect(unchecked.body).not.toHaveProperty('problems')
 				expect(unchecked.body.definitions.map((item: Json) => [item.key, item.checksUnavailable, item.checks, item.checksSkipped])).toEqual([['fee', true, undefined, undefined], ['waived', true, undefined, undefined]])
-				const page = await view(`/nodes/${ids.x}`, { changeSetId })
-				expect(page).toMatchObject({ status: 200, body: { checksUnavailable: true, featurePage: { rules: expect.arrayContaining([expect.objectContaining({ id: fee })]) } } })
-				expect(page.body.featurePage.rules.every((rule: Json) => rule.mark === undefined && rule.covered === undefined)).toBe(true)
+				const page = await ready(() => view(`/nodes/${ids.x}`, { changeSetId }))
+				// Feature 自己沒有主張；這條 Rule 的依據（情境）不讀主張，所以照樣知道。
+				expect(page).toMatchObject({ status: 200, body: { featurePage: { rules: expect.arrayContaining([expect.objectContaining({ id: fee, covered: true })]) } } })
+				expect(page.body).not.toHaveProperty('checksUnavailable')
 			}
 			finally { useSlicedClaims() }
-			const shown = (await view(`/nodes/${fee}`, { changeSetId })).body
-			expect(shown).not.toHaveProperty('checksUnavailable')
+			const shown = await vi.waitFor(async () => {
+				const { body } = await ready(() => view(`/nodes/${fee}`, { changeSetId }))
+				expect(body).not.toHaveProperty('checksUnavailable')
+				return body
+			})
 			const definition = Object.fromEntries(shown.definitions.map((item: Json) => [item.key, item.id])) as Record<string, string>
-			const rows = (await view(`/nodes/${fees}`, { changeSetId })).body.node.data.examples.rows.map((row: Json) => row.id)
-			const read = await view(`/rules/${fee}/examples`, { changeSetId })
+			const rows = (await ready(() => view(`/nodes/${fees}`, { changeSetId }))).body.node.data.examples.rows.map((row: Json) => row.id)
+			const read = await ready(() => view(`/rules/${fee}/examples`, { changeSetId }))
 			expect(read.status, JSON.stringify(read.body)).toBe(200)
 			expect(read.body).toMatchObject({ source: { changeSetId }, rule: fee })
 			// 公式和 Predicate 在每一列上的值（Predicate 只被公式讀，照樣有值）。
@@ -571,7 +590,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			])
 			expect(read.body).not.toHaveProperty('mutation')
 			// 規格 mutation 按需計算（D360）：把 500 改成 499 沒有例子分得出來，是資訊，不是錯誤。
-			const mutated = (await view(`/rules/${fee}/examples`, { changeSetId, mutation: 'true' })).body
+			const mutated = (await ready(() => view(`/rules/${fee}/examples`, { changeSetId, mutation: 'true' }))).body
 			expect(mutated.values).toEqual(read.body.values)
 			expect(mutated.mutation).toMatchObject({ rule: fee, status: 'complete', truncated: false, counts: { mutants: 6, killed: 5, equivalent: 0, survived: 1, unknown: 0 } })
 			expect(mutated.mutation.findings.map((finding: Json) => [finding.kind, finding.code, finding.mutant, finding.suggestions.map((row: Json) => [row.reason, row.inputs])])).toEqual([
@@ -584,7 +603,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			expect(await view(`/rules/${fee}/examples`, { branch: 'main' })).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })
 			// MCP 的節點讀取（D425，24 §1 結構化內容的「讀取」）：Scenario 附上它示範、例子列算到的 Rule 的邊界和建議的例子列，和 Workbench 的
 			// Rule 檢視同一份；Rule 附上決策表的檢查結果、名詞附上被誰引用，和 Workbench 的節點檢視同一份。
-			const scenarioNode = await tool(client, 'get_semantic_node', { changeSetId, id: fees })
+			const scenarioNode = await ready(() => tool(client, 'get_semantic_node', { changeSetId, id: fees }))
 			expect(scenarioNode, JSON.stringify(scenarioNode.body)).toMatchObject({ isError: false })
 			expect(scenarioNode.body.boundaries).toEqual([{ rule: { id: fee, statement: '押金滿 500 元免收手續費，否則收 100 元。' }, via: ['demonstrates', 'examples'], boundaries: read.body.boundaries, findings: read.body.findings }])
 			// 只有決策表、沒有門檻的 Rule 沒有邊界：有例子表的 Scenario 照樣帶（空的）；沒有例子表的 Scenario、其他種類的節點不帶。
@@ -597,7 +616,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			expect((await tool(client, 'get_semantic_node', { changeSetId, key: 'deposit' })).body.referencedBy).toEqual((await view(`/nodes/${deposit}`, { changeSetId })).body.referencedBy)
 			expect((await tool(client, 'get_semantic_node', { changeSetId, id: fee })).body).not.toHaveProperty('referencedBy')
 			// 測試依據覆蓋的讀取工具（D425）：和 Workbench 的追溯矩陣同一份，來源一樣由呼叫端指定。
-			const coverage = await tool(client, 'get_coverage', { at: { changeSetId }, feature: ids.x })
+			const coverage = await ready(() => tool(client, 'get_coverage', { at: { changeSetId }, feature: ids.x }))
 			expect(coverage, JSON.stringify(coverage.body)).toMatchObject({ isError: false })
 			expect(coverage.body).toEqual((await view('/traceability', { changeSetId, feature: ids.x! })).body)
 			expect(rowOf(coverage.body, fee)).toMatchObject({ status: 'covered', boundaries: read.body.boundaries, findings: [{ code: 'example.boundary_uncovered', target: definition.waived }] })
@@ -610,9 +629,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 				{ op: 'delete', id: fees },
 			], expectedRevisions: { [fees]: scenarioNode.body.resource.revision } })
 			expect(more, JSON.stringify(more.body)).toMatchObject({ isError: false, body: { written: true } })
-			const again = (await view(`/rules/${fee}/examples`, { changeSetId })).body
+			const again = (await ready(() => view(`/rules/${fee}/examples`, { changeSetId }))).body
 			expect(again.boundaries).toMatchObject({ rows: 1, thresholds: { covered: 0, total: 1 } })
-			const moreNode = await tool(client, 'get_semantic_node', { changeSetId, id: (more.body.aliases as Record<string, string>)['tmp:more']! })
+			const moreNode = await ready(() => tool(client, 'get_semantic_node', { changeSetId, id: (more.body.aliases as Record<string, string>)['tmp:more']! }))
 			expect(moreNode.body.boundaries).toEqual([{ rule: { id: fee, statement: '押金滿 500 元免收手續費，否則收 100 元。' }, via: ['examples'], boundaries: again.boundaries, findings: again.findings }])
 			expect((await tool(client, 'get_semantic_node', { changeSetId, id: fees })).body).not.toHaveProperty('boundaries')
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)

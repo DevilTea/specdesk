@@ -25,7 +25,7 @@ export type MergeValidation = Readonly<{
  * 或用 {@link checkMergeCommits}，只在讀 Git 時持有。
  *
  * 目標分支也照樣驗證，比出這個 merge 新造成的已知矛盾（21 §4「問題的分級」C 級〔共識：D472〕，22 §3）。成本是兩份 Workspace 的語意檔案各讀一次、
- * 各驗證一次（O(檔案數)）；索引照 tree 快取，驗證結果依索引快取（`validationOf`，22 §3「結果由衍生索引快取」），Asset 的 digest 依 blob OID 快取。
+ * 各驗證一次（O(檔案數)）；索引照 tree 快取，不是主張的檢查依索引快取，主張照讀到的內容快取（`validateWith`，22 §3「結果由衍生索引快取」），Asset 的 digest 依 blob OID 快取。
  */
 export async function checkMergeResult(session: GitSession, cwd: string, input: MergeCheckInput): Promise<MergeValidation> {
 	return checkMergeIndexes(await readMergeIndexes(session, cwd, input))

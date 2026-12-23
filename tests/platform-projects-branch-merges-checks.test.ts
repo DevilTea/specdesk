@@ -6,11 +6,12 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { FileNativePersistence, resourceJsonBytes } from '../src/persistence/file-native'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { applySemanticBatch, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { BRANCH_MERGE_ERROR_HTTP_STATUS, BranchMergeError, BranchMergeStore } from '../src/platform/change-sets/branch-merges'
 import { MergeError } from '../src/platform/change-sets/merge'
 import { ProjectService } from '../src/platform/projects/service'
-import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
+import { bindDecision, knownContradictionsIn, waiverEvaluator } from '../src/platform/handoff/waivers'
 import type { DecisionBinding } from '../src/platform/reviews/decision-binding'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
@@ -211,7 +212,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const scenario = written.aliases['tmp:s']!
 		// 豁免這筆不符的 Decision（綁在外部 commit 的內容上；merge 結果的內容相同，digest 相同）。
 		const index = await indexOf(engine)
-		const diagnostics = await validationOf(index)
+		const diagnostics = await validateDerivedIndex(index)
 		const mismatch = diagnostics.find(item => item.code === 'example.mismatch' && item.node === scenario)!
 		const bound = bindDecision(waiverEvaluator(index, PRODUCT_IMPACT_POLICY), knownContradictionsIn(diagnostics), { node: scenario, kind: 'scenario' }, { kind: 'waive', finding: { code: mismatch.code, node: scenario, path: mismatch.path } })
 		if (!bound.ok) throw new Error(bound.message)

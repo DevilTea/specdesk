@@ -3,6 +3,7 @@ import { evaluateExpression, type ExpressionMutant, type ExpressionMutantVector 
 
 import { isRecord, jsonPointer } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { ClaimRunError } from './claim-runner'
 import { workspaceExampleAnalyses } from './coverage'
 import type { DecisionTableCheck, ResolvedColumn } from './decision-table-check'
 import { idOf } from './decision-table-compile'
@@ -87,6 +88,15 @@ export const SPEC_MUTATION_LIMIT = 200
 const NO_COUNTS: SpecMutationCounts = Object.freeze({ mutants: 0, killed: 0, equivalent: 0, survived: 0, unknown: 0 })
 
 const cache = new WeakMap<DerivedIndex, Map<string, Promise<SpecMutationReport>>>()
+
+/** {@link ruleSpecMutation}，算到一半檢查停了時（`ClaimRunError`，D499）說清楚沒有結果，不當成錯誤；不快取，再要一次會重新算。 */
+export async function ruleSpecMutationOrReason(index: DerivedIndex, ruleId: string): Promise<SpecMutationReport> {
+	try { return await ruleSpecMutation(index, ruleId) }
+	catch (error) {
+		if (!(error instanceof ClaimRunError)) throw error
+		return { rule: ruleId, status: 'unavailable', reason: 'The check stopped before it gave a result; ask again to run it once more (D499).', counts: NO_COUNTS, truncated: false, findings: [] }
+	}
+}
 
 /** 一條 Rule 的規格 mutation（見檔頭）。按需計算，結果依索引快取。 */
 export function ruleSpecMutation(index: DerivedIndex, ruleId: string, options: SpecMutationOptions = {}): Promise<SpecMutationReport> {

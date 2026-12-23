@@ -71,6 +71,9 @@ export type TraceabilityRow = Readonly<{
 	evidence: readonly CoverageEvidence[]
 	/** 依據裡最強的層級（D451 第 (6) 點）；缺口的列沒有。 */
 	strongestLevel?: EvidenceLevel
+	/** 有依據的主張還在算、或算過沒有結果（D499，{@link CoverageRow}）：`evidence` 可能少列，`strongestLevel` 可能更高。 */
+	checksPending?: true
+	checksUnavailable?: true
 	scenarios: readonly TraceabilityScenarioCell[]
 	lifecycle: readonly TraceabilityLifecycleCell[]
 	/** Rule 本身那一列的檢查標示（決策表）。 */
@@ -94,6 +97,8 @@ export type TraceabilityView = Readonly<{
 	rows: readonly TraceabilityRow[]
 	/** 操作的結果目標（D491 (2)，整個 Workspace 的）。 */
 	operations: readonly TraceabilityOperationRow[]
+	/** 篩選之後的列（不只這一頁）有主張還在檢查（D499）：過一下再讀。 */
+	checksPending?: true
 	/** 篩選之後的列數。 */
 	total: number
 	/** 還有下一頁時：下一頁的 `offset`。 */
@@ -165,6 +170,8 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			status: row.status,
 			evidence: row.evidence,
 			...(row.strongestLevel !== undefined ? { strongestLevel: row.strongestLevel } : {}),
+			...(row.checksPending ? { checksPending: true as const } : {}),
+			...(row.checksUnavailable ? { checksUnavailable: true as const } : {}),
 			scenarios: row.scenarios.map(cell => ({ ...cell, title: titleOf(scenarios.get(cell.scenarioId)?.data) })),
 			lifecycle: row.lifecycle.map((cell, position) => {
 				const shown = decorated[position]?.display
@@ -202,6 +209,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 		workspace: report.summary,
 		rows,
 		operations: report.operations.map(operation => ({ ...operation, outcomes: operation.outcomes.map(outcome => ({ ...outcome, scenarios: outcome.scenarios.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })) })) })),
+		...(filtered.some(row => row.checksPending) ? { checksPending: true as const } : {}),
 		total: filtered.length,
 		...(offset + limit < filtered.length ? { nextOffset: offset + limit } : {}),
 	}

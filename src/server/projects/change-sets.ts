@@ -13,6 +13,7 @@ import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePl
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
 import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
+import type { HandoffSource } from '../../platform/handoff/pinned'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import {
@@ -290,6 +291,8 @@ export type ChangeSetSnapshotSource = Pick<ChangeSetReader, 'collection'> & Read
 
 /** 唯讀的檢視：讀取變更集的內容，不能寫入（`read`）。 */
 export type ChangeSetReader = Readonly<{
+	/** 讀的是哪一個來源的哪一個 commit。變更集的是開始讀之前資料庫記的 head：讀的途中又寫入時，讀到的內容可能比它新。 */
+	origin: Readonly<{ projectId: string; source: HandoffSource; commit: string }>
 	workspace: Readonly<{ read: FileNativePersistence['workspace']['read']; readInspected: FileNativePersistence['workspace']['readInspected'] }>
 	/** Asset（20 §8）的唯讀檢視。 */
 	assets: Readonly<{ read: FileNativePersistence['assets']['read']; readContent: FileNativePersistence['assets']['readContent']; list: FileNativePersistence['assets']['list'] }>
@@ -321,8 +324,9 @@ async function readChaptersUnlocked(engine: FileNativePersistence): Promise<Stor
 	}
 }
 
-function readerOf(engine: FileNativePersistence, headIndex: ChangeSetReader['headIndex']): ChangeSetReader {
+function readerOf(engine: FileNativePersistence, origin: ChangeSetReader['origin'], headIndex: ChangeSetReader['headIndex']): ChangeSetReader {
 	return Object.freeze({
+		origin,
 		workspace: Object.freeze({ read: engine.workspace.read.bind(engine.workspace), readInspected: engine.workspace.readInspected.bind(engine.workspace) }),
 		assets: Object.freeze({ read: engine.assets.read.bind(engine.assets), readContent: engine.assets.readContent.bind(engine.assets), list: engine.assets.list.bind(engine.assets) }),
 		inspectWorkspace: engine.inspectWorkspace.bind(engine),
@@ -401,7 +405,8 @@ export type WriteContext = Readonly<{
 	conflicts: readonly Readonly<{ path: string; kind: string; key: string }>[]
 }>
 
-export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView }>
+/** `commits`：這次寫入之前和之後的 head；沒有產生寫入時沒有。 */
+export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView; commits?: Readonly<{ before: string; after: string }> }>
 
 export type ChangeSetServiceOptions = Readonly<{
 	projects: () => Promise<ProjectService>
@@ -1263,19 +1268,20 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		await assertState(project.id, 'changeset.read')
-		await requireChangeSet(project.id, id)
+		const { headCommit } = await requireChangeSet(project.id, id)
+		const origin = { projectId: project.id, source: { changeSetId: id }, commit: headCommit }
 		if (await stateAllows(project.id, 'changeset.manage')) {
 			const engine = await locks.run(id, () => options.writeGate.shared(project.id, async () => {
 				if (!await stateAllows(project.id, 'changeset.manage')) return undefined
 				return engineFor(project.id, id)
 			}))
-			if (engine) return run(readerOf(engine, config => headIndexOf(project.id, id, config)))
+			if (engine) return run(readerOf(engine, origin, config => headIndexOf(project.id, id, config)))
 		}
 		const worktree = worktreeOf(project.id, id)
 		if (!existsSync(join(worktree, '.git'))) throw unavailable()
 		const context = await options.registry().open(project.id)
 		const engine = context.openWorktreeEngine(worktree)
-		try { return await run(readerOf(engine, config => headIndexOf(project.id, id, config))) }
+		try { return await run(readerOf(engine, origin, config => headIndexOf(project.id, id, config))) }
 		finally { await engine.close() }
 	}
 
@@ -1711,7 +1717,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					return { result, written: false, changeSet: await viewFor(record) }
 				}
 				scheduleBackup(project.id, id)
-				return { result, written: true, changeSet: await viewFor(updated) }
+				return { result, written: true, changeSet: await viewFor(updated), commits: { before: record.headCommit, after: updated.headCommit } }
 			})
 		}).then(async (outcome) => {
 			if (outcome.written) await runAfterWrite(project.id, id, actor, previousHead)

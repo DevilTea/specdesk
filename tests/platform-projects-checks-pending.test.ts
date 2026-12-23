@@ -6,7 +6,11 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ChangeSetStore } from '../src/platform/change-sets/store'
 import { MergeError } from '../src/platform/change-sets/merge'
 import type { ProjectService } from '../src/platform/projects/service'
-import { claimOwners } from '../src/platform/semantic/claim-runner'
+import { claimDiagnostics } from '../src/platform/derived-index/validate'
+import { claimGate } from '../src/platform/semantic/claim-plan'
+import { claimOwners, requestClaims } from '../src/platform/semantic/claim-runner'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { sourceOwner } from '../src/server/projects/claim-owners'
 import type { FileNativePersistence } from '../src/persistence/file-native'
 import { applySemanticBatch, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { readNodeContentById } from '../src/platform/semantic/reads'
@@ -402,18 +406,33 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 		})
 	}, GIT_HEAVY_MS)
 
-	it('drops the claims an earlier merge attempt asked for when the content changes', async () => {
+	it('drops the claims earlier merge attempts and reads asked for when the content changes or the change set is closed', async () => {
 		const { h, feature, batch, edit, tracker } = await setup({ track: true })
 		const changeSet = await batch(added(feature, 'first', '1', '10'))
 		await tracker().settled()
 		const claims = holdClaims()
 		await withClaims(claims, async () => {
 			expect(await pendingOf(h, changeSet.id)).toMatchObject({ code: 'merge.checks_pending' })
-			expect(claimOwners()).toEqual([`merge:${changeSet.id}`])
+			// 讀取和交接要的也一樣：變更集的舊版本，和長期分支、豁免的。
+			const { index } = (await h.service.compareIndexesHeld(h.projectId, changeSet.id, PRODUCT_WORKSPACE_INDEX)).head
+			const gate = claimGate('now')
+			await claimDiagnostics(index, gate)
+			const others = [`${sourceOwner(h.projectId, { branch: 'main' }, 'c')}node`, `${sourceOwner(h.projectId, { branch: 'main' }, 'c')}waiver:t`]
+			for (const owner of [`${sourceOwner(h.projectId, { changeSetId: changeSet.id }, 'c')}node`, ...others]) await requestClaims(owner, gate.open)
+			expect(claimOwners()).toHaveLength(4)
 			await edit(changeSet.id, rewritten(feature, changeSet.aliases['tmp:r']!, 'second', '1', '10'))
 			await tracker().settled()
-			expect(claimOwners()).toEqual([`change-set:${changeSet.id}`])
+			expect(claimOwners().toSorted()).toEqual([...others, `change-set:${changeSet.id}`].toSorted())
+			tracker().forgetProject(h.projectId)
+			expect(claimOwners()).toEqual([])
+			tracker().changed(h.projectId, changeSet.id)
+			await tracker().settled()
 			expect(claims.waiting().map(reads('second'))).toEqual([true])
+			// 關閉時，這個變更集的讀取和交接要的也放掉。
+			await requestClaims(`${sourceOwner(h.projectId, { changeSetId: changeSet.id }, 'c')}node`, gate.open)
+			expect(claimOwners()).toHaveLength(2)
+			await h.service.abandon(h.projectId, changeSet.id, h.admin)
+			expect([claimOwners(), claims.waiting()]).toEqual([[], []])
 		})
 	}, GIT_HEAVY_MS)
 

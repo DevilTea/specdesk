@@ -209,4 +209,31 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 			}
 		}
 	}, 90_000)
+
+	it('says that the scope is still being checked after one read, without sending it again by itself (D499)', async () => {
+		const opened = await api('POST', `${base()}/change-sets`, { title: 'Still checking' })
+		const id = (await opened.json() as { changeSet: { id: string } }).changeSet.id
+		const written = await mcp('write_semantic_nodes', { changeSetId: id, operations: [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'Pins', summary: 'Pin projects.' } }] })
+		expect(written.written, JSON.stringify(written)).toBe(true)
+		const { context, page } = await signedIn()
+		try {
+			// 伺服器等到 40 秒才回 409；這裡只看畫面收到之後怎麼做，所以直接回它的內容。
+			let reads = 0
+			const message = '1 claim(s) in the scope of this handoff are still being checked.'
+			await page.route(url => url.pathname === `${base()}/handoff`, async (route) => {
+				reads++
+				await route.fulfill({ status: 409, json: { status: 'blocked', code: 'handoff.checks_pending', message, checksPending: { remaining: 1 }, diagnostics: [{ code: 'handoff.checks_pending', path: '/', message }] } })
+			})
+			await page.goto(`${server.origin}/projects/${server.project.slug}/change-sets/${id}`, { waitUntil: 'networkidle' })
+			const panel = page.locator('[data-readiness-panel]')
+			await panel.locator('[data-readiness-check]').click()
+			const scope = panel.locator(`[data-readiness-scope="${written.aliases['tmp:f'] as string}"][data-readiness-state="error"]`)
+			await scope.waitFor({ timeout: 30_000 })
+			expect(await scope.locator('[data-readiness-scope-error]').innerText()).toContain('still being checked')
+			expect(reads).toBe(1)
+		}
+		finally {
+			await context.close()
+		}
+	}, 90_000)
 })

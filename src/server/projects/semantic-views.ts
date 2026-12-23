@@ -17,12 +17,15 @@ import { lifecycleScenarios, scenarioReading, type LifecycleScenarioView, type S
 import { nounHints, readingSegments, segmentNouns, stepSegments, type NounHint, type ReadingSegment } from '../../platform/semantic/reading-text'
 import { firstExampleRowSteps } from '../../platform/semantic/gherkin'
 import { SCENARIO_SECTIONS, type ScenarioSection } from '../../platform/semantic/schema'
-import { validationOf, waiverEvaluator } from '../../platform/handoff/waivers'
-import { ClaimRunError } from '../../platform/semantic/claim-runner'
-import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
+import { validateWith } from '../../platform/derived-index/validate'
+import { waiverEvaluator } from '../../platform/handoff/waivers'
+import { claimGate, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { sourceOwner } from './claim-owners'
+import { isCurrent, requestOpen } from './claim-wait'
+import { completeNodeRead, readNodeContentById, readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
-import { ruleSpecMutation } from '../../platform/semantic/spec-mutation'
+import { ruleSpecMutationOrReason } from '../../platform/semantic/spec-mutation'
 import { traceabilityView, type TraceabilityOptions, type TraceabilityView } from '../../platform/semantic/traceability-view'
 import type { ProjectActor } from '../../platform/projects/service'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
@@ -79,8 +82,11 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	 */
 	contradictions?: readonly NodeContradictionView[]
 	/**
-	 * 要等證明的內容沒有結果（D499）：`problems`、`contradictions` 和 Feature 頁的覆蓋都沒有列，不是沒有問題。公式、Predicate 和性質標在自己的 `checksUnavailable`。
+	 * 這個節點自己有主張還在算（D499）：`problems`、`contradictions` 可能少列，不是沒有問題，過一下再讀。公式、Predicate 和性質標在自己的 `checksPending`，Feature 頁的
+	 * Rule 標在那條 Rule 上。
 	 */
+	checksPending?: true
+	/** 同上，但算過沒有結果（檢查中途停了）：再讀一次會重新算。 */
 	checksUnavailable?: true
 	/** Scenario 才有：閱讀模式第 2 層的步驟（第一列例子的值）和狀態圖上的路徑（11 §6〔共識：D435 (5)〕，`scenario-reading.ts`）。 */
 	scenarioReading?: ScenarioReadingView
@@ -213,9 +219,9 @@ async function readingTextOf(index: DerivedIndex, source: SemanticSource, view: 
 	return { readingText: text, ...(Object.keys(hints).length > 0 ? { nounHints: hints } : {}) }
 }
 
-/** 一個節點自己的已知矛盾和覆蓋缺口（validate 的結果，每份索引算一次），以及已知矛盾的清單（挑要豁免的那一個）。 */
-async function problemsOf(index: DerivedIndex, policy: ImpactPolicy, id: string): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }>; contradictions?: readonly NodeContradictionView[] }>> {
-	const diagnostics = await validationOf(index)
+/** 一個節點自己的已知矛盾和覆蓋缺口（和 validate 同一份檢查，只看位置在這個節點的主張），以及已知矛盾的清單（挑要豁免的那一個）。沒有結果的主張記在 `gate`。 */
+async function problemsOf(index: DerivedIndex, policy: ImpactPolicy, id: string, gate: ClaimGate): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }>; contradictions?: readonly NodeContradictionView[] }>> {
+	const diagnostics = await validateWith(index, onlyClaims(gate, (_, place) => place.node === id))
 	const contradictions = nodeContradictions(diagnostics, id, waiverEvaluator(index, policy).stablePath)
 	return { ...problemCounts(diagnostics, id), ...(contradictions.length > 0 ? { contradictions } : {}) }
 }
@@ -255,6 +261,15 @@ export function problemCounts(diagnostics: readonly Readonly<{ node?: string; ki
 	return knownContradiction + coverageGap > 0 ? { problems: { knownContradiction, coverageGap } } : {}
 }
 
+/** `gate` 是這次讀取的閘門；`part` 另外開一個，分得出哪一部分還不完整，沒有結果的一樣在背景要。 */
+type ReadContext = Readonly<{ projectId: string; source: HandoffSource; contains: readonly string[]; gate: ClaimGate; part: () => ClaimGate }>
+
+/** 節點自己有主張沒有結果時的標示：`problems`、`contradictions` 可能少列。還在算的優先寫。 */
+function openMarks(gate: ClaimGate): Readonly<{ checksPending?: true; checksUnavailable?: true }> {
+	if (gate.open.length === 0) return {}
+	return gate.open.some(claim => claim.status.state !== 'unavailable') ? { checksPending: true } : { checksUnavailable: true }
+}
+
 export function createSemanticViewService(options: SemanticViewServiceOptions): SemanticViewService {
 	const policy = options.impactPolicy ?? PRODUCT_IMPACT_POLICY
 	const sources = createSpecSourceReader({ ...options, workspaceIndex: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX }, {
@@ -268,16 +283,25 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 		notLongLived: (branch, longLived) => `${branch} is not a long-lived branch (${longLived.join(', ')}; D83, D84); the specification screens read a long-lived branch or an open change set.`,
 	})
 
-	async function reading<T>(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, use: (index: DerivedIndex, context: Readonly<{ projectId: string; source: HandoffSource; contains: readonly string[] }>) => Promise<T>): Promise<Sourced & T> {
+	async function reading<T>(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, view: string, use: (index: DerivedIndex, context: ReadContext) => Promise<T>): Promise<Sourced & T> {
 		const projectId = await sources.begin(idOrSlug, actor)
 		const source = sources.sourceOf(at)
 		// 索引不會變：git session 裡只拿索引，其餘在外面算（留言串的讀取自己拿鎖）。
 		const loaded = await sources.read(projectId, source, async ({ index, commit, contains }) => ({ index, commit, contains }))
-		return { source, gitCommit: loaded.commit, ...await use(loaded.index, { projectId, source, contains: loaded.contains }) }
+		// 還沒有結果的主張不等（D499）：內容馬上回，標出哪裡還不知道，在背景算，下一次讀就有。
+		const gates: ClaimGate[] = []
+		const part = () => {
+			const gate = claimGate('now')
+			gates.push(gate)
+			return gate
+		}
+		const found = await use(loaded.index, { projectId, source, contains: loaded.contains, gate: part(), part })
+		await requestOpen(`${sourceOwner(projectId, source, loaded.commit)}${view}`, gates.flatMap(gate => gate.open), () => isCurrent(options.changeSets, projectId, source, loaded.commit))
+		return { source, gitCommit: loaded.commit, ...found }
 	}
 
 	/** 追溯矩陣和 Rule 的邊界覆蓋共用的覆蓋（和交接的 `readiness` 同一份計算，D84）。 */
-	async function coverageOf(index: DerivedIndex, context: Readonly<{ projectId: string; source: HandoffSource; contains: readonly string[] }>) {
+	async function coverageOf(index: DerivedIndex, context: ReadContext) {
 		// Decision 錨定在 Rule（接受為驗證依據）或 Lifecycle（豁免）上：只查實際上沒有刪除的。
 		const anchors = new Set<string>()
 		const lifecycles = new Set<string>()
@@ -286,21 +310,12 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 			if ((resource.kind === 'rule' || resource.kind === LIFECYCLE_RESOURCE_KIND) && !resourceDeleted(index, resource)) anchors.add(resource.id)
 		}
 		const threads = anchors.size === 0 ? [] : await sources.threadsOf(context.projectId, [...anchors].sort(), context.contains)
-		return coverageWithDecisions({ index, policy, source: context.source, threads, lifecycles })
-	}
-
-	/** 要等證明的內容；沒有結果時是 undefined：讀節點時內容照樣回，標明沒有結果（和寫入的回應同一個理由，〔推得：D499〕）。 */
-	async function ifChecked<T>(check: () => Promise<T>): Promise<T | undefined> {
-		try { return await check() }
-		catch (error) {
-			if (error instanceof ClaimRunError) return undefined
-			throw error
-		}
+		return coverageWithDecisions({ index, policy, source: context.source, threads, lifecycles, gate: context.gate })
 	}
 
 	return Object.freeze({
 		outline(idOrSlug, actor, at, outlineOptions = {}) {
-			return reading(idOrSlug, actor, at, async (index) => {
+			return reading(idOrSlug, actor, at, 'outline', async (index) => {
 				const outline = await semanticOutline(indexSemanticSource(index), outlineOptions)
 				return {
 					entries: outline.entries.map(entry => ({ ...withoutRevision(entry), ...(entry.rules ? { rules: entry.rules.map(withoutRevision) } : {}) })),
@@ -312,13 +327,15 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 		},
 
 		node(idOrSlug, actor, at, id, nodeOptions = {}) {
-			return reading(idOrSlug, actor, at, async (index, context) => {
+			return reading(idOrSlug, actor, at, `node:${id}`, async (index, context) => {
 				const source = indexSemanticSource(index)
-				const { view, diagnostics } = await readSemanticNodeById(source, id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true })
+				const { view, diagnostics } = await completeNodeRead(await readNodeContentById(source, id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true }), context.gate)
 				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun, operation or Lifecycle in this source.`)
-				const coverage = view.node.kind === 'feature' ? await ifChecked(() => coverageOf(index, context)) : undefined
+				const coverage = view.node.kind === 'feature' ? await coverageOf(index, context) : undefined
 				const feature = view.node.kind === 'feature' ? await featurePage(index, source, view.node.id, coverage?.rows ?? []) : undefined
-				const problems = await ifChecked(() => problemsOf(index, policy, view.node.id))
+				// 節點自己的主張另外用一個閘門，才知道 `problems` 和 `contradictions` 完不完整。
+				const own = context.part()
+				const problems = await problemsOf(index, policy, view.node.id, own)
 				const scenario = view.node.kind === 'scenario' ? await scenarioReading(source, view.node.id, storedData(index, view.node.id, 'scenario') ?? {}) : undefined
 				return {
 					...view,
@@ -330,19 +347,19 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),
 					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),
-					...(problems ?? {}),
-					...(problems === undefined || (view.node.kind === 'feature' && coverage === undefined) ? { checksUnavailable: true as const } : {}),
+					...problems,
+					...openMarks(own),
 					diagnostics: [...view.diagnostics, ...diagnostics.filter(item => !view.diagnostics.includes(item))],
 				}
 			})
 		},
 
 		traceability(idOrSlug, actor, at, traceabilityOptions = {}) {
-			return reading(idOrSlug, actor, at, async (index, context) => traceabilityView(index, await coverageOf(index, context), traceabilityOptions))
+			return reading(idOrSlug, actor, at, 'traceability', async (index, context) => traceabilityView(index, await coverageOf(index, context), traceabilityOptions))
 		},
 
 		relations(idOrSlug, actor, at, id, relationOptions = {}) {
-			return reading(idOrSlug, actor, at, async (index) => {
+			return reading(idOrSlug, actor, at, 'relations', async (index) => {
 				const found = localRelations(index, id, relationOptions)
 				if (!found) throw new SemanticReadError('semantic.node_not_found', `${id} is not a node in this source.`)
 				const title = await nodeTitles(index, found.nodes)
@@ -351,7 +368,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 		},
 
 		ruleExamples(idOrSlug, actor, at, ruleId, exampleOptions = {}) {
-			return reading(idOrSlug, actor, at, async (index, context) => {
+			return reading(idOrSlug, actor, at, `examples:${ruleId}`, async (index, context) => {
 				if (index.resolve(ruleId)[0]?.kind !== 'rule') throw new SemanticReadError('semantic.node_not_found', `${ruleId} is not a Rule in this source.`)
 				const world = indexWorld(index)
 				const report = await coverageOf(index, context)
@@ -361,7 +378,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					values: await ruleExampleValues(index, world, ruleId),
 					...(boundaries ? { boundaries } : {}),
 					findings: report.findings.filter(finding => finding.nodeId === ruleId).map(finding => coverageFindingView(world, finding)),
-					...(exampleOptions.mutation ? { mutation: specMutationView(world, await ruleSpecMutation(index, ruleId)) } : {}),
+					...(exampleOptions.mutation ? { mutation: specMutationView(world, await ruleSpecMutationOrReason(index, ruleId)) } : {}),
 				}
 			})
 		},

@@ -13,7 +13,9 @@ import { effectConflictSubjects, effectValueSubjects, invariantSubject } from '.
  *   mutation 不算，它們不產生要擋的診斷。
  * - **數量的上限**（{@link activeClaimLimit}）：超過時照持有它的資源的 ID 取前面的，其他的是檢查沒有完成。只看內容，不看誰先算、哪些改到，所以同樣的內容在變更集、長期分支和
  *   重開之後都檢查同樣的主張。ID 是 UUIDv7，後建立的排在後面：真的碰到上限時，沒有檢查的是比較新的 Rule。
- * - **閘門**（{@link ClaimGate}）：驗證每看一個主張就問一次。`wait` 的閘門只管上限，結果照舊等；`now` 的閘門只用已經有的結果，還沒有的記下來，由呼叫端決定怎麼辦，不能當成通過。
+ * - **閘門**（{@link ClaimGate}）：驗證、覆蓋和讀取每看一個主張就問一次。`wait` 的閘門只管上限，結果照舊等；`now` 的閘門只用已經有的結果，還沒有的記下來，由呼叫端決定怎麼辦，
+ *   不能當成通過，用它算出來的東西在 `open` 不是空的時候也不能快取。{@link onlyClaims} 只看一部分的主張（一個節點、一份交接的範圍）：其他的一律當成不看，有沒有結果都一樣，所以算出來的
+ *   東西不隨別的主張算到哪裡改變。
  */
 export type PlannedClaim = Readonly<{ subject: ClaimSubject; holder: string }>
 
@@ -86,31 +88,65 @@ export type ClaimPlace = Readonly<{ node: string; path: string; target?: string 
 /** 驗證時看到、現在沒有結果的主張。 */
 export type OpenClaim = ClaimPlace & Readonly<{ subject: ClaimSubject; world: ExpressionWorld; key: string; status: Exclude<ClaimStatus, { state: 'done' }> }>
 
+/**
+ * `ready`：可以拿結果；`skipped`：超過上限；`pending`（還在算、排隊中或還沒有人要算）和 `unavailable`（算過沒有結果）：現在沒有結果，已經記在 {@link ClaimGate.open}；
+ * `outside`：這次不看的。後三種用 {@link withoutResult} 一起判斷。
+ */
+export type ClaimLook = 'ready' | 'skipped' | 'pending' | 'unavailable' | 'outside'
+
+/** 現在沒有結果可以用（{@link ClaimLook}）；沒有閘門時是 false。 */
+export function withoutResult(look: ClaimLook | undefined): look is 'pending' | 'unavailable' | 'outside' {
+	return look === 'pending' || look === 'unavailable' || look === 'outside'
+}
+
 export type ClaimGate = Readonly<{
-	/** `ready`：可以拿結果；`skipped`：超過上限；`open`：現在沒有結果，已經記在 {@link open}。 */
-	look: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => 'ready' | 'skipped' | 'open'
+	look: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => ClaimLook
 	open: readonly OpenClaim[]
+	/** 看過的其他主張：有結果的帶鍵，超過上限的沒有。`wait` 和沒有裝執行的地方時不記。 */
+	seen: readonly Readonly<{ node: string; key?: string }>[]
 	counts: Readonly<{ done: number; skipped: number }>
 }>
+
+/** 只算進驗證的主張有數量的上限；沒涵蓋的邊界的建議列、規格 mutation 不算（檔頭）。每一種都要列出來：漏了的話，超過上限時不會標沒有檢查。 */
+const LIMITED: Readonly<Record<ClaimSubject['kind'], boolean>> = {
+	definition: true,
+	anchor: true,
+	effect: true,
+	effectValues: true,
+	invariant: true,
+	boundary: false,
+	condition: false,
+	expressionMutants: false,
+	tableMutants: false,
+}
 
 export function claimGate(mode: 'wait' | 'now'): ClaimGate {
 	const open: OpenClaim[] = []
 	const counts = { done: 0, skipped: 0 }
+	const seen: { node: string; key?: string }[] = []
 	return {
 		open,
+		seen,
 		counts,
 		look: (world, subject, place) => {
-			if (claimSkipped(world, subject)) {
+			if (LIMITED[subject.kind] && claimSkipped(world, subject)) {
 				counts.skipped++
+				if (mode === 'now') seen.push({ node: place.node })
 				return 'skipped'
 			}
 			const found = mode === 'now' ? claimStatus(world, subject) : undefined
 			if (!found || found.status.state === 'done') {
 				counts.done++
+				if (found) seen.push({ node: place.node, key: found.key })
 				return 'ready'
 			}
 			open.push({ ...place, subject, world, key: found.key, status: found.status })
-			return 'open'
+			return found.status.state === 'unavailable' ? 'unavailable' : 'pending'
 		},
 	}
+}
+
+/** 同一個閘門，只看符合的主張（檔頭）：其他的是 `outside`，不記在 `open`，也不算進數量。 */
+export function onlyClaims(gate: ClaimGate, only: (subject: ClaimSubject, place: ClaimPlace) => boolean): ClaimGate {
+	return { ...gate, look: (world, subject, place) => only(subject, place) ? gate.look(world, subject, place) : 'outside' }
 }

@@ -101,7 +101,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 ### 11. Diagnostics left unresolved
 
-- Read: `validate_change_set`; `readiness.blocking` and `readiness.advisory` from `get_spec_materials`.
+- Read: `validate_change_set`; `readiness.blocking` and `readiness.advisory` from `get_spec_materials` (`handoff.checks_pending` means claims in the scope are still being checked: call again, there is no readiness to judge yet).
 - Check:
   - No validate errors remain; they block the merge. `mergeBlocked` reflects only these errors: it stays false while a draft flag, approvals, open blocking threads or impact confirmations still block the merge; the merge checks those separately (see the `validate_change_set` description; threads and confirmations are check 16).
   - Every known contradiction (for example `example.mismatch`, `example.infeasible`, `formula.result_out_of_range`, `property.counterexample`, a decision table contradiction) is fixed, or a human has recorded a waiver with a reason (D265).

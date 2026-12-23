@@ -331,7 +331,8 @@ export async function worldFromSource(source: SemanticSource, skipped: string[] 
 			}
 		}
 	}
-	return new ExpressionWorld(resources)
+	// 和衍生索引同樣依檔案排（`DerivedIndex.resources`）：順序算進主張的鍵（`claim-slice.ts`），排得不同時同樣的內容會重算一次，讀節點也看不到 validate 已經算好的結果（D499）。
+	return new ExpressionWorld(resources.sort((a, b) => a.file! < b.file! ? -1 : a.file! > b.file! ? 1 : 0))
 }
 
 /** `id` 是不是格式正確的內部 ID。 */

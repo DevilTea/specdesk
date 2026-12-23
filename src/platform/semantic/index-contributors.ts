@@ -4,7 +4,6 @@ import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResour
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
-import { ClaimRunError } from './claim-runner'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
@@ -17,8 +16,7 @@ import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anc
 import { lifecycleModelOf } from './lifecycle-model'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
-import { claimGate } from './claim-plan'
-import { anchorSamplingFindings, ruleSamplingFindings, type ClaimBudget } from './expression-sampling'
+import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
@@ -434,21 +432,8 @@ function operationKey(world: ExpressionWorld, id: string): string {
 	return typeof key === 'string' ? key : id
 }
 
-/**
- * 一個資源的主張的診斷（D499）。執行主張的地方沒有結果（`ClaimRunError`，例如 worker 死掉）時：
- * - 整個 Workspace 的驗證（validate、merge、交接）丟出去，不能當成沒有矛盾；
- * - 寫入的回應（`focused`）不能讓已經成功的寫入失敗，也不擋任何事：其他診斷照樣列，這幾個主張列一筆檢查沒有完成，講明還沒有結果。
- */
-async function claimFindings(resource: IndexedResource, context: ValidationContext, missing: Readonly<{ code: string; path: string }>, check: () => Promise<readonly (Diagnostic & Readonly<{ level: 'advisory' }>)[]>): Promise<readonly ValidationDiagnostic[]> {
-	try { return (await check()).map(finding => ({ ...finding, file: resource.file, node: resource.id })) }
-	catch (error) {
-		if (context.focused !== true || !(error instanceof ClaimRunError)) throw error
-		return [{ ...missing, level: 'advisory', kind: 'checkIncomplete', message: `The proofs and samples here have no result, so contradictions they would find are not listed: ${error.message} Run validate to check them again; the merge does not pass without a result (11 §6, D499).`, file: resource.file, node: resource.id }]
-	}
-}
-
-/** 主張的閘門（`context.claims`）；沒有給時照上限等到有結果。 */
-const claimBudget = (context: ValidationContext): ClaimBudget => ({ remaining: Infinity, gate: context.claims ?? claimGate('wait') })
+/** 主張的診斷加上所在的資源。執行主張的地方沒有結果（`ClaimRunError`，例如 worker 死掉）時丟出去，不能當成沒有矛盾；不等的閘門不會走到（D499）。 */
+const placed = (resource: IndexedResource, findings: readonly (Diagnostic & Readonly<{ level: 'advisory' }>)[]): readonly ValidationDiagnostic[] => findings.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
 
 /**
  * 一條 Rule 的主張（{@link IndexContributor.claims}）：公式、Predicate、性質（W-03g2，11 §6）；寫了 `assume` 的 invariant 錨點，只有算進來的才抽樣（`invariant-anchors.ts`：
@@ -458,22 +443,21 @@ const claimBudget = (context: ValidationContext): ClaimBudget => ({ remaining: I
 async function ruleClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	const world = indexWorld(index)
 	if (world.rule(resource.id)?.file !== resource.file || resourceDeleted(index, resource)) return []
-	const budget = claimBudget(context)
 	const found: ValidationDiagnostic[] = []
 	const anchors = anchorsOf(resource.data)
 	if (anchors.some(anchor => anchor.assume !== undefined)) {
 		const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
 		for (const [position, anchor] of anchors.entries()) {
 			if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined || !counted.has(position)) continue
-			found.push(...await claimFindings(resource, context, { code: 'anchor.sampling_incomplete', path: `/anchors/${position}/assume` }, () => anchorSamplingFindings(world, resource.id, position, budget)))
+			found.push(...placed(resource, await anchorSamplingFindings(world, resource.id, position, context.claims)))
 		}
 	}
 	if (!diagnosticsFree(resource)) return found
 	if (Object.hasOwn(resource.data, 'expression'))
-		found.push(...await claimFindings(resource, context, { code: 'formula.sampling_incomplete', path: '/expression' }, () => ruleSamplingFindings(world, resource.id, budget)))
+		found.push(...placed(resource, await ruleSamplingFindings(world, resource.id, context.claims)))
 	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
-	found.push(...await claimFindings(resource, context, { code: 'effect.value_check_incomplete', path: '/expression/effects' }, () => effectValueFindings(world, resource.id, lifecycles, budget)))
-	found.push(...await claimFindings(resource, context, { code: 'anchor.invariant_proof_incomplete', path: '/anchors' }, () => invariantProofFindings(world, resource.id, lifecycles, budget)))
+	found.push(...placed(resource, await effectValueFindings(world, resource.id, lifecycles, context.claims)))
+	found.push(...placed(resource, await invariantProofFindings(world, resource.id, lifecycles, context.claims)))
 	return found
 }
 
@@ -481,7 +465,7 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 async function operationClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	const world = indexWorld(index)
 	if (resource.deleted || fullSemanticCheck('operation', resource).length > 0 || world.operation(resource.id)?.file !== resource.file) return []
-	return claimFindings(resource, context, { code: 'effect.conflict_check_incomplete', path: '/outcomes' }, () => effectConflictFindings(world, resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), claimBudget(context)))
+	return placed(resource, await effectConflictFindings(world, resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), context.claims))
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */
