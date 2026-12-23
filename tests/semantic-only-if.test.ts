@@ -153,7 +153,7 @@ describe('writing and reading (1, 2; D358, D374)', () => {
 		const fields = (kind: object) => ({ type: 'record', fields: [{ key: 'kind', type: kind }, { key: 'a', type: { type: 'text', onlyIf: { kind: ['HALF'] } } }] })
 		for (const kind of [KIND, { noun: 'discountKind' }]) {
 			const refused = await refusalOf(workspace([noun('tmp:x', 'thing', fields(kind))]))
-			expect(refused.map(item => [item.code, item.path.replace(/onlyIf\/[^/]+/u, 'onlyIf/*')]), JSON.stringify(kind)).toEqual([['semantic.noun_type_invalid', '/operations/4/data/type/fields/1/type/onlyIf/*/0']])
+			expect(refused.map(item => [item.code, item.path]), JSON.stringify(kind)).toEqual([['semantic.noun_type_invalid', '/operations/4/data/type/fields/1/type/onlyIf/kind/0']])
 			expect(refused[0]!.message).toMatch(/"HALF" is not a value of .*field kind/u)
 		}
 	})
@@ -272,6 +272,40 @@ describe('examples and reports (5)', () => {
 	})
 })
 
+describe('several effects that map one list (4; D495, D509)', () => {
+	const PARTS = { type: 'list', identity: 'id', maxItems: 3, fields: [{ key: 'id', type: { type: 'text' } }, { key: 'kind', type: KIND }, { key: 'percent', type: PERCENT }, { key: 'amount', type: AMOUNT }] }
+	const effect = (alias: string, set: object) => rule(alias, { anchors: [{ operationId: 'run', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { parts: { op: 'map', set } } }] } })
+	const model = async (sets: readonly object[], rows: readonly JsonObject[] = []) => workspace([
+		noun('tmp:parts', 'parts', PARTS),
+		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'run', title: '執行', outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success', changes: ['parts'] }] } as unknown as JsonObject },
+		...sets.map((set, index) => effect(`tmp:e${index}`, set)),
+		...(rows.length > 0 ? [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '改', given: ['有 {{value:parts}}'], when: ['執行 {{ref:run}}'], then: ['改完'], demonstrates: ['tmp:e0'], examples: { inputs: ['parts'], expects: [{ after: 'parts' }], rows } } } as unknown as SemanticOperation] : []),
+	])
+	const row = (before: object, after: object) => ({ source: 'requirement', values: { parts: [{ id: 'a', ...before }] }, expect: { 'after.parts': [{ id: 'a', ...after }] } }) as unknown as JsonObject
+	const problems = async (space: Workspace) => (await validate(space.engine)).filter(item => /^(?:effect|example)\..*(?:absent|range|conflict|mismatch|failed|incomplete|unverifiable|invalid)/u.test(item.code)).map(item => [item.code, Object.keys(space.ids).find(alias => space.ids[alias] === item.node)])
+
+	it('are judged on the item they make together', async () => {
+		const percent = { kind: 'PERCENT', percent: '20' }
+		const cleared = [{ kind: code('NONE') }, { percent: ABSENT, amount: ABSENT }]
+		const filled = [{ percent: int(5), amount: ABSENT }, { kind: code('PERCENT') }]
+		expect(await problems(await model(cleared, [row(percent, { kind: 'NONE' })]))).toEqual([])
+		expect(await problems(await model(filled, [row({ kind: 'NONE' }, { kind: 'PERCENT', percent: '5' })]))).toEqual([])
+		expect(await problems(await model([{ kind: code('NONE') }, { percent: ABSENT }, { amount: ABSENT }], [row(percent, { kind: 'NONE' })]))).toEqual([])
+	})
+
+	it('report what is missing at the one that leaves it out', async () => {
+		// 兩個都沒有改的欄位由改 kind 的那一個報；有人改的欄位由改它的那一個報。
+		expect(await problems(await model([{ kind: code('PERCENT') }, { amount: ABSENT }]))).toEqual([['effect.value_absent', 'tmp:e0']])
+		expect(await problems(await model([{ kind: code('PERCENT') }, { percent: ABSENT, amount: ABSENT }]))).toEqual([['effect.value_absent', 'tmp:e1']])
+	})
+
+	it('a value that the condition rules out is found by an examples row that reaches it, not without one', async () => {
+		const kept = [{ kind: code('NONE') }]
+		expect(await problems(await model(kept))).toEqual([])
+		expect(await problems(await model(kept, [row({ kind: 'PERCENT', percent: '20' }, { kind: 'NONE' })]))).toEqual([['example.effect_out_of_range', 'tmp:s']])
+	})
+})
+
 describe('operations against an independent evaluator (4, 6)', () => {
 	/** 一筆 { k?: P|F|N, p（k 是 P 才有）: 0–2, q（k 是 F 或 N 才有）: 0–1 }，值直接用 JS 的物件，沒有值是省略。 */
 	type Rec = Readonly<{ k?: string; p?: number; q?: number }>
@@ -361,12 +395,27 @@ describe('operations against an independent evaluator (4, 6)', () => {
 				if (real && !told) seen.unsettled++
 				else expect(told, `${where} ${model}`).toBe(real)
 			}
-			const run = (tree: Tree, merge: boolean) => inputs.map(input => checked(() => merge ? { ...Object.fromEntries(Object.entries(input).filter(([key]) => !Object.hasOwn(tree.record!, key))), ...(evaluate(tree, input) as object) } : evaluate(tree, input), required))
-			const built = made && run(made, false)
+			const run = (tree: Tree) => inputs.map(input => checked(() => evaluate(tree, input), required))
+			// list 的兩個 `effect` 照合起來的那一筆看（D495 (2)），缺的欄位算在改它的那一個；兩個都沒改的算在改 k 的那一個。
+			const mapped = (tree: Tree, other: Tree) => inputs.map((input): ReturnType<typeof checked> => {
+				const [own, joint] = [tree.record!, { ...other.record!, ...tree.record! }]
+				const value = (key: 'k' | 'p' | 'q') => Object.hasOwn(joint, key) ? evaluate(joint[key]!, input) as string | number | undefined : input[key]
+				try {
+					const wanted = wants({ k: value('k') as string | undefined })
+					const lacks = (key: 'p' | 'q') => wanted[key] && value(key) === undefined && (Object.hasOwn(own, key) || (!Object.hasOwn(joint, key) && Object.hasOwn(own, 'k')))
+					if ((required && Object.hasOwn(own, 'k') && value('k') === undefined) || lacks('p') || lacks('q')) return { absent: true }
+					return { value: Object.fromEntries(Object.keys(own).map(key => [key, value(key as 'k' | 'p' | 'q')])) as Rec }
+				}
+				catch (error) {
+					if (error instanceof Absent) return { absent: true }
+					throw error
+				}
+			})
+			const built = made && run(made)
 			// 條件成立才走到 `done`；求不出值的輸入選到哪個結果不知道（D495 (1)）。
 			const inside = (_: unknown, position: number) => !built || built[position]!.value?.k === wanted && !built[position]!.outside
 			const unanswered = built?.some(item => item.absent || item.outside) ?? false
-			const [left, right] = [run(first, list).filter(inside), run(second, list).filter(inside)]
+			const [left, right] = [(list ? mapped(first, second) : run(first)).filter(inside), (list ? mapped(second, first) : run(second)).filter(inside)]
 			settle(reported('tmp:a', 'effect.value_absent'), left.some(item => item.absent), 'a')
 			settle(reported('tmp:b', 'effect.value_absent'), right.some(item => item.absent), 'b')
 			if (made && built) {

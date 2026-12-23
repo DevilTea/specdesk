@@ -20,7 +20,7 @@ import { listIntegrityProblems, type IntegrityList, type IntegrityStep } from '.
 import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, onlyIfOf, onlyIfText, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
-import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
+import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
 import type { StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
@@ -781,7 +781,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const operationInvariants: readonly OperationInvariantAnchor[] = operation !== undefined && context.invariants ? context.invariants.onOperation(operation) : []
 	// 效果各自編譯一次。
 	const preparedEffects = new Map<RuleEffect, PreparedEffect>()
-	const effectOf = (effect: RuleEffect) => {
+	const jointEffects = new Map<RuleEffect, RuleEffect>()
+	const effectOf = (own: RuleEffect) => {
+		// 有 `onlyIf` 關係的欄位分給好幾個 `effect` 改時，照合起來的那一筆算（D509）；之後仍以欄位為單位合併（D495 (2)）。
+		let effect = jointEffects.get(own)
+		if (!effect) jointEffects.set(own, effect = jointEffect(world, own, (effectsOf.get(own.outcome) ?? []).map(item => item.effect)))
 		used?.effects.add(effect)
 		let found = preparedEffects.get(effect)
 		if (!found) preparedEffects.set(effect, found = prepareEffect(world, effect, context.limits))

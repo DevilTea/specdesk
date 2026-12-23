@@ -101,7 +101,7 @@
       - **`onlyIf`：某種情況才有的欄位**〔共識：D498、D509〕〔推得：D358、D472、D485、D498〕（補格式組 1c-3，照 [research/logic-extension](../research/logic-extension.md) §2.2）：list 或 `record` 的欄位的型別可以寫 `onlyIf: { <欄位>: [<值>, …] }`，表示同一筆的那個 enum 欄位是這幾個值時才有這個欄位，而且必填；其他時候不能給，那個 enum 欄位自己沒有值時也是。例如折扣的種類是百分比時才有 `percent`，是定額時才有 `amount`。
         - **寫法**：剛好一個欄位，寫 `key` 和傳輸值，存欄位 ID 和 enum 值 ID，所以改名不影響。看的欄位可以沿用 enum 名詞（`{ noun }`）。沿用的名詞可以不給時，欄位有 `onlyIf` 就照 `onlyIf`。
         - **讀**：前面問過條件（例如 `if` 種類是百分比）就一定有值；沒有問過時和其他可以不給的值一樣是「直接用了沒有的值」（D 級）。
-        - **算出的一筆**（公式、`effect`、`followUp`）：條件成立而沒有那個欄位是求不出值；條件不成立卻有是超出宣告的型別，公式是 `formula.result_out_of_range`（C 級，擋 merge、可以豁免）。`map` 只改了看的欄位時，照改完的那一筆看。
+        - **算出的一筆**（公式、`effect`、`followUp`）：條件成立而沒有那個欄位是求不出值；條件不成立卻有是超出宣告的型別，公式是 `formula.result_out_of_range`（C 級，擋 merge、可以豁免）；`effect` 和算出其他超出範圍的值相同，要有例子列碰到才報 `example.effect_out_of_range`。`map` 只改了看的欄位時，照改完的那一筆看；同一個結果的好幾個 `effect` 分開改這些欄位時，照合起來的那一筆看（D495 (2)）。
         - 分級（D472）：形狀不對、看的欄位不在同一筆、直接寫的 enum 沒有那個值、和 `optional` 一起寫、寫在名詞或公式型別的最外層、寫在識別欄位、繞回自己是寫入拒絕（A 級）。看的欄位不是 enum、沿用的 enum 名詞沒有那個值是 B 級（`noun.only_if`），修好之前那個欄位當成可以不給。例子列和範例資料不符合條件是 `example.value_invalid`，位置是那個欄位。
         - 型別相同（D485）也比條件，值不算順序。由名詞產生的 JSON Schema 用 `if`／`then` 表示。Workbench 在欄位旁寫「『種類』是 PERCENT 時才有」。
         - 現況〔實作：組 1c-3〕：`bedrock/expression` 格式版本 9。

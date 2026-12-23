@@ -84,3 +84,38 @@ export function operationTestDependencies(world: ExpressionWorld, operationId: s
 	}
 	return { rules, predicates: [...predicates], tables: [...tables], effects }
 }
+
+/**
+ * 同一個結果的好幾個 `effect` 用 `map` 分開改同一個 list 名詞時，`onlyIf` 要照合起來的那一筆看（D495 (2)、D509）：這個 `effect` 的 `map` 加上別的 `effect` 改的、和它改的欄位有
+ * `onlyIf` 關係的欄位（一路連過去的都算）；兩個都改的欄位照這個 `effect`。沒有這種欄位時是同一個物件。
+ */
+export function jointEffect(world: ExpressionWorld, effect: RuleEffect, others: readonly RuleEffect[]): RuleEffect {
+	let joined = false
+	const set: Record<string, unknown> = { ...effect.set }
+	for (const [noun, entry] of Object.entries(effect.set)) {
+		const type = world.noun(noun)?.type
+		if (type?.type !== 'list' || !type.fields.some(field => field.type.onlyIf) || !isMap(entry)) continue
+		const related = new Set(Object.keys(entry.set))
+		for (let size = -1; size !== related.size;) {
+			size = related.size
+			for (const field of type.fields) {
+				for (const governor of Object.keys(field.type.onlyIf ?? {})) {
+					if (related.has(field.id)) related.add(governor)
+					else if (related.has(governor)) related.add(field.id)
+				}
+			}
+		}
+		const added: Record<string, unknown> = {}
+		for (const other of others) {
+			const map = other === effect ? undefined : other.set[noun]
+			if (!isMap(map)) continue
+			for (const [field, value] of Object.entries(map.set)) if (related.has(field) && !Object.hasOwn(entry.set, field) && !Object.hasOwn(added, field)) added[field] = value
+		}
+		if (Object.keys(added).length === 0) continue
+		joined = true
+		set[noun] = { ...entry, set: { ...entry.set, ...added } }
+	}
+	return joined ? { ...effect, set } : effect
+}
+
+const isMap = (value: unknown): value is Readonly<{ op: 'map'; set: Readonly<Record<string, unknown>> }> => isRecord(value) && value.op === 'map' && isRecord(value.set)

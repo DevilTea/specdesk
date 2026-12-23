@@ -23,7 +23,7 @@ import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoice
 import type { StoredOutcome, StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
-import { operationAnchoredRules } from './operation-under-test'
+import { jointEffect, operationAnchoredRules } from './operation-under-test'
 
 /**
  * 結論衝突的比對（建模擴充第 7 步；11 §7.4「建模擴充的新檢查」〔共識：D464 (2)、D495〕，D361）：模型上（不只是例子列）的兩種已知矛盾。
@@ -1291,17 +1291,19 @@ const NEVER_GIVEN = answeredIf(FALSE)
 
 /**
  * 「`set` 的每個運算式都求得出值，而且必填的名詞和欄位有值」寫成的 Predicate：每個運算式寫成「成立或不成立」，求得出來就成立，求不出來時整個求不出值。`optional` 的問有沒有
- * 值；必填的和自己比（集合問是不是空的），沒有值就求不出來。一定沒有值、又可以不給的不用問。沒有要問的是 undefined。
+ * 值；必填的和自己比（集合問是不是空的），沒有值就求不出來。一定沒有值、又可以不給的不用問。沒有要問的是 undefined。`joint` 是同一個結果的別的 `effect` 也算進來的 `set`（{@link jointEffect}）：
+ * `onlyIf` 照它看，別的 `effect` 改的欄位由那一個問。
  */
-function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>): unknown {
+function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>, joint: Readonly<Record<string, unknown>>): unknown {
 	const parts = Object.keys(set).sort().flatMap((noun): readonly unknown[] => {
 		const type = world.noun(noun)?.type
 		if (!type) return []
 		if (type.type !== 'list') return valueGiven(type, set[noun])
-		const mapped = mapSet(set[noun])
-		// `map` 之後那一筆的值：沒有改的欄位照原本的。只改了 `onlyIf` 看的欄位時，受它決定的欄位也要問（D509）。
-		const read = (field: string): unknown => mapped && Object.hasOwn(mapped, field) ? mapped[field] : { field }
-		const touched = (field: StoredField): boolean => mapped !== undefined && (Object.hasOwn(mapped, field.id) || Object.keys(field.type.onlyIf ?? {}).some(other => Object.hasOwn(mapped, other)))
+		const own = mapSet(set[noun]) ?? {}
+		const mapped = mapSet(joint[noun]) ?? own
+		// `map` 之後那一筆的值：沒有改的欄位照原本的。只改了 `onlyIf` 看的欄位時，受它決定、沒有別的 `effect` 改的欄位也要問（D509）。
+		const read = (field: string): unknown => Object.hasOwn(mapped, field) ? mapped[field] : { field }
+		const touched = (field: StoredField): boolean => Object.hasOwn(own, field.id) || (!Object.hasOwn(mapped, field.id) && Object.keys(field.type.onlyIf ?? {}).some(other => Object.hasOwn(own, other)))
 		const items = type.fields.flatMap(field => touched(field) ? conditionalGiven(field.type, type.fields, read(field.id), read) : [])
 		return items.length === 0 ? [] : [{ op: 'forall', list: noun, holds: allOf(items) }]
 	})
@@ -1343,7 +1345,8 @@ export function checkEffectValues(world: ExpressionWorld, subject: EffectValueSu
 }
 
 async function computeEffectValues(world: ExpressionWorld, subject: EffectValueSubject, lifecycles: LifecycleDomainResolver): Promise<EffectValueCheck> {
-	const holds = setIsGiven(world, subject.effect.set)
+	const joint = jointEffect(world, subject.effect, outcomeEffects(world, subject.operation, subject.outcome).map(item => item.effect))
+	const holds = setIsGiven(world, subject.effect.set, joint.set)
 	if (holds === undefined) return { verdict: { status: 'proved' }, cost: 0 }
 	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
 	const ask = (claim: ConclusionClaim) => checkClaim(world, premise.status === 'complete' ? premise.certain : TRUE, { holds }, lifecycles, [], claim)

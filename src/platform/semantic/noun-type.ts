@@ -1241,3 +1241,14 @@ export function setOfIssue(of: string, target: Readonly<{ kind: string; type?: u
 	if (!isRecord(target.type) || target.type.type !== 'enum') return `of names the noun ${of}, which is not an enum; a set's values are the values of an enum noun (11 §2, D466).`
 	return undefined
 }
+
+/** 型別裡（包括巢狀的）`onlyIf` 看的欄位：ID → `key`。 */
+export function fieldKeysOf(type: unknown): readonly (readonly [string, string])[] {
+	if (!isRecord(type) || !Array.isArray(type.fields)) return []
+	const fields = type.fields.filter(isRecord)
+	const governors = new Set(fields.flatMap(field => isRecord(field.type) && isRecord(field.type.onlyIf) ? Object.keys(field.type.onlyIf) : []))
+	return fields.flatMap((field): readonly (readonly [string, string])[] => [
+		...(typeof field.id === 'string' && typeof field.key === 'string' && governors.has(field.id) ? [[field.id, field.key] as const] : []),
+		...fieldKeysOf(field.type),
+	])
+}

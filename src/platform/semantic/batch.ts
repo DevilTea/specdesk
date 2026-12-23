@@ -29,7 +29,7 @@ import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { OPERATION_RESOURCE_KIND, operationFromKeyView, operationOutcomes, outcomeKeyMatch } from './operation'
 import { tableDecidesOutcome } from './operation-table'
 import { operationUnderTest, whenRefs } from './operation-under-test'
-import { mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveOnlyIfValues, typeReferences, validateNounType } from './noun-type'
+import { fieldKeysOf, mapOnlyIfValues, nounTypeElements, nounTypeFromKeyView, resolveOnlyIfValues, typeReferences, validateNounType } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
@@ -723,6 +723,8 @@ class Batch {
 	private readonly pendingDefinedBy = new Map<string, Readonly<{ placeholder: string; input: unknown; path: string }>>()
 	/** 名詞的 `onlyIf` 用傳輸值寫的值（暫時 ID → 寫的值，{@link resolveNounConditions}）；每次改寫名詞時重記。 */
 	private readonly pendingConditions = new Map<string, Readonly<{ written: ReadonlyMap<string, string>; path: string }>>()
+	/** `onlyIf` 用 `key` 寫的欄位（配發的 ID → 寫的 `key`）：診斷的位置換回作者寫的（{@link writtenPath}）。 */
+	private readonly onlyIfKeys = new Map<string, string>()
 	/**
 	 * 這一批 Scenario 的 `examples`（key 檢視）和步驟（值的佔位可能寫名稱），整批套用之後才換成存放的形式（{@link resolveExpressions}，W-03f）。
 	 * `steps` 是這個操作寫的三段步驟（代號已經換好）。
@@ -1305,6 +1307,8 @@ class Batch {
 				return placeholder
 			})
 			if (written.size > 0) this.pendingConditions.set(id, { written, path: `/operations/${index}/data/type` })
+			const source = JSON.stringify(input.type)
+			for (const [field, key] of fieldKeysOf(type)) if (!source.includes(`{${JSON.stringify(field)}:`)) this.onlyIfKeys.set(field, key)
 			result = { ...result, type }
 		}
 		const definedBy = input[DEFINED_BY_FIELD]
@@ -1316,6 +1320,11 @@ class Batch {
 		return result
 	}
 
+	/** 診斷的位置裡 `onlyIf` 看的欄位換回作者寫的 `key`（{@link onlyIfKeys}）。 */
+	private writtenPath(path: string): string {
+		return path.replaceAll(/(?<=\/onlyIf\/)[^/]+/gu, segment => this.onlyIfKeys.has(segment) ? jsonPointer('', this.onlyIfKeys.get(segment)!).slice(1) : segment)
+	}
+
 	/** 名詞的 `onlyIf` 用傳輸值寫的值（{@link nounKeyViews}）照整批套用之後的 enum 名詞換成 ID（D509）；換不到時整批拒絕。 */
 	private async resolveNounConditions(): Promise<void> {
 		if (this.pendingConditions.size === 0) return
@@ -1325,7 +1334,7 @@ class Batch {
 			const working = this.resources.get(noun)
 			if (!working) continue
 			const type = resolveOnlyIfValues(mapOnlyIfValues(working.data.type, value => written.get(value) ?? value), id => nouns.get(id))
-			issues.push(...validateNounType(type, path, 'storage'))
+			issues.push(...validateNounType(type, path, 'storage').map(issue => ({ ...issue, path: this.writtenPath(issue.path) })))
 			working.data = { ...working.data, type: type as JsonObject }
 		}
 		if (issues.length > 0) throw invalidNode('A noun type\'s onlyIf names a value that its enum noun does not have; nothing was written.', issues)
@@ -2128,7 +2137,7 @@ class Batch {
 			if (!(error instanceof SemanticValidationError)) throw error
 			const where = current ? `${current.kind} ${current.id}` : `new ${kind}`
 			throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: ${error.message} Nothing was written.`, error.diagnostics.map((item) => {
-				const path = map(item.path)
+				const path = this.writtenPath(map(item.path))
 				return path === `/operations/${index}` && item.path !== '' ? { ...item, path, message: `${item.message} (${where} at ${item.path})` } : { ...item, path }
 			}))
 		}
