@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef, watch } from 'vue'
+import { computed, onMounted } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { CoverageAnchorStatus, CoverageCheckMark, CoverageLevelCounts, EvidenceLevel } from '../../../src/platform/semantic/coverage'
@@ -9,9 +9,8 @@ import type { SemanticTraceabilityView } from '../../../src/server/projects/sema
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
-import { useResource } from '../../composables/useResource'
-import { useWhilePending } from '../../composables/useWhilePending'
 import { useSpecCommit } from '../../composables/useSpecCommit'
+import { useTraceabilityPages } from '../../composables/useTraceabilityPages'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import type { SpecSource } from '../../utils/spec-view'
 
@@ -46,52 +45,14 @@ const fetchPage = (feature: string | undefined, offset: number) => $fetch<Semant
 	query: { ...props.source, ...(feature ? { feature } : {}), offset, limit: PAGE },
 	cache: 'no-store',
 })
-/** 第一頁，連同它是用哪個篩選讀的。 */
-type Loaded = Readonly<{ feature: string | undefined; view: SemanticTraceabilityView }>
-const first = useResource(async (): Promise<Loaded> => {
-	const feature = props.feature
-	return { feature, view: await fetchPage(feature, 0) }
-}, t('spec.matrix.loadError'))
+const loadingMore = useAction()
+const { first, view, rows, nextOffset, more } = useTraceabilityPages(fetchPage, () => props.feature, () => `${props.feature ?? ''} ${props.commit ?? ''}`, loadingMore, t('spec.matrix.loadError'))
 onMounted(() => { void first.refresh() })
-watch(() => props.feature, () => { void first.refresh() })
 
-/** 重新讀取時 `useResource` 會留著上一份：只顯示現在這個篩選讀到的。 */
-const loaded = computed(() => first.data.value?.feature === props.feature ? first.data.value : undefined)
-const view = computed(() => loaded.value?.view)
 /** 讀取失敗，而且沒有正在重讀。 */
 const failed = computed(() => first.error.value !== undefined && !first.loading.value)
 useSpecCommit(() => view.value, () => props.commit, first.refresh, commit => emit('commit', commit))
 
-// 後面幾頁接在第一頁後面。第一頁重新讀、或換了篩選，就是新的一輪：從頭來，上一輪還沒回來的那一頁不接。
-const extra = shallowRef<readonly TraceabilityRow[]>([])
-const nextOffset = shallowRef<number>()
-let round = 0
-watch([first.data, () => props.feature], () => {
-	round += 1
-	extra.value = []
-	nextOffset.value = view.value?.nextOffset
-})
-const loadingMore = useAction()
-async function more(): Promise<void> {
-	const base = loaded.value
-	const offset = nextOffset.value
-	if (!base || offset === undefined) return
-	const mine = round
-	const page = await loadingMore.run(() => fetchPage(base.feature, offset), t('spec.matrix.loadError'))
-	if (!page || mine !== round) return
-	// 每一頁都是重新讀一次來源：來源在兩頁之間往前走了，列會重複或漏掉，所以整份從第一頁重讀。
-	if (page.gitCommit !== base.view.gitCommit) {
-		await first.refresh()
-		return
-	}
-	extra.value = [...extra.value, ...page.rows]
-	nextOffset.value = page.nextOffset
-}
-
-// 還有主張在檢查時自己更新；載入過後面幾頁時不動，以免把看到一半的清單收回去。
-useWhilePending(() => first.data.value, () => extra.value.length === 0 && view.value?.checksPending === true, first.refresh, () => `${props.feature ?? ''} ${props.commit ?? ''}`)
-
-const rows = computed(() => [...(view.value?.rows ?? []), ...extra.value])
 /** 每一列，連同它前面要不要放 Feature 的標題列（換了 Feature 才放）和它的「檢查的細節」。 */
 const grouped = computed(() => rows.value.map((row, index) => ({ row, heading: index === 0 || rows.value[index - 1]!.feature.id !== row.feature.id, details: details(row) })))
 

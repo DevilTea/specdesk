@@ -76,9 +76,9 @@ export const checksUnavailableText = (checks: OpenChecks) => `${checks.unavailab
 /** merge 的回應最多列出幾筆 error、幾筆 warning；其餘合成一筆 `validation.more_diagnostics`（帶總數），完整的清單用 `validate` 讀。 */
 export const MERGE_DIAGNOSTIC_LIST_LIMIT = 100
 
-export function limited(list: readonly ValidationDiagnostic[], level: 'error' | 'warning' | 'advisory', what = level === 'error' ? 'errors' : level === 'warning' ? 'warnings' : 'new known contradictions'): readonly ValidationDiagnostic[] {
+export function limited(list: readonly ValidationDiagnostic[], level: 'error' | 'warning' | 'advisory', what = level === 'error' ? 'errors' : level === 'warning' ? 'warnings' : 'new known contradictions', rest = '; read them with validate'): readonly ValidationDiagnostic[] {
 	if (list.length <= MERGE_DIAGNOSTIC_LIST_LIMIT) return list
-	return [...list.slice(0, MERGE_DIAGNOSTIC_LIST_LIMIT), { level, code: 'validation.more_diagnostics', path: '/', message: `${list.length - MERGE_DIAGNOSTIC_LIST_LIMIT} more ${what} are not listed (${list.length} in all); read them with validate.` }]
+	return [...list.slice(0, MERGE_DIAGNOSTIC_LIST_LIMIT), { level, code: 'validation.more_diagnostics', path: '/', message: `${list.length - MERGE_DIAGNOSTIC_LIST_LIMIT} more ${what} are not listed (${list.length} in all)${rest}.` }]
 }
 
 /**

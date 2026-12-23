@@ -844,14 +844,19 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		}
 	}
 
+	async function commentableChangeSet(projectId: string, changeSetId: string): Promise<ChangeSetRecord> {
+		const record = isUuidV7(changeSetId) ? await (await options.changeSets()).get(projectId, changeSetId) : undefined
+		if (!record || record.state !== 'open')
+			throw new ReviewError('review.version_not_found', `No open change set ${JSON.stringify(changeSetId)} in this project to comment on; comment on the long-lived branch it was merged into with at: { branch } instead.`)
+		return record
+	}
+
 	/**
 	 * 開啟中的變更集的 head（資料庫記的 head commit 和寫入序號）和它的衍生索引，只建 head 的索引。呼叫端已經確認是成員（所有成員都能讀
 	 * 變更集，D122）。
 	 */
 	async function changeSetVersion(projectId: string, changeSetId: string): Promise<Version> {
-		const record = isUuidV7(changeSetId) ? await (await options.changeSets()).get(projectId, changeSetId) : undefined
-		if (!record || record.state !== 'open')
-			throw new ReviewError('review.version_not_found', `No open change set ${JSON.stringify(changeSetId)} in this project to comment on; comment on the long-lived branch it was merged into with at: { branch } instead.`)
+		const record = await commentableChangeSet(projectId, changeSetId)
 		const { commit, index } = await indexAt(projectId, `change set ${changeSetId}`, async () => record.headCommit)
 		return { changeSetId, branch: null, commit, writeSequence: record.writeSequence, index }
 	}
@@ -1141,6 +1146,8 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		const owner = `${sourceOwner(projectId, at, commit)}waiver:${threadId}`
 		const checked = await whenChecked(owner, bind, options.checksWaitMs)
 		if (checked.state !== 'complete' && !await isCurrent(options.changeSets, projectId, at, commit)) releaseClaims(owner)
+		// 等的時候變更集關閉了：和關閉之後才送來的一樣拒絕。
+		if ('changeSetId' in at && (checked.state !== 'complete' || checked.waited)) await commentableChangeSet(projectId, at.changeSetId)
 		if (checked.state === 'complete') return { found: checked.value, waited: checked.waited }
 		if (checked.state === 'pending') throw new ReviewError('review.checks_pending', `${checked.remaining} claim(s) on this node are still being checked, so whether it has the contradiction to waive is not known yet (D499). Nothing was recorded; resolve the thread again in a moment.`, { checksPending: { remaining: checked.remaining } })
 		throw new ReviewError('review.checks_unavailable', `${checked.claims.length} claim(s) on this node have no result, because the check worker stopped while checking them (D499), so whether it has the contradiction to waive is not known. Nothing was recorded; resolving again tries them once more, and if they keep failing, simplify or remove them in a change set.`)

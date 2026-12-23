@@ -16,13 +16,12 @@ export function useWhilePending(data: () => unknown, pending: () => boolean, ref
 			timer = setTimeout(tick, PENDING_REFRESH_MS)
 			return
 		}
-		// 等的時候可能不用再讀了（例如矩陣載入了後面幾頁，重讀會把它們收回去）。
-		if (!pending()) return
 		left -= 1
 		void refresh()
 	}
 	watch(key, () => { left = PENDING_REFRESH_LIMIT })
-	watch(data, () => {
+	// `pending` 也要看：等的時候可能不用再讀了（例如矩陣載入了後面幾頁），也可能又要讀了（那一頁載入失敗）。
+	watch([data, pending], () => {
 		clearTimeout(timer)
 		if (pending() && left > 0) timer = setTimeout(tick, PENDING_REFRESH_MS)
 	}, { immediate: true })

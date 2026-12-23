@@ -647,7 +647,7 @@ function anchoredTarget(anchor: LifecycleAnchor, view: LifecycleView): string {
 /**
  * invariant 錨點連到 Predicate 時的格子（W-03g1；11 §6「invariant 錨點連到 Predicate 時」〔共識：D312、D327、D355〕）：D279 的第一個條件（錨定處在衍生路徑上）和
  * 第三個條件（沒有未豁免的必要 assertion FAIL）照舊，第二個條件換成「Predicate 在例子表上都成立，而且沒有已知矛盾」。依序看：範圍裡有列不成立、Predicate 或它的依賴
- * 上有其他已知矛盾、有列沒有檢查完、依 `demonstrates` 進來的列求不出、範圍是空的；都沒有才是依據，層級是例子一致，主張寫列數（D312、D355）。
+ * 上有其他已知矛盾、範圍是空的（列都檢查過）、有主張還沒有結果（D499）、有列沒有檢查完、依 `demonstrates` 進來的列求不出；都沒有才是依據，層級是例子一致，主張寫列數（D312、D355）。
  */
 function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited: boolean, missed: CoverageAnchorStatus, cell: (status: CoverageAnchorStatus) => CoverageLifecycleCell, examples: InvariantExamples | undefined): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
 	if (!visited) return { cell: cell(missed) }
@@ -659,8 +659,8 @@ function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited:
 	// 在 `assume` 下抽樣找到的反例也是這個 Predicate 的已知矛盾（11 §6〔推得：D327、D361、D368〕）。
 	if (examples.sampling?.status === 'counterexample') return { cell: cell('assume_counterexample') }
 	if (examples.contradictions.length > 0) return { cell: cell('predicate_contradiction') }
-	// 沒有列時，主張算完也不會是依據（只會另外找到矛盾）：直接說沒有列，不說還在檢查。
-	if (invariantScopeSize(examples) === 0) return { cell: cell('examples_empty') }
+	// 沒有列時，主張算完也不會是依據（只會另外找到矛盾）：直接說沒有列，不說還在檢查。預算用完時不知道有沒有列（沒檢查的列可能在操作之後才走到錨定處），照檢查沒有完成算。
+	if (invariantScopeSize(examples) === 0 && examples.unchecked !== true) return { cell: cell('examples_empty') }
 	// 還不知道有沒有矛盾：不算依據，也不算沒有依據（列標 `undecided`）。
 	if (examples.undecided !== undefined) return { cell: cell(examples.undecided === 'pending' ? 'checks_pending' : 'checks_unavailable') }
 	// 範圍裡有列沒檢查完，或預算用完、別的 Scenario 的列沒檢查（可能有 Predicate 依賴上的矛盾沒發現）：檢查沒有完成（D276）。

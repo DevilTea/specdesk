@@ -13,6 +13,7 @@ import { indexSemanticSource } from '../src/platform/semantic/index-contributors
 import { traceabilityView } from '../src/platform/semantic/traceability-view'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { whenChecked } from '../src/server/projects/claim-wait'
+import { limited } from '../src/server/projects/workspace-validation'
 import { holdClaims, reads } from './support/claims'
 import { expressionWorkspace, indexOf, useSlicedClaims, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -163,6 +164,13 @@ describe('a handoff looks at the claims in its scope only (D499)', () => {
 })
 
 describe('waiting for every claim (D499)', () => {
+	it('lists at most 100 diagnostics, and points to validate only where it can be used', () => {
+		const list = Array.from({ length: 101 }, (_, at) => ({ level: 'advisory' as const, code: 'validation.check_unavailable', path: `/${at}`, message: 'm' }))
+		expect(limited(list.slice(1), 'advisory')).toHaveLength(100)
+		expect(limited(list, 'advisory', 'claims without a result').slice(99)).toEqual([list[99], expect.objectContaining({ code: 'validation.more_diagnostics', message: '1 more claims without a result are not listed (101 in all); read them with validate.' })])
+		expect(limited(list, 'advisory', 'claims without a result', '').at(-1)!.message).toBe('1 more claims without a result are not listed (101 in all).')
+	})
+
 	it('gives no value while one is missing, waits at most the given time, tries one without a result once more, and clears its timer', async () => {
 		const { index, ids } = await workspace()
 		const compute = async (gate: ReturnType<typeof claimGate>) => (await computeCoverage(index, { gate, rules: new Set([ids['tmp:lit']!]) })).rows[0]!.status

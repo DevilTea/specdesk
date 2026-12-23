@@ -249,7 +249,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		if (found.state === 'complete') return found.value
 		if (found.state === 'pending')
 			throw new HandoffRequestError('handoff.checks_pending', `${found.remaining} claim(s) in the scope of this handoff are still being checked, so whether they bring a known contradiction and how strong the evidence is are not known yet (D499). Nothing is handed over until they are done; ask again in a moment, the check goes on in the background.`, { checksPending: { remaining: found.remaining } })
-		throw new HandoffRequestError('handoff.checks_unavailable', `${found.claims.length} claim(s) in the scope of this handoff have no result, because the check worker stopped while checking them (D499), so nothing is handed over. Asking again tries them once more; if they keep failing, simplify or remove them in a change set.`, { diagnostics: limited(found.claims.map(claim => unavailableDiagnostic(loaded.index, claim)), 'advisory', 'claims without a result') })
+		throw new HandoffRequestError('handoff.checks_unavailable', `${found.claims.length} claim(s) in the scope of this handoff have no result, because the check worker stopped while checking them (D499), so nothing is handed over. Asking again tries them once more; if they keep failing, simplify or remove them in a change set.`, { diagnostics: limited(found.claims.map(claim => unavailableDiagnostic(loaded.index, claim)), 'advisory', 'claims without a result', 'changeSetId' in loaded.source ? undefined : '') })
 	}
 
 	/** 整份交接要哪些主張：選的材料、帶不帶內容、有沒有和 base 比。 */

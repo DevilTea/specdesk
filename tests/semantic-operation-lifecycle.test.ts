@@ -10,7 +10,7 @@ import { buildHandoffContext } from '../src/platform/handoff/context'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
-import { clearCoverageCaches } from '../src/platform/semantic/coverage'
+import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { DERIVED_GUARD_ASSUMPTION, GUARD_ABSTRACTION_ASSUMPTION, guardAbstraction } from '../src/platform/semantic/guard-abstraction'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { resolveFromCandidates } from '../src/platform/semantic/operation-lifecycle'
@@ -264,6 +264,9 @@ describe('creates and the snapshot after the operation (acceptance 4, 6)', () =>
 		// 第一列操作後 openCount = 1 < 2：落在 opened 的 invariant 不成立；第二列操作後是 2，成立。
 		expect(found.map(item => [item.code, item.path, item.kind])).toEqual([['example.invariant_violated', '/examples/rows/0', 'knownContradiction']])
 		expect(found[0]!.message).toContain('After openDoor')
+		// 預算用完：沒檢查的列可能走到這個狀態，不能說沒有列（D276）。
+		const cell = async (examplesBudget: number) => (await computeCoverage(await indexOf(engine), { examplesBudget })).rows.find(item => item.nodeId === ids['tmp:inv'])!.lifecycle[0]!.status
+		expect([await cell(1000), await cell(0)]).toEqual(['predicate_violated', 'check_incomplete'])
 		await expectFocusedEqualsFull(engine, file)
 	})
 })

@@ -991,14 +991,24 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			expect(await waiting).toMatchObject({ code: 'auth.scope_denied' })
 			expect((await patient.h.reviews.get(patient.h.projectId, patient.thread, patient.h.admin)).thread.state).toBe('open')
 			// 等不到，變更集也關閉了：不留在背景。
-			const brief = await setup(1500)
+			const brief = await setup(10_000)
 			clearDerivedIndexCache()
 			const left = holdClaims()
 			const closed = refusal(brief.waive())
 			await vi.waitFor(() => expect(left.waiting()).toHaveLength(1), { timeout: 20_000 })
 			await brief.h.service.abandon(brief.h.projectId, brief.id, brief.pm)
-			expect(await closed).toMatchObject({ code: 'review.checks_pending' })
+			expect(await closed).toMatchObject({ code: 'review.version_not_found' })
 			expect([left.waiting(), claimOwners()]).toEqual([[], []])
+			// 等到了，但是變更集已經關閉：也不記。
+			const late = await setup(60_000)
+			clearDerivedIndexCache()
+			const done = holdClaims()
+			const abandoned = refusal(late.waive())
+			await vi.waitFor(() => expect(done.waiting()).toHaveLength(1), { timeout: 20_000 })
+			await late.h.service.abandon(late.h.projectId, late.id, late.pm)
+			done.release()
+			expect(await abandoned).toMatchObject({ code: 'review.version_not_found' })
+			expect((await late.h.reviews.get(late.h.projectId, late.thread, late.pm)).thread.state).toBe('open')
 		}
 		finally { useSlicedClaims() }
 	})

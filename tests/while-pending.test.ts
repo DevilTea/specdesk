@@ -59,13 +59,14 @@ describe('reading again while checks run in the background (D499)', () => {
 
 	it('does not read when nothing on the screen waits for it any more by the time it is due', async () => {
 		const data = shallowRef({})
-		let pending = true
+		const pending = shallowRef(true)
 		const refresh = vi.fn()
 		const scope = effectScope()
-		scope.run(() => useWhilePending(() => data.value, () => pending, refresh))
+		scope.run(() => useWhilePending(() => data.value, () => pending.value, refresh))
 		await nextTick()
 		// 等的時候載入了後面幾頁：重讀第一頁會把它們收回去。
-		pending = false
+		pending.value = false
+		await nextTick()
 		await vi.advanceTimersByTimeAsync(PENDING_REFRESH_MS * 3)
 		expect(refresh).not.toHaveBeenCalled()
 		scope.stop()

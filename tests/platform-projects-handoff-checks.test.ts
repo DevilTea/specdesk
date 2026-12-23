@@ -166,7 +166,7 @@ describe.each(TEST_DATABASE_KINDS)('handoffs while claims have no result on %s',
 	}, GIT_HEAVY_MS)
 
 	it('keeps nothing in the background for a change set that was closed while its handoff waited', async () => {
-		const { h, id, ids, handoff } = await setup(1500)
+		const { h, id, ids, handoff } = await setup(10_000)
 		const claims = holdClaims()
 		await withClaims(claims, async () => {
 			const waiting = refused(handoff.context(h.projectId, h.admin, { at: { changeSetId: id }, scope: ids['tmp:f']! }))
