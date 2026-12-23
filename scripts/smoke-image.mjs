@@ -450,6 +450,31 @@ function composeArgs(directory) {
 	return ['compose', '--project-directory', directory, '--project-name', 'specdesk-smoke', '-f', join(directory, 'compose.yaml'), '-f', join(directory, 'compose.postgres.yaml'), '-f', join(directory, 'compose.smoke.yaml')]
 }
 
+/** Caddy 要用主機的 80 和 443。GitHub 的 runner 上偶爾已經被佔用（2026-12-23 兩次，還不知道是誰），所以記下佔用的程序再試。 */
+const PORT_BUSY = /failed to bind host port.*address already in use/u
+const PORT_BUSY_RETRY_MS = [5_000, 15_000, 30_000]
+
+/** `compose up`；只有主機的 port 被佔用時才再試，並記下是誰佔著。其他失敗、試完還是被佔用時照樣失敗。 */
+async function composeUp(compose) {
+	const delays = [...PORT_BUSY_RETRY_MS]
+	for (;;) {
+		const result = compose(['up', '--detach', '--wait', '--wait-timeout', '240'], { timeoutMs: 360_000, allowFailure: true })
+		if (result.status === 0) return
+		if (PORT_BUSY.test(result.stderr)) await reference('host ports 80 and 443 are busy', () => portHolders())
+		const delay = PORT_BUSY.test(result.stderr) ? delays.shift() : undefined
+		if (delay === undefined) throw new Error(`docker compose up exited with ${result.status}.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
+		log(`a host port is already in use; trying compose up again in ${delay / 1000}s`)
+		await new Promise(resolve => setTimeout(resolve, delay))
+	}
+}
+
+/** 主機上佔著 80、443 的連線和程序（Linux 的 `ss`；CI 上用 sudo 才看得到別人的程序）。 */
+function portHolders() {
+	const args = ['-Htanp', '( sport = :80 or sport = :443 )']
+	const { stdout } = process.env.GITHUB_ACTIONS === 'true' ? run('sudo', ['-n', 'ss', ...args]) : run('ss', args)
+	return stdout.trim() || 'nothing is listed any more'
+}
+
 async function composeSmoke(image) {
 	await assertHostnameResolves()
 	const directory = mkdtempSync(join(tmpdir(), 'specdesk-compose-smoke-'))
@@ -477,7 +502,7 @@ async function composeSmoke(image) {
 		const caddyImage = /image: (caddy:\S+)/u.exec(readFileSync(join(directory, 'compose.yaml'), 'utf8'))[1]
 		dockerRunOnce(['-e', 'SPECDESK_DOMAIN=specdesk.example.com', '-e', 'CADDY_GLOBAL_OPTIONS=', '-v', `${join(directory, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`, caddyImage, 'caddy', 'adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
 		started = true
-		compose(['up', '--detach', '--wait', '--wait-timeout', '240'], { timeoutMs: 360_000 })
+		await composeUp(compose)
 		log('compose up: postgres, specdesk and caddy are running and healthy')
 
 		const certificate = join(directory, 'caddy-root.crt')
