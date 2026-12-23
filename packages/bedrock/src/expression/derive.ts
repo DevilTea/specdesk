@@ -19,6 +19,7 @@ import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, Expres
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { followSteps } from './lists'
+import { notLowered } from './records'
 import { isNumericType } from './time'
 
 export interface DerivedProperty {
@@ -55,6 +56,8 @@ function alwaysAbsent(node: ExpressionNode): boolean {
 		return true
 	if (!('op' in node))
 		return false
+	if (node.op === 'checked')
+		return !node.required && alwaysAbsent(node.arg)
 	return node.op === 'if' ? alwaysAbsent(node.then) && alwaysAbsent(node.else) : node.op === 'coalesce' && node.args.every(alwaysAbsent)
 }
 
@@ -134,7 +137,18 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			// 一定沒有值的運算式沒有型別，不能放進比較裡；另一支留著原本的欄位，型別就和原本相同。
 			return alwaysAbsent(set) ? { op: 'if', condition: NEVER, then: value, else: set } : set
 		}
+		if ('record' in value)
+			return notLowered()
 		switch (value.op) {
+			case 'checked': {
+				const { run: _run, ...rest } = value
+				return {
+					...rest,
+					...(value.given ? { given: value.given.map(item => ({ ...item, when: predicate(item.when, mode) })) } : {}),
+					...(value.formulas ? { formulas: value.formulas.map(name => mode.second || value.run ? second('formulas', name) : name) } : {}),
+					arg: node(value.arg, mode),
+				}
+			}
 			case 'add':
 			case 'sub':
 			case 'mul':

@@ -146,7 +146,12 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(numericLiteral(value.literal)).scale }
 			return
 		}
-		if (!('op' in value))
+		if ('record' in value) {
+			for (const [key, field] of Object.entries(value.record))
+				yield* node(kind, owner, field, [...path, 'record', key], [...frames, { predicate: false, value, list, depth: path.length }], list)
+			return
+		}
+		if (!('op' in value) || value.op === 'checked')
 			return
 		const item = 'list' in value ? value.list : undefined
 		const inner = [...frames, { predicate: false, value, list, depth: path.length, ...(item ? { item } : {}) }]

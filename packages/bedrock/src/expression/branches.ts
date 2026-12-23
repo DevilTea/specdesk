@@ -68,6 +68,11 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 		if (!('op' in value))
 			return
 		switch (value.op) {
+			case 'checked': {
+				const given = (value.given ?? []).map(item => item.when)
+				given.forEach((when, index) => predicate(when, [...path, 'given', index, 'when'], along(route, given.slice(0, index))))
+				return node(value.arg, [...path, 'arg'], along(route, given))
+			}
 			case 'round':
 			case 'foldCase':
 				return node(value.arg, [...path, 'arg'], route)

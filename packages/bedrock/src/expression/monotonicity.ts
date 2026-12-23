@@ -17,6 +17,7 @@ import type { ExpressionDiagnostic, ExpressionNode, ExpressionPredicate, Express
 import { diagnostic, getCompiled } from './definition'
 import { followSteps, listType, scalarFields } from './lists'
 import { rangesOf } from './ranges'
+import { notLowered } from './records'
 import { isNumericType } from './time'
 
 /**
@@ -119,7 +120,12 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 		}
 		const range = (operand: ExpressionNode): Sign => signOf(ranges.node(operand, list?.name) as NumberRange)
 		const inner = (name: string): ListContext => ({ name, fields: scalarFields(definition, listType(definition, name)!) })
+		if ('record' in value)
+			return notLowered()
 		switch (value.op) {
+			// 條件和要求得出的公式只決定求不求得出值。
+			case 'checked':
+				return node(value.arg, list)
 			case 'add':
 				return joined([node(value.args[0], list), node(value.args[1], list)])
 			case 'sub':

@@ -25,6 +25,7 @@ import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
 import { listType, scalarFields } from './lists'
 import { limitedMatcher } from './pattern'
+import { notLowered } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
@@ -632,7 +633,18 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		}
 		if ('field' in node)
 			return node.follow ? followed(node as { field: string, follow: readonly string[] }, path, slot!) : { value: symbolOf(slot!.fields[node.field]!, slot!.variables[node.field]!), ok: TRUE, present: givenOf(slot!.given[node.field]) }
+		if ('record' in node)
+			return notLowered()
 		switch (node.op) {
+			case 'checked': {
+				const given = (node.given ?? []).map((item, index) => encodePredicate(item.when, [...path, 'given', index, 'when'], slot))
+				const arg = encodeNode(node.arg, [...path, 'arg'], slot)
+				return {
+					value: arg.value,
+					ok: allOf(...given.map(item => allOf(item.ok, item.truth)), ...(node.formulas ?? []).map(name => formulas.get(name)!.ok), arg.ok, ...(node.required ? [arg.present] : [])),
+					present: node.required ? TRUE : arg.present,
+				}
+			}
 			case 'add':
 			case 'sub': {
 				const a = numberOf(node.args[0], [...path, 'args', 0], slot)
