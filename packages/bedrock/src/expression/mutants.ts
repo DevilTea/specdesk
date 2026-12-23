@@ -20,7 +20,7 @@ import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiag
 import { canonicalDecimal, compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileWithRecords, defineExpression, diagnostic, getCompiled } from './definition'
-import { entering, fieldScalar } from './lists'
+import { entering, fieldScalar, readFrom } from './lists'
 import { patternVariants, samePattern, spend } from './pattern'
 import { claimNouns, completed, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
@@ -137,7 +137,15 @@ interface Site {
 
 /** 這一層自己逐筆求值的 list。 */
 function itemOf(value: ExpressionNode | ExpressionPredicate, outer: Reach<string> | undefined): Reach<string> | undefined {
-	return !('list' in value) ? undefined : entering(typeof value.list === 'string' ? value.list : [value.list.noun, ...value.list.follow].join('.'), value, outer)
+	if (!('list' in value))
+		return undefined
+	const { list } = value
+	const name = typeof list === 'string'
+		? list
+		: 'field' in list
+			? [readFrom(list, outer), list.field, ...list.follow ?? []].join('.')
+			: [list.noun, ...list.follow].join('.')
+	return entering(name, value, outer)
 }
 
 const TOGGLED = { gt: 'gte', gte: 'gt', lt: 'lte', lte: 'lt' } as const

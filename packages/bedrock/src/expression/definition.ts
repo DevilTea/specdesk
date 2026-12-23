@@ -289,11 +289,25 @@ interface Scope {
 	readonly owner: string
 }
 
-/** 逐筆求值的運算讀的 list：要是 list 名詞或 `record` 名詞裡的清單，記成依賴；回傳逐筆求值的範圍，list 不合法時回報、回傳 undefined。 */
+/** 逐筆求值的運算讀的 list：要是 list 名詞、`record` 名詞裡的清單，或外面那一筆裡面的清單，記成依賴；回傳逐筆求值的範圍，list 不合法時回報、回傳 undefined。 */
 function listScope(operator: { readonly list: ExpressionListSource, readonly as?: string }, path: SourcePath, scope: Scope, context: Context): Scope | undefined {
 	const { list } = operator
-	const [name, follow] = typeof list === 'string' ? [list, []] : [list.noun, list.follow]
 	const at: SourcePath = [...path, 'list']
+	if (typeof list !== 'string' && 'field' in list) {
+		// 外面那一筆的清單已經是依賴；逐筆的運算不能讀進別的那一筆裡面，所以不沿 ref 走。
+		const source = readFrom(list, scope.list)
+		const full = [list.field, ...list.follow ?? []].join('.')
+		const found = walkFields(context.definition, source, list.field, list.follow)
+		if ('error' in found && found.error.reason === 'unknown-field')
+			return void context.issues.push(diagnostic('UNKNOWN_FIELD', at, `Unknown field ${JSON.stringify(found.error.field)}`))
+		if (!('error' in found) && found.segments.length > 1)
+			return void context.issues.push(diagnostic('TYPE_MISMATCH', at, `${full} goes through a ref; a list is only read from the item it belongs to`))
+		if ('error' in found || !isListType(found.type))
+			return void context.issues.push(diagnostic('TYPE_MISMATCH', at, `${full} of ${source.name} is not a list`))
+		context.written = true
+		return { owner: scope.owner, list: entering<ItemSource>({ name: `${source.name}.${full}`, type: found.type }, operator, scope.list) }
+	}
+	const [name, follow] = typeof list === 'string' ? [list, []] : [list.noun, list.follow]
 	const noun = Object.hasOwn(context.definition.nouns, name) ? context.definition.nouns[name] : undefined
 	if (!noun)
 		return void context.issues.push(diagnostic('UNKNOWN_NOUN', at, `Unknown noun ${JSON.stringify(name)}`))
@@ -480,7 +494,7 @@ function within(scope: Scope, keep: boolean): Scope {
 	return keep || !scope.whole ? scope : { owner: scope.owner, ...(scope.list ? { list: scope.list } : {}) }
 }
 
-const declaredOnly = (keys: readonly string[], verb: 'is' | 'holds', list: string): string => `${keys.join('.')} ${verb} a list inside each item of ${list}. It is declared only: its values are checked against their type, but an expression cannot read it until quantifiers can be nested (D508)`
+const declaredOnly = (keys: readonly string[], verb: 'is' | 'holds', list: string): string => `${keys.join('.')} ${verb} a list inside each item of ${list}. Read its items with ${LIST_READERS} over { field, of }; as a whole it can only be asked for with isPresent, or left as it is in a map`
 
 /** 推運算式的型別。 */
 function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Context): StaticType | undefined {

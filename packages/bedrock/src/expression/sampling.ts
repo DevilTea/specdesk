@@ -12,7 +12,7 @@ import { diagnostic, getCompiled } from './definition'
 import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
 import { askedOwn, checkClaim, claimNouns, proveExpression, readClaim } from './proof'
-import { anchor, generator, inputsOf, nested, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
+import { anchor, emptied, generator, inputsOf, keeping, nested, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
 import { NUMBER } from './shape'
 
 /** 抽樣的設定。 */
@@ -100,7 +100,7 @@ function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean,
 	}
 	const shrinkCell = (slot: Slot, cell: Cell, change: (value: Cell) => Sample): boolean => {
 		// 外層的 `record` 換成沒有給時，裡面的也跟著沒有值；`onlyIf` 看的欄位換了值時，受它決定的跟著有值或沒有值。
-		const put = (value: Cell): Sample => nested(space, change(value))
+		const put = (value: Cell): Sample => emptied(space, nested(space, change(value)))
 		if (cell === null)
 			return false
 		if (slot.optional && attempt(put(null)))
@@ -151,14 +151,11 @@ function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean,
 				continue
 			}
 			const rows = (): readonly Row[] => current.get(name) as readonly Row[]
-			if (rows().length > 0 && attempt(new Map(current)
-				.set(name, []))) {
+			if (rows().length > 0 && attempt(keeping(space, current, name, () => false))) {
 				changed = true
 			}
 			for (let index = 0; index < rows().length;) {
-				if (attempt(new Map(current)
-					.set(name, rows()
-						.filter((_, position) => position !== index)))) {
+				if (attempt(keeping(space, current, name, (_, position) => position !== index))) {
 					changed = true
 				}
 				else {

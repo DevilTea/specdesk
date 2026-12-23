@@ -11,10 +11,11 @@ import type { DeepReadonly, SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDefinition, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
+import type { ExpressionDefinition, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { compileExpression, getCompiled, handleOf } from './definition'
 import { boundLiteral } from './derive'
 import { evaluateExpression } from './evaluation'
+import { itemLimit } from './lists'
 import { originalInputs } from './own-reads'
 import { askedOwn, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
@@ -87,7 +88,7 @@ export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: Ex
 	const largest = Math.max(-1, ...claimNouns(compiled, claimed)
 		.flatMap((name) => {
 			const { type } = compiled.definition.nouns[name]!
-			return type.type === 'list' ? [type.maxItems ?? Number.POSITIVE_INFINITY] : []
+			return type.type === 'list' ? [itemLimit(type) ?? Number.POSITIVE_INFINITY] : []
 		}))
 	if (largest < 0)
 		return { status: 'none' }
@@ -241,10 +242,10 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 		return [between(left, right, { op: 'any', args: [{ op: 'eq', args: [left, right] }, apart(step), apart(`-${step}`)] })]
 	}
 	/** `around` 是外到內每一層逐筆求值的 list 和代號。 */
-	const walk = (value: unknown, path: SourcePath, around: readonly { readonly list: string, readonly as?: string }[]): void => {
+	const walk = (value: unknown, path: SourcePath, around: readonly { readonly list: string, readonly as?: string, readonly within?: ExpressionWithinItem }[]): void => {
 		if (typeof value !== 'object' || value === null)
 			return
-		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, rounding?: unknown }
+		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, within?: ExpressionWithinItem, rounding?: unknown }
 		const here = [...compared(value, path)]
 		// `min`、`max` 換成另一個運算元的地方也是門檻，例如 `min(報名人數, 名額)`。
 		if (node.op === 'min' || node.op === 'max') {
@@ -262,7 +263,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 			const asked: Threshold = { near: some(threshold.near), ...(threshold.sides ? { sides: [some(threshold.sides[0]), some(threshold.sides[1])] } : {}) }
 			found.set(JSON.stringify(asked), asked)
 		}
-		const inside = typeof node.list === 'string' ? [...around, { list: node.list, ...(node.as === undefined ? {} : { as: node.as }) }] : around
+		const inside = typeof node.list === 'string' ? [...around, { list: node.list, ...(node.as === undefined ? {} : { as: node.as }), ...(node.within ? { within: node.within } : {}) }] : around
 		for (const [key, item] of Object.entries(value))
 			walk(item, [...path, Array.isArray(value) ? Number(key) : key], inside)
 	}

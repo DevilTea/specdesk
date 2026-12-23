@@ -13,6 +13,7 @@ import type { Goal } from './proof'
 import type { ExpressionInputs } from './types'
 import { conjunction, satisfiableWith } from '../core/linear-integer'
 import { evaluateCompiled } from './evaluation'
+import { groupedByOwner, listType, OWNER } from './lists'
 import { spend } from './pattern'
 import { generator, inputsOf, repairedSamples, samplesOf, spaceOf, stable } from './samples'
 
@@ -81,8 +82,18 @@ function refutes(goal: Goal, inputs: ExpressionInputs): boolean {
 export function auditProof(goal: Goal, encoding?: Encoding, size?: number): boolean {
 	// 限定大小的證明只看筆數在範圍裡的輸入；空的 list 一定有，所以不會一組都沒有。
 	const samples = auditInputs(goal.compiled, nounsOf(goal))
-		.filter(inputs => size === undefined || Object.values(inputs)
-			.every(value => !Array.isArray(value) || value.length <= size || value.every(item => typeof item === 'string')))
+		.filter(inputs => size === undefined || Object.entries(inputs)
+			.every(([name, value]) => {
+				const type = listType(goal.compiled.definition, name)
+				if (!type)
+					return true
+				const items = value as readonly Readonly<Record<string, unknown>>[]
+				// 接成一份的清單，每一份各自看幾筆。
+				return type.inside
+					? [...groupedByOwner(items, item => Number(item[OWNER]))
+							.values()].every(own => own.length <= size)
+					: items.length <= size
+			}))
 	const steps = { left: AUDIT_STEPS }
 	if (samples.some(inputs => spend(steps, () => refutes(goal, inputs)) === true))
 		return false

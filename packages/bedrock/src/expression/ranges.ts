@@ -6,7 +6,7 @@ import type { CompiledExpression } from './definition'
 import type { FollowStep, Reach } from './lists'
 import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
-import { entering, followSteps, listType, readFrom } from './lists'
+import { entering, followSteps, itemLimit, listType, readFrom } from './lists'
 import { matchesPattern, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { compareText, foldText, textLength } from './text'
@@ -440,7 +440,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'sum': {
 				const of = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<NumberRange>
 				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
-				const count = listType(definition, listName(node.list))!.maxItems
+				const count = itemLimit(listType(definition, listName(node.list))!)
 				// 每一筆貢獻的是它的值或 0（被 `where` 篩掉、或沒有這一筆）；沒有筆數上限時，會變動的那一邊沒有界。
 				const side = (end: End, direction: -1 | 1): End => {
 					if (sign(end) !== direction || count === 0)
@@ -473,7 +473,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 				// list 的筆數最多是 `maxItems`，沒有上限時沒有界。
 				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
-				const count = listType(definition, listName(node.list))!.maxItems
+				const count = itemLimit(listType(definition, listName(node.list))!)
 				return { range: { kind: 'number', lower: ZERO, ...(count === undefined ? {} : { upper: { n: BigInt(count), scale: 0 } }) }, mayFail: where?.mayFail ?? false }
 			}
 			case 'unionOver':
@@ -541,7 +541,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'exists': {
 				// 空的 list 時 `forall` 成立、`exists` 不成立；有筆數時看每一筆的 `holds`。
 				const { range, mayFail } = analyzePredicate(predicate.holds, entering(listName(predicate.list), predicate, list))
-				const empty = listType(definition, listName(predicate.list))!.maxItems === 0
+				const empty = itemLimit(listType(definition, listName(predicate.list))!) === 0
 				return {
 					range: predicate.op === 'forall'
 						? { kind: 'boolean', mayBeTrue: true, mayBeFalse: !empty && range.mayBeFalse }

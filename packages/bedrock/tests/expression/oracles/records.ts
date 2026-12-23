@@ -147,7 +147,11 @@ export function legal(definition: ExpressionDefinition, inputs: Inputs): boolean
 		})
 }
 
-interface Item { readonly row: Row, readonly type: ExpressionListType }
+interface Item { readonly row: Row, readonly type: ExpressionListType, readonly as?: string | undefined, readonly outer?: Item | undefined }
+/** `{ field, of }` 讀的那一筆：沒有寫 `of` 時是最裡面的。 */
+function readOf(of: string | undefined, item: Item): Item {
+	return of === undefined || item.as === of ? item : readOf(of, item.outer!)
+}
 export interface Evaluated {
 	readonly formula: (name: string) => Value
 	readonly predicate: (name: string) => boolean
@@ -183,13 +187,15 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 			throw found
 		return found
 	}
-	function every<T>(list: ExpressionListSource, each: (item: Item) => T): T[] {
-		const [name, follow] = typeof list === 'string' ? [list, []] : [list.noun, list.follow]
-		const found = follow.reduce(step, nounOf(name))
+	function every<T>({ list, as }: { readonly list: ExpressionListSource, readonly as?: string }, outer: Item | undefined, each: (item: Item) => T): T[] {
+		const own = typeof list !== 'string' && 'field' in list ? readOf(list.of, outer!) : undefined
+		const follow = typeof list === 'string' ? [] : 'field' in list ? [list.field, ...list.follow ?? []] : list.follow
+		const name = typeof list === 'string' ? list : 'field' in list ? '' : list.noun
+		const found = follow.reduce(step, own ? own.row as RecordValue : nounOf(name))
 		if (found === null)
 			throw new Failed('VALUE_ABSENT')
-		const type = follow.reduce<ExpressionFieldType>((at, key) => (at as { fields: Fields }).fields[key]!, definition.nouns[name]!.type) as ExpressionListType
-		const results = (found as Items).rows.map(row => attempt(() => each({ row, type })))
+		const type = follow.reduce<ExpressionFieldType>((at, key) => (at as { fields: Fields }).fields[key]!, own ? own.type : definition.nouns[name]!.type) as ExpressionListType
+		const results = (found as Items).rows.map(row => attempt(() => each({ row, type, as, outer })))
 		together(results.filter(item => item instanceof Failed))
 		return results as T[]
 	}
@@ -205,8 +211,9 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 		if ('formula' in value)
 			return (value.follow ?? []).reduce(step, value.run ? next!.formula(value.formula) : formula(value.formula))
 		if ('field' in value) {
-			let type: ExpressionFieldType = item!.type.fields[value.field]!
-			let found: Value = (item!.row[value.field] ?? null) as Value
+			const from = readOf(value.of, item!)
+			let type: ExpressionFieldType = from.type.fields[value.field]!
+			let found: Value = (from.row[value.field] ?? null) as Value
 			for (const key of value.follow ?? []) {
 				if (found === null)
 					throw new Failed('VALUE_ABSENT')
@@ -254,7 +261,7 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 				return null
 			}
 			case 'sum':
-				return every(value.list, entry => value.where && !truth(value.where, entry) ? 0 : given(value.of, entry) as number)
+				return every(value, item, entry => value.where && !truth(value.where, entry) ? 0 : given(value.of, entry) as number)
 					.reduce((total, amount) => total + amount, 0)
 			default:
 				throw new Error(`the oracle does not know ${value.op}`)
@@ -275,10 +282,10 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 			case 'contains':
 				return (given(value.args[0], item) as readonly string[]).includes(given(value.args[1], item) as string)
 			case 'forall':
-				return every(value.list, entry => truth(value.holds, entry))
+				return every(value, item, entry => truth(value.holds, entry))
 					.every(Boolean)
 			case 'exists':
-				return every(value.list, entry => truth(value.holds, entry))
+				return every(value, item, entry => truth(value.holds, entry))
 					.some(Boolean)
 			case 'eq':
 				return same(given(value.args[0], item), given(value.args[1], item))
@@ -338,9 +345,9 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 			return shaped(type, value)
 		}
 		/** 改完的一筆：照寫的順序放每個欄位（`onlyIf` 看的是改完的值），最後才看不該有卻有值的。 */
-		const changed = (type: ExpressionListType, row: Row, set: ExpressionListMap['set']): Row => {
+		const changed = (type: ExpressionListType, row: Row, { set, as }: ExpressionListMap): Row => {
 			const written = Object.fromEntries(Object.entries(set)
-				.map(([field, expression]) => [field, attempt(() => whole(first.node(expression, { row, type })))]))
+				.map(([field, expression]) => [field, attempt(() => whole(first.node(expression, { row, type, as })))]))
 			const after: RecordValue = { ...row, ...written }
 			const needed = Object.keys(type.fields)
 				.filter(field => !(field in set) && Object.keys(type.fields[field]!.onlyIf ?? {})
@@ -368,7 +375,7 @@ export function propertyOutcome(definition: ExpressionDefinition, name: string, 
 				second[noun] = place(type, first.node(entry as ExpressionNode))
 				continue
 			}
-			const rows = (inputs[noun] as readonly Row[]).map(row => attempt(() => changed(type, row, (entry as ExpressionListMap).set)))
+			const rows = (inputs[noun] as readonly Row[]).map(row => attempt(() => changed(type, row, entry as ExpressionListMap)))
 			const failures = rows.filter(item => item instanceof Failed)
 			together(failures.filter(item => !item.codes.has('DISCARDED')))
 			together(failures)
@@ -447,7 +454,8 @@ function holdsLines(shape: Shape): boolean {
 		.some(holdsLines))
 }
 /** 正在逐筆的清單。 */
-type Context = ExpressionListType | false
+interface Reading { readonly type: ExpressionListType, readonly as?: string, readonly outer?: Reading }
+type Context = Reading | false
 interface Source { readonly node: ExpressionNode, readonly shape: Shape }
 const ENUM = ['p', 'q', 'r']
 
@@ -523,7 +531,7 @@ export function randomDefinition(random: Random, lists = false, conditional = fa
 				...(random.chance(40) ? { t: typeOf(kind(), random.chance(40), random) } : {}),
 				...(hasRows && random.chance(50) ? { up: { type: 'ref', list: 'rows', optional: true } } : {}),
 				...(random.chance(40) ? { w: { type: 'record', fields: { z: { type: 'integer', min: '0', max: '2' } }, optional: true } } : {}),
-				...(random.chance(40) ? { sub: { type: 'list', maxItems: 2, identity: 'u', fields: { u: { type: 'enum', values: ['p', 'q'] }, ...(hasRows ? { up: { type: 'ref', list: 'rows' } } : {}) }, ...(random.chance(50) ? { optional: true } : {}) } } : {}),
+				...(random.chance(70) ? { sub: { type: 'list', maxItems: 2, identity: 'u', fields: { u: { type: 'enum', values: ['p', 'q'] }, n: { type: 'integer', min: '0', max: '2' }, ...(hasRows ? { up: { type: 'ref', list: 'rows' } } : {}) }, ...(random.chance(50) ? { optional: true } : {}) } } : {}),
 			}, 'k') })
 		: undefined
 	const inner: Shape = { ...(conditional ? { a0: 'enum' } : {}), d: 'integer', ...(random.chance(50) ? { e: kind() } : {}), ...(lines && random.chance(40) ? { m: lines } : {}) }
@@ -569,6 +577,13 @@ export function randomDefinition(random: Random, lists = false, conditional = fa
 			? [[noun, type]]
 			: within(shapeOf(type as ExpressionFieldType), follow => ({ noun, follow }))
 					.flatMap(({ node, shape }) => shape instanceof Lines ? [[node as { noun: string, follow: readonly string[] }, shape.type] as const] : []))
+	/** 讀得到的每一筆，由裡往外；不只一筆時要寫是哪一筆。 */
+	const readingsIn = (list: Context): { readonly list: ExpressionListType, readonly of: { readonly of?: string } }[] => {
+		const found: Reading[] = []
+		for (let at: Reading | undefined = list || undefined; at; at = at.outer)
+			found.push(at)
+		return found.map(({ type, as }) => ({ list: type, of: found.length > 1 ? { of: as! } : {} }))
+	}
 	const sources = (shape: Shape, list: Context, run: boolean): ExpressionNode[] => {
 		const second = run && random.chance(60) ? { run: 'followUp' as const } : {}
 		const path = (follow: readonly string[]) => follow.length > 0 ? { follow } : {}
@@ -579,19 +594,18 @@ export function randomDefinition(random: Random, lists = false, conditional = fa
 				.flatMap(([noun, { type }]) => within(shapeOf(type as ExpressionFieldType), follow => ({ noun, ...path(follow), ...second }))),
 			...Object.entries(formulas)
 				.flatMap(([formula, { type }]) => within(shapeOf(type), follow => ({ formula, ...path(follow), ...second }))),
-			...(list
-				? Object.entries(list.fields)
-						.flatMap(([name, type]) => [
-							...within(shapeOf(type), follow => ({ field: name, ...path(follow) })),
-							...(type.type === 'ref' && list !== nouns.rows!.type ? [{ node: { field: name, follow: ['n'] }, shape: 'integer' as const }, { node: { field: name, follow: ['v', 'd'] }, shape: 'integer' as const }] : []),
-							// 沿 `record` 裡的 ref 讀到另一筆，再往它的 `record` 裡面走。
-							...(list === nouns.rows?.type && (nouns.rows!.type as { fields: Record<string, { fields?: object }> }).fields.v!.fields && 'up' in (nouns.rows!.type as { fields: Record<string, { fields: object }> }).fields.v!.fields && random.chance(40)
-								? within(shapeOf(type), follow => ({ field: 'v', follow: ['up', name, ...follow] }))
-								: []),
-						])
-						// 每一筆裡面的清單讀不到，有它的 `record` 也不能整筆拿出來。
-						.filter(source => !holdsLines(source.shape))
-				: []),
+			...readingsIn(list)
+				.flatMap(({ list, of }) => Object.entries(list.fields)
+					.flatMap(([name, type]) => [
+						...within(shapeOf(type), follow => ({ field: name, ...of, ...path(follow) })),
+						...(type.type === 'ref' && list !== nouns.rows!.type ? [{ node: { field: name, ...of, follow: ['n'] }, shape: 'integer' as const }, { node: { field: name, ...of, follow: ['v', 'd'] }, shape: 'integer' as const }] : []),
+						// 沿 `record` 裡的 ref 讀到另一筆，再往它的 `record` 裡面走。
+						...(list === nouns.rows?.type && (nouns.rows!.type as { fields: Record<string, { fields?: object }> }).fields.v!.fields && 'up' in (nouns.rows!.type as { fields: Record<string, { fields: object }> }).fields.v!.fields && random.chance(40)
+							? within(shapeOf(type), follow => ({ field: 'v', ...of, follow: ['up', name, ...follow] }))
+							: []),
+					])
+				// 每一筆裡面的清單不能當成值，有它的 `record` 也不能整筆拿出來。
+					.filter(source => !holdsLines(source.shape))),
 		].filter(source => equal(source.shape, shape))
 			.map(source => source.node)
 	}
@@ -660,20 +674,38 @@ export function randomDefinition(random: Random, lists = false, conditional = fa
 			return { op: 'union', args: [again(), again()] }
 		if (roll === 3)
 			return { op: 'div', args: [again(), again()], scale: 0, rounding: 'down' }
-		const source = roll === 4 && !list ? someList() : undefined
-		return source ? { op: 'sum', list: source[0], of: node('integer', 0, source[1], run), ...(random.chance(50) ? { where: truth(1, source[1], run) } : {}) } : { op: 'add', args: [again(), again()] }
+		const source = roll === 4 ? someList(list) : undefined
+		return source ? { op: 'sum', ...source.operator, of: node('integer', 0, source.inner, run), ...(random.chance(50) ? { where: truth(1, source.inner, run) } : {}) } : { op: 'add', args: [again(), again()] }
 	}
-	function someList(): readonly [ExpressionListSource, ExpressionListType] | undefined {
-		return lists ? random.pick(readable()) : nouns.rows && ['rows', nouns.rows.type as ExpressionListType]
+	/** 一份讀得到的清單，和進到它的一筆裡面之後讀得到的；已經在一筆裡面時大多讀那一筆（或更外面的）裡面的清單。 */
+	function someList(outer: Context): { readonly operator: { readonly list: ExpressionListSource, readonly as?: string }, readonly inner: Reading } | undefined {
+		const around = readingsIn(outer)
+		if (!lists)
+			return outer || !nouns.rows ? undefined : { operator: { list: 'rows' }, inner: { type: nouns.rows.type as ExpressionListType } }
+		if (around.length > 2)
+			return undefined
+		const inside = around.flatMap(({ list, of }) => Object.entries(list.fields)
+			.flatMap(([field, type]) => within(shapeOf(type), follow => ({ field, ...of, ...(follow.length > 0 ? { follow } : {}) }))
+				.flatMap(({ node, shape }) => shape instanceof Lines ? [[node as ExpressionListSource, shape.type] as const] : [])))
+		if (around.length > 0 && inside.length === 0 && random.chance(60))
+			return undefined
+		const [list, type] = random.pick(inside.length > 0 && random.chance(80) ? inside : readable())
+		const as = `i${around.length}`
+		return { operator: { list, as }, inner: { type, as, ...(outer ? { outer } : {}) } }
 	}
 	function truth(depth: number, list: Context, run = false): ExpressionPredicate {
-		const nested = list && lists
-			? Object.keys(list.fields)
-					.filter(key => holdsLines(shapeOf(list.fields[key]!)))
+		const nested = lists
+			? readingsIn(list)
+					.flatMap(({ list: { fields }, of }) => Object.keys(fields)
+						.filter(key => holdsLines(shapeOf(fields[key]!)))
+						.map(field => ({ field, ...of })))
 			: []
-		// 每一筆裡面的清單只能問有沒有給。
+		// 每一筆裡面的清單當成一個值時，只能問有沒有給。
 		if (nested.length > 0 && random.chance(15))
-			return { op: 'isPresent', args: [{ field: random.pick(nested) }] }
+			return { op: 'isPresent', args: [random.pick(nested)] }
+		const inside = nested.length > 0 && random.chance(40) ? someList(list) : undefined
+		if (inside)
+			return { op: random.pick(['forall', 'exists'] as const), ...inside.operator, holds: truth(1, inside.inner, run) }
 		const roll = random.int(depth <= 0 ? 5 : lists ? 11 : 9)
 		const shape = (): Shape => random.pick([outer, outer, inner, 'integer', 'enum'] as const)
 		if (roll <= 1)
@@ -691,8 +723,8 @@ export function randomDefinition(random: Random, lists = false, conditional = fa
 			return { op: random.pick(['all', 'any'] as const), args: [truth(depth - 1, list, run), truth(depth - 1, list, run)] }
 		if (roll === 7)
 			return { op: 'not', args: [truth(depth - 1, list, run)] }
-		const source = list ? undefined : someList()
-		return source ? { op: random.pick(['forall', 'exists'] as const), list: source[0], holds: truth(1, source[1], run) } : predicates.p && !list ? { predicate: 'p', ...(run ? { run: 'followUp' as const } : {}) } : { op: 'isPresent', args: [node('integer', 0, list, run)] }
+		const source = someList(list)
+		return source ? { op: random.pick(['forall', 'exists'] as const), ...source.operator, holds: truth(1, source.inner, run) } : predicates.p && !list ? { predicate: 'p', ...(run ? { run: 'followUp' as const } : {}) } : { op: 'isPresent', args: [node('integer', 0, list, run)] }
 	}
 	const define = (name: string, shape: Shape): void => {
 		const type = typeOf(shape, random.chance(50), random) as ExpressionScalarType | ExpressionRecordType
@@ -705,6 +737,8 @@ export function randomDefinition(random: Random, lists = false, conditional = fa
 	if (!random.chance(60))
 		return { nouns, formulas, predicates }
 	const followUp: Record<string, ExpressionNode | ExpressionListMap> = {}
+	const named = lists ? { as: 'm' } : {}
+	const mapped = (type: ExpressionListType): Reading => ({ type, ...named })
 	/** 裡面的清單只能照抄自己的，或改成沒有值。 */
 	const kept = (declared: ExpressionFieldType, own: (follow: readonly string[]) => ExpressionNode, list: Context, follow: readonly string[] = []): ExpressionNode => {
 		if ((declared.optional || declared.onlyIf) && random.chance(20))
@@ -729,18 +763,20 @@ export function randomDefinition(random: Random, lists = false, conditional = fa
 		// 有時候連識別值也換：指到它的 ref 斷掉時不算，除非那份清單一起被拿掉。
 		const enumOf = (value: string): ExpressionNode => ({ literal: { type: 'enum', value } })
 		const moved: Record<string, ExpressionNode> = random.chance(40) ? { id: { op: 'if', condition: { op: 'eq', args: [{ field: 'id' }, enumOf('p')] }, then: enumOf('q'), else: enumOf('p') } } : {}
-		followUp.rows = { op: 'map', set: random.chance(70) ? { ...moved, v: kept(fields.v!, follow => ({ field: 'v', ...(follow.length > 0 ? { follow } : {}) }), nouns.rows.type as ExpressionListType) } : { ...moved, n: node('integer', 1, nouns.rows.type as ExpressionListType) } }
+		const rowsItem = mapped(nouns.rows.type as ExpressionListType)
+		followUp.rows = { op: 'map', ...named, set: random.chance(70) ? { ...moved, v: kept(fields.v!, follow => ({ field: 'v', ...(follow.length > 0 ? { follow } : {}) }), rowsItem) } : { ...moved, n: node('integer', 1, rowsItem) } }
 	}
 	// 只換看的欄位，或和受它決定的一起換。
 	if (conditional && nouns.rows && random.chance(40)) {
 		const type = nouns.rows.type as ExpressionListType
-		followUp.rows = { op: 'map', set: {
-			o: type.fields.o!.optional && random.chance(20) ? { absent: true } : node('enum', 1, type),
-			...(random.chance(50) ? { n: random.chance(30) && (type.fields.n!.optional || type.fields.n!.onlyIf) ? { absent: true } : node('integer', 1, type) } : {}),
+		const item = mapped(type)
+		followUp.rows = { op: 'map', ...named, set: {
+			o: type.fields.o!.optional && random.chance(20) ? { absent: true } : node('enum', 1, item),
+			...(random.chance(50) ? { n: random.chance(30) && (type.fields.n!.optional || type.fields.n!.onlyIf) ? { absent: true } : node('integer', 1, item) } : {}),
 		} }
 	}
 	if (hasTop && random.chance(30))
-		followUp.top = { op: 'map', set: { n: node('integer', 1, lines!.type), ...(lines!.type.fields.sub && random.chance(50) ? { sub: kept(lines!.type.fields.sub, () => ({ field: 'sub' }), lines!.type) } : {}) } }
+		followUp.top = { op: 'map', ...named, set: { n: node('integer', 1, mapped(lines!.type)), ...(lines!.type.fields.sub && random.chance(50) ? { sub: kept(lines!.type.fields.sub, () => ({ field: 'sub' }), mapped(lines!.type)) } : {}) } }
 	const run = Object.keys(followUp).length > 0
 	return { nouns, formulas, predicates, properties: { r: { ...(random.chance(50) ? { assume: truth(1, false) } : {}), ...(run ? { followUp } : {}), holds: truth(2, false, run) } } }
 }

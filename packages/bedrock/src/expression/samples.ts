@@ -15,7 +15,7 @@ import type { TimeKind } from './time'
 import type { ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionOptional, ExpressionScalarType, ExpressionWithin } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { longTexts, textUseOf } from './linear-text'
-import { fieldScalar, listType } from './lists'
+import { fieldScalar, identityOf, itemLimit, listType, OWNER } from './lists'
 import { limitedMatcher, patternTexts } from './pattern'
 import { rangesOf } from './ranges'
 import { onlyIfOf } from './records'
@@ -40,8 +40,11 @@ type GivenSlot
 		| { readonly kind: 'text', readonly pool: readonly string[], readonly first: readonly string[] }
 		/** 集合是 `values` 的子集合，照 `values` 的順序。 */
 		| { readonly kind: 'set', readonly values: readonly string[] }
-/** list：`identity` 是識別欄位，`refs` 是每個 ref 欄位指到的 list（D467 (2)）。 */
-export interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number, readonly identity?: string, readonly refs: readonly (readonly [string, string])[] }
+/**
+ * list：`identity` 是識別欄位，`refs` 是每個 ref 欄位指到的 list（D467 (2)）。`owner` 是每一筆裡面的清單接成的一份（types.ts 的 {@link ExpressionPool}）：外面那一層的 list、
+ * 和那一筆說有沒有給的欄位；這時每一筆多一個 `#owner`，`cap` 和 `identity` 是每一份各自的。
+ */
+export interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number, readonly identity?: string, readonly refs: readonly (readonly [string, string])[], readonly owner?: { readonly list: string, readonly mark: string } }
 /** 一個位置的值；null 是沒有值。 */
 export type Cell = bigint | boolean | string | readonly string[] | null
 export type Row = Readonly<Record<string, Cell>>
@@ -53,6 +56,8 @@ export type Space = readonly (readonly [string, Slot | ListSlot])[]
 const LIST_CAP = 32
 /** list 沒有 `maxItems` 時最多產生幾筆。 */
 const OPEN_LIST_CAP = 8
+/** 接成一份的清單合起來最多產生幾筆。 */
+const POOL_CAP = 64
 /** 輪流取值的 enum 和 boolean 組合數超過這個數之後，後面的名詞改成隨機取。 */
 const CYCLE_LIMIT = 64
 const MASK = (1n << 64n) - 1n
@@ -246,13 +251,15 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 		if (type.type !== 'list')
 			return [name, slotOf(type as ExpressionScalarType, type as ExpressionScalarType, thresholds, texts, extra, use, matches)] as const
 		const cap = listCap(compiled, name)
+		const identity = identityOf(type)
 		const fields = Object.keys(type.fields)
+			.filter(field => field !== OWNER)
 			.sort()
 			.map((field) => {
 				const declared = type.fields[field]!
 				// 識別欄位和指到它的 ref 欄位的 text 要有足夠多個不同的值，每一筆的識別值才排得開；兩邊的候選值相同，ref 才對得到。
-				const identityOf = declared.type === 'ref' ? declared.list : type.identity === field ? name : undefined
-				const others = identityOf === undefined ? OTHER_TEXTS : Math.max(OTHER_TEXTS, listCap(compiled, identityOf))
+				const identityIn = declared.type === 'ref' ? declared.list : identity === field ? name : undefined
+				const others = identityIn === undefined ? OTHER_TEXTS : Math.max(OTHER_TEXTS, listCap(compiled, identityIn))
 				return [field, slotOf(fieldScalar(compiled.definition, declared), declared as ExpressionScalarType, thresholds, texts, extra, use, matches, others)] as const
 			})
 		const refs = Object.keys(type.fields)
@@ -261,13 +268,13 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 				const declared = type.fields[field]!
 				return declared.type === 'ref' ? [[field, declared.list] as const] : []
 			})
-		return [name, { kind: 'list', fields, cap, ...(type.identity === undefined ? {} : { identity: type.identity }), refs }] as const
+		return [name, { kind: 'list', fields, cap, ...(identity === undefined ? {} : { identity }), refs, ...(type.inside ? { owner: { list: type.inside.list, mark: type.inside.mark } } : {}) }] as const
 	})
 }
 
 /** 一個 list 最多產生幾筆。 */
 function listCap(compiled: CompiledExpression, name: string): number {
-	return Math.min(listType(compiled.definition, name)!.maxItems ?? OPEN_LIST_CAP, LIST_CAP, compiled.limits.maxListItems)
+	return Math.min(itemLimit(listType(compiled.definition, name)!) ?? OPEN_LIST_CAP, LIST_CAP, compiled.limits.maxListItems)
 }
 
 /** 比較識別值用的字串。 */
@@ -287,6 +294,36 @@ function identityCandidates(slot: Slot, from: Cell): readonly Cell[] {
 		.filter(value => (number.min === undefined || value >= number.min) && (number.max === undefined || value <= number.max))
 }
 
+/** 只留下 `name` 的這幾筆；拿掉的筆裡面的清單跟著拿掉，留下的改成屬於新的第幾筆。 */
+export function keeping(space: Space, sample: Sample, name: string, keep: (row: Row, index: number) => boolean): Sample {
+	const result = new Map(sample)
+	const cut = (list: string, kept: readonly Row[], places: ReadonlyMap<bigint, bigint>): void => {
+		result.set(list, kept)
+		for (const [child, slot] of space) {
+			if (slot.kind !== 'list' || slot.owner?.list !== list)
+				continue
+			const rows = (sample.get(child) as readonly Row[]).map((row, index) => ({ row, index, owner: places.get(row[OWNER] as bigint) }))
+				.filter(entry => entry.owner !== undefined)
+			cut(child, rows.map(({ row, owner }) => ({ ...row, [OWNER]: owner! })), new Map(rows.map(({ index }, place) => [BigInt(index), BigInt(place)])))
+		}
+	}
+	const rows = [...(sample.get(name) as readonly Row[]).entries()].filter(([index, row]) => keep(row, index))
+	cut(name, rows.map(([, row]) => row), new Map(rows.map(([index], place) => [BigInt(index), BigInt(place)])))
+	return result
+}
+
+/** 外面那一筆沒有給的清單，內容拿掉。 */
+export function emptied(space: Space, sample: Sample): Sample {
+	return space.reduce((result, [name, slot]) => {
+		if (slot.kind !== 'list' || !slot.owner)
+			return result
+		const { list, mark } = slot.owner
+		const owners = result.get(list) as readonly Row[]
+		const given = (row: Row): boolean => owners[Number(row[OWNER])]![mark] !== null
+		return (result.get(name) as readonly Row[]).every(given) ? result : keeping(space, result, name, given)
+	}, sample)
+}
+
 /**
  * 樣本修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆換成沒用過的值，換不到時拿掉；ref 指不到的筆改指對方的某一筆（依筆的位置輪流），
  * 對方沒有任何一筆時拿掉。拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
@@ -295,28 +332,35 @@ export function repaired(space: Space, sample: Sample): Sample {
 	const lists = space.filter((entry): entry is readonly [string, ListSlot] => entry[1].kind === 'list')
 	if (lists.every(([, slot]) => slot.identity === undefined && slot.refs.length === 0))
 		return sample
-	const result = new Map(sample)
+	let result = new Map(sample)
 	const rowsOf = (name: string): readonly Row[] => result.get(name) as readonly Row[]
+	/** 換成新的每一筆；undefined 是拿掉。 */
+	const put = (name: string, rows: readonly (Row | undefined)[]): void => {
+		result.set(name, rows.map((row, index) => row ?? rowsOf(name)[index]!))
+		if (rows.includes(undefined))
+			result = new Map(keeping(space, result, name, (_, index) => rows[index] !== undefined))
+	}
 	for (const [name, slot] of lists) {
 		if (slot.identity === undefined)
 			continue
 		const identity = slot.identity
 		const fieldSlot = slot.fields.find(([field]) => field === identity)![1]
 		const used = new Set<string>()
-		const rows: Row[] = []
-		for (const row of rowsOf(name)) {
-			const value = [row[identity]!, ...identityCandidates(fieldSlot, row[identity]!)].find(candidate => !used.has(cellKey(candidate)))
-			if (value === undefined)
-				continue
-			used.add(cellKey(value))
-			rows.push(value === row[identity] ? row : { ...row, [identity]: value })
-		}
-		result.set(name, rows)
+		// 裡面的清單在自己的那一份裡不重複就好。
+		const keyIn = (row: Row, cell: Cell): string => slot.owner ? `${row[OWNER]} ${cellKey(cell)}` : cellKey(cell)
+		put(name, rowsOf(name)
+			.map((row) => {
+				const value = [row[identity]!, ...identityCandidates(fieldSlot, row[identity]!)].find(candidate => !used.has(keyIn(row, candidate)))
+				if (value === undefined)
+					return undefined
+				used.add(keyIn(row, value))
+				return value === row[identity] ? row : { ...row, [identity]: value }
+			}))
 	}
 	for (let changed = true; changed;) {
 		changed = false
 		for (const [name, slot] of lists) {
-			const rows: Row[] = []
+			const rows: (Row | undefined)[] = []
 			for (const [index, row] of rowsOf(name)
 				.entries()) {
 				let next: Row | undefined = row
@@ -331,11 +375,10 @@ export function repaired(space: Space, sample: Sample): Sample {
 						continue
 					next = ids.length === 0 ? undefined : { ...next, [field]: ids[index % ids.length]! }
 				}
-				if (next)
-					rows.push(next)
+				rows.push(next)
 				changed ||= next !== row
 			}
-			result.set(name, rows)
+			put(name, rows)
 		}
 	}
 	return result
@@ -363,10 +406,24 @@ function corner(slot: Slot, high: boolean): Cell {
 	return (high ? slot.max : slot.min) ?? anchor(slot)
 }
 
+/** 產生一份清單的每一筆；接成一份的，外面的每一筆各產生一份（`drawn` 裡外面的已經產生好），合起來到 {@link POOL_CAP} 筆為止。 */
+function drawRows(slot: ListSlot, drawn: Sample, length: () => number, row: () => Row): readonly Row[] {
+	if (!slot.owner)
+		return Array.from({ length: length() }, row)
+	const rows: Row[] = []
+	for (const index of (drawn.get(slot.owner.list) as readonly Row[]).keys())
+		rows.push(...Array.from({ length: Math.min(length(), POOL_CAP - rows.length) }, () => ({ ...row(), [OWNER]: BigInt(index) })))
+	return rows
+}
+
 function cornerSample(space: Space, high: boolean, length: (cap: number) => number): Map<string, Cell | readonly Row[]> {
-	return new Map(space.map(([name, slot]): [string, Cell | readonly Row[]] => [name, slot.kind !== 'list'
-		? corner(slot, high)
-		: Array.from({ length: length(slot.cap) }, () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, corner(fieldSlot, high)])))]))
+	const drawn = new Map<string, Cell | readonly Row[]>()
+	for (const [name, slot] of space) {
+		drawn.set(name, slot.kind !== 'list'
+			? corner(slot, high)
+			: drawRows(slot, drawn, () => length(slot.cap), () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, corner(fieldSlot, high)]))))
+	}
+	return drawn
 }
 
 /** 有值沒有值各一半：沒有值的情況只有一種，幾個樣本就碰得到。 */
@@ -437,7 +494,8 @@ export function* samplesOf(space: Space, random: Random, budget: number): Genera
 				.set(name, value) })
 			continue
 		}
-		if (slot.cap === 0)
+		// 上限是 0 筆，或外面那一層的上限是 0 筆。
+		if ((base.get(name) as readonly Row[]).length === 0)
 			continue
 		for (const [field, fieldSlot] of slot.fields) {
 			const pool = tried(fieldSlot)
@@ -464,9 +522,11 @@ export function* samplesOf(space: Space, random: Random, budget: number): Genera
 		const drawn = new Map<string, Cell | readonly Row[]>()
 		for (const [name, slot] of space) {
 			if (slot.kind === 'list') {
-				const roll = random.int(8)
-				const length = roll === 0 ? 0 : roll === 1 ? Math.min(1, slot.cap) : roll === 2 ? slot.cap : random.int(slot.cap + 1)
-				drawn.set(name, Array.from({ length }, () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, randomCell(fieldSlot, random)]))))
+				const length = (): number => {
+					const roll = random.int(8)
+					return roll === 0 ? 0 : roll === 1 ? Math.min(1, slot.cap) : roll === 2 ? slot.cap : random.int(slot.cap + 1)
+				}
+				drawn.set(name, drawRows(slot, drawn, length, () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, randomCell(fieldSlot, random)]))))
 				continue
 			}
 			// 可以沒有值的不輪流：先決定有沒有值，再隨機取。
@@ -487,8 +547,9 @@ export function* samplesOf(space: Space, random: Random, budget: number): Genera
 
 /** 一筆寫成輸入：沒有值的欄位省略（D498 (1)）。 */
 function shownRow(slot: ListSlot, row: Row): Readonly<Record<string, ExpressionInputScalar>> {
-	return Object.fromEntries(slot.fields.filter(([field]) => row[field] !== null)
+	const cells = Object.fromEntries(slot.fields.filter(([field]) => row[field] !== null)
 		.map(([field, fieldSlot]) => [field, shownCell(fieldSlot, row[field]!)]))
+	return slot.owner ? { ...cells, [OWNER]: String(row[OWNER]) } : cells
 }
 
 function shownCell(slot: Slot, cell: Exclude<Cell, null>): ExpressionInputScalar {
@@ -512,7 +573,10 @@ function readCell(slot: Slot, value: ExpressionInputScalar | null | undefined): 
 export function sampleOf(space: Space, inputs: ExpressionInputs): Sample {
 	return new Map(space.map(([name, slot]): [string, Cell | readonly Row[]] => [name, slot.kind !== 'list'
 		? readCell(slot, inputs[name] as ExpressionInputScalar | null)
-		: (inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field])])))]))
+		: (inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]).map(row => ({
+				...Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field])])),
+				...(slot.owner ? { [OWNER]: BigInt(row[OWNER] as string) } : {}),
+			}))]))
 }
 
 /** 一個位置最簡單的值：`onlyIf` 的條件變成成立時，它和裡面必填的都要補上。 */
@@ -571,12 +635,12 @@ export function nested(space: Space, sample: Sample): Sample {
 	return result
 }
 
-/** 每個樣本都修成合法的輸入：外層的 `record` 沒有給時裡面的都沒有值，`onlyIf` 的條件成立時才有值，並符合參照完整性。 */
+/** 每個樣本都修成合法的輸入：外層的 `record` 沒有給時裡面的都沒有值，沒有給的清單沒有內容，`onlyIf` 的條件成立時才有值，並符合參照完整性。 */
 export function* repairedSamples(space: Space, samples: Generator<Sample>): Generator<Sample> {
 	// 補參照完整性會換掉識別值；`onlyIf` 看的是識別欄位時要再修一次，第二次識別值已經不重複，不會再換。
 	const again = space.some(([, slot]) => slot.kind === 'list' && slot.fields.some(([, field]) => field.onlyIf && field.onlyIf.key === slot.identity))
 	for (const sample of samples) {
-		const once = repaired(space, nested(space, sample))
-		yield again ? repaired(space, nested(space, once)) : once
+		const once = repaired(space, emptied(space, nested(space, sample)))
+		yield again ? repaired(space, emptied(space, nested(space, once))) : once
 	}
 }

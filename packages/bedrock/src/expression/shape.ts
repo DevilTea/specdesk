@@ -445,18 +445,23 @@ function run(value: Data, path: SourcePath, context: Context): boolean {
 }
 
 /**
- * 逐筆的運算讀的清單（D498 (3)）：list 名詞的名稱，或 `{ noun, follow }`。`{ field }`（每一筆裡面的清單）和 `{ formula }` 要等巢狀量詞和清單的公式，訊息寫明原因。
+ * 逐筆的運算讀的清單（D498 (3)）：list 名詞的名稱、`{ noun, follow }`，或外面那一筆裡面的 `{ field, of, follow }`。`{ formula }` 要等清單的公式，訊息寫明原因。
  */
-function listSource(value: unknown, path: SourcePath, context: Context): boolean {
+function listSource(value: unknown, path: SourcePath, context: Context, items: Items): boolean {
 	if (typeof value === 'string')
 		return true
-	if (record(value) && Object.hasOwn(value, 'field'))
-		return fail(context, 'NESTED_SUM', path, 'The list inside each item is declared only: its values are checked against their type, but an expression cannot read it until quantifiers can be nested (D508)')
+	if (record(value) && Object.hasOwn(value, 'field')) {
+		if (!keys(value, ['field'], ['of', 'follow']) || typeof value.field !== 'string' || (value.follow !== undefined && !(Array.isArray(value.follow) && value.follow.length > 0 && value.follow.every(item => typeof item === 'string' && NAME.test(item)))))
+			return fail(context, 'SHAPE_INVALID', path, 'Expected { field: <list field>, of?: <item>, follow?: [<field>, ...] } for a list inside an item')
+		if (items.length === 0)
+			return fail(context, 'FIELD_OUTSIDE_LIST', path, 'A list inside an item is only read inside an operator that reads the items of the list around it')
+		return readsItem(value, path, context, items)
+	}
 	if (record(value) && Object.hasOwn(value, 'formula'))
-		return fail(context, 'SHAPE_INVALID', path, 'A list is read from a noun: write the name of a list noun, or { noun, follow } for a list inside a record noun')
+		return fail(context, 'SHAPE_INVALID', path, 'A list is read from a noun or an item: write the name of a list noun, { noun, follow } for a list inside a record noun, or { field, of } for a list inside an item')
 	const { follow } = record(value) ? value : {}
 	return (record(value) && keys(value, ['noun', 'follow'], []) && typeof value.noun === 'string' && Array.isArray(follow) && follow.length > 0 && follow.every(item => typeof item === 'string' && NAME.test(item)))
-		|| fail(context, 'SHAPE_INVALID', path, 'Expected the name of a list noun, or { noun: <record noun>, follow: [<field>, ...] } for a list inside a record')
+		|| fail(context, 'SHAPE_INVALID', path, 'Expected the name of a list noun, { noun: <record noun>, follow: [<field>, ...] } for a list inside a record, or { field: <list field>, of: <item> } for a list inside an item')
 }
 
 /** 逐筆求值的地方，外到內每一筆的代號；沒有取代號的是 undefined。空的是不在逐筆求值的地方。 */
@@ -559,7 +564,7 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 			// list 的筆數（D467 (3)）：和 `sum` 一樣逐筆求 `where`。
 			if (keys(value, ['op', 'list'], ['as', 'where'])) {
 				const inner = entered(value, path, context, items)
-				if (!listSource(value.list, [...path, 'list'], context) || !inner)
+				if (!listSource(value.list, [...path, 'list'], context, items) || !inner)
 					return false
 				return value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, inner)
 			}
@@ -568,7 +573,7 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 		case 'intersectOver':
 			if (keys(value, ['op', 'list', 'of'], ['as'])) {
 				const inner = entered(value, path, context, items)
-				if (!listSource(value.list, [...path, 'list'], context) || !inner)
+				if (!listSource(value.list, [...path, 'list'], context, items) || !inner)
 					return false
 				return node(value.of, [...path, 'of'], context, depth + 1, inner)
 			}
@@ -576,7 +581,7 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 		case 'sum':
 			if (keys(value, ['op', 'list', 'of'], ['as', 'where'])) {
 				const inner = entered(value, path, context, items)
-				if (!listSource(value.list, [...path, 'list'], context) || !inner)
+				if (!listSource(value.list, [...path, 'list'], context, items) || !inner)
 					return false
 				return every([
 					value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, inner),
@@ -616,7 +621,7 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 	// 量詞（D467 (3)）：對 list 的每一筆求 `holds`。
 	if ((op === 'forall' || op === 'exists') && keys(value, ['op', 'list', 'holds'], ['as'])) {
 		const inner = entered(value, path, context, items)
-		if (!listSource(value.list, [...path, 'list'], context) || !inner)
+		if (!listSource(value.list, [...path, 'list'], context, items) || !inner)
 			return false
 		return predicate(value.holds, [...path, 'holds'], context, depth + 1, inner)
 	}

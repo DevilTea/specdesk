@@ -10,6 +10,33 @@ type Definition = DeepReadonly<ExpressionDefinition>
  */
 export interface Reach<T> { readonly item: T, readonly as?: string, readonly outer?: Reach<T> }
 
+/** 接成一份的清單裡（{@link ExpressionPool}），這一筆屬於外面那一層的第幾筆，從 0 起算。 */
+export const OWNER = '#owner'
+
+/** 一份清單最多幾筆；接成一份的是每一份各自的上限。沒有上限時是 undefined。 */
+export function itemLimit(type: DeepReadonly<ExpressionListType>): number | undefined {
+	return type.inside ? type.inside.maxItems : type.maxItems
+}
+
+/** 一份清單的識別欄位；接成一份的只在每一份裡面不重複。 */
+export function identityOf(type: DeepReadonly<ExpressionListType>): string | undefined {
+	return type.inside ? type.inside.identity : type.identity
+}
+
+/** 接成一份的清單的每一筆，照屬於外面那一層的第幾筆分開。 */
+export function groupedByOwner<T>(items: readonly T[], ownerOf: (item: T) => number): ReadonlyMap<number, readonly T[]> {
+	const groups = new Map<number, T[]>()
+	for (const item of items) {
+		const owner = ownerOf(item)
+		const own = groups.get(owner)
+		if (own)
+			own.push(item)
+		else
+			groups.set(owner, [item])
+	}
+	return groups
+}
+
 /** 進到 `operator`（逐筆的運算）的一筆裡面。 */
 export function entering<T>(item: T, operator: { readonly as?: string }, outer: Reach<T> | undefined): Reach<T> {
 	return { item, ...(operator.as === undefined ? {} : { as: operator.as }), ...(outer ? { outer } : {}) }

@@ -11,7 +11,7 @@ import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { Core } from './record-map'
 import type { ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionListSource, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
+import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionListSource, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionWithinItem } from './types'
 import { compileExpression, diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
 import { spend } from './pattern'
@@ -45,7 +45,7 @@ export interface Route {
 	readonly outer: readonly ExpressionPredicate[]
 	readonly items: readonly RouteItem[]
 }
-interface RouteItem { readonly list: ExpressionListSource, readonly as?: string, readonly conditions: readonly ExpressionPredicate[] }
+interface RouteItem { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem, readonly conditions: readonly ExpressionPredicate[] }
 
 export interface Site {
 	readonly path: SourcePath
@@ -63,8 +63,8 @@ function along(route: Route, conditions: readonly ExpressionPredicate[]): Route 
 }
 
 /** 走進逐筆的運算的一筆；`conditions` 是那一筆上要先成立的。 */
-function into(route: Route, { list, as }: { readonly list: ExpressionListSource, readonly as?: string }, conditions: readonly ExpressionPredicate[] = []): Route {
-	return { ...route, items: [...route.items, { list, ...(as === undefined ? {} : { as }), conditions }] }
+function into(route: Route, { list, as, within }: { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem }, conditions: readonly ExpressionPredicate[] = []): Route {
+	return { ...route, items: [...route.items, { list, ...(as === undefined ? {} : { as }), ...(within ? { within } : {}), conditions }] }
 }
 
 /**
@@ -236,8 +236,8 @@ function reachGoal(compiled: CompiledExpression, kind: 'formulas' | 'predicates'
 	const one: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 	const zero: ExpressionNode = { literal: { type: 'integer', value: '0' } }
 	// 由裡往外包：外面有一筆，那一筆上的條件成立，而且裡面也有一筆。
-	const steps = ({ route: { outer, items }, taken }: Reach): readonly ExpressionPredicate[] => [...outer, items.reduceRight<ExpressionPredicate>((reached, { list, as, conditions }) =>
-		({ op: 'gt', args: [{ op: 'sum', list, ...(as === undefined ? {} : { as }), of: one, where: { op: 'all', args: [...conditions, reached] } }, zero] }), taken)]
+	const steps = ({ route: { outer, items }, taken }: Reach): readonly ExpressionPredicate[] => [...outer, items.reduceRight<ExpressionPredicate>((reached, { list, as, within, conditions }) =>
+		({ op: 'gt', args: [{ op: 'sum', list, ...(as === undefined ? {} : { as }), ...(within ? { within } : {}), of: one, where: { op: 'all', args: [...conditions, reached] } }, zero] }), taken)]
 	const reached = reaches.length === 1 ? steps(reaches[0]!) : [{ op: 'any' as const, args: reaches.map(reach => ({ op: 'all' as const, args: steps(reach) })) }]
 	// Predicate 求得出值：它成立或不成立。公式求得出值用問題的 `require`。
 	const succeeds: ExpressionPredicate[] = kind === 'predicates' ? [{ op: 'any', args: [{ predicate: owner }, not({ predicate: owner })] }] : []

@@ -152,6 +152,8 @@ export interface ExpressionListType {
 	fields: Readonly<Record<string, ExpressionFieldType>>
 	maxItems?: number
 	identity?: string
+	/** @internal */
+	inside?: ExpressionPool
 }
 
 /**
@@ -193,9 +195,19 @@ export type ExpressionLiteral
 export type ExpressionRun = 'followUp'
 
 /**
- * 逐筆求值的運算讀哪一份清單：list 名詞的名稱，或 `record` 名詞裡面的清單（D498 (3)），例如 `{ noun: "order", follow: ["lines"] }`；經過的 `record` 或清單自己沒有值時求不出值。
+ * 只在展開之後的定義裡（lowering.ts）：全部的筆裡面的清單接成的一份。`list` 是外面那一層，每一筆屬於它的第幾筆記在欄位 `#owner`；筆數上限和識別欄位是每一份各自的；`mark` 是外面那一筆的欄位，
+ * 有值才有這一份。
  */
-export type ExpressionListSource = string | { noun: string, follow: readonly string[] }
+export interface ExpressionPool { readonly list: string, readonly mark: string, readonly maxItems?: number, readonly identity?: string }
+
+/**
+ * 逐筆求值的運算讀哪一份清單：list 名詞的名稱，或 `record` 名詞裡面的清單（D498 (3)），例如 `{ noun: "order", follow: ["lines"] }`；經過的 `record` 或清單自己沒有值時求不出值。
+ * `{ field: "lines", of: "order" }` 是外面讀到的那一筆裡面的清單，`follow` 往它的 `record` 欄位裡面走，`of` 的規則和讀欄位相同。
+ */
+export type ExpressionListSource = string | { noun: string, follow: readonly string[] } | { field: string, of?: string, follow?: readonly string[] }
+
+/** 只在展開之後的定義裡：這個運算只讀外面那一筆（`of` 的規則和讀欄位相同）裡面的那一份。 */
+export interface ExpressionWithinItem { readonly of?: string }
 
 export type ExpressionNode
 	= | { literal: ExpressionLiteral }
@@ -228,19 +240,19 @@ export type ExpressionNode
 		| { op: 'min' | 'max', args: readonly ExpressionNode[] }
 		| { op: 'if', condition: ExpressionPredicate, then: ExpressionNode, else: ExpressionNode }
 		/** `as` 替這一筆取代號，裡面的 `{ field, of }` 用它說讀哪一筆；逐筆的運算可以放在另一個的裡面（D487 (2) 的擴充）。 */
-		| { op: 'sum', list: ExpressionListSource, as?: string, of: ExpressionNode, where?: ExpressionPredicate }
+		| { op: 'sum', list: ExpressionListSource, as?: string, within?: ExpressionWithinItem, of: ExpressionNode, where?: ExpressionPredicate }
 		/** 集合的聯集、交集、差集（D466）。 */
 		| { op: 'union' | 'intersect' | 'difference', args: readonly [ExpressionNode, ExpressionNode] }
 		/** 集合裡有幾個值（D466），結果是 integer。 */
 		| { op: 'count', arg: ExpressionNode }
 		/** list 裡 `where` 成立的筆數（D467 (3)），沒有 `where` 是全部的筆數；結果是 integer。 */
-		| { op: 'count', list: ExpressionListSource, as?: string, where?: ExpressionPredicate }
+		| { op: 'count', list: ExpressionListSource, as?: string, within?: ExpressionWithinItem, where?: ExpressionPredicate }
 		/** 第一個有值的（D498 (1)）；前面有值時後面的不求值，全部沒有值時沒有值。 */
 		| { op: 'coalesce', args: readonly ExpressionNode[] }
 		/** 不分大小寫的寫法（D497）：兩邊都換過再比，就是不分大小寫的比較。 */
 		| { op: 'foldCase', arg: ExpressionNode, letters: ExpressionFoldLetters }
 		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
-		| { op: 'unionOver' | 'intersectOver', list: ExpressionListSource, as?: string, of: ExpressionNode }
+		| { op: 'unionOver' | 'intersectOver', list: ExpressionListSource, as?: string, within?: ExpressionWithinItem, of: ExpressionNode }
 
 export type ExpressionComparisonOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'
 
@@ -261,7 +273,7 @@ export type ExpressionPredicate
 		/** 集合是空的（D466）。 */
 		| { op: 'isEmpty', args: readonly [ExpressionNode] }
 		/** list 的每一筆都（`forall`）或至少一筆（`exists`）讓 `holds` 成立（D467 (3)）；空的 list 時 `forall` 成立、`exists` 不成立。 */
-		| { op: 'forall' | 'exists', list: ExpressionListSource, as?: string, holds: ExpressionPredicate }
+		| { op: 'forall' | 'exists', list: ExpressionListSource, as?: string, within?: ExpressionWithinItem, holds: ExpressionPredicate }
 		| { predicate: string, run?: ExpressionRun }
 
 export interface ExpressionFormula {

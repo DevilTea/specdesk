@@ -16,7 +16,7 @@ import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
 import type { Reach } from './lists'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
+import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { entering, followSteps, readFrom } from './lists'
@@ -110,8 +110,12 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		const row: Row = { name: list, ...(as === undefined ? {} : { as }), ...(entry && isMap(entry) ? { map: entry } : {}) }
 		return { second: mode.second, list: entering(row, operator, mode.list) }
 	}
-	/** 逐筆的運算改寫之後的代號。 */
-	const named = ({ list }: Mode): { readonly as?: string } => list!.item.as === undefined ? {} : { as: list!.item.as }
+	/** 逐筆的運算改寫之後的代號，和它讀的是外面哪一筆裡面的清單。 */
+	const named = ({ within }: { readonly within?: ExpressionWithinItem }, { list }: Mode): { readonly as?: string, readonly within?: ExpressionWithinItem } => {
+		const { item, outer } = list!
+		const of = within && readFrom(within, outer).as
+		return { ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}) }
+	}
 
 	function node(value: ExpressionNode, mode: Mode): ExpressionNode {
 		if ('literal' in value || 'absent' in value)
@@ -168,20 +172,20 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 				if ('arg' in value)
 					return { ...value, arg: node(value.arg, mode) }
 				const counted = each(value, mode)
-				return { ...value, ...named(counted), ...(value.where ? { where: predicate(value.where, counted) } : {}) }
+				return { ...value, ...named(value, counted), ...(value.where ? { where: predicate(value.where, counted) } : {}) }
 			}
 			case 'unionOver': {
 				const inner = each(value, mode)
-				return { ...value, ...named(inner), of: node(value.of, inner) }
+				return { ...value, ...named(value, inner), of: node(value.of, inner) }
 			}
 			case 'intersectOver': {
 				const inner = each(value, mode)
-				const over: ExpressionNode = { ...value, ...named(inner), of: node(value.of, inner) }
+				const over: ExpressionNode = { ...value, ...named(value, inner), of: node(value.of, inner) }
 				if (!inner.list!.item.map)
 					return over
 				// 欄位換成 `set` 的運算式之後，推得出來的值可能比原本少；空的 list 照原本的全部值（D466）。
 				inlined.add(owner)
-				return { op: 'if', condition: { op: 'exists', list: listName(value.list), holds: ALWAYS }, then: over, else: { literal: { type: 'set', values: universes.get(value)! } } }
+				return { op: 'if', condition: { op: 'exists', list: listName(value.list), ...named(value, inner), holds: ALWAYS }, then: over, else: { literal: { type: 'set', values: universes.get(value)! } } }
 			}
 			case 'min':
 			case 'max':
@@ -191,7 +195,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 				return { ...value, condition: predicate(value.condition, mode), then: node(value.then, mode), else: node(value.else, mode) }
 			case 'sum': {
 				const inner = each(value, mode)
-				return { ...value, ...named(inner), of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
+				return { ...value, ...named(value, inner), of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
 			}
 		}
 	}
@@ -214,7 +218,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'forall':
 			case 'exists': {
 				const inner = each(value, mode)
-				return { ...value, ...named(inner), holds: predicate(value.holds, inner) }
+				return { ...value, ...named(value, inner), holds: predicate(value.holds, inner) }
 			}
 			default:
 				return { op: value.op, args: [node(value.args[0], mode), node(value.args[1], mode)] }

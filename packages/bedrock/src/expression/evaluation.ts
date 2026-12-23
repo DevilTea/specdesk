@@ -5,11 +5,11 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { entering, fieldScalar, integrityIssues, integrityMessage, listType, readFrom } from './lists'
+import { entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listType, OWNER, readFrom } from './lists'
 import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
@@ -28,11 +28,20 @@ type Value
 		| { kind: 'absent', from?: ExpressionAbsentSource }
 type Given = Exclude<Value, { kind: 'absent' }>
 type Absent = Extract<Value, { kind: 'absent' }>
-/** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。 */
-interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string }
+/** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。清單接成一份時 `own` 是它在自己的那一份裡是第幾筆。 */
+interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string, readonly own?: number }
+/** 接成一份的清單照外面那一層的第幾筆分開；同一份值只分一次。 */
+const owned = new WeakMap<readonly Item[], ReadonlyMap<number, readonly Item[]>>()
+function itemsWithin(items: readonly Item[], owner: number): readonly Item[] {
+	const groups = owned.get(items) ?? new Map([...groupedByOwner(items, ({ values }) => Number(plain((values[OWNER] as Extract<Value, { kind: 'number' }>).value)))]
+		.map(([index, own]) => [index, own.map((item, position): Item => ({ ...item, own: position }))]))
+	owned.set(items, groups)
+	return groups.get(owner) ?? []
+}
 /** `operator` 讀的清單的每一筆，各自接在外面的那幾筆裡面。 */
-function readings(operator: { readonly list: ExpressionListSource, readonly as?: string }, state: Evaluator, outer: Reach<Item> | undefined): readonly Reach<Item>[] {
-	return (state.inputs.get(listName(operator.list)) as readonly Item[]).map(item => entering(item, operator, outer))
+function readings(operator: { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Reach<Item>[] {
+	const items = state.inputs.get(listName(operator.list)) as readonly Item[]
+	return (operator.within ? itemsWithin(items, readFrom(operator.within, outer).index) : items).map(item => entering(item, operator, outer))
 }
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
 
@@ -532,7 +541,7 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 			const a = operand(predicate.args[0], [...path, 'args', 0], state, item)
 			const b = operand(predicate.args[1], [...path, 'args', 1], state, item)
 			const result = comparison(predicate.op, a, b)
-			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: item.item.index } : {}) })
+			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: item.item.own ?? item.item.index } : {}) })
 			return result
 		}
 	}
