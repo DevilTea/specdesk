@@ -6,7 +6,7 @@
 // 這個比較，而且差是這個值」寫成同一份定義裡多出來的一個 Predicate，證明它永遠不成立就是沒有這樣的輸入；證明層找到的輸入
 // 用求值器確認才回報。回報的輸入縮到局部最小。
 import type { SourcePath } from '../core/types'
-import type { ExpressionBranchOptions, Route } from './branches'
+import type { ExpressionBranchOptions, Reach, Route } from './branches'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { StepBudget } from './pattern'
 import type { ExpressionProofIncompleteReason, ExpressionProofMethod } from './proof'
@@ -15,11 +15,11 @@ import type { ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { exact, format, subtract } from './arithmetic'
-import { candidateInputs, reachGoal, routesIn } from './branches'
+import { candidateInputs, routesIn, solveReaches } from './branches'
 import { diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
 import { spend } from './pattern'
-import { readProofLimits, solveGoal } from './proof'
+import { readProofLimits } from './proof'
 import { coreOf } from './record-map'
 import { inputStream, MAX_SAMPLE_STEPS, shrinkInputs } from './sampling'
 import { formatDuration } from './time'
@@ -181,36 +181,26 @@ export function findExpressionBoundaryInputs(handle: ValidatedExpressionDefiniti
 						value: first.difference,
 						...(unit === undefined ? {} : { unit }),
 					} as ExpressionLiteral
-			// 有一份落在切換點上就是找到，每一份都證明沒有才是沒有。
-			let method: ExpressionProofMethod = 'interval'
-			let open: ExpressionBoundaryInputs | undefined
-			let landing: ExpressionInputs | undefined
-			for (const copy of copies.get(first.key) ?? []) {
-				const comparison = nodeAt(core.compiled, copy.path) as { args: readonly [ExpressionNode, ExpressionNode] }
-				const taken: ExpressionPredicate = { op: 'eq', args: [{ op: 'sub', args: comparison.args }, { literal: value }] }
-				const solved = solveGoal(reachGoal(core.compiled, kind, whole, copy.path, copy.route, taken), limits)
-				if (solved.status === 'proved') {
-					if (solved.method === 'linear')
-						method = 'linear'
-					continue
-				}
-				if (solved.status === 'incomplete') {
-					open ??= { status: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: core.diagnostics(solved.diagnostics) }
-					continue
-				}
-				const inputs = candidateInputs(core.compiled, target, solved.inputs)
-				if (landed(inputs)
-					.has(mark(first))) {
-					landing = inputs
-					break
-				}
-				open ??= { status: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', first.path, 'A candidate input for the boundary could not be confirmed by evaluation', 'incomplete')] }
-			}
+			const reaches = (copies.get(first.key) ?? []).map(({ path, route }): Reach => {
+				const { args } = nodeAt(core.compiled, path) as { args: readonly [ExpressionNode, ExpressionNode] }
+				return { path, route, taken: { op: 'eq', args: [{ op: 'sub', args }, { literal: value }] } }
+			})
+			const answer = solveReaches(core.compiled, kind, whole, reaches, limits, (solved) => {
+				const inputs = candidateInputs(core.compiled, target, solved)
+				return landed(inputs)
+					.has(mark(first))
+					? inputs
+					: undefined
+			})
 			for (const item of items) {
-				if (landing)
-					report(item, 'proof', landing)
+				if (answer.status === 'found')
+					report(item, 'proof', answer.inputs)
+				else if (answer.status === 'proved')
+					results[item.index] = { status: 'unreachable', method: answer.method }
+				else if (answer.status === 'incomplete')
+					results[item.index] = { status: 'unknown', reason: answer.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: core.diagnostics(answer.diagnostics) }
 				else
-					results[item.index] = open ?? { status: 'unreachable', method }
+					results[item.index] = { status: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', first.path, 'A candidate input for the boundary could not be confirmed by evaluation', 'incomplete')] }
 			}
 		}
 	}
