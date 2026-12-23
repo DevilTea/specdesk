@@ -4,8 +4,10 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorsOf, isNounAnchor, type NounAnchor } from './anchors'
 import { examplesOf } from './examples'
+import { breather } from './breather'
 import type { ExamplesAnalysis } from './examples-check'
-import { fixtureValueIssues } from './fixture-noun'
+import { storedToSchemaValue } from './examples-columns'
+import { fixtureValueCheck } from './fixture-noun'
 import { indexWorld } from './index-contributors'
 import type { StoredField } from './noun-type'
 import { shapeField } from './shape-anchors'
@@ -21,20 +23,32 @@ export type ShapeSamples = Readonly<{
 	rows: readonly Readonly<{ scenarioId: string; row: string }>[]
 }>
 
-/** 一份合形狀的範例：`by` 是值裡欄位的寫法（範例資料用 `key`，例子列存 ID）。 */
-type Sample = Readonly<{ value: unknown; by: 'id' | 'key'; fixture?: string; row?: ShapeSamples['rows'][number] }>
+/** 一份合形狀的範例：值照範例資料的寫法（欄位用 `key`）。 */
+type Sample = Readonly<{ value: unknown; fixture?: string; row?: ShapeSamples['rows'][number] }>
 
 /** 這個值裡有沒有這條路徑的欄位（清單裡有一筆有就算）。 */
-function uses(value: unknown, path: readonly StoredField[], by: 'id' | 'key'): boolean {
-	if (Array.isArray(value) && path.length > 0) return value.some(item => uses(item, path, by))
+function uses(value: unknown, path: readonly StoredField[]): boolean {
+	if (Array.isArray(value) && path.length > 0) return value.some(item => uses(item, path))
 	const [field, ...rest] = path
 	if (!field) return true
-	return isRecord(value) && Object.hasOwn(value, field[by]) && uses(value[field[by]], rest, by)
+	return isRecord(value) && Object.hasOwn(value, field.key) && uses(value[field.key], rest)
 }
 
-/** 每個名詞的合形狀的範例。`analyses` 是例子表的檢查結果（以 Scenario ID 為 key，`coverage.ts`）：有 error 的那一格不算。 */
-function samplesByNoun(index: DerivedIndex, analyses: ReadonlyMap<string, ExamplesAnalysis>, wanted: ReadonlySet<string>): ReadonlyMap<string, readonly Sample[]> {
+/**
+ * 每個名詞的合形狀的範例。範例資料和例子列的值（包括預期值）都用範例資料的檢查（型別、範圍、識別值重複，`fixture-noun.ts`），例子表自己沒檢查到的
+ * 格子（那一欄不能用）也一樣；`analyses` 是例子表的檢查結果（以 Scenario ID 為 key，`coverage.ts`）：有 error 的那一格不算。
+ */
+async function samplesByNoun(index: DerivedIndex, analyses: ReadonlyMap<string, ExamplesAnalysis>, wanted: ReadonlySet<string>): Promise<ReadonlyMap<string, readonly Sample[]>> {
 	const world = indexWorld(index)
+	const breathe = breather()
+	const checks = new Map<string, ReturnType<typeof fixtureValueCheck> | undefined>()
+	const fits = (noun: string, value: unknown): boolean => {
+		if (!checks.has(noun)) {
+			const type = world.noun(noun)?.type
+			checks.set(noun, type && fixtureValueCheck(type, world.universe, world.lists, { id: noun, key: world.keyOf(noun) ?? noun }))
+		}
+		return checks.get(noun)?.(value).length === 0
+	}
 	const found = new Map<string, Sample[]>()
 	const fixtures = new Map<string, Readonly<{ noun: string; value: unknown }>>()
 	const add = (noun: string, sample: Sample) => {
@@ -45,10 +59,10 @@ function samplesByNoun(index: DerivedIndex, analyses: ReadonlyMap<string, Exampl
 	for (const resource of index.resources) {
 		const nounId = resource.data[FIXTURE_NOUN_FIELD]
 		if (resource.kind !== FIXTURE_RESOURCE_KIND || resource.deleted || fixtures.has(resource.id) || typeof nounId !== 'string' || !wanted.has(nounId)) continue
-		const type = world.noun(nounId)?.type
-		if (!type || fixtureValueIssues(type, resource.data.value, world.universe, world.lists, { id: nounId, key: world.keyOf(nounId) ?? nounId }).length > 0) continue
+		await breathe()
+		if (!fits(nounId, resource.data.value)) continue
 		fixtures.set(resource.id, { noun: nounId, value: resource.data.value })
-		add(nounId, { value: resource.data.value, by: 'key', fixture: resource.id })
+		add(nounId, { value: resource.data.value, fixture: resource.id })
 	}
 	const nounOf = (source: Readonly<Record<string, unknown>>): string | undefined => {
 		if (typeof source.noun === 'string') return source.noun
@@ -69,15 +83,21 @@ function samplesByNoun(index: DerivedIndex, analyses: ReadonlyMap<string, Exampl
 			for (const column of columns) {
 				const noun = nounOf(column.source)
 				if (noun === undefined || !wanted.has(noun)) continue
+				const type = world.noun(noun)?.type
+				if (!type) continue
 				for (const [position, row] of examples.rows.entries()) {
+					await breathe()
 					const value: unknown = row[field][column.id]
 					if (value === undefined || value === null || broken.has(`/examples/rows/${position}/${field}/${column.id}`)) continue
 					const from = { scenarioId: resource.id, row: row.id }
 					if (isRecord(value) && typeof value.fixture === 'string') {
 						const fixture = fixtures.get(value.fixture)
-						if (fixture?.noun === noun) add(noun, { value: fixture.value, by: 'key', row: from })
+						if (fixture?.noun === noun) add(noun, { value: fixture.value, row: from })
 					}
-					else add(noun, { value, by: 'id', row: from })
+					else {
+						const written = storedToSchemaValue(value, type, world.universe, world.lists)
+						if (fits(noun, written)) add(noun, { value: written, row: from })
+					}
 				}
 			}
 		}
@@ -88,12 +108,20 @@ function samplesByNoun(index: DerivedIndex, analyses: ReadonlyMap<string, Exampl
 /** 一條 Rule 的 `shape` 錨點和用到它們的範例。 */
 export type ShapeSampleIndex = (rule: IndexedResource) => readonly ShapeSamples[]
 
-/** 整份索引的 `shape` 錨點用到的範例；沒有這種錨點時不讀範例。 */
-export function shapeSamples(index: DerivedIndex, analyses: ReadonlyMap<string, ExamplesAnalysis>): ShapeSampleIndex {
+const found = new WeakMap<ReadonlyMap<string, ExamplesAnalysis>, Promise<ReadonlyMap<string, readonly Sample[]>>>()
+
+/** 整份索引的 `shape` 錨點用到的範例；沒有這種錨點時不讀範例。範例的檢查每份例子表的結果（一份索引一份，`coverage.ts`）算一次。 */
+export async function shapeSamples(index: DerivedIndex, analyses: ReadonlyMap<string, ExamplesAnalysis>): Promise<ShapeSampleIndex> {
 	const world = indexWorld(index)
 	const wanted = new Set<string>()
 	for (const resource of index.resources) if (resource.kind === 'rule' && isUuidV7(resource.id)) for (const anchor of anchorsOf(resource.data)) if (isNounAnchor(anchor)) wanted.add(anchor.nounId)
-	const samples = wanted.size === 0 ? new Map<string, readonly Sample[]>() : samplesByNoun(index, analyses, wanted)
+	let pending = found.get(analyses)
+	if (!pending) {
+		pending = wanted.size === 0 ? Promise.resolve(new Map()) : samplesByNoun(index, analyses, wanted)
+		found.set(analyses, pending)
+		pending.catch(() => found.delete(analyses))
+	}
+	const samples = await pending
 	return rule => anchorsOf(rule.data).flatMap((anchor, position): readonly ShapeSamples[] => {
 		const noun = isNounAnchor(anchor) ? world.noun(anchor.nounId) : undefined
 		if (!isNounAnchor(anchor) || !noun || noun.deleted) return []
@@ -101,12 +129,12 @@ export function shapeSamples(index: DerivedIndex, analyses: ReadonlyMap<string, 
 		// 指到不存在的欄位：不是依據（validate 的 `anchor.field_missing`）。
 		if (paths.includes(undefined)) return []
 		const all = samples.get(anchor.nounId) ?? []
-		const using = all.filter(sample => paths.some(path => uses(sample.value, path!, sample.by)))
+		const using = all.filter(sample => paths.some(path => uses(sample.value, path!)))
 		const rows = new Map(using.flatMap(sample => sample.row ? [[`${sample.row.scenarioId}\u0000${sample.row.row}`, sample.row] as const] : []))
 		return [{
 			anchor,
 			index: position,
-			fields: paths.map(path => ({ name: path!.map(field => field.key).join('.'), used: using.some(sample => uses(sample.value, path!, sample.by)) })),
+			fields: paths.map(path => ({ name: path!.map(field => field.key).join('.'), used: using.some(sample => uses(sample.value, path!)) })),
 			fixtures: [...new Set(using.flatMap(sample => sample.fixture === undefined ? [] : [sample.fixture]))],
 			rows: [...rows.values()],
 		}]

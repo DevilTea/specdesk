@@ -161,6 +161,7 @@ export const DANGLING_LINK_CODES: ReadonlySet<string> = new Set([
 	'anchor.state_missing',
 	'anchor.predicate_missing',
 	'anchor.predicate_deleted',
+	'anchor.field_missing',
 	'decision_table.lifecycle_missing',
 	'decision_table.lifecycle_deleted',
 	'decision_table.member_missing',

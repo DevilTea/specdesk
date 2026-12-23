@@ -541,7 +541,7 @@
       "alias_duplicate": "The same temporary alias is defined more than once in the batch.",
       "alias_undefined": "The batch uses a temporary alias it does not define.",
       "too_many_refs": "This text refers to more Rules and nouns than allowed.",
-      "ref_key_unresolved": "A reference names a key that no live noun uses. Check the spelling, create the noun first, or refer to it by internal ID.",
+      "ref_key_unresolved": "A reference names a key that no live noun uses, or a field its noun does not have. Check the spelling, create it first, or refer to it by internal ID.",
       "ref_key_ambiguous": "A reference names a key that more than one live noun uses, so it is unclear which one is meant. Refer by internal ID, or rename the duplicates.",
       "lifecycle_ref_unresolved": "A reference into a Lifecycle is written as a key that the Lifecycle does not have after this write. Check the key, or refer to the element by its ID.",
       "lifecycle_ref_ambiguous": "A guard names an event key that condition anchors of this Rule use on more than one Lifecycle, so it is unclear which one is meant. Refer to the event by its ID.",
@@ -571,8 +571,8 @@
       "too_many_targets": "A relation names more targets than allowed.",
       "too_many_events": "A Scenario's event path has more events than allowed.",
       "too_many_anchors": "A Rule has more anchors than allowed.",
-      "anchor_kind_target": "This kind of anchor cannot target that: on a Lifecycle, condition, data and permission anchors target an event and invariant anchors an event or a state; an anchor on an operation must be a condition, permission, effect or invariant anchor.",
-      "duplicate_anchor": "The same anchor is listed twice on this Rule.",
+      "anchor_kind_target": "This kind of anchor cannot target that: on a Lifecycle, condition, data and permission anchors target an event and invariant anchors an event or a state; an anchor on an operation must be a condition, permission, effect or invariant anchor; an anchor on a noun must be a shape anchor.",
+      "duplicate_anchor": "The same anchor is listed twice on this Rule. Write one anchor per noun, with every field it is about.",
       "decision_table_too_large": "The decision table has more columns, outputs, guards, rules or infeasible combinations than allowed; split the table.",
       "decision_table_invalid": "The decision table is not valid: check its columns, outputs, rules, cells, hit policy and guards.",
       "decision_table_ref_unresolved": "A name or value in the decision table does not match a column, output, definition, enum value or Lifecycle element. Check the spelling, or write its ID.",
@@ -2564,6 +2564,7 @@
         "why": "Why: {why}",
         "incoming": "Entered by {events}",
         "outgoing": "then {events}",
+        "fields": "about {fields}",
         "event": "“{event}”"
       },
       "problems": {

@@ -166,9 +166,10 @@ const events = (list: readonly ReadingEventView[]) => list.map(event => t('spec.
         :data-spec-rule-example-at="fragment.at"
       >
         <span class="text-xs text-muted">
-          <bdi>{{ fragment.lifecycleTitle || fragment.lifecycleId }}</bdi>{{ t('spec.reading.example.colon') }}
+          <bdi>{{ fragment.at === 'fields' ? fragment.nounTitle || fragment.nounId : fragment.lifecycleTitle || fragment.lifecycleId }}</bdi>{{ t('spec.reading.example.colon') }}
         </span>
-        <template v-if="fragment.at === 'event'">
+        <span v-if="fragment.at === 'fields' && fragment.fields.length">{{ t('spec.reading.example.fields', { fields: fragment.fields.join(t('spec.reading.example.listSeparator')) }) }}</span>
+        <template v-else-if="fragment.at === 'event'">
           <span
             v-if="!fragment.transitions.length"
             class="text-muted"

@@ -7,6 +7,7 @@ import { clearFocusedCache, validateResources } from '../src/platform/derived-in
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext } from '../src/platform/handoff/context'
+import { DANGLING_LINK_CODES } from '../src/platform/handoff/readiness'
 import { computeImpact } from '../src/platform/impact/impact'
 import { validateAnchorsField } from '../src/platform/semantic/anchors'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
@@ -14,11 +15,13 @@ import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/c
 import { featurePage } from '../src/platform/semantic/feature-page'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
-import { indexSemanticSource } from '../src/platform/semantic/index-contributors'
+import { ruleReadingExample } from '../src/platform/semantic/rule-reading'
+import { indexSemanticSource, indexWorld } from '../src/platform/semantic/index-contributors'
 import { traceabilityView } from '../src/platform/semantic/traceability-view'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, refusalOf, stored, validate, write } from './support/expressions'
+import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
 
 // 驗收依據（補格式組 1c-3b 的錨點 `shape`，docs/plan/phase-1.md；設計 docs/rfc/research/logic-extension.md §2.4；D264、D472、D508 (1)）：
@@ -43,7 +46,7 @@ const text = { type: 'text' }
 
 /** 決策表的檔案：每一筆不可能的組合有理由，例子裡有一串步驟（清單裡的清單，只有宣告）。 */
 const NOUNS: readonly SemanticOperation[] = [
-	noun('tmp:meta', 'fileMeta', { type: 'record', fields: [{ key: 'author', type: { ...text, optional: true } }, { key: 'version', type: { type: 'integer' } }] }),
+	noun('tmp:meta', 'fileMeta', { type: 'record', fields: [{ key: 'author', type: { ...text, optional: true } }, { key: 'version', type: { type: 'integer', min: '0', max: '99' } }] }),
 	noun('tmp:file', 'tableFile', { type: 'record', fields: [
 		{ key: 'title', type: text },
 		{ key: 'meta', type: { noun: 'fileMeta' } },
@@ -69,7 +72,7 @@ const fixture = ({ engine, ids }: Workspace, value: unknown, alias = 'tmp:file')
 const codes = async ({ engine, ids }: Workspace, alias = 'tmp:r') => (await validate(engine)).filter(item => item.node === ids[alias]).map(item => [item.level, item.code, item.path])
 const coverage = async (space: Workspace) => computeCoverage(await indexOf(space.engine))
 const evidence = async (space: Workspace, alias = 'tmp:r') => (await coverage(space)).rows.find(row => row.nodeId === space.ids[alias])!.evidence.filter(item => item.kind === 'shape')
-const scenario = (inputs: readonly unknown[], rows: readonly object[], expects: readonly unknown[] = []): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '檔案', given: ['有檔案'], when: ['讀'], then: ['讀得到'], demonstrates: ['tmp:other'], examples: { inputs, expects, rows: rows.map(({ copy, ...values }: { copy?: unknown }) => ({ source: 'requirement', values, expect: copy === undefined ? {} : { copy } })) } } as unknown as JsonObject })
+const scenario = (inputs: readonly unknown[], rows: readonly object[], expects: readonly unknown[] = []): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '檔案', given: ['有檔案'], when: ['讀'], then: ['讀得到'], demonstrates: ['tmp:other'], examples: { inputs, expects, rows: rows.map(row => ({ source: 'requirement', ...Object.fromEntries(['values', 'expect'].map(side => [side, Object.fromEntries(Object.entries(row).filter(([name]) => (name === 'copy' || name.startsWith('after.')) === (side === 'expect')))])) })) } } as unknown as JsonObject })
 
 describe('the format (1; D472)', () => {
 	const id = (n: number) => `01a2b3c4-0000-7000-8000-0000000000${String(n).padStart(2, '0')}`
@@ -195,6 +198,55 @@ describe('the evidence (3; D264, D508)', () => {
 		expect((await evidence(byFixture))[0]).toMatchObject({ claim: expect.stringContaining('1 example data, 1 row(s)') })
 	})
 
+	it('checks the value of every cell itself: a column that cannot be used, a value out of range, a repeated identity', async () => {
+		const meta = rule('tmp:m', { anchors: [shape(['author', 'version'], 'fileMeta')] })
+		const level = async (inputs: readonly unknown[], row: object, expects: readonly unknown[]) => {
+			const space = await workspace([rule('tmp:r', { anchors: [shape(['infeasible.why'])] }), meta, rule('tmp:other', { expression: { formulas: { copy: { type: { noun: 'fileMeta' }, expression: { noun: 'fileMeta' } } } } }), scenario(inputs, [row], expects)])
+			return [...await evidence(space), ...await evidence(space, 'tmp:m')].map(item => item.level)
+		}
+		// `when` 指到兩個操作：`after` 欄不能用，例子表不檢查那一欄的值。
+		const operation = (key: string): SemanticOperation => ({ op: 'create', kind: 'operation', alias: `tmp:${key}`, data: { key, title: key, outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success', changes: ['fileMeta'] }] } } as unknown as SemanticOperation)
+		const sample = scenario(['fileMeta'], [{ 'fileMeta': { version: '1' }, 'after.fileMeta': { version: 'abc', author: 'a' } }], [{ after: 'fileMeta' }])
+		const both = { ...sample, data: { ...(sample as { data: JsonObject }).data, demonstrates: ['tmp:m'], when: ['先 {{ref:rename}} 再 {{ref:archive}}'] } } as unknown as SemanticOperation
+		const unusable = await workspace([meta, operation('rename'), operation('archive'), both])
+		const found = await codes(unusable, 'tmp:s')
+		expect(found).toContainEqual(['error', 'example.operation_multiple', '/when'])
+		expect(found.filter(item => item[2]!.startsWith('/examples/rows/'))).toEqual([])
+		expect((await evidence(unusable, 'tmp:m')).map(item => item.level)).toEqual(['structure'])
+		// 預期值超出宣告的範圍：例子表不報，仍然不是合型別的範例。
+		expect(await level(['fileMeta'], { fileMeta: { version: '1' }, copy: { version: '100', author: 'a' } }, ['copy'])).toEqual(['structure', 'structure'])
+		expect(await level(['fileMeta'], { fileMeta: { version: '1' }, copy: { version: '99', author: 'a' } }, ['copy'])).toEqual(['structure', 'examples'])
+		// 同一個識別值兩筆。
+		const twice = { ...FILE, infeasible: [FILE.infeasible[0], FILE.infeasible[0]] }
+		const space = await workspace([rule('tmp:r', { anchors: [shape(['infeasible.why'])] })])
+		await fixture(space, twice)
+		expect((await evidence(space)).map(item => item.level)).toEqual(['structure'])
+		expect(await level(['tableFile'], { tableFile: twice }, [])).toEqual(['structure', 'structure'])
+	})
+
+	it('does not count a cell whose ref names nothing in the row', async () => {
+		const people = noun('tmp:people', 'people', { type: 'list', identity: 'id', maxItems: 3, fields: [{ key: 'id', type: text }] })
+		const order = noun('tmp:order', 'order', { type: 'list', maxItems: 3, fields: [{ key: 'owner', type: { type: 'ref', list: 'tmp:people' } }] })
+		const levels = async (owner: string) => {
+			const space = await workspace([people, order, rule('tmp:other', {}), rule('tmp:r', { anchors: [shape(['owner'], 'order')] }), scenario(['people', 'order'], [{ people: [{ id: 'a' }], order: [{ owner }] }])])
+			return (await evidence(space)).map(item => item.level)
+		}
+		expect(await levels('a')).toEqual(['examples'])
+		expect(await levels('b')).toEqual(['structure'])
+	})
+
+	it('does not count a field given while its onlyIf does not hold', async () => {
+		const discount = noun('tmp:discount', 'discount', { type: 'record', fields: [
+			{ key: 'kind', type: { type: 'enum', values: [{ value: 'PERCENT' }, { value: 'AMOUNT' }] } },
+			{ key: 'percent', type: { type: 'integer', onlyIf: { kind: ['PERCENT'] } } },
+		] })
+		const space = await workspace([discount, rule('tmp:r', { anchors: [shape(['percent'], 'discount')] })])
+		await fixture(space, { kind: 'AMOUNT', percent: '5' }, 'tmp:discount')
+		expect((await evidence(space)).map(item => item.level)).toEqual(['structure'])
+		await fixture(space, { kind: 'PERCENT', percent: '5' }, 'tmp:discount')
+		expect((await evidence(space)).map(item => item.level)).toEqual(['examples'])
+	})
+
 	it('checks a list inside an item of a list, which formulas cannot read yet', async () => {
 		const space = await workspace([rule('tmp:r', { anchors: [shape(['infeasible.steps.code'])] })])
 		expect((await view(space, 'tmp:file')).noun!.declaredOnly).toEqual(['infeasible.steps'])
@@ -218,6 +270,25 @@ describe('the reports (4)', () => {
 		const page = await featurePage(index, indexSemanticSource(index), space.ids['tmp:f']!, report.rows)
 		expect(JSON.stringify(page)).toContain(space.ids['tmp:file'])
 		expect(page.rules.find(item => item.id === space.ids['tmp:r'])).toMatchObject({ covered: true })
+	})
+
+	it('reads as the noun and its fields, and a removed field is a dangling link of the handoff', async () => {
+		const space = await workspace([rule('tmp:r', { anchors: [shape(['title', 'infeasible.why'])] })])
+		const read = async () => {
+			const index = await indexOf(space.engine)
+			const source = indexSemanticSource(index)
+			return ruleReadingExample(index, indexWorld(index), source, space.ids['tmp:r']!, await stored(space.engine, 'rule', space.ids['tmp:r']!), (await view(space, 'tmp:r')).node.data as JsonObject)
+		}
+		expect(await read()).toEqual({ kind: 'anchor', fragments: [{ at: 'fields', nounId: space.ids['tmp:file'], nounTitle: 'tableFile', anchorKind: 'shape', fields: ['title', 'infeasible › why'] }] })
+		expect(DANGLING_LINK_CODES.has('anchor.field_missing')).toBe(true)
+	})
+
+	it('shows the names of a Lifecycle anchor that comes after a shape anchor', async () => {
+		const lamp = keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never)
+		const space = await workspace([{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: lamp } as unknown as SemanticOperation, rule('tmp:x', { anchors: [shape(['title']), { lifecycleId: 'tmp:lamp', event: 'turnOn', kind: 'data' }] })])
+		const index = await indexOf(space.engine)
+		const row = (await traceabilityView(index, await computeCoverage(index))).rows.find(item => item.rule.id === space.ids['tmp:x'])!
+		expect(row.lifecycle).toEqual([expect.objectContaining({ title: '燈', display: 'turnOn' })])
 	})
 
 	it('brings the noun into the handoff, and is affected when the noun or one it takes a field from changes', async () => {

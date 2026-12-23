@@ -1012,7 +1012,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		}
 		return examplesMarks.get(scenario)
 	}
-	const shapesOf = shapeSamples(index, examples.scenarios)
+	const shapesOf = await shapeSamples(index, examples.scenarios)
 	const findings: CoverageFinding[] = []
 	const rows: CoverageRow[] = []
 	const seen = new Set<string>()
