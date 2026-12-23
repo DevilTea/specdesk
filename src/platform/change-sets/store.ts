@@ -903,6 +903,7 @@ export class ChangeSetStore {
 				merge_pending_base: null,
 				merge_pending_sequence: null,
 				merge_pending_at: null,
+				merge_wait: null,
 				closed_at: now,
 				closed_by: actor.kind === 'account' ? actor.accountId : actor.kind,
 				// 算不出來時（null、沒給）留著原本的紀錄：結果不明時放棄、之後才確認落地的變更集，放棄時已經記過（D219）。

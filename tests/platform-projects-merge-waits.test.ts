@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { MergeError } from '../src/platform/change-sets/merge'
 import type { ChangeSetStore } from '../src/platform/change-sets/store'
 import type { FileNativePersistence } from '../src/persistence/file-native'
 import type { ProjectService, ProjectActor } from '../src/platform/projects/service'
@@ -10,6 +11,7 @@ import type { TokenService } from '../src/platform/projects/tokens'
 import { applySemanticBatch, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { readNodeContentById } from '../src/platform/semantic/reads'
 import { createClaimTracker, type ClaimTracker } from '../src/server/projects/claim-tracker'
+import type { MergeService } from '../src/server/projects/merge'
 import { createMergeWaits, type MergeWaits } from '../src/server/projects/merge-waits'
 import { holdClaims, type HeldClaims } from './support/claims'
 import { TEST_DATABASE_KINDS } from './support/database'
@@ -76,7 +78,18 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		const actions = async () => (await auditOf(h.projectId, changeSet.id)).map(entry => entry.action).filter(action => action.includes('merge'))
 		return { h, id: changeSet.id, seen: changeSet.seen, waits, start, view, edit, actions }
 	}
-	const makeWaits = (h: Harness): MergeWaits => createMergeWaits({ projects: async () => projects, changeSets: async () => store, changeSetService: () => h.service, merges: () => h.merges })
+	const makeWaits = (h: Harness, merges: MergeService = h.merges): MergeWaits => createMergeWaits({ projects: async () => projects, changeSets: async () => store, changeSetService: () => h.service, merges: () => merges, retryMs: [1, 1] })
+	/** 「算完後 merge」的那幾次（不算按的時候那一次）前 `times` 次先丟出 `code`。 */
+	const failing = (h: Harness, code: 'merge.fetch_failed' | 'merge.push_rejected', times: number) => {
+		const tried: string[] = []
+		const merges: MergeService = { ...h.merges, merge: async (...args) => {
+			if (args[3]?.waitId === undefined) return h.merges.merge(...args)
+			tried.push(args[3].waitId)
+			if (tried.length <= times) throw new MergeError(code, 'not this time')
+			return h.merges.merge(...args)
+		} }
+		return { merges, tried }
+	}
 	const finish = async (waits: MergeWaits) => {
 		held!.open()
 		await waits.settled()
@@ -131,6 +144,64 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		expect(mergesOf(h.remote, id)).toHaveLength(1)
 	}, GIT_HEAVY_MS)
 
+	it('is cancelled when the target changes, or when the sync before the merge finds content the server had not recorded', async () => {
+		const { h, id, waits, start, view, seen } = await setup()
+		await start()
+		await store.retarget(h.projectId, id, 'release', { kind: 'system' })
+		expect((await view()).mergeWait).toMatchObject({ state: 'changed' })
+		await finish(waits)
+		await store.retarget(h.projectId, id, 'main', { kind: 'system' })
+		expect(mergesOf(h.remote, id)).toEqual([])
+
+		// 崩潰留下、資料庫還沒記到的內容：merge 裡的同步才照 Git 改正，寫入序號那時才加一。
+		const merges = h.makeMerges({ changeSetService: () => ({ ...h.service, syncHeld: async (...args) => {
+			const synced = await h.service.syncHeld(...args)
+			const record = (await store.get(h.projectId, id))!
+			await store.recordRecovered(h.projectId, id, { expectedHead: record.headCommit, headCommit: record.headCommit, baseCommit: record.baseCommit, syncCount: record.syncCount, conflicts: [], reason: 'test' })
+			return synced
+		} }) })
+		const current = (await store.get(h.projectId, id))!
+		expect(await refusal(merges.merge(h.projectId, id, h.admin, { seen: { writeSequence: seen.writeSequence, targetGeneration: current.targetGeneration } }))).toMatchObject({ code: 'merge.changed' })
+		expect(mergesOf(h.remote, id)).toEqual([])
+	}, GIT_HEAVY_MS)
+
+	it('tries again after a failure that has nothing to do with the content, and stops when it keeps failing', async () => {
+		const { h, id, seen, view } = await setup()
+		held!.open()
+		held = holdClaims()
+		const refusing = failing(h, 'merge.push_rejected', 1)
+		const always = failing(h, 'merge.fetch_failed', 99)
+		const twice = failing(h, 'merge.fetch_failed', 2)
+		for (const [{ merges, tried }, times, code] of [[refusing, 1, 'merge.push_rejected'], [always, 3, 'merge.fetch_failed']] as const) {
+			const waits = makeWaits(h, merges)
+			await waits.start(h.projectId, id, seen, h.admin)
+			await waits.settled()
+			expect(tried).toHaveLength(times)
+			expect((await view()).mergeWait).toMatchObject({ state: 'stopped', stopped: { code } })
+		}
+		const waits = makeWaits(h, twice.merges)
+		await waits.start(h.projectId, id, seen, h.admin)
+		await finish(waits)
+		expect(twice.tried).toHaveLength(3)
+		expect((await view()).state).toBe('merged')
+	}, GIT_HEAVY_MS)
+
+	it('goes on when it is asked for again after the reason it stopped could not be recorded', async () => {
+		const { h, id, waits, start, view } = await setup('9')
+		await start()
+		const failure = vi.spyOn(store, 'stopMergeWait').mockRejectedValueOnce(new Error('database is locked'))
+		try {
+			await finish(waits)
+			expect(failure).toHaveBeenCalledTimes(1)
+			expect((await view()).mergeWait).toMatchObject({ state: 'waiting' })
+			await start()
+			await waits.settled()
+			expect((await view()).mergeWait).toMatchObject({ state: 'stopped', stopped: { code: 'merge.restrictions' } })
+			expect(mergesOf(h.remote, id)).toEqual([])
+		}
+		finally { failure.mockRestore() }
+	}, GIT_HEAVY_MS)
+
 	it('does not merge after it was cancelled, and only some people can cancel it', async () => {
 		const { h, id, waits, start, view, actions } = await setup()
 		await start()
@@ -180,6 +251,8 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		await projects.setMemberRoles(h.projectId, releaser.accountId, [], CLI)
 		await finish(waits)
 		expect((await view()).mergeWait).toMatchObject({ state: 'stopped', stopped: { code: 'auth.scope_denied' } })
+		// 按的人沒有 merge 權限了，還是收得起自己按的。
+		expect((await waits.cancel(h.projectId, id, releaser)).mergeWait).toBeNull()
 		expect(mergesOf(h.remote, id)).toEqual([])
 	}, GIT_HEAVY_MS)
 
@@ -193,7 +266,7 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		expect((await view()).mergeWait).toMatchObject({ state: 'waiting' })
 		const merges = h.makeMerges()
 		h.holder.merges = merges
-		const restarted = createMergeWaits({ projects: async () => projects, changeSets: async () => store, changeSetService: () => h.service, merges: () => merges })
+		const restarted = makeWaits(h, merges)
 		await restarted.recoverOnStartup()
 		expect((await view()).mergeWait).toMatchObject({ state: 'waiting' })
 		await finish(restarted)

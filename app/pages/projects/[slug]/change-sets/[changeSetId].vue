@@ -426,6 +426,7 @@ async function merge(): Promise<void> {
 	if (acting.pending.value) return
 	let refused: unknown
 	let unfinished = false
+	const asked = changeSetId.value
 	const done = await acting.run(async () => {
 		try {
 			return await $fetch<{ changeSet: ChangeSetView; commit: string; recovered: boolean }>(path('/merge'), { method: 'POST', body: {} })
@@ -441,6 +442,8 @@ async function merge(): Promise<void> {
 	if (unfinished) {
 		serverResult.value = undefined
 		await refreshAll()
+		// 讀的時候已經換到別的變更集。
+		if (cs.value?.id !== asked) return
 		checksPendingAt.value = snapshot.value
 		feedback.notice(t('changeSet.wait.offerTitle'), t('changeSet.wait.offer'))
 		return
@@ -452,10 +455,15 @@ async function merge(): Promise<void> {
 		await context.refresh()
 		return
 	}
-	const details = describeFetchError(refused, t('changeSet.merge.failed'))
 	serverResult.value = undefined
 	await refreshAll()
-	// merge 先同步再檢查：伺服器檢查的是同步之後的版本，也就是重新讀到的這一個，結果記在這個版本上。
+	recordRestrictions(refused)
+}
+
+/** 合併前的限制沒過時填進清單。merge 先同步再檢查：伺服器檢查的是同步之後的版本，也就是重新讀到的這一個，結果記在這個版本上。 */
+function recordRestrictions(refused: unknown): void {
+	if (refused === undefined) return
+	const details = describeFetchError(refused, t('changeSet.merge.failed'))
 	if (details.code === 'merge.restrictions') serverResult.value = { snapshot: snapshot.value, restrictions: details.diagnostics.map(item => item.code ?? '').filter(code => code.startsWith('merge.')) }
 }
 
@@ -463,8 +471,16 @@ async function merge(): Promise<void> {
 async function waitAndMerge(): Promise<void> {
 	const value = cs.value
 	if (!value) return
-	const done = await act(() => $fetch<{ changeSet: ChangeSetView; merged: { commit: string } | null }>(path('/merge-wait'), { method: 'POST', body: { writeSequence: value.writeSequence, targetGeneration: value.targetGeneration } }), t('changeSet.merge.failed'))
+	let refused: unknown
+	const done = await act(async () => {
+		try { return await $fetch<{ changeSet: ChangeSetView; merged: { commit: string } | null }>(path('/merge-wait'), { method: 'POST', body: { writeSequence: value.writeSequence, targetGeneration: value.targetGeneration } }) }
+		catch (cause) {
+			refused = cause
+			throw cause
+		}
+	}, t('changeSet.merge.failed'))
 	checksPendingAt.value = undefined
+	recordRestrictions(refused)
 	if (!done?.merged) return
 	feedback.success(t('changeSet.merge.done', { branch: isolate(done.changeSet.targetBranch) }))
 	await context.refresh()
@@ -521,7 +537,8 @@ async function copyClaim(commit: string): Promise<void> {
       @retry="refreshAll()"
     />
 
-    <template v-if="cs && !detail.error.value">
+    <!-- 重讀失敗時留著這個變更集已經讀到的內容（背景重讀失敗不能把打到一半的留言收掉），錯誤列在上面。 -->
+    <template v-if="cs && !notFound && (!detail.error.value || cs.id === changeSetId)">
       <!-- 標題列 -->
       <section
         class="space-y-2"

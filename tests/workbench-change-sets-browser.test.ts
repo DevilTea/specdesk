@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from 'playwright'
 import { createPasswordAccount, signIn, uniqueUsername, type TestAccount } from './support/accounts'
 import { createBareRepository, type BareRepository } from './support/g0'
 import { git } from './support/git'
@@ -375,6 +375,14 @@ describe('merging once the checks are done (D506)', () => {
 			})
 			await go(page, detailPath())
 			await banner(page, 'waiting').waitFor({ timeout: 15_000 })
+			// 等的時候有一次讀不到：內容留著，錯誤列在上面，之後自己恢復。
+			const down = (route: Route) => route.request().method() === 'GET' ? route.fulfill({ status: 502, json: { message: 'Bad gateway' } }) : route.fallback()
+			await page.route(`**/api/projects/${server.project.slug}/change-sets/${FAKE_ID}`, down)
+			const failed = page.getByText('Could not load this change set', { exact: false }).first()
+			await failed.waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-header]').count()).toBe(1)
+			await page.unroute(`**/api/projects/${server.project.slug}/change-sets/${FAKE_ID}`, down)
+			await failed.waitFor({ state: 'detached', timeout: 20_000 })
 			detail = detailOf({ mergeWait: wait('stopped', { code: 'merge.restrictions', at: NOW, diagnostics: [{ code: 'merge.new_contradiction', message: 'This merge brings 1 new known contradiction.', path: '/' }] }) })
 			await banner(page, 'stopped').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-change-set-merge-wait-reasons] li').allInnerTexts()).toEqual(['This merge brings 1 new known contradiction.'])

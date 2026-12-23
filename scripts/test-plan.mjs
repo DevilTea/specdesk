@@ -67,6 +67,7 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-projects-merge-crash-and-queue.test.ts',
 	'tests/platform-projects-merge-settlement.test.ts',
 	'tests/platform-projects-merge-unknown-results.test.ts',
+	'tests/platform-projects-merge-waits.test.ts',
 	'tests/platform-projects-operation-log-concurrency.test.ts',
 	'tests/platform-projects-operation-log-http.test.ts',
 	'tests/platform-projects-operation-log.test.ts',

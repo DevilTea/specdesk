@@ -12,6 +12,7 @@ import type { MergeResult, MergeService } from './merge'
  * - **按的時候**先照一般的 merge 做一次：已經算完就直接 merge；別的限制沒過、沒有權限，馬上拒絕，不等。只差主張還沒算完時才記下來開始等。
  * - **等的時候**不佔鎖、佇列和寫入閘門。記在資料庫：伺服器重啟之後接著等（{@link MergeWaits.recoverOnStartup}）。
  * - **算完後**從頭做一次 merge，權限、核准和合併前的限制都照那時的。沒有過就停下來，原因留在變更集上給 Workbench 顯示，不再自己試。
+ *   和內容無關、過一下可能就好的失敗（{@link TRANSIENT}）先隔一段時間重試幾次（{@link MERGE_WAIT_RETRY_MS}），還是不行才停：按的人可能已經離開。
  * - **內容或目標換了**就取消，要看過再按一次（owner 決定）；目標分支前進只是同步，照樣等。
  *
  * 只給登入 Workbench 的人用：token 可能在等的時候撤銷，自動化用 validate 的 `wait` 等到算完再 merge。
@@ -29,12 +30,20 @@ export type MergeWaits = Readonly<{
 	close(): void
 }>
 
+/** 暫時的失敗：連不上遠端、Git 主機這次沒有收、目標分支一直在動。 */
+const TRANSIENT: ReadonlySet<string> = new Set(['merge.fetch_failed', 'merge.push_failed', 'merge.target_moving'])
+
+/** 暫時的失敗各隔多久再試；用完就停下來（合計約 20 分鐘）。 */
+export const MERGE_WAIT_RETRY_MS: readonly number[] = [10_000, 30_000, 60_000, 180_000, 900_000]
+
 export type MergeWaitsOptions = Readonly<{
 	projects: () => Promise<ProjectService>
 	changeSets: () => Promise<ChangeSetStore>
 	changeSetService: () => ChangeSetService
 	merges: () => MergeService
 	now?: () => number
+	/** 測試用：{@link MERGE_WAIT_RETRY_MS}。 */
+	retryMs?: readonly number[]
 	diagnostics?: Pick<typeof defaultDiagnostics, 'warn'>
 }>
 
@@ -45,6 +54,17 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 	/** 正在等的，用這一次的 ID。 */
 	const running = new Map<string, Promise<void>>()
 	let closing = false
+	/** 正在隔一段時間等重試的；關閉時叫醒。 */
+	const pauses = new Set<() => void>()
+	const pause = (ms: number) => new Promise<void>((resolve) => {
+		const end = () => {
+			clearTimeout(timer)
+			pauses.delete(end)
+			resolve()
+		}
+		const timer = setTimeout(end, ms)
+		pauses.add(end)
+	})
 	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
 
 	/** 登入的人和他在這個專案的權限。 */
@@ -58,11 +78,28 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 		return { projectId: project.id, actor, permissions: membership.permissions }
 	}
 
+	/** 每次重試都從頭檢查：等的時候取消了、內容換了，下一次就不 merge。 */
+	async function mergeRetrying(projectId: string, id: string, wait: MergeWait): Promise<void> {
+		const left = [...options.retryMs ?? MERGE_WAIT_RETRY_MS]
+		for (;;) {
+			try {
+				await options.merges().merge(projectId, id, { kind: 'account', accountId: wait.accountId }, { seen: wait, waitId: wait.id })
+				return
+			}
+			catch (error) {
+				const delay = !closing && error instanceof MergeError && TRANSIENT.has(error.code) ? left.shift() : undefined
+				if (delay === undefined) throw error
+				await pause(delay)
+				if (closing) throw error
+			}
+		}
+	}
+
 	function run(projectId: string, id: string, wait: MergeWait): void {
 		if (closing || running.has(wait.id)) return
 		const work = (async () => {
 			try {
-				await options.merges().merge(projectId, id, { kind: 'account', accountId: wait.accountId }, { seen: wait, waitId: wait.id })
+				await mergeRetrying(projectId, id, wait)
 			}
 			catch (error) {
 				// 重啟之後接著等。
@@ -85,10 +122,13 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 			const who = await member(idOrSlug, actor)
 			const store = await options.changeSets()
 			const view = () => options.changeSetService().get(who.projectId, id, who.actor)
-			// 已經有人在等同一個版本：不另外等一次。
+			// 已經有人在等同一個版本：不另外等一次；它在這個行程裡沒有在跑（之前沒能記下停下來的原因、啟動時沒接上）時接著跑。
 			const before = await store.get(who.projectId, id)
 			const waiting = before && activeMergeWait(before)
-			if (waiting && waiting.writeSequence === seen.writeSequence && waiting.targetGeneration === seen.targetGeneration && who.permissions.includes('changeset.merge')) return { changeSet: await view() }
+			if (waiting && waiting.writeSequence === seen.writeSequence && waiting.targetGeneration === seen.targetGeneration && who.permissions.includes('changeset.merge')) {
+				run(who.projectId, id, waiting)
+				return { changeSet: await view() }
+			}
 			try {
 				const merged = await options.merges().merge(who.projectId, id, who.actor, { seen })
 				return { changeSet: merged.changeSet, merged }
@@ -130,6 +170,9 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 			}
 		},
 		async settled() { while (running.size > 0) await Promise.all([...running.values()]) },
-		close() { closing = true },
+		close() {
+			closing = true
+			for (const end of [...pauses]) end()
+		},
 	} satisfies MergeWaits)
 }

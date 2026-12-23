@@ -30,7 +30,11 @@ export function useWhilePending(data: () => unknown, pending: () => boolean, ref
 		schedule()
 	})
 	// `pending` 也要看：等的時候可能不用再讀了（例如矩陣載入了後面幾頁），也可能又要讀了（那一頁載入失敗）。
-	watch([data, pending], () => schedule(), { immediate: true })
+	// 算完之後又開始算，從最短的間隔重新開始。
+	watch([data, pending], ([, now], [, before]) => {
+		if (now && !before) delay = PENDING_REFRESH_MS
+		schedule()
+	}, { immediate: true })
 	onScopeDispose(() => {
 		stopped = true
 		clearTimeout(timer)

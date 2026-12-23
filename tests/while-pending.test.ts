@@ -94,6 +94,22 @@ describe('reading again while checks run in the background (D499)', () => {
 		expect(await within(PENDING_REFRESH_MS)).toBe(1)
 	})
 
+	it('starts from the shortest interval again when checks start again on the same screen', async () => {
+		const pending = shallowRef(true)
+		const refresh = vi.fn()
+		const scope = effectScope()
+		scope.run(() => useWhilePending(() => 1, () => pending.value, refresh))
+		await vi.advanceTimersByTimeAsync(600_000)
+		pending.value = false
+		await nextTick()
+		pending.value = true
+		await nextTick()
+		refresh.mockClear()
+		await vi.advanceTimersByTimeAsync(PENDING_REFRESH_MS)
+		expect(refresh).toHaveBeenCalledTimes(1)
+		scope.stop()
+	})
+
 	it('tries again after a read that failed, which changes nothing on the screen', async () => {
 		const refresh = vi.fn(async () => { throw new Error('offline') })
 		const scope = effectScope()

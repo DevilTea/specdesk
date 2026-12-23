@@ -52,7 +52,7 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/change-sets/:changeSetId/merge-wait`：`{ writeSequence, targetGeneration }`「算完後 merge」（D506，`projects/merge-waits.ts`），只接受 session。
  *   已經算完就直接 merge，回應 `{ changeSet, merged: { commit, recovered } }`；還沒算完時由伺服器等，回應 `{ changeSet, merged: null }`，之後看 `changeSet.mergeWait`。
  *   別的限制沒過時和 `merge` 相同。版本不是現在的時 409 `merge.changed`。
- * - `DELETE /api/projects/:slug/change-sets/:changeSetId/merge-wait`：取消，或收起停下來的原因。
+ * - `DELETE /api/projects/:slug/change-sets/:changeSetId/merge-wait`：取消，或收起停下來的原因。也只接受 session。
  */
 
 export type HttpChangeSetServices = Readonly<{ changeSets: () => ChangeSetService }>
