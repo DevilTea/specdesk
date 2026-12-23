@@ -244,6 +244,11 @@ describe('expressions over records (acceptance 2, 3; D498 (3), D358, D374)', () 
 
 	it('refuses a field it cannot find, at the place it was written', async () => {
 		const { engine, ids } = await workspace()
+		// 欄位裡的運算式寫錯：位置寫的是欄位的 `key`，不是編譯後的名稱。
+		const malformed = { record: { status: { op: 'div', args: [int(1), int(2)] } } }
+		const places = (list: readonly (readonly unknown[])[]) => [...new Set(list.map(item => String(item[1]).split('/').slice(6).join('/')))]
+		expect(places(await refusal(write(engine, [rule('tmp:n', { parent: ids['tmp:f']!, expression: { formulas: { x: { type: { noun: 'response' }, expression: malformed } } } } as unknown as JsonObject)])))).toEqual(['x/expression/record/status'])
+		expect(places(await refusal(write(engine, [rule('tmp:n', { parent: ids['tmp:f']!, expression: { predicates: { x: { predicate: op('eq', { noun: 'response' }, malformed) } } } } as unknown as JsonObject)])))).toEqual(['x/predicate/args/1/record/status'])
 		const refused = async (body: unknown, type: unknown = { noun: 'response' }) => (await refusalOf(write(engine, [rule('tmp:n', { parent: ids['tmp:f']!, expression: { formulas: { x: { type, expression: body } } } } as unknown as JsonObject)]))).map(item => [item.code, item.path.replace('/operations/0/data/expression/formulas/x/expression', ''), item.message.split(';')[0]!.split(' (')[0]])
 		const unresolved = 'semantic.expression_ref_unresolved'
 		expect(await refused({ record: { status: int(1), nope: int(1) } })).toEqual([[unresolved, '/record/nope', '"nope" is not a field of the record this value goes into']])
@@ -264,8 +269,24 @@ describe('expressions over records (acceptance 2, 3; D498 (3), D358, D374)', () 
 		expect(missing[0]!.message).toContain('status')
 		const wrong = await type({ record: { status: { literal: { type: 'boolean', value: true } } } })
 		expect(wrong).toHaveLength(1)
-		expect(wrong[0]!.message).not.toMatch(/n_[0-9a-f]{8}/u)
+		expect(wrong[0]!.message).not.toMatch(/x[0-9a-f]{32}/u)
 	})
+
+	it('points into a record expression with the IDs that are stored, in every finding', async () => {
+		// 除以 1 秒的期間是型別錯誤；`if` 的一支走不到。
+		const mixed = { literal: { type: 'duration', value: 'PT1S' } }
+		const inner = async (body: unknown) => {
+			const space = await workspace([rule('tmp:n', { expression: { formulas: { x: { type: { noun: 'response' }, expression: body } } } } as unknown as JsonObject)])
+			const stored = ((await readSemanticNodeById(space.engine, space.ids['tmp:n']!)).view!.node.data as unknown as { expression: JsonObject }).expression
+			const list = (await found(space, 'tmp:n')).filter(item => item.path!.includes('/record/'))
+			return { list, stored }
+		}
+		for (const [status, expected] of [[op('add', int(200), mixed), 'expression.composition_invalid'], [when(op('lt', at('status'), int(0)), int(200), int(300)), 'formula.branch_unreachable']] as const) {
+			const { list } = await inner({ record: { status } })
+			expect(list.map(item => item.code)).toContain(expected)
+			for (const item of list) expect(item.path).toMatch(/\/expression\/record\/[0-9a-f]{8}-[0-9a-f-]{27}(\/|$)/u)
+		}
+	}, 30_000)
 
 	it('two nouns that each write the same fields are different types, and the error says to share one noun (D504)', async () => {
 		const fields = [{ key: 'x', type: { type: 'integer' } }, { key: 'y', type: { type: 'text', optional: true } }]
@@ -360,6 +381,8 @@ describe('examples, example data and reports over records (acceptance 4; D312, D
 		// enum 的值寫不在列舉裡的，和純量的欄一樣是寫入拒絕。
 		expect(await refusal(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', body: { code: 'gone' } } }, expect: {} }], { inputs: ['response'], expects: [] })]))).toEqual([['semantic.examples_ref_unresolved', '/operations/6/data/examples/rows/0/values/response/body/code']])
 		expect(await at({ status: '200', body: {} })).toEqual([['example.value_invalid', `${base}/<column>`]])
+		// 同一個欄位寫兩次（`key` 比對不分大小寫），不能默默留下後面那個。
+		expect((await refusalOf(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', Status: '404' } }, expect: {} }], { inputs: ['response'], expects: [] })])))[0]).toMatchObject({ path: '/operations/6/data/examples/rows/0/values/response/Status', message: expect.stringContaining('gives the field status more than once') })
 		// 沒有值是省略那個欄位，寫 null 是寫錯（和清單的一筆相同）。
 		expect((await refusalOf(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', body: null } }, expect: {} }], { inputs: ['response'], expects: [] })])))[0]).toMatchObject({ code: 'semantic.examples_invalid', message: expect.stringContaining('leave the field out of the record') })
 		expect((await refusal(workspace([scenario([{ source: 'requirement', values: { response: { status: '200', extra: '1' } }, expect: {} }], { inputs: ['response'], expects: [] })])))[0]![1]).toBe('/operations/6/data/examples/rows/0/values/response/extra')
@@ -496,7 +519,20 @@ describe('operations over records (acceptance 5; D463, D464, D495, D498)', () =>
 		// 狀態碼不同，但第二個 `effect` 沒有 body 時整筆求不出值，有 body 時狀態碼相同：不算不一致。
 		const partly = { record: { status: when(given(at('body')), at('status'), int(599)), body: { record: { code: at('body', 'code'), retry: at('body', 'retry') } } } } as unknown as JsonValue
 		expect(await conflicts(keep, partly)).toEqual([])
+		// 分支超過 64 對時照樣比得出來（D498 (3)；和純量的 enum 相同）。
+		const steps = (count: number, value: string): unknown => Array.from({ length: count - 1 }, (_, index) => index).reduceRight<unknown>((rest, index) => when(op('eq', at('status'), int(100 + index)), { record: { status: int(200 + index), body: { record: { code: code(value) } } } }, rest), { record: { status: int(300), body: { record: { code: code(value) } } } })
+		expect(await conflicts(steps(9, 'ok'), steps(8, 'notFound'))).toEqual(['effect.conflict'])
+		expect(await conflicts(steps(9, 'ok'), steps(9, 'ok'))).toEqual([])
 	}, 60_000)
+
+	it('checks formulas that build a record out of one another within a fixed budget', async () => {
+		const fields = Array.from({ length: 3 }, (_, index) => ({ key: `f${index}`, type: { type: 'integer', min: '0', max: '9' } }))
+		const formulas = Object.fromEntries(Array.from({ length: 14 }, (_, step) => [`g${step}`, { type: { noun: 'wide' }, expression: { record: Object.fromEntries(fields.map(({ key }) => [key, step === 0 ? { noun: 'wide', follow: [key] } : { formula: `g${step - 1}`, follow: [key] }])) } }]))
+		const holds = (least: number) => ({ holds: op('gte', { formula: 'g13', follow: ['f0'] }, int(least)) })
+		const space = await workspace([noun('tmp:wide', 'wide', { type: 'record', fields }), rule('tmp:n', { expression: { formulas, properties: { always: holds(0), sometimes: holds(3) } } } as unknown as JsonObject)])
+		// 每多一層就把條件乘上欄位數時，這裡會用完記憶體。
+		expect((await found(space, 'tmp:n')).map(item => item.code)).toEqual(['property.counterexample'])
+	}, 30_000)
 
 	it('reports an effect that reads a value nothing guarantees, with the whole path', async () => {
 		const missing = async (value: unknown, premise: readonly SemanticOperation[] = []) => absences(await found(await workspace([OPERATION, ...premise, effect('tmp:a', value)]), 'tmp:a'))

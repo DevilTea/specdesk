@@ -791,6 +791,8 @@ export type ValueMapping = Readonly<{
 	scalar: (value: unknown, type: StoredScalarType, path: readonly (string | number)[]) => unknown
 	/** 找不到的欄位（照原樣留著）。 */
 	unknown?: (name: string, fields: readonly StoredField[], path: readonly (string | number)[]) => void
+	/** 同一筆前面已經寫過的欄位（例如 `key` 只差大小寫，或 `key` 和 ID 都寫）；後面的蓋過前面的。 */
+	repeated?: (field: StoredField, path: readonly (string | number)[]) => void
 }>
 
 export function mapTypedValue(value: unknown, type: StoredNounType | undefined, lists: ListLookup | undefined, mapping: ValueMapping, path: readonly (string | number)[] = []): unknown {
@@ -805,7 +807,11 @@ export function mapTypedValue(value: unknown, type: StoredNounType | undefined, 
 				out[name] = entry
 			}
 			// ref（D467）的值是對方識別欄位的值，照那個欄位的型別換。
-			else out[mapping.name(field, fields, out, at.length === 0)] = mapTypedValue(entry, fieldValueType(field.type, lists), lists, mapping, [...at, name])
+			else {
+				const target = mapping.name(field, fields, out, at.length === 0)
+				if (Object.hasOwn(out, target)) mapping.repeated?.(field, [...at, name])
+				out[target] = mapTypedValue(entry, fieldValueType(field.type, lists), lists, mapping, [...at, name])
+			}
 		}
 		return out
 	}

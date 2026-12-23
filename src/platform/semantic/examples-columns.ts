@@ -201,6 +201,7 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
 				return result.value
 			},
 			unknown: (name, fields, path) => problems.push({ at: [...path], message: `${JSON.stringify(name)} is not a field of the noun ${info!.display} (${fields.map(candidate => candidate.key).join(', ')}); write a field key or field ID (D358).` }),
+			repeated: (field, path) => problems.push({ at: [...path], message: `This value gives the field ${field.key} more than once; write it once (D358).` }),
 		})
 		return { value: converted, problems }
 	}

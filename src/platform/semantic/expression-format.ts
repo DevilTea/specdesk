@@ -667,7 +667,7 @@ export function storedPredicateReferences(value: unknown, path: string, owner: s
 /** bedrock 的只檢查形狀的入口（引用已經換成 ID 衍生的名稱）；診斷換回 Rule 裡的位置。 */
 function shape(value: unknown, kind: 'expression' | 'predicate', path: string, issues: Diagnostic[]): void {
 	const result = checkExpressionShape(value, kind)
-	for (const diagnostic of result.diagnostics) issues.push({ code: EXPRESSION_INVALID, path: diagnostic.path.reduce<string>((pointer, segment) => jsonPointer(pointer, segment), path), message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` })
+	for (const diagnostic of result.diagnostics) issues.push({ code: EXPRESSION_INVALID, path: diagnostic.path.reduce<string>((pointer, segment) => jsonPointer(pointer, compiledNamesToIds(String(segment))), path), message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` })
 }
 
 /** 寫入時的正規化（D369）：一段運算式或 Predicate 裡的數值字面值轉成正規形式。給已經通過檢查的內容用。 */

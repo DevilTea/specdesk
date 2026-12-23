@@ -13,7 +13,7 @@ import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './clai
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, proveClaim } from './expression-check'
-import { closureOf, compileDefinitions, inputsBack, type Closure, type StateVariable } from './expression-compile'
+import { closureOf, compileDefinitions, inputsBack, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import { ABSENT_FIX, ABSENT_READ, absentAt, absentText, missingOf, readsOptional, reportsAbsent, unsettledBy, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
@@ -812,7 +812,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 	const compiled = compileDefinitions(world, closure, undefined, claim !== 'property' ? { predicates: { [PROPERTY_NAME]: property.holds, [ASSUME_NAME]: assume } } : { properties: { [PROPERTY_NAME]: stored } })
 	if (!compiled.result.valid) {
 		const diagnostic = compiled.result.diagnostics[0]
-		return { closure, verdict: { status: 'incomplete', reason: `the check does not compile (${diagnostic ? `${diagnostic.code}: ${diagnostic.message}` : 'unknown'})` }, cost: 0 }
+		return { closure, verdict: { status: 'incomplete', reason: `the check does not compile (${diagnostic ? `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}` : 'unknown'})` }, cost: 0 }
 	}
 	const result = checkClaimResult(compiled.result.data, claim !== 'property' ? { kind: 'given', predicate: PROPERTY_NAME, assume: ASSUME_NAME, own: claim === 'own' } : { kind: 'property', property: PROPERTY_NAME })
 	const absent: AbsentPlace = claim === 'property' ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
@@ -960,7 +960,7 @@ function branchesOf(value: unknown, conditions: readonly unknown[] = []): readon
  * 兩個運算式的值相同（集合是互為子集合）。`if` 展開成每一對分支各自比：「不走這一對，或兩個值相同」，和直接比兩個 `if` 等價（`any` 照順序求值，沒走到的分支不求值），但證明不必
  * 在每個值上分情況，直接比時幾層 `if` 就會超過證明的上限。
  *
- * enum 的兩個字面值直接知道相不相同；其他的 enum 和集合先把兩邊放寬成名詞（或欄位）的完整值域再比：bedrock 照 D375 把值沒有交集的比較當成型別錯誤，例如 `gold` 和 `basic`，但兩個
+ * enum 的兩個字面值直接知道相不相同；其他的 enum、集合，和展開後太多對的 `record` 先把兩邊放寬成名詞（或欄位）的完整值域再比：bedrock 照 D375 把值沒有交集的比較當成型別錯誤，例如 `gold` 和 `basic`，但兩個
  * `effect` 設成不同的值正是要找的矛盾，不是寫錯的比較。`if` 的型別是兩支的聯集，所以寫成「永遠成立時是原本的運算式，否則是名詞」：值不變。
  * 不經 `followUp`：list 的 `map` 兩邊都要讀操作前那一筆的欄位。數值型別照舊直接比，算出的值超出名詞的範圍也比得到。
  */
@@ -981,7 +981,7 @@ function sameValueOf(declared: Readonly<{ type: string; optional?: boolean }>, l
 		const [first, other] = [recordChoices(left), recordChoices(right)]
 		const fields = (declared as StoredRecordType).fields
 		const sameFields = (a: unknown, b: unknown) => compared(a, b, () => allOf(fields.map(field => sameValueOf(field.type, readField(a, field.id), readField(b, field.id), readField(whole, field.id)))))
-		if (first.length * other.length > MAX_BRANCH_PAIRS) return compared(left, right, () => ({ op: 'eq', args: [left, right] }))
+		if (first.length * other.length > MAX_BRANCH_PAIRS) return compared(left, right, () => ({ op: 'eq', args: [widened(left), widened(right)] }))
 		return allOf(first.flatMap(a => other.map(b => anyOf([...a.conditions, ...b.conditions].map(notOf).concat([sameFields(a.value, b.value)])))))
 	}
 	if (type === 'set') {

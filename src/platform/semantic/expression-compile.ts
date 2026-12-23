@@ -392,6 +392,11 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	return { definition, result, locate: path => locate(world, path) }
 }
 
+/** `base` 底下的位置，ID 衍生的名稱換回 ID。 */
+function storedPointer(base: string, path: SourcePath): string {
+	return path.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), base)
+}
+
 function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 	const [section, name, ...rest] = path
 	const id = typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
@@ -404,7 +409,7 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 	if (section === 'properties') {
 		const property = world.property(id)
 		// `followUp` 的名詞、`map` 的欄位在 bedrock 的位置裡是 ID 衍生的名稱，換回 ID。
-		return property ? { kind: 'rule', id: property.rule, pointer: rest.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), property.element.path), definition: id } : undefined
+		return property ? { kind: 'rule', id: property.rule, pointer: storedPointer(property.element.path, rest), definition: id } : undefined
 	}
 	const definition = world.definition(id)
 	if (!definition) return undefined
@@ -414,7 +419,8 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 		const type = definition.element.formula.type
 		pointer = isRecord(type) && Object.hasOwn(type, 'noun') ? `${base}/type` : storedTypePath(type as StoredValueType, `${base}/type`, rest.slice(1))
 	}
-	else pointer = rest.reduce<string>((at, segment) => jsonPointer(at, segment), base)
+	// `{ record }` 的欄位在 bedrock 的位置裡是 ID 衍生的名稱，換回 ID。
+	else pointer = storedPointer(base, rest)
 	return { kind: 'rule', id: definition.rule, pointer, definition: id }
 }
 
@@ -553,7 +559,7 @@ export function effectCompositionFindings(world: ExpressionWorld, ruleId: string
 			}
 			const [section, name, head, ...rest] = diagnostic.path
 			if (section !== 'properties' || name !== EFFECT_PROPERTY_NAME || head !== 'followUp') continue
-			const pointer = rest.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), `${effect.path}/set`)
+			const pointer = storedPointer(`${effect.path}/set`, rest)
 			if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
 			findings.push({ level, code: 'expression.composition_invalid', path: pointer, message: `${diagnostic.code}: ${shownMessage(world, diagnostic.message)} (11 §7.3, 21 §4, D463${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
 		}
@@ -981,7 +987,7 @@ function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
  * 訊息裡的編譯名稱換回看得懂的寫法：`record` 的欄位（D498 (3)）是 `key`，其他是 ID。欄位對不起來、而兩邊有同名的欄位時，是兩個名詞各自寫了一樣的形狀：
  * 只看 `key` 看不出哪裡不同，所以說明要共用一個名詞（D504）。
  */
-function shownMessage(world: ExpressionWorld, message: string): string {
+export function shownMessage(world: ExpressionWorld, message: string): string {
 	const ids = new Map<string, string>()
 	let twins = false
 	const shown = compiledNamesToIds(message).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
