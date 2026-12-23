@@ -1,0 +1,135 @@
+import { diagnostics as defaultDiagnostics } from '../../logging/diagnostics'
+import { createUuidV7Generator } from '../../domain/uuid-v7'
+import { MergeError } from '../../platform/change-sets/merge'
+import { activeMergeWait, ChangeSetError, type ChangeSetStore, type MergeWait } from '../../platform/change-sets/store'
+import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
+import type { ChangeSetService, ChangeSetView } from './change-sets'
+import type { MergeResult, MergeService } from './merge'
+
+/**
+ * 「算完後 merge」（D506；23 §5、11 §6）：merge 影響到的主張還沒算完時，由伺服器等，算完就 merge，按的人可以關掉頁面。
+ *
+ * - **按的時候**先照一般的 merge 做一次：已經算完就直接 merge；別的限制沒過、沒有權限，馬上拒絕，不等。只差主張還沒算完時才記下來開始等。
+ * - **等的時候**不佔鎖、佇列和寫入閘門。記在資料庫：伺服器重啟之後接著等（{@link MergeWaits.recoverOnStartup}）。
+ * - **算完後**從頭做一次 merge，權限、核准和合併前的限制都照那時的。沒有過就停下來，原因留在變更集上給 Workbench 顯示，不再自己試。
+ * - **內容或目標換了**就取消，要看過再按一次（owner 決定）；目標分支前進只是同步，照樣等。
+ *
+ * 只給登入 Workbench 的人用：token 可能在等的時候撤銷，自動化用 validate 的 `wait` 等到算完再 merge。
+ */
+export type MergeWaits = Readonly<{
+	/** `merged` 是已經 merge 了（按的時候就算完）；沒有時是開始等了，或已經有人在等。 */
+	start(idOrSlug: string, id: string, seen: Readonly<{ writeSequence: number; targetGeneration: number }>, actor: ProjectActor): Promise<Readonly<{ changeSet: ChangeSetView; merged?: MergeResult }>>
+	/** 取消，或收起停下來的原因：按的人、建立者或有 `changeset.merge` 的人。 */
+	cancel(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
+	/** 伺服器啟動時：重啟之前還在等的接著等。 */
+	recoverOnStartup(): Promise<void>
+	/** 目前在等的都結束（測試用）。 */
+	settled(): Promise<void>
+	/** 伺服器關閉：不再接受新的，也不把關閉造成的中斷記成停下來。要在 merge 服務關閉之前呼叫；等的由它叫醒。 */
+	close(): void
+}>
+
+export type MergeWaitsOptions = Readonly<{
+	projects: () => Promise<ProjectService>
+	changeSets: () => Promise<ChangeSetStore>
+	changeSetService: () => ChangeSetService
+	merges: () => MergeService
+	now?: () => number
+	diagnostics?: Pick<typeof defaultDiagnostics, 'warn'>
+}>
+
+export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
+	const log = options.diagnostics ?? defaultDiagnostics
+	const now = options.now ?? Date.now
+	const newId = createUuidV7Generator()
+	/** 正在等的，用這一次的 ID。 */
+	const running = new Map<string, Promise<void>>()
+	let closing = false
+	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
+
+	/** 登入的人和他在這個專案的權限。 */
+	async function member(idOrSlug: string, actor: ProjectActor) {
+		const projects = await options.projects()
+		const project = await projects.findProject(idOrSlug)
+		if (!project || actor.kind !== 'account') throw notFound()
+		if (actor.via) throw new MergeError('merge.wait_needs_session', 'Only someone signed in to the Workbench can let the server merge once the checks are done (D506). With a token, wait with validate until the checks are complete, then merge.')
+		const membership = await projects.membership(project.id, actor.accountId)
+		if (!membership) throw notFound()
+		return { projectId: project.id, actor, permissions: membership.permissions }
+	}
+
+	function run(projectId: string, id: string, wait: MergeWait): void {
+		if (closing || running.has(wait.id)) return
+		const work = (async () => {
+			try {
+				await options.merges().merge(projectId, id, { kind: 'account', accountId: wait.accountId }, { seen: wait, waitId: wait.id })
+			}
+			catch (error) {
+				// 重啟之後接著等。
+				if (closing) return
+				const known = error instanceof MergeError || error instanceof ChangeSetError || error instanceof ProjectError
+				const code = known || (error instanceof Error && typeof (error as { code?: unknown }).code === 'string') ? (error as unknown as { code: string }).code : 'merge.failed'
+				if (!known) log.warn(`specdesk: merging change set ${id} once its checks were done failed: ${error instanceof Error ? error.message : String(error)}`)
+				// 還在等的主張不是停下來的原因：已經有別的限制沒過。
+				const diagnostics = error instanceof MergeError ? error.diagnostics.filter(item => item.code !== 'merge.checks_pending').map(item => ({ code: item.code ?? code, message: item.message, path: item.path })) : []
+				await (await options.changeSets()).stopMergeWait(projectId, id, wait.id, { code, diagnostics })
+			}
+		})().catch((error: unknown) => {
+			if (!closing) log.warn(`specdesk: could not record why change set ${id} was not merged: ${error instanceof Error ? error.message : String(error)}`)
+		}).finally(() => { running.delete(wait.id) })
+		running.set(wait.id, work)
+	}
+
+	return Object.freeze({
+		async start(idOrSlug, id, seen, actor) {
+			const who = await member(idOrSlug, actor)
+			const store = await options.changeSets()
+			const view = () => options.changeSetService().get(who.projectId, id, who.actor)
+			// 已經有人在等同一個版本：不另外等一次。
+			const before = await store.get(who.projectId, id)
+			const waiting = before && activeMergeWait(before)
+			if (waiting && waiting.writeSequence === seen.writeSequence && waiting.targetGeneration === seen.targetGeneration && who.permissions.includes('changeset.merge')) return { changeSet: await view() }
+			try {
+				const merged = await options.merges().merge(who.projectId, id, who.actor, { seen })
+				return { changeSet: merged.changeSet, merged }
+			}
+			catch (error) {
+				if (!(error instanceof MergeError) || error.code !== 'merge.checks_pending') throw error
+			}
+			const wait: MergeWait = {
+				id: newId(), accountId: who.actor.accountId, displayName: await store.accountDisplayName(who.actor.accountId) ?? who.actor.accountId,
+				writeSequence: seen.writeSequence, targetGeneration: seen.targetGeneration, at: now(),
+			}
+			const after = await store.startMergeWait(who.projectId, id, wait, who.actor)
+			const active = activeMergeWait(after)
+			if (!active || after.writeSequence !== seen.writeSequence || after.targetGeneration !== seen.targetGeneration)
+				throw new MergeError('merge.changed', 'The content or the target of the change set has changed since the version this merge was asked for, so nothing was merged (D506). Look at the current version and merge again.')
+			run(who.projectId, id, active)
+			return { changeSet: await view() }
+		},
+		async cancel(idOrSlug, id, actor) {
+			const who = await member(idOrSlug, actor)
+			// 和 merge 用同一把鎖：回應之後不會再 merge；已經在 merge 的等它做完，照結果回應（關閉了就說關閉了）。
+			await options.changeSetService().withChangeSetLock(who.projectId, id, async () => {
+				const store = await options.changeSets()
+				const record = await store.get(who.projectId, id)
+				if (!record) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
+				if (![record.createdBy.accountId, record.mergeWait?.accountId].includes(who.actor.accountId) && !who.permissions.includes('changeset.merge'))
+					throw new ProjectError('auth.scope_denied', 'Only the person who asked for it, the creator of the change set or someone with `changeset.merge` cancels a merge that waits for the checks (D506).', { requiredKeys: ['changeset.merge'] })
+				await store.clearMergeWait(who.projectId, id, who.actor)
+			})
+			return options.changeSetService().get(who.projectId, id, who.actor)
+		},
+		async recoverOnStartup() {
+			const store = await options.changeSets()
+			for (const projectId of await store.projectsWithOpenChangeSets()) {
+				for (const record of await store.list(projectId, ['open'])) {
+					const wait = activeMergeWait(record)
+					if (wait) run(projectId, record.id, wait)
+				}
+			}
+		},
+		async settled() { while (running.size > 0) await Promise.all([...running.values()]) },
+		close() { closing = true },
+	} satisfies MergeWaits)
+}

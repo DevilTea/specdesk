@@ -68,7 +68,8 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  * 分支、寫入序號；`recovered` 是崩潰或 push 結果不明之後照遠端 Git 補記的，D183）、`change_set.merge_refused`（「退回」，
  * D206：合併前的限制擋下或 push 被遠端拒絕，`details.reason` 和診斷碼）、`change_set.merge_unconfirmed`（push 的結果不明，
  * 帶失敗的分類）、`change_set.merge_pending_cleared`（之後確定那次 push 沒有進到目標分支）、`change_set.merge_claim_unverified`
- * （目標分支上自稱是這個變更集的 merge、簽章驗不過，不採用）、`change_set.merge_claim_dismissed`（人確認不是這個變更集的 merge 而解除，D218）。
+ * （目標分支上自稱是這個變更集的 merge、簽章驗不過，不採用）、`change_set.merge_claim_dismissed`（人確認不是這個變更集的 merge 而解除，D218）、
+ * `change_set.merge_wait_started`、`change_set.merge_wait_cancelled`、`change_set.merge_wait_stopped`（「算完後 merge」開始等、有人取消、沒有 merge 就停下來，D506）。
  *
  * P0-14 記下的事件（專案層級，見 `src/server/projects/branch-merges.ts`）：`branch_merge.merged`（分支合併的 merge commit、來源和
  * 目的、來源 commit；`recovered` 是崩潰或結果不明之後照遠端 Git 補記的，〔推得：D183〕）、`branch_merge.refused`（「退回」，D206：
@@ -167,6 +168,9 @@ export type AuditAction
 		| 'change_set.merge_pending_cleared'
 		| 'change_set.merge_claim_unverified'
 		| 'change_set.merge_claim_dismissed'
+		| 'change_set.merge_wait_started'
+		| 'change_set.merge_wait_cancelled'
+		| 'change_set.merge_wait_stopped'
 		| 'branch_merge.merged'
 		| 'branch_merge.refused'
 		| 'branch_merge.unconfirmed'

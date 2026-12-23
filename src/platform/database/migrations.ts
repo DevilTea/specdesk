@@ -695,4 +695,13 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 23,
+		name: 'change-set-merge-wait',
+		// 「算完後 merge」（D506；23 §5）：`change_sets` 加一欄 `merge_wait`，記誰按的、按的時候的版本，和停下來的原因（JSON，欄位的意思見
+		// `schema.ts`）。沒有人按過時是 null。只加一個可以是 null 的欄位，既有的資料不用轉換。
+		up: async (db) => {
+			await db.schema.alterTable('change_sets').addColumn('merge_wait', 'text').execute()
+		},
+	},
 ])

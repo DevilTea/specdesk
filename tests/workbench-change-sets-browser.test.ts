@@ -324,6 +324,74 @@ describe('unusual change set states (D183, D216, D218, D219)', () => {
 	}, 90_000)
 })
 
+describe('merging once the checks are done (D506)', () => {
+	const wait = (state: string, stopped: unknown = null) => ({ state, by: { accountId: server.account.id, displayName: 'Owner' }, since: NOW, stopped })
+	const banner = (page: Page, state: string) => page.locator(`[data-change-set-merge-wait="${state}"]`)
+
+	it('turns the button into “Merge when checked” when only checks are missing, sends the version shown, and shows the merge when it happens', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let detail = detailOf({ mergeWait: null })
+			await fakeChangeSet(page, () => detail)
+			await page.route(`**/change-sets/${FAKE_ID}/merge`, route => route.fulfill({ status: 409, json: { status: 'blocked', code: 'merge.checks_pending', message: 'Claims are still being checked.', diagnostics: [], checksPending: { remaining: 2 } } }))
+			const bodies: unknown[] = []
+			await page.route(`**/change-sets/${FAKE_ID}/merge-wait`, async (route) => {
+				bodies.push(route.request().postDataJSON())
+				detail = detailOf({ mergeWait: wait('waiting') })
+				await route.fulfill({ json: { changeSet: detail, merged: null } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-change-set-merge=""]').click()
+			await page.locator('[data-confirm-submit]').click()
+			const button = page.locator('[data-change-set-merge="wait"]')
+			await button.waitFor({ timeout: 10_000 })
+			expect(await button.innerText()).toContain('Merge when checked')
+			expect(bodies).toEqual([])
+			await button.click()
+			await page.locator('[data-confirm-submit]').click()
+			await banner(page, 'waiting').waitFor({ timeout: 10_000 })
+			expect(await banner(page, 'waiting').innerText()).toContain('Owner')
+			expect(bodies).toEqual([{ writeSequence: 3, targetGeneration: 0 }])
+			// 等的時候不能再按；伺服器 merge 之後頁面自己更新。
+			expect(await page.locator('[data-change-set-merge]').count()).toBe(0)
+			detail = detailOf({ state: 'merged', mergeWait: null, mergedCommit: 'c'.repeat(40), closedAt: NOW })
+			await page.locator('[data-change-set-merged]').first().waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-merge-wait]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('says why it did not merge, says when a change cancelled it, and lets it be cancelled', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let detail = detailOf({ mergeWait: wait('waiting') })
+			await fakeChangeSet(page, () => detail)
+			let cancelled = 0
+			await page.route(`**/change-sets/${FAKE_ID}/merge-wait`, async (route) => {
+				expect(route.request().method()).toBe('DELETE')
+				cancelled++
+				detail = detailOf({ mergeWait: null })
+				await route.fulfill({ json: { changeSet: detail } })
+			})
+			await go(page, detailPath())
+			await banner(page, 'waiting').waitFor({ timeout: 15_000 })
+			detail = detailOf({ mergeWait: wait('stopped', { code: 'merge.restrictions', at: NOW, diagnostics: [{ code: 'merge.new_contradiction', message: 'This merge brings 1 new known contradiction.', path: '/' }] }) })
+			await banner(page, 'stopped').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-merge-wait-reasons] li').allInnerTexts()).toEqual(['This merge brings 1 new known contradiction.'])
+			// 停下來之後可以重新按。
+			await page.locator('[data-change-set-merge=""]').waitFor()
+			await page.locator('[data-change-set-merge-wait-cancel]').click()
+			await banner(page, 'stopped').waitFor({ state: 'detached' })
+			expect(cancelled).toBe(1)
+			detail = detailOf({ mergeWait: wait('changed') })
+			await go(page, detailPath())
+			await banner(page, 'changed').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-merge-wait-reasons]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
 describe('conflicts, early hints and merge change sets (23 §4, §5.1)', () => {
 	it('shows the versions of the conflict being looked at, never a slower earlier one, and takes the target version after a confirmation', async () => {
 		const { context, page } = await signedIn(server.account)

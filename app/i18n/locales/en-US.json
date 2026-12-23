@@ -438,6 +438,8 @@
       "new_contradiction": "The merge brings known contradictions the target branch does not have. Fix them, or have someone who may finalize waive each one in a Review thread on its node.",
       "checks_pending": "Claims this merge affects are still being checked in the background, so whether it brings a new contradiction is not known yet and nothing was merged. Merge again when they are done.",
       "checks_unavailable": "Some claims this merge affects have no result because their check stopped midway, so nothing was merged. Merging started them again: merge once more in a moment. If they still have no result, simplify or remove the ones listed in the details.",
+      "changed": "The content or the target of the change set changed after the version you saw, so nothing was merged. Look at the current content and merge again.",
+      "wait_needs_session": "Only someone signed in to the Workbench can use “Merge when checked”. With a token, wait with validate until the checks are done, then merge.",
       "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service key or token to push to the target branch, including past its protection, then merge again.",
       "target_moving": "The target branch kept moving while the merge was pushed, so nothing was merged. Try again.",
       "push_failed": "Pushing the merge failed, so nothing was merged. Try again.",
@@ -1610,6 +1612,23 @@
       "failed": "Could not merge the change set.",
       "confirmMergeChangeSet": "The change set is merged into {branch} as a merge commit with two parents: {branch} and {source}. The change set then closes."
     },
+    "wait": {
+      "button": "Merge when checked",
+      "offerTitle": "Some checks are not done, so nothing was merged yet",
+      "offer": "Some checks are still running. “Merge when checked” lets the server wait; you can leave this page.",
+      "confirmTitle": "Merge into {branch} once the checks are done?",
+      "confirmDescription": "The server waits for the checks, then looks at the permissions, approvals and restrictions again and merges if they all pass. You can close this page. If the content or the target changes while it waits, it is cancelled and you have to ask again.",
+      "waitingTitle": "Merging once the checks are done",
+      "waiting": "{name} asked for this at {date}. It merges into {branch} when the checks are done and every restriction passes. Changing the content or the target cancels it.",
+      "changedTitle": "“Merge when checked” was cancelled",
+      "changed": "The content or the target changed after {name} asked for it at {date}. Look at the current content and merge again.",
+      "stoppedTitle": "The checks are done, but nothing was merged",
+      "stopped": "{name} asked to merge once the checks were done at {date}. Resolve the items below, then merge again.",
+      "notAllowed": "{name} can no longer merge change sets in this project.",
+      "cancel": "Cancel",
+      "dismiss": "Got it",
+      "cancelFailed": "Could not cancel “Merge when checked”."
+    },
     "abandon": {
       "button": "Abandon",
       "confirmTitle": "Abandon this change set?",
@@ -2307,6 +2326,7 @@
     "status": {
       "title": "Where it stands",
       "pending": "The last merge result is still unknown; see the notice above.",
+      "waiting": "Merges once the checks are done.",
       "loading": "Checking what is still missing…",
       "ready": "Ready to merge.",
       "readyAtMerge": "Everything this page can check is met; the rest is checked at merge.",

@@ -12,7 +12,7 @@ import { CHAPTERS_RESOURCE_KIND } from '../../platform/semantic/chapters'
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
-import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
+import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData, type MergeWaitStop } from '../../platform/change-sets/store'
 import type { HandoffSource } from '../../platform/handoff/pinned'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
@@ -220,6 +220,11 @@ export type ChangeSetView = Readonly<{
 	mergedCommit: string | null
 	/** 目標分支上自稱是這個變更集的 merge、卻不是服務推的 commit（不採用，由人判斷；P0-13）。 */
 	mergeClaimCommit: string | null
+	/**
+	 * 「算完後 merge」（D506）：誰按的。`waiting` 是伺服器還在等檢查算完；`changed` 是等的時候內容或目標換了，已經取消，要重新按；`stopped` 是沒有 merge 就停下來，
+	 * `stopped` 欄位是原因。沒有人按過、已經取消或關閉時是 null。
+	 */
+	mergeWait: Readonly<{ state: 'waiting' | 'changed' | 'stopped'; by: Readonly<{ accountId: string; displayName: string }>; since: string; stopped: Readonly<{ code: string; diagnostics: MergeWaitStop['diagnostics']; at: string }> | null }> | null
 	/** 一般的變更集，或分支合併的合併變更集（P0-14、23 §5.1）。 */
 	kind: ChangeSetKind
 	/** 合併變更集的來源分支和固定的來源 commit（23 §5.1〔推得：D182〕）；一般的變更集是 null。 */
@@ -634,6 +639,15 @@ function normalizeTarget(raw: unknown): string {
 	return name
 }
 
+function mergeWaitView(record: ChangeSetRecord): ChangeSetView['mergeWait'] {
+	const wait = record.state === 'open' ? record.mergeWait : null
+	if (wait === null) return null
+	const current = wait.writeSequence === record.writeSequence && wait.targetGeneration === record.targetGeneration
+	// 停下來的原因是舊內容的：內容換了之後照樣只說換了，要重新按。
+	const stopped = current && wait.stopped ? { code: wait.stopped.code, diagnostics: wait.stopped.diagnostics, at: iso(wait.stopped.at)! } : null
+	return { state: !current ? 'changed' : stopped ? 'stopped' : 'waiting', by: { accountId: wait.accountId, displayName: wait.displayName }, since: iso(wait.at)!, stopped }
+}
+
 /** 變更集在介面上的樣子（P0-13 的 merge 回應也用）。 */
 export function changeSetView(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): ChangeSetView {
 	return Object.freeze({
@@ -655,6 +669,7 @@ export function changeSetView(record: ChangeSetRecord, conflicts: readonly Chang
 		mergePending: record.mergePending === null ? null : { commit: record.mergePending.commit, targetBranch: record.mergePending.target, since: iso(record.mergePending.at)! },
 		mergedCommit: record.mergedCommit,
 		mergeClaimCommit: record.mergeClaimCommit,
+		mergeWait: mergeWaitView(record),
 		kind: record.kind,
 		source: record.source,
 		createdAt: iso(record.createdAt)!,

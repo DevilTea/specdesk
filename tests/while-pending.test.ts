@@ -1,8 +1,8 @@
 import { effectScope, nextTick, shallowRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PENDING_REFRESH_LIMIT, PENDING_REFRESH_MS, useWhilePending } from '../app/composables/useWhilePending'
+import { PENDING_REFRESH_MAX_MS, PENDING_REFRESH_MS, useWhilePending } from '../app/composables/useWhilePending'
 
-/** 畫面上還有檢查在背景算時自己重新讀（D499），算完就停；分頁在背景、離開畫面時不讀，也不會一直讀下去。 */
+/** 畫面上還有檢查在背景算時自己重新讀（D499），一直讀到算完，越隔越久（D506）；分頁在背景、離開畫面時不讀。 */
 const page = { visibilityState: 'visible' }
 beforeEach(() => {
 	vi.useFakeTimers()
@@ -26,7 +26,7 @@ function screen(pendingFor: number) {
 	scope.run(() => useWhilePending(() => data.value, () => data.value?.pending === true, refresh, () => key.value))
 	const wait = async (times: number) => {
 		for (let turn = 0; turn < times; turn += 1) {
-			await vi.advanceTimersByTimeAsync(PENDING_REFRESH_MS)
+			await vi.advanceTimersByTimeAsync(PENDING_REFRESH_MAX_MS)
 			await nextTick()
 		}
 	}
@@ -49,8 +49,9 @@ describe('reading again while checks run in the background (D499)', () => {
 		page.visibilityState = 'hidden'
 		await wait(3)
 		expect(reads()).toBe(1)
+		// 回到這一頁，不用等拉長的間隔。
 		page.visibilityState = 'visible'
-		await wait(1)
+		await vi.advanceTimersByTimeAsync(PENDING_REFRESH_MS)
 		expect(reads()).toBe(2)
 		scope.stop()
 		await wait(3)
@@ -72,17 +73,37 @@ describe('reading again while checks run in the background (D499)', () => {
 		scope.stop()
 	})
 
-	it('gives up after a while, and starts over for another node', async () => {
-		const { refresh, wait, reads, key } = screen(10_000)
+	it('goes on for as long as it takes, ever more slowly, and starts over for another node (D506)', async () => {
+		const { refresh, reads, key } = screen(10_000)
 		refresh()
 		await nextTick()
-		await wait(PENDING_REFRESH_LIMIT + 5)
-		expect(reads()).toBe(1 + PENDING_REFRESH_LIMIT)
+		const within = async (ms: number) => {
+			const from = reads()
+			await vi.advanceTimersByTimeAsync(ms)
+			return reads() - from
+		}
+		expect(await within(PENDING_REFRESH_MS)).toBe(1)
+		const first = await within(120_000)
+		expect(first).toBeGreaterThan(8)
+		expect(first).toBeLessThan(16)
+		// 一小時之後還在讀，最久隔 30 秒。
+		await within(3_600_000)
+		expect(await within(PENDING_REFRESH_MAX_MS * 10)).toBe(10)
 		key.value = 'b'
 		await nextTick()
-		refresh()
-		await nextTick()
-		await wait(1)
-		expect(reads()).toBe(3 + PENDING_REFRESH_LIMIT)
+		expect(await within(PENDING_REFRESH_MS)).toBe(1)
+	})
+
+	it('tries again after a read that failed, which changes nothing on the screen', async () => {
+		const refresh = vi.fn(async () => { throw new Error('offline') })
+		const scope = effectScope()
+		const unhandled = vi.fn()
+		process.on('unhandledRejection', unhandled)
+		scope.run(() => useWhilePending(() => 1, () => true, refresh))
+		await vi.advanceTimersByTimeAsync(PENDING_REFRESH_MS * 4)
+		expect(refresh.mock.calls.length).toBeGreaterThan(1)
+		scope.stop()
+		process.off('unhandledRejection', unhandled)
+		expect(unhandled).not.toHaveBeenCalled()
 	})
 })
