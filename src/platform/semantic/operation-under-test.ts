@@ -3,6 +3,7 @@ import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
 import { ruleEffects, type RuleEffect } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { fragmentRefs } from './fragments'
+import { listMap, mapSet } from './list-map'
 
 /**
  * 受測的操作（建模擴充第 5 步；11 §2「受測的操作和結果」〔共識：D464、D490〕）：帶例子表的 Scenario 最多一個受測的操作，寫在 `when` 步驟的 `ref` 片段，
@@ -108,16 +109,16 @@ export function jointEffect(world: ExpressionWorld, effect: RuleEffect, others: 
 		}
 		const added: Record<string, unknown> = {}
 		for (const other of others) {
-			const map = other === effect ? undefined : other.set[noun]
-			if (!isMap(map)) continue
-			for (const [field, value] of Object.entries(map.set)) {
+			const mapped = other === effect ? undefined : mapSet(other.set[noun])
+			if (!mapped) continue
+			for (const [field, value] of Object.entries(mapped)) {
 				if (!related.has(field) || Object.hasOwn(entry.set, field) || Object.hasOwn(added, field)) continue
 				added[field] = value
 				joined.add(other)
 			}
 		}
 		if (Object.keys(added).length === 0) continue
-		set[noun] = { ...entry, set: { ...entry.set, ...added } }
+		set[noun] = listMap({ ...mapSet(entry), ...added })
 	}
 	return { effect: joined.size > 0 ? { ...effect, set } : effect, with: [...joined] }
 }

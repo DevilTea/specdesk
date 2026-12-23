@@ -23,7 +23,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466） |
  * | `list` | `fields`：`{ id, key, title?, type }` 的陣列，至少一個；`maxItems`、`identity` 選填 |
  * | `record` | 一筆資料（D498 (3)）。`fields`：和 list 相同的陣列，至少一個；欄位的型別可以是另一個 `record` 或裡面的清單 |
- * | 欄位裡的 `list` | 裡面的清單（D498 (3)、D508）：寫法和 list 名詞相同，另外可以 `optional`。識別值在那一筆的清單裡不重複；ref 指不到它。list 的每一筆裡面的清單只有宣告：公式讀不到內容 |
+ * | 欄位裡的 `list` | 裡面的清單（D498 (3)、D508）：寫法和 list 名詞相同，另外可以 `optional`。識別值在那一筆的清單裡不重複；ref 指不到它 |
  * | `ref`（只在 list 的一筆裡，包括那一筆裡的 `record`） | `list`：list 名詞的 ID；值是對方一筆的識別值（D467 (2)） |
  *
  * - **沿用另一個名詞的型別**：欄位的型別可以寫 `{ noun: <名詞 ID>, optional? }`，和公式借型別相同（D485）：是那個名詞的型別，欄位和 enum 值也是它的（ID 相同），
@@ -1036,18 +1036,6 @@ export function holdsInnerList(type: StoredFieldType | undefined): boolean {
 }
 
 /**
- * 只有宣告的清單（D508 (1)）：清單的每一筆裡面的清單，寫成欄位 `key` 的路徑（`lines.parts`）。範例資料和例子列會檢查它的值，公式在有巢狀量詞之前讀不到裡面。
- */
-export function declaredOnlyLists(type: StoredFieldType | undefined, above: readonly string[] = [], inItem = false): readonly string[] {
-	if (type?.type !== 'list' && type?.type !== 'record') return []
-	const item = inItem || type.type === 'list'
-	return type.fields.flatMap((field) => {
-		const path = [...above, field.key]
-		return [...(item && field.type.type === 'list' ? [path.join('.')] : []), ...declaredOnlyLists(field.type, path, item)]
-	})
-}
-
-/**
  * 兩個照 JSON Schema 寫的值的關係：{@link sameTypedValue} 是 `same`；只有裡面的清單的順序不同是 `unordered`，順序算不算還沒有定（D508 (2)），不能說相同，也不能說不同；其他是
  * `different`。list 名詞自己的順序照舊要相同。
  */
@@ -1079,14 +1067,50 @@ function unorderedForm(type: StoredNounType | undefined, value: unknown, lists: 
 	}
 }
 
-/** `record` 名詞裡面的清單（D508）：從名詞往裡面走的欄位 ID，最後一個是清單欄位。 */
-export type InnerListSource = Readonly<{ noun: string; follow: readonly string[] }>
-/** 逐筆讀的清單：list 名詞的 ID，或 `record` 名詞裡面的清單。 */
+/** 一筆裡面的清單：`record` 名詞裡的（`noun`，D508），或逐筆讀到的一筆裡的（`item` 是外面那一份，D487 (2)）。`follow` 是往裡面走的欄位 ID，最後一個是清單欄位。 */
+export type InnerListSource = Readonly<{ noun: string; follow: readonly string[] }> | Readonly<{ item: StoredListSource; follow: readonly string[] }>
+/** 逐筆讀的清單：list 名詞的 ID，或一筆裡面的清單。 */
 export type StoredListSource = string | InnerListSource
 
-/** 運算寫的 `list` 是哪一份清單（只看寫法，不看型別）；寫法不對時是 undefined。 */
-export function listSourceOf(value: unknown): StoredListSource | undefined {
+/**
+ * 逐筆求值時讀得到的一筆（D487 (2)）：`list` 是它所在的清單（寫法不對時沒有），`as` 是代號，`outer` 是外面的那一筆。
+ */
+export type ReachedItem = Readonly<{ list?: StoredListSource; as?: string; outer?: ReachedItem }>
+
+export function reached(list: StoredListSource | undefined, as: unknown, outer?: ReachedItem): ReachedItem {
+	return { ...(list === undefined ? {} : { list }), ...(typeof as === 'string' ? { as } : {}), ...(outer ? { outer } : {}) }
+}
+
+/** 進到逐筆的運算（`list`、`as`）的一筆裡面。 */
+export function enterItem(operator: Readonly<Record<string, unknown>>, outer?: ReachedItem): ReachedItem {
+	return reached(listSourceOf(operator.list, outer), operator.as, outer)
+}
+
+/** `{ field, of }` 讀的那一筆：沒有寫 `of` 時是最裡面的（讀得到不只一筆時形狀檢查會拒絕）；代號不存在時是 undefined。 */
+export function itemRead(value: Readonly<Record<string, unknown>>, items: ReachedItem | undefined): ReachedItem | undefined {
+	let found = items
+	while (found && value.of !== undefined && found.as !== value.of) found = found.outer
+	return found
+}
+
+/** 逐筆讀清單的運算（D466、D467）：`of`、`where`、`holds` 對每一筆求值。集合的 `count` 寫 `arg`，不算。 */
+export function readsList(value: Readonly<Record<string, unknown>>): boolean {
+	return ['sum', 'unionOver', 'intersectOver', 'forall', 'exists'].includes(String(value.op)) || (value.op === 'count' && Object.hasOwn(value, 'list'))
+}
+
+/** 清單在哪個名詞裡：list 名詞自己，或裡面有它的名詞。 */
+export function listSourceNoun(source: StoredListSource): string {
+	return typeof source === 'string' ? source : 'item' in source ? listSourceNoun(source.item) : source.noun
+}
+
+/** 運算寫的 `list` 是哪一份清單（只看寫法，不看型別）；`items` 是這個運算所在的地方讀得到的幾筆。寫法不對時是 undefined。 */
+export function listSourceOf(value: unknown, items?: ReachedItem): StoredListSource | undefined {
 	if (typeof value === 'string') return value
+	if (isItemListForm(value)) {
+		const item = itemRead(value, items)?.list
+		const follow = [value.field, ...(value.follow as readonly unknown[] | undefined) ?? []]
+		return item !== undefined && follow.every(step => typeof step === 'string') ? { item, follow: follow as readonly string[] } : undefined
+	}
 	return isInnerListForm(value) && typeof value.noun === 'string' && value.follow.every(step => typeof step === 'string') ? { noun: value.noun, follow: value.follow as readonly string[] } : undefined
 }
 
@@ -1095,14 +1119,24 @@ export function isInnerListForm(value: unknown): value is Readonly<{ noun: unkno
 	return isRecord(value) && Object.keys(value).length === 2 && Object.hasOwn(value, 'noun') && Array.isArray(value.follow)
 }
 
+/** `{ field, of, follow }` 的寫法：逐筆讀到的一筆裡面的清單（裡面的值還沒檢查）。 */
+export function isItemListForm(value: unknown): value is Readonly<Record<string, unknown>> {
+	return isRecord(value) && isFieldForm(value) && !Object.hasOwn(value, 'run')
+}
+
+/** `{ field }`，可以有 `of`、`follow`（和引用的 `run`，能不能寫由 bedrock 檢查）。 */
+export function isFieldForm(value: Readonly<Record<string, unknown>>): boolean {
+	return Object.hasOwn(value, 'field') && Object.keys(value).every(key => key === 'field' || key === 'of' || key === 'follow' || key === 'run') && (!Object.hasOwn(value, 'follow') || Array.isArray(value.follow))
+}
+
 /** 從一份清單的一筆開始讀（{@link valuePath} 的起點）。 */
 export function itemStart(source: StoredListSource, noun: (id: string) => StoredNounType | undefined): ValuePathStart {
 	if (typeof source === 'string') return { list: source }
-	const type = valuePath({ type: noun(source.noun) }, source.follow, noun).at(-1)?.field?.type
+	const type = valuePath('item' in source ? itemStart(source.item, noun) : { type: noun(source.noun) }, source.follow, noun).at(-1)?.field?.type
 	return { items: type?.type === 'list' ? type : undefined }
 }
 
-/** {@link valuePath} 的起點：一個 list 名詞的一筆、`record` 裡面的清單的一筆（`items`，D508），或一個值的型別（`record` 名詞、公式）。 */
+/** {@link valuePath} 的起點：一個 list 名詞的一筆、一筆裡面的清單的一筆（`items`，D508），或一個值的型別（`record` 名詞、公式）。 */
 export type ValuePathStart = Readonly<{ list: string }> | Readonly<{ items: StoredListType | undefined }> | Readonly<{ type: StoredNounType | undefined }>
 /** 走到的一步：這一步能寫的欄位、它們所在的 list 名詞（不在 list 的一筆裡時沒有），和寫的那一個（找不到時沒有）。 */
 export type ValuePathStep = Readonly<{ fields: readonly StoredField[]; list?: string; field?: StoredField }>

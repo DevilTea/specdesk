@@ -44,7 +44,7 @@ const rule = (alias: string, data: object): SemanticOperation => ({ op: 'create'
 const shape = (fields: readonly unknown[], nounId = 'tableFile') => ({ nounId, kind: 'shape', fields })
 const text = { type: 'text' }
 
-/** 決策表的檔案：每一筆不可能的組合有理由，例子裡有一串步驟（清單裡的清單，只有宣告）。 */
+/** 決策表的檔案：每一筆不可能的組合有理由，例子裡有一串步驟（清單裡的清單）。 */
 const NOUNS: readonly SemanticOperation[] = [
 	noun('tmp:meta', 'fileMeta', { type: 'record', fields: [{ key: 'author', type: { ...text, optional: true } }, { key: 'version', type: { type: 'integer', min: '0', max: '99' } }] }),
 	noun('tmp:file', 'tableFile', { type: 'record', fields: [
@@ -247,9 +247,8 @@ describe('the evidence (3; D264, D508)', () => {
 		expect((await evidence(space)).map(item => item.level)).toEqual(['examples'])
 	})
 
-	it('checks a list inside an item of a list, which formulas cannot read yet', async () => {
+	it('checks a list inside an item of a list', async () => {
 		const space = await workspace([rule('tmp:r', { anchors: [shape(['infeasible.steps.code'])] })])
-		expect((await view(space, 'tmp:file')).noun!.declaredOnly).toEqual(['infeasible.steps'])
 		await fixture(space, FILE)
 		expect((await evidence(space))[0]!.level).toBe('structure')
 		await fixture(space, { ...FILE, infeasible: [{ id: 'x', why: 'y', steps: [{ id: 's' }] }] })

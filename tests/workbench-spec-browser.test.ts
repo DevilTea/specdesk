@@ -1008,7 +1008,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		finally { await close(context, page) }
 	}, 120_000)
 
-	it('shows a list inside a record: its fields with their whole path, what is declared only, and the values in example rows (D508)', async () => {
+	it('shows a list inside a record: its fields with their whole path, and the values in example rows (D508)', async () => {
 		const { context, page } = await signedIn()
 		try {
 			const noun = await openNode(page, ids.luggage!, 'fees')
@@ -1017,7 +1017,6 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await texts(page, '[data-spec-noun-fields] li code:first-child')).toEqual(['bags', 'bags.weight', 'bags.tags', 'bags.tags.code'])
 			const text = (await fields.innerText()).replace(/\s+/gu, ' ')
 			expect(text).toContain('list maxItems 3')
-			expect((await noun.locator('[data-spec-noun-declared-only]').innerText()).replace(/\s+/gu, ' ')).toMatch(/^Declared only: .* bags\.tags$/u)
 
 			const rule = await openNode(page, ids.luggageRule!, 'fees')
 			await rule.getByText('行李.袋子').first().waitFor({ timeout: 15_000 })

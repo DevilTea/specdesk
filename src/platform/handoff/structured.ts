@@ -111,12 +111,11 @@ export type HandoffNoun = Readonly<{
 	title: string
 	/** `definition` 的顯示字串。 */
 	definition: string
-	/** 型別的摘要、幣別、單位、文字的樣式的說明（D497）、只有宣告的清單（D508），和它的 JSON Schema（有 `type` 時；`expression-reads.ts`）。 */
+	/** 型別的摘要、幣別、單位、文字的樣式的說明（D497），和它的 JSON Schema（有 `type` 時；`expression-reads.ts`）。 */
 	type?: string
 	currency?: string
 	unit?: string
 	patterns?: readonly PatternView[]
-	declaredOnly?: readonly string[]
 	jsonSchema?: JsonObject
 	uri: string
 	from: readonly string[]

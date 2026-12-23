@@ -7,7 +7,7 @@ import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { asciiLower, fieldValueType, isInnerListForm, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { asciiLower, enterItem, fieldValueType, isFieldForm, isInnerListForm, isItemListForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -16,7 +16,7 @@ import { asciiLower, fieldValueType, isInnerListForm, itemStart, listSourceOf, n
  * expression: {
  *   formulas?:   { <key>: { id?, title?, type: <型別的 key 檢視> | { noun: <名稱> }, expression: <運算式> } },
  *   predicates?: { <key>: { id?, title?, predicate: <Predicate> } },
- *   properties?: { <key>: { id?, title?, assume?: <Predicate>, followUp?: { <名詞的名稱>: <運算式> | { op: "map", set: { <欄位的 key>: <運算式> } } }, holds: <Predicate> } }
+ *   properties?: { <key>: { id?, title?, assume?: <Predicate>, followUp?: { <名詞的名稱>: <運算式> | { op: "map", as?, set: { <欄位的 key>: <運算式> } } }, holds: <Predicate> } }
  * }
  * ```
  *
@@ -33,6 +33,7 @@ import { asciiLower, fieldValueType, isInnerListForm, itemStart, listSourceOf, n
  *   也可以直接寫 ID。名稱解析看整批套用之後的狀態（同一批建立或改名的名詞、公式也算，不論操作的先後），和 `{{ref:<key>}}` 相同（21 §2
  *   〔推得：D250、D324、D341、D342〕）；先找同一條 Rule 這次寫的定義。找不到、同名的超過一個、或種類不對時整批拒絕，不替呼叫端挑一個。
  * - **逐筆的運算和沿 ref 讀**（D467）：`count`（寫 `list` 的那一種）、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 和 `sum` 一樣寫名詞的名稱；
+ *   也可以是外面那一筆裡面的清單 `{ field, of?, follow? }`。`as`、`of` 是代號（D487 (2)），照寫的存和讀回；欄位的 `key` 在 `of` 指的那一筆裡找，代號不存在時拒絕。
  *   `{ field, follow }` 的 `follow` 每一步寫前一步的 ref 指到的 list 名詞、或前一步的 `record` 裡的欄位 `key`（也可以寫 ID）。
  * - **`record`**（D498 (3)）：`{ noun, follow }`、`{ formula, follow }` 的 `follow` 每一步寫欄位的 `key` 或 ID。`{ record: { <key>: <運算式> } }` 自己不寫是哪一個 `record`，由它放進去的地方
  *   決定：公式宣告的型別、`effect` 和 `followUp` 改的名詞或欄位、比較的另一邊、`if` 的另一支、`coalesce` 的其他運算元，或外層 `record` 的那個欄位。看不出來時只能寫欄位的 ID。
@@ -86,11 +87,6 @@ function runOf(value: Record<string, unknown>): Record<string, unknown> {
 
 type EnumValue = Readonly<{ id: string; value: string }>
 
-/** 逐筆讀 list 的運算（D466、D467）：`list` 是 list 名詞或 `record` 名詞裡面的清單（`{ noun, follow }`，D508），`of`、`where`、`holds` 逐筆讀它的欄位。集合的 `count` 寫 `arg`，不算。 */
-function listOp(value: Readonly<Record<string, unknown>>): boolean {
-	return ['sum', 'unionOver', 'intersectOver', 'forall', 'exists'].includes(String(value.op)) || (value.op === 'count' && Object.hasOwn(value, 'list'))
-}
-
 /** 一步寫的欄位：先看 ID，再看 `key`（ASCII 小寫比對，D374）；讀取和寫入用同一個，讀到的 `key` 寫回時解析回同一個欄位。 */
 function writtenField(fields: readonly StoredField[], step: unknown): StoredField | undefined {
 	if (typeof step !== 'string') return undefined
@@ -104,9 +100,12 @@ function shownField(fields: readonly StoredField[], id: string): string {
 }
 
 /** 一個讀欄位的運算式（`{ field, follow? }`、`{ noun, follow }`、`{ formula, follow }`）從哪裡開始走、走哪幾步；不是讀欄位時是 undefined。 */
-function fieldRead(value: Readonly<Record<string, unknown>>, list: StoredListSource | undefined, lookup: TypeLookup): Readonly<{ start: ValuePathStart; steps: readonly unknown[] }> | undefined {
+function fieldRead(value: Readonly<Record<string, unknown>>, items: ReachedItem | undefined, lookup: TypeLookup): Readonly<{ start: ValuePathStart; steps: readonly unknown[] }> | undefined {
 	const follow = Array.isArray(value.follow) ? value.follow as readonly unknown[] : undefined
-	if (typeof value.field === 'string') return { start: list === undefined ? { type: undefined } : itemStart(list, lookup.noun), steps: [value.field, ...(follow ?? [])] }
+	if (typeof value.field === 'string') {
+		const list = itemRead(value, items)?.list
+		return { start: list === undefined ? { type: undefined } : itemStart(list, lookup.noun), steps: [value.field, ...(follow ?? [])] }
+	}
 	if (!follow) return undefined
 	if (typeof value.noun === 'string') return { start: { type: lookup.noun(value.noun) }, steps: follow }
 	return typeof value.formula === 'string' ? { start: { type: lookup.formula(value.formula) }, steps: follow } : undefined
@@ -162,15 +161,15 @@ type EnumLiteral = Readonly<{ path: string; value: unknown; assign: (value: stri
  * 集合（D466）：集合字面值的每一項比照 enum 字面值，另一邊是集合的值域：`union`、`intersect`、`difference`、`subset` 的另一個運算元、`contains`
  * 的元素（反過來，`contains` 的元素是 enum 字面值時，另一邊是集合的值域）、`if` 的另一支或公式宣告的集合型別。
  *
- * `{ record }`（D498 (3)）要放進哪一個 `record` 照同一個走法看，它的每個欄位要放的是那個欄位的型別。`items` 是整個運算式逐筆讀的 list（`map` 的 `set`，D361、D463）。
+ * `{ record }`（D498 (3)）要放進哪一個 `record` 照同一個走法看，它的每個欄位要放的是那個欄位的型別。`items` 是整個運算式逐筆讀的那一筆（`map` 的 `set`，D361、D463）。
  */
-function typedParts(root: unknown, kind: DefinitionKind, base: string, declared: StoredNounType | undefined, lookup: TypeLookup, items?: StoredListSource): Readonly<{ literals: readonly EnumLiteral[]; records: readonly RecordLiteral[] }> {
+function typedParts(root: unknown, kind: DefinitionKind, base: string, declared: StoredNounType | undefined, lookup: TypeLookup, items?: ReachedItem): Readonly<{ literals: readonly EnumLiteral[]; records: readonly RecordLiteral[] }> {
 	const found: EnumLiteral[] = []
 	const records: RecordLiteral[] = []
-	const staticType = (value: unknown, list: StoredListSource | undefined): Expected | undefined => {
+	const staticType = (value: unknown, items: ReachedItem | undefined): Expected | undefined => {
 		if (!isRecord(value)) return undefined
 		// 讀欄位（D467、D498 (3)）：最後一步的欄位；ref 欄位本身的值是對方識別欄位的值。
-		const read = fieldRead(value, list, lookup)
+		const read = fieldRead(value, items, lookup)
 		if (read) return expectedOf(fieldValueType(valuePath(read.start, read.steps, lookup.noun, writtenField).at(-1)?.field?.type, listsOf(lookup)), lookup)
 		if (typeof value.noun === 'string') {
 			const type = lookup.noun(value.noun)
@@ -180,22 +179,22 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		// 決策表的輸出（D468）：輸出的型別。
 		if (typeof value.output === 'string') return expectedOf(lookup.output(value.output), lookup)
 		// 集合的運算（D466）：看得出的那幾個運算元的值域合起來。
-		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) return merged(value.args.map(item => staticType(item, list)))
+		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) return merged(value.args.map(item => staticType(item, items)))
 		// `if` 的兩支取聯集（D375）：看得出的那幾支的值合起來。
-		if (value.op === 'if') return merged([staticType(value.then, list), staticType(value.else, list)])
+		if (value.op === 'if') return merged([staticType(value.then, items), staticType(value.else, items)])
 		// `coalesce`（D498 (1)）：每一個都是同一種值，和 `if` 的兩支一樣。
-		if (value.op === 'coalesce' && Array.isArray(value.args)) return othersType(value.args, -1, list)
+		if (value.op === 'coalesce' && Array.isArray(value.args)) return othersType(value.args, -1, items)
 		return undefined
 	}
 	/** 除了第 `skip` 個以外，看得出的那幾個合起來。 */
-	const othersType = (args: readonly unknown[], skip: number, list: StoredListSource | undefined): Expected | undefined => merged(args.map((item, index) => index === skip ? undefined : staticType(item, list)))
-	const node = (value: unknown, at: string, list: StoredListSource | undefined, wanted: Expected | undefined): void => {
+	const othersType = (args: readonly unknown[], skip: number, items: ReachedItem | undefined): Expected | undefined => merged(args.map((item, index) => index === skip ? undefined : staticType(item, items)))
+	const node = (value: unknown, at: string, items: ReachedItem | undefined, wanted: Expected | undefined): void => {
 		if (!isRecord(value)) return
 		if (isRecord(value.record)) {
 			const record = value.record
 			const fields = isRecordType(wanted) ? wanted.fields : undefined
 			records.push({ path: `${at}/record`, keys: Object.keys(record), rename: (names) => { value.record = Object.fromEntries(Object.entries(record).map(([key, item]) => [names.get(key) ?? key, item])) }, ...(fields ? { fields } : {}) })
-			for (const [key, item] of Object.entries(record)) node(item, jsonPointer(`${at}/record`, key), list, expectedOf(fieldValueType(fields && writtenField(fields, key)?.type, listsOf(lookup)), lookup))
+			for (const [key, item] of Object.entries(record)) node(item, jsonPointer(`${at}/record`, key), items, expectedOf(fieldValueType(fields && writtenField(fields, key)?.type, listsOf(lookup)), lookup))
 			return
 		}
 		if (isRecord(value.literal)) {
@@ -209,48 +208,48 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 			return
 		}
 		if (value.op === 'if') {
-			predicate(value.condition, `${at}/condition`, list)
-			node(value.then, `${at}/then`, list, wanted ?? staticType(value.else, list))
-			node(value.else, `${at}/else`, list, wanted ?? staticType(value.then, list))
+			predicate(value.condition, `${at}/condition`, items)
+			node(value.then, `${at}/then`, items, wanted ?? staticType(value.else, items))
+			node(value.else, `${at}/else`, items, wanted ?? staticType(value.then, items))
 			return
 		}
-		if (listOp(value)) {
-			const inner = listSourceOf(value.list)
+		if (readsList(value)) {
+			const inner = enterItem(value, items)
 			node(value.of, `${at}/of`, inner, undefined)
 			predicate(value.where, `${at}/where`, inner)
 			return
 		}
 		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) {
 			const [left, right] = value.args as unknown[]
-			node(left, `${at}/args/0`, list, wanted ?? staticType(right, list))
-			node(right, `${at}/args/1`, list, staticType(left, list) ?? wanted)
+			node(left, `${at}/args/0`, items, wanted ?? staticType(right, items))
+			node(right, `${at}/args/1`, items, staticType(left, items) ?? wanted)
 			return
 		}
 		if (value.op === 'coalesce' && Array.isArray(value.args)) {
 			const args = value.args as unknown[]
-			args.forEach((item, index) => node(item, `${at}/args/${index}`, list, wanted ?? othersType(args, index, list)))
+			args.forEach((item, index) => node(item, `${at}/args/${index}`, items, wanted ?? othersType(args, index, items)))
 			return
 		}
-		if (Object.hasOwn(value, 'arg')) node(value.arg, `${at}/arg`, list, undefined)
-		if (Array.isArray(value.args)) value.args.forEach((item, index) => node(item, `${at}/args/${index}`, list, undefined))
+		if (Object.hasOwn(value, 'arg')) node(value.arg, `${at}/arg`, items, undefined)
+		if (Array.isArray(value.args)) value.args.forEach((item, index) => node(item, `${at}/args/${index}`, items, undefined))
 	}
-	const predicate = (value: unknown, at: string, list: StoredListSource | undefined): void => {
-		if (isRecord(value) && listOp(value)) {
-			predicate(value.holds, `${at}/holds`, listSourceOf(value.list))
+	const predicate = (value: unknown, at: string, items: ReachedItem | undefined): void => {
+		if (isRecord(value) && readsList(value)) {
+			predicate(value.holds, `${at}/holds`, enterItem(value, items))
 			return
 		}
 		if (!isRecord(value) || !Array.isArray(value.args)) return
 		const args = value.args
-		if (value.op === 'all' || value.op === 'any' || value.op === 'not') args.forEach((item, index) => predicate(item, `${at}/args/${index}`, list))
+		if (value.op === 'all' || value.op === 'any' || value.op === 'not') args.forEach((item, index) => predicate(item, `${at}/args/${index}`, items))
 		else if (value.op === 'in') {
 			const options = Array.isArray(args[1]) ? args[1] : []
-			const left = staticType(args[0], list)
-			node(args[0], `${at}/args/0`, list, left ? undefined : options.map(option => staticType(option, list)).find(Boolean))
-			options.forEach((option, index) => node(option, `${at}/args/1/${index}`, list, left))
+			const left = staticType(args[0], items)
+			node(args[0], `${at}/args/0`, items, left ? undefined : options.map(option => staticType(option, items)).find(Boolean))
+			options.forEach((option, index) => node(option, `${at}/args/1/${index}`, items, left))
 		}
 		else {
-			node(args[0], `${at}/args/0`, list, staticType(args[1], list))
-			node(args[1], `${at}/args/1`, list, staticType(args[0], list))
+			node(args[0], `${at}/args/0`, items, staticType(args[1], items))
+			node(args[1], `${at}/args/1`, items, staticType(args[0], items))
 		}
 	}
 	if (kind === 'formula') node(root, base, items, expectedOf(declared, lookup))
@@ -328,19 +327,19 @@ type ResolveName = (kinds: readonly string[], name: string, at: string, what: st
  */
 function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveName, issues: Diagnostic[]) {
 	/** 訊息裡逐筆讀的清單的寫法。 */
-	const listText = (list: StoredListSource | undefined): string => list === undefined ? '(unknown)' : typeof list === 'string' ? list : listSourceText(world, list)
-	/** 運算的 `list`：名詞的名稱，或 `record` 名詞裡面的清單（`{ noun, follow }`，D508）；`source` 是解析得到的那一份。 */
-	const listOf = (value: unknown, at: string): Readonly<{ list: unknown; source?: StoredListSource }> => {
+	const listText = (list: StoredListSource | undefined): string => list === undefined ? '(unknown)' : listSourceText(world, list)
+	/** 運算的 `list`：名詞的名稱、`record` 名詞裡面的清單（`{ noun, follow }`，D508），或外面那一筆裡面的清單（`{ field, of }`，D487 (2)）；`source` 是解析得到的那一份。 */
+	const listOf = (value: unknown, at: string, items: ReachedItem | undefined): Readonly<{ list: unknown; source?: StoredListSource }> => {
 		if (typeof value === 'string') {
 			const target = resolve(['noun'], value, at, 'The list')
 			return target === undefined ? { list: value } : { list: target, source: target }
 		}
-		if (!isInnerListForm(value)) return { list: value }
-		const list = node(value, at)
-		const source = listSourceOf(list)
+		if (!isInnerListForm(value) && !isItemListForm(value)) return { list: value }
+		const list = node(value, at, items)
+		const source = listSourceOf(list, items)
 		return { list, ...(source ? { source } : {}) }
 	}
-	const node = (value: unknown, at: string, sumList?: StoredListSource): unknown => {
+	const node = (value: unknown, at: string, items?: ReachedItem): unknown => {
 		if (!isRecord(value)) return value
 		if (Object.hasOwn(value, 'literal') && isRecord(value.literal)) {
 			const literal: Record<string, unknown> = { ...value.literal }
@@ -354,25 +353,33 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 			}
 			return { ...value, literal }
 		}
-		if (isRecord(value.record)) return { ...value, record: Object.fromEntries(Object.entries(value.record).map(([key, item]) => [key, node(item, jsonPointer(`${at}/record`, key), sumList)])) }
+		if (isRecord(value.record)) return { ...value, record: Object.fromEntries(Object.entries(value.record).map(([key, item]) => [key, node(item, jsonPointer(`${at}/record`, key), items)])) }
 		// 沿 ref 讀、讀 `record` 裡面（D467 (3)、D498 (3)）：每一步的欄位 `key` 換成 ID。
-		if (Array.isArray(value.follow) && ['field', 'noun', 'formula'].some(kind => typeof value[kind] === 'string') && Object.keys(value).every(key => ['field', 'noun', 'formula', 'follow', 'run'].includes(key))) {
+		const inItem = typeof value.field === 'string' && isFieldForm(value)
+		if (inItem || (Array.isArray(value.follow) && ['noun', 'formula'].some(kind => typeof value[kind] === 'string') && Object.keys(value).every(key => ['noun', 'formula', 'follow', 'run'].includes(key)))) {
+			const item = inItem ? itemRead(value, items) : undefined
+			// 代號寫錯（D487 (2)）：不知道是哪一份清單，欄位不用再找。
+			if (items && inItem && !item) {
+				const names = namesOf(items)
+				issues.push({ code: 'semantic.expression_invalid', path: `${at}/of`, message: `of: ${JSON.stringify(value.of)} is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver or intersectOver that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).` })
+				return value
+			}
 			const head: Record<string, unknown> = {}
 			for (const kind of ['noun', 'formula'] as const) if (typeof value[kind] === 'string') head[kind] = resolve([kind], value[kind], `${at}/${kind}`, `The ${kind} reference`) ?? value[kind]
-			const read = fieldRead({ ...value, ...head }, sumList, lookup)!
+			const read = fieldRead({ ...value, ...head }, items, lookup)!
 			const path = valuePath(read.start, read.steps, lookup.noun, writtenField)
-			const inList = typeof value.field === 'string'
 			// 名稱解析不到的名詞、公式已經報過，後面的欄位不再報。
-			const known = inList || Object.values(head).every(isUuidV7)
+			const known = inItem || Object.values(head).every(isUuidV7)
 			const ids = read.steps.map((step, index) => {
 				const found = path[index]?.field
 				if (found) return found.id
 				if (typeof step === 'string' && isUuidV7(step)) return step
 				// 只報第一個解析不到的一步：之後的每一步都跟著解析不到。
-				if (known && path.slice(0, index).every(item => item?.field)) issues.push({ code: 'semantic.expression_ref_unresolved', path: inList && index === 0 ? `${at}/field` : `${at}/follow/${index - (inList ? 1 : 0)}`, message: followProblem(step, path[index]?.fields, index === 0 ? undefined : path[index - 1]?.field, inList && index === 0 ? listText(sumList) : undefined, index === 0 && typeof head.noun === 'string' ? droppedTypeNote(world, head.noun) : '') })
+				if (known && path.slice(0, index).every(item => item?.field)) issues.push({ code: 'semantic.expression_ref_unresolved', path: inItem && index === 0 ? `${at}/field` : `${at}/follow/${index - (inItem ? 1 : 0)}`, message: followProblem(step, path[index]?.fields, index === 0 ? undefined : path[index - 1]?.field, inItem && index === 0 ? listText(item?.list) : undefined, index === 0 && typeof head.noun === 'string' ? droppedTypeNote(world, head.noun) : '', inItem && value.of === undefined && items?.outer !== undefined) })
 				return step
 			})
-			return { ...head, ...(inList ? { field: ids[0], follow: ids.slice(1) } : { follow: ids }), ...runOf(value) }
+			if (inItem) return { ...value, field: ids[0], ...(Array.isArray(value.follow) ? { follow: ids.slice(1) } : {}) }
+			return { ...head, follow: ids, ...runOf(value) }
 		}
 		if (referenceOnly(value)) {
 			for (const kind of ['noun', 'formula'] as const) {
@@ -386,52 +393,44 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 				issues.push({ code: resolved.ambiguous ? 'semantic.expression_ref_ambiguous' : 'semantic.expression_ref_unresolved', path: `${at}/output`, message: `The output reference: ${resolved.problem}` })
 				return value
 			}
-			if (typeof value.field === 'string') {
-				if (isUuidV7(value.field)) return value
-				const field = sumList === undefined ? undefined : valuePath(itemStart(sumList, lookup.noun), [value.field], lookup.noun, writtenField)[0]?.field
-				if (!field) {
-					issues.push({ code: 'semantic.expression_ref_unresolved', path: `${at}/field`, message: `The field ${JSON.stringify(value.field)} is not a field of the list ${listText(sumList)} this sum, count, forall, exists, unionOver or intersectOver reads (D358, D467).` })
-					return value
-				}
-				return { field: field.id, ...runOf(value) }
-			}
 		}
 		const copy: Record<string, unknown> = { ...value }
-		if (listOp(value)) {
-			const { list, source } = listOf(value.list, `${at}/list`)
+		if (readsList(value)) {
+			const { list, source } = listOf(value.list, `${at}/list`, items)
+			const inner = reached(source, value.as, items)
 			if (list !== undefined) copy.list = list
-			if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, source)
-			if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, source)
+			if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, inner)
+			if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, inner)
 			return copy
 		}
 		if (value.op === 'if') {
-			if (Object.hasOwn(value, 'condition')) copy.condition = predicate(value.condition, `${at}/condition`, sumList)
-			for (const branch of ['then', 'else']) if (Object.hasOwn(value, branch)) copy[branch] = node(value[branch], `${at}/${branch}`, sumList)
+			if (Object.hasOwn(value, 'condition')) copy.condition = predicate(value.condition, `${at}/condition`, items)
+			for (const branch of ['then', 'else']) if (Object.hasOwn(value, branch)) copy[branch] = node(value[branch], `${at}/${branch}`, items)
 			return copy
 		}
-		if (Object.hasOwn(value, 'arg')) copy.arg = node(value.arg, `${at}/arg`, sumList)
-		if (Array.isArray(value.args)) copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
+		if (Object.hasOwn(value, 'arg')) copy.arg = node(value.arg, `${at}/arg`, items)
+		if (Array.isArray(value.args)) copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, items))
 		return copy
 	}
-	const predicate = (value: unknown, at: string, sumList?: StoredListSource): unknown => {
+	const predicate = (value: unknown, at: string, items?: ReachedItem): unknown => {
 		if (!isRecord(value)) return value
 		if (referenceOnly(value) && typeof value.predicate === 'string') return { predicate: resolve(['predicate'], value.predicate, `${at}/predicate`, 'The predicate reference') ?? value.predicate, ...runOf(value) }
 		// `forall`、`exists`（D467 (3)）。
-		if (listOp(value)) {
-			const { list, source } = listOf(value.list, `${at}/list`)
-			return { ...value, ...(list === undefined ? {} : { list }), ...(Object.hasOwn(value, 'holds') ? { holds: predicate(value.holds, `${at}/holds`, source) } : {}) }
+		if (readsList(value)) {
+			const { list, source } = listOf(value.list, `${at}/list`, items)
+			return { ...value, ...(list === undefined ? {} : { list }), ...(Object.hasOwn(value, 'holds') ? { holds: predicate(value.holds, `${at}/holds`, reached(source, value.as, items)) } : {}) }
 		}
 		if (!Array.isArray(value.args)) return value
 		const copy: Record<string, unknown> = { ...value }
-		if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => predicate(item, `${at}/args/${index}`, sumList))
-		else if (value.op === 'in') copy.args = value.args.map((item, index) => index === 1 && Array.isArray(item) ? item.map((option, position) => node(option, `${at}/args/1/${position}`, sumList)) : node(item, `${at}/args/${index}`, sumList))
-		else copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
+		if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => predicate(item, `${at}/args/${index}`, items))
+		else if (value.op === 'in') copy.args = value.args.map((item, index) => index === 1 && Array.isArray(item) ? item.map((option, position) => node(option, `${at}/args/1/${position}`, items)) : node(item, `${at}/args/${index}`, items))
+		else copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, items))
 		return copy
 	}
 	// enum 字面值的傳輸值：先看比較的另一邊是哪個 enum（引用已經換成 ID），看不出來時才在這個定義用到的 enum 裡找。
 	// `{ record }`（D498 (3)）的 key 看它放進去的 `record` 換成欄位 ID；換過的名稱記在 `recordNames`，診斷的位置要換回寫的名稱。
 	const recordNames = new Map<string, string>()
-	const resolveByType = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredNounType | undefined, what: string, items?: StoredListSource): void => {
+	const resolveByType = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredNounType | undefined, what: string, items?: ReachedItem): void => {
 		let fallback: readonly EnumValue[] | undefined
 		const { literals, records } = typedParts(converted, kind, bodyAt, declared, lookup, items)
 		for (const record of records) {
@@ -463,10 +462,13 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 	return { node, predicate, resolveByType, recordNames }
 }
 
-/** 讀欄位的一步找不到欄位的說明：`fields` 是那裡有的欄位（不能再往下走時沒有）`previous` 是前一步的欄位，`dropped` 是起點的名詞沒有型別的原因（{@link droppedTypeNote}），`list` 是逐筆讀的 list（第一步寫 `{ field }` 時）。 */
-function followProblem(step: unknown, fields: readonly StoredField[] | undefined, previous: StoredField | undefined, list: string | undefined, dropped: string): string {
+/** 讀得到的幾筆的代號，由外到內（D487 (2)）。 */
+const namesOf = (items: ReachedItem | undefined): readonly string[] => items ? [...namesOf(items.outer), ...(items.as === undefined ? [] : [items.as])] : []
+
+/** 讀欄位的一步找不到欄位的說明：`fields` 是那裡有的欄位（不能再往下走時沒有）`previous` 是前一步的欄位，`dropped` 是起點的名詞沒有型別的原因（{@link droppedTypeNote}），`list` 是逐筆讀的 list（第一步寫 `{ field }` 時），`unnamed` 是讀得到不只一筆、卻沒有寫是哪一筆。 */
+function followProblem(step: unknown, fields: readonly StoredField[] | undefined, previous: StoredField | undefined, list: string | undefined, dropped: string, unnamed: boolean): string {
 	const name = `The field ${JSON.stringify(step)}`
-	if (list !== undefined) return `${name} is not a field of the list ${list} this sum, count, forall, exists, unionOver or intersectOver reads (D358, D467).`
+	if (list !== undefined) return `${name} is not a field of the list ${list} this sum, count, forall, exists, unionOver or intersectOver reads${unnamed ? '; more than one item can be read here, so name each with as and say which one with of' : ''} (D358, D467).`
 	if (previous?.type.type === 'ref') return `${name} is not a field of the list that the ref before it points to; each step of follow is a field of the list the previous ref points to (D358, D467).`
 	// 名詞的型別指錯了別的名詞（B 級，D472）：查不到它的欄位，說明要先改哪裡。
 	if (!fields && dropped) return `${name} cannot be found.${dropped} Fix that first, or write the field ID (D358, D498).`
@@ -694,8 +696,9 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 							issues.push({ code, path: fieldAt, message: `This ${what} map sets the field ${stored} more than once (11 §6, D361, D463).` })
 							continue
 						}
-						set[stored] = node(fieldValue, fieldAt, target)
-						resolveByType(set[stored], 'formula', fieldAt, fieldValueType(field?.type, listsOf(lookup)), what === 'followUp' ? 'property' : 'effect', target)
+						const from = reached(target, value.as)
+						set[stored] = node(fieldValue, fieldAt, from)
+						resolveByType(set[stored], 'formula', fieldAt, fieldValueType(field?.type, listsOf(lookup)), what === 'followUp' ? 'property' : 'effect', from)
 					}
 					followUp[target ?? name] = { ...value, set }
 				}
@@ -810,8 +813,8 @@ function readers(expression: unknown, world: ExpressionWorld) {
 		const found = world.resolveName(key)
 		return found.status === 'found' && found.id === id && kinds.includes(found.kind) ? key : id
 	}
-	const node = (value: unknown, list?: StoredListSource): unknown => {
-		if (Array.isArray(value)) return value.map(item => node(item, list))
+	const node = (value: unknown, items?: ReachedItem): unknown => {
+		if (Array.isArray(value)) return value.map(item => node(item, items))
 		if (!isRecord(value)) return value
 		if (isRecord(value.literal)) {
 			const literal: Record<string, unknown> = { ...value.literal }
@@ -821,34 +824,30 @@ function readers(expression: unknown, world: ExpressionWorld) {
 		if (referenceOnly(value)) {
 			for (const kind of ['noun', 'formula', 'predicate'] as const) if (typeof value[kind] === 'string') return { [kind]: name(value[kind] as string, [kind]), ...runOf(value) }
 			if (typeof value.output === 'string') return { output: outputKeyName(world, value.output), ...runOf(value) }
-			if (typeof value.field === 'string') {
-				const fields = list === undefined ? undefined : valuePath(itemStart(list, lookup.noun), [value.field], lookup.noun)[0]?.fields
-				return { field: shownField(fields ?? [], value.field), ...runOf(value) }
-			}
 		}
 		// 組一筆 `record`（D498 (3)）：欄位的名稱已經換好（`shown`），裡面的運算式照走；欄位的名稱可能剛好是 `noun`、`literal`，不能當成節點。
-		if (isRecord(value.record)) return { ...value, record: Object.fromEntries(Object.entries(value.record).map(([key, item]) => [key, node(item, list)])) }
-		// 沿 ref 讀、讀 `record` 裡面（D467 (3)、D498 (3)）：每一步寫回時找回同一個欄位時才寫 `key`。
-		const read = Array.isArray(value.follow) ? fieldRead(value, list, lookup) : undefined
+		if (isRecord(value.record)) return { ...value, record: Object.fromEntries(Object.entries(value.record).map(([key, item]) => [key, node(item, items)])) }
+		// 讀一筆的欄位、沿 ref 讀、讀 `record` 裡面（D467 (3)、D498 (3)）：每一步寫回時找回同一個欄位時才寫 `key`。
+		const read = Array.isArray(value.follow) || typeof value.field === 'string' ? fieldRead(value, items, lookup) : undefined
 		if (read) {
 			const path = valuePath(read.start, read.steps, lookup.noun)
 			const steps = read.steps.map((step, index) => typeof step === 'string' ? shownField(path[index]?.fields ?? [], step) : step)
-			if (typeof value.field === 'string') return { ...value, field: steps[0], follow: steps.slice(1) }
+			if (typeof value.field === 'string') return { ...value, field: steps[0], ...(Array.isArray(value.follow) ? { follow: steps.slice(1) } : {}) }
 			return { ...value, ...(typeof value.noun === 'string' ? { noun: name(value.noun, ['noun']) } : { formula: name(value.formula as string, ['formula']) }), follow: steps }
 		}
 		const copy: Record<string, unknown> = {}
-		const listId = listOp(value) ? listSourceOf(value.list) ?? list : list
+		const inner = readsList(value) ? enterItem(value, items) : items
 		for (const [key, item] of Object.entries(value)) {
-			if (key === 'list' && listOp(value) && typeof item === 'string') copy.list = name(item, ['noun'])
-			else copy[key] = node(item, listId)
+			if (key === 'list' && readsList(value)) copy.list = typeof item === 'string' ? name(item, ['noun']) : node(item, items)
+			else copy[key] = node(item, inner)
 		}
 		return copy
 	}
 	/** 一段內容的顯示版本：enum 字面值寫回會解析回同一個 ID 時寫傳輸值，`{ record }` 的欄位寫回會解析回同一個欄位時寫 `key`。 */
-	const shown = (body: unknown, kind: DefinitionKind, declared: StoredNounType | undefined, list?: StoredListSource): unknown => {
+	const shown = (body: unknown, kind: DefinitionKind, declared: StoredNounType | undefined, items?: ReachedItem): unknown => {
 		const display = structuredClone(body) as unknown
 		let fallback: readonly EnumValue[] | undefined
-		const { literals, records } = typedParts(display, kind, '', declared, lookup, list)
+		const { literals, records } = typedParts(display, kind, '', declared, lookup, items)
 		for (const record of records) if (record.fields) record.rename(new Map(record.keys.map(key => [key, shownField(record.fields!, key)])))
 		for (const literal of literals) {
 			const id = literal.value
@@ -858,7 +857,7 @@ function readers(expression: unknown, world: ExpressionWorld) {
 			const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(body, kind, declared, lookup))
 			if (ids.length === 1 && ids[0] === id) literal.assign(value)
 		}
-		return node(display, list)
+		return node(display, items)
 	}
 	return { definitions, name, shown }
 }
@@ -908,7 +907,7 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 				for (const [fieldId, value] of Object.entries(entry.set)) {
 					const found = fields.find(candidate => candidate.id === fieldId)
 					const back = found ? fields.find(candidate => asciiLower(candidate.key) === asciiLower(found.key)) : undefined
-					set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', fieldValueType(found?.type, world.lists), nounId)
+					set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', fieldValueType(found?.type, world.lists), reached(nounId, entry.as))
 				}
 				followUp[shownNoun] = { ...entry, set }
 			}

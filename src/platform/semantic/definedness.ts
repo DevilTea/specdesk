@@ -5,7 +5,8 @@ import { closureOf, compileDefinitions } from './expression-compile'
 import { walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { itemStart, listSourceOf, mayLack, onlyIfOf, valuePath, type StoredListSource, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { MAPPED_ITEM } from './list-map'
+import { enterItem, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, valuePath, type ReachedItem, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
 import { allOf, anyOf, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
@@ -23,18 +24,20 @@ export function definedSource(world: ExpressionWorld, source: Readonly<Record<st
 	return nodeOf(world, source, { outside: [] }).ok
 }
 
-/** `list` 的一筆上，一個運算式求得出而且有值的條件；`outside` 是和那一筆無關的條件（逐筆的運算不能放在另一個裡面，所以要在外面問）。 */
-export function definedInItem(world: ExpressionWorld, list: StoredListSource, value: unknown): Readonly<{ holds: unknown; outside: unknown }> {
+/**
+ * `map` 改的 list 名詞的一筆上（`list-map.ts` 的寫法），一個運算式求得出而且有值的條件；`outside` 是和那一筆無關的條件（逐筆求值的地方不能引用具名的 Predicate，所以要在外面問）。
+ */
+export function definedInItem(world: ExpressionWorld, list: string, value: unknown): Readonly<{ holds: unknown; outside: unknown }> {
 	const outside: unknown[] = []
-	const holds = operand(world, value, { list, outside })
+	const holds = operand(world, value, { items: reached(list, MAPPED_ITEM), outside })
 	return { holds, outside: allOf(outside) }
 }
 
 /** `ok`：求得出（可以是沒有值）；`given`：`ok` 成立時有沒有值。 */
 type Definedness = Readonly<{ ok: unknown; given: unknown }>
 type Reference = Readonly<{ kind: 'formula' | 'predicate'; target: string }>
-/** `list` 是正在逐筆求值的清單（list 名詞，或 `record` 名詞裡面的清單，D508）；`outside` 收集和那一筆無關的條件：逐筆的運算不能放在另一個裡面。 */
-type Scope = Readonly<{ list?: StoredListSource; outside: unknown[] }>
+/** `items` 是逐筆求值時讀得到的幾筆；`outside` 收集和那幾筆無關的條件：逐筆求值的地方不能引用具名的 Predicate。 */
+type Scope = Readonly<{ items?: ReachedItem; outside: unknown[] }>
 
 const ALWAYS: Definedness = { ok: TRUE, given: TRUE }
 /** `pattern` 的重複次數最多寫到幾（bedrock 的上限）。 */
@@ -148,7 +151,7 @@ function withinDeclared(type: StoredScalarType, expression: unknown): unknown {
 /** 引用一個公式或 Predicate：和目前這一筆無關，逐筆求值時提到外面問。 */
 function referenced(world: ExpressionWorld, reference: Reference, scope: Scope): unknown {
 	const ok = definedWhen(world, reference)
-	if (scope.list === undefined) return ok
+	if (scope.items === undefined) return ok
 	scope.outside.push(ok)
 	return TRUE
 }
@@ -159,12 +162,12 @@ function operand(world: ExpressionWorld, value: unknown, scope: Scope): unknown 
 	return allOf([ok, given])
 }
 
-/** `list` 的每一筆都成立；沒有要問的時候是永遠成立。`record` 裡面的清單（D508）要先有值。寫法不對的不問（validate 另外報）。 */
-function each(world: ExpressionWorld, written: unknown, holds: (scope: Scope) => unknown, outer: Scope): unknown {
-	const list = listSourceOf(written)
-	if (list === undefined) return TRUE
-	const inside = holds({ list, outside: outer.outside })
-	return allOf([typeof list === 'string' ? TRUE : operand(world, list, outer), inside === TRUE ? TRUE : { op: 'forall', list, holds: inside }])
+/** `operator`（逐筆的運算）讀的清單的每一筆都成立；沒有要問的時候是永遠成立。一筆裡面的清單（D508）要先有值。寫法不對的不問（validate 另外報）。 */
+function each(world: ExpressionWorld, operator: Readonly<Record<string, unknown>>, holds: (scope: Scope) => unknown, outer: Scope): unknown {
+	const { list, as } = operator
+	if (listSourceOf(list, outer.items) === undefined) return TRUE
+	const inside = holds({ items: enterItem(operator, outer.items), outside: outer.outside })
+	return allOf([typeof list === 'string' ? TRUE : operand(world, list, outer), inside === TRUE ? TRUE : { op: 'forall', list, ...(as === undefined ? {} : { as }), holds: inside }])
 }
 
 function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedness {
@@ -187,7 +190,10 @@ function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedne
 		}
 		return { ok, given: isOptional(world, world.definition(value.formula)?.element.formula?.type) ? isPresent(value) : TRUE }
 	}
-	if (typeof value.field === 'string') return scope.list === undefined ? ALWAYS : pathOf(world, value, itemStart(scope.list, id => world.noun(id)?.type))
+	if (typeof value.field === 'string') {
+		const list = itemRead(value, scope.items)?.list
+		return list === undefined ? ALWAYS : pathOf(world, value, itemStart(list, id => world.noun(id)?.type))
+	}
 	const args = Array.isArray(value.args) ? value.args as readonly unknown[] : []
 	const all = (items: readonly unknown[]): Definedness => ({ ok: allOf(items.map(item => operand(world, item, scope))), given: TRUE })
 	switch (value.op) {
@@ -208,9 +214,9 @@ function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedne
 		case 'unionOver':
 		case 'intersectOver':
 		case 'count': {
-			if (listSourceOf(value.list) === undefined) return all([value.arg])
+			if (value.list === undefined) return all([value.arg])
 			const { where, of } = value
-			return { ok: each(world, value.list, (inside) => {
+			return { ok: each(world, value, (inside) => {
 				const filter = where === undefined ? TRUE : predicateOk(world, where, inside)
 				const item = of === undefined ? TRUE : operand(world, of, inside)
 				return allOf([filter, item === TRUE || where === undefined ? item : anyOf([notOf(where), item])])
@@ -263,7 +269,7 @@ function predicateOk(world: ExpressionWorld, value: unknown, scope: Scope): unkn
 			return allOf([args[0], ...(Array.isArray(args[1]) ? args[1] as readonly unknown[] : [])].map(item => operand(world, item, scope)))
 		case 'forall':
 		case 'exists':
-			return each(world, value.list, inside => predicateOk(world, value.holds, inside), scope)
+			return each(world, value, inside => predicateOk(world, value.holds, inside), scope)
 		default:
 			return allOf(args.map(item => operand(world, item, scope)))
 	}
