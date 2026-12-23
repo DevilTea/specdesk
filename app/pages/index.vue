@@ -60,7 +60,7 @@ onMounted(() => { void projects.refresh() })
         >
           <template #description>
             <WbErrorDescription
-              :headline="projects.error.value.message"
+              :headline="t('projects.loadError')"
               :diagnostics="projects.error.value.diagnostics"
               :status-code="projects.error.value.statusCode"
             />
