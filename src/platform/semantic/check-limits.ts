@@ -40,7 +40,7 @@ export const PROOF_CASE_LIMIT_CEILING = 1_048_576
 /**
  * 主張數量的預設上限（D507）。數量是估的：`specdesk-spec` 現在只有 14 個主張，補格式之後可以檢查的 Rule 約 566 條（research/logic-extension §0.2），每條一到三個主張，
  * 大約 600 到 1,700 個。取 5,000 是留三倍左右的空間，平常不會碰到；它只防一份寫壞或由工具大量產生的規格算不完。5,000 個很小的主張全部重算連 validate 約 5 秒；
- * 全部用完證明上限時每個約 3 秒，推算約 4 小時（11 §6）。
+ * 用完證明上限的主張量到最久 5.9 秒，5,000 個都這樣時推算約 8 小時（11 §6）。
  */
 export const CLAIM_LIMIT_DEFAULT = 5000
 export const CLAIM_LIMIT_MIN = 1
