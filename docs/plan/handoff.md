@@ -569,10 +569,10 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 | 分支 | 內容 | 狀態 | 下一步第一件事 |
 | --- | --- | --- | --- |
-| `feat/data-shapes` | 組 1c-1：`record` | 一半，新格式還寫不進去，不能 merge | 修好 `packages/bedrock/tsconfig.expression.tests.json` 的型別檢查 |
+| `feat/data-shapes` | 組 1c-1：`record`（D498 (3)） | 做完，等 review 和 merge；兩題影響格式的問題等 owner 回答（phase-1「還沒決定的問題」） | 接 1c-2 |
 | `docs/state-model-ownership` | 狀態模型照 D503 改（名詞加 `per`），附試做的程式和獨立驗算 | 文字改完，prototype 還有錯，隨機對照只跑了 200 份（目標 2,000 份以上），7 份不同還沒修；**不能當定稿** | 讀分支上 `docs/rfc/research/state-model.md` 開頭的「進行中」和 `docs/research/2026-12-23-state-model-spike/README.md` 的接續步驟；先修「先少放資料」沒查被省略的資料會不會不合型別（31 條主張裡 21 條的成立靠它） |
 
-建議的順序：接 `feat/data-shapes`；狀態模型可以同時做，它只改文件。之後照 phase-1「補格式」：0a-3、0b、1c-2、1c-3、1d、組 2、3、5、6、7，再做建模擴充第 8 步。
+建議的順序：`feat/data-shapes` merge 之後，照 phase-1「補格式」：0a-3、0b、1c-2、1c-3、1d、組 2、3、5、6、7，再做建模擴充第 8 步。狀態模型可以同時做，它只改文件。
 
 **狀態模型的技術驗證**：照當時的設計不通過，owner 決定了三題（D503）。設計另外要改的：會加也會減的整數比照清單限定筆數；先把主張沒有直接讀到的資料當成不知道問一次；只讀一份 Lifecycle 狀態的主張不列「只看一份」；時間的標準以編譯過的求值器量，所以 4a 要先替 `bedrock/expression` 做編譯過的求值器。D503 (3)（條件可以讀不會被自己觸發的 member）和狀態模型無關，可以先單獨實作。照新設計改完、驗算過，再實作 4a。
 

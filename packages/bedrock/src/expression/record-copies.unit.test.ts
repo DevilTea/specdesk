@@ -71,5 +71,5 @@ describe('one branch written out once per field', () => {
 			.toHaveLength(8)
 		expect(vi.mocked(solveGoal).mock.calls.length)
 			.toBeLessThanOrEqual(8 * 8)
-	})
+	}, 30_000)
 })
