@@ -5,8 +5,8 @@ import { closureOf, compileDefinitions } from './expression-compile'
 import { walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import type { StoredNounType, StoredScalarType } from './noun-type'
-import { allOf, anyOf, isPresent, notOf, TRUE } from './stored-conditions'
+import { valuePath, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { allOf, anyOf, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
  * 「求得出值」寫成的 Predicate（存放的格式；D495 (1)、D498 (1)）。
@@ -72,8 +72,24 @@ function formulaDefined(world: ExpressionWorld, formula: Readonly<{ type?: unkno
 	const declared = resolvedType(world, type)
 	const required = isOptional(world, type) ? [] : [body.given]
 	// 沒有值時沒有超不超出範圍的問題。
-	const within = declared ? withinDeclared(declared, expression) : TRUE
+	const within = declared?.type === 'record' ? fieldsFit(world, declared, expression, scope) : declared ? withinDeclared(declared, expression) : TRUE
 	return allOf([...scope.outside, body.ok, ...required, within === TRUE ? TRUE : anyOf([notOf(body.given), within])])
+}
+
+/** 有值的一筆放進宣告的 `record`（D498 (3)）：每個必填的欄位有值，給了的欄位在宣告的範圍裡。 */
+function fieldsFit(world: ExpressionWorld, type: Extract<StoredValueType, { type: 'record' }>, expression: unknown, scope: Scope): unknown {
+	return allOf(recordChoices(expression).map(({ conditions, value }) => {
+		// 這一支沒有值：沒有欄位要看（能不能沒有值由放它的地方看）。
+		if (isRecord(value) && value.absent === true) return TRUE
+		const fits = allOf(type.fields.map((field) => {
+			if (field.type.type === 'ref') return TRUE
+			const inside = readField(value, field.id)
+			const { given } = nodeOf(world, inside, scope)
+			const fit = field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(field.type, inside)
+			return allOf([field.type.optional ? TRUE : given, fit === TRUE ? TRUE : anyOf([notOf(given), fit])])
+		}))
+		return fits === TRUE ? TRUE : anyOf([...conditions.map(notOf), fits])
+	}))
 }
 
 /** 證得出一定求得出值（大部分的定義都是），或編譯不過（validate 另外報）：不用寫條件，前提和原本的一樣。 */
@@ -91,9 +107,9 @@ function alwaysHolds(world: ExpressionWorld, condition: unknown): boolean {
 	return compiled.result.valid && proveClaim(compiled.result.data, { kind: 'always', predicate: CONDITION_NAME }).status === 'proved'
 }
 
-function resolvedType(world: ExpressionWorld, type: unknown): StoredScalarType | undefined {
+function resolvedType(world: ExpressionWorld, type: unknown): StoredValueType | undefined {
 	if (!isRecord(type)) return undefined
-	if (typeof type.noun !== 'string') return type as unknown as StoredScalarType
+	if (typeof type.noun !== 'string') return type.type === 'record' ? world.resolveType(type) as StoredValueType | undefined : type as unknown as StoredValueType
 	const noun = world.noun(type.noun)?.type
 	return noun?.type === 'list' ? undefined : noun
 }
@@ -137,18 +153,24 @@ function each(list: string, holds: (scope: Scope) => unknown, outer: Scope): unk
 function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedness {
 	if (!isRecord(value) || value.literal !== undefined || value.output !== undefined) return ALWAYS
 	if (value.absent === true) return { ok: TRUE, given: notOf(TRUE) }
+	if (isRecord(value.record)) return { ok: allOf(Object.values(value.record).map(item => nodeOf(world, item, scope).ok)), given: TRUE }
 	if (typeof value.noun === 'string') {
 		// 由公式或 Predicate 算出的名詞（D468）就是那個定義；由輸出算出的一定有值。
 		const computed = definitionGraph(world).computed(value.noun)
-		if (computed && computed.kind !== 'output') return nodeOf(world, { [computed.kind]: computed.target }, scope)
+		if (computed && computed.kind !== 'output') return nodeOf(world, { [computed.kind]: computed.target, ...(Array.isArray(value.follow) ? { follow: value.follow } : {}) }, scope)
+		if (Array.isArray(value.follow)) return pathOf(world, value, { type: world.noun(value.noun)?.type }, scope)
 		return { ok: TRUE, given: isOptional(world, world.noun(value.noun)?.type) ? isPresent(value) : TRUE }
 	}
 	if (typeof value.predicate === 'string') return { ok: referenced(world, { kind: 'predicate', target: value.predicate }, scope), given: TRUE }
 	if (typeof value.formula === 'string') {
 		const ok = referenced(world, { kind: 'formula', target: value.formula }, scope)
+		if (Array.isArray(value.follow)) {
+			const path = pathOf(world, value, { type: resolvedType(world, world.definition(value.formula)?.element.formula?.type) }, scope)
+			return { ...path, ok: allOf([ok, path.ok]) }
+		}
 		return { ok, given: isOptional(world, world.definition(value.formula)?.element.formula?.type) ? isPresent(value) : TRUE }
 	}
-	if (typeof value.field === 'string') return fieldOf(world, value.field, Array.isArray(value.follow) ? value.follow as readonly string[] : [], scope)
+	if (typeof value.field === 'string') return scope.list === undefined ? ALWAYS : pathOf(world, value, { list: scope.list }, scope)
 	const args = Array.isArray(value.args) ? value.args as readonly unknown[] : []
 	const all = (items: readonly unknown[]): Definedness => ({ ok: allOf(items.map(item => operand(world, item, scope))), given: TRUE })
 	switch (value.op) {
@@ -187,18 +209,21 @@ function choose(condition: unknown, then: unknown, otherwise: unknown): unknown 
 	return then === otherwise ? then : anyOf([allOf([condition, then]), allOf([notOf(condition), otherwise])])
 }
 
-/** `{ field, follow }`：經過的 ref 都要有值（D467 (3)）。 */
-function fieldOf(world: ExpressionWorld, field: string, follow: readonly string[], scope: Scope): Definedness {
-	const keys = [field, ...follow]
-	const passed: unknown[] = []
-	let list: StoredNounType | undefined = scope.list === undefined ? undefined : world.noun(scope.list)?.type
-	for (const [at, key] of keys.entries()) {
-		const type = list?.type === 'list' ? list.fields.find(item => item.id === key)?.type : undefined
-		const node = { field, ...(at === 0 ? {} : { follow: keys.slice(1, at + 1) }) }
-		const given = type?.optional === true ? isPresent(node) : TRUE
-		if (at === keys.length - 1) return { ok: allOf(passed), given }
+/** `{ field, follow }`、`{ noun, follow }`、`{ formula, follow }`：經過的 ref、`record` 都要有值（D467 (3)、D498 (3)）。 */
+function pathOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, start: ValuePathStart, scope: Scope): Definedness {
+	void scope
+	const { follow: written, ...head } = value
+	const follow = Array.isArray(written) ? written as readonly unknown[] : []
+	// `{ field }` 自己就是路徑的第一步；名詞和公式先看整筆有沒有值。
+	const inList = 'list' in start
+	const steps = inList ? [value.field, ...follow] : follow
+	const path = valuePath(start, steps, id => world.noun(id)?.type)
+	const passed: unknown[] = !inList && start.type?.type === 'record' && start.type.optional ? [isPresent(head)] : []
+	for (const [at, step] of path.entries()) {
+		const read = at + (inList ? 0 : 1)
+		const given = step?.field?.type.optional === true ? isPresent({ ...head, ...(read === 0 ? {} : { follow: follow.slice(0, read) }) }) : TRUE
+		if (at === path.length - 1) return { ok: allOf(passed), given }
 		passed.push(given)
-		list = type?.type === 'ref' ? world.noun(type.list)?.type : undefined
 	}
 	return ALWAYS
 }

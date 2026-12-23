@@ -1,4 +1,4 @@
-import { canonicalExpressionDecimal, defineExpression, evaluateExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, parseExpressionDuration, parseExpressionInstant, type ExpressionFieldType, type ExpressionJsonSchema, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
+import { canonicalExpressionDecimal, defineExpression, evaluateExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, parseExpressionDuration, parseExpressionInstant, type ExpressionFieldType, type ExpressionJsonSchema, type ExpressionRecordType, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
@@ -22,9 +22,13 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `text` | `maxLength`（正整數）、`pattern`（整段文字要符合的樣式，寫法見 `bedrock/expression` 的 wire format，D497）選填（D467） |
  * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466） |
  * | `list` | `fields`：`{ id, key, title?, type }` 的陣列（`type` 是上面的純量型別或 ref），至少一個；`maxItems`、`identity` 選填 |
- * | `ref`（只在 list 的欄位） | `list`：list 名詞的 ID；值是對方一筆的識別值（D467 (2)） |
+ * | `record` | 一筆資料（D498 (3)）。`fields`：和 list 相同的陣列，至少一個；欄位的型別可以是另一個 `record` |
+ * | `ref`（只在 list 的一筆裡，包括那一筆裡的 `record`） | `list`：list 名詞的 ID；值是對方一筆的識別值（D467 (2)） |
  *
- * - **可以不給**（D498 (1)）：純量和 ref 都可以加 `optional: true`（只收 true，必填就不寫）。沒給的值和 `false`、`"0"`、空的文字、空的集合都不同，直接拿來算
+ * - **沿用另一個名詞的型別**：欄位的型別可以寫 `{ noun: <名詞 ID>, optional? }`，和公式借型別相同（D485）：是那個純量或 `record` 名詞的型別，欄位和 enum 值也是它的（ID 相同），
+ *   那個名詞可以不給時欄位就可以不給。指到不存在的、不是這兩種的名詞，或繞回自己是 B 級的資料不一致（{@link nounFieldIssue}）。`ExpressionWorld` 先把它換成實際的型別
+ *   （{@link resolveNounTypes}），其他地方看到的 {@link StoredNounType} 都已經換好。
+ * - **可以不給**（D498 (1)）：純量、`record` 和 ref 都可以加 `optional: true`（只收 true，必填就不寫）。沒給的值和 `false`、`"0"`、空的文字、空的集合都不同，直接拿來算
  *   是求不出值。list 名詞本身不收（一定有值，可以是空的）；識別欄位寫成 `optional` 是 A 級。JSON Schema：欄位不列進 `required`，名詞本身可以是 null。
  * - **欄位和 enum 值是帶 ID 的元素**（D358）：工具配發的 UUIDv7，引用存 ID（公式的 `{ field }`、enum 字面值），改名只改名詞。欄位的
  *   `key` 和名詞的 `key` 寫法相同，同一個名詞裡的重複不分大小寫（D374）；enum 只有一個傳輸值 `value`，任意不空的一行字串，去掉前後空白之後不能是空的（D370）。元素 ID 在這個
@@ -71,11 +75,16 @@ export type StoredBooleanType = Readonly<{ type: 'boolean' }> & StoredOptional
 export type StoredScalarType = StoredBooleanType | StoredNumericType | StoredEnumType | StoredTimeType | StoredTextType | StoredSetType
 /** ref（D467 (2)）：list 的欄位指到另一個 list 名詞（`list` 是名詞 ID），值是對方一筆的識別值。 */
 export type StoredRefType = Readonly<{ type: 'ref'; list: string }> & StoredOptional
-export type StoredFieldType = StoredScalarType | StoredRefType
+/** 一筆資料（D498 (3)）：欄位可以是純量或另一筆；在 list 的一筆裡面時也可以是 ref。 */
+export type StoredRecordType = Readonly<{ type: 'record'; fields: readonly StoredField[] }> & StoredOptional
+/** 一個值的型別：純量，或一筆資料。 */
+export type StoredValueType = StoredScalarType | StoredRecordType
+/** 欄位的型別（`{ noun }` 已經換成實際的型別，{@link resolveNounTypes}）。 */
+export type StoredFieldType = StoredValueType | StoredRefType
 export type StoredField = Readonly<{ id: string; key: string; title?: string; type: StoredFieldType }>
 /** list（D306、D467）：`identity` 是識別欄位的 ID（選填）。 */
 export type StoredListType = Readonly<{ type: 'list'; fields: readonly StoredField[]; maxItems?: number; identity?: string }>
-export type StoredNounType = StoredScalarType | StoredListType
+export type StoredNounType = StoredValueType | StoredListType
 
 /** 欄位的 `key`（和名詞的 `key` 寫法相同，D358）。 */
 const FIELD_KEY_PATTERN = /^[a-z][A-Za-z0-9]*$/u
@@ -85,6 +94,10 @@ const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
 /** 一個名詞最多幾個欄位、一個 enum 最多幾個值（實作的上限，不是規格）。 */
 export const MAX_NOUN_FIELDS = 200
 export const MAX_ENUM_VALUES = 1000
+/** `record` 最多幾層；沿用的名詞換成實際的型別之後也照這個上限（實作的上限，不是規格）。 */
+export const MAX_RECORD_DEPTH = 16
+/** 沿用的名詞換成實際的型別之後，一個名詞最多幾個欄位（實作的上限）。 */
+export const MAX_RESOLVED_FIELDS = 1000
 
 const SCALAR_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
 	boolean: Object.freeze(['type', 'optional']),
@@ -97,6 +110,8 @@ const SCALAR_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 	text: Object.freeze(['type', 'maxLength', 'pattern', 'optional']),
 	set: Object.freeze(['type', 'of', 'optional']),
 })
+
+const RECORD_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'optional'])
 
 /** 純量型別的種類（訊息用）。 */
 const SCALAR_KINDS = 'boolean | integer | decimal | money | enum | duration | instant | text | set'
@@ -132,7 +147,7 @@ export const NOUN_TYPE_INVALID = 'semantic.noun_type_invalid'
 /** list 的 `identity` 指到的欄位不是 text、integer、enum（B 級，D472）。 */
 export const NOUN_IDENTITY_TYPE = 'noun.identity_type'
 
-/** 一個名詞的元素：欄位、enum 值（list 欄位裡的 enum 值也是），以及它在存放形式裡的位置。 */
+/** 一個名詞的元素：欄位（`record` 裡面的也是）、enum 值（欄位裡的也是），以及它在存放形式裡的位置。`field` 是它所在的欄位（最外層的欄位、名詞自己的 enum 值沒有）。沿用別的名詞的欄位（`{ noun }`）裡面的元素是那個名詞的，不列。 */
 export type NounTypeElement = Readonly<{ id: string; kind: 'field' | 'enumValue'; path: string; key?: string; value?: string; field?: string }>
 
 /** 比對用的欄位 `key`：ASCII 小寫（D374，和名稱空間的 D341 相同）。enum 的 `value` 是資料，分大小寫。 */
@@ -181,32 +196,54 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 		else ids.set(id, at)
 	}
 	if (!isRecord(value)) return [{ code: NOUN_TYPE_INVALID, path, message: 'type is an object such as { "type": "integer", "min": "0" } (11 §2).' }]
-	if (value.type === 'list') {
-		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list noun always has a value, an empty list when there is nothing; optional goes on a scalar noun or on a field of the list (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
-		const fields = value.fields
-		if (!Array.isArray(fields) || fields.length === 0) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'fields'), message: 'A list type has fields: a list of at least one { key, title?, type } (11 §2).' })
-		else if (fields.length > MAX_NOUN_FIELDS) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'fields'), message: `A list type has at most ${MAX_NOUN_FIELDS} fields.` })
+	const checkFields = (fields: unknown, at: string, owner: 'list' | 'record', inList: boolean, depth: number): void => {
+		if (!Array.isArray(fields) || fields.length === 0) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: `A ${owner} type has fields: a list of at least one { key, title?, type } (11 §2).` })
+		else if (fields.length > MAX_NOUN_FIELDS) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: `A ${owner} type has at most ${MAX_NOUN_FIELDS} fields.` })
 		else {
 			const keys = new Map<string, number>()
 			for (const [index, field] of fields.entries()) {
-				const at = jsonPointer(jsonPointer(path, 'fields'), index)
+				const fieldAt = jsonPointer(at, index)
 				if (!isRecord(field)) {
-					issues.push({ code: NOUN_TYPE_INVALID, path: at, message: 'A field is { id, key, title?, type } (11 §2, D358).' })
+					issues.push({ code: NOUN_TYPE_INVALID, path: fieldAt, message: 'A field is { id, key, title?, type } (11 §2, D358).' })
 					continue
 				}
-				for (const key of Object.keys(field)) if (!['id', 'key', 'title', 'type'].includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a list field; it has id, key, title and type (11 §2).` })
-				claim(field.id, at)
-				if (!isFieldKey(field.key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'key'), message: `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_FIELD_KEY_LENGTH} characters, like a noun key (D358).` })
-				else if (keys.has(asciiLower(field.key))) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'key'), message: `The key ${field.key} is also the key of field ${keys.get(asciiLower(field.key))}, ignoring letter case; field keys are unique in a noun ignoring case, so orderId and orderID cannot both be fields (11 §2, D374).` })
+				for (const key of Object.keys(field)) if (!['id', 'key', 'title', 'type'].includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(fieldAt, key), message: `${key} is not a field of a ${owner} field; it has id, key, title and type (11 §2).` })
+				claim(field.id, fieldAt)
+				if (!isFieldKey(field.key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(fieldAt, 'key'), message: `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_FIELD_KEY_LENGTH} characters, like a noun key (D358).` })
+				else if (keys.has(asciiLower(field.key))) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(fieldAt, 'key'), message: `The key ${field.key} is also the key of field ${keys.get(asciiLower(field.key))}, ignoring letter case; field keys are unique in a noun ignoring case, so orderId and orderID cannot both be fields (11 §2, D374).` })
 				else keys.set(asciiLower(field.key), index)
-				title(field, at, issues)
-				if (isRecord(field.type) && field.type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, 'type'), 'type'), message: `A list field has a scalar type: ${SCALAR_KINDS}, or is a ref to a list noun (11 §2, D467).` })
-				else if (isRecord(field.type) && field.type.type === 'ref') refType(field.type, jsonPointer(at, 'type'), issues)
-				else scalar(field.type, jsonPointer(at, 'type'), issues, claim, emptyEnums)
+				title(field, fieldAt, issues)
+				fieldType(field.type, jsonPointer(fieldAt, 'type'), inList, depth)
 			}
-			if (Object.hasOwn(value, 'identity')) identity(value.identity, fields, jsonPointer(path, 'identity'), issues, contradictions)
 		}
 	}
+	const recordType = (record: Readonly<Record<string, unknown>>, at: string, inList: boolean, depth: number): void => {
+		for (const key of Object.keys(record)) if (!RECORD_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a record type; it has fields and optional (11 §2, D498).` })
+		optionalFlag(record, at, issues)
+		if (depth > MAX_RECORD_DEPTH) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: `Records are nested more than ${MAX_RECORD_DEPTH} deep.` })
+		else checkFields(record.fields, jsonPointer(at, 'fields'), 'record', inList, depth)
+	}
+	const fieldType = (type: unknown, at: string, inList: boolean, depth: number): void => {
+		if (isRecord(type) && Object.hasOwn(type, 'noun')) {
+			for (const key of Object.keys(type)) if (key !== 'noun' && key !== 'optional') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: 'A field that takes the type of a noun is { noun: <noun ID> }, with optional: true when the field may be left out (11 §2, D485, D498).' })
+			optionalFlag(type, at, issues)
+			if (!isUuidV7(type.noun)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of a scalar or record noun (11 §2, D324, D498).' })
+		}
+		else if (isRecord(type) && type.type === 'record') recordType(type, at, inList, depth + 1)
+		else if (isRecord(type) && type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'type'), message: `A field cannot hold a list yet; its type is ${SCALAR_KINDS}, a record, the type of a noun ({ noun }), or in a list a ref to a list noun (11 §2, D467, D498).` })
+		else if (isRecord(type) && type.type === 'ref') {
+			if (inList) refType(type, at, issues)
+			else issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'type'), message: 'A ref is the type of a field inside an item of a list noun, not of a field of a record noun or formula (11 §2, D467, D498).' })
+		}
+		else scalar(type, at, issues, claim, emptyEnums)
+	}
+	if (value.type === 'list') {
+		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list noun always has a value, an empty list when there is nothing; optional goes on a scalar noun or on a field of the list (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
+		const fields = value.fields
+		checkFields(fields, jsonPointer(path, 'fields'), 'list', true, 0)
+		if (Array.isArray(fields) && fields.length > 0 && fields.length <= MAX_NOUN_FIELDS && Object.hasOwn(value, 'identity')) identity(value.identity, fields, jsonPointer(path, 'identity'), issues, contradictions)
+	}
+	else if (value.type === 'record') recordType(value, path, false, 1)
 	else if (isRecord(value) && value.type === 'ref') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'type'), message: 'A ref is the type of a field of a list noun, not of a noun (11 §2, D467).' })
 	else scalar(value, path, issues, claim, emptyEnums)
 	for (const at of emptyEnums) contradictions.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'values'), message: 'An enum has values: a list of at least one { value, title? } (11 §2).' })
@@ -262,6 +299,8 @@ function identity(value: unknown, fields: readonly unknown[], path: string, issu
 	}
 	// 每一筆都要認得出來（D498 (1)，A 級）。
 	if (isRecord(field.type) && Object.hasOwn(field.type, 'optional')) issues.push({ code: NOUN_TYPE_INVALID, path, message: `identity names the field ${String(field.key)}, which is optional; every item is recognized by its identity, so an identity field always has a value: leave optional out of it, or name another field (11 §2, D498).` })
+	// 沿用名詞的型別（`{ noun }`）要看那個名詞才知道，由 validate 檢查（{@link identityTypeIssue}）。
+	if (isRecord(field.type) && Object.hasOwn(field.type, 'noun')) return
 	const kind = isRecord(field.type) ? String(field.type.type) : undefined
 	if (kind === undefined || !IDENTITY_KINDS.has(kind)) contradictions.push({ code: NOUN_IDENTITY_TYPE, path, message: `identity names the field ${String(field.key)}, whose type is ${kind ?? 'not valid'}; an identity field is text, integer or enum, so the list has no identity until it is fixed, and refs to it are reported as noun.ref_kind (11 §2, D467, D472).` })
 }
@@ -274,7 +313,7 @@ function title(element: Readonly<Record<string, unknown>>, at: string, issues: D
 
 function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: unknown, at: string) => void, emptyEnums: Set<string>): void {
 	if (!isRecord(value) || typeof value.type !== 'string' || !Object.hasOwn(SCALAR_FIELDS, value.type)) {
-		issues.push({ code: NOUN_TYPE_INVALID, path: isRecord(value) ? jsonPointer(path, 'type') : path, message: `A type is { "type": ${SCALAR_KINDS} } (a noun may also be a list of fields) (11 §2).` })
+		issues.push({ code: NOUN_TYPE_INVALID, path: isRecord(value) ? jsonPointer(path, 'type') : path, message: `A type is { "type": ${SCALAR_KINDS} } (a noun may also be a record or a list of fields) (11 §2).` })
 		return
 	}
 	const allowed = SCALAR_FIELDS[value.type]!
@@ -329,14 +368,14 @@ function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: 
  * bedrock 回報的型別位置（`type` 之後的那幾段）換回存放的 JSON pointer：list 的欄位在 bedrock 以名稱為 key，存放時是陣列；其他的
  * 結構相同。
  */
-export function storedTypePath(type: StoredNounType | StoredScalarType, path: string, rest: readonly (string | number)[]): string {
+export function storedTypePath(type: StoredNounType, path: string, rest: readonly (string | number)[]): string {
 	let pointer = path
 	let current: unknown = type
 	for (let index = 0; index < rest.length; index++) {
 		const segment = rest[index]!
-		if (segment === 'fields' && isRecord(current) && current.type === 'list' && index + 1 < rest.length) {
+		if (segment === 'fields' && isRecord(current) && (current.type === 'list' || current.type === 'record') && index + 1 < rest.length) {
 			const name = String(rest[index + 1])
-			const fields = (current as StoredListType).fields
+			const fields = (current as StoredListType | StoredRecordType).fields
 			const at = fields.findIndex(field => lifecycleCompiledName(field.id) === name || field.key === name)
 			if (at < 0) return pointer
 			pointer = jsonPointer(jsonPointer(pointer, 'fields'), at)
@@ -344,6 +383,8 @@ export function storedTypePath(type: StoredNounType | StoredScalarType, path: st
 			// bedrock 的欄位就是它的型別；存放時型別在欄位的 `type` 底下。
 			pointer = jsonPointer(pointer, 'type')
 			current = (current as StoredField).type
+			// 沿用名詞的型別（`{ noun }`）：裡面的部分在那個名詞裡，指到這個引用。
+			if (Object.hasOwn(current as object, 'noun')) return jsonPointer(pointer, 'noun')
 			index += 1
 			continue
 		}
@@ -369,14 +410,28 @@ export function compiledNamesToIds(message: string): string {
  */
 export function toBedrockType(type: StoredNounType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): ExpressionValueType {
 	if (type.type === 'list') {
-		const fields: Record<string, ExpressionFieldType> = {}
-		const name = (field: StoredField) => naming === 'id' ? lifecycleCompiledName(field.id) : field.key
-		for (const field of type.fields) fields[name(field)] = field.type.type === 'ref' ? toBedrockRef(field.type, naming, universe, refs) : toBedrockScalar(field.type, naming, universe)
 		// 識別欄位的型別不對時（B 級）當成沒有識別欄位。
 		const identity = identityField(type)
-		return { type: 'list', fields, ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }), ...(identity ? { identity: name(identity) } : {}) }
+		return { type: 'list', fields: bedrockFields(type.fields, naming, universe, refs), ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }), ...(identity ? { identity: naming === 'id' ? lifecycleCompiledName(identity.id) : identity.key } : {}) }
 	}
+	return toBedrockValue(type, naming, universe, refs)
+}
+
+/** 純量或 `record` 換成 bedrock 的型別。 */
+export function toBedrockValue(type: StoredValueType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion = PLACEHOLDER_REFS): ExpressionScalarType | ExpressionRecordType {
+	if (type.type === 'record') return { type: 'record', fields: bedrockFields(type.fields, naming, universe, refs), ...(type.optional ? { optional: true } : {}) }
 	return toBedrockScalar(type, naming, universe)
+}
+
+function bedrockFields(fields: readonly StoredField[], naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): Record<string, ExpressionFieldType> {
+	const result: Record<string, ExpressionFieldType> = {}
+	for (const field of fields) {
+		result[naming === 'id' ? lifecycleCompiledName(field.id) : field.key] = field.type.type === 'ref'
+			? toBedrockRef(field.type, naming, universe, refs)
+			// 只檢查型別本身時（{@link validateNounType}）沿用的名詞還沒換成實際的型別。
+			: Object.hasOwn(field.type, 'noun') ? { type: 'text' } : toBedrockValue(field.type, naming, universe, refs)
+	}
+	return result
 }
 
 /** ref 欄位換成 bedrock 的型別（{@link RefConversion}）。 */
@@ -388,8 +443,8 @@ function toBedrockRef(type: StoredRefType, naming: 'id' | 'key', universe: SetUn
 	return target ? { ...toBedrockScalar(target.type as StoredScalarType, naming, universe), ...optional } : { type: 'text', ...optional }
 }
 
-/** 欄位的值的型別（D467 (2)）：純量照原樣；ref 是對方識別欄位的型別（可不可以不給照 ref 自己的），查不到對方或它沒有識別欄位時是 undefined。 */
-export function fieldScalarType(type: StoredFieldType | undefined, lists: ListLookup | undefined): StoredScalarType | undefined {
+/** 欄位的值的型別（D467 (2)）：純量和 `record` 照原樣；ref 是對方識別欄位的型別（可不可以不給照 ref 自己的），查不到對方或它沒有識別欄位時是 undefined。 */
+export function fieldValueType(type: StoredFieldType | undefined, lists: ListLookup | undefined): StoredValueType | undefined {
 	if (type?.type !== 'ref') return type
 	const target = identityField(lists?.(type.list)?.type)?.type as StoredScalarType | undefined
 	return target && type.optional ? { ...target, optional: true } : target
@@ -398,7 +453,12 @@ export function fieldScalarType(type: StoredFieldType | undefined, lists: ListLo
 /** list 的識別欄位（D467 (2)）；沒有、或指到的不是 text、integer、enum 欄位時是 undefined。 */
 export function identityField(type: StoredListType | undefined): StoredField | undefined {
 	const field = type?.identity === undefined ? undefined : type.fields.find(item => item.id === type.identity)
-	return field && IDENTITY_KINDS.has(field.type.type) ? field : undefined
+	return field && isIdentityType(field.type) ? field : undefined
+}
+
+/** 能當識別欄位的型別（D467 (2)）：integer、text 或 enum，而且一定有值。 */
+export function isIdentityType(type: StoredFieldType): boolean {
+	return IDENTITY_KINDS.has(type.type) && !type.optional
 }
 
 export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
@@ -441,20 +501,23 @@ export function nounTypeElements(type: unknown, path = '/type'): readonly NounTy
 			if (isRecord(item) && isUuidV7(item.id)) found.push({ id: item.id, kind: 'enumValue', path: jsonPointer(jsonPointer(at, 'values'), index), ...(typeof item.value === 'string' ? { value: item.value } : {}), ...(field ? { field } : {}) })
 		}
 	}
-	if (isRecord(type) && type.type === 'list' && Array.isArray(type.fields)) {
-		for (const [index, field] of type.fields.entries()) {
+	const typeElements = (value: unknown, at: string, holder?: string): void => {
+		if (!isRecord(value) || (value.type !== 'list' && value.type !== 'record') || !Array.isArray(value.fields)) return enumValues(value, at, holder)
+		for (const [index, field] of value.fields.entries()) {
 			if (!isRecord(field)) continue
-			const at = jsonPointer(jsonPointer(path, 'fields'), index)
-			if (isUuidV7(field.id)) found.push({ id: field.id, kind: 'field', path: at, ...(typeof field.key === 'string' ? { key: field.key } : {}) })
-			enumValues(field.type, jsonPointer(at, 'type'), isUuidV7(field.id) ? field.id : undefined)
+			const fieldAt = jsonPointer(jsonPointer(at, 'fields'), index)
+			const id = isUuidV7(field.id) ? field.id : undefined
+			if (id) found.push({ id, kind: 'field', path: fieldAt, ...(typeof field.key === 'string' ? { key: field.key } : {}), ...(holder ? { field: holder } : {}) })
+			typeElements(field.type, jsonPointer(fieldAt, 'type'), id)
 		}
 	}
-	else enumValues(type, path)
+	typeElements(type, path)
 	return found
 }
 
 /** 數值的範圍寫成正規形式（D369）；其他照原樣。給已經通過檢查的型別用（寫入時，{@link normalizeStoredNounType}）。 */
-function normalizeScalar<T extends StoredFieldType>(type: T): T {
+function normalizeScalar<T extends StoredNounType | StoredRefType>(type: T): T {
+	if (type.type === 'list' || type.type === 'record') return { ...type, fields: type.fields.map(field => ({ ...field, type: normalizeScalar(field.type) })) }
 	if (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money') return type
 	const copy: Record<string, unknown> = { ...type }
 	for (const bound of ['min', 'max'] as const) if (typeof copy[bound] === 'string') copy[bound] = canonicalExpressionDecimal(copy[bound] as string)
@@ -463,7 +526,6 @@ function normalizeScalar<T extends StoredFieldType>(type: T): T {
 
 /** 寫入時的正規化：`min`、`max` 轉成正規形式（D369）。 */
 export function normalizeStoredNounType(type: StoredNounType): StoredNounType {
-	if (type.type === 'list') return { ...type, fields: type.fields.map(field => ({ ...field, type: normalizeScalar(field.type) })) }
 	return normalizeScalar(type)
 }
 
@@ -486,16 +548,17 @@ export function nounTypeFromKeyView(input: unknown, existing: unknown, newId: ()
 	const note = (value: unknown, at: string) => {
 		if (isRecord(value) && typeof value.id === 'string' && !explicit.has(value.id)) explicit.set(value.id, at)
 	}
-	const fieldsInput = input.type === 'list' && Array.isArray(input.fields) ? input.fields : undefined
+	const fieldsOf = (value: unknown) => isRecord(value) && (value.type === 'list' || value.type === 'record') && Array.isArray(value.fields) ? value.fields : undefined
 	const valuesOf = (value: unknown) => isRecord(value) && value.type === 'enum' && Array.isArray(value.values) ? value.values : undefined
-	if (fieldsInput) {
-		for (const [index, field] of fieldsInput.entries()) {
-			const at = jsonPointer(jsonPointer(path, 'fields'), index)
-			note(field, at)
-			if (isRecord(field)) for (const [position, item] of (valuesOf(field.type) ?? []).entries()) note(item, jsonPointer(jsonPointer(jsonPointer(at, 'type'), 'values'), position))
+	const noteType = (value: unknown, at: string): void => {
+		for (const [position, item] of (valuesOf(value) ?? []).entries()) note(item, jsonPointer(jsonPointer(at, 'values'), position))
+		for (const [index, field] of (fieldsOf(value) ?? []).entries()) {
+			const fieldAt = jsonPointer(jsonPointer(at, 'fields'), index)
+			note(field, fieldAt)
+			if (isRecord(field)) noteType(field.type, jsonPointer(fieldAt, 'type'))
 		}
 	}
-	for (const [position, item] of (valuesOf(input) ?? []).entries()) note(item, jsonPointer(jsonPointer(path, 'values'), position))
+	noteType(input, path)
 	const used = new Map<string, string>()
 	const assign = (value: Record<string, unknown>, at: string, kind: NounTypeElement['kind'], matched: string | undefined): string => {
 		if (value.id !== undefined) {
@@ -544,8 +607,10 @@ export function nounTypeFromKeyView(input: unknown, existing: unknown, newId: ()
 			}),
 		}
 	}
-	const scalarOf = (value: unknown, at: string, field: string | undefined): unknown => {
+	const typeOf = (value: unknown, at: string, field: string | undefined): unknown => {
 		if (!isRecord(value)) return value
+		const inside = fieldsOf(value)
+		if (inside) return { ...value, fields: convertFields(inside, jsonPointer(at, 'fields'), field) }
 		let copy: Record<string, unknown> = { ...value }
 		if (Object.hasOwn(copy, 'unit') && ['integer', 'decimal', 'money'].includes(String(copy.type))) {
 			const parsed = normalizeExpressionUnit(copy.unit)
@@ -559,37 +624,34 @@ export function nounTypeFromKeyView(input: unknown, existing: unknown, newId: ()
 		if (copy.type === 'enum') copy = enumOf(copy, at, field)
 		return copy
 	}
-	if (fieldsInput) {
-		// 沒有 `id` 的欄位依 ASCII 小寫比對沿用同一個欄位的 ID：只改大小寫是改名（D374）。
-		const previous = new Map(old.filter(element => element.kind === 'field' && element.key !== undefined).map(element => [asciiLower(element.key!), element.id]))
-		const fields = fieldsInput.map((field, index) => {
-			const at = jsonPointer(jsonPointer(path, 'fields'), index)
+	// 沒有 `id` 的欄位依 ASCII 小寫比對沿用同一個欄位的 ID：只改大小寫是改名（D374）。`record` 裡面的欄位和同一個欄位裡面原本的比。
+	const convertFields = (fields: readonly unknown[], fieldsAt: string, holder: string | undefined): readonly unknown[] => {
+		const previous = new Map(old.filter(element => element.kind === 'field' && element.field === holder && element.key !== undefined).map(element => [asciiLower(element.key!), element.id]))
+		return fields.map((field, index) => {
+			const at = jsonPointer(fieldsAt, index)
 			if (!isRecord(field)) return field
 			const { id: _id, ...rest } = field
 			void _id
 			const id = assign(field, at, 'field', typeof field.key === 'string' ? previous.get(asciiLower(field.key)) : undefined)
-			return { id, ...rest, ...(Object.hasOwn(field, 'type') ? { type: scalarOf(field.type, jsonPointer(at, 'type'), id) } : {}) }
+			return { id, ...rest, ...(Object.hasOwn(field, 'type') ? { type: typeOf(field.type, jsonPointer(at, 'type'), id) } : {}) }
 		})
-		// 識別欄位（D467 (2)）可以寫欄位的 `key`（ASCII 小寫比對，D374）或 ID；換成這一次寫入後的欄位 ID。找不到時照原樣，由型別的檢查拒絕。
-		const identity = typeof input.identity === 'string' && !isUuidV7(input.identity)
-			? fields.find(field => isRecord(field) && typeof field.key === 'string' && asciiLower(field.key) === asciiLower(input.identity as string))
-			: undefined
-		return { type: { ...input, fields, ...(isRecord(identity) ? { identity: identity.id } : {}) }, issues }
 	}
-	return { type: scalarOf(input, path, undefined), issues }
+	const converted = typeOf(input, path, undefined)
+	if (!isRecord(converted) || converted.type !== 'list' || !Array.isArray(converted.fields)) return { type: converted, issues }
+	// 識別欄位（D467 (2)）可以寫欄位的 `key`（ASCII 小寫比對，D374）或 ID；換成這一次寫入後的欄位 ID。找不到時照原樣，由型別的檢查拒絕。
+	const identity = typeof input.identity === 'string' && !isUuidV7(input.identity)
+		? converted.fields.find(field => isRecord(field) && typeof field.key === 'string' && asciiLower(field.key) === asciiLower(input.identity as string))
+		: undefined
+	return { type: { ...converted, ...(isRecord(identity) ? { identity: identity.id } : {}) }, issues }
 }
 
 /** 存放的型別換成 MCP 的 key 檢視：元素帶 `id`，`unit` 寫正規字串（不含幣別，11 §2〔推得：D359、D367〕）。 */
 export function nounTypeKeyView(type: unknown): JsonValue {
 	if (!isRecord(type)) return type as JsonValue
-	const scalarView = (value: unknown): JsonValue => {
-		if (!isRecord(value)) return value as JsonValue
-		const copy: JsonObject = { ...(value as JsonObject) }
-		if (isRecord(value.unit)) copy.unit = formatExpressionUnit(value.unit as ExpressionUnit)
-		return copy
-	}
-	if (type.type === 'list' && Array.isArray(type.fields)) return { ...(type as JsonObject), fields: type.fields.map(field => isRecord(field) ? { ...(field as JsonObject), type: scalarView(field.type) } : field as JsonValue) }
-	return scalarView(type)
+	const copy: JsonObject = { ...(type as JsonObject) }
+	if (isRecord(type.unit)) copy.unit = formatExpressionUnit(type.unit as ExpressionUnit)
+	if ((type.type === 'list' || type.type === 'record') && Array.isArray(type.fields)) copy.fields = type.fields.map(field => isRecord(field) ? { ...(field as JsonObject), type: nounTypeKeyView(field.type) } : field as JsonValue)
+	return copy
 }
 
 /**
@@ -667,19 +729,103 @@ export function requiredType<T extends StoredOptional>(type: T): T {
 	return rest as T
 }
 
+/** 兩個照 JSON Schema 寫的值（欄位用 `key`）相同：list 逐筆（順序要相同）、`record` 逐欄位（兩邊都沒有值算相同）比，純量照 `scalar` 比。`only` 只比 list 的這幾個欄位。 */
+export function sameTypedValue(type: StoredNounType | undefined, left: unknown, right: unknown, lists: ListLookup | undefined, scalar: (type: StoredScalarType | undefined, left: unknown, right: unknown) => boolean, only?: ReadonlySet<string>): boolean {
+	const fields = (list: readonly StoredField[], a: unknown, b: unknown): boolean => {
+		if (!isRecord(a) || !isRecord(b)) return (a ?? null) === (b ?? null)
+		return list.every(field => (only !== undefined && !only.has(field.key)) || sameTypedValue(fieldValueType(field.type, lists), a[field.key], b[field.key], lists, scalar))
+	}
+	if (type?.type === 'record') return fields(type.fields, left, right)
+	if (type?.type !== 'list') return scalar(type, left, right)
+	return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((item, index) => isRecord(item) && isRecord(right[index]) && fields(type.fields, item, right[index]))
+}
+
+/** {@link valuePath} 的起點：一個 list 名詞的一筆，或一個值的型別（`record` 名詞、公式）。 */
+export type ValuePathStart = Readonly<{ list: string }> | Readonly<{ type: StoredNounType | undefined }>
+/** 走到的一步：這一步能寫的欄位、它們所在的 list 名詞（不在 list 的一筆裡時沒有），和寫的那一個（找不到時沒有）。 */
+export type ValuePathStep = Readonly<{ fields: readonly StoredField[]; list?: string; field?: StoredField }>
+
+/**
+ * 一條讀欄位的路徑（`{ field, follow }`、`{ noun, follow }`、`{ formula, follow }`；D467 (3)、D498 (3)）每一步走到哪裡：走到 `record` 欄位是往它裡面走，走到 ref 是換到對方那個
+ * list 的一筆。前一步找不到欄位，或不能再往下走（不是 `record` 也不是 ref）時，那一步之後都是 undefined。
+ */
+export function valuePath(start: ValuePathStart, steps: readonly unknown[], noun: (id: string) => StoredNounType | undefined, find: (fields: readonly StoredField[], step: unknown) => StoredField | undefined = (fields, step) => fields.find(field => field.id === step)): readonly (ValuePathStep | undefined)[] {
+	const listOf = (id: string): ValuePathStep | undefined => {
+		const type = noun(id)
+		return type?.type === 'list' ? { fields: type.fields, list: id } : undefined
+	}
+	let here: ValuePathStep | undefined = 'list' in start ? listOf(start.list) : start.type?.type === 'record' ? { fields: start.type.fields } : undefined
+	return steps.map((step) => {
+		if (!here) return undefined
+		const field = find(here.fields, step)
+		const found: ValuePathStep = field ? { ...here, field } : here
+		const type = field?.type
+		here = type?.type === 'ref' ? listOf(type.list) : type?.type === 'record' ? { fields: type.fields, ...(here.list === undefined ? {} : { list: here.list }) } : undefined
+		return found
+	})
+}
+
+/** 一個值的型別裡每個不是 `record` 的欄位（遞迴；不進 list）：走到它的欄位，和可以不給的 `record` 欄位本身。`record` 本身是空的路徑，不列。 */
+export function recordLeaves(type: StoredNounType | undefined): readonly Readonly<{ follow: readonly StoredField[]; type: StoredValueType }>[] {
+	if (type?.type !== 'record') return []
+	return type.fields.flatMap((field): readonly Readonly<{ follow: readonly StoredField[]; type: StoredValueType }>[] => {
+		if (field.type.type === 'ref') return []
+		if (field.type.type !== 'record') return [{ follow: [field], type: field.type }]
+		return [...(field.type.optional ? [{ follow: [field], type: field.type }] : []), ...recordLeaves(field.type).map(leaf => ({ ...leaf, follow: [field, ...leaf.follow] }))]
+	})
+}
+
+/** 型別裡全部的欄位（`record` 裡面的也是），依出現的順序。 */
+export function typeFieldsDeep(type: StoredNounType | StoredFieldType | undefined): readonly StoredField[] {
+	return type?.type === 'list' || type?.type === 'record' ? type.fields.flatMap(field => [field, ...typeFieldsDeep(field.type)]) : []
+}
+
+/**
+ * 一個值照型別走一次（list 的每一筆、`record` 的每個欄位，遞迴），欄位名稱和純量照 `mapping` 換；型別對不上的部分照原樣。寫法之間的轉換（ID、`key`、傳輸值、編譯後的名稱）都用它。
+ */
+export type ValueMapping = Readonly<{
+	/** 寫的欄位名稱是哪個欄位。 */
+	field: (name: string, fields: readonly StoredField[]) => StoredField | undefined
+	/** 換成什麼名稱；`taken` 是這一筆已經用掉的，`top` 是最外層的 `record`。 */
+	name: (field: StoredField, fields: readonly StoredField[], taken: Readonly<Record<string, unknown>>, top: boolean) => string
+	scalar: (value: unknown, type: StoredScalarType, path: readonly (string | number)[]) => unknown
+	/** 找不到的欄位（照原樣留著）。 */
+	unknown?: (name: string, fields: readonly StoredField[], path: readonly (string | number)[]) => void
+}>
+
+export function mapTypedValue(value: unknown, type: StoredNounType | undefined, lists: ListLookup | undefined, mapping: ValueMapping, path: readonly (string | number)[] = []): unknown {
+	if (!type) return value
+	const inside = (item: unknown, fields: readonly StoredField[], at: readonly (string | number)[]): unknown => {
+		if (!isRecord(item)) return item
+		const out: Record<string, unknown> = {}
+		for (const [name, entry] of Object.entries(item)) {
+			const field = mapping.field(name, fields)
+			if (!field) {
+				mapping.unknown?.(name, fields, [...at, name])
+				out[name] = entry
+			}
+			// ref（D467）的值是對方識別欄位的值，照那個欄位的型別換。
+			else out[mapping.name(field, fields, out, at.length === 0)] = mapTypedValue(entry, fieldValueType(field.type, lists), lists, mapping, [...at, name])
+		}
+		return out
+	}
+	if (type.type === 'list') return Array.isArray(value) ? value.map((item, index) => inside(item, type.fields, [...path, index])) : value
+	return type.type === 'record' ? inside(value, type.fields, path) : mapping.scalar(value, type, path)
+}
+
 /** 決策表的欄和輸出能用的純量型別（11 §8：`bedrock/decision` 的值域）。 */
 export type DecisionScalarType = StoredBooleanType | StoredNumericType | StoredEnumType
 
 /**
- * 決策表的欄和輸出只收 boolean、integer、decimal、money、enum（11 §8）：duration、instant、text 和集合的輸入欄和輸出都不收（D466、D484 (4)）；
+ * 決策表的欄和輸出只收 boolean、integer、decimal、money、enum（11 §8）：duration、instant、text、集合和 `record` 的輸入欄和輸出都不收（D466、D484 (4)、D498 (3)）；
  * 集合先用 `contains`、`subset` 變成 boolean。
  */
-export function isDecisionScalar(type: StoredScalarType): type is DecisionScalarType {
+export function isDecisionScalar(type: StoredNounType): type is DecisionScalarType {
 	return type.type === 'boolean' || type.type === 'integer' || type.type === 'decimal' || type.type === 'money' || type.type === 'enum'
 }
 
 /** 決策表收得進的型別；收不進的（或沒有型別）是 undefined。 */
-export function decisionScalar(type: StoredScalarType | undefined): DecisionScalarType | undefined {
+export function decisionScalar(type: StoredNounType | undefined): DecisionScalarType | undefined {
 	return type && isDecisionScalar(type) ? type : undefined
 }
 
@@ -687,16 +833,80 @@ export function decisionScalar(type: StoredScalarType | undefined): DecisionScal
 export function setReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string }>[] {
 	if (!isRecord(type)) return []
 	if (type.type === 'set') return isUuidV7(type.of) ? [{ path: jsonPointer(path, 'of'), target: type.of }] : []
-	if (type.type !== 'list' || !Array.isArray(type.fields)) return []
-	return type.fields.flatMap((field, index) => isRecord(field) ? setReferences(field.type, jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type')) : [])
+	return typeFields(type, path).flatMap(field => setReferences(field.type, field.path))
+}
+
+/** 型別的欄位（list、`record`）和它的 `type` 的位置；其他型別沒有。 */
+function typeFields(type: unknown, path: string): readonly Readonly<{ id: unknown; type: unknown; path: string }>[] {
+	if (!isRecord(type) || (type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return []
+	return type.fields.flatMap((field, index) => isRecord(field) ? [{ id: field.id, type: field.type, path: jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type') }] : [])
 }
 
 /** list 名詞的每個 ref 欄位的 `list`（D467 (2)）和它在存放形式裡的位置。 */
 export function refReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string; field: string }>[] {
-	if (!isRecord(type) || type.type !== 'list' || !Array.isArray(type.fields)) return []
-	return type.fields.flatMap((field, index) => isRecord(field) && isRecord(field.type) && field.type.type === 'ref' && isUuidV7(field.type.list) && typeof field.id === 'string'
-		? [{ path: jsonPointer(jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type'), 'list'), target: field.type.list, field: field.id }]
-		: [])
+	return typeFields(type, path).flatMap(field => isRecord(field.type) && field.type.type === 'ref'
+		? isUuidV7(field.type.list) && typeof field.id === 'string' ? [{ path: jsonPointer(field.path, 'list'), target: field.type.list, field: field.id }] : []
+		: refReferences(field.type, field.path))
+}
+
+/** 沿用別的名詞的型別的欄位（`{ noun }`，D498 (3)）指到的名詞，和它在存放形式裡的位置。 */
+export function nounFieldReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string }>[] {
+	return typeFields(type, path).flatMap(field => isRecord(field.type) && Object.hasOwn(field.type, 'noun')
+		? isUuidV7(field.type.noun) ? [{ path: jsonPointer(field.path, 'noun'), target: field.type.noun }] : []
+		: nounFieldReferences(field.type, field.path))
+}
+
+/** 型別指到的全部名詞：集合的 `of`、ref 的 `list`、欄位的 `{ noun }`。 */
+export function typeReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string }>[] {
+	return [...setReferences(type, path), ...refReferences(type, path), ...nounFieldReferences(type, path)]
+}
+
+/** 換成實際的型別之後的大小（{@link resolveNounTypes}）。 */
+type Resolved = Readonly<{ type: StoredFieldType | StoredNounType; fields: number; depth: number }>
+
+/**
+ * 把欄位的 `{ noun }` 換成那個名詞的型別（遞移）。`types` 是形狀合法的型別（名詞 ID → 存放的型別）；回傳換得成的，換不成的（指到沒有型別的、list 的名詞，
+ * 走得到循環，或換完超過 {@link MAX_RESOLVED_FIELDS}、{@link MAX_RECORD_DEPTH}）不在裡面。結果和給的順序無關。
+ */
+export function resolveNounTypes(types: ReadonlyMap<string, unknown>): ReadonlyMap<string, StoredNounType> {
+	const memo = new Map<string, Resolved | undefined>()
+	const open = new Set<string>()
+	const nounType = (id: string): Resolved | undefined => {
+		if (memo.has(id)) return memo.get(id)
+		if (open.has(id) || !types.has(id)) return undefined
+		open.add(id)
+		const found = resolve(types.get(id) as Readonly<Record<string, unknown>>)
+		open.delete(id)
+		const kept = found && found.fields <= MAX_RESOLVED_FIELDS && found.depth <= MAX_RECORD_DEPTH ? found : undefined
+		memo.set(id, kept)
+		return kept
+	}
+	const resolve = (type: Readonly<Record<string, unknown>>): Resolved | undefined => {
+		if (Object.hasOwn(type, 'noun')) {
+			const target = nounType(type.noun as string)
+			if (!target || target.type.type === 'list') return undefined
+			return type.optional ? { ...target, type: { ...target.type, optional: true } as StoredFieldType } : target
+		}
+		if (type.type !== 'list' && type.type !== 'record') return { type: type as unknown as StoredFieldType, fields: 0, depth: 0 }
+		let fields = 0
+		let depth = 0
+		const converted: StoredField[] = []
+		for (const field of type.fields as readonly StoredField[]) {
+			const inside = resolve(field.type)
+			if (!inside) return undefined
+			fields += 1 + inside.fields
+			depth = Math.max(depth, inside.depth)
+			converted.push(inside.type === field.type ? field : { ...field, type: inside.type as StoredFieldType })
+		}
+		return { type: { ...type, fields: converted } as unknown as StoredNounType, fields, depth: depth + (type.type === 'record' ? 1 : 0) }
+	}
+	const result = new Map<string, StoredNounType>()
+	for (const [id, type] of types) {
+		// 沒有沿用的照原本的物件：既有的規格不多做、結果也不變。
+		const found = nounFieldReferences(type).length === 0 ? type as StoredNounType : nounType(id)?.type as StoredNounType | undefined
+		if (found) result.set(id, found)
+	}
+	return result
 }
 
 /**
@@ -709,6 +919,20 @@ export function refIssue(list: string, target: Readonly<{ kind: string; type?: u
 	if (!isRecord(target.type) || target.type.type !== 'list') return `list names the noun ${list}, which is not a list; ${tail}`
 	if (validateNounType(target.type, '/type', 'storage').length > 0) return `list names the list noun ${list}, whose type is not valid; ${tail}`
 	if (!identityField(target.type as unknown as StoredListType)) return `list names the list noun ${list}, which has no identity; ${tail}`
+	return undefined
+}
+
+/**
+ * 欄位沿用的名詞（`{ noun }`，D485、D498 (3)）指錯（B 級的資料不一致，D472）：`target` 是它指到的資源（沒有時是不存在），回傳問題的說明；指到純量或 `record` 名詞時回傳
+ * undefined（繞回自己、換成實際的型別之後太大另外報）。
+ */
+export function nounFieldIssue(noun: string, target: Readonly<{ kind: string; type?: unknown }> | undefined): string | undefined {
+	const tail = 'a field takes the type of a scalar or record noun (11 §2, D485, D498).'
+	if (!target) return `noun names ${noun}, which does not exist; ${tail}`
+	if (target.kind !== 'noun') return `noun names the ${target.kind} ${noun}; ${tail}`
+	if (!isRecord(target.type)) return `noun names the noun ${noun}, which has no type; ${tail}`
+	if (target.type.type === 'list') return `noun names the list noun ${noun}, and a field cannot hold a list yet; ${tail}`
+	if (validateNounType(target.type, '/type', 'storage').length > 0) return `noun names the noun ${noun}, whose type is not valid; ${tail}`
 	return undefined
 }
 

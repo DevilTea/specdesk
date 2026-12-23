@@ -2,8 +2,8 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { DEFINED_BY_FIELD, definedByOf, sameDefinedType, type DefinedByKind, type DefinedByRef } from './defined-by'
 import { walkNode, walkPredicate, type ExpressionReference } from './expression-format'
-import { formulaScalarType, worldOutputs, type ExpressionWorld } from './expression-world'
-import type { StoredScalarType } from './noun-type'
+import { formulaValueType, worldOutputs, type ExpressionWorld } from './expression-world'
+import type { StoredValueType } from './noun-type'
 
 /**
  * `definedBy` 的解析和定義之間的依賴圖（D468、D485；格式和型別相同的判斷在 `defined-by.ts`，那裡的檔頭說明規則）。
@@ -16,11 +16,11 @@ import type { StoredScalarType } from './noun-type'
  * （`actual` 是實際的種類）；`untyped` 是公式的型別解析不到（它的型別名詞不存在、沒有型別或是 list，公式那一邊另外報）；`type` 是型別不同（D485）。
  */
 export type DefinedByResolution =
-	| Readonly<{ status: 'ok'; kind: DefinedByKind; target: string; type: StoredScalarType; rule: string; table?: string; deleted: boolean }>
+	| Readonly<{ status: 'ok'; kind: DefinedByKind; target: string; type: StoredValueType; rule: string; table?: string; deleted: boolean }>
 	| Readonly<{ status: 'missing'; kind: DefinedByKind; target: string }>
 	| Readonly<{ status: 'kind'; kind: DefinedByKind; target: string; actual: string }>
 	| Readonly<{ status: 'untyped'; kind: DefinedByKind; target: string }>
-	| Readonly<{ status: 'type'; kind: DefinedByKind; target: string; type: StoredScalarType; rule: string; table?: string; deleted: boolean }>
+	| Readonly<{ status: 'type'; kind: DefinedByKind; target: string; type: StoredValueType; rule: string; table?: string; deleted: boolean }>
 
 /** 不在 world 裡的 ID 的種類（衍生索引的資源，例如 Feature、Rule）；沒給或找不到時當成不存在。 */
 export type KindLookup = (id: string) => string | undefined
@@ -31,7 +31,7 @@ export function resolveDefinedBy(world: ExpressionWorld, nounId: string, kindOf:
 	const ref = definedByOf(noun?.data)
 	if (!noun || !ref) return undefined
 	const { kind, target } = ref
-	const found = (type: StoredScalarType | undefined, rule: string, deleted: boolean, table?: string): DefinedByResolution => {
+	const found = (type: StoredValueType | undefined, rule: string, deleted: boolean, table?: string): DefinedByResolution => {
 		if (!type) return { status: 'untyped', kind, target }
 		const base = { kind, target, type, rule, deleted, ...(table === undefined ? {} : { table }) }
 		return sameDefinedType(noun.type, type) ? { status: 'ok', ...base } : { status: 'type', ...base }
@@ -42,7 +42,7 @@ export function resolveDefinedBy(world: ExpressionWorld, nounId: string, kindOf:
 	}
 	else {
 		const definition = world.definition(target)
-		if (definition?.kind === kind) return found(kind === 'predicate' ? { type: 'boolean' } : formulaScalarType(world, definition.element.formula!), definition.rule, definition.deleted)
+		if (definition?.kind === kind) return found(kind === 'predicate' ? { type: 'boolean' } : formulaValueType(world, definition.element.formula!), definition.rule, definition.deleted)
 	}
 	const actual = actualKind(world, target, kindOf)
 	return actual === undefined ? { status: 'missing', kind, target } : { status: 'kind', kind, target, actual }

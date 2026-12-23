@@ -9,7 +9,7 @@ import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, 
 import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { resolveOutputName } from './defined-by-key-view'
-import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, stateDisplay, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
+import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaValueType, stateDisplay, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import { ClaimRunError } from './claim-runner'
 import { claimGate, type ClaimGate, type ClaimPlace } from './claim-plan'
 import { claimChecks, type ClaimCheck } from './expression-sampling'
@@ -17,7 +17,7 @@ import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { exampleRowResults, type ExampleRowResult } from './examples-check'
 import { indexExamplesContext, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { nameMatch } from './names'
-import { compiledNamesToIds, nounJsonSchema, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, nounJsonSchema, type StoredNounType } from './noun-type'
 import { dataVersionsOf, expressionPatterns, typePatterns, type DataVersions, type PatternView } from './text-patterns'
 import { SemanticReadError } from './reads'
 
@@ -29,9 +29,9 @@ import { SemanticReadError } from './reads'
 /** 一個定義的型別資訊：摘要、幣別、單位字串（帶單位的數值才有）。 */
 export type TypeInfo = Readonly<{ type?: string; currency?: string; unit?: string }>
 
-function typeInfo(type: StoredScalarType | Readonly<{ type: 'list' }> | undefined): TypeInfo {
+function typeInfo(type: StoredNounType | undefined): TypeInfo {
 	if (!type) return {}
-	const summary = typeSummary(type as StoredScalarType)
+	const summary = typeSummary(type)
 	const numeric = type as Readonly<{ currency?: string; unit?: Readonly<Record<string, number>> }>
 	return { ...(summary ? { type: summary } : {}), ...(numeric.currency ? { currency: numeric.currency } : {}), ...(numeric.unit ? { unit: formatExpressionUnit(numeric.unit) } : {}) }
 }
@@ -70,7 +70,7 @@ async function checksOf(world: ExpressionWorld, id: string, place: ClaimPlace, g
 export function ruleDefinitionContents(world: ExpressionWorld, ruleId: string): readonly DefinitionView[] {
 	return world.definitionsOf(ruleId).map((definition) => {
 		const text = definitionText(world, definition.id)
-		const type = definition.element.formula ? formulaScalarType(world, definition.element.formula) : undefined
+		const type = definition.element.formula ? formulaValueType(world, definition.element.formula) : undefined
 		const patterns = [...typePatterns(definition.element.formula?.type), ...expressionPatterns(definition.element.formula?.expression ?? definition.element.predicate?.predicate)]
 		const dataVersions = dataVersionsOf(world, { ids: [definition.id] })
 		return {
@@ -167,7 +167,7 @@ export function listNames(index: DerivedIndex, options: Readonly<{ prefix?: stri
 	}
 	for (const definition of world.definitions()) {
 		if (!kinds.has(definition.kind) || definition.deleted || !nameMatch(definition.element.key).startsWith(prefix)) continue
-		const type = definition.element.formula ? typeInfo(formulaScalarType(world, definition.element.formula)) : { type: 'boolean' }
+		const type = definition.element.formula ? typeInfo(formulaValueType(world, definition.element.formula)) : { type: 'boolean' }
 		found.push({ name: definition.element.key, kind: definition.kind, id: definition.id, holder: { kind: 'rule', id: definition.rule }, ...(definition.element.title ? { title: definition.element.title } : {}), ...type, referencedBy: referrers(definition.id, definition.rule) })
 	}
 	// 決策表（W-03e，D324 第 4 點）：型別寫欄和輸出的個數。

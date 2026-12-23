@@ -347,7 +347,7 @@ export function absentRead(world: ExpressionWorld, self: string | undefined, dir
 }
 
 /**
- * 這些運算式自己直接讀得到沒有值的東西：可以不給的名詞和欄位、可以沒有值的公式，或寫了 `{ absent: true }`。引用的定義裡面的不算。沿 ref 讀別的 list 時當成讀得到。
+ * 這些運算式自己直接讀得到沒有值的東西：可以不給的名詞和欄位、可以沒有值的公式，或寫了 `{ absent: true }`。引用的定義裡面的不算。沿 ref 讀別的 list、讀 `record` 裡面的欄位時當成讀得到。
  */
 export function readsOptional(world: ExpressionWorld, parts: Readonly<{ expression?: unknown; predicate?: unknown; property?: unknown }>): boolean {
 	if (mayLackValue(parts)) return true
@@ -356,7 +356,8 @@ export function readsOptional(world: ExpressionWorld, parts: Readonly<{ expressi
 	walkNode(parts.expression, '', context)
 	walkPredicate(parts.predicate, '', context)
 	walkProperty(parts.property, '', context)
-	const optional = (type: unknown): boolean => isRecord(type) && (type.optional === true || (typeof type.noun === 'string' && optional(world.noun(type.noun)?.type)))
+	// `record` 裡面可以不給的欄位也算（D498 (3)）：整筆放進別的地方時讀得到。
+	const optional = (type: unknown): boolean => isRecord(type) && (type.optional === true || (typeof type.noun === 'string' && optional(world.noun(type.noun)?.type)) || (type.type === 'record' && Array.isArray(type.fields) && type.fields.some(field => isRecord(field) && optional(field.type))))
 	return references.some(({ path, kind, target, list, via }) => {
 		// `followUp`、`set` 改的名詞是寫，不是讀。
 		if (/^\/followUp\/[^/]+$/u.test(path)) return false
@@ -383,19 +384,19 @@ export function unsettledBy(result: Exclude<ExpressionCheckResult | ProofFailure
 	return { unsettled: `evaluation fails for another reason (for example a division by zero, or a value outside its declared range)${failed > 0 ? ` on ${failed} sample(s)` : ''}, and nothing is known about the inputs where that happens first; fix that failure and check again` }
 }
 
-/** 沒有給的是哪個名詞或欄位（`key`）：`<名詞>`、`<list>.<欄位>`，或自己寫成沒有值的公式。 */
+/** 沒有給的是哪個名詞或欄位（`key`）：`<名詞>`、`<list>.<欄位>`，或自己寫成沒有值的公式；`record` 裡面的寫完整的路徑（`response.status`，D498 (3)）。 */
 function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | undefined): string | undefined {
 	const keyOf = (name: string): string => {
 		const id = lifecycleElementIdOfName(name)
 		return (id === undefined ? undefined : world.keyOf(id) ?? id) ?? name
 	}
 	if (!source) return undefined
-	if ('formula' in source) return keyOf(source.formula)
-	if ('noun' in source) return keyOf(source.noun)
-	const list = lifecycleElementIdOfName(source.list)
-	const type = list === undefined ? undefined : world.noun(list)?.type
-	const field = type?.type === 'list' ? type.fields.find(item => lifecycleCompiledName(item.id) === source.field)?.key : undefined
-	return `${keyOf(source.list)}.${field ?? source.field}`
+	const start = 'formula' in source ? source.formula : 'noun' in source ? source.noun : source.list
+	const steps = [...('list' in source ? [source.field] : []), ...(source.follow ?? [])]
+	return [keyOf(start), ...steps.map((step) => {
+		const id = lifecycleElementIdOfName(step)
+		return (id === undefined ? undefined : world.fieldOf(id)?.key) ?? step
+	})].join('.')
 }
 
 /** 訊息裡的說法和診斷的 `missing`。 */

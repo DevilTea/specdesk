@@ -7,8 +7,8 @@ import { effectReferences, ruleEffects, type RuleEffect } from './expression-for
 import type { ExpressionWorld } from './expression-world'
 
 /**
- * 一個樣式的說明（D497；11 §2）：`part` 是樣式的結構（Workbench 用介面語言寫成一句話），`matching`、`failing` 是工具產生的符合和不符合的例子。`field` 是 list 名詞的
- * 欄位的 `key`。樣式是作者寫的正規表示式的子集，不會寫程式的人看說明和例子。
+ * 一個樣式的說明（D497；11 §2）：`part` 是樣式的結構（Workbench 用介面語言寫成一句話），`matching`、`failing` 是工具產生的符合和不符合的例子。`field` 是 list、`record` 的
+ * 欄位的 `key`，`record` 裡面的寫完整的路徑（`body.code`）。樣式是作者寫的正規表示式的子集，不會寫程式的人看說明和例子。
  */
 export type PatternView = Readonly<{ field?: string; pattern: string; part: ExpressionPatternPart; matching: readonly string[]; failing: readonly string[] }>
 
@@ -18,12 +18,16 @@ function patternView(pattern: unknown, maxLength: unknown, field?: string): read
 	return described.valid ? [{ ...(field === undefined ? {} : { field }), pattern, part: described.part, matching: described.matching, failing: described.failing }] : []
 }
 
-/** 一個型別（名詞的、公式直接寫的）的 text 的樣式；list 依欄位的順序。 */
+/** 一個型別（名詞的、公式直接寫的）的 text 的樣式；list、`record` 依欄位的順序。 */
 export function typePatterns(type: unknown): readonly PatternView[] {
 	if (!isRecord(type)) return []
 	if (type.type === 'text') return patternView(type.pattern, type.maxLength)
-	if (type.type !== 'list' || !Array.isArray(type.fields)) return []
-	return type.fields.flatMap(field => isRecord(field) && isRecord(field.type) && field.type.type === 'text' ? patternView(field.type.pattern, field.type.maxLength, typeof field.key === 'string' ? field.key : undefined) : [])
+	if ((type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return []
+	return type.fields.flatMap((field) => {
+		if (!isRecord(field)) return []
+		const key = typeof field.key === 'string' ? field.key : undefined
+		return typePatterns(field.type).map(view => ({ ...view, ...(key === undefined ? {} : { field: view.field === undefined ? key : `${key}.${view.field}` }) }))
+	})
 }
 
 /** 走過一段存放的運算式的每個物件（不遞迴：內容可能是繞過服務寫進 Git 的，深度沒有保證）。 */

@@ -11,7 +11,7 @@ import { toBedrockType, type ListLookup, type SetUniverse, type StoredNounType }
 
 /**
  * 範例資料的值符不符合它的名詞（W-03d；19 §4〔共識：D333〕〔推得：D110、D333、D358〕）：值照由名詞產生的 JSON Schema 寫（數值是十進位字串、
- * 依數學上的值判斷格點和範圍，list 的欄位用 `key`、enum 用傳輸值 `value`）。檢查用 `bedrock/expression` 對同一個型別的輸入檢查（和 JSON
+ * 依數學上的值判斷格點和範圍，list 和 `record` 的欄位用 `key`、enum 用傳輸值 `value`）。檢查用 `bedrock/expression` 對同一個型別的輸入檢查（和 JSON
  * Schema 描述同一種寫法，`docs/expression/wire-format.md` 的「值」）：名詞的型別以 `key` 命名換成 bedrock 的型別，值當成那個名詞的輸入。
  *
  * - duration、instant 寫 ISO 8601，text 寫字串，集合寫 enum 傳輸值的陣列（D465–D467）；集合的值域是 `of` 指到的 enum 名詞的值（`universe`）。
@@ -34,10 +34,10 @@ export function fixtureValueIssues(type: StoredNounType, value: unknown, univers
 	const result = evaluateExpression(defined.data, { [name]: value }, { formulas: [], predicates: [] })
 	if (result.success) {
 		if (type.type !== 'list' || !Array.isArray(value)) return []
-		const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, items: value, at: (index: number, field?: Readonly<{ key: string }>) => field ? jsonPointer(jsonPointer('/value', index), field.key) : jsonPointer('/value', index) }
+		const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, items: value, at: (index: number, follow: readonly Readonly<{ key: string }>[] = []) => follow.reduce((at, field) => jsonPointer(at, field.key), jsonPointer('/value', index)) }
 		return listIntegrityProblems([list]).map(problem => ({ code: 'fixture.value_mismatch', path: problem.path, message: problem.message }))
 	}
-	return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of enum values, list fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))
+	return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of enum values, list and record fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))
 }
 
 /** 衍生索引上的檢查（產品設定給範例資料的 contributor 用）。 */

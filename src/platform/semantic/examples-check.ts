@@ -9,7 +9,7 @@ import { compiledName, idOf, literalFor, storedValue, type StoredRegion } from '
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup, type ExampleValueType } from './examples-columns'
-import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EvaluationMemo, type EvaluationOutcome, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
+import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EvaluationMemo, type EvaluationOutcome, type EvaluationPlainValue, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
 import { ruleEffects, type RuleEffect } from './expression-format'
 import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } from './invariant-anchors'
@@ -17,7 +17,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { listIntegrityProblems, type IntegrityList } from './list-integrity'
-import { compiledNamesToIds, fieldScalarType, isRichType, richValueProblem, sameRichValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, fieldValueType, isRichType, richValueProblem, sameRichValue, sameTypedValue, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
@@ -259,6 +259,11 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 				continue
 			}
 			if (!type || type.type === 'list') continue
+			// `record`（D498 (3)）逐欄位檢查，和輸入的 list 一筆相同，不檢查範圍。
+			if (type.type === 'record') {
+				checkInputValue(value, entry!.info, `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, context, add, true)
+				continue
+			}
 			const problem = value === null ? notGivenProblem(type) : typedValueProblem(value, type, entry!.info, false)
 			if (problem) add('error', 'example.value_invalid', `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, `${problem}; the expected column ${entry!.info.display} has that type (11 §2, D110).`)
 		}
@@ -429,7 +434,7 @@ function integrityList(value: unknown, info: ExampleColumnInfo, at: string, cont
 		return { ...base, items: fixture.value, at: () => jsonPointer(at, 'fixture'), checkedAlone: true }
 	}
 	if (!Array.isArray(value)) return undefined
-	return { ...base, items: storedToSchemaValue(value, type, world.universe, world.lists) as readonly unknown[], at: (index, field) => field ? jsonPointer(jsonPointer(at, index), field.id) : jsonPointer(at, index) }
+	return { ...base, items: storedToSchemaValue(value, type, world.universe, world.lists) as readonly unknown[], at: (index, follow = []) => follow.reduce((where, field) => jsonPointer(where, field.id), jsonPointer(at, index)) }
 }
 
 /** 一個輸入值的型別、範圍、範例資料和狀態。 */
@@ -445,7 +450,10 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 		if (fixture && fixture.noun !== info.target) add('error', 'example.fixture_type', `${path}/fixture`, `The example data ${value.fixture} ${fixture.noun === undefined ? 'has no noun' : `is typed by the noun ${fixture.noun}`}, not by the column's noun ${info.display} (${info.target}); a row uses example data of the column's noun (D333, 19 §4).`, value.fixture)
 		return
 	}
-	const describe = `the column ${info.display} reads the noun ${info.target}`
+	// 預期欄可以是公式；`owner` 是欄位屬於誰。
+	const ofNoun = info.kind !== 'formula'
+	const describe = ofNoun ? `the column ${info.display} reads the noun ${info.target}` : `the column ${info.display} expects the value of the formula ${info.target}`
+	const owned = ofNoun ? `the noun ${info.display}` : `the formula ${info.display}`
 	// 沒給（D498 (1)）。
 	if (value === null) {
 		const problem = notGivenProblem(type)
@@ -464,22 +472,36 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 				add('error', 'example.value_invalid', itemAt, `A list item is an object keyed by field; ${describe} (11 §2, D110).`)
 				continue
 			}
-			for (const field of Object.keys(item)) if (!type.fields.some(candidate => candidate.id === field)) add('error', 'example.value_invalid', jsonPointer(itemAt, field), `${field} is not a field of the noun ${info.display} (D358, D110).`)
-			for (const field of type.fields) {
-				if (!Object.hasOwn(item, field.id)) {
-					// 可以不給的欄位（D498 (1)）。
-					if (field.type.optional) continue
-					add('error', 'example.value_invalid', itemAt, `The item has no value for the field ${field.key}; every item gives every field that is not optional (D358, D110).`)
-					continue
-				}
-				// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
-				const fieldType = fieldScalarType(field.type, info.lists)
-				if (fieldType) scalar(item[field.id], fieldType, jsonPointer(itemAt, field.id), `the field ${field.key} of the noun ${info.display}`)
-			}
+			fields(item, type.fields, itemAt, '', 'item')
 		}
 		return
 	}
-	scalar(value, type as StoredScalarType, path, describe)
+	entered(value, type as StoredValueType, path, describe, '')
+
+	/** 一筆（list 的一筆、`record`）的欄位；`within` 是前面經過的欄位的 `key`（`body.`）。 */
+	function fields(item: Readonly<Record<string, unknown>>, declared: readonly StoredField[], at: string, within: string, owner: 'item' | 'record') {
+		for (const field of Object.keys(item)) if (!declared.some(candidate => candidate.id === field)) add('error', 'example.value_invalid', jsonPointer(at, field), `${field} is not a field of ${within === '' ? '' : `${within.slice(0, -1)} in `}${owned} (D358, D110).`)
+		for (const field of declared) {
+			if (!Object.hasOwn(item, field.id)) {
+				// 可以不給的欄位（D498 (1)）。
+				if (field.type.optional) continue
+				add('error', 'example.value_invalid', at, `The ${owner} has no value for the field ${within}${field.key}; every ${owner} gives every field that is not optional (D358, D110).`)
+				continue
+			}
+			// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
+			const fieldType = fieldValueType(field.type, info.lists)
+			if (fieldType) entered(item[field.id], fieldType, jsonPointer(at, field.id), `the field ${within}${field.key} of ${owned}`, `${within}${field.key}.`)
+		}
+	}
+
+	function entered(entry: unknown, valueType: StoredValueType, at: string, what: string, within: string) {
+		if (valueType.type !== 'record') return scalar(entry, valueType, at, what)
+		if (!isRecord(entry)) {
+			add('error', 'example.value_invalid', at, `The value is a record: write an object keyed by field; ${what} (11 §2, D110).`)
+			return
+		}
+		fields(entry, valueType.fields, at, within, 'record')
+	}
 
 	function scalar(entry: unknown, scalarType: StoredScalarType, at: string, what: string) {
 		const problem = typedValueProblem(entry, scalarType, info, false)
@@ -1772,7 +1794,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				continue
 			}
 			shown.actual = value.value
-			if (!sameComputed(world, expected, value))
+			const declared = entry.info.type
+			if (!sameComputed(world, expected, value, declared?.type === 'states' ? undefined : declared))
 				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${shownValue(value.value)}${after ? ` after ${opKey}` : ''}.`, extra)
 			else if (!after) expectedDefinitions.push(target)
 		}
@@ -2405,8 +2428,8 @@ function sameMember(left: readonly string[] | undefined, right: readonly string[
 	return (left ?? []).join('.') === (right ?? []).join('.')
 }
 
-/** 例子表的一個值（存放的寫法）：boolean、字串，集合的 enum 值 ID 陣列（D466），或 null（沒給，D498 (1)）。 */
-export type ExampleValue = null | StoredValue | readonly string[]
+/** 例子表的一個值（存放的寫法）：boolean、字串，集合的 enum 值 ID 陣列（D466），以欄位 ID 為 key 的 `record`（D498 (3)），或 null（沒給，D498 (1)）。 */
+export type ExampleValue = null | StoredValue | readonly string[] | EvaluationPlainValue
 
 /** 兩個存放的值相同（數值依數學上的值，D369）。 */
 function sameStored(left: unknown, right: unknown): boolean {
@@ -2418,7 +2441,9 @@ function sameStored(left: unknown, right: unknown): boolean {
  * 存放的預期值和算出的值相同：enum 的預期存 ID，算出的是傳輸值；數值依數學上的值；duration、instant 依秒數；集合存 enum 值 ID 的陣列，算出的是
  * 傳輸值的陣列，不看順序（D465、D466）。
  */
-function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>): boolean {
+function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>, type: StoredNounType | undefined): boolean {
+	// `record`（D498 (3)）：存放的寫法（欄位 ID、enum 值 ID）換成和算出的值一樣的寫法再逐欄位比。
+	if (value.type === 'record') return type !== undefined && expected !== null && sameSchemaValue(world, type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value)
 	if (value.type === 'set') return Array.isArray(expected) && sameRichValue(value, expected.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item), value.value)
 	if (value.type === 'duration' || value.type === 'instant') return sameRichValue(value, expected, value.value)
 	if (value.type === 'text') return expected === value.value
@@ -2434,7 +2459,15 @@ function label(world: ExpressionWorld, value: unknown): string {
 	if (value === null) return NOT_GIVEN
 	if (Array.isArray(value)) return JSON.stringify(value.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item))
 	if (typeof value === 'string' && isUuidV7(value)) return world.enumValue(value)?.value ?? value
+	if (isRecord(value)) return JSON.stringify(schemaShown(world, value))
 	return String(value)
+}
+
+/** 一筆 `record`（D498 (3)）的存放寫法換成顯示用的：欄位寫 `key`，enum 值寫傳輸值。 */
+function schemaShown(world: ExpressionWorld, value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(item => schemaShown(world, item))
+	if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([field, entry]) => [world.fieldOf(field)?.key ?? field, schemaShown(world, entry)]))
+	return typeof value === 'string' && isUuidV7(value) ? world.enumValue(value)?.value ?? value : value
 }
 
 /** 操作在訊息裡的名稱（`key`，沒有時是 ID）。 */
@@ -2447,20 +2480,13 @@ function operationName(world: ExpressionWorld, id: string): string {
 export type ExampleCellValue = ExampleValue | readonly Readonly<Record<string, unknown>>[]
 
 /**
- * 兩個照名詞的 JSON Schema 寫的值相同（after 欄，D464）：數值依數學上的值，duration、instant 依秒數，集合不看順序，list 逐筆逐欄位比（順序要相同）。
+ * 兩個照名詞的 JSON Schema 寫的值相同（after 欄，D464）：數值依數學上的值，duration、instant 依秒數，集合不看順序，list 逐筆逐欄位比（順序要相同），`record` 逐欄位比。
  */
 function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown, only?: ReadonlySet<string>): boolean {
-	const scalar = (scalarType: StoredScalarType | undefined, a: unknown, b: unknown): boolean => {
+	return sameTypedValue(type, left, right, world.lists, (scalarType, a, b) => {
 		if (isDecimalString(a) && isDecimalString(b)) return compareDecimals(a, b) === 0
 		return scalarType && isRichType(scalarType) ? sameRichValue(scalarType, a, b) : a === b
-	}
-	if (type.type !== 'list') return scalar(type, left, right)
-	if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
-	return left.every((item, index) => {
-		const other = right[index]
-		if (!isRecord(item) || !isRecord(other)) return false
-		return type.fields.every(field => (only !== undefined && !only.has(field.key)) || scalar(fieldScalarType(field.type, world.lists), item[field.key], other[field.key]))
-	})
+	}, only)
 }
 
 /**

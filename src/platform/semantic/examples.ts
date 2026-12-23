@@ -5,6 +5,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { isDecimalString } from './decision-table'
 import { checksConsistency, checksMissingValues, type CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
+import { MAX_RECORD_DEPTH } from './noun-type'
 import { whenRefs } from './operation-under-test'
 
 /**
@@ -236,11 +237,12 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 					const entryAt = jsonPointer(expectAt, column)
 					if (!expectColumns.has(column)) add(entryAt, `${column} is not an expected column of this examples table (11 §2).`)
 					else if (afterColumns.has(column)) {
-						// after 欄的值照名詞的型別寫（D464）：純量、集合或 list；範例資料是輸入，不是預期值。
-						if (isRecord(entry)) add(entryAt, 'An after value is the noun\'s value after the operation: write true or false, a string, a set as a list of enum value IDs, or a list of items; example data ({ fixture }) is for input values (11 §2, D464).')
+						// after 欄的值照名詞的型別寫（D464）：純量、集合、`record` 或 list；範例資料是輸入，不是預期值。
+						if (isRecord(entry) && Object.hasOwn(entry, 'fixture')) add(entryAt, 'An after value is the noun\'s value after the operation: write true or false, a string, a set as a list of enum value IDs, a record or a list of items; example data ({ fixture }) is for input values (11 §2, D464).')
 						else inputValueShape(entry, entryAt, 'noun', add)
 					}
-					else if (entry !== null && !atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, or null when an optional formula has no value (11 §2).`)
+					else if (isRecord(entry)) fieldsShape(entry, entryAt, 'A record', add)
+					else if (entry !== null && !atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record keyed by field ID, or null when an optional formula has no value (11 §2).`)
 				}
 			}
 		}
@@ -353,6 +355,17 @@ function setShape(value: unknown): boolean {
 	return Array.isArray(value) && value.every(item => isUuidV7(item))
 }
 
+/** list 的一筆或 `record`（D498 (3)）的寫法：以欄位 ID 為 key；值是單一的值、集合，或裡面的一筆 `record`。 */
+function fieldsShape(item: Readonly<Record<string, unknown>>, itemAt: string, owner: 'A list item' | 'A record', add: Add, depth = 1): void {
+	if (depth > MAX_RECORD_DEPTH + 1) return add(itemAt, `Records are nested more than ${MAX_RECORD_DEPTH} deep.`)
+	for (const [field, entry] of Object.entries(item)) {
+		if (!isUuidV7(field)) add(jsonPointer(itemAt, field), `${field} is not a field ID: ${owner === 'A record' ? 'records are' : 'list items are'} keyed by the noun's field IDs (D358); write_semantic_nodes also takes field keys.`)
+		else if (entry === null) add(jsonPointer(itemAt, field), `null is not a field value: leave the field out of the ${owner === 'A record' ? 'record' : 'item'} when an optional field has no value (11 §2, D498).`)
+		else if (isRecord(entry)) fieldsShape(entry, jsonPointer(itemAt, field), 'A record', add, depth + 1)
+		else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, or a record keyed by field ID.`)
+	}
+}
+
 /** 輸入值的寫法（不看型別，型別要看名詞，是 validate 的事）：狀態欄只能寫狀態 ID。 */
 function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle', add: Add): void {
 	if (kind === 'lifecycle') {
@@ -362,7 +375,8 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 	// 沒給（D498 (1)）：欄的型別能不能不給由 validate 檢查。
 	if (value === null || atomShape(value)) return
 	if (isRecord(value)) {
-		if (Object.keys(value).length !== 1 || !Object.hasOwn(value, 'fixture')) add(at, 'A value written as an object is { fixture: <example data ID> } (D333).')
+		if (!Object.hasOwn(value, 'fixture')) fieldsShape(value, at, 'A record', add)
+		else if (Object.keys(value).length !== 1) add(at, 'A value written as an object is { fixture: <example data ID> } (D333), or a record keyed by field ID (D358, D498).')
 		else if (!isUuidV7(value.fixture)) add(jsonPointer(at, 'fixture'), 'fixture is the example data\'s lowercase UUIDv7 internal ID (D57, D333).')
 		return
 	}
@@ -379,15 +393,11 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 				add(itemAt, 'A list item is an object keyed by field ID (D358).')
 				continue
 			}
-			for (const [field, entry] of Object.entries(item)) {
-				if (!isUuidV7(field)) add(jsonPointer(itemAt, field), `${field} is not a field ID: list items are keyed by the noun's field IDs (D358); write_semantic_nodes also takes field keys.`)
-				else if (entry === null) add(jsonPointer(itemAt, field), 'null is not a field value: leave the field out of the item when an optional field has no value (11 §2, D498).')
-				else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), or a set as a list of enum value IDs.`)
-			}
+			fieldsShape(item, itemAt, 'A list item', add)
 		}
 		return
 	}
-	add(at, `${JSON.stringify(value)} is not a value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a list of items, { fixture: <example data ID> }, or null when an optional noun is not given (11 §2).`)
+	add(at, `${JSON.stringify(value)} is not a value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record or a list of items keyed by field ID, { fixture: <example data ID> }, or null when an optional noun is not given (11 §2).`)
 }
 
 /**
@@ -478,6 +488,15 @@ export function examplesReferences(value: unknown): readonly ExamplesReference[]
 				seen.add(`${kind}\u0000${target}`)
 				found.push({ path, kind, target })
 			}
+			const inside = (item: unknown, itemAt: string): void => {
+				if (!isRecord(item)) return
+				for (const [key, atom] of Object.entries(item)) {
+					const fieldAt = jsonPointer(itemAt, key)
+					if (isUuidV7(key)) once('field', key, fieldAt)
+					if (isUuidV7(atom)) once('enumValue', atom, fieldAt)
+					else inside(atom, fieldAt)
+				}
+			}
 			for (const field of ['values', 'expect'] as const) {
 				const cells = row[field]
 				if (!isRecord(cells)) continue
@@ -490,16 +509,8 @@ export function examplesReferences(value: unknown): readonly ExamplesReference[]
 					}
 					if (isRecord(entry) && isUuidV7(entry.fixture)) found.push({ path: `${at}/fixture`, kind: 'fixture', target: entry.fixture })
 					else if (isUuidV7(entry)) found.push({ path: at, kind: 'enumValue', target: entry })
-					else if (Array.isArray(entry)) {
-						for (const [position, item] of entry.entries()) {
-							if (!isRecord(item)) continue
-							for (const [key, atom] of Object.entries(item)) {
-								const itemAt = `${at}/${position}/${jsonPointer('', key).slice(1)}`
-								if (isUuidV7(key)) once('field', key, itemAt)
-								if (isUuidV7(atom)) once('enumValue', atom, itemAt)
-							}
-						}
-					}
+					else if (Array.isArray(entry)) for (const [position, item] of entry.entries()) inside(item, `${at}/${position}`)
+					else inside(entry, at)
 				}
 			}
 		}
@@ -537,8 +548,8 @@ export function withoutExampleRows(content: Readonly<Record<string, unknown>>): 
 }
 
 /**
- * 欄（或 list 的欄位）的值是不是數值：`true` 是數值，`false` 不是（text、時間、集合等），`undefined` 是不知道。{@link normalizeExamples} 用。
- * `field` 是 list 名詞的欄位 ID。
+ * 欄（或 list、`record` 裡面的欄位）的值是不是數值：`true` 是數值，`false` 不是（text、時間、集合等），`undefined` 是不知道。{@link normalizeExamples} 用。
+ * `field` 是 list 或 `record` 名詞的欄位 ID（在第幾層都可以）。
  */
 export type ExampleNumericLookup = (column: string, field?: string) => boolean | undefined
 
@@ -548,9 +559,10 @@ export type ExampleNumericLookup = (column: string, field?: string) => boolean |
  */
 export function normalizeExamples(examples: StoredExamples, numeric: ExampleNumericLookup = () => undefined): JsonObject {
 	const atom = (value: unknown, isNumeric: boolean | undefined): unknown => isNumeric !== false && isDecimalString(value) ? canonicalExpressionDecimal(value) : value
+	const inside = (column: string, item: Readonly<Record<string, unknown>>): unknown => Object.fromEntries(Object.entries(item).map(([field, entry]) => [field, isRecord(entry) ? inside(column, entry) : atom(entry, numeric(column, field))]))
 	const input = (column: string, value: unknown): unknown => Array.isArray(value)
-		? value.map(item => isRecord(item) ? Object.fromEntries(Object.entries(item).map(([field, entry]) => [field, atom(entry, numeric(column, field))])) : item)
-		: atom(value, numeric(column))
+		? value.map(item => isRecord(item) ? inside(column, item) : item)
+		: isRecord(value) ? inside(column, value) : atom(value, numeric(column))
 	return {
 		...examples,
 		rows: examples.rows.map(row => ({

@@ -23,12 +23,12 @@ import {
 } from './decision-table'
 import { crossModelCheck, type CrossModelView } from './cross-model-check'
 import { compileDecisionTable, compiledName, compileWhen, idOf, sameValue, storedInputs, storedRegion, storedValue, type StoredRegion } from './decision-table-compile'
-import { formulaScalarType } from './expression-compile'
+import { formulaValueType } from './expression-compile'
 import { ExpressionWorld, worldFromSource, worldOutputs } from './expression-world'
 import { lifecycleDomainResolver } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { readSemanticNode, type SemanticSource } from './nodes'
-import { compiledNamesToIds, decisionScalar, isDecisionScalar, requiredType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, decisionScalar, isDecisionScalar, requiredType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
 import { decidingOperations, OPERATION_COLUMN_DISPLAY, operationColumnOf, rowOperations } from './operation-table'
 
 /**
@@ -351,7 +351,7 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 		else add('error', 'decision_table.source_missing', at, `The column reads the ${kind} ${target}, which does not exist in this change set (D110).`, target)
 		return undefined
 	}
-	const type: StoredScalarType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaScalarType(world, definition.element.formula!)
+	const type: StoredValueType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaValueType(world, definition.element.formula!)
 	if (!type) {
 		add('error', 'decision_table.source_kind', at, `The formula ${target} has no scalar type that resolves (its type noun is missing, has no type or is a list), so the column has no type (11 §8).`, target)
 		return undefined
@@ -387,8 +387,8 @@ function resolveOutputType(output: StoredOutput, world: ExpressionWorld, path: s
 }
 
 /** 決策表收不進的型別（11 §8；集合照 D466 先用 `contains`、`subset` 變成 boolean）。 */
-function notDecisionScalar(subject: string, type: StoredScalarType): string {
-	const hint = type.type === 'set' ? ' Turn the set into a boolean first with a predicate (contains, subset, isEmpty) and read that predicate (11 §2, D466).' : ' Compare it in a predicate and read that predicate.'
+function notDecisionScalar(subject: string, type: StoredNounType): string {
+	const hint = type.type === 'record' ? ' Read one of its fields in a formula or predicate ({ noun, follow } or { formula, follow }) and read that formula or predicate (11 §2, D498).' : type.type === 'set' ? ' Turn the set into a boolean first with a predicate (contains, subset, isEmpty) and read that predicate (11 §2, D466).' : ' Compare it in a predicate and read that predicate.'
 	return `${subject}, whose type is ${type.type}; a decision table column or output is boolean, integer, decimal, money or enum (11 §8).${hint}`
 }
 

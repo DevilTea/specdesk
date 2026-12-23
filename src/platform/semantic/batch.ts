@@ -29,7 +29,7 @@ import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { OPERATION_RESOURCE_KIND, operationFromKeyView, operationOutcomes, outcomeKeyMatch } from './operation'
 import { tableDecidesOutcome } from './operation-table'
 import { operationUnderTest, whenRefs } from './operation-under-test'
-import { nounTypeElements, nounTypeFromKeyView, refReferences, setReferences } from './noun-type'
+import { nounTypeElements, nounTypeFromKeyView, typeReferences } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
@@ -321,16 +321,16 @@ const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
 
 /**
  * 用 `key` 寫的引用：比對用的名稱 → 寫的 `key`、套用期間的暫時 ID、出現的位置。`paths` 是字串裡的 `{{ref:key}}`（F-03），`setPaths` 是名詞型別裡
- * 集合的 `of`（D466），`refPaths` 是 list 的 ref 欄位的 `list`（D467）。
+ * 集合的 `of`（D466），`refPaths` 是 list 的 ref 欄位的 `list`（D467），`fieldPaths` 是欄位的 `{ noun }`（D498 (3)）。
  */
-type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[]; nounPaths: string[]; operationPaths: string[]; whenPaths: string[] }>
+type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[]; fieldPaths: string[]; nounPaths: string[]; operationPaths: string[]; whenPaths: string[] }>
 
 /**
  * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`（D463），`operationPaths` 是錨點的 `operationId`（D463、D489），
  * `whenPaths` 是 Scenario `when` 步驟的 `{{ref:…}}`（名詞或受測的操作，D490 (1)）。
  */
 function keyReference(key: string, placeholder: string): KeyReference {
-	return { key, placeholder, paths: [], setPaths: [], refPaths: [], nounPaths: [], operationPaths: [], whenPaths: [] }
+	return { key, placeholder, paths: [], setPaths: [], refPaths: [], fieldPaths: [], nounPaths: [], operationPaths: [], whenPaths: [] }
 }
 
 /** 近似但不合法的標記（照文字存，回應附提示）：哪一個操作、請求裡的位置。 */
@@ -483,9 +483,27 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		entry.refPaths.push(`${path}/list`)
 		return { ...value, list: entry.placeholder }
 	}
+	// 欄位沿用另一個名詞的型別（`{ noun }`，D498 (3)）：寫法和上面相同。
+	const fieldNoun = (value: Record<string, unknown>, path: string): unknown => {
+		const id = isUuidV7(value.noun)
+		const written: unknown = value.noun
+		if (typeof written !== 'string' || id) return value
+		if (written.startsWith(ALIAS_PREFIX)) return { ...value, noun: ref(written, `${path}/noun`) }
+		const match = nameMatch(written)
+		let entry = keys.get(match)
+		if (!entry) keys.set(match, entry = keyReference(written, generateId()))
+		entry.fieldPaths.push(`${path}/noun`)
+		return { ...value, noun: entry.placeholder }
+	}
 	const setOf = (value: unknown, path: string): unknown => {
 		if (!isRecord(value)) return value
-		if (value.type === 'list' && Array.isArray(value.fields)) return { ...value, fields: value.fields.map((field, at) => isRecord(field) && isRecord(field.type) ? { ...field, type: field.type.type === 'ref' ? refList(field.type, `${path}/fields/${at}/type`) : setOf(field.type, `${path}/fields/${at}/type`) } : field) }
+		if ((value.type === 'list' || value.type === 'record') && Array.isArray(value.fields)) {
+			return { ...value, fields: value.fields.map((field, at) => {
+				if (!isRecord(field) || !isRecord(field.type)) return field
+				const typeAt = `${path}/fields/${at}/type`
+				return { ...field, type: field.type.type === 'ref' ? refList(field.type, typeAt) : Object.hasOwn(field.type, 'noun') ? fieldNoun(field.type, typeAt) : setOf(field.type, typeAt) }
+			}) }
+		}
 		const written = isUuidV7(value.of)
 		const of: unknown = value.of
 		if (value.type !== 'set' || typeof of !== 'string' || written) return value
@@ -1015,6 +1033,7 @@ class Batch {
 				...[...entry.paths, ...entry.whenPaths].map(path => ({ code: 'semantic.unreadable_resource', path, message: `{{ref:${entry.key}}} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or refer by internal ID ({{ref:<id>}}).` })),
 				...entry.setPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `of: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the enum noun's internal ID.` })),
 				...entry.refPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `list: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the list noun's internal ID.` })),
+				...entry.fieldPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `noun: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the list noun's internal ID.` })),
 			]))
 		}
 		const issues: Diagnostic[] = []
@@ -1023,7 +1042,7 @@ class Batch {
 			const found = resolveIn(table, entry.key)
 			// 錨點的 `operationId`（D463）要對到操作；`when` 步驟的引用（D490 (1)）可以是名詞或操作；其他位置要對到名詞。同一個名稱只對到一個定義，所以要名詞和要
 			// 操作的位置不會同時成立。
-			const nounOnly = entry.paths.length + entry.setPaths.length + entry.refPaths.length + entry.nounPaths.length > 0
+			const nounOnly = entry.paths.length + entry.setPaths.length + entry.refPaths.length + entry.fieldPaths.length + entry.nounPaths.length > 0
 			if (found.status === 'found' && (found.kind === 'noun' ? entry.operationPaths.length === 0 : found.kind === 'operation' && !nounOnly)) {
 				ids.set(entry.placeholder, found.id)
 				continue
@@ -1055,6 +1074,11 @@ class Batch {
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `list: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; a ref points to a list noun with an identity (11 §2, D467).` })
 				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `list: ${JSON.stringify(entry.key)} is not the key of a live noun in this change set after this batch; a ref points to a list noun with an identity (11 §2, D467).${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the list noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
 			}
+			for (const path of entry.fieldPaths) {
+				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `noun: ${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the noun's internal ID, or rename all but one first.` })
+				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `noun: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; a field takes the type of a scalar or record noun (11 §2, D498).` })
+				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `noun: ${JSON.stringify(entry.key)} is not the key of a live noun in this change set after this batch; a field takes the type of a scalar or record noun (11 §2, D498).${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
+			}
 			for (const path of entry.setPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `of: ${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the enum noun's internal ID, or rename all but one first.` })
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `of: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; a set is made of the values of an enum noun (11 §2, D466).` })
@@ -1069,7 +1093,8 @@ class Batch {
 			if (!isRecord(type)) return type
 			if (type.type === 'set' && typeof type.of === 'string' && ids.has(type.of)) return { ...type, of: ids.get(type.of)! }
 			if (type.type === 'ref' && typeof type.list === 'string' && ids.has(type.list)) return { ...type, list: ids.get(type.list)! }
-			if (type.type === 'list' && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }
+			if (Object.hasOwn(type, 'noun') && typeof type.noun === 'string' && ids.has(type.noun)) return { ...type, noun: ids.get(type.noun)! }
+			if ((type.type === 'list' || type.type === 'record') && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }
 			return type
 		}
 		// 操作的 `params`、`changes`（D463）和錨點的 `operationId`。
@@ -1085,7 +1110,7 @@ class Batch {
 				working.data = { ...working.data, anchors: working.data.anchors.map(anchor => isRecord(anchor) && typeof anchor.operationId === 'string' && ids.has(anchor.operationId) ? { ...anchor, operationId: ids.get(anchor.operationId)! } : anchor) }
 		}
 		for (const working of this.resources.values()) {
-			if (working.kind === 'noun' && isRecord(working.data.type) && [...setReferences(working.data.type), ...refReferences(working.data.type)].some(reference => ids.has(reference.target))) working.data = { ...working.data, type: swapOf(working.data.type) as JsonObject }
+			if (working.kind === 'noun' && isRecord(working.data.type) && typeReferences(working.data.type).some(reference => ids.has(reference.target))) working.data = { ...working.data, type: swapOf(working.data.type) as JsonObject }
 			if (working.kind === LIFECYCLE_RESOURCE_KIND) continue
 			const kind = working.kind
 			if (!fragmentSlots(kind, working.data).some(slot => placeholders(slot.value))) continue
@@ -1738,7 +1763,7 @@ class Batch {
 			for (const kind of lookup.kinds) for (const id of await lookup.ids(kind)) taken.set(id, `the ${kind} ${id}`)
 		})
 		for (const working of this.resources.values()) taken.set(working.id, `the ${working.kind} ${working.id}`)
-		for (const noun of world.nouns()) for (const element of nounTypeElements(noun.type)) taken.set(element.id, `${element.kind === 'field' ? 'a field' : 'an enum value'} of the noun ${noun.id}`)
+		for (const noun of world.nouns()) for (const element of nounTypeElements(noun.data.type)) taken.set(element.id, `${element.kind === 'field' ? 'a field' : 'an enum value'} of the noun ${noun.id}`)
 		for (const definition of world.definitions()) {
 			if (this.pendingExpressions.has(definition.rule)) continue
 			taken.set(definition.id, `the ${definition.kind} ${definition.element.key} of the Rule ${definition.rule}`)

@@ -16,7 +16,7 @@ import { identityField, type StoredField, type StoredListType } from './noun-typ
  * 一個 list 的值：`id` 是名詞 ID，`key` 是訊息裡的名稱，`items` 照 JSON Schema 的寫法；`at` 給一筆（和欄位）的位置。`checkedAlone` 是範例資料：它自己的
  * 識別值重複和指向自己的 ref 已經由範例資料的檢查報（`fixture-noun.ts`），這裡只看它指向別的 list 的 ref。
  */
-export type IntegrityList = Readonly<{ id: string; key: string; type: StoredListType; items: readonly unknown[]; at: (index: number, field?: StoredField) => string; checkedAlone?: boolean }>
+export type IntegrityList = Readonly<{ id: string; key: string; type: StoredListType; items: readonly unknown[]; at: (index: number, follow?: readonly StoredField[]) => string; checkedAlone?: boolean }>
 
 export type IntegrityProblem = Readonly<{ kind: 'duplicate' | 'missing'; path: string; message: string }>
 
@@ -32,25 +32,31 @@ export function listIntegrityProblems(lists: readonly IntegrityList[]): readonly
 			if (value === undefined) continue
 			const first = seen.get(value)
 			if (first === undefined) seen.set(value, index)
-			else if (!list.checkedAlone) problems.push({ kind: 'duplicate', path: list.at(index, identity), message: `The identity ${identity.key} ${shown(isRecord(item) ? item[identity.key] : undefined)} of item ${index} is also the identity of item ${first} of ${list.key}; identities are unique in a list (11 §2, D467, D487).` })
+			else if (!list.checkedAlone) problems.push({ kind: 'duplicate', path: list.at(index, [identity]), message: `The identity ${identity.key} ${shown(isRecord(item) ? item[identity.key] : undefined)} of item ${index} is also the identity of item ${first} of ${list.key}; identities are unique in a list (11 §2, D467, D487).` })
 		}
 		identities.set(list.id, new Set(seen.keys()))
 	}
 	for (const list of lists) {
-		for (const field of list.type.fields) {
-			if (field.type.type !== 'ref') continue
+		for (const follow of refPaths(list.type.fields)) {
+			const field = follow.at(-1)!
+			const name = follow.map(step => step.key).join('.')
 			const target = lists.find(candidate => candidate.id === (field.type as Readonly<{ list: string }>).list)
 			const known = target ? identities.get(target.id) : undefined
 			const identity = target ? identityField(target.type) : undefined
 			if (!target || !known || !identity || (list.checkedAlone && target === list)) continue
 			for (const [index, item] of list.items.entries()) {
-				const raw = isRecord(item) ? item[field.key] : undefined
+				const raw = follow.reduce<unknown>((value, step) => isRecord(value) ? value[step.key] : undefined, item)
 				const value = comparable(raw, identity)
-				if (value !== undefined && !known.has(value)) problems.push({ kind: 'missing', path: list.at(index, field), message: `The ref ${field.key} of item ${index} of ${list.key} is ${shown(raw)}, but no item of ${target.key} has that identity; a ref holds the identity of an item of its list (11 §2, D467, D487).` })
+				if (value !== undefined && !known.has(value)) problems.push({ kind: 'missing', path: list.at(index, follow), message: `The ref ${name} of item ${index} of ${list.key} is ${shown(raw)}, but no item of ${target.key} has that identity; a ref holds the identity of an item of its list (11 §2, D467, D487).` })
 			}
 		}
 	}
 	return problems
+}
+
+/** 一筆裡的每個 ref 欄位（`record` 裡面的也是，D498 (3)）：走到它的欄位。 */
+function refPaths(fields: readonly StoredField[]): readonly (readonly StoredField[])[] {
+	return fields.flatMap(field => field.type.type === 'ref' ? [[field]] : field.type.type === 'record' ? refPaths(field.type.fields).map(rest => [field, ...rest]) : [])
 }
 
 /** 比較用的字串：integer 依數學上的值；不是字串（型別不對，呼叫端另外報）時是 undefined。 */

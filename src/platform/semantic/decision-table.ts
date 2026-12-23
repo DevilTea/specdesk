@@ -254,7 +254,7 @@ export function localDefinitionTypes(expression: unknown): ReadonlyMap<string, D
 		if (definition.kind === 'predicate') types.set(definition.id, { type: 'boolean' })
 		const type: unknown = definition.formula?.type
 		// 決策表收不進的型別（duration、instant、text、set）不列：欄讀到它時由 validate 報（`decision-table-check.ts`）。
-		if (isRecord(type) && !Object.hasOwn(type, 'noun') && type.type !== 'list' && validateNounType(type).length === 0 && isDecisionScalar(type as unknown as StoredScalarType)) types.set(definition.id, type as unknown as DecisionScalarType)
+		if (isRecord(type) && !Object.hasOwn(type, 'noun') && type.type !== 'list' && type.type !== 'record' && validateNounType(type).length === 0 && isDecisionScalar(type as unknown as StoredScalarType)) types.set(definition.id, type as unknown as DecisionScalarType)
 	}
 	return types
 }
@@ -642,8 +642,8 @@ function outputType(value: unknown, path: string, add: Add, claim: (id: unknown,
 		else if (!isUuidV7(value.noun)) add(jsonPointer(path, 'noun'), 'noun is the internal ID (a lowercase UUIDv7) of a scalar noun (D324).')
 		return undefined
 	}
-	// list 和決策表收不進的純量（duration、instant、text、set）一樣是欄位組合不允許（A 級，D472）。
-	if (isRecord(value) && (value.type === 'list' || ['duration', 'instant', 'text', 'set'].includes(String(value.type)))) {
+	// list、record 和決策表收不進的純量（duration、instant、text、set）一樣是欄位組合不允許（A 級，D472）。
+	if (isRecord(value) && (value.type === 'list' || ['record', 'duration', 'instant', 'text', 'set'].includes(String(value.type)))) {
 		add(jsonPointer(path, 'type'), 'An output has a scalar type: boolean, integer, decimal, money or enum (11 §8).')
 		return undefined
 	}
