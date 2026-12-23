@@ -43,7 +43,7 @@ function disagreements(definition: unknown, seed: number, count: number): { read
 		.map(item => ['predicates', item] as const)]) {
 		let encoding
 		try {
-			encoding = encodeExpression(compiled, rangesOf(compiled, 'raw'), { formulas: [], predicates: [], [kind]: [name] }, 5_000)
+			encoding = encodeExpression(compiled, rangesOf(compiled, 'raw'), { formulas: [], predicates: [], [kind]: [name] }, { maxVariables: 5_000, maxSize: 100_000 })
 		}
 		catch (error) {
 			if (error instanceof Unsupported)
@@ -178,7 +178,7 @@ describe('the bounds of the linear encoding', () => {
 	it('cover the operands of coalesce behind one that must have a value and has none', () => {
 		// 作者寫不出 `checked`，展開 `record` 時現在也不會放在這裡；直接編內部的定義。
 		const compiled = compileExpression({ nouns: { b: { type: { type: 'integer', min: '0', max: '1', optional: true } }, y: { type: { type: 'integer', min: '5', max: '9' } } }, formulas: { f: { type: { type: 'integer' }, expression: { op: 'coalesce', args: [noun('b'), { op: 'checked', arg: { absent: true }, required: 'x' }, noun('y')] } } } }, {} as never) as CompiledExpression
-		const encoding = encodeExpression(compiled, rangesOf(compiled, 'raw'), { formulas: ['f'], predicates: [] }, 100)
+		const encoding = encodeExpression(compiled, rangesOf(compiled, 'raw'), { formulas: ['f'], predicates: [] }, { maxVariables: 100, maxSize: 100_000 })
 		expect(satisfiableWith(encoding.variables, conjunction(encoding.constraints), encoding.known({ b: null, y: '7' }), { nodes: 1_000, cases: 1_000, work: 200_000 }))
 			.toBe('sat')
 	})

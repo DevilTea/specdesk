@@ -38,10 +38,15 @@ function itemsWithin(items: readonly Item[], owner: number): readonly Item[] {
 	owned.set(items, groups)
 	return groups.get(owner) ?? []
 }
-/** `operator` 讀的清單的每一筆，各自接在外面的那幾筆裡面。 */
-function readings(operator: { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Reach<Item>[] {
+/** `operator` 讀的清單。 */
+function itemsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Item[] {
 	const items = state.inputs.get(listName(operator.list)) as readonly Item[]
-	return (operator.within ? itemsWithin(items, readFrom(operator.within, outer).index) : items).map(item => entering(item, operator, outer))
+	return operator.within ? itemsWithin(items, readFrom(operator.within, outer).index) : items
+}
+/** {@link itemsOf} 的每一筆，各自接在外面的那幾筆裡面。 */
+function readings(operator: { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Reach<Item>[] {
+	return itemsOf(operator, state, outer)
+		.map(item => entering(item, operator, outer))
 }
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
 
@@ -425,9 +430,12 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			if ('arg' in node)
 				return { kind: 'number', value: { n: BigInt(members(operand(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
 			const where = node.where
-			const items = readings(node, state, item)
-			const matched = where ? eachItem(items, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : items
-			return { kind: 'number', value: { n: BigInt(matched.filter(Boolean).length), scale: 0 } }
+			// 沒有 `where` 時只要筆數，不用走過每一筆。
+			const matched = where
+				? eachItem(readings(node, state, item), entry => evaluatePredicate(where, [...path, 'where'], state, entry))
+						.filter(Boolean)
+				: itemsOf(node, state, item)
+			return { kind: 'number', value: { n: BigInt(matched.length), scale: 0 } }
 		}
 		case 'unionOver':
 		case 'intersectOver': {

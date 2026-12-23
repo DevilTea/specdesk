@@ -5,6 +5,7 @@ import { proveWithinSize } from './bounded-proof'
 import { defineExpression } from './definition'
 import { evaluateExpressionProperty } from './evaluation'
 import { analyzeExpressionBranches, assessExpressionMutants, checkExpression, checkExpressionShape, evaluateExpression, proveExpression } from './index'
+import { analyzeExpressionMonotonicity } from './monotonicity'
 
 const field = (name: string, of?: string): ExpressionNode => ({ field: name, ...(of === undefined ? {} : { of }) })
 const eq = (a: ExpressionNode, b: ExpressionNode): ExpressionPredicate => ({ op: 'eq', args: [a, b] })
@@ -332,5 +333,56 @@ describe('properties and mutants', () => {
 			.toEqual({ status: 'value', value: false })
 		expect(known('b', '1'))
 			.toEqual({ status: 'value', value: false })
+	})
+})
+
+describe('long lists read three deep', () => {
+	const integers = (maxItems: number, ...names: string[]): ExpressionDefinition['nouns'][string] => ({ type: { type: 'list', maxItems, fields: Object.fromEntries(names.map(name => [name, { type: 'integer', min: '0', max: '100' } as const])) } })
+	const atMost = (a: ExpressionNode, b: ExpressionNode): ExpressionPredicate => ({ op: 'lte', args: [a, b] })
+	const slots = (maxItems: number, predicate: ExpressionPredicate) => defined({
+		nouns: { rooms: integers(maxItems, 'cap'), meetings: integers(maxItems, 'start', 'end'), people: integers(maxItems, 'n') },
+		predicates: { p: { predicate } },
+	})
+	const forEach = (holds: ExpressionPredicate): ExpressionPredicate => each('forall', 'rooms', 'r', each('forall', 'meetings', 'a', each('forall', 'people', 'b', holds)))
+
+	it('stops a proof whose size multiplies before it is written out', () => {
+		// 只比大小，不需要輔助變數，變數的上限擋不到；全部翻完是 200 × 200 × 200 份。
+		const claims: ExpressionPredicate[] = [
+			forEach({ op: 'any', args: [atMost(field('start', 'a'), field('n', 'b')), atMost(field('end', 'a'), field('cap', 'r'))] }),
+			atMost({ op: 'count', list: 'rooms', as: 'r', where: atMost({ op: 'count', list: 'meetings', as: 'a', where: atMost({ op: 'count', list: 'people' }, int(1)) }, int(1)) }, int(1)),
+		]
+		for (const predicate of claims) {
+			const result = proveExpression(slots(200, predicate), { kind: 'always', predicate: 'p' })
+			expect(result)
+				.toMatchObject({ status: 'incomplete', reason: 'budget', diagnostics: [{ code: 'PROOF_LIMIT' }] })
+			expect(result.status === 'incomplete' && result.diagnostics[0]!.message)
+				.toContain('more than 100000 nodes')
+		}
+	})
+
+	it('counts a list without a condition without going through its items', () => {
+		const items = Array.from({ length: 1_000 }, () => ({ cap: '1' }))
+		const people = Array.from({ length: 1_000 }, () => ({ n: '1' }))
+		const definition = slots(1_000, atMost({ op: 'count', list: 'rooms', as: 'r', where: atMost(int(1), { op: 'count', list: 'rooms', as: 's', where: atMost(int(1), { op: 'count', list: 'people' }) }) }, int(0)))
+		const started = performance.now()
+		expect(evaluateExpression(definition, { rooms: items, people }))
+			.toMatchObject({ predicates: { p: { diagnostic: { code: 'EVALUATION_LIMIT' } } } })
+		// 走過每一筆時約 15 秒。
+		expect(performance.now() - started)
+			.toBeLessThan(4_000)
+	})
+
+	it('does not claim a direction when the condition reads the same list', () => {
+		const same: ExpressionPredicate = eq({ op: 'count', list: 'keys', as: 'o', where: eq(field('key', 'o'), field('key', 'k')) }, int(1))
+		const result = analyzeExpressionMonotonicity(defined({
+			nouns: { keys: { type: { type: 'list', maxItems: 3, fields: { key: text } } } },
+			formulas: {
+				unique: { type: { type: 'integer' }, expression: { op: 'count', list: 'keys', as: 'k', where: same } },
+				size: { type: { type: 'integer' }, expression: { op: 'count', list: 'keys', where: eq(field('key'), { literal: { type: 'text', value: 'a' } }) } },
+			},
+		}))
+		// [a] 是 1、[a, a] 是 0：多一筆可能變少。
+		expect(result)
+			.toMatchObject({ success: true, monotonic: [{ formula: 'size', direction: 'nondecreasing' }] })
 	})
 })

@@ -183,8 +183,8 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 					return unknown(node(value.arg, list)
 						.keys())
 				}
-				// list 的筆數：多一筆時不會變少；`where` 用到的輸入方向不知道。
-				return new Map([...unknown(value.where ? predicate(value.where, inner(value, list)) : []), [`item ${listName(value.list)}`, 'up']])
+				// list 的筆數：多一筆時不會變少；`where` 用到的輸入方向不知道（它也讀同一份 list 時，多一筆可能讓原本的不算）。
+				return new Map([[`item ${listName(value.list)}`, 'up'], ...unknown(value.where ? predicate(value.where, inner(value, list)) : [])])
 			case 'foldCase':
 				return unknown(node(value.arg, list)
 					.keys())

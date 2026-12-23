@@ -217,14 +217,14 @@ function choose(condition: LinearFormula, then: LinearFormula, otherwise: Linear
 
 /**
  * 把 `targets` 列的公式和 Predicate、連同它們依賴的定義翻成整數線性公式。`raw` 是 `raw` 模式的區間分析；`maxVariables` 是
- * 變數（名詞、list 的每一筆和輔助變數）的上限，超過時丟 `Unsupported('budget')`。
+ * 變數（名詞、list 的每一筆和輔助變數）的上限；`maxSize` 是巢狀的逐筆運算展開幾次的上限（筆數相乘，變數的上限擋不到）。超過時丟 `Unsupported('budget')`。
  *
  * `bounded` 給了的話，不在裡面的 text 公式只檢查字面值，和字面值都不同的文字一律當成放得進宣告的型別：會多看一些其實求值失敗的輸入，所以只能用在
  * 問題只問這些公式「求值成功」的時候，而且只有證得出來的結論算數。
  *
  * `size` 給了的話，每份 list 只看最多 `size` 筆的輸入（限定大小，bounded-proof.ts）；沒有 `maxItems` 的 list 也展開得了。
  */
-export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysis, targets: { readonly formulas: readonly string[], readonly predicates: readonly string[] }, maxVariables: number, bounded?: ReadonlySet<string>, size?: number): Encoding {
+export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysis, targets: { readonly formulas: readonly string[], readonly predicates: readonly string[] }, { maxVariables, maxSize }: { readonly maxVariables: number, readonly maxSize: number }, bounded?: ReadonlySet<string>, size?: number): Encoding {
 	const { definition, dependencies } = compiled
 	const variables: IntegerVariable[] = []
 	const constraints: LinearFormula[] = []
@@ -419,13 +419,21 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	function listsOf({ item, as, outer }: Reach<Slot>): Reach<string> {
 		return entering(item.list, as === undefined ? {} : { as }, outer && listsOf(outer))
 	}
+	/** 巢狀的逐筆運算裡面翻了幾個：大小是每一層的筆數相乘，全部翻完才檢查公式的大小會先用完記憶體。 */
+	let expanded = 0
+	function expand(path: SourcePath, count = 1): void {
+		expanded += count
+		if (expanded > maxSize)
+			throw new Unsupported('budget', path, `The proof needs a formula with more than ${maxSize} nodes`)
+	}
 	/** `operator` 讀的清單的每一筆；讀外面那一筆裡面的清單時，只有那一筆的那一份。 */
-	function slotsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem }, outer: Reach<Slot> | undefined): readonly Slot[] {
+	function slotsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem }, path: SourcePath, outer: Reach<Slot> | undefined): readonly Slot[] {
 		const { slots } = lists.get(listName(operator.list))!
-		if (!operator.within)
-			return slots
-		const owner = readFrom(operator.within, outer)
-		return slots.filter(item => item.owner === owner)
+		const owner = operator.within && readFrom(operator.within, outer)
+		const items = owner ? slots.filter(item => item.owner === owner) : slots
+		if (outer)
+			expand(path, items.length)
+		return items
 	}
 	/** 同一個地方的同一筆是同一個物件：翻過的運算式才共用得到（{@link encodedNodes}）。 */
 	const reaches = new Map<Reach<Slot> | undefined, Map<Slot, Map<string | undefined, Reach<Slot>>>>()
@@ -752,6 +760,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	}
 
 	function encodeOperation(node: ExpressionNode, path: SourcePath, slot: Reach<Slot> | undefined): Encoded {
+		if (slot?.outer)
+			expand(path)
 		if ('absent' in node)
 			return { value: undefined, ok: TRUE, present: FALSE }
 		if ('literal' in node) {
@@ -879,7 +889,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				let total = constantLinear(0n)
 				let scale = 0
 				const oks: LinearFormula[] = []
-				for (const item of slotsOf(node, slot)) {
+				for (const item of slotsOf(node, path, slot)) {
 					const inner = inside(item, node, slot)
 					const present = inSet(variableLinear(item.present))
 					const where = node.where ? encodePredicate(node.where, [...path, 'where'], inner) : { truth: TRUE, ok: TRUE }
@@ -939,7 +949,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				// list 的筆數（D467 (3)）：每一筆算不算的 0/1 加起來；每一筆都求 `where`。
 				let total = ZERO
 				const oks: LinearFormula[] = []
-				for (const item of slotsOf(node, slot)) {
+				for (const item of slotsOf(node, path, slot)) {
 					const where = node.where ? encodePredicate(node.where, [...path, 'where'], inside(item, node, slot)) : { truth: TRUE, ok: TRUE }
 					oks.push(anyOf(negate(inSet(variableLinear(item.present))), where.ok))
 					total = addLinear(total, countedOf(item, where.truth, path))
@@ -949,7 +959,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			case 'unionOver':
 			case 'intersectOver': {
 				// 每一筆的集合逐值合起來（D466）：聯集是「存在而且在裡面」的或，交集是「不存在或在裡面」的且。
-				const items = slotsOf(node, slot)
+				const items = slotsOf(node, path, slot)
 					.map(item => ({ present: variableLinear(item.present), of: operandOf<SetSymbol>(node.of, [...path, 'of'], inside(item, node, slot)) }))
 				const values = node.op === 'unionOver'
 					? [...new Set(items.flatMap(item => [...item.of.value.members.keys()]))]
@@ -963,6 +973,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	}
 
 	function encodePredicate(predicate: ExpressionPredicate, path: SourcePath, slot: Reach<Slot> | undefined): EncodedPredicate {
+		if (slot?.outer)
+			expand(path)
 		if ('predicate' in predicate)
 			return predicates.get(predicate.predicate)!
 		switch (predicate.op) {
@@ -1022,7 +1034,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			case 'forall':
 			case 'exists': {
 				// 每一筆：不存在，或 `holds` 成立（`forall`）；存在而且成立（`exists`）。每一筆都求值，不短路。
-				const items = slotsOf(predicate, slot)
+				const items = slotsOf(predicate, path, slot)
 					.map(item => ({ present: inSet(variableLinear(item.present)), holds: encodePredicate(predicate.holds, [...path, 'holds'], inside(item, predicate, slot)) }))
 				return {
 					truth: predicate.op === 'forall'
