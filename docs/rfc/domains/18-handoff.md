@@ -82,7 +82,7 @@ ImplementationContext
     - 最多等 40 秒，還沒算完就回 409 `handoff.checks_pending` 和 `checksPending: { remaining }`，不給半份材料：`readiness` 會少列矛盾，證據的層級也還不對。檢查在背景繼續，再要一次接著等。算過沒有結果的是 `handoff.checks_unavailable`，列出是哪幾個；再要一次會再算一次。整份輸出、分頁、用 `uri` 讀一個節點都一樣，選了哪些材料也一樣。
     - 只看範圍內的：範圍內的 Rule 的全部主張、依賴展開帶進來的公式和 Predicate、展開的操作上兩個 `effect` 的比對，和範圍內的 invariant 錨點連到的 Predicate 依賴的全部定義。錨在同一個操作上的範圍外 Rule，它的 `effect` 算進前面幾項；它自己的公式和性質不看。範圍外的還沒算完、或每次都算不出來，都不擋。這樣得到的交接和全部算完時相同。
     - 例子：Feature 甲的 Rule 用到 Feature 乙的公式 `doubled`。交接甲要等 `doubled`；乙的另一個公式每次都讓檢查停掉，不影響甲。
-    - base 上的同一組主張也等，`preExisting` 才標得準。base 上算過沒有結果的不擋：那個位置當成 base 上沒有，不標 `preExisting`，比照 merge 的「新造成的」。
+    - base 上的同一組主張也等，`preExisting` 才標得準。base 上算過沒有結果的不擋：那個位置當成 base 上沒有，不標 `preExisting`，比照 merge 的「新造成的」。base 的同一個位置上沒有的矛盾，拿反例到 base 重放，那裡也不成立的照樣標（[11](11-semantic-spec.md) §6，D505）。
   - **base 上就有的項目**〔共識：D459〕：來源是變更集（預覽）時，`readiness.blocking[]`、`advisory[]` 裡由 validate 的診斷和覆蓋報告（缺口和發現）來的每一項，和變更集的 base（目標分支同步到的 commit）上同一組檢查的結果比，base 上就有的標 `preExisting: true`。
     - 比對規則和 `validate_change_set` 相同（[plan/handoff](../../plan/handoff.md) §1.2.20）：診斷來的比等級、診斷碼、檔案、位置、節點和目標，覆蓋報告來的比診斷碼、節點、位置和目標；都不比訊息，同樣的項目 base 上有幾筆，就最多標幾筆。`unresolved.danglingLinks[]`、`validation[]` 的對應項目一起標。
     - 阻擋和建議的分法、豁免的判斷都不變。開著的阻擋性留言串不標：它不是 Git 的內容，屬於哪個變更集寫在 `unresolved.openThreads[].changeSetId`。
