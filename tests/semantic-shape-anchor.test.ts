@@ -274,12 +274,12 @@ describe('the reports (4)', () => {
 
 	it('reads as the noun and its fields, and a removed field is a dangling link of the handoff', async () => {
 		const space = await workspace([rule('tmp:r', { anchors: [shape(['title', 'infeasible.why'])] })])
-		const read = async () => {
-			const index = await indexOf(space.engine)
-			const source = indexSemanticSource(index)
-			return ruleReadingExample(index, indexWorld(index), source, space.ids['tmp:r']!, await stored(space.engine, 'rule', space.ids['tmp:r']!), (await view(space, 'tmp:r')).node.data as JsonObject)
-		}
+		const index = await indexOf(space.engine)
+		const data = await stored(space.engine, 'rule', space.ids['tmp:r']!)
+		const read = (rule = data) => ruleReadingExample(index, indexWorld(index), indexSemanticSource(index), space.ids['tmp:r']!, rule, rule)
 		expect(await read()).toEqual({ kind: 'anchor', fragments: [{ at: 'fields', nounId: space.ids['tmp:file'], nounTitle: 'tableFile', anchorKind: 'shape', fields: ['title', 'infeasible › why'] }] })
+		// 手改壞的欄位沒有名稱可以寫，不當掉。
+		expect(await read({ ...data, anchors: [{ nounId: space.ids['tmp:file']!, kind: 'shape', fields: [null, 'why', []] }] })).toMatchObject({ fragments: [{ at: 'fields', fields: [] }] })
 		expect(DANGLING_LINK_CODES.has('anchor.field_missing')).toBe(true)
 	})
 

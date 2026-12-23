@@ -227,8 +227,8 @@ async function anchorFragments(world: ExpressionWorld, source: SemanticSource, d
 	for (const anchor of (data.anchors as readonly unknown[]).filter(isRecord)) {
 		if (typeof anchor.nounId === 'string') {
 			const noun = world.noun(anchor.nounId)
-			const paths = (Array.isArray(anchor.fields) ? anchor.fields : []).map(path => shapeField(noun?.type, path as readonly string[]))
-			const fields = paths.flatMap(path => path ? [path.map(field => text(field.title) || field.key).join(' › ')] : [])
+			const paths = (Array.isArray(anchor.fields) ? anchor.fields : []).map(path => Array.isArray(path) ? shapeField(noun?.type, path) : undefined)
+			const fields = paths.flatMap(path => path?.length ? [path.map(field => text(field.title) || field.key).join(' › ')] : [])
 			fragments.push({ at: 'fields', nounId: anchor.nounId, nounTitle: text(noun?.data.title) || (world.keyOf(anchor.nounId) ?? ''), anchorKind: text(anchor.kind), fields })
 			continue
 		}
