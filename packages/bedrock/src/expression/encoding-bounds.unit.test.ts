@@ -1,10 +1,12 @@
 import type { Random } from '../../tests/expression/oracles/optional-values'
+import type { LinearFormula } from '../core/linear-integer'
+import type { CompiledExpression } from './definition'
 import type { ExpressionDefinition, ExpressionNode, ExpressionPredicate } from './index'
 import { describe, expect, it } from 'vitest'
 import { randomOf, randomDefinition as randomOptional } from '../../tests/expression/oracles/optional-values'
 import { randomDefinition as randomRecords } from '../../tests/expression/oracles/records'
-import { conjunction, satisfiableWith } from '../core/linear-integer'
-import { getCompiled } from './definition'
+import { conjunction, negate, satisfiableWith } from '../core/linear-integer'
+import { compileExpression, getCompiled } from './definition'
 import { checkExpression, defineExpression, evaluateExpression, proveExpression } from './index'
 import { encodeExpression, Unsupported } from './linear'
 import { rangesOf } from './ranges'
@@ -12,7 +14,9 @@ import { coreOf } from './record-map'
 import { generator, inputsOf, repairedSamples, samplesOf, spaceOf } from './samples'
 
 // 線性編碼的輔助變數照 `raw` 的值域訂上下界。值域漏掉編碼算得出來的值時，限制會排除合法的輸入，剩下的裡面找不到反例，不成立的主張就「證得出來」。
-// 這裡不等剛好碰到反例：每一組合法的輸入，不管求值成不成功，代進編碼的限制都要有解。
+// 這裡不等剛好碰到反例，抽到的每一組合法輸入，不管求值成不成功，都查兩件事：
+// 1. 代進編碼的限制要有解。
+// 2. 值域說不可能的（成立、不成立、有值、沒有值），再加上那個結論就要無解。值域說錯時不一定會排除輸入，這一項在排除之前就看得出來。
 
 const noun = (name: string, ...follow: string[]): ExpressionNode => ({ noun: name, ...(follow.length > 0 ? { follow } : {}) })
 const formula = (name: string, ...follow: string[]): ExpressionNode => ({ formula: name, ...(follow.length > 0 ? { follow } : {}) })
@@ -27,8 +31,8 @@ function define(definition: unknown) {
 	return result.data
 }
 
-/** 編碼的限制排除掉的合法輸入；翻不進線性編碼的定義不算。 */
-function excluded(definition: unknown, seed: number, count: number): { readonly checked: number, readonly found: readonly string[] } {
+/** 編碼的限制排除掉的合法輸入，和值域說不可能、編碼卻算得出來的結論；翻不進線性編碼的定義不算。 */
+function disagreements(definition: unknown, seed: number, count: number): { readonly checked: number, readonly found: readonly string[] } {
 	const handle = define(definition)
 	const { compiled } = coreOf(handle, getCompiled(handle)!)
 	const { formulas = {}, predicates = {} } = compiled.definition
@@ -48,12 +52,28 @@ function excluded(definition: unknown, seed: number, count: number): { readonly 
 		}
 		const space = spaceOf(compiled, compiled.dependencies[kind][name]!.transitiveNouns, [])
 		const samples = repairedSamples(space, samplesOf(space, generator(String(seed)), 0))
-		const constraints = conjunction(encoding.constraints)
+		const budget = { nodes: 1_000, cases: 1_000, work: 200_000 }
+		const raw = rangesOf(compiled, 'raw')
+		const impossible: readonly (readonly [string, LinearFormula])[] = [
+			...[...encoding.predicates].flatMap(([item, { truth }]) => {
+				const { mayBeTrue, mayBeFalse } = raw.predicates.get(item)!.range
+				return [...(mayBeTrue ? [] : [[`${item} is true`, truth] as const]), ...(mayBeFalse ? [] : [[`${item} is false`, negate(truth)] as const])]
+			}),
+			...[...encoding.formulas].flatMap(([item, { present: given }]) => {
+				const { mayBePresent, mayBeAbsent } = raw.formulas.get(item)!
+				return [...(mayBePresent ? [] : [[`${item} has a value`, given] as const]), ...(mayBeAbsent ? [] : [[`${item} has no value`, negate(given)] as const])]
+			}),
+		]
 		for (let index = 0; index < count; index++) {
 			const inputs = inputsOf(space, samples.next().value!)
-			const status = satisfiableWith(encoding.variables, constraints, encoding.known(inputs), { nodes: 1_000, cases: 1_000, work: 200_000 })
+			const known = encoding.known(inputs)
+			const status = satisfiableWith(encoding.variables, conjunction(encoding.constraints), known, budget)
 			if (status === 'unsat')
-				found.push(JSON.stringify([kind, name, inputs]))
+				found.push(JSON.stringify(['excluded', kind, name, inputs]))
+			for (const [conclusion, holds] of impossible) {
+				if (satisfiableWith(encoding.variables, conjunction([...encoding.constraints, holds]), known, budget) === 'sat')
+					found.push(JSON.stringify([conclusion, kind, name, inputs]))
+			}
 			if (status !== 'unknown')
 				checked++
 		}
@@ -155,6 +175,14 @@ describe('the bounds of the linear encoding', () => {
 			.toMatchObject({ mayFail: false, mayBeAbsent: true, mayBePresent: false })
 	})
 
+	it('cover the operands of coalesce behind one that must have a value and has none', () => {
+		// 作者寫不出 `checked`，展開 `record` 時現在也不會放在這裡；直接編內部的定義。
+		const compiled = compileExpression({ nouns: { b: { type: { type: 'integer', min: '0', max: '1', optional: true } }, y: { type: { type: 'integer', min: '5', max: '9' } } }, formulas: { f: { type: { type: 'integer' }, expression: { op: 'coalesce', args: [noun('b'), { op: 'checked', arg: { absent: true }, required: 'x' }, noun('y')] } } } }, {} as never) as CompiledExpression
+		const encoding = encodeExpression(compiled, rangesOf(compiled, 'raw'), { formulas: ['f'], predicates: [] }, 100)
+		expect(satisfiableWith(encoding.variables, conjunction(encoding.constraints), encoding.known({ b: null, y: '7' }), { nodes: 1_000, cases: 1_000, work: 200_000 }))
+			.toBe('sat')
+	})
+
 	// `ENCODING_BOUNDS_SEED` 是第一個種子，`ENCODING_BOUNDS_CASES` 是每一種產生器幾份定義。
 	const first = Number(process.env.ENCODING_BOUNDS_SEED ?? 1)
 	const cases = Number(process.env.ENCODING_BOUNDS_CASES ?? 300)
@@ -163,7 +191,7 @@ describe('the bounds of the linear encoding', () => {
 		['records that never have a value', random => randomMissing(random, true)],
 		['optional values', randomOptional],
 		['records', randomRecords],
-	])('keep every legal input of random definitions with %s', (_, random) => {
+	])('agree with the ranges on random definitions with %s', (_, random) => {
 		let checked = 0
 		const found: string[] = []
 		for (let index = 0; index < cases; index++) {
@@ -171,7 +199,7 @@ describe('the bounds of the linear encoding', () => {
 			const definition = random(randomOf(seed))
 			if (!defineExpression(definition).valid)
 				continue
-			const result = excluded(definition, seed, 12)
+			const result = disagreements(definition, seed, 6)
 			checked += result.checked
 			if (result.found.length > 0)
 				found.push(`${seed} ${result.found[0]} ${JSON.stringify(definition)}`)
@@ -179,6 +207,6 @@ describe('the bounds of the linear encoding', () => {
 		expect(found.slice(0, 3), `${found.length} definitions`)
 			.toEqual([])
 		expect(checked)
-			.toBeGreaterThan(cases * 10)
+			.toBeGreaterThan(cases * 5)
 	}, 60_000)
 })
