@@ -1,6 +1,6 @@
 import type { Diagnostic } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf } from './anchors'
+import { anchorsOf, isLifecycleAnchor } from './anchors'
 import type { RuleBoundaryCoverage } from './boundary-coverage'
 import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageOperationRow, CoverageReport, CoverageRowStatus, CoverageScenarioCell, CoverageSummary, EvidenceLevel, OperationOutcomeTarget } from './coverage'
 import { summarizeCoverage, TRACEABILITY_COLUMNS } from './coverage'
@@ -159,9 +159,10 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 	const rows: TraceabilityRow[] = []
 	for (const row of page) {
 		const data = rules.get(row.nodeId)?.data ?? {}
-		// 覆蓋的 Lifecycle 格照錨點的順序，一個錨點一格（錨點欄位不合法時沒有格）。
+		// 覆蓋的 Lifecycle 格照錨點的順序，一個錨在 Lifecycle 上的錨點一格（錨點欄位不合法時沒有格）。
 		const anchors = anchorsOf(data)
-		const decorated = anchors.length === row.lifecycle.length && anchors.length > 0
+		const onLifecycle = anchors.flatMap((anchor, position) => isLifecycleAnchor(anchor) ? [position] : [])
+		const decorated = onLifecycle.length === row.lifecycle.length && onLifecycle.length > 0
 			? (await decorateLifecycleRefs('rule', { anchors: anchors as never }, modelOf)).anchors as readonly Readonly<{ display?: unknown }>[]
 			: []
 		rows.push({
@@ -174,7 +175,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			...(row.checksUnavailable ? { checksUnavailable: true as const } : {}),
 			scenarios: row.scenarios.map(cell => ({ ...cell, title: titleOf(scenarios.get(cell.scenarioId)?.data) })),
 			lifecycle: row.lifecycle.map((cell, position) => {
-				const shown = decorated[position]?.display
+				const shown = decorated[onLifecycle[position]!]?.display
 				const predicateKey = cell.predicate === undefined ? undefined : keys.get(cell.predicate)
 				return {
 					...cell,
@@ -191,7 +192,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 				...withoutScenarioRows(row.exampleTargets),
 				targets: row.exampleTargets.targets.map((target) => {
 					const eventKey = target.kind === 'guard' && target.lifecycleId !== undefined ? modelOf(target.lifecycleId)?.eventKey(target.event!) : undefined
-					const shown = target.operationId !== undefined ? keys.get(target.operationId) ?? target.operationId : target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : undefined
+					const shown = target.operationId !== undefined ? keys.get(target.operationId) ?? target.operationId : target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : target.fields?.join(', ')
 					return {
 						...target,
 						scenarios: target.scenarios.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })),

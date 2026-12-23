@@ -732,6 +732,7 @@
     "anchor": {
       "lifecycle_missing": "An anchor names a Lifecycle that does not exist.",
       "lifecycle_deleted": "An anchor names a Lifecycle that has been deleted.",
+      "field_missing": "A shape anchor names a field the noun does not have.",
       "event_missing": "An anchor names an event that is not a public event of the Lifecycle.",
       "state_missing": "An anchor names a state or member that the Lifecycle does not have.",
       "not_condition_event": "A condition anchor names an event that is not marked as a condition event.",
@@ -2661,7 +2662,8 @@
         "anchorAt": {
           "event": "event",
           "state": "state",
-          "outcome": "outcome"
+          "outcome": "outcome",
+          "fields": "fields"
         },
         "anchorPredicate": "Linked Predicate",
         "unmarkedNumbers": "Unmarked number in the statement ({n}) | Unmarked numbers in the statement ({n})",
@@ -2691,7 +2693,8 @@
       "invariant": "Invariant",
       "condition": "Condition",
       "data": "Data",
-      "effect": "Effect"
+      "effect": "Effect",
+      "shape": "Shape"
     },
     "table": {
       "title": "Decision table",
@@ -2735,6 +2738,7 @@
       "morePending": "More evidence is still being checked; the strongest level may be higher",
       "moreUnavailable": "Some evidence has no check result; the strongest level may be higher",
       "undecided": "{undecided} not known yet",
+      "shapeOnly": "{count} of them with a shape only (declared only)",
       "level": "Level: {level}",
       "strongest": "Strongest level: {level}",
       "byLevel": "Rules with a basis by strongest level: {levels}",
@@ -2776,7 +2780,8 @@
       "guard": "Condition event setting",
       "invariant_anchor": "Invariant anchor",
       "outcome": "Operation outcome condition",
-      "effect": "Operation effect"
+      "effect": "Operation effect",
+      "shape": "Data shape"
     },
     "targetPassed": {
       "formula": "Expected values match",
@@ -2786,7 +2791,8 @@
       "guard": "The decision table produces this event",
       "invariant_anchor": "The Predicate holds",
       "outcome": "The expected outcomes match",
-      "effect": "The expected after values match"
+      "effect": "The expected after values match",
+      "shape": "Samples give every field, and the values fit"
     },
     "targetResult": {
       "not_hit": "Not hit",
@@ -2802,6 +2808,7 @@
       "scenario": "Scenario demonstration",
       "decision_table": "Decision table",
       "invariant_anchor": "Derived-path basis",
+      "shape": "Data shape",
       "accepted": "Other basis accepted in Review"
     },
     "level": {

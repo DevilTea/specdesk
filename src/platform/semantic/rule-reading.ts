@@ -223,6 +223,8 @@ async function anchorFragments(source: SemanticSource, data: JsonObject): Promis
 	const titles = new Map<string, string>()
 	const fragments: AnchorFragment[] = []
 	for (const anchor of (data.anchors as readonly unknown[]).filter(isRecord)) {
+		// 錨在名詞上：沒有 Lifecycle 可以朗讀。
+		if (typeof anchor.nounId === 'string') continue
 		const lifecycleId = text(anchor.lifecycleId)
 		const model = lifecycles(lifecycleId)
 		if (!titles.has(lifecycleId)) titles.set(lifecycleId, model?.doc.subject.title ?? '')

@@ -732,6 +732,7 @@
     "anchor": {
       "lifecycle_missing": "錨點引用的 Lifecycle 不存在。",
       "lifecycle_deleted": "錨點引用的 Lifecycle 已經刪除。",
+      "field_missing": "形狀的錨點指到名詞裡沒有的欄位。",
       "event_missing": "錨點用了 Lifecycle 裡沒有的公開事件。",
       "state_missing": "錨點用了 Lifecycle 裡沒有的狀態或 member。",
       "not_condition_event": "條件錨點指向的事件沒有標成條件事件。",
@@ -2661,7 +2662,8 @@
         "anchorAt": {
           "event": "事件",
           "state": "狀態",
-          "outcome": "結果"
+          "outcome": "結果",
+          "fields": "欄位"
         },
         "anchorPredicate": "連到的 Predicate",
         "unmarkedNumbers": "敘述裡沒有標示的數字（{n} 個） | 敘述裡沒有標示的數字（{n} 個）",
@@ -2691,7 +2693,8 @@
       "invariant": "不變條件",
       "condition": "條件",
       "data": "資料",
-      "effect": "效果"
+      "effect": "效果",
+      "shape": "形狀"
     },
     "table": {
       "title": "決策表",
@@ -2735,6 +2738,7 @@
       "morePending": "還有依據在檢查，最強層級可能更高",
       "moreUnavailable": "有依據沒有算出結果，最強層級可能更高",
       "undecided": "還不知道 {undecided} 條",
+      "shapeOnly": "其中 {count} 條只有形狀的依據（只有宣告）",
       "level": "層級：{level}",
       "strongest": "最強層級：{level}",
       "byLevel": "有依據的規則依最強層級：{levels}",
@@ -2776,7 +2780,8 @@
       "guard": "條件事件設定",
       "invariant_anchor": "不變條件錨點",
       "outcome": "操作結果的條件",
-      "effect": "操作的效果"
+      "effect": "操作的效果",
+      "shape": "資料形狀"
     },
     "targetPassed": {
       "formula": "預期值一致",
@@ -2786,7 +2791,8 @@
       "guard": "決策表產生這個事件",
       "invariant_anchor": "Predicate 成立",
       "outcome": "預期的結果一致",
-      "effect": "預期的操作後的值一致"
+      "effect": "預期的操作後的值一致",
+      "shape": "欄位都有範例用到，值合形狀"
     },
     "targetResult": {
       "not_hit": "沒命中",
@@ -2802,6 +2808,7 @@
       "scenario": "情境示範",
       "decision_table": "決策表",
       "invariant_anchor": "衍生路徑的依據",
+      "shape": "資料形狀",
       "accepted": "Review 接受的其他依據"
     },
     "level": {

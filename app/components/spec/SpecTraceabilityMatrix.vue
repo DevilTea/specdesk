@@ -83,7 +83,7 @@ const markLabel = (mark: CoverageCheckMark): string => label('spec.mark', mark.s
 const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'bounded', 'proved']
 const levelCounts = (counts: CoverageLevelCounts): string => LEVELS.map(level => t('spec.matrix.levelCount', { level: label('spec.level', level), count: counts[level] })).join(t('spec.matrix.levelSeparator'))
 
-const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', accepted: 'i-lucide-user-check' }
+const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', shape: 'i-lucide-list-tree', accepted: 'i-lucide-user-check' }
 /** 錨點狀態的語氣：算依據的、只是資訊的，其餘是要注意的。顏色之外一定有圖示和文字。 */
 const POSITIVE: ReadonlySet<CoverageAnchorStatus> = new Set(['derived_path_evidence', 'examples_consistent', 'sampled_under_assume'])
 const NEUTRAL: ReadonlySet<CoverageAnchorStatus> = new Set(['event_reachable', 'listed'])
@@ -108,10 +108,11 @@ const targetCounts = (counts: ExampleTargetCounts): string => TARGET_RESULTS.fil
 /** 結果的語氣：通過是成功，不符是錯誤，經證實走不到是中性，其餘是要注意的。顏色之外一定有圖示和文字。 */
 const targetIcon = (result: ExampleTargetResult): string => result === 'passed' ? 'i-lucide-circle-check' : result === 'mismatch' ? 'i-lucide-circle-x' : result === 'unreachable' ? 'i-lucide-info' : 'i-lucide-circle-alert'
 const targetTone = (result: ExampleTargetResult): string => result === 'passed' ? 'text-success' : result === 'mismatch' ? 'text-error' : result === 'unreachable' ? 'text-muted' : 'text-warning'
-/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置，結果的錨點和 `effect` 寫操作和結果的 key；都沒有時寫在 Rule 裡的位置。 */
+/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置，結果的錨點和 `effect` 寫操作和結果的 key，形狀寫名詞的 key 和欄位；都沒有時寫在 Rule 裡的位置。 */
 function targetName(target: TraceabilityExampleTarget): string {
 	if (target.kind === 'guard') return target.eventKey ?? target.event ?? target.path
 	if (target.kind === 'invariant_anchor' || target.kind === 'outcome' || target.kind === 'effect') return [target.display, target.key].filter(Boolean).join(' ') || target.path
+	if (target.kind === 'shape') return [target.key, target.display].filter(Boolean).join(' ') || target.path
 	if (target.kind === 'threshold') return [target.key, target.operator].filter(Boolean).join(' ') || target.path
 	return target.key ?? target.path
 }
@@ -220,6 +221,10 @@ function details(row: TraceabilityRow): readonly Detail[] {
           v-if="props.feature"
           class="text-muted"
         >{{ t('spec.matrix.byLevelWorkspace', { levels: levelCounts(view.workspace.byLevel) }) }}</span>
+        <span
+          v-if="view.summary.shapeOnly"
+          data-spec-matrix-shape-only
+        >· {{ t('spec.matrix.shapeOnly', { count: view.summary.shapeOnly }) }}</span>
       </p>
       <p
         v-if="view"

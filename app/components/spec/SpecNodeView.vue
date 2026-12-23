@@ -173,8 +173,8 @@ const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
 })
 const lifecycleSummary = computed(() => kind.value === 'lifecycle' && isJson(data.value.subject) ? str(data.value.subject.summary) : '')
 
-/** 錨點的一列：錨在 Lifecycle 上時 `target` 是 Lifecycle，錨在操作上（D463）時 `target` 是操作、`where` 是 `outcome`，`display` 是結果的 `key`。 */
-type AnchorRow = Readonly<{ key: string; kind: string; target: Linked; where: 'event' | 'state' | 'whole' | 'outcome'; display: string; predicate: string }>
+/** 錨點的一列：錨在 Lifecycle 上時 `target` 是 Lifecycle，錨在操作上（D463）時 `target` 是操作、`where` 是 `outcome`，`display` 是結果的 `key`；錨在名詞上（形狀）時 `target` 是名詞、`display` 是欄位。 */
+type AnchorRow = Readonly<{ key: string; kind: string; target: Linked; where: 'event' | 'state' | 'whole' | 'outcome' | 'fields'; display: string; predicate: string }>
 const anchors = computed<readonly AnchorRow[]>(() => {
 	if (kind.value !== 'rule' || !Array.isArray(data.value.anchors)) return []
 	return data.value.anchors.filter(isJson).map((anchor, index) => {
@@ -182,6 +182,10 @@ const anchors = computed<readonly AnchorRow[]>(() => {
 		if (anchor.operationId !== undefined) {
 			const outcome = str(anchor.outcome)
 			return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.operationId)), where: outcome ? 'outcome' as const : 'whole' as const, display: view.value?.outcomes?.[outcome]?.key ?? outcome, predicate }
+		}
+		if (anchor.nounId !== undefined) {
+			const fields = Array.isArray(anchor.fields) ? anchor.fields.map(field => Array.isArray(field) ? field.join('.') : str(field)) : []
+			return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.nounId)), where: 'fields' as const, display: fields.join(', '), predicate }
 		}
 		const where = anchor.event !== undefined ? 'event' as const : anchor.state !== undefined ? 'state' as const : 'whole' as const
 		return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.lifecycleId)), where, display: str(anchor.display), predicate }

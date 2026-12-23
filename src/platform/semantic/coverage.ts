@@ -2,7 +2,8 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf, isDerivableAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
+import { shapeSamples, type ShapeSamples } from './shape-evidence'
+import { anchorsOf, isDerivableAnchor, isNounAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
 import { collectBoundaryFacts, domainEndName, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
 import { checkBoundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
 import { DEFAULT_EXPRESSION_SAMPLING } from 'bedrock/expression'
@@ -15,7 +16,7 @@ import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableC
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
 import { EXAMPLES_FIELD } from './examples'
 import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type ExamplesAnalysis } from './examples-check'
-import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
+import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, shapeUsed, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
 import { boundedText, checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
@@ -127,7 +128,7 @@ export const LIFECYCLE_ANALYSIS_ASSUMPTIONS: readonly string[] = Object.freeze([
 	'The model does not count how many times something happened, unless the author wrote the count as states of the model; it has no time.',
 ])
 
-export type CoverageEvidenceKind = 'scenario' | 'decision_table' | 'invariant_anchor' | 'accepted'
+export type CoverageEvidenceKind = 'scenario' | 'decision_table' | 'invariant_anchor' | 'shape' | 'accepted'
 
 /**
  * 證據層級（11 §6「證據層級和依據種類分開標示」〔共識：D312〕，D306 的四層；18 §2.1〔推得：D264、D265、D306、D312、D368〕）：`structure` 結構正確、`examples`
@@ -147,6 +148,7 @@ export type CoverageEvidence =
 	| EvidenceBase & Readonly<{ kind: 'scenario'; scenarioId: string }>
 	| EvidenceBase & Readonly<{ kind: 'decision_table' }>
 	| EvidenceBase & Readonly<{ kind: 'invariant_anchor'; lifecycleId?: string; event?: string; state?: string; member?: readonly string[]; operationId?: string; outcome?: string; predicate?: string }>
+	| EvidenceBase & Readonly<{ kind: 'shape'; nounId: string; fields: readonly string[] }>
 	| EvidenceBase & Readonly<{ kind: 'accepted'; decisionId: string }>
 
 export type CoverageCheckMarkSource = 'event_path_replay' | 'anchored_event_on_derived_path' | 'decision_table_checker' | 'examples_consistent'
@@ -386,23 +388,25 @@ export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
 
 /**
  * 覆蓋的摘要：`counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule），`covered`、`gaps` 是有依據和沒有依據的列，`undecided` 是主張還沒有結果、還不知道的（D499；沒有時沒有這個欄位）；`byLevel` 把 `covered` 的列依
- * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`normalization` 是正規化覆蓋率（W-07，D402）；`exampleTargets` 是這些列的主張目標依結果分別數，和沒有任何
+ * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`shapeOnly` 是 `covered` 裡依據只有形狀的（「只有宣告」，11 §6「形狀的錨點」；沒有時沒有這個欄位）；`normalization` 是正規化覆蓋率（W-07，D402）；`exampleTargets` 是這些列的主張目標依結果分別數，和沒有任何
  * 目標的列數（D455 第 (1) 點）；`operationOutcomes` 是操作的結果目標（D491 (2)，操作不屬於 Feature，追溯矩陣篩選 Feature 時照樣是整個 Workspace 的）。
  */
-export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; undecided?: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary }>
+export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; undecided?: number; shapeOnly?: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary; operationOutcomes: OperationOutcomeSummary }>
 
 /** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）；`operations` 是操作的結果目標。 */
-export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
+export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'evidence' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[], operations: readonly Pick<CoverageOperationRow, 'counts'>[] = []): CoverageSummary {
 	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, bounded: 0, proved: 0 }
 	let covered = 0
 	let undecided = 0
+	let shapeOnly = 0
 	for (const row of rows) {
 		if (row.status === 'undecided') undecided += 1
 		if (row.status !== 'covered') continue
 		covered += 1
+		if (row.evidence.every(evidence => evidence.kind === 'shape')) shapeOnly += 1
 		if (row.strongestLevel !== undefined) byLevel[row.strongestLevel] += 1
 	}
-	return { counted: rows.length, covered, gaps: rows.length - covered - undecided, ...(undecided > 0 ? { undecided } : {}), byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations) }
+	return { counted: rows.length, covered, gaps: rows.length - covered - undecided, ...(undecided > 0 ? { undecided } : {}), ...(shapeOnly > 0 ? { shapeOnly } : {}), byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)), operationOutcomes: summarizeOperationOutcomes(operations) }
 }
 
 export type CoverageReport = Readonly<{
@@ -1008,6 +1012,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		}
 		return examplesMarks.get(scenario)
 	}
+	const shapesOf = shapeSamples(index, examples.scenarios)
 	const findings: CoverageFinding[] = []
 	const rows: CoverageRow[] = []
 	const seen = new Set<string>()
@@ -1043,6 +1048,8 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 
 		const lifecycle: CoverageLifecycleCell[] = []
 		for (const [position, anchor] of anchorsOf(item).entries()) {
+			// 錨在名詞上的錨點在下面（形狀）。
+			if (isNounAnchor(anchor)) continue
 			// 錨在操作上的錨點（D463）沒有 Lifecycle 欄的格子；它的 invariant 比照狀態和事件上的 invariant 錨點算（11 §6〔推得：D327、D355、D463、D464〕）。
 			if (isOperationAnchor(anchor)) {
 				const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
@@ -1085,6 +1092,10 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			}
 		}
 
+		// 形狀（11 §6「形狀的錨點」）：指到的欄位都存在就是依據；每個欄位都有合形狀的範例用到時是例子求值一致。
+		const shapes = shapesOf(resource)
+		for (const shape of shapes) evidence.push(shapeEvidence(shape, world))
+
 		const boundaries = ruleBoundaryCoverage(world, nodeId, boundaryFacts)
 		const uncoveredBoundaries: CoverageFinding[] = []
 		for (const missing of boundaries?.uncovered ?? []) {
@@ -1097,7 +1108,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			findings.push(finding)
 			uncoveredBoundaries.push(finding)
 		}
-		const exampleTargets = withBoundaryFindings(ruleExampleTargets(world, nodeId, item, examples.targets, { ...(table ? { unreachableBranches: table.unreachable } : {}), invariantIndexed: key => examples.invariants.has(key) }), uncoveredBoundaries)
+		const exampleTargets = withBoundaryFindings(ruleExampleTargets(world, nodeId, item, examples.targets, { ...(table ? { unreachableBranches: table.unreachable } : {}), invariantIndexed: key => examples.invariants.has(key), shapes }), uncoveredBoundaries)
 
 		const normalization = ruleNormalization(item, world)
 		if (normalization.hint) findings.push({ kind: 'information', code: NORMALIZATION_HINT_CODE, nodeId, nodeKind: 'rule', file: resource.file, path: '/statement', message: normalizationHintMessage(nodeId, normalization.unchecked) })
@@ -1135,7 +1146,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		nodeKind: row.nodeKind,
 		file: row.file,
 		blocking,
-		message: `The Rule ${row.nodeId} has no accepted verification evidence: no Scenario demonstrates it, it has no decision table that passes the checker, no invariant anchor gives derived-path evidence, and no Decision accepts other evidence (11 §6, D264).${row.lifecycle.some(cell => cell.status === 'event_reachable') ? ' Its permission anchor only shows that the event is reachable, which is not evidence.' : ''}`,
+		message: `The Rule ${row.nodeId} has no accepted verification evidence: no Scenario demonstrates it, it has no decision table that passes the checker, no invariant anchor gives derived-path evidence, no shape anchor names fields that exist, and no Decision accepts other evidence (11 §6, D264).${row.lifecycle.some(cell => cell.status === 'event_reachable') ? ' Its permission anchor only shows that the event is reachable, which is not evidence.' : ''}`,
 	}))
 	const operations = operationOutcomeRows(index, world, examples.targets)
 	return {
@@ -1146,6 +1157,18 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		gaps,
 		findings,
 	}
+}
+
+/** 一筆形狀錨點的依據；主張寫出查到什麼、哪些欄位還沒有範例用到。 */
+function shapeEvidence(shape: ShapeSamples, world: ExpressionWorld): CoverageEvidence {
+	const noun = world.keyOf(shape.anchor.nounId) ?? shape.anchor.nounId
+	const fields = shape.fields.map(field => field.name)
+	const unused = shape.fields.filter(field => !field.used).map(field => field.name)
+	const used = shapeUsed(shape)
+	const claim = used
+		? `Shape: the noun ${noun} declares ${fields.join(', ')}, and every one of them is given in example data or an example row whose value fits the type (${shape.fixtures.length} example data, ${shape.rows.length} row(s)).`
+		: `Shape: the noun ${noun} declares ${fields.join(', ')}. No example data or example row with a valid value gives ${unused.join(', ')}, so only the declaration was checked.`
+	return { kind: 'shape', level: used ? 'examples' : 'structure', nounId: shape.anchor.nounId, fields, claim, assumptions: [] }
 }
 
 /**

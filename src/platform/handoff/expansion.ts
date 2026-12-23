@@ -1,5 +1,5 @@
 import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-index/index'
-import { ANCHOR_OPERATION_RELATION, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION } from '../semantic/anchors'
+import { ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION } from '../semantic/anchors'
 import { decisionTableReferences } from '../semantic/decision-table'
 import { worldOutputs } from '../semantic/examples-columns'
 import { valueDependencies } from '../semantic/expression-impact'
@@ -148,6 +148,7 @@ const LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set([ANCHOR_RELATION, DECIS
 /** 定義遞移展開的起點（見檔頭）。步驟文字的片段引用另外看目標是不是名詞。 */
 const DEFINITION_RELATIONS: ReadonlySet<string> = new Set([
 	...Object.values(EXPRESSION_REF_RELATIONS),
+	ANCHOR_NOUN_RELATION,
 	ANCHOR_OPERATION_RELATION,
 	ANCHOR_PREDICATE_RELATION,
 	DECISION_TABLE_REF_RELATIONS.noun,

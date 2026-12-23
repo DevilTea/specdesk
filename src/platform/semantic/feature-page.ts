@@ -93,8 +93,8 @@ const compareCodeUnits = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const byId = <T extends Readonly<{ id: string }>>(left: T, right: T) => compareCodeUnits(left.id, right.id)
 const collator = new Intl.Collator('zh-TW')
 
-/** 名詞的引用：自己的 Rule 的 statement、公式、Predicate、決策表；情境的步驟、例子欄（D460 (7)）。 */
-const RULE_NOUN_RELATION = /^(?:statement\.ref|expression\.|decisionTable\.)/u
+/** 名詞的引用：自己的 Rule 的 statement、公式、Predicate、決策表、形狀的錨點；情境的步驟、例子欄（D460 (7)）。 */
+const RULE_NOUN_RELATION = /^(?:statement\.ref|expression\.|decisionTable\.|anchors\.noun)/u
 const SCENARIO_NOUN_RELATION = /^(?:step\.ref|examples\.)/u
 /** Lifecycle 的引用：自己的 Rule 的錨點、決策表條件；情境的 `eventPath`、例子表狀態欄（D460 (7)）。 */
 const RULE_LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set(['anchors.lifecycle', 'decisionTable.lifecycle'])

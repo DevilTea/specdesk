@@ -3,7 +3,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
+import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
@@ -12,6 +12,7 @@ import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesRefe
 import { guardAbstraction, type GuardAbstraction } from './guard-abstraction'
 import { checkExamples, compileTableForExamples, definitionReadsLifecycle, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
+import { shapeAnchorFindings } from './shape-anchors'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
@@ -210,6 +211,9 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 				// 錨在操作上（D463、D489）：錨點 → 操作，兩層解析（操作和它的結果）在 `anchors.ts` 的 `resolveOperationAnchors`。
 				if (isRecord(anchor) && isUuidV7(anchor.operationId))
 					references.push({ path: `/anchors/${index}/operationId`, relation: ANCHOR_OPERATION_RELATION, category: 'structural', target: anchor.operationId, resolvedBy: 'contributor' })
+				// 錨在名詞上（`shape-anchors.ts`）：名詞的存在、種類和軟刪除照一般規則，欄位在 {@link checkRule}。
+				if (isRecord(anchor) && isUuidV7(anchor.nounId))
+					references.push({ path: `/anchors/${index}/nounId`, relation: ANCHOR_NOUN_RELATION, category: 'structural', target: anchor.nounId, allowed: ['noun'] })
 				// 連到的 Predicate（W-03g1，11 §7.3）：Rule 裡的內嵌元素，兩層解析在 {@link checkRule}；Impact 和只看幾個資源的驗證沿它讀 Predicate 的閉包。
 				if (isRecord(anchor) && isUuidV7(anchor.predicate))
 					references.push({ path: `/anchors/${index}/predicate`, relation: ANCHOR_PREDICATE_RELATION, category: 'structural', target: anchor.predicate, resolvedBy: 'contributor', element: true })
@@ -351,6 +355,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		for (const finding of cycleFindings(indexWorld(index), { kind: 'rule', id: resource.id })) found.push({ ...finding, level: deleted ? 'warning' : 'error', file: resource.file, node: resource.id })
 	}
 	found.push(...anchorFindingsIn(resource, index))
+	found.push(...shapeAnchorFindings(resource, indexWorld(index), deleted))
 	found.push(...operationRuleFindings(resource, index))
 	found.push(...triggeredEventAnchorFindings(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))

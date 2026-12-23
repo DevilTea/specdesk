@@ -4,7 +4,7 @@ import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorsOf, isOperationAnchor, operationAnchoredNodes } from './anchors'
+import { anchorsOf, isNounAnchor, isOperationAnchor, operationAnchoredNodes } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
 import { exampleInputTables, guardsOnPath, invariantRowScope, operationLifecycles } from './examples-check'
@@ -360,6 +360,14 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			if (seen.has(`${entry.nodeId}\u0000${entry.path}`)) continue
 			seen.add(`${entry.nodeId}\u0000${entry.path}`)
 			result.push({ affected: entry.nodeId, file: entry.file, path: entry.path, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
+		}
+	}
+	// 錨在名詞的形狀上的 Rule：名詞或它沿用的名詞的值的語意改變。
+	for (const rule of headWorld.rules()) {
+		if (!rule.file) continue
+		for (const [position, anchor] of anchorsOf(rule.data).entries()) {
+			const source = isNounAnchor(anchor) ? changedBy(anchor.nounId) : undefined
+			if (source !== undefined) result.push({ affected: rule.id, file: rule.file, path: `/anchors/${position}`, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
 		}
 	}
 	result.push(...conclusionDependents(head, headWorld, baseWorld, changedBy, ruleSources))

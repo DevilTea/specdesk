@@ -1,6 +1,7 @@
 import type { JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import { anchorsOf, isLifecycleAnchor, isOperationAnchor } from './anchors'
+import type { ShapeSamples } from './shape-evidence'
 import { ruleBoundaries } from './boundary-coverage'
 import { ruleEffects } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
@@ -86,7 +87,7 @@ export type ExampleTargetResult = 'not_hit' | 'unchecked' | 'unreachable' | Exam
 /** 由弱到強（摘要的順序）。 */
 export const EXAMPLE_TARGET_RESULTS: readonly ExampleTargetResult[] = Object.freeze(['not_hit', 'unchecked', 'unreachable', 'no_expected', 'not_evaluable', 'inconclusive', 'mismatch', 'passed'])
 
-export type ExampleTargetKind = 'formula' | 'predicate' | 'threshold' | 'decision_branch' | 'guard' | 'invariant_anchor' | 'outcome' | 'effect'
+export type ExampleTargetKind = 'formula' | 'predicate' | 'threshold' | 'decision_branch' | 'guard' | 'invariant_anchor' | 'outcome' | 'effect' | 'shape'
 
 /** 一個 Scenario 的列對目標的結果：每一種結果的列數（`unchecked` 是沒有檢查、可能碰到它的列），和最多 {@link TARGET_ROW_SAMPLE} 個得出目標結果的列 ID。 */
 export type ExampleTargetScenario = Readonly<{
@@ -120,6 +121,9 @@ export type ExampleTarget = Readonly<{
 	/** 結果的錨點、`effect`、錨在操作上的 invariant：操作和結果（D464）。 */
 	operationId?: string
 	outcome?: string
+	/** 形狀的錨點（`shape-anchors.ts`）：名詞，和欄位的名稱。 */
+	nounId?: string
+	fields?: readonly string[]
 	/** `effect` 在 `expression.effects` 的位置。 */
 	effect?: number
 	result: ExampleTargetResult
@@ -181,6 +185,8 @@ export type ExampleTargetRows = Readonly<{ checked: readonly Readonly<{ ref: Row
 export type ExampleTargetIndex = Readonly<{
 	/** `direct` 是目標自己的 key；`attempts` 是會算進這個目標的「計算沒有做完」的 key（定義、表）。 */
 	rowsOf: (direct: string, attempts: readonly string[]) => ExampleTargetRows
+	/** 一列在索引裡的位置；沒有這一列時是 undefined。 */
+	refOf: (scenarioId: string, row: string) => RowRef | undefined
 }>
 
 /** 依 Scenario（檔案順序）和列的順序彙整每一列的目標。 */
@@ -220,6 +226,7 @@ export function indexExampleTargets(scenarios: Iterable<readonly [string, Readon
 	}
 	const byOrder = (a: RowRef, b: RowRef) => a.order - b.order
 	return {
+		refOf: (scenarioId, row) => refs.get(`${scenarioId}\u0000${row}`),
 		rowsOf: (key, attempted) => {
 			const merged = new Map(direct.get(key))
 			for (const attempt of attempted) for (const ref of attempts.get(attempt) ?? []) merged.set(ref, stronger(merged.get(ref), 'not_evaluable'))
@@ -239,7 +246,8 @@ export const NO_EXAMPLE_TARGETS: ExampleTargetIndex = indexExampleTargets([])
 
 // ---- 一條 Rule 的目標 ----
 
-type Located = Omit<ExampleTarget, 'result' | 'scenarios'> & Readonly<{ direct: string; attempts: readonly string[] }>
+/** `shape`：形狀的目標不看列算出的結果，看範例有沒有用到它的欄位。 */
+type Located = Omit<ExampleTarget, 'result' | 'scenarios'> & Readonly<{ direct: string; attempts: readonly string[]; shape?: ShapeSamples }>
 
 /** 目標的結果（見檔頭）。 */
 export function targetResult(rows: ExampleTargetRows, unreachable: boolean): ExampleTargetResult {
@@ -268,6 +276,8 @@ export type RuleTargetOptions = Readonly<{
 	unreachableBranches?: ReadonlySet<string>
 	/** invariant 錨點（`<Rule ID>/<位置>`）有沒有進範圍的計算（Predicate 解析得到）。 */
 	invariantIndexed?: (key: string) => boolean
+	/** 這條 Rule 的形狀錨點和用到它們的範例（`shape-evidence.ts`）；欄位不存在的不在裡面。 */
+	shapes?: readonly ShapeSamples[]
 }>
 
 /** 一條 Rule 的主張目標和結果（見檔頭）。`data` 是 Rule 的內容。 */
@@ -321,14 +331,19 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		const found = world.outcome(effect.outcome)
 		located.push({ kind: 'effect', path: effect.path, ...(found ? { key: found.outcome.key, operationId: found.operation } : {}), outcome: effect.outcome, effect: effect.index, direct: key, attempts: [key] })
 	}
+	// 形狀：指到的欄位都有合形狀的範例用到就算通過（範例資料也算，沒有列時不列 Scenario），否則是沒命中。
+	for (const shape of options.shapes ?? []) {
+		const key = world.keyOf(shape.anchor.nounId)
+		located.push({ kind: 'shape', path: `/anchors/${shape.index}`, ...(key === undefined ? {} : { key }), anchor: shape.index, nounId: shape.anchor.nounId, fields: shape.fields.map(field => field.name), direct: '', attempts: [], shape })
+	}
 	const counts = emptyTargetCounts()
 	const perRow = new Map<number, { ref: RowRef; best?: ExampleTargetRowResult }>()
-	const targets = located.map(({ direct, attempts, ...target }): ExampleTarget => {
+	const targets = located.map(({ direct, attempts, shape, ...target }): ExampleTarget => {
 		// 證明走不到的分支沒有列命中得了：沒有做完、沒有檢查的計算不算進它。
 		const unreachable = target.kind === 'decision_branch' && options.unreachableBranches?.has(target.branch!) === true
-		const related = rows.rowsOf(direct, unreachable ? [] : attempts)
+		const related = shape ? shapeRows(shape, rows) : rows.rowsOf(direct, unreachable ? [] : attempts)
 		const shown = unreachable ? { ...related, unchecked: [] } : related
-		const result = targetResult(shown, unreachable)
+		const result = shape ? (shapeUsed(shape) ? 'passed' as const : 'not_hit' as const) : targetResult(shown, unreachable)
 		counts[result] += 1
 		for (const { ref, result: value } of shown.checked) {
 			const entry = perRowEntry(perRow, ref)
@@ -351,6 +366,17 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		...(targets.length === 0 ? { textOnly: true as const } : {}),
 		...(scenarioRows.size > 0 ? { scenarioRows: [...scenarioRows].map(([scenarioId, entry]) => ({ scenarioId, counts: entry.counts })) } : {}),
 	}
+}
+
+/** 指到的欄位是不是都有範例用到。 */
+export function shapeUsed(shape: ShapeSamples): boolean {
+	return shape.fields.every(field => field.used)
+}
+
+/** 用到形狀的列；還有欄位沒有範例用到時不列。 */
+function shapeRows(shape: ShapeSamples, rows: ExampleTargetIndex): ExampleTargetRows {
+	const refs = shapeUsed(shape) ? shape.rows.flatMap(row => rows.refOf(row.scenarioId, row.row) ?? []) : []
+	return { checked: refs.map(ref => ({ ref, result: 'passed' as const })), unchecked: [], passedDirectly: false }
 }
 
 /** 列依 `order` 認（每一列在索引裡只有一個 `order`）。 */

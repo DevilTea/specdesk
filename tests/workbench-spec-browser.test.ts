@@ -108,6 +108,7 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ title: '沒有退費', source: 'requirement', values: { receipt: { deposit: '100' } }, expect: { signs: false } },
 		{ title: '有退費', source: 'requirement', values: { receipt: { deposit: '600', refund: { amount: '600' } } }, expect: { signs: true } },
 	] } } },
+	rule('tmp:receiptShape', feature, '收據一定有押金，折抵金額可以沒有。', { anchors: [{ nounId: 'receipt', kind: 'shape', fields: ['deposit', 'refund.voucher'] }] }),
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
 ]
 
@@ -973,9 +974,23 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const reading = await openNode(page, ids.receiptRule!, 'fees')
 			await reading.locator('[data-spec-reading-rule-example]').first().waitFor({ timeout: 15_000 })
 			await reading.locator('[data-spec-mode="author"]').click()
+
+			// 錨在名詞的形狀上的 Rule（11 §7.3）：名詞和欄位；追溯矩陣的依據、目標，和依據只有形狀的條數。
+			const shape = await openNode(page, ids.receiptShape!, 'fees')
+			const anchor = shape.locator('[data-spec-anchor]')
+			await anchor.waitFor({ timeout: 15_000 })
+			expect((await anchor.innerText()).replace(/\s+/gu, ' ').trim()).toMatch(/^Shape 收據 fields ?deposit, refund\.voucher$/u)
+			await go(page, `/projects/${slug}/spec?branch=fees`)
+			await page.locator('[data-spec-view="matrix"]').click()
+			const row = page.locator(`[data-spec-matrix-row="${ids.receiptShape}"]`)
+			await row.waitFor({ timeout: 15_000 })
+			expect((await row.locator('[data-spec-evidence]').innerText()).replace(/\s+/gu, ' ').trim()).toBe('Data shape Level: structurally correct')
+			expect((await row.locator('[data-spec-matrix-targets]').innerText()).trim()).toBe('Example targets: Not hit: 1')
+			expect((await page.locator('[data-spec-matrix-shape-only]').innerText()).trim()).toBe('· 1 of them with a shape only (declared only)')
 		}
 		finally { await close(context, page) }
 	}, 120_000)
+
 	it('shows a list inside a record: its fields with their whole path, what is declared only, and the values in example rows (D508)', async () => {
 		const { context, page } = await signedIn()
 		try {
