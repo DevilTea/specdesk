@@ -294,6 +294,18 @@ describe('optional types and absent values: whether a value may be missing (D498
 			.toMatchObject({ success: true, formulas: { small: { type: 'number', min: '0', max: '1', mayBeAbsent: true } } })
 	})
 
+	it('asks what a definition itself reads when a set is asked for one of its values', () => {
+		const chosen: ExpressionNode = { op: 'if', condition: compared('eq', noun('z'), integer(0)), then: ABSENT, else: noun('e') }
+		const handle = define({ nouns: { s: { type: { type: 'set', values: ['p', 'q'] } }, e: { type: { type: 'enum', values: ['p', 'q'] } }, z: { type: { type: 'integer', min: '0', max: '9' } } }, predicates: { inner: { predicate: { op: 'contains', args: [noun('s'), chosen] } }, outer: { predicate: { predicate: 'inner' } } } })
+		// 讀到沒有的值的是 `inner`，不是只引用它的 `outer`。
+		for (const ask of [proveExpression, checkExpression]) {
+			expect(ask(handle, { kind: 'given', predicate: 'outer', own: true }))
+				.toMatchObject({ status: 'proved' })
+			expect(ask(handle, { kind: 'given', predicate: 'inner', own: true }))
+				.toMatchObject({ status: 'counterexample', inputs: { z: '0' } })
+		}
+	})
+
 	it('finds what a definition itself reads behind a reference that reads nothing, in every order', () => {
 		const nouns: ExpressionDefinition['nouns'] = Object.fromEntries((['a', 'c'] as const).map(name => [name, { type: { type: 'integer', min: '0', max: '9', optional: true } }]))
 		const one: ExpressionPredicate = { predicate: 'one' }

@@ -211,6 +211,9 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				const type = firstOf([left, ...options].map(arg => typeOf(arg, list)))
 				return { op: 'in', args: [node(left, list, true, type), options.map(option => node(option, list, true, type))] }
 			}
+			case 'contains':
+				// 一邊是集合，一邊是它的一個值：型別各看各的。
+				return { ...value, args: value.args.map(arg => node(arg, list, true, typeOf(arg, list))) } as unknown as ExpressionPredicate
 			default: {
 				const type = firstOf(value.args.map(arg => typeOf(arg, list)))
 				return { ...value, args: value.args.map(arg => node(arg, list, true, type)) } as unknown as ExpressionPredicate
