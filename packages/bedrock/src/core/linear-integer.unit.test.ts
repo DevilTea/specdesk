@@ -253,19 +253,21 @@ describe('solveIntegerFormula', () => {
 			.toEqual({ status: 'sat', model: [1n] })
 		expect(solveIntegerFormula([{}], one, { nodes: 0, cases: 0, work: 0 }))
 			.toEqual({ status: 'unknown' })
-		// 二選一算 2 個情況。
+		// 二選一算 2 個情況；用界看兩個選項各看一個係數，放鬆問題的解代進第一個、第二個選項又各看一個，一共 4。
 		const either = anyOf(equalTo(x, of(1n)), equalTo(x, of(2n)))
-		expect(solveIntegerFormula([{}], either, { nodes: 10, cases: 2, work: 0 }))
+		expect(solveIntegerFormula([{}], either, { nodes: 10, cases: 2, work: 4 }))
 			.toEqual({ status: 'sat', model: [1n] })
-		expect(solveIntegerFormula([{}], either, { nodes: 10, cases: 1, work: 0 }))
+		expect(solveIntegerFormula([{}], either, { nodes: 10, cases: 1, work: 4 }))
 			.toEqual({ status: 'unknown' })
-		// 兩列各有兩個係數：建表算 4；x + y ≥ 3 不成立，換一次基底算 2、代進另一列算 2；接著 x − y ≤ 1 不成立，再換一次又是 4。
-		// 一共 12。
+		expect(solveIntegerFormula([{}], either, { nodes: 10, cases: 2, work: 3 }))
+			.toEqual({ status: 'unknown' })
+		// 用界收緊看兩列、各兩個係數，沒有收緊到什麼，算 4。兩列各有兩個係數：建表算 4；x + y ≥ 3 不成立，換一次基底算 2、代進另一列算 2；接著 x − y ≤ 1 不成立，再換一次又是 4。
+		// 一共 16。
 		const rows = allOf(lessOrEqual(of(3n), addLinear(x, y)), lessOrEqual(addLinear(x, y, -1n), of(1n)))
 		const box = [{ min: 0n, max: 5n }, { min: 0n, max: 5n }]
-		expect(solveIntegerFormula(box, rows, { nodes: 10, cases: 0, work: 12 }))
+		expect(solveIntegerFormula(box, rows, { nodes: 10, cases: 0, work: 16 }))
 			.toEqual({ status: 'sat', model: [2n, 1n] })
-		expect(solveIntegerFormula(box, rows, { nodes: 10, cases: 0, work: 11 }))
+		expect(solveIntegerFormula(box, rows, { nodes: 10, cases: 0, work: 15 }))
 			.toEqual({ status: 'unknown' })
 	})
 
@@ -281,6 +283,92 @@ describe('solveIntegerFormula', () => {
 			.toEqual({ status: 'unsat' })
 		expect(solveIntegerFormula([{}], allOf(lessOrEqual(x, of(3n)), lessOrEqual(of(5n), x)), none))
 			.toEqual({ status: 'unsat' })
+	})
+
+	it('drops the alternatives that the bounds rule out before it splits anything', () => {
+		const z = variableLinear(2)
+		const none = { nodes: 0, cases: 0, work: 1_000 }
+		const box = [{ min: 0n, max: 9n }, { min: 0n, max: 9n }, { min: 0n, max: 9n }]
+		// x ≥ 6 之後第一個 or 只剩 y ≥ 5，和 x + y ≤ 10 矛盾：不解放鬆問題、不拆情況。
+		const chain = allOf(lessOrEqual(of(6n), x), anyOf(lessOrEqual(x, of(5n)), lessOrEqual(of(5n), y)), lessOrEqual(addLinear(x, y), of(10n)))
+		expect(solveIntegerFormula(box, chain, none))
+			.toEqual({ status: 'unsat' })
+		// 兩個變數的差已經有限制時，or 裡相反的那個選項也看得出來。
+		const order = allOf(lessThan(x, y), anyOf(lessOrEqual(y, x), lessOrEqual(of(10n), z)))
+		expect(solveIntegerFormula([{}, {}, { max: 9n }], order, none))
+			.toEqual({ status: 'unsat' })
+		// 收緊的界取整到剛好：2x ≤ −5 是 x ≤ −3，2x ≥ 5 是 x ≥ 3，不多也不少。界鬆一點就會留下兩個選項要拆。
+		const signed = [{ min: -9n, max: 9n }, { min: -9n, max: 9n }]
+		const twice = addLinear(scaleLinear(x, 2n), y)
+		const below = allOf(lessOrEqual(of(4n), y), lessOrEqual(twice, of(-1n)))
+		const above = allOf(lessOrEqual(y, of(-4n)), lessOrEqual(of(1n), twice))
+		expect(solveIntegerFormula(signed, allOf(below, anyOf(lessOrEqual(of(-2n), x), equalTo(x, of(-2n)))), none))
+			.toEqual({ status: 'unsat' })
+		expect(solveIntegerFormula(signed, allOf(above, anyOf(lessOrEqual(x, of(2n)), equalTo(x, of(2n)))), none))
+			.toEqual({ status: 'unsat' })
+		expect(solveIntegerFormula(signed, allOf(below, equalTo(x, of(-3n))), budget))
+			.toEqual({ status: 'sat', model: [-3n, 4n] })
+		expect(solveIntegerFormula(signed, allOf(above, equalTo(x, of(3n))), budget))
+			.toEqual({ status: 'sat', model: [3n, -5n] })
+		// 一定成立的 or 不用拆。
+		expect(solveIntegerFormula(box, anyOf(lessOrEqual(x, of(9n)), equalTo(y, of(3n))), { nodes: 1, cases: 0, work: 1_000 }))
+			.toMatchObject({ status: 'sat' })
+		// 放鬆問題的解剛好讓 or 成立時也不用拆。
+		expect(solveIntegerFormula(box, anyOf(lessOrEqual(x, of(3n)), lessOrEqual(of(7n), x)), { nodes: 1, cases: 0, work: 1_000 }))
+			.toMatchObject({ status: 'sat' })
+	})
+
+	it('splits the disjunction with the fewest alternatives first', () => {
+		const three = anyOf(equalTo(x, of(1n)), equalTo(x, of(3n)), equalTo(x, of(5n)))
+		const two = anyOf(equalTo(y, of(2n)), equalTo(y, of(4n)))
+		// 先拆 y 的兩個選項，每一個都讓 x 的選項全部不成立：只算 2 個情況。先拆 x 的話要 3 個。
+		const formula = allOf(three, two, equalTo(addLinear(x, y), of(20n)))
+		expect(solveIntegerFormula([{ min: 0n, max: 30n }, { min: 0n, max: 30n }], formula, { nodes: 10, cases: 2, work: 1_000 }))
+			.toEqual({ status: 'unsat' })
+	})
+
+	it('does not wait for bounds that only move a little each round', () => {
+		// x < y、y < x 在很寬的界裡每一輪只收 1：收緊有輪數的上限，交給放鬆問題馬上看出無解。
+		const wide = { min: -(10n ** 30n), max: 10n ** 30n }
+		const cycle = allOf(lessThan(x, y), lessThan(addLinear(y, variableLinear(2)), addLinear(x, variableLinear(2))))
+		expect(solveIntegerFormula([wide, wide, wide], cycle, { nodes: 5, cases: 0, work: 1_000 }))
+			.toEqual({ status: 'unsat' })
+		const loop = allOf(lessThan(x, y), lessThan(y, variableLinear(2)), lessThan(variableLinear(2), x))
+		expect(solveIntegerFormula([wide, wide, wide], loop, { nodes: 5, cases: 0, work: 1_000 }))
+			.toEqual({ status: 'unsat' })
+	})
+
+	it('agrees with enumeration when the numbers are too large for floating point', () => {
+		// 小範圍的問題整個搬到很大的數字上：每個變數換成「倍數 × 小的變數 + 位移」，答案不變，列舉小的那一邊當標準答案。
+		const seen = { sat: 0, unsat: 0 }
+		const shifts = fc.tuple(fc.constantFrom(1n, 3n, 10n ** 9n, 10n ** 18n + 9n), fc.bigInt({ min: -(10n ** 20n), max: 10n ** 20n }))
+		fc.assert(fc.property(boxes.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length), fc.array(shifts, { minLength: variables.length, maxLength: variables.length }))), ([variables, formula, moved]) => {
+			const count = variables.length
+			// 大的變數接在小的後面；公式裡的 x 換成「大的變數 − 位移」，係數一起乘上其他變數的倍數，才能保持整數。
+			const product = moved.reduce((all, [scale]) => all * scale, 1n)
+			const replace = (item: LinearFormula): LinearFormula => {
+				if (item.kind === 'and' || item.kind === 'or')
+					return { kind: item.kind, args: item.args.map(replace) }
+				let linear = of(item.linear.constant * product)
+				for (const [variable, factor] of item.linear.terms) {
+					const [scale, shift] = moved[variable]!
+					linear = addLinear(linear, addLinear(variableLinear(count + variable), of(-shift)), factor * (product / scale))
+				}
+				return linear.terms.size === 0 ? (item.kind === 'le' ? linear.constant <= 0n : linear.constant === 0n) ? TRUE : FALSE : { kind: item.kind, linear }
+			}
+			const links = moved.map(([scale, shift], index) => equalTo(variableLinear(count + index), addLinear(scaleLinear(variableLinear(index), scale), of(shift))))
+			const result = solveIntegerFormula([...variables, ...variables.map(() => ({}))], allOf(...links, replace(formula)), budget)
+			const expected = satisfiable(variables, formula) ? 'sat' : 'unsat'
+			expect(result.status)
+				.toBe(expected)
+			seen[expected]++
+			if (result.status === 'sat') {
+				expect(holds(formula, result.model.slice(0, count)))
+					.toBe(true)
+			}
+		}), { numRuns: 1_500, seed: 20261223 })
+		expect(Math.min(seen.sat, seen.unsat))
+			.toBeGreaterThan(200)
 	})
 
 	it('accepts formulas that were not simplified by the builders', () => {

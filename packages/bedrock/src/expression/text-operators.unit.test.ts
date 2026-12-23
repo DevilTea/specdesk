@@ -413,7 +413,8 @@ describe('text patterns, case folding and order: samples and mutants (D497)', ()
 			.toBe(`Matching the patterns took more than 10000000 steps, so only ${counts!.samples} of 200 samples were checked`)
 		expect(sampleExpression(handle, claim))
 			.toEqual(sampled)
-		expect(checkExpression(handle, claim))
+		// 證明也用完預算時才輪到抽樣，所以給證明很小的預算。
+		expect(checkExpression(handle, claim, { limits: { maxWork: 100 } }))
 			.toMatchObject({ status: 'incomplete', reason: 'budget', proof: { reason: 'budget' } })
 		// 用完之前找到的反例照樣回報；縮小有自己的一份，也會用完。
 		expect(sampleExpression(handle, { kind: 'range', formula: 'f' }, { samples: 1 }))

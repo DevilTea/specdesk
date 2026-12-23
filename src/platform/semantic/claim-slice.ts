@@ -56,7 +56,7 @@ export type ClaimLimits = Readonly<{ checks: CheckLimits; guard: GuardAbstractio
 export type ClaimJob = Readonly<{ key: string; content: string; subject: ClaimSubject; limits: ClaimLimits; resources: readonly WorldResource[] }>
 
 /** 檢查的版本（鍵另外含 `foldCase` 用的 Unicode 資料的版本，D500）：同樣的內容算出來會不同時加一（結果只放在記憶體，換版本一定是新的程序；結果之後要是存下來，靠它失效）。 */
-export const CLAIM_CHECK_VERSION = 5
+export const CLAIM_CHECK_VERSION = 6
 
 /** 檢查不讀的欄位（文字和追溯用的關係）。Feature 只看刪除標記。 */
 const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({

@@ -1,0 +1,81 @@
+// 證明做得完多大的清單（0b）：可以不給的欄位、同一個運算式寫在好幾個公式裡，都不該讓證明在一兩筆就用完預算。
+// 用 bedrock 的預設上限；同樣的主張寫錯時要找得到反例，不能因為翻法變了就證出假的結論。
+import type { ExpressionDefinition, ExpressionNode, ExpressionPredicate } from './types'
+import { describe, expect, it } from 'vitest'
+import { defineExpression } from './definition'
+import { proveExpression } from './proof'
+
+const int = (value: string): ExpressionNode => ({ literal: { type: 'integer', value } })
+const noun = (name: string): ExpressionNode => ({ noun: name })
+const ref = (name: string): ExpressionNode => ({ formula: name })
+const is = (op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte', a: ExpressionNode, b: ExpressionNode): ExpressionPredicate => ({ op, args: [a, b] })
+const add = (first: ExpressionNode, ...rest: readonly ExpressionNode[]): ExpressionNode => rest.reduce((sum, item): ExpressionNode => ({ op: 'add', args: [sum, item] }), first)
+const given = (name: string, otherwise = '0'): ExpressionNode => ({ op: 'coalesce', args: [{ field: name }, int(otherwise)] })
+const total = (of: ExpressionNode): ExpressionNode => ({ op: 'sum', list: 'ls', of })
+const names = ['q0', 'q1', 'q2', 'q3']
+const natural = { type: 'integer' as const, min: '0' }
+
+function valid(definition: ExpressionDefinition) {
+	const result = defineExpression(definition)
+	if (!result.valid)
+		throw new Error(JSON.stringify(result.diagnostics))
+	return result.data
+}
+
+/** 一份清單，每一筆四個可以不給的欄位。 */
+function rows(size: number, rest: Omit<ExpressionDefinition, 'nouns'>): ExpressionDefinition {
+	return { nouns: { ls: { type: { type: 'list', maxItems: size, fields: Object.fromEntries(names.map(name => [name, { ...natural, max: '1000', optional: true as const }])) } } }, ...rest }
+}
+
+describe('how far a proof gets', () => {
+	it('proves that adding to one optional field of every row never lowers the total', () => {
+		const claim = (step: string) => valid(rows(4, {
+			formulas: { tot: { type: natural, expression: total(add(given('q0'), ...names.slice(1)
+				.map(name => given(name)))) } },
+			properties: { grows: { followUp: { ls: { op: 'map', set: { q0: add(given('q0'), int(step)) } } }, holds: is('gte', { formula: 'tot', run: 'followUp' }, ref('tot')) } },
+		}))
+		expect(proveExpression(claim('1'), { kind: 'property', property: 'grows' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveExpression(claim('-1'), { kind: 'property', property: 'grows' }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('knows that the same expression in two formulas has the same value', () => {
+		const claim = (otherwise: string) => valid(rows(10, {
+			formulas: { part: { type: natural, expression: total(given('q0', otherwise)) }, all: { type: natural, expression: total(add(given('q0'), given('q1'))) } },
+			predicates: { within: { predicate: is('lte', ref('part'), ref('all')) } },
+		}))
+		expect(proveExpression(claim('0'), 'within'))
+			.toEqual({ status: 'proved', method: 'linear' })
+		// 沒給時補 1 就不一樣了：剛好一筆、兩個欄位都沒給就是反例。
+		expect(proveExpression(claim('1'), 'within'))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('shares an expression only inside the same row', () => {
+		// 兩筆的同一個欄位是兩個值：不能因為寫法一樣就當成相等。
+		const picky = valid(rows(2, {
+			formulas: { big: { type: natural, expression: { op: 'count', list: 'ls', where: is('gt', given('q0'), int('500')) } }, rowCount: { type: natural, expression: { op: 'count', list: 'ls' } } },
+			predicates: { allOrNone: { predicate: { op: 'any', args: [is('eq', ref('big'), int('0')), is('eq', ref('big'), ref('rowCount'))] } } },
+		}))
+		expect(proveExpression(picky, 'allOrNone'))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('keeps both branches apart when the value given is negative or has no upper bound', () => {
+		// 有沒有值寫成不等式時，兩邊的範圍不同；有一邊沒有界時改拆情況。
+		for (const range of [{ min: '-50', max: '-10' }, { min: '-50' }, { max: '-10' }, {}]) {
+			const definition = (limit: string) => valid({
+				nouns: { x: { type: { type: 'integer', ...range, optional: true } } },
+				formulas: { value: { type: { type: 'integer' }, expression: { op: 'coalesce', args: [noun('x'), int('7')] } } },
+				predicates: { fits: { predicate: { op: 'any', args: [is('eq', ref('value'), int('7')), is('lte', ref('value'), int(limit))] } } },
+			})
+			expect(proveExpression(definition('-10'), 'fits').status)
+				.toBe('max' in range ? 'proved' : 'counterexample')
+			expect(proveExpression(definition('-11'), 'fits').status)
+				.toBe('counterexample')
+			expect(proveExpression(definition('-10'), { kind: 'never', predicate: 'fits' }).status)
+				.toBe('counterexample')
+		}
+	})
+})

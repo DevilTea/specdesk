@@ -19,7 +19,7 @@ import type { CompiledExpression } from './definition'
 import type { NumberRange, RangeAnalysis } from './ranges'
 import type { ExpressionInputs, ExpressionInputScalar, ExpressionNode, ExpressionPredicate, ExpressionRoundingMode, ExpressionScalarType } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
-import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
+import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, extent, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
@@ -464,6 +464,34 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		)
 	}
 
+	/** 條件只看一個 0/1 變數時，條件成立等於 1、不成立等於 0 的線性式；不是這種條件時沒有。 */
+	function bitOf(condition: LinearFormula): Linear | undefined {
+		if (condition.kind !== 'le' || condition.linear.terms.size !== 1)
+			return undefined
+		const [variable] = condition.linear.terms.keys()
+		const { min, max } = variables[variable!]!
+		if (min !== 0n || max !== 1n)
+			return undefined
+		const bit = variableLinear(variable!)
+		// 0 和 1 代進去的真假決定條件是「等於 1」還是「等於 0」；兩個都成立或都不成立的不是這種條件。
+		const [zero, one] = [condition.linear.constant <= 0n, condition.linear.constant + condition.linear.terms.get(variable!)! <= 0n]
+		return zero === one ? undefined : one ? bit : addLinear(ONE, bit, -1n)
+	}
+
+	/** `bit` 是 1 時兩個值相等，寫成線性的不等式；差的範圍照變數的上下界算，有一邊沒有界時沒有。 */
+	function equalAt(bit: Linear, a: Linear, b: Linear): LinearFormula | undefined {
+		const difference = addLinear(a, b, -1n)
+		const { min, max } = extent(difference, variable => variables[variable]!)
+		if (min === undefined || max === undefined)
+			return undefined
+		// bit 是 0 時是 min ≤ a − b ≤ max，永遠成立；是 1 時兩邊都收到 0。
+		const [least, most] = [min < 0n ? min : 0n, max > 0n ? max : 0n]
+		return allOf(
+			lessOrEqual(difference, addLinear(constantLinear(most), bit, -most)),
+			lessOrEqual(addLinear(constantLinear(least), bit, -least), difference),
+		)
+	}
+
 	/**
 	 * 一個識別值（`value`，型別的變數範圍是 `bounds`）在 `target` 的哪一筆（D467 (2)）：每一筆一個 0/1 變數，`present` 是 1 時剛好一個是 1，
 	 * 而且那一筆存在、識別值相等；`present` 是 0 時全部是 0。識別值不重複，所以對得到的那一筆是唯一的。同一個 `key` 只建一次。
@@ -619,12 +647,38 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return { kind: 'enum', cases: [...cases].map(([value, options]) => ({ when: disjunction(options), value })) }
 		}
 		const [x, y, scale] = aligned(then, otherwise as NumberSymbol)
-		const result = variableLinear(fresh(boundsOf(node, slot, scale), path))
-		constraints.push(anyOf(allOf(condition, equalTo(result, x)), allOf(negate(condition), equalTo(result, y))))
+		const bounds = boundsOf(node, slot, scale)
+		const result = variableLinear(fresh(bounds, path))
+		// 條件就是一個 0/1 變數（例如「這個欄位有值」）而且上下界都有限時寫成線性的不等式，放鬆問題能直接用；否則拆成兩種情況。
+		const bit = bitOf(condition)
+		const [whenSet, whenUnset] = bit === undefined ? [] : [equalAt(bit, result, x), equalAt(addLinear(ONE, bit, -1n), result, y)]
+		constraints.push(whenSet && whenUnset ? allOf(whenSet, whenUnset) : anyOf(allOf(condition, equalTo(result, x)), allOf(negate(condition), equalTo(result, y))))
 		return { kind: 'number', linear: result, scale }
 	}
 
+	/**
+	 * 同一筆（或都不在逐筆求值的地方）、寫法完全相同的運算式只翻一次，共用輔助變數：各翻一份時求解器不知道兩份相等，要把每一種組合都拆過。值只看運算式和那一筆，
+	 * 和寫在哪裡無關；位置只用在翻不出來的說明，指第一個遇到的。
+	 */
+	const encodedNodes = new Map<Slot | undefined, Map<string, Encoded>>()
+	// 每一筆都翻同一批節點物件：寫法只算一次、共用同一個字串，清單很長、運算式很大時才不會用完記憶體。
+	const nodeKeys = new WeakMap<ExpressionNode, string>()
 	function encodeNode(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Encoded {
+		if (!('op' in node))
+			return encodeOperation(node, path, slot)
+		let known = encodedNodes.get(slot)
+		if (!known)
+			encodedNodes.set(slot, known = new Map())
+		let key = nodeKeys.get(node)
+		if (key === undefined)
+			nodeKeys.set(node, key = JSON.stringify(node))
+		let encoded = known.get(key)
+		if (!encoded)
+			known.set(key, encoded = encodeOperation(node, path, slot))
+		return encoded
+	}
+
+	function encodeOperation(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Encoded {
 		if ('absent' in node)
 			return { value: undefined, ok: TRUE, present: FALSE }
 		if ('literal' in node) {
