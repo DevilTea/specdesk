@@ -1327,15 +1327,16 @@ export function brokenOnlyIf(type: StoredFieldType | undefined): boolean {
 }
 
 /**
- * ref 的 `list` 指錯（B 級的資料不一致，D467、D472）：`target` 是 `list` 指到的資源（沒有時是不存在），回傳問題的說明；指到有識別欄位的 list 名詞時回傳 undefined。
+ * ref 的 `list` 指錯（B 級的資料不一致，D467、D472）：`target` 是 `list` 指到的資源（沒有時是不存在；`type` 是存放的型別，由別的名詞放寬而來時 `actual` 是實際的型別：展開後的元素 ID 會重複，寫法只查存放的），回傳問題的說明；指到有識別欄位的 list 名詞時回傳 undefined。
  */
-export function refIssue(list: string, target: Readonly<{ kind: string; type?: unknown }> | undefined): string | undefined {
+export function refIssue(list: string, target: Readonly<{ kind: string; type?: unknown; actual?: StoredNounType }> | undefined): string | undefined {
 	const tail = 'a ref points to a list noun with an identity, and holds the identity of one of its items (11 §2, D467).'
 	if (!target) return `list names ${list}, which does not exist; ${tail}`
 	if (target.kind !== 'noun') return `list names the ${target.kind} ${list}; ${tail}`
-	if (!isRecord(target.type) || target.type.type !== 'list') return `list names the noun ${list}, which is not a list; ${tail}`
+	const type: unknown = target.actual ?? target.type
+	if (!isRecord(type) || type.type !== 'list') return `list names the noun ${list}, ${isRecord(type) && Object.hasOwn(type, 'noun') ? 'whose type is not valid' : 'which is not a list'}; ${tail}`
 	if (validateNounType(target.type, '/type', 'storage').length > 0) return `list names the list noun ${list}, whose type is not valid; ${tail}`
-	if (!identityField(target.type as unknown as StoredListType)) return `list names the list noun ${list}, which has no identity; ${tail}`
+	if (!identityField(type as unknown as StoredListType)) return `list names the list noun ${list}, which has no identity; ${tail}`
 	return undefined
 }
 

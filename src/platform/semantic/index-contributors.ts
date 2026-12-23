@@ -867,8 +867,8 @@ function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
 	if (!node) return undefined
 	const resource = node.kind === 'noun' ? index.resources.find(item => item.kind === 'noun' && item.id === id && item.file === node.file) : undefined
 	// 由另一個名詞放寬而來的型別（`loosen`）要看實際的型別才知道是不是清單。
-	const type = resource && isRecord(resource.data.type) && Object.hasOwn(resource.data.type, 'noun') ? indexWorld(index).noun(id)?.type ?? resource.data.type : resource?.data.type
-	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type } : {}) }
+	const actual = resource && isRecord(resource.data.type) && Object.hasOwn(resource.data.type, 'noun') ? indexWorld(index).noun(id)?.type : undefined
+	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type: resource.data.type } : {}), ...(actual ? { actual } : {}) }
 }
 
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */

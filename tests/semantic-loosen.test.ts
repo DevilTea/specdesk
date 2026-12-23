@@ -9,9 +9,12 @@ import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
-import { indexWorld } from '../src/platform/semantic/index-contributors'
+import { ruleBoundaries } from '../src/platform/semantic/boundary-coverage'
+import { valueDigest } from '../src/platform/semantic/expression-impact'
+import { indexSemanticSource, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { validateNounType } from '../src/platform/semantic/noun-type'
+import { nounHints } from '../src/platform/semantic/reading-text'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { expressionWorkspace, indexOf, refusalOf, stored, validate, write } from './support/expressions'
@@ -116,6 +119,10 @@ describe('the format (1, 2)', () => {
 			expect(refused.map(item => item.path)).toEqual([`/operations/1/data/${path}`])
 			expect(refused[0]!.message).toMatch(message)
 		}
+		// 同一個欄位一次寫名稱、一次寫 ID：位置是請求裡的。
+		const space = await workspace([STRICT, loose(['title'])])
+		const [title] = (((await stored(space.engine, 'noun', space.ids['tmp:written']!)).type as unknown as { loosen: string[][] }).loosen)
+		expect((await refusalOf(write(space.engine, [noun('tmp:again', 'again', { noun: 'tableFile', loosen: ['title', title] })]))).map(item => item.path)).toEqual(['/operations/0/data/type/loosen/1'])
 		const formula = { op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '公式。', expression: { formulas: { f: { type: { type: 'record', fields: [{ key: 'file', type: { noun: 'tableFile', loosen: ['title'] } }] }, expression: { record: {} } } } } } } as unknown as SemanticOperation
 		expect((await refusalOf(workspace([STRICT, { op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } }, formula]))).map(item => item.message).join()).toMatch(/loosen goes on the type of a noun/u)
 	})
@@ -129,6 +136,27 @@ describe('the format (1, 2)', () => {
 		expect((await problems(space)).filter(item => item[0] === 'noun.loosen')).toEqual([['noun.loosen', '/type/loosen/0']])
 		await softDelete(space.engine, 'noun', space.ids['tmp:written']!)
 		expect((await problems(space)).filter(item => item[0] === 'noun.loosen')).toEqual([])
+	})
+
+	it('takes a noun two of whose fields have the type of the same noun', async () => {
+		const address = noun('tmp:address', 'address', { type: 'record', fields: [{ key: 'city', type: text }] })
+		const both = [{ key: 'from', type: { noun: 'address' } }, { key: 'to', type: { noun: 'address' } }]
+		const space = await workspace([
+			address,
+			noun('tmp:people', 'people', { type: 'list', identity: 'id', fields: [{ key: 'id', type: text }, ...both] }),
+			noun('tmp:known', 'known', { noun: 'people', loosen: ['from'] }),
+			noun('tmp:orders', 'orders', { type: 'list', fields: [{ key: 'owner', type: { type: 'ref', list: 'tmp:known' } }] }),
+			noun('tmp:order', 'order', { type: 'record', fields: [...both, { key: 'note', type: text }] }),
+			noun('tmp:loose', 'looseOrder', { noun: 'order', loosen: ['note'] }),
+			noun('tmp:looser', 'looserOrder', { noun: 'looseOrder', loosen: ['to.city'] }),
+			noun('tmp:box', 'box', { type: 'record', fields: [{ key: 'inside', type: { noun: 'looseOrder' } }] }),
+		])
+		expect(await problems(space)).toEqual([])
+		expect(await fits(space, { from: { city: 'a' }, to: {} }, 'tmp:looser')).toBe(true)
+		expect(await fits(space, { from: {}, to: { city: 'a' } }, 'tmp:looser')).toBe(false)
+		// ref 指到放寬自 `record` 的名詞：不是清單。
+		await update(space, 'tmp:orders', data => JSON.parse(JSON.stringify(data).replace(space.ids['tmp:known']!, space.ids['tmp:loose']!)))
+		expect((await problems(space)).filter(([code]) => code!.startsWith('noun.'))).toEqual([['noun.ref_kind', '/type/fields/0/type/list']])
 	})
 
 	it('reports nouns that are loosened from each other, and points a ref at a loosened list', async () => {
@@ -221,6 +249,38 @@ describe('examples of input that is refused (4)', () => {
 		const rule = (await computeCoverage(await indexOf(space.engine))).rows.find(item => item.nodeId === space.ids['tmp:r'])!
 		expect(rule).toMatchObject({ status: 'covered' })
 		expect(rule.exampleTargets.counts.mismatch).toBe(0)
+	})
+
+	it('may stand for the strict noun, asking whether the value is there, but not when a list is loosened', async () => {
+		const copy = (key: string, source: string) => ({ op: 'create', kind: 'rule', alias: `tmp:${key}`, data: { parent: 'tmp:f', statement: '照抄。', expression: { formulas: { [key]: { type: { noun: 'tableFile' }, expression: { noun: source } } } } } }) as unknown as SemanticOperation
+		const space = await workspace([STRICT, noun('tmp:one', 'untitled', { noun: 'tableFile', loosen: ['title'] }), loose(['infeasible.why']), FEATURE, copy('first', 'untitled'), copy('second', 'writtenTable')])
+		const found = await validate(space.engine)
+		const of = (alias: string) => found.filter(item => item.node === space.ids[alias])
+		expect(of('tmp:first').map(item => item.code)).toContain('formula.value_absent')
+		expect(of('tmp:first').filter(item => item.code === 'expression.composition_invalid')).toEqual([])
+		expect(of('tmp:second').map(item => [item.level, item.code])).toEqual([['error', 'expression.composition_invalid']])
+		expect(of('tmp:second')[0]!.message).toContain('a list that is loosened')
+	})
+
+	it('is read as the noun it is loosened from, and does not change with the order of loosen', async () => {
+		const space = await workspace([STRICT, loose(['title', 'score'])])
+		const digest = async () => valueDigest(indexWorld(await indexOf(space.engine)), space.ids['tmp:written']!)
+		const before = await digest()
+		expect((await nounHints(indexSemanticSource(await indexOf(space.engine)), [space.ids['tmp:written']!]))[space.ids['tmp:written']!]).toMatchObject({ source: 'tableFile' })
+		await update(space, 'tmp:written', data => ({ ...data, type: { ...(data.type as JsonObject), loosen: ['score', 'title'] } }))
+		expect(await digest()).toBe(before)
+		await update(space, 'tmp:written', data => ({ ...data, type: { ...(data.type as JsonObject), loosen: ['score'] } }))
+		expect(await digest()).not.toBe(before)
+	})
+
+	it('places the domain ends where the stored type has them', async () => {
+		const order = noun('tmp:order', 'order', { type: 'record', fields: [{ key: 'score', type: { type: 'integer', min: '0', max: '9' } }, { key: 'note', type: { type: 'integer', min: '1', optional: true } }] })
+		const read = (key: string) => ({ op: 'create', kind: 'rule', alias: `tmp:read-${key}`, data: { parent: 'tmp:f', statement: '讀分數。', expression: { formulas: { [`${key}Score`]: { type: { type: 'integer' }, expression: { op: 'coalesce', args: [{ noun: key, follow: ['score'] }, { op: 'coalesce', args: [{ noun: key, follow: ['note'] }, { literal: { type: 'integer', value: '0' } }] }] } } } } } }) as unknown as SemanticOperation
+		const space = await workspace([order, noun('tmp:loose', 'looseOrder', { noun: 'order', loosen: ['score'] }), FEATURE, read('order'), read('looseOrder')])
+		const world = indexWorld(await indexOf(space.engine))
+		const paths = (alias: string) => ruleBoundaries(world, space.ids[alias]!).ends.filter(end => end.kind === 'noun').map(end => [end.bound, end.path])
+		expect(paths('tmp:read-order')).toEqual([['min', '/type/fields/0/type/min'], ['max', '/type/fields/0/type/max'], ['min', '/type/fields/1/type/min'], ['absent', '/type/fields/1/type/optional']])
+		expect(paths('tmp:read-looseOrder')).toEqual([['absent', '/type'], ['min', '/type'], ['absent', '/type']])
 	})
 
 	it('is the same type as the strict noun, field by field', async () => {

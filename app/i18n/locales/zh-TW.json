@@ -780,7 +780,7 @@
       "field_noun_cycle": "這個名詞的欄位沿用別的名詞的型別時繞回自己，型別會沒有盡頭。改成沿用不包含它的名詞，或用清單的參照欄位。",
       "field_noun_deleted": "這個名詞有欄位沿用另一個名詞的型別，那個名詞已刪除。",
       "only_if": "欄位的 onlyIf 看的欄位不是列舉，或沒有寫的那個值。",
-      "loosen": "loosen 寫的欄位在沿用的名詞裡找不到，或是清單的識別欄位，不能放寬。",
+      "loosen": "要放寬的欄位在沿用的名詞裡找不到，或是清單的識別欄位，不能放寬。",
       "field_noun_limit": "把欄位沿用的型別都展開之後，這個名詞的型別太大。",
       "defined_by_missing": "名詞的 definedBy 指到不存在的東西，要指到公式、Predicate 或決策表的輸出。",
       "defined_by_kind": "名詞的 definedBy 指到的東西種類不對，和寫的公式、Predicate 或決策表輸出不符。",

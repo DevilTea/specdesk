@@ -66,7 +66,7 @@ const keepFocus = (event: Event) => {
 onBeforeUnmount(stay)
 
 const layout = computed(() => nounTypeLayout(props.hint.type))
-const typeText = computed(() => scalarTypeText(props.hint.type) || layout.value?.kind || '')
+const typeText = computed(() => scalarTypeText(props.hint.type, undefined, () => props.hint.source) || layout.value?.kind || '')
 const values = computed(() => (layout.value?.values ?? []).map(value => value.title ?? value.value).filter(Boolean))
 </script>
 

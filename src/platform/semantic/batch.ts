@@ -1374,13 +1374,15 @@ class Batch {
 			const working = this.resources.get(id)
 			if (!working) continue
 			const seen = new Set<string>()
+			const [first] = entries.values()
+			const base = first!.path.slice(0, first!.path.indexOf('/type'))
 			const type = mapLoosen(working.data.type, (item, target, at) => {
 				const entry = Array.isArray(item) ? entries.get(String(item[0])) : undefined
 				const noun = typeof target === 'string' ? world.noun(target) : undefined
 				const found = entry ? resolveLoosenField(target, entry.name, storedType) : item as readonly string[]
 				if (entry && !found) issues.push({ code: 'semantic.ref_key_unresolved', path: entry.path, message: missingFieldText(world.keyOf(String(target)) ?? String(target), noun?.type, JSON.stringify(entry.name)) })
 				const key = `${at.slice(0, at.lastIndexOf('/'))}\u0000${(found ?? []).join('.')}`
-				if (found && seen.has(key)) issues.push({ code: 'semantic.invalid_value', path: entry?.path ?? at, message: `loosen lists the same field twice (${entry?.name ?? found.join('.')}).` })
+				if (found && seen.has(key)) issues.push({ code: 'semantic.invalid_value', path: `${base}${at}`, message: `loosen lists the same field twice (${entry?.name ?? found.join('.')}).` })
 				seen.add(key)
 				return found ?? item
 			})

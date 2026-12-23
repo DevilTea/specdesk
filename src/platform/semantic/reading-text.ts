@@ -15,8 +15,8 @@ import { readSemanticNodeById } from './reads'
  */
 export type ReadingSegment = Readonly<{ text: string; noun?: string; value?: string; flag?: boolean | null }>
 
-/** 名詞滑過時顯示的內容：title、`key`、定義的顯示字串和型別（key 檢視的 `data.type`）。 */
-export type NounHint = Readonly<{ title: string; key?: string; definition: string; type?: JsonValue }>
+/** 名詞滑過時顯示的內容：title、`key`、定義的顯示字串和型別（key 檢視的 `data.type`）；型別由另一個名詞放寬而來時，`source` 是那個名詞的 title。 */
+export type NounHint = Readonly<{ title: string; key?: string; definition: string; type?: JsonValue; source?: string }>
 
 type Shown = Readonly<Record<string, unknown>>
 
@@ -65,7 +65,9 @@ export async function nounHints(source: SemanticSource, ids: readonly string[]):
 		if (!view || view.node.kind !== 'noun' || view.node.deleted) continue
 		const data = view.node.data
 		const title = typeof data.title === 'string' && data.title !== '' ? data.title : id
-		hints[id] = { title, ...(typeof data.key === 'string' ? { key: data.key } : {}), definition: view.node.definitionText ?? '', ...(data.type === undefined ? {} : { type: data.type }) }
+		const strict = typeof data.type === 'object' && data.type !== null && !Array.isArray(data.type) ? data.type.noun : undefined
+		const from = typeof strict === 'string' ? (await readSemanticNodeById(source, strict)).view?.node.data.title : undefined
+		hints[id] = { title, ...(typeof data.key === 'string' ? { key: data.key } : {}), definition: view.node.definitionText ?? '', ...(data.type === undefined ? {} : { type: data.type }), ...(typeof from === 'string' ? { source: from } : {}) }
 	}
 	return hints
 }
