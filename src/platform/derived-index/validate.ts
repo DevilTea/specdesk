@@ -278,24 +278,6 @@ export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiag
 	}
 }
 
-const validations = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
-
-/**
- * 一份衍生索引的 validate 結果，每份索引算一次（索引照 Git tree 快取，P1-04、22 §3「結果由衍生索引快取」：merge、交接的每一頁、每次 `uri`
- * 讀取和記錄豁免都用同一份）。失敗的不留在快取裡。
- */
-export function validationOf(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
-	let found = validations.get(index)
-	if (!found) {
-		found = validateDerivedIndex(index)
-		validations.set(index, found)
-		found.catch(() => {
-			if (validations.get(index) === found) validations.delete(index)
-		})
-	}
-	return found
-}
-
 /**
  * 標出 base 上就有的項目：依 `items` 的順序，`key` 相同的項目 base 上有幾筆，就最多標幾筆。回傳和 `items` 一一對應的結果。validate 和交接的
  * `readiness` 用同一份，兩邊標的是同樣的診斷（D459）。

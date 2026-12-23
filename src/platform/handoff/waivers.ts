@@ -2,7 +2,6 @@ import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, ValidationDiagnostic } from '../derived-index/index'
 import { sha256Digest } from '../derived-index/snapshot'
-import { validationOf } from '../derived-index/validate'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
 import { bindUnit, DECISION_BINDS_MAX, stableFindingPath, type DecisionBind, type DecisionBinding, type DecisionFinding, type DecisionKind } from '../reviews/decision-binding'
 import { contradictionScope, type ContradictionScope } from '../semantic/contradiction-scope'
@@ -31,9 +30,6 @@ export type KnownContradiction = Readonly<{ code: string; node: string; path: st
 export function knownContradictionsIn(diagnostics: readonly ValidationDiagnostic[]): readonly KnownContradiction[] {
 	return diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
 }
-
-/** 一份衍生索引的 validate 結果，每份索引算一次（`derived-index/validate.ts` 的 `validationOf`；這裡轉出去，既有的呼叫端不用改）。 */
-export { validationOf }
 
 export type WaiverEvaluator = Readonly<{
 	/** 診斷的位置換成不隨順序改變的寫法（例子列寫列 ID，錨點寫內容的 digest）。 */

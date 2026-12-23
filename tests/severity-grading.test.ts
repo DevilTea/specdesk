@@ -9,8 +9,8 @@ import { containsCommit } from '../src/platform/git/change-sets'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { newKnownContradictions, type MergeValidation } from '../src/platform/derived-index/merge-check'
-import { blocksMerge } from '../src/platform/derived-index/validate'
-import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
+import { validateDerivedIndex, blocksMerge } from '../src/platform/derived-index/validate'
+import { bindDecision, knownContradictionsIn, waiverEvaluator } from '../src/platform/handoff/waivers'
 import { NON_CONTENT_DIAGNOSTIC_RULES, RETIRED_WRITE_DIAGNOSTICS } from '../src/platform/rejections/counts'
 import { localExpressionIssues, ruleCompositionFindings } from '../src/platform/semantic/expression-compile'
 import { ExpressionWorld } from '../src/platform/semantic/expression-world'
@@ -173,12 +173,12 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		])
 		const s = written.aliases['tmp:s']!
 		const baseIndex = await indexOf(engine)
-		const base = await validationOf(baseIndex)
+		const base = await validateDerivedIndex(baseIndex)
 		const rows = async (list: readonly JsonObject[]) => {
 			await write(engine, [{ op: 'update', id: s, data: { title: '兩倍', when: ['算'], then: ['看到'], demonstrates: [written.aliases['tmp:r']!], examples: { inputs: ['quantity'], expects: ['double'], rows: list as JsonObject[] } } }], { [s]: await revisionOf(engine, 'scenario', s) })
 			clearDerivedIndexCache()
 			const index = await indexOf(engine)
-			return { index, diagnostics: await validationOf(index) }
+			return { index, diagnostics: await validateDerivedIndex(index) }
 		}
 		const wrong = { title: 'wrong', source: 'requirement', values: { quantity: '1' }, expect: { double: '3' } }
 		const inserted = await rows([{ title: 'right', source: 'requirement', values: { quantity: '2' }, expect: { double: '4' } }, wrong])
@@ -227,7 +227,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		const written = await write(engine, ops('3'))
 		const scenario = written.aliases['tmp:s']!
 		const index = await indexOf(engine)
-		const diagnostics = await validationOf(index)
+		const diagnostics = await validateDerivedIndex(index)
 		const contradictions = diagnostics.filter(item => item.kind === 'knownContradiction' && item.node === scenario)
 		expect(contradictions.map(item => item.code)).toEqual(['example.mismatch'])
 		const merge: MergeValidation = { diagnostics, contradictions, result: index, open: [] }
@@ -242,7 +242,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		await write(engine, [{ op: 'update', id: rule, data: { parent: written.aliases['tmp:f']!, statement: '三倍。', expression: { formulas: { double: { type: { type: 'integer' }, expression: { op: 'mul', args: [{ noun: 'quantity' }, { literal: { type: 'integer', value: '3' } }] } } } } } }], { [rule]: await revisionOf(engine, 'rule', rule) })
 		clearDerivedIndexCache()
 		const changed = await indexOf(engine)
-		const after = (await validationOf(changed)).filter(item => item.kind === 'knownContradiction' && item.node === scenario)
+		const after = (await validateDerivedIndex(changed)).filter(item => item.kind === 'knownContradiction' && item.node === scenario)
 		expect([...waivedContradictions({ diagnostics: after, contradictions: after, result: changed, open: [] }, [bound.binding], PRODUCT_IMPACT_POLICY)]).toEqual([])
 	})
 })

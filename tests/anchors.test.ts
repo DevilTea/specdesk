@@ -10,7 +10,6 @@ import { resourceJsonBytes } from '../src/persistence/file-native'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { checkMergeResult, validateMergeResult } from '../src/platform/derived-index/merge-check'
-import { validationOf } from '../src/platform/derived-index/validate'
 import { clearSnapshotDigestCache, engineSnapshot, gitTreeSnapshot } from '../src/platform/derived-index/snapshot'
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { withGitSession } from '../src/platform/git/isolated-git'
@@ -332,9 +331,9 @@ describe('two-level resolution of anchors (21 §2, §4, D110, D257)', () => {
 		const named = commit(repo, 'a missing event')
 		const merge = await withGitSession({ kind: 'none' }, session => validateMergeResult(session, repo, { result: named, base, workspacePath: '.specdesk', config: PRODUCT_WORKSPACE_INDEX }))
 		expect(pick(blocksMerge(merge))).toEqual([['error', 'anchor.event_missing', ruleFile(r1), '/anchors/0/event']])
-		// merge 的驗證結果依索引快取（22 §3「結果由衍生索引快取」；`validationOf`）：交接和豁免讀同一份索引時拿到同一份結果，不重算。
+		// 不是主張的檢查依索引快取（22 §3「結果由衍生索引快取」）：交接和豁免讀同一份索引時拿到同一份結果，不重算。
 		const checked = await withGitSession({ kind: 'none' }, session => checkMergeResult(session, repo, { result: named, base, workspacePath: '.specdesk', config: PRODUCT_WORKSPACE_INDEX }))
-		expect((await validationOf(checked.result))[0]).toBe(checked.diagnostics[0])
+		expect((await validateDerivedIndex(checked.result))[0]).toBe(checked.diagnostics[0])
 
 		// 刪掉還被引用的元素：整份取代時拿掉 close（opened 變成終點）和 checking 的 denied。寫入成功、merge 被擋（11 §7.3「元素被刪掉時」）。
 		await setAnchors(engine, r1, [anchor(doorId, 'permission', { event: 'close' }), anchor(doorId, 'invariant', { state: 'opened' })])

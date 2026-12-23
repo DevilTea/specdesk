@@ -8,13 +8,14 @@ import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { revisionForBytes } from '../src/persistence/file-native'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { clearSnapshotDigestCache } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext, buildHandoffMaterials, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError } from '../src/platform/handoff/expansion'
 import { normalizeMaterials, SPEC_MATERIALS, type SpecMaterial } from '../src/platform/handoff/materials'
 import { compareHandoffPins, handoffContextId, hasPinChanges, type HandoffSource } from '../src/platform/handoff/pinned'
 import { computeHandoffReadiness, expandedDefinitionHolders, handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
-import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator, type KnownContradiction } from '../src/platform/handoff/waivers'
+import { bindDecision, knownContradictionsIn, waiverEvaluator, type KnownContradiction } from '../src/platform/handoff/waivers'
 import { pinDigestOf, pinDigests } from '../src/platform/impact/semantic-diff'
 import type { DecisionBinding } from '../src/platform/reviews/decision-binding'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
@@ -757,7 +758,7 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 	async function at(workspace: Workspace) {
 		clearDerivedIndexCache()
 		const index = await indexOf(workspace.engine)
-		const found = knownContradictionsIn(await validationOf(index))
+		const found = knownContradictionsIn(await validateDerivedIndex(index))
 		const evaluator = waiverEvaluator(index, PRODUCT_IMPACT_POLICY)
 		const one = (node: string, code: string): KnownContradiction => {
 			const matches = found.filter(item => item.node === node && item.code === code)
@@ -996,7 +997,7 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		// 沒有給判斷效力的工具時（只分類、不判斷），有種類的 Decision 一律當成沒有效力，矛盾照樣擋。
 		const index = await indexOf(engine)
 		const built = await pins(workspace, ids.f!)
-		const bare = computeHandoffReadiness({ source: MAIN, expansion: expandHandoffScope(index, ids.f!), pinned: built.pinned, diagnostics: await validationOf(index), coverage: { gaps: [], findings: [] }, threads: [thread('t2', rowAnchor, decided(onRow))] })
+		const bare = computeHandoffReadiness({ source: MAIN, expansion: expandHandoffScope(index, ids.f!), pinned: built.pinned, diagnostics: await validateDerivedIndex(index), coverage: { gaps: [], findings: [] }, threads: [thread('t2', rowAnchor, decided(onRow))] })
 		expect(contradictions(bare.readiness.blocking)).toHaveLength(2)
 		expect(bare.decisions).toEqual([expect.objectContaining({ ref: 't2', inEffect: false })])
 	})
@@ -1129,7 +1130,7 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		// 沒有給判斷效力的工具時，沒有寫 `finding` 的豁免不算；寫了的照列、當成沒有效力。
 		const index = await indexOf(workspace.engine)
 		const pinned = (await pins(workspace, ids.f!)).pinned
-		const bareOnly = computeHandoffReadiness({ source: MAIN, expansion: expandHandoffScope(index, ids.f!), pinned, diagnostics: await validationOf(index), coverage: { gaps: [], findings: [] }, threads: [thread('t1', { node: ids.x4! }, decided(whole)), thread('t5', { node: ids.x1! }, decided(ofX1))] })
+		const bareOnly = computeHandoffReadiness({ source: MAIN, expansion: expandHandoffScope(index, ids.f!), pinned, diagnostics: await validateDerivedIndex(index), coverage: { gaps: [], findings: [] }, threads: [thread('t1', { node: ids.x4! }, decided(whole)), thread('t5', { node: ids.x1! }, decided(ofX1))] })
 		expect(outside(bareOnly.readiness.blocking)).toEqual(all)
 		expect(bareOnly.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t5', false]])
 

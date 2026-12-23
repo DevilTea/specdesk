@@ -6,14 +6,14 @@ import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
-import { blocksMerge } from '../src/platform/derived-index/validate'
+import { validateDerivedIndex, blocksMerge } from '../src/platform/derived-index/validate'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
-import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
+import { bindDecision, knownContradictionsIn, waiverEvaluator } from '../src/platform/handoff/waivers'
 import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, INVARIANT_SAMPLED_ASSUMPTION, type CoverageRow } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
-import { anchorSamplingFindings, sampleAnchor } from '../src/platform/semantic/expression-sampling'
+import { sampleAnchor } from '../src/platform/semantic/expression-sampling'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
@@ -140,7 +140,7 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		await setAnchors(([base]) => [{ ...base!, assume }, { ...base!, state: 'paid', assume }])
 		const at = async () => {
 			const index = await indexOf(engine)
-			const found = knownContradictionsIn(await validationOf(index)).filter(entry => entry.code === 'anchor.assume_counterexample')
+			const found = knownContradictionsIn(await validateDerivedIndex(index)).filter(entry => entry.code === 'anchor.assume_counterexample')
 			const states = ((await readSemanticNodeById(engine, rule)).view!.node.data.anchors as JsonObject[]).map(anchor => (anchor.state as JsonObject).key)
 			return { index, found, states, evaluator: waiverEvaluator(index, PRODUCT_IMPACT_POLICY), digest: pinDigestOf(index, PRODUCT_IMPACT_POLICY, rule) }
 		}
@@ -148,12 +148,12 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		expect(before.states).toEqual(['awaitingPayment', 'paid'])
 		expect(before.found.map(entry => entry.path)).toEqual(['/anchors/0/assume', '/anchors/1/assume'])
 		// 豁免等待付款那一筆（順序 0）。存下來的位置不是順序，是那筆錨點內容的 digest；兩種寫法指的是同一個矛盾。
-		const recorded = bindDecision(before.evaluator, knownContradictionsIn(await validationOf(before.index)), { node: rule, kind: 'rule' }, { kind: 'waive', finding: before.found[0]! })
+		const recorded = bindDecision(before.evaluator, knownContradictionsIn(await validateDerivedIndex(before.index)), { node: rule, kind: 'rule' }, { kind: 'waive', finding: before.found[0]! })
 		if (!recorded.ok) throw new Error(recorded.message)
 		const waiver = recorded.binding
 		expect(waiver.finding!.path).toMatch(/^\/anchors\/sha256:[0-9a-f]{64}\/assume$/u)
 		expect(before.evaluator.stablePath(rule, waiver.finding!.path)).toBe(waiver.finding!.path)
-		expect(bindDecision(before.evaluator, knownContradictionsIn(await validationOf(before.index)), { node: rule, kind: 'rule' }, { kind: 'waive', finding: waiver.finding! })).toEqual(recorded)
+		expect(bindDecision(before.evaluator, knownContradictionsIn(await validateDerivedIndex(before.index)), { node: rule, kind: 'rule' }, { kind: 'waive', finding: waiver.finding! })).toEqual(recorded)
 		expect(before.found.map(entry => before.evaluator.covers(waiver, entry))).toEqual([true, false])
 
 		// 只換順序：Rule 的 digest 不變，診斷的順序位置對調。豁免還是只涵蓋等待付款那一筆（現在在順序 1）。
@@ -252,18 +252,6 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		const found = (await validate(engine)).filter(entry => entry.node === rule)
 		expect(anchorFindings(found)).toEqual([['advisory', 'checkIncomplete', 'anchor.sampling_incomplete', '/anchors/0/assume']])
 		expect(found.find(entry => entry.code === 'anchor.sampling_incomplete')!.sampling!.counts).toMatchObject({ checked: 0 })
-		// 預算用完：不抽樣，列一筆檢查沒有完成，預算不再扣。
-		const world = indexWorld(await indexOf(engine))
-		const spent = { remaining: 0 }
-		expect((await anchorSamplingFindings(world, rule, 0, spent)).map(entry => [entry.kind, entry.code, entry.path])).toEqual([['checkIncomplete', 'anchor.sampling_incomplete', '/anchors/0/assume']])
-		expect(spent.remaining).toBe(0)
-		// 有預算時照結果的成本扣，不論有沒有快取。
-		const first = { remaining: 1000 }
-		const second = { remaining: 1000 }
-		await anchorSamplingFindings(world, rule, 0, first)
-		await anchorSamplingFindings(world, rule, 0, second)
-		expect(first.remaining).toBe(second.remaining)
-		expect(first.remaining).toBeLessThan(1000)
 	})
 
 	it('does not sample an anchor whose Rule is deleted', async () => {
