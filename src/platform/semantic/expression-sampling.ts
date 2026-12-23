@@ -1,4 +1,4 @@
-import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionCheckResult, type ExpressionClaim, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionAbsentSource, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
@@ -6,8 +6,9 @@ import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
 import { claimLimitText, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
-import { checkClaimResult, proveClaim, type ProofFailure } from './expression-check'
+import { checkClaimResult, mayLackValue, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
+import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 
@@ -18,6 +19,10 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   以及作者寫的性質。先證明，證不出再抽樣（D347 第 4 點），都交給 `bedrock/expression`；這裡只做性質和 Rule 的對應、反例換回名詞 ID、診斷的歸類。
  * - **歸類**：結果超出宣告的範圍、性質不成立是已知矛盾；除以 0 是未完成；證明走不到的分支、永遠檢查不到的性質是未完成；只是抽樣沒走到的分支是資訊；
  *   超過求值上限、沒有樣本檢查到、預算用完是檢查沒有完成。證不出、抽樣也沒有反例時不產生診斷，只有層級（{@link ClaimVerdict}，D360）。
+ * - **沒給的值**（D498 (1)；設計 research/logic-extension.md §2.3）：`optional` 的值直接拿來算是求不出值，合法的輸入會讀到沒有的值是未完成（`formula.value_absent`、
+ *   `property.value_absent`、`anchor.value_absent`，`effect` 的在 `operation-conclusions.ts`），和除以 0 相同。閉包用不到 `optional` 時不問；「求值不失敗」先找到別的失敗時另外問一次，
+ *   讀到沒有的值不會被它遮住；別的失敗還在、問不出有沒有時是檢查沒有完成（{@link absentRead} 的 `unsettled`）。讀到的是別的定義、那個定義自己也報時不重複報，改問自己直接讀到
+ *   的（bedrock 主張的 `own`），所以寫的順序不影響報不報。訊息和 `missing` 寫出沒有給的是哪個名詞或欄位。
  * - **決定性**（D328、D337）：每個定義各自編譯自己的閉包，種子由 bedrock 用編譯後的定義算；編譯用 ID 衍生的名稱，所以改 `key` 不改變結果，
  *   結果也只看閉包，不看 Workspace 裡不相干的定義。
  * - **上限**：每個主張的證明和樣本有自己的上限；一份內容檢查幾個主張由 `claim-plan.ts` 限（D499），validate、覆蓋、交接和讀取都用它，所以 validate 檢查過的，其他地方不會說
@@ -74,7 +79,8 @@ export type SamplingDetail = Readonly<{
 	budgetExhausted?: true
 }>
 
-export type SamplingFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; sampling: SamplingDetail }>
+/** `missing`：沒有給的名詞或欄位（`<名詞>` 或 `<list>.<欄位>` 的 `key`），讀到沒有的值的提醒才有（{@link absentName}）；Workbench 照介面語言的句子也寫出來。 */
+export type SamplingFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; missing?: string; sampling: SamplingDetail }>
 
 /** 一個公式、Predicate 或性質的全部結果。`cost` 是它用掉的預算。 */
 export type DefinitionSampling = Readonly<{
@@ -136,6 +142,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 		cost += 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 		return result
 	}
+	const optional = mayLackValue(compiled.definition)
 	if (!('kind' in subject)) {
 		const result = check({ kind: 'property', property: name })
 		const checked = verdictOf(world, result)
@@ -149,6 +156,22 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			: checked.status === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked
 		const finding = propertyFinding(subject, verdict)
 		if (finding) findings.push(finding)
+		// 性質的「成立」不看求不出值的輸入，所以讀到沒有的值另外問（D498 (1)）。
+		const { read, unsettled } = optional ? absentRead(world, undefined, readsOptional(world, { property: subject.element.property }), own => check({ kind: 'given', property: name, own })) : NOTHING_READ
+		if (read) {
+			findings.push({
+				level: 'advisory',
+				kind: 'unfinished',
+				code: 'property.value_absent',
+				path: subject.element.path,
+				message: `This property ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				...missingOf(read),
+				sampling: { claim: 'property', property: subject.id, inputs: read.inputs, minimal: read.minimal, found: read.found },
+			})
+		}
+		else if (unsettled !== undefined && !findings.some(finding => finding.code === 'property.sampling_incomplete')) {
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: subject.element.path, message: `Whether this property ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'property', property: subject.id } })
+		}
 		return { id, claims: { property: verdict }, branches: [], findings, cost }
 	}
 	const what = subject.kind === 'formula' ? 'formula' : 'predicate'
@@ -169,11 +192,29 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	}
 	const checked = check(subject.kind === 'formula' ? { kind: 'defined', formula: name } : { kind: 'defined', predicate: name })
 	const verdict = verdictOf(world, checked)
-	const defined: ClaimVerdict = verdict.status === 'counterexample' && checked.status === 'counterexample' ? { ...verdict, ...causeOf(handle, subject, checked.inputs) } : verdict
+	const failed = checked.status === 'counterexample' ? failureOf(handle, subject, checked.inputs) : undefined
+	const cause = failed === undefined ? undefined : { code: failed.code, ...definitionOf(failed.path) }
+	const defined: ClaimVerdict = verdict.status === 'counterexample' && cause ? { ...verdict, cause } : verdict
 	claims.defined = defined
-	if (defined.status === 'counterexample') {
+	if (defined.status === 'counterexample' && cause?.code !== ABSENT_CODE) {
 		const finding = failureFinding(world, subject, defined, claims.range)
 		if (finding) findings.push(finding)
+	}
+	// 證明了求值不失敗就不會讀到沒有的值；沒有證出來時問會不會（D498 (1)）。「求值不失敗」的反例就是讀到沒有的值時不必再問一次。
+	const known = checked.status === 'counterexample' && failed?.code === ABSENT_CODE ? { ...checked, diagnostic: failed } : undefined
+	const { read, unsettled } = optional && defined.status !== 'proved'
+		? absentRead(world, id, readsOptional(world, { expression: subject.element.formula?.expression, predicate: subject.element.predicate?.predicate }), own => !own && known ? known : check(subject.kind === 'formula' ? { kind: 'given', formula: name, own } : { kind: 'given', predicate: name, own }))
+		: NOTHING_READ
+	if (read) {
+		findings.push({
+			level: 'advisory',
+			kind: 'unfinished',
+			code: 'formula.value_absent',
+			path: subject.element.path,
+			message: `Evaluating this ${what} ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+			...missingOf(read),
+			sampling: { claim: 'defined', definition: read.owner ?? id, inputs: read.inputs, minimal: read.minimal, found: read.found, suggestion: suggestion(read.inputs, 'A value these inputs leave out is used.') },
+		})
 	}
 	// 沒有樣本檢查到、或有樣本超過求值的上限：檢查沒有完成。同一個定義已經有求值失敗的反例時，「範圍」沒有樣本檢查到只是同一件事的另一面，不重複報。
 	const incomplete = ([['range', claims.range], ['defined', claims.defined]] as const).find(([claim, verdict]) => verdict?.status === 'incomplete' && !(claim === 'range' && defined.status === 'counterexample'))
@@ -187,6 +228,9 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			message: `${verdict.reason === 'limit' ? 'Some samples exceeded the evaluation limits' : verdict.reason === 'budget' ? BUDGET_SPENT : verdict.reason === 'no-samples' ? 'No sample reached the claim' : 'The claim could not be checked'}${countsText(verdict.counts)}, so sampling this ${what} ${claim === 'range' ? 'against its declared range' : 'for evaluation failures'} did not finish (11 §6).`,
 			sampling: { claim, definition: id, ...(verdict.counts ? { counts: verdict.counts } : {}) },
 		})
+	}
+	else if (unsettled !== undefined) {
+		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `Whether evaluating this ${what} ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: id } })
 	}
 	const branches: BranchVerdict[] = []
 	if (hasIf(subject.kind === 'formula' ? subject.element.formula?.expression : subject.element.predicate?.predicate)) {
@@ -272,21 +316,116 @@ function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): Sampli
 	return undefined
 }
 
-/** 「求值不失敗」的反例是哪一種失敗、失敗在哪個定義上（再求值一次，看診斷）。 */
-function causeOf(handle: ValidatedExpressionDefinition, subject: WorldDefinition, inputs: ExpressionInputs): Readonly<{ cause?: Readonly<{ code: string; definition?: string }> }> {
+/** 診斷的位置指到的公式或 Predicate（ID）；不是 ID 衍生的名稱時是 undefined。 */
+function ownerOf([section, name]: readonly (string | number)[]): string | undefined {
+	return (section === 'formulas' || section === 'predicates') && typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
+}
+
+/** 讀到沒有的值的診斷碼（`bedrock/expression`）和說明（D498 (1)）。 */
+const ABSENT_CODE = 'VALUE_ABSENT'
+export const ABSENT_READ = 'uses a value that is not given'
+export const ABSENT_FIX = 'Ask with isPresent before using an optional value, give a default with coalesce, or filter such items out with where'
+
+/** 讀到沒有的值的那個定義自己也報（`formula.value_absent`）：引用它的不重複報。 */
+export function reportsAbsent(world: ExpressionWorld, owner: string): boolean {
+	return sampleDefinition(world, owner)?.findings.some(finding => finding.code === 'formula.value_absent') ?? false
+}
+
+/** 讀到沒有的值的一組輸入：`owner` 是讀到它的別的定義（自己讀到時沒有），`missing` 是沒有給的名詞或欄位。 */
+export type AbsentRead = Readonly<{ inputs: SampledInputs; minimal: boolean; found: 'proof' | 'sample'; owner?: string; missing?: string }>
+/** `unsettled`：沒有找到，但別的失敗擋著，不能說沒有。 */
+export type AbsentReadResult = Readonly<{ read?: AbsentRead; unsettled?: string }>
+const NOTHING_READ: AbsentReadResult = {}
+
+/**
+ * 會不會讀到沒有的值（D498 (1)）：`ask` 問 bedrock 的主張 `given`，`own` 是只問自己直接讀到的。求值停在先讀到的那一個：在引用的定義裡、那個定義自己也報時不重複報，改問自己直接讀到的，
+ * 才不會因為寫在引用後面就漏掉。`self` 是被問的定義（性質和錨點沒有）；`direct` 是它自己的運算式讀不讀得到可以不給的東西（{@link readsOptional}）：讀不到時只可能在引用的定義裡，
+ * 那個定義自己會報（包括沒有查完）。
+ */
+export function absentRead(world: ExpressionWorld, self: string | undefined, direct: boolean, ask: (own: boolean) => ExpressionCheckResult | ProofFailure): AbsentReadResult {
+	for (const own of direct ? [false, true] : [false]) {
+		const result = ask(own)
+		if (result.status !== 'counterexample') return direct ? unsettledBy(result) : NOTHING_READ
+		const { owner, missing } = absentAt(world, result.diagnostic)
+		const elsewhere = owner !== undefined && owner !== self
+		if (!own && elsewhere && reportsAbsent(world, owner)) continue
+		return { read: { inputs: inputsBack(world, result.inputs), minimal: result.minimal, found: result.found, ...(elsewhere ? { owner } : {}), ...missingOf({ missing }) } }
+	}
+	return NOTHING_READ
+}
+
+/**
+ * 這些運算式自己直接讀得到沒有值的東西：可以不給的名詞和欄位、可以沒有值的公式，或寫了 `{ absent: true }`。引用的定義裡面的不算。沿 ref 讀別的 list 時當成讀得到。
+ */
+export function readsOptional(world: ExpressionWorld, parts: Readonly<{ expression?: unknown; predicate?: unknown; property?: unknown }>): boolean {
+	if (mayLackValue(parts)) return true
+	const references: ExpressionReference[] = []
+	const context = { definition: '', references }
+	walkNode(parts.expression, '', context)
+	walkPredicate(parts.predicate, '', context)
+	walkProperty(parts.property, '', context)
+	const optional = (type: unknown): boolean => isRecord(type) && (type.optional === true || (typeof type.noun === 'string' && optional(world.noun(type.noun)?.type)))
+	return references.some(({ path, kind, target, list, via }) => {
+		// `followUp`、`set` 改的名詞是寫，不是讀。
+		if (/^\/followUp\/[^/]+$/u.test(path)) return false
+		if (kind === 'noun') return optional(world.noun(target)?.type)
+		if (kind === 'formula') return optional(world.definition(target)?.element.formula?.type)
+		if (kind !== 'field') return false
+		const type = list === undefined ? undefined : world.noun(list)?.type
+		return via !== undefined || (type?.type === 'list' && type.fields.some(field => field.id === target && optional(field.type)))
+	})
+}
+
+/** 讀到沒有的值的診斷：在哪個公式或 Predicate 裡（ID；性質、錨點和 `effect` 自己的運算式沒有），沒有給的是哪個名詞或欄位。 */
+export function absentAt(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined): Readonly<{ owner?: string; missing?: string }> {
+	const owner = diagnostic ? ownerOf(diagnostic.path) : undefined
+	return { ...(owner === undefined ? {} : { owner }), ...missingOf({ missing: absentName(world, diagnostic?.absent) }) }
+}
+
+/** 證不出、也沒有找到，而別的失敗（除以 0、超出宣告的範圍）讓一部分輸入看不出來時，不能說沒有讀到。只是證不出、樣本都檢查到時不算（D360）。 */
+export function unsettledBy(result: Exclude<ExpressionCheckResult | ProofFailure, { status: 'counterexample' }>): Pick<AbsentReadResult, 'unsettled'> {
+	const failed = 'counts' in result ? result.counts?.failed ?? 0 : 0
+	if ('internal' in result) return { unsettled: `the check failed with an internal error (${result.internal})` }
+	const other = 'proof' in result && result.proof?.reason === 'unconfirmed'
+	if (failed === 0 && !other) return NOTHING_READ
+	return { unsettled: `evaluation fails for another reason (for example a division by zero, or a value outside its declared range)${failed > 0 ? ` on ${failed} sample(s)` : ''}, and nothing is known about the inputs where that happens first; fix that failure and check again` }
+}
+
+/** 沒有給的是哪個名詞或欄位（`key`）：`<名詞>`、`<list>.<欄位>`，或自己寫成沒有值的公式。 */
+function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | undefined): string | undefined {
+	const keyOf = (name: string): string => {
+		const id = lifecycleElementIdOfName(name)
+		return (id === undefined ? undefined : world.keyOf(id) ?? id) ?? name
+	}
+	if (!source) return undefined
+	if ('formula' in source) return keyOf(source.formula)
+	if ('noun' in source) return keyOf(source.noun)
+	const list = lifecycleElementIdOfName(source.list)
+	const type = list === undefined ? undefined : world.noun(list)?.type
+	const field = type?.type === 'list' ? type.fields.find(item => lifecycleCompiledName(item.id) === source.field)?.key : undefined
+	return `${keyOf(source.list)}.${field ?? source.field}`
+}
+
+/** 訊息裡的說法和診斷的 `missing`。 */
+export const absentText = ({ missing }: Pick<AbsentRead, 'missing'>): string => missing === undefined ? ABSENT_READ : `${ABSENT_READ} (${missing})`
+export const missingOf = ({ missing }: Pick<AbsentRead, 'missing'>): Readonly<{ missing?: string }> => missing === undefined ? {} : { missing }
+
+const definitionOf = (path: readonly (string | number)[]): Readonly<{ definition?: string }> => {
+	const definition = ownerOf(path)
+	return definition === undefined ? {} : { definition }
+}
+
+/** 「求值不失敗」的反例是哪一種失敗、失敗在哪裡（再求值一次）。 */
+function failureOf(handle: ValidatedExpressionDefinition, subject: WorldDefinition, inputs: ExpressionInputs): ExpressionDiagnostic | undefined {
 	const name = lifecycleCompiledName(subject.id)
 	const evaluated = evaluateExpression(handle, inputs, subject.kind === 'formula' ? { formulas: [name], predicates: [] } : { formulas: [], predicates: [name] })
-	if (!evaluated.success) return {}
-	const item = subject.kind === 'formula' ? evaluated.formulas[name] : evaluated.predicates[name]
-	if (!item || item.status !== 'failed') return {}
-	const [section, owner] = item.diagnostic.path
-	const definition = (section === 'formulas' || section === 'predicates') && typeof owner === 'string' ? lifecycleElementIdOfName(owner) : undefined
-	return { cause: { code: item.diagnostic.code, ...(definition === undefined ? {} : { definition }) } }
+	const item = !evaluated.success ? undefined : subject.kind === 'formula' ? evaluated.formulas[name] : evaluated.predicates[name]
+	return item?.status === 'failed' ? item.diagnostic : undefined
 }
 
 /**
  * 「求值不失敗」的反例的診斷。超出宣告的範圍歸屬那個公式（D314、D355 第 3 點）：那個公式自己的「範圍」主張已經有反例時不重複報（它所在的 Rule 會報），
- * 否則報在發現它的定義上、註明歸屬。除以 0 是未完成；失敗在依賴的定義裡、而且那個定義自己也找到時同樣不重複報。
+ * 否則報在發現它的定義上、註明歸屬。除以 0 是未完成；失敗在依賴的定義裡、而且那個定義自己也找到時同樣不重複報。讀到沒有的值另外報（{@link absentRead}）。
  */
 function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdict: Extract<ClaimVerdict, { status: 'counterexample' }>, ownRange: ClaimVerdict | undefined): SamplingFinding | undefined {
 	const what = subject.kind === 'formula' ? 'formula' : 'predicate'
@@ -366,7 +505,8 @@ export type AnchorSamplingVerdict =
 	| Readonly<{ status: 'unmet'; counts: ExpressionSampleCounts }>
 	| Readonly<{ status: 'incomplete'; budget?: true; counts?: ExpressionSampleCounts }>
 
-export type AnchorSampling = Readonly<{ predicate: string; verdict: AnchorSamplingVerdict; cost: number }>
+/** `absent`：`assume` 本身會不會讀到沒有的值（D498 (1)）。 */
+export type AnchorSampling = Readonly<{ predicate: string; verdict: AnchorSamplingVerdict; absent: AbsentReadResult; cost: number }>
 
 const anchorCache = new WeakMap<ExpressionWorld, Map<string, AnchorSampling | null>>()
 
@@ -405,10 +545,10 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
 	if (!anchor || anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) return undefined
 	const target = world.definition(anchor.predicate)
 	if (target?.kind !== 'predicate' || target.deleted) return undefined
-	const { handle } = compileAnchorAssume(world, ruleId, anchor.predicate, anchor.assume, `/anchors/${index}/assume`)
+	const { handle, definition } = compileAnchorAssume(world, ruleId, anchor.predicate, anchor.assume, `/anchors/${index}/assume`)
 	if (!handle) return undefined
 	const result = sampleExpression(handle, { kind: 'always', predicate: lifecycleCompiledName(anchor.predicate), assume: ANCHOR_ASSUME_NAME })
-	const cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
+	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	const verdict: AnchorSamplingVerdict = result.status === 'passed'
 		? { status: 'passed', counts: result.counts }
 		: result.status === 'counterexample'
@@ -416,7 +556,14 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
 			: result.reason === 'no-samples' && result.counts && result.counts.unmet === result.counts.samples
 				? { status: 'unmet', counts: result.counts }
 				: { status: 'incomplete', ...(result.reason === 'budget' ? { budget: true } : {}), ...(result.counts ? { counts: result.counts } : {}) }
-	return { predicate: anchor.predicate, verdict, cost }
+	const absent = definition && mayLackValue(definition)
+		? absentRead(world, undefined, readsOptional(world, { predicate: anchor.assume }), (own) => {
+				const asked = checkClaimResult(handle, { kind: 'given', predicate: ANCHOR_ASSUME_NAME, own })
+				cost += 1 + ('counts' in asked && asked.counts ? asked.counts.samples : 0)
+				return asked
+			})
+		: NOTHING_READ
+	return { predicate: anchor.predicate, verdict, absent, cost }
 }
 
 /**
@@ -436,9 +583,22 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 	const sampled = await checkAnchor(world, ruleId, index)
 	if (!sampled) return []
 	budget.remaining -= sampled.cost
-	const { verdict, predicate } = sampled
+	const { verdict, predicate, absent: { read, unsettled } } = sampled
+	const missing: readonly SamplingFinding[] = read
+		? [{
+				level: 'advisory',
+				kind: 'unfinished',
+				code: 'anchor.value_absent',
+				path: at,
+				message: `The assume of this anchor ${absentText(read)} for the legal inputs ${show(read.inputs)}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				...missingOf(read),
+				sampling: { claim: 'invariant', definition: predicate, inputs: read.inputs, minimal: read.minimal, found: read.found },
+			}]
+		: unsettled !== undefined && verdict.status !== 'incomplete'
+			? [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Whether the assume of this anchor ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'invariant', definition: predicate } }]
+			: []
 	if (verdict.status === 'counterexample') {
-		return [{
+		return [...missing, {
 			level: 'advisory',
 			kind: 'knownContradiction',
 			code: 'anchor.assume_counterexample',
@@ -448,10 +608,10 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 		}]
 	}
 	if (verdict.status === 'unmet')
-		return [{ level: 'advisory', kind: 'information', code: 'anchor.assume_unmet', path: at, message: `None of the ${verdict.counts.samples} samples satisfies the assume of this anchor, so its Predicate ${predicate} was not sampled; the evidence stays at the examples level (11 §6, D368).`, sampling: { claim: 'invariant', definition: predicate, counts: verdict.counts } }]
+		return [...missing, { level: 'advisory', kind: 'information', code: 'anchor.assume_unmet', path: at, message: `None of the ${verdict.counts.samples} samples satisfies the assume of this anchor, so its Predicate ${predicate} was not sampled; the evidence stays at the examples level (11 §6, D368).`, sampling: { claim: 'invariant', definition: predicate, counts: verdict.counts } }]
 	if (verdict.status === 'incomplete')
-		return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${verdict.budget ? BUDGET_SPENT : `No sample that satisfies the assume of this anchor could compute its Predicate ${predicate}`}${countsText(verdict.counts)}, so sampling did not finish (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.counts ? { counts: verdict.counts } : {}) } }]
-	return []
+		return [...missing, { level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${verdict.budget ? BUDGET_SPENT : `No sample that satisfies the assume of this anchor could compute its Predicate ${predicate}`}${countsText(verdict.counts)}, so sampling did not finish (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.counts ? { counts: verdict.counts } : {}) } }]
+	return missing
 }
 
 // ---- 層級的顯示（讀取用） ----
@@ -480,10 +640,10 @@ const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
 /** 讀 list 的主張證不出、原因是超過上限時加的說明（D421 (2)、D467 (3)）：沒讀 list 的主張不加。 */
 const LIST_BUDGET_NOTE = '; with lists, only a few items per list are within them'
 const NOT_FINISHED = { 'invalid': 'the definition does not compile', 'no-samples': 'no sample could be checked', 'limit': 'the samples went over the evaluation limits', 'budget': 'matching its patterns used up the step budget before every sample was checked' } as const
-/** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0 和超出宣告的範圍，標示寫明（D395）。 */
+/** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0、讀到沒有的值（D498 (1)）和超出宣告的範圍，標示寫明（D395）。 */
 const CLAIM_TEXT = {
 	range: { proved: 'the result is within the declared range for every valid input.', sampled: 'the result was within the declared range' },
-	defined: { proved: 'for every valid input, evaluation does not divide by zero and no value leaves its declared range. The proof covers only these two failures; the digit limits of evaluation are not part of it (D395).', sampled: 'evaluation did not fail' },
+	defined: { proved: 'for every valid input, evaluation does not divide by zero, does not use a value that is not given, and no value leaves its declared range. The proof covers only these failures; the digit limits of evaluation are not part of it (D395).', sampled: 'evaluation did not fail' },
 	property: { proved: 'the property holds for every valid input that satisfies its assume.', sampled: 'the property held' },
 } as const
 

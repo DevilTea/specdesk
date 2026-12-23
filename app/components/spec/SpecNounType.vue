@@ -52,6 +52,14 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
             >{{ props.noun?.type || layout?.kind }}</code>
           </dd>
         </template>
+        <template v-if="layout?.optional">
+          <dt class="text-muted">
+            {{ t('spec.noun.given') }}
+          </dt>
+          <dd data-spec-noun-optional>
+            {{ t('spec.noun.optionalHint') }}
+          </dd>
+        </template>
         <template v-if="props.noun?.currency">
           <dt class="text-muted">
             {{ t('spec.noun.currency') }}
@@ -142,6 +150,11 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
               class="font-mono text-xs text-muted"
               translate="no"
             >{{ field.type }}</code>
+            <span
+              v-if="field.optional"
+              class="text-xs text-muted"
+              data-spec-noun-field-optional
+            >{{ t('spec.noun.optional') }}</span>
           </li>
         </ul>
       </div>

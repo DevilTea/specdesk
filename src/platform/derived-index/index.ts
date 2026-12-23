@@ -40,7 +40,7 @@ export type ValidationLevel = 'error' | 'warning' | 'advisory'
  * 整合層檢查標上（P1-19）。
  */
 /** `example`：例子表一致性檢查的附加資訊（哪一列、哪個欄、哪一層、列的來源和提示，W-03f）。 */
-export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail }>
+export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; missing?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail }>
 
 export type IndexedNode = Readonly<{
 	id: string

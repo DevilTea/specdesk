@@ -66,7 +66,7 @@ const money = (value: string): JsonObject => ({ literal: { type: 'money', curren
 /**
  * `fees` 分支多出來的內容，都在訪客登記（Feature x）底下：押金（金額名詞）；手續費的 Rule（Predicate「免收」讀押金，公式「手續費」讀
  * 「免收」）；它的例子表三列，第三列的預期故意寫錯（押金 600 免收，預期卻寫 100），而且門檻 500 的下面那一側（499）沒有例子；訪客證的
- * Rule 是一張只回答管理員的決策表（訪客是缺口）；訪客證編號（有樣式的文字名詞）和讀它的 Rule。情境 opens 示範 r2、測操作 openDoor，預期 opened（沒有 Rule 錨定它，算出唯一的成功 opened，通過）。
+ * Rule 是一張只回答管理員的決策表（訪客是缺口）；訪客證編號（有樣式的文字名詞）和讀它的 Rule；折抵金額（可以不給的名詞）、讀它的決策表和例子列，來訪紀錄（有可以不給的欄位的清單）。情境 opens 示範 r2、測操作 openDoor，預期 opened（沒有 Rule 錨定它，算出唯一的成功 opened，通過）。
  */
 const fees = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'noun', alias: 'tmp:deposit', data: { key: 'deposit', title: '押金', definition: '訪客押的金額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
@@ -87,6 +87,16 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ op: 'matches', args: [{ noun: 'passCode' }], pattern: 'VT.*' },
 		{ op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'ascii' }, { literal: { type: 'text', value: 'vt01' } }] },
 	] } } }, properties: { foldsTheSame: { title: '換過大小寫的相同', assume: { op: 'matches', args: [{ noun: 'passCode' }], pattern: 'VT[^0-4a-z]+' }, holds: { op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }, { op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }] } } } } }),
+	{ op: 'create', kind: 'noun', alias: 'tmp:voucher', data: { key: 'voucher', title: '折抵金額', definition: '訪客帶來的折價券，可以沒有。', type: { type: 'integer', min: '1', max: '100', optional: true } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:visits', data: { key: 'visits', title: '來訪紀錄', definition: '每次來訪。', type: { type: 'list', maxItems: 5, fields: [{ key: 'host', type: { type: 'text' } }, { key: 'minutes', type: { type: 'integer', min: '0', optional: true } }] } } },
+	rule('tmp:voucherRule', feature, '有折價券才少收。', { decisionTable: { key: 'voucherLevel', inputs: ['voucher'], outputs: [{ key: 'level', type: { type: 'enum', values: ['none', 'some'] } }], hitPolicy: 'unique', rules: [
+		{ key: 'without', when: { voucher: { absent: true } }, then: { level: 'none' } },
+		{ key: 'with', when: { voucher: { absent: false } }, then: { level: 'some' } },
+	] } }),
+	{ op: 'create', kind: 'scenario', alias: 'tmp:vouchers', data: { title: '帶不帶折價券', given: ['折抵金額是 {{value:voucher}}'], when: ['訪客登記'], then: ['看到金額'], demonstrates: ['tmp:voucherRule'], examples: { inputs: ['voucher'], expects: ['voucherLevel.level'], rows: [
+		{ title: '沒帶', source: 'requirement', values: { voucher: null }, expect: { 'voucherLevel.level': 'none' } },
+		{ title: '有帶', source: 'requirement', values: { voucher: '30' }, expect: { 'voucherLevel.level': 'some' } },
+	] } } },
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
 ]
 
@@ -890,6 +900,40 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		finally { await close(context, page) }
 	}, 180_000)
 
+	it('says no value where a value may be left out: the noun, its fields, a decision table cell, an example row and the filled step (D498 (1))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const noun = await openNode(page, ids.voucher!, 'fees')
+			await noun.locator('[data-spec-noun-optional]').waitFor({ timeout: 15_000 })
+			expect((await noun.locator('[data-spec-noun-summary]').innerText()).trim()).toBe('optional integer')
+			expect(await noun.locator('[data-spec-noun-optional]').innerText()).toContain('No value is not the same as 0')
+			const list = await openNode(page, ids.visits!, 'fees')
+			await list.locator('[data-spec-noun-fields]').waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-noun-field-optional]')).toEqual(['may be left out'])
+
+			const table = await openNode(page, ids.voucherRule!, 'fees')
+			await table.locator('[data-spec-table-row]').first().waitFor({ timeout: 15_000 })
+			const rows = await texts(page, '[data-spec-table-row]')
+			expect(rows[0]).toContain('No value')
+			expect(rows[1]).toContain('Has a value')
+			expect(await table.locator('[data-spec-decision-check]').getAttribute('data-spec-decision-status')).toBe('complete')
+
+			const scenario = await openNode(page, ids.vouchers!, 'fees')
+			await scenario.locator('[data-spec-examples-row]').first().waitFor({ timeout: 15_000 })
+			expect((await texts(page, '[data-spec-examples-row]'))[0]).toContain('No value')
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent', 'consistent'])
+			// 閱讀模式：填好第一列的步驟，和決策表寫成一句的例子。
+			await scenario.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			await scenario.locator('[data-spec-step-filled]').first().waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-step-filled]')).toEqual(['No value'])
+			const reading = await openNode(page, ids.voucherRule!, 'fees')
+			const example = reading.locator('[data-spec-reading-rule-example] [data-spec-rule-example]')
+			await example.waitFor({ timeout: 15_000 })
+			expect((await example.locator('[data-spec-rule-example-when]').innerText()).replace(/\s+/gu, ' ')).toContain('has no value')
+			await reading.locator('[data-spec-mode="author"]').click()
+		}
+		finally { await close(context, page) }
+	}, 120_000)
 	it('shows a Feature as the Feature page: the Story sentence, a scenario switcher that lights up the related Rules, nouns and Lifecycle path, and correctness first (D457, D460)', async () => {
 		const { context, page } = await signedIn()
 		try {

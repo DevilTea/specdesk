@@ -49,15 +49,15 @@ afterAll(async () => {
 	await server?.close()
 })
 
-async function signedIn(): Promise<{ context: BrowserContext; page: Page }> {
+async function signedIn(locale = 'en-US'): Promise<{ context: BrowserContext; page: Page }> {
 	const cookie = await signIn(server.origin, server.account)
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
-	await context.addInitScript(() => {
+	await context.addInitScript((language) => {
 		localStorage.setItem('nuxt-color-mode', 'light')
-		localStorage.setItem('specdesk.workbench.locale', 'en-US')
+		localStorage.setItem('specdesk.workbench.locale', language)
 		// 既有的斷言看的是作者模式的完整內容；閱讀模式另外測（D449 (2)）。只在還沒選過時設定，測試裡切換的選擇才留得住。
 		if (localStorage.getItem('specdesk.workbench.specMode') === null) localStorage.setItem('specdesk.workbench.specMode', 'author')
-	})
+	}, locale)
 	await context.addCookies([{ ...cookie, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
 	return { context, page: await context.newPage() }
 }
@@ -181,4 +181,32 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 			await context.close()
 		}
 	}, 180_000)
+
+	it('names the noun that is not given in both languages (D498)', async () => {
+		const opened = await api('POST', `${base()}/change-sets`, { title: 'Coupons' })
+		const id = (await opened.json() as { changeSet: { id: string } }).changeSet.id
+		const written = await mcp('write_semantic_nodes', { changeSetId: id, operations: [
+			{ op: 'create', kind: 'noun', alias: 'tmp:amount', data: { key: 'couponAmount', title: '折抵金額', definition: '折抵多少。', type: { type: 'integer', min: '0', max: '100', optional: true } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'Coupons', summary: 'Use a coupon.' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: 'A large coupon needs approval.', expression: { predicates: { largeCoupon: { predicate: { op: 'gt', args: [{ noun: 'couponAmount' }, { literal: { type: 'integer', value: '50' } }] } } } } } },
+		] })
+		expect(written.written, JSON.stringify(written)).toBe(true)
+		for (const [locale, text] of [['en-US', 'uses a value that is not given (couponAmount)'], ['zh-TW', '用到沒有給的值（couponAmount）']] as const) {
+			const { context, page } = await signedIn(locale)
+			try {
+				await page.goto(`${server.origin}/projects/${server.project.slug}/change-sets/${id}`, { waitUntil: 'networkidle' })
+				const panel = page.locator('[data-readiness-panel]')
+				await panel.locator('[data-readiness-check]').click()
+				const scope = panel.locator(`[data-readiness-scope="${written.aliases['tmp:f'] as string}"][data-readiness-state="checked"]`)
+				await scope.waitFor({ timeout: 30_000 })
+				await scope.locator('[data-readiness-toggle]').click()
+				const finding = scope.locator('[data-spec-finding="formula.value_absent"] > p').first()
+				await finding.waitFor({ timeout: 15_000 })
+				expect(await finding.innerText(), locale).toContain(text)
+			}
+			finally {
+				await context.close()
+			}
+		}
+	}, 90_000)
 })

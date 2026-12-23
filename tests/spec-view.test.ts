@@ -167,18 +167,24 @@ describe('decision table layout (P1-26, 11 §8)', () => {
 	})
 
 	it('writes cells the way a reader expects (11 §8)', () => {
-		expect(cellText('admin', '或')).toBe('admin')
-		expect(cellText(true, '或')).toBe('true')
-		expect(cellText(['admin', 'guest'], '或')).toBe('admin 或 guest')
-		expect(cellText({ gte: '1', lt: '5' }, 'or')).toBe('[1, 5)')
-		expect(cellText({ gt: '1', lte: '5' }, 'or')).toBe('(1, 5]')
-		expect(cellText({ gte: '18' }, 'or')).toBe('≥ 18')
-		expect(cellText({ gt: '18' }, 'or')).toBe('> 18')
-		expect(cellText({ lte: '9.5' }, 'or')).toBe('≤ 9.5')
-		expect(cellText({ lt: '0' }, 'or')).toBe('< 0')
-		expect(cellText([{ lt: '0' }, { gte: '10' }], 'or')).toBe('< 0 or ≥ 10')
+		const ZH = { or: '或', none: '沒有值', some: '有值' }
+		const EN = { or: 'or', none: 'no value', some: 'has a value' }
+		expect(cellText('admin', ZH)).toBe('admin')
+		expect(cellText(true, ZH)).toBe('true')
+		expect(cellText(['admin', 'guest'], ZH)).toBe('admin 或 guest')
+		expect(cellText({ gte: '1', lt: '5' }, EN)).toBe('[1, 5)')
+		expect(cellText({ gt: '1', lte: '5' }, EN)).toBe('(1, 5]')
+		expect(cellText({ gte: '18' }, EN)).toBe('≥ 18')
+		expect(cellText({ gt: '18' }, EN)).toBe('> 18')
+		expect(cellText({ lte: '9.5' }, EN)).toBe('≤ 9.5')
+		expect(cellText({ lt: '0' }, EN)).toBe('< 0')
+		expect(cellText([{ lt: '0' }, { gte: '10' }], EN)).toBe('< 0 or ≥ 10')
+		// 有沒有值（D498 (1)）。
+		expect(cellText({ absent: true }, ZH)).toBe('沒有值')
+		expect(cellText([{ absent: false }], EN)).toBe('has a value')
+		expect(cellText([{ absent: true }, { lt: '50' }], ZH)).toBe('沒有值 或 < 50')
 		// 看不懂的形狀照 JSON 寫出來，不吞掉。
-		expect(cellText({ odd: 1 }, 'or')).toBe('{"odd":1}')
+		expect(cellText({ odd: 1 }, EN)).toBe('{"odd":1}')
 	})
 })
 

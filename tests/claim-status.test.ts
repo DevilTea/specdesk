@@ -120,7 +120,7 @@ describe('a validation that does not wait (D499)', () => {
 	})
 })
 
-/** 四種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；寫了 `assume` 的錨點。每一種都有反例。 */
+/** 每一種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；`effect` 讀到沒給的值；寫了 `assume` 的錨點。每一種都有反例。 */
 async function everyKind() {
 	const { engine } = await expressionWorkspace(cleanup)
 	const int = (value: string) => ({ literal: { type: 'integer', value } })
@@ -129,12 +129,15 @@ async function everyKind() {
 	const { aliases } = await write(engine, [
 		{ op: 'create', kind: 'noun', data: { key: 'count', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
 		{ op: 'create', kind: 'noun', data: { key: 'total', title: '合計', definition: '合計。', type: { type: 'integer', min: '0', max: '9' } } },
+		{ op: 'create', kind: 'noun', data: { key: 'bonus', title: '加碼', definition: '加碼。', type: { type: 'integer', min: '0', max: '9', optional: true } } },
+		{ op: 'create', kind: 'noun', data: { key: 'extra', title: '另外', definition: '另外。', type: { type: 'integer', min: '0', max: '9' } } },
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
 		{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) },
-		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total'] }] } },
+		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total', 'extra'] }] } },
 		effect('tmp:one', '1'),
 		effect('tmp:two', '2'),
 		{ op: 'create', kind: 'rule', alias: 'tmp:total', data: { parent: 'tmp:f', statement: '合計加一。', anchors: [{ operationId: 'add', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { total: { op: 'add', args: [{ noun: 'total' }, int('1')] } } }] } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:bonus', data: { parent: 'tmp:f', statement: '另外是加碼。', anchors: [{ operationId: 'add', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { extra: { noun: 'bonus' } } }] } } },
 		{ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:f', statement: '合計最多五。', anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'five' }], expression: { predicates: { five: { predicate: { op: 'lte', args: [{ noun: 'total' }, int('5')] } } } } } },
 		{ op: 'create', kind: 'rule', alias: 'tmp:lit', data: { parent: 'tmp:f', statement: '燈開著時很少。', anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'small', assume: { op: 'gte', args: [{ noun: 'count' }, int('5')] } }], expression: atMost('7') } },
 	])
@@ -147,17 +150,30 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		const { index, world } = await everyKind()
 		const sampled = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.sampling)
 		const waited = await validateDerivedIndex(index)
-		expect(sampled(waited).map(item => item.code)).toEqual(expect.arrayContaining(['effect.conflict', 'anchor.effect_breaks_invariant', 'anchor.assume_counterexample']))
+		expect(sampled(waited).map(item => item.code)).toEqual(expect.arrayContaining(['effect.conflict', 'effect.value_absent', 'anchor.effect_breaks_invariant', 'anchor.assume_counterexample']))
 		const claims = holdClaims()
 		const gate = claimGate('now')
 		expect(sampled(await validateWith(index, gate))).toEqual([])
 		const all = claimsIn(world).map(item => JSON.stringify(item.subject)).sort()
-		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'invariant', 'anchor']))
+		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'effectValues', 'invariant', 'anchor']))
 		expect(gate.open.map(item => JSON.stringify(item.subject)).sort()).toEqual(all)
 		for (const item of sampled(waited)) expect(gate.open.some(open => open.node === item.node && item.path.startsWith(open.path) && open.target === item.target), `${item.code} ${item.path}`).toBe(true)
 		claims.open()
 		await claimsSettled(await requestClaims('x', gate.open), new Promise(() => {}))
 		expect(await validateWith(index, claimGate('now'))).toEqual(waited)
+	})
+
+	it('says that each kind was not checked when it is over the limit', async () => {
+		const { index, world } = await everyKind()
+		const total = claimsIn(world).length
+		limitTo(0)
+		const claims = holdClaims({ open: true })
+		const gate = claimGate('now')
+		const skipped = (await validateWith(index, gate)).filter(item => item.message.includes('SPECDESK_CLAIM_LIMIT'))
+		expect(claims.started).toEqual([])
+		expect([gate.open.length, gate.counts.skipped]).toEqual([0, total])
+		expect(skipped).toHaveLength(total)
+		expect(new Set(skipped.map(item => item.code))).toEqual(new Set(['formula.sampling_incomplete', 'anchor.sampling_incomplete', 'anchor.invariant_proof_incomplete', 'effect.conflict_check_incomplete', 'effect.value_check_incomplete']))
 	})
 
 	it('compares with the target branch by the stable place of an anchor, not by its position', async () => {

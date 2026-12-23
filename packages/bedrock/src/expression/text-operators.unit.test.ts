@@ -4,6 +4,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, defineExpression, evaluateExpression, evaluateExpressionProperty, EXPRESSION_UNICODE_VERSION, expressionValueSchema, findExpressionBoundaryInputs, generateExpressionMutants, proveExpression, sampleExpression } from './index'
 import { spend } from './pattern'
+import { AUDIT_FAILED } from './proof-audit'
 import { sampleInputs } from './sampling'
 import { compareText, foldText } from './text'
 
@@ -679,6 +680,8 @@ describe('text longer than a formula declares (D467, D484)', () => {
 			for (const maxCases of [limits.maxCases, 2, 5]) {
 				for (const [name, claim] of Object.entries(claims)) {
 					const result = proveExpression(handle, claim, { limits: { ...limits, maxCases } })
+					expect(JSON.stringify(result), JSON.stringify({ maxCases, name, x, y, f, g, first, second, held }))
+						.not.toContain(AUDIT_FAILED)
 					if (maxCases === limits.maxCases)
 						seen[result.status]++
 					if (result.status === 'proved') {

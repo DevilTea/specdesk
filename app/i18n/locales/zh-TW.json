@@ -734,6 +734,8 @@
       "predicate_deleted": "不變條件錨點連到的 Predicate 已刪除。",
       "invariant_examples_empty": "沒有例子列算進不變條件錨點的 Predicate，這個錨點還不算驗證依據。",
       "assume_counterexample": "有一組輸入滿足錨點的假設條件，但錨點的 Predicate 不成立。",
+      "value_absent": "有一組輸入讓錨點的假設條件用到沒有給的值，那時求不出結果。",
+      "value_absent__missing": "有一組輸入讓錨點的假設條件用到沒有給的值（{name}），那時求不出結果。",
       "effect_breaks_invariant": "有一組會得到這個結果、操作前滿足不變條件的輸入，照結果的效果改完之後不變條件不成立。",
       "invariant_proof_incomplete": "沒有檢查完結果的效果之後不變條件是否成立。",
       "invariant_vacuous": "沒有任何合法的輸入會得到這個結果、又在操作前滿足不變條件，所以在效果之後檢查它什麼都沒檢查到。",
@@ -768,7 +770,7 @@
       "identity_type": "清單名詞的識別欄位要是文字、整數或列舉欄位；改好之前，這個清單當成沒有識別欄位。",
       "defined_by_missing": "名詞的 definedBy 指到不存在的東西，要指到公式、Predicate 或決策表的輸出。",
       "defined_by_kind": "名詞的 definedBy 指到的東西種類不對，和寫的公式、Predicate 或決策表輸出不符。",
-      "defined_by_type": "由定義算出的名詞，型別要和定義完全相同：種類、小數位數、幣別、單位、範圍、長度、集合和列舉值都一樣。",
+      "defined_by_type": "由定義算出的名詞，型別要和定義完全相同：種類、小數位數、幣別、單位、範圍、長度、集合、列舉值，和可不可以不給都一樣。決策表的輸出和 Predicate 一定有值，由它們算出的名詞不能設成可以不給。",
       "defined_by_deleted": "名詞的 definedBy 指到的定義所在的規則已刪除。"
     },
     "validation": {
@@ -842,7 +844,7 @@
       "evaluation_incomplete": "這一列的求值用完預算，沒有檢查完。",
       "invariant_violated": "落在不變條件錨點的列，或示範它的規則的情境的列，讓錨點的 Predicate 不成立。",
       "invariant_out_of_scope": "落在不變條件錨點的列算不出錨點的 Predicate，不算進這個錨點的例子。",
-      "boundary_uncovered": "門檻的一側或宣告的範圍端點沒有例子列。",
+      "boundary_uncovered": "門檻的一側、宣告的範圍端點，或可以不給的值沒給時，沒有例子列。",
       "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。",
       "operation_multiple": "帶例子表的情境，「動作」步驟指到不只一個操作，看不出受測的是哪一個。",
       "operation_missing": "結果欄或操作後的值欄沒有受測的操作：沒有「動作」步驟指到操作。",
@@ -854,6 +856,8 @@
     "formula": {
       "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。",
       "evaluation_failure": "有一組合法的輸入讓公式或 Predicate 算不出來，例如除以 0。",
+      "value_absent": "有一組合法的輸入讓公式或 Predicate 用到沒有給的值，那時求不出結果。先問有沒有值，或給預設值。",
+      "value_absent__missing": "有一組合法的輸入讓公式或 Predicate 用到沒有給的值（{name}），那時求不出結果。先問有沒有值，或給預設值。",
       "branch_unreachable": "公式或 Predicate 裡有一個 if 分支，證明了沒有任何合法輸入走得到。",
       "branch_not_sampled": "抽樣沒有走到公式或 Predicate 裡的一個 if 分支，也沒有證明它走不到。",
       "sampling_incomplete": "公式或 Predicate 的抽樣沒有做完。"
@@ -864,12 +868,17 @@
     "property": {
       "counterexample": "有一組合法的輸入讓撰寫的性質不成立。",
       "vacuous": "性質的假設永遠不成立，所以這個性質什麼都沒檢查到。",
+      "value_absent": "有一組合法的輸入讓性質用到沒有給的值，那時求不出結果。先問有沒有值，或給預設值。",
+      "value_absent__missing": "有一組合法的輸入讓性質用到沒有給的值（{name}），那時求不出結果。先問有沒有值，或給預設值。",
       "sampling_incomplete": "性質的抽樣沒有做完，例如第二組輸入全部被捨棄。",
       "follow_up_computed": "性質的 followUp 改了由定義算出的名詞，它不是自由的輸入。請改它的定義讀的名詞。"
     },
     "effect": {
       "conflict": "有一組會得到這個結果的輸入，同一個結果的兩個效果把同一個名詞改成不同的值。",
       "conflict_check_incomplete": "沒有比對完這個結果對這個名詞的效果。",
+      "value_absent": "有一組會得到這個結果的輸入，讓效果用到沒有給的值，或把一定有值的名詞改成沒有值。",
+      "value_absent__missing": "有一組會得到這個結果的輸入，讓效果用到沒有給的值（{name}），或把一定有值的名詞改成沒有值。",
+      "value_check_incomplete": "沒有檢查完效果會不會用到沒有給的值。",
       "change_unlisted": "效果改了結果沒有列為會改的名詞。",
       "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。"
     },
@@ -2506,6 +2515,9 @@
         "tableSentence": "{when}時，{then}。",
         "tableAlways": "一律{then}。",
         "cell": "{label}是{value}",
+        "cellAbsence": "{label}{value}",
+        "cellNone": "沒有值",
+        "cellSome": "有值",
         "and": "、",
         "from": "取自「{scenario}」的「{row}」：",
         "so": "所以",
@@ -2666,6 +2678,8 @@
       "any": "任何值",
       "blank": "沒有填",
       "or": "或",
+      "none": "沒有值",
+      "some": "有值",
       "lifecycleColumn": "{lifecycle}：{member}",
       "unreadable": "這張決策表的格式讀不懂，無法排成表格。"
     },
@@ -2944,6 +2958,9 @@
       "values": "列舉值",
       "fields": "清單每一項的欄位",
       "jsonSchema": "JSON Schema",
+      "given": "有沒有值",
+      "optional": "可以不給",
+      "optionalHint": "可以不給。沒有值和 0、空的文字、空的集合不同，直接拿來算求不出結果。",
       "jsonSchemaHint": "Handoff 給下游的、這個名詞的值的 Schema。",
       "referencedBy": "被誰引用",
       "referencedByEmpty": "沒有其他節點引用這個名詞。",

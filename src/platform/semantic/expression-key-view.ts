@@ -66,6 +66,11 @@ type Assigned = { kind: DefinitionKind; id: string; key: string; rule: string; a
 /** 這一批的一個性質：配發的 ID、寫的 `key`、位置和內容。 */
 type AssignedProperty = { id: string; key: string; at: string; value: Record<string, unknown> }
 
+/** 公式的型別是不是 `{ noun, optional? }`（D498 (1)）；有別的欄位時照原樣交給格式檢查拒絕。 */
+function nounFormulaType(type: unknown): type is Readonly<{ noun: unknown; optional?: true }> {
+	return isRecord(type) && Object.hasOwn(type, 'noun') && Object.keys(type).every(key => key === 'noun' || key === 'optional')
+}
+
 /** 一個引用（`{ noun }` 這類只有一個 key 的物件，性質的 `holds` 裡可以多一個 `run`）是不是只有引用本身的欄位。 */
 function referenceOnly(value: Record<string, unknown>): boolean {
 	return Object.keys(value).length === (Object.hasOwn(value, 'run') ? 2 : 1)
@@ -126,7 +131,7 @@ type EnumLiteral = Readonly<{ path: string; value: unknown; assign: (value: stri
 
 /**
  * 一個定義（存 ID 的形式；enum 字面值可以還是傳輸值）裡每個 enum 字面值和它比較的另一邊的 enum：`eq`、`neq` 的另一個運算元、`in` 的左邊或
- * 選項、`if` 的另一支或公式宣告的型別。讀取和寫入用同一個函式，讀到的內容寫回時解析回同一個 ID。
+ * 選項、`if` 的另一支、`coalesce` 的其他運算元（D498 (1)）或公式宣告的型別。讀取和寫入用同一個函式，讀到的內容寫回時解析回同一個 ID。
  *
  * 集合（D466）：集合字面值的每一項比照 enum 字面值，另一邊是集合的值域：`union`、`intersect`、`difference`、`subset` 的另一個運算元、`contains`
  * 的元素（反過來，`contains` 的元素是 enum 字面值時，另一邊是集合的值域）、`if` 的另一支或公式宣告的集合型別。
@@ -157,7 +162,14 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 			const branches = [staticEnum(value.then, list), staticEnum(value.else, list)].filter((item): item is readonly EnumValue[] => item !== undefined)
 			return branches.length === 0 ? undefined : branches.flat()
 		}
+		// `coalesce`（D498 (1)）：每一個都是同一種值，和 `if` 的兩支一樣。
+		if (value.op === 'coalesce' && Array.isArray(value.args)) return othersEnum(value.args, -1, list)
 		return undefined
+	}
+	/** 除了第 `skip` 個以外，看得出的那幾個的值域合起來。 */
+	const othersEnum = (args: readonly unknown[], skip: number, list: string | undefined): readonly EnumValue[] | undefined => {
+		const parts = args.map((item, index) => index === skip ? undefined : staticEnum(item, list)).filter((item): item is readonly EnumValue[] => item !== undefined)
+		return parts.length === 0 ? undefined : parts.flat()
 	}
 	const node = (value: unknown, at: string, list: string | undefined, expected: readonly EnumValue[] | undefined): void => {
 		if (!isRecord(value)) return
@@ -186,6 +198,11 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 			const [left, right] = value.args as unknown[]
 			node(left, `${at}/args/0`, list, expected ?? staticEnum(right, list))
 			node(right, `${at}/args/1`, list, staticEnum(left, list) ?? expected)
+			return
+		}
+		if (value.op === 'coalesce' && Array.isArray(value.args)) {
+			const args = value.args as unknown[]
+			args.forEach((item, index) => node(item, `${at}/args/${index}`, list, expected ?? othersEnum(args, index, list)))
 			return
 		}
 		if (Object.hasOwn(value, 'arg')) node(value.arg, `${at}/arg`, list, undefined)
@@ -479,10 +496,10 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 		for (const entry of assigned.get(item.rule)!) {
 			if (entry.kind !== 'formula' || !Object.hasOwn(entry.value, 'type')) continue
 			const type = entry.value.type
-			if (isRecord(type) && Object.hasOwn(type, 'noun') && Object.keys(type).length === 1) {
+			if (nounFormulaType(type)) {
 				const target = typeof type.noun === 'string' ? nounByName(type.noun) : undefined
 				const noun = target === undefined ? undefined : world.noun(target)
-				declaredTypes.set(entry.id, noun?.type && noun.type.type !== 'list' ? noun.type : undefined)
+				declaredTypes.set(entry.id, noun?.type && noun.type.type !== 'list' ? { ...noun.type, ...(type.optional ? { optional: true } : {}) } : undefined)
 				continue
 			}
 			// 直接寫的型別（直接寫的 enum 的值照名詞 enum 的 key 檢視，D358）：先全部換好，同一批裡任何定義引用它時看到的都是同一個型別。
@@ -610,9 +627,9 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			// 公式的型別：`{ noun: <名稱> }` 或純量型別（直接寫的 enum 的值照名詞 enum 的 key 檢視，D358）。
 			if (entry.kind === 'formula') {
 				const type = rest.type
-				if (isRecord(type) && Object.hasOwn(type, 'noun') && Object.keys(type).length === 1 && typeof type.noun === 'string') {
+				if (nounFormulaType(type) && typeof type.noun === 'string') {
 					const target = resolve(['noun'], type.noun, jsonPointer(jsonPointer(entry.at, 'type'), 'noun'), 'The type noun')
-					if (target) element.type = { noun: target }
+					if (target) element.type = { ...type, noun: target }
 				}
 				else if (convertedTypes.has(entry.id)) {
 					const converted = convertedTypes.get(entry.id)!
@@ -796,7 +813,7 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 			for (const [field, item] of Object.entries(rest)) {
 				if (field === 'type') {
 					const type = item as StoredFormula['type']
-					view.type = isRecord(type) && Object.hasOwn(type, 'noun') ? { noun: name((type as Readonly<{ noun: string }>).noun, ['noun']) } : nounTypeKeyView(type)
+					view.type = isRecord(type) && Object.hasOwn(type, 'noun') ? { ...type, noun: name((type as Readonly<{ noun: string }>).noun, ['noun']) } : nounTypeKeyView(type)
 				}
 				else if (field === 'expression' || field === 'predicate') view[field] = node(display)
 				else view[field] = item

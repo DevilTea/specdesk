@@ -35,6 +35,8 @@ import { whenRefs } from './operation-under-test'
  * - **時間、文字和集合**（D465–D467；照上面的規則推，RFC 沒有逐項寫）：duration、instant 寫 ISO 8601 的字串，text 寫字串，照寫的存；集合存 enum
  *   值 ID 的陣列（輸入欄和預期欄都可以）。寫入時不知道欄的型別，所以任何字串都收，型別由 validate 檢查（B 級，D472）；十進位字串的正規化只套用在
  *   型別是數值或不知道型別的欄（{@link normalizeExamples} 的 `types`），text 欄的 `"1.50"` 照寫的存。
+ * - **沒給**（D498 (1)）：可以不給的名詞或公式（`optional`）沒有值時，那一格寫 `null`（輸入欄和預期欄都是）；省略照舊是漏寫（B 級）。list 的一筆裡 `optional` 的欄位沒有值時
+ *   不寫那個欄位，寫 `null` 是寫錯。欄的型別不能不給時由 validate 報（B 級）。
  * - **值的佔位**（11 §2〔推得：D250、D328〕）：步驟片段 `{ value: <欄 ID> }`，匯出時換成那一列的值（`gherkin.ts`）。
  *
  * **寫入時拒絕**（11 §2〔推得：D250、D318、D354、D356〕，{@link validateExamplesField}、{@link validateStepValues}）：欄重複（同一個來源）；欄的來源
@@ -70,9 +72,10 @@ export type StoredAtom = boolean | string
 /** 集合的值（D466）：enum 值 ID 的陣列。 */
 export type StoredSetValue = readonly string[]
 export type StoredListItem = Readonly<Record<string, StoredAtom | StoredSetValue>>
-export type StoredInputValue = StoredAtom | StoredSetValue | readonly StoredListItem[] | Readonly<{ fixture: string }>
+/** null 是沒給（D498 (1)）。 */
+export type StoredInputValue = null | StoredAtom | StoredSetValue | readonly StoredListItem[] | Readonly<{ fixture: string }>
 /** 預期欄的值：純量、集合，或 after 欄的 list（record 的陣列，D464）。 */
-export type StoredExpectValue = StoredAtom | StoredSetValue | readonly StoredListItem[]
+export type StoredExpectValue = null | StoredAtom | StoredSetValue | readonly StoredListItem[]
 export type StoredExampleRow = Readonly<{ id: string; title?: string; source: ExampleRowSource; values: Readonly<Record<string, StoredInputValue>>; expect: Readonly<Record<string, StoredExpectValue>> }>
 export type StoredExamples = Readonly<{ inputs: readonly StoredExampleColumn<StoredInputSource>[]; expects: readonly StoredExampleColumn<StoredExpectSource>[]; rows: readonly StoredExampleRow[] }>
 
@@ -237,7 +240,7 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 						if (isRecord(entry)) add(entryAt, 'An after value is the noun\'s value after the operation: write true or false, a string, a set as a list of enum value IDs, or a list of items; example data ({ fixture }) is for input values (11 §2, D464).')
 						else inputValueShape(entry, entryAt, 'noun', add)
 					}
-					else if (!atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), or a set as a list of enum value IDs (11 §2).`)
+					else if (entry !== null && !atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, or null when an optional formula has no value (11 §2).`)
 				}
 			}
 		}
@@ -356,7 +359,8 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 		if (!isUuidV7(value)) add(at, `${JSON.stringify(value)} is not a state ID: a state column names the state by its element ID (D354); write_semantic_nodes also takes the state key and stores the ID.`)
 		return
 	}
-	if (atomShape(value)) return
+	// 沒給（D498 (1)）：欄的型別能不能不給由 validate 檢查。
+	if (value === null || atomShape(value)) return
 	if (isRecord(value)) {
 		if (Object.keys(value).length !== 1 || !Object.hasOwn(value, 'fixture')) add(at, 'A value written as an object is { fixture: <example data ID> } (D333).')
 		else if (!isUuidV7(value.fixture)) add(jsonPointer(at, 'fixture'), 'fixture is the example data\'s lowercase UUIDv7 internal ID (D57, D333).')
@@ -377,12 +381,13 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 			}
 			for (const [field, entry] of Object.entries(item)) {
 				if (!isUuidV7(field)) add(jsonPointer(itemAt, field), `${field} is not a field ID: list items are keyed by the noun's field IDs (D358); write_semantic_nodes also takes field keys.`)
+				else if (entry === null) add(jsonPointer(itemAt, field), 'null is not a field value: leave the field out of the item when an optional field has no value (11 §2, D498).')
 				else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), or a set as a list of enum value IDs.`)
 			}
 		}
 		return
 	}
-	add(at, `${JSON.stringify(value)} is not a value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a list of items, or { fixture: <example data ID> } (11 §2).`)
+	add(at, `${JSON.stringify(value)} is not a value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a list of items, { fixture: <example data ID> }, or null when an optional noun is not given (11 §2).`)
 }
 
 /**

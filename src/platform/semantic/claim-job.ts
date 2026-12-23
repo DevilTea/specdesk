@@ -7,7 +7,7 @@ import { sampleAnchor, sampleDefinition } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { setGuardLimits } from './guard-limits'
 import { indexLifecycleResolver } from './index-contributors'
-import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject } from './operation-conclusions'
+import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effectConflictSubjects, effectValueSubjects, invariantSubject } from './operation-conclusions'
 import { assessExpressions, assessTable } from './spec-mutants'
 
 /** 最近用過的幾份世界：同一個操作的好幾個主張讀同樣的內容，合成和表的分析只算一次。 */
@@ -58,6 +58,7 @@ async function claimIn({ world, lifecycles }: Sliced, { subject }: ClaimJob): Pr
 		case 'definition': return sampleDefinition(world, subject.id)
 		case 'anchor': return sampleAnchor(world, subject.rule, subject.index)
 		case 'effect': return checkEffectConflict(world, required(effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)), lifecycles(), 'here')
+		case 'effectValues': return checkEffectValues(world, required(effectValueSubjects(world, subject.rule).find(item => item.effect.index === subject.index)), lifecycles(), 'here')
 		case 'invariant': return checkOperationInvariant(world, required(invariantSubject(world, subject.rule, subject.index)), lifecycles(), 'here')
 		case 'boundary': return boundarySuggestions(world, subject.rule, subject.missing)
 		case 'condition': return conditionInputs(world, subject.rule, subject.target)

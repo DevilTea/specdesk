@@ -32,7 +32,7 @@ import { compiledNamesToIds, NOUN_TYPE_INVALID, storedUnitIssue, validateNounTyp
  * - **運算式**：形狀照 `bedrock/expression` 的 `ExpressionNode`、`ExpressionPredicate`，引用改成 ID（D324、D343）：`{ noun }`、`{ formula }`、
  *   `{ predicate }`、`sum`、`count`、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 存定義的 ID；`{ field }` 和沿 ref 讀的 `follow` 存欄位的 ID，
  *   enum 字面值的 `value` 存 enum 值的 ID（D358、D467）。公式的 `type`
- *   可以直接寫純量型別（直接寫的 enum 照名詞 enum 的寫法，值是帶 ID 的元素，D358），也可以寫 `{ noun }` 沿用純量名詞的型別。
+ *   可以直接寫純量型別（直接寫的 enum 照名詞 enum 的寫法，值是帶 ID 的元素，D358），也可以寫 `{ noun }` 沿用純量名詞的型別；加 `optional: true` 是可以沒有值（D498 (1)），兩種寫法都可以加。
  * - **數值**：字面值的值寫入時轉成正規形式（D369），帶單位的字面值的 `unit` 是正規的存放形式（D359、D366）。
  * - **作者撰寫的性質**（`properties`，W-03g2；11 §6「撰寫格式」〔共識：D361〕）：以元素 ID 為 key。`assume` 是來源輸入要滿足的 Predicate；`followUp` 是第二組
  *   輸入，名詞 ID → 由來源輸入算出的新值，list 名詞用 `{ op: "map", set }` 改每一筆的欄位（欄位 ID → 運算式）；`holds` 是要成立的 Predicate，引用加上
@@ -46,7 +46,7 @@ import { compiledNamesToIds, NOUN_TYPE_INVALID, storedUnitIssue, validateNounTyp
  */
 
 /** 存放的公式和 Predicate。 */
-export type StoredFormula = Readonly<{ key: string; title?: string; type: StoredScalarType | Readonly<{ noun: string }>; expression: unknown }>
+export type StoredFormula = Readonly<{ key: string; title?: string; type: StoredScalarType | Readonly<{ noun: string; optional?: true }>; expression: unknown }>
 export type StoredPredicate = Readonly<{ key: string; title?: string; predicate: unknown }>
 /** 存放的性質（D361）。`followUp` 的 key 是名詞 ID；list 名詞的值是 `{ op: 'map', set: { <欄位 ID>: 運算式 } }`。 */
 export type StoredProperty = Readonly<{ key: string; title?: string; assume?: unknown; followUp?: Readonly<Record<string, unknown>>; holds: unknown }>
@@ -598,10 +598,11 @@ function validateEffects(list: unknown, at: string, issues: Diagnostic[]): numbe
 	return list.length
 }
 
-/** 公式的型別：純量型別（直接寫的 enum 的值是帶 ID 的元素），或 `{ noun: <名詞 ID> }`。 */
+/** 公式的型別：純量型別（直接寫的 enum 的值是帶 ID 的元素），或 `{ noun: <名詞 ID>, optional? }`。 */
 function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: (id: string, at: string) => void, scope: CheckScope): void {
 	if (isRecord(value) && Object.hasOwn(value, 'noun')) {
-		if (Object.keys(value).length !== 1) issues.push({ code: EXPRESSION_INVALID, path, message: 'A type taken from a noun is { noun: <noun ID> } alone (11 §2).' })
+		if (Object.keys(value).some(key => key !== 'noun' && key !== 'optional')) issues.push({ code: EXPRESSION_INVALID, path, message: 'A type taken from a noun is { noun: <noun ID> }, with optional: true when the formula may have no value (11 §2, D498).' })
+		else if (Object.hasOwn(value, 'optional') && value.optional !== true) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'optional'), message: 'optional is true, or left out when the value is always given (11 §2, D498).' })
 		else if (!isUuidV7(value.noun)) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of a scalar noun (D324).' })
 		return
 	}

@@ -16,9 +16,9 @@ export default defineNuxtPlugin({
 		const has = (key: string) => i18n.te(key, DEFAULT_WORKBENCH_LOCALE)
 		setDiagnosticLocalizer({
 			sourceLocale: () => i18n.locale.value === DEFAULT_WORKBENCH_LOCALE,
-			exact: (code) => {
+			exact: (code, params) => {
 				const key = diagnosticMessageKey(code)
-				return has(key) ? i18n.t(key) : undefined
+				return has(key) ? i18n.t(key, params ?? {}) : undefined
 			},
 			namespace: (code) => {
 				const key = diagnosticNamespaceKey(code)

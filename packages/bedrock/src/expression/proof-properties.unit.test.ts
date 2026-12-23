@@ -13,6 +13,7 @@ import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { analyzeExpressionMonotonicity } from './monotonicity'
 import { assessExpressionMutants, generateExpressionMutants } from './mutants'
 import { analyzeExpressionRanges, proveExpression } from './proof'
+import { AUDIT_FAILED } from './proof-audit'
 import { analyzeRanges } from './ranges'
 
 const roundings: readonly ExpressionRoundingMode[] = ['half-up', 'half-even', 'down', 'up', 'floor', 'ceiling']
@@ -788,6 +789,8 @@ describe('proofs on random definitions whose nouns may have no bounds', () => {
 					return types.some(item => item.type !== 'boolean' && item.type !== 'enum' && ((item as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>).min === undefined || (item as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>).max === undefined))
 				})
 				const result = proveExpression(handle, target as ExpressionClaim)
+				expect(JSON.stringify(result), JSON.stringify([target, handle.definition]))
+					.not.toContain(AUDIT_FAILED)
 				const context = `${seed} ${JSON.stringify(target)} ${JSON.stringify(result)}`
 				count(result.status === 'incomplete' ? `incomplete/${result.reason}` : `${result.status}/${result.method}${open ? '/open' : ''}`)
 				if (result.status === 'proved') {

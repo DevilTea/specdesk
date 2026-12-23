@@ -295,6 +295,8 @@ async function exampleValues(source: GherkinSource, scenarios: readonly (Scenari
 			return fixtures.get(id) === undefined ? id : JSON.stringify(fixtures.get(id))
 		}
 		const type = info?.type
+		// 沒給（D498 (1)）：和資料契約的寫法相同。
+		if (value === null) return 'null'
 		if (info?.kind === 'outcome' && typeof value === 'string') return world.outcome(value)?.outcome.code ?? value
 		// list 和集合（D466）寫成 JSON：list 的欄位用 `key`，enum 和集合的值用傳輸值。
 		if (type?.type === 'list' || type?.type === 'set') return JSON.stringify(storedToSchemaValue(value, type, world.universe, world.lists))
@@ -310,7 +312,7 @@ const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
  * Scenario 第一列例子填好值的步驟（Workbench 的閱讀模式，11 §6〔共識：D435 (5)〕）：值的寫法和匯出那一列相同。沒有例子表、沒有列、
  * 格式不對或接起來不是一行時是 `undefined`（畫面改用欄名的步驟）。
  */
-export async function firstExampleRowSteps(source: GherkinSource, scenario: Readonly<{ id: string; data: JsonObject }>): Promise<Readonly<{ row: Readonly<{ id: string; title?: string }>; steps: Readonly<Record<ScenarioSection, readonly string[]>>; values: Readonly<Record<string, string>>; flags: Readonly<Record<string, boolean>> }> | undefined> {
+export async function firstExampleRowSteps(source: GherkinSource, scenario: Readonly<{ id: string; data: JsonObject }>): Promise<Readonly<{ row: Readonly<{ id: string; title?: string }>; steps: Readonly<Record<ScenarioSection, readonly string[]>>; values: Readonly<Record<string, string>>; flags: Readonly<Record<string, boolean | null>> }> | undefined> {
 	if (validateSemanticData('scenario', scenario.data).length > 0) return undefined
 	const stored = scenario.data as unknown as ScenarioData
 	const first = stored.examples?.rows[0]
@@ -329,16 +331,16 @@ export async function firstExampleRowSteps(source: GherkinSource, scenario: Read
 	const steps = rendered[0]?.steps ?? []
 	const section = (name: ScenarioSection) => steps.filter(step => step.keyword === name).map(step => step.text)
 	// 步驟裡每個值的佔位在這一列的值（以欄 ID 為 key），畫面把步驟分段時用（D435 (6)）。
-	// 值是 boolean 的佔位另外記在 `flags`，畫面寫成「是／否」（匯出照樣是 `true`、`false`）。
+	// 值是 boolean 的佔位另外記在 `flags`，畫面寫成「是／否」（匯出照樣是 `true`、`false`）；沒給（D498 (1)）是 null，畫面寫成「沒有值」（匯出是 `null`）。
 	const values: Record<string, string> = {}
-	const flags: Record<string, boolean> = {}
+	const flags: Record<string, boolean | null> = {}
 	for (const name of SCENARIO_SECTIONS) {
 		for (const step of stored[name]) {
 			for (const fragment of step.text) {
 				if (!('value' in fragment)) continue
 				const raw: unknown = Object.hasOwn(first.values, fragment.value) ? first.values[fragment.value] : first.expect[fragment.value]
 				values[fragment.value] = exampleText(scenario.id, fragment.value, raw)
-				if (typeof raw === 'boolean') flags[fragment.value] = raw
+				if (typeof raw === 'boolean' || raw === null) flags[fragment.value] = raw
 			}
 		}
 	}
