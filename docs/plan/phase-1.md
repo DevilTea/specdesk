@@ -328,13 +328,13 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
               | 讀節點、覆蓋、追溯、Feature 頁、Rule 的例子馬上回，沒有結果的標出來，在背景算 | 完成 | `src/platform/semantic/coverage.ts`、`src/server/projects/semantic-views.ts` |
               | Workbench 顯示「還在檢查」並自己重讀；兩個語系的文案 | 寫好了，沒有在瀏覽器裡看過 | `app/composables/useWhilePending.ts`；`tests/while-pending.test.ts` |
               | MCP 說明、skill | 完成 | `src/mcp/tools.ts`、`skills/specdesk-semantic-spec/` |
-              | 隨機對照：只算範圍內和全部算完的交接相同 | 跑過，沒有進版控 | 和 #303 的程式比，90 組隨機的變更集和 base、約 700 份交接（含內容和 `preExisting`）完全相同。產生器沒有放進 repo，接手時要重寫；固定的例子在 `tests/coverage-pending.test.ts` |
-              | 每個關鍵行為改壞會紅 | 沒做完 | 見下一步 |
+              | 隨機對照：只算範圍內和全部算完的交接相同 | 完成 | `tests/handoff-scope-random.test.ts`（產生器在 `tests/support/random-spec.ts`；`HANDOFF_SCOPE_SEEDS` 調大種子數量）。另外和 #303 的程式比過 90 組變更集和 base、約 700 份交接，完全相同 |
+              | 每個關鍵行為改壞會紅 | 做了 14 處，都會紅；還有幾處沒做 | 見下一步第 4 點 |
             - **下一步**，照順序：
               1. 併 main 的 #304（多一種主張 `effectValues`：`effect` 會不會讀到沒給的值）。文字衝突只有這份計畫，但有兩處不會衝突、要自己改：`src/platform/semantic/operation-conclusions.ts` 的 `effectValueFindings` 比對 `look === 'open'`，這個分支的閘門改成回 `pending`、`unavailable`、`outside`，要換成 `withoutResult(look)`（typecheck 會報）；`src/platform/semantic/claim-plan.ts` 的 `limited()` 列出要受數量上限管的主張種類，要加上 `effectValues`，漏了不會報錯，超過上限時就不會標「沒有檢查」。寫入「影響到」的矛盾清單（`src/mcp/tools.ts`、skill、11 §6）也加上它。
               2. 確認 `effectValues` 進了三個地方：寫入回應的 `checks`、交接的範圍（它的位置在持有 `effect` 的 Rule 上，`handoffClaims` 照 Rule 收）、`tests/claim-status.test.ts` 的「每一種主張」。操作的合成條件求不出值時現在是檢查沒有完成，交接的 `readiness` 會多出這種項目，確認不是矛盾。
               3. 清掉產品用不到的分支：`ClaimBudget.remaining` 和「sampling budget of this validation was used up」的訊息；`src/platform/semantic/index-contributors.ts` 的 `claimFindings` 裡給寫入用的那一段（`context.focused`，寫入改用不等的閘門之後走不到）；只剩測試在用的 `validationOf`。
-              4. 補改壞證明，至少：交接在還沒算完時照樣給、範圍改成整份內容、漏掉展開的定義或操作、`undecided` 當成缺口、不完整的覆蓋留在快取、寫入沒列別的 Rule、讀節點的 `checksPending` 沒標、豁免不等就拒絕、base 沒有結果時擋住交接。
+              4. 補改壞證明。做過、會紅的：交接在還沒算完時照樣給、範圍改成整份內容、漏掉展開的定義或操作、不等 base、base 沒有結果時擋住、`undecided` 當成缺口、不完整的覆蓋留在快取、Feature 頁把還不知道的當成沒有依據、矩陣的標示不見、寫入沒列別的 Rule、不知道時說算完、`checksPending` 沒標、讀節點和索引的順序不同。還沒做的：豁免不等就拒絕或等了別的節點、Workbench 節點檢視的標示不見、關閉變更集之後還留在背景、舊版本的讀取沒放掉、等待的計時器沒清、建議列的預算；以及 `effectValues` 和隨機對照本身。
               5. 在瀏覽器看過節點頁、追溯矩陣、交接準備度和豁免的表單在還沒算完時的樣子，再跑瀏覽器測試。
               6. 跑 `pnpm check` 和 PostgreSQL 的測試，開 PR。分支合併的測試要 git 2.38 以上。
             - **已經決定的判讀**〔推得：D499〕：
