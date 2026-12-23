@@ -95,7 +95,9 @@ export interface RangeAnalysis {
  * 兩種算法只差在引用公式的地方：
  * - `refined`：求值成功時的值域。公式求值成功時值一定在宣告的範圍裡，所以引用它的地方用「運算式的值域和宣告的範圍的交集」。
  * - `raw`：不管求值成不成功，照運算式算出來的值域；引用公式的地方用運算式的值域。線性整數算術的編碼用它給輔助變數定界：
- *   沒有被選到的 `if` 分支也會算，那裡引用的公式可能超出宣告的範圍。
+ *   沒有被選到的 `if` 分支也會算，那裡引用的公式可能超出宣告的範圍。有沒有值也一樣：編碼把「一定要有值」的（必填的公式、`checked` 的 `required`）
+ *   一律當成有值，沒有值寫在「求值成不成功」裡，所以這裡要說它可能有值，就算求值一定失敗。否則 `isPresent` 變成不可能成立，條件讀到它的 `if` 只拿到
+ *   一支的界，另一支的值放不進去。
  */
 export type RangeMode = 'raw' | 'refined'
 
@@ -357,7 +359,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 					range: arg.range,
 					mayFail: (node.evaluated ?? []).some(item => analyzeNode(item, list).mayFail) || (node.needs ?? []).some(item => operand(item, list).mayFail) || arg.mayFail || (node.required !== undefined && mayBeAbsent),
 					mayBeAbsent: mayBeAbsent && node.required === undefined,
-					mayBePresent,
+					mayBePresent: mayBePresent || (mode === 'raw' && node.required !== undefined),
 				}
 			}
 			case 'add':
@@ -588,7 +590,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		}
 		// 沒有值時沒有超不超出範圍的問題；不是 `optional` 的公式沒有值時求不出值。
 		within ||= !mayBePresent
-		formulas.set(name, { body, value, within, mayFail: analyzed.mayFail || !within || (mayBeAbsent && !type.optional), mayBeAbsent: mayBeAbsent && type.optional === true, mayBePresent })
+		formulas.set(name, { body, value, within, mayFail: analyzed.mayFail || !within || (mayBeAbsent && !type.optional), mayBeAbsent: mayBeAbsent && type.optional === true, mayBePresent: mayBePresent || (mode === 'raw' && !type.optional) })
 	}
 	return { formulas, predicates, node: (node, list) => analyzeNode(node, list).range, analyzed: analyzeNode, truth: analyzePredicate }
 }
