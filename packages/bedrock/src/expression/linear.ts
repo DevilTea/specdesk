@@ -419,12 +419,25 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	function listsOf({ item, as, outer }: Reach<Slot>): Reach<string> {
 		return entering(item.list, as === undefined ? {} : { as }, outer && listsOf(outer))
 	}
-	/** 巢狀的逐筆運算裡面翻了幾個：大小是每一層的筆數相乘，全部翻完才檢查公式的大小會先用完記憶體。 */
+	/** 巢狀的逐筆運算裡面翻了幾個：大小是每一層的筆數相乘，全部翻完才檢查公式的大小會先用完記憶體。逐值寫的（enum、text、集合）照值的個數算。 */
 	let expanded = 0
 	function expand(path: SourcePath, count = 1): void {
 		expanded += count
 		if (expanded > maxSize)
 			throw new Unsupported('budget', path, `The proof needs a formula with more than ${maxSize} nodes`)
+	}
+	/** 逐值翻 `value` 時有幾個；直接用一個變數表示的（名詞和欄位的 enum、text）不用逐值翻。 */
+	function widthOf(value: Symbolic): number {
+		return value.kind === 'set' ? value.members.size : value.kind === 'enum' && !value.variable ? value.cases.length : 0
+	}
+	/** 兩個值相等；逐值寫的時候，巢狀的裡面照值的個數算大小。 */
+	function matching(a: Symbolic, b: Symbolic, path: SourcePath, slot: Reach<Slot> | undefined): LinearFormula {
+		const direct = sameVariable(a, b)
+		if (direct)
+			return direct
+		if (slot?.outer && a.kind === 'enum')
+			expand(path, Math.min(a.cases.length, (b as EnumSymbol).cases.length))
+		return same(a, b)
 	}
 	/** `operator` 讀的清單的每一筆；讀外面那一筆裡面的清單時，只有那一筆的那一份。 */
 	function slotsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem }, path: SourcePath, outer: Reach<Slot> | undefined): readonly Slot[] {
@@ -694,6 +707,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return then ?? otherwise
 		if (isTrue(condition) || isFalse(condition))
 			return isTrue(condition) ? then : otherwise
+		if (slot?.outer && then.kind !== 'number' && then.kind !== 'boolean')
+			expand(path, then.kind === 'enum' ? then.cases.length + (otherwise as EnumSymbol).cases.length : then.members.size + (otherwise as SetSymbol).members.size)
 		if (then.kind === 'boolean')
 			return { kind: 'boolean', truth: choose(condition, then.truth, (otherwise as TruthSymbol).truth) }
 		if (then.kind === 'set') {
@@ -993,7 +1008,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			case 'in': {
 				const left = operandOf(predicate.args[0], [...path, 'args', 0], slot)
 				const options = predicate.args[1].map((option, index) => operandOf(option, [...path, 'args', 1, index], slot))
-				const matches = options.map(option => sameVariable(left.value, option.value) ?? same(left.value, option.value))
+				const matches = options.map(option => matching(left.value, option.value, path, slot))
 				// 選項照順序比，比到相等就停。
 				const ok = options.reduceRight((rest, option, index) => allOf(option.ok, anyOf(matches[index]!, rest)), TRUE)
 				return { truth: disjunction(matches), ok: allOf(left.ok, ok) }
@@ -1002,6 +1017,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const set = operandOf<SetSymbol>(predicate.args[0], [...path, 'args', 0], slot)
 				const element = operandOf<EnumSymbol>(predicate.args[1], [...path, 'args', 1], slot)
 				const ok = allOf(set.ok, element.ok)
+				if (slot?.outer)
+					expand(path, element.value.cases.length)
 				const bits = element.value.cases.length > 1 ? oneHot(element.value.cases, path) : undefined
 				if (bits) {
 					// 值是 v 而且 v 在集合裡：兩個 0/1 加起來是 2。否定是每個值各一條「加起來不超過 1」，沒有析取。
@@ -1019,15 +1036,21 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			}
 			case 'matches': {
 				const a = operandOf<EnumSymbol>(predicate.args[0], [...path, 'args', 0], slot)
+				if (slot?.outer)
+					expand(path, widthOf(a.value))
 				return { truth: texts!.matches(a.value, predicate.pattern, path), ok: a.ok }
 			}
 			case 'subset': {
 				const a = operandOf<SetSymbol>(predicate.args[0], [...path, 'args', 0], slot)
 				const b = operandOf<SetSymbol>(predicate.args[1], [...path, 'args', 1], slot)
+				if (slot?.outer)
+					expand(path, widthOf(a.value))
 				return { truth: conjunction([...a.value.members].map(([value, bit]) => lessOrEqual(bit, member(b.value, value)))), ok: allOf(a.ok, b.ok) }
 			}
 			case 'isEmpty': {
 				const a = operandOf<SetSymbol>(predicate.args[0], [...path, 'args', 0], slot)
+				if (slot?.outer)
+					expand(path, widthOf(a.value))
 				// 逐值寫：否定是「某個值在裡面」的析取，每一種情況的放鬆問題通常馬上就看得出矛盾。
 				return { truth: conjunction([...a.value.members.values()].map(bit => lessOrEqual(bit, ZERO))), ok: a.ok }
 			}
@@ -1047,15 +1070,17 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const a = operandOf(predicate.args[0], [...path, 'args', 0], slot)
 				const b = operandOf(predicate.args[1], [...path, 'args', 1], slot)
 				const ok = allOf(a.ok, b.ok)
-				const direct = sameVariable(a.value, b.value)
 				if (slot?.outer && (predicate.op === 'eq' || predicate.op === 'neq')) {
-					const equal = shared(direct ?? same(a.value, b.value), path)
+					const equal = shared(matching(a.value, b.value, path, slot), path)
 					return { truth: predicate.op === 'eq' ? equal : negate(equal), ok }
 				}
+				const direct = sameVariable(a.value, b.value)
 				if (predicate.op === 'eq')
 					return { truth: direct ?? same(a.value, b.value), ok }
 				if (predicate.op === 'neq')
 					return { truth: direct ? negate(direct) : different(a.value, b.value), ok }
+				if (slot?.outer)
+					expand(path, widthOf(a.value) + widthOf(b.value))
 				// text 比的是名次（D497）。
 				const [x, y] = a.value.kind === 'enum' ? [texts!.rank(a.value, path), texts!.rank(b.value as EnumSymbol, path)] : aligned(a.value as NumberSymbol, b.value as NumberSymbol)
 				switch (predicate.op) {

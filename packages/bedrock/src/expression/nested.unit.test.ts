@@ -360,6 +360,25 @@ describe('long lists read three deep', () => {
 		}
 	})
 
+	it('counts the values of an enum or a set that is written out value by value', () => {
+		const values = Array.from({ length: 100 }, (_, index) => `v${index}`)
+		const kinds: ExpressionDefinition['nouns'][string] = { type: { type: 'list', maxItems: 100, fields: { kind: { type: 'enum', values }, n: { type: 'integer', min: '0', max: '9' } } } }
+		const either: ExpressionNode = { op: 'if', condition: atMost(field('n', 'x'), int(3)), then: field('kind', 'x'), else: field('kind', 'y') }
+		const definition = defined({
+			nouns: { a: kinds, b: kinds },
+			predicates: { p: { predicate: each('forall', 'a', 'x', each('forall', 'b', 'y', { op: 'any', args: [eq(either, field('kind', 'y')), { op: 'neq', args: [either, field('kind', 'y')] }] })) } },
+		})
+		// 100 × 100 份，每一份的 `if` 有 100 個值：只數節點時約 12 秒用完 4 GB。
+		const started = performance.now()
+		const result = proveExpression(definition, { kind: 'always', predicate: 'p' })
+		expect(result)
+			.toMatchObject({ status: 'incomplete', reason: 'budget' })
+		expect(result.status === 'incomplete' && result.diagnostics[0]!.message)
+			.toContain('more than 100000 nodes')
+		expect(performance.now() - started)
+			.toBeLessThan(4_000)
+	})
+
 	it('counts a list without a condition without going through its items', () => {
 		const items = Array.from({ length: 1_000 }, () => ({ cap: '1' }))
 		const people = Array.from({ length: 1_000 }, () => ({ n: '1' }))
