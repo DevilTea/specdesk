@@ -5,7 +5,7 @@
 // 求值（包括 `isPresent`）照原本的。被問的定義自己不改，它讀到沒有的值還是求不出。前提（`assume`）照原本的定義，不用複本。
 import type { DeepReadonly } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ListFormula, Reach } from './lists'
+import type { ListFormula, ListPart, Reach } from './lists'
 import type { ExpressionClaim } from './proof'
 import type { ExpressionAbsentSource, ExpressionCollect, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
@@ -188,9 +188,9 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		}
 	}
 	/**
-	 * 清單公式的複本：必填的欄位沒有值時改用任意的值，可以不給的 `record` 裡必填的只在那個 `record` 有給時。必填的 ref 沒有值的那一筆不留下來。
+	 * 清單公式的一份 `collect` 的複本：必填的欄位沒有值時改用任意的值，可以不給的 `record` 裡必填的只在那個 `record` 有給時。必填的 ref 沒有值的那一筆不留下來。
 	 */
-	function listCopy({ type, node: collect, cells }: ListFormula): ExpressionNode {
+	function listCopy(type: ListFormula['type'], { node: collect, cells }: ListPart): ExpressionNode {
 		const value = collect as ExpressionCollect
 		const item = entering(value.list as string, value, undefined)
 		const present = (arg: ExpressionNode): ExpressionPredicate => ({ op: 'isPresent', args: [arg] })
@@ -332,7 +332,8 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 	for (const [name, formula] of Object.entries(definition.formulas ?? {})) {
 		const list = listFormulaOf(definition, name)
 		if (list) {
-			formulas[`${name}${COPY}`] = { type: formula.type, expression: listCopy(list) }
+			const copies = list.parts.map(part => listCopy(list.type, part))
+			formulas[`${name}${COPY}`] = { type: formula.type, expression: copies.length === 1 ? copies[0]! : { op: 'concat', args: copies } }
 			continue
 		}
 		// 不是 `optional` 的公式一定要有值；可以不給的 `record` 裡必填的欄位，外層有給時一定要有值。

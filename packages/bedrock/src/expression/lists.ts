@@ -1,7 +1,7 @@
 // list 的識別欄位和 ref（D467 (2)、(3)，D487）：解析 ref 的型別、沿 ref 讀對方的欄位，以及參照完整性（識別值不重複、ref 指到存在的那一筆）。
 // 求值、證明、抽樣和區間分析共用這裡的判斷，所以「哪一筆」「重不重複」只有一份。
 import type { DeepReadonly, SourcePath } from '../core/types'
-import type { ExpressionCollect, ExpressionDefinition, ExpressionFieldType, ExpressionListType, ExpressionNode, ExpressionScalarType } from './types'
+import type { ExpressionCollect, ExpressionConcat, ExpressionDefinition, ExpressionFieldType, ExpressionListType, ExpressionNode, ExpressionScalarType } from './types'
 
 type Definition = DeepReadonly<ExpressionDefinition>
 
@@ -44,8 +44,8 @@ export function neverTies(type: DeepReadonly<ExpressionListType>, node: DeepRead
 	const { orderBy = [], of } = node
 	return placedLast(type, node) || orderBy.some(({ by }) => isIdentity(type, node, by)) || (of !== undefined && (sameForAll(of) || orderKeyOf(node) !== undefined))
 }
-/** 清單公式不管輸入是什麼都不會並列，或並列的幾筆 `of` 一定相同：和 {@link neverTies} 同一條規則，`of` 的每個欄位各自看。 */
-export function listNeverTies(definition: Definition, { node, source, cells }: ListFormula): boolean {
+/** 清單公式的一份不管輸入是什麼都不會並列，或並列的幾筆 `of` 一定相同：和 {@link neverTies} 同一條規則，`of` 的每個欄位各自看。並列只在同一份裡面比。 */
+export function partNeverTies(definition: Definition, { node, source, cells }: ListPart): boolean {
 	const type = listType(definition, source)!
 	const { orderBy = [] } = node
 	const keys = new Set(orderBy.map(({ by }) => JSON.stringify(by)))
@@ -117,14 +117,20 @@ export function listType(definition: Definition, name: string): ExpressionListTy
 	return found?.type.type === 'list' ? found.type as ExpressionListType : undefined
 }
 
-/** 展開之後的定義裡的一個清單公式：`of` 是每個欄位各寫一個運算式的 `record`。 */
+/** 展開之後的定義裡的一個清單公式：一份以上的 `collect` 依序接起來。只寫一個 `collect` 的是一份，寫 `concat` 的是 `args` 的每一個。 */
 export interface ListFormula {
 	readonly type: DeepReadonly<ExpressionListType>
+	readonly parts: readonly ListPart[]
+}
+/** 清單公式的一份 `collect`：`of` 是每個欄位各寫一個運算式的 `record`。 */
+export interface ListPart {
 	readonly node: DeepReadonly<ExpressionCollect>
 	/** `node` 在定義裡的位置。 */
 	readonly at: SourcePath
 	/** 都要有值，否則整個公式求不出值：讀的清單在 `record` 裡面時，經過的、它自己有沒有給。 */
 	readonly needs: readonly DeepReadonly<ExpressionNode>[]
+	/** `needs` 在定義裡的位置。 */
+	readonly needsAt: SourcePath
 	/** 讀的清單的名稱：list 名詞或另一個清單公式。 */
 	readonly source: string
 	readonly cells: Readonly<Record<string, DeepReadonly<ExpressionNode>>>
@@ -138,35 +144,42 @@ export function listFormulaOf(definition: Definition, name: string): ListFormula
 	const known = listFormulas.get(formula)
 	if (known)
 		return known
-	const { expression } = formula
-	const node = bare(expression) as DeepReadonly<ExpressionCollect>
-	const path: SourcePath = ['formulas', name, 'expression']
-	const found: ListFormula = { type: formula.type, node, ...('op' in expression && expression.op === 'checked' ? { at: [...path, 'arg'], needs: expression.needs ?? [] } : { at: path, needs: [] }), source: node.list as string, cells: (node.of as { record: Readonly<Record<string, DeepReadonly<ExpressionNode>>> }).record }
+	const found: ListFormula = {
+		type: formula.type,
+		parts: collectsOf(formula.expression, ['formulas', name, 'expression'])
+			.map(([expression, path]): ListPart => {
+				const node = bare(expression) as DeepReadonly<ExpressionCollect>
+				const checked = 'op' in expression && expression.op === 'checked'
+				return { node, at: checked ? [...path, 'arg'] : path, needs: checked ? expression.needs ?? [] : [], needsAt: [...path, 'needs'], source: node.list as string, cells: (node.of as { record: Readonly<Record<string, DeepReadonly<ExpressionNode>>> }).record }
+			}),
+	}
 	listFormulas.set(formula, found)
 	return found
 }
-
-/** 一份清單最多幾筆：清單公式不看它宣告的 `maxItems`，看來源和字面值的 `limit`。沒有上限時是 undefined。 */
-export function mostItems(definition: Definition, name: string): number | undefined {
-	const formula = listFormulaOf(definition, name)
-	if (!formula)
-		return itemLimit(listType(definition, name)!)
-	const { limit } = formula.node
-	const bounds = [mostItems(definition, formula.source), limit && 'literal' in limit ? Number((limit.literal as { value: string }).value) : undefined].filter(bound => bound !== undefined)
-	return bounds.length === 0 ? undefined : Math.max(0, Math.min(...bounds))
+/** 清單公式的運算式的每一份和它的位置：`concat` 是 `args` 的每一個，否則就是它自己。 */
+export function collectsOf<T extends DeepReadonly<ExpressionNode>>(expression: T, path: SourcePath): readonly (readonly [T, SourcePath])[] {
+	return isConcat(expression) ? expression.args.map((arg, index) => [arg as T, [...path, 'args', index]] as const) : [[expression, path]]
+}
+/** 清單公式的運算式是 `concat`。 */
+export function isConcat(expression: DeepReadonly<ExpressionNode>): expression is DeepReadonly<ExpressionConcat> {
+	return 'op' in expression && expression.op === 'concat'
 }
 
-/** 清單公式的識別值一定不重複：沒有識別欄位，或直接取自來源的識別欄位。來源是另一個清單公式時，重複的話那個公式自己就求不出值。 */
-export function keepsIdentity(definition: Definition, { type, node, source, cells }: ListFormula): boolean {
+/** 同一份裡面的識別值一定不重複：沒有識別欄位，或直接取自來源的識別欄位。來源是另一個清單公式時，重複的話那個公式自己就求不出值。 */
+export function partKeepsIdentity(definition: Definition, type: ListFormula['type'], { node, source, cells }: ListPart): boolean {
 	const from = listType(definition, source)!
 	return type.identity === undefined || (!from.inside && isIdentity(from, node, bare(cells[type.identity]!)))
+}
+/** 清單公式的識別值一定不重複：沒有識別欄位，或只有一份、而且那一份不重複。接起來的幾份可能有同樣的識別值。 */
+export function keepsIdentity(definition: Definition, { type, parts }: ListFormula): boolean {
+	return type.identity === undefined || (parts.length === 1 && partKeepsIdentity(definition, type, parts[0]!))
 }
 /**
  * 清單公式算出來的識別值可能重複。重複時公式求不出值，但證明的限制不能因此無解，所以把識別值當成不重複之前要問這裡。讀的是名詞的清單時一定不重複（輸入的限制）。
  */
 export function mayRepeatIdentity(definition: Definition, name: string): boolean {
 	const formula = listFormulaOf(definition, name)
-	return formula !== undefined && (!keepsIdentity(definition, formula) || mayRepeatIdentity(definition, formula.source))
+	return formula !== undefined && (!keepsIdentity(definition, formula) || formula.parts.some(({ source }) => mayRepeatIdentity(definition, source)))
 }
 /** 去掉外面的 `checked`（lowering.ts）。 */
 export function bare(node: DeepReadonly<ExpressionNode>): DeepReadonly<ExpressionNode> {
