@@ -14,10 +14,12 @@ import { computeImpact } from '../src/platform/impact/impact'
 import { semanticDiff } from '../src/platform/impact/semantic-diff'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
+import type { StoredExamples } from '../src/platform/semantic/examples'
+import { exampleInputTables } from '../src/platform/semantic/examples-check'
 import { operationDependencies, operationValue } from '../src/platform/semantic/expression-impact'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
-import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject, outcomePremise } from '../src/platform/semantic/operation-conclusions'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
 import { EXAMPLE_ROW_KIND, PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
@@ -459,6 +461,38 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 		expect((await statusOf(CHARGE().map((item): SemanticOperation => (item as { alias?: string }).alias === 'tmp:op' ? { ...item, data: { ...(item as { data: JsonObject }).data, outcomes: [outcome('paid', 'success', { returns: ['receipt'] }), outcome('refused', 'failure', { changes: ['amount'] })] } } as never : item))).verdict).toMatchObject(reasons)
 	})
 
+	it('stays unfinished when a condition reads the output of a table that reads a Lifecycle', async () => {
+		const limited = (inputs: readonly unknown[], cells: readonly Readonly<Record<string, unknown>>[]) => CHARGE([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP },
+			{ op: 'create', kind: 'noun', data: noun('limit', { type: 'integer', min: '0', max: '9' }, { definedBy: { output: 'limits.value' } }) },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '表。', decisionTable: { key: 'limits', inputs, outputs: [{ key: 'value', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'unique', rules: cells.map((when, at) => ({ key: `r${at}`, when, then: { value: String(at) } })) } } },
+			onPay('condition', { outcome: 'refused', predicate: 'enough' }, { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, { noun: 'limit' }] } } } } }),
+		] as unknown as readonly SemanticOperation[])
+		expect((await statusOf(limited(['amount'], [{ amount: { lt: '50' } }, { amount: { gte: '50' } }]))).verdict).toMatchObject({ status: 'counterexample' })
+		expect((await statusOf(limited([{ lifecycleId: 'tmp:lamp' }], [{ lamp: 'off' }, { lamp: 'on' }]))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('has no value before the operation') })
+	})
+
+	it('stays unfinished when it cannot be told whether another outcome is replaced by this one', async () => {
+		// `refused` 的事件不可用時換成 `closed`。那份 Lifecycle 不存在時，不知道哪些呼叫換成 `closed`。
+		const closed = (events: boolean) => CHARGE([onPay('condition', { outcome: 'refused', predicate: 'enough' }, { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, int('3')] } } } } })]).map((item): SemanticOperation => {
+			const alias = (item as { alias?: string }).alias
+			if (alias === 'tmp:op') return { ...item, data: { ...(item as { data: JsonObject }).data, outcomes: [outcome('refused', 'failure', events ? { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'closed' }] } : {}), outcome('closed', 'failure', { returns: ['receipt'] }), outcome('paid', 'success', { returns: ['receipt'] })] } } as never
+			return item
+		})
+		const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP }
+		const premise = async (engine: Engine, key: string, ids: Readonly<Record<string, string>>) => {
+			const index = await indexOf(engine)
+			const operation = indexWorld(index).operation(ids['tmp:op']!)!
+			return outcomePremise(indexWorld(index), operation.id, operation.outcomes.find(item => item.key === key)!.id, indexLifecycleResolver(index))
+		}
+		const { engine, root, ids } = await workspace([lamp, ...closed(true)])
+		expect(await premise(engine, 'closed', ids)).not.toHaveProperty('unread')
+		await rm(join(root, 'semantic', 'lifecycles', `${ids['tmp:lamp']}.json`))
+		clearDerivedIndexCache()
+		expect(await premise(engine, 'closed', ids)).toMatchObject({ status: 'complete', unread: true })
+		expect(await premise(engine, 'paid', ids)).not.toHaveProperty('unread')
+	})
+
 	it('stays unfinished when a param refers to a stored list: which identities exist is stored data', async () => {
 		const holds = { op: 'any', args: [{ op: 'lte', args: [{ noun: 'receipt' }, { noun: 'amount' }] }, { op: 'subset', args: [{ noun: 'chosen' }, { noun: 'other' }] }] }
 		const of = (type: unknown) => [
@@ -695,6 +729,47 @@ describe('handoff, Impact and focused validation (acceptance 7)', () => {
 		expect(pick(await validate(engine)).map(item => [item.kind, item.code])).toEqual([['unfinished', 'example.not_evaluable']])
 	})
 
+	/** 燈由 `go` 打開：金額小於 5 是 `low`，其他是 `done`；`lowEvents` 是 `low` 的事件。 */
+	const lighting = (rule: Readonly<Record<string, unknown>>, scenarioData: Readonly<Record<string, unknown>>, low: Readonly<Record<string, unknown>>, done: Readonly<Record<string, unknown>>) => workspace([
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP },
+		{ op: 'create', kind: 'noun', data: noun('amount', { type: 'integer', min: '0', max: '9' }) },
+		{ op: 'create', kind: 'noun', data: noun('total', { type: 'integer', min: '0', max: '9' }) },
+		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'go', title: '做', outcomes: [outcome('low', 'failure', low), outcome('taken', 'failure', { changes: ['total'] }), outcome('done', 'success', done)] } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '金額。', anchors: [{ operationId: 'go', kind: 'condition', outcome: 'low', predicate: 'enough' }], expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, int('5')] } } } } } },
+		...(Object.keys(rule).length > 0 ? [1, 2].map(at => ({ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: `效果${at}。`, anchors: [{ operationId: 'go', kind: 'effect', outcome: 'taken' }], expression: { effects: [{ outcome: 'taken', set: { total: int(String(at)) } }] } } })) : []),
+		{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '做', when: ['做'], then: ['看結果'], demonstrates: ['tmp:r'], ...scenarioData } },
+	] as unknown as readonly SemanticOperation[])
+	const turnOn = { lifecycleId: 'tmp:lamp', event: 'turnOn' }
+
+	it.each([[5], [{}], [[null]], ['bad whenUnavailable']] as const)('does not say an event of the eventPath cannot happen when the events of an outcome were edited by hand to %j', async (value) => {
+		const { engine, root, ids } = await lighting({}, { eventPath: { lifecycleId: 'tmp:lamp', events: ['turnOn'] }, examples: { inputs: ['amount'], expects: [], rows: [{ title: '一', source: 'requirement', values: { amount: '2' }, expect: {} }, { title: '二', source: 'requirement', values: { amount: '7' }, expect: {} }] } }, { events: [turnOn] }, { events: [turnOn] })
+		const lifecycleFindings = async () => (await validate(engine)).filter(item => item.code === 'lifecycle.guard_check_incomplete')
+		expect(pick(await validate(engine), ['example.'])).toEqual([])
+		expect(await lifecycleFindings()).toEqual([])
+		const world = indexWorld(await indexOf(engine))
+		const event = world.operation(ids['tmp:op']!)!.outcomes[0]!.events![0]!
+		await byHand(root, ids['tmp:op']!, { events: value === 'bad whenUnavailable' ? [{ ...event, whenUnavailable: 5 }] : value })
+		const found = await validate(engine)
+		// 只有落在讀得懂的區域外的那一列不知道；A 級照報。
+		expect(pick(found, ['example.']).map(item => [item.kind, item.code, item.path])).toEqual([['unfinished', 'example.not_evaluable', '/examples/rows/0']])
+		expect(found.filter(item => item.level === 'error').map(item => item.path.startsWith('/outcomes/0/events'))).toEqual([true])
+		// Lifecycle 的 guard 檢查用同一份推出的 guard。
+		expect(await lifecycleFindings()).toHaveLength(1)
+	})
+
+	it.each([['events', 5], ['creates', 5]] as const)('does not say which outcome a row gives, or compare effects, when %s of an outcome it may give cannot be read', async (field, value) => {
+		const { engine, root, ids } = await lighting({ effects: true }, { when: ['做 {{ref:go}}'], then: ['結果是 {{value:outcome}}'], examples: { inputs: ['amount', { lifecycleId: 'tmp:lamp' }], expects: [{ outcome: true }], rows: [{ title: '一', source: 'requirement', values: { amount: '2', lamp: 'on' }, expect: { outcome: 'taken' } }, { title: '二', source: 'requirement', values: { amount: '7', lamp: 'on' }, expect: { outcome: 'done' } }] } }, { events: [{ ...turnOn, whenUnavailable: 'taken' }] }, {})
+		expect(pick(await validate(engine), ['example.', 'effect.conflict']).map(item => item.code)).toEqual(['effect.conflict'])
+		await byHand(root, ids['tmp:op']!, { [field]: value })
+		expect(pick(await validate(engine), ['example.', 'effect.conflict']).map(item => [item.kind, item.code, item.path])).toEqual([['unfinished', 'example.not_evaluable', expect.stringContaining('/examples/rows/0/')]])
+		// 內容不合法的操作 validate 不比；直接比也不下結論。
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		const subject = effectConflictSubjects(world, ids['tmp:op']!).find(item => item.effects.length === 2)!
+		expect((await checkEffectConflict(world, subject, indexLifecycleResolver(index))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('cannot be read') })
+	})
+
 	it('reports a returned noun that is also changed when the file was edited by hand', async () => {
 		const { engine, root, ids } = await workspace(CHECK)
 		const file = join(root, 'semantic', 'operations', `${ids['tmp:op']}.json`)
@@ -835,6 +910,35 @@ describe('a decision table shared by two operations (acceptance 4)', () => {
 		expect(await reads(engine)).toEqual([])
 		const index = await indexOf(engine)
 		expect((await checkOperationInvariant(indexWorld(index), invariantSubject(indexWorld(index), ids['tmp:inv']!, 0)!, indexLifecycleResolver(index))).verdict).toEqual({ status: 'proved' })
+	})
+
+	it.each([
+		['the result column', true, false], ['no result column', false, false],
+		['the result column, and a failure', true, true], ['no result column, and a failure', false, true],
+	] as const)('still reports a row in an infeasible combination: %s', async (_, expects, fails) => {
+		const found = async (reads: boolean) => {
+			const { engine, root, ids } = await workspace([
+				...['p', 'r'].map(key => ({ op: 'create', kind: 'noun', data: noun(key, { type: 'integer', min: '0', max: '9' }) })),
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+				{ op: 'create', kind: 'operation', data: { key: 'go', title: 'A', outcomes: [outcome('ok', 'success', { returns: ['r'] }), outcome('no', 'failure')] } },
+				{ op: 'create', kind: 'operation', data: { key: 'other', title: 'B', outcomes: [outcome('done', 'success'), outcome('bad', 'failure')] } },
+				{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '回傳。', anchors: [{ operationId: 'go', kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set: { r: int('1') } }] } } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:t', data: { parent: 'tmp:f', statement: '表。', anchors: [{ operationId: 'go', kind: 'condition' }, { operationId: 'other', kind: 'condition' }], decisionTable: { key: 'decides', inputs: [{ operation: true }, 'p', ...(reads ? ['r'] : [])], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', infeasible: [{ when: { operation: 'go', p: { lt: '2' } }, why: '不會發生。' }], rules: [
+					{ key: 'a1', when: { operation: 'go', p: { gte: '5' } }, then: { result: 'ok' } },
+					...(fails ? [{ key: 'a2', when: { operation: 'go', p: { gte: '2', lt: '5' } }, then: { result: 'no' } }] : []),
+					...(reads ? [{ key: 'b1', when: { operation: 'other', r: { gte: '5' } }, then: { result: 'done' } }, { key: 'b2', when: { operation: 'other', r: { lt: '5' } }, then: { result: 'bad' } }] : [{ key: 'b1', when: { operation: 'other' }, then: { result: 'done' } }]),
+				] } } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'A', when: ['做 {{ref:go}}'], then: ['看結果'], demonstrates: ['tmp:t'], examples: { inputs: ['p'], expects: expects ? [{ outcome: true }] : [], rows: [{ title: '一', source: 'requirement', values: { p: '1' }, expect: expects ? { outcome: 'ok' } : {} }] } } },
+			] as unknown as readonly SemanticOperation[])
+			// Impact 用同一份：這一列依賴這張表。
+			const world = indexWorld(await indexOf(engine))
+			const scenarioData = JSON.parse(await readFile(join(root, 'semantic', 'scenarios', `${ids['tmp:s']}.json`), 'utf8')) as { examples: StoredExamples }
+			expect(exampleInputTables(scenarioData.examples, world, undefined, world.operations().find(item => item.data.key === 'go')!.id).map(table => table.key)).toEqual(['decides'])
+			return pick(await validate(engine), ['example.', 'anchor.operation_reads']).map(item => [item.kind, item.code])
+		}
+		const with_ = await found(true)
+		expect(with_).toContainEqual(['knownContradiction', 'example.infeasible'])
+		expect(with_).toEqual(await found(false))
 	})
 
 	it('still blocks when a row of this operation looks at it, or an infeasible combination may apply to it', async () => {

@@ -22,7 +22,7 @@ import { holdsInnerList, mayLack, onlyIfOf, refReferences, requiredType, type St
 import { everyItem, listMap, mapSet } from './list-map'
 import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 import { targetNounsRead } from './examples-check'
-import { outcomeRepaired, outcomeReturns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
+import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
 import { operationReturnedNouns, returnedReadByConditions, returnedReadByEffect } from './operation-returns'
@@ -138,6 +138,9 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 	const keyOf = (id: string) => operation.outcomes.find(outcome => outcome.id === id)?.key ?? id
 	const returned = returnedReadByConditions(world, operationId)
 	if (returned.length > 0) return { status: 'incomplete', reason: `a condition or permission of the operation reads ${returned.map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the operation returns and which has no value before it (validate reports it)` }
+	// `events` 讀不懂（手改 Git，A 級已經報了）：哪些輸入會換成這個結果不知道。
+	const broken = operation.outcomes.find(outcomeEventsRepaired)
+	if (broken) return { status: 'incomplete', reason: `the events of the outcome ${broken.key} cannot be read (validate reports it)` }
 	const composition = await compositionOf(world, operationId, lifecycles)
 	const certain: unknown[] = []
 	const possible: unknown[] = []

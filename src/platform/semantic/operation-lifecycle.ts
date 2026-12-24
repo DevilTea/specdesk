@@ -10,7 +10,7 @@ import { snapshotStateKeys } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
-import type { StoredOutcome, StoredOutcomeEvent } from './operation'
+import { outcomeEventsRepaired, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { operationOutcomeRegions } from './operation-composition'
 import type { StoredBox, StoredRegion } from './decision-table-compile'
 import type { StoredCell, StoredInput, ValueType } from './decision-table'
@@ -390,7 +390,7 @@ export type DerivedVariable = Readonly<{ key: string; display: string; type: Val
  * 一份 Lifecycle 的事件由操作推出的 guard（D463 (4)、D493 (4)）：`regions` 是事件（元素 ID）→ 事件可能發生的區域，以變數的 key 寫；讀這份 Lifecycle 自己狀態的欄
  * 是 `self\u0000<member>`（在每個快照讀那時的狀態，`selfMembers` 給 member）。點不在區域裡時事件不會發生。
  */
-export type DerivedGuards = Readonly<{ status: 'complete'; regions: ReadonlyMap<string, StoredRegion>; variables: ReadonlyMap<string, DerivedVariable>; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; nouns: ReadonlyMap<string, ReadonlySet<string>> }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type DerivedGuards = Readonly<{ status: 'complete'; regions: ReadonlyMap<string, StoredRegion>; variables: ReadonlyMap<string, DerivedVariable>; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; nouns: ReadonlyMap<string, ReadonlySet<string>>; unreadable?: string }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 /** 讀這份 Lifecycle 自己狀態的欄在推出的區域裡的 key。 */
 export const selfStateKey = (member: readonly string[] | undefined) => `self\u0000${(member ?? []).join('.')}`
@@ -402,7 +402,8 @@ export const guardVariableKey = (kind: string, target: string, member?: readonly
  * 推出的 guard（D463 (4)，D493 之後的推得，11 §7.4）：觸發事件 E 的每個（操作、結果 X）貢獻 X 被合成選到的區域，再併上 `whenUnavailable` 指到 X 的結果 Y 的區域
  * （Y 的事件不可用時換成 X；不可用的條件投影掉，遞移）。操作的參數（`params`，每次呼叫各自取值，D463 (1)）投影掉：參數的名詞欄，和讀到參數的公式、Predicate、
  * 決策表輸出、由定義算出的名詞的欄（讀什麼不知道時也投影掉，只會放寬）。只有文字的錨點的欄留下，是 guard 抽象裡一個固定的 boolean 變數（D493 之後的推得）。
- * 一個觸發的操作的合成算不出時整份是 `incomplete`。`nouns` 是每個事件的區域讀到的名詞（遞移），guard 讀的值被操作改掉的提醒用。
+ * 一個觸發的操作的合成算不出時整份是 `incomplete`。`unreadable` 是有操作的 `events` 或 `creates` 形狀不對（手改 Git，A 級已經報了）：它可能也觸發這些事件，區域可能少算，
+ * 點不在區域裡不能說事件不會發生。`nouns` 是每個事件的區域讀到的名詞（遞移），guard 讀的值被操作改掉的提醒用。
  */
 const derivedCache = new WeakMap<ExpressionWorld, Map<string, Promise<DerivedGuards>>>()
 
@@ -469,5 +470,6 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 		regions.set(event, region)
 		nouns.set(event, read)
 	}
-	return { status: 'complete', regions, variables, selfMembers, nouns }
+	const broken = world.operations().flatMap(operation => operation.deleted ? [] : operation.outcomes.filter(outcomeEventsRepaired).map(outcome => `${outcome.key} of the operation ${world.keyOf(operation.id) ?? operation.id}`))
+	return { status: 'complete', regions, variables, selfMembers, nouns, ...(broken.length > 0 ? { unreadable: `the events of the outcome ${broken.join(', ')} cannot be read (validate reports it), so which outcomes trigger an event is not known` } : {}) }
 }

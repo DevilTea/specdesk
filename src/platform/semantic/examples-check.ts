@@ -21,10 +21,10 @@ import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, mayLack
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { columnsLookedAt, decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
-import { outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcomeEvent } from './operation'
+import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
-import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 
 /**
  * 例子表的 validate 和一致性檢查（W-03f；11 §2「例子表」、§7.4「各診斷的歸屬」〔共識：D276、D312、D314、D327、D371〕〔推得：D276、D312、D314〕，
@@ -1240,6 +1240,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** 合成出的結果照事件可不可用換掉（D493 (2)）。 */
 		const resolveEvents = (composed: OutcomeResult): OutcomeResult => {
 			if (composed.id === undefined || !tested) return composed
+			// 可能經過的結果的 `events`、`creates` 讀不懂（手改 Git，A 級已經報了）：會不會換掉、換成什麼都不知道。
+			const reachable = replacementsFrom(tested, [composed.id])
+			const broken = outcomes.find(item => reachable.has(item.id) && outcomeEventsRepaired(item))
+			if (broken) return { reason: `the events of the outcome ${broken.key} cannot be read (validate reports it)`, parts: composed.parts }
 			// 同一份 Lifecycle 的事件從操作之前的快照依序判斷，不同的 Lifecycle 各自判斷；候選的快照各自換，全部一致才算得出（D494）。
 			const resolved = resolveFromCandidates(tested, composed.id, beforeRows, triggeredName)
 			if ('id' in resolved) return resolved.replaced.length === 0 ? composed : { ...composed, id: resolved.id, replaced: resolved.replaced }
@@ -1825,6 +1829,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				derivedMissing.set(step.index, entry)
 				continue
 			}
+			// 有操作的 `events` 讀不懂（手改 Git）：可能是它觸發的，不能說不會發生。
+			if (pathDerived.unreadable !== undefined) {
+				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${pathDerived.unreadable} (11 §7.4, D463).`, extra)
+				continue
+			}
 			report('knownContradiction', 'example.mismatch', rowAt, `${where}, but with this row's values and the state there the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select no outcome that triggers ${eventName} (the operations' params and text-only anchors are left open) (11 §7.4, D463, D493).`, extra)
 		}
 
@@ -2272,7 +2281,7 @@ function tableInputs(table: WorldDecisionTable): readonly TableInput[] {
 /**
  * 一個例子表的列給齊了全部輸入的決策表（D380）：每個輸入欄都有值——名詞欄是例子表的輸入名詞；公式、Predicate 欄的閉包只讀這些名詞；Lifecycle 欄是 `eventPath`
  * 那份 Lifecycle（值來自路徑的快照），或同一個 member 的狀態欄（D354）。每一列都給每個輸入欄（11 §2），所以是 Scenario 層級的集合。一致性檢查和 Impact
- * （例子列的依賴，21 §5〔推得：D330、D357、D380〕）用同一份。由定義算出的名詞和決策表的輸出（D468）算出來的值也算給了：它們依賴的都給齊時算（輸出是上游的表
+ * （例子列的依賴，21 §5〔推得：D330、D357、D380〕）用同一份。受測的操作回傳的名詞操作前沒有值：只有別的操作的列看的那種欄（{@link returnedColumnsOfOthers}）不必給。由定義算出的名詞和決策表的輸出（D468）算出來的值也算給了：它們依賴的都給齊時算（輸出是上游的表
  * 給齊了輸入），讀它們的表也是候選。和公式欄的規則一樣（閉包不讀名詞的不算），表至少要有一個欄（直接或沿定義、上游的表）讀到這一列給的值（輸入名詞或
  * Lifecycle 的狀態）：只讀常數算出的名詞、輸出的表，一個值都沒拿到，不算這一列給齊了輸入。操作欄（D489 (2)）的值是受測的操作（`operation`，D464 (1)）：
  * 是這張表決定的操作時算給了，而且算這一列給的值。
@@ -2297,13 +2306,15 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 	const graph = definitionGraph(world)
 	/** 正在看的表（依賴繞回自己時不算給了：循環是 B 級，D468）。 */
 	const visiting = new Set<string>()
+	const returned = returnedNouns(operation === undefined ? [] : world.operation(operation)?.outcomes ?? [])
 	const tableGiven = new Map<string, boolean>()
 	const allGiven = (table: WorldDecisionTable): boolean => {
 		const known = tableGiven.get(table.id)
 		if (known !== undefined) return known
 		if (visiting.has(table.id)) return false
 		visiting.add(table.id)
-		const result = tableInputs(table).every(column => given(column, table))
+		const unaffecting = operation === undefined ? undefined : returnedColumnsOfOthers(world, table, operation, returned)
+		const result = tableInputs(table).every(column => unaffecting?.has(column.id) || given(column, table))
 		visiting.delete(table.id)
 		tableGiven.set(table.id, result)
 		return result

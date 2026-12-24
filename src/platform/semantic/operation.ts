@@ -219,11 +219,14 @@ function outcomeEvents(issues: Diagnostic[], value: unknown, path: string, failu
 	}
 }
 
-/** {@link operationOutcomes} 修過形狀的結果。 */
-const repairedOutcomes = new WeakSet<StoredOutcome>()
+/** {@link operationOutcomes} 修過形狀的結果和修過的欄位。 */
+const repairedOutcomes = new WeakMap<StoredOutcome, ReadonlySet<string>>()
 
 /** 這個結果的內容是不是形狀不對、讀出時修過（手改 Git；寫入檢查另外報 A 級）：修過的清單少了東西，不能拿來證明。 */
 export const outcomeRepaired = (outcome: StoredOutcome): boolean => repairedOutcomes.has(outcome)
+
+/** 這個結果的 `events` 或 `creates` 是不是修過（{@link outcomeRepaired}）：觸發哪些事件、事件不可用時換成什麼、建立哪份 Lifecycle 都不知道。 */
+export const outcomeEventsRepaired = (outcome: StoredOutcome): boolean => ['events', 'creates'].some(field => repairedOutcomes.get(outcome)?.has(field))
 
 /**
  * 一份操作內容裡的結果（不合法的略過）。`changes`、`returns`、`events`、`creates` 的形狀不對時（手改 Git，寫入檢查已經報 A 級）在這裡修好，用它們的地方都不必再防：不是清單的當沒有寫，
@@ -235,13 +238,19 @@ export function operationOutcomes(data: unknown): readonly StoredOutcome[] {
 }
 
 const isNounId = (item: unknown): boolean => typeof item === 'string'
-const isOutcomeEvent = (item: unknown): boolean => isRecord(item) && typeof item.lifecycleId === 'string' && typeof item.event === 'string'
+const isOutcomeEvent = (item: unknown): boolean => isRecord(item) && typeof item.lifecycleId === 'string' && typeof item.event === 'string' && (item.whenUnavailable === undefined || typeof item.whenUnavailable === 'string')
 
 function wellShaped(outcome: StoredOutcome): StoredOutcome {
 	const raw = outcome as Readonly<Record<string, unknown>>
 	const listed = (value: unknown, entry: (item: unknown) => boolean) => Array.isArray(value) && value.every(entry)
 	const given = (key: string) => raw[key] !== undefined
-	if (listed(raw.changes, isNounId) && (!given('returns') || listed(raw.returns, isNounId)) && (!given('events') || listed(raw.events, isOutcomeEvent)) && (!given('creates') || typeof raw.creates === 'string')) return outcome
+	const bad = new Set([
+		...(listed(raw.changes, isNounId) ? [] : ['changes']),
+		...(!given('returns') || listed(raw.returns, isNounId) ? [] : ['returns']),
+		...(!given('events') || listed(raw.events, isOutcomeEvent) ? [] : ['events']),
+		...(!given('creates') || typeof raw.creates === 'string' ? [] : ['creates']),
+	])
+	if (bad.size === 0) return outcome
 	const { changes, returns, events, creates, ...rest } = raw
 	const kept = (value: unknown, entry: (item: unknown) => boolean) => Array.isArray(value) ? value.filter(entry) : undefined
 	const [keptReturns, keptEvents] = [kept(returns, isNounId), kept(events, isOutcomeEvent)]
@@ -252,7 +261,7 @@ function wellShaped(outcome: StoredOutcome): StoredOutcome {
 		...(keptEvents ? { events: keptEvents } : {}),
 		...(typeof creates === 'string' ? { creates } : {}),
 	} as unknown as StoredOutcome
-	repairedOutcomes.add(repaired)
+	repairedOutcomes.set(repaired, bad)
 	return repaired
 }
 

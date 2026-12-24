@@ -157,6 +157,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	let guardsLabel = labelOf(constrained.length > 0)
 	const incomplete = (message: string): GuardAbstraction => unchanged([...advisory, { code: 'lifecycle.guard_check_incomplete', path: root, message: model.compiled.message(`${message}; the analysis without guards stands (11 §7.4, D405).`), level: 'advisory', kind: 'checkIncomplete' }])
 	if (derived?.status === 'incomplete') return incomplete(`The guard check under ${guardsLabel} did not run: they cannot be computed from the operations (${derived.reason}) (D463)`)
+	if (derived?.unreadable !== undefined) return incomplete(`The guard check under ${guardsLabel} did not run: ${derived.unreadable} (D463)`)
 
 	// guard 所在的表：分析不了時整個抽象不做。
 	const tables = new Map<string, GuardTable>()
