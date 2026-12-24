@@ -210,17 +210,154 @@ interface Row {
 	readonly max?: bigint
 }
 
-/** 還沒拆的「或」；`origin` 是刪掉選項之前的那一個。 */
-type Or = LinearFormula & { readonly kind: 'or', readonly origin?: LinearFormula }
+/** 還沒拆的「或」；`origin` 是刪掉選項之前的那一個，`id` 是它的編號（{@link Watch}）。 */
+type Or = LinearFormula & { readonly kind: 'or', readonly origin: LinearFormula, readonly id: number }
 /** 搜尋的一個節點：變數的界、多變數的限制、還沒處理的式子（全部要成立）和還沒拆的 or。 */
 interface Node {
 	readonly lower: (bigint | undefined)[]
 	readonly upper: (bigint | undefined)[]
-	readonly rows: Map<string, Row>
+	/** 多變數的限制，用線性組合的編號查（{@link Watch}）；`active` 是有限制的那幾個，照加進來的順序。 */
+	readonly rows: (Row | undefined)[]
+	readonly active: number[]
 	readonly pending: LinearFormula[]
 	readonly ors: Or[]
-	/** 上次檢查之後界或限制有變的變數，和還沒檢查過的 or：只看和它們有關的，不必每次從頭看。沒有時每次都全部看。少看只會少刪選項，不會刪錯。 */
-	readonly changes?: { touched: Set<number>, readonly fresh: Set<Or> }
+	/** 界改了、還沒照它收緊的變數。 */
+	readonly touched: number[]
+}
+
+/**
+ * 哪些限制和 or 要再看一次：變數的界或線性組合的限制一變，用到它的才標記，收緊時只看標記的。少標只會少收緊（結論變弱），不會說錯。一次搜尋的節點共用一份編號；標記只在處理一個節點時
+ * 有意義，開始時清掉。
+ */
+class Watch {
+	/** 線性組合的 `key` → 它的編號；當過限制的才編，節點的 `rows` 才不會很長。`atoms` 是同一個式子不必再用 `key` 查。 */
+	private readonly combinations = new Map<string, { id: number | undefined }>()
+	private readonly atoms = new Map<NormalAtom, { id: number | undefined }>()
+	private numbered = 0
+	private readonly items = new Map<LinearFormula, Or>()
+	/** 變數 → 用到它的限制、or 的編號。 */
+	private readonly rowsOf: number[][] = []
+	private readonly orsOf: number[][] = []
+	private readonly rowDue: boolean[] = []
+	private readonly orDue: boolean[] = []
+	/** or 的編號 → 在目前節點的 `ors` 的哪裡；不在或處理掉了是 -1。 */
+	readonly at: number[] = []
+	/** 標記的編號。 */
+	private rows: number[] = []
+	private ors: number[] = []
+
+	private combinationOf(atom: NormalAtom): { id: number | undefined } {
+		let found = this.atoms.get(atom)
+		if (!found) {
+			found = this.combinations.get(atom.key) ?? { id: undefined }
+			this.combinations.set(atom.key, found)
+			this.atoms.set(atom, found)
+		}
+		return found
+	}
+
+	/** 線性組合的編號；沒有當過限制時沒有。 */
+	rowOf(atom: NormalAtom): number | undefined {
+		return this.combinationOf(atom).id
+	}
+
+	/** 線性組合要當限制：還沒有編號時編一個。 */
+	place(atom: NormalAtom): number {
+		const found = this.combinationOf(atom)
+		if (found.id === undefined) {
+			found.id = this.numbered++
+			for (const [variable] of atom.entries)
+				(this.rowsOf[variable] ??= []).push(found.id)
+		}
+		return found.id
+	}
+
+	/** 還沒拆的 or 的編號；同一個式子同一個。 */
+	itemOf(formula: LinearFormula & { readonly kind: 'or' }): Or {
+		let item = this.items.get(formula)
+		if (!item) {
+			item = { ...formula, origin: formula, id: this.items.size }
+			this.items.set(formula, item)
+			this.at.push(-1)
+			for (const variable of variablesOf(formula))
+				(this.orsOf[variable] ??= []).push(item.id)
+		}
+		return item
+	}
+
+	private markRow(id: number): void {
+		if (!this.rowDue[id]) {
+			this.rowDue[id] = true
+			this.rows.push(id)
+		}
+	}
+
+	private markOrs(variable: number): void {
+		for (const id of this.orsOf[variable] ?? []) {
+			if (!this.orDue[id]) {
+				this.orDue[id] = true
+				this.ors.push(id)
+			}
+		}
+	}
+
+	/** 變數的界改了。 */
+	touch(variable: number): void {
+		this.rowsOf[variable]?.forEach(id => this.markRow(id))
+		this.markOrs(variable)
+	}
+
+	/** 線性組合的限制改了：看它自己，和用到它的變數的 or（裡面可能有同一個線性組合）。 */
+	restrict(id: number, { entries }: NormalAtom): void {
+		this.markRow(id)
+		for (const [variable] of entries)
+			this.markOrs(variable)
+	}
+
+	/** 放進節點的 or 至少看一次；同一個式子已經在裡面時留一個就夠。 */
+	add(item: Or, ors: Or[]): void {
+		if (this.at[item.id]! >= 0)
+			return
+		this.at[item.id] = ors.push(item) - 1
+		if (!this.orDue[item.id]) {
+			this.orDue[item.id] = true
+			this.ors.push(item.id)
+		}
+	}
+
+	/** 取出標記的限制，標記清掉。 */
+	takeRows(): readonly number[] {
+		const { rows } = this
+		this.rows = []
+		for (const id of rows)
+			this.rowDue[id] = false
+		return rows
+	}
+
+	/** 取出標記的 or，照在節點裡的順序，標記清掉。 */
+	takeOrs(): readonly number[] {
+		const { ors } = this
+		this.ors = []
+		for (const id of ors)
+			this.orDue[id] = false
+		return ors.sort((a, b) => this.at[a]! - this.at[b]!)
+	}
+
+	/** 還有沒有標記的。 */
+	get due(): boolean {
+		return this.rows.length + this.ors.length > 0
+	}
+
+	/** 換成看這個節點。 */
+	enter(node: Node): void {
+		this.takeRows()
+		this.takeOrs()
+		this.at.fill(-1)
+		for (const [index, item] of node.ors.entries())
+			this.at[item.id] = index
+		for (const variable of node.touched.splice(0))
+			this.touch(variable)
+	}
 }
 
 const mentioned = new WeakMap<LinearFormula, ReadonlySet<number>>()
@@ -232,14 +369,6 @@ function variablesOf(formula: LinearFormula): ReadonlySet<number> {
 		mentioned.set(formula, known)
 	}
 	return known
-}
-
-function meets(changed: ReadonlySet<number>, variables: { readonly has: (variable: number) => boolean }): boolean {
-	for (const variable of changed) {
-		if (variables.has(variable))
-			return true
-	}
-	return false
 }
 
 class BudgetExceeded extends Error {}
@@ -287,31 +416,38 @@ function normalize(formula: LinearFormula & { kind: 'le' | 'eq' }): NormalAtom |
 }
 
 /** 把一個 `≤ 0` 或 `= 0` 放進節點；和已有的限制矛盾時回傳 false。 */
-function assert(node: Node, formula: LinearFormula & { kind: 'le' | 'eq' }): boolean {
+function assert(node: Node, formula: LinearFormula & { kind: 'le' | 'eq' }, watch: Watch): boolean {
 	const normal = normalize(formula)
 	if (normal === false)
 		return false
-	const { key, entries, coefficients, min, max } = normal
+	const { entries, coefficients, min, max } = normal
 	if (entries.length === 1) {
 		const variable = entries[0]![0]
-		node.changes?.touched.add(variable)
+		const [before, after] = [node.lower[variable], node.upper[variable]]
 		if (min !== undefined)
-			node.lower[variable] = larger(node.lower[variable], min)
+			node.lower[variable] = larger(before, min)
 		if (max !== undefined)
-			node.upper[variable] = smaller(node.upper[variable], max)
-		return node.lower[variable] === undefined || node.upper[variable] === undefined || node.lower[variable] <= node.upper[variable]
+			node.upper[variable] = smaller(after, max)
+		const [lower, upper] = [node.lower[variable], node.upper[variable]]
+		if (lower !== before || upper !== after)
+			watch.touch(variable)
+		return lower === undefined || upper === undefined || lower <= upper
 	}
-	if (node.changes)
-		entries.forEach(([variable]) => node.changes!.touched.add(variable))
-	const known = node.rows.get(key)
+	const id = watch.place(normal)
+	const known = node.rows[id]
 	const low = min === undefined ? known?.min : larger(known?.min, min)
 	const high = max === undefined ? known?.max : smaller(known?.max, max)
-	node.rows.set(key, { coefficients, ...(low === undefined ? {} : { min: low }), ...(high === undefined ? {} : { max: high }) })
+	if (!known)
+		node.active.push(id)
+	else if (low === known.min && high === known.max)
+		return true
+	node.rows[id] = { coefficients, ...(low === undefined ? {} : { min: low }), ...(high === undefined ? {} : { max: high }) }
+	watch.restrict(id, normal)
 	return low === undefined || high === undefined || low <= high
 }
 
 /** 把還沒處理的式子全部放進節點：and 攤開，`≤ 0`、`= 0` 變成界或限制，or 留著之後拆。矛盾時回傳 false。 */
-function drain(node: Node): boolean {
+function drain(node: Node, watch: Watch): boolean {
 	while (node.pending.length > 0) {
 		const formula = node.pending.pop()!
 		if (formula.kind === 'and') {
@@ -326,15 +462,14 @@ function drain(node: Node): boolean {
 				node.pending.push(formula.args[0]!)
 			}
 			else {
-				node.ors.push(formula as Or)
-				node.changes?.fresh.add(formula as Or)
+				watch.add(watch.itemOf(formula), node.ors)
 			}
 		}
 		else if (formula.linear.terms.size === 0) {
 			if (formula.kind === 'le' ? formula.linear.constant > 0n : formula.linear.constant !== 0n)
 				return false
 		}
-		else if (!assert(node, formula)) {
+		else if (!assert(node, formula, watch)) {
 			return false
 		}
 	}
@@ -359,7 +494,7 @@ function reach(entries: Iterable<readonly [number, bigint]>, node: Node): { min:
 }
 
 /** 照節點現在的界和限制，式子一定成立（true）、一定不成立（false），還是看不出來（undefined）。只看得出來時才下結論，不會說錯。 */
-function decide(root: LinearFormula, node: Node, spend: (work: number) => void): boolean | undefined {
+function decide(root: LinearFormula, node: Node, watch: Watch, spend: (work: number) => void): boolean | undefined {
 	// 深度可能很大，用明確的堆疊。每一層記到目前為止的結果：and 從 true 開始，遇到 false 就停；or 相反。
 	const stack: { formula: LinearFormula & { kind: 'and' | 'or' }, next: number, open: boolean }[] = []
 	let result: boolean | undefined
@@ -371,7 +506,7 @@ function decide(root: LinearFormula, node: Node, spend: (work: number) => void):
 				result = formula.kind === 'and'
 			}
 			else {
-				result = decideAtom(formula, node, spend)
+				result = decideAtom(formula, node, watch, spend)
 			}
 			formula = undefined
 		}
@@ -391,22 +526,32 @@ function decide(root: LinearFormula, node: Node, spend: (work: number) => void):
 	}
 }
 
-function decideAtom(formula: LinearFormula & { kind: 'le' | 'eq' }, node: Node, spend: (work: number) => void): boolean | undefined {
+function decideAtom(formula: LinearFormula & { kind: 'le' | 'eq' }, node: Node, watch: Watch, spend: (work: number) => void): boolean | undefined {
 	if (formula.linear.terms.size === 0)
 		return formula.kind === 'le' ? formula.linear.constant <= 0n : formula.linear.constant === 0n
 	const normal = normalize(formula)
 	if (normal === false)
 		return false
 	spend(normal.entries.length)
-	const range = reach(normal.entries, node)
-	// 同一個線性組合已經有限制時，限制也是它的界。
-	const row = node.rows.get(normal.key)
-	let low = range.openMin > 0 ? undefined : range.min
-	let high = range.openMax > 0 ? undefined : range.max
-	if (row?.min !== undefined)
-		low = larger(low, row.min)
-	if (row?.max !== undefined)
-		high = smaller(high, row.max)
+	let low: bigint | undefined
+	let high: bigint | undefined
+	const [variable, coefficient] = normal.entries[0]!
+	if (normal.entries.length === 1 && coefficient === 1n) {
+		low = node.lower[variable]
+		high = node.upper[variable]
+	}
+	else {
+		const range = reach(normal.entries, node)
+		low = range.openMin > 0 ? undefined : range.min
+		high = range.openMax > 0 ? undefined : range.max
+		// 同一個線性組合已經有限制時，限制也是它的界。
+		const id = watch.rowOf(normal)
+		const row = id === undefined ? undefined : node.rows[id]
+		if (row?.min !== undefined)
+			low = larger(low, row.min)
+		if (row?.max !== undefined)
+			high = smaller(high, row.max)
+	}
 	if ((normal.max !== undefined && low !== undefined && low > normal.max) || (normal.min !== undefined && high !== undefined && high < normal.min))
 		return false
 	return (normal.max === undefined || (high !== undefined && high <= normal.max)) && (normal.min === undefined || (low !== undefined && low >= normal.min)) ? true : undefined
@@ -430,12 +575,11 @@ function likelihood(formula: LinearFormula): number {
 /** 收緊最多幾輪：界很寬時（x < y、y < x）每一輪只動 1，不能等它停；停下來不影響對錯，剩下的交給放鬆問題。 */
 const PROPAGATION_ROUNDS = 16
 
-/** 用一列限制收緊其他變數的界；矛盾時回傳 undefined，否則回傳有沒有收緊。 */
-function tighten(row: Row, node: Node): boolean | undefined {
-	let changed = false
+/** 用一列限制收緊其他變數的界；矛盾時回傳 false。 */
+function tighten(row: Row, node: Node, watch: Watch): boolean {
 	const range = reach(row.coefficients, node)
 	if ((row.max !== undefined && range.openMin === 0 && range.min > row.max) || (row.min !== undefined && range.openMax === 0 && range.max < row.min))
-		return undefined
+		return false
 	for (const [variable, coefficient] of row.coefficients) {
 		const up = coefficient > 0n
 		const [low, high] = up ? [node.lower[variable], node.upper[variable]] : [node.upper[variable], node.lower[variable]]
@@ -448,90 +592,79 @@ function tighten(row: Row, node: Node): boolean | undefined {
 			const bound = floorDivide(up ? top : -top, up ? coefficient : -coefficient)
 			if (node.upper[variable] === undefined || bound < node.upper[variable]) {
 				node.upper[variable] = bound
-				node.changes?.touched.add(variable)
-				changed = true
+				watch.touch(variable)
 			}
 		}
 		if (bottom !== undefined) {
 			const bound = -floorDivide(up ? -bottom : bottom, up ? coefficient : -coefficient)
 			if (node.lower[variable] === undefined || bound > node.lower[variable]) {
 				node.lower[variable] = bound
-				node.changes?.touched.add(variable)
-				changed = true
+				watch.touch(variable)
 			}
 		}
 		// 後面的變數照舊用這一輪開始時的範圍算：只會收得比較鬆，下一輪補上。每個變數都重算整列的話，成本是項數的平方。
 		if (node.lower[variable] !== undefined && node.upper[variable] !== undefined && node.lower[variable] > node.upper[variable])
-			return undefined
+			return false
 	}
-	return changed
+	return true
 }
 
 /**
  * 變數的界和限制互相收緊，直到沒有變化（最多 {@link PROPAGATION_ROUNDS} 輪）：限制收緊變數的界；or 裡一定不成立的選項刪掉，只剩一個就採用，
  * 有一個一定成立就不用拆。矛盾時回傳 false。每一步都只拿掉不可能的情況，不會少掉解。
  */
-function propagate(node: Node, spend: (work: number) => void, blame: (item: Or) => void): boolean {
-	if (!drain(node))
+function propagate(node: Node, watch: Watch, spend: (work: number) => void, blame: (item: Or) => void): boolean {
+	watch.enter(node)
+	if (!drain(node, watch))
 		return false
-	for (let round = 0; round < PROPAGATION_ROUNDS; round++) {
-		let changed = false
-		const { changes } = node
-		const due = changes?.touched
-		if (changes)
-			changes.touched = new Set()
-		for (const row of node.rows.values()) {
-			if (due && !meets(due, row.coefficients)) {
-				spend(1)
+	for (let round = 0; round < PROPAGATION_ROUNDS && watch.due; round++) {
+		for (const id of watch.takeRows()) {
+			// 別的節點才有的限制也會標記。
+			const row = node.rows[id]
+			if (!row)
 				continue
-			}
 			spend(row.coefficients.size)
-			const result = tighten(row, node)
-			if (result === undefined)
+			if (!tighten(row, node, watch))
 				return false
-			changed ||= result
 		}
-		const waiting = node.ors.splice(0)
-		for (const item of waiting) {
-			if (changes && due && !changes.fresh.delete(item)) {
-				const variables = variablesOf(item.origin ?? item)
-				if (!meets(due, variables) && !meets(changes.touched, variables)) {
-					spend(1)
-					node.ors.push(item)
+		// or 只剩一個選項時可能再定下別的 or，一路看到沒有標記的。每個 or 只會變少，一定會停。
+		for (let ors = watch.takeOrs(); ors.length > 0; ors = watch.takeOrs()) {
+			for (const id of ors) {
+				const at = watch.at[id]!
+				// 別的節點才有的，或已經處理掉的。
+				if (at < 0)
+					continue
+				const item = node.ors[at]!
+				const left: LinearFormula[] = []
+				let satisfied = false
+				for (const option of item.args) {
+					const answer = decide(option, node, watch, spend)
+					if (answer === true) {
+						satisfied = true
+						break
+					}
+					if (answer === undefined)
+						left.push(option)
+				}
+				if (!satisfied && left.length > 1) {
+					if (left.length < item.args.length)
+						node.ors[at] = { ...item, args: left }
 					continue
 				}
-			}
-			const left: LinearFormula[] = []
-			let satisfied = false
-			for (const option of item.args) {
-				const answer = decide(option, node, spend)
-				if (answer === true) {
-					satisfied = true
-					break
+				watch.at[id] = -1
+				if (satisfied)
+					continue
+				if (left.length === 1)
+					node.pending.push(left[0]!)
+				if (left.length === 0 || !drain(node, watch)) {
+					blame(item)
+					return false
 				}
-				if (answer === undefined)
-					left.push(option)
 			}
-			if (satisfied)
-				continue
-			if (left.length === 0) {
-				blame(item)
-				return false
-			}
-			if (left.length > 1) {
-				node.ors.push(left.length === item.args.length ? item : { ...item, args: left, origin: item.origin ?? item })
-				continue
-			}
-			node.pending.push(left[0]!)
-			if (!drain(node)) {
-				blame(item)
-				return false
-			}
-			changed = true
 		}
-		if (changes ? changes.touched.size + changes.fresh.size === 0 : !changed)
-			break
 	}
+	const open = node.ors.filter((item, index) => watch.at[item.id] === index)
+	node.ors.splice(0, node.ors.length, ...open)
 	return true
 }
 
@@ -550,7 +683,7 @@ function within(value: Rational, min: bigint | undefined, max: bigint | undefine
  */
 function relaxation(node: Node, spend: (work: number) => void, stats?: SearchStats): readonly Rational[] | undefined {
 	const count = node.lower.length
-	const rows = [...node.rows.values()]
+	const rows = node.active.map(id => node.rows[id]!)
 	const lower = [...node.lower, ...rows.map(row => row.min)]
 	const upper = [...node.upper, ...rows.map(row => row.max)]
 	// 非基本變數先放在界上（沒有界時是 0），基本變數的值由它們算出。
@@ -648,14 +781,14 @@ function measure(stats: SearchStats | undefined, rows: Iterable<ReadonlyMap<numb
 	}
 }
 
-/** 式子在一組值上成不成立。 */
-function holdsAt(root: LinearFormula, model: readonly bigint[], spend: (work: number) => void): boolean {
-	const point: Node = { lower: [...model], upper: [...model], rows: new Map(), pending: [], ors: [] }
-	return decide(root, point, spend) === true
+/** 式子在一組值上是不是全部成立。 */
+function holdAt(roots: readonly LinearFormula[], model: readonly bigint[], watch: Watch, spend: (work: number) => void): boolean {
+	const point: Node = { lower: [...model], upper: [...model], rows: [], active: [], pending: [], ors: [], touched: [] }
+	return roots.every(root => decide(root, point, watch, spend) === true)
 }
 
-function child(node: Node, pending: readonly LinearFormula[], ors: Node['ors']): Node {
-	return { lower: [...node.lower], upper: [...node.upper], rows: new Map(node.rows), pending: [...pending], ors: [...ors], ...(node.changes ? { changes: { touched: new Set(node.changes.touched), fresh: new Set(node.changes.fresh) } } : {}) }
+function child(node: Node, pending: readonly LinearFormula[], ors: Node['ors'], touched: readonly number[] = []): Node {
+	return { lower: [...node.lower], upper: [...node.upper], rows: [...node.rows], active: [...node.active], pending: [...pending], ors: [...ors], touched: [...touched] }
 }
 
 /**
@@ -678,7 +811,8 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			throw new BudgetExceeded()
 	}
 	const stats: SearchStats | undefined = proofProbe.current && { ...spent, variables: variables.length, rows: 0, splits: 0, branches: 0, pivots: 0, simplex: 0, largest: 0n }
-	const stack: Node[] = [{ lower: variables.map(variable => variable.min), upper: variables.map(variable => variable.max), rows: new Map(), pending: [formula], ors: [], ...(focused ? { changes: { touched: new Set(), fresh: new Set() } } : {}) }]
+	const stack: Node[] = [{ lower: variables.map(variable => variable.min), upper: variables.map(variable => variable.max), rows: [], active: [], pending: [formula], ors: [], touched: [] }]
+	const watch = new Watch()
 	if (variables.some(variable => variable.min !== undefined && variable.max !== undefined && variable.min > variable.max))
 		return { status: 'unsat' }
 	const tried = (options: number): void => {
@@ -691,14 +825,13 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 	const blame = (item: Or): void => {
 		if (!focused)
 			return
-		const origin = item.origin ?? item
-		blamed.set(origin, (blamed.get(origin) ?? 0) + 1)
+		blamed.set(item.origin, (blamed.get(item.origin) ?? 0) + 1)
 	}
-	const weight = (item: Or): number => (blamed.get(item.origin ?? item) ?? 0) + 1
+	const weight = (item: Or): number => (blamed.get(item.origin) ?? 0) + 1
 	try {
 		while (stack.length > 0) {
 			const node = stack.pop()!
-			if (!propagate(node, spend, blame))
+			if (!propagate(node, watch, spend, blame))
 				continue
 			if (++spent.nodes > budget.nodes)
 				throw new BudgetExceeded()
@@ -711,7 +844,7 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			relaxed?.()
 			if (stats) {
 				stats.simplex += spent.work - before
-				stats.rows = Math.max(stats.rows, node.rows.size)
+				stats.rows = Math.max(stats.rows, node.active.length)
 			}
 			if (!solution)
 				continue
@@ -719,7 +852,7 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			const model = fractional < 0 ? solution.map(value => value.n) : undefined
 			if (node.ors.length > 0) {
 				// 還沒拆的 or 剛好都成立時，這組值就是解。
-				if (model && node.ors.every(item => holdsAt(item, model, spend)))
+				if (model && holdAt(node.ors, model, watch, spend))
 					return { status: 'sat', model }
 				// 選項最少的先拆，一樣少時照寫的順序。`focused` 時最不容易成立、最常造成矛盾的先拆，標了 `late` 的排在最後。
 				let fewest = 0
@@ -748,12 +881,10 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			if (stats)
 				stats.branches++
 			const floor = floorRational(solution[fractional]!)
-			const above = child(node, [], [])
+			const above = child(node, [], [], [fractional])
 			above.lower[fractional] = floor + 1n
-			above.changes?.touched.add(fractional)
-			const below = child(node, [], [])
+			const below = child(node, [], [], [fractional])
 			below.upper[fractional] = floor
-			below.changes?.touched.add(fractional)
 			stack.push(above, below)
 		}
 	}
@@ -845,8 +976,8 @@ export function satisfiableWith(variables: readonly IntegerVariable[], formula: 
 			if ((item.kind !== 'le' && item.kind !== 'eq') || item.linear.terms.size !== 1)
 				continue
 			const [[variable, coefficient]] = [...item.linear.terms] as [[number, bigint]]
-			const node: Node = { lower: [lower[variable]], upper: [upper[variable]], rows: new Map(), pending: [], ors: [] }
-			if (!assert(node, { kind: item.kind, linear: { terms: new Map([[0, coefficient]]), constant: item.linear.constant } }))
+			const node: Node = { lower: [lower[variable]], upper: [upper[variable]], rows: [], active: [], pending: [], ors: [], touched: [] }
+			if (!assert(node, { kind: item.kind, linear: { terms: new Map([[0, coefficient]]), constant: item.linear.constant } }, new Watch()))
 				return 'unsat'
 			changed ||= node.lower[0] !== lower[variable] || node.upper[0] !== upper[variable]
 			lower[variable] = node.lower[0]
