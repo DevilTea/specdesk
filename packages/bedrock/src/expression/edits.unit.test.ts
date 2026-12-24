@@ -1,5 +1,6 @@
 import type { ExpressionProofResult } from './proof'
 import { describe, expect, it } from 'vitest'
+import { getCompiled } from './definition'
 import { analyzeExpressionBranches, analyzeExpressionRanges, checkExpression, defineExpression, evaluateExpressionProperty, generateExpressionMutants, getExpressionDependencies, proveExpression } from './index'
 
 type Written = any
@@ -177,6 +178,40 @@ describe('evaluating edits', () => {
 			.toEqual([row('b', 2, { note: 'b' })])
 	})
 
+	it('does not rename an alias inside literals, and does inside a record field called literal', () => {
+		// 集合字面值的 `of: 'text'` 不是代號。
+		const listed = op('contains', { literal: { type: 'set', of: 'text', values: ['a'] } }, field('user', 'text'))
+		expect(evaluate(edit({ remove: { as: 'text', where: listed } }), { acl: [row('a'), row('b')] }).followUp.acl)
+			.toEqual([row('b')])
+		const nouns = { people: { type: { type: 'list', fields: { name: TEXT, tag: { type: 'record', optional: true, fields: { literal: TEXT, absent: TEXT } } } } }, who: { type: TEXT } }
+		const followUp = { people: { edit: {
+			remove: { as: 'gone', where: op('eq', field('name', 'gone'), noun('who')) },
+			change: { as: 'p', set: { tag: { record: { literal: field('name', 'p'), absent: noun('who') } } } },
+		} } }
+		expect(evaluate(followUp, { people: [{ name: 'a' }, { name: 'b' }], who: 'a' }, undefined, { nouns }).followUp.people)
+			.toEqual([{ name: 'b', tag: { literal: 'b', absent: 'a' } }])
+	})
+
+	it('names the field of the noun when a new row has no value, wherever the value came from', () => {
+		const nouns = { ...NOUNS, hint: { type: { type: 'text', optional: true } } }
+		const predicates = { noted: { predicate: each('acl', 'e', op('eq', field('note', 'e'), noun('who'))) } }
+		expect(evaluate(edit({ add: [added({ note: noun('hint') })] }), { acl: [], who: 'a', x: '1', hint: null }, again('noted'), { nouns, predicates }))
+			.toMatchObject({ outcome: 'failed', diagnostic: { code: 'VALUE_ABSENT', absent: { list: 'acl', field: 'note' } } })
+	})
+
+	it('stops at the first of two nouns, and at the first of two fields only without remove and add', () => {
+		const [failing, outside] = [{ op: 'div', args: [int(1), noun('zero')], scale: 0, rounding: 'down' }, int(99)]
+		const outcome = (followUp: Written): string => evaluate(followUp, { acl: [row('a')], queue: [{ n: '1' }], zero: '0' }, op('gte', op('add', count('acl'), op('add', count('queue'), noun('zero'))), int(0)), { nouns: { ...NOUNS, zero: { type: { type: 'integer' } } } }).outcome
+		const [acl, queue] = [edit({ change: { set: { level: failing } } }), { queue: { edit: { remove: { where: op('eq', field('n'), int(5)) }, change: { set: { n: outside } } } } }]
+		expect([outcome({ ...acl, ...queue }), outcome({ ...queue, ...acl })])
+			.toEqual(['failed', 'discarded'])
+		const set = { level: outside, quota: failing }
+		expect([outcome(edit({ change: { set } })), outcome(edit({ change: { set: { quota: failing, level: outside } } }))])
+			.toEqual(['discarded', 'failed'])
+		expect(outcome(edit({ remove: { where: op('eq', field('level'), int(9)) }, change: { set } })))
+			.toBe('failed')
+	})
+
 	it('edits lists whose items have sets with change only', () => {
 		const change = { as: 'o', where: op('contains', { field: 'tags', of: 'o' }, noun('who')), set: { n: int(2) } }
 		expect(evaluate({ orders: { edit: { change } } }, { orders: [{ n: '1', tags: ['a'] }, { n: '1', tags: [] }], who: 'a' }).followUp.orders)
@@ -236,6 +271,48 @@ describe('checking edits', () => {
 		const message = 'Items cannot be removed from or added to orders yet, because tags holds a list or a set of text, integers or refs inside each item; use change or map, which keep it as it is'
 		expect(problems({ orders: { edit: { remove: { where: op('eq', field('n'), int(1)) } } } }))
 			.toEqual([['TYPE_MISMATCH', 'orders/edit/remove', message]])
+		expect(problems({ orders: { edit: { add: [{ record: { n: int(1), tags: { literal: { type: 'set', of: 'text', values: ['a'] } } } }] } } }))
+			.toEqual([['TYPE_MISMATCH', 'orders/edit/add', message]])
+		// 沒有集合的清單公式換掉裝集合的名詞。
+		const formulas = { plain: { type: { type: 'list', fields: { n: { type: 'integer' } } }, expression: { op: 'collect', list: 'queue' } } }
+		expect(problems({ orders: { formula: 'plain' } }, { formulas }))
+			.toEqual([['TYPE_MISMATCH', 'orders', message]])
+	})
+
+	it('checks that the rows of the formula fit the noun', () => {
+		const nouns = { rows: { type: { type: 'list', fields: { n: { type: 'decimal', scale: 1 }, note: { type: 'text', optional: true } } } } }
+		const replaced = (fields: Written, record: Written): readonly unknown[] => problems({ rows: { formula: 'made' } }, { nouns, formulas: { made: { type: { type: 'list', fields }, expression: { op: 'collect', list: 'rows', as: 'r', of: { record } } } } })
+		const [n, exact] = [field('n', 'r'), { type: 'decimal', scale: 1 }]
+		expect(replaced({ n: exact }, { n }))
+			.toEqual([])
+		expect(replaced({ n: { type: 'decimal', scale: 2 } }, { n }))
+			.toMatchObject([['SCALE_MISMATCH', 'rows', expect.any(String)]])
+		expect(replaced({ n: { type: 'boolean' } }, { n: { literal: { type: 'boolean', value: true } } }))
+			.toMatchObject([['TYPE_MISMATCH', 'rows', expect.any(String)]])
+		expect(replaced({ note: { type: 'text' } }, { note: { literal: { type: 'text', value: 'a' } } }))
+			.toEqual([['TYPE_MISMATCH', 'rows', 'The record has no n, which the item requires']])
+		expect(replaced({ n: exact, more: exact }, { n, more: n }))
+			.toEqual([['UNKNOWN_FIELD', 'rows', 'Unknown field "more": the item has n, note']])
+	})
+
+	it('says that edits, not only records, are written out when the definition grows too much', () => {
+		const fields = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`f${index}`, between(0, 9)]))
+		const where = op('any', ...Array.from({ length: 800 }, (_, index) => op('eq', field('f0', 'x'), int(index % 10))))
+		const set = Object.fromEntries(Object.keys(fields)
+			.map(name => [name, int(1)]))
+		const definition = { nouns: { wide: { type: { type: 'list', fields } } }, properties: { p: { followUp: { wide: { edit: { change: { as: 'x', where, set } } } }, holds: ALWAYS } } }
+		expect(defineExpression(definition as Written, { limits: { maxNodes: 5_000 } }).diagnostics)
+			.toEqual([{ code: 'DEFINITION_LIMIT', severity: 'incomplete', path: [], message: 'The definition exceeds its node or depth limit once its edits are written out field by field; the where of a change is repeated for every field it sets' }])
+	})
+
+	it('does not list the nouns that only an edit reads as simplified away', () => {
+		// 改寫集合時真的化簡掉的名詞會多一個讀它的條件；`queue` 還在 `remove` 裡用。
+		const tags = { type: { type: 'set', of: TEXT } }
+		const handle = handleOf({ ...edit({ remove: { as: 'e', where: some('queue', 'q', op('eq', field('n', 'q'), field('level', 'e'))) } }), tags: op('union', noun('tags'), noun('tags')) }, ALWAYS, { nouns: { ...NOUNS, tags } })
+		const { properties } = getCompiled(handle)!.lowered!.definition as Written
+		expect(JSON.stringify(properties.p.holds))
+			.not
+			.toContain('"reads":"queue"')
 	})
 
 	it('shows only authored names in dependencies, ranges, branches and mutants', () => {
@@ -314,6 +391,34 @@ describe('proving claims about edits', () => {
 		// 前提用區間就知道不會成立，不用解；核對證明時會算到指不到的 ref，不能出錯。
 		expect(prove(add, again('low'), { ...follows, assume: op('lt', count('links'), int(0)) }, 'vacuous').status)
 			.toBe('proved')
+	})
+
+	it('does not follow a ref that the edit wrote through a list formula either, and still follows the copied ones', () => {
+		const small = (name: string, fields: Written = {}): Written => ({ type: { ...NOUNS[name].type, maxItems: 2, fields: { ...NOUNS[name].type.fields, ...fields } } })
+		const more = {
+			nouns: { ...NOUNS, acl: small('acl'), links: small('links', { n: between(0, 9) }) },
+			formulas: { targets: { type: { type: 'list', fields: { to: { type: 'ref', list: 'acl' } } }, expression: { op: 'collect', list: 'links', as: 'l', of: { record: { to: field('to', 'l') } } } } },
+			predicates: { low: { predicate: each({ formula: 'targets' }, 't', op('lte', { field: 'to', of: 't', follow: ['level'] }, int(5))) } },
+			assume: { predicate: 'low' },
+		}
+		expect(prove({ links: { edit: { add: [{ record: { to: noun('who'), n: int(1) } }] } } }, again('low'), more))
+			.toMatchObject({ status: 'incomplete', reason: 'unsupported' })
+		// 改的是別的欄位，ref 還是原本的那一個。
+		expect(prove({ links: { edit: { remove: { as: 'l', where: op('eq', field('n', 'l'), int(0)) }, change: { set: { n: int(1) } } } } }, again('low'), more))
+			.toMatchObject({ status: 'proved' })
+	})
+
+	it('proves a claim that every input discards, which only vacuous shows', () => {
+		// docs/expression/README.md 的例子：移除之後 `access` 的 ref 一定指不到，每一組都不算數。
+		const nouns = { users: { type: { type: 'list', identity: 'id', maxItems: 2, fields: { id: TEXT } } }, access: { type: { type: 'list', maxItems: 2, fields: { user: { type: 'ref', list: 'users' } } } }, who: { type: TEXT } }
+		const predicates = { hasWho: { predicate: some('access', 'a', op('eq', field('user', 'a'), noun('who'))) } }
+		const handle = handleOf({ users: { edit: { remove: { as: 'u', where: op('eq', field('id', 'u'), noun('who')) } } } }, again('hasWho'), { nouns, predicates, assume: { predicate: 'hasWho' } })
+		expect(checkExpression(handle, { kind: 'property', property: 'p' }))
+			.toMatchObject({ status: 'proved' })
+		expect(proveExpression(handle, { kind: 'vacuous', property: 'p' }))
+			.toMatchObject({ status: 'incomplete', reason: 'unconfirmed' })
+		expect(evaluateExpressionProperty(handle, 'p', { users: [{ id: 'a' }], access: [{ user: 'a' }], who: 'a' }))
+			.toMatchObject({ outcome: 'discarded', diagnostic: { code: 'INPUT_INVALID' } })
 	})
 
 	it('does not use the referential integrity of the new lists, and says so', () => {

@@ -1607,8 +1607,15 @@ export function compileWithRecords(definition: ExpressionDefinition, limits: Rea
 		lowered = opened ? lowerDefinition(opened.definition, limits, opened.dependencies, bySource, opened) : lowerDefinition(source, limits, base.dependencies, bySource)
 	}
 	catch (error) {
-		if (error instanceof LoweringLimit || error instanceof OpenSetLimit)
-			return [diagnostic('DEFINITION_LIMIT', [], `The definition exceeds its node or depth limit once its records${writesOpenSet(definition) ? ' and sets' : ''} are written out field by field`, 'incomplete')]
+		if (error instanceof LoweringLimit || error instanceof OpenSetLimit) {
+			// 沒有 record 時，超過的是 `edit` 逐欄寫出來的部分。
+			const written = [...(edited ? ['edits'] : []), ...(!edited || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>) ? ['records'] : []), ...(writesOpenSet(definition) ? ['sets'] : [])]
+			const listed = written.length > 1
+				? `${written.slice(0, -1)
+					.join(', ')} and ${written.at(-1)}`
+				: written[0]!
+			return [diagnostic('DEFINITION_LIMIT', [], `The definition exceeds its node or depth limit once its ${listed} are written out field by field${edited ? '; the where of a change is repeated for every field it sets' : ''}`, 'incomplete')]
+		}
 		throw error
 	}
 	if (edited) {

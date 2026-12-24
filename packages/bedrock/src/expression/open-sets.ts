@@ -1013,6 +1013,7 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			if (isListType(type) && 'formula' in entry) {
 				// 整份的新內容是清單公式（edits.ts），裡面的集合在那裡改寫。
 				followUp[noun] = made({ ...entry }, path, true)
+				// 裡面讀的名詞還在用，不能算成化簡掉的（`dropped`）；算錯不影響對錯，但會多寫沒有意義的條件，也改變抽到的樣本。
 				replaced.push(entry.formula)
 				continue
 			}

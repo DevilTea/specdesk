@@ -376,7 +376,9 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 - 清單沒有 `maxItems` 時，跨筆的主張和 `map` 一樣最多只到限定大小。加總在 `edit` 前後相等這類恆等式，筆數一多就用完預算。
 - 第二次求值沿 ref 讀、而那個 ref 是改過或新增的，或讀到的 list 被改了時，證明是 `unsupported`：指不到任何一筆的 ref 不能寫成證明的限制，否則那些輸入會被當成不存在。照抄的 ref 照常證明。
 - 別的 list 有 ref 指到被移除的筆時那組輸入不算數，證明沒有用這個前提：靠它才成立的主張會回報 `unconfirmed`，不會證錯。
-- 同一筆裡有的欄位超出範圍、有的求不出值時，`map` 和只有 `change` 的 `edit` 照 `set` 寫的順序，先遇到哪一個就是哪一個；有 `remove` 或 `add` 的一律是求不出值。兩種都不是成立，也不是反例。
+- 每一組走得到的輸入都因為這樣不算數時，主張是空的，`checkExpression` 卻可能回報沒有標示的 `proved`。例如前提是 `access` 有一筆的 `user` 是 `who`，`followUp` 從 `users` 移除 `who`，主張「移除之後 `access` 仍有 `who`」：`access` 沒有改，所以主張直接證得出來；實際上那一筆 ref 一定指不到，每一組都是 `discarded`，這個性質什麼都沒檢查到。`checkExpression` 看不出來，因為它問「走不走得到」時，證明同樣不知道參照完整性，找到的輸入求值後又是 `discarded`，只得到 `unconfirmed`，不足以說是空的。`map` 改識別值時也一樣。
+  呼叫端對 `followUp` 移除筆、整份換掉或改識別值，而別的 list 有 ref 指過來的性質，要另外用 `proveExpression` 問 `{ kind: 'vacuous', property }`：`counterexample` 表示真的有輸入檢查得到；`incomplete` 表示不知道，這時的 `proved` 不能當成檢查過了，可以再用例子的輸入跑 `evaluateExpressionProperty`，看有沒有不是 `discarded` 的。
+- 同一筆裡有的欄位超出範圍、有的求不出值時，`map` 和只有 `change` 的 `edit` 照 `set` 寫的順序，先遇到哪一個就是哪一個；有 `remove` 或 `add` 的一律是求不出值。不同名詞之間照 `followUp` 寫的順序，先遇到哪一個就是哪一個。兩種都不是成立，也不是反例。
 
 ## 裝文字、整數和識別值的集合的做法
 
