@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 13**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`。舊版本的定義在新版本意思不變。
+> **格式版本 14**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`；版本 14 加了 `concat`，清單公式可以把幾個 `collect` 接起來。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -193,7 +193,8 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 | `{ "op": "count", "list": <清單>, "as"?: "<代號>", "where"?: <Predicate> }` | list 裡 `where` 成立的筆數，沒有 `where` 是全部的筆數（integer） |
 | `{ "op": "unionOver" \| "intersectOver", "list": <清單>, "as"?: "<代號>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
 | `{ "op": "collect", "list": <清單>, "first": true, "as"?: "<代號>", "where"?: <Predicate>, "orderBy"?: [{ "by": a, "direction"?: "asc" \| "desc" }, ...], "of"?: b }` | 取第一筆，見「取第一筆」 |
-| `{ "op": "collect", "list": <清單>, "as"?: "<代號>", "where"?: <Predicate>, "orderBy"?: [...], "limit"?: n, "of"?: { "record": ... } }` | 給出一份清單，只能是清單公式的整個運算式，見「給出一份清單」 |
+| `{ "op": "collect", "list": <清單>, "as"?: "<代號>", "where"?: <Predicate>, "orderBy"?: [...], "limit"?: n, "of"?: { "record": ... } }` | 給出一份清單，只能是清單公式的整個運算式，或 `concat` 的一份，見「給出一份清單」 |
+| `{ "op": "concat", "args": [<沒有 first 的 collect>, ...] }` | 把幾份清單依序接起來，至少一份；只能是清單公式的整個運算式，見「把幾份接起來」 |
 
 - `list` 的 `<清單>` 是四種之一：list 名詞的名稱；清單公式 `{ "formula": "<名稱>" }`（不能有 `run` 和 `follow`）；record 名詞裡面的清單 `{ "noun": "<record 名詞>", "follow": ["<key>", ...] }`（`follow` 至少一個，最後一個是清單欄位）；外面讀到的那一筆裡面的清單 `{ "field": "<key>", "of"?: "<代號>", "follow"?: ["<key>", ...] }`（`follow` 往 record 欄位裡面走，最後一個是清單欄位；不能經過 ref，那是 `TYPE_MISMATCH`）。經過的 record 或清單自己沒有值時求不出值（`VALUE_ABSENT`），和空的清單不同；讀的清單公式求不出值時，讀它的運算也求不出值，一筆都不用讀時也一樣。不能讀公式給的 record 裡面的清單（`SHAPE_INVALID`）。
 - 兩種 `count` 由形狀分辨：有 `arg` 是集合的，有 `list` 是 list 的。
@@ -265,7 +266,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 
 ### 給出一份清單
 
-型別是 list 的公式（清單公式）給出一份清單。它的整個運算式是一個沒有 `first` 的 `collect`，這種 `collect` 不能寫在別的地方。例如「開著的出價裡，金額最高的前 `n` 筆」：
+型別是 list 的公式（清單公式）給出一份清單。它的整個運算式是一個沒有 `first` 的 `collect`，或把幾個這種 `collect` 接起來的 `concat`；兩種都不能寫在別的地方。例如「開著的出價裡，金額最高的前 `n` 筆」：
 
 ```json
 {
@@ -286,7 +287,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 }
 ```
 
-- `type` 和 list 名詞的型別寫法相同：`fields`、`maxItems`、`identity`、`ordered`；不收 `optional`。運算式不是沒有 `first` 的 `collect`，或型別不是 list 的公式寫了這種 `collect`，都是 `SHAPE_INVALID`。`concat` 還不支援。
+- `type` 和 list 名詞的型別寫法相同：`fields`、`maxItems`、`identity`、`ordered`；不收 `optional`。運算式不是沒有 `first` 的 `collect` 也不是 `concat`，或型別不是 list 的公式寫了這兩種，都是 `SHAPE_INVALID`。
 - `where`、`orderBy`、`limit`、`of` 都可以省略：沒有 `where` 是全部，沒有 `orderBy` 是不排，沒有 `limit` 是不截，沒有 `of` 是整筆。`where`、`orderBy`、`as` 和「取第一筆」相同；`first` 和 `limit` 不能同時寫（`SHAPE_INVALID`）。
 - `of` 是一筆的內容，要是 record，每個欄位放得進 `type` 宣告的欄位（和公式的型別同一套規則）。裡面還不能有清單。`type` 的欄位是 ref 時，它的值要直接取自指到同一個 list 的 ref，或那個 list 自己的識別欄位（經過 `if`、`coalesce` 也可以），這樣指到的那一筆一定存在；其他的值把欄位宣告成識別欄位的型別。不合的都是 `TYPE_MISMATCH`。
 - `limit` 最多留幾筆，是沒有單位的 integer，在清單外面求，讀不到那一筆的欄位。要有順序才能寫：有 `orderBy`，或來源的清單有 `ordered`；都沒有是 `TYPE_MISMATCH`。負的字面值是 `TYPE_MISMATCH`；算出來是負的是 `RESULT_OUT_OF_RANGE`，`path` 指到 `limit`；沒有值是 `VALUE_ABSENT`。
@@ -296,6 +297,53 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
   - `type` 有 `ordered`，而且留下來的有兩筆並列、`of` 不同。
 - 結果要放得進 `type`：超過 `maxItems`、識別值重複、欄位超出範圍或 `onlyIf` 不成立卻有值，都是 `RESULT_OUT_OF_RANGE`；必填的欄位沒有值是 `VALUE_ABSENT`。`path` 是這個公式。
 - 其他運算用 `"list": { "formula": "<名稱>" }` 逐筆讀它，包括另一個清單公式；`type` 有 `ordered` 才讀得到 `position`。整份只能直接寫成 `eq`、`neq` 的一邊，和同一種型別的清單比（性質裡可以帶 `run`）；其他地方是 `TYPE_MISMATCH`。清單公式之間的循環引用和其他公式相同，是 `REFERENCE_CYCLE`。
+
+### 把幾份接起來
+
+清單公式的運算式可以是 `concat`：`args` 的每一個是一份沒有 `first` 的 `collect`，結果是第一份的每一筆，再來是第二份的每一筆，依此類推。例如「移除這一批取代的，再加上這一批裡有寫鍵的」：
+
+```json
+{
+	"type": {
+		"type": "list",
+		"identity": "id",
+		"fields": { "id": { "type": "text" }, "key": { "type": "text" } }
+	},
+	"expression": {
+		"op": "concat",
+		"args": [
+			{
+				"op": "collect",
+				"list": "definitions",
+				"as": "d",
+				"where": {
+					"op": "not",
+					"args": [{
+						"op": "exists",
+						"list": "batchWrites",
+						"as": "w",
+						"holds": { "op": "eq", "args": [{ "field": "id", "of": "w" }, { "field": "id", "of": "d" }] }
+					}]
+				}
+			},
+			{
+				"op": "collect",
+				"list": "batchWrites",
+				"as": "w",
+				"where": { "op": "isPresent", "args": [{ "field": "key", "of": "w" }] }
+			}
+		]
+	}
+}
+```
+
+- `args` 至少一份。每一份的寫法和規則都和單獨一個 `collect` 相同（`list`、`as`、`where`、`orderBy`、`limit`、`of`），各自的 `limit` 只截自己那一份。不是沒有 `first` 的 `collect` 是 `SHAPE_INVALID`，`path` 是那一份；另一個清單公式要寫成讀它的 `collect`，`concat` 裡面不能再放 `concat`。
+- 每一份各自要放得進 `type`；放不進去時 `path` 是那一份（`["formulas", "<名稱>", "expression", "args", 1]`），不是整個公式。
+- 不去重：同樣的一筆出現兩次就是兩筆。
+- `type` 有 `ordered` 時先照 `args` 的順序，再照每一份自己的順序，所以每一份都要有順序（`orderBy`，或來源有 `ordered`）。`position` 是在接起來的整份裡第幾筆。
+- **並列**只在同一份裡面看，`path` 是那一份的 `collect`；不同的兩份之間先後是固定的。
+- 任何一份求不出值，整個就求不出值；好幾份因為不同的原因求不出值時，原因的先後和逐筆求值相同。
+- `maxItems` 和識別欄位看接起來的整份：同一個識別值出現在兩份裡也是重複，是 `RESULT_OUT_OF_RANGE`，`path` 是這個公式。
 
 ## Predicate
 

@@ -16,15 +16,15 @@
 import type { IntegerVariable, Linear, LinearFormula } from '../core/linear-integer'
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
-import type { ListFormula, Reach } from './lists'
-import type { FormulaRange, NumberRange, RangeAnalysis, ValueRange } from './ranges'
+import type { ListFormula, ListPart, Reach } from './lists'
+import type { CellRange, ListRange, NumberRange, RangeAnalysis, ValueRange } from './ranges'
 import type { ExpressionCollect, ExpressionInputs, ExpressionInputScalar, ExpressionListSource, ExpressionNode, ExpressionPairing, ExpressionPredicate, ExpressionRoundingMode, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, extent, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, splitLast, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
-import { bare, cellType, entering, groupedByOwner, identityOf, isIdentity, isOrdered, itemLimit, keepsIdentity, listFormulaOf, listNeverTies, listType, mayRepeatIdentity, neverTies, orderKeyOf, OWNER, placedLast, readFrom, readsOrder, sameForAll, scalarFields, tiesByPlace } from './lists'
+import { bare, cellType, entering, groupedByOwner, identityOf, isIdentity, isOrdered, itemLimit, listFormulaOf, listType, mayRepeatIdentity, neverTies, orderKeyOf, OWNER, partKeepsIdentity, partNeverTies, placedLast, readFrom, readsOrder, sameForAll, scalarFields, tiesByPlace } from './lists'
 import { limitedMatcher } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -290,10 +290,13 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
 		return collectsIn(kind === 'formula' ? definition.formulas![name]!.expression : definition.predicates![name]!.predicate)
 	})
-	/** 清單公式沒有 `limit`、型別也沒有 `ordered`：留下哪幾筆和順序無關，順序也不是結果的一部分。 */
+	/** 清單公式的一份沒有 `limit`、型別也沒有 `ordered`：留下哪幾筆和順序無關，順序也不是結果的一部分。 */
 	const unordered = new Set([...keys].flatMap((key) => {
 		const list = key.startsWith('formula:') ? listFormulaOf(definition, key.slice('formula:'.length)) : undefined
-		return list && list.node.limit === undefined && !list.type.ordered ? [list.node as ExpressionCollect] : []
+		return list && !list.type.ordered
+			? list.parts.filter(({ node }) => node.limit === undefined)
+					.map(({ node }) => node as ExpressionCollect)
+			: []
 	}))
 	/** 有 `collect` 平手時照位置選的清單。 */
 	const placed = new Set(collects.filter(node => !unordered.has(node) && tiesByPlace(listType(definition, listName(node.list))!, node))
@@ -1097,6 +1100,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			}
 			case 'collect':
 				return taken(node, path, slot)
+			case 'concat':
+				// 只是清單公式的整個運算式，由 lists.ts 的 `listFormulaOf` 拆成一份一份。
+				return notLowered()
 		}
 	}
 
@@ -1605,7 +1611,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	}
 
 	/** 一個運算式放進宣告的型別（公式，或清單公式的一個欄位）；`sibling` 是 `onlyIf` 看的那一個，`range` 是它在值域分析裡的結果。 */
-	function settled(type: ExpressionScalarType, encoded: Encoded, range: FormulaRange, name: string, expanded: boolean, sibling: (name: string) => EncodedFormula): EncodedFormula {
+	function settled(type: ExpressionScalarType, encoded: Encoded, range: Pick<CellRange, 'within' | 'allowed'>, name: string, expanded: boolean, sibling: (name: string) => EncodedFormula): EncodedFormula {
 		// 不是 `optional` 的公式沒有值時求不出值（D498 (1)）；是的話沒有值不算超出範圍。
 		const present = type.optional ? encoded.present : TRUE
 		const body = { value: encoded.value ?? placeholder(type), ok: type.optional ? encoded.ok : allOf(encoded.ok, encoded.present) }
@@ -1740,17 +1746,15 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return bounds.max === undefined || bounds.min !== undefined ? 1 : -1
 	}
 
-	/**
-	 * 清單公式：來源的每一筆是結果的一筆，`present` 是有沒有留下來。沒有留下來的欄位照樣有值（和名詞裡不存在的筆相同），用到的地方都先看有沒有留下來。
-	 */
-	function encodeList(name: string, formula: ListFormula): void {
-		const { type, source, cells, needs, at } = formula
-		const node = formula.node as ExpressionCollect
+	/** 清單公式的一份 `collect` 翻好的：來源的每一筆是結果的一筆，`picked` 是有沒有留下來。`oks` 都成立時這一份求得出值，`ranked` 是這一份裡面的先後。 */
+	interface EncodedPart { readonly picked: readonly Linear[], readonly rows: readonly Readonly<Record<string, EncodedFormula>>[], readonly oks: readonly LinearFormula[], readonly ranked: () => Ranking }
+	function encodePart(name: string, type: ListFormula['type'], part: ListPart, ranges: ListRange['cells']): EncodedPart {
+		const { cells, needs, needsAt, at } = part
+		const node = part.node as ExpressionCollect
 		const path: SourcePath = ['formulas', name]
-		const range = raw.lists.get(name)!
-		const parts = arranged(node, at, undefined)
-		const { items, kept } = parts
-		const oks: LinearFormula[] = [parts.ok, ...needs.map((need, index) => operandOf(need as ExpressionNode, [...path, 'expression', 'needs', index], undefined).ok)]
+		const from = arranged(node, at, undefined)
+		const { items, kept } = from
+		const oks: LinearFormula[] = [from.ok, ...needs.map((need, index) => operandOf(need as ExpressionNode, [...needsAt, index], undefined).ok)]
 		const limit = node.limit && numberOf(node.limit, [...at, 'limit'], undefined)
 		if (limit)
 			oks.push(limit.ok, lessOrEqual(ZERO, limit.value.linear))
@@ -1759,7 +1763,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		/** `limit` 一定不會截到任何一筆。 */
 		const whole = !limit || (bounds!.min !== undefined && bounds!.min >= BigInt(items.length) * unit)
 		let ranks: Ranking | undefined
-		const ranked = (): Ranking => ranks ??= ranking(node, parts, at)
+		const ranked = (): Ranking => ranks ??= ranking(node, from, at)
 		const picked = whole ? kept : items.map(() => bitAt(path))
 		if (limit && !whole) {
 			// 留下來的剛好是這兩件事決定的：筆數是符合的筆數和 `limit` 較小的那一個，而且沒有留下來的不會排在留下來的前面。
@@ -1777,40 +1781,93 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		}
 		const encoded = items.map(inner => Object.fromEntries(Object.entries(cells)
 			.map(([field, cell]) => [field, encodeNode(cell as ExpressionNode, [...at, 'of', 'record', field], inner)] as const)))
-		const settledCells = encoded.map((row) => {
+		const rows = encoded.map((row) => {
 			const found = new Map<string, EncodedFormula>()
 			const settle = (field: string): EncodedFormula => {
-				const cell = found.get(field) ?? settled(cellType(definition, type, field), row[field]!, range.cells[field]!, name, true, settle)
+				const cell = found.get(field) ?? settled(cellType(definition, type, field), row[field]!, ranges[field]!, name, true, settle)
 				found.set(field, cell)
 				return cell
 			}
 			return Object.fromEntries(Object.keys(cells)
 				.map(field => [field, settle(field)] as const))
 		})
-		oks.push(...settledCells.flatMap((row, index) => Object.values(row)
+		oks.push(...rows.flatMap((row, index) => Object.values(row)
 			.map(cell => whenAll([picked[index]!], cell.bodyOk))))
-		oks.push(...agreed(formula, encoded, picked, whole, ranked, at))
+		oks.push(...agreed(type, part, encoded, picked, whole, ranked, at))
+		return { picked, rows, oks, ranked }
+	}
+	/** 每一份的同一個欄位換成同樣的小數位數：讀清單的運算（例如 `sum`）把每一筆的數值直接加起來。 */
+	function alignedParts(rows: readonly Readonly<Record<string, EncodedFormula>>[]): readonly Readonly<Record<string, EncodedFormula>>[] {
+		const scales = new Map<string, number>()
+		for (const row of rows) {
+			for (const [field, { value }] of Object.entries(row)) {
+				if (value.kind === 'number')
+					scales.set(field, Math.max(scales.get(field) ?? 0, value.scale))
+			}
+		}
+		return rows.map(row => Object.fromEntries(Object.entries(row)
+			.map(([field, cell]) => {
+				const { value } = cell
+				const scale = scales.get(field)
+				return [field, value.kind === 'number' && scale !== undefined && value.scale < scale ? { ...cell, value: { kind: 'number', linear: scaleLinear(value.linear, TEN ** BigInt(scale - value.scale)), scale } } : cell] as const
+			})))
+	}
+	/**
+	 * 清單公式：每一份各自翻好再接起來，識別值、筆數和位置看整份。沒有留下來的欄位照樣有值（和名詞裡不存在的筆相同），用到的地方都先看有沒有留下來。
+	 */
+	function encodeList(name: string, formula: ListFormula): void {
+		const { type } = formula
+		const path: SourcePath = ['formulas', name]
+		const range = raw.lists.get(name)!
+		const parts = formula.parts.map(part => encodePart(name, type, part, range.cells))
+		const oks = parts.flatMap(part => part.oks)
+		const picked = parts.flatMap(part => part.picked)
+		const rows = alignedParts(parts.flatMap(part => part.rows))
+		/** 每一筆是哪一份的第幾筆。 */
+		const origins = parts.flatMap((part, index) => part.picked.map((_, own) => ({ index, own })))
+		const at: SourcePath = parts.length === 1 ? formula.parts[0]!.at : [...path, 'expression']
 
-		const inRange: LinearFormula[] = settledCells.flatMap((row, index) => Object.values(row)
+		const inRange: LinearFormula[] = rows.flatMap((row, index) => Object.values(row)
 			.map(cell => whenAll([picked[index]!], cell.inRange)))
 		const { identity } = type
-		if (identity !== undefined && !keepsIdentity(definition, formula)) {
-			expand(at, items.length * items.length)
-			inRange.push(...settledCells.flatMap((row, j) => settledCells.slice(0, j)
-				.map((other, i) => whenAll([picked[i]!, picked[j]!], negate(matching(other[identity]!.value, row[identity]!.value, at, undefined))))))
+		if (identity !== undefined) {
+			const kept = formula.parts.map(part => partKeepsIdentity(definition, type, part))
+			const pairs = rows.flatMap((_, j) => rows.slice(0, j)
+				.flatMap((_, i) => origins[i]!.index === origins[j]!.index && kept[origins[j]!.index] ? [] : [[i, j] as const]))
+			// 每兩筆比一次；大小照整份的筆數算。
+			if (kept.length > 1 || !kept[0])
+				expand(at, rows.length * rows.length)
+			inRange.push(...pairs.map(([i, j]) => whenAll([picked[i]!, picked[j]!], negate(matching(rows[i]![identity]!.value, rows[j]![identity]!.value, at, undefined)))))
 		}
-		if (type.maxItems !== undefined && items.length > type.maxItems)
+		if (type.maxItems !== undefined && rows.length > type.maxItems)
 			inRange.push(lessOrEqual(total(picked), constantLinear(BigInt(type.maxItems))))
 
+		/** 排在第幾筆：前面每一份留下來的筆數，加上在自己這一份裡的名次。 */
+		const rankOf = (item: number): Linear => {
+			const { index, own } = origins[item]!
+			const rank = parts[index]!.ranked()
+				.rank(own)
+			return index === 0
+				? rank
+				: addLinear(total(parts.slice(0, index)
+						.flatMap(part => part.picked)), rank)
+		}
+		/** `a` 排在 `b` 前面的 0/1：不同的兩份照 `args` 的順序；同一份照來源的名次排時沒有。 */
+		const beforeOf = (a: number, b: number): Linear | undefined => {
+			const [x, y] = [origins[a]!, origins[b]!]
+			return x.index === y.index
+				? parts[x.index]!.ranked()
+						.before?.(x.own, y.own)
+				: x.index < y.index ? ONE : ZERO
+		}
 		const fields = scalarFields(definition, type)
-		const most = Math.max(0, Math.min(items.length, range.most ?? items.length) - 1)
+		const most = Math.max(0, Math.min(rows.length, range.most ?? rows.length) - 1)
 		const places = new Map<number, Linear>()
 		const place = (index: number): Linear => {
 			const known = places.get(index)
 			if (known)
 				return known
-			const rank = ranked()
-				.rank(index)
+			const rank = rankOf(index)
 			const { min, max } = extent(rank, variable => variables[variable]!)
 			let found = rank
 			// 沒有留下來的名次可能超出值域分析說的範圍，直接用的話用到它的輔助變數會放不進去。
@@ -1820,35 +1877,36 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			}
 			places.set(index, found)
 			// 先後和名次一致：從名次的和也推得出來，但是要拆很多種情況。
-			const { before } = ranked()
-			for (const [other, known] of before ? places : []) {
+			for (const [other, known] of places) {
 				if (other !== index) {
 					for (const [a, b, first, second] of [[other, index, known, found], [index, other, found, known]] as const) {
-						if (constantBit(before!(a, b)) !== 0n)
-							constraints.push(atMost([picked[a]!, picked[b]!, before!(a, b)], addLinear(first, ONE), second))
+						const before = beforeOf(a, b)
+						if (before && constantBit(before) !== 0n)
+							constraints.push(atMost([picked[a]!, picked[b]!, before], addLinear(first, ONE), second))
 					}
 				}
 			}
 			return found
 		}
-		const slots = items.map((_, index): Slot => ({
+		const slots = rows.map((cells, index): Slot => ({
 			list: name,
 			position: index,
 			fields,
 			variables: {},
 			given: {},
-			cells: settledCells[index]!,
+			cells,
 			place: () => place(index),
 			present: [...picked[index]!.terms.keys()][0]!,
 		}))
-		const sorted = sortedCell(source, node, cells)
+		// 接起來之後不是照同一個欄位排好的。
+		const sorted = parts.length === 1 ? sortedCell(formula.parts[0]!) : undefined
 		derived.set(name, { slots, ...(sorted ? { sorted } : {}) })
 		const [bodyOk, fits] = [named(conjunction(once(oks)), path), named(conjunction(once(inRange)), path)]
 		// 清單公式沒有單一的值，只有「求不求得出值」。
 		formulas.set(name, { value: { kind: 'boolean', truth: TRUE }, present: TRUE, bodyOk, inRange: fits, ok: allOf(bodyOk, fits) })
 	}
 	/** 來源照哪個欄位排好，結果直接取它的那個欄位也排好了：留下來的筆先後不變。 */
-	function sortedCell(source: string, node: ExpressionCollect, cells: ListFormula['cells']): Sorted | undefined {
+	function sortedCell({ source, node, cells }: ListPart): Sorted | undefined {
 		const type = listType(definition, source)!
 		const identity = identityOf(type)
 		const own = lists.get(source)
@@ -1861,9 +1919,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return sorted && field !== undefined ? { field, step: sorted.step } : undefined
 	}
 	/** 並列的要算出同樣的結果（清單公式的 `ORDER_TIED`）：`limit` 切到的，和型別有 `ordered` 時留下來的。 */
-	function agreed({ type, node, cells, source }: ListFormula, rows: readonly Readonly<Record<string, Encoded>>[], picked: readonly Linear[], whole: boolean, ranked: () => ReturnType<typeof ranking>, path: SourcePath): readonly LinearFormula[] {
-		if ((whole && !type.ordered) || rows.length <= 1 || listNeverTies(definition, { type, node, cells, source } as ListFormula))
+	function agreed(type: ListFormula['type'], part: ListPart, rows: readonly Readonly<Record<string, Encoded>>[], picked: readonly Linear[], whole: boolean, ranked: () => ReturnType<typeof ranking>, path: SourcePath): readonly LinearFormula[] {
+		if ((whole && !type.ordered) || rows.length <= 1 || partNeverTies(definition, part))
 			return []
+		const { node, cells } = part
 		const by = new Set((node.orderBy ?? []).map(key => JSON.stringify(key.by)))
 		// 和這一筆無關的、就是某一層排序的，並列時一定相同。
 		const fields = Object.keys(cells)

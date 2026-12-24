@@ -121,8 +121,8 @@ class Reference {
 		return type.type !== 'text' || type.maxLength === undefined || value.length <= type.maxLength
 	}
 
-	formula(name: string): Items {
-		const { type, expression: node } = this.definition.formulas[name]
+	/** 一份 `collect` 留下來的每一筆，還沒有看放不放得進型別。 */
+	private part(type: Written, node: Written): readonly Row[] {
 		const source = this.list(node.list, undefined)
 		const { sorted, before } = this.arranged(node, undefined)
 		const limit = node.limit ? Number(this.needed(node.limit)) : Infinity
@@ -138,7 +138,14 @@ class Reference {
 				.some((other, b) => ties(from + a, from + b) && shown(row) !== shown(other)))
 		if ((cut && differ(looked.findIndex((_, index) => ties(size - 1, index)), looked.length)) || (type.ordered && differ(0, size)))
 			throw new Failed('ORDER_TIED')
-		const kept = every(rows.slice(0, size), (row: Row) => {
+		return rows.slice(0, size)
+	}
+
+	formula(name: string): Items {
+		const { type, expression } = this.definition.formulas[name]
+		const parts: readonly Written[] = expression.op === 'concat' ? expression.args : [expression]
+		const rows = every(parts, part => this.part(type, part))
+		const kept = every(rows.flat(), (row: Row) => {
 			every(Object.entries(type.fields), ([key, field]: [string, Written]) => {
 				if ((row[key] ?? null) === null) {
 					if (!field.optional)
@@ -422,6 +429,71 @@ function randomDefinition(random: Random): Written {
 		} },
 	}
 }
+/** 沒有寫的部分照機率加上；放得進 `type` 的另一份 `collect`。 */
+function randomPart(random: Random, type: Written, source: Written, from: Written): Written {
+	const as = random.chance(0.3) ? 'r' : undefined
+	const read = (field: string): Written => ({ field, ...(as ? { of: as } : {}) })
+	const orderBy = type.ordered && !from.ordered ? true : random.chance(0.6)
+	const keys = [read('p'), read('name'), { op: 'coalesce', args: [read('t'), int(1)] }, ...(from.identity ? [read(from.identity), read(from.identity)] : [])]
+	const limit = (orderBy || from.ordered) && random.chance(0.5) ? random.pick([int(0), int(1), int(1), int(2), { noun: 'x' }]) : undefined
+	const constant = random.chance(0.2)
+	/** 每個欄位可以放的值；`undefined` 是省略。 */
+	const cells: Written = {
+		p: constant ? [int(0)] : [read('p'), read('p'), compare('add', read('p'), int(1)), int(2)],
+		t: [read('t'), read('p'), undefined, { op: 'if', condition: compare('eq', read('p'), int(1)), then: read('t'), else: { absent: true } }],
+		name: constant ? [text('b')] : [read('name'), read('name'), text('ab')],
+		ok: constant ? [{ literal: { type: 'boolean', value: false } }] : [read('ok')],
+		info: [undefined, { record: { m: read('p') } }],
+		team: from.fields.team ? [read('team')] : [undefined],
+	}
+	const identity = [from.identity ? read(from.identity) : read('p'), from.identity ? read(from.identity) : compare('add', read('p'), int(1)), int(3)]
+	const of = Object.fromEntries(Object.keys(type.fields)
+		.map(key => [key, random.pick(key === type.identity ? identity : cells[key])])
+		.filter(([, value]) => value !== undefined))
+	return {
+		op: 'collect',
+		list: source,
+		...(as ? { as } : {}),
+		...(random.chance(0.4) ? { where: randomWhere(random, read) } : {}),
+		...(orderBy ? { orderBy: [{ by: random.pick(keys), ...(random.chance(0.5) ? { direction: random.pick(['asc', 'desc']) } : {}) }] } : {}),
+		...(limit ? { limit } : {}),
+		of: { record: of },
+	}
+}
+/** 把一個清單公式改成接起來的：原本的那一份、別的來源的，或同一份來源裡條件相反的（識別值不會重複）。 */
+function randomConcat(random: Random, { type, expression }: Written, sources: readonly (readonly [Written, Written])[]): Written {
+	const usable = sources.filter(([, from]) => from.fields.team || !type.fields.team || type.fields.team.optional)
+	const parts: Written[] = [expression]
+	if (random.chance(0.4)) {
+		const where = expression.where ?? randomWhere(random, field => ({ field, ...(expression.as ? { of: expression.as } : {}) }))
+		parts[0] = { ...expression, where }
+		parts.push({ ...expression, where: { op: 'not', args: [where] } })
+	}
+	else if (random.chance(0.85)) {
+		parts.push(randomPart(random, type, ...random.pick(usable)))
+	}
+	if (random.chance(0.15))
+		parts.push(randomPart(random, type, ...random.pick(usable)))
+	const { maxItems, ...rest } = type
+	return { type: maxItems === undefined || random.chance(0.5) ? rest : { ...rest, maxItems: maxItems + 1 }, expression: { op: 'concat', args: random.chance(0.3) ? parts.reverse() : parts } }
+}
+/** 和 {@link randomDefinition} 相同，但是至少一個清單公式是接起來的。 */
+function randomConcats(random: Random): Written {
+	const definition = randomDefinition(random)
+	const { a, b, c } = definition.formulas
+	const sources = [
+		...['people', 'people', 'rows', 'steps'].map(name => [name, NOUNS[name].type] as const),
+		[{ noun: 'order', follow: ['lines'] }, NOUNS.order.type.fields.lines] as const,
+	]
+	const both = random.chance(0.3)
+	const first = both || random.chance(0.7) ? randomConcat(random, a, sources) : a
+	const joined = first !== a
+	// 比整份的另一邊：同樣的幾份換順序，或原本沒有接起來的。
+	const twin = joined
+		? { type: first.type, expression: random.chance(0.6) ? { op: 'concat', args: [...first.expression.args].reverse() } : c.expression }
+		: c
+	return { ...definition, formulas: { a: first, b: !joined || both ? randomConcat(random, b, [[{ formula: 'a' }, a.type], ...sources]) : b, c: twin } }
+}
 function randomInputs(random: Random): Written {
 	const pick = (): string => String(random.pick([0, 1, 2]))
 	const row = (): Row => ({ p: pick(), ...(random.chance(0.6) ? { t: pick() } : {}), name: random.pick(['', 'a', 'a', 'ab']), ok: random.chance(0.5) })
@@ -481,11 +553,11 @@ function defined(definition: Written): Extract<ReturnType<typeof defineExpressio
 const tally = (seen: Map<string, number>, label: string): void => void seen.set(label, (seen.get(label) ?? 0) + 1)
 const written = (definition: Written, inputs: Written): string => `${JSON.stringify(definition.formulas)}\n${JSON.stringify(definition.predicates)}\n${JSON.stringify(definition.properties.kept.holds)}\n${JSON.stringify(inputs)}`
 
-function compareEvaluation(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareEvaluation(seed: string, definitions: number, samples: number, make = randomDefinition): ReadonlyMap<string, number> {
 	const random = randomOf(seed)
 	const seen = new Map<string, number>()
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = make(random)
 		const handle = defined(definition).data
 		for (let sample = 0; sample < samples; sample++) {
 			const inputs = randomInputs(random)
@@ -512,12 +584,12 @@ function compareEvaluation(seed: string, definitions: number, samples: number): 
 }
 
 /** 證明用的編碼：輸入固定時，只能是求值器說的那一種結果。 */
-function compareEncoding(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareEncoding(seed: string, definitions: number, samples: number, make = randomDefinition, work = 20_000_000): ReadonlyMap<string, number> {
 	const random = randomOf(seed)
 	const seen = new Map<string, number>()
-	const limits = { nodes: 40_000, cases: 20_000, work: 20_000_000 }
+	const limits = { nodes: 40_000, cases: 20_000, work }
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = make(random)
 		const source = getCompiled(defined(definition).data)!
 		const { compiled } = coreOf(defined(definition).data, source)
 		for (const [kind, name] of [['predicates', 'q'], ['predicates', 'e'], ['formulas', 'b']] as const) {
@@ -588,12 +660,12 @@ function completed(inputs: Written): Written {
 	return { x: '0', people: [], teams: [...codes].map(code => ({ code, w: '0' })), rows: [], steps: [], order: {}, groups: [], ...inputs }
 }
 /** 證明、抽樣和限定大小的結論：反例要真的是反例，證明了的在隨機的輸入上不能有反例。 */
-function compareClaims(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareClaims(seed: string, definitions: number, samples: number, make = randomDefinition): ReadonlyMap<string, number> {
 	const random = randomOf(seed)
 	const seen = new Map<string, number>()
 	const limits = { maxCases: 200, maxWork: 200_000 }
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = make(random)
 		const handle = defined(definition).data
 		const claims: readonly Claim[] = [
 			...['a', 'b'].flatMap((formula): Claim[] => [{ kind: 'settled', formula }, { kind: 'given', formula }, { kind: 'defined', formula }, { kind: 'range', formula }]),
@@ -638,12 +710,12 @@ function compareClaims(seed: string, definitions: number, samples: number): Read
 }
 
 /** mutant 的判斷：「等價」的在隨機的輸入上分不出來，見證真的分得出來。 */
-function compareMutants(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareMutants(seed: string, definitions: number, samples: number, make = randomDefinition): ReadonlyMap<string, number> {
 	const random = randomOf(seed)
 	const seen = new Map<string, number>()
 	const options = { within: { formulas: ['a', 'b'] }, limit: 12 }
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = make(random)
 		const handle = defined(definition).data
 		const result = assessExpressionMutants(handle, [], { ...options, samples: 40, limits: { maxCases: 100, maxWork: 100_000 } })
 		if (!result.success)
@@ -652,7 +724,7 @@ function compareMutants(seed: string, definitions: number, samples: number): Rea
 		const inputs = Array.from({ length: samples }, () => randomInputs(random))
 		for (const [at, verdict] of result.results.entries()) {
 			const { change, path } = verdict.mutant
-			const label = `${path[3] === 'limit' ? 'limit' : change} ${verdict.verdict}`
+			const label = `${path.at(path[3] === 'args' ? 5 : 3) === 'limit' ? 'limit' : change} ${verdict.verdict}`
 			tally(seen, label)
 			const differs = (item: Written): boolean => {
 				const before = expectedOf(definition, item, 'formulas', path[1] as string)
@@ -669,12 +741,12 @@ function compareMutants(seed: string, definitions: number, samples: number): Rea
 }
 
 /** 分支和切換點的結論：說走得到的，那組輸入真的走到；說走不到的，隨機的輸入都沒有走到。 */
-function compareReaches(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareReaches(seed: string, definitions: number, samples: number, make = randomDefinition): ReadonlyMap<string, number> {
 	const random = randomOf(seed)
 	const seen = new Map<string, number>()
 	const options = { samples: 40, limits: { maxCases: 100, maxWork: 100_000 } }
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = make(random)
 		const handle = defined(definition).data
 		const inputs = Array.from({ length: samples }, () => randomInputs(random))
 		/** 這組輸入求得出 `name` 時，走到的分支和落在的切換點。 */
@@ -825,6 +897,51 @@ describe('list formulas and an evaluator that only knows the written definition'
 				expect(satisfiableWith(encoding.variables, allOf(conjunction(encoding.constraints), encoding.predicates.get('one')!.ok), encoding.known(lowered.inputs), { nodes: 40_000, cases: 20_000, work: 20_000_000 }), t)
 					.toBe(status === 'value' ? 'sat' : 'unsat')
 			}
+		}
+	})
+})
+
+describe('list formulas that concat several collects', () => {
+	it('evaluate to the same lists, for the same reasons when there is none', () => {
+		const seen = compareEvaluation('concat evaluation', 120, 20, randomConcats)
+		for (const outcome of ['list', 'empty', 'true', 'false', 'holds', 'violated', ...REASONS.filter(code => code !== 'DIVISION_BY_ZERO')]) {
+			expect(seen.get(outcome), outcome)
+				.toBeGreaterThan(50)
+		}
+	})
+
+	it('are encoded for proofs as what they evaluate to', () => {
+		const seen = compareEncoding('concat encoding', 60, 4, randomConcats, 1_000_000)
+		for (const outcome of ['true', 'false', 'list', 'VALUE_ABSENT', 'RESULT_OUT_OF_RANGE', 'ORDER_TIED']) {
+			expect(seen.get(outcome), outcome)
+				.toBeGreaterThan(5)
+		}
+		// 接起來的識別值兩筆兩筆比，少數幾次很慢；工作量的上限放小一點，那幾次就不比。
+		expect(seen.get('unknown') ?? 0)
+			.toBeLessThan(20)
+	})
+
+	it('are not wrong in what is proved, found and checked up to a size', () => {
+		const seen = compareClaims('concat claims', 8, 40, randomConcats)
+		for (const outcome of ['proof proved', 'proof counterexample', 'sample counterexample', 'bounded bounded']) {
+			expect(seen.get(outcome), outcome)
+				.toBeGreaterThan(5)
+		}
+	})
+
+	it('are not wrong about their mutants', () => {
+		const seen = compareMutants('concat mutants', 12, 40, randomConcats)
+		for (const change of ['orderKey', 'direction', 'where', 'limit']) {
+			expect(seen.get(`${change} survived`), change)
+				.toBeGreaterThan(0)
+		}
+	})
+
+	it('are not wrong about the branches and boundaries that inputs reach', () => {
+		const seen = compareReaches('concat reaches', 12, 60, randomConcats)
+		for (const outcome of ['branch reached', 'boundary found', 'boundary unreachable']) {
+			expect(seen.get(outcome), outcome)
+				.toBeGreaterThan(0)
 		}
 	})
 })

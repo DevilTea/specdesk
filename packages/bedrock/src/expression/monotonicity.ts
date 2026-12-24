@@ -217,6 +217,9 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 				// 集合不是數值的輸入；集合裡（例如 `if` 的條件）用到的數值輸入，方向不知道。
 				return unknown(value.args.flatMap(arg => [...node(arg, list)
 					.keys()]))
+			case 'concat':
+				// 只是清單公式的整個運算式，由 lists.ts 的 `listFormulaOf` 拆成一份一份。
+				return notLowered()
 		}
 	}
 
@@ -246,13 +249,15 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
 		const derived = kind === 'formula' ? listFormulaOf(definition, name) : undefined
 		if (derived) {
-			const { source, node: { where, orderBy = [], limit }, cells } = derived
-			const item = inner(derived.node as ExpressionCollect, undefined)
-			const parts = [...orderBy.map(({ by }) => by), ...Object.values(cells)].map(part => node(part as ExpressionNode, item))
-			lists.set(name, new Set([...itemsOf(source), ...parts.flatMap(part => [...part.keys()]), ...(where ? predicate(where as ExpressionPredicate, item) : []), ...(limit
-				? node(limit as ExpressionNode, undefined)
-						.keys()
-				: [])]))
+			lists.set(name, new Set(derived.parts.flatMap(({ source, node: collect, cells }) => {
+				const { where, orderBy = [], limit } = collect
+				const item = inner(collect as ExpressionCollect, undefined)
+				const values = [...orderBy.map(({ by }) => by), ...Object.values(cells)].map(value => node(value as ExpressionNode, item))
+				return [...itemsOf(source), ...values.flatMap(value => [...value.keys()]), ...(where ? predicate(where as ExpressionPredicate, item) : []), ...(limit
+					? node(limit as ExpressionNode, undefined)
+							.keys()
+					: [])]
+			})))
 		}
 		else if (kind === 'formula') {
 			formulas.set(name, node(definition.formulas![name]!.expression as ExpressionNode, undefined))

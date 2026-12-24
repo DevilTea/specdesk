@@ -252,6 +252,16 @@ export interface ExpressionCollect extends ExpressionPairing {
 	readonly placed?: true
 }
 
+/**
+ * 把幾份清單依 `args` 的順序接起來：先是第一份的每一筆，再來是第二份的。只能是清單公式的整個運算式，每一份都是沒有 `first` 的 {@link ExpressionCollect}，至少一份。
+ * - 同樣的一筆出現兩次就是兩筆；公式的型別有識別欄位時，識別值重複（同一份裡或不同的兩份）是 `RESULT_OUT_OF_RANGE`。
+ * - 並列只在同一份裡面看，規則和單獨一個 `collect` 相同；有一份求不出值，整個就求不出值。
+ */
+export interface ExpressionConcat {
+	readonly op: 'concat'
+	readonly args: readonly ExpressionNode[]
+}
+
 export type ExpressionNode
 	= | { literal: ExpressionLiteral }
 		/** 沒有值（D498 (1)）：`if` 的一支、`followUp` 或 `optional` 的公式的值。拿來比較或計算是型別錯誤，問有沒有用 `isPresent`。 */
@@ -301,6 +311,7 @@ export type ExpressionNode
 		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
 		| ({ op: 'unionOver' | 'intersectOver', list: ExpressionListSource, as?: string, within?: ExpressionWithinItem, of: ExpressionNode } & ExpressionPairing)
 		| ExpressionCollect
+		| ExpressionConcat
 
 export type ExpressionComparisonOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'
 

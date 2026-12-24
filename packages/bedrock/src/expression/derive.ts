@@ -218,6 +218,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'min':
 			case 'max':
 			case 'coalesce':
+			case 'concat':
 				return { ...value, args: value.args.map(arg => node(arg, mode)) }
 			case 'if':
 				return { ...value, condition: predicate(value.condition, mode), then: node(value.then, mode), else: node(value.else, mode) }
