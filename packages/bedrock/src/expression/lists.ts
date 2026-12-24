@@ -29,7 +29,7 @@ export function isOrdered(type: DeepReadonly<ExpressionListType>): boolean {
 }
 
 /**
- * `collect` 的幾筆在 `orderBy` 平手時，清單原本的順序算不算最後一層排序；算的話永遠選得出一筆。清單有宣告 `ordered` 就算（D510），有沒有寫 `orderBy` 都一樣。
+ * `collect` 的幾筆在 `orderBy` 平手時，清單原本的順序算不算最後一層排序；算的話永遠選得出一筆。清單有宣告 `ordered` 就算（D511），有沒有寫 `orderBy` 都一樣。
  *
  * 型別檢查、求值、值域、證明和 mutant 都問這裡，而且都把位置當成接在 `orderBy` 後面的一層。
  */

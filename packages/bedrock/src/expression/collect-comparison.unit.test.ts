@@ -588,7 +588,7 @@ describe('collect and an evaluator that only knows the written definition', () =
 		}
 	})
 
-	// 平手時照清單原本的順序（D510），所以不會並列。
+	// 平手時照清單原本的順序（D511），所以不會並列。
 	it.each([
 		['value', () => compareEvaluation('ordered evaluation', 100, 20, ORDERED)],
 		['true', () => compareEncoding('ordered encoding', 30, 4, ORDERED)],

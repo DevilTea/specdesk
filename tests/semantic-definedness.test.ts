@@ -122,7 +122,7 @@ describe('the condition for having an answer (1)', () => {
 		firstKinds: op('isEmpty', op('coalesce', pick([['m']], when(op('gt', field('id'), int(0)), { literal: { type: 'set', values: ['x'] } }, n('tags'))), { literal: { type: 'set', values: [] } })),
 		firstInRow: each('r', op('gte', pick([[of('s', 'm')]], of('s', 'k'), op('gte', of('s', 'm'), of('r', 'm')), 's'), int(0))),
 		firstInUnnamedRow: { op: 'forall', list: 'rows', holds: op('gte', op('coalesce', pick([[of('s', 'm')]], of('s', 'id'), undefined, 's'), int(0)), int(0)) },
-		// 清單有宣告順序：平手時照原本的順序，不看方向（D510）。
+		// 清單有宣告順序：平手時照原本的順序，不看方向（D511）。
 		queueTied: op('gte', { ...pick([['m', 'desc']], field('k')), list: 'queue' }, int(0)),
 		queueLevels: op('gte', { ...pick([['m', 'desc'], ['k']], quotient(int(2), field('id')), given(field('k'))), list: 'queue' }, int(0)),
 		firstByFormula: op('gte', pick([['m'], ['id']], f('half')), int(0)),
@@ -187,7 +187,7 @@ describe('the condition for having an answer (1)', () => {
 			// 外面那一筆沒有取代號。
 			unnamed: every(op('gte', first('lines', of('l', 'w'), [{ by: of('l', 'q') }]), field('id'))),
 			ordered: every(op('gte', first('steps', of('l', 'w')), field('id'))),
-			// 有宣告順序的清單平手時照原本的順序（D510）：只有選到的那一筆要有值。
+			// 有宣告順序的清單平手時照原本的順序（D511）：只有選到的那一筆要有值。
 			orderedTied: every(op('gte', first('steps', of('l', 'w'), [{ by: of('l', 'q') }]), field('id'))),
 			// 取了代號，但裡面的清單沒有寫是哪一筆的。
 			bareList: { op: 'forall', list: 'orders', as: 'o', holds: op('gte', first('lines', of('l', 'w'), [{ by: of('l', 'q') }]), of('o', 'id')) },

@@ -268,7 +268,7 @@ describe('the value', () => {
 			.toBe('counterexample')
 	})
 
-	it('settles what orderBy leaves tied by the order of an ordered list (D510)', () => {
+	it('settles what orderBy leaves tied by the order of an ordered list (D511)', () => {
 		// 方向只管這一層：不管 `asc` 或 `desc`，平手時都取原本順序最前面的。
 		for (const [key, expected] of [[asc(field('p')), ['2', '1', '3']], [desc(field('p')), ['1', '3', '1']]] as const) {
 			const handle = defined(taking({ orderBy: [key], of: field('id') }, optional, { ...listed, ordered: true }))
@@ -279,7 +279,7 @@ describe('the value', () => {
 		}
 	})
 
-	it('still sorts an ordered list by its identity in a proof when no tie reads its order (D510)', () => {
+	it('still sorts an ordered list by its identity in a proof when no tie reads its order (D511)', () => {
 		const queue = (maxItems: number, ordered: object = { ordered: true }) => ({ type: { type: 'list', maxItems, identity: 'id', ...ordered, fields: { id: { type: 'integer' }, p: { type: 'integer' } } } })
 		const proof = (definition: object) => proveExpression(defined(definition), { kind: 'always', predicate: 'q' }).status
 		// 讀的是另一份清單。
@@ -299,7 +299,7 @@ describe('the value', () => {
 			.toBe('proved')
 	})
 
-	it('does not reorder the items of an ordered list in a proof when only a tie reads their order (D510)', () => {
+	it('does not reorder the items of an ordered list in a proof when only a tie reads their order (D511)', () => {
 		const smallest = (ordered: object) => defined({
 			...taking({ orderBy: [asc(field('p'))], of: field('id') }, optional, { ...listed, ...ordered, identity: 'id' }),
 			// 並列的幾筆裡取到的識別值最小：只有照識別值排好時才對。

@@ -253,7 +253,7 @@ function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>
 	const matches = (name: string) => where === undefined ? TRUE : at(where, name)
 	const ofMatching = (name: string, holds: unknown) => holds === TRUE ? TRUE : anyOf([notOf(matches(name)), holds])
 	const equal = (index: number) => ({ op: 'eq', args: [at(keys[index]!.by, item), at(keys[index]!.by, other)] })
-	/** 清單有宣告順序時，每一層都平手就照原本的順序（D510），只會有一筆排在最前面。沒有寫 `orderBy` 的一定有宣告（不然是型別錯誤）。 */
+	/** 清單有宣告順序時，每一層都平手就照原本的順序（D511），只會有一筆排在最前面。沒有寫 `orderBy` 的一定有宣告（不然是型別錯誤）。 */
 	const start = itemStart(source, id => world.noun(id)?.type)
 	const type = 'list' in start ? world.noun(start.list)?.type : 'items' in start ? start.items : undefined
 	const inPlace = keys.length === 0 || (type?.type === 'list' && type.ordered === true)
