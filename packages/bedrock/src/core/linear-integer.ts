@@ -856,6 +856,10 @@ export interface SplitStrategy {
 	readonly lazy: boolean
 }
 
+export const PLAIN: SplitStrategy = { focused: false, lazy: false }
+export const FOCUSED: SplitStrategy = { focused: true, lazy: false }
+export const LAZY: SplitStrategy = { focused: true, lazy: true }
+
 /** 第一種拆法第一輪用多少工作量；之後每一輪加倍。小的問題在這一輪做完，輪不到第二種。 */
 const FIRST_TURN = 4_000
 /** 第二種拆法每一輪用的工作量是第一種的幾分之一：原本靠第一種做得完的，大部分的預算還是留給它。 */
@@ -868,7 +872,7 @@ const SECOND_SHARE = 4
  * 先拆哪一個 or 決定要找幾種情況，沒有一種拆法對所有的公式都好，所以兩種輪流做，先有答案的算數。第一種由 `focused` 決定（{@link SplitStrategy}），第二種兩個都開。
  */
 export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, used?: (budget: IntegerBudget) => void, focused = false): IntegerResult {
-	return solveInTurns(variables, formula, budget, [{ focused, lazy: false }, { focused: true, lazy: true }], FIRST_TURN, used)
+	return solveInTurns(variables, formula, budget, [focused ? FOCUSED : PLAIN, LAZY], FIRST_TURN, used)
 }
 
 /**
@@ -1027,7 +1031,7 @@ export function extent(linear: Linear, boundsOf: (variable: number) => IntegerVa
 
 /**
  * 有些變數的值已經知道（`known`：變數的編號到值）時，公式有沒有解。輔助變數大多由已知的變數一路算得出來，所以先反覆代入：由界就看得出真假的式子換成常數，只剩
- * 一個變數的等式和不等式收緊那個變數的界，界收到一個值就是知道了。沒有新的變化時，剩下的交給 {@link solveIntegerFormula}，`used` 收到它用掉的預算。
+ * 一個變數的等式和不等式收緊那個變數的界，界收到一個值就是知道了。沒有新的變化時，剩下的交給 {@link solveInTurns}，`used` 收到它用掉的預算。
  */
 export function satisfiableWith(variables: readonly IntegerVariable[], formula: LinearFormula, known: ReadonlyMap<number, bigint>, budget: IntegerBudget, used?: (budget: IntegerBudget) => void): IntegerResult['status'] {
 	const lower = variables.map(variable => variable.min)
@@ -1094,5 +1098,6 @@ export function satisfiableWith(variables: readonly IntegerVariable[], formula: 
 		}
 	}
 	const bounds = lower.map((min, index): IntegerVariable => ({ ...(min === undefined ? {} : { min }), ...(upper[index] === undefined ? {} : { max: upper[index] }) }))
-	return solveIntegerFormula(bounds, rest, budget, used).status
+	// 已知的定下來之後多半有解，沒定下來的 or 只要有一個選項成立就好：先用只拆不滿足的。
+	return solveInTurns(bounds, rest, budget, [LAZY, PLAIN], FIRST_TURN, used).status
 }

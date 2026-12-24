@@ -1,7 +1,7 @@
 import type { IntegerBudget, IntegerResult, IntegerVariable, Linear, LinearFormula, SplitStrategy } from './linear-integer'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, lessOrEqual, lessThan, negate, satisfiableWith, scaleLinear, solveIntegerFormula, solveInTurns, splitLast, TRUE, variableLinear } from './linear-integer'
+import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, FOCUSED, LAZY, lessOrEqual, lessThan, negate, PLAIN, satisfiableWith, scaleLinear, solveIntegerFormula, solveInTurns, splitLast, TRUE, variableLinear } from './linear-integer'
 
 // 整數線性公式的判定程序（D345 第 2 點）：小值域上和暴力列舉比較，解一定要真的滿足公式。
 const budget: IntegerBudget = { nodes: 10_000, cases: 10_000, work: 10_000_000 }
@@ -17,9 +17,6 @@ function valueOf(linear: Linear, model: readonly bigint[]): bigint {
 }
 
 /** 每一種拆法單獨做，還有兩種每看一個節點就換手：小的公式在 {@link solveIntegerFormula} 裡輪不到第二種。 */
-const PLAIN: SplitStrategy = { focused: false, lazy: false }
-const FOCUSED: SplitStrategy = { focused: true, lazy: false }
-const LAZY: SplitStrategy = { focused: true, lazy: true }
 const STRATEGIES: readonly (readonly [string, readonly SplitStrategy[]])[] = [['plain', [PLAIN]], ['focused', [FOCUSED]], ['lazy', [LAZY]], ['plain and lazy in turns', [PLAIN, LAZY]], ['focused and lazy in turns', [FOCUSED, LAZY]]]
 function solveBy(strategies: readonly SplitStrategy[], variables: readonly IntegerVariable[], formula: LinearFormula): IntegerResult {
 	return solveInTurns(variables, formula, budget, strategies, 1)
@@ -510,6 +507,21 @@ describe('solveIntegerFormula', () => {
 		}), { numRuns: 1_000, seed: 20261222 })
 		expect(Math.min(seen.sat, seen.unsat))
 			.toBeGreaterThan(100)
+	})
+
+	it('does not split what already holds once some variables are known', () => {
+		// 前面的 or 都已經滿足，只有最後一個 or 要拆：照順序拆會先拆完前面的。
+		const values = Array.from({ length: 16 }, (_, index) => variableLinear(index))
+		const formula = allOf(
+			...values.map((value, index) => anyOf(lessOrEqual(value, of(BigInt(index))), lessOrEqual(of(30n), value))),
+			anyOf(lessOrEqual(of(20n), values[6]!), lessOrEqual(of(20n), values[7]!), lessOrEqual(of(20n), values[8]!)),
+			lessOrEqual(addLinear(values[0]!, values[1]!), addLinear(variableLinear(16), of(20n))),
+		)
+		const variables = Array.from({ length: 17 }, () => ({ min: 0n, max: 40n }))
+		expect(satisfiableWith(variables, formula, new Map([[16, 9n]]), { nodes: 4, cases: 100, work: 100_000 }))
+			.toBe('sat')
+		expect(solveInTurns(variables, allOf(formula, equalTo(variableLinear(16), of(9n))), { nodes: 4, cases: 100, work: 100_000 }, [PLAIN], 1_000))
+			.toEqual({ status: 'unknown' })
 	})
 
 	it('works out the other variables from the known ones without searching', () => {
