@@ -1,6 +1,6 @@
 // 清單公式（補格式組 2c-2）和一個獨立的求值器對照：它直接在作者寫的定義和 JSON 的陣列上算，不經過型別檢查、展開和編碼。定義由種子決定，同樣的種子一定得到同樣的定義和輸入。
 import type { ExpressionDefinition, ExpressionInputs, ExpressionOutputValue } from './types'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { allOf, conjunction, negate, satisfiableWith } from '../core/linear-integer'
 import { proveWithinSize } from './bounded-proof'
 import { getCompiled } from './definition'
@@ -9,6 +9,9 @@ import { encodeExpression } from './linear'
 import { rangesOf } from './ranges'
 import { coreOf, lowerInputs } from './record-map'
 import { generator } from './samples'
+
+// 隨機比對算得多，CI 的機器上會超過預設的 5 秒；這裡量的是對不對，不是快不快。
+vi.setConfig({ testTimeout: 30_000 })
 
 type Written = any
 type Row = Readonly<Record<string, Written>>
