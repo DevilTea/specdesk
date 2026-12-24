@@ -15,9 +15,10 @@ import type { Encoding } from './linear'
 import type { OwnReads } from './own-reads'
 import type { RangeAnalysis, ValueRange } from './ranges'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionListType, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionListType, ExpressionPredicate, ExpressionScalarType, ExpressionValueType } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { allOf, conjunction, formulaSize, negate, solveIntegerFormula } from '../core/linear-integer'
+import { proofProbe } from '../core/proof-probe'
 import { compare, exact, format } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
@@ -310,6 +311,59 @@ function provedByRanges(analysis: RangeAnalysis, target: Goal): boolean {
 	}
 }
 
+/** 一個條件一定要成立的幾個部分：`all` 攤開，直接引用另一個 Predicate 時看它的內容。 */
+function partsOf(compiled: CompiledExpression, root: DeepReadonly<ExpressionPredicate>): readonly DeepReadonly<ExpressionPredicate>[] {
+	const parts: DeepReadonly<ExpressionPredicate>[] = []
+	const stack = [root]
+	/** 引用過的 Predicate：同一個看一次就好，層層引用也不會變成 2 的次方。 */
+	const seen = new Set<string>()
+	while (stack.length > 0) {
+		const part = stack.pop()!
+		if ('predicate' in part) {
+			if (!seen.has(part.predicate))
+				stack.push(compiled.definition.predicates![part.predicate]!.predicate)
+			seen.add(part.predicate)
+		}
+		else if (part.op === 'all') {
+			stack.push(...part.args)
+		}
+		else {
+			parts.push(part)
+		}
+	}
+	return parts
+}
+
+/**
+ * 條件的寫法，拿來比兩個條件是不是同一個：物件的 key 排好，逐筆運算的代號（`as` 和讀它的 `of`、`position`、`at`）換成第幾個出現的。代號只是名字，照同一個規則一對一換掉不會改變意思。
+ */
+function writtenAs(root: DeepReadonly<ExpressionPredicate>): string {
+	const names = new Map<string, number>()
+	return JSON.stringify(root, (key, value: unknown) => {
+		if (typeof value === 'string' && ['as', 'of', 'position', 'at'].includes(key)) {
+			names.set(value, names.get(value) ?? names.size)
+			return names.get(value)
+		}
+		return typeof value === 'object' && value !== null && !Array.isArray(value)
+			? Object.fromEntries(Object.entries(value)
+					.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+			: value
+	})
+}
+
+/**
+ * 主張的每個部分都原樣寫在前提裡：前提成立時它就成立，不用解。操作沒有改到不變量讀的名詞時就是這樣。在改寫出來的定義上比，第二次求值讀到改過的名詞的已經換成複本，不會和第一次的當成同一個。
+ * 寫法不同只是認不出來，照常去解。
+ */
+function restates({ compiled, kind, predicate, assume }: Goal): boolean {
+	if (kind !== 'always' || assume.length === 0)
+		return false
+	const given = new Set(assume.flatMap(name => partsOf(compiled, { predicate: name }))
+		.map(writtenAs))
+	return partsOf(compiled, { predicate: predicate! })
+		.every(part => given.has(writtenAs(part)))
+}
+
 /** 一個名詞合法的預設值：數值是範圍裡最靠近 0 的，boolean 是 false，enum 是第一個值，list 是空的。 */
 export function defaultInput(type: DeepReadonly<ExpressionValueType>): ExpressionInputValue {
 	switch (type.type) {
@@ -424,22 +478,31 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 	if (target.unsupported)
 		return { status: 'incomplete', reason: 'unsupported', diagnostics: [diagnostic('PROOF_UNSUPPORTED', target.unsupported.path, target.unsupported.message, 'incomplete')] }
 	const { subject } = target
+	const start = proofProbe.current?.start
 	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string, method: ExpressionProofMethod = 'linear'): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: ExpressionProofMethod, diagnostics: readonly ExpressionDiagnostic[] } =>
 		({ status: 'incomplete', reason, method, diagnostics: [diagnostic(code, path, message, 'incomplete')] })
 	/** 證出來之後先核對（proof-audit.ts）；對不上時不能當成證明。 */
 	const proved = (method: ExpressionProofMethod, encoding?: Encoding, spent = 0): ReturnType<typeof solveGoal> => {
+		const done = start?.('audit')
 		const audited = auditProof(target, encoding, size, { work: limits.maxWork - spent, ...(used ? { used } : {}) })
+		done?.()
 		if (audited === 'unfinished')
 			return incomplete('budget', 'PROOF_LIMIT', subject, AUDIT_UNFINISHED, method)
 		return audited ? { status: 'proved', method } : incomplete('unconfirmed', 'PROOF_LIMIT', subject, AUDIT_FAILED, method)
 	}
-	if (provedByRanges(rangesOf(target.compiled, 'refined'), target))
+	const ranged = start?.('ranges')
+	const byRanges = provedByRanges(rangesOf(target.compiled, 'refined'), target)
+	ranged?.()
+	if (byRanges)
 		return proved('interval')
+	if (restates(target))
+		return proved('linear')
 	/** 用一種寫法找一次；`bounded` 見 {@link encodeExpression}。`only` 是只看前提（不可能成立時，主張一定成立），或只看主張（沒有前提就成立時，有前提也成立）。 */
 	const search = (bounded?: ReadonlySet<string>, only?: 'premises' | 'claim'): ReturnType<typeof solveGoal> => {
 		// 不看的那一邊也不翻，它的輔助變數和限制才不會佔預算。
 		const [claimed, assume, require] = [only !== 'premises', only === 'claim' ? [] : target.assume, only === 'claim' ? [] : target.require]
 		let encoding: Encoding
+		const encoded = start?.('encode')
 		try {
 			encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
 				formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
@@ -450,6 +513,9 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 			if (!(error instanceof Unsupported))
 				throw error
 			return incomplete(error.reason, error.reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate(error.path), error.message)
+		}
+		finally {
+			encoded?.()
 		}
 		const parts = [
 			...encoding.constraints,
@@ -469,10 +535,12 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 		if (formulaSize(query, limits.maxSize) > limits.maxSize)
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
 		let spent = 0
+		const solved = start?.('solve')
 		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, (budget) => {
 			spent = budget.work
 			used?.(budget)
 		}, encoding.nested)
+		solved?.()
 		if (result.status === 'unsat')
 			return proved('linear', encoding, spent)
 		if (result.status === 'unknown')

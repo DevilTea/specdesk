@@ -257,7 +257,8 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 	})
 
 	it('adds the sentence about lists to a proof over its limits only when the claim reads a list', async () => {
-		const property = { assume: { op: 'forall', list: 'widgets', holds: { op: 'lte', args: [{ field: 'size' }, integer('5')] } }, holds: { op: 'not', args: [{ op: 'exists', list: 'widgets', holds: { op: 'gt', args: [{ field: 'size' }, integer('5')] } }] } }
+		// 前提說每一筆的大小不超過 5，加起來就不超過筆數的 5 倍：每一筆有沒有都要分開看，情況上限 1 時超過上限。
+		const property = { assume: { op: 'forall', list: 'widgets', holds: { op: 'lte', args: [{ field: 'size' }, integer('5')] } }, holds: { op: 'lte', args: [{ op: 'sum', list: 'widgets', of: { op: 'max', args: [{ field: 'size' }, integer('3')] } }, { op: 'mul', args: [{ op: 'count', list: 'widgets' }, integer('5')] }] } }
 		// 差的絕對值不是負的：要分兩個情況才證得出，情況上限 1 時超過上限。
 		const low = { noun: 'low' }
 		const high = { noun: 'high' }

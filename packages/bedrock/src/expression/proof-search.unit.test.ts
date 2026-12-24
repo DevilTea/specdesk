@@ -28,6 +28,22 @@ function rows(size: number, rest: Omit<ExpressionDefinition, 'nouns'>): Expressi
 }
 
 describe('how far a proof gets', () => {
+	it('answers for a predicate nested as deep as a definition allows', () => {
+		// 一個引用前一個，每個自己再套 12 層：接近定義大小的上限。
+		const predicates: Record<string, { predicate: ExpressionPredicate }> = { p0: { predicate: is('lte', noun('x'), int('3')) } }
+		for (let index = 1, count = 0; index <= 200; index++) {
+			let inner: ExpressionPredicate = { predicate: `p${index - 1}` }
+			for (let level = 0; level < 12; level++, count++)
+				inner = count % 2 === 0 ? { op: 'all', args: [inner, is('lte', noun('x'), int(String(5 + count % 3)))] } : { op: 'any', args: [inner, is('gte', noun('y'), int(String(count % 7)))] }
+			predicates[`p${index}`] = { predicate: inner }
+		}
+		predicates.whole = { predicate: { op: 'any', args: [{ predicate: 'p200' }, is('gte', add(noun('x'), noun('y')), int('12'))] } }
+		const digit = { type: { type: 'integer' as const, min: '0', max: '9' } }
+		const handle = valid({ nouns: { x: digit, y: digit }, predicates })
+		expect(proveExpression(handle, { kind: 'always', predicate: 'whole' }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
 	it('proves that adding to one optional field of every row never lowers the total', () => {
 		const claim = (step: string) => valid(rows(4, {
 			formulas: { tot: { type: natural, expression: total(add(given('q0'), ...names.slice(1)
@@ -77,5 +93,99 @@ describe('how far a proof gets', () => {
 			expect(proveExpression(definition('-10'), { kind: 'never', predicate: 'fits' }).status)
 				.toBe('counterexample')
 		}
+	})
+
+	it('does not split what the contradiction does not need: conditions over every row of long lists', () => {
+		const list = (maxItems: number, fields: Record<string, unknown>) => ({ type: { type: 'list', identity: 'id', maxItems, fields: { id: { type: 'integer' }, ...fields } } })
+		const every = (holds: ExpressionPredicate): ExpressionPredicate => ({ op: 'forall', list: 'ls', holds })
+		const implies = (a: ExpressionPredicate, b: ExpressionPredicate): ExpressionPredicate => ({ op: 'any', args: [{ op: 'not', args: [a] }, b] })
+		const state = (value: string): ExpressionPredicate => is('eq', { field: 'box', follow: ['state'] } as unknown as ExpressionNode, { literal: { type: 'enum', value } })
+		const nouns = {
+			ls: list(20, { q0: natural, box: { type: 'ref', list: 'boxes' } }),
+			boxes: list(10, { state: { type: 'enum', values: ['open', 'closed'] } }),
+		}
+		const some: ExpressionPredicate = { op: 'exists', list: 'ls', holds: is('gt', { field: 'q0' }, int('3')) }
+		const counted: ExpressionNode = { op: 'count', list: 'ls', where: is('gt', { field: 'q0' }, int('3')) }
+		const pairs: readonly (readonly [ExpressionPredicate, ExpressionPredicate])[] = [
+			[implies(every(is('gte', { field: 'q0' }, int('10'))), every(is('gte', { field: 'q0' }, int('5')))), implies(every(is('gte', { field: 'q0' }, int('5'))), every(is('gte', { field: 'q0' }, int('10'))))],
+			[implies(some, is('gte', counted, int('1'))), implies(some, is('gte', counted, int('2')))],
+			[implies(every(state('open')), every({ op: 'not', args: [state('closed')] })), implies(every(state('open')), every(state('closed')))],
+		]
+		for (const [right, wrong] of pairs) {
+			const handle = valid({ nouns, predicates: { right: { predicate: right }, wrong: { predicate: wrong } } } as unknown as ExpressionDefinition)
+			expect(proveExpression(handle, 'right'))
+				.toEqual({ status: 'proved', method: 'linear' })
+			expect(proveExpression(handle, 'wrong'))
+				.toMatchObject({ status: 'counterexample' })
+		}
+	})
+})
+
+describe('a claim that restates its premise', () => {
+	const text = { type: 'text' }
+	const list = (fields: Record<string, unknown>, more = {}) => ({ type: { type: 'list', fields, ...more } })
+	const nouns = {
+		files: list({ path: text }, { maxItems: 8 }),
+		owners: list({ path: text, level: { type: 'integer' } }),
+		other: { type: { type: 'integer' } },
+	}
+	const field = (name: string, of: string) => ({ field: name, of })
+	/** 每個檔案都有一位 owner；`file`、`owner` 是代號。 */
+	const owned = (file: string, owner: string, level = '3') => ({ op: 'forall', list: 'files', as: file, holds: { op: 'exists', list: 'owners', as: owner, holds: { op: 'all', args: [
+		{ op: 'eq', args: [field('path', owner), field('path', file)] },
+		{ op: 'gte', args: [field('level', owner), int(level)] },
+	] } } })
+	const property = (item: Record<string, unknown>, predicates: Record<string, unknown> = {}) => proveExpression(
+		valid({ nouns, predicates: Object.fromEntries(Object.entries(predicates)
+			.map(([name, predicate]) => [name, { predicate }])), properties: { kept: item } } as unknown as ExpressionDefinition),
+		{ kind: 'property', property: 'kept' },
+	)
+	const small = is('lte', noun('other'), int('5'))
+
+	it('is proved whatever the condition costs, even over a list without a limit', () => {
+		// 兩層的量詞、沒有上限的清單：解的話做不完。
+		expect(property({ assume: owned('f', 'o'), holds: owned('f', 'o') }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(property({ assume: { op: 'all', args: [small, owned('f', 'o')] }, holds: owned('x', 'y') }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		// 寫成引用、只要其中幾個部分也一樣。
+		expect(property({ assume: { predicate: 'both' }, holds: { op: 'all', args: [{ predicate: 'inner' }, small] } }, { inner: owned('f', 'o'), both: { op: 'all', args: [{ predicate: 'inner' }, small] } }))
+			.toEqual({ status: 'proved', method: 'linear' })
+	})
+
+	it('holds again in the second run when the operation changes nothing it reads', () => {
+		const again = { inner: owned('f', 'o') }
+		expect(property({ assume: { predicate: 'inner' }, followUp: { other: { op: 'add', args: [noun('other'), int('1')] } }, holds: { predicate: 'inner', run: 'followUp' } }, again))
+			.toEqual({ status: 'proved', method: 'linear' })
+		// 改到讀的欄位時不是同一個條件。
+		expect(property({ assume: { predicate: 'inner' }, followUp: { owners: { op: 'map', set: { level: { op: 'sub', args: [{ field: 'level' }, int('1')] } } } }, holds: { predicate: 'inner', run: 'followUp' } }, again).status)
+			.not
+			.toBe('proved')
+		expect(property({ assume: { predicate: 'low' }, followUp: { other: { op: 'add', args: [noun('other'), int('1')] } }, holds: { predicate: 'low', run: 'followUp' } }, { low: small }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('is not confused by conditions that only look alike', () => {
+		const status = (assume: unknown, holds: unknown) => property({ assume, holds }).status
+		// 值、清單的順序和代號指到哪一筆不同，都不是同一個條件。
+		expect(status(owned('f', 'o', '3'), owned('f', 'o', '4')))
+			.not
+			.toBe('proved')
+		const nested = (first: string, second: string) => ({ op: 'forall', list: 'files', as: 'a', holds: { op: 'exists', list: 'files', as: 'b', holds: { op: 'neq', args: [field('path', first), field('path', second)] } } })
+		expect(status(nested('a', 'b'), nested('a', 'a')))
+			.toBe('counterexample')
+		expect(status(nested('a', 'a'), nested('a', 'b')))
+			.toBe('proved')
+		// 前提只有一部分成立、或不是「全部成立」時不能拿來用。
+		expect(status({ op: 'any', args: [small, is('gte', noun('other'), int('9'))] }, small))
+			.toBe('counterexample')
+		expect(status({ op: 'not', args: [small] }, small))
+			.toBe('counterexample')
+		expect(status(small, { op: 'all', args: [small, is('lte', noun('other'), int('4'))] }))
+			.toBe('counterexample')
+		// 前提說成立，不能證出它不成立。
+		const handle = valid({ nouns, predicates: { small: { predicate: small } } } as unknown as ExpressionDefinition)
+		expect(proveExpression(handle, { kind: 'never', predicate: 'small', assume: 'small' }).status)
+			.toBe('counterexample')
 	})
 })
