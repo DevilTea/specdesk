@@ -305,7 +305,7 @@ describe('invalid settings fail together, in one readable error', () => {
 		})
 		expect(error.problems).toEqual([
 			'PORT "eighty" is not an integer from 1 to 65535.',
-			'SPECDESK_TRUST_PROXY "yes" is not true or false.',
+			'SPECDESK_TRUST_PROXY "yes" is not true, false, an IP address or a CIDR range (prefix length 1 or more).',
 			expect.stringContaining('SPECDESK_PUBLIC_URL "https://specdesk.corp.example/app" is not an origin: it must have no path'),
 			'SPECDESK_LOG_LEVEL "verbose" is not one of error, warn, info, debug.',
 			expect.stringContaining('SPECDESK_SECRET_KEY is not set'),
@@ -319,6 +319,20 @@ describe('invalid settings fail together, in one readable error', () => {
 		])
 		expect(error.message.split('\n')[0]).toBe('The platform configuration is invalid (12 problems):')
 		for (const problem of error.problems) expect(error.message).toContain(`  - ${problem}`)
+	})
+
+	it('reads SPECDESK_TRUST_PROXY as true, false or a list of proxies, and refuses a list with any invalid entry', () => {
+		const trustProxy = (value: string) => loadPlatformConfig(base({ SPECDESK_TRUST_PROXY: value })).network.trustProxy
+		expect(trustProxy('TRUE')).toBe(true)
+		expect(trustProxy('false')).toBe(false)
+		expect(trustProxy('192.0.2.10')).toEqual(['192.0.2.10'])
+		expect(trustProxy('192.0.2.10, 198.51.100.0/24 192.0.2.10')).toEqual(['192.0.2.10', '198.51.100.0/24'])
+		expect(problemsOf(base({ SPECDESK_TRUST_PROXY: ',' })).problems).toEqual(['SPECDESK_TRUST_PROXY lists no address.'])
+		// `true` 和位址不能混用：有一個項目不合法就不啟動，不會默默退回比較寬的設定。
+		expect(problemsOf(base({ SPECDESK_TRUST_PROXY: '192.0.2.10,true,0.0.0.0/0' })).problems).toEqual([
+			'SPECDESK_TRUST_PROXY "true" is not true, false, an IP address or a CIDR range (prefix length 1 or more).',
+			'SPECDESK_TRUST_PROXY "0.0.0.0/0" is not true, false, an IP address or a CIDR range (prefix length 1 or more).',
+		])
 	})
 
 	it('refuses an empty or repeated sign-in provider list', () => {
