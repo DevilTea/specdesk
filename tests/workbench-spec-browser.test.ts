@@ -88,7 +88,7 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'ascii' }, { literal: { type: 'text', value: 'vt01' } }] },
 	] } } }, properties: { foldsTheSame: { title: '換過大小寫的相同', assume: { op: 'matches', args: [{ noun: 'passCode' }], pattern: 'VT[^0-4a-z]+' }, holds: { op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }, { op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }] } } } } }),
 	{ op: 'create', kind: 'noun', alias: 'tmp:voucher', data: { key: 'voucher', title: '折抵金額', definition: '訪客帶來的折價券，可以沒有。', type: { type: 'integer', min: '1', max: '100', optional: true } } },
-	{ op: 'create', kind: 'noun', alias: 'tmp:visits', data: { key: 'visits', title: '來訪紀錄', definition: '每次來訪。', type: { type: 'list', maxItems: 5, fields: [{ key: 'host', type: { type: 'text' } }, { key: 'minutes', type: { type: 'integer', min: '0', optional: true } }] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:visits', data: { key: 'visits', title: '來訪紀錄', definition: '每次來訪。', type: { type: 'list', maxItems: 5, ordered: true, fields: [{ key: 'host', type: { type: 'text' } }, { key: 'minutes', type: { type: 'integer', min: '0', optional: true } }] } } },
 	rule('tmp:voucherRule', feature, '有折價券才少收。', { decisionTable: { key: 'voucherLevel', inputs: ['voucher'], outputs: [{ key: 'level', type: { type: 'enum', values: ['none', 'some'] } }], hitPolicy: 'unique', rules: [
 		{ key: 'without', when: { voucher: { absent: true } }, then: { level: 'none' } },
 		{ key: 'with', when: { voucher: { absent: false } }, then: { level: 'some' } },
@@ -983,6 +983,12 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await from.waitFor({ timeout: 15_000 })
 			expect((await from.innerText()).trim()).toBe('收據')
 			expect((await written.locator('[data-spec-noun-loosened-fields] code').innerText()).trim()).toBe('deposit, refund.voucher')
+			// 順序有意義的清單（11 §2「順序和相同」）用一句話說明，不列成設定；沒有宣告的不顯示。
+			expect(await written.locator('[data-spec-noun-ordered]').count()).toBe(0)
+			const visits = await openNode(page, ids.visits!, 'fees')
+			await visits.locator('[data-spec-noun-ordered]').waitFor({ timeout: 15_000 })
+			expect((await visits.locator('[data-spec-noun-ordered]').innerText()).trim()).toContain('each item has a position')
+			expect(await visits.locator('[data-spec-noun-setting]').allInnerTexts()).toEqual(['5'])
 			const envelope = await openNode(page, ids.envelope!, 'fees')
 			await envelope.locator('[data-spec-noun-field-loosen]').waitFor({ timeout: 15_000 })
 			expect((await envelope.locator('[data-spec-noun-field-loosen]').innerText()).trim()).toBe('loosened here: deposit')

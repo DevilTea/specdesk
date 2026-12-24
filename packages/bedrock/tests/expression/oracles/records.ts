@@ -236,6 +236,8 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 			return Object.fromEntries(Object.entries(value.record)
 				.map(([key, field]) => [key, attempt(() => node(field, item))]))
 		}
+		if ('position' in value)
+			throw new Error('the oracle does not know positions')
 		switch (value.op) {
 			case 'add':
 				return (given(value.args[0], item) as number) + (given(value.args[1], item) as number)

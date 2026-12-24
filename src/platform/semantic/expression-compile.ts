@@ -1180,6 +1180,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 		// 決策表的輸出（D468）：`<表>.<輸出>`。
 		if (typeof value.output === 'string') return world.keyOf(value.output) ?? value.output
 		if (typeof value.field === 'string') return fieldText(value, items)
+		if (typeof value.position === 'string') return `the position of ${value.position}`
 		const args = Array.isArray(value.args) ? value.args : []
 		switch (value.op) {
 			case 'add':

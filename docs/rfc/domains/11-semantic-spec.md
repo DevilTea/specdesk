@@ -91,8 +91,8 @@
         - **只屬於那一筆**：識別值在那一份清單裡不重複，兩張訂單可以有同樣的明細編號；別的地方的 ref 不能指進去。裡面的清單的欄位可以有 ref，指到別的 list 名詞。要被別處引用的，照舊寫成一個 list 名詞加 ref 欄位。
         - **逐筆讀**：`count`、`sum`、`unionOver`、`intersectOver`、`forall`、`exists` 的 `list` 除了 list 名詞，也可以寫 `{ noun: <record 名詞>, follow: [<欄位>, …] }`，走到的要是清單。清單或它外面的 `record` 可以不給時先用 `isPresent` 問，沒有值時求不出值。由 `definedBy` 算出的名詞裡面的清單不能這樣讀，是種類錯（`expression.reference_kind`）：去讀公式取得清單的那個名詞。
         - **清單的每一筆裡面的清單**：範例資料和例子列檢查它的值，`isPresent` 可以問〔共識：D508 (1)〕；巢狀的逐筆運算讀它的每一筆，`list` 寫 `{ field, of?, follow? }`（下面「代號和巢狀」）〔推得：D487、D508〕。補格式組 2a 之前它只有宣告、公式讀不到，讀名詞時的 `declaredOnly` 列出它們；讀得到之後這個欄位拿掉了。
-        - **不能整筆比**〔共識：D508 (2)〕：清單，和裡面有清單的 `record`，用 `eq`、`neq` 比是型別錯誤（組 2 才定順序算不算）。例子列的期望值和算出來的只差裡面的清單的順序時，列檢查沒有完成（`example.evaluation_incomplete`），不算對也不算錯。
-        - **組一筆**：`{ record }` 的清單欄位的值是同一種型別的整份清單：list 名詞、`{ noun, follow }`、`{ formula, follow }`，或包在 `if`、`coalesce` 裡。整份清單不能放在別的地方。
+        - **整筆比**〔推得：D498 (2)、D508 (2)〕：清單，和裡面有清單的 `record`，可以用 `eq`、`neq` 比，規則見下面「順序和相同」。補格式組 2b 之前是型別錯誤〔共識：D508 (2)〕，因為順序算不算還沒有定。
+        - **組一筆**：`{ record }` 的清單欄位的值是同一種型別的整份清單：list 名詞、`{ noun, follow }`、`{ formula, follow }`，或包在 `if`、`coalesce` 裡。除了這裡、`eq` 和 `neq` 的一邊、`isPresent`，整份清單不能放在別的地方。
         - **`effect` 和 `followUp` 不改裡面的清單**：清單欄位只能照抄同一個名詞的同一個欄位，或把可以不給的設成沒有值；寫別的是型別錯誤。list 名詞的 `map` 也一樣：每一筆裡面的清單照抄寫 `{ field, follow? }`，不寫那個欄位就是照舊。操作會改每一筆的，寫成自己的 list 名詞。兩個 `effect` 的清單欄位因此只差有沒有值，其他欄位照逐欄比；比不完時列檢查沒有完成。
         - **型別相同**〔共識：D508 (3)〕：引用同一個 list 名詞才相同；兩份清單各自寫了一樣的欄位是不同的型別，訊息提示寫成一個 list 名詞、兩邊用 `{ noun }` 引用。
         - 大小：`record` 和裡面的清單合起來最多 16 層、1,000 個欄位（`noun.field_noun_limit`）。
@@ -131,6 +131,12 @@
           - 每一筆裡照舊不能直接寫具名的 Predicate。
           - 不重複的寫法是「和它一樣的只有一筆」：每一筆 `a`，同一個 list 裡和 `a` 相同的 `b` 有 1 筆。
           - 現況〔實作：組 2a〕：`bedrock/expression` 格式版本 10；「三份清單巢狀三層」的主張在平台的預設上限內，每份清單 4 筆以上可以查完。每一筆裡讀由 Predicate 算出的名詞照舊可以。
+        - **順序和相同**〔推得：D498 (2)、D508 (2)〕（補格式組 2b，照 [research/logic-extension](../research/logic-extension.md) §3.3）：清單預設沒有順序。順序有意義的寫 `ordered: true`，名詞和裡面的清單都可以。例：流程的步驟有順序，訂單的標籤沒有。
+          - **位置**：`{ position: <代號> }` 是那一筆在它自己那份清單裡的第幾筆，從 1 起算，一定要寫代號。清單沒有宣告順序卻讀位置是型別錯誤（B 級）；代號不存在是寫入拒絕（A 級）。例：「步驟照順序編號」是每一步的編號等於它的位置。
+          - **兩份清單相同**：有宣告順序的，筆數相同而且每個位置的那一筆相同。沒有宣告的，內容和次數相同：同樣的一筆出現兩次和一次不相同，所以「送兩次等於送一次」沒有防重複時找得到反例。一筆相同是每個欄位相同，裡面的清單照它自己的宣告；沒有值和空的清單不同。求值、抽樣和證明用同一個定義。
+          - 有沒有宣告順序是型別的一部分：一份有、一份沒有的不是同一種型別（D508 (3)）。沿 ref 走到別的一筆時，那一筆裡面的清單不能整份比，和不能逐筆讀相同。
+          - **例子列只差順序**：清單沒有宣告順序時算一致，另外列一筆資訊（`example.list_order`），提醒可能漏了宣告；有宣告時是不一致（`example.mismatch`）。list 名詞的「操作後的值」也照這樣比，組 2b 之前順序不同就是不一致。
+          - 現況〔實作：組 2b〕：`bedrock/expression` 格式版本 11。平台的預設上限內，「相同時筆數也相同」這類主張（每一筆三個純量欄位），有順序的每份 100 筆證得完，沒有順序的約 15 筆；欄位愈多筆數愈少。超過時，或清單沒有 `maxItems` 時，是限定大小或抽樣。
         - 現況〔實作：#291〕：`bedrock/expression` 的 wire format 升到格式版本 4。list 型別加 `identity`（欄位的名稱，欄位是 `text`、`integer` 或 `enum`），欄位型別加 `{ type: "ref", list }`；運算式加 `{ op: "count", list, where? }`（`{ op: "count", arg }` 照舊是集合的個數，兩種由形狀分辨）、`{ op: "unionOver" | "intersectOver", list, of }`（D466；空的 list 的交集是集合可以放的全部值），Predicate 加 `{ op: "forall" | "exists", list, holds }`，每一筆裡用 `{ field, follow: [...] }` 沿 ref 讀對方的欄位。`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver` 在格式版本 10 之前互相不巢狀，每一筆裡也不能直接寫具名的 Predicate（D487 (2)）。由定義算出的名詞（D468）和每一筆無關，公式算出的和 Predicate 算出的都可以在每一筆裡讀，它的定義照自己的規則檢查：specdesk 把 Predicate 算出的名詞在每一筆裡編譯成取值成 boolean 的隱藏公式（`if (Predicate) then true else false`），和公式算出的名詞一樣用公式引用。
           - specdesk 的存放：`identity` 存欄位 ID，ref 存 `{ type: "ref", list: <list 名詞 ID> }`（和 `set` 的 `of` 同一種寫法），`follow` 存欄位 ID；MCP 寫 key、`tmp:` 代號或 ID。讀回時名詞型別的 `identity` 和 ref 的 `list` 照存的寫 ID（和 `set` 的 `of` 一樣），運算式的 `field`、`follow` 寫 key；Workbench 的名詞型別畫面把 ref 寫成 list 名詞的 key（取自由名詞產生的 JSON Schema 的 `x-bedrock-ref`，拿不到時寫 ID）。ref 的值存對方識別欄位的值（enum 的識別欄位存值 ID，D358），範例資料、例子列和試算寫傳輸值。
           - 分級（D472）：`identity` 指到這個 list 沒有的欄位、ref 的形狀不對、最上層的名詞是 ref 是寫入拒絕（A 級）；`identity` 指到不是 text、integer、enum 的欄位是型別錯誤，寫得進去，validate 報 `noun.identity_type`（B 級），改好之前這個 list 照樣有型別、當成沒有識別欄位，指到它的 ref 照下面報 `noun.ref_kind`；ref 的 `list` 指到不存在的資源是 `noun.ref_missing`，不是 list 名詞或沒有識別欄位是 `noun.ref_kind`（B 級，擋 merge 和 G2），指到已刪除的 list 名詞是 warning（`noun.ref_deleted`），這樣的名詞在公式裡當成沒有型別（指到它的名詞也一樣，一路推到不再變）；讀它的公式、例子表的欄和範例資料報「沒有型別」（`expression.reference_kind`、`example.column_kind`、`fixture.noun_kind`）時，訊息加一句它的型別本身合法、是它的 ref 或集合指到的名詞有問題。識別值重複、ref 指不到任何一筆：範例資料是 `fixture.value_mismatch`，例子列是 `example.value_invalid`，訊息寫明是哪一種、哪一筆；整數的識別值依數值比（`1` 和 `1.0` 相同）。試算的輸入違反時是 `expression.input_invalid`。

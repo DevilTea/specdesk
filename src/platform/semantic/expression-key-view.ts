@@ -7,7 +7,7 @@ import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { asciiLower, enterItem, fieldValueType, isFieldForm, isInnerListForm, isItemListForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { asciiLower, enterItem, fieldValueType, isFieldForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -358,14 +358,18 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 			return { ...value, literal }
 		}
 		if (isRecord(value.record)) return { ...value, record: Object.fromEntries(Object.entries(value.record).map(([key, item]) => [key, node(item, jsonPointer(`${at}/record`, key), items)])) }
+		// 一筆的位置：代號寫錯和 `of` 寫錯一樣，寫入時就拒絕。
+		if (isPositionForm(value)) {
+			if (typeof value.position !== 'string' || !namesOf(items).includes(value.position)) issues.push({ code: 'semantic.expression_invalid', path: `${at}/position`, message: `position: ${JSON.stringify(value.position)} ${unknownItem(items)}` })
+			return value
+		}
 		// 沿 ref 讀、讀 `record` 裡面（D467 (3)、D498 (3)）：每一步的欄位 `key` 換成 ID。
 		const inItem = typeof value.field === 'string' && isFieldForm(value)
 		if (inItem || (Array.isArray(value.follow) && ['noun', 'formula'].some(kind => typeof value[kind] === 'string') && Object.keys(value).every(key => ['noun', 'formula', 'follow', 'run'].includes(key)))) {
 			const item = inItem ? itemRead(value, items) : undefined
 			// 代號寫錯（D487 (2)）：不知道是哪一份清單，欄位不用再找。
 			if (items && inItem && !item) {
-				const names = namesOf(items)
-				issues.push({ code: 'semantic.expression_invalid', path: `${at}/of`, message: `of: ${JSON.stringify(value.of)} is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver or intersectOver that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).` })
+				issues.push({ code: 'semantic.expression_invalid', path: `${at}/of`, message: `of: ${JSON.stringify(value.of)} ${unknownItem(items)}` })
 				return value
 			}
 			if (inItem && !item) {
@@ -472,6 +476,12 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 
 /** 讀得到的幾筆的代號，由外到內（D487 (2)）。 */
 const namesOf = (items: ReachedItem | undefined): readonly string[] => items ? [...namesOf(items.outer), ...(items.as === undefined ? [] : [items.as])] : []
+
+/** 代號不是這裡讀得到的一筆的說明。 */
+function unknownItem(items: ReachedItem | undefined): string {
+	const names = namesOf(items)
+	return `is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver, intersectOver or map that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).`
+}
 
 /** 讀欄位的一步找不到欄位的說明：`fields` 是那裡有的欄位（不能再往下走時沒有）`previous` 是前一步的欄位，`dropped` 是起點的名詞沒有型別的原因（{@link droppedTypeNote}），`list` 是逐筆讀的 list（第一步寫 `{ field }` 時），`unnamed` 是讀得到不只一筆、卻沒有寫是哪一筆。 */
 function followProblem(step: unknown, fields: readonly StoredField[] | undefined, previous: StoredField | undefined, list: string | undefined, dropped: string, unnamed: boolean): string {

@@ -141,6 +141,11 @@ describe('noun type layout (P1-26, 11 §2)', () => {
 		expect(role).toEqual({ kind: 'enum', settings: [], fields: [], values: [{ id: 'v1', value: 'admin', title: '管理員' }, { id: 'v2', value: 'guest' }] })
 		const items = nounTypeLayout({ type: 'list', maxItems: 20, fields: [{ id: 'f1', key: 'price', title: '單價', type: { type: 'money', currency: 'TWD', min: '0', max: '9999' } }, { id: 'f2', key: 'quantity', type: { type: 'integer', min: '1' } }] })!
 		expect(items).toEqual({ kind: 'list', settings: [{ name: 'maxItems', value: '20' }], fields: [{ id: 'f1', key: 'price', title: '單價', type: 'money TWD [0, 9999]' }, { id: 'f2', key: 'quantity', type: 'integer ≥ 1' }], values: [] })
+		// 順序有意義的清單（11 §2「順序和相同」）：名詞的設定和裡面的清單的型別都看得到。
+		const steps = { type: 'list', ordered: true, fields: [] }
+		expect(nounTypeLayout(steps)!.settings).toEqual([{ name: 'ordered', value: 'true' }])
+		expect(scalarTypeText(steps)).toContain('ordered')
+		expect(scalarTypeText({ type: 'list', fields: [] })).not.toContain('ordered')
 		expect([...nounElementNames(role)]).toEqual([['v1', 'admin'], ['v2', 'guest']])
 		expect([...nounElementNames(items)]).toEqual([['f1', 'price'], ['f2', 'quantity']])
 		expect(nounElementNames(undefined).size).toBe(0)

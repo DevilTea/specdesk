@@ -126,8 +126,8 @@ export function evaluator(definition: ExpressionDefinition, inputs: PlainInputs,
 			}
 			return row[field] ?? null
 		}
-		if ('record' in value)
-			throw new Error('the oracle does not know records')
+		if ('record' in value || 'position' in value)
+			throw new Error('the oracle does not know records and positions')
 		switch (value.op) {
 			case 'add':
 				return (given(value.args[0], item) as number) + (given(value.args[1], item) as number)

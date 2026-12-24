@@ -16,7 +16,7 @@ import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
 import type { Reach } from './lists'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
+import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { entering, followSteps, readFrom } from './lists'
@@ -102,19 +102,19 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 	const unsupported = new Set<string>()
 	let rows = 0
 	/** 逐筆求值的地方：第二次求值時 `map` 過的 list 的欄位換成 `set` 的運算式。 */
-	const each = (operator: { readonly list: ExpressionListSource, readonly as?: string }, mode: Mode): Mode => {
+	const each = (operator: { readonly list: ExpressionListSource, readonly as?: string } & ExpressionPairing, mode: Mode): Mode => {
 		const list = listName(operator.list)
-		const entry = mode.second && Object.hasOwn(followUp, list) ? followUp[list]! : undefined
+		const entry = (mode.second || operator.run) && Object.hasOwn(followUp, list) ? followUp[list]! : undefined
 		// 巢狀或取了代號的重新取：`set` 的運算式換進來之後，裡面的代號不會和外面的相同。
 		const as = mode.list || operator.as !== undefined || (entry && isMap(entry) && entry.as !== undefined) ? `row${++rows}` : undefined
 		const row: Row = { name: list, ...(as === undefined ? {} : { as }), ...(entry && isMap(entry) ? { map: entry } : {}) }
 		return { second: mode.second, list: entering(row, operator, mode.list) }
 	}
-	/** 逐筆的運算改寫之後的代號，和它讀的是外面哪一筆裡面的清單。 */
-	const named = ({ within }: { readonly within?: ExpressionWithinItem }, { list }: Mode): { readonly as?: string, readonly within?: ExpressionWithinItem } => {
+	/** 逐筆的運算改寫之後的代號、它讀的是外面哪一筆裡面的清單，和對齊哪一筆的位置；讀哪一組輸入已經寫進欄位裡，不留 `run`。 */
+	const named = ({ within, at, run }: { readonly within?: ExpressionWithinItem } & ExpressionPairing, { list }: Mode): { readonly as?: string, readonly within?: ExpressionWithinItem } & ExpressionPairing => {
 		const { item, outer } = list!
 		const of = within && readFrom(within, outer).as
-		return { ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}) }
+		return { ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}), ...(at === undefined ? {} : { at: readFrom({ of: at }, outer).as! }), ...(run ? { run: undefined } : {}) }
 	}
 
 	function node(value: ExpressionNode, mode: Mode): ExpressionNode {
@@ -147,6 +147,9 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			// 一定沒有值的運算式沒有型別，不能放進比較裡；另一支留著原本的欄位，型別就和原本相同。
 			return alwaysAbsent(set) ? { op: 'if', condition: NEVER, then: read, else: set } : set
 		}
+		if ('position' in value)
+			// 有代號的一筆改寫之後一定也有；`map` 不改順序，兩組輸入的位置相同。
+			return { position: readFrom({ of: value.position }, mode.list).as! }
 		if ('record' in value)
 			return notLowered()
 		switch (value.op) {

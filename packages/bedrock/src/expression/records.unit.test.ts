@@ -552,9 +552,8 @@ describe('lists inside records (D508)', () => {
 		['the list inside an item outside the items', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: { field: 'lines' } } } } }, expect.stringMatching(/^FIELD_OUTSIDE_LIST formulas\/f\/expression\/list: A list inside an item is only read inside/)],
 		['the list of a formula', { nouns, formulas: { f: { type: integerType, expression: { op: 'count', list: { formula: 'g', follow: ['lines'] } } } } }, expect.stringMatching(/^SHAPE_INVALID formulas\/f\/expression\/list: A list is read from a noun/)],
 		['a list as a formula', { nouns, formulas: { f: { type: line, expression: from(['lines']) } } }, expect.stringMatching(/^SHAPE_INVALID formulas\/f\/type/)],
-		['an equality of records that hold a list', { nouns, predicates: { p: { predicate: { op: 'eq', args: [{ noun: 'order' }, { noun: 'order' }] } } } }, expect.stringMatching(/^TYPE_MISMATCH predicates\/p\/predicate: Field lines: Lists cannot be compared as a whole yet/)],
-		['an equality with a record that leaves the list out', { nouns, predicates: { p: { predicate: { op: 'eq', args: [{ noun: 'order' }, { record: { customer: from(['customer']), lines: from(['lines']) } }] } } } }, expect.stringMatching(/^TYPE_MISMATCH predicates\/p\/predicate: Field lines: Lists cannot/)],
-		['an equality of lists', { nouns, predicates: { p: { predicate: { op: 'neq', args: [from(['lines']), from(['lines'])] } } } }, expect.stringMatching(/^TYPE_MISMATCH predicates\/p\/predicate: Lists cannot be compared as a whole yet/)],
+		['an order between lists', { nouns, predicates: { p: { predicate: { op: 'gt', args: [from(['lines']), from(['lines'])] } } } }, expect.stringMatching(/^TYPE_MISMATCH predicates\/p\/predicate/)],
+		['an equality of lists of different types', { nouns: { ...nouns, spare: { type: { ...line, maxItems: 9 } } }, predicates: { p: { predicate: { op: 'neq', args: [from(['lines']), { noun: 'spare' }] } } } }, 'TYPE_MISMATCH predicates/p/predicate: Cannot compare two lists of different types; two lists have the same type only when both take it from the same list'],
 	])('rejects %s', (_, definition, message) => {
 		expect(problems(definition)[0])
 			.toEqual(message)
@@ -600,7 +599,7 @@ describe('lists inside records (D508)', () => {
 		expect(evaluateExpression(define(definition), { orders: [{ lines }, {}, { lines }, { lines: [] }] }))
 			.toMatchObject({ success: true, formulas: { given: { value: { value: '3' } } } })
 		expect(problems({ ...definition, formulas: { f: { type: order, expression: { record: { customer: { literal: { type: 'text', value: '' } } } } }, g: { type: integerType, expression: { op: 'count', list: 'orders', where: { op: 'eq', args: [{ field: 'lines' }, { field: 'lines' }] } } } } }))
-			.toEqual(['TYPE_MISMATCH formulas/f: The record has no lines, which the formula requires', ...Array.from({ length: 2 }, () => expect.stringMatching(/lines is a list inside each item of orders. Read its items with/))])
+			.toEqual(['TYPE_MISMATCH formulas/f: The record has no lines, which the formula requires'])
 	})
 
 	it('stops when the lists inside the items hold too many items together', () => {
@@ -714,9 +713,9 @@ describe('lists inside records (D508)', () => {
 			expect(problems(property({ record: { k: integer(1), deep: value } })))
 				.toEqual(['TYPE_MISMATCH properties/r/followUp/items/set/box: Field deep: followUp keeps the lists inside each item as they are; write {"field":"box","follow":["deep"]} for this list'])
 		}
-		// 照抄之外照舊讀不到。
-		expect(problems(property({ record: { k: { op: 'if', condition: { op: 'eq', args: [kept, kept] }, then: integer(1), else: integer(0) }, deep: kept } })))
-			.not.toEqual([])
+		// 照抄之外可以問內容相不相同。
+		expect(problems(property({ record: { k: { op: 'if', condition: { op: 'eq', args: [kept, { field: 'other', follow: ['deep'] }] }, then: integer(1), else: integer(0) }, deep: kept } })))
+			.toEqual([])
 	})
 
 	// 清單被拿掉之後，裡面原本指到誰都不重要。
@@ -806,7 +805,7 @@ describe('lists inside records (D508)', () => {
 			.toEqual([expect.stringMatching(/box\.lines is a list inside each item of orders\. Read its items with/)])
 	})
 
-	it('compares an expected list only as far as the order does not matter', () => {
+	it('compares an expected list without its order, and tells when only the order differs', () => {
 		const handle = define({ nouns: { ...nouns, spare: { type: line } }, formulas: { f: { type: order, expression: { record: { customer: from(['customer']), lines: { op: 'if', condition: { op: 'gt', args: [total, integer(4)] }, then: from(['lines']), else: { noun: 'spare' } } } } } } })
 		const inputs = (spare: readonly object[]) => ({ order: { customer: 'x', lines }, spare }) as unknown as ExpressionInputs
 		const result = evaluateExpression(handle, inputs([]))
@@ -819,7 +818,7 @@ describe('lists inside records (D508)', () => {
 			const assessed = assessExpressionMutants(handle, [{ inputs: inputs(spare), formulas: { f: { customer: 'x', lines } as unknown as ExpressionExpectedValue } }])
 			return assessed.success && assessed.results.map(item => `${item.mutant.change} ${item.verdict}`)
 		}
-		// 門檻改成 5 時換成另一份清單；兩份只差順序時不能說抓到。
+		// 門檻改成 5 時換成另一份清單；兩份只差順序時是相同的，沒有抓到。
 		expect([assess([]), assess([...lines].reverse())])
 			.toEqual([['decrease survived', 'increase killed'], ['decrease survived', 'increase survived']])
 	})

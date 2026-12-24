@@ -99,7 +99,7 @@ export type ExpressionReference = Readonly<{
 	items?: InnerListSource
 	/** `noun`：逐筆讀這個名詞裡面的清單（運算的 `list` 寫 `{ noun, follow }`，D508）。 */
 	source?: true
-	/** `noun`、`typeNoun`：這裡可以放整份清單（`record` 的欄位的值、欄位沿用的型別，D508）。 */
+	/** `noun`、`typeNoun`：這裡可以放整份清單（`record` 的欄位的值、`eq` 和 `neq` 的一邊、欄位沿用的型別，D508）。 */
 	whole?: true
 	/**
 	 * 沿 ref 讀（D467 (3)）：`{ field, follow }` 的 `follow` 的一步是 `field`，`list` 是逐筆的那個 list 名詞，`via` 是從那個 list 走到這一步經過的 ref 欄位
@@ -220,7 +220,7 @@ function walkField(value: Readonly<Record<string, unknown>>, path: string, conte
 	return { ...value, field: id === undefined ? value.field : refName(context, 'field', id), ...(follow ? { follow } : {}) }
 }
 
-/** `whole`：這個位置可以放整份清單（`record` 的欄位的值，D508）。 */
+/** `whole`：這個位置可以放整份清單（`record` 的欄位的值、`eq` 和 `neq` 的一邊，D508）。 */
 export function walkNode(value: unknown, path: string, context: WalkContext, items?: ReachedItem, whole = false): unknown {
 	if (!isRecord(value)) return value
 	if (Object.hasOwn(value, 'literal')) {
@@ -339,7 +339,7 @@ export function walkPredicate(value: unknown, path: string, context: WalkContext
 	const copy: Record<string, unknown> = { ...value }
 	if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => walkPredicate(item, `${path}/args/${index}`, context, items))
 	else if (value.op === 'in') copy.args = value.args.map((item, index) => index === 1 && Array.isArray(item) ? item.map((option, at) => walkNode(option, `${path}/args/1/${at}`, context, items)) : walkNode(item, `${path}/args/${index}`, context, items))
-	else copy.args = value.args.map((item, index) => walkNode(item, `${path}/args/${index}`, context, items))
+	else copy.args = value.args.map((item, index) => walkNode(item, `${path}/args/${index}`, context, items, value.op === 'eq' || value.op === 'neq'))
 	return copy
 }
 

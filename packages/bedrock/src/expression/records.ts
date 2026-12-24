@@ -35,7 +35,7 @@ export function renamed<T extends ExpressionOptional>(type: T, rename: (name: st
 }
 
 const listed = new WeakMap<object, boolean>()
-/** 是清單，或裡面有清單的 `record`：組 2 之前不能比相不相同（D508 (2)）。 */
+/** 是清單，或裡面有清單的 `record`。 */
 export function holdsList(type: FieldType): boolean {
 	if (!isRecordType(type))
 		return isListType(type)

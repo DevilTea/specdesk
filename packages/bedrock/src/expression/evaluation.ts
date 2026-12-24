@@ -5,7 +5,7 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
@@ -39,12 +39,20 @@ function itemsWithin(items: readonly Item[], owner: number): readonly Item[] {
 	return groups.get(owner) ?? []
 }
 /** `operator` 讀的清單。 */
-function itemsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Item[] {
-	const items = state.inputs.get(listName(operator.list)) as readonly Item[]
-	return operator.within ? itemsWithin(items, readFrom(operator.within, outer).index) : items
+function itemsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem } & ExpressionPairing, state: Evaluator, outer: Reach<Item> | undefined): readonly Item[] {
+	const all = runOf(operator, state).inputs.get(listName(operator.list)) as readonly Item[]
+	const items = operator.within ? itemsWithin(all, readFrom(operator.within, outer).index) : all
+	return operator.at === undefined
+		? items
+		: items.slice(placeOf(readFrom({ of: operator.at }, outer)))
+				.slice(0, 1)
+}
+/** 一筆在它自己的那一份裡是第幾筆，從 0 起算。 */
+function placeOf(item: Item): number {
+	return item.own ?? item.index
 }
 /** {@link itemsOf} 的每一筆，各自接在外面的那幾筆裡面。 */
-function readings(operator: { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem }, state: Evaluator, outer: Reach<Item> | undefined): readonly Reach<Item>[] {
+function readings(operator: { readonly list: ExpressionListSource, readonly as?: string, readonly within?: ExpressionWithinItem } & ExpressionPairing, state: Evaluator, outer: Reach<Item> | undefined): readonly Reach<Item>[] {
 	return itemsOf(operator, state, outer)
 		.map(item => entering(item, operator, outer))
 }
@@ -334,6 +342,8 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 	}
 	if ('field' in node)
 		return followed(node, path, state, readFrom(node, item))
+	if ('position' in node)
+		return { kind: 'number', value: { n: BigInt(placeOf(readFrom({ of: node.position }, item)) + 1), scale: 0 } }
 	if ('record' in node)
 		return notLowered()
 	switch (node.op) {
@@ -549,7 +559,7 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 			const a = operand(predicate.args[0], [...path, 'args', 0], state, item)
 			const b = operand(predicate.args[1], [...path, 'args', 1], state, item)
 			const result = comparison(predicate.op, a, b)
-			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: item.item.own ?? item.item.index } : {}) })
+			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: placeOf(item.item) } : {}) })
 			return result
 		}
 	}

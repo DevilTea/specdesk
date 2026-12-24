@@ -92,6 +92,33 @@ describe('the audit of a proof', () => {
 			.toMatchObject({ status: 'incomplete', reason: 'unconfirmed', diagnostics: [{ message: AUDIT_FAILED }] })
 	})
 
+	// 照位置比兩份清單的，核對有合計的上限：大的清單做不完每一組時，仍然要看得出編碼排除了合法的輸入。
+	it('does not accept a proof about long ordered lists from constraints that leave out some inputs', () => {
+		const number = { type: 'integer' } as const
+		const same = (maxItems: number) => {
+			const type = { type: 'list', ordered: true, maxItems, fields: { n: number, name: { type: 'text' }, m: number, note: { ...number, optional: true } } } as const
+			const result = defineExpression({ nouns: { a: { type }, b: { type } }, predicates: { p: { predicate: { op: 'any', args: [{ op: 'neq', args: [noun('a'), noun('b')] }, compared('eq', { op: 'count', list: 'a' }, { op: 'count', list: 'b' })] } } } })
+			if (!result.valid)
+				throw new Error(JSON.stringify(result.diagnostics))
+			return proveExpression(result.data, { kind: 'always', predicate: 'p' }, { limits: { maxCases: 4_096, maxWork: 8_000_000, maxNodes: 40_000 } })
+		}
+		for (const maxItems of [3, 60]) {
+			delete spoiled.encoding
+			expect(same(maxItems), String(maxItems))
+				.toMatchObject({ status: 'proved' })
+			// 第一筆的可省略欄位一定要有值：還是有解，但沒有給它的輸入都不見了。
+			spoiled.encoding = (encoding) => {
+				const known = (a: readonly Readonly<Record<string, string>>[]) => encoding.known({ a, b: [] } as never)
+				const [none, bare, full] = [known([]), known([{ n: '0', name: '', m: '0' }]), known([{ n: '0', name: '', m: '0', note: '0' }])]
+				const raised = (from: ReadonlyMap<number, bigint>, to: ReadonlyMap<number, bigint>) => [...to].flatMap(([variable, value]) => value === 1n && from.get(variable) === 0n ? [variable] : [])
+				const [[present], [given]] = [raised(none, bare), raised(bare, full)]
+				return { ...encoding, constraints: [...encoding.constraints, lessOrEqual(variableLinear(present!), variableLinear(given!))] }
+			}
+			expect(same(maxItems), String(maxItems))
+				.toMatchObject({ status: 'incomplete', reason: 'unconfirmed', diagnostics: [{ message: AUDIT_FAILED }] })
+		}
+	}, 60_000)
+
 	it('audits interval proofs by evaluation', async () => {
 		const ranges = await import('./ranges')
 		const spy = vi.spyOn(ranges, 'rangesOf')

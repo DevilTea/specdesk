@@ -209,8 +209,10 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 	const readsList = (value: unknown): boolean => {
 		if (typeof value !== 'object' || value === null)
 			return false
-		const { list, formula, predicate } = value as Record<string, unknown>
+		const { list, position, formula, predicate } = value as Record<string, unknown>
+		// 筆數不夠多時沒有那麼後面的一筆，位置也看得出筆數。
 		return typeof list === 'string'
+			|| typeof position === 'string'
 			|| (typeof formula === 'string' && dependencies.formulas[formula]!.transitiveNouns.some(isList))
 			|| (typeof predicate === 'string' && dependencies.predicates[predicate]!.transitiveNouns.some(isList))
 			|| Object.values(value)
@@ -242,10 +244,10 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 		return [between(left, right, { op: 'any', args: [{ op: 'eq', args: [left, right] }, apart(step), apart(`-${step}`)] })]
 	}
 	/** `around` 是外到內每一層逐筆求值的 list 和代號。 */
-	const walk = (value: unknown, path: SourcePath, around: readonly { readonly list: string, readonly as?: string, readonly within?: ExpressionWithinItem }[]): void => {
+	const walk = (value: unknown, path: SourcePath, around: readonly { readonly list: string, readonly as?: string, readonly within?: ExpressionWithinItem, readonly at?: string }[]): void => {
 		if (typeof value !== 'object' || value === null)
 			return
-		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, within?: ExpressionWithinItem, rounding?: unknown }
+		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, within?: ExpressionWithinItem, at?: string, rounding?: unknown }
 		const here = [...compared(value, path)]
 		// `min`、`max` 換成另一個運算元的地方也是門檻，例如 `min(報名人數, 名額)`。
 		if (node.op === 'min' || node.op === 'max') {
@@ -263,7 +265,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 			const asked: Threshold = { near: some(threshold.near), ...(threshold.sides ? { sides: [some(threshold.sides[0]), some(threshold.sides[1])] } : {}) }
 			found.set(JSON.stringify(asked), asked)
 		}
-		const inside = typeof node.list === 'string' ? [...around, { list: node.list, ...(node.as === undefined ? {} : { as: node.as }), ...(node.within ? { within: node.within } : {}) }] : around
+		const inside = typeof node.list === 'string' ? [...around, { list: node.list, ...(node.as === undefined ? {} : { as: node.as }), ...(node.within ? { within: node.within } : {}), ...(node.at === undefined ? {} : { at: node.at }) }] : around
 		for (const [key, item] of Object.entries(value))
 			walk(item, [...path, Array.isArray(value) ? Number(key) : key], inside)
 	}
