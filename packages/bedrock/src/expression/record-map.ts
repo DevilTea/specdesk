@@ -396,10 +396,15 @@ export function originOf(lowered: Lowered, path: SourcePath): { readonly path: S
 
 function sourceOf(source: ExpressionAbsentSource): ExpressionAbsentSource {
 	const follow = (keys: readonly string[]): { follow?: readonly string[] } => keys.length > 0 ? { follow: keys } : {}
+	const listOf = (name: string): string | { noun: string, follow: readonly string[] } => {
+		const [noun, ...inside] = splitName(name)
+		return inside.length > 0 ? { noun, follow: inside } : noun
+	}
+	if ('first' in source)
+		return { first: listOf(source.first as string) }
 	if ('list' in source) {
 		const [field, ...keys] = splitName(source.field)
-		const [noun, ...inside] = splitName(source.list as string)
-		return { list: inside.length > 0 ? { noun, follow: inside } : noun, field, ...follow(keys) }
+		return { list: listOf(source.list as string), field, ...follow(keys) }
 	}
 	if ('noun' in source) {
 		const [noun, ...keys] = splitName(source.noun)

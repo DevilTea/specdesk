@@ -1,5 +1,5 @@
 // 運算式的 mutant（W-03b3、D345 第 4 點、D360）：一次只改一處，數值字面值往下或往上一個格點、比較子 `gte`↔`gt`、
-// `lte`↔`lt` 互換，量詞 `forall`↔`exists` 互換（D487 (2)），樣式的重複次數少一次或多一次，拿掉不分大小寫（D497）；對一組測試向量判斷每個 mutant 有沒有被抓到。至少有一個向量在原本的定義上一致、在 mutant 上不一致
+// `lte`↔`lt` 互換，量詞 `forall`↔`exists` 互換（D487 (2)），樣式的重複次數少一次或多一次，拿掉不分大小寫（D497），`collect` 少一層排序、排序反向和拿掉 `where`；對一組測試向量判斷每個 mutant 有沒有被抓到。至少有一個向量在原本的定義上一致、在 mutant 上不一致
 // 就算抓到。
 //
 // 沒抓到的 mutant 再分三種。「等價」的意思是：每一組合法輸入，原本的公式（或 Predicate）求得出值時，改過的也求得出同一個
@@ -16,7 +16,7 @@ import type { ExpressionProofIncompleteReason, ExpressionProofLimits, Expression
 import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
 import type { FieldType, RecordType } from './records'
 import type { ExpressionSamplingOptions } from './sampling'
-import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
+import type { ExpressionCollect, ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { canonicalDecimal, compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileWithRecords, defineExpression, diagnostic, getCompiled } from './definition'
@@ -38,10 +38,12 @@ export const DEFAULT_EXPRESSION_MUTANT_LIMIT = 200
 type NumericLiteral = Extract<ExpressionLiteral, { type: 'integer' | 'decimal' | 'money' | 'duration' | 'instant' }>
 type Toggled = 'gt' | 'gte' | 'lt' | 'lte'
 type Quantifier = 'forall' | 'exists'
+type Direction = 'asc' | 'desc'
 
 /**
  * 改了什麼：字面值往下、往上一個格點（`before`、`after` 是字面值）；比較子互換（`before`、`after` 是比較子）；量詞互換（`before`、`after` 是 `forall`、`exists`）；`matches` 的樣式改一處重複的
- * 次數（`before`、`after` 是整個樣式）；拿掉 `foldCase`，改成分大小寫（`before` 是它的 `letters`，`after` 是 `none`）。
+ * 次數（`before`、`after` 是整個樣式）；拿掉 `foldCase`，改成分大小寫（`before` 是它的 `letters`，`after` 是 `none`）；`collect` 少一層排序（`orderKey`，`before` 是那一層的方向，`after` 是 `none`）、
+ * 一層排序反向（`direction`，`before`、`after` 是方向）、拿掉 `where`（`before` 是 `where`，`after` 是 `none`）；拿掉的內容在原本的定義裡 `path` 的位置。
  */
 export type ExpressionMutantChange
 	= | { change: 'decrease' | 'increase', before: ExpressionLiteral, after: ExpressionLiteral }
@@ -49,8 +51,11 @@ export type ExpressionMutantChange
 		| { change: 'quantifier', before: Quantifier, after: Quantifier }
 		| { change: 'pattern', before: string, after: string }
 		| { change: 'caseSensitive', before: ExpressionFoldLetters, after: 'none' }
+		| { change: 'orderKey', before: Direction, after: 'none' }
+		| { change: 'direction', before: Direction, after: Direction }
+		| { change: 'where', before: 'where', after: 'none' }
 
-/** 一個 mutant：`path` 是被改的字面值或比較的位置，`definition` 是改過的定義。 */
+/** 一個 mutant：`path` 是被改的字面值、比較、那一層排序（`orderBy` 的第幾個）或 `where` 的位置，`definition` 是改過的定義。 */
 export type ExpressionMutant = ExpressionMutantChange & { path: SourcePath, definition: ExpressionDefinition }
 
 /**
@@ -114,7 +119,7 @@ export type ExpressionMutantAssessment
 
 /**
  * 從根到被改的位置一路上的每一層（包含被改的比較自己）：`depth` 是這一層的 path 長度，`list` 是這一層所在的逐筆求值的 list
- * 名詞（`record` 名詞裡的清單是 `order.lines`；不在逐筆求值的地方時沒有），`item` 是這一層自己逐筆求值的 list（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）。
+ * 名詞（`record` 名詞裡的清單是 `order.lines`；不在逐筆求值的地方時沒有），`item` 是這一層自己逐筆求值的 list（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`、`collect`）。
  */
 interface Frame {
 	readonly predicate: boolean
@@ -124,7 +129,7 @@ interface Frame {
 	readonly depth: number
 }
 
-/** 可以改的一處：一個數值字面值（`step` 是格點的小數位數）、一個沒有字面值的大小比較、一個量詞、`matches` 的樣式，或一個 `foldCase`。 */
+/** 可以改的一處：一個數值字面值（`step` 是格點的小數位數）、一個沒有字面值的大小比較、一個量詞、`matches` 的樣式、一個 `foldCase`，或一個 `collect`（它的排序和 `where`）。 */
 interface Site {
 	readonly kind: 'formulas' | 'predicates'
 	readonly owner: string
@@ -136,6 +141,7 @@ interface Site {
 	readonly quantifier?: Extract<ExpressionPredicate, { op: Quantifier }>
 	readonly matches?: Extract<ExpressionPredicate, { op: 'matches' }>
 	readonly folded?: Extract<ExpressionNode, { op: 'foldCase' }>
+	readonly collect?: ExpressionCollect
 }
 
 /** 這一層自己逐筆求值的 list。 */
@@ -203,6 +209,15 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 				if (value.where)
 					yield* predicate(kind, owner, value.where, [...path, 'where'], inner, item)
 				return yield* node(kind, owner, value.of, [...path, 'of'], inner, item)
+			case 'collect':
+				yield { kind, owner, path, frames: inner, collect: value }
+				if (value.where)
+					yield* predicate(kind, owner, value.where, [...path, 'where'], inner, item)
+				for (const [index, { by }] of (value.orderBy ?? []).entries())
+					yield* node(kind, owner, by, [...path, 'orderBy', index, 'by'], inner, item)
+				if (value.of)
+					yield* node(kind, owner, value.of, [...path, 'of'], inner, item)
+				return
 			default:
 				for (const [index, arg] of value.args.entries())
 					yield* node(kind, owner, arg, [...path, 'args', index], inner, list)
@@ -295,7 +310,8 @@ const MAX_ASSESSMENT_STEPS = 50_000_000
 function* candidatesOf(compiled: CompiledExpression, within: Within): Generator<Candidate> {
 	const comparing: StepBudget = { left: MAX_VARIANT_STEPS }
 	for (const site of sitesOf(compiled, within)) {
-		const changes: (ExpressionMutantChange & { replacement: ExpressionNode | ExpressionPredicate })[] = []
+		// `at` 是在被換掉的節點裡改的那一處。
+		const changes: (ExpressionMutantChange & { replacement: ExpressionNode | ExpressionPredicate, at?: SourcePath })[] = []
 		if (site.literal) {
 			for (const [change, delta] of [['decrease', -1n], ['increase', 1n]] as const) {
 				const after = shifted(site.literal, site.step!, delta)
@@ -312,6 +328,21 @@ function* candidatesOf(compiled: CompiledExpression, within: Within): Generator<
 		else if (site.folded) {
 			changes.push({ change: 'caseSensitive', before: site.folded.letters, after: 'none', replacement: site.folded.arg })
 		}
+		else if (site.collect) {
+			const { where, orderBy = [], ...rest } = site.collect
+			const filter = where ? { where } : {}
+			for (const [index, key] of orderBy.entries()) {
+				const at = ['orderBy', index]
+				const others = orderBy.filter((_, other) => other !== index)
+				// 有順序的清單拿掉最後一層就照原本的順序；沒有順序的通不過定義檢查，不產生。
+				const before = key.direction ?? 'asc'
+				changes.push({ change: 'orderKey', before, after: 'none', at, replacement: { ...rest, ...filter, ...(others.length > 0 ? { orderBy: others } : {}) } })
+				const after = before === 'asc' ? 'desc' : 'asc'
+				changes.push({ change: 'direction', before, after, at, replacement: { ...site.collect, orderBy: orderBy.map((other, place) => place === index ? { ...key, direction: after } : other) } })
+			}
+			if (where)
+				changes.push({ change: 'where', before: 'where', after: 'none', at: ['where'], replacement: { ...rest, ...(orderBy.length > 0 ? { orderBy } : {}) } })
+		}
 		else if (site.quantifier) {
 			const { op } = site.quantifier
 			const after = op === 'forall' ? 'exists' : 'forall'
@@ -322,11 +353,11 @@ function* candidatesOf(compiled: CompiledExpression, within: Within): Generator<
 			const after = TOGGLED[site.operator!]
 			changes.push({ change: 'toggle', before: site.operator!, after, replacement: { op: after, args: comparison.args } })
 		}
-		for (const { replacement, ...change } of changes) {
+		for (const { replacement, at = [], ...change } of changes) {
 			const definition = replaced(compiled.definition as ExpressionDefinition, site.path, replacement)
 			const defined = defineExpression(definition, { limits: compiled.limits })
 			if (defined.valid)
-				yield { mutant: { ...change, path: site.path, definition }, site, replacement, handle: defined.data }
+				yield { mutant: { ...change, path: [...site.path, ...at], definition }, site, replacement, handle: defined.data }
 		}
 	}
 }
@@ -377,7 +408,7 @@ const notValidated = { success: false as const, diagnostics: [diagnostic('DEFINI
 
 /**
  * 產生運算式的 mutant：每個 mutant 只改公式或 Predicate 裡的一處（性質不改），數值字面值往下或往上一個格點、大小比較的
- * 比較子互換、量詞互換、`matches` 的樣式改一處重複的次數，或拿掉 `foldCase`。照定義和運算式的順序產生，最多 `options.limit` 個（預設 200），還有更多時 `truncated` 是 true。
+ * 比較子互換、量詞互換、`matches` 的樣式改一處重複的次數、拿掉 `foldCase`，或 `collect` 少一層排序、一層排序反向、拿掉 `where`。照定義和運算式的順序產生，最多 `options.limit` 個（預設 200），還有更多時 `truncated` 是 true。
  */
 export function generateExpressionMutants(handle: ValidatedExpressionDefinition, options: ExpressionMutantOptions = {}): ExpressionMutants {
 	const limit = readLimit(options)
@@ -566,7 +597,7 @@ function definite({ range, mayBeAbsent }: Analyzed<ValueRange>): string | undefi
 
 /**
  * 區間分析看得出來改了也沒差：被改的位置求值時走不到（`if` 的條件確定選另一支、`all` 和 `any` 在它前面就確定短路、
- * `sum` 的篩選條件確定不成立），或它外面有一層在兩邊的值都確定而且相同、改過之後也不會失敗（例如門檻在範圍外的比較）。
+ * `sum`、`collect` 的篩選條件確定不成立），或它外面有一層在兩邊的值都確定而且相同、改過之後也不會失敗（例如門檻在範圍外的比較）。
  * 原本那一層會不會失敗不用看：原本求不出值的輸入本來就不算。
  */
 function unobservable(analysis: RangeAnalysis, candidate: Candidate): boolean {
@@ -589,7 +620,7 @@ function unobservable(analysis: RangeAnalysis, candidate: Candidate): boolean {
 			if (within[0] === 'then' ? !condition.mayBeTrue : !condition.mayBeFalse)
 				return true
 		}
-		if (value.op === 'sum' && within[0] === 'of' && value.where && !analysis.truth(value.where, frame.item).range.mayBeTrue)
+		if ((value.op === 'sum' || value.op === 'collect') && (within[0] === 'of' || within[0] === 'orderBy') && value.where && !analysis.truth(value.where, frame.item).range.mayBeTrue)
 			return true
 		if (value.op === 'all' || value.op === 'any') {
 			const stops = value.args.slice(0, within[1] as number)
@@ -728,6 +759,8 @@ function verdictOf(
 	const [core, changed] = [coreOf(handle, compiled), coreOf(candidate.handle, getCompiled(candidate.handle)!)]
 	const whole = core.whole(site.kind, site.owner)
 	const target = { kind: 'defined' as const, ...(site.kind === 'formulas' ? { formula: whole } : { predicate: whole }) }
+	// 拿掉 `where` 或一層排序之後，mutant 用到的名詞可能比原本少；兩邊都要求得出值。
+	const nouns = [...new Set([core.compiled, changed.compiled].flatMap(item => claimNouns(item, target)))].sort()
 	const request = { formulas: site.kind === 'formulas' ? [site.owner] : [], predicates: site.kind === 'predicates' ? [site.owner] : [] }
 	/** 原本求得出值，而 mutant 求不出或值不同時，回傳兩邊的結果。 */
 	const compared = (found: ExpressionInputs): Pick<ExpressionMutantWitness, 'before' | 'after'> | undefined => {
@@ -743,11 +776,11 @@ function verdictOf(
 	}
 	const survived = (found: 'sample' | 'proof', start: ExpressionInputs): ExpressionMutantVerdict => {
 		// mutant 的定義裡有改過的字面值，縮小時用它的門檻。
-		const { inputs, minimal } = shrinkInputs(changed.compiled, target, start, item => compared(item) !== undefined, sampling, steps)
+		const { inputs, minimal } = shrinkInputs(changed.compiled, target, start, item => compared(item) !== undefined, sampling, steps, nouns)
 		return { verdict: 'survived', found, witness: { inputs: core.inputs(inputs), [site.kind === 'formulas' ? 'formula' : 'predicate']: site.owner, ...compared(inputs)! }, minimal }
 	}
 	// 從 mutant 的定義抽樣：改過的字面值和它兩側的格點都在候選值裡。
-	const stream = inputStream(changed.compiled, target, sampling)
+	const stream = inputStream(changed.compiled, target, sampling, nouns)
 	for (let count = 0; count < stream.samples; count++) {
 		const inputs = stream.next()
 		const found = spend(steps, () => ({ different: compared(inputs) !== undefined }))

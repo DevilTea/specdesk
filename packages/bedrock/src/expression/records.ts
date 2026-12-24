@@ -70,6 +70,8 @@ export function alwaysAbsent(node: DeepReadonly<ExpressionNode>): boolean {
 		return false
 	if (node.op === 'checked')
 		return !node.required && alwaysAbsent(node.arg)
+	if (node.op === 'collect')
+		return node.of !== undefined && alwaysAbsent(node.of)
 	return node.op === 'if' ? alwaysAbsent(node.then) && alwaysAbsent(node.else) : node.op === 'coalesce' && node.args.every(alwaysAbsent)
 }
 

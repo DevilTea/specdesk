@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 11**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比。舊版本的定義在新版本意思不變。
+> **格式版本 12**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，目前只有取第一筆的 `first: true`。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -102,7 +102,7 @@ record 和 list 的欄位可以是另一份清單（D498 (3)、D508），寫法�
 - 直接拿沒有的值來算、來比是求不出值（`VALUE_ABSENT`），不當成不成立，也不當成 0。先用 `isPresent` 問有沒有，或用 `coalesce` 給替代的值。
 - `optional` 只能是 `true`，不是的話就不寫。識別欄位一定有值，list 名詞也不能寫 `optional`（都是 `SHAPE_INVALID`）。
 - 沒有寫 `optional` 的公式算出來沒有值時也是 `VALUE_ABSENT`。
-- `VALUE_ABSENT` 的 diagnostic 另外有 `absent`，寫出沒有值的是哪一個：`{ "noun" }`、`{ "list", "field" }`，或自己寫了 `{ "absent": true }` 的公式 `{ "formula" }`；是 record 裡面的欄位時另外有 `follow`，從那個名詞、欄位或公式往裡面走的 key；清單在一筆裡面時（record 名詞裡的，或清單每一筆裡面的），`list` 是 `{ "noun", "follow" }`，從最外面的名詞一路走到那份清單。值經過公式、`if`、`coalesce`（全部沒有值時取第一個）時是原本沒有給的那個名詞或欄位。
+- `VALUE_ABSENT` 的 diagnostic 另外有 `absent`，寫出沒有值的是哪一個：`{ "noun" }`、`{ "list", "field" }`，或自己寫了 `{ "absent": true }` 的公式 `{ "formula" }`；是 record 裡面的欄位時另外有 `follow`，從那個名詞、欄位或公式往裡面走的 key；`collect` 一筆符合的都沒有時是 `{ "first": <清單> }`；清單在一筆裡面時（record 名詞裡的，或清單每一筆裡面的），`list` 和 `first` 是 `{ "noun", "follow" }`，從最外面的名詞一路走到那份清單。值經過公式、`if`、`coalesce`（全部沒有值時取第一個）時是原本沒有給的那個名詞或欄位。
 
 ### 別的欄位是某些值時才有
 
@@ -191,10 +191,11 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 | `{ "op": "count", "arg": a }` | 集合裡有幾個值（integer） |
 | `{ "op": "count", "list": <清單>, "as"?: "<代號>", "where"?: <Predicate> }` | list 裡 `where` 成立的筆數，沒有 `where` 是全部的筆數（integer） |
 | `{ "op": "unionOver" \| "intersectOver", "list": <清單>, "as"?: "<代號>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
+| `{ "op": "collect", "list": <清單>, "first": true, "as"?: "<代號>", "where"?: <Predicate>, "orderBy"?: [{ "by": a, "direction"?: "asc" \| "desc" }, ...], "of"?: b }` | 取第一筆，見「取第一筆」 |
 
 - `list` 的 `<清單>` 是三種之一：list 名詞的名稱；record 名詞裡面的清單 `{ "noun": "<record 名詞>", "follow": ["<key>", ...] }`（`follow` 至少一個，最後一個是清單欄位）；外面讀到的那一筆裡面的清單 `{ "field": "<key>", "of"?: "<代號>", "follow"?: ["<key>", ...] }`（`follow` 往 record 欄位裡面走，最後一個是清單欄位；不能經過 ref，那是 `TYPE_MISMATCH`）。經過的 record 或清單自己沒有值時求不出值（`VALUE_ABSENT`），和空的清單不同。不能讀公式算出來的清單（`SHAPE_INVALID`）。
 - 兩種 `count` 由形狀分辨：有 `arg` 是集合的，有 `list` 是 list 的。
-- 逐筆求值的地方：`sum` 的 `of`、`where`，list 的 `count` 的 `where`，`unionOver`、`intersectOver` 的 `of`，`forall`、`exists` 的 `holds`，以及性質的 `map`。每一筆都求，不提早停：任何一筆求不出值時整個求不出值，所以結果不隨筆的順序改變（讀 `position` 的除外）。好幾筆因為不同的原因求不出值時，原因依序取 `VALUE_ABSENT`、`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`（超過求值的上限時停在那裡）；`map` 有一筆求不出值時整個性質求不出值，不管別筆有沒有超出範圍。先用 `where` 篩掉沒有值的就求得出。裡面不能引用具名的 Predicate（`FIELD_OUTSIDE_LIST`）。
+- 逐筆求值的地方：`sum` 的 `of`、`where`，list 的 `count` 的 `where`，`unionOver`、`intersectOver` 的 `of`，`forall`、`exists` 的 `holds`，`collect` 的 `where`、`by`、`of`，以及性質的 `map`。每一筆都求（`collect` 求哪幾筆見「取第一筆」），不提早停：任何一筆求不出值時整個求不出值，所以結果不隨筆的順序改變（讀 `position` 的，和照原本的順序取第一筆的除外）。好幾筆因為不同的原因求不出值時，原因依序取 `VALUE_ABSENT`、`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`ORDER_TIED`（超過求值的上限時停在那裡）；`map` 有一筆求不出值時整個性質求不出值，不管別筆有沒有超出範圍。先用 `where` 篩掉沒有值的就求得出。裡面不能引用具名的 Predicate（`FIELD_OUTSIDE_LIST`）。
 - 代號和巢狀（D487 (2)）：逐筆的運算可以放在另一個逐筆求值的地方裡，這時裡面讀得到好幾筆，`as` 替每一筆取代號，欄位用 `of` 說讀的是哪一筆。只有一筆時兩個都可以不寫；讀得到不只一筆時欄位的 `of` 一定要寫（`UNKNOWN_ITEM`，寫了不存在的代號也是）。代號是 camelCase，不能和外面的代號相同（`NAME_INVALID`）；代號只在那個運算裡面有用，可以和名詞同名。運算的 `list` 和 `as` 屬於它自己，`list` 的 `of` 只能寫外面的代號。例如「每一條規則都至少有一位 owner 核准」：
 
   ```json
@@ -231,6 +232,34 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 
 - `rounding` 是 `half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - 字面值：`{ "type": "boolean", "value": true }`、`{ "type": "integer", "value": "3", "unit"? }`、`{ "type": "decimal", "value": "0.05", "unit"? }`、`{ "type": "money", "currency": "TWD", "value": "1000", "unit"? }`、`{ "type": "enum", "value": "PAID" }`、`{ "type": "duration", "value": "PT2H" }`、`{ "type": "instant", "value": "2026-01-01T00:00:00Z" }`、`{ "type": "text", "value": "備註" }`、`{ "type": "set", "values": ["READ", "WRITE"] }`（可以是空的；集合字面值的型別就是它的那些值）。數值是十進位字串（`-?(0|[1-9]\d*)(\.\d+)?`，integer 沒有小數），不用指數、加號或空白。
+
+### 取第一筆
+
+`collect` 從一份清單挑出 `where` 成立的筆，照 `orderBy` 排好，取第一筆的 `of`。例如「有空的主持人裡，優先度最高的先，相同時選最久沒被預約的」：
+
+```json
+{
+	"op": "collect",
+	"list": "hosts",
+	"as": "h",
+	"where": { "op": "eq", "args": [{ "field": "available", "of": "h" }, { "literal": { "type": "boolean", "value": true } }] },
+	"orderBy": [
+		{ "by": { "field": "priority", "of": "h" }, "direction": "desc" },
+		{ "by": { "op": "coalesce", "args": [{ "field": "lastBookedAt", "of": "h" }, { "literal": { "type": "instant", "value": "1970-01-01T00:00:00Z" } }] } }
+	],
+	"first": true,
+	"of": { "field": "name", "of": "h" }
+}
+```
+
+- 目前一定要寫 `"first": true`。結果是清單的寫法還不支援：沒有寫 `first`、寫了 `limit`、`concat` 都是 `SHAPE_INVALID`；`first` 和 `limit` 不能一起寫。
+- `orderBy` 由外層到內層，至少一個；`direction` 省略是 `asc`（小的先）。`by` 是數值、時間或 text（text 照碼位），其他型別是 `TYPE_MISMATCH`。
+- 沒有宣告 `ordered` 的清單一定要寫 `orderBy`，否則是 `TYPE_MISMATCH`；有宣告的可以不寫，取位置最前面的那一筆。
+- `of` 是結果，可以讀那一筆的欄位、`position`，也可以是 `{ "record": ... }`；省略時是整筆，型別是有同樣欄位的 record。裡面還不能有清單（`TYPE_MISMATCH`）。
+- 一筆符合的都沒有時沒有值，放進公式時型別要寫 `optional`；沒有寫時，一筆符合的都沒有就是 `VALUE_ABSENT`。
+- **並列**：排在最前面的不只一筆時，它們的 `of` 都相同（或都沒有值）就是那個值；不同時求不出值，是 `ORDER_TIED`，`path` 是這個 `collect`。有宣告 `ordered` 的清單寫了 `orderBy` 還是並列時也一樣，不會照原本的順序選。最後加一層照識別欄位排的，就不會並列。
+- `where` 每一筆都求；`by` 只求 `where` 成立的，每一層都求，有一筆沒有值就是 `VALUE_ABSENT`（可以用 `where` 篩掉，或用 `coalesce` 給替代的值）；`of` 只求排在最前面的那幾筆。
+- `list`、`as`、巢狀和不能引用具名的 Predicate 都和其他逐筆的運算相同。
 
 ## Predicate
 

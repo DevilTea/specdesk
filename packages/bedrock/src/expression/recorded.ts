@@ -165,7 +165,7 @@ function lowerClaim(compiled: CompiledExpression, claim: ExpressionClaim): reado
 			.map(formula => ({ ...claim, formula }))
 	}
 	const formula = wholeOf(lowered, claim.formula)
-	return [claim.kind === 'given' && claim.own ? { ...claim, formula, own: parts } : { ...claim, formula }]
+	return [(claim.kind === 'given' || claim.kind === 'settled') && claim.own ? { ...claim, formula, own: parts } : { ...claim, formula }]
 }
 
 type Outcome = ExpressionProofResult | ExpressionSampleResult | ExpressionCheckResult

@@ -195,6 +195,13 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			case 'intersectOver':
 				return unknown([...node(value.of, inner(value, list))
 					.keys(), `item ${listName(value.list)}`])
+			case 'collect': {
+				// 多一筆、或任何一筆的值改變都可能換成選另一筆。
+				const item = inner(value, list)
+				return unknown([`item ${listName(value.list)}`, ...node(value.of!, item)
+					.keys(), ...(value.where ? predicate(value.where, item) : []), ...(value.orderBy ?? []).flatMap(({ by }) => [...node(by, item)
+					.keys()])])
+			}
 			case 'union':
 			case 'intersect':
 			case 'difference':

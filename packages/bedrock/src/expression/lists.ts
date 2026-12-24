@@ -1,7 +1,7 @@
 // list 的識別欄位和 ref（D467 (2)、(3)，D487）：解析 ref 的型別、沿 ref 讀對方的欄位，以及參照完整性（識別值不重複、ref 指到存在的那一筆）。
 // 求值、證明、抽樣和區間分析共用這裡的判斷，所以「哪一筆」「重不重複」只有一份。
 import type { DeepReadonly } from '../core/types'
-import type { ExpressionDefinition, ExpressionFieldType, ExpressionListType, ExpressionScalarType } from './types'
+import type { ExpressionCollect, ExpressionDefinition, ExpressionFieldType, ExpressionListType, ExpressionNode, ExpressionScalarType } from './types'
 
 type Definition = DeepReadonly<ExpressionDefinition>
 
@@ -28,12 +28,43 @@ export function isOrdered(type: DeepReadonly<ExpressionListType>): boolean {
 	return (type.inside ? type.inside.ordered : type.ordered) === true
 }
 
-/** 運算式（展開之後的）看不看清單的順序：讀 `{ position }`，或照位置比兩份清單。 */
+/**
+ * `collect` 的幾筆在 `orderBy` 平手時，清單原本的順序算不算最後一層排序；算的話永遠選得出一筆。只有清單有宣告 `ordered`、而且沒有寫 `orderBy` 時算：寫了 `orderBy` 還平手的，照沒有順序的清單處理。
+ *
+ * 型別檢查、求值、值域、證明和 mutant 都問這裡，而且都把位置當成接在 `orderBy` 後面的一層。要讓有宣告順序的清單平手時照原本的順序，把 `orderBy === undefined` 這個條件拿掉就好。
+ */
+export function placedLast(type: DeepReadonly<ExpressionListType>, node: DeepReadonly<ExpressionCollect>): boolean {
+	return node.placed === true || (isOrdered(type) && node.orderBy === undefined)
+}
+
+/**
+ * `collect` 不管輸入是什麼都不會並列（{@link placedLast}、有一層照識別欄位排），或並列的幾筆 `of` 一定相同（`of` 和這一筆無關，或就是其中一層的 `by`）。只看寫法，不成立時不代表真的會並列。
+ */
+export function neverTies(type: DeepReadonly<ExpressionListType>, node: DeepReadonly<ExpressionCollect>): boolean {
+	const { orderBy = [], of } = node
+	return placedLast(type, node) || orderBy.some(({ by }) => isIdentity(type, node, by)) || (of !== undefined && (sameForAll(of) || orderKeyOf(node) !== undefined))
+}
+/** 每一筆算出來都一樣：字面值，或和這一筆無關的名詞、公式。 */
+export function sameForAll(value: DeepReadonly<ExpressionNode>): boolean {
+	return 'op' in value ? value.op === 'checked' && sameForAll(value.arg) : 'literal' in value || 'absent' in value || 'noun' in value || 'formula' in value
+}
+/** `of` 就是第幾層的 `by`：並列的幾筆這一層都相等，結果就是這一層最前面的值。 */
+export function orderKeyOf({ orderBy = [], of }: DeepReadonly<ExpressionCollect>): number | undefined {
+	const text = JSON.stringify(of)
+	const index = orderBy.findIndex(({ by }) => JSON.stringify(by) === text)
+	return index < 0 ? undefined : index
+}
+/** 讀的是這一筆自己的識別欄位。 */
+export function isIdentity(type: DeepReadonly<ExpressionListType>, { as }: { readonly as?: string }, value: DeepReadonly<ExpressionNode>): boolean {
+	return 'field' in value && value.follow === undefined && (value.of === undefined || value.of === as) && value.field === identityOf(type)
+}
+
+/** 運算式（展開之後的）看不看清單的順序：讀 `{ position }`、照位置比兩份清單，或 `collect` 可能照原本的順序選。 */
 export function readsOrder(value: unknown): boolean {
 	if (typeof value !== 'object' || value === null)
 		return false
-	const { position, at } = value as Record<string, unknown>
-	return typeof position === 'string' || typeof at === 'string' || Object.values(value)
+	const { position, at, op, orderBy, placed } = value as Record<string, unknown>
+	return typeof position === 'string' || typeof at === 'string' || (op === 'collect' && (placed === true || orderBy === undefined)) || Object.values(value)
 		.some(readsOrder)
 }
 

@@ -56,7 +56,7 @@ export function textUseOf(compiled: CompiledExpression, raw: RangeAnalysis, chec
 			.forEach(visit)
 	}
 	visit(compiled.definition)
-	const ordered = compiled.comparisons.some(site => site.operand === 'text' && site.operator !== 'eq' && site.operator !== 'neq')
+	const ordered = compiled.sortsText || compiled.comparisons.some(site => site.operand === 'text' && site.operator !== 'eq' && site.operator !== 'neq')
 	const lengths = new Set<number>()
 	for (const [name, { type }] of Object.entries(compiled.definition.formulas ?? {})) {
 		if (type.type === 'text' && type.maxLength !== undefined && !raw.formulas.get(name)!.within && (!checked || checked.has(name)))

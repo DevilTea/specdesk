@@ -11,7 +11,7 @@ import { proveWithinSize } from './bounded-proof'
 import { diagnostic, getCompiled } from './definition'
 import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
-import { askedOwn, checkClaim, claimNouns, proveExpression, readClaim } from './proof'
+import { askedOwn, asksFailure, checkClaim, claimNouns, proveExpression, readClaim } from './proof'
 import { anchor, emptied, generator, inputsOf, keeping, nested, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
 import { NUMBER } from './shape'
 
@@ -196,11 +196,11 @@ function minimized(handle: ValidatedExpressionDefinition, target: ClaimTarget, s
 	const { shrunk, minimal } = shrink(space, start, candidate => checkClaim(handle, target, inputsOf(space, candidate)).outcome === 'counterexample', settings.shrinkSteps)
 	const inputs = inputsOf(space, shrunk)
 	const { followUp, diagnostic: found } = checkClaim(handle, target, inputs)
-	return { inputs, ...(followUp ? { followUp } : {}), ...(target.kind === 'given' && found ? { diagnostic: found } : {}), minimal }
+	return { inputs, ...(followUp ? { followUp } : {}), ...(asksFailure(target.kind) && found ? { diagnostic: found } : {}), minimal }
 }
 
-function plan(compiled: CompiledExpression, target: ClaimTarget, settings: Settings): { space: Space, samples: Generator<Sample> } {
-	const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
+function plan(compiled: CompiledExpression, target: ClaimTarget, settings: Settings, nouns = claimNouns(compiled, target)): { space: Space, samples: Generator<Sample> } {
+	const space = spaceOf(compiled, nouns, settings.thresholds)
 	// 主張也算進種子：同一份定義的不同主張用不同的樣本。
 	const random = generator(`${settings.seed ?? stable(compiled.definition)}\n${stable(target)}`)
 	return { space, samples: repairedSamples(space, samplesOf(space, random, settings.samples)) }
@@ -208,21 +208,21 @@ function plan(compiled: CompiledExpression, target: ClaimTarget, settings: Setti
 
 /**
  * 內部用：一個主張用到的名詞的樣本，一次拿一組，順序和抽樣檢查的相同。分支的分析也用它（主張寫成那個公式或 Predicate 的
- * `defined`）。
+ * `defined`）。`nouns` 是要產生的名詞，沒給是主張用到的。
  */
-export function inputStream(compiled: CompiledExpression, target: ClaimTarget, options: ExpressionSamplingOptions): { readonly samples: number, readonly next: () => ExpressionInputs } {
+export function inputStream(compiled: CompiledExpression, target: ClaimTarget, options: ExpressionSamplingOptions, nouns?: readonly string[]): { readonly samples: number, readonly next: () => ExpressionInputs } {
 	const settings = readSettings(options)
-	const { space, samples } = plan(compiled, target, settings)
+	const { space, samples } = plan(compiled, target, settings, nouns)
 	return { samples: settings.samples, next: () => inputsOf(space, samples.next().value as Sample) }
 }
 
 /**
  * 內部用：把一組合法的輸入縮到局部最小，`fails` 是「還是要找的那種輸入」。mutant 的見證用它（主張寫成那個公式或 Predicate
- * 的 `defined`，只是用來決定有哪些名詞）。`steps` 是還可以比對幾步樣式。
+ * 的 `defined`，只是用來決定有哪些名詞）。`steps` 是還可以比對幾步樣式，`nouns` 是 `inputs` 裡要留下的名詞，沒給是主張用到的。
  */
-export function shrinkInputs(compiled: CompiledExpression, target: ClaimTarget, inputs: ExpressionInputs, fails: (inputs: ExpressionInputs) => boolean, options: ExpressionSamplingOptions, steps: StepBudget): { inputs: ExpressionInputs, minimal: boolean } {
+export function shrinkInputs(compiled: CompiledExpression, target: ClaimTarget, inputs: ExpressionInputs, fails: (inputs: ExpressionInputs) => boolean, options: ExpressionSamplingOptions, steps: StepBudget, nouns = claimNouns(compiled, target)): { inputs: ExpressionInputs, minimal: boolean } {
 	const settings = readSettings(options)
-	const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
+	const space = spaceOf(compiled, nouns, settings.thresholds)
 	const { shrunk, minimal } = shrink(space, sampleOf(space, inputs), candidate => fails(inputsOf(space, candidate)), settings.shrinkSteps, steps)
 	return { inputs: inputsOf(space, shrunk), minimal }
 }
@@ -266,7 +266,7 @@ function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression
 			limit ??= check.diagnostic
 	}
 	// 「求值不會失敗」的主張碰到求值的上限時不能算通過：上限不在主張的範圍裡，這個樣本沒有檢查到（D395）。
-	if ((target.kind === 'defined' || target.kind === 'given') && limit)
+	if ((target.kind === 'defined' || asksFailure(target.kind)) && limit)
 		return { status: 'incomplete', reason: 'limit', counts, diagnostics: [limit] }
 	if (counts.checked === 0) {
 		const message = `No sample reached the claim: ${counts.unmet} unmet, ${counts.discarded} discarded, ${counts.failed} failed, ${counts.limited} over the evaluation limits`

@@ -6,7 +6,7 @@ import type { CompiledExpression } from './definition'
 import type { FollowStep, Reach } from './lists'
 import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
-import { entering, followSteps, itemLimit, listType, readFrom } from './lists'
+import { entering, followSteps, itemLimit, listType, neverTies, readFrom } from './lists'
 import { matchesPattern, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { compareText, foldText, textLength } from './text'
@@ -307,16 +307,17 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			return (type as Extract<ExpressionScalarType, { type: 'set' }>).values
 		if ('literal' in node)
 			return (node.literal as Extract<ExpressionLiteral, { type: 'set' }>).values
-		// 型別檢查保證是集合，剩下的只有 `if`、`coalesce`、集合的運算和逐筆的聯集、交集。
+		// 型別檢查保證是集合，剩下的只有 `if`、`coalesce`、集合的運算、逐筆的聯集、交集和 `collect`。
 		if ('absent' in node)
 			return []
 		if ('op' in node && node.op === 'checked')
 			return universe(node.arg, list)
 		const { op } = node as { op: string }
+		const perItem = op === 'unionOver' || op === 'intersectOver' || op === 'collect'
 		const parts = op === 'if'
 			? [(node as { then: ExpressionNode }).then, (node as { else: ExpressionNode }).else]
-			: op === 'unionOver' || op === 'intersectOver' ? [(node as { of: ExpressionNode }).of] : (node as { args: readonly ExpressionNode[] }).args
-		const inner = op === 'unionOver' || op === 'intersectOver' ? entering((node as { list: string }).list, node as { as?: string }, list) : list
+			: perItem ? [(node as { of: ExpressionNode }).of] : (node as { args: readonly ExpressionNode[] }).args
+		const inner = perItem ? entering((node as { list: string }).list, node as { as?: string }, list) : list
 		return [...new Set(parts.flatMap(part => universe(part, inner)))]
 	}
 
@@ -486,6 +487,22 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				// 聯集只會是每一筆的集合裡的值。交集在空的 list 時是型別上可以放的全部值，可能比每一筆的值域大（例如 `if` 的條件一定成立）。
 				const { range, mayFail } = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<SetRange>
 				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, entering(listName(node.list), node, list)) }, mayFail }
+			}
+			case 'collect': {
+				const inner = entering(listName(node.list), node, list)
+				const where = node.where ? analyzePredicate(node.where, inner) : undefined
+				const of = analyzeNode(node.of!, inner)
+				const type = listType(definition, listName(node.list))!
+				const limit = itemLimit(type)
+				const tied = (limit === undefined || limit > 1) && !neverTies(type, node)
+				return {
+					range: of.range,
+					// 清單一定是空的時候，什麼都不會求。
+					mayFail: limit !== 0 && (tied || of.mayFail || (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail)),
+					// 一筆符合的都沒有時沒有值。
+					mayBeAbsent: true,
+					mayBePresent: limit !== 0 && (where?.range.mayBeTrue ?? true) && presence(of).mayBePresent,
+				}
 			}
 		}
 	}

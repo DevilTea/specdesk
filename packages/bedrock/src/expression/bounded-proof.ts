@@ -247,7 +247,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 	const walk = (value: unknown, path: SourcePath, around: readonly { readonly list: string, readonly as?: string, readonly within?: ExpressionWithinItem, readonly at?: string }[]): void => {
 		if (typeof value !== 'object' || value === null)
 			return
-		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, within?: ExpressionWithinItem, at?: string, rounding?: unknown }
+		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, within?: ExpressionWithinItem, at?: string, where?: ExpressionPredicate, rounding?: unknown }
 		const here = [...compared(value, path)]
 		// `min`、`max` 換成另一個運算元的地方也是門檻，例如 `min(報名人數, 名額)`。
 		if (node.op === 'min' || node.op === 'max') {
@@ -257,6 +257,11 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 		// 捨入（和除法、乘法帶的捨入）：結果一直是 0 時，還沒看到它跳一格。
 		if (node.rounding !== undefined)
 			here.push({ near: { op: 'neq', args: [value as ExpressionNode, { op: 'sub', args: [value as ExpressionNode, value as ExpressionNode] }] } })
+		// `collect` 要有兩筆符合，排序和並列才看得出來。
+		if (node.op === 'collect') {
+			const matching = { op: 'count', list: node.list as string, ...(node.as === undefined ? {} : { as: node.as }), ...(node.within ? { within: node.within } : {}), ...(node.at === undefined ? {} : { at: node.at }), ...(node.where ? { where: node.where } : {}) } as const
+			here.push({ near: { op: 'eq', args: [matching, { literal: { type: 'integer', value: '2' } }] } })
+		}
 		for (const threshold of here) {
 			if (!readsList(threshold.near))
 				continue
