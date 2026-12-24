@@ -2722,6 +2722,7 @@
       "changeAll": "改每一筆",
       "add": "新增一筆",
       "field": "{field} 變成",
+      "newField": "{field}：",
       "rule": "寫這個效果的規則"
     },
     "anchorKind": {

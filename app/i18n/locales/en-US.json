@@ -2722,6 +2722,7 @@
       "changeAll": "Change every item",
       "add": "Add an item",
       "field": "{field} becomes",
+      "newField": "{field}:",
       "rule": "The Rule with this effect"
     },
     "anchorKind": {

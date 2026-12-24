@@ -96,7 +96,7 @@ const { t } = useI18n()
                   v-for="(field, at) in item"
                   :key="at"
                 >
-                  <bdi class="text-muted">{{ t('spec.effects.field', { field: field.field }) }}</bdi>
+                  <bdi class="text-muted">{{ t('spec.effects.newField', { field: field.field }) }}</bdi>
                   <bdi class="ms-2">{{ field.text }}</bdi>
                 </li>
               </ul>
