@@ -10,6 +10,7 @@ import type { ExpressionClaim } from './proof'
 import type { ExpressionAbsentSource, ExpressionCollect, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
 import { entering, fieldScalar, followSteps, listFormulaOf, listType, readFrom } from './lists'
+import { NEXT } from './open-sets'
 import { listName, notLowered, renamed } from './records'
 
 const COPY = '#given'
@@ -333,6 +334,9 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		const list = listFormulaOf(definition, name)
 		if (list) {
 			const copies = list.parts.map(part => listCopy(list.type, part))
+			// 複本不看 `needs`，但裡面的名詞還是作者用到的：反例要有它們的值，才能直接拿去求值。
+			if (list.parts.some(part => part.needs.length > 0))
+				copies[0] = compiled.dependencies.formulas[name]!.transitiveNouns.reduce<ExpressionNode>((arg, reads) => ({ op: 'checked', reads, arg }), copies[0]!)
 			formulas[`${name}${COPY}`] = { type: formula.type, expression: copies.length === 1 ? copies[0]! : { op: 'concat', args: copies } }
 			continue
 		}
@@ -343,13 +347,24 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 	}
 	for (const [name, item] of Object.entries(definition.predicates ?? {}))
 		predicates[`${name}${COPY}`] = { predicate: predicate(item.predicate, undefined) }
+	const redirect = (name: string): void => {
+		formulas[name] = { ...definition.formulas![name]!, expression: redirected(definition.formulas![name]!.expression) }
+	}
 	const properties: Record<string, ExpressionProperty> = {}
-	if (claim.property !== undefined)
+	if (claim.property !== undefined) {
+		// 集合的新內容是另外寫成的清單公式（open-sets.ts），也算性質自己的。
+		const next = Object.values(definition.properties![claim.property]!.followUp ?? {})
+			.flatMap(entry => 'formula' in entry && entry.formula.startsWith(NEXT) ? [entry.formula] : [])
+		next.forEach(name => own.add(name))
+		next.forEach(redirect)
 		properties[claim.property] = redirected(definition.properties![claim.property]!)
-	else if (claim.formula !== undefined)
-		own.forEach((name) => { formulas[name] = { ...definition.formulas![name]!, expression: redirected(definition.formulas![name]!.expression) } })
-	else
+	}
+	else if (claim.formula !== undefined) {
+		own.forEach(redirect)
+	}
+	else {
 		predicates[claim.predicate!] = { predicate: redirected(definition.predicates![claim.predicate!]!.predicate) }
+	}
 	const derived = compileExpression({ nouns, formulas, predicates, ...(claim.property === undefined ? {} : { properties }) }, compiled.limits, true)
 	// 原本的定義通過檢查，複本只多了同一種型別的 `coalesce`，一定也通過；不通過是這個檔案的錯。
 	if (!('order' in derived))

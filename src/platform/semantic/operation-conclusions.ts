@@ -214,7 +214,7 @@ function columnsDefined(world: ExpressionWorld, columns: Iterable<ColumnSource>)
 /** 加上求不出值的輸入（`defined` 不成立）：讀到沒有的值、除以 0、取第一筆時並列，或公式的值超出宣告的範圍（D495 (1)、D498 (1)、(2)）。 */
 function withoutValue(defined: unknown, what: string, read: Undecided | undefined): Undecided | undefined {
 	if (defined === TRUE) return read
-	return { predicate: anyOf([notOf(defined), ...(read === undefined ? [] : [read.predicate])]), why: [`${what} has no answer for some inputs (it uses a value that is not given, divides by zero, takes the first of several items that come first together, or leaves its declared range)`, ...(read === undefined ? [] : [read.why])].join('; ') }
+	return { predicate: anyOf([notOf(defined), ...(read === undefined ? [] : [read.predicate])]), why: [`${what} may have no answer for some inputs (it uses a value that is not given, divides by zero, takes the first of several items that come first together, or leaves its declared range)`, ...(read === undefined ? [] : [read.why])].join('; ') }
 }
 
 const noSingleAnswer = (gaps: StoredRegion, contradictions: StoredRegion) => `has no single answer for some inputs (${[...(gaps.length > 0 ? ['no rule answers them'] : []), ...(contradictions.length > 0 ? ['its rules contradict each other'] : [])].join('; ')})`
@@ -787,7 +787,7 @@ async function checkClaim(world: ExpressionWorld, premise: unknown, property: St
 	for (;;) {
 		const assume = allOf([...given, ...constraints])
 		closure = closureOf(world, [], [...referencesOf({ ...property, assume }), ...reads])
-		if (closure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve (validate reports it)' }, cost: 0 }
+		if (closure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve, or the type of a formula they read is not valid (validate reports it)' }, cost: 0 }
 		const computed = computedNouns(world, closure)
 		const nouns = [...computed.outputs].filter(([noun]) => !covered.has(noun))
 		const added = [...closure.outputs].filter(id => !covered.has(id)).sort()
@@ -1153,7 +1153,7 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const operation = world.operation(subject.operation)!
 	const outcome = operation.outcomes.find(item => item.id === subject.outcome)!
 	const read = closureOf(world, [subject.predicate])
-	if (read.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the Predicate does not resolve (validate reports it)' }, cost: 0 }
+	if (read.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the Predicate does not resolve, or the type of a formula it reads is not valid (validate reports it)' }, cost: 0 }
 	// 讀這個結果觸發或建立的 Lifecycle 的狀態：操作後的狀態不是名詞值的函數，不證（11 §7.4）。
 	const touched = new Set([...(outcome.events ?? []).map(event => event.lifecycleId), ...(outcome.creates === undefined ? [] : [outcome.creates])])
 	const stateRead = [...read.states.values()].find(variable => touched.has(variable.lifecycleId))

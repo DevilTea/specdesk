@@ -124,6 +124,20 @@ export interface ExpressionSetType {
 }
 
 /**
+ * 文字、整數或某份清單的識別值的集合（D466、D508）：`of` 是裡面的值的型別，範圍和 text、integer、ref 欄位相同，不能寫 `optional`、`onlyIf`。`maxItems` 是最多幾個值；沒有寫時，有上下界的 integer 是範圍裡的
+ * 個數，ref 是對方清單的 `maxItems`。值是不重複的陣列，順序不算。求值、證明和抽樣時是只有識別欄位的清單（open-sets.ts）。
+ */
+export interface ExpressionOpenSetType extends ExpressionOptional {
+	type: 'set'
+	of: ExpressionSetElementType
+	maxItems?: number
+}
+export type ExpressionSetElementType
+	= | ExpressionTextType
+		| (IntegerScalarType & ExpressionNumericRefinement)
+		| { type: 'ref', list: string }
+
+/**
  * list 的欄位指向另一個 list 的一筆（D467 (2)）：`list` 是同一份定義裡的 list 名詞，要宣告識別欄位；值是那一筆的識別值，型別就是對方
  * 識別欄位的型別。只能當 list 的欄位。`optional` 是可以不指到任何一筆。
  */
@@ -141,7 +155,7 @@ export interface ExpressionRecordType extends ExpressionOptional {
 }
 
 /** list 和 `record` 的欄位的型別：純量、ref、`record`，或裡面的清單。 */
-export type ExpressionFieldType = ExpressionScalarType | ExpressionRefType | ExpressionRecordType | ExpressionInnerListType
+export type ExpressionFieldType = ExpressionScalarType | ExpressionOpenSetType | ExpressionRefType | ExpressionRecordType | ExpressionInnerListType
 
 /**
  * 明細這種 record 的 list：`fields` 以欄位的 key 識別（key 是小寫開頭的 camelCase）；`identity` 是識別欄位的 key（D467 (2)），欄位的型別是
@@ -166,9 +180,10 @@ export interface ExpressionListType {
  */
 export interface ExpressionInnerListType extends ExpressionListType, ExpressionOptional {}
 
-/** 名詞的型別：純量、`record`，或 list。 */
+/** 名詞的型別：純量、集合、`record`，或 list。 */
 export type ExpressionValueType
 	= | ExpressionScalarType
+		| ExpressionOpenSetType
 		| ExpressionRecordType
 		| ExpressionListType
 
@@ -192,6 +207,8 @@ export type ExpressionLiteral
 		| { type: 'text', value: string }
 		/** enum 值的集合：不重複的 enum 值，可以是空的。 */
 		| { type: 'set', values: readonly string[] }
+		/** 文字或整數的集合：不重複的值，可以是空的。 */
+		| { type: 'set', of: 'text' | 'integer', values: readonly string[] }
 
 /**
  * 性質的 `holds` 裡的引用可以加 `run: "followUp"`，讀第二組輸入求出來的值；沒寫是來源輸入（D361）。其他地方不能寫。
@@ -435,7 +452,7 @@ export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] 
 
 /**
  * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601
- * 的字串，text 用字串，set 用 enum 值的陣列，list 用物件陣列。`optional` 的名詞沒有值時寫 `null`（省略是漏寫），`optional` 的欄位沒有值時
+ * 的字串，text 用字串，set 用值的陣列（不重複，順序不算），list 用物件陣列。`optional` 的名詞沒有值時寫 `null`（省略是漏寫），`optional` 的欄位沒有值時
  * 省略（寫 `null` 是值不合型別）。`record` 是物件，裡面的欄位和 list 的一筆同一種寫法；裡面的清單是物件陣列。
  */
 export type ExpressionInputScalar = string | boolean | readonly string[]
@@ -455,7 +472,7 @@ export type ExpressionOutputValue
 		| { type: 'duration', value: string }
 		| { type: 'instant', value: string }
 		| { type: 'text', value: string }
-		/** 照型別的 `values` 的順序。 */
+		/** enum 值照型別的 `values` 的順序；文字照碼位、整數照大小由小到大，識別值照對方識別欄位的型別。 */
 		| { type: 'set', values: readonly string[] }
 		/** 一筆 `record`：沒有值的欄位不列。 */
 		| { type: 'record', fields: Readonly<Record<string, ExpressionOutputValue>> }

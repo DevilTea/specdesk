@@ -6,16 +6,17 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { ExpressionMonotonicityResult } from './monotonicity'
 import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
 import type { Lowered } from './record-map'
-import type { FieldType, RecordType } from './records'
+import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation } from './types'
 import { getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
 import * as monotonicity from './monotonicity'
+import { ITEM } from './open-sets'
 import * as proof from './proof'
-import { followUpIssue, inputIssues, liftDiagnostic, liftInputs, liftResult, listOutputs, loweredHandle, lowerInputs, originOf, partsOf, splitName, wholeOf } from './record-map'
-import { isListType, isRecordType, mayLack } from './records'
+import { followUpIssue, inputIssues, liftDiagnostic, liftFormula, liftInputs, listOutputs, loweredHandle, lowerInputs, originOf, partsOf, splitName, wholeOf } from './record-map'
+import { isListType, isOpenSet, isRecordType, mayLack } from './records'
 import * as sampling from './sampling'
 
 /** 照 key 去掉重複的，留第一個。 */
@@ -52,7 +53,7 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	const owner = ({ kind, name }: ExpressionDefinitionRef): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name })
 	return {
 		success: true,
-		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, liftResult(lowered, definition.formulas![name]!.type as FieldType, name, target => result.formulas[target]!, lists)]))),
+		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, liftFormula(compiled, lowered, name, target => result.formulas[target]!, lists)]))),
 		predicates: Object.assign(Object.create(null), Object.fromEntries(predicates.map((name) => {
 			const item = result.predicates[name]!
 			return [name, item.status === 'failed' ? { status: 'failed', diagnostic: liftDiagnostic(lowered, item.diagnostic) } : item]
@@ -90,7 +91,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {
 		...result,
-		...(result.followUp ? { followUp: liftInputs(compiled.definition, result.followUp) } : {}),
+		...(result.followUp ? { followUp: liftInputs(compiled, result.followUp) } : {}),
 		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
 	} as ExpressionPropertyEvaluation
 }
@@ -108,6 +109,8 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 	if (!result.success)
 		return result
 	const absent = (type: DeepReadonly<ExpressionOptional>, name: string): { mayBeAbsent?: true } => mayLack(type) && result.formulas[name]!.mayBeAbsent ? { mayBeAbsent: true } : {}
+	/** 集合的內容是同名的清單公式（open-sets.ts）。 */
+	const set = (formula: string): ExpressionValueRange => ({ type: 'set', of: proof.itemRange(lowered.compiled, formula, ITEM) })
 	const record = (type: RecordType, formula: string, keys: readonly string[]): ExpressionValueRange => ({
 		type: 'record',
 		fields: Object.fromEntries(Object.entries(type.fields)
@@ -115,6 +118,8 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 				const name = nameOf(formula, [...keys, key])
 				if (isRecordType(field))
 					return [key, { ...record(field, formula, [...keys, key]), ...absent(field, `${name}${MARK}`) }]
+				if (isOpenSet(field))
+					return [key, { ...set(name), ...absent(field, `${name}${LIST}`) }]
 				if (isListType(field))
 					return [key, { type: 'list', ...absent(field, `${name}${LIST}`) }]
 				const { mayBeAbsent: _, ...range } = result.formulas[name]!
@@ -124,7 +129,7 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 	return {
 		...result,
 		formulas: Object.assign(Object.create(null), Object.fromEntries(Object.entries(compiled.definition.formulas ?? {})
-			.map(([name, { type }]) => [name, isRecordType(type) ? { ...record(type, name, []), ...absent(type, wholeOf(lowered, name)) } : result.formulas[name]!]))),
+			.map(([name, { type }]) => [name, isOpenSet(type) ? { ...set(name), ...absent(type, wholeOf(lowered, name)) } : isRecordType(type) ? { ...record(type, name, []), ...absent(type, wholeOf(lowered, name)) } : result.formulas[name]!]))),
 	}
 }
 
@@ -172,7 +177,7 @@ type Outcome = ExpressionProofResult | ExpressionSampleResult | ExpressionCheckR
 /** 結果裡的輸入和診斷換回作者寫的。 */
 function liftOutcome<T extends Outcome>(compiled: CompiledExpression, lowered: Lowered, result: T): T {
 	const entries = result as { inputs?: ExpressionInputs, followUp?: ExpressionInputs, diagnostic?: ExpressionDiagnostic, diagnostics?: readonly ExpressionDiagnostic[], proof?: { diagnostics: readonly ExpressionDiagnostic[] } }
-	const inputs = (value: ExpressionInputs): ExpressionInputs => liftInputs(compiled.definition, value)
+	const inputs = (value: ExpressionInputs): ExpressionInputs => liftInputs(compiled, value)
 	const all = (items: readonly ExpressionDiagnostic[]): readonly ExpressionDiagnostic[] => items.map(item => liftDiagnostic(lowered, item))
 	return {
 		...result,

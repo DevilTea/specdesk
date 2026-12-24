@@ -1,4 +1,4 @@
-import { canonicalExpressionDecimal, defineExpression, evaluateExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, parseExpressionDuration, parseExpressionInstant, type ExpressionFieldType, type ExpressionJsonSchema, type ExpressionListType, type ExpressionRecordType, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
+import { canonicalExpressionDecimal, defineExpression, evaluateExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, parseExpressionDuration, parseExpressionInstant, type ExpressionFieldType, type ExpressionJsonSchema, type ExpressionListType, type ExpressionOpenSetType, type ExpressionRecordType, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
@@ -20,7 +20,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `duration` | `scale`（預設 0）、`min`、`max`（ISO 8601 的期間，例如 `PT1S`）選填（D465） |
  * | `instant` | `min`、`max`（ISO 8601 的 UTC 時間點，例如 `2026-01-01T00:00:00Z`）選填（D465） |
  * | `text` | `maxLength`（正整數）、`pattern`（整段文字要符合的樣式，寫法見 `bedrock/expression` 的 wire format，D497）選填（D467） |
- * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466） |
+ * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466）。或 `of` 直接寫每一個值的型別：`text`、`integer` 或 `ref`（某份清單的識別值），另外可以有 `maxItems`（補格式組 2d） |
  * | `list` | `fields`：`{ id, key, title?, type }` 的陣列，至少一個；`maxItems`、`identity`、`ordered` 選填 |
  * | `record` | 一筆資料（D498 (3)）。`fields`：和 list 相同的陣列，至少一個；欄位的型別可以是另一個 `record` 或裡面的清單 |
  * | 欄位裡的 `list` | 裡面的清單（D498 (3)、D508）：寫法和 list 名詞相同，另外可以 `optional`。識別值在那一筆的清單裡不重複；ref 指不到它 |
@@ -43,7 +43,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * - **數值的值**（D369）：`min`、`max` 依數學上的值判斷是否在格點上；寫入時轉成正規形式（{@link normalizeStoredNounType}）。
  * - **時間、文字和集合**（D465、D466、D467）：duration、instant 的 `min`、`max` 寫 ISO 8601，照寫的存（RFC 沒有定 ISO 8601 的正規形式）。`set` 的 `of` 存
  *   enum 名詞的 ID：格式不對是 A 級；指到不存在、不是 enum 的名詞是 B 級的資料不一致（D472，{@link setOfIssue}）。集合的值是那個 enum 的值，引用存 enum 值的 ID，
- *   JSON Schema 和範例資料寫傳輸值 `value`。
+ *   JSON Schema 和範例資料寫傳輸值 `value`。`of` 直接寫型別的集合（補格式組 2d）：文字、整數照值存；`ref` 的和 ref 欄位相同，存對方識別欄位的值，`list` 指錯也照 ref 欄位報（{@link refIssue}）。
  * - **識別欄位和 ref**（D467 (2)、D487）：list 的 `identity` 存欄位 ID，那個欄位的型別是 `text`、`integer` 或 `enum`：指到不存在的欄位是 A 級，
  *   指到其他型別的欄位是 B 級（`noun.identity_type`，D472）。ref 欄位
  *   `{ type: "ref", list }` 的 `list` 存 list 名詞的 ID：格式不對是 A 級；指到不存在、不是 list 或沒有識別欄位的名詞是 B 級的資料不一致（D472，
@@ -76,8 +76,10 @@ export type StoredEnumType = Readonly<{ type: 'enum'; values: readonly StoredEnu
 export type StoredTimeType = (Readonly<{ type: 'duration'; scale?: number; min?: string; max?: string }> | Readonly<{ type: 'instant'; min?: string; max?: string }>) & StoredOptional
 /** 一行文字（D467 (1)）；`pattern` 是整段文字要符合的樣式（D497）。 */
 export type StoredTextType = Readonly<{ type: 'text'; maxLength?: number; pattern?: string }> & StoredOptional
-/** enum 值的集合（D466）：`of` 是 enum 名詞的 ID。 */
-export type StoredSetType = Readonly<{ type: 'set'; of: string }> & StoredOptional
+/** 集合直接寫的每一個值的型別（補格式組 2d）；ref 的值是對方一筆的識別值。 */
+export type StoredSetElement = Readonly<{ type: 'text'; maxLength?: number; pattern?: string }> | Readonly<{ type: 'integer'; min?: string; max?: string; unit?: ExpressionUnit }> | Readonly<{ type: 'ref'; list: string }>
+/** 集合：`of` 是 enum 名詞的 ID（D466），或每一個值的型別（這時可以有 `maxItems`，補格式組 2d）。 */
+export type StoredSetType = (Readonly<{ type: 'set'; of: string; maxItems?: undefined }> | Readonly<{ type: 'set'; of: StoredSetElement; maxItems?: number }>) & StoredOptional
 export type StoredBooleanType = Readonly<{ type: 'boolean' }> & StoredOptional
 export type StoredScalarType = StoredBooleanType | StoredNumericType | StoredEnumType | StoredTimeType | StoredTextType | StoredSetType
 /** ref（D467 (2)）：list 的欄位指到另一個 list 名詞（`list` 是名詞 ID），值是對方一筆的識別值。 */
@@ -115,7 +117,14 @@ const SCALAR_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 	duration: Object.freeze(['type', 'scale', 'min', 'max', 'optional', 'onlyIf']),
 	instant: Object.freeze(['type', 'min', 'max', 'optional', 'onlyIf']),
 	text: Object.freeze(['type', 'maxLength', 'pattern', 'optional', 'onlyIf']),
-	set: Object.freeze(['type', 'of', 'optional', 'onlyIf']),
+	set: Object.freeze(['type', 'of', 'maxItems', 'optional', 'onlyIf']),
+})
+
+/** 集合直接寫的元素型別能有的欄位；`optional`、`onlyIf` 寫在集合上。 */
+const SET_ELEMENT_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	integer: Object.freeze(['type', 'min', 'max', 'unit']),
+	text: Object.freeze(['type', 'maxLength', 'pattern']),
+	ref: Object.freeze(['type', 'list']),
 })
 
 const RECORD_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'optional', 'onlyIf'])
@@ -464,6 +473,14 @@ function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: 
 		if (allowed.includes(key)) continue
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'unit' ? `A ${value.type} has no unit; only integer, decimal and money carry a unit (11 §2, D359).` : `${key} is not a field of a ${value.type} type (11 §2).` })
 	}
+	numericSettings(value, path, issues, allowed)
+	if (value.type === 'set') setShape(value, path, issues)
+	if (value.type !== 'enum') return
+	enumShape(value, path, issues, claim, emptyEnums)
+}
+
+/** 單位和範圍的寫法。 */
+function numericSettings(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[], allowed: readonly string[]): void {
 	if (Object.hasOwn(value, 'unit') && allowed.includes('unit')) {
 		const problem = storedUnitIssue(value.unit)
 		if (problem) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'unit'), message: `${problem}.` })
@@ -473,9 +490,27 @@ function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: 
 		const example = value.type === 'duration' ? 'an ISO 8601 duration such as "PT1S" or "P30D" (11 §2, D465)' : value.type === 'instant' ? 'an ISO 8601 UTC instant such as "2026-01-01T00:00:00Z" (11 §2, D465)' : 'a decimal string such as "0" or "12.50" (11 §2, D369)'
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, bound), message: `${bound} is ${example}.` })
 	}
-	if (value.type === 'set' && !isUuidV7(value.of))
-		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'of'), message: 'A set type is { "type": "set", "of": <the ID of an enum noun> }; its values are values of that enum (11 §2, D466).' })
-	if (value.type !== 'enum') return
+}
+
+/** 集合的 `of`：enum 名詞的 ID（D466），或每一個值的型別（補格式組 2d）；後者才有 `maxItems`。 */
+function setShape(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[]): void {
+	const { of } = value
+	if (isUuidV7(of)) {
+		if (Object.hasOwn(value, 'maxItems')) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'maxItems'), message: 'A set of the values of an enum noun never holds more than that enum has, so it takes no maxItems; maxItems goes on a set of text, integer or ref (11 §2, D466).' })
+		return
+	}
+	const at = jsonPointer(path, 'of')
+	if (!isRecord(of) || typeof of.type !== 'string' || !Object.hasOwn(SET_ELEMENT_FIELDS, of.type)) {
+		issues.push({ code: NOUN_TYPE_INVALID, path: at, message: 'The of of a set is the ID of an enum noun, or the type of each value: { "type": "text", maxLength?, pattern? }, { "type": "integer", min?, max?, unit? } or { "type": "ref", "list": <the ID of a list noun with an identity> } (11 §2, D466).' })
+		return
+	}
+	const allowed = SET_ELEMENT_FIELDS[of.type]!
+	for (const key of Object.keys(of)) if (!allowed.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: key === 'optional' || key === 'onlyIf' ? `${key} goes on the set, not on its of: every value in a set is there (11 §2, D466, D498).` : `${key} is not a field of the ${of.type} in a set; it has ${allowed.join(', ')} (11 §2).` })
+	numericSettings(of, at, issues, allowed)
+	if (of.type === 'ref' && !isUuidV7(of.list)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'list'), message: 'A set of refs is { "type": "set", "of": { "type": "ref", "list": <the ID of a list noun with an identity> } }; its values are identities of items of that list (11 §2, D466, D467).' })
+}
+
+function enumShape(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[], claim: (id: unknown, at: string) => void, emptyEnums: Set<string>): void {
 	const values = value.values
 	if (!Array.isArray(values)) {
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'values'), message: 'An enum has values: a list of at least one { value, title? } (11 §2).' })
@@ -564,10 +599,13 @@ function toBedrockList(type: StoredListType, naming: 'id' | 'key', universe: Set
 }
 
 /** 純量或 `record` 換成 bedrock 的型別。 */
-export function toBedrockValue(type: StoredValueType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion = PLACEHOLDER_REFS): ExpressionScalarType | ExpressionRecordType {
+export function toBedrockValue(type: StoredValueType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion = PLACEHOLDER_REFS): BedrockScalar | ExpressionRecordType {
 	if (type.type === 'record') return { type: 'record', fields: bedrockFields(type.fields, naming, universe, refs), ...(type.optional ? { optional: true } : {}) }
-	return toBedrockScalar(type, naming, universe)
+	return toBedrockScalar(type, naming, universe, refs)
 }
+
+/** 一個純量換成的型別：直接寫元素型別的集合（補格式組 2d）在 bedrock 是另一種。 */
+type BedrockScalar = ExpressionScalarType | ExpressionOpenSetType
 
 function bedrockFields(fields: readonly StoredField[], naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): Record<string, ExpressionFieldType> {
 	const result: Record<string, ExpressionFieldType> = {}
@@ -588,10 +626,28 @@ function bedrockFields(fields: readonly StoredField[], naming: 'id' | 'key', uni
 /** ref 欄位換成 bedrock 的型別（{@link RefConversion}）。 */
 function toBedrockRef(type: StoredRefType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): ExpressionFieldType {
 	const optional = type.optional ? { optional: true as const } : {}
-	if ('names' in refs) return { type: 'ref', list: refs.names(type.list), ...optional }
-	if (refs.self?.id === type.list) return { type: 'ref', list: refs.self.name, ...optional }
-	const target = identityField(refs.identity(type.list)?.type)
+	const list = refName(type.list, refs)
+	if (list !== undefined) return { type: 'ref', list, ...optional }
+	const target = 'identity' in refs ? identityField(refs.identity(type.list)?.type) : undefined
 	return target ? { ...toBedrockScalar(target.type as StoredScalarType, naming, universe), ...optional } : { type: 'text', ...optional }
+}
+
+/** 保留成 ref 時對方在定義裡的名稱（{@link RefConversion}）；換成對方識別欄位的型別時是 undefined。 */
+function refName(list: string, refs: RefConversion): string | undefined {
+	if ('names' in refs) return refs.names(list)
+	return refs.self?.id === list ? refs.self.name : undefined
+}
+
+/**
+ * 集合裡每一個值的型別：`of` 指到的 enum 名詞的值、直接寫的文字或整數，或 ref 對方識別欄位的型別。指錯了（查不到）時是 undefined。
+ */
+export function setElementType(type: StoredSetType, universe: SetUniverse, lists: ListLookup | undefined): StoredEnumType | StoredTextType | StoredNumericType | undefined {
+	const { of } = type
+	if (typeof of === 'string') {
+		const values = universe(of)
+		return values && { type: 'enum', values }
+	}
+	return of.type === 'ref' ? identityField(lists?.(of.list)?.type)?.type as StoredEnumType | StoredTextType | StoredNumericType | undefined : of
 }
 
 /** 欄位的值的型別（D467 (2)）：純量、`record` 和裡面的清單照原樣；ref 是對方識別欄位的型別（可不可以不給照 ref 自己的），查不到對方或它沒有識別欄位時是 undefined。 */
@@ -630,13 +686,15 @@ export function isIdentityType(type: StoredFieldType): boolean {
 	return IDENTITY_KINDS.has(type.type) && !mayLack(type)
 }
 
-export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
-	const given = toBedrockGiven(type, naming, universe)
+export function toBedrockScalar(type: Exclude<StoredScalarType, StoredSetType>, naming: 'id' | 'key', universe: SetUniverse, refs?: RefConversion): ExpressionScalarType
+export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse, refs?: RefConversion): BedrockScalar
+export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion = PLACEHOLDER_REFS): BedrockScalar {
+	const given = toBedrockGiven(type, naming, universe, refs)
 	return type.optional ? { ...given, optional: true } : given
 }
 
 /** 不看 `optional` 的部分。 */
-function toBedrockGiven(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
+function toBedrockGiven(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): BedrockScalar {
 	const bounds = (value: Readonly<{ min?: string; max?: string }>) => ({ ...(value.min === undefined ? {} : { min: value.min }), ...(value.max === undefined ? {} : { max: value.max }) })
 	switch (type.type) {
 		case 'boolean':
@@ -650,7 +708,7 @@ function toBedrockGiven(type: StoredScalarType, naming: 'id' | 'key', universe: 
 		case 'text':
 			return { type: 'text', ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }), ...(type.pattern === undefined ? {} : { pattern: type.pattern }) }
 		case 'set':
-			return { type: 'set', values: (universe(type.of) ?? []).map(item => naming === 'id' ? lifecycleCompiledName(item.id) : item.value) }
+			return typeof type.of === 'string' ? { type: 'set', values: (universe(type.of) ?? []).map(item => naming === 'id' ? lifecycleCompiledName(item.id) : item.value) } : toBedrockOpenSet(type.of, type.maxItems, naming, universe, refs)
 		default: {
 			const numeric = type as StoredNumericType
 			const range = { ...(numeric.min === undefined ? {} : { min: numeric.min }), ...(numeric.max === undefined ? {} : { max: numeric.max }), ...(numeric.unit === undefined ? {} : { unit: numeric.unit }) }
@@ -659,6 +717,24 @@ function toBedrockGiven(type: StoredScalarType, naming: 'id' | 'key', universe: 
 			return { type: 'money', currency: numeric.currency!, scale: numeric.scale!, ...range }
 		}
 	}
+}
+
+/**
+ * 直接寫元素型別的集合（補格式組 2d）。ref 換成對方識別欄位的型別時，識別欄位是 enum 的變成 enum 值的集合：那種集合沒有 `maxItems`，要另外檢查個數（{@link tooManyValues}）。
+ */
+function toBedrockOpenSet(of: StoredSetElement, maxItems: number | undefined, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): BedrockScalar {
+	const most = maxItems === undefined ? {} : { maxItems }
+	if (of.type !== 'ref') return { type: 'set', of: toBedrockScalar(of, naming, universe) as ExpressionOpenSetType['of'], ...most }
+	const list = refName(of.list, refs)
+	if (list !== undefined) return { type: 'set', of: { type: 'ref', list }, ...most }
+	const target = 'identity' in refs ? identityField(refs.identity(of.list)?.type)?.type as StoredEnumType | StoredTextType | StoredNumericType | undefined : undefined
+	const element = target ? toBedrockScalar(target, naming, universe) : { type: 'text' as const }
+	return element.type === 'enum' ? { type: 'set', values: element.values } : { type: 'set', of: element as ExpressionOpenSetType['of'], ...most }
+}
+
+/** 集合的個數超過 `maxItems` 的說明；沒有超過是 undefined。 */
+export function tooManyValues(type: StoredSetType, value: unknown): string | undefined {
+	return type.maxItems !== undefined && Array.isArray(value) && value.length > type.maxItems ? `The set has ${value.length} values, more than its maxItems ${type.maxItems}` : undefined
 }
 
 /** 一個名詞型別的元素（欄位、enum 值，list 欄位裡的 enum 值也算），依存放的順序。 */
@@ -687,6 +763,7 @@ export function nounTypeElements(type: unknown, path = '/type'): readonly NounTy
 /** 數值的範圍寫成正規形式（D369）；其他照原樣。給已經通過檢查的型別用（寫入時，{@link normalizeStoredNounType}）。 */
 function normalizeScalar<T extends StoredNounType | StoredRefType>(type: T): T {
 	if (type.type === 'list' || type.type === 'record') return { ...type, fields: type.fields.map(field => ({ ...field, type: normalizeScalar(field.type) })) }
+	if (type.type === 'set' && typeof type.of !== 'string') return { ...type, of: normalizeScalar(type.of as StoredScalarType | StoredRefType) } as T
 	if (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money') return type
 	const copy: Record<string, unknown> = { ...type }
 	for (const bound of ['min', 'max'] as const) if (typeof copy[bound] === 'string') copy[bound] = canonicalExpressionDecimal(copy[bound] as string)
@@ -780,6 +857,8 @@ export function nounTypeFromKeyView(input: unknown, existing: unknown, newId: ()
 		if (!isRecord(value)) return value
 		const inside = fieldsOf(value)
 		if (inside) return withIdentity({ ...value, fields: withConditions(convertFields(inside, jsonPointer(at, 'fields'), field)) })
+		// 集合直接寫的元素型別（補格式組 2d）：單位和範圍的寫法和欄位的相同。
+		if (value.type === 'set' && isRecord(value.of)) return { ...value, of: typeOf(value.of, jsonPointer(at, 'of'), field) }
 		let copy: Record<string, unknown> = { ...value }
 		if (Object.hasOwn(copy, 'unit') && ['integer', 'decimal', 'money'].includes(String(copy.type))) {
 			const parsed = normalizeExpressionUnit(copy.unit)
@@ -922,6 +1001,7 @@ export function nounTypeKeyView(type: unknown, noun: (id: string) => unknown = (
 	if (!isRecord(type)) return type as JsonValue
 	const copy: JsonObject = { ...(type as JsonObject) }
 	if (isRecord(type.unit)) copy.unit = formatExpressionUnit(type.unit as ExpressionUnit)
+	if (type.type === 'set' && isRecord(type.of)) copy.of = nounTypeKeyView(type.of)
 	// `loosen` 寫欄位 `key` 的路徑；找不到的欄位照存的寫 ID。
 	if (Object.hasOwn(type, 'noun')) return mapLoosen(copy, (item, target) => Array.isArray(item) ? walkStoredFields(target, item, noun)?.map(field => field.key).join('.') ?? item : item) as JsonValue
 	if ((type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return copy
@@ -952,7 +1032,7 @@ export function nounJsonSchema(type: StoredNounType, universe: SetUniverse, list
 	const refs: Record<string, ExpressionScalarType> = {}
 	for (const reference of refReferences(type)) {
 		const target = identityField(lists(reference.target)?.type)
-		if (target) refs[name(reference.target)] = toBedrockScalar(target.type as StoredScalarType, 'key', universe)
+		if (target) refs[name(reference.target)] = toBedrockScalar(target.type as StoredEnumType | StoredTextType | StoredNumericType, 'key', universe)
 	}
 	const result = expressionValueSchema(toBedrockType(type, 'key', universe, { names: name }), { refs })
 	return result.valid ? result.schema : undefined
@@ -968,35 +1048,46 @@ export function isRichType(type: Readonly<{ type: string }>): type is StoredRich
 /**
  * duration、instant、text、set 的值不合型別的原因（存放的寫法：集合是 enum 值 ID 的陣列，D358）。用 `bedrock/expression` 對同一個型別的輸入檢查；
  * `range` 是值本身寫對了、只是超出型別宣告的範圍或長度。合型別時是 undefined。集合的訊息寫傳輸值（`value`），不寫 enum 值 ID。
- * 同一個型別的定義只建一次（例子表每一格都要檢查）。沒有值（`optional`，D498 (1)）由呼叫端先處理：這裡只看給了的值。
+ * 同一個型別的定義只建一次（例子表每一格都要檢查）。沒有值（`optional`，D498 (1)）由呼叫端先處理：這裡只看給了的值。ref 的集合只看值合不合對方識別欄位的型別，指不指得到由呼叫端看整列（`list-integrity.ts`）。
  */
-export function richValueProblem(value: unknown, type: StoredRichType, universe: SetUniverse): Readonly<{ message: string; range: boolean }> | undefined {
-	const scalar = toBedrockScalar(requiredType(type), 'key', universe)
+export function richValueProblem(value: unknown, type: StoredRichType, universe: SetUniverse, lists?: ListLookup): Readonly<{ message: string; range: boolean }> | undefined {
+	const element = type.type === 'set' ? setElementType(type, universe, lists) : undefined
+	if (type.type === 'set' && !element) return { message: `the type set cannot be checked (its of ${typeof type.of === 'string' ? `${type.of} is not an enum noun` : 'names a list noun that has no identity'})`, range: false }
+	const scalar = toBedrockScalar(requiredType(type), 'key', universe, { identity: lists ?? (() => undefined) })
 	const key = JSON.stringify(scalar)
 	let defined = richDefinitions.get(key)
 	if (!defined) {
 		if (richDefinitions.size >= RICH_DEFINITION_CACHE) richDefinitions.clear()
 		richDefinitions.set(key, defined = defineExpression({ nouns: { [NOUN_NAME]: { type: scalar } } }))
 	}
-	if (!defined.valid) return { message: `the type ${type.type} cannot be checked (${type.type === 'set' ? `its of ${type.of} is not an enum noun` : 'it is not valid'})`, range: false }
-	const values = type.type === 'set' ? universe(type.of) ?? [] : []
+	if (!defined.valid) return { message: `the type ${type.type} cannot be checked (it is not valid)`, range: false }
+	const values = element?.type === 'enum' ? element.values : undefined
 	// 存放的集合只寫 enum 值 ID：寫成傳輸值的不能因為換成傳輸值檢查而通過。
-	const written = type.type === 'set' && Array.isArray(value) ? value.find(item => !isUuidV7(item)) : undefined
+	const written = values && Array.isArray(value) ? value.find(item => !isUuidV7(item)) : undefined
 	if (written !== undefined) return { message: `${JSON.stringify(written)} is not an enum value ID; a stored set holds the IDs of the enum values (D358, D466)`, range: false }
 	// 不在 enum 裡的 ID 直接報錯：不能退回原字串，否則剛好等於某個傳輸值時會誤放行。
-	const unknown = type.type === 'set' && Array.isArray(value) ? value.find(item => !values.some(entry => entry.id === item)) : undefined
-	if (unknown !== undefined) return { message: `${JSON.stringify(unknown)} is not the ID of a value of the enum noun ${(type as StoredSetType).of}; the values are ${values.map(entry => entry.value).join(', ') || '(none)'} (D358, D466)`, range: false }
-	const input = type.type === 'set' && Array.isArray(value) ? value.map(item => values.find(entry => entry.id === item)!.value) : value
+	const unknown = values && Array.isArray(value) ? value.find(item => !values.some(entry => entry.id === item)) : undefined
+	if (values && unknown !== undefined) return { message: `${JSON.stringify(unknown)} is not the ID of a value of ${typeof (type as StoredSetType).of === 'string' ? `the enum noun ${(type as StoredSetType).of as string}` : 'the enum that identifies the items of the list'}; the values are ${values.map(entry => entry.value).join(', ') || '(none)'} (D358, D466)`, range: false }
+	const input = values && Array.isArray(value) ? value.map(item => values.find(entry => entry.id === item)!.value) : value
 	const result = evaluateExpression(defined.data, { [NOUN_NAME]: input }, { formulas: [], predicates: [] })
-	if (result.success) return undefined
+	if (result.success) {
+		const many = type.type === 'set' ? tooManyValues(type, value) : undefined
+		return many === undefined ? undefined : { message: many, range: true }
+	}
 	const first = result.diagnostics[0]!
 	return { message: first.message, range: first.code === 'INPUT_OUT_OF_RANGE' }
 }
 const richDefinitions = new Map<string, ReturnType<typeof defineExpression>>()
 const RICH_DEFINITION_CACHE = 256
 
-/** 兩個同型別的值相同（duration、instant 依秒數，`PT60S` 和 `PT1M` 相同；集合不看順序）。不是這些型別時用 `===`。 */
-export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, right: unknown): boolean {
+/** 集合的每一個值比對用的寫法：整數依數學上的值（`1` 和 `1.0` 相同），其他照字串。 */
+function setValueKeys(type: Readonly<{ type: string }>, value: readonly unknown[], lists: ListLookup | undefined): readonly unknown[] {
+	const integers = 'of' in type && isRecord(type.of) && setElementType(type as StoredSetType, () => undefined, lists)?.type === 'integer'
+	return integers ? value.map(item => canonicalForm({ type: 'integer' }, item, lists)) : value
+}
+
+/** 兩個同型別的值相同（duration、instant 依秒數，`PT60S` 和 `PT1M` 相同；集合不看順序，整數的集合依數學上的值，ref 的集合要給 `lists`）。不是這些型別時用 `===`。 */
+export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, right: unknown, lists?: ListLookup): boolean {
 	// 沒有值（null 或省略，D498 (1)）只和沒有值相同。
 	if (left === undefined || left === null || right === undefined || right === null) return left === right
 	if (type.type === 'duration' || type.type === 'instant') {
@@ -1005,7 +1096,11 @@ export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, r
 		const b = typeof right === 'string' ? parse(right) : undefined
 		return a !== undefined && a === b
 	}
-	if (type.type === 'set') return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every(item => right.includes(item))
+	if (type.type === 'set') {
+		if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
+		const found = new Set(setValueKeys(type, right, lists))
+		return setValueKeys(type, left, lists).every(item => found.has(item))
+	}
 	return left === right
 }
 
@@ -1055,7 +1150,7 @@ function canonicalForm(type: StoredNounType | undefined, value: unknown, lists: 
 		const items = value.map(item => fields(type.fields, item))
 		return `[${(type.ordered ? items : items.sort()).join(',')}]`
 	}
-	if (type?.type === 'set' && Array.isArray(value)) return JSON.stringify([...value].sort())
+	if (type?.type === 'set' && Array.isArray(value)) return JSON.stringify([...setValueKeys(type, value, lists)].sort())
 	if (typeof value !== 'string') return JSON.stringify(value) ?? ''
 	if (type?.type === 'duration') return parseExpressionDuration(value) ?? value
 	if (type?.type === 'instant') return parseExpressionInstant(value) ?? value
@@ -1194,6 +1289,27 @@ export function typeFieldsDeep(type: StoredNounType | StoredFieldType | undefine
 	return type?.type === 'list' || type?.type === 'record' ? type.fields.flatMap(field => [field, ...typeFieldsDeep(field.type)]) : []
 }
 
+const readable = new WeakMap<object, boolean>()
+
+/**
+ * 型別的形狀看不看得懂：種類是字串，enum 有值的清單，list 和 `record` 有欄位的清單，集合和 ref 寫出指到誰，裡面的型別也是。公式直接寫的型別沒有先檢查過就會被讀（忘了寫一個欄位，或手改 Git 的內容）；看不懂的當成沒有型別，
+ * 錯在哪裡由 {@link validateNounType} 說。只看讀的時候會用到的部分，通過不代表型別合法。
+ */
+export function readableType(type: unknown): type is StoredNounType {
+	if (!isRecord(type)) return false
+	const known = readable.get(type)
+	if (known !== undefined) return known
+	const fields = () => Array.isArray(type.fields) && type.fields.every(field => isRecord(field) && typeof field.id === 'string' && typeof field.key === 'string' && isRecord(field.type)
+		&& (field.type.type === 'ref' ? typeof field.type.list === 'string' : Object.hasOwn(field.type, 'noun') ? isUuidV7(field.type.noun) && !Object.hasOwn(field.type, 'type') : readableType(field.type)))
+	const element = (of: unknown) => typeof of === 'string' || (isRecord(of) && (of.type === 'ref' ? typeof of.list === 'string' : of.type === 'text' || of.type === 'integer'))
+	const found = typeof type.type === 'string'
+		&& (type.type === 'enum' ? Array.isArray(type.values) && type.values.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.value === 'string')
+			: type.type === 'list' || type.type === 'record' ? fields()
+				: type.type !== 'set' || element(type.of))
+	readable.set(type, found)
+	return found
+}
+
 /**
  * 一個值照型別走一次（list 的每一筆、`record` 的每個欄位，遞迴），欄位名稱和純量照 `mapping` 換；型別對不上的部分照原樣。寫法之間的轉換（ID、`key`、傳輸值、編譯後的名稱）都用它。
  */
@@ -1262,11 +1378,12 @@ function typeFields(type: unknown, path: string): readonly Readonly<{ id: unknow
 	return type.fields.flatMap((field, index) => isRecord(field) ? [{ id: field.id, type: field.type, path: jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type') }] : [])
 }
 
-/** list 名詞的每個 ref 欄位的 `list`（D467 (2)）和它在存放形式裡的位置。 */
-export function refReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string; field: string }>[] {
-	return typeFields(type, path).flatMap(field => isRecord(field.type) && field.type.type === 'ref'
-		? isUuidV7(field.type.list) && typeof field.id === 'string' ? [{ path: jsonPointer(field.path, 'list'), target: field.type.list, field: field.id }] : []
-		: refReferences(field.type, field.path))
+/** 每個 ref 欄位和裝識別值的集合的 `list`（D467 (2)、補格式組 2d）和它在存放形式裡的位置。 */
+export function refReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string }>[] {
+	if (!isRecord(type)) return []
+	if (type.type === 'ref') return isUuidV7(type.list) ? [{ path: jsonPointer(path, 'list'), target: type.list }] : []
+	if (type.type === 'set') return refReferences(type.of, jsonPointer(path, 'of'))
+	return typeFields(type, path).flatMap(field => refReferences(field.type, field.path))
 }
 
 /** 沿用別的名詞的型別的欄位（`{ noun }`，D498 (3)）、或整個型別由它放寬而來（`{ noun, loosen }`）時指到的名詞，和它在存放形式裡的位置。 */
@@ -1347,7 +1464,8 @@ function loosened<Type extends StoredFieldType | StoredNounType>(type: Type, pat
 		if (own.length === 0) return field
 		const inside = loosened(field.type, own.filter(path => path.length > 1).map(path => path.slice(1)))
 		if (!own.some(path => path.length === 1) || (type.type === 'list' && type.identity === field.id)) return { ...field, type: inside }
-		return { ...field, type: { ...Object.fromEntries(Object.entries(inside).filter(([key]) => !LIMITS.has(key))), optional: true } as StoredFieldType }
+		const free = (value: object) => Object.fromEntries(Object.entries(value).filter(([key]) => !LIMITS.has(key)))
+		return { ...field, type: { ...free(inside), ...(inside.type === 'set' && typeof inside.of !== 'string' ? { of: free(inside.of) } : {}), optional: true } as StoredFieldType }
 	}) }
 }
 

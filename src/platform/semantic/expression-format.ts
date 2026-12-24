@@ -231,8 +231,8 @@ export function walkNode(value: unknown, path: string, context: WalkContext, ite
 			const id = idAt(context, literal.value, `${path}/literal/value`, 'enumValue', 'An enum literal\'s value')
 			return { ...value, literal: { ...literal, value: id === undefined ? literal.value : refName(context, 'enumValue', id) } }
 		}
-		// 集合字面值（D466）：每一項是 enum 值的 ID，和 enum 字面值一樣。
-		if (literal.type === 'set' && Array.isArray(literal.values)) {
+		// 集合字面值（D466）：每一項是 enum 值的 ID，和 enum 字面值一樣。寫了 `of` 的是文字或整數的集合，值照原樣，由 bedrock 檢查（補格式組 2d）。
+		if (literal.type === 'set' && !Object.hasOwn(literal, 'of') && Array.isArray(literal.values)) {
 			const values = literal.values.map((item, index) => {
 				const id = idAt(context, item, `${path}/literal/values/${index}`, 'enumValue', 'A set literal\'s value')
 				return id === undefined ? item : refName(context, 'enumValue', id)
@@ -718,6 +718,9 @@ export function normalizeExpressionLiterals(value: unknown): unknown {
 	// 只有數值字面值（integer、decimal、money）：text 字面值的 "1.50" 照寫的存（D467），duration、instant 照寫的 ISO 8601 存。
 	if (Object.hasOwn(value, 'literal') && isRecord(value.literal) && typeof value.literal.value === 'string' && NUMERIC_LITERAL_TYPES.has(String(value.literal.type)) && NUMBER.test(value.literal.value))
 		copy.literal = { ...(copy.literal as Record<string, unknown>), value: canonicalExpressionDecimal(value.literal.value) }
+	// 整數的集合（補格式組 2d）。
+	if (Object.hasOwn(value, 'literal') && isRecord(value.literal) && value.literal.type === 'set' && value.literal.of === 'integer' && Array.isArray(value.literal.values))
+		copy.literal = { ...(copy.literal as Record<string, unknown>), values: value.literal.values.map(item => typeof item === 'string' && NUMBER.test(item) ? canonicalExpressionDecimal(item) : item) }
 	return copy
 }
 

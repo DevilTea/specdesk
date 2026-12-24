@@ -6,7 +6,7 @@ import { walkPredicate, type ExpressionReference } from './expression-format'
 import { worldTypes, type ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { MAPPED_ITEM } from './list-map'
-import { enterItem, isFieldForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType, type ValuePathStart } from './noun-type'
+import { enterItem, isFieldForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredField, type StoredFieldType, type StoredListType, type StoredNounType, type StoredScalarType, type StoredSetElement, type StoredSetType, type ValuePathStart } from './noun-type'
 import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
@@ -16,7 +16,7 @@ import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, record
  * （前面的已經成立就不會求到它）。這裡把「這個公式或 Predicate 求得出值」寫成一個一定求得出的條件，前提可以先問它，求不出的輸入照 D495 (1) 算成沒有答案。
  *
  * 求不出值的原因：讀到沒有的值、除以 0、公式的值超出宣告的範圍（數值、`pattern` 和 100 以內的 `maxLength`；更長的 `maxLength` 沒有寫法，照舊不算）。求值的上限是工具的限制，不算。
- * 取第一筆（D498 (2)）另外有並列而且結果不同；清單公式另外有 `limit` 是負的、`limit` 切在並列的中間（D512）、識別值重複和超過 `maxItems`。
+ * 裝文字、整數的集合（補格式組 2d）是每一個值超出宣告的範圍，和個數超過 `maxItems`。取第一筆（D498 (2)）另外有並列而且結果不同；清單公式另外有 `limit` 是負的、`limit` 切在並列的中間（D512）、識別值重複和超過 `maxItems`。
  * 條件本身照求值的順序問，前面問過的才往後求，所以它自己不會求不出值。`in` 的選項當成全部都求；清單逐筆的運算裡引用的公式當成一定會求（不管清單是不是空的）；清單公式的 `limit` 切在結果相同的並列中間時，
  * 識別值重不重複連沒留下的也算，都只會多說求不出。
  */
@@ -88,7 +88,7 @@ function formulaDefined(world: ExpressionWorld, formula: Readonly<{ type?: unkno
 	const body = nodeOf(world, expression, scope)
 	const required = isOptional(world, type) ? [] : [body.given]
 	// 沒有值時沒有超不超出範圍的問題。
-	const within = declared?.type === 'record' ? fieldsFit(world, declared, expression, scope) : declared ? withinDeclared(declared, expression) : TRUE
+	const within = declared?.type === 'record' ? fieldsFit(world, declared, expression, scope) : declared ? withinDeclared(world, declared, expression, scope) : TRUE
 	return allOf([...scope.outside, body.ok, ...required, within === TRUE ? TRUE : anyOf([notOf(body.given), within])])
 }
 
@@ -101,7 +101,7 @@ function fieldsFit(world: ExpressionWorld, type: Readonly<{ fields: readonly Sto
 			const inside = readField(value, field.id)
 			const { given } = nodeOf(world, inside, scope)
 			// 裡面的清單（D508）整份照放，型別相同就在範圍裡；清單公式的 ref 直接取自來源，指到的一定存在。
-			const fit = field.type.type === 'list' || field.type.type === 'ref' ? TRUE : field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(field.type, inside)
+			const fit = field.type.type === 'list' || field.type.type === 'ref' ? TRUE : field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(world, field.type, inside, scope)
 			const condition = onlyIfOf(field.type, type.fields)
 			const read = condition && readField(value, condition.field.id)
 			const applies = condition ? allOf([nodeOf(world, read, scope).given, isAmong(read, condition.values.map(item => item.id))]) : TRUE
@@ -140,9 +140,56 @@ function isOptional(world: ExpressionWorld, type: unknown): boolean {
 	return isRecord(type) && (type.optional === true || resolvedType(world, type)?.optional === true)
 }
 
-function withinDeclared(type: StoredScalarType, expression: unknown): unknown {
+function withinDeclared(world: ExpressionWorld, type: StoredScalarType, expression: unknown, scope: Scope): unknown {
+	return type.type === 'set' ? setWithin(world, type, expression, scope) : scalarWithin(type, expression)
+}
+
+/** 集合放得進宣告的型別（補格式組 2d）：個數不超過 `maxItems`，每一個值在元素的範圍裡。enum 值的集合和 ref 的值域由型別檢查保證。 */
+function setWithin(world: ExpressionWorld, { of, maxItems }: StoredSetType, expression: unknown, scope: Scope): unknown {
+	if (typeof of === 'string') return TRUE
+	return allOf([
+		maxItems === undefined ? TRUE : compared('lte', { op: 'count', arg: expression }, integer(maxItems)),
+		of.type === 'ref' || ELEMENT_LIMITS.every(key => (of as Readonly<Record<string, unknown>>)[key] === undefined) ? TRUE : valuesWithin(world, of, expression, scope),
+	])
+}
+
+/** 元素型別裡會讓一個值放不進去的設定。 */
+const ELEMENT_LIMITS = ['min', 'max', 'maxLength', 'pattern'] as const
+
+/** 集合的每一個值都在 `of` 的範圍裡。逐一問不到集合裡的值，所以看它從哪裡來：同樣範圍的來源一定在裡面，其他的來源要是空的，只會多說求不出。 */
+function valuesWithin(world: ExpressionWorld, of: Exclude<StoredSetElement, { type: 'ref' }>, value: unknown, scope: Scope): unknown {
+	if (!isRecord(value) || value.absent === true) return TRUE
+	const args = Array.isArray(value.args) ? value.args as readonly unknown[] : []
+	const within = (item: unknown, inside = scope) => valuesWithin(world, of, item, inside)
+	if (isRecord(value.literal)) return Array.isArray(value.literal.values) ? allOf(value.literal.values.map(item => scalarWithin(of, { literal: { type: of.type, value: item } }))) : TRUE
+	switch (value.op) {
+		case 'if': return choose(value.condition, within(value.then), within(value.else))
+		// 選到的是第一個有值的，後面的不求。
+		case 'coalesce': return args.reduceRight<unknown>((rest, item) => {
+			const { given } = nodeOf(world, item, scope)
+			return given === TRUE ? within(item) : choose(given, within(item), rest)
+		}, TRUE)
+		case 'union': return allOf(args.map(item => within(item)))
+		case 'intersect': return anyOf(args.map(item => within(item)))
+		case 'difference': return within(args[0])
+		case 'unionOver': return each(world, value, (inside) => {
+			const item = within(value.of, inside)
+			return item === TRUE || value.where === undefined ? item : anyOf([notOf(value.where), item])
+		}, scope)
+		default: {
+			const source = readType(world, value, scope.items)
+			const same = source?.type === 'set' && typeof source.of !== 'string' && ELEMENT_LIMITS.every(key => (of as Readonly<Record<string, unknown>>)[key] === undefined || (of as Readonly<Record<string, unknown>>)[key] === (source.of as Readonly<Record<string, unknown>>)[key])
+			return same ? TRUE : { op: 'isEmpty', args: [value] }
+		}
+	}
+}
+
+function scalarWithin(type: Exclude<StoredScalarType, StoredSetType> | StoredSetElement, expression: unknown): unknown {
 	const { type: kind, min, max, currency, unit, pattern, maxLength } = type as Readonly<{ type: string; min?: string; max?: string; currency?: string; unit?: unknown; pattern?: string; maxLength?: number }>
 	const literal = (value: string) => ({ literal: { type: kind, value, ...(currency === undefined ? {} : { currency }), ...(unit === undefined ? {} : { unit }) } })
+	// 字面值的長度現在就看得出來，不受樣式的上限限制。
+	const written = isRecord(expression) && isRecord(expression.literal) && typeof expression.literal.value === 'string' ? expression.literal.value : undefined
+	if (kind === 'text' && maxLength !== undefined && written !== undefined && [...written].length > maxLength) return notOf(TRUE)
 	const matches = (text: string) => ({ op: 'matches', args: [expression], pattern: text })
 	return allOf([
 		...(min === undefined ? [] : [{ op: 'gte', args: [expression, literal(min)] }]),
@@ -424,21 +471,26 @@ function sameResult(world: ExpressionWorld, left: unknown, right: unknown, scope
 	return a === TRUE && b === TRUE ? equal : anyOf([allOf([a, b, equal]), allOf([notOf(a), notOf(b)])])
 }
 
-/** 結果是集合：集合要互相是子集合才相同，不能用 `eq`。 */
-function isSet(world: ExpressionWorld, value: unknown, items: ReachedItem | undefined): boolean {
-	if (!isRecord(value)) return false
+/** 直接讀的值（欄位、名詞、公式）的型別；其他運算式是 undefined。 */
+function readType(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, items: ReachedItem | undefined): StoredFieldType | undefined {
 	const noun = (id: string) => world.noun(id)?.type
-	const inside = (start: ValuePathStart, steps: readonly unknown[]) => valuePath(start, steps, noun).at(-1)?.field?.type.type === 'set'
-	if (isRecord(value.literal)) return value.literal.type === 'set'
+	const inside = (start: ValuePathStart, steps: readonly unknown[]) => valuePath(start, steps, noun).at(-1)?.field?.type
 	const follow = Array.isArray(value.follow) ? value.follow as readonly unknown[] : undefined
 	if (typeof value.field === 'string') {
 		const list = itemRead(value, items)?.list
-		return list !== undefined && inside(itemStart(list, worldTypes(world)), [value.field, ...follow ?? []])
+		return list === undefined ? undefined : inside(itemStart(list, worldTypes(world)), [value.field, ...follow ?? []])
 	}
 	if (typeof value.noun === 'string' || typeof value.formula === 'string') {
 		const type = typeof value.noun === 'string' ? noun(value.noun) : resolvedType(world, world.definition(value.formula as string)?.element.formula?.type)
-		return follow ? inside({ type }, follow) : type?.type === 'set'
+		return follow ? inside({ type }, follow) : type
 	}
+	return undefined
+}
+
+/** 結果是集合：集合要互相是子集合才相同，不能用 `eq`。 */
+function isSet(world: ExpressionWorld, value: unknown, items: ReachedItem | undefined): boolean {
+	if (!isRecord(value)) return false
+	if (isRecord(value.literal)) return value.literal.type === 'set'
 	switch (value.op) {
 		case 'union':
 		case 'intersect':
@@ -453,7 +505,7 @@ function isSet(world: ExpressionWorld, value: unknown, items: ReachedItem | unde
 		case 'collect':
 			return isSet(world, value.of, enterItem(value, items))
 		default:
-			return false
+			return readType(world, value, items)?.type === 'set'
 	}
 }
 

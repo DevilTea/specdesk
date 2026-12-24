@@ -233,6 +233,8 @@ function scalarType(input: unknown, path: SourcePath, context: Context): boolean
 			break
 		case 'enum':
 		case 'set':
+			if (value.type === 'set' && Object.hasOwn(value, 'of'))
+				return openSetType(value, path, context)
 			if (keys(value, ['type', 'values'], []) && enumValues(value.values) && value.values.length > 0)
 				return true
 			break
@@ -250,6 +252,26 @@ function scalarType(input: unknown, path: SourcePath, context: Context): boolean
 			break
 	}
 	return fail(context, 'SHAPE_INVALID', path, `Invalid ${input.type} type`)
+}
+
+/** 文字、整數或識別值的集合：`of` 是裡面的值的型別，每個值都一定有，所以不能寫 `optional`、`onlyIf`。 */
+function openSetType(value: Data, path: SourcePath, context: Context): boolean {
+	const { of } = value
+	if (!keys(value, ['type', 'of'], ['maxItems']) || !record(of) || (value.maxItems !== undefined && (!Number.isSafeInteger(value.maxItems) || (value.maxItems as number) < 0)))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "set", of: <text, integer or ref type> } with an optional maxItems')
+	const at: SourcePath = [...path, 'of']
+	if (Object.hasOwn(of, 'optional') || Object.hasOwn(of, 'onlyIf'))
+		return fail(context, 'SHAPE_INVALID', at, 'The values of a set always exist; of cannot have optional or onlyIf')
+	if (of.type === 'text' || of.type === 'integer')
+		return scalarType(of, at, context)
+	return of.type === 'ref' ? refType(of, at, context) : fail(context, 'SHAPE_INVALID', at, 'The values of a set are text, integers or the identities of a list; a set of enum values is written { type: "set", values }')
+}
+
+/** `{ type: "ref", list }`；`list` 指到什麼由 `defineExpression` 檢查。 */
+function refType(value: Data, path: SourcePath, context: Context): boolean {
+	if (!keys(value, ['type', 'list'], []) || typeof value.list !== 'string')
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "ref", list: <list noun> }')
+	return NAME.test(value.list) || fail(context, 'NAME_INVALID', [...path, 'list'], 'Names are camelCase identifiers')
 }
 
 /** 識別欄位的型別（D467 (2)）：text、integer 或 enum。 */
@@ -333,9 +355,7 @@ function fieldType(raw: unknown, path: SourcePath, context: Context, inList: boo
 		return false
 	if (!inList)
 		return fail(context, 'SHAPE_INVALID', path, 'A ref is only allowed in the items of a list')
-	if (!keys(value, ['type', 'list'], []) || typeof value.list !== 'string')
-		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "ref", list: <list noun> }')
-	return NAME.test(value.list) || fail(context, 'NAME_INVALID', [...path, 'list'], 'Names are camelCase identifiers')
+	return refType(value, path, context)
 }
 
 /** 純量或 `record`。 */
@@ -409,11 +429,40 @@ function literal(value: unknown, path: SourcePath, context: Context): boolean {
 				return true
 			break
 		case 'set':
+			if (Object.hasOwn(value, 'of'))
+				return openSetLiteral(value, path, context)
 			if (keys(value, ['type', 'values'], []) && enumValues(value.values))
 				return true
 			break
 	}
 	return fail(context, 'SHAPE_INVALID', path, `Invalid ${value.type} literal`)
+}
+
+/** 文字或整數的集合的字面值：值不重複；整數照數值比，`"1"` 和 `"01"` 之類的寫法本來就不合法。 */
+function openSetLiteral(value: Data, path: SourcePath, context: Context): boolean {
+	const { of, values } = value
+	if (!keys(value, ['type', 'of', 'values'], []) || (of !== 'text' && of !== 'integer') || !Array.isArray(values))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { type: "set", of: "text" or "integer", values: [...] }')
+	const ok = every(values.map((item, index) => {
+		const at: SourcePath = [...path, 'values', index]
+		if (of === 'text')
+			return isLine(item) || fail(context, 'SHAPE_INVALID', at, 'Expected one line of text')
+		if (typeof item !== 'string' || !INTEGER.test(item))
+			return fail(context, 'NUMBER_INVALID', at, 'Expected an integer as a decimal string')
+		if (digitCount(item) > context.limits.maxDigits)
+			throw new Limit('definition')
+		return true
+	}))
+	if (!ok)
+		return false
+	const seen = new Set<string>()
+	return every((values as readonly string[]).map((item, index) => {
+		const key = of === 'integer' && item === '-0' ? '0' : item
+		if (seen.has(key))
+			return fail(context, 'SHAPE_INVALID', [...path, 'values', index], `${JSON.stringify(item)} is in the set more than once`)
+		seen.add(key)
+		return true
+	}))
 }
 
 function enter(context: Context, depth: number): void {

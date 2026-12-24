@@ -508,6 +508,8 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 				return { ...field, type: field.type.type === 'ref' ? refList(field.type, typeAt) : Object.hasOwn(field.type, 'noun') ? fieldNoun(field.type, typeAt) : setOf(field.type, typeAt) }
 			}) }
 		}
+		// 直接寫的元素型別（補格式組 2d）：ref 的 `list` 和欄位的一樣。
+		if (value.type === 'set' && isRecord(value.of)) return value.of.type === 'ref' ? { ...value, of: refList(value.of, `${path}/of`) } : value
 		const written = isUuidV7(value.of)
 		const of: unknown = value.of
 		if (value.type !== 'set' || typeof of !== 'string' || written) return value
@@ -1103,7 +1105,7 @@ class Batch {
 		// 名詞型別裡集合的 `of`（D466）和 ref 的 `list`（D467）。
 		const swapOf = (type: unknown): unknown => {
 			if (!isRecord(type)) return type
-			if (type.type === 'set' && typeof type.of === 'string' && ids.has(type.of)) return { ...type, of: ids.get(type.of)! }
+			if (type.type === 'set') return typeof type.of === 'string' ? ids.has(type.of) ? { ...type, of: ids.get(type.of)! } : type : { ...type, of: swapOf(type.of) }
 			if (type.type === 'ref' && typeof type.list === 'string' && ids.has(type.list)) return { ...type, list: ids.get(type.list)! }
 			if (Object.hasOwn(type, 'noun') && typeof type.noun === 'string' && ids.has(type.noun)) return { ...type, noun: ids.get(type.noun)! }
 			if ((type.type === 'list' || type.type === 'record') && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }

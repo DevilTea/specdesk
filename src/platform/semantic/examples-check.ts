@@ -16,7 +16,7 @@ import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } 
 import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
-import { listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
+import { holdsRefSet, listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
 import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, onlyIfOf, onlyIfText, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
@@ -421,12 +421,12 @@ function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, fie
 }
 
 /**
- * 參照完整性要看的一格（{@link listIntegrityProblems}）：讀 list 名詞、裡面有清單的 `record` 名詞（D508）的輸入欄，直接寫的值或 `{ fixture }`（範例資料的名詞要是這個欄的名詞），值換成
+ * 參照完整性要看的一格（{@link listIntegrityProblems}）：讀 list 名詞、裡面有清單的 `record` 名詞（D508）、有裝識別值的集合的名詞（補格式組 2d）的輸入欄，直接寫的值或 `{ fixture }`（範例資料的名詞要是這個欄的名詞），值換成
  * JSON Schema 的寫法。範例資料的問題報在那一格（`{ fixture }`），訊息寫第幾筆。
  */
 function integrityList(value: unknown, info: ExampleColumnInfo, at: string, context: ExamplesContext): IntegrityList | undefined {
 	const type = info.type
-	if (info.kind !== 'noun' || (type?.type !== 'list' && !(type?.type === 'record' && holdsInnerList(type)))) return undefined
+	if (info.kind !== 'noun' || !type || type.type === 'states' || (type.type !== 'list' && !(type.type === 'record' && holdsInnerList(type)) && !holdsRefSet(type))) return undefined
 	const world = context.world
 	const base = { id: info.target, key: info.display, type }
 	const where = (steps: readonly IntegrityStep[]) => steps.reduce<string>((path, step) => jsonPointer(path, typeof step === 'number' ? step : step.id), at)
@@ -552,7 +552,7 @@ function notGivenProblem(type: ExampleValueType): string | undefined {
  */
 function typedValueProblem(value: unknown, type: ValueType | StoredScalarType, info: ExampleColumnInfo, range: boolean): string | undefined {
 	if (!isRichType(type)) return valueProblem(value, type, range)
-	const problem = richValueProblem(value, type, info.universe ?? (() => undefined))
+	const problem = richValueProblem(value, type, info.universe ?? (() => undefined), info.lists)
 	if (!problem || (problem.range && !range)) return undefined
 	return problem.message
 }
@@ -2491,11 +2491,12 @@ function sameStored(left: unknown, right: unknown): boolean {
 function computedRelation(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>, type: StoredNounType | undefined): ReturnType<typeof typedValueRelation> {
 	// `record`（D498 (3)）和清單公式的結果：存放的寫法（欄位 ID、enum 值 ID）換成和算出的值一樣的寫法再逐欄位比。
 	if (value.type === 'record' || value.type === 'list') return type !== undefined && expected !== null ? schemaValueRelation(world, type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value) : 'different'
+	// 集合：存放的寫法（enum 值 ID）換成和算出的值一樣的寫法再比，不看順序。
+	if (value.type === 'set') return type?.type === 'set' && sameRichValue(type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value, world.lists) ? 'same' : 'different'
 	return sameComputed(world, expected, value) ? 'same' : 'different'
 }
 
 function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>): boolean {
-	if (value.type === 'set') return Array.isArray(expected) && sameRichValue(value, expected.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item), value.value)
 	if (value.type === 'duration' || value.type === 'instant') return sameRichValue(value, expected, value.value)
 	if (value.type === 'text') return expected === value.value
 	if (typeof expected === 'string' && isUuidV7(expected)) return world.enumValue(expected)?.value === value.value
@@ -2534,18 +2535,18 @@ export type ExampleCellValue = ExampleValue | readonly Readonly<Record<string, u
  * 兩個照名詞的 JSON Schema 寫的值相同（after 欄，D464）：數值依數學上的值，duration、instant 依秒數，集合不看順序，list 逐筆逐欄位比（順序要相同），`record` 逐欄位比。
  */
 function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown, only?: ReadonlySet<string>): boolean {
-	return sameTypedValue(type, left, right, world.lists, sameSchemaScalar, only)
+	return sameTypedValue(type, left, right, world.lists, sameSchemaScalar(world), only)
 }
 
 /** {@link sameSchemaValue}，只有沒宣告 `ordered` 的清單順序不同時是 `unordered`，算相同（11 §2「順序和相同」）。 */
 function schemaValueRelation(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown): ReturnType<typeof typedValueRelation> {
-	return typedValueRelation(type, left, right, world.lists, sameSchemaScalar)
+	return typedValueRelation(type, left, right, world.lists, sameSchemaScalar(world))
 }
 
-function sameSchemaScalar(type: StoredScalarType | undefined, left: unknown, right: unknown): boolean {
+const sameSchemaScalar = (world: ExpressionWorld) => (type: StoredScalarType | undefined, left: unknown, right: unknown): boolean => {
 	// 只有數值照數學上的值比：文字的 `1.10` 和 `1.1` 不同。
 	if ((type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money') && isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
-	return type && isRichType(type) ? sameRichValue(type, left, right) : left === right
+	return type && isRichType(type) ? sameRichValue(type, left, right, world.lists) : left === right
 }
 
 /**

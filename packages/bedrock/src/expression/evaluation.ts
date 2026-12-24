@@ -9,7 +9,7 @@ import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect,
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { cellType, entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listFormulaOf, listType, OWNER, placedLast, readFrom } from './lists'
+import { cellType, entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listFormulaOf, listType, OWNER, placedLast, readFrom, SINGLE } from './lists'
 import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
@@ -38,9 +38,13 @@ function itemsWithin(items: readonly Item[], owner: number): readonly Item[] {
 	owned.set(items, groups)
 	return groups.get(owner) ?? []
 }
+/** 剛好一筆的清單（open-sets.ts）的那一筆，沒有人讀它的欄位。 */
+const SINGLE_ITEMS: readonly Item[] = Object.freeze([{ values: {}, index: 0, list: SINGLE }])
 /** `operator` 讀的清單。 */
 function itemsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem } & ExpressionPairing, state: Evaluator, outer: Reach<Item> | undefined): readonly Item[] {
 	const name = listName(operator.list)
+	if (name === SINGLE)
+		return SINGLE_ITEMS
 	const from = runOf(operator, state)
 	const formula = listFormulaOf(state.compiled.definition, name)
 	if (formula)
@@ -1059,6 +1063,20 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				if (!kept(value, type as ExpressionScalarType, type.optional === true, at))
 					return outside(at)
 				next.set(noun, value.kind === 'absent' ? { kind: 'absent', from: { noun } } : value)
+				continue
+			}
+			if ('formula' in entry) {
+				// 改寫集合之後，新的內容是清單公式（open-sets.ts）：放不進名詞的型別時和別的名詞相同，不是求不出值。
+				const { formula } = entry as { formula: string }
+				try {
+					next.set(noun, formulaItems(formula, listFormulaOf(compiled.definition, formula)!, source)
+						.map(item => ({ ...item, list: noun })))
+				}
+				catch (error) {
+					if (error instanceof Failure && error.diagnostic.code === 'RESULT_OUT_OF_RANGE' && error.diagnostic.path.length === 2 && error.diagnostic.path[1] === formula)
+						return outside(at)
+					throw error
+				}
 				continue
 			}
 			const set = Object.entries((entry as { set: Readonly<Record<string, ExpressionNode>> }).set)

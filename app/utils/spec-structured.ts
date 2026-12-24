@@ -195,6 +195,9 @@ export function scalarTypeText(type: unknown, listKey?: string, nounName?: (id: 
 	const parts = [text(type.type) ?? '']
 	const list = type.type === 'ref' ? listKey ?? text(type.list) : undefined
 	if (list) parts.push(`→ ${list}`)
+	// 集合直接寫的元素型別（補格式組 2d）；ref 的 `listKey` 是它指到的清單。
+	if (type.type === 'set' && isJson(type.of)) parts.push(`of ${setElementText(type.of, listKey)}`)
+	if (type.type === 'set' && type.maxItems !== undefined) parts.push(`maxItems ${transportValueText(type.maxItems)}`)
 	const currency = text(type.currency)
 	if (currency) parts.push(currency)
 	if (isJson(type.unit)) parts.push(Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·'))
@@ -209,6 +212,11 @@ export function scalarTypeText(type: unknown, listKey?: string, nounName?: (id: 
 	return parts.filter(Boolean).join(' ')
 }
 
+/** 集合的元素型別寫成一行字：和欄位的型別相同，文字另外寫出長度和樣式。 */
+function setElementText(of: Readonly<Record<string, unknown>>, listKey?: string): string {
+	return [scalarTypeText(of, listKey), ...(of.maxLength === undefined ? [] : [`maxLength ${transportValueText(of.maxLength)}`]), ...(text(of.pattern) === undefined ? [] : [`/${text(of.pattern)}/`])].join(' ')
+}
+
 /**
  * 名詞的型別（key 檢視的 `data.type`）排成畫面要的樣子：種類、設定、清單和 `record` 的欄位、enum 的值。`record` 和裡面的清單的欄位接在它後面，`key` 寫完整的路徑（`body.code`，和提醒的寫法相同；D498 (3)、D508）。沒有型別或格式不對時回傳 undefined。`jsonSchema` 是
  * 由名詞產生的 JSON Schema（讀取的 `noun.jsonSchema`）：ref 欄位從它的 `x-bedrock-ref` 拿到指到的 list 名詞的 key（D467），沒有時寫 ID。`nounName` 見 {@link scalarTypeText}。
@@ -216,7 +224,7 @@ export function scalarTypeText(type: unknown, listKey?: string, nounName?: (id: 
 export function nounTypeLayout(type: unknown, jsonSchema?: unknown, nounName?: (id: string) => string | undefined): NounTypeLayout | undefined {
 	if (isJson(type) && typeof type.noun === 'string') return { kind: '', settings: [], fields: [], values: [], loosened: { noun: type.noun, fields: loosenOf(type.loosen) } }
 	if (!isJson(type) || typeof type.type !== 'string') return undefined
-	const settings = Object.entries(type).filter(([name]) => !['type', 'fields', 'values', 'unit', 'optional'].includes(name)).map(([name, value]) => ({ name, value: transportValueText(value) }))
+	const settings = Object.entries(type).filter(([name]) => !['type', 'fields', 'values', 'unit', 'optional'].includes(name)).map(([name, value]) => ({ name, value: name === 'of' && isJson(value) ? setElementText(value, refListKey(jsonSchema, [])) : transportValueText(value) }))
 	if (isJson(type.unit)) settings.push({ name: 'unit', value: Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·') })
 	const fieldsOf = (record: Readonly<Record<string, unknown>>, above: readonly string[], place: string): readonly NounField[] => (Array.isArray(record.fields) ? record.fields : []).filter(isJson).flatMap((field, index): readonly NounField[] => {
 		const title = text(field.title)
@@ -271,7 +279,9 @@ function schemaRequires(jsonSchema: unknown, path: readonly string[]): boolean |
 /** 由名詞產生的 JSON Schema 裡，list 每一筆裡 `path` 這個欄位是 ref 時指到的 list 名詞的 key（`x-bedrock-ref`）。 */
 function refListKey(jsonSchema: unknown, path: readonly string[]): string | undefined {
 	const property = schemaAt(jsonSchema, path)
-	return isJson(property) ? text(property['x-bedrock-ref']) : undefined
+	// 裝識別值的集合（補格式組 2d）寫在每一個值的 schema 上。
+	const items = isJson(property) && isJson(property.items) ? property.items : undefined
+	return isJson(property) ? text(property['x-bedrock-ref']) ?? text(items?.['x-bedrock-ref']) : undefined
 }
 
 /** 名詞型別裡每個元素的名稱（欄位的 ID → key，enum 值的 ID → 值），給「被誰引用」裡提到的元素用。 */

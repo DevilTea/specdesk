@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -35,7 +35,7 @@ export { formulaValueType }
 export type CompileLimits = Partial<ExpressionLimits>
 
 /** 一個引用解析不到的原因：目標不存在、種類不對（不是名詞、公式或 Predicate，或是沒有型別、不是純量的名詞）。 */
-export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'computedList' | 'fieldMissing' | 'notRef' | 'tooLarge' | 'memberMissing' | 'stateMissing'; detail?: string }>
+export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'computedList' | 'fieldMissing' | 'notRef' | 'tooLarge' | 'typeInvalid' | 'memberMissing' | 'stateMissing'; detail?: string }>
 
 /**
  * `{ state, in }`（D463 (2)）讀的一個狀態變數：一份 Lifecycle 的一個 member（根是 FSM 時沒有 `member`）。編譯成一個 enum 名詞，值域是那台 FSM 宣告的全部狀態
@@ -234,8 +234,12 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 		direct.set(id, entry)
 		take(entry, referencesOf(definition))
 		// 公式直接寫的 `record` 沿用的名詞都有型別，但換成實際的型別之後太大（{@link resolveNounTypes}）。
-		const type = 'kind' in definition ? definition.element.formula?.type : undefined
-		const inline = type === undefined || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
+		const formula = 'kind' in definition ? definition.element.formula : undefined
+		const type: unknown = formula?.type
+		// 看不懂的型別（手改 Git 的內容）：格式檢查已經指到 `type`，這裡只讓讀到它的都停下來，不拿別的型別代替。
+		const unreadable = formula !== undefined && !(isRecord(type) && Object.hasOwn(type, 'noun') ? isUuidV7(type.noun) : readableType(type))
+		if (unreadable) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: id, definition: id }, reason: 'typeInvalid' })
+		const inline = unreadable || !isRecord(type) || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
 		if (inline.length > 0 && inline.every(reference => world.noun(reference.target)?.type !== undefined) && !formulaValueType(world, (definition as WorldDefinition).element.formula!)) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: inline[0]!.target, definition: id }, reason: 'tooLarge' })
 	}
 	// 公式直接寫的型別裡的清單可以有 ref（D508）：它指到的 list 名詞也要宣告。
@@ -637,7 +641,7 @@ export function listSourceText(world: ExpressionWorld, source: StoredListSource)
 function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
 	const reference = problem.reference
 	if (reference.kind === 'noun' || reference.kind === 'list' || reference.kind === 'typeNoun') {
-		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
+		if (problem.reason === 'missing' || problem.reason === 'kind' || problem.reason === 'typeInvalid') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
 			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : reference.kind === 'typeNoun' ? `${reference.target} is a list noun, so this formula gives a list, which always has a value (it can be empty): leave out optional (11 §2).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; an expression reads its items with sum, count, forall, exists, unionOver, intersectOver or collect, a record field can take it whole, and an effect or a followUp changes it with map (11 §2, 21 §2).`
@@ -751,7 +755,7 @@ export type PreparedEvaluation =
 
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
-	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
+	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: problem.reason === 'typeInvalid' ? `The type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid (validate says why); fix it before evaluating.` : `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
 	const compiled = compileDefinitions(world, closure, options.limits, options.replace ? { replace: options.replace } : {})
 	if (!compiled.result.valid) return { ok: false, diagnostics: compiled.result.diagnostics.map(diagnostic => ({ code: `expression.${diagnostic.code.toLowerCase()}`, path: compiled.locate(diagnostic.path)?.pointer ?? '', message: shownMessage(world, diagnostic.message) })) }
 	const data = compiled.result.data
@@ -874,7 +878,7 @@ export type PreparedEffect =
 export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits): PreparedEffect {
 	const references = effectReferences(effect)
 	const closure = closureOf(world, [], references)
-	if (closure.problems.length > 0) return { ok: false, reason: `its references do not resolve (${closure.problems.map(problem => `${problem.reference.target}: ${problem.reason}`).join('; ')}); validate reports them` }
+	if (closure.problems.length > 0) return { ok: false, reason: `it cannot be read (${closure.problems.map(problem => problem.reason === 'typeInvalid' ? `the type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid` : `the reference ${problem.reference.target} does not resolve: ${problem.reason}`).join('; ')}); validate reports it` }
 	const sets = Object.keys(effect.set)
 	if (sets.some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) return { ok: false, reason: 'it sets a noun computed by its definedBy (effect.set_computed); validate reports it' }
 	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { followUp: effect.set, holds: EFFECT_HOLDS } } })
@@ -952,10 +956,19 @@ export function inputsBack(world: ExpressionWorld, inputs: ExpressionInputs): Re
 	return out
 }
 
+/** 集合的值是 enum 的值時的那些值；文字、整數的集合是 undefined（{@link setElementType}）。 */
+function setEnumValues(world: ExpressionWorld, type: StoredSetType): readonly Readonly<{ id: string; value: string }>[] | undefined {
+	const element = setElementType(type, world.universe, world.lists)
+	return element?.type === 'enum' ? element.values : undefined
+}
+
 function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
 	const scalar = (raw: unknown, scalarType: StoredScalarType): unknown => {
-		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值。
-		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => world.setUniverse(scalarType.of)?.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item)
+		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值；文字、整數照原樣（補格式組 2d）。
+		if (scalarType.type === 'set' && Array.isArray(raw)) {
+			const values = setEnumValues(world, scalarType)
+			return values ? raw.map(item => values.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item) : raw
+		}
 		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
 		return scalarType.values.find(item => lifecycleCompiledName(item.id) === raw)?.value ?? raw
 	}
@@ -1010,8 +1023,11 @@ function inputValue(world: ExpressionWorld, type: StoredNounType, value: unknown
 	}
 	const scalar = (raw: unknown, scalarType: StoredScalarType): unknown => {
 		if (scalarType.type === 'enum') return transport(scalarType.values, raw)
-		// 集合（D466）：陣列裡的每個傳輸值換成那個 enum 的值。
-		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => transport(world.setUniverse(scalarType.of) ?? [], item))
+		// 集合（D466）：陣列裡的每個傳輸值換成那個 enum 的值；文字、整數照原樣（補格式組 2d）。
+		if (scalarType.type === 'set' && Array.isArray(raw)) {
+			const values = setEnumValues(world, scalarType)
+			return values ? raw.map(item => transport(values, item)) : raw
+		}
 		return raw
 	}
 	return mapTypedValue(value, type, world.lists, { field: (key, fields) => fields.find(candidate => candidate.key === key), name: field => lifecycleCompiledName(field.id), scalar })
@@ -1091,8 +1107,8 @@ function outputValue(world: ExpressionWorld, type: StoredNounType, value: Expres
 	}
 	if (value.type === 'absent') return { status: 'value', type: 'absent', value: null }
 	const unit = 'unit' in type && type.unit ? formatExpressionUnit(type.unit as ExpressionUnit) : undefined
-	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間照原樣（text 不會是 ID 衍生的名稱以外的東西被誤換：只有 enum 和集合換回傳輸值）。
-	if (value.type === 'set') return { status: 'value', type: 'set', value: value.values.map(item => enumBack(world, item) as string) }
+	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間、文字和整數的集合照原樣，剛好和 ID 衍生的名稱同樣寫法的文字不能換。
+	if (value.type === 'set') return { status: 'value', type: 'set', value: type.type === 'set' && !setEnumValues(world, type) ? value.values : value.values.map(item => enumBack(world, item) as string) }
 	const shown = value.type === 'enum' ? enumBack(world, value.value) : value.value
 	return { status: 'value', type: value.type, value: shown, ...('currency' in value && value.currency ? { currency: value.currency } : {}), ...(unit ? { unit } : {}) }
 }
@@ -1125,7 +1141,7 @@ export function definitionDependencies(world: ExpressionWorld, id: string): Defi
 		...[...closure.definitions].filter(item => item !== id).sort().map(item => ref(world.definition(item)!.kind, item)),
 		...[...closure.outputs].sort().map(item => ref('output', item)),
 	]
-	return { direct, transitive, unresolved: [...new Set(closure.problems.map(problem => problem.reference.target))].sort() }
+	return { direct, transitive, unresolved: [...new Set(closure.problems.filter(problem => problem.reason !== 'typeInvalid').map(problem => problem.reference.target))].sort() }
 }
 
 const OPERATORS: Readonly<Record<string, string>> = Object.freeze({ add: '+', sub: '−', mul: '×', div: '÷', eq: '=', neq: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤' })
@@ -1166,6 +1182,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	const literal = (value: Record<string, unknown>): string => {
 		if (value.type === 'enum') return typeof value.value === 'string' ? (world.enumValue(value.value)?.value ?? value.value) : '?'
 		if (value.type === 'boolean') return String(value.value)
+		if (value.type === 'set') return `{${(Array.isArray(value.values) ? value.values : []).map(item => typeof item !== 'string' ? '?' : value.of === undefined ? world.enumValue(item)?.value ?? item : value.of === 'text' ? JSON.stringify(item) : item).join(', ')}}`
 		const unit = isRecord(value.unit) ? formatExpressionUnit(value.unit as ExpressionUnit) : undefined
 		const suffix = value.type === 'money' ? ` ${String(value.currency)}${unit ? (unit.startsWith('1/') ? unit.slice(1) : `·${unit}`) : ''}` : unit ? ` ${unit}` : ''
 		return `${String(value.value)}${suffix}`
@@ -1262,17 +1279,18 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 
 /**
  * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`、`record(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
- * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）；可以不給的前面加 `optional`（D498 (1)）。
+ * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）、`set of text(20) (at most 10)`、`set of ref`（補格式組 2d）；可以不給的前面加 `optional`（D498 (1)）。
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
-	if (type.optional) return `optional ${typeSummary(requiredType(type))}`
+	if (type.optional === true) return `optional ${typeSummary(requiredType(type))}`
 	if (type.type === 'list') return `list(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'record') return `record(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'enum') return `enum(${type.values.length})`
 	if (type.type === 'boolean') return 'boolean'
 	if (type.type === 'duration') return `duration(${type.scale ?? 0})`
-	if (type.type === 'instant' || type.type === 'set') return type.type
+	if (type.type === 'instant') return 'instant'
+	if (type.type === 'set') return `set${typeof type.of === 'string' ? '' : ` of ${type.of.type === 'ref' ? 'ref' : typeSummary(type.of)}`}${type.maxItems === undefined ? '' : ` (at most ${type.maxItems})`}`
 	if (type.type === 'text') return `text${type.maxLength === undefined ? '' : `(${type.maxLength})`}${type.pattern === undefined ? '' : ` matching /${type.pattern}/`}`
 	const unit = type.unit ? ` ${formatExpressionUnit(type.unit)}` : ''
 	if (type.type === 'integer') return `integer${unit}`

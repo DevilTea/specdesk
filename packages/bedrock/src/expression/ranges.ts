@@ -4,7 +4,7 @@
 import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
 import type { FollowStep, ListFormula, ListPart, Reach } from './lists'
-import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
+import type { ExpressionComparisonOperator, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
 import { cellType, entering, followSteps, itemLimit, keepsIdentity, listFormulaOf, listType, neverTies, partNeverTies, readFrom } from './lists'
 import { matchesPattern, spend } from './pattern'
@@ -313,6 +313,16 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		const bounds = [list.most, mode === 'refined' ? type.maxItems : undefined].filter(bound => bound !== undefined)
 		return bounds.length === 0 ? undefined : Math.min(...bounds)
 	}
+	/** 逐筆的運算最多讀到幾筆：裡面的清單只讀一筆的那一份時是 {@link mostOf}，讀接成的一整份（open-sets.ts）時是外面的每一筆各一份。 */
+	function mostRead({ list, within }: { readonly list: ExpressionListSource, readonly within?: object }): number | undefined {
+		const name = listName(list)
+		const own = mostOf(name)
+		const around = within ? undefined : listType(definition, name)!.inside
+		if (!around || own === 0)
+			return own
+		const outer = mostRead({ list: around.list })
+		return outer === 0 ? 0 : own === undefined || outer === undefined ? undefined : own * outer
+	}
 	/** 讀的是清單公式時，它求不出值，逐筆的運算也求不出值；就算是空的。 */
 	function sourceFails(name: string): boolean {
 		return lists.has(name) && formulas.get(name)!.mayFail
@@ -486,7 +496,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'sum': {
 				const of = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<NumberRange>
 				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
-				const count = mostOf(listName(node.list))
+				const count = mostRead(node)
 				// 每一筆貢獻的是它的值或 0（被 `where` 篩掉、或沒有這一筆）；沒有筆數上限時，會變動的那一邊沒有界。
 				const side = (end: End, direction: -1 | 1): End => {
 					if (sign(end) !== direction || count === 0)
@@ -519,7 +529,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 				// list 的筆數最多是 `maxItems`，沒有上限時沒有界。
 				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
-				const count = mostOf(listName(node.list))
+				const count = mostRead(node)
 				return { range: { kind: 'number', lower: ZERO, ...(count === undefined ? {} : { upper: { n: BigInt(count), scale: 0 } }) }, mayFail: (where?.mayFail ?? false) || sourceFails(listName(node.list)) }
 			}
 			case 'unionOver':
@@ -536,7 +546,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				const where = node.where ? analyzePredicate(node.where, inner) : undefined
 				const of = analyzeNode(node.of!, inner)
 				const type = listType(definition, listName(node.list))!
-				const limit = mostOf(listName(node.list))
+				const limit = mostRead(node)
 				const tied = (limit === undefined || limit > 1) && !neverTies(type, node)
 				return {
 					range: of.range,
@@ -606,7 +616,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'exists': {
 				// 空的 list 時 `forall` 成立、`exists` 不成立；有筆數時看每一筆的 `holds`。
 				const { range, mayFail } = analyzePredicate(predicate.holds, entering(listName(predicate.list), predicate, list))
-				const empty = mostOf(listName(predicate.list)) === 0
+				const empty = mostRead(predicate) === 0
 				return {
 					range: predicate.op === 'forall'
 						? { kind: 'boolean', mayBeTrue: true, mayBeFalse: !empty && range.mayBeFalse }
@@ -629,7 +639,8 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		const where = node.where && analyzePredicate(node.where, inner)
 		const limit = node.limit && operand(node.limit, undefined) as Analyzed<NumberRange>
 		const top = limit?.range.upper && limit.range.upper.scale === 0 ? Number(limit.range.upper.n) : undefined
-		const bounds = [mostOf(source), top].filter(bound => bound !== undefined)
+		const reads = mostRead({ list: source })
+		const bounds = [reads, top].filter(bound => bound !== undefined)
 		const most = bounds.length === 0 ? undefined : Math.max(0, Math.min(...bounds))
 		const found = new Map<string, FormulaRange>()
 		const settle = (field: string): FormulaRange => {
@@ -644,11 +655,11 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			.map(field => [field, settle(field)] as const)
 		const items = all.map(([, cell]) => cell)
 		// 來源一定是空的時候，每一筆的都不會求；`limit` 是 0 時一筆都不留，`where` 和 `orderBy` 照樣求。
-		const empty = mostOf(source) === 0
+		const empty = reads === 0
 		const none = most === 0
 		// `limit` 至少是來源最多的筆數時不會切到。
 		const least = limit?.range.lower
-		const cuts = limit !== undefined && !(least && mostOf(source) !== undefined && compare(least, exact(String(mostOf(source)!))) >= 0)
+		const cuts = limit !== undefined && !(least && reads !== undefined && compare(least, exact(String(reads))) >= 0)
 		const tied = (cuts || type.ordered === true) && !partNeverTies(definition, part)
 		const itemFails = (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail) || (!none && (items.some(cell => cell.mayFail) || tied))
 		return {

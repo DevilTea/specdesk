@@ -9,8 +9,9 @@ import { diagnostic, handleOf } from './definition'
 import { shownOutput } from './evaluation'
 import { fieldScalar, groupedByOwner, integrityMessage, listType, OWNER } from './lists'
 import { BODY, flatten, LIST, MARK, nameOf } from './lowering'
+import { closeInputs, closePath, closeResult, closeSource, closeText, ITEM, openInputs } from './open-sets'
 import { defaultInput } from './proof'
-import { isListType, isRecordType, listsIn, mayLack, onlyIfOf, walkRecord } from './records'
+import { isListType, isOpenSet, isRecordType, listsIn, mayLack, onlyIfOf, walkRecord } from './records'
 import { NUMBER } from './shape'
 
 export type Lowered = LoweredDefinition & { readonly compiled: CompiledExpression }
@@ -64,6 +65,11 @@ interface Sink {
  * 作者寫的輸入展開成純量的。純量的值不在這裡檢查，照樣交給核心；這裡只檢查 `record` 和裡面的清單那一層（是不是物件、陣列，有沒有多寫或漏寫），`needed` 是一定要給的名詞。
  */
 export function lowerInputs(compiled: CompiledExpression, raw: unknown, needed: Iterable<string>): LoweredInputs {
+	const { definition, limits, lowered } = compiled
+	const opened = lowered?.opened
+	return opened ? lowerRecords({ definition: opened.definition, limits }, openInputs(definition, raw), needed) : lowerRecords(compiled, raw, needed)
+}
+function lowerRecords(compiled: Pick<CompiledExpression, 'definition' | 'limits'>, raw: unknown, needed: Iterable<string>): LoweredInputs {
 	const issues: ExpressionDiagnostic[] = []
 	const places = new Map<string, SourcePath[]>()
 	if (!isObject(raw))
@@ -246,18 +252,35 @@ function placeOf(places: Places, [noun, index, field]: SourcePath): SourcePath {
 
 /** 核心回報的輸入診斷換成作者寫的位置，和 {@link lowerInputs} 的合起來；同一個位置已經回報過的不再報一次。 */
 export function inputIssues(lowered: Lowered, { issues: own, places }: LoweredInputs, core: readonly ExpressionDiagnostic[]): readonly ExpressionDiagnostic[] {
-	return [
+	const all = [
 		...own,
 		...core.map(issue => ({ ...issue, path: placeOf(places, issue.path), message: authored(lowered, issue.message) }))
 			.filter(issue => !own.some(item => startsWith(issue.path, item.path))),
 	]
+	return lowered.opened ? all.map(issue => closed(lowered, issue)) : all
+}
+/** 位置和訊息裡改寫集合另外加的名稱不列（open-sets.ts）。 */
+function closed(lowered: Lowered, issue: ExpressionDiagnostic): ExpressionDiagnostic {
+	if (!lowered.opened)
+		return issue
+	// 集合也是清單，要說的是作者寫的集合。
+	const message = issue.message.replace(/^The list (\S+) has no maxItems, so sums over it cannot be expanded$/, (whole, name: string) => {
+		const type = lowered.definition.nouns[name]?.type as FieldType | undefined
+		return type && isListType(type) && Object.hasOwn(type.fields, ITEM) ? `The set ${name} has no maxItems, so it cannot be expanded` : whole
+	})
+	return closeSource({ ...issue, path: closePath(issue.path), message: closeText(message) })
+}
+
+/** 位置已經是作者寫的診斷，裡面為了集合改寫的名稱換回來。 */
+export function closeIssue(compiled: CompiledExpression, issue: ExpressionDiagnostic): ExpressionDiagnostic {
+	return compiled.lowered ? closed(compiled.lowered, issue) : issue
 }
 
 /** 性質的第二組輸入的診斷：指到裡面的清單的某一筆時，換成作者寫的位置。 */
 export function followUpIssue(lowered: Lowered, { places }: LoweredInputs, issue: ExpressionDiagnostic): ExpressionDiagnostic {
 	const { path } = issue
 	return path[2] === 'followUp' && typeof path[4] === 'number' && places.has(path[3] as string)
-		? { ...issue, path: [...path.slice(0, 3), ...placeOf(places, path.slice(3))], message: authored(lowered, issue.message) }
+		? closed(lowered, { ...issue, path: [...path.slice(0, 3), ...placeOf(places, path.slice(3))], message: authored(lowered, issue.message) })
 		: liftDiagnostic(lowered, issue)
 }
 
@@ -279,7 +302,10 @@ function isField(lowered: Lowered, name: string): boolean {
  *
  * 每一筆裡面的清單照 `#owner` 分回原本的那一筆；主張用不到的寫成空的。
  */
-export function liftInputs(definition: DeepReadonly<CompiledExpression['definition']>, inputs: ExpressionInputs): ExpressionInputs {
+export function liftInputs({ definition, lowered }: CompiledExpression, inputs: ExpressionInputs): ExpressionInputs {
+	return lowered?.opened ? closeInputs(definition, liftRecords(lowered.opened.definition, inputs)) : liftRecords(definition, inputs)
+}
+function liftRecords(definition: DeepReadonly<CompiledExpression['definition']>, inputs: ExpressionInputs): ExpressionInputs {
 	/** 接成一份的清單，每一筆和它在那一份裡的位置，照屬於外面的第幾筆分開；同一份只分一次。 */
 	type Placed = readonly [number, ExpressionInputRecord]
 	const pools = new Map<string, ReadonlyMap<number, readonly Placed[]>>()
@@ -419,13 +445,16 @@ function sourceOf(lowered: Lowered, source: ExpressionAbsentSource): ExpressionA
 
 /** 核心回報的診斷換成作者寫的位置、來源和名稱。 */
 export function liftDiagnostic(lowered: Lowered, issue: ExpressionDiagnostic): ExpressionDiagnostic {
-	return { ...issue, path: originOf(lowered, issue.path).path, message: authored(lowered, issue.message), ...(issue.absent ? { absent: sourceOf(lowered, issue.absent) } : {}) }
+	return closed(lowered, { ...issue, path: originOf(lowered, issue.path).path, message: authored(lowered, issue.message), ...(issue.absent ? { absent: sourceOf(lowered, issue.absent) } : {}) })
 }
 
 type ListOutput = Extract<ExpressionOutputValue, { type: 'list' }>
 type RecordOutput = Extract<ExpressionOutputValue, { type: 'record' }>
 /** 一組作者寫的輸入（已經檢查過）裡的一份清單，寫成結果的格式；`name` 是代號的值（`orders`、`order.lines`）。 */
-export function listOutputs({ definition }: CompiledExpression, raw: unknown): (name: string) => ListOutput {
+export function listOutputs(compiled: CompiledExpression, given: unknown): (name: string) => ListOutput {
+	const opened = compiled.lowered?.opened
+	const definition = opened?.definition ?? compiled.definition
+	const raw = opened ? openInputs(compiled.definition, given) : given
 	const known = new Map<string, ListOutput>()
 	const items = (type: DeepReadonly<ExpressionListType>, value: unknown): ListOutput => ({ type: 'list', items: (value as readonly unknown[]).map(row => record(type.fields, row)) })
 	function record(fields: RecordType['fields'], value: unknown): Extract<ExpressionOutputValue, { type: 'record' }> {
@@ -446,13 +475,32 @@ export function listOutputs({ definition }: CompiledExpression, raw: unknown): (
 	}
 }
 
+/** 一個公式的結果，換回作者寫的型別。 */
+export function liftFormula(compiled: CompiledExpression, lowered: Lowered, formula: string, read: (name: string) => ExpressionItemResult<ExpressionOutputValue>, lists: (name: string) => ListOutput): ExpressionItemResult<ExpressionOutputValue> {
+	const type = compiled.definition.formulas![formula]!.type as FieldType
+	const { opened } = lowered
+	if (!opened)
+		return liftResult(lowered, type, formula, read, lists)
+	if (isOpenSet(type)) {
+		// 可以不給的先看有沒有給，內容另外是一個清單公式。
+		const whole = read(wholeOf(lowered, formula))
+		return whole.status === 'failed' ? { status: 'failed', diagnostic: liftDiagnostic(lowered, whole.diagnostic) } : closeResult(compiled.definition, type, whole.value.type === 'absent' ? whole : read(formula))
+	}
+	return closeResult(compiled.definition, type, liftResult(lowered, opened.definition.formulas![formula]!.type as FieldType, formula, read, lists))
+}
+
 /** 一個公式的結果；`read` 是展開之後每個公式的結果，`lists` 是代號指的那一份清單。 */
-export function liftResult(lowered: Lowered, type: FieldType, formula: string, read: (name: string) => ExpressionItemResult<ExpressionOutputValue>, lists: (name: string) => ListOutput): ExpressionItemResult<ExpressionOutputValue> {
+function liftResult(lowered: Lowered, type: FieldType, formula: string, read: (name: string) => ExpressionItemResult<ExpressionOutputValue>, lists: (name: string) => ListOutput): ExpressionItemResult<ExpressionOutputValue> {
 	const whole = read(wholeOf(lowered, formula))
 	if (whole.status === 'failed')
 		return { status: 'failed', diagnostic: liftDiagnostic(lowered, whole.diagnostic) }
 	/** `value` 讀展開之後的一個欄位，沒有值的是 `absent`。 */
 	const record = (inner: Pick<RecordType, 'fields'>, value: (name: string) => ExpressionOutputValue, name: (keys: readonly string[]) => string, keys: readonly string[] = []): RecordOutput => {
+		// 集合的內容是這個公式自己的清單公式（open-sets.ts）。
+		const items = (at: readonly string[], source: string): ListOutput => lowered.parts.get(formula)
+			?.includes(name(at))
+			? value(name(at)) as ListOutput
+			: lists(source)
 		const fields: Record<string, ExpressionOutputValue> = {}
 		for (const [key, field] of Object.entries(inner.fields)) {
 			const at = [...keys, key]
@@ -463,7 +511,7 @@ export function liftResult(lowered: Lowered, type: FieldType, formula: string, r
 			}
 			const item = value(`${name(at)}${isListType(field) ? LIST : ''}`)
 			if (item.type !== 'absent')
-				fields[key] = isListType(field) ? lists((item as Extract<ExpressionOutputValue, { type: 'enum' }>).value) : item
+				fields[key] = isListType(field) ? items(at, (item as Extract<ExpressionOutputValue, { type: 'enum' }>).value) : item
 		}
 		return { type: 'record', fields }
 	}
@@ -511,7 +559,7 @@ export function coreOf(handle: ValidatedExpressionDefinition, compiled: Compiled
 			const origin = originOf(lowered, path)
 			return origin.exact ? origin.path : undefined
 		},
-		inputs: inputs => liftInputs(compiled.definition, inputs),
+		inputs: inputs => liftInputs(compiled, inputs),
 		diagnostics: diagnostics => diagnostics.map(item => liftDiagnostic(lowered, item)),
 	}
 }
