@@ -105,7 +105,7 @@ docker compose -f compose.yaml -f compose.postgres.yaml up -d
 
 ## 網路和 reverse proxy
 
-- specdesk 只提供 plain HTTP，TLS 由 reverse proxy 處理（25 §2）。compose 範例的 specdesk 沒有對外開 port，只有 Caddy 連得到，所以 `SPECDESK_TRUST_PROXY=true`：登入頻率限制改用 `X-Forwarded-For` 最右邊的位址。specdesk 的 port 對外開放時，不要打開這個設定。
+- specdesk 只提供 plain HTTP，TLS 由 reverse proxy 處理（25 §2）。compose 範例的 specdesk 沒有對外開 port，只有 Caddy 連得到，所以 `SPECDESK_TRUST_PROXY=true`：登入頻率限制改用 `X-Forwarded-For` 最右邊的位址。specdesk 的 port 對外開放時，不要設成 `true`。前面有好幾層 proxy，或別的容器也連得到 specdesk 的 port 時，改成列出每一層 proxy 的位址（IP 或 CIDR，逗號分隔；根目錄 README 的 "Sign-in rate limiting"）。
 - proxy 必須原封不動轉送用戶端的 `Host`（含 port）。specdesk 用 `Host` 比對設定的 origin，其他的 `Host` 回 `421`。Caddy 預設就是這樣；nginx 的設定見根目錄 README 的 "Network access"。
 - 專案的 MCP 端點（`/projects/<slug>/mcp`）的回應可能是 server-sent events，proxy 不能緩衝回應（Caddyfile 的 `flush_interval -1`）。
 - specdesk 啟動時會對「wildcard bind、只有 https origin」印出警告，提醒 plain port 也在聽。容器裡這是預期的情況，只要 specdesk 的 port 沒有對外開放即可。

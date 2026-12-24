@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import { AuditQueryError } from '../platform/accounts/audit'
 import { describeProvider } from '../platform/accounts/providers'
-import { clientAddress } from '../platform/accounts/rate-limit'
+import { clientAddress, type TrustProxy } from '../platform/accounts/rate-limit'
 import { SESSION_COOKIE_NAME, setupLinkUrl } from '../platform/accounts/secrets'
 import { AccountError, ACCOUNT_ERROR_HTTP_STATUS, MAX_SETUP_LINK_HOURS, type AccountService, type AccountView, type IssuedSetupLink } from '../platform/accounts/service'
 import { describePlatformConfig, getPlatformConfig } from '../platform/config'
@@ -67,7 +67,7 @@ function header(event: H3Event, name: string): string | undefined {
 }
 
 /** 頻率限制用的連線來源（`SPECDESK_TRUST_PROXY`，見 `rate-limit.ts` 的 `clientAddress`）。 */
-export function requestClientAddress(event: H3Event, trustProxy: boolean = getPlatformConfig().network.trustProxy): string {
+export function requestClientAddress(event: H3Event, trustProxy: TrustProxy = getPlatformConfig().network.trustProxy): string {
 	return clientAddress({ remoteAddress: event.node.req.socket?.remoteAddress, forwardedFor: header(event, 'x-forwarded-for'), trustProxy })
 }
 
@@ -98,7 +98,7 @@ const updateAccountSchema = z.object({
 }).strict()
 const regenerateSchema = z.object({ setupLinkHours: hoursSchema.optional() }).strict()
 
-export type HttpAccountServices = Readonly<{ accounts: () => Promise<AccountService>; trustProxy?: () => boolean; projects?: () => Promise<ProjectService>; rejections?: () => Promise<RejectionCountStore> }>
+export type HttpAccountServices = Readonly<{ accounts: () => Promise<AccountService>; trustProxy?: () => TrustProxy; projects?: () => Promise<ProjectService>; rejections?: () => Promise<RejectionCountStore> }>
 
 const defaults: HttpAccountServices = { accounts: getAccountService }
 
