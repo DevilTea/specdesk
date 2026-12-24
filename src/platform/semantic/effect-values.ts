@@ -3,8 +3,8 @@ import { isRecord, type Diagnostic } from '../../domain/validation'
 import { closureOf, compileDefinitions } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
-import { operationAnchoredRules } from './operation-under-test'
-import { answered, everyItem, listChange, listClash, resizes, wholeFormula, type ListChange, type ListClash } from './list-map'
+import { callParams, operationAnchoredRules } from './operation-under-test'
+import { answered, entryFits, everyItem, fieldsAfter, listChange, listClash, resizes, wholeFormula, type ListChange, type ListClash } from './list-map'
 import { holdsInnerList, mayLack, onlyIfOf, refReferences, requiredType, type StoredField, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
 import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
@@ -24,13 +24,14 @@ import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoice
  * - 新增的都加進去，不用比；
  * - 兩個都整份換掉時比整份（`eq`，宣告 `ordered` 時順序也要相同）。一個整份換掉、一個逐筆改，或兩個都往有順序的清單新增，合不起來（{@link listClash}，validate 另外報 B 級），檢查沒有完成。
  *
- * 沒有要比的是 undefined。
+ * 沒有要比的是 undefined。`all` 是同一個結果改這個名詞的全部 `effect`：有 `onlyIf` 的欄位該不該有值，照它們合起來改完的那一筆看（D509、{@link fieldsAfter}）。
  *
  * 裡面的清單（D508）只能照抄自己原本的那一份或改成沒有值（bedrock 的 `followUp`），所以兩個都有值時一定是同一份；有一個 `effect` 不是這樣寫（編譯不過，validate 另外報）時是檢查沒有完成。
  */
-export function pairHolds(world: ExpressionWorld, type: StoredNounType, noun: string, left: unknown, right: unknown): Readonly<{ holds: unknown }> | Readonly<{ reason: string }> | undefined {
+export function pairHolds(world: ExpressionWorld, type: StoredNounType, noun: string, left: unknown, right: unknown, all: readonly unknown[] = [left, right]): Readonly<{ holds: unknown }> | Readonly<{ reason: string }> | undefined {
 	const unkept = (): Readonly<{ reason: string }> | undefined => [left, right].every(value => keepsLists(world, noun, value)) ? undefined : { reason: 'one of the effects is not valid for this noun, which is reported on its own; when the value holds a list, an effect can only keep that list or leave it without a value (D508)' }
 	if (type.type !== 'list') return (holdsInnerList(type) ? unkept() : undefined) ?? { holds: sameWhole(type, left, right, { noun }) }
+	if (![left, right].every(entry => entryFits(type, entry))) return { reason: NOT_FITTING }
 	const clash = listClash(type, [left, right])
 	if (clash) return { reason: CLASH_REASONS[clash] }
 	const [first, other] = [wholeFormula(left), wholeFormula(right)]
@@ -44,18 +45,29 @@ export function pairHolds(world: ExpressionWorld, type: StoredNounType, noun: st
 		if (open) return open
 	}
 	const parts: unknown[] = []
-	/** `one` 移除、`two` 沒有移除而且改了它的，一筆都沒有。改成的值求不出來的輸入不算（`effect.value_absent` 另外報），所以也問那些值。 */
+	/** `one` 移除、`two` 沒有移除而且改了它的，一筆都沒有。改成的值求不出來、該有卻沒有的輸入不算（`effect.value_absent` 另外報），所以也問那些值；問法和那裡相同（`operation-conclusions.ts` 的 `setIsGiven`）。 */
+	const merged = fieldsAfter(type, all)
 	const apart = (one: ListChange, two: ListChange) => {
-		if (one.remove !== undefined && two.change) parts.push(anyOf([notOf(one.remove), two.remove ?? FALSE, notOf(two.change.where ?? TRUE), notOf(allOf(type.fields.flatMap(field => Object.hasOwn(two.change!.set, field.id) ? valueGiven(field.type, two.change!.set[field.id]) : [])))]))
+		if (one.remove === undefined || !two.change) return
+		const { where, set } = two.change
+		const read = (field: string): unknown => Object.hasOwn(set, field) ? set[field] : Object.hasOwn(merged, field) ? merged[field] : { field }
+		// 只改了 `onlyIf` 看的欄位時，受它決定的欄位也要看（D509）。
+		const touched = (field: StoredField): boolean => Object.hasOwn(set, field.id) || Object.keys(field.type.onlyIf ?? {}).some(governor => Object.hasOwn(set, governor))
+		const given = type.fields.filter(touched).flatMap(field => conditionalGiven(field.type, type.fields, read(field.id), read))
+		parts.push(anyOf([notOf(one.remove), two.remove ?? FALSE, notOf(where ?? TRUE), notOf(allOf(given))]))
 	}
 	apart(mine, theirs)
 	apart(theirs, mine)
 	if (shared.length > 0) {
 		const same = shared.map(field => sameWhole(field.type, leftSet[field.id], rightSet[field.id], { field: field.id }))
+		// 有一個移除的筆不比（上面比過）：它自己的 `change.where` 在那一筆上不會求，可能求不出值。
 		parts.push(anyOf([mine.remove ?? FALSE, theirs.remove ?? FALSE, notOf(mine.change!.where ?? TRUE), notOf(theirs.change!.where ?? TRUE), same.length === 1 ? same[0] : { op: 'all', args: same }]))
 	}
 	return parts.length === 0 ? undefined : { holds: everyItem(noun, parts.length === 1 ? parts[0] : { op: 'all', args: parts }) }
 }
+
+/** 有的改法寫得不對（{@link entryFits}；validate 另外報）的原因。 */
+const NOT_FITTING = 'one of the effects is not written correctly for this list, which is reported on its own'
 
 /** 合不起來的兩種寫法（{@link listClash}）的原因。 */
 export const CLASH_REASONS: Readonly<Record<ListClash, string>> = {
@@ -65,6 +77,14 @@ export const CLASH_REASONS: Readonly<Record<ListClash, string>> = {
 
 /** 一份 `followUp`、`set` 用 `map` 以外的寫法改的 list 名詞（補格式組 3b）：筆數可能不同，別的清單的 ref 可能指不到。 */
 export const resizedLists = (world: ExpressionWorld, set: Readonly<Record<string, unknown>>): readonly string[] => Object.keys(set).filter(noun => resizes(set[noun]) && world.noun(noun)?.type?.type === 'list')
+
+/**
+ * 操作後只剩操作前的值可看的名詞：只屬於這一次呼叫的參數（{@link callParams}），操作後不檢查它的 ref 指不指得到，操作前照樣檢查。`set` 是合起來的改法；全部是 `map` 時筆不會不見，照舊檢查（改了識別值也是），所以沒有。
+ */
+export const callOnly = (world: ExpressionWorld, operationId: string, set: Readonly<Record<string, unknown>>): readonly string[] => {
+	const operation = world.operation(operationId)
+	return operation && resizedLists(world, set).length > 0 ? callParams(operation).filter(noun => !Object.hasOwn(set, noun)) : []
+}
 
 /** 兩個名詞之間有沒有 ref（哪一個指到哪一個都算）。 */
 export const refConnected = (world: ExpressionWorld, one: string, other: string): boolean => [[one, other], [other, one]].some(([from, to]) => refReferences(world.noun(from!)?.type).some(reference => reference.target === to))

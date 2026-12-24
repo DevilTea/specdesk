@@ -345,9 +345,9 @@ const REACH_NAME = 'reachesHolds'
  * bedrock 的性質證明了，只表示沒有反例。`followUp` 移除一筆、而每一組走得到的輸入都有別的清單的 ref 指到它時，那些輸入全部不算數，它照樣回報證明（packages/bedrock/docs/expression/README.md「`edit` 的做法」），
  * 所以筆數會變的改法（{@link resizedLists}）要另外確認。找不到不表示沒有，但是不能說證明了。
  */
-export function reachesHolds(world: ExpressionWorld, closure: Closure, property: Readonly<{ assume?: unknown; followUp?: unknown }>): Readonly<{ found: boolean; cost: number }> {
-	const { assume, followUp } = property
-	const compiled = compileDefinitions(world, closure, undefined, { properties: { [REACH_NAME]: { ...(assume === undefined ? {} : { assume }), followUp, holds: FALSE } } })
+export function reachesHolds(world: ExpressionWorld, closure: Closure, property: Readonly<{ assume?: unknown; followUp?: unknown; sourceOnly?: readonly string[] }>): Readonly<{ found: boolean; cost: number }> {
+	const { assume, followUp, sourceOnly = [] } = property
+	const compiled = compileDefinitions(world, closure, undefined, { properties: { [REACH_NAME]: { ...(assume === undefined ? {} : { assume }), followUp, sourceOnly, holds: FALSE } } })
 	if (!compiled.result.valid) return { found: false, cost: 0 }
 	const result = checkClaimResult(compiled.result.data, { kind: 'property', property: REACH_NAME })
 	return { found: result.status === 'counterexample', cost: 1 + ('counts' in result && result.counts ? result.counts.samples : 0) }

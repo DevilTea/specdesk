@@ -12,6 +12,7 @@ import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
+import { mapSet, mergedListEntry } from '../src/platform/semantic/list-map'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effectConflictSubjects, effectValueSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { operationEffectViews, ruleEffectViews } from '../src/platform/semantic/effect-views'
@@ -651,5 +652,291 @@ describe('the examples of the design (acceptance 6; §17)', () => {
 		expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.foldedView': 'consistent' }, { 'after.foldedView': 'consistent' }])
 		expect((await invariantVerdict(engine, ids['tmp:sameCount']!)).verdict.status).toBe('proved')
 		expect((await invariantVerdict(engine, ids['tmp:neverEmpty']!)).verdict.status).toBe('counterexample')
+	})
+})
+
+/** 一條 Rule 的 `effect` 有沒有值的結論；沒有要問的是 undefined。 */
+async function valueStatus(engine: Engine, ruleId: string) {
+	const index = await indexOf(engine)
+	const world = indexWorld(index)
+	const [subject] = effectValueSubjects(world, ruleId)
+	return subject && (await checkEffectValues(world, subject, indexLifecycleResolver(index))).verdict.status
+}
+
+describe('params that point to items the operation removes (design §4.1)', () => {
+	const list = (maxItems?: number) => ({ type: 'list', identity: 'id', ...(maxItems === undefined ? {} : { maxItems }), fields: ITEMS.fields })
+	const REF = { type: 'ref', list: 'tmp:items' }
+	const few = (maxItems?: number) => maxItems === undefined ? {} : { maxItems }
+	/** 參數的型別、指到第 1 筆和第 9 筆的值、「這一筆被選到」、「有選到東西」。 */
+	const params = [
+		['a set of refs', (max?: number) => ({ type: 'set', of: REF, ...few(max) }), ['1'], ['9'], { op: 'contains', args: [{ noun: 'selected' }, of('x', 'id')] }, { op: 'not', args: [{ op: 'isEmpty', args: [{ noun: 'selected' }] }] }],
+		['a list with a ref field', (max?: number) => ({ type: 'list', ...few(max), fields: [field('to', REF)] }), [{ to: '1' }], [{ to: '9' }], { op: 'exists', list: 'selected', as: 's', holds: eq(of('s', 'to'), of('x', 'id')) }, cmp('gte', { op: 'count', list: 'selected' }, int(1))],
+		['a list with a ref inside a record', (max?: number) => ({ type: 'list', ...few(max), fields: [field('at', { type: 'record', fields: [field('to', REF)] })] }), [{ at: { to: '1' } }], [{ at: { to: '9' } }], { op: 'exists', list: 'selected', as: 's', holds: eq({ ...of('s', 'at'), follow: ['to'] }, of('x', 'id')) }, cmp('gte', { op: 'count', list: 'selected' }, int(1))],
+	] as const
+	const base = (type: unknown, where: unknown, max: number | undefined, condition?: unknown, changes: readonly string[] = ['items']) => [
+		noun('items', list(max)), noun('selected', type), FEATURE,
+		operation('go', [...(condition === undefined ? [] : [outcome('none', [], { kind: 'failure' })]), outcome('done', changes)], ['selected']),
+		...(condition === undefined ? [] : [rule('tmp:c', { anchors: [{ operationId: 'go', kind: 'condition', outcome: 'none', predicate: 'some' }], expression: { predicates: { some: { predicate: condition } } } })]),
+		effect('tmp:r', 'go', 'done', { items: edit({ remove: { as: 'x', where } }) }),
+	]
+
+	describe.each(params)('%s', (_, type, one, missing, where, some) => {
+		it.each([3, undefined])('computes and concludes the same as if the param were gone after the operation (maxItems %s)', async (max) => {
+			const { engine, ids } = await workspace([...base(type(max), where, max, some),
+				invariant('tmp:left', 'go', 'done', cmp('gte', { op: 'count', list: 'items' }, int(1))),
+				invariant('tmp:few', 'go', 'done', cmp('lte', { op: 'count', list: 'items' }, int(3))),
+				scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1), item(2)], selected: one }, expect: { outcome: 'done', 'after.items': [item(2)] } }]),
+			])
+			expect((await problems(engine)).map(([, code]) => code)).toEqual(['anchor.effect_breaks_invariant'])
+			expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ outcome: 'consistent', 'after.items': 'consistent' }])
+			expect((await invariantVerdict(engine, ids['tmp:left']!)).verdict.status).toBe('counterexample')
+			expect(await replayed(engine, 'anchor.effect_breaks_invariant')).toBe('broken')
+			expect((await invariantVerdict(engine, ids['tmp:few']!)).verdict.status).toBe(max === undefined ? 'sampled' : 'proved')
+		})
+
+		it('still needs the param to point to an item before the operation', async () => {
+			const { engine, ids } = await workspace([...base(type(3), where, 3), scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1)], selected: missing }, expect: { 'after.items': [item(1)] } }], false)])
+			// 整列不讀，在那一列報。
+			expect((await readSemanticNodeById(engine, ids['tmp:s']!)).view?.examples?.rows ?? []).not.toContainEqual(expect.objectContaining({ expects: [expect.objectContaining({ status: 'consistent' })] }))
+			expect((await problems(engine)).map(([level]) => level)).toContain('error')
+		})
+
+		it('treats a param the operation also changes as stored data', async () => {
+			const { engine, ids } = await workspace([...base(type(3), where, 3, undefined, ['items', 'selected']), invariant('tmp:left', 'go', 'done', cmp('gte', { op: 'count', list: 'items' }, int(1))), scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1)], selected: one }, expect: { 'after.items': [] } }], false)])
+			// 沒有 `effect` 算出它操作後的值：不知道還有沒有指到被移除的筆。
+			expect((await invariantVerdict(engine, ids['tmp:left']!)).verdict.status).toBe('incomplete')
+		})
+	})
+
+	it('reads the param and the list after the operation together, on the row and on the model', async () => {
+		const [, type, one, , where] = params[0]
+		const gone = { op: 'forall', list: 'items', as: 'x', holds: { op: 'not', args: [where] } }
+		const { engine, ids } = await workspace([...base(type(3), where, 3), invariant('tmp:gone', 'go', 'done', gone), scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1), item(2)], selected: one }, expect: { 'after.items': [item(2)] } }], false)])
+		expect(await problems(engine)).toEqual([])
+		expect((await found(engine)).map(entry => entry.code)).not.toContain('example.invariant_out_of_scope')
+		expect((await invariantVerdict(engine, ids['tmp:gone']!)).verdict.status).toBe('proved')
+	})
+
+	it('has no value for an item read through the ref of the param once it is removed, which is never a proof', async () => {
+		const [, type, one, , where] = params[1]
+		const through = { op: 'forall', list: 'selected', as: 's', holds: cmp('gte', { ...of('s', 'to'), follow: ['size'] }, int(0)) }
+		const { engine, ids } = await workspace([...base(type(3), where, 3), invariant('tmp:size', 'go', 'done', through), scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1), item(2)], selected: one }, expect: { 'after.items': [item(2)] } }], false)])
+		expect((await invariantVerdict(engine, ids['tmp:size']!)).verdict.status).not.toBe('proved')
+	})
+})
+
+describe('onlyIf and missing values across several effects (D509)', () => {
+	const kinds = { type: 'list', identity: 'id', maxItems: 3, fields: [field('id', { type: 'integer', min: '1', max: '9' }), field('size', { type: 'integer', min: '0', max: '9' }), field('kind', { type: 'enum', values: ['A', 'B'] }), field('level', { type: 'integer', min: '0', max: '9', onlyIf: { kind: ['A'] } })] }
+	const kind = (value: string) => ({ literal: { type: 'enum', value } })
+	const a = (id: number, size: number, level: number) => ({ ...item(id, size), kind: 'A', level: String(level) })
+	const b = (id: number, size: number) => ({ ...item(id, size), kind: 'B' })
+	const isKind = (value: string) => eq(of('x', 'kind'), kind(value))
+	const change = (where: unknown, set: Json) => edit({ change: { as: 'x', ...(where === undefined ? {} : { where }), set } })
+	const large = cmp('gte', of('x', 'size'), int(5))
+	const names = ['tmp:r', 'tmp:q', 'tmp:p']
+	const several = (entries: readonly unknown[], rows: readonly Row[] = []) => workspace([noun('items', kinds), ...BASE.slice(2), ...entries.map((entry, index) => effect(names[index]!, 'go', 'done', { items: entry })), invariant('tmp:few', 'go', 'done', cmp('lte', { op: 'count', list: 'items' }, int(3))), ...(rows.length === 0 ? [] : [itemRows(rows)])])
+	const missing = async (engine: Engine) => (await problems(engine)).filter(([, code]) => code === 'effect.value_absent').length
+	const NOT_WANTED = { op: 'not', args: [isWanted('x')] }
+
+	it.each([
+		['an edit without a condition', change(undefined, { kind: kind('A') })],
+		['a map', { op: 'map', as: 'x', set: { kind: kind('A') } }],
+	])('reports the item %s makes need a value the other effect gives only to some items', async (_, first) => {
+		const { engine, ids } = await several([first, change(large, { level: int(1) })], [
+			{ values: { items: [b(1, 1)], wanted: '1' }, expect: { 'after.items': [b(1, 1)] } },
+			{ values: { items: [b(1, 7)], wanted: '1' }, expect: { 'after.items': [a(1, 7, 1)] } },
+		])
+		expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'notEvaluable' }, { 'after.items': 'consistent' }])
+		expect(await missing(engine)).toBe(1)
+		expect(await valueStatus(engine, ids['tmp:r']!)).toBe('counterexample')
+		expect(await valueStatus(engine, ids['tmp:q']!)).toBe('proved')
+	})
+
+	it('reports it once with three effects, and not at all when the conditions fit', async () => {
+		const three = await several([change(isKind('B'), { kind: kind('A') }), change(large, { level: int(1) }), change(isKind('A'), { size: int(5) })], [{ values: { items: [b(1, 1)], wanted: '1' }, expect: { 'after.items': [b(1, 1)] } }])
+		expect(await missing(three.engine)).toBe(1)
+		expect(await statuses(three.engine, three.ids['tmp:s']!)).toEqual([{ 'after.items': 'notEvaluable' }])
+		const fits = await several([change(large, { kind: kind('A') }), change(large, { level: int(1) })], [{ values: { items: [b(1, 7)], wanted: '1' }, expect: { 'after.items': [a(1, 7, 1)] } }])
+		expect(await problems(fits.engine)).toEqual([])
+		for (const id of ['tmp:r', 'tmp:q']) expect(await valueStatus(fits.engine, fits.ids[id]!)).toBe('proved')
+	})
+
+	it.each([
+		['set to none by an if', change(undefined, { kind: kind('B'), level: { op: 'if', condition: cmp('gte', of('x', 'size'), int(0)), then: { absent: true }, else: int(1) } }), a(1, 1, 1)],
+		['set to none by a literal', change(undefined, { kind: kind('B'), level: { absent: true } }), a(1, 1, 1)],
+		['copied from an item that has none', change(isKind('B'), { size: int(1), level: of('x', 'level') }), b(1, 1)],
+	])('finds the conflict with a removal when a field with onlyIf is %s', async (_, entry, before) => {
+		const { engine, ids } = await several([entry, removeWanted], [{ values: { items: [before], wanted: '1' }, expect: { 'after.items': [] } }])
+		expect((await problems(engine)).map(([, code]) => code)).toEqual(expect.arrayContaining(['effect.conflict', 'example.effect_conflict']))
+		expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'conflict' }])
+		expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('counterexample')
+	})
+
+	it('answers the same in one Rule and in two when the removed items are not changed', async () => {
+		const set = { kind: kind('B'), level: { absent: true } }
+		const rows = [{ values: { items: [a(1, 1, 1), a(2, 1, 1)], wanted: '1' }, expect: { 'after.items': [b(2, 1)] } }]
+		const remove = { as: 'x', where: isWanted('x') }
+		const written = [
+			[edit({ remove, change: { as: 'x', set } })],
+			[change(NOT_WANTED, set), removeWanted],
+			[change(NOT_WANTED, { level: { absent: true } }), edit({ remove, change: { as: 'x', set: { kind: kind('B') } } })],
+		]
+		for (const entries of written) {
+			const { engine, ids } = await several(entries, rows)
+			expect(await problems(engine)).toEqual([])
+			expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'consistent' }])
+			expect((await invariantVerdict(engine, ids['tmp:few']!)).verdict.status).toBe('proved')
+			if (entries.length > 1) expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('proved')
+		}
+	})
+
+	it('is no conflict when the change leaves the removed item without the value onlyIf asks for', async () => {
+		const { engine, ids } = await several([change(isKind('B'), { kind: kind('A') }), removeWanted], [{ values: { items: [b(1, 1)], wanted: '1' }, expect: { 'after.items': [] } }])
+		expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('proved')
+		expect(await missing(engine)).toBe(1)
+	})
+
+	it('does not count the change an effect makes to the items it removes itself', async () => {
+		// 第二個移除 size 是 0 的，也把留下來的 level 拿掉。第一個改到的筆 kind 本來就是 A、有 level，照樣是衝突，不能因為第二個的 `change` 當成缺 level。
+		const removing = edit({ remove: { as: 'x', where: eq(of('x', 'size'), int(0)) }, change: { as: 'x', set: { kind: kind('B'), level: { absent: true } } } })
+		const both = await several([change(isKind('A'), { kind: kind('A') }), removing], [{ values: { items: [a(1, 0, 1)], wanted: '1' }, expect: { 'after.items': [] } }])
+		expect((await conflictVerdict(both.engine, both.ids['tmp:go']!)).verdict.status).toBe('counterexample')
+		expect(await statuses(both.engine, both.ids['tmp:s']!)).toEqual([{ 'after.items': 'conflict' }])
+		// 第一個改完缺 level 的筆，第二個移除它、不會替它補上：由第一個報。
+		const filling = edit({ remove: { as: 'x', where: eq(of('x', 'size'), int(0)) }, change: { as: 'x', set: { level: int(1) } } })
+		const lost = await several([change({ op: 'all', args: [isKind('B'), eq(of('x', 'size'), int(0))] }, { kind: kind('A') }), filling])
+		expect(await valueStatus(lost.engine, lost.ids['tmp:r']!)).toBe('counterexample')
+	})
+
+	it('finds no counterexample of an invariant where the change of a removed item has no value', async () => {
+		// 只有改完缺 level 的那一筆會被移除：那個輸入沒有答案，別的輸入 invariant 都成立。
+		const lost = { op: 'all', args: [isWanted('x'), isKind('B')] }
+		const { engine, ids } = await workspace([noun('items', kinds), ...BASE.slice(2),
+			effect('tmp:r', 'go', 'done', { items: change(lost, { kind: kind('A') }) }), effect('tmp:q', 'go', 'done', { items: edit({ remove: { as: 'x', where: lost } }) }),
+			invariant('tmp:some', 'go', 'done', cmp('gte', { op: 'count', list: 'items' }, int(1))),
+		])
+		expect(await missing(engine)).toBe(1)
+		expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('proved')
+		expect((await invariantVerdict(engine, ids['tmp:some']!)).verdict.status).toBe('proved')
+	})
+
+	it('looks at the item after all the effects, also when each of them alone leaves it without a value', async () => {
+		// 兩組互不相干的 onlyIf：第一個改完缺 other，第二個改完缺 level，合起來兩個都不該有，所以是移除的衝突。
+		const type = { ...kinds, fields: [...kinds.fields, field('mode', { type: 'enum', values: ['ON', 'OFF'] }), field('other', { type: 'integer', min: '0', max: '9', onlyIf: { mode: ['ON'] } })] }
+		const both = { op: 'all', args: [isKind('A'), eq(of('x', 'mode'), kind('ON'))] }
+		const { engine, ids } = await workspace([noun('items', type), ...BASE.slice(2),
+			effect('tmp:r', 'go', 'done', { items: change(both, { kind: kind('B'), other: { absent: true } }) }),
+			effect('tmp:q', 'go', 'done', { items: change(both, { mode: kind('OFF'), level: { absent: true } }) }),
+			effect('tmp:p', 'go', 'done', { items: removeWanted }),
+		])
+		expect(await missing(engine)).toBe(0)
+		expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('counterexample')
+	})
+
+	it('does not compare the shared fields of an item both effects remove', async () => {
+		const remove = { as: 'x', where: isWanted('x') }
+		const { engine, ids } = await several([edit({ remove, change: { as: 'x', set: { size: int(1) } } }), edit({ remove, change: { as: 'x', where: isWanted('x'), set: { size: int(2) } } })], [{ values: { items: [b(1, 0), b(2, 0)], wanted: '1' }, expect: { 'after.items': [b(2, 1)] } }])
+		expect(await problems(engine)).toEqual([])
+		expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('proved')
+		expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'consistent' }])
+	})
+
+	it('does not compare the shared fields of an item one of the effects removes', async () => {
+		// 移除第一筆的那個也改它的 size；另一個把它的 size 改成別的值，但是那一筆改完缺 level，另外報。
+		const removing = edit({ remove: { as: 'x', where: isWanted('x') }, change: { as: 'x', where: isWanted('x'), set: { size: int(1) } } })
+		const changing = change({ op: 'all', args: [isWanted('x'), isKind('B')] }, { size: int(2), kind: kind('A') })
+		for (const entries of [[removing, changing], [changing, removing]]) {
+			const { engine, ids } = await several(entries, [{ values: { items: [b(1, 0)], wanted: '1' }, expect: { 'after.items': [] } }])
+			expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('proved')
+			expect(await statuses(engine, ids['tmp:s']!)).not.toEqual([{ 'after.items': 'conflict' }])
+			expect(await missing(engine)).toBe(1)
+		}
+	})
+})
+
+describe('conditions that have no value', () => {
+	it('compares two changes without asking the condition of change for an item its own effect removes', async () => {
+		// 沒有 level 的筆由第一個移除，它的 change 的條件在那一筆上求不出值；另一個只改有 level 的筆，改成的值相同。
+		const given = { op: 'isPresent', args: [of('x', 'level')] }
+		const removing = edit({ remove: { as: 'x', where: { op: 'not', args: [given] } }, change: { as: 'x', where: cmp('gte', of('x', 'level'), int(5)), set: { size: int(1) } } })
+		const changing = edit({ change: { as: 'x', where: given, set: { size: int(1) } } })
+		for (const [first, second] of [[removing, changing], [changing, removing]]) {
+			const { engine, ids } = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: first }), effect('tmp:q', 'go', 'done', { items: second }), itemRows([{ values: { items: [item(1), { ...item(2), level: '6' }], wanted: '1' }, expect: { 'after.items': [{ ...item(2, 1), level: '6' }] } }])])
+			expect(await problems(engine)).toEqual([])
+			expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'consistent' }])
+			expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('proved')
+		}
+	})
+
+	it('has no answer when the condition of a second removal has none, even for an item the first one removes', async () => {
+		const { engine, ids } = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: removeWanted }), effect('tmp:q', 'go', 'done', { items: edit({ remove: { as: 'x', where: cmp('gte', of('x', 'level'), int(5)) } }) }), itemRows([{ values: { items: [item(1)], wanted: '1' }, expect: { 'after.items': [] } }])])
+		expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'notEvaluable' }])
+		expect((await problems(engine)).map(([, code]) => code)).toEqual(expect.arrayContaining(['effect.value_absent', 'example.not_evaluable']))
+	})
+
+	it('finds no counterexample where the other formula that replaces the list has no value', async () => {
+		// 只有每一筆都沒有 level 時第一個公式是空的，那時第二個公式求不出值。
+		const strict = { type: { noun: 'items' }, expression: { op: 'collect', list: 'items', as: 'x', where: cmp('gte', of('x', 'level'), int(0)) } }
+		const present = { type: { noun: 'items' }, expression: { op: 'collect', list: 'items', as: 'x', where: { op: 'isPresent', args: [of('x', 'level')] } } }
+		const { engine, ids } = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: { formula: 'kept' } }, { formulas: { kept: present } }), effect('tmp:q', 'go', 'done', { items: { formula: 'strict' } }, { formulas: { strict } }), invariant('tmp:some', 'go', 'done', cmp('gte', { op: 'count', list: 'items' }, int(1)))])
+		expect(['proved', 'sampled']).toContain((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status)
+		expect((await invariantVerdict(engine, ids['tmp:some']!)).verdict.status).not.toBe('counterexample')
+	})
+
+	it('does not ask the condition of change for an item the same edit removes', async () => {
+		const none = { op: 'not', args: [{ op: 'isPresent', args: [of('x', 'level')] }] }
+		const { engine, ids } = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: edit({ remove: { as: 'x', where: none }, change: { as: 'x', where: cmp('gte', of('x', 'level'), int(5)), set: { size: int(1) } } }) }), itemRows([{ values: { items: [item(1), { ...item(2), level: '6' }], wanted: '1' }, expect: { 'after.items': [{ ...item(2, 1), level: '6' }] } }])])
+		expect(await problems(engine)).toEqual([])
+		expect(await valueStatus(engine, ids['tmp:r']!)).toBe('proved')
+	})
+})
+
+describe('an entry changed by hand at any level', () => {
+	/** `size`、`id` 換成欄位 ID；`x` 是代號。 */
+	type Ids = Readonly<{ size: string; id: string; items: string }>
+	const SIZE = (ids: Ids, extra: Json = {}) => ({ set: { [ids.size]: int(1) }, ...extra })
+	const same = (ids: Ids, name: string) => eq({ field: ids.id, of: name }, { field: ids.id, of: name })
+	const added = (ids: Ids) => ({ record: { [ids.id]: int(5), [ids.size]: int(1) } })
+	const broken: readonly (readonly [string, (ids: Ids) => unknown])[] = [
+		['an unknown part of change', ids => ({ edit: { change: SIZE(ids, { foo: 1 }) } })],
+		['an unknown part of remove', ids => ({ edit: { remove: { as: 'x', where: same(ids, 'x'), foo: 1 } } })],
+		['an unknown part of an added item', ids => ({ edit: { add: [{ ...added(ids), foo: 1 }] } })],
+		['an unknown part next to edit', ids => ({ edit: { change: SIZE(ids) }, foo: 1 })],
+		['a map next to edit', ids => ({ op: 'map', ...SIZE(ids), edit: { change: SIZE(ids) } })],
+		['an unknown part of map', ids => ({ op: 'map', ...SIZE(ids), foo: 1 })],
+		['a where on map', ids => ({ op: 'map', as: 'x', where: same(ids, 'x'), ...SIZE(ids) })],
+		['a map of no field', () => ({ op: 'map', set: {} })],
+		['a name that is no name', ids => ({ op: 'map', as: 5, ...SIZE(ids) })],
+		['a name read outside its item', ids => ({ edit: { remove: { as: 'x', where: same(ids, 'item0') } } })],
+		['a name used twice', ids => ({ edit: { remove: { as: 'x', where: { op: 'exists', list: ids.items, as: 'x', holds: same(ids, 'x') } } } })],
+		['an unknown field', ids => ({ edit: { change: { set: { [ids.items]: int(1) } } } })],
+		['an edit that is no object', () => ({ edit: 5 })],
+	]
+	it('does not merge a map with an unknown part', () => {
+		const type = { type: 'list', fields: [{ id: 'size', key: 'size', type: { type: 'integer' } }] } as unknown as Parameters<typeof mergedListEntry>[0]
+		const map = { op: 'map', set: { size: int(1) } }
+		expect(mergedListEntry(type, [map, map])).toEqual(map)
+		expect(mergedListEntry(type, [{ ...map, foo: 1 }, map])).toBeUndefined()
+		expect(mapSet({ ...map, foo: 1 })).toBeUndefined()
+	})
+
+	it.each(broken)('makes no conclusion for %s', async (_, make) => {
+		// 另一個 `effect` 對一樣的 `edit`、`map`，合併的兩條路都走到。
+		for (const other of [edit({ change: { as: 'x', set: { level: int(1) } } }), { op: 'map', set: { level: int(1) } }]) {
+			const { engine, root, ids } = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: edit({ change: { set: { size: int(1) } } }) }), effect('tmp:q', 'go', 'done', { items: other }), invariant('tmp:few', 'go', 'done', { op: 'forall', list: 'items', holds: cmp('lte', { field: 'size' }, int(9)) }), itemRows([{ values: { items: [item(1)], wanted: '1' }, expect: { 'after.items': [{ ...item(1, 1), level: '1' }] } }])])
+			const fields = (indexWorld(await indexOf(engine)).noun(ids['tmp:items']!)!.type as unknown as { fields: { id: string; key: string }[] }).fields
+			const id = (key: string) => fields.find(entry => entry.key === key)!.id
+			const file = join(root, 'semantic', 'rules', `${ids['tmp:r']}.json`)
+			const content = JSON.parse(await readFile(file, 'utf8')) as { expression: { effects: { set: Record<string, unknown> }[] } }
+			content.expression.effects[0]!.set[ids['tmp:items']!] = make({ size: id('size'), id: id('id'), items: ids['tmp:items']! })
+			await writeFile(file, JSON.stringify(content))
+			clearDerivedIndexCache()
+			expect((await validate(engine)).filter(entry => entry.level === 'error').map(entry => entry.file)).toContain(`semantic/rules/${ids['tmp:r']}.json`)
+			const concluded = ['proved', 'sampled', 'counterexample']
+			expect(concluded).not.toContain((await invariantVerdict(engine, ids['tmp:few']!)).verdict.status)
+			expect(concluded).not.toContain((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status)
+			for (const alias of ['tmp:r', 'tmp:q']) expect(concluded).not.toContain(await valueStatus(engine, ids[alias]!))
+			expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'notEvaluable' }])
+		}
 	})
 })

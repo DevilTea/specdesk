@@ -1,7 +1,7 @@
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
-import { isListMap, ruleEffects, type RuleEffect } from './expression-format'
-import type { ExpressionWorld } from './expression-world'
+import { ruleEffects, type RuleEffect } from './expression-format'
+import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { fragmentRefs } from './fragments'
 import { listMap, mapSet } from './list-map'
 
@@ -35,6 +35,13 @@ export type OperationUnderTest = Readonly<{ id?: string; operations: readonly st
 export function operationUnderTest(data: Readonly<Record<string, unknown>>, operation: OperationLookup): OperationUnderTest {
 	const operations = whenRefs(data).filter(id => operation(id) !== undefined)
 	return operations.length === 1 ? { id: operations[0]!, operations } : { operations }
+}
+
+/** 只屬於這一次呼叫的參數（設計 docs/rfc/research/logic-extension.md §4.1）：列在操作的 `params`，沒有列在這個操作任何結果的 `changes`。列在 `changes` 的是存下來的資料。 */
+export function callParams(operation: Pick<WorldOperation, 'data' | 'outcomes'>): readonly string[] {
+	const stored = new Set(operation.outcomes.flatMap(outcome => outcome.changes))
+	const params: readonly unknown[] = Array.isArray(operation.data.params) ? operation.data.params : []
+	return params.filter((noun): noun is string => typeof noun === 'string' && !stored.has(noun))
 }
 
 /** 錨在一個操作上的 Rule（實際上沒有刪除的）和它在這個操作上的錨點（帶在 `anchors` 裡的位置）。 */
@@ -96,8 +103,9 @@ export function jointEffect(world: ExpressionWorld, effect: RuleEffect, others: 
 	const set: Record<string, unknown> = { ...effect.set }
 	for (const [noun, entry] of Object.entries(effect.set)) {
 		const type = world.noun(noun)?.type
-		if (type?.type !== 'list' || !type.fields.some(field => field.type.onlyIf) || !isListMap(entry)) continue
-		const related = new Set(Object.keys(entry.set))
+		const own = mapSet(entry)
+		if (type?.type !== 'list' || !type.fields.some(field => field.type.onlyIf) || !own) continue
+		const related = new Set(Object.keys(own))
 		for (let size = -1; size !== related.size;) {
 			size = related.size
 			for (const field of type.fields) {
@@ -112,13 +120,13 @@ export function jointEffect(world: ExpressionWorld, effect: RuleEffect, others: 
 			const mapped = other === effect ? undefined : mapSet(other.set[noun])
 			if (!mapped) continue
 			for (const [field, value] of Object.entries(mapped)) {
-				if (!related.has(field) || Object.hasOwn(entry.set, field) || Object.hasOwn(added, field)) continue
+				if (!related.has(field) || Object.hasOwn(own, field) || Object.hasOwn(added, field)) continue
 				added[field] = value
 				joined.add(other)
 			}
 		}
 		if (Object.keys(added).length === 0) continue
-		set[noun] = listMap({ ...mapSet(entry), ...added })
+		set[noun] = listMap({ ...own, ...added })
 	}
 	return { effect: joined.size > 0 ? { ...effect, set } : effect, with: [...joined] }
 }

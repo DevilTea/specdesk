@@ -15,14 +15,14 @@ import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from '
 import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } from './invariant-anchors'
 import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
-import { CLASH_REASONS, pairHolds, refConnected, resizedLists } from './effect-values'
+import { callOnly, CLASH_REASONS, pairHolds, refConnected, resizedLists } from './effect-values'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { holdsRefSet, listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
 import { listClash, mergedListEntry } from './list-map'
 import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, mayLack, onlyIfOf, onlyIfText, refReferences, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { columnsLookedAt, decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
-import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
+import { callParams, jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
 import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
@@ -1167,7 +1167,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						reach(id)
 						budget.remaining -= EVALUATION_COST
 					}
-					const outcome = context.evaluations ? evaluateMemoized(context.evaluations, ready, given) : ready.evaluate(given)
+					// 操作後的值是筆數會變的改法算出來的：只屬於這一次呼叫的參數的 ref 可能指到已經移除的筆，不檢查（{@link callOnly}）。
+					const changedBy = moment === AFTER && resizing.size > 0 ? (await actualOutcome()).id : undefined
+					const before = changedBy !== undefined && resizing.has(changedBy) ? callParams(world.operation(operation!)!).filter(noun => ready.nouns.has(noun)) : []
+					const outcome = context.evaluations ? evaluateMemoized(context.evaluations, ready, given, before) : ready.evaluate(given, before)
 					// 超過 bedrock 的上限（例如 list 的項目數超過 `maxListItems`，`expression.evaluation_limit`）是檢查沒有完成，不是未完成（11 §7.4）。
 					// 懸空的參照（例如錨點的 `predicate` 指到不存在的定義，`anchor.predicate_missing`）沒有結果：求不出，不是例外（PR #296 review）。
 					const computed = outcome.ok ? outcome.results.get(id) : undefined
@@ -1574,7 +1577,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			// 兩個 `effect` 一不一致，和模型上的比對（`operation-conclusions.ts`）用同一個條件。
 			for (const [position, left] of effects.entries()) {
 				for (const [offset, right] of effects.slice(position + 1).entries()) {
-					const pair = type && pairHolds(world, type, nounId, left.effect.set[nounId], right.effect.set[nounId])
+					const pair = type && pairHolds(world, type, nounId, left.effect.set[nounId], right.effect.set[nounId], effects.map(item => item.effect.set[nounId]))
 					if (!pair) continue
 					const names = `${at(left)} and ${at(right)}`
 					if ('reason' in pair) return { failed: `${names} cannot be compared on ${shown}: ${pair.reason}` }
@@ -1597,7 +1600,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const together = async (nouns: readonly string[]): Promise<EffectApplication> => {
 				const others = linked(nouns)
 				const set = Object.fromEntries(nouns.map(id => [id, (mergedEntry(record.id, id) as Readonly<{ entry: unknown }>).entry]))
-				return applyPrepared(madeEffect(`set ${record.id} ${nouns.join(' ')} given ${others.join(' ')}`, record.id, set, { given: others }), rules, others)
+				return applyPrepared(madeEffect(`set ${record.id} ${nouns.join(' ')} given ${others.join(' ')}`, record.id, set, { given: others, sourceOnly: callOnly(world, operation!, set) }), rules, others)
 			}
 			let applied = await together(known)
 			let left = unknown

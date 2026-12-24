@@ -398,11 +398,22 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	const properties: Record<string, ExpressionProperty> = {}
 	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden)) as ExpressionProperty
 	// 不在 Rule 的 `properties` 裡的性質（效果的 `set` 包成的性質，D463），以呼叫端給的名稱加進去。
-	for (const [name, property] of Object.entries(extra.properties ?? {})) properties[name] = walkProperty(property, '', compileContext(closure, name, hidden)) as ExpressionProperty
+	for (const [name, property] of Object.entries(extra.properties ?? {})) {
+		const walked = walkProperty(property, '', compileContext(closure, name, hidden)) as ExpressionProperty
+		const sourceOnly = isRecord(property) ? sourceOnlyNames(property.sourceOnly, walked.followUp, nouns) : []
+		properties[name] = { ...walked, ...(sourceOnly.length === 0 ? {} : { sourceOnly }) }
+	}
 	for (const [name, predicate] of [...hidden].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[name] = { type: { type: 'boolean' }, expression: predicateAsValue(predicate, {}) as ExpressionFormula['expression'] }
 	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}), ...(Object.keys(properties).length > 0 ? { properties } : {}) }
 	const result = defineExpression(definition, limits ? { limits } : {})
 	return { definition, result, locate: path => locate(world, path) }
+}
+
+/**
+ * 呼叫端給的性質的 `sourceOnly`（名詞 ID，只屬於操作前的）換成編譯後的名稱：沒有讀到的和 `followUp` 改的不寫。作者撰寫的性質沒有這個欄位（{@link walkProperty} 不讀）。
+ */
+function sourceOnlyNames(ids: unknown, followUp: ExpressionProperty['followUp'], nouns: Readonly<Record<string, ExpressionNoun>>): readonly string[] {
+	return !followUp || !Array.isArray(ids) ? [] : ids.map(lifecycleCompiledName).filter(name => Object.hasOwn(nouns, name) && !Object.hasOwn(followUp, name))
 }
 
 /** `base` 底下的位置，ID 衍生的名稱換回 ID。 */
@@ -747,10 +758,10 @@ export function evaluateDefinitions(world: ExpressionWorld, ids: readonly string
 
 /**
  * 編譯一次、對很多組輸入求值（例子表的每一列，W-03f）：{@link evaluateDefinitions} 拆成編譯和求值兩步，結果相同。`nouns` 是閉包讀值的名詞（求值要給的
- * 輸入；只當公式型別的名詞不在裡面，D468）。閉包有解析不到的引用、或定義本身有錯時回傳診斷。編譯不記求值結果，記在呼叫端的 {@link EvaluationMemo}。
+ * 輸入；只當公式型別的名詞不在裡面，D468）。求值時的 `sourceOnly` 是輸入照操作後的值給、但只屬於操作前的名詞：不檢查它們的 ref 指不指得到。閉包有解析不到的引用、或定義本身有錯時回傳診斷。編譯不記求值結果，記在呼叫端的 {@link EvaluationMemo}。
  */
 export type PreparedEvaluation =
-	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
+	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>, sourceOnly?: readonly string[]) => EvaluationOutcome }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
@@ -761,10 +772,11 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
-	const evaluate = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
+	const evaluate = (inputs: Readonly<Record<string, unknown>>, sourceOnly: readonly string[] = []): EvaluationOutcome => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
-		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
+		const before = sourceOnly.map(lifecycleCompiledName).filter(name => Object.hasOwn(compiled.definition.nouns, name))
+		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }), ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
 		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states)) }
 		const results = new Map<string, EvaluationValue>()
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
@@ -807,14 +819,14 @@ export function createEvaluationMemo(): EvaluationMemo {
 	return new WeakMap()
 }
 
-/** 用 `memo` 記下的結果求值（{@link EvaluationMemo}）。 */
-export function evaluateMemoized(memo: EvaluationMemo, prepared: Extract<PreparedEvaluation, { ok: true }>, inputs: Readonly<Record<string, unknown>>): EvaluationOutcome {
+/** 用 `memo` 記下的結果求值（{@link EvaluationMemo}）；`sourceOnly` 見 {@link prepareEvaluation}。 */
+export function evaluateMemoized(memo: EvaluationMemo, prepared: Extract<PreparedEvaluation, { ok: true }>, inputs: Readonly<Record<string, unknown>>, sourceOnly: readonly string[] = []): EvaluationOutcome {
 	let entries = memo.get(prepared)
 	if (!entries) memo.set(prepared, entries = new Map())
-	const key = memoKey(inputs)
+	const key = `${sourceOnly.length === 0 ? '' : JSON.stringify(sourceOnly)}${memoKey(inputs)}`
 	let found = entries.get(key)
 	if (!found) {
-		found = prepared.evaluate(inputs)
+		found = prepared.evaluate(inputs, sourceOnly)
 		if (entries.size < EVALUATION_MEMO_MAX) entries.set(key, found)
 	}
 	return found
@@ -872,19 +884,20 @@ export type EffectApplication =
  * `evaluateExpressionProperty` 算第二組輸入（不改 bedrock；list 名詞的 `map` 每一筆各自算）。`set` 寫了有 `definedBy` 的名詞、引用解析不到或編譯不過時回傳原因。
  *
  * `holds` 是另外要問的條件（讀操作前的值）。`given` 是 `effect` 沒有讀、但有給值就要一起看的名詞：它們的 ref 指到 `effect` 改的清單時，被移除的那一筆才看得出來（設計 docs/rfc/research/logic-extension.md §4.2）。
+ * `sourceOnly` 是只屬於這一次呼叫的參數（{@link callOnly}）：操作後不看它們的 ref 指不指得到。
  */
 export type PreparedEffect =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; sets: readonly string[]; apply: (inputs: Readonly<Record<string, unknown>>) => EffectApplication }>
 	| Readonly<{ ok: false; reason: string; incomplete?: true }>
 
-export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits, { holds, given = [] }: Readonly<{ holds?: unknown; given?: readonly string[] }> = {}): PreparedEffect {
+export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits, { holds, given = [], sourceOnly = [] }: Readonly<{ holds?: unknown; given?: readonly string[]; sourceOnly?: readonly string[] }> = {}): PreparedEffect {
 	const references = [...effectReferences(effect)]
 	if (holds !== undefined) walkPredicate(holds, '/holds', { definition: effect.outcome, references })
 	const closure = closureOf(world, [], [...references, ...given.map((target): ExpressionReference => ({ path: '/given', kind: 'noun', target, definition: effect.outcome, whole: true }))])
 	if (closure.problems.length > 0) return { ok: false, reason: `it cannot be read (${closure.problems.map(problem => problem.reason === 'typeInvalid' ? `the type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid` : `the reference ${problem.reference.target} does not resolve: ${problem.reason}`).join('; ')}); validate reports it` }
 	const sets = Object.keys(effect.set)
 	if (sets.some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) return { ok: false, reason: 'it sets a noun computed by its definedBy (effect.set_computed); validate reports it' }
-	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { ...(sets.length === 0 ? {} : { followUp: effect.set }), holds: holds ?? EFFECT_HOLDS } } })
+	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { ...(sets.length === 0 ? {} : { followUp: effect.set, sourceOnly }), holds: holds ?? EFFECT_HOLDS } } })
 	if (!compiled.result.valid) {
 		const incomplete = compiled.result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete')
 		return { ok: false, reason: `it does not compile (${compiled.result.diagnostics.map(diagnostic => shownMessage(world, diagnostic.message)).join('; ')})${incomplete ? '' : '; validate reports why'}`, ...(incomplete ? { incomplete: true as const } : {}) }

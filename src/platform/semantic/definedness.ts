@@ -35,6 +35,13 @@ export function definedInItem(world: ExpressionWorld, list: string, value: unkno
 	return { holds, outside: allOf(outside) }
 }
 
+/** {@link definedInItem}，問的是那一筆的一個條件（`edit` 的 `where`）求不求得出。 */
+export function conditionInItem(world: ExpressionWorld, list: string, condition: unknown): Readonly<{ holds: unknown; outside: unknown }> {
+	const outside: unknown[] = []
+	const holds = predicateOk(world, condition, { items: reached(list, MAPPED_ITEM), outside })
+	return { holds, outside: allOf(outside) }
+}
+
 /** `ok`：求得出（可以是沒有值）；`given`：`ok` 成立時有沒有值。 */
 type Definedness = Readonly<{ ok: unknown; given: unknown }>
 type Reference = Readonly<{ kind: 'formula' | 'predicate'; target: string }>
