@@ -445,6 +445,24 @@ describe('analyses of open sets', () => {
 		}
 	})
 
+	it('gives every noun also when only the own reads of a definition are asked', () => {
+		const handle = build({
+			// `more` 沒有值時用空的集合，不會走到 `tags`；`named` 隔著一個公式。
+			formulas: { f: { type: setOf(TEXT, { maxItems: 3 }), expression: op('coalesce', noun('more'), texts(), noun('tags')) }, g: { type: setOf(TEXT), expression: op('union', { formula: 'f' }, texts()) } },
+			predicates: { p: { predicate: op('subset', noun('more'), { formula: 'f' }) }, named: { predicate: op('subset', noun('more'), { formula: 'g' }) } },
+			properties: { q: { holds: op('subset', noun('more'), { formula: 'g' }) } },
+		})
+		for (const claim of [{ kind: 'given', predicate: 'p' }, { kind: 'given', predicate: 'named' }, { kind: 'given', property: 'q' }] as Written[]) {
+			for (const { status, inputs } of [proveExpression(handle, { ...claim, own: true }), checkExpression(handle, { ...claim, own: true })] as Written[]) {
+				expect([status, Object.keys(inputs)
+					.sort()], JSON.stringify(claim))
+					.toEqual(['counterexample', ['more', 'tags']])
+				expect(claim.property ? evaluateExpressionProperty(handle, 'q', inputs) : evaluateExpression(handle, inputs, { formulas: [], predicates: [claim.predicate] }), JSON.stringify(claim))
+					.toMatchObject({ success: true })
+			}
+		}
+	})
+
 	it('proves up to a size when a set has no limit, and takes the limit from the values when it can', () => {
 		const nouns = { a: { type: setOf(TEXT) }, b: { type: setOf({ type: 'integer', min: '1', max: '3' }) }, c: { type: setOf(USER) }, users: USERS }
 		const open = build(predicate(op('lte', op('add', count(noun('a')), integer('0')), op('add', count(noun('a')), integer('1')))), nouns)

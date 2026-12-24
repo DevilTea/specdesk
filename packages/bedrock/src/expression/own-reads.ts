@@ -334,6 +334,9 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		const list = listFormulaOf(definition, name)
 		if (list) {
 			const copies = list.parts.map(part => listCopy(list.type, part))
+			// 複本不看 `needs`，但裡面的名詞還是作者用到的：反例要有它們的值，才能直接拿去求值。
+			if (list.parts.some(part => part.needs.length > 0))
+				copies[0] = compiled.dependencies.formulas[name]!.transitiveNouns.reduce<ExpressionNode>((arg, reads) => ({ op: 'checked', reads, arg }), copies[0]!)
 			formulas[`${name}${COPY}`] = { type: formula.type, expression: copies.length === 1 ? copies[0]! : { op: 'concat', args: copies } }
 			continue
 		}
