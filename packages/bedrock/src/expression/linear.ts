@@ -1800,7 +1800,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		oks.push(...agreed(type, part, encoded, picked, whole, ranked, at))
 		return { picked, rows, oks, ranked }
 	}
-	/** 每一份的同一個欄位換成同樣的小數位數：讀清單的運算（例如 `sum`）把每一筆的數值直接加起來。 */
+	/** 每一份的同一個欄位換成同樣的小數位數，和名詞的欄位一樣；讀清單的運算自己也會對齊。 */
 	function alignedParts(rows: readonly Readonly<Record<string, EncodedFormula>>[]): readonly Readonly<Record<string, EncodedFormula>>[] {
 		const scales = new Map<string, number>()
 		for (const row of rows) {

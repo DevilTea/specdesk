@@ -1,4 +1,4 @@
-// 逐筆加總（`sum`）時，每一筆的 `of` 換成整數單位的小數位數可以不同：條件對某一筆是常數時（第幾筆、哪一份 `collect`、必填的欄位），那一筆只剩其中一支。證明的結論和逐一求值相同。
+// 逐筆加總（`sum`）、取第一筆和排序時，每一筆的值換成整數單位的小數位數可以不同：條件對某一筆是常數時（第幾筆、哪一份 `collect`、必填的欄位），那一筆只剩其中一支。證明的結論和逐一求值相同。
 import type { ExpressionClaim } from './proof'
 import type { ExpressionDefinition, ExpressionInputs } from './types'
 import { describe, expect, it, vi } from 'vitest'
@@ -81,7 +81,7 @@ function totals(definition: Written): ReadonlySet<number> {
 		}))
 }
 
-describe('a sum whose items have different scales', () => {
+describe('items whose values have different scales', () => {
 	it('counts every item in the same unit, by its position', () => {
 		const definition = ordered(when(first, decimal('0.5'), field('v')))
 		// [{ v: 0 }, { v: 1 }] 是 0.5 + 1。
@@ -101,8 +101,26 @@ describe('a sum whose items have different scales', () => {
 		}
 	})
 
+	it('compares the items of a collect in the same unit', () => {
+		// [{ v: 1 }, { v: 2 }]：第一筆是 0.5，第二筆是 2。
+		const mixed = when(first, decimal('0.5'), field('v'))
+		const chosen = (by: Written, of: Written): Written => ({
+			nouns: { rows: { type: { type: 'list', ordered: true, maxItems: 2, fields: { v: { ...digit(2), min: '1' } } } } },
+			formulas: { total: { type: total, expression: is('coalesce', { op: 'collect', list: 'rows', as: 'x', orderBy: [by], first: true, of }, integer(0)) } },
+		})
+		const status = (definition: Written, predicate: Written): string => proveExpression(defined({ ...definition, predicates: { p: { predicate } } }), { kind: 'always', predicate: 'p' } as ExpressionClaim).status
+		const result = chosen({ by: field('v'), direction: 'desc' }, mixed)
+		expect(['2', '1.5'].map(value => status(result, never(value))))
+			.toEqual(['counterexample', 'proved'])
+		// 兩筆時最小的一定是第一筆。
+		const order = chosen({ by: mixed }, { position: 'x' })
+		const two = is('lte', { op: 'count', list: 'rows' }, integer(1))
+		expect(['1', '2'].map(value => status(order, is('any', two, never(value)))))
+			.toEqual(['counterexample', 'proved'])
+	})
+
 	it('agrees with evaluating every input', () => {
-		const next = generator('sum-scales').int
+		const next = generator('item-scales').int
 		const pick = <T>(items: readonly T[]): T => items[next(items.length)]!
 		const number = (split: Written, depth: number): Written => {
 			const choice = next(depth > 0 ? 9 : 5)
