@@ -78,4 +78,29 @@ describe('how far a proof gets', () => {
 				.toBe('counterexample')
 		}
 	})
+
+	it('does not split what the contradiction does not need: conditions over every row of long lists', () => {
+		const list = (maxItems: number, fields: Record<string, unknown>) => ({ type: { type: 'list', identity: 'id', maxItems, fields: { id: { type: 'integer' }, ...fields } } })
+		const every = (holds: ExpressionPredicate): ExpressionPredicate => ({ op: 'forall', list: 'ls', holds })
+		const implies = (a: ExpressionPredicate, b: ExpressionPredicate): ExpressionPredicate => ({ op: 'any', args: [{ op: 'not', args: [a] }, b] })
+		const state = (value: string): ExpressionPredicate => is('eq', { field: 'box', follow: ['state'] } as unknown as ExpressionNode, { literal: { type: 'enum', value } })
+		const nouns = {
+			ls: list(20, { q0: natural, box: { type: 'ref', list: 'boxes' } }),
+			boxes: list(10, { state: { type: 'enum', values: ['open', 'closed'] } }),
+		}
+		const some: ExpressionPredicate = { op: 'exists', list: 'ls', holds: is('gt', { field: 'q0' }, int('3')) }
+		const counted: ExpressionNode = { op: 'count', list: 'ls', where: is('gt', { field: 'q0' }, int('3')) }
+		const pairs: readonly (readonly [ExpressionPredicate, ExpressionPredicate])[] = [
+			[implies(every(is('gte', { field: 'q0' }, int('10'))), every(is('gte', { field: 'q0' }, int('5')))), implies(every(is('gte', { field: 'q0' }, int('5'))), every(is('gte', { field: 'q0' }, int('10'))))],
+			[implies(some, is('gte', counted, int('1'))), implies(some, is('gte', counted, int('2')))],
+			[implies(every(state('open')), every({ op: 'not', args: [state('closed')] })), implies(every(state('open')), every(state('closed')))],
+		]
+		for (const [right, wrong] of pairs) {
+			const handle = valid({ nouns, predicates: { right: { predicate: right }, wrong: { predicate: wrong } } } as unknown as ExpressionDefinition)
+			expect(proveExpression(handle, 'right'))
+				.toEqual({ status: 'proved', method: 'linear' })
+			expect(proveExpression(handle, 'wrong'))
+				.toMatchObject({ status: 'counterexample' })
+		}
+	})
 })

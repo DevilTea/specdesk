@@ -791,23 +791,103 @@ function child(node: Node, pending: readonly LinearFormula[], ors: Node['ors'], 
 	return { lower: [...node.lower], upper: [...node.upper], rows: [...node.rows], active: [...node.active], pending: [...pending], ors: [...ors], touched: [...touched] }
 }
 
+/** 式子在一個點上成不成立；點可以不是整數。公式的深度可能很大，用明確的堆疊走訪。 */
+function satisfiedAt(root: LinearFormula, point: readonly Rational[], spend: (work: number) => void): boolean {
+	/** 走到一半的 and、or 和下一個要看的參數。 */
+	const stack: { readonly formula: LinearFormula & { kind: 'and' | 'or' }, next: number }[] = []
+	let formula = root
+	for (;;) {
+		let answer: boolean
+		if (formula.kind === 'and' || formula.kind === 'or') {
+			if (formula.args.length > 0) {
+				stack.push({ formula, next: 1 })
+				formula = formula.args[0]!
+				continue
+			}
+			answer = formula.kind === 'and'
+		}
+		else {
+			spend(formula.linear.terms.size)
+			let total = rational(formula.linear.constant)
+			for (const [variable, coefficient] of formula.linear.terms)
+				total = addRational(total, multiplyRational(rational(coefficient), point[variable]!))
+			answer = formula.kind === 'le' ? total.n <= 0n : total.n === 0n
+		}
+		// 答案定了上一層就往上；還沒定就看下一個參數。
+		for (;;) {
+			const top = stack.at(-1)
+			if (!top)
+				return answer
+			if (answer === (top.formula.kind === 'and') && top.next < top.formula.args.length) {
+				formula = top.formula.args[top.next++]!
+				break
+			}
+			stack.pop()
+		}
+	}
+}
+
+/**
+ * 一種拆法。平常選項最少的 or 先拆，一樣少時照寫的順序，`cases` 算每次拆出幾個選項。
+ *
+ * - `focused`：試後面的選項時記下前面的都不成立，同樣的情況不會找第二次；最不容易成立、最常造成矛盾的 or 先拆；`cases` 只算沒有馬上矛盾的。同一個條件出現在很多個 or 裡的公式（巢狀的量詞）情況少很多。
+ * - `lazy`：只拆放鬆問題的解還不滿足的 or。和矛盾無關的 or 多半已經滿足，不會每一個都拆開。
+ */
+export interface SplitStrategy {
+	readonly focused: boolean
+	readonly lazy: boolean
+}
+
+/** 第一種拆法第一輪用多少工作量；之後每一輪加倍。小的問題在這一輪做完，輪不到第二種。 */
+const FIRST_TURN = 4_000
+/** 第二種拆法每一輪用的工作量是第一種的幾分之一：原本靠第一種做得完的，大部分的預算還是留給它。 */
+const SECOND_SHARE = 4
+
 /**
  * 找一組整數解讓公式成立。`variables` 是每個變數的上下界（沒有寫的一邊沒有界），公式裡的變數索引要在這個範圍裡。
  * 回傳 `sat` 和一組解、`unsat`，或預算用完時的 `unknown`。同樣的輸入一定得到同樣的結果。`used` 收到用掉的預算（好幾個問題共用一份預算時用）。
  *
- * `focused` 換一種拆法，同一個條件出現在很多個 or 裡的公式（巢狀的量詞）情況少很多，`cases` 只算沒有馬上矛盾的：試後面的選項時記下前面的都不成立，同樣的情況不會找第二次；最不容易成立、最常造成矛盾的 or 先拆。沒有開時的順序和用掉的預算不能變：既有主張證到哪裡靠它。
+ * 先拆哪一個 or 決定要找幾種情況，沒有一種拆法對所有的公式都好，所以兩種輪流做，先有答案的算數。第一種由 `focused` 決定（{@link SplitStrategy}），第二種兩個都開。
  */
 export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, used?: (budget: IntegerBudget) => void, focused = false): IntegerResult {
-	const spent = { nodes: 0, cases: 0, work: 0 }
-	const result = search(variables, formula, budget, spent, focused)
-	used?.(spent)
+	return solveInTurns(variables, formula, budget, [{ focused, lazy: false }, { focused: true, lazy: true }], FIRST_TURN, used)
+}
+
+/**
+ * 幾種拆法輪流做，先有答案的算數；每一種的答案都是對的，差別只在做不做得完。輪流照工作量算，不看時間。`work` 是全部合計的上限；`nodes` 和 `cases` 每一種各算各的，`used` 收到最多的那一種。
+ * 除了 {@link solveIntegerFormula}，測試也用它把每一種拆法分開對照。
+ */
+export function solveInTurns(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, strategies: readonly SplitStrategy[], first: number, used?: (budget: IntegerBudget) => void): IntegerResult {
+	const total = { work: 0 }
+	const running = strategies.map((strategy, index) => {
+		const spent = { nodes: 0, cases: 0, work: 0 }
+		return { spent, share: index === 0 ? 1 : SECOND_SHARE, steps: search(variables, formula, budget, spent, total, strategy), stopped: false }
+	})
+	let result: IntegerResult = { status: 'unknown' }
+	for (let turn = first; result.status === 'unknown' && total.work <= budget.work && running.some(item => !item.stopped); turn *= 2) {
+		for (const item of running) {
+			const until = total.work + turn / item.share
+			while (result.status === 'unknown' && !item.stopped && total.work < until) {
+				const step = item.steps.next()
+				if (step.done) {
+					item.stopped = true
+					result = step.value
+				}
+			}
+		}
+	}
+	for (const { steps } of running)
+		steps.return({ status: 'unknown' })
+	used?.({ nodes: Math.max(...running.map(item => item.spent.nodes)), cases: Math.max(...running.map(item => item.spent.cases)), work: total.work })
 	return result
 }
 
-function search(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, spent: { nodes: number, cases: number, work: number }, focused: boolean): IntegerResult {
+/** 一種拆法從頭找到尾；每看完一個節點停一次，可以接著做。 */
+function* search(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, spent: { nodes: number, cases: number, work: number }, total: { work: number }, { focused, lazy }: SplitStrategy): Generator<void, IntegerResult> {
 	const spend = (amount: number): void => {
 		spent.work += amount
-		if (spent.work > budget.work)
+		total.work += amount
+		if (total.work > budget.work)
 			throw new BudgetExceeded()
 	}
 	const stats: SearchStats | undefined = proofProbe.current && { ...spent, variables: variables.length, rows: 0, splits: 0, branches: 0, pivots: 0, simplex: 0, largest: 0n }
@@ -831,8 +911,10 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 	try {
 		while (stack.length > 0) {
 			const node = stack.pop()!
-			if (!propagate(node, watch, spend, blame))
+			if (!propagate(node, watch, spend, blame)) {
+				yield
 				continue
+			}
 			if (++spent.nodes > budget.nodes)
 				throw new BudgetExceeded()
 			// 一試就矛盾的選項很便宜，已經算在 work 裡。
@@ -846,17 +928,23 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 				stats.simplex += spent.work - before
 				stats.rows = Math.max(stats.rows, node.active.length)
 			}
-			if (!solution)
+			if (!solution) {
+				yield
 				continue
+			}
 			const fractional = solution.findIndex(value => !isIntegerRational(value))
 			const model = fractional < 0 ? solution.map(value => value.n) : undefined
 			if (node.ors.length > 0) {
 				// 還沒拆的 or 剛好都成立時，這組值就是解。
 				if (model && holdAt(node.ors, model, watch, spend))
 					return { status: 'sat', model }
-				// 選項最少的先拆，一樣少時照寫的順序。`focused` 時最不容易成立、最常造成矛盾的先拆，標了 `late` 的排在最後。
-				let fewest = 0
+				// 標了 `late` 的排在最後。解剛好滿足每一個 or 但不是整數時，從全部的裡面挑。
+				const open = lazy ? node.ors.map(item => !satisfiedAt(item, solution, spend)) : []
+				const some = open.includes(true)
+				let fewest = some ? open.indexOf(true) : 0
 				for (const [index, item] of node.ors.entries()) {
+					if (some && !open[index])
+						continue
 					const best = node.ors[fewest]!
 					if (!focused ? item.args.length < best.args.length : item.late === best.late ? likelihood(item) * weight(best) <= likelihood(best) * weight(item) : best.late)
 						fewest = index
@@ -874,6 +962,7 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 								.map(negate)]
 						: [option], rest))
 				}
+				yield
 				continue
 			}
 			if (model)
@@ -886,6 +975,7 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			const below = child(node, [], [], [fractional])
 			below.upper[fractional] = floor
 			stack.push(above, below)
+			yield
 		}
 	}
 	catch (error) {
