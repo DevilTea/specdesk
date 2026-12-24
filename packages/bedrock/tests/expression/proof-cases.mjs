@@ -149,6 +149,7 @@ const FAMILIES = [
 	['量詞', 'forall 推出 forall', [6, 10, 15], n => claims(lines(n), implies({ op: 'forall', list: 'lines', holds: is('gte', field('amount'), int(10)) }, { op: 'forall', list: 'lines', holds: is('gte', field('amount'), int(5)) }))],
 	['量詞', 'exists 推出 count', [6, 9, 15], n => claims(lines(n), implies({ op: 'exists', list: 'lines', holds: open }, is('gte', count('lines', open), int(1))))],
 	['量詞', '前提和主張相同（清單）', [7, 8, 20], n => same({ type: { type: 'list', identity: 'x', maxItems: n, fields: { x: between(1, n) } } }, { op: 'exists', list: 'l', holds: is('eq', field('x'), int(2)) })],
+	['量詞', '條件推出自己', [8, 20], n => claims({ l: { type: { type: 'list', identity: 'x', maxItems: n, fields: { x: between(1, n) } } } }, implies({ op: 'exists', list: 'l', holds: is('eq', field('x'), int(2)) }, { op: 'exists', list: 'l', holds: is('eq', field('x'), int(2)) }))],
 	['集合', '前提和主張相同（集合）', [7, 8, 20], n => same({ type: { type: 'set', of: between(1, n) } }, is('contains', noun('l'), int(2)))],
 	['巢狀', '核准（三份）', [4, 8, 12], n => reviewed(n)],
 	['巢狀', '核准（錯的）', [4], n => reviewed(n, true)],

@@ -327,6 +327,26 @@ describe('solveIntegerFormula', () => {
 			.toMatchObject({ status: 'sat' })
 	})
 
+	it('looks again at a disjunction when a row over its variables changes', () => {
+		// 變數都沒有界，只有 x − y 的限制變了：z ≤ 9 讓第二個 or 只剩 x < y，第一個 or 的兩個選項才都不成立。寫的順序不管哪個在前都一樣。
+		const [z, u] = [variableLinear(2), variableLinear(3)]
+		const both = anyOf(allOf(lessOrEqual(y, x), lessOrEqual(u, of(3n))), allOf(lessOrEqual(y, x), lessOrEqual(of(5n), u)))
+		const late = anyOf(lessThan(x, y), lessOrEqual(of(10n), z))
+		for (const formula of [allOf(both, late), allOf(late, both)]) {
+			expect(solveIntegerFormula([{}, {}, { max: 9n }, {}], formula, { nodes: 0, cases: 0, work: 1_000 }))
+				.toEqual({ status: 'unsat' })
+		}
+	})
+
+	it('finds the smallest values it can unless it only splits what is open', () => {
+		// 候選的反例靠它：文字用編號表示，編號小的才換得回符合樣式的文字。x + y ≥ 5 先讓 x 是 5，y 選了 5 之後 x 不用再是 5。
+		const formula = allOf(lessOrEqual(of(5n), addLinear(x, y)), anyOf(equalTo(y, of(5n)), equalTo(y, of(7n))))
+		for (const strategy of [PLAIN, FOCUSED]) {
+			expect(solveBy([strategy], [{ min: 0n, max: 9n }, { min: 0n, max: 9n }], formula))
+				.toEqual({ status: 'sat', model: [0n, 5n] })
+		}
+	})
+
 	it('splits the disjunction with the fewest alternatives first', () => {
 		const three = anyOf(equalTo(x, of(1n)), equalTo(x, of(3n)), equalTo(x, of(5n)))
 		const two = anyOf(equalTo(y, of(2n)), equalTo(y, of(4n)))

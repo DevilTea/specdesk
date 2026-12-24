@@ -157,8 +157,7 @@ describe('a claim that restates its premise', () => {
 			.toBe('proved')
 		const nested = (first: string, second: string) => ({ op: 'forall', list: 'files', as: 'a', holds: { op: 'exists', list: 'files', as: 'b', holds: { op: 'neq', args: [field('path', first), field('path', second)] } } })
 		expect(status(nested('a', 'b'), nested('a', 'a')))
-			.not
-			.toBe('proved')
+			.toBe('counterexample')
 		expect(status(nested('a', 'a'), nested('a', 'b')))
 			.toBe('proved')
 		// 前提只有一部分成立、或不是「全部成立」時不能拿來用。
@@ -167,6 +166,10 @@ describe('a claim that restates its premise', () => {
 		expect(status({ op: 'not', args: [small] }, small))
 			.toBe('counterexample')
 		expect(status(small, { op: 'all', args: [small, is('lte', noun('other'), int('4'))] }))
+			.toBe('counterexample')
+		// 前提說成立，不能證出它不成立。
+		const handle = valid({ nouns, predicates: { small: { predicate: small } } } as unknown as ExpressionDefinition)
+		expect(proveExpression(handle, { kind: 'never', predicate: 'small', assume: 'small' }).status)
 			.toBe('counterexample')
 	})
 })
