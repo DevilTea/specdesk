@@ -1,10 +1,11 @@
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { evaluateExpression } from 'bedrock/expression'
 
-import { nounTypeLayout } from '../app/utils/spec-structured'
+import { nounTypeLayout, scalarTypeText } from '../app/utils/spec-structured'
 import type { JsonObject } from '../src/domain/validation'
 import { expandHandoffScope } from '../src/platform/handoff/expansion'
 import { computeImpact } from '../src/platform/impact/impact'
@@ -22,6 +23,7 @@ import { lifecycleCompiledName } from '../src/platform/semantic/lifecycle-elemen
 import { clearNameCache } from '../src/platform/semantic/names'
 import { NOUN_TYPE_INVALID, normalizeStoredNounType, richValueProblem, sameRichValue, validateNounType, type StoredNounType } from '../src/platform/semantic/noun-type'
 import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { nounHints } from '../src/platform/semantic/reading-text'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { ruleSpecMutation } from '../src/platform/semantic/spec-mutation'
 import { typePatterns } from '../src/platform/semantic/text-patterns'
@@ -147,8 +149,48 @@ describe('the element types of a set (acceptance 1, 2)', () => {
 		expect(blocksMerge(found).length).toBeGreaterThanOrEqual(2)
 	})
 
+	it('refuses a formula type it cannot read, and stays usable when Git holds one (A, 11 §2)', async () => {
+		const broken = [{ type: 'set' }, { type: 'set', of: null }, { type: 'set', of: [] }, { type: 'set', of: {} }, { type: 'set', of: { type: 'enum' } }, { type: 'set', of: { type: 'ref' } }, { type: 'set', of: { type: 'list', fields: null } }, { type: 'enum' }, { type: 'enum', values: [null] }, { type: 'list', fields: null }, { type: 'record', fields: [null] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'set' } }] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'ref' } }] }]
+		const { engine, root } = await expressionWorkspace(cleanup)
+		const formula = (type: unknown) => ({ op: 'create', kind: 'rule', alias: 'tmp:eff', data: { parent: 'tmp:f', statement: '規則。', expression: { formulas: { eff: { type, expression: op('union', n('tags'), n('wantedTags')) } }, predicates: { usesEff: { predicate: op('subset', { formula: 'eff' }, n('tags')) } } } } }) as unknown as SemanticOperation
+		for (const type of broken) {
+			const refused = await refusal(write(engine, [...NOUNS, formula(type)]))
+			expect(refused.length, JSON.stringify(type)).toBeGreaterThan(0)
+			expect(refused.every(([, path]) => path.includes('/type')), JSON.stringify([type, refused])).toBe(true)
+		}
+		// 手改 Git 的內容：照樣讀得到、驗得完，錯誤指到那條 Rule。
+		const { aliases: ids } = await write(engine, [...NOUNS, formula({ type: 'set', of: { type: 'text' } }), { op: 'create', kind: 'scenario', alias: 'tmp:s', data: {
+			title: '例子', given: ['標籤 {{value:tags}}'], when: ['看'], then: ['看到'], demonstrates: ['tmp:eff'],
+			examples: { inputs: ['tags', 'wantedTags'], expects: ['eff', 'usesEff'], rows: [{ source: 'requirement', values: { tags: ['a'], wantedTags: [] }, expect: { eff: ['a'], usesEff: true } }] },
+		} }])
+		const rule = ids['tmp:eff']!
+		const file = join(root, 'semantic', 'rules', `${rule}.json`)
+		const original = JSON.parse(await readFile(file, 'utf8')) as { data?: unknown }
+		const text = JSON.stringify(original)
+		for (const type of broken) {
+			const changed = text.replace('{"of":{"type":"text"},"type":"set"}', JSON.stringify(type))
+			expect(changed).not.toBe(text)
+			await writeFile(file, changed)
+			clearDerivedIndexCache()
+			clearFocusedCache()
+			const label = JSON.stringify(type)
+			const reported = await validate(engine)
+			expect(reported.some(item => item.file === `semantic/rules/${rule}.json` && item.level === 'error'), `${label} ${JSON.stringify(reported)}`).toBe(true)
+			expect((await readSemanticNodeById(engine, rule)).view, label).toBeDefined()
+			const index = await indexOf(engine)
+			await evaluateInIndex(index, { definitions: ['eff', 'usesEff'], inputs: { tags: ['a'], wantedTags: [] } }).catch((error: unknown) => expect(error, label).not.toBeInstanceOf(TypeError))
+			expandHandoffScope(index, rule)
+			computeImpact(index, [ids['tmp:tags']!], PRODUCT_IMPACT_POLICY, new Set([ids['tmp:tags']!]), index)
+			await rulePropertyViews(indexWorld(index), rule)
+			expect(() => [indexWorld(index).fieldLabel(id(9)), indexWorld(index).recordFieldKey(id(9))], label).not.toThrow()
+		}
+	})
+
 	it('describes the set to the page', async () => {
 		const { engine, ids } = await workspace()
+		// 滑過名詞的提示：寫清單的 key。
+		const hint = (await nounHints(engine, [ids['tmp:held']!]))[ids['tmp:held']!]!
+		expect(scalarTypeText(hint.type, hint.listKey)).toBe('set of ref → skills')
 		const layoutOf = async (alias: string) => {
 			const view = (await readSemanticNodeById(engine, ids[alias]!)).view! as unknown as { node: { data: { type: unknown } }; noun?: { jsonSchema?: unknown } }
 			return nounTypeLayout(view.node.data.type, view.noun?.jsonSchema)!
@@ -197,6 +239,19 @@ describe('values of a set (acceptance 3, 4)', () => {
 		expect(at('tmp:sbad').map(item => item.path.replace(/values\/[^/]+$/u, 'values/<column>'))).toEqual(['/examples/rows/0/values/<column>', '/examples/rows/1/values/<column>'])
 		expect(found.filter(item => item.code === 'fixture.value_mismatch').map(item => item.node).sort()).toEqual([...bad].sort())
 		expect(found.filter(item => item.node === good)).toEqual([])
+	})
+
+	it('stores integers in the canonical form at every depth', async () => {
+		const inner = { type: 'record', fields: [{ key: 'rows', type: { type: 'list', maxItems: 2, fields: [{ key: 'ports', type: { type: 'set', of: { type: 'integer' } } }, { key: 'names', type: { type: 'set', of: { type: 'text' } } }] } }] }
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:box', data: noun('box', '箱子', inner) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:br', data: { parent: 'tmp:f', statement: '規則。', expression: { predicates: { boxed: { predicate: { op: 'isPresent', args: [n('box')] } } } } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:bs', data: { title: '例子', given: ['箱子 {{value:box}}'], when: ['看'], then: ['看到'], demonstrates: ['tmp:br'],
+				examples: { inputs: ['box'], expects: ['boxed'], rows: [{ source: 'requirement', values: { box: { rows: [{ ports: ['1.0', '80'], names: ['1.0'] }] } }, expect: { boxed: true } }] } } },
+		] as unknown as readonly SemanticOperation[])
+		const saved = JSON.stringify((await stored(engine, 'scenario', ids['tmp:bs']!)).examples)
+		expect(saved).toContain('["1","80"]')
+		expect(saved).toContain('["1.0"]')
 	})
 
 	it('looks up every identity in the list of the same row', async () => {
@@ -321,6 +376,7 @@ describe('claims about sets (acceptance 5, 6)', () => {
 			small: limited({ type: 'set', of: { type: 'text' }, maxItems: 1 }, n('tags')),
 			joined: limited(textSet, op('union', n('tags'), n('wantedTags'))),
 			literal: limited(short, when(contains(n('tags'), 'text', 'a'), texts('a'), texts('ab'))),
+			longLiteral: limited({ type: 'set', of: { type: 'text', maxLength: 110 } }, when(contains(n('tags'), 'text', 'a'), texts('a'), texts('a'.repeat(120)))),
 			lowPorts: limited(low, n('ports')),
 			lowLiteral: limited(low, op('intersect', n('ports'), integers('1', '9'))),
 			lowCommon: limited(low, op('intersect', n('ports'), integers('1', '2'))),

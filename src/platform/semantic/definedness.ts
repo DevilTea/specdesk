@@ -187,6 +187,9 @@ function valuesWithin(world: ExpressionWorld, of: Exclude<StoredSetElement, { ty
 function scalarWithin(type: Exclude<StoredScalarType, StoredSetType> | StoredSetElement, expression: unknown): unknown {
 	const { type: kind, min, max, currency, unit, pattern, maxLength } = type as Readonly<{ type: string; min?: string; max?: string; currency?: string; unit?: unknown; pattern?: string; maxLength?: number }>
 	const literal = (value: string) => ({ literal: { type: kind, value, ...(currency === undefined ? {} : { currency }), ...(unit === undefined ? {} : { unit }) } })
+	// 字面值的長度現在就看得出來，不受樣式的上限限制。
+	const written = isRecord(expression) && isRecord(expression.literal) && typeof expression.literal.value === 'string' ? expression.literal.value : undefined
+	if (kind === 'text' && maxLength !== undefined && written !== undefined && [...written].length > maxLength) return notOf(TRUE)
 	const matches = (text: string) => ({ op: 'matches', args: [expression], pattern: text })
 	return allOf([
 		...(min === undefined ? [] : [{ op: 'gte', args: [expression, literal(min)] }]),

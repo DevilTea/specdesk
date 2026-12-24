@@ -7,7 +7,7 @@ import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { setElementType, asciiLower, enterItem, fieldValueType, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { readableType, setElementType, asciiLower, enterItem, fieldValueType, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -651,7 +651,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			const inside = isRecord(converted.type) && (converted.type.type === 'record' || converted.type.type === 'list')
 			const { optional, ...bare } = isRecord(converted.type) ? converted.type : {}
 			const declared = isRecord(converted.type) && converted.type.type === 'list' && optional === true ? bare : converted.type
-			const usable = isRecord(declared) && (!inside || validateNounType(declared, '/type', 'storage').length === 0)
+			const usable = readableType(declared) && (!inside || validateNounType(declared, '/type', 'storage').length === 0)
 			declaredTypes.set(entry.id, usable ? inside ? world.resolveType(declared) : converted.type as unknown as StoredNounType : undefined)
 		}
 	}

@@ -214,7 +214,7 @@ function columnsDefined(world: ExpressionWorld, columns: Iterable<ColumnSource>)
 /** 加上求不出值的輸入（`defined` 不成立）：讀到沒有的值、除以 0、取第一筆時並列，或公式的值超出宣告的範圍（D495 (1)、D498 (1)、(2)）。 */
 function withoutValue(defined: unknown, what: string, read: Undecided | undefined): Undecided | undefined {
 	if (defined === TRUE) return read
-	return { predicate: anyOf([notOf(defined), ...(read === undefined ? [] : [read.predicate])]), why: [`${what} has no answer for some inputs (it uses a value that is not given, divides by zero, takes the first of several items that come first together, or leaves its declared range)`, ...(read === undefined ? [] : [read.why])].join('; ') }
+	return { predicate: anyOf([notOf(defined), ...(read === undefined ? [] : [read.predicate])]), why: [`${what} may have no answer for some inputs (it uses a value that is not given, divides by zero, takes the first of several items that come first together, or leaves its declared range)`, ...(read === undefined ? [] : [read.why])].join('; ') }
 }
 
 const noSingleAnswer = (gaps: StoredRegion, contradictions: StoredRegion) => `has no single answer for some inputs (${[...(gaps.length > 0 ? ['no rule answers them'] : []), ...(contradictions.length > 0 ? ['its rules contradict each other'] : [])].join('; ')})`

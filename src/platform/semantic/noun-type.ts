@@ -1289,6 +1289,27 @@ export function typeFieldsDeep(type: StoredNounType | StoredFieldType | undefine
 	return type?.type === 'list' || type?.type === 'record' ? type.fields.flatMap(field => [field, ...typeFieldsDeep(field.type)]) : []
 }
 
+const readable = new WeakMap<object, boolean>()
+
+/**
+ * 型別的形狀看不看得懂：種類是字串，enum 有值的清單，list 和 `record` 有欄位的清單，集合和 ref 寫出指到誰，裡面的型別也是。公式直接寫的型別沒有先檢查過就會被讀（忘了寫一個欄位，或手改 Git 的內容）；看不懂的當成沒有型別，
+ * 錯在哪裡由 {@link validateNounType} 說。只看讀的時候會用到的部分，通過不代表型別合法。
+ */
+export function readableType(type: unknown): type is StoredNounType {
+	if (!isRecord(type)) return false
+	const known = readable.get(type)
+	if (known !== undefined) return known
+	const fields = () => Array.isArray(type.fields) && type.fields.every(field => isRecord(field) && typeof field.id === 'string' && typeof field.key === 'string' && isRecord(field.type)
+		&& (field.type.type === 'ref' ? typeof field.type.list === 'string' : typeof field.type.noun === 'string' || readableType(field.type)))
+	const element = (of: unknown) => typeof of === 'string' || (isRecord(of) && (of.type === 'ref' ? typeof of.list === 'string' : of.type === 'text' || of.type === 'integer'))
+	const found = typeof type.type === 'string'
+		&& (type.type === 'enum' ? Array.isArray(type.values) && type.values.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.value === 'string')
+			: type.type === 'list' || type.type === 'record' ? fields()
+				: type.type !== 'set' || element(type.of))
+	readable.set(type, found)
+	return found
+}
+
 /**
  * 一個值照型別走一次（list 的每一筆、`record` 的每個欄位，遞迴），欄位名稱和純量照 `mapping` 換；型別對不上的部分照原樣。寫法之間的轉換（ID、`key`、傳輸值、編譯後的名稱）都用它。
  */

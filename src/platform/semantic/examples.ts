@@ -567,7 +567,9 @@ export type ExampleNumericLookup = (column: string, field?: string) => boolean |
 export function normalizeExamples(examples: StoredExamples, numeric: ExampleNumericLookup = () => undefined): JsonObject {
 	// 陣列是集合：裝整數的才換，不知道型別的照寫的存。
 	const atom = (value: unknown, isNumeric: boolean | undefined): unknown => Array.isArray(value) ? isNumeric ? value.map(item => atom(item, true)) : value : isNumeric !== false && isDecimalString(value) ? canonicalExpressionDecimal(value) : value
-	const inside = (column: string, item: Readonly<Record<string, unknown>>): unknown => Object.fromEntries(Object.entries(item).map(([field, entry]) => [field, isRecord(entry) ? inside(column, entry) : atom(entry, numeric(column, field))]))
+	const inside = (column: string, item: Readonly<Record<string, unknown>>): unknown => Object.fromEntries(Object.entries(item).map(([field, entry]) => [field, isRecord(entry) ? inside(column, entry)
+		// 裡面的清單（D508）。
+		: Array.isArray(entry) && entry.some(isRecord) ? entry.map(each => isRecord(each) ? inside(column, each) : each) : atom(entry, numeric(column, field))]))
 	const input = (column: string, value: unknown): unknown => Array.isArray(value)
 		? value.some(isRecord) ? value.map(item => isRecord(item) ? inside(column, item) : item) : atom(value, numeric(column))
 		: isRecord(value) ? inside(column, value) : atom(value, numeric(column))

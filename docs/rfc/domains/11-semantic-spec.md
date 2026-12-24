@@ -54,7 +54,7 @@
       - **enum 值的集合**〔共識：D466〕：加 `set`（`of` 指向 enum 名詞），list 的欄位也可以是 `set`。運算：`contains`、`union`、`intersect`、`difference`、`subset`、`isEmpty`、`count`，對 list 聚合的 `unionOver`、`intersectOver`。編譯成每個 enum 值一個 0/1 的值；逐值的組合可以證明，`count` 和聚合依規模，超過證明上限照實回報。決策表的輸入欄照舊是純量（[research/modeling-extension](../research/modeling-extension.md) §3）。
       - **文字、整數、識別值的集合**〔草案〕（補格式組 2d）：`set.of` 也可以直接寫每一個值的型別：`{ type: "text", maxLength?, pattern? }`、`{ type: "integer", min?, max?, unit? }` 或 `{ type: "ref", list: <list 名詞> }`（那份清單的識別值），這時可以有 `maxItems`。名詞、欄位、公式的型別都可以用。例：「這個人會的技能」是 `{ type: "set", of: { type: "ref", list: "skills" } }`，「會的技能涵蓋需要的技能」寫成 `subset`。
         - 寫法：`optional`、`onlyIf` 寫在集合上，不寫在 `of` 裡；enum 名詞的集合不寫 `maxItems`（個數本來就不會超過 enum 的值）。元素不收其他型別。寫法不對是 A 級（寫入拒絕）；`list` 指錯、清單沒有識別欄位、沒有值放得進範圍是 B 級，和 ref 欄位、純量相同。
-        - 字面值寫出元素的型別：`{ literal: { type: "set", of: "text" | "integer", values: ["urgent"] } }`；整數的值是沒有小數的字串，不寫單位。沒有 `of` 的照舊是 enum 值的集合。識別值的集合用識別欄位的型別的字面值。
+        - 字面值寫出元素的型別：`{ literal: { type: "set", of: "text" | "integer", values: ["urgent"] } }`；整數的值是沒有小數的字串，不寫單位，所以有單位的整數集合不能和它一起算（空的除外）。沒有 `of` 的照舊是 enum 值的集合。識別值的集合用識別欄位的型別的字面值。
         - 運算和 enum 值的集合相同；元素的型別要能一起算（文字和文字、單位相同的整數、識別值和識別欄位的型別）。`intersectOver` 先不收，寫成 `forall` 加 `contains`：空的清單的交集是「全部的值」，文字沒有這種集合。
         - 值：例子列、範例資料、試算和 JSON Schema 都是不重複的陣列，不看順序；整數依數學上的值比（`1` 和 `1.0` 相同，存正規形式）。超過 `maxItems` 和 list 一樣是超出範圍。例子列的識別值照 D487 對同一列裡那份清單檢查，沒有給那份清單時不檢查；識別欄位是 enum 時存 enum 值的 ID。
         - 公式的值有放不進元素範圍的，或個數超過 `maxItems` 時求不出值（`RESULT_OUT_OF_RANGE`），和 text 超過 `maxLength` 相同。前提裡的「求得出值」（D495 (1)）逐一問不到集合裡的值，所以看值從哪裡來：同樣範圍的來源一定放得進，其他的只在來源是空的時候算放得進，只會多說求不出。
