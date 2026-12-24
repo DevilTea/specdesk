@@ -494,6 +494,9 @@ function readsItem(value: Data, path: SourcePath, context: Context, items: Items
 	return items.length === 1 || fail(context, 'UNKNOWN_ITEM', path, 'More than one item is in reach here; name each with as on its operator, and say which one this field belongs to with of')
 }
 
+/** 整個運算式的結果是清單：一個沒有 `first` 的 `collect`。 */
+const givesList = (value: unknown): value is Data => record(value) && value.op === 'collect' && !Object.hasOwn(value, 'first')
+
 function node(value: unknown, path: SourcePath, context: Context, depth: number, items: Items): boolean {
 	enter(context, depth)
 	if (!record(value))
@@ -610,9 +613,6 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	}
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed expression')
 }
-
-/** 整個運算式的結果是清單：一個沒有 `first` 的 `collect`。 */
-const givesList = (value: unknown): value is Data => record(value) && value.op === 'collect' && !Object.hasOwn(value, 'first')
 
 /** 清單公式的整個運算式：一個沒有 `first` 的 `collect`。 */
 function listNode(value: unknown, path: SourcePath, context: Context): boolean {

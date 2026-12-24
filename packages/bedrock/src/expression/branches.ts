@@ -112,6 +112,9 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 				if (value.where)
 					predicate(value.where, [...path, 'where'], into(route, value))
 				value.orderBy?.forEach(({ by }, index) => node(by, [...path, 'orderBy', index, 'by'], matching))
+				// 清單公式的 `limit` 在清單外面求，`of` 只有留下來的求（和下面一樣沒有寫進條件）。
+				if (value.limit)
+					node(value.limit, [...path, 'limit'], route)
 				// 「排第一」沒有寫進條件：證明走不到的仍然走不到，找到的輸入還要用求值器確認，沒走到時是不知道。
 				return value.of && node(value.of, [...path, 'of'], matching)
 			}

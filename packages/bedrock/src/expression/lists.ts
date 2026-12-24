@@ -179,6 +179,13 @@ export function fieldScalar(definition: Definition, type: DeepReadonly<Expressio
 	return type.type === 'ref' ? identityType(definition, type.list)! : type as ExpressionScalarType
 }
 
+/** 清單公式的一個欄位當成一個公式時宣告的型別：值的型別，加上可不可以沒有值和 `onlyIf`（看的是同一筆的欄位）。 */
+export function cellType(definition: Definition, type: DeepReadonly<ExpressionListType>, field: string): ExpressionScalarType {
+	const { optional: _, onlyIf: __, ...value } = fieldScalar(definition, type.fields[field]!)
+	const { optional, onlyIf } = type.fields[field]!
+	return { ...value, ...(optional ? { optional } : {}), ...(onlyIf ? { onlyIf } : {}) } as ExpressionScalarType
+}
+
 /** 一個 list 的每個欄位的值的型別（ref 換成對方識別欄位的型別）。 */
 export function scalarFields(definition: Definition, list: DeepReadonly<ExpressionListType>): Readonly<Record<string, ExpressionScalarType>> {
 	return Object.fromEntries(Object.entries(list.fields)

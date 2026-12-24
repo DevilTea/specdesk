@@ -785,7 +785,9 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 	}
 
 	/** 沿 `keys` 走到裡面。 */
-	const inner = (from: View, keys: readonly string[]): View => keys.reduce(pick, from)
+	function inner(from: View, keys: readonly string[]): View {
+		return keys.reduce(pick, from)
+	}
 
 	/** 一筆 `record` 放進名詞或 list 的欄位（`followUp`）：展開成的每一個各自的值。整筆求不求得出值、必填的有沒有值，由第一個檢查。 */
 	function assigned(base: string, type: RecordType, value: ExpressionNode, path: SourcePath, list: Reach<ItemSource> | undefined): readonly (readonly [string, ExpressionNode])[] {

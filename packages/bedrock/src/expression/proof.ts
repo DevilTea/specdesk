@@ -15,7 +15,7 @@ import type { Encoding } from './linear'
 import type { OwnReads } from './own-reads'
 import type { RangeAnalysis, ValueRange } from './ranges'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionListType, ExpressionScalarType, ExpressionValueType } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { allOf, conjunction, formulaSize, negate, solveIntegerFormula } from '../core/linear-integer'
 import { compare, exact, format } from './arithmetic'
@@ -23,6 +23,7 @@ import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { encodeExpression, Unsupported } from './linear'
+import { cellType } from './lists'
 import { originalDiagnostic, originalInputs, ownReads } from './own-reads'
 import { shortestText } from './pattern'
 import { AUDIT_FAILED, AUDIT_UNFINISHED, auditProof } from './proof-audit'
@@ -476,9 +477,13 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 	if (result.status !== 'incomplete' || result.reason !== 'budget' || size !== undefined)
 		return result
 	// 用完預算時，用比較寬、比較好解的寫法再找：看的輸入只會更多，所以證得出來照樣成立。只有 text 公式可能放不進宣告的型別時才需要。
-	const raw = rangesOf(target.compiled, 'raw').formulas
+	const raw = rangesOf(target.compiled, 'raw')
 	const doubtful = Object.entries(target.compiled.definition.formulas ?? {})
-		.flatMap(([name, { type }]) => type.type === 'text' && !raw.get(name)!.within ? [name] : [])
+		.flatMap(([name, { type }]) => (type.type === 'text' && !raw.formulas.get(name)!.within)
+			|| Object.entries(raw.lists.get(name)?.cells ?? {})
+				.some(([field, cell]) => !cell.within && cellType(target.compiled.definition, type as ExpressionListType, field).type === 'text')
+			? [name]
+			: [])
 	if (doubtful.length === 0)
 		return result
 	const bounded = negated(target)

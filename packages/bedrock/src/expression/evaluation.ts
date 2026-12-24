@@ -9,7 +9,7 @@ import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect,
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listFormulaOf, listType, OWNER, placedLast, readFrom } from './lists'
+import { cellType, entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listFormulaOf, listType, OWNER, placedLast, readFrom } from './lists'
 import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
@@ -588,24 +588,28 @@ function listed(name: string, { type, node, needs, cells, at }: ListFormula, sta
 	const last = sorted[size - 1]
 	const cut = !placed && last !== undefined && size < sorted.length && order(last, sorted[size]!) === 0
 	/** 切到的那一群並列的到第幾筆；沒有切到時就是留下來的。 */
-	const reach = cut ? size + sorted.slice(size)
-		.filter(each => order(last, each) === 0).length : size
+	const reach = cut
+		? size + sorted.slice(size)
+			.filter(each => order(last, each) === 0).length
+		: size
 	const rows = eachItem(sorted.slice(0, reach), ({ entry }) => Object.fromEntries(eachItem(Object.entries(cells), ([field, cell]) => [field, evaluateNode(cell as ExpressionNode, [...at, 'of', 'record', field], state, entry)] as const)))
 	const differ = (a: number, b: number): boolean => order(sorted[a]!, sorted[b]!) === 0 && !Object.keys(cells)
 		.every(field => sameValue(rows[a]![field]!, rows[b]![field]!))
-	const pairs = placed ? [] : rows.map((_, index) => index)
-		.slice(1)
+	const pairs = placed
+		? []
+		: rows.map((_, index) => index)
+				.slice(1)
 	if (cut && pairs.some(index => order(last, sorted[index]!) === 0 && differ(index - 1, index)))
 		throw new Failure(diagnostic('ORDER_TIED', at, `limit keeps only some of the items of ${listName(collect.list)} that tie, and they give different results; add to orderBy until none of them tie`))
 	if (type.ordered && pairs.some(index => index < size && differ(index - 1, index)))
 		throw new Failure(diagnostic('ORDER_TIED', at, `Items of ${listName(collect.list)} tie and give different results, so ${name} has no single order; add to orderBy until none of them tie`))
-	const items = eachItem([...rows.slice(0, size).entries()], ([index, row]): Item => ({ index, list: name, values: Object.fromEntries(eachItem(Object.entries(row), ([field, value]) => {
-		const declared = type.fields[field]!
-		const scalar = fieldScalar(state.compiled.definition, declared)
+	const items = eachItem([...rows.slice(0, size)
+		.entries()], ([index, row]): Item => ({ index, list: name, values: Object.fromEntries(eachItem(Object.entries(row), ([field, value]) => {
+		const declared = cellType(state.compiled.definition, type, field)
 		if (value.kind === 'absent' && !declared.optional)
 			throw absent(path, value, neededText(`${name}.${field}`))
-		if (value.kind !== 'absent' && !withinType(value, scalar, path, state))
-			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, outsideText(`${name}.${field}`, value, scalar)))
+		if (value.kind !== 'absent' && !withinType(value, declared, path, state))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, outsideText(`${name}.${field}`, value, declared)))
 		if (value.kind !== 'absent' && !allowed(declared, other => row[other]!))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, misplacedText(`${name}.${field}`, declared)))
 		return [field, value.kind === 'absent' && !value.from ? { kind: 'absent', from: { formula: `${name}.${field}` } } : value] as const

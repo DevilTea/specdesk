@@ -5,11 +5,11 @@
 // 求值（包括 `isPresent`）照原本的。被問的定義自己不改，它讀到沒有的值還是求不出。前提（`assume`）照原本的定義，不用複本。
 import type { DeepReadonly } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { Reach } from './lists'
+import type { ListFormula, Reach } from './lists'
 import type { ExpressionClaim } from './proof'
-import type { ExpressionCollect, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
+import type { ExpressionAbsentSource, ExpressionCollect, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
-import { entering, followSteps, listType, readFrom } from './lists'
+import { entering, fieldScalar, followSteps, listFormulaOf, listType, readFrom } from './lists'
 import { listName, notLowered, renamed } from './records'
 
 const COPY = '#given'
@@ -20,9 +20,16 @@ export function originalDiagnostic(issue: ExpressionDiagnostic): ExpressionDiagn
 	const { path: [kind, name], absent } = issue
 	return {
 		...issue,
-		...(typeof name === 'string' && name.endsWith(COPY) ? { path: [kind!, name.slice(0, -COPY.length)] } : {}),
-		...(absent && 'formula' in absent && absent.formula.endsWith(COPY) ? { absent: { ...absent, formula: absent.formula.slice(0, -COPY.length) } } : {}),
+		...(typeof name === 'string' && name.endsWith(COPY) ? { path: [kind!, original(name)] } : {}),
+		// 展開之後的定義裡，清單只寫名稱：名詞或清單公式。
+		...(absent
+			? { absent: Object.fromEntries(Object.entries(absent)
+					.map(([key, value]) => [key, typeof value === 'string' && key !== 'field' ? original(value) : value])) as ExpressionAbsentSource }
+			: {}),
 	}
+}
+function original(name: string): string {
+	return name.endsWith(COPY) ? name.slice(0, -COPY.length) : name
 }
 
 /** 拿掉多出來的名詞。 */
@@ -153,6 +160,61 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		return copied
 	}
 
+	/** 讀的清單：清單公式換成複本，名詞照原本的。 */
+	const listed = (list: ExpressionListSource): { readonly list: string } => {
+		const name = listName(list)
+		return { list: listFormulaOf(definition, name) ? `${name}${COPY}` : name }
+	}
+	/** 清單公式的 ref 欄位在複本裡：任意的值不一定指得到對方的一筆，所以沒有值的地方留著沒有值。只有這幾種寫法（definition.ts 的 `checkListFields`）。 */
+	function pointer(value: ExpressionNode, list: Reach<string>): ExpressionNode {
+		if ('field' in value) {
+			const condition = reachable(value, list)
+			return condition ? { op: 'if', condition, then: value, else: { absent: true } } : value
+		}
+		if (!('op' in value))
+			return value
+		switch (value.op) {
+			case 'if':
+				return { ...value, condition: predicate(value.condition, list), then: pointer(value.then, list), else: pointer(value.else, list) }
+			case 'coalesce':
+				return { ...value, args: value.args.map(arg => pointer(arg, list)) }
+			case 'checked': {
+				const { needs, evaluated, required: _required, certain: _certain, ...rest } = value
+				const checked: ExpressionNode = { ...rest, ...(evaluated ? { evaluated: evaluated.map(item => node(item, list, false)) } : {}), arg: pointer(value.arg, list) }
+				return needs ? { op: 'if', condition: { op: 'all', args: needs.map((item): ExpressionPredicate => ({ op: 'isPresent', args: [node(item, list, false)] })) }, then: checked, else: { absent: true } } : checked
+			}
+			default:
+				return value
+		}
+	}
+	/**
+	 * 清單公式的複本：必填的欄位沒有值時改用任意的值，可以不給的 `record` 裡必填的只在那個 `record` 有給時。必填的 ref 沒有值的那一筆不留下來。
+	 */
+	function listCopy({ type, node: collect, cells }: ListFormula): ExpressionNode {
+		const value = collect as ExpressionCollect
+		const item = entering(value.list as string, value, undefined)
+		const present = (arg: ExpressionNode): ExpressionPredicate => ({ op: 'isPresent', args: [arg] })
+		const kept: ExpressionPredicate[] = []
+		const record = Object.fromEntries(Object.entries(cells as Readonly<Record<string, ExpressionNode>>)
+			.map(([field, cell]): readonly [string, ExpressionNode] => {
+				const declared = type.fields[field]!
+				const scalar = fieldScalar(definition, declared)
+				const outer = 'tied' in declared && declared.tied === true ? node(cells[declared.within!] as ExpressionNode, item, false) : undefined
+				if (declared.type === 'ref') {
+					const copied = pointer(cell, item)
+					if (!declared.optional || outer)
+						kept.push(outer ? { op: 'any', args: [{ op: 'not', args: [present(outer)] }, present(copied)] } : present(copied))
+					return [field, copied]
+				}
+				const copied = node(cell, item, !declared.optional, scalar)
+				return [field, outer ? { op: 'if', condition: present(outer), then: { op: 'coalesce', args: [copied, fresh(scalar)] }, else: { absent: true } } : copied]
+			}))
+		const { where, ...chosen } = choice(value, item)
+		const all = [...(where ? [where] : []), ...kept]
+		// 讀的清單沒有給（`needs`）時，複本裡是一筆都沒有。
+		return { ...value, ...listed(value.list), ...chosen, ...(all.length === 0 ? {} : { where: all.length === 1 ? all[0]! : { op: 'all', args: all } }), ...(value.limit ? { limit: node(value.limit, undefined, true, { type: 'integer' }) } : {}), of: { record }, placed: true }
+	}
+
 	/** 複本裡的運算式。`operand` 是拿它來算（一定要有值），`expected` 是看不出是哪一種值時用的型別。 */
 	function node(value: ExpressionNode, list: Reach<string> | undefined, operand: boolean, expected?: DeepReadonly<ExpressionScalarType>): ExpressionNode {
 		if ('literal' in value || 'position' in value)
@@ -193,19 +255,19 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				return { ...value, args: value.args.map((arg, index) => node(arg, list, operand && index === value.args.length - 1, type)) }
 			}
 			case 'sum':
-				return { ...value, of: node(value.of, entering(listName(value.list), value, list), true), ...(value.where ? { where: predicate(value.where, entering(listName(value.list), value, list)) } : {}) }
+				return { ...value, ...listed(value.list), of: node(value.of, entering(listName(value.list), value, list), true), ...(value.where ? { where: predicate(value.where, entering(listName(value.list), value, list)) } : {}) }
 			case 'unionOver':
 			case 'intersectOver':
-				return { ...value, of: node(value.of, entering(listName(value.list), value, list), true) }
+				return { ...value, ...listed(value.list), of: node(value.of, entering(listName(value.list), value, list), true) }
 			case 'count':
-				return 'arg' in value ? { ...value, arg: inner(value.arg) } : { ...value, ...(value.where ? { where: predicate(value.where, entering(listName(value.list), value, list)) } : {}) }
+				return 'arg' in value ? { ...value, arg: inner(value.arg) } : { ...value, ...listed(value.list), ...(value.where ? { where: predicate(value.where, entering(listName(value.list), value, list)) } : {}) }
 			case 'round':
 			case 'foldCase':
 				return { ...value, arg: inner(value.arg) }
 			case 'collect': {
 				const item = entering(listName(value.list), value, list)
 				const type = typeOf(value.of!, item) ?? expected
-				const taken: ExpressionNode = { ...value, ...choice(value, item), of: node(value.of!, item, false, type), placed: true }
+				const taken: ExpressionNode = { ...value, ...listed(value.list), ...choice(value, item), of: node(value.of!, item, false, type), placed: true }
 				// 一筆符合的都沒有，或選到的沒有值。
 				return operand && type ? { op: 'coalesce', args: [taken, fresh(type)] } : taken
 			}
@@ -232,7 +294,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				return { op: 'isPresent', args: [node(value.args[0], list, false)] }
 			case 'forall':
 			case 'exists':
-				return { ...value, holds: predicate(value.holds, entering(listName(value.list), value, list)) }
+				return { ...value, ...listed(value.list), holds: predicate(value.holds, entering(listName(value.list), value, list)) }
 			case 'in': {
 				const [left, options] = value.args
 				const type = firstOf([left, ...options].map(arg => typeOf(arg, list)))
@@ -263,11 +325,16 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 		return 'literal' in value
 			? value
 			: Object.fromEntries(Object.entries(value)
-				.map(([key, item]) => [key, redirected(item)])) as T
+				.map(([key, item]) => [key, key === 'list' && typeof item === 'string' && !own.has(item) ? listed(item).list : redirected(item)])) as T
 	}
 	const formulas: Record<string, ExpressionFormula> = { ...definition.formulas }
 	const predicates: Record<string, ExpressionPredicateDefinition> = { ...definition.predicates }
 	for (const [name, formula] of Object.entries(definition.formulas ?? {})) {
+		const list = listFormulaOf(definition, name)
+		if (list) {
+			formulas[`${name}${COPY}`] = { type: formula.type, expression: listCopy(list) }
+			continue
+		}
 		// 不是 `optional` 的公式一定要有值；可以不給的 `record` 裡必填的欄位，外層有給時一定要有值。
 		const outer = compiled.tied?.get(name)
 		const copied = node(formula.expression, undefined, !(formula.type as ExpressionScalarType).optional || outer !== undefined, formula.type as ExpressionScalarType)

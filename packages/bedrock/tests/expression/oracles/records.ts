@@ -188,6 +188,8 @@ export function evaluator(definition: ExpressionDefinition, inputs: Inputs, next
 		return found
 	}
 	function every<T>({ list, as }: { readonly list: ExpressionListSource, readonly as?: string }, outer: Item | undefined, each: (item: Item) => T): T[] {
+		if (typeof list !== 'string' && 'formula' in list)
+			throw new Error('List formulas have their own oracle (list-formulas-comparison.unit.test.ts)')
 		const own = typeof list !== 'string' && 'field' in list ? readOf(list.of, outer!) : undefined
 		const follow = typeof list === 'string' ? [] : 'field' in list ? [list.field, ...list.follow ?? []] : list.follow
 		const name = typeof list === 'string' ? list : 'field' in list ? '' : list.noun

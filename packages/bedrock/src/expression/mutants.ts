@@ -74,9 +74,9 @@ export type ExpressionMutants
 	= | { success: true, mutants: readonly ExpressionMutant[], truncated: boolean }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
-/** 公式的預期值；`record` 是物件，沒有值的欄位省略，裡面的清單是物件陣列（和輸入的寫法相同）。 */
-export type ExpressionExpectedValue = string | boolean | readonly string[] | ExpressionExpectedRecord
-export interface ExpressionExpectedRecord { readonly [field: string]: ExpressionExpectedValue | readonly ExpressionExpectedRecord[] }
+/** 公式的預期值；`record` 是物件，沒有值的欄位省略，清單（清單公式的結果，或 `record` 裡面的）是物件陣列（和輸入的寫法相同）。 */
+export type ExpressionExpectedValue = string | boolean | readonly string[] | ExpressionExpectedRecord | readonly ExpressionExpectedRecord[]
+export interface ExpressionExpectedRecord { readonly [field: string]: ExpressionExpectedValue }
 
 /**
  * 測試向量：一組輸入和預期的結果，可以只寫一部分的公式和 Predicate。公式的預期值是十進位字串（數值，依數學上的值比較）、
@@ -535,7 +535,7 @@ function sameValue(value: ExpressionOutputValue | boolean, expected: ExpressionE
 		return expected === null
 	if (typeof value !== 'boolean' && value.type === 'record') {
 		return isObject(expected) && Object.keys(expected).length === Object.keys(value.fields).length && Object.entries(value.fields)
-			.every(([key, field]) => Object.hasOwn(expected, key) && sameValue(field, expected[key] as ExpressionExpectedValue))
+			.every(([key, field]) => Object.hasOwn(expected, key) && sameValue(field, expected[key]!))
 	}
 	if (typeof value === 'boolean' || value.type === 'boolean' || value.type === 'enum' || value.type === 'text')
 		return (typeof value === 'boolean' ? value : value.value) === expected
@@ -561,7 +561,7 @@ function sameOutput(handle: ValidatedExpressionDefinition, owner: string, a: Exp
 }
 function expectedOf(value: Exclude<ExpressionOutputValue, { type: 'absent' }>): ExpressionExpectedValue {
 	if (value.type === 'list')
-		return value.items.map(expectedOf) as unknown as ExpressionExpectedValue
+		return value.items.map(item => expectedOf(item) as ExpressionExpectedRecord)
 	if (value.type !== 'record')
 		return value.type === 'set' ? value.values : value.value
 	// 沒有值的欄位不列。
@@ -793,7 +793,9 @@ function verdictOf(
 			return survived('sample', inputs)
 	}
 	const oversized: ExpressionMutantVerdict = { verdict: 'unknown', reason: 'budget', diagnostics: [diagnostic('PROOF_LIMIT', site.path, 'The definition and its mutant together exceed the node or depth limit once their records are written out field by field', 'incomplete')] }
-	const lists = site.kind === 'formulas' && holdsList(compiled.definition.formulas![site.owner]!.type as FieldType)
+	// 清單公式兩邊是兩個公式，不會是同一份，直接照內容問。
+	const type = site.kind === 'formulas' ? compiled.definition.formulas![site.owner]!.type as FieldType : undefined
+	const lists = type !== undefined && !isListType(type) && holdsList(type)
 	const goals = goalsOf(compiled, candidate, lists)
 	if (!goals)
 		return oversized

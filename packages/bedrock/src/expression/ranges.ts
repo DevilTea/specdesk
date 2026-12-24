@@ -6,7 +6,7 @@ import type { CompiledExpression } from './definition'
 import type { FollowStep, ListFormula, Reach } from './lists'
 import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
-import { entering, fieldScalar, followSteps, itemLimit, keepsIdentity, listFormulaOf, listNeverTies, listType, neverTies, readFrom } from './lists'
+import { cellType, entering, followSteps, itemLimit, keepsIdentity, listFormulaOf, listNeverTies, listType, neverTies, readFrom } from './lists'
 import { matchesPattern, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { compareText, foldText, textLength } from './text'
@@ -620,9 +620,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			const known = found.get(field)
 			if (known)
 				return known
-			const declared = type.fields[field]!
-			const condition = onlyIfOf(declared)
-			const result = settled({ ...fieldScalar(definition, declared), ...(declared.optional ? { optional: true } : { optional: undefined }), ...(condition ? { onlyIf: declared.onlyIf } : {}) } as ExpressionScalarType, analyzeNode(cells[field]!, inner), settle)
+			const result = settled(cellType(definition, type, field), analyzeNode(cells[field]!, inner), settle)
 			found.set(field, result)
 			return result
 		}
