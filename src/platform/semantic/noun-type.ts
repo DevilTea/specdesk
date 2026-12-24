@@ -21,7 +21,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `instant` | `min`、`max`（ISO 8601 的 UTC 時間點，例如 `2026-01-01T00:00:00Z`）選填（D465） |
  * | `text` | `maxLength`（正整數）、`pattern`（整段文字要符合的樣式，寫法見 `bedrock/expression` 的 wire format，D497）選填（D467） |
  * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466） |
- * | `list` | `fields`：`{ id, key, title?, type }` 的陣列，至少一個；`maxItems`、`identity` 選填 |
+ * | `list` | `fields`：`{ id, key, title?, type }` 的陣列，至少一個；`maxItems`、`identity`、`ordered` 選填 |
  * | `record` | 一筆資料（D498 (3)）。`fields`：和 list 相同的陣列，至少一個；欄位的型別可以是另一個 `record` 或裡面的清單 |
  * | 欄位裡的 `list` | 裡面的清單（D498 (3)、D508）：寫法和 list 名詞相同，另外可以 `optional`。識別值在那一筆的清單裡不重複；ref 指不到它 |
  * | `ref`（只在 list 的一筆裡，包括那一筆裡的 `record`） | `list`：list 名詞的 ID；值是對方一筆的識別值（D467 (2)） |
@@ -89,8 +89,8 @@ export type StoredValueType = StoredScalarType | StoredRecordType
 /** 欄位的型別（`{ noun }` 已經換成實際的型別，{@link resolveNounTypes}）。 */
 export type StoredFieldType = StoredNounType | StoredRefType
 export type StoredField = Readonly<{ id: string; key: string; title?: string; type: StoredFieldType }>
-/** list（D306、D467）：`identity` 是識別欄位的 ID（選填）。`optional` 只有欄位裡的清單（D508）可以寫，list 名詞一定有值。 */
-export type StoredListType = Readonly<{ type: 'list'; fields: readonly StoredField[]; maxItems?: number; identity?: string }> & StoredOptional
+/** list（D306、D467）：`identity` 是識別欄位的 ID（選填）。`ordered` 是順序有意義：每一筆才有位置，兩份比相不相同時也看順序（11 §2「順序和相同」）。`optional` 只有欄位裡的清單（D508）可以寫，list 名詞一定有值。 */
+export type StoredListType = Readonly<{ type: 'list'; fields: readonly StoredField[]; maxItems?: number; identity?: string; ordered?: true }> & StoredOptional
 export type StoredNounType = StoredValueType | StoredListType
 
 /** 欄位的 `key`（和名詞的 `key` 寫法相同，D358）。 */
@@ -128,7 +128,7 @@ const SCALAR_KINDS = 'boolean | integer | decimal | money | enum | duration | in
  * （{@link validateNounType}）時不看別的名詞。
  */
 export type SetUniverse = (enumNoun: string) => readonly StoredEnumValue[] | undefined
-const LIST_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'maxItems', 'identity'])
+const LIST_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'maxItems', 'identity', 'ordered'])
 const INNER_LIST_FIELDS: readonly string[] = Object.freeze([...LIST_FIELDS, 'optional', 'onlyIf'])
 
 /** 識別欄位可以用的型別（D467 (2)）。 */
@@ -241,11 +241,12 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 	// 清單的欄位和識別欄位；`depth` 是清單自己的那一層（list 名詞是 0）。
 	const listFields = (list: Readonly<Record<string, unknown>>, at: string, depth: number): void => {
 		const fields = list.fields
+		if (Object.hasOwn(list, 'ordered') && list.ordered !== true) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'ordered'), message: 'ordered is true when the order of the items means something; leave it out otherwise (11 §2, D498).' })
 		checkFields(fields, jsonPointer(at, 'fields'), 'list', true, depth)
 		if (Array.isArray(fields) && fields.length > 0 && fields.length <= MAX_NOUN_FIELDS && Object.hasOwn(list, 'identity')) identity(list.identity, fields, jsonPointer(at, 'identity'), issues, contradictions)
 	}
 	const innerListType = (list: Readonly<Record<string, unknown>>, at: string, depth: number): void => {
-		for (const key of Object.keys(list)) if (!INNER_LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a list inside a record or an item; it has fields, maxItems, identity, and optional or onlyIf (11 §2, D498, D508, D509).` })
+		for (const key of Object.keys(list)) if (!INNER_LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a list inside a record or an item; it has fields, maxItems, identity, ordered, and optional or onlyIf (11 §2, D498, D508, D509).` })
 		optionalFlag(list, at, issues, true)
 		if (depth > MAX_RECORD_DEPTH) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: DEEP_NESTING })
 		else listFields(list, at, depth)
@@ -559,7 +560,7 @@ export function toBedrockType(type: StoredNounType, naming: 'id' | 'key', univer
 function toBedrockList(type: StoredListType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): ExpressionListType {
 	// 識別欄位的型別不對時（B 級）當成沒有識別欄位。
 	const identity = identityField(type)
-	return { type: 'list', fields: bedrockFields(type.fields, naming, universe, refs), ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }), ...(identity ? { identity: naming === 'id' ? lifecycleCompiledName(identity.id) : identity.key } : {}) }
+	return { type: 'list', fields: bedrockFields(type.fields, naming, universe, refs), ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }), ...(identity ? { identity: naming === 'id' ? lifecycleCompiledName(identity.id) : identity.key } : {}), ...(type.ordered ? { ordered: true as const } : {}) }
 }
 
 /** 純量或 `record` 換成 bedrock 的型別。 */
@@ -1036,23 +1037,23 @@ export function holdsInnerList(type: StoredFieldType | undefined): boolean {
 }
 
 /**
- * 兩個照 JSON Schema 寫的值的關係：{@link sameTypedValue} 是 `same`；只有裡面的清單的順序不同是 `unordered`，順序算不算還沒有定（D508 (2)），不能說相同，也不能說不同；其他是
- * `different`。list 名詞自己的順序照舊要相同。
+ * 兩個照 JSON Schema 寫的值的關係（11 §2「順序和相同」，和公式裡的 `eq` 同一個定義）：{@link sameTypedValue} 是 `same`；只有沒宣告 `ordered` 的清單順序不同是 `unordered`，算相同；其他是
+ * `different`。
  */
 export function typedValueRelation(...[type, left, right, lists, scalar]: Parameters<typeof sameTypedValue>): 'same' | 'unordered' | 'different' {
 	if (sameTypedValue(type, left, right, lists, scalar)) return 'same'
-	return holdsInnerList(type) && unorderedForm(type, left, lists, true) === unorderedForm(type, right, lists, true) ? 'unordered' : 'different'
+	return (type?.type === 'list' || holdsInnerList(type)) && canonicalForm(type, left, lists) === canonicalForm(type, right, lists) ? 'unordered' : 'different'
 }
 
-/** 值的一種寫法，裡面的清單不管順序；`top` 的 list 照順序。值相同（數值、時間照數學上的值，集合不管順序）時寫法相同。 */
-function unorderedForm(type: StoredNounType | undefined, value: unknown, lists: ListLookup | undefined, top: boolean): string {
+/** 值的一種寫法：值相同（數值、時間照數學上的值，集合和沒宣告 `ordered` 的清單不管順序）時寫法相同。 */
+function canonicalForm(type: StoredNounType | undefined, value: unknown, lists: ListLookup | undefined): string {
 	const fields = (declared: readonly StoredField[], item: unknown): string => isRecord(item)
-		? `{${declared.filter(field => (item[field.key] ?? null) !== null).map(field => `${field.id}:${unorderedForm(fieldValueType(field.type, lists), item[field.key], lists, false)}`).join(',')}}`
+		? `{${declared.filter(field => (item[field.key] ?? null) !== null).map(field => `${field.id}:${canonicalForm(fieldValueType(field.type, lists), item[field.key], lists)}`).join(',')}}`
 		: JSON.stringify(item) ?? ''
 	if (type?.type === 'record') return fields(type.fields, value)
 	if (type?.type === 'list' && Array.isArray(value)) {
 		const items = value.map(item => fields(type.fields, item))
-		return `[${(top ? items : items.sort()).join(',')}]`
+		return `[${(type.ordered ? items : items.sort()).join(',')}]`
 	}
 	if (type?.type === 'set' && Array.isArray(value)) return JSON.stringify([...value].sort())
 	if (typeof value !== 'string') return JSON.stringify(value) ?? ''
@@ -1122,6 +1123,11 @@ export function isInnerListForm(value: unknown): value is Readonly<{ noun: unkno
 /** `{ field, of, follow }` 的寫法：逐筆讀到的一筆裡面的清單（裡面的值還沒檢查）。 */
 export function isItemListForm(value: unknown): value is Readonly<Record<string, unknown>> {
 	return isRecord(value) && isFieldForm(value) && !Object.hasOwn(value, 'run')
+}
+
+/** `{ position: <代號> }`：這一筆是它那份清單的第幾筆（11 §2「順序和相同」）；代號照原樣，沒有要換的 ID。 */
+export function isPositionForm(value: Readonly<Record<string, unknown>>): value is Readonly<{ position: unknown }> {
+	return Object.hasOwn(value, 'position') && Object.keys(value).length === 1
 }
 
 /** `{ field }`，可以有 `of`、`follow`（和引用的 `run`，能不能寫由 bedrock 檢查）。 */

@@ -198,8 +198,9 @@ export function scalarTypeText(type: unknown, listKey?: string, nounName?: (id: 
 	const currency = text(type.currency)
 	if (currency) parts.push(currency)
 	if (isJson(type.unit)) parts.push(Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·'))
-	// 裡面的清單（D508）的筆數上限；純量沒有這個設定。
+	// 裡面的清單（D508）的筆數上限和順序有沒有意義；純量沒有這個設定。
 	if (type.type === 'list' && type.maxItems !== undefined) parts.push(`maxItems ${transportValueText(type.maxItems)}`)
+	if (type.type === 'list' && type.ordered === true) parts.push('ordered')
 	const min = text(type.min)
 	const max = text(type.max)
 	if (min !== undefined && max !== undefined) parts.push(`[${min}, ${max}]`)

@@ -156,13 +156,13 @@ describe('expressions over a list inside a record (2, 3, 4; D508)', () => {
 		expect(await run({ total: '0', lines: [], gifts: [line('a', 0), line('b', 0)] })).toMatchObject({ sum: '0', big: '0', filled: true, many: true })
 	})
 
-	it('refuses to read a list inside an item as a whole, a computed list, and to compare what holds a list', async () => {
+	it('refuses to read a list inside an item where a value goes, and a computed list', async () => {
 		const problem = async (predicate: unknown) => (await found(await workspace([expression('tmp:n', { predicates: { x: { predicate } } })]), 'tmp:n')).filter(item => item.level === 'error').map(item => item.message)
 		const items = (holds: unknown) => ({ op: 'forall', list: 'batches', holds })
-		expect((await problem(items(op('eq', { field: 'lines' }, { field: 'lines' })))).join('\n')).toMatch(/lines is a list inside each item of .*over \{ field, of \}/u)
+		expect((await problem(items(op('gt', { field: 'lines' }, int(1))))).join('\n')).toMatch(/lines is a list inside each item of .*over \{ field, of \}/u)
 		expect(await problem(items(given({ field: 'lines' })))).toEqual([])
-		expect((await problem(op('eq', { noun: 'order' }, { noun: 'order' }))).join('\n')).toContain('D508')
-		expect((await problem(op('eq', LINES, LINES))).join('\n')).toContain('D508')
+		// 整份比相不相同可以（補格式組 2b）。
+		for (const same of [op('eq', { noun: 'order' }, { noun: 'order' }), op('eq', LINES, LINES), items(op('eq', { field: 'lines' }, { field: 'lines' }))]) expect(await problem(same)).toEqual([])
 		const refused = async (predicate: unknown) => (await refusalOf(workspace([expression('tmp:n', { predicates: { x: { predicate } } })]))).map(item => item.path)
 		// 讀得到兩筆卻沒寫是哪一筆（D487 (2)）。
 		expect(await refused(items({ op: 'exists', list: { field: 'lines' }, holds: given({ field: 'sku' }) }))).toEqual(['/operations/6/data/expression/predicates/x/predicate/holds/holds/args/0'])
@@ -188,14 +188,14 @@ describe('examples, example data and reports (6; D312, D487, D508)', () => {
 	const scenario = (rows: readonly unknown[], columns: JsonObject = COLUMNS, demonstrates = 'tmp:r', given = '訂單是 {{value:order}}'): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '訂單', given: [given], when: ['計算'], then: ['看到結果'], demonstrates: [demonstrates], examples: { ...columns, rows } } as unknown as JsonObject })
 	const rowFindings = async (rows: readonly unknown[], columns?: JsonObject) => (await found(await workspace([scenario(rows, columns)]), 'tmp:s')).filter(item => item.code.startsWith('example.') && item.path?.startsWith('/examples/rows'))
 
-	it('computes rows and keeps what was written; items in another order are neither a match nor a mismatch (D508 (2))', async () => {
+	it('computes rows and keeps what was written; items in another order match, with a note (11 §2, D508 (2))', async () => {
 		expect(await rowFindings([ROW])).toEqual([])
 		const space = await workspace([scenario([ROW])])
 		const before = await stored(space.engine, 'scenario', space.ids['tmp:s']!)
 		await update(space, 'tmp:s', data => data)
 		expect(await stored(space.engine, 'scenario', space.ids['tmp:s']!)).toEqual(before)
 		const expecting = async (gifted: unknown) => (await rowFindings([{ ...ROW, expect: { ...ROW.expect, gifted } }])).map(item => [item.level, item.code, (item as { kind?: string }).kind])
-		expect(await expecting({ ...ORDER, gifts: [...CART].reverse() })).toEqual([['advisory', 'example.evaluation_incomplete', 'checkIncomplete']])
+		expect(await expecting({ ...ORDER, gifts: [...CART].reverse() })).toEqual([['advisory', 'example.list_order', 'information']])
 		expect(await expecting({ ...ORDER, gifts: [CART[0]] })).toEqual([['advisory', 'example.mismatch', 'knownContradiction']])
 		expect(await expecting({ ...ORDER, gifts: [CART[0], { sku: 'h', qty: '1.0' }] })).toEqual([])
 		expect(await expecting(ORDER)).toEqual([['advisory', 'example.mismatch', 'knownContradiction']])
@@ -326,7 +326,7 @@ describe('operations over lists (6; D463, D464, D495, D508)', () => {
 			return (await found(space, 'tmp:s')).filter(item => item.path?.startsWith('/examples/rows')).map(item => item.code)
 		}
 		expect(await row({ total: '1', lines: [line('a', 1), line('b', 1)] })).toEqual([])
-		expect(await row({ total: '1', lines: [line('b', 1), line('a', 1)] })).toEqual(['example.evaluation_incomplete'])
+		expect(await row({ total: '1', lines: [line('b', 1), line('a', 1)] })).toEqual(['example.list_order'])
 		expect(await row({ total: '1', lines: [line('a', 1)] })).toEqual(['example.mismatch'])
 	}, 60_000)
 })
@@ -368,7 +368,7 @@ describe('operations that map a list noun whose items hold lists (6; D495, D508)
 		expect(await codes(property(box(int(1)), op('eq', { field: 'box', follow: ['k'] }, int(1))))).toEqual([])
 		const said = async (set: object) => (await findings(effect('tmp:a', set))).find(([code]) => code === 'expression.composition_invalid')![1]
 		expect(await said({ gifts: { field: 'extra' } })).toContain('followUp keeps the lists inside each item as they are; write {"field":"gifts"} for this list')
-		expect(await said({ n: when(op('eq', { field: 'box' }, { field: 'box' }), int(1), int(2)) })).toContain('box holds a list inside each item of')
+		expect(await codes(effect('tmp:a', { n: when(op('eq', { field: 'box' }, { field: 'box' }), int(1), int(2)) }))).toEqual([])
 	}, 60_000)
 
 	// 被拿掉的清單裡的 ref 不再算數：同一個結果把它指到的那一筆換了識別值也沒關係。

@@ -81,8 +81,8 @@ function typeParts(type: StoredFieldType): Readonly<Record<string, unknown>> {
 	const record = type as Readonly<Record<string, unknown>>
 	const out: Record<string, unknown> = { type: type.type }
 	if (type.type === 'enum') out.values = [...type.values].map(item => [item.id, item.value]).sort((a, b) => a[0]!.localeCompare(b[0]!))
-	// 裡面的清單（D508）另外比識別欄位和筆數上限。
-	if (type.type === 'list') Object.assign(out, { identity: type.identity, maxItems: type.maxItems })
+	// 裡面的清單（D508）另外比識別欄位、筆數上限和順序有沒有意義。
+	if (type.type === 'list') Object.assign(out, { identity: type.identity, maxItems: type.maxItems, ordered: type.ordered })
 	if (type.type === 'record' || type.type === 'list') out.fields = Object.fromEntries(type.fields.map(field => [field.id, { key: field.key, type: typeParts(field.type) }]))
 	if (type.type === 'decimal' || type.type === 'money' || type.type === 'duration') out.scale = typeof record.scale === 'number' ? record.scale : 0
 	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'of', 'optional'] as const) if (record[key] !== undefined) out[key] = record[key]
@@ -103,7 +103,7 @@ function describeFields(fields: readonly StoredField[]): string {
 		const found = onlyIfOf(type, fields)
 		return found ? ` only if ${onlyIfText(found)}` : ''
 	}
-	return `{ ${fields.map(({ key, type }) => `${key}: ${type.type === 'ref' ? 'ref' : type.type === 'list' ? `${type.optional ? 'optional ' : ''}list of ${describeFields(type.fields)}` : describeStoredType(type)}${condition(type)}`).join('; ')} }`
+	return `{ ${fields.map(({ key, type }) => `${key}: ${type.type === 'ref' ? 'ref' : type.type === 'list' ? `${type.optional ? 'optional ' : ''}${type.ordered ? 'ordered ' : ''}list of ${describeFields(type.fields)}` : describeStoredType(type)}${condition(type)}`).join('; ')} }`
 }
 
 /** 訊息用的型別摘要。 */

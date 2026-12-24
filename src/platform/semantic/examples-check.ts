@@ -62,6 +62,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * | `example.evaluation_incomplete` | 檢查沒有完成 | 求值或決策表的檢查用完預算，或超過編譯、求值的上限（例如 list 的項目數超過 `maxListItems`） |
  * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`），after 的名詞列在結果的 `changes`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
  * | `example.effect_out_of_range` | 已知矛盾 | 操作前的值都在範圍內，`effect` 算出的操作後的值超出名詞的範圍或不符合參照完整性（D314 比照公式） |
+ * | `example.list_order` | 資訊 | 預期和算出的值相同，只有沒宣告 `ordered` 的清單順序不同（11 §2「順序和相同」）：算一致，提醒可能漏了宣告 |
  * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)）；list 名詞只比兩筆都改的欄位（D495 (2)）。模型上的比對在 `operation-conclusions.ts`（`effect.conflict`），兩邊都報 |
  *
  * **受測的操作的結果和 after**（建模擴充第 5 步；11 §2、§7.4〔共識：D464、D490〕，`operation-under-test.ts`）：`when` 的 ref 指到的操作是受測的操作，
@@ -927,6 +928,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			findings.push({ level: 'advisory', kind, code, path, message: contradiction ? `${message} ${full.hint}` : message, example: full })
 			mark(code, extra)
 		}
+		/** 只差清單的順序（11 §2「順序和相同」）：算一致，讀取和試算的結果不變，另外列一筆資訊。 */
+		const orderOnly = (path: string, display: string, expected: string, computed: string, extra: Partial<ExampleFindingDetail>) => findings.push({ level: 'advisory', kind: 'information', code: 'example.list_order', path, message: `${display} matches, with the same items in another order: the row expects ${expected}, and the model computes ${computed}. The list does not declare ordered: true, so its order is not compared; declare it on the list if the order means something (11 §2, D498).`, example: detail(extra) })
 		/** 讀取和試算的結果跟著診斷（預期欄，或正在檢查的 guard）。 */
 		const mark = (code: string, extra: Partial<ExampleFindingDetail>) => {
 			const status = STATUS_OF[code] ?? 'notEvaluable'
@@ -1458,7 +1461,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					for (const field of fields) given.add(field)
 					continue
 				}
-				if (found && noun?.type && !sameSchemaValue(world, noun.type, found.value, value)) return { failed: `two effects of the outcome ${record.key} compute different values for ${shown} (${shownValue(found.value)} and ${shownValue(value)})`, conflict: true }
+				if (found && noun?.type && schemaValueRelation(world, noun.type, found.value, value) === 'different') return { failed: `two effects of the outcome ${record.key} compute different values for ${shown} (${shownValue(found.value)} and ${shownValue(value)})`, conflict: true }
 				found ??= { value }
 			}
 			return found!
@@ -1679,7 +1682,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			shown.actual = value.value as ExampleCellValue
 			const wanted = storedToSchemaValue(expected, type, world.universe, world.lists)
 			const relation = schemaValueRelation(world, type, wanted, value.value)
-			if (relation === 'unordered') report('checkIncomplete', 'example.evaluation_incomplete', at, `${info.display} was not compared: ${notCompared(shownValue(wanted), shownValue(value.value))}`, extra)
+			if (relation === 'unordered') orderOnly(at, info.display, shownValue(wanted), shownValue(value.value), extra)
 			else if (relation === 'different')
 				report('knownContradiction', 'example.mismatch', at, `${info.display}: the row expects ${shownValue(wanted)}, and the model computes ${shownValue(value.value)} after ${opKey} gives ${outcomeKey(outcome.id)} (D464).`, extra)
 		}
@@ -1838,8 +1841,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			shown.actual = value.value
 			const declared = entry.info.type
 			const relation = computedRelation(world, expected, value, declared?.type === 'states' ? undefined : declared)
-			if (relation === 'unordered') report('checkIncomplete', 'example.evaluation_incomplete', at, `${entry.info.display} was not compared: ${notCompared(label(world, expected), shownValue(value.value))}`, extra)
-			else if (relation === 'different')
+			if (relation === 'unordered') orderOnly(at, entry.info.display, label(world, expected), shownValue(value.value), extra)
+			if (relation === 'different')
 				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${shownValue(value.value)}${after ? ` after ${opKey}` : ''}.`, extra)
 			else if (!after) expectedDefinitions.push(target)
 		}
@@ -2483,7 +2486,7 @@ function sameStored(left: unknown, right: unknown): boolean {
 
 /**
  * 存放的預期值和算出的值相同：enum 的預期存 ID，算出的是傳輸值；數值依數學上的值；duration、instant 依秒數；集合存 enum 值 ID 的陣列，算出的是
- * 傳輸值的陣列，不看順序（D465、D466）。`record` 裡面的清單只有順序不同時是 `unordered`（{@link typedValueRelation}，D508 (2)）。
+ * 傳輸值的陣列，不看順序（D465、D466）。只有沒宣告 `ordered` 的清單順序不同時是 `unordered`（{@link typedValueRelation}）。
  */
 function computedRelation(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>, type: StoredNounType | undefined): ReturnType<typeof typedValueRelation> {
 	// `record`（D498 (3)）：存放的寫法（欄位 ID、enum 值 ID）換成和算出的值一樣的寫法再逐欄位比。
@@ -2534,7 +2537,7 @@ function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unk
 	return sameTypedValue(type, left, right, world.lists, sameSchemaScalar, only)
 }
 
-/** {@link sameSchemaValue}，裡面的清單只有順序不同時是 `unordered`（D508 (2)）。 */
+/** {@link sameSchemaValue}，只有沒宣告 `ordered` 的清單順序不同時是 `unordered`，算相同（11 §2「順序和相同」）。 */
 function schemaValueRelation(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown): ReturnType<typeof typedValueRelation> {
 	return typedValueRelation(type, left, right, world.lists, sameSchemaScalar)
 }
@@ -2543,9 +2546,6 @@ function sameSchemaScalar(type: StoredScalarType | undefined, left: unknown, rig
 	if (isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
 	return type && isRichType(type) ? sameRichValue(type, left, right) : left === right
 }
-
-/** 裡面的清單只有順序不同，不能說相同也不能說不同的說明（D508 (2)）。 */
-const notCompared = (expected: string, computed: string): string => `the row expects ${expected} and the model computes ${computed}, which hold the same items in a different order in a list inside the value. Whether that order matters is not defined yet, so this is neither a match nor a mismatch; write the items in the computed order to have the value checked (D508).`
 
 /**
  * 一筆 `effect` 對 list 名詞改的欄位（key）：`map` 的 `set` 列的欄位；不是 `map`（整個 list 一起設定）時算改了每個欄位，和任何 `map` 的 `effect` 都重疊

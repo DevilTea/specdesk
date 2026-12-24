@@ -111,7 +111,7 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
           </dd>
         </template>
         <template
-          v-for="setting in (layout?.settings ?? []).filter(item => !['currency', 'unit', ...(props.noun?.patterns?.length ? ['pattern'] : [])].includes(item.name))"
+          v-for="setting in (layout?.settings ?? []).filter(item => !['currency', 'unit', 'ordered', ...(props.noun?.patterns?.length ? ['pattern'] : [])].includes(item.name))"
           :key="setting.name"
         >
           <dt class="text-muted">
@@ -122,6 +122,14 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
           </dt>
           <dd data-spec-noun-setting>
             <bdi>{{ setting.value }}</bdi>
+          </dd>
+        </template>
+        <template v-if="layout?.settings.some(setting => setting.name === 'ordered')">
+          <dt class="text-muted">
+            {{ t('spec.noun.ordered') }}
+          </dt>
+          <dd data-spec-noun-ordered>
+            {{ t('spec.noun.orderedHint') }}
           </dd>
         </template>
       </dl>
