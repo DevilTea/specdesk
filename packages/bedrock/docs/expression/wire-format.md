@@ -158,6 +158,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 - 輸入是陣列，不看順序。同一個值寫兩次是 `INPUT_INVALID`，`path` 是後面那一個，和寫 `values` 的集合相同；超過 `maxItems` 是 `INPUT_OUT_OF_RANGE`；識別值在對方的清單裡找不到時是 `INPUT_INVALID`，和 ref 欄位相同。
 - 結果是陣列，順序固定：文字照碼位的先後，整數由小到大，識別值照對方識別欄位的型別（enum 照 `values` 的順序）。
 - 全部的筆裡同一個欄位的值加起來不能超過 `maxListItems`（`EVALUATION_LIMIT`），和裡面的清單相同。
+- 集合之間的運算逐一比每個值，求值的上限會先到：預設上限下，兩個集合的 `union`、`subset` 各 500 個值算得完，各 800 個是 `EVALUATION_LIMIT`；`unionOver` 10 筆各 30 個值算得完，各 50 個不行。公式裡一個集合的字面值，150 個值可以，200 個是 `DEFINITION_LIMIT`。
 
 ### 文字的樣式
 
@@ -412,7 +413,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 - `foldCase`（D497）：`letters` 必填。`ascii` 只把 A–Z 換成 a–z；`unicode` 是 Unicode 完整的 case folding（CaseFolding.txt 的 C 和 F），不是轉小寫，也不看語系：`ΟΔΟΣ` 和 `οδοσ`、`STRASSE` 和 `straße` 都相同。結果可能比原本長。資料的版本是 `EXPRESSION_UNICODE_VERSION`（D500）。
 - 集合（D466）：`union`、`intersect`、`difference`、`subset` 兩邊的 `values` 要有交集（空集合的字面值和誰都相容），完全沒有交集時是 `TYPE_MISMATCH`；結果可能放進去的值是兩邊的聯集。`contains` 的值是 enum，要有可能在集合裡。集合不能用 `eq`、`neq`、`in` 和比大小比較，改用 `subset`、`contains`、`isEmpty`。宣告集合的公式，推得的值都要在宣告的 `values` 裡。
 - 裝文字、整數和識別值的集合：
-  - `union`、`intersect`、`difference`、`subset`、`if` 的兩支、`coalesce` 的運算元，和 `contains` 的值，裡面的值要能用 `eq` 比：文字對文字，整數對同單位的整數，識別值照對方識別欄位的型別（指到不同清單的兩個 ref 集合可以比）。不能比是 `TYPE_MISMATCH`，單位不同是 `UNIT_MISMATCH`。空集合的字面值和誰都相容。
+  - `union`、`intersect`、`difference`、`subset`、`if` 的兩支、`coalesce` 的運算元，和 `contains` 的值，裡面的值要能用 `eq` 比：文字對文字，整數對同單位的整數，識別值照對方識別欄位的型別（指到不同清單的兩個 ref 集合可以比）。不能比是 `TYPE_MISMATCH`，單位不同是 `UNIT_MISMATCH`；字面值不寫單位，所以有單位的整數集合不能和不是空的字面值一起算。空集合的字面值和誰都相容；只有 `contains` 直接拿沒寫 `of` 的空集合時，值還是要寫 enum，改寫成 `of` 是那種值的空集合就可以。
   - 識別值是 enum 的 ref 集合可以和寫出來的 enum 值的字面值一起算，還不能和 enum 值的集合的名詞、欄位、公式一起算（`TYPE_MISMATCH`）。
   - `intersectOver` 不收這種集合（`TYPE_MISMATCH`）：空的 list 的交集是可以放的全部值，文字和整數列不出來。改寫成 `forall` 加 `contains`。
   - 公式、名詞（`followUp`）和欄位宣告成這種集合時，元素的種類不同是 `TYPE_MISMATCH`；某個值超出 `of` 的範圍、長度或樣式，或超過 `maxItems`，和其他的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`）。宣告成 `of` 是 ref 的，值要取自指到同一份清單的 ref 集合，這樣指到的那一筆一定存在；其他的值宣告成識別欄位的型別的集合。

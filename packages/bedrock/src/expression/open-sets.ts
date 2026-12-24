@@ -157,9 +157,9 @@ function mentions(value: unknown, into = new Set<string>()): ReadonlySet<string>
 }
 
 /**
- * 改寫一份通過型別檢查的定義；節點數或深度超過上限時丟出 {@link OpenSetLimit}。`dependencies` 是作者寫的定義的依賴圖。
+ * 改寫一份通過型別檢查的定義；節點數或深度超過上限時丟出 {@link OpenSetLimit}。`dependencies` 是作者寫的定義的依賴圖，`used` 是每個性質用到的名詞。
  */
-export function openDefinition(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, dependencies: ExpressionDependencies): OpenedDefinition {
+export function openDefinition(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, dependencies: ExpressionDependencies, used: ReadonlyMap<string, readonly string[]>): OpenedDefinition {
 	const origins = new Map<object, Origin>()
 	const measured = new Map<object, readonly [number, number]>()
 	const maxNodes = limits.maxNodes * NODES_FACTOR
@@ -443,7 +443,8 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 	function setOf(node: ExpressionNode, path: SourcePath, scope: Scope): SetSource {
 		if ('literal' in node) {
 			const { values, of } = node.literal as Extract<ExpressionLiteral, { type: 'set' }> & { of?: 'text' | 'integer' }
-			return { kind: 'values', path, values: values.map(value => made({ literal: { type: of ?? 'enum', value } }, path)), given: () => givenAt(path), certain: true, sure: true }
+			// `-0` 就是 0：換成同一種寫法，和別的字面值合在一起時才認得出是同一個值。
+			return { kind: 'values', path, values: values.map(value => made({ literal: { type: of ?? 'enum', value: of === 'integer' && value === '-0' ? '0' : value } }, path)), given: () => givenAt(path), certain: true, sure: true }
 		}
 		if ('absent' in node)
 			return absentSet(path)
@@ -806,14 +807,19 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			.map(([key, field]) => [key, typed(field)])) } as FieldType
 	}
 	const dropped = new Map<string, readonly string[]>()
-	/** 記下 `before`（作者寫的）用到、`after`（改寫之後的）沒有用到的。 */
-	function compareMentions(key: string, before: unknown, after: readonly unknown[]): void {
-		const [used, kept] = [mentions(before), mentions(after)]
-		const lost = [...used].filter(item => !kept.has(item))
-			.flatMap((item): readonly string[] => {
-				const name = item.slice(1)
-				return item.startsWith('?') ? dependencies.predicates[name]!.transitiveNouns : Object.hasOwn(definition.nouns, name) ? [name] : dependencies.formulas[name]!.transitiveNouns
-			})
+	/** 運算式裡寫出來的名詞，和寫出來的公式、Predicate 用到的名詞；`except` 是正在看的公式自己。沿 ref 讀到的清單沒有寫出名稱，不在裡面。 */
+	function nounsIn(value: unknown, except?: string): ReadonlySet<string> {
+		return new Set([...mentions(value)].flatMap((item): readonly string[] => {
+			const name = item.slice(1)
+			if (item.startsWith('?'))
+				return dependencies.predicates[name]!.transitiveNouns
+			return Object.hasOwn(definition.nouns, name) ? [name] : name === except ? [] : dependencies.formulas[name]!.transitiveNouns
+		}))
+	}
+	/** 記下 `before`（作者寫的用到的名詞）裡、`after`（改寫之後的）沒有寫出來的。沿 ref 讀到、還在讀的清單也會記下，只是多讀一次。 */
+	function compareNouns(key: string, before: Iterable<string>, after: readonly unknown[], except?: string): void {
+		const kept = nounsIn(after, except)
+		const lost = [...before].filter(name => !kept.has(name))
 		if (lost.length > 0)
 			dropped.set(key, [...new Set(lost)].sort())
 	}
@@ -849,13 +855,24 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 		}
 	}
 	const known = new Map<string, readonly Candidate[]>()
+	/** 同一份清單、同一個寫出來的值只留第一個。 */
+	function distinct(all: readonly Candidate[]): readonly Candidate[] {
+		const taken = new Set<string>()
+		return all.filter((candidate) => {
+			const key = 'name' in candidate ? candidate.name : JSON.stringify((candidate.value as { literal: unknown }).literal)
+			const first = !taken.has(key)
+			taken.add(key)
+			return first
+		})
+	}
 	/** 公式裡的一個集合（`f`、`f.tags`）可能的值，只從輸入的清單和寫出來的值來。 */
 	function inputsOf(name: string): readonly Candidate[] {
 		const found = known.get(name)
 		if (found)
 			return found
 		const [formula, ...keys] = name.split('.') as [string, ...string[]]
-		const all = candidates(setAt(definition.formulas![formula]!.expression, keys, ['formulas', formula, 'expression'], undefined), true)
+		// 先去掉重複的才記下來：後面的公式可能讀它好幾次，不去掉的話一層公式就多一倍。
+		const all = distinct(candidates(setAt(definition.formulas![formula]!.expression, keys, ['formulas', formula, 'expression'], undefined), true))
 		known.set(name, all)
 		return all
 	}
@@ -878,14 +895,7 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 	 */
 	function listed(name: string, type: ExpressionListType, set: SetSource, needs: readonly ExpressionNode[], owner: SourcePath, on: ExpressionDependencyEntry): void {
 		const { path } = set
-		const all: Candidate[] = []
-		const taken = new Set<string>()
-		for (const candidate of candidates(set)) {
-			const key = 'name' in candidate ? candidate.name : JSON.stringify((candidate.value as { literal: unknown }).literal)
-			if (!taken.has(key))
-				all.push(candidate)
-			taken.add(key)
-		}
+		const all = distinct(candidates(set))
 		const each = all.flatMap((candidate, index): ExpressionCollect[] => {
 			const alias = fresh()
 			const value = (): ExpressionNode => 'name' in candidate ? itemOf(alias, path) : made({ ...candidate.value }, path)
@@ -978,13 +988,14 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			rewritten.add(`predicates:${name}`)
 	}
 
-	for (const [name, { expression: written }] of Object.entries(definition.formulas ?? {})) {
+	for (const name of Object.keys(definition.formulas ?? {})) {
+		// 只看運算式：型別裡 ref 指到的清單不是輸入。
 		if (rewritten.has(`formulas:${name}`))
-			compareMentions(`formulas:${name}`, written, [formulas[name], formulas[`${name}${GIVEN_MARK}`], ...(parts.get(name) ?? []).map(part => formulas[part])])
+			compareNouns(`formulas:${name}`, dependencies.formulas[name]!.transitiveNouns, [name, `${name}${GIVEN_MARK}`, ...parts.get(name) ?? []].map(part => formulas[part]?.expression), name)
 	}
-	for (const [name, { predicate: written }] of Object.entries(definition.predicates ?? {})) {
+	for (const name of Object.keys(definition.predicates ?? {})) {
 		if (rewritten.has(`predicates:${name}`))
-			compareMentions(`predicates:${name}`, written, [predicates[name]])
+			compareNouns(`predicates:${name}`, dependencies.predicates[name]!.transitiveNouns, [predicates[name]])
 	}
 
 	const next = new Map<string, FollowUpLists>()
@@ -1035,10 +1046,13 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			continue
 		}
 		next.set(name, { lists, order: Object.keys(property.followUp ?? {}) })
+		const rest = Object.values(lists)
+			.map(list => formulas[list]!.expression)
 		if (assume)
-			compareMentions(`properties:${name}:assume`, property.assume, [assume])
-		compareMentions(`properties:${name}:holds`, [property.followUp, property.holds], [followUp, holds, Object.values(lists)
-			.map(list => formulas[list])])
+			compareNouns(`properties:${name}:assume`, nounsIn(property.assume), [assume])
+		// 整個性質沒有寫出來的都算在 `holds`：性質用到的名詞是合在一起算的。
+		const assumed = nounsIn(assume)
+		compareNouns(`properties:${name}:holds`, [...nounsIn([property.followUp, property.holds]), ...used.get(name)!.filter(noun => !assumed.has(noun))], [followUp, holds, rest])
 		for (const value of [assume, holds, ...Object.values(followUp)])
 			root(value)
 		properties[name] = made({ ...(assume ? { assume } : {}), ...(property.followUp ? { followUp } : {}), holds }, base)
