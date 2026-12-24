@@ -301,7 +301,7 @@ describe('write-time refusals of a Rule expression (W-03d acceptance 4; 11 §2�
 		// 性質（`properties`，W-03g2）的格式測試在 semantic-properties-format.test.ts；空的 `properties` 和空的 `expression` 一樣。
 		expect(await refusal(rule({ properties: {} }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression']])
 		expect(await refusal(rule({}))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression']])
-		expect(await refusal(rule({ formulas: { f: { type: { type: 'list', fields: [] }, expression: { literal: { type: 'integer', value: '1' } } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/type/type']])
+		expect(await refusal(rule({ formulas: { f: { type: { type: 'list', fields: [] }, expression: { literal: { type: 'integer', value: '1' } } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/type/fields']])
 	})
 
 	it('writes type, currency, unit, scale and cycle errors whether the closure is in the Rule or reaches other resources, and validate reports both as errors (B, D472)', async () => {

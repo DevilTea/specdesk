@@ -11,7 +11,7 @@ import { eventPathOf } from './event-path'
 import { effectReferences } from './expression-format'
 import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, nounDependencies, propertyDependencies, tableDependencies } from './expression-impact'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
-import { listSourceNoun } from './noun-type'
+import { listSourceOrigin } from './noun-type'
 import { operationTestDependencies, operationUnderTest } from './operation-under-test'
 import { lifecycleTriggers } from './operation-lifecycle'
 
@@ -116,7 +116,7 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		const dependencies = operationTestDependencies(world, operation)
 		for (const rule of dependencies.rules) nodes.add(rule)
 		for (const id of [...dependencies.predicates, ...dependencies.tables]) expand(id, nodes, seen)
-		for (const effect of dependencies.effects) for (const reference of effectReferences(effect)) expand(reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.list ?? (reference.items ? listSourceNoun(reference.items) : reference.target), nodes, seen)
+		for (const effect of dependencies.effects) for (const reference of effectReferences(effect)) expand(reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.list ?? (reference.items ? listSourceOrigin(reference.items) : reference.target), nodes, seen)
 	}
 
 	/**

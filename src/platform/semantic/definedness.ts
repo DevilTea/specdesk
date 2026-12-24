@@ -3,10 +3,10 @@ import { definitionGraph } from './definition-graph'
 import { mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions } from './expression-compile'
 import { walkPredicate, type ExpressionReference } from './expression-format'
-import type { ExpressionWorld } from './expression-world'
+import { worldTypes, type ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { MAPPED_ITEM } from './list-map'
-import { enterItem, isFieldForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { enterItem, isFieldForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType, type ValuePathStart } from './noun-type'
 import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
@@ -16,8 +16,9 @@ import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, record
  * （前面的已經成立就不會求到它）。這裡把「這個公式或 Predicate 求得出值」寫成一個一定求得出的條件，前提可以先問它，求不出的輸入照 D495 (1) 算成沒有答案。
  *
  * 求不出值的原因：讀到沒有的值、除以 0、公式的值超出宣告的範圍（數值、`pattern` 和 100 以內的 `maxLength`；更長的 `maxLength` 沒有寫法，照舊不算）。求值的上限是工具的限制，不算。
- * 取第一筆（D498 (2)）另外有並列而且結果不同。
- * 條件本身照求值的順序問，前面問過的才往後求，所以它自己不會求不出值。`in` 的選項當成全部都求；清單逐筆的運算裡引用的公式當成一定會求（不管清單是不是空的），都只會多說求不出。
+ * 取第一筆（D498 (2)）另外有並列而且結果不同；清單公式另外有 `limit` 是負的、`limit` 切在並列的中間（D512）、識別值重複和超過 `maxItems`。
+ * 條件本身照求值的順序問，前面問過的才往後求，所以它自己不會求不出值。`in` 的選項當成全部都求；清單逐筆的運算裡引用的公式當成一定會求（不管清單是不是空的）；清單公式的 `limit` 切在結果相同的並列中間時，
+ * 識別值重不重複連沒留下的也算，都只會多說求不出。
  */
 
 /** 一個值或條件求得出（可以是沒有值）的條件；`source` 是引用（`{ noun }`、`{ formula }`、`{ predicate }`），決策表的欄也用它。 */
@@ -79,8 +80,12 @@ function predicateDefined(world: ExpressionWorld, predicate: unknown): unknown {
 function formulaDefined(world: ExpressionWorld, formula: Readonly<{ type?: unknown; expression?: unknown }> | undefined): unknown {
 	const scope: Scope = { outside: [] }
 	const { type, expression } = formula ?? {}
-	const body = nodeOf(world, expression, scope)
 	const declared = resolvedType(world, type)
+	if (declared?.type === 'list') {
+		const ok = listOk(world, declared, expression, scope)
+		return allOf([...scope.outside, ok])
+	}
+	const body = nodeOf(world, expression, scope)
 	const required = isOptional(world, type) ? [] : [body.given]
 	// 沒有值時沒有超不超出範圍的問題。
 	const within = declared?.type === 'record' ? fieldsFit(world, declared, expression, scope) : declared ? withinDeclared(declared, expression) : TRUE
@@ -88,16 +93,15 @@ function formulaDefined(world: ExpressionWorld, formula: Readonly<{ type?: unkno
 }
 
 /** 有值的一筆放進宣告的 `record`（D498 (3)）：每個必填的欄位有值，給了的欄位在宣告的範圍裡；有 `onlyIf` 的欄位照條件（D509）。 */
-function fieldsFit(world: ExpressionWorld, type: Extract<StoredValueType, { type: 'record' }>, expression: unknown, scope: Scope): unknown {
+function fieldsFit(world: ExpressionWorld, type: Readonly<{ fields: readonly StoredField[] }>, expression: unknown, scope: Scope): unknown {
 	return allOf(recordChoices(expression).map(({ conditions, value }) => {
 		// 這一支沒有值：沒有欄位要看（能不能沒有值由放它的地方看）。
 		if (isRecord(value) && value.absent === true) return TRUE
 		const fits = allOf(type.fields.map((field) => {
-			if (field.type.type === 'ref') return TRUE
 			const inside = readField(value, field.id)
 			const { given } = nodeOf(world, inside, scope)
-			// 裡面的清單（D508）整份照放，型別相同就在範圍裡。
-			const fit = field.type.type === 'list' ? TRUE : field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(field.type, inside)
+			// 裡面的清單（D508）整份照放，型別相同就在範圍裡；清單公式的 ref 直接取自來源，指到的一定存在。
+			const fit = field.type.type === 'list' || field.type.type === 'ref' ? TRUE : field.type.type === 'record' ? fieldsFit(world, field.type, inside, scope) : withinDeclared(field.type, inside)
 			const condition = onlyIfOf(field.type, type.fields)
 			const read = condition && readField(value, condition.field.id)
 			const applies = condition ? allOf([nodeOf(world, read, scope).given, isAmong(read, condition.values.map(item => item.id))]) : TRUE
@@ -126,11 +130,10 @@ function alwaysHolds(world: ExpressionWorld, condition: unknown): boolean {
 	return compiled.result.valid && proveClaim(compiled.result.data, { kind: 'always', predicate: CONDITION_NAME }).status === 'proved'
 }
 
-function resolvedType(world: ExpressionWorld, type: unknown): StoredValueType | undefined {
+function resolvedType(world: ExpressionWorld, type: unknown): StoredNounType | undefined {
 	if (!isRecord(type)) return undefined
-	if (typeof type.noun !== 'string') return type.type === 'record' ? world.resolveType(type) as StoredValueType | undefined : type as unknown as StoredValueType
-	const noun = world.noun(type.noun)?.type
-	return noun?.type === 'list' ? undefined : noun
+	if (typeof type.noun === 'string') return world.noun(type.noun)?.type
+	return type.type === 'record' || type.type === 'list' ? world.resolveType(type) : type as unknown as StoredNounType
 }
 
 function isOptional(world: ExpressionWorld, type: unknown): boolean {
@@ -194,7 +197,7 @@ function nodeOf(world: ExpressionWorld, written: unknown, scope: Scope): Defined
 	}
 	if (typeof value.field === 'string') {
 		const list = itemRead(value, scope.items)?.list
-		return list === undefined ? ALWAYS : pathOf(world, value, itemStart(list, id => world.noun(id)?.type))
+		return list === undefined ? ALWAYS : pathOf(world, value, itemStart(list, worldTypes(world)))
 	}
 	const args = Array.isArray(value.args) ? value.args as readonly unknown[] : []
 	const all = (items: readonly unknown[]): Definedness => ({ ok: allOf(items.map(item => operand(world, item, scope))), given: TRUE })
@@ -237,13 +240,66 @@ function nodeOf(world: ExpressionWorld, written: unknown, scope: Scope): Defined
  * 「排在最前面」寫成沒有別的符合的筆排在它前面，所以要拿同一份清單的兩筆來比，每一筆都用自己的代號。並列的幾筆排序的值都相同，不必再問一次是不是在最前面。
  */
 function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, outer: Scope): Definedness {
-	const { where, of } = value
+	const { of } = value
+	const parts = arranged(world, value, outer)
+	if (!parts) return ALWAYS
+	const { names: [item, other], scopeOf, both, at, every, some, matches, ofMatching, before, tied, inPlace, fields, arrangedOk } = parts
+	const beaten = some(other, allOf([matches(other), before(other, item)]))
+	const ofFirst = (holds: unknown) => holds === TRUE ? TRUE : ofMatching(item, anyOf([beaten, holds]))
+	const result = (name: string) => of === undefined ? undefined : at(of, name)
+	const own = of === undefined ? ALWAYS : nodeOf(world, result(item), scopeOf(item))
+	const same = of === undefined
+		? allOf(fields.map(field => sameResult(world, { field: field.id, of: item }, { field: field.id, of: other }, both)))
+		: sameResult(world, result(item), result(other), both)
+	const ok = allOf([arrangedOk, every(item, ofFirst(own.ok)), inPlace ? TRUE : every(item, ofFirst(tied(same)))])
+	return { ok, given: some(item, allOf([matches(item), ...(own.given === TRUE ? [] : [notOf(beaten), own.given])])) }
+}
+
+/**
+ * 清單公式求得出值（11 §2「清單公式」）：每一筆的 `where`、符合的排序用的值都求得出，`limit` 是有值的非負整數，留下的每一筆 `of` 求得出、放得進宣告的欄位；`limit` 切在並列的中間時（D512）並列的結果都相同，
+ * 宣告 `ordered` 時留下的並列也是；留下的不超過 `maxItems`、識別值不重複。
+ *
+ * 「留下」寫成符合的裡面排在它前面的不到 `limit` 筆；並列的幾筆一起算，切在中間時 `of` 本來就全部都要求。
+ */
+function listOk(world: ExpressionWorld, type: StoredListType, value: unknown, outer: Scope): unknown {
+	// 寫法不對的由 validate 另外報。
+	const parts = isRecord(value) && value.op === 'collect' && value.first === undefined ? arranged(world, value, outer) : undefined
+	if (!isRecord(value) || !parts) return TRUE
+	const { names: [item, other, third], list, scopeOf, both, at, every, matches, ofMatching, before, tied, inPlace, fields, arrangedOk } = parts
+	const { limit } = value
+	const integer = (count: number | string) => ({ literal: { type: 'integer', value: String(count) } })
+	const count = (name: string, where: unknown) => ({ op: 'count', list, as: name, ...(where === TRUE ? {} : { where }) })
+	const compared = (op: string, left: unknown, right: unknown) => ({ op, args: [left, right] })
+	const kept = (name: string, by: string) => limit === undefined ? TRUE : compared('lt', count(by, allOf([matches(by), before(by, name)])), limit)
+	const ofKept = (holds: unknown) => holds === TRUE ? TRUE : every(item, ofMatching(item, anyOf([notOf(kept(item, other)), holds])))
+	const written = value.of ?? { record: Object.fromEntries(fields.map(field => [field.id, { field: field.id, ...(value.as === undefined ? {} : { of: value.as }) }])) }
+	const [mine, others] = [at(written, item), at(written, other)]
+	const own = nodeOf(world, mine, scopeOf(item))
+	const same = tied(sameResult(world, mine, others, both))
+	const cut = compared('lte', count(other, allOf([matches(other), notOf(before(item, other))])), limit)
+	const { maxItems, identity } = type
+	const key = identity === undefined ? undefined : chosenField(written, identity)
+	const unique = key === undefined || (isRecord(key) && parts.identity !== undefined && key.field === parts.identity && !Array.isArray(key.follow))
+	return allOf([
+		arrangedOk,
+		...(limit === undefined ? [] : [operand(world, limit, outer), isRecord(limit) && isRecord(limit.literal) ? TRUE : compared('gte', limit, integer(0))]),
+		ofKept(allOf([own.ok, own.given, fieldsFit(world, type, mine, scopeOf(item))])),
+		inPlace ? TRUE : type.ordered ? ofKept(same) : limit === undefined ? TRUE : ofKept(anyOf([cut, same])),
+		maxItems === undefined || (parts.maxItems !== undefined && parts.maxItems <= maxItems) ? TRUE : anyOf([compared('lte', count(item, matches(item)), integer(maxItems)), ...(limit === undefined ? [] : [compared('lte', limit, integer(maxItems))])]),
+		unique ? TRUE : ofKept(compared('lte', count(other, allOf([matches(other), kept(other, third), { op: 'eq', args: [at(key, other), at(key, item)] }])), integer(1))),
+	])
+}
+
+/** `collect` 讀的清單和排法寫成的條件：兩筆（或三筆）拿來比時，每一筆都用自己的代號。寫法不對時是 undefined。 */
+function arranged(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, outer: Scope) {
+	const { where } = value
 	const source = listSourceOf(value.list, outer.items)
-	if (source === undefined) return ALWAYS
+	if (source === undefined) return undefined
 	// 下面會多包幾層，一筆裡面的清單要說是哪一筆的。
 	const list = isItemListForm(value.list) && value.list.of === undefined && outer.items?.as !== undefined ? { ...value.list, of: outer.items.as } : value.list
 	const keys = (Array.isArray(value.orderBy) ? value.orderBy as readonly unknown[] : []).filter(isRecord)
-	const [item, other] = freshNames(value, outer.items)
+	const names = freshNames(value, outer.items)
+	const [item, other] = names
 	const scopeOf = (name: string): Scope => ({ items: reached(source, name, outer.items), outside: outer.outside })
 	/** 兩筆都讀得到的地方：裡面又有取第一筆時，取的代號要和兩個都不同。 */
 	const both: Scope = { items: reached(source, other, reached(source, item, outer.items)), outside: outer.outside }
@@ -252,32 +308,40 @@ function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>
 	const some = (name: string, holds: unknown) => ({ op: 'exists', list, as: name, holds })
 	const matches = (name: string) => where === undefined ? TRUE : at(where, name)
 	const ofMatching = (name: string, holds: unknown) => holds === TRUE ? TRUE : anyOf([notOf(matches(name)), holds])
-	const equal = (index: number) => ({ op: 'eq', args: [at(keys[index]!.by, item), at(keys[index]!.by, other)] })
+	const equal = (index: number, left = item, right = other) => ({ op: 'eq', args: [at(keys[index]!.by, left), at(keys[index]!.by, right)] })
 	/** 清單有宣告順序時，每一層都平手就照原本的順序（D511），只會有一筆排在最前面。沒有寫 `orderBy` 的一定有宣告（不然是型別錯誤）。 */
-	const start = itemStart(source, id => world.noun(id)?.type)
+	const start = itemStart(source, worldTypes(world))
 	const type = 'list' in start ? world.noun(start.list)?.type : 'items' in start ? start.items : undefined
 	const inPlace = keys.length === 0 || (type?.type === 'list' && type.ordered === true)
-	/** `other` 排在 `item` 前面。 */
-	const layers = [
-		...keys.map(key => ({ op: key.direction === 'desc' ? 'gt' : 'lt', args: [at(key.by, other), at(key.by, item)] })),
-		...(inPlace ? [{ op: 'lt', args: [{ position: other }, { position: item }] }] : []),
-	]
-	const before = anyOf(layers.map((ahead, index) => allOf([...keys.slice(0, index).map((_, earlier) => equal(earlier)), ahead])))
-	const beaten = some(other, allOf([matches(other), before]))
-	const ofFirst = (holds: unknown) => holds === TRUE ? TRUE : ofMatching(item, anyOf([beaten, holds]))
-	const result = (name: string) => of === undefined ? undefined : at(of, name)
-	const own = of === undefined ? ALWAYS : nodeOf(world, result(item), scopeOf(item))
-	const same = of === undefined
-		? allOf((valuePath(start, [''], id => world.noun(id)?.type)[0]?.fields ?? []).map(field => sameResult(world, { field: field.id, of: item }, { field: field.id, of: other }, both)))
-		: sameResult(world, result(item), result(other), both)
-	const ok = allOf([
-		typeof list === 'string' ? TRUE : operand(world, list, outer),
-		every(item, where === undefined ? TRUE : predicateOk(world, matches(item), scopeOf(item))),
-		every(item, ofMatching(item, allOf(keys.map(key => operand(world, at(key.by, item), scopeOf(item)))))),
-		every(item, ofFirst(own.ok)),
-		inPlace ? TRUE : every(item, ofFirst(every(other, ofMatching(other, same === TRUE ? TRUE : anyOf([...keys.map((_, index) => notOf(equal(index))), same]))))),
-	])
-	return { ok, given: some(item, allOf([matches(item), ...(own.given === TRUE ? [] : [notOf(beaten), own.given])])) }
+	/** `left` 排在 `right` 前面。 */
+	const before = (left: string, right: string) => anyOf([
+		...keys.map(key => ({ op: key.direction === 'desc' ? 'gt' : 'lt', args: [at(key.by, left), at(key.by, right)] })),
+		...(inPlace ? [{ op: 'lt', args: [{ position: left }, { position: right }] }] : []),
+	].map((ahead, index) => allOf([...keys.slice(0, index).map((_, earlier) => equal(earlier, right, left)), ahead])))
+	return {
+		names,
+		list,
+		fields: valuePath(start, [''], id => world.noun(id)?.type)[0]?.fields ?? [],
+		maxItems: type?.type === 'list' ? type.maxItems : undefined,
+		identity: type?.type === 'list' ? type.identity : undefined,
+		inPlace,
+		scopeOf,
+		both,
+		at,
+		every,
+		some,
+		matches,
+		ofMatching,
+		before,
+		/** 和 `item` 並列的每一筆 `other` 都符合 `same`。 */
+		tied: (same: unknown) => every(other, ofMatching(other, same === TRUE ? TRUE : anyOf([...keys.map((_, index) => notOf(equal(index))), same]))),
+		/** 清單、每一筆的 `where` 和符合的排序用的值都求得出。 */
+		arrangedOk: allOf([
+			typeof list === 'string' ? TRUE : operand(world, list, outer),
+			every(item, where === undefined ? TRUE : predicateOk(world, matches(item), scopeOf(item))),
+			every(item, ofMatching(item, allOf(keys.map(key => operand(world, at(key.by, item), scopeOf(item)))))),
+		]),
+	}
 }
 
 /** 兩個求得出的結果相同：都沒有值，或都有值而且相等（集合互為子集合，直接組的 `record` 逐欄看）。 */
@@ -302,7 +366,7 @@ function isSet(world: ExpressionWorld, value: unknown, items: ReachedItem | unde
 	const follow = Array.isArray(value.follow) ? value.follow as readonly unknown[] : undefined
 	if (typeof value.field === 'string') {
 		const list = itemRead(value, items)?.list
-		return list !== undefined && inside(itemStart(list, noun), [value.field, ...follow ?? []])
+		return list !== undefined && inside(itemStart(list, worldTypes(world)), [value.field, ...follow ?? []])
 	}
 	if (typeof value.noun === 'string' || typeof value.formula === 'string') {
 		const type = typeof value.noun === 'string' ? noun(value.noun) : resolvedType(world, world.definition(value.formula as string)?.element.formula?.type)
@@ -344,14 +408,14 @@ function renamed(value: unknown, from: unknown, to: string): unknown {
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, renamed(item, from, to)]))
 }
 
-/** 兩個沒有人用過的代號。 */
-function freshNames(value: unknown, items: ReachedItem | undefined): readonly [string, string] {
+/** 三個沒有人用過的代號。 */
+function freshNames(value: unknown, items: ReachedItem | undefined): readonly [string, string, string] {
 	const used = new Set<string>()
 	for (let item = items; item; item = item.outer) if (item.as !== undefined) used.add(item.as)
 	const text = JSON.stringify(value)
 	const free: string[] = []
-	for (let index = 0; free.length < 2; index += 1) if (!used.has(`first${index}`) && !text.includes(`"first${index}"`)) free.push(`first${index}`)
-	return free as unknown as readonly [string, string]
+	for (let index = 0; free.length < 3; index += 1) if (!used.has(`first${index}`) && !text.includes(`"first${index}"`)) free.push(`first${index}`)
+	return free as unknown as readonly [string, string, string]
 }
 
 /** 條件成立時是 `then`，不成立時是 `otherwise`；沒走到的那一邊不求。 */

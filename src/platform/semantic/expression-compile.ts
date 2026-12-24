@@ -5,9 +5,9 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { effectReferences, formulaTypeReferences, PROPERTY_INVALID, ruleEffects, type RuleEffect, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
-import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
+import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, itemRead, itemStart, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, toBedrockValue, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type StoredValueType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -273,7 +273,7 @@ export function referencedField(world: ExpressionWorld, reference: Pick<Expressi
 		if (type && type.type !== 'record') return 'notRef'
 		return last(valuePath({ type }, steps, nounType))
 	}
-	return list === undefined ? undefined : last(valuePath(itemStart(list, nounType), steps, nounType))
+	return list === undefined ? undefined : last(valuePath(itemStart(list, worldTypes(world)), steps, nounType))
 }
 
 /** 路徑的最後一步；前一步有欄位、卻走不下去時是 `notRef`。 */
@@ -381,7 +381,7 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		if (definition.element.formula) {
 			const type = formulaValueType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
-				type: type ? toBedrockValue(type, 'id', world.universe, { names: lifecycleCompiledName }) : { type: 'boolean' },
+				type: type ? toBedrockType(type, 'id', world.universe, { names: lifecycleCompiledName }) : { type: 'boolean' },
 				expression: walkNode(definition.element.formula.expression, '', context) as ExpressionFormula['expression'],
 			}
 		}
@@ -426,7 +426,7 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 	let pointer: string
 	if (rest[0] === 'type' && definition.element.formula) {
 		const type = definition.element.formula.type
-		pointer = isRecord(type) && Object.hasOwn(type, 'noun') ? `${base}/type` : storedTypePath(type as StoredValueType, `${base}/type`, rest.slice(1))
+		pointer = isRecord(type) && Object.hasOwn(type, 'noun') ? `${base}/type` : storedTypePath(type as StoredNounType, `${base}/type`, rest.slice(1))
 	}
 	// `{ record }` 的欄位在 bedrock 的位置裡是 ID 衍生的名稱，換回 ID。
 	else pointer = storedPointer(base, rest)
@@ -626,9 +626,10 @@ function inlineSetOfFindings(setOfTarget: SetOfTargetLookup, definition: WorldDe
 	return findings
 }
 
-/** 訊息裡一筆裡面的清單的寫法：`名詞.欄位`（`key`，D508）；外面的 list 名詞寫 ID，和直接讀它時相同。 */
+/** 訊息裡清單的寫法：一筆裡面的是 `名詞.欄位`（`key`，D508），清單公式是它的 `key`；list 名詞寫 ID，和直接讀它時相同。 */
 export function listSourceText(world: ExpressionWorld, source: StoredListSource): string {
 	if (typeof source === 'string') return source
+	if ('formula' in source) return world.keyOf(source.formula) ?? source.formula
 	return ['item' in source ? typeof source.item === 'string' ? world.keyOf(source.item) ?? source.item : listSourceText(world, source.item) : world.keyOf(source.noun) ?? source.noun, ...source.follow.map(step => world.fieldOf(step)?.key ?? step)].join('.')
 }
 
@@ -639,7 +640,7 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
-			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'an expression reads its items with sum, count, forall, exists, unionOver or intersectOver, a record field can take it whole, and an effect or a followUp changes it with map'} (11 §2, 21 §2).`
+			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : reference.kind === 'typeNoun' ? `${reference.target} is a list noun, so this formula gives a list, which always has a value (it can be empty): leave out optional (11 §2).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; an expression reads its items with sum, count, forall, exists, unionOver, intersectOver or collect, a record field can take it whole, and an effect or a followUp changes it with map (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
 	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs and into records, but ${reference.via && reference.via.length > 0 ? `the field before ${reference.target}` : `the ${reference.base?.kind ?? 'noun'} before ${reference.target}`} is neither (11 §2, D467, D498).` }
@@ -1153,13 +1154,13 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	const fieldText = (value: Readonly<Record<string, unknown>>, items: ReachedItem | undefined): string => {
 		const list = itemRead(value, items)?.list
 		const steps = [value.field, ...(Array.isArray(value.follow) ? value.follow : [])]
-		const path = pathText('', list === undefined ? [] : valuePath(itemStart(list, nounType), steps, nounType), steps)
+		const path = pathText('', list === undefined ? [] : valuePath(itemStart(list, worldTypes(world)), steps, nounType), steps)
 		return typeof value.of === 'string' ? `${value.of}${path}` : path.slice(1)
 	}
-	/** 逐筆讀的清單：list 名詞，或 `名詞.欄位`（D508），前面是這一筆的代號。 */
+	/** 逐筆讀的清單：list 名詞、清單公式，或 `名詞.欄位`（D508），前面是這一筆的代號。 */
 	const sourceName = (operator: Readonly<Record<string, unknown>>, items: ReachedItem | undefined): string => {
 		const { list, as } = operator
-		const text = typeof list === 'string' ? name(list) : !isRecord(list) ? '?' : typeof list.field === 'string' ? fieldText(list, items) : typeof list.noun === 'string' && Array.isArray(list.follow) ? pathText(name(list.noun), valuePath({ type: nounType(list.noun) }, list.follow, nounType), list.follow) : '?'
+		const text = typeof list === 'string' ? name(list) : !isRecord(list) ? '?' : isFormulaListForm(list) ? node(list) : typeof list.field === 'string' ? fieldText(list, items) : typeof list.noun === 'string' && Array.isArray(list.follow) ? pathText(name(list.noun), valuePath({ type: nounType(list.noun) }, list.follow, nounType), list.follow) : '?'
 		return typeof as === 'string' ? `${as} in ${text}` : text
 	}
 	const literal = (value: Record<string, unknown>): string => {
@@ -1217,11 +1218,12 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 			case 'intersectOver': {
 				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, enterItem(value, items))} over ${sourceName(value, items)}`
 			}
-			// 取第一筆（D498 (2)）：沒有寫 `of` 是整筆，沒有寫 `orderBy` 是清單原本的順序。
+			// 取第一筆（D498 (2)）：沒有寫 `of` 是整筆，沒有寫 `orderBy` 是清單原本的順序。沒有 `first` 的是清單公式：留下的每一筆，有 `limit` 時只留前幾筆。
 			case 'collect': {
 				const item = enterItem(value, items)
 				const keys = Array.isArray(value.orderBy) ? value.orderBy.map((key: unknown) => isRecord(key) ? `${node(key.by, item)} ${key.direction === 'desc' ? 'descending' : 'ascending'}` : '?') : []
-				return `${value.of === undefined ? '' : `${node(value.of, item)} of `}the first ${typeof value.as === 'string' ? '' : 'of '}${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, item)}` : ''}${keys.length === 0 ? '' : ` ordered by ${keys.join(', then ')}`}`
+				const taken = value.first === true ? `the first ${typeof value.as === 'string' ? '' : 'of '}` : value.limit === undefined ? `each ${typeof value.as === 'string' ? '' : 'of '}` : `the first ${isRecord(value.limit) && value.limit.op !== undefined ? `(${node(value.limit, items)})` : node(value.limit, items)} of `
+				return `${value.of === undefined ? '' : `${node(value.of, item)} of `}${taken}${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, item)}` : ''}${keys.length === 0 ? '' : ` ordered by ${keys.join(', then ')}`}`
 			}
 			default:
 				return '?'

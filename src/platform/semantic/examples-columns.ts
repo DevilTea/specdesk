@@ -6,7 +6,7 @@ import { formulaValueType } from './expression-compile'
 import { worldOutputs, type ExpressionWorld, type WorldOutput } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
-import { fieldValueType, mapTypedValue, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
+import { fieldValueType, mapTypedValue, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 例子表的欄怎麼對到其他資源（W-03f；11 §2「例子表」，`examples.ts`）：欄的顯示名稱、型別，以及值在存放的寫法（存 ID）和 key 檢視的寫法（傳輸值、
@@ -96,7 +96,7 @@ export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource
 		default: {
 			const definition = world.definition(target)
 			if (!definition || definition.kind !== kind) return { ...base, display: target, resolved: false }
-			const type: StoredValueType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaValueType(world, definition.element.formula!)
+			const type: StoredNounType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaValueType(world, definition.element.formula!)
 			return { ...base, display: definition.element.key, resolved: true, ...(type ? { type } : {}) }
 		}
 	}

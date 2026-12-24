@@ -26,6 +26,7 @@ import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences } from './operation'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
+import { rankTieFindings } from './rank-ties'
 import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
@@ -470,7 +471,7 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 	}
 	if (!diagnosticsFree(resource)) return found
 	if (Object.hasOwn(resource.data, 'expression'))
-		found.push(...placed(resource, await ruleSamplingFindings(world, resource.id, context.claims)))
+		found.push(...placed(resource, await ruleSamplingFindings(world, resource.id, context.claims)), ...placed(resource, rankTieFindings(world, resource.id)))
 	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
 	found.push(...placed(resource, await effectValueFindings(world, resource.id, lifecycles, context.claims)))
 	found.push(...placed(resource, await invariantProofFindings(world, resource.id, lifecycles, context.claims)))
@@ -843,7 +844,7 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 			const fixes = [
 				...(own === wants ? ['They read the same, but fields and enum values written in two places have different IDs, so they are different types (D485, D504).'] : []),
 				...(required ? [`A ${resolved.kind === 'output' ? 'decision table output' : 'Predicate'} always has a value: remove optional from this noun's type.`] : []),
-				...(required && sameDefinedType(required, resolved.type) ? [] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
+				...(required && resolved.type.type !== 'list' && sameDefinedType(required, resolved.type) ? [] : resolved.type.type === 'list' ? ['A noun cannot be computed by a formula that gives a list yet: remove definedBy, and read the list with { formula } where it is needed.'] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
 			]
 			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values, optional and onlyIf (D485, D498, D509). ${fixes.join(' ')}`, ...at })
 			break

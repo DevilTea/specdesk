@@ -28,7 +28,7 @@ import { ExpressionWorld, worldFromSource, worldOutputs } from './expression-wor
 import { lifecycleDomainResolver } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { readSemanticNode, type SemanticSource } from './nodes'
-import { compiledNamesToIds, decisionScalar, isDecisionScalar, requiredType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
+import { compiledNamesToIds, decisionScalar, isDecisionScalar, requiredType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { decidingOperations, OPERATION_COLUMN_DISPLAY, operationColumnOf, rowOperations } from './operation-table'
 
 /**
@@ -351,9 +351,9 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 		else add('error', 'decision_table.source_missing', at, `The column reads the ${kind} ${target}, which does not exist in this change set (D110).`, target)
 		return undefined
 	}
-	const type: StoredValueType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaValueType(world, definition.element.formula!)
+	const type: StoredNounType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaValueType(world, definition.element.formula!)
 	if (!type) {
-		add('error', 'decision_table.source_kind', at, `The formula ${target} has no scalar type that resolves (its type noun is missing, has no type or is a list), so the column has no type (11 §8).`, target)
+		add('error', 'decision_table.source_kind', at, `The formula ${target} has no scalar type that resolves (its type noun is missing or has no type), so the column has no type (11 §8).`, target)
 		return undefined
 	}
 	if (!isDecisionScalar(type)) {
@@ -388,7 +388,7 @@ function resolveOutputType(output: StoredOutput, world: ExpressionWorld, path: s
 
 /** 決策表收不進的型別（11 §8；集合照 D466 先用 `contains`、`subset` 變成 boolean）。 */
 function notDecisionScalar(subject: string, type: StoredNounType): string {
-	const hint = type.type === 'record' ? ' Read one of its fields in a formula or predicate ({ noun, follow } or { formula, follow }) and read that formula or predicate (11 §2, D498).' : type.type === 'set' ? ' Turn the set into a boolean first with a predicate (contains, subset, isEmpty) and read that predicate (11 §2, D466).' : ' Compare it in a predicate and read that predicate.'
+	const hint = type.type === 'list' ? ' Turn the list into one value first (count, sum, forall, exists or collect with first: true) in a formula or predicate and read that (11 §2).' : type.type === 'record' ? ' Read one of its fields in a formula or predicate ({ noun, follow } or { formula, follow }) and read that formula or predicate (11 §2, D498).' : type.type === 'set' ? ' Turn the set into a boolean first with a predicate (contains, subset, isEmpty) and read that predicate (11 §2, D466).' : ' Compare it in a predicate and read that predicate.'
 	return `${subject}, whose type is ${type.type}; a decision table column or output is boolean, integer, decimal, money or enum (11 §8).${hint}`
 }
 
