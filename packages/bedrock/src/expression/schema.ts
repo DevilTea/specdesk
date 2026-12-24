@@ -10,7 +10,7 @@ import type { ExpressionDiagnostic, ExpressionFieldType, ExpressionLimits, Expre
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
 import { patternOf } from './pattern'
-import { mayLack, onlyIfOf } from './records'
+import { isOpenSet, mayLack, onlyIfOf } from './records'
 import { diagnostic, IDENTITY_TYPES, readLimits, readShape } from './shape'
 import { latticeOf } from './time'
 
@@ -243,6 +243,11 @@ export function expressionValueSchema(type: unknown, options: { limits?: Partial
 			return objectSchema(field.fields, path)
 		if (field.type === 'list')
 			return listSchema(field, path)
+		if (isOpenSet(field)) {
+			// `maxItems` 只寫作者宣告的；從範圍或對方清單推出來的不寫。
+			const { of, maxItems } = field
+			return { type: 'array', items: of.type === 'ref' ? fieldSchema(of, [...path, 'of']) : scalarSchema(of as ExpressionScalarType, limits.maxDigits), uniqueItems: true, ...(maxItems === undefined ? {} : { maxItems }) }
+		}
 		if (field.type !== 'ref')
 			return scalarSchema(field, limits.maxDigits)
 		// ref（D467 (2)）：值是對方識別欄位的值，對方識別欄位的型別由呼叫端給（`refs`，key 是 list 的名稱）。

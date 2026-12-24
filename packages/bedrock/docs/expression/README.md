@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 14）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 15）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -29,7 +29,7 @@ const checked = defineExpression({
 })
 ```
 
-- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength` 和整段要符合的 `pattern`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
+- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength` 和整段要符合的 `pattern`）、`set`（`values` 的子集合，或用 `of` 寫的文字、整數、某份清單的識別值），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
 - **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
 - **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆；`{ position }` 是那一筆在宣告了 `ordered` 的清單裡是第幾筆。`collect` 也是逐筆的運算：挑出 `where` 成立的筆，照 `orderBy` 排好，取第一筆（`first: true`）的 `of`；見 [wire-format.md](wire-format.md#取第一筆)。沒有 `first` 的 `collect` 給出一份清單，只能是型別為 list 的公式（清單公式）的整個運算式，可以用 `limit` 只留前幾筆；`concat` 把幾個這種 `collect` 依序接起來。其他運算用 `{ formula }` 逐筆讀它，見 [wire-format.md](wire-format.md#給出一份清單)。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
@@ -138,7 +138,7 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
 
-「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合，`optional` 的名詞和欄位另外包括沒有值，有 `onlyIf` 的欄位照看的欄位決定有沒有值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
+「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合（`of` 寫的集合是 0 到 `maxItems` 個不同的值），`optional` 的名詞和欄位另外包括沒有值，有 `onlyIf` 的欄位照看的欄位決定有沒有值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
 求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：這些主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
 
@@ -173,6 +173,20 @@ const moreQuantityNeverLowersSubtotal = {
 
    `concat`：每一份各自照上面的寫法翻，再把每一份的每一筆接成一份；讀它的運算大小照各份筆數的和算。識別值要兩筆兩筆比不同，只有同一份裡直接取自來源識別欄位的那幾對不用比。`position` 是前面每一份留下來的筆數，加上在自己那一份裡的名次。規模（「移除這一批取代的，再加上這一批裡有寫鍵的」，兩份清單各 n 筆，text 的識別欄位；括號裡是 `maxCases` 4,096、`maxWork` 8,000,000）：求得出值，也就是識別值不重複，4 筆（5 筆）；用 `count` 說每個識別值只有一筆，3 筆（3 筆）；寫了鍵的每一筆都在結果裡，6 筆（10 筆）。
 
+   裝文字、整數和識別值的集合：每一個值是清單的一筆，照上面清單的寫法翻，所以 `contains` 是 `exists`，`subset` 是 `forall` 裡面有 `exists`。寫出來的 `union`、`intersect`、`difference` 和 `if` 直接換成元素要符合的條件，一個套一個時大小照加的，不會相乘；同一個運算式自己寫兩次還是兩份。規模（每個集合 n 個值；依序是文字、整數、識別值，最後一欄是 `maxCases` 4,096、`maxWork` 8,000,000）：
+
+   | 主張 | 預設的上限 | 放大的上限 |
+   |---|---|---|
+   | `a ⊆ a ∪ b`、`a ∩ b ⊆ a` | 35、35、35 | 35、35、35 |
+   | `w` 在 `a ∪ b` 裡，就在 `a` 或 `b` 裡 | 3、3、3 | 4、4、4 |
+   | `count(a ∪ b) ≤ count(a) + count(b)`、`count(a − b) ≤ count(a)` | 17、20、17 | 23、28、23 |
+   | `a ⊆ b`、`b ⊆ c` 推出 `a ⊆ c` | 3、2、3 | 3、2、3 |
+   | n 筆、每筆最多 2 個值：每一筆的集合都在 `unionOver` 裡 | 22、24、22 | 30、30、30 |
+   | 性質：`a` 換成 `a ∪ b` 之後 `b ⊆ a` | 8、9、8 | 11、12、11 |
+   | 性質：`a` 換成 `a − b` 之後和 `b` 沒有交集 | 9、9、9 | 12、13、12 |
+
+   都在 0.8 秒（放大的上限 1.7 秒）以內。求值時兩個集合的運算工作量和兩邊個數的乘積成正比，`subset` 大約各 550 個值以內算得完，再多是 `EVALUATION_LIMIT`。
+
    逐筆的運算放在另一個裡面時，裡面那一個對外面的每一筆各展開一次，所以大小相乘。規模（預設的上限，每份清單都 n 筆）：「每個檔案都有一位已核准的 owner」推出「每個檔案都有 owner」（三份清單，三層）到 8 筆（約 0.2 秒）；每一筆裡面的清單，兩層 `forall` 推出較寬的兩層 `forall` 到 4 筆。
 
    文字的樣式、`foldCase` 和先後（D497）：對字面值直接算；對「和字面值都不同」的文字，符不符合一個樣式、`foldCase` 的結果和先後的名次是未知數，只保證同一段文字、同一個樣式的結果相同，加上 `foldCase` 換過再換不變、先後是全序。**兩個不同的樣式之間的關係不推**：`[a-m]+` 符合時 `[a-z]+` 一定符合，證不出來，只到抽樣。反例要換回實際的文字，湊不出來時是 `unconfirmed`。規模（`maxCases` 4,096、`maxWork` 8,000,000，識別欄位是有 `pattern` 的 text）：「有一筆的 `key` 等於 x，x 就符合同一個樣式」到 3 筆（約 0.1 秒），4 筆用完預算；兩邊都 `foldCase` 再比「有一筆和 x 相同」只到 1 筆，2 筆以上只到抽樣。用到的名詞合起來超過 100 段文字（list 的每一筆、每個 text 欄位各算一段）時不寫出證明，直接是 `budget`。
@@ -187,7 +201,7 @@ const moreQuantityNeverLowersSubtotal = {
 |---|---|---|
 | `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱。沒有 `method` |
 | `nonlinear` | `PROOF_UNSUPPORTED` | 主張依賴兩個都隨輸入改變的值相乘，或除以隨輸入改變的值，而且區間分析證不出來 |
-| `unbounded-list` | `PROOF_UNSUPPORTED` | 主張依賴的 `sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`、`collect` 用到沒有 `maxItems` 的 list，或沿 ref 讀到這樣的 list |
+| `unbounded-list` | `PROOF_UNSUPPORTED` | 主張依賴的 `sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`、`collect` 用到沒有 `maxItems` 的 list，或沿 ref 讀到這樣的 list；`of` 寫的集合沒有上限時也是 |
 | `unsupported` | `PROOF_UNSUPPORTED` | 性質的第二次求值沿 ref 讀，而 `followUp` 改到它讀到的 list 或 ref 欄位（第二組輸入的參照完整性不在證明裡）。抽樣照常檢查 |
 | `budget` | `PROOF_LIMIT` | 用完上限（見下） |
 | `unconfirmed` | `PROOF_LIMIT` | 找到的反例用 `evaluateExpression` 重算時沒有成立，例如反例的 list 比求值的 `maxListItems` 長，或性質的 `followUp` 改了識別欄位或 ref、第二組輸入違反參照完整性而被捨棄。證明沒有通過上面的核對時也是，訊息會寫明是證明層的錯 |
@@ -287,6 +301,7 @@ handle 不合法時是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALID
 - `noun` 是數值名詞：它的值變大。
 - `noun` 是 list、有 `field`：其中一筆的這個數值欄位變大。
 - `noun` 是 list、沒有 `field`：多一筆明細。
+- `noun` 是 `of` 寫的集合：多一個值（例如 `count` 這個集合）。`values` 寫的集合不列。
 
 `direction` 是 `nondecreasing`（結果不會變小）或 `nonincreasing`（結果不會變大）。意思是：任兩組合法輸入只差在這個輸入，公式在兩組上都求得出值時，結果照這個方向排。例如各項不是負數的 `sum`，多一筆明細、或任何一筆的金額變大，結果都不會變小。
 
@@ -338,9 +353,20 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 這些名稱都不會出現在對外的結果裡。
 
+## 裝文字、整數和識別值的集合的做法
+
+型別檢查看的是作者寫的集合；在展開 record 之前，`src/expression/open-sets.ts` 先把它們改寫成清單，後面的求值、值域、證明、抽樣和分支都用清單現成的做法，沒有另外的編碼。沒有用到這種集合的定義不經過這一層。
+
+- 集合是只有一個識別欄位的清單（`#item`），不重複由識別欄位的規則保證；ref 的識別欄位同時是 ref。可以不給的名詞放進只有這一個欄位的 record，list 和 record 的欄位是裡面的清單。
+- `contains`、`subset`、`isEmpty`、`count` 改寫成 `exists`、`forall` 和 list 的 `count`：`union`、`intersect`、`difference`、`if` 變成「這個值在不在裡面」的條件，直接放在用到的地方。`count` 有好幾個來源時，每個來源只算前面的來源沒有的值。寫出來的值由只有一筆的內部清單（`#one`）給。
+- 宣告成集合的公式才真的列出每一個值：變成 `concat` 的清單公式，每個來源一份，去掉前面有的。
+- 改寫時每一個節點記得作者寫的位置，診斷、比較和分支的 `path` 由它換回；輸入、反例、樣本和結果在 `record-map.ts` 換回陣列並排好順序。化簡掉的名詞另外記住，反例和樣本照樣給它們的值，才能直接拿去求值。
+
+已知的限制：分支分析看直接寫在 Predicate 裡的 `{ "record" }` 的集合欄位時，裡面的 `if` 可能是 `unknown`；寫成公式就看得到。
+
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 14。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 15。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 
@@ -348,7 +374,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 - `maxNodes` 10,000：一份定義裡的運算式節點總數。
 - `maxDepth` 64：一個運算式，或 record 和 list 型別的巢狀深度（不含引用，引用照順序處理）。
-- 用到 record 的定義在內部展開成純量的定義再算（見下面「record 的做法」），展開之後的節點數和深度各是上面兩個上限的 8 倍。
+- 用到 record 或 `of` 寫的集合的定義在內部展開成純量的定義再算（見下面「record 的做法」），展開之後的節點數和深度各是上面兩個上限的 8 倍。
 - `maxWork` 1,000,000：一次求值的 work。每個節點算 1；每個數值運算的結果另外依位數扣，每 32 位數字算 1。求一個性質時，來源輸入和第二組輸入各算一次求值，各有這麼多。
 - `maxListItems` 10,000：一個 list 輸入最多幾筆；每一筆裡面的清單，同一個欄位加起來也是這麼多。
 - `maxDigits` 1,000：一個數值最多幾位數字（不算正負號和小數點）。輸入超過時整體失敗（`EVALUATION_LIMIT`）；運算結果超過時那個公式是 `failed`（`EVALUATION_LIMIT`），例如連續相乘造成的大數；定義裡的字面值超過時是 `DEFINITION_LIMIT`。

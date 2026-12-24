@@ -1069,7 +1069,7 @@ function bounded(range: Range, value: Value): boolean {
 		case 'text':
 			return range.values === undefined || range.values.includes(value as string)
 		case 'set':
-			return (value as readonly string[]).every(item => range.values.includes(item))
+			return (value as readonly string[]).every(item => 'values' in range && range.values.includes(item))
 		default:
 			return true
 	}

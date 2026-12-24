@@ -106,6 +106,8 @@ export type ExpressionValueRange = (
 	| { type: 'enum', values: readonly string[] }
 	| { type: 'text', values?: readonly string[] }
 	| { type: 'set', values: readonly string[] }
+	/** 文字、整數、識別值的集合：每一個值的值域。 */
+	| { type: 'set', of: ExpressionValueRange }
 	/** 裡面的清單，或清單公式的結果：不分析有哪幾筆。 */
 	| { type: 'list' }
 	/** 每個欄位各自的值域。 */
@@ -175,7 +177,12 @@ function shown(range: ValueRange, type: ExpressionScalarType): ExpressionValueRa
 		return { type: 'text', ...(range.values ? { values: range.values } : {}) }
 	// 公式一定沒有值時值域是宣告的範圍（ranges.ts），所以這裡不會是 `none`。
 	const { kind, values } = range as Exclude<ValueRange, { kind: 'number' | 'boolean' | 'text' | 'none' }>
-	return { type: kind, values }
+	return kind === 'enum' ? { type: 'enum', values } : { type: 'set', values }
+}
+
+/** 清單公式每一筆的一個欄位的值域。 */
+export function itemRange(compiled: CompiledExpression, formula: string, field: string): ExpressionValueRange {
+	return shown(rangesOf(compiled, 'refined').lists.get(formula)!.cells[field]!.value, cellType(compiled.definition, compiled.definition.formulas![formula]!.type as ExpressionListType, field))
 }
 
 /**

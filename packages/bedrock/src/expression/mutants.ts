@@ -24,9 +24,9 @@ import { entering, fieldScalar, isOrdered, readFrom } from './lists'
 import { patternVariants, samePattern, spend } from './pattern'
 import { claimNouns, completed, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
-import { coreOf, originOf, wholeOf } from './record-map'
+import { closeIssue, coreOf, originOf, wholeOf } from './record-map'
 import { evaluateExpression } from './recorded'
-import { holdsList, isListType, isRecordType, mayLack, notLowered } from './records'
+import { elementType, holdsList, holdsOpenSetType, isListType, isOpenSet, isRecordType, mayLack, notLowered } from './records'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
 import { numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -490,6 +490,11 @@ function normal(definition: CompiledExpression['definition'], type: FieldType, v
 		const items = Array.isArray(value) ? value.map(item => object(type.fields, item)) : [undefined]
 		return items.includes(undefined) ? undefined : JSON.stringify(sorted && !isOrdered(type) ? items.sort() : items)
 	}
+	if (isOpenSet(type)) {
+		// 元素照它的型別換成正規的寫法（`1` 和 `1.0` 是同一個整數）；集合不管順序。
+		const items = Array.isArray(value) ? value.map(item => normal(definition, elementType(definition, type), item, sorted)) : [undefined]
+		return items.includes(undefined) ? undefined : JSON.stringify(items.sort())
+	}
 	const scalar = fieldScalar(definition, type)
 	if (scalar.type === 'boolean' || scalar.type === 'enum' || scalar.type === 'text')
 		return (scalar.type === 'boolean' ? typeof value === 'boolean' : typeof value === 'string') ? JSON.stringify(value) : undefined
@@ -519,7 +524,7 @@ export function compareExpressionValue(handle: ValidatedExpressionDefinition, fo
 	const definition = getCompiled(handle)?.definition
 	const type = definition?.formulas && Object.hasOwn(definition.formulas, formula) ? definition.formulas[formula]!.type as FieldType : undefined
 	return definition && type
-		? holdsList(type)
+		? holdsList(type) || holdsOpenSetType(type)
 			? relation(definition, type, value.type === 'absent' ? null : expectedOf(value), expected)
 			: sameValue(value, expected) ? 'same' : 'different'
 		: 'different'
@@ -805,7 +810,7 @@ function verdictOf(
 		const { goal, bySource } = pending.shift()!
 		const solved = solveGoal(goal, limits)
 		if (solved.status === 'incomplete')
-			return { verdict: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics }
+			return { verdict: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics.map(issue => closeIssue(compiled, issue)) }
 		if (solved.status === 'candidate') {
 			// 編碼用不到的名詞補上預設值；用求值器確認真的分得出來才算。
 			const inputs = completed(core.compiled, claimNouns(core.compiled, target), solved.inputs)

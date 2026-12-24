@@ -20,6 +20,7 @@ import type { ExpressionCollect, ExpressionDefinition, ExpressionFormula, Expres
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { entering, followSteps, listFormulaOf, listType, readFrom } from './lists'
+import { NEXT } from './open-sets'
 import { alwaysAbsent, listName, onlyIfOf, renamed } from './records'
 import { isNumericType } from './time'
 
@@ -45,8 +46,8 @@ export interface DerivedProperty {
 
 /** 改寫時的狀態：`second` 是整段都讀第二組輸入；`list` 是讀得到的每一筆。 */
 interface Mode { readonly second: boolean, readonly list?: Reach<Row> }
-/** 一筆：`name` 是它的 list，`as` 是改寫之後的代號，`map` 是改到它的 `followUp`。 */
-interface Row { readonly name: string, readonly as?: string, readonly map?: ExpressionListMap }
+/** 一筆：`name` 是它的 list，`as` 是改寫之後的代號，`map` 是改到它的 `followUp`；`next` 是整份換成 `followUp` 的清單公式（open-sets.ts），`name` 是那個公式。 */
+interface Row { readonly name: string, readonly as?: string, readonly map?: ExpressionListMap, readonly next?: true }
 
 const ONE: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 const ALWAYS: ExpressionPredicate = { op: 'eq', args: [ONE, ONE] }
@@ -60,6 +61,10 @@ const cache = new WeakMap<CompiledExpression, Map<string, DerivedProperty>>()
 
 function isMap(entry: ExpressionNode | ExpressionListMap): entry is ExpressionListMap {
 	return 'op' in entry && entry.op === 'map'
+}
+/** 集合的新內容是哪一個清單公式（open-sets.ts）。 */
+function nextList(entry: ExpressionNode | ExpressionListMap): string | undefined {
+	return 'formula' in entry && entry.formula.startsWith(NEXT) ? entry.formula : undefined
 }
 
 /** 欄位範圍的一端寫成和欄位同型別的字面值（時間的範圍本來就是 ISO 8601 的字面值）。 */
@@ -107,7 +112,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		const entry = (mode.second || operator.run) && Object.hasOwn(followUp, list) ? followUp[list]! : undefined
 		// 巢狀或取了代號的重新取：`set` 的運算式換進來之後，裡面的代號不會和外面的相同。
 		const as = mode.list || operator.as !== undefined || (entry && isMap(entry) && entry.as !== undefined) ? `row${++rows}` : undefined
-		const row: Row = { name: list, ...(as === undefined ? {} : { as }), ...(entry && isMap(entry) ? { map: entry } : {}) }
+		const next = entry && nextList(entry)
+		const row: Row = { name: next ?? list, ...(as === undefined ? {} : { as }), ...(entry && isMap(entry) ? { map: entry } : {}), ...(next === undefined ? {} : { next: true }) }
 		return { second: mode.second, list: entering(row, operator, mode.list) }
 	}
 	/** 逐筆的運算改寫之後的代號、它讀的是外面哪一筆裡面的清單，和對齊哪一筆的位置；讀哪一組輸入已經寫進欄位裡，不留 `run`。 */
@@ -115,7 +121,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		const { item, outer } = list!
 		const of = within && readFrom(within, outer).as
 		// 清單公式和其他公式一樣，第二次求值時讀它的複本。
-		const copy = (again || run) && listFormulaOf(definition, item.name) ? { list: second('formulas', item.name) } : {}
+		const copy = item.next ? { list: item.name } : (again || run) && listFormulaOf(definition, item.name) ? { list: second('formulas', item.name) } : {}
 		return { ...copy, ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}), ...(at === undefined ? {} : { at: readFrom({ of: at }, outer).as! }), ...(run ? { run: undefined } : {}) }
 	}
 
@@ -269,6 +275,11 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 	for (const noun of [...changed].sort()) {
 		const entry = followUp[noun]! as ExpressionNode | ExpressionListMap
 		const type = definition.nouns[noun]!.type
+		const next = nextList(entry)
+		if (next !== undefined) {
+			require.push(next)
+			continue
+		}
 		if (!isMap(entry) || type.type !== 'list') {
 			formulas[hidden(`next.${noun}`)] = { type: renamed(type as ExpressionScalarType, other => hidden(`next.${other}`)), expression: node(entry as ExpressionNode, FIRST) }
 			require.push(hidden(`next.${noun}`))
@@ -331,6 +342,9 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			const type = definition.nouns[noun]!.type
 			// 必填的沒有值時求值失敗：和自己比，沒有值就求不出來（集合不能比，問是不是空的）。
 			const needed = (item: ExpressionNode, set: boolean): ExpressionPredicate => set ? { op: 'isEmpty', args: [item] } : { op: 'eq', args: [item, item] }
+			const next = nextList(entry)
+			if (next !== undefined)
+				return [evaluated({ op: 'eq', args: [{ op: 'count', list: next }, ONE] })]
 			if (!isMap(entry) || type.type !== 'list') {
 				const item = node(entry as ExpressionNode, FIRST)
 				return [type.type !== 'list' && type.optional ? evaluates(item) : evaluated(needed(item, type.type === 'set'))]

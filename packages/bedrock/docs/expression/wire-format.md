@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 14**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`；版本 14 加了 `concat`，清單公式可以把幾個 `collect` 接起來。舊版本的定義在新版本意思不變。
+> **格式版本 15**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`；版本 14 加了 `concat`，清單公式可以把幾個 `collect` 接起來；版本 15 的集合可以裝文字、整數和某份清單的識別值：型別 `{ "type": "set", "of" }` 和字面值的 `of`。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -36,6 +36,7 @@
 | `{ "type": "instant" }` | `min`、`max` 選填 | UTC 的時間點，ISO 8601 的 `YYYY-MM-DDThh:mm:ssZ` |
 | `{ "type": "text" }` | `maxLength`、`pattern` 選填 | 一行文字 |
 | `{ "type": "set", "values": [...] }` | | `values` 裡不重複的字串組成的陣列（可以是空的） |
+| `{ "type": "set", "of": <text、integer 或 ref 的型別> }` | `maxItems` 選填 | 不重複的文字、整數或識別值組成的陣列（可以是空的），見「裝文字、整數和識別值的集合」 |
 | `{ "type": "list", "fields": { "<key>": <純量型別、ref、record 或 list> } }` | `maxItems`、`identity`、`ordered` 選填 | 欄位齊全的物件陣列 |
 
 - `scale` 是 0 到 18 的整數；`currency` 是三個大寫英文字母。
@@ -139,8 +140,24 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 - `duration`（D465）是期間，運算時是秒數：只收日、時、分、秒（`P30D`、`PT12H`、`P1DT0.5S`），1 天固定是 86400 秒，沒有年、月、週；至少一項，有 `T` 時後面至少一項，只有秒可以有小數，前面可以有 `-`（負的期間）。`scale` 是秒的小數位數（0 到 18），`min`、`max` 是同樣寫法的期間。不帶 `unit`。
 - `instant`（D465）是 UTC 的時間點，整數秒，只收 `YYYY-MM-DDThh:mm:ssZ`：年份 0001 到 9999、日期要存在、沒有閏秒、沒有時區和小數秒。沒有寫 `min`、`max` 時，範圍就是能寫的 0001-01-01T00:00:00Z 到 9999-12-31T23:59:59Z。不做月曆運算和時區換算。
 - `text`（D467）是一行文字，可以是空字串，規則和 enum 的值相同但不去掉空白、可以是空的。`maxLength` 是正整數，長度以 Unicode code point 計（和 JSON Schema 的 `maxLength` 相同）。`pattern`（D497）是整段文字要符合的樣式，寫法見下面「文字的樣式」；沒有任何文字同時符合 `pattern` 和 `maxLength` 時是 `RANGE_INVALID`。
-- `set`（D466）是有限的值的集合，`values` 是可以放進去的值（不重複、至少一個，寫法和 enum 的值相同），值是 `values` 的子集合。
+- `set`（D466）是有限的值的集合，`values` 是可以放進去的值（不重複、至少一個，寫法和 enum 的值相同），值是 `values` 的子集合。可以放的值列不出來時用 `of` 寫，見下一節。
 - 四種都是純量型別，可以當名詞、list 的欄位和公式宣告的型別。
+
+### 裝文字、整數和識別值的集合
+
+集合可以放的值列不出來時，用 `of` 寫每一個值的型別，例如標籤、通訊埠，或一份清單裡的幾位使用者：
+
+```json
+{ "type": "set", "of": { "type": "text", "maxLength": 20 }, "maxItems": 10 }
+```
+
+- `of` 是三種之一：`{ "type": "text" }`（可以有 `maxLength`、`pattern`）、`{ "type": "integer" }`（可以有 `min`、`max`、`unit`）、`{ "type": "ref", "list": "<list 名詞>" }`。裡面不能寫 `optional`、`onlyIf`；其他型別是 `SHAPE_INVALID`。`values` 和 `of` 剛好寫一個。
+- 集合自己的 `optional`、`onlyIf`，以及可以放在哪裡（名詞、list 和 record 的欄位、公式的型別），和寫 `values` 的集合相同。`of` 是 ref 的也可以當名詞和公式的型別；對方要存在、是 list、有 `identity`，規則和 ref 欄位相同。
+- `maxItems` 是非負整數，最多幾個值。沒有寫時，integer 的 `min`、`max` 都有寫就是範圍裡的個數，ref 是對方清單的 `maxItems`；其餘的沒有上限，證明的時候和沒有 `maxItems` 的 list 相同。
+- 值相不相同照那個型別的 `eq`：文字逐字相同，整數依數學上的值（`"1"` 和 `"1.0"` 是同一個）。
+- 輸入是陣列，不看順序。同一個值寫兩次是 `INPUT_INVALID`，`path` 是後面那一個，和寫 `values` 的集合相同；超過 `maxItems` 是 `INPUT_OUT_OF_RANGE`；識別值在對方的清單裡找不到時是 `INPUT_INVALID`，和 ref 欄位相同。
+- 結果是陣列，順序固定：文字照碼位的先後，整數由小到大，識別值照對方識別欄位的型別（enum 照 `values` 的順序）。
+- 全部的筆裡同一個欄位的值加起來不能超過 `maxListItems`（`EVALUATION_LIMIT`），和裡面的清單相同。
 
 ### 文字的樣式
 
@@ -191,7 +208,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 | `{ "op": "foldCase", "arg": a, "letters": "ascii" \| "unicode" }` | text `a` 不分大小寫的寫法；兩邊都換過再比，就是不分大小寫的比較 |
 | `{ "op": "count", "arg": a }` | 集合裡有幾個值（integer） |
 | `{ "op": "count", "list": <清單>, "as"?: "<代號>", "where"?: <Predicate> }` | list 裡 `where` 成立的筆數，沒有 `where` 是全部的筆數（integer） |
-| `{ "op": "unionOver" \| "intersectOver", "list": <清單>, "as"?: "<代號>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
+| `{ "op": "unionOver" \| "intersectOver", "list": <清單>, "as"?: "<代號>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值（所以 `intersectOver` 只收 enum 值的集合） |
 | `{ "op": "collect", "list": <清單>, "first": true, "as"?: "<代號>", "where"?: <Predicate>, "orderBy"?: [{ "by": a, "direction"?: "asc" \| "desc" }, ...], "of"?: b }` | 取第一筆，見「取第一筆」 |
 | `{ "op": "collect", "list": <清單>, "as"?: "<代號>", "where"?: <Predicate>, "orderBy"?: [...], "limit"?: n, "of"?: { "record": ... } }` | 給出一份清單，只能是清單公式的整個運算式，或 `concat` 的一份，見「給出一份清單」 |
 | `{ "op": "concat", "args": [<沒有 first 的 collect>, ...] }` | 把幾份清單依序接起來，至少一份；只能是清單公式的整個運算式，見「把幾份接起來」 |
@@ -234,7 +251,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 - record 的運算（D498 (3)）：`{ "record": { ... } }` 每個欄位寫一個運算式。省略可以不給的欄位就是沒有值；省略必填的欄位、寫了型別裡沒有的 key 是型別錯誤。整筆是一起算的：有一個欄位求不出值，整筆就求不出值，之後讀這個公式的其他欄位也是；好幾個欄位因為不同的原因求不出值時，原因的先後和逐筆求值相同。`if` 和 `coalesce` 選的是整筆：`coalesce` 選到前面那一筆時，那一筆沒有值的欄位不會拿後面那一筆的來補。
 
 - `rounding` 是 `half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
-- 字面值：`{ "type": "boolean", "value": true }`、`{ "type": "integer", "value": "3", "unit"? }`、`{ "type": "decimal", "value": "0.05", "unit"? }`、`{ "type": "money", "currency": "TWD", "value": "1000", "unit"? }`、`{ "type": "enum", "value": "PAID" }`、`{ "type": "duration", "value": "PT2H" }`、`{ "type": "instant", "value": "2026-01-01T00:00:00Z" }`、`{ "type": "text", "value": "備註" }`、`{ "type": "set", "values": ["READ", "WRITE"] }`（可以是空的；集合字面值的型別就是它的那些值）。數值是十進位字串（`-?(0|[1-9]\d*)(\.\d+)?`，integer 沒有小數），不用指數、加號或空白。
+- 字面值：`{ "type": "boolean", "value": true }`、`{ "type": "integer", "value": "3", "unit"? }`、`{ "type": "decimal", "value": "0.05", "unit"? }`、`{ "type": "money", "currency": "TWD", "value": "1000", "unit"? }`、`{ "type": "enum", "value": "PAID" }`、`{ "type": "duration", "value": "PT2H" }`、`{ "type": "instant", "value": "2026-01-01T00:00:00Z" }`、`{ "type": "text", "value": "備註" }`、`{ "type": "set", "values": ["READ", "WRITE"] }`（可以是空的；集合字面值的型別就是它的那些值）、`{ "type": "set", "of": "text", "values": ["a", "b"] }`、`{ "type": "set", "of": "integer", "values": ["80", "443"] }`（`of` 是 `text` 或 `integer`，值不重複，不收 `unit`；可以是空的，空的和哪一種集合都可以一起算）。數值是十進位字串（`-?(0|[1-9]\d*)(\.\d+)?`，integer 沒有小數），不用指數、加號或空白。
 
 ### 取第一筆
 
@@ -289,7 +306,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 
 - `type` 和 list 名詞的型別寫法相同：`fields`、`maxItems`、`identity`、`ordered`；不收 `optional`。運算式不是沒有 `first` 的 `collect` 也不是 `concat`，或型別不是 list 的公式寫了這兩種，都是 `SHAPE_INVALID`。
 - `where`、`orderBy`、`limit`、`of` 都可以省略：沒有 `where` 是全部，沒有 `orderBy` 是不排，沒有 `limit` 是不截，沒有 `of` 是整筆。`where`、`orderBy`、`as` 和「取第一筆」相同；`first` 和 `limit` 不能同時寫（`SHAPE_INVALID`）。
-- `of` 是一筆的內容，要是 record，每個欄位放得進 `type` 宣告的欄位（和公式的型別同一套規則）。裡面還不能有清單。`type` 的欄位是 ref 時，它的值要直接取自指到同一個 list 的 ref，或那個 list 自己的識別欄位（經過 `if`、`coalesce` 也可以），這樣指到的那一筆一定存在；其他的值把欄位宣告成識別欄位的型別。不合的都是 `TYPE_MISMATCH`。
+- `of` 是一筆的內容，要是 record，每個欄位放得進 `type` 宣告的欄位（和公式的型別同一套規則）。裡面還不能有清單，也還不能有 `of` 寫的集合（`type` 的欄位也是）。`type` 的欄位是 ref 時，它的值要直接取自指到同一個 list 的 ref，或那個 list 自己的識別欄位（經過 `if`、`coalesce` 也可以），這樣指到的那一筆一定存在；其他的值把欄位宣告成識別欄位的型別。不合的都是 `TYPE_MISMATCH`。
 - `limit` 最多留幾筆，是沒有單位的 integer，在清單外面求，讀不到那一筆的欄位。要有順序才能寫：有 `orderBy`，或來源的清單有 `ordered`；都沒有是 `TYPE_MISMATCH`。負的字面值是 `TYPE_MISMATCH`；算出來是負的是 `RESULT_OUT_OF_RANGE`，`path` 指到 `limit`；沒有值是 `VALUE_ABSENT`。
 - `type` 有 `ordered` 時，順序是結果的一部分，所以也要有 `orderBy` 或來源有 `ordered`，否則是 `TYPE_MISMATCH`。`type` 沒有 `ordered` 時，排過的結果一樣放得進去，只是順序不算。
 - **並列**：來源有宣告 `ordered` 時，`orderBy` 每一層都平手的照原本的順序，不會並列（D511）。沒有宣告時，兩種情況是 `ORDER_TIED`，`path` 是這個 `collect`：
@@ -353,7 +370,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 | `{ "op": "in", "args": [a, [b, ...]] }` | 等於其中一個；至少一個選項 |
 | `{ "op": "isPresent", "args": [a] }` | `a` 有值 |
 | `{ "op": "matches", "args": [a], "pattern": "<樣式>" }` | text `a` 整段符合樣式 |
-| `{ "op": "contains", "args": [集合, a] }` | `a`（enum）在集合裡 |
+| `{ "op": "contains", "args": [集合, a] }` | `a` 在集合裡；`a` 的型別要和集合裡的值比得起來（enum、text、integer） |
 | `{ "op": "subset", "args": [a, b] }` | 集合 `a` 的每個值都在 `b` 裡 |
 | `{ "op": "isEmpty", "args": [a] }` | 集合是空的 |
 | `{ "op": "all" \| "any", "args": [p, ...] }` | 至少一個 Predicate |
@@ -394,13 +411,20 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 - 文字（D467、D497）：`eq`、`neq`，以及照碼位先後的 `gt`、`gte`、`lt`、`lte`（不看語系，也不是 UTF-16 單位的順序）；不能用 `in`，兩邊都要是 text。`matches` 和 `foldCase` 只收 text。宣告的 `maxLength`、`pattern` 和數值的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`），不是型別錯誤。
 - `foldCase`（D497）：`letters` 必填。`ascii` 只把 A–Z 換成 a–z；`unicode` 是 Unicode 完整的 case folding（CaseFolding.txt 的 C 和 F），不是轉小寫，也不看語系：`ΟΔΟΣ` 和 `οδοσ`、`STRASSE` 和 `straße` 都相同。結果可能比原本長。資料的版本是 `EXPRESSION_UNICODE_VERSION`（D500）。
 - 集合（D466）：`union`、`intersect`、`difference`、`subset` 兩邊的 `values` 要有交集（空集合的字面值和誰都相容），完全沒有交集時是 `TYPE_MISMATCH`；結果可能放進去的值是兩邊的聯集。`contains` 的值是 enum，要有可能在集合裡。集合不能用 `eq`、`neq`、`in` 和比大小比較，改用 `subset`、`contains`、`isEmpty`。宣告集合的公式，推得的值都要在宣告的 `values` 裡。
+- 裝文字、整數和識別值的集合：
+  - `union`、`intersect`、`difference`、`subset`、`if` 的兩支、`coalesce` 的運算元，和 `contains` 的值，裡面的值要能用 `eq` 比：文字對文字，整數對同單位的整數，識別值照對方識別欄位的型別（指到不同清單的兩個 ref 集合可以比）。不能比是 `TYPE_MISMATCH`，單位不同是 `UNIT_MISMATCH`。空集合的字面值和誰都相容。
+  - 識別值是 enum 的 ref 集合可以和寫出來的 enum 值的字面值一起算，還不能和 enum 值的集合的名詞、欄位、公式一起算（`TYPE_MISMATCH`）。
+  - `intersectOver` 不收這種集合（`TYPE_MISMATCH`）：空的 list 的交集是可以放的全部值，文字和整數列不出來。改寫成 `forall` 加 `contains`。
+  - 公式、名詞（`followUp`）和欄位宣告成這種集合時，元素的種類不同是 `TYPE_MISMATCH`；某個值超出 `of` 的範圍、長度或樣式，或超過 `maxItems`，和其他的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`）。宣告成 `of` 是 ref 的，值要取自指到同一份清單的 ref 集合，這樣指到的那一筆一定存在；其他的值宣告成識別欄位的型別的集合。
+  - 不能用 `eq`、`neq`、`in` 直接比，和 enum 值的集合相同；是 record 或清單的欄位時跟著整筆一起比，照元素相不相同，不看順序。
+  - `map` 把欄位設成這種集合時，只能照抄同一筆自己的那一個欄位，或在可以不給時改成沒有值。
 
 ## 值
 
-`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；record 是欄位齊全、沒有多餘欄位的物件；list 和裡面的清單是這種物件的陣列。`optional` 的名詞沒有值時寫 `null`，省略是漏寫（`INPUT_MISSING`）；`optional` 的欄位沒有值時省略，寫 `null` 是 `INPUT_INVALID`。JSON Schema 把前者寫成 `anyOf` 加上 `null`，後者不列進 `required`；有 `onlyIf` 的欄位也不列，條件寫在 `allOf` 的 `if`、`then`、`else`；record 是 `additionalProperties: false` 的 `object`。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；有 `pattern` 時 schema 的 `pattern` 是 `^(?:<樣式>)$`（標準的 `pattern` 不是整段比對；命名的一段拿掉名稱），一行文字的規則放在 `allOf`；集合是 `uniqueItems` 的 `array`。有識別欄位的 list 帶 `x-bedrock-identity`（識別欄位的 key），宣告 `ordered` 的帶 `"x-bedrock-ordered": true`；ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱），對方識別欄位的型別由呼叫端用 `expressionValueSchema` 的 `refs` 選項給（key 是 list 的名稱，沒給時是 `UNKNOWN_NOUN`）。識別值不重複、ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
+`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；record 是欄位齊全、沒有多餘欄位的物件；list 和裡面的清單是這種物件的陣列。`optional` 的名詞沒有值時寫 `null`，省略是漏寫（`INPUT_MISSING`）；`optional` 的欄位沒有值時省略，寫 `null` 是 `INPUT_INVALID`。JSON Schema 把前者寫成 `anyOf` 加上 `null`，後者不列進 `required`；有 `onlyIf` 的欄位也不列，條件寫在 `allOf` 的 `if`、`then`、`else`；record 是 `additionalProperties: false` 的 `object`。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；有 `pattern` 時 schema 的 `pattern` 是 `^(?:<樣式>)$`（標準的 `pattern` 不是整段比對；命名的一段拿掉名稱），一行文字的規則放在 `allOf`；集合是 `uniqueItems` 的 `array`，`of` 寫的集合另外有 `items`（每一個值的 schema，ref 的帶 `x-bedrock-ref`）和 `maxItems`；`uniqueItems` 看不出 `"1"` 和 `"1.0"` 相同。有識別欄位的 list 帶 `x-bedrock-identity`（識別欄位的 key），宣告 `ordered` 的帶 `"x-bedrock-ordered": true`；ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱），對方識別欄位的型別由呼叫端用 `expressionValueSchema` 的 `refs` 選項給（key 是 list 的名稱，沒給時是 `UNKNOWN_NOUN`）。識別值不重複、ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
 
 ### 正規形式
 
-求值的結果：`optional` 的公式沒有值時是 `{ "type": "absent" }`；record 是 `{ "type": "record", "fields": { "<key>": <結果> } }`，沒有值的欄位不列；record 裡的清單是 `{ "type": "list", "items": [<record 的結果>, ...] }`，照輸入的順序；duration 寫成正規的期間（天、時、分、秒依序拆開，是 0 的項目不寫，秒的小數去掉結尾的零，0 是 `PT0S`，負的在前面加 `-`，例如 `P1DT1H1M1.5S`）；instant 寫成 `YYYY-MM-DDThh:mm:ssZ`，算出來超出 0001 到 9999 年時是 `RESULT_OUT_OF_RANGE`；集合照型別的 `values` 的順序。比較的紀錄（`comparisons`）和比較的切換點裡，時間的兩邊是秒數（instant 從 1970-01-01T00:00:00Z 起算）。
+求值的結果：`optional` 的公式沒有值時是 `{ "type": "absent" }`；record 是 `{ "type": "record", "fields": { "<key>": <結果> } }`，沒有值的欄位不列；record 裡的清單是 `{ "type": "list", "items": [<record 的結果>, ...] }`，照輸入的順序；duration 寫成正規的期間（天、時、分、秒依序拆開，是 0 的項目不寫，秒的小數去掉結尾的零，0 是 `PT0S`，負的在前面加 `-`，例如 `P1DT1H1M1.5S`）；instant 寫成 `YYYY-MM-DDThh:mm:ssZ`，算出來超出 0001 到 9999 年時是 `RESULT_OUT_OF_RANGE`；集合是 `{ "type": "set", "values": [...] }`，照型別的 `values` 的順序，`of` 寫的集合照值的先後。比較的紀錄（`comparisons`）和比較的切換點裡，時間的兩邊是秒數（instant 從 1970-01-01T00:00:00Z 起算）。
 
 數值的正規形式（`canonicalExpressionDecimal`）：去掉小數部分結尾的零，全部是零時連小數點一起去掉，`-0` 寫成 `0`，例如 `"1.250"` 是 `"1.25"`。這和 `bedrock/decision` 的 solver 產生的見證是同一種寫法。存放值的一方在寫入時轉成這個形式，同一個值只有一種寫法；`defineExpression` 和 `evaluateExpression` 依數學上的值判斷，不要求輸入已經是正規形式。

@@ -1,7 +1,8 @@
 // `record` 的型別（D498 (3)）：沿欄位的 key 走進去、展開成一層一層的欄位。型別檢查、展開（lowering.ts）和 JSON Schema 共用，「哪一個欄位、經過哪些可以沒有值的 `record`」
 // 只有一份。
 import type { DeepReadonly } from '../core/types'
-import type { ExpressionDefinition, ExpressionFieldType, ExpressionInnerListType, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionOnlyIf, ExpressionOptional, ExpressionRecordType } from './types'
+import type { ExpressionDefinition, ExpressionFieldType, ExpressionInnerListType, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionOnlyIf, ExpressionOpenSetType, ExpressionOptional, ExpressionRecordType, ExpressionScalarType } from './types'
+import { identityType } from './lists'
 
 type Definition = DeepReadonly<ExpressionDefinition>
 export type FieldType = DeepReadonly<ExpressionFieldType>
@@ -15,6 +16,29 @@ export function isRecordType(type: { readonly type: string } | undefined): type 
 /** `record` 或 list 的一筆裡面的清單（D498 (3)）。 */
 export function isListType(type: { readonly type: string } | undefined): type is InnerListType {
 	return type?.type === 'list'
+}
+
+export type OpenSetType = DeepReadonly<ExpressionOpenSetType>
+/** 文字、整數或識別值的集合（open-sets.ts）；enum 值的集合不是。 */
+export function isOpenSet(type: { readonly type: string } | undefined): type is OpenSetType {
+	return type?.type === 'set' && 'of' in type
+}
+/** 集合裡的值的型別：識別值是對方識別欄位的型別。ref 指得到的定義才能問。 */
+export function elementType(definition: Definition, { of }: OpenSetType): ExpressionScalarType {
+	return of.type === 'ref' ? identityType(definition, of.list)! : of as ExpressionScalarType
+}
+/** 是文字、整數或識別值的集合，或裡面有它的 `record`、清單。 */
+export function holdsOpenSetType(type: FieldType): boolean {
+	return isOpenSet(type) || ((isRecordType(type) || isListType(type)) && Object.values(type.fields)
+		.some(holdsOpenSetType))
+}
+/** 定義裡有沒有文字、整數或識別值的集合：型別或字面值，寫法都是 `type` 是 `set`、有 `of`。 */
+export function writesOpenSet(value: unknown): boolean {
+	if (typeof value !== 'object' || value === null)
+		return false
+	const { type, of } = value as Record<string, unknown>
+	return (type === 'set' && of !== undefined) || Object.values(value)
+		.some(writesOpenSet)
 }
 
 /** 這個欄位可能沒有值：可以不給，或有沒有由另一個欄位決定（`onlyIf`）。 */

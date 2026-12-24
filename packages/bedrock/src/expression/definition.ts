@@ -7,15 +7,16 @@ import type { TimeKind } from './time'
 import type { ExpressionCollect, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionOptional, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
-import { collectsOf, entering, fieldScalar, identityOf, identityType, isConcat, isOrdered, listType, placedLast, readFrom } from './lists'
+import { collectsOf, entering, fieldScalar, identityOf, identityType, isConcat, isOrdered, listType, placedLast, readFrom, SINGLE } from './lists'
 import { lowerDefinition, LoweringLimit } from './lowering'
-import { hasRecordTypes, holdsList, isListType, isRecordType, mayLack, notLowered, walkFields, walkRecord } from './records'
+import { openDefinition, OpenSetLimit } from './open-sets'
+import { elementType, hasRecordTypes, holdsList, holdsOpenSetType, isListType, isOpenSet, isRecordType, mayLack, notLowered, walkFields, walkRecord, writesOpenSet } from './records'
 import { diagnostic, readLimits, readShape } from './shape'
 import { numericLiteral } from './time'
 
 /**
  * 靜態型別：數值統一成 number，帶整數旗標、小數位數、幣別和單位（沒有單位是無量綱）；duration、instant 是帶 `time` 的數值
- * （秒數，D465）。text 是一行文字，set 是 enum 值的集合（`values` 是可以放進集合的值）。
+ * （秒數，D465）。text 是一行文字，set 是 enum 值的集合（`values` 是可以放進集合的值）；有 `of` 的是文字、整數或識別值的集合，`values` 是空的。
  */
 export type StaticType
 	= | { kind: 'boolean' }
@@ -23,7 +24,7 @@ export type StaticType
 		/** `branches`：`if` 合起來的 enum 時，每一支（巢狀的 `if` 展開）的值；比較時每一支分別和另一邊檢查。 */
 		| { kind: 'enum', values: readonly string[], branches?: readonly (readonly string[])[] }
 		| { kind: 'text' }
-		| { kind: 'set', values: readonly string[] }
+		| SetStatic
 		/** 一筆 `record`（D498 (3)）：每個欄位的型別和可不可以沒有值；`written` 是直接寫的 `{ record }`，沒有寫的欄位就是沒有值。 */
 		| { kind: 'record', fields: Readonly<Record<string, StaticField>>, written?: true }
 		/**
@@ -32,6 +33,10 @@ export type StaticType
 		| { kind: 'list', type: DeepReadonly<ExpressionListType>, from?: readonly string[] }
 		/** 一定沒有值（`{ absent: true }` 和兩支都是它的 `if`，D498 (1)）；可能沒有值的運算式是它有值時的型別，會不會沒有值是要查的主張。 */
 		| { kind: 'absent' }
+/** 集合。`literal` 是寫出來的 enum 值，`empty` 是寫出來的空集合；兩個只影響能不能和別的集合一起算。 */
+interface SetStatic { kind: 'set', values: readonly string[], of?: SetElement, literal?: true, empty?: true }
+/** 文字、整數或識別值的集合裡的值的型別；`list` 是每一個值都一定是這份清單裡某一筆的識別值。 */
+interface SetElement { readonly type: StaticType, readonly list?: string }
 export interface StaticField { readonly type: StaticType, readonly optional: boolean }
 type NumberType = Extract<StaticType, { kind: 'number' }>
 type RecordStatic = Extract<StaticType, { kind: 'record' }>
@@ -157,6 +162,8 @@ export function staticOf(type: ExpressionScalarType): StaticType {
 const recordStatics = new WeakMap<ExpressionDefinition, WeakMap<object, StaticType>>()
 /** 欄位和公式宣告的型別：`record` 逐欄算，ref 是對方識別欄位的型別。同一個 `record` 的只算一次，被引用很多次時才不會每次都走過全部的欄位。 */
 function staticField(definition: ExpressionDefinition, type: FieldType): StaticType {
+	if (isOpenSet(type))
+		return { kind: 'set', values: [], of: { type: staticOf(elementType(definition, type)), ...(type.of.type === 'ref' ? { list: type.of.list } : {}) } }
 	if (isRecordType(type)) {
 		const known = recordStatics.get(definition) ?? new WeakMap<object, StaticType>()
 		recordStatics.set(definition, known)
@@ -209,6 +216,12 @@ function describe(type: StaticType): string {
 		return 'no value'
 	if (type.kind === 'record')
 		return 'a record'
+	if (type.kind === 'set' && type.of) {
+		return `a set of ${type.of.type.kind === 'number'
+			? describe(type.of.type)
+					.replace(/^\w+/, name => `${name}s`)
+			: type.of.type.kind === 'enum' ? 'enum values' : 'text'}`
+	}
 	if (type.kind !== 'number')
 		return type.kind
 	if (type.time)
@@ -269,7 +282,9 @@ function literalType(literal: ExpressionLiteral): StaticType {
 		case 'text':
 			return { kind: 'text' }
 		case 'set':
-			return { kind: 'set', values: literal.values }
+			return 'of' in literal
+				? { kind: 'set', values: [], of: { type: literal.of === 'text' ? { kind: 'text' } : { kind: 'number', integer: true, scale: 0 } }, ...(literal.values.length === 0 ? { empty: true } : {}) }
+				: { kind: 'set', values: literal.values, literal: true, ...(literal.values.length === 0 ? { empty: true } : {}) }
 		case 'duration':
 			return duration(exact(numericLiteral(literal)).scale)
 		case 'instant':
@@ -314,6 +329,8 @@ function listScope(operator: { readonly list: ExpressionListSource, readonly as?
 		return { owner: scope.owner, list: entering<ItemSource>({ name: `${source.name}.${full}`, type: found.type }, operator, scope.list) }
 	}
 	// 展開之後的定義只寫名稱，名詞和公式在同一個名稱空間。
+	if (context.derived && list === SINGLE)
+		return { owner: scope.owner, list: entering<ItemSource>({ name: SINGLE, type: listType(context.definition, SINGLE)! }, operator, scope.list) }
 	const formula = typeof list !== 'string' ? 'formula' in list ? list.formula : undefined : context.derived && !Object.hasOwn(context.definition.nouns, list) && Object.hasOwn(context.definition.formulas ?? {}, list) ? list : undefined
 	if (formula !== undefined) {
 		const type = Object.hasOwn(context.definition.formulas ?? {}, formula) ? context.definition.formulas![formula]!.type : undefined
@@ -329,6 +346,9 @@ function listScope(operator: { readonly list: ExpressionListSource, readonly as?
 	if (!noun)
 		return void context.issues.push(diagnostic('UNKNOWN_NOUN', at, `Unknown noun ${JSON.stringify(name)}`))
 	context.direct.get(scope.owner)!.nouns.add(name)
+	// 改寫集合時會讀接成的一整份（open-sets.ts），要連外面的清單一起給，才知道每一筆屬於哪一筆。
+	for (let outer = context.derived ? listType(context.definition, name)?.inside : undefined; outer; outer = listType(context.definition, outer.list)?.inside)
+		context.direct.get(scope.owner)!.nouns.add(outer.list)
 	const found = inside(noun.type, name, follow, at, context)
 	if (!found)
 		return undefined
@@ -339,29 +359,29 @@ function listScope(operator: { readonly list: ExpressionListSource, readonly as?
 }
 
 /**
- * list 的 ref 欄位（`record` 和 list 裡面的清單也算，D467 (2)）：指到的名詞要存在、是 list、有識別欄位。self-ref（指到自己）可以。全部通過時回傳 true。
+ * list 的 ref 欄位（`record` 和 list 裡面的清單也算，D467 (2)），和識別值的集合：指到的名詞要存在、是 list、有識別欄位。self-ref（指到自己）可以。全部通過時回傳 true。
  */
 function checkRefs(context: Context): boolean {
 	const before = context.issues.length
-	const check = (fields: Readonly<Record<string, ExpressionFieldType>>, path: SourcePath): void => {
-		for (const [field, type] of Object.entries(fields)) {
-			if (type.type === 'record' || type.type === 'list')
-				check(type.fields, [...path, 'fields', field])
-			if (type.type !== 'ref')
-				continue
-			const at: SourcePath = [...path, 'fields', field, 'list']
-			const target = Object.hasOwn(context.definition.nouns, type.list) ? context.definition.nouns[type.list] : undefined
-			if (!target)
-				context.issues.push(diagnostic('UNKNOWN_NOUN', at, `Unknown noun ${JSON.stringify(type.list)}`))
-			else if (!identityType(context.definition, type.list))
-				context.issues.push(diagnostic('TYPE_MISMATCH', at, listType(context.definition, type.list) ? `${type.list} has no identity; a ref points to a list with an identity` : `${type.list} is not a list; a ref points to a list with an identity`))
+	const check = (type: ExpressionFieldType, path: SourcePath): void => {
+		if (type.type === 'record' || type.type === 'list') {
+			for (const [field, inner] of Object.entries(type.fields))
+				check(inner, [...path, 'fields', field])
+			return
 		}
+		const ref = isOpenSet(type) ? type.of : type
+		if (ref.type !== 'ref')
+			return
+		const at: SourcePath = [...path, ...(ref === type ? [] : ['of']), 'list']
+		const target = Object.hasOwn(context.definition.nouns, ref.list) ? context.definition.nouns[ref.list] : undefined
+		if (!target)
+			context.issues.push(diagnostic('UNKNOWN_NOUN', at, `Unknown noun ${JSON.stringify(ref.list)}`))
+		else if (!identityType(context.definition, ref.list))
+			context.issues.push(diagnostic('TYPE_MISMATCH', at, listType(context.definition, ref.list) ? `${ref.list} has no identity; a ref points to a list with an identity` : `${ref.list} is not a list; a ref points to a list with an identity`))
 	}
 	for (const section of ['nouns', 'formulas'] as const) {
-		for (const [name, { type }] of Object.entries(context.definition[section] ?? {})) {
-			if (type.type === 'list' || type.type === 'record')
-				check(type.fields, [section, name, 'type'])
-		}
+		for (const [name, { type }] of Object.entries(context.definition[section] ?? {}))
+			check(type as ExpressionFieldType, [section, name, 'type'])
 	}
 	return context.issues.length === before
 }
@@ -375,7 +395,7 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 		return withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}), ...(a.time ? { time: a.time } : {}) }, a.unit)
 	}
 	if (a.kind === 'set' && b.kind === 'set')
-		return { kind: 'set', values: [...new Set([...a.values, ...b.values])] }
+		return setsMatch(a, b, false, path, context) ? joinedSets('union', a, b) : undefined
 	if (a.kind === 'text' && b.kind === 'text')
 		return a
 	if (a.kind === 'enum' && b.kind === 'enum') {
@@ -605,7 +625,8 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 	}
 	if ('position' in node) {
 		const { name, type } = readFrom({ of: node.position }, scope.list)
-		return isOrdered(type)
+		// 改寫集合的 `count` 用位置決定重複的值算在哪一筆（open-sets.ts），哪一筆都一樣。
+		return isOrdered(type) || context.derived
 			? { kind: 'number', integer: true, scale: 0 }
 			: void context.issues.push(diagnostic('TYPE_MISMATCH', path, `The order of the items of ${name} is not part of its value, so an item has no position; declare "ordered": true on the list`))
 	}
@@ -692,9 +713,9 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 		case 'intersect':
 		case 'difference': {
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
-			if (!isSet(a, [...path, 'args', 0], context) || !isSet(b, [...path, 'args', 1], context) || !setsOverlap(a, b, path, context))
+			if (!isSet(a, [...path, 'args', 0], context) || !isSet(b, [...path, 'args', 1], context) || !setsMatch(a, b, true, path, context))
 				return undefined
-			return { kind: 'set', values: [...new Set([...a.values, ...b.values])] }
+			return joinedSets(node.op, a, b)
 		}
 		case 'count': {
 			// 兩種 `count` 由形狀分辨（D467 (3)）：有 `arg` 是集合的值的個數，有 `list` 是 list 的筆數。
@@ -713,6 +734,8 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			const of = inner && infer(node.of, [...path, 'of'], inner, context)
 			if (!isSet(of, [...path, 'of'], context))
 				return undefined
+			if (node.op === 'intersectOver' && of.of)
+				return void context.issues.push(diagnostic('TYPE_MISMATCH', path, `The intersection over no items at all is every possible value, and ${describe(of)} has no such set; write forall over the list with contains instead`))
 			if (node.op === 'intersectOver')
 				context.universes.set(JSON.stringify(path), of.values)
 			return of
@@ -767,6 +790,10 @@ function checkListFields(node: ExpressionCollect, source: ItemSource, name: stri
 				return check(field.fields, all)
 			if (isListType(field)) {
 				context.issues.push(diagnostic('TYPE_MISMATCH', path, 'The items of a list formula cannot have lists inside yet'))
+				return false
+			}
+			if (isOpenSet(field)) {
+				context.issues.push(diagnostic('TYPE_MISMATCH', path, 'The items of a list formula cannot have sets of text, integers or refs inside yet'))
 				return false
 			}
 			const from = node.of ?? { field: all[0]! }
@@ -839,7 +866,7 @@ function collected(node: ExpressionCollect, path: SourcePath, scope: Scope, cont
 		return undefined
 	const at = node.of === undefined ? path : [...path, 'of']
 	if (hasList(of))
-		return void context.issues.push(diagnostic('TYPE_MISMATCH', at, `collect cannot give a list yet, and ${node.of === undefined ? `the items of ${name} have lists inside` : 'of has one'}; write the fields to take in of, without the lists`))
+		return void context.issues.push(diagnostic('TYPE_MISMATCH', at, `collect cannot give ${holdsOpenSet(of) ? 'a list or a set of text, integers or refs' : 'a list'} yet, and ${node.of === undefined ? `the items of ${name} have ${holdsOpenSet(of) ? 'one' : 'lists'} inside` : 'of has one'}; write the fields to take in of, without ${holdsOpenSet(of) ? 'it' : 'the lists'}`))
 	if (of.kind === 'absent' && !node.first)
 		return void context.issues.push(diagnostic('TYPE_MISMATCH', at, 'of never has a value; every item of a list is a record'))
 	if (of.kind === 'absent' && !context.derived)
@@ -850,9 +877,9 @@ function collected(node: ExpressionCollect, path: SourcePath, scope: Scope, cont
 	return of
 }
 
-/** 值是清單，或是裡面有清單的 `record`。 */
+/** 值是清單、文字或整數這種集合（展開之後也是清單），或是裡面有它們的 `record`。 */
 function hasList(type: StaticType): boolean {
-	return type.kind === 'list' || (type.kind === 'record' && Object.values(type.fields)
+	return type.kind === 'list' || (type.kind === 'set' && type.of !== undefined) || (type.kind === 'record' && Object.values(type.fields)
 		.some(field => hasList(field.type)))
 }
 
@@ -895,6 +922,46 @@ function setsOverlap(a: SetType, b: SetType, path: SourcePath, context: Context)
 		return true
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of set {${a.values.join(', ')}} is a value of set {${b.values.join(', ')}}`))
 	return false
+}
+
+/** 值是文字、整數或識別值的集合，或是裡面有它的 `record`。 */
+function holdsOpenSet(type: StaticType): boolean {
+	return (type.kind === 'set' && type.of !== undefined) || (type.kind === 'record' && Object.values(type.fields)
+		.some(field => holdsOpenSet(field.type)))
+}
+
+/**
+ * 兩個集合能不能一起算：都是 enum 值時照 {@link setsOverlap}（`overlap` 是 false 時不用有交集，`if` 的兩支取聯集），其他的照裡面的值能不能用 `eq` 比。寫出來的空集合和誰都可以。識別值是 enum 的集合可以和寫出來的 enum 值
+ * 一起算，還不能和 enum 值的集合的名詞、欄位、公式一起算。
+ */
+function setsMatch(a: SetType, b: SetType, overlap: boolean, path: SourcePath, context: Context): boolean {
+	if (!a.of && !b.of)
+		return !overlap || setsOverlap(a, b, path, context)
+	if (a.empty || b.empty)
+		return true
+	const [x, y] = [a, b].map(set => set.of?.type ?? (set.literal ? { kind: 'enum' as const, values: set.values } : undefined))
+	if (x?.kind === 'number' && y?.kind === 'number')
+		return sameDimension(x, y, path, context)
+	if (x?.kind === 'enum' && y?.kind === 'enum')
+		return !overlap || overlapping({ kind: 'enum', values: x.values }, { kind: 'enum', values: y.values }, path, context)
+	if (x?.kind === 'text' && y?.kind === 'text')
+		return true
+	const refs = [a, b].some(set => set.of?.type.kind === 'enum') && (!a.of || !b.of)
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot combine ${describe(a)} with ${a.of ? describe(b) : 'a set of refs'}${refs ? '; refs whose identity is an enum only combine with enum values written as a literal' : ''}`))
+	return false
+}
+
+/** 兩個能一起算的集合算出來的型別。每一個值都指到同一份清單時記下來，結果才放得進識別值的集合。 */
+function joinedSets(op: 'union' | 'intersect' | 'difference', a: SetType, b: SetType): SetType {
+	if (!a.of && !b.of)
+		return { kind: 'set', values: [...new Set([...a.values, ...b.values])], ...(a.literal && b.literal ? { literal: true } : {}), ...(a.empty && b.empty ? { empty: true } : {}) }
+	if (a.empty || b.empty)
+		return a.empty && (b.of || !b.empty) ? b : a
+	const values = (set: SetType): readonly string[] => set.of ? (set.of.type as EnumType).values : set.values
+	const type: StaticType = (a.of ?? b.of)!.type.kind === 'enum' ? { kind: 'enum', values: [...new Set([...values(a), ...values(b)])] } : (a.of ?? b.of)!.type
+	const [x, y] = [a.of?.list, b.of?.list]
+	const list = op === 'difference' ? x : op === 'intersect' ? x ?? y : x === y ? x : undefined
+	return { kind: 'set', values: [], of: { type, ...(list === undefined ? {} : { list }) } }
 }
 
 /** 一個 enum 型別的每一支：`if` 合起來的是它記下的每一支，其他的是它自己。 */
@@ -961,7 +1028,7 @@ function comparableRecords(a: RecordStatic, b: RecordStatic, path: SourcePath, c
 			const [x, y] = [fieldOf(a, key).type, fieldOf(b, key).type]
 			if (x.kind === 'absent' || y.kind === 'absent')
 				return true
-			return inField(key, context, () => x.kind === 'set' && y.kind === 'set' ? setsOverlap(x, y, path, context) : comparable(x, y, false, path, context))
+			return inField(key, context, () => x.kind === 'set' && y.kind === 'set' ? setsMatch(x, y, true, path, context) : comparable(x, y, false, path, context))
 		})
 		.every(Boolean)
 }
@@ -999,6 +1066,12 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, around: Sco
 			const [set, element] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
 			if (!isSet(set, [...path, 'args', 0], context) || element === undefined)
 				return false
+			if (set.of) {
+				if (set.of.type.kind === element.kind)
+					return comparable(set.of.type, element, false, path, context)
+				context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'args', 1], `Expected a value of ${describe(set)}, found ${describe(element)}`))
+				return false
+			}
 			if (element.kind !== 'enum') {
 				context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'args', 1], `Expected an enum value, found ${describe(element)}`))
 				return false
@@ -1007,7 +1080,7 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, around: Sco
 		}
 		case 'subset': {
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
-			return isSet(a, [...path, 'args', 0], context) && isSet(b, [...path, 'args', 1], context) && setsOverlap(a, b, path, context)
+			return isSet(a, [...path, 'args', 0], context) && isSet(b, [...path, 'args', 1], context) && setsMatch(a, b, true, path, context)
 		}
 		case 'isPresent':
 			return infer(node.args[0], [...path, 'args', 0], { ...scope, whole: true, presence: true }, context) !== undefined
@@ -1084,6 +1157,8 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 		}
 		return true
 	}
+	if (declared.kind === 'set' && inferred.kind === 'set' && (declared.of || inferred.of))
+		return fitsSet(inferred, declared, path, context, target)
 	if ((declared.kind === 'enum' && inferred.kind === 'enum') || (declared.kind === 'set' && inferred.kind === 'set')) {
 		const extra = inferred.values.filter(value => !declared.values.includes(value))
 		if (extra.length === 0)
@@ -1124,6 +1199,42 @@ function fits(inferred: StaticType, type: ExpressionFieldType, path: SourcePath,
 		return true
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `The expression is ${describe(inferred)} but the ${target} declares ${describe(declared)}`))
 	return false
+}
+
+/** 文字、整數或識別值的集合：裡面的值要放得進宣告的 `of`；範圍、樣式和 `maxItems` 求值時才看（RESULT_OUT_OF_RANGE）。 */
+function fitsSet(inferred: SetType, declared: SetType, path: SourcePath, context: Context, target: string): boolean {
+	if (inferred.empty)
+		return true
+	const [from, to] = [inferred.of, declared.of]
+	if (to?.list !== undefined) {
+		if (from?.list === to.list)
+			return true
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Each value of the ${target} is the identity of an item of ${to.list}, so it is taken from sets of refs to ${to.list}; for any other values give it a set of the type of that identity`))
+		return false
+	}
+	if (from?.type.kind === 'number' && to?.type.kind === 'number')
+		return sameDimension(from.type, to.type, path, context)
+	if (from && to && from.type.kind === to.type.kind)
+		return true
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `The expression is ${from ? describe(inferred) : 'a set of enum values'} but the ${target} declares ${to ? describe(declared) : 'a set of enum values'}`))
+	return false
+}
+
+/**
+ * `map` 改有集合（文字、整數、識別值）的欄位時，和裡面的清單同一條限制：只能照抄同一筆的同一個欄位，或改成沒有值。`keys` 是走到的欄位，`alias` 是這一筆的代號。
+ */
+function keepsSets(value: ExpressionNode | undefined, type: FieldType, keys: readonly string[], alias: string | undefined): boolean {
+	if (!holdsOpenSetType(type) || value === undefined || 'absent' in value)
+		return true
+	if ('field' in value)
+		return (value.of === undefined || value.of === alias) && [value.field, ...value.follow ?? []].join('.') === keys.join('.')
+	if ('record' in value) {
+		return isRecordType(type) && Object.entries(type.fields)
+			.every(([key, field]) => keepsSets(Object.hasOwn(value.record, key) ? value.record[key] : undefined, field, [...keys, key], alias))
+	}
+	if (!('op' in value))
+		return false
+	return value.op === 'if' ? [value.then, value.else].every(item => keepsSets(item, type, keys, alias)) : value.op === 'coalesce' && value.args.every(item => keepsSets(item, type, keys, alias))
 }
 
 /**
@@ -1309,6 +1420,11 @@ function checkProperty(name: string, context: Context): void {
 		}
 		direct.nouns.add(noun)
 		const isMap = 'op' in entry && entry.op === 'map'
+		if (context.derived && type.type === 'list' && 'formula' in entry) {
+			// 改寫集合之後，新的內容是清單公式（open-sets.ts）。
+			direct.formulas.add(entry.formula)
+			continue
+		}
 		if (isMap !== (type.type === 'list')) {
 			context.issues.push(diagnostic('TYPE_MISMATCH', at, type.type === 'list' ? `${noun} is a list; use map` : `${noun} is not a list`))
 			continue
@@ -1327,8 +1443,11 @@ function checkProperty(name: string, context: Context): void {
 			}
 			const inferred = infer(expression, [...at, 'set', field], { owner: key, list: entering<ItemSource>({ name: noun, type }, entry, undefined), whole: true, copies: true }, context)
 			// ref 欄位放的是對方的識別值（D467 (2)），型別照對方識別欄位的型別；ref 指不到的定義在前面就停了。
-			if (inferred && fits(inferred, target, [...at, 'set', field], context, 'field'))
-				keepsLists(inferred, target, `.${field}`, [...at, 'set', field], context)
+			if (!inferred || !fits(inferred, target, [...at, 'set', field], context, 'field'))
+				continue
+			keepsLists(inferred, target, `.${field}`, [...at, 'set', field], context)
+			if (!keepsSets(expression, target, [field], entry.as))
+				context.issues.push(diagnostic('TYPE_MISMATCH', [...at, 'set', field], `map keeps the sets of text, integers or refs inside each item as they are; write ${JSON.stringify({ field })} for this set`))
 		}
 	}
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)
@@ -1399,7 +1518,7 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, sortsText: context.sortsText, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>), expanded: context.expanded, properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, sortsText: context.sortsText, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>) || (!derived && writesOpenSet(definition)), expanded: context.expanded, properties })
 }
 
 /**
@@ -1411,11 +1530,12 @@ export function compileWithRecords(definition: ExpressionDefinition, limits: Rea
 		return compiled
 	let lowered: LoweredDefinition
 	try {
-		lowered = lowerDefinition(definition, limits, compiled.dependencies, bySource)
+		const opened = writesOpenSet(definition) ? openDefinition(definition, limits, compiled.dependencies) : undefined
+		lowered = opened ? lowerDefinition(opened.definition, limits, opened.dependencies, bySource, opened) : lowerDefinition(definition, limits, compiled.dependencies, bySource)
 	}
 	catch (error) {
-		if (error instanceof LoweringLimit)
-			return [diagnostic('DEFINITION_LIMIT', [], 'The definition exceeds its node or depth limit once its records are written out field by field', 'incomplete')]
+		if (error instanceof LoweringLimit || error instanceof OpenSetLimit)
+			return [diagnostic('DEFINITION_LIMIT', [], `The definition exceeds its node or depth limit once its records${writesOpenSet(definition) ? ' and sets' : ''} are written out field by field`, 'incomplete')]
 		throw error
 	}
 	const result = compileExpression(lowered.definition, limits, true)

@@ -96,7 +96,8 @@ function misfits(definition: ExpressionDefinition, type: ExpressionFieldType, va
 		return rowMisfits(definition, type.fields, value as RecordValue, outside)
 	if (type.type === 'list')
 		return listFits(definition, type, (value as Items).rows) ? [] : [new Failed(outside)]
-	return belongs(type.type === 'ref' ? identityOf(definition, type.list) : type, value) ? [] : [new Failed(outside)]
+	// 產生器的集合都是 enum 值的。
+	return belongs(type.type === 'ref' ? identityOf(definition, type.list) : type as ExpressionScalarType, value) ? [] : [new Failed(outside)]
 }
 function listFits(definition: ExpressionDefinition, type: ExpressionListType, rows: readonly Row[]): boolean {
 	return rows.length <= type.maxItems!
@@ -838,7 +839,7 @@ export function randomInputs(definition: ExpressionDefinition, random: Random): 
 			case 'enum':
 				return random.pick(type.values)
 			case 'set':
-				return type.values.filter(() => random.chance(50))
+				return 'values' in type ? type.values.filter(() => random.chance(50)) : []
 			case 'text':
 				return random.pick(['', 'a', 'z', 'ab'].filter(text => text.length <= type.maxLength!))
 			default: {
