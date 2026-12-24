@@ -11,7 +11,7 @@ import { proveWithinSize } from './bounded-proof'
 import { diagnostic, getCompiled } from './definition'
 import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
-import { askedOwn, asksFailure, checkClaim, claimNouns, proveExpression, readClaim } from './proof'
+import { askedOwn, asksFailure, checkClaim, claimNouns, proveExpression, readClaim, readProofLimits } from './proof'
 import { anchor, emptied, generator, inputsOf, keeping, nested, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
 import { NUMBER } from './shape'
 
@@ -311,9 +311,15 @@ export function sampleExpression(handle: ValidatedExpressionDefinition, claim: E
 	return run(handle, compiled, target, settings)
 }
 
+/** 抽樣之前先用幾分之一的預算證明。 */
+const FIRST_TRY = 8
+
 /**
  * 檢查一個主張：先證明；證明層找到反例就縮小後回報；證不出時抽樣（D347 第 4 點：證得出的是證明，否則是抽樣通過）。
  * `limits` 是證明的預算，其餘是抽樣的設定。
+ *
+ * 證明（含限定大小的）先用 {@link FIRST_TRY} 分之一的預算試一次；做不完就先抽樣，抽樣找到反例就不用再證：難證的錯主張常常一抽就中，用完預算卻要好幾秒。
+ * 抽樣沒有反例時再用完整的預算證，所以證得出什麼不受影響。
  */
 export function checkExpression(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: ExpressionSamplingOptions & { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionCheckResult {
 	const { limits, ...sampling } = options
@@ -322,9 +328,11 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	if (own)
 		return withoutCopies(checkExpression(own.handle, own.claim, options))
 	const budget = limits === undefined ? {} : { limits }
-	const proof = proveExpression(handle, claim, budget)
-	if (proof.status === 'incomplete' && proof.reason === 'invalid')
-		return { status: 'incomplete', reason: 'invalid', diagnostics: proof.diagnostics }
+	const { maxWork, maxCases, maxNodes } = readProofLimits(limits)
+	const part = (limit: number) => Math.max(1, Math.floor(limit / FIRST_TRY))
+	const first = proveBothWays(handle, claim, { limits: { ...limits, maxWork: part(maxWork), maxCases: part(maxCases), maxNodes: part(maxNodes) } })
+	if (first.proof.status === 'incomplete' && first.proof.reason === 'invalid')
+		return { status: 'incomplete', reason: 'invalid', diagnostics: first.proof.diagnostics }
 	const compiled = getCompiled(handle)!
 	const target = readClaim(compiled, claim) as ClaimTarget
 	// 主張是性質、而且證明了它檢查不到任何輸入時的結果（D360 第 2 點、D361）；不是性質或證不出來時沒有。
@@ -334,27 +342,39 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 		const nothing = proveExpression(handle, { kind: 'vacuous', property: target.property! }, budget)
 		return nothing.status === 'proved' ? { status: 'incomplete', reason: 'vacuous', method: nothing.method } : undefined
 	}
-	// 什麼都檢查不到的性質也證得出來（沒有輸入可以反駁），這時不能回報成證明。
-	if (proof.status === 'proved')
-		return vacuous() ?? proof
-	const refuted = (inputs: ExpressionInputs): ExpressionCheckResult => {
+	const settled = ({ proof, within }: ReturnType<typeof proveBothWays>): ExpressionCheckResult | undefined => {
+		// 什麼都檢查不到的性質也證得出來（沒有輸入可以反駁），這時不能回報成證明。
+		const proved = [proof, within].find(result => result.status === 'proved')
+		if (proved)
+			return vacuous() ?? proved as ExpressionCheckResult
+		const refuted = [proof, within].find(result => result.status === 'counterexample')
+		if (!refuted)
+			return undefined
 		const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
-		return { status: 'counterexample', found: 'proof', ...minimized(handle, target, space, sampleOf(space, inputs), settings) }
+		return { status: 'counterexample', found: 'proof', ...minimized(handle, target, space, sampleOf(space, (refuted as { inputs: ExpressionInputs }).inputs), settings) }
 	}
-	if (proof.status === 'counterexample')
-		return refuted(proof.inputs)
-	// 整個範圍查不完、又讀 list 的，從 0 筆往上查到做得完的大小。
-	const within = proof.reason === 'budget' || proof.reason === 'unbounded-list' ? proveWithinSize(handle, claim, budget) : { status: 'none' as const }
-	if (within.status === 'counterexample')
-		return refuted(within.inputs)
-	if (within.status === 'proved')
-		return vacuous() ?? within
-	const unproved = { reason: proof.reason, diagnostics: proof.diagnostics }
+	const early = settled(first)
+	if (early)
+		return early
 	const result = run(handle, compiled, target, settings)
 	if (result.status === 'counterexample')
 		return { ...result, found: 'sample' }
+	// 不是預算不夠（例如不支援）時，再證一次也一樣。
+	const full = first.within.status === 'none' && (first.proof as { reason?: string }).reason !== 'budget' ? first : proveBothWays(handle, claim, budget)
+	const late = full === first ? undefined : settled(full)
+	if (late)
+		return late
+	const { reason, diagnostics } = full.proof as Extract<typeof full.proof, { status: 'incomplete' }>
+	const unproved = { reason: reason as Exclude<typeof reason, 'invalid'>, diagnostics }
 	if (result.status === 'passed')
-		return { status: 'sampled', proof: unproved, counts: result.counts, ...(within.status === 'bounded' ? { bounded: within.bounded } : {}) }
+		return { status: 'sampled', proof: unproved, counts: result.counts, ...(full.within.status === 'bounded' ? { bounded: full.within.bounded } : {}) }
 	// 沒有樣本檢查到性質：證得出它本來就檢查不到任何輸入時，回報那個證明，不是「樣本不夠」。
 	return (result.reason === 'no-samples' ? vacuous() : undefined) ?? { ...result, proof: unproved }
+}
+
+/** 先證整個範圍；查不完、又讀 list 的，再從 0 筆往上查到做得完的大小。 */
+function proveBothWays(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> }) {
+	const proof = proveExpression(handle, claim, options)
+	const within = proof.status === 'incomplete' && (proof.reason === 'budget' || proof.reason === 'unbounded-list') ? proveWithinSize(handle, claim, options) : { status: 'none' as const }
+	return { proof, within }
 }

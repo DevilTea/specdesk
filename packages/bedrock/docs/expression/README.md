@@ -226,7 +226,7 @@ const moreQuantityNeverLowersSubtotal = {
 
 ### 先證明，證不出再抽樣
 
-`checkExpression(handle, claim, { limits?, seed?, samples?, shrinkSteps?, thresholds? })` 把兩層接起來（D347 第 4 點）：先呼叫 `proveExpression`（`limits` 是它的上限），證不出來才抽樣。結果（`ExpressionCheckResult`）：
+`checkExpression(handle, claim, { limits?, seed?, samples?, shrinkSteps?, thresholds? })` 把兩層接起來（D347 第 4 點）：先呼叫 `proveExpression`（`limits` 是它的上限），證不出來才抽樣。證明先用八分之一的上限試一次，做不完就先抽樣，抽樣沒有反例才用完整的上限再證；證得出什麼不受影響，難證的錯主張不用等預算用完。結果（`ExpressionCheckResult`）：
 
 - `{ status: 'proved', method }`：證明。
 - `{ status: 'counterexample', found, inputs, followUp?, diagnostic?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。

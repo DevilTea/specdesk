@@ -18,6 +18,9 @@ function gcd(a: bigint, b: bigint): bigint {
 export function rational(n: bigint, d: bigint = 1n): Rational {
 	if (d === 0n)
 		throw new RangeError('The denominator is zero')
+	// 整數不用約分：證明裡絕大多數的值都是整數，每一步都算最大公因數會占掉大半的時間。
+	if (d === 1n)
+		return { n, d }
 	const divisor = gcd(n, d) * (d < 0n ? -1n : 1n)
 	return { n: n / divisor, d: d / divisor }
 }
