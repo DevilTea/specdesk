@@ -7,7 +7,7 @@ import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { readableType, setElementType, asciiLower, enterItem, fieldValueType, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { NOUN_TYPE_INVALID, readableType, setElementType, asciiLower, enterItem, fieldValueType, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -786,8 +786,8 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			const found = issues.length
 			resolveByType(converted, entry.kind, bodyAt, entry.kind === 'formula' ? declaredTypes.get(entry.id) : undefined, entry.kind)
 			// 型別寫錯時，運算式裡的名稱也跟著找不到：先說型別錯在哪裡。
-			const written = issues.length > found && declaredTypes.get(entry.id) === undefined ? convertedTypes.get(entry.id) : undefined
-			if (written?.issues.length === 0) issues.splice(found, 0, ...validateNounType(written.type, jsonPointer(entry.at, 'type'), 'storage').map(issue => ({ ...issue, code: 'semantic.expression_invalid' })))
+			const written = issues.length > found ? convertedTypes.get(entry.id) : undefined
+			if (written?.issues.length === 0) issues.splice(found, 0, ...validateNounType(written.type, jsonPointer(entry.at, 'type'), 'storage').filter(issue => issue.code === NOUN_TYPE_INVALID).map(issue => ({ ...issue, code: 'semantic.expression_invalid' })))
 			;(entry.kind === 'formula' ? formulas : predicates)[entry.id] = element as JsonObject
 		}
 		// 性質（W-03g2，D361）：`assume`、`holds` 是 Predicate；`followUp` 的 key 是名詞（`map` 的 `set` 的 key 是那個 list 名詞的欄位）。

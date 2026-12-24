@@ -237,8 +237,9 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 		const formula = 'kind' in definition ? definition.element.formula : undefined
 		const type: unknown = formula?.type
 		// 看不懂的型別（手改 Git 的內容）：格式檢查已經指到 `type`，這裡只讓讀到它的都停下來，不拿別的型別代替。
-		if (formula && !(isRecord(type) && Object.hasOwn(type, 'noun') ? isUuidV7(type.noun) : readableType(type))) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: id, definition: id }, reason: 'typeInvalid' })
-		const inline = !isRecord(type) || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
+		const unreadable = formula !== undefined && !(isRecord(type) && Object.hasOwn(type, 'noun') ? isUuidV7(type.noun) : readableType(type))
+		if (unreadable) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: id, definition: id }, reason: 'typeInvalid' })
+		const inline = unreadable || !isRecord(type) || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
 		if (inline.length > 0 && inline.every(reference => world.noun(reference.target)?.type !== undefined) && !formulaValueType(world, (definition as WorldDefinition).element.formula!)) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: inline[0]!.target, definition: id }, reason: 'tooLarge' })
 	}
 	// 公式直接寫的型別裡的清單可以有 ref（D508）：它指到的 list 名詞也要宣告。
@@ -877,7 +878,7 @@ export type PreparedEffect =
 export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits): PreparedEffect {
 	const references = effectReferences(effect)
 	const closure = closureOf(world, [], references)
-	if (closure.problems.length > 0) return { ok: false, reason: `its references do not resolve (${closure.problems.map(problem => `${problem.reference.target}: ${problem.reason}`).join('; ')}); validate reports them` }
+	if (closure.problems.length > 0) return { ok: false, reason: `it cannot be read (${closure.problems.map(problem => problem.reason === 'typeInvalid' ? `the type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid` : `the reference ${problem.reference.target} does not resolve: ${problem.reason}`).join('; ')}); validate reports it` }
 	const sets = Object.keys(effect.set)
 	if (sets.some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) return { ok: false, reason: 'it sets a noun computed by its definedBy (effect.set_computed); validate reports it' }
 	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { followUp: effect.set, holds: EFFECT_HOLDS } } })
