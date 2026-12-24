@@ -628,7 +628,8 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			if (nounFormulaType(type)) {
 				const target = typeof type.noun === 'string' ? nounByName(type.noun) : undefined
 				const noun = target === undefined ? undefined : world.noun(target)
-				declaredTypes.set(entry.id, !type.optional ? noun?.type : noun?.type && noun.type.type !== 'list' ? { ...noun.type, optional: true } : undefined)
+				// 清單公式不能寫 `optional`：照樣用清單的欄位解析，讓 `optional` 自己的訊息出得來。
+				declaredTypes.set(entry.id, noun?.type && noun.type.type !== 'list' && type.optional ? { ...noun.type, optional: true } : noun?.type)
 				continue
 			}
 			// 直接寫的型別（直接寫的 enum 的值照名詞 enum 的 key 檢視，D358）：先全部換好，同一批裡任何定義引用它時看到的都是同一個型別。
@@ -640,8 +641,10 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			convertedTypes.set(entry.id, converted)
 			// `record` 和清單的欄位可以沿用名詞的型別（`{ noun }`，D498 (3)）：換成實際的型別；寫錯的由內容檢查報，這裡當成看不出型別。
 			const inside = isRecord(converted.type) && (converted.type.type === 'record' || converted.type.type === 'list')
-			const usable = isRecord(converted.type) && (!inside || validateNounType(converted.type, '/type', 'storage').length === 0)
-			declaredTypes.set(entry.id, usable ? inside ? world.resolveType(converted.type) : converted.type as unknown as StoredNounType : undefined)
+			const { optional, ...bare } = isRecord(converted.type) ? converted.type : {}
+			const declared = isRecord(converted.type) && converted.type.type === 'list' && optional === true ? bare : converted.type
+			const usable = isRecord(declared) && (!inside || validateNounType(declared, '/type', 'storage').length === 0)
+			declaredTypes.set(entry.id, usable ? inside ? world.resolveType(declared) : converted.type as unknown as StoredNounType : undefined)
 		}
 	}
 	// 這一批的公式直接寫的 enum 值和 `record` 的欄位（換好之後的 ID）也是 Workspace 裡的元素：明寫的公式、Predicate `id` 不能佔用它們，和單獨寫時由

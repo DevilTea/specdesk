@@ -10,6 +10,7 @@ import { enterItem, isFieldForm, isPositionForm, itemStart, reached, readsList, 
  *
  * 同分的幾筆數到的一樣多，沒有說誰排在前面，拿它來留前幾筆會多留或少留。這種寫法求得出值，並列的主張問不到，所以看寫法：比的是兩筆的同一個值，那個值不是識別欄位，同一個 `where` 裡
  * 也沒有再比兩筆的識別欄位或位置。`neq` 識別欄位只是排除自己，不算說清楚。
+ * 那個值另外還和某一筆算出來的別的值比大小時，數的是一段範圍（前 7 天內的、兩筆之間的），不是排名。
  */
 export type TiedRank = Readonly<{ list: StoredListSource; /** 比大小的值（存放的寫法）。 */ by: unknown; identity?: string }>
 
@@ -74,12 +75,16 @@ function tiedBy(world: ExpressionWorld, where: unknown, list: StoredListSource, 
 	if (type?.type !== 'list') return undefined
 	const { identity } = type
 	const compared: unknown[] = []
+	/** 每一個比大小的裡，數的那一筆的值和另一邊。 */
+	const sides: (readonly [mine: unknown, other: unknown])[] = []
 	const visit = (value: unknown): void => {
 		if (Array.isArray(value)) return value.forEach(visit)
 		if (!isRecord(value)) return
 		if (ORDER_OPS.has(String(value.op)) && Array.isArray(value.args)) {
 			const [left, right] = value.args as unknown[]
 			for (const [mine, other] of [[inner, outer], [outer, inner]] as const) {
+				if (mine === inner) sides.push([alone(left, inner), right])
+				else sides.push([alone(right, inner), left])
 				const [a, b] = [alone(left, mine), alone(right, other)]
 				if (a !== undefined && JSON.stringify(a) === JSON.stringify(b)) compared.push(a)
 			}
@@ -88,7 +93,14 @@ function tiedBy(world: ExpressionWorld, where: unknown, list: StoredListSource, 
 	}
 	visit(where)
 	const settles = (value: unknown) => isRecord(value) && (isPositionForm(value) || (identity !== undefined && value.field === identity && value.follow === undefined))
-	return compared.length === 0 || compared.some(settles) ? undefined : { list, by: compared[0], ...(identity === undefined ? {} : { identity }) }
+	const same = (a: unknown, b: unknown) => a !== undefined && JSON.stringify(a) === JSON.stringify(b)
+	const window = sides.some(([mine, other]) => same(mine, compared[0]) && readsItem(other) && !same(alone(other, outer), compared[0]))
+	return compared.length === 0 || compared.some(settles) || window ? undefined : { list, by: compared[0], ...(identity === undefined ? {} : { identity }) }
+}
+
+/** 讀了任何一筆的欄位或位置。 */
+function readsItem(value: unknown): boolean {
+	return Array.isArray(value) ? value.some(readsItem) : isRecord(value) && !isRecord(value.literal) && (isFieldForm(value) || isPositionForm(value) || Object.values(value).some(readsItem))
 }
 
 /** 只讀 `name` 那一筆的運算式，拿掉代號（位置留著）；沒有讀它，或讀了別的一筆時是 undefined。 */

@@ -266,7 +266,8 @@ function listOk(world: ExpressionWorld, type: StoredListType, value: unknown, ou
 	const parts = isRecord(value) && value.op === 'collect' && value.first === undefined ? arranged(world, value, outer) : undefined
 	if (!isRecord(value) || !parts) return TRUE
 	const { names: [item, other, third], list, scopeOf, both, at, every, matches, ofMatching, before, tied, inPlace, fields, arrangedOk } = parts
-	const { limit } = value
+	// 下面把 `limit` 放進逐筆的運算裡，那裡不能寫具名的 Predicate。
+	const limit = value.limit === undefined ? undefined : unnamed(world, value.limit)
 	const integer = (count: number | string) => ({ literal: { type: 'integer', value: String(count) } })
 	const count = (name: string, where: unknown) => ({ op: 'count', list, as: name, ...(where === TRUE ? {} : { where }) })
 	const compared = (op: string, left: unknown, right: unknown) => ({ op, args: [left, right] })
@@ -288,6 +289,16 @@ function listOk(world: ExpressionWorld, type: StoredListType, value: unknown, ou
 		maxItems === undefined || (parts.maxItems !== undefined && parts.maxItems <= maxItems) ? TRUE : anyOf([compared('lte', count(item, matches(item)), integer(maxItems)), ...(limit === undefined ? [] : [compared('lte', limit, integer(maxItems))])]),
 		unique ? TRUE : ofKept(compared('lte', count(other, allOf([matches(other), kept(other, third), { op: 'eq', args: [at(key, other), at(key, item)] }])), integer(1))),
 	])
+}
+
+/** 具名的 Predicate 換成它的內容；循環的由 validate 另外報，照原樣留著。 */
+function unnamed(world: ExpressionWorld, value: unknown, open: readonly string[] = []): unknown {
+	if (Array.isArray(value)) return value.map(item => unnamed(world, item, open))
+	if (!isRecord(value) || isRecord(value.literal)) return value
+	const name = value.predicate
+	const named = typeof name === 'string' && !open.includes(name) ? world.definition(name)?.element.predicate?.predicate : undefined
+	if (named !== undefined) return unnamed(world, named, [...open, name as string])
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, unnamed(world, item, open)]))
 }
 
 /** `collect` 讀的清單和排法寫成的條件：兩筆（或三筆）拿來比時，每一筆都用自己的代號。寫法不對時是 undefined。 */

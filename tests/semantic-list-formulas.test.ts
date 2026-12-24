@@ -160,6 +160,11 @@ describe('what is written wrong (2; D472)', () => {
 		expect((await nested).map(item => item.message)).toEqual([expect.stringContaining('collect')])
 	})
 
+	it('names optional, with and without a rewritten item', async () => {
+		expect(await errors({ kept: { type: { noun: 'versions', optional: true }, expression: { op: 'collect', list: 'versions', as: 'v', of: { record: { id: of('v', 'id'), savedAt: of('v', 'savedAt'), kind: of('v', 'kind') } } } } })).toEqual([['expression.reference_kind', '/type/noun', true, expect.stringContaining('leave out optional')]])
+		expect((await refusalOf(workspace(formulas({ kept: kept({}, { optional: true }) })))).map(item => [item.code, item.message])).toEqual([['semantic.expression_invalid', expect.stringContaining('optional')]])
+	})
+
 	it('says to read the formula instead of defining a list noun with it', async () => {
 		const { engine, ids } = await workspace(noun('autos', { type: 'list', identity: 'id', fields: FIELDS }, { definedBy: { formula: 'kept' } }), formulas({ kept: { type: { noun: 'versions' }, expression: { op: 'collect', list: 'versions' } } }))
 		const reported = (await validate(engine)).filter(item => item.node === ids['tmp:autos'])
@@ -194,6 +199,21 @@ describe('an order that is not settled (3; D511, D512)', () => {
 
 	it('reports a result that is ordered', async () => {
 		expect(await codes({ orderBy: [NEWEST], limit: undefined }, { ordered: true })).toEqual(TIED)
+	}, 60_000)
+})
+
+describe('conditions made from a list formula', () => {
+	it('finds the conflict when limit asks a predicate by name', async () => {
+		const target = noun('target', { type: 'integer', min: '0', max: '9' })
+		const go: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:o', data: { key: 'go', title: '去', outcomes: [{ key: 'refused', code: 'REFUSED', title: '不能', kind: 'failure' }, { key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['target'] }] } as unknown as JsonObject }
+		const large = op('gt', { noun: 'keep' }, int(1))
+		const effect = (alias: string, value: number) => rule(alias, { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { target: int(value) } }] } })
+		for (const condition of [large, { predicate: 'large' }]) {
+			const limited = kept({ orderBy: [NEWEST], limit: { op: 'if', condition, then: int(1), else: int(2) } })
+			const refused = rule('tmp:r', { anchors: [{ operationId: 'go', kind: 'condition', outcome: 'refused', predicate: 'some' }], expression: { formulas: { kept: limited }, predicates: { large: { predicate: large }, some: { predicate: op('gt', { op: 'count', list: { formula: 'kept' } }, int(0)) } } } })
+			const { engine, ids } = await workspace(target, go, refused, effect('tmp:a', 1), effect('tmp:b', 2))
+			expect((await validate(engine)).filter(item => item.node === ids['tmp:o']).map(item => item.code)).toEqual(['effect.conflict'])
+		}
 	}, 60_000)
 })
 
@@ -239,6 +259,13 @@ describe('ranking by counting (5; collaboration 84)', () => {
 		expect(await ranks(newer(op('gt', of('o', 'id'), of('v', 'id'))))).toEqual([])
 		expect(await ranks(newer(op('gt', of('o', 'savedAt'), of('v', 'id'))))).toEqual([])
 		expect(await ranks(newer(same))).toEqual([])
+		// 一段範圍裡的筆數：前兩個單位內的、兩筆之間的。
+		const window = op('all', op('lte', of('o', 'savedAt'), of('v', 'savedAt')), op('gte', of('o', 'savedAt'), op('sub', of('v', 'savedAt'), int(2))))
+		expect(await ranks(newer(window))).toEqual([])
+		const between = { op: 'count', list: 'versions', as: 'o', where: op('all', op('gt', of('o', 'savedAt'), of('v', 'savedAt')), op('lt', of('o', 'savedAt'), of('w', 'savedAt'))) }
+		expect((await found(rule('tmp:r', { expression: { predicates: { next: { predicate: { op: 'exists', list: 'versions', as: 'v', holds: { op: 'exists', list: 'versions', as: 'w', holds: op('eq', between, int(0)) } } } } } }))).map(item => item.code)).toEqual([])
+		// 只多一個固定的界限，還是排名。
+		expect(await ranks(newer(op('all', later, op('gte', of('o', 'savedAt'), int(1)))))).toHaveLength(1)
 		expect(await ranks({ ...newer(op('gt', of('o', 'savedAt'), of('v', 'savedAt'))), where: op('lt', { op: 'count', list: 'steps', as: 'o', where: later }, { noun: 'keep' }) })).toEqual([])
 	}, 60_000)
 })

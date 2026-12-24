@@ -145,13 +145,13 @@
           - 接起兩份清單（`concat`）還沒有開放，寫了是寫入拒絕（A 級）。
           - 現況〔實作：組 2c-1〕：`bedrock/expression` 格式版本 12。平台的預設上限內，「沒有人比選到的更該被選」這種每一筆都和結果比的主張約查到 3 筆，排序用到時間或文字時少一些；超過時是限定大小或抽樣。
         - **清單公式**〔推得：D498 (2)、D511、D512〕（補格式組 2c-2，照 [research/logic-extension](../research/logic-extension.md) §3.2、§3.3）：公式的型別可以是 list，運算式是一個沒有 `first` 的 `collect`：`{ op: "collect", list, as?, where?, orderBy?, limit?, of? }` 挑出符合 `where` 的，照 `orderBy` 排好，留前 `limit` 筆，每一筆改寫成 `of`（一筆 `record`；省略時是整筆）。例：自動存的版本只留最新的 10 個，結果是那些版本的編號。
-          - **型別**寫 `{ type: "list", identity?, ordered?, maxItems?, fields }`，或 `{ noun: <list 名詞> }` 沿用那個名詞的欄位、識別欄位、`maxItems` 和 `ordered`。清單公式一定有值，一筆都沒有就是空的清單，所以寫 `optional` 是 B 級。
+          - **型別**寫 `{ type: "list", identity?, ordered?, maxItems?, fields }`，或 `{ noun: <list 名詞> }` 沿用那個名詞的欄位、識別欄位、`maxItems` 和 `ordered`。清單公式一定有值，一筆都沒有就是空的清單，所以不能寫 `optional`：直接寫的型別加上它是寫入拒絕（A 級，和 list 名詞相同），`{ noun, optional: true }` 是 B 級。
           - 整個運算式只能是一個 `collect`，別的寫法是 B 級。沒有 `first` 的 `collect` 不能直接寫在別的運算裡（A 級），要用結果就引用公式。
           - **讀它**：`list: { formula: <名稱> }` 可以用在每一種逐筆的運算和另一個 `collect`。整份只能放在 `eq`、`neq` 的一邊，兩邊要出自同一個 list 名詞。例子列的預期值寫整份清單，順序照公式宣告的 `ordered` 比。
           - **`limit`** 是整數的運算式，在清單外面算（可以讀名詞，不能讀每一筆的欄位）。清單沒有宣告順序又沒寫 `orderBy` 時，沒有「前幾筆」，是 B 級；結果宣告 `ordered` 時也一樣。寫成負的字面值是 B 級。
           - **並列**：`limit` 切在分不出先後的幾筆中間，而且它們的結果不同時，求不出值，提醒和取第一筆相同（`formula.order_tied` 等）；結果都相同時不算〔共識：D512〕。公式宣告 `ordered` 時，留下的任何兩筆分不出先後、結果又不同，也求不出值。來源的清單有宣告順序時照原本的順序，不會並列〔共識：D511〕。
           - **超出宣告的範圍**（`formula.result_out_of_range`）：`limit` 算出負數、結果的識別值重複、筆數超過 `maxItems`、某個欄位超出範圍。訊息寫是哪一種。
-          - **用筆數寫的排名**：逐筆讀一份清單時，數同一份清單裡同一個值比較大（或比較小）的有幾筆，例如「比它新的不到 10 個」。值相同的幾筆排名也相同，沒有說誰在前，可能多留或少留。求得出值，所以照寫法判斷，在公式、Predicate 是 `formula.rank_tied`，在效果是 `effect.rank_tied`，都是未完成（D 級）。比的是識別欄位，或同一個 `where` 裡另外比了識別欄位的大小或位置，就沒有。性質不看：排名在那裡常是必要條件，同分沒有關係。
+          - **用筆數寫的排名**：逐筆讀一份清單時，數同一份清單裡同一個值比較大（或比較小）的有幾筆，例如「比它新的不到 10 個」。值相同的幾筆排名也相同，沒有說誰在前，可能多留或少留。求得出值，所以照寫法判斷，在公式、Predicate 是 `formula.rank_tied`，在效果是 `effect.rank_tied`，都是未完成（D 級）。比的是識別欄位，或同一個 `where` 裡另外比了識別欄位的大小或位置，就沒有。那個值另外還和某一筆算出來的別的值比大小時，數的是一段範圍（前 7 天內的、兩筆之間的），不是排名，也沒有。只認得直接這樣寫的：改用 `sum`、先相減再和 0 比時看不出來。性質不看：排名在那裡常是必要條件，同分沒有關係。
           - 還沒有開放：list 名詞的 `definedBy` 指到清單公式（`noun.defined_by_type`）、`effect` 和 `followUp` 把整個 list 名詞設成清單公式。都是 B 級。
           - 現況〔實作：組 2c-2〕：`bedrock/expression` 格式版本 13。
         - 現況〔實作：#291〕：`bedrock/expression` 的 wire format 升到格式版本 4。list 型別加 `identity`（欄位的名稱，欄位是 `text`、`integer` 或 `enum`），欄位型別加 `{ type: "ref", list }`；運算式加 `{ op: "count", list, where? }`（`{ op: "count", arg }` 照舊是集合的個數，兩種由形狀分辨）、`{ op: "unionOver" | "intersectOver", list, of }`（D466；空的 list 的交集是集合可以放的全部值），Predicate 加 `{ op: "forall" | "exists", list, holds }`，每一筆裡用 `{ field, follow: [...] }` 沿 ref 讀對方的欄位。`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver` 在格式版本 10 之前互相不巢狀，每一筆裡也不能直接寫具名的 Predicate（D487 (2)）。由定義算出的名詞（D468）和每一筆無關，公式算出的和 Predicate 算出的都可以在每一筆裡讀，它的定義照自己的規則檢查：specdesk 把 Predicate 算出的名詞在每一筆裡編譯成取值成 boolean 的隱藏公式（`if (Predicate) then true else false`），和公式算出的名詞一樣用公式引用。
