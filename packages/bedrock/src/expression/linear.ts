@@ -219,7 +219,12 @@ function same(a: Symbolic, b: Symbolic): LinearFormula {
 		const other = (b as TruthSymbol).truth
 		return anyOf(allOf(a.truth, other), allOf(negate(a.truth), negate(other)))
 	}
-	// 集合不會被比較（型別檢查），剩下 enum 和當成 enum 的 text。
+	// 集合沒有直接的比較（型別檢查），但是並列的幾筆 `of` 一不一樣要逐值比（清單公式）。
+	if (a.kind === 'set') {
+		const other = b as SetSymbol
+		return conjunction([...new Set([...a.members.keys(), ...other.members.keys()])].map(value => equalTo(member(a, value), member(other, value))))
+	}
+	// 剩下 enum 和當成 enum 的 text。
 	return disjunction((a as EnumSymbol).cases.flatMap(x => (b as EnumSymbol).cases.filter(y => x.value === y.value)
 		.map(y => allOf(x.when, y.when))))
 }

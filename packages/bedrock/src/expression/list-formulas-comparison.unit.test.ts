@@ -753,4 +753,70 @@ describe('list formulas and an evaluator that only knows the written definition'
 				.toBeGreaterThan(0)
 		}
 	})
+
+	/** 每種型別的欄位：並列的兩筆要比 `of` 一不一樣，每種都有自己的比法。 */
+	it.each<[string, Written, readonly Written[]]>([
+		['boolean', { type: 'boolean' }, [true, false]],
+		['enum', { type: 'enum', values: ['a', 'b'] }, ['a', 'b']],
+		['set', { type: 'set', values: ['x', 'y'] }, [[], ['x'], ['y'], ['x', 'y']]],
+		['optional set', { type: 'set', values: ['x', 'y'], optional: true }, [null, [], ['x']]],
+		['text', { type: 'text' }, ['a', 'b']],
+		['integer', { type: 'integer' }, ['0', '1']],
+		['money', { type: 'money', currency: 'TWD', scale: 2 }, ['0.50', '1.00']],
+		['instant', { type: 'instant' }, ['2026-01-01T00:00:00Z', '2027-01-01T00:00:00Z']],
+		['duration', { type: 'duration' }, ['PT0S', 'PT1H']],
+		['record', { type: 'record', optional: true, fields: { k: { type: 'set', values: ['x', 'y'] } } }, [null, { k: [] }, { k: ['x'] }]],
+	])('compares a tied %s in the proof the way the evaluation does', (_, type, values) => {
+		const formula = (more: object, ordered: object): Written => ({ type: { type: 'list', fields: { v: type }, ...ordered }, expression: { op: 'collect', list: 'rows', orderBy: [{ by: { field: 'p' } }], of: { record: { v: { field: 'v' } } }, ...more } })
+		const one: Written = { op: 'gte', args: [{ op: 'count', list: { formula: 'top' } }, { literal: { type: 'integer', value: '0' } }] }
+		for (const [more, ordered] of [[{ limit: { literal: { type: 'integer', value: '1' } } }, {}], [{}, { ordered: true }]] as const) {
+			const defined = defineExpression({ nouns: { rows: { type: { type: 'list', maxItems: 2, fields: { p: { type: 'integer' }, v: type } } } }, formulas: { top: formula(more, ordered) }, predicates: { one: { predicate: one } } } as ExpressionDefinition)
+			if (!defined.valid)
+				throw new Error(JSON.stringify(defined.diagnostics))
+			const written = getCompiled(defined.data)!
+			const { compiled } = coreOf(defined.data, written)
+			const encoding = encodeExpression(compiled, rangesOf(compiled, 'raw'), { formulas: [], predicates: ['one'] }, { maxVariables: 4_000, maxSize: 400_000 })
+			const { ok } = encoding.predicates.get('one')!
+			for (const a of values) {
+				for (const b of values) {
+					for (const p of ['0', '1']) {
+						const inputs = { rows: [{ p: '0', v: a }, { p, v: b }].map(({ v, ...row }) => v === null ? row : { ...row, v }) } as ExpressionInputs
+						const works = p === '1' || a === b
+						const evaluated = evaluateExpression(defined.data, inputs)
+						expect(evaluated.success && evaluated.formulas.top, JSON.stringify(inputs))
+							.toMatchObject(works ? { status: 'value' } : { status: 'failed', diagnostic: { code: 'ORDER_TIED' } })
+						const lowered = lowerInputs(written, inputs, written.dependencies.predicates.one!.transitiveNouns) as Written
+						const outcome = satisfiableWith(encoding.variables, allOf(conjunction(encoding.constraints), ok), encoding.known(lowered.inputs), { nodes: 40_000, cases: 20_000, work: 20_000_000 })
+						expect(outcome, JSON.stringify(inputs))
+							.toBe(works ? 'sat' : 'unsat')
+					}
+				}
+			}
+		}
+	})
+
+	it('needs a value from tied items that limit leaves out, in the proof as well', () => {
+		const plus = { op: 'add', args: [{ field: 't' }, { literal: { type: 'integer', value: '1' } }] }
+		const definition: Written = {
+			nouns: { rows: { type: { type: 'list', maxItems: 2, fields: { p: { type: 'integer' }, t: { type: 'integer', optional: true } } } } },
+			formulas: { top: { type: { type: 'list', fields: { v: { type: 'integer' } } }, expression: { op: 'collect', list: 'rows', orderBy: [{ by: { field: 'p' } }], limit: { literal: { type: 'integer', value: '1' } }, of: { record: { v: plus } } } } },
+			predicates: { one: { predicate: { op: 'gte', args: [{ op: 'count', list: { formula: 'top' } }, { literal: { type: 'integer', value: '0' } }] } } },
+		}
+		const defined = defineExpression(definition)
+		if (!defined.valid)
+			throw new Error(JSON.stringify(defined.diagnostics))
+		const written = getCompiled(defined.data)!
+		const { compiled } = coreOf(defined.data, written)
+		const encoding = encodeExpression(compiled, rangesOf(compiled, 'raw'), { formulas: [], predicates: ['one'] }, { maxVariables: 4_000, maxSize: 400_000 })
+		for (const [p, status] of [['0', 'failed'], ['1', 'value']] as const) {
+			for (const t of ['-1', '0', '1']) {
+				const inputs = { rows: [{ p: '0', t }, { p }] }
+				expect(evaluateExpression(defined.data, inputs), t)
+					.toMatchObject({ formulas: { top: { status } } })
+				const lowered = lowerInputs(written, inputs, written.dependencies.predicates.one!.transitiveNouns) as Written
+				expect(satisfiableWith(encoding.variables, allOf(conjunction(encoding.constraints), encoding.predicates.get('one')!.ok), encoding.known(lowered.inputs), { nodes: 40_000, cases: 20_000, work: 20_000_000 }), t)
+					.toBe(status === 'value' ? 'sat' : 'unsat')
+			}
+		}
+	})
 })
