@@ -9,7 +9,7 @@
 import type { SearchStats } from './proof-probe'
 import type { Rational } from './rational'
 import { proofProbe } from './proof-probe'
-import { addRational, compareRational, divideRational, floorDivide, floorRational, gcdOf, isIntegerRational, multiplyRational, rational, subtractRational, ZERO } from './rational'
+import { addRational, divideRational, floorDivide, floorRational, gcdOf, isIntegerRational, multiplyRational, rational, subtractRational, ZERO } from './rational'
 
 /** 線性式 `Σ 係數 × 變數 + constant`：係數和常數是整數，變數用索引表示，係數是 0 的項不放。 */
 export interface Linear {
@@ -223,6 +223,8 @@ interface Node {
 	readonly ors: Or[]
 	/** 界改了、還沒照它收緊的變數。 */
 	readonly touched: number[]
+	/** 上一層放鬆問題的解：這一層從它附近開始找。只有 `lazy` 的拆法記（{@link SplitStrategy}）。 */
+	readonly near?: readonly Rational[]
 }
 
 /**
@@ -669,9 +671,9 @@ function propagate(node: Node, watch: Watch, spend: (work: number) => void, blam
 }
 
 function within(value: Rational, min: bigint | undefined, max: bigint | undefined): -1 | 0 | 1 {
-	if (min !== undefined && compareRational(value, rational(min)) < 0)
+	if (min !== undefined && value.n < min * value.d)
 		return -1
-	if (max !== undefined && compareRational(value, rational(max)) > 0)
+	if (max !== undefined && value.n > max * value.d)
 		return 1
 	return 0
 }
@@ -686,29 +688,41 @@ function relaxation(node: Node, spend: (work: number) => void, stats?: SearchSta
 	const rows = node.active.map(id => node.rows[id]!)
 	const lower = [...node.lower, ...rows.map(row => row.min)]
 	const upper = [...node.upper, ...rows.map(row => row.max)]
-	// 非基本變數先放在界上（沒有界時是 0），基本變數的值由它們算出。
-	const value: Rational[] = node.lower.map((min, index) => rational(min ?? node.upper[index] ?? 0n))
+	// 非基本變數先放在界上（沒有界時是 0），基本變數的值由它們算出。記了上一層的解時，改放在它取整數、再移進現在的界裡的地方：多出來的限制通常只差一點，不用從頭 pivot。
+	const value: Rational[] = node.lower.map((min, index) => {
+		const max = node.upper[index]
+		const near = node.near && floorRational(node.near[index]!)
+		return rational(near === undefined ? min ?? max ?? 0n : min !== undefined && near < min ? min : max !== undefined && near > max ? max : near)
+	})
 	const tableau = new Map<number, Map<number, Rational>>()
+	/** 超出界的基本變數和超出哪一邊；一次 pivot 只動到幾個基本變數的值，不用每次全部重看。 */
+	const outside = new Map<number, -1 | 1>()
+	const check = (basic: number): void => {
+		const side = within(value[basic]!, lower[basic], upper[basic])
+		if (side === 0)
+			outside.delete(basic)
+		else
+			outside.set(basic, side)
+	}
 	for (const [index, row] of rows.entries()) {
 		const coefficients = new Map<number, Rational>()
-		let total = ZERO
+		let total = 0n
 		for (const [variable, coefficient] of row.coefficients) {
 			coefficients.set(variable, rational(coefficient))
-			total = addRational(total, multiplyRational(rational(coefficient), value[variable]!))
+			// 一開始的值都是整數。
+			total += coefficient * value[variable]!.n
 		}
 		tableau.set(count + index, coefficients)
-		value.push(total)
+		value.push(rational(total))
+		check(count + index)
 		spend(coefficients.size)
 	}
 	for (;;) {
 		// Bland 規則：超出界的基本變數和能動的非基本變數都挑索引最小的。
 		let leaving: number | undefined
 		let direction: -1 | 0 | 1 = 0
-		for (const basic of tableau.keys()) {
-			if (leaving !== undefined && basic > leaving)
-				continue
-			const side = within(value[basic]!, lower[basic], upper[basic])
-			if (side !== 0) {
+		for (const [basic, side] of outside) {
+			if (leaving === undefined || basic < leaving) {
 				leaving = basic
 				direction = side
 			}
@@ -725,8 +739,8 @@ function relaxation(node: Node, spend: (work: number) => void, stats?: SearchSta
 				continue
 			const up = (coefficient.n > 0n) === (direction < 0)
 			const movable = up
-				? upper[variable] === undefined || compareRational(value[variable]!, rational(upper[variable])) < 0
-				: lower[variable] === undefined || compareRational(value[variable]!, rational(lower[variable])) > 0
+				? upper[variable] === undefined || value[variable]!.n < upper[variable] * value[variable]!.d
+				: lower[variable] === undefined || value[variable]!.n > lower[variable] * value[variable]!.d
 			if (movable)
 				entering = variable
 		}
@@ -749,11 +763,13 @@ function relaxation(node: Node, spend: (work: number) => void, stats?: SearchSta
 				solved.set(variable, divideRational(rational(-coefficient.n, coefficient.d), pivot))
 		}
 		tableau.delete(leaving)
+		outside.delete(leaving)
 		for (const [basic, other] of tableau) {
 			const factor = other.get(entering)
 			if (factor === undefined)
 				continue
 			value[basic] = addRational(value[basic]!, multiplyRational(factor, step))
+			check(basic)
 			other.delete(entering)
 			spend(solved.size)
 			for (const [variable, coefficient] of solved) {
@@ -765,6 +781,7 @@ function relaxation(node: Node, spend: (work: number) => void, stats?: SearchSta
 			}
 		}
 		tableau.set(entering, solved)
+		check(entering)
 	}
 }
 
@@ -787,8 +804,8 @@ function holdAt(roots: readonly LinearFormula[], model: readonly bigint[], watch
 	return roots.every(root => decide(root, point, watch, spend) === true)
 }
 
-function child(node: Node, pending: readonly LinearFormula[], ors: Node['ors'], touched: readonly number[] = []): Node {
-	return { lower: [...node.lower], upper: [...node.upper], rows: [...node.rows], active: [...node.active], pending: [...pending], ors: [...ors], touched: [...touched] }
+function child(node: Node, near: readonly Rational[] | undefined, pending: readonly LinearFormula[], ors: Node['ors'], touched: readonly number[] = []): Node {
+	return { ...(near ? { near } : {}), lower: [...node.lower], upper: [...node.upper], rows: [...node.rows], active: [...node.active], pending: [...pending], ors: [...ors], touched: [...touched] }
 }
 
 /** 式子在一個點上成不成立；點可以不是整數。公式的深度可能很大，用明確的堆疊走訪。 */
@@ -831,7 +848,8 @@ function satisfiedAt(root: LinearFormula, point: readonly Rational[], spend: (wo
  * 一種拆法。平常選項最少的 or 先拆，一樣少時照寫的順序，`cases` 算每次拆出幾個選項。
  *
  * - `focused`：試後面的選項時記下前面的都不成立，同樣的情況不會找第二次；最不容易成立、最常造成矛盾的 or 先拆；`cases` 只算沒有馬上矛盾的。同一個條件出現在很多個 or 裡的公式（巢狀的量詞）情況少很多。
- * - `lazy`：只拆放鬆問題的解還不滿足的 or。和矛盾無關的 or 多半已經滿足，不會每一個都拆開。
+ * - `lazy`：只拆放鬆問題的解還不滿足的 or。和矛盾無關的 or 多半已經滿足，不會每一個都拆開。放鬆問題從上一層的解開始找，pivot 少很多；沒有開時每次從界上開始，找到的解比較小：文字用編號表示，編號小的
+ *   才換得回符合樣式的文字，候選的反例比較容易確認。
  */
 export interface SplitStrategy {
 	readonly focused: boolean
@@ -932,6 +950,7 @@ function* search(variables: readonly IntegerVariable[], formula: LinearFormula, 
 				yield
 				continue
 			}
+			const near = lazy ? solution : undefined
 			const fractional = solution.findIndex(value => !isIntegerRational(value))
 			const model = fractional < 0 ? solution.map(value => value.n) : undefined
 			if (node.ors.length > 0) {
@@ -957,7 +976,7 @@ function* search(variables: readonly IntegerVariable[], formula: LinearFormula, 
 					tried(chosen.args.length)
 				// 後放的先處理：倒著放，情況照寫的順序試。
 				for (const [index, option] of [...chosen.args.entries()].reverse()) {
-					stack.push(child(node, focused
+					stack.push(child(node, near, focused
 						? [option, ...chosen.args.slice(0, index)
 								.map(negate)]
 						: [option], rest))
@@ -970,9 +989,9 @@ function* search(variables: readonly IntegerVariable[], formula: LinearFormula, 
 			if (stats)
 				stats.branches++
 			const floor = floorRational(solution[fractional]!)
-			const above = child(node, [], [], [fractional])
+			const above = child(node, near, [], [], [fractional])
 			above.lower[fractional] = floor + 1n
-			const below = child(node, [], [], [fractional])
+			const below = child(node, near, [], [], [fractional])
 			below.upper[fractional] = floor
 			stack.push(above, below)
 			yield
