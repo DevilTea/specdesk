@@ -909,7 +909,10 @@
       "value_check_incomplete": "Whether an effect uses a value that is not given was not checked.",
       "change_unlisted": "The effect changes a noun that neither the outcome’s changes nor its returned nouns list.",
       "reads_returned_noun": "The effect reads a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
-      "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set."
+      "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set.",
+      "add_order_unknown": "Two effects of the same outcome add items to a list whose order matters, and nothing says whose come first. Write them in one effect, in the order they are added.",
+      "replace_and_edit": "Effects of the same outcome do not go together: one replaces the whole list and another changes its items. Write them as one effect.",
+      "add_repeated": "Two effects of the same outcome each add an item with the same content, so the list has it twice afterwards. If they mean the same thing, keep one."
     },
     "operation": {
       "event_lifecycle_missing": "An event the outcome triggers points to a Lifecycle that does not exist.",
@@ -2708,6 +2711,18 @@
         "whenUnavailable": "becomes “{key}” when the event is unavailable",
         "creates": "Creates"
       }
+    },
+    "effects": {
+      "title": "Effects",
+      "after": "After the outcome “{outcome}”",
+      "value": "becomes",
+      "whole": "is replaced by",
+      "remove": "Remove every item where",
+      "change": "Change every item where",
+      "changeAll": "Change every item",
+      "add": "Add an item",
+      "field": "{field} becomes",
+      "rule": "The Rule with this effect"
     },
     "anchorKind": {
       "permission": "Permission",
