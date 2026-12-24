@@ -786,10 +786,18 @@ function edit(entry: Data, path: SourcePath, context: Context): boolean {
 	return every(results)
 }
 
-/** 一個性質：`{ holds, assume?, followUp?, description? }`；`followUp` 的每一項是運算式，或 list 名詞的 `{ op: "map", set }`、`{ edit }`。 */
+/** 一個性質：`{ holds, assume?, followUp?, sourceOnly?, description? }`；`followUp` 的每一項是運算式，或 list 名詞的 `{ op: "map", set }`、`{ edit }`。 */
 function property(value: unknown, path: SourcePath, context: Context): boolean {
-	if (!record(value) || !keys(value, ['holds'], ['assume', 'followUp', 'description']) || (value.description !== undefined && typeof value.description !== 'string') || (value.followUp !== undefined && !record(value.followUp)))
-		return fail(context, 'SHAPE_INVALID', path, 'Expected { holds, assume?, followUp?, description? }')
+	if (!record(value) || !keys(value, ['holds'], ['assume', 'followUp', 'sourceOnly', 'description']) || (value.description !== undefined && typeof value.description !== 'string') || (value.followUp !== undefined && !record(value.followUp)))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { holds, assume?, followUp?, sourceOnly?, description? }')
+	if (value.sourceOnly !== undefined) {
+		const [nouns, { followUp }] = [value.sourceOnly, value]
+		if (followUp === undefined || !Array.isArray(nouns) || nouns.length === 0 || !nouns.every(noun => typeof noun === 'string') || new Set(nouns).size !== nouns.length)
+			return fail(context, 'SHAPE_INVALID', [...path, 'sourceOnly'], 'sourceOnly is a non-empty list of distinct noun names, next to a followUp')
+		const changed = nouns.findIndex(noun => Object.hasOwn(followUp as Data, noun as string))
+		if (changed >= 0)
+			return fail(context, 'SHAPE_INVALID', [...path, 'sourceOnly', changed], `${JSON.stringify(nouns[changed])} is changed by followUp, so it does not belong to the source inputs only`)
+	}
 	const results = [value.assume === undefined || predicate(value.assume, [...path, 'assume'], context, 1, [])]
 	for (const [noun, entry] of Object.entries((value.followUp ?? {}) as Data)) {
 		const at = [...path, 'followUp', noun]

@@ -1045,6 +1045,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		properties[name] = made({
 			...(property.assume ? { assume: root(mentioned(`properties:${name}:assume`, predicate(property.assume, [...base, 'assume'], undefined), [...base, 'assume'])!) } : {}),
 			...(property.followUp || next.length > 0 ? { followUp: ordered } : {}),
+			...(property.sourceOnly ? { sourceOnly: property.sourceOnly } : {}),
 			holds: root(mentioned(`properties:${name}:holds`, predicate(property.holds, [...base, 'holds'], undefined), [...base, 'holds'])!),
 		}, base)
 	}

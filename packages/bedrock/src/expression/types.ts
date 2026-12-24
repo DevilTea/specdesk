@@ -396,11 +396,14 @@ export interface ExpressionListEdit {
  * - `followUp`：第二組輸入，名詞 → 由來源輸入算出的新值；沒列的名詞照抄。list 名詞用 `map`、`edit`，或 `{ formula }` 整份換成一個清單公式的結果。算出來的值
  *   超出名詞的範圍時，這組來源輸入不算（捨棄）。
  * - `holds`：要成立的 Predicate；引用加上 `run: "followUp"` 讀第二組輸入的值。
+ * - `sourceOnly`：只屬於來源輸入的名詞，例如一次呼叫的參數。第二組輸入照抄它們的值，但是不檢查它們的 ref 還指不指得到；沿著指不到的 ref 讀是求不出值。來源輸入的 ref 照樣檢查。
+ *   有 `followUp` 才能寫，不能寫 `followUp` 改的名詞。
  * 性質不被引用，名稱自成一個名稱空間。
  */
 export interface ExpressionProperty {
 	assume?: ExpressionPredicate
 	followUp?: Readonly<Record<string, ExpressionNode | ExpressionListMap | ExpressionListEdit>>
+	sourceOnly?: readonly string[]
 	holds: ExpressionPredicate
 	description?: string
 }
@@ -561,6 +564,8 @@ export interface ExpressionEvaluationRequest {
 	branches?: boolean
 	/** true 時結果另外列出每個公式、Predicate 的本體實際讀到的公式和 Predicate（`reads`）。 */
 	reads?: boolean
+	/** 輸入是改過之後的一組值時，仍然是改之前的值的名詞（和性質的 `sourceOnly` 同一個意思）：不檢查它們的 ref 指不指得到，沿著指不到的 ref 讀是求不出值。 */
+	sourceOnly?: readonly string[]
 }
 
 /**

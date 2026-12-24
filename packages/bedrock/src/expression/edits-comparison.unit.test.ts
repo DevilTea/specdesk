@@ -3,7 +3,7 @@
 import type { PlainInputs, Result } from '../../tests/expression/oracles/edits'
 import type { ExpressionInputs } from './types'
 import { describe, expect, it, vi } from 'vitest'
-import { everyInput, randomDefinition, reference } from '../../tests/expression/oracles/edits'
+import { everyInput, randomDefinition, randomSourceOnly, reference } from '../../tests/expression/oracles/edits'
 import { randomOf } from '../../tests/expression/oracles/optional-values'
 import { checkExpression, defineExpression, evaluateExpressionProperty, proveExpression } from './index'
 
@@ -92,6 +92,47 @@ describe('edits compared with an independent reference', () => {
 			.toBeGreaterThan(seen.trueClaims * 0.75)
 		expect(seen.counterexample)
 			.toBeGreaterThan(seen.falseClaims * 0.75)
+	})
+
+	it('answers the same for nouns that belong to the source inputs only', () => {
+		const seen = { proved: 0, counterexample: 0, incomplete: 0, dangling: 0, failed: 0 }
+		const definitions = new Set<string>()
+		for (const seed of seeds(4000, 200)) {
+			const definition = randomSourceOnly(randomOf(seed)) as Written
+			definitions.add(JSON.stringify(definition))
+			const result = defineExpression(definition) as Written
+			expect(result.diagnostics, String(seed))
+				.toEqual([])
+			for (const [at, name] of Object.keys(definition.properties)
+				.entries()) {
+				let violated = false
+				for (const [index, inputs] of everyInput(definition, new Set(['items', 'k', 'links']))
+					.entries()) {
+					const expected = reference(definition, name, inputs)
+					violated ||= expected.outcome === 'violated'
+					if (index % 11 !== (seed + at) % 11)
+						continue
+					const actual = evaluateExpressionProperty(result.data, name, shown(inputs)) as Written
+					expect(actual.outcome, `${seed} ${name} ${JSON.stringify(inputs)}`)
+						.toBe(expected.outcome)
+					const [link] = inputs.links as readonly Written[]
+					if (link && expected.next && !(expected.next.items as readonly Written[]).some(row => row.id === link.to))
+						seen.dangling++
+					if (expected.outcome === 'failed')
+						seen.failed++
+				}
+				const proof = proveExpression(result.data, { kind: 'property', property: name })
+				seen[proof.status]++
+				if (proof.status !== 'incomplete') {
+					expect(proof.status, `${seed} ${name}`)
+						.toBe(violated ? 'counterexample' : 'proved')
+				}
+			}
+		}
+		expect(definitions.size)
+			.toBe(200)
+		expect(Math.min(...Object.values(seen)))
+			.toBeGreaterThan(50)
 	})
 
 	it('only claims a size that no input within it violates when the list has no maxItems', () => {

@@ -1,7 +1,7 @@
 import type { ExpressionProofResult } from './proof'
 import { describe, expect, it } from 'vitest'
 import { getCompiled } from './definition'
-import { analyzeExpressionBranches, analyzeExpressionRanges, checkExpression, defineExpression, evaluateExpressionProperty, generateExpressionMutants, getExpressionDependencies, proveExpression } from './index'
+import { analyzeExpressionBranches, analyzeExpressionRanges, checkExpression, defineExpression, evaluateExpression, evaluateExpressionProperty, generateExpressionMutants, getExpressionDependencies, proveExpression } from './index'
 
 type Written = any
 
@@ -437,5 +437,112 @@ describe('proving claims about edits', () => {
 			.toMatchObject({ status: 'incomplete', reason: 'unbounded-list' })
 		expect(checkExpression(handleOf(kept, again('oneOwner'), more), { kind: 'property', property: 'p' }, { samples: 50 }))
 			.toMatchObject({ status: 'sampled', bounded: { size: expect.any(Number) } })
+	})
+})
+
+describe('nouns that belong to the source inputs only', () => {
+	const ref = { type: 'ref', list: 'acl' }
+	const user = field('user', 'e')
+	/** 一次呼叫的參數指到要移除的筆：名詞的型別、指到 `a` 的值、`where`，和操作後沿著它的 ref 讀 `level` 的 Predicate（集合沒有）。 */
+	const PICKS: readonly (readonly [string, Written, Written, Written, Written?])[] = [
+		['a set of refs', { type: 'set', of: ref }, ['a'], op('contains', noun('picked'), user)],
+		['an optional set of refs', { type: 'set', of: ref, optional: true }, ['a'], op('contains', { op: 'coalesce', args: [noun('picked'), { literal: { type: 'set', values: [] } }] }, user)],
+		['a list with a ref', { type: 'list', fields: { to: ref } }, [{ to: 'a' }], some('picked', 's', op('eq', field('to', 's'), user)), { field: 'to', of: 's', follow: ['level'] }],
+		['a ref in a record', { type: 'list', fields: { at: { type: 'record', fields: { to: ref } } } }, [{ at: { to: 'a' } }], some('picked', 's', op('eq', { field: 'at', of: 's', follow: ['to'] }, user)), { field: 'at', of: 's', follow: ['to', 'level'] }],
+		['a ref in an inner list', { type: 'list', fields: { lines: { type: 'list', maxItems: 2, fields: { to: ref } } } }, [{ lines: [{ to: 'a' }] }], some('picked', 'o', some(field('lines', 'o'), 's', op('eq', field('to', 's'), user)))],
+	]
+	const sized = (type: Written, maxItems?: number): Written => maxItems === undefined || type.type === 'set' ? type : { ...type, maxItems }
+	const build = (type: Written, where: Written, holds: Written, more: Written = { sourceOnly: ['picked'] }, size: number | undefined = 3): Written => {
+		const { maxItems: _, ...acl } = NOUNS.acl.type
+		return defineExpression({ nouns: { ...NOUNS, acl: { type: sized(acl, size) }, picked: { type: sized(type, size) } }, predicates: { after: { predicate: holds } }, properties: { p: { followUp: edit({ remove: { as: 'e', where } }), ...more, holds: again('after') } } })
+	}
+	const handle = (...args: Parameters<typeof build>): Written => {
+		const result = build(...args)
+		expect(result.diagnostics)
+			.toEqual([])
+		return result.data
+	}
+	const inputs = (picked: Written): Written => ({ acl: [row('a'), row('b')], picked })
+	const property = { kind: 'property', property: 'p' } as const
+	const gone = (where: Written): Written => ({ op: 'forall', list: 'acl', as: 'e', holds: op('not', where) })
+
+	it.each(PICKS)('does not check the refs of %s after the change, and still checks them before', (_, type, picked, where) => {
+		const defined = handle(type, where, gone(where))
+		expect(evaluateExpressionProperty(defined, 'p', inputs(picked)))
+			.toMatchObject({ outcome: 'holds', followUp: { acl: [row('b')], picked } })
+		expect(evaluateExpressionProperty(defined, 'p', inputs(JSON.parse(JSON.stringify(picked)
+			.replace('"a"', '"z"')))))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_INVALID' }] })
+		// 沒有寫的時候和以前相同。
+		expect(evaluateExpressionProperty(handle(type, where, gone(where), {}), 'p', inputs(picked)))
+			.toMatchObject({ outcome: 'discarded', diagnostic: { code: 'INPUT_INVALID' } })
+	})
+
+	it.each(PICKS)('proves and refutes claims after removing what %s points to', (_, type, _picked, where) => {
+		expect(checkExpression(handle(type, where, gone(where)), property))
+			.toMatchObject({ status: 'proved' })
+		expect(proveExpression(handle(type, where, gone(where)), { kind: 'vacuous', property: 'p' }))
+			.toMatchObject({ status: 'counterexample' })
+		for (const size of [3, undefined]) {
+			const refuted = checkExpression(handle(type, where, op('gte', count('acl'), int(1)), { sourceOnly: ['picked'], assume: op('gte', count('acl'), int(1)) }, size), property) as Written
+			expect(refuted.status, String(size))
+				.toBe('counterexample')
+			expect(refuted.inputs.acl.length, String(size))
+				.toBeGreaterThan(0)
+			expect(refuted.followUp.acl)
+				.toEqual([])
+		}
+	})
+
+	it.each(PICKS.filter(([, , , , level]) => level))('has no value along %s to a removed item, and never proves a claim there', (_, type, picked, where, level) => {
+		// 走得到的筆一定成立，所以抽樣也找不到反例；移除的筆求不出值，不能說證明了。
+		const defined = handle(type, where, each('picked', 's', op('gte', level, int(0))))
+		expect(evaluateExpressionProperty(defined, 'p', inputs(picked)))
+			.toMatchObject({ outcome: 'failed', diagnostic: { code: 'INPUT_INVALID' } })
+		expect(proveExpression(defined, property))
+			.toMatchObject({ status: 'incomplete', reason: 'unsupported' })
+		expect(checkExpression(defined, property).status)
+			.not.toBe('proved')
+	})
+
+	it('still checks the refs of the other nouns, and identities', () => {
+		const [, , , where] = PICKS[0]!
+		const defined = handle(PICKS[0]![1], where, each('links', 'l', op('gte', field('to', 'l'), field('to', 'l'))))
+		expect(evaluateExpressionProperty(defined, 'p', { ...inputs(['a']), links: [{ to: 'a' }] }))
+			.toMatchObject({ outcome: 'discarded', diagnostic: { path: ['properties', 'p', 'followUp', 'links', 0, 'to'] } })
+	})
+
+	it('is written next to a followUp that does not change the noun', () => {
+		const [, type, , where] = PICKS[0]!
+		const problem = (more: Written): Written => build(type, where, ALWAYS, more).diagnostics.map((item: Written) => [item.code, item.path.slice(2)
+			.join('/')])
+		for (const sourceOnly of [[], 'picked', ['picked', 'picked'], [1]]) {
+			expect(problem({ sourceOnly }), JSON.stringify(sourceOnly))
+				.toEqual([['SHAPE_INVALID', 'sourceOnly']])
+		}
+		expect(problem({ sourceOnly: ['acl'] }))
+			.toEqual([['SHAPE_INVALID', 'sourceOnly/0']])
+		expect(problem({ sourceOnly: ['picked', 'nothing'] }))
+			.toEqual([['UNKNOWN_NOUN', 'sourceOnly/1']])
+		expect((defineExpression({ nouns: NOUNS, properties: { p: { sourceOnly: ['links'], holds: ALWAYS } } }) as Written).diagnostics)
+			.toMatchObject([{ code: 'SHAPE_INVALID', path: ['properties', 'p', 'sourceOnly'] }])
+	})
+
+	it.each(PICKS)('evaluates definitions on values after the change, with %s from before it', (_, type, picked, where, level) => {
+		const defined = handle(type, where, level ? op('any', gone(where), each('picked', 's', op('gte', level, int(0)))) : gone(where))
+		const after = { acl: [row('b')], picked }
+		expect(evaluateExpression(defined, after))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_INVALID' }] })
+		expect(evaluateExpression(defined, after, { sourceOnly: ['picked'] }))
+			.toMatchObject({ success: true, predicates: { after: { status: 'value', value: true } } })
+		if (level) {
+			expect(evaluateExpression(handle(type, where, each('picked', 's', op('gte', level, int(0)))), after, { sourceOnly: ['picked'] }))
+				.toMatchObject({ success: true, predicates: { after: { status: 'failed', diagnostic: { code: 'INPUT_INVALID' } } } })
+		}
+		expect(evaluateExpression(defined, after, { sourceOnly: ['nothing'] }))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'QUERY_INVALID', path: ['sourceOnly', 'nothing'] }] })
+		// 識別值重複照樣報。
+		expect(evaluateExpression(defined, { acl: [row('b'), row('b')], picked: ['set'].includes(type.type) ? [] : picked }, { sourceOnly: ['picked', 'acl'] }))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_INVALID', path: ['acl', 1, 'user'] }] })
 	})
 })

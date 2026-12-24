@@ -1446,6 +1446,11 @@ function checkProperty(name: string, context: Context): void {
 		else
 			checkWhole(entry as ExpressionNode, list, at, scope, context)
 	}
+	// 改寫之後（lowering.ts）名詞可能拆成好幾個，這裡留著作者寫的名稱。
+	for (const [index, noun] of (context.derived ? [] : property.sourceOnly ?? []).entries()) {
+		if (!Object.hasOwn(context.definition.nouns, noun))
+			context.issues.push(diagnostic('UNKNOWN_NOUN', [...path, 'sourceOnly', index], `Unknown noun ${JSON.stringify(noun)}`))
+	}
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)
 }
 

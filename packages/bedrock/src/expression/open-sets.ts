@@ -1064,7 +1064,7 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 		compareNouns(`properties:${name}:holds`, [...nounsIn([property.followUp, property.holds]), ...used.get(name)!.filter(noun => !assumed.has(noun))], [followUp, holds, rest])
 		for (const value of [assume, holds, ...Object.values(followUp)])
 			root(value)
-		properties[name] = made({ ...(assume ? { assume } : {}), ...(property.followUp ? { followUp } : {}), holds }, base)
+		properties[name] = made({ ...(assume ? { assume } : {}), ...(property.followUp ? { followUp } : {}), ...(property.sourceOnly ? { sourceOnly: property.sourceOnly } : {}), holds }, base)
 	}
 	/** `followUp` 沒有改內容：就是原本的那一份，或沒有值。 */
 	function keeps(set: SetSource, list: string): boolean {

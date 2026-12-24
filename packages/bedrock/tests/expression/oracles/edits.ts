@@ -60,7 +60,13 @@ function cell(node: Written, world: World, rows: readonly Reading[]): Cell {
 		return rows.find(item => item.as === node.position)!.at + 1
 	if ('field' in node) {
 		const { row } = node.of === undefined ? rows.at(-1)! : rows.find(item => item.as === node.of)!
-		return row[node.field]!
+		if (!node.follow)
+			return row[node.field]!
+		// 只有 `links` 有 ref，指到 `items` 的一筆；找不到那一筆時求不出值。
+		const target = (world.inputs.items as readonly PlainRow[]).find(item => item.id === row[node.field])
+		if (!target)
+			throw new Failed()
+		return target[node.follow[0]]!
 	}
 	switch (node.op) {
 		case 'add': {
@@ -179,16 +185,16 @@ function written(entry: Written, noun: string, world: World): number | readonly 
 /** 照語意算一個性質。 */
 export function reference(definition: ExpressionDefinition, name: string, inputs: PlainInputs): Result {
 	const world: World = { definition, inputs }
-	const { assume, followUp, holds } = definition.properties![name] as Written
+	const { assume, followUp, sourceOnly = [], holds } = definition.properties![name] as Written
 	try {
 		if (assume && !predicate(assume, world, []))
 			return { outcome: 'unmet' }
 		const next: Record<string, number | readonly PlainRow[]> = { ...inputs }
 		for (const [noun, entry] of Object.entries(followUp))
 			next[noun] = written(entry, noun, world)
-		// 有 ref 指到被移除的筆。
+		// 有 ref 指到被移除的筆；只屬於來源輸入的不看。
 		const ids = (next.items as readonly PlainRow[]).map(row => row.id)
-		if ((next.links as readonly PlainRow[] | undefined)?.some(row => !ids.includes(row.to!)))
+		if (!sourceOnly.includes('links') && (next.links as readonly PlainRow[] | undefined)?.some(row => !ids.includes(row.to!)))
 			return { outcome: 'discarded' }
 		return { outcome: predicate(holds, { ...world, next: { definition, inputs: next } }, []) ? 'holds' : 'violated', next }
 	}
@@ -291,6 +297,22 @@ export function randomDefinition(random: Random): ExpressionDefinition {
 			}]
 		})),
 	} as ExpressionDefinition
+}
+
+/**
+ * {@link randomDefinition}，`links` 只屬於來源輸入（`sourceOnly`），前提和主張常常讀它，有的還沿它的 ref 讀 `items`。沒有 `links` 的種子換下一個。
+ */
+export function randomSourceOnly(random: Random): ExpressionDefinition {
+	const { chance, int, pick } = random
+	let definition = randomDefinition(random) as Written
+	while (!definition.nouns.links)
+		definition = randomDefinition(random)
+	const field = chance(60) ? { field: 'to', of: 'link', follow: ['a'] } : { field: 'to', of: 'link' }
+	const compared = { op: pick(['lte', 'gte', 'neq']), args: [field, pick([{ noun: 'k' }, integer(int(3))])] }
+	// 這些性質自己不改 `links`；指到的筆還在不在另外問，移除之後的答案才不會都一樣。
+	const known = { op: pick(['forall', 'exists']), list: 'links', as: 'link', holds: chance(40) ? { op: pick(['exists', 'forall']), list: 'items', as: 'one', holds: { op: pick(['eq', 'neq']), args: [{ field: 'id', of: 'one' }, { field: 'to', of: 'link' }] } } : compared }
+	return { ...definition, predicates: { ...definition.predicates, known: { predicate: known } }, properties: Object.fromEntries(Object.entries(definition.properties as Record<string, Written>)
+		.map(([name, { assume, followUp: { links: _links, ...followUp }, holds }]) => [name, { ...(assume && chance(50) ? { assume } : {}), followUp, sourceOnly: ['links'], holds: chance(70) ? { predicate: 'known', run: 'followUp' } : holds }])) } as ExpressionDefinition
 }
 
 /** 名詞的全部輸入；`links` 只在性質用得到時才列。 */
