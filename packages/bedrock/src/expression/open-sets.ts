@@ -427,7 +427,8 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 	function operated(list: ExpressionListSource, scope: Scope): { readonly source: ItemSource, readonly reads: Reads, readonly steady: boolean } {
 		const typed = (type: FieldType | undefined): DeepReadonly<ExpressionListType> => type as DeepReadonly<ExpressionListType>
 		if (typeof list === 'string')
-			return { source: { name: list, type: typed(definition.nouns[list]!.type as FieldType) }, reads: { list }, steady: true }
+			// `edit` 新增的每一筆讀只有一筆的清單（edits.ts）。
+			return { source: { name: list, type: listType(definition as DeepReadonly<ExpressionDefinition>, list)! }, reads: { list }, steady: true }
 		if ('formula' in list)
 			return { source: { name: list.formula, type: typed(definition.formulas![list.formula]!.type as FieldType) }, reads: { list }, steady: false }
 		if ('field' in list) {
@@ -1004,10 +1005,18 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 		const base: SourcePath = ['properties', name]
 		touched = false
 		const lists: Record<string, string> = {}
+		const replaced: string[] = []
 		const followUp: Record<string, ExpressionNode | ExpressionListMap> = {}
 		for (const [noun, entry] of Object.entries(property.followUp ?? {})) {
 			const path: SourcePath = [...base, 'followUp', noun]
 			const type = definition.nouns[noun]!.type as FieldType
+			if (isListType(type) && 'formula' in entry) {
+				// 整份的新內容是清單公式（edits.ts），裡面的集合在那裡改寫。
+				followUp[noun] = made({ ...entry }, path, true)
+				// 裡面讀的名詞還在用，不能算成化簡掉的（`dropped`）；算錯不影響對錯，但會多寫沒有意義的條件，也改變抽到的樣本。
+				replaced.push(entry.formula)
+				continue
+			}
 			if (isListType(type)) {
 				const map = entry as ExpressionListMap
 				const alias = fresh()
@@ -1046,7 +1055,7 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			continue
 		}
 		next.set(name, { lists, order: Object.keys(property.followUp ?? {}) })
-		const rest = Object.values(lists)
+		const rest = [...Object.values(lists), ...replaced]
 			.map(list => formulas[list]!.expression)
 		if (assume)
 			compareNouns(`properties:${name}:assume`, nounsIn(property.assume), [assume])

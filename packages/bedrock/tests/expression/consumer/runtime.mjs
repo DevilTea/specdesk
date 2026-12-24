@@ -45,7 +45,7 @@ assert(api.proveExpression(bounded.data, 'feeCharged', { limits: { maxVariables:
 assert(same(api.analyzeExpressionRanges(bounded.data).formulas.charged, { type: 'number', min: '1', max: '11' }), 'Range analysis failed')
 assert(api.DEFAULT_EXPRESSION_PROOF_LIMITS.maxNodes === 10000, 'Proof limits failed')
 assert(!api.defineExpression({ nouns: { a: { type: { type: 'money', currency: 'TWD', scale: 0 } } }, formulas: { f: { type: { type: 'integer' }, expression: { noun: 'a' } } } }).valid, 'Currency check failed')
-assert(api.EXPRESSION_FORMAT_VERSION === 15, 'Format version failed')
+assert(api.EXPRESSION_FORMAT_VERSION === 16, 'Format version failed')
 const int = value => ({ literal: { type: 'integer', value } })
 const rich = api.defineExpression({
 	nouns: { price: { type: { type: 'integer', min: '0', max: '9' } }, fee: { type: { type: 'integer', min: '1', max: '2' } } },

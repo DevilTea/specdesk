@@ -19,8 +19,8 @@ import type { NumericExpressionType } from './time'
 import type { ExpressionCollect, ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
-import { entering, followSteps, listFormulaOf, listType, readFrom } from './lists'
-import { NEXT } from './open-sets'
+import { bare, entering, followSteps, listFormulaOf, listType, readFrom } from './lists'
+import { ITEM, NEXT } from './open-sets'
 import { alwaysAbsent, listName, onlyIfOf, renamed } from './records'
 import { isNumericType } from './time'
 
@@ -46,7 +46,7 @@ export interface DerivedProperty {
 
 /** 改寫時的狀態：`second` 是整段都讀第二組輸入；`list` 是讀得到的每一筆。 */
 interface Mode { readonly second: boolean, readonly list?: Reach<Row> }
-/** 一筆：`name` 是它的 list，`as` 是改寫之後的代號，`map` 是改到它的 `followUp`；`next` 是整份換成 `followUp` 的清單公式（open-sets.ts），`name` 是那個公式。 */
+/** 一筆：`name` 是它的 list，`as` 是改寫之後的代號，`map` 是改到它的 `followUp`；`next` 是整份換成 `followUp` 的清單公式（open-sets.ts、edits.ts），`name` 是那個公式。 */
 interface Row { readonly name: string, readonly as?: string, readonly map?: ExpressionListMap, readonly next?: true }
 
 const ONE: ExpressionNode = { literal: { type: 'integer', value: '1' } }
@@ -62,7 +62,7 @@ const cache = new WeakMap<CompiledExpression, Map<string, DerivedProperty>>()
 function isMap(entry: ExpressionNode | ExpressionListMap): entry is ExpressionListMap {
 	return 'op' in entry && entry.op === 'map'
 }
-/** 集合的新內容是哪一個清單公式（open-sets.ts）。 */
+/** 整份的新內容是哪一個清單公式（open-sets.ts、edits.ts）。 */
 function nextList(entry: ExpressionNode | ExpressionListMap): string | undefined {
 	return 'formula' in entry && entry.formula.startsWith(NEXT) ? entry.formula : undefined
 }
@@ -94,7 +94,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 	/** 每個 `intersectOver` 在空的 list 時的值（D466），以它在定義裡的節點為 key。 */
 	const universes = new Map([...compiled.universes].map(([path, values]) => [(JSON.parse(path) as SourcePath).reduce<unknown>((at, step) => (at as Record<string | number, unknown>)[step], definition), values]))
 	const property = definition.properties![name]!
-	const followUp = property.followUp ?? {}
+	// `edit` 已經改寫成 `map` 或清單公式（edits.ts）。
+	const followUp = (property.followUp ?? {}) as Readonly<Record<string, ExpressionNode | ExpressionListMap>>
 	const changed = new Set(Object.keys(followUp))
 	const hidden = (part: string): string => `${name}#${part}`
 	/** 第二次求值時這個公式或 Predicate 的名稱：不依賴改到的名詞時就是原本的。 */
@@ -106,6 +107,25 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 	/** 第二次求值沿著被改的 ref 讀的複本（D467 (3)）。 */
 	const unsupported = new Set<string>()
 	let rows = 0
+	/**
+	 * 整份的新內容裡，ref 欄位 `field` 一定指得到原本的一筆：每一份都直接取自來源的 ref 欄位，或沒有值。別的值（改過的、新增的）可能指不到任何一筆：求值時那組輸入不算（參照完整性），但證明的
+	 * 限制會因此無解，等於把它當成不存在，所以不沿它讀。
+	 */
+	const pointsBack = (next: string, field: string): boolean => field === ITEM || listFormulaOf(definition, next)!.parts.every(({ source, cells }) => {
+		const cell = bare(cells[field]!)
+		return alwaysAbsent(cell as ExpressionNode) || ('field' in cell && !cell.follow && listType(definition, source)!.fields[cell.field]!.type === 'ref')
+	})
+	/** `noun` 的 `followUp` 可能改了 ref 或識別欄位的值。 */
+	const repoints = (noun: string): boolean => {
+		const [entry, type] = [followUp[noun]!, listType(definition, noun)]
+		const next = nextList(entry)
+		if (next !== undefined) {
+			return Object.keys(type!.fields)
+				.some(field => type!.fields[field]!.type === 'ref' && !pointsBack(next, field))
+		}
+		return isMap(entry) && Object.keys(entry.set)
+			.some(field => type!.fields[field]!.type === 'ref' || type!.identity === field)
+	}
 	/** 逐筆求值的地方：第二次求值時 `map` 過的 list 的欄位換成 `set` 的運算式。 */
 	const each = (operator: { readonly list: ExpressionListSource, readonly as?: string } & ExpressionPairing, mode: Mode): Mode => {
 		const list = listName(operator.list)
@@ -156,10 +176,11 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			const changes = row.map?.set
 			if (value.follow && mode.second) {
 				const { steps } = followSteps(definition, row.name, value.field, value.follow) as { steps: readonly { list: string }[] }
-				// 清單公式的 ref 取自來源的 ref 或識別欄位；來源的哪一個不追，有 `map` 改了 ref 或識別欄位就不證。
-				const copied = listFormulaOf(definition, row.name) !== undefined && Object.entries(followUp)
-					.some(([noun, entry]) => isMap(entry as ExpressionNode | ExpressionListMap) && dependencies.formulas[row.name]!.transitiveNouns.includes(noun) && Object.keys((entry as ExpressionListMap).set)
-						.some(field => listType(definition, noun)!.fields[field]!.type === 'ref' || listType(definition, noun)!.identity === field))
+				// 清單公式的 ref 取自來源的 ref 或識別欄位；來源的哪一個不追，有 `map`、`edit` 改了 ref 或識別欄位就不證。
+				const copied = row.next
+					? !pointsBack(row.name, value.field)
+					: listFormulaOf(definition, row.name) !== undefined && Object.keys(followUp)
+						.some(noun => dependencies.formulas[row.name]!.transitiveNouns.includes(noun) && repoints(noun))
 				if (copied || (changes && Object.hasOwn(changes, value.field)) || steps.slice(1)
 					.some(step => changed.has(step.list))) {
 					unsupported.add(owner)
@@ -273,7 +294,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		assume.push(hidden('assume'))
 	}
 	for (const noun of [...changed].sort()) {
-		const entry = followUp[noun]! as ExpressionNode | ExpressionListMap
+		const entry = followUp[noun]!
 		const type = definition.nouns[noun]!.type
 		const next = nextList(entry)
 		if (next !== undefined) {
@@ -338,11 +359,20 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 	const evaluates = (entry: ExpressionNode): ExpressionPredicate => evaluated({ op: 'isPresent', args: [entry] })
 	const steps = (asked ? [...changed].sort() : [])
 		.flatMap((noun): ExpressionPredicate[] => {
-			const entry = followUp[noun]! as ExpressionNode | ExpressionListMap
+			const entry = followUp[noun]!
 			const type = definition.nouns[noun]!.type
 			// 必填的沒有值時求值失敗：和自己比，沒有值就求不出來（集合不能比，問是不是空的）。
 			const needed = (item: ExpressionNode, set: boolean): ExpressionPredicate => set ? { op: 'isEmpty', args: [item] } : { op: 'eq', args: [item, item] }
 			const next = nextList(entry)
+			if (next !== undefined && !Object.hasOwn(listType(definition, next)!.fields, ITEM)) {
+				// `edit`、整份換掉：放不進範圍的不是求不出值，所以不問整個清單公式，一份一份問每一筆的條件和欄位（沒有 `limit` 和 `orderBy`，edits.ts）。
+				const { type: { fields }, parts } = listFormulaOf(definition, next)!
+				return parts.map(({ node: { where, as }, source, cells }): ExpressionPredicate => {
+					const each: ExpressionPredicate = { op: 'all', args: Object.entries(cells)
+						.map(([field, cell]) => fields[field]!.optional ? evaluates(cell as ExpressionNode) : evaluated(needed(cell as ExpressionNode, fields[field]!.type === 'set'))) }
+					return { op: 'forall', list: source, ...(as === undefined ? {} : { as }), holds: where ? { op: 'any', args: [{ op: 'not', args: [where as ExpressionPredicate] }, each] } : each }
+				})
+			}
 			if (next !== undefined)
 				return [evaluated({ op: 'eq', args: [{ op: 'count', list: next }, ONE] })]
 			if (!isMap(entry) || type.type !== 'list') {

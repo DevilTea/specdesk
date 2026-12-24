@@ -58,7 +58,7 @@ function nounsOf({ compiled, formula, predicate, assume, require }: Goal): reado
 	])].sort()
 }
 
-/** 求值器說這組輸入是反例。超過求值上限的不算。 */
+/** 求值器說這組輸入是反例。超過求值上限的不算。第二次求值沿著指不到任何一筆的 ref 讀的主張（求值時那組輸入不算）在解之前就是 `unsupported`，不會走到 `defined`。 */
 function refutes(goal: Goal, inputs: ExpressionInputs): boolean {
 	const result = evaluateCompiled(goal.compiled, inputs, {
 		formulas: [...goal.require, ...(goal.formula === undefined ? [] : [goal.formula])],
