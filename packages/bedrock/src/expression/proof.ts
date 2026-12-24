@@ -18,6 +18,7 @@ import type { NumericExpressionType } from './time'
 import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionListType, ExpressionScalarType, ExpressionValueType } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { allOf, conjunction, formulaSize, negate, solveIntegerFormula } from '../core/linear-integer'
+import { proofProbe } from '../core/proof-probe'
 import { compare, exact, format } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
@@ -424,22 +425,29 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 	if (target.unsupported)
 		return { status: 'incomplete', reason: 'unsupported', diagnostics: [diagnostic('PROOF_UNSUPPORTED', target.unsupported.path, target.unsupported.message, 'incomplete')] }
 	const { subject } = target
+	const start = proofProbe.current?.start
 	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string, method: ExpressionProofMethod = 'linear'): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: ExpressionProofMethod, diagnostics: readonly ExpressionDiagnostic[] } =>
 		({ status: 'incomplete', reason, method, diagnostics: [diagnostic(code, path, message, 'incomplete')] })
 	/** 證出來之後先核對（proof-audit.ts）；對不上時不能當成證明。 */
 	const proved = (method: ExpressionProofMethod, encoding?: Encoding, spent = 0): ReturnType<typeof solveGoal> => {
+		const done = start?.('audit')
 		const audited = auditProof(target, encoding, size, { work: limits.maxWork - spent, ...(used ? { used } : {}) })
+		done?.()
 		if (audited === 'unfinished')
 			return incomplete('budget', 'PROOF_LIMIT', subject, AUDIT_UNFINISHED, method)
 		return audited ? { status: 'proved', method } : incomplete('unconfirmed', 'PROOF_LIMIT', subject, AUDIT_FAILED, method)
 	}
-	if (provedByRanges(rangesOf(target.compiled, 'refined'), target))
+	const ranged = start?.('ranges')
+	const byRanges = provedByRanges(rangesOf(target.compiled, 'refined'), target)
+	ranged?.()
+	if (byRanges)
 		return proved('interval')
 	/** 用一種寫法找一次；`bounded` 見 {@link encodeExpression}。`only` 是只看前提（不可能成立時，主張一定成立），或只看主張（沒有前提就成立時，有前提也成立）。 */
 	const search = (bounded?: ReadonlySet<string>, only?: 'premises' | 'claim'): ReturnType<typeof solveGoal> => {
 		// 不看的那一邊也不翻，它的輔助變數和限制才不會佔預算。
 		const [claimed, assume, require] = [only !== 'premises', only === 'claim' ? [] : target.assume, only === 'claim' ? [] : target.require]
 		let encoding: Encoding
+		const encoded = start?.('encode')
 		try {
 			encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
 				formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
@@ -450,6 +458,9 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 			if (!(error instanceof Unsupported))
 				throw error
 			return incomplete(error.reason, error.reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate(error.path), error.message)
+		}
+		finally {
+			encoded?.()
 		}
 		const parts = [
 			...encoding.constraints,
@@ -469,10 +480,12 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 		if (formulaSize(query, limits.maxSize) > limits.maxSize)
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
 		let spent = 0
+		const solved = start?.('solve')
 		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, (budget) => {
 			spent = budget.work
 			used?.(budget)
 		}, encoding.nested)
+		solved?.()
 		if (result.status === 'unsat')
 			return proved('linear', encoding, spent)
 		if (result.status === 'unknown')

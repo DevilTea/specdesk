@@ -6,7 +6,9 @@
 // - 係數先除以最大公因數再取整（整數解才滿足的切割），單一變數的式子直接變成變數的界。
 // 「無解」只在每一個情況、每一個子問題的放鬆問題都無解時才回報，所以不會把有解說成無解；變數有界時子問題有限，一定會停，
 // 沒有界時靠預算停下來，回報 unknown。全部用 bigint 和精確有理數，不經過 JS number。
+import type { SearchStats } from './proof-probe'
 import type { Rational } from './rational'
+import { proofProbe } from './proof-probe'
 import { addRational, compareRational, divideRational, floorDivide, floorRational, gcdOf, isIntegerRational, multiplyRational, rational, subtractRational, ZERO } from './rational'
 
 /** 線性式 `Σ 係數 × 變數 + constant`：係數和常數是整數，變數用索引表示，係數是 0 的項不放。 */
@@ -546,7 +548,7 @@ function within(value: Rational, min: bigint | undefined, max: bigint | undefine
  * 每個變數都有界；基本變數超出界時，找一個還能往那個方向動的非基本變數 pivot。基本變數和非基本變數都挑索引最小的
  * （Bland 規則），所以一定會停。可行時回傳原本的變數的值，不可行時回傳 undefined。
  */
-function relaxation(node: Node, spend: (work: number) => void): readonly Rational[] | undefined {
+function relaxation(node: Node, spend: (work: number) => void, stats?: SearchStats): readonly Rational[] | undefined {
 	const count = node.lower.length
 	const rows = [...node.rows.values()]
 	const lower = [...node.lower, ...rows.map(row => row.min)]
@@ -578,8 +580,10 @@ function relaxation(node: Node, spend: (work: number) => void): readonly Rationa
 				direction = side
 			}
 		}
-		if (leaving === undefined)
+		if (leaving === undefined) {
+			measure(stats, tableau.values())
 			return value.slice(0, count)
+		}
 		const row = tableau.get(leaving)!
 		// 基本變數太小時要讓它變大：係數是正的非基本變數往上動，係數是負的往下動；太大時相反。
 		let entering: number | undefined
@@ -593,8 +597,12 @@ function relaxation(node: Node, spend: (work: number) => void): readonly Rationa
 			if (movable)
 				entering = variable
 		}
-		if (entering === undefined)
+		if (entering === undefined) {
+			measure(stats, tableau.values())
 			return undefined
+		}
+		if (stats)
+			stats.pivots++
 		spend(row.size)
 		const target = rational(direction < 0 ? lower[leaving]! : upper[leaving]!)
 		const pivot = row.get(entering)!
@@ -627,6 +635,19 @@ function relaxation(node: Node, spend: (work: number) => void): readonly Rationa
 	}
 }
 
+/** 量測時記下表裡最大的分子、分母。 */
+function measure(stats: SearchStats | undefined, rows: Iterable<ReadonlyMap<number, Rational>>): void {
+	if (!stats)
+		return
+	for (const row of rows) {
+		for (const { n, d } of row.values()) {
+			const size = n < 0n ? -n : n
+			stats.largest = size > stats.largest ? size : stats.largest
+			stats.largest = d > stats.largest ? d : stats.largest
+		}
+	}
+}
+
 /** 式子在一組值上成不成立。 */
 function holdsAt(root: LinearFormula, model: readonly bigint[], spend: (work: number) => void): boolean {
 	const point: Node = { lower: [...model], upper: [...model], rows: new Map(), pending: [], ors: [] }
@@ -656,6 +677,7 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 		if (spent.work > budget.work)
 			throw new BudgetExceeded()
 	}
+	const stats: SearchStats | undefined = proofProbe.current && { ...spent, variables: variables.length, rows: 0, splits: 0, branches: 0, pivots: 0, simplex: 0, largest: 0n }
 	const stack: Node[] = [{ lower: variables.map(variable => variable.min), upper: variables.map(variable => variable.max), rows: new Map(), pending: [formula], ors: [], ...(focused ? { changes: { touched: new Set(), fresh: new Set() } } : {}) }]
 	if (variables.some(variable => variable.min !== undefined && variable.max !== undefined && variable.min > variable.max))
 		return { status: 'unsat' }
@@ -683,7 +705,14 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			// 一試就矛盾的選項很便宜，已經算在 work 裡。
 			if (focused)
 				tried(1)
-			const solution = relaxation(node, spend)
+			const before = spent.work
+			const relaxed = proofProbe.current?.start('relax')
+			const solution = relaxation(node, spend, stats)
+			relaxed?.()
+			if (stats) {
+				stats.simplex += spent.work - before
+				stats.rows = Math.max(stats.rows, node.rows.size)
+			}
 			if (!solution)
 				continue
 			const fractional = solution.findIndex(value => !isIntegerRational(value))
@@ -701,6 +730,8 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 				}
 				const chosen = node.ors[fewest]!
 				const rest = node.ors.filter((_, index) => index !== fewest)
+				if (stats)
+					stats.splits++
 				if (!focused)
 					tried(chosen.args.length)
 				// 後放的先處理：倒著放，情況照寫的順序試。
@@ -714,6 +745,8 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 			}
 			if (model)
 				return { status: 'sat', model }
+			if (stats)
+				stats.branches++
 			const floor = floorRational(solution[fractional]!)
 			const above = child(node, [], [])
 			above.lower[fractional] = floor + 1n
@@ -725,9 +758,16 @@ function search(variables: readonly IntegerVariable[], formula: LinearFormula, b
 		}
 	}
 	catch (error) {
-		if (error instanceof BudgetExceeded)
+		if (error instanceof BudgetExceeded) {
+			if (stats)
+				stats.exhausted = spent.nodes > budget.nodes ? 'nodes' : spent.cases > budget.cases ? 'cases' : 'work'
 			return { status: 'unknown' }
+		}
 		throw error
+	}
+	finally {
+		if (stats)
+			proofProbe.current?.searched(Object.assign(stats, spent))
 	}
 	return { status: 'unsat' }
 }
