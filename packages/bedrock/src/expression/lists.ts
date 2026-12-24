@@ -12,6 +12,9 @@ export interface Reach<T> { readonly item: T, readonly as?: string, readonly out
 
 /** 接成一份的清單裡（{@link ExpressionPool}），這一筆屬於外面那一層的第幾筆，從 0 起算。 */
 export const OWNER = '#owner'
+/** 只在展開之後的定義裡：剛好一筆的清單，不是輸入。集合裡寫出來的值每一個是讀它的一份 `collect`（open-sets.ts）。 */
+export const SINGLE = '#one'
+const SINGLE_TYPE: ExpressionListType = Object.freeze({ type: 'list', fields: Object.freeze({ '#one': Object.freeze({ type: 'enum', values: Object.freeze(['given']) }) as ExpressionScalarType }), maxItems: 1 })
 
 /** 一份清單最多幾筆；接成一份的是每一份各自的上限。沒有上限時是 undefined。 */
 export function itemLimit(type: DeepReadonly<ExpressionListType>): number | undefined {
@@ -113,6 +116,8 @@ export function reachedFrom<T>(node: { readonly of?: string }, reach: Reach<T> |
 
 /** 一個 list 名詞或清單公式的型別（名稱在同一個名稱空間）；不存在或不是 list 時是 undefined。 */
 export function listType(definition: Definition, name: string): ExpressionListType | undefined {
+	if (name === SINGLE)
+		return SINGLE_TYPE
 	const found = Object.hasOwn(definition.nouns, name) ? definition.nouns[name] : Object.hasOwn(definition.formulas ?? {}, name) ? definition.formulas![name] : undefined
 	return found?.type.type === 'list' ? found.type as ExpressionListType : undefined
 }

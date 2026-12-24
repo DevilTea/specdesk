@@ -24,7 +24,7 @@ import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equa
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
-import { bare, cellType, entering, groupedByOwner, identityOf, isIdentity, isOrdered, itemLimit, listFormulaOf, listType, mayRepeatIdentity, neverTies, orderKeyOf, OWNER, partKeepsIdentity, partNeverTies, placedLast, readFrom, readsOrder, sameForAll, scalarFields, tiesByPlace } from './lists'
+import { bare, cellType, entering, groupedByOwner, identityOf, isIdentity, isOrdered, itemLimit, listFormulaOf, listType, mayRepeatIdentity, neverTies, orderKeyOf, OWNER, partKeepsIdentity, partNeverTies, placedLast, readFrom, readsOrder, sameForAll, scalarFields, SINGLE, tiesByPlace } from './lists'
 import { limitedMatcher } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -494,10 +494,15 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			expand(path, Math.min(a.cases.length, (b as EnumSymbol).cases.length))
 		return same(a, b)
 	}
+	/** 剛好一筆的清單（open-sets.ts）的那一筆：一定存在，沒有人讀它的欄位。 */
+	let onlySlot: Slot | undefined
+	function single(path: SourcePath): Slot {
+		return onlySlot ??= { list: SINGLE, position: 0, fields: {}, variables: {}, given: {}, present: fresh({ min: 1n, max: 1n }, path) }
+	}
 	/** `operator` 讀的清單的每一筆；讀外面那一筆裡面的清單時，只有那一筆的那一份；有 `at` 時只有同一個位置的那一筆。 */
 	function slotsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem } & ExpressionPairing, path: SourcePath, outer: Reach<Slot> | undefined): readonly Slot[] {
 		const name = listName(operator.list)
-		const { slots } = derived.get(name) ?? lists.get(name)!
+		const slots = name === SINGLE ? [single(path)] : (derived.get(name) ?? lists.get(name)!).slots
 		const owner = operator.within && readFrom(operator.within, outer)
 		// 有一邊是清單公式時位置不是固定的，每一筆都要比（{@link pairedAt}）。
 		const other = operator.at === undefined ? undefined : readFrom({ of: operator.at }, outer)
@@ -907,6 +912,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		}
 		if ('field' in node) {
 			const item = readFrom(node, slot)
+			// 接成一份的清單屬於外面的第幾筆：外面的筆在哪一組變數是固定的，先後和輸入裡的相同。只有改寫集合時寫的（open-sets.ts）會讀。
+			if (node.field === OWNER)
+				return { value: { kind: 'number', linear: constantLinear(BigInt(lists.get(listType(definition, item.list)!.inside!.list)!.slots.indexOf(item.owner!))), scale: 0 }, ok: TRUE, present: TRUE }
 			if (item.cells && !node.follow) {
 				const { value, present, ok } = item.cells[node.field]!
 				// 求不出值時整個清單公式都求不出值，讀它的運算已經看過（{@link sourceOk}）；ref 還要看得出對不對得到對方的一筆（{@link pointerOf}）。

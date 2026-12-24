@@ -310,6 +310,11 @@ function cellKey(cell: Cell): string {
 	return typeof cell === 'bigint' ? `n${cell}` : `s${String(cell)}`
 }
 
+/** 比較同一份清單裡的識別值用的字串：裡面的清單在自己的那一份裡不重複就好。 */
+function ownKey(slot: ListSlot, row: Row, cell: Cell): string {
+	return slot.owner ? `${row[OWNER]} ${cellKey(cell)}` : cellKey(cell)
+}
+
 /** 識別值的候選：enum 的值、text 的候選值，或數值從 `from` 往上（碰到上界時往下）找。 */
 function identityCandidates(slot: Slot, from: Cell): readonly Cell[] {
 	if (slot.kind === 'enum')
@@ -374,8 +379,7 @@ export function repaired(space: Space, sample: Sample): Sample {
 		const identity = slot.identity
 		const fieldSlot = slot.fields.find(([field]) => field === identity)![1]
 		const used = new Set<string>()
-		// 裡面的清單在自己的那一份裡不重複就好。
-		const keyIn = (row: Row, cell: Cell): string => slot.owner ? `${row[OWNER]} ${cellKey(cell)}` : cellKey(cell)
+		const keyIn = (row: Row, cell: Cell): string => ownKey(slot, row, cell)
 		put(name, rowsOf(name)
 			.map((row) => {
 				const value = [row[identity]!, ...identityCandidates(fieldSlot, row[identity]!)].find(candidate => !used.has(keyIn(row, candidate)))
@@ -389,6 +393,11 @@ export function repaired(space: Space, sample: Sample): Sample {
 		changed = false
 		for (const [name, slot] of lists) {
 			const rows: (Row | undefined)[] = []
+			/** 識別欄位同時是 ref（識別值的集合，open-sets.ts）時，已經用掉的對方的識別值：改指的不能重複，沒有剩下的就拿掉。 */
+			const taken = new Set(slot.refs.some(([field]) => field === slot.identity)
+				? rowsOf(name)
+						.map(row => ownKey(slot, row, row[slot.identity!]!))
+				: [])
 			for (const [index, row] of rowsOf(name)
 				.entries()) {
 				let next: Row | undefined = row
@@ -401,7 +410,11 @@ export function repaired(space: Space, sample: Sample): Sample {
 						.map(item => item[targetSlot.identity!]!)
 					if (ids.some(id => cellKey(id) === cellKey(next![field]!)))
 						continue
-					next = ids.length === 0 ? undefined : { ...next, [field]: ids[index % ids.length]! }
+					const free = field === slot.identity ? ids.filter(id => !taken.has(ownKey(slot, row, id))) : ids
+					const chosen = free[index % free.length]
+					next = chosen === undefined ? undefined : { ...next, [field]: chosen }
+					if (field === slot.identity && chosen !== undefined)
+						taken.add(ownKey(slot, row, chosen))
 				}
 				rows.push(next)
 				changed ||= next !== row
