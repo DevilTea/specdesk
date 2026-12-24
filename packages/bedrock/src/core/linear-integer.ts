@@ -860,10 +860,10 @@ export const PLAIN: SplitStrategy = { focused: false, lazy: false }
 export const FOCUSED: SplitStrategy = { focused: true, lazy: false }
 export const LAZY: SplitStrategy = { focused: true, lazy: true }
 
-/** 第一種拆法第一輪用多少工作量；之後每一輪加倍。小的問題在這一輪做完，輪不到第二種。 */
+/** 第一種拆法第一輪做到累計多少工作量；之後每一輪加倍。小的問題在這一輪做完，輪不到第二種。 */
 const FIRST_TURN = 4_000
-/** 第二種拆法每一輪用的工作量是第一種的幾分之一：原本靠第一種做得完的，大部分的預算還是留給它。 */
-const SECOND_SHARE = 4
+/** 第二種拆法的工作量是第一種的幾分之一：它不是很快做完，就是和第一種一樣要找很多種情況；原本靠第一種做得完的，預算幾乎都留給它。 */
+const SECOND_SHARE = 16
 
 /**
  * 找一組整數解讓公式成立。`variables` 是每個變數的上下界（沒有寫的一邊沒有界），公式裡的變數索引要在這個範圍裡。
@@ -888,8 +888,8 @@ export function solveInTurns(variables: readonly IntegerVariable[], formula: Lin
 	let result: IntegerResult = { status: 'unknown' }
 	for (let turn = first; result.status === 'unknown' && total.work <= budget.work && running.some(item => !item.stopped); turn *= 2) {
 		for (const item of running) {
-			const until = total.work + turn / item.share
-			while (result.status === 'unknown' && !item.stopped && total.work < until) {
+			// 一次至少看完一個節點，超出的算在累計裡，之後的輪次就少做。
+			while (result.status === 'unknown' && !item.stopped && item.spent.work < turn / item.share) {
 				const step = item.steps.next()
 				if (step.done) {
 					item.stopped = true
