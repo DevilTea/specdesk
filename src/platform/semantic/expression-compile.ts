@@ -1225,6 +1225,9 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 				const taken = value.first === true ? `the first ${typeof value.as === 'string' ? '' : 'of '}` : value.limit === undefined ? `each ${typeof value.as === 'string' ? '' : 'of '}` : `the first ${isRecord(value.limit) && value.limit.op !== undefined ? `(${node(value.limit, items)})` : node(value.limit, items)} of `
 				return `${value.of === undefined ? '' : `${node(value.of, item)} of `}${taken}${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, item)}` : ''}${keys.length === 0 ? '' : ` ordered by ${keys.join(', then ')}`}`
 			}
+			// 接起幾份清單（補格式組 2c-3）。
+			case 'concat':
+				return args.map(item => node(item, items)).join(', followed by ')
 			default:
 				return '?'
 		}

@@ -36,9 +36,15 @@ export function mayLackValue(definition: unknown): boolean {
 	return found(definition)
 }
 
-/** 一份定義裡有沒有取第一筆或清單公式（`collect`）：沒有時不會並列（D498 (2)），不必問。 */
-export function mayTie(definition: unknown): boolean {
-	return Array.isArray(definition) ? definition.some(mayTie) : isRecord(definition) && (definition.op === 'collect' || Object.values(definition).some(mayTie))
+/**
+ * 一份定義裡的 `collect` 會不會並列（D498 (2)）：取第一筆、有 `limit`，或型別宣告 `ordered` 的清單公式。都沒有時不必問：留下的是符合的每一筆，先後不算內容。公式要連 `type`（解析過的）一起給。
+ */
+export function mayTie(definition: unknown, ordered = false): boolean {
+	if (Array.isArray(definition)) return definition.some(item => mayTie(item, ordered))
+	if (!isRecord(definition)) return false
+	const { op, first, limit, type } = definition
+	const inside = ordered || (isRecord(type) && type.type === 'list' && type.ordered === true)
+	return (op === 'collect' && (first === true || limit !== undefined || ordered)) || Object.values(definition).some(item => mayTie(item, inside))
 }
 
 const failure = (error: unknown): ProofFailure => ({ status: 'incomplete', reason: 'invalid', internal: (error instanceof Error ? error.message : String(error)).slice(0, 200) })

@@ -619,7 +619,7 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 /** 清單公式的整個運算式：一個沒有 `first` 的 `collect`，或 `concat`，它的每一份都是一個這種 `collect`。 */
 function listNode(value: unknown, path: SourcePath, context: Context): boolean {
 	if (!givesList(value))
-		return fail(context, 'SHAPE_INVALID', path, 'The expression of a list formula is one collect without first')
+		return fail(context, 'SHAPE_INVALID', path, 'The expression of a list formula is one collect without first, or a concat of them')
 	enter(context, 1)
 	if (value.op === 'collect')
 		return collect(value, path, context, 1, [])

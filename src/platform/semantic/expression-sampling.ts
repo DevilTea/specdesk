@@ -226,7 +226,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	const ask = (kind: FailureKind) => (own: boolean) => (own ? undefined : known(QUESTIONS[kind].code)) ?? check(subject.kind === 'formula' ? { kind: QUESTIONS[kind].claim, formula: name, own } : { kind: QUESTIONS[kind].claim, predicate: name, own })
 	const [{ read, unsettled }, tied] = settledTogether(
 		optional && defined.status !== 'proved' ? absentRead(world, id, readsOptional(world, { expression: subject.element.formula?.expression, predicate: subject.element.predicate?.predicate }), ask('absent')) : NOTHING_READ,
-		ties && defined.status !== 'proved' ? failedRead(world, 'tied', id, mayTie([subject.element.formula?.expression, subject.element.predicate?.predicate]), ask('tied')) : NOTHING_READ,
+		ties && defined.status !== 'proved' ? failedRead(world, 'tied', id, mayTie([subject.element.formula && { type: formulaValueType(world, subject.element.formula), expression: subject.element.formula.expression }, subject.element.predicate?.predicate]), ask('tied')) : NOTHING_READ,
 	)
 	if (read) {
 		findings.push({

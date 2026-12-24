@@ -235,6 +235,11 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 			node(right, `${at}/args/1`, items, staticType(left, items) ?? wanted)
 			return
 		}
+		// 接起來的每一份都是同一種清單（補格式組 2c-3），`wanted` 是它的一筆。
+		if (value.op === 'concat' && Array.isArray(value.args)) {
+			value.args.forEach((item, index) => node(item, `${at}/args/${index}`, items, wanted))
+			return
+		}
 		if (value.op === 'coalesce' && Array.isArray(value.args)) {
 			const args = value.args as unknown[]
 			args.forEach((item, index) => node(item, `${at}/args/${index}`, items, wanted ?? othersType(args, index, items)))

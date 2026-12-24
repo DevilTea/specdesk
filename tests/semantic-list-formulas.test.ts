@@ -135,7 +135,7 @@ describe('what is written wrong (2; D472)', () => {
 		['limit without an order', kept({ orderBy: undefined }), '/expression/limit', 'limit has no first items to keep; write orderBy'],
 		['an ordered result without an order', kept({ orderBy: undefined, limit: undefined }, { ordered: true }), '', 'declares "ordered": true'],
 		['a negative limit', kept({ limit: int(-1) }), '/expression/limit', 'it cannot be negative'],
-		['not a collect', { type: KEPT_TYPE, expression: int(1) }, '/expression', 'The expression of a list formula is one collect without first'],
+		['not a collect', { type: KEPT_TYPE, expression: int(1) }, '/expression', 'The expression of a list formula is one collect without first, or a concat of them'],
 		['optional', { type: { noun: 'versions', optional: true }, expression: { op: 'collect', list: 'versions' } }, '/type/noun', 'which always has a value (it can be empty): leave out optional'],
 	])('refuses %s in validate', async (_, formula, path, message) => {
 		expect(await errors({ kept: formula })).toEqual([[expect.any(String), path, true, expect.stringContaining(message)]])
