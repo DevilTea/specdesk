@@ -38,7 +38,7 @@ export function placedLast(type: DeepReadonly<ExpressionListType>, node: DeepRea
 }
 
 /**
- * `collect` 不管輸入是什麼都不會並列（{@link placedLast}、有一層照識別欄位排），或並列的幾筆 `of` 一定相同（`of` 和這一筆無關，或就是其中一層的 `by`）。只看寫法，不成立時不代表真的會並列。
+ * `collect` 不管輸入是什麼都不會並列（{@link placedLast}、有一層照識別欄位排；讀清單公式時，重複的識別值是那個公式求不出值，見 {@link mayRepeatIdentity}），或並列的幾筆 `of` 一定相同（`of` 和這一筆無關，或就是其中一層的 `by`）。只看寫法，不成立時不代表真的會並列。
  */
 export function neverTies(type: DeepReadonly<ExpressionListType>, node: DeepReadonly<ExpressionCollect>): boolean {
 	const { orderBy = [], of } = node
@@ -160,6 +160,13 @@ export function mostItems(definition: Definition, name: string): number | undefi
 export function keepsIdentity(definition: Definition, { type, node, source, cells }: ListFormula): boolean {
 	const from = listType(definition, source)!
 	return type.identity === undefined || (!from.inside && isIdentity(from, node, bare(cells[type.identity]!)))
+}
+/**
+ * 清單公式算出來的識別值可能重複。重複時公式求不出值，但證明的限制不能因此無解，所以把識別值當成不重複之前要問這裡。讀的是名詞的清單時一定不重複（輸入的限制）。
+ */
+export function mayRepeatIdentity(definition: Definition, name: string): boolean {
+	const formula = listFormulaOf(definition, name)
+	return formula !== undefined && (!keepsIdentity(definition, formula) || mayRepeatIdentity(definition, formula.source))
 }
 /** 去掉外面的 `checked`（lowering.ts）。 */
 export function bare(node: DeepReadonly<ExpressionNode>): DeepReadonly<ExpressionNode> {

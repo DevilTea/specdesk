@@ -357,6 +357,11 @@ function randomReading(random: Random, name: string, formula: Written): Written 
 	const list = { formula: name }
 	const field = (key: string): Written => ({ field: key })
 	const { type } = formula
+	// 算出來的識別值會重複，照它排也會選到好幾筆：另外多出一些，不然很少遇到。
+	if (type.identity && random.chance(0.4)) {
+		const direction = random.pick(['asc', 'desc'])
+		return compare('lte', { op: 'coalesce', args: [{ op: 'collect', list, orderBy: [{ by: field(type.identity), direction }], first: true, of: field(random.pick(['p', 't'])) }, int(0)] }, int(1))
+	}
 	return random.pick([
 		compare('gte', { op: 'count', list }, int(random.pick([1, 2]))),
 		compare('lte', { op: 'sum', list, of: field('p') }, int(2)),

@@ -24,7 +24,7 @@ import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equa
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
-import { bare, cellType, entering, groupedByOwner, identityOf, isIdentity, isOrdered, itemLimit, keepsIdentity, listFormulaOf, listNeverTies, listType, neverTies, orderKeyOf, OWNER, placedLast, readFrom, readsOrder, sameForAll, scalarFields, tiesByPlace } from './lists'
+import { bare, cellType, entering, groupedByOwner, identityOf, isIdentity, isOrdered, itemLimit, keepsIdentity, listFormulaOf, listNeverTies, listType, mayRepeatIdentity, neverTies, orderKeyOf, OWNER, placedLast, readFrom, readsOrder, sameForAll, scalarFields, tiesByPlace } from './lists'
 import { limitedMatcher } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -1213,8 +1213,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		const key = orderKeyOf(node)
 		if (key !== undefined && one.value?.kind === 'number')
 			return { value: { kind: 'number', linear: node.orderBy![key]!.direction === 'desc' ? scaleLinear(best[key]!.linear, -1n) : best[key]!.linear, scale: best[key]!.scale }, ok, present: some }
-		// 可能並列時選其中一筆當結果，再要求其他的都和它一樣：輔助變數對每一組輸入都有解。
-		if (ties || (key !== undefined && !inPlace)) {
+		// 可能並列時選其中一筆當結果，再要求其他的都和它一樣：輔助變數對每一組輸入都有解。清單公式的識別值重複時，照識別欄位排也會選到好幾筆：來源求不出值已經算進 `ok`，這裡只要讓限制有解。
+		if (ties || (!inPlace && mayRepeatIdentity(definition, listName(node.list))) || (key !== undefined && !inPlace)) {
 			chosen = items.map(() => bitAt(path))
 			constraints.push(...chosen.map((bit, index) => lessOrEqual(bit, first[index]!)), equalTo(total(chosen), any))
 		}

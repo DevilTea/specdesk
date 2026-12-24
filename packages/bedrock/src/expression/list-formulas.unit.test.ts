@@ -481,6 +481,35 @@ describe('the analyses', () => {
 	})
 })
 
+describe('the first item of a list formula whose identities repeat', () => {
+	// 兩筆的 `id` 不同、算出來的識別值相同時，`numbers` 求不出值。照識別欄位排會選到兩筆，證明不能把這種輸入當成不存在。
+	const numbered = (): Written => {
+		const no = (as?: string): Written => ({ op: 'if', condition: is('eq', field('k', as), { literal: { type: 'enum', value: 'x' } }), then: is('add', field('id', as), int(1234)), else: field('id', as) })
+		const distinct = { op: 'forall', list: 'b', as: 'x', holds: { op: 'forall', list: 'b', as: 'y', holds: is('any', is('eq', field('id', 'x'), field('id', 'y')), is('neq', no('x'), no('y'))) } }
+		return {
+			nouns: { b: { type: { type: 'list', maxItems: 2, identity: 'id', fields: { id: { type: 'integer', min: '0', max: '1000000' }, k: { type: 'enum', values: ['x', 'y'] } } } } },
+			formulas: {
+				numbers: { type: { type: 'list', identity: 'no', fields: { no: integer, id: integer } }, expression: collect('b', { of: { record: { no: no(), id: field('id') } } }) },
+				again: { type: { type: 'list', identity: 'no', fields: { no: integer, id: integer } }, expression: collect(formula('numbers')) },
+				first: { type: { type: 'integer', optional: true }, expression: collect(formula('numbers'), { orderBy: [{ by: field('no') }], first: true, of: field('id') }) },
+				chained: { type: { type: 'integer', optional: true }, expression: collect(formula('again'), { orderBy: [desc(field('no'))], first: true, of: field('id') }) },
+			},
+			properties: Object.fromEntries(['first', 'chained'].map(name => [name, { holds: is('all', distinct, is('gte', is('coalesce', formula(name), int(0)), int(0))) }])),
+		}
+	}
+	const repeated = { b: [{ id: '0', k: 'x' }, { id: '1234', k: 'y' }] }
+
+	it.each(['first', 'chained'])('is not proved: %s', (name) => {
+		const definition = numbered()
+		expect(evaluateExpressionProperty(defined(definition), name, repeated))
+			.toMatchObject({ outcome: 'violated' })
+		expect(checkExpression(defined(definition), { kind: 'property', property: name }))
+			.toMatchObject({ status: 'counterexample' })
+		expect(prove(definition, { kind: 'defined', formula: name }).status)
+			.toBe('counterexample')
+	})
+})
+
 describe('the mutants', () => {
 	const definition = top({ type: 'list', fields: { id: digit } }, collect('rows', { where: is('gte', field('p'), int(1)), orderBy: [desc(field('p')), { by: field('id') }], limit: int(2), of: { record: { id: field('id') } } }))
 
