@@ -639,12 +639,12 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
-			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver or intersectOver reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'an expression reads its items with sum, count, forall, exists, unionOver or intersectOver, a record field can take it whole, and an effect or a followUp changes it with map'} (11 §2, 21 §2).`
+			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar or record noun' : 'an expression reads its items with sum, count, forall, exists, unionOver or intersectOver, a record field can take it whole, and an effect or a followUp changes it with map'} (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
 	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs and into records, but ${reference.via && reference.via.length > 0 ? `the field before ${reference.target}` : `the ${reference.base?.kind ?? 'noun'} before ${reference.target}`} is neither (11 §2, D467, D498).` }
 	if (reference.kind === 'field' && reference.via) return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the record it is read from, or of the list that the ref before it points to (D358, D467, D498, 21 §2).` }
-	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list ?? (reference.items ? listSourceText(world, reference.items) : '(unknown)')} that this sum, count, forall, exists, unionOver, intersectOver or followUp map reads (D358, D467, 21 §2).` }
+	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list ?? (reference.items ? listSourceText(world, reference.items) : '(unknown)')} that this sum, count, forall, exists, unionOver, intersectOver, collect or followUp map reads (D358, D467, 21 §2).` }
 	if (reference.kind === 'enumValue') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a value of any enum this formula or predicate can read; a value of a decision table output is read only together with { output } of that table (D358, D468, 21 §2).` }
 	// Lifecycle 的狀態（D463 (2)）：Lifecycle 不存在、member 路徑解析不到 FSM、`in` 的狀態不在那台 FSM 裡（21 §2 的兩層解析，B 級）。
 	if (reference.kind === 'state') {
@@ -1046,6 +1046,10 @@ function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
  * 只看 `key` 看不出哪裡不同，所以說明要共用一個名詞（D504）。
  */
 export function shownMessage(world: ExpressionWorld, message: string): string {
+	// 取第一筆沒寫 `of` 時是整筆：清單的欄位放不進另外寫的 `record` 型別，欄位同名也一樣（D498 (2)）。
+	const whole = /^Unknown field "([^"]+)": the \S+ has /u.exec(message)
+	const item = whole ? lifecycleElementIdOfName(whole[1]!) ?? whole[1]! : undefined
+	if (item !== undefined && world.recordFieldKey(item) === undefined && world.fieldOf(item)) return `${shownMessage(world, message.replace(whole![1]!, world.fieldOf(item)!.key))}. Here ${world.fieldOf(item)!.key} is a field of the items of a list, which are not this record: write each field in of: { record: { … } }`
 	const ids = new Map<string, string>()
 	let twins = false
 	const shown = compiledNamesToIds(message).replaceAll(/"noun":"([^"]+)"/gu, (text, id: string) => world.keyOf(id) === undefined ? text : `"noun":${JSON.stringify(world.keyOf(id))}`).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
@@ -1212,6 +1216,12 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 			case 'unionOver':
 			case 'intersectOver': {
 				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, enterItem(value, items))} over ${sourceName(value, items)}`
+			}
+			// 取第一筆（D498 (2)）：沒有寫 `of` 是整筆，沒有寫 `orderBy` 是清單原本的順序。
+			case 'collect': {
+				const item = enterItem(value, items)
+				const keys = Array.isArray(value.orderBy) ? value.orderBy.map((key: unknown) => isRecord(key) ? `${node(key.by, item)} ${key.direction === 'desc' ? 'descending' : 'ascending'}` : '?') : []
+				return `${value.of === undefined ? '' : `${node(value.of, item)} of `}the first ${typeof value.as === 'string' ? '' : 'of '}${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, item)}` : ''}${keys.length === 0 ? '' : ` ordered by ${keys.join(', then ')}`}`
 			}
 			default:
 				return '?'

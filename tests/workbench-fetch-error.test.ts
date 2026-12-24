@@ -72,6 +72,12 @@ describe('Git refusal copy by failure category', () => {
 			expect(diagnosticText({ code: missing.code, message: missing.message })).toBe(lookup('diagnostics.formula.value_absent'))
 			// 沒有這種句子的代碼照原本的。
 			expect(diagnosticText({ code: 'formula.evaluation_failure', missing: 'x' })).toBe(lookup('diagnostics.formula.evaluation_failure'))
+			// 取第一筆時一筆都沒有：寫哪一份清單；並列有自己的句子（D498 (2)）。
+			for (const code of ['formula.value_absent', 'property.value_absent', 'effect.value_absent', 'anchor.value_absent']) {
+				expect(diagnosticText({ code, unmatched: 'hosts' })).toContain('hosts')
+				expect(diagnosticText({ code, unmatched: 'hosts' })).not.toBe(diagnosticText({ code, missing: 'hosts' }))
+			}
+			for (const place of ['formula', 'property', 'effect', 'anchor']) expect(diagnosticText({ code: `${place}.order_tied`, message: 'raw' })).not.toContain('raw')
 			setDiagnosticLocalizer(localizer(true))
 			expect(diagnosticText(missing)).toBe(missing.message)
 		}

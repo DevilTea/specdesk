@@ -218,6 +218,28 @@ export interface ExpressionWithinItem { readonly of?: string }
  */
 export interface ExpressionPairing { readonly at?: string, readonly run?: ExpressionRun }
 
+/** 一層排序：依 `by` 的值，`asc`（沒寫時）由小到大，`desc` 由大到小。`by` 是數值、時間或文字，文字照碼位的順序。 */
+export interface ExpressionOrderKey { readonly by: ExpressionNode, readonly direction?: 'asc' | 'desc' }
+
+/**
+ * 從清單挑出排在第一的那一筆，算出 `of`（沒寫是整筆的 `record`）；一筆都沒有時沒有值。
+ * - 只看 `where` 成立的；它們依 `orderBy` 一層一層比，每一層的 `by` 都要有值。`orderBy` 只有清單有宣告 `ordered` 時可以不寫，取的是位置最前面的。
+ * - 好幾筆並列第一時，`of` 都算出同樣的結果（或都沒有值）才算得出來，否則是 `ORDER_TIED`。沒被選到的不求 `of`。
+ */
+export interface ExpressionCollect extends ExpressionPairing {
+	readonly op: 'collect'
+	readonly list: ExpressionListSource
+	readonly as?: string
+	/** @internal */
+	readonly within?: ExpressionWithinItem
+	readonly where?: ExpressionPredicate
+	readonly orderBy?: readonly ExpressionOrderKey[]
+	readonly first: true
+	readonly of?: ExpressionNode
+	/** @internal */
+	readonly placed?: true
+}
+
 export type ExpressionNode
 	= | { literal: ExpressionLiteral }
 		/** 沒有值（D498 (1)）：`if` 的一支、`followUp` 或 `optional` 的公式的值。拿來比較或計算是型別錯誤，問有沒有用 `isPresent`。 */
@@ -238,7 +260,7 @@ export type ExpressionNode
 		| { op: 'checked', reads?: string, evaluated?: readonly ExpressionNode[], needs?: readonly ExpressionNode[], arg: ExpressionNode, required?: string, certain?: true }
 		/**
 		 * 只能出現在對 list 逐筆求值的地方（`sum` 的 `of`、`where`，`count` 的 `where`，`forall`、`exists` 的 `holds`，`unionOver`、
-		 * `intersectOver` 的 `of`）：目前這一筆的欄位。`follow` 沿 ref 讀對方那一筆的欄位（D467 (3)）：`field` 和 `follow` 除了最後一個
+		 * `intersectOver` 的 `of`，`collect` 的 `where`、`orderBy`、`of`）：目前這一筆的欄位。`follow` 沿 ref 讀對方那一筆的欄位（D467 (3)）：`field` 和 `follow` 除了最後一個
 		 * 都要是 ref 欄位或 `record` 欄位，例如 `{ field: "view", follow: ["app", "designSystem"] }` 是 `w.view.app.designSystem`。
 		 * `of` 是哪一筆的代號（逐筆運算的 `as`）：外面還有別的一筆時一定要寫，只有一筆時可以省略。
 		 */
@@ -266,6 +288,7 @@ export type ExpressionNode
 		| { op: 'foldCase', arg: ExpressionNode, letters: ExpressionFoldLetters }
 		/** 每一筆的集合 `of` 的聯集、交集（D466）；空的 list 的聯集是空集合，交集是型別的全部值。 */
 		| ({ op: 'unionOver' | 'intersectOver', list: ExpressionListSource, as?: string, within?: ExpressionWithinItem, of: ExpressionNode } & ExpressionPairing)
+		| ExpressionCollect
 
 export type ExpressionComparisonOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'
 
@@ -365,6 +388,8 @@ export type ExpressionDiagnosticCode
 		| 'RESULT_OUT_OF_RANGE'
 		| 'DIVISION_BY_ZERO'
 		| 'VALUE_ABSENT'
+		/** `collect` 並列第一的幾筆算出不同的結果，選哪一筆定不下來。 */
+		| 'ORDER_TIED'
 		| 'EVALUATION_LIMIT'
 		| 'QUERY_INVALID'
 		| 'PROOF_UNSUPPORTED'
@@ -381,8 +406,8 @@ export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosti
 	absent?: ExpressionAbsentSource
 }
 
-/** 沒有值的來源（D498 (1)）：沒有給的名詞、list 的欄位，或自己寫了 `{ absent: true }` 的公式；`follow` 是 `record` 裡面的哪一個欄位（D498 (3)）。清單在一筆裡面時，`list.noun` 是最外面的名詞、`list.follow` 一路走到那份清單。 */
-export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: string | { noun: string, follow: readonly string[] }, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] }
+/** 沒有值的來源（D498 (1)）：沒有給的名詞、list 的欄位，自己寫了 `{ absent: true }` 的公式，或 `collect` 在 `first` 這份清單裡一筆符合的都沒有；`follow` 是 `record` 裡面的哪一個欄位（D498 (3)）。清單在一筆裡面時，`list`、`first` 的 `noun` 是最外面的名詞、`follow` 一路走到那份清單。 */
+export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: string | { noun: string, follow: readonly string[] }, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] } | { first: string | { noun: string, follow: readonly string[] } }
 
 /**
  * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601
@@ -421,7 +446,7 @@ export type ExpressionItemResult<T>
 
 /**
  * 比較的位置（邊界覆蓋用）：公式和 Predicate 裡每一個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`。`scale` 是數值比較兩邊
- * 靜態 scale 較細的一個，`10^-scale` 是兩邊的差翻轉的間距；`perItem` 表示比較在逐筆求值的地方（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`），每一筆各求一次。
+ * 靜態 scale 較細的一個，`10^-scale` 是兩邊的差翻轉的間距；`perItem` 表示比較在逐筆求值的地方（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`、`collect`），每一筆各求一次。
  * duration、instant 是數值（秒數），`time` 是它的種類。
  */
 export interface ExpressionComparisonSite {

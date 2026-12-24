@@ -1094,9 +1094,9 @@ export function itemRead(value: Readonly<Record<string, unknown>>, items: Reache
 	return found
 }
 
-/** 逐筆讀清單的運算（D466、D467）：`of`、`where`、`holds` 對每一筆求值。集合的 `count` 寫 `arg`，不算。 */
+/** 逐筆讀清單的運算（D466、D467、D498 (2)）：`of`、`where`、`holds`、`orderBy` 對每一筆求值。集合的 `count` 寫 `arg`，不算。 */
 export function readsList(value: Readonly<Record<string, unknown>>): boolean {
-	return ['sum', 'unionOver', 'intersectOver', 'forall', 'exists'].includes(String(value.op)) || (value.op === 'count' && Object.hasOwn(value, 'list'))
+	return ['sum', 'unionOver', 'intersectOver', 'forall', 'exists', 'collect'].includes(String(value.op)) || (value.op === 'count' && Object.hasOwn(value, 'list'))
 }
 
 /** 清單在哪個名詞裡：list 名詞自己，或裡面有它的名詞。 */

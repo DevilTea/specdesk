@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 11）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 12）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -31,7 +31,7 @@ const checked = defineExpression({
 
 - **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength` 和整段要符合的 `pattern`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
 - **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
-- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆；`{ position }` 是那一筆在宣告了 `ordered` 的清單裡是第幾筆。
+- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆；`{ position }` 是那一筆在宣告了 `ordered` 的清單裡是第幾筆。`collect` 也是逐筆的運算：挑出 `where` 成立的筆，照 `orderBy` 排好，取第一筆（`first: true`）的 `of`；見 [wire-format.md](wire-format.md#取第一筆)。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外有 text 的 `matches`（整段符合樣式），可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
 - **名稱**：名詞、公式和 Predicate 共用同一個 namespace，都是 camelCase。
@@ -55,7 +55,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 求值
 
-`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
+`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`collect` 並列的 `ORDER_TIED`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
 
 ## 比較的位置和比較兩邊的值
 
@@ -116,7 +116,7 @@ const moreQuantityNeverLowersSubtotal = {
 | `violated` | `holds` 是 false，這組輸入是反例 |
 | `unmet` | `assume` 是 false，這組輸入不在性質的範圍裡 |
 | `discarded` | `followUp` 算出來的值超出名詞或欄位的範圍，這組輸入不算數。`diagnostic` 是 `INPUT_OUT_OF_RANGE`，`path` 指到 `followUp` 的那一項（list 另外帶明細的索引和欄位） |
-| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
+| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`ORDER_TIED`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
 
 性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
@@ -132,6 +132,8 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零、讀到沒有的值或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
 - `{ kind: 'given', formula }`、`{ kind: 'given', predicate }` 或 `{ kind: 'given', property }`：求值不會讀到沒有的值（D498 (1)）；性質包括前提、`followUp` 和 `holds`。反例是讀得到的一組輸入，例如沒有填到期日的折價券。`isPresent` 問過、`coalesce` 給了預設值、`where` 篩過的證得出來。證明證的是「求值不會失敗」，比主張強：因為別的原因（例如除以零）會失敗時證不出來，由抽樣找。
   加上 `own: true` 只問它自己直接讀到的：它引用的（遞移地）公式和 Predicate 讀到沒有的值時當成有任意的值，其餘照原本的求值（包括它們問的 `isPresent`）；前提不變。不寫時求值停在先遇到的那一個，引用的 Predicate 自己就會讀到沒有的值時，後面還讀了什麼要看寫的順序才看得到。反例的 `inputs` 只列作者寫的名詞，在那裡照原本的定義求值也是 `VALUE_ABSENT`，但可能停在引用的那一個；自己讀到的位置看反例的 `diagnostic`。
+- `{ kind: 'settled', formula }`、`{ kind: 'settled', predicate }` 或 `{ kind: 'settled', property }`：求值不會因為 `collect` 並列第一的幾筆結果不同（`ORDER_TIED`）而失敗。反例是會並列的一組輸入，例如兩位主持人優先度相同、都沒被預約過。證明的做法和 `given` 相同，證的也是「求值不會失敗」：另外會讀到沒有的值時證不出來，由抽樣找。
+  加上 `own: true` 的意思也相同：它引用的公式和 Predicate 並列時當成選了位置最前面的那一筆，只問它自己寫的 `collect`。
 - 除了性質，上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
@@ -154,6 +156,8 @@ const moreQuantityNeverLowersSubtotal = {
 
    整份清單的 `eq`、`neq` 展開成巢狀的逐筆運算，求值和證明看同一個式子：筆數相同，再加上每個位置的那一筆相同（有 `ordered`）、每一筆在另一份裡有相同的（沒有 `ordered`、有識別欄位），或每一筆在兩份裡出現的次數相同（其他的）。讀 `position` 或照位置比的，宣告了 `ordered` 的清單不能照識別值排，改成每兩筆的識別值不同。規模（預設的上限，三個純量欄位）：相同推出筆數相同，有 `ordered` 的到 100 筆（約 1 秒），沒有的到 15 筆（約 0.5 秒）；相同推出加總相同，有 `ordered` 的到 5 筆，沒有的有識別欄位到 4 筆、沒有識別欄位到 2 筆。放不下的是 `incomplete`，反例多半由抽樣找到。求值時有 `ordered` 的工作量和筆數成正比，沒有的和筆數的平方成正比：四個純量欄位的兩份清單，沒有識別欄位的約 300 筆、有識別欄位的約 400 筆以內算得完，再多是 `EVALUATION_LIMIT`。
 
+   `collect`：每一筆一個 0/1 的變數是「`where` 成立」，每一層 `orderBy` 再各有一個是「到這一層為止還排在最前面」，和一個等於那一層最前面的值的變數；並列的幾筆 `of` 都相同才求得出值。限制的數量是筆數乘以層數。選到的 record 每個欄位共用同一次選擇。照識別欄位排過、或 `of` 就是其中一層的 `by` 時不會並列，由區間分析直接證明。規模（限定大小，沒有範圍的欄位，兩層排序；括號裡是 `maxCases` 4,096、`maxWork` 8,000,000）：沒有人比選到的更該被選 2 筆（3 筆），選到的優先度最高 5 筆（6 筆），選到的 `where` 成立 9 筆（11 筆），有人符合就選得到 29 筆（42 筆）。照 text 排的一層貴得多：再加一層 text 的識別欄位時，依序是 2 筆（2 筆）、4 筆（5 筆）、6 筆（11 筆）、7 筆（34 筆）。
+
    逐筆的運算放在另一個裡面時，裡面那一個對外面的每一筆各展開一次，所以大小相乘。規模（預設的上限，每份清單都 n 筆）：「每個檔案都有一位已核准的 owner」推出「每個檔案都有 owner」（三份清單，三層）到 8 筆（約 0.2 秒）；每一筆裡面的清單，兩層 `forall` 推出較寬的兩層 `forall` 到 4 筆。
 
    文字的樣式、`foldCase` 和先後（D497）：對字面值直接算；對「和字面值都不同」的文字，符不符合一個樣式、`foldCase` 的結果和先後的名次是未知數，只保證同一段文字、同一個樣式的結果相同，加上 `foldCase` 換過再換不變、先後是全序。**兩個不同的樣式之間的關係不推**：`[a-m]+` 符合時 `[a-z]+` 一定符合，證不出來，只到抽樣。反例要換回實際的文字，湊不出來時是 `unconfirmed`。規模（`maxCases` 4,096、`maxWork` 8,000,000，識別欄位是有 `pattern` 的 text）：「有一筆的 `key` 等於 x，x 就符合同一個樣式」到 3 筆（約 0.1 秒），4 筆用完預算；兩邊都 `foldCase` 再比「有一筆和 x 相同」只到 1 筆，2 筆以上只到抽樣。用到的名詞合起來超過 100 段文字（list 的每一筆、每個 text 欄位各算一段）時不寫出證明，直接是 `budget`。
@@ -168,12 +172,12 @@ const moreQuantityNeverLowersSubtotal = {
 |---|---|---|
 | `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱。沒有 `method` |
 | `nonlinear` | `PROOF_UNSUPPORTED` | 主張依賴兩個都隨輸入改變的值相乘，或除以隨輸入改變的值，而且區間分析證不出來 |
-| `unbounded-list` | `PROOF_UNSUPPORTED` | 主張依賴的 `sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver` 用到沒有 `maxItems` 的 list，或沿 ref 讀到這樣的 list |
+| `unbounded-list` | `PROOF_UNSUPPORTED` | 主張依賴的 `sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`、`collect` 用到沒有 `maxItems` 的 list，或沿 ref 讀到這樣的 list |
 | `unsupported` | `PROOF_UNSUPPORTED` | 性質的第二次求值沿 ref 讀，而 `followUp` 改到它讀到的 list 或 ref 欄位（第二組輸入的參照完整性不在證明裡）。抽樣照常檢查 |
 | `budget` | `PROOF_LIMIT` | 用完上限（見下） |
 | `unconfirmed` | `PROOF_LIMIT` | 找到的反例用 `evaluateExpression` 重算時沒有成立，例如反例的 list 比求值的 `maxListItems` 長，或性質的 `followUp` 改了識別欄位或 ref、第二組輸入違反參照完整性而被捨棄。證明沒有通過上面的核對時也是，訊息會寫明是證明層的錯 |
 
-乘以常數、除以常數、`round`（六種捨入方式）、`min`、`max`、`if`、`sum`（含 `where`）、list 的 `count`、`unionOver`、`intersectOver`、`{ field, follow }` 和所有的 Predicate（包括 `forall`、`exists`）都在片段裡。「常數」是不隨輸入改變的值：字面值，以及字面值的加減乘除、`round`、`min`、`max`。沒有完成不代表主張不成立，只代表這一層證據拿不到。
+乘以常數、除以常數、`round`（六種捨入方式）、`min`、`max`、`if`、`sum`（含 `where`）、list 的 `count`、`unionOver`、`intersectOver`、`collect`、`{ field, follow }` 和所有的 Predicate（包括 `forall`、`exists`）都在片段裡。「常數」是不隨輸入改變的值：字面值，以及字面值的加減乘除、`round`、`min`、`max`。沒有完成不代表主張不成立，只代表這一層證據拿不到。
 
 `DEFAULT_EXPRESSION_PROOF_LIMITS`（數值是暫定的），一次 `proveExpression` 的上限：
 
@@ -197,7 +201,7 @@ const moreQuantityNeverLowersSubtotal = {
 
 1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。有 `optional` 的名詞或欄位時，另外有全部沒有值的。
 2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 的名詞或欄位也輪流取：每個樣式的重複次數剛好在上下限和差一次的文字，和只差大小寫的字面值（D497）。`optional` 的位置先試沒有值。這一段最多用一半的 `samples`。
-3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取，定義用到樣式時加上由樣式反過來產生的文字（符合的、次數剛好在重複的下限和上限的、差一個字的），用到 `foldCase` 時加上只差大小寫的，型別有 `pattern` 時只留符合的（D497）；集合是任意的子集合。`optional` 的一半沒有值。
+3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取，定義用到樣式時加上由樣式反過來產生的文字（符合的、次數剛好在重複的下限和上限的、差一個字的），用到 `foldCase` 時加上只差大小寫的，型別有 `pattern` 時只留符合的（D497）；集合是任意的子集合。`optional` 的一半沒有值。被 `collect` 排序的 list 一半的機會讓一些筆照抄前一筆排序用的欄位，並列時的樣子才抽得到。
 
 每個樣本都先修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆從原本的值往上、往下輪流找最近沒用過的值（enum、text 依候選值的順序），找不到時拿掉那一筆；ref 指不到的筆依筆的位置改指對方的某一筆，對方沒有任何一筆時拿掉；拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
 
@@ -206,7 +210,7 @@ const moreQuantityNeverLowersSubtotal = {
 結果（`ExpressionSampleResult`）：
 
 - `{ status: 'passed', counts }`：檢查到的樣本都沒有反例。
-- `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given` 時 `diagnostic` 是在那裡讀到沒有的值的診斷。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
+- `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given`、`settled` 時 `diagnostic` 是在那裡讀到沒有的值、並列的診斷。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
 - `{ status: 'incomplete', reason, counts?, diagnostics }`：沒有完成。
 
 `counts` 是樣本的去向：`samples` 是總數，`checked` 是檢查到主張的，`unmet` 是前提不成立的，`discarded` 是性質的第二組輸入超出範圍的（D361），`failed` 是求值失敗而主張不把它當反例的，`limited` 是超過求值上限的。
@@ -222,14 +226,14 @@ const moreQuantityNeverLowersSubtotal = {
 
 ### 先證明，證不出再抽樣
 
-`checkExpression(handle, claim, { limits?, seed?, samples?, shrinkSteps?, thresholds? })` 把兩層接起來（D347 第 4 點）：先呼叫 `proveExpression`（`limits` 是它的上限），證不出來才抽樣。結果（`ExpressionCheckResult`）：
+`checkExpression(handle, claim, { limits?, seed?, samples?, shrinkSteps?, thresholds? })` 把兩層接起來（D347 第 4 點）：先呼叫 `proveExpression`（`limits` 是它的上限），證不出來才抽樣。證明先用八分之一的上限試一次，做不完就先抽樣，抽樣沒有反例才用完整的上限再證；證得出什麼不受影響，難證的錯主張不用等預算用完。結果（`ExpressionCheckResult`）：
 
 - `{ status: 'proved', method }`：證明。
 - `{ status: 'counterexample', found, inputs, followUp?, diagnostic?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。
 - `{ status: 'sampled', proof, counts, bounded? }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
   - `bounded` 是限定大小（D496 (2)）：`{ size, unreached? }`，每份 list 最多 `size` 筆的合法輸入裡主張全部成立，更多筆沒有查完。原因是 `budget` 或 `unbounded-list`、主張讀 list、而且至少查完 1 筆時才有。
   - 做法：從 0 筆往上一個大小一個大小證明，所有的大小共用一份 `limits`，最多查到 50 筆。數值照舊是整個範圍；限定的是輸入，不是 `maxItems`，也不限制性質的第二組輸入。途中找到的反例筆數最少，回報成 `counterexample`（`found: 'proof'`）。
-  - `unreached` 有寫時不能當成查到了：這個大小裡，前提沒有成立過（`premise`），或有和 list 有關的門檻碰不到（`threshold`），或在另一份 `limits` 裡沒有確認碰得到。門檻是比較（`in` 的每個數值各算一個）的兩邊相等，或兩邊各有輸入（嚴格的比較和 `neq` 差一格也算）、`min`／`max` 換運算元的地方、捨入的結果離開 0、`range` 和 `defined` 的主張看的公式宣告的上下界。逐筆的比較讀到 list 的值時問有沒有一筆碰得到，只讀欄位和純量的不算；區間分析已經排除的也不算。例子：名額至少 60 個時，50 筆以內怎樣都不會超收。
+  - `unreached` 有寫時不能當成查到了：這個大小裡，前提沒有成立過（`premise`），或有和 list 有關的門檻碰不到（`threshold`），或在另一份 `limits` 裡沒有確認碰得到。門檻是比較（`in` 的每個數值各算一個）的兩邊相等，或兩邊各有輸入（嚴格的比較和 `neq` 差一格也算）、`min`／`max` 換運算元的地方、捨入的結果離開 0、`collect` 有兩筆符合（只有一筆時看不出排序和並列）、`range` 和 `defined` 的主張看的公式宣告的上下界。逐筆的比較讀到 list 的值時問有沒有一筆碰得到，只讀欄位和純量的不算；區間分析已經排除的也不算。例子：名額至少 60 個時，50 筆以內怎樣都不會超收。
   - 已知的限制：門檻一個一個問，合起來才要緊的看不出來，捨入也看不完整（兩邊相等之後還要再很多筆才跨過去，例如 `ceil(n/60) <= 1`，1 筆就相等、61 筆才超過；或捨入同時加了別的數）。這兩種可能沒有寫 `unreached`；被前提擋住的門檻、兩邊永遠差一截的比較會寫成碰不到。
 - `{ status: 'incomplete', reason, proof?, counts?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。
 - `{ status: 'incomplete', reason: 'vacuous', method }`：主張是性質，而且證明了它什麼都檢查不到（`vacuous` 的主張是 `proved`，`method` 是那個證明的方法）：前提不會成立、第二組輸入一定超出範圍，或求值一定失敗（D360 第 2 點、D361）。這種性質沒有反例，但不算證明。
@@ -284,6 +288,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 - 量詞互換（`quantifier`）：`forall` 和 `exists` 互換，其他照舊；`before` 和 `after` 是量詞（D487 (2)）。
 - `matches` 的樣式改一處重複的次數（`pattern`）：下限、上限各少一次、多一次（`{2,20}` 改成 `{1,20}`、`{3,20}`、`{2,19}`、`{2,21}`，`+` 改成 `*`、`{2,}`）；`before` 和 `after` 是整個樣式。改了之後符合的文字完全相同的，和展開後太大、收不下的都不產生。型別的 `pattern` 不改（D497）。
 - 拿掉 `foldCase`（`caseSensitive`）：`before` 是它的 `letters`，`after` 是 `none`（D497）。
+- `collect` 少一層排序（`orderKey`，`before` 是那一層的方向，`after` 是 `none`）、一層排序反向（`direction`，`before` 和 `after` 是 `asc`、`desc`）、拿掉 `where`（`where`，`before` 是 `where`，`after` 是 `none`）。前兩種的 `path` 是 `orderBy` 的那一項，第三種是 `where`；拿掉的內容在原本的定義裡同一個位置。只有一層、清單又沒有宣告 `ordered` 時不產生「少一層」。
 
 順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生；除數改成 0 通得過，照樣產生，它在每一組輸入上都是求值失敗。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
 
@@ -313,11 +318,13 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 - 公式一個接一個組 `record` 時，線性編碼裡同樣的條件只留一份，太大的「或」用一個變數代表，大小不會隨層數相乘。每一層都可以不給的疊到十幾層時，證明仍可能用完預算（`incomplete`）。
 - `range` 對每個欄位各問一次，每個都證得出來才是證明。只看那個欄位自己的運算式：別的欄位求不出值的輸入照樣算，所以反例的輸入整筆求值可能先因為別的原因失敗（那個原因由 `defined` 報）；其他主張問 `f#record`。`if` 的分支和比較可能展開成好幾份：走到其中一份就是走到，每一份都證明走不到才是走不到。巢狀的整筆比較份數會相乘，所以最多逐份問 8 次，更多時合成一個問題（走到其中任何一份）：次數有上限，但合成的比較難證，可能是 `unknown`。
 
+- `collect` 選到的一筆，每個欄位各是一個只有 `of` 不同的 `collect`；求值和證明都只選一次，所以每個欄位一定是同一筆的。並列時每個欄位各自看相不相同，整筆求得出值要每個欄位都相同。
+
 這些名稱都不會出現在對外的結果裡。
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 11。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 12。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

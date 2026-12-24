@@ -1,13 +1,13 @@
-// 只問一個定義自己直接讀到的（主張 `given` 的 `own`，D498 (1)）。
+// 只問一個定義自己直接讀到的（主張 `given`、`settled` 的 `own`，D498 (1)）。
 //
-// 引用的公式或 Predicate 自己會讀到沒有的值時，求值停在那裡：引用它的定義後面還讀了什麼，要看寫的順序才看得到。這裡改寫出一份定義：引用的（遞移地）
-// 公式和 Predicate 換成複本 `<名稱>#given`，複本裡拿沒有的值來算的地方改用一個任意的值（多出來的名詞 `#given.<編號>`），所以複本不會讀到沒有的值；其餘的
+// 引用的公式或 Predicate 自己會讀到沒有的值、或 `collect` 會並列時，求值停在那裡：引用它的定義後面還讀了什麼，要看寫的順序才看得到。這裡改寫出一份定義：引用的（遞移地）
+// 公式和 Predicate 換成複本 `<名稱>#given`，複本裡拿沒有的值來算的地方改用一個任意的值（多出來的名詞 `#given.<編號>`），所以複本不會讀到沒有的值；`collect` 並列時取位置最前面的那一筆，所以也不會並列。其餘的
 // 求值（包括 `isPresent`）照原本的。被問的定義自己不改，它讀到沒有的值還是求不出。前提（`assume`）照原本的定義，不用複本。
 import type { DeepReadonly } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { Reach } from './lists'
 import type { ExpressionClaim } from './proof'
-import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
+import type { ExpressionCollect, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionScalarType } from './types'
 import { compileExpression, handleOf } from './definition'
 import { entering, followSteps, listType, readFrom } from './lists'
 import { listName, notLowered, renamed } from './records'
@@ -66,7 +66,7 @@ export interface OwnReads {
  * 把帶 `own` 的主張換成改寫出來的定義上的同一個主張。`claim` 已經讀過、指得到定義。`selves` 是也算它自己的公式：一筆 `record` 展開成好幾個公式（lowering.ts），它們之間的
  * 引用不換成複本。
  */
-export function ownReads(compiled: CompiledExpression, selves: readonly string[], claim: { readonly kind: 'given', readonly formula?: string, readonly predicate?: string, readonly property?: string, readonly assume?: string }): OwnReads {
+export function ownReads(compiled: CompiledExpression, selves: readonly string[], claim: { readonly kind: 'given' | 'settled', readonly formula?: string, readonly predicate?: string, readonly property?: string, readonly assume?: string }): OwnReads {
 	const definition = compiled.definition as ExpressionDefinition
 	const nouns: Record<string, ExpressionDefinition['nouns'][string]> = { ...definition.nouns }
 	let count = 0
@@ -116,7 +116,8 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 			case 'sum':
 			case 'unionOver':
 			case 'intersectOver':
-				return typeOf(node.of, entering(listName(node.list), node, list))
+			case 'collect':
+				return typeOf(node.of!, entering(listName(node.list), node, list))
 			case 'count':
 				return { type: 'integer' }
 			case 'foldCase':
@@ -134,6 +135,22 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 				? [{ op: 'isPresent', args: [{ field: node.field, ...(node.of === undefined ? {} : { of: node.of }), ...(at === 0 ? {} : { follow: keys.slice(1, at + 1) }) }] }]
 				: [])
 		return passed.length === 0 ? undefined : passed.length === 1 ? passed[0]! : { op: 'all', args: passed }
+	}
+
+	/** 選到的 `record` 每個欄位各是一個 `collect`，用的是同一個 `where` 和 `orderBy`（lowering.ts）：複本也共用一份，任意的值相同，選的才是同一筆。 */
+	const choices = new WeakMap<object, Pick<ExpressionCollect, 'where' | 'orderBy'>>()
+	function choice({ where, orderBy }: ExpressionCollect, inner: Reach<string>): Pick<ExpressionCollect, 'where' | 'orderBy'> {
+		const source = orderBy ?? where
+		const known = source && choices.get(source)
+		if (known)
+			return known
+		const copied = {
+			...(where ? { where: predicate(where, inner) } : {}),
+			...(orderBy ? { orderBy: orderBy.map(key => ({ ...key, by: node(key.by, inner, true, typeOf(key.by, inner)) })) } : {}),
+		}
+		if (source)
+			choices.set(source, copied)
+		return copied
 	}
 
 	/** 複本裡的運算式。`operand` 是拿它來算（一定要有值），`expected` 是看不出是哪一種值時用的型別。 */
@@ -185,6 +202,13 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 			case 'round':
 			case 'foldCase':
 				return { ...value, arg: inner(value.arg) }
+			case 'collect': {
+				const item = entering(listName(value.list), value, list)
+				const type = typeOf(value.of!, item) ?? expected
+				const taken: ExpressionNode = { ...value, ...choice(value, item), of: node(value.of!, item, false, type), placed: true }
+				// 一筆符合的都沒有，或選到的沒有值。
+				return operand && type ? { op: 'coalesce', args: [taken, fresh(type)] } : taken
+			}
 			default: {
 				const type = firstOf(value.args.map(arg => typeOf(arg, list)))
 				return { ...value, args: value.args.map(arg => inner(arg, value.op === 'mul' || value.op === 'div' ? undefined : type)) } as ExpressionNode

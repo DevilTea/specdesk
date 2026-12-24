@@ -18,7 +18,7 @@
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Reach } from './lists'
 import type { FieldType, InnerListType, ItemSource, RecordType } from './records'
-import type { ExpressionDefinition, ExpressionFormula, ExpressionLimits, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionNoun, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionRefType, ExpressionRun, ExpressionScalarType, ExpressionWithinItem } from './types'
+import type { ExpressionCollect, ExpressionDefinition, ExpressionFormula, ExpressionLimits, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionNoun, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionRefType, ExpressionRun, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { entering, identityOf, isOrdered, OWNER, reachedFrom, readFrom } from './lists'
 import { alwaysAbsent, holdsList, isListType, isRecordType, listsIn, mayLack, notLowered, onlyIfOf, walkFields, walkRecord } from './records'
 
@@ -470,10 +470,54 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		}
 		if ('op' in value && value.op === 'coalesce')
 			return coalesce(value, path, list)
+		if ('op' in value && value.op === 'collect')
+			return collected(value, path, list)
 		const isSet = 'literal' in value ? value.literal.type === 'set' : ['union', 'intersect', 'difference', 'unionOver', 'intersectOver'].includes(value.op)
 		const node = made(computed(value, path, list), path, true)
 		const needs = 'list' in value ? source(value, path, list).needs : []
 		return { kind: 'scalar', node: needs.length === 0 ? node : made({ op: 'checked', needs, arg: node, certain: true }, path), sure: true, ...(isSet ? { set: true } : {}) }
+	}
+
+	/**
+	 * `collect` 選到的那一筆：每個欄位各是一個 `collect`，只有 `of` 不同，選的都是同一筆（求值和證明只選一次）。並列時每個欄位各自看算出來的一不一樣，整筆求得出值（`given`）要每個欄位都定得下來。
+	 */
+	function collected(value: ExpressionCollect, path: SourcePath, list: Reach<ItemSource> | undefined): View {
+		const { list: items, reads, needs } = source(value, path, list)
+		const where = value.where && predicate(value.where, [...path, 'where'], items)
+		const orderBy = value.orderBy?.map((key, index) => ({ ...key, by: scalar(key.by, [...path, 'orderBy', index, 'by'], items) }))
+		const of = value.of === undefined ? wholeItem(items, path) : view(value.of, [...path, 'of'], items)
+		const { as, first, placed } = value
+		const one = (node: ExpressionNode): ExpressionNode => {
+			const taken = made({ op: 'collect', ...(as === undefined ? {} : { as }), ...reads, ...naming(items), ...(where ? { where } : {}), ...(orderBy ? { orderBy } : {}), first, ...(placed ? { placed } : {}), of: node } as ExpressionCollect, path, true)
+			return needs.length === 0 ? taken : made({ op: 'checked', needs, arg: taken }, path)
+		}
+		const leaves: ExpressionNode[] = []
+		const leaf = (node: ExpressionNode): ExpressionNode => {
+			const taken = one(node)
+			leaves.push(taken)
+			return taken
+		}
+		// 一筆都沒有時欄位也沒有值，所以值域看不出來選到的那一筆一定有值（`loose`）。
+		const take = (from: View): View => {
+			if (from.kind === 'absent')
+				return ABSENT
+			if (from.kind === 'scalar')
+				return { kind: 'scalar', node: leaf(from.node), sure: from.sure, loose: true, ...(from.set ? { set: true } : {}) }
+			const presence = leaf(from.presence)
+			const fields = new Map(from.fields.keys()
+				.map(key => [key, take(from.fields.get(key) ?? ABSENT)] as const))
+			return { kind: 'record', given: presence, presence, sure: from.sure, fields: { keys: () => [...fields.keys()], get: key => fields.get(key) } }
+		}
+		const taken = take(of)
+		if (taken.kind !== 'record')
+			return taken.kind === 'absent' ? { kind: 'scalar', node: one(absentAt(path)), sure: false } : { ...taken, sure: false }
+		touched = true
+		return { ...taken, given: made({ op: 'checked', evaluated: [one(givenOf(of, path)), ...leaves], arg: taken.presence }, path), sure: false }
+	}
+	/** 清單的一筆，寫成 `record`；型別檢查保證裡面沒有清單。 */
+	function wholeItem(items: Reach<ItemSource>, path: SourcePath): RecordView {
+		const presence = markAt(path)
+		return { kind: 'record', given: presence, presence, sure: true, fields: fieldsOf(() => Object.keys(items.item.type.fields), key => Object.hasOwn(items.item.type.fields, key) ? field({ field: key }, path, items) : undefined) }
 	}
 
 	/** 純量的位置：型別檢查保證不是 `record`。 */
@@ -508,6 +552,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			case 'checked':
 			case 'if':
 			case 'coalesce':
+			case 'collect':
 				return notLowered()
 			default:
 				return { ...value, args: value.args.map((arg, index) => scalar(arg, [...path, 'args', index], list)) } as ExpressionNode

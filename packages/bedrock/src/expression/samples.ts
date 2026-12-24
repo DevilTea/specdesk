@@ -5,7 +5,7 @@
 // 2. 一次只動一個位置：其他名詞留在下界、list 只有一筆，一個純量名詞或一個欄位輪流取它的候選值。候選值是範圍的兩端、
 //    0、呼叫端另外給的門檻和定義裡的每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個
 //    位置相同的常數排在前面。定義用到樣式或 `foldCase` 時，text 輪流取樣式的邊界和只差大小寫的字面值（D497）。這一段最多用一半的預算。
-// 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的小值或整個範圍裡的值；純量的 enum 和 boolean 輪流取每個值。
+// 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的小值或整個範圍裡的值；純量的 enum 和 boolean 輪流取每個值。`collect` 排序的清單常常有並列的。
 // duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)）；定義用到
 // 樣式時加上由每個樣式反過來產生的符合和不符合的文字，用到 `foldCase` 時加上只差大小寫的文字，型別有 `pattern` 時只留符合的（D497）。
 // 集合是 enum 值的任意子集合（D466）。
@@ -42,9 +42,9 @@ type GivenSlot
 		| { readonly kind: 'set', readonly values: readonly string[] }
 /**
  * list：`identity` 是識別欄位，`refs` 是每個 ref 欄位指到的 list（D467 (2)）。`owner` 是每一筆裡面的清單接成的一份（types.ts 的 {@link ExpressionPool}）：外面那一層的 list、
- * 和那一筆說有沒有給的欄位；這時每一筆多一個 `#owner`，`cap` 和 `identity` 是每一份各自的。
+ * 和那一筆說有沒有給的欄位；這時每一筆多一個 `#owner`，`cap` 和 `identity` 是每一份各自的。`sorted` 是 `collect` 排序時讀的欄位，由外層的排序到內層。
  */
-export interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number, readonly identity?: string, readonly refs: readonly (readonly [string, string])[], readonly owner?: { readonly list: string, readonly mark: string } }
+export interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number, readonly identity?: string, readonly refs: readonly (readonly [string, string])[], readonly owner?: { readonly list: string, readonly mark: string }, readonly sorted?: readonly string[] }
 /** 一個位置的值；null 是沒有值。 */
 export type Cell = bigint | boolean | string | readonly string[] | null
 export type Row = Readonly<Record<string, Cell>>
@@ -138,7 +138,7 @@ function textsIn(value: unknown, into: Set<string>): Set<string> {
 /** text 的候選值除了字面值，另外加幾個不同的短字串，讓兩個 text 可以不相等。 */
 const OTHER_TEXTS = 3
 
-const literals = new WeakMap<CompiledExpression, { readonly numbers: readonly Threshold[], readonly texts: readonly string[], readonly use: TextUse | undefined }>()
+const literals = new WeakMap<CompiledExpression, { readonly numbers: readonly Threshold[], readonly texts: readonly string[], readonly use: TextUse | undefined, readonly sorted: ReturnType<typeof sortedFields> }>()
 
 function ascending(a: bigint, b: bigint): number {
 	return a < b ? -1 : a > b ? 1 : 0
@@ -234,6 +234,28 @@ function givenSlot(type: ExpressionScalarType, ...[thresholds, texts, extra, use
 	return { kind: 'number', scale, ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }), pool: [...pool], ...(time ? { time } : {}) }
 }
 
+/** 每份清單被 `collect` 排序時讀的欄位，照出現的順序。 */
+function sortedFields(value: unknown, into: Map<string, Set<string>>): ReadonlyMap<string, ReadonlySet<string>> {
+	if (typeof value !== 'object' || value === null)
+		return into
+	const { op, list, orderBy } = value as { op?: unknown, list?: unknown, orderBy?: readonly { by: unknown }[] }
+	if (op === 'collect' && typeof list === 'string') {
+		const read = (item: unknown): void => {
+			if (typeof item !== 'object' || item === null)
+				return
+			const { field } = item as { field?: unknown }
+			if (typeof field === 'string')
+				into.set(list, (into.get(list) ?? new Set()).add(field))
+			Object.values(item)
+				.forEach(read)
+		}
+		orderBy?.forEach(({ by }) => read(by))
+	}
+	Object.values(value)
+		.forEach(item => sortedFields(item, into))
+	return into
+}
+
 export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: readonly string[]): Space {
 	let found = literals.get(compiled)
 	if (!found) {
@@ -241,10 +263,10 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 		numbersIn(compiled.definition, numbers)
 		// 重複的門檻不會多出候選值，只會讓每個位置多算；欄位很多的 `record` 差很多。
 		found = { numbers: [...new Map(numbers.map(item => [`${item.kind} ${item.value}`, item]))
-			.values()], texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')) }
+			.values()], texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')), sorted: sortedFields(compiled.definition, new Map()) }
 		literals.set(compiled, found)
 	}
-	const { numbers: thresholds, texts, use } = found
+	const { numbers: thresholds, texts, use, sorted } = found
 	const matches = limitedMatcher(MAX_POOL_STEPS)
 	return nouns.map((name) => {
 		const type = compiled.definition.nouns[name]!.type
@@ -268,7 +290,8 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 				const declared = type.fields[field]!
 				return declared.type === 'ref' ? [[field, declared.list] as const] : []
 			})
-		return [name, { kind: 'list', fields, cap, ...(identity === undefined ? {} : { identity }), refs, ...(type.inside ? { owner: { list: type.inside.list, mark: type.inside.mark } } : {}) }] as const
+		const order = [...sorted.get(name) ?? []].filter(field => field !== identity && field !== OWNER && Object.hasOwn(type.fields, field))
+		return [name, { kind: 'list', fields, cap, ...(order.length > 0 ? { sorted: order } : {}), ...(identity === undefined ? {} : { identity }), refs, ...(type.inside ? { owner: { list: type.inside.list, mark: type.inside.mark } } : {}) }] as const
 	})
 }
 
@@ -456,6 +479,24 @@ function randomGiven(slot: Slot, random: Random): Cell {
 	return random.int(2) === 1 ? distance : -distance
 }
 
+/**
+ * 被 `collect` 排序的清單一半的機會讓後面的筆照抄前一筆排序用的欄位（只抄前幾層或全部）：隨機的值很少剛好相同，並列時的樣子要這樣才看得到。沒有排序時不多取亂數。
+ */
+function withTies(slot: ListSlot, rows: readonly Row[], random: Random): readonly Row[] {
+	const { sorted } = slot
+	if (!sorted || rows.length < 2 || random.int(2) === 0)
+		return rows
+	const result: Row[] = []
+	for (const row of rows) {
+		const previous = result.at(-1)
+		result.push(previous
+			? { ...row, ...Object.fromEntries(sorted.slice(0, random.int(sorted.length + 1))
+					.map(field => [field, previous[field]!])) }
+			: row)
+	}
+	return result
+}
+
 /** 要檢查的樣本，依序產生。 */
 export function* samplesOf(space: Space, random: Random, budget: number): Generator<Sample> {
 	// 角落和「一次只動一個位置」的樣本不重複：沒有 list 的時候四個角落只有兩種。
@@ -526,7 +567,7 @@ export function* samplesOf(space: Space, random: Random, budget: number): Genera
 					const roll = random.int(8)
 					return roll === 0 ? 0 : roll === 1 ? Math.min(1, slot.cap) : roll === 2 ? slot.cap : random.int(slot.cap + 1)
 				}
-				drawn.set(name, drawRows(slot, drawn, length, () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, randomCell(fieldSlot, random)]))))
+				drawn.set(name, withTies(slot, drawRows(slot, drawn, length, () => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, randomCell(fieldSlot, random)]))), random))
 				continue
 			}
 			// 可以沒有值的不輪流：先決定有沒有值，再隨機取。

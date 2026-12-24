@@ -286,13 +286,14 @@ export function walkNode(value: unknown, path: string, context: WalkContext, ite
 		}
 	}
 	const copy: Record<string, unknown> = { ...value }
-	// 逐筆的運算（`sum`、D467 的 `count(list, where)`、D466 的 `unionOver`、`intersectOver`）：`list` 是一份清單，`of`、`where` 逐筆讀它的欄位。集合的
+	// 逐筆的運算（`sum`、D467 的 `count(list, where)`、D466 的 `unionOver`、`intersectOver`、D498 的 `collect`）：`list` 是一份清單，`of`、`where`、`orderBy` 逐筆讀它的欄位。集合的
 	// `count` 寫 `arg`，照一般的運算。
 	if (readsList(value) && value.op !== 'forall' && value.op !== 'exists') {
 		const { list: walked, item } = walkListSource(value, `${path}/list`, context, items)
 		if (walked !== undefined) copy.list = walked
 		if (Object.hasOwn(value, 'of')) copy.of = walkNode(value.of, `${path}/of`, context, item)
 		if (Object.hasOwn(value, 'where')) copy.where = walkPredicate(value.where, `${path}/where`, context, item)
+		if (Array.isArray(value.orderBy)) copy.orderBy = value.orderBy.map((key: unknown, index) => isRecord(key) && Object.hasOwn(key, 'by') ? { ...key, by: walkNode(key.by, `${path}/orderBy/${index}/by`, context, item) } : key)
 		return copy
 	}
 	if (value.op === 'if') {

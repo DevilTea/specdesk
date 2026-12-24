@@ -612,3 +612,41 @@ describe('evaluation limits under sampling (D395)', () => {
 			.toEqual({ status: 'passed', counts: { samples: 200, checked: 200, unmet: 0, discarded: 0, failed: 0, limited: 0 } })
 	})
 })
+
+// 先用一部分的預算證明、再抽樣（2c-1）：抽樣沒有反例時一定用完整的預算再證，不管第一輪回報的原因是什麼。
+describe('proving with the whole budget after sampling', () => {
+	const integer = (max: string) => ({ type: 'integer', min: '0', max })
+	/** 七個欄位的值只有六種，一定有兩個相同；少比 `f3`、`f6` 這一對時，反例很少，抽樣碰不到。 */
+	const pigeons = (count: number, read: (name: string) => ExpressionNode, left?: string): ExpressionPredicate[] => Array.from({ length: count }, (_, i) => i)
+		.flatMap(i => Array.from({ length: count - i - 1 }, (_, j) => [i, i + j + 1] as const))
+		.filter(([i, j]) => `${i}${j}` !== left)
+		.map(([i, j]) => is('eq', read(`f${i}`), read(`f${j}`)))
+	const birds = (count: number, holes: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, { type: 'integer', min: '1', max: String(holes) }]))
+	const times = (factor: string, value: ExpressionNode): ExpressionNode => ({ op: 'mul', args: [int(factor), value] })
+	const rare = (read: (name: string) => ExpressionNode) => is('neq', { op: 'add', args: [times('7', read('u')), times('11', read('v'))] }, int('48611'))
+	const hard = (read: (name: string) => ExpressionNode): ExpressionPredicate[] => [...pigeons(7, read, '36'), rare(read)]
+	const scalars = { ...birds(7, 6), u: integer('100000'), v: integer('100000') }
+
+	it('keeps the size and the counterexample of a list without a limit', () => {
+		const list = (fields: object, args: ExpressionPredicate[]) => valid({ nouns: { l: { type: { type: 'list', fields } } }, predicates: { q: { predicate: { op: 'forall', list: 'l', holds: { op: 'any', args } } } } })
+		expect(checkExpression(list(birds(6, 5), pigeons(6, field)), { kind: 'always', predicate: 'q' }))
+			.toMatchObject({ status: 'sampled', bounded: { size: 2 } })
+		expect(checkExpression(list(scalars, hard(field)), { kind: 'always', predicate: 'q' }))
+			.toMatchObject({ status: 'counterexample', found: 'proof', inputs: { l: [expect.anything()] } })
+	})
+
+	it('keeps the counterexample when another part of the claim stops for another reason', () => {
+		const nouns = Object.fromEntries(Object.entries({ ...scalars, x: integer('5'), opt: { type: 'integer', optional: true } })
+			.map(([name, type]) => [name, { type }]))
+		const handle = valid({
+			nouns,
+			formulas: { lim: { type: { type: 'integer', max: '3' }, expression: noun('x') } },
+			properties: { p: { assume: { op: 'any', args: [...hard(noun), is('lte', noun('opt'), int('5'))] }, followUp: { x: noun('x') }, holds: is('gte', ref('lim'), int('0')) } },
+		})
+		const result = checkExpression(handle, { kind: 'given', property: 'p' })
+		expect(result)
+			.toMatchObject({ status: 'counterexample', found: 'proof' })
+		expect(result.status === 'counterexample' ? result.inputs.opt : 'none')
+			.toBeNull()
+	})
+})

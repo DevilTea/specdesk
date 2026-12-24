@@ -4,10 +4,10 @@ import type { Reach } from './lists'
 import type { LoweredDefinition } from './lowering'
 import type { FieldType, ItemSource } from './records'
 import type { TimeKind } from './time'
-import type { ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionCollect, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
-import { entering, fieldScalar, identityType, isOrdered, listType, readFrom } from './lists'
+import { entering, fieldScalar, identityType, isOrdered, listType, placedLast, readFrom } from './lists'
 import { lowerDefinition, LoweringLimit } from './lowering'
 import { hasRecordTypes, holdsList, isListType, isRecordType, mayLack, walkFields, walkRecord } from './records'
 import { diagnostic, readLimits, readShape } from './shape'
@@ -70,6 +70,8 @@ export interface CompiledExpression {
 	readonly dimensions: ReadonlyMap<string, ComparisonDimension>
 	/** 每個 `intersectOver` 的集合可以放的值（空的 list 的交集是這些值，D466），key 是它的 path 的 JSON。 */
 	readonly universes: ReadonlyMap<string, readonly string[]>
+	/** 有 `collect` 照文字排序（證明要知道文字的先後，和 `gt` 這些比較相同）。 */
+	readonly sortsText: boolean
 	/** 用到 `record`：型別，或運算式裡直接寫的。 */
 	readonly records: boolean
 	/** 用到展開 `record` 用的內部運算（`checked`）：是展開出來的定義，或從它改寫出來的。 */
@@ -111,6 +113,8 @@ interface Context {
 	written: boolean
 	/** 運算式裡有 `checked`。 */
 	expanded: boolean
+	/** 有 `collect` 照文字排序。 */
+	sortsText: boolean
 	/** 改寫出來的定義（`compileExpression` 的 `derived`）：不檢查 enum 和集合的值有沒有交集。 */
 	readonly derived: boolean
 	/** 名詞裡有清單的欄位的型別，帶著每份清單來自哪裡；key 是 `order.lines`。 */
@@ -276,7 +280,7 @@ function literalType(literal: ExpressionLiteral): StaticType {
 }
 
 interface Scope {
-	/** 在逐筆求值的地方（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`，性質的 `map`）時，讀得到的每一筆的清單。 */
+	/** 在逐筆求值的地方（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`、`collect`，性質的 `map`）時，讀得到的每一筆的清單。 */
 	readonly list?: Reach<ItemSource>
 	/** 可以是整份清單的位置：`record` 的欄位、`isPresent`，和 `eq`、`neq`（型別不同時的原因由它們回報）。 */
 	readonly whole?: true
@@ -697,7 +701,46 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 				context.universes.set(JSON.stringify(path), of.values)
 			return of
 		}
+		case 'collect':
+			return collected(node, path, scope, context)
 	}
+}
+
+/** `collect` 取的那一筆：`of` 的型別，沒寫 `of` 是整筆的 `record`。 */
+function collected(node: ExpressionCollect, path: SourcePath, scope: Scope, context: Context): StaticType | undefined {
+	const inner = listScope(node, path, scope, context)
+	if (!inner)
+		return undefined
+	const { name, type } = inner.list!.item
+	const where = node.where === undefined || checkPredicate(node.where, [...path, 'where'], inner, context)
+	const ordered = (node.orderBy ?? []).map(({ by }, index) => {
+		const at = [...path, 'orderBy', index, 'by']
+		const key = infer(by, at, inner, context)
+		if (key && key.kind !== 'number' && key.kind !== 'text')
+			return void context.issues.push(diagnostic('TYPE_MISMATCH', at, `Items are ordered by numbers, times or text, found ${describe(key)}`))
+		context.sortsText ||= key?.kind === 'text'
+		return key
+	})
+	if (node.orderBy === undefined && !placedLast(type, node))
+		return void context.issues.push(diagnostic('TYPE_MISMATCH', path, `The order of the items of ${name} is not part of its value, so none of them comes first; write orderBy, or declare "ordered": true on the list`))
+	const of = node.of === undefined ? staticField(context.definition, { type: 'record', fields: type.fields } as FieldType) : infer(node.of, [...path, 'of'], inner, context)
+	if (!where || !of || !ordered.every(Boolean))
+		return undefined
+	const at = node.of === undefined ? path : [...path, 'of']
+	if (hasList(of))
+		return void context.issues.push(diagnostic('TYPE_MISMATCH', at, `collect cannot give a list yet, and ${node.of === undefined ? `the items of ${name} have lists inside` : 'of has one'}; write the fields to take in of, without the lists`))
+	if (of.kind === 'absent' && !context.derived)
+		return void context.issues.push(diagnostic('TYPE_MISMATCH', at, 'of never has a value, so collect never has one'))
+	if (of.kind === 'record')
+		// 選到的一筆要逐欄算，沒有宣告 `record` 型別的定義也要展開。
+		context.written = true
+	return of
+}
+
+/** 值是清單，或是裡面有清單的 `record`。 */
+function hasList(type: StaticType): boolean {
+	return type.kind === 'list' || (type.kind === 'record' && Object.values(type.fields)
+		.some(field => hasList(field.type)))
 }
 
 /** `follow` 讀到的 `record` 欄位的型別；沒有 `follow` 時是整個的型別。 */
@@ -1195,7 +1238,7 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  */
 export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, expanded: false, derived, located: new Map() }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, expanded: false, sortsText: false, derived, located: new Map() }
 	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
 	if (!checkRefs(context))
 		return issues
@@ -1237,7 +1280,7 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>), expanded: context.expanded, properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, sortsText: context.sortsText, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>), expanded: context.expanded, properties })
 }
 
 /**

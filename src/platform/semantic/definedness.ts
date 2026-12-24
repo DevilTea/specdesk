@@ -1,13 +1,13 @@
 import { isRecord } from '../../domain/validation'
 import { definitionGraph } from './definition-graph'
-import { proveClaim } from './expression-check'
+import { mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions } from './expression-compile'
 import { walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { MAPPED_ITEM } from './list-map'
-import { enterItem, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, valuePath, type ReachedItem, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
-import { allOf, anyOf, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
+import { enterItem, isFieldForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
  * 「求得出值」寫成的 Predicate（存放的格式；D495 (1)、D498 (1)）。
@@ -16,6 +16,7 @@ import { allOf, anyOf, isAmong, isPresent, notOf, readField, recordChoices, TRUE
  * （前面的已經成立就不會求到它）。這裡把「這個公式或 Predicate 求得出值」寫成一個一定求得出的條件，前提可以先問它，求不出的輸入照 D495 (1) 算成沒有答案。
  *
  * 求不出值的原因：讀到沒有的值、除以 0、公式的值超出宣告的範圍（數值、`pattern` 和 100 以內的 `maxLength`；更長的 `maxLength` 沒有寫法，照舊不算）。求值的上限是工具的限制，不算。
+ * 取第一筆（D498 (2)）另外有並列而且結果不同。
  * 條件本身照求值的順序問，前面問過的才往後求，所以它自己不會求不出值。`in` 的選項當成全部都求；清單逐筆的運算裡引用的公式當成一定會求（不管清單是不是空的），都只會多說求不出。
  */
 
@@ -170,7 +171,8 @@ function each(world: ExpressionWorld, operator: Readonly<Record<string, unknown>
 	return allOf([typeof list === 'string' ? TRUE : operand(world, list, outer), inside === TRUE ? TRUE : { op: 'forall', list, ...(as === undefined ? {} : { as }), holds: inside }])
 }
 
-function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedness {
+function nodeOf(world: ExpressionWorld, written: unknown, scope: Scope): Definedness {
+	const value = named(written, scope.items)
 	if (!isRecord(value) || value.literal !== undefined || value.output !== undefined) return ALWAYS
 	if (value.absent === true) return { ok: TRUE, given: notOf(TRUE) }
 	if (isRecord(value.record)) return { ok: allOf(Object.values(value.record).map(item => nodeOf(world, item, scope).ok)), given: TRUE }
@@ -222,9 +224,128 @@ function nodeOf(world: ExpressionWorld, value: unknown, scope: Scope): Definedne
 				return allOf([filter, item === TRUE || where === undefined ? item : anyOf([notOf(where), item])])
 			}, scope), given: TRUE }
 		}
+		case 'collect':
+			return firstOf(world, value, scope)
 		default:
 			return all(value.arg === undefined ? args : [value.arg])
 	}
+}
+
+/**
+ * 取第一筆（D498 (2)）：`where` 每一筆都求得出，符合的每一筆排序用的值都求得出而且有值，排在最前面的那幾筆 `of` 都求得出、結果都相同。有值是有一筆符合，而且選到的 `of` 有值。
+ *
+ * 「排在最前面」寫成沒有別的符合的筆排在它前面，所以要拿同一份清單的兩筆來比，每一筆都用自己的代號。並列的幾筆排序的值都相同，不必再問一次是不是在最前面。
+ */
+function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, outer: Scope): Definedness {
+	const { where, of } = value
+	const source = listSourceOf(value.list, outer.items)
+	if (source === undefined) return ALWAYS
+	// 下面會多包幾層，一筆裡面的清單要說是哪一筆的。
+	const list = isItemListForm(value.list) && value.list.of === undefined && outer.items?.as !== undefined ? { ...value.list, of: outer.items.as } : value.list
+	const keys = (Array.isArray(value.orderBy) ? value.orderBy as readonly unknown[] : []).filter(isRecord)
+	const [item, other] = freshNames(value, outer.items)
+	const scopeOf = (name: string): Scope => ({ items: reached(source, name, outer.items), outside: outer.outside })
+	/** 兩筆都讀得到的地方：裡面又有取第一筆時，取的代號要和兩個都不同。 */
+	const both: Scope = { items: reached(source, other, reached(source, item, outer.items)), outside: outer.outside }
+	const at = (part: unknown, name: string) => renamed(part, value.as, name)
+	const every = (name: string, holds: unknown) => holds === TRUE ? TRUE : { op: 'forall', list, as: name, holds }
+	const some = (name: string, holds: unknown) => ({ op: 'exists', list, as: name, holds })
+	const matches = (name: string) => where === undefined ? TRUE : at(where, name)
+	const ofMatching = (name: string, holds: unknown) => holds === TRUE ? TRUE : anyOf([notOf(matches(name)), holds])
+	const equal = (index: number) => ({ op: 'eq', args: [at(keys[index]!.by, item), at(keys[index]!.by, other)] })
+	/** `other` 排在 `item` 前面。沒有寫 `orderBy` 時是清單原本的順序。 */
+	const before = keys.length === 0
+		? { op: 'lt', args: [{ position: other }, { position: item }] }
+		: anyOf(keys.map((key, index) => allOf([...keys.slice(0, index).map((_, earlier) => equal(earlier)), { op: key.direction === 'desc' ? 'gt' : 'lt', args: [at(key.by, other), at(key.by, item)] }])))
+	const beaten = some(other, allOf([matches(other), before]))
+	const ofFirst = (holds: unknown) => holds === TRUE ? TRUE : ofMatching(item, anyOf([beaten, holds]))
+	const result = (name: string) => of === undefined ? undefined : at(of, name)
+	const own = of === undefined ? ALWAYS : nodeOf(world, result(item), scopeOf(item))
+	const same = of === undefined
+		? allOf((valuePath(itemStart(source, id => world.noun(id)?.type), [''], id => world.noun(id)?.type)[0]?.fields ?? []).map(field => sameResult(world, { field: field.id, of: item }, { field: field.id, of: other }, both)))
+		: sameResult(world, result(item), result(other), both)
+	const ok = allOf([
+		typeof list === 'string' ? TRUE : operand(world, list, outer),
+		every(item, where === undefined ? TRUE : predicateOk(world, matches(item), scopeOf(item))),
+		every(item, ofMatching(item, allOf(keys.map(key => operand(world, at(key.by, item), scopeOf(item)))))),
+		every(item, ofFirst(own.ok)),
+		keys.length === 0 ? TRUE : every(item, ofFirst(every(other, ofMatching(other, same === TRUE ? TRUE : anyOf([...keys.map((_, index) => notOf(equal(index))), same]))))),
+	])
+	return { ok, given: some(item, allOf([matches(item), ...(own.given === TRUE ? [] : [notOf(beaten), own.given])])) }
+}
+
+/** 兩個求得出的結果相同：都沒有值，或都有值而且相等（集合互為子集合，直接組的 `record` 逐欄看）。 */
+function sameResult(world: ExpressionWorld, left: unknown, right: unknown, scope: Scope): unknown {
+	const [a, b] = [nodeOf(world, left, scope).given, nodeOf(world, right, scope).given]
+	const sides = [left, right].map(side => recordChoices(side).map(choice => choice.value).filter(value => isRecord(value) && value.absent !== true) as readonly Readonly<Record<string, unknown>>[])
+	const written = sides.flat().every(value => isRecord(value.record)) ? [...new Set(sides.flat().flatMap(value => Object.keys(value.record as object)))] : []
+	const equal = written.length > 0
+		? allOf(written.map(field => sameResult(world, chosenField(left, field), chosenField(right, field), scope)))
+		: isSet(world, left, scope.items)
+			? allOf([{ op: 'subset', args: [left, right] }, { op: 'subset', args: [right, left] }])
+			: { op: 'eq', args: [left, right] }
+	return a === TRUE && b === TRUE ? equal : anyOf([allOf([a, b, equal]), allOf([notOf(a), notOf(b)])])
+}
+
+/** 結果是集合：集合要互相是子集合才相同，不能用 `eq`。 */
+function isSet(world: ExpressionWorld, value: unknown, items: ReachedItem | undefined): boolean {
+	if (!isRecord(value)) return false
+	const noun = (id: string) => world.noun(id)?.type
+	const inside = (start: ValuePathStart, steps: readonly unknown[]) => valuePath(start, steps, noun).at(-1)?.field?.type.type === 'set'
+	if (isRecord(value.literal)) return value.literal.type === 'set'
+	const follow = Array.isArray(value.follow) ? value.follow as readonly unknown[] : undefined
+	if (typeof value.field === 'string') {
+		const list = itemRead(value, items)?.list
+		return list !== undefined && inside(itemStart(list, noun), [value.field, ...follow ?? []])
+	}
+	if (typeof value.noun === 'string' || typeof value.formula === 'string') {
+		const type = typeof value.noun === 'string' ? noun(value.noun) : resolvedType(world, world.definition(value.formula as string)?.element.formula?.type)
+		return follow ? inside({ type }, follow) : type?.type === 'set'
+	}
+	switch (value.op) {
+		case 'union':
+		case 'intersect':
+		case 'difference':
+		case 'unionOver':
+		case 'intersectOver':
+			return true
+		case 'if':
+			return isSet(world, value.then, items) || isSet(world, value.else, items)
+		case 'coalesce':
+			return Array.isArray(value.args) && value.args.some(item => isSet(world, item, items))
+		case 'collect':
+			return isSet(world, value.of, enterItem(value, items))
+		default:
+			return false
+	}
+}
+
+/** 裡面有取第一筆、又沒有取代號的逐筆運算：補上代號。取第一筆的條件會多包幾層，沒有代號就分不出讀的是哪一筆。 */
+function named(value: unknown, items: ReachedItem | undefined): unknown {
+	if (!isRecord(value) || !readsList(value) || value.as !== undefined || value.op === 'collect') return value
+	const { list, ...parts } = value
+	if (!mayTie(parts)) return value
+	const [name] = freshNames(value, items)
+	return { ...renamed(parts, undefined, name) as object, list, as: name }
+}
+
+/** 把讀 `from` 那一筆的都改成讀 `to`；沒有寫是哪一筆的只讀得到一筆，就是它。 */
+function renamed(value: unknown, from: unknown, to: string): unknown {
+	if (Array.isArray(value)) return value.map(item => renamed(item, from, to))
+	if (!isRecord(value) || isRecord(value.literal)) return value
+	if (isPositionForm(value)) return value.position === from ? { position: to } : value
+	if (isFieldForm(value)) return value.of === undefined || value.of === from ? { ...value, of: to } : value
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, renamed(item, from, to)]))
+}
+
+/** 兩個沒有人用過的代號。 */
+function freshNames(value: unknown, items: ReachedItem | undefined): readonly [string, string] {
+	const used = new Set<string>()
+	for (let item = items; item; item = item.outer) if (item.as !== undefined) used.add(item.as)
+	const text = JSON.stringify(value)
+	const free: string[] = []
+	for (let index = 0; free.length < 2; index += 1) if (!used.has(`first${index}`) && !text.includes(`"first${index}"`)) free.push(`first${index}`)
+	return free as unknown as readonly [string, string]
 }
 
 /** 條件成立時是 `then`，不成立時是 `otherwise`；沒走到的那一邊不求。 */
@@ -250,7 +371,8 @@ function pathOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>
 	return ALWAYS
 }
 
-function predicateOk(world: ExpressionWorld, value: unknown, scope: Scope): unknown {
+function predicateOk(world: ExpressionWorld, written: unknown, scope: Scope): unknown {
+	const value = named(written, scope.items)
 	if (!isRecord(value) || value.state !== undefined) return TRUE
 	if (typeof value.predicate === 'string') return referenced(world, { kind: 'predicate', target: value.predicate }, scope)
 	const args = Array.isArray(value.args) ? value.args as readonly unknown[] : []

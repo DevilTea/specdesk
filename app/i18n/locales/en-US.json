@@ -743,6 +743,8 @@
       "assume_counterexample": "Some inputs satisfy the anchor's assume, but the anchor's Predicate is false.",
       "value_absent": "Some inputs make the anchor's assume use a value that is not given, so it has no answer there.",
       "value_absent__missing": "Some inputs make the anchor's assume use a value that is not given ({name}), so it has no answer there.",
+      "value_absent__unmatched": "Some inputs make the anchor's assume take the first item of {name} when no item matches, so it has no answer there.",
+      "order_tied": "Some inputs make the anchor's assume take the first item when several come first with different results, so it has no answer there. Add an ordering that says which one to take.",
       "effect_breaks_invariant": "For some inputs that select the outcome and satisfy the invariant before the operation, the outcome's effects make the invariant false.",
       "invariant_proof_incomplete": "The invariant was not checked after the outcome's effects.",
       "invariant_vacuous": "No valid input both selects the outcome and satisfies the invariant before the operation, so checking it after the effects checks nothing.",
@@ -873,6 +875,8 @@
       "evaluation_failure": "Some valid inputs make a formula or predicate impossible to compute, for example a division by 0.",
       "value_absent": "Some valid inputs make a formula or Predicate use a value that is not given, so it has no answer there. Ask whether there is a value first, or give a default.",
       "value_absent__missing": "Some valid inputs make a formula or Predicate use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first, or give a default.",
+      "value_absent__unmatched": "Some valid inputs make a formula or Predicate take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first, or give a default.",
+      "order_tied": "Some valid inputs make a formula or Predicate take the first item when several come first with different results, so it has no answer there. Add an ordering that says which one to take.",
       "branch_unreachable": "An if branch in a formula or predicate is proved unreachable: no valid inputs take it.",
       "branch_not_sampled": "Sampling did not take one if branch of a formula or predicate, and it is not proved unreachable.",
       "sampling_incomplete": "Sampling a formula or predicate did not finish."
@@ -885,6 +889,8 @@
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
       "value_absent": "Some valid inputs make a property use a value that is not given, so it has no answer there. Ask whether there is a value first, or give a default.",
       "value_absent__missing": "Some valid inputs make a property use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first, or give a default.",
+      "value_absent__unmatched": "Some valid inputs make a property take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first, or give a default.",
+      "order_tied": "Some valid inputs make a property take the first item when several come first with different results, so it has no answer there. Add an ordering that says which one to take.",
       "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded.",
       "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
     },
@@ -893,6 +899,8 @@
       "conflict_check_incomplete": "The effects of the outcome on this noun were not compared.",
       "value_absent": "For some inputs that select the outcome, an effect uses a value that is not given, or gives none to a noun that always has one.",
       "value_absent__missing": "For some inputs that select the outcome, an effect uses a value that is not given ({name}), or gives none to a noun that always has one.",
+      "value_absent__unmatched": "For some inputs that select the outcome, an effect takes the first item of {name} when no item matches.",
+      "order_tied": "For some inputs that select the outcome, an effect takes the first item when several come first with different results, so the value after the operation has no answer. Add an ordering that says which one to take.",
       "value_check_incomplete": "Whether an effect uses a value that is not given was not checked.",
       "change_unlisted": "The effect changes a noun the outcome’s changes do not list.",
       "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set."
@@ -2986,7 +2994,7 @@
       "checks": "How far each claim was verified",
       "claim": {
         "range": "The result stays within the declared range",
-        "defined": "Evaluation never divides by zero or leaves a declared range",
+        "defined": "Evaluation never divides by zero, uses a value that is not given, takes the first of items that come first together or leaves a declared range",
         "property": "The property holds"
       },
       "unreached": {

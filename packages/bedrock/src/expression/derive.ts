@@ -16,7 +16,7 @@ import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
 import type { Reach } from './lists'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
+import type { ExpressionCollect, ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
 import { entering, followSteps, readFrom } from './lists'
@@ -117,6 +117,22 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		return { ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}), ...(at === undefined ? {} : { at: readFrom({ of: at }, outer).as! }), ...(run ? { run: undefined } : {}) }
 	}
 
+	/** 選到的 `record` 每個欄位各是一個 `collect`，用的是同一個 `where` 和 `orderBy`（lowering.ts）：改寫之後也共用一份和同一個代號，證明才看得出選的是同一筆。 */
+	const choices: { readonly value: ExpressionCollect, readonly mode: Mode, readonly inner: Mode, readonly choice: Pick<ExpressionCollect, 'where' | 'orderBy'> }[] = []
+	function choice(value: ExpressionCollect, mode: Mode): { readonly inner: Mode, readonly choice: Pick<ExpressionCollect, 'where' | 'orderBy'> } {
+		const { where, orderBy } = value
+		const known = (where ?? orderBy) && choices.find(item => item.value.where === where && item.value.orderBy === orderBy && item.mode.second === mode.second && item.mode.list === mode.list)
+		if (known)
+			return known
+		const inner = each(value, mode)
+		const made = { value, mode, inner, choice: {
+			...(where ? { where: predicate(where, inner) } : {}),
+			...(orderBy ? { orderBy: orderBy.map(key => ({ ...key, by: node(key.by, inner) })) } : {}),
+		} }
+		choices.push(made)
+		return made
+	}
+
 	function node(value: ExpressionNode, mode: Mode): ExpressionNode {
 		if ('literal' in value || 'absent' in value)
 			return value
@@ -199,6 +215,10 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			case 'sum': {
 				const inner = each(value, mode)
 				return { ...value, ...named(value, inner), of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
+			}
+			case 'collect': {
+				const { inner, choice: chosen } = choice(value, mode)
+				return { ...value, ...named(value, inner), ...chosen, of: node(value.of!, inner) }
 			}
 		}
 	}

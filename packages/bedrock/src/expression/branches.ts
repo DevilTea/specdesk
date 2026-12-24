@@ -38,7 +38,7 @@ export type ExpressionBranchesResult
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 /**
- * 內部用：走到一個位置要成立的條件：`outer` 是逐筆求值（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）外面的；`items` 是外到內
+ * 內部用：走到一個位置要成立的條件：`outer` 是逐筆求值（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`、`collect`）外面的；`items` 是外到內
  * 每一層逐筆求值的 list、代號，和在那一筆上要成立的（可以讀那一筆和更外面的）。
  */
 export interface Route {
@@ -106,6 +106,15 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 				if (value.where)
 					predicate(value.where, [...path, 'where'], into(route, value))
 				return node(value.of, [...path, 'of'], into(route, value, value.where ? [value.where] : []))
+			case 'collect': {
+				// `where` 每一筆都會求；`by` 只有符合的那幾筆會求，`of` 只有排第一的。
+				const matching = into(route, value, value.where ? [value.where] : [])
+				if (value.where)
+					predicate(value.where, [...path, 'where'], into(route, value))
+				value.orderBy?.forEach(({ by }, index) => node(by, [...path, 'orderBy', index, 'by'], matching))
+				// 「排第一」沒有寫進條件：證明走不到的仍然走不到，找到的輸入還要用求值器確認，沒走到時是不知道。
+				return value.of && node(value.of, [...path, 'of'], matching)
+			}
 			case 'coalesce':
 				// 走到第 n 個，前面的都沒有值（D498 (1)）。
 				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], along(route, value.args.slice(0, index)

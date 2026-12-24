@@ -520,7 +520,7 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	if (Object.hasOwn(value, 'position')) {
 		if (!keys(value, ['position'], []) || typeof value.position !== 'string')
 			return fail(context, 'SHAPE_INVALID', path, 'Expected { position: <item> }')
-		return items.length === 0 ? fail(context, 'FIELD_OUTSIDE_LIST', path, 'position is only allowed inside sum, count, forall, exists, unionOver, intersectOver and map') : namesItem(value, 'position', path, context, items)
+		return items.length === 0 ? fail(context, 'FIELD_OUTSIDE_LIST', path, 'position is only allowed inside sum, count, forall, exists, unionOver, intersectOver, collect and map') : namesItem(value, 'position', path, context, items)
 	}
 	// 組一筆 `record`（D498 (3)）；哪些欄位可以省略看它放到哪裡，由 `defineExpression` 檢查。
 	if (Object.hasOwn(value, 'record')) {
@@ -601,8 +601,40 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 				])
 			}
 			break
+		case 'collect':
+			return collect(value, path, context, depth, items)
+		case 'concat':
+			return fail(context, 'SHAPE_INVALID', path, 'concat is not supported yet')
 	}
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed expression')
+}
+
+/** `collect`：目前只收取第一筆的 `first: true`，結果是清單的寫法（沒有 `first`、或有 `limit`）各說明原因。 */
+function collect(value: Data, path: SourcePath, context: Context, depth: number, items: Items): boolean {
+	if (Object.hasOwn(value, 'limit'))
+		return fail(context, 'SHAPE_INVALID', [...path, 'limit'], Object.hasOwn(value, 'first') ? 'collect takes either first or limit, not both' : 'collect with limit gives a list, which is not supported yet; use first: true to take one item')
+	if (!Object.hasOwn(value, 'first'))
+		return fail(context, 'SHAPE_INVALID', path, 'collect without first gives a list, which is not supported yet; use first: true to take one item')
+	if (value.first !== true)
+		return fail(context, 'SHAPE_INVALID', [...path, 'first'], 'Expected first: true')
+	if (!keys(value, ['op', 'list', 'first'], ['as', 'where', 'orderBy', 'of']))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { op: "collect", list, first: true, as?, where?, orderBy?, of? }')
+	const { orderBy = [] } = value
+	if (!Array.isArray(orderBy) || (value.orderBy !== undefined && orderBy.length === 0))
+		return fail(context, 'SHAPE_INVALID', [...path, 'orderBy'], 'Expected orderBy: a list of at least one { by, direction? }')
+	const inner = entered(value, path, context, items)
+	if (!listSource(value.list, [...path, 'list'], context, items) || !inner)
+		return false
+	return every([
+		value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, inner),
+		...orderBy.map((key: unknown, index) => {
+			const at = [...path, 'orderBy', index]
+			return record(key) && keys(key, ['by'], ['direction']) && (key.direction === undefined || key.direction === 'asc' || key.direction === 'desc')
+				? node(key.by, [...at, 'by'], context, depth + 1, inner)
+				: fail(context, 'SHAPE_INVALID', at, 'Expected { by: <expression>, direction?: "asc" or "desc" }')
+		}),
+		value.of === undefined || node(value.of, [...path, 'of'], context, depth + 1, inner),
+	])
 }
 
 function predicate(value: unknown, path: SourcePath, context: Context, depth: number, items: Items): boolean {

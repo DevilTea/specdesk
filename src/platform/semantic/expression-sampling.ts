@@ -6,7 +6,7 @@ import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
-import { checkClaimResult, mayLackValue, proveClaim, type ProofFailure } from './expression-check'
+import { checkClaimResult, mayLackValue, mayTie, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
 import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
 import { itemStart, mayLack, valuePath } from './noun-type'
@@ -24,6 +24,8 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   `property.value_absent`、`anchor.value_absent`，`effect` 的在 `operation-conclusions.ts`），和除以 0 相同。閉包用不到 `optional` 時不問；「求值不失敗」先找到別的失敗時另外問一次，
  *   讀到沒有的值不會被它遮住；別的失敗還在、問不出有沒有時是檢查沒有完成（{@link absentRead} 的 `unsettled`）。讀到的是別的定義、那個定義自己也報時不重複報，改問自己直接讀到
  *   的（bedrock 主張的 `own`），所以寫的順序不影響報不報。訊息和 `missing` 寫出沒有給的是哪個名詞或欄位。
+ * - **並列**（D498 (2)；設計 §3.2）：取第一筆時並列、結果又不同，是求不出值，也是未完成（`formula.order_tied`、`property.order_tied`、`anchor.order_tied`、`effect.order_tied`）。問法和沒給的值相同
+ *   （bedrock 的主張 `settled`），閉包沒有取第一筆時不問。兩種會互相擋住（並列的輸入上看不出後面會不會讀到沒有的值），所以已經報了其中一種時，另一種問不出來不再列：修好之後會重問。
  * - **決定性**（D328、D337）：每個定義各自編譯自己的閉包，種子由 bedrock 用編譯後的定義算；編譯用 ID 衍生的名稱，所以改 `key` 不改變結果，
  *   結果也只看閉包，不看 Workspace 裡不相干的定義。
  * - **上限**：每個主張的證明和樣本有自己的上限；一份內容檢查幾個主張由 `claim-plan.ts` 限（D499），validate、覆蓋、交接和讀取都用它，所以 validate 檢查過的，其他地方不會說
@@ -78,8 +80,8 @@ export type SamplingDetail = Readonly<{
 	budgetExhausted?: true
 }>
 
-/** `missing`：沒有給的名詞或欄位（`<名詞>` 或 `<list>.<欄位>` 的 `key`），讀到沒有的值的提醒才有（{@link absentName}）；Workbench 照介面語言的句子也寫出來。 */
-export type SamplingFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; missing?: string; sampling: SamplingDetail }>
+/** `missing`：沒有給的名詞或欄位（`<名詞>` 或 `<list>.<欄位>` 的 `key`），讀到沒有的值的提醒才有（{@link absentName}）；`unmatched`：取第一筆時一筆符合的都沒有的清單，這時沒有 `missing`。Workbench 照介面語言的句子也寫出來。 */
+export type SamplingFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; missing?: string; unmatched?: string; sampling: SamplingDetail }>
 
 /** 一個公式、Predicate 或性質的全部結果。`cost` 是用掉的樣本數（一次證明算 1）。 */
 export type DefinitionSampling = Readonly<{
@@ -142,6 +144,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 		return result
 	}
 	const optional = mayLackValue(compiled.definition)
+	const ties = mayTie(compiled.definition)
 	if (!('kind' in subject)) {
 		const result = check({ kind: 'property', property: name })
 		const checked = verdictOf(world, result)
@@ -156,20 +159,36 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 		const finding = propertyFinding(subject, verdict)
 		if (finding) findings.push(finding)
 		// 性質的「成立」不看求不出值的輸入，所以讀到沒有的值另外問（D498 (1)）。
-		const { read, unsettled } = optional ? absentRead(world, undefined, readsOptional(world, { property: subject.element.property }), own => check({ kind: 'given', property: name, own })) : NOTHING_READ
+		const [{ read, unsettled }, tied] = settledTogether(
+			optional ? absentRead(world, undefined, readsOptional(world, { property: subject.element.property }), own => check({ kind: 'given', property: name, own })) : NOTHING_READ,
+			ties ? failedRead(world, 'tied', undefined, mayTie(subject.element.property), own => check({ kind: 'settled', property: name, own })) : NOTHING_READ,
+		)
 		if (read) {
 			findings.push({
 				level: 'advisory',
 				kind: 'unfinished',
 				code: 'property.value_absent',
 				path: subject.element.path,
-				message: `This property ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				message: `This property ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 				...missingOf(read),
 				sampling: { claim: 'property', property: subject.id, inputs: read.inputs, minimal: read.minimal, found: read.found },
 			})
 		}
 		else if (unsettled !== undefined && !findings.some(finding => finding.code === 'property.sampling_incomplete')) {
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: subject.element.path, message: `Whether this property ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'defined', property: subject.id } })
+		}
+		if (tied.read) {
+			findings.push({
+				level: 'advisory',
+				kind: 'unfinished',
+				code: 'property.order_tied',
+				path: subject.element.path,
+				message: `This property ${tiedText(tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
+				sampling: { claim: 'property', property: subject.id, inputs: tied.read.inputs, minimal: tied.read.minimal, found: tied.read.found },
+			})
+		}
+		else if (tied.unsettled !== undefined && !findings.some(finding => finding.code === 'property.sampling_incomplete')) {
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: subject.element.path, message: `Whether this property ${TIED_READ} was not settled: ${tied.unsettled} (11 §6, D498).`, sampling: { claim: 'defined', property: subject.id } })
 		}
 		return { id, claims: { property: verdict }, branches: [], findings, cost }
 	}
@@ -195,24 +214,37 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	const cause = failed === undefined ? undefined : { code: failed.code, ...definitionOf(failed.path) }
 	const defined: ClaimVerdict = verdict.status === 'counterexample' && cause ? { ...verdict, cause } : verdict
 	claims.defined = defined
-	if (defined.status === 'counterexample' && cause?.code !== ABSENT_CODE) {
+	// 讀到沒有的值、並列另外問、另外報。
+	if (defined.status === 'counterexample' && cause?.code !== QUESTIONS.absent.code && cause?.code !== QUESTIONS.tied.code) {
 		const finding = failureFinding(world, subject, defined, claims.range)
 		if (finding) findings.push(finding)
 	}
 	// 證明了求值不失敗就不會讀到沒有的值；沒有證出來時問會不會（D498 (1)）。「求值不失敗」的反例就是讀到沒有的值時不必再問一次。
-	const known = checked.status === 'counterexample' && failed?.code === ABSENT_CODE ? { ...checked, diagnostic: failed } : undefined
-	const { read, unsettled } = optional && defined.status !== 'proved'
-		? absentRead(world, id, readsOptional(world, { expression: subject.element.formula?.expression, predicate: subject.element.predicate?.predicate }), own => !own && known ? known : check(subject.kind === 'formula' ? { kind: 'given', formula: name, own } : { kind: 'given', predicate: name, own }))
-		: NOTHING_READ
+	const known = (code: string) => checked.status === 'counterexample' && failed?.code === code ? { ...checked, diagnostic: failed } : undefined
+	const ask = (kind: FailureKind) => (own: boolean) => (own ? undefined : known(QUESTIONS[kind].code)) ?? check(subject.kind === 'formula' ? { kind: QUESTIONS[kind].claim, formula: name, own } : { kind: QUESTIONS[kind].claim, predicate: name, own })
+	const [{ read, unsettled }, tied] = settledTogether(
+		optional && defined.status !== 'proved' ? absentRead(world, id, readsOptional(world, { expression: subject.element.formula?.expression, predicate: subject.element.predicate?.predicate }), ask('absent')) : NOTHING_READ,
+		ties && defined.status !== 'proved' ? failedRead(world, 'tied', id, mayTie([subject.element.formula?.expression, subject.element.predicate?.predicate]), ask('tied')) : NOTHING_READ,
+	)
 	if (read) {
 		findings.push({
 			level: 'advisory',
 			kind: 'unfinished',
 			code: 'formula.value_absent',
 			path: subject.element.path,
-			message: `Evaluating this ${what} ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+			message: `Evaluating this ${what} ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 			...missingOf(read),
 			sampling: { claim: 'defined', definition: read.owner ?? id, inputs: read.inputs, minimal: read.minimal, found: read.found, suggestion: suggestion(read.inputs, 'A value these inputs leave out is used.') },
+		})
+	}
+	if (tied.read) {
+		findings.push({
+			level: 'advisory',
+			kind: 'unfinished',
+			code: 'formula.order_tied',
+			path: subject.element.path,
+			message: `Evaluating this ${what} ${tiedText(tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
+			sampling: { claim: 'defined', definition: tied.read.owner ?? id, inputs: tied.read.inputs, minimal: tied.read.minimal, found: tied.read.found, suggestion: suggestion(tied.read.inputs, 'More than one item comes first for these inputs.') },
 		})
 	}
 	// 沒有樣本檢查到、或有樣本超過求值的上限：檢查沒有完成。同一個定義已經有求值失敗的反例時，「範圍」沒有樣本檢查到只是同一件事的另一面，不重複報。
@@ -228,8 +260,8 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			sampling: { claim, definition: id, ...(verdict.counts ? { counts: verdict.counts } : {}) },
 		})
 	}
-	else if (unsettled !== undefined) {
-		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `Whether evaluating this ${what} ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: id } })
+	else if (unsettled !== undefined || tied.unsettled !== undefined) {
+		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `Whether evaluating this ${what} ${unsettled === undefined ? TIED_READ : ABSENT_READ} was not settled: ${unsettled ?? tied.unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: id } })
 	}
 	const branches: BranchVerdict[] = []
 	if (hasIf(subject.kind === 'formula' ? subject.element.formula?.expression : subject.element.predicate?.predicate)) {
@@ -315,20 +347,30 @@ function ownerOf([section, name]: readonly (string | number)[]): string | undefi
 	return (section === 'formulas' || section === 'predicates') && typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
 }
 
-/** 讀到沒有的值的診斷碼（`bedrock/expression`）和說明（D498 (1)）。 */
-const ABSENT_CODE = 'VALUE_ABSENT'
+/** 另外問的兩種求不出值（D498 (1)、(2)）：讀到沒有的值，和取第一筆時並列。`code` 是 `bedrock/expression` 的診斷碼，`claim` 是問它的主張，`finding` 是公式和 Predicate 的提醒。 */
+export type FailureKind = 'absent' | 'tied'
+const QUESTIONS = Object.freeze({
+	absent: { code: 'VALUE_ABSENT', claim: 'given', finding: 'formula.value_absent' },
+	tied: { code: 'ORDER_TIED', claim: 'settled', finding: 'formula.order_tied' },
+} as const)
+export const TIED_READ = 'has more than one item that comes first, with different results'
+export const TIED_FIX = 'Say which one: add to orderBy until only one item can come first (an identity field as the last entry always does)'
 export const ABSENT_READ = 'uses a value that is not given'
-export const ABSENT_FIX = 'Ask with isPresent before using an optional value, give a default with coalesce, or filter such items out with where'
+const ABSENT_FIX = 'Ask with isPresent before using an optional value, give a default with coalesce, or filter such items out with where'
+/** 取第一筆而沒有一筆符合時再篩也沒有用，另外說怎麼改。 */
+export const absentFix = (value: MissingValue): string => value.unmatched === undefined ? ABSENT_FIX : 'Say what the result is when no item matches: ask with isPresent first, or give a default with coalesce'
 
-/** 讀到沒有的值的那個定義自己也報（`formula.value_absent`）：引用它的不重複報。 */
-export function reportsAbsent(world: ExpressionWorld, owner: string): boolean {
-	return sampleDefinition(world, owner)?.findings.some(finding => finding.code === 'formula.value_absent') ?? false
+/** 求不出值的那個定義自己也報（`formula.value_absent`、`formula.order_tied`）：引用它的不重複報。 */
+export function reportsFailure(world: ExpressionWorld, kind: FailureKind, owner: string): boolean {
+	return sampleDefinition(world, owner)?.findings.some(finding => finding.code === QUESTIONS[kind].finding) ?? false
 }
 
-/** 讀到沒有的值的一組輸入：`owner` 是讀到它的別的定義（自己讀到時沒有），`missing` 是沒有給的名詞或欄位。 */
-export type AbsentRead = Readonly<{ inputs: SampledInputs; minimal: boolean; found: 'proof' | 'sample'; owner?: string; missing?: string }>
-/** `unsettled`：沒有找到，但別的失敗擋著，不能說沒有。 */
-export type AbsentReadResult = Readonly<{ read?: AbsentRead; unsettled?: string }>
+/** 讀到沒有的值的一組輸入：`owner` 是讀到它的別的定義（自己讀到時沒有），`missing` 是沒有給的名詞或欄位，`unmatched` 是取第一筆時一筆符合的都沒有的清單。 */
+export type AbsentRead = Readonly<{ inputs: SampledInputs; minimal: boolean; found: 'proof' | 'sample'; owner?: string } & MissingValue>
+/** 沒有的是什麼。 */
+export type MissingValue = Readonly<{ missing?: string; unmatched?: string }>
+/** `unsettled`：沒有找到，但別的失敗擋著，不能說沒有。`reported`：找到的在引用的定義裡，那個定義自己會報。 */
+export type AbsentReadResult = Readonly<{ read?: AbsentRead; unsettled?: string; reported?: true }>
 const NOTHING_READ: AbsentReadResult = {}
 
 /**
@@ -337,15 +379,30 @@ const NOTHING_READ: AbsentReadResult = {}
  * 那個定義自己會報（包括沒有查完）。
  */
 export function absentRead(world: ExpressionWorld, self: string | undefined, direct: boolean, ask: (own: boolean) => ExpressionCheckResult | ProofFailure): AbsentReadResult {
+	return failedRead(world, 'absent', self, direct, ask)
+}
+
+/** {@link absentRead}，也問並列（`tied`）：`ask` 問的是那一種的主張。 */
+function failedRead(world: ExpressionWorld, kind: FailureKind, self: string | undefined, direct: boolean, ask: (own: boolean) => ExpressionCheckResult | ProofFailure): AbsentReadResult {
+	let reported: Pick<AbsentReadResult, 'reported'> = {}
 	for (const own of direct ? [false, true] : [false]) {
 		const result = ask(own)
-		if (result.status !== 'counterexample') return direct ? unsettledBy(result) : NOTHING_READ
-		const { owner, missing } = absentAt(world, result.diagnostic)
+		if (result.status !== 'counterexample') return direct ? { ...unsettledBy(result), ...reported } : NOTHING_READ
+		const { owner, ...place } = absentAt(world, result.diagnostic)
 		const elsewhere = owner !== undefined && owner !== self
-		if (!own && elsewhere && reportsAbsent(world, owner)) continue
-		return { read: { inputs: inputsBack(world, result.inputs), minimal: result.minimal, found: result.found, ...(elsewhere ? { owner } : {}), ...missingOf({ missing }) } }
+		if (!own && elsewhere && reportsFailure(world, kind, owner)) {
+			reported = { reported: true }
+			continue
+		}
+		return { read: { inputs: inputsBack(world, result.inputs), minimal: result.minimal, found: result.found, ...(elsewhere ? { owner } : {}), ...place } }
 	}
-	return NOTHING_READ
+	return reported
+}
+
+/** 沒有的值和並列：已經找到其中一種（或引用的定義會報）時，另一種的「問不出來」拿掉。 */
+function settledTogether(absent: AbsentReadResult, tied: AbsentReadResult): readonly [AbsentReadResult, AbsentReadResult] {
+	const without = (result: AbsentReadResult, other: AbsentReadResult) => !result.read && (other.read || other.reported) ? NOTHING_READ : result
+	return [without(absent, tied), without(tied, absent)]
 }
 
 /**
@@ -373,9 +430,10 @@ export function readsOptional(world: ExpressionWorld, parts: Readonly<{ expressi
 }
 
 /** 讀到沒有的值的診斷：在哪個公式或 Predicate 裡（ID；性質、錨點和 `effect` 自己的運算式沒有），沒有給的是哪個名詞或欄位。 */
-export function absentAt(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined): Readonly<{ owner?: string; missing?: string }> {
+export function absentAt(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined): Readonly<{ owner?: string } & MissingValue> {
 	const owner = diagnostic ? ownerOf(diagnostic.path) : undefined
-	return { ...(owner === undefined ? {} : { owner }), ...missingOf({ missing: absentName(world, diagnostic?.absent) }) }
+	const name = absentName(world, diagnostic?.absent)
+	return { ...(owner === undefined ? {} : { owner }), ...(name === undefined ? {} : 'first' in diagnostic!.absent! ? { unmatched: name } : { missing: name }) }
 }
 
 /** 證不出、也沒有找到，而別的失敗（除以 0、超出宣告的範圍）讓一部分輸入看不出來時，不能說沒有讀到。只是證不出、樣本都檢查到時不算（D360）。 */
@@ -387,7 +445,7 @@ export function unsettledBy(result: Exclude<ExpressionCheckResult | ProofFailure
 	return { unsettled: `evaluation fails for another reason (for example a division by zero, or a value outside its declared range)${failed > 0 ? ` on ${failed} sample(s)` : ''}, and nothing is known about the inputs where that happens first; fix that failure and check again` }
 }
 
-/** 沒有給的是哪個名詞或欄位（`key`）：`<名詞>`、`<list>.<欄位>`，或自己寫成沒有值的公式；`record` 裡面的寫完整的路徑（`response.status`，D498 (3)）。 */
+/** 沒有給的是哪個名詞或欄位（`key`）：`<名詞>`、`<list>.<欄位>`，或自己寫成沒有值的公式；`record` 裡面的寫完整的路徑（`response.status`，D498 (3)）。取第一筆時一筆符合的都沒有的是那份清單。 */
 function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | undefined): string | undefined {
 	const keyOf = (name: string): string => {
 		const id = lifecycleElementIdOfName(name)
@@ -395,9 +453,10 @@ function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | und
 	}
 	if (!source) return undefined
 	// `record` 裡面的清單的一筆（D508）：從名詞開始寫完整的路徑。
-	const list = 'list' in source ? typeof source.list === 'string' ? { noun: source.list, follow: [] } : source.list : undefined
+	const read = 'list' in source ? source.list : 'first' in source ? source.first : undefined
+	const list = typeof read === 'string' ? { noun: read, follow: [] } : read
 	const start = 'formula' in source ? source.formula : 'noun' in source ? source.noun : list!.noun
-	const steps = [...(list?.follow ?? []), ...('list' in source ? [source.field] : []), ...(source.follow ?? [])]
+	const steps = [...(list?.follow ?? []), ...('list' in source ? [source.field] : []), ...('first' in source ? [] : source.follow ?? [])]
 	return [keyOf(start), ...steps.map((step) => {
 		const id = lifecycleElementIdOfName(step)
 		return (id === undefined ? undefined : world.fieldOf(id)?.key) ?? step
@@ -405,8 +464,10 @@ function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | und
 }
 
 /** 訊息裡的說法和診斷的 `missing`。 */
-export const absentText = ({ missing }: Pick<AbsentRead, 'missing'>): string => missing === undefined ? ABSENT_READ : `${ABSENT_READ} (${missing})`
-export const missingOf = ({ missing }: Pick<AbsentRead, 'missing'>): Readonly<{ missing?: string }> => missing === undefined ? {} : { missing }
+export const absentText = ({ missing, unmatched }: MissingValue): string => unmatched !== undefined ? `needs the first item of ${unmatched} when no item matches` : missing === undefined ? ABSENT_READ : `${ABSENT_READ} (${missing})`
+export const missingOf = ({ missing, unmatched }: MissingValue): MissingValue => ({ ...(missing === undefined ? {} : { missing }), ...(unmatched === undefined ? {} : { unmatched }) })
+const tiedText = (read: AbsentRead): string => `${TIED_READ}, for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}`
+const foundText = (read: AbsentRead): string => `found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}`
 
 const definitionOf = (path: readonly (string | number)[]): Readonly<{ definition?: string }> => {
 	const definition = ownerOf(path)
@@ -503,8 +564,8 @@ export type AnchorSamplingVerdict =
 	| Readonly<{ status: 'unmet'; counts: ExpressionSampleCounts }>
 	| Readonly<{ status: 'incomplete'; budget?: true; counts?: ExpressionSampleCounts }>
 
-/** `absent`：`assume` 本身會不會讀到沒有的值（D498 (1)）。 */
-export type AnchorSampling = Readonly<{ predicate: string; verdict: AnchorSamplingVerdict; absent: AbsentReadResult; cost: number }>
+/** `absent`、`tied`：`assume` 本身會不會讀到沒有的值、會不會並列（D498 (1)、(2)）。 */
+export type AnchorSampling = Readonly<{ predicate: string; verdict: AnchorSamplingVerdict; absent: AbsentReadResult; tied: AbsentReadResult; cost: number }>
 
 const anchorCache = new WeakMap<ExpressionWorld, Map<string, AnchorSampling | null>>()
 
@@ -554,14 +615,16 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
 			: result.reason === 'no-samples' && result.counts && result.counts.unmet === result.counts.samples
 				? { status: 'unmet', counts: result.counts }
 				: { status: 'incomplete', ...(result.reason === 'budget' ? { budget: true } : {}), ...(result.counts ? { counts: result.counts } : {}) }
-	const absent = definition && mayLackValue(definition)
-		? absentRead(world, undefined, readsOptional(world, { predicate: anchor.assume }), (own) => {
-				const asked = checkClaimResult(handle, { kind: 'given', predicate: ANCHOR_ASSUME_NAME, own })
-				cost += 1 + ('counts' in asked && asked.counts ? asked.counts.samples : 0)
-				return asked
-			})
-		: NOTHING_READ
-	return { predicate: anchor.predicate, verdict, absent, cost }
+	const ask = (kind: FailureKind) => (own: boolean) => {
+		const asked = checkClaimResult(handle, { kind: QUESTIONS[kind].claim, predicate: ANCHOR_ASSUME_NAME, own })
+		cost += 1 + ('counts' in asked && asked.counts ? asked.counts.samples : 0)
+		return asked
+	}
+	const [absent, tied] = settledTogether(
+		definition && mayLackValue(definition) ? absentRead(world, undefined, readsOptional(world, { predicate: anchor.assume }), ask('absent')) : NOTHING_READ,
+		definition && mayTie(definition) ? failedRead(world, 'tied', undefined, mayTie(anchor.assume), ask('tied')) : NOTHING_READ,
+	)
+	return { predicate: anchor.predicate, verdict, absent, tied, cost }
 }
 
 /**
@@ -575,20 +638,33 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 	if (look === 'skipped') return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${claimLimitText()}, so the Predicate of this anchor was not sampled under its assume (11 §6).`, sampling: { claim: 'invariant', budgetExhausted: true } }]
 	const sampled = await checkAnchor(world, ruleId, index)
 	if (!sampled) return []
-	const { verdict, predicate, absent: { read, unsettled } } = sampled
-	const missing: readonly SamplingFinding[] = read
+	const { verdict, predicate, absent: { read, unsettled }, tied } = sampled
+	const missing: SamplingFinding[] = read
 		? [{
 				level: 'advisory',
 				kind: 'unfinished',
 				code: 'anchor.value_absent',
 				path: at,
-				message: `The assume of this anchor ${absentText(read)} for the legal inputs ${show(read.inputs)}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				message: `The assume of this anchor ${absentText(read)} for the legal inputs ${show(read.inputs)}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 				...missingOf(read),
 				sampling: { claim: 'invariant', definition: predicate, inputs: read.inputs, minimal: read.minimal, found: read.found },
 			}]
 		: unsettled !== undefined && verdict.status !== 'incomplete'
 			? [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Whether the assume of this anchor ${ABSENT_READ} was not settled: ${unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: predicate } }]
 			: []
+	if (tied.read) {
+		missing.push({
+			level: 'advisory',
+			kind: 'unfinished',
+			code: 'anchor.order_tied',
+			path: at,
+			message: `The assume of this anchor ${tiedText(tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
+			sampling: { claim: 'invariant', definition: predicate, inputs: tied.read.inputs, minimal: tied.read.minimal, found: tied.read.found },
+		})
+	}
+	else if (tied.unsettled !== undefined && verdict.status !== 'incomplete' && !missing.some(finding => finding.code === 'anchor.sampling_incomplete')) {
+		missing.push({ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Whether the assume of this anchor ${TIED_READ} was not settled: ${tied.unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: predicate } })
+	}
 	if (verdict.status === 'counterexample') {
 		return [...missing, {
 			level: 'advisory',
@@ -635,10 +711,10 @@ const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
 /** 讀 list 的主張證不出、原因是超過上限時加的說明（D421 (2)、D467 (3)）：沒讀 list 的主張不加。 */
 const LIST_BUDGET_NOTE = '; with lists, only a few items per list are within them'
 const NOT_FINISHED = { 'invalid': 'the definition does not compile', 'no-samples': 'no sample could be checked', 'limit': 'the samples went over the evaluation limits', 'budget': 'matching its patterns used up the step budget before every sample was checked' } as const
-/** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0、讀到沒有的值（D498 (1)）和超出宣告的範圍，標示寫明（D395）。 */
+/** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0、讀到沒有的值、取第一筆時並列（D498 (1)、(2)）和超出宣告的範圍，標示寫明（D395）。 */
 const CLAIM_TEXT = {
 	range: { proved: 'the result is within the declared range for every valid input.', sampled: 'the result was within the declared range' },
-	defined: { proved: 'for every valid input, evaluation does not divide by zero, does not use a value that is not given, and no value leaves its declared range. The proof covers only these failures; the digit limits of evaluation are not part of it (D395).', sampled: 'evaluation did not fail' },
+	defined: { proved: 'for every valid input, evaluation does not divide by zero, does not use a value that is not given, does not take the first of several items that come first together with different results, and no value leaves its declared range. The proof covers only these failures; the digit limits of evaluation are not part of it (D395).', sampled: 'evaluation did not fail' },
 	property: { proved: 'the property holds for every valid input that satisfies its assume.', sampled: 'the property held' },
 } as const
 

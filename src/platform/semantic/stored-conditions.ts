@@ -20,9 +20,21 @@ export const notOf = (part: unknown): unknown => part === TRUE ? FALSE : part ==
 export const readField = (value: unknown, field: string): unknown => {
 	if (!isRecord(value) || value.absent === true) return ABSENT
 	if (isRecord(value.record)) return value.record[field] ?? ABSENT
+	// 取第一筆（D498 (2)）：選的還是同一筆，只拿它的一個欄位。
+	if (value.op === 'collect') {
+		const of = value.of === undefined ? { field, ...(value.as === undefined ? {} : { of: value.as }) } : chosenField(value.of, field)
+		return of === ABSENT ? ABSENT : { ...value, of }
+	}
 	return { ...value, follow: [...(Array.isArray(value.follow) ? value.follow : []), field] }
 }
 const ABSENT = Object.freeze({ absent: true })
+
+/** {@link readField}，`if`、`coalesce` 也可以：選到哪一筆照原本的條件；每一筆都沒有這個欄位時是沒有值。 */
+export function chosenField(value: unknown, field: string): unknown {
+	const choices = recordChoices(value).map(item => ({ condition: allOf(item.conditions), value: readField(item.value, field) }))
+	if (choices.every(item => item.value === ABSENT)) return ABSENT
+	return choices.slice(0, -1).reduceRight((rest, item) => ({ op: 'if', condition: item.condition, then: item.value, else: rest }), choices.at(-1)!.value)
+}
 
 /** 一筆 `record` 的運算式選到的每一筆（`if` 的兩支、`coalesce` 的每一個），和選到它的條件（照求值的順序）。 */
 export function recordChoices(value: unknown, conditions: readonly unknown[] = []): readonly Readonly<{ conditions: readonly unknown[]; value: unknown }>[] {

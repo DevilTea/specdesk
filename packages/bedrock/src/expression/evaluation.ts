@@ -5,11 +5,11 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listType, OWNER, readFrom } from './lists'
+import { entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listType, OWNER, placedLast, readFrom } from './lists'
 import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
@@ -24,7 +24,7 @@ type Value
 		| { kind: 'text', value: string }
 		/** enum 值的集合（D466）。 */
 		| { kind: 'set', value: ReadonlySet<string> }
-		/** 沒有值（D498 (1)）；`from` 是沒有給的名詞或欄位。 */
+		/** 沒有值（D498 (1)）；`from` 是沒有給的名詞或欄位，或一筆符合的都沒有的清單。 */
 		| { kind: 'absent', from?: ExpressionAbsentSource }
 type Given = Exclude<Value, { kind: 'absent' }>
 type Absent = Extract<Value, { kind: 'absent' }>
@@ -457,11 +457,78 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			tick(state, path, Math.ceil(sets.length / 32))
 			return { kind: 'set', value: values }
 		}
+		case 'collect': {
+			const chosen = selected(node, path, state, item)
+			if (chosen.length === 0)
+				return { kind: 'absent', from: { first: listName(node.list) } }
+			const values = eachItem(chosen, entry => evaluateNode(node.of!, [...path, 'of'], state, entry))
+			if (!values.every(value => sameValue(value, values[0]!)))
+				throw new Failure(diagnostic('ORDER_TIED', path, `More than one item of ${listName(node.list)} comes first and they give different results; add to orderBy until only one of them comes first`))
+			// 都沒有值而來源不同時，取哪一個和清單的順序無關。
+			return values.reduce((best, value) => JSON.stringify((value as Absent).from ?? null) < JSON.stringify((best as Absent).from ?? null) ? value : best)
+		}
 	}
 }
 
+/** 一個 `collect` 並列第一的那幾筆，或選不出來的原因。 */
+interface Selection { readonly node: ExpressionCollect, readonly chosen: readonly Reach<Item>[] | Failure }
+/** 每一次求值（或外面的每一筆）選過的：選到的 `record` 每個欄位各是一個只有 `of` 不同的 `collect`（lowering.ts），選一次就好。 */
+const selections = new WeakMap<Evaluator | Reach<Item>, Selection[]>()
+const SELECTS = ['list', 'as', 'within', 'at', 'run', 'where', 'orderBy', 'placed'] as const
+
+/** `collect` 並列第一的那幾筆；一筆符合的都沒有時是空的。`where` 每一筆都求，排序的 `by` 只有符合的求。 */
+function selected(node: ExpressionCollect, path: SourcePath, state: Evaluator, item: Reach<Item> | undefined): readonly Reach<Item>[] {
+	const known = selections.get(item ?? state) ?? []
+	selections.set(item ?? state, known)
+	const found = known.find(entry => SELECTS.every(key => entry.node[key] === node[key]))
+	if (found?.chosen instanceof Failure)
+		throw found.chosen
+	if (found)
+		return found.chosen
+	try {
+		const chosen = firstItems(node, path, state, item)
+		known.push({ node, chosen })
+		return chosen
+	}
+	catch (error) {
+		if (error instanceof Failure)
+			known.push({ node, chosen: error })
+		throw error
+	}
+}
+
+function firstItems(node: ExpressionCollect, path: SourcePath, state: Evaluator, item: Reach<Item> | undefined): readonly Reach<Item>[] {
+	const entries = readings(node, state, item)
+	const { where, orderBy = [] } = node
+	const matches = where ? eachItem(entries, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : undefined
+	const kept = matches ? entries.filter((_, index) => matches[index]) : entries
+	const keys = eachItem(kept, entry => orderBy.map(({ by }, index) => operand(by, [...path, 'orderBy', index, 'by'], state, entry)))
+	const before = (a: readonly Given[], b: readonly Given[]): number => {
+		for (const [index, { direction }] of orderBy.entries()) {
+			const [x, y] = [a[index]!, b[index]!]
+			if (!equal(x, y))
+				return comparison(direction === 'desc' ? 'gt' : 'lt', x, y) ? -1 : 1
+		}
+		return 0
+	}
+	let first = 0
+	const tied: Reach<Item>[] = []
+	for (const [index, entry] of kept.entries()) {
+		tick(state, path)
+		const order = before(keys[index]!, keys[first]!)
+		if (order < 0)
+			tied.length = 0
+		if (order <= 0) {
+			tied.push(entry)
+			first = index
+		}
+	}
+	// 一份清單的每一筆照原本的順序，位置最前面的就是第一個。
+	return placedLast(listType(state.compiled.definition, listName(node.list))!, node) ? tied.slice(0, 1) : tied
+}
+
 /** 好幾筆求不出值而且原因不同時，整個算哪一個：排在前面的先。 */
-const FAILURE_ORDER: readonly string[] = ['VALUE_ABSENT', 'DIVISION_BY_ZERO', 'RESULT_OUT_OF_RANGE']
+const FAILURE_ORDER: readonly string[] = ['VALUE_ABSENT', 'DIVISION_BY_ZERO', 'RESULT_OUT_OF_RANGE', 'ORDER_TIED']
 
 /**
  * 對 list 的每一筆求值（全部都求，不提早停：任何一筆求不出值時整個求不出值）。結果和原因都不隨清單的順序改變：好幾筆求不出值時照 {@link FAILURE_ORDER}，同一種原因取
@@ -515,6 +582,16 @@ function equal(a: Given, b: Given): boolean {
 	if (a.kind === 'number' && b.kind === 'number')
 		return compare(a.value, b.value) === 0
 	return a.value === b.value
+}
+
+/** 兩個結果相同：都沒有值，或都有值而且相等；集合逐值比。 */
+function sameValue(a: Value, b: Value): boolean {
+	if (a.kind === 'absent' || b.kind === 'absent')
+		return a.kind === b.kind
+	return a.kind === 'set'
+		? a.value.size === members(b).size && [...a.value].every(value => members(b)
+			.has(value))
+		: equal(a, b)
 }
 
 function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, state: Evaluator, item?: Reach<Item>): boolean {

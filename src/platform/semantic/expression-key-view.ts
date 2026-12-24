@@ -184,6 +184,13 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		if (value.op === 'if') return merged([staticType(value.then, items), staticType(value.else, items)])
 		// `coalesce`（D498 (1)）：每一個都是同一種值，和 `if` 的兩支一樣。
 		if (value.op === 'coalesce' && Array.isArray(value.args)) return othersType(value.args, -1, items)
+		// 取第一筆（D498 (2)）：沒有寫 `of` 時是整筆，欄位和清單的相同。
+		if (value.op === 'collect') {
+			const item = enterItem(value, items)
+			if (Object.hasOwn(value, 'of')) return staticType(value.of, item)
+			const fields = item.list === undefined ? undefined : valuePath(itemStart(item.list, lookup.noun), [''], lookup.noun)[0]?.fields
+			return fields && { type: 'record', fields }
+		}
 		return undefined
 	}
 	/** 除了第 `skip` 個以外，看得出的那幾個合起來。 */
@@ -215,8 +222,10 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		}
 		if (readsList(value)) {
 			const inner = enterItem(value, items)
-			node(value.of, `${at}/of`, inner, undefined)
+			// `collect` 的結果就是 `of`（D498 (2)）；其他的 `of` 是拿來合起來的值。
+			node(value.of, `${at}/of`, inner, value.op === 'collect' ? wanted : undefined)
 			predicate(value.where, `${at}/where`, inner)
+			if (Array.isArray(value.orderBy)) value.orderBy.forEach((key: unknown, index) => node(isRecord(key) ? key.by : undefined, `${at}/orderBy/${index}/by`, inner, undefined))
 			return
 		}
 		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) {
@@ -373,7 +382,7 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 				return value
 			}
 			if (inItem && !item) {
-				issues.push({ code: 'semantic.expression_invalid', path: `${at}/field`, message: 'No item is read here, so { field } has nothing to read: it goes inside a sum, count, forall, exists, unionOver or intersectOver over a list, or inside a map. Read a field of a record noun with { noun, follow } (11 §2, D467, D498).' })
+				issues.push({ code: 'semantic.expression_invalid', path: `${at}/field`, message: 'No item is read here, so { field } has nothing to read: it goes inside a sum, count, forall, exists, unionOver, intersectOver or collect over a list, or inside a map. Read a field of a record noun with { noun, follow } (11 §2, D467, D498).' })
 				return value
 			}
 			const head: Record<string, unknown> = {}
@@ -413,6 +422,7 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 			if (list !== undefined) copy.list = list
 			if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, inner)
 			if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, inner)
+			if (Array.isArray(value.orderBy)) copy.orderBy = value.orderBy.map((key: unknown, index) => isRecord(key) && Object.hasOwn(key, 'by') ? { ...key, by: node(key.by, `${at}/orderBy/${index}/by`, inner) } : key)
 			return copy
 		}
 		if (value.op === 'if') {
@@ -480,7 +490,7 @@ const namesOf = (items: ReachedItem | undefined): readonly string[] => items ? [
 /** 代號不是這裡讀得到的一筆的說明。 */
 function unknownItem(items: ReachedItem | undefined): string {
 	const names = namesOf(items)
-	return `is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver, intersectOver or map that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).`
+	return `is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver, intersectOver, collect or map that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).`
 }
 
 /** 讀欄位的一步找不到欄位的說明：`fields` 是那裡有的欄位（不能再往下走時沒有）`previous` 是前一步的欄位，`dropped` 是起點的名詞沒有型別的原因（{@link droppedTypeNote}），`list` 是逐筆讀的 list（第一步寫 `{ field }` 時），`unnamed` 是讀得到不只一筆、卻沒有寫是哪一筆。 */
@@ -488,7 +498,7 @@ function followProblem(step: unknown, fields: readonly StoredField[] | undefined
 	const name = `The field ${JSON.stringify(step)}`
 	// 清單寫錯了別的東西：指出要改的是 `list`，不是這個欄位。
 	if (list !== undefined && !fields) return `${name} cannot be read: ${list} is not a list, so change the list of the operator that reads it (a list inside an item is reached through records only, not along a ref) (D467, D487).`
-	if (list !== undefined) return `${name} is not a field of the list ${list} this sum, count, forall, exists, unionOver or intersectOver reads${unnamed ? '; more than one item can be read here, so name each with as and say which one with of' : ''} (D358, D467).`
+	if (list !== undefined) return `${name} is not a field of the list ${list} this sum, count, forall, exists, unionOver, intersectOver or collect reads${unnamed ? '; more than one item can be read here, so name each with as and say which one with of' : ''} (D358, D467).`
 	if (previous?.type.type === 'ref') return `${name} is not a field of the list that the ref before it points to; each step of follow is a field of the list the previous ref points to (D358, D467).`
 	// 名詞的型別指錯了別的名詞（B 級，D472）：查不到它的欄位，說明要先改哪裡。
 	if (!fields && dropped) return `${name} cannot be found.${dropped} Fix that first, or write the field ID (D358, D498).`
