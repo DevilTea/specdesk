@@ -322,14 +322,17 @@ function expectedOf(value: ExpressionOutputValue): ExpressionExpectedValue | nul
 	return value.type === 'set' ? value.values : value.value
 }
 
+/** 取第一筆的三種改法（D498 (2)）；`path` 指到那一層排序或 `where`。 */
+const COLLECT_CHANGES: Readonly<Record<string, string>> = Object.freeze({ orderKey: 'this orderBy entry left out', direction: 'the direction of this orderBy entry reversed', where: 'the where of this collect left out' })
+
 function expressionFinding(world: ExpressionWorld, ruleId: string, file: string, mutant: ExpressionMutant, place: ReturnType<ReturnType<typeof compileDefinitions>['locate']>, inputs: SuggestedExampleRow['values'], name: (id: string) => string): SpecMutationFinding {
 	const before = typeof mutant.before === 'string' ? mutant.before : literalText(mutant.before)
 	const after = typeof mutant.after === 'string' ? mutant.after : literalText(mutant.after)
-	const what = mutant.change === 'toggle'
+	const what = COLLECT_CHANGES[mutant.change] ?? (mutant.change === 'toggle'
 		? `the comparison ${before} changed to ${after}`
 		: mutant.change === 'pattern'
 			? `the pattern ${before} changed to ${after}`
-			: mutant.change === 'quantifier' ? `${before} changed to ${after}` : mutant.change === 'caseSensitive' ? `foldCase (${before}) removed, so that letter case counts` : `the value ${before} changed to ${after}`
+			: mutant.change === 'quantifier' ? `${before} changed to ${after}` : mutant.change === 'caseSensitive' ? `foldCase (${before}) removed, so that letter case counts` : `the value ${before} changed to ${after}`)
 	const owner = place?.definition === undefined ? 'the definition' : name(place.definition)
 	const kind = place?.definition === undefined ? 'definition' : world.definition(place.definition)?.kind ?? 'definition'
 	return {

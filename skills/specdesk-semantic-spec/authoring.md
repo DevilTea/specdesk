@@ -57,6 +57,29 @@ Do not confuse it with the `source` of a column: in a decision table input or an
 
   With one item in reach, `as` and `of` may be left out; inside a nested operator every `field` needs `of`. An inner name must differ from the names around it. Pick names from the domain (`file`, `order`), since the Workbench and handoffs show them (`file.path`). Write "no duplicates" as "exactly one item equals it": `forall` over the list as `a`, holding that the `count` of the same list as `b`, where `b`'s key equals `a`'s key, is 1. The wrong pairing is the usual mistake ("any owner approved" instead of "one owner of each file approved"), so give an example row where one file is approved and another is not; the mutation check also swaps `forall` and `exists` and reports rows that cannot tell them apart.
   Order and equality. Write `"ordered": true` on a list only when the order of its items means something (steps of a flow, a ranking). Then `{ "position": "s" }` is the place of the item named `s`, counted from 1, and it always needs the name. "The steps are numbered in order" is `forall` over `steps` as `s`, holding `{ "field": "number", "of": "s" }` = `{ "position": "s" }`. `eq` between two lists compares an ordered list place by place, and any other list by its items and how many times each occurs: the same mail sent twice is not the same as once. That makes "doing it twice equals doing it once" a real check. Without `ordered`, reading a position is a type error, and an example row whose list differs only in order matches with the information `example.list_order`: declare `ordered` if the order was meant to count. Equality of long lists without `ordered` is proved only for a few items per list and is `bounded` or `sampled` beyond that.
+
+  Take the first item. "Among the available hosts, the highest priority, then the one not booked for longest" is one `collect`:
+
+  ```json
+  {
+    "op": "collect", "list": "hosts", "as": "h", "first": true,
+    "where": { "op": "eq", "args": [{ "field": "available", "of": "h" }, { "literal": { "type": "boolean", "value": true } }] },
+    "orderBy": [
+      { "by": { "field": "priority", "of": "h" }, "direction": "desc" },
+      { "by": { "op": "coalesce", "args": [{ "field": "lastBookedAt", "of": "h" }, { "literal": { "type": "instant", "value": "1970-01-01T00:00:00Z" } }] } },
+      { "by": { "field": "name", "of": "h" } }
+    ],
+    "of": { "field": "name", "of": "h" }
+  }
+  ```
+
+  - Every `by` needs a value for every item that matches: say with `coalesce` where an item without one goes. In the example a host never booked comes first.
+  - No item matches: there is no value. Make the formula `optional`, or give a default with `coalesce`; an effect usually belongs to an outcome whose condition says that someone is available. Otherwise validate reports `*.value_absent` and names the list.
+  - Several items come first with different results: the spec does not say which one, so there is no answer. validate reports `formula.order_tied`, `property.order_tied`, `effect.order_tied` or `anchor.order_tied` (unfinished, does not block the merge) with an input that does it. Ask what decides then; add it as the last entry of `orderBy`. The identity field always settles it, but it is a decision: do not add it without asking when the requirement is silent.
+  - Take several fields of the chosen item with `"of": { "record": { … } }`. Without `of` the result is the whole item, which does not fit a record noun or formula type with fields of its own.
+  - Write what the order is for as a property: "no available host has a higher priority than the chosen one". It catches two entries of `orderBy` written in the wrong order. Give rows that tell the entries, their direction and the `where` apart; ones that do not are `example.weak`.
+  - Taking several items (`limit`) and joining lists (`concat`) are not available yet.
+
   A predicate written by name cannot be used where items are read, but a noun computed by its `definedBy` (a formula or a predicate) can: its value does not depend on the item. An examples row that reads along a ref must give every list the expression reaches; a row checks a ref against the target list it gives (D487 (1)), and duplicate identities or refs to no item are errors (`example.value_invalid`, `fixture.value_mismatch`).
   Evaluating these on examples works like any formula. A proof over a list is bounded by the proof limits: with the platform's default limit a `forall` or `exists` proves up to about 10 items per list, a `count` with `where` about 9, and reading along a ref about 6 items per list (each extra list multiplies the work). Nested operators multiply too: three lists nested three deep are checked completely up to at least 4 items each. Past that, or on a list without `maxItems`, the checker goes up from 0 items per list as far as the limits allow, and the level is `bounded` ("With at most N item(s) in each list, … Longer lists were not finished."), not proved (D496). This is the expected result, not an error in the Rule. The size counts the items before the operation or in the first input. Reading along refs is the slowest kind: a claim over three lists linked by refs takes about 2 seconds with 2 items per list and about 5–8 seconds beyond that, on every write response and validate that checks the Rule (D488).
 - Reach for a list only when the Rule compares or counts across items. When it holds for each item on its own ("a token's effective permission is selected, held by the owner and allowed by the policy", checked permission by permission), describe one generic item with scalar nouns, such as a boolean per condition, and write the Rule over that item. The checks can then prove it; the same Rule over a list of 36 permissions with filtered sums cannot (D451 (2)).

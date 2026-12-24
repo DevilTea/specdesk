@@ -184,6 +184,13 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		if (value.op === 'if') return merged([staticType(value.then, items), staticType(value.else, items)])
 		// `coalesce`（D498 (1)）：每一個都是同一種值，和 `if` 的兩支一樣。
 		if (value.op === 'coalesce' && Array.isArray(value.args)) return othersType(value.args, -1, items)
+		// 取第一筆（D498 (2)）：沒有寫 `of` 時是整筆，欄位和清單的相同。
+		if (value.op === 'collect') {
+			const item = enterItem(value, items)
+			if (Object.hasOwn(value, 'of')) return staticType(value.of, item)
+			const fields = item.list === undefined ? undefined : valuePath(itemStart(item.list, lookup.noun), [''], lookup.noun)[0]?.fields
+			return fields && { type: 'record', fields }
+		}
 		return undefined
 	}
 	/** 除了第 `skip` 個以外，看得出的那幾個合起來。 */
@@ -215,8 +222,10 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		}
 		if (readsList(value)) {
 			const inner = enterItem(value, items)
-			node(value.of, `${at}/of`, inner, undefined)
+			// `collect` 的結果就是 `of`（D498 (2)）；其他的 `of` 是拿來合起來的值。
+			node(value.of, `${at}/of`, inner, value.op === 'collect' ? wanted : undefined)
 			predicate(value.where, `${at}/where`, inner)
+			if (Array.isArray(value.orderBy)) value.orderBy.forEach((key: unknown, index) => node(isRecord(key) ? key.by : undefined, `${at}/orderBy/${index}/by`, inner, undefined))
 			return
 		}
 		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) {
@@ -373,7 +382,7 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 				return value
 			}
 			if (inItem && !item) {
-				issues.push({ code: 'semantic.expression_invalid', path: `${at}/field`, message: 'No item is read here, so { field } has nothing to read: it goes inside a sum, count, forall, exists, unionOver or intersectOver over a list, or inside a map. Read a field of a record noun with { noun, follow } (11 §2, D467, D498).' })
+				issues.push({ code: 'semantic.expression_invalid', path: `${at}/field`, message: 'No item is read here, so { field } has nothing to read: it goes inside a sum, count, forall, exists, unionOver, intersectOver or collect over a list, or inside a map. Read a field of a record noun with { noun, follow } (11 §2, D467, D498).' })
 				return value
 			}
 			const head: Record<string, unknown> = {}
@@ -413,6 +422,7 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 			if (list !== undefined) copy.list = list
 			if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, inner)
 			if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, inner)
+			if (Array.isArray(value.orderBy)) copy.orderBy = value.orderBy.map((key: unknown, index) => isRecord(key) && Object.hasOwn(key, 'by') ? { ...key, by: node(key.by, `${at}/orderBy/${index}/by`, inner) } : key)
 			return copy
 		}
 		if (value.op === 'if') {

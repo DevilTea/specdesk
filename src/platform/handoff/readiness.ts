@@ -103,6 +103,8 @@ export type ReadinessEntry = Readonly<{
 	target?: string
 	/** 沒有給的名詞或欄位的 `key`（讀到沒有的值的提醒，D498 (1)）。 */
 	missing?: string
+	/** 取第一筆時一筆符合的都沒有的清單（D498 (2)）；這時沒有 `missing`。 */
+	unmatched?: string
 	thread?: string
 	/** 變更集的 base 上就有同樣的項目（D459），不是這個變更集造成的。 */
 	preExisting?: true
@@ -408,7 +410,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	for (const [position, diagnostic] of input.diagnostics.entries()) {
 		if (diagnostic.node === undefined) continue
 		const finding = { code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }
-		const extra = { ...(diagnostic.target === undefined ? {} : { target: diagnostic.target }), ...(diagnostic.missing === undefined ? {} : { missing: diagnostic.missing }), ...marked(diagnosticsBefore[position]) }
+		const extra = { ...(diagnostic.target === undefined ? {} : { target: diagnostic.target }), ...(diagnostic.missing === undefined ? {} : { missing: diagnostic.missing }), ...(diagnostic.unmatched === undefined ? {} : { unmatched: diagnostic.unmatched }), ...marked(diagnosticsBefore[position]) }
 		if (!inScope.has(diagnostic.node)) {
 			// 依賴鏈上範圍外的決策表和公式：只算它們自己位置上的已知矛盾（D411、D423）。
 			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })

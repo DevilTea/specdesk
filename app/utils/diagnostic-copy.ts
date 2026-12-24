@@ -21,8 +21,9 @@
  * different things for a refused credential and a credential without write access (D227).
  * `missing` names the noun or list field without a value (D498): a catalog entry
  * `diagnostics.<code>__missing` with `{name}` wins over the one for the code alone.
+ * `unmatched` names the list whose first item was needed when no item matched: `__unmatched`, the same way.
  */
-export type DiagnosticLike = Readonly<{ code?: string; message?: string; localized?: boolean; failure?: string; missing?: string }>
+export type DiagnosticLike = Readonly<{ code?: string; message?: string; localized?: boolean; failure?: string; missing?: string; unmatched?: string }>
 
 export type DiagnosticLocalizer = Readonly<{
 	/** True when the UI language is the one server messages are written in (en-US). */
@@ -61,6 +62,7 @@ export function diagnosticText(diagnostic: DiagnosticLike, fallback?: string): s
 	const exact = diagnostic.code
 		? (diagnostic.failure ? localizer.exact(`${diagnostic.code}__${diagnostic.failure}`) : undefined)
 			?? (diagnostic.missing ? localizer.exact(`${diagnostic.code}__missing`, { name: diagnostic.missing }) : undefined)
+			?? (diagnostic.unmatched ? localizer.exact(`${diagnostic.code}__unmatched`, { name: diagnostic.unmatched }) : undefined)
 			?? localizer.exact(diagnostic.code)
 		: undefined
 	if (localizer.sourceLocale()) return message ?? exact ?? fallback ?? localizer.namespace(diagnostic.code)

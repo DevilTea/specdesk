@@ -1046,6 +1046,10 @@ function inputDiagnostic(world: ExpressionWorld, diagnostic: ExpressionDiagnosti
  * 只看 `key` 看不出哪裡不同，所以說明要共用一個名詞（D504）。
  */
 export function shownMessage(world: ExpressionWorld, message: string): string {
+	// 取第一筆沒寫 `of` 時是整筆：清單的欄位放不進另外寫的 `record` 型別，欄位同名也一樣（D498 (2)）。
+	const whole = /^Unknown field "([^"]+)": the \S+ has /u.exec(message)
+	const item = whole ? lifecycleElementIdOfName(whole[1]!) ?? whole[1]! : undefined
+	if (item !== undefined && world.recordFieldKey(item) === undefined && world.fieldOf(item)) return `${shownMessage(world, message.replace(whole![1]!, world.fieldOf(item)!.key))}. Here ${world.fieldOf(item)!.key} is a field of the items of a list, which are not this record: write each field in of: { record: { … } }`
 	const ids = new Map<string, string>()
 	let twins = false
 	const shown = compiledNamesToIds(message).replaceAll(/"noun":"([^"]+)"/gu, (text, id: string) => world.keyOf(id) === undefined ? text : `"noun":${JSON.stringify(world.keyOf(id))}`).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, (id) => {
@@ -1212,6 +1216,12 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 			case 'unionOver':
 			case 'intersectOver': {
 				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, enterItem(value, items))} over ${sourceName(value, items)}`
+			}
+			// 取第一筆（D498 (2)）：沒有寫 `of` 是整筆，沒有寫 `orderBy` 是清單原本的順序。
+			case 'collect': {
+				const item = enterItem(value, items)
+				const keys = Array.isArray(value.orderBy) ? value.orderBy.map((key: unknown) => isRecord(key) ? `${node(key.by, item)} ${key.direction === 'desc' ? 'descending' : 'ascending'}` : '?') : []
+				return `${value.of === undefined ? '' : `${node(value.of, item)} of `}the first ${typeof value.as === 'string' ? '' : 'of '}${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, item)}` : ''}${keys.length === 0 ? '' : ` ordered by ${keys.join(', then ')}`}`
 			}
 			default:
 				return '?'

@@ -66,6 +66,7 @@ describe('the condition for having an answer (1)', () => {
 	const list = (holds: unknown, name = 'forall') => ({ op: name, list: 'rows', holds })
 	const of = (item: string, key: string) => ({ field: key, of: item })
 	const each = (as: string, holds: unknown, name = 'forall') => ({ ...list(holds, name), as })
+	const pick = (keys: readonly (readonly [unknown, string?])[], of_?: unknown, where?: unknown, as?: string) => ({ op: 'collect', list: 'rows', first: true, orderBy: keys.map(([by, direction]) => ({ by: typeof by === 'string' ? field(by) : by, ...(direction === undefined ? {} : { direction }) })), ...(of_ === undefined ? {} : { of: of_ }), ...(where === undefined ? {} : { where }), ...(as === undefined ? {} : { as }) })
 	const PREDICATES: Readonly<Record<string, unknown>> = {
 		direct: op('lt', n('a'), n('b')),
 		asked: op('all', given(n('a')), op('lt', n('a'), n('b'))),
@@ -104,9 +105,28 @@ describe('the condition for having an answer (1)', () => {
 		sumAll: op('gte', f('total'), int(1)),
 		countWhere: op('gt', { op: 'count', list: 'rows', where: op('gt', field('k'), int(0)) }, int(0)),
 		formulaInRow: list(op('gte', field('m'), f('half'))),
+		// 取第一筆（D498 (2)）。
+		firstTied: given(pick([['m']], field('id'))),
+		firstTiedValue: op('gte', op('coalesce', pick([['m']], field('k')), int(0)), int(0)),
+		firstNeeded: op('gte', pick([['m'], ['id']], field('id')), int(0)),
+		firstOptional: op('gte', pick([['m'], ['id']], field('k')), int(0)),
+		firstByMissing: given(pick([['k', 'desc'], ['id']], field('id'))),
+		firstWhere: op('gte', pick([['k', 'desc']], field('id'), given(field('k'))), int(0)),
+		firstWhereFails: given(pick([['id']], field('id'), op('gte', field('k'), int(1)))),
+		firstDivides: given(pick([['m', 'desc'], ['id']], quotient(int(2), field('m')))),
+		firstWhole: given(pick([['m']])),
+		firstRecord: op('eq', pick([['m'], ['id']]), pick([['id']])),
+		firstRef: given(pick([['m']], field('up', 'm'))),
+		firstTags: op('isEmpty', op('coalesce', pick([['m']], n('tags')), { literal: { type: 'set', values: [] } })),
+		firstKinds: op('isEmpty', op('coalesce', pick([['m']], when(op('gt', field('id'), int(0)), { literal: { type: 'set', values: ['x'] } }, n('tags'))), { literal: { type: 'set', values: [] } })),
+		firstInRow: each('r', op('gte', pick([[of('s', 'm')]], of('s', 'k'), op('gte', of('s', 'm'), of('r', 'm')), 's'), int(0))),
+		firstInUnnamedRow: { op: 'forall', list: 'rows', holds: op('gte', op('coalesce', pick([[of('s', 'm')]], of('s', 'id'), undefined, 's'), int(0)), int(0)) },
+		firstByFormula: op('gte', pick([['m'], ['id']], f('half')), int(0)),
 	}
 	const rowsOf = [
 		[], [{ id: 0, m: 0 }], [{ id: 0, m: 0, k: 1 }], [{ id: 0, m: 1, k: 1 }], [{ id: 0, up: 0, m: 1, k: 1 }], [{ id: 0, m: 1, k: 0 }, { id: 1, up: 0, m: 2 }], [{ id: 0, m: 0 }, { id: 1, up: 0, m: 1, k: 2 }], [{ id: 1, up: 2, m: 1, k: 1 }, { id: 2, up: 1, m: 2, k: 2 }],
+		// 並列，結果相同和不同。
+		[{ id: 0, m: 1, k: 1 }, { id: 1, m: 1, k: 1 }], [{ id: 0, m: 1, k: 0 }, { id: 2, m: 1, k: 1 }], [{ id: 0, m: 1 }, { id: 2, m: 1, up: 2 }], [{ id: 0, m: 0 }, { id: 2, m: 0 }],
 	]
 
 	it('agrees with the evaluator on every input, and always has an answer itself', async () => {
@@ -140,16 +160,58 @@ describe('the condition for having an answer (1)', () => {
 				if (!result.success) throw new Error(`${key} ${JSON.stringify([at, result.diagnostics])}`)
 				const answered = result.predicates[name]!.status === 'value'
 				// 逐筆讀的公式當成一定會求：空的清單時條件不成立，其實求得出。只有這種可以多說求不出。
-				if (key === 'formulaInRow' && values.rows.length === 0 && answered) expect(result.predicates.condition!.status).toBe('value')
+				if (['formulaInRow', 'firstByFormula'].includes(key) && values.rows.length === 0 && answered) expect(result.predicates.condition!.status).toBe('value')
 				else expect(result.predicates.condition, `${key} ${JSON.stringify(values)}`).toEqual({ status: 'value', value: answered })
 				seen.set(key, (seen.get(key) ?? new Set()).add(answered))
 			}
 		}
 		// 每一個都至少有一組輸入求得出；除了先問過的，都有一組求不出。
-		const always = ['asked', 'branch', 'followedAsked', 'nestedOuterAsked', 'presentFormula']
+		const always = ['asked', 'branch', 'firstTags', 'followedAsked', 'nestedOuterAsked', 'presentFormula']
 		for (const key of Object.keys(PREDICATES)) expect([...seen.get(key)!].sort(), key).toEqual(always.includes(key) ? [true] : [false, true])
 		for (const key of always) expect(definedSource(world, { predicate: byKey[key]! }), key).toBe(TRUE)
 	}, 60_000)
+
+	it('agrees with the evaluator on the first item of a list inside an item, in any order and in the order of the list (D498 (2), D508)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const inner = (ordered: boolean) => ({ type: 'list', maxItems: 2, optional: true, ...(ordered ? { ordered } : {}), fields: [{ key: 'q', type: small() }, { key: 'w', type: small({ optional: true }) }] })
+		const nouns = [noun('orders', { type: 'list', maxItems: 2, fields: [{ key: 'id', type: small() }, { key: 'lines', type: inner(false) }, { key: 'steps', type: inner(true) }] })]
+		const first = (list: string, of_: unknown, orderBy?: unknown) => ({ op: 'collect', list: { field: list }, as: 'l', first: true, ...(orderBy === undefined ? {} : { orderBy }), of: of_ })
+		const every = (holds: unknown) => ({ op: 'forall', list: 'orders', holds })
+		const predicates = {
+			// 外面那一筆沒有取代號。
+			unnamed: every(op('gte', first('lines', of('l', 'w'), [{ by: of('l', 'q') }]), field('id'))),
+			ordered: every(op('gte', first('steps', of('l', 'w')), field('id'))),
+			outer: { op: 'forall', list: 'orders', as: 'o', holds: given({ op: 'collect', list: { field: 'lines', of: 'o' }, as: 'l', first: true, where: op('gte', of('l', 'q'), of('o', 'id')), orderBy: [{ by: of('l', 'w'), direction: 'desc' }], of: of('l', 'q') }) },
+		}
+		const { aliases: ids } = await write(engine, [...nouns, FEATURE, rule('tmp:r', { expression: { predicates: Object.fromEntries(Object.entries(predicates).map(([key, predicate]) => [key, { predicate }])) } })])
+		expect((await validate(engine)).filter(item => item.level === 'error')).toEqual([])
+		const world = indexWorld(await indexOf(engine))
+		type Fields = readonly { id: string; key: string; type: { fields?: Fields } }[]
+		const compiledItem = (fields: Fields, item: Readonly<Record<string, unknown>>): object => Object.fromEntries(Object.entries(item).map(([key, value]) => {
+			const known = fields.find(entry => entry.key === key)!
+			return [lifecycleCompiledName(known.id), Array.isArray(value) ? value.map(entry => compiledItem(known.type.fields!, entry as Record<string, unknown>)) : value]
+		}))
+		const lines = [undefined, [], [{ q: '1', w: '2' }], [{ q: '1' }], [{ q: '1', w: '2' }, { q: '1' }], [{ q: '1', w: '1' }, { q: '1', w: '1' }], [{ q: '2' }, { q: '1', w: '0' }], [{ q: '1', w: '1' }, { q: '1', w: '2' }]]
+		const items = lines.map(list => list === undefined ? { id: '1' } : { id: '1', lines: list, steps: list })
+		for (const definition of world.definitionsOf(ids['tmp:r']!)) {
+			const condition = definedSource(world, { predicate: definition.id })
+			const references: ExpressionReference[] = []
+			walkPredicate(condition, '', { definition: '', references })
+			const compiled = compileDefinitions(world, closureOf(world, [definition.id], references), undefined, { predicates: { condition } })
+			if (!compiled.result.valid) throw new Error(JSON.stringify(compiled.result.diagnostics))
+			const seen = new Set<boolean>()
+			for (const orders of [[], ...items.map(item => [item]), ...items.map(item => [items[2]!, item])]) {
+				const fields = (world.noun(ids['tmp:orders']!)!.type as unknown as { fields: Fields }).fields
+				const name = lifecycleCompiledName(definition.id)
+				const result = evaluateExpression(compiled.result.data, { [lifecycleCompiledName(ids['tmp:orders']!)]: orders.map(item => compiledItem(fields, item)) } as never, { formulas: [], predicates: [name, 'condition'] })
+				if (!result.success) throw new Error(JSON.stringify(result.diagnostics))
+				const answered = result.predicates[name]!.status === 'value'
+				seen.add(answered)
+				expect(result.predicates.condition, `${definition.element.key} ${JSON.stringify(orders)}`).toEqual({ status: 'value', value: answered })
+			}
+			expect([...seen].sort()).toEqual([false, true])
+		}
+	})
 
 	it('agrees with the evaluator over records too (D498 (3))', async () => {
 		const at = (...follow: string[]) => ({ noun: 'box', follow })
