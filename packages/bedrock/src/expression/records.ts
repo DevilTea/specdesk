@@ -57,7 +57,7 @@ export interface ItemSource {
 	readonly type: DeepReadonly<ExpressionListType>
 }
 
-/** 展開之後的定義裡，逐筆的運算讀的一定是 list 名詞。 */
+/** 展開之後的定義裡，逐筆的運算讀的一定是 list 名詞或清單公式（兩者的名稱在同一個名稱空間）。 */
 export function listName(list: DeepReadonly<ExpressionListSource>): string {
 	return typeof list === 'string' ? list : notLowered()
 }
@@ -80,7 +80,7 @@ export function notLowered(): never {
 	throw new Error('Internal error: a record reached the scalar core')
 }
 
-/** 有沒有 `record` 的型別：名詞、list 的欄位，或公式；list 的欄位是清單、有 `onlyIf` 也算。 */
+/** 有沒有 `record` 的型別：名詞、list 的欄位，或公式；list 的欄位是清單、有 `onlyIf`，和清單公式也算。 */
 export function hasRecordTypes(definition: Definition): boolean {
 	for (const name in definition.nouns) {
 		const type = definition.nouns[name]!.type
@@ -94,7 +94,7 @@ export function hasRecordTypes(definition: Definition): boolean {
 		}
 	}
 	for (const name in definition.formulas) {
-		if (definition.formulas[name]!.type.type === 'record')
+		if (isRecordType(definition.formulas[name]!.type) || isListType(definition.formulas[name]!.type))
 			return true
 	}
 	return false

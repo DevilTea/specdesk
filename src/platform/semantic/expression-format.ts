@@ -5,7 +5,7 @@ import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type J
 import type { CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldForm, isInnerListForm, isItemListForm, itemRead, nounFieldReferences, normalizeStoredNounType, nounTypeElements, storedUnitIssue, validateNounType, type InnerListSource, type NounTypeElement, type ReachedItem, reached, readsList, type StoredNounType, type StoredValueType } from './noun-type'
+import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, itemRead, nounFieldReferences, normalizeStoredNounType, nounTypeElements, storedUnitIssue, validateNounType, type StoredListSource, type NounTypeElement, type ReachedItem, reached, readsList, type StoredNounType } from './noun-type'
 
 /**
  * Rule 的 `expression`：公式和 Predicate 的存放格式（W-03d；11 §2「公式和 Predicate」〔推得：D57、D321、D324、D343〕，D343、D344）。
@@ -46,7 +46,7 @@ import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldFor
  */
 
 /** 存放的公式和 Predicate。 */
-export type StoredFormula = Readonly<{ key: string; title?: string; type: StoredValueType | Readonly<{ noun: string; optional?: true }>; expression: unknown }>
+export type StoredFormula = Readonly<{ key: string; title?: string; type: StoredNounType | Readonly<{ noun: string; optional?: true }>; expression: unknown }>
 export type StoredPredicate = Readonly<{ key: string; title?: string; predicate: unknown }>
 /** 存放的性質（D361）。`followUp` 的 key 是名詞 ID；list 名詞的值是 `{ op: 'map', set: { <欄位 ID>: 運算式 } }`。 */
 export type StoredProperty = Readonly<{ key: string; title?: string; assume?: unknown; followUp?: Readonly<Record<string, unknown>>; holds: unknown }>
@@ -96,7 +96,7 @@ export type ExpressionReference = Readonly<{
 	/** `field` 所在的 `sum`（或其他逐筆的運算）的 list 名詞（格式正確時）。 */
 	list?: string
 	/** `field` 所在的逐筆的運算讀的是一筆裡面的清單（D508、D487 (2)）時，那一份清單；這時沒有 `list`。 */
-	items?: InnerListSource
+	items?: Exclude<StoredListSource, string>
 	/** `noun`：逐筆讀這個名詞裡面的清單（運算的 `list` 寫 `{ noun, follow }`，D508）。 */
 	source?: true
 	/** `noun`、`typeNoun`：這裡可以放整份清單（`record` 的欄位的值、`eq` 和 `neq` 的一邊、欄位沿用的型別，D508）。 */
@@ -195,12 +195,13 @@ function idAt(context: WalkContext, value: unknown, path: string, kind: Expressi
 }
 
 /**
- * 逐筆的運算的 `list`：list 名詞、`record` 名詞裡面的清單（D508），或外面讀到的一筆裡面的清單（D487 (2)）；`item` 是進到這個運算的一筆裡面。其他寫法照原樣，由 bedrock 的形狀檢查報。
+ * 逐筆的運算的 `list`：list 名詞、清單公式的結果、`record` 名詞裡面的清單（D508），或外面讀到的一筆裡面的清單（D487 (2)）；`item` 是進到這個運算的一筆裡面。其他寫法照原樣，由 bedrock 的形狀檢查報。
  */
 function walkListSource(operator: Readonly<Record<string, unknown>>, path: string, context: WalkContext, items: ReachedItem | undefined): Readonly<{ list?: unknown; item: ReachedItem }> {
 	const { list: value } = operator
 	const label = `The list of ${String(operator.op)}`
 	const item = enterItem(operator, items)
+	if (isFormulaListForm(value)) return { list: walkNode(value, path, context), item: isUuidV7(value.formula) ? item : reached(undefined, operator.as, items) }
 	if (isItemListForm(value)) return { list: walkField(value, path, context, items), item }
 	if (isInnerListForm(value)) {
 		const id = idAt(context, value.noun, `${path}/noun`, 'noun', label, { source: true })
@@ -294,6 +295,8 @@ export function walkNode(value: unknown, path: string, context: WalkContext, ite
 		if (Object.hasOwn(value, 'of')) copy.of = walkNode(value.of, `${path}/of`, context, item)
 		if (Object.hasOwn(value, 'where')) copy.where = walkPredicate(value.where, `${path}/where`, context, item)
 		if (Array.isArray(value.orderBy)) copy.orderBy = value.orderBy.map((key: unknown, index) => isRecord(key) && Object.hasOwn(key, 'by') ? { ...key, by: walkNode(key.by, `${path}/orderBy/${index}/by`, context, item) } : key)
+		// 取前幾筆的 `limit` 在清單外面求。
+		if (Object.hasOwn(value, 'limit')) copy.limit = walkNode(value.limit, `${path}/limit`, context, items)
 		return copy
 	}
 	if (value.op === 'if') {
@@ -308,7 +311,8 @@ export function walkNode(value: unknown, path: string, context: WalkContext, ite
 
 /** 公式型別沿用的名詞：`{ noun }`，和直接寫的 `record` 的欄位的 `{ noun }`（D498 (3)）。 */
 export function formulaTypeReferences(type: unknown, path: string, definition: string): readonly ExpressionReference[] {
-	if (isRecord(type) && Object.hasOwn(type, 'noun')) return typeof type.noun === 'string' ? [{ path: `${path}/noun`, kind: 'typeNoun', target: type.noun, definition }] : []
+	// 沿用 list 名詞的是清單公式；清單公式一定有值，寫了 `optional` 的不收。
+	if (isRecord(type) && Object.hasOwn(type, 'noun')) return typeof type.noun === 'string' ? [{ path: `${path}/noun`, kind: 'typeNoun', target: type.noun, definition, ...(type.optional === true ? {} : { whole: true as const }) }] : []
 	return nounFieldReferences(type, path).map(reference => ({ ...reference, kind: 'typeNoun' as const, definition, whole: true as const }))
 }
 
@@ -662,16 +666,12 @@ function validateEffects(list: unknown, at: string, issues: Diagnostic[]): numbe
 	return list.length
 }
 
-/** 公式的型別：純量或 `record` 型別（直接寫的 enum 的值和 `record` 的欄位是帶 ID 的元素），或 `{ noun: <名詞 ID>, optional? }`。 */
+/** 公式的型別：純量、`record` 或清單型別（直接寫的 enum 的值和 `record`、清單的欄位是帶 ID 的元素），或 `{ noun: <名詞 ID>, optional? }`。 */
 function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: (id: string, at: string) => void, scope: CheckScope): void {
 	if (isRecord(value) && Object.hasOwn(value, 'noun')) {
 		if (Object.keys(value).some(key => key !== 'noun' && key !== 'optional')) issues.push({ code: EXPRESSION_INVALID, path, message: 'A type taken from a noun is { noun: <noun ID> }, with optional: true when the formula may have no value (11 §2, D498).' })
 		else if (Object.hasOwn(value, 'optional') && value.optional !== true) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'optional'), message: 'optional is true, or left out when the value is always given (11 §2, D498).' })
-		else if (!isUuidV7(value.noun)) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of a scalar or record noun (D324).' })
-		return
-	}
-	if (isRecord(value) && value.type === 'list') {
-		issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'type'), message: 'A formula has a scalar type (boolean, integer, decimal, money, enum, duration, instant, text or set) or a record type, not a list (11 §2, D498).' })
+		else if (!isUuidV7(value.noun)) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of a noun (D324).' })
 		return
 	}
 	// 公式的型別沒有自己的放寬：把放寬後的形狀寫成名詞，再用 `{ noun }` 引用（11 §2「`loosen`」）。

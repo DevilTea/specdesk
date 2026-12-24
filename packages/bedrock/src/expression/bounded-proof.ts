@@ -11,11 +11,11 @@ import type { DeepReadonly, SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDefinition, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType, ExpressionWithinItem } from './types'
+import type { ExpressionDefinition, ExpressionInputs, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { compileExpression, getCompiled, handleOf } from './definition'
 import { boundLiteral } from './derive'
 import { evaluateExpression } from './evaluation'
-import { itemLimit } from './lists'
+import { fieldScalar, itemLimit } from './lists'
 import { originalInputs } from './own-reads'
 import { askedOwn, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
@@ -205,6 +205,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 	for (const name of [...(goal.predicate === undefined ? [] : [goal.predicate]), ...goal.assume])
 		use('predicates', name)
 	goal.require.forEach(name => use('formulas', name))
+	// 依賴裡的名詞都是輸入；讀清單公式的 `list` 只寫名稱，下面的 `list` 已經算到。
 	const isList = (name: string): boolean => definition.nouns[name]!.type.type === 'list'
 	const readsList = (value: unknown): boolean => {
 		if (typeof value !== 'object' || value === null)
@@ -247,7 +248,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 	const walk = (value: unknown, path: SourcePath, around: readonly { readonly list: string, readonly as?: string, readonly within?: ExpressionWithinItem, readonly at?: string }[]): void => {
 		if (typeof value !== 'object' || value === null)
 			return
-		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, within?: ExpressionWithinItem, at?: string, where?: ExpressionPredicate, rounding?: unknown }
+		const node = value as { op?: unknown, args?: readonly ExpressionNode[], list?: unknown, as?: string, within?: ExpressionWithinItem, at?: string, where?: ExpressionPredicate, limit?: ExpressionNode, rounding?: unknown }
 		const here = [...compared(value, path)]
 		// `min`、`max` 換成另一個運算元的地方也是門檻，例如 `min(報名人數, 名額)`。
 		if (node.op === 'min' || node.op === 'max') {
@@ -261,6 +262,9 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 		if (node.op === 'collect') {
 			const matching = { op: 'count', list: node.list as string, ...(node.as === undefined ? {} : { as: node.as }), ...(node.within ? { within: node.within } : {}), ...(node.at === undefined ? {} : { at: node.at }), ...(node.where ? { where: node.where } : {}) } as const
 			here.push({ near: { op: 'eq', args: [matching, { literal: { type: 'integer', value: '2' } }] } })
+			// `limit` 要真的截掉過，才看得出截在哪裡。
+			if (node.limit)
+				here.push({ near: { op: 'gt', args: [matching, node.limit] } })
 		}
 		for (const threshold of here) {
 			if (!readsList(threshold.near))
@@ -271,8 +275,9 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 			found.set(JSON.stringify(asked), asked)
 		}
 		const inside = typeof node.list === 'string' ? [...around, { list: node.list, ...(node.as === undefined ? {} : { as: node.as }), ...(node.within ? { within: node.within } : {}), ...(node.at === undefined ? {} : { at: node.at }) }] : around
+		// `limit` 在清單外面求。
 		for (const [key, item] of Object.entries(value))
-			walk(item, [...path, Array.isArray(value) ? Number(key) : key], inside)
+			walk(item, [...path, Array.isArray(value) ? Number(key) : key], key === 'limit' && node.op === 'collect' ? around : inside)
 	}
 	const add = (threshold: Threshold): void => {
 		if (readsList(threshold.near))
@@ -283,6 +288,17 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 		walk(expression, ['formulas', name, 'expression'], [])
 		// 公式宣告的範圍：「在範圍裡」問的是它自己的，「求值不失敗」還有它用到的每一個。
 		if (goal.kind === 'defined' || (goal.kind === 'range' && name === goal.formula)) {
+			if (type.type === 'list') {
+				const { maxItems, fields } = type as DeepReadonly<ExpressionListType>
+				if (maxItems !== undefined)
+					add({ near: { op: 'eq', args: [{ op: 'count', list: name }, { literal: { type: 'integer', value: String(maxItems) } }] } })
+				for (const field of Object.keys(fields)) {
+					const read: ExpressionNode = { field }
+					boundsOf(fieldScalar(definition, fields[field]!))
+						.forEach(bound => add({ near: { op: 'exists', list: name, holds: { op: 'all', args: [{ op: 'isPresent', args: [read] }, { op: 'eq', args: [read, bound] }] } } }))
+				}
+				continue
+			}
 			boundsOf(type as DeepReadonly<ExpressionScalarType>)
 				.forEach(bound => add({ near: { op: 'eq', args: [{ formula: name }, bound] } }))
 		}

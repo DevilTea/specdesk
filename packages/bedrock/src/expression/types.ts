@@ -207,8 +207,9 @@ export interface ExpressionPool { readonly list: string, readonly mark: string, 
 /**
  * 逐筆求值的運算讀哪一份清單：list 名詞的名稱，或 `record` 名詞裡面的清單（D498 (3)），例如 `{ noun: "order", follow: ["lines"] }`；經過的 `record` 或清單自己沒有值時求不出值。
  * `{ field: "lines", of: "order" }` 是外面讀到的那一筆裡面的清單，`follow` 往它的 `record` 欄位裡面走，`of` 的規則和讀欄位相同。
+ * `{ formula: "topBids" }` 是清單公式的結果；那個公式求不出值時，讀它的也求不出值。
  */
-export type ExpressionListSource = string | { noun: string, follow: readonly string[] } | { field: string, of?: string, follow?: readonly string[] }
+export type ExpressionListSource = string | { noun: string, follow: readonly string[] } | { formula: string } | { field: string, of?: string, follow?: readonly string[] }
 
 /** 只在展開之後的定義裡：這個運算只讀外面那一筆（`of` 的規則和讀欄位相同）裡面的那一份。 */
 export interface ExpressionWithinItem { readonly of?: string }
@@ -222,10 +223,15 @@ export interface ExpressionPairing { readonly at?: string, readonly run?: Expres
 export interface ExpressionOrderKey { readonly by: ExpressionNode, readonly direction?: 'asc' | 'desc' }
 
 /**
- * 從清單挑出排在第一的那一筆，算出 `of`（沒寫是整筆的 `record`）；一筆都沒有時沒有值。
+ * 有 `first` 時從清單挑出排在第一的那一筆，算出 `of`（沒寫是整筆的 `record`）；一筆都沒有時沒有值。
  * - 只看 `where` 成立的；它們依 `orderBy` 一層一層比，每一層的 `by` 都要有值。`orderBy` 只有清單有宣告 `ordered` 時可以不寫，取的是位置最前面的。
  * - 清單有宣告 `ordered` 時，`orderBy` 每一層都平手的取原本順序最前面的那一筆（D511）。
  * - 沒有宣告的，好幾筆並列第一時，`of` 都算出同樣的結果（或都沒有值）才算得出來，否則是 `ORDER_TIED`。沒被選到的不求 `of`。
+ *
+ * 沒有 `first` 時結果是清單，只能是清單公式（{@link ExpressionFormula} 的 `type` 是 list）的整個運算式：
+ * - 留下 `where` 成立的，依 `orderBy` 排，取前 `limit` 筆，每一筆算出 `of`（要是 `record`，每一筆都要有值）；沒寫的部分是全部、不排、不截、整筆。
+ * - `limit` 是在清單外面求的 integer，有 `orderBy` 或清單有宣告 `ordered` 才能寫；算出負的是 `RESULT_OUT_OF_RANGE`。
+ * - 清單沒有宣告 `ordered` 時，`limit` 切在並列的中間、並列的那幾筆 `of` 不全相同是 `ORDER_TIED`（D512）；公式的型別有 `ordered` 時，留下來的並列而且 `of` 不同也是。
  */
 export interface ExpressionCollect extends ExpressionPairing {
 	readonly op: 'collect'
@@ -235,9 +241,14 @@ export interface ExpressionCollect extends ExpressionPairing {
 	readonly within?: ExpressionWithinItem
 	readonly where?: ExpressionPredicate
 	readonly orderBy?: readonly ExpressionOrderKey[]
-	readonly first: true
+	readonly first?: true
+	/** 只和沒有 `first` 的一起寫。 */
+	readonly limit?: ExpressionNode
 	readonly of?: ExpressionNode
-	/** @internal */
+	/**
+	 * 只在展開之後的定義裡：清單沒有宣告 `ordered` 也照原本的順序決定平手。
+	 * @internal
+	 */
 	readonly placed?: true
 }
 
@@ -317,8 +328,9 @@ export type ExpressionPredicate
 		| ({ op: 'forall' | 'exists', list: ExpressionListSource, as?: string, within?: ExpressionWithinItem, holds: ExpressionPredicate } & ExpressionPairing)
 		| { predicate: string, run?: ExpressionRun }
 
+/** 公式。`type` 是 list 時（清單公式），`expression` 整個是一個沒有 `first` 的 {@link ExpressionCollect}。 */
 export interface ExpressionFormula {
-	type: ExpressionScalarType | ExpressionRecordType
+	type: ExpressionValueType
 	expression: ExpressionNode
 	description?: string
 }
@@ -408,7 +420,7 @@ export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosti
 }
 
 /** 沒有值的來源（D498 (1)）：沒有給的名詞、list 的欄位，自己寫了 `{ absent: true }` 的公式，或 `collect` 在 `first` 這份清單裡一筆符合的都沒有；`follow` 是 `record` 裡面的哪一個欄位（D498 (3)）。清單在一筆裡面時，`list`、`first` 的 `noun` 是最外面的名詞、`follow` 一路走到那份清單。 */
-export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: string | { noun: string, follow: readonly string[] }, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] } | { first: string | { noun: string, follow: readonly string[] } }
+export type ExpressionAbsentSource = { noun: string, follow?: readonly string[] } | { list: string | { noun: string, follow: readonly string[] }, field: string, follow?: readonly string[] } | { formula: string, follow?: readonly string[] } | { first: string | { noun: string, follow: readonly string[] } | { formula: string } }
 
 /**
  * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601
@@ -436,7 +448,7 @@ export type ExpressionOutputValue
 		| { type: 'set', values: readonly string[] }
 		/** 一筆 `record`：沒有值的欄位不列。 */
 		| { type: 'record', fields: Readonly<Record<string, ExpressionOutputValue>> }
-		/** `record` 裡面的清單：每一筆照輸入的順序。 */
+		/** `record` 裡面的清單，每一筆照輸入的順序；或清單公式的結果，照排好的順序（沒有 `orderBy` 時照來源的順序）。 */
 		| { type: 'list', items: readonly { type: 'record', fields: Readonly<Record<string, ExpressionOutputValue>> }[] }
 		/** `optional` 的公式沒有值。 */
 		| { type: 'absent' }

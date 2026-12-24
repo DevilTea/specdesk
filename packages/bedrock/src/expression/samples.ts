@@ -15,7 +15,7 @@ import type { TimeKind } from './time'
 import type { ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionOptional, ExpressionScalarType, ExpressionWithin } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { longTexts, textUseOf } from './linear-text'
-import { fieldScalar, identityOf, itemLimit, listType, OWNER } from './lists'
+import { fieldScalar, identityOf, itemLimit, listFormulaOf, listType, OWNER } from './lists'
 import { limitedMatcher, patternTexts } from './pattern'
 import { rangesOf } from './ranges'
 import { onlyIfOf } from './records'
@@ -234,25 +234,30 @@ function givenSlot(type: ExpressionScalarType, ...[thresholds, texts, extra, use
 	return { kind: 'number', scale, ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }), pool: [...pool], ...(time ? { time } : {}) }
 }
 
-/** 每份清單被 `collect` 排序時讀的欄位，照出現的順序。 */
-function sortedFields(value: unknown, into: Map<string, Set<string>>): ReadonlyMap<string, ReadonlySet<string>> {
+/** 每份清單被 `collect` 排序時讀的欄位，照出現的順序；排的是清單公式時，是它的來源裡算出那個欄位的欄位。 */
+function sortedFields(definition: CompiledExpression['definition'], value: unknown, into: Map<string, Set<string>>): ReadonlyMap<string, ReadonlySet<string>> {
 	if (typeof value !== 'object' || value === null)
 		return into
 	const { op, list, orderBy } = value as { op?: unknown, list?: unknown, orderBy?: readonly { by: unknown }[] }
 	if (op === 'collect' && typeof list === 'string') {
-		const read = (item: unknown): void => {
+		const read = (item: unknown, from: string): void => {
 			if (typeof item !== 'object' || item === null)
 				return
 			const { field } = item as { field?: unknown }
-			if (typeof field === 'string')
-				into.set(list, (into.get(list) ?? new Set()).add(field))
+			const formula = listFormulaOf(definition, from)
+			if (typeof field === 'string') {
+				if (!formula)
+					into.set(from, (into.get(from) ?? new Set()).add(field))
+				else if (Object.hasOwn(formula.cells, field))
+					read(formula.cells[field], formula.source)
+			}
 			Object.values(item)
-				.forEach(read)
+				.forEach(each => read(each, from))
 		}
-		orderBy?.forEach(({ by }) => read(by))
+		orderBy?.forEach(({ by }) => read(by, list))
 	}
 	Object.values(value)
-		.forEach(item => sortedFields(item, into))
+		.forEach(item => sortedFields(definition, item, into))
 	return into
 }
 
@@ -263,7 +268,7 @@ export function spaceOf(compiled: CompiledExpression, nouns: readonly string[], 
 		numbersIn(compiled.definition, numbers)
 		// 重複的門檻不會多出候選值，只會讓每個位置多算；欄位很多的 `record` 差很多。
 		found = { numbers: [...new Map(numbers.map(item => [`${item.kind} ${item.value}`, item]))
-			.values()], texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')), sorted: sortedFields(compiled.definition, new Map()) }
+			.values()], texts: [...textsIn(compiled.definition, new Set())].sort(), use: textUseOf(compiled, rangesOf(compiled, 'raw')), sorted: sortedFields(compiled.definition, compiled.definition, new Map()) }
 		literals.set(compiled, found)
 	}
 	const { numbers: thresholds, texts, use, sorted } = found

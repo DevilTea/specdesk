@@ -2,14 +2,14 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { Reach } from './lists'
+import type { ListFormula, Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
 import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listType, OWNER, placedLast, readFrom } from './lists'
+import { cellType, entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listFormulaOf, listType, OWNER, placedLast, readFrom } from './lists'
 import { LIST } from './lowering'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
@@ -28,7 +28,7 @@ type Value
 		| { kind: 'absent', from?: ExpressionAbsentSource }
 type Given = Exclude<Value, { kind: 'absent' }>
 type Absent = Extract<Value, { kind: 'absent' }>
-/** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞的名稱。清單接成一份時 `own` 是它在自己的那一份裡是第幾筆。 */
+/** 逐筆求值時的一筆：欄位的值、它在 list 裡的索引和 list 名詞（或清單公式）的名稱。清單接成一份時 `own` 是它在自己的那一份裡是第幾筆。 */
 interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number, readonly list: string, readonly own?: number }
 /** 接成一份的清單照外面那一層的第幾筆分開；同一份值只分一次。 */
 const owned = new WeakMap<readonly Item[], ReadonlyMap<number, readonly Item[]>>()
@@ -40,7 +40,12 @@ function itemsWithin(items: readonly Item[], owner: number): readonly Item[] {
 }
 /** `operator` 讀的清單。 */
 function itemsOf(operator: { readonly list: ExpressionListSource, readonly within?: ExpressionWithinItem } & ExpressionPairing, state: Evaluator, outer: Reach<Item> | undefined): readonly Item[] {
-	const all = runOf(operator, state).inputs.get(listName(operator.list)) as readonly Item[]
+	const name = listName(operator.list)
+	const from = runOf(operator, state)
+	const formula = listFormulaOf(state.compiled.definition, name)
+	if (formula)
+		noteRead(state, 'formula', name)
+	const all = formula ? formulaItems(name, formula, from) : from.inputs.get(name) as readonly Item[]
 	const items = operator.within ? itemsWithin(all, readFrom(operator.within, outer).index) : all
 	return operator.at === undefined
 		? items
@@ -259,6 +264,8 @@ interface Evaluator {
 	readonly compiled: CompiledExpression
 	readonly inputs: Inputs
 	readonly formulas: Map<string, Value | Failure>
+	/** 清單公式算好的每一筆。 */
+	readonly lists: Map<string, readonly Item[] | Failure>
 	readonly predicates: Map<string, boolean | Failure>
 	/** 有要求時記下算到的每個比較。 */
 	readonly comparisons?: ExpressionComparisonRecord[]
@@ -497,34 +504,127 @@ function selected(node: ExpressionCollect, path: SourcePath, state: Evaluator, i
 	}
 }
 
-function firstItems(node: ExpressionCollect, path: SourcePath, state: Evaluator, item: Reach<Item> | undefined): readonly Reach<Item>[] {
+/** 留下來的一筆和它每一層排序的值。 */
+interface Ranked { readonly entry: Reach<Item>, readonly keys: readonly Given[] }
+/** `collect` 的 `where` 成立的每一筆，和依 `orderBy` 誰在前面（負的是前一個，0 是並列）。 */
+function ranked(node: ExpressionCollect, path: SourcePath, state: Evaluator, item: Reach<Item> | undefined): { readonly kept: readonly Ranked[], readonly order: (a: Ranked, b: Ranked) => number } {
 	const entries = readings(node, state, item)
 	const { where, orderBy = [] } = node
 	const matches = where ? eachItem(entries, entry => evaluatePredicate(where, [...path, 'where'], state, entry)) : undefined
 	const kept = matches ? entries.filter((_, index) => matches[index]) : entries
 	const keys = eachItem(kept, entry => orderBy.map(({ by }, index) => operand(by, [...path, 'orderBy', index, 'by'], state, entry)))
-	const before = (a: readonly Given[], b: readonly Given[]): number => {
-		for (const [index, { direction }] of orderBy.entries()) {
-			const [x, y] = [a[index]!, b[index]!]
-			if (!equal(x, y))
-				return comparison(direction === 'desc' ? 'gt' : 'lt', x, y) ? -1 : 1
-		}
-		return 0
+	return {
+		kept: kept.map((entry, index) => ({ entry, keys: keys[index]! })),
+		order: (a, b) => {
+			for (const [index, { direction }] of orderBy.entries()) {
+				const [x, y] = [a.keys[index]!, b.keys[index]!]
+				if (!equal(x, y))
+					return comparison(direction === 'desc' ? 'gt' : 'lt', x, y) ? -1 : 1
+			}
+			return 0
+		},
 	}
-	let first = 0
+}
+/** `collect` 平手時照不照原本的順序。 */
+function byPlace(node: ExpressionCollect, state: Evaluator): boolean {
+	return placedLast(listType(state.compiled.definition, listName(node.list))!, node)
+}
+
+function firstItems(node: ExpressionCollect, path: SourcePath, state: Evaluator, item: Reach<Item> | undefined): readonly Reach<Item>[] {
+	const { kept, order } = ranked(node, path, state, item)
+	let first = kept[0]
 	const tied: Reach<Item>[] = []
-	for (const [index, entry] of kept.entries()) {
+	for (const each of kept) {
 		tick(state, path)
-		const order = before(keys[index]!, keys[first]!)
-		if (order < 0)
+		const compared = order(each, first!)
+		if (compared < 0)
 			tied.length = 0
-		if (order <= 0) {
-			tied.push(entry)
-			first = index
+		if (compared <= 0) {
+			tied.push(each.entry)
+			first = each
 		}
 	}
 	// 一份清單的每一筆照原本的順序，位置最前面的就是第一個。
-	return placedLast(listType(state.compiled.definition, listName(node.list))!, node) ? tied.slice(0, 1) : tied
+	return byPlace(node, state) ? tied.slice(0, 1) : tied
+}
+
+/** 清單公式的每一筆；求過的不再求。 */
+function formulaItems(name: string, formula: ListFormula, state: Evaluator): readonly Item[] {
+	const known = state.lists.get(name)
+	if (known instanceof Failure)
+		throw known
+	if (known)
+		return known
+	try {
+		const items = state.reads ? owning(state, { kind: 'formula', name }, () => listed(name, formula, state)) : listed(name, formula, state)
+		state.lists.set(name, items)
+		return items
+	}
+	catch (error) {
+		if (error instanceof Failure)
+			state.lists.set(name, error)
+		throw error
+	}
+}
+/**
+ * 求清單公式：先求讀的清單和 `limit`，再排、再截，最後求留下來的每一筆的 `of`，檢查放不放得進宣告的型別。
+ *
+ * 清單的順序不算內容時，`limit` 切在並列的中間要看並列的全部（D512）：它們的 `of` 都相同，切哪幾筆才沒有差別。公式的型別有 `ordered` 時，留下來的並列也要相同。
+ */
+function listed(name: string, { type, node, needs, cells, at }: ListFormula, state: Evaluator): readonly Item[] {
+	const path: SourcePath = ['formulas', name]
+	tick(state, at)
+	needs.forEach((need, index) => operand(need as ExpressionNode, [...path, 'expression', 'needs', index], state))
+	const collect = node as ExpressionCollect
+	const { kept, order } = ranked(collect, at, state, undefined)
+	const limit = collect.limit && number(operand(collect.limit, [...at, 'limit'], state)).value
+	if (limit && limit.n < 0n)
+		throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', [...at, 'limit'], `limit is ${plain(limit)}; it is how many items to keep, so it cannot be negative`))
+	tick(state, at, kept.length * Math.ceil(Math.log2(kept.length + 1)))
+	// 排序是穩定的，平手的照原本的順序。
+	const sorted = collect.orderBy ? [...kept].sort(order) : kept
+	const size = limit && compare(limit, exact(String(sorted.length))) < 0 ? Number(plain(limit)) : sorted.length
+	const placed = byPlace(collect, state)
+	const last = sorted[size - 1]
+	const cut = !placed && last !== undefined && size < sorted.length && order(last, sorted[size]!) === 0
+	/** 切到的那一群並列的到第幾筆；沒有切到時就是留下來的。 */
+	const reach = cut
+		? size + sorted.slice(size)
+			.filter(each => order(last, each) === 0).length
+		: size
+	const rows = eachItem(sorted.slice(0, reach), ({ entry }) => Object.fromEntries(eachItem(Object.entries(cells), ([field, cell]) => [field, evaluateNode(cell as ExpressionNode, [...at, 'of', 'record', field], state, entry)] as const)))
+	const differ = (a: number, b: number): boolean => order(sorted[a]!, sorted[b]!) === 0 && !Object.keys(cells)
+		.every(field => sameValue(rows[a]![field]!, rows[b]![field]!))
+	const pairs = placed
+		? []
+		: rows.map((_, index) => index)
+				.slice(1)
+	if (cut && pairs.some(index => order(last, sorted[index]!) === 0 && differ(index - 1, index)))
+		throw new Failure(diagnostic('ORDER_TIED', at, `limit keeps only some of the items of ${listName(collect.list)} that tie, and they give different results; add to orderBy until none of them tie`))
+	if (type.ordered && pairs.some(index => index < size && differ(index - 1, index)))
+		throw new Failure(diagnostic('ORDER_TIED', at, `Items of ${listName(collect.list)} tie and give different results, so ${name} has no single order; add to orderBy until none of them tie`))
+	const items = eachItem([...rows.slice(0, size)
+		.entries()], ([index, row]): Item => ({ index, list: name, values: Object.fromEntries(eachItem(Object.entries(row), ([field, value]) => {
+		const declared = cellType(state.compiled.definition, type, field)
+		if (value.kind === 'absent' && !declared.optional)
+			throw absent(path, value, neededText(`${name}.${field}`))
+		if (value.kind !== 'absent' && !withinType(value, declared, path, state))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, outsideText(`${name}.${field}`, value, declared)))
+		if (value.kind !== 'absent' && !allowed(declared, other => row[other]!))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, misplacedText(`${name}.${field}`, declared)))
+		return [field, value.kind === 'absent' && !value.from ? { kind: 'absent', from: { formula: `${name}.${field}` } } : value] as const
+	})) }))
+	if (type.maxItems !== undefined && items.length > type.maxItems)
+		throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, `${name} has ${items.length} items; its type allows at most ${type.maxItems}`))
+	const { identity } = type
+	if (identity !== undefined) {
+		const keys = items.map(({ values }) => valueKey(values[identity] as Given))
+			.sort()
+		const twice = keys.find((key, index) => key === keys[index - 1])
+		if (twice !== undefined)
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', path, `The identity ${identity} ${twice} is in ${name} more than once; identities are unique in a list`))
+	}
+	return items
 }
 
 /** 好幾筆求不出值而且原因不同時，整個算哪一個：排在前面的先。 */
@@ -733,6 +833,13 @@ function predicateValue(name: string, state: Evaluator): boolean {
 	}
 }
 
+/** 清單公式的結果；沒有值的欄位不列。 */
+function listOutput(items: readonly Item[], type: ListFormula['type'], definition: CompiledExpression['definition']): ExpressionOutputValue {
+	return { type: 'list', items: items.map(({ values }) => ({ type: 'record', fields: Object.fromEntries(Object.entries(values)
+		.filter(([, value]) => value.kind !== 'absent')
+		.map(([field, value]) => [field, output(value, fieldScalar(definition, type.fields[field]!))])) })) }
+}
+
 function output(value: Value, type: ExpressionScalarType): ExpressionOutputValue {
 	if (value.kind === 'absent')
 		return { type: 'absent' }
@@ -813,7 +920,7 @@ export function evaluateCompiled(compiled: CompiledExpression, inputs: unknown, 
 	const comparisons: ExpressionComparisonRecord[] = []
 	const branches = new Map<string, ExpressionBranchRecord>()
 	const reads = new Map<string, ExpressionReadRecord>()
-	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches } : {}), ...(request.reads ? { reads } : {}) }
+	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches } : {}), ...(request.reads ? { reads } : {}) }
 	// 先照「被引用的先」的順序算好要用到的公式和 Predicate，之後的引用都是快取，遞迴不會沿著引用鏈變深。
 	const pending = new Set<string>()
 	for (const name of formulas) {
@@ -826,15 +933,20 @@ export function evaluateCompiled(compiled: CompiledExpression, inputs: unknown, 
 		compiled.dependencies.predicates[name]!.transitiveFormulas.forEach(dep => pending.add(`formula:${dep}`))
 		compiled.dependencies.predicates[name]!.transitivePredicates.forEach(dep => pending.add(`predicate:${dep}`))
 	}
+	const lists = new Map(Object.keys(compiled.definition.formulas ?? {})
+		.map(name => [name, listFormulaOf(compiled.definition, name)] as const))
 	for (const key of compiled.order) {
 		if (!pending.has(key))
 			continue
 		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
-		item(() => kind === 'formula' ? formulaValue(name, state) : predicateValue(name, state))
+		const list = kind === 'formula' ? lists.get(name) : undefined
+		item(() => list ? formulaItems(name, list, state) : kind === 'formula' ? formulaValue(name, state) : predicateValue(name, state))
 	}
 	const formulaResults: Record<string, ExpressionItemResult<ExpressionOutputValue>> = Object.create(null)
-	for (const name of formulas)
-		formulaResults[name] = item(() => output(formulaValue(name, state), compiled.definition.formulas![name]!.type as ExpressionScalarType))
+	for (const name of formulas) {
+		const list = lists.get(name)
+		formulaResults[name] = item(() => list ? listOutput(formulaItems(name, list, state), list.type, compiled.definition) : output(formulaValue(name, state), compiled.definition.formulas![name]!.type as ExpressionScalarType))
+	}
 	const predicateResults: Record<string, ExpressionItemResult<boolean>> = Object.create(null)
 	for (const name of predicates)
 		predicateResults[name] = item(() => predicateValue(name, state))
@@ -913,7 +1025,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const { assume, followUp, holds } = compiled.definition.properties![property]!
 	const path: SourcePath = ['properties', property]
-	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0 }
+	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 }
 	let second: Map<string, Value | readonly Item[]> | undefined
 	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value, compiled.definition.nouns[name]!.type as ExpressionValueType, compiled.definition)])) } : {}
 	try {
@@ -972,7 +1084,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		const broken = integrityProblems(compiled, next, [...path, 'followUp'], removedFrom(next, places))
 		if (broken.length)
 			return { success: true, outcome: 'discarded', diagnostic: broken[0]! }
-		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), predicates: new Map(), work: 0 } }
+		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }
 		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
 	}
 	catch (error) {

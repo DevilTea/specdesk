@@ -19,8 +19,8 @@ import type { NumericExpressionType } from './time'
 import type { ExpressionCollect, ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionListSource, ExpressionLiteral, ExpressionNode, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType, ExpressionWithinItem } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
-import { entering, followSteps, readFrom } from './lists'
-import { alwaysAbsent, listName, notLowered, onlyIfOf, renamed } from './records'
+import { entering, followSteps, listFormulaOf, listType, readFrom } from './lists'
+import { alwaysAbsent, listName, onlyIfOf, renamed } from './records'
 import { isNumericType } from './time'
 
 export interface DerivedProperty {
@@ -111,10 +111,12 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		return { second: mode.second, list: entering(row, operator, mode.list) }
 	}
 	/** 逐筆的運算改寫之後的代號、它讀的是外面哪一筆裡面的清單，和對齊哪一筆的位置；讀哪一組輸入已經寫進欄位裡，不留 `run`。 */
-	const named = ({ within, at, run }: { readonly within?: ExpressionWithinItem } & ExpressionPairing, { list }: Mode): { readonly as?: string, readonly within?: ExpressionWithinItem } & ExpressionPairing => {
+	const named = ({ within, at, run }: { readonly within?: ExpressionWithinItem } & ExpressionPairing, { second: again, list }: Mode): { readonly list?: string, readonly as?: string, readonly within?: ExpressionWithinItem } & ExpressionPairing => {
 		const { item, outer } = list!
 		const of = within && readFrom(within, outer).as
-		return { ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}), ...(at === undefined ? {} : { at: readFrom({ of: at }, outer).as! }), ...(run ? { run: undefined } : {}) }
+		// 清單公式和其他公式一樣，第二次求值時讀它的複本。
+		const copy = (again || run) && listFormulaOf(definition, item.name) ? { list: second('formulas', item.name) } : {}
+		return { ...copy, ...(item.as === undefined ? {} : { as: item.as }), ...(within ? { within: of === undefined ? {} : { of } } : {}), ...(at === undefined ? {} : { at: readFrom({ of: at }, outer).as! }), ...(run ? { run: undefined } : {}) }
 	}
 
 	/** 選到的 `record` 每個欄位各是一個 `collect`，用的是同一個 `where` 和 `orderBy`（lowering.ts）：改寫之後也共用一份和同一個代號，證明才看得出選的是同一筆。 */
@@ -148,7 +150,11 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			const changes = row.map?.set
 			if (value.follow && mode.second) {
 				const { steps } = followSteps(definition, row.name, value.field, value.follow) as { steps: readonly { list: string }[] }
-				if ((changes && Object.hasOwn(changes, value.field)) || steps.slice(1)
+				// 清單公式的 ref 取自來源的 ref 或識別欄位；來源的哪一個不追，有 `map` 改了 ref 或識別欄位就不證。
+				const copied = listFormulaOf(definition, row.name) !== undefined && Object.entries(followUp)
+					.some(([noun, entry]) => isMap(entry as ExpressionNode | ExpressionListMap) && dependencies.formulas[row.name]!.transitiveNouns.includes(noun) && Object.keys((entry as ExpressionListMap).set)
+						.some(field => listType(definition, noun)!.fields[field]!.type === 'ref' || listType(definition, noun)!.identity === field))
+				if (copied || (changes && Object.hasOwn(changes, value.field)) || steps.slice(1)
 					.some(step => changed.has(step.list))) {
 					unsupported.add(owner)
 				}
@@ -166,8 +172,11 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 		if ('position' in value)
 			// 有代號的一筆改寫之後一定也有；`map` 不改順序，兩組輸入的位置相同。
 			return { position: readFrom({ of: value.position }, mode.list).as! }
-		if ('record' in value)
-			return notLowered()
+		if ('record' in value) {
+			// 只有清單公式的 `of` 是 `record`。
+			return { record: Object.fromEntries(Object.entries(value.record)
+				.map(([field, cell]) => [field, node(cell, mode)])) }
+		}
 		switch (value.op) {
 			case 'checked':
 				return {
@@ -218,7 +227,7 @@ export function deriveProperty(compiled: CompiledExpression, name: string, asked
 			}
 			case 'collect': {
 				const { inner, choice: chosen } = choice(value, mode)
-				return { ...value, ...named(value, inner), ...chosen, of: node(value.of!, inner) }
+				return { ...value, ...named(value, inner), ...chosen, ...(value.limit ? { limit: node(value.limit, mode) } : {}), of: node(value.of!, inner) }
 			}
 		}
 	}

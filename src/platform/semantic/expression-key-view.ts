@@ -7,7 +7,7 @@ import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { asciiLower, enterItem, fieldValueType, isFieldForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { asciiLower, enterItem, fieldValueType, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -104,7 +104,7 @@ function fieldRead(value: Readonly<Record<string, unknown>>, items: ReachedItem 
 	const follow = Array.isArray(value.follow) ? value.follow as readonly unknown[] : undefined
 	if (typeof value.field === 'string') {
 		const list = itemRead(value, items)?.list
-		return { start: list === undefined ? { type: undefined } : itemStart(list, lookup.noun), steps: [value.field, ...(follow ?? [])] }
+		return { start: list === undefined ? { type: undefined } : itemStart(list, lookup), steps: [value.field, ...(follow ?? [])] }
 	}
 	if (!follow) return undefined
 	if (typeof value.noun === 'string') return { start: { type: lookup.noun(value.noun) }, steps: follow }
@@ -112,7 +112,7 @@ function fieldRead(value: Readonly<Record<string, unknown>>, items: ReachedItem 
 }
 
 /** 型別的查詢：名詞的型別、公式宣告的型別（`{ noun }` 已經換成名詞的型別）、集合的值域（`of` 指到的 enum 名詞的值，D466）。 */
-type TypeLookup = Readonly<{ noun(id: string): StoredNounType | undefined; formula(id: string): StoredValueType | undefined; output(id: string): StoredValueType | undefined; universe(id: string): readonly EnumValue[] | undefined }>
+type TypeLookup = Readonly<{ noun(id: string): StoredNounType | undefined; formula(id: string): StoredNounType | undefined; output(id: string): StoredValueType | undefined; universe(id: string): readonly EnumValue[] | undefined }>
 
 /** ref 指到的 list 名詞（D467），由名詞的型別查。 */
 function listsOf(lookup: TypeLookup): ListLookup {
@@ -188,7 +188,7 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		if (value.op === 'collect') {
 			const item = enterItem(value, items)
 			if (Object.hasOwn(value, 'of')) return staticType(value.of, item)
-			const fields = item.list === undefined ? undefined : valuePath(itemStart(item.list, lookup.noun), [''], lookup.noun)[0]?.fields
+			const fields = item.list === undefined ? undefined : valuePath(itemStart(item.list, lookup), [''], lookup.noun)[0]?.fields
 			return fields && { type: 'record', fields }
 		}
 		return undefined
@@ -222,9 +222,10 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 		}
 		if (readsList(value)) {
 			const inner = enterItem(value, items)
-			// `collect` 的結果就是 `of`（D498 (2)）；其他的 `of` 是拿來合起來的值。
+			// `collect` 的結果就是 `of`（D498 (2)）；清單公式的每一筆是 `of`，`wanted` 是它的型別的欄位組成的 `record`。其他的 `of` 是拿來合起來的值。
 			node(value.of, `${at}/of`, inner, value.op === 'collect' ? wanted : undefined)
 			predicate(value.where, `${at}/where`, inner)
+			node(value.limit, `${at}/limit`, items, undefined)
 			if (Array.isArray(value.orderBy)) value.orderBy.forEach((key: unknown, index) => node(isRecord(key) ? key.by : undefined, `${at}/orderBy/${index}/by`, inner, undefined))
 			return
 		}
@@ -261,7 +262,7 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 			node(args[1], `${at}/args/1`, items, staticType(args[0], items))
 		}
 	}
-	if (kind === 'formula') node(root, base, items, expectedOf(declared, lookup))
+	if (kind === 'formula') node(root, base, items, declared?.type === 'list' ? { type: 'record', fields: declared.fields } : expectedOf(declared, lookup))
 	else predicate(root, base, items)
 	return { literals: found, records }
 }
@@ -337,14 +338,14 @@ type ResolveName = (kinds: readonly string[], name: string, at: string, what: st
 function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveName, issues: Diagnostic[]) {
 	/** 訊息裡逐筆讀的清單的寫法。 */
 	const listText = (list: StoredListSource): string => listSourceText(world, list)
-	/** 運算的 `list`：名詞的名稱、`record` 名詞裡面的清單（`{ noun, follow }`，D508），或外面那一筆裡面的清單（`{ field, of }`，D487 (2)）；`source` 是解析得到的那一份。沒有 `source` 時已經報過錯，逐筆讀的欄位不再報。 */
+	/** 運算的 `list`：名詞的名稱、清單公式（`{ formula }`）、`record` 名詞裡面的清單（`{ noun, follow }`，D508），或外面那一筆裡面的清單（`{ field, of }`，D487 (2)）；`source` 是解析得到的那一份。沒有 `source` 時已經報過錯，逐筆讀的欄位不再報。 */
 	const listOf = (value: unknown, at: string, items: ReachedItem | undefined): Readonly<{ list: unknown; source?: StoredListSource }> => {
 		if (typeof value === 'string') {
 			const target = resolve(['noun'], value, at, 'The list')
 			return target === undefined ? { list: value } : { list: target, source: target }
 		}
-		if (!isInnerListForm(value) && !isItemListForm(value)) {
-			issues.push({ code: 'semantic.expression_invalid', path: at, message: 'list is the name of a list noun, { noun, follow } for a list inside a record noun, or { field, of?, follow? } for a list inside an item that is read here (11 §2, D487, D508).' })
+		if (!isFormulaListForm(value) && !isInnerListForm(value) && !isItemListForm(value)) {
+			issues.push({ code: 'semantic.expression_invalid', path: at, message: 'list is the name of a list noun, { formula } for the list a formula gives, { noun, follow } for a list inside a record noun, or { field, of?, follow? } for a list inside an item that is read here (11 §2, D487, D508).' })
 			return { list: value }
 		}
 		const reported = issues.length
@@ -422,6 +423,8 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 			if (list !== undefined) copy.list = list
 			if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, inner)
 			if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, inner)
+			// 取前幾筆的 `limit` 在清單外面求。
+			if (Object.hasOwn(value, 'limit')) copy.limit = node(value.limit, `${at}/limit`, items)
 			if (Array.isArray(value.orderBy)) copy.orderBy = value.orderBy.map((key: unknown, index) => isRecord(key) && Object.hasOwn(key, 'by') ? { ...key, by: node(key.by, `${at}/orderBy/${index}/by`, inner) } : key)
 			return copy
 		}
@@ -614,7 +617,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 	const pendingRules = new Set(pending.map(item => item.rule))
 	const all = [...assigned.values()].flat()
 	// 這一批的公式宣告的型別（整批套用之後的版本）：`{ noun }` 換成名詞的型別，直接寫的型別換成存放的形式（ID 在第二輪配發，先記下 key 檢視）。
-	const declaredTypes = new Map<string, StoredValueType | undefined>()
+	const declaredTypes = new Map<string, StoredNounType | undefined>()
 	const nounByName = (name: string): string | undefined => isUuidV7(name) ? name : world.nameTable().get(nameMatch(name)).find(entry => !entry.deleted && entry.kind === 'noun')?.id
 	const convertedTypes = new Map<string, Readonly<{ type: unknown; issues: readonly Diagnostic[] }>>()
 	for (const item of pending) {
@@ -625,7 +628,8 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			if (nounFormulaType(type)) {
 				const target = typeof type.noun === 'string' ? nounByName(type.noun) : undefined
 				const noun = target === undefined ? undefined : world.noun(target)
-				declaredTypes.set(entry.id, noun?.type && noun.type.type !== 'list' ? { ...noun.type, ...(type.optional ? { optional: true } : {}) } : undefined)
+				// 清單公式不能寫 `optional`：照樣用清單的欄位解析，讓 `optional` 自己的訊息出得來。
+				declaredTypes.set(entry.id, noun?.type && noun.type.type !== 'list' && type.optional ? { ...noun.type, optional: true } : noun?.type)
 				continue
 			}
 			// 直接寫的型別（直接寫的 enum 的值照名詞 enum 的 key 檢視，D358）：先全部換好，同一批裡任何定義引用它時看到的都是同一個型別。
@@ -635,9 +639,12 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			// `onlyIf` 看的欄位沿用 enum 名詞時，名詞換成 ID 之後才知道它的值（D509）。
 			const converted = { type: resolveOnlyIfValues(named.type, noun => world.noun(noun)?.type), issues: [...written.issues, ...named.issues] }
 			convertedTypes.set(entry.id, converted)
-			// `record` 的欄位可以沿用名詞的型別（`{ noun }`，D498 (3)）：換成實際的型別；寫錯的由內容檢查報，這裡當成看不出型別。
-			const usable = isRecord(converted.type) && (converted.type.type !== 'record' || validateNounType(converted.type, '/type', 'storage').length === 0)
-			declaredTypes.set(entry.id, usable ? (converted.type as Readonly<Record<string, unknown>>).type === 'record' ? world.resolveType(converted.type) as StoredValueType | undefined : converted.type as unknown as StoredValueType : undefined)
+			// `record` 和清單的欄位可以沿用名詞的型別（`{ noun }`，D498 (3)）：換成實際的型別；寫錯的由內容檢查報，這裡當成看不出型別。
+			const inside = isRecord(converted.type) && (converted.type.type === 'record' || converted.type.type === 'list')
+			const { optional, ...bare } = isRecord(converted.type) ? converted.type : {}
+			const declared = isRecord(converted.type) && converted.type.type === 'list' && optional === true ? bare : converted.type
+			const usable = isRecord(declared) && (!inside || validateNounType(declared, '/type', 'storage').length === 0)
+			declaredTypes.set(entry.id, usable ? inside ? world.resolveType(declared) : converted.type as unknown as StoredNounType : undefined)
 		}
 	}
 	// 這一批的公式直接寫的 enum 值和 `record` 的欄位（換好之後的 ID）也是 Workspace 裡的元素：明寫的公式、Predicate `id` 不能佔用它們，和單獨寫時由
@@ -869,6 +876,7 @@ function readers(expression: unknown, world: ExpressionWorld) {
 		const inner = readsList(value) ? enterItem(value, items) : items
 		for (const [key, item] of Object.entries(value)) {
 			if (key === 'list' && readsList(value)) copy.list = typeof item === 'string' ? name(item, ['noun']) : node(item, items)
+			else if (key === 'limit') copy.limit = node(item, items)
 			else copy[key] = node(item, inner)
 		}
 		return copy

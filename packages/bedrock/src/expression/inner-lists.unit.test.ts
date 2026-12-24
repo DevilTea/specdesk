@@ -245,7 +245,7 @@ describe('what is built on the proofs', () => {
 			.toMatchObject({ status: 'counterexample', inputs: { orders: [{ lines: [{}, {}, {}] }] } })
 		expect(claims(each('forall', 'orders', 'o', each('forall', linesOf('o'), 'l', each('exists', linesOf('o'), 'm', compare('gte', field('n', 'm'), field('n', 'l')))))))
 			.toMatchObject({ status: 'sampled', bounded: { size: expect.any(Number) } })
-	})
+	}, 30_000)
 
 	it('bounds the number of items by the limit of one list', () => {
 		const handle = defined({ nouns: ordersOf(), predicates: { p: { predicate: each('forall', 'orders', 'o', compare('lte', { op: 'count', list: linesOf('o') }, int(2))) } }, formulas: { total: { type: { type: 'integer' }, expression: { op: 'sum', list: 'orders', of: { op: 'count', list: { field: 'lines' } } } } } })

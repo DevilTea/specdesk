@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { brokenOnlyIf, identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, nounTypeElements, refReferences, requiredType, resolveNounTypes, setReferences, typeFieldsDeep, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
+import { brokenOnlyIf, identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, nounTypeElements, refReferences, requiredType, resolveNounTypes, setReferences, typeFieldsDeep, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType, type ValueTypes } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { operationOutcomes, type StoredOutcome } from './operation'
@@ -404,15 +404,27 @@ export function isElementId(value: unknown): value is string {
 	return isUuidV7(value)
 }
 
-/** 公式宣告的型別（`{ noun }` 換成那個名詞的純量或 `record` 型別，直接寫的 `record` 的欄位沿用的名詞也換成實際的型別，`{ noun, optional: true }` 再加上可以不給，D498 (1)）；解析不到時是 undefined。 */
-export function formulaValueType(world: ExpressionWorld, formula: StoredFormula): StoredValueType | undefined {
+/** 公式宣告的型別（`{ noun }` 換成那個名詞的型別，直接寫的 `record` 的欄位沿用的名詞也換成實際的型別，`{ noun, optional: true }` 再加上可以不給，D498 (1)）；解析不到時是 undefined。 */
+export function formulaValueType(world: ExpressionWorld, formula: StoredFormula): StoredNounType | undefined {
 	const type = formula.type
 	if (isRecord(type) && Object.hasOwn(type, 'noun')) {
 		const noun = world.noun((type as Readonly<{ noun: string }>).noun)
-		if (!noun?.type || noun.type.type === 'list') return undefined
-		return (type as Readonly<{ optional?: true }>).optional ? { ...noun.type, optional: true } : noun.type
+		if (!(type as Readonly<{ optional?: true }>).optional) return noun?.type
+		// 清單公式一定有值，不能另外加可以沒有值。
+		return noun?.type && noun.type.type !== 'list' ? { ...noun.type, optional: true } : undefined
 	}
-	return nounFieldReferences(type).length === 0 && !brokenOnlyIf(type as StoredValueType) ? type as StoredValueType : world.resolveType(type) as StoredValueType | undefined
+	return nounFieldReferences(type).length === 0 && !brokenOnlyIf(type as StoredNounType) ? type as StoredNounType : world.resolveType(type)
+}
+
+/** 名詞和公式的型別（{@link ValueTypes}）。 */
+export function worldTypes(world: ExpressionWorld): ValueTypes {
+	return {
+		noun: id => world.noun(id)?.type,
+		formula: (id) => {
+			const formula = world.definition(id)?.element.formula
+			return formula && formulaValueType(world, formula)
+		},
+	}
 }
 
 /** 一個決策表的輸出：持有它的表、輸出本身（存放的內容）和看得到的型別。 */

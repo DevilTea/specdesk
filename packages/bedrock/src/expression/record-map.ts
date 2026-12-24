@@ -7,7 +7,7 @@ import type { ExpressionAbsentSource, ExpressionDiagnostic, ExpressionInputRecor
 import { canonicalDecimal } from '../core/lattice'
 import { diagnostic, handleOf } from './definition'
 import { shownOutput } from './evaluation'
-import { fieldScalar, groupedByOwner, integrityMessage, OWNER } from './lists'
+import { fieldScalar, groupedByOwner, integrityMessage, listType, OWNER } from './lists'
 import { BODY, flatten, LIST, MARK, nameOf } from './lowering'
 import { defaultInput } from './proof'
 import { isListType, isRecordType, listsIn, mayLack, onlyIfOf, walkRecord } from './records'
@@ -266,9 +266,12 @@ function authored(lowered: Lowered, message: string): string {
 	const { nouns, formulas } = lowered.definition
 	return message.replace(/([\w.-]+)#(?:record|body|list)/g, (whole, name: string) => Object.hasOwn(nouns, whole) || Object.hasOwn(formulas ?? {}, whole) || isField(lowered, whole) ? name : whole)
 }
+/** list 名詞的欄位，或寫成 `公式.欄位` 的清單公式的欄位。 */
 function isField(lowered: Lowered, name: string): boolean {
+	const [formula, ...rest] = name.split('.')
+	const type = listType(lowered.definition, formula!)
 	return Object.values(lowered.definition.nouns)
-		.some(({ type }) => type.type === 'list' && Object.hasOwn(type.fields, name))
+		.some(({ type }) => type.type === 'list' && Object.hasOwn(type.fields, name)) || (type !== undefined && Object.hasOwn(type.fields, rest.join('.')))
 }
 
 /**
@@ -394,14 +397,14 @@ export function originOf(lowered: Lowered, path: SourcePath): { readonly path: S
 	return found
 }
 
-function sourceOf(source: ExpressionAbsentSource): ExpressionAbsentSource {
+function sourceOf(lowered: Lowered, source: ExpressionAbsentSource): ExpressionAbsentSource {
 	const follow = (keys: readonly string[]): { follow?: readonly string[] } => keys.length > 0 ? { follow: keys } : {}
 	const listOf = (name: string): string | { noun: string, follow: readonly string[] } => {
 		const [noun, ...inside] = splitName(name)
 		return inside.length > 0 ? { noun, follow: inside } : noun
 	}
 	if ('first' in source)
-		return { first: listOf(source.first as string) }
+		return { first: Object.hasOwn(lowered.definition.formulas ?? {}, source.first as string) ? { formula: source.first as string } : listOf(source.first as string) }
 	if ('list' in source) {
 		const [field, ...keys] = splitName(source.field)
 		return { list: listOf(source.list as string), field, ...follow(keys) }
@@ -416,10 +419,11 @@ function sourceOf(source: ExpressionAbsentSource): ExpressionAbsentSource {
 
 /** 核心回報的診斷換成作者寫的位置、來源和名稱。 */
 export function liftDiagnostic(lowered: Lowered, issue: ExpressionDiagnostic): ExpressionDiagnostic {
-	return { ...issue, path: originOf(lowered, issue.path).path, message: authored(lowered, issue.message), ...(issue.absent ? { absent: sourceOf(issue.absent) } : {}) }
+	return { ...issue, path: originOf(lowered, issue.path).path, message: authored(lowered, issue.message), ...(issue.absent ? { absent: sourceOf(lowered, issue.absent) } : {}) }
 }
 
 type ListOutput = Extract<ExpressionOutputValue, { type: 'list' }>
+type RecordOutput = Extract<ExpressionOutputValue, { type: 'record' }>
 /** 一組作者寫的輸入（已經檢查過）裡的一份清單，寫成結果的格式；`name` 是代號的值（`orders`、`order.lines`）。 */
 export function listOutputs({ definition }: CompiledExpression, raw: unknown): (name: string) => ListOutput {
 	const known = new Map<string, ListOutput>()
@@ -447,26 +451,31 @@ export function liftResult(lowered: Lowered, type: FieldType, formula: string, r
 	const whole = read(wholeOf(lowered, formula))
 	if (whole.status === 'failed')
 		return { status: 'failed', diagnostic: liftDiagnostic(lowered, whole.diagnostic) }
-	if (!isRecordType(type) || whole.value.type === 'absent')
-		return whole
-	// 整筆求得出值時每個欄位都求得出來。
-	const value = (name: string): ExpressionOutputValue => (read(name) as { value: ExpressionOutputValue }).value
-	const record = (inner: RecordType, keys: readonly string[]): ExpressionOutputValue => {
+	/** `value` 讀展開之後的一個欄位，沒有值的是 `absent`。 */
+	const record = (inner: Pick<RecordType, 'fields'>, value: (name: string) => ExpressionOutputValue, name: (keys: readonly string[]) => string, keys: readonly string[] = []): RecordOutput => {
 		const fields: Record<string, ExpressionOutputValue> = {}
 		for (const [key, field] of Object.entries(inner.fields)) {
 			const at = [...keys, key]
 			if (isRecordType(field)) {
-				if (!mayLack(field) || value(`${nameOf(formula, at)}${MARK}`).type !== 'absent')
-					fields[key] = record(field, at)
+				if (!mayLack(field) || value(`${name(at)}${MARK}`).type !== 'absent')
+					fields[key] = record(field, value, name, at)
 				continue
 			}
-			const item = value(`${nameOf(formula, at)}${isListType(field) ? LIST : ''}`)
+			const item = value(`${name(at)}${isListType(field) ? LIST : ''}`)
 			if (item.type !== 'absent')
 				fields[key] = isListType(field) ? lists((item as Extract<ExpressionOutputValue, { type: 'enum' }>).value) : item
 		}
 		return { type: 'record', fields }
 	}
-	return { status: 'value', value: record(type, []) }
+	if (isListType(type)) {
+		// 清單公式的每一筆，欄位的名稱從這一筆開始。
+		const items = (whole.value as ListOutput).items.map(row => record(type, name => Object.hasOwn(row.fields, name) ? row.fields[name]! : { type: 'absent' }, keys => keys.join('.')))
+		return { status: 'value', value: { type: 'list', items } }
+	}
+	if (!isRecordType(type) || whole.value.type === 'absent')
+		return whole
+	// 整筆求得出值時每個欄位都求得出來。
+	return { status: 'value', value: record(type, name => (read(name) as { value: ExpressionOutputValue }).value, keys => nameOf(formula, keys)) }
 }
 
 /** 求一個公式的值要問展開之後的哪些公式。 */

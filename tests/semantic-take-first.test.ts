@@ -134,7 +134,7 @@ describe('taking the first item (1, 2; D498 (2))', () => {
 	it('refuses the forms that are not supported and reports a list without an order', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		for (const [expression, message] of [
-			[{ ...first(WRITTEN), first: undefined, limit: { literal: { type: 'integer', value: '2' } } }, 'not supported yet'],
+			[{ ...first(WRITTEN), limit: { literal: { type: 'integer', value: '2' } } }, 'collect takes either first or limit, not both'],
 			[first([]), 'orderBy'],
 			[first([{ by: of('other', 'priority') }]), 'other'],
 			[first([{ by: of('h', 'rank') }]), 'rank'],
@@ -162,7 +162,7 @@ describe('items that come first together (3)', () => {
 		const space = await workspace(formula(first(WRITTEN)), rule('tmp:reads', { expression: { predicates: { isAnn: { predicate: op('eq', op('coalesce', { formula: 'chosen' }, { literal: { type: 'text', value: '' } }), { literal: { type: 'text', value: 'Ann' } }) } } } }))
 		const tied = await found(space)
 		expect(tied.map(item => [item.kind, item.code])).toEqual([['unfinished', 'formula.order_tied']])
-		expect(tied[0]!.message).toContain('more than one item that comes first')
+		expect(tied[0]!.message).toContain('items that tie where their order changes the result')
 		expect(leaders(tied[0]!.sampling!.suggestion!.values).length).toBeGreaterThan(1)
 		expect(await codes(space, 'tmp:reads')).toEqual([])
 		expect(await codes(await workspace(formula(first([...WRITTEN, BY_NAME]))))).toEqual([])

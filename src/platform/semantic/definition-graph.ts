@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { DEFINED_BY_FIELD, definedByOf, sameDefinedType, type DefinedByKind, type DefinedByRef } from './defined-by'
 import { walkNode, walkPredicate, type ExpressionReference } from './expression-format'
 import { formulaValueType, worldOutputs, type ExpressionWorld } from './expression-world'
-import type { StoredValueType } from './noun-type'
+import type { StoredNounType, StoredValueType } from './noun-type'
 
 /**
  * `definedBy` 的解析和定義之間的依賴圖（D468、D485；格式和型別相同的判斷在 `defined-by.ts`，那裡的檔頭說明規則）。
@@ -13,14 +13,14 @@ import type { StoredValueType } from './noun-type'
 
 /**
  * 一個 `definedBy` 指到的東西。`ok` 時是定義的型別、所在的 Rule（輸出是持有它的表所在的 Rule）和是否實際上已刪除；`missing` 是不存在；`kind` 是種類不對
- * （`actual` 是實際的種類）；`untyped` 是公式的型別解析不到（它的型別名詞不存在、沒有型別或是 list，公式那一邊另外報）；`type` 是型別不同（D485）。
+ * （`actual` 是實際的種類）；`untyped` 是公式的型別解析不到（它的型別名詞不存在或沒有型別，公式那一邊另外報）；`type` 是型別不同（D485）。
  */
 export type DefinedByResolution =
 	| Readonly<{ status: 'ok'; kind: DefinedByKind; target: string; type: StoredValueType; rule: string; table?: string; deleted: boolean }>
 	| Readonly<{ status: 'missing'; kind: DefinedByKind; target: string }>
 	| Readonly<{ status: 'kind'; kind: DefinedByKind; target: string; actual: string }>
 	| Readonly<{ status: 'untyped'; kind: DefinedByKind; target: string }>
-	| Readonly<{ status: 'type'; kind: DefinedByKind; target: string; type: StoredValueType; rule: string; table?: string; deleted: boolean }>
+	| Readonly<{ status: 'type'; kind: DefinedByKind; target: string; type: StoredNounType; rule: string; table?: string; deleted: boolean }>
 
 /** 不在 world 裡的 ID 的種類（衍生索引的資源，例如 Feature、Rule）；沒給或找不到時當成不存在。 */
 export type KindLookup = (id: string) => string | undefined
@@ -31,10 +31,11 @@ export function resolveDefinedBy(world: ExpressionWorld, nounId: string, kindOf:
 	const ref = definedByOf(noun?.data)
 	if (!noun || !ref) return undefined
 	const { kind, target } = ref
-	const found = (type: StoredValueType | undefined, rule: string, deleted: boolean, table?: string): DefinedByResolution => {
+	const found = (type: StoredNounType | undefined, rule: string, deleted: boolean, table?: string): DefinedByResolution => {
 		if (!type) return { status: 'untyped', kind, target }
-		const base = { kind, target, type, rule, deleted, ...(table === undefined ? {} : { table }) }
-		return sameDefinedType(noun.type, type) ? { status: 'ok', ...base } : { status: 'type', ...base }
+		const base = { kind, target, rule, deleted, ...(table === undefined ? {} : { table }) }
+		// 清單還不能由清單公式算出（11 §2「清單公式」），照型別不同報。
+		return type.type !== 'list' && sameDefinedType(noun.type, type) ? { status: 'ok', type, ...base } : { status: 'type', type, ...base }
 	}
 	if (kind === 'output') {
 		const output = worldOutputs(world).get(target)

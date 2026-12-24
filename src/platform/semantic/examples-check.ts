@@ -259,9 +259,9 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 				checkInputValue(value, entry!.info, `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, context, add, true)
 				continue
 			}
-			if (!type || type.type === 'list') continue
-			// `record`（D498 (3)）逐欄位檢查，和輸入的 list 一筆相同，不檢查範圍。
-			if (type.type === 'record') {
+			if (!type) continue
+			// `record`（D498 (3)）和清單公式的結果逐欄位檢查，和輸入的 list 一筆相同，不檢查範圍。
+			if (type.type === 'record' || type.type === 'list') {
 				checkInputValue(value, entry!.info, `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, context, add, true)
 				continue
 			}
@@ -463,7 +463,7 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 	}
 	if (type.type === 'list') {
 		if (!Array.isArray(value)) {
-			add('error', 'example.value_invalid', path, `The noun is a list: write a list of items keyed by field; ${describe} (11 §2, D110).`)
+			add('error', 'example.value_invalid', path, `The ${ofNoun ? 'noun' : 'value'} is a list: write a list of items keyed by field; ${describe} (11 §2, D110).`)
 			return
 		}
 			if (!expected && type.maxItems !== undefined && value.length > type.maxItems) add('error', 'example.input_out_of_range', path, `The list has ${value.length} items, more than the noun's maxItems ${type.maxItems}; ${describe} (D314, D318).`)
@@ -2489,8 +2489,8 @@ function sameStored(left: unknown, right: unknown): boolean {
  * 傳輸值的陣列，不看順序（D465、D466）。只有沒宣告 `ordered` 的清單順序不同時是 `unordered`（{@link typedValueRelation}）。
  */
 function computedRelation(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>, type: StoredNounType | undefined): ReturnType<typeof typedValueRelation> {
-	// `record`（D498 (3)）：存放的寫法（欄位 ID、enum 值 ID）換成和算出的值一樣的寫法再逐欄位比。
-	if (value.type === 'record') return type !== undefined && expected !== null ? schemaValueRelation(world, type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value) : 'different'
+	// `record`（D498 (3)）和清單公式的結果：存放的寫法（欄位 ID、enum 值 ID）換成和算出的值一樣的寫法再逐欄位比。
+	if (value.type === 'record' || value.type === 'list') return type !== undefined && expected !== null ? schemaValueRelation(world, type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value) : 'different'
 	return sameComputed(world, expected, value) ? 'same' : 'different'
 }
 

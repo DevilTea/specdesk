@@ -28,15 +28,15 @@ export function proveClaim(handle: ValidatedExpressionDefinition, claim: Express
 }
 
 /**
- * 一份定義（編譯後的，或存放的型別和運算式）裡會不會有沒有值的東西（D498 (1)）：有 `optional`、`onlyIf`（D509）的型別，寫了 `{ absent: true }`，或取第一筆（一筆符合的都沒有時沒有值）。都沒有時不必問「會不會讀到沒有的值」：答案一定是不會，既有的規格
+ * 一份定義（編譯後的，或存放的型別和運算式）裡會不會有沒有值的東西（D498 (1)）：有 `optional`、`onlyIf`（D509）的型別，寫了 `{ absent: true }`，取第一筆（一筆符合的都沒有時沒有值），或清單公式的每一筆是整筆照抄（欄位可以不給時讀得到）。都沒有時不必問「會不會讀到沒有的值」：答案一定是不會，既有的規格
  * 也不多花預算。
  */
 export function mayLackValue(definition: unknown): boolean {
-	const found = (value: unknown): boolean => Array.isArray(value) ? value.some(found) : isRecord(value) && (value.optional === true || value.onlyIf !== undefined || value.absent === true || value.op === 'collect' || Object.values(value).some(found))
+	const found = (value: unknown): boolean => Array.isArray(value) ? value.some(found) : isRecord(value) && (value.optional === true || value.onlyIf !== undefined || value.absent === true || (value.op === 'collect' && (value.first === true || value.of === undefined)) || Object.values(value).some(found))
 	return found(definition)
 }
 
-/** 一份定義裡有沒有取第一筆（`collect`）：沒有時不會並列（D498 (2)），不必問。 */
+/** 一份定義裡有沒有取第一筆或清單公式（`collect`）：沒有時不會並列（D498 (2)），不必問。 */
 export function mayTie(definition: unknown): boolean {
 	return Array.isArray(definition) ? definition.some(mayTie) : isRecord(definition) && (definition.op === 'collect' || Object.values(definition).some(mayTie))
 }

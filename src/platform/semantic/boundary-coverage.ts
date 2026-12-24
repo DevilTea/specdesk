@@ -149,7 +149,8 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 			}
 			else if (typeof source.formula === 'string') {
 				const formula = world.definition(source.formula)?.element.formula
-				type = formula ? formulaValueType(world, formula) : undefined
+				const given = formula && formulaValueType(world, formula)
+				type = given && given.type !== 'list' ? given : undefined
 			}
 			if (type && (type.type === 'integer' || type.type === 'decimal' || type.type === 'money')) types.set(String(column.id), type)
 		}

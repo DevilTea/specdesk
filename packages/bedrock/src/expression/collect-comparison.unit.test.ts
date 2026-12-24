@@ -1,6 +1,6 @@
 // `collect`（補格式組 2c-1）和一個獨立的求值器對照：它直接在作者寫的定義和 JSON 的陣列上算，不經過型別檢查、展開和編碼。運算式由種子決定，同樣的種子一定得到同樣的定義和輸入。
 import type { ExpressionDefinition, ExpressionInputs, ExpressionOutputValue } from './types'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { allOf, conjunction, negate, satisfiableWith } from '../core/linear-integer'
 import { proveWithinSize } from './bounded-proof'
 import { getCompiled } from './definition'
@@ -20,6 +20,9 @@ class Failed extends Error {
 }
 /** 讀得到的一筆：它的代號、第幾個，和外面的那一筆。 */
 interface Scope { readonly row: Row, readonly at: number, readonly list: string, readonly as?: string, readonly outer?: Scope }
+
+// 隨機比對算得多，CI 的機器上會超過預設的 5 秒；這裡量的是對不對，不是快不快。
+vi.setConfig({ testTimeout: 30_000 })
 
 type Written = any
 

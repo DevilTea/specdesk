@@ -55,6 +55,30 @@ describe('the condition for having an answer (1)', () => {
 		noun('computed', small({ max: '1' }), { definedBy: { formula: 'limited' } }),
 		FEATURE,
 	]
+	const [r, by] = [(key: string) => ({ field: key, of: 'r' }), (key: string, direction?: string) => ({ by: { field: key, of: 'r' }, ...(direction ? { direction } : {}) })]
+	const sameId = { record: { x: int(1), y: r('m') } }
+	const LISTS: Readonly<Record<string, Readonly<{ type?: object; id?: object; [part: string]: unknown }>>> = {
+		listAll: {},
+		listOne: { orderBy: [by('m')], limit: int(1) },
+		listSettled: { orderBy: [by('m'), by('id')], limit: int(1) },
+		listByB: { orderBy: [by('m', 'desc')], limit: n('b') },
+		listByA: { orderBy: [by('id')], limit: n('a') },
+		listNegative: { orderBy: [by('id')], limit: op('sub', n('b'), int(1)) },
+		listOrdered: { type: { ordered: true }, orderBy: [by('m')] },
+		listOrderedSettled: { type: { ordered: true }, orderBy: [by('m'), by('id', 'desc')], limit: n('b') },
+		listSame: { orderBy: [by('m')], limit: int(1), of: { record: { x: r('m') } } },
+		listFull: { type: { maxItems: 1 } },
+		listFullLimited: { type: { maxItems: 1 }, orderBy: [by('id')], limit: n('b') },
+		listTwice: { of: sameId },
+		listTwiceLimited: { orderBy: [by('id')], limit: n('b'), of: sameId },
+		listNarrow: { id: small({ max: '1' }), orderBy: [by('id', 'desc')], limit: int(1) },
+		listWhere: { where: op('gte', r('k'), int(1)) },
+		listByMissing: { orderBy: [by('k'), by('id')], limit: int(1) },
+		listDivides: { orderBy: [by('m', 'desc'), by('id')], limit: int(1), of: { record: { x: r('id'), y: quotient(int(2), r('m')) } } },
+		listNeeds: { where: op('gte', r('m'), int(1)), of: { record: { x: r('k') } } },
+		listQueue: { list: 'queue', type: { ordered: true }, orderBy: [by('m')], limit: n('b') },
+		listQueueFirst: { list: 'queue', limit: int(1) },
+	}
 	const FORMULAS = {
 		half: { type: { type: 'integer' }, expression: quotient(int(6), n('b')) },
 		maybe: { type: { type: 'integer', optional: true }, expression: when(op('gt', n('b'), int(1)), n('a'), ABSENT) },
@@ -62,6 +86,10 @@ describe('the condition for having an answer (1)', () => {
 		limited: { type: { type: 'integer', min: '0', max: '1' }, expression: n('b') },
 		short: { type: { type: 'text', maxLength: 1, pattern: 'a*', optional: true }, expression: n('word') },
 		total: { type: { type: 'integer' }, expression: { op: 'sum', list: 'rows', of: field('k') } },
+		// 清單公式（11 §2「清單公式」；D511、D512）。
+		...Object.fromEntries(Object.entries(LISTS).map(([key, { type = {}, id = small(), ...rest }]) => [key, { type: { type: 'list', ...(key === 'listSame' ? {} : { identity: 'x' }), fields: [{ key: 'x', type: id }, { key: 'y', type: small({ optional: true }) }], ...type }, expression: { op: 'collect', list: 'rows', as: 'r', of: { record: { x: { field: 'id', of: 'r' }, y: { field: 'k', of: 'r' } } }, ...rest } }])),
+		copiedFirst: { type: { noun: 'rows' }, expression: { op: 'collect', list: 'rows', orderBy: [{ by: field('m') }], limit: int(1) } },
+		copied: { type: { noun: 'rows' }, expression: { op: 'collect', list: 'rows', where: given(field('k')) } },
 	}
 	const f = (key: string) => ({ formula: key })
 	const list = (holds: unknown, name = 'forall') => ({ op: name, list: 'rows', holds })
@@ -125,6 +153,9 @@ describe('the condition for having an answer (1)', () => {
 		// 清單有宣告順序：平手時照原本的順序，不看方向（D511）。
 		queueTied: op('gte', { ...pick([['m', 'desc']], field('k')), list: 'queue' }, int(0)),
 		queueLevels: op('gte', { ...pick([['m', 'desc'], ['k']], quotient(int(2), field('id')), given(field('k'))), list: 'queue' }, int(0)),
+		...Object.fromEntries([...Object.keys(LISTS), 'copied', 'copiedFirst'].map(key => [`${key}Read`, op('gte', { op: 'count', list: f(key) }, int(1))])),
+		listOfList: op('gte', op('coalesce', { op: 'collect', list: f('listOrderedSettled'), first: true, of: field('x') }, int(0)), int(1)),
+		listEqual: op('eq', f('copied'), f('copiedFirst')),
 		firstByFormula: op('gte', pick([['m'], ['id']], f('half')), int(0)),
 	}
 	const rowsOf = [
@@ -172,8 +203,10 @@ describe('the condition for having an answer (1)', () => {
 			}
 		}
 		// 每一個都至少有一組輸入求得出；除了先問過的，都有一組求不出。
-		const always = ['asked', 'branch', 'firstTags', 'followedAsked', 'nestedOuterAsked', 'presentFormula']
-		for (const key of Object.keys(PREDICATES)) expect([...seen.get(key)!].sort(), key).toEqual(always.includes(key) ? [true] : [false, true])
+		const always = ['asked', 'branch', 'firstTags', 'followedAsked', 'nestedOuterAsked', 'presentFormula', 'listAllRead', 'listSettledRead', 'listQueueFirstRead', 'copiedRead']
+		// 一定求得出，條件沒有化簡成 TRUE（`limit` 讀名詞、並列的結果相同）。
+		const settled = ['listOrderedSettledRead', 'listSameRead', 'listQueueRead', 'listOfList']
+		for (const key of Object.keys(PREDICATES)) expect([...seen.get(key)!].sort(), key).toEqual([...always, ...settled].includes(key) ? [true] : [false, true])
 		for (const key of always) expect(definedSource(world, { predicate: byKey[key]! }), key).toBe(TRUE)
 	}, 60_000)
 

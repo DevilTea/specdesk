@@ -79,7 +79,28 @@ Do not confuse it with the `source` of a column: in a decision table input or an
   - On any other list, several items come first with different results: the spec does not say which one, so there is no answer. validate reports `formula.order_tied`, `property.order_tied`, `effect.order_tied` or `anchor.order_tied` (unfinished, does not block the merge) with an input that does it. Ask what decides then; add it as the last entry of `orderBy`. The identity field always settles it, but it is a decision: do not add it without asking when the requirement is silent.
   - Take several fields of the chosen item with `"of": { "record": { … } }`. Without `of` the result is the whole item, which does not fit a record noun or formula type with fields of its own.
   - Write what the order is for as a property: "no available host has a higher priority than the chosen one". It catches two entries of `orderBy` written in the wrong order. Give rows that tell the entries, their direction and the `where` apart; ones that do not are `example.weak`.
-  - Taking several items (`limit`) and joining lists (`concat`) are not available yet.
+  - Joining lists (`concat`) is not available yet.
+
+  Take several items. "Keep the newest `keep` autosaved versions" is a formula whose type is a list and whose whole expression is one `collect` with `limit` instead of `first`:
+
+  ```json
+  {
+    "type": { "type": "list", "identity": "id", "fields": [{ "key": "id", "type": { "type": "integer" } }] },
+    "expression": {
+      "op": "collect", "list": "versions", "as": "v",
+      "where": { "op": "eq", "args": [{ "field": "kind", "of": "v" }, { "literal": { "type": "enum", "value": "auto" } }] },
+      "orderBy": [{ "by": { "field": "savedAt", "of": "v" }, "direction": "desc" }, { "by": { "field": "number", "of": "v" }, "direction": "desc" }],
+      "limit": { "noun": "keep" },
+      "of": { "record": { "id": { "field": "id", "of": "v" } } }
+    }
+  }
+  ```
+
+  - `{ "noun": "versions" }` as the type gives items of the same shape as that list; then leave `of` out to keep whole items. Never add `optional`: a list formula with nothing in it is the empty list.
+  - Other formulas, predicates and properties read it with `"list": { "formula": "kept" }`. `eq` compares it with a whole list only when both have the type of the same list noun. An examples row writes the expected list of items.
+  - `limit` without `orderBy` is a type error unless the list is `ordered`. When `limit` cuts between items that tie and the results differ, validate reports `*.order_tied` as above; two versions saved in the same second are the usual case. Declare `"ordered": true` on the formula's type only when the order of the result means something; then every tie has to be settled.
+  - Do not write "the newest N" as "fewer than N items are newer": items with the same time get the same count, so too many or too few are kept. validate reports it as `formula.rank_tied` or `effect.rank_tied`.
+  - A list noun cannot be `definedBy` a list formula, and an effect cannot set a whole list noun to one: read the formula where the list is needed, or state the result as a property over it.
 
   A predicate written by name cannot be used where items are read, but a noun computed by its `definedBy` (a formula or a predicate) can: its value does not depend on the item. An examples row that reads along a ref must give every list the expression reaches; a row checks a ref against the target list it gives (D487 (1)), and duplicate identities or refs to no item are errors (`example.value_invalid`, `fixture.value_mismatch`).
   Evaluating these on examples works like any formula. A proof over a list is bounded by the proof limits: with the platform's default limit a `forall` or `exists` proves up to about 10 items per list, a `count` with `where` about 9, and reading along a ref about 6 items per list (each extra list multiplies the work). Nested operators multiply too: three lists nested three deep are checked completely up to at least 4 items each. Past that, or on a list without `maxItems`, the checker goes up from 0 items per list as far as the limits allow, and the level is `bounded` ("With at most N item(s) in each list, … Longer lists were not finished."), not proved (D496). This is the expected result, not an error in the Rule. The size counts the items before the operation or in the first input. Reading along refs is the slowest kind: a claim over three lists linked by refs takes about 2 seconds with 2 items per list and about 5–8 seconds beyond that, on every write response and validate that checks the Rule (D488).

@@ -32,7 +32,7 @@ import { whenRefs } from './operation-under-test'
  *   預期欄。列 ID 的唯一範圍是整個 Workspace（20 §7，D356），跨檔案的重複由 validate 報。
  * - **值的寫法**（照 `bedrock/expression` 的輸入，存 ID）：boolean 是 `true`、`false`；數值是十進位字串，單位和幣別照欄的型別（D359），寫入時
  *   轉成正規形式（D369）；enum 存 enum 值的 ID（D358）；list 是 record 的陣列，以欄位 ID 為 key；狀態欄存狀態 ID（D354）；也可以寫
- *   `{ fixture: <範例資料 ID> }`（D333）。預期欄的值是純量（公式、Predicate、決策表的輸出都是純量）。
+ *   `{ fixture: <範例資料 ID> }`（D333）。預期欄的值照公式的型別寫：純量、集合、`record`（D498 (3)）或清單公式的 list；Predicate、決策表的輸出是純量。
  * - **時間、文字和集合**（D465–D467；照上面的規則推，RFC 沒有逐項寫）：duration、instant 寫 ISO 8601 的字串，text 寫字串，照寫的存；集合存 enum
  *   值 ID 的陣列（輸入欄和預期欄都可以）。寫入時不知道欄的型別，所以任何字串都收，型別由 validate 檢查（B 級，D472）；十進位字串的正規化只套用在
  *   型別是數值或不知道型別的欄（{@link normalizeExamples} 的 `types`），text 欄的 `"1.50"` 照寫的存。
@@ -75,7 +75,7 @@ export type StoredSetValue = readonly string[]
 export type StoredListItem = Readonly<Record<string, StoredAtom | StoredSetValue>>
 /** null 是沒給（D498 (1)）。 */
 export type StoredInputValue = null | StoredAtom | StoredSetValue | readonly StoredListItem[] | Readonly<{ fixture: string }>
-/** 預期欄的值：純量、集合，或 after 欄的 list（record 的陣列，D464）。 */
+/** 預期欄的值：純量、集合、`record`，或 after 欄和清單公式的 list（record 的陣列，D464、11 §2）。 */
 export type StoredExpectValue = null | StoredAtom | StoredSetValue | readonly StoredListItem[]
 export type StoredExampleRow = Readonly<{ id: string; title?: string; source: ExampleRowSource; values: Readonly<Record<string, StoredInputValue>>; expect: Readonly<Record<string, StoredExpectValue>> }>
 export type StoredExamples = Readonly<{ inputs: readonly StoredExampleColumn<StoredInputSource>[]; expects: readonly StoredExampleColumn<StoredExpectSource>[]; rows: readonly StoredExampleRow[] }>
@@ -242,7 +242,9 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 						else inputValueShape(entry, entryAt, 'noun', add)
 					}
 					else if (isRecord(entry)) fieldsShape(entry, entryAt, 'A record', add)
-					else if (entry !== null && !atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record keyed by field ID, or null when an optional formula has no value (11 §2).`)
+					// 清單公式的值（11 §2「清單公式」）：每一筆是以欄位 ID 為 key 的物件。
+					else if (Array.isArray(entry) && entry.some(isRecord)) inputValueShape(entry, entryAt, 'noun', add)
+					else if (entry !== null && !atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record keyed by field ID, a list of items keyed by field ID, or null when an optional formula has no value (11 §2).`)
 				}
 			}
 		}

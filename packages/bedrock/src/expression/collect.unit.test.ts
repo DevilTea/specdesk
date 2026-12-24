@@ -66,7 +66,7 @@ const item = (id: number, p: number, t?: number, ok = true): Item => ({ id: Stri
 const taking = (more: object, type: object = optional, list: object = listed) => ({ nouns: { l: { type: list } }, formulas: { f: { type, expression: first('l', more) } } })
 
 describe('the format', () => {
-	it('takes one item, and refuses what gives a list', () => {
+	it('takes one item, or gives a list as a whole expression', () => {
 		expect(shape(first('l', { as: 'x', where: is('eq', field('ok', 'x'), YES), orderBy: [asc(field('p', 'x')), desc(field('t', 'x')), { by: field('id', 'x'), direction: 'asc' }], of: field('id', 'x') })))
 			.toEqual([])
 		expect(shape(first({ noun: 'order', follow: ['lines'] })))
@@ -79,8 +79,8 @@ describe('the format', () => {
 			{ op: 'concat', args: [] },
 		].map(shape))
 			.toEqual([
-				['SHAPE_INVALID : collect without first gives a list, which is not supported yet; use first: true to take one item'],
-				['SHAPE_INVALID limit: collect with limit gives a list, which is not supported yet; use first: true to take one item'],
+				[],
+				[],
 				['SHAPE_INVALID limit: collect takes either first or limit, not both'],
 				['SHAPE_INVALID first: Expected first: true'],
 				['SHAPE_INVALID : concat is not supported yet'],
@@ -132,7 +132,7 @@ describe('the types', () => {
 			.toEqual([expect.stringMatching(/^TYPE_MISMATCH formulas\/f\/expression\/orderBy\/0\/by: Items are ordered by numbers, times or text, found enum/)])
 	})
 
-	it('does not give a list yet', () => {
+	it('does not take an item with lists inside yet', () => {
 		const members = { type: 'list', fields: { n: digit } }
 		const groups = { type: 'list', fields: { p: digit, members } }
 		const f = (more: object) => problems({ nouns: { groups: { type: groups }, order: { type: { type: 'record', fields: { members } } } }, formulas: { f: { type: { type: 'record', optional: true, fields: { p: digit } }, expression: first('groups', { as: 'g', orderBy: [asc(field('p', 'g'))], ...more }) } } })

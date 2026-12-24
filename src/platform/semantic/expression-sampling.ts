@@ -7,10 +7,10 @@ import { activeProofLimits } from './check-limits'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim, type ProofFailure } from './expression-check'
-import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack } from './expression-compile'
+import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack, shownMessage } from './expression-compile'
 import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
 import { itemStart, mayLack, valuePath } from './noun-type'
-import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
+import { formulaValueType, worldTypes, type ExpressionWorld, type WorldDefinition, type WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 
 /**
@@ -195,15 +195,17 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	const what = subject.kind === 'formula' ? 'formula' : 'predicate'
 	const claims: { range?: ClaimVerdict; defined?: ClaimVerdict } = {}
 	if (subject.kind === 'formula') {
-		const verdict = verdictOf(world, check({ kind: 'range', formula: name }))
+		const ranged = check({ kind: 'range', formula: name })
+		const verdict = verdictOf(world, ranged)
 		claims.range = verdict
+		const why = ranged.status === 'counterexample' ? listReason(world, subject, failureOf(handle, subject, ranged.inputs)) : ''
 		if (verdict.status === 'counterexample') {
 			findings.push({
 				level: 'advisory',
 				kind: 'knownContradiction',
 				code: 'formula.result_out_of_range',
 				path: subject.element.path,
-				message: `Legal inputs put this formula outside its declared range: ${show(verdict.inputs)} (found by ${verdict.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D314).`,
+				message: `Legal inputs put this formula outside its declared range: ${show(verdict.inputs)}${why} (found by ${verdict.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D314).`,
 				sampling: { claim: 'range', definition: id, inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found, suggestion: suggestion(verdict.inputs, 'These inputs put the formula outside its declared range.') },
 			})
 		}
@@ -216,7 +218,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	claims.defined = defined
 	// 讀到沒有的值、並列另外問、另外報。
 	if (defined.status === 'counterexample' && cause?.code !== QUESTIONS.absent.code && cause?.code !== QUESTIONS.tied.code) {
-		const finding = failureFinding(world, subject, defined, claims.range)
+		const finding = failureFinding(world, subject, defined, claims.range, listReason(world, subject, failed))
 		if (finding) findings.push(finding)
 	}
 	// 證明了求值不失敗就不會讀到沒有的值；沒有證出來時問會不會（D498 (1)）。「求值不失敗」的反例就是讀到沒有的值時不必再問一次。
@@ -347,14 +349,14 @@ function ownerOf([section, name]: readonly (string | number)[]): string | undefi
 	return (section === 'formulas' || section === 'predicates') && typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
 }
 
-/** 另外問的兩種求不出值（D498 (1)、(2)）：讀到沒有的值，和取第一筆時並列。`code` 是 `bedrock/expression` 的診斷碼，`claim` 是問它的主張，`finding` 是公式和 Predicate 的提醒。 */
+/** 另外問的兩種求不出值（D498 (1)、(2)）：讀到沒有的值，和並列而順序會影響結果（取第一筆、取前幾筆、結果有順序的清單公式）。`code` 是 `bedrock/expression` 的診斷碼，`claim` 是問它的主張，`finding` 是公式和 Predicate 的提醒。 */
 export type FailureKind = 'absent' | 'tied'
 const QUESTIONS = Object.freeze({
 	absent: { code: 'VALUE_ABSENT', claim: 'given', finding: 'formula.value_absent' },
 	tied: { code: 'ORDER_TIED', claim: 'settled', finding: 'formula.order_tied' },
 } as const)
-export const TIED_READ = 'has more than one item that comes first, with different results'
-export const TIED_FIX = 'Say which one: add to orderBy until only one item can come first (an identity field as the last entry always does)'
+export const TIED_READ = 'has items that tie where their order changes the result'
+export const TIED_FIX = 'Say which comes first: add to orderBy until none of them tie (an identity field as the last entry always does)'
 export const ABSENT_READ = 'uses a value that is not given'
 const ABSENT_FIX = 'Ask with isPresent before using an optional value, give a default with coalesce, or filter such items out with where'
 /** 取第一筆而沒有一筆符合時再篩也沒有用，另外說怎麼改。 */
@@ -424,7 +426,7 @@ export function readsOptional(world: ExpressionWorld, parts: Readonly<{ expressi
 		if (kind === 'formula') return optional(world.definition(target)?.element.formula?.type)
 		if (kind !== 'field') return false
 		// `items`：`record` 名詞裡面的清單的一筆（D508）。
-		const step = list === undefined && items === undefined ? undefined : valuePath(itemStart(list ?? items!, id => world.noun(id)?.type), [target], id => world.noun(id)?.type)[0]
+		const step = list === undefined && items === undefined ? undefined : valuePath(itemStart(list ?? items!, worldTypes(world)), [target], id => world.noun(id)?.type)[0]
 		return via !== undefined || optional(step?.field?.type)
 	})
 }
@@ -455,8 +457,8 @@ function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | und
 	// `record` 裡面的清單的一筆（D508）：從名詞開始寫完整的路徑。
 	const read = 'list' in source ? source.list : 'first' in source ? source.first : undefined
 	const list = typeof read === 'string' ? { noun: read, follow: [] } : read
-	const start = 'formula' in source ? source.formula : 'noun' in source ? source.noun : list!.noun
-	const steps = [...(list?.follow ?? []), ...('list' in source ? [source.field] : []), ...('first' in source ? [] : source.follow ?? [])]
+	const start = 'formula' in source ? source.formula : 'noun' in source ? source.noun : 'formula' in list! ? list.formula : list!.noun
+	const steps = [...(list && 'follow' in list ? list.follow : []), ...('list' in source ? [source.field] : []), ...('first' in source ? [] : source.follow ?? [])]
 	return [keyOf(start), ...steps.map((step) => {
 		const id = lifecycleElementIdOfName(step)
 		return (id === undefined ? undefined : world.fieldOf(id)?.key) ?? step
@@ -482,11 +484,19 @@ function failureOf(handle: ValidatedExpressionDefinition, subject: WorldDefiniti
 	return item?.status === 'failed' ? item.diagnostic : undefined
 }
 
+const ID = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu
+
+/** 清單公式超出範圍的原因：`limit` 是負的、超過 `maxItems`、識別值重複，或哪一個欄位超出範圍；其他公式只有一種，不另外寫。 */
+function listReason(world: ExpressionWorld, subject: WorldDefinition, failed: ExpressionDiagnostic | undefined): string {
+	const type = subject.element.formula && formulaValueType(world, subject.element.formula)
+	return type?.type === 'list' && failed?.code === 'RESULT_OUT_OF_RANGE' && ownerOf(failed.path) === subject.id ? `: ${shownMessage(world, failed.message).replaceAll(ID, id => world.fieldOf(id)?.key ?? world.keyOf(id) ?? id)}` : ''
+}
+
 /**
  * 「求值不失敗」的反例的診斷。超出宣告的範圍歸屬那個公式（D314、D355 第 3 點）：那個公式自己的「範圍」主張已經有反例時不重複報（它所在的 Rule 會報），
  * 否則報在發現它的定義上、註明歸屬。除以 0 是未完成；失敗在依賴的定義裡、而且那個定義自己也找到時同樣不重複報。讀到沒有的值另外報（{@link absentRead}）。
  */
-function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdict: Extract<ClaimVerdict, { status: 'counterexample' }>, ownRange: ClaimVerdict | undefined): SamplingFinding | undefined {
+function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdict: Extract<ClaimVerdict, { status: 'counterexample' }>, ownRange: ClaimVerdict | undefined, why = ''): SamplingFinding | undefined {
 	const what = subject.kind === 'formula' ? 'formula' : 'predicate'
 	const owner = verdict.cause?.definition ?? subject.id
 	const elsewhere = owner !== subject.id
@@ -500,7 +510,7 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 			kind: 'knownContradiction',
 			code: 'formula.result_out_of_range',
 			path: subject.element.path,
-			message: `Evaluating this ${what} with ${show(verdict.inputs)} puts ${elsewhere ? `the formula ${owner}` : 'it'} outside its declared range (${how}; 11 §6, D314).`,
+			message: `Evaluating this ${what} with ${show(verdict.inputs)} puts ${elsewhere ? `the formula ${owner}` : 'it'} outside its declared range${why} (${how}; 11 §6, D314).`,
 			sampling: { claim: 'defined', ...base, suggestion: suggestion(verdict.inputs, 'These inputs put a formula outside its declared range.') },
 		}
 	}

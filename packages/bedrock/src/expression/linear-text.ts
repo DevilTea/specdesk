@@ -11,8 +11,9 @@ import type { IntegerVariable, Linear, LinearFormula } from '../core/linear-inte
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
 import type { RangeAnalysis } from './ranges'
-import type { ExpressionFoldLetters, ExpressionScalarType } from './types'
+import type { ExpressionFoldLetters, ExpressionListType, ExpressionScalarType } from './types'
 import { allOf, anyOf, constantLinear, disjunction, equalTo, FALSE, isTrue, lessOrEqual, lessThan, negate, TRUE, variableLinear } from '../core/linear-integer'
+import { cellType } from './lists'
 import { limitedMatcher, patternTexts } from './pattern'
 import { caseVariants, compareText, foldText, textLength } from './text'
 
@@ -61,6 +62,12 @@ export function textUseOf(compiled: CompiledExpression, raw: RangeAnalysis, chec
 	for (const [name, { type }] of Object.entries(compiled.definition.formulas ?? {})) {
 		if (type.type === 'text' && type.maxLength !== undefined && !raw.formulas.get(name)!.within && (!checked || checked.has(name)))
 			lengths.add(type.maxLength)
+		// 清單公式的每個欄位和一個公式相同。
+		for (const [field, cell] of Object.entries(raw.lists.get(name)?.cells ?? {})) {
+			const declared = cellType(compiled.definition, type as ExpressionListType, field)
+			if (declared.type === 'text' && declared.maxLength !== undefined && !cell.within && (!checked || checked.has(name)))
+				lengths.add(declared.maxLength)
+		}
 	}
 	if (patterns.size + letters.size + lengths.size === 0 && !ordered)
 		return undefined
