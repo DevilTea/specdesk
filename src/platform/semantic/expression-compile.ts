@@ -551,7 +551,7 @@ const EFFECT_HOLDS = Object.freeze({ op: 'eq', args: [{ literal: { type: 'boolea
 /**
  * 一條 Rule 的效果（`expression.effects`，D463）在整個 Workspace 上的檢查：兩層的引用和種類、引用已軟刪除只警告，和性質的 `followUp` 相同；`set` 寫了有 `definedBy` 的
  * 名詞是 `effect.set_computed`（B 級，D468、D486），這一筆不編譯；其他的包成只有 `followUp` 的性質編譯，型別、單位錯誤是 `expression.composition_invalid`（B 級），
- * 超過編譯上限是 `expression.limit`（D 級）。改了結果的 `changes` 沒列的名詞要讀操作，在 `index-contributors.ts`。Rule 實際上已刪除時 error 降成 warning（D257）。
+ * 超過編譯上限是 `expression.limit`（D 級）。改了結果的 `changes`、`returns` 都沒列的名詞要讀操作，在 `index-contributors.ts`。Rule 實際上已刪除時 error 降成 warning（D257）。
  */
 export function effectCompositionFindings(world: ExpressionWorld, ruleId: string, limits?: CompileLimits): readonly ExpressionFinding[] {
 	const rule = world.rule(ruleId)

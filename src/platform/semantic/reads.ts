@@ -89,7 +89,7 @@ import {
  * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
- * - **操作**（D463）：和名詞一樣用 ID 或 `key` 讀，大綱在名詞之後列出（`key`、`title`）；搜尋也找結果的 `key`、`title`。讀取時 `params`、結果的 `changes` 寫
+ * - **操作**（D463）：和名詞一樣用 ID 或 `key` 讀，大綱在名詞之後列出（`key`、`title`）；搜尋也找結果的 `key`、`title`。讀取時 `params`、結果的 `changes`、`returns` 寫
  *   `{ id, key }`（名詞的 `key`），結果觸發的事件寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`（`operation.ts` 的 `operationKeyView`），原樣寫回時存放的內容相同。
  */
 
@@ -361,7 +361,7 @@ async function operationReadView(source: SemanticSource, data: JsonObject): Prom
 	const list = async (value: unknown): Promise<JsonValue> => Array.isArray(value) ? Promise.all(value.map(ref)) : value as JsonValue
 	const out: Record<string, JsonValue> = { ...data }
 	if (Object.hasOwn(data, 'params')) out.params = await list(data.params)
-	if (Array.isArray(data.outcomes)) out.outcomes = await Promise.all(data.outcomes.map(async outcome => isRecord(outcome) && Object.hasOwn(outcome, 'changes') ? { ...outcome, changes: await list(outcome.changes) } as JsonObject : outcome))
+	if (Array.isArray(data.outcomes)) out.outcomes = await Promise.all(data.outcomes.map(async outcome => isRecord(outcome) ? { ...outcome, ...(Object.hasOwn(outcome, 'changes') ? { changes: await list(outcome.changes) } : {}), ...(Object.hasOwn(outcome, 'returns') ? { returns: await list(outcome.returns) } : {}) } as JsonObject : outcome))
 	return operationKeyView(out as JsonObject)
 }
 
@@ -488,7 +488,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			data.type = nounTypeKeyView(read.data.type, noun => resources.find(resource => resource.id === noun)?.data.type)
 			typed = nounView(new ExpressionWorld(resources), id)
 		}
-		// 操作（D463）：`params`、`changes` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。
+		// 操作（D463）：`params`、`changes`、`returns` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。
 		if (kind === 'operation') Object.assign(data, await operationReadView(source, data as JsonObject))
 		// 由定義算出的名詞（D468，`defined-by-key-view.ts`）：`definedBy` 寫回會解析回同一個 ID 時寫名稱（輸出寫 `<表>.<輸出>`）。
 		if (kind === 'noun' && Object.hasOwn(read.data, DEFINED_BY_FIELD)) data.definedBy = await definedByReadView(source, id, read, skipped)

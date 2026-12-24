@@ -511,7 +511,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	return 'always'
 }
 
-/** guard 讀的名詞出現在操作的結果的 `changes` 裡（見檔頭）。 */
+/** guard 讀的名詞出現在操作的結果的 `changes` 裡（見檔頭）。只看 `changes`：`returns` 的值只屬於那一次呼叫，不是存下來的資料，操作沒有改掉 guard 讀的值。 */
 function changedByOperations(world: ExpressionWorld, read: ReadonlySet<string>, root: string, message: (text: string) => string): readonly LifecycleFinding[] {
 	if (read.size === 0) return []
 	const changedBy = new Map<string, string[]>()

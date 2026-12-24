@@ -617,7 +617,9 @@
       "operation_ref_unresolved": "寫的結果 key 在這個操作裡找不到。",
       "operation_source_on_success": "只有失敗的結果可以標成來自環境。",
       "operation_too_large": "操作的結果、事件或名詞太多了。",
-      "operation_when_unavailable": "事件不可用時改成的結果要是這個操作的失敗結果。"
+      "operation_when_unavailable": "事件不可用時改成的結果要是這個操作的失敗結果。",
+      "operation_returns_changed": "同一個名詞在這個操作裡同時是交給呼叫端的和會改的。會改的是存下來的資料，交給呼叫端的只屬於這一次呼叫，兩邊只能留一邊。",
+      "operation_returns_param": "同一個名詞在這個操作裡同時是參數和交給呼叫端的。參數由呼叫端給，兩邊只能留一邊。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -757,6 +759,7 @@
       "outcome_kind": "條件和權限錨點的結果要是失敗的結果。",
       "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。",
       "operation_reads_created_state": "條件或權限規則讀了這個操作會建立的 Lifecycle 的狀態；操作之前這個主體還不存在。",
+      "operation_reads_returned_noun": "條件或權限規則讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
       "event_triggered_by_operation": "錨點錨在由操作觸發的事件上；這種事件的錨點要寫在觸發它的操作上。"
     },
     "expression": {
@@ -904,7 +907,8 @@
       "order_tied": "有一組會得到這個結果的輸入，讓效果用到的清單，排序分不出先後的幾筆結果又不同，操作後的值求不出來。補上排序條件，說清楚哪一筆在前。",
       "rank_tied": "效果用筆數算排名，值相同的幾筆排名也相同，沒有說誰在前。改用清單公式的排序和筆數上限，或在值相同時再比識別欄位。",
       "value_check_incomplete": "沒有檢查完效果會不會用到沒有給的值。",
-      "change_unlisted": "效果改了結果沒有列為會改的名詞。",
+      "change_unlisted": "效果改的名詞，結果沒有列為會改的，也沒有列為交給呼叫端的。",
+      "reads_returned_noun": "效果讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
       "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。"
     },
     "operation": {
@@ -2698,6 +2702,7 @@
         "failure": "失敗",
         "environment": "來自環境",
         "changes": "會改的名詞",
+        "returns": "交給呼叫端",
         "event": "觸發",
         "whenUnavailable": "事件不可用時改成「{key}」",
         "creates": "建立"

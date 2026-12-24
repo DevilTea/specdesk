@@ -3,7 +3,7 @@ import { CHAPTERS_RESOURCE_KIND, chaptersOf, type Chapter } from '../platform/se
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
 import type { JsonObject } from '../domain/validation'
 import { ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, ANCHOR_RELATION } from '../platform/semantic/anchors'
-import { OPERATION_CHANGES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION } from '../platform/semantic/operation'
+import { OPERATION_CHANGES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, withSortedReturns } from '../platform/semantic/operation'
 import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
@@ -55,13 +55,15 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	categoryOf: (kind: string) => categoryOfResource(kind === EXAMPLE_ROW_KIND ? 'scenario' : kind) ?? null,
 	// 目標清單是集合的結構性引用（關聯一律是，不必列）：Scenario 引用範例資料的 `fixtures`（P1-08，D91）；Rule 的
 	// `anchors`（P1-18，11 §7.3：一條 Rule 可以錨定多個事件，順序沒有意義，和 `fixtures` 一樣只換順序不算修改）；主題的參考資料（P1-09）。
-	// 操作（D463）：錨在操作、名詞上的錨點也在 `anchors` 裡；操作的 `params`、結果的 `changes` 和觸發的事件是集合。結果的順序有意義（合成時依結果的順序，設計 §1.4），不在這裡。
-	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, ANCHOR_OPERATION_RELATION, ANCHOR_NOUN_RELATION, TOPIC_REFERENCES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_EVENTS_RELATION]),
+	// 操作（D463）：錨在操作、名詞上的錨點也在 `anchors` 裡；操作的 `params`、結果的 `changes`、`returns` 和觸發的事件是集合。結果的順序有意義（合成時依結果的順序，設計 §1.4），不在這裡。
+	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, ANCHOR_OPERATION_RELATION, ANCHOR_NOUN_RELATION, TOPIC_REFERENCES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_EVENTS_RELATION]),
 	// 交接的 pin：Lifecycle 是行為投影的 digest（18 §2.1，D323、D339），其他種類用 Impact 的 digest。
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleElementsDigest(data) : undefined,
 	dependents: expressionDependents,
 	embeddedNodes: (kind: string, data: JsonObject) => kind === 'scenario' ? exampleRowsIn(data).map(row => ({ id: row.id, kind: EXAMPLE_ROW_KIND, content: row.content })) : [],
-	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : content,
+	// `unorderedStructuralRelations` 的排序走不進 `outcomes` 這層陣列，所以 `returns` 在這裡排。`changes`、`events` 有一樣的問題（換順序現在算修改）；改它會讓既有操作的 digest
+	// 和交接的 pin 都變，要另外決定，這裡不動。
+	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : kind === 'operation' ? withSortedReturns(content) : content,
 	// 章的清單改了什麼（D477）：加的、拿掉的、改名的章，和留下來的章的相對順序有沒有變。
 	documentChange: (kind: string, base: JsonObject | undefined, head: JsonObject | undefined) => kind === CHAPTERS_RESOURCE_KIND ? { chapterChanges: chapterChanges(chaptersOf(base), chaptersOf(head)) } : {},
 	referrerUnit: (index, reference) => {
