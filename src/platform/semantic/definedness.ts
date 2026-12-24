@@ -253,23 +253,29 @@ function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>
 	const matches = (name: string) => where === undefined ? TRUE : at(where, name)
 	const ofMatching = (name: string, holds: unknown) => holds === TRUE ? TRUE : anyOf([notOf(matches(name)), holds])
 	const equal = (index: number) => ({ op: 'eq', args: [at(keys[index]!.by, item), at(keys[index]!.by, other)] })
-	/** `other` 排在 `item` 前面。沒有寫 `orderBy` 時是清單原本的順序。 */
-	const before = keys.length === 0
-		? { op: 'lt', args: [{ position: other }, { position: item }] }
-		: anyOf(keys.map((key, index) => allOf([...keys.slice(0, index).map((_, earlier) => equal(earlier)), { op: key.direction === 'desc' ? 'gt' : 'lt', args: [at(key.by, other), at(key.by, item)] }])))
+	/** 清單有宣告順序時，每一層都平手就照原本的順序（D511），只會有一筆排在最前面。沒有寫 `orderBy` 的一定有宣告（不然是型別錯誤）。 */
+	const start = itemStart(source, id => world.noun(id)?.type)
+	const type = 'list' in start ? world.noun(start.list)?.type : 'items' in start ? start.items : undefined
+	const inPlace = keys.length === 0 || (type?.type === 'list' && type.ordered === true)
+	/** `other` 排在 `item` 前面。 */
+	const layers = [
+		...keys.map(key => ({ op: key.direction === 'desc' ? 'gt' : 'lt', args: [at(key.by, other), at(key.by, item)] })),
+		...(inPlace ? [{ op: 'lt', args: [{ position: other }, { position: item }] }] : []),
+	]
+	const before = anyOf(layers.map((ahead, index) => allOf([...keys.slice(0, index).map((_, earlier) => equal(earlier)), ahead])))
 	const beaten = some(other, allOf([matches(other), before]))
 	const ofFirst = (holds: unknown) => holds === TRUE ? TRUE : ofMatching(item, anyOf([beaten, holds]))
 	const result = (name: string) => of === undefined ? undefined : at(of, name)
 	const own = of === undefined ? ALWAYS : nodeOf(world, result(item), scopeOf(item))
 	const same = of === undefined
-		? allOf((valuePath(itemStart(source, id => world.noun(id)?.type), [''], id => world.noun(id)?.type)[0]?.fields ?? []).map(field => sameResult(world, { field: field.id, of: item }, { field: field.id, of: other }, both)))
+		? allOf((valuePath(start, [''], id => world.noun(id)?.type)[0]?.fields ?? []).map(field => sameResult(world, { field: field.id, of: item }, { field: field.id, of: other }, both)))
 		: sameResult(world, result(item), result(other), both)
 	const ok = allOf([
 		typeof list === 'string' ? TRUE : operand(world, list, outer),
 		every(item, where === undefined ? TRUE : predicateOk(world, matches(item), scopeOf(item))),
 		every(item, ofMatching(item, allOf(keys.map(key => operand(world, at(key.by, item), scopeOf(item)))))),
 		every(item, ofFirst(own.ok)),
-		keys.length === 0 ? TRUE : every(item, ofFirst(every(other, ofMatching(other, same === TRUE ? TRUE : anyOf([...keys.map((_, index) => notOf(equal(index))), same]))))),
+		inPlace ? TRUE : every(item, ofFirst(every(other, ofMatching(other, same === TRUE ? TRUE : anyOf([...keys.map((_, index) => notOf(equal(index))), same]))))),
 	])
 	return { ok, given: some(item, allOf([matches(item), ...(own.given === TRUE ? [] : [notOf(beaten), own.given])])) }
 }

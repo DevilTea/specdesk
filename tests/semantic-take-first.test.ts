@@ -23,6 +23,7 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (1) `collect` 加 `first: true` 從一份清單挑符合的、排好、取第一筆；一筆都沒有是沒有值。MCP 寫 `key`，存 ID，讀回來和寫的一樣。
 // (2) 沒有宣告順序的清單直接取第一筆是 B 級；形狀寫錯是 A 級。
 // (3) 並列而且結果不同時求不出值，用 D 級的提醒說出來，附會並列的輸入：公式、Predicate、性質、錨點的 `assume` 和 `effect`。排程 55 的 Ann 和 Bo 並列時有提醒，說清楚選誰就沒有。
+//     清單有宣告順序時，平手照原本的順序選，沒有並列也沒有提醒（D511）。
 // (4) 一筆都沒有、型別又必填時是 D 級，提醒說的是哪一份清單。
 // (5) 排程 55 寫錯成先比上次預約時間，寫下來的性質找得到反例。
 // (6) 例子太弱的檢查多三種改法：少一層排序、排序反向、拿掉 `where`。
@@ -167,6 +168,17 @@ describe('items that come first together (3)', () => {
 		expect(await codes(await workspace(formula(first([...WRITTEN, BY_NAME]))))).toEqual([])
 		// 並列的幾筆結果一定相同：不用提醒。
 		expect(await codes(await workspace(formula(first([BY_PRIORITY], of('h', 'priority')), { type: 'integer', optional: true })))).toEqual([])
+	}, 60_000)
+
+	it('settles a tie by the order of a list that declares one (D511)', async () => {
+		const [hosts, ...others] = NOUNS as readonly (SemanticOperation & { data: { type: object } })[]
+		const queue = { ...hosts, data: { ...hosts!.data, type: { ...hosts!.data.type, ordered: true } } } as SemanticOperation
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases: ids } = await write(engine, [queue, ...others, formula(first(WRITTEN)), { ...booking(WRITTEN), alias: 'tmp:b' } as SemanticOperation])
+		expect([...await codes({ engine, ids }), ...await codes({ engine, ids }, 'tmp:b')]).toEqual([])
+		const at = async (...names: readonly string[]) => (await evaluateInIndex(await indexOf(engine), { definitions: ['chosen'], inputs: { hosts: names.map(name => ({ name, available: true, priority: name === 'Cy' ? '1' : '2' })) } as unknown as JsonObject })).results[0]
+		expect(await at('Cy', 'Bo', 'Ann')).toMatchObject({ value: 'Bo' })
+		expect(await at('Ann', 'Cy', 'Bo')).toMatchObject({ value: 'Ann' })
 	}, 60_000)
 
 	it('says so for a property and for the assume of an anchor', async () => {

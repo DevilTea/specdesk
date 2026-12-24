@@ -29,12 +29,12 @@ export function isOrdered(type: DeepReadonly<ExpressionListType>): boolean {
 }
 
 /**
- * `collect` 的幾筆在 `orderBy` 平手時，清單原本的順序算不算最後一層排序；算的話永遠選得出一筆。只有清單有宣告 `ordered`、而且沒有寫 `orderBy` 時算：寫了 `orderBy` 還平手的，照沒有順序的清單處理。
+ * `collect` 的幾筆在 `orderBy` 平手時，清單原本的順序算不算最後一層排序；算的話永遠選得出一筆。清單有宣告 `ordered` 就算（D511），有沒有寫 `orderBy` 都一樣。
  *
- * 型別檢查、求值、值域、證明和 mutant 都問這裡，而且都把位置當成接在 `orderBy` 後面的一層。要讓有宣告順序的清單平手時照原本的順序，把 `orderBy === undefined` 這個條件拿掉就好。
+ * 型別檢查、求值、值域、證明和 mutant 都問這裡，而且都把位置當成接在 `orderBy` 後面的一層。
  */
 export function placedLast(type: DeepReadonly<ExpressionListType>, node: DeepReadonly<ExpressionCollect>): boolean {
-	return node.placed === true || (isOrdered(type) && node.orderBy === undefined)
+	return node.placed === true || isOrdered(type)
 }
 
 /**
@@ -43,6 +43,10 @@ export function placedLast(type: DeepReadonly<ExpressionListType>, node: DeepRea
 export function neverTies(type: DeepReadonly<ExpressionListType>, node: DeepReadonly<ExpressionCollect>): boolean {
 	const { orderBy = [], of } = node
 	return placedLast(type, node) || orderBy.some(({ by }) => isIdentity(type, node, by)) || (of !== undefined && (sameForAll(of) || orderKeyOf(node) !== undefined))
+}
+/** `collect` 選哪一筆可能取決於清單的順序：平手照原本的順序（{@link placedLast}），而且沒有一層照識別欄位排（有的話不會平手）。 */
+export function tiesByPlace(type: DeepReadonly<ExpressionListType>, node: DeepReadonly<ExpressionCollect>): boolean {
+	return placedLast(type, node) && !(node.orderBy ?? []).some(({ by }) => isIdentity(type, node, by))
 }
 /** 每一筆算出來都一樣：字面值，或和這一筆無關的名詞、公式。 */
 export function sameForAll(value: DeepReadonly<ExpressionNode>): boolean {
@@ -59,12 +63,12 @@ export function isIdentity(type: DeepReadonly<ExpressionListType>, { as }: { rea
 	return 'field' in value && value.follow === undefined && (value.of === undefined || value.of === as) && value.field === identityOf(type)
 }
 
-/** 運算式（展開之後的）看不看清單的順序：讀 `{ position }`、照位置比兩份清單，或 `collect` 可能照原本的順序選。 */
+/** 運算式（展開之後的）讀不讀位置：`{ position }`，或照位置比兩份清單。`collect` 平手時看不看順序另外問 {@link tiesByPlace}。 */
 export function readsOrder(value: unknown): boolean {
 	if (typeof value !== 'object' || value === null)
 		return false
-	const { position, at, op, orderBy, placed } = value as Record<string, unknown>
-	return typeof position === 'string' || typeof at === 'string' || (op === 'collect' && (placed === true || orderBy === undefined)) || Object.values(value)
+	const { position, at } = value as Record<string, unknown>
+	return typeof position === 'string' || typeof at === 'string' || Object.values(value)
 		.some(readsOrder)
 }
 

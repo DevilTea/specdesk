@@ -251,7 +251,6 @@ describe('the value', () => {
 			.toEqual(['1', '2', null])
 	})
 
-	// `placedLast`（lists.ts）決定平手時原本的順序算不算最後一層；要改成算，只改那裡和這個測試。
 	it('takes the first item that passes its own where, also next to another one on the same list', () => {
 		const both = (type: object, a: ExpressionPredicate, b: ExpressionPredicate) => defined({ nouns: { l: { type } }, formulas: { f: { type: optional, expression: { op: 'sub', args: [first('l', { where: a, of: field('id') }), first('l', { where: b, of: field('id') })] } } } })
 		expect(valueOf(both({ ...listed, ordered: true }, is('eq', field('p'), int(1)), is('eq', field('p'), int(2))), { l: [item(1, 2), item(3, 1)] }))
@@ -269,11 +268,47 @@ describe('the value', () => {
 			.toBe('counterexample')
 	})
 
-	it('does not fall back on the order of an ordered list once orderBy is written', () => {
-		const handle = defined(taking({ orderBy: [asc(field('p'))], of: field('id') }, optional, { ...listed, ordered: true }))
-		expect(valueOf(handle, { l: [item(1, 1), item(2, 1)] }))
-			.toBe('ORDER_TIED formulas/f/expression')
-		expect(proveExpression(handle, { kind: 'settled', formula: 'f' }).status)
+	it('settles what orderBy leaves tied by the order of an ordered list (D511)', () => {
+		// 方向只管這一層：不管 `asc` 或 `desc`，平手時都取原本順序最前面的。
+		for (const [key, expected] of [[asc(field('p')), ['2', '1', '3']], [desc(field('p')), ['1', '3', '1']]] as const) {
+			const handle = defined(taking({ orderBy: [key], of: field('id') }, optional, { ...listed, ordered: true }))
+			expect([[item(1, 2), item(2, 1), item(3, 1)], [item(3, 2), item(1, 1), item(2, 2)], [item(1, 2), item(3, 1), item(2, 1)]].map(l => valueOf(handle, { l })))
+				.toEqual(expected)
+			expect(proveExpression(handle, { kind: 'settled', formula: 'f' }).status)
+				.toBe('proved')
+		}
+	})
+
+	it('still sorts an ordered list by its identity in a proof when no tie reads its order (D511)', () => {
+		const queue = (maxItems: number, ordered: object = { ordered: true }) => ({ type: { type: 'list', maxItems, identity: 'id', ...ordered, fields: { id: { type: 'integer' }, p: { type: 'integer' } } } })
+		const proof = (definition: object) => proveExpression(defined(definition), { kind: 'always', predicate: 'q' }).status
+		// 讀的是另一份清單。
+		const ids = is('gte', field('id', 'x'), int(1))
+		expect(proof({
+			nouns: { a: queue(7), b: queue(2) },
+			formulas: { f: { type: optional, expression: first('b', { orderBy: [asc(field('p'))], of: field('id') }) } },
+			predicates: { q: { predicate: any(not(each('forall', 'a', 'x', all(ids, is('lte', field('id', 'x'), int(6))))), is('lte', node({ op: 'count', list: 'a', as: 'x', where: ids }), int(6)), is('eq', formula('f'), int(3))) } },
+		}))
+			.toBe('proved')
+		// 最後一層是識別欄位，不會平手。
+		expect(proof({
+			nouns: { a: queue(5) },
+			formulas: { f: { type: optional, expression: first('a', { orderBy: [asc(field('p')), asc(field('id'))], of: field('p') }) } },
+			predicates: { q: { predicate: each('forall', 'a', 'x', is('lte', orElse(formula('f'), field('p', 'x')), field('p', 'x'))) } },
+		}))
+			.toBe('proved')
+	})
+
+	it('does not reorder the items of an ordered list in a proof when only a tie reads their order (D511)', () => {
+		const smallest = (ordered: object) => defined({
+			...taking({ orderBy: [asc(field('p'))], of: field('id') }, optional, { ...listed, ...ordered, identity: 'id' }),
+			// 並列的幾筆裡取到的識別值最小：只有照識別值排好時才對。
+			predicates: { smallest: { predicate: each('forall', 'l', 'x', any(is('gt', field('p', 'x'), int(0)), is('lte', orElse(formula('f'), int(0)), field('id', 'x')))) } },
+		})
+		const claim = { kind: 'always', predicate: 'smallest' } as const
+		expect(valueOf(smallest({ ordered: true }), { l: [item(3, 0), item(1, 0)] }))
+			.toBe('3')
+		expect(proveExpression(smallest({ ordered: true }), claim).status)
 			.toBe('counterexample')
 	})
 })
