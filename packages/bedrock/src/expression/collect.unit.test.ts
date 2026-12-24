@@ -279,6 +279,26 @@ describe('the value', () => {
 		}
 	})
 
+	it('still sorts an ordered list by its identity in a proof when no tie reads its order (D510)', () => {
+		const queue = (maxItems: number, ordered: object = { ordered: true }) => ({ type: { type: 'list', maxItems, identity: 'id', ...ordered, fields: { id: { type: 'integer' }, p: { type: 'integer' } } } })
+		const proof = (definition: object) => proveExpression(defined(definition), { kind: 'always', predicate: 'q' }).status
+		// 讀的是另一份清單。
+		const ids = is('gte', field('id', 'x'), int(1))
+		expect(proof({
+			nouns: { a: queue(7), b: queue(2) },
+			formulas: { f: { type: optional, expression: first('b', { orderBy: [asc(field('p'))], of: field('id') }) } },
+			predicates: { q: { predicate: any(not(each('forall', 'a', 'x', all(ids, is('lte', field('id', 'x'), int(6))))), is('lte', node({ op: 'count', list: 'a', as: 'x', where: ids }), int(6)), is('eq', formula('f'), int(3))) } },
+		}))
+			.toBe('proved')
+		// 最後一層是識別欄位，不會平手。
+		expect(proof({
+			nouns: { a: queue(5) },
+			formulas: { f: { type: optional, expression: first('a', { orderBy: [asc(field('p')), asc(field('id'))], of: field('p') }) } },
+			predicates: { q: { predicate: each('forall', 'a', 'x', is('lte', orElse(formula('f'), field('p', 'x')), field('p', 'x'))) } },
+		}))
+			.toBe('proved')
+	})
+
 	it('does not reorder the items of an ordered list in a proof when only a tie reads their order (D510)', () => {
 		const smallest = (ordered: object) => defined({
 			...taking({ orderBy: [asc(field('p'))], of: field('id') }, optional, { ...listed, ...ordered, identity: 'id' }),

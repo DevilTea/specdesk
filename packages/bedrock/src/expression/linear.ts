@@ -24,7 +24,7 @@ import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equa
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
 import { fitsText, MAX_TEXT_MARKERS, textModel, textUseOf } from './linear-text'
-import { entering, groupedByOwner, identityOf, isOrdered, itemLimit, listType, neverTies, orderKeyOf, OWNER, placedLast, readFrom, readsOrder, sameForAll, scalarFields } from './lists'
+import { entering, groupedByOwner, identityOf, isOrdered, itemLimit, listType, neverTies, orderKeyOf, OWNER, placedLast, readFrom, readsOrder, sameForAll, scalarFields, tiesByPlace } from './lists'
 import { limitedMatcher } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
@@ -271,10 +271,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
 		return collectsIn(kind === 'formula' ? definition.formulas![name]!.expression : definition.predicates![name]!.predicate)
 	})
-	/** 沒有宣告 `ordered`、但是要照位置選的清單。 */
-	const placed = new Set(collects.filter(node => node.placed)
+	/** 有 `collect` 平手時照位置選的清單。 */
+	const placed = new Set(collects.filter(node => tiesByPlace(listType(definition, listName(node.list))!, node))
 		.map(node => listName(node.list)))
-	/** 這份清單的筆可以照識別值排（{@link increasing}）：結果和順序無關。有宣告 `ordered`、而且這次翻的有看順序的不行，照位置選的也不行。 */
+	/** 這份清單的筆可以照識別值排（{@link increasing}）：結果和順序無關。有宣告 `ordered`、而且這次翻的有讀位置的不行；有 `collect` 平手時照位置選的也不行，只看它讀的那一份。 */
 	const sortable = (name: string): boolean => !placed.has(name) && (!orderRead || !isOrdered(listType(definition, name)!))
 	// text 可能的值：字面值，加上每個 text 變數各一個不同的值（`others`，換回輸入時是不和字面值重複的字串）。
 	const textUse = textUseOf(compiled, raw, new Set(Object.keys(definition.formulas ?? {})

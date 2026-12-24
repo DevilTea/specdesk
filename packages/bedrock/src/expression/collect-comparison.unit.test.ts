@@ -268,6 +268,11 @@ const NOUNS = {
 	order: { type: { type: 'record', fields: { lines: { type: 'list', maxItems: 2, optional: true, fields: { p: digit, t: { ...digit, optional: true }, name: { type: 'text', maxLength: 2 }, ok: { type: 'boolean' } } } } } },
 	groups: { type: { type: 'list', maxItems: 2, fields: { p: digit, members: { type: 'list', maxItems: 2, fields: { p: digit, t: { ...digit, optional: true }, name: { type: 'text', maxLength: 2 }, ok: { type: 'boolean' } } } } } },
 }
+/** 同樣的名詞，清單都有宣告順序（ref 指到的 `teams` 和外層的 `groups` 除外）：最上層的、有識別欄位的、`record` 裡的和一筆裡面的。 */
+const ORDERED = { ...NOUNS, people: ordered(NOUNS.people), order: { type: { ...NOUNS.order.type, fields: { lines: { ...NOUNS.order.type.fields.lines, ordered: true } } } }, groups: { type: { ...NOUNS.groups.type, fields: { ...NOUNS.groups.type.fields, members: { ...NOUNS.groups.type.fields.members, ordered: true } } } } }
+function ordered(noun: { readonly type: object }): object {
+	return { type: { ...noun.type, ordered: true } }
+}
 type Random = ReturnType<typeof generator>
 const int = (value: number): Written => ({ literal: { type: 'integer', value: String(value) } })
 const text = (value: string): Written => ({ literal: { type: 'text', value } })
@@ -324,7 +329,7 @@ function changed(inputs: Written): Written {
 	}
 }
 /** 一個隨機的定義：`f` 是 `collect` 自己（或它的一個欄位），`q` 是把它放在別的運算裡，`e` 是放在別的逐筆運算裡而且讀外面那一筆。 */
-function randomDefinition(random: Random): Written {
+function randomDefinition(random: Random, nouns: object): Written {
 	const one = randomCollect(random)
 	const numberOf = ({ node, type }: ReturnType<typeof randomCollect>): Written | undefined => type === 'number' ? node : undefined
 	const number = numberOf(one)
@@ -338,7 +343,7 @@ function randomDefinition(random: Random): Written {
 		number ? { op: 'eq', args: [{ op: 'if', condition: { op: 'isPresent', args: [number] }, then: number, else: int(2) }, { noun: 'x' }] } : { op: 'any', args: [{ op: 'eq', args: [{ noun: 'x' }, int(0)] }, { op: 'isPresent', args: [one.node] }] },
 	]
 	return {
-		nouns: NOUNS,
+		nouns,
 		formulas: { f: { type, expression: one.node } },
 		// 改了 `x`、`steps`、`people` 之後，`q` 成立的還是成立。
 		properties: { kept: { followUp: CHANGE, holds: { op: 'any', args: [{ op: 'not', args: [{ predicate: 'q' }] }, { predicate: 'q', run: 'followUp' }] } } },
@@ -348,7 +353,7 @@ function randomDefinition(random: Random): Written {
 }
 
 /** 隨機的一組合法輸入：值很少，常常並列。 */
-function randomInputs(random: Random): Written {
+function randomInputs(random: Random, nouns: object): Written {
 	const number = (): string => String(random.int(3))
 	const maybe = <T>(value: T): T | undefined => random.int(3) === 0 ? undefined : value
 	const strip = (row: object): object => Object.fromEntries(Object.entries(row)
@@ -357,10 +362,12 @@ function randomInputs(random: Random): Written {
 	const many = <T>(most: number, one: (index: number) => T): T[] => Array.from({ length: random.int(most + 1) }, (_, index) => one(index))
 	const teams = many(2, index => ({ code: String(index), w: number() }))
 	const start = random.int(2)
+	// 有宣告順序時，識別值不照大小排。
+	const last = nouns === ORDERED ? random.int(3) : undefined
 	return {
 		x: number(),
 		teams,
-		people: many(3, index => ({ ...line(), id: String(start + index), ...(teams.length > 0 && random.int(2) === 0 ? { team: String(random.int(teams.length)) } : {}) })),
+		people: many(3, index => ({ ...line(), id: String(start + (last === undefined ? index : (index + last) % 3)), ...(teams.length > 0 && random.int(2) === 0 ? { team: String(random.int(teams.length)) } : {}) })),
 		steps: many(3, () => strip({ ...line(), info: maybe({ n: number() }) })),
 		order: strip({ lines: maybe(many(2, line)) }),
 		groups: many(2, () => ({ p: number(), members: many(2, line) })),
@@ -375,14 +382,14 @@ function defined(definition: Written): ReturnType<typeof defineExpression> & { v
 }
 const asked = [['formulas', 'f'], ['predicates', 'q'], ['predicates', 'e']] as const
 /** 求值器的結果和獨立的求值器比；回傳每一種結果各看到幾次。 */
-function compareEvaluation(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareEvaluation(seed: string, definitions: number, samples: number, nouns: object = NOUNS): ReadonlyMap<string, number> {
 	const random = generator(seed)
 	const seen = new Map<string, number>()
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = randomDefinition(random, nouns)
 		const handle = defined(definition).data
 		for (let sample = 0; sample < samples; sample++) {
-			const inputs = randomInputs(random)
+			const inputs = randomInputs(random, nouns)
 			const property = evaluateExpressionProperty(handle, 'kept', inputs)
 			const outcome = !property.success ? 'invalid' : property.outcome === 'failed' ? property.diagnostic.code : property.outcome
 			if (outcome !== expectedOf(definition, inputs, 'properties', 'kept'))
@@ -406,12 +413,12 @@ function compareEvaluation(seed: string, definitions: number, samples: number): 
 }
 
 /** 證明用的編碼和獨立的求值器比：輸入固定時，只能是求值器說的那一種結果。 */
-function compareEncoding(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareEncoding(seed: string, definitions: number, samples: number, nouns: object = NOUNS): ReadonlyMap<string, number> {
 	const random = generator(seed)
 	const seen = new Map<string, number>()
 	const limits = { nodes: 40_000, cases: 20_000, work: 20_000_000 }
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = randomDefinition(random, nouns)
 		const handle = defined(definition).data
 		const written = getCompiled(handle)!
 		const { compiled } = coreOf(handle, written)
@@ -420,7 +427,7 @@ function compareEncoding(seed: string, definitions: number, samples: number): Re
 			const { truth, ok } = encoding.predicates.get(name)!
 			const base = conjunction(encoding.constraints)
 			for (let sample = 0; sample < samples; sample++) {
-				const inputs = randomInputs(random)
+				const inputs = randomInputs(random, nouns)
 				const expected = expectedOf(definition, inputs, 'predicates', name)
 				const as = expected === 'true' ? allOf(ok, truth) : expected === 'false' ? allOf(ok, negate(truth)) : negate(ok)
 				const known = encoding.known(compiled === written ? inputs : (lowerInputs(written, inputs, written.dependencies.predicates[name]!.transitiveNouns) as { inputs: ExpressionInputs }).inputs)
@@ -470,12 +477,12 @@ function broken(definition: Written, claim: Exclude<Claim, string>, inputs: Writ
 	}
 }
 /** 證明、抽樣和限定大小的結論和獨立的求值器比：反例要真的是反例，證明了的在隨機的輸入上不能有反例。 */
-function compareClaims(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareClaims(seed: string, definitions: number, samples: number, nouns: object = NOUNS): ReadonlyMap<string, number> {
 	const random = generator(seed)
 	const seen = new Map<string, number>()
 	const limits = { maxCases: 200, maxWork: 200_000 }
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = randomDefinition(random, nouns)
 		const handle = defined(definition).data
 		const claims: readonly Exclude<Claim, string>[] = [
 			{ kind: 'settled', formula: 'f' },
@@ -492,7 +499,7 @@ function compareClaims(seed: string, definitions: number, samples: number): Read
 			{ kind: 'given', predicate: 'q', own: true },
 			{ kind: 'settled', formula: 'f', own: true },
 		]
-		const inputs = Array.from({ length: samples }, () => randomInputs(random))
+		const inputs = Array.from({ length: samples }, () => randomInputs(random, nouns))
 		// 限定大小看的是展開之後的定義（checkExpression 也是這樣呼叫它）。
 		const core = coreOf(handle, getCompiled(handle)!)
 		const withinSize = (claim: Written): ReturnType<typeof proveWithinSize> => {
@@ -525,17 +532,17 @@ function compareClaims(seed: string, definitions: number, samples: number): Read
 }
 
 /** mutant 的判斷和獨立的求值器比：「等價」的在隨機的輸入上分不出來，見證真的分得出來。 */
-function compareMutants(seed: string, definitions: number, samples: number): ReadonlyMap<string, number> {
+function compareMutants(seed: string, definitions: number, samples: number, nouns: object = NOUNS): ReadonlyMap<string, number> {
 	const random = generator(seed)
 	const seen = new Map<string, number>()
 	for (let index = 0; index < definitions; index++) {
-		const definition = randomDefinition(random)
+		const definition = randomDefinition(random, nouns)
 		const handle = defined(definition).data
 		const result = assessExpressionMutants(handle, [], { within: { formulas: ['f'], predicates: ['e'] }, limit: 12, samples: 40, limits: { maxCases: 100, maxWork: 100_000 } })
 		if (!result.success)
 			throw new Error(JSON.stringify(result.diagnostics))
 		const mutants = generateExpressionMutants(handle, { within: { formulas: ['f'], predicates: ['e'] }, limit: 12 }) as { mutants: readonly { definition: Written }[] }
-		const inputs = Array.from({ length: samples }, () => randomInputs(random))
+		const inputs = Array.from({ length: samples }, () => randomInputs(random, nouns))
 		for (const [at, verdict] of result.results.entries()) {
 			const label = `${verdict.mutant.change} ${verdict.verdict}`
 			seen.set(label, (seen.get(label) ?? 0) + 1)
@@ -579,6 +586,20 @@ describe('collect and an evaluator that only knows the written definition', () =
 			expect(seen.get(outcome), outcome)
 				.toBeGreaterThan(0)
 		}
+	})
+
+	// 平手時照清單原本的順序（D510），所以不會並列。
+	it.each([
+		['value', () => compareEvaluation('ordered evaluation', 100, 20, ORDERED)],
+		['true', () => compareEncoding('ordered encoding', 30, 4, ORDERED)],
+		['proof proved', () => compareClaims('ordered claims', 8, 40, ORDERED)],
+		['orderKey survived', () => compareMutants('ordered mutants', 6, 40, ORDERED)],
+	] as const)('never ties on lists with an order, wherever they are: %s', (outcome, compare) => {
+		const seen = compare()
+		expect(seen.has('ORDER_TIED'))
+			.toBe(false)
+		expect(seen.get(outcome))
+			.toBeGreaterThan(0)
 	})
 
 	it('is not wrong about its mutants', () => {

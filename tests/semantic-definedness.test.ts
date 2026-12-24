@@ -50,6 +50,7 @@ describe('the condition for having an answer (1)', () => {
 		noun('kinds', { type: 'enum', values: ['x', 'y'] }),
 		noun('tags', { type: 'set', of: 'kinds', optional: true }),
 		noun('rows', { type: 'list', identity: 'id', maxItems: 2, fields: [{ key: 'id', type: small() }, { key: 'up', type: { type: 'ref', list: 'rows', optional: true } }, { key: 'k', type: small({ optional: true }) }, { key: 'm', type: small() }] }),
+		noun('queue', { type: 'list', identity: 'id', ordered: true, maxItems: 2, fields: [{ key: 'id', type: small() }, { key: 'k', type: small({ optional: true }) }, { key: 'm', type: small() }] }),
 		noun('cells', { type: 'list', maxItems: 2, fields: [{ key: 'c', type: small() }] }),
 		noun('computed', small({ max: '1' }), { definedBy: { formula: 'limited' } }),
 		FEATURE,
@@ -121,12 +122,15 @@ describe('the condition for having an answer (1)', () => {
 		firstKinds: op('isEmpty', op('coalesce', pick([['m']], when(op('gt', field('id'), int(0)), { literal: { type: 'set', values: ['x'] } }, n('tags'))), { literal: { type: 'set', values: [] } })),
 		firstInRow: each('r', op('gte', pick([[of('s', 'm')]], of('s', 'k'), op('gte', of('s', 'm'), of('r', 'm')), 's'), int(0))),
 		firstInUnnamedRow: { op: 'forall', list: 'rows', holds: op('gte', op('coalesce', pick([[of('s', 'm')]], of('s', 'id'), undefined, 's'), int(0)), int(0)) },
+		// 清單有宣告順序：平手時照原本的順序，不看方向（D510）。
+		queueTied: op('gte', { ...pick([['m', 'desc']], field('k')), list: 'queue' }, int(0)),
+		queueLevels: op('gte', { ...pick([['m', 'desc'], ['k']], quotient(int(2), field('id')), given(field('k'))), list: 'queue' }, int(0)),
 		firstByFormula: op('gte', pick([['m'], ['id']], f('half')), int(0)),
 	}
 	const rowsOf = [
 		[], [{ id: 0, m: 0 }], [{ id: 0, m: 0, k: 1 }], [{ id: 0, m: 1, k: 1 }], [{ id: 0, up: 0, m: 1, k: 1 }], [{ id: 0, m: 1, k: 0 }, { id: 1, up: 0, m: 2 }], [{ id: 0, m: 0 }, { id: 1, up: 0, m: 1, k: 2 }], [{ id: 1, up: 2, m: 1, k: 1 }, { id: 2, up: 1, m: 2, k: 2 }],
 		// 並列，結果相同和不同。
-		[{ id: 0, m: 1, k: 1 }, { id: 1, m: 1, k: 1 }], [{ id: 0, m: 1, k: 0 }, { id: 2, m: 1, k: 1 }], [{ id: 0, m: 1 }, { id: 2, m: 1, up: 2 }], [{ id: 0, m: 0 }, { id: 2, m: 0 }],
+		[{ id: 0, m: 1, k: 1 }, { id: 1, m: 1, k: 1 }], [{ id: 1, m: 1, k: 1 }, { id: 0, m: 1, k: 1 }], [{ id: 2, m: 1, k: 1 }, { id: 0, m: 1 }], [{ id: 1, m: 1 }, { id: 0, m: 1, k: 1 }], [{ id: 0, m: 1, k: 0 }, { id: 2, m: 1, k: 1 }], [{ id: 0, m: 1 }, { id: 2, m: 1, up: 2 }], [{ id: 0, m: 0 }, { id: 2, m: 0 }],
 	]
 
 	it('agrees with the evaluator on every input, and always has an answer itself', async () => {
@@ -136,13 +140,15 @@ describe('the condition for having an answer (1)', () => {
 		const world = indexWorld(await indexOf(engine))
 		const rule_ = await stored(engine, 'rule', ids['tmp:r']!) as unknown as { expression: { predicates: Record<string, { key: string }> } }
 		const byKey = Object.fromEntries(Object.entries(rule_.expression.predicates).map(([id, item]) => [item.key, id]))
-		const fields = (world.noun(ids['tmp:rows']!)!.type as unknown as { fields: { id: string; key: string }[] }).fields
-		const compiledRow = (row: Readonly<Record<string, number>>) => Object.fromEntries(Object.entries(row).map(([key, value]) => [lifecycleCompiledName(fields.find(item => item.key === key)!.id), String(value)]))
+		const compiledRow = (row: Readonly<Record<string, number>>, list = 'rows') => {
+			const { fields } = world.noun(ids[`tmp:${list}`]!)!.type as unknown as { fields: { id: string; key: string }[] }
+			return Object.fromEntries(Object.entries(row).map(([key, value]) => [lifecycleCompiledName(fields.find(item => item.key === key)!.id), String(value)]))
+		}
 		const tag = world.setUniverse(ids['tmp:kinds']!)!.map(item => lifecycleCompiledName(item.id))
 		const cell = (world.noun(ids['tmp:cells']!)!.type as unknown as { fields: { id: string }[] }).fields[0]!.id
 		const inputs = (values: Readonly<Record<string, unknown>>) => Object.fromEntries(Object.entries({ ...values, cells: [{ [lifecycleCompiledName(cell)]: '1' }] }).map(([key, value]) => [lifecycleCompiledName(ids[`tmp:${key}`]!), value]))
-		const scalars = [null, '0', '1', '2'].flatMap(a => ['0', '1', '2'].flatMap(b => ([[null, null], ['', []], ['A', [tag[0]]], ['aa', [tag[1]]], ['b', tag]] as const).map(([word, tags]) => ({ a, b, word, tags, rows: [] as unknown[] }))))
-		const lists = rowsOf.flatMap(rows => ['0', '1', '2'].map(b => ({ a: '1', b, word: 'a', tags: [], rows: rows.map(row => compiledRow(row as unknown as Record<string, number>)) })))
+		const scalars = [null, '0', '1', '2'].flatMap(a => ['0', '1', '2'].flatMap(b => ([[null, null], ['', []], ['A', [tag[0]]], ['aa', [tag[1]]], ['b', tag]] as const).map(([word, tags]) => ({ a, b, word, tags, rows: [] as unknown[], queue: [] as unknown[] }))))
+		const lists = rowsOf.flatMap(rows => ['0', '1', '2'].map(b => ({ a: '1', b, word: 'a', tags: [], rows: rows.map(row => compiledRow(row as unknown as Record<string, number>)), queue: rows.map(row => compiledRow(Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'up')), 'queue')) })))
 		const cases = [...scalars, ...lists]
 		const seen = new Map<string, Set<boolean>>()
 		for (const [key, id] of Object.entries(byKey)) {

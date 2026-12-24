@@ -44,6 +44,10 @@ export function neverTies(type: DeepReadonly<ExpressionListType>, node: DeepRead
 	const { orderBy = [], of } = node
 	return placedLast(type, node) || orderBy.some(({ by }) => isIdentity(type, node, by)) || (of !== undefined && (sameForAll(of) || orderKeyOf(node) !== undefined))
 }
+/** `collect` 選哪一筆可能取決於清單的順序：平手照原本的順序（{@link placedLast}），而且沒有一層照識別欄位排（有的話不會平手）。 */
+export function tiesByPlace(type: DeepReadonly<ExpressionListType>, node: DeepReadonly<ExpressionCollect>): boolean {
+	return placedLast(type, node) && !(node.orderBy ?? []).some(({ by }) => isIdentity(type, node, by))
+}
 /** 每一筆算出來都一樣：字面值，或和這一筆無關的名詞、公式。 */
 export function sameForAll(value: DeepReadonly<ExpressionNode>): boolean {
 	return 'op' in value ? value.op === 'checked' && sameForAll(value.arg) : 'literal' in value || 'absent' in value || 'noun' in value || 'formula' in value
@@ -59,12 +63,12 @@ export function isIdentity(type: DeepReadonly<ExpressionListType>, { as }: { rea
 	return 'field' in value && value.follow === undefined && (value.of === undefined || value.of === as) && value.field === identityOf(type)
 }
 
-/** 運算式（展開之後的）看不看清單的順序：讀 `{ position }`、照位置比兩份清單，或有 `collect`（清單有宣告 `ordered` 時，平手照原本的順序選）。 */
+/** 運算式（展開之後的）讀不讀位置：`{ position }`，或照位置比兩份清單。`collect` 平手時看不看順序另外問 {@link tiesByPlace}。 */
 export function readsOrder(value: unknown): boolean {
 	if (typeof value !== 'object' || value === null)
 		return false
-	const { position, at, op } = value as Record<string, unknown>
-	return typeof position === 'string' || typeof at === 'string' || op === 'collect' || Object.values(value)
+	const { position, at } = value as Record<string, unknown>
+	return typeof position === 'string' || typeof at === 'string' || Object.values(value)
 		.some(readsOrder)
 }
 
