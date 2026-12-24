@@ -3,7 +3,7 @@ import { argon2Sync, randomBytes } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { Argon2BusyError, ARGON2_MAX_CONCURRENCY, ARGON2ID_PARAMETERS, hashPassword, parsePasswordHash, setArgon2QueueLimitForTests, takeArgon2Peak, verifyAgainstDummy, verifyPassword } from '../src/platform/accounts/password'
-import { clientAddress, FailureRateLimiter, rateLimitAddressKey } from '../src/platform/accounts/rate-limit'
+import { clientAddress, FailureRateLimiter, parseTrustedProxy, rateLimitAddressKey } from '../src/platform/accounts/rate-limit'
 import { parseSessionCookie, SETUP_TOKEN_PATTERN } from '../src/platform/accounts/secrets'
 import { ACCOUNT_ERROR_HTTP_STATUS, AccountError, AccountService, credentialSurvives, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, type PasswordHasher } from '../src/platform/accounts/service'
 import type { PlatformDatabase } from '../src/platform/database/connection'
@@ -117,6 +117,54 @@ describe.runIf(RUNS_SQLITE)('sign-in rate limiting (D192)', () => {
 		expect(clientAddress({ remoteAddress: '::ffff:127.0.0.1', forwardedFor: 'not-an-ip', trustProxy: true })).toBe('127.0.0.1')
 		expect(clientAddress({ remoteAddress: '::ffff:10.1.2.3', forwardedFor: undefined, trustProxy: true })).toBe('10.1.2.3')
 		expect(clientAddress({ remoteAddress: undefined, forwardedFor: undefined, trustProxy: false })).toBe('unknown')
+	})
+
+	describe('a list of trusted proxies in SPECDESK_TRUST_PROXY (D510)', () => {
+		// 三層：specdesk 前面的 proxy（192.0.2.10）、TLS 的 proxy（192.0.2.20）、tunnel 的網段（198.51.100.0/24）。
+		const trustProxy = ['192.0.2.10', '192.0.2.20', '198.51.100.0/24', '2001:db8:ffff::/48']
+		const from = (remoteAddress: string | undefined, forwardedFor: string | undefined) => clientAddress({ remoteAddress, forwardedFor, trustProxy })
+
+		it('skips every trusted hop from the right and takes the first address outside the list', () => {
+			expect(from('192.0.2.10', '203.0.113.9, 192.0.2.20')).toBe('203.0.113.9')
+			expect(from('::ffff:192.0.2.10', '203.0.113.9, 198.51.100.7, 192.0.2.20')).toBe('203.0.113.9')
+			expect(from('192.0.2.10', '2001:DB8:1::9, 2001:db8:ffff::1, 192.0.2.20')).toBe('2001:db8:1::9')
+		})
+
+		it('never takes an address the client wrote itself, left of the one a trusted proxy saw', () => {
+			expect(from('192.0.2.10', '203.0.113.1, 203.0.113.9, 198.51.100.7, 192.0.2.20')).toBe('203.0.113.9')
+			// 用戶端假裝自己前面還有可信的 proxy。
+			expect(from('192.0.2.10', '203.0.113.1, 192.0.2.20, 203.0.113.9, 192.0.2.20')).toBe('203.0.113.9')
+		})
+
+		it('ignores the header when the connection itself does not come from a trusted proxy', () => {
+			expect(from('192.0.2.11', '203.0.113.9')).toBe('192.0.2.11')
+			expect(from('192.0.2.11', '203.0.113.9, 192.0.2.20')).toBe('192.0.2.11')
+			expect(from(undefined, '203.0.113.9')).toBe('unknown')
+		})
+
+		it('stops at the last trusted hop when the rest is missing or is not an address', () => {
+			expect(from('192.0.2.10', undefined)).toBe('192.0.2.10')
+			expect(from('192.0.2.10', '192.0.2.20')).toBe('192.0.2.20')
+			expect(from('192.0.2.10', '203.0.113.9, spoofed, 192.0.2.20')).toBe('192.0.2.20')
+			expect(from('192.0.2.10', ' , ')).toBe('192.0.2.10')
+		})
+
+		it('gives clients behind the same proxies separate counts, so one cannot lock out another', () => {
+			const limiter = new FailureRateLimiter(POLICY.signInRateLimit, () => 1_000)
+			const key = (client: string) => `ip:${rateLimitAddressKey(from('192.0.2.10', `${client}, 198.51.100.7, 192.0.2.20`))}`
+			for (let attempt = 0; attempt < POLICY.signInRateLimit.maxAttempts; attempt++) limiter.fail([key('203.0.113.9')])
+			expect(limiter.blocked([key('203.0.113.9')])).toBe(60)
+			expect(limiter.blocked([key('203.0.113.10')])).toBeUndefined()
+		})
+
+		it('accepts addresses and CIDR ranges, and refuses what would trust everyone or cannot be read', () => {
+			expect(parseTrustedProxy('192.0.2.10')).toBe('192.0.2.10')
+			expect(parseTrustedProxy('::ffff:192.0.2.10')).toBe('192.0.2.10')
+			expect(parseTrustedProxy('198.51.100.0/24')).toBe('198.51.100.0/24')
+			expect(parseTrustedProxy('2001:DB8::/32')).toBe('2001:db8::/32')
+			for (const invalid of ['', 'traefik', '192.0.2.0/33', '192.0.2.0/0', '::/0', '2001:db8::/129', '192.0.2.0/', '192.0.2.0/24/8', '192.0.2.0/-1', '::ffff:192.0.2.0/120'])
+				expect(parseTrustedProxy(invalid), invalid).toBeUndefined()
+		})
 	})
 
 	it('counts an IPv6 address by its /64 and an IPv4 address whole', () => {

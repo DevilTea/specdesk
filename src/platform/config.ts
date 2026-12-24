@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { inspect } from 'node:util'
 
 import { parseBindHost, parseConfiguredOrigin, resolveNetworkConfig, type NetworkConfig, type NetworkProvenance, type NetworkSettingLabels, type NetworkSettingSource } from '../server/network-access'
+import { parseTrustedProxy, type TrustProxy } from './accounts/rate-limit'
 import { decodeSecretKey, SECRET_KEY_GENERATE_HINT, SecretKeyring } from './secret-key'
 import { CLAIM_LIMIT_CEILING, CLAIM_LIMIT_DEFAULT, CLAIM_LIMIT_MIN, CLAIM_LIMIT_VARIABLE, LIFECYCLE_WORK_LIMIT_CEILING, LIFECYCLE_WORK_LIMIT_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, LIFECYCLE_WORK_LIMIT_VARIABLE, PROOF_CASE_LIMIT_CEILING, PROOF_CASE_LIMIT_DEFAULT, PROOF_CASE_LIMIT_MIN, PROOF_CASE_LIMIT_VARIABLE, setCheckLimits, type CheckLimits } from './semantic/check-limits'
 import { GUARD_COMBINATION_LIMIT_CEILING, GUARD_COMBINATION_LIMIT_DEFAULT, GUARD_COMBINATION_LIMIT_MIN, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_CEILING, GUARD_WORK_LIMIT_DEFAULT, GUARD_WORK_LIMIT_MIN, GUARD_WORK_LIMIT_VARIABLE, setGuardLimits, type GuardAbstractionLimits } from './semantic/guard-limits'
@@ -89,10 +90,10 @@ export type PlatformNetworkConfig = Readonly<{
 	/** 三個網路變數有任何一個設定時，驗證過的 bind 位址和 origin 組合；否則 undefined。 */
 	configured: NetworkConfig | undefined
 	/**
-	 * `SPECDESK_TRUST_PROXY`：登入頻率限制要不要用 `X-Forwarded-For` 最右邊的位址當連線來源（P0-05，
-	 * 見 `src/platform/accounts/rate-limit.ts` 的 `clientAddress`）。只影響頻率限制。
+	 * `SPECDESK_TRUST_PROXY`：登入頻率限制要不要從 `X-Forwarded-For` 取連線來源，以及信任哪些 proxy（P0-05、
+	 * D510，見 `src/platform/accounts/rate-limit.ts` 的 `clientAddress`）。只影響頻率限制。
 	 */
-	trustProxy: boolean
+	trustProxy: TrustProxy
 }>
 
 export type PlatformPolicy = Readonly<{
@@ -436,6 +437,25 @@ function readDatabase(reader: Reader, home: string): DatabaseConfig {
 
 const ENV_LABELS: NetworkSettingLabels = Object.freeze({ host: 'SPECDESK_LISTEN_HOST', origin: 'SPECDESK_PUBLIC_URL / SPECDESK_ALLOWED_ORIGINS' })
 
+/** `true`、`false`，或信任的 proxy 清單（IP 或 CIDR，逗號或空白分隔；D510）。 */
+function readTrustProxy(reader: Reader): TrustProxy {
+	const entries = reader.list('SPECDESK_TRUST_PROXY')
+	if (entries === undefined) return false
+	if (entries.length === 1 && /^(?:true|false)$/iu.test(entries[0]!)) return entries[0]!.toLowerCase() === 'true'
+	const trusted: string[] = []
+	let valid = entries.length > 0
+	if (!valid) reader.problems.push('SPECDESK_TRUST_PROXY lists no address.')
+	for (const entry of entries) {
+		const parsed = parseTrustedProxy(entry)
+		if (parsed === undefined) {
+			reader.problems.push(`SPECDESK_TRUST_PROXY ${JSON.stringify(entry)} is not true, false, an IP address or a CIDR range (prefix length 1 or more).`)
+			valid = false
+		}
+		else if (!trusted.includes(parsed)) trusted.push(parsed)
+	}
+	return valid ? Object.freeze(trusted) : false
+}
+
 function readNetwork(reader: Reader, env: Env): PlatformNetworkConfig {
 	const listenHostRaw = reader.plain('SPECDESK_LISTEN_HOST')
 	// Nitro 的 node-server 用 `NITRO_PORT || PORT` 決定 port；這裡只驗證，不另外取名字。
@@ -444,7 +464,7 @@ function readNetwork(reader: Reader, env: Env): PlatformNetworkConfig {
 	if (portVariable === 'NITRO_PORT') reader.sources.set('PORT', 'environment')
 	const publicUrlRaw = reader.plain('SPECDESK_PUBLIC_URL')
 	const allowedRaw = reader.list('SPECDESK_ALLOWED_ORIGINS') ?? []
-	const trustProxy = reader.boolean('SPECDESK_TRUST_PROXY', false)
+	const trustProxy = readTrustProxy(reader)
 
 	let valid = true
 	let listenHost: string | undefined
@@ -563,7 +583,7 @@ function displayValue(config: PlatformConfig, name: string): string {
 		case 'PORT': return String(config.network.port)
 		case 'SPECDESK_PUBLIC_URL': return config.network.publicUrl ?? ''
 		case 'SPECDESK_ALLOWED_ORIGINS': return config.network.allowedOrigins.join(', ')
-		case 'SPECDESK_TRUST_PROXY': return String(config.network.trustProxy)
+		case 'SPECDESK_TRUST_PROXY': return typeof config.network.trustProxy === 'boolean' ? String(config.network.trustProxy) : config.network.trustProxy.join(', ')
 		case 'SPECDESK_LOG_LEVEL': return config.logLevel
 		case 'SPECDESK_ALLOW_LOCAL_REMOTES': return String(config.git.allowLocalRemotes)
 		case 'SPECDESK_SECRET_KEY': return 'set'

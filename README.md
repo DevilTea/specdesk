@@ -72,7 +72,7 @@ A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, 
 | `PORT` (or `NITRO_PORT`) | `3000` | An integer from 1 to 65535. |
 | `SPECDESK_PUBLIC_URL` | unset | The origin people use to reach specdesk, such as `https://specdesk.corp.example`: `http://` or `https://`, a host and an optional port, no path. It is also an allowed origin. |
 | `SPECDESK_ALLOWED_ORIGINS` | unset | More origins in the same form, separated by commas or spaces. |
-| `SPECDESK_TRUST_PROXY` | `false` | `true` or `false`. Whether sign-in rate limiting takes the client address from `X-Forwarded-For` (see [Sign-in rate limiting](#sign-in-rate-limiting)). It changes nothing else. |
+| `SPECDESK_TRUST_PROXY` | `false` | `true`, `false`, or a comma-separated list of the proxies to trust (IP addresses or CIDR ranges). Whether sign-in rate limiting takes the client address from `X-Forwarded-For` (see [Sign-in rate limiting](#sign-in-rate-limiting)). It changes nothing else. |
 | `SPECDESK_ALLOW_LOCAL_REMOTES` | `false` | `true` or `false`. Whether a project may connect a repository by a local path or `file://` URL (D26), for trials and tests only; off by default, `specdesk dev` included. Even when on, paths inside `SPECDESK_HOME` are refused, but that check only guards against mistakes: a local remote assumes the host's filesystem is trusted (an outside repository can still reach into the data directory through alternates or symbolic-link refs), so do not turn this on for a team server. |
 | `SPECDESK_LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` (`debug` logs the same as `info` for now). Security warnings at startup, such as a plain HTTP origin, are logged at `warn`. |
 | `SPECDESK_SECRET_KEY` (secret) | none, required | Base64 that decodes to at least 32 bytes and contains uppercase and lowercase letters. |
@@ -187,6 +187,8 @@ State-changing requests authenticated with the cookie (`POST`, `PUT`, `PATCH`, `
 Failed sign-ins are limited to `SPECDESK_SIGN_IN_MAX_ATTEMPTS` (10) per `SPECDESK_SIGN_IN_WINDOW_SECONDS` (60), counted separately for the client address (an IPv6 address counts by its /64) and for the account: the account the username or email names, so typing the username or the email counts the same, or the typed text when it names no account. Each attempt counts as a failure before the password is checked and is taken back when it succeeds, so requests sent at the same time cannot get past the limit. Because the username and the email share one count, someone who blocks a username can tell from another address whether an email belongs to the same account (it is refused with `429` too); this is accepted, since both counts would otherwise let a guesser double their attempts. Once a count is reached, sign-ins for that address or that account are refused with `429 auth.rate_limited` and `Retry-After` until the oldest failure leaves the window, without checking the password. Invalid setup links are limited the same way per client address, also counted before the link is looked up and taken back unless the link turns out not to exist. The counts live in memory and start over when the server restarts; at most 10,000 names are kept, and the oldest that are not currently blocked go first. At most half of libuv's thread pool (2 of the default 4) runs argon2id at once, so a burst of sign-ins queues instead of starving file and DNS work; when 64 password checks are already waiting, a further sign-in or password setup is refused with `503 auth.busy` and `Retry-After: 1` and does not count as a failure.
 
 The client address is the connection's peer address, unless `SPECDESK_TRUST_PROXY=true`: then it is the rightmost address in `X-Forwarded-For`, which the reverse proxy appends (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Turn it on only when every connection comes through that proxy (specdesk listens on loopback, or a firewall blocks its port); otherwise a client that connects directly can put any address there. Without it, every client behind one proxy shares one address count; the per-account count still applies.
+
+With several proxies in a row, or when something other than the proxy can reach specdesk's port, list the proxies instead: `SPECDESK_TRUST_PROXY=192.0.2.10,198.51.100.0/24`. The header is then read only when the connection itself comes from a listed address, and listed addresses are skipped from the right: the first one outside the list is the client. If an entry is not an IP address, or every entry is listed, the last trusted address counts. List each proxy's own address as the next one sees it, and nothing wider: any host in the list can choose the address it is counted under. An invalid entry, or a range that covers everyone (`/0`), stops specdesk from starting.
 
 ### Projects, members and roles
 
@@ -371,7 +373,7 @@ On a configured origin, members sign in and work as they do on loopback, with th
 
 `specdesk account create` and `setup-link` without `--origin` name `SPECDESK_PUBLIC_URL`, or else the running server's loopback origin (from `instance.json`), or else the loopback origin on the configured port. Pass `--origin https://specdesk.corp.example` for a link that people on the network can open.
 
-**Plain HTTP on a network.** specdesk itself serves plain HTTP only. It refuses `NITRO_SSL_CERT` / `NITRO_SSL_KEY`, and it never reads `X-Forwarded-Proto`, `X-Forwarded-Host` or other forwarding headers; the only exception is `X-Forwarded-For`, read for sign-in rate limiting when `SPECDESK_TRUST_PROXY=true`. An `https` origin is served by a front end that terminates TLS. On an `http` origin other than loopback, passwords, setup links, session cookies and Tokens cross the network in clear text, and anyone on that network can capture and reuse them. specdesk warns about each such origin at startup and on its sign-in page. Prefer an `https` origin behind a TLS-terminating reverse proxy; use a plain `http` LAN origin only on a network you trust.
+**Plain HTTP on a network.** specdesk itself serves plain HTTP only. It refuses `NITRO_SSL_CERT` / `NITRO_SSL_KEY`, and it never reads `X-Forwarded-Proto`, `X-Forwarded-Host` or other forwarding headers; the only exception is `X-Forwarded-For`, read for sign-in rate limiting when `SPECDESK_TRUST_PROXY` is `true` or lists the proxy. An `https` origin is served by a front end that terminates TLS. On an `http` origin other than loopback, passwords, setup links, session cookies and Tokens cross the network in clear text, and anyone on that network can capture and reuse them. specdesk warns about each such origin at startup and on its sign-in page. Prefer an `https` origin behind a TLS-terminating reverse proxy; use a plain `http` LAN origin only on a network you trust.
 
 **Reverse proxy.** The proxy must forward the client's `Host` unchanged, with its port, and must not buffer the response streams (MCP answers can be server-sent events). For nginx:
 
@@ -385,7 +387,7 @@ server {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;   # the client's Host, port included
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;   # read only with SPECDESK_TRUST_PROXY=true
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;   # read only with SPECDESK_TRUST_PROXY
         proxy_set_header Connection "";
         proxy_buffering off;                 # stream server-sent events as they are written
         proxy_cache off;
@@ -396,7 +398,7 @@ server {
 
 With a proxy on the same host, keep the default loopback bind: the proxy is then the only way in. A wildcard bind (`--host 0.0.0.0` or `::`) also serves the plain port to the network, so with only `https` origins `specdesk dev` prints a warning at startup; keep the loopback bind, or block the raw port with a firewall.
 
-A proxy that rewrites `Host` to the loopback address makes its requests look local. State-changing requests then fail the `Origin` check, but reads and platform administration would be treated as local, so always forward `Host`. Failed sign-ins are rate-limited per connecting address unless `SPECDESK_TRUST_PROXY=true` (see [Sign-in rate limiting](#sign-in-rate-limiting)); without it, every client behind one proxy shares one address count.
+A proxy that rewrites `Host` to the loopback address makes its requests look local. State-changing requests then fail the `Origin` check, but reads and platform administration would be treated as local, so always forward `Host`. Failed sign-ins are rate-limited per connecting address unless `SPECDESK_TRUST_PROXY` is set (see [Sign-in rate limiting](#sign-in-rate-limiting)); without it, every client behind one proxy shares one address count.
 
 ## Checks
 
