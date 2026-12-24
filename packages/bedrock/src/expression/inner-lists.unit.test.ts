@@ -1,11 +1,14 @@
 // 清單的每一筆裡面又有清單時，逐筆讀裡面的那一份（補格式組 2a，D508 (1)）：讀到的只有那一筆的，證明、抽樣、性質和分支的結論和逐一求值相同。
 import type { ExpressionClaim } from './proof'
 import type { ExpressionDefinition, ExpressionInputs, ExpressionListSource, ExpressionNode, ExpressionPredicate } from './types'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { defineExpression, getCompiled } from './definition'
 import { analyzeExpressionBranches, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, evaluateExpression, evaluateExpressionProperty, proveExpression, sampleExpression } from './index'
 import { loweredHandle } from './record-map'
 import { sampleInputs } from './sampling'
+
+// 隨機比對算得多，整套一起跑又量 coverage 時會超過預設的 5 秒；這裡量的是對不對，不是快不快。
+vi.setConfig({ testTimeout: 30_000 })
 
 const integer = { type: 'integer', min: '0', max: '2' } as const
 const field = (name: string, of?: string): ExpressionNode => ({ field: name, ...(of === undefined ? {} : { of }) })
