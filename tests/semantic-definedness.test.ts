@@ -76,6 +76,7 @@ describe('the condition for having an answer (1)', () => {
 		listByMissing: { orderBy: [by('k'), by('id')], limit: int(1) },
 		listDivides: { orderBy: [by('m', 'desc'), by('id')], limit: int(1), of: { record: { x: r('id'), y: quotient(int(2), r('m')) } } },
 		listNeeds: { where: op('gte', r('m'), int(1)), of: { record: { x: r('k') } } },
+		listHole: { of: when(op('gt', r('m'), int(0)), { record: { x: r('id') } }, ABSENT) },
 		listQueue: { list: 'queue', type: { ordered: true }, orderBy: [by('m')], limit: n('b') },
 		listQueueFirst: { list: 'queue', limit: int(1) },
 	}
