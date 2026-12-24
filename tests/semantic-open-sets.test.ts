@@ -15,7 +15,7 @@ import { blocksMerge } from '../src/platform/derived-index/validate'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches } from '../src/platform/semantic/coverage'
 import { definedSource } from '../src/platform/semantic/definedness'
-import { closureOf, compileDefinitions } from '../src/platform/semantic/expression-compile'
+import { closureOf, compileDefinitions, typeSummary } from '../src/platform/semantic/expression-compile'
 import { walkPredicate, type ExpressionReference } from '../src/platform/semantic/expression-format'
 import { evaluateInIndex, rulePropertyViews } from '../src/platform/semantic/expression-reads'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
@@ -150,7 +150,8 @@ describe('the element types of a set (acceptance 1, 2)', () => {
 	})
 
 	it('refuses a formula type it cannot read, and stays usable when Git holds one (A, 11 §2)', async () => {
-		const broken = [{ type: 'set' }, { type: 'set', of: null }, { type: 'set', of: [] }, { type: 'set', of: {} }, { type: 'set', of: { type: 'enum' } }, { type: 'set', of: { type: 'ref' } }, { type: 'set', of: { type: 'list', fields: null } }, { type: 'enum' }, { type: 'enum', values: [null] }, { type: 'list', fields: null }, { type: 'record', fields: [null] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'set' } }] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'ref' } }] }]
+		const broken = [{ type: 'set' }, { type: 'set', of: null }, { type: 'set', of: [] }, { type: 'set', of: {} }, { type: 'set', of: { type: 'enum' } }, { type: 'set', of: { type: 'ref' } }, { type: 'set', of: { type: 'list', fields: null } }, { type: 'enum' }, { type: 'enum', values: [null] }, { type: 'list', fields: null }, { type: 'record', fields: [null] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'set' } }] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'ref' } }] },
+			null, { noun: 5 }, ...[{ type: 'set', noun: 'x' }, { type: 'list', noun: 'perm' }, { type: 'record', fields: null, noun: id(8) }, { noun: 'x' }].map(type => ({ type: 'record', fields: [{ id: id(9), key: 'a', type }] }))]
 		const { engine, root } = await expressionWorkspace(cleanup)
 		const formula = (type: unknown) => ({ op: 'create', kind: 'rule', alias: 'tmp:eff', data: { parent: 'tmp:f', statement: '規則。', expression: { formulas: { eff: { type, expression: op('union', n('tags'), n('wantedTags')) } }, predicates: { usesEff: { predicate: op('subset', { formula: 'eff' }, n('tags')) } } } } }) as unknown as SemanticOperation
 		for (const type of broken) {
@@ -182,8 +183,24 @@ describe('the element types of a set (acceptance 1, 2)', () => {
 			expandHandoffScope(index, rule)
 			computeImpact(index, [ids['tmp:tags']!], PRODUCT_IMPACT_POLICY, new Set([ids['tmp:tags']!]), index)
 			await rulePropertyViews(indexWorld(index), rule)
+			// 運算式剛好放得進別的型別時也說型別錯了，不拿別的型別代替。
+			const asked = await evaluateInIndex(index, { definitions: ['usesEff'], inputs: { tags: ['a'], wantedTags: [] } }) as { diagnostics?: readonly { path: string }[] }
+			expect(asked.diagnostics?.map(item => item.path.split('/').at(-1)), `${label} ${JSON.stringify(asked)}`).toContain('type')
 			expect(() => [indexWorld(index).fieldLabel(id(9)), indexWorld(index).recordFieldKey(id(9))], label).not.toThrow()
 		}
+	})
+
+	it('says where the type is wrong first when the names in the expression cannot be found either (A)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const formula = (type: unknown, expression: unknown) => ({ op: 'create', kind: 'rule', alias: 'tmp:eff', data: { parent: 'tmp:f', statement: '規則。', expression: { formulas: { eff: { type, expression } } } } }) as unknown as SemanticOperation
+		const field = await refusal(write(engine, [...NOUNS, formula({ type: 'record', fields: [{ key: 'tags', type: { type: 'set', of: { type: 'text', optional: true } } }] }, { record: { tags: n('tags') } })]))
+		expect(field[0]?.[1]).toMatch(/\/formulas\/eff\/type\/fields\/0\/type\/of/u)
+		const picked = await refusal(write(engine, [...NOUNS, formula({ type: 'enum' }, { op: 'if', condition: op('isEmpty', n('tags')), then: { literal: { type: 'enum', value: 'x' } }, else: { literal: { type: 'enum', value: 'x' } } })]))
+		expect(picked[0]?.[1]).toMatch(/\/formulas\/eff\/type/u)
+	})
+
+	it('reads a rule whose type has a wrong optional', () => {
+		for (const type of [{ type: 'text', optional: 'yes' }, { type: 'set', of: { type: 'integer', optional: 1 } }]) expect(() => typeSummary(type as unknown as StoredNounType)).not.toThrow()
 	})
 
 	it('describes the set to the page', async () => {

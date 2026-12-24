@@ -783,7 +783,11 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			let converted: unknown
 			if (entry.kind === 'formula' && Object.hasOwn(rest, 'expression')) converted = element.expression = node(rest.expression, bodyAt)
 			if (entry.kind === 'predicate' && Object.hasOwn(rest, 'predicate')) converted = element.predicate = predicate(rest.predicate, bodyAt)
+			const found = issues.length
 			resolveByType(converted, entry.kind, bodyAt, entry.kind === 'formula' ? declaredTypes.get(entry.id) : undefined, entry.kind)
+			// 型別寫錯時，運算式裡的名稱也跟著找不到：先說型別錯在哪裡。
+			const written = issues.length > found && declaredTypes.get(entry.id) === undefined ? convertedTypes.get(entry.id) : undefined
+			if (written?.issues.length === 0) issues.splice(found, 0, ...validateNounType(written.type, jsonPointer(entry.at, 'type'), 'storage').map(issue => ({ ...issue, code: 'semantic.expression_invalid' })))
 			;(entry.kind === 'formula' ? formulas : predicates)[entry.id] = element as JsonObject
 		}
 		// 性質（W-03g2，D361）：`assume`、`holds` 是 Predicate；`followUp` 的 key 是名詞（`map` 的 `set` 的 key 是那個 list 名詞的欄位）。

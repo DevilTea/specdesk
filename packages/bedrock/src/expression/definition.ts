@@ -820,6 +820,8 @@ function listPart(name: string, type: DeepReadonly<ExpressionListType>, expressi
 	if ('op' in expression && expression.op === 'checked') {
 		// 展開之後，`record` 裡面的清單有沒有給寫在外面（lowering.ts）。
 		context.expanded = true
+		if (expression.reads !== undefined)
+			context.direct.get(scope.owner)!.nouns.add(expression.reads)
 		const needs = (expression.needs ?? []).map((need, index) => infer(need, [...at, 'needs', index], scope, context))
 		return needs.every(Boolean) && listPart(name, type, expression.arg, at, path, context)
 	}
