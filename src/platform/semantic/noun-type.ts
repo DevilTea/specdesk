@@ -275,7 +275,7 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 		return issues
 	}
 	if (value.type === 'list') {
-		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list noun always has a value, an empty list when there is nothing; optional goes on a scalar or record noun, or on a field (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
+		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list always has a value, an empty list when there is nothing; optional goes on a scalar or record noun, or on a field (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
 		listFields(value, path, 0)
 	}
 	else if (value.type === 'record') recordType(value, path, false, 1, false)

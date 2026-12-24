@@ -203,13 +203,16 @@ describe('an order that is not settled (3; D511, D512)', () => {
 })
 
 describe('conditions made from a list formula', () => {
-	it('finds the conflict when limit asks a predicate by name', async () => {
+	it('finds the conflict when limit asks a predicate by name or reads a list itself', async () => {
 		const target = noun('target', { type: 'integer', min: '0', max: '9' })
 		const go: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:o', data: { key: 'go', title: '去', outcomes: [{ key: 'refused', code: 'REFUSED', title: '不能', kind: 'failure' }, { key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['target'] }] } as unknown as JsonObject }
-		const large = op('gt', { noun: 'keep' }, int(1))
+		const more = op('gt', { noun: 'keep' }, int(1))
 		const effect = (alias: string, value: number) => rule(alias, { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { target: int(value) } }] } })
-		for (const condition of [large, { predicate: 'large' }]) {
-			const limited = kept({ orderBy: [NEWEST], limit: { op: 'if', condition, then: int(1), else: int(2) } })
+		const choose = (condition: unknown) => ({ op: 'if', condition, then: int(1), else: int(2) })
+		const early = (as?: string) => ({ op: 'exists', list: 'versions', ...(as ? { as } : {}), holds: op('gt', { field: 'savedAt', ...(as ? { of: as } : {}) }, int(3)) })
+		const some = { op: 'count', list: 'versions', where: op('gt', { field: 'savedAt' }, int(3)) }
+		for (const [large, limit] of [[more, choose(more)], [more, choose({ predicate: 'large' })], [more, some], [early(), choose({ predicate: 'large' })], [early('first0'), choose({ predicate: 'large' })], [early('v'), choose({ predicate: 'large' })]] as const) {
+			const limited = kept({ orderBy: [NEWEST], limit })
 			const refused = rule('tmp:r', { anchors: [{ operationId: 'go', kind: 'condition', outcome: 'refused', predicate: 'some' }], expression: { formulas: { kept: limited }, predicates: { large: { predicate: large }, some: { predicate: op('gt', { op: 'count', list: { formula: 'kept' } }, int(0)) } } } })
 			const { engine, ids } = await workspace(target, go, refused, effect('tmp:a', 1), effect('tmp:b', 2))
 			expect((await validate(engine)).filter(item => item.node === ids['tmp:o']).map(item => item.code)).toEqual(['effect.conflict'])
@@ -264,8 +267,17 @@ describe('ranking by counting (5; collaboration 84)', () => {
 		expect(await ranks(newer(window))).toEqual([])
 		const between = { op: 'count', list: 'versions', as: 'o', where: op('all', op('gt', of('o', 'savedAt'), of('v', 'savedAt')), op('lt', of('o', 'savedAt'), of('w', 'savedAt'))) }
 		expect((await found(rule('tmp:r', { expression: { predicates: { next: { predicate: { op: 'exists', list: 'versions', as: 'v', holds: { op: 'exists', list: 'versions', as: 'w', holds: op('eq', between, int(0)) } } } } } }))).map(item => item.code)).toEqual([])
+		// 另一個條件只是篩選誰算進去、方向相同，或在 `any` 的另一個分支，都還是排名。
+		expect(await ranks(newer(op('all', later, op('lte', of('o', 'savedAt'), of('o', 'id')))))).toHaveLength(1)
+		expect(await ranks(newer(op('all', later, op('gt', of('o', 'savedAt'), op('sub', of('v', 'savedAt'), int(1))))))).toHaveLength(1)
+		expect(await ranks(newer(op('any', later, op('lt', of('o', 'savedAt'), op('sub', of('v', 'savedAt'), int(1))))))).toHaveLength(1)
+		// 一段範圍裡另外比了別的值：那個值才是排名，和條件的順序無關。
+		const score = (item: string) => op('add', of(item, 'savedAt'), of(item, 'id'))
+		for (const args of [[window, op('gt', score('o'), score('v'))], [op('gt', score('o'), score('v')), window]]) expect(await ranks(newer(op('all', ...args)))).toHaveLength(1)
+		// `not` 裡面的方向相反。
+		expect(await ranks(newer(op('all', op('not', op('gt', of('o', 'savedAt'), of('v', 'savedAt'))), op('gte', of('o', 'savedAt'), op('sub', of('v', 'savedAt'), int(2))))))).toEqual([])
 		// 只多一個固定的界限，還是排名。
-		expect(await ranks(newer(op('all', later, op('gte', of('o', 'savedAt'), int(1)))))).toHaveLength(1)
+		for (const bound of ['gte', 'lte']) expect(await ranks(newer(op('all', later, op(bound, of('o', 'savedAt'), int(4)))))).toHaveLength(1)
 		expect(await ranks({ ...newer(op('gt', of('o', 'savedAt'), of('v', 'savedAt'))), where: op('lt', { op: 'count', list: 'steps', as: 'o', where: later }, { noun: 'keep' }) })).toEqual([])
 	}, 60_000)
 })

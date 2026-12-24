@@ -266,8 +266,7 @@ function listOk(world: ExpressionWorld, type: StoredListType, value: unknown, ou
 	const parts = isRecord(value) && value.op === 'collect' && value.first === undefined ? arranged(world, value, outer) : undefined
 	if (!isRecord(value) || !parts) return TRUE
 	const { names: [item, other, third], list, scopeOf, both, at, every, matches, ofMatching, before, tied, inPlace, fields, arrangedOk } = parts
-	// 下面把 `limit` 放進逐筆的運算裡，那裡不能寫具名的 Predicate。
-	const limit = value.limit === undefined ? undefined : unnamed(world, value.limit)
+	const limit = value.limit === undefined ? undefined : movable(world, value)
 	const integer = (count: number | string) => ({ literal: { type: 'integer', value: String(count) } })
 	const count = (name: string, where: unknown) => ({ op: 'count', list, as: name, ...(where === TRUE ? {} : { where }) })
 	const compared = (op: string, left: unknown, right: unknown) => ({ op, args: [left, right] })
@@ -289,6 +288,26 @@ function listOk(world: ExpressionWorld, type: StoredListType, value: unknown, ou
 		maxItems === undefined || (parts.maxItems !== undefined && parts.maxItems <= maxItems) ? TRUE : anyOf([compared('lte', count(item, matches(item)), integer(maxItems)), ...(limit === undefined ? [] : [compared('lte', limit, integer(maxItems))])]),
 		unique ? TRUE : ofKept(compared('lte', count(other, allOf([matches(other), kept(other, third), { op: 'eq', args: [at(key, other), at(key, item)] }])), integer(1))),
 	])
+}
+
+/** `limit` 改寫成放進逐筆的運算裡也合法的樣子：那裡不能寫具名的 Predicate；它自己讀清單的地方會變成巢狀，每一筆都要有代號，也不能和外面的重複。 */
+function movable(world: ExpressionWorld, collect: Readonly<Record<string, unknown>>): unknown {
+	const limit = unnamed(world, collect.limit)
+	const text = JSON.stringify([collect, limit])
+	let index = 0
+	const fresh = (): string => {
+		const name = `limit${index++}`
+		return text.includes(`"${name}"`) ? fresh() : name
+	}
+	const named = (value: unknown): unknown => {
+		if (Array.isArray(value)) return value.map(named)
+		if (!isRecord(value) || isRecord(value.literal)) return value
+		const { list, as, ...parts } = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, named(item)]))
+		if (!readsList(value)) return { ...parts, ...(list === undefined ? {} : { list }), ...(as === undefined ? {} : { as }) }
+		const name = fresh()
+		return { ...renamed(parts, as, name) as object, list, as: name }
+	}
+	return named(limit)
 }
 
 /** 具名的 Predicate 換成它的內容；循環的由 validate 另外報，照原樣留著。 */
