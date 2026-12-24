@@ -747,9 +747,9 @@ export function extent(linear: Linear, boundsOf: (variable: number) => IntegerVa
 
 /**
  * 有些變數的值已經知道（`known`：變數的編號到值）時，公式有沒有解。輔助變數大多由已知的變數一路算得出來，所以先反覆代入：由界就看得出真假的式子換成常數，只剩
- * 一個變數的等式和不等式收緊那個變數的界，界收到一個值就是知道了。沒有新的變化時，剩下的交給 {@link solveIntegerFormula}。
+ * 一個變數的等式和不等式收緊那個變數的界，界收到一個值就是知道了。沒有新的變化時，剩下的交給 {@link solveIntegerFormula}，`used` 收到它用掉的預算。
  */
-export function satisfiableWith(variables: readonly IntegerVariable[], formula: LinearFormula, known: ReadonlyMap<number, bigint>, budget: IntegerBudget): IntegerResult['status'] {
+export function satisfiableWith(variables: readonly IntegerVariable[], formula: LinearFormula, known: ReadonlyMap<number, bigint>, budget: IntegerBudget, used?: (budget: IntegerBudget) => void): IntegerResult['status'] {
 	const lower = variables.map(variable => variable.min)
 	const upper = variables.map(variable => variable.max)
 	for (const [variable, value] of known) {
@@ -814,5 +814,5 @@ export function satisfiableWith(variables: readonly IntegerVariable[], formula: 
 		}
 	}
 	const bounds = lower.map((min, index): IntegerVariable => ({ ...(min === undefined ? {} : { min }), ...(upper[index] === undefined ? {} : { max: upper[index] }) }))
-	return solveIntegerFormula(bounds, rest, budget).status
+	return solveIntegerFormula(bounds, rest, budget, used).status
 }

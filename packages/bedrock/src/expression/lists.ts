@@ -136,7 +136,7 @@ export interface IntegrityIssue {
 }
 
 /**
- * 一組 list 的值的參照完整性（D467 (2)、D487 (1)）：每個有識別欄位的 list 裡識別值不重複；ref 欄位的值是對方 list 裡某一筆的識別值，
+ * 一組 list 的值的參照完整性（D467 (2)、D487 (1)）：每個有識別欄位的 list 裡識別值不重複（接成一份的只看同一份裡面）；ref 欄位的值是對方 list 裡某一筆的識別值，
  * 只檢查對方也在 `values` 裡的 ref（沒有給對方的值時不檢查）；沒有值的 ref 不指到任何一筆，不檢查（D498 (1)）。`values` 的 key 都要是 list 名詞。`key` 把一個欄位的值換成比較用的字串（相等的值要得到相同的字串），沒有值時是 undefined。
  * 問題照 list 的名稱、筆的順序、欄位的名稱排。
  */
@@ -146,18 +146,22 @@ export function integrityIssues<V>(definition: Definition, values: ReadonlyMap<s
 	const names = [...values.keys()].sort()
 	for (const name of names) {
 		const type = listType(definition, name)
-		if (type?.identity === undefined)
+		const identity = type && identityOf(type)
+		if (identity === undefined)
 			continue
 		const seen = new Map<string, number>()
 		for (const [index, row] of values.get(name)!.entries()) {
-			const value = key(row[type.identity]!)!
-			const first = seen.get(value)
+			const value = key(row[identity]!)!
+			const own = type!.inside ? `${key(row[OWNER]!)} ${value}` : value
+			const first = seen.get(own)
 			if (first === undefined)
-				seen.set(value, index)
+				seen.set(own, index)
 			else
-				issues.push({ kind: 'duplicate', list: name, index, field: type.identity, key: value, other: first })
+				issues.push({ kind: 'duplicate', list: name, index, field: identity, key: value, other: first })
 		}
-		identities.set(name, seen)
+		// 別處的 ref 指不進裡面的清單。
+		if (!type!.inside)
+			identities.set(name, seen)
 	}
 	for (const name of names) {
 		const type = listType(definition, name)!

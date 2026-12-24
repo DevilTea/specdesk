@@ -4,6 +4,7 @@ import type { ExpressionDefinition, ExpressionInputs, ExpressionNode, Expression
 import { describe, expect, it } from 'vitest'
 import { proveWithinSize } from './bounded-proof'
 import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, compareExpressionValue, defineExpression, evaluateExpression, evaluateExpressionProperty, expressionValueSchema, findExpressionBoundaryInputs, getExpressionComparisons, proveExpression, sampleExpression } from './index'
+import { AUDIT_UNFINISHED } from './proof-audit'
 
 type Item = Readonly<Record<string, unknown>>
 const node = (value: unknown): ExpressionNode => value as ExpressionNode
@@ -427,6 +428,46 @@ describe('the proof of ordered lists', () => {
 		const far = checkExpression(definition(40), claim)
 		expect(far.status)
 			.not.toBe('proved')
+		// 查到最多的 50 筆還碰不到第 60 筆，不能算查到。
+		expect(proveWithinSize(definition(60), claim, {}))
+			.toMatchObject({ status: 'bounded', bounded: { unreached: 'threshold' } })
+	})
+
+	it('pairs an inner ordered list with the one of the same item', () => {
+		const type = { type: 'list', maxItems: 2, ordered: true, fields: { deep: { type: 'list', maxItems: 1, ordered: true, fields: { v: { type: 'integer', min: '0', max: '1' } } } } }
+		const full = (list: string) => each('forall', list, 'x', is('eq', count(field('deep', 'x')), int(1)))
+		const total = (list: string) => node({ op: 'sum', list, as: 'x', of: { op: 'sum', list: field('deep', 'x'), as: 'y', of: field('v', 'y') } })
+		const handle = defined({ nouns: { a: { type }, b: { type } }, predicates: { p: { predicate: any(is('eq', noun('a'), noun('b')), is('neq', count('a'), count('b')), not(full('a')), not(full('b')), is('neq', total('a'), total('b'))) } } })
+		// a 是 [[1], [0]]，b 是 [[0], [1]]：筆數和總和都相同，順序不同。
+		expect(proveExpression(handle, { kind: 'always', predicate: 'p' }).status)
+			.toBe('counterexample')
+	})
+
+	it('counts the check of a proof against the budget of the claim', () => {
+		const text = { type: 'text' }
+		const number = { type: 'integer' }
+		const type = { type: 'list', ordered: true, maxItems: 40, fields: { a: text, b: { ...number, optional: true }, c: number, d: text } }
+		const handle = defined({ nouns: { a: { type }, b: { type } }, predicates: { p: { predicate: any(is('neq', noun('a'), noun('b')), is('eq', count('a'), count('b'))) } } })
+		const claim = { kind: 'always', predicate: 'p' } as const
+		expect(proveExpression(handle, claim))
+			.toMatchObject({ status: 'proved' })
+		// 預算只夠找、不夠核對時，不能當成證明。
+		const found = [20_000, 50_000, 100_000, 200_000, 400_000].map(maxWork => proveExpression(handle, claim, { limits: { maxWork } }))
+		expect(found.every(item => item.status === 'proved' || (item.status === 'incomplete' && item.reason === 'budget')))
+			.toBe(true)
+		expect(found.some(item => item.status === 'incomplete' && item.diagnostics[0]!.message === AUDIT_UNFINISHED))
+			.toBe(true)
+	})
+
+	it('shows a counterexample that keeps the identities of an inner list apart', () => {
+		const type = { type: 'list', maxItems: 2, fields: { deep: { type: 'list', maxItems: 2, identity: 'v', fields: { v: { type: 'integer', min: '0', max: '1' } } } } }
+		const handle = defined({ nouns: { b: { type } }, predicates: { more: { predicate: is('gt', node({ op: 'sum', list: 'b', as: 'x', of: count(field('deep', 'x')) }), count('b')) } } })
+		for (const found of [checkExpression(handle, { kind: 'never', predicate: 'more' }), sampleExpression(handle, { kind: 'never', predicate: 'more' })]) {
+			expect(found.status)
+				.toBe('counterexample')
+			expect(evaluateExpression(handle, (found as unknown as { inputs: ExpressionInputs }).inputs))
+				.toMatchObject({ success: true, predicates: { more: { value: true } } })
+		}
 	})
 
 	it('stops with a budget when the lists are long, in little time', () => {

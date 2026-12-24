@@ -1,3 +1,4 @@
+import type { IntegerBudget } from '../core/linear-integer'
 // 證明的核對：主張證出來之後，拿幾組合法的輸入回頭檢查。
 //
 // 線性編碼的輔助變數有上下界和定義。寫錯時（界放不下它的值、佔位的值不在值域裡），限制會排除一部分甚至全部的合法輸入，剩下的裡面找不到反例，什麼主張都會
@@ -24,8 +25,8 @@ export const AUDIT_FAILED = 'The proof contradicts an input that the evaluator a
 const AUDITED_INPUTS = 10
 /** 一組輸入代進限制之後剩下的問題最多解多久；名詞都定下來之後幾乎沒有東西要拆，用完時這一組不算數，至少要有一組確定有解。 */
 const AUDIT_BUDGET = { nodes: 1_000, cases: 1_000, work: 200_000 }
-/** 照位置比兩份清單的，每一組位置都有自己的限制，名詞定下來之後要推的也多。 */
-const PAIRED_AUDIT_BUDGET = { ...AUDIT_BUDGET, work: 1_000_000 }
+/** 照位置比兩份清單的，每一組位置都有自己的限制，名詞定下來之後要推的也多：一組最多用這麼多工作量，每一組合起來也有上限，而且算進主張的預算。 */
+const PAIRED_AUDIT_WORK = { input: 1_000_000, total: 2_000_000 }
 /** 照位置比的，每一組都用完預算時的說明：沒有核對到，不是對不上。 */
 export const AUDIT_UNFINISHED = 'The proof could not be checked against the inputs that the evaluator accepts within its budget'
 /** 用求值器核對一個主張時最多比對幾步樣式。 */
@@ -82,8 +83,8 @@ function refutes(goal: Goal, inputs: ExpressionInputs): boolean {
 		: goal.kind === 'defined' && code !== 'EVALUATION_LIMIT'
 }
 
-/** 證出來的主張過不過得了核對。`encoding` 是證它用的編碼，用區間分析證出來的沒有；`size` 是限定大小的證明看到幾筆。 */
-export function auditProof(goal: Goal, encoding?: Encoding, size?: number): boolean | 'unfinished' {
+/** 證出來的主張過不過得了核對。`encoding` 是證它用的編碼，用區間分析證出來的沒有；`size` 是限定大小的證明看到幾筆。`shared` 是主張剩下的工作量和記下用掉多少的地方，照位置比的才用。 */
+export function auditProof(goal: Goal, encoding?: Encoding, size?: number, shared?: { readonly work: number, readonly used?: (budget: IntegerBudget) => void }): boolean | 'unfinished' {
 	// 限定大小的證明只看筆數在範圍裡的輸入；空的 list 一定有，所以不會一組都沒有。
 	const samples = auditInputs(goal.compiled, nounsOf(goal))
 		.filter(inputs => size === undefined || Object.entries(inputs)
@@ -104,8 +105,22 @@ export function auditProof(goal: Goal, encoding?: Encoding, size?: number): bool
 	if (!encoding)
 		return true
 	const constraints = conjunction(encoding.constraints)
-	const statuses = samples.map(inputs => satisfiableWith(encoding.variables, constraints, encoding.known(inputs), encoding.ordered ? PAIRED_AUDIT_BUDGET : AUDIT_BUDGET))
-	if (encoding.ordered && statuses.every(status => status === 'unknown'))
-		return 'unfinished'
+	if (encoding.ordered) {
+		let left = Math.min(PAIRED_AUDIT_WORK.total, shared?.work ?? PAIRED_AUDIT_WORK.total)
+		let solved = false
+		for (const inputs of samples) {
+			if (left <= 0)
+				break
+			const status = satisfiableWith(encoding.variables, constraints, encoding.known(inputs), { ...AUDIT_BUDGET, work: Math.min(PAIRED_AUDIT_WORK.input, left) }, (budget) => {
+				left -= budget.work
+				shared?.used?.(budget)
+			})
+			if (status === 'unsat')
+				return false
+			solved ||= status === 'sat'
+		}
+		return solved || 'unfinished'
+	}
+	const statuses = samples.map(inputs => satisfiableWith(encoding.variables, constraints, encoding.known(inputs), AUDIT_BUDGET))
 	return !statuses.includes('unsat') && statuses.includes('sat')
 }
