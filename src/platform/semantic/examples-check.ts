@@ -15,13 +15,15 @@ import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from '
 import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } from './invariant-anchors'
 import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
+import { CLASH_REASONS, pairHolds, refConnected, resizedLists } from './effect-values'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { holdsRefSet, listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
-import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, mayLack, onlyIfOf, onlyIfText, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { listClash, mergedListEntry } from './list-map'
+import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, mayLack, onlyIfOf, onlyIfText, refReferences, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { columnsLookedAt, decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
-import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcomeEvent } from './operation'
+import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
@@ -64,7 +66,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`），after 的名詞列在結果的 `changes` 或 `returns`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
  * | `example.effect_out_of_range` | 已知矛盾 | 操作前的值都在範圍內，`effect` 算出的操作後的值超出名詞的範圍或不符合參照完整性（D314 比照公式） |
  * | `example.list_order` | 資訊 | 預期和算出的值相同，只有沒宣告 `ordered` 的清單順序不同（11 §2「順序和相同」）：算一致，提醒可能漏了宣告 |
- * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)）；list 名詞只比兩筆都改的欄位（D495 (2)）。模型上的比對在 `operation-conclusions.ts`（`effect.conflict`），兩邊都報 |
+ * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)）；list 名詞只比兩筆都改的欄位（D495 (2)），一筆移除、另一筆改同一個項目也是（設計 docs/rfc/research/logic-extension.md §4.2）。模型上的比對在 `operation-conclusions.ts`（`effect.conflict`），兩邊都報 |
  *
  * **受測的操作的結果和 after**（建模擴充第 5 步；11 §2、§7.4〔共識：D464、D490〕，`operation-under-test.ts`）：`when` 的 ref 指到的操作是受測的操作，
  * 例子列的輸入是操作前的值和 `params`（一般的名詞輸入欄）；`eventPath` 描述操作之前的情境，路徑上的值照 D355 不變。模型算 actual，例子列手填的值只當 expected：
@@ -81,7 +83,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * - **路徑上由操作觸發的事件**〔推得：D463 (4)、D493 (4)〕：`eventPath` 經過由操作觸發的事件時，照推出的 guard 判斷這一列在那一步的值會不會觸發它（操作的參數、
  *   只有文字的錨點投影掉）：不會是已知矛盾，缺輸入照 D381 每個事件合併成一筆未完成。
  * - **after** 跟著算出的結果：不在那個結果的 `changes` 裡的名詞等於操作前的值；在 `changes` 裡、有 `effect`（錨在這個操作、這個結果上的 `effect` 錨點所在 Rule 的
- *   `expression.effects`）的照 `effect` 算（list 名詞的 `map` 每一筆各自算；好幾筆 `effect` 改同一個 list 時以欄位為單位合併，每個欄位取改它的 `effect`，沒有 `effect` 改的欄位照抄，D495 (2)），沒有 `effect` 的是「已表達、模型不可驗」。有 `definedBy` 的名詞用操作後的值重算定義
+ *   `expression.effects`）的照 `effect` 算（list 名詞的 `map` 每一筆各自算；好幾筆 `effect` 改同一個 list 時以欄位為單位合併，每個欄位取改它的 `effect`，沒有 `effect` 改的欄位照抄，D495 (2)；有 `edit` 或整份換掉時先合成一個再算），沒有 `effect` 的是「已表達、模型不可驗」。有 `definedBy` 的名詞用操作後的值重算定義
  *   （D468）。不符是已知矛盾（`example.mismatch`）。
  * - **回傳的名詞**（結果的 `returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1）：只在算出的結果回傳它時有值，照 `effect`（有 `definedBy` 的照定義）算，沒有 `effect` 時和 `changes` 一樣是
  *   「已表達、模型不可驗」；算出的結果沒有回傳它時 after 是「沒有」，不拿操作前的值頂替，讀到它的定義和 invariant 求不出來（可以不給的名詞當成沒有值）。
@@ -810,6 +812,43 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		return found
 	}
 
+	/**
+	 * 有 `effect` 用 `edit` 或整份換掉改清單的結果（補格式組 3b）：每個名詞的操作後的值從合起來的 `effect` 算（`afterTogether`），不是各自算完再合，因為筆數不同，而且兩份清單各由一個 `effect` 改時，
+	 * 單獨看其中一個會以為 ref 指不到。
+	 */
+	const resizing = new Set([...effectsOf].filter(([, list]) => list.some(item => resizedLists(world, item.effect.set).length > 0)).map(([outcome]) => outcome))
+	/** 一個結果的全部 `effect` 對一個名詞的改法；合不起來（B 級，`effect-values.ts`）時是原因。 */
+	const mergedEntry = (outcome: string, noun: string): Readonly<{ entry: unknown }> | Readonly<{ reason: string }> => {
+		const entries = (effectsOf.get(outcome) ?? []).flatMap(item => Object.hasOwn(item.effect.set, noun) ? [item.effect.set[noun]] : [])
+		const type = world.noun(noun)?.type
+		if (type?.type !== 'list') return { entry: entries[0] }
+		const entry = mergedListEntry(type, entries)
+		const clash = entry === undefined ? listClash(type, entries) : undefined
+		return entry === undefined ? { reason: clash ? CLASH_REASONS[clash] : 'one of the effects is not valid for this list; validate reports it' } : { entry }
+	}
+	/** 沒有任何 `effect` 的 `set`，只拿來算（`afterTogether`）；每個 Scenario 一種只編譯一次。 */
+	const madeEffects = new Map<string, PreparedEffect>()
+	const madeEffect = (key: string, outcome: string, set: Readonly<Record<string, unknown>>, extra?: Parameters<typeof prepareEffect>[3]): PreparedEffect => {
+		let found = madeEffects.get(key)
+		if (!found) madeEffects.set(key, found = prepareEffect(world, { index: -1, path: '/expression/effects/-1', outcome, set }, context.limits, extra))
+		return found
+	}
+	/** 這個結果改的、和這個名詞之間有 ref（一路連過去的都算）的名詞：操作後的值要一起看 ref 指不指得到。`unknown` 是列了卻沒有 `effect`、或合不起來的，操作後是什麼不知道。 */
+	const connected = (outcome: string, noun: string): Readonly<{ known: readonly string[]; unknown: readonly string[] }> => {
+		const record = outcomes.find(item => item.id === outcome)!
+		const changed = [...new Set([...record.changes, ...record.returns ?? []])].filter(id => graph.computed(id) === undefined)
+		const known = [noun]
+		const unknown: string[] = []
+		for (const from of known) {
+			for (const id of changed) {
+				if (known.includes(id) || unknown.includes(id) || !refConnected(world, from, id)) continue
+				const usable = (effectsOf.get(outcome) ?? []).some(item => Object.hasOwn(item.effect.set, id)) && 'entry' in mergedEntry(outcome, id)
+				;(usable ? known : unknown).push(id)
+			}
+		}
+		return { known, unknown }
+	}
+
 	// `eventPath`：重放的快照（路徑走完、每個有 guard 的條件事件發生之前）。
 	const eventPath = eventPathOf(data)
 	const pathModel = eventPath ? context.lifecycles(eventPath.lifecycleId)?.model : undefined
@@ -1402,32 +1441,37 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const effectResults = new Map<RuleEffect, Promise<EffectApplication>>()
 		const applyEffect = (rule: string, effect: RuleEffect): Promise<EffectApplication> => {
 			let found = effectResults.get(effect)
-			if (!found) effectResults.set(effect, found = (async (): Promise<EffectApplication> => {
-				const ready = effectOf(effect)
-				if (!ready.ok) return { status: 'failed', message: ready.reason, ...(ready.incomplete ? { incomplete: true as const } : {}) }
-				const given: Record<string, unknown> = {}
-				for (const noun of ready.nouns) {
-					const value = await nounInput(noun, finalCount)
-					// `ready.nouns` 只有 `effect` 讀的名詞（`set` 只寫、沒讀的名詞不用給原值）；沒給值的由 bedrock 回報缺的輸入。
-					if ('value' in value) given[noun] = value.value
-					else if ('failed' in value) return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
-				}
-				for (const output of ready.outputs) {
-					const value = await outputInput(output, finalCount)
-					const type = worldOutputs(world).get(output)?.type
-					if ('stored' in value) given[output] = type ? storedToSchemaValue(value.stored, type, world.universe) : value.stored
-					else if ('missing' in value) return { status: 'missing', nouns: value.missing }
-					else return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
-				}
-				for (const variable of ready.states.values()) {
-					const value = rowStates.get(stateKey(variable.lifecycleId, variable.member)) ?? snapshotState(variable.lifecycleId, variable.member, finalCount)
-					if (value !== undefined) given[variable.input] = value
-				}
-				reachedRules.add(rule)
-				budget.remaining -= EVALUATION_COST
-				return ready.apply(given)
-			})())
+			if (!found) effectResults.set(effect, found = applyPrepared(effectOf(effect), [rule]))
 			return found
+		}
+		/** 編譯好的 `effect` 套在這一列上。`others` 是另外給了值就要一起看的名詞（{@link prepareEffect} 的 `given`）。 */
+		const applyPrepared = async (ready: PreparedEffect, rules: readonly string[], others: readonly string[] = []): Promise<EffectApplication> => {
+			if (!ready.ok) return { status: 'failed', message: ready.reason, ...(ready.incomplete ? { incomplete: true as const } : {}) }
+			const given: Record<string, unknown> = {}
+			for (const noun of ready.nouns) {
+				const value = await nounInput(noun, finalCount)
+				// `ready.nouns` 只有 `effect` 讀的名詞（`set` 只寫、沒讀的名詞不用給原值）；沒給值的由 bedrock 回報缺的輸入。
+				if ('value' in value) given[noun] = value.value
+				else if ('failed' in value) return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
+			}
+			for (const output of ready.outputs) {
+				const value = await outputInput(output, finalCount)
+				const type = worldOutputs(world).get(output)?.type
+				if ('stored' in value) given[output] = type ? storedToSchemaValue(value.stored, type, world.universe) : value.stored
+				else if ('missing' in value) return { status: 'missing', nouns: value.missing }
+				else return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
+			}
+			for (const variable of ready.states.values()) {
+				const value = rowStates.get(stateKey(variable.lifecycleId, variable.member)) ?? snapshotState(variable.lifecycleId, variable.member, finalCount)
+				if (value !== undefined) given[variable.input] = value
+			}
+			for (const noun of others) {
+				const value = await nounInput(noun, finalCount)
+				if ('value' in value) given[noun] = value.value
+			}
+			for (const rule of rules) reachedRules.add(rule)
+			budget.remaining -= EVALUATION_COST
+			return ready.apply(given)
 		}
 		/** 每個名詞的 after 經過的 `effect`（主張目標的 key）。 */
 		const afterEffects = new Map<string, string[]>()
@@ -1481,6 +1525,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			let given: Set<string> | undefined
 			const keys = effects.map(item => exampleTargetKey.effect(item.rule, item.effect.index))
 			afterEffects.set(nounId, keys)
+			if (resizing.has(record.id)) return afterTogether(nounId, record, effects)
 			for (const item of effects) {
 				let applied = await applyEffect(item.rule, item.effect)
 				let name = `the effect at ${item.effect.path} of the Rule ${item.rule}`
@@ -1516,6 +1561,59 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				found ??= { value }
 			}
 			return found!
+		}
+		/** {@link computeAfter}，結果有 `effect` 用 `edit` 或整份換掉改清單時（設計 docs/rfc/research/logic-extension.md §4.2）。 */
+		const afterTogether = async (nounId: string, record: StoredOutcome, effects: readonly Readonly<{ rule: string; effect: RuleEffect }>[]): Promise<InputValue> => {
+			const shown = world.keyOf(nounId) ?? nounId
+			const type = world.noun(nounId)?.type
+			const at = (item: Readonly<{ rule: string; effect: RuleEffect }>) => `the effect at ${item.effect.path} of the Rule ${item.rule}`
+			const rules = effects.map(item => item.rule)
+			const failure = (applied: Exclude<EffectApplication, { status: 'applied' | 'discarded' }>, name: string): InputValue => applied.status === 'missing' ? { missing: applied.nouns } : { failed: `${name} cannot be computed (${applied.message})`, ...(applied.incomplete ? { incomplete: true as const } : {}) }
+			const merged = mergedEntry(record.id, nounId)
+			if ('reason' in merged) return { failed: `the effects of the outcome ${record.key} on ${shown} cannot be put together: ${merged.reason}` }
+			// 兩個 `effect` 一不一致，和模型上的比對（`operation-conclusions.ts`）用同一個條件。
+			for (const [position, left] of effects.entries()) {
+				for (const [offset, right] of effects.slice(position + 1).entries()) {
+					const pair = type && pairHolds(world, type, nounId, left.effect.set[nounId], right.effect.set[nounId])
+					if (!pair) continue
+					const names = `${at(left)} and ${at(right)}`
+					if ('reason' in pair) return { failed: `${names} cannot be compared on ${shown}: ${pair.reason}` }
+					const compared = await applyPrepared(madeEffect(`pair ${record.id} ${nounId} ${position} ${offset}`, record.id, {}, { holds: pair.holds }), [left.rule, right.rule])
+					if (compared.status !== 'applied') return compared.status === 'discarded' ? { failed: `${names} cannot be compared on ${shown} (${compared.message})` } : failure(compared, `the comparison of ${names}`)
+					if (!compared.holds) return { failed: `two effects of the outcome ${record.key} do not agree on ${shown}: ${names} ${type.type === 'list' ? 'give the same item different values, or one removes an item the other changes' : 'compute different values'}`, conflict: true }
+				}
+			}
+			const { known, unknown } = connected(record.id, nounId)
+			for (const item of effectsOf.get(record.id) ?? []) if (known.some(id => Object.hasOwn(item.effect.set, id))) used?.effects.add(item.effect)
+			/**
+			 * 這一列給了值、和這些清單有 ref 的名詞，要一起看指不指得到：指到它們的（這個結果不改的；改了卻不知道怎麼改的，操作後還有沒有指到不知道，不看），和它們指到的（改了卻不知道怎麼改的也
+			 * 給操作前的值，指不到時不下結論，見下面的 `unknown`）。
+			 */
+			const linked = (nouns: readonly string[]) => {
+				const targets = new Set(nouns.flatMap(id => refReferences(world.noun(id)?.type).map(reference => reference.target)))
+				return [...inputs.keys()].filter(id => !nouns.includes(id) && !returned.has(id) && graph.computed(id) === undefined
+					&& (targets.has(id) || (!record.changes.includes(id) && refReferences(world.noun(id)?.type).some(reference => nouns.includes(reference.target)))))
+			}
+			const together = async (nouns: readonly string[]): Promise<EffectApplication> => {
+				const others = linked(nouns)
+				const set = Object.fromEntries(nouns.map(id => [id, (mergedEntry(record.id, id) as Readonly<{ entry: unknown }>).entry]))
+				return applyPrepared(madeEffect(`set ${record.id} ${nouns.join(' ')} given ${others.join(' ')}`, record.id, set, { given: others }), rules, others)
+			}
+			let applied = await together(known)
+			let left = unknown
+			// 相連的別的名詞算不出來時，這個名詞自己的值照樣算。
+			if (applied.status !== 'applied' && applied.status !== 'discarded' && known.length > 1) {
+				applied = await together([nounId])
+				left = [...unknown, ...known.slice(1)]
+			}
+			const name = effects.length === 1 ? at(effects[0]!) : `the effects of the outcome ${record.key} together (${effects.map(at).join(', ')})`
+			if (applied.status === 'discarded') {
+				if (applied.dangling && left.length > 0) return { failed: `whether every ref still points to an item after the outcome ${record.key} is not known, because the value of ${left.map(id => world.keyOf(id) ?? id).join(', ')} after it cannot be computed (${applied.message})`, unverifiable: true }
+				return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }
+			}
+			if (applied.status !== 'applied') return failure(applied, name)
+			if (collect) for (const item of effects) hits.add(exampleTargetKey.effect(item.rule, item.effect.index))
+			return { value: applied.values.get(nounId) }
 		}
 		/** 一張表對這一列（`snapshot` 是 `eventPath` 那份 Lifecycle 在那一刻的快照，`moment` 是它的步數）。同一列、同一個時刻的同一張表只 match 一次。 */
 		const decisions = new Map<string, Promise<TableOutcome>>()

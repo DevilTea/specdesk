@@ -40,7 +40,7 @@ import { softDelete } from './support/semantic'
 //     讀到的全部只屬於這一次呼叫（`params` 和回傳的名詞）時，沒有「操作前不該有的資料」，反例直接是已知矛盾，也重放得出來；讀到存下來的資料，或判斷不了讀什麼時，維持檢查沒有完成。
 // (7) 交接的展開和定義、依賴、Impact、只看幾個資源的驗證都看得到 `returns`；它是集合，換順序不算修改。
 // (8) 手改 Git 寫壞的 `changes`、`returns` 只報 A 級，讀取、覆蓋、交接照常，不會證明成立。
-// (9) 列在 `returns`、沒有寫怎麼算的名詞是未完成（§4.5）；算不出來的清單照實說。回傳的名詞的 `effect` 是主張目標，列沒有斷言時看得出來（§9）。
+// (9) 列在 `returns`、沒有寫怎麼算的名詞是未完成（§4.5）；list 名詞整份換成清單公式（3b），算不出來的裡面的清單照實說。回傳的名詞的 `effect` 是主張目標，列沒有斷言時看得出來（§9）。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -826,30 +826,30 @@ describe('returned nouns nobody computes (acceptance 9)', () => {
 		expect(await reported(engine)).toEqual([])
 	})
 
-	it('does not tell the author to compute a list, which has no way to be written yet', async () => {
+	it('tells the author to set a returned list to a list formula, and says when a list has no way to be written yet', async () => {
 		const record = (list: unknown) => ({ type: 'record', fields: [{ key: 'size', type: { type: 'integer' } }, { key: 'items', type: list }] })
-		const nouns = [['steps', LIST], ['page', record(LIST)], ['brief', record(OPTIONAL_LIST)]] as const
+		const nouns = [['steps', LIST], ['page', record(LIST)], ['brief', record(OPTIONAL_LIST)], ['groups', { type: 'list', maxItems: 3, fields: [{ key: 'steps', type: LIST }] }]] as const
 		const { engine, ids } = await give('go', '做', [outcome('done', 'success', { returns: nouns.map(([key]) => key) })], nouns.map(([key, type]) => ({ op: 'create', kind: 'noun', data: noun(key, type) }) as SemanticOperation))
-		const [steps, page, brief] = (await reported(engine)).map(item => item.message)
-		for (const message of [steps!, page!]) {
-			expect(message).toContain('there is no way yet to write how a whole returned list is computed')
-			expect(message).not.toContain('Set it')
-			expect(message).not.toContain('definedBy a')
-		}
+		const [steps, page, brief, groups] = (await reported(engine)).map(item => item.message)
+		// list 名詞不能有 `definedBy`，所以不叫人寫。
+		expect(steps).toContain('Set it to a list formula ({ formula: <name> }) in expression.effects')
+		expect(steps).not.toContain('give the noun a definedBy')
+		expect(page).toContain('there is no way yet to write how a list inside a returned record or list item is computed')
+		expect(groups).toContain('a list with such items cannot be replaced by a formula yet')
+		for (const message of [page!, groups!]) expect(message).not.toContain('Set it')
 		expect(brief).toContain('Set it in expression.effects')
 		expect(brief).toContain('its list can only be left out ({ absent: true })')
 		// 照訊息寫得出來。
 		await write(engine, [setting(ids, { brief: { record: { size: int('0'), items: { absent: true } } } })])
 		expect(pick(await validate(engine), ['effect.', 'expression.'])).toEqual([])
-		expect(await reported(engine)).toHaveLength(2)
+		expect(await reported(engine)).toHaveLength(3)
 	})
 
-	it('says a map on a returned list has no other way to be written', async () => {
+	it('says to replace the whole list instead of a map on a returned list', async () => {
 		const { engine, ids } = await give('go', '做', [outcome('done', 'success', { returns: ['steps'] })], [{ op: 'create', kind: 'noun', data: noun('steps', LIST) }])
 		await write(engine, [setting(ids, { steps: { op: 'map', set: { done: { literal: { type: 'boolean', value: true } } } } })])
 		const [found] = pick(await validate(engine), ['effect.reads_returned_noun'])
-		expect(found!.message).toContain('there is no way yet to write how a whole returned list is computed, so writing it another way does not help')
-		expect(found!.message).not.toContain('instead')
+		expect(found!.message).toContain('Set the whole list to a list formula ({ formula: <name> }) instead')
 	})
 
 	it('is a claim target of the examples: a row that does not fill the after column asserts nothing about it', async () => {

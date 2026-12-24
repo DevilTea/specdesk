@@ -5,6 +5,7 @@ import { columnReadStarts, targetNounsRead, type ReadStart } from './examples-ch
 import { closureOf } from './expression-compile'
 import { effectReferences, ruleEffects, type ExpressionReference, type RuleEffect } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
+import { replaceable } from './list-map'
 import { holdsInnerList, type StoredFieldType } from './noun-type'
 import { returnedNouns } from './operation'
 import type { CompositionFinding } from './operation-composition'
@@ -30,7 +31,7 @@ function referencesRead(world: ExpressionWorld, references: readonly ExpressionR
 	return targetNounsRead(world, [...nouns.map((id): ReadStart => ({ kind: 'noun', id })), ...[...read.outputs].map((id): ReadStart => ({ kind: 'output', id }))], targets)
 }
 
-/** 一筆 `effect` 的 `set` 讀到的回傳的名詞和第一個讀它的位置。只寫不讀的目標不算（和 `prepareEffect` 相同）；list 的 `map` 讀它自己原來的值，算。 */
+/** 一筆 `effect` 的 `set` 讀到的回傳的名詞和第一個讀它的位置。只寫不讀的目標不算（和 `prepareEffect` 相同，包括整份換掉的 list）；list 的 `map`、`edit` 讀它自己原來的值，算。 */
 export function returnedReadByEffect(world: ExpressionWorld, effect: RuleEffect, returned: ReadonlySet<string>): ReadonlyMap<string, string> {
 	const found = new Map<string, string>()
 	if (returned.size === 0) return found
@@ -54,15 +55,15 @@ export function returnedReadByCondition(world: ExpressionWorld, rule: string, da
 	return targetNounsRead(world, looked === undefined ? [{ kind: 'table', id: table.id }] : columnReadStarts(table, looked), returned)
 }
 
-/** 回傳的清單目前算不出來（docs/plan/phase-1.md 補格式組 3 的 3b）：每一種寫法都是 B 級，訊息不叫人換個寫法。 */
-export const NO_RETURNED_LIST = 'there is no way yet to write how a whole returned list is computed'
+/** 回傳的內容裡有算不出來的清單（docs/plan/phase-1.md 補格式組 3 的限制）：`record` 或清單的一筆裡面的清單，只能照抄原本的那一份，而回傳的名詞操作前沒有那一份。 */
+export const NO_INNER_LIST = 'there is no way yet to write how a list inside a returned record or list item is computed'
 
-/** 這個型別的值一定要給一份清單：list 名詞，或必填的欄位裡有清單的 `record`（可以不給的清單寫得出「沒有」）。 */
-const needsList = (type: StoredFieldType | undefined): boolean => type?.type === 'list' || (type?.type === 'record' && type.fields.some(field => !field.type.optional && needsList(field.type)))
+/** 這個型別的值一定要給一份裡面的清單：必填的欄位裡有清單的 `record`（可以不給的清單寫得出「沒有」）。 */
+const needsInnerList = (type: StoredFieldType | undefined): boolean => type?.type === 'record' && type.fields.some(field => !field.type.optional && (field.type.type === 'list' || needsInnerList(field.type)))
 
 /**
  * 列在一個結果的 `returns`、卻沒有寫怎麼算的名詞（設計 §4.5；D 級，未完成，不擋 merge）：錨在這個結果上的 `effect` 都沒有設它，它也沒有 `definedBy`。模型不知道呼叫端拿到什麼，after 欄和
- * invariant 都不能驗。清單（和一定要給清單的 `record`）目前沒有寫法算得出來，訊息照實說。
+ * invariant 都不能驗。list 名詞整份換成一個清單公式；每一筆裡面還有清單，或有文字、整數、識別值的集合時不行，一定要給清單的 `record` 也不行，目前都沒有寫法，訊息照實說。
  *
  * `source: "environment"` 的結果照報：`operation.outcome_not_given` 不看它，是因為它發不發生由外部系統決定；發生之後回傳什麼還是規格的內容，`effect` 也可以錨在這種結果上。
  * 名詞不存在、種類不對、已刪除時不報（結構性引用的檢查另外報）；寫了 `definedBy` 但解析不到時也不報（名詞自己的診斷會說）。呼叫端先確認過操作的內容合法、沒有刪除。
@@ -78,9 +79,13 @@ export function returnedValueFindings(world: ExpressionWorld, operationId: strin
 			if (!noun || noun.deleted || computed.has(id) || definedByOf(noun.data) !== undefined) return []
 			const shown = world.keyOf(id) ?? id
 			const says = `The outcome ${outcome.key} returns ${shown}, and nothing says what its value is: no effect of this outcome sets it and it has no definedBy, so the model cannot check the value the caller gets`
-			const fix = needsList(noun.type)
-				? `${shown} ${noun.type?.type === 'list' ? 'is a list' : 'has a list that must be given'}, and ${NO_RETURNED_LIST}, so this stays unfinished for now: say what the list contains in the statement of a Rule`
-				: `${noun.type ? 'Set' : `Give ${shown} a type, then set`} it in expression.effects of a Rule anchored on this outcome as effect, or give the noun a definedBy${holdsInnerList(noun.type) ? `; its list can only be left out ({ absent: true }), because ${NO_RETURNED_LIST}` : ''}`
+			const anchored = 'in expression.effects of a Rule anchored on this outcome as effect'
+			const unfinished = 'so this stays unfinished for now: say what it contains in the statement of a Rule'
+			const fix = noun.type?.type === 'list'
+				? replaceable(noun.type) ? `Set it to a list formula ({ formula: <name> }) ${anchored}` : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet, ${unfinished}`
+				: needsInnerList(noun.type)
+					? `${shown} has a list that must be given, and ${NO_INNER_LIST}, ${unfinished}`
+					: `${noun.type ? 'Set' : `Give ${shown} a type, then set`} it ${anchored}, or give the noun a definedBy${holdsInnerList(noun.type) ? `; its list can only be left out ({ absent: true }), because ${NO_INNER_LIST}` : ''}`
 			return [{ level: 'advisory', kind: 'unfinished', code: 'operation.return_not_computed', path: `/outcomes/${position}/returns/${at}`, target: id, message: `${says}. ${fix} (11 §2, §7.4, D463).` }]
 		})
 	})

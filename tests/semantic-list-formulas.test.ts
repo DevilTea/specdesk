@@ -151,11 +151,11 @@ describe('what is written wrong (2; D472)', () => {
 		expect(JSON.stringify(await refusalOf(write(engine, [...NOUNS, formulas({ kept: kept({ first: true }) })])))).toContain('collect takes either first or limit, not both')
 	})
 
-	it('refuses setting a whole list noun to one, and a collect without first inside another expression', async () => {
+	it('takes setting a whole list noun to one (3b), and refuses a collect without first inside another expression', async () => {
 		const save: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:o', data: { key: 'saveVersion', title: '存版本', outcomes: [{ key: 'saved', code: 'SAVED', title: '已存', kind: 'success', changes: ['versions'] }] } as unknown as JsonObject }
 		const autos = { type: { noun: 'versions' }, expression: { op: 'collect', list: 'versions', as: 'v', where: AUTO } }
 		const set = await found(save, rule('tmp:r', { anchors: [{ operationId: 'saveVersion', kind: 'effect', outcome: 'saved' }], expression: { formulas: { autos }, effects: [{ outcome: 'saved', set: { versions: { formula: 'autos' } } }] } }))
-		expect(set.map(item => [item.level, item.path.replace(/[0-9a-f-]{36}/gu, '*'), item.message])).toEqual([['error', '/expression/effects/0/set/*', expect.stringContaining('an effect or a followUp changes it with map')]])
+		expect(set.map(item => [item.level, item.path.replace(/[0-9a-f-]{36}/gu, '*'), item.message])).toEqual([])
 		const nested = refusalOf(workspace(formulas({ size: { type: integer, expression: op('add', autos.expression, int(1)) } })))
 		expect((await nested).map(item => item.message)).toEqual([expect.stringContaining('collect')])
 	})

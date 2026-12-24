@@ -1,6 +1,6 @@
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
-import { ruleEffects, type RuleEffect } from './expression-format'
+import { isListMap, ruleEffects, type RuleEffect } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { fragmentRefs } from './fragments'
 import { listMap, mapSet } from './list-map'
@@ -87,7 +87,7 @@ export function operationTestDependencies(world: ExpressionWorld, operationId: s
 }
 
 /**
- * 同一個結果的好幾個 `effect` 用 `map` 分開改同一個 list 名詞時，`onlyIf` 要照合起來的那一筆看（D495 (2)、D509）：這個 `effect` 的 `map` 加上別的 `effect` 改的、和它改的欄位有
+ * 同一個結果的好幾個 `effect` 用 `map` 分開改同一個 list 名詞時（有 `edit` 的用 `list-map.ts` 的 `mergedListEntry`），`onlyIf` 要照合起來的那一筆看（D495 (2)、D509）：這個 `effect` 的 `map` 加上別的 `effect` 改的、和它改的欄位有
  * `onlyIf` 關係的欄位（一路連過去的都算）；兩個都改的欄位照這個 `effect`。沒有這種欄位時是同一個物件。
  * `with` 是補了欄位進來的 `effect`。
  */
@@ -96,7 +96,7 @@ export function jointEffect(world: ExpressionWorld, effect: RuleEffect, others: 
 	const set: Record<string, unknown> = { ...effect.set }
 	for (const [noun, entry] of Object.entries(effect.set)) {
 		const type = world.noun(noun)?.type
-		if (type?.type !== 'list' || !type.fields.some(field => field.type.onlyIf) || !isMap(entry)) continue
+		if (type?.type !== 'list' || !type.fields.some(field => field.type.onlyIf) || !isListMap(entry)) continue
 		const related = new Set(Object.keys(entry.set))
 		for (let size = -1; size !== related.size;) {
 			size = related.size
@@ -122,5 +122,3 @@ export function jointEffect(world: ExpressionWorld, effect: RuleEffect, others: 
 	}
 	return { effect: joined.size > 0 ? { ...effect, set } : effect, with: [...joined] }
 }
-
-const isMap = (value: unknown): value is Readonly<{ op: 'map'; set: Readonly<Record<string, unknown>> }> => isRecord(value) && value.op === 'map' && isRecord(value.set)
