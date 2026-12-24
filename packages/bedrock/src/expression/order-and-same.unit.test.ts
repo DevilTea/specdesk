@@ -459,6 +459,20 @@ describe('the proof of ordered lists', () => {
 			.toBe(true)
 	})
 
+	it('shares that budget among the sizes of a list without a limit', () => {
+		const number = { type: 'integer' }
+		const type = { type: 'list', ordered: true, fields: { a: number, b: { type: 'text' }, c: number, d: { ...number, optional: true } } }
+		const handle = defined({ nouns: { a: { type }, b: { type } }, predicates: { p: { predicate: any(is('neq', noun('a'), noun('b')), is('eq', count('a'), count('b'))) } } })
+		const found = checkExpression(handle, { kind: 'always', predicate: 'p' }) as unknown as { status: string, bounded: { size: number } }
+		expect(found.status)
+			.toBe('sampled')
+		// 每個大小各有自己的核對預算時會一路查到上限的 50 筆，時間沒有人管。
+		expect(found.bounded.size)
+			.toBeGreaterThan(5)
+		expect(found.bounded.size)
+			.toBeLessThan(50)
+	})
+
 	it('shows a counterexample that keeps the identities of an inner list apart', () => {
 		const type = { type: 'list', maxItems: 2, fields: { deep: { type: 'list', maxItems: 2, identity: 'v', fields: { v: { type: 'integer', min: '0', max: '1' } } } } }
 		const handle = defined({ nouns: { b: { type } }, predicates: { more: { predicate: is('gt', node({ op: 'sum', list: 'b', as: 'x', of: count(field('deep', 'x')) }), count('b')) } } })

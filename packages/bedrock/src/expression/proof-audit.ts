@@ -83,6 +83,17 @@ function refutes(goal: Goal, inputs: ExpressionInputs): boolean {
 		: goal.kind === 'defined' && code !== 'EVALUATION_LIMIT'
 }
 
+/**
+ * 預算不夠每一組都核對時的順序：最小的一定做得完，再來是最大的（取滿時才看得出來的錯），其他的由小到大，做得完的組數最多。最大的一組最多用掉合計的一半，後面的還有得用。
+ */
+function smallestFirst(samples: readonly ExpressionInputs[]): readonly ExpressionInputs[] {
+	const [first, ...others] = samples.map(inputs => ({ inputs, size: JSON.stringify(inputs).length }))
+		.sort((a, b) => a.size - b.size)
+		.map(item => item.inputs)
+	const last = others.pop()
+	return [...(first ? [first] : []), ...(last ? [last] : []), ...others]
+}
+
 /** 證出來的主張過不過得了核對。`encoding` 是證它用的編碼，用區間分析證出來的沒有；`size` 是限定大小的證明看到幾筆。`shared` 是主張剩下的工作量和記下用掉多少的地方，照位置比的才用。 */
 export function auditProof(goal: Goal, encoding?: Encoding, size?: number, shared?: { readonly work: number, readonly used?: (budget: IntegerBudget) => void }): boolean | 'unfinished' {
 	// 限定大小的證明只看筆數在範圍裡的輸入；空的 list 一定有，所以不會一組都沒有。
@@ -108,7 +119,7 @@ export function auditProof(goal: Goal, encoding?: Encoding, size?: number, share
 	if (encoding.ordered) {
 		let left = Math.min(PAIRED_AUDIT_WORK.total, shared?.work ?? PAIRED_AUDIT_WORK.total)
 		let solved = false
-		for (const inputs of samples) {
+		for (const inputs of smallestFirst(samples)) {
 			if (left <= 0)
 				break
 			const status = satisfiableWith(encoding.variables, constraints, encoding.known(inputs), { ...AUDIT_BUDGET, work: Math.min(PAIRED_AUDIT_WORK.input, left) }, (budget) => {
