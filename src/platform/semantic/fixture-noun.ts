@@ -7,7 +7,7 @@ import { FIXTURE_NOUN_FIELD } from '../fixtures/fixture'
 import { droppedTypeNote } from './expression-world'
 import { indexWorld } from './index-contributors'
 import { listIntegrityProblems, type IntegrityStep } from './list-integrity'
-import { toBedrockType, type ListLookup, type SetUniverse, type StoredNounType } from './noun-type'
+import { mapTypedValue, tooManyValues, toBedrockType, type ListLookup, type SetUniverse, type StoredNounType } from './noun-type'
 
 /**
  * 範例資料的值符不符合它的名詞（W-03d；19 §4〔共識：D333〕〔推得：D110、D333、D358〕）：值照由名詞產生的 JSON Schema 寫（數值是十進位字串、
@@ -39,11 +39,23 @@ export function fixtureValueCheck(type: StoredNounType, universe: SetUniverse, l
 	return (value) => {
 		const result = evaluateExpression(defined.data, { [name]: value }, { formulas: [], predicates: [] })
 		if (result.success) {
+			// 識別欄位是 enum 的 ref 集合換成 enum 值的集合檢查，`maxItems` 要另外看（補格式組 2d）；其他的上面已經看過。
+			const many: Diagnostic[] = []
+			mapTypedValue(value, type, lists, {
+				field: (key, fields) => fields.find(field => field.key === key),
+				name: field => field.key,
+				scalar: (entry, scalar, path) => {
+					const problem = scalar.type === 'set' ? tooManyValues(scalar, entry) : undefined
+					if (problem !== undefined) many.push({ code: 'fixture.value_mismatch', path: path.reduce<string>((at, step) => jsonPointer(at, step), '/value'), message: `${problem} (11 §2, 19 §4).` })
+					return entry
+				},
+			})
+			if (many.length > 0) return many
 			if (type.type !== 'list' || !Array.isArray(value)) return []
 			const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, value, at: (steps: readonly IntegrityStep[]) => steps.reduce<string>((at, step) => jsonPointer(at, typeof step === 'number' ? step : step.key), '/value') }
 			return listIntegrityProblems([list]).map(problem => ({ code: 'fixture.value_mismatch', path: problem.path, message: problem.message }))
 		}
-		return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of enum values, list and record fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))
+		return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of values, list and record fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))
 	}
 }
 

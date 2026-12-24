@@ -85,7 +85,9 @@ function typeParts(type: StoredFieldType): Readonly<Record<string, unknown>> {
 	if (type.type === 'list') Object.assign(out, { identity: type.identity, maxItems: type.maxItems, ordered: type.ordered })
 	if (type.type === 'record' || type.type === 'list') out.fields = Object.fromEntries(type.fields.map(field => [field.id, { key: field.key, type: typeParts(field.type) }]))
 	if (type.type === 'decimal' || type.type === 'money' || type.type === 'duration') out.scale = typeof record.scale === 'number' ? record.scale : 0
-	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'of', 'optional'] as const) if (record[key] !== undefined) out[key] = record[key]
+	// 集合直接寫的元素型別（補格式組 2d）和筆數上限。
+	if (type.type === 'set') Object.assign(out, { of: typeof type.of === 'string' ? type.of : typeParts(type.of), ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }) })
+	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'optional'] as const) if (record[key] !== undefined) out[key] = record[key]
 	// 條件（D509）的值不算順序。
 	if (type.onlyIf) out.onlyIf = Object.fromEntries(Object.entries(type.onlyIf).map(([key, values]) => [key, [...values].sort()]))
 	for (const key of ['min', 'max'] as const) if (record[key] !== undefined) out[key] = bound(type, record[key])
@@ -120,7 +122,8 @@ export function describeStoredType(type: StoredNounType | StoredScalarType | und
 	if (record.max !== undefined) parts.push(`max ${String(record.max)}`)
 	if (typeof record.maxLength === 'number') parts.push(`maxLength ${record.maxLength}`)
 	if (typeof record.pattern === 'string') parts.push(`pattern /${record.pattern}/`)
-	if (typeof record.of === 'string') parts.push(`of ${record.of}`)
+	if (type.type === 'set') parts.push(`of ${typeof type.of === 'string' ? type.of : type.of.type === 'ref' ? `ref to ${type.of.list}` : describeStoredType(type.of)}`)
+	if (type.type === 'set' && type.maxItems !== undefined) parts.push(`maxItems ${type.maxItems}`)
 	if (type.type === 'enum') parts.push(`values ${type.values.map(item => item.value).join(', ')}`)
 	if (record.optional === true) parts.push('optional')
 	return parts.length > 0 ? `${type.type} (${parts.join(', ')})` : type.type

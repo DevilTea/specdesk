@@ -163,6 +163,20 @@ Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error
 
 **Time, text and sets** (D465, D466, D467): a noun type can also be `duration` (seconds, with `scale`), `instant` (UTC, whole seconds), `text` (one line, optional `maxLength` and `pattern`) or `set` (`of` names an enum noun by key, alias or ID). Write times in ISO 8601 (`PT90M`, `P1DT2H`, `2026-03-01T00:00:00Z`); durations take days, hours, minutes and seconds only, with no months or time zones, and a negative duration has a leading minus (`-P1D`). Values are stored as written and compared by seconds; results come back in the normal form (`P1DT1H1M1.5S`, zero is `PT0S`). `instant - instant` is a duration, and `instant ± duration` is an instant only when the duration is whole seconds: a duration with a `scale` gives `SCALE_MISMATCH` there, so `round` it to scale 0 first (D484). A duration never mixes with a `unit`. Text compares with `eq`, `neq` and, in code point order, `gt`, `gte`, `lt`, `lte`; it has no `in`. Sets use `contains`, `subset`, `isEmpty`, `union`, `intersect`, `difference` and `count`, never `eq`; examples rows and fixtures write a set as an array of enum values. Decision table columns and outputs take only boolean, integer, decimal, money and enum.
 
+**Sets of text, integers and identities.** When the values are not a fixed enum, write the type of each value in `of`:
+
+```json
+{ "type": "set", "of": { "type": "text", "maxLength": 20 }, "maxItems": 5 }
+{ "type": "set", "of": { "type": "integer", "min": "1", "max": "65535" }, "maxItems": 10 }
+{ "type": "set", "of": { "type": "ref", "list": "skills" } }
+```
+
+- Use `ref` when each value names an item of a list noun ("the skills a job needs"); the list needs an `identity`. In an examples row that gives the list, every value must be the identity of one of its items. Use a list noun instead when a value has more than one part, repeats, or has an order.
+- Give `maxItems` when the requirement has a limit. Without it, a claim over a set of text is only checked up to a small size, not proved.
+- A literal names its type: `{ "literal": { "type": "set", "of": "text", "values": ["urgent"] } }`, or `"of": "integer"` with values as strings. An enum set literal still has no `of`.
+- "Every needed skill is held" is `subset` (`{ "op": "subset", "args": [{ "field": "needs" }, { "noun": "heldSkills" }] }`); "has the tag urgent" is `contains`. `unionOver` joins the sets of a list; for "in the set of every item", write `forall` with `contains`, because `intersectOver` does not take these sets.
+- Rows and fixtures write an array without repeats: `["go", "js"]`, `["80", "443"]`. The order does not matter.
+
 **Text patterns and letter case** (D497). Use these instead of leaving "must look like" and "ignoring case" in prose:
 
 - A `pattern` on a text type says what every legal value looks like, so an input that breaks it cannot appear in an example row. When the requirement says what happens to a bad value ("reject a key that does not start with a lowercase letter"), leave the pattern off the input noun and test it with `matches` in a condition Predicate, so a row can hold the bad value.

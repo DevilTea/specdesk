@@ -7,7 +7,7 @@ import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
-import { asciiLower, enterItem, fieldValueType, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { readableType, setElementType, asciiLower, enterItem, fieldValueType, isFieldForm, isFormulaListForm, isInnerListForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, nounTypeElements, nounTypeFromKeyView, nounTypeKeyView, reached, readsList, resolveOnlyIfValues, validateNounType, valuePath, type ListLookup, type ReachedItem, type StoredField, type StoredListSource, type StoredListType, type StoredNounType, type StoredRecordType, type StoredValueType, type ValuePathStart } from './noun-type'
 
 /**
  * Rule 的 `expression` 的 MCP key 檢視（W-03d；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕，D342）。
@@ -126,7 +126,8 @@ const SECTIONS = [['formulas', 'formula'], ['predicates', 'predicate']] as const
 
 /** enum 型別的值；集合（D466）是它的值域（`of` 指到的 enum 名詞的值）。 */
 function enumValues(type: StoredNounType | undefined, lookup?: TypeLookup): readonly EnumValue[] | undefined {
-	if (type?.type === 'set') return lookup?.universe(type.of)
+	// 文字、整數的集合沒有 enum 值；ref 的集合看對方的識別欄位（補格式組 2d）。
+	if (type?.type === 'set') return lookup && enumValues(setElementType(type, lookup.universe, listsOf(lookup)))
 	return type?.type === 'enum' ? type.values.map(item => ({ id: item.id, value: item.value })) : undefined
 }
 
@@ -208,7 +209,8 @@ function typedParts(root: unknown, kind: DefinitionKind, base: string, declared:
 			const literal = value.literal
 			const expected = isRecordType(wanted) ? undefined : wanted
 			if (literal.type === 'enum') found.push({ path: `${at}/literal/value`, value: literal.value, assign: (id) => { literal.value = id }, ...(expected ? { expected } : {}) })
-			if (literal.type === 'set' && Array.isArray(literal.values)) {
+			// 寫了 `of` 的是文字或整數的集合，值照原樣（補格式組 2d）。
+			if (literal.type === 'set' && !Object.hasOwn(literal, 'of') && Array.isArray(literal.values)) {
 				const values = literal.values
 				values.forEach((item, index) => found.push({ path: `${at}/literal/values/${index}`, value: item, assign: (id) => { values[index] = id }, ...(expected ? { expected } : {}) }))
 			}
@@ -519,6 +521,7 @@ function typeNames(type: unknown, path: string, nounByName: (name: string) => st
 	const issues: Diagnostic[] = []
 	const convert = (value: unknown, at: string): unknown => {
 		if (!isRecord(value)) return value
+		if (value.type === 'set' && isRecord(value.of)) return { ...value, of: convert(value.of, jsonPointer(at, 'of')) }
 		const key = value.type === 'set' ? 'of' : value.type === 'ref' ? 'list' : Object.hasOwn(value, 'noun') ? 'noun' : undefined
 		if (key) {
 			const written = value[key]
@@ -648,7 +651,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			const inside = isRecord(converted.type) && (converted.type.type === 'record' || converted.type.type === 'list')
 			const { optional, ...bare } = isRecord(converted.type) ? converted.type : {}
 			const declared = isRecord(converted.type) && converted.type.type === 'list' && optional === true ? bare : converted.type
-			const usable = isRecord(declared) && (!inside || validateNounType(declared, '/type', 'storage').length === 0)
+			const usable = readableType(declared) && (!inside || validateNounType(declared, '/type', 'storage').length === 0)
 			declaredTypes.set(entry.id, usable ? inside ? world.resolveType(declared) : converted.type as unknown as StoredNounType : undefined)
 		}
 	}

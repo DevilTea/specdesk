@@ -1530,7 +1530,7 @@ export function compileWithRecords(definition: ExpressionDefinition, limits: Rea
 		return compiled
 	let lowered: LoweredDefinition
 	try {
-		const opened = writesOpenSet(definition) ? openDefinition(definition, limits, compiled.dependencies) : undefined
+		const opened = writesOpenSet(definition) ? openDefinition(definition, limits, compiled.dependencies, compiled.properties) : undefined
 		lowered = opened ? lowerDefinition(opened.definition, limits, opened.dependencies, bySource, opened) : lowerDefinition(definition, limits, compiled.dependencies, bySource)
 	}
 	catch (error) {

@@ -205,6 +205,15 @@ describe('type rules of open sets', () => {
 		// 一個套一個的 union 不會。
 		const nested = Array.from({ length: 40 })
 			.reduce<Written>(inner => op('union', inner, noun('tags')), noun('tags'))
+		// 一個公式讀前一個好幾次，一層一層接下去也不會。
+		const steps = Array.from({ length: 60 }, (_, index) => index)
+		const before = (index: number): Written => index === 0 ? noun('tags') : { formula: `f${index - 1}` }
+		const chain = (step: (index: number) => Written): Written => ({ formulas: Object.fromEntries(steps.map(index => [`f${index}`, { type: setOf(TEXT), expression: step(index) }])) })
+		const flag = op('isEmpty', noun('more'))
+		const twice = build(chain(index => ({ op: 'if', condition: flag, then: before(index), else: before(index) })))
+		expect((evaluateExpression(twice, { tags: ['a'], more: [] }, { formulas: ['f59'] }) as Written).formulas.f59.value.values)
+			.toEqual(['a'])
+		build(chain(index => ({ op: 'if', condition: flag, then: op('union', before(index), texts(`t${index % 9}`)), else: before(index) })))
 		build({ ...formula(setOf(TEXT), nested), predicates: { p: { predicate: op('lte', count(nested), integer('3')) }, q: { predicate: op('contains', nested, text('a')) } } })
 	})
 })
@@ -376,6 +385,21 @@ describe('analyses of open sets', () => {
 			.toMatchObject({ status: 'counterexample', inputs: { tags: [], more: null, word: expect.any(String) } })
 	})
 
+	it('takes -0 and 0 in two literals as one value', () => {
+		const both = op('union', integers('-0'), integers('0'))
+		const handle = build({
+			formulas: { f: { type: setOf(INTEGER), expression: both }, one: { type: setOf(INTEGER, { maxItems: 1 }), expression: both }, c: { type: INTEGER, expression: count({ formula: 'f' }) } },
+			predicates: { single: { predicate: op('eq', { formula: 'c' }, integer('1')) }, twice: { predicate: op('eq', { formula: 'c' }, integer('2')) } },
+			properties: { next: { followUp: { ports: both }, holds: op('subset', { ...noun('ports'), run: 'followUp' }, integers('0')) } },
+		}, { ports: NOUNS.ports })
+		expect(evaluateExpression(handle, {}, { formulas: ['f', 'one', 'c'], predicates: [] }))
+			.toMatchObject({ formulas: { f: { value: { values: ['0'] } }, one: { value: { values: ['0'] } }, c: { value: { value: '1' } } } })
+		expect(['single', 'twice'].map(name => checkExpression(handle, { kind: 'always', predicate: name }).status))
+			.toEqual(['proved', 'counterexample'])
+		expect(evaluateExpressionProperty(handle, 'next', { ports: [] }))
+			.toMatchObject({ outcome: 'holds', followUp: { ports: ['0'] } })
+	})
+
 	it('answers as an input for every noun that the author wrote', () => {
 		// 化簡之後用不到 `tags` 和 `ports`，反例仍然要能直接拿去求值。
 		const handle = build(predicate(op('all', op('isPresent', noun('tags')), op('contains', texts('a'), noun('word')), op('subset', integers(), noun('ports')))))
@@ -385,6 +409,40 @@ describe('analyses of open sets', () => {
 			.toEqual(['ports', 'tags', 'word'])
 		expect(evaluateExpression(handle, inputs))
 			.toMatchObject({ predicates: { p: { value: false } } })
+	})
+
+	it('gives a list that is only reached along a ref, also when that part is simplified away', () => {
+		const kinds = { type: { type: 'list', identity: 'id', maxItems: 2, fields: { id: TEXT, labels: setOf(TEXT, { maxItems: 2 }) } } }
+		const nouns = { kinds, one: { type: { type: 'list', maxItems: 1, fields: { k: { type: 'ref', list: 'kinds' } } } }, tags: NOUNS.tags }
+		// `tags` 一定有值，後面沿 ref 讀的整個化簡掉。
+		const first = op('coalesce', noun('tags'), { op: 'unionOver', list: 'one', as: 'x', of: { field: 'k', of: 'x', follow: ['labels'] } })
+		const empty = { op: 'unionOver', list: 'kinds', of: { literal: { type: 'set', values: [] } } }
+		const handle = build({
+			formulas: {
+				all: { type: setOf(TEXT), expression: first },
+				// 型別裡的 ref 不是輸入：`kinds` 還是化簡掉了。
+				boxed: { type: { type: 'record', fields: { p: setOf({ type: 'ref', list: 'kinds' }), q: setOf(TEXT) } }, expression: { record: { p: empty, q: noun('tags') } } },
+			},
+			predicates: { direct: { predicate: op('isEmpty', first) }, named: { predicate: op('isEmpty', { formula: 'all' }) }, field: { predicate: op('isEmpty', { formula: 'boxed', follow: ['q'] }) } },
+			properties: { plain: { holds: op('isEmpty', first) }, given: { assume: op('isEmpty', first), holds: op('contains', noun('tags'), text('a')) } },
+		}, nouns)
+		for (const name of ['direct', 'named', 'field']) {
+			for (const kind of ['always', 'never'] as const) {
+				const { status, inputs } = checkExpression(handle, { kind, predicate: name }) as Written
+				expect([status, Object.keys(inputs)
+					.includes('kinds')], `${kind} ${name}`)
+					.toEqual(['counterexample', true])
+				expect(evaluateExpression(handle, inputs, { formulas: [], predicates: [name] }), `${kind} ${name}`)
+					.toMatchObject({ success: true, predicates: { [name]: { value: kind === 'never' } } })
+			}
+		}
+		for (const name of ['plain', 'given']) {
+			const { status, inputs } = checkExpression(handle, { kind: 'property', property: name }) as Written
+			expect(status)
+				.toBe('counterexample')
+			expect(evaluateExpressionProperty(handle, name, inputs))
+				.toMatchObject({ success: true, outcome: 'violated' })
+		}
 	})
 
 	it('proves up to a size when a set has no limit, and takes the limit from the values when it can', () => {

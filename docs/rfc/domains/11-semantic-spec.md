@@ -52,6 +52,14 @@
     - 型別的種類〔推得：D306、D326〕：`boolean`、`integer`、`decimal`（`scale`）、`money`（`currency`、`scale`）、`enum`，以及 record 的 `list`（`fields`，`maxItems` 選填）；數值可以有 `min`、`max`（十進位字串）。純量型別和 `bedrock/expression` 共用 core 的那一套。
       - **時間**〔共識：D465〕：加 `duration`（單位是秒，比照 decimal 帶 `scale`，預設 0）和 `instant`（UTC，整數秒）。字面值寫 ISO 8601，期間只收日、時、分、秒。instant − instant 是 duration；instant ± duration 是 instant；duration 加減 duration、duration 乘除無單位的數值是 duration；duration ÷ duration 是 decimal；不和帶 `unit` 的數值混用。「現在」是普通的 `instant` 名詞。乘以常數之內在證明的片段裡，duration 乘以名詞只到 `examples` 或 `sampled`。不做月曆運算、時區。細節和例子見 [research/modeling-extension](../research/modeling-extension.md) §2。
       - **enum 值的集合**〔共識：D466〕：加 `set`（`of` 指向 enum 名詞），list 的欄位也可以是 `set`。運算：`contains`、`union`、`intersect`、`difference`、`subset`、`isEmpty`、`count`，對 list 聚合的 `unionOver`、`intersectOver`。編譯成每個 enum 值一個 0/1 的值；逐值的組合可以證明，`count` 和聚合依規模，超過證明上限照實回報。決策表的輸入欄照舊是純量（[research/modeling-extension](../research/modeling-extension.md) §3）。
+      - **文字、整數、識別值的集合**〔草案〕（補格式組 2d）：`set.of` 也可以直接寫每一個值的型別：`{ type: "text", maxLength?, pattern? }`、`{ type: "integer", min?, max?, unit? }` 或 `{ type: "ref", list: <list 名詞> }`（那份清單的識別值），這時可以有 `maxItems`。名詞、欄位、公式的型別都可以用。例：「這個人會的技能」是 `{ type: "set", of: { type: "ref", list: "skills" } }`，「會的技能涵蓋需要的技能」寫成 `subset`。
+        - 寫法：`optional`、`onlyIf` 寫在集合上，不寫在 `of` 裡；enum 名詞的集合不寫 `maxItems`（個數本來就不會超過 enum 的值）。元素不收其他型別。寫法不對是 A 級（寫入拒絕）；`list` 指錯、清單沒有識別欄位、沒有值放得進範圍是 B 級，和 ref 欄位、純量相同。
+        - 字面值寫出元素的型別：`{ literal: { type: "set", of: "text" | "integer", values: ["urgent"] } }`；整數的值是沒有小數的字串，不寫單位，所以有單位的整數集合不能和它一起算（空的除外）。沒有 `of` 的照舊是 enum 值的集合。識別值的集合用識別欄位的型別的字面值。
+        - 運算和 enum 值的集合相同；元素的型別要能一起算（文字和文字、單位相同的整數、識別值和識別欄位的型別）。`intersectOver` 先不收，寫成 `forall` 加 `contains`：空的清單的交集是「全部的值」，文字沒有這種集合。
+        - 值：例子列、範例資料、試算和 JSON Schema 都是不重複的陣列，不看順序；整數依數學上的值比（`1` 和 `1.0` 相同，存正規形式）。超過 `maxItems` 和 list 一樣是超出範圍。例子列的識別值照 D487 對同一列裡那份清單檢查，沒有給那份清單時不檢查；識別欄位是 enum 時存 enum 值的 ID。
+        - 公式的值有放不進元素範圍的，或個數超過 `maxItems` 時求不出值（`RESULT_OUT_OF_RANGE`），和 text 超過 `maxLength` 相同。前提裡的「求得出值」（D495 (1)）逐一問不到集合裡的值，所以看值從哪裡來：同樣範圍的來源一定放得進，其他的只在來源是空的時候算放得進，只會多說求不出。
+        - 限制（先收緊，之後放寬不會破壞既有的定義）：公式宣告成識別值的集合時，值只能取自同一份清單的識別值集合；識別欄位是 enum 的集合不能和那個 enum 名詞的集合一起算，只能和字面值一起算；清單公式和 `collect` 的欄位不能是這種集合；`map` 改這種欄位只能照抄自己或改成沒有值。
+        - 證明〔實作：組 2d〕：展開之前改寫成只有識別欄位的清單，求值、值域、證明和抽樣都用清單的做法；`bedrock/expression` 格式版本 15。平台的預設上限內，兩個集合的聯集、包含到 35 個值，`count` 到 17 個值左右證得完；三個集合之間的遞移律只到 2–3 個值。沒有 `maxItems` 而且元素沒有上下界時，只做到限定大小的檢查。
       - **文字**〔共識：D467〕：加 `text`：一行文字，可以帶 `maxLength`，只能比 `eq`、`neq`，證明時當成不透明的值（2026-12-22 由 D497 修訂：加樣式、不分大小寫和先後，見下一條）。
       - **文字的樣式、不分大小寫和先後**〔推得：D497〕（補格式組 1 的基本文字，照 [research/logic-extension](../research/logic-extension.md) §5、§1.6）：
         - 型別的 `pattern` 和 Predicate 的 `{ op: "matches", args: [<文字>], pattern }`：整段文字符合樣式。樣式收字元類別、重複（最多 100 次）、選擇和命名的一段；不收往前看、往後看、反向引用。例如 key 的寫法是 `[a-z][A-Za-z0-9]*`，`why` 不能是空白是 `.*\S.*`。

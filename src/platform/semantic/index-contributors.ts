@@ -846,7 +846,7 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 				...(required ? [`A ${resolved.kind === 'output' ? 'decision table output' : 'Predicate'} always has a value: remove optional from this noun's type.`] : []),
 				...(required && resolved.type.type !== 'list' && sameDefinedType(required, resolved.type) ? [] : resolved.type.type === 'list' ? ['A noun cannot be computed by a formula that gives a list yet: remove definedBy, and read the list with { formula } where it is needed.'] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
 			]
-			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, enum values, optional and onlyIf (D485, D498, D509). ${fixes.join(' ')}`, ...at })
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, maxItems of a set, enum values, optional and onlyIf (D485, D498, D509). ${fixes.join(' ')}`, ...at })
 			break
 		}
 		default:

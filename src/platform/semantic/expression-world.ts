@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { brokenOnlyIf, identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, nounTypeElements, refReferences, requiredType, resolveNounTypes, setReferences, typeFieldsDeep, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType, type ValueTypes } from './noun-type'
+import { brokenOnlyIf, identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, nounTypeElements, readableType, refReferences, requiredType, resolveNounTypes, setReferences, typeFieldsDeep, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType, type ValueTypes } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { operationOutcomes, type StoredOutcome } from './operation'
@@ -203,7 +203,7 @@ export class ExpressionWorld {
 		if (!this.fieldLabels) {
 			this.fieldLabels = new Map()
 			for (const type of [...this.nounMap.values()].map(noun => noun.type).concat([...this.definitionMap.values()].map(definition => definition.element.formula?.type as StoredNounType | undefined)))
-				for (const field of typeFieldsDeep(type)) if (!this.fieldLabels.has(field.id)) this.fieldLabels.set(field.id, field)
+				for (const field of readableType(type) ? typeFieldsDeep(type) : []) if (!this.fieldLabels.has(field.id)) this.fieldLabels.set(field.id, field)
 		}
 		return this.fieldLabels.get(id)
 	}
@@ -213,7 +213,7 @@ export class ExpressionWorld {
 		if (!this.recordKeys) {
 			this.recordKeys = new Map()
 			const visit = (type: StoredNounType | undefined, inner = false): void => {
-				if (type?.type !== 'list' && type?.type !== 'record') return
+				if ((type?.type !== 'list' && type?.type !== 'record') || !readableType(type)) return
 				for (const field of type.fields) {
 					if ((inner || type.type === 'record' || field.type.type === 'list' || field.type.type === 'record') && !this.recordKeys!.has(field.id)) this.recordKeys!.set(field.id, field.key)
 					visit(field.type as StoredNounType, inner || field.type.type === 'list')
@@ -413,6 +413,7 @@ export function formulaValueType(world: ExpressionWorld, formula: StoredFormula)
 		// 清單公式一定有值，不能另外加可以沒有值。
 		return noun?.type && noun.type.type !== 'list' ? { ...noun.type, optional: true } : undefined
 	}
+	if (!readableType(type)) return undefined
 	return nounFieldReferences(type).length === 0 && !brokenOnlyIf(type as StoredNounType) ? type as StoredNounType : world.resolveType(type)
 }
 

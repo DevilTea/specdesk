@@ -6,7 +6,7 @@ import { formulaValueType } from './expression-compile'
 import { worldOutputs, type ExpressionWorld, type WorldOutput } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
-import { fieldValueType, mapTypedValue, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredNounType, type StoredScalarType } from './noun-type'
+import { fieldValueType, mapTypedValue, setElementType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 例子表的欄怎麼對到其他資源（W-03f；11 §2「例子表」，`examples.ts`）：欄的顯示名稱、型別，以及值在存放的寫法（存 ID）和 key 檢視的寫法（傳輸值、
@@ -109,7 +109,9 @@ export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource
 export function exampleColumnNumeric(info: ExampleColumnInfo | undefined, field?: string): boolean | undefined {
 	const type = info?.type
 	if (!type) return undefined
-	const scalar = field === undefined ? type : exampleField(type, field, info?.lists)
+	const found = field === undefined ? type : exampleField(type, field, info?.lists)
+	// 集合看它的每一個值（補格式組 2d）。
+	const scalar = found?.type === 'set' ? setElementType(found, info?.universe ?? (() => undefined), info?.lists) ?? found : found
 	if (!scalar || scalar.type === 'list' || scalar.type === 'record') return undefined
 	return scalar.type === 'integer' || scalar.type === 'decimal' || scalar.type === 'money'
 }
@@ -123,10 +125,16 @@ function enumToKey(value: string, values: readonly StoredEnumValue[]): string {
 	return found && back?.id === value && !isUuidV7(found.value) ? found.value : value
 }
 
+/** 集合的值是 enum 的值（`of` 是 enum 名詞，或 ref 的識別欄位是 enum）時的那些值；文字和整數照原樣，是 undefined。 */
+function setEnumValues(type: Extract<StoredScalarType, { type: 'set' }>, info: Pick<ExampleColumnInfo, 'universe' | 'lists'> | undefined): readonly StoredEnumValue[] | undefined {
+	const element = setElementType(type, info?.universe ?? (() => undefined), info?.lists)
+	return element?.type === 'enum' ? element.values : undefined
+}
+
 function scalarToKey(value: unknown, type: StoredScalarType | ValueType | undefined, info?: ExampleColumnInfo): unknown {
 	if (type?.type === 'set' && Array.isArray(value)) {
-		const values = info?.universe?.(type.of) ?? []
-		return value.map(item => typeof item === 'string' && isUuidV7(item) ? enumToKey(item, values) : item)
+		const values = setEnumValues(type, info)
+		return values ? value.map(item => typeof item === 'string' && isUuidV7(item) ? enumToKey(item, values) : item) : value
 	}
 	if (typeof value !== 'string' || !isUuidV7(value) || !type) return value
 	if (type.type === 'enum') return enumToKey(value, type.values)
@@ -165,7 +173,8 @@ export function isFixtureValue(value: unknown): value is Readonly<{ fixture: str
 /** 一個傳輸值或狀態 `key` 換成 ID；找不到時回報。ID、boolean、數值照原樣。 */
 function scalarToStored(value: unknown, type: StoredScalarType | ValueType | undefined, info?: ExampleColumnInfo): Readonly<{ value: unknown; problem?: string }> {
 	if (type?.type === 'set' && Array.isArray(value)) {
-		const values = info?.universe?.(type.of) ?? []
+		const values = setEnumValues(type, info) ?? (typeof type.of === 'string' ? [] : undefined)
+		if (!values) return { value }
 		const unknown = value.filter(item => typeof item === 'string' && !isUuidV7(item) && !values.some(candidate => candidate.value === item))
 		const converted = value.map(item => typeof item === 'string' && !isUuidV7(item) ? values.find(candidate => candidate.value === item)?.id ?? item : item)
 		return unknown.length === 0 ? { value: converted } : { value: converted, problem: `${unknown.map(item => JSON.stringify(item)).join(', ')} ${unknown.length === 1 ? 'is not a value' : 'are not values'} of the enum the set is made of (${values.map(item => item.value).join(', ')}); write those values, or the enum values' IDs (D358, D466).` }
@@ -217,8 +226,8 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
 export function storedToSchemaValue(value: unknown, type: StoredNounType, universe: SetUniverse, lists?: ListLookup): unknown {
 	const scalar = (entry: unknown, scalarType: StoredScalarType) => {
 		if (scalarType.type === 'set' && Array.isArray(entry)) {
-			const values = universe(scalarType.of) ?? []
-			return entry.map(item => values.find(candidate => candidate.id === item)?.value ?? item)
+			const values = setEnumValues(scalarType, { universe, ...(lists ? { lists } : {}) })
+			return values ? entry.map(item => values.find(candidate => candidate.id === item)?.value ?? item) : entry
 		}
 		if (scalarType.type !== 'enum' || typeof entry !== 'string') return entry
 		return scalarType.values.find(item => item.id === entry)?.value ?? entry

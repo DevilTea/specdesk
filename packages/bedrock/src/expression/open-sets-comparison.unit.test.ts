@@ -160,6 +160,13 @@ describe('proofs about open sets checked against every input', () => {
 				expectAuthored(result, about)
 				if (result.status === 'counterexample') {
 					seen.counterexample++
+					// 反例要能直接拿去求值，不能少了名詞。
+					const target = claim as Written
+					const asked = { formulas: target.formula === undefined ? [] : [target.formula], predicates: target.predicate === undefined ? [] : [target.predicate] }
+					if (target.property === undefined) {
+						expect((evaluateExpression(handle, result.inputs, asked) as Written).diagnostics, about)
+							.toBeUndefined()
+					}
 					expect(refutes(claim, reference(definition, result.inputs)), about)
 						.toBe(true)
 				}

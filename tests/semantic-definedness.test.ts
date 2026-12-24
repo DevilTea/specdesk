@@ -371,7 +371,7 @@ describe('premises that have no answer for some inputs (2, 3)', () => {
 		const found = await conclusions([condition('first', unanswered), ...pair('done', there)])
 		expect(found.map(([kind, code]) => [kind, code])).toEqual([UNFINISHED])
 		expect(found[0]![2]).toContain('the Predicate first')
-		expect(found[0]![2]).toContain('has no answer for some inputs')
+		expect(found[0]![2]).toContain('may have no answer for some inputs')
 		// 求得出的輸入上不同，照樣是已知矛盾。
 		expect(await codes([condition('first', unanswered), ...pair('done', op('eq', n('c'), int(5)))])).toEqual([CONFLICT])
 		// 兩個永遠相同，但求不出的輸入可能發生：檢查沒有完成，不是證明。
