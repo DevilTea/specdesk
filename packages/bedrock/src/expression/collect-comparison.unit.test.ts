@@ -186,7 +186,7 @@ class Reference {
 			return level >= 0 && (ordering(a[level]!, b[level]!) < 0) === (keys[level].direction !== 'desc')
 		}
 		const best = kept.filter(({ by }) => !kept.some(other => before(other.by, by)))
-		const first = node.orderBy === undefined && this.isOrdered(node.list, scope) ? best.slice(0, 1) : best
+		const first = this.isOrdered(node.list, scope) ? best.slice(0, 1) : best
 		const results = every(first, ({ item }) => node.of === undefined ? item.row : this.value(node.of, item))
 		if (new Set(results.map(shown)).size > 1)
 			throw new Failed('ORDER_TIED')

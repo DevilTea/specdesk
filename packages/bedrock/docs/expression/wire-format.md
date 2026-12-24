@@ -254,10 +254,10 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 
 - 目前一定要寫 `"first": true`。結果是清單的寫法還不支援：沒有寫 `first`、寫了 `limit`、`concat` 都是 `SHAPE_INVALID`；`first` 和 `limit` 不能一起寫。
 - `orderBy` 由外層到內層，至少一個；`direction` 省略是 `asc`（小的先）。`by` 是數值、時間或 text（text 照碼位），其他型別是 `TYPE_MISMATCH`。
-- 沒有宣告 `ordered` 的清單一定要寫 `orderBy`，否則是 `TYPE_MISMATCH`；有宣告的可以不寫，取位置最前面的那一筆。
+- 沒有宣告 `ordered` 的清單一定要寫 `orderBy`，否則是 `TYPE_MISMATCH`；有宣告的可以不寫，取位置最前面的那一筆。有宣告的清單寫了 `orderBy` 時，原本的順序是接在最後的一層：每一層都平手就取位置最前面的（不管 `direction`），所以不會並列。
 - `of` 是結果，可以讀那一筆的欄位、`position`，也可以是 `{ "record": ... }`；省略時是整筆，型別是有同樣欄位的 record。裡面還不能有清單（`TYPE_MISMATCH`）。
 - 一筆符合的都沒有時沒有值，放進公式時型別要寫 `optional`；沒有寫時，一筆符合的都沒有就是 `VALUE_ABSENT`。
-- **並列**：排在最前面的不只一筆時，它們的 `of` 都相同（或都沒有值）就是那個值；不同時求不出值，是 `ORDER_TIED`，`path` 是這個 `collect`。有宣告 `ordered` 的清單寫了 `orderBy` 還是並列時也一樣，不會照原本的順序選。最後加一層照識別欄位排的，就不會並列。
+- **並列**：沒有宣告 `ordered` 的清單，排在最前面的不只一筆時，它們的 `of` 都相同（或都沒有值）就是那個值；不同時求不出值，是 `ORDER_TIED`，`path` 是這個 `collect`。最後加一層照識別欄位排的，就不會並列。
 - `where` 每一筆都求；`by` 只求 `where` 成立的，每一筆照層的順序求，停在第一個求不出的，沒有值是 `VALUE_ABSENT`（可以用 `where` 篩掉，或用 `coalesce` 給替代的值）；`of` 只求排在最前面的那幾筆。
 - `list`、`as`、巢狀和不能引用具名的 Predicate 都和其他逐筆的運算相同。
 

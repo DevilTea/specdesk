@@ -181,6 +181,8 @@ describe('the condition for having an answer (1)', () => {
 			// 外面那一筆沒有取代號。
 			unnamed: every(op('gte', first('lines', of('l', 'w'), [{ by: of('l', 'q') }]), field('id'))),
 			ordered: every(op('gte', first('steps', of('l', 'w')), field('id'))),
+			// 有宣告順序的清單平手時照原本的順序（D510）：只有選到的那一筆要有值。
+			orderedTied: every(op('gte', first('steps', of('l', 'w'), [{ by: of('l', 'q') }]), field('id'))),
 			// 取了代號，但裡面的清單沒有寫是哪一筆的。
 			bareList: { op: 'forall', list: 'orders', as: 'o', holds: op('gte', first('lines', of('l', 'w'), [{ by: of('l', 'q') }]), of('o', 'id')) },
 			// 兩層都沒有取代號，裡面那一層才用到。

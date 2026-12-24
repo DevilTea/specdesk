@@ -224,7 +224,8 @@ export interface ExpressionOrderKey { readonly by: ExpressionNode, readonly dire
 /**
  * 從清單挑出排在第一的那一筆，算出 `of`（沒寫是整筆的 `record`）；一筆都沒有時沒有值。
  * - 只看 `where` 成立的；它們依 `orderBy` 一層一層比，每一層的 `by` 都要有值。`orderBy` 只有清單有宣告 `ordered` 時可以不寫，取的是位置最前面的。
- * - 好幾筆並列第一時，`of` 都算出同樣的結果（或都沒有值）才算得出來，否則是 `ORDER_TIED`。沒被選到的不求 `of`。
+ * - 清單有宣告 `ordered` 時，`orderBy` 每一層都平手的取原本順序最前面的那一筆（D510）。
+ * - 沒有宣告的，好幾筆並列第一時，`of` 都算出同樣的結果（或都沒有值）才算得出來，否則是 `ORDER_TIED`。沒被選到的不求 `of`。
  */
 export interface ExpressionCollect extends ExpressionPairing {
 	readonly op: 'collect'

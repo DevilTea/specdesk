@@ -251,7 +251,6 @@ describe('the value', () => {
 			.toEqual(['1', '2', null])
 	})
 
-	// `placedLast`（lists.ts）決定平手時原本的順序算不算最後一層；要改成算，只改那裡和這個測試。
 	it('takes the first item that passes its own where, also next to another one on the same list', () => {
 		const both = (type: object, a: ExpressionPredicate, b: ExpressionPredicate) => defined({ nouns: { l: { type } }, formulas: { f: { type: optional, expression: { op: 'sub', args: [first('l', { where: a, of: field('id') }), first('l', { where: b, of: field('id') })] } } } })
 		expect(valueOf(both({ ...listed, ordered: true }, is('eq', field('p'), int(1)), is('eq', field('p'), int(2))), { l: [item(1, 2), item(3, 1)] }))
@@ -269,11 +268,27 @@ describe('the value', () => {
 			.toBe('counterexample')
 	})
 
-	it('does not fall back on the order of an ordered list once orderBy is written', () => {
-		const handle = defined(taking({ orderBy: [asc(field('p'))], of: field('id') }, optional, { ...listed, ordered: true }))
-		expect(valueOf(handle, { l: [item(1, 1), item(2, 1)] }))
-			.toBe('ORDER_TIED formulas/f/expression')
-		expect(proveExpression(handle, { kind: 'settled', formula: 'f' }).status)
+	it('settles what orderBy leaves tied by the order of an ordered list (D510)', () => {
+		// 方向只管這一層：不管 `asc` 或 `desc`，平手時都取原本順序最前面的。
+		for (const [key, expected] of [[asc(field('p')), ['2', '1', '3']], [desc(field('p')), ['1', '3', '1']]] as const) {
+			const handle = defined(taking({ orderBy: [key], of: field('id') }, optional, { ...listed, ordered: true }))
+			expect([[item(1, 2), item(2, 1), item(3, 1)], [item(3, 2), item(1, 1), item(2, 2)], [item(1, 2), item(3, 1), item(2, 1)]].map(l => valueOf(handle, { l })))
+				.toEqual(expected)
+			expect(proveExpression(handle, { kind: 'settled', formula: 'f' }).status)
+				.toBe('proved')
+		}
+	})
+
+	it('does not reorder the items of an ordered list in a proof when only a tie reads their order (D510)', () => {
+		const smallest = (ordered: object) => defined({
+			...taking({ orderBy: [asc(field('p'))], of: field('id') }, optional, { ...listed, ...ordered, identity: 'id' }),
+			// 並列的幾筆裡取到的識別值最小：只有照識別值排好時才對。
+			predicates: { smallest: { predicate: each('forall', 'l', 'x', any(is('gt', field('p', 'x'), int(0)), is('lte', orElse(formula('f'), int(0)), field('id', 'x')))) } },
+		})
+		const claim = { kind: 'always', predicate: 'smallest' } as const
+		expect(valueOf(smallest({ ordered: true }), { l: [item(3, 0), item(1, 0)] }))
+			.toBe('3')
+		expect(proveExpression(smallest({ ordered: true }), claim).status)
 			.toBe('counterexample')
 	})
 })
