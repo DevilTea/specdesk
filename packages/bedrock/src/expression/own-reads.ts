@@ -270,7 +270,7 @@ export function ownReads(compiled: CompiledExpression, selves: readonly string[]
 	for (const [name, formula] of Object.entries(definition.formulas ?? {})) {
 		// 不是 `optional` 的公式一定要有值；可以不給的 `record` 裡必填的欄位，外層有給時一定要有值。
 		const outer = compiled.tied?.get(name)
-		const copied = node(formula.expression, undefined, !formula.type.optional || outer !== undefined, formula.type as ExpressionScalarType)
+		const copied = node(formula.expression, undefined, !(formula.type as ExpressionScalarType).optional || outer !== undefined, formula.type as ExpressionScalarType)
 		formulas[`${name}${COPY}`] = { type: renamed(formula.type as ExpressionScalarType, other => `${other}${COPY}`), expression: outer === undefined ? copied : { op: 'if', condition: { op: 'isPresent', args: [{ formula: `${outer}${COPY}` }] }, then: copied, else: { absent: true } } }
 	}
 	for (const [name, item] of Object.entries(definition.predicates ?? {}))

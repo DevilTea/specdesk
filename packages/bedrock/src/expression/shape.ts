@@ -338,7 +338,7 @@ function fieldType(raw: unknown, path: SourcePath, context: Context, inList: boo
 	return NAME.test(value.list) || fail(context, 'NAME_INVALID', [...path, 'list'], 'Names are camelCase identifiers')
 }
 
-/** 公式的型別（名詞另外可以是 list）：純量或 `record`。 */
+/** 純量或 `record`。 */
 function itemType(value: unknown, path: SourcePath, context: Context): boolean {
 	return record(value) && value.type === 'record' ? recordType(value, path, context, false, 1) : scalarType(value, path, context)
 }
@@ -447,7 +447,7 @@ function run(value: Data, path: SourcePath, context: Context): boolean {
 }
 
 /**
- * 逐筆的運算讀的清單（D498 (3)）：list 名詞的名稱、`{ noun, follow }`，或外面那一筆裡面的 `{ field, of, follow }`。`{ formula }` 要等清單的公式，訊息寫明原因。
+ * 逐筆的運算讀的清單（D498 (3)）：list 名詞的名稱、`{ noun, follow }`、清單公式的 `{ formula }`，或外面那一筆裡面的 `{ field, of, follow }`。
  */
 function listSource(value: unknown, path: SourcePath, context: Context, items: Items): boolean {
 	if (typeof value === 'string')
@@ -460,10 +460,10 @@ function listSource(value: unknown, path: SourcePath, context: Context, items: I
 		return readsItem(value, path, context, items)
 	}
 	if (record(value) && Object.hasOwn(value, 'formula'))
-		return fail(context, 'SHAPE_INVALID', path, 'A list is read from a noun or an item: write the name of a list noun, { noun, follow } for a list inside a record noun, or { field, of } for a list inside an item')
+		return (keys(value, ['formula'], []) && typeof value.formula === 'string') || fail(context, 'SHAPE_INVALID', path, 'Expected { formula: <list formula> } for the list a formula gives')
 	const { follow } = record(value) ? value : {}
 	return (record(value) && keys(value, ['noun', 'follow'], []) && typeof value.noun === 'string' && Array.isArray(follow) && follow.length > 0 && follow.every(item => typeof item === 'string' && NAME.test(item)))
-		|| fail(context, 'SHAPE_INVALID', path, 'Expected the name of a list noun, { noun: <record noun>, follow: [<field>, ...] } for a list inside a record, or { field: <list field>, of: <item> } for a list inside an item')
+		|| fail(context, 'SHAPE_INVALID', path, 'Expected the name of a list noun, { noun: <record noun>, follow: [<field>, ...] } for a list inside a record, { formula: <list formula> } for the list a formula gives, or { field: <list field>, of: <item> } for a list inside an item')
 }
 
 /** 逐筆求值的地方，外到內每一筆的代號；沒有取代號的是 undefined。空的是不在逐筆求值的地方。 */
@@ -602,23 +602,35 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 			}
 			break
 		case 'collect':
-			return collect(value, path, context, depth, items)
+			return givesList(value)
+				? fail(context, 'SHAPE_INVALID', path, 'collect without first gives a list; it is only allowed as the whole expression of a formula whose type is a list. Use first: true to take one item')
+				: collect(value, path, context, depth, items)
 		case 'concat':
 			return fail(context, 'SHAPE_INVALID', path, 'concat is not supported yet')
 	}
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed expression')
 }
 
-/** `collect`：目前只收取第一筆的 `first: true`，結果是清單的寫法（沒有 `first`、或有 `limit`）各說明原因。 */
+/** 整個運算式的結果是清單：一個沒有 `first` 的 `collect`。 */
+const givesList = (value: unknown): value is Data => record(value) && value.op === 'collect' && !Object.hasOwn(value, 'first')
+
+/** 清單公式的整個運算式：一個沒有 `first` 的 `collect`。 */
+function listNode(value: unknown, path: SourcePath, context: Context): boolean {
+	if (!givesList(value))
+		return fail(context, 'SHAPE_INVALID', path, 'The expression of a list formula is one collect without first')
+	enter(context, 1)
+	return collect(value, path, context, 1, [])
+}
+
+/** `collect`：有 `first` 時取第一筆；沒有時結果是清單，由 {@link listNode} 讀（別的地方在 `node` 擋下）。 */
 function collect(value: Data, path: SourcePath, context: Context, depth: number, items: Items): boolean {
-	if (Object.hasOwn(value, 'limit'))
-		return fail(context, 'SHAPE_INVALID', [...path, 'limit'], Object.hasOwn(value, 'first') ? 'collect takes either first or limit, not both' : 'collect with limit gives a list, which is not supported yet; use first: true to take one item')
-	if (!Object.hasOwn(value, 'first'))
-		return fail(context, 'SHAPE_INVALID', path, 'collect without first gives a list, which is not supported yet; use first: true to take one item')
-	if (value.first !== true)
+	const list = !Object.hasOwn(value, 'first')
+	if (!list && Object.hasOwn(value, 'limit'))
+		return fail(context, 'SHAPE_INVALID', [...path, 'limit'], 'collect takes either first or limit, not both')
+	if (!list && value.first !== true)
 		return fail(context, 'SHAPE_INVALID', [...path, 'first'], 'Expected first: true')
-	if (!keys(value, ['op', 'list', 'first'], ['as', 'where', 'orderBy', 'of']))
-		return fail(context, 'SHAPE_INVALID', path, 'Expected { op: "collect", list, first: true, as?, where?, orderBy?, of? }')
+	if (!keys(value, list ? ['op', 'list'] : ['op', 'list', 'first'], ['as', 'where', 'orderBy', 'of', ...list ? ['limit'] : []]))
+		return fail(context, 'SHAPE_INVALID', path, list ? 'Expected { op: "collect", list, as?, where?, orderBy?, limit?, of? }' : 'Expected { op: "collect", list, first: true, as?, where?, orderBy?, of? }')
 	const { orderBy = [] } = value
 	if (!Array.isArray(orderBy) || (value.orderBy !== undefined && orderBy.length === 0))
 		return fail(context, 'SHAPE_INVALID', [...path, 'orderBy'], 'Expected orderBy: a list of at least one { by, direction? }')
@@ -633,6 +645,8 @@ function collect(value: Data, path: SourcePath, context: Context, depth: number,
 				? node(key.by, [...at, 'by'], context, depth + 1, inner)
 				: fail(context, 'SHAPE_INVALID', at, 'Expected { by: <expression>, direction?: "asc" or "desc" }')
 		}),
+		// `limit` 在清單外面求，讀不到那一筆。
+		value.limit === undefined || node(value.limit, [...path, 'limit'], context, depth + 1, items),
 		value.of === undefined || node(value.of, [...path, 'of'], context, depth + 1, inner),
 	])
 }
@@ -729,7 +743,7 @@ function definition(value: unknown, context: Context): boolean {
 	}
 	for (const [name, formula] of Object.entries((value.formulas ?? {}) as Data)) {
 		ok = (described(formula, ['type', 'expression'])
-			? every([itemType(formula.type, ['formulas', name, 'type'], context), node(formula.expression, ['formulas', name, 'expression'], context, 1, [])])
+			? every([valueType(formula.type, ['formulas', name, 'type'], context), (record(formula.type) && formula.type.type === 'list' ? listNode(formula.expression, ['formulas', name, 'expression'], context) : node(formula.expression, ['formulas', name, 'expression'], context, 1, []))])
 			: fail(context, 'SHAPE_INVALID', ['formulas', name], 'Expected { type, expression, description? }')) && ok
 	}
 	for (const [name, entry] of Object.entries((value.predicates ?? {}) as Data)) {
@@ -766,7 +780,7 @@ export function readShape(input: unknown, kind: ExpressionShapeKind, limits: Rea
 			: kind === 'type'
 				? valueType(data, [], context)
 				: kind === 'expression'
-					? node(data, [], context, 1, [])
+					? (givesList(data) ? listNode(data, [], context) : node(data, [], context, 1, []))
 					: predicate(data, [], context, 1, [])
 		return valid ? { data } : { diagnostics: issues }
 	}
@@ -778,7 +792,7 @@ export function readShape(input: unknown, kind: ExpressionShapeKind, limits: Rea
 }
 
 /**
- * 只檢查形狀，不讀引用和型別：JSON 相容、欄位齊全、數值和單位的文法、名稱、捨入的寫法、`field` 和巢狀 `sum` 的位置。
+ * 只檢查形狀，不讀引用和型別（單獨檢查運算式時不知道要放到哪裡，結果是清單的 `collect` 也收）：JSON 相容、欄位齊全、數值和單位的文法、名稱、捨入的寫法、`field` 和巢狀 `sum` 的位置。
  * 引用的名詞、公式、Predicate 和欄位不必存在；幣別、單位、scale 的相容性要等 `defineExpression`。
  */
 export function checkExpressionShape(input: unknown, kind: ExpressionShapeKind = 'definition', options: { limits?: Partial<ExpressionLimits> } = {}): ExpressionShapeResult {

@@ -3,10 +3,10 @@
 // 端點是精確十進位，不經過 JS number。
 import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
-import type { FollowStep, Reach } from './lists'
+import type { FollowStep, ListFormula, Reach } from './lists'
 import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
-import { entering, followSteps, itemLimit, listType, neverTies, readFrom } from './lists'
+import { entering, fieldScalar, followSteps, itemLimit, keepsIdentity, listFormulaOf, listNeverTies, listType, neverTies, readFrom } from './lists'
 import { matchesPattern, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { compareText, foldText, textLength } from './text'
@@ -82,8 +82,16 @@ export interface FormulaRange {
 	readonly mayBePresent: boolean
 }
 
+/** 清單公式的每一筆：`cells` 是每個欄位（規則和公式相同，引用是讀這一筆的欄位），`most` 是最多幾筆。 */
+export interface ListRange {
+	readonly cells: Readonly<Record<string, FormulaRange>>
+	readonly most?: number
+}
+
 export interface RangeAnalysis {
+	/** 清單公式也在裡面：沒有值域（`none`），`within` 是每個欄位放得進去、識別值不重複、筆數不超過 `maxItems`。 */
 	readonly formulas: ReadonlyMap<string, FormulaRange>
+	readonly lists: ReadonlyMap<string, ListRange>
 	readonly predicates: ReadonlyMap<string, Analyzed<TruthRange>>
 	/** 任意一個運算式的值域；在逐筆求值的地方時要給那個 list 名詞。 */
 	readonly node: (node: ExpressionNode, list?: Reach<string>) => ValueRange
@@ -280,7 +288,22 @@ function compared(operator: ExpressionComparisonOperator, a: ValueRange, b: Valu
 export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): RangeAnalysis {
 	const { definition } = compiled
 	const formulas = new Map<string, FormulaRange>()
+	const lists = new Map<string, ListRange>()
 	const predicates = new Map<string, Analyzed<TruthRange>>()
+
+	/** 逐筆的運算讀的清單最多幾筆；清單公式求值成功時也不超過宣告的 `maxItems`。 */
+	function mostOf(name: string): number | undefined {
+		const type = listType(definition, name)!
+		const list = lists.get(name)
+		if (!list)
+			return itemLimit(type)
+		const bounds = [list.most, mode === 'refined' ? type.maxItems : undefined].filter(bound => bound !== undefined)
+		return bounds.length === 0 ? undefined : Math.min(...bounds)
+	}
+	/** 讀的是清單公式時，它求不出值，逐筆的運算也求不出值；就算是空的。 */
+	function sourceFails(name: string): boolean {
+		return lists.has(name) && formulas.get(name)!.mayFail
+	}
 
 	function numbers(nodes: readonly ExpressionNode[], list: Reach<string> | undefined): { ranges: NumberRange[], mayFail: boolean } {
 		const analyzed = nodes.map(node => operand(node, list))
@@ -347,14 +370,18 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		}
 		if ('field' in node) {
 			const { steps, type } = followSteps(definition, readFrom(node, list), node.field, node.follow) as { steps: readonly FollowStep[], type: ExpressionScalarType }
-			const optional = steps.map(step => listType(definition, step.list)!.fields[step.field]!.optional === true)
+			// 清單公式的欄位照算出來的值域；只有第一步可能是清單公式（ref 指到的都是名詞）。
+			const cell = lists.get(steps[0]!.list)?.cells[steps[0]!.field]
+			const optional = steps.map((step, index) => index === 0 && cell ? cell.mayBeAbsent : listType(definition, step.list)!.fields[step.field]!.optional === true)
+			if (cell && steps.length === 1)
+				return { range: cell.value, mayFail: false, mayBeAbsent: cell.mayBeAbsent, mayBePresent: cell.mayBePresent }
 			// 經過的 ref 沒有值時求不出值。
 			return { range: typeRange(type), mayFail: optional.slice(0, -1)
 				.includes(true), mayBeAbsent: optional.at(-1)! }
 		}
 		if ('position' in node) {
 			// 上限是 0 筆的清單讀不到任何一筆，值域照樣不能是空的。
-			const limit = itemLimit(listType(definition, readFrom({ of: node.position }, list))!)
+			const limit = mostOf(readFrom({ of: node.position }, list))
 			return { range: { kind: 'number', lower: { n: 1n, scale: 0 }, ...(limit === undefined ? {} : { upper: { n: BigInt(Math.max(1, limit)), scale: 0 } }) }, mayFail: false }
 		}
 		if ('record' in node)
@@ -446,7 +473,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'sum': {
 				const of = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<NumberRange>
 				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
-				const count = itemLimit(listType(definition, listName(node.list))!)
+				const count = mostOf(listName(node.list))
 				// 每一筆貢獻的是它的值或 0（被 `where` 篩掉、或沒有這一筆）；沒有筆數上限時，會變動的那一邊沒有界。
 				const side = (end: End, direction: -1 | 1): End => {
 					if (sign(end) !== direction || count === 0)
@@ -455,7 +482,7 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 						return direction
 					return { n: end.n * BigInt(count), scale: end.scale }
 				}
-				return { range: between(side(lowerEnd(of.range), -1), side(upperEnd(of.range), 1)), mayFail: of.mayFail || (where?.mayFail ?? false) }
+				return { range: between(side(lowerEnd(of.range), -1), side(upperEnd(of.range), 1)), mayFail: of.mayFail || (where?.mayFail ?? false) || sourceFails(listName(node.list)) }
 			}
 			case 'foldCase': {
 				const { range, mayFail } = operand(node.arg, list) as Analyzed<TextRange>
@@ -479,26 +506,26 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 				// list 的筆數最多是 `maxItems`，沒有上限時沒有界。
 				const where = node.where ? analyzePredicate(node.where, entering(listName(node.list), node, list)) : undefined
-				const count = itemLimit(listType(definition, listName(node.list))!)
-				return { range: { kind: 'number', lower: ZERO, ...(count === undefined ? {} : { upper: { n: BigInt(count), scale: 0 } }) }, mayFail: where?.mayFail ?? false }
+				const count = mostOf(listName(node.list))
+				return { range: { kind: 'number', lower: ZERO, ...(count === undefined ? {} : { upper: { n: BigInt(count), scale: 0 } }) }, mayFail: (where?.mayFail ?? false) || sourceFails(listName(node.list)) }
 			}
 			case 'unionOver':
 			case 'intersectOver': {
 				// 聯集只會是每一筆的集合裡的值。交集在空的 list 時是型別上可以放的全部值，可能比每一筆的值域大（例如 `if` 的條件一定成立）。
 				const { range, mayFail } = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<SetRange>
-				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, entering(listName(node.list), node, list)) }, mayFail }
+				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, entering(listName(node.list), node, list)) }, mayFail: mayFail || sourceFails(listName(node.list)) }
 			}
 			case 'collect': {
 				const inner = entering(listName(node.list), node, list)
 				const where = node.where ? analyzePredicate(node.where, inner) : undefined
 				const of = analyzeNode(node.of!, inner)
 				const type = listType(definition, listName(node.list))!
-				const limit = itemLimit(type)
+				const limit = mostOf(listName(node.list))
 				const tied = (limit === undefined || limit > 1) && !neverTies(type, node)
 				return {
 					range: of.range,
 					// 清單一定是空的時候，什麼都不會求。
-					mayFail: limit !== 0 && (tied || of.mayFail || (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail)),
+					mayFail: sourceFails(listName(node.list)) || (limit !== 0 && (tied || of.mayFail || (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail))),
 					// 一筆符合的都沒有時沒有值。
 					mayBeAbsent: true,
 					mayBePresent: limit !== 0 && (where?.range.mayBeTrue ?? true) && presence(of).mayBePresent,
@@ -563,12 +590,12 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 			case 'exists': {
 				// 空的 list 時 `forall` 成立、`exists` 不成立；有筆數時看每一筆的 `holds`。
 				const { range, mayFail } = analyzePredicate(predicate.holds, entering(listName(predicate.list), predicate, list))
-				const empty = itemLimit(listType(definition, listName(predicate.list))!) === 0
+				const empty = mostOf(listName(predicate.list)) === 0
 				return {
 					range: predicate.op === 'forall'
 						? { kind: 'boolean', mayBeTrue: true, mayBeFalse: !empty && range.mayBeFalse }
 						: { kind: 'boolean', mayBeTrue: !empty && range.mayBeTrue, mayBeFalse: true },
-					mayFail: !empty && mayFail,
+					mayFail: (!empty && mayFail) || sourceFails(listName(predicate.list)),
 				}
 			}
 			default: {
@@ -579,15 +606,63 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		}
 	}
 
+	/** 清單公式：每個欄位照公式的規則算，加上整份會不會求不出值。 */
+	function analyzeList(name: string, formula: ListFormula): void {
+		const { type, node, needs, source, cells } = formula
+		const inner = entering(source, node, undefined)
+		const where = node.where && analyzePredicate(node.where, inner)
+		const limit = node.limit && operand(node.limit, undefined) as Analyzed<NumberRange>
+		const top = limit?.range.upper && limit.range.upper.scale === 0 ? Number(limit.range.upper.n) : undefined
+		const bounds = [mostOf(source), top].filter(bound => bound !== undefined)
+		const most = bounds.length === 0 ? undefined : Math.max(0, Math.min(...bounds))
+		const found = new Map<string, FormulaRange>()
+		const settle = (field: string): FormulaRange => {
+			const known = found.get(field)
+			if (known)
+				return known
+			const declared = type.fields[field]!
+			const condition = onlyIfOf(declared)
+			const result = settled({ ...fieldScalar(definition, declared), ...(declared.optional ? { optional: true } : { optional: undefined }), ...(condition ? { onlyIf: declared.onlyIf } : {}) } as ExpressionScalarType, analyzeNode(cells[field]!, inner), settle)
+			found.set(field, result)
+			return result
+		}
+		const all = Object.keys(type.fields)
+			.map(field => [field, settle(field)] as const)
+		const items = all.map(([, cell]) => cell)
+		// 來源一定是空的時候，每一筆的都不會求。
+		const empty = mostOf(source) === 0
+		const within = empty || (items.every(cell => cell.within) && (keepsIdentity(definition, formula) || (most !== undefined && most <= 1)) && (type.maxItems === undefined || (most !== undefined && most <= type.maxItems)))
+		const tied = (node.limit !== undefined || type.ordered === true) && !listNeverTies(definition, formula)
+		const itemFails = (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail) || items.some(cell => cell.mayFail) || tied
+		lists.set(name, { cells: Object.fromEntries(all), ...(most === undefined ? {} : { most }) })
+		formulas.set(name, {
+			body: { kind: 'none' },
+			value: { kind: 'none' },
+			within,
+			allowed: empty || items.every(cell => cell.allowed),
+			mayFail: sourceFails(source) || needs.some(need => operand(need, undefined).mayFail) || (limit !== undefined && (limit.mayFail || sign(lowerEnd(limit.range)) < 0)) || !within || (!empty && itemFails),
+			mayBeAbsent: false,
+			mayBePresent: true,
+		})
+	}
+
 	for (const key of compiled.order) {
 		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
 		if (kind === 'predicate') {
 			predicates.set(name, analyzePredicate(definition.predicates![name]!.predicate, undefined))
 			continue
 		}
+		const list = listFormulaOf(definition, name)
+		if (list) {
+			analyzeList(name, list)
+			continue
+		}
 		const formula = definition.formulas![name]!
-		const type = formula.type as ExpressionScalarType
-		const analyzed = analyzeNode(formula.expression, undefined)
+		formulas.set(name, settled(formula.type as ExpressionScalarType, analyzeNode(formula.expression, undefined), other => formulas.get(other)!))
+	}
+
+	/** 一個運算式放進宣告的型別（公式，或清單公式的一個欄位）；`sibling` 是 `onlyIf` 看的那一個。 */
+	function settled(type: ExpressionScalarType, analyzed: Analyzed<ValueRange>, sibling: (name: string) => FormulaRange): FormulaRange {
 		const { mayBeAbsent, mayBePresent } = presence(analyzed)
 		// 一定沒有值的公式：引用它的地方要知道是哪一種值，給宣告的範圍。`raw` 的 text 不給長度和樣式：線性編碼裡佔位的文字（linear.ts 的 `placeholder`）
 		// 不一定符合，值域說一定符合時，用到它的輔助變數會放不進去。
@@ -615,11 +690,11 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		// 沒有值時沒有超不超出範圍的問題；不是 `optional` 的公式沒有值時求不出值。
 		within ||= !mayBePresent
 		const condition = onlyIfOf(type)
-		const governor = condition && formulas.get(condition.key)!
+		const governor = condition && sibling(condition.key)
 		const allowed = !condition || !mayBePresent || (!governor!.mayBeAbsent && (governor!.value as EnumRange).values.every(item => condition.values.includes(item)))
-		formulas.set(name, { body, value, within, allowed, mayFail: analyzed.mayFail || !within || !allowed || (mayBeAbsent && !type.optional), mayBeAbsent: mayBeAbsent && type.optional === true, mayBePresent: mayBePresent || (mode === 'raw' && !type.optional) })
+		return { body, value, within, allowed, mayFail: analyzed.mayFail || !within || !allowed || (mayBeAbsent && !type.optional), mayBeAbsent: mayBeAbsent && type.optional === true, mayBePresent: mayBePresent || (mode === 'raw' && !type.optional) }
 	}
-	return { formulas, predicates, node: (node, list) => analyzeNode(node, list).range, analyzed: analyzeNode, truth: analyzePredicate }
+	return { formulas, lists, predicates, node: (node, list) => analyzeNode(node, list).range, analyzed: analyzeNode, truth: analyzePredicate }
 }
 
 const analyses = new WeakMap<CompiledExpression, { raw?: RangeAnalysis, refined?: RangeAnalysis }>()

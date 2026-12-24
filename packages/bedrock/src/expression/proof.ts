@@ -105,7 +105,7 @@ export type ExpressionValueRange = (
 	| { type: 'enum', values: readonly string[] }
 	| { type: 'text', values?: readonly string[] }
 	| { type: 'set', values: readonly string[] }
-	/** 裡面的清單：不分析有哪幾筆。 */
+	/** 裡面的清單，或清單公式的結果：不分析有哪幾筆。 */
 	| { type: 'list' }
 	/** 每個欄位各自的值域。 */
 	| { type: 'record', fields: Readonly<Record<string, ExpressionValueRange>> }
@@ -188,7 +188,7 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 	const analysis = rangesOf(compiled, 'refined')
 	const formulas: Record<string, ExpressionValueRange> = Object.create(null)
 	for (const [name, formula] of analysis.formulas)
-		formulas[name] = { ...shown(formula.value, compiled.definition.formulas![name]!.type as ExpressionScalarType), ...(formula.mayBeAbsent ? { mayBeAbsent: true } : {}) }
+		formulas[name] = analysis.lists.has(name) ? { type: 'list' } : { ...shown(formula.value, compiled.definition.formulas![name]!.type as ExpressionScalarType), ...(formula.mayBeAbsent ? { mayBeAbsent: true } : {}) }
 	const predicates: Record<string, { mayBeTrue: boolean, mayBeFalse: boolean }> = Object.create(null)
 	for (const [name, { range }] of analysis.predicates)
 		predicates[name] = { mayBeTrue: range.mayBeTrue, mayBeFalse: range.mayBeFalse }

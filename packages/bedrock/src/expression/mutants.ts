@@ -16,7 +16,7 @@ import type { ExpressionProofIncompleteReason, ExpressionProofLimits, Expression
 import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
 import type { FieldType, RecordType } from './records'
 import type { ExpressionSamplingOptions } from './sampling'
-import type { ExpressionCollect, ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
+import type { ExpressionCollect, ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFoldLetters, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { canonicalDecimal, compareDecimal } from '../core/lattice'
 import { compare, exact, format } from './arithmetic'
 import { compileWithRecords, defineExpression, diagnostic, getCompiled } from './definition'
@@ -153,7 +153,7 @@ function itemOf(value: ExpressionNode | ExpressionPredicate, outer: Reach<string
 		? list
 		: 'field' in list
 			? [readFrom(list, outer), list.field, ...list.follow ?? []].join('.')
-			: [list.noun, ...list.follow].join('.')
+			: 'formula' in list ? list.formula : [list.noun, ...list.follow].join('.')
 	return entering(name, value, outer)
 }
 
@@ -215,6 +215,8 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 					yield* predicate(kind, owner, value.where, [...path, 'where'], inner, item)
 				for (const [index, { by }] of (value.orderBy ?? []).entries())
 					yield* node(kind, owner, by, [...path, 'orderBy', index, 'by'], inner, item)
+				if (value.limit)
+					yield* node(kind, owner, value.limit, [...path, 'limit'], inner, list)
 				if (value.of)
 					yield* node(kind, owner, value.of, [...path, 'of'], inner, item)
 				return
@@ -659,7 +661,7 @@ function goalsOf(compiled: CompiledExpression, candidate: Candidate, bySource: b
 		// 集合不能用 `eq` 比，相等是互相包含（D466）；`optional` 的公式兩邊都沒有值也算相同（D498 (1)）。
 		const equal: ExpressionPredicate = original.type.type === 'set' ? { op: 'all', args: [{ op: 'subset', args: [before, after] }, { op: 'subset', args: [after, before] }] } : { op: 'eq', args: [before, after] }
 		const given = (item: ExpressionNode): ExpressionPredicate => ({ op: 'isPresent', args: [item] })
-		predicates[SAME] = { predicate: original.type.optional ? { op: 'any', args: [{ op: 'all', args: [given(before), given(after), equal] }, { op: 'all', args: [not(given(before)), not(given(after))] }] } : equal }
+		predicates[SAME] = { predicate: (original.type as ExpressionOptional).optional ? { op: 'any', args: [{ op: 'all', args: [given(before), given(after), equal] }, { op: 'all', args: [not(given(before)), not(given(after))] }] } : equal }
 	}
 	else {
 		const original = definition.predicates![site.owner]! as ExpressionPredicateDefinition
