@@ -359,9 +359,9 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	const result = run(handle, compiled, target, settings)
 	if (result.status === 'counterexample')
 		return { ...result, found: 'sample' }
-	// 不是預算不夠（例如不支援）時，再證一次也一樣。
-	const full = first.within.status === 'none' && (first.proof as { reason?: string }).reason !== 'budget' ? first : proveBothWays(handle, claim, budget)
-	const late = full === first ? undefined : settled(full)
+	// 不看第一輪的原因來省這一次：清單沒有上限、或分成好幾個問題時，回報的原因不是預算，也可能是預算不夠。
+	const full = proveBothWays(handle, claim, budget)
+	const late = settled(full)
 	if (late)
 		return late
 	const { reason, diagnostics } = full.proof as Extract<typeof full.proof, { status: 'incomplete' }>

@@ -258,7 +258,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 - `of` 是結果，可以讀那一筆的欄位、`position`，也可以是 `{ "record": ... }`；省略時是整筆，型別是有同樣欄位的 record。裡面還不能有清單（`TYPE_MISMATCH`）。
 - 一筆符合的都沒有時沒有值，放進公式時型別要寫 `optional`；沒有寫時，一筆符合的都沒有就是 `VALUE_ABSENT`。
 - **並列**：排在最前面的不只一筆時，它們的 `of` 都相同（或都沒有值）就是那個值；不同時求不出值，是 `ORDER_TIED`，`path` 是這個 `collect`。有宣告 `ordered` 的清單寫了 `orderBy` 還是並列時也一樣，不會照原本的順序選。最後加一層照識別欄位排的，就不會並列。
-- `where` 每一筆都求；`by` 只求 `where` 成立的，每一層都求，有一筆沒有值就是 `VALUE_ABSENT`（可以用 `where` 篩掉，或用 `coalesce` 給替代的值）；`of` 只求排在最前面的那幾筆。
+- `where` 每一筆都求；`by` 只求 `where` 成立的，每一筆照層的順序求，停在第一個求不出的，沒有值是 `VALUE_ABSENT`（可以用 `where` 篩掉，或用 `coalesce` 給替代的值）；`of` 只求排在最前面的那幾筆。
 - `list`、`as`、巢狀和不能引用具名的 Predicate 都和其他逐筆的運算相同。
 
 ## Predicate
