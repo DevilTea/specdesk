@@ -71,6 +71,11 @@ function wide(n) {
 	))
 }
 
+/** 前提和主張是同一個條件：操作沒有改到不變量讀的名詞時就是這樣。 */
+function same(l, predicate) {
+	return { definition: { nouns: { l }, properties: { kept: { assume: predicate, holds: predicate } } }, claim: { kind: 'property', property: 'kept' } }
+}
+
 /** 每個檔案都有一位已核准的 owner，推出每個檔案都有 owner：三層。 */
 function reviewed(n, wrong = false) {
 	const owned = each('exists', 'owners', 'o', is('eq', field('path', 'o'), field('path', 'f')))
@@ -143,6 +148,8 @@ const FAMILIES = [
 	['加總', '加總不到上限（錯的）', [10], n => claims(lines(n), is('lt', sum('lines', field('amount'), open), int(n * 1000)))],
 	['量詞', 'forall 推出 forall', [6, 10, 15], n => claims(lines(n), implies({ op: 'forall', list: 'lines', holds: is('gte', field('amount'), int(10)) }, { op: 'forall', list: 'lines', holds: is('gte', field('amount'), int(5)) }))],
 	['量詞', 'exists 推出 count', [6, 9, 15], n => claims(lines(n), implies({ op: 'exists', list: 'lines', holds: open }, is('gte', count('lines', open), int(1))))],
+	['量詞', '前提和主張相同（清單）', [7, 8, 20], n => same({ type: { type: 'list', identity: 'x', maxItems: n, fields: { x: between(1, n) } } }, { op: 'exists', list: 'l', holds: is('eq', field('x'), int(2)) })],
+	['集合', '前提和主張相同（集合）', [7, 8, 20], n => same({ type: { type: 'set', of: between(1, n) } }, is('contains', noun('l'), int(2)))],
 	['巢狀', '核准（三份）', [4, 8, 12], n => reviewed(n)],
 	['巢狀', '核准（錯的）', [4], n => reviewed(n, true)],
 	['ref', '兩份', [3, 6, 10], n => followed(n, 2)],
