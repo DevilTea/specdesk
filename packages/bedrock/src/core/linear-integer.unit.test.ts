@@ -1,7 +1,7 @@
-import type { IntegerBudget, IntegerVariable, Linear, LinearFormula } from './linear-integer'
+import type { IntegerBudget, IntegerResult, IntegerVariable, Linear, LinearFormula, SplitStrategy } from './linear-integer'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, lessOrEqual, lessThan, negate, satisfiableWith, scaleLinear, solveIntegerFormula, splitLast, TRUE, variableLinear } from './linear-integer'
+import { addLinear, allOf, anyOf, constantLinear, equalTo, FALSE, FOCUSED, LAZY, lessOrEqual, lessThan, negate, PLAIN, satisfiableWith, scaleLinear, solveIntegerFormula, solveInTurns, splitLast, TRUE, variableLinear } from './linear-integer'
 
 // 整數線性公式的判定程序（D345 第 2 點）：小值域上和暴力列舉比較，解一定要真的滿足公式。
 const budget: IntegerBudget = { nodes: 10_000, cases: 10_000, work: 10_000_000 }
@@ -14,6 +14,12 @@ function valueOf(linear: Linear, model: readonly bigint[]): bigint {
 	for (const [variable, coefficient] of linear.terms)
 		total += coefficient * model[variable]!
 	return total
+}
+
+/** 每一種拆法單獨做，還有兩種每看一個節點就換手：小的公式在 {@link solveIntegerFormula} 裡輪不到第二種。 */
+const STRATEGIES: readonly (readonly [string, readonly SplitStrategy[]])[] = [['plain', [PLAIN]], ['focused', [FOCUSED]], ['lazy', [LAZY]], ['plain and lazy in turns', [PLAIN, LAZY]], ['focused and lazy in turns', [FOCUSED, LAZY]]]
+function solveBy(strategies: readonly SplitStrategy[], variables: readonly IntegerVariable[], formula: LinearFormula): IntegerResult {
+	return solveInTurns(variables, formula, budget, strategies, 1)
 }
 
 /** oracle：直接照定義算公式在一組值上成不成立。 */
@@ -237,10 +243,10 @@ describe('solveIntegerFormula', () => {
 		const bounded = { min: -3n, max: 3n }
 		expect(solveIntegerFormula([bounded, bounded, bounded, bounded], endless, budget))
 			.toEqual({ status: 'unsat' })
-		// 拆情況的預算：三個二選一要拆 6 個情況。
+		// 拆情況的預算：每一種拆法都要拆不只一個情況。
 		const choice = (linear: Linear): LinearFormula => anyOf(equalTo(linear, of(0n)), equalTo(linear, of(1n)))
 		const choices = allOf(choice(x), choice(y), choice(variableLinear(2)), lessOrEqual(of(3n), addLinear(addLinear(x, y), variableLinear(2))))
-		expect(solveIntegerFormula([{}, {}, {}], choices, { nodes: 1000, cases: 5, work: 1_000_000 }))
+		expect(solveIntegerFormula([{}, {}, {}], choices, { nodes: 1000, cases: 1, work: 1_000_000 }))
 			.toEqual({ status: 'unknown' })
 		expect(solveIntegerFormula([{}, {}, {}], choices, { nodes: 1000, cases: 100, work: 1_000_000 }))
 			.toEqual({ status: 'sat', model: [1n, 1n, 1n] })
@@ -318,6 +324,26 @@ describe('solveIntegerFormula', () => {
 			.toMatchObject({ status: 'sat' })
 	})
 
+	it('looks again at a disjunction when a row over its variables changes', () => {
+		// 變數都沒有界，只有 x − y 的限制變了：z ≤ 9 讓第二個 or 只剩 x < y，第一個 or 的兩個選項才都不成立。寫的順序不管哪個在前都一樣。
+		const [z, u] = [variableLinear(2), variableLinear(3)]
+		const both = anyOf(allOf(lessOrEqual(y, x), lessOrEqual(u, of(3n))), allOf(lessOrEqual(y, x), lessOrEqual(of(5n), u)))
+		const late = anyOf(lessThan(x, y), lessOrEqual(of(10n), z))
+		for (const formula of [allOf(both, late), allOf(late, both)]) {
+			expect(solveIntegerFormula([{}, {}, { max: 9n }, {}], formula, { nodes: 0, cases: 0, work: 1_000 }))
+				.toEqual({ status: 'unsat' })
+		}
+	})
+
+	it('finds the smallest values it can unless it only splits what is open', () => {
+		// 候選的反例靠它：文字用編號表示，編號小的才換得回符合樣式的文字。x + y ≥ 5 先讓 x 是 5，y 選了 5 之後 x 不用再是 5。
+		const formula = allOf(lessOrEqual(of(5n), addLinear(x, y)), anyOf(equalTo(y, of(5n)), equalTo(y, of(7n))))
+		for (const strategy of [PLAIN, FOCUSED]) {
+			expect(solveBy([strategy], [{ min: 0n, max: 9n }, { min: 0n, max: 9n }], formula))
+				.toEqual({ status: 'sat', model: [0n, 5n] })
+		}
+	})
+
 	it('splits the disjunction with the fewest alternatives first', () => {
 		const three = anyOf(equalTo(x, of(1n)), equalTo(x, of(3n)), equalTo(x, of(5n)))
 		const two = anyOf(equalTo(y, of(2n)), equalTo(y, of(4n)))
@@ -338,7 +364,7 @@ describe('solveIntegerFormula', () => {
 			.toEqual({ status: 'unsat' })
 	})
 
-	it.each([false, true])('agrees with enumeration when the numbers are too large for floating point (focused: %s)', (focused) => {
+	it.each(STRATEGIES)('agrees with enumeration when the numbers are too large for floating point (%s)', (_, strategies) => {
 		// 小範圍的問題整個搬到很大的數字上：每個變數換成「倍數 × 小的變數 + 位移」，答案不變，列舉小的那一邊當標準答案。
 		const seen = { sat: 0, unsat: 0 }
 		const shifts = fc.tuple(fc.constantFrom(1n, 3n, 10n ** 9n, 10n ** 18n + 9n), fc.bigInt({ min: -(10n ** 20n), max: 10n ** 20n }))
@@ -357,7 +383,7 @@ describe('solveIntegerFormula', () => {
 				return linear.terms.size === 0 ? (item.kind === 'le' ? linear.constant <= 0n : linear.constant === 0n) ? TRUE : FALSE : { kind: item.kind, linear }
 			}
 			const links = moved.map(([scale, shift], index) => equalTo(variableLinear(count + index), addLinear(scaleLinear(variableLinear(index), scale), of(shift))))
-			const result = solveIntegerFormula([...variables, ...variables.map(() => ({}))], allOf(...links, replace(formula)), budget, undefined, focused)
+			const result = solveBy(strategies, [...variables, ...variables.map(() => ({}))], allOf(...links, replace(formula)))
 			const expected = satisfiable(variables, formula) ? 'sat' : 'unsat'
 			expect(result.status)
 				.toBe(expected)
@@ -407,9 +433,9 @@ describe('solveIntegerFormula', () => {
 		fc.assert(fc.property(shared, ([variables, formula]) => {
 			const expected = satisfiable(variables, formula) ? 'sat' : 'unsat'
 			seen[expected]++
-			for (const focused of [false, true]) {
-				const result = solveIntegerFormula(variables, formula, budget, undefined, focused)
-				expect(result.status)
+			for (const [name, strategies] of STRATEGIES) {
+				const result = solveBy(strategies, variables, formula)
+				expect(result.status, name)
 					.toBe(expected)
 				if (result.status === 'sat') {
 					expect(holds(formula, result.model))
@@ -421,9 +447,9 @@ describe('solveIntegerFormula', () => {
 			.toBeGreaterThan(200)
 	})
 
-	it.each([false, true])('agrees with brute-force enumeration on small boxes (focused: %s)', (focused) => {
+	it.each(STRATEGIES)('agrees with brute-force enumeration on small boxes (%s)', (_, strategies) => {
 		fc.assert(fc.property(boxes.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length))), ([variables, formula]) => {
-			const result = solveIntegerFormula(variables, formula, budget, undefined, focused)
+			const result = solveBy(strategies, variables, formula)
 			expect(result.status)
 				.toBe(satisfiable(variables, formula) ? 'sat' : 'unsat')
 			if (result.status === 'sat') {
@@ -435,14 +461,14 @@ describe('solveIntegerFormula', () => {
 		}), { numRuns: 500, seed: 20261213 })
 	})
 
-	it.each([false, true])('never gives a wrong answer when variables have no bounds (focused: %s)', (focused) => {
+	it.each(STRATEGIES)('never gives a wrong answer when variables have no bounds (%s)', (_, strategies) => {
 		// 沒有界的那一邊用 −6..6 的視窗列舉：sat 的解要真的滿足公式和有寫的界，unsat 時視窗裡不能有解。
 		const open = fc.array(fc.tuple(fc.option(fc.bigInt({ min: -3n, max: 1n }), { nil: undefined }), fc.option(fc.bigInt({ min: 1n, max: 5n }), { nil: undefined })), { minLength: 1, maxLength: 3 })
 			.map(bounds => bounds.map(([min, max]): IntegerVariable => ({ ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) })))
 		// 只算至少有一個變數少一邊的界的那些：每個變數都有界的在上一個測試比過了。
 		const seen = { sat: 0, unsat: 0, unknown: 0 }
 		fc.assert(fc.property(open.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length))), ([variables, formula]) => {
-			const result = solveIntegerFormula(variables, formula, budget, undefined, focused)
+			const result = solveBy(strategies, variables, formula)
 			if (variables.some(({ min, max }) => min === undefined || max === undefined))
 				seen[result.status]++
 			if (result.status === 'sat') {
@@ -483,6 +509,21 @@ describe('solveIntegerFormula', () => {
 			.toBeGreaterThan(100)
 	})
 
+	it('does not split what already holds once some variables are known', () => {
+		// 前面的 or 都已經滿足，只有最後一個 or 要拆：照順序拆會先拆完前面的。
+		const values = Array.from({ length: 16 }, (_, index) => variableLinear(index))
+		const formula = allOf(
+			...values.map((value, index) => anyOf(lessOrEqual(value, of(BigInt(index))), lessOrEqual(of(30n), value))),
+			anyOf(lessOrEqual(of(20n), values[6]!), lessOrEqual(of(20n), values[7]!), lessOrEqual(of(20n), values[8]!)),
+			lessOrEqual(addLinear(values[0]!, values[1]!), addLinear(variableLinear(16), of(20n))),
+		)
+		const variables = Array.from({ length: 17 }, () => ({ min: 0n, max: 40n }))
+		expect(satisfiableWith(variables, formula, new Map([[16, 9n]]), { nodes: 4, cases: 100, work: 100_000 }))
+			.toBe('sat')
+		expect(solveInTurns(variables, allOf(formula, equalTo(variableLinear(16), of(9n))), { nodes: 4, cases: 100, work: 100_000 }, [PLAIN], 1_000))
+			.toEqual({ status: 'unknown' })
+	})
+
 	it('works out the other variables from the known ones without searching', () => {
 		// z = 3x + y，w 是 z 除以 2 往下取整，u 是 w 和 5 比較小的那個：知道 x、y 之後一路算得出來，不用解任何放鬆問題。
 		const [z, w, u] = [variableLinear(2), variableLinear(3), variableLinear(4)]
@@ -514,6 +555,53 @@ describe('solveIntegerFormula', () => {
 			.toEqual({ status: 'sat', model: [5n, 2n] })
 		expect(used)
 			.toEqual({ nodes: 2, cases: 2, work: 28 })
+	})
+
+	it('splits only what the relaxation leaves open, and takes turns by work', () => {
+		// 每一筆「x ≤ 0 或 x ≥ 5」，另外說沒有一筆在 3 到 9：和主張無關的 or 不用拆，照順序拆是 2 的次方。
+		const count = 16
+		const each = Array.from({ length: count }, (_, index) => variableLinear(index))
+		const present = each.map((_, index) => variableLinear(count + index))
+		const apart = each.map((value, index) => anyOf(equalTo(present[index]!, of(0n)), lessOrEqual(value, of(0n)), lessOrEqual(of(9n), value)))
+		// 主張的否定：有一筆在 3 到 5。
+		const some = anyOf(...each.map((value, index) => allOf(equalTo(present[index]!, of(1n)), lessOrEqual(of(3n), value), lessOrEqual(value, of(5n)))))
+		const variables = [...each.map(() => ({ min: 0n, max: 20n })), ...present.map(() => ({ min: 0n, max: 1n }))]
+		const nodes = (strategies: readonly SplitStrategy[]): number => {
+			let used = 0
+			expect(solveInTurns(variables, allOf(...apart, some), budget, strategies, 1_000, spent => used = spent.nodes))
+				.toEqual({ status: 'unsat' })
+			return used
+		}
+		expect(nodes([LAZY]))
+			.toBeLessThan(40)
+		expect(nodes([PLAIN, LAZY]))
+			.toBeLessThan(200)
+	})
+
+	it('adds up the work of every strategy and reports the most nodes and cases', () => {
+		// 只有分數的解、沒有界：每一種都停不下來，合計剛好超過上限就停。
+		const z = variableLinear(2)
+		const endless = allOf(equalTo(addLinear(x, y), addLinear(scaleLinear(z, 2n), of(1n))), equalTo(addLinear(x, y, -1n), scaleLinear(variableLinear(3), 2n)))
+		const spent: IntegerBudget[] = []
+		const limits = { nodes: 1_000_000, cases: 1_000_000, work: 5_000 }
+		for (const strategies of [[PLAIN], [LAZY], [PLAIN, LAZY]]) {
+			expect(solveInTurns([{}, {}, {}, {}], endless, limits, strategies, 100, used => spent.push(used)))
+				.toEqual({ status: 'unknown' })
+		}
+		const [plain, lazy, both] = spent as [IntegerBudget, IntegerBudget, IntegerBudget]
+		// 超過的那一步不會做完，所以只多出一步的量。
+		for (const { work } of spent) {
+			expect(work)
+				.toBeGreaterThan(5_000)
+			expect(work)
+				.toBeLessThan(5_100)
+		}
+		expect(both.nodes)
+			.toBeLessThan(plain.nodes)
+		expect(both.nodes)
+			.toBeGreaterThan(plain.nodes / 2)
+		expect(lazy.cases)
+			.toBe(lazy.nodes)
 	})
 
 	it('gives the same answer for the same input', () => {
