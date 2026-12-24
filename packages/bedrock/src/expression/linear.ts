@@ -1015,22 +1015,26 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				}))
 			}
 			case 'sum': {
-				let total = constantLinear(0n)
-				let scale = 0
+				let sum: NumberSymbol = { kind: 'number', linear: constantLinear(0n), scale: 0 }
+				// 每一筆的小數位數可以不同：條件對這一筆是常數時（第幾筆、哪一份 `collect`），`of` 只剩其中一支。
+				const add = (value: Linear, valueScale: number): void => {
+					const [x, y, scale] = aligned(sum, { kind: 'number', linear: value, scale: valueScale })
+					sum = { kind: 'number', linear: addLinear(x, y), scale }
+				}
 				const oks: LinearFormula[] = []
 				for (const item of slotsOf(node, path, slot)) {
 					const inner = inside(item, node, slot)
 					const present = inSet(variableLinear(item.present))
 					const where = node.where ? encodePredicate(node.where, [...path, 'where'], inner) : { truth: TRUE, ok: TRUE }
 					const of = numberOf(node.of, [...path, 'of'], inner)
-					scale = of.value.scale
+					const { scale } = of.value
 					// 沒有這一筆時不求值；有的時候先求 where，成立才求 of。
 					oks.push(anyOf(negate(present), allOf(where.ok, anyOf(negate(where.truth), of.ok))))
 					// counted 是 0 或 1：這一筆存在而且 where 成立。
 					const counted = countedOf(item, where.truth, path)
 					const value = of.value.linear
 					if (value.terms.size === 0) {
-						total = addLinear(total, counted, value.constant)
+						add(scaleLinear(counted, value.constant), scale)
 						continue
 					}
 					// 這一筆貢獻的值 term：counted 是 1 時等於 value，是 0 時等於 0。value 的上下界都有限時寫成線性的不等式，
@@ -1054,9 +1058,9 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 							lessOrEqual(term, addLinear(addLinear(value, constantLinear(-min)), counted, min)),
 						))
 					}
-					total = addLinear(total, term)
+					add(term, scale)
 				}
-				return { value: { kind: 'number', linear: total, scale }, ok: allOf(sourceOk(node), conjunction(oks)), present: TRUE }
+				return { value: sum, ok: allOf(sourceOk(node), conjunction(oks)), present: TRUE }
 			}
 			case 'foldCase': {
 				const a = operandOf<EnumSymbol>(node.arg, [...path, 'arg'], slot)
