@@ -118,6 +118,15 @@ describe('the position of an item (2)', () => {
 		expect((await refused(each('forall', 'steps', 's', isFirst(true)))).map(item => item[1])).toEqual([`${BASE}/holds/args/0/position`])
 	}, 30_000)
 
+	it('keeps the order of a list that is loosened, and names map when its item has no name', async () => {
+		const loose = noun('tmp:incoming', 'incoming', { noun: 'nextSteps', loosen: ['steps'] })
+		const space = await workspace([loose, rule('tmp:n', { expression: { predicates: { x: { predicate: op('all', op('isPresent', { noun: 'incoming', follow: ['steps'] }), each('forall', { noun: 'incoming', follow: ['steps'] }, 's', isFirst('s'))) } } } })])
+		expect((await found(space, 'tmp:n')).filter(item => item.level === 'error')).toEqual([])
+		const operation: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:o', data: { key: 'number', title: '編號', outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success', changes: ['steps'] }] } as unknown as JsonObject }
+		const [unnamed] = await refusalOf(workspace([operation, rule('tmp:e', { anchors: [{ operationId: 'number', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { steps: { op: 'map', set: { no: position('s') } } } }] } })]))
+		expect(unnamed!.message).toContain('or map that reads the list')
+	})
+
 	it('is a type error in a list that does not declare ordered (B)', async () => {
 		const space = await workspace([rule('tmp:n', { expression: { predicates: { x: { predicate: each('forall', 'tags', 't', isFirst('t')) } } } })])
 		const errors = (await found(space, 'tmp:n')).filter(item => item.level === 'error')
@@ -206,10 +215,36 @@ describe('example rows that differ only in order (4)', () => {
 		expect(await after({ steps: [...steps('a', 'b')].reverse(), tags: tags('x', 'y') })).toEqual(WRONG)
 	}, 60_000)
 
+	// 文字看起來像數字也照文字比，和公式的 `eq` 相同：順序相同和不同時的結論要一致。
+	it('compares texts that look like numbers as texts', async () => {
+		const kept = (...names: string[]) => rows(scenario({ inputs: ['post', 'tags'], expects: ['kept'] }, { post: POST, tags: tags('1.10', '2') }, { kept: { title: 't', tags: tags(...names) } }))
+		expect(await kept('1.10', '2')).toEqual([])
+		expect(await kept('2', '1.10')).toEqual(NOTE)
+		expect(await kept('1.1', '2')).toEqual(WRONG)
+		expect(await kept('2', '1.1')).toEqual(WRONG)
+	}, 60_000)
+
 	it('compares effects that read the position by what they do, whatever each calls its item', async () => {
 		const conflicts = async (...effects: SemanticOperation[]) => (await validate((await workspace([OPERATION, ...effects])).engine)).filter(item => /^(?:effect|anchor|expression)\./u.test(item.code)).map(item => item.code)
 		expect(await conflicts(renumber('tmp:e', 's'), renumber('tmp:g', 'step'))).toEqual([])
 		const zero = rule('tmp:g', { ...anchored, expression: { effects: [{ outcome: 'done', set: { steps: { op: 'map', set: { no: { literal: { type: 'integer', value: '0' } } } } } }] } })
 		expect(await conflicts(renumber('tmp:e', 's'), zero)).toEqual(['effect.conflict'])
+		// 巢狀裡讀外面那一筆和裡面那一筆的位置不同；只換代號的相同。
+		const flows: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:fo', data: { key: 'recount', title: '重算', outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success', changes: ['trips'] }] } as unknown as JsonObject }
+		const trips = noun('tmp:trips', 'trips', { type: 'list', maxItems: 2, ordered: true, fields: [{ key: 'size', type: number }, { key: 'stops', type: { type: 'list', maxItems: 2, ordered: true, fields: [{ key: 'no', type: number }] } }] })
+		const counted = (alias: string, outer: string, inner: string, read: string) => rule(alias, { anchors: [{ operationId: 'recount', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { trips: { op: 'map', as: outer, set: { size: { op: 'count', list: of(outer, 'stops'), as: inner, where: op('eq', of(inner, 'no'), position(read)) } } } } }] } })
+		expect(await conflicts(trips, flows, counted('tmp:e', 'a', 'b', 'a'), counted('tmp:g', 'b', 'a', 'b'))).toEqual([])
+		expect(await conflicts(trips, flows, counted('tmp:e', 'a', 'b', 'a'), counted('tmp:g', 'a', 'b', 'b'))).toEqual(['effect.conflict'])
+	}, 60_000)
+
+	it('compares effects with many branches of a record that holds a list', async () => {
+		const edited: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:po', data: { key: 'retitle', title: '改標題', outcomes: [{ key: 'done', code: 'DONE', title: '完成', kind: 'success', changes: ['post'] }] } as unknown as JsonObject }
+		const level = noun('tmp:level', 'level', number)
+		const literal = (value: string) => ({ literal: { type: 'text', value } })
+		const branches = (last: string) => Array.from({ length: 9 }, (_, index) => index).reduceRight<unknown>((otherwise, index) => ({ op: 'if', condition: op('eq', { noun: 'level' }, { literal: { type: 'integer', value: String(index) } }), then: { record: { title: literal(index === 8 ? last : `t${index}`), tags: { noun: 'post', follow: ['tags'] } } }, else: otherwise }), { noun: 'post' })
+		const retitle = (alias: string, last: string) => rule(alias, { anchors: [{ operationId: 'retitle', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { post: branches(last) } }] } })
+		const conflicts = async (last: string) => (await validate((await workspace([edited, level, retitle('tmp:e', 'end'), retitle('tmp:g', last)])).engine)).filter(item => /^(?:effect|anchor|expression)\./u.test(item.code)).map(item => item.code)
+		expect(await conflicts('end')).toEqual([])
+		expect(await conflicts('other')).toEqual(['effect.conflict'])
 	}, 60_000)
 })

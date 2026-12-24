@@ -480,7 +480,7 @@ const namesOf = (items: ReachedItem | undefined): readonly string[] => items ? [
 /** 代號不是這裡讀得到的一筆的說明。 */
 function unknownItem(items: ReachedItem | undefined): string {
 	const names = namesOf(items)
-	return `is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver or intersectOver that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).`
+	return `is not the name of an item here; ${names.length === 0 ? 'name the item with as on the sum, count, forall, exists, unionOver, intersectOver or map that reads the list' : `the items here are ${names.join(', ')}`} (11 §2, D487).`
 }
 
 /** 讀欄位的一步找不到欄位的說明：`fields` 是那裡有的欄位（不能再往下走時沒有）`previous` 是前一步的欄位，`dropped` 是起點的名詞沒有型別的原因（{@link droppedTypeNote}），`list` 是逐筆讀的 list（第一步寫 `{ field }` 時），`unnamed` 是讀得到不只一筆、卻沒有寫是哪一筆。 */

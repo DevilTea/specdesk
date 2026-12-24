@@ -2543,7 +2543,8 @@ function schemaValueRelation(world: ExpressionWorld, type: StoredNounType, left:
 }
 
 function sameSchemaScalar(type: StoredScalarType | undefined, left: unknown, right: unknown): boolean {
-	if (isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
+	// 只有數值照數學上的值比：文字的 `1.10` 和 `1.1` 不同。
+	if ((type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money') && isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
 	return type && isRichType(type) ? sameRichValue(type, left, right) : left === right
 }
 
