@@ -751,13 +751,52 @@ function described(value: unknown, required: readonly string[]): value is Data {
 	return record(value) && keys(value, required, ['description']) && (value.description === undefined || typeof value.description === 'string')
 }
 
-/** 一個性質：`{ holds, assume?, followUp?, description? }`；`followUp` 的每一項是運算式，或 list 名詞的 `{ op: "map", set }`。 */
+/** list 名詞的 `{ edit: { remove?, change?, add? } }`，至少寫一個。`add` 的每一筆讀不到清單的任何一筆。 */
+function edit(entry: Data, path: SourcePath, context: Context): boolean {
+	enter(context, 1)
+	const body = entry.edit
+	if (!keys(entry, ['edit'], []) || !record(body) || !keys(body, [], ['remove', 'change', 'add']) || Object.keys(body).length === 0)
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { edit: { remove?: { as?, where }, change?: { as?, where?, set }, add?: [{ record }, ...] } } with at least one of them')
+	const at = [...path, 'edit']
+	const { remove, change, add } = body
+	const results: boolean[] = []
+	if (Object.hasOwn(body, 'remove')) {
+		const inner = record(remove) && keys(remove, ['where'], ['as'])
+			? entered(remove, [...at, 'remove'], context, [])
+			: void fail(context, 'SHAPE_INVALID', [...at, 'remove'], 'Expected { as?: <item>, where: <predicate> }')
+		results.push(inner !== undefined && predicate((remove as Data).where, [...at, 'remove', 'where'], context, 2, inner))
+	}
+	if (Object.hasOwn(body, 'change')) {
+		const inner = record(change) && keys(change, ['set'], ['as', 'where']) && record(change.set) && Object.keys(change.set).length > 0
+			? entered(change, [...at, 'change'], context, [])
+			: void fail(context, 'SHAPE_INVALID', [...at, 'change'], 'Expected { as?: <item>, where?: <predicate>, set: { <field>: <expression> } } with at least one field')
+		if (!inner)
+			return false
+		const { where, set } = change as Data
+		results.push(where === undefined || predicate(where, [...at, 'change', 'where'], context, 2, inner), ...Object.entries(set as Data)
+			.map(([field, item]) => node(item, [...at, 'change', 'set', field], context, 2, inner)))
+	}
+	if (Object.hasOwn(body, 'add')) {
+		if (!Array.isArray(add) || add.length === 0)
+			return fail(context, 'SHAPE_INVALID', [...at, 'add'], 'Expected a list of at least one { record: { <field>: <expression> } }')
+		results.push(...add.map((item: unknown, index) => record(item) && Object.hasOwn(item, 'record')
+			? node(item, [...at, 'add', index], context, 2, [])
+			: fail(context, 'SHAPE_INVALID', [...at, 'add', index], 'Expected { record: { <field>: <expression> } }')))
+	}
+	return every(results)
+}
+
+/** 一個性質：`{ holds, assume?, followUp?, description? }`；`followUp` 的每一項是運算式，或 list 名詞的 `{ op: "map", set }`、`{ edit }`。 */
 function property(value: unknown, path: SourcePath, context: Context): boolean {
 	if (!record(value) || !keys(value, ['holds'], ['assume', 'followUp', 'description']) || (value.description !== undefined && typeof value.description !== 'string') || (value.followUp !== undefined && !record(value.followUp)))
 		return fail(context, 'SHAPE_INVALID', path, 'Expected { holds, assume?, followUp?, description? }')
 	const results = [value.assume === undefined || predicate(value.assume, [...path, 'assume'], context, 1, [])]
 	for (const [noun, entry] of Object.entries((value.followUp ?? {}) as Data)) {
 		const at = [...path, 'followUp', noun]
+		if (record(entry) && Object.hasOwn(entry, 'edit')) {
+			results.push(edit(entry, at, context))
+			continue
+		}
 		if (!record(entry) || entry.op !== 'map') {
 			results.push(node(entry, at, context, 1, []))
 			continue

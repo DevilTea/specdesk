@@ -377,16 +377,30 @@ export interface ExpressionListMap {
 }
 
 /**
+ * `followUp` 裡改一份清單的寫法：先移除、再改、再新增，全部讀來源輸入，至少寫一個。沒列到的筆和欄位照抄。
+ * - `remove`：移除 `where` 成立的每一筆。
+ * - `change`：移除之後留下的筆裡，`where` 成立的（沒寫是每一筆）照 `set` 改欄位。沒有 `where` 的 `change` 就是 `map`。
+ * - `add`：照寫的順序接在最後的幾筆，讀不到清單的任何一筆。
+ */
+export interface ExpressionListEdit {
+	edit: {
+		remove?: { as?: string, where: ExpressionPredicate }
+		change?: { as?: string, where?: ExpressionPredicate, set: Readonly<Record<string, ExpressionNode>> }
+		add?: readonly { record: Readonly<Record<string, ExpressionNode>> }[]
+	}
+}
+
+/**
  * 撰寫的性質（D361）：對每一組合法的來源輸入，`assume` 成立時 `holds` 要成立。
  * - `assume`：來源輸入要滿足的前提，沒寫是一律成立。
- * - `followUp`：第二組輸入，名詞 → 由來源輸入算出的新值（list 名詞用 `map`）；沒列的名詞照抄。算出來的值超出名詞的
- *   範圍時，這組來源輸入不算（捨棄）。
+ * - `followUp`：第二組輸入，名詞 → 由來源輸入算出的新值；沒列的名詞照抄。list 名詞用 `map`、`edit`，或 `{ formula }` 整份換成一個清單公式的結果。算出來的值
+ *   超出名詞的範圍時，這組來源輸入不算（捨棄）。
  * - `holds`：要成立的 Predicate；引用加上 `run: "followUp"` 讀第二組輸入的值。
  * 性質不被引用，名稱自成一個名稱空間。
  */
 export interface ExpressionProperty {
 	assume?: ExpressionPredicate
-	followUp?: Readonly<Record<string, ExpressionNode | ExpressionListMap>>
+	followUp?: Readonly<Record<string, ExpressionNode | ExpressionListMap | ExpressionListEdit>>
 	holds: ExpressionPredicate
 	description?: string
 }

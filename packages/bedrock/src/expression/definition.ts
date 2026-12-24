@@ -4,9 +4,10 @@ import type { Reach } from './lists'
 import type { LoweredDefinition } from './lowering'
 import type { FieldType, ItemSource } from './records'
 import type { TimeKind } from './time'
-import type { ExpressionCollect, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionOptional, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionCollect, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListEdit, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionOptional, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
+import { editDefinition, isEdit } from './edits'
 import { collectsOf, entering, fieldScalar, identityOf, identityType, isConcat, isOrdered, listType, placedLast, readFrom, SINGLE } from './lists'
 import { lowerDefinition, LoweringLimit } from './lowering'
 import { openDefinition, OpenSetLimit } from './open-sets'
@@ -1240,7 +1241,7 @@ function keepsSets(value: ExpressionNode | undefined, type: FieldType, keys: rea
 }
 
 /**
- * `followUp` 改 `record` 名詞時，裡面的清單只能照抄原本的那一份，或改成沒有值：換成別的清單、改裡面的筆要等清單的改寫（組 3）。`name` 是哪一份（{@link located}）。
+ * `followUp` 改 `record` 名詞時，裡面的清單只能照抄原本的那一份，或改成沒有值：`edit` 只收 list 名詞，裡面的清單還不能改。`name` 是哪一份（{@link located}）。
  */
 function keepsLists(inferred: StaticType, type: FieldType, name: string, path: SourcePath, context: Context): void {
 	if (!holdsList(type) || inferred.kind === 'absent')
@@ -1421,38 +1422,102 @@ function checkProperty(name: string, context: Context): void {
 			continue
 		}
 		direct.nouns.add(noun)
-		const isMap = 'op' in entry && entry.op === 'map'
 		if (context.derived && type.type === 'list' && 'formula' in entry) {
-			// 改寫集合之後，新的內容是清單公式（open-sets.ts）。
+			// 改寫集合（open-sets.ts）、`edit` 和整份換掉（edits.ts）之後，新的內容是清單公式。
 			direct.formulas.add(entry.formula)
 			continue
 		}
-		if (isMap !== (type.type === 'list')) {
-			context.issues.push(diagnostic('TYPE_MISMATCH', at, type.type === 'list' ? `${noun} is a list; use map` : `${noun} is not a list`))
-			continue
-		}
-		if (!isMap || type.type !== 'list') {
+		const listed = isEdit(entry) || ('op' in entry && entry.op === 'map')
+		if (type.type !== 'list') {
+			if (listed) {
+				context.issues.push(diagnostic('TYPE_MISMATCH', at, `${noun} is not a list`))
+				continue
+			}
 			const inferred = infer(entry as ExpressionNode, at, scope, context)
 			if (inferred && fits(inferred, type as ExpressionFieldType, at, context, 'noun'))
 				keepsLists(inferred, type as FieldType, noun, at, context)
 			continue
 		}
-		for (const [field, expression] of Object.entries(entry.set)) {
-			const target = Object.hasOwn(type.fields, field) ? type.fields[field] : undefined
-			if (!target) {
-				context.issues.push(diagnostic('UNKNOWN_FIELD', [...at, 'set', field], `Unknown field ${JSON.stringify(field)}`))
-				continue
-			}
-			const inferred = infer(expression, [...at, 'set', field], { owner: key, list: entering<ItemSource>({ name: noun, type }, entry, undefined), whole: true, copies: true }, context)
-			// ref 欄位放的是對方的識別值（D467 (2)），型別照對方識別欄位的型別；ref 指不到的定義在前面就停了。
-			if (!inferred || !fits(inferred, target, [...at, 'set', field], context, 'field'))
-				continue
-			keepsLists(inferred, target, `.${field}`, [...at, 'set', field], context)
-			if (!keepsSets(expression, target, [field], entry.as))
-				context.issues.push(diagnostic('TYPE_MISMATCH', [...at, 'set', field], `map keeps the sets of text, integers or refs inside each item as they are; write ${JSON.stringify({ field })} for this set`))
-		}
+		const list: ItemSource = { name: noun, type }
+		if (isEdit(entry))
+			checkEdit(entry, list, at, scope, context)
+		else if ('op' in entry && entry.op === 'map')
+			checkSet(entry, list, at, scope, context, 'map')
+		else
+			checkWhole(entry as ExpressionNode, list, at, scope, context)
 	}
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)
+}
+
+/** 逐筆改的欄位（`map`，或 `edit` 的 `change`）：每一個新的值要放得進那個欄位。 */
+function checkSet(entry: { readonly as?: string, readonly set: Readonly<Record<string, ExpressionNode>> }, list: ItemSource, at: SourcePath, { owner }: Scope, context: Context, by: 'map' | 'change'): void {
+	for (const [field, expression] of Object.entries(entry.set)) {
+		const path: SourcePath = [...at, 'set', field]
+		const target = Object.hasOwn(list.type.fields, field) ? list.type.fields[field] as ExpressionFieldType : undefined
+		if (!target) {
+			context.issues.push(diagnostic('UNKNOWN_FIELD', path, `Unknown field ${JSON.stringify(field)}`))
+			continue
+		}
+		const inferred = infer(expression, path, { owner, list: entering(list, entry, undefined), whole: true, copies: true }, context)
+		// ref 欄位放的是對方的識別值（D467 (2)），型別照對方識別欄位的型別；ref 指不到的定義在前面就停了。
+		if (!inferred || !fits(inferred, target, path, context, 'field'))
+			continue
+		keepsLists(inferred, target, `.${field}`, path, context)
+		if (!keepsSets(expression, target, [field], entry.as))
+			context.issues.push(diagnostic('TYPE_MISMATCH', path, `${by} keeps the sets of text, integers or refs inside each item as they are; write ${JSON.stringify({ field })} for this set`))
+	}
+}
+
+/** 移除、新增和整份換掉的內容是清單公式（edits.ts），所以和清單公式同一條限制：每一筆裡面還不能有清單，也不能有文字、整數、識別值的集合。 */
+function takesItems({ name, type }: ItemSource, path: SourcePath, context: Context): boolean {
+	const inside = Object.entries(type.fields as Readonly<Record<string, FieldType>>)
+		.find(([, field]) => holdsList(field) || holdsOpenSetType(field))
+	if (inside)
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Items cannot be removed from or added to ${name} yet, because ${inside[0]} holds a list or a set of text, integers or refs inside each item; use change or map, which keep it as it is`))
+	return !inside
+}
+
+/** `{ edit }`：`remove`、`change` 讀的是來源的那一筆，`add` 的每一筆和直接寫的 `record` 同一套規則（必填、`optional`、`onlyIf`）。 */
+function checkEdit({ edit: { remove, change, add } }: ExpressionListEdit, list: ItemSource, path: SourcePath, scope: Scope, context: Context): void {
+	const at: SourcePath = [...path, 'edit']
+	// 改寫成 `map` 或清單公式（edits.ts），沒有 `record` 的定義也要展開。
+	context.written = true
+	const inner = (item: { readonly as?: string }): Scope => ({ owner: scope.owner, list: entering(list, item, undefined) })
+	if (remove) {
+		takesItems(list, [...at, 'remove'], context)
+		checkPredicate(remove.where, [...at, 'remove', 'where'], inner(remove), context)
+	}
+	if (change) {
+		if (change.where)
+			checkPredicate(change.where, [...at, 'change', 'where'], inner(change), context)
+		checkSet(change, list, [...at, 'change'], scope, context, 'change')
+	}
+	if (!add || (!remove && !takesItems(list, [...at, 'add'], context)))
+		return
+	for (const [index, item] of add.entries()) {
+		const inferred = infer({ record: item.record }, [...at, 'add', index], scope, context)
+		if (inferred)
+			fits(inferred, { type: 'record', fields: list.type.fields } as ExpressionFieldType, [...at, 'add', index], context, 'item')
+	}
+}
+
+/** 整份換掉：`{ formula }` 是一個清單公式，每一筆要放得進名詞的欄位；名詞有 `ordered` 時公式也要有。筆數和識別值求值時才看。 */
+function checkWhole(entry: ExpressionNode, { name, type }: ItemSource, path: SourcePath, scope: Scope, context: Context): void {
+	const mismatch = (message: string): undefined => void context.issues.push(diagnostic('TYPE_MISMATCH', path, message))
+	const formula = 'formula' in entry && !entry.follow ? entry.formula : undefined
+	const formulas = context.definition.formulas ?? {}
+	if (formula !== undefined && !Object.hasOwn(formulas, formula))
+		return void context.issues.push(diagnostic('UNKNOWN_FORMULA', path, `Unknown formula ${JSON.stringify(formula)}`))
+	const given = formula === undefined ? undefined : formulas[formula]!.type
+	if (formula === undefined || given?.type !== 'list')
+		return mismatch(`${name} is a list; use map or edit, or { formula: <list formula> } to replace all of it`)
+	context.written = true
+	context.direct.get(scope.owner)!.formulas.add(formula)
+	if (!formulaType(formula, context) || !takesItems({ name, type }, path, context))
+		return
+	if (type.ordered && !given.ordered)
+		return mismatch(`The order of the items of ${name} is part of its value, but the order of the items of ${formula} is not; declare "ordered": true on the type of ${formula}`)
+	fits(staticField(context.definition, { type: 'record', fields: given.fields } as FieldType), { type: 'record', fields: type.fields } as ExpressionFieldType, path, context, 'item')
 }
 
 /**
@@ -1530,15 +1595,24 @@ export function compileWithRecords(definition: ExpressionDefinition, limits: Rea
 	const compiled = compileExpression(definition, limits, derived)
 	if (!('order' in compiled) || !compiled.records)
 		return compiled
+	const edited = editDefinition(definition)
+	const source = edited?.definition ?? definition
+	// 改寫 `edit` 之後多了清單公式，依賴圖要重算。
+	const base = edited ? compileExpression(source, limits, true) : compiled
+	if (!('order' in base))
+		throw new Error(`Internal error: the definition with its edits written out does not compile: ${JSON.stringify(base)}`)
 	let lowered: LoweredDefinition
 	try {
-		const opened = writesOpenSet(definition) ? openDefinition(definition, limits, compiled.dependencies, compiled.properties) : undefined
-		lowered = opened ? lowerDefinition(opened.definition, limits, opened.dependencies, bySource, opened) : lowerDefinition(definition, limits, compiled.dependencies, bySource)
+		const opened = writesOpenSet(source) ? openDefinition(source, limits, base.dependencies, base.properties) : undefined
+		lowered = opened ? lowerDefinition(opened.definition, limits, opened.dependencies, bySource, opened) : lowerDefinition(source, limits, base.dependencies, bySource)
 	}
 	catch (error) {
 		if (error instanceof LoweringLimit || error instanceof OpenSetLimit)
 			return [diagnostic('DEFINITION_LIMIT', [], `The definition exceeds its node or depth limit once its records${writesOpenSet(definition) ? ' and sets' : ''} are written out field by field`, 'incomplete')]
 		throw error
+	}
+	if (edited) {
+		lowered = { ...lowered, origins: new Map([...lowered.origins].map(([node, { path, exact }]) => [node, edited.locate(path, exact)])) }
 	}
 	const result = compileExpression(lowered.definition, limits, true)
 	// 作者寫的通過了型別檢查，展開之後一定也通過；不通過是 lowering.ts 的錯。

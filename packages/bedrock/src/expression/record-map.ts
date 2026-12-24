@@ -287,7 +287,9 @@ export function followUpIssue(lowered: Lowered, { places }: LoweredInputs, issue
 /** 訊息裡展開之後的名稱換回來。 */
 function authored(lowered: Lowered, message: string): string {
 	const { nouns, formulas } = lowered.definition
-	return message.replace(/([\w.-]+)#(?:record|body|list)/g, (whole, name: string) => Object.hasOwn(nouns, whole) || Object.hasOwn(formulas ?? {}, whole) || isField(lowered, whole) ? name : whole)
+	// `followUp` 整份的新內容是清單公式 `#next.<性質>.<名詞>`（edits.ts、open-sets.ts），作者寫的是那個名詞。
+	return message.replace(/#next\.\w+\./g, '')
+		.replace(/([\w.-]+)#(?:record|body|list)/g, (whole, name: string) => Object.hasOwn(nouns, whole) || Object.hasOwn(formulas ?? {}, whole) || isField(lowered, whole) ? name : whole)
 }
 /** list 名詞的欄位，或寫成 `公式.欄位` 的清單公式的欄位。 */
 function isField(lowered: Lowered, name: string): boolean {
