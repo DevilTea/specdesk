@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -35,7 +35,7 @@ export { formulaValueType }
 export type CompileLimits = Partial<ExpressionLimits>
 
 /** 一個引用解析不到的原因：目標不存在、種類不對（不是名詞、公式或 Predicate，或是沒有型別、不是純量的名詞）。 */
-export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'computedList' | 'fieldMissing' | 'notRef' | 'tooLarge' | 'memberMissing' | 'stateMissing'; detail?: string }>
+export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'computedList' | 'fieldMissing' | 'notRef' | 'tooLarge' | 'typeInvalid' | 'memberMissing' | 'stateMissing'; detail?: string }>
 
 /**
  * `{ state, in }`（D463 (2)）讀的一個狀態變數：一份 Lifecycle 的一個 member（根是 FSM 時沒有 `member`）。編譯成一個 enum 名詞，值域是那台 FSM 宣告的全部狀態
@@ -234,8 +234,11 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>, extra
 		direct.set(id, entry)
 		take(entry, referencesOf(definition))
 		// 公式直接寫的 `record` 沿用的名詞都有型別，但換成實際的型別之後太大（{@link resolveNounTypes}）。
-		const type = 'kind' in definition ? definition.element.formula?.type : undefined
-		const inline = type === undefined || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
+		const formula = 'kind' in definition ? definition.element.formula : undefined
+		const type: unknown = formula?.type
+		// 看不懂的型別（手改 Git 的內容）：格式檢查已經指到 `type`，這裡只讓讀到它的都停下來，不拿別的型別代替。
+		if (formula && !(isRecord(type) && Object.hasOwn(type, 'noun') ? isUuidV7(type.noun) : readableType(type))) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: id, definition: id }, reason: 'typeInvalid' })
+		const inline = !isRecord(type) || Object.hasOwn(type, 'noun') ? [] : nounFieldReferences(type)
 		if (inline.length > 0 && inline.every(reference => world.noun(reference.target)?.type !== undefined) && !formulaValueType(world, (definition as WorldDefinition).element.formula!)) problems.push({ reference: { path: `${definition.element.path}/type`, kind: 'typeNoun', target: inline[0]!.target, definition: id }, reason: 'tooLarge' })
 	}
 	// 公式直接寫的型別裡的清單可以有 ref（D508）：它指到的 list 名詞也要宣告。
@@ -637,7 +640,7 @@ export function listSourceText(world: ExpressionWorld, source: StoredListSource)
 function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
 	const reference = problem.reference
 	if (reference.kind === 'noun' || reference.kind === 'list' || reference.kind === 'typeNoun') {
-		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
+		if (problem.reason === 'missing' || problem.reason === 'kind' || problem.reason === 'typeInvalid') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
 			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : reference.kind === 'typeNoun' ? `${reference.target} is a list noun, so this formula gives a list, which always has a value (it can be empty): leave out optional (11 §2).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; an expression reads its items with sum, count, forall, exists, unionOver, intersectOver or collect, a record field can take it whole, and an effect or a followUp changes it with map (11 §2, 21 §2).`
@@ -751,7 +754,7 @@ export type PreparedEvaluation =
 
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
-	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
+	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: problem.reason === 'typeInvalid' ? `The type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid (validate says why); fix it before evaluating.` : `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
 	const compiled = compileDefinitions(world, closure, options.limits, options.replace ? { replace: options.replace } : {})
 	if (!compiled.result.valid) return { ok: false, diagnostics: compiled.result.diagnostics.map(diagnostic => ({ code: `expression.${diagnostic.code.toLowerCase()}`, path: compiled.locate(diagnostic.path)?.pointer ?? '', message: shownMessage(world, diagnostic.message) })) }
 	const data = compiled.result.data
@@ -1137,7 +1140,7 @@ export function definitionDependencies(world: ExpressionWorld, id: string): Defi
 		...[...closure.definitions].filter(item => item !== id).sort().map(item => ref(world.definition(item)!.kind, item)),
 		...[...closure.outputs].sort().map(item => ref('output', item)),
 	]
-	return { direct, transitive, unresolved: [...new Set(closure.problems.map(problem => problem.reference.target))].sort() }
+	return { direct, transitive, unresolved: [...new Set(closure.problems.filter(problem => problem.reason !== 'typeInvalid').map(problem => problem.reference.target))].sort() }
 }
 
 const OPERATORS: Readonly<Record<string, string>> = Object.freeze({ add: '+', sub: '−', mul: '×', div: '÷', eq: '=', neq: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤' })
@@ -1279,7 +1282,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
-	if (type.optional) return `optional ${typeSummary(requiredType(type))}`
+	if (type.optional === true) return `optional ${typeSummary(requiredType(type))}`
 	if (type.type === 'list') return `list(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'record') return `record(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'enum') return `enum(${type.values.length})`

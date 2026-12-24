@@ -1300,7 +1300,7 @@ export function readableType(type: unknown): type is StoredNounType {
 	const known = readable.get(type)
 	if (known !== undefined) return known
 	const fields = () => Array.isArray(type.fields) && type.fields.every(field => isRecord(field) && typeof field.id === 'string' && typeof field.key === 'string' && isRecord(field.type)
-		&& (field.type.type === 'ref' ? typeof field.type.list === 'string' : typeof field.type.noun === 'string' || readableType(field.type)))
+		&& (field.type.type === 'ref' ? typeof field.type.list === 'string' : Object.hasOwn(field.type, 'noun') ? isUuidV7(field.type.noun) && !Object.hasOwn(field.type, 'type') : readableType(field.type)))
 	const element = (of: unknown) => typeof of === 'string' || (isRecord(of) && (of.type === 'ref' ? typeof of.list === 'string' : of.type === 'text' || of.type === 'integer'))
 	const found = typeof type.type === 'string'
 		&& (type.type === 'enum' ? Array.isArray(type.values) && type.values.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.value === 'string')
