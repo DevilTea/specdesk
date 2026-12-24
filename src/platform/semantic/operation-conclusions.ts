@@ -787,7 +787,7 @@ async function checkClaim(world: ExpressionWorld, premise: unknown, property: St
 	for (;;) {
 		const assume = allOf([...given, ...constraints])
 		closure = closureOf(world, [], [...referencesOf({ ...property, assume }), ...reads])
-		if (closure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve (validate reports it)' }, cost: 0 }
+		if (closure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve, or the type of a formula they read is not valid (validate reports it)' }, cost: 0 }
 		const computed = computedNouns(world, closure)
 		const nouns = [...computed.outputs].filter(([noun]) => !covered.has(noun))
 		const added = [...closure.outputs].filter(id => !covered.has(id)).sort()
@@ -1153,7 +1153,7 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const operation = world.operation(subject.operation)!
 	const outcome = operation.outcomes.find(item => item.id === subject.outcome)!
 	const read = closureOf(world, [subject.predicate])
-	if (read.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the Predicate does not resolve (validate reports it)' }, cost: 0 }
+	if (read.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the Predicate does not resolve, or the type of a formula it reads is not valid (validate reports it)' }, cost: 0 }
 	// 讀這個結果觸發或建立的 Lifecycle 的狀態：操作後的狀態不是名詞值的函數，不證（11 §7.4）。
 	const touched = new Set([...(outcome.events ?? []).map(event => event.lifecycleId), ...(outcome.creates === undefined ? [] : [outcome.creates])])
 	const stateRead = [...read.states.values()].find(variable => touched.has(variable.lifecycleId))

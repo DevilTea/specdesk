@@ -233,7 +233,7 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 			}
 		}
 		const closure = closureOf(world, [...ownIds, ...downstream])
-		if (closure.problems.length > 0) return unavailable('A reference in the Rule\'s formulas and predicates does not resolve; validate reports it.')
+		if (closure.problems.length > 0) return unavailable('A reference in the Rule\'s formulas and predicates does not resolve, or the type of a formula they read is not valid; validate reports it.')
 		const compiled = compileDefinitions(world, closure)
 		if (!compiled.result.valid) return unavailable('The Rule\'s formulas and predicates do not compile; validate reports why.')
 		const handle = compiled.result.data

@@ -152,6 +152,7 @@ describe('the element types of a set (acceptance 1, 2)', () => {
 	it('refuses a formula type it cannot read, and stays usable when Git holds one (A, 11 §2)', async () => {
 		const broken = [{ type: 'set' }, { type: 'set', of: null }, { type: 'set', of: [] }, { type: 'set', of: {} }, { type: 'set', of: { type: 'enum' } }, { type: 'set', of: { type: 'ref' } }, { type: 'set', of: { type: 'list', fields: null } }, { type: 'enum' }, { type: 'enum', values: [null] }, { type: 'list', fields: null }, { type: 'record', fields: [null] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'set' } }] }, { type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'ref' } }] },
 			null, { noun: 5 }, ...[{ type: 'set', noun: 'x' }, { type: 'list', noun: 'perm' }, { type: 'record', fields: null, noun: id(8) }, { noun: 'x' }].map(type => ({ type: 'record', fields: [{ id: id(9), key: 'a', type }] }))]
+		const borrowed = (target: string) => ({ type: 'record', fields: [{ id: id(9), key: 'a', type: { type: 'set', noun: target } }] })
 		const { engine, root } = await expressionWorkspace(cleanup)
 		const formula = (type: unknown) => ({ op: 'create', kind: 'rule', alias: 'tmp:eff', data: { parent: 'tmp:f', statement: '規則。', expression: { formulas: { eff: { type, expression: op('union', n('tags'), n('wantedTags')) } }, predicates: { usesEff: { predicate: op('subset', { formula: 'eff' }, n('tags')) } } } } }) as unknown as SemanticOperation
 		for (const type of broken) {
@@ -168,7 +169,7 @@ describe('the element types of a set (acceptance 1, 2)', () => {
 		const file = join(root, 'semantic', 'rules', `${rule}.json`)
 		const original = JSON.parse(await readFile(file, 'utf8')) as { data?: unknown }
 		const text = JSON.stringify(original)
-		for (const type of broken) {
+		for (const type of [...broken, borrowed(ids['tmp:tags']!)]) {
 			const changed = text.replace('{"of":{"type":"text"},"type":"set"}', JSON.stringify(type))
 			expect(changed).not.toBe(text)
 			await writeFile(file, changed)
@@ -185,7 +186,8 @@ describe('the element types of a set (acceptance 1, 2)', () => {
 			await rulePropertyViews(indexWorld(index), rule)
 			// 運算式剛好放得進別的型別時也說型別錯了，不拿別的型別代替。
 			const asked = await evaluateInIndex(index, { definitions: ['usesEff'], inputs: { tags: ['a'], wantedTags: [] } }) as { diagnostics?: readonly { path: string }[] }
-			expect(asked.diagnostics?.map(item => item.path.split('/').at(-1)), `${label} ${JSON.stringify(asked)}`).toContain('type')
+			expect(asked.diagnostics?.map(item => item.path.split('/').at(-1)), `${label} ${JSON.stringify(asked)}`).toEqual(expect.arrayContaining(['type']))
+			expect(JSON.stringify(asked.diagnostics), label).not.toContain('tooLarge')
 			expect(() => [indexWorld(index).fieldLabel(id(9)), indexWorld(index).recordFieldKey(id(9))], label).not.toThrow()
 		}
 	})
@@ -197,6 +199,8 @@ describe('the element types of a set (acceptance 1, 2)', () => {
 		expect(field[0]?.[1]).toMatch(/\/formulas\/eff\/type\/fields\/0\/type\/of/u)
 		const picked = await refusal(write(engine, [...NOUNS, formula({ type: 'enum' }, { op: 'if', condition: op('isEmpty', n('tags')), then: { literal: { type: 'enum', value: 'x' } }, else: { literal: { type: 'enum', value: 'x' } } })]))
 		expect(picked[0]?.[1]).toMatch(/\/formulas\/eff\/type/u)
+		const unknown = await refusal(write(engine, [...NOUNS, formula({ type: 'foo' }, { record: { tags: n('tags') } })]))
+		expect(unknown.map(([, path]) => path.split('/')[7])).toEqual(['type', 'expression'])
 	})
 
 	it('reads a rule whose type has a wrong optional', () => {
