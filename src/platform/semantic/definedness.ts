@@ -260,16 +260,45 @@ function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>
  * 宣告 `ordered` 時留下的並列也是；留下的不超過 `maxItems`、識別值不重複。
  *
  * 「留下」寫成符合的裡面排在它前面的不到 `limit` 筆；並列的幾筆一起算，切在中間時 `of` 本來就全部都要求。
+ *
+ * `concat`（補格式組 2c-3）的每一份各自照上面的條件，筆數和識別值接起來之後才看。
  */
 function listOk(world: ExpressionWorld, type: StoredListType, value: unknown, outer: Scope): unknown {
+	const args = isRecord(value) && value.op === 'concat' && Array.isArray(value.args) ? value.args as readonly unknown[] : [value]
+	// 不同的兩份會包在一起問，代號要都不同。
+	const names = freshNames(value, outer.items, args.length)
+	const parts = args.map((arg, index) => listPart(world, type, arg, outer, names[index]!))
 	// 寫法不對的由 validate 另外報。
-	const parts = isRecord(value) && value.op === 'collect' && value.first === undefined ? arranged(world, value, outer) : undefined
-	if (!isRecord(value) || !parts) return TRUE
-	const { names: [item, other, third], list, scopeOf, both, at, every, matches, ofMatching, before, tied, inPlace, fields, arrangedOk } = parts
+	if (!parts.every(part => part !== undefined)) return TRUE
+	const { maxItems, identity } = type
+	const most = parts.reduce<number | undefined>((sum, part) => sum === undefined || part.most === undefined ? undefined : sum + part.most, 0)
+	const [one] = parts
+	const fits = maxItems === undefined || (most !== undefined && most <= maxItems)
+		? TRUE
+		: parts.length === 1
+			? one!.atMost(maxItems)
+			: compared('lte', parts.map(part => part.size()).reduce((left, right) => ({ op: 'add', args: [left, right] })), integer(maxItems))
+	return allOf([
+		...parts.map(part => part.ok),
+		fits,
+		// 同一份裡面的重複在 `ok`；這裡是後面的某一份又有同樣的識別值。
+		...identity === undefined ? [] : parts.flatMap((part, index) => parts.slice(index + 1).map(later => part.each(notOf(later.some(key => ({ op: 'eq', args: [key, part.key] })))))),
+	])
+}
+
+const integer = (count: number | string) => ({ literal: { type: 'integer', value: String(count) } })
+const compared = (op: string, left: unknown, right: unknown) => ({ op, args: [left, right] })
+
+/**
+ * 清單公式的一份 `collect`。`ok` 是這一份自己都求得出、放得進宣告的欄位、識別值不重複；其他的是接起來之後要問的：最多幾筆、留下幾筆、留下的每一筆或某一筆符合什麼（用 `key` 讀那一筆的識別值）。
+ */
+function listPart(world: ExpressionWorld, type: StoredListType, value: unknown, outer: Scope, names: Names) {
+	const parts = isRecord(value) && value.op === 'collect' && value.first === undefined ? arranged(world, value, outer, names) : undefined
+	if (!isRecord(value) || !parts) return undefined
+	const { names: [item, other, third], list, scopeOf, both, at, every, some, matches, ofMatching, before, tied, inPlace, fields, arrangedOk } = parts
 	const limit = value.limit === undefined ? undefined : movable(world, value)
-	const integer = (count: number | string) => ({ literal: { type: 'integer', value: String(count) } })
+	const literal = isRecord(limit) && isRecord(limit.literal) ? Number(limit.literal.value) : undefined
 	const count = (name: string, where: unknown) => ({ op: 'count', list, as: name, ...(where === TRUE ? {} : { where }) })
-	const compared = (op: string, left: unknown, right: unknown) => ({ op, args: [left, right] })
 	const kept = (name: string, by: string) => limit === undefined ? TRUE : compared('lt', count(by, allOf([matches(by), before(by, name)])), limit)
 	const ofKept = (holds: unknown) => holds === TRUE ? TRUE : every(item, ofMatching(item, anyOf([notOf(kept(item, other)), holds])))
 	const written = value.of ?? { record: Object.fromEntries(fields.map(field => [field.id, { field: field.id, ...(value.as === undefined ? {} : { of: value.as }) }])) }
@@ -277,17 +306,26 @@ function listOk(world: ExpressionWorld, type: StoredListType, value: unknown, ou
 	const own = nodeOf(world, mine, scopeOf(item))
 	const same = tied(sameResult(world, mine, others, both))
 	const cut = compared('lte', count(other, allOf([matches(other), notOf(before(item, other))])), limit)
-	const { maxItems, identity } = type
+	const { identity } = type
 	const key = identity === undefined ? undefined : chosenField(written, identity)
 	const unique = key === undefined || (isRecord(key) && parts.identity !== undefined && key.field === parts.identity && !Array.isArray(key.follow))
-	return allOf([
-		arrangedOk,
-		...(limit === undefined ? [] : [operand(world, limit, outer), isRecord(limit) && isRecord(limit.literal) ? TRUE : compared('gte', limit, integer(0))]),
-		ofKept(allOf([own.ok, own.given, fieldsFit(world, type, mine, scopeOf(item))])),
-		inPlace ? TRUE : type.ordered ? ofKept(same) : limit === undefined ? TRUE : ofKept(anyOf([cut, same])),
-		maxItems === undefined || (parts.maxItems !== undefined && parts.maxItems <= maxItems) ? TRUE : anyOf([compared('lte', count(item, matches(item)), integer(maxItems)), ...(limit === undefined ? [] : [compared('lte', limit, integer(maxItems))])]),
-		unique ? TRUE : ofKept(compared('lte', count(other, allOf([matches(other), kept(other, third), { op: 'eq', args: [at(key, other), at(key, item)] }])), integer(1))),
-	])
+	const bounds = [parts.maxItems, literal].filter(bound => bound !== undefined)
+	const all = count(item, matches(item))
+	return {
+		ok: allOf([
+			arrangedOk,
+			...(limit === undefined ? [] : [operand(world, limit, outer), literal === undefined ? compared('gte', limit, integer(0)) : TRUE]),
+			ofKept(allOf([own.ok, own.given, fieldsFit(world, type, mine, scopeOf(item))])),
+			inPlace ? TRUE : type.ordered ? ofKept(same) : limit === undefined ? TRUE : ofKept(anyOf([cut, same])),
+			unique ? TRUE : ofKept(compared('lte', count(other, allOf([matches(other), kept(other, third), { op: 'eq', args: [at(key, other), at(key, item)] }])), integer(1))),
+		]),
+		most: bounds.length === 0 ? undefined : Math.min(...bounds),
+		size: () => limit === undefined ? all : { op: 'min', args: [all, limit] },
+		atMost: (most: number) => anyOf([compared('lte', all, integer(most)), ...(limit === undefined ? [] : [compared('lte', limit, integer(most))])]),
+		key: at(key, item),
+		each: ofKept,
+		some: (holds: (key: unknown) => unknown) => some(item, allOf([matches(item), kept(item, other), holds(at(key, item))])),
+	}
 }
 
 /** `limit` 改寫成放進逐筆的運算裡也合法的樣子：那裡不能寫具名的 Predicate；它自己讀清單的地方會變成巢狀，每一筆都要有代號，也不能和外面的重複。 */
@@ -321,14 +359,13 @@ function unnamed(world: ExpressionWorld, value: unknown, open: readonly string[]
 }
 
 /** `collect` 讀的清單和排法寫成的條件：兩筆（或三筆）拿來比時，每一筆都用自己的代號。寫法不對時是 undefined。 */
-function arranged(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, outer: Scope) {
+function arranged(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, outer: Scope, names = freshNames(value, outer.items)[0]!) {
 	const { where } = value
 	const source = listSourceOf(value.list, outer.items)
 	if (source === undefined) return undefined
 	// 下面會多包幾層，一筆裡面的清單要說是哪一筆的。
 	const list = isItemListForm(value.list) && value.list.of === undefined && outer.items?.as !== undefined ? { ...value.list, of: outer.items.as } : value.list
 	const keys = (Array.isArray(value.orderBy) ? value.orderBy as readonly unknown[] : []).filter(isRecord)
-	const names = freshNames(value, outer.items)
 	const [item, other] = names
 	const scopeOf = (name: string): Scope => ({ items: reached(source, name, outer.items), outside: outer.outside })
 	/** 兩筆都讀得到的地方：裡面又有取第一筆時，取的代號要和兩個都不同。 */
@@ -425,7 +462,7 @@ function named(value: unknown, items: ReachedItem | undefined): unknown {
 	if (!isRecord(value) || !readsList(value) || value.as !== undefined || value.op === 'collect') return value
 	const { list, ...parts } = value
 	if (!mayTie(parts)) return value
-	const [name] = freshNames(value, items)
+	const [name] = freshNames(value, items)[0]!
 	return { ...renamed(parts, undefined, name) as object, list, as: name }
 }
 
@@ -439,13 +476,14 @@ function renamed(value: unknown, from: unknown, to: string): unknown {
 }
 
 /** 三個沒有人用過的代號。 */
-function freshNames(value: unknown, items: ReachedItem | undefined): readonly [string, string, string] {
+type Names = readonly [string, string, string]
+function freshNames(value: unknown, items: ReachedItem | undefined, groups = 1): readonly Names[] {
 	const used = new Set<string>()
 	for (let item = items; item; item = item.outer) if (item.as !== undefined) used.add(item.as)
 	const text = JSON.stringify(value)
 	const free: string[] = []
-	for (let index = 0; free.length < 3; index += 1) if (!used.has(`first${index}`) && !text.includes(`"first${index}"`)) free.push(`first${index}`)
-	return free as unknown as readonly [string, string, string]
+	for (let index = 0; free.length < 3 * groups; index += 1) if (!used.has(`first${index}`) && !text.includes(`"first${index}"`)) free.push(`first${index}`)
+	return Array.from({ length: groups }, (_, index) => free.slice(3 * index, 3 * index + 3) as unknown as Names)
 }
 
 /** 條件成立時是 `then`，不成立時是 `otherwise`；沒走到的那一邊不求。 */

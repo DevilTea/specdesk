@@ -3,10 +3,10 @@
 // 端點是精確十進位，不經過 JS number。
 import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
-import type { FollowStep, ListFormula, Reach } from './lists'
+import type { FollowStep, ListFormula, ListPart, Reach } from './lists'
 import type { ExpressionComparisonOperator, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
-import { cellType, entering, followSteps, itemLimit, keepsIdentity, listFormulaOf, listNeverTies, listType, neverTies, readFrom } from './lists'
+import { cellType, entering, followSteps, itemLimit, keepsIdentity, listFormulaOf, listType, neverTies, partNeverTies, readFrom } from './lists'
 import { matchesPattern, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { compareText, foldText, textLength } from './text'
@@ -82,9 +82,11 @@ export interface FormulaRange {
 	readonly mayBePresent: boolean
 }
 
+/** 清單公式的一個欄位；接起來的（`concat`）是每一份的合起來。 */
+export type CellRange = Omit<FormulaRange, 'body' | 'mayFail'>
 /** 清單公式的每一筆：`cells` 是每個欄位（規則和公式相同，引用是讀這一筆的欄位），`most` 是最多幾筆。 */
 export interface ListRange {
-	readonly cells: Readonly<Record<string, FormulaRange>>
+	readonly cells: Readonly<Record<string, CellRange>>
 	readonly most?: number
 }
 
@@ -281,6 +283,17 @@ function compared(operator: ExpressionComparisonOperator, a: ValueRange, b: Valu
 			return { kind: 'boolean', mayBeTrue: greater, mayBeFalse: less || equal }
 		case 'gte':
 			return { kind: 'boolean', mayBeTrue: greater || equal, mayBeFalse: less }
+	}
+}
+
+/** 接起來的幾份的同一個欄位：每一份可能的都可能。 */
+function joinCells(a: CellRange, b: CellRange): CellRange {
+	return {
+		value: join(a.value, b.value),
+		within: a.within && b.within,
+		allowed: a.allowed && b.allowed,
+		mayBeAbsent: a.mayBeAbsent || b.mayBeAbsent,
+		mayBePresent: a.mayBePresent || b.mayBePresent,
 	}
 }
 
@@ -515,6 +528,9 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				const { range, mayFail } = operand(node.of, entering(listName(node.list), node, list)) as Analyzed<SetRange>
 				return { range: { kind: 'set', values: node.op === 'unionOver' ? range.values : universe(node.of, entering(listName(node.list), node, list)) }, mayFail: mayFail || sourceFails(listName(node.list)) }
 			}
+			case 'concat':
+				// 只是清單公式的整個運算式，由 lists.ts 的 `listFormulaOf` 拆成一份一份。
+				return notLowered()
 			case 'collect': {
 				const inner = entering(listName(node.list), node, list)
 				const where = node.where ? analyzePredicate(node.where, inner) : undefined
@@ -606,9 +622,9 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		}
 	}
 
-	/** 清單公式：每個欄位照公式的規則算，加上整份會不會求不出值。 */
-	function analyzeList(name: string, formula: ListFormula): void {
-		const { type, node, needs, source, cells } = formula
+	/** 清單公式的一份 `collect`：每個欄位照公式的規則算，加上這一份會不會求不出值。`within`、`allowed` 是留下來的每一筆的每個欄位都放得進去。 */
+	function analyzePart(type: ListFormula['type'], part: ListPart): Pick<ListRange, 'cells' | 'most'> & Pick<FormulaRange, 'within' | 'allowed' | 'mayFail'> {
+		const { node, needs, source, cells } = part
 		const inner = entering(source, node, undefined)
 		const where = node.where && analyzePredicate(node.where, inner)
 		const limit = node.limit && operand(node.limit, undefined) as Analyzed<NumberRange>
@@ -630,19 +646,37 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		// 來源一定是空的時候，每一筆的都不會求；`limit` 是 0 時一筆都不留，`where` 和 `orderBy` 照樣求。
 		const empty = mostOf(source) === 0
 		const none = most === 0
-		const within = none || (items.every(cell => cell.within) && (keepsIdentity(definition, formula) || (most !== undefined && most <= 1)) && (type.maxItems === undefined || (most !== undefined && most <= type.maxItems)))
 		// `limit` 至少是來源最多的筆數時不會切到。
 		const least = limit?.range.lower
 		const cuts = limit !== undefined && !(least && mostOf(source) !== undefined && compare(least, exact(String(mostOf(source)!))) >= 0)
-		const tied = (cuts || type.ordered === true) && !listNeverTies(definition, formula)
+		const tied = (cuts || type.ordered === true) && !partNeverTies(definition, part)
 		const itemFails = (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail) || (!none && (items.some(cell => cell.mayFail) || tied))
-		lists.set(name, { cells: Object.fromEntries(all), ...(most === undefined ? {} : { most }) })
+		return {
+			cells: Object.fromEntries(all),
+			...(most === undefined ? {} : { most }),
+			within: none || items.every(cell => cell.within),
+			allowed: none || items.every(cell => cell.allowed),
+			mayFail: sourceFails(source) || needs.some(need => operand(need, undefined).mayFail) || (limit !== undefined && (limit.mayFail || sign(lowerEnd(limit.range)) < 0)) || (!empty && itemFails),
+		}
+	}
+	/** 清單公式：把每一份合起來，再看識別值會不會重複、筆數放不放得進去。 */
+	function analyzeList(name: string, formula: ListFormula): void {
+		const { type } = formula
+		const parts = formula.parts.map(part => analyzePart(type, part))
+		const most = parts.reduce<number | undefined>((sum, part) => sum === undefined || part.most === undefined ? undefined : sum + part.most, 0)
+		const within = parts.every(part => part.within) && (keepsIdentity(definition, formula) || (most !== undefined && most <= 1)) && (type.maxItems === undefined || (most !== undefined && most <= type.maxItems))
+		lists.set(name, {
+			cells: Object.fromEntries(Object.keys(type.fields)
+				.map(field => [field, parts.map(part => part.cells[field]!)
+					.reduce(joinCells)])),
+			...(most === undefined ? {} : { most }),
+		})
 		formulas.set(name, {
 			body: { kind: 'none' },
 			value: { kind: 'none' },
 			within,
-			allowed: none || items.every(cell => cell.allowed),
-			mayFail: sourceFails(source) || needs.some(need => operand(need, undefined).mayFail) || (limit !== undefined && (limit.mayFail || sign(lowerEnd(limit.range)) < 0)) || !within || (!empty && itemFails),
+			allowed: parts.every(part => part.allowed),
+			mayFail: !within || parts.some(part => part.mayFail),
 			mayBeAbsent: false,
 			mayBePresent: true,
 		})

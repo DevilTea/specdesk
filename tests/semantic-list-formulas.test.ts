@@ -135,7 +135,7 @@ describe('what is written wrong (2; D472)', () => {
 		['limit without an order', kept({ orderBy: undefined }), '/expression/limit', 'limit has no first items to keep; write orderBy'],
 		['an ordered result without an order', kept({ orderBy: undefined, limit: undefined }, { ordered: true }), '', 'declares "ordered": true'],
 		['a negative limit', kept({ limit: int(-1) }), '/expression/limit', 'it cannot be negative'],
-		['not a collect', { type: KEPT_TYPE, expression: int(1) }, '/expression', 'The expression of a list formula is one collect without first'],
+		['not a collect', { type: KEPT_TYPE, expression: int(1) }, '/expression', 'The expression of a list formula is one collect without first, or a concat of them'],
 		['optional', { type: { noun: 'versions', optional: true }, expression: { op: 'collect', list: 'versions' } }, '/type/noun', 'which always has a value (it can be empty): leave out optional'],
 	])('refuses %s in validate', async (_, formula, path, message) => {
 		expect(await errors({ kept: formula })).toEqual([[expect.any(String), path, true, expect.stringContaining(message)]])
@@ -262,6 +262,15 @@ describe('ranking by counting (5; collaboration 84)', () => {
 		expect(await ranks(newer(op('gt', of('o', 'id'), of('v', 'id'))))).toEqual([])
 		expect(await ranks(newer(op('gt', of('o', 'savedAt'), of('v', 'id'))))).toEqual([])
 		expect(await ranks(newer(same))).toEqual([])
+		// 數的是另一份清單：不是在這份清單裡排名，即使欄位相同。
+		const autos = { type: { noun: 'versions' }, expression: { op: 'collect', list: 'versions', where: op('eq', { field: 'kind' }, one('auto')) } }
+		const among = (list: unknown, count: unknown) => ({ op: 'collect', list, as: 'v', where: op('lt', { op: 'count', list: count, as: 'o', where: later }, { noun: 'keep' }), of: KEPT.of })
+		const rankedIn = async (list: unknown, count: unknown) => (await found(formulas({ autos, kept: { type: KEPT_TYPE, expression: among(list, count) } }))).filter(item => item.code === 'formula.rank_tied')
+		expect(await rankedIn('versions', { formula: 'autos' })).toEqual([])
+		expect(await rankedIn({ formula: 'autos' }, { formula: 'autos' })).toHaveLength(1)
+		// 兩邊各混了別的一筆，不是兩筆的同一個值。
+		const mixed = { op: 'forall', list: 'versions', as: 'w', holds: { op: 'exists', list: 'versions', as: 'v', holds: op('eq', { op: 'count', list: 'versions', as: 'o', where: op('gt', op('add', of('o', 'savedAt'), of('w', 'savedAt')), op('add', of('v', 'savedAt'), of('v', 'savedAt'))) }, int(0)) } }
+		expect((await found(rule('tmp:r', { expression: { predicates: { mixed: { predicate: mixed } } } }))).map(item => item.code)).toEqual([])
 		// 一段範圍裡的筆數：前兩個單位內的、兩筆之間的。
 		const window = op('all', op('lte', of('o', 'savedAt'), of('v', 'savedAt')), op('gte', of('o', 'savedAt'), op('sub', of('v', 'savedAt'), int(2))))
 		expect(await ranks(newer(window))).toEqual([])

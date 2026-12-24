@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 13）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 14）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -31,7 +31,7 @@ const checked = defineExpression({
 
 - **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength` 和整段要符合的 `pattern`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
 - **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
-- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆；`{ position }` 是那一筆在宣告了 `ordered` 的清單裡是第幾筆。`collect` 也是逐筆的運算：挑出 `where` 成立的筆，照 `orderBy` 排好，取第一筆（`first: true`）的 `of`；見 [wire-format.md](wire-format.md#取第一筆)。沒有 `first` 的 `collect` 給出一份清單，只能是型別為 list 的公式（清單公式）的整個運算式，可以用 `limit` 只留前幾筆；其他運算用 `{ formula }` 逐筆讀它，見 [wire-format.md](wire-format.md#給出一份清單)。
+- **Expression**：字面值、`{ noun }`、`{ formula }`、只能在逐筆的運算裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對清單加總，可以有 `where` 篩選）。逐筆的運算（`sum`、list 的 `count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以放在另一個裡面，用 `as` 替每一筆取代號、欄位用 `of` 說讀的是哪一筆；`{ position }` 是那一筆在宣告了 `ordered` 的清單裡是第幾筆。`collect` 也是逐筆的運算：挑出 `where` 成立的筆，照 `orderBy` 排好，取第一筆（`first: true`）的 `of`；見 [wire-format.md](wire-format.md#取第一筆)。沒有 `first` 的 `collect` 給出一份清單，只能是型別為 list 的公式（清單公式）的整個運算式，可以用 `limit` 只留前幾筆；`concat` 把幾個這種 `collect` 依序接起來。其他運算用 `{ formula }` 逐筆讀它，見 [wire-format.md](wire-format.md#給出一份清單)。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外有 text 的 `matches`（整段符合樣式），可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
 - **名稱**：名詞、公式和 Predicate 共用同一個 namespace，都是 camelCase。
@@ -171,6 +171,8 @@ const moreQuantityNeverLowersSubtotal = {
 
    50 筆是 `checkExpression` 查的最大的大小。直接照識別欄位排（例如最新的 N 版）時依序是 50、39、9、12、16、35 筆（`maxCases` 4,096、`maxWork` 8,000,000）。最後一層改成 text 的識別欄位、又有 `where` 時貴得多，依序是 23、3、8、5、5、3 筆。兩份各自排序、有宣告 `ordered` 的清單公式整份比，4 筆就可能用完預設的預算。
 
+   `concat`：每一份各自照上面的寫法翻，再把每一份的每一筆接成一份；讀它的運算大小照各份筆數的和算。識別值要兩筆兩筆比不同，只有同一份裡直接取自來源識別欄位的那幾對不用比。`position` 是前面每一份留下來的筆數，加上在自己那一份裡的名次。規模（「移除這一批取代的，再加上這一批裡有寫鍵的」，兩份清單各 n 筆，text 的識別欄位；括號裡是 `maxCases` 4,096、`maxWork` 8,000,000）：求得出值，也就是識別值不重複，4 筆（5 筆）；用 `count` 說每個識別值只有一筆，3 筆（3 筆）；寫了鍵的每一筆都在結果裡，6 筆（10 筆）。
+
    逐筆的運算放在另一個裡面時，裡面那一個對外面的每一筆各展開一次，所以大小相乘。規模（預設的上限，每份清單都 n 筆）：「每個檔案都有一位已核准的 owner」推出「每個檔案都有 owner」（三份清單，三層）到 8 筆（約 0.2 秒）；每一筆裡面的清單，兩層 `forall` 推出較寬的兩層 `forall` 到 4 筆。
 
    文字的樣式、`foldCase` 和先後（D497）：對字面值直接算；對「和字面值都不同」的文字，符不符合一個樣式、`foldCase` 的結果和先後的名次是未知數，只保證同一段文字、同一個樣式的結果相同，加上 `foldCase` 換過再換不變、先後是全序。**兩個不同的樣式之間的關係不推**：`[a-m]+` 符合時 `[a-z]+` 一定符合，證不出來，只到抽樣。反例要換回實際的文字，湊不出來時是 `unconfirmed`。規模（`maxCases` 4,096、`maxWork` 8,000,000，識別欄位是有 `pattern` 的 text）：「有一筆的 `key` 等於 x，x 就符合同一個樣式」到 3 筆（約 0.1 秒），4 筆用完預算；兩邊都 `foldCase` 再比「有一筆和 x 相同」只到 1 筆，2 筆以上只到抽樣。用到的名詞合起來超過 100 段文字（list 的每一筆、每個 text 欄位各算一段）時不寫出證明，直接是 `budget`。
@@ -301,7 +303,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 - 量詞互換（`quantifier`）：`forall` 和 `exists` 互換，其他照舊；`before` 和 `after` 是量詞（D487 (2)）。
 - `matches` 的樣式改一處重複的次數（`pattern`）：下限、上限各少一次、多一次（`{2,20}` 改成 `{1,20}`、`{3,20}`、`{2,19}`、`{2,21}`，`+` 改成 `*`、`{2,}`）；`before` 和 `after` 是整個樣式。改了之後符合的文字完全相同的，和展開後太大、收不下的都不產生。型別的 `pattern` 不改（D497）。
 - 拿掉 `foldCase`（`caseSensitive`）：`before` 是它的 `letters`，`after` 是 `none`（D497）。
-- `collect`（取第一筆的和清單公式的）少一層排序（`orderKey`，`before` 是那一層的方向，`after` 是 `none`）、一層排序反向（`direction`，`before` 和 `after` 是 `asc`、`desc`）、拿掉 `where`（`where`，`before` 是 `where`，`after` 是 `none`）。前兩種的 `path` 是 `orderBy` 的那一項，第三種是 `where`；拿掉的內容在原本的定義裡同一個位置。只有一層、清單又沒有宣告 `ordered` 時不產生「少一層」（清單公式要有 `limit` 或型別有 `ordered` 時才需要順序）。`limit` 裡的字面值照數值字面值改，改成負的不產生。
+- `collect`（取第一筆的和清單公式的）少一層排序（`orderKey`，`before` 是那一層的方向，`after` 是 `none`）、一層排序反向（`direction`，`before` 和 `after` 是 `asc`、`desc`）、拿掉 `where`（`where`，`before` 是 `where`，`after` 是 `none`）。前兩種的 `path` 是 `orderBy` 的那一項，第三種是 `where`；拿掉的內容在原本的定義裡同一個位置。只有一層、清單又沒有宣告 `ordered` 時不產生「少一層」（清單公式要有 `limit` 或型別有 `ordered` 時才需要順序）。`concat` 的每一份各自這樣改，不改份數和先後。`limit` 裡的字面值照數值字面值改，改成負的不產生。
 
 順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生；除數改成 0 通得過，照樣產生，它在每一組輸入上都是求值失敗。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
 
@@ -332,13 +334,13 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 - `range` 對每個欄位各問一次，每個都證得出來才是證明。只看那個欄位自己的運算式：別的欄位求不出值的輸入照樣算，所以反例的輸入整筆求值可能先因為別的原因失敗（那個原因由 `defined` 報）；其他主張問 `f#record`。`if` 的分支和比較可能展開成好幾份：走到其中一份就是走到，每一份都證明走不到才是走不到。巢狀的整筆比較份數會相乘，所以最多逐份問 8 次，更多時合成一個問題（走到其中任何一份）：次數有上限，但合成的比較難證，可能是 `unknown`。
 
 - `collect` 選到的一筆，每個欄位各是一個只有 `of` 不同的 `collect`；求值和證明都只選一次，所以每個欄位一定是同一筆的。並列時每個欄位各自看相不相同，整筆求得出值要每個欄位都相同。
-- 清單公式 `f` 還是一個公式，型別的欄位和 list 名詞一樣展開，`of` 是每個展開的欄位各一個運算式；讀它的運算和讀 list 名詞一樣寫 `"list": "f"`。
+- 清單公式 `f` 還是一個公式，型別的欄位和 list 名詞一樣展開，`of` 是每個展開的欄位各一個運算式；讀它的運算和讀 list 名詞一樣寫 `"list": "f"`。`concat` 的每一份各自這樣展開，留在 `args` 裡。
 
 這些名稱都不會出現在對外的結果裡。
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 13。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 14。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

@@ -60,9 +60,9 @@ describe('the format', () => {
 		expect(problems(top(scores, collect('rows', { of: P }))))
 			.toEqual([])
 		expect(problems(top(scores, { op: 'if', condition: is('eq', int(1), int(1)), then: collect('rows', { of: P }), else: collect('rows', { of: P }) })))
-			.toEqual(['SHAPE_INVALID formulas/top/expression: The expression of a list formula is one collect without first'])
+			.toEqual(['SHAPE_INVALID formulas/top/expression: The expression of a list formula is one collect without first, or a concat of them'])
 		expect(problems(top(scores, collect('rows', { first: true, orderBy: [{ by: field('id') }], of: P }))))
-			.toEqual(['SHAPE_INVALID formulas/top/expression: The expression of a list formula is one collect without first'])
+			.toEqual(['SHAPE_INVALID formulas/top/expression: The expression of a list formula is one collect without first, or a concat of them'])
 		for (const expression of [collect('rows'), { op: 'coalesce', args: [collect('rows'), int(1)] }, { op: 'count', arg: collect('rows') }]) {
 			expect(problems(top(integer, expression))[0])
 				.toMatch(/^SHAPE_INVALID formulas\/top\/expression[^:]*: collect without first gives a list; it is only allowed as the whole expression of a formula whose type is a list/)

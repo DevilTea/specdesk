@@ -75,7 +75,7 @@ export function alwaysAbsent(node: DeepReadonly<ExpressionNode>): boolean {
 	return node.op === 'if' ? alwaysAbsent(node.then) && alwaysAbsent(node.else) : node.op === 'coalesce' && node.args.every(alwaysAbsent)
 }
 
-/** 展開之後的定義裡沒有 `record`；走到這裡是 lowering.ts 的錯。 */
+/** 展開之後的定義裡沒有 `record`，`concat` 只在清單公式的最外面（lists.ts 的 `listFormulaOf` 拆成一份一份）；走到這裡是 lowering.ts 的錯。 */
 export function notLowered(): never {
 	throw new Error('Internal error: a record reached the scalar core')
 }

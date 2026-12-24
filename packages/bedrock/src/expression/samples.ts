@@ -234,7 +234,7 @@ function givenSlot(type: ExpressionScalarType, ...[thresholds, texts, extra, use
 	return { kind: 'number', scale, ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }), pool: [...pool], ...(time ? { time } : {}) }
 }
 
-/** 每份清單被 `collect` 排序時讀的欄位，照出現的順序；排的是清單公式時，是它的來源裡算出那個欄位的欄位。 */
+/** 每份清單被 `collect` 排序時讀的欄位，照出現的順序；排的是清單公式時，是它的每個來源裡算出那個欄位的欄位。 */
 function sortedFields(definition: CompiledExpression['definition'], value: unknown, into: Map<string, Set<string>>): ReadonlyMap<string, ReadonlySet<string>> {
 	if (typeof value !== 'object' || value === null)
 		return into
@@ -248,8 +248,8 @@ function sortedFields(definition: CompiledExpression['definition'], value: unkno
 			if (typeof field === 'string') {
 				if (!formula)
 					into.set(from, (into.get(from) ?? new Set()).add(field))
-				else if (Object.hasOwn(formula.cells, field))
-					read(formula.cells[field], formula.source)
+				else
+					formula.parts.forEach(({ cells, source }) => Object.hasOwn(cells, field) && read(cells[field], source))
 			}
 			Object.values(item)
 				.forEach(each => read(each, from))

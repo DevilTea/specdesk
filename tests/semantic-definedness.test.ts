@@ -76,8 +76,19 @@ describe('the condition for having an answer (1)', () => {
 		listByMissing: { orderBy: [by('k'), by('id')], limit: int(1) },
 		listDivides: { orderBy: [by('m', 'desc'), by('id')], limit: int(1), of: { record: { x: r('id'), y: quotient(int(2), r('m')) } } },
 		listNeeds: { where: op('gte', r('m'), int(1)), of: { record: { x: r('k') } } },
+		listHole: { of: when(op('gt', r('m'), int(0)), { record: { x: r('id') } }, ABSENT) },
 		listQueue: { list: 'queue', type: { ordered: true }, orderBy: [by('m')], limit: n('b') },
 		listQueueFirst: { list: 'queue', limit: int(1) },
+	}
+	const CONCATS: Readonly<Record<string, Readonly<{ type?: object; parts: readonly object[] }>>> = {
+		joinSplit: { parts: [{ where: op('lt', r('m'), int(1)) }, { where: given(r('k')) }] },
+		joinTwice: { parts: [{}, { where: op('gt', r('m'), int(0)) }] },
+		joinLimited: { parts: [{ orderBy: [by('id')], limit: n('b') }, { orderBy: [by('id', 'desc')], limit: int(1) }] },
+		joinTied: { parts: [{ orderBy: [by('m')], limit: int(1) }, { where: op('gt', r('id'), int(5)) }] },
+		joinLater: { parts: [{ where: op('gt', r('id'), int(5)) }, { where: op('gte', r('k'), int(1)) }] },
+		joinFull: { type: { maxItems: 2 }, parts: [{}, { orderBy: [by('id')], limit: n('b') }] },
+		joinSame: { parts: [{ where: op('eq', r('m'), int(0)), of: sameId }, { where: op('eq', r('m'), int(1)), of: { record: { x: int(1) } } }, { where: op('eq', r('m'), int(2)), of: { record: { x: int(2) } } }] },
+		joinQueue: { type: { ordered: true }, parts: [{ list: 'queue' }, { orderBy: [by('m')] }] },
 	}
 	const FORMULAS = {
 		half: { type: { type: 'integer' }, expression: quotient(int(6), n('b')) },
@@ -88,6 +99,8 @@ describe('the condition for having an answer (1)', () => {
 		total: { type: { type: 'integer' }, expression: { op: 'sum', list: 'rows', of: field('k') } },
 		// 清單公式（11 §2「清單公式」；D511、D512）。
 		...Object.fromEntries(Object.entries(LISTS).map(([key, { type = {}, id = small(), ...rest }]) => [key, { type: { type: 'list', ...(key === 'listSame' ? {} : { identity: 'x' }), fields: [{ key: 'x', type: id }, { key: 'y', type: small({ optional: true }) }], ...type }, expression: { op: 'collect', list: 'rows', as: 'r', of: { record: { x: { field: 'id', of: 'r' }, y: { field: 'k', of: 'r' } } }, ...rest } }])),
+		// 接起幾份（補格式組 2c-3）：識別值跨份重複、合起來的筆數、每一份各自的並列和 `limit`。
+		...Object.fromEntries(Object.entries(CONCATS).map(([key, { type = {}, parts }]) => [key, { type: { type: 'list', ...(key === 'joinFull' || key === 'joinQueue' ? {} : { identity: 'x' }), fields: [{ key: 'x', type: small() }, { key: 'y', type: small({ optional: true }) }], ...type }, expression: { op: 'concat', args: parts.map(part => ({ op: 'collect', list: 'rows', as: 'r', of: { record: { x: r('id') } }, ...part })) } }])),
 		copiedFirst: { type: { noun: 'rows' }, expression: { op: 'collect', list: 'rows', orderBy: [{ by: field('m') }], limit: int(1) } },
 		copied: { type: { noun: 'rows' }, expression: { op: 'collect', list: 'rows', where: given(field('k')) } },
 	}
@@ -153,7 +166,7 @@ describe('the condition for having an answer (1)', () => {
 		// 清單有宣告順序：平手時照原本的順序，不看方向（D511）。
 		queueTied: op('gte', { ...pick([['m', 'desc']], field('k')), list: 'queue' }, int(0)),
 		queueLevels: op('gte', { ...pick([['m', 'desc'], ['k']], quotient(int(2), field('id')), given(field('k'))), list: 'queue' }, int(0)),
-		...Object.fromEntries([...Object.keys(LISTS), 'copied', 'copiedFirst'].map(key => [`${key}Read`, op('gte', { op: 'count', list: f(key) }, int(1))])),
+		...Object.fromEntries([...Object.keys(LISTS), ...Object.keys(CONCATS), 'copied', 'copiedFirst'].map(key => [`${key}Read`, op('gte', { op: 'count', list: f(key) }, int(1))])),
 		listOfList: op('gte', op('coalesce', { op: 'collect', list: f('listOrderedSettled'), first: true, of: field('x') }, int(0)), int(1)),
 		listEqual: op('eq', f('copied'), f('copiedFirst')),
 		firstByFormula: op('gte', pick([['m'], ['id']], f('half')), int(0)),

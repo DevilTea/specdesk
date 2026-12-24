@@ -21,7 +21,7 @@ import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Reach } from './lists'
 import type { FieldType, InnerListType, ItemSource, RecordType } from './records'
 import type { ExpressionCollect, ExpressionDefinition, ExpressionDependencies, ExpressionFormula, ExpressionLimits, ExpressionListMap, ExpressionListSource, ExpressionListType, ExpressionNode, ExpressionNoun, ExpressionPairing, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionRefType, ExpressionRun, ExpressionScalarType, ExpressionWithinItem } from './types'
-import { entering, identityOf, isOrdered, OWNER, reachedFrom, readFrom } from './lists'
+import { collectsOf, entering, identityOf, isConcat, isOrdered, OWNER, reachedFrom, readFrom } from './lists'
 import { alwaysAbsent, holdsList, isListType, isRecordType, listsIn, mayLack, notLowered, onlyIfOf, walkFields, walkRecord } from './records'
 
 /** 標記的名稱結尾。 */
@@ -535,7 +535,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		}
 	}
 	/**
-	 * 清單公式的運算式：`of` 是展開之後的每個欄位。必填的純量由求值時的型別檢查，其他的（整筆有沒有值、可以不給的 `record` 裡必填的欄位、`onlyIf`）由照 key 排第一個的欄位檢查；
+	 * 清單公式的一份 `collect`：`of` 是展開之後的每個欄位。必填的純量由求值時的型別檢查，其他的（整筆有沒有值、可以不給的 `record` 裡必填的欄位、`onlyIf`）由照 key 排第一個的欄位檢查；
 	 * 不是直接寫的 `{ record }` 還要整筆求得出值。
 	 */
 	function listExpression(name: string, type: DeepReadonly<ExpressionListType>, value: ExpressionCollect, path: SourcePath): ExpressionNode {
@@ -599,6 +599,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 			case 'if':
 			case 'coalesce':
 			case 'collect':
+			case 'concat':
 				return notLowered()
 			default:
 				return { ...value, args: value.args.map((arg, index) => scalar(arg, [...path, 'args', index], list)) } as ExpressionNode
@@ -863,7 +864,9 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		if (type.type === 'list') {
 			const fields = Object.fromEntries(flatFields(type)
 				.map(({ flat }) => [flat.name, flat.type] as const))
-			formulas[name] = made({ type: { type: 'list', fields, ...traits(type) }, expression: root(listExpression(name, type, expression as ExpressionCollect, path)) }, ['formulas', name])
+			const parts = collectsOf(expression, path)
+				.map(([part, at]) => listExpression(name, type, part as ExpressionCollect, at))
+			formulas[name] = made({ type: { type: 'list', fields, ...traits(type) }, expression: root(isConcat(expression) ? made({ op: 'concat', args: parts }, path) : parts[0]!) }, ['formulas', name])
 			continue
 		}
 		const add = (target: string, declared: ExpressionScalarType, body: ExpressionNode): string => {

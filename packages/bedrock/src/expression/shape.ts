@@ -494,8 +494,10 @@ function readsItem(value: Data, path: SourcePath, context: Context, items: Items
 	return items.length === 1 || fail(context, 'UNKNOWN_ITEM', path, 'More than one item is in reach here; name each with as on its operator, and say which one this field belongs to with of')
 }
 
-/** 整個運算式的結果是清單：一個沒有 `first` 的 `collect`。 */
-const givesList = (value: unknown): value is Data => record(value) && value.op === 'collect' && !Object.hasOwn(value, 'first')
+/** 沒有 `first` 的 `collect`：結果是清單。 */
+const collectsList = (value: unknown): value is Data => record(value) && value.op === 'collect' && !Object.hasOwn(value, 'first')
+/** 整個運算式的結果是清單：一個沒有 `first` 的 `collect`，或把幾個接起來的 `concat`。 */
+const givesList = (value: unknown): value is Data => collectsList(value) || (record(value) && value.op === 'concat')
 
 function node(value: unknown, path: SourcePath, context: Context, depth: number, items: Items): boolean {
 	enter(context, depth)
@@ -605,21 +607,31 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 			}
 			break
 		case 'collect':
-			return givesList(value)
+			return collectsList(value)
 				? fail(context, 'SHAPE_INVALID', path, 'collect without first gives a list; it is only allowed as the whole expression of a formula whose type is a list. Use first: true to take one item')
 				: collect(value, path, context, depth, items)
 		case 'concat':
-			return fail(context, 'SHAPE_INVALID', path, 'concat is not supported yet')
+			return fail(context, 'SHAPE_INVALID', path, 'concat gives a list; it is only allowed as the whole expression of a formula whose type is a list')
 	}
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed expression')
 }
 
-/** 清單公式的整個運算式：一個沒有 `first` 的 `collect`。 */
+/** 清單公式的整個運算式：一個沒有 `first` 的 `collect`，或 `concat`，它的每一份都是一個這種 `collect`。 */
 function listNode(value: unknown, path: SourcePath, context: Context): boolean {
 	if (!givesList(value))
-		return fail(context, 'SHAPE_INVALID', path, 'The expression of a list formula is one collect without first')
+		return fail(context, 'SHAPE_INVALID', path, 'The expression of a list formula is one collect without first, or a concat of them')
 	enter(context, 1)
-	return collect(value, path, context, 1, [])
+	if (value.op === 'collect')
+		return collect(value, path, context, 1, [])
+	if (!keys(value, ['op', 'args'], []) || !Array.isArray(value.args) || value.args.length === 0)
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { op: "concat", args: [<collect without first>, ...] } with at least one of them')
+	return every(value.args.map((arg: unknown, index) => {
+		const at = [...path, 'args', index]
+		if (!collectsList(arg))
+			return fail(context, 'SHAPE_INVALID', at, 'Each of the args of concat is one collect without first')
+		enter(context, 2)
+		return collect(arg, at, context, 2, [])
+	}))
 }
 
 /** `collect`：有 `first` 時取第一筆；沒有時結果是清單，由 {@link listNode} 讀（別的地方在 `node` 擋下）。 */

@@ -7,9 +7,9 @@ import type { TimeKind } from './time'
 import type { ExpressionCollect, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFieldType, ExpressionFormula, ExpressionLimits, ExpressionListSource, ExpressionListType, ExpressionLiteral, ExpressionNode, ExpressionOptional, ExpressionPredicate, ExpressionRecordType, ExpressionRefType, ExpressionScalarType, ExpressionValueType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
-import { entering, fieldScalar, identityOf, identityType, isOrdered, listType, placedLast, readFrom } from './lists'
+import { collectsOf, entering, fieldScalar, identityOf, identityType, isConcat, isOrdered, listType, placedLast, readFrom } from './lists'
 import { lowerDefinition, LoweringLimit } from './lowering'
-import { hasRecordTypes, holdsList, isListType, isRecordType, mayLack, walkFields, walkRecord } from './records'
+import { hasRecordTypes, holdsList, isListType, isRecordType, mayLack, notLowered, walkFields, walkRecord } from './records'
 import { diagnostic, readLimits, readShape } from './shape'
 import { numericLiteral } from './time'
 
@@ -719,6 +719,9 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 		}
 		case 'collect':
 			return collected(node, path, scope, context)
+		case 'concat':
+			// 形狀檢查保證它只是清單公式的整個運算式，由 `listFormula` 一份一份檢查。
+			return notLowered()
 	}
 }
 
@@ -779,15 +782,21 @@ function checkListFields(node: ExpressionCollect, source: ItemSource, name: stri
 /** 清單公式：每一筆放得進宣告的欄位，順序算內容時結果要有順序。改寫出來的定義由作者寫的那一份保證，不再檢查 ref。 */
 function listFormula(name: string, type: DeepReadonly<ExpressionListType>, expression: ExpressionNode, context: Context): boolean {
 	const path: SourcePath = ['formulas', name]
+	// 接起來的每一份各自放得進型別；問題指到那一份。
+	return collectsOf(expression, [...path, 'expression'])
+		.map(([part, at]) => listPart(name, type, part, at, isConcat(expression) ? at : path, context))
+		.every(Boolean)
+}
+/** 清單公式的一份 `collect`，`at` 是它的位置；放不進型別時指到 `path`。 */
+function listPart(name: string, type: DeepReadonly<ExpressionListType>, expression: ExpressionNode, at: SourcePath, path: SourcePath, context: Context): boolean {
 	const scope: Scope = { owner: `formula:${name}` }
 	if ('op' in expression && expression.op === 'checked') {
 		// 展開之後，`record` 裡面的清單有沒有給寫在外面（lowering.ts）。
 		context.expanded = true
-		const needs = (expression.needs ?? []).map((need, index) => infer(need, [...path, 'expression', 'needs', index], scope, context))
-		return needs.every(Boolean) && listFormula(name, type, expression.arg, context)
+		const needs = (expression.needs ?? []).map((need, index) => infer(need, [...at, 'needs', index], scope, context))
+		return needs.every(Boolean) && listPart(name, type, expression.arg, at, path, context)
 	}
 	const node = expression as ExpressionCollect
-	const at: SourcePath = [...path, 'expression']
 	const of = collected(node, at, scope, context)
 	// `collected` 已經查過來源，這裡一定有。
 	const source = of && listScope(node, at, scope, context)?.list?.item

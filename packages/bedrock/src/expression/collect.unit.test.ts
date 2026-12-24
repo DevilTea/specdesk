@@ -83,7 +83,7 @@ describe('the format', () => {
 				[],
 				['SHAPE_INVALID limit: collect takes either first or limit, not both'],
 				['SHAPE_INVALID first: Expected first: true'],
-				['SHAPE_INVALID : concat is not supported yet'],
+				['SHAPE_INVALID : Expected { op: "concat", args: [<collect without first>, ...] } with at least one of them'],
 			])
 	})
 

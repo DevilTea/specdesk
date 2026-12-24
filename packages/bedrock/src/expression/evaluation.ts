@@ -2,7 +2,7 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ListFormula, Reach } from './lists'
+import type { ListFormula, ListPart, Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
 import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
@@ -464,6 +464,9 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			tick(state, path, Math.ceil(sets.length / 32))
 			return { kind: 'set', value: values }
 		}
+		case 'concat':
+			// 只是清單公式的整個運算式，由 lists.ts 的 `listFormulaOf` 拆成一份一份。
+			return notLowered()
 		case 'collect': {
 			const chosen = selected(node, path, state, item)
 			if (chosen.length === 0)
@@ -567,14 +570,13 @@ function formulaItems(name: string, formula: ListFormula, state: Evaluator): rea
 	}
 }
 /**
- * 求清單公式：先求讀的清單和 `limit`，再排、再截，最後求留下來的每一筆的 `of`，檢查放不放得進宣告的型別。
+ * 清單公式的一份 `collect` 留下來的每一筆：先求讀的清單和 `limit`，再排、再截，最後求留下來的每一筆的 `of`。
  *
  * 清單的順序不算內容時，`limit` 切在並列的中間要看並列的全部（D512）：它們的 `of` 都相同，切哪幾筆才沒有差別。公式的型別有 `ordered` 時，留下來的並列也要相同。
  */
-function listed(name: string, { type, node, needs, cells, at }: ListFormula, state: Evaluator): readonly Item[] {
-	const path: SourcePath = ['formulas', name]
+function partRows(name: string, type: ListFormula['type'], { node, needs, needsAt, cells, at }: ListPart, state: Evaluator): readonly Readonly<Record<string, Value>>[] {
 	tick(state, at)
-	needs.forEach((need, index) => operand(need as ExpressionNode, [...path, 'expression', 'needs', index], state))
+	needs.forEach((need, index) => operand(need as ExpressionNode, [...needsAt, index], state))
 	const collect = node as ExpressionCollect
 	const { kept, order } = ranked(collect, at, state, undefined)
 	const limit = collect.limit && number(operand(collect.limit, [...at, 'limit'], state)).value
@@ -603,8 +605,14 @@ function listed(name: string, { type, node, needs, cells, at }: ListFormula, sta
 		throw new Failure(diagnostic('ORDER_TIED', at, `limit keeps only some of the items of ${listName(collect.list)} that tie, and they give different results; add to orderBy until none of them tie`))
 	if (type.ordered && pairs.some(index => index < size && differ(index - 1, index)))
 		throw new Failure(diagnostic('ORDER_TIED', at, `Items of ${listName(collect.list)} tie and give different results, so ${name} has no single order; add to orderBy until none of them tie`))
-	const items = eachItem([...rows.slice(0, size)
-		.entries()], ([index, row]): Item => ({ index, list: name, values: Object.fromEntries(eachItem(Object.entries(row), ([field, value]) => {
+	return rows.slice(0, size)
+}
+/** 求清單公式：每一份各自求好、依序接起來（好幾份求不出值時，算哪一個和好幾筆求不出值時相同），再檢查放不放得進宣告的型別。 */
+function listed(name: string, { type, parts }: ListFormula, state: Evaluator): readonly Item[] {
+	const path: SourcePath = ['formulas', name]
+	const rows = eachItem(parts, part => partRows(name, type, part, state))
+		.flat()
+	const items = eachItem([...rows.entries()], ([index, row]): Item => ({ index, list: name, values: Object.fromEntries(eachItem(Object.entries(row), ([field, value]) => {
 		const declared = cellType(state.compiled.definition, type, field)
 		if (value.kind === 'absent' && !declared.optional)
 			throw absent(path, value, neededText(`${name}.${field}`))

@@ -16,7 +16,7 @@ import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression
 import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
-import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
+import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { holdsInnerList, mayLack, onlyIfOf, requiredType, type StoredField, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
 import { everyItem, listMap, mapSet } from './list-map'
@@ -1327,7 +1327,7 @@ export function effectValueSubjects(world: ExpressionWorld, ruleId: string): rea
 /** 一筆 `effect` 用得到的全部運算式和型別（遞移）。 */
 function readByEffect(world: ExpressionWorld, effect: RuleEffect): readonly unknown[] {
 	const closure = closureOf(world, [], referencesOf({ followUp: effect.set, holds: TRUE }))
-	return [effect.set, ...[...closure.nouns].map(noun => world.noun(noun)?.type), ...[...closure.definitions].map(id => { const { formula, predicate } = world.definition(id)!.element; return [formula?.type, formula?.expression, predicate?.predicate] })]
+	return [effect.set, ...[...closure.nouns].map(noun => world.noun(noun)?.type), ...[...closure.definitions].map(id => { const { formula, predicate } = world.definition(id)!.element; return [formula && { type: formulaValueType(world, formula), expression: formula.expression }, predicate?.predicate] })]
 }
 
 const effectValueCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<EffectValueCheck>>>>()
