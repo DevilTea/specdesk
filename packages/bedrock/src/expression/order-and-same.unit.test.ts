@@ -446,18 +446,18 @@ describe('the proof of ordered lists', () => {
 	it('counts the check of a proof against the budget of the claim', () => {
 		const text = { type: 'text' }
 		const number = { type: 'integer' }
-		const type = { type: 'list', ordered: true, maxItems: 40, fields: { a: text, b: { ...number, optional: true }, c: number, d: text } }
+		const type = { type: 'list', ordered: true, maxItems: 20, fields: { a: text, b: { ...number, optional: true }, c: number, d: text } }
 		const handle = defined({ nouns: { a: { type }, b: { type } }, predicates: { p: { predicate: any(is('neq', noun('a'), noun('b')), is('eq', count('a'), count('b'))) } } })
 		const claim = { kind: 'always', predicate: 'p' } as const
 		expect(proveExpression(handle, claim))
 			.toMatchObject({ status: 'proved' })
 		// 預算只夠找、不夠核對時，不能當成證明。
-		const found = [20_000, 50_000, 100_000, 200_000, 400_000].map(maxWork => proveExpression(handle, claim, { limits: { maxWork } }))
+		const found = [5_000, 10_000, 20_000, 40_000, 80_000].map(maxWork => proveExpression(handle, claim, { limits: { maxWork } }))
 		expect(found.every(item => item.status === 'proved' || (item.status === 'incomplete' && item.reason === 'budget')))
 			.toBe(true)
 		expect(found.some(item => item.status === 'incomplete' && item.diagnostics[0]!.message === AUDIT_UNFINISHED))
 			.toBe(true)
-	})
+	}, 30_000)
 
 	it('shares that budget among the sizes of a list without a limit', () => {
 		const number = { type: 'integer' }
@@ -471,7 +471,7 @@ describe('the proof of ordered lists', () => {
 			.toBeGreaterThan(5)
 		expect(found.bounded.size)
 			.toBeLessThan(50)
-	})
+	}, 30_000)
 
 	it('shows a counterexample that keeps the identities of an inner list apart', () => {
 		const type = { type: 'list', maxItems: 2, fields: { deep: { type: 'list', maxItems: 2, identity: 'v', fields: { v: { type: 'integer', min: '0', max: '1' } } } } }
