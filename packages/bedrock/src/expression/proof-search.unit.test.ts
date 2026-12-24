@@ -104,3 +104,69 @@ describe('how far a proof gets', () => {
 		}
 	})
 })
+
+describe('a claim that restates its premise', () => {
+	const text = { type: 'text' }
+	const list = (fields: Record<string, unknown>, more = {}) => ({ type: { type: 'list', fields, ...more } })
+	const nouns = {
+		files: list({ path: text }, { maxItems: 8 }),
+		owners: list({ path: text, level: { type: 'integer' } }),
+		other: { type: { type: 'integer' } },
+	}
+	const field = (name: string, of: string) => ({ field: name, of })
+	/** 每個檔案都有一位 owner；`file`、`owner` 是代號。 */
+	const owned = (file: string, owner: string, level = '3') => ({ op: 'forall', list: 'files', as: file, holds: { op: 'exists', list: 'owners', as: owner, holds: { op: 'all', args: [
+		{ op: 'eq', args: [field('path', owner), field('path', file)] },
+		{ op: 'gte', args: [field('level', owner), int(level)] },
+	] } } })
+	const property = (item: Record<string, unknown>, predicates: Record<string, unknown> = {}) => proveExpression(
+		valid({ nouns, predicates: Object.fromEntries(Object.entries(predicates)
+			.map(([name, predicate]) => [name, { predicate }])), properties: { kept: item } } as unknown as ExpressionDefinition),
+		{ kind: 'property', property: 'kept' },
+	)
+	const small = is('lte', noun('other'), int('5'))
+
+	it('is proved whatever the condition costs, even over a list without a limit', () => {
+		// 兩層的量詞、沒有上限的清單：解的話做不完。
+		expect(property({ assume: owned('f', 'o'), holds: owned('f', 'o') }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(property({ assume: { op: 'all', args: [small, owned('f', 'o')] }, holds: owned('x', 'y') }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		// 寫成引用、只要其中幾個部分也一樣。
+		expect(property({ assume: { predicate: 'both' }, holds: { op: 'all', args: [{ predicate: 'inner' }, small] } }, { inner: owned('f', 'o'), both: { op: 'all', args: [{ predicate: 'inner' }, small] } }))
+			.toEqual({ status: 'proved', method: 'linear' })
+	})
+
+	it('holds again in the second run when the operation changes nothing it reads', () => {
+		const again = { inner: owned('f', 'o') }
+		expect(property({ assume: { predicate: 'inner' }, followUp: { other: { op: 'add', args: [noun('other'), int('1')] } }, holds: { predicate: 'inner', run: 'followUp' } }, again))
+			.toEqual({ status: 'proved', method: 'linear' })
+		// 改到讀的欄位時不是同一個條件。
+		expect(property({ assume: { predicate: 'inner' }, followUp: { owners: { op: 'map', set: { level: { op: 'sub', args: [{ field: 'level' }, int('1')] } } } }, holds: { predicate: 'inner', run: 'followUp' } }, again).status)
+			.not
+			.toBe('proved')
+		expect(property({ assume: { predicate: 'low' }, followUp: { other: { op: 'add', args: [noun('other'), int('1')] } }, holds: { predicate: 'low', run: 'followUp' } }, { low: small }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('is not confused by conditions that only look alike', () => {
+		const status = (assume: unknown, holds: unknown) => property({ assume, holds }).status
+		// 值、清單的順序和代號指到哪一筆不同，都不是同一個條件。
+		expect(status(owned('f', 'o', '3'), owned('f', 'o', '4')))
+			.not
+			.toBe('proved')
+		const nested = (first: string, second: string) => ({ op: 'forall', list: 'files', as: 'a', holds: { op: 'exists', list: 'files', as: 'b', holds: { op: 'neq', args: [field('path', first), field('path', second)] } } })
+		expect(status(nested('a', 'b'), nested('a', 'a')))
+			.not
+			.toBe('proved')
+		expect(status(nested('a', 'a'), nested('a', 'b')))
+			.toBe('proved')
+		// 前提只有一部分成立、或不是「全部成立」時不能拿來用。
+		expect(status({ op: 'any', args: [small, is('gte', noun('other'), int('9'))] }, small))
+			.toBe('counterexample')
+		expect(status({ op: 'not', args: [small] }, small))
+			.toBe('counterexample')
+		expect(status(small, { op: 'all', args: [small, is('lte', noun('other'), int('4'))] }))
+			.toBe('counterexample')
+	})
+})
