@@ -539,12 +539,12 @@ describe('the examples of the design (acceptance 6; §17)', () => {
 				{ values: { cart: [line('mug', 1), line('pen', 2), line('mug', 3)], updateSku: 'mug', updateQuantity: '5' }, expect: { 'outcome': 'changed', 'after.cart': [line('mug', 5), line('pen', 2), line('mug', 3)] } },
 				{ values: { cart: [line('pen', 2)], updateSku: 'mug', updateQuantity: '1' }, expect: { 'outcome': 'added', 'after.cart': [line('pen', 2), line('mug', 1)] } },
 			]),
-			invariant('tmp:notEmpty', 'updateCart', 'added', cmp('gte', { op: 'count', list: 'cart' }, int(0))),
+			invariant('tmp:notEmpty', 'updateCart', 'added', cmp('gte', { op: 'count', list: 'cart' }, int(1))),
 			invariant('tmp:noOther', 'updateCart', 'added', { op: 'forall', list: 'cart', as: 'line', holds: { op: 'not', args: [same] } }),
 		]))
 		expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'outcome': 'consistent', 'after.cart': 'consistent' }, { 'outcome': 'consistent', 'after.cart': 'consistent' }])
 		expect((await invariantVerdict(engine, ids['tmp:notEmpty']!)).verdict).toMatchObject({ status: 'proved' })
-		// 放錯的主張：新增之後購物車一定有那個商品。
+		// 放錯的主張：新增之後購物車沒有那個商品。
 		expect((await invariantVerdict(engine, ids['tmp:noOther']!)).verdict.status).toBe('counterexample')
 	})
 
@@ -625,8 +625,7 @@ describe('the examples of the design (acceptance 6; §17)', () => {
 		])
 		expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'outcome': 'consistent', 'after.versions': 'consistent' }])
 		expect((await invariantVerdict(engine, ids['tmp:purgedStays']!)).verdict.status).toBe('proved')
-		// 取前幾筆的上限讀名詞，證不出來時是抽樣，不能是反例或證錯。
-		expect(['proved', 'sampled']).toContain((await invariantVerdict(engine, ids['tmp:inv']!)).verdict.status)
+		expect((await invariantVerdict(engine, ids['tmp:inv']!)).verdict.status).toBe('proved')
 		expect((await invariantVerdict(engine, ids['tmp:below']!)).verdict.status).toBe('counterexample')
 	})
 
