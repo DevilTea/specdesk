@@ -18,10 +18,11 @@ function patternView(pattern: unknown, maxLength: unknown, field?: string): read
 	return described.valid ? [{ ...(field === undefined ? {} : { field }), pattern, part: described.part, matching: described.matching, failing: described.failing }] : []
 }
 
-/** 一個型別（名詞的、公式直接寫的）的 text 的樣式；list、`record` 依欄位的順序。 */
+/** 一個型別（名詞的、公式直接寫的）的 text 的樣式，包括集合裡的文字；list、`record` 依欄位的順序。 */
 export function typePatterns(type: unknown): readonly PatternView[] {
 	if (!isRecord(type)) return []
 	if (type.type === 'text') return patternView(type.pattern, type.maxLength)
+	if (type.type === 'set') return typePatterns(type.of)
 	if ((type.type !== 'list' && type.type !== 'record') || !Array.isArray(type.fields)) return []
 	return type.fields.flatMap((field) => {
 		if (!isRecord(field)) return []

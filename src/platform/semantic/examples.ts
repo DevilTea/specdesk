@@ -238,13 +238,13 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 					if (!expectColumns.has(column)) add(entryAt, `${column} is not an expected column of this examples table (11 §2).`)
 					else if (afterColumns.has(column)) {
 						// after 欄的值照名詞的型別寫（D464）：純量、集合、`record` 或 list；範例資料是輸入，不是預期值。
-						if (isRecord(entry) && Object.hasOwn(entry, 'fixture')) add(entryAt, 'An after value is the noun\'s value after the operation: write true or false, a string, a set as a list of enum value IDs, a record or a list of items; example data ({ fixture }) is for input values (11 §2, D464).')
+						if (isRecord(entry) && Object.hasOwn(entry, 'fixture')) add(entryAt, 'An after value is the noun\'s value after the operation: write true or false, a string, a set as a list of its values (enum value IDs, text, integers or identities), a record or a list of items; example data ({ fixture }) is for input values (11 §2, D464).')
 						else inputValueShape(entry, entryAt, 'noun', add)
 					}
 					else if (isRecord(entry)) fieldsShape(entry, entryAt, 'A record', add)
 					// 清單公式的值（11 §2「清單公式」）：每一筆是以欄位 ID 為 key 的物件。
 					else if (Array.isArray(entry) && entry.some(isRecord)) inputValueShape(entry, entryAt, 'noun', add)
-					else if (entry !== null && !atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record keyed by field ID, a list of items keyed by field ID, or null when an optional formula has no value (11 §2).`)
+					else if (entry !== null && !atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of its values (enum value IDs, text, integers or identities), a record keyed by field ID, a list of items keyed by field ID, or null when an optional formula has no value (11 §2).`)
 				}
 			}
 		}
@@ -352,9 +352,9 @@ function atomShape(value: unknown): boolean {
 	return typeof value === 'boolean' || typeof value === 'string'
 }
 
-/** 集合的值的寫法（D466）：enum 值 ID 的陣列（可以是空的）。 */
+/** 集合的值的寫法：字串的陣列（可以是空的）。每一項是 enum 值的 ID（D466）、文字、整數或識別值（補格式組 2d），合不合欄的型別和純量的字串一樣由 validate 檢查。 */
 function setShape(value: unknown): boolean {
-	return Array.isArray(value) && value.every(item => isUuidV7(item))
+	return Array.isArray(value) && value.every(item => typeof item === 'string')
 }
 
 /** list 的一筆或 `record`（D498 (3)）的寫法：以欄位 ID 為 key；值是單一的值、集合、裡面的一筆 `record`，或裡面的清單（D508）。 */
@@ -372,7 +372,7 @@ function fieldsShape(item: Readonly<Record<string, unknown>>, itemAt: string, ow
 				else add(jsonPointer(listAt, index), 'A list item is an object keyed by field ID (D358).')
 			}
 		}
-		else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record keyed by field ID, or a list of items keyed by field ID.`)
+		else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of its values (enum value IDs, text, integers or identities), a record keyed by field ID, or a list of items keyed by field ID.`)
 	}
 }
 
@@ -392,11 +392,8 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 	}
 	if (Array.isArray(value)) {
 		if (value.length > EXAMPLES_MAX_LIST_ITEMS) add(at, `A list value has at most ${EXAMPLES_MAX_LIST_ITEMS} items.`, EXAMPLES_TOO_LARGE)
-		// 集合（D466）：enum 值 ID 的陣列；list：record 的陣列。
-		if (value.length > 0 && value.every(item => typeof item === 'string')) {
-			for (const [index, item] of value.entries()) if (!isUuidV7(item)) add(jsonPointer(at, index), `${JSON.stringify(item)} is not an enum value ID: a set value is a list of enum value IDs (D358, D466); write_semantic_nodes also takes the enum values.`)
-			return
-		}
+		// 集合：字串的陣列；list：record 的陣列。
+		if (setShape(value)) return
 		for (const [index, item] of value.entries()) {
 			const itemAt = jsonPointer(at, index)
 			if (!isRecord(item)) {
@@ -407,7 +404,7 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 		}
 		return
 	}
-	add(at, `${JSON.stringify(value)} is not a value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a record or a list of items keyed by field ID, { fixture: <example data ID> }, or null when an optional noun is not given (11 §2).`)
+	add(at, `${JSON.stringify(value)} is not a value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of its values (enum value IDs, text, integers or identities), a record or a list of items keyed by field ID, { fixture: <example data ID> }, or null when an optional noun is not given (11 §2).`)
 }
 
 /**
@@ -568,10 +565,11 @@ export type ExampleNumericLookup = (column: string, field?: string) => boolean |
  * `batch.ts`）；確定不是數值的欄（例如 text，D467）照寫的存，不知道型別時照舊正規化十進位字串。
  */
 export function normalizeExamples(examples: StoredExamples, numeric: ExampleNumericLookup = () => undefined): JsonObject {
-	const atom = (value: unknown, isNumeric: boolean | undefined): unknown => isNumeric !== false && isDecimalString(value) ? canonicalExpressionDecimal(value) : value
+	// 陣列是集合：裝整數的才換，不知道型別的照寫的存。
+	const atom = (value: unknown, isNumeric: boolean | undefined): unknown => Array.isArray(value) ? isNumeric ? value.map(item => atom(item, true)) : value : isNumeric !== false && isDecimalString(value) ? canonicalExpressionDecimal(value) : value
 	const inside = (column: string, item: Readonly<Record<string, unknown>>): unknown => Object.fromEntries(Object.entries(item).map(([field, entry]) => [field, isRecord(entry) ? inside(column, entry) : atom(entry, numeric(column, field))]))
 	const input = (column: string, value: unknown): unknown => Array.isArray(value)
-		? value.map(item => isRecord(item) ? inside(column, item) : item)
+		? value.some(isRecord) ? value.map(item => isRecord(item) ? inside(column, item) : item) : atom(value, numeric(column))
 		: isRecord(value) ? inside(column, value) : atom(value, numeric(column))
 	return {
 		...examples,

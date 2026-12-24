@@ -1,12 +1,12 @@
 import { canonicalExpressionDecimal } from 'bedrock/expression'
 
 import { isRecord } from '../../domain/validation'
-import { identityField, type StoredField, type StoredFieldType, type StoredListType, type StoredNounType } from './noun-type'
+import { identityField, type StoredSetType, type StoredField, type StoredFieldType, type StoredListType, type StoredNounType } from './noun-type'
 
 /**
  * list 的參照完整性（D467 (2)、D487 (1)）：範例資料和例子列的值照由名詞產生的 JSON Schema 寫（欄位用 `key`，enum 用傳輸值）時，
  * - 有識別欄位的 list（包括一筆裡面的清單，D508）裡識別值不重複；
- * - ref 欄位的值是對方 list 裡某一筆的識別值，只檢查對方也在 `lists` 裡的 ref（例子列沒有給對方的值、或範例資料指向別的 list 時不檢查，D487 (1)）。
+ * - ref 欄位的值、裝識別值的集合（補格式組 2d）的每一個值是對方 list 裡某一筆的識別值，只檢查對方也在 `lists` 裡的 ref（例子列沒有給對方的值、或範例資料指向別的 list 時不檢查，D487 (1)）。
  *
  * 值的型別由呼叫端先檢查（`bedrock/expression` 的輸入檢查）；這裡只比較值：integer 依數學上的值（`1` 和 `1.0` 相同），text、enum 照字串。問題照
  * `lists` 的順序、筆的順序、欄位的順序列。
@@ -52,12 +52,20 @@ export function listIntegrityProblems(lists: readonly IntegrityList[]): readonly
 		}
 	}
 	for (const list of lists) {
-		for (const { field, follow } of fieldPaths(list.type, 'ref')) {
-			const target = lists.find(candidate => candidate.id === (field.type as Readonly<{ list: string }>).list)
+		for (const { type, follow } of refPaths(list.type)) {
+			const target = lists.find(candidate => candidate.id === (type.type === 'set' ? type.of : type).list)
 			const known = target ? identities.get(target.id) : undefined
 			const identity = target?.type.type === 'list' ? identityField(target.type) : undefined
 			if (!target || !known || !identity || (list.checkedAlone && target === list)) continue
 			for (const { value: raw, steps } of placesOf(list.type, list.value, follow)) {
+				if (type.type === 'set') {
+					if (!Array.isArray(raw)) continue
+					for (const [index, item] of raw.entries()) {
+						const value = comparable(item, identity)
+						if (value !== undefined && !known.has(value)) problems.push({ kind: 'missing', path: list.at([...steps, index]), message: `The set ${placeName(list.key, steps)} holds ${shown(item)}, but no item of ${target.key} has that identity; a set of refs holds identities of items of its list (11 §2, D466, D467, D487).` })
+					}
+					continue
+				}
 				const value = comparable(raw, identity)
 				if (value === undefined || known.has(value)) continue
 				// ref 一定在某份清單的一筆裡：最後一個筆數之前是那份清單，之後是欄位的名稱。
@@ -74,8 +82,23 @@ function placeName(key: string, steps: readonly IntegrityStep[]): string {
 	return steps.reduce<string>((name, step) => typeof step === 'number' ? `${name}[${step}]` : `${name}.${step.key}`, key)
 }
 
-/** 型別裡（`record` 和裡面的清單，D498 (3)、D508）每個這種型別的欄位，和走到它經過的欄位（包括它自己）。 */
-function fieldPaths(type: StoredFieldType, kind: 'ref' | 'list'): readonly Readonly<{ field: StoredField; follow: readonly StoredField[] }>[] {
+/** 裝識別值的集合。 */
+type RefSet = Readonly<{ type: 'set'; of: Readonly<{ type: 'ref'; list: string }> }>
+const isRefSet = (type: StoredFieldType): type is Extract<StoredSetType, { type: 'set' }> & RefSet => type.type === 'set' && typeof type.of !== 'string' && type.of.type === 'ref'
+
+/** 型別裡每個 ref 欄位和裝識別值的集合（名詞自己是這種集合時也算，這時沒有經過的欄位）。 */
+function refPaths(type: StoredFieldType): readonly Readonly<{ type: RefSet | Extract<StoredFieldType, { type: 'ref' }>; follow: readonly StoredField[] }>[] {
+	if (type.type === 'ref' || isRefSet(type)) return [{ type, follow: [] }]
+	return type.type === 'list' || type.type === 'record' ? type.fields.flatMap(field => refPaths(field.type).map(inner => ({ ...inner, follow: [field, ...inner.follow] }))) : []
+}
+
+/** 型別裡有沒有裝識別值的集合（補格式組 2d）。 */
+export function holdsRefSet(type: StoredFieldType): boolean {
+	return refPaths(type).some(found => found.type.type === 'set')
+}
+
+/** 型別裡（`record` 和裡面的清單，D498 (3)、D508）每個清單欄位，和走到它經過的欄位（包括它自己）。 */
+function fieldPaths(type: StoredFieldType, kind: 'list'): readonly Readonly<{ field: StoredField; follow: readonly StoredField[] }>[] {
 	if (type.type !== 'list' && type.type !== 'record') return []
 	return type.fields.flatMap(field => [
 		...(field.type.type === kind ? [{ field, follow: [field] }] : []),

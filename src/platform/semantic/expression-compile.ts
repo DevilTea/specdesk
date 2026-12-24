@@ -7,7 +7,7 @@ import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
+import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
 /**
@@ -952,10 +952,19 @@ export function inputsBack(world: ExpressionWorld, inputs: ExpressionInputs): Re
 	return out
 }
 
+/** 集合的值是 enum 的值時的那些值；文字、整數的集合是 undefined（{@link setElementType}）。 */
+function setEnumValues(world: ExpressionWorld, type: StoredSetType): readonly Readonly<{ id: string; value: string }>[] | undefined {
+	const element = setElementType(type, world.universe, world.lists)
+	return element?.type === 'enum' ? element.values : undefined
+}
+
 function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
 	const scalar = (raw: unknown, scalarType: StoredScalarType): unknown => {
-		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值。
-		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => world.setUniverse(scalarType.of)?.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item)
+		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值；文字、整數照原樣（補格式組 2d）。
+		if (scalarType.type === 'set' && Array.isArray(raw)) {
+			const values = setEnumValues(world, scalarType)
+			return values ? raw.map(item => values.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item) : raw
+		}
 		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
 		return scalarType.values.find(item => lifecycleCompiledName(item.id) === raw)?.value ?? raw
 	}
@@ -1010,8 +1019,11 @@ function inputValue(world: ExpressionWorld, type: StoredNounType, value: unknown
 	}
 	const scalar = (raw: unknown, scalarType: StoredScalarType): unknown => {
 		if (scalarType.type === 'enum') return transport(scalarType.values, raw)
-		// 集合（D466）：陣列裡的每個傳輸值換成那個 enum 的值。
-		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => transport(world.setUniverse(scalarType.of) ?? [], item))
+		// 集合（D466）：陣列裡的每個傳輸值換成那個 enum 的值；文字、整數照原樣（補格式組 2d）。
+		if (scalarType.type === 'set' && Array.isArray(raw)) {
+			const values = setEnumValues(world, scalarType)
+			return values ? raw.map(item => transport(values, item)) : raw
+		}
 		return raw
 	}
 	return mapTypedValue(value, type, world.lists, { field: (key, fields) => fields.find(candidate => candidate.key === key), name: field => lifecycleCompiledName(field.id), scalar })
@@ -1091,8 +1103,8 @@ function outputValue(world: ExpressionWorld, type: StoredNounType, value: Expres
 	}
 	if (value.type === 'absent') return { status: 'value', type: 'absent', value: null }
 	const unit = 'unit' in type && type.unit ? formatExpressionUnit(type.unit as ExpressionUnit) : undefined
-	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間照原樣（text 不會是 ID 衍生的名稱以外的東西被誤換：只有 enum 和集合換回傳輸值）。
-	if (value.type === 'set') return { status: 'value', type: 'set', value: value.values.map(item => enumBack(world, item) as string) }
+	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間、文字和整數的集合照原樣，剛好和 ID 衍生的名稱同樣寫法的文字不能換。
+	if (value.type === 'set') return { status: 'value', type: 'set', value: type.type === 'set' && !setEnumValues(world, type) ? value.values : value.values.map(item => enumBack(world, item) as string) }
 	const shown = value.type === 'enum' ? enumBack(world, value.value) : value.value
 	return { status: 'value', type: value.type, value: shown, ...('currency' in value && value.currency ? { currency: value.currency } : {}), ...(unit ? { unit } : {}) }
 }
@@ -1166,6 +1178,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	const literal = (value: Record<string, unknown>): string => {
 		if (value.type === 'enum') return typeof value.value === 'string' ? (world.enumValue(value.value)?.value ?? value.value) : '?'
 		if (value.type === 'boolean') return String(value.value)
+		if (value.type === 'set') return `{${(Array.isArray(value.values) ? value.values : []).map(item => typeof item !== 'string' ? '?' : value.of === undefined ? world.enumValue(item)?.value ?? item : value.of === 'text' ? JSON.stringify(item) : item).join(', ')}}`
 		const unit = isRecord(value.unit) ? formatExpressionUnit(value.unit as ExpressionUnit) : undefined
 		const suffix = value.type === 'money' ? ` ${String(value.currency)}${unit ? (unit.startsWith('1/') ? unit.slice(1) : `·${unit}`) : ''}` : unit ? ` ${unit}` : ''
 		return `${String(value.value)}${suffix}`
@@ -1262,7 +1275,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 
 /**
  * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`、`record(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
- * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）；可以不給的前面加 `optional`（D498 (1)）。
+ * `text`、`text(40)`、`text(40) matching /[a-z]+/`（D497）、`set`（D465–D467）、`set of text(20) (at most 10)`、`set of ref`（補格式組 2d）；可以不給的前面加 `optional`（D498 (1)）。
  */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
@@ -1272,7 +1285,8 @@ export function typeSummary(type: StoredNounType | StoredScalarType | undefined)
 	if (type.type === 'enum') return `enum(${type.values.length})`
 	if (type.type === 'boolean') return 'boolean'
 	if (type.type === 'duration') return `duration(${type.scale ?? 0})`
-	if (type.type === 'instant' || type.type === 'set') return type.type
+	if (type.type === 'instant') return 'instant'
+	if (type.type === 'set') return `set${typeof type.of === 'string' ? '' : ` of ${type.of.type === 'ref' ? 'ref' : typeSummary(type.of)}`}${type.maxItems === undefined ? '' : ` (at most ${type.maxItems})`}`
 	if (type.type === 'text') return `text${type.maxLength === undefined ? '' : `(${type.maxLength})`}${type.pattern === undefined ? '' : ` matching /${type.pattern}/`}`
 	const unit = type.unit ? ` ${formatExpressionUnit(type.unit)}` : ''
 	if (type.type === 'integer') return `integer${unit}`
