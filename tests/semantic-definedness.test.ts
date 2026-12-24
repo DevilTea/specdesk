@@ -181,6 +181,13 @@ describe('the condition for having an answer (1)', () => {
 			// 外面那一筆沒有取代號。
 			unnamed: every(op('gte', first('lines', of('l', 'w'), [{ by: of('l', 'q') }]), field('id'))),
 			ordered: every(op('gte', first('steps', of('l', 'w')), field('id'))),
+			// 取了代號，但裡面的清單沒有寫是哪一筆的。
+			bareList: { op: 'forall', list: 'orders', as: 'o', holds: op('gte', first('lines', of('l', 'w'), [{ by: of('l', 'q') }]), of('o', 'id')) },
+			// 兩層都沒有取代號，裡面那一層才用到。
+			twice: every({ op: 'exists', list: 'orders', holds: op('gte', { op: 'collect', list: 'orders', as: 'p', first: true, orderBy: [{ by: of('p', 'id') }], of: { op: 'count', list: { field: 'lines', of: 'p' } } }, int(0)) }),
+			// 第一張訂單的第一筆明細：`of` 裡又取第一筆。
+			nested: op('gte', { op: 'collect', list: 'orders', as: 'o', first: true, orderBy: [{ by: of('o', 'id') }], of: { op: 'collect', list: { field: 'lines', of: 'o' }, as: 'l', first: true, orderBy: [{ by: of('l', 'q') }], of: of('l', 'w') } }, int(0)),
+			branch: op('gte', { op: 'collect', list: 'orders', as: 'o', first: true, orderBy: [{ by: of('o', 'id') }], of: when(op('gt', of('o', 'id'), int(0)), { op: 'collect', list: 'orders', as: 'p', first: true, orderBy: [{ by: of('p', 'id'), direction: 'desc' }], of: { op: 'count', list: { field: 'steps', of: 'p' } } }, int(0)) }, int(0)),
 			outer: { op: 'forall', list: 'orders', as: 'o', holds: given({ op: 'collect', list: { field: 'lines', of: 'o' }, as: 'l', first: true, where: op('gte', of('l', 'q'), of('o', 'id')), orderBy: [{ by: of('l', 'w'), direction: 'desc' }], of: of('l', 'q') }) },
 		}
 		const { aliases: ids } = await write(engine, [...nouns, FEATURE, rule('tmp:r', { expression: { predicates: Object.fromEntries(Object.entries(predicates).map(([key, predicate]) => [key, { predicate }])) } })])

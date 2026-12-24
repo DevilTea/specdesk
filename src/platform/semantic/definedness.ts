@@ -6,7 +6,7 @@ import { walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { MAPPED_ITEM } from './list-map'
-import { enterItem, isFieldForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
+import { enterItem, isFieldForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredScalarType, type StoredValueType, type ValuePathStart } from './noun-type'
 import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
@@ -172,7 +172,7 @@ function each(world: ExpressionWorld, operator: Readonly<Record<string, unknown>
 }
 
 function nodeOf(world: ExpressionWorld, written: unknown, scope: Scope): Definedness {
-	const value = named(written)
+	const value = named(written, scope.items)
 	if (!isRecord(value) || value.literal !== undefined || value.output !== undefined) return ALWAYS
 	if (value.absent === true) return { ok: TRUE, given: notOf(TRUE) }
 	if (isRecord(value.record)) return { ok: allOf(Object.values(value.record).map(item => nodeOf(world, item, scope).ok)), given: TRUE }
@@ -237,12 +237,16 @@ function nodeOf(world: ExpressionWorld, written: unknown, scope: Scope): Defined
  * 「排在最前面」寫成沒有別的符合的筆排在它前面，所以要拿同一份清單的兩筆來比，每一筆都用自己的代號。並列的幾筆排序的值都相同，不必再問一次是不是在最前面。
  */
 function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>, outer: Scope): Definedness {
-	const { list, where, of } = value
-	const source = listSourceOf(list, outer.items)
+	const { where, of } = value
+	const source = listSourceOf(value.list, outer.items)
 	if (source === undefined) return ALWAYS
+	// 下面會多包幾層，一筆裡面的清單要說是哪一筆的。
+	const list = isItemListForm(value.list) && value.list.of === undefined && outer.items?.as !== undefined ? { ...value.list, of: outer.items.as } : value.list
 	const keys = (Array.isArray(value.orderBy) ? value.orderBy as readonly unknown[] : []).filter(isRecord)
 	const [item, other] = freshNames(value, outer.items)
 	const scopeOf = (name: string): Scope => ({ items: reached(source, name, outer.items), outside: outer.outside })
+	/** 兩筆都讀得到的地方：裡面又有取第一筆時，取的代號要和兩個都不同。 */
+	const both: Scope = { items: reached(source, other, reached(source, item, outer.items)), outside: outer.outside }
 	const at = (part: unknown, name: string) => renamed(part, value.as, name)
 	const every = (name: string, holds: unknown) => holds === TRUE ? TRUE : { op: 'forall', list, as: name, holds }
 	const some = (name: string, holds: unknown) => ({ op: 'exists', list, as: name, holds })
@@ -258,8 +262,8 @@ function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>
 	const result = (name: string) => of === undefined ? undefined : at(of, name)
 	const own = of === undefined ? ALWAYS : nodeOf(world, result(item), scopeOf(item))
 	const same = of === undefined
-		? allOf((valuePath(itemStart(source, id => world.noun(id)?.type), [''], id => world.noun(id)?.type)[0]?.fields ?? []).map(field => sameResult(world, { field: field.id, of: item }, { field: field.id, of: other }, scopeOf(item), scopeOf(other))))
-		: sameResult(world, result(item), result(other), scopeOf(item), scopeOf(other))
+		? allOf((valuePath(itemStart(source, id => world.noun(id)?.type), [''], id => world.noun(id)?.type)[0]?.fields ?? []).map(field => sameResult(world, { field: field.id, of: item }, { field: field.id, of: other }, both)))
+		: sameResult(world, result(item), result(other), both)
 	const ok = allOf([
 		typeof list === 'string' ? TRUE : operand(world, list, outer),
 		every(item, where === undefined ? TRUE : predicateOk(world, matches(item), scopeOf(item))),
@@ -271,13 +275,13 @@ function firstOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>
 }
 
 /** 兩個求得出的結果相同：都沒有值，或都有值而且相等（集合互為子集合，直接組的 `record` 逐欄看）。 */
-function sameResult(world: ExpressionWorld, left: unknown, right: unknown, from: Scope, to: Scope): unknown {
-	const [a, b] = [nodeOf(world, left, from).given, nodeOf(world, right, to).given]
+function sameResult(world: ExpressionWorld, left: unknown, right: unknown, scope: Scope): unknown {
+	const [a, b] = [nodeOf(world, left, scope).given, nodeOf(world, right, scope).given]
 	const sides = [left, right].map(side => recordChoices(side).map(choice => choice.value).filter(value => isRecord(value) && value.absent !== true) as readonly Readonly<Record<string, unknown>>[])
 	const written = sides.flat().every(value => isRecord(value.record)) ? [...new Set(sides.flat().flatMap(value => Object.keys(value.record as object)))] : []
 	const equal = written.length > 0
-		? allOf(written.map(field => sameResult(world, chosenField(left, field), chosenField(right, field), from, to)))
-		: isSet(world, left, from.items)
+		? allOf(written.map(field => sameResult(world, chosenField(left, field), chosenField(right, field), scope)))
+		: isSet(world, left, scope.items)
 			? allOf([{ op: 'subset', args: [left, right] }, { op: 'subset', args: [right, left] }])
 			: { op: 'eq', args: [left, right] }
 	return a === TRUE && b === TRUE ? equal : anyOf([allOf([a, b, equal]), allOf([notOf(a), notOf(b)])])
@@ -317,11 +321,11 @@ function isSet(world: ExpressionWorld, value: unknown, items: ReachedItem | unde
 }
 
 /** 裡面有取第一筆、又沒有取代號的逐筆運算：補上代號。取第一筆的條件會多包幾層，沒有代號就分不出讀的是哪一筆。 */
-function named(value: unknown): unknown {
+function named(value: unknown, items: ReachedItem | undefined): unknown {
 	if (!isRecord(value) || !readsList(value) || value.as !== undefined || value.op === 'collect') return value
 	const { list, ...parts } = value
 	if (!mayTie(parts)) return value
-	const [name] = freshNames(value, undefined)
+	const [name] = freshNames(value, items)
 	return { ...renamed(parts, undefined, name) as object, list, as: name }
 }
 
@@ -368,7 +372,7 @@ function pathOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>
 }
 
 function predicateOk(world: ExpressionWorld, written: unknown, scope: Scope): unknown {
-	const value = named(written)
+	const value = named(written, scope.items)
 	if (!isRecord(value) || value.state !== undefined) return TRUE
 	if (typeof value.predicate === 'string') return referenced(world, { kind: 'predicate', target: value.predicate }, scope)
 	const args = Array.isArray(value.args) ? value.args as readonly unknown[] : []

@@ -169,7 +169,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 				kind: 'unfinished',
 				code: 'property.value_absent',
 				path: subject.element.path,
-				message: `This property ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				message: `This property ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 				...missingOf(read),
 				sampling: { claim: 'property', property: subject.id, inputs: read.inputs, minimal: read.minimal, found: read.found },
 			})
@@ -232,7 +232,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			kind: 'unfinished',
 			code: 'formula.value_absent',
 			path: subject.element.path,
-			message: `Evaluating this ${what} ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+			message: `Evaluating this ${what} ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 			...missingOf(read),
 			sampling: { claim: 'defined', definition: read.owner ?? id, inputs: read.inputs, minimal: read.minimal, found: read.found, suggestion: suggestion(read.inputs, 'A value these inputs leave out is used.') },
 		})
@@ -356,7 +356,9 @@ const QUESTIONS = Object.freeze({
 export const TIED_READ = 'has more than one item that comes first, with different results'
 export const TIED_FIX = 'Say which one: add to orderBy until only one item can come first (an identity field as the last entry always does)'
 export const ABSENT_READ = 'uses a value that is not given'
-export const ABSENT_FIX = 'Ask with isPresent before using an optional value, give a default with coalesce, or filter such items out with where'
+const ABSENT_FIX = 'Ask with isPresent before using an optional value, give a default with coalesce, or filter such items out with where'
+/** 取第一筆而沒有一筆符合時再篩也沒有用，另外說怎麼改。 */
+export const absentFix = (value: MissingValue): string => value.unmatched === undefined ? ABSENT_FIX : 'Say what the result is when no item matches: ask with isPresent first, or give a default with coalesce'
 
 /** 求不出值的那個定義自己也報（`formula.value_absent`、`formula.order_tied`）：引用它的不重複報。 */
 export function reportsFailure(world: ExpressionWorld, kind: FailureKind, owner: string): boolean {
@@ -643,7 +645,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 				kind: 'unfinished',
 				code: 'anchor.value_absent',
 				path: at,
-				message: `The assume of this anchor ${absentText(read)} for the legal inputs ${show(read.inputs)}, so it has no answer there. ${ABSENT_FIX} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				message: `The assume of this anchor ${absentText(read)} for the legal inputs ${show(read.inputs)}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 				...missingOf(read),
 				sampling: { claim: 'invariant', definition: predicate, inputs: read.inputs, minimal: read.minimal, found: read.found },
 			}]
@@ -709,10 +711,10 @@ const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
 /** 讀 list 的主張證不出、原因是超過上限時加的說明（D421 (2)、D467 (3)）：沒讀 list 的主張不加。 */
 const LIST_BUDGET_NOTE = '; with lists, only a few items per list are within them'
 const NOT_FINISHED = { 'invalid': 'the definition does not compile', 'no-samples': 'no sample could be checked', 'limit': 'the samples went over the evaluation limits', 'budget': 'matching its patterns used up the step budget before every sample was checked' } as const
-/** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0、讀到沒有的值（D498 (1)）和超出宣告的範圍，標示寫明（D395）。 */
+/** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0、讀到沒有的值、取第一筆時並列（D498 (1)、(2)）和超出宣告的範圍，標示寫明（D395）。 */
 const CLAIM_TEXT = {
 	range: { proved: 'the result is within the declared range for every valid input.', sampled: 'the result was within the declared range' },
-	defined: { proved: 'for every valid input, evaluation does not divide by zero, does not use a value that is not given, and no value leaves its declared range. The proof covers only these failures; the digit limits of evaluation are not part of it (D395).', sampled: 'evaluation did not fail' },
+	defined: { proved: 'for every valid input, evaluation does not divide by zero, does not use a value that is not given, does not take the first of several items that come first together with different results, and no value leaves its declared range. The proof covers only these failures; the digit limits of evaluation are not part of it (D395).', sampled: 'evaluation did not fail' },
 	property: { proved: 'the property holds for every valid input that satisfies its assume.', sampled: 'the property held' },
 } as const
 

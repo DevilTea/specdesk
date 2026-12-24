@@ -181,6 +181,41 @@ describe('items that come first together (3)', () => {
 	}, 60_000)
 })
 
+describe('items that come first together, in the other places (3)', () => {
+	const tiedName = op('coalesce', first(WRITTEN), { literal: { type: 'text', value: '' } })
+	const isAnn = op('eq', tiedName, { literal: { type: 'text', value: 'Ann' } })
+
+	it('says so in the map of an effect, the assume and the followUp of a property, and through a computed noun', async () => {
+		const map = { op: 'map', as: 'x', set: { available: { op: 'if', condition: op('eq', of('x', 'name'), tiedName), then: { literal: { type: 'boolean', value: false } }, else: of('x', 'available') } } }
+		const operation: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:take', data: { key: 'takeHost', title: '占用', outcomes: [{ key: 'taken', code: 'TAKEN', title: '已占用', kind: 'success', changes: ['hosts'] }] } as unknown as JsonObject }
+		expect(await codes(await workspace(operation, rule('tmp:r', { anchors: [{ operationId: 'takeHost', kind: 'effect', outcome: 'taken' }], expression: { effects: [{ outcome: 'taken', set: { hosts: map } }] } })))).toEqual(['effect.order_tied'])
+		const always = op('eq', { noun: 'assignedHost' }, { noun: 'assignedHost' })
+		for (const property of [{ assume: isAnn, holds: always }, { followUp: { assignedHost: tiedName }, holds: always }]) expect(await codes(await workspace(rule('tmp:r', { expression: { properties: { p: property } } })))).toContain('property.order_tied')
+		const computed: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:next', data: { key: 'nextHost', title: '下一位', definition: '選到的人。', type: { noun: 'assignedHost', optional: true }, definedBy: { formula: 'chosen' } } as unknown as JsonObject }
+		const through = await workspace(formula(first(WRITTEN), { noun: 'nextHost' }), { ...computed, data: { ...computed.data, type: optionalText } } as SemanticOperation, rule('tmp:reads', { expression: { predicates: { hasNext: { predicate: op('isPresent', { noun: 'nextHost' }) } } } }))
+		expect(await codes(through)).toEqual(['formula.order_tied'])
+		expect(await codes(through, 'tmp:reads')).toEqual([])
+	}, 60_000)
+
+	it('finds effects that conflict where a condition takes the first item of the first item', async () => {
+		const orders = noun('orders', { type: 'list', maxItems: 2, fields: [{ key: 'at', type: { type: 'integer', min: '0', max: '3' } }, { key: 'kind', type: { type: 'enum', values: ['X', 'Y'] } }, { key: 'note', type: { type: 'integer', min: '0', max: '3', onlyIf: { kind: ['X'] } } }, { key: 'lines', type: { type: 'list', maxItems: 2, fields: [{ key: 'pos', type: { type: 'integer', min: '0', max: '3' } }] } }] })
+		const firstLine = (order: string) => ({ op: 'collect', list: { field: 'lines', of: order }, as: 'l', first: true, orderBy: [{ by: of('l', 'pos') }], of: of('l', 'pos') })
+		const zero = { literal: { type: 'integer', value: '0' } }
+		const operation = (changes: readonly string[]): SemanticOperation => ({ op: 'create', kind: 'operation', alias: 'tmp:o', data: { key: 'shipOrder', title: '出貨', outcomes: [{ key: 'refused', code: 'REFUSED', title: '不能出貨', kind: 'failure' }, { key: 'shipped', code: 'SHIPPED', title: '已出貨', kind: 'success', changes }] } as unknown as JsonObject })
+		const effect = (alias: string, set: unknown, outcome = 'refused') => rule(alias, { anchors: [{ operationId: 'shipOrder', kind: 'effect', outcome }], expression: { effects: [{ outcome, set }] } })
+		const refused = rule('tmp:when', { anchors: [{ operationId: 'shipOrder', kind: 'condition', outcome: 'refused', predicate: 'startsAtZero' }], expression: { predicates: { startsAtZero: { predicate: op('eq', { op: 'collect', list: 'orders', as: 'o', first: true, orderBy: [{ by: of('o', 'at') }], of: firstLine('o') }, zero) } } } })
+		const name = (value: string) => ({ assignedHost: { literal: { type: 'text', value } } })
+		const conflicting = await workspace(orders, operation(['assignedHost']), refused, effect('tmp:a', name('Ann'), 'shipped'), effect('tmp:b', name('Bo'), 'shipped'))
+		const reported = await found(conflicting, 'tmp:o')
+		expect(reported.map(item => item.code)).toContain('effect.conflict')
+		expect(reported.map(item => item.code)).not.toContain('effect.conflict_check_incomplete')
+		// `kind` 由別的 `effect` 用那一筆裡面的清單決定，`note` 看它。
+		const kind = { op: 'if', condition: op('eq', op('coalesce', firstLine('x'), zero), zero), then: { literal: { type: 'enum', value: 'X' } }, else: { literal: { type: 'enum', value: 'Y' } } }
+		const mapped = await workspace(orders, operation(['orders']), effect('tmp:a', { orders: { op: 'map', as: 'x', set: { kind } } }, 'shipped'), effect('tmp:b', { orders: { op: 'map', set: { note: { literal: { type: 'integer', value: '1' } } } } }, 'shipped'))
+		expect((await validate(mapped.engine)).map(item => item.code).filter(code => code.includes('incomplete'))).toEqual([])
+	}, 60_000)
+})
+
 describe('no item at all (4; D498 (1))', () => {
 	it('names the list when the result needs a value', async () => {
 		const settled = [...WRITTEN, BY_NAME]
@@ -192,6 +227,7 @@ describe('no item at all (4; D498 (1))', () => {
 		expect(needed[0]).toMatchObject({ kind: 'unfinished', unmatched: 'hosts' })
 		expect(needed[0]).not.toHaveProperty('missing')
 		expect(needed[0]!.message).toContain('needs the first item of hosts when no item matches')
+		expect(needed[0]!.message).not.toContain('filter such items out')
 		expect(await codes(await workspace(formula(op('coalesce', first(settled), { literal: { type: 'text', value: '' } }), text)))).toEqual([])
 	}, 60_000)
 

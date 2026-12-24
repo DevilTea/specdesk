@@ -15,7 +15,7 @@ import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_FIX, ABSENT_READ, absentAt, absentText, missingOf, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { holdsInnerList, mayLack, onlyIfOf, requiredType, type StoredField, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
@@ -211,10 +211,10 @@ function columnsDefined(world: ExpressionWorld, columns: Iterable<ColumnSource>)
 	return allOf([...columns].flatMap(({ source }) => source.kind === 'noun' || source.kind === 'formula' || source.kind === 'predicate' ? [definedSource(world, { [source.kind]: source.target })] : []))
 }
 
-/** 加上求不出值的輸入（`defined` 不成立）：讀到沒有的值、除以 0，或公式的值超出宣告的範圍（D495 (1)、D498 (1)）。 */
+/** 加上求不出值的輸入（`defined` 不成立）：讀到沒有的值、除以 0、取第一筆時並列，或公式的值超出宣告的範圍（D495 (1)、D498 (1)、(2)）。 */
 function withoutValue(defined: unknown, what: string, read: Undecided | undefined): Undecided | undefined {
 	if (defined === TRUE) return read
-	return { predicate: anyOf([notOf(defined), ...(read === undefined ? [] : [read.predicate])]), why: [`${what} has no answer for some inputs (it uses a value that is not given, divides by zero, or leaves its declared range)`, ...(read === undefined ? [] : [read.why])].join('; ') }
+	return { predicate: anyOf([notOf(defined), ...(read === undefined ? [] : [read.predicate])]), why: [`${what} has no answer for some inputs (it uses a value that is not given, divides by zero, takes the first of several items that come first together, or leaves its declared range)`, ...(read === undefined ? [] : [read.why])].join('; ') }
 }
 
 const noSingleAnswer = (gaps: StoredRegion, contradictions: StoredRegion) => `has no single answer for some inputs (${[...(gaps.length > 0 ? ['no rule answers them'] : []), ...(contradictions.length > 0 ? ['its rules contradict each other'] : [])].join('; ')})`
@@ -1437,7 +1437,7 @@ export async function effectValueFindings(world: ExpressionWorld, ruleId: string
 			...base,
 			kind: 'unfinished',
 			code: 'effect.value_absent',
-			message: `For inputs that select the outcome ${outcomeKey}, this effect ${absentText(place)}, or gives none to a noun or field that always has one: ${show(verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${ABSENT_FIX} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
+			message: `For inputs that select the outcome ${outcomeKey}, this effect ${absentText(place)}, or gives none to a noun or field that always has one: ${show(verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${absentFix(place)} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
 			...missingOf(place),
 			sampling: { claim: 'effect', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
 		})

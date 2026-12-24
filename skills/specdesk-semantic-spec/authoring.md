@@ -198,7 +198,7 @@ Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error
 **Lists inside a record** (D508). `{ "key": "lines", "type": { "noun": "orderLines" } }` or a list type written in place, `"optional": true` or not:
 
 - Name one list noun in every field that holds the same kind of list. Two lists that each write the same fields have different types, so one cannot go where the other is expected.
-- Read it item by item with `"list": { "noun": "order", "follow": ["lines"] }` in `count`, `sum`, `unionOver`, `intersectOver`, `forall` and `exists`. When the list is optional, ask `isPresent` first; no value and an empty list are different.
+- Read it item by item with `"list": { "noun": "order", "follow": ["lines"] }` in `count`, `sum`, `unionOver`, `intersectOver`, `forall`, `exists` and `collect`. When the list is optional, ask `isPresent` first; no value and an empty list are different.
 - The noun must be an input: a list inside a noun computed by its `definedBy` cannot be read item by item. Read it from the noun that the formula takes it from.
 - An effect or a `followUp` keeps such a list: write `{ "noun": "order", "follow": ["lines"] }` for the same field (inside a `map`, `{ "field": "box", "follow": ["lines"] }`, or leave the field out), or `{ "absent": true }` for an optional one. To model an operation that changes the items, keep the list as a noun of its own.
 - `eq` and `neq` compare whole lists, and records that hold them, when both take the list type from the same noun (see "Order and equality" in section 3).

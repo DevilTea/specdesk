@@ -2994,7 +2994,7 @@
       "checks": "How far each claim was verified",
       "claim": {
         "range": "The result stays within the declared range",
-        "defined": "Evaluation never divides by zero or leaves a declared range",
+        "defined": "Evaluation never divides by zero, uses a value that is not given, takes the first of items that come first together or leaves a declared range",
         "property": "The property holds"
       },
       "unreached": {
