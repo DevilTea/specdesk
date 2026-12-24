@@ -28,6 +28,22 @@ function rows(size: number, rest: Omit<ExpressionDefinition, 'nouns'>): Expressi
 }
 
 describe('how far a proof gets', () => {
+	it('answers for a predicate nested as deep as a definition allows', () => {
+		// 一個引用前一個，每個自己再套 12 層：接近定義大小的上限。
+		const predicates: Record<string, { predicate: ExpressionPredicate }> = { p0: { predicate: is('lte', noun('x'), int('3')) } }
+		for (let index = 1, count = 0; index <= 200; index++) {
+			let inner: ExpressionPredicate = { predicate: `p${index - 1}` }
+			for (let level = 0; level < 12; level++, count++)
+				inner = count % 2 === 0 ? { op: 'all', args: [inner, is('lte', noun('x'), int(String(5 + count % 3)))] } : { op: 'any', args: [inner, is('gte', noun('y'), int(String(count % 7)))] }
+			predicates[`p${index}`] = { predicate: inner }
+		}
+		predicates.whole = { predicate: { op: 'any', args: [{ predicate: 'p200' }, is('gte', add(noun('x'), noun('y')), int('12'))] } }
+		const digit = { type: { type: 'integer' as const, min: '0', max: '9' } }
+		const handle = valid({ nouns: { x: digit, y: digit }, predicates })
+		expect(proveExpression(handle, { kind: 'always', predicate: 'whole' }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
 	it('proves that adding to one optional field of every row never lowers the total', () => {
 		const claim = (step: string) => valid(rows(4, {
 			formulas: { tot: { type: natural, expression: total(add(given('q0'), ...names.slice(1)

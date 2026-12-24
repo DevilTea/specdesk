@@ -362,15 +362,32 @@ class Watch {
 	}
 }
 
+/** 從裡面往外算每個 and、or 的值，同一個公式物件只算一次。用明確的堆疊走訪，公式再深也不會用完呼叫堆疊。 */
+function fromInside<T>(root: LinearFormula, known: WeakMap<LinearFormula, T>, atomic: (formula: LinearFormula & { kind: 'le' | 'eq' }) => T, combined: (kind: 'and' | 'or', args: readonly T[]) => T): T {
+	const stack = [root]
+	while (stack.length > 0) {
+		const current = stack.at(-1)!
+		if (known.has(current)) {
+			stack.pop()
+		}
+		else if (current.kind === 'le' || current.kind === 'eq') {
+			known.set(current, atomic(current))
+		}
+		else {
+			const waiting = current.args.filter(arg => !known.has(arg))
+			for (const arg of waiting)
+				stack.push(arg)
+			if (waiting.length === 0)
+				known.set(current, combined(current.kind, current.args.map(arg => known.get(arg)!)))
+		}
+	}
+	return known.get(root)!
+}
+
 const mentioned = new WeakMap<LinearFormula, ReadonlySet<number>>()
 /** 公式用到的變數。 */
 function variablesOf(formula: LinearFormula): ReadonlySet<number> {
-	let known = mentioned.get(formula)
-	if (!known) {
-		known = new Set(formula.kind === 'and' || formula.kind === 'or' ? formula.args.flatMap(arg => [...variablesOf(arg)]) : formula.linear.terms.keys())
-		mentioned.set(formula, known)
-	}
-	return known
+	return fromInside<ReadonlySet<number>>(formula, mentioned, atom => new Set(atom.linear.terms.keys()), (_, args) => new Set(args.flatMap(arg => [...arg])))
 }
 
 class BudgetExceeded extends Error {}
@@ -562,16 +579,7 @@ function decideAtom(formula: LinearFormula & { kind: 'le' | 'eq' }, node: Node, 
 const likelihoods = new WeakMap<LinearFormula, number>()
 /** 粗略估計公式多容易成立：每個式子當成一半，彼此無關。只用來決定先拆哪一個 or，不影響有沒有解。 */
 function likelihood(formula: LinearFormula): number {
-	if (formula.kind !== 'and' && formula.kind !== 'or')
-		return 0.5
-	let known = likelihoods.get(formula)
-	if (known === undefined) {
-		known = formula.kind === 'and'
-			? formula.args.reduce((all, arg) => all * likelihood(arg), 1)
-			: 1 - formula.args.reduce((none, arg) => none * (1 - likelihood(arg)), 1)
-		likelihoods.set(formula, known)
-	}
-	return known
+	return fromInside(formula, likelihoods, () => 0.5, (kind, args) => kind === 'and' ? args.reduce((all, arg) => all * arg, 1) : 1 - args.reduce((none, arg) => none * (1 - arg), 1))
 }
 
 /** 收緊最多幾輪：界很寬時（x < y、y < x）每一輪只動 1，不能等它停；停下來不影響對錯，剩下的交給放鬆問題。 */
