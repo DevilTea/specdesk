@@ -2,7 +2,7 @@
 import type { ExpressionClaim, ExpressionMutantVector } from './index'
 import type { ExpressionDefinition, ExpressionInputs, ExpressionOutputValue } from './types'
 import { describe, expect, it } from 'vitest'
-import { analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, compareExpressionValue, defineExpression, evaluateExpression, evaluateExpressionProperty, expressionValueSchema, generateExpressionMutants, getExpressionDependencies, proveExpression } from './index'
+import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, compareExpressionValue, defineExpression, evaluateExpression, evaluateExpressionProperty, expressionValueSchema, findExpressionBoundaryInputs, generateExpressionMutants, getExpressionDependencies, proveExpression } from './index'
 
 type Written = any
 const field = (name: string, of?: string): Written => ({ field: name, ...(of === undefined ? {} : { of }) })
@@ -305,12 +305,63 @@ describe('the analyses', () => {
 		// 識別欄位直接取自來源的，`limit` 是字面值，又照識別欄位排：都不會失敗。
 		expect(prove(best(), { kind: 'defined', formula: 'top' }))
 			.toMatchObject({ status: 'proved', method: 'interval' })
+		// 照不能分出先後的排：`limit` 不會切到，或一筆都不留時才一定求得出值。
+		const loose = (limit: number) => prove(top({ type: 'list', fields: { id: digit } }, collect('rows', { orderBy: [{ by: field('p') }], limit: int(limit), of: { record: { id: field('id') } } })), { kind: 'defined', formula: 'top' })
+		expect([0, 4].map(limit => loose(limit)))
+			.toMatchObject([{ status: 'proved', method: 'interval' }, { status: 'proved', method: 'interval' }])
+		expect(loose(3).status)
+			.toBe('counterexample')
 		expect(prove(best({ limit: noun('n') }), { kind: 'defined', formula: 'top' }).status)
 			.toBe('counterexample')
 		expect(prove(best({ limit: int(3) }), { kind: 'range', formula: 'top' }).status)
 			.toBe('counterexample')
 		expect(analyzeExpressionRanges(defined(best())))
 			.toMatchObject({ success: true, formulas: { top: { type: 'list' } } })
+	})
+
+	it('do not call certain what can still go wrong', () => {
+		const open = (type: object, more: object, name = 'top') => prove(top(type, collect('rows', more), { formulas: { next: { type: scores, expression: collect(formula('top'), { of: P }) } } }), { kind: 'defined', formula: name }).status
+		// 只有 `limit` 可能是負的。
+		expect(open(rows, { orderBy: [{ by: field('id') }], limit: noun('n') }))
+			.toBe('counterexample')
+		// 只有並列的順序。
+		expect(open({ ...rows, ordered: true }, { orderBy: [{ by: field('p') }] }))
+			.toBe('counterexample')
+		// 只有來源的清單公式。
+		expect(open(rows, { orderBy: [{ by: field('id') }], limit: noun('n') }, 'next'))
+			.toBe('counterexample')
+	})
+
+	it('read the position in the result, not in the source', () => {
+		const pair = { ...rows, maxItems: 2, ordered: true }
+		const definition = (limit: object) => ({ ...top({ ...rows, ordered: true }, collect('rows', { orderBy: [desc(field('p')), { by: field('id') }], ...limit }), { formulas: {
+			two: { type: pair, expression: collect('rows', { orderBy: [desc(field('p')), { by: field('id') }], limit: int(2) }) },
+			again: { type: pair, expression: collect(formula('two'), { orderBy: [desc(field('p')), { by: field('id') }] }) },
+			back: { type: pair, expression: collect(formula('two'), { orderBy: [{ by: field('id') }] }) },
+			head: { type: { ...digit, optional: true }, expression: collect(formula('top'), { first: true, of: field('p') }) },
+		} }), predicates: {
+			down: { predicate: { op: 'forall', list: formula('top'), as: 'a', holds: { op: 'forall', list: formula('top'), as: 'b', holds: { op: 'any', args: [is('gte', { position: 'a' }, { position: 'b' }), is('gte', field('p', 'a'), field('p', 'b'))] } } } },
+			up: { predicate: { op: 'forall', list: formula('top'), as: 'a', holds: { op: 'forall', list: formula('top'), as: 'b', holds: { op: 'any', args: [is('gte', { position: 'a' }, { position: 'b' }), is('lte', field('p', 'a'), field('p', 'b'))] } } } },
+			same: { predicate: is('eq', formula('two'), formula('again')) },
+			turned: { predicate: is('eq', formula('two'), formula('back')) },
+			most: { predicate: { op: 'any', args: [is('eq', count(formula('top')), int(0)), { op: 'forall', list: formula('top'), holds: is('lte', field('p'), { op: 'coalesce', args: [formula('head'), int(0)] }) }] } },
+		} })
+		const statuses = (more: object, names: readonly string[]) => names.map(predicate => prove(definition(more), { kind: 'always', predicate }).status)
+		expect(statuses({}, ['down', 'up', 'most']))
+			.toEqual(['proved', 'counterexample', 'proved'])
+		expect(statuses({}, ['same', 'turned']))
+			.toEqual(['proved', 'counterexample'])
+		expect(statuses({ limit: int(2) }, ['down', 'up', 'most']))
+			.toEqual(['proved', 'counterexample', 'proved'])
+	})
+
+	it('know which way a list sorted by its identity goes, and that an ordered list is not sorted by it', () => {
+		const kept = (more: object, op: string, ordered: object = {}) => prove({ nouns: { rows: { type: { ...rows, ...ordered } } }, formulas: { top: { type: rows, expression: collect('rows', { limit: int(1), ...more }) } }, predicates: { ends: { predicate: { op: 'forall', list: formula('top'), as: 'k', holds: { op: 'forall', list: 'rows', as: 'r', holds: is(op, field('id', 'k'), field('id', 'r')) } } } } }, { kind: 'always', predicate: 'ends' }).status
+		const by = (direction: string) => ({ orderBy: [{ by: field('id'), direction }] })
+		expect([kept(by('asc'), 'lte'), kept(by('asc'), 'gte'), kept(by('desc'), 'gte'), kept(by('desc'), 'lte')])
+			.toEqual(['proved', 'counterexample', 'proved', 'counterexample'])
+		expect([kept({}, 'lte', { ordered: true }), kept(by('asc'), 'lte', { ordered: true })])
+			.toEqual(['counterexample', 'proved'])
 	})
 
 	it('prove what a top list promises', () => {
@@ -351,6 +402,40 @@ describe('the analyses', () => {
 			.toBe('proved')
 		expect(prove(definition, { kind: 'given', formula: 'top', own: true }).status)
 			.toBe('counterexample')
+	})
+
+	it('go on past what other list formulas cannot give, with own', () => {
+		const own = (definition: Written, kind: string) => [false, true].map(asked => prove(definition, { kind, formula: 'total', ...(asked ? { own: true } : {}) }).status)
+		const total = (of: Written, where?: Written) => ({ total: { type: integer, expression: { op: 'sum', list: formula('top'), of, ...(where ? { where } : {}) } } })
+		// 並列是 `top` 的。
+		expect(own(top({ type: 'list', fields: { id: digit } }, collect('plain', { orderBy: [{ by: field('p') }], limit: int(1), of: { record: { id: field('id') } } }), { formulas: total(field('id')) }), 'settled'))
+			.toEqual(['counterexample', 'proved'])
+		// 必填的 ref 沒有值是 `top` 的；沿著它讀的不會讀到沒有的值。
+		const ref = { type: 'ref', list: 'teams' }
+		const teams = { nouns: { teams: { type: { type: 'list', maxItems: 2, identity: 'code', fields: { code: digit, w: digit } } }, people: { type: { type: 'list', maxItems: 2, fields: { team: { ...ref, optional: true } } } } } }
+		expect(own({ ...teams, formulas: { top: { type: { type: 'list', fields: { team: ref } }, expression: collect('people', { of: { record: { team: field('team') } } }) }, ...total({ field: 'team', follow: ['w'] }) } }, 'given'))
+			.toEqual(['counterexample', 'proved'])
+		// 可以不給的 `record` 裡必填的欄位沒有值，也是 `top` 的。
+		const info = { type: 'list', fields: { info: { type: 'record', optional: true, fields: { t: digit } } } }
+		expect(own(top(info, collect('rows', { of: { record: { info: { record: { t: field('t') } } } } }), { formulas: total({ field: 'info', follow: ['t'] }, is('isPresent', field('info'))) }), 'given'))
+			.toEqual(['counterexample', 'proved'])
+	})
+
+	it('reach the branches and comparisons inside limit, where, orderBy and of', () => {
+		const when = (condition: Written, a: Written, b: Written): Written => ({ op: 'if', condition, then: a, else: b })
+		const definition = defined(top(scores, collect('rows', {
+			where: is('gte', when(is('eq', field('p'), int(2)), int(1), field('p')), int(1)),
+			orderBy: [{ by: when(is('gt', field('p'), int(1)), int(0), field('p')) }, { by: field('id') }],
+			limit: when(is('gt', noun('n'), int(2)), int(2), int(1)),
+			of: { record: { p: when(is('lt', field('p'), int(1)), int(3), field('p')) } },
+		})))
+		const result = analyzeExpressionBranches(definition)
+		expect(result.success && result.branches.map(({ path, branch, status }) => `${path[3]} ${branch} ${status}`))
+			.toEqual(['where then reached', 'where else reached', 'orderBy then reached', 'orderBy else reached', 'limit then reached', 'limit else reached', 'of then unreachable', 'of else reached'])
+		const path = ['formulas', 'top', 'expression', 'limit', 'condition']
+		const found = findExpressionBoundaryInputs(definition, ([0, 1] as const).map(step => ({ path, step })))
+		expect(found.success && found.points.map(point => point.status === 'found' && point.inputs.n))
+			.toEqual(['2', '3'])
 	})
 
 	it('read the changed inputs with run', () => {

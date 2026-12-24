@@ -627,17 +627,21 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		const all = Object.keys(type.fields)
 			.map(field => [field, settle(field)] as const)
 		const items = all.map(([, cell]) => cell)
-		// 來源一定是空的時候，每一筆的都不會求。
+		// 來源一定是空的時候，每一筆的都不會求；`limit` 是 0 時一筆都不留，`where` 和 `orderBy` 照樣求。
 		const empty = mostOf(source) === 0
-		const within = empty || (items.every(cell => cell.within) && (keepsIdentity(definition, formula) || (most !== undefined && most <= 1)) && (type.maxItems === undefined || (most !== undefined && most <= type.maxItems)))
-		const tied = (node.limit !== undefined || type.ordered === true) && !listNeverTies(definition, formula)
-		const itemFails = (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail) || items.some(cell => cell.mayFail) || tied
+		const none = most === 0
+		const within = none || (items.every(cell => cell.within) && (keepsIdentity(definition, formula) || (most !== undefined && most <= 1)) && (type.maxItems === undefined || (most !== undefined && most <= type.maxItems)))
+		// `limit` 至少是來源最多的筆數時不會切到。
+		const least = limit?.range.lower
+		const cuts = limit !== undefined && !(least && mostOf(source) !== undefined && compare(least, exact(String(mostOf(source)!))) >= 0)
+		const tied = (cuts || type.ordered === true) && !listNeverTies(definition, formula)
+		const itemFails = (where?.mayFail ?? false) || (node.orderBy ?? []).some(({ by }) => operand(by, inner).mayFail) || (!none && (items.some(cell => cell.mayFail) || tied))
 		lists.set(name, { cells: Object.fromEntries(all), ...(most === undefined ? {} : { most }) })
 		formulas.set(name, {
 			body: { kind: 'none' },
 			value: { kind: 'none' },
 			within,
-			allowed: empty || items.every(cell => cell.allowed),
+			allowed: none || items.every(cell => cell.allowed),
 			mayFail: sourceFails(source) || needs.some(need => operand(need, undefined).mayFail) || (limit !== undefined && (limit.mayFail || sign(lowerEnd(limit.range)) < 0)) || !within || (!empty && itemFails),
 			mayBeAbsent: false,
 			mayBePresent: true,

@@ -719,7 +719,7 @@ describe('list formulas and an evaluator that only knows the written definition'
 	})
 
 	it('is encoded for proofs as what it evaluates to', () => {
-		const seen = compareEncoding('encoding', 40, 4)
+		const seen = compareEncoding('encoding', 100, 4)
 		for (const outcome of ['true', 'false', 'list', 'VALUE_ABSENT', 'RESULT_OUT_OF_RANGE', 'ORDER_TIED']) {
 			expect(seen.get(outcome), outcome)
 				.toBeGreaterThan(5)
