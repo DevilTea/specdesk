@@ -448,6 +448,48 @@ describe('analyses of open sets', () => {
 			.toEqual(['proved', 'counterexample', 'proved', 'proved'])
 	})
 
+	it('counts a value once when several items have it, also in the proof of a formula', () => {
+		const nouns = { rows: { type: { type: 'list', maxItems: 3, fields: { bits: setOf({ type: 'integer', min: '0', max: '1' }) } } } }
+		const total = count({ formula: 'all' })
+		const handle = build({
+			formulas: { all: { type: setOf(INTEGER), expression: { op: 'unionOver', list: 'rows', of: { field: 'bits' } } } },
+			predicates: { two: { predicate: op('lte', total, integer('2')) }, one: { predicate: op('lte', total, integer('1')) } },
+		}, nouns)
+		expect([proveExpression(handle, 'two').status, proveExpression(handle, 'one').status])
+			.toEqual(['proved', 'counterexample'])
+	})
+
+	it('reports a follow-up without a value, also when it changes nothing', () => {
+		const handle = build({ properties: {
+			same: { followUp: { tags: { op: 'if', condition: op('isEmpty', noun('more')), then: noun('tags'), else: noun('tags') } }, holds: op('subset', { ...noun('tags'), run: 'followUp' }, noun('tags')) },
+			moved: { followUp: { tags: noun('more') }, holds: op('isEmpty', texts()) },
+		} })
+		for (const [property, path] of [['same', ['condition', 'args', 0]], ['moved', []]] as const) {
+			const diagnostic = { code: 'VALUE_ABSENT', path: ['properties', property, 'followUp', 'tags', ...path], absent: { noun: 'more' } }
+			expect(evaluateExpressionProperty(handle, property, { tags: [], more: null }))
+				.toMatchObject({ outcome: 'failed', diagnostic })
+			// 讀到沒有的值是這個性質自己的，證明和抽樣都要找得到。
+			for (const own of [{}, { own: true }] as const) {
+				expect(proveExpression(handle, { kind: 'given', property, ...own }))
+					.toMatchObject({ status: 'counterexample', inputs: { more: null } })
+			}
+			expect(checkExpression(handle, { kind: 'given', property }))
+				.toMatchObject({ status: 'counterexample', inputs: { more: null }, diagnostic })
+		}
+		// 每一組輸入的新內容都求不出值，所以這個性質什麼都檢查不到，不成立的 `holds` 也沒有反例。
+		const never = build({ properties: { q: { assume: { op: 'not', args: [op('isPresent', noun('more'))] }, followUp: { tags: noun('more') }, holds: op('isEmpty', texts('a')) } } })
+		expect(['vacuous', 'property'].map(kind => proveExpression(never, { kind, property: 'q' } as never).status))
+			.toEqual(['proved', 'proved'])
+	})
+
+	it('explains an unknown mutant with the names of the author', () => {
+		const nouns = { a: { type: setOf(TEXT) }, b: { type: setOf(TEXT, { optional: true }) } }
+		const sizes = (name: string): Written => op('gte', count(op('coalesce', noun(name), texts())), integer('0'))
+		const { results } = assessExpressionMutants(build(predicate(sizes('b')), { b: nouns.b }), [], { samples: 5 }) as Written
+		expect(results.find(({ verdict }: Written) => verdict === 'unknown').diagnostics)
+			.toEqual([{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['nouns', 'b'], message: 'The set b has no maxItems, so it cannot be expanded' }])
+	})
+
 	it('assesses mutants and compares results by value', () => {
 		const handle = build(formula(setOf(INTEGER), { op: 'if', condition: op('contains', noun('ports'), integer('5')), then: integers('5'), else: noun('ports') }))
 		const { mutants } = generateExpressionMutants(handle) as Written
