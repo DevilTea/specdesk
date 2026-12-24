@@ -136,7 +136,7 @@ Apply these to every changed Rule, whether or not it has structured content. The
 
 For the set of Rules of a Feature, and of the change set:
 
-- **Complete**: each public event of the Lifecycle the Feature uses has the Rules its kind calls for (a conditional event has a `condition` Rule; an event a role must not trigger has a `permission` Rule or a permission table). Each operation the Feature uses has a Rule for every failure outcome that is not `source: "environment"`, and an `effect` Rule for each noun its success changes (authoring.md section 10a).
+- **Complete**: each public event of the Lifecycle the Feature uses has the Rules its kind calls for (a conditional event has a `condition` Rule; an event a role must not trigger has a `permission` Rule or a permission table). Each operation the Feature uses has a Rule for every failure outcome that is not `source: "environment"`, and an `effect` Rule for each noun its success changes and for each noun any outcome returns, unless the noun has a `definedBy` or is a returned list, which cannot be computed yet (authoring.md section 10a).
 - **Consistent**: no two Rules conclude differently on the same case; terms mean the same thing everywhere; no Rule restates another with different numbers.
 - **Feasible** and **comprehensible**: a reader can tell what the Feature does from its Rules without the discussion that produced them.
 - **Able to be validated**: the Scenarios demonstrating the Feature would convince the person who asked for it.

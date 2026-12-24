@@ -916,6 +916,7 @@
       "event_lifecycle_deleted": "An event the outcome triggers points to a deleted Lifecycle.",
       "event_missing": "An event the outcome triggers is not a public event of that Lifecycle.",
       "outcome_not_given": "No condition or permission Rule anchored on this operation gives this failure outcome, so the operation never returns its code.",
+      "return_not_computed": "The outcome gives this noun to the caller, but no effect of the outcome sets it and it has no definition that computes it, so the model does not know its value.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
       "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",

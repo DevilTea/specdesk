@@ -19,9 +19,9 @@ import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { holdsRefSet, listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
 import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, mayLack, onlyIfOf, onlyIfText, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
-import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
+import { columnsLookedAt, decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
-import { outcomeReturns, returnedNouns, type StoredOutcomeEvent } from './operation'
+import { outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcomeEvent } from './operation'
 import { cellHas } from './guard-abstraction'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
@@ -1455,6 +1455,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const notReturned = async (nounId: string): Promise<string> => `the outcome ${outcomeKey((await actualOutcome()).id)} does not return ${world.keyOf(nounId) ?? nounId}, so it has no value after it`
 		const computeAfter = async (nounId: string): Promise<InputValue> => {
 			const shown = world.keyOf(nounId) ?? nounId
+			// 結果的內容形狀不對（手改 Git，A 級已經報了）：改了、回傳了什麼都不知道，不能當成維持原值而報不符。
+			const repaired = outcomes.find(outcomeRepaired)
+			if (repaired) return { failed: `the content of the outcome ${repaired.key} is not valid (validate reports it), so the value of ${shown} after the operation is not known` }
 			// 沒有任何結果的 `changes` 列它、也不是回傳的：不管是哪個結果都維持操作前的值（D463 (1)），不用先求出結果。
 			if (!returned.has(nounId) && !outcomes.some(item => item.changes.includes(nounId))) return beforeValue(nounId)
 			const outcome = await actualOutcome()
@@ -1558,7 +1561,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const literals: Record<string, unknown> = {}
 			const rawValues = new Map<string, unknown>()
 			const missing: string[] = []
+			// 受測的操作回傳的名詞操作前沒有值，也不能當輸入欄。適用這個操作的列都不看讀它的欄時，那一欄是什麼值都不影響決定：任取一個（bedrock 每一欄都要有值），不算缺輸入。
+			const unaffecting = operation === undefined ? undefined : returnedColumnsOfOthers(world, table, operation, returned)
 			for (const column of check.compiled.columns) {
+				if (unaffecting?.has(column.id)) {
+					literals[compiledName(column.id)] = anyLiteral(column.type)
+					continue
+				}
 				let value: unknown
 				if (column.kind === 'noun' || column.kind === 'output') {
 					// 由定義算出的名詞照它的定義算，另一張表的輸出照那張表決定（D468；每張表各自檢查）。
@@ -2244,7 +2253,17 @@ function tableIndex(world: ExpressionWorld): TableIndex {
 	return index
 }
 
-type TableInput = Readonly<{ source: Readonly<{ noun?: unknown; formula?: unknown; predicate?: unknown; output?: unknown; lifecycleId?: unknown; member?: unknown; operation?: unknown }> }>
+/** 一欄的值域裡的任何一個值（給不影響決定的欄）。 */
+function anyLiteral(type: ValueType): unknown {
+	const value = 'optional' in type && type.optional ? null
+		: type.type === 'boolean' ? true
+			: type.type === 'enum' ? type.values[0]!.id
+				: type.type === 'states' ? type.states[0]!
+					: type.min ?? type.max ?? '0'
+	return literalFor(type, value)
+}
+
+type TableInput = Readonly<{ id: string; source: Readonly<{ noun?: unknown; formula?: unknown; predicate?: unknown; output?: unknown; lifecycleId?: unknown; member?: unknown; operation?: unknown }> }>
 
 function tableInputs(table: WorldDecisionTable): readonly TableInput[] {
 	return (Array.isArray(table.table.inputs) ? table.table.inputs : []).filter((column): column is JsonObject & TableInput => isRecord(column) && isRecord(column.source))
@@ -2524,12 +2543,7 @@ export function targetNounsRead(world: ExpressionWorld, starts: readonly ReadSta
 		}
 		else if (kind === 'table') {
 			const table = world.decisionTable(id)
-			for (const { source } of table ? tableInputs(table) : []) {
-				if (typeof source.output === 'string') queue.push({ kind: 'output', id: source.output })
-				else if (typeof source.noun === 'string') queue.push({ kind: 'noun', id: source.noun })
-				else if (typeof source.formula === 'string') queue.push({ kind: 'definition', id: source.formula })
-				else if (typeof source.predicate === 'string') queue.push({ kind: 'definition', id: source.predicate })
-			}
+			if (table) queue.push(...columnReadStarts(table))
 		}
 		else {
 			const read = closureReads(world, id)
@@ -2538,6 +2552,26 @@ export function targetNounsRead(world: ExpressionWorld, starts: readonly ReadSta
 		}
 	}
 	return [...found].sort()
+}
+
+/** 決策表的欄直接讀的東西（Lifecycle 欄、操作欄不讀名詞）；`columns` 有給時只算這些欄（欄的 ID）。 */
+export function columnReadStarts(table: WorldDecisionTable, columns?: ReadonlySet<string>): readonly ReadStart[] {
+	return tableInputs(table).filter(column => columns === undefined || columns.has(column.id)).flatMap(({ source }): readonly ReadStart[] => {
+		if (typeof source.output === 'string') return [{ kind: 'output', id: source.output }]
+		if (typeof source.noun === 'string') return [{ kind: 'noun', id: source.noun }]
+		if (typeof source.formula === 'string') return [{ kind: 'definition', id: source.formula }]
+		return typeof source.predicate === 'string' ? [{ kind: 'definition', id: source.predicate }] : []
+	})
+}
+
+/**
+ * 決定好幾個操作的結果的表裡，讀到 `operation` 回傳的名詞（`returned`）、但適用 `operation` 的列都不看的欄（{@link columnsLookedAt}）：那一欄是什麼值都不影響這個操作的結果，所以不必有值。
+ * 沒有回傳名詞、或分不出列屬於哪個操作時是空的。
+ */
+export function returnedColumnsOfOthers(world: ExpressionWorld, table: WorldDecisionTable, operation: string, returned: ReadonlySet<string>): ReadonlySet<string> {
+	const looked = returned.size === 0 ? undefined : columnsLookedAt(table.table, world.rule(table.rule)?.data.anchors, operation)
+	if (looked === undefined) return new Set()
+	return new Set(tableInputs(table).map(column => column.id).filter(id => !looked.has(id) && targetNounsRead(world, columnReadStarts(table, new Set([id])), returned).length > 0))
 }
 
 /**

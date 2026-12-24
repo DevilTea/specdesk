@@ -219,10 +219,41 @@ function outcomeEvents(issues: Diagnostic[], value: unknown, path: string, failu
 	}
 }
 
-/** 一份操作內容裡的結果（不合法的略過）。 */
+/** {@link operationOutcomes} 修過形狀的結果。 */
+const repairedOutcomes = new WeakSet<StoredOutcome>()
+
+/** 這個結果的內容是不是形狀不對、讀出時修過（手改 Git；寫入檢查另外報 A 級）：修過的清單少了東西，不能拿來證明。 */
+export const outcomeRepaired = (outcome: StoredOutcome): boolean => repairedOutcomes.has(outcome)
+
+/**
+ * 一份操作內容裡的結果（不合法的略過）。`changes`、`returns`、`events`、`creates` 的形狀不對時（手改 Git，寫入檢查已經報 A 級）在這裡修好，用它們的地方都不必再防：不是清單的當沒有寫，
+ * 清單裡形狀不對的拿掉。形狀對的結果是原來的物件。
+ */
 export function operationOutcomes(data: unknown): readonly StoredOutcome[] {
 	if (!isRecord(data) || !Array.isArray(data.outcomes)) return []
-	return data.outcomes.filter((item): item is StoredOutcome => isRecord(item) && isUuidV7(item.id) && typeof item.key === 'string')
+	return data.outcomes.filter((item): item is StoredOutcome => isRecord(item) && isUuidV7(item.id) && typeof item.key === 'string').map(wellShaped)
+}
+
+const isNounId = (item: unknown): boolean => typeof item === 'string'
+const isOutcomeEvent = (item: unknown): boolean => isRecord(item) && typeof item.lifecycleId === 'string' && typeof item.event === 'string'
+
+function wellShaped(outcome: StoredOutcome): StoredOutcome {
+	const raw = outcome as Readonly<Record<string, unknown>>
+	const listed = (value: unknown, entry: (item: unknown) => boolean) => Array.isArray(value) && value.every(entry)
+	const given = (key: string) => raw[key] !== undefined
+	if (listed(raw.changes, isNounId) && (!given('returns') || listed(raw.returns, isNounId)) && (!given('events') || listed(raw.events, isOutcomeEvent)) && (!given('creates') || typeof raw.creates === 'string')) return outcome
+	const { changes, returns, events, creates, ...rest } = raw
+	const kept = (value: unknown, entry: (item: unknown) => boolean) => Array.isArray(value) ? value.filter(entry) : undefined
+	const [keptReturns, keptEvents] = [kept(returns, isNounId), kept(events, isOutcomeEvent)]
+	const repaired = {
+		...rest,
+		changes: kept(changes, isNounId) ?? [],
+		...(keptReturns ? { returns: keptReturns } : {}),
+		...(keptEvents ? { events: keptEvents } : {}),
+		...(typeof creates === 'string' ? { creates } : {}),
+	} as unknown as StoredOutcome
+	repairedOutcomes.add(repaired)
+	return repaired
 }
 
 /** 一份操作內容裡的結構性引用（格式不對的略過）：`params`、`changes`、`returns` → 名詞，`events` → Lifecycle，`creates` → Lifecycle。 */
@@ -254,9 +285,9 @@ export function withDefaultChanges(data: Record<string, unknown>): void {
 	data.outcomes = data.outcomes.map(outcome => isRecord(outcome) && !Object.hasOwn(outcome, 'changes') ? { ...outcome, changes: [] } : outcome)
 }
 
-/** 這個結果有沒有回傳這個名詞（手改 Git 的壞內容當沒有）。 */
+/** 這個結果有沒有回傳這個名詞。 */
 export function outcomeReturns(outcome: StoredOutcome, noun: string): boolean {
-	return Array.isArray(outcome.returns) && outcome.returns.includes(noun)
+	return outcome.returns?.includes(noun) === true
 }
 
 /** 操作的內容，每個結果的 `returns` 照 ID 排序（它是集合，換順序不算修改，21 §5）；算 digest 用。沒有寫 `returns` 的結果不變。 */
@@ -267,7 +298,7 @@ export function withSortedReturns(content: Readonly<Record<string, unknown>>): R
 
 /** 這個操作的任何一個結果會回傳的名詞：操作前都沒有值。 */
 export function returnedNouns(outcomes: readonly StoredOutcome[]): ReadonlySet<string> {
-	return new Set(outcomes.flatMap(outcome => Array.isArray(outcome.returns) ? outcome.returns : []))
+	return new Set(outcomes.flatMap(outcome => outcome.returns ?? []))
 }
 
 /** 一份操作內容的結果 ID → 結果（給錨點和效果的解析用）。 */

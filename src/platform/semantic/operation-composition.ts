@@ -6,8 +6,9 @@ import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
 import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredInput, type StoredWhen, type ValueType } from './decision-table'
 import { analysisView, compileForCheck, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import { bedrockType, compileCell, compiledName, idOf, storedRegion, type StoredRegion } from './decision-table-compile'
+import { returnedColumnsOfOthers } from './examples-check'
 import type { ExpressionWorld } from './expression-world'
-import type { StoredOutcome } from './operation'
+import { returnedNouns, type StoredOutcome } from './operation'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations, validateOperationTable } from './operation-table'
 
 /**
@@ -412,7 +413,7 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
  * 來源沒有答案時不算通過；它可能給的失敗結果（`possible`，`any` 是不知道）排在已知的失敗前面時，操作的結果求不出。
  * - `anchor`：連到 Predicate 的錨點在 Predicate 不成立時給 `outcome`；沒有 `predicate` 的只有文字。`outcome` 不是這個操作的結果（`anchor.outcome_missing`）時沒有 `outcome`。
  * - `table`：`rows` 是表決定每個結果的方塊，`gaps` 是沒有規則處理的，`contradictions` 是規則互相矛盾的，`infeasible` 是宣告不可能的；都以欄 ID 寫，只留適用這個操作的
- *   （操作欄拿掉）。缺口照宣告的狀態算，走不到的組合由讀的一方排除。`problem` 是表不合法或分析沒有完成，每一組輸入都沒有答案。
+ *   （操作欄拿掉；讀到這個操作回傳的名詞、只有別的操作的列看的欄也拿掉，操作前沒有它的值，也不影響這個操作的結果）。缺口照宣告的狀態算，走不到的組合由讀的一方排除。`problem` 是表不合法或分析沒有完成，每一組輸入都沒有答案。
  */
 export type OutcomeSource = Readonly<{ rule: string; possible: ReadonlySet<string> | 'any' }> & (
 	| Readonly<{ kind: 'anchor'; outcome?: string; predicate?: string }>
@@ -441,14 +442,17 @@ export async function operationOutcomeSources(world: ExpressionWorld, operationI
 			continue
 		}
 		const { table, view, resolved, source, opColumn, output } = analysis
+		const decisionTable = world.decisionTableOf(rule)
+		const dropped = new Set([...(decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedNouns(world.operation(operationId)?.outcomes ?? [])) : []), ...(opColumn === undefined ? [] : [opColumn])])
+		const without = (box: StoredRegion[number]): StoredRegion[number] => dropped.size === 0 ? box : Object.fromEntries(Object.entries(box).filter(([id]) => !dropped.has(id)))
 		const own = (region: StoredRegion): StoredRegion => region.flatMap((box) => {
-			if (opColumn === undefined || !Object.hasOwn(box, opColumn)) return [box]
+			if (opColumn === undefined || !Object.hasOwn(box, opColumn)) return [without(box)]
 			const cell = box[opColumn]!
-			return (Array.isArray(cell) ? cell : [cell]).includes(operationId) ? [Object.fromEntries(Object.entries(box).filter(([id]) => id !== opColumn))] : []
+			return (Array.isArray(cell) ? cell : [cell]).includes(operationId) ? [without(box)] : []
 		})
 		sources.push({
 			...base,
-			columns: new Map([...resolved].filter(([id]) => id !== opColumn).map(([id, column]) => {
+			columns: new Map([...resolved].filter(([id]) => !dropped.has(id)).map(([id, column]) => {
 				const { member } = source.get(id) as Readonly<{ member?: readonly string[] }>
 				return [id, { source: { kind: column.kind, target: column.target, ...(member ? { member } : {}) }, type: column.type }]
 			})),

@@ -19,12 +19,12 @@ import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, r
 import { expressionReferences, inlineTypeElements, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { borrowedIdentityIssues, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
+import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
-import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences, outcomeReturns, returnedNouns } from './operation'
-import { returnedReadByCondition, returnedReadByEffect } from './operation-returns'
+import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
+import { NO_RETURNED_LIST, returnedReadByCondition, returnedReadByEffect, returnedValueFindings } from './operation-returns'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
 import { rankTieFindings } from './rank-ties'
@@ -325,6 +325,8 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of await operationCompositionFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)，`operation-lifecycle.ts`）：讀事件的 Lifecycle（結構性引用，只看幾個資源的驗證照樣讀得到）。
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 列在 `returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
+		for (const finding of returnedValueFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -401,7 +403,8 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		const outcome = data === undefined ? undefined : operationOutcomes(data).find(item => item.id === effect.outcome)
 		if (!anchor || !outcome) continue
 		for (const noun of Object.keys(effect.set)) {
-			if (outcome.changes.includes(noun) || outcomeReturns(outcome, noun)) continue
+			// 清單的形狀不對（手改 Git）時不知道列了什麼，A 級已經報了。
+			if (outcomeRepaired(outcome) || outcome.changes.includes(noun) || outcomeReturns(outcome, noun)) continue
 			// 操作用到 `returns` 時訊息兩種都說；沒有用到的操作訊息照舊。
 			const [missing, fix] = returnedNouns(operationOutcomes(data)).size > 0
 				? ['which is in neither that outcome\'s changes nor its returns', `add it to the changes (stored data) or the returns (given to the caller) of ${outcome.key}`]
@@ -411,7 +414,7 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		for (const [noun, path] of returnedReadByEffect(world, effect, returnedNouns(operationOutcomes(data)))) {
 			const shown = world.keyOf(noun) ?? noun
 			const mapped = world.noun(noun)?.type?.type === 'list' && Object.hasOwn(effect.set, noun) && path.startsWith(jsonPointer(`${effect.path}/set`, noun))
-			found.push({ level, code: 'effect.reads_returned_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shown}, which the operation ${anchor.operationId} returns: a returned value exists only after the outcome, and an effect reads the values before the operation. ${mapped ? `map changes the items the list already has, and ${shown} has none before the operation` : `Read what ${shown} is computed from instead`} (11 §2, §7.3).`, file: resource.file, node: resource.id })
+			found.push({ level, code: 'effect.reads_returned_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shown}, which the operation ${anchor.operationId} returns: a returned value exists only after the outcome, and an effect reads the values before the operation. ${mapped ? `map changes the items the list already has, and ${shown} has none before the operation; ${NO_RETURNED_LIST}, so writing it another way does not help: take ${shown} out of the effect and say what it contains in the statement of a Rule` : `Read what ${shown} is computed from instead${holdsInnerList(world.noun(noun)?.type) ? `; for the list in it ${NO_RETURNED_LIST}` : ''}`} (11 §2, §7.3).`, file: resource.file, node: resource.id })
 		}
 	}
 	for (const [position, anchor] of anchors.entries()) {

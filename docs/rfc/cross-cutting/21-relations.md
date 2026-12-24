@@ -78,12 +78,14 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   | 決策表的輸入欄 → 決策表的輸出（D468）、錨定的操作 `{ operation: true }`（D463）；輸出的型別 → 操作的結果（D463） | Rule |
   | 名詞的 `definedBy` → 公式、Predicate、決策表的輸出（D468）；`set.of` → enum 名詞（D466）；欄位的 `ref` → list 名詞（D467） | 名詞 |
   | 操作的 `params`、結果的 `changes` → 名詞；`events` → Lifecycle 的事件；`whenUnavailable` → 同一個操作的結果；`creates` → Lifecycle（D463） | 操作 |
+  | 結果的 `returns` → 名詞〔草案〕 | 操作 |
   | Scenario 的 `when` → 操作；預期欄 `{ outcome }`、`{ after }`、有 `definedBy` 的名詞（D464、D468） | Scenario |
   | Variant 的 `represents` → Lifecycle 的狀態、操作的結果、Predicate；Flow 的轉場和 View 的動作的 `operation` → 操作，`next` 依結果（D469） | View、Flow |
   | API operation 的 `operation` → 操作，結果 → response（D463） | OpenAPI 文件 |
   | 字典的 key 的 `params` → 名詞（D470） | 字典 |
 
   - 操作的現況〔實作：#292〕：衍生索引的關係名稱是 `operation.params`、`operation.changes`、`operation.events`（指到 Lifecycle，事件在同一個位置的 `event` 由 validate 對那份 Lifecycle 檢查）、`operation.creates`，Rule 的錨點是 `anchor.operation`，運算式讀 Lifecycle 狀態是 `expression.state`；結果是元素（種類 `outcome`），錨點和效果的 `outcome` 指到同一個操作的結果，由 validate 檢查。`params`、`changes`、`events`、錨點清單是集合，只換順序不算修改；結果的順序有意義（合成的優先順序）〔推得：D147、D254、D463〕。`whenUnavailable` 是同一個資源裡的引用，寫入時檢查（A 級，D489 (3)）。
+    - `returns`〔草案〕：關係名稱是 `operation.returns`；它是集合，只換順序不算修改。
 
 - **Rule~~、Clause~~ 之間的文字引用**：
   - 現況〔背景〕：前一份評估在 dogfood 規格裡數到約 40 處 statement 直接寫另一條 Rule 的 UUID。這些引用沒有被解析，目標刪掉或軟刪除時沒有人知道，Impact 也算不到。
@@ -195,6 +197,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 - **誰算受影響**〔共識：D147〕：
   - 原則是「引用被改資源的一方受影響」。例如改了 Rule，用 `realizes`、`demonstrates`、`verifies` 指向它的 View、Flow、Scenario、測試案例受影響；改了 API operation，~~`invokes` 它的 View、Flow 受影響~~（2026-12-18 由 D463 修訂：見下一條）；改了 widget、範例資料或 Asset，用到它的資源受影響（Asset 見 D154）。
   - ~~`governedBy` 兩個方向都算：Rule 改了，後端也要知道。~~ 2026-12-18 由 D463 修訂：錨在操作上的 Rule 改了，引用這個操作的 API operation、轉場、View 的動作、Variant 受影響；API operation 改了，錨在它實現的操作上的 Rule 也受影響〔共識：D463〕。操作的 `params`、結果、`changes`、`events`、`creates`、`code` 改了，是值的語意改變（下面「值的語意改變沿依賴遞移」）〔推得：D330、D463〕。
+    - 結果的 `returns` 改了也是值的語意改變〔草案〕。
   - 不算：`derivedFrom`（只記來源）；主題和草圖（不是權威內容）。
   - 只改 `notes` 不讓引用方受影響；只調整 Rule~~ 或 Clause~~ 的順序也不算〔共識：D254〕（D321 之後是只改 `rank`〔共識：D321〕）；只改節點的 `derivedFrom`（來源主題）也不算〔共識：D271〕；其他任何修改都算，改動者不能宣告「不影響下游」。
   - 細節〔推得：D147、D247、D254、D271〕：比對的單位是節點（D247），所以 Rule 搬到另一個 Feature、內容不變時不算修改（~~D321 之後搬移是改 `parent`，算不算修改由 F-00 確認〔待討論〕~~ D321 之後搬移是改 `parent`，照樣不算修改；交接的範圍成員因此改變，要由交接另外比對展開的節點清單〔推得：D147、D247、D321〕）；~~Rule 和 Clause 互轉算修改（種類變了）~~ D336 之後沒有互轉。關係目標的清單是集合，只換順序不算修改。Asset 只改名稱算修改（排除的只有 notes、順序和 `derivedFrom`）。已軟刪除的引用方照樣列出並標明；引用方以變更集 head 的內容為準。Feature 裡新增、刪掉或搬走 Rule，不算 Feature 本身修改（Rule 是獨立的節點）。~~`governedBy` 被拿掉、或持有它的一方被刪掉時，原本的目標也算受影響（兩個方向都要知道）。~~（2026-12-18 由 D463 拿掉 `governedBy`）
