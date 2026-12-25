@@ -1323,8 +1323,8 @@ export function typeSummary(type: StoredNounType | StoredScalarType | undefined)
 	return `money ${type.currency ?? ''}(${type.scale ?? 0})${unit}`
 }
 
-/** 衍生索引的資源換成 {@link ExpressionWorld} 的來源。 */
+/** 衍生索引的資源換成 {@link ExpressionWorld} 的來源。Scenario 和範例資料只用來看名詞的值有沒有地方用到（D520，`noun-uses.ts`）。 */
 export function worldResources(resources: Iterable<Readonly<{ kind: string; id: string; deleted: boolean; data: JsonObject; file?: string }>>): readonly WorldResource[] {
-	return [...resources].filter(resource => resource.kind === 'noun' || resource.kind === 'rule' || resource.kind === 'feature' || resource.kind === 'lifecycle' || resource.kind === 'operation')
+	return [...resources].filter(resource => resource.kind === 'noun' || resource.kind === 'rule' || resource.kind === 'feature' || resource.kind === 'lifecycle' || resource.kind === 'operation' || resource.kind === 'scenario' || resource.kind === 'fixture')
 }
 

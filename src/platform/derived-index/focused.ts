@@ -301,7 +301,11 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 			}
 			next = holding.map(([, id]) => id)
 		}
-		for (const referrer of referrers) for (const [path, , value] of await holdingFiles(referrer)) if (value.targets.some(target => held.has(target))) included.add(path)
+		for (const referrer of referrers) for (const [path, , value] of await holdingFiles(referrer)) if (value.targets.some(target => held.has(target))) {
+			included.add(path)
+			// Rule 所屬的 Feature 已軟刪除時，它實際上也算已刪除。
+			if (value.parent !== undefined) parents.add(value.parent)
+		}
 	}
 
 	// 內嵌元素（W-03d）：寫到的資源引用的目標不是資源檔（公式、Predicate、欄位、enum 值），或寫到的資源自己帶元素時，找出持有那些元素的檔案、
