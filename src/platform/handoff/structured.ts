@@ -18,7 +18,7 @@ import { lifecycleElementIdOfName } from '../semantic/lifecycle-elements'
 import { lifecycleKeyViewPath } from '../semantic/lifecycle-key-view'
 import type { EnabledEventsTable } from '../semantic/lifecycle-lint'
 import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel } from '../semantic/lifecycle-model'
-import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
+import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, operationReferences } from '../semantic/operation'
 import { lifecyclePathTag } from '../semantic/lifecycle-path-tag'
 import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { keyedLifecycleViews } from '../semantic/reads'
@@ -301,11 +301,11 @@ export function handoffDefinitions(index: DerivedIndex, expansion: HandoffExpans
 	const dependencies = (ids: readonly string[]) => Object.freeze([...new Set(ids)].filter(id => listed.has(id)).sort(compareCodeUnits))
 	const operations = new Map(index.resources.filter(resource => resource.kind === 'operation').map(resource => [resource.id, resource]))
 	return expansion.definitions.flatMap((entry): HandoffDefinition[] => {
-		// 操作（D463）：`key`、`title`，依賴是 `params`、`changes` 的名詞；內容用 `uri` 讀。
+		// 操作（D463）：`key`、`title`，依賴是 `params`、`changes`、`returns` 的名詞；內容用 `uri` 讀。
 		if (entry.kind === 'operation') {
 			const data = operations.get(entry.id)?.data
 			if (!data) return []
-			const nouns = operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION).map(reference => reference.target)
+			const nouns = operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION || reference.relation === OPERATION_RETURNS_RELATION).map(reference => reference.target)
 			return [Object.freeze({ ref: entry.id, kind: 'operation' as const, key: text(data.key), ...(typeof data.title === 'string' ? { title: data.title } : {}), dependencies: dependencies(nouns), uri: uriOf(entry.id), from: entry.from })]
 		}
 		if (entry.kind === 'noun' || entry.holder === undefined) return []

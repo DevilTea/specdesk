@@ -327,7 +327,7 @@ const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
 type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[]; fieldPaths: string[]; nounPaths: string[]; operationPaths: string[]; whenPaths: string[] }>
 
 /**
- * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`（D463），`operationPaths` 是錨點的 `operationId`（D463、D489），
+ * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`、`returns`（D463），`operationPaths` 是錨點的 `operationId`（D463、D489），
  * `whenPaths` 是 Scenario `when` 步驟的 `{{ref:…}}`（名詞或受測的操作，D490 (1)）。
  */
 function keyReference(key: string, placeholder: string): KeyReference {
@@ -459,13 +459,14 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			return Object.hasOwn(anchor, 'lifecycleId') ? { ...anchor, lifecycleId: ref(anchor.lifecycleId, `${path}/${index}/lifecycleId`) } : anchor
 		})
 		: value
-	// 操作（D463）：`params`、結果的 `changes` 寫名詞；`events[].lifecycleId`、`creates` 寫 Lifecycle 的 ID 或代號。
+	// 操作（D463）：`params`、結果的 `changes`、`returns` 寫名詞；`events[].lifecycleId`、`creates` 寫 Lifecycle 的 ID 或代號。
 	const outcomes = (value: unknown, path: string): unknown => Array.isArray(value)
 		? value.map((outcome, index) => {
 			if (!isRecord(outcome)) return outcome
 			const at = `${path}/${index}`
 			const copy: Record<string, unknown> = { ...outcome }
 			if (Object.hasOwn(copy, 'changes')) copy.changes = nounList(copy.changes, `${at}/changes`)
+			if (Object.hasOwn(copy, 'returns')) copy.returns = nounList(copy.returns, `${at}/returns`)
 			if (Array.isArray(copy.events)) copy.events = copy.events.map((event, position) => isRecord(event) && Object.hasOwn(event, 'lifecycleId') ? { ...event, lifecycleId: ref(event.lifecycleId, `${at}/events/${position}/lifecycleId`) } : event)
 			if (Object.hasOwn(copy, 'creates')) copy.creates = ref(copy.creates, `${at}/creates`)
 			return copy
@@ -1060,7 +1061,7 @@ class Batch {
 				ids.set(entry.placeholder, found.id)
 				continue
 			}
-			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
+			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : /\/returns\/\d+$/u.test(path) ? 'an outcome\'s returns name nouns (11 §2)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
 			for (const path of entry.nounPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the noun's internal ID, or rename all but one first.` })
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; ${nounPlace(path)}.` })
@@ -1111,13 +1112,13 @@ class Batch {
 			if ((type.type === 'list' || type.type === 'record') && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }
 			return type
 		}
-		// 操作的 `params`、`changes`（D463）和錨點的 `operationId`。
+		// 操作的 `params`、`changes`、`returns`（D463）和錨點的 `operationId`。
 		const swapId = (value: unknown) => typeof value === 'string' && ids.has(value) ? ids.get(value)! : value
 		for (const working of this.resources.values()) {
 			if (working.kind === 'operation') {
 				const data: Record<string, unknown> = { ...working.data }
 				if (Array.isArray(data.params)) data.params = data.params.map(swapId)
-				if (Array.isArray(data.outcomes)) data.outcomes = data.outcomes.map(outcome => isRecord(outcome) && Array.isArray(outcome.changes) ? { ...outcome, changes: outcome.changes.map(swapId) } : outcome)
+				if (Array.isArray(data.outcomes)) data.outcomes = data.outcomes.map(outcome => isRecord(outcome) ? { ...outcome, ...(Array.isArray(outcome.changes) ? { changes: outcome.changes.map(swapId) } : {}), ...(Array.isArray(outcome.returns) ? { returns: outcome.returns.map(swapId) } : {}) } : outcome)
 				working.data = data as JsonObject
 			}
 			for (const field of ['operationId', 'nounId']) {

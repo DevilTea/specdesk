@@ -18,7 +18,7 @@ import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
 import { typeReferences } from './noun-type'
-import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationOutcomes, operationReferences } from './operation'
+import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, operationOutcomes, operationReferences } from './operation'
 import { operationAnchoredRules, operationTestDependencies, operationUnderTest, type OperationLookup } from './operation-under-test'
 import { lifecycleTriggers } from './operation-lifecycle'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
@@ -61,8 +61,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   Predicate 值的語意改變或被波及時，持有錨點的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點），和錨點的 Predicate 被波及時一樣。
  *   `assume` 只決定抽樣的樣本，例子列的檢查不讀它，所以範圍內的例子列不因為 `assume` 的依賴受影響。只看算進來的錨點（`invariant-anchors.ts`），head 和 base 都看。
  * - **Scenario 共用的部分**（21 §5〔推得：D330、D357〕）：Scenario 的 `eventPath`、`demonstrates` 或例子表的欄和 base 不同時，那個 Scenario 的每一列都受影響。
- * - **操作**（D463；21 §5〔共識：D468 (3)〕〔推得：D330、D463〕）：操作依賴 `params` 和結果的 `changes` 的名詞，錨在操作上的 Rule 依賴操作。操作的值（{@link operationValue}）
- *   是 `params`、每個結果的 ID、`key`、`code`、`kind`、`source`、`changes`、`events`、`creates`（清單當集合）和刪除狀態；操作的 `key`、`title` 和結果的 `title` 是說明文字，
+ * - **操作**（D463；21 §5〔共識：D468 (3)〕〔推得：D330、D463〕）：操作依賴 `params` 和結果的 `changes`、`returns` 的名詞，錨在操作上的 Rule 依賴操作。操作的值（{@link operationValue}）
+ *   是 `params`、每個結果的 ID、`key`、`code`、`kind`、`source`、`changes`、`returns`、`events`、`creates`（清單當集合）和刪除狀態；操作的 `key`、`title` 和結果的 `title` 是說明文字，
  *   只照 D147 讓直接引用的一方受影響。操作的值改變或沿名詞被波及時，錨在它上面的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）。
  * - **受測的操作**（D464 (1)；21 §5〔推得：D330、D357、D463、D464〕）：帶例子表的 Scenario 的 `when` 指到操作時，列另外依賴那個操作（它的值）、錨在它上面的
  *   Rule 在這個操作上的錨點連到的 Predicate、condition／permission Rule 的決策表和 `effect` 的 `set` 引用的名詞、定義（{@link exampleRowDependencies}，結果的合成、
@@ -142,13 +142,13 @@ export function operationValue(index: DerivedIndex, id: string): string | undefi
 		kind: 'operation',
 		deleted: resource.deleted,
 		params: sorted(data.params),
-		outcomes: operationOutcomes(data).map(outcome => ({ id: outcome.id, key: outcome.key, code: outcome.code, kind: outcome.kind, source: outcome.source, changes: sorted(outcome.changes), events: sorted(outcome.events), creates: outcome.creates })),
+		outcomes: operationOutcomes(data).map(outcome => ({ id: outcome.id, key: outcome.key, code: outcome.code, kind: outcome.kind, source: outcome.source, changes: sorted(outcome.changes), returns: sorted(outcome.returns), events: sorted(outcome.events), creates: outcome.creates })),
 	})
 }
 
-/** 操作直接依賴的名詞：`params` 和結果的 `changes`（見檔頭「操作」）。 */
+/** 操作直接依賴的名詞：`params` 和結果的 `changes`、`returns`（見檔頭「操作」）。 */
 export function operationDependencies(data: JsonObject): readonly string[] {
-	return [...new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION).map(reference => reference.target))].sort()
+	return [...new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION || reference.relation === OPERATION_RETURNS_RELATION).map(reference => reference.target))].sort()
 }
 
 /** 決策表裡決定結果的部分（見檔頭）：拿掉 `key`、`title`、理由；輸出型別拿掉元素的 `title`。 */

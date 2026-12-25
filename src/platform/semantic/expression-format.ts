@@ -21,7 +21,7 @@ import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldFor
 
  * - **效果**（`effects`，建模擴充第 4 步；11 §7.3「錨在操作上」〔共識：D463〕，D489）：錨在操作上的 `effect` Rule 寫「某個結果把名詞改成什麼」。`set` 重用性質
  *   `followUp` 的形狀（名詞 ID → 由操作前的值算出的新值，list 名詞用 `map` 改每一筆的欄位）。一筆效果對一個結果，`outcome` 要是這條 Rule 某個 `effect` 錨點的
- *   結果（同一個資源裡的欄位組合，寫入時拒絕，`anchors.ts`）；同一個結果只能寫一筆。改了結果的 `changes` 沒列的名詞、寫了有 `definedBy` 的名詞是 validate 的 B 級
+ *   結果（同一個資源裡的欄位組合，寫入時拒絕，`anchors.ts`）；同一個結果只能寫一筆。改了結果的 `changes`、`returns` 都沒列的名詞、寫了有 `definedBy` 的名詞是 validate 的 B 級
  *   （`index-contributors.ts`，D463、D468、D486）。
  * - **Lifecycle 的狀態**（`{ state: { lifecycleId, member? }, in: [<狀態 ID>…] }`，D463 (2)）：Predicate 的一種，「那份 Lifecycle（member 路徑指到的 FSM）目前的狀態在這幾個
  *   狀態裡」。編譯時那個 member 的狀態是一個 enum 變數（值域是那台 FSM 的全部狀態，和決策表的 Lifecycle 欄相同，D282），`in` 換成 bedrock 的 `in`；不升 bedrock 的

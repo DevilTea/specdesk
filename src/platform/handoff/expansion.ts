@@ -5,7 +5,7 @@ import { worldOutputs } from '../semantic/examples-columns'
 import { valueDependencies } from '../semantic/expression-impact'
 import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
 import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_OPERATION_RELATION, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
-import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
+import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, operationReferences } from '../semantic/operation'
 import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { compareRules } from '../semantic/rule-rank'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../semantic/schema'
@@ -52,7 +52,7 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  *   決策表（`eventPath` 上的 guard、輸入給齊的表，21 §5）不是引用，不展開。
  *
  * **操作**（D463；18 §2.1〔推得：D362、D463〕）：錨在操作上的 Rule 引用的操作當成定義展開（{@link HandoffExpansion.definitions}，種類 `operation`，沒有 `holder`），
- * 依賴是 `params` 和結果的 `changes` 的名詞（和 Impact 的邊相同，D468 (3)）。範圍內的 Rule 的運算式讀 Lifecycle 狀態（`{ state, in }`）時，
+ * 依賴是 `params` 和結果的 `changes`、`returns` 的名詞（和 Impact 的邊相同，D468 (3)）。範圍內的 Rule 的運算式讀 Lifecycle 狀態（`{ state, in }`）時，
  * 那份 Lifecycle 比照決策表的 Lifecycle 欄整份帶進來；結果觸發事件的 Lifecycle、`creates` 的 Lifecycle 只列參照（Lifecycle 不遞迴）。錨在同一個操作上、
  * 不在範圍內的 Rule（例如別的 Feature 的權限規則）只列參照，relation 是 {@link OPERATION_ANCHOR_RELATION}。範圍內帶例子表的 Scenario 的受測的操作（`when` 的
  * ref，D464 (1)、D490 (1)）也當成定義展開〔推得：D362、D464〕：例子列的結果和 after 由錨在它上面的 Rule 算，那些 Rule 不在範圍內時照上一句列參照。
@@ -384,9 +384,9 @@ class Expansion {
 					}
 				}
 				if (kind === 'operation') {
-					// 操作（D463）：依賴是 `params`、`changes` 的名詞；觸發事件和 `creates` 的 Lifecycle 只列參照。
+					// 操作（D463）：依賴是 `params`、`changes`、`returns` 的名詞；觸發事件和 `creates` 的 Lifecycle 只列參照。
 					for (const reference of operationReferences(this.#resources.get(id)?.data ?? {})) {
-						if (reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION) queue.push(reference.target)
+						if (reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION || reference.relation === OPERATION_RETURNS_RELATION) queue.push(reference.target)
 						else if ((reference.relation === OPERATION_EVENTS_RELATION || reference.relation === OPERATION_CREATES_RELATION) && !this.has(reference.target) && this.live(reference.target, LIFECYCLE_RESOURCE_KIND)) refer(reference.target, LIFECYCLE_RESOURCE_KIND, reference.relation, id)
 					}
 					continue

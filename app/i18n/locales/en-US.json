@@ -617,7 +617,9 @@
       "operation_ref_unresolved": "No outcome of this operation has that key.",
       "operation_source_on_success": "Only a failure outcome can come from the environment.",
       "operation_too_large": "This operation has too many outcomes, events or nouns.",
-      "operation_when_unavailable": "The outcome used when the event is unavailable must be a failure outcome of this operation."
+      "operation_when_unavailable": "The outcome used when the event is unavailable must be a failure outcome of this operation.",
+      "operation_returns_changed": "The operation both returns and changes the same noun. Changes are stored data and returned values belong to one call only, so keep one of the two.",
+      "operation_returns_param": "The same noun is both a parameter and a returned value of the operation. The caller gives parameters, so keep one of the two."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -757,6 +759,7 @@
       "outcome_kind": "A condition or permission anchor must name a failure outcome.",
       "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation.",
       "operation_reads_created_state": "A condition or permission Rule reads the state of a Lifecycle this operation creates; before the operation the subject does not exist.",
+      "operation_reads_returned_noun": "A condition or permission Rule reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
       "event_triggered_by_operation": "The anchor is on an event an operation triggers; anchors for such events belong on the operation."
     },
     "expression": {
@@ -904,7 +907,8 @@
       "order_tied": "For some inputs that select the outcome, a list that an effect uses has items that its ordering leaves tied and whose results differ, so the value after the operation has no answer. Add an ordering that says which comes first.",
       "rank_tied": "An effect ranks items by counting, and items with the same value get the same rank, so nothing says which comes first. Use the ordering and limit of a list formula instead, or also compare the identity field when the values are equal.",
       "value_check_incomplete": "Whether an effect uses a value that is not given was not checked.",
-      "change_unlisted": "The effect changes a noun the outcome’s changes do not list.",
+      "change_unlisted": "The effect changes a noun that neither the outcome’s changes nor its returned nouns list.",
+      "reads_returned_noun": "The effect reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
       "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set."
     },
     "operation": {
@@ -912,6 +916,9 @@
       "event_lifecycle_deleted": "An event the outcome triggers points to a deleted Lifecycle.",
       "event_missing": "An event the outcome triggers is not a public event of that Lifecycle.",
       "outcome_not_given": "No condition or permission Rule anchored on this operation gives this failure outcome, so the operation never returns its code.",
+      "return_not_computed": "The outcome gives this noun to the caller, but no effect of the outcome sets it and it has no definition that computes it, so the model does not know its value.",
+      "changes_returned_noun": "One operation gives this noun to the caller, and another lists it among the nouns it changes. A returned value belongs to that one call and is not stored; store it in another noun.",
+      "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
       "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",
@@ -2698,6 +2705,7 @@
         "failure": "Failure",
         "environment": "from the environment",
         "changes": "Changes",
+        "returns": "Returns to the caller",
         "event": "Triggers",
         "whenUnavailable": "becomes “{key}” when the event is unavailable",
         "creates": "Creates"
