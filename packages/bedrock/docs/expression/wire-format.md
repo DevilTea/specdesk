@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 15**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`；版本 14 加了 `concat`，清單公式可以把幾個 `collect` 接起來；版本 15 的集合可以裝文字、整數和某份清單的識別值：型別 `{ "type": "set", "of" }` 和字面值的 `of`。舊版本的定義在新版本意思不變。
+> **格式版本 16**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`；版本 14 加了 `concat`，清單公式可以把幾個 `collect` 接起來；版本 15 的集合可以裝文字、整數和某份清單的識別值：型別 `{ "type": "set", "of" }` 和字面值的 `of`；版本 16 加了性質的 `followUp` 對 list 名詞的 `edit`（移除、改、新增）和 `{ "formula" }`（整份換成清單公式），以及 `sourceOnly`。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -387,16 +387,42 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 ```text
 {
   "assume"?: <Predicate>,
-  "followUp"?: { "<名詞>": <運算式> | { "op": "map", "as"?: "<代號>", "set": { "<欄位>": <運算式> } } },
+  "followUp"?: { "<名詞>": <運算式> | <清單的新內容> },
+  "sourceOnly"?: ["<名詞>", ...],
   "holds": <Predicate>,
   "description": "選填"
 }
+
+清單的新內容：
+{ "op": "map", "as"?: "<代號>", "set": { "<欄位>": <運算式> } }
+{ "edit": {
+  "remove"?: { "as"?: "<代號>", "where": <Predicate> },
+  "change"?: { "as"?: "<代號>", "where"?: <Predicate>, "set": { "<欄位>": <運算式> } },
+  "add"?: [{ "record": { "<欄位>": <運算式> } }, ...]
+} }
+{ "formula": "<清單公式>" }
 ```
 
 - `assume`：只看讓它成立的輸入。省略時看所有輸入。
-- `followUp`：第二組輸入怎麼由第一組算出來。純量和 record 的名詞寫運算式；list 名詞寫 `map`，`set` 至少一個欄位，裡面的運算式對每一筆明細各求一次，可以用 `{ "field" }` 讀那一筆原本的欄位；裡面有逐筆的運算時用 `as` 替那一筆取代號。沒列到的名詞和欄位照抄第一組的值。record 名詞裡面的清單只能照抄自己原本的那一份（`{ "noun", "follow" }`），或在可以不給時改成沒有值；list 的一筆裡面的清單也一樣，照抄寫 `{ "field", "follow"? }`。運算式都用第一組輸入求值。
+- `followUp`：第二組輸入怎麼由第一組算出來。純量和 record 的名詞寫運算式；list 名詞寫 `map`、`edit` 或 `{ "formula" }`。`map` 的 `set` 至少一個欄位，裡面的運算式對每一筆明細各求一次，可以用 `{ "field" }` 讀那一筆原本的欄位；裡面有逐筆的運算時用 `as` 替那一筆取代號。沒列到的名詞和欄位照抄第一組的值。record 名詞裡面的清單只能照抄自己原本的那一份（`{ "noun", "follow" }`），或在可以不給時改成沒有值；list 的一筆裡面的清單也一樣，照抄寫 `{ "field", "follow"? }`。運算式都用第一組輸入求值。
+- `edit`：先移除、再改、再新增，`remove`、`change`、`add` 至少寫一個，讀到的都是第一組的值。
+  - `remove` 拿掉 `where` 成立的每一筆。`change` 只看留下來的筆：`where` 成立的照 `set` 改，省略 `where` 是每一筆都改；沒有 `where`、也沒有 `remove` 和 `add` 的 `change` 就是 `map`。沒列到的筆和欄位不變。
+  - `add` 至少一筆，每一筆寫 `{ "record" }`，照清單公式的 `of` 的規則檢查：必填的欄位都要寫，`optional` 和有 `onlyIf` 的可以省略。要新增幾筆是寫定的；筆數由資料決定時寫成清單公式整份換掉。
+  - 宣告 `ordered` 的，留下來的筆相對順序不變，新增的照寫的順序接在最後。沒有宣告的，順序不是值的一部分。
+  - 被移除的筆不求 `change`。其他的 `where` 或欄位有一筆求不出值時，整個性質就求不出值，不會當成不成立；同時有放不進範圍的值時看先後，見下面。
+  - 每一筆裡面有清單，或有裝文字、整數、識別值的集合時，還不能 `remove`、`add` 和整份換掉（`TYPE_MISMATCH`，和清單公式相同）；`change` 和 `map` 可以。
+- `{ "formula" }`：整份換成那個清單公式的內容。欄位照清單公式的 `of` 的規則放進名詞的型別；名詞宣告 `ordered` 時，公式的型別也要宣告。只能直接寫一個清單公式的名稱，不能放在 `if` 裡，也不能寫別的 list 名詞。
 - `holds`：要成立的 Predicate。性質有 `followUp` 時，`holds` 裡對名詞、公式和 Predicate 的引用可以加 `"run": "followUp"`，讀第二組輸入算出來的值；沒有加的讀第一組。`run` 只能出現在這裡，值只有 `"followUp"` 一種。`map` 把 enum、集合欄位設成的值和 `holds` 比的字面值沒有交集，是性質的答案（成立或反例），不是下面「型別規則」的 `TYPE_MISMATCH`；作者自己寫的比較照型別規則檢查。
-- `followUp` 的值要放得進那個名詞或欄位的型別（規則和公式宣告的型別相同，範圍除外）。算出來的值超出名詞或欄位的範圍時，那一組輸入不算數：既不是成立，也不是反例。必填的名詞或欄位算出來沒有值時，性質求不出值（`VALUE_ABSENT`）。
+- `followUp` 的值要放得進那個名詞或欄位的型別（規則和公式宣告的型別相同，範圍除外）。算出來的值超出名詞或欄位的範圍時，那一組輸入不算數：既不是成立，也不是反例。`edit` 和整份換掉之後識別值重複、筆數超過 `maxItems`，或有 ref 指到被移除的筆也一樣。必填的名詞或欄位算出來沒有值時，性質求不出值（`VALUE_ABSENT`）。
+- `followUp` 裡有的值求不出、有的放不進範圍時，結果看先遇到哪一個：
+  - 不同的名詞照 `followUp` 寫的順序，先遇到的那一個決定；ref 指不指得到，全部的名詞都算完才看。
+  - 同一個 list 名詞的不同筆：有一筆求不出值就是求不出值，不看先後。
+  - 同一筆的不同欄位：`map` 和只有 `change` 的 `edit` 照 `set` 寫的順序，先遇到的那一個決定；有 `remove` 或 `add` 的 `edit` 和整份換掉，求不出值優先。
+  - 兩種都不是成立，也不是反例，不影響性質成不成立。
+- `sourceOnly`：只屬於第一組輸入的名詞，例如一次呼叫的參數。沒寫時沒有這種名詞。
+  - 第一組輸入的 ref 照樣檢查；第二組輸入照抄這些名詞的值，但是不檢查它們的 ref 還指不指得到，所以 `edit` 移除了參數指到的那一筆時，那一組輸入照樣算數。別的名詞的 ref 照樣檢查。
+  - `holds` 在第二組輸入上沿著這樣的 ref 讀到已經不在的筆時，性質求不出值（`INPUT_INVALID`），不是成立，也不是反例。
+  - 至少一個，不重複；要有 `followUp`，也不能寫 `followUp` 改的名詞（`SHAPE_INVALID`）。沒有這個名詞時是 `UNKNOWN_NOUN`。
 - `assume`、`followUp`、`holds` 裡可以引用公式和 Predicate；性質不出現在依賴圖和比較的位置裡。
 
 ## 型別規則

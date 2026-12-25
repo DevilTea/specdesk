@@ -377,16 +377,33 @@ export interface ExpressionListMap {
 }
 
 /**
+ * `followUp` 裡改一份清單的寫法：先移除、再改、再新增，全部讀來源輸入，至少寫一個。沒列到的筆和欄位照抄。
+ * - `remove`：移除 `where` 成立的每一筆。
+ * - `change`：移除之後留下的筆裡，`where` 成立的（沒寫是每一筆）照 `set` 改欄位。沒有 `where` 的 `change` 就是 `map`。
+ * - `add`：照寫的順序接在最後的幾筆，讀不到清單的任何一筆。
+ */
+export interface ExpressionListEdit {
+	edit: {
+		remove?: { as?: string, where: ExpressionPredicate }
+		change?: { as?: string, where?: ExpressionPredicate, set: Readonly<Record<string, ExpressionNode>> }
+		add?: readonly { record: Readonly<Record<string, ExpressionNode>> }[]
+	}
+}
+
+/**
  * 撰寫的性質（D361）：對每一組合法的來源輸入，`assume` 成立時 `holds` 要成立。
  * - `assume`：來源輸入要滿足的前提，沒寫是一律成立。
- * - `followUp`：第二組輸入，名詞 → 由來源輸入算出的新值（list 名詞用 `map`）；沒列的名詞照抄。算出來的值超出名詞的
- *   範圍時，這組來源輸入不算（捨棄）。
+ * - `followUp`：第二組輸入，名詞 → 由來源輸入算出的新值；沒列的名詞照抄。list 名詞用 `map`、`edit`，或 `{ formula }` 整份換成一個清單公式的結果。算出來的值
+ *   超出名詞的範圍時，這組來源輸入不算（捨棄）。
  * - `holds`：要成立的 Predicate；引用加上 `run: "followUp"` 讀第二組輸入的值。
+ * - `sourceOnly`：只屬於來源輸入的名詞，例如一次呼叫的參數。第二組輸入照抄它們的值，但是不檢查它們的 ref 還指不指得到；沿著指不到的 ref 讀是求不出值。來源輸入的 ref 照樣檢查。
+ *   有 `followUp` 才能寫，不能寫 `followUp` 改的名詞。
  * 性質不被引用，名稱自成一個名稱空間。
  */
 export interface ExpressionProperty {
 	assume?: ExpressionPredicate
-	followUp?: Readonly<Record<string, ExpressionNode | ExpressionListMap>>
+	followUp?: Readonly<Record<string, ExpressionNode | ExpressionListMap | ExpressionListEdit>>
+	sourceOnly?: readonly string[]
 	holds: ExpressionPredicate
 	description?: string
 }
@@ -547,6 +564,8 @@ export interface ExpressionEvaluationRequest {
 	branches?: boolean
 	/** true 時結果另外列出每個公式、Predicate 的本體實際讀到的公式和 Predicate（`reads`）。 */
 	reads?: boolean
+	/** 輸入是改過之後的一組值時，仍然是改之前的值的名詞（和性質的 `sourceOnly` 同一個意思）：不檢查它們的 ref 指不指得到，沿著指不到的 ref 讀是求不出值。 */
+	sourceOnly?: readonly string[]
 }
 
 /**

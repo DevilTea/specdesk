@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 15）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 16）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -55,7 +55,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 求值
 
-`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`collect` 並列的 `ORDER_TIED`、`EVALUATION_LIMIT`）時（清單公式的 `limit` 是負的、結果放不進宣告的型別，都是 `RESULT_OUT_OF_RANGE`）那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
+`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads?, sourceOnly? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`collect` 並列的 `ORDER_TIED`、`EVALUATION_LIMIT`）時（清單公式的 `limit` 是負的、結果放不進宣告的型別，都是 `RESULT_OUT_OF_RANGE`）那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
 
 ## 比較的位置和比較兩邊的值
 
@@ -64,6 +64,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 - `getExpressionComparisons(handle)` 依文件順序（path 逐段比較，索引照數字大小）列出每個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`：運算元的種類（`number`、`boolean`、`enum`、`text`；duration、instant 是 `number`，另外有 `time` 標明哪一種，`scale` 是秒的小數位數）、數值比較兩邊較細的 `scale`（`10^-scale` 是兩邊的差翻轉的間距），以及比較是否在 `sum` 裡、每一筆明細各求一次（`perItem`）。
 - `evaluateExpression(..., { comparisons: true })` 另外回傳 `comparisons`：這次求值實際算到的每個比較，依求值的順序列出兩邊的值和結果。數值是精確的十進位字串（去掉結尾的零），`sum` 裡的比較另外帶明細的索引 `item`。短路沒有算到的比較不列出。
 - `evaluateExpression(..., { branches: true })` 另外回傳 `branches`：這次求值走到的每個 `if` 分支，每一項是 `{ path, branch }`（`path` 是那個 `if` 的位置，`branch` 是 `then` 或 `else`）。同一個分支只列一次，照第一次走到的順序；`sum` 裡的 `if` 只要有一筆明細走到就算。
+- `evaluateExpression(..., { sourceOnly: [名詞] })`：輸入是改過之後的一組值，而這些名詞仍然是改之前的值時用（和性質的 `sourceOnly` 同一個意思）。不檢查它們的 ref 指不指得到，沿著指不到的 ref 讀的那一項是 `failed`（`INPUT_INVALID`）；識別值重複照樣是輸入錯誤。沒有這個名詞時是 `QUERY_INVALID`。
 - `evaluateExpression(..., { reads: true })` 另外回傳 `reads`：每個公式、Predicate 的本體實際讀到的公式和 Predicate，每一項是 `{ from, to }`（`{ kind, name }`）。求值走到那個引用才算：`if` 沒走到的一邊、`any`、`all` 短路沒有算到的引用不列出。要求的項目依賴的定義照樣先算好，它們本體的讀取也會列出；某一項實際經過哪些定義，要從它沿著 `from` → `to` 走。同一組只列一次，照第一次讀到的順序。只記錄，不改變結果。
 
 ## 由型別產生 JSON Schema
@@ -108,6 +109,15 @@ const moreQuantityNeverLowersSubtotal = {
 }
 ```
 
+list 名詞除了 `map`，可以寫 `edit` 移除、改和新增幾筆，或寫 `{ formula }` 整份換成一個清單公式：
+
+```ts
+const revokeLeavesNoAccess = {
+	followUp: { acl: { edit: { remove: { as: 'entry', where: { op: 'eq', args: [{ field: 'user', of: 'entry' }, { noun: 'revokee' }] } } } } },
+	holds: { predicate: 'revokeeHasNoAccess', run: 'followUp' },
+}
+```
+
 `evaluateExpressionProperty(handle, property, inputs)` 拿一組輸入算一個性質。輸入只需要性質用到的名詞；多給的名詞照樣檢查。結果的 `outcome`：
 
 | `outcome` | 意思 |
@@ -115,8 +125,8 @@ const moreQuantityNeverLowersSubtotal = {
 | `holds` | `holds` 是 true |
 | `violated` | `holds` 是 false，這組輸入是反例 |
 | `unmet` | `assume` 是 false，這組輸入不在性質的範圍裡 |
-| `discarded` | `followUp` 算出來的值超出名詞或欄位的範圍，這組輸入不算數。`diagnostic` 是 `INPUT_OUT_OF_RANGE`，`path` 指到 `followUp` 的那一項（list 另外帶明細的索引和欄位） |
-| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`ORDER_TIED`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
+| `discarded` | `followUp` 算出來的值超出名詞或欄位的範圍，這組輸入不算數。`diagnostic` 是 `INPUT_OUT_OF_RANGE`，`path` 指到 `followUp` 的那一項（`map` 和只有 `change` 的 `edit` 另外帶明細的索引和欄位；移除、新增或整份換掉的，哪個欄位、哪個識別值、幾筆寫在訊息裡）。有 ref 指不到任何一筆時是 `INPUT_INVALID`，`path` 指到那個 ref；`sourceOnly` 的名詞的 ref 不看 |
+| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`VALUE_ABSENT`、`RESULT_OUT_OF_RANGE`、`ORDER_TIED`、`EVALUATION_LIMIT`），或沿著 `sourceOnly` 的名詞的 ref 讀到已經不在的筆（`INPUT_INVALID`）。`diagnostic` 是那個失敗 |
 
 性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
@@ -354,6 +364,23 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 這些名稱都不會出現在對外的結果裡。
 
+## `edit` 的做法
+
+型別檢查看的是作者寫的 `edit`；通過之後，`src/expression/edits.ts` 在改寫集合和展開 record 之前把它換成既有的東西，後面沒有另外的語意和編碼。沒有用到 `edit` 和整份換掉的定義不經過這一層。
+
+- 只有 `change` 的是 `map`，每個欄位寫成「`where` 成立是新的值，否則照抄」。筆數和順序不變，第二次求值一筆對一筆，證明的強度和 `map` 相同。
+- 有 `remove` 或 `add` 的是清單公式：留下來的（改過的在同一份裡，順序才不會變）一份，`add` 的每一筆各一份只有一筆的 `collect`，用 `concat` 接起來。型別就是名詞的型別，所以範圍、`maxItems`、識別值重複都由清單公式檢查；證明把它們當前提，求值時那一組輸入不算數。
+- 整份換掉的是照抄那個公式的每一筆的清單公式，型別也是名詞的。
+
+已知的限制：
+
+- 清單沒有 `maxItems` 時，跨筆的主張和 `map` 一樣最多只到限定大小。加總在 `edit` 前後相等這類恆等式，筆數一多就用完預算。
+- 第二次求值沿 ref 讀、而那個 ref 是改過或新增的，或讀到的 list 被改了時，證明是 `unsupported`：指不到任何一筆的 ref 不能寫成證明的限制，否則那些輸入會被當成不存在。照抄的 ref 照常證明。
+- 別的 list 有 ref 指到被移除的筆時那組輸入不算數，證明沒有用這個前提：靠它才成立的主張會回報 `unconfirmed`，不會證錯。那個 list 只屬於改之前（例如一次呼叫的參數）時寫在 `sourceOnly`，它的 ref 就不擋。證明本來就不看第二組輸入的 ref 指不指得到，所以有沒有寫，證明的問題都一樣；不同的是求值，所以也是抽樣、確認反例和「走不走得到」。沿著它的 ref 讀被改的 list 時照上一點，證明是 `unsupported`。
+- 每一組走得到的輸入都因為這樣不算數時，主張是空的，`checkExpression` 卻可能回報沒有標示的 `proved`。例如前提是 `access` 有一筆的 `user` 是 `who`，`followUp` 從 `users` 移除 `who`，主張「移除之後 `access` 仍有 `who`」：`access` 沒有改，所以主張直接證得出來；實際上那一筆 ref 一定指不到，每一組都是 `discarded`，這個性質什麼都沒檢查到。`checkExpression` 看不出來，因為它問「走不走得到」時，證明同樣不知道參照完整性，找到的輸入求值後又是 `discarded`，只得到 `unconfirmed`，不足以說是空的。`map` 改識別值時也一樣。
+  呼叫端對 `followUp` 移除筆、整份換掉或改識別值，而別的 list 有 ref 指過來的性質，要另外用 `proveExpression` 問 `{ kind: 'vacuous', property }`：`counterexample` 表示真的有輸入檢查得到；`incomplete` 表示不知道，這時的 `proved` 不能當成檢查過了，可以再用例子的輸入跑 `evaluateExpressionProperty`，看有沒有不是 `discarded` 的。
+- 同一筆裡有的欄位超出範圍、有的求不出值時，`map` 和只有 `change` 的 `edit` 照 `set` 寫的順序，先遇到哪一個就是哪一個；有 `remove` 或 `add` 的一律是求不出值。不同名詞之間照 `followUp` 寫的順序，先遇到哪一個就是哪一個。兩種都不是成立，也不是反例。
+
 ## 裝文字、整數和識別值的集合的做法
 
 型別檢查看的是作者寫的集合；在展開 record 之前，`src/expression/open-sets.ts` 先把它們改寫成清單，後面的求值、值域、證明、抽樣和分支都用清單現成的做法，沒有另外的編碼。沒有用到這種集合的定義不經過這一層。
@@ -367,7 +394,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 15。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 16。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

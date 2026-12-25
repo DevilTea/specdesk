@@ -9,7 +9,7 @@ import type { Lowered } from './record-map'
 import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation } from './types'
-import { getCompiled } from './definition'
+import { diagnostic, getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
 import * as monotonicity from './monotonicity'
@@ -36,6 +36,9 @@ function distinct<T>(items: readonly T[], key: (item: T) => string): T[] {
 export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs: unknown, request: ExpressionEvaluationRequest = {}): ExpressionEvaluationResult {
 	const compiled = getCompiled(handle)
 	const lowered = compiled?.lowered
+	const unknown = compiled ? (request.sourceOnly ?? []).filter(name => typeof name !== 'string' || !Object.hasOwn(compiled.definition.nouns, name)) : []
+	if (unknown.length > 0)
+		return { success: false, diagnostics: unknown.map(name => diagnostic('QUERY_INVALID', ['sourceOnly', String(name)], `Unknown noun ${JSON.stringify(name)}`)) }
 	if (!compiled || !lowered)
 		return evaluation.evaluateExpression(handle, inputs, request)
 	const { definition } = compiled

@@ -7,11 +7,13 @@ import { activeProofLimits } from './check-limits'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim, type ProofFailure } from './expression-check'
-import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack, shownMessage } from './expression-compile'
+import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack, shownMessage, type Closure } from './expression-compile'
+import { resizedLists } from './effect-values'
 import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
 import { itemStart, mayLack, valuePath } from './noun-type'
 import { formulaValueType, worldTypes, type ExpressionWorld, type WorldDefinition, type WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
+import { FALSE } from './stored-conditions'
 
 /**
  * 公式、Predicate 和撰寫的性質在 validate 裡的證明和抽樣（W-03g2；11 §6「公式的 property-based testing」〔共識：D347、D360、D361〕、§7.4 的歸屬）。
@@ -56,6 +58,8 @@ export type ClaimVerdict =
 	| Readonly<{ status: 'incomplete'; reason: 'invalid' | 'no-samples' | 'limit' | 'budget'; proof?: ExpressionProofIncompleteReason; counts?: ExpressionSampleCounts }>
 	// 性質才有：證明了沒有合法輸入走得到 `holds`，而且原因不是 `assume` 永遠不成立（那是 `vacuous`）。
 	| Readonly<{ status: 'incomplete'; reason: 'unreachable'; method: ExpressionProofMethod; proof?: undefined; counts?: undefined }>
+	// 性質才有：證得出沒有反例，但找不到走得到 `holds` 的輸入（{@link reachesHolds}），不能說證明了。
+	| Readonly<{ status: 'incomplete'; reason: 'unreached'; proof?: undefined; counts?: undefined }>
 
 /** 一個 `if` 分支的結果（位置是存放格式裡的 JSON pointer）。 */
 export type BranchVerdict = Readonly<{ path: string; branch: 'then' | 'else'; status: 'reached' | 'unreachable' | 'unknown'; reason?: string }>
@@ -153,9 +157,16 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 		const reached = checked.status === 'counterexample' || (checked.status === 'sampled' && checked.counts.checked > 0)
 		const never = reached ? undefined : assumeNeverHolds(world, subject, closure)
 		if (never) cost += never.cost
+		// `edit` 和整份換掉（補格式組 3b）另外確認有輸入走得到，見 `reachesHolds`。
+		const confirmed = (): boolean => {
+			if (resizedLists(world, subject.element.property.followUp ?? {}).length === 0) return true
+			const reach = reachesHolds(world, closure, subject.element.property)
+			cost += reach.cost
+			return reach.found
+		}
 		const verdict: ClaimVerdict = never?.method !== undefined
 			? { status: 'vacuous', method: never.method }
-			: checked.status === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked
+			: checked.status === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked.status === 'proved' && !confirmed() ? { status: 'incomplete', reason: 'unreached' } : checked
 		const finding = propertyFinding(subject, verdict)
 		if (finding) findings.push(finding)
 		// 性質的「成立」不看求不出值的輸入，所以讀到沒有的值另外問（D498 (1)）。
@@ -323,6 +334,25 @@ function assumeNeverHolds(world: ExpressionWorld, property: WorldProperty, closu
 	return { ...(proof.status === 'proved' ? { method: proof.method } : {}), cost: 1 }
 }
 
+/** 「證明了，但什麼都沒檢查到」的原因（{@link reachesHolds}）。 */
+export const NOT_REACHED = 'no input was found that the check applies to: for the inputs that were tried, the values after the change are not valid (for example a ref of another list points to an item that was removed, or an identity is used twice), or evaluation fails'
+
+const REACH_NAME = 'reachesHolds'
+
+/**
+ * 一個有 `followUp` 的性質有沒有輸入真的走得到 `holds`：把 `holds` 換成一定不成立，找得到反例就是有。
+ *
+ * bedrock 的性質證明了，只表示沒有反例。`followUp` 移除一筆、而每一組走得到的輸入都有別的清單的 ref 指到它時，那些輸入全部不算數，它照樣回報證明（packages/bedrock/docs/expression/README.md「`edit` 的做法」），
+ * 所以筆數會變的改法（{@link resizedLists}）要另外確認。找不到不表示沒有，但是不能說證明了。
+ */
+export function reachesHolds(world: ExpressionWorld, closure: Closure, property: Readonly<{ assume?: unknown; followUp?: unknown; sourceOnly?: readonly string[] }>): Readonly<{ found: boolean; cost: number }> {
+	const { assume, followUp, sourceOnly = [] } = property
+	const compiled = compileDefinitions(world, closure, undefined, { properties: { [REACH_NAME]: { ...(assume === undefined ? {} : { assume }), followUp, sourceOnly, holds: FALSE } } })
+	if (!compiled.result.valid) return { found: false, cost: 0 }
+	const result = checkClaimResult(compiled.result.data, { kind: 'property', property: REACH_NAME })
+	return { found: result.status === 'counterexample', cost: 1 + ('counts' in result && result.counts ? result.counts.samples : 0) }
+}
+
 function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): SamplingFinding | undefined {
 	const at = property.element.path
 	if (verdict.status === 'counterexample') {
@@ -339,6 +369,8 @@ function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): Sampli
 		return { level: 'advisory', kind: 'unfinished', code: 'property.vacuous', path: at, message: `The assume of this property never holds for a legal input, so the property checks nothing (proved by ${PROOF_METHOD[verdict.method]}; 11 §6, D360).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete' && verdict.reason === 'unreachable')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No legal input reaches the holds of this property: its follow-up inputs are always out of range, or evaluation always fails (proved by ${PROOF_METHOD[verdict.method]}), so every sample would be discarded and the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
+	if (verdict.status === 'incomplete' && verdict.reason === 'unreached')
+		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No counterexample of this property exists, but ${NOT_REACHED}; so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `${verdict.reason === 'no-samples' ? 'No sample reached the holds of this property' : verdict.reason === 'limit' ? 'Some samples exceeded the evaluation limits' : verdict.reason === 'budget' ? BUDGET_SPENT : 'The property could not be checked'}${countsText(verdict.counts)}, so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id, ...(verdict.counts ? { counts: verdict.counts } : {}) } }
 	return undefined
@@ -753,6 +785,7 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (proved by ${PROOF_METHOD[verdict.method]}), so nothing was checked; validate reports it.` }
 		case 'incomplete':
 			if (verdict.reason === 'unreachable') return { claim, status: 'incomplete', text: `Not finished: no valid input reaches the holds (its follow-up inputs are always out of range, or evaluation always fails; proved by ${PROOF_METHOD[verdict.method]}); validate reports it.` }
+			if (verdict.reason === 'unreached') return { claim, status: 'incomplete', text: `Not finished: ${NOT_REACHED}; validate reports it.` }
 			return { claim, status: 'incomplete', text: `Not finished: ${NOT_FINISHED[verdict.reason]}; validate reports it.` }
 	}
 }
