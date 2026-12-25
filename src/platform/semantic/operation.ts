@@ -19,8 +19,8 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  * - `params` 是呼叫時帶進來的名詞（每次呼叫各自取值，D463 (1)），`changes` 是這個結果會改的名詞，沒列的維持原值。兩者都存名詞的內部 ID，MCP 寫名詞的
  *   `key`、`tmp:` 代號或 ID（`operation-key-view.ts`）。`params` 選填，有寫就至少一個（和選填的關係相同）；`changes` 必填、可以是空的，寫入時省略等於空的
  *   （`nodes.ts`，比照 Scenario 的 `given`）。
- * - `returns` 是這個結果交給呼叫端的名詞（邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1；寫法還沒定案）：選填，有寫就至少一個，寫法和 `changes` 相同。回傳的值只屬於這一次，
- *   不是存下來的資料：操作前沒有它的值，沒有回傳它的結果之後也沒有。所以同一個操作裡，同一個名詞不能同時是 `returns` 和任何一個結果的 `changes`，也不能同時是 `returns` 和 `params`。
+ * - `returns` 是這個結果交給呼叫端的名詞（邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1、D515）：選填，有寫就至少一個，寫法和 `changes` 相同。回傳的值只屬於這一次，
+ *   不是存下來的資料：沒有 `definedBy` 的，操作前沒有它的值，沒有回傳它的結果之後也沒有；有 `definedBy` 的操作前後都照定義算（`operation-returns.ts`）。同一個操作裡，同一個名詞不能同時是 `returns` 和任何一個結果的 `changes`，也不能同時是 `returns` 和 `params`。
  * - 結果是帶 ID 的元素（D323、D358），順序就是合成時的優先順序（D463 (3)）。`key` 在這個操作裡不重複，比對用 ASCII 小寫（D341、D374）；`code` 是對外的代碼，
  *   任意不空的一行字串，在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358、D370）；至少一個結果（11 §2〔推得：D463、D472〕）。
  * - 只有失敗的結果可以寫 `source: "environment"`（D463 (1)）。
@@ -30,7 +30,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  * **寫入時拒絕**（A 級，21 §4「問題的分級」〔共識：D472〕），{@link validateOperationData}：形狀、字面值、ID 格式；結果的 `id`、`key`、`code` 重複，`params`、
  * `changes`、`returns` 裡的重複；同一個名詞同時是 `returns` 和 `changes`、或 `returns` 和 `params`；`source` 寫在成功的結果上；`whenUnavailable` 不是這個操作的失敗結果；結果和事件的數量上限。名稱空間的重複在 `names.ts`。
  *
- * **validate 的 B 級**（`index-contributors.ts`）：`params`、`changes`、`returns` 指到不存在的資源或不是名詞，`events` 的 Lifecycle、事件和 `creates` 指錯（D489 (3)）；指到已軟刪除
+ * **validate 的 B 級**（`index-contributors.ts`）：`params`、`changes`、`returns` 指到不存在的資源或不是名詞，別的操作回傳的名詞列在 `changes`、或有 `definedBy` 又列在 `params`（D515，`operation-returns.ts`），`events` 的 Lifecycle、事件和 `creates` 指錯（D489 (3)）；指到已軟刪除
  * 的目標只警告（D110），在交接範圍內擋 G2。
  */
 
@@ -305,7 +305,7 @@ export function withSortedReturns(content: Readonly<Record<string, unknown>>): R
 	return { ...content, outcomes: content.outcomes.map(outcome => isRecord(outcome) && Array.isArray(outcome.returns) ? { ...outcome, returns: [...outcome.returns].sort() } : outcome) }
 }
 
-/** 這個操作的任何一個結果會回傳的名詞：操作前都沒有值。 */
+/** 這個操作的任何一個結果會回傳的名詞。操作前沒有值的是其中沒有 `definedBy` 的（`examples-check.ts` 的 `returnedOnlyAfter`，D515）。 */
 export function returnedNouns(outcomes: readonly StoredOutcome[]): ReadonlySet<string> {
 	return new Set(outcomes.flatMap(outcome => outcome.returns ?? []))
 }

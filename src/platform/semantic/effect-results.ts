@@ -11,7 +11,7 @@ import { refReferences, type StoredListType, type StoredNounType } from './noun-
 import { outcomeRepaired, outcomeReturns, type StoredOutcome } from './operation'
 import { checkClaim, checkEffectConflict, checkEffectValues, effectConflictSubjects, effectValueSubjects, foundBy, inPlace, mergedEffects, outcomeEffects, outcomePremise, proveProperty, readsReturned, referencesOf, replayOutcome, show, type ClaimPlace, type ConclusionCheck, type ConclusionClaim, type ConclusionFinding, type EffectRef, type InvalidPlace, type ReplayOutcome, type StoredConclusionProperty } from './operation-conclusions'
 import type { LifecycleDomainResolver } from './decision-table-check'
-import { operationReturnedNouns } from './operation-returns'
+import { returnedOnlyAfter } from './examples-check'
 import { callParams } from './operation-under-test'
 import { allOf, anyOf, TRUE } from './stored-conditions'
 
@@ -91,7 +91,7 @@ function subjectOf(world: ExpressionWorld, operation: WorldOperation, position: 
 	const targets = endangered(world, noun, set)
 	const known = targets.filter(target => !unknownAfter(world, outcome, set, target))
 	const linked = known.length > 0 && !unknownAfter(world, outcome, set, noun) && !callOnly(world, operation.id, outcomeEffects(world, operation.id, outcome.id)).includes(noun)
-		&& (Object.hasOwn(set, noun) || !operationReturnedNouns(world, operation.id).has(noun))
+		&& (Object.hasOwn(set, noun) || !returnedOnlyAfter(world, operation.id).has(noun))
 	const fits = Object.hasOwn(set, noun) && mayMisfit(type, set[noun])
 	const list = Array.isArray(operation.data.outcomes) ? operation.data.outcomes as readonly unknown[] : []
 	const at = list.findIndex(item => (item as { id?: unknown } | null)?.id === outcome.id)
@@ -113,7 +113,7 @@ function perCall(world: ExpressionWorld): ReadonlySet<string> {
 	if (!found) {
 		const operations = world.operations().filter(operation => !operation.deleted)
 		const stored = new Set(operations.flatMap(operation => operation.outcomes.flatMap(outcome => outcome.changes)))
-		heldElsewhere.set(world, found = new Set(operations.flatMap(operation => [...callParams(operation), ...operationReturnedNouns(world, operation.id)]).filter(noun => !stored.has(noun))))
+		heldElsewhere.set(world, found = new Set(operations.flatMap(operation => [...callParams(operation), ...returnedOnlyAfter(world, operation.id)]).filter(noun => !stored.has(noun))))
 	}
 	return found
 }

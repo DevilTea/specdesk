@@ -94,12 +94,17 @@ describe('edits compared with an independent reference', () => {
 			.toBeGreaterThan(seen.falseClaims * 0.75)
 	})
 
-	it('answers the same for nouns that belong to the source inputs only', () => {
+	it('draws 200 different definitions for the source-only comparison', () => {
+		expect(new Set(seeds(4000, 200)
+			.map(seed => JSON.stringify(randomSourceOnly(randomOf(seed))))).size)
+			.toBe(200)
+	})
+
+	// 200 份定義分成四題：放在同一題時，CI 較慢的機器會超過時間上限。
+	it.each([4000, 4050, 4100, 4150])('answers the same for nouns that belong to the source inputs only (50 definitions from seed %i)', (from) => {
 		const seen = { proved: 0, counterexample: 0, incomplete: 0, dangling: 0, failed: 0 }
-		const definitions = new Set<string>()
-		for (const seed of seeds(4000, 100)) {
+		for (const seed of seeds(from, 50)) {
 			const definition = randomSourceOnly(randomOf(seed)) as Written
-			definitions.add(JSON.stringify(definition))
 			const result = defineExpression(definition) as Written
 			expect(result.diagnostics, String(seed))
 				.toEqual([])
@@ -129,10 +134,8 @@ describe('edits compared with an independent reference', () => {
 				}
 			}
 		}
-		expect(definitions.size)
-			.toBe(100)
 		expect(Math.min(...Object.values(seen)))
-			.toBeGreaterThan(25)
+			.toBeGreaterThan(12)
 	})
 
 	it('only claims a size that no input within it violates when the list has no maxItems', () => {

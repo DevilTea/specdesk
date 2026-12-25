@@ -759,7 +759,7 @@
       "outcome_kind": "A condition or permission anchor must name a failure outcome.",
       "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation.",
       "operation_reads_created_state": "A condition or permission Rule reads the state of a Lifecycle this operation creates; before the operation the subject does not exist.",
-      "operation_reads_returned_noun": "A condition or permission Rule reads a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
+      "operation_reads_returned_noun": "A condition or permission Rule reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
       "event_triggered_by_operation": "The anchor is on an event an operation triggers; anchors for such events belong on the operation."
     },
     "expression": {
@@ -911,7 +911,7 @@
       "ref_target_missing": "For some inputs that select the outcome, a ref of this noun points to no item afterwards, for example because that item was removed. Change the refs in the same outcome, or add a condition that rules these inputs out.",
       "result_check_incomplete": "Whether the values after the outcome fit their types, or whether every ref still points to an item, was not fully checked.",
       "change_unlisted": "The effect changes a noun that neither the outcome’s changes nor its returned nouns list.",
-      "reads_returned_noun": "The effect reads a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
+      "reads_returned_noun": "The effect reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
       "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set.",
       "add_order_unknown": "Two effects of the same outcome add items to a list whose order matters, and nothing says whose come first. Write them in one effect, in the order they are added.",
       "replace_and_edit": "Effects of the same outcome do not go together: one replaces the whole list and another changes its items. Write them as one effect.",
@@ -923,6 +923,8 @@
       "event_missing": "An event the outcome triggers is not a public event of that Lifecycle.",
       "outcome_not_given": "No condition or permission Rule anchored on this operation gives this failure outcome, so the operation never returns its code.",
       "return_not_computed": "The outcome gives this noun to the caller, but no effect of the outcome sets it and it has no definition that computes it, so the model does not know its value.",
+      "changes_returned_noun": "One operation gives this noun to the caller, and another lists it among the nouns it changes. A returned value belongs to that one call and is not stored; store it in another noun.",
+      "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
       "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",

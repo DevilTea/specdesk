@@ -613,8 +613,8 @@ export const OPERATION_INVARIANT_ASSUMPTIONS: readonly string[] = Object.freeze(
  */
 export const OPERATION_INVARIANT_PROOF_ASSUMPTION = 'The inputs are those for which the composed outcome is the anchored outcome: the condition and permission Rules select it (text-only anchors are projected out: any value is possible; no such input falls where a table that could change the outcome has no single answer), and in the state before the operation its triggered events are all available in order, or an event of the outcome the tables select is unavailable and replaces it with this one (D463, D493, D494); the Predicate holds before the operation. Decision table outputs read lie in the region the table gives each value, no such input is left without a single answer by those tables (a gap or a contradiction), and a noun defined by an output equals it (D468); Lifecycle states read are limited to reachable ones.'
 
-/** {@link OPERATION_INVARIANT_PROOF_ASSUMPTION}，Predicate 讀到操作回傳（`returns`）的名詞時：操作前沒有它的值，證明沒有用「操作前就成立」的前提（`operation-conclusions.ts`）。 */
-export const OPERATION_INVARIANT_RETURNED_ASSUMPTION = OPERATION_INVARIANT_PROOF_ASSUMPTION.replace('the Predicate holds before the operation.', 'the Predicate reads a noun the operation returns, which has no value before it, so nothing is assumed about the Predicate before the operation.')
+/** {@link OPERATION_INVARIANT_PROOF_ASSUMPTION}，Predicate 讀到操作回傳（`returns`）的名詞時：它的值只屬於這一次呼叫，證明沒有用「操作前就成立」的前提（`operation-conclusions.ts`）。 */
+export const OPERATION_INVARIANT_RETURNED_ASSUMPTION = OPERATION_INVARIANT_PROOF_ASSUMPTION.replace('the Predicate holds before the operation.', 'the Predicate reads a noun the operation returns, whose value belongs to that one call, so nothing is assumed about the Predicate before the operation.')
 
 /**
  * 一個錨點在 Lifecycle 欄的格子，和它是不是依據（invariant 錨點，D279）。`view` 是錨點所在的 Lifecycle（不存在時是 `undefined`）。
