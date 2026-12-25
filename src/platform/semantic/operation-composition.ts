@@ -29,7 +29,7 @@ import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations,
  * | `operation.outcome_not_given` | 未完成 | 沒有 Rule 給出的失敗結果；\`whenUnavailable\` 引用的和 \`source: "environment"\` 的不算 |
  * | `operation.outcome_shadowed` | 未完成 | 有 Rule 給出，但給出它的每一組輸入都有更前面的失敗結果（合成後的表裡給它的列都不會生效）；\`whenUnavailable\` 引用的和 \`source: "environment"\` 的不算 |
  * | `operation.success_undecided` | 未完成 | 好幾個 `success`，卻沒有一張決策表輸出其中兩個以上（位置是 `/outcomes`） |
- * | `operation.failures_overlap` | 資訊 | 兩條 Rule 對同一組輸入給出不同的失敗結果（照順序決定，不算矛盾；位置是後面的那個結果） |
+ * | `operation.failures_overlap` | 資訊 | 不同的 Rule 對同一組輸入給出不同的失敗結果（照順序決定，不算矛盾；一個操作一筆，位置是 `/outcomes`，訊息列出每個結果排在哪些結果前面） |
  * | `operation.composition_check_incomplete` | 檢查沒有完成 | 決策表或合成後的表超過分析的預算（位置是 `/outcomes`）；這時不檢查被蓋掉的結果和重疊 |
  *
  * 「給出」看結構：實際上沒有刪除、錨點格式正確的 Rule 的錨點 `outcome`，或決策表適用這個操作的列輸出的結果。有結果的輸出的表照存放的列算，表有 validate 的
@@ -44,7 +44,7 @@ import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations,
 
 export type CompositionFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; target?: string }>
 
-/** 一種診斷最多列出幾筆（其餘不列；和決策表的上限相同的量級）。 */
+/** `operation.failures_overlap` 的訊息最多列出幾個排在前面的結果（其餘只寫數量）。 */
 const MAX_LISTED = 100
 
 /** 合成時一條 Rule 的一個來源給出的一個結果的區域（以合成後的欄的 key 寫的方塊）。 */
@@ -328,23 +328,23 @@ function composedFindings(composed: ComposedAnalysis, overlaps: ComposedAnalysis
 		add({ kind: 'unfinished', code: 'operation.outcome_shadowed', path: `/outcomes/${position.get(outcome)}`, message: `The failure outcome ${keyOf(outcome)} is given by ${[...given.get(outcome) ?? []].join(', ')}, but every input that gives it gives a failure outcome listed before it, so ${keyOf(outcome)} is never returned; the earliest failure in outcomes wins (11 §7.4, D463). Each predicate and text-only anchor counts as an independent condition (18 §2.1).`, target: outcome })
 	}
 
-	// 兩條 Rule 給出不同的失敗結果：依結果的組合列一筆，位置是後面的那個結果。
+	// 兩條 Rule 給出不同的失敗結果：每個操作一筆，照順序列出每個結果排在哪些結果前面。
 	const pieceOf = new Map(failureRules.map(item => [item.rule.id, item.piece]))
-	const pairs = new Map<string, { first: StoredOutcome; second: StoredOutcome; rules: Set<string> }>()
+	const later = new Map<string, Set<string>>()
 	for (const group of overlaps.contradictions) {
 		const involved = group.rules.flatMap(id => pieceOf.get(id) ?? [])
 		for (const left of involved) {
 			for (const right of involved) {
 				if (left.rule === right.rule || order.get(left.outcome)! >= order.get(right.outcome)!) continue
-				const key = `${left.outcome}\u0000${right.outcome}`
-				const entry = pairs.get(key) ?? { first: outcomes[order.get(left.outcome)!]!, second: outcomes[order.get(right.outcome)!]!, rules: new Set<string>() }
-				entry.rules.add(left.rule).add(right.rule)
-				pairs.set(key, entry)
+				later.set(left.outcome, (later.get(left.outcome) ?? new Set()).add(right.outcome))
 			}
 		}
 	}
-	for (const entry of [...pairs.values()].slice(0, MAX_LISTED)) {
-		add({ kind: 'information', code: 'operation.failures_overlap', path: `/outcomes/${position.get(entry.second.id)}`, message: `The Rules ${[...entry.rules].sort().join(', ')} give the failure outcomes ${entry.first.key} and ${entry.second.key} for the same inputs; the operation returns ${entry.first.key}, the one listed first in outcomes. This is not a contradiction (11 §7.4, D463).`, target: entry.second.id })
+	if (later.size > 0) {
+		const inOrder = (ids: Iterable<string>) => [...ids].sort((left, right) => order.get(left)! - order.get(right)!)
+		const chains = inOrder(later.keys()).map(first => `${keyOf(first)} before ${inOrder(later.get(first)!).map(keyOf).join(', ')}`)
+		const more = chains.length > MAX_LISTED ? `; and ${chains.length - MAX_LISTED} more` : ''
+		add({ kind: 'information', code: 'operation.failures_overlap', path: '/outcomes', message: `Different Rules can give different failure outcomes for the same inputs, and the operation returns the one listed first in outcomes: ${chains.slice(0, MAX_LISTED).join('; ')}${more}. This is not a contradiction; check that this is the order the caller should see (11 §7.4, D463).` })
 	}
 	return findings
 }

@@ -927,7 +927,7 @@
       "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
-      "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",
+      "failures_overlap": "Different Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction; check that this is the order the caller should see.",
       "composition_check_incomplete": "The operation has too many outcomes or too large a decision table to compose, so covered outcomes and overlapping Rules were not checked.",
       "event_unavailable_unhandled": "An event an outcome triggers is not available in some reachable state of the Lifecycle, and it has no whenUnavailable outcome.",
       "event_check_incomplete": "The Lifecycle is too large to list its reachable states within the limit, so whether the triggered event is available in each of them was not checked."
