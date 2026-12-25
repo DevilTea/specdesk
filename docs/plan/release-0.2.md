@@ -4,7 +4,7 @@
 
 > **比較的起點**：repo 沒有 0.1.0 的 tag 或 release，`package.json` 從第一個 commit 起就是 0.1.0，所以沒有明確的起點。這份以 2026-12-16 的 `main`（`53d3409b6`）當作 0.1.0，之後的變更都列進來。實例如果中途跟著 `main` 更新過，下面有些變更你已經有了；看[資料庫](#資料庫)的版本就知道升到哪裡。
 >
-> **內容的終點**：寫到 #338。還沒 merge 的 #339（操作的結果可以寫系統自己挑的值）沒有寫進來，出版時有併入再補（待確認）。
+> **內容的終點**：寫到 #341。還沒 merge 的 #339（操作的結果可以寫系統自己挑的值）沒有寫進來，出版時有併入再補（待確認）。
 
 ## 重點
 
@@ -111,8 +111,8 @@
 | --- | --- |
 | 多出 `effect.result_out_of_range`、`effect.ref_target_missing` | 操作後的值合不合型別、ref 指不指得到，現在不用例子列也會檢查。通常是少了一個條件，或同一個結果要一起移除、改掉指過來的項目 |
 | 多出 `effect.result_check_incomplete` | 上面那種檢查沒有查完。只提醒，不擋 merge |
-| 多出 `operation.change_not_computed` | `changes` 列的名詞沒有 `effect`，也不是由定義算出的，所以操作後的值不知道。以前沒有提示。補上 `effect`。只提醒，不擋 merge |
-| 多出 `anchor.invariant_not_checked` | 不變量在這個結果完全沒有查：沒有證明，也沒有抽樣。以前沒有提示，看起來像通過。訊息寫了原因，照 skill 的 `authoring/operation-details.md` 第 4 節改。只提醒，不擋 merge |
+| 多出 `operation.change_not_computed` | `changes` 列的名詞沒有 `effect`，也不是由定義算出的，所以操作後的值不知道，也沒有檢查。以前沒有提示。補上 `effect`；那個結果其實不會改它時，從 `changes` 拿掉。只提醒，不擋 merge |
+| 多出 `anchor.invariant_not_checked` | 不變量在這個結果完全沒有查：沒有證明，也沒有抽樣。以前沒有提示，看起來像通過。訊息寫了是哪個結果、原因和怎麼改，細節看 skill 的 `authoring/operation-details.md` 第 4 節。只提醒，不擋 merge |
 | 以前「已證明」或「檢查沒有完成」的不變量變成 `anchor.effect_breaks_invariant` | 只看這一次呼叫的值（參數、回傳的名詞，和由它們算出的）的不變量，不再先假設操作前成立。以前的「已證明」沒有意義。把不收的呼叫寫成有 Predicate 的條件、縮小參數的型別，或更正不變量。條件只有文字時不會排除任何呼叫 |
 | 外部系統決定的結果（`source: "environment"`）上，有些矛盾消失 | 決策表宣告不可能的組合不再拿來當反例 |
 | 決策表有宣告不可能的組合時，少數操作多出矛盾 | 宣告的欄求不出值時，以前整個排除、漏掉了真的矛盾 |
