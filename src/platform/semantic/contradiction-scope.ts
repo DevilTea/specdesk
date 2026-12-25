@@ -8,6 +8,7 @@ import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
 import { worldOutputs } from './examples-columns'
 import { guardsOfLifecycle, invariantRowScope, operationLifecycles } from './examples-check'
 import { eventPathOf } from './event-path'
+import { effectResultSubjects } from './effect-results'
 import { effectReferences } from './expression-format'
 import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, nounDependencies, propertyDependencies, tableDependencies } from './expression-impact'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
@@ -35,7 +36,8 @@ import { lifecycleTriggers } from './operation-lifecycle'
  *   `assume`）的依賴。
  * - **錨在操作上的 invariant 的錨點**（位置是那個錨點，`effect` 之後不成立，D464 (2)、D495）：上一點，加上操作、錨在它上面的 Rule 和它們的依賴（同結果欄），和
  *   結果觸發、建立的 Lifecycle。同一條 Rule 其他位置的矛盾（決策表、公式）照上一點。
- * - **操作**（同一個結果的兩個 `effect` 不一致，D464 (2)、D495）：操作、錨在它上面的 Rule 和它們的依賴，和結果觸發、建立的 Lifecycle。
+ * - **操作**（同一個結果的兩個 `effect` 不一致，D464 (2)、D495；操作後的值不合型別，D519）：操作、錨在它上面的 Rule 和它們的依賴，結果觸發、建立的 Lifecycle，和有 ref 指到它
+ *   改的清單的名詞（操作和 Rule 都不一定寫到它們）。位置分不出是哪一種矛盾，照「拿不準時寧可多綁」都算。
  * - **Lifecycle**（必要斷言失敗）：Lifecycle 自己，加上當它 guard 的每一張決策表的依賴（W-05，11 §7.4〔共識：D405〕：guard 抽象的結論讀這些
  *   表；矛盾是不是只在 guard 之下才有，位置看不出來，照「拿不準時寧可多綁」一律算進去）。
  * - **其他節點**：那個節點自己。
@@ -151,8 +153,11 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 			const anchor = anchorIndex === undefined ? undefined : anchorsOf(resource.data)[anchorIndex]
 			if (anchor && isOperationAnchor(anchor) && anchor.kind === 'invariant' && world.operation(anchor.operationId)) conclusionNodes(anchor.operationId, nodes, seen)
 		}
-		// 同一個結果的兩個 `effect` 不一致（`effect.conflict`）：操作和錨在它上面的 Rule 的依賴。
-		else if (resource.kind === 'operation') conclusionNodes(resource.id, nodes, seen)
+		// `effect` 的矛盾（`effect.conflict`、`effect.result_out_of_range`、`effect.ref_target_missing`）：操作和錨在它上面的 Rule 的依賴，和檢查讀到的名詞。
+		else if (resource.kind === 'operation') {
+			conclusionNodes(resource.id, nodes, seen)
+			for (const { noun } of effectResultSubjects(world, resource.id)) expand(noun, nodes, seen)
+		}
 		else if (resource.kind === 'lifecycle') {
 			for (const guard of guardsOfLifecycle(resource.id, world)) expand(guard.table.id, nodes, seen)
 			// 由操作推出的 guard（D463 (4)）：觸發這份 Lifecycle 的事件的操作和錨在上面的 Rule。

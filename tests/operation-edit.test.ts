@@ -80,7 +80,9 @@ type Engine = Awaited<ReturnType<typeof workspace>>['engine']
 
 const PREFIXES = ['example.', 'anchor.', 'effect.', 'operation.', 'expression.', 'property.', 'validation.', 'formula.', 'noun.']
 const found = async (engine: Engine): Promise<readonly ValidationDiagnostic[]> => withoutLifecycleChecks(await validate(engine)).filter(item => PREFIXES.some(prefix => item.code.startsWith(prefix)))
-const problems = async (engine: Engine) => (await found(engine)).filter(item => item.kind !== 'information').map(item => [item.kind ?? item.level, item.code])
+/** 操作後的值合不合型別（D519）在 `effect-results.test.ts` 測；這裡的清單沒有加條件，新增、改大都可能放不進去。 */
+const RESULT_CODES: readonly string[] = ['effect.result_out_of_range', 'effect.ref_target_missing', 'effect.result_check_incomplete']
+const problems = async (engine: Engine) => (await found(engine)).filter(item => item.kind !== 'information' && !RESULT_CODES.includes(item.code)).map(item => [item.kind ?? item.level, item.code])
 const statuses = async (engine: Engine, id: string) => (await readSemanticNodeById(engine, id)).view!.examples!.rows!.map(row => Object.fromEntries(row.expects.map(item => [item.display, item.status])))
 const actual = async (engine: Engine, id: string, column: string) => (await readSemanticNodeById(engine, id)).view!.examples!.rows!.map(row => row.expects.find(item => item.display === column)?.actual)
 

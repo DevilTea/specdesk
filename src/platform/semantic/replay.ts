@@ -5,6 +5,7 @@ import { isRecord } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import type { ClaimSubject, ReplayedClaim } from './claim-slice'
 import type { LifecycleDomainResolver } from './decision-table-check'
+import { effectResultClaim, effectResultSubjects, replayEffectResult } from './effect-results'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, declaredInputs, inputsAgain } from './expression-compile'
 import type { SamplingDetail } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
@@ -15,7 +16,7 @@ import { effectConflictSubjects, invariantSubject, replayEffectConflict, replayO
  * 反例拿到另一份內容重放（D472、D499、D505；設計 research/logic-extension.md §1.5）：一邊找到的反例，同一組輸入在另一邊是不是也讓同一個主張不成立。只求值一次，不證明也不抽樣，
  * 所以另一邊沒有查完、或抽樣剛好沒抽到時，也分得出這個矛盾是不是本來就有。
  *
- * - **同一個主張**（{@link replaySubject}）：同一個公式、Predicate、性質；同一個操作、結果和名詞的比對；內容相同的錨點（錨點沒有 ID，和比對位置時同一種認法）。另一邊沒有時不用重放。
+ * - **同一個主張**（{@link replaySubject}）：同一個公式、Predicate、性質；同一個操作、結果和名詞的比對，或操作後的值；內容相同的錨點（錨點沒有 ID，和比對位置時同一種認法）。另一邊沒有時不用重放。
  * - **輸入**照 ID 對過去，改 `key` 不影響；另一邊沒有的名詞和欄位拿掉。另一邊多讀了名詞、或那組輸入在那裡不合法時，重放不出來（`unknown`），和那裡成立（`holds`）分開。
  * - **決策表的輸出**不照抄：操作的結論讀到的輸出換成另一邊的表在這組輸入上決定的值（`operation-conclusions.ts` 的 `replayOnce`）。
  *
@@ -55,6 +56,13 @@ function claimOf(item: Replayable, node: string, sampling: SamplingDetail, found
 			const same = effectConflictSubjects(other, node).find(subject => subject.outcome === outcome && subject.noun === item.target)
 			return same && { kind: 'effect', operation: node, outcome: same.outcome, noun: same.noun }
 		}
+		case 'effect.result_out_of_range':
+		case 'effect.ref_target_missing': {
+			const asked = effectResultClaim(item.code)!
+			const outcome = effectResultSubjects(found, node).find(subject => `/outcomes/${subject.position}` === item.path && subject.noun === item.target)?.outcome
+			const same = effectResultSubjects(other, node).find(subject => subject.outcome === outcome && subject.noun === item.target && subject[asked])
+			return same && { kind: 'effectResult', operation: node, outcome: same.outcome, noun: same.noun, asked }
+		}
 		default: return undefined
 	}
 }
@@ -84,6 +92,7 @@ export async function replayClaim(world: ExpressionWorld, { of, inputs }: Replay
 			const subject = effectConflictSubjects(world, of.operation).find(item => item.outcome === of.outcome && item.noun === of.noun)
 			return subject ? replayEffectConflict(world, subject, lifecycles(), inputs) : 'unknown'
 		}
+		case 'effectResult': return replayEffectResult(world, of, lifecycles(), inputs)
 		case 'invariant': {
 			const subject = invariantSubject(world, of.rule, of.index)
 			return subject ? replayOperationInvariant(world, subject, lifecycles(), inputs) : 'unknown'

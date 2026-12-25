@@ -120,7 +120,7 @@ describe('a validation that does not wait (D499)', () => {
 	})
 })
 
-/** 每一種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；`effect` 讀到沒給的值；寫了 `assume` 的錨點。每一種都有反例。 */
+/** 每一種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；`effect` 讀到沒給的值；操作後的值放不進型別；寫了 `assume` 的錨點。每一種都有反例。 */
 async function everyKind() {
 	const { engine } = await expressionWorkspace(cleanup)
 	const int = (value: string) => ({ literal: { type: 'integer', value } })
@@ -150,12 +150,12 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		const { index, world } = await everyKind()
 		const sampled = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.sampling)
 		const waited = await validateDerivedIndex(index)
-		expect(sampled(waited).map(item => item.code)).toEqual(expect.arrayContaining(['effect.conflict', 'effect.value_absent', 'anchor.effect_breaks_invariant', 'anchor.assume_counterexample']))
+		expect(sampled(waited).map(item => item.code)).toEqual(expect.arrayContaining(['effect.conflict', 'effect.value_absent', 'effect.result_out_of_range', 'anchor.effect_breaks_invariant', 'anchor.assume_counterexample']))
 		const claims = holdClaims()
 		const gate = claimGate('now')
 		expect(sampled(await validateWith(index, gate))).toEqual([])
 		const all = claimsIn(world).map(item => JSON.stringify(item.subject)).sort()
-		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'effectValues', 'invariant', 'anchor']))
+		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'effectValues', 'effectResult', 'invariant', 'anchor']))
 		expect(gate.open.map(item => JSON.stringify(item.subject)).sort()).toEqual(all)
 		for (const item of sampled(waited)) expect(gate.open.some(open => open.node === item.node && item.path.startsWith(open.path) && open.target === item.target), `${item.code} ${item.path}`).toBe(true)
 		claims.open()
@@ -173,7 +173,7 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		expect(claims.started).toEqual([])
 		expect([gate.open.length, gate.counts.skipped]).toEqual([0, total])
 		expect(skipped).toHaveLength(total)
-		expect(new Set(skipped.map(item => item.code))).toEqual(new Set(['formula.sampling_incomplete', 'anchor.sampling_incomplete', 'anchor.invariant_proof_incomplete', 'effect.conflict_check_incomplete', 'effect.value_check_incomplete']))
+		expect(new Set(skipped.map(item => item.code))).toEqual(new Set(['formula.sampling_incomplete', 'anchor.sampling_incomplete', 'anchor.invariant_proof_incomplete', 'effect.conflict_check_incomplete', 'effect.value_check_incomplete', 'effect.result_check_incomplete']))
 	})
 
 	it('compares with the target branch by the stable place of an anchor, not by its position', async () => {
@@ -195,7 +195,8 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		const first = await checkMergeIndexes({ result, base })
 		expect(first.contradictions).toEqual([])
 		// `effect` 的比對也讀到錨在這個操作上的 Rule，所以它在兩邊也不同。等的是把反例拿到目標分支重放（D505），位置是結果上的。
-		expect(first.open.map(item => [item.subject.kind, item.node, item.path])).toEqual([['replay', ids['tmp:op'], '/outcomes/0'], ['replay', rule, '/anchors/0']])
+		// 操作上有兩筆：兩個 `effect` 不一致，和合計加一之後超出範圍（D519）。
+		expect(first.open.map(item => [item.subject.kind, item.node, item.path])).toEqual([['replay', ids['tmp:op'], '/outcomes/0'], ['replay', ids['tmp:op'], '/outcomes/0'], ['replay', rule, '/anchors/0']])
 		claims.open()
 		await claimsSettled(await requestClaims('y', first.open), new Promise(() => {}))
 		expect(await checkMergeIndexes({ result, base })).toMatchObject({ contradictions: [], open: [] })

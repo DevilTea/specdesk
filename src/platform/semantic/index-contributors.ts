@@ -23,13 +23,14 @@ import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH,
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
-import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
+import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
 import { listEffectFindings } from './effect-values'
 import { NO_INNER_LIST, returnedReadByCondition, returnedReadByEffect, returnedValueFindings } from './operation-returns'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
 import { rankTieFindings } from './rank-ties'
 import { replaceable } from './list-map'
+import { effectResultFindings } from './effect-results'
 import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
@@ -503,11 +504,12 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 	return found
 }
 
-/** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`）。 */
+/** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`），和操作後的值合不合型別（D519，`effect-results.ts`）。 */
 async function operationClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	const world = indexWorld(index)
 	if (resource.deleted || fullSemanticCheck('operation', resource).length > 0 || world.operation(resource.id)?.file !== resource.file) return []
-	return placed(resource, await effectConflictFindings(world, resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), context.claims))
+	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
+	return placed(resource, [...await effectConflictFindings(world, resource.id, lifecycles, context.claims), ...await effectResultFindings(world, resource.id, lifecycles, context.claims)])
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */
@@ -933,7 +935,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		// 錨在操作上的 invariant 的證明（D464 (2)、D495）：讀錨在同一個操作上的其他 Rule（結果的合成和 `effect`），和操作的結果觸發、建立的 Lifecycle。
 		...(kind === 'rule' ? { targetReferrerKinds: { [ANCHOR_RELATION]: ['operation'], [ANCHOR_OPERATION_RELATION]: ['rule'] }, targetReferences: { [ANCHOR_OPERATION_RELATION]: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] } } : {}),
 		// 操作的結果的合成（D463 (3)）：要讀錨在它上面的 Rule，和那些 Rule 的決策表讀到的定義。
-		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true } : {}),
+		// 操作後的值（D519）：要讀 ref 指到它改的清單的名詞，和那些名詞有沒有操作存下來。
+		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true, targetHolders: { [OPERATION_CHANGES_RELATION]: { kind: 'noun', referrers: ['operation'] }, [OPERATION_RETURNS_RELATION]: { kind: 'noun', referrers: ['operation'] } } } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
 		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),

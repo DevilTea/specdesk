@@ -4,6 +4,7 @@ import { diagnosticMatchKey, markPreExisting } from '../derived-index/validate'
 import type { DecisionBind, DecisionBinding, DecisionFinding, DecisionKind } from '../reviews/decision-binding'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND } from '../reviews/threads'
 import type { CoverageReport } from '../semantic/coverage'
+import { EFFECT_RESULT_CODES } from '../semantic/effect-results'
 import { definitionPath } from '../semantic/expression-format'
 import { NORMALIZATION_HINT_CODE } from '../semantic/normalization'
 import type { HandoffExpansion } from './expansion'
@@ -212,25 +213,25 @@ const DECISION_TABLE_PATH = '/decisionTable'
 /** 超出值域的已知矛盾（`expression-sampling.ts`）：歸屬公式（D314），也可能報在發現它的 Predicate 的位置上。 */
 const FORMULA_OUT_OF_RANGE_CODE = 'formula.result_out_of_range'
 
-/** 操作的結果（`operation.ts`）和同一個結果的兩個 `effect` 不一致的已知矛盾（`operation-conclusions.ts`，D464 (2)、D495）。 */
+/** 操作的結果（`operation.ts`）和它的 `effect` 的已知矛盾：同一個結果的兩個不一致（`operation-conclusions.ts`，D464 (2)、D495），操作後的值不合型別、ref 指不到（`effect-results.ts`，D519）。 */
 const OUTCOMES_PATH = '/outcomes'
-const EFFECT_CONFLICT_CODE = 'effect.conflict'
+const EFFECT_CODES: readonly string[] = ['effect.conflict', ...EFFECT_RESULT_CODES]
 
-/** 範圍外的 Rule 檔案裡要算已知矛盾的一個位置：`path` 本身或底下；有 `code` 時只算這個診斷碼。 */
-export type ExpandedPosition = Readonly<{ path: string; code?: string }>
+/** 範圍外的 Rule 檔案裡要算已知矛盾的一個位置：`path` 本身或底下；有 `codes` 時只算這些診斷碼。 */
+export type ExpandedPosition = Readonly<{ path: string; codes?: readonly string[] }>
 
 /**
  * 只因依賴展開才帶進來的定義（D362）裡，由範圍外的 Rule 持有的決策表（D411）、公式和 Predicate（D423）：持有它們的 Rule 的 ID → 那條 Rule 檔案裡
  * 要算的位置（依字碼排序）。決策表和公式的位置上的已知矛盾都算；Predicate 的位置上只算歸屬公式的超出值域。展開的操作（D463）是操作的 ID → `/outcomes` 上的
- * `effect.conflict`（D495）。這些位置上的已知矛盾擋交接，記在這些 Rule、操作上的豁免算進來。
+ * `effect.conflict`（D495）、`effect.result_out_of_range` 和 `effect.ref_target_missing`（D519）。這些位置上的已知矛盾擋交接，記在這些 Rule、操作上的豁免算進來。
  */
 export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): ReadonlyMap<string, readonly ExpandedPosition[]> {
 	const inScope = new Set(expansion.nodes.map(node => node.id))
 	const positions = new Map<string, Map<string, ExpandedPosition>>()
 	for (const definition of expansion.definitions) {
-		// 展開的操作（D463）：同一個結果的兩個 `effect` 不一致（`effect.conflict`，位置在 `/outcomes` 底下）〔推得：D411、D423、D486 (3)、D495〕。
+		// 展開的操作（D463）：`effect` 的已知矛盾（位置在 `/outcomes` 底下）〔推得：D411、D423、D486 (3)、D495、D519〕。
 		if (definition.kind === 'operation' && !inScope.has(definition.id)) {
-			positions.set(definition.id, (positions.get(definition.id) ?? new Map()).set(OUTCOMES_PATH, { path: OUTCOMES_PATH, code: EFFECT_CONFLICT_CODE }))
+			positions.set(definition.id, (positions.get(definition.id) ?? new Map()).set(OUTCOMES_PATH, { path: OUTCOMES_PATH, codes: EFFECT_CODES }))
 			continue
 		}
 		if (definition.holder === undefined || inScope.has(definition.holder)) continue
@@ -238,7 +239,7 @@ export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'n
 			? { path: DECISION_TABLE_PATH }
 			: definition.kind === 'formula'
 				? { path: definitionPath('formula', definition.id) }
-				: definition.kind === 'predicate' ? { path: definitionPath('predicate', definition.id), code: FORMULA_OUT_OF_RANGE_CODE } : undefined
+				: definition.kind === 'predicate' ? { path: definitionPath('predicate', definition.id), codes: [FORMULA_OUT_OF_RANGE_CODE] } : undefined
 		if (at === undefined) continue
 		positions.set(definition.holder, (positions.get(definition.holder) ?? new Map()).set(at.path, at))
 	}
@@ -371,7 +372,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const anchors = new Set(handoffAnchorIds(input.pinned))
 	// 依賴鏈上範圍外的決策表（D411）和公式（D423）：持有它的 Rule 上只算記錄了這些位置上的豁免的留言串（見檔頭）。
 	const positions = expandedDefinitionPositions(input.expansion)
-	const onExpanded = (node: string, path: string, code: string): boolean => positions.get(node)?.some(at => (path === at.path || path.startsWith(`${at.path}/`)) && (at.code === undefined || at.code === code)) === true
+	const onExpanded = (node: string, path: string, code: string): boolean => positions.get(node)?.some(at => (path === at.path || path.startsWith(`${at.path}/`)) && (at.codes === undefined || at.codes.includes(code))) === true
 	// 展開的定義上的 B 級 error（D486 (3)、(4)）：名詞算說明文字以外的位置，範圍外的 Rule 只算展開的定義自己的位置。
 	const errorScope = expandedDefinitionErrorScope(input.expansion)
 	const under = (path: string, at: string) => path === at || path.startsWith(`${at}/`)

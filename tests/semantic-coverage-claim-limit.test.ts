@@ -62,10 +62,14 @@ describe('coverage under the limit on the number of claims (D499, D491 (1))', ()
 			return { lit: levels('tmp:lit'), inv: levels('tmp:inv'), skipped }
 		}
 		expect(await under(claims.length)).toEqual({ lit: ['examples'], inv: ['proved'], skipped: [] })
-		// 只少了操作上的 invariant 的證明：層級照例子一致。
+		// 最先少掉的是操作後的值合不合型別（D519），不影響層級。
+		expect(claims.at(-1)!.subject.kind).toBe('effectResult')
+		expect(await under(claims.length - 1)).toEqual({ lit: ['examples'], inv: ['proved'], skipped: [ids['tmp:op']] })
+		// 再少了操作上的 invariant 的證明：層級照例子一致。
 		const proof = claims.findIndex(item => item.subject.kind === 'invariant')
-		expect(proof).toBe(claims.length - 1)
-		expect(await under(proof)).toEqual({ lit: ['examples'], inv: ['examples'], skipped: [ids['tmp:inv']] })
+		expect(proof).toBe(claims.length - 2)
+		const without = await under(proof)
+		expect({ ...without, skipped: [...without.skipped].sort() }).toEqual({ lit: ['examples'], inv: ['examples'], skipped: [ids['tmp:inv'], ids['tmp:op']].sort() })
 		// 錨點連到的 Predicate 沒有檢查：「沒有已知矛盾」沒有查完，不算依據。
 		const predicate = claims.findIndex(item => item.holder === ids['tmp:lit'])
 		expect(await under(predicate)).toMatchObject({ lit: [], skipped: expect.arrayContaining([ids['tmp:lit']]) })

@@ -189,6 +189,11 @@ export type IndexContributor = Readonly<{
 	 */
 	targetReferrerKinds?: Readonly<Record<string, readonly string[]>>
 	/**
+	 * {@link claims} 也讀這些關係的目標的持有者：`kind` 種類裡引用目標的資源，和一路引用它們的同種資源；再加上引用這些持有者的 `referrers` 種類的資源（只要它本身）。
+	 * 例如操作改了一份清單時，要看哪些名詞有 ref 指到它（可能經由另一個名詞的型別），和那些名詞有沒有操作存下來（D519）。
+	 */
+	targetHolders?: Readonly<Record<string, Readonly<{ kind: string; referrers: readonly string[] }>>>
+	/**
 	 * {@link check} 也讀經由某些關係引用的目標再往外的引用（W-03g1：Scenario 的例子表要讀它 `demonstrates` 的 Rule 的錨點的 Lifecycle 和 Predicate）。
 	 * key 是這種資源持有的關係，值是目標的哪些關係也要讀進索引：只看幾個資源的驗證寫到這種資源時，那些目標檔案的這些引用的目標也一起讀（內嵌元素再沿閉包往下讀）。
 	 */

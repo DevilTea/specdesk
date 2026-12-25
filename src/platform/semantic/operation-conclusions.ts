@@ -1,4 +1,4 @@
-import { evaluateExpressionProperty, type ExpressionInputs, type ExpressionBounded, type ExpressionSampleCounts } from 'bedrock/expression'
+import { evaluateExpressionFollowUp, evaluateExpressionProperty, sampleExpression, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionBounded, type ExpressionFollowUpClaim, type ExpressionSampleCounts } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
@@ -18,7 +18,7 @@ import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
-import { lifecycleCompiledName } from './lifecycle-elements'
+import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { onlyIfOf, refReferences, type StoredField } from './noun-type'
 import { answered, changedFields, changedWhen, entryFits, everyItem, fieldsAfter, listChange, listMap, mergedListEntry, resizes, type ListChange } from './list-map'
 import { allOf, anyOf, FALSE, notOf, readField, TRUE } from './stored-conditions'
@@ -48,6 +48,8 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
  *   或算出沒有值、要放進必填的名詞或欄位。前提保證有值的（例如 condition 錨點的 Predicate 已經問過 `isPresent`）查得出一定有，不報。位置是 Rule 的 `/expression/effects/<i>`。
  *
  * - **`effect` 會不會並列**（`effect.order_tied`，D498 (2)；設計 §3.2，未完成）：同樣的前提下，`set` 用到的取第一筆有好幾筆並列、結果又不同。閉包沒有取第一筆時不問。
+ *
+ * - **操作後的值合不合型別**（`effect.result_out_of_range`、`effect.ref_target_missing`，D519）：另外放在 `effect-results.ts`，用這裡的前提、合成和證明。
  *
  * **前提**（{@link outcomePremise}，D495 (1)；D463 (3)、D493 (2)、D494）：合成選到的結果 Y 的條件（{@link selectionOf}，直接照每條 condition、permission Rule 給的結果寫，規則和
  * 例子列的合成相同），再加上 Y 最後換成這個結果的狀態條件（{@link selectionFrom}：Y 的事件依序都可用時是 Y，不可用時換成 `whenUnavailable`；條件寫成操作之前的快照
@@ -689,19 +691,24 @@ async function undecidedIn(world: ExpressionWorld, references: readonly Expressi
 const PROPERTY_NAME = 'operationConclusion'
 const ASSUME_NAME = 'operationConclusionAssume'
 
-/** 問什麼：性質成不成立；或求 `holds` 會不會讀到沒有的值（`given`，D498 (1)）、會不會並列（`settled`，D498 (2)），前提求不出值的輸入不算。`own` 是只問 `holds` 自己直接讀到的、自己寫的。 */
-type ConclusionClaim = 'property' | Readonly<{ kind: 'given' | 'settled'; own: boolean }>
+/** 問什麼：性質成不成立；或求 `holds` 會不會讀到沒有的值（`given`，D498 (1)）、會不會並列（`settled`，D498 (2)），前提求不出值的輸入不算。`own` 是只問 `holds` 自己直接讀到的、自己寫的。`fits`、`linked` 不看 `holds`，問 `followUp` 算出的值合不合型別、`noun` 的 ref 指不指得到（D519，`effect-results.ts`）；`only` 是只做一半：`proof` 只證明，證不出來時不抽樣；`witness` 只抽樣找一組檢查得到的輸入，找到就回 `proved`（另外已經知道沒有反例時用）。 */
+export type ConclusionClaim = 'property' | Readonly<{ kind: 'given' | 'settled'; own: boolean }> | Readonly<{ kind: 'fits'; only?: 'proof' | 'witness' }> | Readonly<{ kind: 'linked'; noun: string; only?: 'proof' | 'witness' }>
+/** 問 `fits`、`linked` 時：`invalid` 是反例裡不合法的地方和原因，`unreached` 是沒有找到輸入檢查得到（值都求不出來等），`unwritten` 是內容本身有錯、寫不成定義（validate 另外報）。 */
+export type InvalidPlace = Readonly<{ invalid?: string; unreached?: true; unwritten?: true }>
 /** 問會不會讀到沒有的值時：反例裡讀到它的公式或 Predicate（`holds` 自己讀到時沒有）和沒有給的名詞或欄位；沒有找到、但別的失敗擋著時 `unsettled` 是原因。 */
 type AbsentPlace = Readonly<{ owner?: string; unsettled?: string } & MissingValue>
 
-/** `sourceOnly`：只屬於這一次呼叫的參數（{@link callOnly}）。`moved`：這個結果會改、但 `followUp` 沒有寫的名詞（{@link refsLeftBehind}）。 */
-type StoredConclusionProperty = Readonly<{ assume?: unknown; followUp?: Readonly<Record<string, unknown>>; sourceOnly?: readonly string[]; holds: unknown; moved?: readonly string[] }>
+/**
+ * `sourceOnly`：只屬於這一次呼叫的參數（{@link callOnly}）。`moved`：這個結果會改、但 `followUp` 沒有寫的名詞（{@link refsLeftBehind}）。`alongside`：其中有 ref 相連、知道怎麼改的，它們的改法：
+ * 確認有輸入檢查得到時一起看。`given`：性質沒有讀、但要在輸入裡的名詞。
+ */
+export type StoredConclusionProperty = Readonly<{ assume?: unknown; followUp?: Readonly<Record<string, unknown>>; sourceOnly?: readonly string[]; holds: unknown; moved?: readonly string[]; alongside?: Readonly<Record<string, unknown>>; given?: readonly string[] }>
 
 /** 性質怎麼從操作前的值算出操作後的。 */
 const changeOf = ({ followUp, sourceOnly = [] }: StoredConclusionProperty): Pick<StoredConclusionProperty, 'followUp' | 'sourceOnly'> => followUp ? { followUp, sourceOnly } : {}
 
-function referencesOf(property: StoredConclusionProperty): readonly ExpressionReference[] {
-	const references: ExpressionReference[] = []
+export function referencesOf(property: StoredConclusionProperty): readonly ExpressionReference[] {
+	const references: ExpressionReference[] = (property.given ?? []).map(target => ({ path: '/given', kind: 'noun', target, definition: PROPERTY_NAME, whole: true }))
 	walkProperty(property, '', { definition: PROPERTY_NAME, references })
 	return references
 }
@@ -758,14 +765,14 @@ function unreachableStates(world: ExpressionWorld, closure: Closure, inputs: Rea
 
 /**
  * 證明和抽樣一個性質（存放的格式）在前提下成不成立。有些輸入求不出（D495 (1)）：合成求不出是不是這個結果（{@link OutcomePremise} 的 `open`），或性質讀到的決策表輸出沒有單一
- * 答案（{@link undecidedIn}；`reads` 是性質沒有寫、但也要求得出的引用）。
+ * 答案（{@link undecidedIn}；`reads` 是性質沒有寫、但也要求得出的引用）。`claim` 是問性質成不成立，或 `followUp` 算出的值合不合法。
  * - 先查確定的部分（確定選到這個結果、性質讀到的值都求得出）：那裡的反例是真的（D464 (2)「算得出」不同的值）。
  * - 沒有反例時，求不出的部分可能發生就是檢查沒有完成，不算證明，也不算前提永遠不成立；`certain` 是確定的部分查完、沒有反例。證明得出那些輸入不會發生時，照確定的部分的結果。
  */
-async function proveProperty(world: ExpressionWorld, premise: Extract<OutcomePremise, { status: 'complete' }>, property: StoredConclusionProperty, lifecycles: LifecycleDomainResolver, reads: readonly ExpressionReference[] = [], replay?: ExpressionInputs): Promise<ConclusionCheck> {
+export async function proveProperty(world: ExpressionWorld, premise: Extract<OutcomePremise, { status: 'complete' }>, property: StoredConclusionProperty, lifecycles: LifecycleDomainResolver, reads: readonly ExpressionReference[] = [], replay?: ExpressionInputs, asked: ConclusionClaim = 'property'): Promise<ConclusionCheck & InvalidPlace> {
 	const claim = await undecidedIn(world, [...referencesOf(property), ...reads], lifecycles)
 	const inside = allOf([premise.certain, claim === undefined ? TRUE : notOf(claim.predicate)])
-	const checked = await checkClaim(world, inside, property, lifecycles, reads, 'property', replay)
+	const checked = await checkClaim(world, inside, property, lifecycles, reads, asked, replay)
 	if (checked.verdict.status === 'counterexample') return checked
 	if (replay) {
 		if (checked.verdict.status !== 'vacuous') return checked
@@ -801,7 +808,7 @@ async function proveProperty(world: ExpressionWorld, premise: Extract<OutcomePre
  * 有輸出的條件寫不出時輸出是自由的變數：證明成立照樣成立，反例卻可能不是真的，回報成檢查沒有完成（D464 (2)「算得出」不同的值）。`reads` 是性質沒有寫、但讀到的輸出也要照表
  * 算的引用（宣告成 `infeasible` 的組合不會發生）。
  */
-async function checkClaim(world: ExpressionWorld, premise: unknown, property: StoredConclusionProperty, lifecycles: LifecycleDomainResolver, reads: readonly ExpressionReference[] = [], claim: ConclusionClaim = 'property', replay?: ExpressionInputs): Promise<ConclusionCheck & AbsentPlace> {
+export async function checkClaim(world: ExpressionWorld, premise: unknown, property: StoredConclusionProperty, lifecycles: LifecycleDomainResolver, reads: readonly ExpressionReference[] = [], claim: ConclusionClaim = 'property', replay?: ExpressionInputs): Promise<ConclusionCheck & AbsentPlace & InvalidPlace> {
 	const given = [premise, property.assume ?? TRUE]
 	const constraints: unknown[] = []
 	const covered = new Set<string>()
@@ -812,7 +819,7 @@ async function checkClaim(world: ExpressionWorld, premise: unknown, property: St
 	for (;;) {
 		const assume = allOf([...given, ...constraints])
 		closure = closureOf(world, [], [...referencesOf({ ...property, assume }), ...reads])
-		if (closure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve, or the type of a formula they read is not valid (validate reports it)' }, cost: 0 }
+		if (closure.problems.length > 0) return { verdict: { status: 'incomplete', reason: 'a reference of the premise, the effects or the Predicate does not resolve, or the type of a formula they read is not valid (validate reports it)' }, cost: 0, unwritten: true }
 		const computed = computedNouns(world, closure)
 		const nouns = [...computed.outputs].filter(([noun]) => !covered.has(noun))
 		const added = [...closure.outputs].filter(id => !covered.has(id)).sort()
@@ -831,17 +838,17 @@ async function checkClaim(world: ExpressionWorld, premise: unknown, property: St
 		}
 	}
 	const base = [...given, ...constraints, ...reachableRestrictions(world, closure)]
-	if (replay) return { verdict: replayOnce(world, base, property, replay, answers, outputNouns), cost: 1 }
+	if (replay) return { verdict: replayOnce(world, base, property, replay, answers, outputNouns, claim), cost: 1 }
 	const joints: unknown[] = []
 	let cost = 0
 	for (;;) {
 		const attempt = checkOnce(world, [...base, ...joints], property, claim)
 		cost += attempt.cost
-		if (attempt.verdict.status !== 'counterexample' || !attempt.raw) return { verdict: attempt.verdict, cost, ...(attempt.unsettled === undefined ? {} : { unsettled: attempt.unsettled }) }
+		if (attempt.verdict.status !== 'counterexample' || !attempt.raw) return { verdict: attempt.verdict, cost, ...(attempt.unsettled === undefined ? {} : { unsettled: attempt.unsettled }), ...(attempt.unreached ? { unreached: true } : {}), ...(attempt.unwritten ? { unwritten: true } : {}) }
 		if (loose !== undefined) return { verdict: { status: 'incomplete', reason: `${loose}, so the counterexample found treats that value as free and may not be real (D468)` }, cost }
 		// 每份 Lifecycle 最多加一次可達組合的條件，加了之後反例不會再落在它走不到的組合。
 		const unreachable = unreachableStates(world, attempt.closure, attempt.raw)
-		if (!unreachable) return { verdict: attempt.verdict, cost, ...(attempt.owner === undefined ? {} : { owner: attempt.owner }), ...missingOf(attempt) }
+		if (!unreachable) return { verdict: attempt.verdict, cost, ...(attempt.owner === undefined ? {} : { owner: attempt.owner }), ...missingOf(attempt), ...(attempt.invalid === undefined ? {} : { invalid: attempt.invalid }) }
 		if (unreachable.joint === undefined || joints.length >= attempt.closure.states.size) return { verdict: { status: 'incomplete', reason: unreachable.reason }, cost }
 		joints.push(unreachable.joint)
 	}
@@ -854,16 +861,17 @@ export type ReplayOutcome = 'broken' | 'holds' | 'unknown'
 const MAX_REPLAY_OUTPUTS = 256
 const NOT_REPLAYED: ConclusionVerdict = { status: 'incomplete', reason: 'the given inputs cannot be evaluated here' }
 
-const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : 'unknown'
+export const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : 'unknown'
 
 /**
  * 在一組前提下，給的輸入（另一份內容上的反例，`replay.ts`）是不是也讓性質不成立。決策表的輸出不照給的值：那是另一份內容的表決定的。`answers` 是這份內容的表可能給的值，每一種都試；
  * 前提裡有輸出和輸入的關係，只有表真的決定的那一種成立。由輸出算出的名詞（`outputNouns`）跟著它。狀態要在走得到的組合裡。這組輸入之下前提和性質都成立時是
  * `proved`，前提不成立（或狀態確定走不到）時是 `vacuous`，算不出來、或不知道狀態走不走得到時是 {@link NOT_REPLAYED}。
  */
-function replayOnce(world: ExpressionWorld, premises: readonly unknown[], property: StoredConclusionProperty, given: ExpressionInputs, answers: ReadonlyMap<string, OutputFacts['values']>, outputNouns: ReadonlyMap<string, string>): ConclusionVerdict {
+function replayOnce(world: ExpressionWorld, premises: readonly unknown[], property: StoredConclusionProperty, given: ExpressionInputs, answers: ReadonlyMap<string, OutputFacts['values']>, outputNouns: ReadonlyMap<string, string>, claim: ConclusionClaim): ConclusionVerdict {
 	const stored: StoredConclusionProperty = { assume: allOf(premises), ...changeOf(property), holds: property.holds }
-	const closure = closureOf(world, [], referencesOf(stored))
+	const closure = closureOf(world, [], referencesOf({ ...stored, given: property.given ?? [] }))
+	const followUpClaim = resultClaim(claim)
 	const { result, definition } = compileDefinitions(world, closure, undefined, { properties: { [PROPERTY_NAME]: stored } })
 	if (!result.valid) return NOT_REPLAYED
 	let attempts: readonly Readonly<Record<string, unknown>>[] = [given]
@@ -875,7 +883,7 @@ function replayOnce(world: ExpressionWorld, premises: readonly unknown[], proper
 	let known = attempts.length > 0
 	for (const attempt of attempts) {
 		const inputs = declaredInputs(definition, attempt as ExpressionInputs)
-		const evaluated = evaluateExpressionProperty(result.data, PROPERTY_NAME, inputs)
+		const evaluated = followUpClaim ? evaluateExpressionFollowUp(result.data, followUpClaim, inputs) : evaluateExpressionProperty(result.data, PROPERTY_NAME, inputs)
 		if (!evaluated.success || evaluated.outcome === 'discarded' || evaluated.outcome === 'failed') known = false
 		// 前提成立的那一種輸出就是表決定的，其他的不用再試。
 		else if (evaluated.outcome === 'holds') return { status: 'proved' }
@@ -888,32 +896,63 @@ function replayOnce(world: ExpressionWorld, premises: readonly unknown[], proper
 	return known ? { status: 'vacuous' } : NOT_REPLAYED
 }
 
+/** 問 `followUp` 算出的值合不合法時（D519），給 bedrock 的主張。 */
+function resultClaim(claim: ConclusionClaim): ExpressionFollowUpClaim | undefined {
+	if (claim === 'property') return undefined
+	return claim.kind === 'fits' ? { kind: 'fits', property: PROPERTY_NAME } : claim.kind === 'linked' ? { kind: 'linked', property: PROPERTY_NAME, noun: lifecycleCompiledName(claim.noun) } : undefined
+}
+
+/** 操作後不合法的地方和原因（D519），用名詞和欄位的 `key` 寫。 */
+function invalidAt(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined): InvalidPlace {
+	if (!diagnostic) return {}
+	const keyOf = (id: string) => world.keyOf(id) ?? world.fieldOf(id)?.key ?? id
+	// `['properties', <性質>, 'followUp', <名詞>, …]`；`record` 裡面的位置多一層 `record`，不寫出來。
+	const place = diagnostic.path.slice(3).flatMap((step, at) => {
+		if (typeof step === 'number') return [`[${step}]`]
+		const id = lifecycleElementIdOfName(step)
+		return id === undefined ? [] : [`${at === 0 ? '' : '.'}${keyOf(id)}`]
+	}).join('')
+	const message = shownMessage(world, diagnostic.message).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu, id => world.enumValue(id)?.value ?? keyOf(id))
+	// 整個名詞的值不合法時只有名詞的名稱，訊息已經寫了。
+	return { invalid: diagnostic.path.length > 4 ? `${place}: ${message}` : message }
+}
+
 /**
  * 在一組前提（都要成立）下證明和抽樣一次；`raw` 是反例的輸入（編譯後的名稱）。
  */
-function checkOnce(world: ExpressionWorld, premises: readonly unknown[], property: StoredConclusionProperty, claim: ConclusionClaim): Readonly<{ verdict: ConclusionVerdict; cost: number; closure: Closure; raw?: Readonly<Record<string, unknown>> }> & AbsentPlace {
+function checkOnce(world: ExpressionWorld, premises: readonly unknown[], property: StoredConclusionProperty, claim: ConclusionClaim): Readonly<{ verdict: ConclusionVerdict; cost: number; closure: Closure; raw?: Readonly<Record<string, unknown>> }> & AbsentPlace & InvalidPlace {
 	const assume = allOf(premises)
 	const stored: StoredConclusionProperty = { ...(assume === TRUE ? {} : { assume }), ...changeOf(property), holds: property.holds }
-	const closure = closureOf(world, [], referencesOf(stored))
-	const compiled = compileDefinitions(world, closure, undefined, claim !== 'property' ? { predicates: { [PROPERTY_NAME]: property.holds, [ASSUME_NAME]: assume } } : { properties: { [PROPERTY_NAME]: stored } })
+	const closure = closureOf(world, [], referencesOf({ ...stored, given: property.given ?? [] }))
+	const asked = resultClaim(claim)
+	const definedness = claim !== 'property' && (claim.kind === 'given' || claim.kind === 'settled') ? claim : undefined
+	const compiled = compileDefinitions(world, closure, undefined, definedness ? { predicates: { [PROPERTY_NAME]: property.holds, [ASSUME_NAME]: assume } } : { properties: { [PROPERTY_NAME]: stored } })
 	if (!compiled.result.valid) {
 		const diagnostic = compiled.result.diagnostics[0]
-		return { closure, verdict: { status: 'incomplete', reason: `the check does not compile (${diagnostic ? `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}` : 'unknown'})` }, cost: 0 }
+		return { closure, verdict: { status: 'incomplete', reason: `the check does not compile (${diagnostic ? `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}` : 'unknown'})` }, cost: 0, ...(asked && diagnostic?.code !== 'DEFINITION_LIMIT' ? { unwritten: true } : {}) }
 	}
-	const result = checkClaimResult(compiled.result.data, claim !== 'property' ? { kind: claim.kind, predicate: PROPERTY_NAME, assume: ASSUME_NAME, own: claim.own } : { kind: 'property', property: PROPERTY_NAME })
-	const absent: AbsentPlace = claim === 'property' ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
+	if (asked && claim !== 'property' && 'only' in claim) {
+		if (claim.only === 'proof') return { closure, verdict: proveClaim(compiled.result.data, asked).status === 'proved' ? { status: 'proved' } : { status: 'incomplete', reason: 'the proof did not succeed' }, cost: 1 }
+		const sampled = sampleExpression(compiled.result.data, asked)
+		return { closure, verdict: sampled.status === 'passed' ? { status: 'proved' } : { status: 'incomplete', reason: 'no sample reached the claim' }, cost: sampled.counts?.samples ?? 1 }
+	}
+	const result = checkClaimResult(compiled.result.data, asked ?? (definedness ? { kind: definedness.kind, predicate: PROPERTY_NAME, assume: ASSUME_NAME, own: definedness.own } : { kind: 'property', property: PROPERTY_NAME }))
+	const absent: AbsentPlace & InvalidPlace = asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	// 前提是不是證明了永遠不成立，另外問一次（和 `expression-sampling.ts` 的性質相同）：bedrock 的「檢查不到任何輸入」不分原因，`holds` 是非線性時也不會回報檢查不到。
 	// 有反例、或有樣本檢查到 `holds` 時前提成立過，不必問。
-	const reached = result.status === 'counterexample' || (result.status === 'sampled' && result.counts.checked > 0)
+	const reached = result.status === 'counterexample' || (result.status === 'sampled' && result.counts.checked > 0) || (asked !== undefined && result.status === 'proved')
 	if (!reached && assume !== TRUE) {
 		const never = compileDefinitions(world, closure, undefined, { predicates: { [ASSUME_NAME]: assume } })
 		cost += 1
 		if (never.result.valid && proveClaim(never.result.data, { kind: 'never', predicate: ASSUME_NAME }).status === 'proved') return { closure, verdict: { status: 'vacuous' }, cost }
 	}
 	// 筆數會變的改法（補格式組 3b）：每一組走得到的輸入都因為別的清單的 ref 指不到而不算數時，bedrock 照樣回報證明，所以另外找一組真的檢查得到的輸入；找不到就不能說證明了。
-	if (result.status === 'proved' && resizedLists(world, property.followUp ?? {}).length > 0) {
-		const reach = reachesHolds(world, closure, stored)
+	// 這個結果也改了 ref 相連的別的清單時，它操作後的值也要指得到，所以一起看（`alongside`）。
+	const together = { ...property.followUp, ...property.alongside }
+	if (claim === 'property' && result.status === 'proved' && resizedLists(world, together).length > 0) {
+		const joint = { ...stored, followUp: together }
+		const reach = reachesHolds(world, property.alongside ? closureOf(world, [], referencesOf(joint)) : closure, joint)
 		cost += reach.cost
 		if (!reach.found) return { closure, verdict: { status: 'incomplete', reason: NOT_REACHED }, cost }
 	}
@@ -926,8 +965,8 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		case 'counterexample': return { closure, raw: result.inputs, verdict: { status: 'counterexample', found: result.found, inputs: inputsBack(world, result.inputs), ...(result.followUp ? { followUp: inputsBack(world, result.followUp) } : {}), minimal: result.minimal }, cost, ...absent }
 		case 'incomplete':
 			// 「檢查不到任何輸入」的其他原因（第二組輸入永遠超出範圍、求值永遠失敗）是檢查沒有完成（D360、D361）。
-			if (result.reason === 'vacuous') return { closure, verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost }
-			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : incompleteReason(result.reason, result.counts) }, cost }
+			if (result.reason === 'vacuous') return { closure, verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost, ...(asked ? { unreached: true } : {}) }
+			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : incompleteReason(result.reason, result.counts) }, cost, ...(asked && result.reason === 'no-samples' ? { unreached: true } : {}) }
 	}
 }
 
@@ -967,17 +1006,17 @@ export function effectConflictSubjects(world: ExpressionWorld, operationId: stri
 }
 
 /** 這些 `effect` 讀到這個操作會回傳的名詞時的原因（見檔頭「回傳的名詞被操作前的運算式讀到」）；沒有讀到時是 undefined。 */
-function readsReturned(world: ExpressionWorld, operation: string, effects: readonly EffectRef[]): string | undefined {
+export function readsReturned(world: ExpressionWorld, operation: string, effects: readonly EffectRef[]): string | undefined {
 	const returned = operationReturnedNouns(world, operation)
 	const nouns = new Set(effects.flatMap(item => [...returnedReadByEffect(world, item.effect, returned).keys()]))
 	return nouns.size === 0 ? undefined : `an effect of the outcome reads ${[...nouns].sort().map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the operation returns and which has no value before it (validate reports it)`
 }
 
 /** 主張在哪裡算：執行主張的地方（`claim-runner.ts`，D499），或已經在那裡面、直接算。 */
-type ClaimPlace = 'executor' | 'here'
+export type ClaimPlace = 'executor' | 'here'
 
 /** 在 `where` 算一個主張；算不出來（`ClaimRunError`）時 `forget` 把它從快取拿掉，下一次重新算。 */
-function inPlace<Check extends ConclusionCheck>(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<Check>, forget: () => void): Promise<Check> {
+export function inPlace<Check extends ConclusionCheck>(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<Check>, forget: () => void): Promise<Check> {
 	const found = where === 'here' ? compute() : runClaim(world, claim, compute)
 	found.catch(forget)
 	return found
@@ -1146,11 +1185,14 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const changed = Object.keys(followUp).length > 0
 	// 好幾個 `effect` 改同一個名詞時 `followUp` 只取一個：其他的求不出的輸入上，兩個 `effect` 一不一致也不知道。
 	const effectReads = effects.flatMap(item => Object.entries(item.effect.set).filter(([noun]) => Object.hasOwn(followUp, noun)).flatMap(([noun, value]) => referencesOf({ followUp: { [noun]: value }, holds: TRUE })))
+	const moved = [...outcome.changes, ...outcome.returns ?? []].filter(noun => !Object.hasOwn(followUp, noun))
+	const alongside = mergedEffects(world, effects, moved.filter(noun => Object.keys(followUp).some(other => refConnected(world, noun, other))))
 	const proveWith = (parts: readonly unknown[]) => proveProperty(world, premise, {
 		...(parts.length > 0 ? { assume: allOf(parts) } : {}),
 		...(changed ? { followUp, sourceOnly: callOnly(world, subject.operation, followUp) } : {}),
 		holds: changed ? { predicate: subject.predicate, run: 'followUp' } : { predicate: subject.predicate },
-		moved: [...outcome.changes, ...outcome.returns ?? []].filter(noun => !Object.hasOwn(followUp, noun)),
+		moved,
+		...(Object.keys(alongside).length > 0 ? { alongside } : {}),
 	}, lifecycles, effectReads, replay)
 	/** 一個 `effect` 移除、另一個改成沒有值的筆，合起來只剩移除；兩個都整份換掉時只取一個。看不出另一個求不出值、這個結果其實沒有答案（另外報）。這種輸入上的反例不算：有反例時，加上兩兩比得出來的前提再證一次。 */
 	const compared = comparisons(world, effects, Object.keys(followUp))
@@ -1216,7 +1258,7 @@ function comparisons(world: ExpressionWorld, effects: readonly EffectRef[], noun
  * 一個結果的全部 `effect` 合成一份 `followUp`：只取 `changes`（和 `returns`）列的名詞，由定義算出的名詞不取（`effect` 不能寫它，值照定義算，D468；validate 另外報）；list 名詞照 {@link mergedListEntry} 合併，其他取第一個（D495 (2)）。同一個名詞的
  * `effect` 每一對都比過，有不一致、或合不起來時呼叫端不證，所以取哪一個都一樣。
  */
-function mergedEffects(world: ExpressionWorld, effects: readonly EffectRef[], changes: readonly string[]): Readonly<Record<string, unknown>> {
+export function mergedEffects(world: ExpressionWorld, effects: readonly EffectRef[], changes: readonly string[]): Readonly<Record<string, unknown>> {
 	const entries = new Map<string, unknown[]>()
 	for (const { effect } of effects) {
 		for (const [noun, value] of Object.entries(effect.set)) {
@@ -1363,12 +1405,12 @@ async function computeEffectValues(world: ExpressionWorld, subject: EffectValueS
 
 // ---- 診斷 ----
 
-function show(inputs: SampledInputs): string {
+export function show(inputs: SampledInputs): string {
 	const text = JSON.stringify(inputs)
 	return text.length > 400 ? `${text.slice(0, 400)}…` : text
 }
 
-const foundBy = (found: 'proof' | 'sample') => found === 'proof' ? 'the proof layer' : 'sampling'
+export const foundBy = (found: 'proof' | 'sample') => found === 'proof' ? 'the proof layer' : 'sampling'
 
 /** 一個操作的兩個 `effect` 比對的診斷（位置是 `/outcomes/<i>`，`target` 是名詞）；超過主張數量的上限的列成檢查沒有完成。 */
 export async function effectConflictFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait')): Promise<readonly ConclusionFinding[]> {

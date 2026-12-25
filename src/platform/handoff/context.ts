@@ -266,7 +266,7 @@ const text = (value: unknown): string => typeof value === 'string' ? value : ''
  * 一份交接讀到哪些主張（D499）：`readiness` 會列的每一個位置（`readiness.ts` 的 `inScope`、`expandedDefinitionPositions`）上的主張。
  *
  * - 範圍內的 Rule 的全部主張：公式、Predicate、性質，寫了 `assume` 的錨點，錨在操作上的 invariant（它自己讀錨在同一個操作上的範圍外 Rule 的 `effect`，那些內容切在主張裡）。
- * - 依賴展開帶進來的公式和 Predicate，和展開的操作的 `effect` 比對（牽涉範圍外的 Rule 也算）。
+ * - 依賴展開帶進來的公式和 Predicate，和展開的操作的 `effect` 比對、操作後的值合不合型別（D519）（牽涉範圍外的 Rule 也算）。
  *
  * 證據（覆蓋）另外讀範圍內的 invariant 錨點連到的 Predicate 的整個閉包：由 {@link computeCoverage} 的 `rules` 決定，不在這裡列。base 用同樣的節點和元素 ID。
  */
@@ -278,7 +278,7 @@ export function handoffClaims(expansion: Pick<HandoffExpansion, 'nodes' | 'defin
 		rules,
 		only: gate => onlyClaims(gate, (subject, place) => rules.has(place.node)
 			|| (subject.kind === 'definition' && definitions.has(subject.id))
-			|| (subject.kind === 'effect' && operations.has(subject.operation))),
+			|| ((subject.kind === 'effect' || subject.kind === 'effectResult') && operations.has(subject.operation))),
 	}
 }
 

@@ -303,8 +303,9 @@ describe('several effects that map one list (4; D495, D509)', () => {
 	it('do not blame one for a value that another one cannot compute', async () => {
 		const extra = [noun('tmp:nn', 'nn', { type: 'integer', min: '0', max: '3', optional: true }), expression('tmp:pick', { formulas: { pick: { type: { noun: 'discountKind' }, expression: when(op('eq', { noun: 'nn' }, int(1)), code('PERCENT'), code('NONE')) } } })]
 		const inPlace = when(op('eq', { noun: 'nn' }, int(1)), code('PERCENT'), code('NONE'))
+		// 兩個欄位都有值時，`kind` 是哪一個都放不進型別：另外報（D519）。
 		for (const own of [{ percent: int(5), amount: int(3) }, { percent: ABSENT, amount: ABSENT }]) {
-			expect(await problems(await model([own, { kind: inPlace }], [], extra)), JSON.stringify(own)).toEqual(Object.hasOwn(own.percent, 'absent') ? [['effect.value_absent', 'tmp:e0'], ['effect.value_absent', 'tmp:e1']] : [['effect.value_absent', 'tmp:e1']])
+			expect(await problems(await model([own, { kind: inPlace }], [], extra)), JSON.stringify(own)).toEqual(Object.hasOwn(own.percent, 'absent') ? [['effect.value_absent', 'tmp:e0'], ['effect.value_absent', 'tmp:e1']] : [['effect.result_out_of_range', 'tmp:op'], ['effect.value_absent', 'tmp:e1']])
 		}
 		// 求不出值的原因和那一筆無關（引用的公式）時也一樣。
 		const kinds = [noun('tmp:parts', 'parts', { ...PARTS, fields: PARTS.fields.map(field => field.key === 'kind' ? { key: 'kind', type: { noun: 'discountKind' } } : field) })]
@@ -325,10 +326,10 @@ describe('several effects that map one list (4; D495, D509)', () => {
 		expect(await says({ kind: 'NONE' }, [{ kind: code('PERCENT') }, { percent: int(999) }])).toEqual([['example.effect_out_of_range', 'tmp:e0', 'tmp:e1']])
 	})
 
-	it('a value that the condition rules out is found by an examples row that reaches it, not without one', async () => {
+	it('a value that the condition rules out is found without an examples row (D519), and by a row that reaches it', async () => {
 		const kept = [{ kind: code('NONE') }]
-		expect(await problems(await model(kept))).toEqual([])
-		expect(await problems(await model(kept, [row({ kind: 'PERCENT', percent: '20' }, { kind: 'NONE' })]))).toEqual([['example.effect_out_of_range', 'tmp:s']])
+		expect(await problems(await model(kept))).toEqual([['effect.result_out_of_range', 'tmp:op']])
+		expect(await problems(await model(kept, [row({ kind: 'PERCENT', percent: '20' }, { kind: 'NONE' })]))).toEqual(expect.arrayContaining([['effect.result_out_of_range', 'tmp:op'], ['example.effect_out_of_range', 'tmp:s']]))
 	})
 })
 
