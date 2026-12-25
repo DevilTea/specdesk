@@ -234,15 +234,25 @@
   - digest 比照名詞（D340），只排除 `notes`、`derivedFrom`〔共識：D463〕。交接把操作當成定義，照 D362 遞移展開〔推得：D362、D463〕。
   - 條件、權限、改了什麼寫成錨在操作上的 Rule（§7.3）；結果的合成和檢查見 §7.4「操作的結果」〔共識：D463〕。MCP 工具、沒有 HTTP 的平台行為也是操作，不必先寫成 API（16 章）〔推得：D463〕。
   - 結果的唯一性〔推得：D358、D341、D374、D463、D472〕：`code` 在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358）；結果的 `key` 在這個操作裡不重複，比對用 ASCII 小寫（比照元素的 `key`，D341、D374）；至少一個結果。違反都是同一個資源裡的欄位錯誤，寫入時拒絕（A 級，D472）。
-  - 結果可以列出交給呼叫端的名詞〔草案〕：`returns: [<名詞>…]`，選填，寫了就至少一個、不重複，是集合。例如檢查用完上限時，交回設定的名稱和現在的值。設計見 [research/logic-extension](../research/logic-extension.md) §4.1。
-    - 回傳的資料只屬於這一次呼叫，不存下來。同一個名詞在同一個操作裡不能又在 `returns`、又在 `params` 或任何一個結果的 `changes`（A 級）。
-    - 值寫在 `effect` 的 `set`，或由名詞的 `definedBy` 算。操作前沒有它的值：這個操作的 condition、permission 和 `effect` 讀它是 B 級，拿它當例子表的輸入欄也是。
-    - 例子表的 `after` 欄照 `effect` 算。沒有 `effect` 是「已表達、模型不可驗」；算出的結果沒有回傳它時是「沒有」，那一列可以不填。
-      - 列在 `returns`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞另外是未完成（`operation.return_not_computed`，D 級，位置是 `/outcomes/<i>/returns/<j>`），不擋 merge。`source: "environment"` 的結果也報：它發不發生由外部系統決定，發生之後回傳什麼還是規格的內容。
+  - 結果可以列出交給呼叫端的名詞〔共識：D515〕：`returns: [<名詞>…]`。例如檢查用完上限時，交回設定的名稱和現在的值。設計見 [research/logic-extension](../research/logic-extension.md) §4.1。
+    - 寫法〔推得：D515、D463〕：選填，寫了就至少一個、不重複，是集合。
+    - 回傳的資料只屬於這一次呼叫，不存下來〔共識：D515〕。同一個名詞在同一個操作裡不能又在 `returns`、又在 `params` 或任何一個結果的 `changes`（A 級）〔推得：D515〕。
+    - 值寫在 `effect` 的 `set`，或由名詞的 `definedBy` 算〔共識：D515〕。
+    - 有 `definedBy` 的名詞，操作前也讀得到，操作前、操作後都照定義算〔共識：D515〕。例如「剩餘額度」由「上限」和「已用」算出來，操作回傳它，condition 也可以看它。
+      - 其他地方照一般由定義算出的名詞處理，不看是哪個結果回傳它〔推得：D515、D468〕：`after` 欄在每個結果之後都照定義算，invariant 也用照定義算出的操作後的值。
+    - 沒有 `definedBy` 的名詞，操作前沒有值〔推得：D515〕：這個操作的 condition、permission 和 `effect` 讀它是 B 級，拿它當例子表的輸入欄也是。
+      - 沿定義讀到它也是 B 級〔共識：D515〕，包括公式、Predicate、`definedBy` 和決策表的輸出。訊息寫出是經過哪個名詞讀到的〔推得：D515〕。
+      - 例子表的 `after` 欄照 `effect` 算〔推得：D515、D464 (1)〕。沒有 `effect` 是「已表達、模型不可驗」；算出的結果沒有回傳它時是「沒有」，那一列可以不填。
+    - 一個操作回傳的名詞，別的操作不能列在 `changes`，是 B 級；要存下來就用另一個名詞〔共識：D515〕。
+      - 可以列在別的操作的 `params`；有 `definedBy` 的除外，它的值由定義決定，不是呼叫端給的〔共識：D515〕。例如「建立匯出」回傳「下載代碼」，「下載」把它當參數；要記下最後用過的代碼，另外寫一個名詞。
+      - 有 `definedBy` 的列在別的操作的 `params` 也是 B 級〔推得：D515〕。
+      - 診斷是 `operation.changes_returned_noun` 和 `operation.param_computed_returned_noun`〔推得：D515、D472〕：位置在 `changes`、`params` 的那一項，回傳它的那個操作在 `returns` 的那一項也報一筆，所以改哪一邊、交接帶到哪一邊都看得到。已軟刪除的操作不算。
+      - 好幾個操作可以回傳同一個名詞，同一個操作的好幾個結果也可以〔推得：D515〕。
+      - 列在 `returns`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞另外是未完成〔推得：D515、D472〕（`operation.return_not_computed`，D 級，位置是 `/outcomes/<i>/returns/<j>`），不擋 merge。`source: "environment"` 的結果也報：它發不發生由外部系統決定，發生之後回傳什麼還是規格的內容。
       - 回傳的 list 名詞整份換成一個清單公式：`set: { <list 名詞>: { formula: <清單公式> } }`。`map`、`edit` 改的是清單原本的內容，操作前沒有，所以是 `effect.reads_returned_noun`（B 級）。
         - 目前的限制：`record` 或清單的一筆裡面的清單還寫不出怎麼算，只有可以不給的能寫成「沒有」；每一筆裡面有清單，或有文字、整數、識別值的集合的 list 名詞，也還不能整份換掉。
-    - 決策表錨在好幾個操作上時，操作欄寫明是別的操作的列不算這個操作讀的：只有那些列看的欄可以是這個操作回傳的名詞。沒有操作欄，或有一列分不出來時照算。
-    - 錨在這個結果上的 invariant 用回傳的值算，不假設操作前就成立。這個結果沒有回傳它時不證。
+    - 決策表錨在好幾個操作上時，操作欄寫明是別的操作的列不算這個操作讀的〔推得：D515、D489 (2)〕：只有那些列看的欄可以是這個操作回傳、操作前沒有值的名詞。沒有操作欄，或有一列分不出來時照算。
+    - 錨在這個結果上的 invariant 用操作後的值算〔推得：D515、D464 (2)〕。讀到這個操作回傳的名詞時（沿定義讀到也算），不論有沒有 `definedBy`，都不假設操作前就成立：回傳的資料只屬於這一次呼叫。例如「金額的兩倍」由參數「金額」算出來、交給呼叫端，「兩倍不超過 5」要對每一次呼叫成立，不能先假設它成立。讀到沒有 `definedBy` 的，這個結果沒有回傳它時不證。
   - `events`（含 `whenUnavailable`）和 `creates` 這一步先收，只做結構檢查〔共識：D489〕：Lifecycle、事件或 `creates` 指錯是 B 級，`whenUnavailable` 不是這個操作的失敗結果是 A 級；事件不可用時改結果、guard 的區域等語意在建模擴充第 6 步（D463 (4)），在那之前寫了不影響 Lifecycle。
     - 2026-12-21 第 6 步接上 Lifecycle〔共識：D463 (3)(4)、D493〕：`events`、`creates` 從這一步起有語意：事件不可用時換結果、操作後的快照見 §6「受測的操作和結果」，事件錨點和 condition Rule 見 §7.3「由操作觸發的事件」，可不可用的檢查和推出的 guard 見 §7.4。現況〔實作：#298〕。
     - `creates` 的新主體的名詞初值照 `effect`〔共識：D493 (3)〕。
@@ -771,7 +781,7 @@
       - `edit: { remove?: { as?, where }, change?: { as?, where?, set }, add?: [{ record }] }`，三段至少寫一段（空的是 A 級）。先移除、再改、再新增，三段讀的都是操作前的值；`map` 等於沒有 `where` 的 `change`。例如存新版本時，把舊的版本移除，再加上新的一筆。
       - 性質的 `followUp` 也收這三種寫法〔推得：D361、D518 (1)〕。
       - 每一筆裡面有清單，或有文字、整數、識別值的集合時，先只能逐筆改，不能移除、新增、整份換掉（B 級）〔共識：D518 (4)〕。之後開放不影響已經寫好的規格。
-    - 結果的 `returns` 列的名詞也可以由 `effect` 設：兩個清單都沒列才是 `effect.change_unlisted`。`effect` 讀這個操作回傳的名詞是 `effect.reads_returned_noun`，condition、permission 讀它是 `anchor.operation_reads_returned_noun`，都是 B 級〔草案〕（§2「操作」的 `returns`）。
+    - 結果的 `returns` 列的名詞也可以由 `effect` 設：兩個清單都沒列才是 `effect.change_unlisted`。`effect` 讀這個操作回傳、操作前沒有值的名詞（沒有 `definedBy` 的，沿定義讀到也算）是 `effect.reads_returned_noun`，condition、permission 讀它是 `anchor.operation_reads_returned_noun`，都是 B 級〔推得：D515、D463〕（§2「操作」的 `returns`）。
   - **由操作觸發的事件**〔共識：D463〕：錨點只寫在操作上，事件自己不能再有錨點。一個事件要嘛由操作觸發，要嘛是環境事件；環境事件照舊錨在事件上、用決策表加 `guards[]`。操作的 condition 和 permission Rule 都算這個條件事件的 condition Rule（D232）。
     - 錨在由操作觸發的事件上的錨點〔推得：D463 (4)、D472 (B)〕：B 級，四種事件錨點都算。觸發看沒有軟刪除的操作。現況〔實作：#298〕：`anchor.event_triggered_by_operation`，位置是錨點的 `event`，Rule 實際上已刪除時降成 warning；Lifecycle 已軟刪除時不報。
     - `lifecycle.condition_event_unanchored` 照舊只看標成條件事件的事件〔共識：D493 (4)〕。現況〔實作：#298〕：觸發這個事件的操作有 condition、permission Rule 時不報；訊息建議錨在觸發它的操作上。只看幾個資源的驗證寫到 Lifecycle 時，一起讀觸發它的操作和錨在上面的 Rule。
@@ -857,7 +867,7 @@
     - 合成的細節〔推得：D362、D463、D489〕：一條 Rule 在 Predicate 不成立時給錨點的 `outcome`；只有文字的錨點當成一個自己的 boolean 欄，不成立時給 `outcome`；有結果的輸出的決策表照它的分析，輸出失敗的結果的區域給那個結果，輸出成功的結果就是通過。每個 Predicate、每個只有文字的錨點是各自獨立取值的 boolean 欄，不推論公式之間的關聯（決策表的 Predicate 欄和錨點連到的同一個 Predicate 是同一欄）；依結果的順序合成一張 `first` 的表，用 bedrock 的分析。「沒有 Rule 給出」看結構：實際上沒有刪除的 Rule 的錨點 `outcome`，或決策表適用這個操作的列輸出的結果；有結果的輸出的表有 B 級的 error 時，照樣照存放的列算，只有要用表的分析的「被蓋掉」和重疊不檢查。「被蓋掉」也排除 `whenUnavailable` 引用的和 `source: "environment"` 的結果：它們由模型或外部系統給出，不是「實際永遠回不到它」（D489 (3) 的「合成的檢查照樣排除」，設計 §1.4）。
     - 現況〔實作：#295〕：診斷在操作上，位置是那個結果 `/outcomes/<i>`：`operation.outcome_not_given`、`operation.outcome_shadowed`（未完成）、`operation.failures_overlap`（資訊，位置是後面的那個結果）；`operation.success_undecided`（未完成）和 `operation.composition_check_incomplete`（檢查沒有完成，決策表或合成後的表超過預算）的位置是 `/outcomes`。操作已軟刪除時不檢查；錨在它上面的決策表有 validate 的 error、編譯不出來時不檢查被蓋掉和重疊（給出照存放的列算）。每份索引先建「操作 → 錨在上面的 Rule」的對照，每條 Rule 的表只編譯、分析一次，錨在它上面的操作共用（實作細節）。只看幾個資源的驗證寫到操作時，一起讀錨在它上面的 Rule 和它們讀到的定義，結果和整個 Workspace 的驗證相同。~~事件不可用時的 `whenUnavailable` 在第 6 步。~~
     - 事件不可用〔共識：D463 (3)、D493 (2)(3)〕（2026-12-21 第 6 步）：例子列換結果的規則見 §6「受測的操作和結果」。操作上的檢查〔推得：D463 (3)、D472〕：事件在模型可達的快照不可用又沒有 `whenUnavailable` 是未完成，位置是那個事件 `/outcomes/<i>/events/<j>`；同一個結果 `creates` 這份 Lifecycle 時只看初始狀態；可達快照超過預算時是檢查沒有完成；Lifecycle 已軟刪除時不檢查；交接照合成的檢查處理。同一份 Lifecycle 的好幾個事件依序判斷〔共識：D494〕：從每個可達的快照照 `events` 的順序走，走到這個事件時不可用才報，前面的事件不可用時後面的不判斷，所以「先 arm 再 fire」這種依序成立的寫法不報 fire。Lifecycle 不存在或已軟刪除時不檢查的依據〔推得：D110、D472〕：操作上已經有結構的診斷（不存在是 `operation.event_lifecycle_missing`，B 級；已軟刪除是 `operation.event_lifecycle_deleted`，warning），可用性的檢查跳過、不重報。現況〔實作：#298〕：`operation.event_unavailable_unhandled`（未完成）、`operation.event_check_incomplete`（檢查沒有完成）。
-    - 交接〔推得：D411、D423、D486〕：交接展開的操作（只因依賴展開進來、不在範圍內的定義）上的合成檢查（`operation.outcome_not_given`、`operation.outcome_shadowed`、`operation.success_undecided`、`operation.composition_check_incomplete`、`operation.failures_overlap`）不列進 readiness；沒有寫怎麼算的回傳名詞（`operation.return_not_computed`）也是未完成，同樣不列〔草案〕。D411、D423 對只因依賴展開進來的定義只列已知矛盾，持有它的 Rule 的其他診斷照舊不列；D486 (3) 對展開的定義另外擋的是 B 級和失效的引用，合成的檢查是未完成、檢查沒有完成和資訊，都不在這兩類裡。D472 定的是級別，沒有定展開的定義要列哪些。範圍內的節點照 D241 列 `advisory` 的規則不變。現況〔實作：#295〕照這一點實作（#293 曾照 D472、D486、D241 列進 `advisory`，#295 改回）。
+    - 交接〔推得：D411、D423、D486〕：交接展開的操作（只因依賴展開進來、不在範圍內的定義）上的合成檢查（`operation.outcome_not_given`、`operation.outcome_shadowed`、`operation.success_undecided`、`operation.composition_check_incomplete`、`operation.failures_overlap`）不列進 readiness；沒有寫怎麼算的回傳名詞（`operation.return_not_computed`）也是未完成，同樣不列〔推得：D411、D423、D515〕。別的操作改了回傳的名詞（`operation.changes_returned_noun`、`operation.param_computed_returned_noun`）是 B 級，照 D486 (3) 擋〔推得：D486、D515〕。D411、D423 對只因依賴展開進來的定義只列已知矛盾，持有它的 Rule 的其他診斷照舊不列；D486 (3) 對展開的定義另外擋的是 B 級和失效的引用，合成的檢查是未完成、檢查沒有完成和資訊，都不在這兩類裡。D472 定的是級別，沒有定展開的定義要列哪些。範圍內的節點照 D241 列 `advisory` 的規則不變。現況〔實作：#295〕照這一點實作（#293 曾照 D472、D486、D241 列進 `advisory`，#295 改回）。
   - **建模擴充的新檢查**〔共識：D463、D464、D469、D470、D472〕（各檢查的級別見 [research/modeling-extension](../research/modeling-extension.md) §13.3）：
     - 未完成：沒有 Rule 給出的失敗結果（`whenUnavailable` 引用的和 `source: "environment"` 的除外）；被前面的結果完全蓋掉的失敗結果；好幾個 `success` 卻沒有決策表；事件在可達的快照不可用又沒有 `whenUnavailable`；「已表達、模型不可驗」。宣告的主張超過證明上限照 D360 只標證據層級、不產生診斷；只有需要證明才算完成的檢查證不出時，才是檢查沒有完成〔推得：D360、D472〕。
     - 已知矛盾：同一個操作、同一個結果對同一個名詞的兩個 `effect` 算得出不同的值；`effect` 之後違反同一個結果的 invariant（條件都通過、before 滿足 invariant 時，照 D361 的性質證明）；例子列的結果或 after 不符（D464）；Flow 照 Lifecycle 重放走不通、Variant 的範例資料不符合 `represents`（D469，[14](14-ui-spec.md)）；i18n 的語系漏了宣告的變數、`select` 沒涵蓋 enum 值（D470，[15](15-i18n.md)）。
@@ -884,9 +894,9 @@
           - `edit` 和整份換掉〔推得：D464 (2)、D518〕：操作後的值不在宣告的範圍內、或 ref 指不到的輸入不算數，所以證明之後另外找一組檢查得到的輸入，找不到時是檢查沒有完成，不說證明了。這個結果也改了 ref 相連的另一個清單、Predicate 又沒有讀它操作後的值時，只抽樣通過的也是檢查沒有完成。
             - 只屬於這一次呼叫的參數（列在 `params`、沒有列在這個操作任何結果的 `changes`）不留到操作後：它的 ref 操作前要指得到，操作後指到已經移除的筆不算錯，例子列也一樣。這個結果對清單都只用 `map` 時照舊檢查〔共識：D518 (3)〕。Predicate 操作後沿著參數的 ref 讀到已經移除的筆是求不出值，不說證明了〔推得：D518 (3)〕。
             - 目前的限制：模型上不檢查「操作後的值都在範圍內、ref 都指得到」，要有例子列碰到才報 `example.effect_out_of_range`。
-          - `returns`〔草案〕：`followUp` 也取這個結果的 `returns` 列的名詞。Predicate 讀到它們時，前提不加「操作前 Predicate 成立」（操作前沒有它的值）。這樣找到的反例，加上那個前提就沒有時是檢查沒有完成；加上還有，或 Predicate、相關的 `effect` 和前提讀到的全部是這個操作的 `params` 和回傳的名詞、也沒有讀 Lifecycle 的狀態時，是已知矛盾。同時列在這個操作任何一個結果的 `changes` 裡的參數算存下來的資料，不算這裡的 `params`。判斷不了讀什麼時（例如只有文字的條件，或用 `ref` 指到存下來的 list）照檢查沒有完成。
+          - `returns`〔推得：D515、D464 (2)〕：`followUp` 也取這個結果的 `returns` 列的名詞。Predicate 讀到（沿定義讀到也算）這個操作回傳的名詞時，不論有沒有 `definedBy`，前提不加「操作前 Predicate 成立」（回傳的資料只屬於這一次呼叫）。這樣找到的反例，加上那個前提就沒有時是檢查沒有完成；加上還有，或 Predicate、相關的 `effect` 和前提讀到的全部是這個操作的 `params`、回傳的名詞和由它們算出的、也沒有讀 Lifecycle 的狀態時，是已知矛盾。同時列在這個操作任何一個結果的 `changes` 裡的參數算存下來的資料，不算這裡的 `params`。判斷不了讀什麼時（例如只有文字的條件，或用 `ref` 指到存下來的 list）照檢查沒有完成。
         - 不證的情況〔推得：D355 (3)、D455 (3)、D464 (1)、D493 (1)〕：invariant 讀到這個結果 `changes` 列了、沒有 `effect` 的名詞（「已表達、模型不可驗」）；讀到這個結果觸發或建立的 Lifecycle 的狀態（操作後的狀態照 D493 (1) 跟著事件走，不是名詞值的函數，性質寫不出來）；讀到兩個 `effect` 已知不一致的名詞（矛盾另外報，錨點照 §6 不算依據）；2026-12-22 補充（#299 第二輪 review）：讀到的決策表輸出（遞移，包括由輸出算出的名詞）讀這個結果 `changes` 的名詞或它觸發、建立的 Lifecycle（操作後的輸出算不出來，見「決策表的輸出」，D468）。只當公式型別（`{ noun }`）的名詞不算讀到它的值。這些情況不另外報，層級維持例子一致。
-          - `returns`〔草案〕：讀到這個結果的 `returns` 列了、沒有 `effect` 也沒有 `definedBy` 的名詞；讀到這個操作別的結果才回傳的名詞；讀到的決策表輸出讀這個操作回傳的名詞。
+          - `returns`〔推得：D515、D455 (3)〕，都只看沒有 `definedBy` 的名詞：讀到這個結果的 `returns` 列了、沒有 `effect` 的；讀到這個操作別的結果才回傳的；讀到的決策表輸出讀這個操作回傳的。
         - 結果〔推得：D347、D360、D361、D368、D472、D483 (3)、D491 (1)〕：證明成立不報（invariant 的層級升到證明，§6）；證明層或抽樣找到的反例是已知矛盾，新造成的擋 merge（抽樣的原本只擋 G2，2026-12-23 由 D505 修訂）；抽樣沒有反例時不報（層級是抽樣通過）；沒有完成是檢查沒有完成；invariant 的前提證明了永遠不成立是未完成，比照 `property.vacuous`。兩個 `effect` 的前提永遠不成立時不報：這個結果永遠不會被選到，沒有輸入讓兩個 `effect` 都算；選不到的結果由合成的檢查報。
         - 上限〔推得：D483 (3)、D499〕：和公式的證明、抽樣一起算進主張數量的上限（§6「證明和抽樣在哪裡算」，2026-12-22 起取代一次 validate 的抽樣預算）；超過的比對是檢查沒有完成。目標分支在同一個節點、同一個位置、同一個目標超過上限而沒做時，靠重放分出新舊；重放不出來的只擋 G2（§6，D505）；同一個結果另一個名詞的比對沒做，不影響這個名詞已經比過的矛盾。
         - 和 base 比對時用結果 ID、錨點的身分代替位置〔推得：D459、D463 (1)、D483 (2)〕：`effect.conflict` 的位置是結果的順序，`anchor.effect_breaks_invariant` 的是錨點的順序；比照 D483 (2) 的列 ID，比對新造成的已知矛盾和 `preExisting` 時結果換成結果 ID，錨點換成錨點內容的 digest（錨點沒有元素 ID，和豁免的 `finding` 同一種寫法，§7.4「豁免已知矛盾」），在前面插一個結果或錨點不會讓既有的矛盾變成新的。錨點的換法對錨點位置上的全部已知矛盾都適用（例如錨點的 `assume` 下的反例）。診斷本身的位置不變。後果（2026-12-22 補充，#299 第二輪 review）：只改錨點的內容（例如 `assume`、`outcome`）而矛盾還在時，比對的位置變了，那筆矛盾算這個 merge 新造成的，會擋 merge（可以豁免）；這和豁免一致：豁免的 `finding` 也用錨點內容的 digest 寫（§7.4「豁免已知矛盾」），錨點內容改了，原本的豁免就對不到這筆矛盾。調換錨點的順序、在前面插錨點不再算新的。

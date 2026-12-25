@@ -30,11 +30,11 @@ import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
 
 // 驗收依據（邏輯格式擴充 3a「操作交給呼叫端的結果」）：docs/rfc/research/logic-extension.md §4.1、§4.5、§9、§11、§17.1（自家規格 427 是主要的例子）；
-// 沿用 D463（`changes`、`effect`）、D464（after、結論衝突）、D472（A／B 級）、D489、D490、D495、D498。寫法還是草案，等 owner 確認。
+// 沿用 D463（`changes`、`effect`）、D464（after、結論衝突）、D472（A／B 級）、D489、D490、D495、D498。D515 定案的兩點（有 `definedBy` 的回傳名詞操作前也有值、別的操作不能改回傳的名詞）另外在 `operation-returns-decided.test.ts`。
 // (1) 結果可以寫 `returns`（至少一個、不重複），寫法和 `changes` 相同：`key`、`tmp:` 或 ID，讀回 `{ id, key }`，原樣寫回存的內容不變；沒有寫的內容不變。
 // (2) A 級：同一個名詞在同一個操作裡同時是 `returns` 和任何一個結果的 `changes`，或 `returns` 和 `params`；訊息說出另一個位置和怎麼改。目標不存在、種類不對、已刪除比照 `changes`。
 // (3) `effect.change_unlisted` 改成兩個清單都沒列才報；有 `definedBy` 的名詞可以回傳，值照定義算。
-// (4) 操作前沒有回傳的名詞的值：condition、permission（Predicate 或決定結果的決策表，遞移）和 `effect` 讀它是 B 級，當輸入欄也是；它不算被操作改了。
+// (4) 操作前沒有回傳的、沒有 `definedBy` 的名詞的值（D515）：condition、permission（Predicate 或決定結果的決策表，遞移）和 `effect` 讀它是 B 級，當輸入欄也是；它不算被操作改了。
 // (5) after 欄三種：有 `effect` 照算；沒有 `effect` 是「已表達、模型不可驗」；算出的結果沒有回傳它時是「沒有」，不是操作前的值；那一列可以不填這一欄。
 // (6) 結論：同一個結果的兩個 `effect` 對回傳的名詞照樣比對；invariant 用 `effect` 之後的值，這個結果沒有回傳它時不證；不會因為「操作前就成立」的前提證出錯的成立。
 //     讀到的全部只屬於這一次呼叫（`params` 和回傳的名詞）時，沒有「操作前不該有的資料」，反例直接是已知矛盾，也重放得出來；讀到存下來的資料，或判斷不了讀什麼時，維持檢查沒有完成。
@@ -184,12 +184,13 @@ describe('a returned noun is neither changed nor a param (acceptance 2)', () => 
 		expect(found[0]!.message).toContain('/params/0')
 	})
 
-	it('allows two outcomes to return the same noun, and another operation to change it', async () => {
-		const { engine } = await workspace([
-			...withOutcomes([outcome('notFinished', 'failure', { returns: ['checkReport'] }), outcome('finished', 'success', { returns: ['checkReport'] })]),
-			{ op: 'create', kind: 'operation', data: { key: 'saveReport', title: '存起來', outcomes: [outcome('saved', 'success', { changes: ['checkReport'] })] } },
-		])
-		expect(pick(await validate(engine), ['validation.', 'semantic.'])).toEqual([])
+	it('allows two outcomes to return the same noun, and another operation to change another one, not that one (D515)', async () => {
+		const both = withOutcomes([outcome('notFinished', 'failure', { returns: ['checkReport'] }), outcome('finished', 'success', { returns: ['checkReport'] })])
+		const save = (changed: string): SemanticOperation => ({ op: 'create', kind: 'operation', data: { key: 'saveReport', title: '存起來', outcomes: [outcome('saved', 'success', { changes: [changed] })] } })
+		const errors = async (changed: string) => (await validate((await workspace([...both, save(changed)])).engine)).filter(item => item.level === 'error').map(item => [item.code, item.path])
+		expect(await errors('workLimit')).toEqual([])
+		// 改的那一項一筆，回傳它的每個結果各一筆。
+		expect((await errors('checkReport')).sort()).toEqual(['/outcomes/0/changes/0', '/outcomes/0/returns/0', '/outcomes/1/returns/0'].map(path => ['operation.changes_returned_noun', path]))
 	})
 })
 
@@ -258,12 +259,12 @@ describe('a returned noun computed by its definition (acceptance 3, 5)', () => {
 		...extra,
 	]
 
-	it('recomputes it after an outcome that returns it, and has no value after one that does not', async () => {
+	it('recomputes it after every outcome, also one that does not return it (D515)', async () => {
 		const { engine, ids } = await workspace(computed([
 			{ ...ROWS[0]!, expect: { 'outcome': 'notFinished', 'after.shownLimit': '1000000' } },
 			{ ...ROWS[2]!, expect: { 'outcome': 'finished', 'after.shownLimit': '4000000' } },
 		]))
-		expect((await rowStatuses(engine, ids['tmp:s']!)).map(row => row['after.shownLimit'])).toEqual([['consistent', '1000000'], ['mismatch', null]])
+		expect((await rowStatuses(engine, ids['tmp:s']!)).map(row => row['after.shownLimit'])).toEqual([['consistent', '1000000'], ['consistent', '4000000']])
 	})
 
 	it('still refuses an effect that sets it', async () => {
@@ -272,15 +273,15 @@ describe('a returned noun computed by its definition (acceptance 3, 5)', () => {
 		expect(pick(await validate(engine), ['effect.']).map(item => item.code)).toContain('effect.set_computed')
 	})
 
-	it('does not evaluate or prove an invariant that reads it after an outcome that does not return it', async () => {
+	it('proves an invariant that reads it after every outcome, also one that does not return it (D515)', async () => {
 		const invariant = (key: string): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:${key}`, data: { parent: 'tmp:f', statement: `${key}。`, anchors: [{ operationId: 'runLifecycleCheck', kind: 'invariant', outcome: key, predicate: `${key}Positive` }], expression: { predicates: { [`${key}Positive`]: { predicate: { op: 'gte', args: [{ noun: 'shownLimit' }, int('0')] } } } } } })
 		const { engine, ids } = await workspace(computed([{ ...ROWS[0]!, expect: { outcome: 'notFinished' } }, { ...ROWS[2]!, expect: { outcome: 'finished' } }], [invariant('notFinished'), invariant('finished')]))
 		const index = await indexOf(engine)
 		const verdict = async (rule: string) => (await checkOperationInvariant(indexWorld(index), invariantSubject(indexWorld(index), rule, 0)!, indexLifecycleResolver(index))).verdict
 		expect(await verdict(ids['tmp:notFinished']!)).toMatchObject({ status: 'proved' })
-		expect(await verdict(ids['tmp:finished']!)).toMatchObject({ status: 'skipped', reason: 'unverifiable' })
+		expect(await verdict(ids['tmp:finished']!)).toMatchObject({ status: 'proved' })
 		const evidence = (await computeCoverage(index)).rows.flatMap(row => row.evidence.filter(item => item.kind === 'invariant_anchor').map(item => [row.nodeId, item.level]))
-		expect(evidence).toEqual([[ids['tmp:notFinished'], 'proved']])
+		expect(evidence.sort()).toEqual([[ids['tmp:notFinished'], 'proved'], [ids['tmp:finished'], 'proved']].sort())
 	})
 })
 
@@ -311,7 +312,7 @@ describe('nothing reads a returned noun before the operation (acceptance 4)', ()
 		expect(codes(pick(await validate(through.engine), ['anchor.operation']))).toEqual([['error', 'anchor.operation_reads_returned_noun', '/anchors/0/predicate']])
 	})
 
-	it('blocks a permission whose Predicate reads it through a noun with definedBy, and a computed noun it returns itself', async () => {
+	it('blocks a permission whose Predicate reads it through a noun with definedBy, but not a computed noun it returns itself (D515)', async () => {
 		const { engine, ids } = await workspace([
 			...withOutcomes([outcome('notFinished', 'failure', { returns: ['checkReport', 'shownLimit'] }), outcome('finished', 'success')]),
 			RULE,
@@ -323,7 +324,7 @@ describe('nothing reads a returned noun before the operation (acceptance 4)', ()
 			} } },
 		])
 		const found = pick(await validate(engine), ['anchor.operation'])
-		expect(found.map(item => [item.code, item.path, item.target]).sort()).toEqual([ids['tmp:report'], ids['tmp:shown']].map(id => ['anchor.operation_reads_returned_noun', '/anchors/0/predicate', id]).sort())
+		expect(found.map(item => [item.code, item.path, item.target])).toEqual([['anchor.operation_reads_returned_noun', '/anchors/0/predicate', ids['tmp:report']]])
 	})
 
 	it('blocks a decision table that decides the outcome from it', async () => {
@@ -408,7 +409,7 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 	it('does not prove an invariant only because it is assumed to hold before the operation', async () => {
 		// 收據是 0，餘額可以是負的：操作之後 `receipt <= credit` 在餘額是負的時不成立。把「操作前 receipt <= credit」當前提的話，收據不小於 0 會推出餘額不是負的，就會證出錯的成立。
 		const { engine, ids } = await workspace([...PAY(), effect('tmp:a', int('0')), invariant({ op: 'lte', args: [{ noun: 'receipt' }, { noun: 'credit' }] })])
-		expect(await verdict(engine, ids)).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('receipt, which has no value before the operation') })
+		expect(await verdict(engine, ids)).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('receipt, which the operation returns and which belongs to that one call') })
 		expect((await conclusions(engine)).map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete']])
 	})
 
@@ -440,7 +441,7 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 	})
 
 	it('stays unfinished as soon as stored data is read, or what is read cannot be told', async () => {
-		const reasons = { status: 'incomplete', reason: expect.stringContaining('has no value before the operation') }
+		const reasons = { status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') }
 		const low = { op: 'gte', args: [{ noun: 'credit' }, int('0')] }
 		// 條件讀存下來的餘額。
 		const condition = await statusOf(CHARGE([onPay('condition', { outcome: 'refused', predicate: 'covered' }, { expression: { predicates: { covered: { predicate: low } } } })]))
@@ -469,7 +470,7 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 			onPay('condition', { outcome: 'refused', predicate: 'enough' }, { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, { noun: 'limit' }] } } } } }),
 		] as unknown as readonly SemanticOperation[])
 		expect((await statusOf(limited(['amount'], [{ amount: { lt: '50' } }, { amount: { gte: '50' } }]))).verdict).toMatchObject({ status: 'counterexample' })
-		expect((await statusOf(limited([{ lifecycleId: 'tmp:lamp' }], [{ lamp: 'off' }, { lamp: 'on' }]))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('has no value before the operation') })
+		expect((await statusOf(limited([{ lifecycleId: 'tmp:lamp' }], [{ lamp: 'off' }, { lamp: 'on' }]))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') })
 	})
 
 	it('stays unfinished when it cannot be told whether another outcome is replaced by this one', async () => {
@@ -501,11 +502,11 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 			...CHARGE([], '5', holds).map(item => (item as { alias?: string }).alias === 'tmp:op' ? { ...item, data: { ...(item as { data: JsonObject }).data, params: ['amount', 'chosen', 'other'] } } : item),
 		] as unknown as readonly SemanticOperation[]
 		expect((await statusOf(of({ type: 'integer', min: '0', max: '9' }))).verdict).toMatchObject({ status: 'counterexample' })
-		expect((await statusOf(of({ type: 'ref', list: 'shops' }))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('has no value before the operation') })
+		expect((await statusOf(of({ type: 'ref', list: 'shops' }))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') })
 	})
 
 	it('follows definitions and table outputs to what they read', async () => {
-		const reasons = { status: 'incomplete', reason: expect.stringContaining('has no value before the operation') }
+		const reasons = { status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') }
 		const limit = (of: string): readonly SemanticOperation[] => [
 			{ op: 'create', kind: 'noun', data: noun('limit', { type: 'integer', min: '0', max: '9' }, { definedBy: { output: 'limits.value' } }) },
 			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '表。', decisionTable: { key: 'limits', inputs: [of], outputs: [{ key: 'value', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'unique', rules: [
@@ -667,9 +668,10 @@ describe('handoff, Impact and focused validation (acceptance 7)', () => {
 
 	it('finds the same problems when only the Rule or the Scenario is validated', async () => {
 		const { engine, ids } = await workspace([
-			...withOutcomes([outcome('notFinished', 'failure', { returns: ['checkReport', 'seenLimit'] }), outcome('finished', 'success')]),
+			...withOutcomes([outcome('notFinished', 'failure', { returns: ['checkReport', 'baseLimit'] }), outcome('finished', 'success')]),
+			{ op: 'create', kind: 'noun', data: noun('baseLimit', { type: 'integer' }) },
 			{ op: 'create', kind: 'noun', alias: 'tmp:seen', data: noun('seenLimit', { type: 'integer' }, { definedBy: { formula: 'limitFormula' } }) },
-			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '看到的上限。', expression: { formulas: { limitFormula: { type: { type: 'integer' }, expression: { noun: 'workLimit' } } } } } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '看到的上限。', expression: { formulas: { limitFormula: { type: { type: 'integer' }, expression: { noun: 'baseLimit' } } } } } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: checkRule({ checkReport: reportSet({ noun: 'seenLimit' }) }, { op: 'lte', args: [{ noun: 'workNeeded' }, { noun: 'seenLimit' }] }) },
 			scenario([{ ...ROWS[2]!, expect: { 'outcome': 'finished', 'after.checkReport': ASSERTION_REPORT } }]),
 		])
