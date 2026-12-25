@@ -1,14 +1,17 @@
-import { evaluateExpressionFollowUp, type ExpressionInputs } from 'bedrock/expression'
+import type { ExpressionInputs } from 'bedrock/expression'
+
+import { isRecord } from '../../domain/validation'
 
 import { definedByOf } from './defined-by'
 import { callOnly, pairHolds } from './effect-values'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import type { ReplayedClaim } from './claim-slice'
-import { closureOf, compileDefinitions, declaredInputs, inputsAgain, placeholderOf } from './expression-compile'
-import type { ExpressionReference } from './expression-format'
+import { proveClaim } from './expression-check'
+import { closureOf, compileDefinitions } from './expression-compile'
+import { isListChange, isListMap } from './expression-format'
 import { sampleDefinition, type SampledInputs } from './expression-sampling'
 import type { ExpressionWorld, WorldOperation } from './expression-world'
-import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
+import { lifecycleCompiledName } from './lifecycle-elements'
 import { entryFits, listChange, listClash } from './list-map'
 import { refReferences, type StoredListType, type StoredNounType } from './noun-type'
 import { outcomeRepaired, outcomeReturns, type StoredOutcome } from './operation'
@@ -17,7 +20,7 @@ import type { LifecycleDomainResolver } from './decision-table-check'
 import { returnedOnlyAfter } from './examples-check'
 import { readByOperation } from './operation-returns'
 import { callParams } from './operation-under-test'
-import { allOf, anyOf, FALSE, TRUE } from './stored-conditions'
+import { allOf, anyOf, isPresent, notOf, TRUE } from './stored-conditions'
 
 /**
  * 操作後的值合不合型別（11 §7.4〔共識：D519〕，補充 D464 (2)、D472）：選到一個結果時，它的 `effect` 算出的值是不是都是名詞收的值。例子列碰到時由例子列報（`example.effect_out_of_range`），
@@ -184,7 +187,6 @@ export async function replayEffectResult(world: ExpressionWorld, { operation, ou
 	return subject?.[asked] ? replayOutcome(await ask(world, subject, asked, lifecycles, inputs)) : 'unknown'
 }
 
-const REPLAYED_NAME = 'effectResult'
 const UNWRITTEN = 'an effect does not compile, which is reported on its own'
 const skipped = (detail: string): ResultCheck => ({ verdict: { status: 'skipped', reason: 'unverifiable', detail }, cost: 0 })
 
@@ -251,7 +253,7 @@ async function ask(world: ExpressionWorld, subject: EffectResultSubject, asked: 
 	// 求不出是不是這個結果的輸入也都合法時，沒有東西沒查。
 	if (verdict.status === 'incomplete' && verdict.certain && !always && (await under(selected)).verdict.status === 'proved' && (await reached()).verdict.status === 'proved') return { verdict: { status: 'proved' }, cost }
 	if (verdict.status === 'incomplete' && checked.unreached) {
-		const reported = await alreadyReported(world, subject, asked, { effects, nouns, property, reads, selected: premise.certain }, lifecycles)
+		const reported = await alreadyReported(world, subject, asked, { effects, nouns, property, selected: premise.certain }, lifecycles)
 		if (reported !== undefined) return { ...skipped(`${reported}, which is reported on its own`), cost }
 	}
 	return { ...checked, cost }
@@ -281,13 +283,13 @@ function pairsAgree(world: ExpressionWorld, effects: readonly EffectRef[], nouns
 	}))
 }
 
-type Unreached = Readonly<{ effects: readonly EffectRef[]; nouns: readonly string[]; property: StoredConclusionProperty; reads: readonly ExpressionReference[]; selected: unknown }>
+type Unreached = Readonly<{ effects: readonly EffectRef[]; nouns: readonly string[]; property: StoredConclusionProperty; selected: unknown }>
 
 /** 沒有輸入檢查得到，而且選到這個結果的輸入上為什麼檢查不到已經另外報了：原因。只認確定有診斷的；不確定時是 undefined，照檢查沒有完成報。 */
-async function alreadyReported(world: ExpressionWorld, subject: EffectResultSubject, asked: ResultClaim, { effects, nouns, property, reads, selected }: Unreached, lifecycles: LifecycleDomainResolver): Promise<string | undefined> {
+async function alreadyReported(world: ExpressionWorld, subject: EffectResultSubject, asked: ResultClaim, { effects, nouns, property, selected }: Unreached, lifecycles: LifecycleDomainResolver): Promise<string | undefined> {
 	if (await absentReported(world, subject, effects, lifecycles)) return 'the effects have no value for any input that selects the outcome'
-	const formula = await formulaReported(world, property, reads, selected, lifecycles)
-	if (formula !== undefined) return `the formula ${named(world, [formula])} gives a value outside its own type`
+	const formulas = formulasReported(world, property, selected)
+	if (formulas.length > 0) return `no input gives the effects a value, because the values of ${named(world, formulas)} are outside their own types`
 	if (asked === 'fits') return undefined
 	// 問 ref 時，名詞自己或它指到的清單的值放不進型別的輸入不算（由那個名詞的 `fits` 報）。`fits` 不會再問別的名詞，所以不會繞回來。
 	for (const noun of nouns) {
@@ -297,27 +299,55 @@ async function alreadyReported(world: ExpressionWorld, subject: EffectResultSubj
 	return undefined
 }
 
+/** 公式的型別裡，會讓算出的值放不進去的設定。 */
+const RANGE_LIMITS: ReadonlySet<string> = new Set(['min', 'max', 'pattern', 'maxLength'])
+const VALUES_NAME = 'effectValues'
+const SELECTED_NAME = 'effectSelected'
+
 /**
- * `effect` 讀的公式超出自己宣告的型別，所以求不出值，而且公式自己已經報了（`formula.result_out_of_range`）：公式的 ID。拿一組選到這個結果的輸入實際算一次，失敗要真的是那個公式造成的：公式
- * 在別的輸入上超出範圍，不能說明這個結果為什麼檢查不到。
+ * 選到這個結果的每一組輸入，`effect` 求不出值都只是因為讀到的公式超出自己宣告的範圍，而且那些公式自己都報了（`formula.result_out_of_range`）：那些公式的 ID。分兩步證明：照原本的宣告，沒有一組
+ * 求得出值；把那些公式的範圍拿掉之後，每一組都求得出。只要有一組是別的原因（例如除以 0），或證不出來，就照報。
  */
-async function formulaReported(world: ExpressionWorld, property: StoredConclusionProperty, reads: readonly ExpressionReference[], selected: unknown, lifecycles: LifecycleDomainResolver): Promise<string | undefined> {
-	const closure = closureOf(world, [], referencesOf(property))
-	const { result, definition } = compileDefinitions(world, closure, undefined, { properties: { [REPLAYED_NAME]: { followUp: property.followUp, sourceOnly: property.sourceOnly, holds: TRUE } } })
-	if (!result.valid) return undefined
-	const { verdict } = await checkClaim(world, selected, { holds: FALSE }, lifecycles, reads)
-	if (verdict.status !== 'counterexample') return undefined
-	// 前提沒有讀的名詞不在那組輸入裡，是什麼值都選到這個結果：給一個型別裡的值，可以不給的不給。給了之後輸入不合法（例如 ref 指不到）時算不出結果，當成不知道。
-	const filled = [...closure.nouns].filter(noun => !closure.typeOnly.has(noun)).map(lifecycleCompiledName).flatMap((name) => {
-		const type = definition.nouns[name]?.type
-		return type ? [[name, 'optional' in type && type.optional ? null : placeholderOf(type)] as const] : []
-	})
-	const inputs = { ...Object.fromEntries(filled), ...declaredInputs(definition, inputsAgain(world, verdict.inputs)) }
-	const evaluated = evaluateExpressionFollowUp(result.data, { kind: 'fits', property: REPLAYED_NAME }, inputs)
-	if (!evaluated.success || evaluated.outcome !== 'failed' || evaluated.diagnostic.code !== 'RESULT_OUT_OF_RANGE') return undefined
-	const [section, name] = evaluated.diagnostic.path
-	const formula = section === 'formulas' && typeof name === 'string' ? world.definition(lifecycleElementIdOfName(name) ?? '') : undefined
-	return formula && !world.ruleDeleted(formula.rule) && sampleDefinition(world, formula.id)?.claims.range?.status === 'counterexample' ? formula.id : undefined
+function formulasReported(world: ExpressionWorld, { followUp = {} }: StoredConclusionProperty, selected: unknown): readonly string[] {
+	const values = Object.entries(followUp).map(([noun, entry]) => valuesGiven(world.noun(noun)?.type, noun, entry))
+	if (values.includes(undefined)) return []
+	const given = allOf(values)
+	const extra = { predicates: { [VALUES_NAME]: given, [SELECTED_NAME]: selected } }
+	const closure = closureOf(world, [], referencesOf({ assume: selected, holds: given }))
+	const ranged = (status: string) => [...closure.definitions].filter(id => sampleDefinition(world, id)?.claims.range?.status === status)
+	const reported = ranged('counterexample').filter(id => !world.ruleDeleted(world.definition(id)!.rule))
+	if (reported.length === 0) return []
+	const written = compileDefinitions(world, closure, undefined, extra)
+	// 證明了不會超出範圍的公式也一起拿掉：讀到的公式超出範圍時它沒有值，那個範圍拿掉之後它才可能超出，不是另外的原因。
+	const loosened = Object.fromEntries([...reported, ...ranged('proved')].map(lifecycleCompiledName).map((name) => {
+		const formula = written.definition.formulas![name]!
+		return [name, { ...formula, type: JSON.parse(JSON.stringify(formula.type, (key, value: unknown) => RANGE_LIMITS.has(key) ? undefined : value)) as typeof formula.type }]
+	}))
+	const claimed = { predicate: VALUES_NAME, assume: SELECTED_NAME }
+	if (!written.result.valid || proveClaim(written.result.data, { kind: 'never', ...claimed }).status !== 'proved') return []
+	const { result } = compileDefinitions(world, closure, undefined, { ...extra, replace: { formulas: loosened } })
+	return result.valid && proveClaim(result.data, { kind: 'defined', ...claimed }).status === 'proved' && proveClaim(result.data, { kind: 'always', ...claimed }).status === 'proved' ? reported : []
+}
+
+/** 一個名詞的改法裡每一個值都求得出而且有值（可以不給的只要求得出）的條件：求得出時一定成立。清單裡面的清單沒有寫法，是 undefined。 */
+function valuesGiven(type: StoredNounType | undefined, noun: string, entry: unknown): unknown {
+	const given = (value: unknown, optional?: boolean): unknown => !optional ? isPresent(value) : isRecord(value) && value.absent === true ? TRUE : anyOf([isPresent(value), notOf(isPresent(value))])
+	if (!type) return undefined
+	const fieldsOf = type.type === 'list' || type.type === 'record' ? type.fields : []
+	const fieldsGiven = (set: unknown): unknown => {
+		const values = Object.entries(isRecord(set) ? set : {}).map(([id, value]) => isListChange(value) ? undefined : given(value, fieldsOf.find(field => field.id === id)?.type.optional))
+		return values.includes(undefined) ? undefined : allOf(values)
+	}
+	if (type.type !== 'list' || !isListChange(entry)) return isRecord(entry) && isRecord(entry.record) ? fieldsGiven(entry.record) : type.type === 'list' ? { op: 'forall', list: entry, holds: TRUE } : given(entry, type.optional)
+	const each = (part: unknown, holds: unknown) => isRecord(part) && holds !== undefined ? { op: 'forall', list: noun, ...(part.as === undefined ? {} : { as: part.as }), holds } : undefined
+	if (isListMap(entry)) return each(entry, fieldsGiven(entry.set))
+	const { remove, change, add } = entry.edit
+	const parts = [
+		...(isRecord(remove) ? [each(remove, anyOf([remove.where, notOf(remove.where)]))] : []),
+		...(isRecord(change) ? [each(change, fieldsGiven(change.set) && (change.where === undefined ? fieldsGiven(change.set) : anyOf([notOf(change.where), fieldsGiven(change.set)])))] : []),
+		...(Array.isArray(add) ? add.map(item => isRecord(item) ? fieldsGiven(item.record) : undefined) : []),
+	]
+	return parts.includes(undefined) ? undefined : allOf(parts)
 }
 
 /** 這些 `effect` 裡有的已經報了讀到沒給的值，或並列。 */

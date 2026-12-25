@@ -228,6 +228,15 @@ describe('refs that point to no item afterwards (2)', () => {
 		expect((await verdicts(alone, 'grants')).linked).toEqual({ status: 'proved' })
 	})
 
+	it('does not know where the refs of a list that is replaced point when another list they point to has no effect', async () => {
+		const shops = noun('shops', { type: 'list', identity: 'id', maxItems: 3, fields: [field('id', ID)] })
+		const links = noun('links', { type: 'list', maxItems: 3, fields: [field('user', { type: 'ref', list: 'tmp:users' }), field('shop', { type: 'ref', list: 'tmp:shops' })] })
+		const kept = { formulas: { kept: { type: { noun: 'links' }, expression: { op: 'collect', list: 'links', as: 'x', where: cmp('neq', of('x', 'user'), { noun: 'wanted' }) } } } }
+		const space = await workspace([USERS, shops, links, WANTED, FEATURE, go(['links', 'shops']), effect('tmp:r', { links: { formula: 'kept' } }, kept)])
+		expect(await errors(space)).toEqual([])
+		expect(await results(space)).toEqual(['effect.result_check_incomplete links'])
+	})
+
 	it('leaves out a noun with refs that is deleted', async () => {
 		const space = await workspace([...LISTS, FEATURE, go(['users']), effect('tmp:r', { users: removeWanted })])
 		await softDelete(space.engine, 'noun', space.ids['tmp:grants']!)
@@ -390,6 +399,66 @@ describe('what is not settled, and what is already reported (4)', () => {
 		const space = await workspace([...COUNT, FEATURE, go, condition('tmp:none', eq({ noun: 'count' }, int(0))), effect('tmp:r', { count: { op: 'min', args: [{ formula: 'next' }, zero] } }, expression)])
 		expect((await only(space, 'formula.result_out_of_range')).length).toBe(1)
 		expect(await results(space)).toEqual(['effect.result_check_incomplete count'])
+	})
+
+	it('leaves it to the formula only when that is why every input has no value, whichever branch comes first', async () => {
+		const next = { formulas: { next: { type: SMALL, expression: plus({ noun: 'count' }, int(10)) } } }
+		const broken = { op: 'div', args: [int(6), int(0)], scale: 0, rounding: 'down' }
+		const zero = eq({ noun: 'b' }, int(0))
+		const pick = (then: unknown, other: unknown) => ({ op: 'if', condition: zero, then, else: other })
+		const run = async (value: unknown, extra: Json = {}) => {
+			const space = await workspace([...COUNT, noun('b', SMALL), FEATURE, go, effect('tmp:r', { count: value }, { formulas: { ...next.formulas, ...extra } })])
+			expect((await only(space, 'formula.result_out_of_range')).length).toBeGreaterThan(0)
+			return results(space)
+		}
+		// 有些輸入求不出值是因為除以 0，沒有別的診斷說明。
+		expect(await run(pick({ formula: 'next' }, broken))).toEqual(['effect.result_check_incomplete count'])
+		expect(await run(pick(broken, { formula: 'next' }))).toEqual(['effect.result_check_incomplete count'])
+		// 兩支都是超出範圍的公式：每一組輸入都已經說明了。
+		expect(await run(pick({ formula: 'next' }, { formula: 'more10' }), { more10: { type: SMALL, expression: plus({ noun: 'b' }, int(10)) } })).toEqual([])
+	})
+
+	it('leaves it to the formula also when the value goes into an item of a list', async () => {
+		const next = { formulas: { next: { type: SMALL, expression: plus({ noun: 'wanted' }, int(10)) } } }
+		const broken = { op: 'div', args: [int(6), int(0)], scale: 0, rounding: 'down' }
+		const some = condition('tmp:some', { op: 'exists', list: 'users', as: 'u', holds: cmp('gte', of('u', 'id'), int(1)) })
+		const run = async (entry: unknown, expression: Json = next) => {
+			const space = await workspace([USERS, WANTED, FEATURE, operation('go', [outcome('done', ['users']), FULL]), some, effect('tmp:r', { users: entry }, expression)])
+			expect((await only(space, 'formula.result_out_of_range')).length).toBeGreaterThan(0)
+			return results(space)
+		}
+		const age = (value: unknown) => ({ op: 'map', as: 'x', set: { age: value } })
+		expect(await run(age({ formula: 'next' }))).toEqual([])
+		expect(await run(edit({ add: [{ record: { id: { noun: 'wanted' }, age: { formula: 'next' } } }] }))).toEqual([])
+		expect(await run(edit({ change: { as: 'x', where: cmp('gte', of('x', 'id'), int(1)), set: { age: { formula: 'next' } } } }))).toEqual([])
+		const whole = { formulas: { ...next.formulas, aged: { type: { noun: 'users' }, expression: { op: 'collect', list: 'users', as: 'x', of: { record: { id: of('x', 'id'), age: { formula: 'next' } } } } } } }
+		expect(await run({ formula: 'aged' }, whole)).toEqual([])
+		expect(await run(age({ op: 'if', condition: eq(of('x', 'age'), int(0)), then: { formula: 'next' }, else: broken }))).toEqual(['effect.result_check_incomplete users'])
+	})
+
+	it('does not name a formula that is outside its type only for other inputs when a value does not fit', async () => {
+		// 選到的是 0：公式在 9 才超出範圍；新增的那一筆的年齡放不進型別，由 users 自己報。
+		const next = { formulas: { next: { type: SMALL, expression: plus({ noun: 'count' }) } } }
+		const change = edit({ remove: { as: 'x', where: eq(of('x', 'id'), { noun: 'wanted' }) }, add: [{ record: { id: { noun: 'wanted' }, age: plus({ formula: 'next' }, int(9)) } }] })
+		const space = await workspace([USERS, GRANTS, WANTED, noun('count', SMALL), FEATURE, operation('go', [outcome('done', ['users']), FULL]), condition('tmp:none', eq({ noun: 'count' }, int(0))), effect('tmp:r', { users: change }, next)])
+		expect((await only(space, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(space)).toEqual(['effect.result_out_of_range users'])
+		expect((await verdicts(space, 'grants')).linked).toMatchObject({ status: 'skipped', detail: expect.stringContaining('a value that its type does not allow') })
+	})
+
+	it('still says that the check did not finish when it only found no input to check', async () => {
+		// 選到的是 0 和 9：0 時公式超出範圍，9 時除以 0。沒有一組檢查得到，也不全是公式造成的。
+		const next = { formulas: { next: { type: SMALL, expression: cmp('sub', { noun: 'count' }, int(1)) } } }
+		const rest = { op: 'div', args: [int(6), cmp('sub', int(9), { noun: 'count' })], scale: 0, rounding: 'down' }
+		const ends = { op: 'any', args: [eq({ noun: 'count' }, int(9)), eq({ noun: 'count' }, int(0))] }
+		const space = await workspace([...COUNT, FEATURE, go, condition('tmp:ends', ends), effect('tmp:r', { count: { op: 'min', args: [{ formula: 'next' }, rest] } }, next)])
+		expect((await only(space, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(space)).toEqual(['effect.result_check_incomplete count'])
+		// 0 時讀到沒給的值（另外報了），9 時除以 0：只是抽樣沒有碰到，不能拿 0 的診斷說明 9。
+		const missing = { op: 'if', condition: eq({ noun: 'count' }, int(0)), then: { noun: 'more' }, else: int(1) }
+		const absentToo = await workspace([...COUNT, FEATURE, go, condition('tmp:ends', all(ends, not({ op: 'isPresent', args: [{ noun: 'more' }] }))), effect('tmp:r', { count: { op: 'min', args: [missing, rest] } })])
+		expect((await only(absentToo, 'effect.value_absent')).length).toBe(1)
+		expect(await results(absentToo)).toEqual(['effect.result_check_incomplete count'])
 	})
 
 	it('is not settled when whether the outcome is selected has no answer, unless every input fits', async () => {
