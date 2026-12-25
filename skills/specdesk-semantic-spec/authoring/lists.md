@@ -111,6 +111,6 @@ A formula whose type is a list has one `collect` without `first` as its whole ex
 
 ## 5. How far a list is checked
 
-- With a small `maxItems`, a claim can be **proved**. Set it when the requirement gives a limit.
-- Without one, or with a large one, the check goes up from 0 items per list as far as its budget goes: often 3 to 20 items, fewer when several lists are nested or read along references. The result is **bounded**, and holds only up to that size. It is not a proof.
+- With a small `maxItems`, a claim can be **proved**. Write it only when the business really limits the list, never to raise the level.
+- Without one, or with a large one, the check goes up from 0 items per list as far as its budget goes: often 3 to 20 items, fewer when several lists are nested or read along references. The result is **bounded**, and holds only up to that size. It is not a proof. For a claim that compares items in pairs ("no two bookings overlap") or counts them, on a list without a limit, this is the expected result even when the spec is right: accept it, keep the Rule as it is and report the size.
 - When that size cannot reach what the claim compares with (a limit of 60 seats, but lists of at most 17 items), the result is only **sampled**: nothing was learned about the limit. When the limit is a setting, make it a noun, as `keptAutoVersions` above; small values are then tried too. When it is fixed, add rows at the limit.

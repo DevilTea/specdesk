@@ -118,6 +118,8 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 | `whenUnavailable` outcomes replace each other in a circle | Break the circle |
 | The invariant reads a Lifecycle that the outcome moves | Anchor it on the state in the Lifecycle instead |
 | A counterexample needs stored data that may never exist (`sampling.settled`, operation-values.md) | Say what the stored data must satisfy, in a type or a condition, when the requirement says so |
+| Fewer than 10 inputs select the outcome and satisfy the premise (also `sampling.settled`; the message gives the number) | State bounds from the requirement, or split the premise (checks.md section 3). Otherwise add rows |
+| Comparing two effects on a noun did not finish, and the invariant reads that noun | Close the comparison first, or write one effect |
 | Too many lists or conditions in one claim | Split the Predicate into smaller invariants |
 
 An outcome with `source: "environment"` is checked for every input, except combinations that the operation's tables declare `infeasible`.

@@ -68,12 +68,13 @@ None of these notices a condition that refuses too much, a wrong number, or a ch
 
 - `inputs`: nouns, or a Lifecycle state `{ "lifecycleId": … }`, shown in rows by the key of its root machine or member. Every row gives every input.
 - `expects`: formulas, Predicates, `"<table>.<output>"`, nouns with `definedBy`, and for operations `outcome` and `after` (operations.md). A row may leave some out.
-- An `after` value also tests the formulas, Predicates and thresholds that its `effect` really read for that row, and `get_coverage` counts them. The side an `if` does not take is not counted, nor is what the effect computes for a noun whose value nothing in the row checks. A row that expects only the outcome tests none of them (`not_hit`): give it `after`. When the `after` value does not match, they show `inconclusive`; to find out which part is wrong, name the formula in `expects` too, with its value from the requirement.
+- An `after` value also tests the formulas, Predicates and thresholds that its `effect` really read for that row, and `get_coverage` counts them. A decision table output that a value reads counts the same way: the rule that decided it, and what its inputs read. The side an `if` does not take is not counted, nor is what the effect computes for a noun whose value the row does not check or read. To cover a threshold, give rows that reach it. A row that expects only the outcome tests none of them (`not_hit`): give it `after`. The other way round, an `after` value counts the Rules and table rules that chose the outcome, but not the formulas and thresholds that their conditions read, and none of these when the noun has a `definedBy`: give the row `outcome` too. When the `after` value does not match, they show `inconclusive`; to find out which part is wrong, name the formula in `expects` too, with its value from the requirement.
 - Values are written as in data.md: numbers as strings, `null` for no value in a column, a set as an array, records and items as objects.
 - `{{value:<column>}}` in a step shows the value of the row; an expected column used this way needs a value in every row.
 - Rows share the Scenario's `eventPath`. A row that needs another path goes in another Scenario. Use an `eventPath` or a state column for a Lifecycle, not both.
 - Give rows a `title`: it keeps the row's identity when you rewrite the table without its `id`.
-- Larger inputs can be example data: `{ "fixture": "<id>" }` (`create_fixture`).
+- A row gives every list that its expressions reach, and a `ref` points to an item in the list of that same row. A value that does not fit its type is an error: `example.value_invalid`, or `example.input_out_of_range` for an input beyond the limits of its noun.
+- Larger inputs can be example data: `{ "fixture": "<id>" }` (`create_fixture`). Its value has to fit the noun (`fixture.value_mismatch`).
 
 ## 5. Steps
 

@@ -106,7 +106,10 @@ This is what the tools do not stop. Go through "Before you hand over" in [author
 - a Rule whose logic is only text. `get_coverage` shows it; nothing else does.
 - a summary, a statement or a note that says "verified" or "proved" where the level is bounded, sampled or examples.
 - a finding that disappeared by waiver, by a wider type, by `normalizationNotNeeded`, or by turning structure into text. Compare with the base.
-- `mergeBlocked: false` read as "done". It covers errors and the known contradictions this change set causes. Unfinished and unchecked findings, approvals, threads and confirmations are not in it.
+- `mergeBlocked` misread. `true`: a finding has `blocksMerge: true` (an error, or a contradiction this change set causes that nobody has waived, whose level is still `advisory`). `false`: the content does not block, and only this value says so. `null`: not known yet, or the base cannot be read; call again with `wait: true`. `summary.errors` is not a substitute: it also counts files that no write committed (`uncommitted: true`). Even `false` is not "done": unfinished and unchecked findings, drafts, approvals, threads and confirmations are not in it.
+- a coverage gap called harmless. Known contradictions that nobody has waived block the handoff, and coverage gaps do when `handoff.blockingCoverageGaps` lists their kind (`testBasis`, `exampleTargets`). Read `readiness.blocking` in `get_spec_materials`, and check that the change set did not shorten that setting to get through.
+- a `maxItems` that the requirement does not give, added to turn **bounded** into **proved**.
+- a sampled claim that few inputs reached. Its text gives the count. Fewer than 10, when there may be more, is reported as a check that did not finish.
 
 > The claim "at most 60 seats" is sampled on short lists that cannot reach 60. Add rows at 59, 60 and 61, and say in the notes that it is not proved.
 
