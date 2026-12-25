@@ -1,7 +1,7 @@
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { closureOf, compileDefinitions } from './expression-compile'
-import { ruleEffects, walkProperty, type ExpressionReference } from './expression-format'
+import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { callParams, operationAnchoredRules } from './operation-under-test'
 import { answered, entryFits, everyItem, fieldsAfter, listChange, listClash, resizes, wholeFormula, type ListChange, type ListClash } from './list-map'
@@ -79,11 +79,12 @@ export const CLASH_REASONS: Readonly<Record<ListClash, string>> = {
 export const resizedLists = (world: ExpressionWorld, set: Readonly<Record<string, unknown>>): readonly string[] => Object.keys(set).filter(noun => resizes(set[noun]) && world.noun(noun)?.type?.type === 'list')
 
 /**
- * 操作後只剩操作前的值可看的名詞：只屬於這一次呼叫的參數（{@link callParams}），操作後不檢查它的 ref 指不指得到，操作前照樣檢查。`set` 是合起來的改法；全部是 `map` 時筆不會不見，照舊檢查（改了識別值也是），所以沒有。
+ * 操作後只剩操作前的值可看的名詞：只屬於這一次呼叫的參數（{@link callParams}），操作後不檢查它的 ref 指不指得到，操作前照樣檢查。`effects` 是這個結果的全部 `effect`，不只是正在算或證明讀到的
+ * 那幾個：整個結果對清單都只用 `map` 時照舊檢查（改了識別值也是），所以沒有（D518 (3)）。
  */
-export const callOnly = (world: ExpressionWorld, operationId: string, set: Readonly<Record<string, unknown>>): readonly string[] => {
+export const callOnly = (world: ExpressionWorld, operationId: string, effects: readonly Readonly<{ effect: RuleEffect }>[]): readonly string[] => {
 	const operation = world.operation(operationId)
-	return operation && resizedLists(world, set).length > 0 ? callParams(operation).filter(noun => !Object.hasOwn(set, noun)) : []
+	return operation && effects.some(item => resizedLists(world, item.effect.set).length > 0) ? callParams(operation).filter(noun => !effects.some(item => Object.hasOwn(item.effect.set, noun))) : []
 }
 
 /** 兩個名詞之間有沒有 ref（哪一個指到哪一個都算）。 */

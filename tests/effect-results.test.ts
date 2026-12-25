@@ -224,6 +224,13 @@ describe('lists that belong to one call (3)', () => {
 		expect(await results(mapped)).toEqual(['effect.ref_target_missing grants', 'effect.result_out_of_range users'])
 	})
 
+	it('decides that from every effect of the outcome, also one on a list no ref connects (D518 (3))', async () => {
+		const other = noun('other', { type: 'list', maxItems: 2, fields: [field('no', { type: 'integer', min: '0', max: '9' })] })
+		const kept = { formulas: { kept: { type: { noun: 'other' }, expression: { op: 'collect', list: 'other', as: 'o', where: cmp('gt', of('o', 'no'), int(5)) } } } }
+		const space = await workspace([USERS, GRANTS, WANTED, other, FEATURE, go(['grants'], ['users', 'other']), effect('tmp:r', { users: { op: 'map', as: 'x', set: { id: { noun: 'wanted' } } } }), effect('tmp:q', { other: { formula: 'kept' } }, kept)])
+		expect(await results(space)).toEqual(['effect.result_out_of_range users'])
+	})
+
 	it('still finds the refs of a stored list when a param chooses the items to remove', async () => {
 		// 參數 `chosen` 指到要移除的筆：操作後它自己指不到不算錯，那些輸入照樣要查。
 		const chosen = noun('chosen', { type: 'list', maxItems: 2, fields: [field('to', { type: 'ref', list: 'tmp:users' })] })

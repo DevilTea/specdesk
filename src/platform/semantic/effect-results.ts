@@ -90,7 +90,7 @@ function subjectOf(world: ExpressionWorld, operation: WorldOperation, position: 
 	if (!type || definedByOf(world.noun(noun)?.data) !== undefined) return undefined
 	const targets = endangered(world, noun, set)
 	const known = targets.filter(target => !unknownAfter(world, outcome, set, target))
-	const linked = known.length > 0 && !unknownAfter(world, outcome, set, noun) && !callOnly(world, operation.id, set).includes(noun)
+	const linked = known.length > 0 && !unknownAfter(world, outcome, set, noun) && !callOnly(world, operation.id, outcomeEffects(world, operation.id, outcome.id)).includes(noun)
 		&& (Object.hasOwn(set, noun) || !operationReturnedNouns(world, operation.id).has(noun))
 	const fits = Object.hasOwn(set, noun) && mayMisfit(type, set[noun])
 	const list = Array.isArray(operation.data.outcomes) ? operation.data.outcomes as readonly unknown[] : []
@@ -187,7 +187,8 @@ async function ask(world: ExpressionWorld, subject: EffectResultSubject, asked: 
 	if (unknown.length > 0) return { verdict: { status: 'incomplete', reason: `the outcome also changes ${named(world, unknown)}, and no effect computes it, so whether every ref still points to an item is not known` }, cost: 0 }
 	// 名詞的 ref 指到的清單都放進來：沒有改的也要有，才看得到指到哪一筆。
 	const nouns = asked === 'linked' ? [...new Set([subject.noun, ...refReferences(world.noun(subject.noun)?.type).map(reference => reference.target)])] : [subject.noun]
-	const effects = outcomeEffects(world, subject.operation, subject.outcome).filter(({ effect }) => nouns.some(noun => Object.hasOwn(effect.set, noun)))
+	const all = outcomeEffects(world, subject.operation, subject.outcome)
+	const effects = all.filter(({ effect }) => nouns.some(noun => Object.hasOwn(effect.set, noun)))
 	const refused = refusedElsewhere(world, subject.operation, effects, nouns)
 	if (refused !== undefined) return skipped(refused)
 	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && nouns.includes(item.noun))) {
@@ -196,7 +197,7 @@ async function ask(world: ExpressionWorld, subject: EffectResultSubject, asked: 
 	}
 	const followUp = Object.fromEntries(Object.entries(set).filter(([noun]) => nouns.includes(noun)))
 	const claim: Extract<ConclusionClaim, { kind: 'fits' | 'linked' }> = asked === 'fits' ? { kind: 'fits' } : { kind: 'linked', noun: subject.noun }
-	const property: StoredConclusionProperty = { followUp, sourceOnly: callOnly(world, subject.operation, set), holds: TRUE, ...(asked === 'linked' ? { given: nouns } : {}) }
+	const property: StoredConclusionProperty = { followUp, sourceOnly: callOnly(world, subject.operation, all), holds: TRUE, ...(asked === 'linked' ? { given: nouns } : {}) }
 	// 好幾個 `effect` 改同一個名詞時只取合起來的那一份，其他的讀到什麼另外給。
 	const reads = effects.flatMap(({ effect }) => nouns.flatMap(noun => Object.hasOwn(effect.set, noun) ? referencesOf({ followUp: { [noun]: effect.set[noun] }, holds: TRUE }) : []))
 	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)

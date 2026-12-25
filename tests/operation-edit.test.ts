@@ -757,6 +757,36 @@ describe('params that point to items the operation removes (design §4.1)', () =
 		expect((await invariantVerdict(engine, ids['tmp:other']!)).verdict.status).toBe('incomplete')
 	})
 
+	describe('when the outcome maps the list of the ref and also changes another list (D518 (3))', () => {
+		const [, type, one, , , some] = params[0]
+		const GONE = { type: 'list', maxItems: 3, fields: [field('no', { type: 'integer', min: '0', max: '9' })] }
+		const emptied = { formulas: { emptied: { type: { noun: 'gone' }, expression: { op: 'collect', list: 'gone', as: 'g', where: cmp('gt', of('g', 'no'), int(9)) } } } }
+		/** `items` 用 `map` 把識別值改成 9；另一份清單 `gone` 和它沒有 ref，用 `change` 改。 */
+		const both = (another: Json, expression: Json = {}) => [
+			...base(type(1), undefined, 1, some, ['items', 'gone']).slice(0, -1), noun('gone', GONE),
+			effect('tmp:r', 'go', 'done', { items: { op: 'map', set: { id: int(9) } } }), effect('tmp:q', 'go', 'done', { gone: another }, expression),
+		]
+		const replaced = () => both({ formula: 'emptied' }, emptied)
+		const mapped = () => both({ op: 'map', set: { no: int(1) } })
+		const none = { op: 'forall', list: 'items', as: 'x', holds: { op: 'neq', args: [of('x', 'id'), int(9)] } }
+		const row = scenario('go', ['items', 'selected', 'gone'], ['items'], [{ values: { items: [item(1)], selected: one, gone: [] }, expect: { 'after.items': [item(9)] } }], false)
+
+		it('does not check the ref of the param on the row when the other list is replaced', async () => {
+			const { engine, ids } = await workspace([...replaced(), row])
+			expect(await problems(engine)).toEqual([])
+			expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'consistent' }])
+		})
+
+		it('gives an invariant the same verdict whether or not it reads the other list', async () => {
+			const reading = { op: 'all', args: [none, cmp('gte', { op: 'count', list: 'gone' }, int(0))] }
+			for (const [content, expected] of [[replaced, 'counterexample'], [mapped, 'incomplete']] as const) {
+				const { engine, ids } = await workspace([...content(), invariant('tmp:apart', 'go', 'done', none), invariant('tmp:reading', 'go', 'done', reading)])
+				expect((await invariantVerdict(engine, ids['tmp:apart']!)).verdict.status).toBe(expected)
+				expect((await invariantVerdict(engine, ids['tmp:reading']!)).verdict.status).toBe(expected)
+			}
+		})
+	})
+
 	it('has no value for an item read through the ref of the param once it is removed, which is never a proof', async () => {
 		const [, type, one, , where] = params[1]
 		const through = { op: 'forall', list: 'selected', as: 's', holds: cmp('gte', { ...of('s', 'to'), follow: ['size'] }, int(0)) }

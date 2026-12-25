@@ -1189,7 +1189,7 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const alongside = mergedEffects(world, effects, moved.filter(noun => Object.keys(followUp).some(other => refConnected(world, noun, other))))
 	const proveWith = (parts: readonly unknown[]) => proveProperty(world, premise, {
 		...(parts.length > 0 ? { assume: allOf(parts) } : {}),
-		...(changed ? { followUp, sourceOnly: callOnly(world, subject.operation, followUp) } : {}),
+		...(changed ? { followUp, sourceOnly: callOnly(world, subject.operation, effects) } : {}),
 		holds: changed ? { predicate: subject.predicate, run: 'followUp' } : { predicate: subject.predicate },
 		moved,
 		...(Object.keys(alongside).length > 0 ? { alongside } : {}),
