@@ -22,10 +22,9 @@ import { checkOperationInvariant, invariantSubject } from '../src/platform/seman
 import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, revisionOf, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
-import { softDelete } from './support/semantic'
 import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據：D521（owner 2026-12-25 選定；補充 D464 (2)、D515），11 §7.4「結論衝突的比對」。
@@ -64,6 +63,11 @@ const BASE: readonly SemanticOperation[] = [
 const invariant = (predicate: unknown, expression: Readonly<Record<string, unknown>> = {}, at = 'ordered') => rule('inv', { anchors: [{ operationId: 'order', kind: 'invariant', outcome: at, predicate: 'holds' }], expression: { ...expression, predicates: { holds: { predicate }, ...expression.predicates as object } } })
 const condition = (predicate?: unknown, kind = 'condition') => rule('cond', { anchors: [{ operationId: 'order', kind, outcome: 'refused', ...(predicate ? { predicate: 'allowed' } : {}) }], ...(predicate ? { expression: { predicates: { allowed: { predicate } } } } : {}) })
 const LAMP = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) } as unknown as SemanticOperation
+/** 軟刪除 {@link LAMP}。 */
+const deleteLamp = async (engine: Awaited<ReturnType<typeof expressionWorkspace>>['engine'], ids: Readonly<Record<string, string>>) => {
+	const id = ids['tmp:lamp']!
+	await write(engine, [{ op: 'delete', id }], { [id]: await revisionOf(engine, 'lifecycle', id) })
+}
 const isOn = { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] }
 /** 「數量的兩倍不超過 5」。 */
 const small = (value: unknown = { noun: 'quantity' }) => cmp('lte', twice(value), int(5))
@@ -215,7 +219,7 @@ describe('the same claim read from a param or from what the operation returns (D
 		const replaced = operation([outcome('ordered', 'success', { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'refused' }] }), outcome('refused', 'failure')])
 		const { engine, ids, summary } = await check([LAMP, replaced, invariant(small())])
 		expect(summary).toEqual(BROKEN)
-		await softDelete(engine, 'lifecycle', ids['tmp:lamp']!)
+		await deleteLamp(engine, ids)
 		clearDerivedIndexCache()
 		// 事件可不可用不知道，選不選得到這個結果也不知道：是真的沒算完，不是 D527 的那一種。
 		const [found, ...rest] = conclusions(await validate(engine))
@@ -289,7 +293,7 @@ describe('a target branch that could not tell whether the counterexample can occ
 		const { before, after, replayed, contradictions } = await merged([LAMP, returning({}, { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'refused' }] }), ...computed('quantity')], ids => `operations/${ids['tmp:op']}.json`, (data) => {
 			delete (data.outcomes as JsonObject[])[0]!.events
 			return data
-		}, (engine, ids) => softDelete(engine, 'lifecycle', ids['tmp:lamp']!))
+		}, deleteLamp)
 		expect({ before, after, replayed }).toEqual({ before: [['checkIncomplete', false]], after: [['knownContradiction', false]], replayed: ['unknown'] })
 		expect(contradictions).toEqual([])
 	})
