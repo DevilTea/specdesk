@@ -7,7 +7,7 @@ import { effectReferences, ruleEffects, type ExpressionReference, type RuleEffec
 import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { replaceable } from './list-map'
 import { holdsInnerList, type StoredFieldType } from './noun-type'
-import { operationChoices, returnedNouns } from './operation'
+import { operationChoices, returnedNouns, type StoredOutcome } from './operation'
 import type { CompositionFinding } from './operation-composition'
 import { columnsLookedAt, tableDecidesOutcome } from './operation-table'
 import { operationAnchoredRules, operationTestDependencies } from './operation-under-test'
@@ -17,7 +17,7 @@ import { operationAnchoredRules, operationTestDependencies } from './operation-u
  * （{@link returnedOnlyAfter}），所以用操作前的值算的地方——condition、permission 的 Predicate 和決定結果的決策表、`effect` 的 `set`——都不能讀它，沿定義讀到也算。validate 在讀它的地方報 B 級
  * （`index-contributors.ts`），結論衝突的比對遇到這種內容時不下結論（`operation-conclusions.ts`），兩邊用這裡的同一份判斷。
  *
- * 回傳的值不存下來，所以別的操作不能改它（{@link returnedElsewhereFindings}，B 級）。列在 `returns`、卻沒有寫怎麼算的名詞（{@link returnedValueFindings}，§4.5）是未完成。
+ * 回傳的值不存下來，所以別的操作不能改它（{@link returnedElsewhereFindings}，B 級）。列在 `returns`、卻沒有寫怎麼算的名詞（{@link returnedValueFindings}，§4.5）是未完成；列在 `changes` 的一樣（{@link changedValueFindings}，D530）。
  */
 
 /** 讀到的一個回傳的名詞：第一個讀它的位置（`effect`），和是經過哪些由定義算出的名詞讀到的（直接讀時是空的）。 */
@@ -97,6 +97,35 @@ export const NO_INNER_LIST = 'there is no way yet to write how a list inside a r
 /** 這個型別的值一定要給一份裡面的清單：必填的欄位裡有清單的 `record`（可以不給的清單寫得出「沒有」）。 */
 const needsInnerList = (type: StoredFieldType | undefined): boolean => type?.type === 'record' && type.fields.some(field => !field.type.optional && (field.type.type === 'list' || needsInnerList(field.type)))
 
+/** 回傳的名詞的值寫不寫得出來（每一筆裡面還有清單的 list、一定要給清單的 `record` 目前沒有寫法）。 */
+export const returnWritable = (type: StoredFieldType | undefined): boolean => type?.type === 'list' ? replaceable(type) : !needsInnerList(type)
+
+/** 錨在一個結果上的 `effect` 設的名詞。 */
+function nounsSet(world: ExpressionWorld, operationId: string, outcome: StoredOutcome): ReadonlySet<string> {
+	return new Set(operationAnchoredRules(world, operationId).filter(entry => entry.anchors.some(anchor => anchor.kind === 'effect' && anchor.outcome === outcome.id)).flatMap(entry => ruleEffects(entry.data.expression).filter(effect => effect.outcome === outcome.id).flatMap(effect => Object.keys(effect.set))))
+}
+
+/**
+ * 列在一個結果的 `changes`、卻沒有寫改成什麼的名詞（D530；D 級，未完成，不擋 merge）：錨在這個結果上的 `effect` 都沒有設它，它也沒有 `definedBy`。模型只知道它會變，不知道變成什麼，after 欄、讀它的
+ * invariant 和操作後的值合不合型別都不能驗。哪些結果、哪些名詞要報和 {@link returnedValueFindings} 相同。清單和 `record` 裡面的清單可以照抄原本的，所以每一種型別都有寫法。
+ */
+export function changedValueFindings(world: ExpressionWorld, operationId: string): readonly CompositionFinding[] {
+	const operation = world.operation(operationId)
+	if (!operation || operation.deleted) return []
+	return operation.outcomes.flatMap((outcome, position) => {
+		const computed = nounsSet(world, operationId, outcome)
+		// 系統挑的名詞不能列在 `changes`（D524）：同一個操作是 A 級，別的操作是 `operation.changes_chosen_noun`（B 級），已經報了。
+		const picked = nounUses(world).choices
+		return outcome.changes.flatMap((id, at): readonly CompositionFinding[] => {
+			const noun = world.noun(id)
+			if (!noun || noun.deleted || computed.has(id) || picked.has(id) || definedByOf(noun.data) !== undefined) return []
+			const shown = world.keyOf(id) ?? id
+			const how = noun.type?.type === 'list' ? 'Say how the list changes ({ op: map }, { edit } or a list formula)' : noun.type ? 'Set it' : `Give ${shown} a type, then set it`
+			return [{ level: 'advisory', kind: 'unfinished', code: 'operation.change_not_computed', path: `/outcomes/${position}/changes/${at}`, target: id, message: `The outcome ${outcome.key} changes ${shown}, and no effect of this outcome says to what, so nothing about its value after the operation is checked. ${how} in expression.effects of a Rule anchored on this outcome as effect (the statement alone cannot be checked), or take it out of the changes if the outcome leaves it as it was (11 §7.4, D530).` }]
+		})
+	})
+}
+
 /**
  * 列在一個結果的 `returns`、卻沒有寫怎麼算的名詞（設計 §4.5；D 級，未完成，不擋 merge）：錨在這個結果上的 `effect` 都沒有設它，它也沒有 `definedBy`。模型不知道呼叫端拿到什麼，after 欄和
  * invariant 都不能驗。list 名詞整份換成一個清單公式；每一筆裡面還有清單，或有文字、整數、識別值的集合時不行，一定要給清單的 `record` 也不行，目前都沒有寫法，訊息照實說。
@@ -107,9 +136,8 @@ const needsInnerList = (type: StoredFieldType | undefined): boolean => type?.typ
 export function returnedValueFindings(world: ExpressionWorld, operationId: string): readonly CompositionFinding[] {
 	const operation = world.operation(operationId)
 	if (!operation || operation.deleted) return []
-	const rules = operation.outcomes.some(outcome => outcome.returns) ? operationAnchoredRules(world, operationId) : []
 	return operation.outcomes.flatMap((outcome, position) => {
-		const computed = new Set(rules.filter(entry => entry.anchors.some(anchor => anchor.kind === 'effect' && anchor.outcome === outcome.id)).flatMap(entry => ruleEffects(entry.data.expression).filter(effect => effect.outcome === outcome.id).flatMap(effect => Object.keys(effect.set))))
+		const computed = nounsSet(world, operationId, outcome)
 		return (outcome.returns ?? []).flatMap((id, at): readonly CompositionFinding[] => {
 			const noun = world.noun(id)
 			if (!noun || noun.deleted || computed.has(id) || definedByOf(noun.data) !== undefined) return []
@@ -118,8 +146,8 @@ export function returnedValueFindings(world: ExpressionWorld, operationId: strin
 			const anchored = 'in expression.effects of a Rule anchored on this outcome as effect'
 			const unfinished = 'so this stays unfinished for now: say what it contains in the statement of a Rule'
 			const fix = noun.type?.type === 'list'
-				? replaceable(noun.type) ? `Set it to a list formula ({ formula: <name> }) ${anchored}` : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet, ${unfinished}`
-				: needsInnerList(noun.type)
+				? returnWritable(noun.type) ? `Set it to a list formula ({ formula: <name> }) ${anchored}` : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet, ${unfinished}`
+				: !returnWritable(noun.type)
 					? `${shown} has a list that must be given, and ${NO_INNER_LIST}, ${unfinished}`
 					: `${noun.type ? 'Set' : `Give ${shown} a type, then set`} it ${anchored}, or give the noun a definedBy${holdsInnerList(noun.type) ? `; its list can only be left out ({ absent: true }), because ${NO_INNER_LIST}` : ''}`
 			return [{ level: 'advisory', kind: 'unfinished', code: 'operation.return_not_computed', path: `/outcomes/${position}/returns/${at}`, target: id, message: `${says}. ${fix} (11 §2, §7.4, D463).` }]

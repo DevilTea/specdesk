@@ -224,6 +224,18 @@ describe('the stored form (1), (3), (6)', () => {
 		if (typeof choices === 'string' || choices.some(item => item === null || typeof item === 'string' || typeof (item as { noun: unknown }).noun !== 'string')) expect(await invariantOf(space, 'tmp:i')).toMatchObject({ status: 'skipped' })
 	})
 
+	it('does not ask what a picked noun changes to when it is also in the changes by hand (D530)', async () => {
+		const space = await workspace(booking())
+		const file = join(space.root, 'semantic', 'operations', `${space.ids['tmp:go']}.json`)
+		const data = JSON.parse(await readFile(file, 'utf8')) as { outcomes: { changes: string[] }[] }
+		data.outcomes[1]!.changes.push(space.ids['tmp:chosen']!)
+		await writeFile(file, JSON.stringify(data))
+		clearDerivedIndexCache()
+		const items = await validate(space.engine)
+		expect(items.filter(item => item.level === 'error').map(item => item.code)).toEqual(['semantic.operation_choice_conflict'])
+		expect(items.filter(item => item.code === 'operation.change_not_computed')).toEqual([])
+	})
+
 	it('refuses a choice anchor without a Predicate or an outcome', async () => {
 		const anchored = (anchor: Json) => refused([...go(['chosen']), rule('tmp:r', { anchors: [{ operationId: 'go', kind: 'choice', ...anchor }] })])
 		expect((await anchored({ outcome: 'done' })).map(item => item.code)).toEqual(['semantic.anchor_choice_predicate'])
@@ -290,6 +302,8 @@ describe('what blocks the merge (5), (6)', () => {
 
 	it('does not let an invariant read what only another outcome picks, also through a definition', async () => {
 		const space = await workspace([...booking(), invariant('tmp:other', eq({ noun: 'chosen' }, { noun: 'chosen' }), 'full')])
+		// 已經報了讀不到，不再報沒有查（D530）。
+		expect((await validate(space.engine)).filter(item => item.node === space.ids['tmp:other'] && item.kind !== 'information').map(item => item.code)).toEqual(['anchor.operation_reads_chosen_noun'])
 		expect(await found(space)).toEqual(['error anchor.operation_reads_chosen_noun /anchors/0/predicate'])
 		const [item] = await only(space, 'anchor.operation_reads_chosen_noun')
 		expect(item).toMatchObject({ node: space.ids['tmp:other'], target: space.ids['tmp:chosen'], message: expect.stringContaining('This invariant of the outcome full reads chosen, which the system picks only in the outcome done') })
@@ -894,6 +908,8 @@ describe('the same answer everywhere', () => {
 	it('is the same when only one of two operations that share a picked noun is validated', async () => {
 		const space = await workspace([CHOSEN, FEATURE, operation('go', [outcome('done', { choices: ['chosen'] })]), choice('tmp:limit', eq({ noun: 'chosen' }, { literal: { type: 'text', value: 'a' } })), operation('store', [outcome('stored', { changes: ['chosen'] })])])
 		expect(await only(space, 'operation.changes_chosen_noun')).toHaveLength(2)
+		// 不能列在那裡的名詞，不再叫人寫它改成什麼（D530）。
+		expect(await only(space, 'operation.change_not_computed')).toEqual([])
 		await sameFocused(space)
 	})
 

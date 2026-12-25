@@ -39,7 +39,7 @@ import { allOf, anyOf, isPresent, notOf, TRUE } from './stored-conditions'
  * **不問的**：
  * - 只屬於這一次呼叫的參數的 ref（{@link callOnly}，D518 (3)）。只列在別的操作的參數或 `returns`、沒有任何操作存下來的名詞也不問〔推得：D515、D518 (3)、D519〕：這個操作發生時沒有它的值。
  *   這個操作自己讀得到它時（{@link readByOperation}）有它的值，照樣問。
- * - 結果列在 `changes`、`returns`、沒有 `effect` 的名詞（「已表達、模型不可驗」，D455 (3)、D464 (1)），和由定義算出的名詞。ref 指到的清單是這種時，操作後指不指得到也不知道。
+ * - 結果列在 `changes`、`returns`、沒有 `effect` 的名詞（「已表達、模型不可驗」，D455 (3)、D464 (1)；`operation.change_not_computed`、`operation.return_not_computed` 已經報了，D530），和由定義算出的名詞。ref 指到的清單是這種時，操作後指不指得到也不知道。
  * - 改法本身寫得不對、合不起來，或讀到這個操作回傳的名詞：validate 已經報了 A 級或 B 級。
  *
  * **前提**：選到這個結果（`outcomePremise`，和另外兩種比對相同）。先不加前提證一次：任何輸入都合法時，只要再找到一組選到這個結果、檢查得到的輸入；證不出來才加前提。前提有一部分求不出是不是這個結果時，連那一部分也證得出來就沒有問題，

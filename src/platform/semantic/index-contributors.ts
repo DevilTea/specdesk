@@ -25,7 +25,7 @@ import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { chosenNouns, OPERATION_CHANGES_RELATION, OPERATION_CHOICES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationChoices, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
 import { listEffectFindings } from './effect-values'
-import { NO_INNER_LIST, nounUses, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
+import { changedValueFindings, NO_INNER_LIST, nounUses, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
 import { rankTieFindings } from './rank-ties'
@@ -334,8 +334,8 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of returnedElsewhereFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 系統自己挑的值（D524，`operation-choices.ts`）。
 		for (const finding of choiceFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
-		// 列在 `returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
-		for (const finding of returnedValueFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 列在 `changes`、`returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
+		for (const finding of [...changedValueFindings(indexWorld(index), resource.id), ...returnedValueFindings(indexWorld(index), resource.id)]) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 同一個結果的好幾個 `effect` 改同一份清單（`effect-values.ts`）。
 		for (const finding of listEffectFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 	}

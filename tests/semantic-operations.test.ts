@@ -88,6 +88,9 @@ async function workspace(extra: readonly SemanticOperation[] = []) {
 const pick = (list: readonly ValidationDiagnostic[], prefixes: readonly string[] = ['operation.', 'anchor.', 'effect.', 'expression.', 'validation.', 'semantic.']) =>
 	withoutLifecycleChecks(list).filter(item => prefixes.some(prefix => item.code.startsWith(prefix))).map(item => [item.level, item.code, item.file ?? '', item.path] as const)
 
+/** BASE 的 createToken 會改 tokenCount，沒有寫 effect 時報這一筆（D530）。 */
+const countNotComputed = (ids: Readonly<Record<string, string>>) => ['advisory', 'operation.change_not_computed', `semantic/operations/${ids['tmp:op']}.json`, '/outcomes/0/changes/0'] as const
+
 describe('the operation node (acceptance 1, 2)', () => {
 	it('stores IDs, keeps outcome IDs by key and reads keys back', async () => {
 		const { engine, ids } = await workspace()
@@ -102,7 +105,7 @@ describe('the operation node (acceptance 1, 2)', () => {
 		const events = outcomes[0]!.events as JsonObject[]
 		expect(events[0]!.lifecycleId).toBe(ids['tmp:door'])
 		expect(events[0]!.whenUnavailable).toBe(outcomes[1]!.id)
-		expect(await validate(engine).then(list => pick(list))).toEqual([])
+		expect(await validate(engine).then(list => pick(list))).toEqual([countNotComputed(ids)])
 
 		// 讀取：名詞寫 `{ id, key }`，事件 `{ id, key }`，`whenUnavailable` 寫結果的 `key`；原樣寫回時存放的內容相同（結果 ID 照 `id` 沿用）。
 		const view = (await readSemanticNodeById(engine, op)).view!
@@ -164,7 +167,7 @@ describe('the operation node (acceptance 1, 2)', () => {
 		expect(pick(await validate(engine), ['operation.event'])).toEqual([['error', 'operation.event_missing', file, '/outcomes/0/events/0/event']])
 		await write(engine, [{ op: 'update', id: op, data }], { [op]: await revisionOf(engine, 'operation', op) })
 		await write(engine, [{ op: 'delete', id: ids['tmp:door']! }], { [ids['tmp:door']!]: await revisionOf(engine, 'lifecycle', ids['tmp:door']!) })
-		expect(pick(await validate(engine), ['operation.'])).toEqual([['warning', 'operation.event_lifecycle_deleted', file, '/outcomes/0/events/0/lifecycleId']])
+		expect(pick(await validate(engine), ['operation.'])).toEqual([countNotComputed(ids), ['warning', 'operation.event_lifecycle_deleted', file, '/outcomes/0/events/0/lifecycleId']])
 	})
 
 	it('soft-deletes and restores like a noun, and its anchors warn while it is deleted', async () => {
@@ -175,7 +178,7 @@ describe('the operation node (acceptance 1, 2)', () => {
 		await expect(readSemanticNodeByKey(engine, 'createToken')).rejects.toThrow(/not the name/u)
 		expect(pick(await validate(engine), ['anchor.'])).toEqual([['warning', 'anchor.operation_deleted', `semantic/rules/${ids['tmp:perm']}.json`, '/anchors/0/operationId']])
 		await restore(engine, 'operation', op)
-		expect(pick(await validate(engine))).toEqual([])
+		expect(pick(await validate(engine))).toEqual([countNotComputed(ids)])
 	})
 })
 
@@ -273,7 +276,7 @@ describe('the state predicate (acceptance 9)', () => {
 		const node = predicate.predicate as JsonObject
 		expect((node.state as JsonObject).lifecycleId).toBe(ids['tmp:door'])
 		expect((node.in as string[])[0]).toMatch(/^[0-9a-f-]{36}$/u)
-		expect(pick(await validate(engine))).toEqual([])
+		expect(pick(await validate(engine))).toEqual([countNotComputed(ids)])
 		const shown = (await readSemanticNodeById(engine, rule)).view!.node.data as JsonObject
 		const shownNode = ((shown.expression as JsonObject).predicates as Record<string, JsonObject>).isOpen!.predicate as JsonObject
 		expect(shownNode.in).toEqual([{ id: (node.in as string[])[0], key: 'opened' }])
