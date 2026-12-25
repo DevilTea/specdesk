@@ -923,6 +923,25 @@ describe('conditions that have no value', () => {
 		expect((await invariantVerdict(engine, ids['tmp:some']!)).verdict.status).not.toBe('counterexample')
 	})
 
+	describe('an invariant that reads a returned noun, proved without the premise that it held before', () => {
+		const none = (name: string) => ({ op: 'not', args: [{ op: 'isPresent', args: [of(name, 'level')] }] })
+		const negative = (name: string) => cmp('lt', of(name, 'level'), int(0))
+		/** 有一筆沒有 level 時第二個 `effect` 求不出值：那種輸入上的反例不算，其他輸入上都成立。 */
+		const proved = async (key: string, type: unknown, changes: readonly string[], first: Json, second: Json, predicate: unknown, formulas: readonly [Json, Json] = [{}, {}]) => {
+			const { engine, ids } = await workspace([...BASE.slice(0, 4), noun(key, type), operation('go', [outcome('done', changes, { returns: [key] })], ['wanted']), effect('tmp:r', 'go', 'done', first, formulas[0]), effect('tmp:q', 'go', 'done', second, formulas[1]), invariant('tmp:holds', 'go', 'done', predicate)])
+			expect((await invariantVerdict(engine, ids['tmp:holds']!)).verdict).toEqual({ status: 'proved' })
+		}
+
+		it('does not count an input where one of two formulas for the returned list has no value', async () => {
+			const formula = (key: string, where: unknown): Json => ({ formulas: { [key]: { type: { noun: 'gone' }, expression: { op: 'collect', list: 'items', as: 'x', where, of: { record: { id: of('x', 'id') } } } } } })
+			await proved('gone', { type: 'list', maxItems: 3, fields: [field('id', { type: 'integer' })] }, [], { gone: { formula: 'bare' } }, { gone: { formula: 'below' } }, cmp('lte', { op: 'count', list: 'gone' }, int(0)), [formula('bare', none('x')), formula('below', negative('x'))])
+		})
+
+		it('does not count an input where the condition of the other change of the stored list has no value', async () => {
+			await proved('kept', { type: 'integer', min: '0', max: '3' }, ['items'], { items: edit({ remove: { as: 'x', where: none('x') } }), kept: { op: 'count', list: 'items' } }, { items: edit({ change: { as: 'x', where: negative('x'), set: { size: int(1) } } }) }, eq({ op: 'count', list: 'items' }, { noun: 'kept' }))
+		})
+	})
+
 	it('does not ask the condition of change for an item the same edit removes', async () => {
 		const none = { op: 'not', args: [{ op: 'isPresent', args: [of('x', 'level')] }] }
 		const { engine, ids } = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: edit({ remove: { as: 'x', where: none }, change: { as: 'x', where: cmp('gte', of('x', 'level'), int(5)), set: { size: int(1) } } }) }), itemRows([{ values: { items: [item(1), { ...item(2), level: '6' }], wanted: '1' }, expect: { 'after.items': [{ ...item(2, 1), level: '6' }] } }])])
