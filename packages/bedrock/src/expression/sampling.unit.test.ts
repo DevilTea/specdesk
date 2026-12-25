@@ -811,4 +811,18 @@ describe('claims whose premise almost never holds (D526)', () => {
 		expect(result.status === 'sampled' && result.bounded!.unreached)
 			.toBe(undefined)
 	})
+
+	it('does not keep a size that never meets the premise', () => {
+		const rows = { type: { type: 'list', fields: { n: whole.type } } } as const
+		const count = { op: 'count', list: 'rows' } as const
+		const total = { op: 'sum', list: 'rows', of: field('n') } as const
+		const handle = valid({ nouns: { rows, m: whole }, predicates: {
+			// 60 筆以上才成立：抽樣和做得完的大小都碰不到。
+			premise: { predicate: and(is('gte', count, int('60')), is('eq', noun('m'), int('777'))) },
+			holds: { predicate: is('lt', { ...total, where: is('gt', field('n'), noun('m')) }, int('54322')) },
+		} })
+		const result = checkExpression(handle, claim, { limits: { maxNodes: 200 } })
+		expect(result)
+			.toMatchObject({ status: 'incomplete', bounded: { size: expect.any(Number), unreached: 'premise' } })
+	})
 })

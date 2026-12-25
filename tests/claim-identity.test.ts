@@ -10,6 +10,7 @@ import { claimInSlice } from '../src/platform/semantic/claim-job'
 import { claimGate, claimsIn } from '../src/platform/semantic/claim-plan'
 import { runClaim } from '../src/platform/semantic/claim-runner'
 import { claimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
+import { ownSampling } from '../src/platform/semantic/expression-sampling'
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
 import type { ReplayOutcome } from '../src/platform/semantic/operation-conclusions'
 import { replaySubject } from '../src/platform/semantic/replay'
@@ -224,7 +225,7 @@ describe('the results of claims do not depend on the IDs', () => {
 		const starts = (value: unknown) => ({ op: 'matches', args: [value], pattern: `${id.slice(0, 8)}.*` })
 		const same = op('eq', { noun: 'code' }, text)
 		const properties = (alias: string, items: unknown) => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: aliases['tmp:f']!, statement: alias, expression: { properties: items } } }) as unknown as SemanticOperation
-		const { aliases: made } = await write(engine, [properties('prefix', { prefix: { assume: same, holds: starts({ noun: 'code' }) } }), properties('others', {
+		const { aliases: made } = await write(engine, [properties('prefix', { prefix: { assume: same, holds: starts({ noun: 'code' }) }, again: { assume: same, holds: starts({ noun: 'code' }) } }), properties('others', {
 			order: { assume: same, holds: op('lt', { noun: 'code' }, { literal: { type: 'text', value: '02' } }) },
 			// 也讀到那個名詞：ID 換掉的時候，文字照樣不能換。
 			wrong: { assume: all(same, op('eq', { noun: 'size' }, int('3'))), holds: not(starts({ noun: 'code' })) },
@@ -244,8 +245,11 @@ describe('the results of claims do not depend on the IDs', () => {
 			expect(await runClaim<ReplayOutcome>(world, subject)).toBe('broken')
 		}
 		// 文字不是引用：切出來的內容沒有 ID 剛好相同的那個名詞。
-		const [prefix] = world.propertiesOf(made['tmp:prefix']!)
-		expect(claimJob(world, { kind: 'definition', id: prefix!.id }).job.resources.filter(item => item.kind === 'noun').map(item => item.data.key)).toEqual(['code'])
+		const prefix: ClaimSubject = { kind: 'definition', id: world.propertiesOf(made['tmp:prefix']!)[0]!.id }
+		expect(claimJob(world, prefix).job.resources.filter(item => item.kind === 'noun').map(item => item.data.key)).toEqual(['code'])
+		// 那個名詞換一個 ID，不再和文字相同：讀不到它的主張完全不變。
+		const apart = new ExpressionWorld(world.resources.map(item => item.id === id ? { ...item, id: `${id.slice(0, -1)}${id.endsWith('0') ? '1' : '0'}` } : item))
+		expect(claimJob(apart, prefix).job).toEqual(claimJob(world, prefix).job)
 	}, 60_000)
 
 	it('gives the claims of one operation the same content, cut and relabeled once', async () => {
@@ -264,6 +268,33 @@ describe('the results of claims do not depend on the IDs', () => {
 		expect(new Set(jobs.map(({ labels }) => labels)).size).toBe(1)
 		expect(new Set(jobs.map(({ job }) => job.key)).size).toBe(100)
 	}, 60_000)
+
+	it('uses what another definition reports itself, not what this content would give', async () => {
+		for (const operations of [RARE, VALUES]) {
+			const resources = await written(operations)
+			const world = new ExpressionWorld(resources)
+			const definitions = claimsIn(world).flatMap(({ subject }) => subject.kind === 'definition' ? [subject] : [])
+			const own = (of: ExpressionWorld, id: string) => JSON.parse(JSON.stringify(ownSampling(of, id) ?? null)) as unknown
+			for (const seed of [...SEEDS, 4, 5, 6]) {
+				const other = reissued(resources, seed)
+				const again = new ExpressionWorld(other.resources)
+				for (const definition of definitions) expect(other.back(own(again, other.renew(definition).id)), JSON.stringify(definition)).toEqual(own(world, definition.id))
+			}
+		}
+	}, 120_000)
+
+	it('tells elements apart by where they are used before it looks at their names', async () => {
+		const resources = await written([
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '差', summary: '差。' } },
+			noun('left', { type: 'integer', min: '0', max: '9' }), noun('right', { type: 'integer', min: '0', max: '9' }),
+			rule('gap', { expression: { predicates: { gap: { predicate: op('lt', op('mul', { noun: 'left' }, int('2')), { noun: 'right' }) } } } }),
+		])
+		const swapped = resources.map((item): WorldResource => item.kind === 'noun' ? { ...item, data: { ...item.data, key: item.data.key === 'left' ? 'right' : 'left' } } : item)
+		const [world, renamed] = [new ExpressionWorld(resources), new ExpressionWorld(swapped)]
+		const [{ subject }] = claimsIn(world) as [{ subject: ClaimSubject }]
+		// 改 `key` 不改變結果（D328）：哪一個在左邊由用的地方決定。
+		for (const { id } of resources) expect(claimJob(renamed, subject).labels.apply(id)).toBe(claimJob(world, subject).labels.apply(id))
+	})
 })
 
 const invariants = (found: readonly ValidationDiagnostic[]) => found.filter(item => item.code.startsWith('anchor.') || item.code.startsWith('effect.'))
