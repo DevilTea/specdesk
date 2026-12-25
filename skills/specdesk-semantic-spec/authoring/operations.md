@@ -30,7 +30,7 @@ It is its own node, not part of a Feature. The data it reads and changes are nou
 - `outcomes`: everything that can come back, each with a `key`, a `code` (what the product returns), a `title` and a `kind`. Put the failures in the order the caller should see them: **when several apply, the first in the list is returned**.
 - `changes`: the stored nouns an outcome changes. A noun that is not listed keeps its value.
 - `source: "environment"`: a failure that nothing in the spec decides (a timeout, a full disk). Only for that: it is not a way to skip writing a condition.
-- `returns`, `events` and `creates` are in operation-details.md.
+- `returns` is in operation-values.md; `events` and `creates` are in operation-details.md.
 
 ## 2. Rules anchored on it
 
@@ -146,6 +146,6 @@ The model is checked for every input that selects each outcome, not only for the
 | `example.mismatch` | A row and the model disagree (examples.md) |
 | `example.model_unverifiable` | A row expects what the model cannot compute: a text-only condition or effect, or an outcome from the environment |
 
-The message of a range finding also offers to widen the type. Do that only when the requirement allows the wider range.
+For a range finding, start with the effect and the conditions. Change the type only when the requirement allows that value.
 
 No finding does not mean proved: checks.md says how to read the level of each claim.
