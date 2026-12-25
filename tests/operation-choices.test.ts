@@ -354,6 +354,16 @@ describe('what the proofs assume (5)', () => {
 		expect(await found(stores, /^effect\.ref/u)).toEqual(['knownContradiction effect.ref_target_missing /outcomes/0'])
 	})
 
+	it('takes a picked value as one of this call: a counterexample is a contradiction, unless stored data is read too (D525)', async () => {
+		const small = cmp('lte', { noun: 'newNumber' }, int(5))
+		// 條件讀存著的清單，不影響。
+		const pick = (holds: unknown) => workspace([VERSIONS(), NUMBER({ max: '9' }), noun('limit', { type: 'integer', min: '0', max: '9' }), FEATURE, operation('go', [FULL, outcome('done', { choices: ['newNumber'] })]), room, choice('tmp:r', cmp('gte', { noun: 'newNumber' }, int(2))), invariant('tmp:i', holds)])
+		expect(await found(await pick(small))).toEqual(['knownContradiction anchor.effect_breaks_invariant /anchors/0'])
+		const stored = await pick(cmp('lte', { noun: 'newNumber' }, { noun: 'limit' }))
+		expect(await invariantOf(stored, 'tmp:i')).toMatchObject({ status: 'incomplete', settled: true, reason: expect.stringContaining('the Predicate reads newNumber, which the operation picks and') })
+		expect(await found(stored)).toEqual(['checkIncomplete anchor.invariant_proof_incomplete /anchors/0'])
+	})
+
 	it('does not prove an invariant that reads a noun only another outcome picks', async () => {
 		const space = await workspace([...booking(), invariant('tmp:other', eq({ noun: 'chosen' }, { noun: 'chosen' }), 'full')])
 		expect(await invariantOf(space, 'tmp:other')).toMatchObject({ status: 'skipped' })
