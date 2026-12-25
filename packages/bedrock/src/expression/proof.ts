@@ -690,10 +690,14 @@ export function reachOf(handle: ValidatedExpressionDefinition, target: ClaimTarg
 }
 
 const simple = new WeakMap<Goal, ExpressionProofMethod>()
-/** 用比較好證的寫法（{@link Goal} 的 `simpler`）證得出來時的方法；證出來的記著，不用再證。這一個問題照樣拿幾組輸入核對。 */
-function provedSimply(target: Goal, limits: ExpressionProofLimits): ExpressionProofMethod | undefined {
+/**
+ * 用比較好證的寫法（{@link Goal} 的 `simpler`）證得出來時的方法；證出來的記著，不用再證。這一個問題照樣拿幾組輸入核對。
+ *
+ * `bounded` 是限定大小的證明：這種寫法和大小無關，每個大小再試一次只會得到同樣的結果，花的工作量也不在各個大小共用的預算裡，所以只看已經證出來的。
+ */
+function provedSimply(target: Goal, limits: ExpressionProofLimits, bounded: boolean): ExpressionProofMethod | undefined {
 	const known = simple.get(target)
-	if (known || !target.simpler)
+	if (known || bounded || !target.simpler)
 		return known
 	const results = target.simpler.map(goal => () => solveGoal(goal, limits))
 	let method: ExpressionProofMethod = 'interval'
@@ -712,7 +716,7 @@ function provedSimply(target: Goal, limits: ExpressionProofLimits): ExpressionPr
 
 /** 證明主張的一個問題；找到的輸入用求值器確認是主張的反例。 */
 export function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: IntegerBudget) => void): ExpressionProofResult {
-	const simply = provedSimply(target, limits)
+	const simply = provedSimply(target, limits, size !== undefined)
 	if (simply)
 		return { status: 'proved', method: simply }
 	const solved = solveGoal(target, limits, size, used)

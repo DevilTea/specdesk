@@ -1111,12 +1111,18 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 			// 有一筆求不出值時整個求不出值，不管別筆有沒有放不進範圍的：先遇到哪一筆不影響結果。
 			const items = eachItem(read.get(noun) as readonly Item[], (item): Item | SourcePath => {
 				const values = { ...item.values }
+				/** 第一個放不進去的欄位；只問合不合法時，同一筆的其他欄位照樣算完，結果才和欄位的順序無關。 */
+				let first: SourcePath | undefined
 				for (const [field, expression] of set) {
 					const value = evaluateNode(expression, [...at, 'set', field], source, entering(item, entry as ExpressionListMap, undefined))
 					if (!kept(value, fieldScalar(compiled.definition, type.fields[field]!), type.fields[field]!.optional === true, [...at, 'set', field]))
-						return [...at, item.index, field]
+						first ??= [...at, item.index, field]
+					if (first && !asked)
+						return first
 					values[field] = value.kind === 'absent' ? { kind: 'absent', from: { list: noun, field } } : value
 				}
+				if (first)
+					return first
 				// 改完之後條件不成立卻有值的，不是合法的輸入。
 				const misplaced = set.find(([field]) => values[field]!.kind !== 'absent' && !allowed(type.fields[field]!, other => values[other]!))
 				if (misplaced)

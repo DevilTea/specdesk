@@ -98,6 +98,34 @@ describe('fits: the values that the followUp gives fit the types of their nouns'
 			.toMatchObject({ status: 'incomplete', reason: 'vacuous' })
 	})
 
+	it('computes every field of an item first, so the order of the fields does not matter', () => {
+		const list: Written = { type: 'list', maxItems: 2, fields: { a: count, b: count, c: { ...count, optional: true } } }
+		const [misfit, absent] = [{ a: plus({ field: 'a' }) }, { b: { field: 'c' } as ExpressionNode }]
+		for (const set of [{ ...misfit, ...absent }, { ...absent, ...misfit }]) {
+			for (const entry of [{ op: 'map', set }, { edit: { change: { set } } }] as Written[]) {
+				const handle = handleOf({ list }, { followUp: { list: entry } })
+				expect(evaluateExpressionFollowUp(handle, fits, { list: [{ a: '10', b: '0' }] }))
+					.toMatchObject({ outcome: 'failed', diagnostic: { code: 'VALUE_ABSENT' } })
+				expect(evaluateExpressionFollowUp(handle, fits, { list: [{ a: '10', b: '0', c: '1' }] }))
+					.toMatchObject({ outcome: 'violated', diagnostic: { path: ['properties', 'p', 'followUp', 'list', 0, 'a'] } })
+				refuted(handle, fits, ['list', 0, 'a'])
+			}
+		}
+	})
+
+	it('proves a followUp that only copies a set', () => {
+		const tags: Written = { type: 'set', of: { type: 'text' } }
+		for (const nouns of [{ tags }, { tags, more: { type: 'set', of: { type: 'integer' }, maxItems: 2 } }] as Record<string, ExpressionNoun['type']>[]) {
+			const followUp = Object.fromEntries(Object.keys(nouns)
+				.map(noun => [noun, { noun }]))
+			proved(handleOf(nouns, { followUp }), fits)
+			expect(proveExpression(handleOf(nouns, { followUp }), fits))
+				.toMatchObject({ status: 'proved' })
+			expect(checkExpression(handleOf({ ...nouns, count }, { assume: { op: 'all', args: [under('count', 5), { op: 'gt', args: [{ noun: 'count' }, integer(5)] }] }, followUp }), fits))
+				.toMatchObject({ status: 'incomplete', reason: 'vacuous' })
+		}
+	})
+
 	it('asks again for inputs where every value of the followUp can be computed', () => {
 		const handle = handleOf({ count, other: count, more: { ...count, optional: true } as Written }, {
 			// 前提讀到 `more`，所以找到的輸入會寫出它有沒有值；沒有值時 `other` 求不出來，那一組不算。
@@ -234,6 +262,36 @@ describe('what a premise says about one item', () => {
 		refutes({ op: 'all', args: [{ op: 'exists', list: 'rows', holds: below({ field: 'amount' }) }, rare] }, next)
 		refutes({ op: 'all', args: [{ op: 'not', args: [none] }, rare] }, next)
 		proved(handleOf({ rows, rare: wide }, { assume: none, followUp: next }), fits)
+	})
+
+	it('one item with some value is not no item, and at least one item is not every item', () => {
+		const next = { rows: { op: 'map', set: { amount: plus({ field: 'amount' }) } } } satisfies ExpressionProperty['followUp']
+		const counted = (op: 'eq' | 'gt' | 'gte', where: ExpressionPredicate, value: number): ExpressionPredicate => ({ op: 'all', args: [{ op, args: [{ op: 'count', list: 'rows', where }, integer(value)] }, rare] })
+		refutes(counted('eq', full, 1), next)
+		refutes(counted('gt', below({ field: 'amount' }), 0), next)
+		refutes(counted('gte', below({ field: 'amount' }), 1), next)
+	})
+
+	it('a value that is left where its onlyIf does not hold does not fit, whichever part of the followUp writes it', () => {
+		const kinds: Written = { type: 'list', maxItems: 3, identity: 'id', fields: { id: { type: 'text', maxLength: 5 }, kind: { type: 'enum', values: ['PERCENT', 'NONE'] }, percent: { ...count, onlyIf: { kind: ['PERCENT'] } } } }
+		const set = { percent: integer(10) }
+		const where: ExpressionPredicate = { op: 'eq', args: [{ field: 'kind' }, enumOf('PERCENT')] }
+		const edits = (change: Written): Written => ({ kinds: { edit: { remove: { where: { op: 'eq', args: [{ field: 'id' }, { noun: 'key' }] } }, change } } })
+		refutes(rare, edits({ set }), fits, { kinds })
+		// 條件（`kind`）沒有改，也要看。
+		refutes(rare, { kinds: { op: 'map', set } }, fits, { kinds })
+		// 前提不是只有一組輸入成立時也一樣。
+		const chain: ExpressionPredicate = { op: 'all', args: [{ op: 'lt', args: [{ noun: 'a' }, { noun: 'b' }] }, { op: 'lt', args: [{ noun: 'b' }, { noun: 'c' }] }] }
+		const nouns = { kinds, key, a: wide, b: wide, c: wide }
+		refuted(handleOf(nouns, { assume: chain, followUp: edits({ set }) }), fits, ['kinds'])
+		proved(handleOf(nouns, { assume: chain, followUp: edits({ where, set }) }), fits)
+		const record: Written = { type: 'record', fields: { kind: kinds.fields.kind, percent: kinds.fields.percent } }
+		refutes(rare, { record: { record: { kind: { noun: 'record', follow: ['kind'] }, percent: integer(10) } } }, fits, { record })
+	})
+
+	it('a whole new list can repeat an identity when the formula that gives it has none', () => {
+		const same: Written = { type: { type: 'list', fields: rows.fields }, expression: { op: 'collect', list: 'rows', of: { record: { id: { noun: 'key' }, amount: { field: 'amount' } } } } }
+		refutes(rare, { rows: { formula: 'same' } }, fits, {}, { formulas: { same } })
 	})
 
 	it('an added item can repeat the identity of one that stays', () => {

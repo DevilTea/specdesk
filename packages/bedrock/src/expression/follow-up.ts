@@ -171,7 +171,9 @@ function writtenGoals(compiled: CompiledExpression, property: string, noun: stri
 		}
 	}
 	const reached = hidden('checked')
-	predicates[reached] = { predicate: noun === undefined ? { predicate: derived.steps! } : ALWAYS }
+	// 沒有改到任何名詞時（`followUp` 只有照抄的集合）沒有要算的運算式，前提成立就檢查得到。
+	const steps = noun === undefined && derived.steps !== undefined ? [derived.steps] : []
+	predicates[reached] = { predicate: steps[0] === undefined ? ALWAYS : { predicate: steps[0] } }
 
 	const extended = compileExpression({ nouns: { ...base.nouns, ...rows.nouns }, formulas: { ...formulas, ...rows.formulas }, predicates: { ...predicates, ...rows.predicates } }, compiled.limits, true)
 	// 一筆一筆的問題寫不成合法的定義時就不試。
@@ -190,7 +192,7 @@ function writtenGoals(compiled: CompiledExpression, property: string, noun: stri
 			assume,
 			require: [...require],
 			...(own && byRows ? { simpler: own.map(({ kind, name, given }): Goal => ({ ...shared, kind, ...(kind === 'range' ? { formula: name } : { predicate: name }), assume: given, require: [] })) } : {}),
-			...(noun === undefined && Object.keys(followUp).length > 1 ? { stricter: [derived.steps!] } : {}),
+			...(steps.length > 0 && Object.keys(followUp).length > 1 ? { stricter: steps } : {}),
 		}
 	}
 	return {

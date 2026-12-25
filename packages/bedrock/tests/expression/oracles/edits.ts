@@ -406,6 +406,59 @@ export function randomFollowUp(random: Random): ExpressionDefinition {
 	}
 	return { ...definition, nouns: { ...definition.nouns, links: { type: { type: 'list', maxItems: 1, fields: { to: { type: 'ref', list: 'items', ...(optional ? { optional: true } : {}) }, a: range(1) } } } }, properties } as ExpressionDefinition
 }
+/**
+ * 前提是一件和 `items` 的筆有關的事（每一筆、至少一筆、符合的有幾筆），`followUp` 一次改一筆的好幾個欄位：一筆一筆證的寫法（follow-up-rows.ts）看錯前提、少看一個欄位時會證錯。只有一個性質，
+ * 定義裡沒有別的東西。同一筆有的欄位放不進範圍、有的求不出值也寫得出來：只問合不合法時和欄位的順序無關。
+ */
+export function randomFact(random: Random): ExpressionDefinition {
+	const { chance, int, pick } = random
+	const fields: Written = { id: range(2), a: range(2), kind: { type: 'enum', values: ['x', 'y'] }, note: { ...range(1), onlyIf: { kind: ['x'] } } }
+	const kind = (): Written => ({ literal: { type: 'enum', value: pick(['x', 'y']) } })
+	const about = (): Written => chance(75)
+		? { op: pick(['lt', 'gte', 'eq', 'neq']), args: [{ field: 'a' }, pick([integer(1), integer(2), integer(2), { noun: 'k' }])] }
+		: { op: 'eq', args: [{ field: 'kind' }, kind()] }
+	const fact = (): Written => pick([
+		() => ({ op: pick(['forall', 'exists']), list: 'items', holds: about() }),
+		() => ({ op: 'not', args: [{ op: 'exists', list: 'items', holds: about() }] }),
+		() => ({ op: pick(['eq', 'neq', 'gt', 'gte', 'lt', 'lte']), args: [{ op: 'count', list: 'items', where: about() }, integer(int(3))] }),
+	])()
+	const next: Record<string, () => Written> = {
+		id: () => pick([{ noun: 'k' }, integer(1)]),
+		a: () => pick([{ op: 'add', args: [{ field: 'a' }, integer(1)] }, { op: 'add', args: [{ field: 'a' }, integer(1)] }, { noun: 'k' }, { op: 'div', args: [{ field: 'a' }, { noun: 'k' }], scale: 0, rounding: 'down' }]),
+		kind,
+		note: () => pick([integer(1), integer(1), { noun: 'k' }, { absent: true }]),
+	}
+	const names = pick([['a'], ['a'], ['note'], ['note'], ['a', 'note'], ['note', 'a'], ['kind', 'note'], ['id'], ['a', 'id']])
+	const set = Object.fromEntries(names.map(name => [name, next[name]!()]))
+	const where = (): Written => chance(40) ? { where: about() } : {}
+	const entry = pick([
+		{ op: 'map', set },
+		{ edit: { remove: { where: about() }, change: { ...where(), set } } },
+		{ edit: { change: { ...where(), set } } },
+		{ formula: 'same' },
+	])
+	const copied = Object.fromEntries(Object.keys(fields)
+		.map(field => [field, { field }]))
+	const same = { type: { type: 'list', fields: { ...fields, a: { type: 'integer' } } }, expression: { op: 'collect', list: 'items', where: about(), of: { record: { ...copied, ...set } } } }
+	return {
+		nouns: { items: { type: { type: 'list', maxItems: 2, identity: 'id', fields } }, k: { type: range(2) } },
+		...(entry.formula ? { formulas: { same } } : {}),
+		properties: { p: { ...(chance(85) ? { assume: chance(70) ? fact() : { op: pick(['all', 'any']), args: [fact(), fact()] } } : {}), followUp: { items: entry }, holds: { op: 'eq', args: [integer(1), integer(1)] } } },
+	} as ExpressionDefinition
+}
+/**
+ * 每個性質的前提多一個隨機輸入碰不到的條件（一百萬個值裡只有一個成立），和前提原本的內容無關，所以每個主張的答案不變：照原本的定義算就好。核對證明的幾組輸入（proof-audit.ts）讓這種前提成立不了，
+ * 證明寫錯時會直接變成「證明了」，不會被核對擋下來。
+ */
+export function withRarePremise(definition: ExpressionDefinition): ExpressionDefinition {
+	const rare = { op: 'eq', args: [{ op: 'mul', args: [{ noun: 'rare' }, integer(2)] }, integer(246_914)] }
+	return {
+		...definition,
+		nouns: { ...definition.nouns, rare: { type: range(1_000_000) } },
+		properties: Object.fromEntries(Object.entries(definition.properties as Record<string, Written>)
+			.map(([name, property]) => [name, { ...property, assume: property.assume ? { op: 'all', args: [rare, property.assume] } : rare }])),
+	} as ExpressionDefinition
+}
 /** {@link randomFollowUp} 的全部輸入。 */
 export function everyLinkedInput(definition: ExpressionDefinition): PlainInputs[] {
 	const { optional } = (definition.nouns.links as Written).type.fields.to

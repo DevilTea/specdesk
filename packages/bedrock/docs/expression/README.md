@@ -159,7 +159,7 @@ const revokeLeavesNoAccess = {
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
 - `{ kind: 'fits', property }`：這個性質的 `followUp` 算出來的值都放得進名詞的型別：範圍、長度和樣式、`onlyIf`、`maxItems`、識別值不重複。放進 ref 的值超出對方識別欄位的型別也算放不進去。
 - `{ kind: 'linked', property, noun }`：值都放得進型別時，`noun` 的每個 ref 都指得到第二組輸入裡的一筆。別的名詞的 ref 不看；`noun` 可以是 `followUp` 沒有改的名詞（它指到的筆被移除）。`noun` 沒有 ref，或寫在 `sourceOnly` 時是 `QUERY_INVALID`。
-- `fits`、`linked` 只看前提成立、`followUp` 的每個運算式都求得出值的輸入，反例附上指出哪裡不合法的 `diagnostic`。證明一筆一筆問：任取改過的一筆（或新增的一筆），和筆數、有沒有 `maxItems` 無關；這樣證不出來時才拿整份清單問。沒有輸入檢查得到時照樣是 `proved`，`checkExpression` 會替你看（下面「先證明，證不出再抽樣」）。
+- `fits`、`linked` 只看前提成立、`followUp` 的每個運算式都求得出值的輸入。`sampleExpression`、`checkExpression` 的反例附上指出哪裡不合法的 `diagnostic`；`proveExpression` 的沒有，把 `inputs` 拿去問 `evaluateExpressionFollowUp` 就看得到。證明一筆一筆問：任取改過的一筆（或新增的一筆），和筆數、有沒有 `maxItems` 無關；這樣證不出來時才拿整份清單問。沒有輸入檢查得到時照樣是 `proved`，`checkExpression` 會替你看（下面「先證明，證不出再抽樣」）。
 
 「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合（`of` 寫的集合是 0 到 `maxItems` 個不同的值），`optional` 的名詞和欄位另外包括沒有值，有 `onlyIf` 的欄位照看的欄位決定有沒有值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 

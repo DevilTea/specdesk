@@ -2,7 +2,7 @@
 import type { PlainInputs } from '../../tests/expression/oracles/edits'
 import type { ExpressionInputs } from './types'
 import { describe, expect, it, vi } from 'vitest'
-import { everyLinkedInput, followUpReference, randomFollowUp } from '../../tests/expression/oracles/edits'
+import { everyInput, everyLinkedInput, followUpReference, randomFact, randomFollowUp, withRarePremise } from '../../tests/expression/oracles/edits'
 import { randomOf } from '../../tests/expression/oracles/optional-values'
 import { checkExpression, defineExpression, evaluateExpressionFollowUp, proveExpression } from './index'
 
@@ -58,10 +58,11 @@ describe('claims about the second set of inputs, compared with an independent re
 			.toBeGreaterThan(300)
 	})
 
-	it('never proves what an input violates, and only reports real counterexamples', () => {
+	it.each([['', false], [' when the premise holds for one input in a million', true]])('never proves what an input violates, and only reports real counterexamples%s', (_, rare) => {
 		const seen = { proved: 0, vacuous: 0, counterexample: 0, trueClaims: 0, falseClaims: 0, unchecked: 0 }
 		for (const seed of seeds(1000, 60)) {
-			const { definition, handle } = build(seed)
+			const { definition, handle: plain } = build(seed)
+			const handle = rare ? (defineExpression(withRarePremise(definition)) as Written).data : plain
 			const all = everyLinkedInput(definition)
 			for (const name of Object.keys(definition.properties)) {
 				for (const noun of ASKED) {
@@ -97,6 +98,42 @@ describe('claims about the second set of inputs, compared with an independent re
 			.toBeGreaterThan(seen.falseClaims * 0.75)
 		expect(Math.min(...Object.values(seen)))
 			.toBeGreaterThan(5)
+	})
+
+	it('does not read more out of a premise about the items than it says', () => {
+		const seen = { proved: 0, counterexample: 0, trueClaims: 0, falseClaims: 0, holds: 0, violated: 0, unmet: 0, failed: 0 }
+		for (const seed of seeds(5000, 400)) {
+			const definition = randomFact(randomOf(seed)) as Written
+			const plain = defineExpression(definition) as Written
+			expect(plain.diagnostics, String(seed))
+				.toEqual([])
+			const outcomes = everyInput(definition, new Set())
+				.map((inputs, index) => {
+					const expected = followUpReference(definition, 'p', inputs)
+					if (index % 19 === seed % 19) {
+						expect((evaluateExpressionFollowUp(plain.data, claimOf('p', undefined), shown(inputs)) as Written).outcome, `${seed} ${JSON.stringify(inputs)}`)
+							.toBe(expected)
+						seen[expected as 'holds']++
+					}
+					return expected
+				})
+			const violated = outcomes.includes('violated')
+			seen[violated ? 'falseClaims' : 'trueClaims']++
+			for (const { data } of [plain, defineExpression(withRarePremise(definition)) as Written]) {
+				const { status } = proveExpression(data, claimOf('p', undefined))
+				if (status === 'incomplete')
+					continue
+				seen[status]++
+				expect(status, String(seed))
+					.toBe(violated ? 'counterexample' : 'proved')
+			}
+		}
+		expect(seen.proved)
+			.toBeGreaterThan(seen.trueClaims * 2 * 0.75)
+		expect(seen.counterexample)
+			.toBeGreaterThan(seen.falseClaims * 2 * 0.75)
+		expect(Math.min(...Object.values(seen)))
+			.toBeGreaterThan(40)
 	})
 
 	it('looks at the refs in a list inside an item or a record only when the followUp keeps that list', () => {
