@@ -337,6 +337,23 @@ describe('a list that only another operation takes, but this operation reads (3)
 		expect(await results(await workspace([...base(), operation('check', [outcome('ok', []), FULL], ['grants']), condition('tmp:few', few, 'check')]))).toEqual([])
 		expect(await results(await workspace([...base(['grants']), condition('tmp:few', few)]))).toEqual([])
 	})
+
+	it('proves refs copied from other refs when the list they point to does not change, without a maxItems', async () => {
+		const skills = { type: 'set', of: { type: 'ref', list: 'tmp:skills' } }
+		const nouns = [
+			noun('skills', { type: 'list', identity: 'id', fields: [field('id', ID)] }), noun('held', skills), WANTED,
+			noun('jobs', { type: 'list', fields: [field('needs', skills), field('level', SMALL)] }),
+		]
+		const needed = { formulas: { needed: { type: { type: 'set', of: { type: 'ref', list: 'skills' } }, expression: { op: 'unionOver', list: 'jobs', of: { field: 'needs' } } } } }
+		const learn = cmp('union', { noun: 'held' }, { formula: 'needed' })
+		const kept = await workspace([...nouns, FEATURE, operation('go', [outcome('done', ['held'])]), effect('tmp:r', { held: learn }, needed)])
+		expect(await verdicts(kept, 'held')).toEqual({ fits: { status: 'proved' }, linked: { status: 'proved' } })
+		expect(await results(kept)).toEqual([])
+		// 同時移除一個技能時，學會的可能就是那一個。
+		const lost = await workspace([...nouns, FEATURE, operation('go', [outcome('done', ['held', 'skills'])]), effect('tmp:r', { held: learn, skills: edit({ remove: { as: 'x', where: eq(of('x', 'id'), { noun: 'wanted' }) } }) }, needed)])
+		expect((await verdicts(lost, 'held')).linked).toMatchObject({ status: 'counterexample' })
+		expect(await results(lost)).toEqual(['effect.ref_target_missing held', 'effect.ref_target_missing jobs'])
+	})
 })
 
 describe('what is not settled, and what is already reported (4)', () => {
