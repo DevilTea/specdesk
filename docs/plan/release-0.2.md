@@ -2,16 +2,16 @@
 
 給維護長期實例的人。寫「待確認」的地方，出版前要補上或刪掉。
 
-> **比較的起點（待確認）**：repo 沒有 0.1.0 的 tag 或 release。這份以 2026-12-16 的 `main`（`53d3409b6`）當作 0.1.0，之後的變更都列進來。實例如果一直跟著 `main` 升級，有些項目已經有了，看[資料庫](#資料庫)的版本就知道升到哪裡。
+> **比較的起點**：repo 沒有 0.1.0 的 tag 或 release，`package.json` 從第一個 commit 起就是 0.1.0，所以沒有明確的起點。這份以 2026-12-16 的 `main`（`53d3409b6`）當作 0.1.0，之後的變更都列進來。[轉移紀錄](spec-migration-record.md)記的長期實例在 2026-12-17 已經比它新，所以不會漏列，只會多列。實例現在的版本待確認：看[資料庫](#資料庫)的版本就知道升到哪裡。
 >
-> **內容的終點（待確認）**：寫到 #334，加上還沒 merge 的 #335（只屬於這一次呼叫的 invariant）、#336（`effect` 讀到的門檻算進覆蓋）、#337（`mergeBlocked` 和 merge 一致）和 #338（抽樣太少時是檢查沒有完成）。「系統自己挑的值」還沒做進這裡，出版時有併入再補。
+> **內容的終點**：寫到 #338。還沒 merge 的 #339（操作的結果可以寫系統自己挑的值）沒有寫進來，出版時有併入再補（待確認）。
 
 ## 重點
 
 - **操作是一種節點**：寫下呼叫的人給什麼、會有哪些結果、改到什麼、回傳什麼。權限、條件、效果和不變量都錨在操作上，validate 會算出每一組輸入得到哪個結果，並檢查操作後的值合不合型別、指不指得到、有沒有互相矛盾。
 - **寫得出來的資料變多**：時間長度和時間點、文字（樣式、不分大小寫）、集合、清單、`record`、可以沒有的值、一個清單指到另一個清單、由公式定義的名詞。
 - **清單的寫法變多**：每一筆、有沒有一筆、照順序取第一筆或前幾筆、接起來、逐筆增減和修改。
-- **證明在背景算**：寫入和讀取不再等證明。validate 預設也不等，回應的 `checks` 寫明算到哪裡。merge 時還沒算完可以按「算完後 merge」。
+- **證明在背景算**：寫入和讀取不再等證明。validate 預設也不等，回應的 `checks` 寫明算到哪裡。merge 時還沒算完可以按「算完後 merge」，由伺服器等；重新啟動之後會接著等。
 - **merge 會擋新造成的已知矛盾**：原本就有的不擋，可以由人記錄豁免。
 - **規格大綱有章，Feature 有關鍵情境**；變更集頁和閱讀畫面重新整理過。
 - **skill 重寫**：先判斷一句需求屬於哪一種，再讀那一種的檔案，每一種都有測試會跑的例子。
@@ -21,10 +21,11 @@
 1. **先處理開著的變更集**：能 merge 的先 merge。升級後 merge 多了已知矛盾的檢查，留著的變更集可能要先改才過得了。
 2. **備份**：資料目錄；用 PostgreSQL 時另外備份資料庫（[deploy/README.md](../../deploy/README.md)「備份和還原」）。資料庫只能往前升，要退回舊版只能還原這份備份。
 3. **檢查設定**：見[設定](#設定)。沒有一項是必填的。
-4. **換版**：停掉舊的再啟動新的，不要讓兩個版本同時用一個資料目錄（[deploy/README.md](../../deploy/README.md)「更新」）。啟動時自動完成 migration；`/api/health` 回 200 才算好。映像的版本標籤待確認。
-5. **重裝 skill**：見下一節。沒有做這一步，Agent 會照舊的寫法寫，也會呼叫已經改名的工具。
-6. **重新連線 MCP**：讓用戶端重新讀工具清單。
-7. **看一次既有的規格**：開一個變更集，呼叫 `validate_change_set` 並帶 `wait: true`，直到 `checks.complete` 是 true，再照[診斷的變化](#既有的規格可能多出或少掉的診斷)處理。證明的結果只放在記憶體，重新啟動後第一次會久一點。
+4. **反向代理的逾時要大於 40 秒**：`validate_change_set` 帶 `wait`、交接和記錄豁免最多等 40 秒才回應。範例的 `Caddyfile` 沒有設回應的逾時，不用改；自己設過的要調高。
+5. **換版**：停掉舊的再啟動新的，不要讓兩個版本同時用一個資料目錄（[deploy/README.md](../../deploy/README.md)「更新」）。啟動時自動完成 migration；`/api/health` 回 200 才算好。映像要自己建置和標版本：CI 只建來測試，沒有推到任何 registry。`deploy/.env.example` 的 `ghcr.io/deviltea/specdesk:0.1.0` 是範例；0.2 的標籤待確認。
+6. **重裝 skill**：見下一節。沒有做這一步，Agent 會照舊的寫法寫，也會呼叫已經改名的工具。
+7. **重新連線 MCP**：讓用戶端重新讀工具清單。
+8. **看一次既有的規格**：開一個變更集，呼叫 `validate_change_set` 並帶 `wait: true`，直到 `checks.complete` 是 true，再照[診斷的變化](#既有的規格可能多出或少掉的診斷)處理。證明的結果只放在記憶體，重新啟動後第一次會久一點。
 
 ### 一定要重裝 skill
 
@@ -40,12 +41,23 @@
 | --- | --- |
 | `get_implementation_context` | 改名成 `get_spec_materials`，可以用 `materials` 只取一部分。舊名回 `tool.renamed` |
 | 讀內容的工具用頂層的 `changeSetId` | 改用 `at`：`{ "branch": … }` 或 `{ "changeSetId": … }`。舊寫法暫時還能用 |
-| `validate_change_set` 的 `mergeBlocked` 只有 `true`、`false`，`false` 時 merge 還是可能被內容擋下 | 多了 `null`：還不知道。只有 `false` 表示內容不會擋；會擋的診斷帶 `blocksMerge: true`。把 `null` 當成 `false` 的程式要改 |
+| `validate_change_set` 的 `mergeBlocked` 只有 `true`、`false`，`false` 時 merge 還是可能被內容擋下 | 多了 `null`：還不知道。只有 `false` 表示內容不會擋；會擋的診斷帶 `blocksMerge: true`。把 `null` 當成 `false`、或看 `summary.errors` 判斷的程式要改：`summary` 也算進還沒 commit 的檔案（`uncommitted: true`），那些不擋。剛開、還沒寫東西的變更集會有一筆 `merge.empty` |
+| 型別、關聯的對象這類錯誤，寫入時就拒絕 | 多數寫得進去，回應的 `validation` 和 validate 報 error，擋 merge 和交接。例子的一筆寫兩次同一個欄位（不分大小寫）改成拒絕，以前默默留下後面那個 |
+| 交接的 `readiness` 每一項的位置 | 是 `finding: { code, path, node?, file? }`；不屬於節點的項目只有 `file` |
+| HTTP 上傳超過大小上限一律 413 | 不是成員回 404，沒有寫入權限回 `auth.scope_denied`，有權限才是 413 |
 | 寫入的回應就有完整的檢查結果 | 只有已經算完的部分。要完整結果用 `validate_change_set` 帶 `wait: true` |
 | Feature 的 `mainScenario` | 改成 `keyScenarios`。舊內容讀得到，寫入時拒絕 |
 | Workspace 設定的 `partitions` | 拿掉了。舊內容忽略並提醒，下一次改設定時自動清掉 |
 
-呼叫 merge 或交接 API 的程式要多處理 409：還沒算完時是 `merge.checks_pending`、`handoff.checks_pending`；新造成的矛盾是 `merge.restrictions`，診斷裡有 `merge.new_contradiction`。分支合併的代碼開頭是 `branch_merge.`。
+呼叫 merge 或交接 API 的程式要多處理 409：還沒算完時是 `merge.checks_pending`、`handoff.checks_pending`；新造成的矛盾是 `merge.restrictions`，診斷裡有 `merge.new_contradiction`。分支合併的代碼開頭是 `branch_merge.`。記錄豁免也會等，代碼是 `review.checks_pending`。
+
+自己寫程式讀規格的，要認得這些：
+
+- 新的節點種類 `operation`，名詞、運算式和 `effect` 的新寫法。名詞的 `type` 可能是 `{ noun, loosen }`，沒有 `type.type`；要看結構時讀 `jsonSchema`。
+- 名詞的 JSON Schema 可能有 `if`／`then`／`else`，和 `x-bedrock-` 開頭的欄位。
+- 證據的層級多了 `bounded`，種類多了 `shape`；`get_coverage` 多了 `operations`、`undecided` 和 `checksPending`。
+
+升級前發出的交接可能顯示過期：交接現在會展開定義裡用到的名詞和公式，內容的識別碼跟著變。重新取一次就好。
 
 ## 設定
 
@@ -57,7 +69,7 @@
 
 其他變數的名稱和預設照舊，完整說明在根目錄 [README](../../README.md) 的 "Platform configuration"。範例的 `compose.yaml` 沒有列 `SPECDESK_CLAIM_LIMIT`，要改時自己加進 `environment`。
 
-證明用另外的執行緒算，平常一個，有人在等時最多兩個。記憶體多用多少沒有量過（待確認）。
+證明用另外的執行緒算，平常一個，有人在等時最多兩個。它和伺服器在同一個行程裡，沒有另外設記憶體上限；多用多少沒有量過（待確認），升級後留意一下。
 
 ## 資料庫
 
@@ -68,7 +80,7 @@
 | 22 | 新的表 `rejection_counts`：寫入和 merge 被拒的次數，只記原因、日期和專案 |
 | 23 | `change_sets` 多一欄 `merge_wait`：「算完後 merge」是誰按的、按的時候的版本 |
 
-規格 repo 不用轉換。但是用新寫法存過的規格，舊版應該讀不懂（待確認，沒有實際退版試過），所以退版時規格 repo 也要回到升級前。
+規格 repo 不用轉換。但是**新版寫過的規格，舊版讀不了**，所以退版時規格 repo 也要回到升級前。用 `53d3409b6` 讀新版寫的規格試過：連只有一個 Feature、一條公式的規格都報錯（新版的 Feature 多了 `rank`），用到新格式的報更多。資料庫也一樣：舊版看到較新的資料庫就拒絕啟動（`database.schema_newer`），什麼都不改。
 
 ## 既有的規格可能多出或少掉的診斷
 
@@ -84,6 +96,8 @@
 | 「檢查沒有完成」（`*_incomplete`） | 主張超過 `SPECDESK_CLAIM_LIMIT`，或少數以前證得出、現在用完預算的主張。只提醒，不擋 merge；照 skill 的 `authoring/checks.md` 改寫成查得完的寫法 |
 | 以前「抽樣通過」，現在是「檢查沒有完成」（`*.sampling_incomplete` 等） | 符合前提的輸入只找到不到 10 種，又不知道還有沒有別種。以前只檢查過一個輸入也算通過。只提醒，不擋 merge；訊息寫了找到幾個、為什麼證不出來 |
 | 以前「抽樣通過」，現在有反例 | 抽樣會從符合前提的輸入再找，找得到以前漏掉的。規格本來就有這個問題 |
+| 覆蓋的數字變了，多出 `example.boundary_uncovered` | 現在只算例子這一列實際讀到的：公式裡沒走到的一邊（`if` 的另一邊、`any`、`all` 提早停下）以前也算有例子，現在不算，補一列走到那一邊的例子。不影響擋不擋 merge |
+| merge 被擋，但是目標分支上那個主張只是「檢查沒有完成」 | 目標分支上檢查過幾個輸入、沒有反例，只是不到 10 種時，照樣當成查過了；這次才有的反例算新造成的。改正，或由人豁免 |
 | `workspace.ignored_field` | 設定裡還有 `partitions`。改一次設定就會消失 |
 
 **可能變少**
@@ -101,8 +115,9 @@
 | 外部系統決定的結果（`source: "environment"`）上，有些矛盾消失 | 決策表宣告不可能的組合不再拿來當反例 |
 | 決策表有宣告不可能的組合時，少數操作多出矛盾 | 宣告的欄求不出值時，以前整個排除、漏掉了真的矛盾 |
 | merge 被擋，但是目標分支上那個不變量是「檢查沒有完成」 | 那裡算完了、有反例，只是分不出走不走得到（診斷的 `sampling.settled` 是 true）。這個變更集讓它變成確定的矛盾，所以算新造成的 |
+| 操作的覆蓋數字變了 | `after` 的值經過 `effect` 算出來時，`effect` 讀到的公式和門檻也算例子測到；計算讀到決策表的輸出時，決定結果的分支也算。所以缺口多數變少。只寫 `after`、沒寫 `outcome` 的列，條件讀到的公式和門檻不算測到，同一列補上 `outcome` 就算 |
+| 交接被不同的缺口擋下 | 只有設定的 `handoff.blockingCoverageGaps` 列了 `exampleTargets` 的專案會遇到：擋交接的就是上面說的那些缺口，升級後可能多出新的，也可能少掉。升級後先對要交接的範圍讀一次 `get_spec_materials` 的 `readiness.blocking`，缺的補例子列。沒有列的專案不受影響 |
 | `effect.conflict` 的豁免失效 | 操作移除、整份換掉一份清單，或改了它的識別值時，豁免多綁了有 ref 指到那份清單的名詞。重新記錄一次；之後那些名詞改了也會失效 |
-| 覆蓋的數字變了，`example.boundary_uncovered` 多數變少，少數變多 | 變少：after 的值經過 `effect` 算出來時，`effect` 讀到的公式和門檻也算例子測到；計算讀到決策表的輸出時，決定結果的分支也算。變多：公式這一列沒有讀到的門檻（`if` 沒走到的一邊）以前也算有例子，現在不算，補一列走到那一邊的例子。不影響擋不擋 merge；設定了用覆蓋缺口擋交接時，交接會跟著變 |
 
 目標分支上本來就有的矛盾不擋 merge，也可以由人豁免。資料都不用遷移；檢查結果在升級後重算一次，操作多的規格會比以前久一些。
 
