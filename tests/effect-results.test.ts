@@ -709,6 +709,20 @@ describe('a noun that only gives its type to others (6)', () => {
 		expect(found).toEqual([`effect.ref_target_missing ${pointed ? 'named' : 'members'}`, 'effect.ref_target_missing team'])
 	})
 
+	// `staff` 有指到自己的 ref：沿用它的型別的地方，那個 ref 指到的還是 `staff` 的一筆。
+	const STAFF = noun('staff', { type: 'list', identity: 'no', maxItems: 2, fields: [field('no', ID), field('boss', { type: 'ref', list: 'tmp:staff', optional: true }), field('user', { type: 'ref', list: 'tmp:users' })] })
+	const DRAFTS = noun('drafts', { noun: 'staff', loosen: ['user'] })
+	const CREW = noun('crew', { type: 'record', fields: [field('people', { noun: 'staff' })] })
+	const same = rule('tmp:e', { expression: { formulas: { same: { type: { noun: 'staff' }, expression: { op: 'collect', list: 'users', as: 'u', of: { record: { no: of('u', 'id'), user: of('u', 'id') } } } } } } })
+	it.each<readonly [string, readonly SemanticOperation[], readonly string[], readonly SemanticOperation[], readonly string[]]>([
+		['a param with its type', [DRAFTS], ['wanted', 'drafts'], [], []],
+		['a field with its type', [CREW], ['wanted'], [], ['effect.ref_target_missing crew']],
+		['a formula with its type', [], ['wanted'], [same], []],
+	])('asks about the refs of a list that points to itself when %s keeps that ref', async (_, nouns, params, rules, others) => {
+		const found = await both(await workspace([USERS, STAFF, ...nouns, WANTED, FEATURE, operation('go', [outcome('done', ['users'])], params), effect('tmp:r', { users: removeWanted }), ...rules]))
+		expect(found).toEqual([...others, 'effect.ref_target_missing staff'])
+	})
+
 	it('asks about its refs when there is example data of it, until that is deleted', async () => {
 		const space = await workspace(base)
 		const id = await fixture(space, 'members', [])
