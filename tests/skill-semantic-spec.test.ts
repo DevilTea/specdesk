@@ -58,11 +58,11 @@ function sourceFiles(dir: string): string[] {
 	})
 }
 
-/** 服務回報的診斷代碼：`code: '<代碼>'`、`report('<種類>', '<代碼>'`、例子表檢查的 `add('<層級>', '<代碼>'`、錯誤類別的建構式 `…Error('<代碼>'` 寫出來的，名詞型別的 `NOUN_…` 常數，或列在代碼對 HTTP 狀態碼的表裡（`'<代碼>': 404,`；交接的代碼用樣板字串組出來，只出現在這張表）。 */
+/** 服務回報的診斷代碼：`code: '<代碼>'`、`report('<種類>', '<代碼>'`、例子表檢查的 `add('<層級>', '<代碼>'`、錯誤類別的建構式 `…Error('<代碼>'`、merge 只看內容的檢查 `contentDiagnostic('<代碼>'` 寫出來的，名詞型別的 `NOUN_…` 常數，或列在代碼對 HTTP 狀態碼的表裡（`'<代碼>': 404,`；交接的代碼用樣板字串組出來，只出現在這張表）。 */
 function reportedCodes(): Set<string> {
 	const codes = new Set<string>()
 	for (const file of sourceFiles(join(root, 'src'))) {
-		for (const match of readFileSync(file, 'utf8').matchAll(/(?:code: |report\('[a-zA-Z]+', |add\('(?:error|warning)', |Error\()'([a-z][a-zA-Z]*\.[a-z][a-z_]*)'/g)) codes.add(match[1]!)
+		for (const match of readFileSync(file, 'utf8').matchAll(/(?:code: |report\('[a-zA-Z]+', |add\('(?:error|warning)', |Error\(|contentDiagnostic\()'([a-z][a-zA-Z]*\.[a-z][a-z_]*)'/g)) codes.add(match[1]!)
 		for (const match of readFileSync(file, 'utf8').matchAll(/^export const NOUN_(?!\w*RELATION)[A-Z_]+ = '([a-z][a-zA-Z]*\.[a-z][a-z_]*)'$/gm)) codes.add(match[1]!)
 		for (const match of readFileSync(file, 'utf8').matchAll(/^\s*'([a-z][a-zA-Z]*\.[a-z][a-z_]*)': [1-5]\d\d,?\s*$/gm)) codes.add(match[1]!)
 	}
