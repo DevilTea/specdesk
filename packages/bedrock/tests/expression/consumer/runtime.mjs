@@ -4,7 +4,7 @@ function assert(condition, message) {
 	if (!condition)
 		throw new Error(message)
 }
-const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'EXPRESSION_UNICODE_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'compareExpressionValue', 'defineExpression', 'describeExpressionPattern', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'parseExpressionDuration', 'parseExpressionInstant', 'proveExpression', 'sampleExpression']
+const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'EXPRESSION_UNICODE_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'compareExpressionValue', 'defineExpression', 'describeExpressionPattern', 'evaluateExpression', 'evaluateExpressionFollowUp', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'parseExpressionDuration', 'parseExpressionInstant', 'proveExpression', 'sampleExpression']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), `Unexpected public exports: ${Object.keys(api)}`)
 const money = value => ({ literal: { type: 'money', currency: 'TWD', value } })
@@ -59,6 +59,8 @@ const rich = api.defineExpression({
 assert(rich.valid, 'Definition with a property failed')
 assert(same(api.evaluateExpressionProperty(rich.data, 'dearer', { price: '3', fee: '1' }), { success: true, outcome: 'holds', followUp: { price: '4', fee: '1' } }), 'Property evaluation failed')
 assert(api.evaluateExpressionProperty(rich.data, 'dearer', { price: '9', fee: '1' }).outcome === 'discarded', 'Out-of-range follow-up must be discarded')
+assert(api.evaluateExpressionFollowUp(rich.data, { kind: 'fits', property: 'dearer' }, { price: '9', fee: '1' }).outcome === 'violated', 'Out-of-range follow-up must violate fits')
+assert(api.checkExpression(rich.data, { kind: 'fits', property: 'dearer' }).status === 'counterexample', 'Follow-up claim failed')
 const sampled = api.sampleExpression(rich.data, { kind: 'property', property: 'dearer' })
 assert(sampled.status === 'passed' && sampled.counts.samples === api.DEFAULT_EXPRESSION_SAMPLING.samples && sampled.counts.discarded > 0, 'Sampling failed')
 assert(same(api.sampleExpression(rich.data, { kind: 'always', predicate: 'cheap' }, { seed: 'a' }), api.sampleExpression(rich.data, { kind: 'always', predicate: 'cheap' }, { seed: 'a' })), 'Sampling must be deterministic')

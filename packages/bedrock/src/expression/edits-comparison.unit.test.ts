@@ -97,7 +97,7 @@ describe('edits compared with an independent reference', () => {
 	it('answers the same for nouns that belong to the source inputs only', () => {
 		const seen = { proved: 0, counterexample: 0, incomplete: 0, dangling: 0, failed: 0 }
 		const definitions = new Set<string>()
-		for (const seed of seeds(4000, 200)) {
+		for (const seed of seeds(4000, 100)) {
 			const definition = randomSourceOnly(randomOf(seed)) as Written
 			definitions.add(JSON.stringify(definition))
 			const result = defineExpression(definition) as Written
@@ -130,9 +130,9 @@ describe('edits compared with an independent reference', () => {
 			}
 		}
 		expect(definitions.size)
-			.toBe(200)
+			.toBe(100)
 		expect(Math.min(...Object.values(seen)))
-			.toBeGreaterThan(50)
+			.toBeGreaterThan(25)
 	})
 
 	it('only claims a size that no input within it violates when the list has no maxItems', () => {

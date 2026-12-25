@@ -248,6 +248,29 @@ export function followSteps(definition: Definition, list: string, field: string,
 	return { steps, type: fieldScalar(definition, type!) }
 }
 
+/** 展開之後的名稱是哪一個名詞的：名詞的名稱後面接 `.` 或 `#`（lowering.ts、open-sets.ts），作者寫的名稱沒有這兩個字元。 */
+export function headOf(name: string): string {
+	return name.split(/[.#]/)[0]!
+}
+
+/** 問 `noun` 的 ref 指不指得到時要有的名詞：它自己（展開之後的每一個），和它的 ref 指到的 list。沒有 ref 時是空的。 */
+export function linkedNouns({ nouns }: Definition, noun: string): readonly string[] {
+	const own = Object.keys(nouns)
+		.filter(name => headOf(name) === noun)
+	const targets = new Set<string>()
+	const visit = (type: unknown): void => {
+		if (typeof type !== 'object' || type === null)
+			return
+		const { type: kind, list } = type as { readonly type?: unknown, readonly list?: unknown }
+		if (kind === 'ref' && typeof list === 'string')
+			targets.add(list)
+		Object.values(type)
+			.forEach(visit)
+	}
+	own.forEach(name => visit(nouns[name]!.type))
+	return targets.size === 0 ? [] : [...new Set([...own, ...targets])].sort()
+}
+
 /** 參照完整性的一個問題：`duplicate` 是識別值和前面的 `other` 筆相同；`missing` 是 ref 指到的 `target` 沒有這個識別值的那一筆。 */
 export interface IntegrityIssue {
 	readonly kind: 'duplicate' | 'missing'

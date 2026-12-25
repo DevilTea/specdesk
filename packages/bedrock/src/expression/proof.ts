@@ -15,16 +15,17 @@ import type { Encoding } from './linear'
 import type { OwnReads } from './own-reads'
 import type { RangeAnalysis, ValueRange } from './ranges'
 import type { NumericExpressionType } from './time'
-import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionListType, ExpressionPredicate, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionDiagnostic, ExpressionFollowUpClaim, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionListType, ExpressionPredicate, ExpressionScalarType, ExpressionValueType } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { allOf, conjunction, formulaSize, negate, solveIntegerFormula } from '../core/linear-integer'
 import { proofProbe } from '../core/proof-probe'
 import { compare, exact, format } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
 import { deriveProperty } from './derive'
-import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
+import { evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty } from './evaluation'
+import { followUpGoals } from './follow-up'
 import { encodeExpression, Unsupported } from './linear'
-import { cellType } from './lists'
+import { cellType, linkedNouns } from './lists'
 import { originalDiagnostic, originalInputs, ownReads } from './own-reads'
 import { shortestText } from './pattern'
 import { AUDIT_FAILED, AUDIT_UNFINISHED, auditProof } from './proof-audit'
@@ -46,6 +47,7 @@ import { numericBound, shownNumber, timeOf } from './time'
  *   前提寫在性質裡，不另外給 `assume`。
  * - `vacuous`：這個性質沒有任何輸入走得到 `holds`（前提不成立、第二組輸入超出範圍或求值失敗）。「反例」是一組走得到的
  *   輸入。
+ * - `fits`、`linked`：這個性質的 `followUp` 算出來的第二組輸入合法（{@link ExpressionFollowUpClaim}）。反例附上不合法的地方。
  */
 export type ExpressionClaim
 	= | string
@@ -57,6 +59,7 @@ export type ExpressionClaim
 		| { readonly kind: 'given' | 'settled', readonly predicate: string, readonly assume?: string, readonly own?: boolean }
 		| { readonly kind: 'given' | 'settled', readonly property: string, readonly own?: boolean }
 		| { readonly kind: 'property' | 'vacuous', readonly property: string }
+		| ExpressionFollowUpClaim
 
 /** 每個主張的預算；用完時回報沒有完成（`budget`）。 */
 export interface ExpressionProofLimits {
@@ -124,11 +127,13 @@ export type ExpressionRangesResult
 
 /** 讀進來的主張。 */
 export interface ClaimTarget {
-	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'given' | 'settled' | 'property' | 'vacuous'
+	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'given' | 'settled' | 'property' | 'vacuous' | 'fits' | 'linked'
 	readonly formula?: string
 	readonly predicate?: string
 	readonly assume?: string
 	readonly property?: string
+	/** `linked` 問的名詞。 */
+	readonly noun?: string
 }
 
 /**
@@ -147,6 +152,12 @@ export interface Goal {
 	readonly locate: (path: SourcePath) => SourcePath
 	/** 改寫不出來的地方（{@link DerivedProperty} 的 `unsupported`）：有的時候不證明。 */
 	readonly unsupported?: { readonly path: SourcePath, readonly message: string }
+	/** 找到的輸入不是主張的反例時，再加上這些前提問一次。 */
+	readonly stricter?: readonly string[]
+	/** 比較好證的寫法：每一個都證得出來時，這個問題就成立；證不出來不代表什麼。 */
+	readonly simpler?: readonly Goal[]
+	/** 限定大小的證明另外要碰得到的地方：不是數值的比較，看不出門檻。 */
+	readonly touch?: readonly ExpressionPredicate[]
 }
 
 /**
@@ -211,6 +222,25 @@ export function asksFailure(kind: unknown): kind is FailureClaim {
 	return kind === 'given' || kind === 'settled'
 }
 
+/** 問第二組輸入合不合法的主張（{@link ExpressionFollowUpClaim}）。 */
+export function asksFollowUp(kind: unknown): kind is ExpressionFollowUpClaim['kind'] {
+	return kind === 'fits' || kind === 'linked'
+}
+
+/** `fits`、`linked` 寫得對不對：性質要有 `followUp`，`linked` 的名詞要有 ref，而且不是只屬於來源輸入的。 */
+function followUpClaimIssue({ definition }: CompiledExpression, property: string, noun: unknown, kind: 'fits' | 'linked'): ExpressionDiagnostic | undefined {
+	const { followUp, sourceOnly } = definition.properties![property]!
+	if (!followUp)
+		return diagnostic('QUERY_INVALID', ['properties', property], `The property ${JSON.stringify(property)} has no followUp, so there is no second set of inputs to check`)
+	if (kind === 'fits')
+		return undefined
+	if (typeof noun !== 'string' || linkedNouns(definition, noun).length === 0)
+		return diagnostic('QUERY_INVALID', ['nouns', String(noun)], `${JSON.stringify(noun)} is not a noun that holds refs`)
+	return sourceOnly?.includes(noun)
+		? diagnostic('QUERY_INVALID', ['nouns', noun], `${JSON.stringify(noun)} belongs only to the source inputs (sourceOnly), so its refs are not checked after the followUp`)
+		: undefined
+}
+
 export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTarget | ExpressionDiagnostic {
 	const known = (kind: 'formulas' | 'predicates' | 'properties', name: unknown): ExpressionDiagnostic | undefined =>
 		typeof name === 'string' && Object.hasOwn(compiled.definition[kind] ?? {}, name)
@@ -219,7 +249,9 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	// 不是物件的主張當成 Predicate 的名稱。
 	if (typeof claim !== 'object' || claim === null)
 		return known('predicates', claim) ?? { kind: 'always', predicate: claim as string }
-	const { kind, formula, predicate, assume, property } = claim as Record<string, unknown>
+	const { kind, formula, predicate, assume, property, noun } = claim as Record<string, unknown>
+	if (asksFollowUp(kind))
+		return known('properties', property) ?? followUpClaimIssue(compiled, property as string, noun, kind) ?? { kind, property: property as string, ...(kind === 'linked' ? { noun: noun as string } : {}) }
 	if (kind === 'property' || kind === 'vacuous' || (asksFailure(kind) && property !== undefined))
 		return known('properties', property) ?? { kind, property: property as string }
 	const onFormula = kind === 'range' || ((kind === 'defined' || asksFailure(kind)) && formula !== undefined)
@@ -258,6 +290,8 @@ export function readProofLimits(options: Partial<ExpressionProofLimits> | undefi
  * 順序分成三個：前提、`followUp`、`holds`。
  */
 export function goalsOf(compiled: CompiledExpression, target: ClaimTarget): readonly [Goal, ...Goal[]] {
+	if (asksFollowUp(target.kind))
+		return followUpGoals(compiled, target).goals
 	if (!asksFailure(target.kind) || target.property === undefined)
 		return [goalOf(compiled, asksFailure(target.kind) ? { ...target, kind: 'defined' } : target)]
 	const derived = deriveProperty(compiled, target.property, true)
@@ -404,6 +438,8 @@ export function completed(compiled: CompiledExpression, nouns: readonly string[]
 
 /** 主張求值時要給的名詞。 */
 export function claimNouns(compiled: CompiledExpression, target: ClaimTarget): readonly string[] {
+	if (target.noun !== undefined)
+		return [...new Set([...compiled.properties.get(target.property!)!, ...linkedNouns(compiled.definition, target.noun)])].sort()
 	if (target.property !== undefined)
 		return compiled.properties.get(target.property)!
 	const { formulas, predicates } = compiled.dependencies
@@ -419,6 +455,17 @@ export function claimNouns(compiled: CompiledExpression, target: ClaimTarget): r
  */
 export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimTarget, inputs: ExpressionInputs): ClaimCheck {
 	const failure = (item: ExpressionDiagnostic): ClaimCheck => ({ outcome: item.code === 'EVALUATION_LIMIT' ? 'limited' : 'failed', diagnostic: item })
+	if (asksFollowUp(target.kind)) {
+		const result = evaluateExpressionFollowUp(handle, { kind: target.kind, property: target.property!, ...(target.noun === undefined ? {} : { noun: target.noun }) } as ExpressionFollowUpClaim, inputs)
+		if (!result.success)
+			return { outcome: 'limited', diagnostic: result.diagnostics[0]! }
+		const { outcome, followUp } = result
+		return {
+			outcome: outcome === 'violated' ? 'counterexample' : outcome === 'failed' ? failure(result.diagnostic).outcome : outcome,
+			...('diagnostic' in result ? { diagnostic: result.diagnostic } : {}),
+			...(followUp ? { followUp } : {}),
+		}
+	}
 	if (target.property !== undefined) {
 		const result = evaluateExpressionProperty(handle, target.property, inputs)
 		if (!result.success)
@@ -625,8 +672,49 @@ export function proveExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	return unproved ?? { status: 'proved', method }
 }
 
+/**
+ * 有沒有輸入檢查得到這個主張：`none` 是證明了一個都沒有（主張這時怎麼問都沒有反例，不能回報成證明），`some` 是找到一組，`unknown` 是都沒有查出來。
+ */
+export type ExpressionReach = { readonly status: 'none', readonly method: ExpressionProofMethod } | { readonly status: 'some' | 'unknown' }
+export function reachOf(handle: ValidatedExpressionDefinition, target: ClaimTarget, limits: Partial<ExpressionProofLimits> | undefined): ExpressionReach {
+	if (target.kind === 'property') {
+		const nothing = proveExpression(handle, { kind: 'vacuous', property: target.property! }, limits === undefined ? {} : { limits })
+		return nothing.status === 'proved' ? { status: 'none', method: nothing.method } : { status: nothing.status === 'counterexample' ? 'some' : 'unknown' }
+	}
+	const compiled = getCompiled(handle)!
+	const solved = solveGoal(followUpGoals(compiled, target).unreached, readProofLimits(limits))
+	if (solved.status === 'proved')
+		return { status: 'none', method: solved.method }
+	const found = solved.status === 'candidate' && ['holds', 'counterexample'].includes(checkClaim(handle, target, completed(compiled, claimNouns(compiled, target), solved.inputs)).outcome)
+	return { status: found ? 'some' : 'unknown' }
+}
+
+const simple = new WeakMap<Goal, ExpressionProofMethod>()
+/** 用比較好證的寫法（{@link Goal} 的 `simpler`）證得出來時的方法；證出來的記著，不用再證。這一個問題照樣拿幾組輸入核對。 */
+function provedSimply(target: Goal, limits: ExpressionProofLimits): ExpressionProofMethod | undefined {
+	const known = simple.get(target)
+	if (known || !target.simpler)
+		return known
+	const results = target.simpler.map(goal => () => solveGoal(goal, limits))
+	let method: ExpressionProofMethod = 'interval'
+	for (const ask of results) {
+		const result = ask()
+		if (result.status !== 'proved')
+			return undefined
+		if (result.method === 'linear')
+			method = 'linear'
+	}
+	if (auditProof(target) !== true)
+		return undefined
+	simple.set(target, method)
+	return method
+}
+
 /** 證明主張的一個問題；找到的輸入用求值器確認是主張的反例。 */
 export function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: IntegerBudget) => void): ExpressionProofResult {
+	const simply = provedSimply(target, limits)
+	if (simply)
+		return { status: 'proved', method: simply }
 	const solved = solveGoal(target, limits, size, used)
 	if (solved.status !== 'candidate')
 		return solved
@@ -635,6 +723,10 @@ export function proveGoal(handle: ValidatedExpressionDefinition, compiled: Compi
 	const inputs = claimed.property === undefined
 		? found
 		: completed(compiled, claimNouns(compiled, claimed), found)
+	if (checkClaim(handle, claimed, inputs).outcome !== 'counterexample' && target.stricter) {
+		const { stricter, ...rest } = target
+		return proveGoal(handle, compiled, claimed, { ...rest, assume: [...target.assume, ...stricter] }, limits, size, used)
+	}
 	if (checkClaim(handle, claimed, inputs).outcome !== 'counterexample')
 		return { status: 'incomplete', reason: 'unconfirmed', method: 'linear', diagnostics: [diagnostic('PROOF_LIMIT', target.subject, 'A candidate counterexample could not be confirmed by evaluation', 'incomplete')] }
 	return { status: 'counterexample', method: 'linear', inputs }
