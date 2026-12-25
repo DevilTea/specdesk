@@ -42,7 +42,7 @@ import type { ChangeSetService, ChangeSetSnapshotSource, ChangeSetView } from '.
 import { createImpactService, type ImpactService } from './impact'
 import { sourceOwner } from './claim-owners'
 import { isCurrent, requestOpen } from './claim-wait'
-import { createWorkspaceValidationService, NOTHING_CHECKED, UNKNOWN_CHECKS, writtenChecks, type ValidationChecks, type WorkspaceValidationReport } from './workspace-validation'
+import { createWorkspaceValidationService, NOTHING_CHECKED, UNKNOWN_CHECKS, writtenChecks, type MergeContentChecks, type ValidationChecks, type WorkspaceValidationReport } from './workspace-validation'
 
 /**
  * 語意節點的服務（P1-03；24 §1、D9、D67、D223、D230）：批次寫入和聚焦的讀取，都在一個變更集裡。
@@ -170,7 +170,8 @@ export type SemanticService = Readonly<{
 	evaluate(idOrSlug: string, at: ContentAt, actor: ProjectActor, input: EvaluationInput): Promise<EvaluationView>
 }>
 
-export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService; branches?: () => BranchContentReader }>): SemanticService {
+/** `merges`：merge 服務（`validate` 的 `mergeBlocked` 用它的檢查）；沒給（只測語意層的測試）時 `mergeBlocked` 不會是 false，伺服器一定給。 */
+export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService; branches?: () => BranchContentReader; merges?: () => MergeContentChecks }>): SemanticService {
 	const readAt = <T>(idOrSlug: string, at: ContentAt, actor: ProjectActor, run: (reader: ContentReader) => Promise<T>) => readContentAt(options.changeSets(), options.branches, idOrSlug, at, actor, run)
 
 	async function write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome> {
@@ -379,7 +380,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
 		outline: (idOrSlug: string, at: ContentAt, actor: ProjectActor, readOptions: OutlineOptions = {}) => readAt(idOrSlug, at, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
 		search: (idOrSlug: string, at: ContentAt, actor: ProjectActor, readOptions: SearchOptions) => readAt(idOrSlug, at, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
-		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
+		validate: createWorkspaceValidationService({ changeSets: options.changeSets, ...(options.merges ? { merges: options.merges } : {}) }).validate,
 		...createImpactService({ changeSets: options.changeSets }),
 		derivedScenarios: (idOrSlug: string, at: ContentAt, actor: ProjectActor, input: DerivedScenariosInput) => readAt(idOrSlug, at, actor, reader => readDerivedScenarios(reader, input, async (id) => {
 			// guard 抽象（W-05）要整份索引（決策表、名詞）：只在讀衍生路徑時建。

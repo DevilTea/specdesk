@@ -800,6 +800,7 @@
       "target_kind": "引用的目標種類不在這個關係允許的範圍裡。",
       "target_deleted": "引用的目標已經刪除。",
       "off_layout_file": "這個檔案不符合 Workspace 的版面，請移走或刪除。",
+      "merge_unknown": "現在還不知道這個變更集的內容會不會擋 merge：驗證的途中內容一直在變，或是讀 Git 時失敗。請再驗證一次。",
       "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。",
       "more_diagnostics": "還有更多筆診斷沒有列出，請用驗證讀取完整的清單。",
       "check_unavailable": "這個主張沒有算出結果：檢查中途停了，還不知道它成不成立。稍後再 merge 一次會看到重新算的結果；還是沒有時，請簡化或拿掉它。",
