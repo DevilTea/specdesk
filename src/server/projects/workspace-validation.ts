@@ -4,7 +4,7 @@ import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '.
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { checkedNow, compareForMerge, type MergeValidation } from '../../platform/derived-index/merge-check'
 import { changeSetOwner } from './claim-owners'
-import { claimGate, claimKeys, type ClaimGate, type OpenClaim, type SeenClaim } from '../../platform/semantic/claim-plan'
+import { claimGate, claimMark, claimMarks, type ClaimGate, type OpenClaim, type SeenClaim } from '../../platform/semantic/claim-plan'
 import { indexWorld } from '../../platform/semantic/index-contributors'
 import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 import { preExistingIn } from '../../platform/derived-index/new-contradictions'
@@ -287,12 +287,12 @@ export async function requestChangeSetClaims(changeSetId: string, index: Derived
 
 /** `baseOpen` 是 base 上的主張和在 base 上的重放；`merge` 是 merge 要等的（{@link MergeValidation.open}），通常都在前兩種裡，中間算完一部分時才會多出來。 */
 async function requestOpen(changeSetId: string, gate: ClaimGate, baseOpen: readonly OpenClaim[], base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean; merge?: readonly OpenClaim[] }> = {}): Promise<ClaimState> {
-	const existing = base && gate.open.length > 0 ? await claimKeys(indexWorld(base)) : new Set<string>()
+	const existing = base && gate.open.length > 0 ? await claimMarks(indexWorld(base)) : new Set<string>()
 	const byNode = (a: OpenClaim, b: OpenClaim) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0
 	const open = [...gate.open].sort(byNode)
 	const listed = new Set([...open, ...baseOpen].map(item => item.key))
 	const rest = (options.merge ?? []).filter(item => !listed.has(item.key))
-	const wanted = [...open.filter(item => !existing.has(item.key)), ...open.filter(item => existing.has(item.key)), ...[...baseOpen, ...rest].sort(byNode)]
+	const wanted = [...open.filter(item => !existing.has(claimMark(item))), ...open.filter(item => existing.has(claimMark(item))), ...[...baseOpen, ...rest].sort(byNode)]
 	return { gate, baseOpen, waiting: [...gate.open, ...baseOpen, ...rest], keys: await requestClaims(changeSetOwner(changeSetId), wanted, { retry: options.retry === true }) }
 }
 
@@ -436,7 +436,7 @@ async function report({ index, base, uncommitted, restrictions }: ValidatedConte
 		mergeBlocked: blocked,
 		base: base?.commit ?? null,
 		preExisting: base ? summarizeValidation(annotated.filter(item => item.preExisting)) : null,
-		checks: await checksView(index, { open: checked.gate.open, done: checked.gate.counts.done, skipped: checked.gate.counts.skipped, baseOpen: checked.baseOpen, mergeOpen: new Set(checked.compared?.merge.open.map(item => item.key)).size }),
+		checks: await checksView(index, { open: checked.gate.open, done: checked.gate.counts.done, skipped: checked.gate.counts.skipped, baseOpen: checked.baseOpen, mergeOpen: new Set(checked.compared?.merge.open.map(claimMark)).size }),
 	}
 }
 
@@ -493,15 +493,15 @@ export const NOTHING_CHECKED: ValidationChecks = Object.freeze({ complete: true,
 export const UNKNOWN_CHECKS: ValidationChecks = Object.freeze({ complete: false, total: 0, done: 0, running: 0, queued: 0, unavailable: 0, skipped: 0, open: [] })
 
 /**
- * 一次寫入影響到的主張現在算到哪裡（寫入的回應，D499）：寫到的資源（`written`）自己的，加上讀到的內容和寫入之前任何一個主張都不同的，所以包含讀到它的別的 Rule。
+ * 一次寫入影響到的主張現在算到哪裡（寫入的回應，D499）：寫到的資源（`written`）自己的，加上寫入之前沒有的、或讀到的內容變了的（`claimMark`），所以包含讀到它的別的 Rule。
  * `view` 的 `also` 是這次回應的診斷裡沒有的主張：這裡看的時候沒有列到的也列出來，診斷少列時不會說都有結果。
  */
 export async function writtenChecks(before: DerivedIndex, after: DerivedIndex, written: ReadonlySet<string>): Promise<Readonly<{ view: (also: readonly OpenClaim[]) => Promise<ValidationChecks> }>> {
-	const known = await claimKeys(indexWorld(before))
+	const known = await claimMarks(indexWorld(before))
 	const gate = claimGate('now')
 	await claimDiagnostics(after, gate)
 	// 沒有鍵（沒有裝執行的地方）又不是超過上限的，看不出有沒有影響到：算進來，不能因為不知道就說一個都沒有。
-	const affected = (claim: SeenClaim) => written.has(claim.node) || (claim.key === undefined ? claim.skipped !== true : !known.has(claim.key))
+	const affected = ({ key, ...claim }: SeenClaim) => written.has(claim.node) || (key === undefined ? claim.skipped !== true : !known.has(claimMark({ ...claim, key })))
 	const seen = gate.seen.filter(affected)
 	const open = gate.open.filter(affected)
 	const placeOf = (claim: OpenClaim) => JSON.stringify([claim.node, claim.path, claim.target ?? null])

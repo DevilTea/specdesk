@@ -69,12 +69,12 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 ### 8. Properties constrain something
 
-- Read: `properties` on the Rule (`checks` levels) and validate diagnostics `property.counterexample`, `property.vacuous`, `property.sampling_incomplete`.
+- Read: `properties` on the Rule (`checks` levels) and validate diagnostics `property.counterexample`, `property.vacuous`, `property.sampling_incomplete` (fewer than 10 different inputs reached the claim, or another reason the message gives; not a pass, D526).
 - Check:
   - `holds` states a relation from the requirement, not the formula's own definition restated (that always holds).
   - `assume` is satisfiable and not so narrow that it checks only a corner; `property.vacuous` means it never holds.
   - `followUp` stays within noun ranges; otherwise samples are discarded and the check does not complete.
-  - The level is read correctly: `proved` covers what its text says; `bounded` covers only inputs with at most `size` items in each list before the operation; `sampled` means no counterexample in a bounded sample, not a proof, and sampling is not verification evidence on its own (D312, D360).
+  - The level is read correctly: `proved` covers what its text says; `bounded` covers only inputs with at most `size` items in each list before the operation; `sampled` means no counterexample in a bounded sample, not a proof (its text says how many inputs reached the claim, so 12 is weaker than 200), and sampling is not verification evidence on its own (D312, D360).
   - A counterexample was fixed at its cause, not by weakening `assume` or `holds` until it disappears.
 - Finding: "`totalIsSum` asserts `total = discounted + shipping`, which is the definition of `total`; it can never fail. Replace it with what the requirement adds, for example that a larger coupon never raises the total."
 

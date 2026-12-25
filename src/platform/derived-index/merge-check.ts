@@ -1,6 +1,6 @@
 import type { GitSession } from '../git/isolated-git'
 import { indexWorld } from '../semantic/index-contributors'
-import { claimGate, claimKeys, type ClaimGate, type OpenClaim } from '../semantic/claim-plan'
+import { claimGate, claimMark, claimMarks, type ClaimGate, type OpenClaim } from '../semantic/claim-plan'
 import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import { gitTreeSnapshot } from './snapshot'
 import { replayedOn } from './new-contradictions'
@@ -51,8 +51,8 @@ async function readMergeIndexes(session: GitSession, cwd: string, input: MergeCh
 /**
  * {@link checkMergeResult} 驗證和比對的部分：不讀 Git，也不等主張（D499）。算的是讀進來的那兩個 commit，中途目標分支前進或變更集又寫入都不影響結果；merge 只推同一個 commit。
  *
- * **影響到的主張**：讀到的內容（鍵，`claim-slice.ts`）和目標分支上任何一個主張都不同的。兩邊鍵相同的主張結果一定相同，不會是新造成的，所以有沒有結果都不影響這個 merge：
- * 目標分支上每次都算不出來的主張不擋不相干的 merge。影響到的主張沒有結果時記在 `open`。
+ * **影響到的主張**：目標分支上沒有這個主張，或它讀到的內容不同（`claimMark`）。兩邊都有、讀到的內容也相同的結果一定相同，不會是新造成的，所以有沒有結果都不影響這個 merge：
+ * 目標分支上每次都算不出來的主張不擋不相干的 merge。只有內容和別的主張相同的（例如複製一條 Rule）照樣是新的。影響到的主張沒有結果時記在 `open`。
  *
  * **目標分支那一邊**只在比「新造成的」時要。目標分支的同一個位置上沒有的矛盾，先把反例拿到目標分支重放（`new-contradictions.ts`，D505）：那裡也不成立就是本來就有的。重放不出來、而目標分支自己
  * 對同一個主張也沒有查完（檢查沒有完成）時分不出來，不算新造成的，只擋 G2（D483 (3)）。重放還沒算完、或算過沒有結果時記在 `open`；
@@ -73,8 +73,8 @@ export async function checkedNow(index: DerivedIndex): Promise<CheckedIndex> {
 
 /** {@link checkMergeIndexes} 比對的部分。`validate_change_set` 的 `mergeBlocked` 用同一份：兩邊各驗證一次的結果還要拿去標 `preExisting`，所以分開（`workspace-validation.ts`）。 */
 export async function compareForMerge({ index: result, diagnostics: found, gate }: CheckedIndex, { index: base, diagnostics: before, gate: baseGate }: CheckedIndex): Promise<MergeValidation> {
-	const unchanged = gate.open.length === 0 ? new Set<string>() : await claimKeys(indexWorld(base))
-	const open = gate.open.filter(item => !unchanged.has(item.key))
+	const unchanged = gate.open.length === 0 ? new Set<string>() : await claimMarks(indexWorld(base))
+	const open = gate.open.filter(item => !unchanged.has(claimMark(item)))
 	const fresh = newKnownContradictions(found, before, { result, base })
 	const replays = claimGate('now')
 	const origins = await replayedOn(base, result, fresh, replays)

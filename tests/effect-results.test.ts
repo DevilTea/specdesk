@@ -785,9 +785,9 @@ describe('the same answer everywhere (5)', () => {
 		const index = await indexOf(engine)
 		const world = indexWorld(index)
 		for (const { noun: id, outcome: at } of effectResultSubjects(world, ids['tmp:go']!)) {
-			const job = claimJob(world, { kind: 'effectResult', operation: ids['tmp:go']!, outcome: at, noun: id })
+			const { job, labels } = claimJob(world, { kind: 'effectResult', operation: ids['tmp:go']!, outcome: at, noun: id })
 			const alone = await claimInSlice(structuredClone(job))
-			expect(alone).toEqual(await checkEffectResult(world, effectResultSubject(world, ids['tmp:go']!, at, id)!, indexLifecycleResolver(index)))
+			expect(labels.revert(alone)).toEqual(await checkEffectResult(world, effectResultSubject(world, ids['tmp:go']!, at, id)!, indexLifecycleResolver(index)))
 		}
 	})
 

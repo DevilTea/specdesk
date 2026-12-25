@@ -94,17 +94,17 @@ describe('claims checked in a worker thread (D499)', () => {
 		let turns = 0
 		const timer = setInterval(() => { turns++ }, 5)
 		const started = performance.now()
-		const [slow, quick] = await Promise.all([execute(claimJob(world, property)), execute(claimJob(world, fast))])
+		const [slow, quick] = await Promise.all([execute(claimJob(world, property).job), execute(claimJob(world, fast).job)])
 		const elapsed = performance.now() - started
 		clearInterval(timer)
 		// 用完預算的證明在 worker 裡算了一段時間，這個執行緒的計時器照樣跑。
 		expect(elapsed).toBeGreaterThan(200)
 		expect(turns).toBeGreaterThan(elapsed / 5 / 10)
 		expect(slow).toMatchObject({ claims: { property: { status: 'sampled', proof: 'budget' } } })
-		expect(slow).toEqual(await claimInSlice(claimJob(world, property)))
+		expect(slow).toEqual(await claimInSlice(claimJob(world, property).job))
 		const other = pool()
-		expect(await other.execute(claimJob(world, fast))).toEqual(quick)
-		expect(await other.execute(claimJob(world, property))).toEqual(slow)
+		expect(await other.execute(claimJob(world, fast).job)).toEqual(quick)
+		expect(await other.execute(claimJob(world, property).job)).toEqual(slow)
 	}, 60_000)
 
 	it('reuses a result for the same content in another Workspace, and computes it once at a time', async () => {
@@ -196,7 +196,7 @@ describe('claims checked in a worker thread (D499)', () => {
 		await new Promise(resolve => setImmediate(resolve))
 		expect(opened.count - before).toBe(1)
 		// 停完之後照常算別的，只多開一個。
-		await runClaim(world, items[0]!.subject, () => undefined)
+		await runClaim(world, items[0]!.subject)
 		expect(opened.count - before).toBe(2)
 	})
 
@@ -259,8 +259,8 @@ describe('claims checked in a worker thread (D499)', () => {
 		let leave!: () => void
 		const waiting = claimsSettled(keys.slice(1), new Promise<void>((resolve) => { leave = resolve }))
 		expect(seen.map(item => [item.now(), item.raised])).toEqual([['background', 0], ['wait', 1]])
-		const reading = runClaim(world, items[1]!.subject, () => undefined)
-		const fresh = runClaim(world, items[2]!.subject, () => undefined)
+		const reading = runClaim(world, items[1]!.subject)
+		const fresh = runClaim(world, items[2]!.subject)
 		expect(seen.map(item => [item.now(), item.raised])).toEqual([['background', 0], ['read', 2], ['read', 0]])
 		leave()
 		await waiting
@@ -300,7 +300,7 @@ describe('claims checked in a worker thread (D499)', () => {
 		const { execute } = pool()
 		const status = async (proofCases: number) => {
 			setCheckLimits({ lifecycleWork: 4_000_000, proofCases })
-			const { claims } = await execute(claimJob(slowWorld('10', 2), property)) as { claims: { property: { status: string } } }
+			const { claims } = await execute(claimJob(slowWorld('10', 2), property).job) as { claims: { property: { status: string } } }
 			return claims.property.status
 		}
 		try { expect([await status(1), await status(4096), await status(1)]).toEqual(['sampled', 'proved', 'sampled']) }
@@ -310,9 +310,9 @@ describe('claims checked in a worker thread (D499)', () => {
 	it('does not let one caller change a result the others share', async () => {
 		setClaimExecutor(async () => ({ list: [{ value: 1 }] }))
 		const world = slowWorld()
-		const found = await runClaim(world, fast, () => ({ list: [{ value: 0 }] }))
+		const found = await runClaim<{ list: { value: number }[] }>(world, fast)
 		expect(() => { found.list[0]!.value = 2 }).toThrow(TypeError)
-		expect(await runClaim(world, fast, () => ({ list: [{ value: 0 }] }))).toEqual({ list: [{ value: 1 }] })
+		expect(await runClaim(world, fast)).toEqual({ list: [{ value: 1 }] })
 	})
 
 	it('does not keep the process alive when there is nothing to check', async () => {
@@ -344,7 +344,7 @@ describe('claims checked in a worker thread (D499)', () => {
 		})
 		const world = slowWorld()
 		await expect(ruleSamplingFindings(world, id(2))).rejects.toBeInstanceOf(ClaimRunError)
-		await expect(runClaim(world, fast, () => 'here')).rejects.toBeInstanceOf(ClaimRunError)
+		await expect(runClaim(world, fast)).rejects.toBeInstanceOf(ClaimRunError)
 		dead = false
 		expect(await ruleSamplingFindings(world, id(2))).toEqual([])
 	}, 60_000)
@@ -392,7 +392,7 @@ describe('claims checked in a worker thread (D499)', () => {
 
 	it('passes on an error of the check without a second try', async () => {
 		const { execute } = pool()
-		const job = claimJob(slowWorld(), fast)
+		const job = claimJob(slowWorld(), fast).job
 		await expect(execute({ ...job, subject: { kind: 'effect', operation: id(77), outcome: id(78), noun: id(79) } })).rejects.toThrow('the slice of the claim is too small')
 	}, 30_000)
 

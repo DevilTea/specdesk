@@ -1,11 +1,13 @@
 // 抽樣檢查（W-03b3 驗收 1、3、4、5；D347 第 1 點和第 4 點、D328、D361、D395）：產生器的順序和偏向、同一個種子同樣的
 // 結果、反例縮到局部最小、捨棄的樣本計數，以及「先證明、證不出再抽樣」。
+import type { Space } from './samples'
 import type { ExpressionDefinition, ExpressionInputs, ExpressionLimits, ExpressionNode, ExpressionPredicate, ExpressionProperty } from './types'
 import { describe, expect, it } from 'vitest'
 import { defineExpression } from './definition'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { proveExpression } from './proof'
-import { checkExpression, DEFAULT_EXPRESSION_SAMPLING, sampleExpression, sampleInputs } from './sampling'
+import { everySample } from './samples'
+import { checkExpression, DEFAULT_EXPRESSION_SAMPLING, MIN_CHECKED_SAMPLES, sampleExpression, sampleInputs } from './sampling'
 
 const int = (value: string): ExpressionNode => ({ literal: { type: 'integer', value } })
 const money = (value: string): ExpressionNode => ({ literal: { type: 'money', currency: 'TWD', value } })
@@ -648,5 +650,179 @@ describe('proving with the whole budget after sampling', () => {
 			.toMatchObject({ status: 'counterexample', found: 'proof' })
 		expect(result.status === 'counterexample' ? result.inputs.opt : 'none')
 			.toBeNull()
+	})
+})
+
+describe('claims whose premise almost never holds (D526)', () => {
+	const and = (...args: ExpressionPredicate[]): ExpressionPredicate => ({ op: 'all', args })
+	/** 平方讓證明層做不完，結論要靠抽樣。 */
+	const squared = (name: string): ExpressionNode => ({ op: 'mul', args: [noun(name), noun(name)] })
+	const claim = { kind: 'always', predicate: 'holds', assume: 'premise' } as const
+	const whole = { type: { type: 'integer', min: '0', max: '100000' } } as const
+	const scalar = (premise: ExpressionPredicate, holds: ExpressionPredicate) => valid({ nouns: { a: whole, b: whole, c: whole }, predicates: { premise: { predicate: premise }, holds: { predicate: holds } } })
+	const near = and(is('eq', noun('a'), noun('b')), is('gt', noun('a'), int('70')), is('lt', noun('c'), noun('a')))
+
+	it('starts from inputs that satisfy the premise and changes them', () => {
+		const result = sampleExpression(scalar(near, is('gte', squared('a'), noun('a'))), claim)
+		expect(result)
+			.toMatchObject({ status: 'passed' })
+		expect(result.counts!.checked)
+			.toBeGreaterThanOrEqual(DEFAULT_EXPRESSION_SAMPLING.samples / 4)
+		// 每個樣本都只算一次。
+		const { samples, checked, unmet, discarded, failed, limited } = result.counts!
+		expect(checked + unmet + discarded + failed + limited)
+			.toBe(samples)
+	})
+
+	it('finds the counterexample that sampling the ranges alone does not reach', () => {
+		const row = { type: { type: 'list', maxItems: 6, fields: { room: whole.type, at: whole.type } } } as const
+		const handle = valid({ nouns: { rows: row, room: whole, at: whole, off: { type: { type: 'boolean' } } }, predicates: {
+			premise: { predicate: and(
+				is('gte', { op: 'sum', list: 'rows', of: int('1'), where: and(is('eq', field('room'), noun('room')), is('eq', field('at'), noun('at'))) }, int('1')),
+				is('gt', noun('at'), int('1000')),
+				is('eq', noun('room'), int('4321')),
+			) },
+			holds: { predicate: { op: 'any', args: [is('neq', noun('off'), yes), is('lt', squared('at'), int('0'))] } },
+		} })
+		const result = sampleExpression(handle, claim)
+		expect(result)
+			.toMatchObject({ status: 'counterexample', inputs: { off: true, room: '4321', rows: [{ room: '4321' }] } })
+		expect(evaluateExpression(handle, result.status === 'counterexample' ? result.inputs : {}))
+			.toMatchObject({ success: true, predicates: { premise: { value: true }, holds: { value: false } } })
+	})
+
+	it('gives the same result every time', () => {
+		const handle = () => scalar(near, is('gte', squared('a'), noun('a')))
+		expect(sampleExpression(handle(), claim))
+			.toEqual(sampleExpression(handle(), claim))
+	})
+
+	it('does not pass on fewer inputs than the minimum, and says how many there were', () => {
+		// 前提也是平方：證明層找不到起點，也問不出還有沒有別種。
+		const handle = scalar(and(is('eq', squared('a'), int('0')), is('eq', squared('b'), int('0')), is('lt', squared('c'), int('4'))), is('gte', squared('a'), noun('a')))
+		const result = sampleExpression(handle, claim)
+		expect(result)
+			.toMatchObject({ status: 'incomplete', reason: 'few-samples', diagnostics: [{ code: 'SAMPLE_LIMIT', severity: 'incomplete' }] })
+		if (result.status !== 'incomplete')
+			throw new Error('unreachable')
+		expect(result.distinct)
+			.toBeLessThan(MIN_CHECKED_SAMPLES)
+		expect(result.diagnostics[0]!.message)
+			.toContain(`Only ${result.distinct} different input(s)`)
+		expect(checkExpression(handle, claim))
+			.toMatchObject({ status: 'incomplete', reason: 'few-samples', distinct: result.distinct, proof: { reason: 'nonlinear' } })
+	})
+
+	it.each([1, 3, MIN_CHECKED_SAMPLES - 1])('passes when only %i inputs satisfy the premise and all of them were checked', (count) => {
+		const only = and(is('gte', noun('a'), int('54321')), is('lt', noun('a'), int(String(54321 + count))), is('eq', noun('b'), int('7')), is('eq', noun('c'), int('8')))
+		const result = sampleExpression(scalar(only, is('gte', squared('a'), noun('a'))), claim)
+		expect(result)
+			.toMatchObject({ status: 'passed', exhausted: true })
+		expect(result.counts!.checked)
+			.toBeGreaterThanOrEqual(count)
+		// 最後一種不成立時一定找得到。
+		expect(sampleExpression(scalar(only, is('neq', squared('a'), int(String((54321 + count - 1) ** 2)))), claim))
+			.toMatchObject({ status: 'counterexample', inputs: { a: String(54321 + count - 1) } })
+	})
+
+	it('checks every input when the types allow only a few, so that it knows when there are no others', () => {
+		// 平方：證明層問不出還有沒有別種。
+		const small = { type: { type: 'integer', min: '0', max: '499' } } as const
+		const flag = { type: { type: 'boolean', optional: true } } as const
+		const handle = (holds: unknown, nouns: Readonly<Record<string, unknown>> = {}) => valid({ nouns: { a: small, on: flag, ...nouns }, predicates: { premise: { predicate: and(is('gte', squared('a'), int('245025')), is('eq', noun('on'), { literal: { type: 'boolean', value: true } })) }, holds: { predicate: holds as never } } })
+		const result = sampleExpression(handle(is('gte', squared('a'), noun('a'))), claim)
+		expect(result)
+			.toMatchObject({ status: 'passed', exhausted: true, distinct: 5 })
+		for (const a of [495, 496, 497, 498, 499]) {
+			expect(sampleExpression(handle(is('neq', squared('a'), int(String(a ** 2)))), claim))
+				.toMatchObject({ status: 'counterexample', inputs: { a: String(a), on: true } })
+		}
+		// 多讀一個沒有上限的就列不完。
+		expect(sampleExpression(handle(is('gte', { op: 'add', args: [squared('a'), noun('n')] }, noun('a')), { n: { type: { type: 'integer', min: '0' } } }), claim))
+			.not.toHaveProperty('exhausted')
+	})
+
+	it('does not call it all of them when the claim has no answer for one of the inputs', () => {
+		// a 是 3 時除以 0：前提成立，卻檢查不到。
+		const handle = valid({ nouns: { a: { type: { type: 'integer', min: '0', max: '499' } } }, predicates: {
+			premise: { predicate: is('lte', squared('a'), int('16')) },
+			holds: { predicate: is('gte', { op: 'div', args: [int('16'), { op: 'sub', args: [squared('a'), int('9')] }], scale: 0, rounding: 'down' }, int('-100')) },
+		} })
+		expect(sampleExpression(handle, claim))
+			.toMatchObject({ status: 'incomplete', reason: 'few-samples', distinct: 4 })
+	})
+
+	it('lists every value a position accepts, including no value', () => {
+		const space: Space = [
+			['a', { kind: 'number', scale: 1, min: -1n, max: 1n, pool: [] }],
+			['on', { kind: 'boolean', optional: true }],
+			['some', { kind: 'set', values: ['x', 'y'] }],
+			['tier', { kind: 'enum', values: ['p', 'q'], within: 'on' }],
+		]
+		const every = everySample(space, 1000)!
+		expect(new Set(every.map(sample => JSON.stringify([...sample].map(([, cell]) => typeof cell === 'bigint' ? String(cell) : cell)))).size)
+			.toBe(3 * 3 * 4 * 3)
+		expect(every)
+			.toHaveLength(108)
+		expect(everySample(space, 107))
+			.toBeUndefined()
+		for (const open of [{ kind: 'number', scale: 0, min: 0n, pool: [] }, { kind: 'text', pool: ['a'], first: [] }, { kind: 'list', fields: [], cap: 1, refs: [] }] as const) {
+			expect(everySample([['n', open]], 1000))
+				.toBeUndefined()
+		}
+	})
+
+	it('does not call it all of them when there are more than the minimum', () => {
+		const some = and(is('gte', noun('a'), int('54321')), is('lt', noun('a'), int(String(54321 + MIN_CHECKED_SAMPLES))), is('eq', noun('b'), int('7')), is('eq', noun('c'), int('8')))
+		const result = sampleExpression(scalar(some, is('gte', squared('a'), noun('a'))), claim)
+		expect(result.status)
+			.toBe('passed')
+		expect(result)
+			.not.toHaveProperty('exhausted')
+	})
+
+	it('tells a missing value apart when it lists the inputs that satisfy the premise', () => {
+		const handle = valid({ nouns: { a: { type: { type: 'integer', min: '0', max: '9', optional: true } }, tier: { type: { type: 'enum', values: ['x', 'y'] } }, n: whole }, predicates: {
+			premise: { predicate: and({ op: 'not', args: [{ op: 'isPresent', args: [noun('a')] }] }, is('eq', noun('n'), int('77'))) },
+			holds: { predicate: is('gte', squared('n'), noun('n')) },
+			used: { predicate: { op: 'any', args: [is('gte', squared('n'), noun('n')), is('eq', noun('tier'), { literal: { type: 'enum', value: 'x' } })] } },
+		} })
+		expect(sampleExpression(handle, claim))
+			.toMatchObject({ status: 'passed', exhausted: true })
+		expect(sampleExpression(handle, { ...claim, predicate: 'used' }))
+			.toMatchObject({ status: 'passed', exhausted: true })
+	})
+
+	it('keeps the size it proved no matter how many samples reach the premise', () => {
+		const count = { op: 'sum', list: 'rows', of: int('1') } as const
+		const total = { op: 'sum', list: 'rows', of: field('n') } as const
+		const handle = valid({ nouns: { rows: { type: { type: 'list', fields: { n: whole.type } } }, m: whole }, predicates: {
+			premise: { predicate: and(is('eq', total, int('54321')), is('eq', noun('m'), int('777')), is('gt', count, int('0'))) },
+			holds: { predicate: is('lt', { ...total, where: is('gt', field('n'), noun('m')) }, int('54322')) },
+		} })
+		// 只看抽樣是太少；讀到清單的不問還有沒有別種。
+		expect(sampleExpression(handle, claim))
+			.toMatchObject({ status: 'incomplete', reason: 'few-samples' })
+		const result = checkExpression(handle, claim, { limits: { maxNodes: 200 } })
+		expect(result)
+			.toMatchObject({ status: 'sampled', proof: { reason: 'unbounded-list' } })
+		expect(result.status === 'sampled' && result.bounded!.size)
+			.toBeGreaterThan(1)
+		expect(result.status === 'sampled' && result.bounded!.unreached)
+			.toBe(undefined)
+	})
+
+	it('does not keep a size that never meets the premise', () => {
+		const rows = { type: { type: 'list', fields: { n: whole.type } } } as const
+		const count = { op: 'count', list: 'rows' } as const
+		const total = { op: 'sum', list: 'rows', of: field('n') } as const
+		const handle = valid({ nouns: { rows, m: whole }, predicates: {
+			// 60 筆以上才成立：抽樣和做得完的大小都碰不到。
+			premise: { predicate: and(is('gte', count, int('60')), is('eq', noun('m'), int('777'))) },
+			holds: { predicate: is('lt', { ...total, where: is('gt', field('n'), noun('m')) }, int('54322')) },
+		} })
+		const result = checkExpression(handle, claim, { limits: { maxNodes: 200 } })
+		expect(result)
+			.toMatchObject({ status: 'incomplete', bounded: { size: expect.any(Number), unreached: 'premise' } })
 	})
 })
