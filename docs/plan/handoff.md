@@ -231,7 +231,7 @@ W-03i2 之後，P1-26 的畫面都做完了。覆蓋的 MCP 出口還是沒有�
 
 W-03j（2026-12-14 merge）做了：
 
-- **skill 原始檔**：`skills/specdesk-semantic-spec/` 的入口 `SKILL.md`，加上 D266 的兩份文件 `authoring.md`（撰寫方法）和 `review.md`（審查準則），只寫結構化內文的部分，英文。撰寫方法照驗收逐項寫（預期值從需求寫、例子列的 `source`、粒度、命名紀律、單位的寫法和換算、決策表或公式、性質的寫法），另外照 11 §2 寫介面 Feature 的 Rule 標 `uiNotNeeded`（D336）。審查準則是讀變更集的順序加上 12 項檢查。P1-29 其餘的內容當時在兩份文件開頭各列一行（2026-12-15 補上，見 §1.2.8）；發佈（npm、MCP SEP-2640）照計畫留到後面，原始檔放在 repo 根目錄的 `skills/`，還沒有加進 `package.json` 的 `files`。
+- **skill 原始檔**：`skills/specdesk-semantic-spec/` 的入口 `SKILL.md`，加上 D266 的兩份文件 `authoring.md`（撰寫方法）和 `review.md`（審查準則），只寫結構化內文的部分，英文。撰寫方法照驗收逐項寫（預期值從需求寫、例子列的 `source`、粒度、命名紀律、單位的寫法和換算、決策表或公式、性質的寫法），另外照 11 §2 寫介面 Feature 的 Rule 標 `uiNotNeeded`（D336）。審查準則是讀變更集的順序加上 12 項檢查。P1-29 其餘的內容當時在兩份文件開頭各列一行（2026-12-15 補上，見 §1.2.8）；發佈（npm、MCP SEP-2640）照計畫留到後面，原始檔放在 repo 根目錄的 `skills/`，還沒有加進 `package.json` 的 `files`。**2026-12-25 改寫（D522、D523）**：`SKILL.md` 只留怎麼判斷需求的種類、工作順序和一定要守的規則；`authoring.md` 是共同的方法，細節拆進 `authoring/`，要寫哪一種才讀哪一份；`tools.md` 是工具說明；`review.md` 照舊是審查準則，16 項。測試限制每一份的大小，並把每份檔案的完整例子寫入、驗證一次。上面的章節和項數是改寫之前的。
 - 測試（`tests/skill-semantic-spec.test.ts`）：fenced code 以外的文字裡像工具名稱的 snake_case 都要在 `MCP_TOOLS` 裡；`種類.代碼` 的代碼要是 `src/` 回報的代碼，大寫的代碼要在 bedrock 的原始碼裡。獨立 review 用真的批次寫入流程跑過文件裡每一個 JSON 範例，都通過、沒有診斷。
 
 W-03j 自己定的判讀（skill 是撰寫指引，不是型別規則、診斷或寫入拒絕規則；還沒有經 owner 確認，見 §3）：決策表或公式的選擇準則（RFC 沒有明寫，照兩者能做的事整理）；驗收的 `source` 解讀成例子列的 `source`（D356）；`derived` 是手算或從另一份規格推得，不是照抄工具對同一條 Rule 算出的值（D356 和 D328 並讀）；「一條 Rule 一條業務規則」來自 W-03 的提案；「不要在 `holds` 重寫公式的定義」從 D347 第 2 點推出。
@@ -310,7 +310,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 - **和先前的重疊**：工具目錄（`src/mcp/tools.ts`，57 個工具）、依權限和專案狀態列出、沒啟用的模組不列出工具並拒絕呼叫（`tests/mcp-tools.test.ts`，D46、D82）在這之前都有，驗收的第 2 點沒有新增程式。skill 的入口和兩份文件、結構化內文的部分、「提到的工具名稱和診斷代碼都存在」的測試是 W-03j（#168）；D412、D413、D420 的寫法是 W-08 和 D416–D421 那次（#175、#179）加的。這次沒有新的 D，沒有改 RFC。
 - **做了什麼**（只有 skill、工具說明和測試，沒有改行為）：
-  - `skills/specdesk-semantic-spec/SKILL.md`：工具照 24 §1 的分組列成一張表（15 組，57 個工具各出現一次），加上一般的工作順序，以及哪些事不是工具（核准、merge、resolve、確認影響、豁免）。
+  - `skills/specdesk-semantic-spec/SKILL.md`：工具照 24 §1 的分組列成一張表（15 組，57 個工具各出現一次），加上一般的工作順序，以及哪些事不是工具（核准、merge、resolve、確認影響、豁免）。（2026-12-25 起這張表在 `skills/specdesk-semantic-spec/tools.md`，下面說的 `authoring.md` 第 10 到 18 節也拆進 `authoring/` 和 `tools.md`。）
   - `authoring.md` 加第 10 到 18 節：句型（EARS 的六種句型對應到 Rule 和錨點；Design by Contract 的前置條件、後置條件、不變式對應到四種錨點）、每條需求要回答的九個問題、表示法的選擇和不該用 Lifecycle 的反例（D232、D260、D262）、定義放在哪裡（名詞、公式的權威、非功能需求，D267、D264）、Lifecycle 的寫法（key 檢視、七個步驟、各種診斷怎麼處理，含 P1-33 的 guard 診斷）、次數和時間（預設具名事件；計數器 member 的條件、寫法、上限狀態標 `final`、會歸零的計數器、成本、還沒驗證的事，D243、D416、D417、D421）、暫時代號、先查 Impact（含 P1-24 的行為差異，D147、D243）、主題和 review 留言串（D63–D65、D144、27）。
   - `review.md` 加第 13 到 16 項：IEEE 29148 的品質特性（單一需求九項、一組需求五項）、Lifecycle 合不合適和誤用、statement、Scenario 和關聯、主題、留言串和影響確認。
   - `get_changes` 的工具說明拿掉 `get_impact` 才有的 `decisionTables` 那一段（§1.3 原本的第一項），連同「值沿依賴遞移」那一句（受影響的節點只有 `get_impact` 回傳），改成一句指到 `get_impact`；`review.md` 讀變更集的第 1 步跟著改。
