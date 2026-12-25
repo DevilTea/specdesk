@@ -413,11 +413,11 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
  * 來源沒有答案時不算通過；它可能給的失敗結果（`possible`，`any` 是不知道）排在已知的失敗前面時，操作的結果求不出。
  * - `anchor`：連到 Predicate 的錨點在 Predicate 不成立時給 `outcome`；沒有 `predicate` 的只有文字。`outcome` 不是這個操作的結果（`anchor.outcome_missing`）時沒有 `outcome`。
  * - `table`：`rows` 是表決定每個結果的方塊，`gaps` 是沒有規則處理的，`contradictions` 是規則互相矛盾的，`infeasible` 是宣告不可能的；都以欄 ID 寫，只留適用這個操作的
- *   （操作欄拿掉；讀到這個操作回傳的名詞、只有別的操作的列看的欄也拿掉，操作前沒有它的值，也不影響這個操作的結果）。缺口照宣告的狀態算，走不到的組合由讀的一方排除。`problem` 是表不合法或分析沒有完成，每一組輸入都沒有答案。
+ *   （操作欄拿掉；讀到這個操作回傳的名詞、只有別的操作的列看的欄也拿掉，操作前沒有它的值，也不影響這個操作的結果）。缺口照宣告的狀態算，走不到的組合由讀的一方排除。`problem` 是表不合法或分析沒有完成，每一組輸入都沒有答案；這時表有宣告不可能的組合、但讀不出來的話是 `unlisted`。
  */
 export type OutcomeSource = Readonly<{ rule: string; possible: ReadonlySet<string> | 'any' }> & (
 	| Readonly<{ kind: 'anchor'; outcome?: string; predicate?: string }>
-	| Readonly<{ kind: 'table'; table: string; columns: ReadonlyMap<string, Readonly<{ source: ComposedSource; type: ValueType }>>; rows: readonly Readonly<{ outcome: string; boxes: StoredRegion }>[]; gaps: StoredRegion; contradictions: StoredRegion; infeasible: StoredRegion; problem?: string }>
+	| Readonly<{ kind: 'table'; table: string; columns: ReadonlyMap<string, Readonly<{ source: ComposedSource; type: ValueType }>>; rows: readonly Readonly<{ outcome: string; boxes: StoredRegion }>[]; gaps: StoredRegion; contradictions: StoredRegion; infeasible: StoredRegion; problem?: string; unlisted?: true }>
 )
 
 /** 一個操作的每個來源（{@link OutcomeSource}，依 `world.rules()` 和錨點的順序）。 */
@@ -438,7 +438,8 @@ export async function operationOutcomeSources(world: ExpressionWorld, operationI
 		const given = rows.filter(row => row.operations.includes(operationId)).flatMap(row => typeof row.outcome === 'string' ? [row.outcome] : [])
 		const base = { kind: 'table' as const, rule, table: world.decisionTableOf(rule)?.key ?? rule, possible: given.every(outcome => outcomes.has(outcome)) ? new Set(given) : 'any' as const }
 		if (!analysis) {
-			sources.push({ ...base, columns: new Map(), rows: [], gaps: [], contradictions: [], infeasible: [], problem: problem === 'invalid' ? 'is not valid or does not compile (validate reports why)' : 'is too large to analyze' })
+			const declared = world.decisionTableOf(rule)?.table.infeasible
+			sources.push({ ...base, columns: new Map(), rows: [], gaps: [], contradictions: [], infeasible: [], ...(declared === undefined || (Array.isArray(declared) && declared.length === 0) ? {} : { unlisted: true as const }), problem: problem === 'invalid' ? 'is not valid or does not compile (validate reports why)' : 'is too large to analyze' })
 			continue
 		}
 		const { table, view, resolved, source, opColumn, output } = analysis
