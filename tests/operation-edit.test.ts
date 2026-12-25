@@ -10,6 +10,7 @@ import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { expandHandoffScope } from '../src/platform/handoff/expansion'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { mapSet, mergedListEntry } from '../src/platform/semantic/list-map'
@@ -25,7 +26,7 @@ import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { softDelete } from './support/semantic'
 
 // 驗收依據（邏輯格式擴充 3b「整份清單的改法」的平台部分）：docs/rfc/research/logic-extension.md §4.2、§4.5、§9、§17（電商 11、12，協作 26、84）；
-// 沿用 D361、D463、D464、D472、D495、D498、D505、D508、D509。寫法還是草案，等 owner 確認。
+// 沿用 D361、D463、D464、D472、D495、D498、D505、D508、D509；寫法照 D518。
 // (1) `effect`（和性質的 `followUp`）可以對 list 名詞寫 `edit`（`remove`、`change`、`add`，至少一個），或整份換成一個清單公式；欄位、enum 值、名詞、公式存 ID，讀回 key，原樣寫回不變。
 //     空的 `edit` 是 A 級。`edit` 裡面引用的名詞，Impact、交接、已刪除的提醒、只看幾個資源的驗證都走得到；手改 Git 寫壞時照報、其他照常。
 // (2) 例子列的 `{ after }` 照 `edit` 算：先移除、再改、最後新增，都讀操作前的值。識別值重複、超過 `maxItems`、超出範圍、別的清單的 ref 指到被移除的筆是 `example.effect_out_of_range`（C 級）。
@@ -44,6 +45,7 @@ afterEach(async () => {
 	clearFocusedCache()
 	clearNameCache()
 	clearCoverageCaches()
+	setCheckLimits(undefined)
 })
 
 type Json = Readonly<Record<string, unknown>>
@@ -262,26 +264,34 @@ describe('the value after an outcome (acceptance 2)', () => {
 		expect(await problems(engine)).toContainEqual(['knownContradiction', 'example.effect_out_of_range'])
 	})
 
-	it('reports a removed item another list still points to, only when the row gives that list', async () => {
+	describe('a removed item another list still points to', () => {
 		const values = { items: [item(1), item(2)], wanted: '1' }
 		const rows = (links: readonly Json[]): Row[] => [{ values: { ...values, links }, expect: { 'after.items': [item(2)] } }]
 		const inputs = ['items', 'wanted', 'links']
-		const broken = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: removeWanted }), itemRows(rows([{ to: '1' }]), inputs)])
-		expect(await problems(broken.engine)).toContainEqual(['knownContradiction', 'example.effect_out_of_range'])
-		const other = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: removeWanted }), itemRows(rows([{ to: '2' }]), inputs)])
-		expect(await problems(other.engine)).toEqual([])
-		const unsaid = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: removeWanted }), itemRows([{ values, expect: { 'after.items': [item(2)] } }])])
-		expect(await problems(unsaid.engine)).toEqual([])
-		// 同一個結果也把指到它的那一筆移除時沒有問題，寫在另一條 Rule 也一樣。
+		const removes = effect('tmp:r', 'go', 'done', { items: removeWanted })
 		const both = [...BASE.slice(0, 4), operation('go', [outcome('done', ['items', 'links'])], ['wanted'])]
-		const cleared = await workspace([...both, effect('tmp:r', 'go', 'done', { items: removeWanted }), effect('tmp:q', 'go', 'done', { links: edit({ remove: { as: 'l', where: eq(of('l', 'to'), { noun: 'wanted' }) } }) }), itemRows(rows([{ to: '1' }, { to: '2' }]), inputs)])
-		expect(await problems(cleared.engine)).toEqual([])
-		// `links` 列在 changes、沒有 effect：操作後還有沒有指到那一筆不知道，不說是錯的。
-		const silent = await workspace([...both, effect('tmp:r', 'go', 'done', { items: removeWanted }), itemRows(rows([{ to: '1' }]), inputs)])
-		expect(await problems(silent.engine)).toEqual([])
-		// 新增的 ref 指到 `items` 裡沒有的一筆，而 `items` 列在 changes、沒有 effect：說不出指不指得到。
-		const unknown = await workspace([...both, effect('tmp:r', 'go', 'done', { links: edit({ add: [{ record: { to: { noun: 'wanted' } } }] }) }), scenario('go', inputs, ['links'], [{ values: { items: [item(2)], wanted: '1', links: [] }, expect: { 'after.links': [{ to: '1' }] } }], false)])
-		expect((await problems(unknown.engine)).map(([, code]) => code)).toEqual(['example.model_unverifiable'])
+
+		it('is reported when the row gives that list', async () => {
+			const { engine } = await workspace([...BASE, removes, itemRows(rows([{ to: '1' }]), inputs)])
+			expect(await problems(engine)).toContainEqual(['knownContradiction', 'example.effect_out_of_range'])
+		})
+
+		it.each([
+			['the list points to another item', [...BASE, removes, itemRows(rows([{ to: '2' }]), inputs)]],
+			['the row does not give the list', [...BASE, removes, itemRows([{ values, expect: { 'after.items': [item(2)] } }])]],
+			// 寫在另一條 Rule 也一樣。
+			['the same outcome also removes the item that points to it', [...both, removes, effect('tmp:q', 'go', 'done', { links: edit({ remove: { as: 'l', where: eq(of('l', 'to'), { noun: 'wanted' }) } }) }), itemRows(rows([{ to: '1' }, { to: '2' }]), inputs)]],
+			// `links` 列在 changes、沒有 effect：操作後還有沒有指到那一筆不知道，不說是錯的。
+			['the outcome changes the list without an effect', [...both, removes, itemRows(rows([{ to: '1' }]), inputs)]],
+		])('is not reported when %s', async (_, operations) => {
+			expect(await problems((await workspace(operations)).engine)).toEqual([])
+		})
+
+		it('cannot be told when a new ref points into a list changed without an effect', async () => {
+			// 新增的 ref 指到 `items` 裡沒有的一筆，而 `items` 列在 changes、沒有 effect：說不出指不指得到。
+			const { engine } = await workspace([...both, effect('tmp:r', 'go', 'done', { links: edit({ add: [{ record: { to: { noun: 'wanted' } } }] }) }), scenario('go', inputs, ['links'], [{ values: { items: [item(2)], wanted: '1', links: [] }, expect: { 'after.links': [{ to: '1' }] } }], false)])
+			expect((await problems(engine)).map(([, code]) => code)).toEqual(['example.model_unverifiable'])
+		})
 	})
 })
 
@@ -441,27 +451,26 @@ describe('conclusions (acceptance 4)', () => {
 		expect(verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('the outcome also changes links') })
 	})
 
-	it('reports a value that is not given in where, set and add, and in the formula that replaces the list (D498)', async () => {
+	describe('a value that is not given in where, set and add, and in the formula that replaces the list (D498)', () => {
 		const level = (name: string) => cmp('gt', of(name, 'level'), int(1))
-		const values = async (set: unknown, expression: Json = {}) => {
-			const { engine, ids } = await workspace([...BASE, noun('note', { type: 'integer', min: '0', max: '9', optional: true }), effect('tmp:r', 'go', 'done', { items: set }, expression)])
-			const index = await indexOf(engine)
-			const world = indexWorld(index)
-			return (await checkEffectValues(world, effectValueSubjects(world, ids['tmp:r']!)[0]!, indexLifecycleResolver(index))).verdict.status
-		}
-		expect(await values(edit({ remove: { as: 'x', where: level('x') } }))).toBe('counterexample')
-		expect(await values(edit({ change: { as: 'x', where: level('x'), set: { size: int(0) } } }))).toBe('counterexample')
-		// `set` 沒有東西要問時，`where` 還是要問。
-		expect(await values(edit({ change: { as: 'x', where: level('x'), set: { level: { absent: true } } } }))).toBe('counterexample')
-		expect(await values(edit({ change: { as: 'x', set: { size: of('x', 'level') } } }))).toBe('counterexample')
-		expect(await values(edit({ add: [{ record: { id: { noun: 'wanted' }, size: { noun: 'note' }, level: { absent: true } } }] }))).toBe('counterexample')
-		expect(await values(edit({ add: [{ record: { id: { noun: 'wanted' }, size: int(1), level: { noun: 'note' } } }] }))).toBe('proved')
 		const all = (size: unknown) => ({ formulas: { all: { type: { noun: 'items' }, expression: { op: 'collect', list: 'items', as: 'x', of: { record: { id: of('x', 'id'), size, level: of('x', 'level') } } } } } })
-		expect(await values({ formula: 'all' }, all(of('x', 'level')))).toBe('counterexample')
-		expect(await values({ formula: 'all' }, all(of('x', 'size')))).toBe('proved')
-		// 移除之後才改：被移除的筆不求。
 		const lacks = { op: 'not', args: [{ op: 'isPresent', args: [of('x', 'level')] }] }
-		expect(await values(edit({ remove: { as: 'x', where: lacks }, change: { as: 'x', set: { size: of('x', 'level') } } }))).toBe('proved')
+		const cases: readonly (readonly [string, string, unknown, Json])[] = [
+			['the where of remove reads it', 'counterexample', edit({ remove: { as: 'x', where: level('x') } }), {}],
+			['the where of change reads it', 'counterexample', edit({ change: { as: 'x', where: level('x'), set: { size: int(0) } } }), {}],
+			['the where of change reads it and set has nothing to ask', 'counterexample', edit({ change: { as: 'x', where: level('x'), set: { level: { absent: true } } } }), {}],
+			['set reads it', 'counterexample', edit({ change: { as: 'x', set: { size: of('x', 'level') } } }), {}],
+			['add reads it for a field that needs a value', 'counterexample', edit({ add: [{ record: { id: { noun: 'wanted' }, size: { noun: 'note' }, level: { absent: true } } }] }), {}],
+			['add reads it for a field that needs none', 'proved', edit({ add: [{ record: { id: { noun: 'wanted' }, size: int(1), level: { noun: 'note' } } }] }), {}],
+			['the formula reads it for a field that needs a value', 'counterexample', { formula: 'all' }, all(of('x', 'level'))],
+			['the formula reads it for a field that needs none', 'proved', { formula: 'all' }, all(of('x', 'size'))],
+			['set reads it only on the items remove takes away', 'proved', edit({ remove: { as: 'x', where: lacks }, change: { as: 'x', set: { size: of('x', 'level') } } }), {}],
+		]
+
+		it.each(cases)('when %s: %s', async (_, status, set, expression) => {
+			const { engine, ids } = await workspace([...BASE, noun('note', { type: 'integer', min: '0', max: '9', optional: true }), effect('tmp:r', 'go', 'done', { items: set }, expression)])
+			expect(await valueStatus(engine, ids['tmp:r']!)).toBe(status)
+		})
 	})
 })
 
@@ -681,17 +690,35 @@ describe('params that point to items the operation removes (design §4.1)', () =
 	]
 
 	describe.each(params)('%s', (_, type, one, missing, where, some) => {
-		it.each([3, undefined])('computes and concludes the same as if the param were gone after the operation (maxItems %s)', async (max) => {
-			const { engine, ids } = await workspace([...base(type(max), where, max, some),
-				invariant('tmp:left', 'go', 'done', cmp('gte', { op: 'count', list: 'items' }, int(1))),
-				invariant('tmp:few', 'go', 'done', cmp('lte', { op: 'count', list: 'items' }, int(3))),
-				scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1), item(2)], selected: one }, expect: { outcome: 'done', 'after.items': [item(2)] } }]),
-			])
-			expect((await problems(engine)).map(([, code]) => code)).toEqual(['anchor.effect_breaks_invariant'])
-			expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ outcome: 'consistent', 'after.items': 'consistent' }])
-			expect((await invariantVerdict(engine, ids['tmp:left']!)).verdict.status).toBe('counterexample')
-			expect(await replayed(engine, 'anchor.effect_breaks_invariant')).toBe('broken')
-			expect((await invariantVerdict(engine, ids['tmp:few']!)).verdict.status).toBe(max === undefined ? 'sampled' : 'proved')
+		// 每個主張一個測試：合在一起時清單沒有 `maxItems` 的在 CI 超過時間。
+		describe.each([3, undefined])('the same as if the param were gone after the operation (maxItems %s)', (max) => {
+			const LEFT = invariant('tmp:left', 'go', 'done', cmp('gte', { op: 'count', list: 'items' }, int(1)))
+			const FEW = invariant('tmp:few', 'go', 'done', cmp('lte', { op: 'count', list: 'items' }, int(3)))
+
+			it('computes the row', async () => {
+				const { engine, ids } = await workspace([...base(type(max), where, max, some), scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1), item(2)], selected: one }, expect: { outcome: 'done', 'after.items': [item(2)] } }])])
+				expect(await problems(engine)).toEqual([])
+				expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ outcome: 'consistent', 'after.items': 'consistent' }])
+			})
+
+			it('finds the counterexample of an invariant the removal breaks', async () => {
+				const { engine, ids } = await workspace([...base(type(max), where, max, some), LEFT])
+				expect((await invariantVerdict(engine, ids['tmp:left']!)).verdict.status).toBe('counterexample')
+				expect(await problems(engine)).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant']])
+			})
+
+			it('replays that counterexample', async () => {
+				const { engine } = await workspace([...base(type(max), where, max, some), LEFT])
+				expect(await replayed(engine, 'anchor.effect_breaks_invariant')).toBe('broken')
+			})
+
+			it('finds nothing wrong with an invariant the removal keeps', async () => {
+				// 沒有 `maxItems` 時證不完：從 0 筆往上一個大小一個大小查，直到用完證明的預算，所以不管內容多小都會用完。結論和預算多少無關，這裡給小一點。
+				if (max === undefined) setCheckLimits({ ...CHECK_LIMITS_DEFAULT, proofCases: 512 })
+				const { engine, ids } = await workspace([...base(type(max), where, max, some), FEW])
+				expect((await invariantVerdict(engine, ids['tmp:few']!)).verdict.status).toBe(max === undefined ? 'sampled' : 'proved')
+				expect(await problems(engine)).toEqual([])
+			})
 		})
 
 		it('still needs the param to point to an item before the operation', async () => {
