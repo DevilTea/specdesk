@@ -31,6 +31,7 @@ import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 // (4) 條件排除了反例，或型別就保證成立時是證明；沒有輸入選得到這個結果時是 `anchor.invariant_vacuous`。
 // (5) 重放、merge 比對新矛盾、只看幾個資源的驗證、交接、覆蓋的結果一致。
 // (6) 和逐一列舉輸入的參考答案相同（隨機）。
+// (7) 讀回傳的名詞時，反例算不算已知矛盾只看算出 Predicate 的值用到什麼，不看條件讀什麼；同一個主張直接讀參數、讀由它算出的回傳名詞，結果相同（D525）。用到存著的資料時維持檢查沒有完成。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -179,6 +180,43 @@ describe('an invariant that reads only values of this one call (D521)', { timeou
 	})
 })
 
+describe('the same claim read from a param or from what the operation returns (D525)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
+	const returning = operation([outcome('ordered', 'success', { changes: ['stock'], returns: ['doubled'] }), outcome('refused', 'failure')])
+	const doubled = (definedBy?: unknown) => noun('doubled', integer(0, 20), definedBy ? { definedBy } : {})
+	const atMostFive = cmp('lte', { noun: 'doubled' }, int(5))
+	/** 同一個主張的三種寫法：直接讀參數、讀 `effect` 算出的回傳名詞、讀 `definedBy` 算出的回傳名詞。`of` 是算出它的名詞。 */
+	const ways: Readonly<Record<string, (of: string) => readonly SemanticOperation[]>> = {
+		direct: of => [operation(), invariant(small({ noun: of }))],
+		effect: of => [doubled(), returning, rule('fx', { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { doubled: twice({ noun: of }) } }] } }), invariant(atMostFive)],
+		definedBy: of => [rule('twice', { expression: { formulas: { twiceOf: { type: integer(0, 20), expression: twice({ noun: of }) } } } }), doubled({ formula: 'twiceOf' }), returning, invariant(atMostFive)],
+	}
+	const conditions: Readonly<Record<string, readonly SemanticOperation[]>> = {
+		'none': [],
+		'stored data': [condition(cmp('gte', { noun: 'stock' }, { noun: 'quantity' }))],
+		'a Lifecycle state': [LAMP, condition(isOn)],
+		'only text': [condition()],
+	}
+	describe.each(Object.keys(conditions))('with a condition that reads: %s', (reads) => {
+		it.each(Object.keys(ways))('%s', async (way) => {
+			expect((await check([...conditions[reads]!, ...ways[way]!('quantity')])).summary).toEqual(BROKEN)
+		})
+	})
+
+	it.each(Object.keys(ways))('proves it where a condition refuses every call that breaks it: %s', async (way) => {
+		expect((await check([condition(cmp('lte', { noun: 'quantity' }, int(2))), ...ways[way]!('quantity')])).verdict).toEqual({ status: 'proved' })
+	})
+
+	it('stays unfinished when only dropping the assumption finds a value computed from stored data', async () => {
+		const unchanged = operation([outcome('ordered', 'success', { returns: ['doubled'] }), outcome('refused', 'failure')])
+		const fromStock = (way: string) => check(ways[way]!('stock').map(item => (item as { alias?: string }).alias === 'tmp:op' ? unchanged : item))
+		const { summary, found } = await fromStock('definedBy')
+		expect(summary).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete', '/anchors/0']])
+		expect(found[0]!.message).toContain('computed from stored data')
+		// `effect` 算的名詞操作前沒有值，假設限制不到庫存：加上假設也有反例，照舊是已知矛盾（D515）。
+		expect((await fromStock('effect')).summary).toEqual(BROKEN)
+	})
+})
+
 describe('the same answer everywhere (D521)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	it('replays the counterexample: broken on the same content, fine where a condition refuses the call', async () => {
 		const { engine, root, ids, found } = await check([operation(), condition(cmp('lte', { noun: 'quantity' }, int(9))), invariant(small())])
@@ -245,6 +283,8 @@ describe('against every input, listed one by one (D521, D464 (2))', () => {
 	type Test = Readonly<{ op: 'lte' | 'gte' | 'eq'; left: Side; right: Side }> | Readonly<{ op: 'all' | 'any'; args: readonly Test[] }>
 	const RANGES: Readonly<Record<string, readonly [number, number]>> = { asked: [1, 4], extra: [0, 3], stored: [0, 4], kept: [0, 3] }
 	const NAMES = Object.keys(RANGES)
+	/** 回傳的名詞，操作前沒有值。 */
+	const GIVEN = 'given'
 
 	const random = (seed: number) => () => {
 		seed = (seed * 1103515245 + 12345) % 2147483648
@@ -275,20 +315,22 @@ describe('against every input, listed one by one (D521, D464 (2))', () => {
 			const cases = Array.from({ length: 9 }, (_, at) => {
 				// `stored`、`kept` 是存著的；`asked` 有時列在失敗結果的 `changes`，變成存著的資料。
 				const askedStored = next() < 0.25
-				const only = pick([['asked', 'extra'], ['asked'], NAMES, ['stored', 'kept']])
-				return { key: `X${at}`, askedStored, condition: test(NAMES), invariant: test(only), set: next() < 0.5 ? pick<Side>(['asked', 'stored', 2, 4]) : undefined }
+				const only = pick([['asked', 'extra'], ['asked'], NAMES, ['stored', 'kept'], [GIVEN], [GIVEN, 'extra'], [GIVEN, 'stored']])
+				return { given: pick<Side>(['asked', 'extra', 'asked', 'stored', 2]), key: `X${at}`, askedStored, condition: test(NAMES), invariant: test(only), set: next() < 0.5 ? pick<Side>(['asked', 'stored', 2, 4]) : undefined }
 			})
 			const operations: SemanticOperation[] = [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '隨機', summary: '隨機。' } }]
-			for (const { key, askedStored, condition: allowed, invariant: predicate, set } of cases) {
+			for (const { key, given, askedStored, condition: allowed, invariant: predicate, set } of cases) {
 				const on = (kind: string, at: string, rest: object = {}) => [{ operationId: `run${key}`, kind, outcome: at, ...rest }]
 				operations.push(
 					...NAMES.map(name => noun(`${name}${key}`, integer(...RANGES[name] as [number, number]))),
+					noun(`${GIVEN}${key}`, integer(0, 4)),
 					{ op: 'create', kind: 'operation', data: { key: `run${key}`, title: key, params: [`asked${key}`, `extra${key}`], outcomes: [
-						outcome('done', 'success', set === undefined ? {} : { changes: [`stored${key}`] }),
+						outcome('done', 'success', { returns: [`${GIVEN}${key}`], ...(set === undefined ? {} : { changes: [`stored${key}`] }) }),
 						outcome('refused', 'failure', askedStored ? { changes: [`asked${key}`] } : {}),
 					] } } as unknown as SemanticOperation,
 					rule(`cond${key}`, { anchors: on('condition', 'refused', { predicate: `allowed${key}` }), expression: { predicates: { [`allowed${key}`]: { predicate: written(allowed, key) } } } }),
 					rule(`inv${key}`, { anchors: on('invariant', 'done', { predicate: `after${key}` }), expression: { predicates: { [`after${key}`]: { predicate: written(predicate, key) } } } }),
+					rule(`gives${key}`, { anchors: on('effect', 'done'), expression: { effects: [{ outcome: 'done', set: { [`${GIVEN}${key}`]: typeof given === 'number' ? int(given) : { noun: `${given}${key}` } } }] } }),
 					...(set === undefined ? [] : [rule(`fx${key}`, { anchors: on('effect', 'done'), expression: { effects: [{ outcome: 'done', set: { [`stored${key}`]: typeof set === 'number' ? int(set) : { noun: `${set}${key}` } } }] } })]),
 				)
 			}
@@ -296,18 +338,27 @@ describe('against every input, listed one by one (D521, D464 (2))', () => {
 			const ids = (await write(engine, operations)).aliases
 			const index = await indexOf(engine)
 			for (const item of cases) {
-				const callOnly = readsOf(item.invariant).every(name => name === 'extra' || (name === 'asked' && !item.askedStored))
-				const considered = inputs.filter(values => holds(item.condition, values) && (callOnly || holds(item.invariant, values)))
-				const broken = considered.some(values => !holds(item.invariant, item.set === undefined ? values : { ...values, stored: valueOf(item.set, values) }))
-				const expected = considered.length === 0 ? 'vacuous' : broken ? 'counterexample' : 'proved'
+				const ofCall = (name: Side) => typeof name === 'number' || name === 'extra' || (name === 'asked' && !item.askedStored)
+				const reads = readsOf(item.invariant)
+				const readsGiven = reads.includes(GIVEN)
+				const callOnly = reads.every(name => ofCall(name === GIVEN ? item.given : name)) && (item.set === undefined || !reads.includes('stored'))
+				const after = (values: Values): Values => ({ ...values, ...(item.set === undefined ? {} : { stored: valueOf(item.set, values) }), [GIVEN]: valueOf(item.given, values) })
+				/** 選到這個結果的輸入上的答案；`assumed` 時只算操作前成立的，操作前沒有值的回傳名詞任取一個值。 */
+				const answer = (assumed: boolean) => {
+					const considered = inputs.filter(values => holds(item.condition, values) && (!assumed || (readsGiven ? [0, 1, 2, 3, 4] : [0]).some(value => holds(item.invariant, { ...values, [GIVEN]: value }))))
+					return considered.length === 0 ? 'vacuous' : considered.some(values => !holds(item.invariant, after(values))) ? 'counterexample' : 'proved'
+				}
+				const free = answer(false)
+				// 讀到回傳的名詞、值又用到存著的資料時，要連操作前成立的輸入上也有反例才算（D515、D525）。
+				const expected = !readsGiven ? answer(!callOnly) : free !== 'counterexample' || callOnly || answer(true) === 'counterexample' ? free : 'incomplete'
 				expect([round, item, (await verdictOf(index, ids[`tmp:inv${item.key}`]!)).status]).toEqual([round, item, expected])
-				const kind = `${callOnly ? 'call' : 'stored'} ${expected}`
+				const kind = `${readsGiven ? 'returned, ' : ''}${callOnly ? 'call' : 'stored'} ${expected}`
 				seen.set(kind, (seen.get(kind) ?? 0) + 1)
 			}
 		}, HEAVY_TEST_TIMEOUT_MS)
 	}
 
 	it('has drawn every kind of case', () => {
-		for (const kind of ['call proved', 'call counterexample', 'call vacuous', 'stored proved', 'stored counterexample', 'stored vacuous']) expect([kind, (seen.get(kind) ?? 0) > 0]).toEqual([kind, true])
+		for (const kind of ['call proved', 'call counterexample', 'call vacuous', 'stored proved', 'stored counterexample', 'stored vacuous', 'returned, call proved', 'returned, call counterexample', 'returned, stored proved', 'returned, stored counterexample', 'returned, stored incomplete']) expect([kind, (seen.get(kind) ?? 0) > 0]).toEqual([kind, true])
 	})
 })
