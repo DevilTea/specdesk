@@ -227,12 +227,15 @@ export class RowQuestions {
 		const base = this.name('cell')
 		const name = (field: string): string => `${base}.${field}`
 		const written = new Set(asked)
+		// 全部寫得出來才放進定義：中途放棄（{@link NotRows}）時留下一部分的話，`onlyIf` 會指到沒有寫進去的欄位。
+		const formulas: typeof this.formulas = {}
 		for (const field of written) {
 			const condition = onlyIfOf(type.fields[field]!)
 			if (condition)
 				written.add(condition.key)
-			this.formulas[name(field)] = { type: renamed(cellType(this.definition, type, field), name), expression: this.on(bare(part.cells[field]!), part.as, row) as ExpressionNode }
+			formulas[name(field)] = { type: renamed(cellType(this.definition, type, field), name), expression: this.on(bare(part.cells[field]!), part.as, row) as ExpressionNode }
 		}
+		Object.assign(this.formulas, formulas)
 		return asked.map(field => ({ kind: 'range', name: name(field), given }))
 	}
 
