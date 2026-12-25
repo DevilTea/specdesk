@@ -369,6 +369,101 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 		})
 	}, GIT_HEAVY_MS)
 
+	// `mergeBlocked` 和 `blocksMerge`（22 §3、D472）：說的要和 merge 真的會因為內容拒絕的一樣，還不知道時是 null，不是 false。
+	const blockingOf = (report: Readonly<{ diagnostics: readonly Readonly<{ code: string; node?: string; path: string; blocksMerge?: true }>[] }>) => report.diagnostics.filter(item => item.blocksMerge).map(item => [item.code, item.node, item.path])
+	const validator = (h: Harness, waitMs = 20_000) => createWorkspaceValidationService({ changeSets: () => h.service, waitMs, merges: () => h.merges })
+
+	/** merge 因為內容拒絕時列出的那幾筆，寫法和 {@link blockingOf} 相同。 */
+	const refusedFor = async (h: Harness, id: string) => (await refusedWith(h, id, 'merge.restrictions')).diagnostics.filter(item => !item.code.startsWith('merge.')).map(item => [item.code, (item as { node?: string }).node, item.path])
+
+	// merge 拒絕的是同一筆：`platform-projects-merge-content-restrictions.test.ts` 對照過；`mergeBlocked` 是 false 之後真的 merge 得了：下面幾個測試。
+	it('says blocked by a new contradiction, and not once it is fixed (22 §3, D472)', async () => {
+		const { h, feature, batch, edit } = await setup()
+		const validate = (id: string) => validator(h).validate(h.projectId, id, h.admin, { wait: true })
+		const changeSet = await batch(added(feature, 'next', '1', '9'))
+		const rule = changeSet.aliases['tmp:r']!
+		const contradicting = await validate(changeSet.id)
+		expect(contradicting).toMatchObject({ mergeBlocked: true, summary: { errors: 0 }, checks: { complete: true } })
+		expect(contradicting.checks).not.toHaveProperty('mergeOpen')
+		expect(blockingOf(contradicting)).toEqual([[OUT_OF_RANGE, rule, expect.stringMatching(/^\/expression\/formulas\//u)]])
+		expect(contradicting.diagnostics.find(item => item.blocksMerge)).toMatchObject({ level: 'advisory', kind: 'knownContradiction' })
+		await edit(changeSet.id, rewritten(feature, rule, 'next', '1', '10'))
+		expect(await validate(changeSet.id)).toMatchObject({ mergeBlocked: false })
+	}, GIT_HEAVY_MS)
+
+	it('says blocked by an error with the same diagnostics the merge refuses with (22 §3, D110)', async () => {
+		const { h, batch } = await setup()
+		const missing = '01890a5d-ac96-774b-bcce-b302099a8057'
+		const broken = await batch(async () => ({ operations: [{ op: 'create', kind: 'scenario', data: { title: '示範', when: ['做'], then: ['看到'], demonstrates: [missing] } }] }))
+		const error = await validator(h).validate(h.projectId, broken.id, h.admin, { wait: true })
+		expect(error).toMatchObject({ mergeBlocked: true, summary: { errors: 1 } })
+		expect(blockingOf(error).map(([code]) => code)).toEqual(['validation.target_missing'])
+		expect(await refusedFor(h, broken.id)).toEqual(blockingOf(error))
+	}, GIT_HEAVY_MS)
+
+	it('does not say blocked for a contradiction the target branch has, and the merge goes through (D472, D505)', async () => {
+		const { h, feature, batch } = await setup()
+		const contradicting = await batch(added(feature, 'next', '1', '8'))
+		await pushRule(h, contradicting.id, contradicting.aliases['tmp:r']!)
+		const other = await batch(added(feature, 'fine', '1', '10'))
+		const report = await validator(h).validate(h.projectId, other.id, h.admin, { wait: true })
+		expect(report).toMatchObject({ mergeBlocked: false, preExisting: { advisories: 1 } })
+		expect(report.diagnostics.filter(item => item.code === OUT_OF_RANGE)).toEqual([expect.objectContaining({ preExisting: true })])
+		expect(blockingOf(report)).toEqual([])
+		await mergeWhenChecked(h, other.id)
+	}, GIT_HEAVY_MS)
+
+	it('does not say it can be merged while the merge would still wait, for the change set or for a replay on the target branch (D499, D505)', async () => {
+		const { h, feature, batch } = await setup()
+		const contradicting = await batch(added(feature, 'next', '1', '8'))
+		const rule = contradicting.aliases['tmp:r']!
+		await pushRule(h, contradicting.id, rule)
+		const changed = await batch(rewritten(feature, rule, 'next', '2', '8'))
+		const validate = (wait = false) => validator(h).validate(h.projectId, changed.id, h.admin, { wait })
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			expect(await validate()).toMatchObject({ mergeBlocked: null, checks: { complete: false, mergeOpen: 1 } })
+			expect(await pendingOf(h, changed.id)).toMatchObject({ code: 'merge.checks_pending' })
+			// 變更集自己的算完了，矛盾也列了，但是不是新造成的還不知道。
+			claims.release(reads('"2"'))
+			await vi.waitFor(async () => {
+				const report = await validate()
+				expect(report).toMatchObject({ mergeBlocked: null, checks: { complete: true, mergeOpen: 1 } })
+				expect(report.diagnostics.map(item => item.code)).toContain(OUT_OF_RANGE)
+				expect(blockingOf(report)).toEqual([])
+			}, { timeout: 20_000 })
+			expect(await pendingOf(h, changed.id)).toMatchObject({ code: 'merge.checks_pending' })
+			claims.open()
+			const settled = await validate(true)
+			expect(settled).toMatchObject({ mergeBlocked: false, checks: { complete: true } })
+			expect(settled.checks).not.toHaveProperty('mergeOpen')
+			await mergeWhenChecked(h, changed.id)
+		})
+	}, GIT_HEAVY_MS)
+
+	it('does not say it can be merged when a claim it affects has no result: the merge does not run either (D499)', async () => {
+		const { h, feature, batch } = await setup()
+		const dying = await batch(added(feature, 'deadly', '1', '10'))
+		await withClaims(holdClaims({ open: true, dies: reads('deadly') }), async () => {
+			expect(await validator(h).validate(h.projectId, dying.id, h.admin, { wait: true })).toMatchObject({ mergeBlocked: null, checks: { complete: false, unavailable: 1, mergeOpen: 1 } })
+			await refusedWith(h, dying.id, 'merge.checks_unavailable')
+		})
+	}, GIT_HEAVY_MS)
+
+	it('says it can be merged when only claims the change set does not affect are unfinished, because the merge does not wait for them (D499)', async () => {
+		const { h, feature, batch } = await setup()
+		const first = await batch(added(feature, 'next', '1', '10'))
+		expect(await validator(h).validate(h.projectId, first.id, h.admin, { wait: true })).toMatchObject({ mergeBlocked: false })
+		await merge(h, first.id)
+		const unrelated = await batch(async () => ({ operations: [{ op: 'create', kind: 'feature', data: { title: 'G', summary: 'S' } }] }))
+		await withClaims(holdClaims(), async () => {
+			const report = await validator(h).validate(h.projectId, unrelated.id, h.admin)
+			expect(report).toMatchObject({ mergeBlocked: false, checks: { complete: false } })
+			expect(report.checks).not.toHaveProperty('mergeOpen')
+			expect((await merge(h, unrelated.id)).changeSet.state).toBe('merged')
+		})
+	}, GIT_HEAVY_MS)
+
 	it('keeps nothing in the background for a change set that was closed while it was validated', async () => {
 		const { h, feature, batch, tracker } = await setup({ track: true })
 		const changeSet = await batch(added(feature, 'next', '1', '10'))

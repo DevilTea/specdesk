@@ -14,6 +14,7 @@ import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../platform/se
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
 import type { ChangeSetService } from './projects/change-sets'
 import { DEFAULT_IMPACT_LIMIT, MAX_IMPACT_LIMIT } from './projects/impact'
+import type { MergeContentChecks } from './projects/workspace-validation'
 import { createSemanticService } from './projects/semantic'
 import { getServerRuntime } from './runtime'
 
@@ -39,9 +40,10 @@ import { getServerRuntime } from './runtime'
  *
  * 驗證（P1-04；24 §1 的 `validate`，MCP 的 `validate_change_set` 呼叫同一個服務）：
  *
- * - `GET /api/projects/:slug/change-sets/:changeSetId/validation`：`{ diagnostics, summary: { errors, warnings, advisories }, mergeBlocked }`。
- *   每一筆診斷帶 `level`（`error` 擋 merge，D110；`warning` 是已軟刪除的目標，D58；`advisory` 不擋，D241）、`file`（Workspace 裡的
- *   路徑）和 `path`（檔案裡的 JSON pointer）。merge 時另外和目標分支比對資源檔有沒有不見（21 §4，D321）。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/validation`：`{ diagnostics, summary: { errors, warnings, advisories }, mergeBlocked, … }`。
+ *   每一筆診斷帶 `level`（`error` 擋 merge，D110；`warning` 是已軟刪除的目標，D58；`advisory` 只有這個變更集新造成、沒有豁免的已知矛盾才擋，
+ *   D472）、`file`（Workspace 裡的路徑）和 `path`（檔案裡的 JSON pointer），擋 merge 的標 `blocksMerge`。`mergeBlocked` 是 null 時還不知道
+ *   （`workspace-validation.ts`）。
  *
  * 語意 diff 和 Impact（P1-13；21 §5、24 §1，D147：變更集頁隨時可以查；MCP 的 `get_changes`、`get_impact` 呼叫同一個服務，
  * `src/server/projects/impact.ts`）：
@@ -72,11 +74,11 @@ import { getServerRuntime } from './runtime'
  * `gherkin.invalid_option`，同樣在權限檢查之後。
  */
 
-export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService }>
+export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService; merges?: () => MergeContentChecks }>
 
-const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().changeSets }
+const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().changeSets, merges: () => getServerRuntime().merges }
 
-const semanticOf = (services: HttpSemanticServices) => createSemanticService({ changeSets: services.changeSets })
+const semanticOf = (services: HttpSemanticServices) => createSemanticService(services)
 
 const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND] as const
 /** 大綱的種類：Story、Feature、Scenario、名詞（F-02）和 Lifecycle（P1-17）；Rule 列在 Feature 底下。 */

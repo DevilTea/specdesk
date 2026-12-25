@@ -2,8 +2,9 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
 import { diagnostics as log } from '../../logging/diagnostics'
 import type { AuditActor, AuditEventInput } from '../../platform/accounts/audit'
-import type { ApprovalEvaluation } from '../../platform/change-sets/approvals'
-import { MERGE_PUSH_ATTEMPTS, MergeError, pushDeniedGuidance, pushRejectedGuidance, type MergeRestrictionCode } from '../../platform/change-sets/merge'
+import { MANIFEST_PATH } from '../../persistence/paths'
+import { unknownResourceText, type ApprovalEvaluation } from '../../platform/change-sets/approvals'
+import { MERGE_PUSH_ATTEMPTS, MergeError, pushDeniedGuidance, pushRejectedGuidance, type ContentRestrictionCode, type OtherRestrictionCode } from '../../platform/change-sets/merge'
 import { activeMergeWait, ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseApprovedBy, parseIdentity, parseMergeMessage, specdeskTrailerLines, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
@@ -26,7 +27,7 @@ import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
-import { checkMergeCommits } from '../../platform/derived-index/merge-check'
+import { checkMergeCommits, type MergeValidation } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
 import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
@@ -182,6 +183,12 @@ export type MergeIntent = Readonly<{
 	waitId?: string
 }>
 
+/** 一項看內容的限制；`details` 是它底下的每一筆（沒有細項時是空的），merge 兩者都列。 */
+type ContentRestriction = Readonly<{ restriction: Diagnostic; details: readonly Diagnostic[] }>
+
+/** 判斷內容擋不擋時看的變更集紀錄。 */
+export type JudgedChangeSet = Pick<ChangeSetRecord, 'id' | 'baseCommit' | 'headCommit' | 'source'>
+
 export type MergeService = Readonly<{
 	merge(idOrSlug: string, id: string, actor: ProjectActor, intent?: MergeIntent): Promise<MergeResult>
 	/** 每次 fetch 之後（在變更集的同步之前）：照遠端 Git 確定還沒確定的 merge，找出自稱的 merge，主要 worktree 跟上遠端。 */
@@ -192,6 +199,17 @@ export type MergeService = Readonly<{
 	recoverOnStartup(): Promise<void>
 	/** 專案刪除時：丟掉這個專案在記憶體裡的狀態（目標分支的掃描結果）。 */
 	forgetProject(projectId: string): void
+	/**
+	 * 變更集新造成的已知矛盾（`merge.contradictions`）裡，有效的豁免涵蓋的那幾筆，和 merge 用同一個判斷（22 §3，D472）：`validate_change_set` 的 `mergeBlocked` 用。`record` 是
+	 * {@link contentRestrictions} 看的那一份。呼叫端已經檢查過身分，不能持有 git 鎖。
+	 */
+	waivedContradictions(projectId: string, record: JudgedChangeSet, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>>
+	/**
+	 * merge 會因為變更集的內容拒絕、但衍生索引的驗證沒有列的那幾筆（Workspace 設定、Workspace 以外的檔案、沒有改任何東西…），和 merge 用同一份檢查（22 §3〔推得：D472〕）：
+	 * `validate_change_set` 用。`preExisting` 是 base 上就有同樣的（只有 Workspace 設定會有）；`record` 是看的是哪一個 base 和 head。呼叫端已經檢查過身分、確認讀得到 base，不能持有 git 鎖。變更集
+	 * 或 repo 的紀錄這時已經不在時是 undefined（還不知道，不是都通過）。
+	 */
+	contentRestrictions(projectId: string, changeSetId: string): Promise<Readonly<{ record: JudgedChangeSet; listed: readonly Readonly<{ diagnostic: ValidationDiagnostic; preExisting: boolean }>[] }> | undefined>
 	/** 記憶體裡有掃描結果的變更集（診斷和測試用）：只該有要確定 merge 狀態的那些。 */
 	scannedChangeSets(projectId: string): readonly string[]
 	/**
@@ -248,6 +266,12 @@ class Queue {
 		void current.finally(() => { if (this.#chains.get(key) === current) this.#chains.delete(key) }).catch(() => {})
 		return current
 	}
+}
+
+/** 先開始、晚一點才等的工作：等到之前就失敗時不算沒有人處理的錯誤（等的時候照樣丟出來）。 */
+function started<T>(work: Promise<T>): Promise<T> {
+	work.catch(() => {})
+	return work
 }
 
 export function createMergeService(options: MergeServiceOptions): MergeService {
@@ -687,8 +711,71 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 
 	// ---- 合併前的限制 ----
 
-	function diagnostic(code: MergeRestrictionCode, message: string, path = '/'): Diagnostic {
+	/** 看內容的限制只能在 {@link contentRestrictions} 裡加（`validate_change_set` 才看得到），所以這裡不收。 */
+	function diagnostic(code: OtherRestrictionCode, message: string, path = '/'): Diagnostic {
 		return { code, path, message }
+	}
+
+	function contentDiagnostic(code: ContentRestrictionCode, message: string): Diagnostic {
+		return { code, path: '/', message }
+	}
+
+	/**
+	 * 一個變更集新造成的已知矛盾裡，有效的豁免涵蓋的那幾筆（merge 和 `validate_change_set` 的 `mergeBlocked` 共用）。別的變更集的豁免要 merge 的結果包含那次 merge
+	 * （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
+	 */
+	async function waivedIn(projectId: string, record: JudgedChangeSet, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>> {
+		if (!options.contradictionWaivers || merge.contradictions.length === 0) return new Set()
+		const tips = record.source ? [record.headCommit, record.source.commit] : [record.headCommit]
+		const contains = (mergedCommit: string) => local(projectId, s => containsCommit(s, layoutOf(projectId).clone, mergedCommit, tips))
+		return waivedContradictions(merge, await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), contains), PRODUCT_IMPACT_POLICY)
+	}
+
+	/**
+	 * 合併前的限制裡只看內容、衍生索引的驗證又沒有涵蓋的那幾項（{@link ContentRestrictionCode}）：merge 和 `validate_change_set`（{@link MergeService.contentRestrictions}）共用，
+	 * 兩邊說的才會一樣（22 §3〔推得：D472〕）。不能持有 git 鎖。
+	 */
+	async function contentRestrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ found: readonly ContentRestriction[]; outerTree?: string }>> {
+		const found: ContentRestriction[] = []
+		const add = (restriction: Diagnostic, details: readonly Diagnostic[] = []) => { found.push({ restriction, details }) }
+		const workspacePath = repository.workspacePath
+		const clone = layoutOf(projectId).clone
+		// 互不相干的讀取同時開始；照下面的順序等，結果和錯誤的順序不變。
+		const settingsRead = started(options.workspaceSettings().readAt(projectId, { commit: record.headCommit }))
+		const changed = await local(projectId, s => changedPaths(s, clone, record.baseCommit, record.headCommit, undefined))
+		const outside = changed.filter(path => !path.startsWith(`${workspacePath}/`))
+		const inside = changed.filter(path => path.startsWith(`${workspacePath}/`))
+		if (outside.length > 0) add(contentDiagnostic('merge.outside_workspace', `The change set changes files outside the Workspace folder (${outside.slice(0, 5).join(', ')}), which specdesk never merges (D70).`))
+		// 合併變更集可以是空的（22 §3「變更集不是空的」那一列不適用）：例如衝突全部採用目的分支的版本，merge commit 照樣記下來源已經合併。
+		if (inside.length === 0 && record.kind !== 'merge-change-set') add(contentDiagnostic('merge.empty', 'The change set changes nothing in the Workspace, so there is nothing to merge.'))
+		let outerTree: string | undefined
+		if (record.kind === 'merge-change-set' && record.source) {
+			const source = record.source
+			const outer = await local(projectId, async (s) => {
+				const tree = await gitMergeTree(s, clone, record.baseCommit, source.commit)
+				return { merged: await isAncestor(s, clone, source.commit, record.baseCommit), tree, blocked: await workspacePathBlocked(s, clone, tree.tree, workspacePath) }
+			})
+			outerTree = outer.tree.tree
+			if (outer.merged) add(contentDiagnostic('merge.source_merged', `${record.targetBranch} already contains the source commit ${source.commit} of ${source.branch}, so this merge change set has nothing left to merge; abandon it.`))
+			// Workspace 以外的檔案照 Git 的 merge 帶過去，有衝突時拒絕（D220）。
+			const outsideConflicts = outer.tree.conflicted.filter(path => !insideWorkspace(path, workspacePath))
+			// Workspace 資料夾（或上層）在 Git 的 merge 結果裡變成檔案或符號連結：Workspace 放不回去，當成衝突（D220）。
+			if (outer.blocked !== undefined) outsideConflicts.push(outer.blocked)
+			if (outsideConflicts.length > 0) add(contentDiagnostic('merge.outside_conflict', `Files outside the Workspace conflict between ${record.targetBranch} and ${source.branch} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).`))
+			// 資料目錄遺失而沒有任何備份（D208）：內容整個回到目的分支的版本，來源的 Workspace 變更已經不在 head 裡；merge 會把來源記成
+			// 已經合併。從比較舊的備份還原、只少了最後幾次寫入時，內容裡仍然有來源的變更，照常核准之後可以 merge（23 §5.1〔推得：D208〕）。
+			if (record.contentResetAt !== null) add(contentDiagnostic('merge.content_lost', `This merge change set lost its content when the data directory was lost (D208), so merging it would record ${source.branch} as merged without its Workspace changes; abandon it and run the branch merge again.`))
+		}
+		// merge 之後的結果（樹和同步之後的 head 相同）的 Workspace 設定（22 §3），不論變更集有沒有改到（目標分支上原本就壞掉的設定也擋下，修正它的
+		// 變更集照樣能 merge）。不屬於任何資源的檔案（例如 uiux 留下的 `access-presets.json`，D122）不驗證；變更集改到它們時由核准規則擋下
+		// （`approval.unknown_resource`）。
+		const result = await settingsRead
+		if (result.state === 'absent') add(contentDiagnostic('merge.invalid_result', 'The result of the merge would have no Workspace.'))
+		else if (result.state !== 'valid') {
+			const nested = 'diagnostics' in result ? result.diagnostics : []
+			add(contentDiagnostic('merge.invalid_result', `The Workspace settings in the result of the merge are not valid (${nested.slice(0, 3).map(item => `${item.code} ${item.path}`).join('; ') || result.state}).`), nested)
+		}
+		return { found, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}
 
 	/**
@@ -742,42 +829,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			found.push(diagnostic('merge.approvals', 'The approval rules are not met yet (D124).'))
 			for (const item of evaluation.diagnostics.filter(entry => entry.severity === 'error')) found.push({ code: item.code, path: item.path ?? (item.category ? `/categories/${item.category}` : '/'), message: item.message })
 		}
+		const { found: contentFound, outerTree } = await contentRestrictions(projectId, record, repository)
+		for (const { restriction, details } of contentFound) found.push(restriction, ...details)
 		const workspacePath = repository.workspacePath
 		const clone = layoutOf(projectId).clone
-		const changed = await local(projectId, s => changedPaths(s, clone, record.baseCommit, record.headCommit, undefined))
-		const outside = changed.filter(path => !path.startsWith(`${workspacePath}/`))
-		const inside = changed.filter(path => path.startsWith(`${workspacePath}/`))
-		if (outside.length > 0) found.push(diagnostic('merge.outside_workspace', `The change set changes files outside the Workspace folder (${outside.slice(0, 5).join(', ')}), which specdesk never merges (D70).`))
-		// 合併變更集可以是空的（22 §3「變更集不是空的」那一列不適用）：例如衝突全部採用目的分支的版本，merge commit 照樣記下來源已經合併。
-		if (inside.length === 0 && record.kind !== 'merge-change-set') found.push(diagnostic('merge.empty', 'The change set changes nothing in the Workspace, so there is nothing to merge.'))
-		let outerTree: string | undefined
-		if (record.kind === 'merge-change-set' && record.source) {
-			const source = record.source
-			const outer = await local(projectId, async (s) => {
-				const tree = await gitMergeTree(s, clone, record.baseCommit, source.commit)
-				return { merged: await isAncestor(s, clone, source.commit, record.baseCommit), tree, blocked: await workspacePathBlocked(s, clone, tree.tree, workspacePath) }
-			})
-			outerTree = outer.tree.tree
-			if (outer.merged) found.push(diagnostic('merge.source_merged', `${record.targetBranch} already contains the source commit ${source.commit} of ${source.branch}, so this merge change set has nothing left to merge; abandon it.`))
-			// Workspace 以外的檔案照 Git 的 merge 帶過去，有衝突時拒絕（D220）。
-			const outsideConflicts = outer.tree.conflicted.filter(path => !insideWorkspace(path, workspacePath))
-			// Workspace 資料夾（或上層）在 Git 的 merge 結果裡變成檔案或符號連結：Workspace 放不回去，當成衝突（D220）。
-			if (outer.blocked !== undefined) outsideConflicts.push(outer.blocked)
-			if (outsideConflicts.length > 0) found.push(diagnostic('merge.outside_conflict', `Files outside the Workspace conflict between ${record.targetBranch} and ${source.branch} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).`))
-			// 資料目錄遺失而沒有任何備份（D208）：內容整個回到目的分支的版本，來源的 Workspace 變更已經不在 head 裡；merge 會把來源記成
-			// 已經合併。從比較舊的備份還原、只少了最後幾次寫入時，內容裡仍然有來源的變更，照常核准之後可以 merge（23 §5.1〔推得：D208〕）。
-			if (record.contentResetAt !== null) found.push(diagnostic('merge.content_lost', `This merge change set lost its content when the data directory was lost (D208), so merging it would record ${source.branch} as merged without its Workspace changes; abandon it and run the branch merge again.`))
-		}
-		// merge 之後的結果（樹和同步之後的 head 相同）全部通過驗證（22 §3）：第 0 階段只有 Workspace 設定，不論變更集有沒有改到
-		// （目標分支上原本就壞掉的設定也擋下，修正它的變更集照樣能 merge）。不屬於任何資源的檔案（例如 uiux 留下的
-		// `access-presets.json`，D122）不驗證；變更集改到它們時由核准規則擋下（`approval.unknown_resource`）。
-		const resultRead = await settings.readAt(projectId, { commit: record.headCommit })
-		if (resultRead.state === 'absent') found.push(diagnostic('merge.invalid_result', 'The result of the merge would have no Workspace.'))
-		else if (resultRead.state !== 'valid') {
-			const nested = 'diagnostics' in resultRead ? resultRead.diagnostics : []
-			found.push(diagnostic('merge.invalid_result', `The Workspace settings in the result of the merge are not valid (${nested.slice(0, 3).map(item => `${item.code} ${item.path}`).join('; ') || resultRead.state}).`))
-			for (const item of nested) found.push(item)
-		}
 		// merge 之後的結果的衍生索引驗證（P1-04；22 §3 的 schema、圖完整性、沒有目標不存在的引用，D110；11 §2 的內嵌節點 ID〔推得：
 		// D252、D255〕；20 §8 的 Asset〔推得：D249〕）。不論變更集有沒有改到（目標分支上原本就壞掉的內容也擋下，修正它的變更集照樣能
 		// merge）。已軟刪除的目標只警告（D58），merge 成功時放在回應的 `warnings`。
@@ -786,9 +841,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			read: config => checkMergeCommits(work => local(projectId, work), clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config }),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
 			owner: mergeOwner(record.id),
-			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果包含那次 merge
-			// （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
-			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), mergedCommit => local(projectId, s => containsCommit(s, clone, mergedCommit, record.source ? [record.headCommit, record.source.commit] : [record.headCommit]))) : [], PRODUCT_IMPACT_POLICY) },
+			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算（{@link waivedIn}）。
+			contradictions: { code: 'merge.new_contradiction', waived: merge => waivedIn(projectId, record, merge) },
 		})
 		found.push(...validation.blocking)
 		// 沒有開著的阻擋性留言串（22 §3、27 §3、D126）：屬於這個變更集（錨定在它上面，或在它的版本上開的）的阻擋性留言串（阻擋性只由人設定，D126），
@@ -1074,6 +1128,28 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		},
 		recoverOnStartup,
 		forgetProject,
+		waivedContradictions: waivedIn,
+		async contentRestrictions(projectId: string, changeSetId: string) {
+			const record = await (await options.changeSets()).get(projectId, changeSetId)
+			const repository = await (await options.repositories()).repository(projectId)
+			if (!record || !repository) return undefined
+			const listed: { diagnostic: ValidationDiagnostic; preExisting: boolean }[] = []
+			const categories = started(options.changeSetService().changedCategories(projectId, record))
+			for (const { restriction, details } of (await contentRestrictions(projectId, record, repository)).found) {
+				if (details.length === 0) {
+					listed.push({ diagnostic: { ...restriction, level: 'error' }, preExisting: false })
+					continue
+				}
+				// 有細項的只有 Workspace 設定；細項已經說清楚，不另外列上面那一項。
+				const base = await options.workspaceSettings().readAt(projectId, { commit: record.baseCommit })
+				const before = new Set(('diagnostics' in base ? base.diagnostics : []).map(item => JSON.stringify([item.code, item.path])))
+				for (const item of details) listed.push({ diagnostic: { ...item, level: 'error', file: MANIFEST_PATH }, preExisting: before.has(JSON.stringify([item.code, item.path])) })
+			}
+			// 核准規則涵蓋不到的檔案：merge 時附在 `merge.approvals` 底下，但再多人核准也不會通過，要改內容。
+			const { unclassified } = await categories
+			for (const file of unclassified) listed.push({ diagnostic: { level: 'error', code: 'approval.unknown_resource', path: '/', file, message: unknownResourceText(file) }, preExisting: false })
+			return { record, listed }
+		},
 		scannedChangeSets(projectId: string) {
 			return [...scans].filter(([key]) => key.startsWith(`${projectId}\u0000`)).flatMap(([, scan]) => [...scan.byChangeSet.keys()]).sort()
 		},

@@ -115,12 +115,12 @@ export function withoutResult(look: ClaimLook | undefined): look is 'pending' | 
 }
 
 /** 一個看過、不在 {@link ClaimGate.open} 的主張。 */
-export type SeenClaim = Readonly<{ node: string; world: ExpressionWorld; subject: ClaimSubject; key?: string }>
+export type SeenClaim = Readonly<{ node: string; world: ExpressionWorld; subject: ClaimSubject; key?: string; skipped?: true }>
 
 export type ClaimGate = Readonly<{
 	look: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => ClaimLook
 	open: readonly OpenClaim[]
-	/** 看過的其他主張：有結果的帶鍵，超過上限的沒有。`wait` 和沒有裝執行的地方時不記。 */
+	/** 看過的其他主張：有結果的帶鍵，超過上限的標 `skipped`。沒有裝執行的地方時（結果直接算好了）兩個都沒有：不知道鍵。`wait` 時不記。 */
 	seen: readonly SeenClaim[]
 	counts: Readonly<{ done: number; skipped: number }>
 }>
@@ -151,13 +151,13 @@ export function claimGate(mode: 'wait' | 'now'): ClaimGate {
 		look: (world, subject, place) => {
 			if (LIMITED[subject.kind] && claimSkipped(world, subject)) {
 				counts.skipped++
-				if (mode === 'now') seen.push({ node: place.node, world, subject })
+				if (mode === 'now') seen.push({ node: place.node, world, subject, skipped: true })
 				return 'skipped'
 			}
 			const found = mode === 'now' ? claimStatus(world, subject) : undefined
 			if (!found || found.status.state === 'done') {
 				counts.done++
-				if (found) seen.push({ node: place.node, world, subject, key: found.key })
+				if (mode === 'now') seen.push({ node: place.node, world, subject, ...(found ? { key: found.key } : {}) })
 				return 'ready'
 			}
 			open.push({ ...place, subject, world, key: found.key, status: found.status })
