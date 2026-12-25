@@ -356,8 +356,9 @@ describe('operations that map a list noun whose items hold lists (6; D495, D508)
 		expect(await codes(effect('tmp:a', without))).toEqual([])
 		expect(await codes(effect('tmp:a', without), effect('tmp:b', without))).toEqual([])
 		expect(await codes(effect('tmp:a', without), effect('tmp:b', { gifts: { field: 'gifts' } }))).toEqual(['effect.conflict'])
-		expect(await codes(property(without, op('not', given({ field: 'gifts' }))))).toEqual([])
-		expect(await codes(property({ n: int(1) }, op('not', given({ field: 'gifts' }))))).toEqual(['property.counterexample'])
+		// 沒有寫 `pack` 的 effect（D530）。
+		expect(await codes(property(without, op('not', given({ field: 'gifts' }))))).toEqual(['operation.change_not_computed'])
+		expect((await codes(property({ n: int(1) }, op('not', given({ field: 'gifts' }))))).sort()).toEqual(['operation.change_not_computed', 'property.counterexample'])
 	}, 60_000)
 
 	it('changes a record field of an item around the list it keeps, and names the fields by key when it does not keep it', async () => {
@@ -365,7 +366,7 @@ describe('operations that map a list noun whose items hold lists (6; D495, D508)
 		expect(await codes(effect('tmp:a', box(int(1))), effect('tmp:b', box(int(1))))).toEqual([])
 		expect(await codes(effect('tmp:a', box(int(1))), effect('tmp:b', box(int(2))))).toEqual(['effect.conflict'])
 		expect(await codes(effect('tmp:a', box(int(1))), effect('tmp:b', { box: { field: 'box' } }))).toEqual(['effect.conflict'])
-		expect(await codes(property(box(int(1)), op('eq', { field: 'box', follow: ['k'] }, int(1))))).toEqual([])
+		expect(await codes(property(box(int(1)), op('eq', { field: 'box', follow: ['k'] }, int(1))))).toEqual(['operation.change_not_computed'])
 		const said = async (set: object) => (await findings(effect('tmp:a', set))).find(([code]) => code === 'expression.composition_invalid')![1]
 		expect(await said({ gifts: { field: 'extra' } })).toContain('followUp keeps the lists inside each item as they are; write {"field":"gifts"} for this list')
 		expect(await codes(effect('tmp:a', { n: when(op('eq', { field: 'box' }, { field: 'box' }), int(1), int(2)) }))).toEqual([])

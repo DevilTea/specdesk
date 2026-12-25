@@ -27,7 +27,7 @@ import { returnedOnlyAfter, targetNounsRead } from './examples-check'
 import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources, type OutcomeSource } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
-import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
+import { returnedReadByConditions, returnedReadByEffect, returnWritable } from './operation-returns'
 import { callParams, jointEffect, operationAnchoredRules } from './operation-under-test'
 
 /**
@@ -72,10 +72,10 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
  * （`anchor.invariant_vacuous`，比照 `property.vacuous`），兩個 `effect` 的比對不報（這個結果永遠不會被選到，合成的檢查另外報）。讀到的決策表輸出每個輸入都有值、
  * 只是分析超過預算寫不出是哪個時，反例可能不是真的，改報檢查沒有完成。
  *
- * **不證的情況**（層級維持例子一致，不另外報）：invariant 讀到這個結果 `changes` 或 `returns` 列了、卻沒有 `effect` 的名詞（「已表達、模型不可驗」）；讀到這個操作別的結果才回傳的名詞（這個結果之後沒有它的值，
+ * **不證的情況**（層級維持例子一致；報 `anchor.invariant_not_checked`，未完成，寫明原因和怎麼改，D530，最後兩種除外）：invariant 讀到這個結果 `changes` 或 `returns` 列了、卻沒有 `effect` 的名詞（「已表達、模型不可驗」）；讀到這個操作別的結果才回傳的名詞（這個結果之後沒有它的值，
  * 不能拿操作前的值來證）；讀到這個結果觸發或建立的
  * Lifecycle 的狀態（操作後的狀態不是名詞值的函數）；讀到的決策表輸出（遞移，包括由輸出算出的名詞）讀這個結果 `changes` 的名詞、這個操作回傳的名詞，或它觸發、建立的 Lifecycle，或名詞的定義算不出來（證明裡的輸出是操作前的值，
- * `effect` 之後不重算，D468）；讀到兩個 `effect` 已知不一致的名詞（矛盾另外報，D355 (3)）；操作的某個結果形狀不對（手改 Git，{@link outcomeRepaired}；A 級已經報了）。
+ * `effect` 之後不重算，D468）；讀到兩個 `effect` 已知不一致的名詞（`effect.conflict` 已經報了，D355 (3)）；操作的某個結果形狀不對（手改 Git，{@link outcomeRepaired}；A 級已經報了）。
  *
  * **回傳的名詞被操作前的運算式讀到**（condition、permission 或 `effect` 讀這個操作會回傳、沒有 `definedBy` 的名詞，validate 報 B 級）：操作前沒有那個值，前提和 `effect` 都說不清楚，一律是檢查沒有完成，不會證明成立，也不報矛盾。
  *
@@ -94,7 +94,8 @@ export type ConclusionVerdict =
 	/** `settled`：檢查已經算完，只是分不出找到的反例走不走得到（D525），或檢查到的輸入太少（D529）。沒有的是真的沒算完：用完工作量、編譯不出來等（D527）。 */
 	| Readonly<{ status: 'incomplete'; reason: string; certain?: true; settled?: true }>
 	| Readonly<{ status: 'vacuous' }>
-	| Readonly<{ status: 'skipped'; reason: 'unverifiable' | 'state' | 'conflict'; detail: string }>
+	/** 沒有證也沒有抽樣。`fix` 是怎麼改才查得到；沒有的是原因已經由別的診斷報了，這裡不再報（D530）。 */
+	| Readonly<{ status: 'skipped'; reason: 'unverifiable' | 'state' | 'conflict'; detail: string; fix?: string }>
 
 export type EffectRef = Readonly<{ rule: string; effect: RuleEffect }>
 
@@ -1172,6 +1173,17 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	return checked
 }
 
+/** 給人看的 Lifecycle：主體的名稱（沒有時是 ID）。 */
+function lifecycleName(world: ExpressionWorld, id: string): string {
+	const subject = world.resource('lifecycle', id)?.data.subject
+	return isRecord(subject) && typeof subject.title === 'string' && subject.title !== '' ? subject.title : id
+}
+
+const ROWS_UNTIL_THEN = 'until then only the example rows that test the operation check it'
+const OUTPUT_FIX = `Let the Predicate read a formula that says the same as that output, since formulas are computed again after the effects; ${ROWS_UNTIL_THEN}`
+/** 沒有寫 `assume` 的錨點不抽樣，也不提醒（D368、`docs/plan/strictness.md`），所以要連 `assume` 一起教。 */
+const STATE_FIX = 'State what must hold in that state as an invariant anchored on the state of the Lifecycle ({ lifecycleId, state }) instead, and give that anchor an assume that says what is already known about the values there: without an assume it is not sampled either, only example rows check it, and validate does not report that'
+
 const comparisonUnfinished = (world: ExpressionWorld, { noun }: EffectConflictSubject, reason: string): string => `comparing the effects on ${world.keyOf(noun) ?? noun} did not finish (${reason})`
 
 async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantSubject, lifecycles: LifecycleDomainResolver, replay?: ExpressionInputs): Promise<ConclusionCheck> {
@@ -1185,34 +1197,35 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 	// 讀這個結果觸發或建立的 Lifecycle 的狀態：操作後的狀態不是名詞值的函數，不證（11 §7.4）。
 	const touched = new Set([...(outcome.events ?? []).map(event => event.lifecycleId), ...(outcome.creates === undefined ? [] : [outcome.creates])])
 	const stateRead = [...read.states.values()].find(variable => touched.has(variable.lifecycleId))
-	if (stateRead) return { verdict: { status: 'skipped', reason: 'state', detail: `the Predicate reads the state of the Lifecycle ${stateRead.lifecycleId}, which the outcome ${outcome.key} changes` }, cost: 0 }
+	if (stateRead) return { verdict: { status: 'skipped', reason: 'state', detail: `the Predicate reads the state of the Lifecycle ${lifecycleName(world, stateRead.lifecycleId)}, which the outcome ${outcome.key} changes, and the state after the operation follows the events, not the values of nouns`, fix: STATE_FIX }, cost: 0 }
 	const effects = outcomeEffects(world, subject.operation, subject.outcome)
 	const effected = new Set(effects.flatMap(item => Object.keys(item.effect.set)))
 	// 這個操作回傳、沒有 `definedBy` 的名詞：這個結果沒有回傳它時，之後沒有它的值，不能拿操作前的值（任取的）來證。有 `definedBy` 的在每個結果之後都照定義算（D515）。
 	const onlyAfter = invariantReadsOnlyAfter(world, subject)
 	const names = (nouns: readonly string[]) => nouns.map(noun => world.keyOf(noun) ?? noun).join(', ')
 	const absent = onlyAfter.filter(noun => !outcomeReturns(outcome, noun))
-	if (absent.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(absent)}, which the outcome ${outcome.key} does not return, so ${absent.length === 1 ? 'it has' : 'they have'} no value after it` }, cost: 0 }
+	if (absent.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(absent)}, which the outcome ${outcome.key} does not return, so ${absent.length === 1 ? 'it has' : 'they have'} no value after it`, fix: `Anchor the invariant on the outcomes that return ${names(absent)}, or list ${absent.length === 1 ? 'it' : 'them'} in the returns of ${outcome.key}` }, cost: 0 }
 	const uncomputed = onlyAfter.filter(noun => !effected.has(noun))
-	if (uncomputed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(uncomputed)}, which the outcome ${outcome.key} lists in its returns and no effect computes` }, cost: 0 }
+	const unwritable = uncomputed.filter(noun => !returnWritable(world.noun(noun)?.type))
+	if (uncomputed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(uncomputed)}, which the outcome ${outcome.key} lists in its returns and no effect computes`, fix: unwritable.length > 0 ? `There is no way yet to write how ${names(unwritable)} is computed, so nothing can check this for now: say it in the statement of a Rule` : `Set ${names(uncomputed)} in expression.effects of a Rule anchored on this outcome as effect` }, cost: 0 }
 	// 讀到 `changes` 列了卻沒有 `effect` 的名詞：「已表達、模型不可驗」（D455 (3)、D464 (1)）。
 	const unverifiable = [...read.nouns].filter(noun => !read.typeOnly.has(noun) && outcome.changes.includes(noun) && !effected.has(noun) && definedByOf(world.noun(noun)?.data) === undefined).sort()
-	if (unverifiable.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${unverifiable.map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the outcome ${outcome.key} lists in its changes and no effect computes` }, cost: 0 }
+	if (unverifiable.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(unverifiable)}, which the outcome ${outcome.key} lists in its changes and no effect computes`, fix: `Set ${names(unverifiable)} in expression.effects of a Rule anchored on this outcome as effect, or take ${unverifiable.length === 1 ? 'it' : 'them'} out of the changes if the outcome does not change ${unverifiable.length === 1 ? 'it' : 'them'}` }, cost: 0 }
 	// 讀到的決策表輸出（遞移，包括由輸出算出的名詞，D468）讀這個結果改的名詞或 Lifecycle：證明裡輸出是操作前的值，`effect` 之後不會重算，操作後的輸出算不出來，照
 	// 「已表達、模型不可驗」不證。
 	const computed = computedNouns(world, read)
-	if (computed.problem !== undefined) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `${computed.problem}, so its value after the outcome ${outcome.key} cannot be computed` }, cost: 0 }
+	if (computed.problem !== undefined) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `${computed.problem}, so its value after the outcome ${outcome.key} cannot be computed`, fix: 'Correct that definition' }, cost: 0 }
 	const outputs = new Set([...read.outputs, ...computed.outputs.values()])
 	if (outputs.size > 0) {
 		const reads = outputReads(world, outputs)
 		const shown = [...outputs].map(id => outputName(world, id)).sort().join(', ')
-		if ('reason' in reads) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, and ${reads.reason}, so the output after the outcome ${outcome.key} cannot be computed` }, cost: 0 }
+		if ('reason' in reads) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, and ${reads.reason}, so the output after the outcome ${outcome.key} cannot be computed`, fix: 'Correct that decision table' }, cost: 0 }
 		const lifecycle = [...reads.lifecycles].find(id => touched.has(id))
-		if (lifecycle !== undefined) return { verdict: { status: 'skipped', reason: 'state', detail: `the Predicate reads the output ${shown}, whose decision table reads the state of the Lifecycle ${world.keyOf(lifecycle) ?? lifecycle}, which the outcome ${outcome.key} changes` }, cost: 0 }
+		if (lifecycle !== undefined) return { verdict: { status: 'skipped', reason: 'state', detail: `the Predicate reads the output ${shown}, whose decision table reads the state of the Lifecycle ${lifecycleName(world, lifecycle)}, which the outcome ${outcome.key} changes, and the state after the operation follows the events, not the values of nouns`, fix: STATE_FIX }, cost: 0 }
 		const changed = [...reads.nouns].filter(noun => outcome.changes.includes(noun)).sort()
-		if (changed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, whose decision table reads ${changed.map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the outcome ${outcome.key} changes; the output is not computed again after the effects` }, cost: 0 }
+		if (changed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, whose decision table reads ${names(changed)}, which the outcome ${outcome.key} changes; the output is not computed again after the effects`, fix: OUTPUT_FIX }, cost: 0 }
 		const returned = targetNounsRead(world, [...outputs].map(id => ({ kind: 'output', id })), returnedOnlyAfter(world, subject.operation))
-		if (returned.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, whose decision table reads ${names(returned)}, which the operation returns; the output is not computed again after the effects` }, cost: 0 }
+		if (returned.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, whose decision table reads ${names(returned)}, which the operation returns; the output is not computed again after the effects`, fix: OUTPUT_FIX }, cost: 0 }
 	}
 	// 讀到兩個 `effect` 不一致的名詞（D355 (3)）；比對沒有完成時這個證明也不完整，除非沒有完成的只有求不出的部分
 	// （`certain`）：確定的部分兩個 `effect` 一致，invariant 在那裡照樣查（D495 (1)）。
@@ -1604,6 +1617,9 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 		}
 		else if (verdict.status === 'vacuous') {
 			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_vacuous', message: `No valid input ${assumed ? `both selects the outcome ${outcomeKey} and satisfies the Predicate ${predicateKey} before the operation` : `selects the outcome ${outcomeKey}`} (proved), so the invariant after the outcome checks nothing (11 §7.4, D360, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })
+		}
+		else if (verdict.status === 'skipped' && verdict.fix !== undefined) {
+			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_not_checked', message: `Whether the Predicate ${predicateKey} holds after the outcome ${outcomeKey} was neither proved nor sampled: ${verdict.detail}. ${verdict.fix} (11 §7.4, D530).`, sampling: { claim: 'invariant', definition: subject.predicate } })
 		}
 	}
 	return findings
