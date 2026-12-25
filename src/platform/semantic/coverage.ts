@@ -1082,7 +1082,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				const premise = proof === undefined ? 'before' : invariantPremise(world, { operation: anchor.operationId, predicate: scope.predicate })
 				const assumed = premise === 'before'
 				const proofClaim = proof?.status === 'proved'
-					? ` Proved: for every valid input that selects ${place}${assumed ? ' and satisfies the Predicate before the operation, the Predicate still holds after' : ', the Predicate holds after'} the outcome's effects (D361, D464, D495).`
+					? ` Proved: for every valid input that selects ${place}${assumed ? ' and satisfies the Predicate before the operation, the Predicate still holds after' : ', the Predicate holds after'} the outcome's effects wherever it can be evaluated; an input that leaves out a value it needs gives no answer and is not covered (D361, D464, D495).`
 					: proof?.status === 'sampled'
 						? ` Sampled: the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place}${assumed ? ' and satisfy it before the operation' : ''}; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, `the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects for every such input.`)} The size is the one before the operation (D496).` : ''}`
 						: ' Nothing was sampled or proved.'

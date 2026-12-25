@@ -6,11 +6,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { JsonObject } from '../src/domain/validation'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
-import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
+import { checkMergeIndexes, newKnownContradictions } from '../src/platform/derived-index/merge-check'
+import { replayedOn } from '../src/platform/derived-index/new-contradictions'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { buildHandoffContext } from '../src/platform/handoff/context'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { claimGate } from '../src/platform/semantic/claim-plan'
+import { claimsSettled, requestClaims } from '../src/platform/semantic/claim-runner'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
@@ -22,6 +25,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
+import { softDelete } from './support/semantic'
 import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據：D521（owner 2026-12-25 選定；補充 D464 (2)、D515），11 §7.4「結論衝突的比對」。
@@ -32,6 +36,7 @@ import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 // (5) 重放、merge 比對新矛盾、只看幾個資源的驗證、交接、覆蓋的結果一致。
 // (6) 和逐一列舉輸入的參考答案相同（隨機）。
 // (7) 讀回傳的名詞時，反例算不算已知矛盾只看算出 Predicate 的值用到什麼，不看條件讀什麼；同一個主張直接讀參數、讀由它算出的回傳名詞，結果相同（D525）。用到存著的資料時維持檢查沒有完成。
+// (8) 目標分支算完了、只是分不出反例走不走得到時，merge 之後變成已知矛盾就是新造成的；真的沒算完時照舊分不出新舊，不擋（D527）。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -206,14 +211,87 @@ describe('the same claim read from a param or from what the operation returns (D
 		expect((await check([condition(cmp('lte', { noun: 'quantity' }, int(2))), ...ways[way]!('quantity')])).verdict).toEqual({ status: 'proved' })
 	})
 
+	it('is not finished when an event that replaces the outcome belongs to a deleted Lifecycle', async () => {
+		const replaced = operation([outcome('ordered', 'success', { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'refused' }] }), outcome('refused', 'failure')])
+		const { engine, ids, summary } = await check([LAMP, replaced, invariant(small())])
+		expect(summary).toEqual(BROKEN)
+		await softDelete(engine, 'lifecycle', ids['tmp:lamp']!)
+		clearDerivedIndexCache()
+		// 事件可不可用不知道，選不選得到這個結果也不知道：是真的沒算完，不是 D527 的那一種。
+		const [found, ...rest] = conclusions(await validate(engine))
+		expect(rest).toEqual([])
+		expect(found).toMatchObject({ kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', path: '/anchors/0' })
+		expect(found!.sampling).not.toHaveProperty('settled')
+	})
+
 	it('stays unfinished when only dropping the assumption finds a value computed from stored data', async () => {
 		const unchanged = operation([outcome('ordered', 'success', { returns: ['doubled'] }), outcome('refused', 'failure')])
 		const fromStock = (way: string) => check(ways[way]!('stock').map(item => (item as { alias?: string }).alias === 'tmp:op' ? unchanged : item))
 		const { summary, found } = await fromStock('definedBy')
 		expect(summary).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete', '/anchors/0']])
 		expect(found[0]!.message).toContain('computed from stored data')
+		expect(found[0]!.sampling).toMatchObject({ settled: true })
 		// `effect` 算的名詞操作前沒有值，假設限制不到庫存：加上假設也有反例，照舊是已知矛盾（D515）。
 		expect((await fromStock('effect')).summary).toEqual(BROKEN)
+	})
+})
+
+describe('a target branch that could not tell whether the counterexample can occur (D527)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
+	const returning = (refused: Readonly<Record<string, unknown>> = {}, ordered: Readonly<Record<string, unknown>> = {}) => operation([outcome('ordered', 'success', { returns: ['doubled'], ...ordered }), outcome('refused', 'failure', refused)])
+	/** `doubled` 由 `of` × 2 用 `definedBy` 算出，交給呼叫端；主張它不超過 5。 */
+	const computed = (of: string): readonly SemanticOperation[] => [
+		rule('twice', { expression: { formulas: { twiceOf: { type: integer(0, 20), expression: twice({ noun: of }) } } } }),
+		noun('doubled', integer(0, 20), { definedBy: { formula: 'twiceOf' } }),
+		invariant(cmp('lte', { noun: 'doubled' }, int(5))),
+	]
+	/** 目標分支是 `operations`，變更集改一個檔；等主張都算完再比。 */
+	async function merged(operations: readonly SemanticOperation[], file: (ids: Readonly<Record<string, string>>) => string, change: (data: JsonObject, ids: Readonly<Record<string, string>>) => JsonObject, prepare?: (engine: Awaited<ReturnType<typeof check>>['engine'], ids: Readonly<Record<string, string>>) => Promise<void>) {
+		const { engine, root, ids } = await check(operations)
+		await prepare?.(engine, ids)
+		clearDerivedIndexCache()
+		const base = await indexOf(engine)
+		const path = join(root, 'semantic', file(ids))
+		await writeFile(path, JSON.stringify(change(JSON.parse(await readFile(path, 'utf8')) as JsonObject, ids)))
+		clearDerivedIndexCache()
+		const result = await indexOf(engine)
+		const own = async (index: DerivedIndex) => conclusions(await validateDerivedIndex(index)).map(item => [item.kind, item.sampling?.settled === true])
+		const before = await own(base)
+		const after = await own(result)
+		const broken = conclusions(await validateDerivedIndex(result)).filter(item => item.kind === 'knownContradiction')
+		const replayed = await replayedOn(base, result, broken, claimGate('wait'))
+		for (let round = 0; round < 6; round += 1) {
+			const checked = await checkMergeIndexes({ result, base })
+			if (checked.open.length === 0) return { before, after, replayed, contradictions: checked.contradictions.map(item => [item.code, item.path]) }
+			await claimsSettled(await requestClaims(`merge-${round}`, checked.open), new Promise(() => {}))
+		}
+		throw new Error('the merge check never settled')
+	}
+	const NEW = [['anchor.effect_breaks_invariant', '/anchors/0']]
+
+	it('blocks the merge that makes the param belong to the call', async () => {
+		const { before, after, replayed, contradictions } = await merged([returning({ changes: ['quantity'] }), ...computed('quantity')], ids => `operations/${ids['tmp:op']}.json`, (data) => {
+			(data.outcomes as JsonObject[])[1]!.changes = []
+			return data
+		})
+		expect({ before, after, replayed }).toEqual({ before: [['checkIncomplete', true]], after: [['knownContradiction', false]], replayed: ['new'] })
+		expect(contradictions).toEqual(NEW)
+	})
+
+	it('blocks the merge that computes the value from the param instead of from stored data', async () => {
+		// 反例只有數量，目標分支上算出它的是庫存：重放不出來，要看目標分支自己的檢查。
+		const { before, after, replayed, contradictions } = await merged([returning(), ...computed('stock')], ids => `rules/${ids['tmp:twice']}.json`, (data, ids) => JSON.parse(JSON.stringify(data).replaceAll(ids['tmp:stock']!, ids['tmp:quantity']!)) as JsonObject)
+		expect({ before, after, replayed }).toEqual({ before: [['checkIncomplete', true]], after: [['knownContradiction', false]], replayed: ['unknown'] })
+		expect(contradictions).toEqual(NEW)
+	})
+
+	it('does not block where the target branch really did not finish checking', async () => {
+		// 目標分支上換結果用的 Lifecycle 刪掉了，不知道選不選得到這個結果；變更集把事件拿掉。
+		const { before, after, replayed, contradictions } = await merged([LAMP, returning({}, { events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'refused' }] }), ...computed('quantity')], ids => `operations/${ids['tmp:op']}.json`, (data) => {
+			delete (data.outcomes as JsonObject[])[0]!.events
+			return data
+		}, (engine, ids) => softDelete(engine, 'lifecycle', ids['tmp:lamp']!))
+		expect({ before, after, replayed }).toEqual({ before: [['checkIncomplete', false]], after: [['knownContradiction', false]], replayed: ['unknown'] })
+		expect(contradictions).toEqual([])
 	})
 })
 
@@ -273,6 +351,15 @@ describe('the same answer everywhere (D521)', { timeout: HEAVY_TEST_TIMEOUT_MS }
 		expect(evidence!.assumptions.join(' ')).toContain('nothing but values that belong to this one call')
 		expect(evidence!.assumptions.join(' ')).not.toContain('the Predicate holds before the operation')
 		expect(await evidenceOf([operation(), invariant(small())])).toEqual([])
+	})
+
+	it('says in the evidence that an input without the value the Predicate needs is not covered', async () => {
+		const { engine, ids } = await check([
+			noun('extra', { ...integer(1, 5), optional: true }), operation(undefined, ['quantity', 'extra']), invariant(cmp('lte', { noun: 'extra' }, int(5))),
+			{ op: 'create', kind: 'scenario', data: { title: '下單', when: ['呼叫 {{ref:order}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:inv'], examples: { inputs: ['extra'], expects: [{ outcome: true }], rows: [{ title: '一', source: 'requirement', values: { extra: '1' }, expect: { outcome: 'ordered' } }] } } } as unknown as SemanticOperation,
+		])
+		const evidence = (await computeCoverage(await indexOf(engine))).rows.find(item => item.nodeId === ids['tmp:inv'])!.evidence.filter(item => item.kind === 'invariant_anchor')
+		expect(evidence).toMatchObject([{ level: 'proved', claim: expect.stringContaining('wherever it can be evaluated; an input that leaves out a value it needs gives no answer and is not covered') }])
 	})
 })
 

@@ -139,13 +139,15 @@ describe('writing and reading returns (acceptance 1)', () => {
 		expect(((await stored(engine, 'operation', id)).outcomes as JsonObject[])[0]!.returns).toEqual([ids['tmp:report']])
 	})
 
-	it('refuses an empty list, a repeated noun and an unknown key', async () => {
-		const attempt = (returns: unknown) => expressionWorkspace(cleanup).then(({ engine }) => refusal(write(engine, withOutcomes([outcome('notFinished', 'failure', { returns }), outcome('finished', 'success')]))))
-		expect(await attempt([])).toEqual([['semantic.required', expect.stringMatching(/\/outcomes\/0\/returns$/u)]])
+	it.each<[string, unknown, string, RegExp]>([
+		['an empty list', [], 'semantic.required', /\/outcomes\/0\/returns$/u],
 		// 一次寫 `key`、一次寫 `tmp:`：是同一個名詞。
-		expect(await attempt(['checkReport', 'tmp:report'])).toEqual([['semantic.duplicate_relation', expect.stringMatching(/\/outcomes\/0\/returns\/1$/u)]])
-		expect(await attempt(['noSuchNoun'])).toEqual([['semantic.ref_key_unresolved', expect.stringMatching(/\/outcomes\/0\/returns\/0$/u)]])
-		expect(await attempt('checkReport')).toEqual([['semantic.invalid_value', expect.stringMatching(/\/outcomes\/0\/returns$/u)]])
+		['a repeated noun', ['checkReport', 'tmp:report'], 'semantic.duplicate_relation', /\/outcomes\/0\/returns\/1$/u],
+		['an unknown key', ['noSuchNoun'], 'semantic.ref_key_unresolved', /\/outcomes\/0\/returns\/0$/u],
+		['a value that is not a list', 'checkReport', 'semantic.invalid_value', /\/outcomes\/0\/returns$/u],
+	])('refuses %s', async (_, returns, code, path) => {
+		const { engine } = await expressionWorkspace(cleanup)
+		expect(await refusal(write(engine, withOutcomes([outcome('notFinished', 'failure', { returns }), outcome('finished', 'success')])))).toEqual([[code, expect.stringMatching(path)]])
 	})
 
 	it('reports a returned target of another kind and a deleted noun like changes', async () => {
@@ -426,42 +428,48 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 	}
 	const onPay = (kind: string, extra: Readonly<Record<string, unknown>>, rest: Readonly<Record<string, unknown>> = {}) => ({ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: `${kind}。`, anchors: [{ operationId: 'pay', kind, ...extra }], ...rest } }) as unknown as SemanticOperation
 
-	it('reports a known contradiction when everything it reads belongs to this one call', async () => {
-		const below = await statusOf(CHARGE())
-		expect(below.found.map(item => [item.kind, item.code, item.path])).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant', '/anchors/0']])
-		expect(below.verdict).toMatchObject({ status: 'counterexample' })
+	const enough = (least: string) => onPay('condition', { outcome: 'refused', predicate: 'enough' }, { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, int(least)] } } } } })
+	const BROKEN = [['knownContradiction', 'anchor.effect_breaks_invariant', '/anchors/0']]
+
+	it.each<[string, () => readonly SemanticOperation[]]>([
+		['without a condition', () => CHARGE()],
 		// 收據最多 100：不管什麼輸入都不成立。以前加上「操作前就成立」的前提時沒有這種輸入，只報檢查沒有完成。
-		const never = await statusOf(CHARGE([], '5', { op: 'gt', args: [{ noun: 'receipt' }, int('200')] }))
-		expect(never.found.map(item => [item.kind, item.code])).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant']])
-		// 條件也只讀參數。
-		const conditioned = await statusOf(CHARGE([onPay('condition', { outcome: 'refused', predicate: 'enough' }, { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, int('3')] } } } } })]))
-		expect(conditioned.found.map(item => item.kind)).toEqual(['knownContradiction'])
-		// 條件排除了反例時照樣證明成立。
-		expect((await statusOf(CHARGE([onPay('condition', { outcome: 'refused', predicate: 'enough' }, { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, int('5')] } } } } })]))).verdict).toEqual({ status: 'proved' })
+		['when no input satisfies it', () => CHARGE([], '5', { op: 'gt', args: [{ noun: 'receipt' }, int('200')] })],
+		['when the condition reads only params', () => CHARGE([enough('3')])],
+	])('reports a known contradiction when everything it reads belongs to this one call: %s', async (_, operations) => {
+		const { found, verdict: said } = await statusOf(operations())
+		expect(found.map(item => [item.kind, item.code, item.path])).toEqual(BROKEN)
+		expect(said).toMatchObject({ status: 'counterexample' })
 	})
 
-	it('stays unfinished when the value is computed from stored data, whatever the conditions read (D525)', async () => {
-		const reasons = { status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') }
-		const low = { op: 'gte', args: [{ noun: 'credit' }, int('0')] }
-		const broken = { status: 'counterexample' }
-		// 條件讀存下來的餘額：值沒有用到它，照樣是已知矛盾。
-		const condition = await statusOf(CHARGE([onPay('condition', { outcome: 'refused', predicate: 'covered' }, { expression: { predicates: { covered: { predicate: low } } } })]))
-		expect(condition.verdict).toMatchObject(broken)
-		expect(condition.found.map(item => [item.kind, item.code])).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant']])
-		// `effect` 讀存下來的餘額：回傳的值用到存著的資料。
-		const read = await statusOf(CHARGE().map((item): SemanticOperation => (item as { alias?: string }).alias === 'tmp:a' ? effect('tmp:a', { op: 'if', condition: low, then: int('5'), else: int('5') }) : item))
-		expect(read.verdict).toMatchObject(reasons)
-		expect(read.found.map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete']])
-		// 決定結果的表讀存下來的餘額，或讀 Lifecycle 的狀態。
-		const table = (inputs: readonly unknown[], cells: readonly Readonly<Record<string, unknown>>[]) => onPay('condition', {}, { decisionTable: { key: 'decides', inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: cells.map((when, at) => ({ key: `r${at}`, when, then: { result: at === 0 ? 'paid' : 'refused' } })) } })
-		expect((await statusOf(CHARGE([table(['credit'], [{ credit: { gte: '0' } }, { credit: { lt: '0' } }])]))).verdict).toMatchObject(broken)
-		expect((await statusOf(CHARGE([table(['amount'], [{ amount: { gte: '3' } }, { amount: { lt: '3' } }])]))).verdict).toMatchObject({ status: 'counterexample' })
-		const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP }
-		expect((await statusOf(CHARGE([lamp, onPay('condition', { outcome: 'refused', predicate: 'isOn' }, { expression: { predicates: { isOn: { predicate: { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] } } } } })]))).verdict).toMatchObject(broken)
+	it('still proves it when a condition refuses every call that breaks it', async () => {
+		expect((await statusOf(CHARGE([enough('5')]))).verdict).toEqual({ status: 'proved' })
+	})
+
+	const low = { op: 'gte', args: [{ noun: 'credit' }, int('0')] }
+	/** 決定結果的表。 */
+	const decides = (inputs: readonly unknown[], cells: readonly Readonly<Record<string, unknown>>[]) => onPay('condition', {}, { decisionTable: { key: 'decides', inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: cells.map((when, at) => ({ key: `r${at}`, when, then: { result: at === 0 ? 'paid' : 'refused' } })) } })
+	it.each<[string, () => readonly SemanticOperation[]]>([
+		['stored data', () => [onPay('condition', { outcome: 'refused', predicate: 'covered' }, { expression: { predicates: { covered: { predicate: low } } } })]],
+		['stored data in the deciding table', () => [decides(['credit'], [{ credit: { gte: '0' } }, { credit: { lt: '0' } }])]],
+		['a param in the deciding table', () => [decides(['amount'], [{ amount: { gte: '3' } }, { amount: { lt: '3' } }])]],
+		['a Lifecycle state', () => [{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP }, onPay('condition', { outcome: 'refused', predicate: 'isOn' }, { expression: { predicates: { isOn: { predicate: { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] } } } } })]],
 		// 只有文字的條件：任何值都可能。
-		expect((await statusOf(CHARGE([onPay('condition', { outcome: 'refused' })]))).verdict).toMatchObject(broken)
+		['only text', () => [onPay('condition', { outcome: 'refused' })]],
+	])('is a known contradiction whatever the condition reads: %s (D525)', async (_, extra) => {
+		const { found, verdict: said } = await statusOf(CHARGE(extra()))
+		expect(found.map(item => [item.kind, item.code, item.path])).toEqual(BROKEN)
+		expect(said).toMatchObject({ status: 'counterexample' })
+	})
+
+	it.each<[string, () => readonly SemanticOperation[]]>([
+		['the effect reads it', () => CHARGE().map((item): SemanticOperation => (item as { alias?: string }).alias === 'tmp:a' ? effect('tmp:a', { op: 'if', condition: low, then: int('5'), else: int('5') }) : item)],
 		// 參數也列在 `changes`：是存下來的資料。
-		expect((await statusOf(CHARGE().map((item): SemanticOperation => (item as { alias?: string }).alias === 'tmp:op' ? { ...item, data: { ...(item as { data: JsonObject }).data, outcomes: [outcome('paid', 'success', { returns: ['receipt'] }), outcome('refused', 'failure', { changes: ['amount'] })] } } as never : item))).verdict).toMatchObject(reasons)
+		['an outcome changes the param', () => CHARGE().map((item): SemanticOperation => (item as { alias?: string }).alias === 'tmp:op' ? { ...item, data: { ...(item as { data: JsonObject }).data, outcomes: [outcome('paid', 'success', { returns: ['receipt'] }), outcome('refused', 'failure', { changes: ['amount'] })] } } as never : item)],
+	])('stays unfinished when the value is computed from stored data: %s (D525)', async (_, operations) => {
+		const { found, verdict: said } = await statusOf(operations())
+		expect(said).toMatchObject({ status: 'incomplete', settled: true, reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') })
+		expect(found.map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete']])
 	})
 
 	it('is a known contradiction also when a condition reads the output of a table that reads a Lifecycle (D525)', async () => {

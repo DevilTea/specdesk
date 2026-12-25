@@ -90,7 +90,8 @@ export type ConclusionVerdict =
 	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; pair?: readonly [EffectRef, EffectRef] }>
 	/** `certain`：確定選到這個結果的情況查完了、沒有反例，沒有完成的只有求不出的部分（D495 (1)）。 */
-	| Readonly<{ status: 'incomplete'; reason: string; certain?: true }>
+	/** `settled`：檢查已經算完，只是分不出找到的反例走不走得到（D525）。沒有的是真的沒算完：用完工作量、編譯不出來等（D527）。 */
+	| Readonly<{ status: 'incomplete'; reason: string; certain?: true; settled?: true }>
 	| Readonly<{ status: 'vacuous' }>
 	| Readonly<{ status: 'skipped'; reason: 'unverifiable' | 'state' | 'conflict'; detail: string }>
 
@@ -879,14 +880,14 @@ export async function checkClaim(world: ExpressionWorld, premise: unknown, prope
 	}
 }
 
-/** 給的輸入在這份內容上：也讓主張不成立（`broken`）、成立（`holds`，包括那裡不會發生），或重放不出來（`unknown`：不合法、讀到別的名詞、求不出值）。 */
-export type ReplayOutcome = 'broken' | 'holds' | 'unknown'
+/** 給的輸入在這份內容上：也讓主張不成立（`broken`）、成立（`holds`，包括那裡不會發生）、算完了但分不出走不走得到（`undecidable`，D525、D527），或重放不出來（`unknown`：不合法、讀到別的名詞、求不出值）。 */
+export type ReplayOutcome = 'broken' | 'holds' | 'undecidable' | 'unknown'
 
 /** 重放時，讀到的決策表輸出最多試幾種組合；更多時算重放不出來。 */
 const MAX_REPLAY_OUTPUTS = 256
 const NOT_REPLAYED: ConclusionVerdict = { status: 'incomplete', reason: 'the given inputs cannot be evaluated here' }
 
-export const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : 'unknown'
+export const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : verdict.status === 'incomplete' && verdict.settled ? 'undecidable' : 'unknown'
 
 /**
  * 在一組前提下，給的輸入（另一份內容上的反例，`replay.ts`）是不是也讓性質不成立。決策表的輸出不照給的值：那是另一份內容的表決定的。`answers` 是這份內容的表可能給的值，每一種都試；
@@ -1239,7 +1240,9 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const assumed = await prove(true)
 	const cost = free.cost + assumed.cost
 	if (assumed.verdict.status === 'counterexample') return { ...assumed, cost }
-	return { verdict: { status: 'incomplete', reason: `the Predicate reads ${names(invariantReturnedReads(world, subject))}, which the operation returns and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns` }, cost }
+	// 加上前提的那一次沒有算完時，那裡可能還有真的反例，不能說檢查算完了。
+	const settled = assumed.verdict.status === 'proved' || assumed.verdict.status === 'vacuous' || assumed.verdict.status === 'sampled'
+	return { verdict: { status: 'incomplete', ...(settled ? { settled } : {}), reason: `the Predicate reads ${names(invariantReturnedReads(world, subject))}, which the operation returns and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns` }, cost }
 }
 
 /**
@@ -1575,7 +1578,7 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 			})
 		}
 		else if (verdict.status === 'incomplete') {
-			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `The Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey}: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })
+			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `The Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey}: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate, ...(verdict.settled ? { settled: verdict.settled } : {}) } })
 		}
 		else if (verdict.status === 'vacuous') {
 			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_vacuous', message: `No valid input ${assumed ? `both selects the outcome ${outcomeKey} and satisfies the Predicate ${predicateKey} before the operation` : `selects the outcome ${outcomeKey}`} (proved), so the invariant after the outcome checks nothing (11 §7.4, D360, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })
