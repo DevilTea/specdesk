@@ -42,7 +42,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * | `example.state_missing` | error（Lifecycle 已軟刪除時 warning） | 狀態欄的值不是那台 FSM 的狀態 |
  * | `example.value_invalid` | error | 值的型別或 scale 不對、enum 值不屬於那個名詞、list 的欄位不對、一定有值的欄寫了 `null`（D498 (1)）（預期欄也檢查型別，不檢查範圍） |
  * | `example.input_out_of_range` | error | 輸入超出名詞的範圍（D314、D318；list 超過 `maxItems` 也算） |
- * | `example.column_kind` | error | 輸入欄讀受測的操作會回傳（`returns`）的名詞：操作前沒有它的值（邏輯格式擴充 3a） |
+ * | `example.column_kind` | error | 輸入欄讀受測的操作會回傳（`returns`）、沒有 `definedBy` 的名詞：操作前沒有它的值（D515） |
  * | `example.fixture_type` | error | 範例資料的名詞不是這個欄的名詞（D333；範例資料不存在、已刪除是 validate 的一般規則） |
  * | `example.operation_multiple` | error | `when` 的 ref 指到兩個以上的操作（受測的操作最多一個，D464 (1)、D490 (1)；位置是 `/when`） |
  * | `example.operation_missing` | error | 結果欄、after 欄讀受測的操作，`when` 的 ref 卻沒有指到操作（D464、D490；`when` 一個 ref 都沒有是寫入拒絕） |
@@ -83,7 +83,8 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * - **after** 跟著算出的結果：不在那個結果的 `changes` 裡的名詞等於操作前的值；在 `changes` 裡、有 `effect`（錨在這個操作、這個結果上的 `effect` 錨點所在 Rule 的
  *   `expression.effects`）的照 `effect` 算（list 名詞的 `map` 每一筆各自算；好幾筆 `effect` 改同一個 list 時以欄位為單位合併，每個欄位取改它的 `effect`，沒有 `effect` 改的欄位照抄，D495 (2)），沒有 `effect` 的是「已表達、模型不可驗」。有 `definedBy` 的名詞用操作後的值重算定義
  *   （D468）。不符是已知矛盾（`example.mismatch`）。
- * - **回傳的名詞**（結果的 `returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1）：只在算出的結果回傳它時有值，照 `effect`（有 `definedBy` 的照定義）算，沒有 `effect` 時和 `changes` 一樣是
+ * - **回傳的名詞**（結果的 `returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1、D515）：有 `definedBy` 的操作前、操作後都照定義算，和一般由定義算出的名詞相同（不看是哪個結果回傳的）。
+ *   沒有 `definedBy` 的只在算出的結果回傳它時有值，照 `effect` 算，沒有 `effect` 時和 `changes` 一樣是
  *   「已表達、模型不可驗」；算出的結果沒有回傳它時 after 是「沒有」，不拿操作前的值頂替，讀到它的定義和 invariant 求不出來（可以不給的名詞當成沒有值）。
  * - 決策表的操作欄（`{ operation: true }`）的值是受測的操作：給齊輸入的表（D380）和預期欄的決策照樣算。
  * - **錨在操作上的 invariant**〔推得：D327、D355、D463、D489 (1)、D455 (3)〕：`when` 是那個操作、而且算出的結果等於錨點的 `outcome` 的列落在錨定處（手填的結果不決定範圍）；
@@ -217,7 +218,7 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 	// 受測的操作（D464 (1)、D490 (1)）：`when` 的 ref 指到兩個以上的操作是 B 級。
 	const tested = operationUnderTest(data, id => world.operation(id))
 	if (tested.operations.length >= 2) add('error', 'example.operation_multiple', '/when', `The when steps name ${tested.operations.length} operations (${tested.operations.map(id => operationName(world, id)).join(', ')}); a Scenario with examples tests at most one operation, so name one and describe the others as the situation before it (11 §2, D464, D490).`)
-	const returned = returnedNouns(tested.id === undefined ? [] : world.operation(tested.id)?.outcomes ?? [])
+	const returned = returnedOnlyAfter(world, tested.id)
 	// 測建立操作的例子表又寫了那份 Lifecycle 的狀態欄或 `eventPath`（D493 (3)）：建立之前主體還不存在，B 級。
 	const created = new Set(tested.id === undefined ? [] : (world.operation(tested.id)?.outcomes ?? []).flatMap(outcome => outcome.creates === undefined ? [] : [outcome.creates]))
 	if (created.size > 0) {
@@ -772,8 +773,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const tested = operation === undefined ? undefined : world.operation(operation)
 	const outcomes = tested?.outcomes ?? []
 	const outcomeOrder = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
-	/** 受測的操作的任何一個結果會回傳的名詞（`returns`）：只在回傳它的結果之後有值。 */
-	const returned = returnedNouns(outcomes)
+	/** 受測的操作回傳的、只在回傳它的結果之後有值的名詞（{@link returnedOnlyAfter}；有 `definedBy` 的照一般由定義算出的名詞算）。 */
+	const returned = returnedOnlyAfter(world, operation)
 	/** 由外部系統給出的結果（`source: "environment"`）：模型算不出它們（D489 (3)）。`whenUnavailable` 引用的結果照事件可不可用換（D493 (2)）。 */
 	const givenElsewhere = new Set(outcomes.filter(outcome => outcome.source === 'environment').map(outcome => outcome.id))
 	/** 受測的操作的某個結果觸發事件或 `creates` 的 Lifecycle：操作後讀它們的狀態要先求出結果（D493 (1)(3)）。 */
@@ -1030,14 +1031,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			// 名詞的 `definedBy` 在循環上（D468）：它不是這一列給的值，指出循環，不說它不是輸入欄。
 			const cycle = definition ? undefined : graph.cycles.find(found => found.nodes.some(node => node.kind === 'noun' && node.id === nounId))
 			if (cycle) return { failed: `the noun ${world.keyOf(nounId) ?? nounId} is on a dependency cycle (${[...cycle.nodes, cycle.nodes[0]!].map(node => graphNodeName(world, node)).join(' → ')}); validate reports it (D468)` }
-			// 受測的操作會回傳的名詞：操作前沒有值；操作後只有回傳它的結果之後有。由定義算出的名詞操作前照定義算（condition、`effect` 讀它是 B 級，另外報）。
+			// 受測的操作會回傳、沒有 `definedBy` 的名詞：操作前沒有值；操作後只有回傳它的結果之後有。
 			if (returned.has(nounId)) {
-				if (moment === AFTER) {
-					const after = await returnedAfter(nounId)
-					if (after === 'absent') return mayLack(noun?.type) ? { value: null } : { failed: await notReturned(nounId) }
-					if (after !== 'returned') return after
-				}
-				else if (!definition) return { failed: `${opKey} returns ${world.keyOf(nounId) ?? nounId}, so it has no value before ${opKey}` }
+				if (moment !== AFTER) return { failed: `${opKey} returns ${world.keyOf(nounId) ?? nounId}, so it has no value before ${opKey}` }
+				const after = await returnedAfter(nounId)
+				if (after === 'absent') return mayLack(noun?.type) ? { value: null } : { failed: await notReturned(nounId) }
+				if (after !== 'returned') return after
 			}
 			if (!definition || !noun?.type) {
 				// 受測的操作之後（D464 (1)）：名詞是 after 的值。
@@ -1086,13 +1085,6 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const given: Record<string, unknown> = {}
 				const missing: string[] = []
 				let failure: Extract<InputValue, { failed: string }> | undefined
-				// 換成定義的名詞不在 `ready.nouns` 裡：操作後讀到這個結果沒有回傳的，不能照定義算出一個值。
-				for (const noun of moment === AFTER && returned.size > 0 ? closureReads(world, id)?.computed ?? [] : []) {
-					if (!returned.has(noun)) continue
-					const after = await returnedAfter(noun)
-					if (after === 'absent') failure ??= { failed: await notReturned(noun) }
-					else if (after !== 'returned') failure ??= after
-				}
 				for (const noun of ready.nouns) {
 					const value = await nounInput(noun, moment)
 					if ('value' in value) given[noun] = value.value
@@ -1848,8 +1840,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				continue
 			}
 			// after 欄（D464 (1)）：有 `definedBy` 的名詞用操作後的值重算定義（D468），其他名詞照結果的 `changes`、`returns` 和 `effect` 算。
-			// 有 `definedBy` 的名詞是回傳的、這個結果卻沒有回傳它（或不知道是哪個結果）時，也不能照定義算出一個值。
-			if (entry.info.kind === 'after' && (!graph.computed(entry.info.target) || (returned.has(entry.info.target) && await returnedAfter(entry.info.target) !== 'returned'))) {
+			// 操作回傳的、有 `definedBy` 的名詞也一樣，不看是不是這個結果回傳的（D515）。
+			if (entry.info.kind === 'after' && !graph.computed(entry.info.target)) {
 				await checkAfter(columnId, entry.info, expected, at, shown)
 				continue
 			}
@@ -2306,7 +2298,7 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 	const graph = definitionGraph(world)
 	/** 正在看的表（依賴繞回自己時不算給了：循環是 B 級，D468）。 */
 	const visiting = new Set<string>()
-	const returned = returnedNouns(operation === undefined ? [] : world.operation(operation)?.outcomes ?? [])
+	const returned = returnedOnlyAfter(world, operation)
 	const tableGiven = new Map<string, boolean>()
 	const allGiven = (table: WorldDecisionTable): boolean => {
 		const known = tableGiven.get(table.id)
@@ -2525,6 +2517,15 @@ export function nounsReadBy(world: ExpressionWorld, start: Readonly<{ kind: 'nou
 	return unknown ? undefined : found
 }
 
+/**
+ * 一個操作會回傳（`returns`）、只在回傳它的結果之後才有值的名詞：沒有 `definedBy` 的（D515）。有 `definedBy` 的操作前、操作後都照定義算，和一般由定義算出的名詞相同，不在裡面。「操作前有沒有值」
+ * 都看這一份：例子列、試算、決策表的欄、condition 和 `effect` 的 B 級檢查、結論的前提和 {@link targetNounsRead} 的 `targets`。
+ */
+export function returnedOnlyAfter(world: ExpressionWorld, operationId: string | undefined): ReadonlySet<string> {
+	const returned = returnedNouns(operationId === undefined ? [] : world.operation(operationId)?.outcomes ?? [])
+	return new Set([...returned].filter(noun => definedByOf(world.noun(noun)?.data) === undefined))
+}
+
 /** 讀的起點：名詞、定義、決策表的輸出或決策表的輸入。 */
 export type ReadStart = Readonly<{ kind: 'noun' | 'definition' | 'output' | 'table'; id: string }>
 
@@ -2563,6 +2564,44 @@ export function targetNounsRead(world: ExpressionWorld, starts: readonly ReadSta
 		}
 	}
 	return [...found].sort()
+}
+
+/**
+ * 從這些起點讀到 `target` 最短的一條路上經過的名詞（由定義算出的，照讀的順序；不含 `target`）。直接讀、只經過公式、Predicate、決策表讀，或讀不到時是空的。診斷的訊息用：說出是經過哪個名詞讀到的。
+ */
+export function nounsReadThrough(world: ExpressionWorld, starts: readonly ReadStart[], target: string): readonly string[] {
+	const graph = definitionGraph(world)
+	const seen = new Set<string>()
+	const queue = starts.map(start => ({ start, via: [] as readonly string[] }))
+	for (let at = 0; at < queue.length; at++) {
+		const { start: { kind, id }, via } = queue[at]!
+		if (kind === 'noun' && id === target) return via
+		if (seen.has(`${kind}:${id}`)) continue
+		seen.add(`${kind}:${id}`)
+		const next = (kind: ReadStart['kind'], ids: readonly string[], through = via) => queue.push(...ids.map(id => ({ start: { kind, id }, via: through })))
+		if (kind === 'noun') {
+			const computed = graph.computed(id)
+			if (computed) next(computed.kind === 'output' ? 'output' : 'definition', [computed.target], [...via, id])
+		}
+		else if (kind === 'output') {
+			const table = worldOutputs(world).get(id)?.table
+			if (table) next('table', [table.id])
+		}
+		else if (kind === 'table') {
+			const table = world.decisionTable(id)
+			if (table) queue.push(...columnReadStarts(table).map(start => ({ start, via })))
+		}
+		else {
+			// 逐個定義走（`direct`）：閉包把由定義算出的名詞換成定義，看不出是經過誰。
+			const closure = closureOf(world, [id])
+			const direct = closure.direct.get(id)
+			if (!direct) continue
+			next('noun', direct.nouns.filter(noun => !closure.typeOnly.has(noun) || closure.substituted.has(noun)))
+			next('output', direct.outputs)
+			next('definition', [...direct.formulas, ...direct.predicates])
+		}
+	}
+	return []
 }
 
 /** 決策表的欄直接讀的東西（Lifecycle 欄、操作欄不讀名詞）；`columns` 有給時只算這些欄（欄的 ID）。 */
@@ -2661,7 +2700,7 @@ function schemaShown(world: ExpressionWorld, value: unknown): unknown {
 }
 
 /** 操作在訊息裡的名稱（`key`，沒有時是 ID）。 */
-function operationName(world: ExpressionWorld, id: string): string {
+export function operationName(world: ExpressionWorld, id: string): string {
 	const key = world.operation(id)?.data.key
 	return typeof key === 'string' ? key : id
 }

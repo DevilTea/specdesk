@@ -21,11 +21,11 @@ import { lifecycleCompiledName } from './lifecycle-elements'
 import { holdsInnerList, mayLack, onlyIfOf, refReferences, requiredType, type StoredField, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
 import { everyItem, listMap, mapSet } from './list-map'
 import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
-import { targetNounsRead } from './examples-check'
+import { returnedOnlyAfter, targetNounsRead } from './examples-check'
 import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
-import { operationReturnedNouns, returnedReadByConditions, returnedReadByEffect } from './operation-returns'
+import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { jointEffect, operationAnchoredRules } from './operation-under-test'
 
 /**
@@ -39,7 +39,7 @@ import { jointEffect, operationAnchoredRules } from './operation-under-test'
  *   invariant；`followUp` 是這個結果的全部 `effect`（`changes`、`returns` 列的、Predicate 讀得到的名詞，好幾個 `effect` 改同一個 list 時照欄位合併），`holds` 是 invariant 的 Predicate 讀操作後的值
  *   （D361 的 `run: "followUp"`，D464 (2)）；沒有 `effect` 時操作後的值就是操作前的值。位置是 invariant Rule 的 `/anchors/<i>`。
  *
- *   Predicate 讀到這個結果回傳（`returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1）的名詞時，操作前沒有它的值，「操作前就滿足 invariant」說不清楚：證明不用這個前提。拿掉前提才找得到反例、
+ *   Predicate 讀到這個操作回傳（`returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1）、沒有 `definedBy` 的名詞時（沿定義讀到也算，D515），操作前沒有它的值，「操作前就滿足 invariant」說不清楚：證明不用這個前提。拿掉前提才找得到反例、
  *   加上時沒有的，分不出是真的矛盾還是操作前本來就不該有的資料，算檢查沒有完成；加上前提（回傳的名詞任取一個值）還有反例才是已知矛盾。讀到的全部只屬於這一次呼叫時
  *   （{@link readsOnlyThisCall}：這個操作的 `params` 和回傳的名詞，沒有存下來的資料），沒有「操作前不該有的資料」這種可能，拿掉前提的反例直接是已知矛盾。
  *
@@ -68,7 +68,7 @@ import { jointEffect, operationAnchoredRules } from './operation-under-test'
  * Lifecycle 的狀態（操作後的狀態不是名詞值的函數）；讀到的決策表輸出（遞移，包括由輸出算出的名詞）讀這個結果 `changes` 的名詞、這個操作回傳的名詞，或它觸發、建立的 Lifecycle，或名詞的定義算不出來（證明裡的輸出是操作前的值，
  * `effect` 之後不重算，D468）；讀到兩個 `effect` 已知不一致的名詞（矛盾另外報，D355 (3)）；操作的某個結果形狀不對（手改 Git，{@link outcomeRepaired}；A 級已經報了）。
  *
- * **回傳的名詞被操作前的運算式讀到**（condition、permission 或 `effect` 讀這個操作會回傳的名詞，validate 報 B 級）：操作前沒有那個值，前提和 `effect` 都說不清楚，一律是檢查沒有完成，不會證明成立，也不報矛盾。
+ * **回傳的名詞被操作前的運算式讀到**（condition、permission 或 `effect` 讀這個操作會回傳、沒有 `definedBy` 的名詞，validate 報 B 級）：操作前沒有那個值，前提和 `effect` 都說不清楚，一律是檢查沒有完成，不會證明成立，也不報矛盾。
  *
  * 結果依世界、Lifecycle 解析器快取。`cost` 是用掉的樣本數（和 `expression-sampling.ts` 相同）。
  */
@@ -948,7 +948,7 @@ export function effectConflictSubjects(world: ExpressionWorld, operationId: stri
 
 /** 這些 `effect` 讀到這個操作會回傳的名詞時的原因（見檔頭「回傳的名詞被操作前的運算式讀到」）；沒有讀到時是 undefined。 */
 function readsReturned(world: ExpressionWorld, operation: string, effects: readonly EffectRef[]): string | undefined {
-	const returned = operationReturnedNouns(world, operation)
+	const returned = returnedOnlyAfter(world, operation)
 	const nouns = new Set(effects.flatMap(item => [...returnedReadByEffect(world, item.effect, returned).keys()]))
 	return nouns.size === 0 ? undefined : `an effect of the outcome reads ${[...nouns].sort().map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the operation returns and which has no value before it (validate reports it)`
 }
@@ -1192,12 +1192,12 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	if (stateRead) return { verdict: { status: 'skipped', reason: 'state', detail: `the Predicate reads the state of the Lifecycle ${stateRead.lifecycleId}, which the outcome ${outcome.key} changes` }, cost: 0 }
 	const effects = outcomeEffects(world, subject.operation, subject.outcome)
 	const effected = new Set(effects.flatMap(item => Object.keys(item.effect.set)))
-	// 這個操作回傳的名詞：這個結果沒有回傳它時，之後沒有它的值，不能拿操作前的值（任取的）來證。
+	// 這個操作回傳、沒有 `definedBy` 的名詞：這個結果沒有回傳它時，之後沒有它的值，不能拿操作前的值（任取的）來證。有 `definedBy` 的操作前後都照定義算（D515），和一般的名詞一樣證。
 	const returnedRead = invariantReturnedReads(world, subject)
 	const names = (nouns: readonly string[]) => nouns.map(noun => world.keyOf(noun) ?? noun).join(', ')
 	const absent = returnedRead.filter(noun => !outcomeReturns(outcome, noun))
 	if (absent.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(absent)}, which the outcome ${outcome.key} does not return, so ${absent.length === 1 ? 'it has' : 'they have'} no value after it` }, cost: 0 }
-	const uncomputed = returnedRead.filter(noun => !effected.has(noun) && definedByOf(world.noun(noun)?.data) === undefined)
+	const uncomputed = returnedRead.filter(noun => !effected.has(noun))
 	if (uncomputed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(uncomputed)}, which the outcome ${outcome.key} lists in its returns and no effect computes` }, cost: 0 }
 	// 讀到 `changes` 列了卻沒有 `effect` 的名詞：「已表達、模型不可驗」（D455 (3)、D464 (1)）。
 	const unverifiable = [...read.nouns].filter(noun => !read.typeOnly.has(noun) && outcome.changes.includes(noun) && !effected.has(noun) && definedByOf(world.noun(noun)?.data) === undefined).sort()
@@ -1215,7 +1215,7 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 		if (lifecycle !== undefined) return { verdict: { status: 'skipped', reason: 'state', detail: `the Predicate reads the output ${shown}, whose decision table reads the state of the Lifecycle ${world.keyOf(lifecycle) ?? lifecycle}, which the outcome ${outcome.key} changes` }, cost: 0 }
 		const changed = [...reads.nouns].filter(noun => outcome.changes.includes(noun)).sort()
 		if (changed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, whose decision table reads ${changed.map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the outcome ${outcome.key} changes; the output is not computed again after the effects` }, cost: 0 }
-		const returned = targetNounsRead(world, [...outputs].map(id => ({ kind: 'output', id })), operationReturnedNouns(world, subject.operation))
+		const returned = targetNounsRead(world, [...outputs].map(id => ({ kind: 'output', id })), returnedOnlyAfter(world, subject.operation))
 		if (returned.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads the output ${shown}, whose decision table reads ${names(returned)}, which the operation returns; the output is not computed again after the effects` }, cost: 0 }
 	}
 	// 讀到兩個 `effect` 不一致的名詞（D355 (3)）；比對沒有完成時這個證明也不完整，除非沒有完成的只有求不出的部分
@@ -1261,7 +1261,7 @@ function readsOnlyThisCall(world: ExpressionWorld, operation: WorldOperation, pr
 	if (premise.unread) return false
 	const stored = new Set(operation.outcomes.flatMap(outcome => outcome.changes))
 	const params: readonly unknown[] = Array.isArray(operation.data.params) ? operation.data.params : []
-	const own = new Set<unknown>([...params.filter(noun => !stored.has(noun as string)), ...operationReturnedNouns(world, operation.id)])
+	const own = new Set<unknown>([...params.filter(noun => !stored.has(noun as string)), ...returnedOnlyAfter(world, operation.id)])
 	const closure = closureOf(world, [predicate], [...effectReads, ...premiseReferences(premise)])
 	const computed = computedNouns(world, closure)
 	if (closure.problems.length > 0 || closure.states.size > 0 || computed.problem !== undefined) return false
@@ -1271,9 +1271,9 @@ function readsOnlyThisCall(world: ExpressionWorld, operation: WorldOperation, pr
 	return read.every(noun => own.has(noun) && refReferences(world.noun(noun)?.type).every(reference => own.has(reference.target)))
 }
 
-/** 一個錨在操作上的 invariant 讀到的、這個操作會回傳的名詞（遞移；不看是哪個結果回傳的）。 */
+/** 一個錨在操作上的 invariant 讀到的、這個操作回傳而且操作前沒有值的名詞（{@link returnedOnlyAfter}；遞移，不看是哪個結果回傳的）。 */
 export function invariantReturnedReads(world: ExpressionWorld, subject: Pick<InvariantSubject, 'operation' | 'predicate'>): readonly string[] {
-	return targetNounsRead(world, [{ kind: 'definition', id: subject.predicate }], operationReturnedNouns(world, subject.operation))
+	return targetNounsRead(world, [{ kind: 'definition', id: subject.predicate }], returnedOnlyAfter(world, subject.operation))
 }
 
 /** 給人看的操作前的值：回傳的名詞操作前沒有值，反例裡的是證明任取的，不寫出來。 */

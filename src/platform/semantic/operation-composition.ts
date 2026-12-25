@@ -6,9 +6,9 @@ import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
 import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredInput, type StoredWhen, type ValueType } from './decision-table'
 import { analysisView, compileForCheck, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import { bedrockType, compileCell, compiledName, idOf, storedRegion, type StoredRegion } from './decision-table-compile'
-import { returnedColumnsOfOthers } from './examples-check'
+import { returnedColumnsOfOthers, returnedOnlyAfter } from './examples-check'
 import type { ExpressionWorld } from './expression-world'
-import { returnedNouns, type StoredOutcome } from './operation'
+import type { StoredOutcome } from './operation'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations, validateOperationTable } from './operation-table'
 
 /**
@@ -443,7 +443,7 @@ export async function operationOutcomeSources(world: ExpressionWorld, operationI
 		}
 		const { table, view, resolved, source, opColumn, output } = analysis
 		const decisionTable = world.decisionTableOf(rule)
-		const dropped = new Set([...(decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedNouns(world.operation(operationId)?.outcomes ?? [])) : []), ...(opColumn === undefined ? [] : [opColumn])])
+		const dropped = new Set([...(decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedOnlyAfter(world, operationId)) : []), ...(opColumn === undefined ? [] : [opColumn])])
 		const without = (box: StoredRegion[number]): StoredRegion[number] => dropped.size === 0 ? box : Object.fromEntries(Object.entries(box).filter(([id]) => !dropped.has(id)))
 		const own = (region: StoredRegion): StoredRegion => region.flatMap((box) => {
 			if (opColumn === undefined || !Object.hasOwn(box, opColumn)) return [without(box)]
