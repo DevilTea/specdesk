@@ -13,7 +13,7 @@ import { expressionWorkspace, indexOf, write } from './support/expressions'
 
 // 和逐一列舉的參考答案對照（11 §7.4〔共識：D524〕）：隨機的條件、`choice` 和 invariant，輸入和挑法都少到可以全部試過。前提常常加上很少輸入碰得到的條件，抽樣就遮不住證錯。
 // - 說「每次都挑得到」時，選到結果的每一組輸入真的都有符合限制的值；說「挑不到」時，那組輸入真的選到結果、而且一個值都不收。
-// - 挑的值有整數和一位小數兩種，限制也拿算出來的小數和它比：另一邊不一定寫得成挑的值的型別。
+// - 挑的值有整數和一位小數兩種，限制也拿算出來的小數（整數乘小數、小數乘小數）和它比：另一邊不一定寫得成挑的值的型別。
 // - invariant 說已證明時，每一種挑法都成立；說有反例時真的有。
 // 預設跑 `CASES` 題；要多跑時設 `CHOICE_RANDOM_CASES`、`CHOICE_RANDOM_SEED`。
 
@@ -29,7 +29,7 @@ afterEach(async () => {
 })
 
 type Row = Readonly<{ id: number; on: boolean }>
-type Values = Readonly<{ items: readonly Row[]; amount: number; pick: number; kept: number }>
+type Values = Readonly<{ items: readonly Row[]; amount: number; rate: number; pick: number; kept: number }>
 /** 一個條件：存放的寫法，和參考答案怎麼算。 */
 type Condition = Readonly<{ node: unknown; holds: (values: Values) => boolean }>
 type Random = (below: number) => number
@@ -56,7 +56,14 @@ const compared = (random: Random, left: unknown, right: unknown, a: (values: Val
 /** 讀到挑的值的條件。 */
 function onPick(random: Random): Condition {
 	const pick = { noun: 'pick' }
-	switch (random(6)) {
+	switch (random(7)) {
+		case 6: {
+			// 一位小數乘一位小數是兩位，多半寫不進一位小數的型別；每一個都在範圍裡，才只有小數位數不合。
+			const factor = [undefined, 0.7, 0.9, 1.1][random(4)]
+			const node = { op: 'mul', args: [{ noun: 'rate' }, factor === undefined ? { noun: 'rate' } : decimal(factor)] }
+			const value = ({ rate }: Values) => Math.round(rate * (factor ?? rate) * 100) / 100
+			return random(4) === 0 ? compared(random, pick, node, values => values.pick, value) : { node: { op: 'eq', args: [pick, node] }, holds: values => values.pick === value(values) }
+		}
 		case 5: {
 			// 乘出來的值常常寫不成挑的值的型別；多半是等於，才會拿它當候選。
 			const factor = [0.25, 0.5, 0.75, 1, 1.5, 2.5][random(6)]!
@@ -110,6 +117,7 @@ function joined(random: Random, left: Condition, right: Condition): Condition {
 }
 
 const IDS = [1, 2, 3, 4]
+const RATES = [0.8, 0.9, 1, 1.1, 1.2]
 /** 挑的值的型別和每一個值。 */
 const PICKED = [
 	{ type: { type: 'integer', min: '1', max: '4' }, kept: { type: 'integer', min: '0', max: '9' }, values: IDS },
@@ -133,6 +141,7 @@ function caseOf(random: Random) {
 	const operations: SemanticOperation[] = [
 		noun('items', { type: 'list', identity: 'id', maxItems: fresh ? 3 : 2, fields: [{ key: 'id', type: { type: 'integer', min: '1', max: '4' } }, { key: 'on', type: { type: 'boolean' } }] }),
 		noun('amount', { type: 'integer', min: '0', max: '2' }),
+		noun('rate', { type: 'decimal', scale: 1, min: '0.8', max: '1.2' }),
 		noun('pick', picked.type),
 		noun('kept', picked.kept),
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
@@ -160,7 +169,7 @@ describe('picked values against every input and every pick', () => {
 			const world = indexWorld(index)
 			const lifecycles = indexLifecycleResolver(index)
 			const lists = listsOf(question.fresh ? 3 : 2)
-			const selected = lists.flatMap(items => [0, 1, 2].map(amount => ({ items, amount, pick: 0, kept: 0 }))).filter(values => question.condition.holds(values))
+			const selected = lists.flatMap(items => [0, 1, 2].flatMap(amount => RATES.map(rate => ({ items, amount, rate, pick: 0, kept: 0 })))).filter(values => question.condition.holds(values))
 			const picks = (values: Values) => question.values.filter(pick => question.limit.holds({ ...values, pick }) && (!question.fresh || values.items.every(item => item.id !== pick)))
 			const { verdict } = await checkChoice(world, choiceSubjects(world, aliases['tmp:go']!)[0]!, lifecycles)
 			const shown = JSON.stringify({ number, operations: question.operations.slice(2), verdict })

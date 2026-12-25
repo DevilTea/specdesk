@@ -17,7 +17,7 @@ import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './clai
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
-import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, type Closure, type StateVariable } from './expression-compile'
+import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, shownStates, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
@@ -1287,7 +1287,7 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 	// 加上前提的那一次沒有算完時，那裡可能還有真的反例，不能說檢查算完了。
 	const settled = assumed.verdict.status === 'proved' || assumed.verdict.status === 'vacuous' || assumed.verdict.status === 'sampled' || (assumed.verdict.status === 'incomplete' && assumed.verdict.settled === true)
 	const unfinished = assumed.verdict.status === 'incomplete' ? `. The check that does assume it did not finish: ${assumed.verdict.reason}` : ''
-	return { verdict: { status: 'incomplete', ...settledIf(settled), reason: `the Predicate reads ${names(returnedRead)}, which the operation ${given} and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns${unfinished}` }, cost }
+	return { verdict: { status: 'incomplete', ...settledIf(settled), reason: `the Predicate reads ${names(returnedRead)}, which the operation ${given} and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(world, shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns${unfinished}` }, cost }
 }
 
 /**
@@ -1504,8 +1504,8 @@ async function computeEffectValues(world: ExpressionWorld, subject: EffectValueS
 
 // ---- 診斷 ----
 
-export function show(inputs: SampledInputs): string {
-	const text = JSON.stringify(inputs)
+export function show(world: ExpressionWorld, inputs: SampledInputs): string {
+	const text = JSON.stringify(shownStates(world, inputs))
 	return text.length > 400 ? `${text.slice(0, 400)}…` : text
 }
 
@@ -1536,7 +1536,7 @@ export async function effectConflictFindings(world: ExpressionWorld, operationId
 				code: 'effect.conflict',
 				path,
 				target: subject.noun,
-				message: `For inputs that select the outcome ${outcome.key}, the effect at ${left.effect.path} of the Rule ${left.rule} and the effect at ${right.effect.path} of the Rule ${right.rule} compute different values of ${shown}: ${show(verdict.inputs)} (found by ${foundBy(verdict.found)}; 11 §7.4, D464, D495).`,
+				message: `For inputs that select the outcome ${outcome.key}, the effect at ${left.effect.path} of the Rule ${left.rule} and the effect at ${right.effect.path} of the Rule ${right.rule} compute different values of ${shown}: ${show(world, verdict.inputs)} (found by ${foundBy(verdict.found)}; 11 §7.4, D464, D495).`,
 				sampling: { claim: 'effect', inputs: verdict.inputs, ...(verdict.followUp ? { followUp: verdict.followUp } : {}), minimal: verdict.minimal, found: verdict.found },
 			})
 		}
@@ -1562,7 +1562,7 @@ export async function effectValueFindings(world: ExpressionWorld, ruleId: string
 		const { verdict, owner, unsettled, reported, tied, ...place } = await checkEffectValues(world, subject, lifecycles)
 		const unanswered = verdict.status === 'incomplete' || (verdict.status === 'sampled' && unsettled !== undefined)
 		// 沒有檢查完只列一筆；已經找到其中一種時，另一種問不出來不列（和公式相同，`expression-sampling.ts` 檔頭）。
-		if (tied) findings.push(...effectTiedFindings(tied, base, outcomeKey).filter(finding => finding.kind !== 'checkIncomplete' || !(unanswered || verdict.status === 'counterexample')))
+		if (tied) findings.push(...effectTiedFindings(world, tied, base, outcomeKey).filter(finding => finding.kind !== 'checkIncomplete' || !(unanswered || verdict.status === 'counterexample')))
 		if (unanswered && tied?.verdict.status === 'counterexample') continue
 		if (unanswered) {
 			findings.push({ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `Whether this effect of the outcome ${outcomeKey} ${ABSENT_READ} was not settled: ${unsettled ?? (verdict as Extract<ConclusionVerdict, { status: 'incomplete' }>).reason} (11 §6, D498).`, sampling: { claim: 'effect' } })
@@ -1573,7 +1573,7 @@ export async function effectValueFindings(world: ExpressionWorld, ruleId: string
 			...base,
 			kind: 'unfinished',
 			code: 'effect.value_absent',
-			message: `For inputs that select the outcome ${outcomeKey}, this effect ${absentText(place)}, or gives none to a noun or field that always has one: ${show(verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${absentFix(place)} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
+			message: `For inputs that select the outcome ${outcomeKey}, this effect ${absentText(place)}, or gives none to a noun or field that always has one: ${show(world, verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${absentFix(place)} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
 			...missingOf(place),
 			sampling: { claim: 'effect', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
 		})
@@ -1582,7 +1582,7 @@ export async function effectValueFindings(world: ExpressionWorld, ruleId: string
 }
 
 /** {@link effectValueFindings} 的並列（`effect.order_tied`，D498 (2)）；沒有完成的和沒給的值用同一個診斷碼。 */
-function effectTiedFindings({ verdict, owner, unsettled, reported }: EffectFailureCheck, base: Readonly<{ level: 'advisory'; path: string; target: string }>, outcomeKey: string): readonly ConclusionFinding[] {
+function effectTiedFindings(world: ExpressionWorld, { verdict, owner, unsettled, reported }: EffectFailureCheck, base: Readonly<{ level: 'advisory'; path: string; target: string }>, outcomeKey: string): readonly ConclusionFinding[] {
 	if (verdict.status === 'incomplete' || (verdict.status === 'sampled' && unsettled !== undefined))
 		return [{ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `Whether this effect of the outcome ${outcomeKey} ${TIED_READ} was not settled: ${unsettled ?? (verdict as Extract<ConclusionVerdict, { status: 'incomplete' }>).reason} (11 §6, D498).`, sampling: { claim: 'effect' } }]
 	if (verdict.status !== 'counterexample' || reported) return []
@@ -1590,7 +1590,7 @@ function effectTiedFindings({ verdict, owner, unsettled, reported }: EffectFailu
 		...base,
 		kind: 'unfinished',
 		code: 'effect.order_tied',
-		message: `For inputs that select the outcome ${outcomeKey}, this effect ${TIED_READ}: ${show(verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${TIED_FIX} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
+		message: `For inputs that select the outcome ${outcomeKey}, this effect ${TIED_READ}: ${show(world, verdict.inputs)}${owner === undefined ? '' : ` (in ${owner})`}, so the value after the operation has no answer. ${TIED_FIX} (found by ${foundBy(verdict.found)}; 11 §2, §7.4, D498).`,
 		sampling: { claim: 'effect', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
 	}]
 }
@@ -1620,7 +1620,7 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 				...base,
 				kind: 'knownContradiction',
 				code: 'anchor.effect_breaks_invariant',
-				message: `For inputs that select the outcome ${outcomeKey}${assumed ? ` and satisfy the Predicate ${predicateKey} before the operation, the effects of the outcome make it false after` : `, the effects of the outcome make the Predicate ${predicateKey} false after`}: ${show(shownInputs(verdict.inputs, invariantReadsOnlyAfter(world, subject)))}${verdict.followUp ? ` become ${show(verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}; 11 §7.4, D361, D464, D495).`,
+				message: `For inputs that select the outcome ${outcomeKey}${assumed ? ` and satisfy the Predicate ${predicateKey} before the operation, the effects of the outcome make it false after` : `, the effects of the outcome make the Predicate ${predicateKey} false after`}: ${show(world, shownInputs(verdict.inputs, invariantReadsOnlyAfter(world, subject)))}${verdict.followUp ? ` become ${show(world, verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}; 11 §7.4, D361, D464, D495).`,
 				sampling: { claim: 'invariant', definition: subject.predicate, inputs: verdict.inputs, ...(verdict.followUp ? { followUp: verdict.followUp } : {}), minimal: verdict.minimal, found: verdict.found },
 			})
 		}

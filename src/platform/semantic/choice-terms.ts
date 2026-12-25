@@ -197,9 +197,6 @@ function kindKey(type: StoredFieldType | StoredNounType): string {
 	return JSON.stringify(Object.entries(type).filter(([key]) => !ASKED_APART.has(key)).sort(([a], [b]) => a < b ? -1 : 1))
 }
 
-/** `matches` 問得出來的最長長度（bedrock 的重複次數上限）。 */
-const MAX_LENGTH_PATTERN = 100
-
 /**
  * 一個值（有值、而且能和挑的名詞比）寫得成 `type` 的條件；問不出來時是 undefined。`from` 是它宣告的型別，照宣告就一定放得進去的部分不問；算出來的值沒有宣告的型別，每一部分都要問。
  * enum 和布林的每一個值另外當成固定的候選，這裡不看。
@@ -210,7 +207,6 @@ function fitsType(world: ExpressionWorld, type: StoredScalarType, node: unknown,
 		const matches = (pattern: string) => ({ op: 'matches', args: [node], pattern })
 		const longest = literalKind(node) === 'text' ? [...String((node as { literal: { value: unknown } }).literal.value)].length : source?.maxLength
 		const long = type.maxLength !== undefined && (longest === undefined || longest > type.maxLength)
-		if (long && type.maxLength! > MAX_LENGTH_PATTERN) return undefined
 		return allOf([
 			...(type.pattern === undefined || type.pattern === source?.pattern ? [] : [matches(type.pattern)]),
 			...(long ? [matches(`.{0,${type.maxLength}}`)] : []),

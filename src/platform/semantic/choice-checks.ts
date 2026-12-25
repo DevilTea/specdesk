@@ -275,12 +275,15 @@ function searchOf(world: ExpressionWorld, certain: unknown, { nouns, held, may, 
 		const here = Object.fromEntries(Object.entries(shown).filter(([noun]) => given.includes(noun)))
 		const others = Object.fromEntries(Object.entries(shown).filter(([noun]) => !nouns.includes(noun)))
 		// 讀到決策表的輸出、沒有別的輸入可以列時，不能說每一組輸入都這樣。
-		const text = closure.outputs.size > 0 && Object.keys(others).length === 0 ? 'for some output of a decision table the limits read' : shownAt(world, others)
+		const unlisted = closure.outputs.size > 0 && Object.keys(others).length === 0
+		const text = unlisted ? 'for some output of a decision table the limits read' : shownAt(world, others)
+		// 輸出由名詞讀時，表和輸入的關係在前提裡，多半查得出來。
+		const fix = unlisted ? '. In the limits, read the output through a noun whose definedBy is that output: then this can often be settled' : ''
 		const near = sizedTo(world, here)
 		const pin = pinned(near, here)
-		const notFound: Settled = { kind: 'open', reason: `${text}, no value of ${names} that conforms was found, and it was not proved that there is none` }
+		const notFound: Settled = { kind: 'open', reason: `${text}, no value of ${names} that conforms was found, and it was not proved that there is none${fix}` }
 		/** 有的值求不出符不符合。 */
-		const unsure: Settled = why === undefined ? notFound : { kind: 'open', reason: `${text}, no value of ${names} is known to conform: ${why}` }
+		const unsure: Settled = why === undefined ? notFound : { kind: 'open', reason: `${text}, no value of ${names} is known to conform: ${why}${fix}` }
 		const found = await pickedAt(near, allOf([pin, held]))
 		if (found.status === 'counterexample') {
 			const picked = Object.fromEntries(nouns.map(noun => [noun, found.inputs[noun] ?? null]))
@@ -327,7 +330,7 @@ function searchOf(world: ExpressionWorld, certain: unknown, { nouns, held, may, 
 }
 
 /** 「在這組輸入上」，名詞寫名稱；限制和條件都不讀輸入時沒有東西可以列。 */
-const shownAt = (world: ExpressionWorld, inputs: SampledInputs) => Object.keys(inputs).length === 0 ? 'whatever the inputs are' : `for ${show(Object.fromEntries(Object.entries(inputs).map(([noun, value]) => [world.keyOf(noun) ?? noun, value])))}`
+const shownAt = (world: ExpressionWorld, inputs: SampledInputs) => Object.keys(inputs).length === 0 ? 'whatever the inputs are' : `for ${show(world, Object.fromEntries(Object.entries(inputs).map(([noun, value]) => [world.keyOf(noun) ?? noun, value])))}`
 
 /** 讀到這個名詞、一定成立的條件。 */
 function mentioned(world: ExpressionWorld, noun: string): unknown {

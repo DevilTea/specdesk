@@ -338,8 +338,16 @@ describe('what blocks the merge (5), (6)', () => {
 		it.each([
 			['a param', use({}, ['chosen']), []],
 			['picked here too', use({ choices: [{ noun: 'chosen' }] }), [rule('tmp:again', { anchors: [{ operationId: 'use', kind: 'choice', outcome: 'ok', predicate: 'again' }], expression: { predicates: { again: { predicate: eq({ noun: 'chosen' }, TEXT_A) } } } })]],
+			['returned here', use({ returns: ['chosen'] }), [rule('tmp:gives', { anchors: [{ operationId: 'use', kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set: { chosen: TEXT_A } }] } })]],
 		] as const)('is fine when the noun is %s', async (_, using, more) => {
 			expect(await errors(await reader(on('invariant', 'ok'), using, more))).toEqual([])
+		})
+
+		it('does not add to the error about a noun that a definition computes', async () => {
+			// 讀它的地方照定義算，不必有來源。
+			const fixed = rule('tmp:fixed', { expression: { formulas: { fixed: { type: TEXT, expression: TEXT_A } } } })
+			const space = await workspace([noun('chosen', TEXT, { definedBy: { formula: 'fixed' } }), fixed, ASSIGNED, FEATURE, operation('go', [outcome('done', { choices: ['chosen'] })]), limit, use(), on('condition', 'full')])
+			expect(await errors(space)).toEqual(['error operation.choice_computed /outcomes/0/choices/0/noun'])
 		})
 
 		it('does not add to the error about a noun that is stored somewhere', async () => {
@@ -490,6 +498,54 @@ describe('nothing to pick (4)', () => {
 		expect(await found(space, OF_CHOICES)).toEqual([IMPOSSIBLE])
 		expect(await replayed(space, 'operation.choice_impossible')).toBe('broken')
 		expect(await invariantOf(space, 'tmp:same')).toMatchObject({ status: 'incomplete' })
+	})
+
+	it('does not take a product of two values with one place for a pick with one place', async () => {
+		// 一位小數乘一位小數是兩位：1.1 × 1.1 = 1.21。
+		const tenths = (key: string) => noun(key, { type: 'decimal', scale: 1, min: '1', max: '1.3' })
+		const product = times({ noun: 'a' }, { noun: 'b' })
+		const space = await picking(ONE_PLACE, eq({ noun: 'pick' }, product), [tenths('a'), tenths('b')], [], ['a', 'b'])
+		// 兩個名詞相乘，證明還問不出來「沒有」：只到檢查沒有完成，不能說成每次都挑得到。
+		expect(await found(space, OF_CHOICES)).toEqual([UNSETTLED])
+	})
+
+	it('does not call it proved from one input when the limits also read a decision table', async () => {
+		// 挑的是 record，推廣不了；限制另外讀表的輸出，換一組輸入就挑不到。表的輸入只有條件讀，限制自己看不出來還讀了輸入。
+		const pair = noun('pick', { type: 'record', fields: [field('a', { type: 'integer', min: '0', max: '3' })] })
+		const table = rule('tmp:table', { decisionTable: { key: 'grade', inputs: [{ noun: 'q' }], outputs: [{ key: 'open', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'low', when: { q: { lte: '2' } }, then: { open: true } }, { key: 'high', when: {}, then: { open: false } }] } })
+		const limits = all(cmp('gt', { noun: 'pick', follow: ['a'] }, int(0)), eq({ output: 'grade.open' }, { literal: { type: 'boolean', value: true } }))
+		const space = await workspace([Q(), pair, table, FEATURE, operation('go', [FULL, outcome('done', { choices: ['pick'] })], ['q']), rule('tmp:not', { anchors: [{ operationId: 'go', kind: 'condition', outcome: 'full', predicate: 'not3' }], expression: { predicates: { not3: { predicate: not(eq({ noun: 'q' }, int(3))) } } } }), choice('tmp:limit', limits)])
+		expect(await choiceOf(space)).toMatchObject({ status: 'incomplete' })
+	})
+
+	it('says to read the output of a table through a noun when it cannot tell, and can tell then', async () => {
+		const table = rule('tmp:table', { decisionTable: { key: 'grade', inputs: [{ noun: 'q' }], outputs: [{ key: 'least', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'first', rules: [{ key: 'low', when: { q: { lte: '2' } }, then: { least: '3' } }, { key: 'high', when: {}, then: { least: '5' } }] } })
+		const asked = async (read: unknown, max: string, more: readonly SemanticOperation[] = []) => {
+			const space = await workspace([Q(), noun('pick', { type: 'integer', min: '0', max }), table, ...more, FEATURE, operation('go', [FULL, outcome('done', { choices: ['pick'] })], ['q']), choice('tmp:limit', all(cmp('gte', { noun: 'pick' }, read), cmp('lte', { noun: 'pick' }, read)))])
+			return choiceOf(space)
+		}
+		const least = noun('least', { type: 'integer', min: '0', max: '9' }, { definedBy: { output: 'grade.least' } })
+		for (const max of ['9', '4']) {
+			expect(await asked({ output: 'grade.least' }, max)).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('read the output through a noun whose definedBy is that output') })
+			expect(await asked({ noun: 'least' }, max, [least])).toMatchObject({ status: max === '9' ? 'proved' : 'counterexample' })
+		}
+	})
+
+	it('names the state of a Lifecycle in its messages, not what it is compiled to', async () => {
+		const lamp = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP } as unknown as SemanticOperation
+		const isOn = { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] }
+		const size = { type: 'integer', min: '0', max: '9' }
+		const space = await workspace([lamp, noun('pick', size), noun('kept', size), FEATURE, operation('go', [FULL, outcome('done', { choices: ['pick'], changes: ['kept'] })]), effect('tmp:e', { kept: { noun: 'pick' } }),
+			choice('tmp:limit', all(isOn, cmp('gt', { noun: 'pick' }, int(0)))), invariant('tmp:when', any(isOn, eq({ noun: 'kept' }, int(0))))])
+		const [impossible] = await only(space, 'operation.choice_impossible')
+		expect(impossible!.message).toContain('for {"state of lamp":"off"}')
+		// 診斷的輸入照舊是重放用的寫法。
+		expect(Object.keys(impossible!.sampling!.inputs!)).toEqual([expect.stringContaining('lifecycleState')])
+		const free = await workspace([lamp, noun('pick', size), noun('kept', size), FEATURE, operation('go', [FULL, outcome('done', { choices: ['pick'], changes: ['kept'] })]), effect('tmp:e', { kept: { noun: 'pick' } }),
+			choice('tmp:limit', cmp('gt', { noun: 'pick' }, int(0))), invariant('tmp:when', any(isOn, eq({ noun: 'kept' }, int(0))))])
+		const [broken] = await only(free, 'anchor.effect_breaks_invariant')
+		expect(broken!.message).toContain('"state of lamp":"off"')
+		for (const item of [...await validate(space.engine), ...await validate(free.engine)]) expect(item.message).not.toMatch(/lifecycleState|x[0-9a-f]{32}/u)
 	})
 
 	it.each<[string, Json, unknown, SemanticOperation]>([
