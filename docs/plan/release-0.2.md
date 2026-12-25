@@ -4,7 +4,7 @@
 
 > **比較的起點（待確認）**：repo 沒有 0.1.0 的 tag 或 release。這份以 2026-12-16 的 `main`（`53d3409b6`）當作 0.1.0，之後的變更都列進來。實例如果一直跟著 `main` 升級，有些項目已經有了，看[資料庫](#資料庫)的版本就知道升到哪裡。
 >
-> **內容的終點（待確認）**：寫到 #334，加上還沒 merge 的 #335（只屬於這一次呼叫的 invariant）和 #336（`effect` 讀到的門檻算進覆蓋）。「系統自己挑的值」還沒做進這裡，出版時有併入再補。
+> **內容的終點（待確認）**：寫到 #334，加上還沒 merge 的 #335（只屬於這一次呼叫的 invariant）、#336（`effect` 讀到的門檻算進覆蓋）、#337（`mergeBlocked` 和 merge 一致）和 #338（抽樣太少時是檢查沒有完成）。「系統自己挑的值」還沒做進這裡，出版時有併入再補。
 
 ## 重點
 
@@ -40,6 +40,7 @@
 | --- | --- |
 | `get_implementation_context` | 改名成 `get_spec_materials`，可以用 `materials` 只取一部分。舊名回 `tool.renamed` |
 | 讀內容的工具用頂層的 `changeSetId` | 改用 `at`：`{ "branch": … }` 或 `{ "changeSetId": … }`。舊寫法暫時還能用 |
+| `validate_change_set` 的 `mergeBlocked` 只有 `true`、`false`，`false` 時 merge 還是可能被內容擋下 | 多了 `null`：還不知道。只有 `false` 表示內容不會擋；會擋的診斷帶 `blocksMerge: true`。把 `null` 當成 `false` 的程式要改 |
 | 寫入的回應就有完整的檢查結果 | 只有已經算完的部分。要完整結果用 `validate_change_set` 帶 `wait: true` |
 | Feature 的 `mainScenario` | 改成 `keyScenarios`。舊內容讀得到，寫入時拒絕 |
 | Workspace 設定的 `partitions` | 拿掉了。舊內容忽略並提醒，下一次改設定時自動清掉 |
@@ -81,6 +82,8 @@
 | 以前「已證明」，現在是反例或沒有查完 | 修了幾個證錯的情況，例如公式宣告的 `maxLength` 比它讀的文字短。照反例修 |
 | 以前「沒有查完」，現在有反例 | 證明查得更深。規格本來就有這個問題 |
 | 「檢查沒有完成」（`*_incomplete`） | 主張超過 `SPECDESK_CLAIM_LIMIT`，或少數以前證得出、現在用完預算的主張。只提醒，不擋 merge；照 skill 的 `authoring/checks.md` 改寫成查得完的寫法 |
+| 以前「抽樣通過」，現在是「檢查沒有完成」（`*.sampling_incomplete` 等） | 符合前提的輸入只找到不到 10 種，又不知道還有沒有別種。以前只檢查過一個輸入也算通過。只提醒，不擋 merge；訊息寫了找到幾個、為什麼證不出來 |
+| 以前「抽樣通過」，現在有反例 | 抽樣會從符合前提的輸入再找，找得到以前漏掉的。規格本來就有這個問題 |
 | `workspace.ignored_field` | 設定裡還有 `partitions`。改一次設定就會消失 |
 
 **可能變少**
