@@ -263,16 +263,18 @@ describe('using a value that is not given (acceptance 3; D498 (1))', () => {
 	})
 
 	it('reports it on the definition that finds it when the one that reads it does not know', async () => {
-		// 抽樣在 `rare` 碰不到 637；`later` 自己寫了 637，所以碰得到，讀到的是 `rare`，而 `rare` 自己沒有報。
+		// 抽樣在 `rare` 碰不到 637；`later` 自己寫了 637，所以碰得到，讀到的是 `rare`，而 `rare` 自己沒有報。要剛好抽到 637、又沒有折抵金額：抽樣的種子是內容（包括 ID），ID 每次不同，
+		// 一個 `later` 約 0.4% 抽不到（量過 30,000 組 ID，和負載無關），所以寫三個一樣的，看抽到的那幾個。
 		const square = { op: 'mul', args: [{ noun: 'serial' }, { noun: 'serial' }] }
 		const space = await workspace([
 			SERIAL,
 			rule('tmp:rare', { expression: { predicates: { rare: { predicate: { op: 'any', args: [not({ op: 'eq', args: [square, int(405_769)] }), { op: 'gt', args: [amount, int(3)] }] } } } } }),
-			rule('tmp:later', { expression: { predicates: { later: { predicate: { op: 'all', args: [{ op: 'eq', args: [{ noun: 'serial' }, int(637)] }, { predicate: 'rare' }] } } } } }),
+			rule('tmp:later', { expression: { predicates: Object.fromEntries(['laterA', 'laterB', 'laterC'].map(key => [key, { predicate: { op: 'all', args: [{ op: 'eq', args: [{ noun: 'serial' }, int(637)] }, { predicate: 'rare' }] } }])) as JsonObject } }),
 		])
 		expect(absences(await found(space, 'tmp:rare'))).toEqual([])
 		const later = (await found(space, 'tmp:later')).filter(item => item.code === 'formula.value_absent')
-		expect(later.map(item => [item.missing, item.message.includes('(in ')])).toEqual([['couponAmount', true]])
+		expect(later.length).toBeGreaterThan(0)
+		for (const item of later) expect([item.missing, item.message.includes('(in ')]).toEqual(['couponAmount', true])
 	}, 30_000)
 
 	it('says the check did not finish when another failure hides whether a value is missing', async () => {
