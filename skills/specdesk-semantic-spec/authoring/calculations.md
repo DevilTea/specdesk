@@ -72,7 +72,7 @@ Structured content is checked for contradictions inside itself. It cannot tell t
 
 - `holds` is the claim. `assume` (optional) limits the inputs. `followUp` (optional) computes a second set of inputs from the first, and `"run": "followUp"` in `holds` reads the result for those: "a higher subtotal never lowers the price".
 - Do not restate the formula in `holds`. It always holds and says nothing.
-- Keep the follow-up inside the range of the noun, with `assume` if needed. Otherwise the check does not finish (`property.sampling_incomplete`).
+- Keep the follow-up inside the range of the noun, with an `assume` that leaves room below its `max` if needed. A sample whose follow-up is out of range is thrown away: it counts neither for nor against the claim. When all are thrown away, or fewer than 10 are left and there may be more, the check has not finished (`property.sampling_incomplete`).
 - `property.vacuous`: `assume` is never true, so nothing is checked. `property.counterexample`: a real input breaks it. Fix the formula, the property or the requirement; do not narrow `assume` until the counterexample is gone.
 - A followed-up noun must be an input, not one with `definedBy` (`property.follow_up_computed`).
 - A list noun in a `followUp` takes `{ "op": "map", "as": "i", "set": { … } }`, an `edit`, or a list formula, as in an effect (operations.md).
@@ -83,7 +83,7 @@ A property is a check of the model, not evidence for the Rule: the Rule still ne
 
 - Sums, differences, comparisons, `min`, `max`, `if`, and multiplying by a constant: usually **proved**.
 - A variable times a variable: **sampled** only. When one factor is really a constant, write it as a constant formula.
-- Lists: **bounded** or sampled unless the list has a small `maxItems` (lists.md).
+- Lists: **bounded** or sampled unless the list has a small `maxItems`. Write one only when the business has that limit (lists.md).
 - On a Predicate, "defined: proved" means only that it can be computed for every input. It does not say that the condition is right; rows do that.
 
 ## 5. Measured targets

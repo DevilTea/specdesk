@@ -73,7 +73,8 @@ None of these notices a condition that refuses too much, a wrong number, or a ch
 - `{{value:<column>}}` in a step shows the value of the row; an expected column used this way needs a value in every row.
 - Rows share the Scenario's `eventPath`. A row that needs another path goes in another Scenario. Use an `eventPath` or a state column for a Lifecycle, not both.
 - Give rows a `title`: it keeps the row's identity when you rewrite the table without its `id`.
-- Larger inputs can be example data: `{ "fixture": "<id>" }` (`create_fixture`).
+- A row gives every list that its expressions reach, and a `ref` points to an item in the list of that same row. A value that does not fit its type is `example.value_invalid`, an error.
+- Larger inputs can be example data: `{ "fixture": "<id>" }` (`create_fixture`). Its value has to fit the noun (`fixture.value_mismatch`).
 
 ## 5. Steps
 

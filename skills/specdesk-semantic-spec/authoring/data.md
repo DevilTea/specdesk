@@ -56,7 +56,7 @@ Use this for nouns and their types: fields, required or not, formats, limits, un
 - A `pattern` on a type says what every value looks like, so a bad value cannot appear in a row. When the requirement says what happens to a bad value, leave the pattern off the noun and test it with `matches` in a Predicate.
 - `matches` compares the whole text; leave out `^` and `$`. Lookahead, back references, `\b` and `\p{…}` are refused: write two Predicates instead.
 - "Ignoring case" is `foldCase` on both sides: `ascii` for keys and codes, `unicode` for names people type. Ask when the requirement does not say which.
-- A claim that relates two different patterns is at most sampled. A pattern with several long repeats may not finish: use `maxLength` for the length.
+- A claim that relates two different patterns is at most sampled. Comparing patterns with sample texts has a fixed limit of steps, which grow with the length of the text and of the pattern written out (`{1,200}` counts 200 times). At the limit the check has not finished (`*.sampling_incomplete`), whatever the machine. Use `maxLength` for the length and keep the repeats short.
 
 ## 5. Values that may be left out
 

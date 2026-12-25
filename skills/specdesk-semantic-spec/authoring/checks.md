@@ -13,7 +13,8 @@
 - Only the first is proof. Never report a lower level as "verified" or "proved", and do not add them up.
 - A proof is about the claim as written, for the types as declared. It says nothing about a wrong requirement, or about the product.
 - The levels are in `checks` under `definitions` and `properties` of a Rule (`get_semantic_node`), and in `evidence` and `strongestLevel` of `get_coverage`. **A sampled claim gives no diagnostic**: you have to look.
-- Look at the count too. Under `sampled`, the text says how many inputs reached the claim: "on 94 of 200" is a fair try, "on 1 of 200" is one example. Few inputs get there when several conditions must hold at once. A claim that too few samples reached is reported as not finished (`checkIncomplete`), so treat it like the others in section 3.
+- Look at the count too. Under `sampled`, the text says how many inputs reached the claim, that is, satisfied its premise: 12 is weaker than 200. Few get there when several conditions must hold at once.
+- **Fewer than 10 different inputs that satisfy the premise, and it is not known whether there are more: the check did not finish.** It is not a pass. The message says how many were found and why there is no proof (`checkIncomplete`, section 3). When those few are all there are and each was checked, the claim is `sampled`, and its text says that no other input reaches it.
 - For an invariant on an operation, that text is in `claim` of `evidence` (`get_coverage`), not on the Predicate: `checks` on the Predicate only says that it can be computed. `bounded` gives the list size: "at most 8 item(s)".
 - Whether the values after an operation fit their types is checked too, but nothing shows when that was only sampled. Give rows at the limits.
 
@@ -29,12 +30,31 @@
 | `checkIncomplete` | `*_check_incomplete`, `*.sampling_incomplete`, `example.evaluation_incomplete` | No | Make it checkable (section 3) |
 | `information` | `semantic.text_number_unmarked`, `operation.failures_overlap`, `example.boundary_uncovered` | No | Read each one |
 
-`preExisting: true` marks a finding that was there before this change set. `mergeBlocked` is true for an error and for a known contradiction that this change set causes. False does not mean done: unfinished and unchecked findings, approvals and threads are not in it.
+`preExisting: true` marks a finding that was there before this change set.
+
+**What stops the merge** carries `blocksMerge: true`: every error, and a known contradiction that this change set causes and nobody has waived. The `level` of such a contradiction is still `advisory`, so do not judge by the level. `mergeBlocked` sums it up:
+
+| `mergeBlocked` | Meaning |
+| --- | --- |
+| `true` | At least one finding has `blocksMerge` |
+| `false` | The content does not block. Only this value says so |
+| `null` | Not known yet: a claim the merge waits for has no result (`checks.mergeOpen`), or the base cannot be read. Not a pass: call again with `wait: true` |
+
+`false` does not mean done. Unfinished and unchecked findings do not block, and drafts, approvals, blocking threads and Impact confirmations are checked by the merge itself.
+
+**What stops the handoff** is a separate question: `readiness.blocking` in `get_spec_materials`. Known contradictions that nobody has waived block it, even when they were there before. Coverage gaps block it only when the Workspace says so, in `handoff.blockingCoverageGaps` (`get_change_set_workspace_settings`; empty by default):
+
+- `testBasis`: a Rule without evidence (`coverage.no_evidence`).
+- `exampleTargets`: a formula, a Predicate, a threshold, a table rule, an outcome, an effect or another target that no row reaches with an expected value that passes (`coverage.example_target`), including the outcomes of the operations that the Rules in scope anchor on.
+
+So a change set can merge and still not be ready to hand over. Read the setting before you say that a gap does not matter, and close the gap with rows. Do not change the setting to get past it: what blocks is a decision of the people who own the Workspace.
 
 Common ones that are not in the other files:
 
 | Finding | What to do |
 | --- | --- |
+| `example.value_invalid` | An error. A value in a row does not fit its type: out of range, a field missing or not declared, an identity that repeats, a `ref` to no item in the list the row gives. Correct the row. When the requirement does allow the value, the type is wrong |
+| `fixture.value_mismatch` | The same, for example data: its value does not fit the noun |
 | `formula.result_out_of_range` | An input takes the result out of its range. A limit on the inputs, a `max` in the formula, or a refusal is missing: ask which |
 | `formula.branch_unreachable` | A branch can never happen. The condition is wrong, or the branch is not needed |
 | `semantic.dependency_cycle` | Definitions depend on each other in a circle. Break it |
@@ -55,9 +75,10 @@ The service lets an unfinished or unchecked spec through for now. The goal is a 
    - judge one generic item with scalar nouns instead of a whole list;
    - read fewer lists in one claim; replace "fewer than N are larger" with `collect` and `limit`;
    - move combinations into a decision table, or split a table with many columns;
-   - make a Lifecycle smaller.
+   - make a Lifecycle smaller;
+   - when too few inputs satisfy the premise, act on the reason the message gives. For a product of two values, state the bound that the requirement gives, not a product in `assume`. For a budget, split the claim or the premise. Otherwise add rows at that place, and say in the notes that the check is not finished.
 4. **Every claim that is only sampled**, read from `checks`:
-   - declare the ranges and `maxItems` that the requirement gives;
+   - declare the ranges that the requirement gives. Write `maxItems` only when the business really limits the list; otherwise accept **bounded**, which is the expected result for a correct rule about a list without a limit;
    - when few samples reach the claim, write the inputs so that more of them are valid: a start and a length instead of a start and an end;
    - write a factor that never changes as a constant formula, so that no variable multiplies another;
    - make a limit that is a setting a noun, so that small values are tried;
