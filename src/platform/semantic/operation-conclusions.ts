@@ -1259,7 +1259,8 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const given = [...(returnedRead.some(noun => returned.has(noun)) ? ['returns'] : []), ...(returnedRead.some(noun => !returned.has(noun)) ? ['picks'] : [])].join(' or ')
 	// 加上前提的那一次沒有算完時，那裡可能還有真的反例，不能說檢查算完了。
 	const settled = assumed.verdict.status === 'proved' || assumed.verdict.status === 'vacuous' || assumed.verdict.status === 'sampled'
-	return { verdict: { status: 'incomplete', ...(settled ? { settled } : {}), reason: `the Predicate reads ${names(returnedRead)}, which the operation ${given} and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns` }, cost }
+	const unfinished = assumed.verdict.status === 'incomplete' ? `. The check that does assume it did not finish: ${assumed.verdict.reason}` : ''
+	return { verdict: { status: 'incomplete', ...(settled ? { settled } : {}), reason: `the Predicate reads ${names(returnedRead)}, which the operation ${given} and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns${unfinished}` }, cost }
 }
 
 /**
