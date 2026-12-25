@@ -1017,6 +1017,11 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 					followUp[target] = root(node)
 				continue
 			}
+			if ('formula' in entry) {
+				// 整份的新內容是清單公式（edits.ts）。
+				followUp[noun] = made({ formula: entry.formula }, path)
+				continue
+			}
 			const items = entering<ItemSource>({ name: noun, type }, entry as ExpressionListMap, undefined)
 			const written = (entry as ExpressionListMap).set
 			const set = new Map(Object.entries(written)
@@ -1040,6 +1045,7 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 		properties[name] = made({
 			...(property.assume ? { assume: root(mentioned(`properties:${name}:assume`, predicate(property.assume, [...base, 'assume'], undefined), [...base, 'assume'])!) } : {}),
 			...(property.followUp || next.length > 0 ? { followUp: ordered } : {}),
+			...(property.sourceOnly ? { sourceOnly: property.sourceOnly } : {}),
 			holds: root(mentioned(`properties:${name}:holds`, predicate(property.holds, [...base, 'holds'], undefined), [...base, 'holds'])!),
 		}, base)
 	}

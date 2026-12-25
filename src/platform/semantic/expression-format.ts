@@ -14,13 +14,16 @@ import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldFor
  * expression: {
  *   formulas?:   { <公式 ID>: { key, title?, type: <純量型別> | { noun: <名詞 ID> }, expression: <運算式> } },
  *   predicates?: { <Predicate ID>: { key, title?, predicate: <Predicate> } },
- *   properties?: { <性質 ID>: { key, title?, assume?: <Predicate>, followUp?: { <名詞 ID>: <運算式> | { op: "map", as?, set: { <欄位 ID>: <運算式> } } }, holds: <Predicate> } },
- *   effects?:    [{ outcome: <結果 ID>, set: { <名詞 ID>: <運算式> | { op: "map", as?, set: { <欄位 ID>: <運算式> } } } }]
+ *   properties?: { <性質 ID>: { key, title?, assume?: <Predicate>, followUp?: { <名詞 ID>: <運算式> | <list 的改法> }, holds: <Predicate> } },
+ *   effects?:    [{ outcome: <結果 ID>, set: { <名詞 ID>: <運算式> | <list 的改法> } }]
  * }
+ * <list 的改法> = { op: "map", as?, set: { <欄位 ID>: <運算式> } }
+ *   | { edit: { remove?: { as?, where: <Predicate> }, change?: { as?, where?: <Predicate>, set: { <欄位 ID>: <運算式> } }, add?: [{ record: { <欄位 ID>: <運算式> } }] } }
+ *   | { formula: <清單公式 ID> }
  * ```
 
  * - **效果**（`effects`，建模擴充第 4 步；11 §7.3「錨在操作上」〔共識：D463〕，D489）：錨在操作上的 `effect` Rule 寫「某個結果把名詞改成什麼」。`set` 重用性質
- *   `followUp` 的形狀（名詞 ID → 由操作前的值算出的新值，list 名詞用 `map` 改每一筆的欄位）。一筆效果對一個結果，`outcome` 要是這條 Rule 某個 `effect` 錨點的
+ *   `followUp` 的形狀（名詞 ID → 由操作前的值算出的新值，list 名詞用 `map` 改每一筆的欄位，用 `edit` 移除、改、新增幾筆，或整份換成一個清單公式）。一筆效果對一個結果，`outcome` 要是這條 Rule 某個 `effect` 錨點的
  *   結果（同一個資源裡的欄位組合，寫入時拒絕，`anchors.ts`）；同一個結果只能寫一筆。改了結果的 `changes`、`returns` 都沒列的名詞、寫了有 `definedBy` 的名詞是 validate 的 B 級
  *   （`index-contributors.ts`，D463、D468、D486）。
  * - **Lifecycle 的狀態**（`{ state: { lifecycleId, member? }, in: [<狀態 ID>…] }`，D463 (2)）：Predicate 的一種，「那份 Lifecycle（member 路徑指到的 FSM）目前的狀態在這幾個
@@ -35,7 +38,7 @@ import { compiledNamesToIds, hasLoosen, NOUN_TYPE_INVALID, enterItem, isFieldFor
  *   可以直接寫純量型別（直接寫的 enum 照名詞 enum 的寫法，值是帶 ID 的元素，D358），也可以寫 `{ noun }` 沿用純量名詞的型別；加 `optional: true` 是可以沒有值（D498 (1)），兩種寫法都可以加。
  * - **數值**：字面值的值寫入時轉成正規形式（D369），帶單位的字面值的 `unit` 是正規的存放形式（D359、D366）。
  * - **作者撰寫的性質**（`properties`，W-03g2；11 §6「撰寫格式」〔共識：D361〕）：以元素 ID 為 key。`assume` 是來源輸入要滿足的 Predicate；`followUp` 是第二組
- *   輸入，名詞 ID → 由來源輸入算出的新值，list 名詞用 `{ op: "map", set }` 改每一筆的欄位（欄位 ID → 運算式）；`holds` 是要成立的 Predicate，引用加上
+ *   輸入，名詞 ID → 由來源輸入算出的新值，list 名詞用 `{ op: "map", set }` 改每一筆的欄位（欄位 ID → 運算式），或照效果的寫法用 `edit`、`{ formula }`；`holds` 是要成立的 Predicate，引用加上
  *   `run: "followUp"` 時讀第二組輸入的值（只有寫了 `followUp` 的性質可以用）。性質不被引用，不進名稱空間，`key` 只在這條 Rule 的性質之間不重複
  *   〔推得：D324〕。寫入時拒絕的診斷碼是 {@link PROPERTY_INVALID}。
  *
@@ -393,8 +396,8 @@ function walkState(value: Readonly<Record<string, unknown>>, path: string, conte
 }
 
 /**
- * 性質（存放的形式）換成 bedrock 的 `ExpressionProperty`：`assume`、`holds` 照 Predicate，`followUp` 的名詞 ID、`map` 的欄位 ID 換成 ID 衍生的名稱並記成
- * 引用（`noun`、`field`）。`map` 的運算式讀的是來源那一筆的欄位，所以 `{ field }` 的 list 是那個名詞。形狀不對的部分照原樣，由 bedrock 的形狀檢查報。
+ * 性質（存放的形式）換成 bedrock 的 `ExpressionProperty`：`assume`、`holds` 照 Predicate，`followUp` 的名詞 ID、`map`、`edit` 的欄位 ID 換成 ID 衍生的名稱並記成
+ * 引用（`noun`、`field`）。`map`、`edit` 的運算式讀的是來源那一筆的欄位，所以 `{ field }` 的 list 是那個名詞。形狀不對的部分照原樣，由 bedrock 的形狀檢查報。
  */
 export function walkProperty(value: unknown, path: string, context: WalkContext): unknown {
 	if (!isRecord(value)) return value
@@ -406,32 +409,53 @@ export function walkProperty(value: unknown, path: string, context: WalkContext)
 }
 
 /**
- * 性質的 `followUp`、效果的 `set`（D463）：名詞 ID → 運算式，list 名詞用 `{ op: "map", set: { <欄位 ID>: <運算式> } }`。名詞 ID、欄位 ID 換成 ID 衍生的名稱並記成引用
- * （`noun`、`list`、`field`）；`map` 的運算式讀的是來源那一筆的欄位。`at` 是這個物件的位置。
+ * 性質的 `followUp`、效果的 `set`（D463）：名詞 ID → 運算式；list 名詞用 `{ op: "map", set: { <欄位 ID>: <運算式> } }`、`{ edit: { remove?, change?, add? } }`，或整份換成一個清單公式 `{ formula }`
+ * （補格式組 3b）。名詞 ID、欄位 ID 換成 ID 衍生的名稱並記成引用（`noun`、`list`、`field`）；`map`、`remove`、`change` 讀的是來源那一筆的欄位，`add` 的每一筆沒有「這一筆」可以讀。`at` 是這個物件的位置。
  */
 export function walkFollowUp(value: unknown, at: string, context: WalkContext): unknown {
 	if (!isRecord(value)) return value
 	const followUp: Record<string, unknown> = {}
 	for (const [noun, entry] of Object.entries(value)) {
 		const entryAt = jsonPointer(at, noun)
-		const mapped = isRecord(entry) && entry.op === 'map' && isRecord(entry.set)
-		// `map` 改的是 list 名詞（引用的種類是 `list`，和 `sum` 的 `list` 一樣要是 list 名詞），其他是純量名詞。
-		const id = idAt(context, noun, entryAt, mapped ? 'list' : 'noun', 'A noun changed by followUp')
-		const name = id === undefined ? noun : refName(context, mapped ? 'list' : 'noun', id)
-		if (isRecord(entry) && entry.op === 'map' && isRecord(entry.set)) {
-			const set: Record<string, unknown> = {}
-			const from = reached(id, entry.as)
-			for (const [field, item] of Object.entries(entry.set)) {
-				const fieldAt = jsonPointer(`${entryAt}/set`, field)
-				const fieldId = idAt(context, field, fieldAt, 'field', 'A field changed by a followUp map', id === undefined ? {} : { list: id })
-				set[fieldId === undefined ? field : refName(context, 'field', fieldId)] = walkNode(item, fieldAt, context, from)
+		// `map` 和 `edit` 讀這份 list 原來的內容（引用的種類是 `list`，和 `sum` 的 `list` 一樣要是 list 名詞）；整份換成一個公式只寫不讀；其他是純量名詞。
+		const kind = isListChange(entry) ? 'list' : 'noun'
+		const id = idAt(context, noun, entryAt, kind, 'A noun changed by followUp', isWholeChange(entry) ? { whole: true } : {})
+		const name = id === undefined ? noun : refName(context, kind, id)
+		const fields = (set: Readonly<Record<string, unknown>>, setAt: string, what: string, as: unknown): Record<string, unknown> => {
+			const copy: Record<string, unknown> = {}
+			const from = reached(id, as)
+			for (const [field, item] of Object.entries(set)) {
+				const fieldAt = jsonPointer(setAt, field)
+				const fieldId = idAt(context, field, fieldAt, 'field', `A field changed by a followUp ${what}`, id === undefined ? {} : { list: id })
+				copy[fieldId === undefined ? field : refName(context, 'field', fieldId)] = walkNode(item, fieldAt, context, from)
 			}
-			followUp[name] = { ...entry, set }
+			return copy
+		}
+		if (isListMap(entry)) followUp[name] = { ...entry, set: fields(entry.set, `${entryAt}/set`, 'map', entry.as) }
+		else if (isListEdit(entry)) {
+			const { remove, change, add } = entry.edit
+			const where = (part: Readonly<Record<string, unknown>>, partAt: string) => Object.hasOwn(part, 'where') ? { where: walkPredicate(part.where, `${partAt}/where`, context, reached(id, part.as)) } : {}
+			const edit: Record<string, unknown> = { ...entry.edit }
+			if (isRecord(remove)) edit.remove = { ...remove, ...where(remove, `${entryAt}/edit/remove`) }
+			if (isRecord(change)) edit.change = { ...change, ...where(change, `${entryAt}/edit/change`), ...(isRecord(change.set) ? { set: fields(change.set, `${entryAt}/edit/change/set`, 'edit', change.as) } : {}) }
+			if (Array.isArray(add)) edit.add = add.map((item, index) => walkNode(item, `${entryAt}/edit/add/${index}`, context))
+			followUp[name] = { ...entry, edit }
 		}
 		else followUp[name] = walkNode(entry, entryAt, context)
 	}
 	return followUp
 }
+
+/** `followUp`、`set` 對 list 名詞的 `map`。 */
+export type StoredListMap = Readonly<{ op: 'map'; as?: unknown; set: Readonly<Record<string, unknown>> }>
+export const isListMap = (entry: unknown): entry is StoredListMap => isRecord(entry) && entry.op === 'map' && isRecord(entry.set)
+/** `followUp`、`set` 對 list 名詞的 `edit`（補格式組 3b）：先移除、再改、再新增，三段都讀原來的內容。裡面的形狀由 bedrock 檢查。 */
+export type StoredListEdit = Readonly<{ edit: Readonly<Record<string, unknown>> }>
+export const isListEdit = (entry: unknown): entry is StoredListEdit => isRecord(entry) && isRecord(entry.edit)
+/** 逐筆改一份清單的寫法：讀它原來的內容。 */
+export const isListChange = (entry: unknown): entry is StoredListMap | StoredListEdit => isListMap(entry) || isListEdit(entry)
+/** 整份換成一個公式（{@link isListChange} 以外，list 名詞唯一的寫法）：不讀原來的內容。 */
+const isWholeChange = (entry: unknown): boolean => isRecord(entry) && typeof entry.formula === 'string' && Object.keys(entry).length === 1
 
 /** 存放的一筆效果（D463）。 */
 export type StoredEffect = Readonly<{ outcome: string; set: Readonly<Record<string, unknown>> }>

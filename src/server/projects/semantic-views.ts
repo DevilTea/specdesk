@@ -6,6 +6,7 @@ import { coverageWithDecisions } from '../../platform/handoff/context'
 import type { HandoffSource } from '../../platform/handoff/pinned'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { resourceDeleted } from '../../platform/semantic/anchors'
+import { operationEffectViews, ruleEffectViews, type EffectView } from '../../platform/semantic/effect-views'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
@@ -69,6 +70,8 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	 * 情境的結果來自和追溯矩陣同一份覆蓋（D455 的 `exampleTargets`）。
 	 */
 	featurePage?: FeaturePageView
+	/** Rule 和操作才有，而且有 `effect` 時才有：每個 `effect` 把名詞改成什麼（`effect-views.ts`）；操作的是錨在它上面的每條沒有刪除的 Rule 的。 */
+	effects?: readonly EffectView[]
 	/** Rule 才有：閱讀模式第 2 層的一個例子（11 §6〔共識：D435 (4)〕，`rule-reading.ts`）。 */
 	example?: RuleReadingExample
 	/**
@@ -102,6 +105,12 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	 */
 	outcomes?: Readonly<Record<string, OutcomeLabel>>
 }>
+
+/** 節點檢視的 `effects`（{@link SemanticNodeSourceView}）。 */
+function effectsOf(index: DerivedIndex, node: Readonly<{ kind: string; id: string }>): Readonly<{ effects?: readonly EffectView[] }> {
+	const effects = node.kind === 'rule' ? ruleEffectViews(indexWorld(index), node.id) : node.kind === 'operation' ? operationEffectViews(indexWorld(index), node.id) : []
+	return effects.length > 0 ? { effects } : {}
+}
 
 /** 操作的一個結果的名稱（{@link SemanticNodeSourceView.outcomes}）。 */
 export type OutcomeLabel = Readonly<{ key: string; title: string; kind: string; code: string; operation: string }>
@@ -344,6 +353,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(view.node.kind === 'noun' ? { referencedBy: await nounReferences(index, id) } : {}),
 					...(feature ? { featurePage: feature } : {}),
 					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data), ...ruleOutcomeLabels(index, storedData(index, view.node.id) ?? {}) } : {}),
+					...effectsOf(index, view.node),
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),
 					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),

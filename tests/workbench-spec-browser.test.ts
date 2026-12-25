@@ -114,6 +114,34 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
 ]
 
+/**
+ * `effects` 分支多出來的內容（D463；設計 research/logic-extension.md §4.2），掛在訪客登記（Feature x）底下：換發訪客證的操作，效果移除、改、新增清單的筆，也改一個純量；
+ * 另一個結果把整份清單換成公式。main 和 `fees` 的內容不動，前面幾個測試數的操作和列數才不會變。
+ */
+const effects = (feature: string): readonly SemanticOperation[] => [
+	{ op: 'create', kind: 'noun', alias: 'tmp:passes', data: { key: 'passes', title: '訪客證清單', definition: '發出去的訪客證。', type: { type: 'list', maxItems: 5, identity: 'code', fields: [{ key: 'code', title: '編號', type: { type: 'integer', min: '0', max: '9' } }, { key: 'uses', title: '次數', type: { type: 'integer', min: '0', max: '9' } }] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:lost', data: { key: 'lost', title: '遺失的編號', definition: '回報遺失的訪客證。', type: { type: 'integer', min: '0', max: '9' } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:renewals', data: { key: 'renewals', title: '換發狀態', definition: '有沒有換發過。', type: { type: 'enum', values: ['none', 'renewed'] } } },
+	{ op: 'create', kind: 'operation', alias: 'tmp:renewPass', data: { key: 'renewPass', title: '換發訪客證', params: ['lost'], outcomes: [{ key: 'renewed', code: 'RENEWED', title: '已換發', kind: 'success', changes: ['passes', 'renewals'] }, { key: 'cleaned', code: 'CLEANED', title: '只清理', kind: 'success', changes: ['passes'] }] } },
+	rule('tmp:renewal', feature, '換發時移除遺失的那一張，用過的歸零，再發一張新的。', {
+		anchors: ['renewed', 'cleaned'].map(outcome => ({ operationId: 'renewPass', kind: 'effect', outcome })),
+		expression: {
+			formulas: { kept: { title: '留下的', type: { noun: 'passes' }, expression: { op: 'collect', list: 'passes' } } },
+			effects: [
+				{ outcome: 'renewed', set: {
+					passes: { edit: {
+						remove: { as: 'gone', where: { op: 'eq', args: [{ field: 'code', of: 'gone' }, { noun: 'lost' }] } },
+						change: { as: 'used', where: { op: 'gt', args: [{ field: 'uses', of: 'used' }, { literal: { type: 'integer', value: '3' } }] }, set: { uses: { literal: { type: 'integer', value: '0' } } } },
+						add: [{ record: { code: { noun: 'lost' }, uses: { literal: { type: 'integer', value: '1' } } } }],
+					} },
+					renewals: { literal: { type: 'enum', value: 'renewed' } },
+				} },
+				{ outcome: 'cleaned', set: { passes: { formula: 'kept' } } },
+			],
+		},
+	}),
+]
+
 let server: WorkbenchServer
 let browser: Browser
 let admin: TestAccount
@@ -130,7 +158,7 @@ beforeAll(async () => {
 	let engine!: FileNativePersistence
 	remote = await createBareRepository({ prepare: async (workTree) => {
 		engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS, documents: PRODUCT_RESOURCE_DOCUMENTS })
-		await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'fees'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
+		await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'fees', 'effects'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
 		git(workTree, 'add', '-A')
 		git(workTree, 'commit', '-q', '-m', 'workspace')
 		git(workTree, 'branch', 'dev')
@@ -146,6 +174,14 @@ beforeAll(async () => {
 	git(remote.workTree, 'add', '-A')
 	git(remote.workTree, 'commit', '-q', '-m', 'fees')
 	git(remote.workTree, 'push', '-q', 'origin', 'fees')
+	git(remote.workTree, 'checkout', '-q', 'main')
+	// effects 也從 main 分出去。
+	git(remote.workTree, 'checkout', '-q', '-b', 'effects')
+	const changing = await write(engine, effects(ids.x!))
+	ids = { ...ids, ...Object.fromEntries(Object.entries(changing.aliases).map(([alias, id]) => [alias.slice(4), id])) }
+	git(remote.workTree, 'add', '-A')
+	git(remote.workTree, 'commit', '-q', '-m', 'effects')
+	git(remote.workTree, 'push', '-q', 'origin', 'effects')
 	git(remote.workTree, 'checkout', '-q', 'main')
 	slug = `sp-${uniqueUsername('s').slice(-6)}`
 	expect((await api('POST', '/api/projects', { name: 'Spec screens', slug })).status).toBe(201)
@@ -917,6 +953,24 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		}
 		finally { await close(context, page) }
 	}, 180_000)
+
+	it('shows what each outcome does to its nouns: items removed, changed and added, a whole list replaced and a value set, on the Rule and on the operation (D463)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const node = await openNode(page, ids.renewal!, 'effects')
+			await node.locator('[data-spec-rule-effects] [data-spec-effect]').first().waitFor({ timeout: 15_000 })
+			expect(await attributes(page, '[data-spec-rule-effects] [data-spec-effect-kind]', 'data-spec-effect-kind')).toEqual(['items', 'value', 'whole'])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect] > p')).toEqual(['After the outcome “已換發”', 'After the outcome “只清理”'])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect-remove]')).toEqual([expect.stringMatching(/^Remove every item where.*編號.*遺失的編號/u)])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect-change]')).toEqual([expect.stringMatching(/^Change every item where.*次數.*3.*次數 becomes\s*0$/u)])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect-add]')).toEqual([expect.stringMatching(/^Add an item\s*編號:\s*遺失的編號\s*次數:\s*1$/u)])
+			await openNode(page, ids.renewPass!, 'effects')
+			await page.locator('[data-spec-outcome-effects]').first().waitFor({ timeout: 15_000 })
+			expect(await attributes(page, '[data-spec-outcome-effects] [data-spec-effect-kind]', 'data-spec-effect-kind')).toEqual(['items', 'value', 'whole'])
+			expect(await attributes(page, '[data-spec-outcome-effects] [data-spec-effect] > a', 'data-spec-node-link')).toEqual([ids.renewal, ids.renewal])
+		}
+		finally { await close(context, page) }
+	}, 90_000)
 
 	it('says no value where a value may be left out: the noun, its fields, a decision table cell, an example row and the filled step (D498 (1))', async () => {
 		const { context, page } = await signedIn()

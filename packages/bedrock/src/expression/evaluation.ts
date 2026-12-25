@@ -11,6 +11,7 @@ import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale,
 import { diagnostic, getCompiled } from './definition'
 import { cellType, entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listFormulaOf, listType, OWNER, placedLast, readFrom, SINGLE } from './lists'
 import { LIST } from './lowering'
+import { ITEM } from './open-sets'
 import { matchPattern, patternOf, spend } from './pattern'
 import { listName, notLowered, onlyIfOf } from './records'
 import { digitCount, isLine, NUMBER } from './shape'
@@ -74,14 +75,13 @@ function valueKey(value: Given): string {
 
 /** 每個 list 的值依識別值找那一筆（沿 ref 讀時用）；同一份值只建一次。 */
 const indexes = new WeakMap<readonly Item[], ReadonlyMap<string, Item>>()
-function itemWith(items: readonly Item[], identity: string, key: string): Item {
+function itemWith(items: readonly Item[], identity: string, key: string): Item | undefined {
 	let index = indexes.get(items)
 	if (!index) {
 		index = new Map(items.map(item => [valueKey(item.values[identity] as Given), item]))
 		indexes.set(items, index)
 	}
-	// 參照完整性在讀輸入時檢查過，沿 ref 讀到的 list 也一定是輸入（D487 (1)），所以一定找得到。
-	return index.get(key)!
+	return index.get(key)
 }
 
 const NO_VALUE: Value = Object.freeze({ kind: 'absent' })
@@ -153,7 +153,7 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 	}
 }
 
-function readInputs(compiled: CompiledExpression, raw: unknown, needed: ReadonlySet<string>): Inputs | readonly ExpressionDiagnostic[] {
+function readInputs(compiled: CompiledExpression, raw: unknown, needed: ReadonlySet<string>, sourceOnly?: readonly string[]): Inputs | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
 	const inputs = new Map<string, Value | readonly Item[]>()
 	// 讀輸入時比對樣式的步數和一次求值的 work 相同，輸入再多、再長也會停。
@@ -228,7 +228,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 	if (issues.length)
 		return issues
 	// 參照完整性（D467 (2)、D487 (1)）：識別值不重複；ref 只在給了對方的值時檢查。
-	const problems = integrityProblems(compiled, inputs, [])
+	const problems = integrityProblems(compiled, inputs, [], sourceOnly)
 	return problems.length ? problems : inputs
 }
 
@@ -252,15 +252,18 @@ function removedFrom(inputs: Inputs, places: ReadonlyMap<string, readonly Source
 	}
 }
 
-/** 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面，`removed` 是不算的那些筆。 */
-function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath, removed?: (list: string, index: number) => boolean): readonly ExpressionDiagnostic[] {
+/**
+ * 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面，`removed` 是不算的那些筆。`sourceOnly` 的名詞不看它們的 ref 指不指得到：展開之後的名稱是名詞的名稱後面接 `.` 或
+ * `#`（lowering.ts、open-sets.ts），作者寫的名稱沒有這兩個字元。
+ */
+function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath, sourceOnly: readonly string[] = [], removed?: (list: string, index: number) => boolean): readonly ExpressionDiagnostic[] {
 	const lists = new Map<string, readonly Readonly<Record<string, Value>>[]>()
 	for (const [name, value] of inputs) {
 		if (Array.isArray(value))
 			lists.set(name, (value as readonly Item[]).map(item => item.values))
 	}
 	return integrityIssues(compiled.definition, lists, value => value.kind === 'absent' ? undefined : valueKey(value))
-		.filter(issue => !removed?.(issue.list, issue.index))
+		.filter(issue => !removed?.(issue.list, issue.index) && !(issue.kind === 'missing' && sourceOnly.includes(issue.list.split(/[.#]/)[0]!)))
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
@@ -677,7 +680,11 @@ function followed(node: { readonly field: string, readonly follow?: readonly str
 		if (value.kind === 'absent')
 			throw absent(path, value)
 		const target = (listType(state.compiled.definition, type)!.fields[field] as { list: string }).list
-		current = itemWith(state.inputs.get(target) as readonly Item[], listType(state.compiled.definition, target)!.identity!, valueKey(value))
+		// 參照完整性在讀輸入時檢查過，沿 ref 讀到的 list 也一定是輸入（D487 (1)），所以一定找得到；例外是只屬於來源輸入的名詞（`sourceOnly`），和核對證明時（proof-audit.ts）讀的第二組輸入是清單公式，還沒檢查。
+		const found = itemWith(state.inputs.get(target) as readonly Item[], listType(state.compiled.definition, target)!.identity!, valueKey(value))
+		if (!found)
+			throw new Failure(diagnostic('INPUT_INVALID', path, integrityMessage({ kind: 'missing', list: type, index: current.index, field, key: valueKey(value), target })))
+		current = found
 		value = current.values[next]!
 		type = target
 		field = next
@@ -926,7 +933,7 @@ export function evaluateCompiled(compiled: CompiledExpression, inputs: unknown, 
 		compiled.dependencies.formulas[name]!.transitiveNouns.forEach(noun => needed.add(noun))
 	for (const name of predicates)
 		compiled.dependencies.predicates[name]!.transitiveNouns.forEach(noun => needed.add(noun))
-	const read = readInputs(compiled, inputs, needed)
+	const read = readInputs(compiled, inputs, needed, request.sourceOnly)
 	if (!(read instanceof Map))
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const comparisons: ExpressionComparisonRecord[] = []
@@ -1035,7 +1042,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	const read = readInputs(compiled, inputs, new Set(needed))
 	if (!(read instanceof Map))
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
-	const { assume, followUp, holds } = compiled.definition.properties![property]!
+	const { assume, followUp, sourceOnly, holds } = compiled.definition.properties![property]!
 	const path: SourcePath = ['properties', property]
 	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 }
 	let second: Map<string, Value | readonly Item[]> | undefined
@@ -1054,7 +1061,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				throw absent(at, value)
 			return true
 		}
-		const outside = (at: SourcePath): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, 'The follow-up value is outside the range of its type') })
+		const outside = (at: SourcePath, message = 'The follow-up value is outside the range of its type'): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, message) })
 		for (const [noun, entry] of Object.entries(followUp)) {
 			const at: SourcePath = [...path, 'followUp', noun]
 			const type = compiled.definition.nouns[noun]!.type
@@ -1066,15 +1073,16 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				continue
 			}
 			if ('formula' in entry) {
-				// 改寫集合之後，新的內容是清單公式（open-sets.ts）：放不進名詞的型別時和別的名詞相同，不是求不出值。
+				// 改寫集合（open-sets.ts）、`edit` 和整份換掉（edits.ts）之後，新的內容是清單公式：放不進名詞的型別時和別的名詞相同，不是求不出值。
 				const { formula } = entry as { formula: string }
 				try {
 					next.set(noun, formulaItems(formula, listFormulaOf(compiled.definition, formula)!, source)
-						.map(item => ({ ...item, list: noun })))
+						.map(({ values, index }): Item => ({ index, list: noun, values: Object.fromEntries(Object.entries(values)
+							.map(([field, value]) => [field, value.kind === 'absent' ? { kind: 'absent', from: { list: noun, field } } : value])) })))
 				}
 				catch (error) {
 					if (error instanceof Failure && error.diagnostic.code === 'RESULT_OUT_OF_RANGE' && error.diagnostic.path.length === 2 && error.diagnostic.path[1] === formula)
-						return outside(at)
+						return outside(at, Object.hasOwn(type.fields, ITEM) ? undefined : error.diagnostic.message)
 					throw error
 				}
 				continue
@@ -1106,8 +1114,8 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				return outside([...path, 'followUp', noun])
 		}
 		second = next
-		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。
-		const broken = integrityProblems(compiled, next, [...path, 'followUp'], removedFrom(next, places))
+		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。只屬於來源輸入的名詞不看。
+		const broken = integrityProblems(compiled, next, [...path, 'followUp'], sourceOnly, removedFrom(next, places))
 		if (broken.length)
 			return { success: true, outcome: 'discarded', diagnostic: broken[0]! }
 		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }

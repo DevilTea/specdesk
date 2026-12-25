@@ -6,6 +6,7 @@ import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/serv
 import SpecDecisionCheck from './SpecDecisionCheck.vue'
 import SpecDataVersions from './SpecDataVersions.vue'
 import SpecDefinitions from './SpecDefinitions.vue'
+import SpecEffects from './SpecEffects.vue'
 import SpecExamplesTable from './SpecExamplesTable.vue'
 import SpecFeaturePage from './SpecFeaturePage.vue'
 import SpecFindings from './SpecFindings.vue'
@@ -201,6 +202,8 @@ const exampleRows = computed(() => {
 })
 const anchorKindLabel = (value: string): string => te(`spec.anchorKind.${value}`) ? t(`spec.anchorKind.${value}`) : value
 
+/** 操作的一個結果的 `effect`。 */
+const effectsAfter = (outcome: string) => (view.value?.effects ?? []).filter(effect => effect.outcome === outcome)
 const table = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined ? decisionTableLayout(data.value.decisionTable, view.value?.decisionTableColumns) : undefined)
 const tableUnreadable = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined && !table.value)
 const hitPolicyLabel = (value: string): string => {
@@ -778,6 +781,14 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                   </ULink>
                 </template>
               </p>
+              <SpecEffects
+                v-if="effectsAfter(outcome.id).length"
+                class="text-xs"
+                :effects="effectsAfter(outcome.id)"
+                :link-to="props.linkTo"
+                show-rule
+                data-spec-outcome-effects
+              />
               <p
                 v-for="(event, index) in outcome.events"
                 :key="index"
@@ -1002,6 +1013,20 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :link-to="props.linkTo"
           :reading="reading"
         />
+        <!-- Rule：效果把名詞改成什麼（D463） -->
+        <SpecSection
+          v-if="kind === 'rule' && view.effects?.length && !folded"
+          name="rule-effects"
+          :title="t('spec.effects.title')"
+          data-spec-rule-effects
+        >
+          <SpecEffects
+            class="rounded-lg border border-default px-3 py-2 text-sm"
+            :effects="view.effects"
+            :outcomes="view.outcomes"
+            :link-to="props.linkTo"
+          />
+        </SpecSection>
         <!-- 只有效果或決策表用到時，上面的公式和性質看不到版本（D500） -->
         <SpecDataVersions
           v-if="ownDataVersions && !folded"

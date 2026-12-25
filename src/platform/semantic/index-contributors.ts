@@ -16,18 +16,20 @@ import { shapeAnchorFindings } from './shape-anchors'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
-import { expressionReferences, inlineTypeElements, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
+import { expressionReferences, inlineTypeElements, isListChange, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
+import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences, type StoredListType } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
-import { NO_RETURNED_LIST, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
+import { listEffectFindings } from './effect-values'
+import { NO_INNER_LIST, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
 import { rankTieFindings } from './rank-ties'
+import { replaceable } from './list-map'
 import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
@@ -329,6 +331,8 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of returnedElsewhereFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 列在 `returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
 		for (const finding of returnedValueFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 同一個結果的好幾個 `effect` 改同一份清單（`effect-values.ts`）。
+		for (const finding of listEffectFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -415,8 +419,8 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		}
 		for (const [noun, { path, through }] of returnedReadByEffect(world, effect, returnedOnlyAfter(world, anchor.operationId))) {
 			const shown = world.keyOf(noun) ?? noun
-			const mapped = world.noun(noun)?.type?.type === 'list' && Object.hasOwn(effect.set, noun) && path.startsWith(jsonPointer(`${effect.path}/set`, noun))
-			found.push({ level, code: 'effect.reads_returned_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shownRead(world, noun, through)}, which the operation ${anchor.operationId} returns: a returned value exists only after the outcome, and an effect reads the values before the operation. ${mapped ? `map changes the items the list already has, and ${shown} has none before the operation; ${NO_RETURNED_LIST}, so writing it another way does not help: take ${shown} out of the effect and say what it contains in the statement of a Rule` : `Read what ${shown} is computed from instead${holdsInnerList(world.noun(noun)?.type) ? `; for the list in it ${NO_RETURNED_LIST}` : ''}`} (11 §2, §7.3).`, file: resource.file, node: resource.id })
+			const own = Object.hasOwn(effect.set, noun) && isListChange(effect.set[noun]) && path.startsWith(jsonPointer(`${effect.path}/set`, noun))
+			found.push({ level, code: 'effect.reads_returned_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shownRead(world, noun, through)}, which the operation ${anchor.operationId} returns: a returned value exists only after the outcome, and an effect reads the values before the operation. ${own ? `map and edit change the items the list already has, and ${shown} has none before the operation. ${replaceable(world.noun(noun)!.type as StoredListType) ? 'Set the whole list to a list formula ({ formula: <name> }) instead' : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet: take ${shown} out of the effect and say what it contains in the statement of a Rule`}` : `Read what ${shown} is computed from instead${holdsInnerList(world.noun(noun)?.type) ? `; for the list in it ${NO_INNER_LIST}` : ''}`} (11 §2, §7.3).`, file: resource.file, node: resource.id })
 		}
 	}
 	for (const [position, anchor] of anchors.entries()) {

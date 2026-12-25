@@ -3,7 +3,7 @@ import { formatExpressionUnit, normalizeExpressionUnit, type ExpressionUnit } fr
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { formulaValueType, listSourceText } from './expression-compile'
-import { EFFECT_INVALID, expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_INVALID, ruleDefinitions, ruleProperties, walkNode, walkPredicate, type DefinitionKind, type ExpressionReference, type StoredFormula } from './expression-format'
+import { EFFECT_INVALID, expressionTooDeep, isListEdit, isListMap, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_INVALID, ruleDefinitions, ruleProperties, walkNode, walkPredicate, type DefinitionKind, type ExpressionReference, type StoredFormula } from './expression-format'
 import { droppedTypeNote, type ExpressionWorld, worldOutputs } from './expression-world'
 import { nameMatch } from './names'
 import { outputKeyName, resolveOutputName } from './defined-by-key-view'
@@ -16,12 +16,13 @@ import { NOUN_TYPE_INVALID, readableType, setElementType, asciiLower, enterItem,
  * expression: {
  *   formulas?:   { <key>: { id?, title?, type: <型別的 key 檢視> | { noun: <名稱> }, expression: <運算式> } },
  *   predicates?: { <key>: { id?, title?, predicate: <Predicate> } },
- *   properties?: { <key>: { id?, title?, assume?: <Predicate>, followUp?: { <名詞的名稱>: <運算式> | { op: "map", as?, set: { <欄位的 key>: <運算式> } } }, holds: <Predicate> } }
+ *   properties?: { <key>: { id?, title?, assume?: <Predicate>, followUp?: { <名詞的名稱>: <運算式> | { op: "map", as?, set: { <欄位的 key>: <運算式> } }
+ *                       | { edit: { remove?: { as?, where }, change?: { as?, where?, set: { <欄位的 key>: <運算式> } }, add?: [{ record: { <欄位的 key>: <運算式> } }] } } }, holds: <Predicate> } }
  * }
  * ```
  *
  * - **性質**（W-03g2，D361）：以 `key` 為 key；`assume`、`followUp`、`holds` 裡的引用和 enum 字面值照下面公式、Predicate 的寫法，`holds` 裡的
- *   引用可以加 `run: "followUp"`。`followUp` 的 key 寫名詞的名稱，`map` 的 `set` 的 key 寫那個 list 名詞的欄位的 `key`（都可以直接寫 ID）；
+ *   引用可以加 `run: "followUp"`。`followUp` 的 key 寫名詞的名稱，`map`、`edit` 的 `set` 和 `add` 的 `record` 的 key 寫那個 list 名詞的欄位的 `key`（都可以直接寫 ID）；
  *   `set` 裡的 `{ field }` 讀的是同一個 list 名詞的欄位。性質不在名稱空間裡，`key` 只在這條 Rule 的性質之間唯一；`id` 沒寫時沿用這條 Rule
  *   裡同 `key` 的既有性質的 ID（ASCII 小寫比對），找不到時工具配發；性質的 ID 只和同一條 Rule 的元素對照（持有者範圍）。
  *
@@ -691,7 +692,9 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			if (segments[0] === 'properties' && segments[2] === 'followUp' && segments.length >= 4) {
 				const noun = followUpNames.get(segments[1]!)?.get(segments[3]!)
 				if (noun) {
-					if (segments[4] === 'set' && segments.length >= 6 && noun.fields.has(segments[5]!)) segments[5] = written(noun.fields.get(segments[5]!)!)
+					// `map` 的欄位在 `set` 底下，`edit` 的在 `edit/change/set` 底下。
+					const field = segments[4] === 'set' ? 5 : segments[4] === 'edit' && segments[5] === 'change' && segments[6] === 'set' ? 7 : undefined
+					if (field !== undefined && noun.fields.has(segments[field] ?? '')) segments[field] = written(noun.fields.get(segments[field]!)!)
 					segments[3] = written(noun.name)
 				}
 			}
@@ -714,7 +717,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 		const { node, predicate, resolveByType, ...names } = writers(world, lookup, resolve, issues)
 		recordNames = names.recordNames
 		/**
-		 * 性質的 `followUp`、效果的 `set`（D463）：key 是名詞（`map` 的 `set` 的 key 是那個 list 名詞的欄位），值是運算式。`names` 記下存放的 ID 對回寫的名稱（診斷位置用）。
+		 * 性質的 `followUp`、效果的 `set`（D463）：key 是名詞（`map`、`edit` 的 `set` 的 key 是那個 list 名詞的欄位），值是運算式。`names` 記下存放的 ID 對回寫的名稱（診斷位置用）。
 		 */
 		const convertFollowUp = (source: Readonly<Record<string, unknown>>, at: string, names: Map<string, Readonly<{ name: string; fields: Map<string, string> }>>, code: string, what: string): Record<string, unknown> => {
 			const followUp: Record<string, unknown> = {}
@@ -728,24 +731,47 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 					continue
 				}
 				if (target !== undefined) names.set(target, { name, fields })
-				if (isRecord(value) && value.op === 'map' && isRecord(value.set)) {
-					const listFields = type?.type === 'list' ? (type as StoredListType).fields : []
+				const listFields = type?.type === 'list' ? (type as StoredListType).fields : []
+				const owner = what === 'followUp' ? 'property' : 'effect'
+				/** `map` 或 `edit` 的 `change` 的 `set`：欄位的名稱換成 ID，運算式讀 `as` 這一筆。 */
+				const convertSet = (source: Readonly<Record<string, unknown>>, setAt: string, form: 'map' | 'edit', as: unknown): Record<string, unknown> => {
 					const set: Record<string, unknown> = {}
-					for (const [fieldKey, fieldValue] of Object.entries(value.set)) {
-						const fieldAt = jsonPointer(`${entryAt}/set`, fieldKey)
+					for (const [fieldKey, fieldValue] of Object.entries(source)) {
+						const fieldAt = jsonPointer(setAt, fieldKey)
 						const field = isUuidV7(fieldKey) ? listFields.find(candidate => candidate.id === fieldKey) : listFields.find(candidate => asciiLower(candidate.key) === asciiLower(fieldKey))
-						if (!field && !isUuidV7(fieldKey) && target !== undefined) issues.push({ code: 'semantic.expression_ref_unresolved', path: fieldAt, message: `The field ${JSON.stringify(fieldKey)} is not a field of the list ${target} this ${what} map changes (D358, D361).` })
+						if (!field && !isUuidV7(fieldKey) && target !== undefined) issues.push({ code: 'semantic.expression_ref_unresolved', path: fieldAt, message: `The field ${JSON.stringify(fieldKey)} is not a field of the list ${target} this ${what} ${form} changes (D358, D361).` })
 						if (field && !isUuidV7(fieldKey)) fields.set(field.id, fieldKey)
 						const stored = field?.id ?? fieldKey
 						if (Object.hasOwn(set, stored)) {
-							issues.push({ code, path: fieldAt, message: `This ${what} map sets the field ${stored} more than once (11 §6, D361, D463).` })
+							issues.push({ code, path: fieldAt, message: `This ${what} ${form} sets the field ${stored} more than once (11 §6, D361, D463).` })
 							continue
 						}
-						const from = reached(target, value.as)
+						const from = reached(target, as)
 						set[stored] = node(fieldValue, fieldAt, from)
-						resolveByType(set[stored], 'formula', fieldAt, fieldValueType(field?.type, listsOf(lookup)), what === 'followUp' ? 'property' : 'effect', from)
+						resolveByType(set[stored], 'formula', fieldAt, fieldValueType(field?.type, listsOf(lookup)), owner, from)
 					}
-					followUp[target ?? name] = { ...value, set }
+					return set
+				}
+				if (isListMap(value)) followUp[target ?? name] = { ...value, set: convertSet(value.set, `${entryAt}/set`, 'map', value.as) }
+				else if (isListEdit(value)) {
+					const { remove, change, add } = value.edit
+					const editAt = `${entryAt}/edit`
+					const convertWhere = (part: Readonly<Record<string, unknown>>, whereAt: string) => {
+						if (!Object.hasOwn(part, 'where')) return {}
+						const from = reached(target, part.as)
+						const where = predicate(part.where, whereAt, from)
+						resolveByType(where, 'predicate', whereAt, undefined, owner, from)
+						return { where }
+					}
+					const edit: Record<string, unknown> = { ...value.edit }
+					if (isRecord(remove)) edit.remove = { ...remove, ...convertWhere(remove, `${editAt}/remove/where`) }
+					if (isRecord(change)) edit.change = { ...change, ...convertWhere(change, `${editAt}/change/where`), ...(isRecord(change.set) ? { set: convertSet(change.set, `${editAt}/change/set`, 'edit', change.as) } : {}) }
+					// 新增的一筆放進這份清單，所以 `record` 的欄位就是清單的欄位。
+					if (Array.isArray(add)) {
+						const items = edit.add = add.map((item, index) => node(item, `${editAt}/add/${index}`)) as unknown[]
+						items.forEach((item, index) => resolveByType(item, 'formula', `${editAt}/add/${index}`, type?.type === 'list' ? type : undefined, owner))
+					}
+					followUp[target ?? name] = { ...value, edit }
 				}
 				else {
 					followUp[target ?? name] = node(value, entryAt)
@@ -945,21 +971,32 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 		}
 		out[section] = map
 	}
-	/** 性質的 `followUp`、效果的 `set`（D463）：名詞和 `map` 的欄位照引用的規則寫名稱或 ID；enum 字面值照同一個規則。 */
+	/** 性質的 `followUp`、效果的 `set`（D463）：名詞和 `map`、`edit` 的欄位照引用的規則寫名稱或 ID；enum 字面值照同一個規則。 */
 	const followUpView = (item: Readonly<Record<string, unknown>>): Record<string, unknown> => {
 		const followUp: Record<string, unknown> = {}
 		for (const [nounId, entry] of Object.entries(item)) {
 			const type = world.noun(nounId)?.type
 			const shownNoun = name(nounId, ['noun'])
-			if (isRecord(entry) && entry.op === 'map' && isRecord(entry.set)) {
-				const fields = type?.type === 'list' ? (type as StoredListType).fields : []
+			const fields = type?.type === 'list' ? (type as StoredListType).fields : []
+			const setView = (source: Readonly<Record<string, unknown>>, as: unknown): Record<string, unknown> => {
 				const set: Record<string, unknown> = {}
-				for (const [fieldId, value] of Object.entries(entry.set)) {
+				for (const [fieldId, value] of Object.entries(source)) {
 					const found = fields.find(candidate => candidate.id === fieldId)
 					const back = found ? fields.find(candidate => asciiLower(candidate.key) === asciiLower(found.key)) : undefined
-					set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', fieldValueType(found?.type, world.lists), reached(nounId, entry.as))
+					set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', fieldValueType(found?.type, world.lists), reached(nounId, as))
 				}
-				followUp[shownNoun] = { ...entry, set }
+				return set
+			}
+			if (isListMap(entry)) followUp[shownNoun] = { ...entry, set: setView(entry.set, entry.as) }
+			else if (isListEdit(entry)) {
+				const { remove, change, add } = entry.edit
+				const whereView = (part: Readonly<Record<string, unknown>>) => Object.hasOwn(part, 'where') ? { where: shown(part.where, 'predicate', undefined, reached(nounId, part.as)) } : {}
+				followUp[shownNoun] = { ...entry, edit: {
+					...entry.edit,
+					...(isRecord(remove) ? { remove: { ...remove, ...whereView(remove) } } : {}),
+					...(isRecord(change) ? { change: { ...change, ...whereView(change), ...(isRecord(change.set) ? { set: setView(change.set, change.as) } : {}) } } : {}),
+					...(Array.isArray(add) ? { add: add.map(item => shown(item, 'formula', type?.type === 'list' ? type : undefined)) } : {}),
+				} }
 			}
 			else followUp[shownNoun] = shown(entry, 'formula', type !== undefined && type.type !== 'list' ? type : undefined)
 		}

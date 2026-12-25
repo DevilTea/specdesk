@@ -909,7 +909,10 @@
       "value_check_incomplete": "沒有檢查完效果會不會用到沒有給的值。",
       "change_unlisted": "效果改的名詞，結果沒有列為會改的，也沒有列為交給呼叫端的。",
       "reads_returned_noun": "效果直接或經過其他定義，讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
-      "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。"
+      "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。",
+      "add_order_unknown": "同一個結果的兩個效果都往有順序的清單新增，不知道誰先誰後。請寫在同一個效果裡，照新增的順序。",
+      "replace_and_edit": "同一個結果的效果，一個把整份清單換掉，另一個逐筆改同一份清單，兩個合不起來。請寫在同一個效果裡。",
+      "add_repeated": "同一個結果的兩個效果各新增一筆內容相同的項目，操作後清單裡會有兩筆。如果是同一件事，留一個就好。"
     },
     "operation": {
       "event_lifecycle_missing": "結果觸發的事件指到不存在的 Lifecycle。",
@@ -2710,6 +2713,19 @@
         "whenUnavailable": "事件不可用時改成「{key}」",
         "creates": "建立"
       }
+    },
+    "effects": {
+      "title": "效果",
+      "after": "結果是「{outcome}」之後",
+      "value": "變成",
+      "whole": "整份換成",
+      "remove": "移除符合條件的每一筆",
+      "change": "改符合條件的每一筆",
+      "changeAll": "改每一筆",
+      "add": "新增一筆",
+      "field": "{field} 變成",
+      "newField": "{field}：",
+      "rule": "寫這個效果的規則"
     },
     "anchorKind": {
       "permission": "權限",

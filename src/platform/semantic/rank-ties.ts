@@ -1,6 +1,6 @@
 import { isRecord } from '../../domain/validation'
 import { listSourceText } from './expression-compile'
-import { ruleEffects } from './expression-format'
+import { isListEdit, isListMap, ruleEffects } from './expression-format'
 import type { SamplingFinding } from './expression-sampling'
 import { worldTypes, type ExpressionWorld } from './expression-world'
 import { enterItem, isFieldForm, isPositionForm, itemStart, reached, readsList, type ReachedItem, type StoredListSource } from './noun-type'
@@ -63,7 +63,16 @@ export function tiedRanks(world: ExpressionWorld, root: unknown): readonly TiedR
 		visit(Object.values(parts), inner)
 	}
 	if (isRecord(root) && !Object.hasOwn(root, 'op')) {
-		for (const [noun, entry] of Object.entries(root)) visit(isRecord(entry) && entry.op === 'map' ? entry.set : entry, isRecord(entry) && entry.op === 'map' ? reached(noun, entry.as) : undefined)
+		for (const [noun, entry] of Object.entries(root)) {
+			if (isListMap(entry)) visit(entry.set, reached(noun, entry.as))
+			else if (isListEdit(entry)) {
+				// 移除和改讀原來的那一筆；新增的沒有那一筆可以讀。
+				const { remove, change, add } = entry.edit
+				for (const part of [remove, change]) if (isRecord(part)) visit([part.where, part.set], reached(noun, part.as))
+				visit(add, undefined)
+			}
+			else visit(entry, undefined)
+		}
 	}
 	else visit(root, undefined)
 	return found

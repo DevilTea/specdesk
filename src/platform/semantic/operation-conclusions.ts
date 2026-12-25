@@ -7,26 +7,27 @@ import { columnSourceKind, columnSourceTarget, isAbsence, localDefinitionTypes, 
 import { checkDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
 import { definedByOf } from './defined-by'
-import { definedInItem, definedSource } from './definedness'
+import { conditionInItem, definedInItem, definedSource } from './definedness'
 import { definitionGraph } from './definition-graph'
+import { callOnly, conditionalGiven, neverGiven, pairHolds, refConnected, resizedLists, valueGiven } from './effect-values'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
-import { holdsInnerList, mayLack, onlyIfOf, refReferences, requiredType, type StoredField, type StoredFieldType, type StoredNounType, type StoredRecordType, type StoredValueType } from './noun-type'
-import { everyItem, listMap, mapSet } from './list-map'
-import { allOf, anyOf, FALSE, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
+import { onlyIfOf, refReferences, type StoredField } from './noun-type'
+import { answered, changedFields, changedWhen, entryFits, everyItem, fieldsAfter, listChange, listMap, mergedListEntry, resizes, type ListChange } from './list-map'
+import { allOf, anyOf, FALSE, notOf, readField, TRUE } from './stored-conditions'
 import { returnedOnlyAfter, targetNounsRead } from './examples-check'
 import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
-import { jointEffect, operationAnchoredRules } from './operation-under-test'
+import { callParams, jointEffect, operationAnchoredRules } from './operation-under-test'
 
 /**
  * 結論衝突的比對（建模擴充第 7 步；11 §7.4「建模擴充的新檢查」〔共識：D464 (2)、D495〕，D361）：模型上（不只是例子列）的兩種已知矛盾。
@@ -694,7 +695,11 @@ type ConclusionClaim = 'property' | Readonly<{ kind: 'given' | 'settled'; own: b
 /** 問會不會讀到沒有的值時：反例裡讀到它的公式或 Predicate（`holds` 自己讀到時沒有）和沒有給的名詞或欄位；沒有找到、但別的失敗擋著時 `unsettled` 是原因。 */
 type AbsentPlace = Readonly<{ owner?: string; unsettled?: string } & MissingValue>
 
-type StoredConclusionProperty = Readonly<{ assume?: unknown; followUp?: Readonly<Record<string, unknown>>; holds: unknown }>
+/** `sourceOnly`：只屬於這一次呼叫的參數（{@link callOnly}）。`moved`：這個結果會改、但 `followUp` 沒有寫的名詞（{@link refsLeftBehind}）。 */
+type StoredConclusionProperty = Readonly<{ assume?: unknown; followUp?: Readonly<Record<string, unknown>>; sourceOnly?: readonly string[]; holds: unknown; moved?: readonly string[] }>
+
+/** 性質怎麼從操作前的值算出操作後的。 */
+const changeOf = ({ followUp, sourceOnly = [] }: StoredConclusionProperty): Pick<StoredConclusionProperty, 'followUp' | 'sourceOnly'> => followUp ? { followUp, sourceOnly } : {}
 
 function referencesOf(property: StoredConclusionProperty): readonly ExpressionReference[] {
 	const references: ExpressionReference[] = []
@@ -858,7 +863,7 @@ const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.s
  * `proved`，前提不成立（或狀態確定走不到）時是 `vacuous`，算不出來、或不知道狀態走不走得到時是 {@link NOT_REPLAYED}。
  */
 function replayOnce(world: ExpressionWorld, premises: readonly unknown[], property: StoredConclusionProperty, given: ExpressionInputs, answers: ReadonlyMap<string, OutputFacts['values']>, outputNouns: ReadonlyMap<string, string>): ConclusionVerdict {
-	const stored: StoredConclusionProperty = { assume: allOf(premises), ...(property.followUp ? { followUp: property.followUp } : {}), holds: property.holds }
+	const stored: StoredConclusionProperty = { assume: allOf(premises), ...changeOf(property), holds: property.holds }
 	const closure = closureOf(world, [], referencesOf(stored))
 	const { result, definition } = compileDefinitions(world, closure, undefined, { properties: { [PROPERTY_NAME]: stored } })
 	if (!result.valid) return NOT_REPLAYED
@@ -889,7 +894,7 @@ function replayOnce(world: ExpressionWorld, premises: readonly unknown[], proper
  */
 function checkOnce(world: ExpressionWorld, premises: readonly unknown[], property: StoredConclusionProperty, claim: ConclusionClaim): Readonly<{ verdict: ConclusionVerdict; cost: number; closure: Closure; raw?: Readonly<Record<string, unknown>> }> & AbsentPlace {
 	const assume = allOf(premises)
-	const stored: StoredConclusionProperty = { ...(assume === TRUE ? {} : { assume }), ...(property.followUp ? { followUp: property.followUp } : {}), holds: property.holds }
+	const stored: StoredConclusionProperty = { ...(assume === TRUE ? {} : { assume }), ...changeOf(property), holds: property.holds }
 	const closure = closureOf(world, [], referencesOf(stored))
 	const compiled = compileDefinitions(world, closure, undefined, claim !== 'property' ? { predicates: { [PROPERTY_NAME]: property.holds, [ASSUME_NAME]: assume } } : { properties: { [PROPERTY_NAME]: stored } })
 	if (!compiled.result.valid) {
@@ -907,6 +912,15 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		cost += 1
 		if (never.result.valid && proveClaim(never.result.data, { kind: 'never', predicate: ASSUME_NAME }).status === 'proved') return { closure, verdict: { status: 'vacuous' }, cost }
 	}
+	// 筆數會變的改法（補格式組 3b）：每一組走得到的輸入都因為別的清單的 ref 指不到而不算數時，bedrock 照樣回報證明，所以另外找一組真的檢查得到的輸入；找不到就不能說證明了。
+	if (result.status === 'proved' && resizedLists(world, property.followUp ?? {}).length > 0) {
+		const reach = reachesHolds(world, closure, stored)
+		cost += reach.cost
+		if (!reach.found) return { closure, verdict: { status: 'incomplete', reason: NOT_REACHED }, cost }
+	}
+	// 同樣的改法，另一份 ref 相連的清單也被這個結果改、這裡卻當成沒有改：指不到的 ref 可能擋掉了真的反例。證明不看 ref 指不指得到，不受影響。
+	const behind = result.status === 'sampled' ? refsLeftBehind(world, closure, property) : undefined
+	if (behind !== undefined) return { closure, verdict: { status: 'incomplete', reason: `the outcome also changes ${world.keyOf(behind) ?? behind}, which a ref connects to a list the effects change, and the claim does not read its value after the outcome, so inputs that matter may have been left out` }, cost }
 	switch (result.status) {
 		case 'proved': return { closure, verdict: { status: 'proved' }, cost }
 		case 'sampled': return { closure, verdict: { status: 'sampled', counts: result.counts, ...(result.bounded ? { bounded: result.bounded } : {}) }, cost, ...absent }
@@ -916,6 +930,12 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 			if (result.reason === 'vacuous') return { closure, verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost }
 			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : incompleteReason(result.reason, result.counts) }, cost }
 	}
+}
+
+/** `followUp` 裡筆數會變的清單，和這個結果也改、但 `followUp` 沒有寫的名詞之間有 ref（哪一個方向都算），而且證明的輸入有那個名詞：那個名詞的 ID。 */
+function refsLeftBehind(world: ExpressionWorld, closure: Closure, { followUp = {}, moved = [] }: StoredConclusionProperty): string | undefined {
+	const changed = resizedLists(world, followUp)
+	return moved.find(noun => closure.nouns.has(noun) && !closure.typeOnly.has(noun) && changed.some(other => refConnected(world, noun, other)))
 }
 
 function incompleteReason(reason: string, counts: ExpressionSampleCounts | undefined): string {
@@ -999,7 +1019,7 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 	// 每一對都比：list 名詞只比兩個都改的欄位，相等不會遞移到沒有共同欄位的一對（D495 (2)）。
 	for (const [at, left] of subject.effects.entries()) {
 		for (const right of subject.effects.slice(at + 1)) {
-			const property = pairProperty(world, noun.type, subject.noun, left, right)
+			const property = pairHolds(world, noun.type, subject.noun, left.effect.set[subject.noun], right.effect.set[subject.noun], subject.effects.map(item => item.effect.set[subject.noun]))
 			if (property === undefined) continue
 			if ('reason' in property) {
 				incomplete ??= property.reason
@@ -1033,116 +1053,6 @@ function weaker(first: Extract<ConclusionVerdict, { status: 'sampled' }>, second
 	const unreached = left.unreached ?? right.unreached
 	return { ...rest, bounded: { size: Math.min(left.size, right.size), ...(unreached ? { unreached } : {}) } }
 }
-
-/**
- * 兩個 `effect` 對一個名詞的比對寫成的性質：兩個運算式在操作前的值上直接比（不經 `followUp`，算出的值超出名詞範圍也照樣比），純量名詞是兩個值相等（集合是
- * 互為子集合）；list 名詞只比兩個都改的欄位（D495 (2)），`forall` 每一筆兩個 `map` 的欄位值相等。沒有共同的欄位時是 undefined（不比）；有一邊不是 `map`
- * （整個 list 一起設定）時寫不出逐筆的比較，是檢查沒有完成。
- *
- * 裡面的清單（D508）只能照抄自己原本的那一份或改成沒有值（bedrock 的 `followUp`），所以兩個都有值時一定是同一份；有一個 `effect` 不是這樣寫（編譯不過，validate 另外報）時是檢查沒有完成。
- */
-function pairProperty(world: ExpressionWorld, type: StoredNounType, noun: string, first: EffectRef, other: EffectRef): StoredConclusionProperty | Readonly<{ reason: string }> | undefined {
-	const left = first.effect.set[noun]
-	const right = other.effect.set[noun]
-	const unkept = (): Readonly<{ reason: string }> | undefined => [left, right].every(value => keepsLists(world, noun, value)) ? undefined : { reason: 'one of the effects is not valid for this noun, which is reported on its own; when the value holds a list, an effect can only keep that list or leave it without a value (D508)' }
-	if (type.type !== 'list') return (holdsInnerList(type) ? unkept() : undefined) ?? { holds: sameWhole(type, left, right, { noun }) }
-	const leftSet = mapSet(left)
-	const rightSet = mapSet(right)
-	if (!leftSet || !rightSet) return { reason: 'one of the effects sets the whole list instead of mapping its fields, which the field-by-field comparison does not cover' }
-	const shared = type.fields.filter(field => Object.hasOwn(leftSet, field.id) && Object.hasOwn(rightSet, field.id))
-	if (shared.length === 0) return undefined
-	if (shared.some(field => field.type.type === 'list' || holdsInnerList(field.type))) {
-		const open = unkept()
-		if (open) return open
-	}
-	const parts = shared.map(field => sameWhole(field.type, leftSet[field.id], rightSet[field.id], { field: field.id }))
-	return { holds: everyItem(noun, parts.length === 1 ? parts[0] : { op: 'all', args: parts }) }
-}
-
-/** 這個運算式設給名詞時編譯得過：裡面的清單照抄自己原本的那一份，或改成沒有值（D508）。 */
-function keepsLists(world: ExpressionWorld, noun: string, value: unknown): boolean {
-	const property = { followUp: { [noun]: value }, holds: TRUE }
-	const closure = closureOf(world, [], referencesOf(property))
-	return closure.problems.length === 0 && compileDefinitions(world, closure, undefined, { properties: { keepsLists: property } }).result.valid
-}
-
-/** 兩個運算式的 `if` 展開後最多幾對（超過時整個直接比）。 */
-const MAX_BRANCH_PAIRS = 64
-
-/** 運算式的 `if` 展開成每一支：走到那一支的條件（照求值的順序）和那一支的值。 */
-function branchesOf(value: unknown, conditions: readonly unknown[] = []): readonly Readonly<{ conditions: readonly unknown[]; value: unknown }>[] {
-	if (!isRecord(value) || value.op !== 'if') return [{ conditions, value }]
-	return [...branchesOf(value.then, [...conditions, value.condition]), ...branchesOf(value.else, [...conditions, notOf(value.condition)])]
-}
-
-/**
- * 兩個運算式的值相同（集合是互為子集合）。`if` 展開成每一對分支各自比：「不走這一對，或兩個值相同」，和直接比兩個 `if` 等價（`any` 照順序求值，沒走到的分支不求值），但證明不必
- * 在每個值上分情況，直接比時幾層 `if` 就會超過證明的上限。
- *
- * enum 的兩個字面值直接知道相不相同；其他的 enum、集合，和展開後太多對的 `record` 先把兩邊放寬成名詞（或欄位）的完整值域再比：bedrock 照 D375 把值沒有交集的比較當成型別錯誤，例如 `gold` 和 `basic`，但兩個
- * `effect` 設成不同的值正是要找的矛盾，不是寫錯的比較。`if` 的型別是兩支的聯集，所以寫成「永遠成立時是原本的運算式，否則是名詞」：值不變。
- * 不經 `followUp`：list 的 `map` 兩邊都要讀操作前那一筆的欄位。數值型別照舊直接比，算出的值超出名詞的範圍也比得到。
- */
-function sameValueOf(declared: StoredFieldType, left: unknown, right: unknown, whole: unknown): unknown {
-	const { type } = declared
-	const optional = mayLack(declared)
-	const widened = (value: unknown) => ({ op: 'if', condition: TRUE, then: value, else: whole })
-	/**
-	 * 可以不給的名詞或欄位（D498 (1)）：兩個都設成沒有是一樣，只有一個是不一樣；都有值時照 `given` 比。必填的有一邊沒有值時操作後的值求不出來，和其他求不出的輸入一樣
-	 * 不算不同（`effect.value_absent` 另外報），其他輸入照比。
-	 */
-	const compared = (a: unknown, b: unknown, given: () => unknown): unknown => {
-		if (!optional) return neverGiven(a) || neverGiven(b) ? TRUE : given()
-		if (neverGiven(a) || neverGiven(b)) return neverGiven(a) && neverGiven(b) ? TRUE : notOf(isPresent(neverGiven(a) ? b : a))
-		return anyOf([allOf([notOf(isPresent(a)), notOf(isPresent(b))]), allOf([isPresent(a), isPresent(b), given()])])
-	}
-	// 裡面的清單（D508）：都有值時是同一份（{@link pairProperty} 先確認過）。
-	if (type === 'list') return compared(left, right, () => TRUE)
-	// 一筆 `record`（D498 (3)）：選到的每一對各自比，逐欄位照欄位的型別比（同一個欄位 ID 的 enum 設成不同的值也比得出來）。
-	if (type === 'record') {
-		const [first, other] = [recordChoices(left), recordChoices(right)]
-		const { fields } = declared
-		const sameFields = (a: unknown, b: unknown) => compared(a, b, () => allOf(fields.map(field => sameValueOf(field.type, readField(a, field.id), readField(b, field.id), readField(whole, field.id)))))
-		if (first.length * other.length > MAX_BRANCH_PAIRS) return compared(left, right, () => ({ op: 'eq', args: [widened(left), widened(right)] }))
-		return allOf(first.flatMap(a => other.map(b => anyOf([...a.conditions, ...b.conditions].map(notOf).concat([sameFields(a.value, b.value)])))))
-	}
-	if (type === 'set') {
-		return compared(left, right, () => {
-			const [a, b] = [widened(left), widened(right)]
-			return { op: 'all', args: [{ op: 'subset', args: [a, b] }, { op: 'subset', args: [b, a] }] }
-		})
-	}
-	const named = type === 'enum' || type === 'ref'
-	const same = (a: unknown, b: unknown): unknown => compared(a, b, () => {
-		if (!named) return { op: 'eq', args: [a, b] }
-		const [x, y] = [enumLiteral(a), enumLiteral(b)]
-		return x !== undefined && y !== undefined ? x === y ? TRUE : FALSE : { op: 'eq', args: [widened(a), widened(b)] }
-	})
-	const [first, other] = [branchesOf(left), branchesOf(right)]
-	if (first.length * other.length > MAX_BRANCH_PAIRS) return same(left, right)
-	return allOf(first.flatMap(a => other.map(b => anyOf([...a.conditions, ...b.conditions].map(notOf).concat([same(a.value, b.value)])))))
-}
-
-
-/**
- * {@link sameValueOf}，加上 `record`（D498 (3)）整筆都要求得出值：有一個欄位求不出值，操作後的整筆就求不出來，前面的欄位不同也不算不同。照原樣讀的一筆每個欄位一起求得出或
- * 求不出，不另外問。
- */
-function sameWhole(type: StoredFieldType | StoredValueType, left: unknown, right: unknown, whole: unknown): unknown {
-	const same = sameValueOf(type, left, right, whole)
-	if (type.type !== 'record') return same
-	const asked = (value: unknown) => isRecord(value) && ['noun', 'formula', 'field'].some(kind => typeof value[kind] === 'string') ? [] : recordGiven(type, value)
-	return allOf([...asked(left), ...asked(right), same])
-}
-
-/** 一定沒有值的寫法（D498 (1)）：`{ absent: true }`，和每一支、每一個都是它的 `if`、`coalesce`。 */
-function neverGiven(value: unknown): boolean {
-	if (!isRecord(value)) return false
-	if (value.op === 'if') return neverGiven(value.then) && neverGiven(value.else)
-	return value.absent === true || (value.op === 'coalesce' && Array.isArray(value.args) && value.args.every(neverGiven))
-}
-
-const enumLiteral = (value: unknown): string | undefined => isRecord(value) && isRecord(value.literal) && value.literal.type === 'enum' && typeof value.literal.value === 'string' ? value.literal.value : undefined
 
 // ---- `effect` 之後的 invariant ----
 
@@ -1237,11 +1147,21 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const changed = Object.keys(followUp).length > 0
 	// 好幾個 `effect` 改同一個名詞時 `followUp` 只取一個：其他的求不出的輸入上，兩個 `effect` 一不一致也不知道。
 	const effectReads = effects.flatMap(item => Object.entries(item.effect.set).filter(([noun]) => Object.hasOwn(followUp, noun)).flatMap(([noun, value]) => referencesOf({ followUp: { [noun]: value }, holds: TRUE })))
-	const prove = (assumed: boolean) => proveProperty(world, premise, {
-		...(assumed ? { assume: { predicate: subject.predicate } } : {}),
-		...(changed ? { followUp } : {}),
+	const proveWith = (parts: readonly unknown[]) => proveProperty(world, premise, {
+		...(parts.length > 0 ? { assume: allOf(parts) } : {}),
+		...(changed ? { followUp, sourceOnly: callOnly(world, subject.operation, followUp) } : {}),
 		holds: changed ? { predicate: subject.predicate, run: 'followUp' } : { predicate: subject.predicate },
+		moved: [...outcome.changes, ...outcome.returns ?? []].filter(noun => !Object.hasOwn(followUp, noun)),
 	}, lifecycles, effectReads, replay)
+	/** 一個 `effect` 移除、另一個改成沒有值的筆，合起來只剩移除；兩個都整份換掉時只取一個。看不出另一個求不出值、這個結果其實沒有答案（另外報）。這種輸入上的反例不算：有反例時，加上兩兩比得出來的前提再證一次。 */
+	const compared = comparisons(world, effects, Object.keys(followUp))
+	const prove = async (assumed: boolean): Promise<ConclusionCheck> => {
+		const parts = assumed ? [{ predicate: subject.predicate }] : []
+		const first = await proveWith(parts)
+		if (first.verdict.status !== 'counterexample' || compared.length === 0) return first
+		const again = await proveWith([...compared, ...parts])
+		return { ...again, cost: first.cost + again.cost }
+	}
 	const returnedRead = invariantReturnedReads(world, subject)
 	if (returnedRead.length === 0) return prove(true)
 	// 讀到這個操作回傳的名詞（見檔頭）：它的值只屬於這一次呼叫，不拿「操作前就滿足 invariant」當前提——那個前提會把真的會發生的呼叫排除掉、證出錯的「成立」（只讀 `params` 算出的回傳值時，前提就是結論）。
@@ -1256,14 +1176,12 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 }
 
 /**
- * invariant 的 Predicate、相關的 `effect` 和前提遞移讀到的，是不是全部只屬於這一次呼叫：這個操作的 `params`（同時列在它的 `changes` 裡的是存下來的資料，不算）和它回傳的名詞，也沒有讀 Lifecycle
+ * invariant 的 Predicate、相關的 `effect` 和前提遞移讀到的，是不是全部只屬於這一次呼叫：這個操作的參數（{@link callParams}）和它回傳的名詞，也沒有讀 Lifecycle
  * 的狀態。由定義算出的名詞（包括它回傳的）看定義讀什麼：從存下來的資料算出的不算。判斷不了的都不算：引用解析不到、前提有看不出讀什麼的來源（{@link OutcomePremise} 的 `unread`），或讀到的名詞用 ref 指到存下來的 list（哪些識別值存在由那份資料決定）。
  */
 function readsOnlyThisCall(world: ExpressionWorld, operation: WorldOperation, predicate: string, premise: Extract<OutcomePremise, { status: 'complete' }>, effectReads: readonly ExpressionReference[]): boolean {
 	if (premise.unread) return false
-	const stored = new Set(operation.outcomes.flatMap(outcome => outcome.changes))
-	const params: readonly unknown[] = Array.isArray(operation.data.params) ? operation.data.params : []
-	const own = new Set<unknown>([...params.filter(noun => !stored.has(noun as string)), ...returnedOnlyAfter(world, operation.id)])
+	const own = new Set<unknown>([...callParams(operation), ...returnedOnlyAfter(world, operation.id)])
 	const closure = closureOf(world, [predicate], [...effectReads, ...premiseReferences(premise)])
 	const computed = computedNouns(world, closure)
 	if (closure.problems.length > 0 || closure.states.size > 0 || computed.problem !== undefined) return false
@@ -1288,108 +1206,86 @@ function shownInputs(inputs: SampledInputs, onlyAfter: readonly string[]): Sampl
 	return onlyAfter.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([noun]) => !onlyAfter.includes(noun)))
 }
 
+/** 這幾個 list 名詞上，合起來之後看不出其中一個求不出值的比對（{@link pairHolds}）：一個 `effect` 移除、另一個改，或兩個都整份換掉（只取一個）。 */
+function comparisons(world: ExpressionWorld, effects: readonly EffectRef[], nouns: readonly string[]): readonly unknown[] {
+	return nouns.flatMap((noun) => {
+		const type = world.noun(noun)?.type
+		const entries = effects.flatMap(item => Object.hasOwn(item.effect.set, noun) ? [item.effect.set[noun]] : [])
+		if (type?.type !== 'list' || !entries.some(entry => resizes(entry) && (listChange(entry) === undefined || listChange(entry)?.remove !== undefined))) return []
+		return entries.flatMap((left, index) => entries.slice(index + 1).flatMap((right) => {
+			const pair = pairHolds(world, type, noun, left, right, entries)
+			return pair && 'holds' in pair && pair.holds !== TRUE ? [pair.holds] : []
+		}))
+	})
+}
+
 /**
- * 一個結果的全部 `effect` 合成一份 `followUp`：只取 `changes`（和 `returns`）列的名詞，由定義算出的名詞不取（`effect` 不能寫它，值照定義算，D468；validate 另外報）；list 名詞的 `map` 以欄位為單位合併，同一個欄位取第一個（D495 (2)）。同一個名詞的
- * `effect` 每一對都比過，有不一致時呼叫端不證，所以取哪一個都一樣。
+ * 一個結果的全部 `effect` 合成一份 `followUp`：只取 `changes`（和 `returns`）列的名詞，由定義算出的名詞不取（`effect` 不能寫它，值照定義算，D468；validate 另外報）；list 名詞照 {@link mergedListEntry} 合併，其他取第一個（D495 (2)）。同一個名詞的
+ * `effect` 每一對都比過，有不一致、或合不起來時呼叫端不證，所以取哪一個都一樣。
  */
 function mergedEffects(world: ExpressionWorld, effects: readonly EffectRef[], changes: readonly string[]): Readonly<Record<string, unknown>> {
-	const followUp: Record<string, unknown> = {}
+	const entries = new Map<string, unknown[]>()
 	for (const { effect } of effects) {
 		for (const [noun, value] of Object.entries(effect.set)) {
-			if (!changes.includes(noun) || definedByOf(world.noun(noun)?.data) !== undefined) continue
-			const existing = followUp[noun]
-			if (existing === undefined) {
-				followUp[noun] = value
-				continue
-			}
-			const left = mapSet(existing)
-			const right = mapSet(value)
-			if (world.noun(noun)?.type?.type !== 'list' || !left || !right) continue
-			followUp[noun] = listMap({ ...right, ...left })
+			if (changes.includes(noun) && definedByOf(world.noun(noun)?.data) === undefined) entries.set(noun, [...entries.get(noun) ?? [], value])
 		}
 	}
-	return followUp
+	return Object.fromEntries([...entries].map(([noun, values]) => {
+		const type = world.noun(noun)?.type
+		return [noun, (type?.type === 'list' ? mergedListEntry(type, values) : undefined) ?? values[0]]
+	}))
 }
 
 // ---- `effect` 會不會讀到沒給的值（D498 (1)）----
 
-/** 一個問題寫成「成立或不成立」：求得出來就成立，求不出來時整個求不出值。 */
-const evaluated = (question: unknown): unknown => ({ op: 'any', args: [question, notOf(question)] })
-
-/** 放進 `type` 的值求得出，而且必填的有值（寫成 {@link setIsGiven} 的條件）。 */
-function valueGiven(type: StoredFieldType, value: unknown): readonly unknown[] {
-	// 整份清單只問有沒有值：和自己比會多展開一次每一筆，答案一樣。
-	if (type.type === 'list' && !type.optional) return [evaluated(needed(value))]
-	return type.type === 'record' ? recordGiven(type, value) : type.optional
-		? neverGiven(value) ? [] : [evaluated(isPresent(value))]
-		: [evaluated(type.type === 'set' ? { op: 'isEmpty', args: [value] } : { op: 'eq', args: [value, value] })]
-}
-
-/**
- * 有 `onlyIf` 的欄位（D509）：求得出，而且條件成立時有值；`read` 讀同一筆的一個欄位。條件不成立卻有值是超出宣告的型別，和算出的值超出範圍一樣不在這裡問（例子列照 `discarded` 報）。
- * `known` 是看的欄位求得出、而且有值的條件：它由別的 `effect` 改時，求不出值是那個 `effect` 的問題，不問。
- */
-function conditionalGiven(type: StoredFieldType, fields: readonly StoredField[], value: unknown, read: (field: string) => unknown, known: unknown = TRUE): readonly unknown[] {
-	const condition = onlyIfOf(type, fields)
-	if (!condition) return valueGiven(type, value)
-	const governor = read(condition.field.id)
-	const applies = neverGiven(governor) ? FALSE : allOf([mayLack(condition.field.type) ? isPresent(governor) : TRUE, isAmong(governor, condition.values.map(item => item.id))])
-	const asked = neverGiven(value) ? [] : [evaluated(isPresent(value))]
-	const required = neverGiven(value) ? NEVER_GIVEN : allOf(valueGiven(requiredType(type), value))
-	return applies === FALSE ? asked : [...asked, anyOf([notOf(known), notOf(applies), required])]
-}
-
-/** 一筆 `record`（D498 (3)）：整筆求得出值，選到的那一筆有值時必填的欄位也有值。 */
-function recordGiven(type: StoredRecordType, value: unknown): readonly unknown[] {
-	if (neverGiven(value)) return type.optional ? [] : [evaluated({ op: 'eq', args: [value, value] })]
-	const fields = recordChoices(value).flatMap(({ conditions, value: chosen }): readonly unknown[] => {
-		// 這一支沒有值：能不能沒有值由整筆的問題看，沒有欄位要問。
-		if (neverGiven(chosen)) return []
-		const parts = type.fields.flatMap((field): readonly unknown[] => {
-			const inside = readField(chosen, field.id)
-			return field.type.optional && neverGiven(inside) ? [] : conditionalGiven(field.type, type.fields, inside, other => readField(chosen, other))
-		})
-		if (parts.length === 0) return []
-		const literal = isRecord(chosen) && isRecord(chosen.record)
-		return [anyOf([...conditions.map(notOf), ...(literal || !type.optional ? [] : [notOf(isPresent(chosen))]), allOf(parts)])]
-	})
-	return [evaluated(type.optional ? isPresent(value) : holdsInnerList(type) ? needed(value) : { op: 'eq', args: [value, value] }), ...fields]
-}
-
-const YES = { literal: { type: 'boolean', value: true } }
-
-/** 有值時成立，沒有值時求不出來：不能和自己比的值（清單、裡面有清單的 `record`）用。 */
-const needed = (value: unknown): unknown => answeredIf(isPresent(value))
-const answeredIf = (condition: unknown): unknown => ({ op: 'eq', args: [{ op: 'if', condition, then: YES, else: { absent: true } }, YES] })
-/** 永遠求不出來：該有值的地方寫了 `{ absent: true }`。 */
-const NEVER_GIVEN = answeredIf(FALSE)
-
 /**
  * 「`set` 的每個運算式都求得出值，而且必填的名詞和欄位有值」寫成的 Predicate：每個運算式寫成「成立或不成立」，求得出來就成立，求不出來時整個求不出值。`optional` 的問有沒有
  * 值；必填的和自己比（集合問是不是空的），沒有值就求不出來。一定沒有值、又可以不給的不用問。沒有要問的是 undefined。`joint` 是同一個結果的別的 `effect` 也算進來的 `set`（{@link jointEffect}）：
- * `onlyIf` 照它看，別的 `effect` 改的欄位由那一個問。
+ * `onlyIf` 照它看，別的 `effect` 改的欄位由那一個問。`others` 是合得起來的別的 `effect` 對每份清單的改法：它的 `where` 不成立、或它自己移除的筆它不會問，由改了 `onlyIf` 看的欄位的這一個問。
+ *
+ * list 名詞的 `edit`（設計 docs/rfc/research/logic-extension.md §4.2）照求值的順序問：`remove` 的 `where` 每一筆都要求得出；沒有被移除的，`change` 的 `where` 求得出，成立時 `set` 求得出、有值；`add` 的每一筆
+ * 每個欄位求得出、必填的有值。整份換掉的問那個清單公式求不求得出。
  */
-function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>, joint: Readonly<Record<string, unknown>>): unknown {
+function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown>>, joint: Readonly<Record<string, unknown>>, others: Readonly<Record<string, readonly ListChange[]>>): unknown {
 	const parts = Object.keys(set).sort().flatMap((noun): readonly unknown[] => {
 		const type = world.noun(noun)?.type
 		if (!type) return []
 		if (type.type !== 'list') return valueGiven(type, set[noun])
-		const own = mapSet(set[noun]) ?? {}
-		const mapped = mapSet(joint[noun]) ?? own
-		// `map` 之後那一筆的值：沒有改的欄位照原本的。只改了 `onlyIf` 看的欄位時，受它決定、沒有別的 `effect` 改的欄位也要問（D509）。
-		const read = (field: string): unknown => Object.hasOwn(mapped, field) ? mapped[field] : { field }
-		const touched = (field: StoredField): boolean => Object.hasOwn(own, field.id) || (!Object.hasOwn(mapped, field.id) && Object.keys(field.type.onlyIf ?? {}).some(other => Object.hasOwn(own, other)))
+		const change = listChange(set[noun]) ?? { add: [] }
+		// 整份換掉：清單公式求得出就有幾筆。
+		if (isRecord(set[noun]) && !Object.hasOwn(set[noun], 'op') && !Object.hasOwn(set[noun], 'edit')) return [answered({ op: 'gte', args: [{ op: 'count', list: set[noun] }, { literal: { type: 'integer', value: '0' } }] })]
+		const own = change.change?.set ?? {}
+		const mapped = changedFields(joint[noun]) ?? own
+		// 改了之後那一筆的值：自己改的照自己寫的（別的 `effect` 也改同一個欄位時，它的 `where` 求不求得出是它的問題），別的 `effect` 改的照合起來的，沒有改的照原本的。只改了 `onlyIf` 看的欄位時，受它決定的欄位也要問（D509）：別的 `effect` 每一筆都改它時由那一個問，不是每一筆都改時這裡問沒有改到的筆。
+		const read = (field: string): unknown => Object.hasOwn(own, field) ? own[field] : Object.hasOwn(mapped, field) ? mapped[field] : { field }
+		const setters = (field: StoredField): readonly unknown[] => (others[noun] ?? []).flatMap(other => other.change && Object.hasOwn(other.change.set, field.id) ? [changedWhen(other)] : [])
+		const touched = (field: StoredField): boolean => Object.hasOwn(own, field.id) || (!setters(field).includes(TRUE) && Object.keys(field.type.onlyIf ?? {}).some(other => Object.hasOwn(own, other)))
+		/** 被這個 `effect` 移除的筆不改，`where` 不成立的筆照抄。 */
+		const whenChanged = (holds: unknown): unknown => anyOf([change.remove ?? FALSE, notOf(change.change?.where ?? TRUE), holds])
 		// 看的欄位由別的 `effect` 改、求得出值又要看和那一筆無關的條件時，那個欄位另外問。
 		const items: unknown[] = []
 		const apart: unknown[] = []
 		for (const field of type.fields.filter(touched)) {
 			const governor = onlyIfOf(field.type, type.fields)?.field.id
 			const known = governor !== undefined && Object.hasOwn(mapped, governor) && !Object.hasOwn(own, governor) ? definedInItem(world, noun, mapped[governor]) : { holds: TRUE, outside: TRUE }
-			const asked = conditionalGiven(field.type, type.fields, read(field.id), read, known.holds)
-			if (known.outside === TRUE) items.push(...asked)
-			else if (asked.length > 0) apart.push(anyOf([notOf(known.outside), everyItem(noun, allOf(asked))]))
+			// 別的 `effect` 的 `where` 求不求得出是它的問題；成立的筆由它問。
+			const elsewhere = Object.hasOwn(own, field.id) ? [] : setters(field).map(where => ({ where, ...conditionInItem(world, noun, where) }))
+			const asked = conditionalGiven(field.type, type.fields, Object.hasOwn(own, field.id) ? own[field.id] : { field: field.id }, read, known.holds).map(part => anyOf([...elsewhere.flatMap(({ where, holds }) => [notOf(holds), where]), part]))
+			const outside = allOf([known.outside, ...elsewhere.map(item => item.outside)])
+			if (outside === TRUE) items.push(...asked)
+			else if (asked.length > 0) apart.push(anyOf([notOf(outside), everyItem(noun, whenChanged(allOf(asked)))]))
 		}
-		return [...(items.length === 0 ? [] : [everyItem(noun, allOf(items))]), ...apart]
+		const each = [
+			...(change.remove === undefined ? [] : [answered(change.remove)]),
+			...(change.change?.where === undefined ? [] : [anyOf([change.remove ?? FALSE, answered(change.change.where)])]),
+			...(items.length === 0 ? [] : [whenChanged(allOf(items))]),
+		]
+		// 新增的一筆是一筆 `record`，沒有「這一筆」可以讀。
+		const added = change.add.flatMap(item => type.fields.flatMap((field) => {
+			const inside = readField(item, field.id)
+			return field.type.optional && neverGiven(inside) ? [] : conditionalGiven(field.type, type.fields, inside, other => readField(item, other))
+		}))
+		return [...(each.length === 0 ? [] : [everyItem(noun, allOf(each))]), ...apart, ...added]
 	})
 	return parts.length === 0 ? undefined : allOf(parts)
 }
@@ -1434,8 +1330,25 @@ export function checkEffectValues(world: ExpressionWorld, subject: EffectValueSu
 }
 
 async function computeEffectValues(world: ExpressionWorld, subject: EffectValueSubject, lifecycles: LifecycleDomainResolver): Promise<EffectValueCheck> {
-	const joint = jointEffect(world, subject.effect, outcomeEffects(world, subject.operation, subject.outcome).map(item => item.effect)).effect
-	const holds = setIsGiven(world, subject.effect.set, joint.set)
+	const effects = outcomeEffects(world, subject.operation, subject.outcome)
+	// 手改 Git 寫壞的改法（自己的，或同一個結果改同一份清單的）：不知道它改什麼，不能說都有值。
+	const unfit = Object.keys(subject.effect.set).some((noun) => {
+		const type = world.noun(noun)?.type
+		return type?.type === 'list' && [subject.effect, ...effects.map(item => item.effect)].some(({ set }) => Object.hasOwn(set, noun) && !entryFits(type, set[noun]))
+	})
+	if (unfit) return { verdict: { status: 'incomplete', reason: 'the edit of a list is not written correctly, which is reported on its own' }, cost: 0 }
+	const joint = { ...jointEffect(world, subject.effect, effects.map(item => item.effect)).effect.set }
+	const others: Record<string, readonly ListChange[]> = {}
+	// 有 `effect` 用 `edit` 時，`onlyIf` 看的欄位在合起來的那一筆上（D509）；合不起來時（B 級）只看這個 `effect` 自己的。
+	for (const [noun, own] of Object.entries(subject.effect.set)) {
+		const type = world.noun(noun)?.type
+		const entries = effects.filter(item => item.rule !== subject.rule || item.effect.index !== subject.effect.index).flatMap(item => item.effect.set[noun] ?? [])
+		if (type?.type !== 'list' || entries.length === 0) continue
+		const merged = mergedListEntry(type, [own, ...entries])
+		if ([own, ...entries].some(resizes)) joint[noun] = merged === undefined ? own : listMap(fieldsAfter(type, [own, ...entries]))
+		if (merged !== undefined) others[noun] = entries.flatMap(entry => listChange(entry) ?? [])
+	}
+	const holds = setIsGiven(world, subject.effect.set, joint, others)
 	if (holds === undefined) return { verdict: { status: 'proved' }, cost: 0 }
 	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
 	const check = async (failure: FailureKind, direct: boolean): Promise<EffectFailureCheck> => {

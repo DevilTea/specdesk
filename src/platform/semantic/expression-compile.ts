@@ -398,11 +398,22 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	const properties: Record<string, ExpressionProperty> = {}
 	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden)) as ExpressionProperty
 	// 不在 Rule 的 `properties` 裡的性質（效果的 `set` 包成的性質，D463），以呼叫端給的名稱加進去。
-	for (const [name, property] of Object.entries(extra.properties ?? {})) properties[name] = walkProperty(property, '', compileContext(closure, name, hidden)) as ExpressionProperty
+	for (const [name, property] of Object.entries(extra.properties ?? {})) {
+		const walked = walkProperty(property, '', compileContext(closure, name, hidden)) as ExpressionProperty
+		const sourceOnly = isRecord(property) ? sourceOnlyNames(property.sourceOnly, walked.followUp, nouns) : []
+		properties[name] = { ...walked, ...(sourceOnly.length === 0 ? {} : { sourceOnly }) }
+	}
 	for (const [name, predicate] of [...hidden].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[name] = { type: { type: 'boolean' }, expression: predicateAsValue(predicate, {}) as ExpressionFormula['expression'] }
 	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}), ...(Object.keys(properties).length > 0 ? { properties } : {}) }
 	const result = defineExpression(definition, limits ? { limits } : {})
 	return { definition, result, locate: path => locate(world, path) }
+}
+
+/**
+ * 呼叫端給的性質的 `sourceOnly`（名詞 ID，只屬於操作前的）換成編譯後的名稱：沒有讀到的和 `followUp` 改的不寫。作者撰寫的性質沒有這個欄位（{@link walkProperty} 不讀）。
+ */
+function sourceOnlyNames(ids: unknown, followUp: ExpressionProperty['followUp'], nouns: Readonly<Record<string, ExpressionNoun>>): readonly string[] {
+	return !followUp || !Array.isArray(ids) ? [] : ids.map(lifecycleCompiledName).filter(name => Object.hasOwn(nouns, name) && !Object.hasOwn(followUp, name))
 }
 
 /** `base` 底下的位置，ID 衍生的名稱換回 ID。 */
@@ -644,12 +655,12 @@ function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 
 		if (problem.reason === 'missing' || problem.reason === 'kind' || problem.reason === 'typeInvalid') return undefined
 		const message = problem.reason === 'untyped'
 			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
-			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : reference.kind === 'typeNoun' ? `${reference.target} is a list noun, so this formula gives a list, which always has a value (it can be empty): leave out optional (11 §2).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; an expression reads its items with sum, count, forall, exists, unionOver, intersectOver or collect, a record field can take it whole, and an effect or a followUp changes it with map (11 §2, 21 §2).`
+			: problem.reason === 'tooLarge' ? `The record type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).` : problem.reason === 'computedList' ? `${world.keyOf(reference.target) ?? reference.target} is computed by its definedBy, and a sum, count, forall, exists, unionOver, intersectOver or collect reads only a list that is an input: read the list from the noun its definition takes it from (11 §2, D468, D508).` : reference.kind === 'typeNoun' ? `${reference.target} is a list noun, so this formula gives a list, which always has a value (it can be empty): leave out optional (11 §2).` : problem.reason === 'notList' ? `The list of a sum, or of a followUp map or edit, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; an expression reads its items with sum, count, forall, exists, unionOver, intersectOver or collect, a record field can take it whole, and an effect or a followUp changes it with map or edit, or replaces it with a list formula (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
 	if (reference.kind === 'field' && problem.reason === 'notRef') return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message: `follow reads along refs and into records, but ${reference.via && reference.via.length > 0 ? `the field before ${reference.target}` : `the ${reference.base?.kind ?? 'noun'} before ${reference.target}`} is neither (11 §2, D467, D498).` }
 	if (reference.kind === 'field' && reference.via) return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the record it is read from, or of the list that the ref before it points to (D358, D467, D498, 21 §2).` }
-	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list ?? (reference.items ? listSourceText(world, reference.items) : '(unknown)')} that this sum, count, forall, exists, unionOver, intersectOver, collect or followUp map reads (D358, D467, 21 §2).` }
+	if (reference.kind === 'field') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list ?? (reference.items ? listSourceText(world, reference.items) : '(unknown)')} that this sum, count, forall, exists, unionOver, intersectOver, collect, followUp map or edit reads (D358, D467, 21 §2).` }
 	if (reference.kind === 'enumValue') return { level, code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a value of any enum this formula or predicate can read; a value of a decision table output is read only together with { output } of that table (D358, D468, 21 §2).` }
 	// Lifecycle 的狀態（D463 (2)）：Lifecycle 不存在、member 路徑解析不到 FSM、`in` 的狀態不在那台 FSM 裡（21 §2 的兩層解析，B 級）。
 	if (reference.kind === 'state') {
@@ -747,10 +758,10 @@ export function evaluateDefinitions(world: ExpressionWorld, ids: readonly string
 
 /**
  * 編譯一次、對很多組輸入求值（例子表的每一列，W-03f）：{@link evaluateDefinitions} 拆成編譯和求值兩步，結果相同。`nouns` 是閉包讀值的名詞（求值要給的
- * 輸入；只當公式型別的名詞不在裡面，D468）。閉包有解析不到的引用、或定義本身有錯時回傳診斷。編譯不記求值結果，記在呼叫端的 {@link EvaluationMemo}。
+ * 輸入；只當公式型別的名詞不在裡面，D468）。求值時的 `sourceOnly` 是輸入照操作後的值給、但只屬於操作前的名詞：不檢查它們的 ref 指不指得到。閉包有解析不到的引用、或定義本身有錯時回傳診斷。編譯不記求值結果，記在呼叫端的 {@link EvaluationMemo}。
  */
 export type PreparedEvaluation =
-	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
+	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>, sourceOnly?: readonly string[]) => EvaluationOutcome }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
@@ -761,10 +772,11 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
-	const evaluate = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
+	const evaluate = (inputs: Readonly<Record<string, unknown>>, sourceOnly: readonly string[] = []): EvaluationOutcome => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
-		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
+		const before = sourceOnly.map(lifecycleCompiledName).filter(name => Object.hasOwn(compiled.definition.nouns, name))
+		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }), ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
 		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states)) }
 		const results = new Map<string, EvaluationValue>()
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
@@ -807,14 +819,14 @@ export function createEvaluationMemo(): EvaluationMemo {
 	return new WeakMap()
 }
 
-/** 用 `memo` 記下的結果求值（{@link EvaluationMemo}）。 */
-export function evaluateMemoized(memo: EvaluationMemo, prepared: Extract<PreparedEvaluation, { ok: true }>, inputs: Readonly<Record<string, unknown>>): EvaluationOutcome {
+/** 用 `memo` 記下的結果求值（{@link EvaluationMemo}）；`sourceOnly` 見 {@link prepareEvaluation}。 */
+export function evaluateMemoized(memo: EvaluationMemo, prepared: Extract<PreparedEvaluation, { ok: true }>, inputs: Readonly<Record<string, unknown>>, sourceOnly: readonly string[] = []): EvaluationOutcome {
 	let entries = memo.get(prepared)
 	if (!entries) memo.set(prepared, entries = new Map())
-	const key = memoKey(inputs)
+	const key = `${sourceOnly.length === 0 ? '' : JSON.stringify(sourceOnly)}${memoKey(inputs)}`
 	let found = entries.get(key)
 	if (!found) {
-		found = prepared.evaluate(inputs)
+		found = prepared.evaluate(inputs, sourceOnly)
 		if (entries.size < EVALUATION_MEMO_MAX) entries.set(key, found)
 	}
 	return found
@@ -858,30 +870,34 @@ function convertInputs(world: ExpressionWorld, closure: Closure, inputs: Readonl
 
 /**
  * 一筆效果（`expression.effects`，D463）套在一組操作前的值上的結果（例子表的 after，建模擴充第 5 步，D464 (1)）：`applied` 是 `set` 改的名詞算出的操作後的值
- * （以名詞 ID 為 key，照 JSON Schema 寫：list 的欄位寫 `key`、enum 寫傳輸值）；`discarded` 是算出的值超出名詞的範圍或不符合參照完整性；`failed` 是求不出
+ * （以名詞 ID 為 key，照 JSON Schema 寫：list 的欄位寫 `key`、enum 寫傳輸值），`holds` 是另外給的條件成不成立（{@link prepareEffect}）；`discarded` 是算出的值超出名詞的範圍或不符合參照完整性（`dangling`：有 ref 指不到任何一筆）；`failed` 是求不出
  * （例如除以 0、超過求值的上限，`incomplete`）；`missing` 是缺的輸入。
  */
 export type EffectApplication =
-	| Readonly<{ status: 'applied'; values: ReadonlyMap<string, unknown> }>
-	| Readonly<{ status: 'discarded'; message: string }>
+	| Readonly<{ status: 'applied'; values: ReadonlyMap<string, unknown>; holds: boolean }>
+	| Readonly<{ status: 'discarded'; message: string; dangling?: true }>
 	| Readonly<{ status: 'failed'; message: string; incomplete?: true }>
 	| Readonly<{ status: 'missing'; nouns: readonly string[] }>
 
 /**
  * 編譯一筆效果一次、對很多組輸入套用（例子表的每一列）：和 `effectCompositionFindings` 一樣包成只有 `followUp` 的性質，用 `bedrock/expression` 的
  * `evaluateExpressionProperty` 算第二組輸入（不改 bedrock；list 名詞的 `map` 每一筆各自算）。`set` 寫了有 `definedBy` 的名詞、引用解析不到或編譯不過時回傳原因。
+ *
+ * `holds` 是另外要問的條件（讀操作前的值）。`given` 是 `effect` 沒有讀、但有給值就要一起看的名詞：它們的 ref 指到 `effect` 改的清單時，被移除的那一筆才看得出來（設計 docs/rfc/research/logic-extension.md §4.2）。
+ * `sourceOnly` 是只屬於這一次呼叫的參數（{@link callOnly}）：操作後不看它們的 ref 指不指得到。
  */
 export type PreparedEffect =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; sets: readonly string[]; apply: (inputs: Readonly<Record<string, unknown>>) => EffectApplication }>
 	| Readonly<{ ok: false; reason: string; incomplete?: true }>
 
-export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits): PreparedEffect {
-	const references = effectReferences(effect)
-	const closure = closureOf(world, [], references)
+export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits, { holds, given = [], sourceOnly = [] }: Readonly<{ holds?: unknown; given?: readonly string[]; sourceOnly?: readonly string[] }> = {}): PreparedEffect {
+	const references = [...effectReferences(effect)]
+	if (holds !== undefined) walkPredicate(holds, '/holds', { definition: effect.outcome, references })
+	const closure = closureOf(world, [], [...references, ...given.map((target): ExpressionReference => ({ path: '/given', kind: 'noun', target, definition: effect.outcome, whole: true }))])
 	if (closure.problems.length > 0) return { ok: false, reason: `it cannot be read (${closure.problems.map(problem => problem.reason === 'typeInvalid' ? `the type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid` : `the reference ${problem.reference.target} does not resolve: ${problem.reason}`).join('; ')}); validate reports it` }
 	const sets = Object.keys(effect.set)
 	if (sets.some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) return { ok: false, reason: 'it sets a noun computed by its definedBy (effect.set_computed); validate reports it' }
-	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { followUp: effect.set, holds: EFFECT_HOLDS } } })
+	const compiled = compileDefinitions(world, closure, limits, { properties: { [EFFECT_PROPERTY_NAME]: { ...(sets.length === 0 ? {} : { followUp: effect.set, sourceOnly }), holds: holds ?? EFFECT_HOLDS } } })
 	if (!compiled.result.valid) {
 		const incomplete = compiled.result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete')
 		return { ok: false, reason: `it does not compile (${compiled.result.diagnostics.map(diagnostic => shownMessage(world, diagnostic.message)).join('; ')})${incomplete ? '' : '; validate reports why'}`, ...(incomplete ? { incomplete: true as const } : {}) }
@@ -890,12 +906,15 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 	// 只被 `set` 寫、沒被讀的純量名詞不是輸入（D463 (1)：`set` 給的是操作後的值）；例子表只要給 `effect` 真的讀的名詞（`map` 的 list 要讀它的項目）。
 	const written = new Set(sets.map(noun => jsonPointer(`${effect.path}/set`, noun)))
 	const reads = closureOf(world, [], references.filter(reference => !(reference.kind === 'noun' && written.has(reference.path))))
-	// bedrock 的 `followUp` 要每個改到的名詞都有操作前的值：只寫不讀的純量名詞給一個型別裡的佔位值，算出的值和它無關（不改 bedrock）。
+	const nouns = new Set([...reads.nouns].filter(id => !reads.typeOnly.has(id)))
+	// 整份換掉、沒有讀的清單：別的輸入有 ref 指到它時要給操作前的值，佔位的空清單會讓那些 ref 指不到。
+	for (const noun of sets) if (world.noun(noun)?.type?.type === 'list' && [...nouns, ...given].some(other => other !== noun && refReferences(world.noun(other)?.type).some(reference => reference.target === noun))) nouns.add(noun)
+	// bedrock 的 `followUp` 要每個改到的名詞都有操作前的值：只寫不讀的名詞（純量，或整份換掉的 list）給一個型別裡的佔位值，算出的值和它無關（不改 bedrock）。
 	const placeholders: Record<string, unknown> = {}
 	for (const noun of sets) {
-		if (reads.nouns.has(noun) && !reads.typeOnly.has(noun)) continue
+		if (nouns.has(noun)) continue
 		const type = compiled.definition.nouns?.[lifecycleCompiledName(noun)]?.type
-		if (type && type.type !== 'list') placeholders[lifecycleCompiledName(noun)] = placeholderOf(type)
+		if (type) placeholders[lifecycleCompiledName(noun)] = placeholderOf(type)
 	}
 	const apply = (inputs: Readonly<Record<string, unknown>>): EffectApplication => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
@@ -906,12 +925,12 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
 			return { status: 'failed', message: result.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states).message).join('; '), ...(result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete' || diagnostic.code === 'EVALUATION_LIMIT') ? { incomplete: true as const } : {}) }
 		}
-		if (result.outcome === 'discarded') return { status: 'discarded', message: shownMessage(world, result.diagnostic.message) }
+		if (result.outcome === 'discarded') return { status: 'discarded', message: shownMessage(world, result.diagnostic.message), ...(result.diagnostic.code === 'INPUT_INVALID' ? { dangling: true as const } : {}) }
 		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${shownMessage(world, result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
 		const after = result.followUp ? inputsBack(world, result.followUp) : {}
-		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])) }
+		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])), holds: result.outcome === 'holds' }
 	}
-	return { ok: true, nouns: new Set([...reads.nouns].filter(id => !reads.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, sets, apply }
+	return { ok: true, nouns, outputs: closure.outputs, states: closure.states, sets, apply }
 }
 
 /** 符合樣式的最短的文字（D497）；型別通過檢查，`maxLength` 一定放得下。 */
@@ -1154,6 +1173,13 @@ const OPERATORS: Readonly<Record<string, string>> = Object.freeze({ add: '+', su
 export function definitionText(world: ExpressionWorld, id: string): string | undefined {
 	const definition = world.definition(id)
 	if (!definition) return undefined
+	const text = storedExpressionText(world)
+	const label = definition.element.title ?? definition.element.key
+	return definition.element.formula ? `${label} = ${text.expression(definition.element.formula.expression)}` : `${label} ⇔ ${text.predicate(definition.element.predicate?.predicate)}`
+}
+
+/** {@link definitionText} 的寫法，給任何存放的運算式和條件用（`effect` 的 `set`，`effect-views.ts`）；`items` 是所在的那一筆。 */
+export function storedExpressionText(world: ExpressionWorld): Readonly<{ expression: (value: unknown, items?: ReachedItem) => string; predicate: (value: unknown, items?: ReachedItem) => string }> {
 	const name = (target: string): string => {
 		const noun = world.noun(target)
 		if (noun) return typeof noun.data.title === 'string' ? noun.data.title : (world.keyOf(target) ?? target)
@@ -1273,8 +1299,7 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 				return typeof value.op === 'string' && OPERATORS[value.op] ? `${node(args[0], items)} ${OPERATORS[value.op]} ${node(args[1], items)}` : '?'
 		}
 	}
-	const label = definition.element.title ?? definition.element.key
-	return definition.element.formula ? `${label} = ${node(definition.element.formula.expression)}` : `${label} ⇔ ${predicate(definition.element.predicate?.predicate)}`
+	return { expression: node, predicate }
 }
 
 /**
