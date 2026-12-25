@@ -53,7 +53,7 @@ const int = (value: number) => ({ literal: { type: 'integer', value: String(valu
 const cmp = (op: string, left: unknown, right: unknown) => ({ op, args: [left, right] })
 const twice = (value: unknown) => ({ op: 'mul', args: [value, int(2)] })
 const rule = (alias: string, data: Readonly<Record<string, unknown>>) => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: 'tmp:f', statement: `${alias}。`, ...data } }) as unknown as SemanticOperation
-const operation = (outcomes: readonly unknown[] = [outcome('ordered', 'success', { changes: ['stock'] }), outcome('refused', 'failure')], params: readonly string[] = ['quantity']): SemanticOperation => ({ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'order', title: '下單', params, outcomes } }) as unknown as SemanticOperation
+const operation = (outcomes: readonly unknown[] = [outcome('ordered', 'success', { changes: ['stock'] }), outcome('refused', 'failure')], params: readonly string[] = ['quantity']): SemanticOperation => ({ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'order', title: '下單', ...(params.length === 0 ? {} : { params }), outcomes } }) as unknown as SemanticOperation
 /** `quantity` 是這次呼叫的參數；`stock` 是存著的庫存。 */
 const BASE: readonly SemanticOperation[] = [
 	noun('quantity', integer(1, 10)),
@@ -226,6 +226,26 @@ describe('the same claim read from a param or from what the operation returns (D
 		expect(rest).toEqual([])
 		expect(found).toMatchObject({ kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', path: '/anchors/0' })
 		expect(found!.sampling).not.toHaveProperty('settled')
+	})
+
+	// 加上「操作前成立」再查一次時：抽樣通過算查完了；那一次自己沒算完時，那裡可能還有真的反例，不能說算完了（D527）。
+	it.each<readonly [string, string, unknown, boolean]>([
+		['was only sampled', 'other', cmp('lte', { noun: 'derived' }, int(5000)), true],
+		['did not finish', 'rare', cmp('eq', { noun: 'derived' }, int(15_241_383_936)), false],
+	])('says that it finished only when the check with the assumption did: it %s', async (_, by, predicate, settled) => {
+		const million = integer(0, 1_000_000)
+		const product = integer(0, 2_000_000_000_000)
+		const { found, summary } = await check([
+			noun('rare', million), noun('other', million),
+			rule('product', { expression: { formulas: { product: { type: product, expression: { op: 'mul', args: [{ noun: 'rare' }, { noun: by }] } } } } }),
+			noun('derived', product, { definedBy: { formula: 'product' } }),
+			operation([outcome('ordered', 'success', { changes: ['rare'], returns: ['derived'] }), outcome('refused', 'failure')], []),
+			rule('fx', { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { rare: { noun: 'rare' } } }] } }),
+			invariant(predicate),
+		])
+		expect(summary).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete', '/anchors/0']])
+		expect(found[0]!.sampling?.settled === true).toBe(settled)
+		expect(found[0]!.message.includes('that does assume it did not finish')).toBe(!settled)
 	})
 
 	it('stays unfinished when only dropping the assumption finds a value computed from stored data', async () => {

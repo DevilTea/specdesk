@@ -275,7 +275,7 @@ describe('invariants anchored on an operation count as test basis (acceptance 6,
 		const report = await computeCoverage(await indexOf(engine))
 		const [evidence] = invariantEvidence(report, ids['tmp:inv2']!)
 		expect(evidence).toMatchObject({ level: 'bounded', operationId: ids['tmp:op'], size: expect.any(Number) })
-		expect(evidence!.claim).toMatch(/With at most [1-9]\d* item\(s\) in each list, the Predicate still holds after the outcome's effects for every such input\. Longer lists were not finished\. The size is the one before the operation/u)
+		expect(evidence!.claim).toMatch(/With at most [1-9]\d* item\(s\) in each list, the Predicate still holds after the outcome's effects for every such input it can be evaluated for\. Longer lists were not finished\. The size is the one before the operation/u)
 	})
 
 	it('is unfinished when no row reaches the outcome, and a violated Predicate after the operation is a contradiction', async () => {
