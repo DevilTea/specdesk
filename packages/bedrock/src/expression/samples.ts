@@ -830,7 +830,7 @@ export function nested(space: Space, sample: Sample): Sample {
 }
 
 /** 每個樣本都修成合法的輸入：外層的 `record` 沒有給時裡面的都沒有值，沒有給的清單沒有內容，`onlyIf` 的條件成立時才有值，並符合參照完整性。 */
-export function* repairedSamples(space: Space, samples: Generator<Sample>): Generator<Sample> {
+export function* repairedSamples(space: Space, samples: Iterable<Sample>): Generator<Sample> {
 	// 補參照完整性會換掉識別值；`onlyIf` 看的是識別欄位時要再修一次，第二次識別值已經不重複，不會再換。
 	const again = space.some(([, slot]) => slot.kind === 'list' && slot.fields.some(([, field]) => field.onlyIf && field.onlyIf.key === slot.identity))
 	for (const sample of samples) {

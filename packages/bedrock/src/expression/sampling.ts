@@ -341,7 +341,7 @@ function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression
 	const every = few() ? everySample(space, settings.samples * EVERY) : undefined
 	if (every) {
 		let finished = true
-		for (const candidate of repairedSamples(space, every.values())) {
+		for (const candidate of repairedSamples(space, every)) {
 			const found = untried(candidate) ? look(candidate) : undefined
 			if (found?.status === 'counterexample')
 				return found
