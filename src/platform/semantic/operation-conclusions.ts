@@ -86,11 +86,17 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
 
 export type ConclusionFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; target?: string; missing?: string; unmatched?: string; sampling: SamplingDetail }>
 
+/**
+ * 成立的主張讀到系統挑的名詞時，成立的是哪些挑法（D524、D523）：`nouns` 是讀到的名詞；`rules`、`fresh` 是用來當前提的限制，都是空的時候挑什麼值都成立。`reach` 是證明成立、但每一組輸入是不是都有符合限制的
+ * 值只抽樣過（結果因此降成抽樣，`counts` 是那次抽樣的）。
+ */
+export type PickPremise = Readonly<{ nouns: readonly string[]; rules: readonly Readonly<{ rule: string; predicate: string }>[]; fresh: readonly Readonly<{ noun: string; lists: readonly string[] }>[]; reach?: 'sampled' }>
+
 /** 一次檢查的結果。 */
 export type ConclusionVerdict =
-	| Readonly<{ status: 'proved' }>
+	| Readonly<{ status: 'proved'; picks?: PickPremise }>
 	/** `bounded`：操作前每份 list 最多幾筆的輸入全部查過了（限定大小，D496 (2)）。 */
-	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; bounded?: ExpressionBounded }>
+	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; bounded?: ExpressionBounded; picks?: PickPremise }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; pair?: readonly [EffectRef, EffectRef] }>
 	/** `certain`：確定選到這個結果的情況查完了、沒有反例，沒有完成的只有求不出的部分（D495 (1)）。 */
 	/** `settled`：檢查已經算完，只是分不出找到的反例走不走得到（D525）。沒有的是真的沒算完：用完工作量、編譯不出來等（D527）。 */

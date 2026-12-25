@@ -11,8 +11,8 @@ import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import type { StoredNounType } from './noun-type'
 import { chosenNouns, outcomeRepaired, type StoredOutcome } from './operation'
-import { choiceRules, freshConditions, misreadPick, predicateReads } from './operation-choices'
-import { checkClaim, inPlace, outcomePremise, referencesOf, show, undecidedIn, withoutValue, type ClaimPlace, type ConclusionCheck, type ConclusionFinding, type ConclusionVerdict, type OutcomePremise, type ReplayOutcome, type Undecided } from './operation-conclusions'
+import { choiceRules, freshConditions, freshUses, misreadPick, predicateReads } from './operation-choices'
+import { checkClaim, inPlace, outcomePremise, referencesOf, show, undecidedIn, withoutValue, type ClaimPlace, type ConclusionCheck, type ConclusionFinding, type ConclusionVerdict, type OutcomePremise, type PickPremise, type ReplayOutcome, type Undecided } from './operation-conclusions'
 import { referencesRead } from './operation-returns'
 import type { SampledInputs } from './expression-sampling'
 import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions'
@@ -122,21 +122,27 @@ export async function underPicks<Check extends ConclusionCheck>(world: Expressio
 	const settled = (check: Check, verdict: ConclusionVerdict, cost = 0): Check => ({ ...check, verdict, cost: check.cost + cost })
 	const misread = misreadPick(world, subject.operation, subject.outcome)
 	const limits = (await limitsOf(world, subject.operation, outcome, lifecycles)).filter(limit => limit.nouns.some(noun => read.has(noun)))
-	if (misread === undefined && limits.length === 0) return prove(premise)
+	const nouns = new Set(limits.flatMap(limit => limit.nouns))
+	/** 成立的結果帶上是對哪些挑法成立（覆蓋寫在主張裡）。 */
+	const forPicks = (check: Check, by: Pick<PickPremise, 'rules' | 'fresh' | 'reach'> = { rules: [], fresh: [] }): Check => check.verdict.status !== 'proved' && check.verdict.status !== 'sampled' ? check : { ...check, verdict: { ...check.verdict, picks: { nouns: [...read].sort(), ...by } } }
+	const used = {
+		rules: choiceRules(world, subject.operation, subject.outcome).filter(({ predicate }) => predicateReads(world, predicate, nouns).length > 0).map(({ rule, predicate }) => ({ rule, predicate })),
+		fresh: freshUses(world, subject.operation, outcome).filter(use => nouns.has(use.noun) && use.lists.length > 0).map(({ noun, lists }) => ({ noun, lists })),
+	}
+	if (misread === undefined && limits.length === 0) return forPicks(await prove(premise))
 	const first = await prove(limited(premise, limits))
 	if (misread !== undefined) return settled(first, { status: 'incomplete', reason: misread })
 	const { status } = first.verdict
-	if (replay || status === 'counterexample' || status === 'incomplete' || status === 'skipped') return first
+	if (replay || status === 'counterexample' || status === 'incomplete' || status === 'skipped') return forPicks(first, used)
 	const choice = await checkChoice(world, { ...subject, position: 0 }, lifecycles, 'here')
-	const nouns = new Set(limits.flatMap(limit => limit.nouns))
 	const open = choice.parts.filter(part => part.nouns.some(noun => nouns.has(noun)) && part.verdict.status !== 'proved' && part.verdict.status !== 'vacuous')
-	if (open.length === 0) return first
+	if (open.length === 0) return forPicks(first, used)
 	// 加了限制都證不出來的，不加也證不出來。
 	const free = status === 'sampled' ? undefined : await prove(premise)
-	if (free?.verdict.status === 'proved') return settled(free, free.verdict, first.cost)
+	if (free?.verdict.status === 'proved') return forPicks(settled(free, free.verdict, first.cost))
 	const cost = free?.cost ?? 0
 	const unmet = open.find(part => part.verdict.status !== 'sampled')
-	if (unmet === undefined) return settled(first, status === 'proved' ? open[0]!.verdict : first.verdict, cost)
+	if (unmet === undefined) return status === 'proved' ? forPicks(settled(first, open[0]!.verdict, cost), { ...used, reach: 'sampled' }) : forPicks(settled(first, first.verdict, cost), used)
 	const names = unmet.nouns.map(noun => world.keyOf(noun) ?? noun).join(', ')
 	return settled(first, { status: 'incomplete', reason: unmet.verdict.status === 'counterexample'
 		? `it holds only because the choice of ${names} is assumed to conform, and for some inputs no value conforms (reported as operation.choice_impossible), so those inputs were left out`

@@ -762,7 +762,8 @@
       "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation.",
       "operation_reads_created_state": "A condition or permission Rule reads the state of a Lifecycle this operation creates; before the operation the subject does not exist.",
       "operation_reads_returned_noun": "A condition or permission Rule reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
-      "operation_reads_chosen_noun": "A condition or permission Rule reads, directly or through another definition, a noun the system picks only in an outcome, so nothing is picked yet.",
+      "operation_reads_chosen_noun": "The Rule reads, directly or through another definition, a noun the system picks, and it has no value here: conditions and permissions are judged before anything is picked, and other Rules can read only what their own outcome picks.",
+      "operation_reads_unsourced_noun": "The Rule reads, directly or through another definition, a noun that only another operation picks. This operation does not list it and no operation stores it, so it has no value here.",
       "choice_reads_no_choice": "This Rule limits what the system picks, but its Predicate reads none of the nouns this outcome picks, so it limits nothing.",
       "event_triggered_by_operation": "The anchor is on an event an operation triggers; anchors for such events belong on the operation."
     },
@@ -914,6 +915,7 @@
       "result_out_of_range": "For some inputs that select the outcome, the effects give the noun a value its type does not allow: out of range, a repeated identity, too many items, or a value where its condition does not hold.",
       "ref_target_missing": "For some inputs that select the outcome, a ref of this noun points to no item afterwards, for example because that item was removed. Change the refs in the same outcome, or add a condition that rules these inputs out.",
       "reads_unpicked_noun": "The effect reads, directly or through another definition, a noun this outcome does not pick. It has a value only in an outcome that picks it.",
+      "reads_unsourced_noun": "The effect reads, directly or through another definition, a noun that only another operation picks. This operation does not list it and no operation stores it, so it has no value here.",
       "result_check_incomplete": "Whether the values after the outcome fit their types, or whether every ref still points to an item, was not fully checked.",
       "change_unlisted": "The effect changes a noun that neither the outcome’s changes nor its returned nouns list.",
       "reads_returned_noun": "The effect reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",

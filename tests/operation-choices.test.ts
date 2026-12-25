@@ -1,4 +1,5 @@
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -15,6 +16,8 @@ import { checkChoice, choiceSubjects } from '../src/platform/semantic/choice-che
 import { claimInSlice, clearClaimWorlds } from '../src/platform/semantic/claim-job'
 import { claimsIn } from '../src/platform/semantic/claim-plan'
 import { claimJob } from '../src/platform/semantic/claim-slice'
+import { computeCoverage, OPERATION_INVARIANT_PICKS_ASSUMPTION } from '../src/platform/semantic/coverage'
+import { operationValue } from '../src/platform/semantic/expression-impact'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
@@ -22,6 +25,7 @@ import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { keyViewOf } from './support/lifecycle-elements'
 import { expressionWorkspace, indexOf, refusalOf, revisionOf, validate, write } from './support/expressions'
 
 // 驗收依據：設計 docs/rfc/research/logic-extension.md §4.3、§17.1 排程 58、協作 84、電商 91（操作的部分）、§17.2 第 3 組的反例；11 §2、§6、§7.3、§7.4〔共識：D524〕，沿用 D360、D464、D499、D505、D515、D523。
@@ -68,12 +72,21 @@ const some = (list: string, as: string, holds: unknown) => ({ op: 'exists', list
 const every = (list: string, as: string, holds: unknown) => ({ op: 'forall', list, as, holds })
 const count = (list: string) => ({ op: 'count', list })
 const TEXT = { type: 'text' }
+const LAMP = keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never)
 
 async function workspace(operations: readonly SemanticOperation[]) {
-	const { engine } = await expressionWorkspace(cleanup)
-	return { engine, ids: (await write(engine, operations)).aliases }
+	const { engine, root } = await expressionWorkspace(cleanup)
+	return { engine, root, ids: (await write(engine, operations)).aliases }
 }
 type Space = Awaited<ReturnType<typeof workspace>>
+/** 每個檔案各自驗證（寫入時的回應），答案和整個 Workspace 的一樣。 */
+async function sameFocused({ engine }: Space) {
+	const full = await validate(engine)
+	for (const file of new Set((await indexOf(engine)).resources.map(item => item.file))) {
+		clearFocusedCache()
+		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file])), file).toEqual(full.filter(item => item.file === file))
+	}
+}
 const refused = async (operations: readonly SemanticOperation[]) => {
 	const { engine } = await expressionWorkspace(cleanup)
 	return refusalOf(write(engine, operations))
@@ -154,6 +167,61 @@ describe('the stored form (1), (3), (6)', () => {
 		expect(diagnostics[0]!.path).toContain('/outcomes/0/choices')
 	})
 
+	it('looks for the conflict in every outcome, names the noun, and says how to fix that kind of conflict (6)', async () => {
+		const conflict = async (outcomes: readonly unknown[], params: readonly string[] = [], at = 0) => {
+			const diagnostics = await refused([CHOSEN, FEATURE, operation('go', outcomes, params)])
+			expect(diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.operation_choice_conflict', `/operations/2/data/outcomes/${at}/choices/0/noun`]])
+			expect(diagnostics[0]!.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/u)
+			return diagnostics[0]!.message
+		}
+		const picks = outcome('done', { choices: ['chosen'] })
+		expect(await conflict([outcome('full', { kind: 'failure', changes: ['chosen'] }), picks], [], 1)).toMatch(/pick chosen, which is also in the changes of full.*copy it into the stored one/u)
+		expect(await conflict([outcome('full', { kind: 'failure', returns: ['chosen'] }), picks], [], 1)).toMatch(/pick chosen, which is also in the returns of full.*copy it into the returned one/u)
+		const param = await conflict([picks], ['chosen'])
+		expect(param).toMatch(/pick chosen, which is also a param.*if the caller gives the value, take it out of the choices/u)
+		expect(param).not.toContain('stored one')
+		// 已經存在的名詞：一邊用名稱、一邊用 ID。
+		const { engine, ids } = await workspace([CHOSEN, FEATURE])
+		const [mixed] = await refusalOf(write(engine, [operation('go', [outcome('done', { choices: [ids['tmp:chosen']] })], ['chosen'])]))
+		expect(mixed).toMatchObject({ code: 'semantic.operation_choice_conflict', message: expect.stringContaining('pick chosen, which is also a param') })
+	})
+
+	it('says that choices name nouns when the name is not one', async () => {
+		const [unknown] = await refused([FEATURE, operation('go', [outcome('done', { choices: [{ noun: 'chosn' }] })])])
+		expect(unknown).toMatchObject({ code: 'semantic.ref_key_unresolved', path: '/operations/1/data/outcomes/0/choices/0/noun', message: expect.stringContaining('an outcome\'s choices name nouns') })
+	})
+
+	it('counts the choices as part of what the operation means', async () => {
+		const read = async (choices: readonly unknown[]) => {
+			const { engine, ids } = await workspace([CHOSEN, FEATURE, operation('go', [outcome('done')])])
+			const base = await indexOf(engine)
+			const view = (await readSemanticNodeById(engine, ids['tmp:go']!)).view!.node
+			const data = structuredClone(view.data) as unknown as { outcomes: { choices?: unknown }[] }
+			if (choices.length > 0) data.outcomes[0]!.choices = choices
+			else (data as unknown as { title: string }).title = 'x'
+			await write(engine, [{ op: 'update', id: ids['tmp:go'], data } as never], { [ids['tmp:go']!]: await revisionOf(engine, 'operation', ids['tmp:go']!) })
+			return operationValue(base, ids['tmp:go']!) === operationValue(await indexOf(engine), ids['tmp:go']!)
+		}
+		expect(await read([])).toBe(true)
+		expect(await read(['chosen'])).toBe(false)
+	})
+
+	it.each([
+		['not a list', 'x'], ['an empty list', []], ['not an object', [null]], ['only the ID', ['ID']], ['a noun that is not an ID', [{ noun: 3 }]], ['fresh: false', [{ noun: 'ID', fresh: false }]], ['the same noun twice', [{ noun: 'ID' }, { noun: 'ID' }]],
+	])('reports choices edited by hand that are %s, and still validates the rest', async (_, choices) => {
+		const space = await workspace([...booking(pickedHost(), [invariant('tmp:i', given({ noun: 'assigned' }))]), scenario(['hosts', 'chosen'], [{ outcome: true }], [{ values: { hosts: [host('Ann', true)], chosen: 'Ann' }, expect: { outcome: 'done' } }])])
+		const file = join(space.root, 'semantic', 'operations', `${space.ids['tmp:go']}.json`)
+		const data = JSON.parse(await readFile(file, 'utf8')) as { outcomes: { choices: unknown }[] }
+		data.outcomes[1]!.choices = JSON.parse(JSON.stringify(choices).replaceAll('"ID"', JSON.stringify(space.ids['tmp:chosen'])))
+		await writeFile(file, JSON.stringify(data))
+		clearDerivedIndexCache()
+		const items = await validate(space.engine)
+		expect(items.filter(item => item.level === 'error' && item.file === `semantic/operations/${space.ids['tmp:go']}.json` && item.path.startsWith('/outcomes/1/choices')).length).toBeGreaterThan(0)
+		// 讀不懂挑了什麼，就不說證明成立，也不報推測出來的矛盾。
+		expect(items.filter(item => (item as { kind?: string }).kind === 'knownContradiction')).toEqual([])
+		if (typeof choices === 'string' || choices.some(item => item === null || typeof item === 'string' || typeof (item as { noun: unknown }).noun !== 'string')) expect(await invariantOf(space, 'tmp:i')).toMatchObject({ status: 'skipped' })
+	})
+
 	it('refuses a choice anchor without a Predicate or an outcome', async () => {
 		const anchored = (anchor: Json) => refused([...go(['chosen']), rule('tmp:r', { anchors: [{ operationId: 'go', kind: 'choice', ...anchor }] })])
 		expect((await anchored({ outcome: 'done' })).map(item => item.code)).toEqual(['semantic.anchor_choice_predicate'])
@@ -197,6 +265,94 @@ describe('what blocks the merge (5), (6)', () => {
 		expect(await found(await workspace(go([limit, effect('tmp:e', { assigned: { noun: 'chosen' } })])))).toEqual([])
 		const other = await found(await workspace([CHOSEN, ASSIGNED, FEATURE, operation('go', [outcome('full', { kind: 'failure', changes: ['assigned'] }), outcome('done', { choices: ['chosen'] })]), limit, effect('tmp:e', { assigned: { noun: 'chosen' } }, 'full')]))
 		expect(other.filter(item => item.startsWith('error')).map(item => item.split(' ')[1])).toEqual(['effect.reads_unpicked_noun'])
+	})
+
+	it('does not let a choice read what only another outcome picks, or what the operation returns', async () => {
+		const two = [CHOSEN, noun('second', TEXT), noun('receipt', TEXT), FEATURE]
+		const same = (other: string) => choice('tmp:limit', eq({ noun: 'chosen' }, { noun: other }))
+		const other = await workspace([...two, operation('go', [outcome('full', { kind: 'failure', choices: ['second'] }), outcome('done', { choices: ['chosen'] })]), same('second'), choice('tmp:s', eq({ noun: 'second' }, { literal: { type: 'text', value: 'a' } }), 'full')])
+		expect(await found(other)).toEqual(['checkIncomplete operation.choice_check_incomplete /outcomes/1/choices', 'error anchor.operation_reads_chosen_noun /anchors/0/predicate'])
+		const returned = await workspace([...two, operation('go', [outcome('done', { choices: ['chosen'], returns: ['receipt'] })]), same('receipt'), effect('tmp:e', { receipt: { noun: 'chosen' } })])
+		expect(await found(returned)).toEqual(['checkIncomplete effect.result_check_incomplete /outcomes/0', 'checkIncomplete operation.choice_check_incomplete /outcomes/0/choices', 'error anchor.operation_reads_returned_noun /anchors/0/predicate'])
+	})
+
+	it('lets a choice read the state before the operation of a Lifecycle it triggers, and not of one it creates', async () => {
+		const lamp = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP } as unknown as SemanticOperation
+		const on = choice('tmp:limit', any({ state: { lifecycleId: 'tmp:lamp' }, in: ['on'] }, eq({ noun: 'chosen' }, { literal: { type: 'text', value: 'a' } })))
+		const lit = (extra: Json) => workspace([lamp, CHOSEN, FEATURE, operation('go', [FULL, outcome('done', { choices: ['chosen'], ...extra })]), on])
+		const triggers = await lit({ events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'full' }] })
+		expect(await found(triggers)).toEqual([])
+		expect(await choiceOf(triggers)).toEqual({ status: 'proved' })
+		expect((await found(await lit({ creates: 'tmp:lamp' }))).filter(item => item.startsWith('error'))).toEqual(['error anchor.operation_reads_created_state /anchors/0/predicate'])
+	})
+
+	it('does not let an invariant read what only another outcome picks, also through a definition', async () => {
+		const space = await workspace([...booking(), invariant('tmp:other', eq({ noun: 'chosen' }, { noun: 'chosen' }), 'full')])
+		expect(await found(space)).toEqual(['error anchor.operation_reads_chosen_noun /anchors/0/predicate'])
+		const [item] = await only(space, 'anchor.operation_reads_chosen_noun')
+		expect(item).toMatchObject({ node: space.ids['tmp:other'], target: space.ids['tmp:chosen'], message: expect.stringContaining('This invariant of the outcome full reads chosen, which the system picks only in the outcome done') })
+		const shown = rule('tmp:shown', { expression: { formulas: { shown: { type: TEXT, expression: { noun: 'chosen' } } } } })
+		const through = await workspace([...booking(), shown, noun('label', TEXT, { definedBy: { formula: 'shown' } }), invariant('tmp:other', eq({ noun: 'label' }, { noun: 'label' }), 'full')])
+		expect((await only(through, 'anchor.operation_reads_chosen_noun')).map(item => item.message)).toEqual([expect.stringContaining('reads label, which is computed from chosen')])
+		// 挑它的結果可以讀。
+		expect(await found(await workspace([...booking(), invariant('tmp:own', eq({ noun: 'chosen' }, { noun: 'chosen' }))]))).toEqual([])
+	})
+
+	describe('a noun only another operation picks has no value here (D528)', () => {
+		const TEXT_A = { literal: { type: 'text', value: 'a' } }
+		const on = (kind: string, outcomeKey: string, holds: unknown = eq({ noun: 'chosen' }, TEXT_A)) => rule('tmp:reader', { anchors: [{ operationId: 'use', kind, outcome: outcomeKey, predicate: 'reader' }], expression: { predicates: { reader: { predicate: holds } } } })
+		const use = (extra: Json = {}, params: readonly string[] = []) => operation('use', [FULL, outcome('ok', { changes: ['assigned'], ...extra })], params)
+		const copies = rule('tmp:reader', { anchors: [{ operationId: 'use', kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set: { assigned: { noun: 'chosen' } } }] } })
+		const reader = async (reads: SemanticOperation, using: SemanticOperation = use(), more: readonly SemanticOperation[] = []) => {
+			const space = await workspace([CHOSEN, ASSIGNED, FEATURE, operation('go', [outcome('done', { choices: ['chosen'] })]), limit, using, reads, ...more])
+			await sameFocused(space)
+			return space
+		}
+		const errors = async (space: Space) => (await found(space)).filter(item => item.startsWith('error'))
+		const other = noun('own', TEXT)
+		const picksOwn = use({ choices: ['own'] })
+
+		it.each([
+			['a condition', on('condition', 'full'), use(), [], 'anchor.operation_reads_unsourced_noun /anchors/0/predicate'],
+			['a permission', on('permission', 'full'), use(), [], 'anchor.operation_reads_unsourced_noun /anchors/0/predicate'],
+			['an invariant', on('invariant', 'ok'), use(), [], 'anchor.operation_reads_unsourced_noun /anchors/0/predicate'],
+			['a choice', on('choice', 'ok', eq({ noun: 'own' }, { noun: 'chosen' })), picksOwn, [other], 'anchor.operation_reads_unsourced_noun /anchors/0/predicate'],
+			['an effect', copies, use(), [], 'effect.reads_unsourced_noun /expression/effects/0/set/'],
+		] as const)('is an error when %s reads it', async (_, reads, using, more, where) => {
+			const space = await reader(reads, using, more)
+			expect(await errors(space)).toEqual([expect.stringContaining(where)])
+			const [item] = (await validate(space.engine)).filter(entry => entry.level === 'error')
+			expect(item).toMatchObject({ node: space.ids['tmp:reader'], target: space.ids['tmp:chosen'], message: expect.stringMatching(/reads chosen, which only the operation go lets the system pick.*in the operation use/u) })
+		})
+
+		it('follows definitions, formulas and a table that decides the outcome', async () => {
+			const shown = rule('tmp:shown', { expression: { formulas: { shown: { type: TEXT, expression: { noun: 'chosen' } } } } })
+			const label = noun('label', TEXT, { definedBy: { formula: 'shown' } })
+			const through = await reader(on('invariant', 'ok', eq({ noun: 'label' }, TEXT_A)), use(), [shown, label])
+			expect((await only(through, 'anchor.operation_reads_unsourced_noun')).map(item => item.message)).toEqual([expect.stringContaining('reads label, which is computed from chosen')])
+			expect(await errors(await reader(on('condition', 'full', eq({ formula: 'shown' }, TEXT_A)), use(), [shown]))).toEqual(['error anchor.operation_reads_unsourced_noun /anchors/0/predicate'])
+		})
+
+		it.each([
+			['a param', use({}, ['chosen']), []],
+			['picked here too', use({ choices: [{ noun: 'chosen' }] }), [rule('tmp:again', { anchors: [{ operationId: 'use', kind: 'choice', outcome: 'ok', predicate: 'again' }], expression: { predicates: { again: { predicate: eq({ noun: 'chosen' }, TEXT_A) } } } })]],
+		] as const)('is fine when the noun is %s', async (_, using, more) => {
+			expect(await errors(await reader(on('invariant', 'ok'), using, more))).toEqual([])
+		})
+
+		it('does not add to the error about a noun that is stored somewhere', async () => {
+			// 有操作把它列在 `changes`：那裡已經報了，讀它的地方有存著的值。
+			const space = await reader(on('condition', 'full'), use(), [operation('store', [outcome('stored', { changes: ['chosen'] })])])
+			expect(await errors(space)).toEqual(['error operation.changes_chosen_noun /outcomes/0/changes/0', 'error operation.changes_chosen_noun /outcomes/0/choices/0/noun'])
+		})
+
+		it('is not proof in the coverage', async () => {
+			const row = scenario(['chosen'], [{ outcome: true }], [{ values: { chosen: 'a' }, expect: { outcome: 'ok' } }]) as unknown as { data: Json }
+			const space = await reader(on('invariant', 'ok', eq({ noun: 'chosen' }, { noun: 'chosen' })), use(), [{ ...row, data: { ...row.data, when: ['做 {{ref:use}}'], demonstrates: ['tmp:reader'] } } as never])
+			expect((await invariantOf(space, 'tmp:reader')).status).toBe('proved')
+			const coverage = await computeCoverage(await indexOf(space.engine))
+			expect(coverage.rows.find(item => item.nodeId === space.ids['tmp:reader'])!.evidence.filter(item => item.kind === 'invariant_anchor').map(item => item.level)).toEqual(['examples'])
+		})
 	})
 
 	it('does not let another operation change it, or a definition compute it', async () => {
@@ -313,7 +469,7 @@ describe('what the proofs assume (5)', () => {
 		const booked = invariant('tmp:booked', some('hosts', 'h', all(eq(of('h', 'name'), { op: 'coalesce', args: [{ noun: 'assigned' }, { literal: { type: 'text', value: '' } }] }), free('h'))))
 		const space = await workspace(booking(pickedHost(), [booked]))
 		expect(await found(space)).toEqual([])
-		expect(await invariantOf(space, 'tmp:booked')).toEqual({ status: 'proved' })
+		expect(await invariantOf(space, 'tmp:booked')).toEqual({ status: 'proved', picks: { nouns: [space.ids['tmp:chosen']], rules: [{ rule: space.ids['tmp:next'], predicate: expect.any(String) }], fresh: [] } })
 		// 少寫「有空」：有一種挑法不成立。
 		const careless = await workspace(booking(some('hosts', 'h', eq(of('h', 'name'), { noun: 'chosen' })), [booked]))
 		expect(await found(careless)).toEqual(['knownContradiction anchor.effect_breaks_invariant /anchors/0'])
@@ -367,6 +523,68 @@ describe('what the proofs assume (5)', () => {
 	it('does not prove an invariant that reads a noun only another outcome picks', async () => {
 		const space = await workspace([...booking(), invariant('tmp:other', eq({ noun: 'chosen' }, { noun: 'chosen' }), 'full')])
 		expect(await invariantOf(space, 'tmp:other')).toMatchObject({ status: 'skipped' })
+		expect((await only(space, 'anchor.operation_reads_chosen_noun')).map(item => item.level)).toEqual(['error'])
+	})
+
+	describe('what the coverage says about a proof that reads a pick', () => {
+		const evidenceOf = async (space: Space, alias: string) => {
+			const item = (await computeCoverage(await indexOf(space.engine))).rows.find(row => row.nodeId === space.ids[alias])!.evidence.find(entry => entry.kind === 'invariant_anchor')
+			return item as Readonly<{ level: string; claim: string; assumptions: readonly string[] }>
+		}
+		const tested = (space: readonly SemanticOperation[], inputs: Json, demonstrates: readonly string[]) => {
+			const row = scenario(Object.keys(inputs), [{ outcome: true }], [{ values: inputs, expect: { outcome: 'done' } }]) as unknown as { data: Json }
+			return workspace([...space, { ...row, data: { ...row.data, demonstrates } } as never])
+		}
+		const nameOf = (key: string) => eq(of('h', 'name'), { op: 'coalesce', args: [{ noun: key }, { literal: { type: 'text', value: '' } }] })
+		const Ann = { hosts: [host('Ann', true)], chosen: 'Ann', assigned: null }
+
+		it('names the limits it relies on, also when the pick is read only through an effect', async () => {
+			const space = await tested(booking(pickedHost(), [invariant('tmp:booked', some('hosts', 'h', all(nameOf('assigned'), free('h')))), invariant('tmp:direct', some('hosts', 'h', all(eq(of('h', 'name'), { noun: 'chosen' }), free('h'))))]), Ann, ['tmp:booked', 'tmp:direct'])
+			for (const alias of ['tmp:booked', 'tmp:direct']) {
+				const { level, claim, assumptions } = await evidenceOf(space, alias)
+				expect(level).toBe('proved')
+				expect(claim).toContain(`The system picks chosen, and this holds for every value that meets these limits; values that break them are not covered: the Predicate next of the choice Rule ${space.ids['tmp:next']} (D524).`)
+				expect(assumptions).toContain(OPERATION_INVARIANT_PICKS_ASSUMPTION)
+			}
+		})
+
+		it('names fresh and the lists it is compared with', async () => {
+			const below = invariant('tmp:apart', every('versions', 'v', cmp('gte', of('v', 'number'), int(1))))
+			const unique = invariant('tmp:in', some('versions', 'v', eq(of('v', 'number'), { noun: 'newNumber' })))
+			const space = await tested([VERSIONS(), NUMBER(), FEATURE, save({ fresh: true }), add, room, below, unique], { versions: [], newNumber: '1' }, ['tmp:in'])
+			expect((await evidenceOf(space, 'tmp:in')).claim).toContain('newNumber is fresh, so it differs from every identity versions already has')
+		})
+
+		it('says so when any value would do', async () => {
+			// 沒有條件擋掉「沒有人有空」，所以有挑不到的輸入；和限制無關的主張不受影響。
+			const ZOE = { literal: { type: 'text', value: 'Zoe' } }
+			const space = await tested(booking(undefined, [invariant('tmp:same', any(eq({ noun: 'chosen' }, ZOE), not(eq({ noun: 'chosen' }, ZOE))))]).filter(item => item !== someFree), Ann, ['tmp:same'])
+			expect((await choiceOf(space)).status).toBe('counterexample')
+			const { level, claim, assumptions } = await evidenceOf(space, 'tmp:same')
+			expect(level).toBe('proved')
+			expect(claim).toContain('The system picks chosen, and this holds for every value it could pick, whether or not the value meets a limit')
+			expect(assumptions).not.toContain(OPERATION_INVARIANT_PICKS_ASSUMPTION)
+		})
+
+		it('says what was only sampled when whether there is a pick was', async () => {
+			// 名字都不是空的，所以「不是空的」不會讓人挑不到；清單沒有上限，挑不挑得到證不完。
+			const unbounded = noun('hosts', { type: 'list', identity: 'name', fields: [field('name', { type: 'text', pattern: '[A-Za-z]+' }), field('available', { type: 'boolean' }), field('last', { type: 'instant', optional: true })] })
+			const named = not(eq({ noun: 'chosen' }, { literal: { type: 'text', value: '' } }))
+			const space = await tested(booking(all(pickedHost([LEAST]), named), [invariant('tmp:apart', named)], unbounded), Ann, ['tmp:apart'])
+			expect(await invariantOf(space, 'tmp:apart')).toMatchObject({ status: 'sampled', picks: { reach: 'sampled' } })
+			const { level, claim, assumptions } = await evidenceOf(space, 'tmp:apart')
+			expect(['sampled', 'bounded']).toContain(level)
+			expect(claim).toContain('but that there always is such a value was only sampled')
+			expect(claim).toContain('this holds for every value that meets these limits; values that break them are not covered: the Predicate next of the choice Rule')
+			expect(assumptions).toContain(OPERATION_INVARIANT_PICKS_ASSUMPTION)
+		}, 60_000)
+
+		it('says nothing about picks when none is read', async () => {
+			const space = await tested([...booking(pickedHost(), [invariant('tmp:amounts', cmp('lte', count('hosts'), int(3)))])], Ann, ['tmp:amounts'])
+			const { claim, assumptions } = await evidenceOf(space, 'tmp:amounts')
+			expect(claim).not.toContain('The system picks')
+			expect(assumptions).not.toContain(OPERATION_INVARIANT_PICKS_ASSUMPTION)
+		})
 	})
 })
 
@@ -447,14 +665,17 @@ describe('the same answer everywhere', () => {
 	const invariantRule = invariant('tmp:booked', some('hosts', 'h', eq(of('h', 'name'), { op: 'coalesce', args: [{ noun: 'assigned' }, { literal: { type: 'text', value: '' } }] })))
 	const open = () => workspace(booking(undefined, [invariantRule]).filter(item => item !== someFree))
 
+	it('is the same when only one of two operations that share a picked noun is validated', async () => {
+		const space = await workspace([CHOSEN, FEATURE, operation('go', [outcome('done', { choices: ['chosen'] })]), choice('tmp:limit', eq({ noun: 'chosen' }, { literal: { type: 'text', value: 'a' } })), operation('store', [outcome('stored', { changes: ['chosen'] })])])
+		expect(await only(space, 'operation.changes_chosen_noun')).toHaveLength(2)
+		await sameFocused(space)
+	})
+
 	it('is the same when only some resources are validated, and in the slice of every claim', async () => {
-		const { engine } = await open()
-		const full = await validate(engine)
+		const space = await open()
+		const { engine } = space
+		await sameFocused(space)
 		const index = await indexOf(engine)
-		for (const file of new Set(index.resources.map(item => item.file))) {
-			clearFocusedCache()
-			expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))).toEqual(full.filter(item => item.file === file))
-		}
 		const world = indexWorld(index)
 		const subjects = claimsIn(world).map(item => item.subject)
 		expect(subjects.filter(item => item.kind === 'choice').length).toBe(1)

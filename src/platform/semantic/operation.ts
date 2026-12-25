@@ -224,7 +224,7 @@ function choiceList(issues: Diagnostic[], data: Readonly<Record<string, unknown>
 				: returning >= 0
 					? `in the returns of ${typeof outcomes[returning]!.key === 'string' ? outcomes[returning]!.key as string : `outcome ${returning}`}`
 					: undefined
-		if (other !== undefined) issues.push({ code: 'semantic.operation_choice_conflict', path: at, message: `${shown} lets the system pick ${noun}, which is also ${other}. A picked value exists only in the outcome that picks it and belongs to this call, so one noun cannot be both: pick another noun, and let the effect copy it into ${returning >= 0 && param < 0 && changing < 0 ? 'the returned' : 'the stored'} noun ({ noun: <the picked noun> }) (11 §2, D524).` })
+		if (other !== undefined) issues.push({ code: 'semantic.operation_choice_conflict', path: at, message: `${shown} lets the system pick ${noun}, which is also ${other}. A picked value exists only in the outcome that picks it and belongs to this call, so one noun cannot be both: ${param >= 0 ? 'if the caller gives the value, take it out of the choices; if the system picks it, take it out of the params; if there are two values, pick another noun' : `pick another noun, and let an effect copy it into the ${changing >= 0 ? 'stored' : 'returned'} one ({ noun: <the picked noun> })`} (11 §2, D524).` })
 	}
 }
 

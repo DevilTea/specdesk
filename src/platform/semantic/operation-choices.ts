@@ -1,5 +1,5 @@
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
-import { isRecord, type Diagnostic } from '../../domain/validation'
+import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import type { OperationAnchor } from './anchors'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
@@ -9,7 +9,7 @@ import type { ExpressionWorld } from './expression-world'
 import { everyItem, listChange, MAPPED_ITEM, wholeFormula } from './list-map'
 import type { StoredListType, StoredNounType } from './noun-type'
 import { chosenNouns, operationChoices, outcomeRepaired, type StoredOutcome } from './operation'
-import { nounUses, referencesRead, shownRead } from './operation-returns'
+import { nounUses, referencesRead, returnedReadByCondition, shownRead } from './operation-returns'
 import { operationAnchoredRules } from './operation-under-test'
 import { anyOf, isPresent, notOf } from './stored-conditions'
 
@@ -204,7 +204,29 @@ export function choiceFindings(world: ExpressionWorld, operationId: string): rea
 	return found
 }
 
-// ---- 讀到還沒挑的名詞（Rule 那一邊，B 級）----
+// ---- 讀到還沒挑的名詞、沒有來源的名詞（Rule 那一邊，B 級）----
+
+/**
+ * 這個操作裡沒有來源的名詞（D528）：別的操作讓系統挑的，這個操作自己沒有列在 `params`、`changes`、`returns`、`choices`，也沒有任何操作把它列在 `changes`（所以不是存著的資料）。挑到的值只屬於挑它的
+ * 那一次呼叫，這裡讀到的是什麼沒有人給。有 `definedBy` 的照定義算，不算（列在 `choices` 另外報 `operation.choice_computed`）。清單的形狀不對（手改 Git）時不知道列了什麼，不判斷。
+ *
+ * 要看別的操作，主張切出來的內容（`claim-slice.ts`）沒有它們，所以證明裡不能用：由 validate 報，覆蓋另外不採用讀到它的 invariant 的證明。
+ */
+export function unsourcedNouns(world: ExpressionWorld, operationId: string): ReadonlySet<string> {
+	const operation = world.operation(operationId)
+	const uses = nounUses(world)
+	if (!operation || operation.deleted || uses.choices.size === 0 || operation.outcomes.some(outcomeRepaired)) return new Set()
+	const listed = (noun: string) => uses.changes.has(noun) || (['params', 'returns', 'choices'] as const).some(field => uses[field].get(noun)?.includes(operationId) === true)
+	return new Set([...uses.choices.keys()].filter(noun => !listed(noun) && definedByOf(world.noun(noun)?.data) === undefined))
+}
+
+/** 錨在操作上的一筆錨點（`effect` 以外）讀到 `nouns` 裡的哪些，和經過哪些名詞讀到的：連到的 Predicate，或決定結果的決策表。 */
+export function nounsReadByAnchor(world: ExpressionWorld, rule: string, data: Readonly<JsonObject>, anchor: OperationAnchor, nouns: ReadonlySet<string>): ReadonlyMap<string, readonly string[]> {
+	if (anchor.kind !== 'invariant' && anchor.kind !== 'choice') return returnedReadByCondition(world, rule, data, anchor, nouns)
+	const { predicate } = anchor
+	if (nouns.size === 0 || predicate === undefined) return new Map()
+	return new Map(predicateReads(world, predicate, nouns).map(noun => [noun, nounsReadThrough(world, [{ kind: 'definition', id: predicate }], noun)]))
+}
 
 /** 一筆 `effect` 讀到、但它的結果沒有挑的名詞（這個操作別的結果才挑）。 */
 export const unpickedByEffect = (world: ExpressionWorld, operationId: string, outcomeId: string): ReadonlySet<string> => {

@@ -245,6 +245,10 @@ export class SemanticBatchError extends Error {
 	}
 }
 
+/** 一個操作的兩份清單列了同一個名詞（`operation.ts`）：訊息說的是名詞，用名稱（{@link Batch.withNounNames}）。 */
+const NOUN_CONFLICT_CODES: ReadonlySet<string> = new Set(['semantic.operation_choice_conflict', 'semantic.operation_returns_param', 'semantic.operation_returns_changed'])
+const UUID_IN_TEXT = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gu
+
 /** 套用一批操作；整批成功才寫入。拒絕時丟出 {@link SemanticBatchError}。 */
 export async function applySemanticBatch(engine: FileNativePersistence, input: SemanticBatchInput, options: SemanticBatchOptions = {}): Promise<SemanticBatchResult> {
 	if (input.operations.length === 0 || input.operations.length > MAX_SEMANTIC_BATCH_OPERATIONS)
@@ -262,12 +266,17 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const results: SemanticOperationResult[] = []
 	await batch.prepareLifecycles(resolved.operations, resolved.assigned)
 	const operations = await batch.resolveLifecycleRefs(resolved.operations, resolved.assigned)
-	for (const [index, operation] of operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	try {
+		for (const [index, operation] of operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	}
+	catch (error) {
+		throw await batch.withNounNames(error, resolved.keys)
+	}
 	await batch.resolveKeys(resolved.keys)
 	await batch.resolveExpressions()
 	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
-	const resources = await batch.write(writes, batch.planChapters())
+	const resources = await batch.write(writes, batch.planChapters()).catch(async (error: unknown) => { throw await batch.withNounNames(error, resolved.keys) })
 	const hints = resolved.hints.map((hint): SemanticBatchDiagnostic => ({ code: 'semantic.text_looks_like_ref', path: hint.path, message: hint.message, level: 'advisory', kind: 'information', resource: { kind: results[hint.index]!.kind as SemanticStoredKind, id: results[hint.index]!.id } }))
 	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources, diagnostics: [...hints, ...batch.lifecycleDiagnostics()] }
 }
@@ -327,7 +336,7 @@ const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
 type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[]; fieldPaths: string[]; nounPaths: string[]; operationPaths: string[]; whenPaths: string[] }>
 
 /**
- * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`、`returns`（D463），`operationPaths` 是錨點的 `operationId`（D463、D489），
+ * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`、`returns`、`choices`（D463、D524），`operationPaths` 是錨點的 `operationId`（D463、D489），
  * `whenPaths` 是 Scenario `when` 步驟的 `{{ref:…}}`（名詞或受測的操作，D490 (1)）。
  */
 function keyReference(key: string, placeholder: string): KeyReference {
@@ -1068,7 +1077,7 @@ class Batch {
 				ids.set(entry.placeholder, found.id)
 				continue
 			}
-			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : /\/returns\/\d+$/u.test(path) ? 'an outcome\'s returns name nouns (11 §2)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
+			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : /\/returns\/\d+$/u.test(path) ? 'an outcome\'s returns name nouns (11 §2)' : /\/choices\/\d+(?:\/noun)?$/u.test(path) ? 'an outcome\'s choices name nouns: [{ noun: <key> }] (11 §2, D524)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
 			for (const path of entry.nounPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the noun's internal ID, or rename all but one first.` })
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; ${nounPlace(path)}.` })
@@ -2247,6 +2256,28 @@ class Batch {
 				return path === `/operations/${index}` && item.path !== '' ? { ...item, path, message: `${item.message} (${where} at ${item.path})` } : { ...item, path }
 			}))
 		}
+	}
+
+	/**
+	 * 操作的兩份清單列了同一個名詞時（{@link NOUN_CONFLICT_CODES}），訊息裡的名詞 ID 換成名稱：檢查只看得到 ID，而且用名稱寫的名詞這時還是配發的暫時 ID，作者認不得。讀不到名稱的維持原樣。
+	 */
+	async withNounNames(error: unknown, keys: ReadonlyMap<string, KeyReference>): Promise<unknown> {
+		if (!(error instanceof SemanticBatchError) || !error.diagnostics.some(item => NOUN_CONFLICT_CODES.has(item.code))) return error
+		const names = new Map([...keys.values()].map(entry => [entry.placeholder, entry.key]))
+		const diagnostics: Diagnostic[] = []
+		for (const item of error.diagnostics) {
+			if (!NOUN_CONFLICT_CODES.has(item.code)) {
+				diagnostics.push(item)
+				continue
+			}
+			for (const [id] of item.message.matchAll(UUID_IN_TEXT)) {
+				if (names.has(id)) continue
+				const key = (await this.loadResource(id).catch(() => undefined))?.data.key ?? this.aliasOf.get(id)
+				if (typeof key === 'string') names.set(id, key)
+			}
+			diagnostics.push({ ...item, message: item.message.replaceAll(UUID_IN_TEXT, id => names.get(id) ?? id) })
+		}
+		return new SemanticBatchError(error.code, error.message, diagnostics)
 	}
 
 	/** `implicit`：工具機械地改寫（見 {@link Working.implicit}），不算呼叫端的操作。 */
