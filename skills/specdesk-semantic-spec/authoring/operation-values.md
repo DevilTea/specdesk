@@ -50,7 +50,7 @@ Read this after operations.md, when an outcome gives something to the caller. Th
 | All of this one call: params that no outcome of the operation lists in `changes`, returned nouns, and what is computed from them | A known contradiction (`anchor.effect_breaks_invariant`), whatever the conditions read, also when one is only text. Fix it as in operations.md section 2 |
 | Also stored data, or the state of a Lifecycle. A returned noun whose `definedBy` reads stored data belongs here | A known contradiction when it is found with the Predicate assumed before the operation. Found only without that: `anchor.invariant_proof_incomplete`, with `sampling.settled` when the check that assumes it did finish |
 
-With `sampling.settled` the check did finish: it has a counterexample, but cannot tell whether the stored data can ever be like that. Splitting the claim does not help. Say in a type or a condition what the stored data must satisfy, when the requirement says so. If a later change turns it into a known contradiction, that change does not merge.
+Here the check did finish: it has a counterexample, which the message shows, but cannot tell whether the stored data can ever be like that. (`sampling.settled` is also set when too few inputs were found; then the message gives their number. See checks.md.) Splitting the claim does not help. Say in a type or a condition what the stored data must satisfy, when the requirement says so. If a later change turns it into a known contradiction, that change does not merge.
 
 ```json batch
 [

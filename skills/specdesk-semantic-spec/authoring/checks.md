@@ -14,8 +14,9 @@
 - A proof is about the claim as written, for the types as declared. It says nothing about a wrong requirement, or about the product.
 - The levels are in `checks` under `definitions` and `properties` of a Rule (`get_semantic_node`), and in `evidence` and `strongestLevel` of `get_coverage`. **A sampled claim gives no diagnostic**: you have to look.
 - Look at the count too. Under `sampled`, the text says how many inputs reached the claim, that is, satisfied its premise: 12 is weaker than 200. Few get there when several conditions must hold at once.
-- **Fewer than 10 different inputs that satisfy the premise, and it is not known whether there are more: the check did not finish.** It is not a pass. The message says how many were found and why there is no proof (`checkIncomplete`, section 3). When those few are all there are and each was checked, the claim is `sampled`, and its text says that no other input reaches it.
+- **Fewer than 10 different inputs that satisfy the premise, and it is not known whether there are more: the check did not finish.** It is not a pass. The message says how many were found and why there is no proof (`checkIncomplete`, section 3). When those few are all there are and each was checked, the claim is `sampled`, and its text says that no other input reaches it. For the merge, a claim on the target branch that reached at least one input without a counterexample counts as checked: a counterexample that your change set then brings blocks the merge.
 - For an invariant on an operation, that text is in `claim` of `evidence` (`get_coverage`), not on the Predicate: `checks` on the Predicate only says that it can be computed. `bounded` gives the list size: "at most 8 item(s)".
+- When comparing two effects on a noun reached too few inputs (`effect.conflict_check_incomplete`), an invariant that reads the noun is still checked. A counterexample is reported, but without one the invariant is not finished either. Close the comparison first.
 - Whether the values after an operation fit their types is checked too, but nothing shows when that was only sampled. Give rows at the limits.
 
 ## 2. Findings
@@ -38,7 +39,9 @@
 | --- | --- |
 | `true` | At least one finding has `blocksMerge` |
 | `false` | The content does not block. Only this value says so |
-| `null` | Not known yet: a claim the merge waits for has no result (`checks.mergeOpen`), or the base cannot be read. Not a pass: call again with `wait: true` |
+| `null` | Not known yet: a claim the merge waits for has no result (`checks.mergeOpen`), the base cannot be read (then it is always `null`), or `validation.merge_unknown` gives another reason. Not a pass: call again with `wait: true` |
+
+Read `mergeBlocked`, not `summary`: `summary` also counts findings with `uncommitted: true`, which are about files that no write committed and which never block this merge. A new change set in which nothing is written yet has the error `merge.empty`.
 
 `false` does not mean done. Unfinished and unchecked findings do not block, and drafts, approvals, blocking threads and Impact confirmations are checked by the merge itself.
 
@@ -53,7 +56,8 @@ Common ones that are not in the other files:
 
 | Finding | What to do |
 | --- | --- |
-| `example.value_invalid` | An error. A value in a row does not fit its type: out of range, a field missing or not declared, an identity that repeats, a `ref` to no item in the list the row gives. Correct the row. When the requirement does allow the value, the type is wrong |
+| `example.value_invalid` | An error. A value in a row does not fit its type: written in the wrong form, a field missing or not declared, an identity that repeats, a `ref` to no item in the list the row gives. Correct the row. When the requirement does allow the value, the type is wrong |
+| `example.input_out_of_range` | The same, for an input outside the range of its noun, or a list with more items than `maxItems`. What happens to such a value in the product belongs in another Rule (data.md, section 8) |
 | `fixture.value_mismatch` | The same, for example data: its value does not fit the noun |
 | `formula.result_out_of_range` | An input takes the result out of its range. A limit on the inputs, a `max` in the formula, or a refusal is missing: ask which |
 | `formula.branch_unreachable` | A branch can never happen. The condition is wrong, or the branch is not needed |
@@ -70,7 +74,7 @@ The service lets an unfinished or unchecked spec through for now. The goal is a 
 
 1. **Nothing is still running.** `checks.complete` is true and `checks.open` is empty. `unavailable` or `skipped` claims have no result: simplify them.
 2. **No error, no known contradiction, nothing unfinished** in what you wrote.
-3. **Every check that did not finish.** With `sampling.settled` it did finish, and what is missing is a fact about the stored data (operation-values.md). Otherwise, rewrite until it does:
+3. **Every check that did not finish.** `sampling.settled` means that the check ran to its end without an answer. The message says which case it is: too few inputs (the last point below), or a counterexample that needs stored data which may not exist (operation-values.md). Otherwise, rewrite until it finishes:
    - split a Predicate with several claims into several;
    - judge one generic item with scalar nouns instead of a whole list;
    - read fewer lists in one claim; replace "fewer than N are larger" with `collect` and `limit`;
