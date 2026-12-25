@@ -71,7 +71,8 @@ export async function checkMergeIndexes({ result, base }: MergeIndexes): Promise
 	const origins = await replayedOn(base, result, fresh, replays)
 	const [resultPath, basePath] = [stablePathIn(result), stablePathIn(base)]
 	const waiting = new Map(baseGate.open.filter(item => item.status.state !== 'unavailable').map(item => [placeOf(item, basePath), item]))
-	const incomplete = before.filter(item => item.kind === 'checkIncomplete' && item.sampling && item.node !== undefined)
+	// 已經算完、只是分不出反例走不走得到的（D525），那裡確定不是已知矛盾，不算沒查完（D527）。
+	const incomplete = before.filter(item => item.kind === 'checkIncomplete' && item.sampling && !item.sampling.settled && item.node !== undefined)
 	const unsettled = (item: ValidationDiagnostic) => incomplete.some(other => sameClaim(item, other) && placeOf(other, basePath) === placeOf(item, resultPath))
 	const dead = new Set(baseGate.open.filter(item => item.status.state === 'unavailable').map(item => placeOf(item, basePath)))
 	const deadToo = (item: ValidationDiagnostic) => dead.has(placeOf(item, resultPath))
