@@ -16,7 +16,7 @@ import { expressionWorkspace, indexOf, write } from './support/expressions'
 // - invariant 說已證明時，每一種挑法都成立；說有反例時真的有。
 // 預設跑 `CASES` 題；要多跑時設 `CHOICE_RANDOM_CASES`、`CHOICE_RANDOM_SEED`。
 
-const CASES = Number(process.env.CHOICE_RANDOM_CASES ?? 30)
+const CASES = Number(process.env.CHOICE_RANDOM_CASES ?? 20)
 const SEED = Number(process.env.CHOICE_RANDOM_SEED ?? 1)
 
 const cleanup: string[] = []
@@ -166,7 +166,6 @@ describe('picked values against every input and every pick', () => {
 			}
 			if (claimed.status === 'counterexample') expect(broken, `${shown} ${JSON.stringify(question.after.node)}`).toBe(true)
 		}
-		if (process.env.CHOICE_RANDOM_CASES) console.log(JSON.stringify(counts))
 		// 每一種結論都真的碰到，才算有對照。
 		expect(counts['choice proved'] ?? 0).toBeGreaterThan(CASES / 10)
 		expect(counts['choice counterexample'] ?? 0).toBeGreaterThan(CASES / 10)

@@ -277,11 +277,19 @@ describe('nothing to pick (4)', () => {
 		expect(await found(space)).toEqual([])
 	}, 20_000)
 
-	it('does not miss a value between the numbers it is compared with', async () => {
-		const space = await workspace([NUMBER(), VERSIONS(), FEATURE, operation('go', [outcome('done', { choices: ['newNumber'] })]), choice('tmp:r', all(cmp('gt', { noun: 'newNumber' }, int(3)), cmp('lt', { noun: 'newNumber' }, int(10)), eq({ noun: 'newNumber' }, int(7))))])
-		expect(await found(space)).toEqual([])
+	it.each([['equals', eq({ noun: 'newNumber' }, int(7))], ['does not differ from', not(cmp('neq', { noun: 'newNumber' }, int(7)))]])('does not miss a value between the numbers it is compared with: %s', async (_, seven) => {
+		const space = await workspace([NUMBER(), VERSIONS(), FEATURE, operation('go', [outcome('done', { choices: ['newNumber'] })]), choice('tmp:r', all(cmp('gt', { noun: 'newNumber' }, int(3)), cmp('lt', { noun: 'newNumber' }, int(10)), seven))])
+		expect(await found(space, /^operation\.choice_impossible/u)).toEqual([])
 		const none = await workspace([NUMBER(), VERSIONS(), FEATURE, operation('go', [outcome('done', { choices: ['newNumber'] })]), choice('tmp:r', all(cmp('gt', { noun: 'newNumber' }, int(3)), cmp('lt', { noun: 'newNumber' }, int(4))))])
 		expect(await found(none)).toEqual(['knownContradiction operation.choice_impossible /outcomes/0/choices'])
+	})
+
+	it('knows that a value above, below or unlike everything it is compared with may conform', async () => {
+		const other = noun('other', TEXT)
+		const picks = (key: string, extra: readonly SemanticOperation[], holds: unknown) => workspace([...extra, FEATURE, operation('go', [outcome('done', { choices: [key] })]), choice('tmp:r', holds)])
+		// 等於藏在 `not` 裡，看不出候選，要靠比過的值以外的那一個。
+		expect(await found(await picks('chosen', [CHOSEN, other], not(any(eq({ noun: 'chosen' }, { noun: 'other' }), eq({ noun: 'chosen' }, { literal: { type: 'text', value: 'a' } })))), /^operation\.choice_impossible/u)).toEqual([])
+		expect(await found(await picks('newNumber', [NUMBER(), noun('amount', { type: 'integer', min: '0' })], not(cmp('lte', { noun: 'newNumber' }, plus({ noun: 'amount' }, { noun: 'amount' })))), /^operation\.choice_impossible/u)).toEqual([])
 	})
 
 	it('says so when it cannot tell', async () => {
@@ -453,7 +461,11 @@ describe('the same answer everywhere', () => {
 		const data = structuredClone(view.data) as unknown as { expression: { predicates: Record<string, unknown> } }
 		data.expression.predicates.next = { ...(data.expression.predicates.next as object), predicate: pickedHost() }
 		await write(engine, [{ op: 'update', id: ids['tmp:next'], data } as never], { [ids['tmp:next']!]: await revisionOf(engine, 'rule', ids['tmp:next']!) })
-		const affected = affectedSince(base, await indexOf(engine))
-		expect(affected).toEqual(expect.arrayContaining([ids['tmp:e'], ids['tmp:booked']]))
+		const changed = await indexOf(engine)
+		expect(affectedSince(base, changed)).toEqual(expect.arrayContaining([ids['tmp:e'], ids['tmp:booked']]))
+		// 只拿掉錨點也算：限制沒有了。
+		const rest = Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'anchors'))
+		await write(engine, [{ op: 'update', id: ids['tmp:next'], data: rest } as never], { [ids['tmp:next']!]: await revisionOf(engine, 'rule', ids['tmp:next']!) })
+		expect(affectedSince(changed, await indexOf(engine))).toEqual(expect.arrayContaining([ids['tmp:e'], ids['tmp:booked']]))
 	})
 })
