@@ -289,6 +289,20 @@ describe('what a premise says about one item', () => {
 		refutes(rare, { record: { record: { kind: { noun: 'record', follow: ['kind'] }, percent: integer(10) } } }, fits, { record })
 	})
 
+	it('a field that cannot be asked item by item leaves the others as they are, wherever it is declared', () => {
+		// `zz` 沿 ref 讀，不能一筆一筆問；它宣告在 `level` 後面、決定 `level` 的 `kind` 又沒有改。
+		const amount: Written = { type: 'integer', min: '0', max: '9' }
+		const prices: Written = { type: 'list', maxItems: 3, identity: 'id', fields: { id: amount, amount } }
+		const level = (min: number, orElse: ExpressionNode): ExpressionNode => ({ op: 'if', condition: { op: 'eq', args: [{ field: 'kind' }, enumOf('x')] }, then: integer(min), else: orElse }) as ExpressionNode
+		const fields = { price: { type: 'ref', list: 'prices' }, kind: { type: 'enum', values: ['x', 'y'] }, level: { ...amount, onlyIf: { kind: ['x'] } } }
+		for (const declared of [{ ...fields, zz: amount }, { zz: amount, ...fields }]) {
+			const lines: Written = { type: 'list', maxItems: 3, fields: declared }
+			const handle = (value: ExpressionNode) => handleOf({ prices, lines }, { followUp: { lines: { op: 'map', set: { level: value, zz: { field: 'price', follow: ['amount'] } } } } })
+			proved(handle(level(1, { absent: true } as Written)), fits)
+			refuted(handle(level(1, integer(1))), fits, ['lines', 0, 'level'])
+		}
+	})
+
 	it('a whole new list can repeat an identity when the formula that gives it has none', () => {
 		const same: Written = { type: { type: 'list', fields: rows.fields }, expression: { op: 'collect', list: 'rows', of: { record: { id: { noun: 'key' }, amount: { field: 'amount' } } } } }
 		refutes(rare, { rows: { formula: 'same' } }, fits, {}, { formulas: { same } })
