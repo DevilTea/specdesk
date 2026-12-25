@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -18,6 +18,7 @@ import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { ruleSpecMutation } from '../src/platform/semantic/spec-mutation'
 import { expressionWorkspace, indexOf, refusalOf, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
+import { skillExamples } from './support/skill-examples'
 
 // 驗收依據（補格式組 2c-1 的取第一筆，docs/plan/phase-1.md；設計 docs/rfc/research/logic-extension.md §3.2、§3.4、§17.1 排程 55；D498 (1)、(2)、D472）：
 // (1) `collect` 加 `first: true` 從一份清單挑符合的、排好、取第一筆；一筆都沒有是沒有值。MCP 寫 `key`，存 ID，讀回來和寫的一樣。
@@ -119,9 +120,12 @@ describe('taking the first item (1, 2; D498 (2))', () => {
 	})
 
 	it('accepts the example of the authoring skill, and says why a whole item does not fit a record type', async () => {
-		const skill = await readFile(new URL('../skills/specdesk-semantic-spec/authoring.md', import.meta.url), 'utf8')
-		const at = skill.indexOf('"op": "collect"')
-		const example = JSON.parse(skill.slice(skill.lastIndexOf('{', at), skill.indexOf('```', at))) as unknown
+		const chosenHost = skillExamples().get('authoring/lists.md')!.flatMap((item) => {
+			const data = (item as Readonly<{ data?: Readonly<{ expression?: Readonly<{ formulas?: Readonly<Record<string, Readonly<{ expression: unknown }>>> }> }> }>).data
+			return data?.expression?.formulas?.chosenHost ?? []
+		})
+		expect(chosenHost).toHaveLength(1)
+		const example = chosenHost[0]!.expression
 		expect(await codes(await workspace(formula(example)))).toEqual([])
 		const whole = Object.fromEntries(Object.entries(first([BY_NAME])).filter(([key]) => key !== 'of'))
 		expect(await codes(await workspace(rule('tmp:r', { expression: { predicates: { someone: { predicate: op('isPresent', whole) } } } })))).toEqual([])

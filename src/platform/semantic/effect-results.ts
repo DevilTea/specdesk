@@ -403,7 +403,7 @@ export async function effectResultFindings(world: ExpressionWorld, operationId: 
 				...base,
 				kind: 'knownContradiction',
 				code: FOUND[asked].code,
-				message: `For inputs that select the outcome ${outcomeKey}, ${asked === 'fits' ? `the effects give ${shown} a value that its type does not allow` : `a ref of ${shown} points to no item after the effects`}: ${checked!.invalid === undefined ? '' : `${checked!.invalid}, for `}${show(verdict.inputs)}${verdict.followUp ? `, which become ${show(verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}). ${asked === 'fits' ? 'Add a condition that rules these inputs out, change the effect, or widen the type' : 'Change the refs in the same outcome, or add a condition that rules these inputs out'} (11 §7.4, D519).`,
+				message: `For inputs that select the outcome ${outcomeKey}, ${asked === 'fits' ? `the effects give ${shown} a value that its type does not allow` : `a ref of ${shown} points to no item after the effects`}: ${checked!.invalid === undefined ? '' : `${checked!.invalid}, for `}${show(verdict.inputs)}${verdict.followUp ? `, which become ${show(verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}). ${asked === 'fits' ? 'Check the effect and the conditions of the operation first: correct the effect, or add a condition that rules these inputs out. Change the type only if the requirement allows this value' : 'Change the refs in the same outcome, or add a condition that rules these inputs out'} (11 §7.4, D519).`,
 				sampling: { claim: 'effect', inputs: verdict.inputs, ...(verdict.followUp ? { followUp: verdict.followUp as SampledInputs } : {}), minimal: verdict.minimal, found: verdict.found },
 			})
 		}

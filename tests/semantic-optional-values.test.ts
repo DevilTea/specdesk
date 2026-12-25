@@ -251,6 +251,8 @@ describe('using a value that is not given (acceptance 3; D498 (1))', () => {
 	it('names the noun or field that is not given, in the message and in both languages of the Workbench', async () => {
 		const space = await workspace([rule('tmp:naive', { expression: { predicates: { stillValid: { predicate: notExpired } }, formulas: { raw: { type: { type: 'integer' }, expression: { op: 'sum', list: 'lines', of: { field: 'gift' } } } } } })])
 		const naive = (await found(space, 'tmp:naive')).filter(item => item.code === 'formula.value_absent')
+		// 預設值只在需求寫了時才建議，不當成消掉診斷的辦法（D523）。
+		for (const item of naive) expect(item.message).toMatch(/say what happens without it.*coalesce only if the requirement states one/)
 		expect(naive.map(item => item.missing).sort()).toEqual(['couponExpiresAt', 'lines.gift'])
 		for (const item of naive) expect(item.message).toContain(`(${item.missing})`)
 		// 就緒檢查把它帶到 Workbench；兩個語系的句子都有 `{name}` 的位置。
@@ -263,16 +265,19 @@ describe('using a value that is not given (acceptance 3; D498 (1))', () => {
 	})
 
 	it('reports it on the definition that finds it when the one that reads it does not know', async () => {
-		// 抽樣在 `rare` 碰不到 637；`later` 自己寫了 637，所以碰得到，讀到的是 `rare`，而 `rare` 自己沒有報。
+		// 抽樣在 `rare` 碰不到 637；`later` 自己寫了 637，所以碰得到，讀到的是 `rare`，而 `rare` 自己沒有報。要剛好抽到 637、又沒有折抵金額：抽樣的種子是內容（包括 ID），ID 每次不同，
+		// 一個 `later` 約 0.4% 抽不到（量過 30,000 組 ID，和負載無關），所以寫三個一樣的，看抽到的那幾個。
 		const square = { op: 'mul', args: [{ noun: 'serial' }, { noun: 'serial' }] }
+		const is637: JsonObject = { predicate: { op: 'all', args: [{ op: 'eq', args: [{ noun: 'serial' }, int(637)] }, { predicate: 'rare' }] } }
 		const space = await workspace([
 			SERIAL,
 			rule('tmp:rare', { expression: { predicates: { rare: { predicate: { op: 'any', args: [not({ op: 'eq', args: [square, int(405_769)] }), { op: 'gt', args: [amount, int(3)] }] } } } } }),
-			rule('tmp:later', { expression: { predicates: { later: { predicate: { op: 'all', args: [{ op: 'eq', args: [{ noun: 'serial' }, int(637)] }, { predicate: 'rare' }] } } } } }),
+			rule('tmp:later', { expression: { predicates: { laterA: is637, laterB: is637, laterC: is637 } } }),
 		])
 		expect(absences(await found(space, 'tmp:rare'))).toEqual([])
 		const later = (await found(space, 'tmp:later')).filter(item => item.code === 'formula.value_absent')
-		expect(later.map(item => [item.missing, item.message.includes('(in ')])).toEqual([['couponAmount', true]])
+		expect(later.length).toBeGreaterThan(0)
+		for (const item of later) expect([item.missing, item.message.includes('(in ')]).toEqual(['couponAmount', true])
 	}, 30_000)
 
 	it('says the check did not finish when another failure hides whether a value is missing', async () => {
@@ -340,6 +345,7 @@ describe('examples, trial evaluation and example data (acceptance 2, 4, 8)', () 
 		const errors = (await found(second, 'tmp:s')).filter(item => item.level === 'error')
 		expect(errors.map(item => item.code)).toEqual(['example.value_invalid', 'example.value_invalid', 'example.value_invalid'])
 		expect(errors.map(item => item.message).join()).toContain('null means the value is not given')
+		expect(errors.map(item => item.message).join()).toContain('make the type optional only if the requirement says the value may be missing')
 		const third = await workspace()
 		expect((await refusalOf(write(third.engine, [{ ...scenario([row({ lines: [{ sku: 'a', gift: null }] }, {})]), alias: 'tmp:x' } as SemanticOperation].map(item => JSON.parse(JSON.stringify(item).replaceAll('tmp:r', third.ids['tmp:r']!)) as SemanticOperation)))).map(item => item.message).join()).toContain('leave the field out')
 	})
