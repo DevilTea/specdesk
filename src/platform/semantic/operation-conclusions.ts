@@ -146,13 +146,16 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 	const broken = operation.outcomes.find(outcomeEventsRepaired)
 	if (broken) return { status: 'incomplete', reason: `the events of the outcome ${broken.key} cannot be read (validate reports it)` }
 	const composition = await compositionOf(world, operationId, lifecycles)
+	const outside = operation.outcomes.find(outcome => outcome.id === outcomeId)?.source === 'environment' ? composition.outside : undefined
 	const certain: unknown[] = []
 	const possible: unknown[] = []
 	const open: Undecided[] = []
 	let unread = composition.sources.some(source => source.optional !== undefined)
 	for (const start of operation.outcomes) {
 		if (!replacementsFrom(operation, [start.id]).has(outcomeId)) continue
-		const selection = selectionOf(operation, composition, start)
+		const chosen = selectionOf(operation, composition, start)
+		// 目標是外部系統決定的結果時，換過來的路也排除宣告不可能的組合（D517）：表的別的欄求不出值時，那條路自己排除不掉。
+		const selection = outside === undefined || chosen === outside ? chosen : { certain: allOf([chosen.certain, outside.certain]), possible: allOf([chosen.possible, outside.possible]), undecided: [...chosen.undecided, ...outside.undecided] }
 		if (selection.possible === FALSE) continue
 		const route = selectionFrom(world, operation, start, outcomeId)
 		if (route.open !== undefined || selection.undecided.some(part => part.predicate === TRUE)) unread = true
