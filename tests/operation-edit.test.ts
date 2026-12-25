@@ -173,7 +173,8 @@ describe('writing and reading edit (acceptance 1)', () => {
 		const one = cmp('lte', { op: 'count', list: 'items' }, int(3))
 		const property = (assume: unknown) => rule('tmp:r', { expression: { predicates: { few: { predicate: one } }, properties: { shrinks: { title: '變少', assume, followUp: { items: removeWanted }, holds: { predicate: 'few', run: 'followUp' } } } } })
 		const plain = await workspace([...BASE, property(one)])
-		expect(await problems(plain.engine)).toEqual([])
+		// `go` 會改 items，這裡沒有寫它的 effect（D530）。
+		expect(await problems(plain.engine)).toEqual([['unfinished', 'operation.change_not_computed']])
 		// 前提要 links 指到 wanted，移除之後一定指不到：每一組輸入都不算數。
 		const linked = await workspace([...BASE, rule('tmp:r', { expression: { predicates: { linked: { predicate: { op: 'exists', list: 'links', as: 'l', holds: eq(of('l', 'to'), { noun: 'wanted' }) } }, gone: { predicate: { op: 'all', args: [{ predicate: 'linked' }, one] } } }, properties: { shrinks: { title: '變少', assume: { predicate: 'linked' }, followUp: { items: removeWanted }, holds: { predicate: 'gone', run: 'followUp' } } } } })])
 		const reported = (await found(linked.engine)).filter(item => item.code.startsWith('property.'))
@@ -278,21 +279,21 @@ describe('the value after an outcome (acceptance 2)', () => {
 			expect(await problems(engine)).toContainEqual(['knownContradiction', 'example.effect_out_of_range'])
 		})
 
-		it.each([
+		it.each<[name: string, operations: readonly SemanticOperation[], others?: readonly unknown[]]>([
 			['the list points to another item', [...BASE, removes, itemRows(rows([{ to: '2' }]), inputs)]],
 			['the row does not give the list', [...BASE, removes, itemRows([{ values, expect: { 'after.items': [item(2)] } }])]],
 			// 寫在另一條 Rule 也一樣。
 			['the same outcome also removes the item that points to it', [...both, removes, effect('tmp:q', 'go', 'done', { links: edit({ remove: { as: 'l', where: eq(of('l', 'to'), { noun: 'wanted' }) } }) }), itemRows(rows([{ to: '1' }, { to: '2' }]), inputs)]],
-			// `links` 列在 changes、沒有 effect：操作後還有沒有指到那一筆不知道，不說是錯的。
-			['the outcome changes the list without an effect', [...both, removes, itemRows(rows([{ to: '1' }]), inputs)]],
-		])('is not reported when %s', async (_, operations) => {
-			expect(await problems((await workspace(operations)).engine)).toEqual([])
+			// `links` 列在 changes、沒有 effect：操作後還有沒有指到那一筆不知道，不說是錯的，只提醒沒有寫改成什麼（D530）。
+			['the outcome changes the list without an effect', [...both, removes, itemRows(rows([{ to: '1' }]), inputs)], [['unfinished', 'operation.change_not_computed']]],
+		])('is not reported when %s', async (_, operations, others = []) => {
+			expect(await problems((await workspace(operations)).engine)).toEqual(others)
 		})
 
 		it('cannot be told when a new ref points into a list changed without an effect', async () => {
 			// 新增的 ref 指到 `items` 裡沒有的一筆，而 `items` 列在 changes、沒有 effect：說不出指不指得到。
 			const { engine } = await workspace([...both, effect('tmp:r', 'go', 'done', { links: edit({ add: [{ record: { to: { noun: 'wanted' } } }] }) }), scenario('go', inputs, ['links'], [{ values: { items: [item(2)], wanted: '1', links: [] }, expect: { 'after.links': [{ to: '1' }] } }], false)])
-			expect((await problems(engine)).map(([, code]) => code)).toEqual(['example.model_unverifiable'])
+			expect((await problems(engine)).map(([, code]) => code)).toEqual(['operation.change_not_computed', 'example.model_unverifiable'])
 		})
 	})
 })

@@ -127,7 +127,7 @@ const GATE = keyViewOf({ subject: { title: '閘', summary: '上膛' }, model: { 
 const LIFECYCLES: readonly SemanticOperation[] = [{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: lampModel() }, { op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE }]
 const operation = (key: string, outcomes: readonly unknown[]): SemanticOperation => ({ op: 'create', kind: 'operation', alias: `tmp:${key}`, data: { key, title: key, outcomes } })
 
-const CODES = ['effect.conflict', 'effect.conflict_check_incomplete', 'anchor.effect_breaks_invariant', 'anchor.invariant_proof_incomplete', 'anchor.invariant_vacuous']
+const CODES = ['effect.conflict', 'effect.conflict_check_incomplete', 'anchor.effect_breaks_invariant', 'anchor.invariant_proof_incomplete', 'anchor.invariant_vacuous', 'anchor.invariant_not_checked']
 const conclusions = (list: readonly ValidationDiagnostic[]) => withoutLifecycleChecks(list).filter(item => CODES.includes(item.code))
 const kinds = async (engine: Engine) => conclusions(await validate(engine)).map(item => [item.kind, item.code, item.path])
 const found = async (engine: Engine) => conclusions(await validate(engine)).map(item => [item.code, item.path])
@@ -149,7 +149,7 @@ describe('an invariant reading a decision table output after the effects (D468)'
 		const skipped = await verdict(downgrade.engine, downgrade.ids['tmp:inv']!)
 		expect(skipped).toMatchObject({ status: 'skipped', reason: 'unverifiable' })
 		expect(skipped.status === 'skipped' && skipped.detail).toContain('levelTable.vip')
-		expect(await found(downgrade.engine)).toEqual([])
+		expect(await found(downgrade.engine)).toEqual([['anchor.invariant_not_checked', '/anchors/0']])
 		// 結果只改 tokenCount：vip 不受影響，照常證明。
 		const other = await workspace([LEVEL, operation('touch', [outcome('done', 'success', { changes: ['tokenCount'] })]), effect('tmp:a', 'touch', 'done', { tokenCount: int('1') }), invariant('tmp:inv', 'touch', 'done', keeps)])
 		expect(await verdict(other.engine, other.ids['tmp:inv']!)).toEqual({ status: 'proved' })
@@ -181,7 +181,7 @@ describe('an invariant reading a value a decision table output determines (D468)
 		const keeps = { op: 'any', args: [is({ noun: 'isVip' }, false), tier('gold')] }
 		const downgrade = await workspace([LEVEL, IS_VIP, ...tierTo('downgrade', 'basic'), invariant('tmp:inv', 'downgrade', 'done', keeps)])
 		expect(await verdict(downgrade.engine, downgrade.ids['tmp:inv']!)).toMatchObject(unverifiable)
-		expect(await found(downgrade.engine)).toEqual([])
+		expect(await found(downgrade.engine)).toEqual([['anchor.invariant_not_checked', '/anchors/0']])
 		// 只改 tokenCount：isVip 不受影響，照表算之後證得出（isVip 和 gold 同時成立或同時不成立）。
 		const other = await workspace([LEVEL, IS_VIP, operation('touch', [outcome('done', 'success', { changes: ['tokenCount'] })]), effect('tmp:a', 'touch', 'done', { tokenCount: { op: 'if', condition: all(is({ noun: 'isVip' }, true), tier('basic')), then: int('9'), else: int('1') } }), invariant('tmp:inv', 'touch', 'done', all(keeps, { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] }))])
 		expect(await verdict(other.engine, other.ids['tmp:inv']!)).toEqual({ status: 'proved' })
@@ -396,8 +396,8 @@ describe('several successes without a deciding table (D463, D495 (1))', () => {
 			invariant('tmp:inv', 'buy', 'large', tier('gold')),
 		])
 		const list = withoutLifecycleChecks(await validate(engine)).filter(item => item.code.startsWith('anchor.') || item.code.startsWith('operation.'))
-		expect(list.map(item => [item.kind, item.code, item.node])).toEqual([['unfinished', 'operation.success_undecided', ids['tmp:buy']], ['checkIncomplete', 'anchor.invariant_proof_incomplete', ids['tmp:inv']]])
-		expect(list[1]!.message).toContain('no decision table decides')
+		expect(list.map(item => [item.kind, item.code, item.node])).toEqual([['unfinished', 'operation.success_undecided', ids['tmp:buy']], ['unfinished', 'operation.change_not_computed', ids['tmp:buy']], ['checkIncomplete', 'anchor.invariant_proof_incomplete', ids['tmp:inv']]])
+		expect(list[2]!.message).toContain('no decision table decides')
 	})
 
 	it('checks the inputs a table decides, even when it leaves others undecided', async () => {

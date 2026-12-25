@@ -1085,7 +1085,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 					? ` Proved: for every valid input that selects ${place}${assumed ? ' and satisfies the Predicate before the operation, the Predicate still holds after' : ', the Predicate holds after'} the outcome's effects wherever it can be evaluated; an input that leaves out a value it needs gives no answer and is not covered (D361, D464, D495).`
 					: proof?.status === 'sampled'
 						? ` Sampled: the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects on ${sampledOn(proof)} that select ${place}${assumed ? ' and satisfy it before the operation' : ''}; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, `the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects for every such input it can be evaluated for.`)} The size is the one before the operation (D496).` : ''}`
-						: ' Nothing was sampled or proved.'
+						: proof?.status === 'skipped' && proof.fix !== undefined ? ` Nothing was sampled or proved: ${proof.detail}; validate reports it (D530).` : ' Nothing was sampled or proved.'
 				evidence.push({ kind: 'invariant_anchor', level, ...(level === 'bounded' && proof?.status === 'sampled' ? { size: proof.bounded!.size } : {}), operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, assumed ? OPERATION_INVARIANT_PROOF_ASSUMPTION : premise === 'call' ? OPERATION_INVARIANT_CALL_ASSUMPTION : OPERATION_INVARIANT_RETURNED_ASSUMPTION] })
 				continue
 			}
