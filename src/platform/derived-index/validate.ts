@@ -230,10 +230,13 @@ export function diagnosticMatchKey(item: ValidationDiagnostic): string {
 }
 
 const OUTCOME_POSITION = /^\/outcomes\/(\d+)(\/.*)?$/u
+/** 操作裡換順序不算修改的清單的一項（D516）：`/params/<i>`，或一個結果底下的 `/changes/<i>`、`/returns/<i>`、`/events/<i>`。 */
+const OPERATION_ITEM_POSITION = /^\/(params|changes|returns|events)\/(\d+)(\/.*)?$/u
 
 /**
  * 一份索引上診斷位置不隨順序改變的寫法（D483 (2)，比照它推得）：例子表的列索引換成那一列的 ID（`stableFindingPath`，和豁免的 finding 同一種寫法）、Rule 的錨點換成
- * 錨點內容的 digest（和豁免相同，`handoff/waivers.ts`）、操作的結果（`/outcomes/<i>`）換成結果的 ID。找不到時照原本的位置。
+ * 錨點內容的 digest（和豁免相同，`handoff/waivers.ts`）、操作的結果（`/outcomes/<i>`）換成結果的 ID，
+ * 操作的 `params`、結果的 `changes`、`returns` 的一項換成名詞的 ID、`events` 的一項換成 Lifecycle 和事件的 ID（D516）。找不到時照原本的位置。
  */
 export function stablePathIn(index: DerivedIndex): (node: string, path: string) => string {
 	const resources = new Map<string, Readonly<Record<string, unknown>>>()
@@ -255,19 +258,28 @@ export function stablePathIn(index: DerivedIndex): (node: string, path: string) 
 		}
 		return found
 	}
+	const stableItem = (holder: unknown, path: string): string => {
+		const [, field, position, rest] = OPERATION_ITEM_POSITION.exec(path) ?? []
+		const list = field !== undefined && isRecord(holder) ? holder[field] : undefined
+		const item: unknown = Array.isArray(list) ? list[Number(position)] : undefined
+		const key = typeof item === 'string' ? item : isRecord(item) && typeof item.lifecycleId === 'string' && typeof item.event === 'string' ? `${item.lifecycleId}.${item.event}` : undefined
+		return key === undefined ? path : `/${field}/${key}${rest ?? ''}`
+	}
 	return (node, path) => {
 		const outcome = OUTCOME_POSITION.exec(path)
 		if (outcome) {
-			const id = ids(node, 'outcomes')[Number(outcome[1])]
-			return id === undefined ? path : `/outcomes/${id}${outcome[2] ?? ''}`
+			const at = Number(outcome[1])
+			const id = ids(node, 'outcomes')[at]
+			return id === undefined ? path : `/outcomes/${id}${stableItem(listOf(node, 'outcomes')[at], outcome[2] ?? '')}`
 		}
+		if (path.startsWith('/params/')) return stableItem(resources.get(node), path)
 		return stableFindingPath(path, position => ids(node, 'rows')[position], position => ids(node, 'anchors')[position])
 	}
 }
 
 /**
  * {@link diagnosticMatchKey} 在一份索引上的版本（D483 (2)）：位置換成不隨順序改變的寫法再比（{@link stablePathIn}：例子列換成列 ID、錨點換成內容的 digest、
- * 操作的結果換成結果 ID），在不符的列前面插一列、在前面插一個結果不會讓同一筆變成新的。診斷本身的 `path` 不變。merge（新造成的已知矛盾）、
+ * 操作的結果換成結果 ID、操作的清單的一項換成它指的名詞或事件），在不符的列前面插一列、在前面插一個結果不會讓同一筆變成新的。診斷本身的 `path` 不變。merge（新造成的已知矛盾）、
  * `validate_change_set` 和交接的 `preExisting`（D459）都用這一個，兩邊各用自己的索引。
  */
 export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiagnostic) => string {

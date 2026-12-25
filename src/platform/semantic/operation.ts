@@ -299,10 +299,27 @@ export function outcomeReturns(outcome: StoredOutcome, noun: string): boolean {
 	return outcome.returns?.includes(noun) === true
 }
 
-/** 操作的內容，每個結果的 `returns` 照 ID 排序（它是集合，換順序不算修改，21 §5）；算 digest 用。沒有寫 `returns` 的結果不變。 */
-export function withSortedReturns(content: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-	if (!Array.isArray(content.outcomes)) return content
-	return { ...content, outcomes: content.outcomes.map(outcome => isRecord(outcome) && Array.isArray(outcome.returns) ? { ...outcome, returns: [...outcome.returns].sort() } : outcome) }
+/**
+ * 操作的內容，把沒有意義的順序拿掉（21 §5，D516）；只用來比較：Impact 和語意 diff 的 digest、交接的 pin、操作的「值」（`expression-impact.ts`）都用這一份。存的內容照作者寫的順序，不經過這裡。
+ * - `params`、結果的 `changes`、`returns` 是集合，照 ID 排序。
+ * - `events` 裡不同 Lifecycle 的事件之間沒有先後（不可用時換成哪個結果照 `outcomes` 的順序，D493 (2)），照 Lifecycle 的 ID 分組；同一份 Lifecycle 的事件依序判斷、依序走（D494），留著原本的先後。
+ *   `whenUnavailable` 跟著它的事件。
+ * - 結果的順序有意義（合成的優先順序，D463 (3)），不動。
+ *
+ * `events` 裡有形狀不對的項目時（手改 Git）整份不動：分不出是哪一份 Lifecycle 的。
+ */
+export function withoutListOrder(content: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+	const sorted = (record: Readonly<Record<string, unknown>>, fields: readonly string[]) => Object.fromEntries(Object.entries(record).map(([field, value]) => [field, fields.includes(field) && Array.isArray(value) ? [...value].sort() : value]))
+	const lifecycleOf = (event: unknown) => (event as StoredOutcomeEvent).lifecycleId
+	const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+	const result = sorted(content, ['params'])
+	if (!Array.isArray(result.outcomes)) return result
+	return { ...result, outcomes: result.outcomes.map((outcome) => {
+		if (!isRecord(outcome)) return outcome
+		const lists = sorted(outcome, ['changes', 'returns'])
+		// `sort` 是穩定的：同一份 Lifecycle 的事件維持先後。
+		return Array.isArray(lists.events) && lists.events.every(isOutcomeEvent) ? { ...lists, events: [...lists.events].sort((a, b) => compare(lifecycleOf(a), lifecycleOf(b))) } : lists
+	}) }
 }
 
 /** 這個操作的任何一個結果會回傳的名詞。操作前沒有值的是其中沒有 `definedBy` 的（`examples-check.ts` 的 `returnedOnlyAfter`，D515）。 */
