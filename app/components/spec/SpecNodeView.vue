@@ -157,7 +157,7 @@ type KeyedRef = Readonly<{ id: string; key: string }>
 const keyedRef = (value: unknown): KeyedRef => isJson(value) ? { id: str(value.id), key: str(value.key) } : { id: str(value), key: '' }
 /** 操作（D463）：`params` 和每個結果（照順序，順序是合成時的優先順序）。 */
 const operationParams = computed(() => kind.value === 'operation' && Array.isArray(data.value.params) ? data.value.params.map(keyedRef) : [])
-type OutcomeRow = Readonly<{ id: string; key: string; code: string; title: string; kind: string; environment: boolean; changes: readonly KeyedRef[]; returns: readonly KeyedRef[]; events: readonly Readonly<{ lifecycle: Linked; event: KeyedRef; whenUnavailable: string }>[]; creates?: Linked }>
+type OutcomeRow = Readonly<{ id: string; key: string; code: string; title: string; kind: string; environment: boolean; changes: readonly KeyedRef[]; returns: readonly KeyedRef[]; choices: readonly Readonly<KeyedRef & { fresh: boolean }>[]; events: readonly Readonly<{ lifecycle: Linked; event: KeyedRef; whenUnavailable: string }>[]; creates?: Linked }>
 const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
 	if (kind.value !== 'operation' || !Array.isArray(data.value.outcomes)) return []
 	return data.value.outcomes.filter(isJson).map(outcome => ({
@@ -169,6 +169,7 @@ const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
 		environment: outcome.source === 'environment',
 		changes: Array.isArray(outcome.changes) ? outcome.changes.map(keyedRef) : [],
 		returns: Array.isArray(outcome.returns) ? outcome.returns.map(keyedRef) : [],
+		choices: Array.isArray(outcome.choices) ? outcome.choices.filter(isJson).map(choice => ({ ...keyedRef(choice.noun), fresh: choice.fresh === true })) : [],
 		events: Array.isArray(outcome.events) ? outcome.events.filter(isJson).map(event => ({ lifecycle: linked(str(event.lifecycleId)), event: keyedRef(event.event), whenUnavailable: str(event.whenUnavailable) })) : [],
 		...(typeof outcome.creates === 'string' ? { creates: linked(outcome.creates) } : {}),
 	}))
@@ -779,6 +780,31 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                   >
                     {{ returned.key || returned.id }}
                   </ULink>
+                </template>
+              </p>
+              <p
+                v-if="outcome.choices.length"
+                class="text-xs"
+                data-spec-outcome-choices
+              >
+                <span class="text-muted">{{ t('spec.node.operation.choices') }}</span>
+                <template
+                  v-for="choice in outcome.choices"
+                  :key="choice.id"
+                >
+                  <ULink
+                    :to="props.linkTo(choice.id)"
+                    class="ms-2 font-mono text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    translate="no"
+                    :data-spec-node-link="choice.id"
+                  >
+                    {{ choice.key || choice.id }}
+                  </ULink>
+                  <span
+                    v-if="choice.fresh"
+                    class="ms-1 text-muted"
+                    data-spec-choice-fresh
+                  >{{ t('spec.node.operation.fresh') }}</span>
                 </template>
               </p>
               <SpecEffects

@@ -571,7 +571,7 @@
       "too_many_targets": "關係的目標超過上限。",
       "too_many_events": "情境的事件序列超過上限。",
       "too_many_anchors": "一條規則的錨點超過上限。",
-      "anchor_kind_target": "這種錨點不能指向那裡：錨在 Lifecycle 上時，條件、資料、權限錨點只能指向事件，不變條件錨點可以指向事件或狀態；錨在操作上的錨點只能是條件、權限、效果或不變條件；錨在名詞上的只能是資料形狀。",
+      "anchor_kind_target": "這種錨點不能指向那裡：錨在 Lifecycle 上時，條件、資料、權限錨點只能指向事件，不變條件錨點可以指向事件或狀態；錨在操作上的錨點只能是條件、權限、效果、不變條件或系統挑的值；錨在名詞上的只能是資料形狀。",
       "duplicate_anchor": "這條規則列了兩次相同的錨點。錨在同一個名詞上的只寫一筆，要的欄位都寫在裡面。",
       "decision_table_too_large": "決策表的欄、輸出、條件事件設定、規則或不可能的組合超過上限，請拆開表格。",
       "decision_table_invalid": "決策表的內容不正確：請檢查欄、輸出、規則、儲存格、命中方式和條件事件設定。",
@@ -619,7 +619,9 @@
       "operation_too_large": "操作的結果、事件或名詞太多了。",
       "operation_when_unavailable": "事件不可用時改成的結果要是這個操作的失敗結果。",
       "operation_returns_changed": "同一個名詞在這個操作裡同時是交給呼叫端的和會改的。會改的是存下來的資料，交給呼叫端的只屬於這一次呼叫，兩邊只能留一邊。",
-      "operation_returns_param": "同一個名詞在這個操作裡同時是參數和交給呼叫端的。參數由呼叫端給，兩邊只能留一邊。"
+      "operation_returns_param": "同一個名詞在這個操作裡同時是參數和交給呼叫端的。參數由呼叫端給，兩邊只能留一邊。",
+      "operation_choice_conflict": "系統自己挑的名詞，在這個操作裡同時是參數、會改的或交給呼叫端的。挑到的值只屬於這一次；要存下來或交給呼叫端，用效果寫進另一個名詞。",
+      "anchor_choice_predicate": "「系統挑的值」錨點要連到 Predicate，寫挑到的值要符合什麼。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -760,6 +762,8 @@
       "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。",
       "operation_reads_created_state": "條件或權限規則讀了這個操作會建立的 Lifecycle 的狀態；操作之前這個主體還不存在。",
       "operation_reads_returned_noun": "條件或權限規則直接或經過其他定義，讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
+      "operation_reads_chosen_noun": "條件或權限規則直接或經過其他定義，讀了系統在結果裡才挑的名詞；這時候還沒有挑。",
+      "choice_reads_no_choice": "這條規則限制系統挑的值，但它的 Predicate 沒有讀到這個結果挑的任何名詞，所以什麼都沒有限制。",
       "event_triggered_by_operation": "錨點錨在由操作觸發的事件上；這種事件的錨點要寫在觸發它的操作上。"
     },
     "expression": {
@@ -909,6 +913,7 @@
       "value_check_incomplete": "沒有檢查完效果會不會用到沒有給的值。",
       "result_out_of_range": "有一組會得到這個結果的輸入，讓效果把名詞改成它的型別不收的值：超出範圍、識別欄位重複、筆數太多，或條件不成立卻有值。",
       "ref_target_missing": "有一組會得到這個結果的輸入，操作後這個名詞的 ref 指不到任何一筆，例如它指到的那一筆被移除了。請在同一個結果裡一起改，或加條件排除這些輸入。",
+      "reads_unpicked_noun": "效果直接或經過其他定義，讀了這個結果沒有挑的名詞；它只有在挑它的結果裡才有值。",
       "result_check_incomplete": "沒有檢查完這個結果的值合不合型別，或 ref 指不指得到。",
       "change_unlisted": "效果改的名詞，結果沒有列為會改的，也沒有列為交給呼叫端的。",
       "reads_returned_noun": "效果直接或經過其他定義，讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
@@ -925,6 +930,13 @@
       "return_not_computed": "這個結果把這個名詞交給呼叫端，但沒有這個結果的效果設定它，也沒有算出它的定義，所以模型不知道它的值。",
       "changes_returned_noun": "一個操作交給呼叫端的名詞，被別的操作列在會改的名詞裡。這種值只屬於那一次呼叫，不會存下來；要存就用另一個名詞。",
       "param_computed_returned_noun": "由定義算出、又由一個操作交給呼叫端的名詞，被別的操作當成參數。它的值由定義決定，不是呼叫端給的。",
+      "choice_unconstrained": "系統自己挑這個名詞的值，卻沒有寫要符合什麼。加一條錨在這個結果上的「系統挑的值」規則，或標成新的識別值。",
+      "choice_computed": "系統自己挑的名詞由定義算出，它的值由定義決定，不能挑。",
+      "changes_chosen_noun": "一個操作自己挑的名詞，被別的操作列在會改的名詞裡。挑到的值只屬於那一次；要存就用另一個名詞。",
+      "fresh_type": "標成新識別值的名詞，要是一定有值的文字或整數。",
+      "fresh_not_compared": "標成新識別值的名詞，沒有直接當成任何一份清單新增項目的識別欄位，或是算過才當識別欄位，所以沒有檢查它和現有的是不是都不同。改寫成「系統挑的值」規則。",
+      "choice_impossible": "有一組會得到這個結果的輸入，沒有任何值符合系統挑值的限制。放寬限制，或用條件規則擋下這些輸入。",
+      "choice_check_incomplete": "沒有檢查完這個結果是不是每次都挑得到符合限制的值。",
       "outcome_shadowed": "給出這個失敗結果的每一組輸入，都有排在它前面的失敗結果，所以操作永遠不會回這個結果。",
       "success_undecided": "操作有好幾個成功的結果，卻沒有決策表決定是哪一個。",
       "failures_overlap": "有兩條規則對同樣的輸入給出不同的失敗結果；操作回排在前面的那個。這不算矛盾。",
@@ -2712,6 +2724,8 @@
         "environment": "來自環境",
         "changes": "會改的名詞",
         "returns": "交給呼叫端",
+        "choices": "系統自己挑",
+        "fresh": "（新的識別值）",
         "event": "觸發",
         "whenUnavailable": "事件不可用時改成「{key}」",
         "creates": "建立"
@@ -2733,6 +2747,7 @@
     "anchorKind": {
       "permission": "權限",
       "invariant": "不變條件",
+      "choice": "系統挑的值",
       "condition": "條件",
       "data": "資料",
       "effect": "效果",

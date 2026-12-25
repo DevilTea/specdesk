@@ -123,6 +123,13 @@ const effects = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'noun', alias: 'tmp:lost', data: { key: 'lost', title: '遺失的編號', definition: '回報遺失的訪客證。', type: { type: 'integer', min: '0', max: '9' } } },
 	{ op: 'create', kind: 'noun', alias: 'tmp:renewals', data: { key: 'renewals', title: '換發狀態', definition: '有沒有換發過。', type: { type: 'enum', values: ['none', 'renewed'] } } },
 	{ op: 'create', kind: 'operation', alias: 'tmp:renewPass', data: { key: 'renewPass', title: '換發訪客證', params: ['lost'], outcomes: [{ key: 'renewed', code: 'RENEWED', title: '已換發', kind: 'success', changes: ['passes', 'renewals'] }, { key: 'cleaned', code: 'CLEANED', title: '只清理', kind: 'success', changes: ['passes'] }] } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:passNumber', data: { key: 'passNumber', title: '新的編號', definition: '系統編的新編號。', type: { type: 'text' } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:gate', data: { key: 'gate', title: '領證的門', definition: '系統安排在哪個門領。', type: { type: 'enum', values: ['east', 'west'] } } },
+	{ op: 'create', kind: 'operation', alias: 'tmp:issuePass', data: { key: 'issuePass', title: '發訪客證', outcomes: [{ key: 'issued', code: 'ISSUED', title: '已發', kind: 'success', choices: [{ noun: 'passNumber', fresh: true }, 'gate'] }] } },
+	rule('tmp:gateChoice', feature, '只在東門領。', {
+		anchors: [{ operationId: 'issuePass', kind: 'choice', outcome: 'issued', predicate: 'eastGate' }],
+		expression: { predicates: { eastGate: { predicate: { op: 'eq', args: [{ noun: 'gate' }, { literal: { type: 'enum', value: 'east' } }] } } } },
+	}),
 	rule('tmp:renewal', feature, '換發時移除遺失的那一張，用過的歸零，再發一張新的。', {
 		anchors: ['renewed', 'cleaned'].map(outcome => ({ operationId: 'renewPass', kind: 'effect', outcome })),
 		expression: {
@@ -968,6 +975,26 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await page.locator('[data-spec-outcome-effects]').first().waitFor({ timeout: 15_000 })
 			expect(await attributes(page, '[data-spec-outcome-effects] [data-spec-effect-kind]', 'data-spec-effect-kind')).toEqual(['items', 'value', 'whole'])
 			expect(await attributes(page, '[data-spec-outcome-effects] [data-spec-effect] > a', 'data-spec-node-link')).toEqual([ids.renewal, ids.renewal])
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('shows what the system picks in an outcome and the Rule that limits it, in both languages (D524)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			for (const [locale, labels] of [['en-US', ['Picked by the system', '(new identity)', 'Picked value']], ['zh-TW', ['系統自己挑', '（新的識別值）', '系統挑的值']]] as const) {
+				await context.addInitScript(value => localStorage.setItem('specdesk.workbench.locale', value), locale)
+				await openNode(page, ids.issuePass!, 'effects')
+				const picked = page.locator('[data-spec-outcome-choices]')
+				await picked.waitFor({ timeout: 15_000 })
+				expect(await attributes(page, '[data-spec-outcome-choices] a', 'data-spec-node-link')).toEqual([ids.passNumber, ids.gate])
+				expect(await picked.innerText()).toContain(labels[0])
+				expect(await texts(page, '[data-spec-choice-fresh]')).toEqual([labels[1]])
+				const node = await openNode(page, ids.gateChoice!, 'effects')
+				const anchor = node.locator('[data-spec-anchor][data-spec-anchor-kind="choice"]')
+				await anchor.waitFor({ timeout: 15_000 })
+				expect(await anchor.innerText()).toContain(labels[2])
+			}
 		}
 		finally { await close(context, page) }
 	}, 90_000)
