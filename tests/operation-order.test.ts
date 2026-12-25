@@ -12,6 +12,8 @@ import { nodeDigests, pinDigests, semanticDiff } from '../src/platform/impact/se
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { expressionDependents, operationValue } from '../src/platform/semantic/expression-impact'
 import { clearNameCache } from '../src/platform/semantic/names'
+import type { StoredOutcome } from '../src/platform/semantic/operation'
+import { resolveFromCandidates, type BeforeCandidates } from '../src/platform/semantic/operation-lifecycle'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { expressionWorkspace, indexOf, revisionOf, stored, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -189,6 +191,27 @@ describe('content edited by hand and findings', () => {
 		expect(operationValue(after, space.op)).not.toBe(operationValue(before, space.op))
 	})
 
+	// 操作的「值」只看形狀正確的項目，形狀不對的由 digest 看到（內容不合法另外報 A 級）。
+	it.each<readonly [string, boolean, (list: readonly unknown[]) => unknown[]]>([
+		['written twice', true, list => [...list, list[0]]],
+		['that is no ID', false, list => [...list, 5]],
+	])('counts an item %s as a change', async (_title, inValue, extend) => {
+		const space = await workspace()
+		const file = join(space.root, 'semantic', 'operations', `${space.op}.json`)
+		const content = await readFile(file, 'utf8')
+		const before = await indexOf(space.engine)
+		const lists: readonly (readonly [string, (data: Content) => Record<string, unknown>])[] = [['params', data => data], ['changes', placed], ['returns', placed], ['events', placed]]
+		for (const [field, holder] of lists) {
+			const data = JSON.parse(content) as Content
+			holder(data)[field] = extend(holder(data)[field] as unknown[])
+			await writeFile(file, JSON.stringify(data))
+			clearDerivedIndexCache()
+			const after = await indexOf(space.engine)
+			expect(nodeDigests(after, PRODUCT_IMPACT_POLICY).get(space.op)!.digest, field).not.toBe(nodeDigests(before, PRODUCT_IMPACT_POLICY).get(space.op)!.digest)
+			if (inValue) expect(operationValue(after, space.op), field).not.toBe(operationValue(before, space.op))
+		}
+	})
+
 	it('names the item of a list by what it refers to, whatever the order', async () => {
 		const space = await workspace()
 		const pathsOf = (index: DerivedIndex, data: Content) => {
@@ -229,5 +252,29 @@ describe('content edited by hand and findings', () => {
 		const second = await keys(after)
 		expect(second.paths).toEqual(expect.arrayContaining(['/outcomes/2/changes/1', '/outcomes/2/events/1']))
 		expect(second.keys).toEqual(first.keys)
+	})
+})
+
+describe('replacing an outcome whose events are unavailable (D493 (2), D516)', () => {
+	it('gives the same kind of answer when the events of two Lifecycles are reordered', () => {
+		// `a`、`c` 都各有一個候選可用、一個不可用；`a` 的事件沒有 `whenUnavailable`，`c` 的換成 `busy`，而 `busy` 觸發的 `b` 超過檢查預算。
+		// 先分 `a` 時先遇到超過預算（檢查沒有完成），先分 `c` 時先遇到缺 `whenUnavailable`（未完成）。
+		const rows = [{ keys: [], states: [], next: new Map([['go', 0]]) }, { keys: [], states: [], next: new Map() }]
+		const before = (lifecycleId: string) => (lifecycleId === 'b'
+			? { reason: 'over the budget', incomplete: true }
+			: { reach: { status: 'complete', rows }, rows: [0, 1], given: 'the row', describe: String }) as unknown as BeforeCandidates
+		const solve = (events: readonly unknown[]) => {
+			const outcomes = [
+				{ id: 'late', key: 'late' },
+				{ id: 'busy', key: 'busy', events: [{ lifecycleId: 'b', event: 'stay', whenUnavailable: 'late' }] },
+				{ id: 'ok', key: 'ok', events },
+			].map(outcome => ({ kind: 'failure', changes: [], ...outcome })) as unknown as readonly StoredOutcome[]
+			return resolveFromCandidates({ id: 'op', data: {}, deleted: false, outcomes }, 'ok', before, item => `${item.lifecycleId}.${item.event}`)
+		}
+		const a = { lifecycleId: 'a', event: 'go' }
+		const c = { lifecycleId: 'c', event: 'go', whenUnavailable: 'busy' }
+		const result = solve([a, c])
+		expect(result).toHaveProperty('reason')
+		expect(solve([c, a])).toEqual(result)
 	})
 })
