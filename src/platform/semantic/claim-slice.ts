@@ -5,7 +5,7 @@ import { EXPRESSION_UNICODE_VERSION, type ExpressionInputs } from 'bedrock/expre
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
 import type { UncoveredBoundary } from './boundary-coverage'
-import { Colors, labelsOf, relabeled, type Labels } from './claim-labels'
+import { Colors, isText, labelsOf, relabeled, type Labels } from './claim-labels'
 import { activeCheckLimits, type CheckLimits } from './check-limits'
 import { worldOutputs, type ExpressionWorld, type WorldResource } from './expression-world'
 import { activeGuardLimits, type GuardAbstractionLimits } from './guard-limits'
@@ -100,7 +100,7 @@ function project(resource: WorldResource, scope: Scope, keepAnchors: boolean): P
 	return found
 }
 
-/** 內容裡的全部 ID（值和欄位名稱都算，`effect` 的 `set` 用名詞的 ID 當欄位名稱）；決策表的理由只給人讀，不沿它往下讀。 */
+/** 內容裡的全部 ID（值和欄位名稱都算，文字不算，`effect` 的 `set` 用名詞的 ID 當欄位名稱）；決策表的理由只給人讀，不沿它往下讀。 */
 function collectIds(value: unknown, into: Set<string>): void {
 	if (typeof value === 'string') {
 		if (isUuidV7(value)) into.add(value)
@@ -110,7 +110,7 @@ function collectIds(value: unknown, into: Set<string>): void {
 	}
 	else if (isRecord(value)) {
 		for (const [name, item] of Object.entries(value)) {
-			if (name === 'why') continue
+			if (name === 'why' || isText(name, value)) continue
 			if (isUuidV7(name)) into.add(name)
 			collectIds(item, into)
 		}
@@ -173,8 +173,8 @@ function colorsOf(world: ExpressionWorld, scope: Scope): Colors {
 }
 
 type Slice = Readonly<{ content: string; limits: ClaimLimits; resources: readonly WorldResource[]; labels: Labels }>
-/** 同一個世界裡，從同樣的資源切出來的內容相同：一條 Rule 的好幾個主張只切一次。 */
-const slices = new WeakMap<ExpressionWorld, Map<string, Slice>>()
+/** 同一個世界裡，從同樣的資源切出來的內容相同：一條 Rule 的好幾個主張只切一次（`from` 是從哪些資源出發）。從不同的資源出發、讀到的資源相同時也只換一次 ID（`kept`），例如一個操作改的每個名詞各有一個主張。 */
+const slices = new WeakMap<ExpressionWorld, Readonly<{ from: Map<string, Slice>; kept: Map<string, Slice> }>>()
 
 /** 切出一個主張讀得到的內容（見檔頭），和把結果換回原本的 ID 的 `labels`。 */
 export function claimJob(world: ExpressionWorld, subject: ClaimSubject): Readonly<{ job: ClaimJob; labels: Labels }> {
@@ -194,10 +194,11 @@ function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
 	const checks = activeCheckLimits()
 	const guard = activeGuardLimits()
 	let known = slices.get(world)
-	if (!known) slices.set(world, known = new Map())
+	if (!known) slices.set(world, known = { from: new Map(), kept: new Map() })
 	const from = JSON.stringify([scope, anchored ?? null, seeds.map(item => [item.kind, item.id])])
-	const cached = known.get(from)
-	if (cached && cached.limits.checks === checks && cached.limits.guard === guard) return cached
+	const usable = (slice: Slice | undefined): slice is Slice => slice !== undefined && slice.limits.checks === checks && slice.limits.guard === guard
+	const cached = known.from.get(from)
+	if (usable(cached)) return cached
 	const kept = new Map<WorldResource, Projected>()
 	const queue = [...seeds]
 	while (queue.length > 0) {
@@ -208,11 +209,18 @@ function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
 		for (const id of projected.ids) queue.push(...holdersOf(world, id))
 		if (scope === 'conclusions' && resource.kind === 'operation') queue.push(...rulesAnchoredOn(world, resource.id))
 	}
+	const reached = JSON.stringify([scope, anchored ?? null, [...kept.keys()].map(item => `${item.kind} ${item.id}`).sort()])
+	const same = known.kept.get(reached)
+	if (usable(same)) {
+		known.from.set(from, same)
+		return same
+	}
 	const labels = labelsOf(colorsOf(world, scope), new Map([...kept].map(([resource, projected]) => [resource, projected.resource.data])))
 	const resources = relabeled([...kept.values()].map(projected => projected.resource), labels)
 	const limits: ClaimLimits = { checks, guard }
 	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, EXPRESSION_UNICODE_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, resources.map(item => [item.kind, item.id, item.deleted, item.data])])).digest('hex')
 	const slice: Slice = { content, limits, resources, labels }
-	known.set(from, slice)
+	known.from.set(from, slice)
+	known.kept.set(reached, slice)
 	return slice
 }

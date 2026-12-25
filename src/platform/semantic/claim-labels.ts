@@ -19,6 +19,8 @@ import { DERIVED_PREDICATE_PREFIX, lifecycleCompiledName, lifecycleElementIdOfNa
  *
  * **名稱不算**（{@link NAMES}）：改 `key`、改文字不改變結果（D328、D337）。
  *
+ * **文字不是 ID**（{@link isText}、{@link textual}）：文字字面值、樣式和文字名詞的值剛好長得像 ID 也照原樣，不換、不算引用。換了的話，照字元排、比前幾碼的結論就錯了。
+ *
  * **順序沒有意義的**：物件的 key 照換過的 ID 排；{@link unordered} 的陣列也是。其他的陣列（運算元、結果、`rules`、錨點…）順序有意義，照原樣。
  */
 export type Labels = Readonly<{
@@ -51,6 +53,11 @@ function unordered(name: string | undefined, value: readonly unknown[]): boolean
 	return name !== undefined && ((SETS.has(name) && value.every(item => typeof item === 'string')) || (name === 'fields' && value.every(item => isRecord(item) && typeof item.id === 'string')))
 }
 
+/** `holder` 的這個欄位寫的是文字：文字的字面值（單一的、集合的）、enum 值的傳輸值，和樣式。 */
+export function isText(field: string, holder: Readonly<Record<string, unknown>>): boolean {
+	return field === 'pattern' || (field === 'value' && (holder.type === 'text' || isUuidV7(holder.id))) || (field === 'values' && holder.type === 'set' && holder.of === 'text')
+}
+
 /** 一個 ID 在內容裡怎麼寫。 */
 type Token = (id: string) => string
 
@@ -60,7 +67,7 @@ function written(value: unknown, token: Token, name?: string): string {
 		const items = value.map(item => written(item, token))
 		return `[${(unordered(name, value) ? items.sort() : items).join(',')}]`
 	}
-	if (isRecord(value)) return `{${Object.entries(value).filter(([key, item]) => item !== undefined && !named(key, item)).map(([key, item]) => `${isUuidV7(key) ? `#${token(key)}` : JSON.stringify(key)}:${written(item, token, key)}`).sort().join(',')}}`
+	if (isRecord(value)) return `{${Object.entries(value).filter(([key, item]) => item !== undefined && !named(key, item)).map(([key, item]) => `${isUuidV7(key) ? `#${token(key)}` : JSON.stringify(key)}:${isText(key, value) ? JSON.stringify(item) : written(item, token, key)}`).sort().join(',')}}`
 	return JSON.stringify(value) ?? 'null'
 }
 
@@ -91,6 +98,7 @@ function shapeOf(data: unknown): Shape {
 			const own = isUuidV7(value.id) ? [...steps, { id: value.id }] : steps
 			if (isUuidV7(value.id) && !declared.has(value.id)) declared.set(value.id, value)
 			for (const [key, item] of Object.entries(value)) {
+				if (isText(key, value)) continue
 				if (isUuidV7(key)) {
 					uses.push({ id: key, steps: own })
 					if (isRecord(item) && typeof item.key === 'string' && !declared.has(key)) declared.set(key, item)
@@ -103,7 +111,7 @@ function shapeOf(data: unknown): Shape {
 	return { declared, uses }
 }
 
-/** 解析不到的 ID（指到不存在的東西，或剛好長得像 ID 的文字）照原樣：換掉的話，文字的內容就變了。 */
+/** 解析不到的 ID（指到不存在的東西）照原樣。 */
 const unresolved = (id: string) => `?${id}`
 
 type Paint = Readonly<{ color: string; elements: ReadonlyMap<string, string> }>
@@ -246,7 +254,30 @@ export function labelsOf(colors: Colors, slice: ReadonlyMap<WorldResource, JsonO
 		to.set(id, label)
 		back.set(label, id)
 	}
-	return { apply: value => replaced(value, to, true) as typeof value, revert: value => replaced(value, back, false) as typeof value }
+	const texts = textual(new Map(shapes.flatMap(({ resource, data, declared }) => [[resource.id, data] as const, ...declared])))
+	// 換過的 ID 由內容的雜湊算出，不會剛好和文字相同，所以換回來時不必分。
+	return { apply: value => replaced(value, to, texts) as typeof value, revert: value => replaced(value, back) as typeof value }
+}
+
+/** 值是文字（或指到用文字識別的一筆）的名詞、欄位和公式：主張帶著的輸入和例子的值寫在它們的 ID（或衍生的名稱）底下，只有看型別才知道是不是 ID。 */
+function textual(contents: ReadonlyMap<string, unknown>): ReadonlySet<string> {
+	const found = new Set<string>()
+	const isTextType = (type: unknown, seen: ReadonlySet<string>): boolean => {
+		if (type === 'text') return true
+		if (!isRecord(type)) return false
+		if (type.type === 'text') return true
+		if (type.type === 'set') return isTextType(type.of, seen)
+		const list = type.type === 'ref' ? typeOf(type.list) : undefined
+		// ref 的值是那份清單的識別值；欄位也可以直接用一個名詞的型別。
+		const next = type.type === 'ref' ? isRecord(list) ? list.identity : undefined : type.noun
+		return typeof next === 'string' && !seen.has(next) && isTextType(typeOf(next), new Set([...seen, next]))
+	}
+	const typeOf = (id: unknown): unknown => {
+		const content = typeof id === 'string' ? contents.get(id) : undefined
+		return isRecord(content) ? content.type : undefined
+	}
+	for (const id of contents.keys()) if (isTextType(typeOf(id), new Set([id]))) found.add(id)
+	return found
 }
 
 /** 顏色相同的 ID 分開（檔頭第 2 段）：每一輪用「誰在哪裡用到它」和「它裡面用到什麼」換一次顏色，分不出更多時挑名稱（`names`）排在前面的一個，直到每個 ID 的顏色都不同。 */
@@ -290,8 +321,9 @@ const BARE = '[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}'
 /** 文字裡的 ID：原本的寫法，和編譯時由 ID 衍生的名稱裡去掉連字號的（狀態變數接了好幾個）。衍生的名稱多一種時要加在這裡，否則結果裡的名稱對不回原本的 ID，反例也不能重放。 */
 const IDS = new RegExp(`[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|(?<=x|${STATE_VARIABLE_PREFIX}|${DERIVED_PREDICATE_PREFIX})(?:${BARE})+`, 'gu')
 
-/** `order` 時物件的 key 和順序沒有意義的陣列照換過的 ID 排好，內容的順序才不隨 ID 改變；換回來時照原樣。 */
-function replaced(value: unknown, table: ReadonlyMap<string, string>, order: boolean, name?: string): unknown {
+/** 有 `texts`（{@link textual}）時是換成由內容決定的 ID：文字不換，物件的 key 和順序沒有意義的陣列照換過的 ID 排好，內容的順序才不隨 ID 改變；換回來時照原樣。 */
+function replaced(value: unknown, table: ReadonlyMap<string, string>, texts?: ReadonlySet<string>, name?: string): unknown {
+	const order = texts !== undefined
 	const text = (from: string) => from.length < 33 ? from : from.replaceAll(IDS, (found) => {
 		if (found.includes('-')) return table.get(found) ?? found
 		return (found.match(/.{32}/gu) ?? []).map((bare) => {
@@ -301,17 +333,21 @@ function replaced(value: unknown, table: ReadonlyMap<string, string>, order: boo
 	})
 	if (typeof value === 'string') return text(value)
 	if (Array.isArray(value)) {
-		const items = value.map(item => replaced(item, table, order))
+		const items = value.map(item => replaced(item, table, texts))
 		return order && unordered(name, items) ? items.sort((a, b) => compare(sortedBy(a), sortedBy(b))) : items
 	}
-	if (value instanceof Map) return new Map([...value].map(([key, item]) => [replaced(key, table, order), replaced(item, table, order)]))
-	if (value instanceof Set) return new Set([...value].map(item => replaced(item, table, order)))
+	if (value instanceof Map) return new Map([...value].map(([key, item]) => [replaced(key, table, texts), replaced(item, table, texts)]))
+	if (value instanceof Set) return new Set([...value].map(item => replaced(item, table, texts)))
 	if (typeof value === 'object' && value !== null) {
-		const entries = Object.entries(value).map(([key, item]): [string, unknown] => [text(key), replaced(item, table, order, key)])
+		const raw = (key: string, item: unknown) => texts !== undefined && (isText(key, value as Record<string, unknown>) || (texts.has(lifecycleElementIdOfName(key) ?? key) && isPlainText(item)))
+		const entries = Object.entries(value).map(([key, item]): [string, unknown] => [text(key), raw(key, item) ? item : replaced(item, table, texts, key)])
 		return Object.fromEntries(order ? entries.sort(([a], [b]) => compare(a, b)) : entries)
 	}
 	return value
 }
+
+/** 一個文字，或一個集合的文字；運算式不是。 */
+const isPlainText = (value: unknown): boolean => typeof value === 'string' || (Array.isArray(value) && value.every(item => typeof item === 'string'))
 
 const sortedBy = (item: unknown): string => typeof item === 'string' ? item : (item as { id: string }).id
 

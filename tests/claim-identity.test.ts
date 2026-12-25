@@ -211,6 +211,59 @@ describe('the results of claims do not depend on the IDs', () => {
 		expect(before.join()).toContain('"counterexample"')
 		for (const seed of SEEDS) expect(await conclusions(new ExpressionWorld(reissued(resources, seed).resources))).toEqual(before)
 	}, 60_000)
+
+	it('leaves a text alone that happens to be written like an ID, wherever a value is a text', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases } = await write(engine, [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '碼', summary: '碼。' } },
+			noun('code', { type: 'text' }), noun('codes', { type: 'set', of: { type: 'text' }, maxItems: 2 }), noun('size', { type: 'integer', min: '0', max: '9' }),
+			noun('rows', { type: 'list', maxItems: 1, identity: 'code', fields: [{ key: 'code', type: { type: 'text' } }] }), noun('picked', { type: 'list', maxItems: 1, fields: [{ key: 'row', type: { type: 'ref', list: 'rows' } }] }),
+		])
+		const id = aliases['tmp:size']!
+		const text = { literal: { type: 'text', value: id } }
+		const starts = (value: unknown) => ({ op: 'matches', args: [value], pattern: `${id.slice(0, 8)}.*` })
+		const same = op('eq', { noun: 'code' }, text)
+		const properties = (alias: string, items: unknown) => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: aliases['tmp:f']!, statement: alias, expression: { properties: items } } }) as unknown as SemanticOperation
+		const { aliases: made } = await write(engine, [properties('prefix', { prefix: { assume: same, holds: starts({ noun: 'code' }) } }), properties('others', {
+			order: { assume: same, holds: op('lt', { noun: 'code' }, { literal: { type: 'text', value: '02' } }) },
+			// 也讀到那個名詞：ID 換掉的時候，文字照樣不能換。
+			wrong: { assume: all(same, op('eq', { noun: 'size' }, int('3'))), holds: not(starts({ noun: 'code' })) },
+			within: { assume: op('contains', { noun: 'codes' }, text), holds: not(op('contains', { noun: 'codes' }, text)) },
+			listed: { assume: { op: 'exists', list: 'picked', as: 'p', holds: op('eq', field('row', 'p'), text) }, holds: op('lt', { op: 'count', list: 'picked' }, int('1')) },
+		})])
+		const found = (await validate(engine)).filter(item => item.code.startsWith('property.'))
+		const world = new ExpressionWorld((await indexOf(engine)).resources)
+		const broken = found.filter(item => item.code === 'property.counterexample')
+		expect(broken.map(item => world.property(item.sampling!.property!)!.element.key).sort()).toEqual(['listed', 'within', 'wrong'])
+		expect(found).toHaveLength(broken.length)
+		for (const item of broken) {
+			expect(JSON.stringify(item.sampling!.inputs)).toContain(`"${id}"`)
+			const subject = replaySubject(item, world, world)!
+			// 帶著的輸入寫的是文字的那一格不換。
+			expect(JSON.stringify((claimJob(world, subject).job.subject as { inputs: unknown }).inputs)).toContain(`"${id}"`)
+			expect(await runClaim<ReplayOutcome>(world, subject)).toBe('broken')
+		}
+		// 文字不是引用：切出來的內容沒有 ID 剛好相同的那個名詞。
+		const [prefix] = world.propertiesOf(made['tmp:prefix']!)
+		expect(claimJob(world, { kind: 'definition', id: prefix!.id }).job.resources.filter(item => item.kind === 'noun').map(item => item.data.key)).toEqual(['code'])
+	}, 60_000)
+
+	it('gives the claims of one operation the same content, cut and relabeled once', async () => {
+		const names = Array.from({ length: 100 }, (_, index) => `n${index}`)
+		const resources = await written([
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '改', summary: '改。' } },
+			...names.map(name => noun(name, { type: 'integer', min: '0', max: '9' })),
+			{ op: 'create', kind: 'operation', alias: 'tmp:reset', data: { key: 'reset', title: '重設', outcomes: [outcome('done', 'success', names)] } },
+			rule('zero', { anchors: [{ operationId: 'reset', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: Object.fromEntries(names.map(name => [name, int('0')])) }] } }),
+		])
+		const world = new ExpressionWorld(resources)
+		const jobs = claimsIn(world).filter(({ subject }) => subject.kind === 'effectResult').map(({ subject }) => claimJob(world, subject))
+		expect(jobs).toHaveLength(100)
+		// 同一份陣列、同一份 labels：不是每個名詞各換一次。
+		expect(new Set(jobs.map(({ job }) => job.resources)).size).toBe(1)
+		expect(new Set(jobs.map(({ labels }) => labels)).size).toBe(1)
+		expect(new Set(jobs.map(({ job }) => job.key)).size).toBe(100)
+	}, 60_000)
 })
 
 const invariants = (found: readonly ValidationDiagnostic[]) => found.filter(item => item.code.startsWith('anchor.') || item.code.startsWith('effect.'))
