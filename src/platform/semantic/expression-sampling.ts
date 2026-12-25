@@ -412,9 +412,9 @@ const QUESTIONS = Object.freeze({
 export const TIED_READ = 'has items that tie where their order changes the result'
 export const TIED_FIX = 'Say which comes first: add to orderBy until none of them tie (an identity field as the last entry always does)'
 export const ABSENT_READ = 'uses a value that is not given'
-const ABSENT_FIX = 'Ask with isPresent before using an optional value, give a default with coalesce, or filter such items out with where'
+const ABSENT_FIX = 'Ask with isPresent before using an optional value and say what happens without it, or filter such items out with where; give a default with coalesce only if the requirement states one'
 /** 取第一筆而沒有一筆符合時再篩也沒有用，另外說怎麼改。 */
-export const absentFix = (value: MissingValue): string => value.unmatched === undefined ? ABSENT_FIX : 'Say what the result is when no item matches: ask with isPresent first, or give a default with coalesce'
+export const absentFix = (value: MissingValue): string => value.unmatched === undefined ? ABSENT_FIX : 'Say what the result is when no item matches: ask with isPresent first; give a default with coalesce only if the requirement states one'
 
 /** 求不出值的那個定義自己也報（`formula.value_absent`、`formula.order_tied`）：引用它的不重複報。 */
 export function reportsFailure(world: ExpressionWorld, kind: FailureKind, owner: string): boolean {

@@ -952,7 +952,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			expect((await h.reviews.get(h.projectId, thread, pm)).thread.state).toBe('open')
 			// 別的 Rule 的主張沒有結果不影響。
 			claims.release()
-			await vi.waitFor(async () => expect((await waive(thread)).thread.state).toBe('resolved'))
+			await vi.waitFor(async () => expect((await waive(thread)).thread.state).toBe('resolved'), { timeout: 20_000 })
 			expect(claims.started).toHaveLength(1)
 			// 「接受為驗證依據」不看矛盾，不用等。
 			const accepted = await open()

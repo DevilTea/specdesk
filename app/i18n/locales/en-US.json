@@ -878,9 +878,9 @@
     "formula": {
       "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range.",
       "evaluation_failure": "Some valid inputs make a formula or predicate impossible to compute, for example a division by 0.",
-      "value_absent": "Some valid inputs make a formula or Predicate use a value that is not given, so it has no answer there. Ask whether there is a value first, or give a default.",
-      "value_absent__missing": "Some valid inputs make a formula or Predicate use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first, or give a default.",
-      "value_absent__unmatched": "Some valid inputs make a formula or Predicate take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first, or give a default.",
+      "value_absent": "Some valid inputs make a formula or Predicate use a value that is not given, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__missing": "Some valid inputs make a formula or Predicate use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__unmatched": "Some valid inputs make a formula or Predicate take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
       "order_tied": "For some valid inputs, a list that a formula or Predicate uses has items that its ordering leaves tied and whose results differ, so it has no answer there. Add an ordering that says which comes first.",
       "rank_tied": "A formula or Predicate ranks items by counting, and items with the same value get the same rank, so nothing says which comes first. Use the ordering and limit of a list formula instead, or also compare the identity field when the values are equal.",
       "branch_unreachable": "An if branch in a formula or predicate is proved unreachable: no valid inputs take it.",
@@ -888,14 +888,14 @@
       "sampling_incomplete": "Sampling a formula or predicate did not finish."
     },
     "rule": {
-      "normalization_hint": "This rule's statement has a number fragment, but the rule has no decision table, formula or Predicate, and no Predicate linked by an invariant anchor holds that number, so nothing checks it. Write it as structured content, or mark the rule as not needing it. This is information only."
+      "normalization_hint": "This rule's statement has a number fragment, but the rule has no decision table, formula or Predicate, and no Predicate linked by an invariant anchor holds that number, so nothing checks it. Write it as structured content. Mark the rule as not needing it only if it is not logic; if no format can express it yet, say in the notes what is not checked. This is information only."
     },
     "property": {
       "counterexample": "Some valid inputs make an authored property false.",
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
-      "value_absent": "Some valid inputs make a property use a value that is not given, so it has no answer there. Ask whether there is a value first, or give a default.",
-      "value_absent__missing": "Some valid inputs make a property use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first, or give a default.",
-      "value_absent__unmatched": "Some valid inputs make a property take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first, or give a default.",
+      "value_absent": "Some valid inputs make a property use a value that is not given, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__missing": "Some valid inputs make a property use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__unmatched": "Some valid inputs make a property take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
       "order_tied": "For some valid inputs, a list that a property uses has items that its ordering leaves tied and whose results differ, so it has no answer there. Add an ordering that says which comes first.",
       "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded.",
       "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
@@ -930,7 +930,7 @@
       "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
-      "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",
+      "failures_overlap": "Different Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction; check that this is the order the caller should see.",
       "composition_check_incomplete": "The operation has too many outcomes or too large a decision table to compose, so covered outcomes and overlapping Rules were not checked.",
       "event_unavailable_unhandled": "An event an outcome triggers is not available in some reachable state of the Lifecycle, and it has no whenUnavailable outcome.",
       "event_check_incomplete": "The Lifecycle is too large to list its reachable states within the limit, so whether the triggered event is available in each of them was not checked."
