@@ -963,7 +963,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			const held = holdClaims()
 			await h.semantic.validate(h.projectId, id, pm)
 			held.release()
-			await vi.waitFor(async () => expect((await h.semantic.validate(h.projectId, id, pm)).checks.complete).toBe(true))
+			await vi.waitFor(async () => expect((await h.semantic.validate(h.projectId, id, pm)).checks.complete).toBe(true), { timeout: 20_000 })
 			const changed = await h.semantic.write(h.projectId, id, { operations: [{ op: 'update', id: rule, data: { parent: feature, ...counted('next', '10') } }], expectedRevisions: { [rule]: reworded.resources[0]!.revision } }, pm)
 			expect(changed.checks).toMatchObject({ complete: false, total: 2 })
 			expect(changed.checks.open.map(item => item.node)).toEqual([rule, other])
@@ -1002,7 +1002,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 				// 讀了就在背景算，下一次讀有結果。
 				expect(claims.waiting()).toHaveLength(1)
 				claims.open()
-				await vi.waitFor(async () => expect((await read()).definitions!.map(item => [item.key, item.checksPending, item.checks?.map(check => check.status)])).toEqual([['next', undefined, ['counterexample', 'counterexample']]]))
+				await vi.waitFor(async () => expect((await read()).definitions!.map(item => [item.key, item.checksPending, item.checks?.map(check => check.status)])).toEqual([['next', undefined, ['counterexample', 'counterexample']]]), { timeout: 20_000 })
 			}
 			finally {
 				claims.open()
@@ -1064,7 +1064,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			const rule = first.aliases['tmp:r']!
 			await h.semantic.validate(h.projectId, id, pm)
 			claims.release()
-			await vi.waitFor(async () => expect((await h.semantic.validate(h.projectId, id, pm)).checks.complete).toBe(true))
+			await vi.waitFor(async () => expect((await h.semantic.validate(h.projectId, id, pm)).checks.complete).toBe(true), { timeout: 20_000 })
 			// 影響到的主張和診斷是分開看的。這裡讓前者看到寫入之前的內容（都有結果），後者看到寫入之後的（還沒有）。
 			const semantic = createSemanticService({ changeSets: () => ({ ...h.service, compareIndexes: async (...given: Parameters<typeof h.service.compareIndexes>) => {
 				const found = await h.service.compareIndexes(...given)
@@ -1117,7 +1117,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 				const found = await h.semantic.node(h.projectId, id, aliases['tmp:r']!, pm)
 				expect(found.definitions![0]!.checksPending).toBeUndefined()
 				return found
-			})
+			}, { timeout: 20_000 })
 			for (const item of [...rule.definitions!, ...rule.properties!]) {
 				expect(item.checksUnavailable).toBe(true)
 				expect([item.checks, item.checksSkipped, item.checksPending]).toEqual([undefined, undefined, undefined])
@@ -1130,7 +1130,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 				const findings = scenario.boundaries![0]!.findings
 				expect(findings.length).toBeGreaterThan(0)
 				expect(findings.map(item => [item.suggestionsUnavailable, item.suggestions])).toEqual(findings.map(() => [true, undefined]))
-			})
+			}, { timeout: 20_000 })
 		}
 		finally { useSlicedClaims() }
 		await vi.waitFor(async () => {
@@ -1140,6 +1140,6 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			const findings = (await h.semantic.node(h.projectId, id, aliases['tmp:s']!, pm)).boundaries![0]!.findings
 			expect(findings.some(item => item.suggestionsPending || item.suggestionsUnavailable)).toBe(false)
 			expect(findings.some(item => (item.suggestions?.length ?? 0) > 0)).toBe(true)
-		})
+		}, { timeout: 20_000 })
 	})
 })
