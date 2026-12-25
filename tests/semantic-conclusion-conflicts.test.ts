@@ -322,8 +322,11 @@ describe('an effect that breaks an invariant of the same outcome (D464 (2), D495
 	})
 
 	it('reports an invariant whose premise never holds as unfinished', async () => {
-		const { engine } = await workspace([effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }), invariantRule('tmp:inv', { op: 'eq', args: [{ noun: 'callerIsToken' }, bool(true)] })])
+		const { engine } = await workspace([effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }), invariantRule('tmp:inv', { op: 'gte', args: [{ noun: 'tokenCount' }, int('5')] })])
 		expect(conclusions(await validate(engine)).map(item => [item.kind, item.code])).toEqual([['unfinished', 'anchor.invariant_vacuous']])
+		// 只讀這次呼叫的參數時不假設操作前成立（D521）：每一次選到 created 的呼叫都違反它。
+		const call = await workspace([effectRule('tmp:a', { tokenCount: add({ noun: 'tokenCount' }, int('1')) }), invariantRule('tmp:inv', { op: 'eq', args: [{ noun: 'callerIsToken' }, bool(true)] })])
+		expect(conclusions(await validate(call.engine)).map(item => [item.kind, item.code])).toEqual([['knownContradiction', 'anchor.effect_breaks_invariant']])
 	})
 
 	it('checks an invariant on an outcome without effects against the values before the operation', async () => {
