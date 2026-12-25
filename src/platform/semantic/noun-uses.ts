@@ -17,7 +17,7 @@ import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURN
  * - 操作的 `params`、`changes`、`returns`。
  * - Rule 的公式、Predicate、性質、`effect`、錨點的 `assume` 和決策表的欄。沿定義讀到的也在裡面：定義本身就寫在某一條 Rule 裡。
  * - 例子表的欄（包括 after 欄），和以它為型別的範例資料。
- * - 別的名詞有 ref 指到它：ref 指到的是它的一筆資料，不是沿用型別。指到自己的不算。
+ * - 別的名詞有 ref 指到它：ref 指到的是它的一筆資料，不是沿用型別。指到自己的不算；沿用它的名詞、公式和決策表的輸出裡同一個 ref 指到的還是它，所以算。
  *
  * 沒有當型別用、也沒有地方用到值的名詞照舊當成存著的資料。實際上已刪除的資源都不算。
  */
@@ -35,14 +35,18 @@ function computeTypeOnly(world: ExpressionWorld): ReadonlySet<string> {
 	const used = new Set<string>()
 	for (const noun of world.nouns()) {
 		if (noun.deleted) continue
-		// 看作者寫的型別，不看換成實際型別之後的：沿用的名詞裡面的 ref 是那個名詞的。
 		for (const { target } of nounFieldReferences(noun.data.type)) if (target !== noun.id) typed.add(target)
-		for (const { target } of refReferences(noun.data.type)) if (target !== noun.id) used.add(target)
+		// 看換成實際型別之後的：沿用來的 ref 指到的是原本那份清單的一筆。
+		for (const { target } of refReferences(noun.type ?? noun.data.type)) if (target !== noun.id) used.add(target)
 	}
 	for (const rule of world.rules()) {
 		if (world.ruleDeleted(rule.id)) continue
 		for (const { kind, target } of [...expressionReferences(rule.data.expression), ...anchorAssumeReferences(rule.data.anchors), ...decisionTableReferences(rule.data.decisionTable)]) {
-			if (kind === 'typeNoun') typed.add(target)
+			if (kind === 'typeNoun') {
+				typed.add(target)
+				// 公式和決策表的輸出的 ref 只能沿用來。
+				for (const reference of refReferences(world.noun(target)?.type)) used.add(reference.target)
+			}
 			else if (kind === 'noun' || kind === 'list') used.add(target)
 		}
 	}
