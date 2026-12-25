@@ -341,6 +341,19 @@ describe('what the proofs assume (5)', () => {
 		expect((await invariantOf(space, 'tmp:large')).status).toBe('counterexample')
 	})
 
+	it('does not ask another operation about the refs of what this one picks (D519, D520)', async () => {
+		const ID = { type: 'integer', min: '1', max: '9' }
+		const users = noun('users', { type: 'list', identity: 'id', maxItems: 3, fields: [field('id', ID)] })
+		const team = noun('team', { type: 'set', maxItems: 2, of: { type: 'ref', list: 'tmp:users' } })
+		const remove = rule('tmp:remove', { anchors: [{ operationId: 'leave', kind: 'effect', outcome: 'gone' }], expression: { effects: [{ outcome: 'gone', set: { users: { edit: { remove: { as: 'x', where: eq(of('x', 'id'), { noun: 'wanted' }) } } } } }] } })
+		const leaving = (more: readonly SemanticOperation[]) => workspace([users, team, noun('wanted', ID), FEATURE, ...more, operation('leave', [outcome('gone', { changes: ['users'] })], ['wanted']), remove])
+		const picks = await leaving([operation('go', [outcome('done', { choices: ['team'] })]), choice('tmp:r', some('users', 'u', cmp('contains', { noun: 'team' }, of('u', 'id'))))])
+		expect(await found(picks, /^effect\./u)).toEqual([])
+		// 對照：存著的同一種資料，移除使用者之後還指到他。
+		const stores = await leaving([operation('go', [outcome('done', { changes: ['team'] })])])
+		expect(await found(stores, /^effect\.ref/u)).toEqual(['knownContradiction effect.ref_target_missing /outcomes/0'])
+	})
+
 	it('does not prove an invariant that reads a noun only another outcome picks', async () => {
 		const space = await workspace([...booking(), invariant('tmp:other', eq({ noun: 'chosen' }, { noun: 'chosen' }), 'full')])
 		expect(await invariantOf(space, 'tmp:other')).toMatchObject({ status: 'skipped' })

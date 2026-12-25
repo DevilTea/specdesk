@@ -758,6 +758,7 @@ describe('a noun that only gives its type to others (6)', () => {
 		['nothing', [], true],
 		['params', [operation('ask', [outcome('ok', [])], ['level'])], false],
 		['returns', [operation('ask', [outcome('ok', [], { returns: ['level'] })])], false],
+		['choices', [operation('ask', [outcome('ok', [], { choices: [{ noun: 'level' }] })])], false],
 		['a column of a decision table', [table], false],
 		['the assume of an anchor', [other, door, invariantOf], false],
 		['changes', [operation('set', [outcome('ok', ['level'])])], false],
