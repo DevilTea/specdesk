@@ -18,7 +18,7 @@ export type { ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofL
 export { DEFAULT_EXPRESSION_PROOF_LIMITS } from './proof'
 export { analyzeExpressionMonotonicity, analyzeExpressionRanges, checkExpression, evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty, proveExpression, sampleExpression } from './recorded'
 export type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-export { DEFAULT_EXPRESSION_SAMPLING } from './sampling'
+export { DEFAULT_EXPRESSION_SAMPLING, MIN_CHECKED_SAMPLES } from './sampling'
 export type { ExpressionJsonSchema, ExpressionValueSchemaResult } from './schema'
 export { expressionValueSchema } from './schema'
 export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'

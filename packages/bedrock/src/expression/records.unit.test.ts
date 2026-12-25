@@ -27,6 +27,19 @@ function formula(definition: object, type: object, expression: unknown, inputs: 
 	return found.status === 'value' ? found.value : `${found.diagnostic.code} ${JSON.stringify(found.diagnostic.absent ?? found.diagnostic.message)}`
 }
 
+describe('where a record is not valid after followUp', () => {
+	it.each([['before', true], ['after', false]] as const)('names the field, also when it is declared %s the one its onlyIf reads', (_, first) => {
+		const price = { type: 'integer', min: '0', max: '9', onlyIf: { kind: ['PAID'] } }
+		const kind = { type: 'enum', values: ['FREE', 'PAID'] }
+		const handle = define({ nouns: { bill: { type: { type: 'record', fields: first ? { price, kind } : { kind, price } } } }, properties: { p: {
+			followUp: { bill: { record: { kind: { literal: { type: 'enum', value: 'FREE' } }, price: { noun: 'bill', follow: ['price'] } } } },
+			holds: { op: 'gte', args: [{ noun: 'bill', follow: ['price'] }, integer(0)] },
+		} } })
+		expect(checkExpression(handle, { kind: 'fits', property: 'p' }))
+			.toMatchObject({ status: 'counterexample', diagnostic: { path: ['properties', 'p', 'followUp', 'bill', 'record', 'price'] } })
+	})
+})
+
 describe('the shape of records', () => {
 	it.each([
 		['no fields', { type: 'record', fields: {} }],

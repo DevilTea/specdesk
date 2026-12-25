@@ -553,7 +553,7 @@ describe('operations over records (acceptance 5; D463, D464, D495, D498)', () =>
 			const index = await indexOf(space.engine)
 			const world = indexWorld(index)
 			const [subject] = effectConflictSubjects(world, space.ids['tmp:op']!)
-			return { nodes: contradictionScope(index).of(space.ids['tmp:op']!, '/outcomes/0')!.map(unit => unit.node), key: claimJob(world, { kind: 'effect', operation: space.ids['tmp:op']!, outcome: subject!.outcome, noun: subject!.noun }).key }
+			return { nodes: contradictionScope(index).of(space.ids['tmp:op']!, '/outcomes/0')!.map(unit => unit.node), key: claimJob(world, { kind: 'effect', operation: space.ids['tmp:op']!, outcome: subject!.outcome, noun: subject!.noun }).job.key }
 		}
 		expect((await validate(space.engine)).map(item => item.code)).toContain('effect.conflict')
 		const before = await state()

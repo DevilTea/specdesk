@@ -19,7 +19,7 @@ import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type E
 import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, shapeUsed, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
-import { boundedText, checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
+import { boundedText, sampledOn, checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
@@ -684,7 +684,7 @@ function linkedAnchorCell(anchor: LifecycleAnchor, view: LifecycleView, visited:
 	if (examples.sampling?.status === 'passed') {
 		const counts = examples.sampling.counts
 		const skipped = counts.samples - counts.checked
-		const sampledClaim = `Sampled: the Predicate ${examples.predicateKey ?? examples.predicate} holds on ${counts.checked} of ${counts.samples} random valid input(s), the ones that satisfy the assume of this anchor${skipped > 0 ? ` (${counts.unmet} did not satisfy it and were discarded${counts.failed + counts.limited > 0 ? `, ${counts.failed + counts.limited} could not compute the Predicate` : ''})` : ''}; this is sampling, not a proof (D368). ${claim}${details}`
+		const sampledClaim = `Sampled: the Predicate ${examples.predicateKey ?? examples.predicate} holds on ${sampledOn(examples.sampling)}, the ones that satisfy the assume of this anchor${skipped > 0 ? ` (${counts.unmet} did not satisfy it and were discarded${counts.failed + counts.limited > 0 ? `, ${counts.failed + counts.limited} could not compute the Predicate` : ''})` : ''}; this is sampling, not a proof (D368). ${claim}${details}`
 		return {
 			cell: cell('sampled_under_assume'),
 			evidence: { kind: 'invariant_anchor', level: 'sampled', lifecycleId: anchor.lifecycleId, ...place, predicate: examples.predicate, claim: sampledClaim, assumptions: [INVARIANT_SAMPLED_ASSUMPTION, ...INVARIANT_EXAMPLES_ASSUMPTIONS] },
@@ -1080,7 +1080,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				const proofClaim = proof?.status === 'proved'
 					? ` Proved: for every valid input that selects ${place}${returned ? ', the Predicate holds after' : ' and satisfies the Predicate before the operation, the Predicate still holds after'} the outcome's effects (D361, D464, D495).`
 					: proof?.status === 'sampled'
-						? ` Sampled: the Predicate ${returned ? 'holds' : 'still holds'} after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place}${returned ? '' : ' and satisfy it before the operation'}; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, 'the Predicate still holds after the outcome\'s effects for every such input.')} The size is the one before the operation (D496).` : ''}`
+						? ` Sampled: the Predicate ${returned ? 'holds' : 'still holds'} after the outcome's effects on ${sampledOn(proof)} that select ${place}${returned ? '' : ' and satisfy it before the operation'}; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, 'the Predicate still holds after the outcome\'s effects for every such input.')} The size is the one before the operation (D496).` : ''}`
 						: ' Nothing was sampled or proved.'
 				evidence.push({ kind: 'invariant_anchor', level, ...(level === 'bounded' && proof?.status === 'sampled' ? { size: proof.bounded!.size } : {}), operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, returned ? OPERATION_INVARIANT_RETURNED_ASSUMPTION : OPERATION_INVARIANT_PROOF_ASSUMPTION] })
 				continue

@@ -71,7 +71,7 @@ describe('claims asked for in the background (D499)', () => {
 		const claims = holdClaims()
 		await requestClaims('x', [claim('a'), claim('b'), claim('c')])
 		await requestClaims('y', [claim('b')])
-		const waited = runClaim(claim('c').world, claim('c').subject, () => undefined)
+		const waited = runClaim(claim('c').world, claim('c').subject)
 		await requestClaims('x', [])
 		expect(claims.aborted.map(reads('"a"'))).toEqual([true])
 		releaseClaims('y')

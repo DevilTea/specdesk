@@ -10,13 +10,14 @@ import { definedByOf } from './defined-by'
 import { conditionInItem, definedInItem, definedSource } from './definedness'
 import { definitionGraph } from './definition-graph'
 import { callOnly, conditionalGiven, neverGiven, pairHolds, refConnected, resizedLists, valueGiven } from './effect-values'
+import { activeProofLimits } from './check-limits'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { onlyIfOf, refReferences, type StoredField } from './noun-type'
@@ -83,7 +84,7 @@ export type ConclusionFinding = Diagnostic & Readonly<{ level: 'advisory'; kind:
 export type ConclusionVerdict =
 	| Readonly<{ status: 'proved' }>
 	/** `bounded`：操作前每份 list 最多幾筆的輸入全部查過了（限定大小，D496 (2)）。 */
-	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; bounded?: ExpressionBounded }>
+	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; distinct?: number; exhausted?: true; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; pair?: readonly [EffectRef, EffectRef] }>
 	/** `certain`：確定選到這個結果的情況查完了、沒有反例，沒有完成的只有求不出的部分（D495 (1)）。 */
 	| Readonly<{ status: 'incomplete'; reason: string; certain?: true }>
@@ -960,8 +961,11 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 	}
 	if (asked && claim !== 'property' && 'only' in claim) {
 		if (claim.only === 'proof') return { closure, verdict: proveClaim(compiled.result.data, asked).status === 'proved' ? { status: 'proved' } : { status: 'incomplete', reason: 'the proof did not succeed' }, cost: 1 }
-		const sampled = sampleExpression(compiled.result.data, asked)
-		return { closure, verdict: sampled.status === 'passed' ? { status: 'proved' } : { status: 'incomplete', reason: 'no sample reached the claim' }, cost: sampled.counts?.samples ?? 1 }
+		// 要的只是「真的有輸入檢查得到」，有一組就夠，和樣本夠不夠當證據無關。抽不到時照完整的主張再問一次：證明了的，bedrock 保證檢查得到。
+		const sampled = sampleExpression(compiled.result.data, asked, { limits: activeProofLimits() })
+		const cost = sampled.counts?.samples ?? 1
+		if ((sampled.counts?.checked ?? 0) > 0) return { closure, verdict: { status: 'proved' }, cost }
+		return { closure, verdict: checkClaimResult(compiled.result.data, asked).status === 'proved' ? { status: 'proved' } : { status: 'incomplete', reason: unfinishedText({ reason: 'no-samples', ...(sampled.counts ? { counts: sampled.counts } : {}) }) }, cost: cost + 1 }
 	}
 	const result = checkClaimResult(compiled.result.data, asked ?? (definedness ? { kind: definedness.kind, predicate: PROPERTY_NAME, assume: ASSUME_NAME, own: definedness.own } : { kind: 'property', property: PROPERTY_NAME }))
 	const absent: AbsentPlace & InvalidPlace = asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
@@ -988,12 +992,12 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 	if (behind !== undefined) return { closure, verdict: { status: 'incomplete', reason: `the outcome also changes ${world.keyOf(behind) ?? behind}, which a ref connects to a list the effects change, and the claim does not read its value after the outcome, so inputs that matter may have been left out` }, cost }
 	switch (result.status) {
 		case 'proved': return { closure, verdict: { status: 'proved' }, cost }
-		case 'sampled': return { closure, verdict: { status: 'sampled', counts: result.counts, ...(result.bounded ? { bounded: result.bounded } : {}) }, cost, ...absent }
+		case 'sampled': return { closure, verdict: { status: 'sampled', counts: result.counts, ...(result.distinct === undefined ? {} : { distinct: result.distinct }), ...(result.exhausted ? { exhausted: true } : {}), ...(result.bounded ? { bounded: result.bounded } : {}) }, cost, ...absent }
 		case 'counterexample': return { closure, raw: result.inputs, verdict: { status: 'counterexample', found: result.found, inputs: inputsBack(world, result.inputs), ...(result.followUp ? { followUp: inputsBack(world, result.followUp) } : {}), minimal: result.minimal }, cost, ...absent }
 		case 'incomplete':
 			// 「檢查不到任何輸入」的其他原因（第二組輸入永遠超出範圍、求值永遠失敗）是檢查沒有完成（D360、D361）。
 			if (result.reason === 'vacuous') return { closure, verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost, ...(asked ? { unreached: true } : {}) }
-			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : incompleteReason(result.reason, result.counts) }, cost }
+			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : unfinishedText(unfinishedOf(result)) }, cost }
 	}
 }
 
@@ -1001,11 +1005,6 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 function refsLeftBehind(world: ExpressionWorld, closure: Closure, { followUp = {}, moved = [] }: StoredConclusionProperty): string | undefined {
 	const changed = resizedLists(world, followUp)
 	return moved.find(noun => closure.nouns.has(noun) && !closure.typeOnly.has(noun) && changed.some(other => refConnected(world, noun, other)))
-}
-
-function incompleteReason(reason: string, counts: ExpressionSampleCounts | undefined): string {
-	const text = reason === 'no-samples' ? 'no sample reached the claim' : reason === 'limit' ? 'some samples exceeded the evaluation limits' : reason === 'budget' ? 'matching the patterns used up the step budget' : `the claim could not be checked (${reason})`
-	return counts ? `${text} (${counts.samples} samples: ${counts.checked} checked, ${counts.unmet} outside the premise, ${counts.discarded} discarded, ${counts.failed} failed, ${counts.limited} over the limits)` : text
 }
 
 // ---- 兩個 `effect` 的比對 ----
@@ -1039,12 +1038,15 @@ export function readsReturned(world: ExpressionWorld, operation: string, effects
 	return nouns.size === 0 ? undefined : `an effect of the outcome reads ${[...nouns].sort().map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the operation returns and which has no value before it (validate reports it)`
 }
 
-/** 主張在哪裡算：執行主張的地方（`claim-runner.ts`，D499），或已經在那裡面、直接算。 */
+/**
+ * 主張在哪裡算：執行主張的地方（`claim-runner.ts`，D499），或已經在它自己的內容裡、直接算。一個主張要看別的主張的結果（「那個主張自己會報」）時也用前者：拿那個主張自己的內容算，結果才和它自己的
+ * 一定相同（`expression-sampling.ts` 的 `ownSampling`）。
+ */
 export type ClaimPlace = 'executor' | 'here'
 
 /** 在 `where` 算一個主張；算不出來（`ClaimRunError`）時 `forget` 把它從快取拿掉，下一次重新算。 */
 export function inPlace<Check extends ConclusionCheck>(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<Check>, forget: () => void): Promise<Check> {
-	const found = where === 'here' ? compute() : runClaim(world, claim, compute)
+	const found = where === 'here' ? compute() : runClaim<Check>(world, claim)
 	found.catch(forget)
 	return found
 }
@@ -1110,13 +1112,14 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 	return { verdict: sampled ?? { status: 'proved' }, cost }
 }
 
-/** 兩次抽樣通過合成一個：樣本數用前一個的，限定大小取比較小的；有一個沒有查到就沒有。 */
+/** 兩次抽樣通過合成一個：樣本數用比較少的那一個（證據照最弱的算，D526），限定大小取比較小的；有一個沒有查到就沒有。 */
 function weaker(first: Extract<ConclusionVerdict, { status: 'sampled' }>, second: Extract<ConclusionVerdict, { status: 'sampled' }>): Extract<ConclusionVerdict, { status: 'sampled' }> {
-	const { bounded: left, ...rest } = first
-	const right = second.bounded
-	if (!left || !right) return rest
-	const unreached = left.unreached ?? right.unreached
-	return { ...rest, bounded: { size: Math.min(left.size, right.size), ...(unreached ? { unreached } : {}) } }
+	const reached = ({ counts, distinct }: typeof first) => distinct ?? counts.checked
+	const { bounded, ...fewer } = reached(second) < reached(first) ? second : first
+	const other = first.bounded === bounded ? second.bounded : first.bounded
+	if (!bounded || !other) return fewer
+	const unreached = first.bounded!.unreached ?? second.bounded!.unreached
+	return { ...fewer, bounded: { size: Math.min(bounded.size, other.size), ...(unreached ? { unreached } : {}) } }
 }
 
 // ---- `effect` 之後的 invariant ----
@@ -1197,7 +1200,7 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	// 讀到兩個 `effect` 不一致的名詞（D355 (3)）；比對沒有完成時這個證明也不完整，除非沒有完成的只有求不出的部分
 	// （`certain`）：確定的部分兩個 `effect` 一致，invariant 在那裡照樣查（D495 (1)）。
 	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && read.nouns.has(item.noun) && !read.typeOnly.has(item.noun))) {
-		const verdict = (await checkEffectConflict(world, conflict, lifecycles, 'here')).verdict
+		const verdict = (await checkEffectConflict(world, conflict, lifecycles)).verdict
 		if (verdict.status === 'counterexample') return { verdict: { status: 'skipped', reason: 'conflict', detail: `two effects of the outcome ${outcome.key} compute different values of ${world.keyOf(conflict.noun) ?? conflict.noun}` }, cost: 0 }
 		if (verdict.status === 'incomplete' && !verdict.certain) return { verdict: { status: 'incomplete', reason: `comparing the effects on ${world.keyOf(conflict.noun) ?? conflict.noun} did not finish (${verdict.reason})` }, cost: 0 }
 	}
@@ -1289,9 +1292,9 @@ function comparisons(world: ExpressionWorld, effects: readonly EffectRef[], noun
 
 /**
  * 一個結果的全部 `effect` 合成一份 `followUp`：只取 `changes`（和 `returns`）列的名詞，由定義算出的名詞不取（`effect` 不能寫它，值照定義算，D468；validate 另外報）；list 名詞照 {@link mergedListEntry} 合併，其他取第一個（D495 (2)）。同一個名詞的
- * `effect` 每一對都比過，有不一致、或合不起來時呼叫端不證，所以取哪一個都一樣。
+ * `effect` 每一對都比過，有不一致、或合不起來時呼叫端不證，所以取哪一個都一樣。`pick` 是合不起來時改取第幾個（少於那麼多個時是最後一個）。
  */
-export function mergedEffects(world: ExpressionWorld, effects: readonly EffectRef[], changes: readonly string[]): Readonly<Record<string, unknown>> {
+export function mergedEffects(world: ExpressionWorld, effects: readonly EffectRef[], changes: readonly string[], pick = 0): Readonly<Record<string, unknown>> {
 	const entries = new Map<string, unknown[]>()
 	for (const { effect } of effects) {
 		for (const [noun, value] of Object.entries(effect.set)) {
@@ -1300,7 +1303,7 @@ export function mergedEffects(world: ExpressionWorld, effects: readonly EffectRe
 	}
 	return Object.fromEntries([...entries].map(([noun, values]) => {
 		const type = world.noun(noun)?.type
-		return [noun, (type?.type === 'list' ? mergedListEntry(type, values) : undefined) ?? values[0]]
+		return [noun, (type?.type === 'list' ? mergedListEntry(type, values) : undefined) ?? values[Math.min(pick, values.length - 1)]]
 	}))
 }
 

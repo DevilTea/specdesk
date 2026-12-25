@@ -856,7 +856,14 @@ export function lowerDefinition(definition: ExpressionDefinition, limits: Readon
 				const found = presenceOf(inner(from, keys), path)
 				// 集合的內容另外換（open-sets.ts），代號一定是這個名詞自己的。
 				const arg = opened && name.endsWith(LIST) && !alwaysAbsent(found) ? made({ op: 'if', condition: present(found, path), then: made({ literal: { type: 'enum', value: name.slice(0, -LIST.length) } }, path), else: absentAt(path) } as ExpressionNode, path) : found
-				return [name, index === 0 && from.kind !== 'absent' ? staged(first, checks, arg, path) : arg] as const
+				if (index > 0 || from.kind === 'absent')
+					return [name, arg] as const
+				// 位置照這個欄位自己的：值放不進型別時指得出是哪一個欄位，和它是不是排在第一個無關。
+				const whole = staged(first, checks, arg, path)
+				const own = origins.get(arg)
+				if (own && whole !== arg)
+					origins.set(whole, { path: own.path, exact: false })
+				return [name, whole] as const
 			})
 	}
 

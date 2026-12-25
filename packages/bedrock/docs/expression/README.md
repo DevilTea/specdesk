@@ -258,13 +258,17 @@ const revokeLeavesNoAccess = {
 
 每個樣本都先修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆從原本的值往上、往下輪流找最近沒用過的值（enum、text 依候選值的順序），找不到時拿掉那一筆；ref 指不到的筆依筆的位置改指對方的某一筆，對方沒有任何一筆時拿掉；拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
 
-門檻只認定義裡寫出來的數值：比較的一邊是算式時（例如 `x × 3 ≥ 100`），候選值是 100 的兩側，不會反推成 `x` 的 33 和 34。這種門檻落在線性的片段裡時由證明層處理；其餘的可以用 `thresholds` 補。`thresholds` 是呼叫端另外知道的門檻（十進位字串），例如決策表的區間端點。亂數只由 `seed` 決定：同一個 handle、主張和設定，樣本、反例和縮小的結果一定相同。沒給 `seed` 時用定義的內容算（key 的順序不影響），所以同一份定義每次檢查的結果相同（D328）。
+門檻只認定義裡寫出來的數值：比較的一邊是算式時（例如 `x × 3 ≥ 100`），候選值是 100 的兩側，不會反推成 `x` 的 33 和 34。這種門檻落在線性的片段裡時由證明層處理；其餘的可以用 `thresholds` 補。`thresholds` 是呼叫端另外知道的門檻（十進位字串），例如決策表的區間端點。亂數只由 `seed` 決定：同一個 handle、主張和設定，樣本、反例和縮小的結果一定相同。沒給 `seed` 時用定義的內容算（key 的順序不影響），所以同一份定義每次檢查的結果相同（D328）。定義裡的名稱也算內容：名稱是隨機的 ID 時，呼叫端要先換成由內容決定的名稱，結果才不會隨 ID 改變。
+
+前提很少成立時（「指到同一間」「時間相接」這種條件要好幾個值剛好對得上），照範圍抽的樣本幾乎都檢查不到主張。前提擋掉樣本、檢查到的不到一半時，另外從前提成立的輸入出發：由證明層找每份 list 最多 1、2、4 筆的輸入（`limits` 的八分之一），加上已經檢查到的樣本，每次改一到三個地方（換一個值、照抄別的欄位的值、文字換掉或多寫少寫一個字、多一筆、少一筆），重複的不算，直到檢查到的有 `samples` 的一半，或多試了 `samples` 的四倍。照範圍抽的那一輪照舊，所以原本找得到的反例都還在。
+
+檢查到主張的樣本至少要有 `MIN_CHECKED_SAMPLES`（10，D526）個才算抽樣通過；總共抽的比它少時，每一個都要檢查到。前提擋掉一部分樣本時，重複的只算一個。不夠時，讀的名詞都是純量的主張再看還有沒有別種：合法的輸入在樣本數的 10 倍以內就全部檢查一次，否則一組一組問證明層還有沒有別種前提成立的輸入，找到的也檢查；證明了沒有別種時是通過，另外寫 `exhausted: true`。讀到 list 時不判斷，讀到集合、又列不完時也不問，照報沒有完成。
 
 結果（`ExpressionSampleResult`）：
 
-- `{ status: 'passed', counts }`：檢查到的樣本都沒有反例。
+- `{ status: 'passed', counts, distinct?, exhausted? }`：檢查到的樣本都沒有反例。前提擋掉一部分樣本、檢查到的又有重複時，`distinct` 是有幾種不同的輸入。
 - `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given`、`settled` 時 `diagnostic` 是在那裡讀到沒有的值、並列的診斷，`fits`、`linked` 時是不合法的地方。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
-- `{ status: 'incomplete', reason, counts?, diagnostics }`：沒有完成。
+- `{ status: 'incomplete', reason, counts?, distinct?, diagnostics }`：沒有完成。`few-samples` 一定有 `distinct`。
 
 `counts` 是樣本的去向：`samples` 是總數，`checked` 是檢查到主張的，`unmet` 是前提不成立的，`discarded` 是性質的第二組輸入超出範圍的（D361），`failed` 是求值失敗而主張不把它當反例的，`limited` 是超過求值上限的。
 
@@ -272,6 +276,7 @@ const revokeLeavesNoAccess = {
 |---|---|---|
 | `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱 |
 | `no-samples` | `SAMPLE_LIMIT` | 沒有任何樣本檢查到主張：全部是前提不成立、被捨棄或求值失敗（D361） |
+| `few-samples` | `SAMPLE_LIMIT` | 檢查到主張的樣本太少（`MIN_CHECKED_SAMPLES`），沒有反例，也不知道還有沒有別種（D526） |
 | `limit` | `EVALUATION_LIMIT` | 主張是 `defined`，而且有樣本超過求值的上限。上限不在主張的範圍裡，所以這個樣本沒有檢查到，不能算通過（D395） |
 | `budget` | `SAMPLE_LIMIT` | 比對樣式的步數用完（見下面「上限」），沒有檢查完全部的樣本，檢查過的也沒有反例。`counts.samples` 是檢查了幾個（D497） |
 
@@ -283,12 +288,12 @@ const revokeLeavesNoAccess = {
 
 - `{ status: 'proved', method }`：證明。
 - `{ status: 'counterexample', found, inputs, followUp?, diagnostic?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。
-- `{ status: 'sampled', proof, counts, bounded? }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
+- `{ status: 'sampled', proof, counts, distinct?, exhausted?, bounded? }`：證不出來，抽樣沒有反例；或限定大小全部成立（`bounded` 沒有 `unreached`），這時抽樣碰不碰得到前提都一樣，`counts.checked` 可能是 0。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
   - `bounded` 是限定大小（D496 (2)）：`{ size, unreached? }`，每份 list 最多 `size` 筆的合法輸入裡主張全部成立，更多筆沒有查完。原因是 `budget` 或 `unbounded-list`、主張讀 list、而且至少查完 1 筆時才有。
   - 做法：從 0 筆往上一個大小一個大小證明，所有的大小共用一份 `limits`，最多查到 50 筆。數值照舊是整個範圍；限定的是輸入，不是 `maxItems`，也不限制性質的第二組輸入。途中找到的反例筆數最少，回報成 `counterexample`（`found: 'proof'`）。
   - `unreached` 有寫時不能當成查到了：這個大小裡，前提沒有成立過（`premise`），或有和 list 有關的門檻碰不到（`threshold`），或在另一份 `limits` 裡沒有確認碰得到。門檻是比較（`in` 的每個數值各算一個）的兩邊相等，或兩邊各有輸入（嚴格的比較和 `neq` 差一格也算）、`min`／`max` 換運算元的地方、捨入的結果離開 0、`collect` 有兩筆符合（只有一筆時看不出排序和並列）、清單公式的 `limit` 真的截掉過、`range` 和 `defined` 的主張看的公式宣告的上下界。逐筆的比較讀到 list 的值時問有沒有一筆碰得到，只讀欄位和純量的不算；區間分析已經排除的也不算。例子：名額至少 60 個時，50 筆以內怎樣都不會超收。
   - 已知的限制：門檻一個一個問，合起來才要緊的看不出來，捨入也看不完整（兩邊相等之後還要再很多筆才跨過去，例如 `ceil(n/60) <= 1`，1 筆就相等、61 筆才超過；或捨入同時加了別的數）。這兩種可能沒有寫 `unreached`；被前提擋住的門檻、兩邊永遠差一截的比較會寫成碰不到。
-- `{ status: 'incomplete', reason, proof?, counts?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。
+- `{ status: 'incomplete', reason, proof?, counts?, distinct?, bounded?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。`bounded` 這時一定有 `unreached`。
 - `{ status: 'incomplete', reason: 'vacuous', method }`：主張是性質，而且證明了它什麼都檢查不到（`vacuous` 的主張是 `proved`，`method` 是那個證明的方法）：前提不會成立、第二組輸入一定超出範圍，或求值一定失敗（D360 第 2 點、D361）。這種性質沒有反例，但不算證明。
 
 性質是 `proved` 時只保證沒有反例，不保證有輸入走得到 `holds`：證不出「什麼都檢查不到」時照樣是 `proved`。要確定走得到，問 `vacuous` 的主張，它的反例就是一組走得到的輸入。

@@ -946,6 +946,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
 		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
 		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION, EXPRESSION_REF_RELATION] } : {}),
+		// 讀進來的操作列的名詞也讀：主張切出來的內容帶著它們（`claim-slice.ts`），少一個，換出來的 ID、樣本和反例就和整個 Workspace 的驗證不同。
+		...(kind === 'operation' ? { followedRelations: [OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 		// 受測的操作（D464）：錨在它上面的 Rule 和它們的閉包（`EXAMPLES_OPERATION_RELATION`）。

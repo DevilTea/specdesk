@@ -13,7 +13,7 @@ import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, INVARIANT_SAMPLED_ASSUMPTION, type CoverageRow } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
-import { sampleAnchor } from '../src/platform/semantic/expression-sampling'
+import { checkAnchor } from '../src/platform/semantic/expression-sampling'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
@@ -100,23 +100,24 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		expect(plain.lifecycle[0]!.status).toBe('examples_consistent')
 		expect(plain.evidence.find(entry => entry.kind === 'invariant_anchor')).toMatchObject({ level: 'examples', assumptions: INVARIANT_EXAMPLES_ASSUMPTIONS })
 		expect(plain.evidence.find(entry => entry.kind === 'invariant_anchor')!.claim).toMatch(/^Examples agree: .*\(D279\)\. Nothing was sampled or proved\.$/u)
-		expect(sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
+		expect(await checkAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
 
 		// 折價券是 0 時：0 不超過小計（小計的範圍從 0 起）。滿足 `assume` 的樣本上都成立，其餘捨棄並計數。
 		await setAssume(engine, rule, { op: 'eq', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
 		expect(anchorFindings(await validate(engine))).toEqual([])
-		const sampled = sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)!
+		const sampled = (await checkAnchor(indexWorld(await indexOf(engine)), rule, 0))!
 		expect(sampled.verdict.status).toBe('passed')
 		const counts = (sampled.verdict as { counts: { samples: number; checked: number; unmet: number } }).counts
-		expect(counts.samples).toBe(200)
-		expect(counts.checked).toBeGreaterThan(0)
+		// 符合的不到一半時另外從符合的輸入出發再找，總數會超過 200（D526）。
+		expect(counts.samples).toBeGreaterThan(200)
+		expect(counts.checked).toBeGreaterThanOrEqual(100)
 		expect(counts.unmet).toBeGreaterThan(0)
-		expect(counts.checked + counts.unmet).toBe(200)
+		expect(counts.checked + counts.unmet).toBe(counts.samples)
 		const row = await invariantRow(engine, rule)
 		expect(row.lifecycle[0]!.status).toBe('sampled_under_assume')
 		const evidence = row.evidence.find(entry => entry.kind === 'invariant_anchor')!
 		expect(evidence).toMatchObject({ level: 'sampled', assumptions: [INVARIANT_SAMPLED_ASSUMPTION, ...INVARIANT_EXAMPLES_ASSUMPTIONS] })
-		expect(evidence.claim).toContain(`holds on ${counts.checked} of 200 random valid input(s)`)
+		expect(evidence.claim).toContain(`holds on ${counts.checked} of ${counts.samples} random valid input(s)`)
 		expect(evidence.claim).toContain(`${counts.unmet} did not satisfy it and were discarded`)
 		// 例子列的主張還在：抽樣是加在例子一致上面的。
 		expect(evidence.claim).toMatch(/not a proof.*holds on 1 example row\(s\)/u)
@@ -232,7 +233,7 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		const mismatch = await validate(engine)
 		expect(anchorFindings(mismatch)).toEqual([['error', '', 'expression.composition_invalid', '/anchors/0/assume']])
 		expect(blocksMerge(mismatch).map(entry => [entry.code, entry.file, entry.path])).toEqual([['expression.composition_invalid', file, '/anchors/0/assume']])
-		expect(sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
+		expect(await checkAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
 		expect((await invariantRow(engine, rule)).lifecycle[0]!.status).toBe('examples_consistent')
 		// 明細是 list 名詞，不能當單一的值用。
 		await setAssume(engine, rule, { op: 'gte', args: [{ noun: ids['tmp:items'] }, money('0')] })
@@ -262,7 +263,7 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		// Rule 軟刪除：不抽樣。
 		await softDelete(engine, 'rule', rule)
 		expect(anchorFindings(await validate(engine))).toEqual([])
-		expect(sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
+		expect(await checkAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
 	})
 
 	it('does not sample an anchor whose Lifecycle is deleted', async () => {

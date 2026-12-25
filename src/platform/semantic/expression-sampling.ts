@@ -1,11 +1,13 @@
-import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionAbsentSource, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionBounded, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, MIN_CHECKED_SAMPLES, sampleExpression, type ExpressionAbsentSource, type ExpressionCheckResult, type ExpressionClaim, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionBounded, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
+import { claimWorld } from './claim-job'
 import { runClaim } from './claim-runner'
+import { claimJob } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim, type ProofFailure } from './expression-check'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack, shownMessage, type Closure } from './expression-compile'
 import { resizedLists } from './effect-values'
@@ -42,20 +44,20 @@ export { inputsBack }
 
 export type SampledInputs = Readonly<Record<string, unknown>>
 
-/** 比對樣式的步數用完（D497）：上限固定，不看時間，同一份定義每次停在同一個地方。 */
-const BUDGET_SPENT = 'Matching the patterns used up the step budget before every sample was checked'
-
 /** 建議的例子列（11 §6〔共識：D347 第 3 點〕）：輸入填好、預期留空，不儲存；`reason` 是它從哪裡來。 */
 export type SuggestedExampleRow = Readonly<{ values: SampledInputs; reason: 'counterexample' | 'boundary' | 'mutant'; note: string }>
+
+/** 抽樣沒有完成的原因；`few-samples` 是符合前提的樣本太少（D526）。 */
+export type UnfinishedReason = 'invalid' | 'no-samples' | 'few-samples' | 'limit' | 'budget'
 
 /** 一個主張的結果（層級的顯示用，D347 第 4 點、D360）。 */
 export type ClaimVerdict =
 	| Readonly<{ status: 'proved'; method: ExpressionProofMethod }>
-	/** `bounded`：每份 list 最多幾筆的輸入全部查過了（限定大小，D496 (2)）；`unreached` 時那個大小碰不到要緊的地方，不算查到。 */
-	| Readonly<{ status: 'sampled'; proof: ExpressionProofIncompleteReason; counts: ExpressionSampleCounts; bounded?: ExpressionBounded }>
+	/** `bounded`：每份 list 最多幾筆的輸入全部查過了（限定大小，D496 (2)）；`unreached` 時那個大小碰不到要緊的地方，不算查到。`distinct`、`exhausted` 見 {@link sampledOn}。 */
+	| Readonly<{ status: 'sampled'; proof: ExpressionProofIncompleteReason; counts: ExpressionSampleCounts; distinct?: number; exhausted?: true; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; cause?: Readonly<{ code: string; definition?: string }> }>
 	| Readonly<{ status: 'vacuous'; method: ExpressionProofMethod }>
-	| Readonly<{ status: 'incomplete'; reason: 'invalid' | 'no-samples' | 'limit' | 'budget'; proof?: ExpressionProofIncompleteReason; counts?: ExpressionSampleCounts }>
+	| Readonly<{ status: 'incomplete'; reason: UnfinishedReason; proof?: ExpressionProofIncompleteReason; counts?: ExpressionSampleCounts; distinct?: number; bounded?: ExpressionBounded }>
 	// 性質才有：證明了沒有合法輸入走得到 `holds`，而且原因不是 `assume` 永遠不成立（那是 `vacuous`）。
 	| Readonly<{ status: 'incomplete'; reason: 'unreachable'; method: ExpressionProofMethod; proof?: undefined; counts?: undefined }>
 	// 性質才有：證得出沒有反例，但找不到走得到 `holds` 的輸入（{@link reachesHolds}），不能說證明了。
@@ -122,7 +124,7 @@ export async function checkDefinition(world: ExpressionWorld, id: string): Promi
 	const known = cache.get(world)
 	if (known?.has(id)) return known.get(id) ?? undefined
 	if (!world.definition(id) && !world.property(id)) return undefined
-	const result = await runClaim(world, { kind: 'definition', id }, () => sampleDefinition(world, id))
+	const result = await runClaim<DefinitionSampling | undefined>(world, { kind: 'definition', id })
 	let results = cache.get(world)
 	if (!results) cache.set(world, results = new Map())
 	results.set(id, result ?? null)
@@ -263,13 +265,13 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	// 沒有樣本檢查到、或有樣本超過求值的上限：檢查沒有完成。同一個定義已經有求值失敗的反例時，「範圍」沒有樣本檢查到只是同一件事的另一面，不重複報。
 	const incomplete = ([['range', claims.range], ['defined', claims.defined]] as const).find(([claim, verdict]) => verdict?.status === 'incomplete' && !(claim === 'range' && defined.status === 'counterexample'))
 	if (incomplete) {
-		const [claim, verdict] = incomplete as readonly ['range' | 'defined', Extract<ClaimVerdict, { status: 'incomplete' }>]
+		const [claim, verdict] = incomplete as readonly ['range' | 'defined', Extract<ClaimVerdict, { status: 'incomplete'; reason: UnfinishedReason }>]
 		findings.push({
 			level: 'advisory',
 			kind: 'checkIncomplete',
 			code: 'formula.sampling_incomplete',
 			path: subject.element.path,
-			message: `${verdict.reason === 'limit' ? 'Some samples exceeded the evaluation limits' : verdict.reason === 'budget' ? BUDGET_SPENT : verdict.reason === 'no-samples' ? 'No sample reached the claim' : 'The claim could not be checked'}${countsText(verdict.counts)}, so sampling this ${what} ${claim === 'range' ? 'against its declared range' : 'for evaluation failures'} did not finish (11 §6).`,
+			message: `Checking this ${what} ${claim === 'range' ? 'against its declared range' : 'for evaluation failures'} did not finish: ${unfinishedText(verdict)} (11 §6).`,
 			sampling: { claim, definition: id, ...(verdict.counts ? { counts: verdict.counts } : {}) },
 		})
 	}
@@ -353,6 +355,22 @@ export function reachesHolds(world: ExpressionWorld, closure: Closure, property:
 	return { found: result.status === 'counterexample', cost: 1 + ('counts' in result && result.counts ? result.counts.samples : 0) }
 }
 
+const ownCache = new WeakMap<ExpressionWorld, Map<string, DefinitionSampling | undefined>>()
+
+/**
+ * 別的定義自己的主張的結果，和它自己的主張算出來的一定相同：只拿它自己讀得到的內容（`claim-slice.ts`）再算。「那個定義自己會報，這裡不重複報」要用這個，不能在這個主張的內容上直接算
+ * （{@link sampleDefinition}）：內容分不出來的元素在不同的主張裡換成的 ID 可能不同（`claim-labels.ts`），抽樣和證明也就可能不同，兩邊都以為對方會報時就沒有人報了。
+ */
+export function ownSampling(world: ExpressionWorld, id: string): DefinitionSampling | undefined {
+	let results = ownCache.get(world)
+	if (!results) ownCache.set(world, results = new Map())
+	if (!results.has(id)) {
+		const { job, labels } = claimJob(world, { kind: 'definition', id })
+		results.set(id, labels.revert(sampleDefinition(claimWorld(job), labels.apply(id))))
+	}
+	return results.get(id)
+}
+
 function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): SamplingFinding | undefined {
 	const at = property.element.path
 	if (verdict.status === 'counterexample') {
@@ -372,7 +390,7 @@ function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): Sampli
 	if (verdict.status === 'incomplete' && verdict.reason === 'unreached')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No counterexample of this property exists, but ${NOT_REACHED}; so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete')
-		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `${verdict.reason === 'no-samples' ? 'No sample reached the holds of this property' : verdict.reason === 'limit' ? 'Some samples exceeded the evaluation limits' : verdict.reason === 'budget' ? BUDGET_SPENT : 'The property could not be checked'}${countsText(verdict.counts)}, so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id, ...(verdict.counts ? { counts: verdict.counts } : {}) } }
+		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `Checking this property did not finish: ${unfinishedText(verdict)} (11 §6, D361).`, sampling: { claim: 'property', property: property.id, ...(verdict.counts ? { counts: verdict.counts } : {}) } }
 	return undefined
 }
 
@@ -396,7 +414,7 @@ export const absentFix = (value: MissingValue): string => value.unmatched === un
 
 /** 求不出值的那個定義自己也報（`formula.value_absent`、`formula.order_tied`）：引用它的不重複報。 */
 export function reportsFailure(world: ExpressionWorld, kind: FailureKind, owner: string): boolean {
-	return sampleDefinition(world, owner)?.findings.some(finding => finding.code === QUESTIONS[kind].finding) ?? false
+	return ownSampling(world, owner)?.findings.some(finding => finding.code === QUESTIONS[kind].finding) ?? false
 }
 
 /** 讀到沒有的值的一組輸入：`owner` 是讀到它的別的定義（自己讀到時沒有），`missing` 是沒有給的名詞或欄位，`unmatched` 是取第一筆時一筆符合的都沒有的清單。 */
@@ -535,7 +553,7 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 	const base = { definition: owner, inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found } as const
 	const how = `found by ${verdict.found === 'proof' ? 'the proof layer' : 'sampling'}`
 	if (verdict.cause?.code === 'RESULT_OUT_OF_RANGE') {
-		const range = elsewhere ? sampleDefinition(world, owner)?.claims.range : ownRange
+		const range = elsewhere ? ownSampling(world, owner)?.claims.range : ownRange
 		if (range?.status === 'counterexample') return undefined
 		return {
 			level: 'advisory',
@@ -547,7 +565,7 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 		}
 	}
 	if (elsewhere) {
-		const theirs = sampleDefinition(world, owner)?.claims.defined
+		const theirs = ownSampling(world, owner)?.claims.defined
 		if (theirs?.status === 'counterexample' && theirs.cause?.code === verdict.cause?.code && (theirs.cause?.definition ?? owner) === owner) return undefined
 	}
 	return {
@@ -563,11 +581,11 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 function verdictOf(world: ExpressionWorld, result: ExpressionCheckResult | ProofFailure): ClaimVerdict {
 	switch (result.status) {
 		case 'proved': return { status: 'proved', method: result.method }
-		case 'sampled': return { status: 'sampled', proof: result.proof.reason, counts: result.counts, ...(result.bounded ? { bounded: result.bounded } : {}) }
+		case 'sampled': return { status: 'sampled', proof: result.proof.reason, counts: result.counts, ...(result.distinct === undefined ? {} : { distinct: result.distinct }), ...(result.exhausted ? { exhausted: true } : {}), ...(result.bounded ? { bounded: result.bounded } : {}) }
 		case 'counterexample': return { status: 'counterexample', found: result.found, inputs: inputsBack(world, result.inputs), ...(result.followUp ? { followUp: inputsBack(world, result.followUp) } : {}), minimal: result.minimal }
 		case 'incomplete':
 			if (result.reason === 'vacuous') return { status: 'vacuous', method: result.method }
-			return { status: 'incomplete', reason: result.reason, ...(result.proof ? { proof: result.proof.reason } : {}), ...(result.counts ? { counts: result.counts } : {}) }
+			return { status: 'incomplete', ...unfinishedOf(result) }
 	}
 }
 
@@ -575,8 +593,38 @@ function suggestion(values: SampledInputs, note: string): SuggestedExampleRow {
 	return { values, reason: 'counterexample', note }
 }
 
+/** 沒有檢查完的主張給訊息用的部分（不分 validate 和覆蓋的哪一種結果）。 */
+export type Unfinished = Readonly<{ reason: UnfinishedReason; proof?: ExpressionProofIncompleteReason; counts?: ExpressionSampleCounts; distinct?: number; bounded?: ExpressionBounded }>
+
+export function unfinishedOf(result: Readonly<{ reason: UnfinishedReason; proof?: Readonly<{ reason: ExpressionProofIncompleteReason }>; counts?: ExpressionSampleCounts; distinct?: number; bounded?: ExpressionBounded }>): Unfinished {
+	const { reason, proof, counts, distinct, bounded } = result
+	return { reason, ...(proof ? { proof: proof.reason } : {}), ...(counts ? { counts } : {}), ...(distinct === undefined ? {} : { distinct }), ...(bounded ? { bounded } : {}) }
+}
+
+const UNFINISHED: Readonly<Record<Exclude<UnfinishedReason, 'few-samples'>, string>> = {
+	'invalid': 'the claim could not be checked',
+	'no-samples': 'no sample reached the claim',
+	'limit': 'some samples exceeded the evaluation limits',
+	// 上限固定，不看時間，同一份定義每次停在同一個地方（D497）。
+	'budget': 'matching the patterns used up the step budget before every sample was checked',
+}
+
+/** 為什麼沒有檢查完（D526）：抽樣的情況，和證明為什麼沒有成功，作者才知道要改哪裡。小寫開頭、沒有句點，接在訊息裡。 */
+export function unfinishedText({ reason, proof, counts, distinct = 0, bounded }: Unfinished): string {
+	const sampled = reason === 'few-samples'
+		? `only ${distinct} different valid ${distinct === 1 ? 'input that reaches' : 'inputs that reach'} the claim ${distinct === 1 ? 'was' : 'were'} found and at least ${MIN_CHECKED_SAMPLES} are needed, and it is not known whether there are others`
+		: UNFINISHED[reason]
+	return `${sampled}${countsText(counts)}${proof ? `; there is no proof either because ${NOT_PROVED[proof]}` : ''}${bounded?.unreached ? `. ${boundedText(bounded, '')}`.replace(/\.$/u, '') : ''}`
+}
+
 function countsText(counts: ExpressionSampleCounts | undefined): string {
 	return counts ? ` (${counts.samples} samples: ${counts.checked} checked, ${counts.unmet} outside the assume, ${counts.discarded} discarded, ${counts.failed} failed, ${counts.limited} over the limits)` : ''
+}
+
+/** 抽樣通過的主張檢查到幾個樣本：只有幾種不同的輸入、或符合前提的輸入本來就只有這幾種時寫明，看得出證據多強（D526）。 */
+export function sampledOn({ counts, distinct, exhausted }: Readonly<{ counts: ExpressionSampleCounts; distinct?: number; exhausted?: true }>): string {
+	const notes = [...(distinct === undefined ? [] : [`only ${distinct} different`]), ...(exhausted ? ['no other input reaches the claim'] : [])]
+	return `${counts.checked} of ${counts.samples} random valid input(s)${notes.length > 0 ? ` (${notes.join('; ')})` : ''}`
 }
 
 /** 訊息裡的輸入：名詞 ID → 值的 JSON，太長時截斷（完整的在診斷的 `sampling.inputs`）。 */
@@ -596,15 +644,15 @@ function hasIf(value: unknown): boolean {
 /**
  * 一筆寫了 `assume` 的 invariant 錨點的抽樣結果：只在滿足 `assume` 的樣本上看連到的 Predicate。只抽樣，不證明：模型不含資料（D263），
  * `assume` 是作者對「在這個狀態下的資料」的假設，結果的層級最多是抽樣通過（D368）。
- * - `passed`：滿足 `assume` 的樣本上 Predicate 都成立；`counterexample`：有樣本滿足 `assume` 而 Predicate 不成立（已知矛盾）；
+ * - `passed`：滿足 `assume` 的樣本夠多（D526），Predicate 都成立；`counterexample`：有樣本滿足 `assume` 而 Predicate 不成立（已知矛盾）；
  * - `unmet`：沒有任何樣本滿足 `assume`（全部捨棄，層級維持例子一致，另外列一筆資訊）；
- * - `incomplete`：滿足 `assume` 的樣本都求不出 Predicate，或超過求值的上限（檢查沒有完成）；`budget` 是比對樣式的步數用完。
+ * - `incomplete`：滿足 `assume` 的樣本太少、都求不出 Predicate，或超過求值的上限（檢查沒有完成）；原因在 `unfinished`。
  */
 export type AnchorSamplingVerdict =
-	| Readonly<{ status: 'passed'; counts: ExpressionSampleCounts }>
+	| Readonly<{ status: 'passed'; counts: ExpressionSampleCounts; distinct?: number; exhausted?: true }>
 	| Readonly<{ status: 'counterexample'; inputs: SampledInputs; minimal: boolean; counts: ExpressionSampleCounts }>
 	| Readonly<{ status: 'unmet'; counts: ExpressionSampleCounts }>
-	| Readonly<{ status: 'incomplete'; budget?: true; counts?: ExpressionSampleCounts }>
+	| Readonly<{ status: 'incomplete'; unfinished: Unfinished }>
 
 /** `absent`、`tied`：`assume` 本身會不會讀到沒有的值、會不會並列（D498 (1)、(2)）。 */
 export type AnchorSampling = Readonly<{ predicate: string; verdict: AnchorSamplingVerdict; absent: AbsentReadResult; tied: AbsentReadResult; cost: number }>
@@ -633,7 +681,7 @@ export async function checkAnchor(world: ExpressionWorld, ruleId: string, index:
 	if (known?.has(key)) return known.get(key) ?? undefined
 	const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]
 	if (anchor?.kind !== 'invariant' || anchor.assume === undefined) return undefined
-	const result = await runClaim(world, { kind: 'anchor', rule: ruleId, index }, () => sampleAnchor(world, ruleId, index))
+	const result = await runClaim<AnchorSampling | undefined>(world, { kind: 'anchor', rule: ruleId, index })
 	let results = anchorCache.get(world)
 	if (!results) anchorCache.set(world, results = new Map())
 	results.set(key, result ?? null)
@@ -648,15 +696,15 @@ function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): A
 	if (target?.kind !== 'predicate' || target.deleted) return undefined
 	const { handle, definition } = compileAnchorAssume(world, ruleId, anchor.predicate, anchor.assume, `/anchors/${index}/assume`)
 	if (!handle) return undefined
-	const result = sampleExpression(handle, { kind: 'always', predicate: lifecycleCompiledName(anchor.predicate), assume: ANCHOR_ASSUME_NAME })
+	const result = sampleExpression(handle, { kind: 'always', predicate: lifecycleCompiledName(anchor.predicate), assume: ANCHOR_ASSUME_NAME }, { limits: activeProofLimits() })
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	const verdict: AnchorSamplingVerdict = result.status === 'passed'
-		? { status: 'passed', counts: result.counts }
+		? { status: 'passed', counts: result.counts, ...(result.distinct === undefined ? {} : { distinct: result.distinct }), ...(result.exhausted ? { exhausted: true } : {}) }
 		: result.status === 'counterexample'
 			? { status: 'counterexample', inputs: inputsBack(world, result.inputs), minimal: result.minimal, counts: result.counts }
 			: result.reason === 'no-samples' && result.counts && result.counts.unmet === result.counts.samples
 				? { status: 'unmet', counts: result.counts }
-				: { status: 'incomplete', ...(result.reason === 'budget' ? { budget: true } : {}), ...(result.counts ? { counts: result.counts } : {}) }
+				: { status: 'incomplete', unfinished: unfinishedOf(result) }
 	const ask = (kind: FailureKind) => (own: boolean) => {
 		const asked = checkClaimResult(handle, { kind: QUESTIONS[kind].claim, predicate: ANCHOR_ASSUME_NAME, own })
 		cost += 1 + ('counts' in asked && asked.counts ? asked.counts.samples : 0)
@@ -720,7 +768,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 	if (verdict.status === 'unmet')
 		return [...missing, { level: 'advisory', kind: 'information', code: 'anchor.assume_unmet', path: at, message: `None of the ${verdict.counts.samples} samples satisfies the assume of this anchor, so its Predicate ${predicate} was not sampled; the evidence stays at the examples level (11 §6, D368).`, sampling: { claim: 'invariant', definition: predicate, counts: verdict.counts } }]
 	if (verdict.status === 'incomplete')
-		return [...missing, { level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `${verdict.budget ? BUDGET_SPENT : `No sample that satisfies the assume of this anchor could compute its Predicate ${predicate}`}${countsText(verdict.counts)}, so sampling did not finish (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.counts ? { counts: verdict.counts } : {}) } }]
+		return [...missing, { level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Sampling the Predicate ${predicate} under the assume of this anchor did not finish: ${unfinishedText(verdict.unfinished)} (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.unfinished.counts ? { counts: verdict.unfinished.counts } : {}) } }]
 	return missing
 }
 
@@ -752,7 +800,6 @@ const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
 }
 /** 讀 list 的主張證不出、原因是超過上限時加的說明（D421 (2)、D467 (3)）：沒讀 list 的主張不加。 */
 const LIST_BUDGET_NOTE = '; with lists, only a few items per list are within them'
-const NOT_FINISHED = { 'invalid': 'the definition does not compile', 'no-samples': 'no sample could be checked', 'limit': 'the samples went over the evaluation limits', 'budget': 'matching its patterns used up the step budget before every sample was checked' } as const
 /** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0、讀到沒有的值、取第一筆時並列（D498 (1)、(2)）和超出宣告的範圍，標示寫明（D395）。 */
 const CLAIM_TEXT = {
 	range: { proved: 'the result is within the declared range for every valid input.', sampled: 'the result was within the declared range' },
@@ -776,7 +823,7 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 			const rest = parts.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`).join(', ')
 			const skipped = rest ? ` (${rest})` : ''
 			const why = `${NOT_PROVED[verdict.proof]}${verdict.proof === 'budget' && readsList() ? LIST_BUDGET_NOTE : ''}`
-			const sampled = `${CLAIM_TEXT[claim].sampled} on ${counts.checked} of ${counts.samples} random valid input(s)${skipped}.`
+			const sampled = `${CLAIM_TEXT[claim].sampled} on ${sampledOn(verdict)}${skipped}.`
 			const { bounded } = verdict
 			if (bounded && !bounded.unreached) return { claim, status: 'bounded', level: 'bounded', size: bounded.size, text: `${boundedText(bounded, CLAIM_TEXT[claim].proved)} Not proved for longer lists (${why}). Random sampling, which takes mostly short lists, found no counterexample either: ${sampled}` }
 			return { claim, status: 'sampled', level: 'sampled', ...(bounded ? { size: bounded.size, unreached: bounded.unreached } : {}), text: `Sampled, not proved (${why}): ${sampled}${bounded ? ` ${boundedText(bounded, CLAIM_TEXT[claim].proved)}` : ''}` }
@@ -786,7 +833,7 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 		case 'incomplete':
 			if (verdict.reason === 'unreachable') return { claim, status: 'incomplete', text: `Not finished: no valid input reaches the holds (its follow-up inputs are always out of range, or evaluation always fails; proved by ${PROOF_METHOD[verdict.method]}); validate reports it.` }
 			if (verdict.reason === 'unreached') return { claim, status: 'incomplete', text: `Not finished: ${NOT_REACHED}; validate reports it.` }
-			return { claim, status: 'incomplete', text: `Not finished: ${NOT_FINISHED[verdict.reason]}; validate reports it.` }
+			return { claim, status: 'incomplete', text: `Not finished: ${unfinishedText(verdict)}; validate reports it.` }
 	}
 }
 

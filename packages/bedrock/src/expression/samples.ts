@@ -9,6 +9,8 @@
 // duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)）；定義用到
 // 樣式時加上由每個樣式反過來產生的符合和不符合的文字，用到 `foldCase` 時加上只差大小寫的文字，型別有 `pattern` 時只留符合的（D497）。
 // 集合是 enum 值的任意子集合（D466）。
+//
+// 前提很少成立的主張另外從前提成立的輸入出發，每次只改幾個地方（{@link nearby}）。
 import type { CompiledExpression } from './definition'
 import type { TextUse } from './linear-text'
 import type { TimeKind } from './time'
@@ -36,8 +38,8 @@ type GivenSlot
 	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[], readonly time?: TimeKind }
 		| { readonly kind: 'boolean' }
 		| { readonly kind: 'enum', readonly values: readonly string[] }
-		/** text 從 `pool` 裡取；`first` 是「一次只動一個位置」時依序試的（定義用到樣式、`foldCase` 或先後時才有，D497）。 */
-		| { readonly kind: 'text', readonly pool: readonly string[], readonly first: readonly string[] }
+		/** text 從 `pool` 裡取；`first` 是「一次只動一個位置」時依序試的（定義用到樣式、`foldCase` 或先後時才有，D497）。`accepts` 也是那時才有：型別收不收 `pool` 以外的文字（{@link varied}）。 */
+		| { readonly kind: 'text', readonly pool: readonly string[], readonly first: readonly string[], readonly accepts?: (text: string) => boolean }
 		/** 集合是 `values` 的子集合，照 `values` 的順序。 */
 		| { readonly kind: 'set', readonly values: readonly string[] }
 /**
@@ -206,7 +208,7 @@ function givenSlot(type: ExpressionScalarType, ...[thresholds, texts, extra, use
 		return { kind: 'text', pool: (use ? textPool(type, pool, use, otherTexts, matches) : pool).filter(fits), first: use
 			? firstTexts(type, texts, use, matches)
 					.filter(fits)
-			: [] }
+			: [], ...(use ? { accepts: (text: string): boolean => fits(text) && (type.pattern === undefined || matches(type.pattern, text) === true) } : {}) }
 	}
 	const scale = latticeOf(type)
 	const time = timeOf(type)
@@ -602,6 +604,139 @@ export function* samplesOf(space: Space, random: Random, budget: number): Genera
 		}
 		yield drawn
 	}
+}
+
+/** 一個位置收的每一個值；沒有上下界、是文字，或比 `most` 個多時是 undefined。 */
+function everyCell(slot: Slot, most: number): readonly Cell[] | undefined {
+	const given = ((): readonly Cell[] | undefined => {
+		switch (slot.kind) {
+			case 'boolean': return [false, true]
+			case 'enum': return slot.values
+			case 'set': return 2 ** slot.values.length > most ? undefined : Array.from({ length: 2 ** slot.values.length }, (_, chosen) => slot.values.filter((_, at) => Math.floor(chosen / 2 ** at) % 2 === 1))
+			case 'number': {
+				const { min, max } = slot
+				return min === undefined || max === undefined || max - min >= BigInt(most) ? undefined : Array.from({ length: Number(max - min) + 1 }, (_, at) => min + BigInt(at))
+			}
+			case 'text': return undefined
+		}
+	})()
+	return given && (slot.optional || slot.within !== undefined ? [...given, null] : given)
+}
+
+/** 全部的合法輸入（{@link repaired} 之後可能重複）；讀到 list、有位置列不完，或比 `most` 組多時是 undefined。 */
+export function everySample(space: Space, most: number): readonly Sample[] | undefined {
+	let all: readonly Sample[] = [new Map()]
+	for (const [name, slot] of space) {
+		const cells = slot.kind === 'list' ? undefined : everyCell(slot, most)
+		if (!cells || all.length * cells.length > most)
+			return undefined
+		all = all.flatMap(sample => cells.map(cell => new Map(sample)
+			.set(name, cell)))
+	}
+	return all
+}
+
+/** 從 `starts` 出發時，一次改一個地方的機會是一半，改兩個、三個的各四分之一。 */
+const CHANGES = [1, 1, 2, 3] as const
+
+/**
+ * 從 `starts`（檢查得到主張的輸入，至少一組）隨機挑一組，改一到三個地方：純量或一筆的一個欄位換值，或多一筆、少一筆。換的值一半照 {@link randomCell}，數值另外有相鄰的一格，文字另外有只差一個字的（{@link varied}），其餘抄同一組輸入裡同一種位置的值——
+ * 「指到同一間」「時間相接」這種條件，隨機取的值很少剛好相同。多出來的一筆照抄同一份的某一筆再改一個欄位。`starts` 可以邊拿邊加。
+ */
+export function* nearby(space: Space, random: Random, starts: readonly Sample[]): Generator<Sample> {
+	const sameKind = (a: Slot, b: Slot): boolean => a.kind === b.kind && (a.kind !== 'number' || (a.scale === (b as typeof a).scale && a.time === (b as typeof a).time))
+	const allowed = (slot: Slot, cell: Cell): boolean => slot.kind === 'number'
+		? clamp(slot, cell as bigint) === cell
+		: slot.kind === 'enum'
+			? slot.values.includes(cell as string)
+			: slot.kind === 'set' ? (cell as readonly string[]).every(item => slot.values.includes(item)) : slot.kind !== 'text' || slot.pool.includes(cell as string) || slot.accepts?.(cell as string) === true
+	const changed = (sample: Sample, slot: Slot, cell: Cell): Cell => {
+		const roll = random.int(4)
+		if (slot.kind === 'boolean' && cell !== null && !slot.optional)
+			return !cell
+		if (roll === 0 && slot.kind === 'number' && cell !== null)
+			return clamp(slot, (cell as bigint) + (random.int(2) === 0 ? 1n : -1n))
+		if (roll === 0 && slot.kind === 'text' && slot.accepts && cell !== null) {
+			const text = varied(cell as string, random)
+			if (slot.accepts(text))
+				return text
+		}
+		if (roll < 2) {
+			const others = space.flatMap(([name, other]): readonly Cell[] => other.kind !== 'list'
+				? sameKind(slot, other) ? [sample.get(name) as Cell] : []
+				: other.fields.flatMap(([field, fieldSlot]) => sameKind(slot, fieldSlot) ? (sample.get(name) as readonly Row[]).map(row => row[field]!) : []))
+				.filter(value => value !== null && allowed(slot, value))
+			if (others.length > 0)
+				return others[random.int(others.length)]!
+		}
+		return randomCell(slot, random)
+	}
+	const once = (sample: Sample): Sample => {
+		const [name, slot] = space[random.int(space.length)]!
+		if (slot.kind !== 'list') {
+			return new Map(sample)
+				.set(name, changed(sample, slot, sample.get(name) as Cell))
+		}
+		const rows = sample.get(name) as readonly Row[]
+		const roll = random.int(8)
+		if (rows.length > 0 && roll === 0) {
+			const gone = random.int(rows.length)
+			return keeping(space, sample, name, (_, index) => index !== gone)
+		}
+		const edited = (row: Row): Row => {
+			if (slot.fields.length === 0)
+				return row
+			const [field, fieldSlot] = slot.fields[random.int(slot.fields.length)]!
+			return { ...row, [field]: changed(sample, fieldSlot, row[field]!) }
+		}
+		if (roll < 3 || rows.length === 0) {
+			const owners = slot.owner ? (sample.get(slot.owner.list) as readonly Row[]).length : 1
+			if (rows.length >= (slot.owner ? POOL_CAP : slot.cap) || owners === 0)
+				return sample
+			const drawn = rows.length > 0 ? edited(rows[random.int(rows.length)]!) : Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, randomCell(fieldSlot, random)]))
+			const added: Row = slot.owner ? { ...drawn, [OWNER]: BigInt(random.int(owners)) } : drawn
+			// 接成一份的照外面那一筆的順序排，每一份不超過自己的上限。
+			if (slot.owner && rows.filter(row => row[OWNER] === added[OWNER]).length >= slot.cap)
+				return sample
+			const at = slot.owner ? rows.filter(row => (row[OWNER] as bigint) <= (added[OWNER] as bigint)).length : rows.length
+			return inserted(space, sample, name, at, added)
+		}
+		const target = random.int(rows.length)
+		return new Map(sample)
+			.set(name, rows.map((row, index) => index === target ? edited(row) : row))
+	}
+	for (;;) {
+		let sample = starts[random.int(starts.length)]!
+		for (let left: number = CHANGES[random.int(CHANGES.length)]!; left > 0; left--)
+			sample = once(sample)
+		yield sample
+	}
+}
+
+/** 換掉、多一個或少一個字：數字換數字、字母換同樣大小寫的字母，符合樣式的多半還是符合。`pool` 裡的文字只有幾十個，前提也是樣式時符合的更少（D526）。 */
+function varied(text: string, random: Random): string {
+	const letters = [...text]
+	if (letters.length === 0)
+		return text
+	const at = random.int(letters.length)
+	const old = letters[at]!
+	const roll = random.int(6)
+	if (roll < 2)
+		return [...letters.slice(0, at), ...(roll === 0 ? [old, old] : []), ...letters.slice(at + 1)].join('')
+	const alphabet = ['0123456789', 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find(item => item.includes(old)) ?? old
+	return [...letters.slice(0, at), alphabet[random.int(alphabet.length)]!, ...letters.slice(at + 1)].join('')
+}
+
+/** 在第 `at` 筆的位置多一筆；後面的往後移，它們裡面的清單跟著改成屬於新的第幾筆。 */
+function inserted(space: Space, sample: Sample, name: string, at: number, row: Row): Sample {
+	const rows = sample.get(name) as readonly Row[]
+	const result = new Map(sample)
+		.set(name, [...rows.slice(0, at), row, ...rows.slice(at)])
+	for (const [child, slot] of space) {
+		if (slot.kind === 'list' && slot.owner?.list === name)
+			result.set(child, (result.get(child) as readonly Row[]).map(item => (item[OWNER] as bigint) >= BigInt(at) ? { ...item, [OWNER]: (item[OWNER] as bigint) + 1n } : item))
+	}
+	return result
 }
 
 /** 一筆寫成輸入：沒有值的欄位省略（D498 (1)）。 */

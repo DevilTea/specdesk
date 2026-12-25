@@ -5,6 +5,7 @@ import { EXPRESSION_UNICODE_VERSION, type ExpressionInputs } from 'bedrock/expre
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
 import type { UncoveredBoundary } from './boundary-coverage'
+import { Colors, labelsOf, relabeled, type Labels } from './claim-labels'
 import { activeCheckLimits, type CheckLimits } from './check-limits'
 import { worldOutputs, type ExpressionWorld, type WorldResource } from './expression-world'
 import { activeGuardLimits, type GuardAbstractionLimits } from './guard-limits'
@@ -22,7 +23,8 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * - 不影響結果的欄位（{@link UNREAD_FIELDS}）整個拿掉，改 statement 才不會重算。列的是拿掉的，不是留下的：新欄位沒有列就照樣算進鍵裡。
  * - 反過來指的只有一種：錨在操作上的 Rule（結果的合成和 `effect`）。主張讀操作的結論時，切到的每個操作都帶上錨在它上面的 Rule，所以多一條、少一條都會換鍵。
  *
- * 資源照原本的順序放（同一個 ID 有好幾份時取第一份、合成照 Rule 的順序），鍵用照原樣的 JSON，不排序：順序可能影響列出的是哪一個原因。
+ * **算的那一邊看不到原本的 ID**：切出來的內容和主張裡的 ID 都換成由內容決定的（`claim-labels.ts`），資源照換過的 ID 排，
+ * 結果由 `claim-runner.ts` 拿 {@link claimJob} 給的 `labels` 換回來。所以同樣的內容不管配到哪些 ID、照什麼順序寫進去，結論、層級、樣本和反例都相同，鍵也相同。同一個 ID 有好幾份時只切第一份。
  */
 export type ClaimSubject =
 	/** 一個公式、Predicate 或性質（`expression-sampling.ts` 的 `sampleDefinition`）。 */
@@ -54,15 +56,17 @@ export type ReplayedClaim = (Extract<ClaimSubject, { kind: 'definition' }> & Rea
 
 export type ClaimLimits = Readonly<{ checks: CheckLimits; guard: GuardAbstractionLimits }>
 
-/** 一個主張要算的全部東西；可以用 structured clone 交給別的執行緒。`content` 相同就是同樣的資源和設定（同一份世界可以重用），`key` 再加上是哪個主張。 */
+/**
+ * 一個主張要算的全部東西；可以用 structured clone 交給別的執行緒。`subject` 和 `resources` 的 ID 都已經換過（檔頭）。`content` 相同就是同樣的資源和設定（同一份世界可以重用），`key` 再加上是哪個主張。
+ */
 export type ClaimJob = Readonly<{ key: string; content: string; subject: ClaimSubject; limits: ClaimLimits; resources: readonly WorldResource[] }>
 
 /** 檢查的版本（鍵另外含 `foldCase` 用的 Unicode 資料的版本，D500）：同樣的內容算出來會不同時加一（結果只放在記憶體，換版本一定是新的程序；結果之後要是存下來，靠它失效）。 */
-export const CLAIM_CHECK_VERSION = 18
+export const CLAIM_CHECK_VERSION = 21
 
 /** 檢查不讀的欄位（文字和追溯用的關係）。Feature 只看刪除標記。 */
 const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-	rule: ['statement', 'notes', 'derivedFrom', 'constrains', 'normalizationNotNeeded', 'decisionTableExample'],
+	rule: ['statement', 'notes', 'rank', 'derivedFrom', 'constrains', 'normalizationNotNeeded', 'decisionTableExample'],
 	noun: ['title', 'definition', 'notes', 'derivedFrom'],
 	operation: ['title', 'notes', 'derivedFrom'],
 	[LIFECYCLE_RESOURCE_KIND]: ['derivedFrom'],
@@ -70,7 +74,7 @@ const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 /** 不讀操作的結論的主張另外不讀的：錨點和 `effect`。 */
 type Scope = 'definitions' | 'conclusions'
 
-type Projected = Readonly<{ resource: WorldResource; digest: string; ids: ReadonlySet<string> }>
+type Projected = Readonly<{ resource: WorldResource; ids: ReadonlySet<string> }>
 const projections = new WeakMap<WorldResource, Map<string, Projected>>()
 
 function project(resource: WorldResource, scope: Scope, keepAnchors: boolean): Projected {
@@ -91,7 +95,7 @@ function project(resource: WorldResource, scope: Scope, keepAnchors: boolean): P
 	const ids = new Set<string>()
 	// Lifecycle 的引用都在自己裡面。
 	if (resource.kind !== LIFECYCLE_RESOURCE_KIND) collectIds(data, ids)
-	const found: Projected = { resource: kept, digest: createHash('sha256').update(JSON.stringify([kept.kind, kept.id, kept.deleted, kept.file ?? null, kept.data])).digest('hex'), ids }
+	const found: Projected = { resource: kept, ids }
 	known.set(mode, found)
 	return found
 }
@@ -157,24 +161,27 @@ function seedsOf(world: ExpressionWorld, subject: Exclude<ClaimSubject, { kind: 
 	return [...new Set([...seeds, ...[...named].flatMap(id => holdersOf(world, id))].filter((item): item is WorldResource => item !== undefined))]
 }
 
-const orders = new WeakMap<ExpressionWorld, ReadonlyMap<WorldResource, number>>()
+const colorings = new WeakMap<ExpressionWorld, Map<Scope, Colors>>()
 
-/** 每個資源在 Workspace 裡的順序；切出來的內容只排自己那幾個，不必每次走過全部的資源。 */
-function positionsOf(world: ExpressionWorld): ReadonlyMap<WorldResource, number> {
-	let found = orders.get(world)
-	if (!found) orders.set(world, found = new Map(world.resources.map((resource, position) => [resource, position])))
+/** 資源的顏色（`claim-labels.ts`）。一條 Rule 為了主張留下錨點時，顏色照樣不看錨點，同一個世界的主張換出來的 ID 才一致。 */
+function colorsOf(world: ExpressionWorld, scope: Scope): Colors {
+	let known = colorings.get(world)
+	if (!known) colorings.set(world, known = new Map())
+	let found = known.get(scope)
+	if (!found) known.set(scope, found = new Colors({ dataOf: resource => project(resource, scope, false).resource.data, holderOf: id => holdersOf(world, id)[0], resources: world.resources }))
 	return found
 }
 
-type Slice = Readonly<{ content: string; limits: ClaimLimits; resources: readonly WorldResource[] }>
+type Slice = Readonly<{ content: string; limits: ClaimLimits; resources: readonly WorldResource[]; labels: Labels }>
 /** 同一個世界裡，從同樣的資源切出來的內容相同：一條 Rule 的好幾個主張只切一次。 */
 const slices = new WeakMap<ExpressionWorld, Map<string, Slice>>()
 
-/** 切出一個主張讀得到的內容（見檔頭）。 */
-export function claimJob(world: ExpressionWorld, subject: ClaimSubject): ClaimJob {
-	const { content, limits, resources } = sliceOf(world, subject)
-	const name = JSON.stringify(subject)
-	return { key: `${content}:${name.length > 200 ? createHash('sha256').update(name).digest('hex') : name}`, content, subject, limits, resources }
+/** 切出一個主張讀得到的內容（見檔頭），和把結果換回原本的 ID 的 `labels`。 */
+export function claimJob(world: ExpressionWorld, subject: ClaimSubject): Readonly<{ job: ClaimJob; labels: Labels }> {
+	const { content, limits, resources, labels } = sliceOf(world, subject)
+	const asked = labels.apply(subject)
+	const name = JSON.stringify(asked)
+	return { job: { key: `${content}:${name.length > 200 ? createHash('sha256').update(name).digest('hex') : name}`, content, subject: asked, limits, resources }, labels }
 }
 
 function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
@@ -201,11 +208,11 @@ function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
 		for (const id of projected.ids) queue.push(...holdersOf(world, id))
 		if (scope === 'conclusions' && resource.kind === 'operation') queue.push(...rulesAnchoredOn(world, resource.id))
 	}
-	const positions = positionsOf(world)
-	const ordered = [...kept].sort(([a], [b]) => positions.get(a)! - positions.get(b)!).map(([, projected]) => projected)
+	const labels = labelsOf(colorsOf(world, scope), new Map([...kept].map(([resource, projected]) => [resource, projected.resource.data])))
+	const resources = relabeled([...kept.values()].map(projected => projected.resource), labels)
 	const limits: ClaimLimits = { checks, guard }
-	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, EXPRESSION_UNICODE_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, ordered.map(item => item.digest)])).digest('hex')
-	const slice: Slice = { content, limits, resources: ordered.map(item => item.resource) }
+	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, EXPRESSION_UNICODE_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, resources.map(item => [item.kind, item.id, item.deleted, item.data])])).digest('hex')
+	const slice: Slice = { content, limits, resources, labels }
 	known.set(from, slice)
 	return slice
 }

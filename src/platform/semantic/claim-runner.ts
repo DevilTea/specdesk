@@ -1,4 +1,5 @@
 import { breather } from './breather'
+import { claimInSlice } from './claim-job'
 import { claimJob, type ClaimJob, type ClaimSubject } from './claim-slice'
 import type { ExpressionWorld } from './expression-world'
 
@@ -6,7 +7,8 @@ import type { ExpressionWorld } from './expression-world'
  * 主張的結果從哪裡來（D499）：伺服器啟動時裝一個執行的地方（{@link setClaimExecutor}，`src/server/checks/claim-pool.ts` 的 worker thread），之後每個主張照
  * 「讀得到的內容 + 設定 + 版本」（`claim-slice.ts`）快取，跨 commit、變更集和專案重用；同一個鍵同時要好幾次只算一次。
  *
- * - **沒有裝時**（CLI、只用語意層的程式）在呼叫的執行緒上直接算，結果相同。
+ * - **沒有裝時**（CLI、只用語意層的程式）在呼叫的執行緒上算，一樣只拿切出來的內容，所以結果相同。
+ * - 快取的結果用由內容決定的 ID（`claim-labels.ts`），給呼叫端之前才換回它那份內容的 ID：內容相同、ID 不同的兩份共用同一個結果。
  * - **兩種要法**：{@link runClaim} 等到有結果；{@link claimStatus} 只看現在有沒有，{@link requestClaims} 交給背景算，不等。
  * - **算不出來**（執行的地方死掉、關閉中，或檢查丟出例外）時 {@link runClaim} 丟出 {@link ClaimRunError}（例外照原樣），不快取：呼叫端拿不到結果，不能當成通過。背景算的記下原因
  *   （狀態是 `unavailable`），不自己一直重試，有人再要一次（{@link requestClaims} 的 `retry`）才重算。它和「檢查沒有完成」不同，後者是同樣的內容一定得到的結果。
@@ -102,23 +104,23 @@ function start(target: Active, job: ClaimJob, keep: boolean, waiters = 0): Runni
 }
 
 /**
- * 一個主張的結果。`compute` 是在呼叫的執行緒上算的做法，只在沒有裝執行的地方時用。`keep: false` 是結果很大、呼叫端自己有快取的（規格 mutation）：不留在這裡，正在算的照樣共用。
+ * 一個主張的結果。`keep: false` 是結果很大、呼叫端自己有快取的（規格 mutation）：不留在這裡，正在算的照樣共用。
  */
-export async function runClaim<T>(world: ExpressionWorld, subject: ClaimSubject, compute: () => T | Promise<T>, options: Readonly<{ keep?: boolean }> = {}): Promise<T> {
+export async function runClaim<T>(world: ExpressionWorld, subject: ClaimSubject, options: Readonly<{ keep?: boolean }> = {}): Promise<T> {
+	const { job, labels } = claimJob(world, subject)
 	const target = active
-	if (!target) return compute()
-	const job = claimJob(world, subject)
+	if (!target) return freeze(labels.revert(await claimInSlice(job) as T))
 	const known = target.results.get(job.key)
 	if (known) {
 		target.results.delete(job.key)
 		target.results.set(job.key, known)
-		return known.value as T
+		return freeze(labels.revert(known.value as T))
 	}
 	const current = target.running.get(job.key)
 	// 新開始的一開始就有人在等，不先排到背景。
 	const running = current ?? start(target, job, options.keep !== false, 1)
 	const leave = current ? attend(current, 'waiters') : () => { running.waiters-- }
-	try { return await running.promise as T }
+	try { return freeze(labels.revert(await running.promise as T)) }
 	finally { leave() }
 }
 
@@ -126,7 +128,7 @@ export async function runClaim<T>(world: ExpressionWorld, subject: ClaimSubject,
 export function claimStatus(world: ExpressionWorld, subject: ClaimSubject): Readonly<{ key: string; status: ClaimStatus }> | undefined {
 	const target = active
 	if (!target) return undefined
-	const { key } = claimJob(world, subject)
+	const { key } = claimJob(world, subject).job
 	const running = target.running.get(key)
 	const failure = target.failures.get(key)
 	const status: ClaimStatus = target.results.has(key)
@@ -151,7 +153,7 @@ export async function requestClaims(owner: string, items: readonly ClaimRequestI
 	const breathe = breather()
 	const jobs: ClaimJob[] = []
 	for (const item of items) {
-		jobs.push(claimJob(item.world, item.subject))
+		jobs.push(claimJob(item.world, item.subject).job)
 		await breathe()
 	}
 	const keys = jobs.map(job => job.key)
@@ -215,7 +217,7 @@ export async function claimsSettled(keys: readonly string[], timeout: Promise<un
 }
 
 /** 結果由好幾個呼叫端共用，不能改。 */
-function freeze(value: unknown): unknown {
+function freeze<T>(value: T): T {
 	if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
 		Object.freeze(value)
 		for (const item of Object.values(value)) freeze(item)

@@ -126,6 +126,11 @@ export function lifecycleElementIdOfName(name: string): string | undefined {
 	return match ? match.slice(1).join('-') : undefined
 }
 
+/** 狀態變數編譯後的名稱的前綴（`expression-compile.ts`）：後面是 Lifecycle 和 member 的 ID，都去掉連字號、接在一起。 */
+export const STATE_VARIABLE_PREFIX = 'lifecycleState'
+/** 由 Predicate 算出的名詞在逐筆求值的地方換成的隱藏公式的名稱的前綴（`expression-compile.ts`）：後面是名詞的 ID，去掉連字號。 */
+export const DERIVED_PREDICATE_PREFIX = 'predicateNoun'
+
 /** 一個 predicate 欄位指向的元素種類；`member` 之外的欄位在 `member` 選到的機器（沒寫時是宣告它的機器）裡解析。 */
 export const LIFECYCLE_PREDICATE_KINDS = Object.freeze({
 	state: { required: ['is'], optional: ['member'], edge: false },

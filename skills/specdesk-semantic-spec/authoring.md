@@ -301,7 +301,7 @@ Automatic claims need no authoring (11 §6, D347): the result stays in the decla
 
 **What the checker does** (11 §6, D345, D347, D360):
 
-- It first tries to prove the claim (interval analysis, linear integer arithmetic, unrolling a list that has `maxItems`). If it cannot, it samples inputs from the noun types, biased toward range ends and thresholds, with a seed taken from the compiled definition, so results are deterministic and renaming keys does not change them.
+- It first tries to prove the claim (interval analysis, linear integer arithmetic, unrolling a list that has `maxItems`). If it cannot, it samples inputs from the noun types, biased toward range ends and thresholds, with a seed taken from the compiled definition, so results are deterministic: renaming keys, or writing the same content again with new IDs, does not change them. When few samples satisfy the premise, it starts again from inputs that do and changes them a little.
 - A counterexample is shrunk to a small input and reported as `property.counterexample`, a known contradiction, with a suggested row. Fix the property, the formula or the requirement; never weaken the property just to silence it.
 - No counterexample: the level shows on `get_semantic_node` under `properties[].checks` (`proved`, `bounded` with its `size`, or `sampled`, with why it was not proved, such as nonlinear or a list without `maxItems`; `sampled` with `size` and `unreached` means every input up to that size was checked, but none was found that satisfies the assumption (`premise`) or gets to a limit the claim compares with (`threshold`), so it does not count). This is not a diagnostic and not verification evidence by itself (D312, D360).
 
@@ -309,11 +309,13 @@ Automatic claims need no authoring (11 §6, D347): the result stays in the decla
 
 - `assume` proved never true: `property.vacuous`, unfinished. The property checks nothing.
 - Every second input out of range, or evaluation always failing: `property.sampling_incomplete`. A follow-up sample outside a noun's range is discarded, not counted as a counterexample; if all are discarded the check did not complete. Keep follow-ups inside the range, for example by adding to `assume` a bound below the noun's `max`.
+- Fewer than 10 different inputs that satisfy the premise were found, with no counterexample: the check did not finish (`property.sampling_incomplete`, `formula.sampling_incomplete`, `anchor.sampling_incomplete`, `anchor.invariant_proof_incomplete`, `effect.result_check_incomplete`; D526). It is not a pass. The message gives how many samples reached the claim and why there is no proof. Act on the second part: for a product of two values, state the bound the requirement gives instead of a product in `assume`; for a budget, split the claim or the premise; otherwise add example rows at that place and say in the Rule's `notes` that it is not finished. If only a few inputs can satisfy the premise and all of them were checked, the claim is `sampled` and its text says no other input reaches it (asked only when it reads no list or set).
 
 **Pitfalls**:
 
 - Do not restate the formula in `holds` (for example `total = discounted + shipping` when that is the definition). It always holds and constrains nothing; state a relation the requirement asserts.
 - Nonlinear definitions (a variable times a variable) cannot be proved; expect `sampled`. Lists without `maxItems` cannot be proved either; expect `bounded`. Add `maxItems` only when the requirement bounds the list, never to raise the level.
+- An `invariant` over a list without `maxItems` that compares items in pairs (no two bookings overlap) or counts them (at most 3 active bookings per user) ends at `bounded`, not `proved`, even when the spec is right: the proof goes up one item at a time and each size costs several times more (about 4 items for pairs, 9 for a count, in a booking spec with nine conditions). That is the expected result; keep the rule as it is. An invariant that reads along a `ref` (`follow`) into a list while the outcome adds items is not proved at all and stays `sampled`; when the item itself can carry the fact, compare its own field.
 - A size that cannot reach what the claim compares with stays `sampled`, and the text says so: with at least 60 seats, no list of up to 50 items can overbook, so nothing was learned. Show the threshold with an example row instead.
 - `run` is only allowed in `holds`, and only when the property has `followUp`.
 

@@ -9,7 +9,7 @@ import type { ReplayedClaim } from './claim-slice'
 import { proveClaim } from './expression-check'
 import { closureOf, compileDefinitions } from './expression-compile'
 import { isListChange, isListMap } from './expression-format'
-import { sampleDefinition, type SampledInputs } from './expression-sampling'
+import { ownSampling, type SampledInputs } from './expression-sampling'
 import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { entryFits, listChange, listClash } from './list-map'
@@ -55,7 +55,10 @@ export type EffectResultCheck = ResultCheck & Readonly<{ linked?: ResultCheck }>
 const NOTHING_ASKED: ResultCheck = { verdict: { status: 'proved' }, cost: 0 }
 
 /** 這個結果改、回傳的名詞，全部 `effect` 合起來的改法（由定義算出的不在裡面）。 */
-const resultOf = (world: ExpressionWorld, operationId: string, outcome: StoredOutcome) => mergedEffects(world, outcomeEffects(world, operationId, outcome.id), [...outcome.changes, ...outcome.returns ?? []])
+const resultOf = (world: ExpressionWorld, operationId: string, outcome: StoredOutcome, pick = 0) => mergedEffects(world, outcomeEffects(world, operationId, outcome.id), [...outcome.changes, ...outcome.returns ?? []], pick)
+
+/** 好幾個 `effect` 對同一個名詞的改法合不起來時（另外報），哪一個在前面是照 ID 的順序：每一個都看，要問什麼才不隨 ID 改變。 */
+const resultsOf = (world: ExpressionWorld, operationId: string, outcome: StoredOutcome) => Array.from({ length: Math.max(1, outcomeEffects(world, operationId, outcome.id).length) }, (_, pick) => resultOf(world, operationId, outcome, pick))
 
 /** 操作後的值不知道的名詞：結果列了它、卻沒有 `effect` 算它；由定義算出的操作後會重算，這裡不算。 */
 const unknownAfter = (world: ExpressionWorld, outcome: StoredOutcome, set: Readonly<Record<string, unknown>>, noun: string): boolean =>
@@ -89,18 +92,19 @@ export function effectResultSubject(world: ExpressionWorld, operationId: string,
 	const operation = world.operation(operationId)
 	const position = operation?.outcomes.findIndex(item => item.id === outcomeId) ?? -1
 	if (!operation || operation.deleted || position < 0 || operation.outcomes.some(outcomeRepaired)) return undefined
-	return subjectOf(world, operation, position, noun, resultOf(world, operationId, operation.outcomes[position]!))
+	return subjectOf(world, operation, position, noun, resultsOf(world, operationId, operation.outcomes[position]!))
 }
 
-function subjectOf(world: ExpressionWorld, operation: WorldOperation, position: number, noun: string, set: Readonly<Record<string, unknown>>): EffectResultSubject | undefined {
+function subjectOf(world: ExpressionWorld, operation: WorldOperation, position: number, noun: string, sets: readonly Readonly<Record<string, unknown>>[]): EffectResultSubject | undefined {
+	const set = sets[0]!
 	const outcome = operation.outcomes[position]!
 	const type = world.noun(noun)?.type
 	if (!type || definedByOf(world.noun(noun)?.data) !== undefined) return undefined
-	const targets = endangered(world, noun, set)
+	const targets = [...new Set(sets.flatMap(one => endangered(world, noun, one)))]
 	const known = targets.filter(target => !unknownAfter(world, outcome, set, target))
 	const linked = known.length > 0 && !unknownAfter(world, outcome, set, noun) && !callOnly(world, operation.id, outcomeEffects(world, operation.id, outcome.id)).includes(noun)
 		&& (Object.hasOwn(set, noun) || !returnedOnlyAfter(world, operation.id).has(noun))
-	const fits = Object.hasOwn(set, noun) && mayMisfit(type, set[noun])
+	const fits = Object.hasOwn(set, noun) && sets.some(one => mayMisfit(type, one[noun]))
 	const list = Array.isArray(operation.data.outcomes) ? operation.data.outcomes as readonly unknown[] : []
 	const at = list.findIndex(item => (item as { id?: unknown } | null)?.id === outcome.id)
 	return fits || linked ? { operation: operation.id, outcome: outcome.id, position: Math.max(0, at), noun, fits, linked } : undefined
@@ -148,12 +152,14 @@ export function effectResultSubjects(world: ExpressionWorld, operationId: string
 	if (!operation || operation.deleted || operation.outcomes.some(outcomeRepaired)) return []
 	const params = new Set(Array.isArray(operation.data.params) ? operation.data.params as readonly unknown[] : [])
 	return operation.outcomes.flatMap((outcome, position) => {
-		const set = resultOf(world, operationId, outcome)
+		const sets = resultsOf(world, operationId, outcome)
+		// 每一份改的名詞都相同，只差改法。
+		const set = sets[0]!
 		const held = [...new Set(Object.keys(set).flatMap(noun => refHolders(world).get(noun) ?? []))]
 		const elsewhere = new Set(held.filter(noun => !params.has(noun) && perCall(world).has(noun)))
 		const read = readByOperation(world, operationId, elsewhere)
 		const nouns = new Set([...Object.keys(set), ...held.filter(noun => !elsewhere.has(noun) || read.has(noun))])
-		return [...nouns].sort().flatMap(noun => subjectOf(world, operation, position, noun, set) ?? [])
+		return [...nouns].sort().flatMap(noun => subjectOf(world, operation, position, noun, sets) ?? [])
 	})
 }
 
@@ -203,7 +209,7 @@ async function ask(world: ExpressionWorld, subject: EffectResultSubject, asked: 
 	const refused = refusedElsewhere(world, subject.operation, effects, nouns)
 	if (refused !== undefined) return skipped(refused)
 	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && nouns.includes(item.noun))) {
-		const { verdict } = await checkEffectConflict(world, conflict, lifecycles, 'here')
+		const { verdict } = await checkEffectConflict(world, conflict, lifecycles)
 		if (verdict.status === 'incomplete' && !verdict.certain) return skipped(`comparing the effects on ${named(world, [conflict.noun])} did not finish, which is reported on its own`)
 	}
 	const followUp = Object.fromEntries(Object.entries(set).filter(([noun]) => nouns.includes(noun)))
@@ -314,7 +320,7 @@ function formulasReported(world: ExpressionWorld, { followUp = {} }: StoredConcl
 	const given = allOf(values)
 	const extra = { predicates: { [VALUES_NAME]: given, [SELECTED_NAME]: selected } }
 	const closure = closureOf(world, [], referencesOf({ assume: selected, holds: given }))
-	const ranged = (status: string) => [...closure.definitions].filter(id => sampleDefinition(world, id)?.claims.range?.status === status)
+	const ranged = (status: string) => [...closure.definitions].filter(id => ownSampling(world, id)?.claims.range?.status === status)
 	const reported = ranged('counterexample').filter(id => !world.ruleDeleted(world.definition(id)!.rule))
 	if (reported.length === 0) return []
 	const written = compileDefinitions(world, closure, undefined, extra)
@@ -355,7 +361,7 @@ async function absentReported(world: ExpressionWorld, subject: EffectResultSubje
 	for (const { rule, effect } of effects) {
 		const asked = effectValueSubjects(world, rule).find(item => item.effect.index === effect.index && item.outcome === subject.outcome)
 		if (!asked) continue
-		const { verdict, tied } = await checkEffectValues(world, asked, lifecycles, 'here')
+		const { verdict, tied } = await checkEffectValues(world, asked, lifecycles)
 		if (verdict.status === 'counterexample' || tied?.verdict.status === 'counterexample') return true
 	}
 	return false
