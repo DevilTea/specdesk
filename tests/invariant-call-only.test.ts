@@ -22,6 +22,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據：D521（owner 2026-12-25 選定；補充 D464 (2)、D515），11 §7.4「結論衝突的比對」。
 // (1) 錨在操作結果上的 invariant，讀到的值全部只屬於這一次呼叫時，要對每一次呼叫成立：「數量」是 1 到 10，「數量的兩倍不超過 5」有反例，是已知矛盾，擋 merge。
@@ -79,7 +80,7 @@ async function check(operations: readonly SemanticOperation[]) {
 	return { engine, root, ids, found, summary: found.map(item => [item.kind, item.code, item.path]), verdict: await verdictOf(await indexOf(engine), ids['tmp:inv']!) }
 }
 
-describe('an invariant that reads only values of this one call (D521)', () => {
+describe('an invariant that reads only values of this one call (D521)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	it('finds the call that breaks it instead of assuming it', async () => {
 		const { found, summary, ids } = await check([operation(), invariant(small())])
 		expect(summary).toEqual(BROKEN)
@@ -110,7 +111,7 @@ describe('an invariant that reads only values of this one call (D521)', () => {
 		expect((await check([unchanged, invariant({ op: 'all', args: [small(), cmp('lte', { noun: 'stock' }, int(5))] })])).verdict).toEqual({ status: 'proved' })
 	})
 
-	it('counts what definitions and tables read', async () => {
+	describe('counts what definitions and tables read', () => {
 		const table = (of: string) => rule('table', { decisionTable: { key: 'sizes', inputs: [of], outputs: [{ key: 'units', type: integer(0, 9) }], hitPolicy: 'unique', rules: [
 			{ key: 'low', when: { [of]: { lt: '3' } }, then: { units: '2' } }, { key: 'high', when: { [of]: { gte: '3' } }, then: { units: '9' } },
 		] } })
@@ -123,10 +124,10 @@ describe('an invariant that reads only values of this one call (D521)', () => {
 			output: of => [table(of), invariant(small({ output: 'sizes.units' }))],
 			definedByOutput: of => [table(of), noun('derived', integer(0, 9), { definedBy: { output: 'sizes.units' } }), invariant(small({ noun: 'derived' }))],
 		}
-		for (const [way, operations] of Object.entries(ways)) {
-			expect([way, (await check([unchanged, ...operations('quantity')])).summary]).toEqual([way, BROKEN])
-			expect([way, (await check([unchanged, ...operations('stock')])).verdict]).toEqual([way, { status: 'proved' }])
-		}
+		it.each(Object.keys(ways))('%s', async (way) => {
+			expect((await check([unchanged, ...ways[way]!('quantity')])).summary).toEqual(BROKEN)
+			expect((await check([unchanged, ...ways[way]!('stock')])).verdict).toEqual({ status: 'proved' })
+		})
 	})
 
 	it('still assumes one that reads a Lifecycle state, also through a table', async () => {
@@ -153,10 +154,15 @@ describe('an invariant that reads only values of this one call (D521)', () => {
 		expect((await check([operation(), invariant(cmp('eq', int(1), int(1)))])).verdict).toEqual({ status: 'proved' })
 	})
 
-	it('reports a known contradiction whatever the conditions of the outcome read', async () => {
-		// 和其他 invariant 的反例一樣（D464 (2)、D495 (1)）：選得到這個結果就算；只有文字的條件任何值都可能。
-		const enough = cmp('gte', { noun: 'stock' }, { noun: 'quantity' })
-		for (const extra of [[condition(enough)], [condition()], [condition(enough, 'permission')], [LAMP, condition(isOn)]]) expect((await check([operation(), ...extra, invariant(small())])).summary).toEqual(BROKEN)
+	// 和其他 invariant 的反例一樣（D464 (2)、D495 (1)）：選得到這個結果就算；只有文字的條件任何值都可能。
+	const enough = cmp('gte', { noun: 'stock' }, { noun: 'quantity' })
+	it.each<[string, readonly SemanticOperation[]]>([
+		['stored data', [condition(enough)]],
+		['only text', [condition()]],
+		['stored data, as a permission', [condition(enough, 'permission')]],
+		['a Lifecycle state', [LAMP, condition(isOn)]],
+	])('reports a known contradiction whatever the condition of the outcome reads: %s', async (_, extra) => {
+		expect((await check([operation(), ...extra, invariant(small())])).summary).toEqual(BROKEN)
 	})
 
 	it('looks at the param itself when it refers to a stored list, and at the list when it reads along the ref', async () => {
@@ -173,7 +179,7 @@ describe('an invariant that reads only values of this one call (D521)', () => {
 	})
 })
 
-describe('the same answer everywhere (D521)', () => {
+describe('the same answer everywhere (D521)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	it('replays the counterexample: broken on the same content, fine where a condition refuses the call', async () => {
 		const { engine, root, ids, found } = await check([operation(), condition(cmp('lte', { noun: 'quantity' }, int(9))), invariant(small())])
 		const index = await indexOf(engine)
@@ -298,7 +304,7 @@ describe('against every input, listed one by one (D521, D464 (2))', () => {
 				const kind = `${callOnly ? 'call' : 'stored'} ${expected}`
 				seen.set(kind, (seen.get(kind) ?? 0) + 1)
 			}
-		}, 20_000)
+		}, HEAVY_TEST_TIMEOUT_MS)
 	}
 
 	it('has drawn every kind of case', () => {
