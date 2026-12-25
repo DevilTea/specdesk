@@ -17,7 +17,7 @@ import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { onlyIfOf, type StoredField } from './noun-type'
@@ -91,7 +91,7 @@ export type ConclusionVerdict =
 	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; distinct?: number; exhausted?: true; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; pair?: readonly [EffectRef, EffectRef] }>
 	/** `certain`：確定選到這個結果的情況查完了、沒有反例，沒有完成的只有求不出的部分（D495 (1)）。 */
-	/** `settled`：檢查已經算完，只是分不出找到的反例走不走得到（D525）。沒有的是真的沒算完：用完工作量、編譯不出來等（D527）。 */
+	/** `settled`：檢查已經算完，只是分不出找到的反例走不走得到（D525），或檢查到的輸入太少（D529）。沒有的是真的沒算完：用完工作量、編譯不出來等（D527）。 */
 	| Readonly<{ status: 'incomplete'; reason: string; certain?: true; settled?: true }>
 	| Readonly<{ status: 'vacuous' }>
 	| Readonly<{ status: 'skipped'; reason: 'unverifiable' | 'state' | 'conflict'; detail: string }>
@@ -821,7 +821,7 @@ export async function proveProperty(world: ExpressionWorld, premise: Extract<Out
 	const undecided = [...premise.open, ...(claim === undefined ? [] : [{ predicate: allOf([premise.possible, claim.predicate]), why: `${claim.why}, and the check covers some of those inputs (D468, D495 (1))` }])]
 	for (const part of undecided) {
 		if (await empty(part.predicate)) continue
-		if (checked.verdict.status === 'incomplete') return { verdict: { status: 'incomplete', reason: `${part.why}; and for the other inputs, ${checked.verdict.reason}` }, cost }
+		if (checked.verdict.status === 'incomplete') return { verdict: { status: 'incomplete', reason: `${part.why}; and for the other inputs, ${checked.verdict.reason}`, ...(checked.verdict.settled ? { certain: true } : {}) }, cost }
 		return { verdict: { status: 'incomplete', reason: part.why, certain: true }, cost }
 	}
 	// 讀到同一份 Lifecycle 好幾個 member 時，前提可能只在走不到的組合上成立（{@link unreachableStates}）：那時前提永遠不成立，不是證明成立。
@@ -987,7 +987,8 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		if (!reach.found) return { closure, verdict: { status: 'incomplete', reason: NOT_REACHED }, cost }
 	}
 	// 同樣的改法，另一份 ref 相連的清單也被這個結果改、這裡卻當成沒有改：指不到的 ref 可能擋掉了真的反例。證明不看 ref 指不指得到，不受影響。
-	const behind = result.status === 'sampled' ? refsLeftBehind(world, closure, property) : undefined
+	const few = result.status === 'incomplete' && tooFew(result)
+	const behind = result.status === 'sampled' || few ? refsLeftBehind(world, closure, property) : undefined
 	if (behind !== undefined) return { closure, verdict: { status: 'incomplete', reason: `the outcome also changes ${world.keyOf(behind) ?? behind}, which a ref connects to a list the effects change, and the claim does not read its value after the outcome, so inputs that matter may have been left out` }, cost }
 	switch (result.status) {
 		case 'proved': return { closure, verdict: { status: 'proved' }, cost }
@@ -996,7 +997,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		case 'incomplete':
 			// 「檢查不到任何輸入」的其他原因（第二組輸入永遠超出範圍、求值永遠失敗）是檢查沒有完成（D360、D361）。
 			if (result.reason === 'vacuous') return { closure, verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost, ...(asked ? { unreached: true } : {}) }
-			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : unfinishedText(unfinishedOf(result)) }, cost }
+			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : unfinishedText(unfinishedOf(result)), ...settledIf(few) }, cost }
 	}
 }
 
@@ -1077,9 +1078,8 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 	const unread = readsReturned(world, subject.operation, subject.effects)
 	if (unread) return { verdict: { status: 'incomplete', reason: unread }, cost: 0 }
 	let cost = 0
-	let incomplete: string | undefined
-	/** 沒有完成的一對都只差求不出的部分（{@link ConclusionVerdict} 的 `certain`）。 */
-	let certain = true
+	/** 沒有完成的一對裡最嚴重的（{@link severity}）。 */
+	let incomplete: IncompleteVerdict | undefined
 	let sampled: Extract<ConclusionVerdict, { status: 'sampled' }> | undefined
 	let vacuous = false
 	// 每一對都比：list 名詞只比兩個都改的欄位，相等不會遞移到沒有共同欄位的一對（D495 (2)）。
@@ -1088,8 +1088,7 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 			const property = pairHolds(world, noun.type, subject.noun, left.effect.set[subject.noun], right.effect.set[subject.noun], subject.effects.map(item => item.effect.set[subject.noun]))
 			if (property === undefined) continue
 			if ('reason' in property) {
-				incomplete ??= property.reason
-				certain = false
+				incomplete = worse(incomplete, { status: 'incomplete', reason: property.reason })
 				continue
 			}
 			// 化簡掉的分支讀到的值也要求得出，所以兩個 `effect` 的引用另外給。
@@ -1098,18 +1097,20 @@ async function computeEffectConflict(world: ExpressionWorld, subject: EffectConf
 			cost += checked.cost
 			const verdict = checked.verdict
 			if (verdict.status === 'counterexample') return { verdict: { ...verdict, pair: [left, right] }, cost }
-			if (verdict.status === 'incomplete') {
-				if (incomplete === undefined || (certain && !verdict.certain)) incomplete = verdict.reason
-				certain &&= verdict.certain === true
-			}
+			if (verdict.status === 'incomplete') incomplete = worse(incomplete, verdict)
 			else if (verdict.status === 'sampled') sampled = sampled ? weaker(sampled, verdict) : verdict
 			else if (verdict.status === 'vacuous') vacuous = true
 		}
 	}
-	if (incomplete !== undefined) return { verdict: { status: 'incomplete', reason: incomplete, ...(certain ? { certain } : {}) }, cost }
+	if (incomplete) return { verdict: incomplete, cost }
 	if (vacuous) return { verdict: { status: 'vacuous' }, cost }
 	return { verdict: sampled ?? { status: 'proved' }, cost }
 }
+
+type IncompleteVerdict = Extract<ConclusionVerdict, { status: 'incomplete' }>
+/** 沒有完成的有多嚴重：算完了，只差求不出的部分，真的沒算完。 */
+const severity = ({ settled, certain }: IncompleteVerdict): number => settled ? 0 : certain ? 1 : 2
+const worse = (known: IncompleteVerdict | undefined, next: IncompleteVerdict): IncompleteVerdict => known && severity(known) >= severity(next) ? known : next
 
 /** 兩次抽樣通過合成一個：樣本數用比較少的那一個（證據照最弱的算，D526），限定大小取比較小的；有一個沒有查到就沒有。 */
 function weaker(first: Extract<ConclusionVerdict, { status: 'sampled' }>, second: Extract<ConclusionVerdict, { status: 'sampled' }>): Extract<ConclusionVerdict, { status: 'sampled' }> {
@@ -1156,7 +1157,24 @@ export async function replayOperationInvariant(world: ExpressionWorld, subject: 
 	return replayOutcome(await computeInvariant(world, subject, lifecycles, inputs))
 }
 
+/** Predicate 讀到的名詞裡，這個結果有好幾個 `effect` 改、要比對一不一致的。 */
+const conflictsRead = (world: ExpressionWorld, subject: InvariantSubject, read: Closure): readonly EffectConflictSubject[] =>
+	effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && read.nouns.has(item.noun) && !read.typeOnly.has(item.noun))
+
 async function computeInvariant(world: ExpressionWorld, subject: InvariantSubject, lifecycles: LifecycleDomainResolver, replay?: ExpressionInputs): Promise<ConclusionCheck> {
+	const checked = await computeInvariantAfter(world, subject, lifecycles, replay)
+	if (replay || (checked.verdict.status !== 'proved' && checked.verdict.status !== 'sampled')) return checked
+	// 比對兩個 `effect` 時檢查到的輸入太少（D529）：照樣找反例，但是沒有找到時不能說 invariant 成立。
+	for (const conflict of conflictsRead(world, subject, closureOf(world, [subject.predicate]))) {
+		const { verdict } = await checkEffectConflict(world, conflict, lifecycles)
+		if (verdict.status === 'incomplete' && verdict.settled) return { ...checked, verdict: { status: 'incomplete', reason: comparisonUnfinished(world, conflict, verdict.reason), settled: true } }
+	}
+	return checked
+}
+
+const comparisonUnfinished = (world: ExpressionWorld, { noun }: EffectConflictSubject, reason: string): string => `comparing the effects on ${world.keyOf(noun) ?? noun} did not finish (${reason})`
+
+async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantSubject, lifecycles: LifecycleDomainResolver, replay?: ExpressionInputs): Promise<ConclusionCheck> {
 	const operation = world.operation(subject.operation)!
 	const outcome = operation.outcomes.find(item => item.id === subject.outcome)!
 	// 結果的內容形狀不對（手改 Git，A 級已經報了）：改了、回傳了什麼都不知道，不證。
@@ -1198,10 +1216,10 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	}
 	// 讀到兩個 `effect` 不一致的名詞（D355 (3)）；比對沒有完成時這個證明也不完整，除非沒有完成的只有求不出的部分
 	// （`certain`）：確定的部分兩個 `effect` 一致，invariant 在那裡照樣查（D495 (1)）。
-	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && read.nouns.has(item.noun) && !read.typeOnly.has(item.noun))) {
+	for (const conflict of conflictsRead(world, subject, read)) {
 		const verdict = (await checkEffectConflict(world, conflict, lifecycles)).verdict
 		if (verdict.status === 'counterexample') return { verdict: { status: 'skipped', reason: 'conflict', detail: `two effects of the outcome ${outcome.key} compute different values of ${world.keyOf(conflict.noun) ?? conflict.noun}` }, cost: 0 }
-		if (verdict.status === 'incomplete' && !verdict.certain) return { verdict: { status: 'incomplete', reason: `comparing the effects on ${world.keyOf(conflict.noun) ?? conflict.noun} did not finish (${verdict.reason})` }, cost: 0 }
+		if (verdict.status === 'incomplete' && !verdict.certain && !verdict.settled) return { verdict: { status: 'incomplete', reason: comparisonUnfinished(world, conflict, verdict.reason) }, cost: 0 }
 	}
 	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
 	if (premise.status !== 'complete') return { verdict: { status: 'incomplete', reason: premise.reason }, cost: 0 }
@@ -1244,9 +1262,9 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const cost = free.cost + assumed.cost
 	if (assumed.verdict.status === 'counterexample') return { ...assumed, cost }
 	// 加上前提的那一次沒有算完時，那裡可能還有真的反例，不能說檢查算完了。
-	const settled = assumed.verdict.status === 'proved' || assumed.verdict.status === 'vacuous' || assumed.verdict.status === 'sampled'
+	const settled = assumed.verdict.status === 'proved' || assumed.verdict.status === 'vacuous' || assumed.verdict.status === 'sampled' || (assumed.verdict.status === 'incomplete' && assumed.verdict.settled === true)
 	const unfinished = assumed.verdict.status === 'incomplete' ? `. The check that does assume it did not finish: ${assumed.verdict.reason}` : ''
-	return { verdict: { status: 'incomplete', ...(settled ? { settled } : {}), reason: `the Predicate reads ${names(invariantReturnedReads(world, subject))}, which the operation returns and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns${unfinished}` }, cost }
+	return { verdict: { status: 'incomplete', ...settledIf(settled), reason: `the Predicate reads ${names(invariantReturnedReads(world, subject))}, which the operation returns and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns${unfinished}` }, cost }
 }
 
 /**
@@ -1498,7 +1516,7 @@ export async function effectConflictFindings(world: ExpressionWorld, operationId
 			})
 		}
 		else if (verdict.status === 'incomplete') {
-			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, target: subject.noun, message: `The effects of the outcome ${outcome.key} on ${shown} were not compared: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'effect' } })
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, target: subject.noun, message: `The effects of the outcome ${outcome.key} on ${shown} were not compared: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'effect', ...settledIf(verdict.settled === true) } })
 		}
 	}
 	return findings
@@ -1582,7 +1600,7 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 			})
 		}
 		else if (verdict.status === 'incomplete') {
-			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `The Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey}: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate, ...(verdict.settled ? { settled: verdict.settled } : {}) } })
+			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `The Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey}: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate, ...settledIf(verdict.settled === true) } })
 		}
 		else if (verdict.status === 'vacuous') {
 			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_vacuous', message: `No valid input ${assumed ? `both selects the outcome ${outcomeKey} and satisfies the Predicate ${predicateKey} before the operation` : `selects the outcome ${outcomeKey}`} (proved), so the invariant after the outcome checks nothing (11 §7.4, D360, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })

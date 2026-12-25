@@ -53,7 +53,7 @@ const BASE: readonly SemanticOperation[] = [
 const ADD: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:add', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total'] }] } }
 const effect = (alias: string, set: Data) => rule(alias, { anchors: [{ operationId: 'add', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set }] } })
 
-type Change = Readonly<{ kind: 'rule' | 'noun' | 'operation' | 'lifecycle'; alias: string; data: (data: Data) => Data }>
+type Change = Readonly<{ kind: 'rule' | 'noun' | 'operation' | 'lifecycle'; alias: string; data: (data: Data, ids: Readonly<Record<string, string>>) => Data }>
 type Sides = Readonly<{ base: DerivedIndex; result: DerivedIndex; ids: Readonly<Record<string, string>>; engine: Engine }>
 
 /** 改公式、Predicate 或性質的內容；照 `key` 寫回去，ID 才會是原來的（批次寫入照 `key` 對）。 */
@@ -70,7 +70,7 @@ async function sides(operations: readonly SemanticOperation[], changes: readonly
 	for (const change of changes) {
 		const id = ids[change.alias]!
 		const data = structuredClone(await stored(engine, change.kind, id)) as Data
-		await write(engine, [{ op: 'update', id, data: change.data(data) as JsonObject }], { [id]: await revisionOf(engine, change.kind, id) })
+		await write(engine, [{ op: 'update', id, data: change.data(data, ids) as JsonObject }], { [id]: await revisionOf(engine, change.kind, id) })
 	}
 	const more = extra.length === 0 ? {} : (await write(engine, extra.map(item => ({ ...item, data: { ...(item as { data: Data }).data, parent: ids['tmp:f']! } }) as SemanticOperation))).aliases
 	clearDerivedIndexCache()
@@ -327,8 +327,8 @@ describe('what a merge blocks and what validate marks (D472, D505)', () => {
 			const differs = { op: 'if', condition: op('gt', COUNT, int('3')), then: int('2'), else: int('1') }
 			const upTo = (limit: string) => op('all', big, op('lte', COUNT, int(limit)))
 			const wider: Change = { kind: 'rule', alias: 'tmp:gate', data: edited('predicates', item => ({ ...item, predicate: op('all', item.predicate.args[0], op('lte', COUNT, int('9'))) })) }
-			const both = await sides(withGap(upTo('3'), effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: differs })), [{ ...wider, data: (data) => {
-				const next = wider.data(data)
+			const both = await sides(withGap(upTo('3'), effect('tmp:one', { count: int('1') }), effect('tmp:two', { count: differs })), [{ ...wider, data: (data, ids) => {
+				const next = wider.data(data, ids)
 				const [, { predicate }] = Object.entries(next.expression.predicates as Data)[0] as [string, Data]
 				predicate.args[1].args[0] = (Object.values(data.expression.predicates as Data)[0] as Data).predicate.args[1].args[0]
 				return next
@@ -412,4 +412,130 @@ describe('what a merge blocks and what validate marks (D472, D505)', () => {
 		const old = await sides([rule('tmp:r', cube('700'))], [limit('701')])
 		expect((await merged(old)).contradictions).toEqual([])
 	})
+})
+
+describe('a target branch that checked too few inputs (D529)', () => {
+	const WIDE = range('100000')
+	const [AMOUNT, LIMIT] = [{ noun: 'amount' }, { noun: 'limit' }]
+	const square = (value: unknown) => op('mul', value, value)
+	const NOUNS = ['amount', 'limit', 'limit2'].map(key => noun(key, WIDE))
+	/** 乘積是 0、平方都小於 4：找得到三種，證明不了沒有別種。 */
+	const few = op('all', op('eq', op('mul', AMOUNT, LIMIT), int('0')), op('lt', square(AMOUNT), int('4')), op('lt', square(LIMIT), int('4')))
+	const fine = op('lt', op('mul', AMOUNT, LIMIT), int('9'))
+	/** 三種裡有兩種不成立。 */
+	const wrong = op('eq', op('add', AMOUNT, { noun: 'limit2' }), int('0'))
+	const property = (assume: unknown, holds: unknown) => rule('tmp:p', { expression: { properties: { p: { assume, holds } } } })
+	const calls = (extra: Data = {}): SemanticOperation => ({ op: 'create', kind: 'operation', alias: 'tmp:order', data: { key: 'order', title: '下單', params: ['amount', 'limit', 'limit2'], outcomes: [{ key: 'ordered', code: 'ORDERED', title: '好了', kind: 'success', ...extra }, { key: 'refused', code: 'REFUSED', title: '不行', kind: 'failure' }] } }) as SemanticOperation
+	const condition = (predicate: unknown) => rule('tmp:cond', { anchors: [{ operationId: 'order', kind: 'condition', outcome: 'refused', predicate: 'ok' }], expression: { predicates: { ok: { predicate } } } })
+	const invariant = (predicate: unknown) => rule('tmp:inv', { anchors: [{ operationId: 'order', kind: 'invariant', outcome: 'ordered', predicate: 'holds' }], expression: { predicates: { holds: { predicate } } } })
+	/** 讀 `limit` 的地方改讀 `limit2`。 */
+	const reread = (alias: string, edit: (data: Data) => Data): Change => ({ kind: 'rule', alias, data: (data, ids) => edit(JSON.parse(JSON.stringify(data).replaceAll(ids['tmp:limit']!, ids['tmp:limit2']!)) as Data) })
+	const conclude = (section: 'properties' | 'predicates', of: 'holds' | 'predicate') => edited(section, item => ({ ...item, [of]: wrong }))
+	const incompleteOn = async (index: DerivedIndex) => (await validateDerivedIndex(index)).filter(item => item.kind === 'checkIncomplete' && item.sampling).map(item => [item.code, item.sampling!.settled === true])
+	const outcomeOf = async (indexes: Sides) => ({ base: await incompleteOn(indexes.base), origins: await origins(indexes), blocked: (await merged(indexes)).contradictions.map(item => item.code) })
+
+	it('blocks a property made wrong while it reads another noun', async () => {
+		expect(await outcomeOf(await sides([...NOUNS, property(few, fine)], [reread('tmp:p', conclude('properties', 'holds'))]))).toEqual({ base: [['property.sampling_incomplete', true]], origins: [['property.counterexample', 'unknown']], blocked: ['property.counterexample'] })
+	}, 60_000)
+
+	it('blocks what a wider noun lets in', async () => {
+		const low = { noun: 'low' }
+		const assume = op('all', op('eq', op('mul', low, LIMIT), low), op('lt', square(LIMIT), int('4')))
+		const indexes = await sides([...NOUNS, noun('low', range('1')), property(assume, op('lte', op('mul', low, LIMIT), int('1')))], [{ kind: 'noun', alias: 'tmp:low', data: data => ({ ...data, type: range('9') }) }])
+		expect(await outcomeOf(indexes)).toEqual({ base: [['property.sampling_incomplete', true]], origins: [['property.counterexample', 'unknown']], blocked: ['property.counterexample'] })
+	}, 60_000)
+
+	it('blocks an invariant made wrong while it and the condition read another noun', async () => {
+		const indexes = await sides([...NOUNS, calls(), condition(few), invariant(fine)], [reread('tmp:cond', edited('predicates', item => item)), reread('tmp:inv', conclude('predicates', 'predicate'))])
+		expect(await outcomeOf(indexes)).toEqual({ base: [['anchor.invariant_proof_incomplete', true]], origins: [['anchor.effect_breaks_invariant', 'unknown']], blocked: ['anchor.effect_breaks_invariant'] })
+	}, 60_000)
+
+	it('blocks an invariant on a returned noun whose formula is made to read a param (D527)', async () => {
+		const returned = [
+			rule('tmp:of', { expression: { formulas: { product: { type: range('100000'), expression: op('min', op('mul', AMOUNT, LIMIT), int('100000')) } } } }),
+			{ op: 'create', kind: 'noun', alias: 'tmp:shown', data: { key: 'shown', title: '結果', definition: '結果。', type: WIDE, definedBy: { formula: 'product' } } } as unknown as SemanticOperation,
+		]
+		const sum = edited('formulas', item => ({ ...item, expression: op('min', op('add', AMOUNT, { noun: 'limit2' }), int('100000')) }))
+		const stored = calls({ returns: ['shown'] }) as unknown as { data: Data }
+		stored.data.params = ['amount', 'limit2']
+		const indexes = await sides([...NOUNS, ...returned, stored as unknown as SemanticOperation, condition(few), invariant(op('lt', { noun: 'shown' }, int('1')))], [reread('tmp:cond', edited('predicates', item => item)), reread('tmp:of', sum)])
+		const { base, blocked } = await outcomeOf(indexes)
+		expect(base).toContainEqual(['anchor.invariant_proof_incomplete', true])
+		expect(blocked).toEqual(['anchor.effect_breaks_invariant'])
+	}, 60_000)
+
+	it('does not block where the target branch did not check a single input', async () => {
+		// 立方等於 2 的整數沒有，證明層說不出來：一個都沒檢查到。
+		const none = op('eq', op('mul', square(AMOUNT), LIMIT), op('add', square(LIMIT), int('2')))
+		const indexes = await sides([...NOUNS, property(op('all', none, few), fine)], [{ kind: 'rule', alias: 'tmp:p', data: (data, ids) => edited('properties', item => ({ ...item, holds: wrong, assume: JSON.parse(JSON.stringify(item.assume.args[1]).replaceAll(ids['tmp:limit']!, ids['tmp:limit2']!)) as unknown }))(data) }])
+		expect(await outcomeOf(indexes)).toEqual({ base: [['property.sampling_incomplete', false]], origins: [['property.counterexample', 'unknown']], blocked: [] })
+	}, 60_000)
+
+	it('still checks what two effects lead to when comparing them reached too few inputs, and does not call it checked', async () => {
+		// 條件成立時都是 0，證明不了，只比得到三種。
+		const effects = [
+			rule('tmp:one', { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { total: op('mul', square(AMOUNT), LIMIT) } }] } }),
+			rule('tmp:two', { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { total: int('0') } }] } }),
+		]
+		const found = async (total: unknown, predicate: unknown) => {
+			const { engine } = await expressionWorkspace(cleanup)
+			await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } }, ...NOUNS, noun('total', total), calls({ changes: ['total'] }), condition(few), ...effects, invariant(predicate)])
+			return (await validateDerivedIndex(await indexOf(engine))).filter(item => item.sampling && (item.kind === 'knownContradiction' || item.kind === 'checkIncomplete'))
+		}
+		const total = { noun: 'total' }
+		const codes = (items: readonly ValidationDiagnostic[]) => items.map(item => [item.code, item.sampling!.settled === true]).sort()
+		expect(codes(await found(range('9'), op('gte', total, int('1'))))).toEqual([['anchor.effect_breaks_invariant', false], ['effect.conflict_check_incomplete', true]])
+		expect(codes(await found(range('9', '1'), op('gte', total, int('0'))))).toContainEqual(['effect.result_out_of_range', false])
+		const kept = await found(range('9'), op('lte', total, int('9')))
+		expect(codes(kept)).toContainEqual(['anchor.invariant_proof_incomplete', true])
+		expect(kept.find(item => item.code === 'anchor.invariant_proof_incomplete')!.message).toContain('comparing the effects on total did not finish')
+	}, 60_000)
+
+	const LOW = { noun: 'low' }
+	/** `low` 是 0 到 1：三種，`low` 是 1 時 `limit` 也是 1。 */
+	const narrow = op('all', op('eq', op('mul', LOW, LIMIT), LOW), op('lt', square(LIMIT), int('4')))
+	const wide = (): Change => ({ kind: 'noun', alias: 'tmp:low', data: data => ({ ...data, type: range('9') }) })
+	const effectOf = (alias: string, total: unknown) => rule(alias, { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { total } }] } })
+
+	it('blocks an anchor with an assumption, and the value of an effect', async () => {
+		const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) }
+		const lit = rule('tmp:lit', { anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'small', assume: narrow }], expression: { predicates: { small: { predicate: op('lte', op('mul', LOW, LIMIT), int('1')) } } } })
+		expect(await outcomeOf(await sides([...NOUNS, noun('low', range('1')), lamp, lit], [wide()]))).toEqual({ base: [['anchor.sampling_incomplete', true]], origins: [['anchor.assume_counterexample', 'unknown']], blocked: ['anchor.assume_counterexample'] })
+
+		const value = [...NOUNS, noun('low', range('1')), noun('sum', range('1')), calls({ changes: ['sum'] }), condition(narrow), rule('tmp:one', { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { sum: op('mul', LOW, square(LIMIT)) } }] } })]
+		expect(await outcomeOf(await sides(value, [wide()]))).toEqual({ base: [['effect.result_check_incomplete', true]], origins: [['effect.result_out_of_range', 'unknown']], blocked: ['effect.result_out_of_range'] })
+	}, 60_000)
+
+	const conclusionsOf = async (...operations: readonly SemanticOperation[]) => {
+		const { engine } = await expressionWorkspace(cleanup)
+		await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } }, ...NOUNS, ...operations])
+		return (await validateDerivedIndex(await indexOf(engine))).filter(item => item.sampling && (item.kind === 'knownContradiction' || item.kind === 'checkIncomplete'))
+	}
+
+	it('is not finished when a part has no answer, or when a list the effects do not compute matters', async () => {
+		const row = { key: 'y', when: { flag: true }, then: { big: true } }
+		const table = rule('tmp:table', { decisionTable: { key: 'sizeTable', inputs: ['flag'], outputs: [{ key: 'big', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [row] } })
+		const big = op('eq', { output: 'sizeTable.big' }, { literal: { type: 'boolean', value: true } })
+		const gap = [noun('flag', { type: 'boolean' }), table]
+		const settled = (items: readonly ValidationDiagnostic[]) => items.filter(item => item.kind === 'checkIncomplete').map(item => [item.code, item.sampling!.settled === true]).sort()
+		const cube = op('mul', square(AMOUNT), LIMIT)
+		// 條件有一部分求不出：確定的部分照樣往下查，但是不能說算完了。
+		const open = await conclusionsOf(...gap, noun('total', range('9', '1')), calls({ changes: ['total'] }), condition(op('all', big, few)), effectOf('tmp:one', cube), effectOf('tmp:two', int('0')))
+		expect(settled(open)).toContainEqual(['effect.conflict_check_incomplete', false])
+		expect(open.map(item => item.code)).toContain('effect.result_out_of_range')
+		// 三個 `effect`：一對只是太少，另外兩對有一部分求不出。
+		const three = await conclusionsOf(...gap, noun('total', range('9')), calls({ changes: ['total'] }), condition(few), effectOf('tmp:one', cube), effectOf('tmp:two', int('0')), effectOf('tmp:three', { op: 'if', condition: big, then: int('0'), else: int('0') }))
+		expect(settled(three)).toContainEqual(['effect.conflict_check_incomplete', false])
+		// 移除哪幾筆要看另一份清單，它指到那份清單，而這個結果也改那份、卻沒有寫改成什麼。
+		const lists = await conclusionsOf(
+			noun('places', { type: 'list', maxItems: 1, identity: 'code', fields: [{ key: 'code', type: range('1') }] }),
+			noun('visits', { type: 'list', maxItems: 1, fields: [{ key: 'place', type: { type: 'ref', list: 'places' } }] }),
+			calls({ changes: ['places', 'visits'] }), condition(op('all', few, op('eq', { op: 'count', list: 'places' }, int('0')))),
+			rule('tmp:one', { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { visits: { edit: { remove: { where: op('gt', { op: 'count', list: 'places' }, int('1')) } } } } }] } }),
+			invariant(op('lte', op('add', { op: 'count', list: 'visits' }, cube), int('1'))),
+		)
+		const [item] = lists.filter(item => item.code === 'anchor.invariant_proof_incomplete')
+		expect(item!.message).toContain('which a ref connects to a list the effects change')
+		expect(item!.sampling!.settled).toBe(undefined)
+	}, 60_000)
 })

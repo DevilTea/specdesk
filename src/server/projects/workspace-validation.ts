@@ -4,7 +4,7 @@ import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '.
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import type { MergeValidation } from '../../platform/derived-index/merge-check'
 import { changeSetOwner } from './claim-owners'
-import { claimGate, claimKeys, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
+import { claimGate, claimMark, claimMarks, type ClaimGate, type OpenClaim, type SeenClaim } from '../../platform/semantic/claim-plan'
 import { indexWorld } from '../../platform/semantic/index-contributors'
 import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 import { preExistingIn } from '../../platform/derived-index/new-contradictions'
@@ -263,10 +263,10 @@ export async function requestChangeSetClaims(changeSetId: string, index: Derived
 }
 
 async function requestOpen(changeSetId: string, gate: ClaimGate, baseGate: ClaimGate, base: DerivedIndex | undefined, options: Readonly<{ retry?: boolean }> = {}): Promise<ClaimState> {
-	const existing = base && gate.open.length > 0 ? await claimKeys(indexWorld(base)) : new Set<string>()
+	const existing = base && gate.open.length > 0 ? await claimMarks(indexWorld(base)) : new Set<string>()
 	const byNode = (a: OpenClaim, b: OpenClaim) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0
 	const open = [...gate.open].sort(byNode)
-	const wanted = [...open.filter(item => !existing.has(item.key)), ...open.filter(item => existing.has(item.key)), ...[...baseGate.open].sort(byNode)]
+	const wanted = [...open.filter(item => !existing.has(claimMark(item))), ...open.filter(item => existing.has(claimMark(item))), ...[...baseGate.open].sort(byNode)]
 	return { gate, baseOpen: baseGate.open, keys: await requestClaims(changeSetOwner(changeSetId), wanted, options) }
 }
 
@@ -369,14 +369,14 @@ export const NOTHING_CHECKED: ValidationChecks = Object.freeze({ complete: true,
 export const UNKNOWN_CHECKS: ValidationChecks = Object.freeze({ complete: false, total: 0, done: 0, running: 0, queued: 0, unavailable: 0, skipped: 0, open: [] })
 
 /**
- * 一次寫入影響到的主張現在算到哪裡（寫入的回應，D499）：寫到的資源（`written`）自己的，加上讀到的內容和寫入之前任何一個主張都不同的，所以包含讀到它的別的 Rule。
+ * 一次寫入影響到的主張現在算到哪裡（寫入的回應，D499）：寫到的資源（`written`）自己的，加上寫入之前沒有的、或讀到的內容變了的（`claimMark`），所以包含讀到它的別的 Rule。
  * `view` 的 `also` 是這次回應的診斷裡沒有的主張：這裡看的時候沒有列到的也列出來，診斷少列時不會說都有結果。
  */
 export async function writtenChecks(before: DerivedIndex, after: DerivedIndex, written: ReadonlySet<string>): Promise<Readonly<{ view: (also: readonly OpenClaim[]) => Promise<ValidationChecks> }>> {
-	const known = await claimKeys(indexWorld(before))
+	const known = await claimMarks(indexWorld(before))
 	const gate = claimGate('now')
 	await claimDiagnostics(after, gate)
-	const affected = (claim: Readonly<{ node: string; key?: string }>) => written.has(claim.node) || (claim.key !== undefined && !known.has(claim.key))
+	const affected = ({ key, ...claim }: SeenClaim) => written.has(claim.node) || (key !== undefined && !known.has(claimMark({ ...claim, key })))
 	const seen = gate.seen.filter(affected)
 	const open = gate.open.filter(affected)
 	const placeOf = (claim: OpenClaim) => JSON.stringify([claim.node, claim.path, claim.target ?? null])

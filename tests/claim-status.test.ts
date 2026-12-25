@@ -11,7 +11,9 @@ import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { checkMergeIndexes } from '../src/platform/derived-index/merge-check'
 import type { JsonObject } from '../src/domain/validation'
 import type { ValidationDiagnostic } from '../src/platform/derived-index/index'
-import { requestChangeSetClaims } from '../src/server/projects/workspace-validation'
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { whenChecked } from '../src/server/projects/claim-wait'
+import { requestChangeSetClaims, writtenChecks } from '../src/server/projects/workspace-validation'
 import { keyViewOf } from './support/lifecycle-elements'
 import { holdClaims, reads } from './support/claims'
 import { expressionWorkspace, indexOf, revisionOf, useSlicedClaims, write } from './support/expressions'
@@ -294,5 +296,71 @@ describe('the limit on the number of claims (SPECDESK_CLAIM_LIMIT, D499)', () =>
 		const merged = await checkMergeIndexes({ result: index, base: index })
 		expect(merged.contradictions).toEqual([])
 		expect(merged.open).toEqual([])
+	})
+})
+
+describe('claims with the same content are not the same claim (D526)', () => {
+	const settle = async (open: Parameters<typeof requestClaims>[1]) => claimsSettled(await requestClaims('m', open), new Promise(() => {}))
+	const rule = (alias: string, parent: string, most: string): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent, statement: alias, expression: { properties: { most: { holds: { op: 'lte', args: [{ noun: 'count' }, { literal: { type: 'integer', value: most } }] } } } } } }) as SemanticOperation
+	/** 每條 Rule 一個性質：數量（0 到 9）最多多少；再加一條和 `of` 相同的。 */
+	async function copied(rules: Readonly<Record<string, string>>, of: string) {
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases } = await write(engine, [
+			{ op: 'create', kind: 'noun', data: { key: 'count', title: '數量', definition: '數量。', type: { type: 'integer', min: '0', max: '9' } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+			...Object.entries(rules).map(([alias, most]) => rule(alias, 'tmp:f', most)),
+		])
+		const base = await indexOf(engine)
+		const { aliases: added } = await write(engine, [rule('copy', aliases['tmp:f']!, rules[of]!)])
+		return { base, result: await indexOf(engine), copy: added['tmp:copy']!, ruleOf: (alias: string) => aliases[`tmp:${alias}`]! }
+	}
+	const broken = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.code === 'property.counterexample').map(item => item.node)
+
+	it('makes the merge wait for a copied Rule, and blocks its contradiction', async () => {
+		for (const known of [false, true]) {
+			useSlicedClaims()
+			const { base, result, copy, ruleOf } = await copied({ one: '5', other: '9' }, 'one')
+			if (known) await validateWith(result, claimGate('wait'))
+			const first = await checkMergeIndexes({ result, base })
+			// 目標分支上本來就有的那一條不用等。
+			expect(first.open.map(item => item.node)).toEqual(known ? [] : [copy])
+			await settle(first.open)
+			const done = await checkMergeIndexes({ result, base })
+			expect([broken(done.contradictions), done.open]).toEqual([[copy], []])
+			expect(broken(done.diagnostics).sort()).toEqual([ruleOf('one'), copy].sort())
+		}
+	})
+
+	it('does not wait for any kind of claim the merge does not touch', async () => {
+		const { engine, index: base } = await everyKind()
+		await write(engine, [{ op: 'create', kind: 'feature', data: { title: '別的', summary: '別的。' } }])
+		holdClaims()
+		const result = await indexOf(engine)
+		expect((await checkMergeIndexes({ result, base })).open).toEqual([])
+		expect((await (await writtenChecks(base, result, new Set())).view([])).total).toBe(0)
+	})
+
+	it('checks the copy before what the change set did not change', async () => {
+		const { base, result } = await copied({ first: '9', one: '5' }, 'one')
+		const claims = holdClaims({ startsLater: true })
+		await requestChangeSetClaims('c', result, base)
+		expect(claims.started.map(reads('"value":"5"'))).toEqual([true, false])
+	})
+
+	it('counts a claim that was not there before the write as affected', async () => {
+		const { base, result, copy } = await copied({ one: '5' }, 'one')
+		holdClaims()
+		// 不靠「寫到的資源」認出來。
+		expect((await (await writtenChecks(base, result, new Set())).view([])).open.map(item => item.node)).toEqual([copy])
+	})
+
+	it('names every claim that has no result, not one of those with the same content', async () => {
+		const { result, copy, ruleOf } = await copied({ one: '5' }, 'one')
+		holdClaims({ open: true, dies: () => true })
+		const waited = await whenChecked('w', async (gate, optional) => {
+			await validateWith(result, gate)
+			await validateWith(result, optional)
+		})
+		expect(waited.state === 'unavailable' && waited.claims.map(item => item.node).sort()).toEqual([ruleOf('one'), copy].sort())
 	})
 })

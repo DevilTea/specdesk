@@ -9,7 +9,7 @@ import type { ReplayedClaim } from './claim-slice'
 import { proveClaim } from './expression-check'
 import { closureOf, compileDefinitions } from './expression-compile'
 import { isListChange, isListMap } from './expression-format'
-import { ownSampling, type SampledInputs } from './expression-sampling'
+import { ownSampling, settledIf, type SampledInputs } from './expression-sampling'
 import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { entryFits, listChange, listClash } from './list-map'
@@ -212,7 +212,7 @@ async function ask(world: ExpressionWorld, subject: EffectResultSubject, asked: 
 	if (refused !== undefined) return skipped(refused)
 	for (const conflict of effectConflictSubjects(world, subject.operation).filter(item => item.outcome === subject.outcome && nouns.includes(item.noun))) {
 		const { verdict } = await checkEffectConflict(world, conflict, lifecycles)
-		if (verdict.status === 'incomplete' && !verdict.certain) return skipped(`comparing the effects on ${named(world, [conflict.noun])} did not finish, which is reported on its own`)
+		if (verdict.status === 'incomplete' && !verdict.certain && !verdict.settled) return skipped(`comparing the effects on ${named(world, [conflict.noun])} did not finish, which is reported on its own`)
 	}
 	const followUp = Object.fromEntries(Object.entries(set).filter(([noun]) => nouns.includes(noun)))
 	const claim: Extract<ConclusionClaim, { kind: 'fits' | 'linked' }> = asked === 'fits' ? { kind: 'fits' } : { kind: 'linked', noun: subject.noun }
@@ -399,8 +399,10 @@ export async function effectResultFindings(world: ExpressionWorld, operationId: 
 		}
 		const { linked, ...fits } = await checkEffectResult(world, subject, lifecycles)
 		const reasons: string[] = []
+		let settled = true
 		for (const [asked, checked] of [['fits', fits], ['linked', linked]] as const) {
 			const verdict = checked?.verdict
+			if (verdict?.status === 'incomplete') settled &&= verdict.settled === true
 			if (verdict?.status === 'incomplete') reasons.push(asked === 'fits' ? `whether its values fit its type was not settled (${verdict.reason})` : `whether its refs still point to items was not settled (${verdict.reason})`)
 			if (verdict?.status !== 'counterexample') continue
 			findings.push({
@@ -411,7 +413,7 @@ export async function effectResultFindings(world: ExpressionWorld, operationId: 
 				sampling: { claim: 'effect', inputs: verdict.inputs, ...(verdict.followUp ? { followUp: verdict.followUp as SampledInputs } : {}), minimal: verdict.minimal, found: verdict.found },
 			})
 		}
-		if (reasons.length > 0) findings.push({ ...base, kind: 'checkIncomplete', code: 'effect.result_check_incomplete', message: `The value of ${shown} after the outcome ${outcomeKey} was not fully checked: ${reasons.join('; ')} (11 §7.4, D519).`, sampling: { claim: 'effect' } })
+		if (reasons.length > 0) findings.push({ ...base, kind: 'checkIncomplete', code: 'effect.result_check_incomplete', message: `The value of ${shown} after the outcome ${outcomeKey} was not fully checked: ${reasons.join('; ')} (11 §7.4, D519).`, sampling: { claim: 'effect', ...settledIf(settled) } })
 	}
 	return findings
 }

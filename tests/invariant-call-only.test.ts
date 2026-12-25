@@ -229,11 +229,11 @@ describe('the same claim read from a param or from what the operation returns (D
 	})
 
 	const few = cmp('lte', { noun: 'derived' }, int(25))
-	// 加上「操作前成立」再查一次時：抽樣通過算查完了；那一次自己沒算完時，那裡可能還有真的反例，不能說算完了（D527）。符合前提的樣本太少（0 到 5 六種）也是沒算完（D526）。
+	// 加上「操作前成立」再查一次時：抽樣通過算查完了；那一次自己沒算完時，那裡可能還有真的反例，不能說算完了（D527）。符合前提的樣本太少（0 到 5 六種）照樣寫沒有完成（D526），但是算查完了（D529）。
 	it.each<readonly [string, string, unknown, boolean]>([
 		['was only sampled', 'other', cmp('lte', { noun: 'derived' }, int(5000)), true],
 		['did not finish', 'rare', cmp('eq', { noun: 'derived' }, int(15_241_383_936)), false],
-		['reached only a few inputs', 'rare', few, false],
+		['reached only a few inputs', 'rare', few, true],
 	])('says that it finished only when the check with the assumption did: it %s', async (_, by, predicate, settled) => {
 		const million = integer(0, 1_000_000)
 		const product = integer(0, 2_000_000_000_000)
@@ -247,7 +247,7 @@ describe('the same claim read from a param or from what the operation returns (D
 		])
 		expect(summary).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete', '/anchors/0']])
 		expect(found[0]!.sampling?.settled === true).toBe(settled)
-		expect(found[0]!.message.includes('that does assume it did not finish')).toBe(!settled)
+		expect(found[0]!.message.includes('that does assume it did not finish')).toBe(!settled || predicate === few)
 		if (predicate === few) expect(found[0]!.message).toMatch(/only [1-9] different valid inputs that reach/)
 	})
 

@@ -291,7 +291,7 @@ describe('the results of claims do not depend on the IDs', () => {
 		])
 		const swapped = resources.map((item): WorldResource => item.kind === 'noun' ? { ...item, data: { ...item.data, key: item.data.key === 'left' ? 'right' : 'left' } } : item)
 		const [world, renamed] = [new ExpressionWorld(resources), new ExpressionWorld(swapped)]
-		const [{ subject }] = claimsIn(world) as [{ subject: ClaimSubject }]
+		const { subject } = claimsIn(world)[0]!
 		// 改 `key` 不改變結果（D328）：哪一個在左邊由用的地方決定。
 		for (const { id } of resources) expect(claimJob(renamed, subject).labels.apply(id)).toBe(claimJob(world, subject).labels.apply(id))
 	})

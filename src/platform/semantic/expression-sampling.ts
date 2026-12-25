@@ -71,7 +71,7 @@ export type SamplingClaim = 'range' | 'defined' | 'branch' | 'property' | 'invar
 
 /**
  * 診斷附帶的資訊：哪個主張、矛盾歸屬的定義（D355 第 3 點）、反例和建議的例子列。`budgetExhausted` 是超過主張數量的上限（或給了樣本數的預算、用完了）而沒有檢查（比對 merge 新造成的
- * 已知矛盾時，同一個位置上的矛盾比不出是不是這次造成的，D483 (3)）。`settled` 只有檢查沒有完成才有：已經算完，只是分不出找到的反例走不走得到（D525），所以那裡確定不算已知矛盾（D527）。
+ * 已知矛盾時，同一個位置上的矛盾比不出是不是這次造成的，D483 (3)）。`settled` 只有檢查沒有完成才有：已經算完，那裡確定不算已知矛盾（D527）。有兩種：分不出找到的反例走不走得到（D525）；檢查到符合前提的輸入、沒有反例，只是太少（D529，{@link tooFew}）。
  */
 export type SamplingDetail = Readonly<{
 	claim: SamplingClaim
@@ -264,7 +264,10 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 		})
 	}
 	// 沒有樣本檢查到、或有樣本超過求值的上限：檢查沒有完成。同一個定義已經有求值失敗的反例時，「範圍」沒有樣本檢查到只是同一件事的另一面，不重複報。
-	const incomplete = ([['range', claims.range], ['defined', claims.defined]] as const).find(([claim, verdict]) => verdict?.status === 'incomplete' && !(claim === 'range' && defined.status === 'counterexample'))
+	// 真的沒查完的先報：只是檢查到的太少的那一種算查完了（D529），不能蓋過它。
+	const unfinished = ([['range', claims.range], ['defined', claims.defined]] as const).filter(([claim, verdict]) => verdict?.status === 'incomplete' && !(claim === 'range' && defined.status === 'counterexample'))
+	const open = unsettled ?? tied.unsettled
+	const incomplete = unfinished.find(([, verdict]) => !tooFew(verdict)) ?? (open === undefined ? unfinished[0] : undefined)
 	if (incomplete) {
 		const [claim, verdict] = incomplete as readonly ['range' | 'defined', Extract<ClaimVerdict, { status: 'incomplete'; reason: UnfinishedReason }>]
 		findings.push({
@@ -273,11 +276,11 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			code: 'formula.sampling_incomplete',
 			path: subject.element.path,
 			message: `Checking this ${what} ${claim === 'range' ? 'against its declared range' : 'for evaluation failures'} did not finish: ${unfinishedText(verdict)} (11 §6).`,
-			sampling: { claim, definition: id, ...(verdict.counts ? { counts: verdict.counts } : {}) },
+			sampling: { claim, definition: id, ...(verdict.counts ? { counts: verdict.counts } : {}), ...settledIf(tooFew(verdict)) },
 		})
 	}
-	else if (unsettled !== undefined || tied.unsettled !== undefined) {
-		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `Whether evaluating this ${what} ${unsettled === undefined ? TIED_READ : ABSENT_READ} was not settled: ${unsettled ?? tied.unsettled} (11 §6, D498).`, sampling: { claim: 'defined', definition: id } })
+	else if (open !== undefined) {
+		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'formula.sampling_incomplete', path: subject.element.path, message: `Whether evaluating this ${what} ${unsettled === undefined ? TIED_READ : ABSENT_READ} was not settled: ${open} (11 §6, D498).`, sampling: { claim: 'defined', definition: id } })
 	}
 	const branches: BranchVerdict[] = []
 	if (hasIf(subject.kind === 'formula' ? subject.element.formula?.expression : subject.element.predicate?.predicate)) {
@@ -391,7 +394,7 @@ function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): Sampli
 	if (verdict.status === 'incomplete' && verdict.reason === 'unreached')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No counterexample of this property exists, but ${NOT_REACHED}; so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete')
-		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `Checking this property did not finish: ${unfinishedText(verdict)} (11 §6, D361).`, sampling: { claim: 'property', property: property.id, ...(verdict.counts ? { counts: verdict.counts } : {}) } }
+		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `Checking this property did not finish: ${unfinishedText(verdict)} (11 §6, D361).`, sampling: { claim: 'property', property: property.id, ...(verdict.counts ? { counts: verdict.counts } : {}), ...settledIf(tooFew(verdict)) } }
 	return undefined
 }
 
@@ -602,6 +605,11 @@ export function unfinishedOf(result: Readonly<{ reason: UnfinishedReason; proof?
 	return { reason, ...(proof ? { proof: proof.reason } : {}), ...(counts ? { counts } : {}), ...(distinct === undefined ? {} : { distinct }), ...(bounded ? { bounded } : {}) }
 }
 
+/** 檢查到符合前提的輸入、沒有反例，只是太少（D526）：報檢查沒有完成，但是比 merge 新造成的矛盾時算查完了（D529）。一個都沒檢查到的不算。 */
+export const tooFew = (result: object | undefined): boolean => result !== undefined && 'reason' in result && result.reason === 'few-samples'
+
+export const settledIf = (settled: boolean): Readonly<{ settled?: true }> => settled ? { settled } : {}
+
 const UNFINISHED: Readonly<Record<Exclude<UnfinishedReason, 'few-samples'>, string>> = {
 	'invalid': 'the claim could not be checked',
 	'no-samples': 'no sample reached the claim',
@@ -769,7 +777,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 	if (verdict.status === 'unmet')
 		return [...missing, { level: 'advisory', kind: 'information', code: 'anchor.assume_unmet', path: at, message: `None of the ${verdict.counts.samples} samples satisfies the assume of this anchor, so its Predicate ${predicate} was not sampled; the evidence stays at the examples level (11 §6, D368).`, sampling: { claim: 'invariant', definition: predicate, counts: verdict.counts } }]
 	if (verdict.status === 'incomplete')
-		return [...missing, { level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Sampling the Predicate ${predicate} under the assume of this anchor did not finish: ${unfinishedText(verdict.unfinished)} (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.unfinished.counts ? { counts: verdict.unfinished.counts } : {}) } }]
+		return [...missing, { level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Sampling the Predicate ${predicate} under the assume of this anchor did not finish: ${unfinishedText(verdict.unfinished)} (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.unfinished.counts ? { counts: verdict.unfinished.counts } : {}), ...settledIf(tooFew(verdict.unfinished)) } }]
 	return missing
 }
 
