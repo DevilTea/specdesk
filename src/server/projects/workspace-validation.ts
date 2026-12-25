@@ -198,6 +198,7 @@ export const OPEN_CHECK_LIST_LIMIT = 100
 
 export type WorkspaceValidationReport = Readonly<{
 	diagnostics: readonly ValidationDiagnosticView[]
+	/** 列出來的都算，包括 `uncommitted` 的：`errors` 大於 0 時 `mergeBlocked` 仍可能是 false。 */
 	summary: ValidationSummary
 	/**
 	 * merge 會不會因為變更集的內容拒絕（22 §3）：true 是有標 `blocksMerge` 的診斷；false 是沒有，而且 merge 要看的都有結果；null 是還不知道（`checks.mergeOpen` 不是 0、讀不到 base，或有一筆 `validation.merge_unknown` 說明原因）。
@@ -405,7 +406,9 @@ const UNKNOWN_CHANGING = unknown('The change set kept changing while it was vali
 const UNKNOWN_GIT = unknown('Git failed while the checks the merge makes were read, so whether the content blocks the merge is not known. Validate again; if it keeps failing, the server log has the details.')
 
 /** 擋 merge 的（22 §3）：merge 的同一份比對和檢查，扣掉同一個判斷找出的豁免。 */
-async function judge({ projectId, merges, restrictions }: ValidatedContent, checked: ChangeSetCheck): Promise<Judgement> {
+async function judge({ projectId, base, merges, restrictions }: ValidatedContent, checked: ChangeSetCheck): Promise<Judgement> {
+	// 讀不到 base 時診斷來自 worktree，分不出哪些是還沒 commit 的，也不知道 merge 會看到什麼。
+	if (!base) return { blocking: new Set(), blocked: null }
 	const merge = checked.compared?.merge
 	const errors = [...(restrictions?.listed ?? []).map(item => item.diagnostic), ...blocksMerge(checked.diagnostics)]
 	const contradictions = merge?.contradictions ?? []
