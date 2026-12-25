@@ -940,7 +940,7 @@ function shortestMatch(pattern: string): string {
 }
 
 /** 一個純量或 `record` 型別裡的一個值（bedrock 的輸入寫法）：`effect` 只寫不讀的名詞的佔位值。 */
-function placeholderOf(type: ExpressionNoun['type'] | ExpressionRecordType['fields'][string]): unknown {
+export function placeholderOf(type: ExpressionNoun['type'] | ExpressionRecordType['fields'][string]): unknown {
 	switch (type.type) {
 		case 'boolean': return false
 		case 'enum': return type.values[0]

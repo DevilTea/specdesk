@@ -1,19 +1,23 @@
-import type { ExpressionInputs } from 'bedrock/expression'
+import { evaluateExpressionFollowUp, type ExpressionInputs } from 'bedrock/expression'
 
 import { definedByOf } from './defined-by'
 import { callOnly, pairHolds } from './effect-values'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import type { ReplayedClaim } from './claim-slice'
-import type { SampledInputs } from './expression-sampling'
+import { closureOf, compileDefinitions, declaredInputs, inputsAgain, placeholderOf } from './expression-compile'
+import type { ExpressionReference } from './expression-format'
+import { sampleDefinition, type SampledInputs } from './expression-sampling'
 import type { ExpressionWorld, WorldOperation } from './expression-world'
+import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { entryFits, listChange, listClash } from './list-map'
 import { refReferences, type StoredListType, type StoredNounType } from './noun-type'
 import { outcomeRepaired, outcomeReturns, type StoredOutcome } from './operation'
 import { checkClaim, checkEffectConflict, checkEffectValues, effectConflictSubjects, effectValueSubjects, foundBy, inPlace, mergedEffects, outcomeEffects, outcomePremise, proveProperty, readsReturned, referencesOf, replayOutcome, show, type ClaimPlace, type ConclusionCheck, type ConclusionClaim, type ConclusionFinding, type EffectRef, type InvalidPlace, type ReplayOutcome, type StoredConclusionProperty } from './operation-conclusions'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { returnedOnlyAfter } from './examples-check'
+import { readByOperation } from './operation-returns'
 import { callParams } from './operation-under-test'
-import { allOf, anyOf, TRUE } from './stored-conditions'
+import { allOf, anyOf, FALSE, TRUE } from './stored-conditions'
 
 /**
  * 操作後的值合不合型別（11 §7.4〔共識：D519〕，補充 D464 (2)、D472）：選到一個結果時，它的 `effect` 算出的值是不是都是名詞收的值。例子列碰到時由例子列報（`example.effect_out_of_range`），
@@ -28,7 +32,8 @@ import { allOf, anyOf, TRUE } from './stored-conditions'
  * 由 `fits` 報。
  *
  * **不問的**：
- * - 只屬於這一次呼叫的參數的 ref（{@link callOnly}，D518 (3)）。只列在別的操作的參數或 `returns`、沒有任何操作存下來的名詞也不問〔推得：D515、D518 (3)〕：這個操作發生時沒有它的值。
+ * - 只屬於這一次呼叫的參數的 ref（{@link callOnly}，D518 (3)）。只列在別的操作的參數或 `returns`、沒有任何操作存下來的名詞也不問〔推得：D515、D518 (3)、D519〕：這個操作發生時沒有它的值。
+ *   這個操作自己讀得到它時（{@link readByOperation}）有它的值，照樣問。
  * - 結果列在 `changes`、`returns`、沒有 `effect` 的名詞（「已表達、模型不可驗」，D455 (3)、D464 (1)），和由定義算出的名詞。ref 指到的清單是這種時，操作後指不指得到也不知道。
  * - 改法本身寫得不對、合不起來，或讀到這個操作回傳的名詞：validate 已經報了 A 級或 B 級。
  *
@@ -36,7 +41,7 @@ import { allOf, anyOf, TRUE } from './stored-conditions'
  * 證不出來是檢查沒有完成。兩個 `effect` 不一致的輸入由 `effect.conflict` 報：找到反例時，加上「兩兩一致」再找一次，那些輸入上的不算。
  *
  * **結果**：反例是已知矛盾（C 級）；查不完是 `effect.result_check_incomplete`（D 級，兩件事合成一筆）；證明成立、抽樣沒有反例、前提永遠不成立（選不到的結果由合成的檢查報）都不報。
- * 每一組走得到的輸入都求不出值時沒有東西可以查，不能說沒有問題：已經報了 `effect.value_absent` 時不重複報，否則是檢查沒有完成。
+ * 每一組走得到的輸入都求不出值時沒有東西可以查，不能說沒有問題：已經另外報了原因時（{@link alreadyReported}）不重複報，否則是檢查沒有完成。
  */
 export type EffectResultSubject = Readonly<{ operation: string; outcome: string; position: number; noun: string; fits: boolean; linked: boolean }>
 type ResultClaim = 'fits' | 'linked'
@@ -141,7 +146,10 @@ export function effectResultSubjects(world: ExpressionWorld, operationId: string
 	const params = new Set(Array.isArray(operation.data.params) ? operation.data.params as readonly unknown[] : [])
 	return operation.outcomes.flatMap((outcome, position) => {
 		const set = resultOf(world, operationId, outcome)
-		const nouns = new Set([...Object.keys(set), ...Object.keys(set).flatMap(noun => refHolders(world).get(noun) ?? []).filter(noun => params.has(noun) || !perCall(world).has(noun))])
+		const held = [...new Set(Object.keys(set).flatMap(noun => refHolders(world).get(noun) ?? []))]
+		const elsewhere = new Set(held.filter(noun => !params.has(noun) && perCall(world).has(noun)))
+		const read = readByOperation(world, operationId, elsewhere)
+		const nouns = new Set([...Object.keys(set), ...held.filter(noun => !elsewhere.has(noun) || read.has(noun))])
 		return [...nouns].sort().flatMap(noun => subjectOf(world, operation, position, noun, set) ?? [])
 	})
 }
@@ -176,6 +184,7 @@ export async function replayEffectResult(world: ExpressionWorld, { operation, ou
 	return subject?.[asked] ? replayOutcome(await ask(world, subject, asked, lifecycles, inputs)) : 'unknown'
 }
 
+const REPLAYED_NAME = 'effectResult'
 const UNWRITTEN = 'an effect does not compile, which is reported on its own'
 const skipped = (detail: string): ResultCheck => ({ verdict: { status: 'skipped', reason: 'unverifiable', detail }, cost: 0 })
 
@@ -241,7 +250,10 @@ async function ask(world: ExpressionWorld, subject: EffectResultSubject, asked: 
 	const { verdict } = checked
 	// 求不出是不是這個結果的輸入也都合法時，沒有東西沒查。
 	if (verdict.status === 'incomplete' && verdict.certain && !always && (await under(selected)).verdict.status === 'proved' && (await reached()).verdict.status === 'proved') return { verdict: { status: 'proved' }, cost }
-	if (verdict.status === 'incomplete' && checked.unreached && await absentReported(world, subject, effects, lifecycles)) return { ...skipped('the effects have no value for any input that selects the outcome, which is reported on its own'), cost }
+	if (verdict.status === 'incomplete' && checked.unreached) {
+		const reported = await alreadyReported(world, subject, asked, { effects, nouns, property, reads, selected: premise.certain }, lifecycles)
+		if (reported !== undefined) return { ...skipped(`${reported}, which is reported on its own`), cost }
+	}
 	return { ...checked, cost }
 }
 
@@ -267,6 +279,45 @@ function pairsAgree(world: ExpressionWorld, effects: readonly EffectRef[], nouns
 			return pair && 'holds' in pair ? [pair.holds] : []
 		}))
 	}))
+}
+
+type Unreached = Readonly<{ effects: readonly EffectRef[]; nouns: readonly string[]; property: StoredConclusionProperty; reads: readonly ExpressionReference[]; selected: unknown }>
+
+/** 沒有輸入檢查得到，而且選到這個結果的輸入上為什麼檢查不到已經另外報了：原因。只認確定有診斷的；不確定時是 undefined，照檢查沒有完成報。 */
+async function alreadyReported(world: ExpressionWorld, subject: EffectResultSubject, asked: ResultClaim, { effects, nouns, property, reads, selected }: Unreached, lifecycles: LifecycleDomainResolver): Promise<string | undefined> {
+	if (await absentReported(world, subject, effects, lifecycles)) return 'the effects have no value for any input that selects the outcome'
+	const formula = await formulaReported(world, property, reads, selected, lifecycles)
+	if (formula !== undefined) return `the formula ${named(world, [formula])} gives a value outside its own type`
+	if (asked === 'fits') return undefined
+	// 問 ref 時，名詞自己或它指到的清單的值放不進型別的輸入不算（由那個名詞的 `fits` 報）。`fits` 不會再問別的名詞，所以不會繞回來。
+	for (const noun of nouns) {
+		const other = effectResultSubject(world, subject.operation, subject.outcome, noun)
+		if (other?.fits && (await ask(world, other, 'fits', lifecycles)).verdict.status === 'counterexample') return `the effects give ${named(world, [noun])} a value that its type does not allow`
+	}
+	return undefined
+}
+
+/**
+ * `effect` 讀的公式超出自己宣告的型別，所以求不出值，而且公式自己已經報了（`formula.result_out_of_range`）：公式的 ID。拿一組選到這個結果的輸入實際算一次，失敗要真的是那個公式造成的：公式
+ * 在別的輸入上超出範圍，不能說明這個結果為什麼檢查不到。
+ */
+async function formulaReported(world: ExpressionWorld, property: StoredConclusionProperty, reads: readonly ExpressionReference[], selected: unknown, lifecycles: LifecycleDomainResolver): Promise<string | undefined> {
+	const closure = closureOf(world, [], referencesOf(property))
+	const { result, definition } = compileDefinitions(world, closure, undefined, { properties: { [REPLAYED_NAME]: { followUp: property.followUp, sourceOnly: property.sourceOnly, holds: TRUE } } })
+	if (!result.valid) return undefined
+	const { verdict } = await checkClaim(world, selected, { holds: FALSE }, lifecycles, reads)
+	if (verdict.status !== 'counterexample') return undefined
+	// 前提沒有讀的名詞不在那組輸入裡，是什麼值都選到這個結果：給一個型別裡的值，可以不給的不給。給了之後輸入不合法（例如 ref 指不到）時算不出結果，當成不知道。
+	const filled = [...closure.nouns].filter(noun => !closure.typeOnly.has(noun)).map(lifecycleCompiledName).flatMap((name) => {
+		const type = definition.nouns[name]?.type
+		return type ? [[name, 'optional' in type && type.optional ? null : placeholderOf(type)] as const] : []
+	})
+	const inputs = { ...Object.fromEntries(filled), ...declaredInputs(definition, inputsAgain(world, verdict.inputs)) }
+	const evaluated = evaluateExpressionFollowUp(result.data, { kind: 'fits', property: REPLAYED_NAME }, inputs)
+	if (!evaluated.success || evaluated.outcome !== 'failed' || evaluated.diagnostic.code !== 'RESULT_OUT_OF_RANGE') return undefined
+	const [section, name] = evaluated.diagnostic.path
+	const formula = section === 'formulas' && typeof name === 'string' ? world.definition(lifecycleElementIdOfName(name) ?? '') : undefined
+	return formula && !world.ruleDeleted(formula.rule) && sampleDefinition(world, formula.id)?.claims.range?.status === 'counterexample' ? formula.id : undefined
 }
 
 /** 這些 `effect` 裡有的已經報了讀到沒給的值，或並列。 */

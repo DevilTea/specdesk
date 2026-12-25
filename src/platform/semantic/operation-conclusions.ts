@@ -694,7 +694,7 @@ const ASSUME_NAME = 'operationConclusionAssume'
 
 /** 問什麼：性質成不成立；或求 `holds` 會不會讀到沒有的值（`given`，D498 (1)）、會不會並列（`settled`，D498 (2)），前提求不出值的輸入不算。`own` 是只問 `holds` 自己直接讀到的、自己寫的。`fits`、`linked` 不看 `holds`，問 `followUp` 算出的值合不合型別、`noun` 的 ref 指不指得到（D519，`effect-results.ts`）；`only` 是只做一半：`proof` 只證明，證不出來時不抽樣；`witness` 只抽樣找一組檢查得到的輸入，找到就回 `proved`（另外已經知道沒有反例時用）。 */
 export type ConclusionClaim = 'property' | Readonly<{ kind: 'given' | 'settled'; own: boolean }> | Readonly<{ kind: 'fits'; only?: 'proof' | 'witness' }> | Readonly<{ kind: 'linked'; noun: string; only?: 'proof' | 'witness' }>
-/** 問 `fits`、`linked` 時：`invalid` 是反例裡不合法的地方和原因，`unreached` 是沒有找到輸入檢查得到（值都求不出來等），`unwritten` 是內容本身有錯、寫不成定義（validate 另外報）。 */
+/** 問 `fits`、`linked` 時：`invalid` 是反例裡不合法的地方和原因，`unreached` 是證明了沒有輸入檢查得到（值都求不出來等；抽樣沒有碰到的不算），`unwritten` 是內容本身有錯、寫不成定義（validate 另外報）。 */
 export type InvalidPlace = Readonly<{ invalid?: string; unreached?: true; unwritten?: true }>
 /** 問會不會讀到沒有的值時：反例裡讀到它的公式或 Predicate（`holds` 自己讀到時沒有）和沒有給的名詞或欄位；沒有找到、但別的失敗擋著時 `unsettled` 是原因。 */
 type AbsentPlace = Readonly<{ owner?: string; unsettled?: string } & MissingValue>
@@ -967,7 +967,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		case 'incomplete':
 			// 「檢查不到任何輸入」的其他原因（第二組輸入永遠超出範圍、求值永遠失敗）是檢查沒有完成（D360、D361）。
 			if (result.reason === 'vacuous') return { closure, verdict: { status: 'incomplete', reason: 'no valid input reaches the claim: the values after the effects are always out of range, or evaluation always fails' }, cost, ...(asked ? { unreached: true } : {}) }
-			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : incompleteReason(result.reason, result.counts) }, cost, ...(asked && result.reason === 'no-samples' ? { unreached: true } : {}) }
+			return { closure, verdict: { status: 'incomplete', reason: 'internal' in result ? `the check failed with an internal error (${result.internal})` : incompleteReason(result.reason, result.counts) }, cost }
 	}
 }
 

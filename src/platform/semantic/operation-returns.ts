@@ -10,7 +10,7 @@ import { holdsInnerList, type StoredFieldType } from './noun-type'
 import { returnedNouns } from './operation'
 import type { CompositionFinding } from './operation-composition'
 import { columnsLookedAt, tableDecidesOutcome } from './operation-table'
-import { operationAnchoredRules } from './operation-under-test'
+import { operationAnchoredRules, operationTestDependencies } from './operation-under-test'
 
 /**
  * 操作的 `returns`（邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1、D515）。回傳的名詞裡有 `definedBy` 的，操作前、操作後都照定義算；沒有 `definedBy` 的操作前沒有值
@@ -68,6 +68,26 @@ function conditionStarts(world: ExpressionWorld, rule: string, data: Readonly<Js
 	if (table === undefined) return []
 	const looked = columnsLookedAt(table.table, data.anchors, anchor.operationId)
 	return looked === undefined ? [{ kind: 'table', id: table.id }] : columnReadStarts(table, looked)
+}
+
+/**
+ * 這個操作自己讀到 `targets` 裡的哪些名詞（遞移：沿公式、Predicate、`definedBy` 和決策表的輸出）：錨在它上面的 condition、permission（連到的 Predicate，或決定結果的決策表）、`effect` 和 invariant。
+ * 只當型別用的不算讀。
+ */
+export function readByOperation(world: ExpressionWorld, operationId: string, targets: ReadonlySet<string>): ReadonlySet<string> {
+	const found = new Set<string>()
+	if (targets.size === 0) return found
+	const add = (nouns: Iterable<string>) => {
+		for (const noun of nouns) found.add(noun)
+	}
+	for (const entry of operationAnchoredRules(world, operationId)) {
+		for (const anchor of entry.anchors) {
+			if (anchor.kind === 'invariant') add(anchor.predicate === undefined ? [] : targetNounsRead(world, [{ kind: 'definition', id: anchor.predicate }], targets))
+			else add(returnedReadByCondition(world, entry.rule, entry.data, anchor, targets).keys())
+		}
+	}
+	for (const effect of operationTestDependencies(world, operationId).effects) add(returnedReadByEffect(world, effect, targets).keys())
+	return found
 }
 
 /** 回傳的內容裡有算不出來的清單（docs/plan/phase-1.md 補格式組 3 的限制）：`record` 或清單的一筆裡面的清單，只能照抄原本的那一份，而回傳的名詞操作前沒有那一份。 */

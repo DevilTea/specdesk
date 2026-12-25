@@ -4,14 +4,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { replayedOn } from '../src/platform/derived-index/new-contradictions'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
+import { buildHandoffContext } from '../src/platform/handoff/context'
 import { expandHandoffScope } from '../src/platform/handoff/expansion'
 import { expandedDefinitionPositions } from '../src/platform/handoff/readiness'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice, clearClaimWorlds } from '../src/platform/semantic/claim-job'
-import { claimsIn } from '../src/platform/semantic/claim-plan'
+import { claimGate, claimsIn } from '../src/platform/semantic/claim-plan'
 import { claimJob } from '../src/platform/semantic/claim-slice'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
 import { checkEffectResult, effectResultSubject, effectResultSubjects } from '../src/platform/semantic/effect-results'
@@ -19,14 +21,16 @@ import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/ind
 import { clearNameCache } from '../src/platform/semantic/names'
 import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
+import { softDelete } from './support/semantic'
 
 // 驗收依據：11 §7.4〔共識：D519〕（補充 D464 (2)、D472），沿用 D360、D455、D463、D495、D505、D515、D518。
 // (1) 選到一個結果時，它的 `effect` 算出的值超出範圍、識別值重複、超過 `maxItems`、`onlyIf` 不成立卻有值，不靠例子列也找得到（C 級），反例重放得出來；加了條件就證得出來。
 //     純量名詞、`record`、`map`、`edit`、整份換掉、`returns` 都算。
 // (2) 別的清單的 ref 指到被移除的筆（D519 的例子：移除一個使用者，「權限」清單還有一筆指到他），也包括 `effect` 自己寫的 ref；同一個結果兩份一起改時一起看。
-// (3) 只屬於這一次呼叫的參數不檢查 ref（D518 (3)）；只屬於別的操作的一次呼叫的也不檢查〔推得〕。
+// (3) 只屬於這一次呼叫的參數不檢查 ref（D518 (3)）；只屬於別的操作的一次呼叫的也不檢查，除非這個操作自己讀得到它〔推得〕。
 // (4) 查不完是檢查沒有完成（D 級），不說沒有問題；已經被別的診斷報過的輸入（兩個 `effect` 不一致、求不出值、改法寫錯）不重複報。
 // (5) 只看幾個資源的驗證、切出來的內容，和整個 Workspace 的結果相同；超過主張數量的上限時先少掉這些主張，不擠掉 invariant。交接時展開的操作上的這兩種矛盾也算。
 
@@ -142,6 +146,21 @@ describe('values the types do not allow (1)', () => {
 		expect(await results(await workspace([USERS, go('users'), FEATURE, at('tmp:a', 1), at('tmp:b', 2), room]))).toEqual(['effect.result_out_of_range users'])
 	})
 
+	it('finds an item that gets a value where its onlyIf does not hold, also under a condition that few inputs meet', async () => {
+		// 條件和清單無關，但是核對證明的幾組輸入碰不到它：漏看 `onlyIf` 時會變成「證明了」。
+		const lines = noun('lines', { type: 'list', identity: 'sku', maxItems: 3, fields: [field('sku', ID), field('kind', { type: 'enum', values: ['PERCENT', 'NONE'] }), field('percent', { ...SMALL, onlyIf: { kind: ['PERCENT'] } })] })
+		const amounts = ['subtotal', 'shipping', 'total'].map(key => noun(key, { type: 'integer', min: '0', max: '1000' }))
+		const ordered = condition('tmp:ordered', all(cmp('lt', { noun: 'subtotal' }, { noun: 'shipping' }), cmp('lt', { noun: 'shipping' }, { noun: 'total' })))
+		const change = (where: Json) => effect('tmp:r', { lines: edit({ remove: { as: 'x', where: eq(of('x', 'sku'), { noun: 'wanted' }) }, change: { as: 'x', ...where, set: { percent: int(5) } } }) })
+		const operations = (where: Json) => [lines, WANTED, ...amounts, FEATURE, go('lines', ['wanted', 'subtotal', 'shipping', 'total']), change(where), ordered]
+		const open = await workspace(operations({}))
+		expect(await results(open)).toEqual(['effect.result_out_of_range lines'])
+		expect(await replayed(open, 'effect.result_out_of_range')).toBe('broken')
+		const guarded = await workspace(operations({ where: eq(of('x', 'kind'), word('PERCENT')) }))
+		expect(await errors(guarded)).toEqual([])
+		expect((await verdicts(guarded, 'lines')).fits).toEqual({ status: 'proved' })
+	})
+
 	it('only looks at inputs that select the outcome', async () => {
 		const over = outcome('over', ['count'], { kind: 'failure' })
 		const operations = (key: string) => [noun('count', SMALL), operation('go', [outcome('done', ['count']), over]), FEATURE, effect('tmp:r', { count: plus({ noun: 'count' }) }, {}, 'go', key), rule('tmp:room', { anchors: [{ operationId: 'go', kind: 'condition', outcome: 'over', predicate: 'room' }], expression: { predicates: { room: { predicate: cmp('lt', { noun: 'count' }, int(9)) } } } })]
@@ -190,6 +209,30 @@ describe('refs that point to no item afterwards (2)', () => {
 		const quiet = await workspace([...LISTS, FEATURE, go(['users', 'grants']), effect('tmp:r', { users: addWanted, grants: { op: 'map', as: 'g', set: { level: int(1) } } })])
 		const world = indexWorld(await indexOf(quiet.engine))
 		expect(effectResultSubjects(world, quiet.ids['tmp:go']!).map(item => [item.noun, item.fits, item.linked]).sort()).toEqual([[quiet.ids['tmp:grants'], true, false], [quiet.ids['tmp:users'], true, false]].sort())
+	})
+
+	it('finds a ref left behind when a list formula replaces the list, and asks about the refs in a list that is replaced', async () => {
+		// 整份換掉：原本的筆可能不見，新的一份裡的 ref 也可能指不到。
+		const kept = { formulas: { kept: { type: { noun: 'users' }, expression: { op: 'collect', list: 'users', as: 'x', where: cmp('neq', of('x', 'id'), { noun: 'wanted' }) } } } }
+		const replaced = await workspace([...LISTS, FEATURE, go(['users']), effect('tmp:r', { users: { formula: 'kept' } }, kept)])
+		expect(await errors(replaced)).toEqual([])
+		expect(await results(replaced)).toEqual(['effect.ref_target_missing grants'])
+		expect(await replayed(replaced, 'effect.ref_target_missing')).toBe('broken')
+		// 清單公式的 ref 只能照抄（別的 ref，或那份清單的識別欄位），自己寫不出指不到的；一起移除那一筆時才會指不到。
+		const everyone = { formulas: { everyone: { type: { noun: 'grants' }, expression: { op: 'collect', list: 'users', as: 'u', of: { record: { to: of('u', 'id'), level: int(1) } } } } } }
+		const granting = await workspace([...LISTS, FEATURE, go(['users', 'grants']), effect('tmp:r', { users: removeWanted }), effect('tmp:q', { grants: { formula: 'everyone' } }, everyone)])
+		expect(await errors(granting)).toEqual([])
+		expect(await results(granting)).toEqual(['effect.ref_target_missing grants'])
+		const alone = await workspace([...LISTS, FEATURE, go(['grants']), effect('tmp:q', { grants: { formula: 'everyone' } }, everyone)])
+		expect(await results(alone)).toEqual([])
+		expect((await verdicts(alone, 'grants')).linked).toEqual({ status: 'proved' })
+	})
+
+	it('leaves out a noun with refs that is deleted', async () => {
+		const space = await workspace([...LISTS, FEATURE, go(['users']), effect('tmp:r', { users: removeWanted })])
+		await softDelete(space.engine, 'noun', space.ids['tmp:grants']!)
+		expect(await results(space)).toEqual([])
+		expect(effectResultSubjects(indexWorld(await indexOf(space.engine)), space.ids['tmp:go']!).filter(item => item.linked)).toEqual([])
 	})
 
 	it('reads refs in lists inside items, and not those in a list the effect takes away', async () => {
@@ -248,6 +291,45 @@ describe('lists that belong to one call (3)', () => {
 	})
 })
 
+describe('a list that only another operation takes, but this operation reads (3)', () => {
+	// 只列在 `import` 的參數、沒有操作存下來：`go` 自己讀得到它時有它的值，所以照樣檢查〔推得：D515、D518 (3)、D519〕。
+	const count = { op: 'count', list: 'grants' }
+	const few = cmp('lte', count, int(2))
+	const held = { formulas: { held: { type: { type: 'integer', min: '0', max: '9' }, expression: count } } }
+	const HELD = noun('total', { type: 'integer', min: '0', max: '9' }, { definedBy: { formula: 'held' } })
+	const base = (params: readonly string[] = []) => [USERS, GRANTS, WANTED, noun('count', SMALL), FEATURE, operation('go', [outcome('done', ['users', 'count']), FULL], ['wanted', ...params]), operation('import', [outcome('ok', [])], ['grants']), effect('tmp:r', { users: removeWanted })]
+	const table = (extra: Json = {}) => rule('tmp:t', { anchors: [{ operationId: 'go', kind: 'condition' }], ...extra, decisionTable: { key: 'decides', inputs: ['held'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'a', when: { held: { lte: '2' } }, then: { result: 'done' } }, { key: 'b', when: { held: { gte: '3' } }, then: { result: 'full' } }] } })
+	const ways: readonly (readonly [string, readonly SemanticOperation[]])[] = [
+		['a condition', [condition('tmp:few', few)]],
+		['a permission', [rule('tmp:few', { anchors: [{ operationId: 'go', kind: 'permission', outcome: 'full', predicate: 'few' }], expression: { predicates: { few: { predicate: few } } } })]],
+		['an effect', [effect('tmp:q', { count })]],
+		['an invariant', [invariant('tmp:few', few)]],
+		['a decision table, through a formula', [table({ expression: held })]],
+		['a condition, through a noun with a definedBy', [HELD, rule('tmp:h', { expression: held }), condition('tmp:few', cmp('lte', { noun: 'total' }, int(2)))]],
+	]
+
+	it.each(ways)('is checked when it is read by %s, and gives the same answer when only the operation is validated', async (_, extra) => {
+		const nouns = extra.filter(item => 'kind' in item && item.kind === 'noun')
+		const space = await workspace([...nouns, ...base(), ...extra.filter(item => !nouns.includes(item))])
+		expect(await errors(space)).toEqual([])
+		expect(await results(space)).toEqual(['effect.ref_target_missing grants'])
+		expect(await replayed(space, 'effect.ref_target_missing')).toBe('broken')
+		const file = `semantic/operations/${space.ids['tmp:go']}.json`
+		const full = await validate(space.engine)
+		clearFocusedCache()
+		expect(await space.engine.withReadLock(() => validateResources(engineSnapshot(space.engine), PRODUCT_WORKSPACE_INDEX, [file]))).toEqual(full.filter(item => item.file === file))
+	})
+
+	it('is not checked when it is only a type there, when another operation reads it, or when it is a param of this operation too', async () => {
+		const left = { formulas: { left: { type: { noun: 'written' }, expression: { op: 'collect', list: 'grants', as: 'g', where: cmp('neq', of('g', 'to'), { noun: 'wanted' }) } } } }
+		const typed = await workspace([USERS, GRANTS, WANTED, noun('written', { noun: 'grants', loosen: ['level'] }), FEATURE, operation('go', [outcome('done', ['users', 'grants'])], ['wanted']), operation('import', [outcome('ok', [])], ['written']), effect('tmp:r', { users: removeWanted }), effect('tmp:q', { grants: { formula: 'left' } }, left)])
+		expect(await errors(typed)).toEqual([])
+		expect(await results(typed)).toEqual([])
+		expect(await results(await workspace([...base(), operation('check', [outcome('ok', []), FULL], ['grants']), condition('tmp:few', few, 'check')]))).toEqual([])
+		expect(await results(await workspace([...base(['grants']), condition('tmp:few', few)]))).toEqual([])
+	})
+})
+
 describe('what is not settled, and what is already reported (4)', () => {
 	const COUNT = [noun('count', SMALL), noun('more', { ...SMALL, optional: true })]
 	const go = operation('go', [outcome('done', ['count']), FULL])
@@ -280,6 +362,36 @@ describe('what is not settled, and what is already reported (4)', () => {
 		expect(await results(space)).toEqual([])
 	})
 
+	it('does not repeat that nothing can be checked when a formula it reads is outside its own type for those inputs', async () => {
+		const next = (expression: unknown, extra: Json = {}) => ({ formulas: { next: { type: SMALL, expression }, ...extra } })
+		const always = await workspace([...COUNT, FEATURE, go, effect('tmp:r', { count: { formula: 'next' } }, next(plus({ noun: 'count' }, int(10))))])
+		expect((await only(always, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(always)).toEqual([])
+		expect((await verdicts(always, 'count')).fits.status).toBe('skipped')
+		// 另一個公式讀到它、清單的欄位讀到它時也一樣。
+		const through = await workspace([...COUNT, FEATURE, go, effect('tmp:r', { count: { formula: 'low' } }, next(plus({ noun: 'count' }, int(10)), { low: { type: SMALL, expression: cmp('sub', { formula: 'next' }, int(10)) } }))])
+		expect((await only(through, 'formula.result_out_of_range')).length).toBeGreaterThan(0)
+		expect(await results(through)).toEqual([])
+		// 前提沒有讀的名詞，可以不給的也一樣。
+		const given = { op: 'if', condition: { op: 'isPresent', args: [{ noun: 'more' }] }, then: { noun: 'more' }, else: int(1) }
+		const optional = await workspace([...COUNT, FEATURE, go, effect('tmp:r', { count: { op: 'min', args: [given, { formula: 'next' }] } }, next(plus({ noun: 'count' }, int(10))))])
+		expect((await only(optional, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(optional)).toEqual([])
+		// 選到這個結果的輸入上公式都超出範圍，其他輸入沒有。
+		const some = await workspace([...COUNT, FEATURE, go, condition('tmp:top', eq({ noun: 'count' }, int(9))), effect('tmp:r', { count: { formula: 'next' } }, next(plus({ noun: 'count' })))])
+		expect((await only(some, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(some)).toEqual([])
+	})
+
+	it('still says that nothing was checked when the formula is outside its type only for other inputs, or another part has no value', async () => {
+		// 選到的是 0：公式在那裡沒有超出範圍，求不出值是因為除以 0；公式在 9 才超出範圍。
+		const expression = { formulas: { next: { type: SMALL, expression: plus({ noun: 'count' }) } } }
+		const zero = { op: 'div', args: [int(6), { noun: 'count' }], scale: 0, rounding: 'down' }
+		const space = await workspace([...COUNT, FEATURE, go, condition('tmp:none', eq({ noun: 'count' }, int(0))), effect('tmp:r', { count: { op: 'min', args: [{ formula: 'next' }, zero] } }, expression)])
+		expect((await only(space, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(space)).toEqual(['effect.result_check_incomplete count'])
+	})
+
 	it('is not settled when whether the outcome is selected has no answer, unless every input fits', async () => {
 		const ratio = condition('tmp:ratio', cmp('gt', { op: 'div', args: [int(6), { noun: 'count' }], scale: 0, rounding: 'down' }, int(0)))
 		// 條件在 0 時求不出來；選到結果的 1–6 都放得進去，7–9 不會選到。
@@ -308,8 +420,9 @@ describe('what is not settled, and what is already reported (4)', () => {
 		// 沒有使用者時新增的那一筆放得進去，但那時不會選到這個結果；選到時年齡都是 10。兩份清單都移除 `wanted`，所以 ref 本身不會錯。
 		const add = [{ record: { id: { noun: 'wanted' }, age: { op: 'if', condition: eq({ op: 'count', list: 'users' }, int(0)), then: int(1), else: plus(int(9)) } } }]
 		const space = await workspace([USERS, GRANTS, WANTED, FEATURE, operation('go', [outcome('done', ['users', 'grants']), FULL], ['wanted']), effect('tmp:r', { users: edit({ remove: { as: 'x', where: eq(of('x', 'id'), { noun: 'wanted' }) }, add }), grants: revokeWanted }), condition('tmp:some', cmp('gt', { op: 'count', list: 'users' }, int(0)))])
-		expect(await results(space)).toEqual(['effect.result_check_incomplete grants', 'effect.result_out_of_range users'])
-		expect((await verdicts(space, 'grants')).linked).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('no valid input reaches the claim') })
+		// `users` 的矛盾已經說明為什麼沒有輸入檢查得到，`grants` 不另外報，但也不說證明了。
+		expect(await results(space)).toEqual(['effect.result_out_of_range users'])
+		expect((await verdicts(space, 'grants')).linked).toMatchObject({ status: 'skipped', detail: expect.stringContaining('the effects give users a value that its type does not allow') })
 	})
 
 	it('does not ask for more when every input fits and only the condition does not compile', async () => {
@@ -351,6 +464,28 @@ describe('the same answer everywhere (5)', () => {
 		}
 	})
 
+	it('is the same when a noun on the way to the last one is written with the operation', async () => {
+		// `team` → `members` → `users`：`members` 和操作一起寫時，也要從它再往回找到 `team`。
+		const { engine, ids } = await workspace(operations)
+		const full = await validate(engine)
+		const files = [`semantic/operations/${ids['tmp:go']}.json`, `semantic/nouns/${ids['tmp:members']}.json`]
+		clearFocusedCache()
+		const found = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))
+		expect(found.filter(isResult).map(item => item.target).sort()).toEqual([ids['tmp:members'], ids['tmp:team']].sort())
+		expect(found).toEqual(full.filter(item => item.file !== undefined && files.includes(item.file)))
+	})
+
+	it('is new when the other content does not ask about the refs of that noun', async () => {
+		const lists = [USERS, GRANTS, WANTED, FEATURE]
+		const { engine } = await workspace([...lists, operation('go', [outcome('done', ['users', 'grants'])], ['wanted']), effect('tmp:q', { grants: { op: 'map', set: { level: int(1) } } })])
+		const base = await indexOf(engine)
+		await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: base.resources.find(item => item.kind === 'feature')!.id, statement: '移除。', anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { users: removeWanted } }] } } } as unknown as SemanticOperation])
+		const found = (await validate(engine)).filter(item => item.code === 'effect.ref_target_missing')
+		expect(found.length).toBe(1)
+		// 只看值的那個主張在兩邊都有；ref 的沒有，所以是新的，不是不知道。
+		expect(await replayedOn(base, await indexOf(engine), found, claimGate('wait'))).toEqual(['new'])
+	})
+
 	it('is left out before the other claims when there are more claims than the limit', async () => {
 		const { engine } = await workspace(operations)
 		const world = indexWorld(await indexOf(engine))
@@ -370,6 +505,8 @@ describe('the same answer everywhere (5)', () => {
 		const positions = expandedDefinitionPositions(expandHandoffScope(index, ids['tmp:g']!))
 		expect(positions.get(ids['tmp:go']!)).toEqual([{ path: '/outcomes', codes: ['effect.conflict', 'effect.result_out_of_range', 'effect.ref_target_missing'] }])
 		expect(contradictionScope(index).of(ids['tmp:go']!, '/outcomes/0')!.map(unit => unit.node)).toEqual(expect.arrayContaining([ids['tmp:members'], ids['tmp:team'], ids['tmp:users']]))
+		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:g']!, gitCommit: 'commit-1', threads: async () => [] })
+		expect(context.readiness.blocking.filter(item => item.finding.code === 'effect.ref_target_missing').map(item => [item.kind, item.finding.node, item.finding.path])).toEqual([['knownContradiction', ids['tmp:go'], '/outcomes/0'], ['knownContradiction', ids['tmp:go'], '/outcomes/0']])
 	})
 })
 
