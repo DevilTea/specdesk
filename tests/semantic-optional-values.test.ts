@@ -251,6 +251,8 @@ describe('using a value that is not given (acceptance 3; D498 (1))', () => {
 	it('names the noun or field that is not given, in the message and in both languages of the Workbench', async () => {
 		const space = await workspace([rule('tmp:naive', { expression: { predicates: { stillValid: { predicate: notExpired } }, formulas: { raw: { type: { type: 'integer' }, expression: { op: 'sum', list: 'lines', of: { field: 'gift' } } } } } })])
 		const naive = (await found(space, 'tmp:naive')).filter(item => item.code === 'formula.value_absent')
+		// 預設值只在需求寫了時才建議，不當成消掉診斷的辦法（D523）。
+		for (const item of naive) expect(item.message).toMatch(/say what happens without it.*coalesce only if the requirement states one/)
 		expect(naive.map(item => item.missing).sort()).toEqual(['couponExpiresAt', 'lines.gift'])
 		for (const item of naive) expect(item.message).toContain(`(${item.missing})`)
 		// 就緒檢查把它帶到 Workbench；兩個語系的句子都有 `{name}` 的位置。
