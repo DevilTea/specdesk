@@ -102,7 +102,7 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 - Several Rules may have effects on one outcome. For a list, all removals and additions apply, and changes are compared field by field.
 - Two effects that add to an `ordered` list (`effect.add_order_unknown`), or one that replaces a list another edits (`effect.replace_and_edit`), block the merge: write one effect.
 - An effect may set only nouns in `changes` or `returns` (`effect.change_unlisted`), and never one with `definedBy` (`effect.set_computed`).
-- After an outcome, every `ref` must point to an item, also in lists the operation does not name. A `ref` in a param that is not in `changes` is not checked after it.
+- After an outcome, every `ref` must point to an item, also in lists the operation does not name. A `ref` in a param that is not in `changes` is not checked after it. Neither is one in a noun that only gives its type to other nouns or formulas: the nouns with that type are checked. If such a noun also holds data of its own, list it in the `changes` of the operation that writes it.
 
 ## 4. When a check on an operation did not finish
 

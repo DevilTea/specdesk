@@ -15,6 +15,7 @@ import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { entryFits, listChange, listClash } from './list-map'
 import { refReferences, type StoredListType, type StoredNounType } from './noun-type'
+import { typeOnlyNouns } from './noun-uses'
 import { outcomeRepaired, outcomeReturns, type StoredOutcome } from './operation'
 import { checkClaim, checkEffectConflict, checkEffectValues, effectConflictSubjects, effectValueSubjects, foundBy, inPlace, mergedEffects, outcomeEffects, outcomePremise, proveProperty, type OutcomePremise, readsReturned, referencesOf, replayOutcome, show, type ClaimPlace, type ConclusionCheck, type ConclusionClaim, type ConclusionFinding, type EffectRef, type InvalidPlace, type ReplayOutcome, type StoredConclusionProperty } from './operation-conclusions'
 import type { LifecycleDomainResolver } from './decision-table-check'
@@ -143,14 +144,15 @@ function refHolders(world: ExpressionWorld): ReadonlyMap<string, readonly string
 	return found
 }
 
-/** 一個操作要問的全部（結果、名詞）：這個結果改、回傳的，和有 ref 指到它改的清單的。 */
+/** 一個操作要問的全部（結果、名詞）：這個結果改、回傳的，和有 ref 指到它改的清單的（只當型別用的不問，D520）。 */
 export function effectResultSubjects(world: ExpressionWorld, operationId: string): readonly EffectResultSubject[] {
 	const operation = world.operation(operationId)
 	if (!operation || operation.deleted || operation.outcomes.some(outcomeRepaired)) return []
 	const params = new Set(Array.isArray(operation.data.params) ? operation.data.params as readonly unknown[] : [])
 	return operation.outcomes.flatMap((outcome, position) => {
 		const set = resultOf(world, operationId, outcome)
-		const held = [...new Set(Object.keys(set).flatMap(noun => refHolders(world).get(noun) ?? []))]
+		const holding = [...new Set(Object.keys(set).flatMap(noun => refHolders(world).get(noun) ?? []))]
+		const held = holding.length === 0 ? holding : holding.filter(noun => !typeOnlyNouns(world).has(noun))
 		const elsewhere = new Set(held.filter(noun => !params.has(noun) && perCall(world).has(noun)))
 		const read = readByOperation(world, operationId, elsewhere)
 		const nouns = new Set([...Object.keys(set), ...held.filter(noun => !elsewhere.has(noun) || read.has(noun))])
@@ -308,7 +310,7 @@ async function alreadyReported(world: ExpressionWorld, subject: EffectResultSubj
 }
 
 /** 公式的型別裡，會讓算出的值放不進去的設定。 */
-const RANGE_LIMITS: ReadonlySet<string> = new Set(['min', 'max', 'pattern', 'maxLength'])
+const RANGE_LIMITS: ReadonlySet<string> = new Set(['min', 'max', 'pattern', 'maxLength', 'maxItems'])
 const VALUES_NAME = 'effectValues'
 const SELECTED_NAME = 'effectSelected'
 
@@ -343,7 +345,11 @@ function valuesGiven(type: StoredNounType | undefined, noun: string, entry: unkn
 	if (!type) return undefined
 	const fieldsOf = type.type === 'list' || type.type === 'record' ? type.fields : []
 	const fieldsGiven = (set: unknown): unknown => {
-		const values = Object.entries(isRecord(set) ? set : {}).map(([id, value]) => isListChange(value) ? undefined : given(value, fieldsOf.find(field => field.id === id)?.type.optional))
+		const values = Object.entries(isRecord(set) ? set : {}).map(([id, value]) => {
+			// 有 `onlyIf` 的欄位該不該有值由 `fits` 檢查，沒有值不是求不出。
+			const type = fieldsOf.find(field => field.id === id)?.type
+			return isListChange(value) ? undefined : given(value, type?.optional || (type !== undefined && 'onlyIf' in type && type.onlyIf !== undefined))
+		})
 		return values.includes(undefined) ? undefined : allOf(values)
 	}
 	if (type.type !== 'list' || !isListChange(entry)) return isRecord(entry) && isRecord(entry.record) ? fieldsGiven(entry.record) : type.type === 'list' ? { op: 'forall', list: entry, holds: TRUE } : given(entry, type.optional)

@@ -190,7 +190,7 @@ export type IndexContributor = Readonly<{
 	targetReferrerKinds?: Readonly<Record<string, readonly string[]>>
 	/**
 	 * {@link claims} 也讀這些關係的目標的持有者：`kind` 種類裡引用目標的資源，和一路引用它們的同種資源；再加上引用這些持有者的 `referrers` 種類的資源（只要它本身）。
-	 * 例如操作改了一份清單時，要看哪些名詞有 ref 指到它（可能經由另一個名詞的型別），和那些名詞有沒有操作存下來（D519）。
+	 * 例如操作改了一份清單時，要看哪些名詞有 ref 指到它（可能經由另一個名詞的型別），和那些名詞的值有沒有別的地方用到（D519、D520）。
 	 */
 	targetHolders?: Readonly<Record<string, Readonly<{ kind: string; referrers: readonly string[] }>>>
 	/**

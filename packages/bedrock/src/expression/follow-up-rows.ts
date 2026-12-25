@@ -6,7 +6,7 @@
 import type { DeepReadonly } from '../core/types'
 import type { ListPart } from './lists'
 import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionNode, ExpressionNoun, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
-import { bare, cellType, listFormulaOf, listType, partKeepsIdentity, SINGLE } from './lists'
+import { bare, cellType, followSteps, listFormulaOf, listType, partKeepsIdentity, SINGLE } from './lists'
 import { alwaysAbsent, onlyIfOf, renamed } from './records'
 
 /** 一個純量的問題：`given` 都成立時，公式放得進它的型別，或 Predicate 成立。 */
@@ -265,6 +265,44 @@ export class RowQuestions {
 		const counts = parts.map((part): ExpressionNode => part.source === SINGLE ? ONE : { op: 'count', list: part.source })
 		this.predicates[name] = { predicate: { op: 'lte', args: [counts.reduce((sum, count) => ({ op: 'add', args: [sum, count] })), { literal: { type: 'integer', value: String(maxItems) } }] } }
 		return { kind: 'always', name, given: this.assume === undefined ? [] : [this.assume] }
+	}
+
+	/**
+	 * 改過之後的 `list` 的 `field` 的每個值，是不是都直接取自來源輸入裡指到 `target` 的 ref，或 `target` 自己的識別欄位。來源輸入的 ref 都指得到，所以 `target` 沒有改到時不用再證。
+	 *
+	 * 經過清單公式時看公式的每一份從哪裡來，不看它宣告的型別：集合的公式改寫之後（open-sets.ts），欄位的型別是識別欄位的，看不出是 ref。
+	 */
+	copiesRefs(list: string, field: string, target: string, own: ExpressionNode | ExpressionListMap): boolean {
+		const identity = listType(this.definition, target)!.identity!
+		/** 同一個公式可能從好幾條路走到。 */
+		const known = new Map<string, boolean>()
+		const copied = (parts: readonly Pick<Part, 'source' | 'as' | 'cells'>[], key: string): boolean => parts.every(({ source, as, cells }) => {
+			const formula = listFormulaOf(this.definition, source)
+			const reads = (first: string, follow: readonly string[] = []): boolean => {
+				if (formula) {
+					const at = JSON.stringify([source, first])
+					const found = follow.length === 0 && (known.get(at) ?? copied(formula.parts.map(part => ({ source: part.source, cells: part.cells, ...(part.node.as === undefined ? {} : { as: part.node.as }) })), first))
+					known.set(at, found)
+					return found
+				}
+				const walked = followSteps(this.definition, source, first, follow)
+				if ('error' in walked)
+					return false
+				const last = walked.steps.at(-1)!
+				const type = listType(this.definition, last.list)!.fields[last.field]!
+				return type.type === 'ref' ? type.list === target : last.list === target && last.field === identity
+			}
+			const every = (cell: Node): boolean => {
+				const value = bare(cell)
+				if (alwaysAbsent(value))
+					return true
+				if ('op' in value)
+					return value.op === 'if' ? every(value.then) && every(value.else) : value.op === 'coalesce' && value.args.every(every)
+				return 'field' in value && (value.of === undefined || value.of === as) && reads(value.field, value.follow)
+			}
+			return every(cells[key]!)
+		})
+		return copied(this.parts(list, own), field)
 	}
 
 	/** 改過之後，`list` 的 `field` 指到的 `target` 都還有那一筆。`own`、`other` 是兩份清單的 `followUp`。 */
