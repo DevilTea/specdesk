@@ -2,6 +2,7 @@ import type { ExpressionDefinition, ExpressionNode, ExpressionPredicate } from '
 import type { Encoding } from './linear'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FALSE, lessOrEqual, negate, variableLinear } from '../core/linear-integer'
+import { proveWithinSize } from './bounded-proof'
 import { analyzeExpressionBranches, checkExpression, defineExpression, proveExpression } from './index'
 import { encodeExpression } from './linear'
 import { AUDIT_FAILED } from './proof-audit'
@@ -9,12 +10,12 @@ import { analyzeRanges } from './ranges'
 
 // 證明的核對：故意把線性編碼或區間分析改錯，證出來的主張不能當成證明。這裡的定義本身都沒有錯，沒有改壞時證得出來。
 
-const spoiled = vi.hoisted((): { encoding?: (encoding: Encoding) => Encoding, truths?: boolean } => ({}))
+const spoiled = vi.hoisted((): { encoding?: (encoding: Encoding, size?: number) => Encoding, truths?: boolean } => ({}))
 vi.mock('./linear', async (importOriginal) => {
 	const original = await importOriginal<typeof import('./linear')>()
 	return { ...original, encodeExpression: vi.fn((...args: Parameters<typeof encodeExpression>) => {
 		const encoding = original.encodeExpression(...args)
-		return spoiled.encoding ? spoiled.encoding(encoding) : encoding
+		return spoiled.encoding ? spoiled.encoding(encoding, args[5]) : encoding
 	}) }
 })
 
@@ -118,6 +119,50 @@ describe('the audit of a proof', () => {
 				.toMatchObject({ status: 'incomplete', reason: 'unconfirmed', diagnostics: [{ message: AUDIT_FAILED }] })
 		}
 	}, 60_000)
+
+	describe('of a proof up to a size', () => {
+		/** 沒有 `maxItems` 的清單；`collects` 的核對要不少工作量，有自己的上限。 */
+		const rows = (collects: boolean) => {
+			const highest: ExpressionNode = { op: 'coalesce', args: [{ op: 'collect', list: 'rows', as: 'r', first: true, orderBy: [{ by: { field: 'v', of: 'r' }, direction: 'desc' }], of: { field: 'v', of: 'r' } }, integer(0)] } as never
+			const result = defineExpression({
+				nouns: { rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '9' } } } } },
+				predicates: { p: { predicate: collects ? { op: 'forall', list: 'rows', as: 'a', holds: compared('gte', highest, { field: 'v', of: 'a' } as never) } : compared('gte', { op: 'count', list: 'rows' }, { op: 'count', list: 'rows', where: compared('gte', { field: 'v' }, integer(5)) }) } },
+			})
+			if (!result.valid)
+				throw new Error(JSON.stringify(result.diagnostics))
+			return result.data
+		}
+		const limits = { maxCases: 200, maxWork: 400_000 }
+		const sizeOf = (result: ReturnType<typeof proveWithinSize>) => result.status === 'bounded' ? result.bounded.size : result.status
+
+		it.each([false, true])('checks every input at the size it just fits, and all of them at the size of the conclusion (collect: %s)', (collects) => {
+			const audited = new Map<number, number[]>()
+			spoiled.encoding = (encoding, size) => ({ ...encoding, known: (inputs) => {
+				audited.set(size!, [...audited.get(size!) ?? [], (inputs.rows as readonly unknown[]).length])
+				return encoding.known(inputs)
+			} })
+			const last = sizeOf(proveWithinSize(rows(collects), 'p', { limits })) as number
+			const lengths = [...audited.get(last)!].sort()
+			expect(last)
+				.toBeGreaterThan(Math.max(...lengths))
+			expect(new Set(audited.keys()))
+				.toEqual(new Set([...lengths, last]))
+			for (const length of lengths) {
+				expect(audited.get(length))
+					.toContain(length)
+			}
+		})
+
+		it.each([false, true])('stops before the size whose proof does not pass (collect: %s)', (collects) => {
+			const last = sizeOf(proveWithinSize(rows(collects), 'p', { limits })) as number
+			// 從最後一個大小開始錯、和從一組輸入剛好取滿的大小開始錯。
+			for (const wrong of [last, 1]) {
+				spoiled.encoding = (encoding, size) => size! >= wrong ? { ...encoding, constraints: [...encoding.constraints, FALSE] } : encoding
+				expect(sizeOf(proveWithinSize(rows(collects), 'p', { limits })), String(wrong))
+					.toBe(wrong === 1 ? 'none' : wrong - 1)
+			}
+		})
+	})
 
 	it('audits interval proofs by evaluation', async () => {
 		const ranges = await import('./ranges')

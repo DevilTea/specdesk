@@ -197,6 +197,11 @@ export interface IntegerBudget {
 	readonly work: number
 }
 
+/** 用掉的預算；`capped` 是有一種拆法用完了自己的上限而停下來，預算更多時可能走不同的路，用掉的也不同。 */
+export interface UsedBudget extends IntegerBudget {
+	readonly capped: boolean
+}
+
 /** `sat` 附一組解（每個變數的值）；`unknown` 是預算用完。 */
 export type IntegerResult
 	= | { readonly status: 'sat', readonly model: readonly bigint[] }
@@ -879,7 +884,7 @@ const SECOND_SHARE = 16
  *
  * 先拆哪一個 or 決定要找幾種情況，沒有一種拆法對所有的公式都好，所以兩種輪流做，先有答案的算數。第一種由 `focused` 決定（{@link SplitStrategy}），第二種兩個都開。
  */
-export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, used?: (budget: IntegerBudget) => void, focused = false): IntegerResult {
+export function solveIntegerFormula(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, used?: (budget: UsedBudget) => void, focused = false): IntegerResult {
 	return solveInTurns(variables, formula, budget, [focused ? FOCUSED : PLAIN, LAZY], FIRST_TURN, used)
 }
 
@@ -887,13 +892,14 @@ export function solveIntegerFormula(variables: readonly IntegerVariable[], formu
  * 幾種拆法輪流做，先有答案的算數；每一種的答案都是對的，差別只在做不做得完。輪流照工作量算，不看時間。`work` 是全部合計的上限；`nodes` 和 `cases` 每一種各算各的，`used` 收到最多的那一種。
  * 除了 {@link solveIntegerFormula}，測試也用它把每一種拆法分開對照。
  */
-export function solveInTurns(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, strategies: readonly SplitStrategy[], first: number, used?: (budget: IntegerBudget) => void): IntegerResult {
+export function solveInTurns(variables: readonly IntegerVariable[], formula: LinearFormula, budget: IntegerBudget, strategies: readonly SplitStrategy[], first: number, used?: (budget: UsedBudget) => void): IntegerResult {
 	const total = { work: 0 }
 	const running = strategies.map((strategy, index) => {
 		const spent = { nodes: 0, cases: 0, work: 0 }
 		return { spent, share: index === 0 ? 1 : SECOND_SHARE, steps: search(variables, formula, budget, spent, total, strategy), stopped: false }
 	})
 	let result: IntegerResult = { status: 'unknown' }
+	let capped = false
 	for (let turn = first; result.status === 'unknown' && total.work <= budget.work && running.some(item => !item.stopped); turn *= 2) {
 		for (const item of running) {
 			// 一次至少看完一個節點，超出的算在累計裡，之後的輪次就少做。
@@ -902,13 +908,14 @@ export function solveInTurns(variables: readonly IntegerVariable[], formula: Lin
 				if (step.done) {
 					item.stopped = true
 					result = step.value
+					capped ||= result.status === 'unknown'
 				}
 			}
 		}
 	}
 	for (const { steps } of running)
 		steps.return({ status: 'unknown' })
-	used?.({ nodes: Math.max(...running.map(item => item.spent.nodes)), cases: Math.max(...running.map(item => item.spent.cases)), work: total.work })
+	used?.({ nodes: Math.max(...running.map(item => item.spent.nodes)), cases: Math.max(...running.map(item => item.spent.cases)), work: total.work, capped })
 	return result
 }
 
@@ -1041,7 +1048,7 @@ export function extent(linear: Linear, boundsOf: (variable: number) => IntegerVa
  * 有些變數的值已經知道（`known`：變數的編號到值）時，公式有沒有解。輔助變數大多由已知的變數一路算得出來，所以先反覆代入：由界就看得出真假的式子換成常數，只剩
  * 一個變數的等式和不等式收緊那個變數的界，界收到一個值就是知道了。沒有新的變化時，剩下的交給 {@link solveInTurns}，`used` 收到它用掉的預算。
  */
-export function satisfiableWith(variables: readonly IntegerVariable[], formula: LinearFormula, known: ReadonlyMap<number, bigint>, budget: IntegerBudget, used?: (budget: IntegerBudget) => void): IntegerResult['status'] {
+export function satisfiableWith(variables: readonly IntegerVariable[], formula: LinearFormula, known: ReadonlyMap<number, bigint>, budget: IntegerBudget, used?: (budget: UsedBudget) => void): IntegerResult['status'] {
 	const lower = variables.map(variable => variable.min)
 	const upper = variables.map(variable => variable.max)
 	for (const [variable, value] of known) {
