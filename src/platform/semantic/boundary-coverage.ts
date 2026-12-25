@@ -18,7 +18,7 @@ import { mayLack, recordLeaves, type StoredField, type StoredNounType, type Stor
  *   `gt x` 是 x 和 x + s，`gte x` 是 x − s 和 x，`lt x` 是 x − s 和 x，`lte x` 是 x 和 x + s，單一值 v 是 v − s、v、v + s。同一欄切換點相同的端點只算一個門檻
  *   （例如一條規則寫 `lte 20000`、另一條寫 `gt 20000`）。
  * - **涵蓋**：每個切換點都有一列落在上面，門檻才算「兩側都有例子」。算的列是整個 Workspace 裡求值時實際算到那個比較（或 match 了那張表）的列，來自例子表的一致性
- *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}）；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
+ *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}），`effect` 算 after 的值時讀到的比較也在裡面；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
  * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀值的純量名詞、決策表的名詞欄宣告的 `min`、`max`（由定義算出的名詞不算，D468）；有一列的值剛好是那個端點
  *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。可以不給的名詞和公式（`optional`，D498 (1)）多一個端點「沒有值」（`bound: "absent"`），任何純量型別都算
  *   〔推得：D328、D498 (1)〕。`record`（D498 (3)）的每個欄位各自算，和拆成一個一個純量名詞相同；list 的欄位照舊不算。

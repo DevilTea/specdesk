@@ -28,12 +28,13 @@ import type { ExpressionWorld } from './expression-world'
  * **命中**：列實際算到的東西（例子表的一致性檢查，`examples-check.ts`）。公式、Predicate 是列的計算真的讀到它的值（`bedrock/expression` 的 `reads`：`if` 沒走到的
  * 一邊、短路沒算到的引用不算；缺輸入、編譯不過也不算）；門檻是讀到的定義裡實際算到那個比較；決策表分支是 match 時實際決定結果的規則（`bedrock/decision` 的
  * `deciding`），不看輸出碰巧相同；guard 是列的 `eventPath` 走過那個條件事件；invariant 錨點是列在它的範圍裡（依位置進來、求不出 Predicate 而被排除的列不算，D355）；
- * 結果的錨點是列的結果合成真的求出它的 Predicate；`effect` 是列的 after 真的套用它。
+ * 結果的錨點是列的結果合成真的求出它的 Predicate；`effect` 是列的 after 真的套用它，這時它算每個名詞讀到的公式、Predicate 和門檻也命中（同一筆 `effect` 裡沒有寫預期值的名詞也算）。
  *
  * **斷言**（owner 2026-12-19 確認：預期值的計算經過它就算）：列有一個檢查，它的計算經過這個目標。預期欄的公式、Predicate 經過它實際讀到的定義和算到的比較；
  * 預期欄的決策表輸出經過決定結果的分支和表的公式、Predicate 欄；路徑上的 guard 經過 guard 本身和那一刻決定結果的分支；invariant 錨點的 Predicate 本身就是斷言（預期成立）。
  * 結果欄（D464）經過結果合成的每個錨點和決定結果的分支：預期或算出的結果的錨點（預期成功時是全部錨點）是直接的，其他錨點是上游；after 欄經過算它的 `effect`
- * （直接）和結果的合成（上游）。
+ * （直接）、那筆 `effect` 算這個名詞時實際讀到的公式、Predicate 和門檻（上游），以及結果的合成（上游）；用操作後的值求的定義、表和 invariant 經過它們讀的名詞的 `effect`，連同那些
+ * `effect` 讀到的（都是上游）。
  *
  * **結果的歸屬**（owner 2026-12-19 確認：通過傳給全部，不符只給直接目標）：檢查一致時，經過的每個目標都算通過。不符時，只有直接寫預期值的目標（預期欄的公式或
  * Predicate 和它自己的門檻、決定結果的分支、guard、invariant 錨點和它的 Predicate）算不符；上游經過的定義（被讀到的公式、Predicate 和它們的門檻，表的公式、
@@ -297,7 +298,7 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 	if (table) {
 		for (const [index, rule] of (Array.isArray(table.table.rules) ? table.table.rules : []).entries()) {
 			if (!isRecord(rule) || typeof rule.id !== 'string') continue
-			located.push({ kind: 'decision_branch', path: `/decisionTable/rules/${index}`, ...(typeof rule.key === 'string' ? { key: rule.key } : {}), table: table.id, branch: rule.id, direct: exampleTargetKey.branch(table.id, rule.id), attempts: [exampleTargetKey.table(table.id)] })
+			located.push({ kind: 'decision_branch', path: `/decisionTable/rules/${index}`, ...(typeof rule.key === 'string' ? { key: rule.key } : {}), table: table.id, branch: rule.id, direct: exampleTargetKey.branch(table.id, rule.id), attempts: [exampleTargetKey.table(table.id), exampleTargetKey.branch(table.id, rule.id)] })
 		}
 		for (const [index, guard] of (Array.isArray(table.table.guards) ? table.table.guards : []).entries()) {
 			if (!isRecord(guard) || typeof guard.event !== 'string') continue
