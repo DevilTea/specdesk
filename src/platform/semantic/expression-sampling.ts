@@ -69,7 +69,7 @@ export type SamplingClaim = 'range' | 'defined' | 'branch' | 'property' | 'invar
 
 /**
  * 診斷附帶的資訊：哪個主張、矛盾歸屬的定義（D355 第 3 點）、反例和建議的例子列。`budgetExhausted` 是超過主張數量的上限（或給了樣本數的預算、用完了）而沒有檢查（比對 merge 新造成的
- * 已知矛盾時，同一個位置上的矛盾比不出是不是這次造成的，D483 (3)）。
+ * 已知矛盾時，同一個位置上的矛盾比不出是不是這次造成的，D483 (3)）。`settled` 只有檢查沒有完成才有：已經算完，只是分不出找到的反例走不走得到（D525），所以那裡確定不算已知矛盾（D527）。
  */
 export type SamplingDetail = Readonly<{
 	claim: SamplingClaim
@@ -82,6 +82,7 @@ export type SamplingDetail = Readonly<{
 	counts?: ExpressionSampleCounts
 	suggestion?: SuggestedExampleRow
 	budgetExhausted?: true
+	settled?: true
 }>
 
 /** `missing`：沒有給的名詞或欄位（`<名詞>` 或 `<list>.<欄位>` 的 `key`），讀到沒有的值的提醒才有（{@link absentName}）；`unmatched`：取第一筆時一筆符合的都沒有的清單，這時沒有 `missing`。Workbench 照介面語言的句子也寫出來。 */

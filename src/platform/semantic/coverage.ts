@@ -23,7 +23,7 @@ import { boundedText, checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, 
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
-import { checkOperationInvariant, invariantReturnedReads, invariantSubject, type ConclusionVerdict } from './operation-conclusions'
+import { checkOperationInvariant, invariantPremise, invariantSubject, type ConclusionVerdict } from './operation-conclusions'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
@@ -613,8 +613,11 @@ export const OPERATION_INVARIANT_ASSUMPTIONS: readonly string[] = Object.freeze(
  */
 export const OPERATION_INVARIANT_PROOF_ASSUMPTION = 'The inputs are those for which the composed outcome is the anchored outcome: the condition and permission Rules select it (text-only anchors are projected out: any value is possible; no such input falls where a table that could change the outcome has no single answer), and in the state before the operation its triggered events are all available in order, or an event of the outcome the tables select is unavailable and replaces it with this one (D463, D493, D494); the Predicate holds before the operation. Decision table outputs read lie in the region the table gives each value, no such input is left without a single answer by those tables (a gap or a contradiction), and a noun defined by an output equals it (D468); Lifecycle states read are limited to reachable ones.'
 
-/** {@link OPERATION_INVARIANT_PROOF_ASSUMPTION}，Predicate 讀到操作回傳（`returns`）的名詞時：它的值只屬於這一次呼叫，證明沒有用「操作前就成立」的前提（`operation-conclusions.ts`）。 */
-export const OPERATION_INVARIANT_RETURNED_ASSUMPTION = OPERATION_INVARIANT_PROOF_ASSUMPTION.replace('the Predicate holds before the operation.', 'the Predicate reads a noun the operation returns, whose value belongs to that one call, so nothing is assumed about the Predicate before the operation.')
+/** {@link OPERATION_INVARIANT_PROOF_ASSUMPTION}，Predicate 讀到操作回傳（`returns`）或系統挑（`choices`，D524）的名詞時：它的值只屬於這一次呼叫，證明沒有用「操作前就成立」的前提（`operation-conclusions.ts`）。 */
+export const OPERATION_INVARIANT_RETURNED_ASSUMPTION = OPERATION_INVARIANT_PROOF_ASSUMPTION.replace('the Predicate holds before the operation.', 'the Predicate reads a noun the operation returns or the system picks in it, whose value belongs to that one call, so nothing is assumed about the Predicate before the operation.')
+
+/** {@link OPERATION_INVARIANT_PROOF_ASSUMPTION}，Predicate 讀到的全部只屬於這一次呼叫時（D521）：同樣沒有用「操作前就成立」的前提。 */
+export const OPERATION_INVARIANT_CALL_ASSUMPTION = OPERATION_INVARIANT_PROOF_ASSUMPTION.replace('the Predicate holds before the operation.', 'the Predicate reads nothing but values that belong to this one call (params no outcome of the operation changes, and what is computed from them), so nothing is assumed about the Predicate before the operation (D521).')
 
 /**
  * 一個錨點在 Lifecycle 欄的格子，和它是不是依據（invariant 錨點，D279）。`view` 是錨點所在的 Lifecycle（不存在時是 `undefined`）。
@@ -1075,14 +1078,15 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				// 照 `effect` 的證明（D464 (2)、D495）：範圍裡要先有例子列（D491 (1)），證明或抽樣通過時層級升上去，主張和假設寫出前提。
 				const proof = scope.proof
 				const level = proof?.status === 'proved' ? 'proved' as const : proof?.status === 'sampled' ? (proof.bounded && !proof.bounded.unreached ? 'bounded' as const : 'sampled' as const) : 'examples' as const
-				// 讀到回傳的名詞時沒有「操作前就成立」的前提。
-				const returned = proof !== undefined && invariantReturnedReads(world, { operation: anchor.operationId, predicate: scope.predicate }).length > 0
+				// 讀到回傳的名詞，或讀到的全部只屬於這一次呼叫時，沒有「操作前就成立」的前提。
+				const premise = proof === undefined ? 'before' : invariantPremise(world, { operation: anchor.operationId, predicate: scope.predicate })
+				const assumed = premise === 'before'
 				const proofClaim = proof?.status === 'proved'
-					? ` Proved: for every valid input that selects ${place}${returned ? ', the Predicate holds after' : ' and satisfies the Predicate before the operation, the Predicate still holds after'} the outcome's effects (D361, D464, D495).`
+					? ` Proved: for every valid input that selects ${place}${assumed ? ' and satisfies the Predicate before the operation, the Predicate still holds after' : ', the Predicate holds after'} the outcome's effects wherever it can be evaluated; an input that leaves out a value it needs gives no answer and is not covered (D361, D464, D495).`
 					: proof?.status === 'sampled'
-						? ` Sampled: the Predicate ${returned ? 'holds' : 'still holds'} after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place}${returned ? '' : ' and satisfy it before the operation'}; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, 'the Predicate still holds after the outcome\'s effects for every such input.')} The size is the one before the operation (D496).` : ''}`
+						? ` Sampled: the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects on ${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place}${assumed ? ' and satisfy it before the operation' : ''}; this is sampling, not a proof (D361, D464, D495).${proof.bounded ? ` ${boundedText(proof.bounded, `the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects for every such input.`)} The size is the one before the operation (D496).` : ''}`
 						: ' Nothing was sampled or proved.'
-				evidence.push({ kind: 'invariant_anchor', level, ...(level === 'bounded' && proof?.status === 'sampled' ? { size: proof.bounded!.size } : {}), operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, returned ? OPERATION_INVARIANT_RETURNED_ASSUMPTION : OPERATION_INVARIANT_PROOF_ASSUMPTION] })
+				evidence.push({ kind: 'invariant_anchor', level, ...(level === 'bounded' && proof?.status === 'sampled' ? { size: proof.bounded!.size } : {}), operationId: anchor.operationId, ...(anchor.outcome === undefined ? {} : { outcome: anchor.outcome }), predicate: scope.predicate, claim: `${examplesClaim}${proofClaim}${excluded}`, assumptions: level === 'examples' ? OPERATION_INVARIANT_ASSUMPTIONS : [...OPERATION_INVARIANT_ASSUMPTIONS, assumed ? OPERATION_INVARIANT_PROOF_ASSUMPTION : premise === 'call' ? OPERATION_INVARIANT_CALL_ASSUMPTION : OPERATION_INVARIANT_RETURNED_ASSUMPTION] })
 				continue
 			}
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined

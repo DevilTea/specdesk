@@ -14,11 +14,11 @@ import { diagnosticMatchKeyIn, markPreExisting } from './validate'
  */
 export type ContradictionOrigin = 'before' | 'new' | 'unknown' | 'pending' | 'unavailable'
 
-const ORIGINS = { broken: 'before', holds: 'new', unknown: 'unknown' } as const
+const ORIGINS = { broken: 'before', holds: 'new', undecidable: 'new', unknown: 'unknown' } as const
 
 /**
  * 每一筆反例在 `base` 上重放的結果：`before` 是那裡也不成立；`pending` 是還沒算完、`unavailable` 是算過沒有結果（都記在 `gate.open`）；`unknown` 是重放不出來，要看那裡自己查的
- * 結果；其他是 `new`：那裡成立，或沒有這個主張。
+ * 結果；其他是 `new`：那裡成立、沒有這個主張，或那裡算完了、只是分不出這個反例走不走得到，所以不算已知矛盾（D527）。
  */
 export async function replayedOn(base: DerivedIndex, result: DerivedIndex, items: readonly ValidationDiagnostic[], gate: ClaimGate): Promise<readonly ContradictionOrigin[]> {
 	const found: ContradictionOrigin[] = []

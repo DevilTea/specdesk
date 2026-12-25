@@ -21,7 +21,7 @@ import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } 
 import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { onlyIfOf, refReferences, type StoredField } from './noun-type'
+import { onlyIfOf, type StoredField } from './noun-type'
 import { answered, changedFields, changedWhen, entryFits, everyItem, fieldsAfter, listChange, listMap, mergedListEntry, resizes, type ListChange } from './list-map'
 import { allOf, anyOf, FALSE, notOf, readField, TRUE } from './stored-conditions'
 import { returnedOnlyAfter, targetNounsRead } from './examples-check'
@@ -45,8 +45,12 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
  *
  *   Predicate 讀到這個操作回傳（`returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1）的名詞時（沿定義讀到也算），證明不用「操作前就滿足 invariant」這個前提：回傳的資料只屬於這一次呼叫（D515），操作前滿不滿足對它沒有意義。
  *   有沒有 `definedBy` 都一樣（{@link invariantReturnedReads}）；操作前有沒有值是另一個判斷（`returnedOnlyAfter`），只決定這個結果之後算不算得出來。拿掉前提才找得到反例、
- *   加上時沒有的，分不出是真的矛盾還是操作前本來就不該有的資料，算檢查沒有完成；加上前提（操作前沒有值的名詞任取一個值）還有反例才是已知矛盾。讀到的全部只屬於這一次呼叫時
- *   （{@link readsOnlyThisCall}：這個操作的 `params`、系統挑的、回傳的名詞和由它們算出的，沒有存下來的資料），沒有「操作前不該有的資料」這種可能，拿掉前提的反例直接是已知矛盾。
+ *   加上時沒有的，分不出是真的矛盾還是操作前本來就不該有的資料，算檢查沒有完成；加上前提（操作前沒有值的名詞任取一個值）還有反例才是已知矛盾。算出 Predicate 的值用到的（Predicate 和相關的 `effect`）全部只屬於這一次呼叫時
+ *   （{@link readsOnlyThisCall}：這個操作的 `params`、系統挑的、回傳的名詞和由它們算出的，沒有存下來的資料），拿掉的前提沒有限制存下來的資料，反例直接是已知矛盾，不管選到這個結果的條件讀什麼（D525）。
+ *
+ *   Predicate 讀到的（沿定義讀到也算）全部是只屬於這一次呼叫的 `params` 時，也不用這個前提（D521，{@link invariantPremise}）：操作不改它們，「操作前就滿足」就是結論，加上去錯的也證得出來。
+ *   這個前提沒有限制存下來的資料，所以拿掉之後的反例直接是已知矛盾，不管選到這個結果的條件讀什麼（和其他 invariant 的反例一樣，D464 (2)）。有一部分是存下來的資料（包括這個操作任何一個
+ *   結果 `changes` 列的參數）或 Lifecycle 的狀態時照舊加前提。
  *
  * - **`effect` 會不會讀到沒給的值**（`effect.value_absent`，D498 (1)；設計 research/logic-extension.md §2.3，未完成，和除以 0 相同）：確定選到這個結果時，`set` 的運算式讀到沒有的值，
  *   或算出沒有值、要放進必填的名詞或欄位。前提保證有值的（例如 condition 錨點的 Predicate 已經問過 `isPresent`）查得出一定有，不報。位置是 Rule 的 `/expression/effects/<i>`。
@@ -89,7 +93,8 @@ export type ConclusionVerdict =
 	| Readonly<{ status: 'sampled'; counts: ExpressionSampleCounts; bounded?: ExpressionBounded }>
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; pair?: readonly [EffectRef, EffectRef] }>
 	/** `certain`：確定選到這個結果的情況查完了、沒有反例，沒有完成的只有求不出的部分（D495 (1)）。 */
-	| Readonly<{ status: 'incomplete'; reason: string; certain?: true }>
+	/** `settled`：檢查已經算完，只是分不出找到的反例走不走得到（D525）。沒有的是真的沒算完：用完工作量、編譯不出來等（D527）。 */
+	| Readonly<{ status: 'incomplete'; reason: string; certain?: true; settled?: true }>
 	| Readonly<{ status: 'vacuous' }>
 	| Readonly<{ status: 'skipped'; reason: 'unverifiable' | 'state' | 'conflict'; detail: string }>
 
@@ -121,9 +126,8 @@ export type Undecided = Readonly<{ predicate: unknown; why: string }>
 /**
  * 合成選到一個結果的情況寫成的 Predicate（存放的格式）：`certain` 是確定選到它的情況，那裡的反例是真的；`possible` 是可能選到它的情況（沒有答案的來源給什麼都算，讀到的
  * 決策表輸出求不出時是自由的值）；`open` 是求不出是不是選到它的情況和原因（D495 (1)），可能發生時沒有反例也是檢查沒有完成。`incomplete` 是操作本身解析不到。
- * `unread` 是有來源讀了什麼看不出來（只有文字的錨點、解析不到或不合法的內容、換結果求不出），三個 Predicate 沒有寫出前提的全部依據。
  */
-export type OutcomePremise = Readonly<{ status: 'complete'; certain: unknown; possible: unknown; open: readonly Undecided[]; unread?: true }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type OutcomePremise = Readonly<{ status: 'complete'; certain: unknown; possible: unknown; open: readonly Undecided[] }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const premiseCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomePremise>>>>()
 
@@ -156,14 +160,12 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 	const certain: unknown[] = []
 	const possible: unknown[] = []
 	const open: Undecided[] = []
-	let unread = composition.sources.some(source => source.optional !== undefined)
 	for (const start of operation.outcomes) {
 		if (!replacementsFrom(operation, [start.id]).has(outcomeId)) continue
 		const chosen = selectionOf(operation, composition, start)
 		const selection: Selection = blind ? { certain: FALSE, possible: chosen.possible, undecided: composition.unlisted } : chosen
 		if (selection.possible === FALSE) continue
 		const route = selectionFrom(world, operation, start, outcomeId)
-		if (route.open !== undefined || selection.undecided.some(part => part.predicate === TRUE)) unread = true
 		if (route.state !== undefined) {
 			certain.push(allOf([selection.certain, route.state]))
 			possible.push(allOf([selection.possible, route.state]))
@@ -174,11 +176,8 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 	}
 	// 確定選到的輸入，不管別條路求不求得出都是它。
 	const settled = anyOf(certain)
-	return { status: 'complete', certain: settled, possible: anyOf(possible), open: open.map(part => ({ ...part, predicate: allOf([part.predicate, notOf(settled)]) })), ...(unread ? { unread: true as const } : {}) }
+	return { status: 'complete', certain: settled, possible: anyOf(possible), open: open.map(part => ({ ...part, predicate: allOf([part.predicate, notOf(settled)]) })) }
 }
-
-/** 前提的全部 Predicate 的引用。 */
-const premiseReferences = (premise: Extract<OutcomePremise, { status: 'complete' }>): readonly ExpressionReference[] => [premise.certain, premise.possible, ...premise.open.map(part => part.predicate)].flatMap(holds => referencesOf({ holds }))
 
 /**
  * 一個操作的合成（D463 (3)）：每個來源（{@link operationOutcomeSources}）給每個結果的條件（`gives`）、可能給的結果和沒有答案的輸入（`undecided`：表的缺口和矛盾、讀到的值
@@ -886,14 +885,14 @@ export async function checkClaim(world: ExpressionWorld, premise: unknown, prope
 	}
 }
 
-/** 給的輸入在這份內容上：也讓主張不成立（`broken`）、成立（`holds`，包括那裡不會發生），或重放不出來（`unknown`：不合法、讀到別的名詞、求不出值）。 */
-export type ReplayOutcome = 'broken' | 'holds' | 'unknown'
+/** 給的輸入在這份內容上：也讓主張不成立（`broken`）、成立（`holds`，包括那裡不會發生）、算完了但分不出走不走得到（`undecidable`，D525、D527），或重放不出來（`unknown`：不合法、讀到別的名詞、求不出值）。 */
+export type ReplayOutcome = 'broken' | 'holds' | 'undecidable' | 'unknown'
 
 /** 重放時，讀到的決策表輸出最多試幾種組合；更多時算重放不出來。 */
 const MAX_REPLAY_OUTPUTS = 256
 const NOT_REPLAYED: ConclusionVerdict = { status: 'incomplete', reason: 'the given inputs cannot be evaluated here' }
 
-export const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : 'unknown'
+export const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : verdict.status === 'incomplete' && verdict.settled ? 'undecidable' : 'unknown'
 
 /**
  * 在一組前提下，給的輸入（另一份內容上的反例，`replay.ts`）是不是也讓性質不成立。決策表的輸出不照給的值：那是另一份內容的表決定的。`answers` 是這份內容的表可能給的值，每一種都試；
@@ -1244,39 +1243,60 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 		const again = await proveWith([...compared, ...parts])
 		return { ...again, cost: first.cost + again.cost }
 	}
-	const returnedRead = invariantReturnedReads(world, subject)
-	if (returnedRead.length === 0) return prove(true)
+	const basis = invariantPremise(world, subject)
+	// 讀到的全部是這次呼叫的參數（D521，見檔頭）：不加「操作前就滿足」。那個前提沒有限制存下來的資料，拿掉它找到的反例和一般的一樣是已知矛盾，不用再分。
+	if (basis !== 'returned') return prove(basis === 'before')
 	// 讀到這個操作回傳的名詞（見檔頭）：它的值只屬於這一次呼叫，不拿「操作前就滿足 invariant」當前提——那個前提會把真的會發生的呼叫排除掉、證出錯的「成立」（只讀 `params` 算出的回傳值時，前提就是結論）。
 	const free = await prove(false)
 	if (free.verdict.status !== 'counterexample') return free
-	// 沒有讀到存下來的資料：操作前沒有「不該有的資料」可以說，反例就是真的會發生的呼叫。
-	if (readsOnlyThisCall(world, operation, subject.predicate, premise, effectReads)) return free
+	// 算出來的值沒有用到存下來的資料：拿掉的前提沒有限制它，反例和只讀參數時一樣是已知矛盾。條件讀什麼不影響（D525）。
+	if (readsOnlyThisCall(world, operation, subject.predicate, effectReads)) return free
 	const assumed = await prove(true)
 	const cost = free.cost + assumed.cost
 	if (assumed.verdict.status === 'counterexample') return { ...assumed, cost }
-	const returned = returnedNouns(world.operation(subject.operation)?.outcomes ?? [])
+	const returnedRead = invariantReturnedReads(world, subject)
+	const returned = returnedNouns(operation.outcomes)
 	const given = [...(returnedRead.some(noun => returned.has(noun)) ? ['returns'] : []), ...(returnedRead.some(noun => !returned.has(noun)) ? ['picks'] : [])].join(' or ')
-	return { verdict: { status: 'incomplete', reason: `the Predicate reads ${names(returnedRead)}, which the operation ${given} and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. State what the stored data must satisfy in a condition or in the type of the nouns` }, cost }
+	// 加上前提的那一次沒有算完時，那裡可能還有真的反例，不能說檢查算完了。
+	const settled = assumed.verdict.status === 'proved' || assumed.verdict.status === 'vacuous' || assumed.verdict.status === 'sampled'
+	return { verdict: { status: 'incomplete', ...(settled ? { settled } : {}), reason: `the Predicate reads ${names(returnedRead)}, which the operation ${given} and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. Its value is computed from stored data, and it is not known whether that data can occur (D525). State what the stored data must satisfy in a condition or in the type of the nouns` }, cost }
 }
 
 /**
- * invariant 的 Predicate、相關的 `effect` 和前提遞移讀到的，是不是全部只屬於這一次呼叫：這個操作的參數（{@link callParams}）和它回傳的名詞，也沒有讀 Lifecycle
- * 的狀態。由定義算出的名詞（包括它回傳的）看定義讀什麼：從存下來的資料算出的不算。判斷不了的都不算：引用解析不到、前提有看不出讀什麼的來源（{@link OutcomePremise} 的 `unread`），或讀到的名詞用 ref 指到存下來的 list（哪些識別值存在由那份資料決定）。
+ * 算出 invariant 的 Predicate 的值用到的（Predicate 和相關的 `effect`，遞移），是不是全部只屬於這一次呼叫：這個操作的參數（{@link callParams}）和它回傳的名詞，也沒有讀 Lifecycle
+ * 的狀態。由定義算出的名詞（包括它回傳的）看定義讀什麼：從存下來的資料算出的不算。引用解析不到的不算。選到這個結果的條件讀什麼不看（D525）。
  */
-function readsOnlyThisCall(world: ExpressionWorld, operation: WorldOperation, predicate: string, premise: Extract<OutcomePremise, { status: 'complete' }>, effectReads: readonly ExpressionReference[]): boolean {
-	if (premise.unread) return false
-	const own = new Set<unknown>([...callParams(operation), ...returnedOnlyAfter(world, operation.id)])
-	const closure = closureOf(world, [predicate], [...effectReads, ...premiseReferences(premise)])
-	const computed = computedNouns(world, closure)
-	if (closure.problems.length > 0 || closure.states.size > 0 || computed.problem !== undefined) return false
-	const tables = outputReads(world, [...closure.outputs, ...computed.outputs.values()])
-	if ('reason' in tables || tables.lifecycles.size > 0) return false
-	const read = [...[...closure.nouns].filter(noun => !closure.typeOnly.has(noun) && !computed.outputs.has(noun)), ...tables.nouns]
-	return read.every(noun => own.has(noun) && refReferences(world.noun(noun)?.type).every(reference => own.has(reference.target)))
+function readsOnlyThisCall(world: ExpressionWorld, operation: WorldOperation, predicate: string, effectReads: readonly ExpressionReference[]): boolean {
+	const own = [...callParams(operation), ...returnedOnlyAfter(world, operation.id)]
+	return valuesRead(world, closureOf(world, [predicate], effectReads))?.every(noun => own.includes(noun)) ?? false
 }
 
-/** 一個錨在操作上的 invariant 讀到的、這個操作回傳的名詞（遞移，不看是哪個結果回傳的，也不看有沒有 `definedBy`），和系統自己挑的名詞（D524）。有的話證明不用「操作前就滿足」的前提（見檔頭）。 */
-export function invariantReturnedReads(world: ExpressionWorld, subject: Pick<InvariantSubject, 'operation' | 'predicate'>): readonly string[] {
+/** 一個閉包讀到值的名詞（遞移：由定義算出的名詞換成定義讀的，決策表輸出換成表讀的；只當型別的不算）。讀到 Lifecycle 的狀態，或看不出讀什麼時是 undefined。 */
+function valuesRead(world: ExpressionWorld, closure: Closure): readonly string[] | undefined {
+	const computed = computedNouns(world, closure)
+	if (closure.problems.length > 0 || closure.states.size > 0 || computed.problem !== undefined) return undefined
+	const tables = outputReads(world, [...closure.outputs, ...computed.outputs.values()])
+	if ('reason' in tables || tables.lifecycles.size > 0) return undefined
+	return [...[...closure.nouns].filter(noun => !closure.typeOnly.has(noun) && !computed.outputs.has(noun)), ...tables.nouns]
+}
+
+/**
+ * 錨在操作上的 invariant 的證明加不加「操作前 Predicate 成立」這個前提（見檔頭）：
+ * - `returned`：讀到這個操作回傳的名詞（D515）或系統挑的名詞（D524），不加；
+ * - `call`：讀到的全部是只屬於這一次呼叫的參數（{@link callParams}，D521），不加。什麼都沒讀到的也是：沒有存下來的資料可以假設；
+ * - `before`：其他的照舊加。只看讀到的值：參數用 ref 指到存下來的 list、Predicate 沒有沿著它讀時，讀到的還是這次呼叫的值。
+ */
+export function invariantPremise(world: ExpressionWorld, subject: Pick<InvariantSubject, 'operation' | 'predicate'>): 'before' | 'returned' | 'call' {
+	if (invariantReturnedReads(world, subject).length > 0) return 'returned'
+	const operation = world.operation(subject.operation)
+	const read = operation && valuesRead(world, closureOf(world, [subject.predicate]))
+	if (!read) return 'before'
+	const params = callParams(operation)
+	return read.every(noun => params.includes(noun)) ? 'call' : 'before'
+}
+
+/** 一個錨在操作上的 invariant 讀到的、這個操作回傳的名詞（遞移，不看是哪個結果回傳的，也不看有沒有 `definedBy`），和系統自己挑的名詞（D524）。有的話證明不用「操作前就滿足」的前提（{@link invariantPremise}）。 */
+function invariantReturnedReads(world: ExpressionWorld, subject: Pick<InvariantSubject, 'operation' | 'predicate'>): readonly string[] {
 	const outcomes = world.operation(subject.operation)?.outcomes ?? []
 	return targetNounsRead(world, [{ kind: 'definition', id: subject.predicate }], new Set([...returnedNouns(outcomes), ...operationChoices(outcomes)]))
 }
@@ -1565,22 +1585,22 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 		}
 		const checked = await checkOperationInvariant(world, subject, lifecycles)
 		const verdict = checked.verdict
-		// 讀到回傳的名詞時沒有「操作前滿足」的前提，訊息也不提。
-		const returned = invariantReturnedReads(world, subject)
+		// 沒有「操作前滿足」的前提時，訊息也不提。
+		const assumed = invariantPremise(world, subject) === 'before'
 		if (verdict.status === 'counterexample') {
 			findings.push({
 				...base,
 				kind: 'knownContradiction',
 				code: 'anchor.effect_breaks_invariant',
-				message: `For inputs that select the outcome ${outcomeKey}${returned.length === 0 ? ` and satisfy the Predicate ${predicateKey} before the operation, the effects of the outcome make it false after` : `, the effects of the outcome make the Predicate ${predicateKey} false after`}: ${show(shownInputs(verdict.inputs, invariantReadsOnlyAfter(world, subject)))}${verdict.followUp ? ` become ${show(verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}; 11 §7.4, D361, D464, D495).`,
+				message: `For inputs that select the outcome ${outcomeKey}${assumed ? ` and satisfy the Predicate ${predicateKey} before the operation, the effects of the outcome make it false after` : `, the effects of the outcome make the Predicate ${predicateKey} false after`}: ${show(shownInputs(verdict.inputs, invariantReadsOnlyAfter(world, subject)))}${verdict.followUp ? ` become ${show(verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}; 11 §7.4, D361, D464, D495).`,
 				sampling: { claim: 'invariant', definition: subject.predicate, inputs: verdict.inputs, ...(verdict.followUp ? { followUp: verdict.followUp } : {}), minimal: verdict.minimal, found: verdict.found },
 			})
 		}
 		else if (verdict.status === 'incomplete') {
-			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `The Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey}: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })
+			findings.push({ ...base, kind: 'checkIncomplete', code: 'anchor.invariant_proof_incomplete', message: `The Predicate ${predicateKey} was not checked after the effects of the outcome ${outcomeKey}: ${verdict.reason} (11 §7.4, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate, ...(verdict.settled ? { settled: verdict.settled } : {}) } })
 		}
 		else if (verdict.status === 'vacuous') {
-			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_vacuous', message: `No valid input ${returned.length === 0 ? `both selects the outcome ${outcomeKey} and satisfies the Predicate ${predicateKey} before the operation` : `selects the outcome ${outcomeKey}`} (proved), so the invariant after the outcome checks nothing (11 §7.4, D360, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })
+			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_vacuous', message: `No valid input ${assumed ? `both selects the outcome ${outcomeKey} and satisfies the Predicate ${predicateKey} before the operation` : `selects the outcome ${outcomeKey}`} (proved), so the invariant after the outcome checks nothing (11 §7.4, D360, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })
 		}
 	}
 	return findings
