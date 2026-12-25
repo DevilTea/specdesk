@@ -13,6 +13,7 @@ import { expressionWorkspace, indexOf, write } from './support/expressions'
 
 // 和逐一列舉的參考答案對照（11 §7.4〔共識：D524〕）：隨機的條件、`choice` 和 invariant，輸入和挑法都少到可以全部試過。前提常常加上很少輸入碰得到的條件，抽樣就遮不住證錯。
 // - 說「每次都挑得到」時，選到結果的每一組輸入真的都有符合限制的值；說「挑不到」時，那組輸入真的選到結果、而且一個值都不收。
+// - 挑的值有整數和一位小數兩種，限制也拿算出來的小數和它比：另一邊不一定寫得成挑的值的型別。
 // - invariant 說已證明時，每一種挑法都成立；說有反例時真的有。
 // 預設跑 `CASES` 題；要多跑時設 `CHOICE_RANDOM_CASES`、`CHOICE_RANDOM_SEED`。
 
@@ -44,6 +45,7 @@ function randomOf(seed: number): Random {
 }
 
 const int = (value: number) => ({ literal: { type: 'integer', value: String(value) } })
+const decimal = (value: number) => ({ literal: { type: 'decimal', value: String(value) } })
 const OPERATORS: Readonly<Record<string, (left: number, right: number) => boolean>> = { eq: (a, b) => a === b, neq: (a, b) => a !== b, lt: (a, b) => a < b, lte: (a, b) => a <= b, gt: (a, b) => a > b, gte: (a, b) => a >= b }
 const operatorOf = (random: Random) => Object.entries(OPERATORS)[random(6)]!
 const compared = (random: Random, left: unknown, right: unknown, a: (values: Values) => number, b: (values: Values) => number): Condition => {
@@ -54,7 +56,15 @@ const compared = (random: Random, left: unknown, right: unknown, a: (values: Val
 /** 讀到挑的值的條件。 */
 function onPick(random: Random): Condition {
 	const pick = { noun: 'pick' }
-	switch (random(5)) {
+	switch (random(6)) {
+		case 5: {
+			// 乘出來的值常常寫不成挑的值的型別；多半是等於，才會拿它當候選。
+			const factor = [0.25, 0.5, 0.75, 1, 1.5, 2.5][random(6)]!
+			const more = random(2)
+			const node = { op: 'add', args: [{ op: 'mul', args: [{ noun: 'amount' }, decimal(factor)] }, int(more)] }
+			const value = (values: Values) => values.amount * factor + more
+			return random(4) === 0 ? compared(random, pick, node, values => values.pick, value) : { node: { op: 'eq', args: [pick, node] }, holds: values => values.pick === value(values) }
+		}
 		case 0: {
 			const on = random(2) === 0
 			const same = { op: 'eq', args: [{ field: 'id', of: 'i' }, pick] }
@@ -99,9 +109,14 @@ function joined(random: Random, left: Condition, right: Condition): Condition {
 	}
 }
 
-const PICKS = [1, 2, 3, 4]
+const IDS = [1, 2, 3, 4]
+/** 挑的值的型別和每一個值。 */
+const PICKED = [
+	{ type: { type: 'integer', min: '1', max: '4' }, kept: { type: 'integer', min: '0', max: '9' }, values: IDS },
+	{ type: { type: 'decimal', scale: 1, min: '0.5', max: '1.5' }, kept: { type: 'decimal', scale: 1, min: '0', max: '9' }, values: Array.from({ length: 11 }, (_, at) => (5 + at) / 10) },
+] as const
 /** 最多幾筆的每一份清單（筆的順序不影響這裡的條件）。 */
-const listsOf = (most: number): readonly (readonly Row[])[] => PICKS.reduce<readonly (readonly Row[])[]>((lists, id) => lists.flatMap(list => list.length === most ? [list] : [list, [...list, { id, on: true }], [...list, { id, on: false }]]), [[]])
+const listsOf = (most: number): readonly (readonly Row[])[] => IDS.reduce<readonly (readonly Row[])[]>((lists, id) => lists.flatMap(list => list.length === most ? [list] : [list, [...list, { id, on: true }], [...list, { id, on: false }]]), [[]])
 
 const noun = (key: string, type: unknown): SemanticOperation => ({ op: 'create', kind: 'noun', data: { key, title: key, definition: `${key}。`, type } } as unknown as SemanticOperation)
 const rule = (key: string, anchor: object, expression: object): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:${key}`, data: { parent: 'tmp:f', statement: `${key}。`, anchors: [{ operationId: 'go', ...anchor }], expression } } as unknown as SemanticOperation)
@@ -110,6 +125,7 @@ const predicated = (key: string, kind: string, outcome: string, predicate: unkno
 /** 一題：`fresh` 時挑的值是加進 `items` 的新識別值，不問 invariant。 */
 function caseOf(random: Random) {
 	const fresh = random(4) === 0
+	const picked = PICKED[fresh ? 0 : random(2)]!
 	const condition = joined(random, onInputs(random), onInputs(random, random(2) === 0))
 	const limit = random(2) === 0 ? onPick(random) : joined(random, onPick(random), random(2) === 0 ? onPick(random) : onInputs(random))
 	const more = random(2)
@@ -117,15 +133,15 @@ function caseOf(random: Random) {
 	const operations: SemanticOperation[] = [
 		noun('items', { type: 'list', identity: 'id', maxItems: fresh ? 3 : 2, fields: [{ key: 'id', type: { type: 'integer', min: '1', max: '4' } }, { key: 'on', type: { type: 'boolean' } }] }),
 		noun('amount', { type: 'integer', min: '0', max: '2' }),
-		noun('pick', { type: 'integer', min: '1', max: '4' }),
-		noun('kept', { type: 'integer', min: '0', max: '9' }),
+		noun('pick', picked.type),
+		noun('kept', picked.kept),
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
 		{ op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: 'go', params: ['amount'], outcomes: [{ key: 'full', code: 'FULL', title: 'full', kind: 'failure' }, { key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: [fresh ? 'items' : 'kept'], choices: [{ noun: 'pick', ...(fresh ? { fresh: true } : {}) }] }] } } as unknown as SemanticOperation,
 		predicated('allowed', 'condition', 'full', condition.node),
 		predicated('limit', 'choice', 'done', limit.node),
 		rule('sets', { kind: 'effect', outcome: 'done' }, { effects: [{ outcome: 'done', set: fresh ? { items: { edit: { add: [{ record: { id: { noun: 'pick' }, on: { literal: { type: 'boolean', value: true } } } }] } } } : { kept: { op: 'add', args: [{ noun: 'pick' }, int(more)] } } }] }),
 	]
-	return { fresh, condition, limit, more, operations, after }
+	return { fresh, values: picked.values, condition, limit, more, operations, after }
 }
 
 describe('picked values against every input and every pick', () => {
@@ -145,9 +161,9 @@ describe('picked values against every input and every pick', () => {
 			const lifecycles = indexLifecycleResolver(index)
 			const lists = listsOf(question.fresh ? 3 : 2)
 			const selected = lists.flatMap(items => [0, 1, 2].map(amount => ({ items, amount, pick: 0, kept: 0 }))).filter(values => question.condition.holds(values))
-			const picks = (values: Values) => PICKS.filter(pick => question.limit.holds({ ...values, pick }) && (!question.fresh || values.items.every(item => item.id !== pick)))
+			const picks = (values: Values) => question.values.filter(pick => question.limit.holds({ ...values, pick }) && (!question.fresh || values.items.every(item => item.id !== pick)))
 			const { verdict } = await checkChoice(world, choiceSubjects(world, aliases['tmp:go']!)[0]!, lifecycles)
-			const shown = JSON.stringify({ number, operations: question.operations.slice(6), verdict })
+			const shown = JSON.stringify({ number, operations: question.operations.slice(2), verdict })
 			tally(`choice ${verdict.status}`)
 			if (verdict.status === 'proved' || verdict.status === 'vacuous') expect(selected.filter(values => picks(values).length === 0), shown).toEqual([])
 			if (verdict.status === 'vacuous') expect(selected, shown).toEqual([])
@@ -162,12 +178,13 @@ describe('picked values against every input and every pick', () => {
 			if (claimed.status === 'proved') {
 				expect(broken, `${shown} ${JSON.stringify(question.after.node)}`).toBe(false)
 				// 限制讓一些輸入挑不到時，已證明的主張不能只靠排除它們：什麼值都可以時也要成立。
-				if (selected.some(values => picks(values).length === 0)) expect(selected.some(values => PICKS.some(pick => !after({ ...values, kept: pick + question.more }) && Array.from({ length: 10 }, (_, kept) => kept).some(kept => after({ ...values, kept })))), shown).toBe(false)
+				if (selected.some(values => picks(values).length === 0)) expect(selected.some(values => question.values.some(pick => !after({ ...values, kept: pick + question.more }) && Array.from({ length: 10 }, (_, kept) => kept).some(kept => after({ ...values, kept })))), shown).toBe(false)
 			}
 			if (claimed.status === 'counterexample') expect(broken, `${shown} ${JSON.stringify(question.after.node)}`).toBe(true)
 		}
 		// 每一種結論都真的碰到，才算有對照。
 		expect(counts['choice proved'] ?? 0).toBeGreaterThan(CASES / 10)
 		expect(counts['choice counterexample'] ?? 0).toBeGreaterThan(CASES / 10)
+		if (process.env.CHOICE_RANDOM_CASES) process.stderr.write(`${JSON.stringify(counts)}\n`)
 	}, 30_000 + CASES * 2_000)
 })

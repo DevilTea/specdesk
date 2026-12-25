@@ -19,15 +19,15 @@ import { anyOf, isPresent, notOf } from './stored-conditions'
  *
  * **`fresh`**：和「這個結果的 `effect` 用 `edit.add` 加進去、直接拿它當識別值」的每一份清單現有的識別值都不同，也和同一個結果裡加進同一份清單的其他 `fresh` 不同。「直接」是識別值的運算式沿公式、由定義算出的
  * 名詞一路解開後正好是它（{@link resolvesTo}）。識別值是用它算出來的（`if` 的一支、加一、整份換成清單公式）時，看不出要和什麼不同：不能當成沒有事，也不能多給一個作者沒有寫的限制，所以提醒
- * （`operation.fresh_not_compared`，D 級）。一份清單都沒有時同樣提醒。
+ * （`operation.fresh_not_compared`，D 級），同一份清單另外也有直接用它的也一樣。識別值的型別和它不同、比不了的，和一份清單都沒有時，同樣提醒。
  *
  * **挑到的值什麼時候有**：選到挑它的結果時才有，只屬於這一次呼叫。condition、permission 和別的結果的 `effect`、`choice` 都不能讀它（B 級）。
  *
  * 證明怎麼用這些限制、有沒有「挑不到」在 `choice-checks.ts`。
  */
 
-/** 一個 `fresh` 的名詞要和哪些清單的識別值不同；`unclear` 是識別值用它算出來、看不出要不要不同的清單。 */
-export type FreshUse = Readonly<{ noun: string; lists: readonly string[]; unclear: readonly string[] }>
+/** 一個 `fresh` 的名詞要和哪些清單的識別值不同；`unclear` 是識別值用它算出來、看不出要不要不同的清單，`unlike` 是直接用它、但型別不同而比不了的清單。 */
+export type FreshUse = Readonly<{ noun: string; lists: readonly string[]; unclear: readonly string[]; unlike: readonly string[] }>
 
 /** 運算式沿公式、由公式算出的名詞解開後正好是這個名詞。 */
 export function resolvesTo(world: ExpressionWorld, value: unknown, noun: string): boolean {
@@ -53,6 +53,12 @@ function effectsOn(world: ExpressionWorld, operationId: string, outcomeId: strin
 	return operationAnchoredRules(world, operationId).flatMap(entry => entry.anchors.some(anchor => anchor.kind === 'effect' && anchor.outcome === outcomeId) ? ruleEffects(entry.data.expression).filter(effect => effect.outcome === outcomeId) : [])
 }
 
+/** 清單的識別值是哪一種型別。 */
+function identityKind(world: ExpressionWorld, list: string): string | undefined {
+	const type = world.noun(list)?.type
+	return type?.type === 'list' ? type.fields.find(field => field.id === type.identity)?.type.type : undefined
+}
+
 /** 一個結果的 `fresh` 名詞和它們的清單（見檔頭）。 */
 export function freshUses(world: ExpressionWorld, operationId: string, outcome: StoredOutcome): readonly FreshUse[] {
 	const fresh = (outcome.choices ?? []).filter(choice => choice.fresh).map(choice => choice.noun)
@@ -61,6 +67,7 @@ export function freshUses(world: ExpressionWorld, operationId: string, outcome: 
 	return fresh.map((noun) => {
 		const lists = new Set<string>()
 		const unclear = new Set<string>()
+		const unlike = new Set<string>()
 		for (const effect of effects) {
 			for (const [list, entry] of Object.entries(effect.set)) {
 				const type = world.noun(list)?.type
@@ -75,7 +82,7 @@ export function freshUses(world: ExpressionWorld, operationId: string, outcome: 
 				for (const item of change?.add ?? []) {
 					const value = isRecord(item) && isRecord(item.record) ? item.record[identity] : undefined
 					if (value === undefined) continue
-					if (resolvesTo(world, value, noun)) lists.add(list)
+					if (resolvesTo(world, value, noun)) (identityKind(world, list) === world.noun(noun)?.type?.type ? lists : unlike).add(list)
 					else if (readsNoun(world, value, noun)) unclear.add(list)
 				}
 				// 改掉原有的一筆的識別值，不是加進去一筆。
@@ -83,7 +90,7 @@ export function freshUses(world: ExpressionWorld, operationId: string, outcome: 
 				if (renamed !== undefined && readsNoun(world, renamed, noun)) unclear.add(list)
 			}
 		}
-		return { noun, lists: [...lists].sort(), unclear: [...unclear].filter(list => !lists.has(list)).sort() }
+		return { noun, lists: [...lists].sort(), unclear: [...unclear].sort(), unlike: [...unlike].sort() }
 	})
 }
 
@@ -119,8 +126,6 @@ export function freshConditions(world: ExpressionWorld, operationId: string, out
 	for (const { noun, lists } of uses) {
 		for (const list of lists) {
 			const type = world.noun(list)!.type as StoredListType
-			// 型別對不上時 `effect` 自己編譯不過（validate 報）。
-			if (type.fields.find(field => field.id === type.identity)?.type.type !== typeOf(noun)) continue
 			const apart = everyItem(list, { op: 'neq', args: [{ field: type.identity, of: MAPPED_ITEM }, { noun }] })
 			found.push(type.optional ? anyOf([notOf(isPresent({ noun: list })), apart]) : apart)
 		}
@@ -197,8 +202,9 @@ export function choiceFindings(world: ExpressionWorld, operationId: string): rea
 			const use = uses.get(id)!
 			const remind = (message: string, target = id) => found.push({ level: 'advisory', kind: 'unfinished', code: 'operation.fresh_not_compared', path: `${path}/fresh`, target, message: `${message} (11 §2, D524).` })
 			const FIX = `Use { noun: ${shown(id)} } itself as the identity of the item an effect adds with edit.add, or state what it must differ from in a choice Rule`
-			for (const other of use.unclear) remind(`${shown(id)} is fresh, and the effects of the outcome ${outcome.key} compute identities of ${shown(other)} from it without using it directly, so whether it must differ from the identities ${shown(other)} already has is not known, and nothing is assumed about it. ${FIX}`, other)
-			if (use.lists.length === 0 && use.unclear.length === 0) remind(`${shown(id)} is fresh, and no effect of the outcome ${outcome.key} adds an item with it as the identity, so there is nothing it must differ from and nothing is checked. ${FIX}`)
+			for (const other of use.unclear) remind(`${shown(id)} is fresh, and the effects of the outcome ${outcome.key} compute identities of ${shown(other)} from it without using it directly, so whether those must differ from the identities ${shown(other)} already has is not known, and nothing is assumed about them. ${FIX}`, other)
+			for (const other of use.unlike) remind(`${shown(id)} is fresh, and the effects of the outcome ${outcome.key} use it as the identity of an item of ${shown(other)}, whose identities have another type, so the two cannot be compared and nothing is assumed about it. Give ${shown(id)} the type of that identity`, other)
+			if (use.lists.length === 0 && use.unclear.length === 0 && use.unlike.length === 0) remind(`${shown(id)} is fresh, and no effect of the outcome ${outcome.key} adds an item with it as the identity, so there is nothing it must differ from and nothing is checked. ${FIX}`)
 		}
 	}
 	return found

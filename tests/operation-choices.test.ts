@@ -35,6 +35,7 @@ import { expressionWorkspace, indexOf, refusalOf, revisionOf, validate, write } 
 // (5) `choice` 要讀到挑的名詞，每個挑的名詞要有限制；夾帶前提不能默默排除輸入。 (6) 挑的名詞不能同時是參數、會改的、回傳的，別的地方也不能讀。
 // (7) 例子列寫實際挑到的值，用不到時寫 `null`。
 
+const OF_CHOICES = /^operation\.(?:choice|fresh)/u
 const cleanup: string[] = []
 afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
@@ -399,8 +400,25 @@ describe('fresh (2)', () => {
 		const space = await workspace([VERSIONS(), NUMBER(), FEATURE, save({ fresh: true }), effect('tmp:e', set), room])
 		const items = await found(space)
 		expect(items).toContain('unfinished operation.fresh_not_compared /outcomes/1/choices/0/fresh')
+		// 看不出來的是哪一份清單。
+		if (_ !== 'it is not an identity') expect((await only(space, 'operation.fresh_not_compared')).map(item => item.target)).toEqual([space.ids['tmp:versions']])
 		// 沒有多給限制：識別值可能重複還是找得到。
 		expect(items).toContain('knownContradiction effect.result_out_of_range /outcomes/1')
+	})
+
+	it.each<[string, Json, Json]>([
+		['a formula replaces the whole list', { versions: { formula: 'rebuilt' } }, { formulas: { rebuilt: { type: { noun: 'versions' }, expression: { op: 'collect', list: 'versions', as: 'v', of: { record: { number: plus(of('v', 'number'), { noun: 'newNumber' }), size: of('v', 'size') } } } } } }],
+		['the identity of an item is changed to it', { versions: { edit: { change: { as: 'v', where: eq(of('v', 'number'), int(1)), set: { number: { noun: 'newNumber' } } } } } }, {}],
+		['another added item computes its identity from it', { versions: { edit: { add: [{ record: { number: { noun: 'newNumber' }, size: int(0) } }, { record: { number: plus({ noun: 'newNumber' }), size: int(0) } }] } } }, {}],
+	])('says which list it could not compare it with when %s', async (_, set, expression) => {
+		const space = await workspace([VERSIONS(), NUMBER(), FEATURE, save({ fresh: true }), effect('tmp:e', set, 'done', expression), condition('tmp:room', cmp('lt', count('versions'), int(4)))])
+		expect((await validate(space.engine)).filter(item => item.level === 'error')).toEqual([])
+		expect((await only(space, 'operation.fresh_not_compared')).map(item => item.target)).toEqual([space.ids['tmp:versions']])
+	})
+
+	it('says so when the identity has a type it cannot be compared with', async () => {
+		const space = await workspace([VERSIONS(), noun('newNumber', TEXT), FEATURE, save({ fresh: true }), add, room])
+		expect((await only(space, 'operation.fresh_not_compared')).map(item => [item.target, item.message.includes('have another type')])).toEqual([[space.ids['tmp:versions'], true]])
 	})
 
 	it('knows a formula that only passes it on', async () => {
@@ -446,6 +464,150 @@ describe('nothing to pick (4)', () => {
 		// 等於藏在 `not` 裡，看不出候選，要靠比過的值以外的那一個。
 		expect(await found(await picks('chosen', [CHOSEN, other], not(any(eq({ noun: 'chosen' }, { noun: 'other' }), eq({ noun: 'chosen' }, { literal: { type: 'text', value: 'a' } })))), /^operation\.choice_impossible/u)).toEqual([])
 		expect(await found(await picks('newNumber', [NUMBER(), noun('amount', { type: 'integer', min: '0' })], not(cmp('lte', { noun: 'newNumber' }, plus({ noun: 'amount' }, { noun: 'amount' })))), /^operation\.choice_impossible/u)).toEqual([])
+	})
+
+	const Q = (max = '4') => noun('q', { type: 'integer', min: '1', max })
+	const HALF = { literal: { type: 'decimal', value: '0.5' } }
+	const times = (left: unknown, right: unknown) => cmp('mul', left, right)
+	/** 挑 `pick`、存進 `kept`；`holds` 是限制。 */
+	const picking = (type: Json, holds: unknown, extra: readonly SemanticOperation[], more: readonly SemanticOperation[] = [], params: readonly string[] = ['q']) => workspace([...extra, noun('pick', type), ...(type.type === 'enum' ? [] : [noun('kept', type), effect('tmp:e', { kept: { noun: 'pick' } })]), FEATURE, operation('go', [FULL, outcome('done', { ...(type.type === 'enum' ? {} : { changes: ['kept'] }), choices: ['pick'] })], params), choice('tmp:r', holds), ...more])
+	const IMPOSSIBLE = 'knownContradiction operation.choice_impossible /outcomes/1/choices'
+	const UNSETTLED = 'checkIncomplete operation.choice_check_incomplete /outcomes/1/choices'
+
+	const ONE_PLACE = { type: 'decimal', scale: 1, min: '0', max: '99' }
+
+	it.each<[string, Json, unknown, SemanticOperation]>([
+		['half of an integer is not always an integer', { type: 'integer', min: '0', max: '9' }, times({ noun: 'q' }, HALF), Q()],
+		['a quarter takes two places', ONE_PLACE, times({ noun: 'q' }, { literal: { type: 'decimal', value: '0.25' } }), Q()],
+		['one more than a value with two places', ONE_PLACE, plus({ noun: 'q' }), noun('q', { type: 'decimal', scale: 2, min: '1', max: '4' })],
+		['a noun with more places', ONE_PLACE, { noun: 'q' }, noun('q', { type: 'decimal', scale: 2, min: '1', max: '4' })],
+		['above the range', { type: 'integer', min: '0', max: '3' }, plus({ noun: 'q' }), Q()],
+		['below the range', { type: 'integer', min: '3', max: '9' }, plus({ noun: 'q' }), Q()],
+	])('does not take a computed value that is not a value of the type for a pick: %s', async (_, type, value, input) => {
+		// invariant 排除了挑不到的那些輸入：不能靠它說成已證明。
+		const space = await picking(type, eq({ noun: 'pick' }, value), [input], [invariant('tmp:same', eq({ noun: 'kept' }, value))])
+		expect(await found(space, OF_CHOICES)).toEqual([IMPOSSIBLE])
+		expect(await replayed(space, 'operation.choice_impossible')).toBe('broken')
+		expect(await invariantOf(space, 'tmp:same')).toMatchObject({ status: 'incomplete' })
+	})
+
+	it.each<[string, Json, unknown, SemanticOperation]>([
+		['twice an integer', { type: 'integer', min: '0', max: '9' }, times({ noun: 'q' }, int(2)), Q()],
+		['half of an integer with one place', ONE_PLACE, times({ noun: 'q' }, HALF), Q()],
+		['rounded', { type: 'integer', min: '0', max: '9' }, { op: 'round', arg: times({ noun: 'q' }, HALF), scale: 0, rounding: 'up' }, Q()],
+	])('takes one that is: %s', async (_, type, value, input) => {
+		expect(await choiceOf(await picking(type, eq({ noun: 'pick' }, value), [input]))).toEqual({ status: 'proved' })
+	})
+
+	it('does not count inputs where the value it equals cannot be computed as ones with a pick', async () => {
+		// q 是 0 時除不出來：符不符合限制不知道，不是挑不到，也不是挑得到。
+		const divided = { op: 'div', args: [int(6), { noun: 'q' }], scale: 1, rounding: 'down' }
+		expect(await found(await picking({ type: 'integer', min: '0', max: '9' }, eq({ noun: 'pick' }, divided), [noun('q', { type: 'integer', min: '0', max: '3' })]), OF_CHOICES)).toEqual([UNSETTLED])
+		// 先找到挑得到的輸入，再來才輪到除不出來的那一個。
+		const later = { op: 'div', args: [int(6), cmp('sub', int(3), { noun: 'q' })], scale: 1, rounding: 'down' }
+		expect(await found(await picking({ type: 'integer', min: '0', max: '9' }, eq({ noun: 'pick' }, later), [Q('3')]), OF_CHOICES)).toEqual([UNSETTLED])
+		expect(await found(await picking({ type: 'integer', min: '0', max: '9' }, cmp('gte', { noun: 'pick' }, divided), [noun('q', { type: 'integer', min: '0', max: '3' })]), OF_CHOICES)).toEqual([UNSETTLED])
+	})
+
+	it('tries every value of a small type when the proof cannot tell', async () => {
+		const both = [Q('3'), noun('w', { type: 'integer', min: '1', max: '3' })]
+		const product = times({ noun: 'q' }, { noun: 'w' })
+		const small = { type: 'integer', min: '0', max: '3' }
+		expect(await found(await picking(small, eq(product, plus({ noun: 'pick' }, int(4))), both, [], ['q', 'w']), OF_CHOICES)).toEqual([IMPOSSIBLE])
+		const undefinedAtOne = { op: 'div', args: [product, cmp('sub', { noun: 'q' }, int(1))], scale: 0, rounding: 'down' }
+		expect(await found(await picking(small, eq(undefinedAtOne, plus({ noun: 'pick' }, int(20))), [noun('q', { type: 'integer', min: '1', max: '1' }), both[1]!], [], ['q', 'w']), OF_CHOICES)).toEqual([UNSETTLED])
+	})
+
+	it.each<[string, Json, string]>([
+		['longer than it may be', { type: 'text', maxLength: 2 }, IMPOSSIBLE],
+		['not of its pattern', { type: 'text', pattern: '[a-z]+' }, IMPOSSIBLE],
+		// 長度超過樣式問得出來的上限：問不出來，也不能當成挑得到。
+		['longer than can be asked', { type: 'text', maxLength: 200 }, UNSETTLED],
+	])('does not take another text for a pick when it may be %s', async (_, type, expected) => {
+		expect(await found(await picking(type, eq({ noun: 'pick' }, { noun: 'q' }), [noun('q', TEXT)]), OF_CHOICES)).toEqual([expected])
+	})
+
+	it('takes a text that always fits', async () => {
+		expect(await choiceOf(await picking({ type: 'text', maxLength: 5 }, eq({ noun: 'pick' }, { noun: 'q' }), [noun('q', { type: 'text', maxLength: 5 })]))).toEqual({ status: 'proved' })
+		expect(await choiceOf(await picking({ type: 'text', maxLength: 200, pattern: 'a.*' }, eq({ noun: 'pick' }, { literal: { type: 'text', value: 'abc' } }), [Q()]))).toEqual({ status: 'proved' })
+	})
+
+	it.each<[string, Json]>([['a value', { type: 'integer', min: '1', max: '3' }], ['a ref', { type: 'ref', list: 'users' }]])('does not leave out inputs whose items lack the field it takes %s from', async (_, type) => {
+		const users = noun('users', { type: 'list', identity: 'id', maxItems: 2, fields: [field('id', { type: 'integer', min: '1', max: '3' })] })
+		const slots = noun('slots', { type: 'list', identity: 'id', maxItems: 2, fields: [field('id', { type: 'integer', min: '1', max: '3' }), field('kind', { type: 'enum', values: ['A', 'B'] }), field('slot', { ...type, onlyIf: { kind: ['A'] } })] })
+		const typed = some('slots', 's', all(eq(of('s', 'kind'), { literal: { type: 'enum', value: 'A' } }), eq(of('s', 'slot'), { noun: 'pick' })))
+		expect(await found(await picking({ type: 'integer', min: '1', max: '3' }, all(cmp('gte', { noun: 'pick' }, int(1)), typed), [users, slots], [condition('tmp:any', cmp('gt', count('slots'), int(0)))], []), OF_CHOICES)).toEqual([IMPOSSIBLE])
+	})
+
+	it('compares enum values that are written out (2)', async () => {
+		const TIER = { type: 'enum', values: ['A', 'B'] }
+		const VIP = noun('q', { type: 'boolean' })
+		const is = (value: string) => eq({ noun: 'pick' }, { literal: { type: 'enum', value } })
+		const vip = yes({ noun: 'q' })
+		const amongAB = { op: 'in', args: [{ noun: 'pick' }, ['A', 'B'].map(value => ({ literal: { type: 'enum', value } }))] }
+		expect(await choiceOf(await picking(TIER, any(all(vip, is('A')), all(not(vip), is('B'))), [VIP]))).toEqual({ status: 'proved' })
+		expect(await choiceOf(await picking(TIER, any(cmp('neq', { noun: 'pick' }, { literal: { type: 'enum', value: 'A' } }), vip), [VIP]))).toEqual({ status: 'proved' })
+		expect(await choiceOf(await picking({ type: 'enum', values: ['A', 'B', 'C'] }, any(all(vip, amongAB), all(not(vip), not(amongAB))), [VIP]))).toEqual({ status: 'proved' })
+		const never = await picking(TIER, all(vip, is('A')), [VIP])
+		expect(await found(never, OF_CHOICES)).toEqual([IMPOSSIBLE])
+	})
+
+	it('does not call it sampled when only the inputs it looked for were tried (3)', async () => {
+		// 每一組都要挑別的值，看不出規律：試過的那幾組不算樣本。
+		const space = await picking({ type: 'text', maxLength: 200 }, eq({ noun: 'pick' }, { noun: 'q' }), [noun('q', { type: 'text', pattern: '[a-z]{3}' })], [invariant('tmp:same', eq({ noun: 'kept' }, { noun: 'q' }))])
+		const [item] = await only(space, 'operation.choice_check_incomplete')
+		expect(item!.message).toContain('kept turning up')
+		expect(await invariantOf(space, 'tmp:same')).toMatchObject({ status: 'incomplete' })
+	})
+
+	it('does not call it sampled when too few samples select the outcome (3)', async () => {
+		// 證不出來（清單沒有上限，要比大小），選到這個結果的樣本又只有一兩個。
+		const hosts = noun('hosts', { type: 'list', identity: 'name', fields: [field('name', TEXT), field('load', { type: 'integer', min: '0' })] })
+		const least = some('hosts', 'h', all(eq(of('h', 'name'), { noun: 'pick' }), every('hosts', 'o', cmp('lte', of('h', 'load'), of('o', 'load')))))
+		const rare = condition('tmp:rare', all(eq({ noun: 'q' }, int(1)), some('hosts', 'h', all(eq(of('h', 'name'), { literal: { type: 'text', value: 'x' } }), eq(of('h', 'load'), int(1000))))))
+		const usual = condition('tmp:usual', cmp('gt', count('hosts'), int(0)))
+		expect(await found(await picking(TEXT, least, [hosts, Q('3')], [rare]), OF_CHOICES)).toEqual([UNSETTLED])
+		expect(await choiceOf(await picking(TEXT, least, [hosts, Q('3')], [usual]))).toMatchObject({ status: 'sampled' })
+	}, 20_000)
+
+	it('finds the empty list when the list has no maxItems (6)', async () => {
+		const hosts = noun('hosts', { type: 'list', identity: 'name', fields: [field('name', { type: 'integer', min: '1' }), field('available', { type: 'boolean' })] })
+		const taken = some('hosts', 'h', all(eq(of('h', 'name'), { noun: 'second' }), free('h')))
+		const picks = (...holds: readonly unknown[]) => workspace([hosts, noun('first', { type: 'integer', min: '1' }), noun('second', { type: 'integer', min: '1' }), FEATURE, operation('go', [outcome('done', { choices: ['first', 'second'] })]), choice('tmp:r', all(...holds)), choice('tmp:s', cmp('gte', { noun: 'first' }, int(1)))])
+		const space = await picks(cmp('lt', { noun: 'first' }, { noun: 'second' }), taken)
+		expect(await only(space, 'operation.choice_impossible')).toMatchObject([{ sampling: { inputs: { [space.ids['tmp:hosts']!]: [] } } }])
+	})
+
+	it('says it holds for every input when no input is read (6)', async () => {
+		const none = await picking({ type: 'integer', min: '0', max: '9' }, cmp('gt', { noun: 'pick' }, int(9)), [], [], [])
+		expect((await only(none, 'operation.choice_impossible'))[0]!.message).toContain('whatever the inputs are')
+		// 限制不讀輸入：找得到一個就是每一組都有。
+		const pair = noun('pair', { type: 'record', fields: [field('a', { type: 'integer', min: '0' }), field('b', { type: 'integer', min: '0' })] })
+		const sum = eq({ op: 'add', args: [{ noun: 'pair', follow: ['a'] }, { noun: 'pair', follow: ['b'] }] }, int(5))
+		expect(await choiceOf(await workspace([pair, Q(), FEATURE, operation('go', [FULL, outcome('done', { choices: ['pair'] })], ['q']), condition('tmp:c', eq({ noun: 'q' }, int(1))), choice('tmp:r', sum)]))).toEqual({ status: 'proved' })
+	})
+
+	it('does not take a value that conforms for one output of a table as one for all of them', async () => {
+		// q 是 3 時表說不行：挑什麼都不符合。表的輸出跟著輸入變，找到一組挑得到不算每一組都挑得到。
+		const table = rule('tmp:table', { decisionTable: { key: 'table', inputs: ['q'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'no', when: { q: { gte: '3' } }, then: { ok: false } }, { key: 'yes', when: { q: { lt: '3' } }, then: { ok: true } }] } })
+		const pair = noun('pair', { type: 'record', fields: [field('a', { type: 'integer', min: '0' }), field('b', { type: 'integer', min: '0' })] })
+		const sum = eq({ op: 'add', args: [{ noun: 'pair', follow: ['a'] }, { noun: 'pair', follow: ['b'] }] }, int(5))
+		const space = await workspace([pair, Q(), FEATURE, table, operation('go', [FULL, outcome('done', { choices: ['pair'] })], ['q']), choice('tmp:r', all(sum, yes({ output: 'table.ok' })))])
+		expect(await choiceOf(space)).toMatchObject({ status: 'incomplete' })
+		expect((await only(space, 'operation.choice_check_incomplete'))[0]!.message).not.toContain('whatever the inputs are')
+	})
+
+	it('shows no compile error and no ID in what it could not settle (2)', async () => {
+		const divided = { op: 'div', args: [int(6), { noun: 'q' }], scale: 1, rounding: 'down' }
+		const space = await picking({ type: 'integer', min: '0', max: '9' }, eq({ noun: 'pick' }, divided), [noun('q', { type: 'integer', min: '0', max: '3' })])
+		const many = Array.from({ length: 45 }, (_, at) => `V${at}`)
+		const is = (value: string) => eq({ op: 'coalesce', args: [{ noun: 'pick' }, { literal: { type: 'enum', value: 'V0' } }] }, { literal: { type: 'enum', value } })
+		const written = await picking({ type: 'enum', values: many, optional: true }, any(all(yes({ noun: 'q' }), is('V44')), all(not(yes({ noun: 'q' })), is('V43'))), [noun('q', { type: 'boolean' })])
+		expect((await only(written, 'operation.choice_check_incomplete')).map(item => /[0-9a-f]{8}-[0-9a-f]{4}|compile/u.test(item.message))).toEqual([false])
+		const [item] = await only(space, 'operation.choice_check_incomplete')
+		expect(item!.message).toContain('the Predicate r of a choice Rule')
+		expect(item!.message).toContain('for {"q":"0"}')
+		expect(item!.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}|compile/u)
 	})
 
 	it('says so when it cannot tell', async () => {

@@ -1,6 +1,6 @@
 import type { ExpressionInputs } from 'bedrock/expression'
 
-import { choiceCandidates, choiceOf, decisiveValues, pinned, plainlyImplied } from './choice-terms'
+import { choiceCandidates, choiceOf, pinned, plainlyImplied, sizedTo } from './choice-terms'
 import { proofShare } from './check-limits'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import type { LifecycleDomainResolver } from './decision-table-check'
@@ -26,12 +26,12 @@ import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions
  * - 沒有：挑的值什麼都可以時（不加限制）也成立的，和限制無關，照用；不成立的，抽樣沒有找到挑不到時降成抽樣通過，找到挑不到、或沒有查完時是檢查沒有完成。
  *
  * **挑不到**（{@link checkChoice}，每個結果一個主張）：確定選到這個結果的每一組輸入，都要有一個符合限制的值。一起被限制的名詞一起看。反覆做：
- * 1. 找一組選到這個結果、已知的候選都不成立的輸入。證明了沒有：每一組都挑得到。
- * 2. 在那一組上找一個符合限制的值，推廣成一個候選（某份清單某一筆的欄位、別的名詞的值、比全部都大的值、和全部都不同的值、固定的值；`choice-terms.ts`），回到 1。
+ * 1. 檢查「選到這個結果的輸入都符合其中一個候選」。證明了：每一組都挑得到。
+ * 2. 有反例時，在那一組上找一個符合限制的值，推廣成一個候選（某份清單某一筆的欄位、別的名詞的值、比全部都大的值、和全部都不同的值、固定的值；`choice-terms.ts`），回到 1。
  * 3. 那一組上證明了沒有值符合限制：已知矛盾（`operation.choice_impossible`，C 級）。
  *
- * 找了 {@link ROUNDS} 組都挑得到、或抽樣找不到新的一組時是抽樣通過，不報診斷，用到限制的證明降成抽樣通過。一組挑得到的都沒有找到，或某一組上找不到、也證不出沒有時，是檢查沒有完成
- * （`operation.choice_check_incomplete`，D 級）。求不出是不是這個結果的輸入（{@link OutcomePremise} 的 `open`）不查，那些主張本來就報檢查沒有完成。
+ * 1 證不出來、抽樣也沒有反例時是抽樣通過，不報診斷，用到限制的證明降成抽樣通過；樣本是隨機的輸入，為了找候選而找到的那幾組不算。選到這個結果的樣本太少（{@link enough}）、找了 {@link ROUNDS} 組還是有新的反例，
+ * 或某一組上找不到、也證不出沒有時，是檢查沒有完成（`operation.choice_check_incomplete`，D 級）。求不出是不是這個結果的輸入（{@link OutcomePremise} 的 `open`）不查，那些主張本來就報檢查沒有完成。
  */
 export type ChoiceSubject = Readonly<{ operation: string; outcome: string; position: number }>
 
@@ -42,8 +42,9 @@ export type ChoiceCheck = ConclusionCheck & Readonly<{ parts: readonly ChoicePar
 
 /** 找幾組輸入。 */
 const ROUNDS = 6
-/** 讀到沒有上限的清單時，找一組輸入用幾分之一的證明預算：這種題目本來就證不完，用完整的預算只是把清單的筆數多試幾種。 */
-const UNBOUNDED_SHARE = 8
+/** 讀到的清單沒有寫上限、或上限超過 {@link LARGE_LIST} 筆時，只用幾分之一的證明預算：這種題目多半證不完，用完整的預算只是把清單的筆數多試幾種，一個主張要好幾秒。 */
+const LARGE_SHARE = 8
+const LARGE_LIST = 8
 /** 可取的值不超過這麼多時，證不出沒有值的那一組輸入逐一試。 */
 const MAX_VALUES = 64
 
@@ -68,13 +69,13 @@ function limitsOf(world: ExpressionWorld, operationId: string, outcome: StoredOu
 async function computeLimits(world: ExpressionWorld, operationId: string, outcome: StoredOutcome, lifecycles: LifecycleDomainResolver): Promise<readonly Limited[]> {
 	const picked = new Set(chosenNouns(outcome))
 	const parts: Readonly<{ nouns: readonly string[]; held: unknown; open?: Undecided }>[] = []
-	for (const { predicate, rule } of choiceRules(world, operationId, outcome.id)) {
+	for (const { predicate } of choiceRules(world, operationId, outcome.id)) {
 		const nouns = predicateReads(world, predicate, picked)
 		if (nouns.length === 0) continue
 		const node = { predicate }
 		const defined = definedSource(world, node)
 		const unread = await undecidedIn(world, referencesOf({ holds: node }), lifecycles)
-		const open = withoutValue(defined, `the Predicate ${world.keyOf(predicate) ?? predicate} of the choice Rule ${rule}`, unread)
+		const open = withoutValue(defined, `the Predicate ${world.keyOf(predicate) ?? predicate} of a choice Rule`, unread)
 		parts.push({ nouns, held: allOf([defined, ...(unread === undefined ? [] : [notOf(unread.predicate)]), node]), ...(open === undefined ? {} : { open }) })
 	}
 	for (const held of freshConditions(world, operationId, outcome)) parts.push({ nouns: referencesRead(world, referencesOf({ holds: held }), picked), held })
@@ -234,24 +235,32 @@ function searchOf(world: ExpressionWorld, certain: unknown, { nouns, held, may, 
 	// 找到的輸入要有限制讀的每一個名詞和狀態，才能在上面求值。
 	const given = [...closure.nouns].filter(noun => !closure.typeOnly.has(noun) && !nouns.includes(noun)).sort()
 	const states = [...closure.states.values()].map(({ lifecycleId, member, states: all }) => ({ state: { lifecycleId, ...(member ? { member } : {}) }, in: [...all] }))
+	/** 限制不讀輸入（決策表的輸出也算輸入）：一組輸入上挑得到的值每一組都挑得到。 */
+	const limits = closureOf(world, [], referencesOf({ holds: held }))
+	const fixed = limits.states.size === 0 && limits.outputs.size === 0 && [...limits.nouns].every(noun => limits.typeOnly.has(noun) || nouns.includes(noun))
 	const names = nouns.map(noun => world.keyOf(noun) ?? noun).join(', ')
-	const unbounded = [...closure.nouns].some((noun) => {
+	const large = [...closure.nouns].some((noun) => {
 		const type = world.noun(noun)?.type
-		return !closure.typeOnly.has(noun) && type?.type === 'list' && type.maxItems === undefined
+		return !closure.typeOnly.has(noun) && type?.type === 'list' && (type.maxItems ?? Infinity) > LARGE_LIST
 	})
-	const budget = unbounded ? proofShare(UNBOUNDED_SHARE) : undefined
-	/** `whole` 是找到的輸入要有每一個名詞的值：沒有讀到的名詞不會在反例裡。 */
-	const find = async (assume: unknown, whole = false) => {
-		const checked = await checkClaim(world, allOf([assume, ...(whole ? [...given.map(noun => mentioned(world, noun)), ...states] : [])]), { holds: FALSE, given }, lifecycles, [], 'property', undefined, budget)
+	const budget = large ? proofShare(LARGE_SHARE) : undefined
+	/** 選到這個結果的輸入是不是都符合其中一個候選；找到的反例要有每一個名詞的值，沒有讀到的名詞不會在反例裡。 */
+	const uncovered = async (covered: readonly unknown[]) => {
+		const checked = await checkClaim(world, allOf([certain, ...given.map(noun => mentioned(world, noun)), ...states]), { holds: anyOf(covered), given }, lifecycles, [], 'property', undefined, budget)
 		cost += checked.cost
-		return checked
+		return checked.verdict
+	}
+	/** 一組輸入（`near` 是清單的筆數照它的內容）上，找一個符合條件的值。 */
+	const pickedAt = async (near: ExpressionWorld, condition: unknown) => {
+		const checked = await checkClaim(near, condition, { holds: FALSE, given }, lifecycles)
+		cost += checked.cost
+		return checked.verdict
 	}
 	const never = (verdict: ConclusionVerdict) => verdict.status === 'vacuous' || verdict.status === 'proved'
 	const holds = (condition: unknown, inputs: ExpressionInputs) => {
 		cost += 1
 		return holdsAt(world, condition, inputs, lifecycles)
 	}
-	const generalized = (condition: unknown) => condition === undefined ? {} : { condition }
 	let known: readonly unknown[] | undefined
 	const candidates = () => known ??= choiceCandidates(world, nouns, held, referencesOf({ holds: held }))
 
@@ -259,30 +268,26 @@ function searchOf(world: ExpressionWorld, certain: unknown, { nouns, held, may, 
 		const inputs = inputsAgain(world, shown)
 		for (const condition of candidates()) if (await holds(condition, inputs) === true) return { kind: 'some', condition }
 		const here = Object.fromEntries(Object.entries(shown).filter(([noun]) => given.includes(noun)))
-		const text = show(here)
-		const [only] = nouns
-		const decisive = nouns.length === 1 ? decisiveValues(world, only!, may, shown) : undefined
-		if (decisive && decisive.values.length <= MAX_VALUES * 4) {
-			let every = true
-			for (const condition of decisive.beyond) if (await holds(condition, inputs) !== false) every = false
-			for (const value of decisive.values) {
-				const picked = { ...inputs, [lifecycleCompiledName(only!)]: value } as ExpressionInputs
-				if (await holds(held, picked) === true) return { kind: 'some', ...generalized(choiceOf(world, held, new Map([[only!, value]]))) }
-				if (await holds(may, picked) !== false) every = false
-			}
-			if (every) return { kind: 'none' }
-		}
-		const pin = pinned(world, here)
-		const found = await find(allOf([pin, held]))
-		if (found.verdict.status === 'counterexample') {
-			const picked = Object.fromEntries(nouns.map(noun => [noun, found.verdict.status === 'counterexample' ? found.verdict.inputs[noun] ?? null : null]))
+		const others = Object.fromEntries(Object.entries(shown).filter(([noun]) => !nouns.includes(noun)))
+		// 讀到決策表的輸出、沒有別的輸入可以列時，不能說每一組輸入都這樣。
+		const text = closure.outputs.size > 0 && Object.keys(others).length === 0 ? 'for some output of a decision table the limits read' : shownAt(world, others)
+		const near = sizedTo(world, here)
+		const pin = pinned(near, here)
+		const notFound: Settled = { kind: 'open', reason: `${text}, no value of ${names} that conforms was found, and it was not proved that there is none` }
+		/** 有的值求不出符不符合。 */
+		const unsure: Settled = why === undefined ? notFound : { kind: 'open', reason: `${text}, no value of ${names} is known to conform: ${why}` }
+		const found = await pickedAt(near, allOf([pin, held]))
+		if (found.status === 'counterexample') {
+			const picked = Object.fromEntries(nouns.map(noun => [noun, found.inputs[noun] ?? null]))
 			if (await holds(held, { ...inputs, ...inputsAgain(world, picked) } as ExpressionInputs) === true) {
-				return { kind: 'some', ...generalized(choiceOf(world, held, new Map(Object.entries(picked)))) }
+				// 換上這個值之後可能編譯不過（例如 enum 的字面值和不可能相同的字面值比）：在這組輸入上不成立的不當候選。
+				const condition = choiceOf(world, held, new Map(Object.entries(picked)))
+				return { kind: 'some', ...(condition !== undefined && await holds(condition, inputs) === true ? { condition } : {}) }
 			}
 		}
-		else if (never(found.verdict)) {
-			if (may === held || never((await find(allOf([pin, may]))).verdict)) return { kind: 'none' }
-			return { kind: 'open', reason: `for ${text}, no value of ${names} is known to conform: ${why}` }
+		else if (never(found)) {
+			if (may === held || never(await pickedAt(near, allOf([pin, may])))) return { kind: 'none' }
+			return unsure
 		}
 		const values = valuesOf(world, nouns)
 		if (values !== undefined) {
@@ -291,29 +296,42 @@ function searchOf(world: ExpressionWorld, certain: unknown, { nouns, held, may, 
 				if (await holds(held, { ...inputs, ...picked } as ExpressionInputs) === true) return { kind: 'some' }
 				if (await holds(may, { ...inputs, ...picked } as ExpressionInputs) !== false) every = false
 			}
-			if (every) return { kind: 'none' }
+			return every ? { kind: 'none' } : unsure
 		}
-		return { kind: 'open', reason: `for ${text}, no value of ${names} that conforms was found, and it was not proved that there is none` }
+		return notFound
 	}
 
 	const all = async (): Promise<ConclusionVerdict> => {
 		if (candidates().some(condition => condition === TRUE || plainlyImplied(world, certain, condition))) return { status: 'proved' }
 		const covered: unknown[] = []
-		const sampled = (): ConclusionVerdict => ({ status: 'sampled', counts: { samples: covered.length, checked: covered.length, unmet: 0, discarded: 0, failed: 0, limited: 0 } })
 		while (covered.length < ROUNDS) {
-			const { verdict, unmet } = await find(allOf([certain, ...covered.map(notOf)]), true)
+			const verdict = await uncovered(covered)
 			if (never(verdict)) return { status: covered.length === 0 ? 'vacuous' : 'proved' }
-			if (verdict.status !== 'counterexample') return covered.length > 0 && unmet ? sampled() : { status: 'incomplete', reason: verdict.status === 'incomplete' ? verdict.reason : `no input that selects the outcome was found` }
+			if (verdict.status === 'sampled') return enough(verdict)
+			if (verdict.status !== 'counterexample') return { status: 'incomplete', reason: verdict.status === 'incomplete' ? verdict.reason : 'the limits were not checked' }
 			const settled = await at(verdict.inputs)
 			if (settled.kind === 'open') return { status: 'incomplete', reason: settled.reason }
 			if (settled.kind === 'none') return { status: 'counterexample', found: 'proof', inputs: Object.fromEntries(Object.entries(verdict.inputs).filter(([noun]) => !nouns.includes(noun))), minimal: false }
-			if (settled.condition === undefined) return { status: 'incomplete', reason: `a value of ${names} that conforms was found for ${show(verdict.inputs)}, and what conforms for other inputs cannot be written out yet (a pick of a record, a list or a set, or limits that read it through a decision table, a record or a list formula)` }
+			if (settled.condition === undefined && fixed) return { status: 'proved' }
+			if (settled.condition === undefined) return { status: 'incomplete', reason: `a value of ${names} that conforms was found ${shownAt(world, verdict.inputs)}, and what conforms for other inputs cannot be written out yet (a pick of a record, a list or a set, or limits that read it through a decision table, a record or a list formula)` }
 			covered.push(settled.condition)
 		}
-		return sampled()
+		return { status: 'incomplete', reason: `inputs that need another value of ${names} kept turning up: a value that conforms was found for each of the ${ROUNDS} tried, and whether there always is one was not proved` }
 	}
 	return { at, all, cost: () => cost }
 }
+
+/** 至少要有幾組選到這個結果的輸入查過都挑得到，才算抽樣通過（D523 (2)）。 */
+const MIN_CHECKED = 10
+
+/** 抽樣檢查過的輸入太少時是檢查沒有完成；每份清單在某個筆數以內全部查過的（`bounded`）是證明，不看樣本數。 */
+function enough(verdict: Extract<ConclusionVerdict, { status: 'sampled' }>): ConclusionVerdict {
+	const { checked, samples } = verdict.counts
+	return checked >= MIN_CHECKED || (verdict.bounded !== undefined && verdict.bounded.unreached === undefined) ? verdict : { status: 'incomplete', reason: `only ${checked} of ${samples} samples select the outcome, which is too few to say that a value always conforms` }
+}
+
+/** 「在這組輸入上」，名詞寫名稱；限制和條件都不讀輸入時沒有東西可以列。 */
+const shownAt = (world: ExpressionWorld, inputs: SampledInputs) => Object.keys(inputs).length === 0 ? 'whatever the inputs are' : `for ${show(Object.fromEntries(Object.entries(inputs).map(([noun, value]) => [world.keyOf(noun) ?? noun, value])))}`
 
 /** 讀到這個名詞、一定成立的條件。 */
 function mentioned(world: ExpressionWorld, noun: string): unknown {
@@ -365,7 +383,7 @@ export async function choiceCheckFindings(world: ExpressionWorld, operationId: s
 				kind: 'knownContradiction',
 				code: 'operation.choice_impossible',
 				target: nouns[0]!,
-				message: `For inputs that select the outcome ${outcome.key}, no value of ${named(nouns)} meets its limits (the choice Rules and fresh): ${show(verdict.inputs)}. Loosen the limits or the type, or give these inputs another outcome with a condition (11 §7.4, D524).`,
+				message: `The outcome ${outcome.key} is selected and no value of ${named(nouns)} meets its limits (the choice Rules and fresh) ${shownAt(world, verdict.inputs)}. Loosen the limits or the type, or give these inputs another outcome with a condition (11 §7.4, D524).`,
 				sampling: { claim: 'choice', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
 			})
 			else if (verdict.status === 'incomplete') findings.push({ ...base, kind: 'checkIncomplete', code: 'operation.choice_check_incomplete', target: nouns[0]!, message: `Whether the system can always pick ${named(nouns)} in the outcome ${outcome.key} was not settled: ${verdict.reason} (11 §7.4, D524).`, sampling: { claim: 'choice' } })

@@ -1,10 +1,10 @@
-import { isRecord } from '../../domain/validation'
+import { isRecord, type JsonObject } from '../../domain/validation'
 import { valueDefined } from './definedness'
 import { definitionGraph } from './definition-graph'
 import { closureOf } from './expression-compile'
 import type { ExpressionReference } from './expression-format'
-import { formulaValueType, type ExpressionWorld } from './expression-world'
-import { isFieldForm, isPositionForm, readsList, type StoredFieldType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { ExpressionWorld, formulaValueType } from './expression-world'
+import { isFieldForm, isPositionForm, mayLack, readsList, type StoredFieldType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { readsNoun, resolvesTo } from './operation-choices'
 import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions'
 
@@ -14,7 +14,8 @@ import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions
  * - **換掉名詞**（{@link substituted}）：沿公式、Predicate、由定義算出的名詞一路展開。逐筆的運算裡不能引用具名的 Predicate，所以在裡面的也展開；每一層的代號都換成新的，不會和外面的撞名。
  *   經決策表的輸出、清單公式讀到它，或沿 `follow` 讀它裡面的欄位時寫不出來（{@link Unwritable}）。
  * - **夠遠的值**（`limit`）：限制只拿它和別的值比，而且它的型別可取的值比那些值多時，一定挑得到一個比全部都大（`high`）、都小（`low`），或和全部都不同（`other`）的值；每個比較換成那時的答案。
- * - 每個候選先問換上的值有沒有、在不在型別的範圍裡，才問限制，所以候選本身不會求不出值（限制也先問過自己求不求得出，`definedness.ts`）。
+ * - 每個候選先問換上的值有沒有、寫不寫得成挑的名詞的型別（{@link fitsType}：範圍、小數位數、長度和樣式），才問限制，所以候選本身不會求不出值（限制也先問過自己求不求得出，`definedness.ts`）。
+ *   寫不寫得成問不出來的不當候選：不然會把沒有值可挑的輸入當成挑得到。
  */
 
 /** 限制裡讀到挑的名詞的地方寫不成候選。 */
@@ -29,13 +30,16 @@ type Level = Readonly<{ as: unknown; name: string; outer?: Level }>
 /** 這麼多種值（2^63）用不完：清單沒有寫筆數上限時也算。 */
 const INEXHAUSTIBLE = 1n << 63n
 const COMPARISONS: Readonly<Record<string, Readonly<Record<'high' | 'low', boolean>>>> = { eq: { high: false, low: false }, neq: { high: true, low: true }, gt: { high: true, low: false }, gte: { high: true, low: false }, lt: { high: false, low: true }, lte: { high: false, low: true } }
+/** 寫法不同就是不同值的字面值。 */
+const PLAIN: ReadonlySet<unknown> = new Set(['enum', 'text', 'boolean'])
+const literalKind = (node: unknown): unknown => isRecord(node) && isRecord(node.literal) ? node.literal.type : undefined
 const FLIPPED: Readonly<Record<string, string>> = { eq: 'eq', neq: 'neq', gt: 'lt', gte: 'lte', lt: 'gt', lte: 'gte' }
 
 /**
  * `value` 裡的名詞換成 `terms`；寫不出來時丟 {@link Unwritable}。`inItem` 是結果要放在一筆裡面。`opened` 是拿掉的 `exists` 和外面那一筆的代號：「有一筆的欄位等於挑的值，而且…」換成「外面那一筆…」，
- * 條件只會更嚴。`against` 收集和夠遠的值比的每一個值，所以有它時已經確定的 `all`、`any` 後面也要看。
+ * 條件只會更嚴。
  */
-export function substituted(world: ExpressionWorld, value: unknown, terms: ReadonlyMap<string, Term>, inItem = false, opened: ReadonlyMap<unknown, string> = new Map(), against?: unknown[]): unknown {
+export function substituted(world: ExpressionWorld, value: unknown, terms: ReadonlyMap<string, Term>, inItem = false, opened: ReadonlyMap<unknown, string> = new Map()): unknown {
 	let names = 0
 	let expanded = 0
 	/** 和夠遠的值比的值最多幾個；不知道時是 undefined。 */
@@ -63,14 +67,17 @@ export function substituted(world: ExpressionWorld, value: unknown, terms: Reado
 			// 兩個都是夠遠的值：可以挑得不同，誰大誰小不知道。
 			if (op !== 'eq' && op !== 'neq') throw new Unwritable('two picked values are compared by size')
 			compared = compared === undefined || weight === undefined ? undefined : compared + weight
-			against?.push(other)
 			return op === 'neq' ? TRUE : FALSE
 		}
-		against?.push(args[1 - far])
 		if (other === undefined && reads(args[1 - far])) throw new Unwritable('the picked value is on both sides of a comparison')
 		if (limit === 'other' && op !== 'eq' && op !== 'neq') throw new Unwritable('the picked value is compared by size')
 		compared = compared === undefined || weight === undefined ? undefined : compared + weight
 		return COMPARISONS[far === 0 ? op : FLIPPED[op]!]![limit === 'other' ? 'high' : limit] ? TRUE : FALSE
+	}
+	/** 換完兩邊是同一個值時成立：候選先問過它有沒有值。兩個不同的 enum 值、文字、布林不成立（bedrock 不收兩個 enum 字面值的比較）。 */
+	const equal = (left: unknown, right: unknown): unknown => {
+		if (JSON.stringify(left) === JSON.stringify(right)) return TRUE
+		return PLAIN.has(literalKind(left)) && literalKind(left) === literalKind(right) ? FALSE : { op: 'eq', args: [left, right] }
 	}
 	const visit = (node: unknown, level: Level | undefined, inside: boolean, weight: bigint | undefined): unknown => {
 		const next = (item: unknown) => visit(item, level, inside, weight)
@@ -114,7 +121,7 @@ export function substituted(world: ExpressionWorld, value: unknown, terms: Reado
 			for (const item of args) {
 				const part = next(item)
 				parts.push(part)
-				if (part === stop && !against) break
+				if (part === stop) break
 			}
 			return join(parts)
 		}
@@ -128,15 +135,14 @@ export function substituted(world: ExpressionWorld, value: unknown, terms: Reado
 			if (answer !== undefined) return answer
 		}
 		if (node.op === 'in' && Array.isArray(args[1])) {
-			const answers = (args[1] as readonly unknown[]).map(option => compare('eq', [args[0], option], weight))
+			const options = args[1] as readonly unknown[]
+			const answers = options.map(option => compare('eq', [args[0], option], weight))
 			if (answers.every(answer => answer !== undefined)) return anyOf(answers)
 			if (answers.some(answer => answer !== undefined)) throw new Unwritable('the limits use the picked value in a way that cannot be written out')
+			if (reads(node)) return anyOf(options.map(option => equal(next(args[0]), next(option))))
 		}
-		if (node.op === 'eq' && args.length === 2) {
-			// 換完兩邊是同一個值：候選先問過它有沒有值。
-			const [left, right] = args.map(next)
-			return JSON.stringify(left) === JSON.stringify(right) ? TRUE : { ...node, args: [left, right] }
-		}
+		if (node.op === 'eq' && args.length === 2) return equal(next(args[0]), next(args[1]))
+		if (node.op === 'neq' && args.length === 2) return notOf(equal(next(args[0]), next(args[1])))
 		const alias = opened.get(node)
 		if (alias !== undefined) return visit(node.holds, { as: node.as, name: alias, ...(level ? { outer: level } : {}) }, true, weight)
 		if (!readsList(node)) return Object.fromEntries(Object.entries(node).map(([key, item]) => [key, next(item)]))
@@ -191,13 +197,54 @@ function kindKey(type: StoredFieldType | StoredNounType): string {
 	return JSON.stringify(Object.entries(type).filter(([key]) => !ASKED_APART.has(key)).sort(([a], [b]) => a < b ? -1 : 1))
 }
 
-/** `from` 型別的一個值放進 `type` 的條件；看不出來時是 undefined。 */
-function fitsType(type: StoredScalarType, from: StoredFieldType | StoredNounType, node: unknown, moved: boolean): unknown {
-	if (kindKey(type) !== kindKey(from)) return undefined
-	if (type.type === 'text' && from.type === 'text') return (type.pattern === undefined || type.pattern === from.pattern) && (type.maxLength === undefined || (from.maxLength !== undefined && from.maxLength <= type.maxLength)) ? TRUE : undefined
-	return ORDERED.has(type.type) ? within(type, node, moved ? undefined : from) : undefined
+/** `matches` 問得出來的最長長度（bedrock 的重複次數上限）。 */
+const MAX_LENGTH_PATTERN = 100
+
+/**
+ * 一個值（有值、而且能和挑的名詞比）寫得成 `type` 的條件；問不出來時是 undefined。`from` 是它宣告的型別，照宣告就一定放得進去的部分不問；算出來的值沒有宣告的型別，每一部分都要問。
+ * enum 和布林的每一個值另外當成固定的候選，這裡不看。
+ */
+function fitsType(world: ExpressionWorld, type: StoredScalarType, node: unknown, from: StoredFieldType | StoredNounType | undefined): unknown {
+	if (type.type === 'text') {
+		const source = from?.type === 'text' ? from : undefined
+		const matches = (pattern: string) => ({ op: 'matches', args: [node], pattern })
+		const longest = literalKind(node) === 'text' ? [...String((node as { literal: { value: unknown } }).literal.value)].length : source?.maxLength
+		const long = type.maxLength !== undefined && (longest === undefined || longest > type.maxLength)
+		if (long && type.maxLength! > MAX_LENGTH_PATTERN) return undefined
+		return allOf([
+			...(type.pattern === undefined || type.pattern === source?.pattern ? [] : [matches(type.pattern)]),
+			...(long ? [matches(`.{0,${type.maxLength}}`)] : []),
+		])
+	}
+	return ORDERED.has(type.type) ? allOf([within(type, node, from), onGrid(world, type, node)]) : undefined
 }
 
+/** 數值的小數位數寫得進 `type` 的條件：看得出來最多幾位就不問，不然問捨去之後是不是同一個值。`instant` 只有整數秒。 */
+function onGrid(world: ExpressionWorld, type: StoredScalarType, node: unknown): unknown {
+	const scale = scaleOf(type)
+	if (scale === undefined) return TRUE
+	const most = decimalsOf(world, node)
+	return most !== undefined && most <= scale ? TRUE : { op: 'eq', args: [{ op: 'round', arg: node, scale, rounding: 'down' }, node] }
+}
+
+/** 型別的小數位數；不是數值時是 undefined。 */
+function scaleOf(type: StoredFieldType | StoredNounType): number | undefined {
+	return type.type === 'integer' ? 0 : type.type === 'decimal' || type.type === 'money' || type.type === 'duration' ? type.scale ?? 0 : undefined
+}
+
+/** 一個運算式的值最多幾位小數；看不出來時是 undefined。 */
+function decimalsOf(world: ExpressionWorld, node: unknown): number | undefined {
+	const declared = declaredType(world, node)
+	if (declared) return scaleOf(declared)
+	if (!isRecord(node)) return undefined
+	if (isRecord(node.literal)) return NUMERIC.has(String(node.literal.type)) ? /\.(\d+)$/u.exec(String(node.literal.value))?.[1]!.length ?? 0 : undefined
+	if (node.op === 'count') return 0
+	const args = Array.isArray(node.args) && node.scale === undefined && (node.op === 'add' || node.op === 'sub' || node.op === 'mul') ? node.args.map(item => decimalsOf(world, item)) : []
+	if (args.length === 0 || args.includes(undefined)) return undefined
+	return (args as number[]).reduce((most, item) => node.op === 'mul' ? most + item : Math.max(most, item))
+}
+
+/** 在範圍裡的條件；`from` 的上下限和 `type` 相同時不問。 */
 function within(type: StoredScalarType, node: unknown, from?: unknown): unknown {
 	const { min, max } = type as Readonly<{ min?: string; max?: string }>
 	const source = (from ?? {}) as Readonly<{ min?: string; max?: string }>
@@ -238,7 +285,7 @@ function placesOf(world: ExpressionWorld, noun: string, nouns: readonly string[]
 	const type = world.noun(noun)?.type
 	if (!type || type.type === 'list' || type.type === 'record') return []
 	const found: Placed[] = []
-	const given = (node: unknown, from: StoredFieldType | StoredNounType): unknown => from.optional ? isPresent(node) : TRUE
+	const given = (node: unknown, from: StoredFieldType | StoredNounType): unknown => mayLack(from) ? isPresent(node) : TRUE
 	if (NUMERIC.has(type.type)) {
 		const { min, max } = type as Readonly<{ min?: string; max?: string }>
 		if (max === undefined) found.push({ term: { limit: 'high' }, fits: TRUE })
@@ -248,16 +295,16 @@ function placesOf(world: ExpressionWorld, noun: string, nouns: readonly string[]
 	if (capacity !== 0n && (type.type === 'text' || capacity !== undefined)) found.push({ term: { limit: 'other', ...(capacity === undefined ? {} : { capacity }) }, fits: TRUE })
 	const required = conjuncts(world, held)
 	for (const node of equalTo(world, noun, nouns, required)) {
-		const from = declaredType(world, node)
-		const range = from ? fitsType(type, from, node, false) : ORDERED.has(type.type) ? within(type, node) : undefined
-		if (range !== undefined) found.push({ term: { node }, fits: allOf([valueDefined(world, node), range]) })
+		const fits = fitsType(world, type, node, declaredType(world, node))
+		if (fits !== undefined) found.push({ term: { node }, fits: allOf([valueDefined(world, node), fits]) })
 	}
 	/** 值本身，整數另外加一、減一。 */
 	const near = (node: unknown, from: StoredFieldType | StoredNounType, item?: Placed['item']) => {
-		const same = fitsType(type, from, node, false)
+		if (kindKey(type) !== kindKey(from)) return
+		const same = fitsType(world, type, node, from)
 		const placed = item ? { placed: true as const } : {}
 		if (same !== undefined) found.push({ term: { node, ...placed }, fits: allOf([given(node, from), same]), ...(item ? { item } : {}) })
-		if (type.type !== 'integer' || kindKey(type) !== kindKey(from)) return
+		if (type.type !== 'integer') return
 		for (const op of ['add', 'sub']) {
 			const moved = { op, args: [node, literalOf(type, '1')] }
 			found.push({ term: { node: moved, ...placed }, fits: allOf([given(node, from), within(type, moved)]), ...(item ? { item } : {}) })
@@ -298,7 +345,7 @@ function valueTypeOf(world: ExpressionWorld, type: StoredFieldType): StoredField
 	if (type.type !== 'ref') return type
 	const list = world.noun(type.list)?.type
 	const identity = list?.type === 'list' ? list.fields.find(field => field.id === list.identity)?.type : undefined
-	return identity ? { ...identity, ...(type.optional ? { optional: true as const } : {}) } as StoredFieldType : type
+	return identity ? { ...identity, ...(type.optional ? { optional: true as const } : type.onlyIf ? { onlyIf: type.onlyIf } : {}) } as StoredFieldType : type
 }
 
 /** 這些名詞換上這些值時，限制成立的條件；寫不出來時是 undefined。 */
@@ -345,45 +392,6 @@ export function choiceOf(world: ExpressionWorld, held: unknown, values: Readonly
 	return written(world, held, places)
 }
 
-/**
- * 一組輸入上，只要試這些值就知道限制收不收任何一個（單獨一個文字或整數的名詞）：限制只拿它和名詞、欄位、字面值比，所以在這些值之間、之外的值，答案和相鄰的那一個相同。`shown` 是那組輸入（{@link inputsBack} 的寫法）。
- * 和全部都不同的值、比全部都大或都小的值，照 {@link choiceCandidates} 的候選另外看，型別有上下限時也試上下限。看不出來時是 undefined。
- */
-export function decisiveValues(world: ExpressionWorld, noun: string, may: unknown, shown: Readonly<Record<string, unknown>>): Readonly<{ values: readonly string[]; beyond: readonly unknown[] }> | undefined {
-	const type = world.noun(noun)?.type
-	if ((type?.type !== 'text' && type?.type !== 'integer') || (type.type === 'text' ? type.pattern !== undefined || type.maxLength !== undefined : type.unit !== undefined) || type.optional) return undefined
-	const against: unknown[] = []
-	const limits: readonly Limit[] = type.type === 'text' ? ['other'] : ['high', 'low']
-	let beyond: readonly unknown[]
-	try {
-		beyond = limits.map(limit => substituted(world, may, new Map([[noun, { limit }]]), false, undefined, against))
-	}
-	catch (error) {
-		if (error instanceof Unwritable) return undefined
-		throw error
-	}
-	const literals: string[] = []
-	for (const node of against) {
-		if (!isRecord(node)) return undefined
-		if (isRecord(node.literal)) literals.push(String(node.literal.value))
-		else if (typeof node.op === 'string' || (typeof node.noun !== 'string' && !isFieldForm(node))) return undefined
-		else if (typeof node.noun === 'string' && definitionGraph(world).computed(node.noun) !== undefined) return undefined
-	}
-	const seen = new Set<string>(literals)
-	const collect = (value: unknown): void => {
-		if (typeof value === 'string') seen.add(value)
-		else if (Array.isArray(value)) value.forEach(collect)
-		else if (isRecord(value)) Object.values(value).forEach(collect)
-	}
-	collect(shown)
-	if (type.type === 'text') return { values: [...seen], beyond }
-	const [min, max] = [type.min, type.max].map(bound => bound === undefined ? undefined : BigInt(bound))
-	// 有小數的取整數部分，前後各一個也包含它上下的整數。
-	const near = [...seen].flatMap(value => /^(-?\d+)(?:\.\d+)?$/u.exec(value)?.[1] ?? []).flatMap(value => [BigInt(value) - 1n, BigInt(value), BigInt(value) + 1n])
-	const values = [...new Set([...near, ...[min, max].filter(bound => bound !== undefined)])].filter(value => (min === undefined || value >= min) && (max === undefined || value <= max)).map(String)
-	return { values, beyond: beyond.filter((_, at) => (at === 0 ? max : min) === undefined) }
-}
-
 /** `condition` 是不是照寫法就看得出 `certain` 成立時一定成立：每一個條件都在裡面，或是它要的那一筆已經有了（清單沒有寫筆數上限時證明做不到）。 */
 export function plainlyImplied(world: ExpressionWorld, certain: unknown, condition: unknown): boolean {
 	const text = (value: unknown): string => JSON.stringify(value, (_, item: unknown) => isRecord(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item)
@@ -408,17 +416,25 @@ export function plainlyImplied(world: ExpressionWorld, certain: unknown, conditi
 
 // ---- 釘住一組輸入 ----
 
+/** 同一份內容，每份清單的筆數上限換成這組輸入裡的筆數：在這組輸入上問的時候，清單沒有寫上限（或上限很大）也證得完。 */
+export function sizedTo(world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>): ExpressionWorld {
+	return new ExpressionWorld(world.resources.map((resource) => {
+		const value = resource.kind === 'noun' ? inputs[resource.id] : undefined
+		return Array.isArray(value) && world.noun(resource.id)?.type?.type === 'list' ? { ...resource, data: { ...resource.data, type: { ...resource.data.type as JsonObject, maxItems: Math.max(value.length, 1) } } } : resource
+	}))
+}
+
 /**
  * 一組輸入（{@link inputsBack} 的寫法）寫成的條件：每個名詞是這個值，清單是這幾筆。寫不出來的（集合、裡面的清單、決策表的輸出和狀態）不寫，條件就鬆一點；在鬆的條件下挑不到，這一組也挑不到。
  */
 export function pinned(world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>): unknown {
 	const same = (type: StoredFieldType | StoredNounType, node: Readonly<Record<string, unknown>>, value: unknown): unknown => {
-		if (value === undefined || value === null) return type.optional ? notOf(isPresent(node)) : TRUE
+		if (value === undefined || value === null) return mayLack(type) ? notOf(isPresent(node)) : TRUE
 		const read = valueTypeOf(world, type as StoredFieldType)
 		if (read.type === 'record') return isRecord(value) ? allOf(read.fields.map(field => same(field.type, { ...node, follow: [...Array.isArray(node.follow) ? node.follow as readonly unknown[] : [], field.id] }, value[field.key]))) : TRUE
 		if (read.type === 'list' || read.type === 'set' || read.type === 'ref' || (typeof value !== 'string' && typeof value !== 'boolean')) return TRUE
 		const literal = read.type === 'enum' ? read.values.find(item => item.value === value)?.id : value
-		return literal === undefined ? TRUE : allOf([type.optional ? isPresent(node) : TRUE, { op: 'eq', args: [node, literalOf(read, literal)] }])
+		return literal === undefined ? TRUE : allOf([mayLack(type) ? isPresent(node) : TRUE, { op: 'eq', args: [node, literalOf(read, literal)] }])
 	}
 	const items = (noun: string, type: StoredListType, value: readonly unknown[]): unknown => {
 		const rows = value.map(item => allOf(type.fields.map(field => same(field.type, { field: field.id }, isRecord(item) ? item[field.key] : undefined))))
