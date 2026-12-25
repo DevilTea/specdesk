@@ -1194,9 +1194,9 @@ function lifecycleName(world: ExpressionWorld, id: string): string {
 }
 
 const ROWS_UNTIL_THEN = 'until then only the example rows that test the operation check it'
-const OUTPUT_FIX = `Let the Predicate read a formula that says the same as that output, since formulas are computed again after the effects; ${ROWS_UNTIL_THEN}`
+const OUTPUT_FIX = `Let the Predicate read a formula or another Predicate that says the same as that output, since those are computed again after the effects; ${ROWS_UNTIL_THEN}`
 /** 沒有寫 `assume` 的錨點不抽樣，也不提醒（D368、`docs/plan/strictness.md`），所以要連 `assume` 一起教。 */
-const STATE_FIX = 'State what must hold in that state as an invariant anchored on the state of the Lifecycle ({ lifecycleId, state }) instead, and give that anchor an assume that says what is already known about the values there: without an assume it is not sampled either, only example rows check it, and validate does not report that'
+const STATE_FIX = 'State what must hold in that state as an invariant anchored on the state of the Lifecycle ({ lifecycleId, state }) instead, and give that anchor an assume that says what is already known about the values there: without an assume it is not sampled either. Whether this outcome makes it true is still checked only by example rows, and validate does not report that, so add a row that enters the state from values that do not satisfy it'
 
 const comparisonUnfinished = (world: ExpressionWorld, { noun }: EffectConflictSubject, reason: string): string => `comparing the effects on ${world.keyOf(noun) ?? noun} did not finish (${reason})`
 

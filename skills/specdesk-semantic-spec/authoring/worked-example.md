@@ -1,0 +1,79 @@
+# Worked example: booking a meeting room
+
+Optional. Read it when you want to see one requirement go all the way; every technique is explained in the other files. The `json batch` blocks, together, are one `operations` list that a test writes and validates. The JSON is compact to stay short.
+
+> Members book the meeting room for up to 4 hours. Two bookings never overlap, but one may start when another ends. An hour costs 10 points and a started hour counts; managers book for free. Without enough points you cannot book. We mail a confirmation. Booking takes no explanation.
+
+## 1. Sort the sentences, and ask
+
+| Sentence | Becomes |
+| --- | --- |
+| "Members book …" | The operation `bookRoom` |
+| "up to 4 hours", "never overlap", "without enough points" | `condition` Rules, one failure outcome each |
+| "never overlap" | Also an `invariant`: it holds afterwards |
+| "An hour costs …" | Formulas |
+| "We mail …" | An `effect` on a list. Nothing is said about failed mails, so no Lifecycle |
+| "takes no explanation" | Not logic: a person judges it |
+
+Asked on review threads: the same request twice? (Refused: the client gives the ID.) How far ahead? (To the end of 2099. The first validation raised it: `effect.result_out_of_range`, a booking at the last possible instant has no end.)
+
+```json batch
+[
+  {"op":"create","kind":"noun","data":{"key":"callerId","title":"Caller","definition":"The user who asks.","type":{"type":"text","maxLength":20}}},
+  {"op":"create","kind":"noun","data":{"key":"callerRole","title":"Caller role","definition":"The role of the user who asks.","type":{"type":"enum","values":["MEMBER","MANAGER"]}}},
+  {"op":"create","kind":"noun","data":{"key":"bookingId","title":"Booking ID","definition":"The ID the client gives a booking. It sends the same ID when it repeats a request.","type":{"type":"text","maxLength":20}}},
+  {"op":"create","kind":"noun","data":{"key":"startsAt","title":"Requested start","definition":"When the meeting starts. The calendar goes to the end of 2099.","type":{"type":"instant","max":"2099-12-31T23:59:59Z"}}},
+  {"op":"create","kind":"noun","data":{"key":"length","title":"Requested length","definition":"How long the meeting takes.","type":{"type":"duration","min":"PT0S"}}},
+  {"op":"create","kind":"noun","data":{"key":"bookings","title":"Bookings","definition":"The bookings of the room that are in force.","type":{"type":"list","identity":"id","fields":[{"key":"id","type":{"type":"text","maxLength":20}},{"key":"booker","type":{"type":"text","maxLength":20}},{"key":"startsAt","type":{"type":"instant"}},{"key":"endsAt","type":{"type":"instant"}},{"key":"points","type":{"type":"integer","min":"0"}}]}}},
+  {"op":"create","kind":"noun","data":{"key":"mails","title":"Confirmation mails","definition":"One item for every confirmation mail, sent or not.","type":{"type":"list","fields":[{"key":"booking","type":{"type":"ref","list":"bookings"}}]}}},
+  {"op":"create","kind":"noun","data":{"key":"callerPoints","title":"Points","definition":"The points the caller has.","type":{"type":"integer","min":"0"}}},
+  {"op":"create","kind":"operation","data":{"key":"bookRoom","title":"Book the room","params":["callerId","callerRole","bookingId","startsAt","length"],"outcomes":[{"key":"badLength","code":"BAD_LENGTH","title":"The length is not allowed","kind":"failure"},{"key":"alreadyBooked","code":"ALREADY_BOOKED","title":"This booking exists","kind":"failure"},{"key":"notFree","code":"NOT_FREE","title":"The room is taken","kind":"failure"},{"key":"notEnoughPoints","code":"NOT_ENOUGH_POINTS","title":"Not enough points","kind":"failure"},{"key":"booked","code":"BOOKED","title":"Booked","kind":"success","changes":["bookings","callerPoints","mails"]}]}}
+]
+```
+
+## 2. Rules
+
+`everyBookingHasAMail` reads two nouns that change together; `managersNeedNoPoints` states the exemption; `startedHoursCount` bounds the rounding on both sides (examples.md, section 3).
+
+```json batch
+[
+  {"op":"create","kind":"feature","alias":"tmp:room","data":{"title":"Booking the meeting room","summary":"When a booking is refused, and what it costs."}},
+  {"op":"create","kind":"rule","alias":"tmp:length","data":{"parent":"tmp:room","statement":"A booking lasts at most {{number:4 hours}}, and longer than nothing.","anchors":[{"operationId":"bookRoom","kind":"condition","outcome":"badLength","predicate":"lengthIsAllowed"}],"expression":{"predicates":{"lengthIsAllowed":{"predicate":{"op":"all","args":[{"op":"gt","args":[{"noun":"length"},{"literal":{"type":"duration","value":"PT0S"}}]},{"op":"lte","args":[{"noun":"length"},{"literal":{"type":"duration","value":"PT4H"}}]}]}}}}}},
+  {"op":"create","kind":"rule","alias":"tmp:free","data":{"parent":"tmp:room","statement":"Two {{ref:bookings}} never overlap; one may start when another ends.","notes":"Not checked: two requests at the same moment. There is no format for it yet; the check and the write have to be one action.","anchors":[{"operationId":"bookRoom","kind":"condition","outcome":"notFree","predicate":"roomIsFree"},{"operationId":"bookRoom","kind":"invariant","outcome":"booked","predicate":"noOverlap"}],"expression":{"predicates":{"roomIsFree":{"predicate":{"op":"not","args":[{"op":"exists","list":"bookings","as":"v","holds":{"op":"all","args":[{"op":"lt","args":[{"field":"startsAt","of":"v"},{"op":"add","args":[{"noun":"startsAt"},{"noun":"length"}]}]},{"op":"lt","args":[{"noun":"startsAt"},{"field":"endsAt","of":"v"}]}]}}]}},"noOverlap":{"predicate":{"op":"forall","list":"bookings","as":"a","holds":{"op":"forall","list":"bookings","as":"b","holds":{"op":"any","args":[{"op":"eq","args":[{"field":"id","of":"a"},{"field":"id","of":"b"}]},{"op":"lte","args":[{"field":"endsAt","of":"a"},{"field":"startsAt","of":"b"}]},{"op":"lte","args":[{"field":"endsAt","of":"b"},{"field":"startsAt","of":"a"}]}]}}}}}}}},
+  {"op":"create","kind":"rule","alias":"tmp:price","data":{"parent":"tmp:room","statement":"An hour costs {{number:10}} points and a started hour counts as a whole one; managers pay nothing.","expression":{"predicates":{"callerIsManager":{"predicate":{"op":"eq","args":[{"noun":"callerRole"},{"literal":{"type":"enum","value":"MANAGER"}}]}}},"formulas":{"hours":{"type":{"type":"integer"},"expression":{"op":"div","scale":0,"rounding":"ceiling","args":[{"noun":"length"},{"literal":{"type":"duration","value":"PT1H"}}]}},"price":{"type":{"type":"integer"},"expression":{"op":"if","condition":{"predicate":"callerIsManager"},"then":{"literal":{"type":"integer","value":"0"}},"else":{"op":"mul","args":[{"formula":"hours"},{"literal":{"type":"integer","value":"10"}}]}}}},"properties":{"startedHoursCount":{"holds":{"op":"all","args":[{"op":"gte","args":[{"op":"mul","args":[{"literal":{"type":"duration","value":"PT1H"}},{"formula":"hours"}]},{"noun":"length"}]},{"op":"lt","args":[{"op":"mul","args":[{"literal":{"type":"duration","value":"PT1H"}},{"op":"sub","args":[{"formula":"hours"},{"literal":{"type":"integer","value":"1"}}]}]},{"noun":"length"}]}]}}}}}},
+  {"op":"create","kind":"rule","alias":"tmp:pays","data":{"parent":"tmp:room","statement":"A caller without enough points cannot book.","anchors":[{"operationId":"bookRoom","kind":"condition","outcome":"notEnoughPoints","predicate":"callerCanPay"}],"expression":{"predicates":{"callerCanPay":{"predicate":{"op":"gte","args":[{"noun":"callerPoints"},{"formula":"price"}]}}},"properties":{"managersNeedNoPoints":{"assume":{"predicate":"callerIsManager"},"holds":{"predicate":"callerCanPay"}}}}}},
+  {"op":"create","kind":"rule","alias":"tmp:book","data":{"parent":"tmp:room","statement":"Booking adds the booking under its ID, once, and takes its price from the caller.","anchors":[{"operationId":"bookRoom","kind":"condition","outcome":"alreadyBooked","predicate":"idIsNew"},{"operationId":"bookRoom","kind":"effect","outcome":"booked"}],"expression":{"predicates":{"bookingExists":{"predicate":{"op":"exists","list":"bookings","as":"v","holds":{"op":"eq","args":[{"field":"id","of":"v"},{"noun":"bookingId"}]}}},"idIsNew":{"predicate":{"op":"not","args":[{"predicate":"bookingExists"}]}}},"effects":[{"outcome":"booked","set":{"bookings":{"edit":{"add":[{"record":{"id":{"noun":"bookingId"},"booker":{"noun":"callerId"},"startsAt":{"noun":"startsAt"},"endsAt":{"op":"add","args":[{"noun":"startsAt"},{"noun":"length"}]},"points":{"formula":"price"}}}]}},"callerPoints":{"op":"sub","args":[{"noun":"callerPoints"},{"formula":"price"}]}}}]}}},
+  {"op":"create","kind":"rule","alias":"tmp:mail","data":{"parent":"tmp:room","statement":"A confirmation mail is sent for every booking.","anchors":[{"operationId":"bookRoom","kind":"effect","outcome":"booked"},{"operationId":"bookRoom","kind":"invariant","outcome":"booked","predicate":"everyBookingHasAMail"}],"expression":{"predicates":{"everyBookingHasAMail":{"predicate":{"op":"forall","list":"bookings","as":"v","holds":{"op":"exists","list":"mails","as":"m","holds":{"op":"eq","args":[{"field":"booking","of":"m"},{"field":"id","of":"v"}]}}}}},"effects":[{"outcome":"booked","set":{"mails":{"edit":{"add":[{"record":{"booking":{"noun":"bookingId"}}}]}}}}]}}},
+  {"op":"create","kind":"rule","alias":"tmp:easy","data":{"parent":"tmp:room","statement":"Booking takes no explanation.","normalizationNotNeeded":true,"notes":"Not logic. The product owner judges it by watching three new members book."}}
+]
+```
+
+## 3. Rows
+
+The first row passes; each other row changes one thing. Both sides of 4 hours, of a full hour and of the price; the room taken before and after; a manager; a repeated request.
+
+```json batch
+[
+  {"op":"create","kind":"scenario","data":{"title":"Booking the room","demonstrates":["tmp:length","tmp:free","tmp:price","tmp:pays","tmp:book","tmp:mail"],"given":["the bookings {{value:bookings}}"],"when":["{{value:callerId}} asks for {{value:length}} from {{value:startsAt}} with {{ref:bookRoom}}"],"then":["the caller gets {{value:outcome}}"],"examples":{"inputs":["callerId","callerRole","bookingId","startsAt","length","bookings","callerPoints","mails"],"expects":[{"outcome":true},{"after":"bookings"},{"after":"callerPoints"},{"after":"mails"}],"rows":[
+    {"title":"one hour","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H","bookings":[],"callerPoints":"40","mails":[]},"expect":{"outcome":"booked","after.bookings":[{"id":"b1","booker":"amy","startsAt":"2026-03-02T10:00:00Z","endsAt":"2026-03-02T11:00:00Z","points":"10"}],"after.callerPoints":"30","after.mails":[{"booking":"b1"}]}},
+    {"title":"4 hours, uses all points","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT4H","bookings":[],"callerPoints":"40","mails":[]},"expect":{"outcome":"booked","after.bookings":[{"id":"b1","booker":"amy","startsAt":"2026-03-02T10:00:00Z","endsAt":"2026-03-02T14:00:00Z","points":"40"}],"after.callerPoints":"0","after.mails":[{"booking":"b1"}]}},
+    {"title":"one second over 4 hours","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT4H1S","bookings":[],"callerPoints":"40","mails":[]},"expect":{"outcome":"badLength","after.bookings":[],"after.callerPoints":"40","after.mails":[]}},
+    {"title":"no length","source":"derived","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT0S","bookings":[],"callerPoints":"40","mails":[]},"expect":{"outcome":"badLength","after.bookings":[],"after.callerPoints":"40","after.mails":[]}},
+    {"title":"one minute into the second hour","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H1M","bookings":[],"callerPoints":"40","mails":[]},"expect":{"outcome":"booked","after.bookings":[{"id":"b1","booker":"amy","startsAt":"2026-03-02T10:00:00Z","endsAt":"2026-03-02T11:01:00Z","points":"20"}],"after.callerPoints":"20","after.mails":[{"booking":"b1"}]}},
+    {"title":"one point short","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H","bookings":[],"callerPoints":"9","mails":[]},"expect":{"outcome":"notEnoughPoints","after.bookings":[],"after.callerPoints":"9","after.mails":[]}},
+    {"title":"a manager without points","source":"requirement","values":{"callerId":"amy","callerRole":"MANAGER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H","bookings":[],"callerPoints":"0","mails":[]},"expect":{"outcome":"booked","after.bookings":[{"id":"b1","booker":"amy","startsAt":"2026-03-02T10:00:00Z","endsAt":"2026-03-02T11:00:00Z","points":"0"}],"after.callerPoints":"0","after.mails":[{"booking":"b1"}]}},
+    {"title":"right after another","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H","bookings":[{"id":"b0","booker":"bob","startsAt":"2026-03-02T09:00:00Z","endsAt":"2026-03-02T10:00:00Z","points":"10"}],"callerPoints":"40","mails":[{"booking":"b0"}]},"expect":{"outcome":"booked","after.bookings":[{"id":"b0","booker":"bob","startsAt":"2026-03-02T09:00:00Z","endsAt":"2026-03-02T10:00:00Z","points":"10"},{"id":"b1","booker":"amy","startsAt":"2026-03-02T10:00:00Z","endsAt":"2026-03-02T11:00:00Z","points":"10"}],"after.callerPoints":"30","after.mails":[{"booking":"b0"},{"booking":"b1"}]}},
+    {"title":"right before another","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H","bookings":[{"id":"b0","booker":"bob","startsAt":"2026-03-02T11:00:00Z","endsAt":"2026-03-02T12:00:00Z","points":"10"}],"callerPoints":"40","mails":[{"booking":"b0"}]},"expect":{"outcome":"booked","after.bookings":[{"id":"b0","booker":"bob","startsAt":"2026-03-02T11:00:00Z","endsAt":"2026-03-02T12:00:00Z","points":"10"},{"id":"b1","booker":"amy","startsAt":"2026-03-02T10:00:00Z","endsAt":"2026-03-02T11:00:00Z","points":"10"}],"after.callerPoints":"30","after.mails":[{"booking":"b0"},{"booking":"b1"}]}},
+    {"title":"one minute of overlap","source":"requirement","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H","bookings":[{"id":"b0","booker":"bob","startsAt":"2026-03-02T09:00:00Z","endsAt":"2026-03-02T10:01:00Z","points":"20"}],"callerPoints":"40","mails":[{"booking":"b0"}]},"expect":{"outcome":"notFree","after.bookings":[{"id":"b0","booker":"bob","startsAt":"2026-03-02T09:00:00Z","endsAt":"2026-03-02T10:01:00Z","points":"20"}],"after.callerPoints":"40","after.mails":[{"booking":"b0"}]}},
+    {"title":"the same request again","source":"derived","values":{"callerId":"amy","callerRole":"MEMBER","bookingId":"b1","startsAt":"2026-03-02T10:00:00Z","length":"PT1H","bookings":[{"id":"b1","booker":"amy","startsAt":"2026-03-02T15:00:00Z","endsAt":"2026-03-02T16:00:00Z","points":"10"}],"callerPoints":"40","mails":[{"booking":"b1"}]},"expect":{"outcome":"alreadyBooked","after.bookings":[{"id":"b1","booker":"amy","startsAt":"2026-03-02T15:00:00Z","endsAt":"2026-03-02T16:00:00Z","points":"10"}],"after.callerPoints":"40","after.mails":[{"booking":"b1"}]}} ]}}}
+]
+```
+
+## 4. What to report
+
+- **Proved**: the hours and the exemption.
+- **Bounded**: `noOverlap` and `everyBookingHasAMail`, for lists of up to 8 and 9 items. Longer lists are not checked.
+- **Examples**: the conditions and what a booking changes.
+- **Not checked**: two requests at the same moment; "takes no explanation".
+
+Take the mail out of the effects, or round down, and a claim fails without any row. Refuse a booking that ends when another starts, or forget the points, and only a row fails.

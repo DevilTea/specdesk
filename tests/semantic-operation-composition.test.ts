@@ -259,7 +259,7 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 		await write(engine, later(ids, [shadowing]))
 		const file = `semantic/operations/${ids['tmp:create']}.json`
 		expect(pick(await validate(engine), ['operation.']).filter(item => item[2] === file)).toEqual([
-			['advisory', 'operation.failures_overlap', file, '/outcomes/2'],
+			['advisory', 'operation.failures_overlap', file, '/outcomes'],
 			['advisory', 'operation.outcome_shadowed', file, '/outcomes/2'],
 		])
 		const found = (await validate(engine)).filter(item => item.code.startsWith('operation.') && item.file === file)
@@ -283,7 +283,7 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 		const found = pick(await validate(engine), ['operation.'])
 		const create = `semantic/operations/${ids['tmp:create']}.json`
 		expect(found.filter(item => item[2] === create)).toEqual([
-			['advisory', 'operation.failures_overlap', create, '/outcomes/2'],
+			['advisory', 'operation.failures_overlap', create, '/outcomes'],
 			['advisory', 'operation.outcome_shadowed', create, '/outcomes/2'],
 		])
 		expect(found.filter(item => item[2] !== create)).toEqual([])
@@ -300,10 +300,10 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 		await write(engine, later(ids, [shadowing('quotaExceeded')]))
 		const file = `semantic/operations/${ids['tmp:create']}.json`
 		const operationFindings = async () => pick(await validate(engine), ['operation.']).filter(item => item[2] === file)
-		expect(await operationFindings()).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes/2'], ['advisory', 'operation.outcome_shadowed', file, '/outcomes/2']])
+		expect(await operationFindings()).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes'], ['advisory', 'operation.outcome_shadowed', file, '/outcomes/2']])
 		const quota = ((await stored(engine, 'operation', ids['tmp:create']!)).outcomes as JsonObject[])[2]!
 		await setOutcomes(engine, ids, [{ ...success, events: [{ lifecycleId: ids['tmp:door'], event: 'open', whenUnavailable: 'quotaExceeded' }] }, forbidden, quota, unavailable])
-		expect(await operationFindings()).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes/2']])
+		expect(await operationFindings()).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes']])
 
 		// `source: "environment"` 的 unavailable 由表給出、被 forbidden 蓋掉：由外部系統給出，也不算被蓋掉。
 		const other = await workspace([permission])
@@ -311,7 +311,7 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 		const [, , otherUnavailable] = otherCreated.outcomes as JsonObject[]
 		await write(other.engine, later(other.ids, [shadowing('unavailable')]))
 		const otherFile = `semantic/operations/${other.ids['tmp:create']}.json`
-		expect(pick(await validate(other.engine), ['operation.']).filter(item => item[2] === otherFile)).toEqual([['advisory', 'operation.failures_overlap', otherFile, '/outcomes/2']])
+		expect(pick(await validate(other.engine), ['operation.']).filter(item => item[2] === otherFile)).toEqual([['advisory', 'operation.failures_overlap', otherFile, '/outcomes']])
 		expect(otherUnavailable!.source).toBe('environment')
 	})
 
@@ -342,8 +342,8 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 			const file = `semantic/operations/${ids['tmp:create']}.json`
 			const found = pick(await validate(engine), ['operation.']).filter(item => item[2] === file)
 			expect(found, infeasible ? 'with infeasible' : 'without infeasible').toEqual(infeasible
-				? [['advisory', 'operation.failures_overlap', file, '/outcomes/2'], ['advisory', 'operation.outcome_shadowed', file, '/outcomes/2']]
-				: [['advisory', 'operation.failures_overlap', file, '/outcomes/2']])
+				? [['advisory', 'operation.failures_overlap', file, '/outcomes'], ['advisory', 'operation.outcome_shadowed', file, '/outcomes/2']]
+				: [['advisory', 'operation.failures_overlap', file, '/outcomes']])
 			clearDerivedIndexCache()
 			clearNameCache()
 		}
@@ -373,7 +373,23 @@ describe('composing the outcomes of an operation (acceptance 4, 5, 6)', () => {
 		await setOutcomes(engine, ids, [success, forbidden, outcome('quotaExceeded', 'failure'), unavailable])
 		await write(engine, later(ids, [below('tmp:ten', 'belowTen', '10', 'quotaExceeded')]))
 		const file = `semantic/operations/${ids['tmp:create']}.json`
-		expect(pick(await validate(engine), ['operation.']).filter(item => item[2] === file)).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes/2'], ['advisory', 'operation.outcome_never_selected', file, '/outcomes/2']])
+		expect(pick(await validate(engine), ['operation.']).filter(item => item[2] === file)).toEqual([['advisory', 'operation.failures_overlap', file, '/outcomes'], ['advisory', 'operation.outcome_never_selected', file, '/outcomes/2']])
+	})
+
+	it('lists every overlap of an operation in one finding, in the order of the outcomes', async () => {
+		const { engine, ids } = await workspace()
+		const created = await stored(engine, 'operation', ids['tmp:create']!)
+		const [success, forbidden, unavailable] = created.outcomes as JsonObject[]
+		await setOutcomes(engine, ids, [success, forbidden, outcome('quotaExceeded', 'failure'), outcome('locked', 'failure'), unavailable])
+		const file = `semantic/operations/${ids['tmp:create']}.json`
+		const overlaps = async () => (await validate(engine)).filter(item => item.file === file && item.code === 'operation.failures_overlap')
+		// 只有一條 Rule 給失敗結果時沒有重疊。
+		await write(engine, later(ids, [below('tmp:five', 'belowFive', '5', 'forbidden')]))
+		expect(await overlaps()).toEqual([])
+		await write(engine, later(ids, [below('tmp:ten', 'belowTen', '10', 'quotaExceeded'), below('tmp:twenty', 'belowTwenty', '20', 'locked')]))
+		const found = await overlaps()
+		expect(found.map(item => [item.level, item.kind, item.path])).toEqual([['advisory', 'information', '/outcomes']])
+		expect(found[0]!.message).toContain('listed first in outcomes: forbidden before quotaExceeded, locked; quotaExceeded before locked. This is not a contradiction')
 	})
 
 	it('needs a decision table for several success outcomes', async () => {
@@ -409,7 +425,7 @@ describe('handoff G2 on the composition (D411, D423, D486, 11 §7.4)', () => {
 		await write(engine, later(ids, [shadowing]))
 		const create = `semantic/operations/${ids['tmp:create']}.json`
 		// 操作上有未完成和資訊（validate 照樣報）。
-		expect(pick(await validate(engine), ['operation.']).filter(item => item[2] === create).map(item => item[1])).toEqual(['operation.success_undecided', 'operation.outcome_never_selected', 'operation.failures_overlap', 'operation.outcome_shadowed', 'operation.outcome_not_given'])
+		expect(pick(await validate(engine), ['operation.']).filter(item => item[2] === create).map(item => item[1])).toEqual(['operation.failures_overlap', 'operation.success_undecided', 'operation.outcome_never_selected', 'operation.outcome_shadowed', 'operation.outcome_not_given'])
 		// 交接的範圍是 Feature：操作是依賴展開進來的定義，上面的未完成照 D411、D423 不列，資訊也不列。
 		const context = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: '0'.repeat(40), threads: async () => [] })
 		const operationEntries = (list: typeof context.readiness.advisory) => list.filter(entry => entry.finding.code.startsWith('operation.'))

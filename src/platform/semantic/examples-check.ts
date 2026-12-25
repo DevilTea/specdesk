@@ -558,7 +558,7 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 
 /** 沒給（`null`，D498 (1)）但這個欄的型別一定有值的原因；可以不給時是 undefined。 */
 function notGivenProblem(type: ExampleValueType): string | undefined {
-	return 'optional' in type && type.optional ? undefined : `null means the value is not given, but this ${type.type} always has one: write a value${type.type === 'list' ? ' ([] is an empty list)' : ', or make the type optional'} (D498)`
+	return 'optional' in type && type.optional ? undefined : `null means the value is not given, but this ${type.type} always has one: write a value${type.type === 'list' ? ' ([] is an empty list)' : '; make the type optional only if the requirement says the value may be missing'} (D498)`
 }
 
 /**

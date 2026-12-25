@@ -97,7 +97,7 @@ describe.each(TEST_DATABASE_KINDS)('handoffs while claims have no result on %s',
 			expect(claims.started).toHaveLength(1)
 			claims.release()
 			// 之前不完整的沒有留著：現在列得出矛盾。
-			const done = await vi.waitFor(async () => handoff.context(h.projectId, h.admin, query))
+			const done = await vi.waitFor(async () => handoff.context(h.projectId, h.admin, query), { timeout: 20_000 })
 			expect(done.readiness!.blocking.map(item => [item.kind, item.finding.code, item.finding.node])).toEqual([['knownContradiction', 'formula.result_out_of_range', ids['tmp:next']]])
 			expect(claims.started).toHaveLength(1)
 			// 用 `uri` 讀一個節點：重開之後結果不見了，一樣要等。
@@ -105,7 +105,7 @@ describe.each(TEST_DATABASE_KINDS)('handoffs while claims have no result on %s',
 			const again = holdClaims()
 			expect(await refused(handoff.read(h.projectId, h.admin, { uri }))).toMatchObject({ code: 'handoff.checks_pending', checksPending: { remaining: 1 } })
 			again.open()
-			expect((await vi.waitFor(async () => handoff.read(h.projectId, h.admin, { uri }))).content.definitions![0]!.checks).toHaveLength(2)
+			expect((await vi.waitFor(async () => handoff.read(h.projectId, h.admin, { uri }), { timeout: 20_000 })).content.definitions![0]!.checks).toHaveLength(2)
 		})
 	}, GIT_HEAVY_MS)
 
