@@ -1,7 +1,8 @@
 import { runClaim } from '../semantic/claim-runner'
 import type { ClaimGate } from '../semantic/claim-plan'
-import { indexLifecycleResolver, indexWorld } from '../semantic/index-contributors'
-import { replayClaim, replaySubject } from '../semantic/replay'
+import type { ReplayOutcome } from '../semantic/operation-conclusions'
+import { indexWorld } from '../semantic/index-contributors'
+import { replaySubject } from '../semantic/replay'
 import type { DerivedIndex, ValidationDiagnostic } from './index'
 import { diagnosticMatchKeyIn, markPreExisting } from './validate'
 
@@ -31,7 +32,7 @@ export async function replayedOn(base: DerivedIndex, result: DerivedIndex, items
 		}
 		const look = gate.look(world, subject, { node: item.node!, path: item.path, ...(item.target === undefined ? {} : { target: item.target }) })
 		if (look !== 'ready') found.push(look === 'unavailable' ? 'unavailable' : 'pending')
-		else found.push(ORIGINS[await runClaim(world, subject, () => replayClaim(world, subject, () => indexLifecycleResolver(base)))])
+		else found.push(ORIGINS[await runClaim<ReplayOutcome>(world, subject)])
 	}
 	return found
 }

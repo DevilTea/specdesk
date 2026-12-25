@@ -7,6 +7,7 @@ import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { boundarySuggestions, conditionInputs } from '../src/platform/semantic/boundary-suggestions'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
+import { relabeled } from '../src/platform/semantic/claim-labels'
 import { claimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
 import { sampleAnchor, sampleDefinition } from '../src/platform/semantic/expression-sampling'
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
@@ -16,11 +17,13 @@ import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effect
 import { assessExpressions, assessTable } from '../src/platform/semantic/spec-mutants'
 import { expressionWorkspace, indexOf, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
+import { reissued } from './support/reissued'
 
 // 主張讀得到的內容（D499，組 0a-1；設計 logic-extension.md §1.5「結果照主張讀到的定義快取」、§1.6「結果一定可以重現」）。驗收：
 // (A1) 只拿切出來的內容算，結果（包括訊息和扣的預算）和拿整個 Workspace 算完全相同；內容的任何一處改掉之後也一樣。
 // (A2) 主張讀到的每一種依賴改了，快取鍵就不同；檢查的設定不同也不同。
 // (A3) 只改文字、改別的主張讀的東西，鍵不變。
+// (A4) 全部的 ID 重新產生、順序打亂之後，鍵和結果都不變（20 §7「主張的結果」）。
 // (A1) 加上「鍵是切出來的內容的雜湊」就保證不會拿到過期的結果：切不到的東西算不出來，算得出來的都在鍵裡。
 
 const cleanup: string[] = []
@@ -130,8 +133,10 @@ beforeAll(async () => {
 	}
 }, 30_000)
 
-/** 拿整個 Workspace 在這裡算（沒有快取、沒有切）；主張不存在時是 `absent`。 */
-async function whole(of: readonly WorldResource[], subject: ClaimSubject): Promise<unknown> {
+/** 拿整個 Workspace 在這裡算（沒有快取、沒有切），ID 換成和切出來的那一份一樣的；主張不存在時是 `absent`。 */
+async function whole(original: readonly WorldResource[], asked: ClaimSubject): Promise<unknown> {
+	const { job: { subject }, labels } = claimJob(new ExpressionWorld(original), asked)
+	const of = relabeled(original, labels)
 	const world = new ExpressionWorld(of)
 	const lifecycles = indexLifecycleResolver(new DerivedIndex({ nodes: [], references: [], resources: of.map(item => ({ ...item, file: item.file ?? '' })), diagnostics: [], config: { contributors: [] } }))
 	switch (subject.kind) {
@@ -155,10 +160,10 @@ async function whole(of: readonly WorldResource[], subject: ClaimSubject): Promi
 		case 'tableMutants': return assessTable(world, subject.rule, subject.vectors, subject.limit, lifecycles)
 	}
 }
-const sliced = (of: readonly WorldResource[], subject: ClaimSubject) => claimInSlice(structuredClone(claimJob(new ExpressionWorld(of), subject)))
+const sliced = (of: readonly WorldResource[], subject: ClaimSubject) => claimInSlice(structuredClone(claimJob(new ExpressionWorld(of), subject).job))
 const keysOf = (of: readonly WorldResource[]) => {
 	const world = new ExpressionWorld(of)
-	return Object.fromEntries(Object.entries(subjects).map(([name, subject]) => [name, claimJob(world, subject).key]))
+	return Object.fromEntries(Object.entries(subjects).map(([name, subject]) => [name, claimJob(world, subject).job.key]))
 }
 
 /** 換掉一個資源的內容（或整個拿掉）。 */
@@ -201,6 +206,18 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		expect((results.mutants as { mutants: unknown[] }).mutants).toHaveLength(2)
 	}, 60_000)
 
+	it('stays the same after every ID is generated again and the order changes', async () => {
+		const before = new Map(await Promise.all(Object.entries(subjects).map(async ([name, subject]) => [name, await sliced(resources, subject)] as const)))
+		for (const seed of [1, 2, 3]) {
+			const other = reissued(resources, seed)
+			for (const [name, subject] of Object.entries(subjects)) {
+				const moved = other.renew(subject)
+				expect(claimJob(new ExpressionWorld(other.resources), moved).job.key, name).toBe(claimJob(new ExpressionWorld(resources), subject).job.key)
+				expect(await sliced(other.resources, moved), name).toEqual(before.get(name))
+			}
+		}
+	}, 60_000)
+
 	it('stays the same after any single value of the Workspace changes', async () => {
 		// 證明的上限調小：比對的是兩邊相同，不是證不證得出。
 		setCheckLimits({ lifecycleWork: 4_000_000, proofCases: 32 })
@@ -210,7 +227,7 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		for (const mutated of singleChanges()) {
 			const world = new ExpressionWorld(mutated)
 			for (const [name, subject] of Object.entries(subjects)) {
-				const job = claimJob(world, subject)
+				const { job } = claimJob(world, subject)
 				const expected = await whole(mutated, subject)
 				if (job.key === before[name]) {
 					// 鍵沒變時結果一定沒變。

@@ -6,7 +6,7 @@ import { effectReferences, formulaTypeReferences, PROPERTY_INVALID, ruleEffects,
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
-import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
+import { DERIVED_PREDICATE_PREFIX, lifecycleCompiledName, lifecycleElementIdOfName, STATE_VARIABLE_PREFIX } from './lifecycle-elements'
 import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
@@ -62,8 +62,6 @@ export function stateDisplay(world: ExpressionWorld, variable: Readonly<{ lifecy
 function stateVariableName(lifecycleId: string, member: readonly string[] | undefined): string {
 	return `${STATE_VARIABLE_PREFIX}${[lifecycleId, ...(member ?? [])].map(id => id.replaceAll('-', '')).join('')}`
 }
-
-const STATE_VARIABLE_PREFIX = 'lifecycleState'
 
 /** 編譯時換掉的名詞（D468）：`definedBy` 指到的公式或 Predicate。 */
 export type Substitution = Readonly<{ kind: 'formula' | 'predicate'; target: string }>
@@ -317,8 +315,6 @@ function predicateAsValue(predicate: string, extra: Readonly<Record<string, unkn
 function derivedPredicateName(noun: string): string {
 	return `${DERIVED_PREDICATE_PREFIX}${noun.replaceAll('-', '')}`
 }
-
-const DERIVED_PREDICATE_PREFIX = 'predicateNoun'
 
 /** {@link derivedPredicateName} 的反向：隱藏公式名稱 → 名詞 ID；不是隱藏公式時是 undefined。 */
 function derivedPredicateNoun(name: string): string | undefined {

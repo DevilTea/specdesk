@@ -285,7 +285,7 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 		}
 		else {
 			const vectors = relevant.flatMap(scenario => scenario.facts.flatMap(facts => facts.decided.filter(item => item.table === table.id).map(item => ({ inputs: item.inputs, outputs: item.outputs }))))
-			const assessed = await checkTableMutants(world, ruleId, vectors, remaining, base.lifecycleDomains)
+			const assessed = await checkTableMutants(world, ruleId, vectors, remaining)
 			if (!assessed) return unavailable('The Rule\'s decision table cannot be mutated (bedrock refused the query).')
 			truncated ||= assessed.truncated
 			for (const [position, mutant] of assessed.mutants.entries()) {
