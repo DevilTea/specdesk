@@ -113,15 +113,16 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 
 **Not checked at all** (`unfinished`). Something is not written, or the claim reads what cannot be computed after the operation, so nothing was proved and nothing was tried. Making the claim simpler does not help.
 
-- `operation.change_not_computed`: a noun in `changes` has no `effect` and no `definedBy`. Nothing says what it is afterwards. Write the effect.
-- `anchor.invariant_not_checked`: the invariant has no result for this outcome. The message says why:
+- `operation.change_not_computed`: a noun in `changes` has no `effect` and no `definedBy`. Nothing says what it is afterwards, so no check looks at its new value. Write the effect, or take the noun out of `changes` when the outcome leaves it as it was.
+- `anchor.invariant_not_checked`: the invariant has no result for this outcome. Until it is fixed, only the rows check it. The message says which outcome, why, and what to change:
 
 | Cause | Change |
 | --- | --- |
 | It reads a noun in `changes` that has no effect | Write the effect |
-| It reads a returned noun that this outcome does not return, or that no effect computes | Anchor it on an outcome that returns the noun, or write the effect |
-| It reads a table output whose table reads a noun the outcome changes or returns | Read the nouns directly in the Predicate |
-| It reads the state of a Lifecycle that the outcome moves or creates, also through a table | Anchor it on the state in the Lifecycle instead |
+| It reads a returned noun that this outcome does not return | Anchor it on an outcome that returns the noun |
+| It reads a returned noun that no effect computes | Write the effect. When there is no way to write it yet (operation-values.md), say so in the statement |
+| It reads a table output whose table reads a noun the outcome changes or returns | Read a formula that says the same as the output, or the nouns themselves. Those are computed again after the effects; an output is not |
+| It reads the state of a Lifecycle that the outcome moves or creates, also through a table | Anchor it on the state in the Lifecycle instead, **with `assume`** (lifecycles.md, section 3). Without `assume` only the rows check it there, and no finding says so |
 
 **Started, but not finished** (`checkIncomplete`): `effect.conflict_check_incomplete`, `effect.result_check_incomplete`, `effect.value_check_incomplete`, `anchor.invariant_proof_incomplete`, `operation.composition_check_incomplete`, `operation.event_check_incomplete`.
 
@@ -135,6 +136,8 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 | Too many lists or conditions in one claim | Split the Predicate into smaller invariants |
 
 A condition that is only text does not stop these checks. It refuses nothing, so the inputs it is meant to exclude are checked too and can give a counterexample. It does stop the rows: the model cannot tell their outcome (`example.model_unverifiable`), so they do not count for the invariant. Write the Predicate.
+
+Two effects that give a noun different values are reported once, as `effect.conflict`. An invariant that reads that noun has no result either, and nothing more is said about it: fix the conflict, then look again.
 
 An outcome with `source: "environment"` is checked for every input, except combinations that the operation's tables declare `infeasible`.
 

@@ -93,7 +93,7 @@ Camel-case English that says what the value is; no two names for one thing (`fin
 - When items are removed, the requirement says what happens to what points to them. A noun listed in `changes` without an effect is not checked for this (`operation.change_not_computed`).
 - An `invariant` is something that stays true, not something that becomes true. Nobody checks that the first state satisfies it: ask who makes sure.
 - `anchor.invariant_not_checked` and `operation.change_not_computed` mean that nothing was checked. Such an invariant protects nothing: ask for what is missing. `*_incomplete` means that the check started and did not finish.
-- An `invariant` on a Lifecycle state has rows that reach the state; `assume` says only what the requirement guarantees.
+- An `invariant` on a Lifecycle state has rows that reach the state, and an `assume` that says only what the requirement guarantees. Without `assume` only the rows check it, and `validate_change_set` does not say so.
 - An event some state does not allow has a `whenUnavailable` that the requirement agrees with.
 
 > "A token creates a token" gives `forbidden`, but no row reaches `created`, so the effect on `tokens` is never checked.

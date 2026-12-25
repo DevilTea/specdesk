@@ -84,7 +84,7 @@ The service lets an unfinished or unchecked spec through for now. The goal is a 
    - move combinations into a decision table, or split a table with many columns;
    - make a Lifecycle smaller;
    - when too few inputs satisfy the premise, act on the reason the message gives. For a product of two values, state the bound that the requirement gives, not a product in `assume`. For a budget, split the claim or the premise. Otherwise add rows at that place, and say in the notes that the check is not finished.
-4. **Every claim that is only sampled**, read from `checks`:
+4. **Every claim that is only sampled**, read from `checks`, and every `invariant` on a Lifecycle without `assume`, which only the rows check (lifecycles.md, section 3). No finding reports either:
    - declare the ranges that the requirement gives. Write `maxItems` only when the business really limits the list; otherwise accept **bounded**, which is the expected result for a correct rule about a list without a limit;
    - when few samples reach the claim, write the inputs so that more of them are valid: a start and a length instead of a start and an end;
    - write a factor that never changes as a constant formula, so that no variable multiplies another;
