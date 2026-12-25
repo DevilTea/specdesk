@@ -116,6 +116,34 @@ describe('reads of the followUp of a property', () => {
 			.toEqual({ outcome: 'holds', reads: { paid: ['isMember', 'memberPrice'], left: [], log: ['charge', 'price'] }, comparisons: ['buy', 'isMember', 'price'] })
 	})
 
+	it('lists apart what holds read on the source inputs, with or without a followUp', () => {
+		const same = defineExpression({
+			nouns: { count: { type: total }, paid: { type: total } },
+			formulas: {
+				price: { type: total, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'count' }, integer('5')] }, then: { formula: 'big' }, else: { formula: 'small' } } },
+				big: { type: total, expression: integer('50') },
+				small: { type: total, expression: integer('10') },
+				other: { type: total, expression: integer('10') },
+			},
+			predicates: {},
+			properties: {
+				alone: { holds: { op: 'eq', args: [{ formula: 'price' }, { formula: 'other' }] } },
+				after: { followUp: { paid: { formula: 'small' } }, holds: { op: 'eq', args: [{ formula: 'other' }, { formula: 'price', run: 'followUp' }] } },
+			},
+		})
+		if (!same.valid)
+			throw new Error(JSON.stringify(same.diagnostics))
+		const read = (property: string) => {
+			const { reads, holdsReads } = evaluateExpressionProperty(same.data, property, { count: '5', paid: '0' }, { reads: true }) as Extract<ReturnType<typeof evaluateExpressionProperty>, { success: true }>
+			return { reads: { ...reads }, holds: holdsReads!.map(ref => ref.name)
+				.sort() }
+		}
+		expect(read('alone'))
+			.toEqual({ reads: {}, holds: ['other', 'price', 'small'] })
+		expect(read('after'))
+			.toEqual({ reads: { paid: [{ kind: 'formula', name: 'small' }] }, holds: ['other'] })
+	})
+
 	it('does not change the result, and leaves both out unless asked', () => {
 		const inputs = { count: '1', member: false, paid: '0', left: '0', log: [] }
 		const plain = evaluateExpressionProperty(handle(), 'buy', inputs)
@@ -124,7 +152,7 @@ describe('reads of the followUp of a property', () => {
 		expect(plain)
 			.not
 			.toHaveProperty('reads')
-		const { reads: _, comparisons: __, ...rest } = evaluateExpressionProperty(handle(), 'buy', inputs, { comparisons: true, reads: true }) as Extract<ReturnType<typeof evaluateExpressionProperty>, { success: true }>
+		const { reads: _, comparisons: __, holdsReads: ___, ...rest } = evaluateExpressionProperty(handle(), 'buy', inputs, { comparisons: true, reads: true }) as Extract<ReturnType<typeof evaluateExpressionProperty>, { success: true }>
 		expect(rest)
 			.toEqual(plain)
 	})

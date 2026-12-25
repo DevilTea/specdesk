@@ -383,7 +383,7 @@ describe('the definitions an effect reads count for the expected values that go 
 	const POINTS: JsonObject = { op: 'sub', args: [{ noun: 'points' }, { formula: 'price' }] }
 	const VISITS: JsonObject = { op: 'add', args: [{ noun: 'visits' }, { formula: 'visit' }] }
 
-	async function buy(set: JsonObject, expects: readonly JsonObject[], rows: readonly JsonObject[], options: Readonly<{ inputs?: readonly string[]; more?: readonly SemanticOperation[] }> = {}) {
+	async function buy(set: JsonObject, expects: readonly (JsonObject | string)[], rows: readonly JsonObject[], options: Readonly<{ inputs?: readonly string[]; more?: readonly SemanticOperation[] }> = {}) {
 		const { engine } = await expressionWorkspace(cleanup)
 		const ids = (await write(engine, [...BUY(set), ...options.more ?? [], { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '買票', when: ['顧客 {{ref:buy}}'], then: ['看到結果'], demonstrates: ['tmp:fx'], examples: { inputs: [...options.inputs ?? ['count', 'points', 'visits']], expects: [...expects], rows: [...rows] } } }])).aliases
 		const report = await coverageOf(engine)
@@ -438,5 +438,108 @@ describe('the definitions an effect reads count for the expected values that go 
 		const given = { count: '4', log: [], visits: '5' }
 		expect(await buy(set, [{ after: 'log' }], [row(given, { 'after.log': [{ paid: '35' }] })], { inputs }))
 			.toMatchObject({ formulas: { price: 'passed', single: 'not_hit', bulk: 'passed' }, thresholds: ['passed'], effects: ['passed'] })
+	})
+
+	/** 一條只有公式的 Rule。 */
+	const formulas = (alias: string, given: JsonObject): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: `${alias.slice(4)} 的算法。`, expression: { formulas: given } } })
+	const over = (limit: string, then: JsonObject, otherwise: JsonObject): JsonObject => ({ type: number, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'count' }, integer(limit)] }, then, else: otherwise } })
+	const boundariesOf = (found: Awaited<ReturnType<typeof buy>>, alias: string) => {
+		const { rows, thresholds } = rowOf(found.report, found.ids[alias]!).boundaries!
+		const missing = found.report.findings.filter(item => item.nodeId === found.ids[alias] && item.code === 'example.boundary_uncovered' && item.path.includes('/condition')).length
+		return { rows, covered: thresholds.covered, total: thresholds.total, missing }
+	}
+
+	describe('boundary coverage counts the comparisons an effect reads (11 §6, D328)', () => {
+		const bought = (count: string, left: string) => row({ ...values, count }, { 'after.points': left })
+
+		it('needs a row on each side of the threshold, one apart', async () => {
+			// `count > 3` 的切換點是 3 和 4。
+			expect(boundariesOf(await buy({ points: POINTS }, [{ after: 'points' }], [bought('3', '70'), bought('4', '65')]), 'tmp:price')).toEqual({ rows: 2, covered: 1, total: 1, missing: 0 })
+			expect(boundariesOf(await buy({ points: POINTS }, [{ after: 'points' }], [bought('3', '70'), bought('5', '65')]), 'tmp:price')).toEqual({ rows: 2, covered: 0, total: 1, missing: 1 })
+		})
+
+		it('does not count a comparison on the side an if does not take', async () => {
+			// `late` 的切換點是 2 和 3，但是 `count` 超過 3 才讀 `late`。
+			const more = [formulas('tmp:late', { late: over('2', integer('8'), integer('9')) }), formulas('tmp:tiered', { tiered: over('3', { formula: 'late' }, integer('1')) })]
+			const set: JsonObject = { points: { op: 'sub', args: [{ noun: 'points' }, { formula: 'tiered' }] } }
+			const found = await buy(set, [{ after: 'points' }], [bought('2', '99'), bought('3', '99'), bought('4', '92')], { more })
+			expect(boundariesOf(found, 'tmp:tiered')).toEqual({ rows: 3, covered: 1, total: 1, missing: 0 })
+			expect(boundariesOf(found, 'tmp:late')).toEqual({ rows: 1, covered: 0, total: 1, missing: 1 })
+		})
+
+		it('counts rows whose expected value does not match or is out of range the same way as for an expected formula', async () => {
+			const wrong = await buy({ points: POINTS }, [{ after: 'points' }], [bought('3', '1'), bought('4', '1')])
+			const plain = await buy({ points: POINTS }, ['price'], [row({ ...values, count: '3' }, { price: '1' }), row({ ...values, count: '4' }, { price: '1' })])
+			expect(boundariesOf(wrong, 'tmp:price')).toEqual({ rows: 2, covered: 1, total: 1, missing: 0 })
+			expect(boundariesOf(plain, 'tmp:price')).toEqual(boundariesOf(wrong, 'tmp:price'))
+			// 算出的值超出名詞、公式宣告的範圍：比較一樣算到了。
+			const few = { ...values, points: '10' }
+			const outside = await buy({ points: POINTS }, [{ after: 'points' }], [row({ ...few, count: '3' }, { 'after.points': '0' }), row({ ...few, count: '4' }, { 'after.points': '0' })])
+			expect(outside.report.findings.length).toBeGreaterThan(0)
+			const more = [formulas('tmp:short', { short: over('3', integer('-1'), integer('-2')) })]
+			const formula = await buy({ points: POINTS }, ['short'], [row({ ...few, count: '3' }, { short: '0' }), row({ ...few, count: '4' }, { short: '0' })], { more })
+			expect(boundariesOf(formula, 'tmp:short')).toEqual({ rows: 2, covered: 1, total: 1, missing: 0 })
+			expect(boundariesOf(outside, 'tmp:price')).toEqual(boundariesOf(formula, 'tmp:short'))
+			// 門檻的目標照舊是求不出（D455），不因為算到了比較就變成斷言到。
+			expect(outside.thresholds).toEqual(['not_evaluable'])
+		})
+
+		it('leaves out what only a noun without an expected value reads, and rows that do not apply the effect', async () => {
+			const more = [formulas('tmp:tiered', { tiered: over('3', integer('2'), integer('1')) })]
+			const set: JsonObject = { points: POINTS, visits: { op: 'add', args: [{ noun: 'visits' }, { formula: 'tiered' }] } }
+			const found = await buy(set, [{ after: 'points' }, { after: 'visits' }], [bought('3', '70'), bought('4', '65')], { more })
+			expect(boundariesOf(found, 'tmp:price')).toEqual({ rows: 2, covered: 1, total: 1, missing: 0 })
+			expect(boundariesOf(found, 'tmp:tiered')).toEqual({ rows: 0, covered: 0, total: 1, missing: 1 })
+			const outcome = await buy({ points: POINTS }, [{ outcome: true }], ['3', '4'].map(count => row({ ...values, count }, { outcome: 'bought' })))
+			expect(boundariesOf(outcome, 'tmp:price')).toEqual({ rows: 0, covered: 0, total: 1, missing: 1 })
+		})
+
+		it('counts them for a noun computed after the operation, and when an edit changes the number of items', async () => {
+			const rest = await buy({ points: POINTS }, [{ after: 'rest' }], [row({ ...values, count: '3' }, { 'after.rest': '71' }), row({ ...values, count: '4' }, { 'after.rest': '66' })])
+			expect(boundariesOf(rest, 'tmp:price')).toEqual({ rows: 2, covered: 1, total: 1, missing: 0 })
+			const log = await buy({ log: { edit: { add: [{ record: { paid: { formula: 'price' } } }] } } }, [{ after: 'log' }], [['3', '30'], ['4', '35']].map(([count, paid]) => row({ count: count!, log: [] }, { 'after.log': [{ paid: paid! }] })), { inputs: ['count', 'log'] })
+			expect(boundariesOf(log, 'tmp:price')).toEqual({ rows: 2, covered: 1, total: 1, missing: 0 })
+		})
+	})
+
+	describe('two effects of the same outcome that compute the same noun both count', () => {
+		const APPEND: JsonObject = { edit: { add: [{ record: { paid: integer('1') } }] } }
+		/** 第二筆 `effect`，讀 `again`（算法和 `price` 相同，`wrong` 時不同）。 */
+		const second = (set: JsonObject, wrong = false): readonly SemanticOperation[] => [
+			formulas('tmp:again', { again: over('3', integer(wrong ? '34' : '35'), { op: 'mul', args: [{ noun: 'count' }, integer('10')] }) }),
+			{ op: 'create', kind: 'rule', alias: 'tmp:fx2', data: { parent: 'tmp:f', statement: '買票之後，另一條。', anchors: [{ operationId: 'buy', kind: 'effect', outcome: 'bought' }], expression: { effects: [{ outcome: 'bought', set }] } } },
+		]
+		const AGAIN: JsonObject = { op: 'sub', args: [{ noun: 'points' }, { formula: 'again' }] }
+		const seen = (found: Awaited<ReturnType<typeof buy>>) => ({
+			price: found.formulas.price,
+			again: results(found.report, found.ids['tmp:again']!, 'formula'),
+			thresholds: [...found.thresholds, ...rowOf(found.report, found.ids['tmp:again']!).exampleTargets.targets.filter(item => item.kind === 'threshold').map(item => item.result)],
+			effects: [...found.effects, ...rowOf(found.report, found.ids['tmp:fx2']!).exampleTargets.targets.filter(item => item.kind === 'effect').map(item => item.result)],
+			boundaries: [boundariesOf(found, 'tmp:price'), boundariesOf(found, 'tmp:again')],
+		})
+		const both = { rows: 2, covered: 1, total: 1, missing: 0 }
+
+		// 結果另外改清單的筆數時，全部的 `effect` 合成一份算（`afterTogether`）。
+		for (const [name, extra] of [['one by one', {}], ['put together, when the outcome also changes the number of items', { log: APPEND }]] as const) {
+			it(`a scalar noun, ${name}`, async () => {
+				const inputs = ['count', 'points', 'log']
+				const rows = (three: string, four: string) => [row({ count: '3', points: '100', log: [] }, { 'after.points': three }), row({ count: '4', points: '100', log: [] }, { 'after.points': four })]
+				const set = { points: POINTS, ...extra }
+				expect(seen(await buy(set, [{ after: 'points' }], rows('70', '65'), { inputs, more: second({ points: AGAIN }) })))
+					.toEqual({ price: 'passed', again: [['again', 'passed']], thresholds: ['passed', 'passed'], effects: ['passed', 'passed'], boundaries: [both, both] })
+				expect(seen(await buy(set, [{ after: 'points' }], rows('71', '66'), { inputs, more: second({ points: AGAIN }) })))
+					.toMatchObject({ price: 'inconclusive', again: [['again', 'inconclusive']], thresholds: ['inconclusive', 'inconclusive'], effects: ['mismatch', 'mismatch'], boundaries: [both, both] })
+				// 兩筆算得不同：值求不出來，讀到的一樣算不出結論；比較都算到了。
+				expect(seen(await buy(set, [{ after: 'points' }], rows('70', '65').slice(1), { inputs, more: second({ points: AGAIN }, true) })))
+					.toMatchObject({ price: 'not_evaluable', again: [['again', 'not_evaluable']], effects: ['not_evaluable', 'not_evaluable'], boundaries: [{ rows: 1 }, { rows: 1 }] })
+			})
+		}
+
+		it('the same field of the items of a list', async () => {
+			const change = (formula: string): JsonObject => ({ log: { edit: { change: { set: { paid: { formula } } } } } })
+			const rows = [['3', '30'], ['4', '35']].map(([count, paid]) => row({ count: count!, log: [{ paid: '1' }] }, { 'after.log': [{ paid: paid! }] }))
+			expect(seen(await buy(change('price'), [{ after: 'log' }], rows, { inputs: ['count', 'log'], more: second(change('again')) })))
+				.toEqual({ price: 'passed', again: [['again', 'passed']], thresholds: ['passed', 'passed'], effects: ['passed', 'passed'], boundaries: [both, both] })
+		})
 	})
 })

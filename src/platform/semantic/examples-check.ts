@@ -9,7 +9,7 @@ import { compiledName, idOf, literalFor, storedValue, type StoredRegion } from '
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup, type ExampleValueType } from './examples-columns'
-import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EvaluationMemo, type EvaluationOutcome, type EvaluationPlainValue, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
+import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EffectTrace, type EvaluationMemo, type EvaluationOutcome, type EvaluationPlainValue, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
 import { effectReferences, ruleEffects, type RuleEffect } from './expression-format'
 import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } from './invariant-anchors'
@@ -134,8 +134,8 @@ export type InvariantRowStatus = 'holds' | 'violated' | 'notEvaluable' | 'incomp
 export type InvariantRowOutcome = Readonly<{ anchor: string; predicate: string; row: string; via: InvariantScopeVia; status: InvariantRowStatus }>
 
 /**
- * 一列求值時實際算到的東西（覆蓋的邊界覆蓋用，11 §6〔共識：D328〕；呼叫端給 {@link ExamplesContext.collectFacts} 時才收）：算到的比較（定義、位置、明細的索引、兩邊的值）、
- * 決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
+ * 一列求值時實際算到的東西（覆蓋的邊界覆蓋用，11 §6〔共識：D328〕；呼叫端給 {@link ExamplesContext.collectFacts} 時才收）：算到的比較（定義、位置、明細的索引、兩邊的值；
+ * after 的值經過 `effect` 時，包括 `effect` 算那個值時讀到的）、決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
  */
 export type ExampleRowFacts = Readonly<{
 	row: string
@@ -630,11 +630,20 @@ function traceOf(id: string, outcome: Extract<EvaluationOutcome, { ok: true }>, 
 	return { definitions, thresholds, attempted: outcome.results.get(id)?.status === 'failed' ? closure() : [] }
 }
 
-/** 一筆套用過的 `effect` 算 `noun` 的值時讀到的定義和算到的門檻（主張目標的 key）。 */
-function effectReadKeys(applied: EffectApplication, noun: string): readonly string[] {
-	if (applied.status !== 'applied' || !applied.trace) return []
-	const read = new Set(applied.trace.reads.get(noun))
-	return [...[...read].map(exampleTargetKey.definition), ...applied.trace.comparisons.filter(item => read.has(item.definition)).map(item => exampleTargetKey.threshold(item.definition, item.path))]
+/** {@link effectReads} 問的是另外給的條件（兩筆 `effect` 的比對），不是某個名詞的值。 */
+const HOLDS = Symbol('holds')
+/** 套用一筆 `effect` 時，算 `noun` 的值讀到的定義和算到的比較。 */
+function effectReads(applied: EffectApplication, noun: string | typeof HOLDS): Readonly<{ definitions: readonly string[]; comparisons: EffectTrace['comparisons'] }> {
+	if (applied.status === 'missing' || !applied.trace) return { definitions: [], comparisons: [] }
+	const read = new Set(noun === HOLDS ? applied.trace.holds : applied.trace.reads.get(noun))
+	return { definitions: [...read], comparisons: applied.trace.comparisons.filter(item => read.has(item.definition)) }
+}
+
+/** 套用成功的 `effect` 讀到的（{@link effectReads}），寫成主張目標的 key。 */
+function effectReadKeys(applied: EffectApplication, noun: string | typeof HOLDS): readonly string[] {
+	if (applied.status !== 'applied') return []
+	const { definitions, comparisons } = effectReads(applied, noun)
+	return [...definitions.map(exampleTargetKey.definition), ...comparisons.map(item => exampleTargetKey.threshold(item.definition, item.path))]
 }
 
 /** 讀取和試算的狀態換成主張目標的結果（沿用既有的比對：只有 `mismatch` 是不符，D455 第 (1) 點）。 */
@@ -1489,14 +1498,21 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			budget.remaining -= EVALUATION_COST
 			const applied = ready.apply(given)
 			// 每個名詞的值都算了，它們讀到的定義和門檻都命中；算不算斷言看有沒有預期值經過那個名詞（`afterReads`）。
-			if (applied.status === 'applied' && applied.trace) for (const noun of applied.trace.reads.keys()) for (const key of effectReadKeys(applied, noun)) hits.add(key)
+			if (applied.status === 'applied' && applied.trace) for (const noun of [...applied.trace.reads.keys(), HOLDS] as const) for (const key of effectReadKeys(applied, noun)) hits.add(key)
 			return applied
 		}
 		/** 每個名詞的 after 經過的 `effect`（主張目標的 key）。 */
 		const afterEffects = new Map<string, string[]>()
 		/** 每個名詞的 after 由 `effect` 算出來時，實際讀到的定義和算到的門檻（主張目標的 key；D476 (A)）。 */
 		const afterReads = new Map<string, readonly string[]>()
-		const noteAfterReads = (nounId: string, applied: EffectApplication) => afterReads.set(nounId, [...new Set([...afterReads.get(nounId) ?? [], ...effectReadKeys(applied, nounId)])])
+		const noteAfterReads = (nounId: string, applied: EffectApplication, read: string | typeof HOLDS = nounId) => afterReads.set(nounId, [...new Set([...afterReads.get(nounId) ?? [], ...effectReadKeys(applied, read)])])
+		/**
+		 * 算一個名詞的 after 時算到的比較，和直接求值的公式算到的一樣算進邊界覆蓋（11 §6，D328）：不看預期值符不符、算出的值有沒有超出範圍。只算這個名詞的值讀到的，同一筆 `effect` 裡沒有要求
+		 * 的名詞讀到的不算；讀到的公式的值不記，和一般公式讀到別的公式相同。
+		 */
+		const noteAfterComparisons = (applied: EffectApplication, read: string | typeof HOLDS) => {
+			if (collect && !targetsOnly) comparisons.push(...effectReads(applied, read).comparisons)
+		}
 		/** 用操作後的值算的一個定義或一張表經過的 `effect`，和它們讀到的：只算它依賴的名詞的（不細到那一列有沒有讀到那個名詞）。 */
 		const throughAfter = (start: Readonly<{ kind: 'definition' | 'table'; id: string }>): readonly string[] => [...nounsRead(start)].flatMap(noun => [...afterEffects.get(noun) ?? [], ...afterReads.get(noun) ?? []])
 		const afterValues = new Map<string, Promise<InputValue>>()
@@ -1562,6 +1578,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						name = `the map that ${name} makes together with ${joint.with.map(effect => `the effect at ${effect.path} of the Rule ${effects.find(other => other.effect === effect)?.rule}`).join(' and ')}`
 					applied = together
 				}
+				noteAfterComparisons(applied, nounId)
 				if (applied.status === 'missing') return { missing: applied.nouns }
 				if (applied.status === 'failed') return { failed: `${name} cannot be computed (${applied.message})`, ...(applied.incomplete ? { incomplete: true as const } : {}) }
 				if (applied.status === 'discarded') return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }
@@ -1606,6 +1623,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					const names = `${at(left)} and ${at(right)}`
 					if ('reason' in pair) return { failed: `${names} cannot be compared on ${shown}: ${pair.reason}` }
 					const compared = await applyPrepared(madeEffect(`pair ${record.id} ${nounId} ${position} ${offset}`, record.id, {}, { holds: pair.holds }), [left.rule, right.rule])
+					// 合成的那一份裡，兩筆都改的只留第一筆的算法：另一筆讀到的從比對來，兩筆才都算到（D476 (A)）。
+					noteAfterComparisons(compared, HOLDS)
+					if (collect) noteAfterReads(nounId, compared, HOLDS)
 					if (compared.status !== 'applied') return compared.status === 'discarded' ? { failed: `${names} cannot be compared on ${shown} (${compared.message})` } : failure(compared, `the comparison of ${names}`)
 					if (!compared.holds) return { failed: `two effects of the outcome ${record.key} do not agree on ${shown}: ${names} ${type.type === 'list' ? 'give the same item different values, or one removes an item the other changes' : 'compute different values'}`, conflict: true }
 				}
@@ -1633,6 +1653,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				applied = await together([nounId])
 				left = [...unknown, ...known.slice(1)]
 			}
+			noteAfterComparisons(applied, nounId)
 			const name = effects.length === 1 ? at(effects[0]!) : `the effects of the outcome ${record.key} together (${effects.map(at).join(', ')})`
 			if (applied.status === 'discarded') {
 				if (applied.dangling && left.length > 0) return { failed: `whether every ref still points to an item after the outcome ${record.key} is not known, because the value of ${left.map(id => world.keyOf(id) ?? id).join(', ')} after it cannot be computed (${applied.message})`, unverifiable: true }

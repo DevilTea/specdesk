@@ -572,7 +572,7 @@ export interface ExpressionEvaluationRequest {
 export interface ExpressionPropertyEvaluationRequest {
 	/** true 時結果另外列出在來源輸入上算到的每個比較和兩邊的值（`comparisons`）；第二組輸入上的不列。 */
 	comparisons?: boolean
-	/** true 時結果另外列出 `followUp` 的每個名詞，它的值實際讀到的公式和 Predicate（`reads`）。 */
+	/** true 時結果另外列出 `followUp` 的每個名詞，它的值實際讀到的公式和 Predicate（`reads`），和 `holds` 在來源輸入上讀到的（`holdsReads`）。 */
 	reads?: boolean
 }
 
@@ -582,12 +582,12 @@ export interface ExpressionPropertyEvaluationRequest {
  * - `unmet`：前提不成立。
  * - `discarded`：第二組輸入超出名詞的範圍，這組來源輸入不算；`diagnostic` 指出是哪一個名詞或欄位。
  * - `failed`：前提、第二組輸入或 `holds` 求值失敗（除以 0、讀到沒有的值、公式超出宣告的範圍、超過求值的上限）。
- * `followUp` 是算出來的第二組輸入（性質有 `followUp`、而且算得出來時）。`comparisons`、`reads` 只在 {@link ExpressionPropertyEvaluationRequest} 要求時有；`reads` 的 key 是 `followUp` 的名詞，值是算它
- * 的時候直接或經過別的定義讀到的，中途求不出值時只有讀到那裡為止的。
+ * `followUp` 是算出來的第二組輸入（性質有 `followUp`、而且算得出來時）。`comparisons`、`reads`、`holdsReads` 只在 {@link ExpressionPropertyEvaluationRequest} 要求時有；`reads` 的 key 是 `followUp` 的名詞，值是算它
+ * 的時候直接或經過別的定義讀到的，`holdsReads` 是求 `holds` 時讀到的（第二組輸入上的不列），中途求不出值時只有讀到那裡為止的。
  */
 export type ExpressionPropertyEvaluation
-	= | { success: true, outcome: 'holds' | 'violated' | 'unmet', followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionDefinitionRef[]>> }
-		| { success: true, outcome: 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionDefinitionRef[]>> }
+	= | { success: true, outcome: 'holds' | 'violated' | 'unmet', followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>, holdsReads?: readonly ExpressionDefinitionRef[] }
+		| { success: true, outcome: 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>, holdsReads?: readonly ExpressionDefinitionRef[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 /**

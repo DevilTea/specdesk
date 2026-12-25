@@ -873,15 +873,22 @@ function convertInputs(world: ExpressionWorld, closure: Closure, inputs: Readonl
 	return { converted, issues }
 }
 
+/** 套用一筆效果時算到的：每個名詞的值、另外給的條件（`holds`）實際讀到的定義（直接或經過別的定義），和算到的比較跟兩邊的值（直接寫在效果裡的不屬於任何定義，不列）。 */
+export type EffectTrace = Readonly<{
+	reads: ReadonlyMap<string, readonly string[]>
+	holds: readonly string[]
+	comparisons: readonly Readonly<{ definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }>[]
+}>
+
 /**
  * 一筆效果（`expression.effects`，D463）套在一組操作前的值上的結果（例子表的 after，建模擴充第 5 步，D464 (1)）：`applied` 是 `set` 改的名詞算出的操作後的值
  * （以名詞 ID 為 key，照 JSON Schema 寫：list 的欄位寫 `key`、enum 寫傳輸值），`holds` 是另外給的條件成不成立（{@link prepareEffect}）；`discarded` 是算出的值超出名詞的範圍或不符合參照完整性（`dangling`：有 ref 指不到任何一筆）；`failed` 是求不出
- * （例如除以 0、超過求值的上限，`incomplete`）；`missing` 是缺的輸入。`trace` 是每個名詞的值實際讀到的定義（直接或經過別的定義），和算到的比較，只在 `record` 時有。
+ * （例如除以 0、超過求值的上限，`incomplete`）；`missing` 是缺的輸入。`trace` 是算到了什麼（{@link EffectTrace}），只在 `record` 時有；`discarded`、`failed` 的只有算到那裡為止的，輸入就不對時沒有。
  */
 export type EffectApplication =
-	| Readonly<{ status: 'applied'; values: ReadonlyMap<string, unknown>; holds: boolean; trace?: Readonly<{ reads: ReadonlyMap<string, readonly string[]>; comparisons: readonly Readonly<{ definition: string; path: string }>[] }> }>
-	| Readonly<{ status: 'discarded'; message: string; dangling?: true }>
-	| Readonly<{ status: 'failed'; message: string; incomplete?: true }>
+	| Readonly<{ status: 'applied'; values: ReadonlyMap<string, unknown>; holds: boolean; trace?: EffectTrace }>
+	| Readonly<{ status: 'discarded'; message: string; dangling?: true; trace?: EffectTrace }>
+	| Readonly<{ status: 'failed'; message: string; incomplete?: true; trace?: EffectTrace }>
 	| Readonly<{ status: 'missing'; nouns: readonly string[] }>
 
 /**
@@ -889,10 +896,10 @@ export type EffectApplication =
  * `evaluateExpressionProperty` 算第二組輸入（不改 bedrock；list 名詞的 `map` 每一筆各自算）。`set` 寫了有 `definedBy` 的名詞、引用解析不到或編譯不過時回傳原因。
  *
  * `holds` 是另外要問的條件（讀操作前的值）。`given` 是 `effect` 沒有讀、但有給值就要一起看的名詞：它們的 ref 指到 `effect` 改的清單時，被移除的那一筆才看得出來（設計 docs/rfc/research/logic-extension.md §4.2）。
- * `sourceOnly` 是只屬於這一次呼叫的參數（{@link callOnly}）：操作後不看它們的 ref 指不指得到。`record` 時結果另外帶 `trace`；`definitions` 是效果的閉包裡的定義。
+ * `sourceOnly` 是只屬於這一次呼叫的參數（{@link callOnly}）：操作後不看它們的 ref 指不指得到。`record` 時結果另外帶 `trace`。
  */
 export type PreparedEffect =
-	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; definitions: readonly string[]; sets: readonly string[]; apply: (inputs: Readonly<Record<string, unknown>>) => EffectApplication }>
+	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; sets: readonly string[]; apply: (inputs: Readonly<Record<string, unknown>>) => EffectApplication }>
 	| Readonly<{ ok: false; reason: string; incomplete?: true }>
 
 export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits, { holds, given = [], sourceOnly = [], record = false }: Readonly<{ holds?: unknown; given?: readonly string[]; sourceOnly?: readonly string[]; record?: boolean }> = {}): PreparedEffect {
@@ -930,22 +937,25 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
 			return { status: 'failed', message: result.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states).message).join('; '), ...(result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete' || diagnostic.code === 'EVALUATION_LIMIT') ? { incomplete: true as const } : {}) }
 		}
-		if (result.outcome === 'discarded') return { status: 'discarded', message: shownMessage(world, result.diagnostic.message), ...(result.diagnostic.code === 'INPUT_INVALID' ? { dangling: true as const } : {}) }
-		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${shownMessage(world, result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
-		const after = result.followUp ? inputsBack(world, result.followUp) : {}
-		const trace = record
-			? {
-					reads: new Map(sets.map(noun => [noun, [...new Set((result.reads?.[lifecycleCompiledName(noun)] ?? []).flatMap(read => readTarget(closure, read.name) ?? []))]])),
-					// 直接寫在效果裡的比較不屬於任何公式、Predicate。
+		const definitionsRead = (reads: readonly Readonly<{ name: string }>[] | undefined): readonly string[] => [...new Set((reads ?? []).flatMap(read => readTarget(closure, read.name) ?? []))]
+		const trace: Readonly<{ trace?: EffectTrace }> = record
+			? { trace: {
+					reads: new Map(sets.map(noun => [noun, definitionsRead(result.reads?.[lifecycleCompiledName(noun)])])),
+					holds: definitionsRead(result.holdsReads),
 					comparisons: (result.comparisons ?? []).flatMap((comparison) => {
 						const place = compiled.locate(comparison.path)
-						return place?.definition === undefined || place.pointer === undefined ? [] : [{ definition: place.definition, path: place.pointer }]
+						return place?.definition === undefined || place.pointer === undefined
+							? []
+							: [{ definition: place.definition, path: place.pointer, ...(comparison.item === undefined ? {} : { item: comparison.item }), left: enumBack(world, comparison.left), right: enumBack(world, comparison.right) }]
 					}),
-				}
-			: undefined
-		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])), holds: result.outcome === 'holds', ...(trace ? { trace } : {}) }
+				} }
+			: {}
+		if (result.outcome === 'discarded') return { status: 'discarded', message: shownMessage(world, result.diagnostic.message), ...(result.diagnostic.code === 'INPUT_INVALID' ? { dangling: true as const } : {}), ...trace }
+		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${shownMessage(world, result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}), ...trace }
+		const after = result.followUp ? inputsBack(world, result.followUp) : {}
+		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])), holds: result.outcome === 'holds', ...trace }
 	}
-	return { ok: true, nouns, outputs: closure.outputs, states: closure.states, definitions: [...closure.definitions], sets, apply }
+	return { ok: true, nouns, outputs: closure.outputs, states: closure.states, sets, apply }
 }
 
 /** 符合樣式的最短的文字（D497）；型別通過檢查，`maxLength` 一定放得下。 */

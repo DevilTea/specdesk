@@ -49,7 +49,7 @@ function itemsOf(operator: { readonly list: ExpressionListSource, readonly withi
 	const from = runOf(operator, state)
 	const formula = listFormulaOf(state.compiled.definition, name)
 	if (formula)
-		noteRead(state, 'formula', name)
+		noteRead(from, 'formula', name)
 	const all = formula ? formulaItems(name, formula, from) : from.inputs.get(name) as readonly Item[]
 	const items = operator.within ? itemsWithin(all, readFrom(operator.within, outer).index) : all
 	return operator.at === undefined
@@ -271,7 +271,7 @@ function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: S
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
-type ReadOwner = ExpressionDefinitionRef | { readonly kind: 'noun', readonly name: string }
+type ReadOwner = ExpressionDefinitionRef | { readonly kind: 'noun' | 'property', readonly name: string }
 interface OwnedRead { readonly from: ReadOwner, readonly to: ExpressionDefinitionRef }
 
 interface Evaluator {
@@ -287,7 +287,7 @@ interface Evaluator {
 	readonly branches?: Map<string, ExpressionBranchRecord>
 	/** 有要求時記下每個公式、Predicate 的本體實際讀到的公式和 Predicate；key 是兩端，同一組只記一次。 */
 	readonly reads?: Map<string, OwnedRead>
-	/** 正在求本體的公式或 Predicate（記 `reads` 用）；`noun` 是正在算性質的 `followUp` 的這個名詞。 */
+	/** 正在求本體的公式或 Predicate（記 `reads` 用）；`noun` 是正在算性質的 `followUp` 的這個名詞，`property` 是正在求這個性質的 `holds`。 */
 	owner?: ReadOwner
 	/** 性質的 `holds`：`run: "followUp"` 的引用讀這一份（第二組輸入）。 */
 	readonly followUp?: Evaluator
@@ -358,7 +358,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 	if ('noun' in node)
 		return runOf(node, state).inputs.get(node.noun) as Value
 	if ('formula' in node) {
-		noteRead(state, 'formula', node.formula)
+		noteRead(runOf(node, state), 'formula', node.formula)
 		return formulaValue(node.formula, runOf(node, state))
 	}
 	if ('field' in node)
@@ -723,7 +723,7 @@ function sameValue(a: Value, b: Value): boolean {
 function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, state: Evaluator, item?: Reach<Item>): boolean {
 	tick(state, path)
 	if ('predicate' in predicate) {
-		noteRead(state, 'predicate', predicate.predicate)
+		noteRead(runOf(predicate, state), 'predicate', predicate.predicate)
 		return predicateValue(predicate.predicate, runOf(predicate, state))
 	}
 	switch (predicate.op) {
@@ -1043,31 +1043,35 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	const result = evaluatedProperty(handle, property, inputs, undefined, { ...(request.comparisons ? { comparisons } : {}), ...(request.reads ? { reads } : {}) })
 	if (!result.success)
 		return result
-	return { ...result, ...(request.comparisons ? { comparisons } : {}), ...(request.reads ? { reads: readsOfNouns(getCompiled(handle)!.definition.properties![property]!.followUp ?? {}, reads) } : {}) }
+	return { ...result, ...(request.comparisons ? { comparisons } : {}), ...(request.reads ? readsOfProperty(getCompiled(handle)!.definition.properties![property]!.followUp ?? {}, property, reads) : {}) }
 }
 
-/** `followUp` 的每個名詞直接或經過別的定義讀到的公式和 Predicate。 */
-function readsOfNouns(followUp: object, reads: ReadonlyMap<string, OwnedRead>): Readonly<Record<string, readonly ExpressionDefinitionRef[]>> {
+/** `followUp` 的每個名詞、`holds` 直接或經過別的定義讀到的公式和 Predicate。 */
+function readsOfProperty(followUp: object, property: string, reads: ReadonlyMap<string, OwnedRead>): Pick<Extract<ExpressionPropertyEvaluation, { success: true }>, 'reads' | 'holdsReads'> {
 	const next = new Map<string, ExpressionDefinitionRef[]>()
 	for (const { from, to } of reads.values()) {
 		const key = `${from.kind}:${from.name}`
 		next.set(key, [...next.get(key) ?? [], to])
 	}
-	return Object.assign(Object.create(null), Object.fromEntries(Object.keys(followUp)
-		.map((noun) => {
-			const found = new Map<string, ExpressionDefinitionRef>()
-			const queue = [`noun:${noun}`]
-			while (queue.length > 0) {
-				for (const to of next.get(queue.pop()!) ?? []) {
-					const key = `${to.kind}:${to.name}`
-					if (found.has(key))
-						continue
-					found.set(key, to)
-					queue.push(key)
-				}
+	const from = (start: string): readonly ExpressionDefinitionRef[] => {
+		const found = new Map<string, ExpressionDefinitionRef>()
+		const queue = [start]
+		while (queue.length > 0) {
+			for (const to of next.get(queue.pop()!) ?? []) {
+				const key = `${to.kind}:${to.name}`
+				if (found.has(key))
+					continue
+				found.set(key, to)
+				queue.push(key)
 			}
-			return [noun, [...found.values()]]
-		})))
+		}
+		return [...found.values()]
+	}
+	return {
+		reads: Object.assign(Object.create(null), Object.fromEntries(Object.keys(followUp)
+			.map(noun => [noun, from(`noun:${noun}`)]))),
+		holdsReads: from(`property:${property}`),
+	}
 }
 
 /**
@@ -1097,8 +1101,11 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 	try {
 		if (assume && !evaluatePredicate(assume as ExpressionPredicate, [...path, 'assume'], source))
 			return { success: true, outcome: 'unmet' }
-		if (!followUp)
+		const asking: ReadOwner = { kind: 'property', name: property }
+		if (!followUp) {
+			source.owner = asking
 			return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], source) ? 'holds' : 'violated' }
+		}
 		const next = new Map(read)
 		/** 第二組輸入的一個值：放不進名詞或欄位的範圍時是 false；必填的沒有值是求不出值（D498 (1)）。 */
 		const kept = (value: Value, type: ExpressionScalarType, optional: boolean, at: SourcePath): boolean => {
@@ -1193,7 +1200,7 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 		const first = broken()
 		if (first)
 			return { success: true, outcome: 'discarded', diagnostic: first }
-		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }
+		const state: Evaluator = { ...source, owner: asking, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }
 		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
 	}
 	catch (error) {

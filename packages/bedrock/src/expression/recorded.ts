@@ -98,17 +98,23 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
 		...(result.comparisons ? { comparisons: distinct(lifted(lowered, result.comparisons), record => JSON.stringify(record)) } : {}),
 		...(result.reads ? { reads: liftedReads(compiled, result.reads) } : {}),
+		...(result.holdsReads ? { holdsReads: distinct(liftedRefs(compiled, result.holdsReads), ({ kind, name }) => JSON.stringify([kind, name])) } : {}),
 	} as ExpressionPropertyEvaluation
 }
 
-/** 展開之後的名詞和定義換回作者寫的；為了展開另外加的公式不列。 */
-function liftedReads({ definition }: CompiledExpression, reads: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>): Readonly<Record<string, readonly ExpressionDefinitionRef[]>> {
+/** 展開之後的定義換回作者寫的；為了展開另外加的公式不列。 */
+function liftedRefs({ definition }: CompiledExpression, refs: readonly ExpressionDefinitionRef[]): readonly ExpressionDefinitionRef[] {
+	return refs
+		.map(({ kind, name }): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name }))
+		.filter(({ kind, name }) => Object.hasOwn((kind === 'formula' ? definition.formulas : definition.predicates) ?? {}, name))
+}
+
+/** `followUp` 的名詞和它們讀到的定義換回作者寫的（{@link liftedRefs}）。 */
+function liftedReads(compiled: CompiledExpression, reads: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>): Readonly<Record<string, readonly ExpressionDefinitionRef[]>> {
 	const found = new Map<string, ExpressionDefinitionRef[]>()
 	for (const [noun, refs] of Object.entries(reads)) {
 		const [name] = splitName(noun)
-		found.set(name, [...found.get(name) ?? [], ...refs
-			.map(({ kind, name }): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name }))
-			.filter(({ kind, name }) => Object.hasOwn((kind === 'formula' ? definition.formulas : definition.predicates) ?? {}, name))])
+		found.set(name, [...found.get(name) ?? [], ...liftedRefs(compiled, refs)])
 	}
 	return Object.assign(Object.create(null), Object.fromEntries([...found].map(([noun, refs]) => [noun, distinct(refs, ({ kind, name }) => JSON.stringify([kind, name]))])))
 }
