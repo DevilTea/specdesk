@@ -2519,7 +2519,7 @@ export function nounsReadBy(world: ExpressionWorld, start: Readonly<{ kind: 'nou
 
 /**
  * 一個操作會回傳（`returns`）、只在回傳它的結果之後才有值的名詞：沒有 `definedBy` 的（D515）。有 `definedBy` 的操作前、操作後都照定義算，和一般由定義算出的名詞相同，不在裡面。「操作前有沒有值」
- * 都看這一份：例子列、試算、決策表的欄、condition 和 `effect` 的 B 級檢查、結論的前提和 {@link targetNounsRead} 的 `targets`。
+ * 都看這一份：例子列、試算、決策表的欄、condition 和 `effect` 的 B 級檢查、invariant 讀得到的操作後的值。invariant 要不要「操作前就成立」的前提是另一個判斷，有 `definedBy` 的也不加（`operation-conclusions.ts` 的 `invariantReturnedReads`）。
  */
 export function returnedOnlyAfter(world: ExpressionWorld, operationId: string | undefined): ReadonlySet<string> {
 	const returned = returnedNouns(operationId === undefined ? [] : world.operation(operationId)?.outcomes ?? [])

@@ -21,7 +21,7 @@ import { restore, softDelete } from './support/semantic'
 
 // 驗收依據：D515（docs/rfc/decisions.md，11 §2、§7.3、§7.4）。
 // (1) 有 `definedBy` 的回傳名詞，操作前、操作後都照定義算：「剩餘額度」由「上限」和「已用」算出來，操作回傳它，condition 也可以看它。條件、權限、`effect`、例子表和一般由定義算出的名詞相同。
-//     定義（遞移）讀到這個操作回傳的其他資料時，操作前沒有值，讀它是 B 級；訊息說出是經過哪個名詞讀到的。只有真的沒有操作前的值時，invariant 才不假設操作前成立。
+//     定義（遞移）讀到這個操作回傳的其他資料時，操作前沒有值，讀它是 B 級；訊息說出是經過哪個名詞讀到的。invariant 讀到這個操作回傳的名詞時，不論有沒有 `definedBy`，都不假設操作前成立：回傳的資料只屬於這一次呼叫。
 // (2) 一個操作回傳的名詞，別的操作不能列在 `changes`（B 級）；可以列在 `params`，有 `definedBy` 的除外。例：「建立匯出」回傳「下載代碼」，「下載」把它當參數；要記下最後用過的代碼，另外寫一個名詞。
 
 const cleanup: string[] = []
@@ -189,10 +189,36 @@ describe('invariants on a returned noun (D515 (1))', () => {
 	}
 	const notNegative = (at: string, read = 'remaining') => onConsume('inv', 'invariant', at, atLeast({ noun: read }, int('0')))
 
-	it('assumes the Predicate before the operation when the noun has a value there', async () => {
-		// `exceeded` 什麼都不改：剩餘額度操作前不是負的，操作後也不是。資料本身准許已用超過上限，所以沒有這個前提就證不出來。
+	/** `twice` = `amount` 的兩倍，2 到 20。只讀這一次呼叫的資料，沒有條件。 */
+	const TWICE = (outcomes: readonly unknown[]) => [
+		feature('f'), noun('amount', { type: 'integer', min: '1', max: '10' }), computed('twice', { formula: 'twiceFormula' }),
+		rule('definition', { expression: formulas({ twiceFormula: { op: 'add', args: [{ noun: 'amount' }, { noun: 'amount' }] } }) }),
+		operation('consume', outcomes, ['amount']),
+		onConsume('inv', 'invariant', 'accepted', atLeast(int('5'), { noun: 'twice' })),
+	]
+
+	it('finds the call that breaks it when everything it reads belongs to that call', async () => {
+		// `amount` 是 3 以上時 `twice` 超過 5。假設「操作前 twice <= 5」的話前提就是結論，會證出錯的成立。
+		const { engine, ids } = await workspace(TWICE([outcome('accepted', 'success', { returns: ['twice'] })]))
+		const verdict = await verdictOf(engine, ids['tmp:inv']!)
+		expect(verdict).toMatchObject({ status: 'counterexample' })
+		expect(Number((verdict as unknown as { inputs: Record<string, unknown> }).inputs[ids['tmp:amount']!])).toBeGreaterThan(2)
+		const found = pick(await validate(engine), ['anchor.effect_breaks'])
+		expect(found.map(item => [item.kind, item.path])).toEqual([['knownContradiction', '/anchors/0']])
+		expect(found[0]!.message).not.toContain('before the operation')
+		expect(found[0]!.message).toContain(ids['tmp:amount']!)
+	})
+
+	it('finds it after an outcome that does not return the noun either', async () => {
+		// 沒有條件，所以選到的一定是 `accepted`；回傳 `twice` 的是另一個結果。
+		const { engine, ids } = await workspace(TWICE([outcome('exceeded', 'failure', { returns: ['twice'] }), outcome('accepted', 'success')]))
+		expect(await verdictOf(engine, ids['tmp:inv']!)).toMatchObject({ status: 'counterexample' })
+	})
+
+	it('leaves it unfinished when only stored data that already breaks it does', async () => {
+		// `exceeded` 什麼都不改，但資料本身准許已用超過上限：剩餘額度會是負的。分不出是矛盾還是不該有的資料。
 		const { engine, ids } = await workspace([...QUOTA([outcome('exceeded', 'failure', { returns: ['remaining'] }), outcome('accepted', 'success', { changes: ['used'] })]), withinQuota, useIt, notNegative('exceeded')])
-		expect(await verdictOf(engine, ids['tmp:inv']!)).toEqual({ status: 'proved' })
+		expect(await verdictOf(engine, ids['tmp:inv']!)).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('remaining, which the operation returns') })
 	})
 
 	it('proves it from the value after the effect, also after an outcome that does not return it', async () => {
@@ -206,7 +232,7 @@ describe('invariants on a returned noun (D515 (1))', () => {
 		// 沒有條件：用掉的可以超過剩下的。
 		const { engine, ids } = await workspace([...QUOTA(), useIt, notNegative('accepted')])
 		expect(await verdictOf(engine, ids['tmp:inv']!)).toMatchObject({ status: 'counterexample' })
-		expect(pick(await validate(engine), ['anchor.effect_breaks']).map(item => item.message)).toEqual([expect.stringContaining('satisfy the Predicate invHolds before the operation')])
+		expect(pick(await validate(engine), ['anchor.effect_breaks']).map(item => item.message)).toEqual([expect.stringContaining('the effects of the outcome make the Predicate invHolds false after')])
 	})
 
 	/** `gap` = 餘額 − receipt；receipt 只有操作後有值，效果把它設成 0。餘額可以是負的，所以操作後 `gap >= 0` 不一定成立。 */
@@ -223,7 +249,7 @@ describe('invariants on a returned noun (D515 (1))', () => {
 	it.each([[['receipt']], [['receipt', 'gap']]])('does not assume it when the definition reads a value that exists only after (returns %j)', async (returns) => {
 		const { engine, ids } = await workspace(GAP(returns))
 		// 假設「操作前 gap >= 0」的話，receipt 不是負的會推出餘額不是負的，就會證出錯的成立。
-		expect(await verdictOf(engine, ids['tmp:inv']!)).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('receipt, which has no value before the operation') })
+		expect(await verdictOf(engine, ids['tmp:inv']!)).toMatchObject({ status: 'incomplete', reason: expect.stringMatching(/receipt.*, which the operation returns/) })
 	})
 
 	it('proves nothing when the definition cannot be used', async () => {
@@ -239,9 +265,12 @@ describe('invariants on a returned noun (D515 (1))', () => {
 			const { engine, ids } = await workspace(operations)
 			return (await computeCoverage(await indexOf(engine))).rows.find(item => item.nodeId === ids['tmp:inv'])!.evidence.find(item => item.kind === 'invariant_anchor')!
 		}
-		const held = await evidenceOf([...QUOTA(), withinQuota, useIt, notNegative('accepted'), scenario([{ values: { quota: '10', used: '8', amount: '2' }, expect: { 'outcome': 'accepted', 'after.remaining': '0' } }], { demonstrates: 'tmp:inv' })])
-		expect(held).toMatchObject({ level: 'proved' })
-		expect(held.assumptions.join(' ')).toContain('the Predicate holds before the operation')
+		const evidence = (returns: Extra) => evidenceOf([...QUOTA([outcome('exceeded', 'failure'), outcome('accepted', 'success', { changes: ['used'], ...returns })]), withinQuota, useIt, notNegative('accepted'), scenario([{ values: { quota: '10', used: '8', amount: '2' }, expect: { 'outcome': 'accepted', 'after.remaining': '0' } }], { demonstrates: 'tmp:inv' })])
+		const [returned, plain] = [await evidence({ returns: ['remaining'] }), await evidence({})]
+		expect([returned.level, plain.level]).toEqual(['proved', 'proved'])
+		expect(returned.assumptions.join(' ')).toContain('nothing is assumed about the Predicate before the operation')
+		expect(returned.claim).not.toContain('satisfies the Predicate before')
+		expect(plain.assumptions.join(' ')).toContain('the Predicate holds before the operation')
 	})
 })
 

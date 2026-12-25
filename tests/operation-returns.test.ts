@@ -409,7 +409,7 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 	it('does not prove an invariant only because it is assumed to hold before the operation', async () => {
 		// 收據是 0，餘額可以是負的：操作之後 `receipt <= credit` 在餘額是負的時不成立。把「操作前 receipt <= credit」當前提的話，收據不小於 0 會推出餘額不是負的，就會證出錯的成立。
 		const { engine, ids } = await workspace([...PAY(), effect('tmp:a', int('0')), invariant({ op: 'lte', args: [{ noun: 'receipt' }, { noun: 'credit' }] })])
-		expect(await verdict(engine, ids)).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('receipt, which has no value before the operation') })
+		expect(await verdict(engine, ids)).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('receipt, which the operation returns and which belongs to that one call') })
 		expect((await conclusions(engine)).map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'anchor.invariant_proof_incomplete']])
 	})
 
@@ -441,7 +441,7 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 	})
 
 	it('stays unfinished as soon as stored data is read, or what is read cannot be told', async () => {
-		const reasons = { status: 'incomplete', reason: expect.stringContaining('has no value before the operation') }
+		const reasons = { status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') }
 		const low = { op: 'gte', args: [{ noun: 'credit' }, int('0')] }
 		// 條件讀存下來的餘額。
 		const condition = await statusOf(CHARGE([onPay('condition', { outcome: 'refused', predicate: 'covered' }, { expression: { predicates: { covered: { predicate: low } } } })]))
@@ -470,7 +470,7 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 			onPay('condition', { outcome: 'refused', predicate: 'enough' }, { expression: { predicates: { enough: { predicate: { op: 'gte', args: [{ noun: 'amount' }, { noun: 'limit' }] } } } } }),
 		] as unknown as readonly SemanticOperation[])
 		expect((await statusOf(limited(['amount'], [{ amount: { lt: '50' } }, { amount: { gte: '50' } }]))).verdict).toMatchObject({ status: 'counterexample' })
-		expect((await statusOf(limited([{ lifecycleId: 'tmp:lamp' }], [{ lamp: 'off' }, { lamp: 'on' }]))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('has no value before the operation') })
+		expect((await statusOf(limited([{ lifecycleId: 'tmp:lamp' }], [{ lamp: 'off' }, { lamp: 'on' }]))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') })
 	})
 
 	it('stays unfinished when it cannot be told whether another outcome is replaced by this one', async () => {
@@ -502,11 +502,11 @@ describe('checking the conclusions on the model (acceptance 6)', () => {
 			...CHARGE([], '5', holds).map(item => (item as { alias?: string }).alias === 'tmp:op' ? { ...item, data: { ...(item as { data: JsonObject }).data, params: ['amount', 'chosen', 'other'] } } : item),
 		] as unknown as readonly SemanticOperation[]
 		expect((await statusOf(of({ type: 'integer', min: '0', max: '9' }))).verdict).toMatchObject({ status: 'counterexample' })
-		expect((await statusOf(of({ type: 'ref', list: 'shops' }))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('has no value before the operation') })
+		expect((await statusOf(of({ type: 'ref', list: 'shops' }))).verdict).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') })
 	})
 
 	it('follows definitions and table outputs to what they read', async () => {
-		const reasons = { status: 'incomplete', reason: expect.stringContaining('has no value before the operation') }
+		const reasons = { status: 'incomplete', reason: expect.stringContaining('nothing is assumed about the Predicate before the operation') }
 		const limit = (of: string): readonly SemanticOperation[] => [
 			{ op: 'create', kind: 'noun', data: noun('limit', { type: 'integer', min: '0', max: '9' }, { definedBy: { output: 'limits.value' } }) },
 			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '表。', decisionTable: { key: 'limits', inputs: [of], outputs: [{ key: 'value', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'unique', rules: [
