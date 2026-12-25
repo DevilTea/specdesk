@@ -8,7 +8,7 @@ import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, Exp
 import type { Lowered } from './record-map'
 import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest } from './types'
+import type { ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest, ExpressionReadTarget } from './types'
 import { diagnostic, getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
@@ -53,7 +53,7 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	const lists = listOutputs(compiled, inputs)
-	const owner = ({ kind, name }: ExpressionDefinitionRef): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name })
+	const owner = <T extends ExpressionReadTarget>({ kind, name }: T) => ({ kind, name: writtenName({ kind, name }) }) as T
 	return {
 		success: true,
 		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, liftFormula(compiled, lowered, name, target => result.formulas[target]!, lists)]))),
@@ -102,16 +102,22 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	} as ExpressionPropertyEvaluation
 }
 
-/** 展開之後的定義換回作者寫的；為了展開另外加的公式不列。 */
-function liftedRefs({ definition }: CompiledExpression, refs: readonly ExpressionDefinitionRef[]): readonly ExpressionDefinitionRef[] {
+/** 展開之後的名稱換回作者寫的：`record` 的公式和名詞拆成一格一個，Predicate 不拆。 */
+function writtenName({ kind, name }: ExpressionReadTarget): string {
+	return kind === 'predicate' ? name : splitName(name)[0]
+}
+
+/** 展開之後的定義和名詞換回作者寫的；為了展開另外加的不列。 */
+function liftedRefs({ definition }: CompiledExpression, refs: readonly ExpressionReadTarget[]): readonly ExpressionReadTarget[] {
+	const written = { formula: definition.formulas, predicate: definition.predicates, noun: definition.nouns }
 	return refs
-		.map(({ kind, name }): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name }))
-		.filter(({ kind, name }) => Object.hasOwn((kind === 'formula' ? definition.formulas : definition.predicates) ?? {}, name))
+		.map((ref): ExpressionReadTarget => ({ kind: ref.kind, name: writtenName(ref) }))
+		.filter(({ kind, name }) => Object.hasOwn(written[kind] ?? {}, name))
 }
 
 /** `followUp` 的名詞和它們讀到的定義換回作者寫的（{@link liftedRefs}）。 */
-function liftedReads(compiled: CompiledExpression, reads: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>): Readonly<Record<string, readonly ExpressionDefinitionRef[]>> {
-	const found = new Map<string, ExpressionDefinitionRef[]>()
+function liftedReads(compiled: CompiledExpression, reads: Readonly<Record<string, readonly ExpressionReadTarget[]>>): Readonly<Record<string, readonly ExpressionReadTarget[]>> {
+	const found = new Map<string, ExpressionReadTarget[]>()
 	for (const [noun, refs] of Object.entries(reads)) {
 		const [name] = splitName(noun)
 		found.set(name, [...found.get(name) ?? [], ...liftedRefs(compiled, refs)])

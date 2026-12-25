@@ -1,4 +1,4 @@
-import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionReadTarget, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
@@ -740,8 +740,11 @@ export type EvaluationValue =
 	| Readonly<{ status: 'value'; type: string; value: EvaluationPlainValue | null; currency?: string; unit?: string }>
 	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
-/** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（定義 ID；`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
-export type EvaluationRead = Readonly<{ from: string; to: string }>
+/** 求值實際讀到的：定義、這一列給值的名詞，或決策表的輸出（ID；由定義算出的名詞是它的定義或輸出）。 */
+export type ReadTarget = Readonly<{ kind: 'definition' | 'noun' | 'output'; id: string }>
+
+/** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
+export type EvaluationRead = Readonly<{ from: string; to: ReadTarget }>
 
 export type EvaluationOutcome =
 	| Readonly<{ ok: true; results: ReadonlyMap<string, EvaluationValue>; comparisons?: readonly Readonly<{ definition: string; rule: string; path: string; operator: string; left: string | boolean; right: string | boolean; result: boolean; item?: number }>[]; reads?: readonly EvaluationRead[] }>
@@ -764,10 +767,13 @@ export type PreparedEvaluation =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>, sourceOnly?: readonly string[]) => EvaluationOutcome }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
-/** 求值讀到的定義的 ID；讀隱藏公式（{@link derivedPredicateName}）就是讀它換成的 Predicate。 */
-function readTarget(closure: ReturnType<typeof closureOf>, name: string): string | undefined {
+/** 求值讀到的東西的 ID；讀隱藏公式（{@link derivedPredicateName}）就是讀它換成的 Predicate。Lifecycle 的狀態不列。 */
+function readTarget(closure: Closure, { kind, name }: ExpressionReadTarget): ReadTarget | undefined {
 	const hidden = derivedPredicateNoun(name)
-	return hidden === undefined ? lifecycleElementIdOfName(name) : closure.substituted.get(hidden)?.target
+	const id = hidden === undefined ? lifecycleElementIdOfName(name) : closure.substituted.get(hidden)?.target
+	if (id === undefined) return undefined
+	if (kind !== 'noun') return { kind: 'definition', id }
+	return closure.outputs.has(id) ? { kind: 'output', id } : closure.nouns.has(id) ? { kind: 'noun', id } : undefined
 }
 
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
@@ -803,7 +809,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 			? (evaluated.reads ?? []).flatMap((record) => {
 					// 隱藏公式（{@link derivedPredicateName}）：讀它就是讀它換成的 Predicate；它自己讀 Predicate 的那一筆不列。
 					if (derivedPredicateNoun(record.from.name) !== undefined) return []
-					const to = readTarget(closure, record.to.name)
+					const to = readTarget(closure, record.to)
 					const from = lifecycleElementIdOfName(record.from.name)
 					return from === undefined || to === undefined ? [] : [{ from, to }]
 				})
@@ -873,10 +879,10 @@ function convertInputs(world: ExpressionWorld, closure: Closure, inputs: Readonl
 	return { converted, issues }
 }
 
-/** 套用一筆效果時算到的：每個名詞的值、另外給的條件（`holds`）實際讀到的定義（直接或經過別的定義），和算到的比較跟兩邊的值（直接寫在效果裡的不屬於任何定義，不列）。 */
+/** 套用一筆效果時算到的：每個名詞的值、另外給的條件（`holds`）實際讀到的（直接或經過別的定義），和算到的比較跟兩邊的值（直接寫在效果裡的不屬於任何定義，不列）。 */
 export type EffectTrace = Readonly<{
-	reads: ReadonlyMap<string, readonly string[]>
-	holds: readonly string[]
+	reads: ReadonlyMap<string, readonly ReadTarget[]>
+	holds: readonly ReadTarget[]
 	comparisons: readonly Readonly<{ definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }>[]
 }>
 
@@ -937,11 +943,11 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
 			return { status: 'failed', message: result.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states).message).join('; '), ...(result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete' || diagnostic.code === 'EVALUATION_LIMIT') ? { incomplete: true as const } : {}) }
 		}
-		const definitionsRead = (reads: readonly Readonly<{ name: string }>[] | undefined): readonly string[] => [...new Set((reads ?? []).flatMap(read => readTarget(closure, read.name) ?? []))]
+		const targetsRead = (reads: readonly ExpressionReadTarget[] = []): readonly ReadTarget[] => reads.flatMap(read => readTarget(closure, read) ?? [])
 		const trace: Readonly<{ trace?: EffectTrace }> = record
 			? { trace: {
-					reads: new Map(sets.map(noun => [noun, definitionsRead(result.reads?.[lifecycleCompiledName(noun)])])),
-					holds: definitionsRead(result.holdsReads),
+					reads: new Map(sets.map(noun => [noun, targetsRead(result.reads?.[lifecycleCompiledName(noun)])])),
+					holds: targetsRead(result.holdsReads),
 					comparisons: (result.comparisons ?? []).flatMap((comparison) => {
 						const place = compiled.locate(comparison.path)
 						return place?.definition === undefined || place.pointer === undefined

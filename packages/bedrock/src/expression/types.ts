@@ -542,13 +542,16 @@ export interface ExpressionDefinitionRef {
 	name: string
 }
 
+/** 求值讀到的：公式、Predicate，或名詞（輸入）。 */
+export type ExpressionReadTarget = ExpressionDefinitionRef | { kind: 'noun', name: string }
+
 /**
  * 一次求值裡，`from` 的本體實際讀到 `to` 的值：求值走到那個引用才算，`if` 沒走到的一邊、短路沒有算到的引用都不列出。同一組只列一次，照第一次讀到的順序。
  * 只記錄，不改變求值的結果。
  */
 export interface ExpressionReadRecord {
 	from: ExpressionDefinitionRef
-	to: ExpressionDefinitionRef
+	to: ExpressionReadTarget
 }
 
 export type ExpressionEvaluationResult
@@ -562,7 +565,7 @@ export interface ExpressionEvaluationRequest {
 	comparisons?: boolean
 	/** true 時結果另外列出求值時走到的 `if` 分支（`branches`）。 */
 	branches?: boolean
-	/** true 時結果另外列出每個公式、Predicate 的本體實際讀到的公式和 Predicate（`reads`）。 */
+	/** true 時結果另外列出每個公式、Predicate 的本體實際讀到的公式、Predicate 和名詞（`reads`）。 */
 	reads?: boolean
 	/** 輸入是改過之後的一組值時，仍然是改之前的值的名詞（和性質的 `sourceOnly` 同一個意思）：不檢查它們的 ref 指不指得到，沿著指不到的 ref 讀是求不出值。 */
 	sourceOnly?: readonly string[]
@@ -572,7 +575,7 @@ export interface ExpressionEvaluationRequest {
 export interface ExpressionPropertyEvaluationRequest {
 	/** true 時結果另外列出在來源輸入上算到的每個比較和兩邊的值（`comparisons`）；第二組輸入上的不列。 */
 	comparisons?: boolean
-	/** true 時結果另外列出 `followUp` 的每個名詞，它的值實際讀到的公式和 Predicate（`reads`），和 `holds` 在來源輸入上讀到的（`holdsReads`）。 */
+	/** true 時結果另外列出 `followUp` 的每個名詞，它的值實際讀到的公式、Predicate 和名詞（`reads`），和 `holds` 在來源輸入上讀到的（`holdsReads`）。 */
 	reads?: boolean
 }
 
@@ -586,8 +589,8 @@ export interface ExpressionPropertyEvaluationRequest {
  * 的時候直接或經過別的定義讀到的，`holdsReads` 是求 `holds` 時讀到的（第二組輸入上的不列），中途求不出值時只有讀到那裡為止的。
  */
 export type ExpressionPropertyEvaluation
-	= | { success: true, outcome: 'holds' | 'violated' | 'unmet', followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>, holdsReads?: readonly ExpressionDefinitionRef[] }
-		| { success: true, outcome: 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>, holdsReads?: readonly ExpressionDefinitionRef[] }
+	= | { success: true, outcome: 'holds' | 'violated' | 'unmet', followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionReadTarget[]>>, holdsReads?: readonly ExpressionReadTarget[] }
+		| { success: true, outcome: 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionInputs, comparisons?: readonly ExpressionComparisonRecord[], reads?: Readonly<Record<string, readonly ExpressionReadTarget[]>>, holdsReads?: readonly ExpressionReadTarget[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 /**

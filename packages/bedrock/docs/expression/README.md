@@ -65,7 +65,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 - `evaluateExpression(..., { comparisons: true })` 另外回傳 `comparisons`：這次求值實際算到的每個比較，依求值的順序列出兩邊的值和結果。數值是精確的十進位字串（去掉結尾的零），`sum` 裡的比較另外帶明細的索引 `item`。短路沒有算到的比較不列出。
 - `evaluateExpression(..., { branches: true })` 另外回傳 `branches`：這次求值走到的每個 `if` 分支，每一項是 `{ path, branch }`（`path` 是那個 `if` 的位置，`branch` 是 `then` 或 `else`）。同一個分支只列一次，照第一次走到的順序；`sum` 裡的 `if` 只要有一筆明細走到就算。
 - `evaluateExpression(..., { sourceOnly: [名詞] })`：輸入是改過之後的一組值，而這些名詞仍然是改之前的值時用（和性質的 `sourceOnly` 同一個意思）。不檢查它們的 ref 指不指得到，沿著指不到的 ref 讀的那一項是 `failed`（`INPUT_INVALID`）；識別值重複照樣是輸入錯誤。沒有這個名詞時是 `QUERY_INVALID`。
-- `evaluateExpression(..., { reads: true })` 另外回傳 `reads`：每個公式、Predicate 的本體實際讀到的公式和 Predicate，每一項是 `{ from, to }`（`{ kind, name }`）。求值走到那個引用才算：`if` 沒走到的一邊、`any`、`all` 短路沒有算到的引用不列出。要求的項目依賴的定義照樣先算好，它們本體的讀取也會列出；某一項實際經過哪些定義，要從它沿著 `from` → `to` 走。同一組只列一次，照第一次讀到的順序。只記錄，不改變結果。
+- `evaluateExpression(..., { reads: true })` 另外回傳 `reads`：每個公式、Predicate 的本體實際讀到的公式、Predicate 和名詞，每一項是 `{ from, to }`（`{ kind, name }`；`to` 的 `kind` 另外可以是 `noun`）。求值走到那個引用才算：`if` 沒走到的一邊、`any`、`all` 短路沒有算到的引用不列出。逐筆讀清單、沿 ref 讀到的清單名詞也算；讀 `record` 的一個欄位算讀到那個名詞。要求的項目依賴的定義照樣先算好，它們本體的讀取也會列出；某一項實際經過哪些定義，要從它沿著 `from` → `to` 走。同一組只列一次，照第一次讀到的順序。只記錄，不改變結果。
 
 ## 由型別產生 JSON Schema
 
@@ -130,7 +130,7 @@ const revokeLeavesNoAccess = {
 
 性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
-第四個參數 `{ comparisons: true, reads: true }` 另外要求列出算到的東西，不影響結果：`comparisons` 是在來源輸入上算到的比較（寫法和 `evaluateExpression` 的相同，第二組輸入上的不列）；`reads` 以 `followUp` 的名詞為 key，列出算那個名詞的值時直接或經過別的定義實際讀到的公式和 Predicate（`{ kind, name }`），`if` 沒走到的一邊不列；`holdsReads` 是求 `holds` 時在來源輸入上讀到的。中途求不出值或超出範圍時，只有算到那裡為止的。
+第四個參數 `{ comparisons: true, reads: true }` 另外要求列出算到的東西，不影響結果：`comparisons` 是在來源輸入上算到的比較（寫法和 `evaluateExpression` 的相同，第二組輸入上的不列）；`reads` 以 `followUp` 的名詞為 key，列出算那個名詞的值時直接或經過別的定義實際讀到的公式、Predicate 和名詞（`{ kind, name }`，名詞是來源輸入的），`if` 沒走到的一邊不列；`holdsReads` 是求 `holds` 時在來源輸入上讀到的。中途求不出值或超出範圍時，只有算到那裡為止的。
 
 `evaluateExpressionFollowUp(handle, claim, inputs)` 只問 `followUp` 算出來的第二組輸入合不合法，不求 `holds`；`claim` 是下面「證明」的 `fits` 或 `linked`。結果的 `outcome`：
 

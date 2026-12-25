@@ -298,7 +298,7 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 	if (table) {
 		for (const [index, rule] of (Array.isArray(table.table.rules) ? table.table.rules : []).entries()) {
 			if (!isRecord(rule) || typeof rule.id !== 'string') continue
-			located.push({ kind: 'decision_branch', path: `/decisionTable/rules/${index}`, ...(typeof rule.key === 'string' ? { key: rule.key } : {}), table: table.id, branch: rule.id, direct: exampleTargetKey.branch(table.id, rule.id), attempts: [exampleTargetKey.table(table.id)] })
+			located.push({ kind: 'decision_branch', path: `/decisionTable/rules/${index}`, ...(typeof rule.key === 'string' ? { key: rule.key } : {}), table: table.id, branch: rule.id, direct: exampleTargetKey.branch(table.id, rule.id), attempts: [exampleTargetKey.table(table.id), exampleTargetKey.branch(table.id, rule.id)] })
 		}
 		for (const [index, guard] of (Array.isArray(table.table.guards) ? table.table.guards : []).entries()) {
 			if (!isRecord(guard) || typeof guard.event !== 'string') continue
