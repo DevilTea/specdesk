@@ -28,8 +28,11 @@
 
 ### 一定要重裝 skill
 
-- 把整個 `skills/specdesk-semantic-spec/` 資料夾換成這一版的，**先刪掉舊的再放新的**。以前是 3 個檔案，現在細節分在 `authoring/` 和 `tools.md`，只換 `SKILL.md` 會連到不存在的檔案。
-- 目前沒有安裝指令，npm 套件的檔案清單也沒有 `skills/`，要從 repo 複製。正式的發佈方式待確認。
+這一版用手動複製，沒有安裝指令，映像和 npm 套件裡也沒有 skill：
+
+1. 從 repo 取**和服務同一個 commit** 的 `skills/specdesk-semantic-spec/`。版本不同時，skill 教的寫法和工具收的格式會對不上。
+2. **先刪掉** Agent 的 skills 目錄裡舊的 `specdesk-semantic-spec/`，再放新的整個資料夾。直接覆蓋會留下已經拿掉的檔案；只換 `SKILL.md` 會連到不存在的檔案。
+3. 每個寫規格或審查的 Agent 都要換，包括審查用的。
 
 ### 工具和 API 的變化
 
