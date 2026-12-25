@@ -411,7 +411,7 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 	}
 	const world = indexWorld(index)
 	/** 讀到沒有來源的名詞（D528）的訊息。 */
-	const unsourced = (operation: string, noun: string, through: readonly string[], who: string, code: string, path: string) => {
+	const unsourced = (operation: string, noun: string, through: readonly string[], who: string, { code, path }: Readonly<{ code: string; path: string }>) => {
 		const shown = world.keyOf(noun) ?? noun
 		const pickers = nounUses(world).choices.get(noun)!.map(id => operationName(world, id))
 		found.push({ level, code, path, target: noun, message: `${who} reads ${shownRead(world, noun, through)}, which only the operation${pickers.length === 1 ? '' : 's'} ${pickers.join(', ')} let${pickers.length === 1 ? 's' : ''} the system pick. A picked value belongs to the one call that picks it and is not stored, so nothing gives ${shown} a value in the operation ${operationName(world, operation)}. If the caller gives it, list it in the params; if the system picks it here too, list it in the choices of the outcome; if it is the value picked earlier, let an effect of the operation that picks it store it in another noun, and read that noun (11 §2, D528).`, file: resource.file, node: resource.id })
@@ -435,7 +435,7 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 			const picking = world.operation(anchor.operationId)!.outcomes.filter(item => chosenNouns(item).includes(noun)).map(item => item.key).join(', ')
 			found.push({ level, code: 'effect.reads_unpicked_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shownRead(world, noun, through)}, which the system picks only in the outcome ${picking}, so it has no value here. Add it to the choices of ${outcome.key}, or read something else (11 §7.3, D524).`, file: resource.file, node: resource.id })
 		}
-		for (const [noun, { path, through }] of returnedReadByEffect(world, effect, unsourcedNouns(world, anchor.operationId))) unsourced(anchor.operationId, noun, through, `The effect for the outcome ${outcome.key}`, 'effect.reads_unsourced_noun', path)
+		for (const [noun, { path, through }] of returnedReadByEffect(world, effect, unsourcedNouns(world, anchor.operationId))) unsourced(anchor.operationId, noun, through, `The effect for the outcome ${outcome.key}`, { code: 'effect.reads_unsourced_noun', path })
 		for (const [noun, { path, through }] of returnedReadByEffect(world, effect, returnedOnlyAfter(world, anchor.operationId))) {
 			const shown = world.keyOf(noun) ?? noun
 			const own = Object.hasOwn(effect.set, noun) && isListChange(effect.set[noun]) && path.startsWith(jsonPointer(`${effect.path}/set`, noun))
@@ -447,7 +447,7 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		const data = operationOf(anchor.operationId)
 		if (data === undefined) continue
 		const reading = `This ${anchor.kind} of the operation ${operationName(world, anchor.operationId)}${anchor.predicate === undefined ? ' is decided by a table that' : ''}`
-		for (const [noun, through] of nounsReadByAnchor(world, resource.id, resource.data, anchor, unsourcedNouns(world, anchor.operationId))) unsourced(anchor.operationId, noun, through, reading, 'anchor.operation_reads_unsourced_noun', `/anchors/${position}${anchor.predicate === undefined ? '' : '/predicate'}`)
+		for (const [noun, through] of nounsReadByAnchor(world, resource.id, resource.data, anchor, unsourcedNouns(world, anchor.operationId))) unsourced(anchor.operationId, noun, through, reading, { code: 'anchor.operation_reads_unsourced_noun', path: `/anchors/${position}${anchor.predicate === undefined ? '' : '/predicate'}` })
 		if (anchor.kind === 'invariant') {
 			// 只有別的結果才挑的名詞，這個結果之後沒有它的值（D524 (6)）。操作後的值照規則讀，其他的讀法不限制。
 			const outcome = operationOutcomes(data).find(item => item.id === anchor.outcome)
