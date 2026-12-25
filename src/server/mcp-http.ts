@@ -41,7 +41,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 	if (!handler) {
 		// 讀內容的工具也可以在長期分支上讀（`at: { branch }`，Issue #265）；HTTP 的路由只讀變更集，不給 `branches`。
 		const branches = () => runtime.branchContent
-		const semantic = createSemanticService({ changeSets: () => runtime.changeSets, branches })
+		const semantic = createSemanticService({ changeSets: () => runtime.changeSets, branches, waivedContradictions: (...given) => runtime.merges.waivedContradictions(...given) })
 		const fixtures = createFixtureService({ changeSets: () => runtime.changeSets, branches })
 		const topics = createTopicService({ changeSets: () => runtime.changeSets, branches })
 		const services: McpServices = {

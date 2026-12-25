@@ -1,6 +1,6 @@
 import type { GitSession } from '../git/isolated-git'
 import { indexWorld } from '../semantic/index-contributors'
-import { claimGate, claimKeys, type OpenClaim } from '../semantic/claim-plan'
+import { claimGate, claimKeys, type ClaimGate, type OpenClaim } from '../semantic/claim-plan'
 import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import { gitTreeSnapshot } from './snapshot'
 import { replayedOn } from './new-contradictions'
@@ -60,10 +60,19 @@ async function readMergeIndexes(session: GitSession, cwd: string, input: MergeCh
  * 改好的變更集能 merge，改了之後還是矛盾的不會放過。
  */
 export async function checkMergeIndexes({ result, base }: MergeIndexes): Promise<MergeValidation> {
+	return compareForMerge(await checkedNow(result), await checkedNow(base))
+}
+
+/** 一份索引用現在有的結果驗證過的樣子（`validateWith`，閘門是 `now`）；`gate` 記著它的主張哪些有結果，不含重放的。 */
+export type CheckedIndex = Readonly<{ index: DerivedIndex; diagnostics: readonly ValidationDiagnostic[]; gate: ClaimGate }>
+
+export async function checkedNow(index: DerivedIndex): Promise<CheckedIndex> {
 	const gate = claimGate('now')
-	const found = await validateWith(result, gate)
-	const baseGate = claimGate('now')
-	const before = await validateWith(base, baseGate)
+	return { index, diagnostics: await validateWith(index, gate), gate }
+}
+
+/** {@link checkMergeIndexes} 比對的部分。`validate_change_set` 的 `mergeBlocked` 用同一份：兩邊各驗證一次的結果還要拿去標 `preExisting`，所以分開（`workspace-validation.ts`）。 */
+export async function compareForMerge({ index: result, diagnostics: found, gate }: CheckedIndex, { index: base, diagnostics: before, gate: baseGate }: CheckedIndex): Promise<MergeValidation> {
 	const unchanged = gate.open.length === 0 ? new Set<string>() : await claimKeys(indexWorld(base))
 	const open = gate.open.filter(item => !unchanged.has(item.key))
 	const fresh = newKnownContradictions(found, before, { result, base })

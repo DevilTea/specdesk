@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises'
 
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { ChangeSetError } from '../src/platform/change-sets/store'
 import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
@@ -13,6 +14,27 @@ import { expressionWorkspace, write } from './support/expressions'
 // 檢查過的不再跑一次。這裡數的是檢查真的跑了幾次。
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
+
+function serviceOn(head: DerivedIndex, compareIndexes: () => Promise<unknown>) {
+	return createWorkspaceValidationService({ changeSets: () => ({
+		read: async (_project: string, _id: string, _actor: unknown, run: (reader: { derivedIndex: () => Promise<DerivedIndex> }) => Promise<unknown>) => run({ derivedIndex: async () => head }),
+		compareIndexes,
+	}) as never })
+}
+
+it('lists a resource file that is gone from the target branch as blocking, like the merge, and does not know without a base (21 §4, 22 §3)', async () => {
+	const { engine } = await expressionWorkspace(cleanup)
+	const indexNow = () => engine.withReadLock(async () => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX))
+	const before = await indexNow()
+	const { aliases } = await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } }])
+	const after = await indexNow()
+	const user = { kind: 'user', id: 'u' } as never
+	const vanished = await serviceOn(before, async () => ({ base: { commit: 'base-commit', index: after } })).validate('project', 'change-set', user)
+	expect(vanished).toMatchObject({ mergeBlocked: true, summary: { errors: 1 }, preExisting: { errors: 0 } })
+	expect(vanished.diagnostics.filter(item => item.blocksMerge)).toEqual([expect.objectContaining({ code: 'validation.resource_vanished', node: aliases['tmp:f'] })])
+	const unknown = await serviceOn(after, async () => { throw new ChangeSetError('change_set.unavailable', 'gone') }).validate('project', 'change-set', user)
+	expect(unknown).toMatchObject({ mergeBlocked: null, base: null, checks: { complete: true } })
+})
 
 it('validates a change set and its base without checking an index again that was already checked (22 §3)', async () => {
 	const checked = vi.fn()
@@ -28,10 +50,7 @@ it('validates a change set and its base without checking an index again that was
 	const base = await indexNow()
 	await write(engine, [{ op: 'create', kind: 'feature', data: { title: 'G', summary: 'S' } }])
 	const head = await indexNow()
-	const service = createWorkspaceValidationService({ changeSets: () => ({
-		read: async (_project: string, _id: string, _actor: unknown, run: (reader: { derivedIndex: () => Promise<DerivedIndex> }) => Promise<unknown>) => run({ derivedIndex: async () => head }),
-		compareIndexes: async () => ({ base: { commit: 'base-commit', index: base } }),
-	}) as never })
+	const service = serviceOn(head, async () => ({ base: { commit: 'base-commit', index: base } }))
 	const before = await Promise.all([validateDerivedIndex(head), validateDerivedIndex(base)])
 	expect(checked).toHaveBeenCalled()
 	checked.mockClear()

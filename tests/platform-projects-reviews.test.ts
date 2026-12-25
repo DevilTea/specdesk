@@ -277,7 +277,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		return {
 			...g0, remote, home, admin, service, approvals, merges, reviews, settings, roleId, member, memberWith, agentOf, topics, topicChangeSet,
 			fixtures: createFixtureService({ changeSets: () => service }),
-			semantic: createSemanticService({ changeSets: () => service }),
+			semantic: createSemanticService({ changeSets: () => service, waivedContradictions: merges.waivedContradictions }),
 			assets: createAssetService({ changeSets: () => service, maxBytes: () => 1024 * 1024 }),
 		}
 	}
@@ -882,6 +882,12 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const pm = await h.member('pm')
 		// 本來就有的不擋：只改主題的變更集照常 merge。
 		const topicOnly = await h.topicChangeSet(pm)
+		const validated = async (id: string) => {
+			const report = await h.semantic.validate(h.projectId, id, pm, { wait: true })
+			return { mergeBlocked: report.mergeBlocked, blocking: report.diagnostics.filter(item => item.blocksMerge).map(item => [item.code, item.node, item.path]), known: report.diagnostics.filter(item => item.code === 'example.mismatch').map(item => item.preExisting ?? false) }
+		}
+		// validate 說的和 merge 做的一樣（`mergeBlocked`、`blocksMerge`）。
+		expect(await validated(topicOnly.id)).toEqual({ mergeBlocked: false, blocking: [], known: [true] })
 		expect(await h.merges.merge(h.projectId, topicOnly.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
 		// 這個變更集帶進新的矛盾：管理員那一列預期 no，表說 yes。
 		const opened = await h.service.open(h.projectId, { title: '管理員的例子' }, pm)
@@ -899,12 +905,14 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect(blocked.diagnostics.map(item => [item.code, item.node ?? null])).toEqual([['merge.new_contradiction', null], ['example.mismatch', scenario]])
 		const mismatch = blocked.diagnostics[1]!
 		expect(mismatch.path).toMatch(/^\/examples\/rows\/0\/expect\//u)
+		expect(await validated(opened.id)).toMatchObject({ mergeBlocked: true, blocking: [[mismatch.code, scenario, mismatch.path]] })
 		// 豁免：在變更集的版本上 resolve 錨在那一列的留言串，附上豁免的 Decision。
 		const node = await h.semantic.node(h.projectId, opened.id, scenario, pm)
 		const row = ((node.node.data.examples as Record<string, unknown>).rows as { id: string }[])[0]!.id
 		const at = { changeSetId: opened.id }
 		const thread = await h.reviews.open(h.projectId, { anchor: { node: scenario, row }, at, body: '管理員這一列先照這樣，下一版再改。', blocking: false }, pm)
 		await h.reviews.resolve(h.projectId, thread.thread.id, { at, decision: { body: '先豁免，下一版改例子。', kind: 'waive', finding: { code: mismatch.code, node: scenario, path: mismatch.path.replace('/rows/0/', `/rows/${row}/`) } } }, pm)
+		expect(await validated(opened.id)).toMatchObject({ mergeBlocked: false, blocking: [] })
 		expect(await h.merges.merge(h.projectId, opened.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
 		// 之後別的 merge 查豁免時，這個已經 merge 的變更集的 Decision 要那次 merge 在結果裡才算（D394、D482 (4)）。
 		const mergedCommit = (await store.get(h.projectId, opened.id))!.mergedCommit!

@@ -26,7 +26,7 @@ import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
-import { checkMergeCommits } from '../../platform/derived-index/merge-check'
+import { checkMergeCommits, type MergeValidation } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
 import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
@@ -192,6 +192,11 @@ export type MergeService = Readonly<{
 	recoverOnStartup(): Promise<void>
 	/** 專案刪除時：丟掉這個專案在記憶體裡的狀態（目標分支的掃描結果）。 */
 	forgetProject(projectId: string): void
+	/**
+	 * 變更集新造成的已知矛盾（`merge.contradictions`）裡，有效的豁免涵蓋的那幾筆，和 merge 用同一個判斷（22 §3，D472）：`validate_change_set` 的 `mergeBlocked` 用。呼叫端已經
+	 * 檢查過身分，不能持有 git 鎖。
+	 */
+	waivedContradictions(projectId: string, changeSetId: string, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>>
 	/** 記憶體裡有掃描結果的變更集（診斷和測試用）：只該有要確定 merge 狀態的那些。 */
 	scannedChangeSets(projectId: string): readonly string[]
 	/**
@@ -692,6 +697,17 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	}
 
 	/**
+	 * 一個變更集新造成的已知矛盾裡，有效的豁免涵蓋的那幾筆（merge 和 `validate_change_set` 的 `mergeBlocked` 共用）。別的變更集的豁免要 merge 的結果包含那次 merge
+	 * （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
+	 */
+	async function waivedIn(projectId: string, record: Pick<ChangeSetRecord, 'id' | 'headCommit' | 'source'>, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>> {
+		if (!options.contradictionWaivers || merge.contradictions.length === 0) return new Set()
+		const tips = record.source ? [record.headCommit, record.source.commit] : [record.headCommit]
+		const contains = (mergedCommit: string) => local(projectId, s => containsCommit(s, layoutOf(projectId).clone, mergedCommit, tips))
+		return waivedContradictions(merge, await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), contains), PRODUCT_IMPACT_POLICY)
+	}
+
+	/**
 	 * 合併前的限制（22 §3「變更集 → 長期分支」；第 0 階段生效的部分，D187，加上 P1-04 的衍生索引驗證、P1-10 的阻擋性留言串和 P1-14 的影響確認）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
 	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段；衍生索引的驗證自己在 `local` 裡拿 git 鎖）。回傳沒有通過的項目
 	 * （空的就是全部通過）、核准的計算結果（trailer 的 `Approved-By`），以及 merge 結果驗證裡只警告的診斷（`warnings`，最多列出
@@ -786,9 +802,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			read: config => checkMergeCommits(work => local(projectId, work), clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config }),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
 			owner: mergeOwner(record.id),
-			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果包含那次 merge
-			// （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
-			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), mergedCommit => local(projectId, s => containsCommit(s, clone, mergedCommit, record.source ? [record.headCommit, record.source.commit] : [record.headCommit]))) : [], PRODUCT_IMPACT_POLICY) },
+			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算（{@link waivedIn}）。
+			contradictions: { code: 'merge.new_contradiction', waived: merge => waivedIn(projectId, record, merge) },
 		})
 		found.push(...validation.blocking)
 		// 沒有開著的阻擋性留言串（22 §3、27 §3、D126）：屬於這個變更集（錨定在它上面，或在它的版本上開的）的阻擋性留言串（阻擋性只由人設定，D126），
@@ -1074,6 +1089,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		},
 		recoverOnStartup,
 		forgetProject,
+		async waivedContradictions(projectId: string, changeSetId: string, merge: MergeValidation) {
+			const record = await (await options.changeSets()).get(projectId, changeSetId)
+			return record ? waivedIn(projectId, record, merge) : new Set<ValidationDiagnostic>()
+		},
 		scannedChangeSets(projectId: string) {
 			return [...scans].filter(([key]) => key.startsWith(`${projectId}\u0000`)).flatMap(([, scan]) => [...scan.byChangeSet.keys()]).sort()
 		},

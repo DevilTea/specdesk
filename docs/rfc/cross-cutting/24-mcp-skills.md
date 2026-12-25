@@ -20,7 +20,7 @@
 | 範例資料的寫入工具 | 建立、修改、軟刪除範例資料；~~指定 schema 時寫入驗證（D91）~~ 2026-12-18 依 D472 改正：值不符合名詞是 B 級，寫入不擋、回應附診斷，validate 報 error、擋 merge（D333，[19](../domains/19-test-cases.md) §4） |
 | 測試案例的寫入工具 | 建立、修改測試案例的步驟、`verifies`、前置條件和範例資料；可以從 Scenario 或 Flow 建立（D92） |
 | ~~`get_test_basis(scope)`~~ | ~~只回傳和測試有關的依據：Rule、Scenario、Flow、API operation、測試案例、範例資料；範圍可以是 Feature、Flow、Partition 或 API operation（D93）~~ 2026-12-18 由 D461 修訂：不另外做這個工具，測試依據是 `get_spec_materials` 的材料 `tests`〔共識：D461〕 |
-| `validate(scope?, wait?)` | 所有區塊的結構檢查，加上證明和抽樣算到哪裡（`checks`）；`wait` 等到算完或等到上限（D499，[11](../domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」） |
+| `validate(scope?, wait?)` | 所有區塊的結構檢查，加上證明和抽樣算到哪裡（`checks`）；`wait` 等到算完或等到上限（D499，[11](../domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」）；`mergeBlocked` 說 merge 會不會因為內容拒絕，擋的每一筆標 `blocksMerge`，還不知道時是 null〔推得：D472、D499〕（[22](22-access-approval.md) §3「事先看 merge 會不會被內容擋下」） |
 | `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支 |
 | `get_impact(refs \| base)` | 變更影響分析 |
 | `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
