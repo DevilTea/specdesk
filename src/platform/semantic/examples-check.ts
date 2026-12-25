@@ -762,12 +762,16 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	/** 每一列命中的主張目標和它的檢查（D455 第 (1) 點，只在收集時）。 */
 	const rowTargets: ExampleRowTargets[] = []
 	/** 一個定義的閉包裡的定義的目標 key（計算沒有做完時，它可能經過的定義；每個定義算一次）。 */
-	const closureKeys = new Map<string, readonly string[]>()
-	const definitionKeysOf = (id: string): readonly string[] => {
+	const closureKeys = new Map<string, Readonly<{ keys: readonly string[]; outputs: readonly string[] }>>()
+	const definitionClosure = (id: string) => {
 		let found = closureKeys.get(id)
-		if (!found) closureKeys.set(id, found = [...closureOf(world, [id]).definitions].map(exampleTargetKey.definition))
+		if (!found) {
+			const closure = closureOf(world, [id])
+			closureKeys.set(id, found = { keys: [...closure.definitions].map(exampleTargetKey.definition), outputs: [...closure.outputs] })
+		}
 		return found
 	}
+	const definitionKeysOf = (id: string): readonly string[] => definitionClosure(id).keys
 	const nounColumns = new Map<string, string>()
 	const stateColumns = new Map<string, string>()
 	for (const [id, entry] of columns) {
@@ -969,11 +973,28 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				// 算還沒檢查（記法和檢查過的列沒有做完時相同：表的每個分支和公式、Predicate 欄的閉包，guard 本身，定義的閉包）。
 				if (collect) {
 					const possible = new Set<string>()
+					const visited = new Set<string>()
+					const output = (id: string) => {
+						const found = worldOutputs(world).get(id)
+						if (found) table(found.table)
+					}
+					const define = (id: string) => {
+						for (const key of definitionKeysOf(id)) possible.add(key)
+						for (const target of definitionClosure(id).outputs) output(target)
+					}
+					// 欄是公式、Predicate、由定義算出的名詞或另一張表的輸出時，那個定義或那張表也可能經過。
 					const table = (found: WorldDecisionTable) => {
+						if (visited.has(found.id)) return
+						visited.add(found.id)
 						possible.add(exampleTargetKey.table(found.id))
-						for (const column of tableInputs(found)) {
-							const definition = typeof column.source.formula === 'string' ? column.source.formula : typeof column.source.predicate === 'string' ? column.source.predicate : undefined
-							if (definition !== undefined) for (const key of definitionKeysOf(definition)) possible.add(key)
+						for (const { source } of tableInputs(found)) {
+							const computed = typeof source.noun === 'string' ? graph.computed(source.noun) : undefined
+							if (typeof source.output === 'string') output(source.output)
+							else if (computed?.kind === 'output') output(computed.target)
+							else {
+								const definition = computed?.target ?? source.formula ?? source.predicate
+								if (typeof definition === 'string') define(definition)
+							}
 						}
 					}
 					for (const column of Object.keys(rest.expect)) {
@@ -981,11 +1002,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						// 結果欄、after 欄（D464）：結果的合成和 `effect` 可能經過的目標。
 						if (info?.kind === 'outcome' || info?.kind === 'after') {
 							for (const key of operationTargetKeys()) possible.add(key)
-							continue
+							for (const list of effectsOf.values()) for (const { effect } of list) for (const id of effectOutputs(effect)) output(id)
+							// after 欄是由定義算出的名詞時（D468），還有它的定義。
+							if (info.kind === 'outcome' || !graph.computed(info.target)) continue
 						}
-						const expected = info ? expectTarget(info) : undefined
+						const expected = info ? expectTarget(info.kind === 'after' ? { ...info, kind: 'noun' } : info) : undefined
 						if (expected?.kind === 'output' && expected.output) table(expected.output.table)
-						else if (expected) for (const key of definitionKeysOf(expected.target)) possible.add(key)
+						else if (expected) define(expected.target)
 					}
 					for (const step of guardSteps) {
 						if (!snapshotAt(step.index)) continue

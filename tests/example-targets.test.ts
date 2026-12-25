@@ -699,5 +699,42 @@ describe('the definitions an effect reads count for the expected values that go 
 			expect(full.formulas).toMatchObject({ bulk: 'passed' })
 			expect(branches(full, 'tmp:grade')).toEqual({ high: 'not_hit', low: 'passed' })
 		})
+
+		it('rows the budget skipped may read the definition of a noun computed after the operation, and what its table reads', async () => {
+			const digit = { type: 'integer', min: '0', max: '9' }
+			const more = [
+				noun('half', number, { definedBy: { formula: 'halfOf' } }), noun('got', digit, { definedBy: { output: 'grade.fee' } }), noun('last', digit, { definedBy: { output: 'final.fee' } }),
+				formulas('tmp:halves', { halfOf: { type: number, expression: { op: 'add', args: [{ noun: 'points' }, integer('1')] } } }),
+				// `visits` 這一列沒給，所以第一列不會順便算到這兩張表（D380）。
+				table('grade', [{ noun: 'half' }, { noun: 'visits' }], { half: { gt: '90' } }), table('final', [{ noun: 'got' }], { got: '3' }),
+			]
+			const check = async (column: string, value: string) => {
+				const found = await buy({ points: POINTS }, [{ after: 'points' }, { after: column }], [row({ count: '2', points: '100' }, { 'after.points': '80' }), row({ count: '2', points: '100' }, { [`after.${column}`]: value })], { inputs: ['count', 'points'], more, budget: 1 })
+				return [results(found.report, found.ids['tmp:halves']!, 'formula')[0]![1], branches(found, 'tmp:grade').low, branches(found, 'tmp:final').high]
+			}
+			expect(await check('half', '81')).toEqual(['unchecked', 'not_hit', 'not_hit'])
+			expect(await check('got', '4')).toEqual(['unchecked', 'unchecked', 'not_hit'])
+			expect(await check('last', '4')).toEqual(['unchecked', 'unchecked', 'unchecked'])
+		})
+
+		it('a definition before the operation does not pass for what the effect on a noun it reads went through', async () => {
+			// `after.points` 寫錯；`levelOf` 是操作前的，讀的是這一列給的 `points`，和 `effect` 無關。
+			const level = formulas('tmp:levels', { levelOf: { type: number, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'points' }, integer('90')] }, then: integer('2'), else: integer('1') } } })
+			const found = await buy({ points: POINTS }, [{ after: 'points' }, 'levelOf'], [row(values, { 'after.points': '999', levelOf: '2' })], { more: [level] })
+			expect(found).toMatchObject({ formulas: { price: 'inconclusive', single: 'inconclusive' }, effects: ['mismatch'] })
+			expect(results(found.report, found.ids['tmp:levels']!, 'formula')).toEqual([['levelOf', 'passed']])
+		})
+
+		it('keeps apart the branches the same decision table takes before and after the operation', async () => {
+			const more = [table('grade', [{ noun: 'points' }], { points: { gt: '90' } }), noun('charged', number, { definedBy: { formula: 'chargedOf' } }), formulas('tmp:charges', { chargedOf: { type: number, expression: { output: 'grade.fee' } } })]
+			const found = await buy({ points: POINTS }, ['grade.fee', { after: 'charged' }], [row(values, { 'grade.fee': '9', 'after.charged': '4' })], { more })
+			expect(branches(found, 'tmp:grade')).toEqual({ high: 'mismatch', low: 'passed' })
+		})
+
+		it('a table column that is a noun computed by another table counts the branch that decided it', async () => {
+			const got = noun('got', { type: 'integer', min: '0', max: '9' }, { definedBy: { output: 'grade.fee' } })
+			const found = await buy({ points: POINTS }, ['final.fee'], [row(values, { 'final.fee': '3' })], { more: [got, table('grade', [{ noun: 'points' }], { points: { gt: '90' } }), table('final', [{ noun: 'got' }], { got: '3' })] })
+			expect([branches(found, 'tmp:final'), branches(found, 'tmp:grade')]).toEqual([{ high: 'passed', low: 'not_hit' }, { high: 'passed', low: 'not_hit' }])
+		})
 	})
 })
