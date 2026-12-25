@@ -1254,7 +1254,9 @@ async function computeInvariant(world: ExpressionWorld, subject: InvariantSubjec
 	const assumed = await prove(true)
 	const cost = free.cost + assumed.cost
 	if (assumed.verdict.status === 'counterexample') return { ...assumed, cost }
-	return { verdict: { status: 'incomplete', reason: `the Predicate reads ${names(returnedRead)}, which the operation returns or picks and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. State what the stored data must satisfy in a condition or in the type of the nouns` }, cost }
+	const returned = returnedNouns(world.operation(subject.operation)?.outcomes ?? [])
+	const given = [...(returnedRead.some(noun => returned.has(noun)) ? ['returns'] : []), ...(returnedRead.some(noun => !returned.has(noun)) ? ['picks'] : [])].join(' or ')
+	return { verdict: { status: 'incomplete', reason: `the Predicate reads ${names(returnedRead)}, which the operation ${given} and which belongs to that one call, so nothing is assumed about the Predicate before the operation, and without that premise it is false after the outcome ${outcome.key} for ${show(shownInputs(free.verdict.inputs, onlyAfter))}. State what the stored data must satisfy in a condition or in the type of the nouns` }, cost }
 }
 
 /**
