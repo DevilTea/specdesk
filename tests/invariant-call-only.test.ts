@@ -1,0 +1,307 @@
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { JsonObject } from '../src/domain/validation'
+import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
+import { clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
+import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
+import { buildHandoffContext } from '../src/platform/handoff/context'
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
+import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
+import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
+import { clearNameCache } from '../src/platform/semantic/names'
+import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
+import { withoutLifecycleChecks } from './support/lifecycle-checks'
+import { keyViewOf } from './support/lifecycle-elements'
+
+// 驗收依據：D521（owner 2026-12-25 選定；補充 D464 (2)、D515），11 §7.4「結論衝突的比對」。
+// (1) 錨在操作結果上的 invariant，讀到的值全部只屬於這一次呼叫時，要對每一次呼叫成立：「數量」是 1 到 10，「數量的兩倍不超過 5」有反例，是已知矛盾，擋 merge。
+// (2) 讀到存著的資料的照舊假設操作前成立：一部分讀參數、一部分讀存著的也是；列在這個操作任何結果的 `changes` 的參數、Lifecycle 的狀態都是存著的資料。
+// (3) 沿公式、Predicate、`definedBy`、決策表輸出讀到都算讀到。
+// (4) 條件排除了反例，或型別就保證成立時是證明；沒有輸入選得到這個結果時是 `anchor.invariant_vacuous`。
+// (5) 重放、merge 比對新矛盾、只看幾個資源的驗證、交接、覆蓋的結果一致。
+// (6) 和逐一列舉輸入的參考答案相同（隨機）。
+
+const cleanup: string[] = []
+afterEach(async () => {
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearDerivedIndexCache()
+	clearFocusedCache()
+	clearNameCache()
+	clearCoverageCaches()
+})
+
+const noun = (key: string, type: unknown, extra: Readonly<Record<string, unknown>> = {}) => ({ op: 'create', kind: 'noun', alias: `tmp:${key}`, data: { key, title: `${key} 的名稱`, definition: `${key} 的定義。`, type, ...extra } }) as unknown as SemanticOperation
+const integer = (min: number, max: number) => ({ type: 'integer', min: String(min), max: String(max) })
+const outcome = (key: string, kind: 'success' | 'failure', extra: Readonly<Record<string, unknown>> = {}) => ({ key, code: key.toUpperCase(), title: key, kind, ...extra })
+const int = (value: number) => ({ literal: { type: 'integer', value: String(value) } })
+const cmp = (op: string, left: unknown, right: unknown) => ({ op, args: [left, right] })
+const twice = (value: unknown) => ({ op: 'mul', args: [value, int(2)] })
+const rule = (alias: string, data: Readonly<Record<string, unknown>>) => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: 'tmp:f', statement: `${alias}。`, ...data } }) as unknown as SemanticOperation
+const operation = (outcomes: readonly unknown[] = [outcome('ordered', 'success', { changes: ['stock'] }), outcome('refused', 'failure')], params: readonly string[] = ['quantity']): SemanticOperation => ({ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'order', title: '下單', params, outcomes } }) as unknown as SemanticOperation
+/** `quantity` 是這次呼叫的參數；`stock` 是存著的庫存。 */
+const BASE: readonly SemanticOperation[] = [
+	noun('quantity', integer(1, 10)),
+	noun('stock', integer(0, 10)),
+	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '訂單', summary: '下單。' } },
+]
+const invariant = (predicate: unknown, expression: Readonly<Record<string, unknown>> = {}, at = 'ordered') => rule('inv', { anchors: [{ operationId: 'order', kind: 'invariant', outcome: at, predicate: 'holds' }], expression: { ...expression, predicates: { holds: { predicate }, ...expression.predicates as object } } })
+const condition = (predicate?: unknown, kind = 'condition') => rule('cond', { anchors: [{ operationId: 'order', kind, outcome: 'refused', ...(predicate ? { predicate: 'allowed' } : {}) }], ...(predicate ? { expression: { predicates: { allowed: { predicate } } } } : {}) })
+const LAMP = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) } as unknown as SemanticOperation
+const isOn = { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] }
+/** 「數量的兩倍不超過 5」。 */
+const small = (value: unknown = { noun: 'quantity' }) => cmp('lte', twice(value), int(5))
+
+const CODES = ['anchor.effect_breaks_invariant', 'anchor.invariant_proof_incomplete', 'anchor.invariant_vacuous']
+const conclusions = (list: readonly ValidationDiagnostic[]) => withoutLifecycleChecks(list).filter(item => CODES.includes(item.code))
+const BROKEN = [['knownContradiction', 'anchor.effect_breaks_invariant', '/anchors/0']]
+
+async function verdictOf(index: DerivedIndex, ruleId: string) {
+	const world = indexWorld(index)
+	return (await checkOperationInvariant(world, invariantSubject(world, ruleId, 0)!, indexLifecycleResolver(index))).verdict
+}
+async function check(operations: readonly SemanticOperation[]) {
+	const { engine, root } = await expressionWorkspace(cleanup)
+	const ids = (await write(engine, [...BASE, ...operations])).aliases
+	const all = await validate(engine)
+	// 只有要問的 invariant 有結論，規格本身沒有寫錯。
+	expect(all.filter(item => item.level === 'error')).toEqual([])
+	const found = conclusions(all)
+	return { engine, root, ids, found, summary: found.map(item => [item.kind, item.code, item.path]), verdict: await verdictOf(await indexOf(engine), ids['tmp:inv']!) }
+}
+
+describe('an invariant that reads only values of this one call (D521)', () => {
+	it('finds the call that breaks it instead of assuming it', async () => {
+		const { found, summary, ids } = await check([operation(), invariant(small())])
+		expect(summary).toEqual(BROKEN)
+		expect(Number(found[0]!.sampling!.inputs![ids['tmp:quantity']!])).toBeGreaterThan(2)
+		expect(found[0]!.message).not.toContain('before the operation')
+	})
+
+	it('still proves one the type or a condition guarantees', async () => {
+		expect((await check([operation(), invariant(cmp('lte', twice({ noun: 'quantity' }), int(20)))])).verdict).toEqual({ status: 'proved' })
+		expect((await check([operation(), condition(cmp('lte', { noun: 'quantity' }, int(2))), invariant(small())])).verdict).toEqual({ status: 'proved' })
+		// 條件少擋一個就有反例。
+		const loose = await check([operation(), condition(cmp('lte', { noun: 'quantity' }, int(3))), invariant(small())])
+		expect(loose.summary).toEqual(BROKEN)
+		expect(loose.found[0]!.sampling!.inputs).toMatchObject({ [loose.ids['tmp:quantity']!]: '3' })
+	})
+
+	it('is vacuous when no input selects the outcome', async () => {
+		const { summary, found } = await check([operation(), condition(cmp('gt', { noun: 'quantity' }, int(10))), invariant(small())])
+		expect(summary).toEqual([['unfinished', 'anchor.invariant_vacuous', '/anchors/0']])
+		expect(found[0]!.message).not.toContain('before the operation')
+	})
+
+	it('still assumes one that also reads stored data', async () => {
+		// 沒有 `effect` 改庫存、也沒有列在 `changes`：操作前成立，操作後就成立。
+		const unchanged = operation([outcome('ordered', 'success'), outcome('refused', 'failure')])
+		expect((await check([unchanged, invariant(cmp('lte', { noun: 'stock' }, int(5)))])).verdict).toEqual({ status: 'proved' })
+		expect((await check([unchanged, invariant(cmp('lte', { noun: 'quantity' }, { noun: 'stock' }))])).verdict).toEqual({ status: 'proved' })
+		expect((await check([unchanged, invariant({ op: 'all', args: [small(), cmp('lte', { noun: 'stock' }, int(5))] })])).verdict).toEqual({ status: 'proved' })
+	})
+
+	it('counts what definitions and tables read', async () => {
+		const table = (of: string) => rule('table', { decisionTable: { key: 'sizes', inputs: [of], outputs: [{ key: 'units', type: integer(0, 9) }], hitPolicy: 'unique', rules: [
+			{ key: 'low', when: { [of]: { lt: '3' } }, then: { units: '2' } }, { key: 'high', when: { [of]: { gte: '3' } }, then: { units: '9' } },
+		] } })
+		const formula = (of: string) => ({ formulas: { units: { type: integer(0, 10), expression: { noun: of } } } })
+		const unchanged = operation([outcome('ordered', 'success'), outcome('refused', 'failure')])
+		const ways: Readonly<Record<string, (of: string) => readonly SemanticOperation[]>> = {
+			formula: of => [invariant(small({ formula: 'units' }), formula(of))],
+			predicate: of => [invariant({ predicate: 'inner' }, { predicates: { inner: { predicate: small({ noun: of }) } } })],
+			definedBy: of => [rule('units', { expression: formula(of) }), noun('derived', integer(0, 10), { definedBy: { formula: 'units' } }), invariant(small({ noun: 'derived' }))],
+			output: of => [table(of), invariant(small({ output: 'sizes.units' }))],
+			definedByOutput: of => [table(of), noun('derived', integer(0, 9), { definedBy: { output: 'sizes.units' } }), invariant(small({ noun: 'derived' }))],
+		}
+		for (const [way, operations] of Object.entries(ways)) {
+			expect([way, (await check([unchanged, ...operations('quantity')])).summary]).toEqual([way, BROKEN])
+			expect([way, (await check([unchanged, ...operations('stock')])).verdict]).toEqual([way, { status: 'proved' }])
+		}
+	})
+
+	it('still assumes one that reads a Lifecycle state, also through a table', async () => {
+		expect((await check([LAMP, operation(), invariant({ op: 'any', args: [isOn, small()] })])).verdict).toEqual({ status: 'proved' })
+		const table = rule('table', { decisionTable: { key: 'sizes', inputs: [{ lifecycleId: 'tmp:lamp' }], outputs: [{ key: 'units', type: integer(0, 9) }], hitPolicy: 'unique', rules: [{ key: 'off', when: { lamp: 'off' }, then: { units: '2' } }, { key: 'on', when: { lamp: 'on' }, then: { units: '9' } }] } })
+		expect((await check([LAMP, operation(), table, invariant(small({ output: 'sizes.units' }))])).verdict).toEqual({ status: 'proved' })
+	})
+
+	it('takes a param that an outcome of the operation changes as stored data', async () => {
+		// 只有別的結果改它，也是存著的資料。
+		const elsewhere = operation([outcome('ordered', 'success', { changes: ['stock'] }), outcome('refused', 'failure', { changes: ['quantity'] })])
+		expect((await check([elsewhere, invariant(small())])).verdict).toEqual({ status: 'proved' })
+		// 這個結果的 `effect` 改它：從滿足的值開始，照舊證明，照舊找得到反例。
+		const here = operation([outcome('ordered', 'success', { changes: ['quantity'] }), outcome('refused', 'failure')])
+		const effect = (value: unknown) => rule('fx', { anchors: [{ operationId: 'order', kind: 'effect', outcome: 'ordered' }], expression: { effects: [{ outcome: 'ordered', set: { quantity: value } }] } })
+		expect((await check([here, effect({ noun: 'quantity' }), invariant(small())])).verdict).toEqual({ status: 'proved' })
+		const broken = await check([here, effect({ op: 'if', condition: cmp('lt', { noun: 'quantity' }, int(3)), then: int(3), else: int(1) }), invariant(small())])
+		expect(broken.summary).toEqual(BROKEN)
+		expect(broken.found[0]!.message).toContain('before the operation')
+	})
+
+	it('assumes nothing when it reads nothing', async () => {
+		expect((await check([operation(), invariant(cmp('eq', int(1), int(2)))])).summary).toEqual(BROKEN)
+		expect((await check([operation(), invariant(cmp('eq', int(1), int(1)))])).verdict).toEqual({ status: 'proved' })
+	})
+
+	it('reports a known contradiction whatever the conditions of the outcome read', async () => {
+		// 和其他 invariant 的反例一樣（D464 (2)、D495 (1)）：選得到這個結果就算；只有文字的條件任何值都可能。
+		const enough = cmp('gte', { noun: 'stock' }, { noun: 'quantity' })
+		for (const extra of [[condition(enough)], [condition()], [condition(enough, 'permission')], [LAMP, condition(isOn)]]) expect((await check([operation(), ...extra, invariant(small())])).summary).toEqual(BROKEN)
+	})
+
+	it('looks at the param itself when it refers to a stored list, and at the list when it reads along the ref', async () => {
+		const operations = (predicate: unknown): readonly SemanticOperation[] => [
+			noun('shops', { type: 'list', maxItems: 3, identity: 'code', fields: [{ key: 'code', type: integer(0, 9) }, { key: 'size', type: integer(0, 9) }] }),
+			noun('chosen', { type: 'set', of: { type: 'ref', list: 'shops' }, maxItems: 2 }),
+			noun('other', { type: 'set', of: { type: 'ref', list: 'shops' }, maxItems: 2 }),
+			noun('lines', { type: 'list', maxItems: 2, fields: [{ key: 'shop', type: { type: 'ref', list: 'shops' } }] }),
+			operation(undefined, ['chosen', 'other', 'lines']),
+			invariant(predicate),
+		]
+		expect((await check(operations(cmp('subset', { noun: 'chosen' }, { noun: 'other' })))).summary).toEqual(BROKEN)
+		expect((await check(operations({ op: 'forall', list: 'lines', holds: cmp('gte', { field: 'shop', follow: ['size'] }, int(5)) }))).summary).toEqual([])
+	})
+})
+
+describe('the same answer everywhere (D521)', () => {
+	it('replays the counterexample: broken on the same content, fine where a condition refuses the call', async () => {
+		const { engine, root, ids, found } = await check([operation(), condition(cmp('lte', { noun: 'quantity' }, int(9))), invariant(small())])
+		const index = await indexOf(engine)
+		const replayed = async (other: DerivedIndex) => {
+			const subject = replaySubject(found[0]!, indexWorld(index), indexWorld(other))
+			return subject && replayClaim(indexWorld(other), subject, () => indexLifecycleResolver(other))
+		}
+		expect(await replayed(index)).toBe('broken')
+		const file = join(root, 'semantic', 'rules', `${ids['tmp:cond']}.json`)
+		await writeFile(file, (await readFile(file, 'utf8')).replace('"9"', '"2"'))
+		clearDerivedIndexCache()
+		expect(await replayed(await indexOf(engine))).toBe('holds')
+	})
+
+	it('is a new contradiction when a merge makes the value belong to the call, and not when it was there', async () => {
+		const { engine, root, ids } = await check([operation([outcome('ordered', 'success', { changes: ['stock'] }), outcome('refused', 'failure', { changes: ['quantity'] })]), invariant(small())])
+		const known = async (index: DerivedIndex) => (await validateDerivedIndex(index)).filter(item => item.kind === 'knownContradiction' && CODES.includes(item.code))
+		const base = await indexOf(engine)
+		expect(await known(base)).toEqual([])
+		// 從 `changes` 拿掉：值只屬於這一次呼叫。
+		const file = join(root, 'semantic', 'operations', `${ids['tmp:op']}.json`)
+		const data = JSON.parse(await readFile(file, 'utf8')) as { outcomes: JsonObject[] }
+		data.outcomes[1]!.changes = []
+		await writeFile(file, JSON.stringify(data))
+		clearDerivedIndexCache()
+		const result = await indexOf(engine)
+		const after = await known(result)
+		expect(newKnownContradictions(after, await known(base), { result, base }).map(item => [item.code, item.path])).toEqual([['anchor.effect_breaks_invariant', '/anchors/0']])
+		expect(newKnownContradictions(after, after, { result, base: result })).toEqual([])
+		// 牽涉的節點有決定它是不是參數的操作，和讀到的名詞。
+		const nodes = contradictionScope(result).of(ids['tmp:inv']!, '/anchors/0')!.map(unit => unit.node)
+		for (const alias of ['tmp:inv', 'tmp:op', 'tmp:quantity']) expect(nodes).toContain(ids[alias])
+	})
+
+	it('finds it when only the Rule is validated, and blocks the handoff', async () => {
+		const { engine, ids, found } = await check([operation(), invariant(small())])
+		const file = `semantic/rules/${ids['tmp:inv']}.json`
+		clearFocusedCache()
+		expect(conclusions(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file])))).toEqual(found)
+		const context = await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:f']!, gitCommit: 'commit-1', threads: async () => [] })
+		expect(context.readiness.blocking.filter(item => item.finding.code === 'anchor.effect_breaks_invariant').map(item => [item.kind, item.finding.node, item.finding.path])).toEqual([['knownContradiction', ids['tmp:inv'], '/anchors/0']])
+	})
+
+	it('says in the evidence that nothing is assumed, and gives none when a call breaks it', async () => {
+		const row: SemanticOperation = { op: 'create', kind: 'scenario', data: { title: '下單', when: ['呼叫 {{ref:order}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:inv'], examples: { inputs: ['quantity'], expects: [{ outcome: true }], rows: [{ title: '兩個', source: 'requirement', values: { quantity: '2' }, expect: { outcome: 'ordered' } }] } } } as unknown as SemanticOperation
+		const evidenceOf = async (operations: readonly SemanticOperation[]) => {
+			const { engine, ids } = await check([...operations, row])
+			return (await computeCoverage(await indexOf(engine))).rows.find(item => item.nodeId === ids['tmp:inv'])!.evidence.filter(item => item.kind === 'invariant_anchor')
+		}
+		const [evidence] = await evidenceOf([operation(), condition(cmp('lte', { noun: 'quantity' }, int(2))), invariant(small())])
+		expect(evidence).toMatchObject({ level: 'proved' })
+		expect(evidence!.claim).not.toContain('before the operation')
+		expect(evidence!.assumptions.join(' ')).toContain('nothing but values that belong to this one call')
+		expect(evidence!.assumptions.join(' ')).not.toContain('the Predicate holds before the operation')
+		expect(await evidenceOf([operation(), invariant(small())])).toEqual([])
+	})
+})
+
+describe('against every input, listed one by one (D521, D464 (2))', () => {
+	type Values = Readonly<Record<string, number>>
+	/** 一個比較，或兩個比較的 `all`、`any`；值是名詞或常數。 */
+	type Side = string | number
+	type Test = Readonly<{ op: 'lte' | 'gte' | 'eq'; left: Side; right: Side }> | Readonly<{ op: 'all' | 'any'; args: readonly Test[] }>
+	const RANGES: Readonly<Record<string, readonly [number, number]>> = { asked: [1, 4], extra: [0, 3], stored: [0, 4], kept: [0, 3] }
+	const NAMES = Object.keys(RANGES)
+
+	const random = (seed: number) => () => {
+		seed = (seed * 1103515245 + 12345) % 2147483648
+		return seed / 2147483648
+	}
+	const inputs: readonly Values[] = NAMES.reduce<readonly Values[]>((all, name) => all.flatMap(values => Array.from({ length: RANGES[name]![1] - RANGES[name]![0] + 1 }, (_, at) => ({ ...values, [name]: RANGES[name]![0] + at }))), [{}])
+	const valueOf = (side: Side, values: Values) => typeof side === 'number' ? side : values[side]!
+	const holds = (test: Test, values: Values): boolean => {
+		if (test.op === 'all') return test.args.every(item => holds(item, values))
+		if (test.op === 'any') return test.args.some(item => holds(item, values))
+		if (!('left' in test)) throw new Error('unreachable')
+		const [left, right] = [valueOf(test.left, values), valueOf(test.right, values)]
+		return test.op === 'lte' ? left <= right : test.op === 'gte' ? left >= right : left === right
+	}
+	const readsOf = (test: Test): readonly string[] => 'args' in test ? test.args.flatMap(readsOf) : [test.left, test.right].filter((side): side is string => typeof side === 'string')
+	const written = (test: Test, key: string): unknown => 'args' in test
+		? { op: test.op, args: test.args.map(item => written(item, key)) }
+		: cmp(test.op, ...[test.left, test.right].map(side => typeof side === 'number' ? int(side) : { noun: `${side}${key}` }) as [unknown, unknown])
+
+	const seen = new Map<string, number>()
+	const ROUNDS = 8
+	for (let round = 0; round < ROUNDS; round += 1) {
+		it(`gives the reference answer for random operations, conditions, effects and invariants (${round})`, async () => {
+			const next = random(5210 + round)
+			const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!
+			const compare = (from: readonly string[]): Test => ({ op: pick(['lte', 'gte', 'eq'] as const), left: pick(from), right: next() < 0.6 ? Math.floor(next() * 5) : pick(from) })
+			const test = (from: readonly string[]): Test => next() < 0.6 ? compare(from) : { op: pick(['all', 'any'] as const), args: [compare(from), compare(from)] }
+			const cases = Array.from({ length: 9 }, (_, at) => {
+				// `stored`、`kept` 是存著的；`asked` 有時列在失敗結果的 `changes`，變成存著的資料。
+				const askedStored = next() < 0.25
+				const only = pick([['asked', 'extra'], ['asked'], NAMES, ['stored', 'kept']])
+				return { key: `X${at}`, askedStored, condition: test(NAMES), invariant: test(only), set: next() < 0.5 ? pick<Side>(['asked', 'stored', 2, 4]) : undefined }
+			})
+			const operations: SemanticOperation[] = [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '隨機', summary: '隨機。' } }]
+			for (const { key, askedStored, condition: allowed, invariant: predicate, set } of cases) {
+				const on = (kind: string, at: string, rest: object = {}) => [{ operationId: `run${key}`, kind, outcome: at, ...rest }]
+				operations.push(
+					...NAMES.map(name => noun(`${name}${key}`, integer(...RANGES[name] as [number, number]))),
+					{ op: 'create', kind: 'operation', data: { key: `run${key}`, title: key, params: [`asked${key}`, `extra${key}`], outcomes: [
+						outcome('done', 'success', set === undefined ? {} : { changes: [`stored${key}`] }),
+						outcome('refused', 'failure', askedStored ? { changes: [`asked${key}`] } : {}),
+					] } } as unknown as SemanticOperation,
+					rule(`cond${key}`, { anchors: on('condition', 'refused', { predicate: `allowed${key}` }), expression: { predicates: { [`allowed${key}`]: { predicate: written(allowed, key) } } } }),
+					rule(`inv${key}`, { anchors: on('invariant', 'done', { predicate: `after${key}` }), expression: { predicates: { [`after${key}`]: { predicate: written(predicate, key) } } } }),
+					...(set === undefined ? [] : [rule(`fx${key}`, { anchors: on('effect', 'done'), expression: { effects: [{ outcome: 'done', set: { [`stored${key}`]: typeof set === 'number' ? int(set) : { noun: `${set}${key}` } } }] } })]),
+				)
+			}
+			const { engine } = await expressionWorkspace(cleanup)
+			const ids = (await write(engine, operations)).aliases
+			const index = await indexOf(engine)
+			for (const item of cases) {
+				const callOnly = readsOf(item.invariant).every(name => name === 'extra' || (name === 'asked' && !item.askedStored))
+				const considered = inputs.filter(values => holds(item.condition, values) && (callOnly || holds(item.invariant, values)))
+				const broken = considered.some(values => !holds(item.invariant, item.set === undefined ? values : { ...values, stored: valueOf(item.set, values) }))
+				const expected = considered.length === 0 ? 'vacuous' : broken ? 'counterexample' : 'proved'
+				expect([round, item, (await verdictOf(index, ids[`tmp:inv${item.key}`]!)).status]).toEqual([round, item, expected])
+				const kind = `${callOnly ? 'call' : 'stored'} ${expected}`
+				seen.set(kind, (seen.get(kind) ?? 0) + 1)
+			}
+		}, 20_000)
+	}
+
+	it('has drawn every kind of case', () => {
+		for (const kind of ['call proved', 'call counterexample', 'call vacuous', 'stored proved', 'stored counterexample', 'stored vacuous']) expect([kind, (seen.get(kind) ?? 0) > 0]).toEqual([kind, true])
+	})
+})
