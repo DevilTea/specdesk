@@ -433,7 +433,30 @@ describe('what is not settled, and what is already reported (4)', () => {
 		expect(await run(edit({ change: { as: 'x', where: cmp('gte', of('x', 'id'), int(1)), set: { age: { formula: 'next' } } } }))).toEqual([])
 		const whole = { formulas: { ...next.formulas, aged: { type: { noun: 'users' }, expression: { op: 'collect', list: 'users', as: 'x', of: { record: { id: of('x', 'id'), age: { formula: 'next' } } } } } } }
 		expect(await run({ formula: 'aged' }, whole)).toEqual([])
+		// 移除的條件求不出值時，那些輸入不是公式說明的。
+		const zero = eq({ noun: 'wanted' }, int(1))
+		const removing = (value: unknown) => edit({ remove: { as: 'x', where: { op: 'any', args: [zero, cmp('gt', broken, int(0))] } }, add: [{ record: { id: { noun: 'wanted' }, age: value } }] })
+		expect(await run(removing({ op: 'if', condition: zero, then: { formula: 'next' }, else: int(1) }))).toEqual(['effect.result_check_incomplete users'])
+		// 每一組輸入的公式都超出範圍時也一樣：修好公式之後，移除的條件還是求不出值。
+		expect(await run(removing({ formula: 'next' }))).toEqual(['effect.result_check_incomplete users'])
 		expect(await run(age({ op: 'if', condition: eq(of('x', 'age'), int(0)), then: { formula: 'next' }, else: broken }))).toEqual(['effect.result_check_incomplete users'])
+	})
+
+	it('leaves it to the formula also when a field that only some kinds have is left out, or the formula gives too many items', async () => {
+		const next = { formulas: { next: { type: SMALL, expression: plus({ noun: 'count' }, int(10)) } } }
+		const kinds = { type: 'enum', values: ['A', 'B'] }
+		const bill = noun('bill', { type: 'record', fields: [field('kind', kinds), field('n', SMALL), field('price', { ...SMALL, onlyIf: { kind: ['A'] } })] })
+		const without = await workspace([noun('count', SMALL), bill, FEATURE, operation('go', [outcome('done', ['bill'])]), effect('tmp:r', { bill: { record: { kind: word('B'), n: { formula: 'next' }, price: absent } } }, next)])
+		expect(await errors(without)).toEqual([])
+		expect((await only(without, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(without)).toEqual([])
+		// 清單公式超過自己宣告的筆數。
+		const none = { formulas: { all: { type: { type: 'list', identity: 'id', maxItems: 0, fields: [{ key: 'id', type: ID }, { key: 'age', type: SMALL }] }, expression: { op: 'collect', list: 'users', as: 'x', of: { record: { id: of('x', 'id'), age: of('x', 'age') } } } } } }
+		const some = condition('tmp:some', { op: 'exists', list: 'users', as: 'u', holds: cmp('gte', of('u', 'id'), int(1)) })
+		const many = await workspace([USERS, noun('count', SMALL), FEATURE, operation('go', [outcome('done', ['count']), FULL]), some, effect('tmp:r', { count: { op: 'count', list: { formula: 'all' } } }, none)])
+		expect(await errors(many)).toEqual([])
+		expect((await only(many, 'formula.result_out_of_range')).length).toBe(1)
+		expect(await results(many)).toEqual([])
 	})
 
 	it('does not name a formula that is outside its type only for other inputs when a value does not fit', async () => {

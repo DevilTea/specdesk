@@ -300,7 +300,7 @@ async function alreadyReported(world: ExpressionWorld, subject: EffectResultSubj
 }
 
 /** 公式的型別裡，會讓算出的值放不進去的設定。 */
-const RANGE_LIMITS: ReadonlySet<string> = new Set(['min', 'max', 'pattern', 'maxLength'])
+const RANGE_LIMITS: ReadonlySet<string> = new Set(['min', 'max', 'pattern', 'maxLength', 'maxItems'])
 const VALUES_NAME = 'effectValues'
 const SELECTED_NAME = 'effectSelected'
 
@@ -335,7 +335,11 @@ function valuesGiven(type: StoredNounType | undefined, noun: string, entry: unkn
 	if (!type) return undefined
 	const fieldsOf = type.type === 'list' || type.type === 'record' ? type.fields : []
 	const fieldsGiven = (set: unknown): unknown => {
-		const values = Object.entries(isRecord(set) ? set : {}).map(([id, value]) => isListChange(value) ? undefined : given(value, fieldsOf.find(field => field.id === id)?.type.optional))
+		const values = Object.entries(isRecord(set) ? set : {}).map(([id, value]) => {
+			// 有 `onlyIf` 的欄位該不該有值由 `fits` 檢查，沒有值不是求不出。
+			const type = fieldsOf.find(field => field.id === id)?.type
+			return isListChange(value) ? undefined : given(value, type?.optional || (type !== undefined && 'onlyIf' in type && type.onlyIf !== undefined))
+		})
 		return values.includes(undefined) ? undefined : allOf(values)
 	}
 	if (type.type !== 'list' || !isListChange(entry)) return isRecord(entry) && isRecord(entry.record) ? fieldsGiven(entry.record) : type.type === 'list' ? { op: 'forall', list: entry, holds: TRUE } : given(entry, type.optional)
