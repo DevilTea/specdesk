@@ -15,6 +15,7 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (2) 表的其他列（給別的結果、缺口、互相矛盾）不影響它發不發生；只適用別的操作的宣告、別的操作的表也不影響。
 // (3) 事件不可用時換成外部結果的那條路也一樣（D463 (3)、D495 (1)）。
 // (4) 宣告的組合讀到的值求不出時，不算落在裡面；看不懂的表宣告了什麼不知道，不報反例，也不說證明了。
+// (5) 其他結果也排除宣告的組合，同樣只看宣告自己寫的欄（11 §7.4：決定結果的表宣告的組合，對這個操作的每個結果都排除）；看不懂的表不影響別的來源已經確定的結果。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -42,6 +43,7 @@ const operation = (key: string): SemanticOperation => ({ op: 'create', kind: 'op
 const BASE: readonly SemanticOperation[] = [
 	noun('role', { type: 'enum', values: ['guest', 'member'] }), noun('payment', { type: 'enum', values: ['none', 'done'] }),
 	noun('count', { type: 'integer', min: '0', max: '9' }), noun('more', { type: 'integer', min: '0', max: '9', optional: true }),
+	noun('hint', { type: 'integer', min: '0', max: '9', optional: true }),
 	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '付款', summary: '付款。' } }, operation('pay'), operation('refund'),
 ]
 const IMPOSSIBLE = { when: { role: 'guest', payment: 'done' }, why: [{ text: '訪客沒有已付款的。' }] }
@@ -90,12 +92,12 @@ const randomOf = (seed: number) => {
 	}
 }
 
-/** 只在 `condition` 成立時有問題的內容，四種檢查各一種。 */
-const CHECKS: readonly (readonly [string, string, (condition: unknown) => readonly SemanticOperation[]])[] = [
-	['two effects', 'effect.conflict', condition => [effect('tmp:a', { count: int(1) }), effect('tmp:b', { count: when(condition, int(2), int(1)) })]],
-	['an invariant', 'anchor.effect_breaks_invariant', condition => [effect('tmp:a', { count: when(condition, int(0), int(1)) }), invariant({ op: 'gte', args: [{ noun: 'count' }, int(1)] })]],
-	['a value that is not given', 'effect.value_absent', condition => [effect('tmp:a', { count: when(condition, { noun: 'more' }, int(1)) })]],
-	['a value out of range', 'effect.result_out_of_range', condition => [effect('tmp:a', { count: when(condition, { op: 'add', args: [{ noun: 'count' }, int(1)] }, int(1)) })]],
+/** 只在 `condition` 成立時有問題的內容（`outcome` 是哪個結果），四種檢查各一種。 */
+const CHECKS: readonly (readonly [string, string, (condition: unknown, outcome?: string) => readonly SemanticOperation[]])[] = [
+	['two effects', 'effect.conflict', (condition, outcome) => [effect('tmp:a', { count: int(1) }, outcome), effect('tmp:b', { count: when(condition, int(2), int(1)) }, outcome)]],
+	['an invariant', 'anchor.effect_breaks_invariant', (condition, outcome) => [effect('tmp:a', { count: when(condition, int(0), int(1)) }, outcome), invariant({ op: 'gte', args: [{ noun: 'count' }, int(1)] }, outcome)]],
+	['a value that is not given', 'effect.value_absent', (condition, outcome) => [effect('tmp:a', { count: when(condition, { noun: 'hint' }, int(1)) }, outcome)]],
+	['a value out of range', 'effect.result_out_of_range', (condition, outcome) => [effect('tmp:a', { count: when(condition, { op: 'add', args: [{ noun: 'count' }, int(1)] }, int(1)) }, outcome)]],
 ]
 
 /** 同一種檢查沒有完成時的診斷；讀到沒有給的值只看合成確定的部分，和其他結果一樣不另外報。 */
@@ -154,6 +156,27 @@ describe.each(CHECKS)('an outcome an outside system decides: %s (D517)', (_, cod
 		const wrong = await found([noun('extra', { type: 'boolean' }), table({ inputs, rules: RULES.slice(0, 1) }), ...problem(PAID_GUEST)], { extra: { type: 'text', maxLength: 5 } }, { base: REPLACED })
 		expect(wrong.errors.length).toBeGreaterThan(0)
 		expect(wrong.codes).toEqual(INCOMPLETE[code])
+	})
+
+	it.each([['only gives paid', false], ['also gives refused', true]])('leaves them out of an outcome the table gives, also when another column has no value, for a table that %s', async (_name, refuses) => {
+		// `more` 超過 1 時 `sum` 求不出值，也正好是宣告不可能的；宣告只看 `large`。
+		const given = { op: 'coalesce', args: [{ noun: 'more' }, int(0)] }
+		const columns = rule('tmp:columns', { expression: { predicates: { large: { predicate: { op: 'gt', args: [given, int(1)] } } }, formulas: { sum: { type: { type: 'integer', min: '0', max: '2' }, expression: { op: 'add', args: [given, int(1)] } } } } })
+		const rules = [{ key: 'low', when: { sum: '1' }, then: { result: 'paid' } }, { key: 'high', when: { sum: { gte: '2' } }, then: { result: refuses ? 'refused' : 'paid' } }]
+		const more = (value: number) => all({ op: 'isPresent', args: [{ noun: 'more' }] }, eq({ noun: 'more' }, int(value)))
+		const codes = async (condition: unknown, when: unknown) => (await found([columns, table({ inputs: [{ predicate: 'large' }, { formula: 'sum' }], rules, infeasible: [{ ...IMPOSSIBLE, when }] }), ...problem(condition, 'paid')])).codes
+		expect(await codes(more(2), { large: true })).toEqual([])
+		expect(await codes(more(0), { large: true })).toEqual([code])
+		// 宣告自己的欄求不出值時，不算落在裡面：表只給 `paid` 時確定是它，不然表沒有答案。
+		expect(await codes(more(2), { sum: { gte: '2' } })).toEqual(refuses ? INCOMPLETE[code] : [code])
+	})
+
+	it('does not doubt an outcome another Rule surely gives because of a table that does not compile', async () => {
+		// 訪客一定被拒絕，不管看不懂的表給什麼、宣告了什麼。
+		const member = rule('tmp:member', { anchors: [{ operationId: 'pay', kind: 'condition', outcome: 'refused', predicate: 'member' }], expression: { predicates: { member: { predicate: eq({ noun: 'role' }, word('member')) } } } })
+		const { codes, errors } = await found([member, noun('extra', { type: 'boolean' }), table({ inputs: ['role', 'payment', 'extra'], rules: RULES.slice(0, 1) }), ...problem(PAID_GUEST, 'refused')], { extra: { type: 'text', maxLength: 5 } })
+		expect(errors.length).toBeGreaterThan(0)
+		expect(codes).toEqual([code])
 	})
 
 	it('does not ask about an output that has no answer only in a declared combination', async () => {
@@ -288,5 +311,29 @@ describe('compared with every input counted one by one (D517)', () => {
 			seen[breaks ? 'broken' : 'holds']++
 		}
 		expect(Math.min(seen.broken, seen.holds)).toBeGreaterThan(1)
+	}, 60_000)
+
+	it.each([1, 2, 3])('does the same for the outcome the table gives, when a column no declaration has to read has no value (part %i)', async (part) => {
+		// `sum` 是 `more + 1`，超過 2 時求不出值；`more` 是 2 的代表 2 以上。表對每一組輸入都給 `paid`。
+		const seen = { broken: 0, holds: 0, unread: 0 }
+		const sumOf = (input: Input) => input.more === undefined || input.more > 1 ? undefined : input.more + 1
+		for (let seed = part * 1000 + 500; seed < part * 1000 + 512; seed++) {
+			const pick = randomOf(seed)
+			const boxes = Array.from({ length: 1 + pick(2) }, () => ({ ...some.box(pick), ...(pick(3) ? {} : { sum: 1 + pick(2) }) }))
+			const wrong = { ...some.problem(pick), more: [undefined, 0, 1, 2][pick(4)] }
+			const declared = (input: Input) => boxes.some(box => inBox(box, input) && (box.sum === undefined || box.sum === sumOf(input)))
+			const chosen = INPUTS.filter(input => (wrong.role ?? input.role) === input.role && (wrong.payment ?? input.payment) === input.payment && (wrong.more ?? input.more) === input.more)
+			const breaks = chosen.some(input => !declared(input))
+			if (chosen.some(input => declared(input) && sumOf(input) === undefined)) seen.unread++
+			const condition = all(eq(int(1), int(1)), ...(wrong.role ? [eq({ noun: 'role' }, word(wrong.role))] : []), ...(wrong.payment ? [eq({ noun: 'payment' }, word(wrong.payment))] : []), ...(wrong.more === undefined ? [] : [{ op: 'isPresent', args: [{ noun: 'more' }] }, wrong.more < 2 ? eq({ noun: 'more' }, int(wrong.more)) : { op: 'gte', args: [{ noun: 'more' }, int(2)] }]))
+			const { codes, errors } = await found([
+				rule('tmp:big', { expression: { predicates: { big: { predicate: { op: 'gt', args: [{ noun: 'more' }, int(0)] } } }, formulas: { sum: { type: { type: 'integer', min: '0', max: '2' }, expression: { op: 'add', args: [{ noun: 'more' }, int(1)] } } } } }),
+				table({ inputs: ['role', 'payment', { predicate: 'big' }, { formula: 'sum' }], rules: [{ key: 'any', when: {}, then: { result: 'paid' } }], infeasible: boxes.map(({ sum, ...box }) => ({ when: { ...box, ...(sum === undefined ? {} : { sum: String(sum) }) }, why: [{ text: '不可能。' }] })) }),
+				...CHECKS[1]![2](condition, 'paid'),
+			])
+			expect(codes.filter(code => code !== 'anchor.invariant_vacuous'), JSON.stringify({ seed, boxes, wrong, errors })).toEqual(breaks ? ['anchor.effect_breaks_invariant'] : [])
+			seen[breaks ? 'broken' : 'holds']++
+		}
+		expect(Math.min(seen.broken, seen.holds, seen.unread)).toBeGreaterThan(0)
 	}, 60_000)
 })
