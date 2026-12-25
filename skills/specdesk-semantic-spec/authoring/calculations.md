@@ -43,7 +43,17 @@ What this shows:
 
 - `coalesce` says what no coupon means. Without it, validate reports `formula.value_absent`.
 - A literal compared with money or with a unit carries the same currency or unit, `0` included. Otherwise it is `CURRENCY_MISMATCH` or `UNIT_MISMATCH`.
-- `add`, `sub`, comparisons, `min`, `max` and the branches of `if` need the same unit. `mul` and `div` combine units. `div` always needs `scale` and `rounding`. A result with more decimal places than its declared `scale` needs a `round`.
+- `add`, `sub`, comparisons, `min`, `max` and the branches of `if` need the same unit. `mul` and `div` combine units. `div` always needs `scale` and `rounding`. A result with more decimal places than its declared `scale` needs a `round`, which takes `arg`, `scale` and `rounding`.
+- `rounding` is one of the six below. Take it from the requirement; when it only says "rounded", ask what happens to a half.
+
+| `rounding` | Goes to | 2.5 | -2.5 |
+| --- | --- | --- | --- |
+| `half-up` | The nearest; a half away from zero | 3 | -3 |
+| `half-even` | The nearest; a half to the even digit | 2 | -2 |
+| `down` | Towards zero | 2 | -2 |
+| `up` | Away from zero | 3 | -3 |
+| `floor` | The lower one | 2 | -3 |
+| `ceiling` | The higher one ("a started hour counts") | 3 | -2 |
 
 Convert with a literal that carries the unit of the factor:
 

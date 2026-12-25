@@ -13,6 +13,8 @@
 - Only the first is proof. Never report a lower level as "verified" or "proved", and do not add them up.
 - A proof is about the claim as written, for the types as declared. It says nothing about a wrong requirement, or about the product.
 - The levels are in `checks` under `definitions` and `properties` of a Rule (`get_semantic_node`), and in `evidence` and `strongestLevel` of `get_coverage`. **A sampled claim gives no diagnostic**: you have to look.
+- Look at the count too. Under `sampled`, the text says how many inputs reached the claim: "on 94 of 200" is a fair try, "on 1 of 200" is one example. Few inputs get there when several conditions must hold at once. A claim that too few samples reached is reported as not finished (`checkIncomplete`), so treat it like the others in section 3.
+- For an invariant on an operation, that text is in `claim` of `evidence` (`get_coverage`), not on the Predicate: `checks` on the Predicate only says that it can be computed. `bounded` gives the list size: "at most 8 item(s)".
 - Whether the values after an operation fit their types is checked too, but nothing shows when that was only sampled. Give rows at the limits.
 
 ## 2. Findings
@@ -27,7 +29,7 @@
 | `checkIncomplete` | `*_check_incomplete`, `*.sampling_incomplete`, `example.evaluation_incomplete` | No | Make it checkable (section 3) |
 | `information` | `semantic.text_number_unmarked`, `operation.failures_overlap`, `example.boundary_uncovered` | No | Read each one |
 
-`preExisting: true` marks a finding that was there before this change set.
+`preExisting: true` marks a finding that was there before this change set. `mergeBlocked` is true for an error and for a known contradiction that this change set causes. False does not mean done: unfinished and unchecked findings, approvals and threads are not in it.
 
 Common ones that are not in the other files:
 
@@ -56,6 +58,7 @@ The service lets an unfinished or unchecked spec through for now. The goal is a 
    - make a Lifecycle smaller.
 4. **Every claim that is only sampled**, read from `checks`:
    - declare the ranges and `maxItems` that the requirement gives;
+   - when few samples reach the claim, write the inputs so that more of them are valid: a start and a length instead of a start and an end;
    - write a factor that never changes as a constant formula, so that no variable multiplies another;
    - make a limit that is a setting a noun, so that small values are tried;
    - relate one pattern to the text, not two patterns to each other;

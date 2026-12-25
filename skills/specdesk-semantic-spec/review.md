@@ -77,7 +77,7 @@ Camel-case English that says what the value is; no two names for one thing (`fin
 
 ### 9. Examples cover boundaries and tell cases apart
 
-- Rows sit on each threshold and on both sides of it.
+- Rows sit on each threshold and on both sides of it. For every condition there is a row where only that one fails, and a row for every role and every exemption.
 - An optional value has a row without it, and the requirement says what that means. A default the requirement does not give is a guess.
 - `collect`: the order follows the requirement; the requirement decides the last tie; there are rows with a tie, with nothing that matches, and with the best item ruled out by `where`. With `limit`: more items than the limit, fewer, and a tie at the cut. An identity or `ordered` added only to silence `*.order_tied` is a guess.
 - Text: one that misses by one character, and lengths at the ends of a repeat; for `foldCase`, two that differ only in case.
@@ -105,7 +105,7 @@ This is what the tools do not stop. Go through "Before you hand over" in [author
 - a Rule whose logic is only text. `get_coverage` shows it; nothing else does.
 - a summary, a statement or a note that says "verified" or "proved" where the level is bounded, sampled or examples.
 - a finding that disappeared by waiver, by a wider type, by `normalizationNotNeeded`, or by turning structure into text. Compare with the base.
-- `mergeBlocked: false` read as "done". It covers only errors; the merge also checks new contradictions, approvals, threads and confirmations.
+- `mergeBlocked: false` read as "done". It covers errors and the known contradictions this change set causes. Unfinished and unchecked findings, approvals, threads and confirmations are not in it.
 
 > The claim "at most 60 seats" is sampled on short lists that cannot reach 60. Add rows at 59, 60 and 61, and say in the notes that it is not proved.
 

@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MCP_TOOLS } from '../src/mcp/tools'
-import { expressionWorkspace, validate, write } from './support/expressions'
+import { computeCoverage } from '../src/platform/semantic/coverage'
+import { EXAMPLE_TARGET_RESULTS } from '../src/platform/semantic/example-targets'
+import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
 import { skillDocuments, skillExamples } from './support/skill-examples'
 
 // 驗收依據：phase-1.md 的 W-03j（skill 提到的工具名稱都存在，測試檢查）、P1-29、24 §2（D266：撰寫方法和審查準則是兩份文件）；
@@ -56,11 +58,12 @@ function sourceFiles(dir: string): string[] {
 	})
 }
 
-/** 服務回報的診斷代碼：`code: '<代碼>'`、`report('<種類>', '<代碼>'`、例子表檢查的 `add('<層級>', '<代碼>'`、錯誤類別的建構式 `…Error('<代碼>'` 寫出來的，或列在代碼對 HTTP 狀態碼的表裡（`'<代碼>': 404,`；交接的代碼用樣板字串組出來，只出現在這張表）。 */
+/** 服務回報的診斷代碼：`code: '<代碼>'`、`report('<種類>', '<代碼>'`、例子表檢查的 `add('<層級>', '<代碼>'`、錯誤類別的建構式 `…Error('<代碼>'` 寫出來的，名詞型別的 `NOUN_…` 常數，或列在代碼對 HTTP 狀態碼的表裡（`'<代碼>': 404,`；交接的代碼用樣板字串組出來，只出現在這張表）。 */
 function reportedCodes(): Set<string> {
 	const codes = new Set<string>()
 	for (const file of sourceFiles(join(root, 'src'))) {
 		for (const match of readFileSync(file, 'utf8').matchAll(/(?:code: |report\('[a-zA-Z]+', |add\('(?:error|warning)', |Error\()'([a-z][a-zA-Z]*\.[a-z][a-z_]*)'/g)) codes.add(match[1]!)
+		for (const match of readFileSync(file, 'utf8').matchAll(/^export const NOUN_(?!\w*RELATION)[A-Z_]+ = '([a-z][a-zA-Z]*\.[a-z][a-z_]*)'$/gm)) codes.add(match[1]!)
 		for (const match of readFileSync(file, 'utf8').matchAll(/^\s*'([a-z][a-zA-Z]*\.[a-z][a-z_]*)': [1-5]\d\d,?\s*$/gm)) codes.add(match[1]!)
 	}
 	return codes
@@ -77,7 +80,8 @@ describe('specdesk-semantic-spec skill', () => {
 	const contents = skillDocuments()
 
 	it('names only MCP tools that exist', () => {
-		const tools = new Set(MCP_TOOLS.map(tool => tool.name))
+		// 覆蓋報告裡目標的結果（`not_hit` 等）也是 snake_case，不是工具。
+		const tools = new Set<string>([...MCP_TOOLS.map(tool => tool.name), ...EXAMPLE_TARGET_RESULTS])
 		const mentioned = [...contents.values()].flatMap(toolLikeNames)
 		expect(mentioned.length).toBeGreaterThan(5)
 		expect(mentioned.filter(name => !tools.has(name))).toEqual([])
@@ -218,5 +222,44 @@ describe('the complete examples of the skill', () => {
 		expect(written.diagnostics.filter(item => (item as Readonly<{ kind?: string }>).kind !== 'information')).toEqual([])
 		const found = (await validate(engine)).filter(item => item.level !== 'advisory' || item.kind !== 'information')
 		expect(found.map(item => [item.level, item.kind, item.code, item.path, item.message])).toEqual([])
+	})
+
+	// `authoring/worked-example.md` 說的結果：兩個 invariant 查到限定的筆數，改錯一處時例子一定抓得到，其中寫了主張的那幾種沒有例子也抓得到。
+	it('reports what the worked example says it does, and every mistake planted in it', { timeout: 240_000 }, async () => {
+		const text = JSON.stringify(examples.get('authoring/worked-example.md')!)
+		const problems = async (content: string, rows: boolean) => {
+			const { engine } = await expressionWorkspace(cleanup)
+			await write(engine, (JSON.parse(content) as { kind?: string }[]).filter(item => rows || item.kind !== 'scenario') as never)
+			return { engine, codes: new Set((await validate(engine)).filter(item => (item as Readonly<{ kind?: string }>).kind !== 'information').map(item => item.code)) }
+		}
+		const { engine } = await problems(text, true)
+		const evidence = (await computeCoverage(await indexOf(engine))).rows.flatMap(row => row.evidence).filter(item => item.kind === 'invariant_anchor')
+		expect(evidence.map(item => [item.level, /at most (\d+) item/.exec(item.claim)?.[1]])).toEqual([['bounded', '8'], ['bounded', '9']])
+		const add = '{"op":"add","args":[{"noun":"startsAt"},{"noun":"length"}]}'
+		const before = (op: string) => `{"op":"${op}","args":[{"field":"startsAt","of":"v"},${add}]}`
+		const effect = '"callerPoints":{"op":"sub","args":[{"noun":"callerPoints"},{"formula":"price"}]}'
+		for (const [name, from, to, claim] of [
+			['a booking may not end when another starts', before('lt'), before('lte'), undefined],
+			['the points are not taken', effect, '"callerPoints":{"noun":"callerPoints"}', undefined],
+			['a started hour is free', '"rounding":"ceiling"', '"rounding":"floor"', 'property.counterexample'],
+			['managers need points', '"condition":{"predicate":"callerIsManager"},"then":{"literal":{"type":"integer","value":"0"}}', '"condition":{"predicate":"callerIsManager"},"then":{"literal":{"type":"integer","value":"10"}}', 'property.counterexample'],
+			['no mail is added', '{"edit":{"add":[{"record":{"booking":{"noun":"bookingId"}}}]}}', '{"op":"map","as":"m","set":{"booking":{"field":"booking","of":"m"}}}', 'anchor.effect_breaks_invariant'],
+		] as const) {
+			expect(text.split(from).length, name).toBe(2)
+			const wrong = text.replace(from, () => to)
+			expect([...(await problems(wrong, true)).codes], name).toContain('example.mismatch')
+			const alone = (await problems(wrong, false)).codes
+			if (claim) expect([...alone], name).toContain(claim)
+			else expect([...alone].filter(code => code.startsWith('property.') || code.startsWith('anchor.effect')), name).toEqual([])
+		}
+	})
+
+	// `authoring/lifecycles.md`：Rule 沒有辦法連到 assertion，最接近的寫法是結構的依據，而且仍然算只有文字。能連之後要改 skill。
+	it('gives a Rule checked by an assertion no more than structure', { timeout: 120_000 }, async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		await write(engine, examples.get('authoring/lifecycles.md')!)
+		const row = (await computeCoverage(await indexOf(engine))).rows.find(item => item.lifecycle.some(cell => cell.member !== undefined))!
+		expect([row.status, row.strongestLevel, row.exampleTargets.textOnly]).toEqual(['covered', 'structure', true])
+		expect(row.normalization.hint).toBe(true)
 	})
 })
