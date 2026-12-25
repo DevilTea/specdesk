@@ -8,11 +8,12 @@ import { claimGate, claimKeys, type ClaimGate, type OpenClaim, type SeenClaim } 
 import { indexWorld } from '../../platform/semantic/index-contributors'
 import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 import { preExistingIn } from '../../platform/derived-index/new-contradictions'
-import { blocksMerge, summarizeValidation, claimDiagnostics, type ValidationSummary } from '../../platform/derived-index/validate'
+import { blocksMerge, claimDiagnostics, diagnosticMatchKey, markPreExisting, summarizeValidation, type ValidationSummary } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
 import type { ProjectActor } from '../../platform/projects/service'
+import { WorkspaceSettingsError } from '../../platform/workspace/settings'
 import { validateLifecycleElements, type LifecycleElements } from '../../platform/semantic/lifecycle-elements'
 import { lifecycleKeyViewPath } from '../../platform/semantic/lifecycle-key-view'
 import { nodeTitles } from '../../platform/semantic/node-extras'
@@ -29,8 +30,9 @@ import type { MergeService } from './merge'
  *   或 `branch_merge.invalid_result`，後面接每一筆診斷，Workbench 的清單照診斷碼顯示）；`warning` 不擋，merge 成功時放在回應裡；
  *   `advisory` 不回傳（P1-16 的 `readiness.advisory` 從讀取的地方拿），例外是這個 merge 新造成、沒有被豁免的已知矛盾：另外變成一項
  *   （`merge.new_contradiction` 或 `branch_merge.new_contradiction`，21 §4、22 §3，D472）。Git 讀不到 merge 的結果時 fail closed。
- * - **讀取**（24 §1 的 `validate`；MCP 的 `validate_change_set`、Workbench 的 HTTP）：{@link WorkspaceValidationService.validate} 在
- *   變更集的 worktree 上建索引、驗證，回傳全部的診斷和每個等級的數量。之後的交接和 `readiness`（P1-16）從這裡取。
+ * - **讀取**（24 §1 的 `validate`；MCP 的 `validate_change_set`、Workbench 的 HTTP）：{@link WorkspaceValidationService.validate} 驗證
+ *   變更集的 head（每次寫入都 commit，從 Git 物件讀，和 merge 看的一樣），回傳全部的診斷和每個等級的數量。worktree 裡還沒 commit 的檔案
+ *   才有的診斷另外標 `uncommitted`，不影響擋不擋。之後的交接和 `readiness`（P1-16）從這裡取。
  * - **讀取時說 merge 會不會被內容擋下**（`mergeBlocked`、每筆的 `blocksMerge`）：和變更集的 base 比，用 merge 的同一份比對（`merge-check.ts` 的
  *   `compareForMerge`：不見的資源檔、新造成的已知矛盾、哪些主張沒有結果時 merge 不執行）、同一個豁免的判斷（`merge.ts` 的 `waivedContradictions`），再加上 merge 其他只看內容的
  *   檢查（`merge.ts` 的 `contentRestrictions`：Workspace 設定、Workspace 以外的檔案、沒有改任何東西…，等級都是 `error`）。只有 false 才表示內容不會擋。
@@ -154,6 +156,8 @@ export type ValidationDiagnosticView = ValidationDiagnostic & Readonly<{
 	preExisting?: true
 	/** merge 會因為這一筆拒絕（22 §3）：`error`，或這個變更集新造成、沒有豁免的已知矛盾（D472；`level` 照舊是 `advisory`）。 */
 	blocksMerge?: true
+	/** 只在變更集的 worktree 裡還沒 commit 的檔案上看得到（例如有人直接放進去的檔案）：merge 看不到，所以不擋；下一次寫入可能把它收進變更集。 */
+	uncommitted?: true
 }>
 
 /** 一個現在沒有結果的主張（{@link ValidationChecks.open}）：在哪個節點的哪裡、是什麼、在做什麼。位置和它的診斷相同。 */
@@ -196,7 +200,7 @@ export type WorkspaceValidationReport = Readonly<{
 	diagnostics: readonly ValidationDiagnosticView[]
 	summary: ValidationSummary
 	/**
-	 * merge 會不會因為變更集的內容拒絕（22 §3）：true 是有標 `blocksMerge` 的診斷；false 是沒有，而且 merge 要看的都有結果；null 是還不知道（`checks.mergeOpen` 不是 0，或讀不到 base）。
+	 * merge 會不會因為變更集的內容拒絕（22 §3）：true 是有標 `blocksMerge` 的診斷；false 是沒有，而且 merge 要看的都有結果；null 是還不知道（`checks.mergeOpen` 不是 0、讀不到 base，或有一筆 `validation.merge_unknown` 說明原因）。
 	 * 只有 false 才表示內容不會擋。不看內容的限制（`merge.ts` 的 `MERGE_RESTRICTION_SCOPE`：草稿、衝突、核准、留言串、影響確認…）不算在內。
 	 */
 	mergeBlocked: boolean | null
@@ -208,9 +212,9 @@ export type WorkspaceValidationReport = Readonly<{
 }>
 
 /**
- * 替診斷補上所在的資源、Lifecycle 的 key 檢視位置；`preExisting`（`preExistingIn`，和 `diagnostics` 一一對應）標出 base 上就有的，`blocking` 是擋 merge 的那幾筆（見檔頭）。
+ * 替診斷補上所在的資源、Lifecycle 的 key 檢視位置；`preExisting`（`preExistingIn`，和 `diagnostics` 一一對應）標出 base 上就有的，`blocking` 是擋 merge 的那幾筆，`uncommitted` 是還沒 commit 的（見檔頭）。
  */
-export async function annotateDiagnostics(index: DerivedIndex, diagnostics: readonly ValidationDiagnostic[], preExisting: readonly boolean[] = [], blocking: ReadonlySet<ValidationDiagnostic> = new Set()): Promise<readonly ValidationDiagnosticView[]> {
+export async function annotateDiagnostics(index: DerivedIndex, diagnostics: readonly ValidationDiagnostic[], preExisting: readonly boolean[] = [], { blocking, uncommitted }: Readonly<{ blocking?: ReadonlySet<ValidationDiagnostic>; uncommitted?: ReadonlySet<ValidationDiagnostic> }> = {}): Promise<readonly ValidationDiagnosticView[]> {
 	const byFile = new Map<string, Readonly<{ kind: string; id: string }>>()
 	for (const resource of index.resources) if (!byFile.has(resource.file)) byFile.set(resource.file, { kind: resource.kind, id: resource.id })
 	for (const asset of index.assets.values()) if (!byFile.has(asset.file)) byFile.set(asset.file, { kind: 'asset', id: asset.id })
@@ -239,7 +243,8 @@ export async function annotateDiagnostics(index: DerivedIndex, diagnostics: read
 			...(at ? { resource: { ...at, title: title(at) } } : {}),
 			...(keyPath !== undefined && keyPath !== item.path ? { keyPath } : {}),
 			...(preExisting[position] ? { preExisting: true as const } : {}),
-			...(blocking.has(item) ? { blocksMerge: true as const } : {}),
+			...(blocking?.has(item) ? { blocksMerge: true as const } : {}),
+			...(uncommitted?.has(item) ? { uncommitted: true as const } : {}),
 		}
 	})
 }
@@ -295,23 +300,11 @@ export type MergeContentChecks = Pick<MergeService, 'waivedContradictions' | 'co
 
 /** `merges` 沒給時（只測語意層的測試）沒有豁免，也沒有看 merge 的其他內容檢查，所以 `mergeBlocked` 不會是 false；伺服器一定給。 */
 export function createWorkspaceValidationService(options: Readonly<{ changeSets: () => ChangeSetService; config?: WorkspaceIndexConfig; waitMs?: number; merges?: () => MergeContentChecks }>): WorkspaceValidationService {
-	const stillOpen = async (idOrSlug: string, changeSetId: string, actor: ProjectActor) => {
-		try { return (await options.changeSets().view(idOrSlug, changeSetId, actor)).state === 'open' }
-		catch { return false }
-	}
 	return Object.freeze({
 		async validate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: Readonly<{ wait?: boolean }> = {}): Promise<WorkspaceValidationReport> {
 			const config = options.config ?? PRODUCT_WORKSPACE_INDEX
-			const read = async () => {
-				const { index, projectId } = await options.changeSets().read(idOrSlug, changeSetId, actor, async reader => ({ index: await reader.derivedIndex(config), projectId: () => reader.origin.projectId }))
-				// base 上的同一組檢查（見檔頭）：Git 資料遺失時不標，照樣回傳 worktree 的結果。
-				let base: Readonly<{ commit: string; index: DerivedIndex }> | null = null
-				try { base = (await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, config)).base }
-				catch (error) {
-					if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable')) throw error
-				}
-				return { index, base, projectId }
-			}
+			const changeSets = options.changeSets()
+			const read = () => readContent(changeSets, options.merges?.(), config, idOrSlug, changeSetId, actor)
 			let content = await read()
 			let checked = await checkChangeSet(changeSetId, content.index, content.base?.index, { retry: input.wait === true })
 			if (input.wait === true) {
@@ -331,29 +324,124 @@ export function createWorkspaceValidationService(options: Readonly<{ changeSets:
 				}
 				finally { clearTimeout(timer) }
 			}
-			// 檢查的途中變更集可能 merge 或放棄了：那時已經放掉的主張，不能因為這裡晚一步才要而留在背景。
-			if (!await stillOpen(idOrSlug, changeSetId, actor)) releaseClaims(changeSetOwner(changeSetId))
-			const { index, base } = content
-			const { merge, preExisting } = checked.compared ?? {}
-			const merges = options.merges?.()
-			// 讀不到 base 時不看（要和 base 比，`mergeBlocked` 那時本來就不會是 false）。
-			const restrictions = merge && merges ? await merges.contentRestrictions(content.projectId(), changeSetId) : undefined
-			const diagnostics = [...(restrictions ?? []).map(item => item.diagnostic), ...checked.diagnostics]
-			// 擋 merge 的（22 §3）：merge 的同一份比對和檢查，扣掉同一個判斷找出的豁免。
-			const waived = merge && merge.contradictions.length > 0 && merges ? await merges.waivedContradictions(content.projectId(), changeSetId, merge) : new Set<ValidationDiagnostic>()
-			const blocking = new Set([...blocksMerge(diagnostics), ...(merge?.contradictions ?? []).filter(item => !waived.has(item))])
-			const mergeOpen = new Set(merge?.open.map(item => item.key)).size
-			const annotated = await annotateDiagnostics(index, diagnostics, [...(restrictions ?? []).map(item => item.preExisting), ...(preExisting ?? [])], blocking)
-			return {
-				diagnostics: annotated,
-				summary: summarizeValidation(diagnostics),
-				mergeBlocked: blocking.size > 0 ? true : restrictions && mergeOpen === 0 ? false : null,
-				base: base?.commit ?? null,
-				preExisting: base ? summarizeValidation(annotated.filter(item => item.preExisting)) : null,
-				checks: await checksView(index, { open: checked.gate.open, done: checked.gate.counts.done, skipped: checked.gate.counts.skipped, baseOpen: checked.baseOpen, mergeOpen }),
+			let judged = await judge(content, checked)
+			// 讀的時候變更集又寫入、同步或改了目標：重讀一次；還是在變就不說擋不擋。
+			let now = await current(changeSets, idOrSlug, changeSetId, actor)
+			if (now?.open && !sameContent(content, now)) {
+				content = await read()
+				checked = await checkChangeSet(changeSetId, content.index, content.base?.index)
+				judged = await judge(content, checked)
+				now = await current(changeSets, idOrSlug, changeSetId, actor)
 			}
+			// 檢查的途中變更集可能 merge 或放棄了：那時已經放掉的主張，不能因為這裡晚一步才要而留在背景。
+			if (!now?.open) releaseClaims(changeSetOwner(changeSetId))
+			return report(content, checked, now && sameContent(content, now) ? judged : { blocking: new Set(), blocked: null, note: content.base ? UNKNOWN_CHANGING : undefined })
 		},
 	})
+}
+
+/**
+ * `validate` 讀到的內容，都是同一個 base 和 head（{@link sameContent}）：
+ * - `index` 是變更集的 head（資料庫記的 commit，每次寫入都 commit），從 Git 物件讀，和 merge 看的一樣。worktree 裡還沒 commit 的東西不影響 merge 會不會擋，另外放在 `uncommitted`；
+ * - base 或 head 在 Git 裡讀不到（Git 資料遺失）時 `base` 是 null，`index` 改用 worktree 的內容，照樣回傳它的診斷；
+ * - `restrictions` 是 merge 的其他內容檢查；沒有接上 merge（`merges` 也沒有）、讀不到 base，或看的途中 git 失敗時沒有。
+ */
+type ValidatedContent = Readonly<{
+	projectId: string
+	index: DerivedIndex
+	base: Readonly<{ commit: string; index: DerivedIndex }> | null
+	head: string | null
+	uncommitted: DerivedIndex | undefined
+	merges: MergeContentChecks | undefined
+	restrictions: ContentRestrictions | undefined
+}>
+type ContentRestrictions = NonNullable<Awaited<ReturnType<MergeContentChecks['contentRestrictions']>>>
+
+async function readContent(changeSets: ChangeSetService, merges: MergeContentChecks | undefined, config: WorkspaceIndexConfig, idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ValidatedContent> {
+	// 先讀 worktree：中斷的寫入在這裡照 Git 補齊，manifest 不能用時在這裡拒絕（D62）。
+	const { projectId, uncommitted } = await changeSets.read(idOrSlug, changeSetId, actor, async reader => ({ projectId: reader.origin.projectId, uncommitted: await reader.uncommittedIndex(config) }))
+	const restricting = merges && unlessGitFails(() => merges.contentRestrictions(projectId, changeSetId))
+	// 下面才等：索引先失敗時，這裡的失敗不另外丟出來。
+	restricting?.catch(() => {})
+	try {
+		const { base, head } = await changeSets.compareIndexes(idOrSlug, changeSetId, actor, config)
+		return { projectId, index: head.index, base, head: head.commit, uncommitted, merges, restrictions: await restricting }
+	}
+	catch (error) {
+		if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable')) throw error
+		const index = uncommitted ?? await changeSets.read(idOrSlug, changeSetId, actor, reader => reader.derivedIndex(config))
+		return { projectId, index, base: null, head: null, uncommitted: undefined, merges, restrictions: undefined }
+	}
+}
+
+/** merge 的檢查裡 git 失敗（例如逾時）時是 undefined，不讓整個 `validate` 失敗：這時只是不知道擋不擋。細節已經寫進伺服器的 log。 */
+async function unlessGitFails<T>(work: () => Promise<T>): Promise<T | undefined> {
+	try { return await work() }
+	catch (error) {
+		if ((error instanceof ChangeSetError && error.code === 'change_set.git_failed') || error instanceof WorkspaceSettingsError) return undefined
+		throw error
+	}
+}
+
+/** 變更集現在的 base 和 head，和它還開不開著；讀不到（例如剛刪掉）時是 undefined。 */
+async function current(changeSets: ChangeSetService, idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<Readonly<{ open: boolean; base: string; head: string }> | undefined> {
+	try {
+		const { state, baseCommit, headCommit } = await changeSets.view(idOrSlug, changeSetId, actor)
+		return { open: state === 'open', base: baseCommit, head: headCommit }
+	}
+	catch { return undefined }
+}
+
+/** 索引和 merge 的檢查看的都是現在的 base 和 head。讀不到 base 時沒有東西可以比，本來就不說擋不擋。 */
+function sameContent(content: ValidatedContent, now: Readonly<{ base: string; head: string }>): boolean {
+	const record = content.restrictions?.record
+	return content.base === null || (content.base.commit === now.base && content.head === now.head && (!record || (record.baseCommit === now.base && record.headCommit === now.head)))
+}
+
+/** 擋 merge 的那幾筆和 `mergeBlocked`；不知道而且要說明原因時帶 `note`。 */
+type Judgement = Readonly<{ blocking: ReadonlySet<ValidationDiagnostic>; blocked: boolean | null; note?: ValidationDiagnostic | undefined }>
+const unknown = (message: string): ValidationDiagnostic => ({ level: 'advisory', kind: 'checkIncomplete', code: 'validation.merge_unknown', path: '/', message })
+const UNKNOWN_CHANGING = unknown('The change set kept changing while it was validated, so whether its content blocks the merge is not known. Validate again.')
+const UNKNOWN_GIT = unknown('Git failed while the checks the merge makes were read, so whether the content blocks the merge is not known. Validate again; if it keeps failing, the server log has the details.')
+
+/** 擋 merge 的（22 §3）：merge 的同一份比對和檢查，扣掉同一個判斷找出的豁免。 */
+async function judge({ projectId, merges, restrictions }: ValidatedContent, checked: ChangeSetCheck): Promise<Judgement> {
+	const merge = checked.compared?.merge
+	const errors = [...(restrictions?.listed ?? []).map(item => item.diagnostic), ...blocksMerge(checked.diagnostics)]
+	const contradictions = merge?.contradictions ?? []
+	let waived: ReadonlySet<ValidationDiagnostic> | undefined = new Set()
+	if (merge && merges) {
+		if (!restrictions) waived = undefined
+		else if (contradictions.length > 0) waived = await unlessGitFails(() => merges.waivedContradictions(projectId, restrictions.record, merge))
+	}
+	// 不知道有沒有豁免時，不能說矛盾會擋。
+	const known = waived
+	const blocking = new Set([...errors, ...(known ? contradictions.filter(item => !known.has(item)) : [])])
+	if (blocking.size > 0) return { blocking, blocked: true }
+	if (!known) return { blocking, blocked: null, note: UNKNOWN_GIT }
+	return { blocking, blocked: merge && restrictions && merge.open.length === 0 ? false : null }
+}
+
+async function report({ index, base, uncommitted, restrictions }: ValidatedContent, checked: ChangeSetCheck, { blocking, blocked, note }: Judgement): Promise<WorkspaceValidationReport> {
+	const listed = restrictions?.listed ?? []
+	const only = uncommitted ? await onlyUncommitted(uncommitted, checked.diagnostics) : []
+	const diagnostics = [...(note ? [note] : []), ...listed.map(item => item.diagnostic), ...checked.diagnostics, ...only]
+	const annotated = await annotateDiagnostics(index, diagnostics, [...(note ? [false] : []), ...listed.map(item => item.preExisting), ...(checked.compared?.preExisting ?? [])], { blocking, uncommitted: new Set(only) })
+	return {
+		diagnostics: annotated,
+		summary: summarizeValidation(diagnostics),
+		mergeBlocked: blocked,
+		base: base?.commit ?? null,
+		preExisting: base ? summarizeValidation(annotated.filter(item => item.preExisting)) : null,
+		checks: await checksView(index, { open: checked.gate.open, done: checked.gate.counts.done, skipped: checked.gate.counts.skipped, baseOpen: checked.baseOpen, mergeOpen: new Set(checked.compared?.merge.open.map(item => item.key)).size }),
+	}
+}
+
+/** 只有 worktree 裡還沒 commit 的內容才有的診斷。 */
+async function onlyUncommitted(worktree: DerivedIndex, committed: readonly ValidationDiagnostic[]): Promise<readonly ValidationDiagnostic[]> {
+	const { diagnostics } = await checkedNow(worktree)
+	const known = markPreExisting(diagnostics, committed, diagnosticMatchKey)
+	return diagnostics.filter((_, position) => !known[position])
 }
 
 async function checksView(index: DerivedIndex, { open, done, skipped, baseOpen = [], mergeOpen = 0 }: Readonly<{ open: readonly OpenClaim[]; done: number; skipped: number; baseOpen?: readonly OpenClaim[]; mergeOpen?: number }>): Promise<ValidationChecks> {

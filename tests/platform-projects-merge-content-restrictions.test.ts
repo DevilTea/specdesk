@@ -1,11 +1,11 @@
-import { rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
-import type { FileNativePersistence } from '../src/persistence/file-native'
+import { resourceJsonBytes, type FileNativePersistence } from '../src/persistence/file-native'
 import { CONTENT_RESTRICTION_CODES, type ContentRestrictionCode, type MergeError } from '../src/platform/change-sets/merge'
-import type { ChangeSetStore } from '../src/platform/change-sets/store'
+import { ChangeSetError, type ChangeSetStore } from '../src/platform/change-sets/store'
 import type { ProjectService } from '../src/platform/projects/service'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
@@ -39,6 +39,15 @@ describe.each(TEST_DATABASE_KINDS)('the content restrictions of a merge on %s', 
 	async function written(h: Harness, run: (engine: FileNativePersistence) => Promise<void>): Promise<string> {
 		const opened = await h.service.open(h.projectId, { title: '修改' }, h.admin)
 		await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run })
+		return opened.id
+	}
+
+	/** 開在 release 上、核准好的變更集（這個專案的設定讓它直接 merge 進去）。 */
+	async function onRelease(h: Harness): Promise<string> {
+		const opened = await h.service.open(h.projectId, { title: '修改', targetBranch: RELEASE }, h.admin)
+		const { changeSet } = await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: engine => setModules(engine, ['ui']) })
+		await h.service.markReady(h.projectId, opened.id, h.admin)
+		await h.approvals.approve(h.projectId, opened.id, { writeSequence: changeSet.writeSequence, targetGeneration: changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
 		return opened.id
 	}
 
@@ -181,6 +190,86 @@ describe.each(TEST_DATABASE_KINDS)('the content restrictions of a merge on %s', 
 		const id = await written(h, engine => setModules(engine, ['ui']))
 		bypass(h, id, worktree => change(join(worktree, '.specdesk', 'workspace.json')))
 		await expect(quietly(() => validate(h, id))).rejects.toMatchObject({ code: expect.stringMatching(/^workspace\./u) })
+	}, GIT_HEAVY_MS)
+
+	it('blocks on something only Git has, not the files of the change set: a submodule on the target branch (22 §3)', async () => {
+		const h = await harness()
+		pushTo(h.remote, RELEASE, (workTree) => {
+			const nested = join(workTree, '.specdesk/semantic/features/sub')
+			mkdirSync(nested, { recursive: true })
+			git(nested, 'init', '-q')
+			git(nested, 'commit', '-q', '--allow-empty', '-m', 'nested')
+		})
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		const id = await onRelease(h)
+		const report = await validate(h, id)
+		expect(report).toMatchObject({ mergeBlocked: true, preExisting: { errors: 1 } })
+		expect(blockingOf(report)).toEqual([expect.objectContaining({ level: 'error', file: 'semantic/features/sub', preExisting: true })])
+		const refused = await quietly(() => refusal(h.merges.merge(h.projectId, id, h.admin))) as MergeError
+		expect(refused.diagnostics.map(item => item.code)).toEqual(['merge.invalid_result', blockingOf(report)[0]!.code])
+	}, GIT_HEAVY_MS)
+
+	it('does not block on a file left in the worktree that no write committed, and says where it is; the merge goes through', async () => {
+		const h = await harness()
+		const id = await onRelease(h)
+		const rules = join(projectDataLayout(h.home, h.projectId).worktrees, id, '.specdesk/semantic/rules')
+		mkdirSync(rules, { recursive: true })
+		writeFileSync(join(rules, '.DS_Store'), 'x')
+		const report = await validate(h, id)
+		expect(report).toMatchObject({ mergeBlocked: false })
+		expect(report.diagnostics).toEqual([expect.objectContaining({ file: 'semantic/rules/.DS_Store', uncommitted: true })])
+		expect(blockingOf(report)).toEqual([])
+		expect((await h.merges.merge(h.projectId, id, h.admin)).changeSet.state).toBe('merged')
+	}, GIT_HEAVY_MS)
+
+	// 讀索引和看 merge 的其他檢查是分開讀的：中間 base 換了，不能拿舊的內容和新的 base 湊成「不會擋」。
+	it('reads again when the change set moved to another base in the middle, and does not know when it keeps moving', async () => {
+		const h = await harness()
+		const id = await onRelease(h)
+		const broken = '01890a5d-ac96-774b-bcce-b302099a8057'
+		const scenario = (demonstrates: string) => resourceJsonBytes({ id: broken, title: '送出', given: [], when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到結果' }] }], demonstrates: [demonstrates] })
+		let moves = 0
+		/** 目標分支前進一次，變更集同步過去；內容一直是壞的（指向不存在的節點），只有一開始不是。 */
+		const move = async () => {
+			moves += 1
+			pushTo(h.remote, RELEASE, (workTree) => {
+				mkdirSync(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
+				writeFileSync(join(workTree, `.specdesk/semantic/scenarios/${broken}.json`), scenario(`01890a5d-ac96-774b-bcce-b3020000000${moves}`))
+			})
+			await quietly(() => h.fetcher.fetchNow(h.projectId))
+			await h.service.sync(h.projectId, id, h.admin)
+		}
+		/** 索引讀好之後目標分支才前進，最多 `times` 次。 */
+		const moving = (times: number) => {
+			let left = times
+			return createWorkspaceValidationService({ merges: () => h.merges, changeSets: () => ({ ...h.service, compareIndexes: async (...given: Parameters<typeof h.service.compareIndexes>) => {
+				const found = await h.service.compareIndexes(...given)
+				if (left-- > 0) await move()
+				return found
+			} }) }).validate(h.projectId, id, h.admin)
+		}
+		const once = await moving(1)
+		expect(once).toMatchObject({ mergeBlocked: true, base: (await h.service.view(h.projectId, id, h.admin)).baseCommit })
+		expect(blockingOf(once)).toEqual([expect.objectContaining({ code: 'validation.target_missing', preExisting: true })])
+		const always = await moving(Number.POSITIVE_INFINITY)
+		expect(always.mergeBlocked).toBeNull()
+		expect(blockingOf(always)).toEqual([])
+		expect(always.diagnostics).toContainEqual(expect.objectContaining({ code: 'validation.merge_unknown', message: expect.stringContaining('kept changing') as string }))
+	}, GIT_HEAVY_MS)
+
+	it('still answers, without saying whether the content blocks, when Git fails while it reads the merge\'s own checks', async () => {
+		const h = await harness()
+		const id = await onRelease(h)
+		const failing = async () => { throw new ChangeSetError('change_set.git_failed', 'Git failed. Nothing was merged; try again.') }
+		const report = await createWorkspaceValidationService({ changeSets: () => h.service, merges: () => ({ ...h.merges, contentRestrictions: failing }) }).validate(h.projectId, id, h.admin)
+		expect(report).toMatchObject({ mergeBlocked: null, summary: { errors: 0 } })
+		expect(report.diagnostics).toEqual([expect.objectContaining({ code: 'validation.merge_unknown', level: 'advisory', message: expect.not.stringContaining('merged;') as string })])
+		// 豁免看不出來時，矛盾不說會擋，也不說不會擋。
+		const contradicting = await CASES['merge.new_contradiction'].prepare(h)
+		const unwaived = await createWorkspaceValidationService({ changeSets: () => h.service, merges: () => ({ ...h.merges, waivedContradictions: failing }), waitMs: 20_000 }).validate(h.projectId, contradicting, h.admin, { wait: true })
+		expect(unwaived.mergeBlocked).toBeNull()
+		expect(blockingOf(unwaived)).toEqual([])
+		expect(unwaived.diagnostics.map(item => item.code)).toEqual(expect.arrayContaining(['validation.merge_unknown', 'formula.result_out_of_range']))
 	}, GIT_HEAVY_MS)
 
 	it('does not know when nothing gave it the merge\'s own checks', async () => {

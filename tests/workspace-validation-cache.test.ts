@@ -15,10 +15,11 @@ import { expressionWorkspace, write } from './support/expressions'
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 
-function serviceOn(head: DerivedIndex, compareIndexes: () => Promise<unknown>) {
+function serviceOn(head: DerivedIndex, compareIndexes: () => Promise<object>) {
 	return createWorkspaceValidationService({ changeSets: () => ({
-		read: async (_project: string, _id: string, _actor: unknown, run: (reader: { derivedIndex: () => Promise<DerivedIndex> }) => Promise<unknown>) => run({ derivedIndex: async () => head }),
-		compareIndexes,
+		read: async (_project: string, _id: string, _actor: unknown, run: (reader: unknown) => Promise<unknown>) => run({ origin: { projectId: 'project' }, derivedIndex: async () => head, uncommittedIndex: async () => undefined }),
+		compareIndexes: async () => ({ head: { commit: 'head-commit', index: head }, ...await compareIndexes() }),
+		view: async () => ({ state: 'open', baseCommit: 'base-commit', headCommit: 'head-commit' }),
 	}) as never })
 }
 

@@ -27,7 +27,7 @@ import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { elementsOf, keyViewOf, lifecycleIds } from './support/lifecycle-elements'
-import { NO_OTHER_RESTRICTIONS } from './support/merge-checks'
+import { noOtherRestrictions } from './support/merge-checks'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -137,7 +137,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [roleId] }, CLI)
 			return actor
 		}
-		return { ...g0, remote, fetcher, service, semantic: createSemanticService({ changeSets: () => service, merges: NO_OTHER_RESTRICTIONS }), member }
+		return { ...g0, remote, fetcher, service, semantic: createSemanticService({ changeSets: () => service, merges: noOtherRestrictions(store) }), member }
 	}
 
 	/** 有人直接在遠端的 main 上改了 Workspace（繞過服務）。 */

@@ -376,7 +376,8 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 	/** merge 因為內容拒絕時列出的那幾筆，寫法和 {@link blockingOf} 相同。 */
 	const refusedFor = async (h: Harness, id: string) => (await refusedWith(h, id, 'merge.restrictions')).diagnostics.filter(item => !item.code.startsWith('merge.')).map(item => [item.code, (item as { node?: string }).node, item.path])
 
-	it('says blocked by a new contradiction with the same diagnostics the merge refuses with, and not once it is fixed (22 §3, D472)', async () => {
+	// merge 拒絕的是同一筆：`platform-projects-merge-content-restrictions.test.ts` 對照過；`mergeBlocked` 是 false 之後真的 merge 得了：下面幾個測試。
+	it('says blocked by a new contradiction, and not once it is fixed (22 §3, D472)', async () => {
 		const { h, feature, batch, edit } = await setup()
 		const validate = (id: string) => validator(h).validate(h.projectId, id, h.admin, { wait: true })
 		const changeSet = await batch(added(feature, 'next', '1', '9'))
@@ -386,10 +387,8 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 		expect(contradicting.checks).not.toHaveProperty('mergeOpen')
 		expect(blockingOf(contradicting)).toEqual([[OUT_OF_RANGE, rule, expect.stringMatching(/^\/expression\/formulas\//u)]])
 		expect(contradicting.diagnostics.find(item => item.blocksMerge)).toMatchObject({ level: 'advisory', kind: 'knownContradiction' })
-		expect(await refusedFor(h, changeSet.id)).toEqual(blockingOf(contradicting))
 		await edit(changeSet.id, rewritten(feature, rule, 'next', '1', '10'))
 		expect(await validate(changeSet.id)).toMatchObject({ mergeBlocked: false })
-		await mergeWhenChecked(h, changeSet.id)
 	}, GIT_HEAVY_MS)
 
 	it('says blocked by an error with the same diagnostics the merge refuses with (22 §3, D110)', async () => {

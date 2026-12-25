@@ -195,12 +195,14 @@
     | 合併變更集：目的分支已經含有來源、Workspace 以外的檔案有衝突（D220）、內容在資料目錄遺失時不見了（D208） | `merge.source_merged`、`merge.outside_conflict`、`merge.content_lost` |
 
   - Workspace 的 manifest 不見、不是 JSON、schemaVersion 不見或是別的版本時，規格讀不了，`validate` 直接回錯誤（`workspace.manifest_missing`、`workspace.schema_unsupported`），不回 `mergeBlocked`。merge 同樣會擋。
-  - 三個值：`true` 是有會擋的；`false` 是沒有，而且 merge 要看的都有結果；`null` 是還不知道。merge 會因為主張沒有結果而不執行時（`checksPending`、`checks_unavailable`，[11](../domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」），或讀不到 base 時，是 `null`，不能是 `false`。merge 要等的還有幾個在 `checks.mergeOpen`。
+  - 三個值：`true` 是有會擋的；`false` 是沒有，而且 merge 要看的都有結果；`null` 是還不知道。merge 會因為主張沒有結果而不執行時（`checksPending`、`checks_unavailable`，[11](../domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」），或讀不到 base 時，是 `null`，不能是 `false`。merge 要等的還有幾個在 `checks.mergeOpen`。讀 merge 的檢查時 Git 失敗，或變更集在驗證途中一直在變時也是 `null`，另外列一筆 `validation.merge_unknown` 說明原因。
   - 這個變更集沒有影響到的主張還沒算完時，merge 不等它們，所以 `mergeBlocked` 照樣可以是 `false`；那時 `checks.complete` 仍然是 false。例子：`main` 上 Rule A 的主張每次都讓 worker 死掉，只改 Rule B 的變更集照常 merge，`mergeBlocked` 是 `false`。
   - 不算在內的由 merge 自己檢查，它們通過不通過不是只看這個變更集的內容：
     - 草稿、核准、留言串、影響確認，和目標分支上自稱是這個變更集 merge 的 commit（D216）：要有人做事。
     - 衝突：記錄的是還沒有人選要用哪一邊，內容不變也能解決（採用目標分支的版本）。`get_change_set` 列出每一個。
     - merge 的方向、目標是不是長期分支、目標分支的 schema 版本和設定讀不讀得到：看的是目標分支上的設定，這個變更集的內容怎麼改都一樣。
+  - 看的是變更集的 head：每次寫入都 commit，所以包含已經回應的每一次寫入，和 merge 看的是同一份 Git 內容。變更集的工作目錄裡還沒 commit 的檔案（有人直接放進去的，或另一個寫入正寫到一半的）merge 看不到，不影響 `mergeBlocked`；只有它們才有的診斷照樣列出，標 `uncommitted: true`，不標 `blocksMerge`。例子：工作目錄裡有 `.DS_Store` 時列出 `validation.off_layout_file`，`mergeBlocked` 照樣是 `false`。
+  - 一份報告只看同一個 base 和 head；驗證途中變更集換了 base 或 head 時重讀一次。
   - 比對的對象是變更集的 base。目標分支又前進、還沒同步時，同步之後的結果可能不同；merge 會先同步再檢查。
   - 例子：變更集加了一列預期和算出的值不同的例子（`example.mismatch`）。`mergeBlocked` 是 `true`，那一筆標 `blocksMerge`；有定案權限的人豁免之後變成 `false`。同一筆在 `main` 上本來就有時標 `preExisting`，不擋。
 - **第 0 階段生效的項目**：阻擋性留言串和影響確認在第 1 階段、G1 在第 2 階段才有；還沒有的機制，那一列在該階段之前視為通過（D187）。

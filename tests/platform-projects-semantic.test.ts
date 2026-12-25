@@ -40,7 +40,7 @@ import { createBareRepository, createG0Project, type BareRepository } from './su
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { LIFECYCLE_CHECK_CODES, withoutLifecycleChecks } from './support/lifecycle-checks'
 import { elementsOf, keyViewOf } from './support/lifecycle-elements'
-import { NO_OTHER_RESTRICTIONS } from './support/merge-checks'
+import { noOtherRestrictions } from './support/merge-checks'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -161,7 +161,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [await roleId(template)] }, CLI)
 			return actor
 		}
-		return { ...g0, home, admin, remote, fetcher, service, gitLock, writeGate, semantic: createSemanticService({ changeSets: () => service, merges: NO_OTHER_RESTRICTIONS }), approvals, roleId, member }
+		return { ...g0, home, admin, remote, fetcher, service, gitLock, writeGate, semantic: createSemanticService({ changeSets: () => service, merges: noOtherRestrictions(store) }), approvals, roleId, member }
 	}
 
 	/** 有人直接在遠端的分支上改了 Workspace（繞過服務）。 */

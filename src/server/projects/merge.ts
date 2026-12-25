@@ -186,6 +186,9 @@ export type MergeIntent = Readonly<{
 /** 一項看內容的限制；`details` 是它底下的每一筆（沒有細項時是空的），merge 兩者都列。 */
 type ContentRestriction = Readonly<{ restriction: Diagnostic; details: readonly Diagnostic[] }>
 
+/** 判斷內容擋不擋時看的變更集紀錄。 */
+export type JudgedChangeSet = Pick<ChangeSetRecord, 'id' | 'baseCommit' | 'headCommit' | 'source'>
+
 export type MergeService = Readonly<{
 	merge(idOrSlug: string, id: string, actor: ProjectActor, intent?: MergeIntent): Promise<MergeResult>
 	/** 每次 fetch 之後（在變更集的同步之前）：照遠端 Git 確定還沒確定的 merge，找出自稱的 merge，主要 worktree 跟上遠端。 */
@@ -197,16 +200,16 @@ export type MergeService = Readonly<{
 	/** 專案刪除時：丟掉這個專案在記憶體裡的狀態（目標分支的掃描結果）。 */
 	forgetProject(projectId: string): void
 	/**
-	 * 變更集新造成的已知矛盾（`merge.contradictions`）裡，有效的豁免涵蓋的那幾筆，和 merge 用同一個判斷（22 §3，D472）：`validate_change_set` 的 `mergeBlocked` 用。呼叫端已經
-	 * 檢查過身分，不能持有 git 鎖。
+	 * 變更集新造成的已知矛盾（`merge.contradictions`）裡，有效的豁免涵蓋的那幾筆，和 merge 用同一個判斷（22 §3，D472）：`validate_change_set` 的 `mergeBlocked` 用。`record` 是
+	 * {@link contentRestrictions} 看的那一份。呼叫端已經檢查過身分，不能持有 git 鎖。
 	 */
-	waivedContradictions(projectId: string, changeSetId: string, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>>
+	waivedContradictions(projectId: string, record: JudgedChangeSet, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>>
 	/**
 	 * merge 會因為變更集的內容拒絕、但衍生索引的驗證沒有列的那幾筆（Workspace 設定、Workspace 以外的檔案、沒有改任何東西…），和 merge 用同一份檢查（22 §3〔推得：D472〕）：
-	 * `validate_change_set` 用。`preExisting` 是 base 上就有同樣的（只有 Workspace 設定會有）。呼叫端已經檢查過身分、確認讀得到 base，不能持有 git 鎖。變更集
+	 * `validate_change_set` 用。`preExisting` 是 base 上就有同樣的（只有 Workspace 設定會有）；`record` 是看的是哪一個 base 和 head。呼叫端已經檢查過身分、確認讀得到 base，不能持有 git 鎖。變更集
 	 * 或 repo 的紀錄這時已經不在時是 undefined（還不知道，不是都通過）。
 	 */
-	contentRestrictions(projectId: string, changeSetId: string): Promise<readonly Readonly<{ diagnostic: ValidationDiagnostic; preExisting: boolean }>[] | undefined>
+	contentRestrictions(projectId: string, changeSetId: string): Promise<Readonly<{ record: JudgedChangeSet; listed: readonly Readonly<{ diagnostic: ValidationDiagnostic; preExisting: boolean }>[] }> | undefined>
 	/** 記憶體裡有掃描結果的變更集（診斷和測試用）：只該有要確定 merge 狀態的那些。 */
 	scannedChangeSets(projectId: string): readonly string[]
 	/**
@@ -263,6 +266,12 @@ class Queue {
 		void current.finally(() => { if (this.#chains.get(key) === current) this.#chains.delete(key) }).catch(() => {})
 		return current
 	}
+}
+
+/** 先開始、晚一點才等的工作：等到之前就失敗時不算沒有人處理的錯誤（等的時候照樣丟出來）。 */
+function started<T>(work: Promise<T>): Promise<T> {
+	work.catch(() => {})
+	return work
 }
 
 export function createMergeService(options: MergeServiceOptions): MergeService {
@@ -715,7 +724,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * 一個變更集新造成的已知矛盾裡，有效的豁免涵蓋的那幾筆（merge 和 `validate_change_set` 的 `mergeBlocked` 共用）。別的變更集的豁免要 merge 的結果包含那次 merge
 	 * （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
 	 */
-	async function waivedIn(projectId: string, record: Pick<ChangeSetRecord, 'id' | 'headCommit' | 'source'>, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>> {
+	async function waivedIn(projectId: string, record: JudgedChangeSet, merge: MergeValidation): Promise<ReadonlySet<ValidationDiagnostic>> {
 		if (!options.contradictionWaivers || merge.contradictions.length === 0) return new Set()
 		const tips = record.source ? [record.headCommit, record.source.commit] : [record.headCommit]
 		const contains = (mergedCommit: string) => local(projectId, s => containsCommit(s, layoutOf(projectId).clone, mergedCommit, tips))
@@ -731,6 +740,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const add = (restriction: Diagnostic, details: readonly Diagnostic[] = []) => { found.push({ restriction, details }) }
 		const workspacePath = repository.workspacePath
 		const clone = layoutOf(projectId).clone
+		// 互不相干的讀取同時開始；照下面的順序等，結果和錯誤的順序不變。
+		const settingsRead = started(options.workspaceSettings().readAt(projectId, { commit: record.headCommit }))
 		const changed = await local(projectId, s => changedPaths(s, clone, record.baseCommit, record.headCommit, undefined))
 		const outside = changed.filter(path => !path.startsWith(`${workspacePath}/`))
 		const inside = changed.filter(path => path.startsWith(`${workspacePath}/`))
@@ -758,7 +769,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// merge 之後的結果（樹和同步之後的 head 相同）的 Workspace 設定（22 §3），不論變更集有沒有改到（目標分支上原本就壞掉的設定也擋下，修正它的
 		// 變更集照樣能 merge）。不屬於任何資源的檔案（例如 uiux 留下的 `access-presets.json`，D122）不驗證；變更集改到它們時由核准規則擋下
 		// （`approval.unknown_resource`）。
-		const result = await options.workspaceSettings().readAt(projectId, { commit: record.headCommit })
+		const result = await settingsRead
 		if (result.state === 'absent') add(contentDiagnostic('merge.invalid_result', 'The result of the merge would have no Workspace.'))
 		else if (result.state !== 'valid') {
 			const nested = 'diagnostics' in result ? result.diagnostics : []
@@ -1117,15 +1128,13 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		},
 		recoverOnStartup,
 		forgetProject,
-		async waivedContradictions(projectId: string, changeSetId: string, merge: MergeValidation) {
-			const record = await (await options.changeSets()).get(projectId, changeSetId)
-			return record ? waivedIn(projectId, record, merge) : new Set<ValidationDiagnostic>()
-		},
+		waivedContradictions: waivedIn,
 		async contentRestrictions(projectId: string, changeSetId: string) {
 			const record = await (await options.changeSets()).get(projectId, changeSetId)
 			const repository = await (await options.repositories()).repository(projectId)
 			if (!record || !repository) return undefined
 			const listed: { diagnostic: ValidationDiagnostic; preExisting: boolean }[] = []
+			const categories = started(options.changeSetService().changedCategories(projectId, record))
 			for (const { restriction, details } of (await contentRestrictions(projectId, record, repository)).found) {
 				if (details.length === 0) {
 					listed.push({ diagnostic: { ...restriction, level: 'error' }, preExisting: false })
@@ -1137,9 +1146,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				for (const item of details) listed.push({ diagnostic: { ...item, level: 'error', file: MANIFEST_PATH }, preExisting: before.has(JSON.stringify([item.code, item.path])) })
 			}
 			// 核准規則涵蓋不到的檔案：merge 時附在 `merge.approvals` 底下，但再多人核准也不會通過，要改內容。
-			const { unclassified } = await options.changeSetService().changedCategories(projectId, record)
+			const { unclassified } = await categories
 			for (const file of unclassified) listed.push({ diagnostic: { level: 'error', code: 'approval.unknown_resource', path: '/', file, message: unknownResourceText(file) }, preExisting: false })
-			return listed
+			return { record, listed }
 		},
 		scannedChangeSets(projectId: string) {
 			return [...scans].filter(([key]) => key.startsWith(`${projectId}\u0000`)).flatMap(([, scan]) => [...scan.byChangeSet.keys()]).sort()

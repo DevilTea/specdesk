@@ -29,7 +29,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
-import { NO_OTHER_RESTRICTIONS } from './support/merge-checks'
+import { noOtherRestrictions } from './support/merge-checks'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -156,7 +156,7 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [await roleId(template)] }, CLI)
 			return actor
 		}
-		return { ...g0, remote, home, admin, service, approvals, roleId, member, fixtures: createFixtureService({ changeSets: () => service }), semantic: createSemanticService({ changeSets: () => service, merges: NO_OTHER_RESTRICTIONS }) }
+		return { ...g0, remote, home, admin, service, approvals, roleId, member, fixtures: createFixtureService({ changeSets: () => service }), semantic: createSemanticService({ changeSets: () => service, merges: noOtherRestrictions(store) }) }
 	}
 
 	/** 有人直接在遠端的 main 上改了 Workspace（繞過服務）。 */
