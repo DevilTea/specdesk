@@ -14,7 +14,7 @@ import { chosenNouns, outcomeRepaired, type StoredOutcome } from './operation'
 import { choiceRules, freshConditions, freshUses, misreadPick, predicateReads } from './operation-choices'
 import { checkClaim, inPlace, outcomePremise, referencesOf, show, undecidedIn, withoutValue, type ClaimPlace, type ConclusionCheck, type ConclusionFinding, type ConclusionVerdict, type OutcomePremise, type PickPremise, type ReplayOutcome, type Undecided } from './operation-conclusions'
 import { referencesRead } from './operation-returns'
-import type { SampledInputs } from './expression-sampling'
+import { settledIf, type SampledInputs } from './expression-sampling'
 import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions'
 
 /**
@@ -30,7 +30,7 @@ import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions
  * 2. 有反例時，在那一組上找一個符合限制的值，推廣成一個候選（某份清單某一筆的欄位、別的名詞的值、比全部都大的值、和全部都不同的值、固定的值；`choice-terms.ts`），回到 1。
  * 3. 那一組上證明了沒有值符合限制：已知矛盾（`operation.choice_impossible`，C 級）。
  *
- * 1 證不出來、抽樣也沒有反例時是抽樣通過，不報診斷，用到限制的證明降成抽樣通過；樣本是隨機的輸入，為了找候選而找到的那幾組不算。選到這個結果的樣本太少（{@link enough}）、找了 {@link ROUNDS} 組還是有新的反例，
+ * 1 證不出來、抽樣也沒有反例時是抽樣通過，不報診斷，用到限制的證明降成抽樣通過；樣本是隨機的輸入，為了找候選而找到的那幾組不算。選到這個結果的樣本太少（`MIN_CHECKED_SAMPLES`，D526；`settled`，D529）、找了 {@link ROUNDS} 組還是有新的反例，
  * 或某一組上找不到、也證不出沒有時，是檢查沒有完成（`operation.choice_check_incomplete`，D 級）。求不出是不是這個結果的輸入（{@link OutcomePremise} 的 `open`）不查，那些主張本來就報檢查沒有完成。
  */
 export type ChoiceSubject = Readonly<{ operation: string; outcome: string; position: number }>
@@ -135,7 +135,10 @@ export async function underPicks<Check extends ConclusionCheck>(world: Expressio
 	if (misread !== undefined) return settled(first, { status: 'incomplete', reason: misread })
 	const { status } = first.verdict
 	if (replay || status === 'counterexample' || status === 'incomplete' || status === 'skipped') return forPicks(first, used)
-	const choice = await checkChoice(world, { ...subject, position: 0 }, lifecycles, 'here')
+	const asked = choiceSubject(world, subject.operation, subject.outcome)
+	if (asked === undefined) return settled(first, { status: 'incomplete', reason: `the outcome ${outcome.key} cannot be read (validate reports it)` })
+	// 拿那個主張自己的內容算（{@link ClaimPlace}），和它自己報的一定相同。
+	const choice = await checkChoice(world, asked, lifecycles)
 	const open = choice.parts.filter(part => part.nouns.some(noun => nouns.has(noun)) && part.verdict.status !== 'proved' && part.verdict.status !== 'vacuous')
 	if (open.length === 0) return forPicks(first, used)
 	// 加了限制都證不出來的，不加也證不出來。
@@ -145,7 +148,9 @@ export async function underPicks<Check extends ConclusionCheck>(world: Expressio
 	const unmet = open.find(part => part.verdict.status !== 'sampled')
 	if (unmet === undefined) return status === 'proved' ? forPicks(settled(first, open[0]!.verdict, cost), { ...used, reach: 'sampled' }) : forPicks(settled(first, first.verdict, cost), used)
 	const names = unmet.nouns.map(noun => world.keyOf(noun) ?? noun).join(', ')
-	return settled(first, { status: 'incomplete', reason: unmet.verdict.status === 'counterexample'
+	// 只是檢查到的輸入太少的，和那個主張自己一樣算查完了（D529）。
+	const few = open.every(({ verdict }) => verdict.status === 'sampled' || (verdict.status === 'incomplete' && verdict.settled === true))
+	return settled(first, { status: 'incomplete', ...settledIf(few), reason: unmet.verdict.status === 'counterexample'
 		? `it holds only because the choice of ${names} is assumed to conform, and for some inputs no value conforms (reported as operation.choice_impossible), so those inputs were left out`
 		: `it holds only because the choice of ${names} is assumed to conform, and whether some value always conforms was not settled (reported as operation.choice_check_incomplete), so inputs may have been left out` }, cost)
 }
@@ -307,8 +312,8 @@ function searchOf(world: ExpressionWorld, certain: unknown, { nouns, held, may, 
 		while (covered.length < ROUNDS) {
 			const verdict = await uncovered(covered)
 			if (never(verdict)) return { status: covered.length === 0 ? 'vacuous' : 'proved' }
-			if (verdict.status === 'sampled') return enough(verdict)
-			if (verdict.status !== 'counterexample') return { status: 'incomplete', reason: verdict.status === 'incomplete' ? verdict.reason : 'the limits were not checked' }
+			if (verdict.status === 'sampled' || verdict.status === 'incomplete') return verdict
+			if (verdict.status !== 'counterexample') return { status: 'incomplete', reason: 'the limits were not checked' }
 			const settled = await at(verdict.inputs)
 			if (settled.kind === 'open') return { status: 'incomplete', reason: settled.reason }
 			if (settled.kind === 'none') return { status: 'counterexample', found: 'proof', inputs: Object.fromEntries(Object.entries(verdict.inputs).filter(([noun]) => !nouns.includes(noun))), minimal: false }
@@ -319,15 +324,6 @@ function searchOf(world: ExpressionWorld, certain: unknown, { nouns, held, may, 
 		return { status: 'incomplete', reason: `inputs that need another value of ${names} kept turning up: a value that conforms was found for each of the ${ROUNDS} tried, and whether there always is one was not proved` }
 	}
 	return { at, all, cost: () => cost }
-}
-
-/** 至少要有幾組選到這個結果的輸入查過都挑得到，才算抽樣通過（D523 (2)）。 */
-const MIN_CHECKED = 10
-
-/** 抽樣檢查過的輸入太少時是檢查沒有完成；每份清單在某個筆數以內全部查過的（`bounded`）是證明，不看樣本數。 */
-function enough(verdict: Extract<ConclusionVerdict, { status: 'sampled' }>): ConclusionVerdict {
-	const { checked, samples } = verdict.counts
-	return checked >= MIN_CHECKED || (verdict.bounded !== undefined && verdict.bounded.unreached === undefined) ? verdict : { status: 'incomplete', reason: `only ${checked} of ${samples} samples select the outcome, which is too few to say that a value always conforms` }
 }
 
 /** 「在這組輸入上」，名詞寫名稱；限制和條件都不讀輸入時沒有東西可以列。 */
@@ -386,7 +382,7 @@ export async function choiceCheckFindings(world: ExpressionWorld, operationId: s
 				message: `The outcome ${outcome.key} is selected and no value of ${named(nouns)} meets its limits (the choice Rules and fresh) ${shownAt(world, verdict.inputs)}. Loosen the limits or the type, or give these inputs another outcome with a condition (11 §7.4, D524).`,
 				sampling: { claim: 'choice', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
 			})
-			else if (verdict.status === 'incomplete') findings.push({ ...base, kind: 'checkIncomplete', code: 'operation.choice_check_incomplete', target: nouns[0]!, message: `Whether the system can always pick ${named(nouns)} in the outcome ${outcome.key} was not settled: ${verdict.reason} (11 §7.4, D524).`, sampling: { claim: 'choice' } })
+			else if (verdict.status === 'incomplete') findings.push({ ...base, kind: 'checkIncomplete', code: 'operation.choice_check_incomplete', target: nouns[0]!, message: `Whether the system can always pick ${named(nouns)} in the outcome ${outcome.key} was not settled: ${verdict.reason} (11 §7.4, D524).`, sampling: { claim: 'choice', ...settledIf(verdict.settled === true) } })
 		}
 	}
 	return findings

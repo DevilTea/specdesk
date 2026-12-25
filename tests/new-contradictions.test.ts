@@ -464,6 +464,17 @@ describe('a target branch that checked too few inputs (D529)', () => {
 		expect(blocked).toEqual(['anchor.effect_breaks_invariant'])
 	}, 60_000)
 
+	it('blocks a pick made impossible while the limit and the condition read another noun (D524)', async () => {
+		const pick = { noun: 'pick' }
+		const kept = rule('tmp:kept', { anchors: [{ operationId: 'order', kind: 'choice', outcome: 'ordered', predicate: 'kept' }], expression: { predicates: { kept: { predicate: op('eq', square(pick), op('mul', AMOUNT, LIMIT)) } } } })
+		const indexes = await sides([...NOUNS, noun('pick', range('3')), calls({ choices: ['pick'] }), condition(few), kept], [
+			reread('tmp:cond', edited('predicates', item => item)),
+			// 沒有平方是 2 的整數。
+			reread('tmp:kept', edited('predicates', item => ({ ...item, predicate: op('eq', square(pick), op('add', op('mul', AMOUNT, { noun: 'limit2' }), int('2'))) }))),
+		])
+		expect(await outcomeOf(indexes)).toEqual({ base: [['operation.choice_check_incomplete', true]], origins: [['operation.choice_impossible', 'unknown']], blocked: ['operation.choice_impossible'] })
+	}, 60_000)
+
 	it('does not block where the target branch did not check a single input', async () => {
 		// 立方等於 2 的整數沒有，證明層說不出來：一個都沒檢查到。
 		const none = op('eq', op('mul', square(AMOUNT), LIMIT), op('add', square(LIMIT), int('2')))

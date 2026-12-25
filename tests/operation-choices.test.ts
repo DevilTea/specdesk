@@ -15,6 +15,7 @@ import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/c
 import { checkChoice, choiceSubjects } from '../src/platform/semantic/choice-checks'
 import { claimInSlice, clearClaimWorlds } from '../src/platform/semantic/claim-job'
 import { claimsIn } from '../src/platform/semantic/claim-plan'
+import { setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { claimJob } from '../src/platform/semantic/claim-slice'
 import { computeCoverage, OPERATION_INVARIANT_PICKS_ASSUMPTION } from '../src/platform/semantic/coverage'
 import { operationValue } from '../src/platform/semantic/expression-impact'
@@ -26,7 +27,7 @@ import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { keyViewOf } from './support/lifecycle-elements'
-import { expressionWorkspace, indexOf, refusalOf, revisionOf, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, refusalOf, revisionOf, useSlicedClaims, validate, write } from './support/expressions'
 
 // 驗收依據：設計 docs/rfc/research/logic-extension.md §4.3、§17.1 排程 58、協作 84、電商 91（操作的部分）、§17.2 第 3 組的反例；11 §2、§6、§7.3、§7.4〔共識：D524〕，沿用 D360、D464、D499、D505、D515、D523。
 // (1) 存成 `[{ noun, fresh? }]`，至少一個、不重複；MCP 可以簡寫成名詞。
@@ -561,12 +562,19 @@ describe('nothing to pick (4)', () => {
 	})
 
 	it('does not call it sampled when too few samples select the outcome (3)', async () => {
-		// 證不出來（清單沒有上限，要比大小），選到這個結果的樣本又只有一兩個。
+		// 證不出來（兩個名詞相乘），選到這個結果的輸入又只找得到幾種（D526）。
+		const square = (node: unknown) => cmp('mul', node, node)
+		const [q, w] = [{ noun: 'q' }, { noun: 'w' }]
+		const few = condition('tmp:few', all(eq(cmp('mul', q, w), int(0)), cmp('lt', square(q), int(4)), cmp('lt', square(w), int(4))))
+		const wide = [Q('100000'), ...['w', 'z'].map(key => noun(key, { type: 'integer', min: '0', max: '100000' }))]
+		const rare = await picking({ type: 'integer', min: '0', max: '3' }, all(eq(square({ noun: 'pick' }), cmp('mul', q, w)), cmp('lte', { noun: 'pick' }, q)), wide, [few, invariant('tmp:below', all(cmp('lte', { noun: 'kept' }, q), cmp('gte', { noun: 'z' }, int(0))))])
+		// 檢查到的都挑得到，只是太少：判斷新造成的矛盾時算查完了（D529）。用到限制才成立的主張也一樣（它另外讀 `z`，自己的樣本夠多）。
+		expect(await only(rare, 'operation.choice_check_incomplete')).toEqual([expect.objectContaining({ kind: 'checkIncomplete', path: '/outcomes/1/choices', sampling: { claim: 'choice', settled: true }, message: expect.stringMatching(/only \d different valid inputs? .* at least 10 are needed/u) as unknown })])
+		expect(await invariantOf(rare, 'tmp:below')).toMatchObject({ status: 'incomplete', settled: true, reason: expect.stringContaining('was not settled (reported as operation.choice_check_incomplete)') as unknown })
+		// 清單沒有上限、要比大小：也證不出來，但符合的輸入找得到夠多種。
 		const hosts = noun('hosts', { type: 'list', identity: 'name', fields: [field('name', TEXT), field('load', { type: 'integer', min: '0' })] })
 		const least = some('hosts', 'h', all(eq(of('h', 'name'), { noun: 'pick' }), every('hosts', 'o', cmp('lte', of('h', 'load'), of('o', 'load')))))
-		const rare = condition('tmp:rare', all(eq({ noun: 'q' }, int(1)), some('hosts', 'h', all(eq(of('h', 'name'), { literal: { type: 'text', value: 'x' } }), eq(of('h', 'load'), int(1000))))))
 		const usual = condition('tmp:usual', cmp('gt', count('hosts'), int(0)))
-		expect(await found(await picking(TEXT, least, [hosts, Q('3')], [rare]), OF_CHOICES)).toEqual([UNSETTLED])
 		expect(await choiceOf(await picking(TEXT, least, [hosts, Q('3')], [usual]))).toMatchObject({ status: 'sampled' })
 	}, 20_000)
 
@@ -846,6 +854,28 @@ describe('the same answer everywhere', () => {
 			const { job, labels } = claimJob(world, subject)
 			expect(labels.revert(await claimInSlice(structuredClone(job)))).toEqual(await checkChoice(world, choiceSubjects(world, subject.operation)[0]!, indexLifecycleResolver(index)))
 		}
+	})
+
+	it('relies on what the claim about the pick itself reports, and is settled only when that is (D526, D529)', async () => {
+		const { engine, ids } = await workspace(booking(undefined, [invariantRule]))
+		const said = async (verdict: Json) => {
+			// 挑不挑得到的結果由測試給：兩個主張各自拿自己的內容算，讀到的一定要是那個主張自己的。
+			setClaimExecutor(async (job) => {
+				const value = structuredClone(await claimInSlice(structuredClone(job))) as { parts: { verdict: Json }[] }
+				return job.subject.kind === 'choice' ? { ...value, parts: value.parts.map(part => ({ ...part, verdict })) } : value
+			})
+			clearDerivedIndexCache()
+			clearClaimWorlds()
+			return (await invariantOf({ engine, ids } as Space, 'tmp:booked')) as Json
+		}
+		try {
+			expect(await said({ status: 'proved' })).toMatchObject({ status: 'proved' })
+			expect(await said({ status: 'incomplete', reason: 'too few', settled: true })).toMatchObject({ status: 'incomplete', settled: true })
+			const open = await said({ status: 'incomplete', reason: 'no result' })
+			expect(open).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('choice_check_incomplete') })
+			expect(open).not.toHaveProperty('settled')
+		}
+		finally { useSlicedClaims() }
 	})
 
 	it('counts as a claim, and says when it is over the limit', async () => {
