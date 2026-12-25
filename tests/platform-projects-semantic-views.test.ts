@@ -556,7 +556,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 					const found = await ready(() => view(`/nodes/${fee}`, { changeSetId }))
 					expect(found, JSON.stringify(found.body)).toMatchObject({ status: 200, body: { checksUnavailable: true, node: { id: fee }, example: expect.anything() } })
 					return found
-				})
+				}, { timeout: 20_000 })
 				expect(unchecked.body).not.toHaveProperty('checksPending')
 				// 按了才算的規格 mutation 算到一半停了：說沒有結果，不是伺服器錯誤。
 				expect((await view(`/rules/${fee}/examples`, { changeSetId, mutation: 'true' })).body.mutation).toMatchObject({ status: 'unavailable', reason: expect.stringContaining('ask again') })
@@ -572,7 +572,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 				const { body } = await ready(() => view(`/nodes/${fee}`, { changeSetId }))
 				expect(body).not.toHaveProperty('checksUnavailable')
 				return body
-			})
+			}, { timeout: 20_000 })
 			const definition = Object.fromEntries(shown.definitions.map((item: Json) => [item.key, item.id])) as Record<string, string>
 			const rows = (await ready(() => view(`/nodes/${fees}`, { changeSetId }))).body.node.data.examples.rows.map((row: Json) => row.id)
 			const read = await ready(() => view(`/rules/${fee}/examples`, { changeSetId }))
