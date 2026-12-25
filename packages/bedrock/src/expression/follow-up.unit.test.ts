@@ -212,6 +212,54 @@ describe('linked: the refs of a noun still point to an item after the followUp',
 		}
 	})
 
+	it('needs no search when every ref is copied from a ref to a list that does not change', () => {
+		const free = { type: 'list', identity: 'id', fields: { id: key, code: key } } as Written
+		const some: Written = { type: 'set', of: { type: 'ref', list: 'free' } }
+		const nouns: Written = { free, more: free, key, held: some, other: some, jobs: { type: 'list', fields: { needs: some } }, pairs: { type: 'list', fields: { a: { type: 'ref', list: 'free' }, b: { type: 'ref', list: 'more' }, c: { type: 'ref', list: 'free', optional: true } } } }
+		const needed: Written = { formulas: { needed: { type: some, expression: { op: 'unionOver', list: 'jobs', of: { field: 'needs' } } } } }
+		const [held, other, formula] = [{ noun: 'held' }, { noun: 'other' }, { formula: 'needed' }] as Written[]
+		const chosen = { op: 'eq', args: [{ noun: 'key' }, { literal: { type: 'text', value: 'a' } }] } as ExpressionPredicate
+		const remove = { where: { op: 'eq', args: [{ field: 'id' }, { noun: 'key' }] } } satisfies { where: ExpressionPredicate }
+		for (const value of [
+			{ op: 'union', args: [held, other] },
+			{ op: 'union', args: [held, formula] },
+			{ op: 'intersect', args: [formula, held] },
+			{ op: 'difference', args: [formula, held] },
+			{ op: 'unionOver', list: 'jobs', of: { field: 'needs' } },
+			{ op: 'if', condition: chosen, then: formula, else: other },
+		] as Written[]) {
+			// 清單沒有上限，搜尋證不出來。
+			expect(proveExpression(handleOf(nouns, { followUp: { held: value } }, needed), linked('held')), JSON.stringify(value))
+				.toMatchObject({ status: 'proved' })
+			proved(handleOf(nouns, { followUp: { held: value } }, needed), linked('held'))
+			// 指到的清單有一筆不見時，照樣找得到反例。
+			expect((checkExpression(handleOf(nouns, { followUp: { held: value, free: { edit: { remove } } } }, needed), linked('held')) as Written).status, JSON.stringify(value))
+				.toBe('counterexample')
+		}
+		// 一百萬組輸入只有一組成立的前提：看錯時不會被核對證明的那幾組輸入擋下來。
+		const rare = { op: 'eq', args: [{ op: 'mul', args: [{ noun: 'rare' }, integer(2)] }, integer(246_914)] } as ExpressionPredicate
+		const pair = (set: Written, assume = {}): Written => handleOf({ ...nouns, rare: { type: 'integer', min: '0', max: '1000000' } }, { ...assume, followUp: { pairs: { op: 'map', as: 'x', set } as ExpressionListMap } })
+		const at = (field: string): Written => ({ field, of: 'x' })
+		proved(pair({ a: { op: 'coalesce', args: [{ op: 'if', condition: chosen, then: { absent: true }, else: at('c') }, at('a')] }, c: { op: 'if', condition: chosen, then: at('a'), else: { absent: true } } }), linked('pairs'))
+		// 指到別的清單的 ref、對方的別的欄位、可能指不到的文字，都要照樣證。
+		for (const value of [at('b'), { field: 'a', of: 'x', follow: ['code'] }, { op: 'coalesce', args: [at('c'), { noun: 'key' }] }, { op: 'if', condition: chosen, then: at('a'), else: at('b') }] as Written[]) {
+			refuted(pair({ a: value }), linked('pairs'), ['pairs', 0, 'a'], 'INPUT_INVALID')
+			expect(proveExpression(pair({ a: value }, { assume: rare }), linked('pairs')).status, JSON.stringify(value))
+				.not.toBe('proved')
+		}
+		// 同一個公式的兩個欄位，一個照抄 ref，一個可能指不到。
+		const plain = { type: 'list', fields: { a: key, b: key } }
+		const twice = (other: Written): Written => ({
+			first: { type: plain, expression: { op: 'collect', list: 'pairs', as: 'x', of: { record: { a: at('a'), b: other } } } },
+			second: { type: plain, expression: { op: 'collect', list: { formula: 'first' }, as: 'x', of: { record: { a: { op: 'if', condition: chosen, then: at('a'), else: at('b') }, b: at('a') } } } },
+		})
+		const own = { ...nouns, pairs: { type: 'list', fields: { a: { type: 'ref', list: 'free' }, b: key } }, rare: { type: 'integer', min: '0', max: '1000000' } } as Written
+		expect(proveExpression(handleOf(own, { followUp: { pairs: { formula: 'second' } } }, { formulas: twice(at('a')) }), linked('pairs')).status)
+			.toBe('proved')
+		expect(proveExpression(handleOf(own, { assume: rare, followUp: { pairs: { formula: 'second' } } }, { formulas: twice({ noun: 'key' }) }), linked('pairs')).status)
+			.not.toBe('proved')
+	})
+
 	it('does not look at the refs of other nouns', () => {
 		const handle = handleOf({ items, links, others: links, key }, { assume: { op: 'gte', args: [{ op: 'count', list: 'others' }, integer(0)] }, followUp: { items: { edit: { remove } } } })
 		const inputs = { items: [{ id: 'a', amount: '1' }], links: [], others: [{ item: 'a', open: true }], key: 'a' }
