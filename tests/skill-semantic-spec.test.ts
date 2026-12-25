@@ -166,7 +166,7 @@ describe('specdesk-semantic-spec skill', () => {
 		] as const) expect(headings(name), title).toContain(title)
 		const text = [...contents].filter(([name]) => name.startsWith('authoring')).map(([, markdown]) => markdown).join('\n')
 		for (const phrase of ['EARS', 'Design by Contract', '**When not to use a Lifecycle.**', '**A counter as a member**', '**A counter that resets**']) expect(text, phrase).toContain(phrase)
-		for (const kind of ['condition', 'permission', 'effect', 'data', 'invariant', 'shape']) expect(contents.get('authoring.md')!, kind).toContain(`| \`${kind}\` |`)
+		for (const kind of ['condition', 'permission', 'effect', 'data', 'invariant', 'choice', 'shape']) expect(contents.get('authoring.md')!, kind).toContain(`| \`${kind}\` |`)
 
 		const review = headings('review.md')
 		for (const title of ['Requirement quality (IEEE 29148)', 'Lifecycle fit and misuse', 'Statements, Scenarios and relations', 'Topics, threads and confirmations']) expect(review, title).toContain(title)
@@ -195,8 +195,8 @@ describe('the complete examples of the skill', () => {
 		const text = JSON.stringify([...examples.values()])
 		for (const type of ['set', 'duration', 'instant', 'text', 'record', 'list', 'money', 'enum', 'ref']) expect(text, type).toContain(`"type":"${type}"`)
 		for (const op of ['forall', 'exists', 'count', 'collect', 'concat', 'subset', 'contains', 'matches', 'foldCase', 'isPresent', 'coalesce']) expect(text, op).toContain(`"op":"${op}"`)
-		for (const kind of ['condition', 'permission', 'effect', 'invariant', 'data', 'shape']) expect(text, kind).toContain(`"kind":"${kind}"`)
-		for (const field of ['params', 'changes', 'returns', 'events', 'creates', 'whenUnavailable', 'effects', 'edit', 'add', 'remove', 'first', 'limit', 'orderBy', 'position', 'definedBy', 'onlyIf', 'loosen', 'infeasible', 'properties', 'followUp', 'state', 'eventPath', 'assertions', 'after']) expect(text, field).toContain(`"${field}":`)
+		for (const kind of ['condition', 'permission', 'effect', 'invariant', 'choice', 'data', 'shape']) expect(text, kind).toContain(`"kind":"${kind}"`)
+		for (const field of ['params', 'changes', 'returns', 'choices', 'fresh', 'events', 'creates', 'whenUnavailable', 'effects', 'edit', 'add', 'remove', 'first', 'limit', 'orderBy', 'position', 'definedBy', 'onlyIf', 'loosen', 'infeasible', 'properties', 'followUp', 'state', 'eventPath', 'assertions', 'after']) expect(text, field).toContain(`"${field}":`)
 		expect(text).toContain('"source":"environment"')
 	})
 

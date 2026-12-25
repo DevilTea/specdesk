@@ -1,6 +1,6 @@
 # Operations: matrices, Lifecycle events, several effects
 
-Read this after operations.md, when an operation needs one of these, or when a finding on it is not clear. Returned values are in operation-values.md. The `json batch` blocks of this file, together, are one `operations` list that a test writes and validates.
+Read this after operations.md, when an operation needs one of these, or when a finding on it is not clear. Returned and picked values are in operation-values.md. The `json batch` blocks of this file, together, are one `operations` list that a test writes and validates.
 
 ```json batch
 [

@@ -53,7 +53,7 @@ Take one sentence at a time and use the first row that fits. A sentence that fit
 | [authoring.md](authoring.md) | Before writing anything: the method |
 | `authoring/*.md` | One file per kind of requirement, from the table in section 1. Each has a complete example that a test writes and validates |
 | [authoring/operation-details.md](authoring/operation-details.md) | Permission matrices, Lifecycle events of an operation, or a finding on an operation you do not understand |
-| [authoring/operation-values.md](authoring/operation-values.md) | Values an outcome gives to the caller |
+| [authoring/operation-values.md](authoring/operation-values.md) | Values an outcome gives to the caller, or the system picks itself: a new ID, one of several equally good |
 | [authoring/checks.md](authoring/checks.md) | Reading findings, and before handing over |
 | [tools.md](tools.md) | All tools by group, which version each reads, Impact, topics, review threads, chapters |
 | [review.md](review.md) | Reviewing a change set, a handoff or someone else's spec |
