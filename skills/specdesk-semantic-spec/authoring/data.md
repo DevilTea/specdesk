@@ -48,6 +48,7 @@ Use this for nouns and their types: fields, required or not, formats, limits, un
 
 - `duration`: days, hours, minutes, seconds (`P1DT2H`, `PT0.5S` with `scale` 1, `-P1D`). No months or years.
 - `instant`: UTC, whole seconds (`2026-03-01T00:00:00Z`). There are no calendar dates or time zones yet.
+- **A time plus a duration can pass the last time allowed**, which is the `max` of the noun, or else the end of the year 9999 (`effect.result_out_of_range`). When the start is a param, such as the current time, declare a `max` on it. When the start is stored ("30 days after the old due date"), a `max` on that field does not help: the result has to fit it too. Refuse the call when the stored time is later than the last time minus the duration, or cap the result with `min`. The requirement says which; ask when it does not.
 - `instant - instant` is a duration. `instant + duration` needs a duration of whole seconds: `round` it first when it has a `scale`.
 - "Now" is a noun like any other, so that a row can say what time it is.
 

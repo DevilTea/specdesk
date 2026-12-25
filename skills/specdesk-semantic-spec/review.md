@@ -90,8 +90,9 @@ Camel-case English that says what the value is; no two names for one thing (`fin
 - Every failure the requirement names is an outcome, in the order the caller should see it, with a Rule that gives it. `source: "environment"` is only for what an outside system decides.
 - Every noun in `changes` and `returns` has an effect or a `definedBy`. A list inside a returned record cannot be computed yet: the statement says what it holds.
 - Every outcome has a row that expects it, and every effect a row that expects its `after` value.
-- When items are removed, the requirement says what happens to what points to them. A noun listed in `changes` without an effect is not checked for this.
+- When items are removed, the requirement says what happens to what points to them. A noun listed in `changes` without an effect is not checked for this (`operation.change_not_computed`).
 - An `invariant` is something that stays true, not something that becomes true. Nobody checks that the first state satisfies it: ask who makes sure.
+- `anchor.invariant_not_checked` and `operation.change_not_computed` mean that nothing was checked. Such an invariant protects nothing: ask for what is missing. `*_incomplete` means that the check started and did not finish.
 - An `invariant` on a Lifecycle state has rows that reach the state; `assume` says only what the requirement guarantees.
 - An event some state does not allow has a `whenUnavailable` that the requirement agrees with.
 

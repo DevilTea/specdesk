@@ -73,6 +73,7 @@ The usual mistake is the wrong pairing: "some owner approved something" instead 
 
 - **No item matches**: there is no value. Make the type `optional`, or use `coalesce`.
 - **Every `by` needs a value**: `coalesce` says where an item without one goes. Here a host never booked comes first.
+- **Finding one item by its ID** and reading a field of it is the same `collect`, with the identity compared in `where`. On a list without `ordered` it needs `orderBy` too: use the identity field. Only one item can match, so this decides nothing about the product.
 - **Ties**: when several items come first with different results, there is no answer: `*.order_tied`. The requirement has to say what decides; ask. Adding the identity to `orderBy`, or `ordered` to the list, is a decision about the product, not a repair.
 - State what the order is for as a property: "no available host has a higher priority than the chosen one". It catches entries of `orderBy` in the wrong order.
 - Take several fields with `"of": { "record": { … } }`.
@@ -112,5 +113,6 @@ A formula whose type is a list has one `collect` without `first` as its whole ex
 ## 5. How far a list is checked
 
 - With a small `maxItems`, a claim can be **proved**. Write it only when the business really limits the list, never to raise the level.
-- Without one, or with a large one, the check goes up from 0 items per list as far as its budget goes: often 3 to 20 items, fewer when several lists are nested or read along references. The result is **bounded**, and holds only up to that size. It is not a proof. For a claim that compares items in pairs ("no two bookings overlap") or counts them, on a list without a limit, this is the expected result even when the spec is right: accept it, keep the Rule as it is and report the size.
-- When that size cannot reach what the claim compares with (a limit of 60 seats, but lists of at most 17 items), the result is only **sampled**: nothing was learned about the limit. When the limit is a setting, make it a noun, as `keptAutoVersions` above; small values are then tried too. When it is fixed, add rows at the limit.
+- Without one, or with a large one, the check goes up from 0 items per list as far as its budget goes: often 3 to 20 items, fewer when several lists are nested or read along references. The result is **bounded**, and holds only up to that size. It is not a proof. For a claim that compares items in pairs ("no two bookings overlap"), on a list without a limit, this is the expected result even when the spec is right: accept it, keep the Rule as it is and report the size.
+- **A count compared with a limit** ("at most 5 tokens") can stay **sampled**, also when the limit is small and the spec is right. Add a row on each side of the limit, report it as sampled, and stop there: rewriting does not raise the level.
+- When that size cannot reach what the claim compares with (a limit of 60 seats, but lists of at most 17 items), the result is only **sampled**: nothing was learned about the limit, and a missing condition goes unnoticed. When the limit is a setting, make it a noun, as `keptAutoVersions` above; small values are then tried too. When it is fixed, add rows at the limit.

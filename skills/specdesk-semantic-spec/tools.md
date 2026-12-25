@@ -34,7 +34,8 @@ No tool approves, merges, resolves or dismisses a review thread, confirms Impact
 - `get_workspace_settings` takes an optional `branch`; `get_change_set_workspace_settings` takes `changeSetId`.
 - Review threads belong to no version: `get_review_thread` takes only `threadId`.
 - `expectedRevisions` in a write are the revisions you read. One read on `main` is valid in a change set synced to the same commit that has not changed that resource.
-- `get_spec_materials` takes `materials` to return only some kinds, such as `["rules", "scenarios"]` for a review. Leave it out for everything.
+- `get_spec_materials` needs `scope`: the ID of one Feature, Rule, Scenario or Lifecycle.
+- It takes `materials` to return only some kinds, such as `["rules", "scenarios"]` for a review. Leave it out for everything.
 
 ## 3. Check Impact first
 
