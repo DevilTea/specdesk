@@ -82,7 +82,7 @@ An effect computes each changed noun from the values **before** the operation an
   - `{ "edit": { "remove": …, "change": …, "add": [ … ] } }`: any of the three. `remove` and `change` take `as` and `where`; `add` lists whole records. Items are removed, then changed, then added, and every part reads the list before the operation.
   - `{ "formula": "<list formula>" }`: replace the whole list ("keep the newest N", lists.md).
 - `remove`, `add` and replacing do not work yet on a list whose items hold a list, or a set of text, integers or references.
-- A side effect is an effect: an entry in an activity log, a mail to send or a payment record is an item added to a list noun.
+- A side effect is an effect: an entry in an activity log, a mail to send or a payment record is an item added to a list noun. When it has steps of its own (retries, giving up), see `creates` in operation-details.md.
 - Every noun in `changes` needs an effect. Without one, what happens to it is only text.
 
 ```json batch
@@ -139,7 +139,7 @@ The model is checked for every input that selects each outcome, not only for the
 | --- | --- |
 | `operation.outcome_not_given` | No Rule gives this failure. A condition is missing, or the outcome is not real |
 | `operation.outcome_shadowed` | An earlier failure always comes first. Check the order of `outcomes` |
-| `operation.failures_overlap` | Information: two failures apply to the same input and the first is returned. Check that this is the order the caller should see |
+| `operation.failures_overlap` | Information, one per operation: which failures come before which when several apply. Check that this is the order the caller should see |
 | `effect.result_out_of_range` | An effect gives a value its noun does not allow: one item too many, a repeated identity, a counter past its end. Usually a condition is missing: what should happen then? |
 | `effect.ref_target_missing` | Items that point to a removed item stay behind. Remove or change them in the same outcome, or refuse the operation |
 | `effect.conflict` | Two effects of one outcome give different values to a noun. Fix the Rules |

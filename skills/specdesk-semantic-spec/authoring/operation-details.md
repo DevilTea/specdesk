@@ -70,6 +70,16 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 - A condition or permission Rule must not read the state of a Lifecycle that the operation triggers (`anchor.operation_reads_triggered_state`): `whenUnavailable` already answers that.
 - `creates` starts a new subject in the initial state. Rules about who may create it, or what forbids it, anchor on this operation. The operation's conditions cannot read that Lifecycle's state (`anchor.operation_reads_created_state`), and its Scenarios give no state column or `eventPath` for it (`example.created_lifecycle_state`). Initial values come from an `effect`.
 
+**A list item or `creates`?** For something an operation sets off, such as a mail:
+
+- What the requirement says is that it is sent, to whom and with what: add an item to a list noun. Rows can show it in `after`, and an invariant can say that none is missing.
+- What the requirement says is what happens to it later (sent again three times, then given up): write a Lifecycle and `creates` it. Rows cannot show it, and nothing says what it contains.
+- It says both: write both, as below. Nothing connects the item to the Lifecycle, so say in the Rule's `notes` that they are the same mail.
+
+```json
+{ "key": "booked", "code": "BOOKED", "title": "Booked", "kind": "success", "changes": ["bookings", "mails"], "creates": "tmp:delivery" }
+```
+
 ```json batch
 [
   { "op": "create", "kind": "scenario", "data": { "title": "Exporting a project", "demonstrates": ["tmp:who", "tmp:active"],

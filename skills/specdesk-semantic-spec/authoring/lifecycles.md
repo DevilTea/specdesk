@@ -1,6 +1,23 @@
 # Lifecycles
 
-Use a Lifecycle when one subject has states, and the same event means different things, or is impossible, in different states. Read "When not to use a Lifecycle" in authoring.md first. The `json batch` blocks of this file, together, are one `operations` list that a test writes and validates.
+Use a Lifecycle when one subject has states, and the same event means different things, or is impossible, in different states. Read "When not to use a Lifecycle" in authoring.md first.
+
+**A status field or a Lifecycle?** When the things that have a state are the items of a list (bookings, tokens):
+
+- An `enum` field on the item, when a request names one item among many, one operation changes several of them, or Rules count or compare items by state. A Lifecycle follows one subject and cannot say which item. Each forbidden change is then a condition with a row; nothing checks the order as a whole.
+- A Lifecycle, when the requirement makes claims about order (it always ends, it never goes back), or when time or an outside system moves it.
+- No state at all, when nothing is ever asked about the finished items: remove them.
+- Not the same state in both: nothing checks that they agree. If you need both, keep in the Lifecycle only what the field does not say, and write that in `notes`.
+
+With a field, "only an active booking is cancelled" is this Predicate, and the effect sets the field:
+
+```json
+{ "op": "exists", "list": "bookings", "as": "b", "holds": { "op": "all", "args": [
+  { "op": "eq", "args": [{ "field": "id", "of": "b" }, { "noun": "bookingId" }] },
+  { "op": "eq", "args": [{ "field": "status", "of": "b" }, { "literal": { "type": "enum", "value": "ACTIVE" } }] } ] } }
+```
+
+The `json batch` blocks of this file, together, are one `operations` list that a test writes and validates.
 
 ```json batch
 [
@@ -110,6 +127,18 @@ They see order only, not data. Whether a state can be reached given how the data
         "events": { "inc": {} } } } } }
 ]
 ```
+
+The Rule with the number anchors on the state at the bound:
+
+```json batch
+[
+  { "op": "create", "kind": "rule", "data": { "parent": "tmp:f", "statement": "A webhook is sent again at most {{number:2}} times.",
+    "anchors": [{ "lifecycleId": "tmp:delivery", "state": "c2", "member": ["retries"], "kind": "invariant" }],
+    "notes": "Checked by the assertion noThirdRetry of the Lifecycle; the tools cannot link a Rule to an assertion." } }
+]
+```
+
+**A Rule cannot name the assertion that checks it.** There is no anchor for it. An `invariant` anchor without `predicate` on the state (or event) the assertion is about is the closest: it counts as **structure** when the Lifecycle was checked and no necessary assertion fails. A `data` anchor gives no evidence. Either way the Rule stays `textOnly`, and its number is still a `rule.normalization_hint`. Name the assertion in `notes`; do not add a formula that nothing reads to make the hint go away.
 
 **A counter that resets** gets a reset event from every state back to `c0`, and `cN` is then not final. "It always ends" is now false. Assert the bound of one round, and say "per round" in the Rule.
 

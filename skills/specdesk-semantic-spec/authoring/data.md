@@ -14,7 +14,7 @@ Use this for nouns and their types: fields, required or not, formats, limits, un
 | Several values without order or repeats | `set` |
 | One thing with several fields | `record` |
 | Many things | `list` with `fields` |
-| The same shape as another noun | `{ "noun": "<name>" }` |
+| The same shape as another noun | On a field or a formula: `{ "noun": "<name>" }`. Not on a noun: the write is refused (`semantic.noun_type_invalid`). Use the other noun itself, write the type out, or `loosen` it (section 8) |
 
 - Declare `min`, `max`, `maxLength` and `maxItems` when the requirement gives a limit. They are what proofs work from. Do not invent one to raise a level, and do not remove one to silence a finding.
 - Values are strings: `"20000"`, `"PT30M"`. A value in a row, a table cell or example data has no unit or currency; it is in the unit of its noun.
@@ -76,10 +76,10 @@ Use this for nouns and their types: fields, required or not, formats, limits, un
 ## 7. Records, lists and references
 
 - Fields that belong to one value are one `record`, not one noun per field. Read a field with `{ "noun": "job", "follow": ["site", "city"] }`. When a record on the way may be left out, ask `isPresent` on it first.
-- Two nouns that each write out the same fields have different types and do not compare. Share the shape with `{ "noun": "<name>" }`.
+- Two nouns that each write out the same fields have different types and do not compare. Share the shape by giving both fields the type `{ "noun": "<name>" }`.
 - When one field has no answer, the whole record has none. Fix the field that the finding names (`response.body.code`).
 - `eq` compares every field. Compare one field when the requirement is about one field.
-- A list may name an `identity` field, whose values are unique in it. A `ref` field holds the identity of an item of another list.
+- A list may name an `identity` field, whose values are unique in it. That field is `text`, `integer` or `enum`, never a `ref` (`noun.identity_type`): when each item belongs to one item of another list, give it its own identity, or a text field, and add the `ref` as a second field. A `ref` field holds the identity of an item of another list.
 - One-to-many: when the child is read on its own or others point at it, make it its own list with a `ref` to its parent. When it exists only inside one value (the lines of an order), put a list in the record.
 - A list inside a record is read with `"list": { "noun": "order", "follow": ["lines"] }`, and inside the items of another list with `"list": { "field": "lines", "of": "<item name>" }`. The record must be an input, not computed by its `definedBy`. An effect cannot change the items of a list inside a record: keep that list as a noun of its own.
 - `"ordered": true` only when the order of the items means something.

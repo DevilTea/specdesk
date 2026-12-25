@@ -33,31 +33,55 @@ A Scenario shows one concrete case; an examples table shows cases that differ on
 
 ## 2. Which rows
 
-- Each threshold: the value on it, and the next one on each side. Each end of a declared range that the requirement mentions.
-- Each optional value: one row without it.
-- Each branch of an `if`, each rule of a table, each outcome of an operation.
-- Each kind of an `onlyIf` record; a text that matches and one that misses by one character; two texts that differ only in case.
-- Lists: an empty one, a tie, one more than the limit, and a case where the wrong pairing would pass.
+A row catches a mistake only when it shows the case where the mistake matters. Do not wait for cases to come to mind: go through the Rule, or every Rule anchored on the operation, and list them.
+
+| Go through | Rows |
+| --- | --- |
+| The normal case | One where everything passes. The other rows change one thing in it |
+| Each condition | One where only this condition fails, and the rest hold |
+| Each comparison | The value on the threshold, and the next one on each side. "Before" and "after" are two comparisons: a booking that ends when another starts, and one that starts when another ends |
+| Each role, exemption and "unless" | One row for each role. For an exemption: a case that is refused without it |
+| Each noun the requirement says will change | An `after` column, filled in every row, refusals too. Take the nouns from the requirement, not from `changes`: the forgotten one is not there |
+| Each noun or item that must stay as it is | A second item in the list, that the operation must not touch |
+| Each rounding | A value that is not even, and one that is |
+| Each optional value, each kind of an `onlyIf` record | One without it; one for each kind |
+| Each branch of an `if`, rule of a table, outcome of an operation | One each |
+| Each list | Empty, a tie, one more than the limit, and a case where the wrong pairing would pass |
+| Each text condition | One that matches, one that misses by one character, two that differ only in case |
+
+Then test the rows: for each condition, number and effect, ask "if this were missing or the other way round, which row would fail?" When the answer is none, a row is missing.
 
 `get_semantic_node` on the Scenario lists what is missing in `boundaries` (`example.boundary_uncovered`). The Workbench Rule view also lists changes to the Rule that no row would notice (`example.weak`); no tool returns those.
 
-## 3. Writing the table
+## 3. Claims that catch what no row shows
+
+Rows cover the cases you thought of. Add a claim that holds for all inputs where one of these fits:
+
+- **Two nouns that change together**: an `invariant` that reads both, such as "every booking has a mail". When an effect on one of them is forgotten, it breaks. An invariant about one noun does not notice.
+- **What a refusal protects**: an `invariant` with the same meaning as the condition, written about the data afterwards ("no two bookings overlap"). It breaks when the condition is missing or lets too much through.
+- **An exemption**: a property with the exemption as `assume` and the condition as `holds` ("for a manager, the caller can pay").
+- **A rounding or a limit**: a property with both sides ("the hours cover the meeting, and one hour less would not"). One side alone also holds for a result that is much too large.
+
+None of these notices a condition that refuses too much, a wrong number, or a change that no claim reads. Only rows do.
+
+## 4. Writing the table
 
 - `inputs`: nouns, or a Lifecycle state `{ "lifecycleId": … }`, shown in rows by the key of its root machine or member. Every row gives every input.
 - `expects`: formulas, Predicates, `"<table>.<output>"`, nouns with `definedBy`, and for operations `outcome` and `after` (operations.md). A row may leave some out.
+- List a formula or Predicate that only an `effect` reads in `expects` as well, with its value. The `after` column does compare the result, but `get_coverage` counts that formula and its thresholds as `not_hit` until a column names it.
 - Values are written as in data.md: numbers as strings, `null` for no value in a column, a set as an array, records and items as objects.
 - `{{value:<column>}}` in a step shows the value of the row; an expected column used this way needs a value in every row.
 - Rows share the Scenario's `eventPath`. A row that needs another path goes in another Scenario. Use an `eventPath` or a state column for a Lifecycle, not both.
 - Give rows a `title`: it keeps the row's identity when you rewrite the table without its `id`.
 - Larger inputs can be example data: `{ "fixture": "<id>" }` (`create_fixture`).
 
-## 4. Steps
+## 5. Steps
 
 `given`, `when` and `then` are lists of one-line steps. Use concrete values, not "a valid order". Refer to nouns with `{{ref:<noun>}}`. The steps should show the Rule deciding: without the Rule, the `then` would be different. Write Scenarios for refusals and failures, not only for success.
 
 List a Feature's key Scenarios in `keyScenarios`, in reading order: the normal path first, then the cases that matter most.
 
-## 5. When a row disagrees
+## 6. When a row disagrees
 
 `example.mismatch` is a contradiction between the row and the model. Go back to the requirement and find out which is wrong. Never change the expected value to the computed one just because it is computed. `example.infeasible`: the row uses a combination that a table declares impossible. `example.not_evaluable`: something the row needs is missing or has no answer.
 
