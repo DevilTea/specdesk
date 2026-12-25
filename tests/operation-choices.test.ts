@@ -843,7 +843,8 @@ describe('the same answer everywhere', () => {
 		expect(subjects.filter(item => item.kind === 'choice').length).toBe(1)
 		for (const subject of subjects) {
 			if (subject.kind !== 'choice') continue
-			expect(await claimInSlice(structuredClone(claimJob(world, subject)))).toEqual(await checkChoice(world, choiceSubjects(world, subject.operation)[0]!, indexLifecycleResolver(index)))
+			const { job, labels } = claimJob(world, subject)
+			expect(labels.revert(await claimInSlice(structuredClone(job)))).toEqual(await checkChoice(world, choiceSubjects(world, subject.operation)[0]!, indexLifecycleResolver(index)))
 		}
 	})
 

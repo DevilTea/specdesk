@@ -1,6 +1,6 @@
 import type { ChangeSetRecord } from '../../platform/change-sets/store'
 import type { HandoffSource } from '../../platform/handoff/pinned'
-import { claimGate, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
+import { claimGate, claimMark, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { claimsSettled, releaseClaims, requestClaims } from '../../platform/semantic/claim-runner'
 
 /**
@@ -52,8 +52,9 @@ export async function whenChecked<T>(owner: string, compute: (gate: ClaimGate, o
 	finally { clearTimeout(timer) }
 }
 
+/** 同一個主張只留一個（兩個閘門都看到時）；內容相同的別的主張分開列，才看得到每一個的位置。 */
 function unique(claims: readonly OpenClaim[]): readonly OpenClaim[] {
-	return [...new Map(claims.map(claim => [claim.key, claim])).values()]
+	return [...new Map(claims.map(claim => [claimMark(claim), claim])).values()]
 }
 
 /**

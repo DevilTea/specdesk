@@ -329,10 +329,10 @@ describe('reading, handoff, impact and Workbench (acceptance 6, 7; D497, D500, D
 		expect(definition!.patterns!.every(item => item.matching.length > 0)).toBe(true)
 		const unfinished = definition!.checks!.filter(check => check.status === 'incomplete')
 		expect(unfinished.length).toBeGreaterThan(0)
-		expect(unfinished[0]!.text).toBe('Not finished: matching its patterns used up the step budget before every sample was checked; validate reports it.')
+		expect(unfinished[0]!.text).toMatch(/^Not finished: matching the patterns used up the step budget before every sample was checked \(7 samples: 7 checked,[^)]*\); there is no proof either because the proof went over its limits; validate reports it\.$/u)
 		const found = (await validate(engine)).filter(item => item.node === ids['tmp:heavy'] && item.code === 'formula.sampling_incomplete')
 		expect(found.map(item => [item.level, item.kind])).toEqual([['advisory', 'checkIncomplete']])
-		expect(found[0]!.message).toContain('Matching the patterns used up the step budget before every sample was checked')
+		expect(found[0]!.message).toContain('matching the patterns used up the step budget before every sample was checked')
 	}, 60_000)
 
 	it('writes a pattern as one sentence in both languages', () => {

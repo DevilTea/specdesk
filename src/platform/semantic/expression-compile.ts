@@ -1,4 +1,4 @@
-import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionReadTarget, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
@@ -6,7 +6,7 @@ import { effectReferences, formulaTypeReferences, PROPERTY_INVALID, ruleEffects,
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { droppedTypeNote, ExpressionWorld, formulaValueType, worldOutputs, worldTypes, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
-import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
+import { DERIVED_PREDICATE_PREFIX, lifecycleCompiledName, lifecycleElementIdOfName, STATE_VARIABLE_PREFIX } from './lifecycle-elements'
 import { borrowedIdentityIssues, compiledNamesToIds, enterItem, fieldValueType, isFormulaListForm, itemRead, itemStart, mapTypedValue, setElementType, type StoredSetType, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, onlyIfIssues, refIssue, readableType, refReferences, requiredType, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, typeFieldsDeep, valuePath, type ReachedItem, type StoredFieldType, type StoredListSource, type StoredNounType, type StoredScalarType, type ValuePathStep } from './noun-type'
 import { nameMatch } from './names'
 
@@ -62,8 +62,6 @@ export function stateDisplay(world: ExpressionWorld, variable: Readonly<{ lifecy
 function stateVariableName(lifecycleId: string, member: readonly string[] | undefined): string {
 	return `${STATE_VARIABLE_PREFIX}${[lifecycleId, ...(member ?? [])].map(id => id.replaceAll('-', '')).join('')}`
 }
-
-const STATE_VARIABLE_PREFIX = 'lifecycleState'
 
 /** 編譯時換掉的名詞（D468）：`definedBy` 指到的公式或 Predicate。 */
 export type Substitution = Readonly<{ kind: 'formula' | 'predicate'; target: string }>
@@ -317,8 +315,6 @@ function predicateAsValue(predicate: string, extra: Readonly<Record<string, unkn
 function derivedPredicateName(noun: string): string {
 	return `${DERIVED_PREDICATE_PREFIX}${noun.replaceAll('-', '')}`
 }
-
-const DERIVED_PREDICATE_PREFIX = 'predicateNoun'
 
 /** {@link derivedPredicateName} 的反向：隱藏公式名稱 → 名詞 ID；不是隱藏公式時是 undefined。 */
 function derivedPredicateNoun(name: string): string | undefined {
@@ -740,8 +736,11 @@ export type EvaluationValue =
 	| Readonly<{ status: 'value'; type: string; value: EvaluationPlainValue | null; currency?: string; unit?: string }>
 	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
-/** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（定義 ID；`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
-export type EvaluationRead = Readonly<{ from: string; to: string }>
+/** 求值實際讀到的：定義、這一列給值的名詞，或決策表的輸出（ID；由定義算出的名詞是它的定義或輸出）。 */
+export type ReadTarget = Readonly<{ kind: 'definition' | 'noun' | 'output'; id: string }>
+
+/** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
+export type EvaluationRead = Readonly<{ from: string; to: ReadTarget }>
 
 export type EvaluationOutcome =
 	| Readonly<{ ok: true; results: ReadonlyMap<string, EvaluationValue>; comparisons?: readonly Readonly<{ definition: string; rule: string; path: string; operator: string; left: string | boolean; right: string | boolean; result: boolean; item?: number }>[]; reads?: readonly EvaluationRead[] }>
@@ -763,6 +762,15 @@ export function evaluateDefinitions(world: ExpressionWorld, ids: readonly string
 export type PreparedEvaluation =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>, sourceOnly?: readonly string[]) => EvaluationOutcome }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
+
+/** 求值讀到的東西的 ID；讀隱藏公式（{@link derivedPredicateName}）就是讀它換成的 Predicate。Lifecycle 的狀態不列。 */
+function readTarget(closure: Closure, { kind, name }: ExpressionReadTarget): ReadTarget | undefined {
+	const hidden = derivedPredicateNoun(name)
+	const id = hidden === undefined ? lifecycleElementIdOfName(name) : closure.substituted.get(hidden)?.target
+	if (id === undefined) return undefined
+	if (kind !== 'noun') return { kind: 'definition', id }
+	return closure.outputs.has(id) ? { kind: 'output', id } : closure.nouns.has(id) ? { kind: 'noun', id } : undefined
+}
 
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
@@ -797,9 +805,8 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 			? (evaluated.reads ?? []).flatMap((record) => {
 					// 隱藏公式（{@link derivedPredicateName}）：讀它就是讀它換成的 Predicate；它自己讀 Predicate 的那一筆不列。
 					if (derivedPredicateNoun(record.from.name) !== undefined) return []
-					const hiddenNoun = derivedPredicateNoun(record.to.name)
+					const to = readTarget(closure, record.to)
 					const from = lifecycleElementIdOfName(record.from.name)
-					const to = hiddenNoun === undefined ? lifecycleElementIdOfName(record.to.name) : closure.substituted.get(hiddenNoun)?.target
 					return from === undefined || to === undefined ? [] : [{ from, to }]
 				})
 			: undefined
@@ -868,15 +875,22 @@ function convertInputs(world: ExpressionWorld, closure: Closure, inputs: Readonl
 	return { converted, issues }
 }
 
+/** 套用一筆效果時算到的：每個名詞的值、另外給的條件（`holds`）實際讀到的（直接或經過別的定義），和算到的比較跟兩邊的值（直接寫在效果裡的不屬於任何定義，不列）。 */
+export type EffectTrace = Readonly<{
+	reads: ReadonlyMap<string, readonly ReadTarget[]>
+	holds: readonly ReadTarget[]
+	comparisons: readonly Readonly<{ definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }>[]
+}>
+
 /**
  * 一筆效果（`expression.effects`，D463）套在一組操作前的值上的結果（例子表的 after，建模擴充第 5 步，D464 (1)）：`applied` 是 `set` 改的名詞算出的操作後的值
  * （以名詞 ID 為 key，照 JSON Schema 寫：list 的欄位寫 `key`、enum 寫傳輸值），`holds` 是另外給的條件成不成立（{@link prepareEffect}）；`discarded` 是算出的值超出名詞的範圍或不符合參照完整性（`dangling`：有 ref 指不到任何一筆）；`failed` 是求不出
- * （例如除以 0、超過求值的上限，`incomplete`）；`missing` 是缺的輸入。
+ * （例如除以 0、超過求值的上限，`incomplete`）；`missing` 是缺的輸入。`trace` 是算到了什麼（{@link EffectTrace}），只在 `record` 時有；`discarded`、`failed` 的只有算到那裡為止的，輸入就不對時沒有。
  */
 export type EffectApplication =
-	| Readonly<{ status: 'applied'; values: ReadonlyMap<string, unknown>; holds: boolean }>
-	| Readonly<{ status: 'discarded'; message: string; dangling?: true }>
-	| Readonly<{ status: 'failed'; message: string; incomplete?: true }>
+	| Readonly<{ status: 'applied'; values: ReadonlyMap<string, unknown>; holds: boolean; trace?: EffectTrace }>
+	| Readonly<{ status: 'discarded'; message: string; dangling?: true; trace?: EffectTrace }>
+	| Readonly<{ status: 'failed'; message: string; incomplete?: true; trace?: EffectTrace }>
 	| Readonly<{ status: 'missing'; nouns: readonly string[] }>
 
 /**
@@ -884,13 +898,13 @@ export type EffectApplication =
  * `evaluateExpressionProperty` 算第二組輸入（不改 bedrock；list 名詞的 `map` 每一筆各自算）。`set` 寫了有 `definedBy` 的名詞、引用解析不到或編譯不過時回傳原因。
  *
  * `holds` 是另外要問的條件（讀操作前的值）。`given` 是 `effect` 沒有讀、但有給值就要一起看的名詞：它們的 ref 指到 `effect` 改的清單時，被移除的那一筆才看得出來（設計 docs/rfc/research/logic-extension.md §4.2）。
- * `sourceOnly` 是只屬於這一次呼叫的參數（{@link callOnly}）：操作後不看它們的 ref 指不指得到。
+ * `sourceOnly` 是只屬於這一次呼叫的參數（{@link callOnly}）：操作後不看它們的 ref 指不指得到。`record` 時結果另外帶 `trace`。
  */
 export type PreparedEffect =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; outputs: ReadonlySet<string>; states: ReadonlyMap<string, StateVariable>; sets: readonly string[]; apply: (inputs: Readonly<Record<string, unknown>>) => EffectApplication }>
 	| Readonly<{ ok: false; reason: string; incomplete?: true }>
 
-export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits, { holds, given = [], sourceOnly = [] }: Readonly<{ holds?: unknown; given?: readonly string[]; sourceOnly?: readonly string[] }> = {}): PreparedEffect {
+export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits?: CompileLimits, { holds, given = [], sourceOnly = [], record = false }: Readonly<{ holds?: unknown; given?: readonly string[]; sourceOnly?: readonly string[]; record?: boolean }> = {}): PreparedEffect {
 	const references = [...effectReferences(effect)]
 	if (holds !== undefined) walkPredicate(holds, '/holds', { definition: effect.outcome, references })
 	const closure = closureOf(world, [], [...references, ...given.map((target): ExpressionReference => ({ path: '/given', kind: 'noun', target, definition: effect.outcome, whole: true }))])
@@ -919,16 +933,29 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 	const apply = (inputs: Readonly<Record<string, unknown>>): EffectApplication => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { status: 'failed', message: issues.map(issue => issue.message).join('; ') }
-		const result = evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, { ...placeholders, ...converted })
+		const result = evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, { ...placeholders, ...converted }, record ? { comparisons: true, reads: true } : {})
 		if (!result.success) {
 			const missing = result.diagnostics.filter(diagnostic => diagnostic.code === 'INPUT_MISSING').flatMap(diagnostic => typeof diagnostic.path[0] === 'string' ? [lifecycleElementIdOfName(diagnostic.path[0]) ?? diagnostic.path[0]] : [])
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
 			return { status: 'failed', message: result.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states).message).join('; '), ...(result.diagnostics.some(diagnostic => diagnostic.severity === 'incomplete' || diagnostic.code === 'EVALUATION_LIMIT') ? { incomplete: true as const } : {}) }
 		}
-		if (result.outcome === 'discarded') return { status: 'discarded', message: shownMessage(world, result.diagnostic.message), ...(result.diagnostic.code === 'INPUT_INVALID' ? { dangling: true as const } : {}) }
-		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${shownMessage(world, result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
+		const targetsRead = (reads: readonly ExpressionReadTarget[] = []): readonly ReadTarget[] => reads.flatMap(read => readTarget(closure, read) ?? [])
+		const trace: Readonly<{ trace?: EffectTrace }> = record
+			? { trace: {
+					reads: new Map(sets.map(noun => [noun, targetsRead(result.reads?.[lifecycleCompiledName(noun)])])),
+					holds: targetsRead(result.holdsReads),
+					comparisons: (result.comparisons ?? []).flatMap((comparison) => {
+						const place = compiled.locate(comparison.path)
+						return place?.definition === undefined || place.pointer === undefined
+							? []
+							: [{ definition: place.definition, path: place.pointer, ...(comparison.item === undefined ? {} : { item: comparison.item }), left: enumBack(world, comparison.left), right: enumBack(world, comparison.right) }]
+					}),
+				} }
+			: {}
+		if (result.outcome === 'discarded') return { status: 'discarded', message: shownMessage(world, result.diagnostic.message), ...(result.diagnostic.code === 'INPUT_INVALID' ? { dangling: true as const } : {}), ...trace }
+		if (result.outcome === 'failed') return { status: 'failed', message: `${result.diagnostic.code}: ${shownMessage(world, result.diagnostic.message)}`, ...(result.diagnostic.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}), ...trace }
 		const after = result.followUp ? inputsBack(world, result.followUp) : {}
-		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])), holds: result.outcome === 'holds' }
+		return { status: 'applied', values: new Map(sets.map(noun => [noun, after[noun]])), holds: result.outcome === 'holds', ...trace }
 	}
 	return { ok: true, nouns, outputs: closure.outputs, states: closure.states, sets, apply }
 }

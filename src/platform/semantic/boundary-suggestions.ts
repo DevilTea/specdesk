@@ -151,7 +151,7 @@ export async function checkBoundarySuggestions(world: ExpressionWorld, ruleId: s
 	const key = `${ruleId}\0${keyOf(missing)}`
 	const hit = cache.get(world)?.get(key)
 	if (hit) return hit
-	const found = await runClaim(world, { kind: 'boundary', rule: ruleId, missing }, () => boundarySuggestions(world, ruleId, missing))
+	const found = await runClaim<BoundarySuggestions>(world, { kind: 'boundary', rule: ruleId, missing })
 	let known = cache.get(world)
 	if (!known) cache.set(world, known = new Map())
 	known.set(key, found)

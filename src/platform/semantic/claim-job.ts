@@ -40,6 +40,11 @@ export function claimInSlice(job: ClaimJob): Promise<unknown> {
 	return claimIn(worldOf(job), job)
 }
 
+/** 切出來的內容的世界（{@link worldOf} 的）；`expression-sampling.ts` 的 `ownSampling` 用。 */
+export function claimWorld(job: ClaimJob): ExpressionWorld {
+	return worldOf(job).world
+}
+
 function worldOf(job: ClaimJob): Sliced {
 	let found = worlds.get(job.content)
 	if (!found) {

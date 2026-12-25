@@ -5,7 +5,7 @@ import type { CompiledExpression, ValidatedExpressionDefinition } from './defini
 import type { IntegrityIssue, ListFormula, ListPart, Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest, ExpressionReadRecord, ExpressionReadTarget, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
@@ -48,8 +48,7 @@ function itemsOf(operator: { readonly list: ExpressionListSource, readonly withi
 		return SINGLE_ITEMS
 	const from = runOf(operator, state)
 	const formula = listFormulaOf(state.compiled.definition, name)
-	if (formula)
-		noteRead(state, 'formula', name)
+	noteRead(from, formula ? 'formula' : 'noun', name)
 	const all = formula ? formulaItems(name, formula, from) : from.inputs.get(name) as readonly Item[]
 	const items = operator.within ? itemsWithin(all, readFrom(operator.within, outer).index) : all
 	return operator.at === undefined
@@ -271,6 +270,9 @@ function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: S
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
+type ReadOwner = ExpressionDefinitionRef | { readonly kind: 'noun' | 'property', readonly name: string }
+interface OwnedRead { readonly from: ReadOwner, readonly to: ExpressionReadTarget }
+
 interface Evaluator {
 	readonly compiled: CompiledExpression
 	readonly inputs: Inputs
@@ -282,10 +284,10 @@ interface Evaluator {
 	readonly comparisons?: ExpressionComparisonRecord[]
 	/** 有要求時記下走到的每個 `if` 分支；key 是位置加分支，同一個分支只記一次。 */
 	readonly branches?: Map<string, ExpressionBranchRecord>
-	/** 有要求時記下每個公式、Predicate 的本體實際讀到的公式和 Predicate；key 是兩端，同一組只記一次。 */
-	readonly reads?: Map<string, ExpressionReadRecord>
-	/** 正在求本體的公式或 Predicate（記 `reads` 用）。 */
-	owner?: ExpressionDefinitionRef
+	/** 有要求時記下每個公式、Predicate 的本體實際讀到的公式、Predicate 和名詞；key 是兩端，同一組只記一次。 */
+	readonly reads?: Map<string, OwnedRead>
+	/** 正在求本體的公式或 Predicate（記 `reads` 用）；`noun` 是正在算性質的 `followUp` 的這個名詞，`property` 是正在求這個性質的 `holds`。 */
+	owner?: ReadOwner
 	/** 性質的 `holds`：`run: "followUp"` 的引用讀這一份（第二組輸入）。 */
 	readonly followUp?: Evaluator
 	work: number
@@ -352,10 +354,12 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 	}
 	if ('absent' in node)
 		return NO_VALUE
-	if ('noun' in node)
+	if ('noun' in node) {
+		noteRead(runOf(node, state), 'noun', node.noun)
 		return runOf(node, state).inputs.get(node.noun) as Value
+	}
 	if ('formula' in node) {
-		noteRead(state, 'formula', node.formula)
+		noteRead(runOf(node, state), 'formula', node.formula)
 		return formulaValue(node.formula, runOf(node, state))
 	}
 	if ('field' in node)
@@ -366,6 +370,9 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		return notLowered()
 	switch (node.op) {
 		case 'checked': {
+			// 整份清單當成一個值時，運算式裡只有它的代號（lowering.ts），內容求完值才換上。
+			if (node.reads !== undefined)
+				noteRead(state, 'noun', node.reads)
 			// 一筆 `record` 的每個欄位，和清單的每一筆同一條規則。
 			eachItem([...(node.evaluated ?? []).entries()], ([index, value]) => evaluateNode(value, [...path, 'evaluated', index], state, item))
 			node.needs?.forEach((value, index) => operand(value, [...path, 'needs', index], state, item))
@@ -502,6 +509,9 @@ function selected(node: ExpressionCollect, path: SourcePath, state: Evaluator, i
 	const known = selections.get(item ?? state) ?? []
 	selections.set(item ?? state, known)
 	const found = known.find(entry => SELECTS.every(key => entry.node[key] === node[key]))
+	// 選過的不再走一次清單，但這個公式一樣讀到了它。
+	if (found && state.reads)
+		itemsOf(node, state, item)
 	if (found?.chosen instanceof Failure)
 		throw found.chosen
 	if (found)
@@ -684,6 +694,7 @@ function followed(node: { readonly field: string, readonly follow?: readonly str
 		if (value.kind === 'absent')
 			throw absent(path, value)
 		const target = (listType(state.compiled.definition, type)!.fields[field] as { list: string }).list
+		noteRead(state, 'noun', target)
 		// 參照完整性在讀輸入時檢查過，沿 ref 讀到的 list 也一定是輸入（D487 (1)），所以一定找得到；例外是只屬於來源輸入的名詞（`sourceOnly`），和核對證明時（proof-audit.ts）讀的第二組輸入是清單公式，還沒檢查。
 		const found = itemWith(state.inputs.get(target) as readonly Item[], listType(state.compiled.definition, target)!.identity!, valueKey(value))
 		if (!found)
@@ -720,7 +731,7 @@ function sameValue(a: Value, b: Value): boolean {
 function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, state: Evaluator, item?: Reach<Item>): boolean {
 	tick(state, path)
 	if ('predicate' in predicate) {
-		noteRead(state, 'predicate', predicate.predicate)
+		noteRead(runOf(predicate, state), 'predicate', predicate.predicate)
 		return predicateValue(predicate.predicate, runOf(predicate, state))
 	}
 	switch (predicate.op) {
@@ -788,8 +799,8 @@ function shown(value: Given): string | boolean {
 	return value.kind === 'number' ? plain(value.value) : value.value as string | boolean
 }
 
-/** 記下正在求本體的公式或 Predicate 讀到另一個（有要求 `reads` 時）。 */
-function noteRead(state: Evaluator, kind: ExpressionDefinitionRef['kind'], name: string): void {
+/** 記下正在求本體的公式或 Predicate 讀到另一個，或讀到名詞的值（有要求 `reads` 時）。 */
+function noteRead(state: Evaluator, kind: ExpressionReadTarget['kind'], name: string): void {
 	if (!state.reads || !state.owner)
 		return
 	const key = `${state.owner.kind}:${state.owner.name}\u0000${kind}:${name}`
@@ -798,7 +809,7 @@ function noteRead(state: Evaluator, kind: ExpressionDefinitionRef['kind'], name:
 }
 
 /** 求一個公式或 Predicate 的本體：期間的引用記在它名下（`reads`；只在有要求時呼叫）。 */
-function owning<T>(state: Evaluator, owner: ExpressionDefinitionRef, run: () => T): T {
+function owning<T>(state: Evaluator, owner: ReadOwner, run: () => T): T {
 	const previous = state.owner
 	state.owner = owner
 	try {
@@ -942,7 +953,7 @@ export function evaluateCompiled(compiled: CompiledExpression, inputs: unknown, 
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const comparisons: ExpressionComparisonRecord[] = []
 	const branches = new Map<string, ExpressionBranchRecord>()
-	const reads = new Map<string, ExpressionReadRecord>()
+	const reads = new Map<string, OwnedRead>()
 	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches } : {}), ...(request.reads ? { reads } : {}) }
 	// 先照「被引用的先」的順序算好要用到的公式和 Predicate，之後的引用都是快取，遞迴不會沿著引用鏈變深。
 	const pending = new Set<string>()
@@ -973,7 +984,7 @@ export function evaluateCompiled(compiled: CompiledExpression, inputs: unknown, 
 	const predicateResults: Record<string, ExpressionItemResult<boolean>> = Object.create(null)
 	for (const name of predicates)
 		predicateResults[name] = item(() => predicateValue(name, state))
-	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches: [...branches.values()] } : {}), ...(request.reads ? { reads: [...reads.values()] } : {}) }
+	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches: [...branches.values()] } : {}), ...(request.reads ? { reads: [...reads.values()] as ExpressionReadRecord[] } : {}) }
 }
 
 /**
@@ -1034,8 +1045,42 @@ function shownInput(value: Value | readonly Item[], type: ExpressionValueType, d
  * 對一組來源輸入求一個性質（D361）：先求前提，再照 `followUp` 算出第二組輸入（沒列的名詞照抄），最後求 `holds`；
  * `run: "followUp"` 的引用在第二組輸入上另外求值。第二組輸入超出名詞的範圍時是 `discarded`。輸入要寫性質用到的名詞。
  */
-export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
-	return evaluatedProperty(handle, property, inputs)
+export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, request: ExpressionPropertyEvaluationRequest = {}): ExpressionPropertyEvaluation {
+	const comparisons: ExpressionComparisonRecord[] = []
+	const reads = new Map<string, OwnedRead>()
+	const result = evaluatedProperty(handle, property, inputs, undefined, { ...(request.comparisons ? { comparisons } : {}), ...(request.reads ? { reads } : {}) })
+	if (!result.success)
+		return result
+	return { ...result, ...(request.comparisons ? { comparisons } : {}), ...(request.reads ? readsOfProperty(getCompiled(handle)!.definition.properties![property]!.followUp ?? {}, property, reads) : {}) }
+}
+
+/** `followUp` 的每個名詞、`holds` 直接或經過別的定義讀到的公式、Predicate 和名詞。`to` 的名詞沒有自己讀到的（`from` 的名詞是 `followUp` 算的那一個），走到就停。 */
+function readsOfProperty(followUp: object, property: string, reads: ReadonlyMap<string, OwnedRead>): Pick<Extract<ExpressionPropertyEvaluation, { success: true }>, 'reads' | 'holdsReads'> {
+	const next = new Map<string, ExpressionReadTarget[]>()
+	for (const { from, to } of reads.values()) {
+		const key = `${from.kind}:${from.name}`
+		next.set(key, [...next.get(key) ?? [], to])
+	}
+	const from = (start: string): readonly ExpressionReadTarget[] => {
+		const found = new Map<string, ExpressionReadTarget>()
+		const queue = [start]
+		while (queue.length > 0) {
+			for (const to of next.get(queue.pop()!) ?? []) {
+				const key = `${to.kind}:${to.name}`
+				if (found.has(key))
+					continue
+				found.set(key, to)
+				if (to.kind !== 'noun')
+					queue.push(key)
+			}
+		}
+		return [...found.values()]
+	}
+	return {
+		reads: Object.assign(Object.create(null), Object.fromEntries(Object.keys(followUp)
+			.map(noun => [noun, from(`noun:${noun}`)]))),
+		holdsReads: from(`property:${property}`),
+	}
 }
 
 /**
@@ -1047,7 +1092,7 @@ export function evaluateExpressionFollowUp(handle: ValidatedExpressionDefinition
 	return evaluatedProperty(handle, property, inputs, asked) as ExpressionFollowUpEvaluation
 }
 
-function evaluatedProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked', readonly noun?: string }): ExpressionPropertyEvaluation {
+function evaluatedProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked', readonly noun?: string }, record: Pick<Evaluator, 'comparisons' | 'reads'> = {}): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
@@ -1059,14 +1104,17 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const { assume, followUp, sourceOnly, holds } = compiled.definition.properties![property]!
 	const path: SourcePath = ['properties', property]
-	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 }
+	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0, ...record }
 	let second: Map<string, Value | readonly Item[]> | undefined
 	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value, compiled.definition.nouns[name]!.type as ExpressionValueType, compiled.definition)])) } : {}
 	try {
 		if (assume && !evaluatePredicate(assume as ExpressionPredicate, [...path, 'assume'], source))
 			return { success: true, outcome: 'unmet' }
-		if (!followUp)
+		const asking: ReadOwner = { kind: 'property', name: property }
+		if (!followUp) {
+			source.owner = asking
 			return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], source) ? 'holds' : 'violated' }
+		}
 		const next = new Map(read)
 		/** 第二組輸入的一個值：放不進名詞或欄位的範圍時是 false；必填的沒有值是求不出值（D498 (1)）。 */
 		const kept = (value: Value, type: ExpressionScalarType, optional: boolean, at: SourcePath): boolean => {
@@ -1084,6 +1132,7 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 				return misfit
 			const at: SourcePath = [...path, 'followUp', noun]
 			const type = compiled.definition.nouns[noun]!.type
+			source.owner = { kind: 'noun', name: noun }
 			if (type.type !== 'list') {
 				const value = evaluateNode(entry as ExpressionNode, at, source)
 				if (!kept(value, type as ExpressionScalarType, type.optional === true, at))
@@ -1094,6 +1143,7 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 			if ('formula' in entry) {
 				// 改寫集合（open-sets.ts）、`edit` 和整份換掉（edits.ts）之後，新的內容是清單公式：放不進名詞的型別時和別的名詞相同，不是求不出值。
 				const { formula } = entry as { formula: string }
+				noteRead(source, 'formula', formula)
 				try {
 					next.set(noun, formulaItems(formula, listFormulaOf(compiled.definition, formula)!, source)
 						.map(({ values, index }): Item => ({ index, list: noun, values: Object.fromEntries(Object.entries(values)
@@ -1135,6 +1185,7 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 			else
 				next.set(noun, items as readonly Item[])
 		}
+		source.owner = undefined
 		const unfit = (found: ExpressionPropertyEvaluation): ExpressionPropertyEvaluation => asked?.kind === 'fits' ? { ...found, outcome: 'violated' } as ExpressionPropertyEvaluation : found
 		if (misfit)
 			return unfit(misfit)
@@ -1158,7 +1209,7 @@ function evaluatedProperty(handle: ValidatedExpressionDefinition, property: stri
 		const first = broken()
 		if (first)
 			return { success: true, outcome: 'discarded', diagnostic: first }
-		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }
+		const state: Evaluator = { ...source, owner: asking, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }
 		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
 	}
 	catch (error) {

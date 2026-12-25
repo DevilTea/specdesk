@@ -8,7 +8,7 @@ import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, Exp
 import type { Lowered } from './record-map'
 import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation } from './types'
+import type { ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest, ExpressionReadTarget } from './types'
 import { diagnostic, getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
@@ -53,7 +53,7 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	const lists = listOutputs(compiled, inputs)
-	const owner = ({ kind, name }: ExpressionDefinitionRef): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name })
+	const owner = <T extends ExpressionReadTarget>({ kind, name }: T) => ({ kind, name: writtenName({ kind, name }) }) as T
 	return {
 		success: true,
 		formulas: Object.assign(Object.create(null), Object.fromEntries(formulas.map(name => [name, liftFormula(compiled, lowered, name, target => result.formulas[target]!, lists)]))),
@@ -82,21 +82,47 @@ function lifted<T extends { path: readonly (string | number)[] }>(lowered: Lower
  * 對一組來源輸入求一個性質（D361）：先求前提，再照 `followUp` 算出第二組輸入（沒列的名詞照抄），最後求 `holds`；
  * `run: "followUp"` 的引用在第二組輸入上另外求值。第二組輸入超出名詞的範圍時是 `discarded`。輸入要寫性質用到的名詞。
  */
-export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
+export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, request: ExpressionPropertyEvaluationRequest = {}): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	const lowered = compiled?.lowered
 	const needed = compiled && typeof property === 'string' ? compiled.properties.get(property) : undefined
 	if (!compiled || !lowered || !needed)
-		return evaluation.evaluateExpressionProperty(handle, property, inputs)
+		return evaluation.evaluateExpressionProperty(handle, property, inputs, request)
 	const given = lowerInputs(compiled, inputs, needed)
-	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs)
+	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs, request)
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {
 		...result,
 		...(result.followUp ? { followUp: liftInputs(compiled, result.followUp) } : {}),
 		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
+		...(result.comparisons ? { comparisons: distinct(lifted(lowered, result.comparisons), record => JSON.stringify(record)) } : {}),
+		...(result.reads ? { reads: liftedReads(compiled, result.reads) } : {}),
+		...(result.holdsReads ? { holdsReads: distinct(liftedRefs(compiled, result.holdsReads), ({ kind, name }) => JSON.stringify([kind, name])) } : {}),
 	} as ExpressionPropertyEvaluation
+}
+
+/** 展開之後的名稱換回作者寫的：`record` 的公式和名詞拆成一格一個，Predicate 不拆。 */
+function writtenName({ kind, name }: ExpressionReadTarget): string {
+	return kind === 'predicate' ? name : splitName(name)[0]
+}
+
+/** 展開之後的定義和名詞換回作者寫的；為了展開另外加的不列。 */
+function liftedRefs({ definition }: CompiledExpression, refs: readonly ExpressionReadTarget[]): readonly ExpressionReadTarget[] {
+	const written = { formula: definition.formulas, predicate: definition.predicates, noun: definition.nouns }
+	return refs
+		.map((ref): ExpressionReadTarget => ({ kind: ref.kind, name: writtenName(ref) }))
+		.filter(({ kind, name }) => Object.hasOwn(written[kind] ?? {}, name))
+}
+
+/** `followUp` 的名詞和它們讀到的定義換回作者寫的（{@link liftedRefs}）。 */
+function liftedReads(compiled: CompiledExpression, reads: Readonly<Record<string, readonly ExpressionReadTarget[]>>): Readonly<Record<string, readonly ExpressionReadTarget[]>> {
+	const found = new Map<string, ExpressionReadTarget[]>()
+	for (const [noun, refs] of Object.entries(reads)) {
+		const [name] = splitName(noun)
+		found.set(name, [...found.get(name) ?? [], ...liftedRefs(compiled, refs)])
+	}
+	return Object.assign(Object.create(null), Object.fromEntries([...found].map(([noun, refs]) => [noun, distinct(refs, ({ kind, name }) => JSON.stringify([kind, name]))])))
 }
 
 /**
@@ -243,8 +269,9 @@ function asked<T extends Outcome>(handle: ValidatedExpressionDefinition, claim: 
 	const [first] = [...results].sort((a, b) => worst(a) - worst(b)) as [T]
 	const counts = results.flatMap(result => 'counts' in result && result.counts ? [result.counts] : [])
 	const total = (key: keyof ExpressionSampleCounts): number => counts.reduce((sum, item) => sum + item[key], 0)
-	const combined = counts.length > 1 && 'counts' in first
-		? { ...first, counts: { samples: total('samples'), checked: total('checked'), unmet: total('unmet'), discarded: total('discarded'), failed: total('failed'), limited: total('limited') } }
+	// 樣本太少的（D526）只寫自己的樣本，和 `distinct` 才對得上；通過的，`distinct` 用最少的那一個，全部都沒有別種輸入才寫 `exhausted`。
+	const combined = counts.length > 1 && 'counts' in first && !(first.status === 'incomplete' && first.reason === 'few-samples')
+		? { ...first, ...fewest(first, results), counts: { samples: total('samples'), checked: total('checked'), unmet: total('unmet'), discarded: total('discarded'), failed: total('failed'), limited: total('limited') } }
 		: first
 	const outcome = liftOutcome(compiled, lowered, combined.status === 'sampled' ? withBounded(combined, results) : combined)
 	if (outcome.status !== 'counterexample' || typeof claim !== 'object' || !proof.asksFollowUp(claim.kind) || !('diagnostic' in outcome))
@@ -252,6 +279,15 @@ function asked<T extends Outcome>(handle: ValidatedExpressionDefinition, claim: 
 	// 裡面的清單接成一份，位置要照作者寫的輸入才換得回來：用換回來的反例再求一次。
 	const again = evaluateExpressionFollowUp(handle, claim as ExpressionFollowUpClaim, outcome.inputs)
 	return again.success && again.outcome === 'violated' ? { ...outcome, diagnostic: again.diagnostic } : outcome
+}
+
+/** 分開檢查的幾個合成一個時的 `distinct` 和 `exhausted`。 */
+function fewest(first: Outcome, results: readonly Outcome[]): { distinct?: number, exhausted?: true } {
+	if (first.status !== 'passed' && first.status !== 'sampled')
+		return {}
+	const sampled = results.filter(result => result.status === 'passed' || result.status === 'sampled')
+	const repeated = sampled.some(result => result.distinct !== undefined)
+	return { distinct: repeated ? Math.min(...sampled.map(result => result.distinct ?? result.counts.checked)) : undefined, exhausted: sampled.every(result => result.exhausted) ? true : undefined } as { distinct?: number, exhausted?: true }
 }
 
 /** 反例、沒有完成、用線性算術證的、用區間分析證的。 */
@@ -269,9 +305,9 @@ export function proveExpression(handle: ValidatedExpressionDefinition, claim: Ex
 
 /**
  * 抽樣檢查一個主張（寫法和 `proveExpression` 的主張相同）。樣本是主張用到的名詞的合法輸入，偏向範圍的兩端和定義裡的
- * 門檻兩側；找到反例時縮到局部最小。同一份定義、主張和設定，結果一定相同。
+ * 門檻兩側；找到反例時縮到局部最小。同一份定義、主張和設定，結果一定相同。`limits` 是找抽樣起點的證明用的預算。
  */
-export function sampleExpression(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: ExpressionSamplingOptions = {}): ExpressionSampleResult {
+export function sampleExpression(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: ExpressionSamplingOptions & { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionSampleResult {
 	// 有欄位檢查到主張時，別的欄位沒有樣本檢查到不算沒有完成。
 	return asked(handle, claim, (target, item) => sampling.sampleExpression(target, item, options), result =>
 		result.status === 'counterexample' ? 0 : result.status === 'passed' ? 2 : result.reason === 'no-samples' ? 3 : 1)

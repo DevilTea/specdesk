@@ -18,8 +18,9 @@ import { evaluateExpression } from './evaluation'
 import { followUpGoals } from './follow-up'
 import { fieldScalar, itemLimit } from './lists'
 import { originalInputs } from './own-reads'
-import { askedOwn, asksFollowUp, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
+import { askedOwn, asksFollowUp, checkClaim, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
+import { onlyIfOf } from './records'
 import { formatDuration } from './time'
 
 /** 最多查到幾筆：有些主張每個大小都很快證得出來，要有一個停的地方。 */
@@ -118,15 +119,90 @@ export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: Ex
 	return { status: 'bounded', bounded: { size: done, ...(unreached ? { unreached } : {}) } }
 }
 
-/** 這個大小碰不到的地方；都碰得到時是 undefined。 */
-function missed(compiled: CompiledExpression, claimed: ClaimTarget, goals: readonly Goal[], size: number, limits: ExpressionProofLimits): ExpressionBounded['unreached'] {
-	const budget = new Shared(limits)
-	// 前提：性質問走不走得到 `holds`，問第二組輸入合不合法的問檢查得到嗎，其他的問 `assume` 會不會成立。
-	const premise = asksFollowUp(claimed.kind)
+/** 「前提不會成立」：性質問走不走得到 `holds`，問第二組輸入合不合法的問檢查得到嗎，其他的問 `assume` 會不會成立；沒有前提時是 undefined。 */
+function premiseOf(compiled: CompiledExpression, claimed: ClaimTarget): Goal | undefined {
+	return asksFollowUp(claimed.kind)
 		? followUpGoals(compiled, claimed).unreached
 		: claimed.property === undefined
 			? claimed.assume === undefined ? undefined : goalOf(compiled, { kind: 'never', predicate: claimed.assume })
 			: goalOf(compiled, { kind: 'vacuous', property: claimed.property })
+}
+
+/** 找前提成立的輸入時試的大小：小的便宜，幾個不同的大小找到的也不同。 */
+const WITNESS_SIZES = [1, 2, 4] as const
+
+/**
+ * 內部用：由證明層找幾組前提成立的輸入，給抽樣當起點（sampling.ts）；每一組都用求值器確認過，檢查得到主張。沒有前提、找不到、或這種前提證明層處理不了時是空的。
+ */
+export function premiseWitnesses(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, limits: ExpressionProofLimits): readonly ExpressionInputs[] {
+	const premise = premiseOf(compiled, claimed)
+	if (!premise)
+		return []
+	const nouns = claimNouns(compiled, claimed)
+	// 第二組輸入翻不成線性公式、或太貴時，只問來源輸入的前提：找到的一樣要用求值器確認。
+	const [source] = premise.assume.filter(name => name.endsWith('#assume'))
+	const questions = [premise, ...(source === undefined ? [] : [{ ...premise, predicate: source, assume: [], require: [], unsupported: undefined }])]
+	const budget = new Shared(limits)
+	return WITNESS_SIZES.flatMap((size) => {
+		for (const { unsupported, ...question } of questions) {
+			const solved = solveGoal({ ...question, ...(unsupported ? { unsupported } : {}) }, budget.now, size, budget.spend)
+			const inputs = solved.status === 'candidate' ? completed(compiled, nouns, solved.inputs) : undefined
+			if (inputs && ['holds', 'counterexample'].includes(checkClaim(handle, claimed, inputs).outcome))
+				return [inputs]
+		}
+		return []
+	})
+}
+
+/** {@link otherInput} 的答案：`none` 是證明了沒有別的，`unknown` 是問不出來。 */
+export type OtherInput = { status: 'none' | 'unknown' } | { status: 'found', inputs: ExpressionInputs }
+
+/**
+ * 內部用：除了 `checked` 這幾組，還有沒有前提成立的輸入。抽樣用它分出「只有這幾種，而且都檢查過」和「只找到這幾種」（sampling.ts）。讀的名詞都是純量時才問得出來；回傳的函式每次問都用同一份 `limits`。
+ */
+export function otherInput(compiled: CompiledExpression, claimed: ClaimTarget, limits: ExpressionProofLimits): (checked: readonly ExpressionInputs[]) => OtherInput {
+	const { nouns, formulas, predicates, properties } = compiled.definition as ExpressionDefinition
+	const names = claimNouns(compiled, claimed)
+	const budget = new Shared(limits)
+	const premise = claimed.property === undefined ? claimed.assume === undefined ? undefined : { predicate: claimed.assume } : properties![claimed.property]!.assume
+	const equalTo = (inputs: ExpressionInputs): ExpressionPredicate => ({ op: 'all', args: names.map((noun): ExpressionPredicate => {
+		const given: ExpressionPredicate = { op: 'isPresent', args: [{ noun }] }
+		const type = nouns[noun]!.type as ExpressionScalarType
+		const value = inputs[noun]
+		if (value === null)
+			return { op: 'not', args: [given] }
+		const literal: ExpressionNode = type.type === 'boolean' || type.type === 'enum' || type.type === 'text'
+			? { literal: { type: type.type, value } as ExpressionLiteral }
+			: boundLiteral(type as NumericExpressionType, value as string)
+		const equal: ExpressionPredicate = { op: 'eq', args: [{ noun }, literal] }
+		return mayBeAbsent(type) ? { op: 'all', args: [given, equal] } : equal
+	}) })
+	return (checked) => {
+		if (names.length === 0)
+			return { status: 'none' }
+		if (names.some(name => nouns[name]!.type.type === 'list' || nouns[name]!.type.type === 'set'))
+			return { status: 'unknown' }
+		const other: ExpressionPredicate = { op: 'all', args: [...(premise ? [premise] : []), ...checked.map((inputs): ExpressionPredicate => ({ op: 'not', args: [equalTo(inputs)] }))] }
+		const asked = compileExpression({ nouns, ...(formulas ? { formulas } : {}), predicates: { ...predicates, [HIDDEN]: { predicate: other } } }, compiled.limits, true)
+		if (!('order' in asked))
+			return { status: 'unknown' }
+		const solved = solveGoal(goalOf(asked, { kind: 'never', predicate: HIDDEN }), budget.now, undefined, budget.spend)
+		if (solved.status === 'candidate')
+			return { status: 'found', inputs: completed(compiled, names, solved.inputs) }
+		return { status: solved.status === 'proved' ? 'none' : 'unknown' }
+	}
+}
+
+/** 這個名詞可能沒有值（自己可以不給、外層的 `record` 沒有給，或 `onlyIf`）。 */
+function mayBeAbsent(type: ExpressionScalarType): boolean {
+	const { optional, within } = type as { optional?: boolean, within?: string }
+	return optional === true || within !== undefined || onlyIfOf(type) !== undefined
+}
+
+/** 這個大小碰不到的地方；都碰得到時是 undefined。 */
+function missed(compiled: CompiledExpression, claimed: ClaimTarget, goals: readonly Goal[], size: number, limits: ExpressionProofLimits): ExpressionBounded['unreached'] {
+	const budget = new Shared(limits)
+	const premise = premiseOf(compiled, claimed)
 	if (premise && !reached(premise, size, budget))
 		return 'premise'
 	for (const goal of goals) {

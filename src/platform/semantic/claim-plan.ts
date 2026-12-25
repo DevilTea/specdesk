@@ -1,3 +1,4 @@
+import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { anchorsOf } from './anchors'
 import { breather } from './breather'
 import { choiceSubjects } from './choice-checks'
@@ -66,16 +67,26 @@ export function claimsIn(world: ExpressionWorld): readonly PlannedClaim[] {
 	return claims.length > limit ? claims.slice(0, limit) : claims
 }
 
-/** 這份內容要檢查的主張的鍵（`claim-slice.ts`）：鍵相同的主張結果一定相同，用來看另一份內容改到了哪些。沒有裝執行的地方時是空的。 */
-export async function claimKeys(world: ExpressionWorld): Promise<ReadonlySet<string>> {
-	const keys = new Set<string>()
+/**
+ * 兩份內容之間認同一個主張：哪一個主張（公式、Predicate、性質照 ID；錨點照內容，和 `stablePathIn` 相同；其他照操作、結果和名詞），加上它的鍵。鍵（`claim-slice.ts`）只說讀到的內容相同、
+ * 結果一定相同（D526），不說是同一個：複製一條 Rule，兩個主張的鍵相同。所以「有沒有改到」比這個，只有「要不要再算」才比鍵。
+ */
+export function claimMark({ world, subject, key }: Readonly<{ world: ExpressionWorld; subject: ClaimSubject; key: string }>): string {
+	const anchor = subject.kind === 'anchor' || subject.kind === 'invariant' ? anchorsOf(world.rule(subject.rule)?.data ?? {})[subject.index] : undefined
+	const which = anchor && 'rule' in subject ? [subject.kind, subject.rule, Buffer.from(canonicalJsonBytes(anchor)).toString()] : subject
+	return JSON.stringify([which, key])
+}
+
+/** 這份內容要檢查的主張（{@link claimMark}），用來看另一份內容改到了哪些。沒有裝執行的地方時是空的。 */
+export async function claimMarks(world: ExpressionWorld): Promise<ReadonlySet<string>> {
+	const marks = new Set<string>()
 	const breathe = breather()
 	for (const { subject } of claimsIn(world)) {
 		const key = claimStatus(world, subject)?.key
-		if (key !== undefined) keys.add(key)
+		if (key !== undefined) marks.add(claimMark({ world, subject, key }))
 		await breathe()
 	}
-	return keys
+	return marks
 }
 
 /** 超過上限、不檢查的主張。 */
@@ -105,11 +116,14 @@ export function withoutResult(look: ClaimLook | undefined): look is 'pending' | 
 	return look === 'pending' || look === 'unavailable' || look === 'outside'
 }
 
+/** 一個看過、不在 {@link ClaimGate.open} 的主張。 */
+export type SeenClaim = Readonly<{ node: string; world: ExpressionWorld; subject: ClaimSubject; key?: string; skipped?: true }>
+
 export type ClaimGate = Readonly<{
 	look: (world: ExpressionWorld, subject: ClaimSubject, place: ClaimPlace) => ClaimLook
 	open: readonly OpenClaim[]
-	/** 看過的其他主張：有結果的帶鍵，超過上限的沒有。`wait` 和沒有裝執行的地方時不記。 */
-	seen: readonly Readonly<{ node: string; key?: string }>[]
+	/** 看過的其他主張：有結果的帶鍵，超過上限的標 `skipped`。沒有裝執行的地方時（結果直接算好了）兩個都沒有：不知道鍵。`wait` 時不記。 */
+	seen: readonly SeenClaim[]
 	counts: Readonly<{ done: number; skipped: number }>
 }>
 
@@ -132,7 +146,7 @@ const LIMITED: Readonly<Record<ClaimSubject['kind'], boolean>> = {
 export function claimGate(mode: 'wait' | 'now'): ClaimGate {
 	const open: OpenClaim[] = []
 	const counts = { done: 0, skipped: 0 }
-	const seen: { node: string; key?: string }[] = []
+	const seen: SeenClaim[] = []
 	return {
 		open,
 		seen,
@@ -140,13 +154,13 @@ export function claimGate(mode: 'wait' | 'now'): ClaimGate {
 		look: (world, subject, place) => {
 			if (LIMITED[subject.kind] && claimSkipped(world, subject)) {
 				counts.skipped++
-				if (mode === 'now') seen.push({ node: place.node })
+				if (mode === 'now') seen.push({ node: place.node, world, subject, skipped: true })
 				return 'skipped'
 			}
 			const found = mode === 'now' ? claimStatus(world, subject) : undefined
 			if (!found || found.status.state === 'done') {
 				counts.done++
-				if (found) seen.push({ node: place.node, key: found.key })
+				if (mode === 'now') seen.push({ node: place.node, world, subject, ...(found ? { key: found.key } : {}) })
 				return 'ready'
 			}
 			open.push({ ...place, subject, world, key: found.key, status: found.status })
