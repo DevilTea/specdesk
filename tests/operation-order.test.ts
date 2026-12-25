@@ -131,19 +131,47 @@ describe('everything else is still a change (D516, D147, D463)', () => {
 })
 
 describe('existing digests (D516)', () => {
-	it('keep their value when the lists were already in the order they are compared in', async () => {
+	/** D516 之前的算法：只有 `params` 和 `returns` 照 ID 排序，`changes`、`events` 照寫的順序。 */
+	const BEFORE = {
+		...PRODUCT_IMPACT_POLICY,
+		digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind !== 'operation'
+			? PRODUCT_IMPACT_POLICY.digestContent!(kind, content)
+			: { ...content, params: [...(content as Content).params].sort(), outcomes: (content as Content).outcomes.map(outcome => Array.isArray(outcome.returns) ? { ...outcome, returns: [...outcome.returns].sort() } : outcome) },
+	}
+	const byLifecycle = (data: Content) => placed(data).events.sort((a, b) => a.lifecycleId! < b.lifecycleId! ? -1 : a.lifecycleId! > b.lifecycleId! ? 1 : 0)
+	const sorted = (data: Content) => {
+		placed(data).changes.sort()
+		byLifecycle(data)
+	}
+
+	it.each<readonly [string, boolean, (data: Content) => void]>([
+		['changes in ID order and events in Lifecycle ID order', true, sorted],
+		['params and returns in any order', true, (data) => {
+			sorted(data)
+			data.params.sort().reverse()
+			placed(data).returns.sort().reverse()
+		}],
+		['two events of one Lifecycle in either order', true, (data) => {
+			sorted(data)
+			const at = placed(data).events.findIndex((item, index, list) => item.lifecycleId === list[index + 1]?.lifecycleId)
+			swap(placed(data).events, at, at + 1)
+		}],
+		['changes in another order', false, (data) => {
+			sorted(data)
+			placed(data).changes.reverse()
+		}],
+		['events of two Lifecycles in another order', false, (data) => {
+			sorted(data)
+			placed(data).events.reverse()
+		}],
+	])('%s: the same digest as before is %s', async (_title, same, change) => {
 		const space = await workspace()
-		const { after, data } = await rewrite(space, (content) => {
-			content.params.sort()
-			for (const list of [placed(content).changes, placed(content).returns]) list.sort()
-			placed(content).events.sort((a, b) => a.lifecycleId! < b.lifecycleId! ? -1 : a.lifecycleId! > b.lifecycleId! ? 1 : 0)
-		})
-		expect(data.outcomes).toHaveLength(3)
-		// 沒有這個正規化時（D516 之前的算法）算出的 digest。
-		const plain = { ...PRODUCT_IMPACT_POLICY, digestContent: (_kind: string, content: Readonly<Record<string, unknown>>) => content }
-		clearDerivedIndexCache()
-		const again = await indexOf(space.engine)
-		expect(nodeDigests(again, plain).get(space.op)!.digest).toBe(nodeDigests(after, PRODUCT_IMPACT_POLICY).get(space.op)!.digest)
+		const { after } = await rewrite(space, change)
+		const now = nodeDigests(after, PRODUCT_IMPACT_POLICY)
+		const previous = nodeDigests(after, BEFORE)
+		expect(now.get(space.op)!.digest === previous.get(space.op)!.digest).toBe(same)
+		// 操作以外的節點都不變。
+		for (const [id, state] of previous) if (id !== space.op) expect(now.get(id)!.digest, state.kind).toBe(state.digest)
 	})
 })
 
