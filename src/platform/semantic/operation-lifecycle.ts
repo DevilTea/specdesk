@@ -276,7 +276,8 @@ export function resolveFromCandidates(operation: WorldOperation, start: string, 
 		const availability = (outcome: StoredOutcome): readonly EventAvailability[] => {
 			const events = outcome.events ?? []
 			const statuses: EventAvailability[] = events.map(() => ({ status: 'available' }))
-			for (const lifecycleId of new Set(events.map(event => event.lifecycleId))) {
+			// 照 ID 的順序看，不照 `events` 的順序：不同 Lifecycle 之間換順序（D516）時，先分哪一份、求不出的種類都不變。
+			for (const lifecycleId of [...new Set(events.map(event => event.lifecycleId))].sort()) {
 				const positions = events.flatMap((event, at) => event.lifecycleId === lifecycleId ? [at] : [])
 				const created = outcome.creates === lifecycleId
 				const found = before(lifecycleId, created)
