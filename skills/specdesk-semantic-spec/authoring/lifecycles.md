@@ -90,7 +90,7 @@ They see order only, not data. Whether a state can be reached given how the data
 ```
 
 - A `condition` Rule may hold a decision table whose `guards` decide the event (decision-tables.md).
-- An `invariant` on a state is checked only on the rows that reach it: at most **examples**, and `validate_change_set` does not say so. With `assume`, which says what may be taken for granted about the data in that state, it is also sampled. On the anchor, `predicate` is a name, but `assume` is an expression: `"predicate": "isEmpty", "assume": { "predicate": "isClosed" }`. State in `assume` only what the requirement guarantees.
+- An `invariant` on a state is checked only on the rows that reach it: at most **examples**, and `validate_change_set` does not say so. With `assume`, which says what may be taken for granted about the data in that state, it is also sampled. On the anchor, `predicate` is a name, but `assume` is an expression: `"predicate": "isEmpty", "assume": { "predicate": "isClosed" }`. State in `assume` only what the requirement guarantees. **Nothing checks the `assume` itself, and the sampling does not look at the effects of operations**: it only asks whether the predicate follows from the `assume`. So an operation that enters the state with wrong values is still found only by a row. Give each such operation a row whose values do not satisfy the predicate before it.
 
 ## 4. Counts and time
 

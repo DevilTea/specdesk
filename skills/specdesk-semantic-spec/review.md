@@ -7,7 +7,7 @@ The question behind every check: is each piece of logic written so that it can b
 ## How to read a change set
 
 1. `get_changes`: what changed, with example rows as their own entries.
-2. `get_semantic_node` on each changed Rule: its content, the `text` generated from the structure, dependencies, and the level of every claim in `checks`. A Rule with a decision table has `decisionTableCheck` with the exact gaps, overlaps and contradictions. A Scenario has `examples.rows`, computed as validate does, and `boundaries` with what no row covers.
+2. `get_semantic_node` on each changed Rule: its content, the `text` generated from the structure, dependencies, and the level of the claims in `checks` (for an invariant on an operation, read `claim` in `evidence` of `get_coverage` instead). A Rule with a decision table has `decisionTableCheck` with the exact gaps, overlaps and contradictions. A Scenario has `examples.rows`, computed as validate does, and `boundaries` with what no row covers.
 3. `validate_change_set` with `wait: true` until `checks.complete` is true. `preExisting: true` marks what the base already had; the others belong to this change set.
 4. `get_impact`: who refers to what changed. A Scenario whose rows alone changed shows `changed: false` there; `get_changes` lists the rows.
 5. `get_coverage`: the evidence of every Rule, also of Rules nobody pointed you to. `get_spec_materials` with `materials: ["rules", "readiness"]` shows what an implementer would get, with what blocks it. A Lifecycle scope brings in the whole Features of the Rules anchored on it. `handoff.checks_pending` means there is nothing to judge yet.
@@ -93,7 +93,7 @@ Camel-case English that says what the value is; no two names for one thing (`fin
 - When items are removed, the requirement says what happens to what points to them. A noun listed in `changes` without an effect is not checked for this (`operation.change_not_computed`).
 - An `invariant` is something that stays true, not something that becomes true. Nobody checks that the first state satisfies it: ask who makes sure.
 - `anchor.invariant_not_checked` and `operation.change_not_computed` mean that nothing was checked. Such an invariant protects nothing: ask for what is missing. `*_incomplete` means that the check started and did not finish.
-- An `invariant` on a Lifecycle state has rows that reach the state, and an `assume` that says only what the requirement guarantees. Without `assume` only the rows check it, and `validate_change_set` does not say so.
+- An `invariant` on a Lifecycle state has rows that reach the state, and an `assume` that says only what the requirement guarantees. Whether an operation makes it true is checked only by rows, with or without `assume`, and `validate_change_set` does not say so (authoring/lifecycles.md, section 3).
 - An event some state does not allow has a `whenUnavailable` that the requirement agrees with.
 
 > "A token creates a token" gives `forbidden`, but no row reaches `created`, so the effect on `tokens` is never checked.

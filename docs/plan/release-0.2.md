@@ -25,7 +25,7 @@
 5. **換版**：停掉舊的再啟動新的，不要讓兩個版本同時用一個資料目錄（[deploy/README.md](../../deploy/README.md)「更新」）。啟動時自動完成 migration；`/api/health` 回 200 才算好。映像要自己建置和標版本：CI 只建來測試，沒有推到任何 registry。`deploy/.env.example` 的 `ghcr.io/deviltea/specdesk:0.1.0` 是範例；0.2 的標籤待確認。
 6. **重裝 skill**：見下一節。沒有做這一步，Agent 會照舊的寫法寫，也會呼叫已經改名的工具。
 7. **重新連線 MCP**：讓用戶端重新讀工具清單。
-8. **看一次既有的規格**：開一個變更集，呼叫 `validate_change_set` 並帶 `wait: true`，直到 `checks.complete` 是 true，再照[診斷的變化](#既有的規格可能多出或少掉的診斷)處理。變更集是空的，所以會有一個錯誤 `merge.empty`，`mergeBlocked` 是 true，不用理它；看完放棄這個變更集就好。接著呼叫 `get_coverage`：沒有例子的門檻（`example.boundary_uncovered`）和沒有例子的不變量（`anchor.invariant_examples_empty`）只列在那裡，validate 不會報。證明的結果只放在記憶體，重新啟動後第一次會久一點。
+8. **看一次既有的規格**：開一個變更集，呼叫 `validate_change_set` 並帶 `wait: true`，直到 `checks.complete` 是 true，再照[診斷的變化](#既有的規格可能多出或少掉的診斷)處理。變更集是空的，所以會有一個錯誤 `merge.empty`，`mergeBlocked` 是 true，不用理它；看完放棄這個變更集就好。接著呼叫 `get_coverage`（分頁回傳，一頁最多 500 條 Rule，用 `nextOffset` 讀到完）：沒有例子的門檻（`example.boundary_uncovered`）和沒有例子的不變量（`anchor.invariant_examples_empty`）只列在那裡，validate 不會報。證明的結果只放在記憶體，重新啟動後第一次會久一點。
 
 ### 一定要重裝 skill
 

@@ -121,8 +121,8 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 | It reads a noun in `changes` that has no effect | Write the effect |
 | It reads a returned noun that this outcome does not return | Anchor it on an outcome that returns the noun |
 | It reads a returned noun that no effect computes | Write the effect. When there is no way to write it yet (operation-values.md), say so in the statement |
-| It reads a table output whose table reads a noun the outcome changes or returns | Read a formula that says the same as the output, or the nouns themselves. Those are computed again after the effects; an output is not |
-| It reads the state of a Lifecycle that the outcome moves or creates, also through a table | Anchor it on the state in the Lifecycle instead, **with `assume`** (lifecycles.md, section 3). Without `assume` only the rows check it there, and no finding says so |
+| It reads a table output whose table reads a noun the outcome changes or returns | Read a formula or a Predicate that says the same as the output (a Predicate when the output is a boolean), or the nouns themselves. Those are computed again after the effects; an output is not |
+| It reads the state of a Lifecycle that the outcome moves or creates, also through a table | Anchor it on the state in the Lifecycle instead, **with `assume`**, and add a row that enters the state from values that do not satisfy it yet. Even then only that row checks what this operation does (lifecycles.md, section 3) |
 
 **Started, but not finished** (`checkIncomplete`): `effect.conflict_check_incomplete`, `effect.result_check_incomplete`, `effect.value_check_incomplete`, `anchor.invariant_proof_incomplete`, `operation.composition_check_incomplete`, `operation.event_check_incomplete`.
 
