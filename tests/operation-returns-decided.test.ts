@@ -89,7 +89,8 @@ describe('a returned noun with definedBy has a value before the operation (D515 
 			// 剩下的全部用掉。
 			effect('use', { used: { op: 'add', args: [{ noun: 'used' }, { noun: 'remaining' }] } }),
 		])
-		expect(problems(await validate(engine))).toEqual([])
+		// 沒有剩下的時候一定超過上限，先給的是 exceeded，所以 forbidden 選不到（D531）。
+		expect(problems(await validate(engine))).toMatchObject([{ code: 'operation.outcome_never_selected', path: '/outcomes/1' }])
 	})
 
 	it('decides the outcome from the value before, and compares the value after', async () => {

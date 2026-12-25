@@ -165,8 +165,8 @@ export type OpenCheckView = Readonly<{
 	node: string
 	path: string
 	target?: string
-	/** `definition`：公式、Predicate 或性質；`anchor`：在 `assume` 下抽樣的 invariant 錨點；`effect`：兩個 `effect` 的比對；`effectValues`：`effect` 會不會讀到沒給的值（D498 (1)）；`effectResult`：操作後的值合不合型別（D519）；`invariant`：`effect` 之後的 invariant。 */
-	claim: 'definition' | 'anchor' | 'effect' | 'effectValues' | 'effectResult' | 'invariant'
+	/** `definition`：公式、Predicate 或性質；`anchor`：在 `assume` 下抽樣的 invariant 錨點；`effect`：兩個 `effect` 的比對；`effectValues`：`effect` 會不會讀到沒給的值（D498 (1)）；`effectResult`：操作後的值合不合型別（D519）；`outcomeSelection`：有沒有輸入選得到一個結果（D531）；`invariant`：`effect` 之後的 invariant。 */
+	claim: 'definition' | 'anchor' | 'effect' | 'effectValues' | 'effectResult' | 'outcomeSelection' | 'invariant'
 	/** `running` 還在算、`queued` 排隊中、`unavailable` 算過沒有結果（檢查的 worker 中途死掉）。 */
 	state: 'running' | 'queued' | 'unavailable'
 	resource?: Readonly<{ kind: string; id: string; title: string }>

@@ -14,6 +14,7 @@ import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/ex
 import { setGuardLimits } from '../src/platform/semantic/guard-limits'
 import { indexLifecycleResolver } from '../src/platform/semantic/index-contributors'
 import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effectConflictSubjects, effectValueSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkOutcomeSelection, outcomeSelectionSubjects } from '../src/platform/semantic/outcome-selection'
 import { assessExpressions, assessTable } from '../src/platform/semantic/spec-mutants'
 import { expressionWorkspace, indexOf, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -125,6 +126,7 @@ beforeAll(async () => {
 		unrelated: { kind: 'definition', id: world.propertiesOf(ids['tmp:follow']!)[0]!.id },
 		lit: { kind: 'anchor', rule: ids['tmp:lit']!, index: 0 },
 		conflict: { kind: 'effect', operation: ids['tmp:op']!, outcome: added, noun: ids['tmp:count']! },
+		selected: { kind: 'outcomeSelection', operation: ids['tmp:op']!, outcome: added },
 		keeps: { kind: 'invariant', rule: ids['tmp:keeps']!, index: 0 },
 		end: { kind: 'boundary', rule: ids['tmp:over']!, missing: { kind: 'domainEnd', end: { kind: 'formula', target: formula.id, bound: 'max', value: '5', path: '' } } },
 		few: { kind: 'condition', rule: ids['tmp:vipRule']!, target: { op: 'lt', args: [{ noun: ids['tmp:count']! }, int('2')] } },
@@ -149,6 +151,10 @@ async function whole(original: readonly WorldResource[], asked: ClaimSubject): P
 		case 'effectValues': {
 			const found = effectValueSubjects(world, subject.rule).find(item => item.effect.index === subject.index)
 			return found ? checkEffectValues(world, found, lifecycles, 'here') : 'absent'
+		}
+		case 'outcomeSelection': {
+			const found = outcomeSelectionSubjects(world, subject.operation).find(item => item.outcome === subject.outcome)
+			return found ? checkOutcomeSelection(world, found, lifecycles, 'here') : 'absent'
 		}
 		case 'invariant': {
 			const found = invariantSubject(world, subject.rule, subject.index)
@@ -275,26 +281,26 @@ describe('the cache key of a claim (D499, A2 and A3)', () => {
 		['a formula in the middle of the chain', () => swapped('tmp:over', '"max":"5"', '"max":"6"'), ['enough', 'over', 'end', 'mutants']],
 		['a noun that only a followUp names, as a field name', () => swapped('tmp:goal', '"max":"9"', '"max":"8"'), ['unrelated']],
 		['a property', () => swapped('tmp:prop', '"value":"4"', '"value":"3"'), ['bounded']],
-		['a noun type', () => swapped('tmp:count', '"max":"9"', '"max":"8"'), ['base', 'bounded', 'conflict', 'enough', 'keeps', 'lit', 'over', 'vipOrFew', 'end', 'few', 'mutants', 'unrelated']],
+		['a noun type', () => swapped('tmp:count', '"max":"9"', '"max":"8"'), ['base', 'bounded', 'conflict', 'selected', 'enough', 'keeps', 'lit', 'over', 'vipOrFew', 'end', 'few', 'mutants', 'unrelated']],
 		['the key of a noun, which the messages show', () => swapped('tmp:spare', '"spare"', '"extra"'), ['spareLow']],
 		['the pattern of a text noun', () => swapped('tmp:code', '{1,3}', '{1,2}'), ['codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
 		['the pattern of matches in a Predicate a property reads', () => swapped('tmp:codes', 'A.*', 'B.*'), ['codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
 		['the letters foldCase treats as equal', () => swapped('tmp:sameCode', '"ascii"', '"unicode"'), ['folded', 'sameCode', 'wrong']],
-		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'holdsGold', 'vipOrFew', 'heavy', 'cells', 'few']],
+		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'selected', 'holdsGold', 'vipOrFew', 'heavy', 'cells', 'few']],
 		['the list a ref names', () => swapped('tmp:apps', '"max":"9"', '"max":"8"'), ['heavy', 'holdsGold']],
-		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'vipOrFew', 'cells', 'few']],
-		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'vipOrFew', 'few']],
+		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'selected', 'vipOrFew', 'cells', 'few']],
+		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'selected', 'vipOrFew', 'few']],
 		['whether a noun may be left out', () => edited('tmp:coupon', (data) => { delete (data.type as Record<string, unknown>).optional }), ['couponSmall', 'pays']],
 		['the condition on the outcome of an effect', () => swapped('tmp:payRule', '"value":"0"', '"value":"1"'), ['pays']],
 		['the assume of an anchor', () => swapped('tmp:lit', '"value":"9"', '"value":"8"'), ['lit']],
-		['the outcomes of the operation', () => edited('tmp:op', (data) => { delete (data.outcomes as Record<string, unknown>[])[0]!.events }), ['conflict']],
-		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'lit']],
-		['the condition of another Rule on the operation', () => swapped('tmp:room', '"value":"6"', '"value":"4"'), ['conflict']],
-		['another effect on the operation', () => swapped('tmp:effect2', '"value":"2"', '"value":"1"'), ['conflict']],
-		['one Rule less on the operation', () => resources.filter(item => item.id !== ids['tmp:room']), ['conflict']],
+		['the outcomes of the operation', () => edited('tmp:op', (data) => { delete (data.outcomes as Record<string, unknown>[])[0]!.events }), ['conflict', 'selected']],
+		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'selected', 'lit']],
+		['the condition of another Rule on the operation', () => swapped('tmp:room', '"value":"6"', '"value":"4"'), ['conflict', 'selected']],
+		['another effect on the operation', () => swapped('tmp:effect2', '"value":"2"', '"value":"1"'), ['conflict', 'selected']],
+		['one Rule less on the operation', () => resources.filter(item => item.id !== ids['tmp:room']), ['conflict', 'selected']],
 		['one Rule more on the operation', () => [...resources, { ...resources.find(item => item.id === ids['tmp:bumpEffect'])!, id: '01900000-0000-7000-8000-000000000001', file: 'semantic/rules/01900000-0000-7000-8000-000000000001.json' }], ['keeps']],
 		['a deleted Rule', () => flagged('tmp:base'), ['base', 'bounded', 'enough', 'lit', 'over', 'end', 'mutants']],
-		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew', 'cells', 'end', 'mutants', 'unrelated', 'few', 'codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
+		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'selected', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew', 'cells', 'end', 'mutants', 'unrelated', 'few', 'codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
 	])('changes with %s', (_, change, expected) => {
 		expect(changedKeys(change())).toEqual([...expected].sort())
 	})
