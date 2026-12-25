@@ -717,6 +717,17 @@ describe('params that point to items the operation removes (design §4.1)', () =
 		expect((await invariantVerdict(engine, ids['tmp:gone']!)).verdict.status).toBe('proved')
 	})
 
+	it('still checks the ref of the param after the operation when the lists are only mapped', async () => {
+		const [, type, , , , some] = params[0]
+		const { engine, ids } = await workspace([
+			...base(type(1), undefined, 1, some).slice(0, -1),
+			effect('tmp:r', 'go', 'done', { items: { op: 'map', set: { id: int(9) } } }),
+			invariant('tmp:other', 'go', 'done', { op: 'forall', list: 'items', as: 'x', holds: { op: 'neq', args: [of('x', 'id'), int(9)] } }),
+		])
+		// 選到的那一筆換了識別值，操作後參數的 ref 指不到，所以沒有一組輸入算數：不是反例，也不說證明了。
+		expect((await invariantVerdict(engine, ids['tmp:other']!)).verdict.status).toBe('incomplete')
+	})
+
 	it('has no value for an item read through the ref of the param once it is removed, which is never a proof', async () => {
 		const [, type, one, , where] = params[1]
 		const through = { op: 'forall', list: 'selected', as: 's', holds: cmp('gte', { ...of('s', 'to'), follow: ['size'] }, int(0)) }
