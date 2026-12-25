@@ -42,7 +42,7 @@ Read this after operations.md, when an outcome gives something to the caller (se
 
 **An `invariant` that reads a returned noun** is a claim about what comes back ("the excess is the size minus the limit"). It is checked with the value after the operation, from the effect or `definedBy`, and assumes nothing about the Predicate before it, with or without `definedBy`, also when a formula or another definition reads the returned noun.
 
-- It is not proved when the noun has no `definedBy` and that outcome does not return it. Anchor it on an outcome that does.
+- It is not checked when the noun has no `definedBy` and that outcome does not return it (`anchor.invariant_not_checked`). Anchor it on an outcome that does.
 - What a counterexample means depends on every value used to compute the Predicate: what it reads, and what the effects behind it read.
 
 | Those values are | A counterexample is |

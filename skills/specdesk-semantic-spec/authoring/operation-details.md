@@ -101,26 +101,43 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 
 - Several Rules may have effects on one outcome. For a list, all removals and additions apply, and changes are compared field by field.
 - Two effects that add to an `ordered` list (`effect.add_order_unknown`), or one that replaces a list another edits (`effect.replace_and_edit`), block the merge: write one effect.
+- **Adding an item only in some cases** (a hold only when somebody waits): `add` has no condition, and an `if` around it is refused. Replace the list with a list formula instead: a `concat` of the list as it is, and a `collect` over the list that the new item comes from, with the condition in `where`. When `where` can leave more items than you add, use `limit`. When the two cases also look different to the caller, they are two outcomes.
 - An effect may set only nouns in `changes` or `returns` (`effect.change_unlisted`), and never one with `definedBy` (`effect.set_computed`).
 - After an outcome, every `ref` must point to an item, also in lists the operation does not name. Two kinds of `ref` are not checked after it:
   - in a param that no outcome of the operation lists in `changes`;
   - in a noun that only gives its type to other nouns or formulas. The nouns with that type are checked. If such a noun also holds data of its own, list it in the `changes` of the operation that writes it.
 
-## 4. When a check on an operation did not finish
+## 4. When an operation was not checked
 
-`effect.conflict_check_incomplete`, `effect.result_check_incomplete`, `effect.value_check_incomplete`, `anchor.invariant_proof_incomplete`, `operation.composition_check_incomplete` and `operation.event_check_incomplete` mean "not checked". Usual causes, and what to change:
+Two different answers. Neither blocks the merge, and neither is a pass.
+
+**Not checked at all** (`unfinished`). Something is not written, or the claim reads what cannot be computed after the operation, so nothing was proved and nothing was tried. Making the claim simpler does not help.
+
+- `operation.change_not_computed`: a noun in `changes` has no `effect` and no `definedBy`. Nothing says what it is afterwards, so no check looks at its new value. Write the effect, or take the noun out of `changes` when the outcome leaves it as it was.
+- `anchor.invariant_not_checked`: the invariant has no result for this outcome. Until it is fixed, only the rows check it. The message says which outcome, why, and what to change:
 
 | Cause | Change |
 | --- | --- |
-| A noun in `changes` has no effect, or the condition is only text | Write the effect or the Predicate |
+| It reads a noun in `changes` that has no effect | Write the effect |
+| It reads a returned noun that this outcome does not return | Anchor it on an outcome that returns the noun |
+| It reads a returned noun that no effect computes | Write the effect. When there is no way to write it yet (operation-values.md), say so in the statement |
+| It reads a table output whose table reads a noun the outcome changes or returns | Read a formula or a Predicate that says the same as the output (a Predicate when the output is a boolean), or the nouns themselves. Those are computed again after the effects; an output is not |
+| It reads the state of a Lifecycle that the outcome moves or creates, also through a table | Anchor it on the state in the Lifecycle instead, **with `assume`**, and add a row that enters the state from values that do not satisfy it yet. Even then only that row checks what this operation does (lifecycles.md, section 3) |
+
+**Started, but not finished** (`checkIncomplete`): `effect.conflict_check_incomplete`, `effect.result_check_incomplete`, `effect.value_check_incomplete`, `anchor.invariant_proof_incomplete`, `operation.composition_check_incomplete`, `operation.event_check_incomplete`, `operation.choice_check_incomplete` (operation-values.md, section 2).
+
+| Cause | Change |
+| --- | --- |
 | A table that gives the outcome, or whose output is read, has a gap or a contradiction | Fill or fix the table |
-| The invariant reads a table output whose table reads a noun the outcome changes | Read the nouns directly in the Predicate |
 | `whenUnavailable` outcomes replace each other in a circle | Break the circle |
-| The invariant reads a Lifecycle that the outcome moves | Anchor it on the state in the Lifecycle instead |
 | A counterexample needs stored data that may never exist (`sampling.settled`, operation-values.md) | Say what the stored data must satisfy, in a type or a condition, when the requirement says so |
 | Fewer than 10 inputs select the outcome and satisfy the premise (also `sampling.settled`; the message gives the number) | State bounds from the requirement, or split the premise (checks.md section 3). Otherwise add rows |
 | Comparing two effects on a noun did not finish, and the invariant reads that noun | Close the comparison first, or write one effect |
 | Too many lists or conditions in one claim | Split the Predicate into smaller invariants |
+
+A condition that is only text does not stop these checks. It refuses nothing, so the inputs it is meant to exclude are checked too and can give a counterexample. It does stop the rows: the model cannot tell their outcome (`example.model_unverifiable`), so they do not count for the invariant. Write the Predicate.
+
+Two effects that give a noun different values are reported once, as `effect.conflict`. An invariant that reads that noun has no result either, and nothing more is said about it: fix the conflict, then look again.
 
 An outcome with `source: "environment"` is checked for every input, except combinations that the operation's tables declare `infeasible`.
 

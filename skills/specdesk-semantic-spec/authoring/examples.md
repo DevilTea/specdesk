@@ -58,7 +58,7 @@ Then test the rows: for each condition, number and effect, ask "if this were mis
 Rows cover the cases you thought of. Add a claim that holds for all inputs where one of these fits:
 
 - **Two nouns that change together**: an `invariant` that reads both, such as "every booking has a mail". When an effect on one of them is forgotten, it breaks. An invariant about one noun does not notice.
-- **What a refusal protects**: an `invariant` with the same meaning as the condition, written about the data afterwards ("no two bookings overlap"). It breaks when the condition is missing or lets too much through.
+- **What a refusal protects**: an `invariant` with the same meaning as the condition, written about the data afterwards ("no two bookings overlap"). It breaks when the condition is missing or lets too much through, but only within the sizes that the check reaches. With a limit of 60 on a list without `maxItems`, a missing condition is not found: give a row on each side of the limit.
 - **An exemption**: a property with the exemption as `assume` and the condition as `holds` ("for a manager, the caller can pay").
 - **A rounding or a limit**: a property with both sides ("the hours cover the meeting, and one hour less would not"). One side alone also holds for a result that is much too large.
 
