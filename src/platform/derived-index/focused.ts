@@ -27,6 +27,7 @@ import { validateWith } from './validate'
  * - 這樣讀進來的引用方本身是 `checksReferrers`、`followsReferrers` 的資源（操作）時，引用它們的檔案也讀進來、沿引用往下讀（再一層）：Lifecycle 的條件事件要看觸發它的
  *   操作上的 condition、permission Rule，`eventPath` 經過被操作觸發的事件時推出的 guard 要看操作的結果的合成（D463 (4)）。
  * - `targetReferrerKinds`：和 `targetReferrers` 一樣，只讀指定種類的引用方（Rule 的事件錨點只要知道觸發那份 Lifecycle 的事件的操作，D463 (4)）。
+ * - `targetHolders`：寫到的資源的這些關係的目標，一路往回讀引用它們的同一種資源（操作改的清單 → 有 ref 指到它的名詞），再讀引用那些資源的指定種類的資源（D519）。
  * - `targetReferencesReferrers`：經由 `targetReferences` 的這些關係讀進來的檔案，它們的引用方也讀進來（受測的操作觸發的 Lifecycle 上的錨點，D493 (1)）。
  * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule；W-03g1 加上狀態欄的 Lifecycle 上的
  *   invariant 錨點）時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄、錨點的 Predicate）。
@@ -140,6 +141,8 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 	const watchedTargets = new Set<string>()
 	/** 寫到的資源的 `targetReferrerKinds` 關係的目標：目標 → 只讀這些種類的引用方。 */
 	const watchedTargetKinds = new Map<string, Set<string>>()
+	/** 寫到的資源的 `targetHolders` 關係的目標：持有者的種類 → 目標和要再讀的引用方的種類。 */
+	const heldTargets = new Map<string, { targets: Set<string>; referrers: Set<string> }>()
 	const writtenNames = new Set<string>()
 	const targetFiles = new Set<string>()
 	/** 寫到的資源（和之後沿閉包讀進來的檔案）引用的目標、寫到的資源的元素 ID（W-03d）。 */
@@ -169,6 +172,14 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 			const set = watchedTargetKinds.get(reference.target) ?? new Set<string>()
 			for (const kind of kinds) set.add(kind)
 			watchedTargetKinds.set(reference.target, set)
+		}
+		for (const reference of found.extracted.references) {
+			const holders = found.contributor.targetHolders?.[reference.relation]
+			if (!holders) continue
+			const known = heldTargets.get(holders.kind) ?? { targets: new Set<string>(), referrers: new Set<string>() }
+			known.targets.add(reference.target)
+			for (const kind of holders.referrers) known.referrers.add(kind)
+			heldTargets.set(holders.kind, known)
 		}
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
 		for (const element of found.extracted.elements ?? []) writtenElements.add(element.id)
@@ -262,6 +273,38 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 		for (const id of nested) {
 			watched.add(id)
 			watchedFollowed.add(id)
+		}
+	}
+
+	// `targetHolders`（D519）：從目標往回找，直到沒有新的持有者，再找引用持有者的資源。一起寫到的檔案已經讀進來，但也要沿著它找。
+	const holdingFiles = async (kind: string): Promise<readonly (readonly [string, string, NonNullable<CachedFile>])[]> => {
+		const found: (readonly [string, string, NonNullable<CachedFile>])[] = []
+		for (const [contributor, entries] of listings) {
+			if (contributor.kind !== kind) continue
+			for (const [path, value] of await parseCollection(contributor, entries)) if (value) found.push([path, path.slice(path.lastIndexOf('/') + 1, -'.json'.length), value])
+			for (const file of files) {
+				const own = file.startsWith(`${contributor.directory}/`) ? extract(file, writtenContents.get(file)) : undefined
+				if (own) found.push([file, own.id, { targets: own.extracted.references.map(reference => reference.target) }])
+			}
+		}
+		return found
+	}
+	for (const [kind, { targets, referrers }] of heldTargets) {
+		const candidates = await holdingFiles(kind)
+		const held = new Set<string>()
+		for (let next = [...targets]; next.length > 0;) {
+			const from = new Set(next)
+			const holding = candidates.filter(([, id, value]) => !held.has(id) && value.targets.some(target => from.has(target)))
+			for (const [path, id] of holding) {
+				held.add(id)
+				included.add(path)
+			}
+			next = holding.map(([, id]) => id)
+		}
+		for (const referrer of referrers) for (const [path, , value] of await holdingFiles(referrer)) if (value.targets.some(target => held.has(target))) {
+			included.add(path)
+			// Rule 所屬的 Feature 已軟刪除時，它實際上也算已刪除。
+			if (value.parent !== undefined) parents.add(value.parent)
 		}
 	}
 

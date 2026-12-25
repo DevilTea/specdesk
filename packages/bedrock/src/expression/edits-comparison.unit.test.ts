@@ -3,7 +3,7 @@
 import type { PlainInputs, Result } from '../../tests/expression/oracles/edits'
 import type { ExpressionInputs } from './types'
 import { describe, expect, it, vi } from 'vitest'
-import { everyInput, randomDefinition, randomSourceOnly, reference } from '../../tests/expression/oracles/edits'
+import { everyInput, randomDefinition, randomSourceOnly, reference, withRarePremise } from '../../tests/expression/oracles/edits'
 import { randomOf } from '../../tests/expression/oracles/optional-values'
 import { checkExpression, defineExpression, evaluateExpressionProperty, proveExpression } from './index'
 
@@ -67,10 +67,11 @@ describe('edits compared with an independent reference', () => {
 			.toBeGreaterThan(300)
 	})
 
-	it('never proves what an input violates, and only reports real counterexamples', () => {
+	it.each([['', false], [' when the premise holds for one input in a million', true]])('never proves what an input violates, and only reports real counterexamples%s', (_, rare) => {
 		const seen = { proved: 0, counterexample: 0, trueClaims: 0, falseClaims: 0 }
 		for (const seed of seeds(1000, 60)) {
-			const { definition, handle } = build(seed)
+			const { definition, handle: plain } = build(seed)
+			const handle = rare ? (defineExpression(withRarePremise(definition)) as Written).data : plain
 			for (const name of Object.keys(definition.properties)) {
 				const violated = everyInput(definition, nounsOf(definition, name))
 					.some(inputs => reference(definition, name, inputs).outcome === 'violated')

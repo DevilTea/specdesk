@@ -2,14 +2,14 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ListFormula, ListPart, Reach } from './lists'
+import type { IntegrityIssue, ListFormula, ListPart, Reach } from './lists'
 import type { StepBudget } from './pattern'
 import type { NumericExpressionType } from './time'
-import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
+import type { ExpressionAbsentSource, ExpressionBranchRecord, ExpressionCollect, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionListMap, ExpressionListSource, ExpressionNode, ExpressionOptional, ExpressionOutputValue, ExpressionPairing, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType, ExpressionWithinItem } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { cellType, entering, fieldScalar, groupedByOwner, integrityIssues, integrityMessage, listFormulaOf, listType, OWNER, placedLast, readFrom, SINGLE } from './lists'
+import { cellType, entering, fieldScalar, groupedByOwner, headOf, integrityIssues, integrityMessage, linkedNouns, listFormulaOf, listType, OWNER, placedLast, readFrom, SINGLE } from './lists'
 import { LIST } from './lowering'
 import { ITEM } from './open-sets'
 import { matchPattern, patternOf, spend } from './pattern'
@@ -234,36 +234,40 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 
 /**
  * 第二組輸入裡，`list` 的這一筆所在的裡面的清單是不是被 `followUp` 拿掉了：設的只有問有沒有給的代號（lowering.ts），內容還在，但是不算這組輸入的一部分。
- * `record` 名詞裡的清單看同名的代號；list 的每一筆裡面的清單接成一份，要照 `places` 找到是哪一筆的。
+ * `record` 名詞裡的清單看同名的代號；list 的每一筆裡面的清單接成一份，照每一筆記著的外面第幾筆（{@link OWNER}）找，外面那一筆自己也可能在被拿掉的清單裡。
  */
-function removedFrom(inputs: Inputs, places: ReadonlyMap<string, readonly SourcePath[]> | undefined): (list: string, index: number) => boolean {
+function removedFrom(definition: CompiledExpression['definition'], inputs: Inputs): (list: string, index: number) => boolean {
 	const absent = (value: Value | readonly Item[] | undefined): boolean => value !== undefined && !Array.isArray(value) && (value as Value).kind === 'absent'
 	const gone = [...inputs].filter(([name, value]) => name.endsWith(LIST) && absent(value))
 		.map(([name]) => name.slice(0, -LIST.length))
-	return (list, index) => {
+	const itemAt = (list: string, index: number): Item | undefined => {
+		const items = inputs.get(list)
+		return Array.isArray(items) ? (items as readonly Item[])[index] : undefined
+	}
+	const removed = (list: string, index: number): boolean => {
 		if (gone.some(name => list === name || list.startsWith(`${name}.`)))
 			return true
-		const [noun, row, ...rest] = places?.get(list)?.[index] ?? []
-		const items = inputs.get(noun as string)
-		if (typeof row !== 'number' || !Array.isArray(items))
+		const inside = listType(definition, list)?.inside
+		const item = inside && itemAt(list, index)
+		if (!inside || !item)
 			return false
-		const field = rest.slice(0, rest.findIndex(key => typeof key === 'number'))
-		return absent((items as readonly Item[])[row]!.values[`${field.join('.')}${LIST}`])
+		const owner = Number(plain((item.values[OWNER] as Extract<Value, { kind: 'number' }>).value))
+		return absent(itemAt(inside.list, owner)?.values[inside.mark]) || removed(inside.list, owner)
 	}
+	return removed
 }
 
 /**
- * 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面，`removed` 是不算的那些筆。`sourceOnly` 的名詞不看它們的 ref 指不指得到：展開之後的名稱是名詞的名稱後面接 `.` 或
- * `#`（lowering.ts、open-sets.ts），作者寫的名稱沒有這兩個字元。
+ * 一組輸入的參照完整性的問題，寫成 `INPUT_INVALID`；`base` 加在位置的前面，`skipped` 是不算的。`sourceOnly` 的名詞不看它們的 ref 指不指得到。
  */
-function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath, sourceOnly: readonly string[] = [], removed?: (list: string, index: number) => boolean): readonly ExpressionDiagnostic[] {
+function integrityProblems(compiled: CompiledExpression, inputs: Inputs, base: SourcePath, sourceOnly: readonly string[] = [], skipped?: (issue: IntegrityIssue) => boolean): readonly ExpressionDiagnostic[] {
 	const lists = new Map<string, readonly Readonly<Record<string, Value>>[]>()
 	for (const [name, value] of inputs) {
 		if (Array.isArray(value))
 			lists.set(name, (value as readonly Item[]).map(item => item.values))
 	}
 	return integrityIssues(compiled.definition, lists, value => value.kind === 'absent' ? undefined : valueKey(value))
-		.filter(issue => !removed?.(issue.list, issue.index) && !(issue.kind === 'missing' && sourceOnly.includes(issue.list.split(/[.#]/)[0]!)))
+		.filter(issue => !skipped?.(issue) && !(issue.kind === 'missing' && sourceOnly.includes(headOf(issue.list))))
 		.map(issue => diagnostic('INPUT_INVALID', [...base, issue.list, issue.index, issue.field], integrityMessage(issue)))
 }
 
@@ -1029,17 +1033,28 @@ function shownInput(value: Value | readonly Item[], type: ExpressionValueType, d
 /**
  * 對一組來源輸入求一個性質（D361）：先求前提，再照 `followUp` 算出第二組輸入（沒列的名詞照抄），最後求 `holds`；
  * `run: "followUp"` 的引用在第二組輸入上另外求值。第二組輸入超出名詞的範圍時是 `discarded`。輸入要寫性質用到的名詞。
- *
- * `places` 是展開的輸入裡，接成一份的清單的每一筆在作者寫的輸入的位置（record-map.ts）。
  */
-export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, places?: ReadonlyMap<string, readonly SourcePath[]>): ExpressionPropertyEvaluation {
+export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
+	return evaluatedProperty(handle, property, inputs)
+}
+
+/**
+ * 只問 `followUp` 算出來的第二組輸入合不合法，不求 `holds`（{@link ExpressionFollowUpClaim}）；`violated` 附上哪裡不合法。
+ *
+ * 和求性質的差別：先把每個運算式都算完，有一個求不出值就是 `failed`，不管前面有沒有放不進去的值。
+ */
+export function evaluateExpressionFollowUp(handle: ValidatedExpressionDefinition, { property, ...asked }: ExpressionFollowUpClaim, inputs: unknown): ExpressionFollowUpEvaluation {
+	return evaluatedProperty(handle, property, inputs, asked) as ExpressionFollowUpEvaluation
+}
+
+function evaluatedProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, asked?: { readonly kind: 'fits' | 'linked', readonly noun?: string }): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
 	const needed = typeof property === 'string' ? compiled.properties.get(property) : undefined
 	if (!needed)
 		return { success: false, diagnostics: [diagnostic('QUERY_INVALID', ['properties', String(property)], `Unknown property ${JSON.stringify(property)}`)] }
-	const read = readInputs(compiled, inputs, new Set(needed))
+	const read = readInputs(compiled, inputs, new Set(asked?.noun === undefined ? needed : [...needed, ...linkedNouns(compiled.definition, asked.noun)]))
 	if (!(read instanceof Map))
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const { assume, followUp, sourceOnly, holds } = compiled.definition.properties![property]!
@@ -1062,13 +1077,17 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 			return true
 		}
 		const outside = (at: SourcePath, message = 'The follow-up value is outside the range of its type'): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, message) })
+		/** 第一個放不進去的值；只問合不合法時，其他的運算式照樣算完。 */
+		let misfit: ExpressionPropertyEvaluation | undefined
 		for (const [noun, entry] of Object.entries(followUp)) {
+			if (misfit && !asked)
+				return misfit
 			const at: SourcePath = [...path, 'followUp', noun]
 			const type = compiled.definition.nouns[noun]!.type
 			if (type.type !== 'list') {
 				const value = evaluateNode(entry as ExpressionNode, at, source)
 				if (!kept(value, type as ExpressionScalarType, type.optional === true, at))
-					return outside(at)
+					misfit ??= outside(at)
 				next.set(noun, value.kind === 'absent' ? { kind: 'absent', from: { noun } } : value)
 				continue
 			}
@@ -1082,8 +1101,9 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 				}
 				catch (error) {
 					if (error instanceof Failure && error.diagnostic.code === 'RESULT_OUT_OF_RANGE' && error.diagnostic.path.length === 2 && error.diagnostic.path[1] === formula)
-						return outside(at, Object.hasOwn(type.fields, ITEM) ? undefined : error.diagnostic.message)
-					throw error
+						misfit ??= outside(at, Object.hasOwn(type.fields, ITEM) ? undefined : error.diagnostic.message)
+					else
+						throw error
 				}
 				continue
 			}
@@ -1091,33 +1111,53 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 			// 有一筆求不出值時整個求不出值，不管別筆有沒有放不進範圍的：先遇到哪一筆不影響結果。
 			const items = eachItem(read.get(noun) as readonly Item[], (item): Item | SourcePath => {
 				const values = { ...item.values }
+				/** 第一個放不進去的欄位；只問合不合法時，同一筆的其他欄位照樣算完，結果才和欄位的順序無關。 */
+				let first: SourcePath | undefined
 				for (const [field, expression] of set) {
 					const value = evaluateNode(expression, [...at, 'set', field], source, entering(item, entry as ExpressionListMap, undefined))
 					if (!kept(value, fieldScalar(compiled.definition, type.fields[field]!), type.fields[field]!.optional === true, [...at, 'set', field]))
-						return [...at, item.index, field]
+						first ??= [...at, item.index, field]
+					if (first && !asked)
+						return first
 					values[field] = value.kind === 'absent' ? { kind: 'absent', from: { list: noun, field } } : value
 				}
+				if (first)
+					return first
 				// 改完之後條件不成立卻有值的，不是合法的輸入。
 				const misplaced = set.find(([field]) => values[field]!.kind !== 'absent' && !allowed(type.fields[field]!, other => values[other]!))
 				if (misplaced)
 					return [...at, item.index, misplaced[0]]
 				return { values, index: item.index, list: noun }
 			})
-			const misfit = items.find((item): item is SourcePath => Array.isArray(item))
-			if (misfit)
-				return outside(misfit)
-			next.set(noun, items as readonly Item[])
+			const place = items.find((item): item is SourcePath => Array.isArray(item))
+			if (place)
+				misfit ??= outside(place)
+			else
+				next.set(noun, items as readonly Item[])
 		}
+		const unfit = (found: ExpressionPropertyEvaluation): ExpressionPropertyEvaluation => asked?.kind === 'fits' ? { ...found, outcome: 'violated' } as ExpressionPropertyEvaluation : found
+		if (misfit)
+			return unfit(misfit)
 		for (const noun of Object.keys(followUp)) {
 			const { type } = compiled.definition.nouns[noun]!
 			if (type.type !== 'list' && (next.get(noun) as Value).kind !== 'absent' && !allowed(type, other => next.get(other) as Value))
-				return outside([...path, 'followUp', noun])
+				return unfit(outside([...path, 'followUp', noun]))
 		}
 		second = next
 		// 第二組輸入也要符合參照完整性（D467 (2)）：改了識別欄位或 ref 欄位而不符合時，和超出範圍一樣是 `discarded`。只屬於來源輸入的名詞不看。
-		const broken = integrityProblems(compiled, next, [...path, 'followUp'], sourceOnly, removedFrom(next, places))
-		if (broken.length)
-			return { success: true, outcome: 'discarded', diagnostic: broken[0]! }
+		const removed = removedFrom(compiled.definition, next)
+		const broken = (kind?: IntegrityIssue['kind'], noun?: string): ExpressionDiagnostic | undefined => integrityProblems(compiled, next, [...path, 'followUp'], sourceOnly, issue =>
+			removed(issue.list, issue.index) || (kind !== undefined && issue.kind !== kind) || (noun !== undefined && headOf(issue.list) !== noun))[0]
+		if (asked) {
+			const repeated = broken('duplicate')
+			if (repeated)
+				return unfit({ success: true, outcome: 'discarded', diagnostic: repeated, ...shownFollowUp() })
+			const missing = asked.kind === 'linked' ? broken('missing', asked.noun) : undefined
+			return missing ? { success: true, outcome: 'violated', diagnostic: missing, ...shownFollowUp() } as ExpressionPropertyEvaluation : { success: true, outcome: 'holds', ...shownFollowUp() }
+		}
+		const first = broken()
+		if (first)
+			return { success: true, outcome: 'discarded', diagnostic: first }
 		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }
 		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
 	}

@@ -581,6 +581,24 @@ export type ExpressionPropertyEvaluation
 		| { success: true, outcome: 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionInputs }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
+/**
+ * 只問一個性質的 `followUp` 算出來的第二組輸入合不合法（D519），不看 `holds`；前提成立、`followUp` 的每個運算式都求得出值的來源輸入才算。
+ * - `fits`：每個值都放得進名詞的型別：範圍、長度和樣式、`onlyIf`、`maxItems`、識別值不重複。
+ * - `linked`：值都放得進型別時，`noun` 的每個 ref 都指得到第二組輸入裡的一筆。別的名詞的 ref 不看。`sourceOnly` 的名詞不能問。
+ */
+export type ExpressionFollowUpClaim
+	= | { readonly kind: 'fits', readonly property: string }
+		| { readonly kind: 'linked', readonly property: string, readonly noun: string }
+
+/**
+ * {@link ExpressionFollowUpClaim} 在一組來源輸入上的結果。`violated` 的 `diagnostic` 指到第一個不合法的地方（`INPUT_OUT_OF_RANGE`，或識別值重複、ref 指不到時的 `INPUT_INVALID`）；
+ * `discarded` 只有問 `linked` 時有：值放不進型別，由 `fits` 回報。
+ */
+export type ExpressionFollowUpEvaluation
+	= | { success: true, outcome: 'holds' | 'unmet', followUp?: ExpressionInputs }
+		| { success: true, outcome: 'violated' | 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionInputs }
+		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
+
 /** 每個公式或 Predicate 依賴的名詞和公式（直接的和遞移的），以及反過來誰依賴它（給 Impact 用）。 */
 export interface ExpressionDependencyEntry {
 	nouns: readonly string[]

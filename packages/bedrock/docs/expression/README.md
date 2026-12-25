@@ -130,6 +130,16 @@ const revokeLeavesNoAccess = {
 
 性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
+`evaluateExpressionFollowUp(handle, claim, inputs)` 只問 `followUp` 算出來的第二組輸入合不合法，不求 `holds`；`claim` 是下面「證明」的 `fits` 或 `linked`。結果的 `outcome`：
+
+| `outcome` | 意思 |
+|---|---|
+| `holds` | 合法 |
+| `violated` | 不合法，`diagnostic` 指到第一個不合法的地方，寫法和上面的 `discarded` 相同 |
+| `unmet` | `assume` 是 false |
+| `discarded` | 只有問 `linked` 時有：值放不進型別，或識別值重複，由 `fits` 回報 |
+| `failed` | `assume` 或 `followUp` 的一個運算式求值失敗。每個運算式都先算完，所以同時有放不進型別的值時也是 `failed` |
+
 ## 證明
 
 `proveExpression(handle, claim, { limits? })` 判斷一個主張對型別允許的所有輸入是否成立（D306 的第 4 層證據）。它只處理得了一個片段，處理不了時回報沒有完成、不放寬（D345）。
@@ -147,6 +157,9 @@ const revokeLeavesNoAccess = {
 - 除了性質，上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
+- `{ kind: 'fits', property }`：這個性質的 `followUp` 算出來的值都放得進名詞的型別：範圍、長度和樣式、`onlyIf`、`maxItems`、識別值不重複。放進 ref 的值超出對方識別欄位的型別也算放不進去。
+- `{ kind: 'linked', property, noun }`：值都放得進型別時，`noun` 的每個 ref 都指得到第二組輸入裡的一筆。別的名詞的 ref 不看；`noun` 可以是 `followUp` 沒有改的名詞（它指到的筆被移除）。`noun` 沒有 ref，或寫在 `sourceOnly` 時是 `QUERY_INVALID`。
+- `fits`、`linked` 只看前提成立、`followUp` 的每個運算式都求得出值的輸入。`sampleExpression`、`checkExpression` 的反例附上指出哪裡不合法的 `diagnostic`；`proveExpression` 的沒有，把 `inputs` 拿去問 `evaluateExpressionFollowUp` 就看得到。證明一筆一筆問：任取改過的一筆（或新增的一筆），和筆數、有沒有 `maxItems` 無關；這樣證不出來時才拿整份清單問。沒有輸入檢查得到時照樣是 `proved`，`checkExpression` 會替你看（下面「先證明，證不出再抽樣」）。
 
 「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串；型別有 `pattern` 時是符合的文字），集合的每個子集合（`of` 寫的集合是 0 到 `maxItems` 個不同的值），`optional` 的名詞和欄位另外包括沒有值，有 `onlyIf` 的欄位照看的欄位決定有沒有值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
@@ -250,7 +263,7 @@ const revokeLeavesNoAccess = {
 結果（`ExpressionSampleResult`）：
 
 - `{ status: 'passed', counts }`：檢查到的樣本都沒有反例。
-- `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given`、`settled` 時 `diagnostic` 是在那裡讀到沒有的值、並列的診斷。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
+- `{ status: 'counterexample', inputs, followUp?, diagnostic?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given`、`settled` 時 `diagnostic` 是在那裡讀到沒有的值、並列的診斷，`fits`、`linked` 時是不合法的地方。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
 - `{ status: 'incomplete', reason, counts?, diagnostics }`：沒有完成。
 
 `counts` 是樣本的去向：`samples` 是總數，`checked` 是檢查到主張的，`unmet` 是前提不成立的，`discarded` 是性質的第二組輸入超出範圍的（D361），`failed` 是求值失敗而主張不把它當反例的，`limited` 是超過求值上限的。
@@ -279,6 +292,8 @@ const revokeLeavesNoAccess = {
 - `{ status: 'incomplete', reason: 'vacuous', method }`：主張是性質，而且證明了它什麼都檢查不到（`vacuous` 的主張是 `proved`，`method` 是那個證明的方法）：前提不會成立、第二組輸入一定超出範圍，或求值一定失敗（D360 第 2 點、D361）。這種性質沒有反例，但不算證明。
 
 性質是 `proved` 時只保證沒有反例，不保證有輸入走得到 `holds`：證不出「什麼都檢查不到」時照樣是 `proved`。要確定走得到，問 `vacuous` 的主張，它的反例就是一組走得到的輸入。
+
+`fits`、`linked` 是 `proved` 時保證真的有輸入檢查得到：證明了沒有這種輸入時是 `vacuous`；證不出來時另外用證明層和抽樣找一組，找不到就是 `{ status: 'incomplete', reason: 'no-samples' }`。
 
 ## `if` 的分支走不走得到
 
@@ -394,7 +409,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 16。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 16。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；主張（例如 `fits`、`linked`）不是定義的格式，增加時版本不變。格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

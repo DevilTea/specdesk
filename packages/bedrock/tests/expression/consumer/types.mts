@@ -1,5 +1,5 @@
-import type { ExpressionBoundaryInputs, ExpressionBoundaryInputsResult, ExpressionBoundaryOptions, ExpressionBoundaryPoint, ExpressionBranchesResult, ExpressionCheckResult, ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionMonotonicityResult, ExpressionMutantAssessment, ExpressionMutants, ExpressionMutantVector, ExpressionProofResult, ExpressionPropertyEvaluation, ExpressionRangesResult, ExpressionSampleResult, ValidatedExpressionDefinition } from 'bedrock/expression'
-import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, defineExpression, evaluateExpression, evaluateExpressionProperty, findExpressionBoundaryInputs, generateExpressionMutants, getExpressionDependencies, proveExpression, sampleExpression } from 'bedrock/expression'
+import type { ExpressionBoundaryInputs, ExpressionBoundaryInputsResult, ExpressionBoundaryOptions, ExpressionBoundaryPoint, ExpressionBranchesResult, ExpressionCheckResult, ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionMonotonicityResult, ExpressionMutantAssessment, ExpressionMutants, ExpressionMutantVector, ExpressionProofResult, ExpressionPropertyEvaluation, ExpressionRangesResult, ExpressionSampleResult, ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, defineExpression, evaluateExpression, evaluateExpressionFollowUp, evaluateExpressionProperty, findExpressionBoundaryInputs, generateExpressionMutants, getExpressionDependencies, proveExpression, sampleExpression } from 'bedrock/expression'
 
 const definition = {
 	nouns: { price: { type: { type: 'money', currency: 'TWD', scale: 0 } } },
@@ -25,6 +25,10 @@ if (checked.valid) {
 	const property: ExpressionPropertyEvaluation = evaluateExpressionProperty(handle, 'steady', { price: '10' })
 	if (property.success && property.outcome === 'discarded')
 		void property.diagnostic
+	const asked: ExpressionFollowUpClaim = { kind: 'fits', property: 'steady' }
+	const followUp: ExpressionFollowUpEvaluation = evaluateExpressionFollowUp(handle, asked, { price: '10' })
+	if (followUp.success && followUp.outcome === 'violated')
+		void followUp.diagnostic
 	const sampled: ExpressionSampleResult = sampleExpression(handle, { kind: 'property', property: 'steady' }, { seed: 'a', samples: 10, shrinkSteps: 5, thresholds: ['100'] })
 	if (sampled.status === 'counterexample')
 		void [sampled.inputs, sampled.minimal, sampled.counts.checked]

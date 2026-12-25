@@ -11,7 +11,7 @@ import { proveWithinSize } from './bounded-proof'
 import { diagnostic, getCompiled } from './definition'
 import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
-import { askedOwn, asksFailure, checkClaim, claimNouns, proveExpression, readClaim, readProofLimits } from './proof'
+import { askedOwn, asksFailure, asksFollowUp, checkClaim, claimNouns, proveExpression, reachOf, readClaim, readProofLimits } from './proof'
 import { anchor, emptied, generator, inputsOf, keeping, nested, repaired, repairedSamples, sampleOf, samplesOf, spaceOf, stable } from './samples'
 import { NUMBER } from './shape'
 
@@ -45,7 +45,7 @@ export interface ExpressionSampleCounts {
 /**
  * 抽樣的結果：
  * - `passed`：檢查到的樣本都沒有反例。這只是抽樣通過，不是證明。
- * - `counterexample`：`inputs` 是縮小之後的反例，寫法和求值的輸入相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `given` 時 `diagnostic` 是那次求值的
+ * - `counterexample`：`inputs` 是縮小之後的反例，寫法和求值的輸入相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `fits`、`linked` 時 `diagnostic` 指出不合法的地方；主張是 `given` 時 `diagnostic` 是那次求值的
  *   診斷，寫出在哪裡讀到沒有的值和是哪一個（`absent`）。
  *   `minimal` 是有沒有縮到局部最小：拿掉 list 的任何一筆、任何一個數值往 0（或範圍最靠近 0 的一端）走一格、enum 換成
  *   排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小的預算先用完時是 false。
@@ -63,7 +63,7 @@ export type ExpressionSampleResult
  * - `proved`：證明。
  * - `counterexample`：反例，縮小過；`found` 是證明層找到的還是抽樣找到的。
  * - `sampled`：證不出（`proof` 是原因），抽樣沒有反例。`bounded` 是限定大小查到幾筆（bounded-proof.ts）：證不出的原因是預算用完或 list 沒有 `maxItems`，而且至少查完一筆時才有。
- * - `incomplete`：主張不合法，或證不出、抽樣也沒有完成（`proof` 是證不出的原因）。`vacuous` 是主張是性質、而且證明了沒有
+ * - `incomplete`：主張不合法，或證不出、抽樣也沒有完成（`proof` 是證不出的原因）。問第二組輸入合不合法、而且證得出沒有反例時，找不到一組檢查得到的輸入也是（這時沒有 `proof`）。`vacuous` 是主張是性質（或 `fits`、`linked`）、而且證明了沒有
  *   任何輸入檢查得到它（前提不會成立、第二組輸入一定超出範圍，或求值一定失敗）；`method` 是這個證明的方法。
  */
 export type ExpressionCheckResult
@@ -196,7 +196,7 @@ function minimized(handle: ValidatedExpressionDefinition, target: ClaimTarget, s
 	const { shrunk, minimal } = shrink(space, start, candidate => checkClaim(handle, target, inputsOf(space, candidate)).outcome === 'counterexample', settings.shrinkSteps)
 	const inputs = inputsOf(space, shrunk)
 	const { followUp, diagnostic: found } = checkClaim(handle, target, inputs)
-	return { inputs, ...(followUp ? { followUp } : {}), ...(asksFailure(target.kind) && found ? { diagnostic: found } : {}), minimal }
+	return { inputs, ...(followUp ? { followUp } : {}), ...((asksFailure(target.kind) || asksFollowUp(target.kind)) && found ? { diagnostic: found } : {}), minimal }
 }
 
 function plan(compiled: CompiledExpression, target: ClaimTarget, settings: Settings, nouns = claimNouns(compiled, target)): { space: Space, samples: Generator<Sample> } {
@@ -335,12 +335,16 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 		return { status: 'incomplete', reason: 'invalid', diagnostics: first.proof.diagnostics }
 	const compiled = getCompiled(handle)!
 	const target = readClaim(compiled, claim) as ClaimTarget
-	// 主張是性質、而且證明了它檢查不到任何輸入時的結果（D360 第 2 點、D361）；不是性質或證不出來時沒有。
+	// 主張是性質（或問它的第二組輸入）、而且證明了它檢查不到任何輸入時的結果（D360 第 2 點、D361）；別的主張或證不出來時沒有。
 	const vacuous = (): ExpressionCheckResult | undefined => {
-		if (target.kind !== 'property')
+		if (target.kind !== 'property' && !asksFollowUp(target.kind))
 			return undefined
-		const nothing = proveExpression(handle, { kind: 'vacuous', property: target.property! }, budget)
-		return nothing.status === 'proved' ? { status: 'incomplete', reason: 'vacuous', method: nothing.method } : undefined
+		const reach = reachOf(handle, target, limits)
+		if (reach.status === 'none')
+			return { status: 'incomplete', reason: 'vacuous', method: reach.method }
+		// 問第二組輸入合不合法時，證明之外還要真的有一組檢查得到：證明層找不到就抽樣找。
+		const sampled = reach.status === 'unknown' && asksFollowUp(target.kind) ? run(handle, compiled, target, settings) : undefined
+		return sampled?.status === 'incomplete' ? sampled : undefined
 	}
 	const settled = ({ proof, within }: ReturnType<typeof proveBothWays>): ExpressionCheckResult | undefined => {
 		// 什麼都檢查不到的性質也證得出來（沒有輸入可以反駁），這時不能回報成證明。
@@ -369,7 +373,8 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	if (result.status === 'passed')
 		return { status: 'sampled', proof: unproved, counts: result.counts, ...(full.within.status === 'bounded' ? { bounded: full.within.bounded } : {}) }
 	// 沒有樣本檢查到性質：證得出它本來就檢查不到任何輸入時，回報那個證明，不是「樣本不夠」。
-	return (result.reason === 'no-samples' ? vacuous() : undefined) ?? { ...result, proof: unproved }
+	const nothing = result.reason === 'no-samples' ? vacuous() : undefined
+	return nothing && 'method' in nothing ? nothing : { ...result, proof: unproved }
 }
 
 /** 先證整個範圍；查不完、又讀 list 的，再從 0 筆往上查到做得完的大小。 */

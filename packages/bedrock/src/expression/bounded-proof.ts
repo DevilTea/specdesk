@@ -15,9 +15,10 @@ import type { ExpressionDefinition, ExpressionInputs, ExpressionListType, Expres
 import { compileExpression, getCompiled, handleOf } from './definition'
 import { boundLiteral } from './derive'
 import { evaluateExpression } from './evaluation'
+import { followUpGoals } from './follow-up'
 import { fieldScalar, itemLimit } from './lists'
 import { originalInputs } from './own-reads'
-import { askedOwn, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
+import { askedOwn, asksFollowUp, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
 import { rangesOf } from './ranges'
 import { formatDuration } from './time'
 
@@ -120,10 +121,12 @@ export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: Ex
 /** 這個大小碰不到的地方；都碰得到時是 undefined。 */
 function missed(compiled: CompiledExpression, claimed: ClaimTarget, goals: readonly Goal[], size: number, limits: ExpressionProofLimits): ExpressionBounded['unreached'] {
 	const budget = new Shared(limits)
-	// 前提：性質問走不走得到 `holds`，其他的問 `assume` 會不會成立。
-	const premise = claimed.property === undefined
-		? claimed.assume === undefined ? undefined : goalOf(compiled, { kind: 'never', predicate: claimed.assume })
-		: goalOf(compiled, { kind: 'vacuous', property: claimed.property })
+	// 前提：性質問走不走得到 `holds`，問第二組輸入合不合法的問檢查得到嗎，其他的問 `assume` 會不會成立。
+	const premise = asksFollowUp(claimed.kind)
+		? followUpGoals(compiled, claimed).unreached
+		: claimed.property === undefined
+			? claimed.assume === undefined ? undefined : goalOf(compiled, { kind: 'never', predicate: claimed.assume })
+			: goalOf(compiled, { kind: 'vacuous', property: claimed.property })
 	if (premise && !reached(premise, size, budget))
 		return 'premise'
 	for (const goal of goals) {
@@ -219,7 +222,7 @@ function thresholdsOf(goal: Goal): readonly Threshold[] {
 			|| Object.values(value)
 				.some(readsList)
 	}
-	const found = new Map<string, Threshold>()
+	const found = new Map<string, Threshold>((goal.touch ?? []).map(near => [JSON.stringify({ near }), { near }]))
 	const sites = new Map(compiled.comparisons.map(site => [JSON.stringify(site.path), site]))
 	/** 兩邊相等、一邊大、另一邊大。 */
 	const between = (left: ExpressionNode, right: ExpressionNode, near: ExpressionPredicate = { op: 'eq', args: [left, right] }): Threshold =>

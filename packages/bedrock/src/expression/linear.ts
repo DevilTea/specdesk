@@ -1662,15 +1662,12 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				inRange = fits
 			}
 		}
-		if (!expanded) {
-			inRange = anyOf(negate(present), inRange)
-			return { value: body.value, present, bodyOk: body.ok, inRange, ok: allOf(body.ok, inRange) }
-		}
-		// 展開出來的定義：讀一個欄位要整筆求得出值，一層層讀下去時同樣的條件會乘上欄位數，所以先整理過（named）。區間分析看得出一定在範圍裡的不寫。
-		const given = named(present, ['formulas', name])
-		const bodyOk = named(body.ok, ['formulas', name])
+		// 展開出來的定義：讀一個欄位要整筆求得出值，一層層讀下去時同樣的條件會乘上欄位數，所以先整理過（named），區間分析看得出一定在範圍裡的也不寫。這只影響大小，要檢查什麼不看它：
+		// 沒有展開的定義也可能有 `onlyIf` 的公式（follow-up-rows.ts 直接寫出來的）。
+		const given = expanded ? named(present, ['formulas', name]) : present
+		const bodyOk = expanded ? named(body.ok, ['formulas', name]) : body.ok
 		const { within, allowed } = range
-		inRange = within ? TRUE : anyOf(negate(given), inRange)
+		inRange = expanded && within ? TRUE : anyOf(negate(given), inRange)
 		// 有 `onlyIf` 的有值時，看的欄位要是那幾個值之一。
 		const condition = onlyIfOf(type)
 		if (condition && !allowed) {

@@ -318,4 +318,31 @@ describe('proveWithinSize', () => {
 		expect(both.bounded.size)
 			.toBe(sizes[1])
 	})
+
+	it('counts the work of every size, also for a claim about the followUp that one item at a time would prove', () => {
+		// 一筆一筆問證得出來，但是那和大小無關，由 `proveExpression` 先試；這裡每個大小都要從共用的預算裡扣。
+		const field = (name: string): ExpressionNode => ({ field: name })
+		const made = defineExpression({
+			nouns: { items: { type: { type: 'list', fields: { a: { type: 'integer', min: '0', max: '9' }, b: { type: 'integer', min: '0', max: '9' } } } } },
+			properties: { p: {
+				assume: { op: 'forall', list: 'items', holds: { op: 'lte', args: [{ op: 'add', args: [field('a'), field('b')] }, int('9')] } },
+				followUp: { items: { op: 'map', set: { a: { op: 'add', args: [field('a'), field('b')] } } } },
+				holds: { op: 'eq', args: [int('1'), int('1')] },
+			} },
+		})
+		if (!made.valid)
+			throw new Error(JSON.stringify(made.diagnostics))
+		const claim = { kind: 'fits', property: 'p' } as const
+		const limits = { maxWork: 20_000 }
+		const { bounded } = proveWithinSize(made.data, claim, { limits }) as { bounded: { size: number } }
+		expect(bounded.size)
+			.toBeGreaterThan(0)
+		expect(bounded.size)
+			.toBeLessThan(MAX_BOUNDED_SIZE)
+		expect(proveExpression(made.data, claim, { limits }))
+			.toMatchObject({ status: 'proved' })
+		// 已經證出來的直接用。
+		expect(proveWithinSize(made.data, claim, { limits }))
+			.toMatchObject({ status: 'bounded', bounded: { size: MAX_BOUNDED_SIZE } })
+	})
 })

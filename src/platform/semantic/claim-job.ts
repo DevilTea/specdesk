@@ -5,6 +5,7 @@ import type { ClaimJob } from './claim-slice'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { sampleAnchor, sampleDefinition } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
+import { checkEffectResult, effectResultSubject } from './effect-results'
 import { setGuardLimits } from './guard-limits'
 import { indexLifecycleResolver } from './index-contributors'
 import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effectConflictSubjects, effectValueSubjects, invariantSubject } from './operation-conclusions'
@@ -60,6 +61,7 @@ async function claimIn({ world, lifecycles }: Sliced, { subject }: ClaimJob): Pr
 		case 'anchor': return sampleAnchor(world, subject.rule, subject.index)
 		case 'effect': return checkEffectConflict(world, required(effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)), lifecycles(), 'here')
 		case 'effectValues': return checkEffectValues(world, required(effectValueSubjects(world, subject.rule).find(item => item.effect.index === subject.index)), lifecycles(), 'here')
+		case 'effectResult': return checkEffectResult(world, required(effectResultSubject(world, subject.operation, subject.outcome, subject.noun)), lifecycles(), 'here')
 		case 'invariant': return checkOperationInvariant(world, required(invariantSubject(world, subject.rule, subject.index)), lifecycles(), 'here')
 		case 'boundary': return boundarySuggestions(world, subject.rule, subject.missing)
 		case 'condition': return conditionInputs(world, subject.rule, subject.target)

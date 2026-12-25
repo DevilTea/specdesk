@@ -1,6 +1,6 @@
 // `edit` 和整份換成清單公式的對照：照 docs/expression/wire-format.md 的語意另外寫一份求值，不用 src 的任何程式。給 edits-comparison.unit.test.ts 拿隨機的定義和輸入，跟求值和證明的結果比。
 // 只收這裡的產生器會寫出來的運算；整數用 number，沒有值用 null。
-import type { ExpressionDefinition } from '../../../src/expression/types'
+import type { ExpressionDefinition, ExpressionInputs } from '../../../src/expression/types'
 import type { Random } from './optional-values'
 
 type Written = any
@@ -159,7 +159,12 @@ function fitted(rows: readonly PlainRow[], type: Written): readonly PlainRow[] {
 	return rows
 }
 function written(entry: Written, noun: string, world: World): number | readonly PlainRow[] {
-	const { type } = world.definition.nouns[noun]
+	const { type: declared } = world.definition.nouns[noun]
+	// ref 的值是對方識別欄位的型別。
+	const type = declared.type !== 'list'
+		? declared
+		: { ...declared, fields: Object.fromEntries(Object.entries(declared.fields as Record<string, Written>)
+				.map(([field, { list, ...own }]) => [field, list === undefined ? own : { ...world.definition.nouns[list].type.fields[world.definition.nouns[list].type.identity], ...own, type: 'integer' }])) }
 	if (type.type !== 'list') {
 		const value = given(entry, world, []) as number
 		if (value < Number(type.min) || value > Number(type.max))
@@ -168,7 +173,7 @@ function written(entry: Written, noun: string, world: World): number | readonly 
 	}
 	if ('formula' in entry)
 		return fitted(listed(entry, world), type)
-	const { remove, change, add = [] } = entry.edit
+	const { remove, change, add = [] } = entry.op === 'map' ? { change: entry } as Written : entry.edit
 	const rows = entered({ list: noun }, world, [])
 		.map(([item]) => item!)
 	const removed = remove ? each(rows, item => predicate(remove.where, world, [{ ...item, as: remove.as }])) : []
@@ -205,6 +210,43 @@ export function reference(definition: ExpressionDefinition, name: string, inputs
 			return { outcome: 'discarded' }
 		throw error
 	}
+}
+
+/**
+ * 只看第二組輸入合不合法：給 `noun` 時問它的 ref 指不指得到（`links`，或沒有 ref 的），沒給時問每個值放不放得進型別。每個名詞都算完才看，有一個求不出值就是 `failed`。
+ */
+export function followUpReference(definition: ExpressionDefinition, name: string, inputs: PlainInputs, noun?: 'links'): Result['outcome'] {
+	const world: World = { definition, inputs }
+	const { assume, followUp } = definition.properties![name] as Written
+	const next: Record<string, number | readonly PlainRow[]> = { ...inputs }
+	let misfit = false
+	let failed = false
+	try {
+		if (assume && !predicate(assume, world, []))
+			return 'unmet'
+	}
+	catch (error) {
+		if (!(error instanceof Failed))
+			throw error
+		return 'failed'
+	}
+	for (const [target, entry] of Object.entries(followUp)) {
+		try {
+			next[target] = written(entry, target, world)
+		}
+		catch (error) {
+			if (!(error instanceof Failed || error instanceof Discarded))
+				throw error
+			failed ||= error instanceof Failed
+			misfit ||= error instanceof Discarded
+		}
+	}
+	if (failed)
+		return 'failed'
+	if (misfit)
+		return noun ? 'discarded' : 'violated'
+	const ids = (next.items as readonly PlainRow[]).map(row => row.id)
+	return noun && (next.links as readonly PlainRow[]).some(row => row.to !== null && !ids.includes(row.to!)) ? 'violated' : 'holds'
 }
 
 const integer = (value: number): Written => ({ literal: { type: 'integer', value: String(value) } })
@@ -313,6 +355,180 @@ export function randomSourceOnly(random: Random): ExpressionDefinition {
 	const known = { op: pick(['forall', 'exists']), list: 'links', as: 'link', holds: chance(40) ? { op: pick(['exists', 'forall']), list: 'items', as: 'one', holds: { op: pick(['eq', 'neq']), args: [{ field: 'id', of: 'one' }, { field: 'to', of: 'link' }] } } : compared }
 	return { ...definition, predicates: { ...definition.predicates, known: { predicate: known } }, properties: Object.fromEntries(Object.entries(definition.properties as Record<string, Written>)
 		.map(([name, { assume, followUp: { links: _links, ...followUp }, holds }]) => [name, { ...(assume && chance(50) ? { assume } : {}), followUp, sourceOnly: ['links'], holds: chance(70) ? { predicate: 'known', run: 'followUp' } : holds }])) } as ExpressionDefinition
+}
+
+/**
+ * {@link randomDefinition}，一定有 `links`，而且 `followUp` 常常也改它（改 ref、多一筆、少一筆），`items` 有時寫成 `map`，`k` 加了之後常常超出範圍；`to` 有時可以沒有值。
+ * 前提常常是「有沒有識別值是 `k` 的一筆」「有沒有 ref 指到它」，移除和新增也常常是那一筆：成立的主張才夠多。
+ */
+export function randomFollowUp(random: Random): ExpressionDefinition {
+	const { chance, int, pick } = random
+	let definition = randomDefinition(random) as Written
+	while (!definition.nouns.links)
+		definition = randomDefinition(random)
+	const optional = chance(40)
+	const target = (own: boolean): Written => pick([...(own ? [{ field: 'to', of: 'item' }] : []), ...(optional ? [{ absent: true }] : []), { noun: 'k' }, integer(int(3)), { op: 'add', args: [{ noun: 'k' }, integer(1)] }, { op: 'count', list: 'items', as: 'counted', where: { op: 'eq', args: [{ field: 'a', of: 'counted' }, { noun: 'k' }] } }])
+	const links = (): Written => pick([
+		{ edit: { remove: { where: { op: 'eq', args: [{ field: 'a' }, { noun: 'k' }] } } } },
+		{ edit: { change: { as: 'item', set: { to: target(true) } } } },
+		{ op: 'map', as: 'item', set: { to: target(true) } },
+		{ edit: { add: [{ record: { to: target(false), a: { noun: 'k' } } }] } },
+		{ edit: { remove: { where: { op: 'gt', args: [{ field: 'a' }, { noun: 'k' }] } }, add: [{ record: { to: target(false), a: integer(int(3)) } }] } },
+	])
+	const field = (name: string, of: string): Written => ({ field: name, of })
+	/** 一份清單裡沒有（或有）欄位等於 `k` 的一筆，寫法有好幾種。 */
+	const about = (list: string, name: string, there: boolean): Written => {
+		const same: Written = { op: 'eq', args: [field(name, 'fact'), { noun: 'k' }] }
+		const exists = { op: 'exists', list, as: 'fact', holds: same }
+		const count = { op: 'count', list, as: 'fact', where: same }
+		return pick(there
+			? [exists, { op: 'gt', args: [count, integer(0)] }, { op: 'not', args: [{ op: 'lt', args: [count, integer(1)] }] }]
+			: [{ op: 'not', args: [exists] }, { op: 'forall', list, as: 'fact', holds: { op: 'not', args: [same] } }, { op: 'eq', args: [count, integer(0)] }])
+	}
+	const properties = Object.fromEntries(Object.entries(definition.properties as Record<string, Written>)
+		.map(([name, { followUp: { links: _links, ...followUp }, ...property }]) => {
+			if (chance(50)) {
+				const known = [about('items', 'id', chance(50)), ...(optional ? [] : [about('links', 'to', chance(30))]), ...(chance(40) ? [{ op: 'lt', args: [{ op: 'count', list: 'items', as: 'counted' }, integer(2)] }, { op: 'eq', args: [{ op: 'count', list: 'links', as: 'counted' }, integer(0)] }] : [])]
+				const added = { record: Object.fromEntries(Object.keys(definition.nouns.items.type.fields)
+					.filter(item => item !== 'note' || chance(70))
+					.map(item => [item, item === 'id' ? { noun: 'k' } : item === 'kind' ? { literal: { type: 'enum', value: pick(['x', 'y']) } } : integer(int(2))])) }
+				const items = pick([{ remove: { as: 'gone', where: { op: 'eq', args: [field('id', 'gone'), { noun: 'k' }] } } }, { add: [added] }, { remove: { as: 'gone', where: { op: 'eq', args: [field('id', 'gone'), { noun: 'k' }] } }, add: [added] }])
+				const ownLinks = pick([{ remove: { as: 'gone', where: { op: 'eq', args: [field('a', 'gone'), { noun: 'k' }] } } }, { add: [{ record: { to: { noun: 'k' }, a: integer(0) } }] }, { change: { as: 'item', ...(chance(50) ? { where: { op: 'eq', args: [field('a', 'item'), integer(1)] } } : {}), set: { to: { noun: 'k' } } } }])
+				return [name, { ...property, ...(chance(90) ? { assume: chance(60) ? { op: 'all', args: known } : pick(known) } : {}), followUp: { ...(chance(70) ? { items: { edit: items } } : {}), ...(chance(50) ? { links: { edit: ownLinks } } : {}) } }]
+			}
+			const change = followUp.items.edit?.change
+			const items = change && !followUp.items.edit.remove && !followUp.items.edit.add && !change.where ? { op: 'map', ...change } : followUp.items
+			return [name, { ...property, followUp: { ...(chance(80) ? { ...followUp, items } : {}), ...(chance(60) ? { links: links() } : {}), ...(chance(30) ? { k: { op: 'add', args: [{ noun: 'k' }, integer(int(2))] } } : {}) } }]
+		}))
+	for (const property of Object.values(properties) as Written[]) {
+		if (Object.keys(property.followUp).length === 0)
+			property.followUp = { k: { noun: 'k' } }
+	}
+	return { ...definition, nouns: { ...definition.nouns, links: { type: { type: 'list', maxItems: 1, fields: { to: { type: 'ref', list: 'items', ...(optional ? { optional: true } : {}) }, a: range(1) } } } }, properties } as ExpressionDefinition
+}
+/**
+ * 前提是一件和 `items` 的筆有關的事（每一筆、至少一筆、符合的有幾筆），`followUp` 一次改一筆的好幾個欄位：一筆一筆證的寫法（follow-up-rows.ts）看錯前提、少看一個欄位時會證錯。只有一個性質，
+ * 定義裡沒有別的東西。同一筆有的欄位放不進範圍、有的求不出值也寫得出來：只問合不合法時和欄位的順序無關。
+ */
+export function randomFact(random: Random): ExpressionDefinition {
+	const { chance, int, pick } = random
+	const fields: Written = { id: range(2), a: range(2), kind: { type: 'enum', values: ['x', 'y'] }, note: { ...range(1), onlyIf: { kind: ['x'] } } }
+	const kind = (): Written => ({ literal: { type: 'enum', value: pick(['x', 'y']) } })
+	const about = (): Written => chance(75)
+		? { op: pick(['lt', 'gte', 'eq', 'neq']), args: [{ field: 'a' }, pick([integer(1), integer(2), integer(2), { noun: 'k' }])] }
+		: { op: 'eq', args: [{ field: 'kind' }, kind()] }
+	const fact = (): Written => pick([
+		() => ({ op: pick(['forall', 'exists']), list: 'items', holds: about() }),
+		() => ({ op: 'not', args: [{ op: 'exists', list: 'items', holds: about() }] }),
+		() => ({ op: pick(['eq', 'neq', 'gt', 'gte', 'lt', 'lte']), args: [{ op: 'count', list: 'items', where: about() }, integer(int(3))] }),
+	])()
+	const next: Record<string, () => Written> = {
+		id: () => pick([{ noun: 'k' }, integer(1)]),
+		a: () => pick([{ op: 'add', args: [{ field: 'a' }, integer(1)] }, { op: 'add', args: [{ field: 'a' }, integer(1)] }, { noun: 'k' }, { op: 'div', args: [{ field: 'a' }, { noun: 'k' }], scale: 0, rounding: 'down' }]),
+		kind,
+		note: () => pick([integer(1), integer(1), { noun: 'k' }, { absent: true }]),
+	}
+	const names = pick([['a'], ['a'], ['note'], ['note'], ['a', 'note'], ['note', 'a'], ['kind', 'note'], ['id'], ['a', 'id']])
+	const set = Object.fromEntries(names.map(name => [name, next[name]!()]))
+	const where = (): Written => chance(40) ? { where: about() } : {}
+	const entry = pick([
+		{ op: 'map', set },
+		{ edit: { remove: { where: about() }, change: { ...where(), set } } },
+		{ edit: { change: { ...where(), set } } },
+		{ formula: 'same' },
+	])
+	const copied = Object.fromEntries(Object.keys(fields)
+		.map(field => [field, { field }]))
+	const same = { type: { type: 'list', fields: { ...fields, a: { type: 'integer' } } }, expression: { op: 'collect', list: 'items', where: about(), of: { record: { ...copied, ...set } } } }
+	return {
+		nouns: { items: { type: { type: 'list', maxItems: 2, identity: 'id', fields } }, k: { type: range(2) } },
+		...(entry.formula ? { formulas: { same } } : {}),
+		properties: { p: { ...(chance(85) ? { assume: chance(70) ? fact() : { op: pick(['all', 'any']), args: [fact(), fact()] } } : {}), followUp: { items: entry }, holds: { op: 'eq', args: [integer(1), integer(1)] } } },
+	} as ExpressionDefinition
+}
+/**
+ * `followUp` 改一個有 ref 的名詞：識別值的集合（`held`），或有兩個 ref 欄位的清單（`links`），值從 ref、識別欄位、沿 ref 讀到的 ref 照抄，或是可能指不到的 `k`；中間可能經過公式。
+ * `items` 多半不改：這時照抄的 ref 不用搜尋就知道指得到（follow-up-rows.ts 的 `copiesRefs`）。
+ */
+export function randomRefs(random: Random): ExpressionDefinition {
+	const { chance, pick } = random
+	const ref: Written = { type: 'ref', list: 'items' }
+	const some: Written = { type: 'set', of: ref }
+	const key = { op: 'eq', args: [{ noun: 'k' }, integer(1)] }
+	const formulas: Written = {}
+	const named = (type: Written, expression: Written): Written => {
+		const name = `f${Object.keys(formulas).length}`
+		formulas[name] = { type, expression }
+		return { formula: name }
+	}
+	const setOf = (depth: number): Written => {
+		if (depth === 0)
+			return pick([{ noun: 'held' }, { noun: 'held' }, { noun: 'other' }, { op: 'unionOver', list: 'jobs', of: { field: 'needs' } }])
+		const made = chance(20)
+			? { op: 'if', condition: key, then: setOf(depth - 1), else: setOf(depth - 1) }
+			: { op: pick(['union', 'intersect', 'difference']), args: [setOf(depth - 1), setOf(depth - 1)] }
+		return chance(40) ? named(some, made) : made
+	}
+	const items = chance(25) ? { items: { edit: pick([{ remove: { where: { op: 'eq', args: [{ field: 'id' }, { noun: 'k' }] } } }, { change: { set: { id: { noun: 'k' } } } }]) } } : {}
+	const holds = { op: 'eq', args: [integer(1), integer(1)] }
+	const listed = { type: 'list', maxItems: 2, identity: 'id', fields: { id: range(2) } }
+	const jobs = { type: 'list', maxItems: 1, fields: { needs: some, to: ref } }
+	if (chance(40)) {
+		const held = setOf(pick([1, 2]))
+		return { nouns: { items: { type: listed }, k: { type: range(2) }, held: { type: some }, other: { type: some }, jobs: { type: jobs } }, formulas, properties: { p: { followUp: { held, ...items }, holds } } } as ExpressionDefinition
+	}
+	const links = { type: 'list', maxItems: 1, fields: { a: { ...ref, optional: true }, b: ref } }
+	const plain = { type: 'list', fields: { a: { ...range(2), optional: true }, b: range(2) } }
+	const cell = (of: string, safe: boolean): Written => {
+		const one = (): Written => pick([{ field: 'b', of }, { field: 'b', of }, ...(safe ? [] : [{ noun: 'k' }])])
+		return pick([one, one, () => ({ op: 'if', condition: key, then: one(), else: one() }), () => ({ op: 'coalesce', args: [{ field: 'a', of }, one()] })])()
+	}
+	const maybe = (of: string, safe: boolean): Written => pick([() => ({ field: 'a', of }), () => ({ absent: true }), () => cell(of, safe)])()
+	const unsafe = chance(50)
+	const set = { a: maybe('x', !unsafe), b: cell('x', !unsafe) }
+	const collect = (list: Written, record: Written): Written => ({ op: 'collect', list, as: 'x', ...(chance(30) ? { where: key } : {}), of: { record } })
+	const entry = pick([
+		() => ({ op: 'map', as: 'x', set }),
+		() => ({ edit: { change: { as: 'x', ...(chance(50) ? { where: key } : {}), set } } }),
+		() => ({ edit: { remove: { where: key }, add: [{ record: { b: unsafe ? { noun: 'k' } : { op: 'coalesce', args: [{ op: 'collect', list: 'links', as: 'y', first: true, orderBy: [{ by: { field: 'b', of: 'y' } }], of: { field: 'b', of: 'y' } }, { noun: 'k' }] } } }] } }),
+		// 欄位宣告成識別欄位的型別，看不出是 ref。
+		() => named(plain, { op: 'concat', args: [collect(named(plain, collect('links', set)), { a: { field: 'b', of: 'x' }, b: { field: 'b', of: 'x' } }), collect('items', { b: { field: 'id', of: 'x' } })] }),
+		() => named(links, collect('links', { a: maybe('x', true), b: cell('x', true) })),
+	])()
+	return { nouns: { items: { type: listed }, k: { type: range(2) }, links: { type: links } }, formulas, properties: { p: { followUp: { links: entry, ...items }, holds } } } as ExpressionDefinition
+}
+/** {@link randomRefs} 的全部輸入。 */
+export function everyRefInput({ nouns }: ExpressionDefinition): ExpressionInputs[] {
+	const subsets = (values: readonly string[]): string[][] => values.reduce<string[][]>((all, value) => [...all, ...all.map(item => [...item, value])], [[]])
+	return subsets(['0', '1', '2'])
+		.filter(ids => ids.length <= 2)
+		.flatMap((ids) => {
+			const sets = subsets(ids)
+			const rest: ExpressionInputs[] = 'links' in nouns
+				? [[], ...ids.flatMap(b => [undefined, ...ids].map(a => [{ b, ...(a === undefined ? {} : { a }) }]))].map(links => ({ links }))
+				: sets.flatMap(held => sets.flatMap(other => [[], ...sets.flatMap(needs => ids.slice(0, 1)
+						.map(to => [{ needs, to }]))].map(jobs => ({ held, other, jobs }))))
+			return rest.flatMap(values => ['0', '1', '2'].map((k): ExpressionInputs => ({ items: ids.map(id => ({ id })), k, ...values })))
+		})
+}
+/**
+ * 每個性質的前提多一個隨機輸入碰不到的條件（一百萬個值裡只有一個成立），和前提原本的內容無關，所以每個主張的答案不變：照原本的定義算就好。核對證明的幾組輸入（proof-audit.ts）讓這種前提成立不了，
+ * 證明寫錯時會直接變成「證明了」，不會被核對擋下來。
+ */
+export function withRarePremise(definition: ExpressionDefinition): ExpressionDefinition {
+	const rare = { op: 'eq', args: [{ op: 'mul', args: [{ noun: 'rare' }, integer(2)] }, integer(246_914)] }
+	return {
+		...definition,
+		nouns: { ...definition.nouns, rare: { type: range(1_000_000) } },
+		properties: Object.fromEntries(Object.entries(definition.properties as Record<string, Written>)
+			.map(([name, property]) => [name, { ...property, assume: property.assume ? { op: 'all', args: [rare, property.assume] } : rare }])),
+	} as ExpressionDefinition
+}
+/** {@link randomFollowUp} 的全部輸入。 */
+export function everyLinkedInput(definition: ExpressionDefinition): PlainInputs[] {
+	const { optional } = (definition.nouns.links as Written).type.fields.to
+	return everyInput(definition, new Set())
+		.flatMap(inputs => [[], ...[...(inputs.items as readonly PlainRow[]).map(row => row.id!), ...(optional ? [null] : [])].flatMap(to => [0, 1].map(a => [{ to, a }]))].map(links => ({ ...inputs, links })))
 }
 
 /** 名詞的全部輸入；`links` 只在性質用得到時才列。 */

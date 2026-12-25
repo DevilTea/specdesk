@@ -8,7 +8,7 @@ import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, Exp
 import type { Lowered } from './record-map'
 import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation } from './types'
+import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation } from './types'
 import { diagnostic, getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
@@ -89,7 +89,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	if (!compiled || !lowered || !needed)
 		return evaluation.evaluateExpressionProperty(handle, property, inputs)
 	const given = lowerInputs(compiled, inputs, needed)
-	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs, given.places)
+	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs)
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {
@@ -97,6 +97,29 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 		...(result.followUp ? { followUp: liftInputs(compiled, result.followUp) } : {}),
 		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
 	} as ExpressionPropertyEvaluation
+}
+
+/**
+ * 只問 `followUp` 算出來的第二組輸入合不合法（{@link ExpressionFollowUpClaim}），不求 `holds`。先算完每個運算式：有一個求不出值就是 `failed`。輸入要寫性質用到的名詞；問 `linked` 時還要有
+ * 那個名詞和它的 ref 指到的 list。
+ */
+export function evaluateExpressionFollowUp(handle: ValidatedExpressionDefinition, claim: ExpressionFollowUpClaim, inputs: unknown): ExpressionFollowUpEvaluation {
+	const compiled = getCompiled(handle)
+	const target = compiled && proof.readClaim(compiled, claim)
+	if (target && ('code' in target || !proof.asksFollowUp(target.kind)))
+		return { success: false, diagnostics: ['code' in target ? target : diagnostic('QUERY_INVALID', [], `Unknown claim kind ${JSON.stringify(target.kind)}`)] }
+	const lowered = compiled?.lowered
+	if (!compiled || !target || !lowered)
+		return evaluation.evaluateExpressionFollowUp(handle, claim, inputs)
+	const given = lowerInputs(compiled, inputs, proof.claimNouns(compiled, target))
+	const result = evaluation.evaluateExpressionFollowUp(loweredHandle(lowered), claim, given.inputs)
+	if (!result.success || given.issues.length > 0)
+		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
+	return {
+		...result,
+		...(result.followUp ? { followUp: liftInputs(compiled, result.followUp) } : {}),
+		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
+	} as ExpressionFollowUpEvaluation
 }
 
 /**
@@ -223,7 +246,12 @@ function asked<T extends Outcome>(handle: ValidatedExpressionDefinition, claim: 
 	const combined = counts.length > 1 && 'counts' in first
 		? { ...first, counts: { samples: total('samples'), checked: total('checked'), unmet: total('unmet'), discarded: total('discarded'), failed: total('failed'), limited: total('limited') } }
 		: first
-	return liftOutcome(compiled, lowered, combined.status === 'sampled' ? withBounded(combined, results) : combined)
+	const outcome = liftOutcome(compiled, lowered, combined.status === 'sampled' ? withBounded(combined, results) : combined)
+	if (outcome.status !== 'counterexample' || typeof claim !== 'object' || !proof.asksFollowUp(claim.kind) || !('diagnostic' in outcome))
+		return outcome
+	// 裡面的清單接成一份，位置要照作者寫的輸入才換得回來：用換回來的反例再求一次。
+	const again = evaluateExpressionFollowUp(handle, claim as ExpressionFollowUpClaim, outcome.inputs)
+	return again.success && again.outcome === 'violated' ? { ...outcome, diagnostic: again.diagnostic } : outcome
 }
 
 /** 反例、沒有完成、用線性算術證的、用區間分析證的。 */

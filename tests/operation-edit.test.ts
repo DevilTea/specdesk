@@ -80,7 +80,9 @@ type Engine = Awaited<ReturnType<typeof workspace>>['engine']
 
 const PREFIXES = ['example.', 'anchor.', 'effect.', 'operation.', 'expression.', 'property.', 'validation.', 'formula.', 'noun.']
 const found = async (engine: Engine): Promise<readonly ValidationDiagnostic[]> => withoutLifecycleChecks(await validate(engine)).filter(item => PREFIXES.some(prefix => item.code.startsWith(prefix)))
-const problems = async (engine: Engine) => (await found(engine)).filter(item => item.kind !== 'information').map(item => [item.kind ?? item.level, item.code])
+/** 操作後的值合不合型別（D519）在 `effect-results.test.ts` 測；這裡的清單沒有加條件，新增、改大都可能放不進去。 */
+const RESULT_CODES: readonly string[] = ['effect.result_out_of_range', 'effect.ref_target_missing', 'effect.result_check_incomplete']
+const problems = async (engine: Engine) => (await found(engine)).filter(item => item.kind !== 'information' && !RESULT_CODES.includes(item.code)).map(item => [item.kind ?? item.level, item.code])
 const statuses = async (engine: Engine, id: string) => (await readSemanticNodeById(engine, id)).view!.examples!.rows!.map(row => Object.fromEntries(row.expects.map(item => [item.display, item.status])))
 const actual = async (engine: Engine, id: string, column: string) => (await readSemanticNodeById(engine, id)).view!.examples!.rows!.map(row => row.expects.find(item => item.display === column)?.actual)
 
@@ -755,6 +757,36 @@ describe('params that point to items the operation removes (design §4.1)', () =
 		expect((await invariantVerdict(engine, ids['tmp:other']!)).verdict.status).toBe('incomplete')
 	})
 
+	describe('when the outcome maps the list of the ref and also changes another list (D518 (3))', () => {
+		const [, type, one, , , some] = params[0]
+		const GONE = { type: 'list', maxItems: 3, fields: [field('no', { type: 'integer', min: '0', max: '9' })] }
+		const emptied = { formulas: { emptied: { type: { noun: 'gone' }, expression: { op: 'collect', list: 'gone', as: 'g', where: cmp('gt', of('g', 'no'), int(9)) } } } }
+		/** `items` 用 `map` 把識別值改成 9；另一份清單 `gone` 和它沒有 ref，用 `change` 改。 */
+		const both = (another: Json, expression: Json = {}) => [
+			...base(type(1), undefined, 1, some, ['items', 'gone']).slice(0, -1), noun('gone', GONE),
+			effect('tmp:r', 'go', 'done', { items: { op: 'map', set: { id: int(9) } } }), effect('tmp:q', 'go', 'done', { gone: another }, expression),
+		]
+		const replaced = () => both({ formula: 'emptied' }, emptied)
+		const mapped = () => both({ op: 'map', set: { no: int(1) } })
+		const none = { op: 'forall', list: 'items', as: 'x', holds: { op: 'neq', args: [of('x', 'id'), int(9)] } }
+		const row = scenario('go', ['items', 'selected', 'gone'], ['items'], [{ values: { items: [item(1)], selected: one, gone: [] }, expect: { 'after.items': [item(9)] } }], false)
+
+		it('does not check the ref of the param on the row when the other list is replaced', async () => {
+			const { engine, ids } = await workspace([...replaced(), row])
+			expect(await problems(engine)).toEqual([])
+			expect(await statuses(engine, ids['tmp:s']!)).toEqual([{ 'after.items': 'consistent' }])
+		})
+
+		it('gives an invariant the same verdict whether or not it reads the other list', async () => {
+			const reading = { op: 'all', args: [none, cmp('gte', { op: 'count', list: 'gone' }, int(0))] }
+			for (const [content, expected] of [[replaced, 'counterexample'], [mapped, 'incomplete']] as const) {
+				const { engine, ids } = await workspace([...content(), invariant('tmp:apart', 'go', 'done', none), invariant('tmp:reading', 'go', 'done', reading)])
+				expect((await invariantVerdict(engine, ids['tmp:apart']!)).verdict.status).toBe(expected)
+				expect((await invariantVerdict(engine, ids['tmp:reading']!)).verdict.status).toBe(expected)
+			}
+		})
+	})
+
 	it('has no value for an item read through the ref of the param once it is removed, which is never a proof', async () => {
 		const [, type, one, , where] = params[1]
 		const through = { op: 'forall', list: 'selected', as: 's', holds: cmp('gte', { ...of('s', 'to'), follow: ['size'] }, int(0)) }
@@ -919,6 +951,25 @@ describe('conditions that have no value', () => {
 		const { engine, ids } = await workspace([...BASE, effect('tmp:r', 'go', 'done', { items: { formula: 'kept' } }, { formulas: { kept: present } }), effect('tmp:q', 'go', 'done', { items: { formula: 'strict' } }, { formulas: { strict } }), invariant('tmp:some', 'go', 'done', cmp('gte', { op: 'count', list: 'items' }, int(1)))])
 		expect(['proved', 'sampled']).toContain((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status)
 		expect((await invariantVerdict(engine, ids['tmp:some']!)).verdict.status).not.toBe('counterexample')
+	})
+
+	describe('an invariant that reads a returned noun, proved without the premise that it held before', () => {
+		const none = (name: string) => ({ op: 'not', args: [{ op: 'isPresent', args: [of(name, 'level')] }] })
+		const negative = (name: string) => cmp('lt', of(name, 'level'), int(0))
+		/** 有一筆沒有 level 時第二個 `effect` 求不出值：那種輸入上的反例不算，其他輸入上都成立。 */
+		const proved = async (key: string, type: unknown, changes: readonly string[], first: Json, second: Json, predicate: unknown, formulas: readonly [Json, Json] = [{}, {}]) => {
+			const { engine, ids } = await workspace([...BASE.slice(0, 4), noun(key, type), operation('go', [outcome('done', changes, { returns: [key] })], ['wanted']), effect('tmp:r', 'go', 'done', first, formulas[0]), effect('tmp:q', 'go', 'done', second, formulas[1]), invariant('tmp:holds', 'go', 'done', predicate)])
+			expect((await invariantVerdict(engine, ids['tmp:holds']!)).verdict).toEqual({ status: 'proved' })
+		}
+
+		it('does not count an input where one of two formulas for the returned list has no value', async () => {
+			const formula = (key: string, where: unknown): Json => ({ formulas: { [key]: { type: { noun: 'gone' }, expression: { op: 'collect', list: 'items', as: 'x', where, of: { record: { id: of('x', 'id') } } } } } })
+			await proved('gone', { type: 'list', maxItems: 3, fields: [field('id', { type: 'integer' })] }, [], { gone: { formula: 'bare' } }, { gone: { formula: 'below' } }, cmp('lte', { op: 'count', list: 'gone' }, int(0)), [formula('bare', none('x')), formula('below', negative('x'))])
+		})
+
+		it('does not count an input where the condition of the other change of the stored list has no value', async () => {
+			await proved('kept', { type: 'integer', min: '0', max: '3' }, ['items'], { items: edit({ remove: { as: 'x', where: none('x') } }), kept: { op: 'count', list: 'items' } }, { items: edit({ change: { as: 'x', where: negative('x'), set: { size: int(1) } } }) }, eq({ op: 'count', list: 'items' }, { noun: 'kept' }))
+		})
 	})
 
 	it('does not ask the condition of change for an item the same edit removes', async () => {
