@@ -317,6 +317,11 @@ export type ChangeSetReader = Readonly<{
 	 * 兩次分開的讀取：中間有寫入時，讀到的可能是較新的 head。
 	 */
 	headIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex>
+	/**
+	 * worktree 有還沒 commit 的東西時，worktree 內容的衍生索引；都 commit 了時是 undefined（這時 worktree 和 head 一樣）。會有還沒 commit 的東西：有人直接在 worktree 裡放檔案
+	 * （寫入、merge 和重新開引擎時才清掉或收進來），或另一個寫入寫完檔案、還沒 commit 的那一刻。
+	 */
+	uncommittedIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex | undefined>
 }>
 
 /** 引擎上的章清單（呼叫端持有鎖）：沒有登記、檔案不存在或讀不懂時是 `undefined`。 */
@@ -329,7 +334,28 @@ async function readChaptersUnlocked(engine: FileNativePersistence): Promise<Stor
 	}
 }
 
-function readerOf(engine: FileNativePersistence, origin: ChangeSetReader['origin'], headIndex: ChangeSetReader['headIndex']): ChangeSetReader {
+function readerOf(engine: FileNativePersistence, origin: ChangeSetReader['origin'], { headIndex, uncommitted }: Readonly<{ headIndex: ChangeSetReader['headIndex']; uncommitted: () => Promise<boolean> }>): ChangeSetReader {
+	const derivedIndex = async (config: WorkspaceIndexConfig) => {
+		// 在共用鎖裡讀語意檔案和 Asset 的中繼資料；Asset 內容的雜湊（可能很多）在鎖外面算，比對不上的再回到鎖裡確認一次
+		// （中間有寫入替換了 Asset 時不誤報），寫入不必等雜湊算完（P1-04 review）。
+		const index = await engine.withReadLock(async () => {
+			await engine.assertWritableUnlocked()
+			return buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
+		})
+		if (index.pendingAssetContent.length === 0) return index
+		const matches = (digests: ReadonlyMap<string, Readonly<{ size: number; digest: string }>>, item: Readonly<{ file: string; size: number; digest: string }>) => digests.get(item.file)?.size === item.size && digests.get(item.file)?.digest === item.digest
+		const outside = await hashWorktreeFiles(engine.root, index.pendingAssetContent.map(item => item.file), MAX_ASSET_CONTENT_BYTES)
+		if (index.pendingAssetContent.every(item => matches(outside, item))) return index.withAssetContent(outside)
+		return engine.withReadLock(async () => {
+			await engine.assertWritableUnlocked()
+			const fresh = await buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
+			// 鎖外面算出來、和現在記下的一致的照用；其他的在鎖裡重算。
+			const digests = new Map([...outside].filter(([file]) => fresh.pendingAssetContent.some(item => item.file === file && matches(outside, item))))
+			const recheck = fresh.pendingAssetContent.filter(item => !digests.has(item.file)).map(item => item.file)
+			for (const [file, value] of await engineSnapshot(engine).digests(recheck, MAX_ASSET_CONTENT_BYTES)) digests.set(file, value)
+			return fresh.withAssetContent(digests)
+		})
+	}
 	return Object.freeze({
 		origin,
 		workspace: Object.freeze({ read: engine.workspace.read.bind(engine.workspace), readInspected: engine.workspace.readInspected.bind(engine.workspace) }),
@@ -352,28 +378,12 @@ function readerOf(engine: FileNativePersistence, origin: ChangeSetReader['origin
 				chapters: () => readChaptersUnlocked(engine),
 			}))
 		}),
-		derivedIndex: async (config: WorkspaceIndexConfig) => {
-			// 在共用鎖裡讀語意檔案和 Asset 的中繼資料；Asset 內容的雜湊（可能很多）在鎖外面算，比對不上的再回到鎖裡確認一次
-			// （中間有寫入替換了 Asset 時不誤報），寫入不必等雜湊算完（P1-04 review）。
-			const index = await engine.withReadLock(async () => {
-				await engine.assertWritableUnlocked()
-				return buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
-			})
-			if (index.pendingAssetContent.length === 0) return index
-			const matches = (digests: ReadonlyMap<string, Readonly<{ size: number; digest: string }>>, item: Readonly<{ file: string; size: number; digest: string }>) => digests.get(item.file)?.size === item.size && digests.get(item.file)?.digest === item.digest
-			const outside = await hashWorktreeFiles(engine.root, index.pendingAssetContent.map(item => item.file), MAX_ASSET_CONTENT_BYTES)
-			if (index.pendingAssetContent.every(item => matches(outside, item))) return index.withAssetContent(outside)
-			return engine.withReadLock(async () => {
-				await engine.assertWritableUnlocked()
-				const fresh = await buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
-				// 鎖外面算出來、和現在記下的一致的照用；其他的在鎖裡重算。
-				const digests = new Map([...outside].filter(([file]) => fresh.pendingAssetContent.some(item => item.file === file && matches(outside, item))))
-				const recheck = fresh.pendingAssetContent.filter(item => !digests.has(item.file)).map(item => item.file)
-				for (const [file, value] of await engineSnapshot(engine).digests(recheck, MAX_ASSET_CONTENT_BYTES)) digests.set(file, value)
-				return fresh.withAssetContent(digests)
-			})
-		},
+		derivedIndex,
 		headIndex,
+		uncommittedIndex: async (config: WorkspaceIndexConfig) => {
+			await engine.withReadLock(() => engine.assertWritableUnlocked())
+			return await uncommitted() ? derivedIndex(config) : undefined
+		},
 	})
 }
 
@@ -1285,18 +1295,30 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await assertState(project.id, 'changeset.read')
 		const { headCommit } = await requireChangeSet(project.id, id)
 		const origin = { projectId: project.id, source: { changeSetId: id }, commit: headCommit }
+		const reads = {
+			headIndex: (config: WorkspaceIndexConfig) => headIndexOf(project.id, id, config),
+			uncommitted: async () => {
+				const { workspacePath } = await requireRepository(project.id)
+				try { return await options.gitLock.shared(project.id, () => local(async session => (await dirtyPaths(session, worktreeOf(project.id, id), workspacePath)).length > 0)) }
+				catch (error) {
+					// 看不出來（例如 clone 遺失）：當成有，worktree 的內容照樣讀得到。
+					if (error instanceof ChangeSetError && error.code === 'change_set.git_failed') return true
+					throw error
+				}
+			},
+		}
 		if (await stateAllows(project.id, 'changeset.manage')) {
 			const engine = await locks.run(id, () => options.writeGate.shared(project.id, async () => {
 				if (!await stateAllows(project.id, 'changeset.manage')) return undefined
 				return engineFor(project.id, id)
 			}))
-			if (engine) return run(readerOf(engine, origin, config => headIndexOf(project.id, id, config)))
+			if (engine) return run(readerOf(engine, origin, reads))
 		}
 		const worktree = worktreeOf(project.id, id)
 		if (!existsSync(join(worktree, '.git'))) throw unavailable()
 		const context = await options.registry().open(project.id)
 		const engine = context.openWorktreeEngine(worktree)
-		try { return await run(readerOf(engine, origin, config => headIndexOf(project.id, id, config))) }
+		try { return await run(readerOf(engine, origin, reads)) }
 		finally { await engine.close() }
 	}
 

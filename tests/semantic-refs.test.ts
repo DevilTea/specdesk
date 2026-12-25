@@ -302,8 +302,9 @@ describe('fields that do not say which item they read, and nouns computed by a d
 		if (!prepared.ok) throw new Error(JSON.stringify(prepared.diagnostics))
 		const outcome = prepared.evaluate({ [ids['tmp:widgets']!]: [{ view: '1', size: '7' }, { view: '2', size: '1' }] })
 		if (!outcome.ok) throw new Error(JSON.stringify(outcome.diagnostics))
-		// 每一筆裡讀的名詞編譯成隱藏公式；讀它記成讀它換成的 Predicate，隱藏公式的名稱不出現。
-		expect(outcome.reads).toEqual([{ from: counted, to: predicate }])
+		// 每一筆裡讀的名詞編譯成隱藏公式；讀它記成讀它換成的 Predicate，隱藏公式的名稱不出現。兩邊各自讀到的清單也列。
+		const widgets = { kind: 'noun', id: ids['tmp:widgets']! }
+		expect(new Set(outcome.reads)).toEqual(new Set([{ from: counted, to: { kind: 'definition', id: predicate } }, { from: counted, to: widgets }, { from: predicate, to: widgets }]))
 		expect(JSON.stringify(outcome)).not.toContain('predicateNoun')
 	})
 

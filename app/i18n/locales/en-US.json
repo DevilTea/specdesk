@@ -800,6 +800,7 @@
       "target_kind": "The reference names a target of a kind this relation does not allow.",
       "target_deleted": "The reference names a deleted target.",
       "off_layout_file": "This file is not part of the Workspace layout. Move or remove it.",
+      "merge_unknown": "Whether the content of this change set blocks the merge is not known: it kept changing while it was validated, or Git failed. Validate again.",
       "resource_vanished": "A resource file on the target branch is gone from the result of the merge; resources are only soft-deleted.",
       "more_diagnostics": "More diagnostics are not listed. Run the validation to read all of them.",
       "check_unavailable": "This claim has no result because its check stopped midway, so whether it holds is not known. Merge again in a moment to see the result of the new attempt; if there is still none, simplify or remove it.",

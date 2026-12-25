@@ -40,6 +40,7 @@ import { createBareRepository, createG0Project, type BareRepository } from './su
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { LIFECYCLE_CHECK_CODES, withoutLifecycleChecks } from './support/lifecycle-checks'
 import { elementsOf, keyViewOf } from './support/lifecycle-elements'
+import { noOtherRestrictions } from './support/merge-checks'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -160,7 +161,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [await roleId(template)] }, CLI)
 			return actor
 		}
-		return { ...g0, home, admin, remote, fetcher, service, gitLock, writeGate, semantic: createSemanticService({ changeSets: () => service }), approvals, roleId, member }
+		return { ...g0, home, admin, remote, fetcher, service, gitLock, writeGate, semantic: createSemanticService({ changeSets: () => service, merges: noOtherRestrictions(store) }), approvals, roleId, member }
 	}
 
 	/** 有人直接在遠端的分支上改了 Workspace（繞過服務）。 */
@@ -719,7 +720,9 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(door('opened')) }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
 		const report = await h.semantic.validate(h.projectId, opened.id, pm)
 		expect(withoutLifecycleChecks(report.diagnostics).map(item => [item.level, item.code, item.file, item.path])).toEqual([['advisory', 'event_path.blocked', `semantic/scenarios/${scenarioId}.json`, '/eventPath/events/0']])
-		expect(report.mergeBlocked).toBe(false)
+		// 走不通是已知矛盾，這個變更集新造成的：merge 會擋（D472），等級照舊是 advisory。
+		expect(report.mergeBlocked).toBe(true)
+		expect(report.diagnostics.filter(item => item.blocksMerge).map(item => item.code)).toEqual(['event_path.blocked'])
 		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ replay: { status: 'blocked', checked: false, blocked: { step: 0, event: { key: 'open' } } } })
 
 		// 寫入時解析不到的事件 key：整批拒絕（F-04b）。不存在的事件 ID：寫得進去，寫入的回應和 validate 都報 D110 的 error。
@@ -976,6 +979,18 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			claims.open()
 			useSlicedClaims()
 		}
+	})
+
+	it('counts the claims a write affects also where claims are computed on the spot, instead of saying there are none (D499)', async () => {
+		const { h, pm, id, feature } = await claimHarness()
+		setClaimExecutor(undefined)
+		try {
+			const written = await h.semantic.write(h.projectId, id, { operations: [{ op: 'create', kind: 'rule', data: { parent: feature, ...counted('next', '9') } }] }, pm)
+			expect(outOfRange(written)).toEqual(['/expression/formulas/next'])
+			expect(written.checks).toEqual({ complete: true, total: 1, done: 1, running: 0, queued: 0, unavailable: 0, skipped: 0, open: [] })
+			expect((await h.semantic.validate(h.projectId, id, pm)).checks).toEqual(written.checks)
+		}
+		finally { useSlicedClaims() }
 	})
 
 	it('says it does not know, and keeps the write, when the claims it affects cannot be worked out (D499)', async () => {
