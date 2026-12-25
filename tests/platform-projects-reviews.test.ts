@@ -277,7 +277,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		return {
 			...g0, remote, home, admin, service, approvals, merges, reviews, settings, roleId, member, memberWith, agentOf, topics, topicChangeSet,
 			fixtures: createFixtureService({ changeSets: () => service }),
-			semantic: createSemanticService({ changeSets: () => service, waivedContradictions: merges.waivedContradictions }),
+			semantic: createSemanticService({ changeSets: () => service, merges: () => merges }),
 			assets: createAssetService({ changeSets: () => service, maxBytes: () => 1024 * 1024 }),
 		}
 	}

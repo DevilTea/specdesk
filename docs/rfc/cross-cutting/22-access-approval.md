@@ -181,11 +181,26 @@
 - 同一個目標分支上的 merge 一律排隊執行。
 - **問題的分級**〔共識：D472〕：「通過全部驗證」指沒有 A、B 級的問題（[21](21-relations.md) §4「問題的分級」）；C 級（已知矛盾）只擋這個 merge 新造成的（上表），D、E、F 級和資訊不擋 merge，引用已軟刪除的目標照 D110 只警告。變更集先同步到目標分支的最新狀態，所以比對的對象等於 D459 的 base。merge 時要有目標分支的完整分析，結果由衍生索引快取〔共識：D472〕（2026-12-22 由 D499 補充：這個 merge 影響到的主張在背景算，還沒有結果時不執行，回 `checksPending`；不算「退回」。細節在 [11](../domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」）。
   - 現況〔實作：#288〕：變更集 merge（包括合併變更集）和分支合併照上表擋新的已知矛盾，限制的診斷碼是 `merge.new_contradiction`、`branch_merge.new_contradiction`，後面列出還沒豁免的那幾筆；比對和豁免的做法見 [21](21-relations.md) §4「問題的分級」的現況。系統歸檔不檢查。
-- **事先看 merge 會不會被內容擋下**〔推得：D472、D499、D505〕：`validate`（[24](24-mcp-skills.md) §1）的 `mergeBlocked` 和 merge 用同一份比對、同一個豁免的判斷，兩邊說的才會相同。
-  - 算在內的是上表「merge 之後的結果通過全部驗證」（`error`，包括目標分支上的資源檔不見了）和「沒有這個 merge 新造成的已知矛盾」兩列。會擋的每一筆診斷標 `blocksMerge: true`；已知矛盾的等級照舊是 `advisory`。
+- **事先看 merge 會不會被內容擋下**〔推得：D472、D499、D505〕：`validate`（[24](24-mcp-skills.md) §1）的 `mergeBlocked` 和 merge 用同一份比對、同一個豁免的判斷、同一份檢查，兩邊說的才會相同。**只有 `false` 才表示內容不會擋**，`null` 和 `true` 都不是。
+  - 算在內的是只看變更集的內容和它的 base（合併變更集加上來源 commit）就知道的每一項。會擋的每一筆診斷標 `blocksMerge: true`；已知矛盾的等級照舊是 `advisory`，其他的都是 `error`：
+
+    | 為什麼擋 | `validate` 列出的診斷 |
+    | --- | --- |
+    | 結果沒有通過驗證（包括目標分支上的資源檔不見了） | 每一筆 `error` |
+    | 這個 merge 新造成、沒有豁免的已知矛盾 | 每一筆 |
+    | 結果的 Workspace 設定不合法，不論是不是這個變更集改壞的 | 設定的每一筆（`workspace.*`）；base 上就有的標 `preExisting` |
+    | 改到不屬於任何內容分類的檔案，所以沒有核准規則涵蓋得到 | `approval.unknown_resource`，每個檔案一筆 |
+    | 改到 Workspace 以外的檔案（D70） | `merge.outside_workspace` |
+    | 沒有改任何東西 | `merge.empty` |
+    | 合併變更集：目的分支已經含有來源、Workspace 以外的檔案有衝突（D220）、內容在資料目錄遺失時不見了（D208） | `merge.source_merged`、`merge.outside_conflict`、`merge.content_lost` |
+
+  - Workspace 的 manifest 不見、不是 JSON、schemaVersion 不見或是別的版本時，規格讀不了，`validate` 直接回錯誤（`workspace.manifest_missing`、`workspace.schema_unsupported`），不回 `mergeBlocked`。merge 同樣會擋。
   - 三個值：`true` 是有會擋的；`false` 是沒有，而且 merge 要看的都有結果；`null` 是還不知道。merge 會因為主張沒有結果而不執行時（`checksPending`、`checks_unavailable`，[11](../domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」），或讀不到 base 時，是 `null`，不能是 `false`。merge 要等的還有幾個在 `checks.mergeOpen`。
   - 這個變更集沒有影響到的主張還沒算完時，merge 不等它們，所以 `mergeBlocked` 照樣可以是 `false`；那時 `checks.complete` 仍然是 false。例子：`main` 上 Rule A 的主張每次都讓 worker 死掉，只改 Rule B 的變更集照常 merge，`mergeBlocked` 是 `false`。
-  - 不算在內的：草稿、衝突、核准、留言串、影響確認這些不看規格內容的列，和 Workspace 設定。它們由 merge 自己檢查。
+  - 不算在內的由 merge 自己檢查，它們通過不通過不是只看這個變更集的內容：
+    - 草稿、核准、留言串、影響確認，和目標分支上自稱是這個變更集 merge 的 commit（D216）：要有人做事。
+    - 衝突：記錄的是還沒有人選要用哪一邊，內容不變也能解決（採用目標分支的版本）。`get_change_set` 列出每一個。
+    - merge 的方向、目標是不是長期分支、目標分支的 schema 版本和設定讀不讀得到：看的是目標分支上的設定，這個變更集的內容怎麼改都一樣。
   - 比對的對象是變更集的 base。目標分支又前進、還沒同步時，同步之後的結果可能不同；merge 會先同步再檢查。
   - 例子：變更集加了一列預期和算出的值不同的例子（`example.mismatch`）。`mergeBlocked` 是 `true`，那一筆標 `blocksMerge`；有定案權限的人豁免之後變成 `false`。同一筆在 `main` 上本來就有時標 `preExisting`，不擋。
 - **第 0 階段生效的項目**：阻擋性留言串和影響確認在第 1 階段、G1 在第 2 階段才有；還沒有的機制，那一列在該階段之前視為通過（D187）。

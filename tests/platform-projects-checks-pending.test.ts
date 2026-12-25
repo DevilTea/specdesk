@@ -371,7 +371,7 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 
 	// `mergeBlocked` 和 `blocksMerge`（22 §3、D472）：說的要和 merge 真的會因為內容拒絕的一樣，還不知道時是 null，不是 false。
 	const blockingOf = (report: Readonly<{ diagnostics: readonly Readonly<{ code: string; node?: string; path: string; blocksMerge?: true }>[] }>) => report.diagnostics.filter(item => item.blocksMerge).map(item => [item.code, item.node, item.path])
-	const validator = (h: Harness, waitMs = 20_000) => createWorkspaceValidationService({ changeSets: () => h.service, waitMs, waived: h.merges.waivedContradictions })
+	const validator = (h: Harness, waitMs = 20_000) => createWorkspaceValidationService({ changeSets: () => h.service, waitMs, merges: () => h.merges })
 
 	/** merge 因為內容拒絕時列出的那幾筆，寫法和 {@link blockingOf} 相同。 */
 	const refusedFor = async (h: Harness, id: string) => (await refusedWith(h, id, 'merge.restrictions')).diagnostics.filter(item => !item.code.startsWith('merge.')).map(item => [item.code, (item as { node?: string }).node, item.path])

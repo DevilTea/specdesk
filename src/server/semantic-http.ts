@@ -14,7 +14,7 @@ import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../platform/se
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
 import type { ChangeSetService } from './projects/change-sets'
 import { DEFAULT_IMPACT_LIMIT, MAX_IMPACT_LIMIT } from './projects/impact'
-import type { MergeService } from './projects/merge'
+import type { MergeContentChecks } from './projects/workspace-validation'
 import { createSemanticService } from './projects/semantic'
 import { getServerRuntime } from './runtime'
 
@@ -74,9 +74,9 @@ import { getServerRuntime } from './runtime'
  * `gherkin.invalid_option`，同樣在權限檢查之後。
  */
 
-export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService; waivedContradictions?: MergeService['waivedContradictions'] }>
+export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService; merges?: () => MergeContentChecks }>
 
-const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().changeSets, waivedContradictions: (...given) => getServerRuntime().merges.waivedContradictions(...given) }
+const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().changeSets, merges: () => getServerRuntime().merges }
 
 const semanticOf = (services: HttpSemanticServices) => createSemanticService(services)
 
