@@ -414,6 +414,28 @@ describe('what a merge blocks and what validate marks (D472, D505)', () => {
 	})
 })
 
+describe('a target branch that did not check an invariant at all (D530)', () => {
+	// 目標分支上沒有證、也沒有抽樣（以前不出聲，現在是未完成的提醒）：merge 之後找到的反例重放不出來，照 D505 算新造成的，擋 merge。多了提醒不改變這個判斷。
+	const five = (value: unknown) => ({ expression: { predicates: { five: { predicate: op('lte', value, int('5')) } } } })
+	const anchored = (value: unknown) => rule('tmp:inv', { anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'five' }], ...five(value) })
+	const reported = async (index: DerivedIndex) => (await validateDerivedIndex(index)).map(item => item.code).filter(code => /^(?:anchor\.invariant|anchor\.effect|operation\.change)/.test(code)).sort()
+
+	it('blocks the counterexample found once the effect is written', async () => {
+		const indexes = await sides([ADD, effect('tmp:set', { count: int('1') }), anchored(TOTAL)], [{ kind: 'rule', alias: 'tmp:set', data: (data, ids) => ({ ...data, expression: { effects: [{ ...data.expression.effects[0], set: { ...data.expression.effects[0].set, [ids['tmp:total']!]: int('8') } }] } }) }])
+		expect(await reported(indexes.base)).toEqual(['anchor.invariant_not_checked', 'operation.change_not_computed'])
+		expect(await origins(indexes)).toEqual([['anchor.effect_breaks_invariant', 'unknown']])
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual(['anchor.effect_breaks_invariant'])
+	})
+
+	it('blocks the counterexample found once the Predicate no longer reads the output of a table', async () => {
+		const table = rule('tmp:table', { decisionTable: { key: 'size', inputs: ['total'], outputs: [{ key: 'level', type: range('9') }], hitPolicy: 'unique', rules: [{ key: 'low', when: { total: { lte: '5' } }, then: { level: '1' } }, { key: 'high', when: { total: { gt: '5' } }, then: { level: '9' } }] } })
+		const indexes = await sides([ADD, table, effect('tmp:set', { count: int('1'), total: int('8') }), anchored({ output: 'size.level' })], [{ kind: 'rule', alias: 'tmp:inv', data: edited('predicates', item => ({ ...item, predicate: op('lte', TOTAL, int('5')) })) }])
+		expect(await reported(indexes.base)).toEqual(['anchor.invariant_not_checked'])
+		expect(await origins(indexes)).toEqual([['anchor.effect_breaks_invariant', 'unknown']])
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual(['anchor.effect_breaks_invariant'])
+	})
+})
+
 describe('a target branch that checked too few inputs (D529)', () => {
 	const WIDE = range('100000')
 	const [AMOUNT, LIMIT] = [{ noun: 'amount' }, { noun: 'limit' }]
