@@ -8,7 +8,7 @@ import type { ExpressionClaim, ExpressionProofLimits, ExpressionProofResult, Exp
 import type { Lowered } from './record-map'
 import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
-import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation } from './types'
+import type { ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest } from './types'
 import { diagnostic, getCompiled } from './definition'
 import * as evaluation from './evaluation'
 import { LIST, MARK, nameOf } from './lowering'
@@ -82,21 +82,35 @@ function lifted<T extends { path: readonly (string | number)[] }>(lowered: Lower
  * 對一組來源輸入求一個性質（D361）：先求前提，再照 `followUp` 算出第二組輸入（沒列的名詞照抄），最後求 `holds`；
  * `run: "followUp"` 的引用在第二組輸入上另外求值。第二組輸入超出名詞的範圍時是 `discarded`。輸入要寫性質用到的名詞。
  */
-export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
+export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown, request: ExpressionPropertyEvaluationRequest = {}): ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	const lowered = compiled?.lowered
 	const needed = compiled && typeof property === 'string' ? compiled.properties.get(property) : undefined
 	if (!compiled || !lowered || !needed)
-		return evaluation.evaluateExpressionProperty(handle, property, inputs)
+		return evaluation.evaluateExpressionProperty(handle, property, inputs, request)
 	const given = lowerInputs(compiled, inputs, needed)
-	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs)
+	const result = evaluation.evaluateExpressionProperty(loweredHandle(lowered), property, given.inputs, request)
 	if (!result.success || given.issues.length > 0)
 		return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
 	return {
 		...result,
 		...(result.followUp ? { followUp: liftInputs(compiled, result.followUp) } : {}),
 		...('diagnostic' in result ? { diagnostic: followUpIssue(lowered, given, result.diagnostic) } : {}),
+		...(result.comparisons ? { comparisons: distinct(lifted(lowered, result.comparisons), record => JSON.stringify(record)) } : {}),
+		...(result.reads ? { reads: liftedReads(compiled, result.reads) } : {}),
 	} as ExpressionPropertyEvaluation
+}
+
+/** 展開之後的名詞和定義換回作者寫的；為了展開另外加的公式不列。 */
+function liftedReads({ definition }: CompiledExpression, reads: Readonly<Record<string, readonly ExpressionDefinitionRef[]>>): Readonly<Record<string, readonly ExpressionDefinitionRef[]>> {
+	const found = new Map<string, ExpressionDefinitionRef[]>()
+	for (const [noun, refs] of Object.entries(reads)) {
+		const [name] = splitName(noun)
+		found.set(name, [...found.get(name) ?? [], ...refs
+			.map(({ kind, name }): ExpressionDefinitionRef => ({ kind, name: kind === 'formula' ? splitName(name)[0] : name }))
+			.filter(({ kind, name }) => Object.hasOwn((kind === 'formula' ? definition.formulas : definition.predicates) ?? {}, name))])
+	}
+	return Object.assign(Object.create(null), Object.fromEntries([...found].map(([noun, refs]) => [noun, distinct(refs, ({ kind, name }) => JSON.stringify([kind, name]))])))
 }
 
 /**

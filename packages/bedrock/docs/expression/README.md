@@ -130,6 +130,8 @@ const revokeLeavesNoAccess = {
 
 性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
+第四個參數 `{ comparisons: true, reads: true }` 另外要求列出算到的東西，不影響結果：`comparisons` 是在來源輸入上算到的比較（寫法和 `evaluateExpression` 的相同，第二組輸入上的不列）；`reads` 以 `followUp` 的名詞為 key，列出算那個名詞的值時直接或經過別的定義實際讀到的公式和 Predicate（`{ kind, name }`），`if` 沒走到的一邊不列。中途求不出值或超出範圍時，只有算到那裡為止的。
+
 `evaluateExpressionFollowUp(handle, claim, inputs)` 只問 `followUp` 算出來的第二組輸入合不合法，不求 `holds`；`claim` 是下面「證明」的 `fits` 或 `linked`。結果的 `outcome`：
 
 | `outcome` | 意思 |
