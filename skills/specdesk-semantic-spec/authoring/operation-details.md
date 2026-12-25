@@ -65,7 +65,7 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 
 - `{ "state": { "lifecycleId": … }, "in": ["active"] }` reads a state; add `member` when the root is a composition. Rows give it in a state column, or by where the `eventPath` ends.
 - `events` lists the Lifecycle events an outcome triggers. Anchor the Rules on the operation, not on those events (`anchor.event_triggered_by_operation`). A condition of the operation counts as the condition of a conditional event it triggers.
-- If an event is not available in the current state, the whole outcome is replaced by its `whenUnavailable` failure. An event that some reachable state does not allow needs one (`operation.event_unavailable_unhandled`).
+- If an event is not available in the current state, the whole outcome is replaced by its `whenUnavailable` failure, and none of its events happen. When several are not available, the failure listed first in `outcomes` is given. An event that some reachable state does not allow needs one (`operation.event_unavailable_unhandled`).
 - Events on one Lifecycle are taken in order, each in the state the earlier ones reach. Events on different Lifecycles are each judged from the state before.
 - A condition or permission Rule must not read the state of a Lifecycle that the operation triggers (`anchor.operation_reads_triggered_state`): `whenUnavailable` already answers that.
 - `creates` starts a new subject in the initial state. Rules about who may create it, or what forbids it, anchor on this operation. The operation's conditions cannot read that Lifecycle's state (`anchor.operation_reads_created_state`), and its Scenarios give no state column or `eventPath` for it (`example.created_lifecycle_state`). Initial values come from an `effect`.
@@ -102,7 +102,9 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 - Several Rules may have effects on one outcome. For a list, all removals and additions apply, and changes are compared field by field.
 - Two effects that add to an `ordered` list (`effect.add_order_unknown`), or one that replaces a list another edits (`effect.replace_and_edit`), block the merge: write one effect.
 - An effect may set only nouns in `changes` or `returns` (`effect.change_unlisted`), and never one with `definedBy` (`effect.set_computed`).
-- After an outcome, every `ref` must point to an item, also in lists the operation does not name. A `ref` in a param that is not in `changes` is not checked after it.
+- After an outcome, every `ref` must point to an item, also in lists the operation does not name. Two kinds of `ref` are not checked after it:
+  - in a param that no outcome of the operation lists in `changes`;
+  - in a noun that only gives its type to other nouns or formulas. The nouns with that type are checked. If such a noun also holds data of its own, list it in the `changes` of the operation that writes it.
 
 ## 4. When a check on an operation did not finish
 
@@ -115,7 +117,7 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 | The invariant reads a table output whose table reads a noun the outcome changes | Read the nouns directly in the Predicate |
 | `whenUnavailable` outcomes replace each other in a circle | Break the circle |
 | The invariant reads a Lifecycle that the outcome moves | Anchor it on the state in the Lifecycle instead |
-| A counterexample needs stored data that already breaks the invariant | Say what the stored data must satisfy, in a type or a condition, when the requirement says so |
+| A counterexample needs stored data that may never exist (`sampling.settled`, operation-values.md) | Say what the stored data must satisfy, in a type or a condition, when the requirement says so |
 | Too many lists or conditions in one claim | Split the Predicate into smaller invariants |
 
 An outcome with `source: "environment"` is checked for every input, except combinations that the operation's tables declare `infeasible`.
@@ -124,8 +126,9 @@ In `sampling.inputs`, ignore a value before the operation of a returned noun wit
 
 ## 5. Which outcome a row gets
 
-The model computes it: a failure from any `condition` or `permission` Rule, the first in `outcomes`; else the success; then `whenUnavailable` when an event is not available. After values: a noun not in `changes` keeps its value; one with an effect takes it; one with `definedBy` is computed again.
+The model computes it: a failure from any `condition` or `permission` Rule, the first in `outcomes`; else the success; then `whenUnavailable` when an event is not available. After values: a noun not in `changes` keeps its value; one with an effect takes it; one with `definedBy` is computed again; a Lifecycle has moved on by the outcome's events.
 
 - `example.not_evaluable`: the state of a Lifecycle is not known for the row. Add a state column.
+- An `eventPath` step on an event that an operation triggers must be possible with the row's values. Otherwise the row is an `example.mismatch`.
 - `example.effect_out_of_range`, `example.effect_conflict`: the row reaches a problem of the effects. Fix the Rules, not the row.
 - A noun that is itself named `outcome` makes the column ambiguous: write that noun's column by ID.

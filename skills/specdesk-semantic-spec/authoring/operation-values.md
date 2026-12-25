@@ -34,12 +34,23 @@ Read this after operations.md, when an outcome gives something to the caller. Th
 ```
 
 - Each returned noun needs an `effect` of that outcome, or a `definedBy` (`operation.return_not_computed`).
-- One with `definedBy` is an ordinary computed noun and may be read by conditions and effects. One without has no value before the operation, so conditions and effects must not read it (`anchor.operation_reads_returned_noun`, `effect.reads_returned_noun`): read what it is computed from.
+- One with `definedBy` is an ordinary computed noun and may be read by conditions and effects. One without has no value before the operation, so conditions and effects must not read it (`anchor.operation_reads_returned_noun`, `effect.reads_returned_noun`), not even through a formula, another noun or a table: read what it is computed from. In a table shared by several operations, a column that only the rows of the others read is fine.
 - A returned noun cannot be a param of the same operation, or in the `changes` of any operation (`operation.changes_returned_noun`). To keep the value, store it in another noun.
 - Another operation may take it as a param, unless it has `definedBy` (`operation.param_computed_returned_noun`).
 - A returned list is set to a list formula: `{ "formula": "removedItems" }`. There is no way yet to compute a list inside a returned record or item. List the noun, say in the statement what it holds, and leave the finding so that people see the gap.
 - Put what the caller needs to know in fields, not in one long text.
-- An `invariant` that reads a returned noun assumes nothing before the operation, so it works as a claim about what comes back ("the excess is the size minus the limit").
+
+**An `invariant` that reads a returned noun** is a claim about what comes back ("the excess is the size minus the limit"). It is checked with the value after the operation, from the effect or `definedBy`, and assumes nothing about the Predicate before it, with or without `definedBy`, also when a formula or another definition reads the returned noun.
+
+- It is not proved when the noun has no `definedBy` and that outcome does not return it. Anchor it on an outcome that does.
+- What a counterexample means depends on every value used to compute the Predicate: what it reads, and what the effects behind it read.
+
+| Those values are | A counterexample is |
+| --- | --- |
+| All of this one call: params that no outcome of the operation lists in `changes`, returned nouns, and what is computed from them | A known contradiction (`anchor.effect_breaks_invariant`), whatever the conditions read, also when one is only text. Fix it as in operations.md section 2 |
+| Also stored data, or the state of a Lifecycle | A known contradiction when it is found with the Predicate assumed before the operation. Found only without that: `anchor.invariant_proof_incomplete` with `sampling.settled` |
+
+With `sampling.settled` the check did finish: it has a counterexample, but cannot tell whether the stored data can ever be like that. Splitting the claim does not help. Say in a type or a condition what the stored data must satisfy, when the requirement says so. If a later change turns it into a known contradiction, that change does not merge.
 
 ```json batch
 [
@@ -52,4 +63,4 @@ Read this after operations.md, when an outcome gives something to the caller. Th
 ]
 ```
 
-After an outcome that does not return the noun, it has no value: leave `after.<noun>` out of that row.
+A returned noun is never an input column. After an outcome that does not return it, one without `definedBy` has no value: leave `after.<noun>` out of that row.

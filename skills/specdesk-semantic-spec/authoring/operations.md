@@ -66,10 +66,17 @@ It is its own node, not part of a Feature. The data it reads and changes are nou
 ]
 ```
 
-**`invariant` means "stays true", not "becomes true".** The check assumes the Predicate holds before the operation and proves that it still holds after it. It does not check that the very first state satisfies it.
+**About stored data, `invariant` means "stays true", not "becomes true".** The check assumes the Predicate holds before the operation and proves that it still holds after it. It does not check that the very first state satisfies it.
 
 - "A project has at most 2 tokens" is an invariant.
 - "After creating, a token with that name exists" is not: it is false before, so nothing is checked (`anchor.invariant_vacuous`). Write that as an `effect`, and show it in a row with `after`.
+
+**About the values of one call, it must hold for every call.** A param that no outcome of the operation lists in `changes` belongs to one call, so nothing is assumed about it. This applies when the Predicate reads only such params, directly or through formulas, Predicates, `definedBy` nouns and tables.
+
+- With `quantity` from 1 to 10, "twice the quantity is at most 5" fails with `quantity` 3 (`anchor.effect_breaks_invariant`).
+- Refuse those calls in a condition with a Predicate, narrow the type of the param, or correct the invariant: the requirement says which. A condition that is only text refuses nothing here.
+- A param that any outcome of the operation lists in `changes` is stored data: the first rule applies.
+- An invariant that reads a returned noun: operation-values.md.
 
 ## 3. Effects
 
@@ -139,12 +146,14 @@ The model is checked for every input that selects each outcome, not only for the
 | `operation.outcome_not_given` | No Rule gives this failure. A condition is missing, or the outcome is not real |
 | `operation.outcome_shadowed` | An earlier failure always comes first. Check the order of `outcomes` |
 | `operation.failures_overlap` | Information, one per operation: which failures come before which when several apply. Check that this is the order the caller should see |
-| `effect.result_out_of_range` | An effect gives a value its noun does not allow: one item too many, a repeated identity, a counter past its end. Usually a condition is missing: what should happen then? |
+| `effect.result_out_of_range` | An effect gives a value its noun does not allow: one item too many, a repeated identity, a counter past its end, a text too long, a field kept where its `onlyIf` does not hold. Usually a condition is missing: what should happen then? |
 | `effect.ref_target_missing` | Items that point to a removed item stay behind. Remove or change them in the same outcome, or refuse the operation |
 | `effect.conflict` | Two effects of one outcome give different values to a noun. Fix the Rules |
-| `anchor.effect_breaks_invariant` | The outcome can make an invariant false. Read `sampling.inputs`, then decide what is missing: a condition or a part of the effect |
+| `anchor.effect_breaks_invariant` | The outcome can make an invariant false. Decide what is missing: a condition or a part of the effect. When it is about the values of one call, the claim itself may be wrong |
 | `example.mismatch` | A row and the model disagree (examples.md) |
 | `example.model_unverifiable` | A row expects what the model cannot compute: a text-only condition or effect, or an outcome from the environment |
+
+The `effect.*` and `anchor.*` findings above give inputs that show the problem in `sampling.inputs`. Read those first.
 
 For a range finding, start with the effect and the conditions. Change the type only when the requirement allows that value.
 

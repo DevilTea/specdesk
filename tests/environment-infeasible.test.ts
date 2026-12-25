@@ -201,12 +201,23 @@ describe('which declarations count (D517)', () => {
 		expect((await found([table({}, ['refund']), ...problem(PAID_GUEST)])).codes).toEqual(['anchor.effect_breaks_invariant'])
 	})
 
+	/** 逾時也要上膛；不能上膛時換成 `refused`（不是外部系統決定的）。 */
+	const FALLBACK = REPLACED.map(item => (item as unknown as { alias: string }).alias !== 'tmp:pay' ? item : { ...item, data: { key: 'pay', title: 'pay', outcomes: OUTCOMES.map(outcome => outcome.key === 'timedOut' ? { ...outcome, events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'refused' }] } : outcome) } } as unknown as SemanticOperation)
+
 	it('leaves them out of another outcome too when that one only replaces it', async () => {
 		// 表不給 `refused`；逾時的事件不可用時才換成它。
-		const base = REPLACED.map(item => (item as unknown as { alias: string }).alias !== 'tmp:pay' ? item : { ...item, data: { key: 'pay', title: 'pay', outcomes: OUTCOMES.map(outcome => outcome.key === 'timedOut' ? { ...outcome, events: [{ lifecycleId: 'tmp:gate', event: 'arm', whenUnavailable: 'refused' }] } : outcome) } } as unknown as SemanticOperation)
-		const codes = async (condition: unknown) => (await found([table({ rules: RULES.slice(0, 1) }), effect('tmp:a', { count: when(condition, int(0), int(1)) }, 'refused'), invariant({ op: 'gte', args: [{ noun: 'count' }, int(1)] }, 'refused')], {}, { base })).codes
+		const codes = async (condition: unknown) => (await found([table({ rules: RULES.slice(0, 1) }), effect('tmp:a', { count: when(condition, int(0), int(1)) }, 'refused'), invariant({ op: 'gte', args: [{ noun: 'count' }, int(1)] }, 'refused')], {}, { base: FALLBACK })).codes
 		expect(await codes(PAID_GUEST)).toEqual([])
 		expect(await codes(GUEST)).toEqual(['anchor.effect_breaks_invariant'])
+	})
+
+	it('does not know what is left out of an outcome that only replaces it when the table does not compile', async () => {
+		// 換成 `refused` 的輸入是逾時的輸入：不知道表宣告了什麼，就不知道哪些不可能。
+		const wrong = await found([
+			noun('extra', { type: 'boolean' }), table({ inputs: ['role', 'payment', 'extra'], rules: RULES.slice(0, 1) }), ...problem(PAID_GUEST, 'refused'),
+		], { extra: { type: 'text', maxLength: 5 } }, { base: FALLBACK })
+		expect(wrong.errors.length).toBeGreaterThan(0)
+		expect(wrong.codes).toEqual(['anchor.invariant_proof_incomplete'])
 	})
 
 	it('counts the declarations of every table of the operation', async () => {

@@ -50,7 +50,7 @@ The service lets an unfinished or unchecked spec through for now. The goal is a 
 
 1. **Nothing is still running.** `checks.complete` is true and `checks.open` is empty. `unavailable` or `skipped` claims have no result: simplify them.
 2. **No error, no known contradiction, nothing unfinished** in what you wrote.
-3. **Every check that did not finish.** Rewrite until it does:
+3. **Every check that did not finish.** With `sampling.settled` it did finish, and what is missing is a fact about the stored data (operation-values.md). Otherwise, rewrite until it does:
    - split a Predicate with several claims into several;
    - judge one generic item with scalar nouns instead of a whole list;
    - read fewer lists in one claim; replace "fewer than N are larger" with `collect` and `limit`;
