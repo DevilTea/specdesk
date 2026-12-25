@@ -96,6 +96,9 @@ export const NO_INNER_LIST = 'there is no way yet to write how a list inside a r
 /** 這個型別的值一定要給一份裡面的清單：必填的欄位裡有清單的 `record`（可以不給的清單寫得出「沒有」）。 */
 const needsInnerList = (type: StoredFieldType | undefined): boolean => type?.type === 'record' && type.fields.some(field => !field.type.optional && (field.type.type === 'list' || needsInnerList(field.type)))
 
+/** 回傳的名詞的值寫不寫得出來（每一筆裡面還有清單的 list、一定要給清單的 `record` 目前沒有寫法）。 */
+export const returnWritable = (type: StoredFieldType | undefined): boolean => type?.type === 'list' ? replaceable(type) : !needsInnerList(type)
+
 /** 錨在一個結果上的 `effect` 設的名詞。 */
 function nounsSet(world: ExpressionWorld, operationId: string, outcome: StoredOutcome): ReadonlySet<string> {
 	return new Set(operationAnchoredRules(world, operationId).filter(entry => entry.anchors.some(anchor => anchor.kind === 'effect' && anchor.outcome === outcome.id)).flatMap(entry => ruleEffects(entry.data.expression).filter(effect => effect.outcome === outcome.id).flatMap(effect => Object.keys(effect.set))))
@@ -140,8 +143,8 @@ export function returnedValueFindings(world: ExpressionWorld, operationId: strin
 			const anchored = 'in expression.effects of a Rule anchored on this outcome as effect'
 			const unfinished = 'so this stays unfinished for now: say what it contains in the statement of a Rule'
 			const fix = noun.type?.type === 'list'
-				? replaceable(noun.type) ? `Set it to a list formula ({ formula: <name> }) ${anchored}` : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet, ${unfinished}`
-				: needsInnerList(noun.type)
+				? returnWritable(noun.type) ? `Set it to a list formula ({ formula: <name> }) ${anchored}` : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet, ${unfinished}`
+				: !returnWritable(noun.type)
 					? `${shown} has a list that must be given, and ${NO_INNER_LIST}, ${unfinished}`
 					: `${noun.type ? 'Set' : `Give ${shown} a type, then set`} it ${anchored}, or give the noun a definedBy${holdsInnerList(noun.type) ? `; its list can only be left out ({ absent: true }), because ${NO_INNER_LIST}` : ''}`
 			return [{ level: 'advisory', kind: 'unfinished', code: 'operation.return_not_computed', path: `/outcomes/${position}/returns/${at}`, target: id, message: `${says}. ${fix} (11 §2, §7.4, D463).` }]

@@ -1,4 +1,5 @@
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
@@ -110,6 +111,63 @@ describe('an invariant that was neither proved nor sampled (D530)', () => {
 		expect(places(await found(proved.engine))).toEqual([])
 	})
 
+	it('a state: the fix needs an assume, and with it the contradiction is found', async () => {
+		// 燈一開，庫存就變成 0；開著的時候庫存至少要有 1。
+		const lamp: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: LAMP }
+		const rest = [lamp, order([{ ...lights, changes: ['stock'] }, outcome('already', { kind: 'failure' })]), effect({ stock: int('0') })]
+		const atLeastOne = op('gte', STOCK, int('1'))
+		const before = await workspace([...rest, invariant(op('any', op('not', { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] }), atLeastOne))])
+		const [item] = (await found(before.engine)).filter(entry => entry.code === NOT_CHECKED[0])
+		expect(item!.message).toContain('give that anchor an assume')
+		expect(item!.message).toContain('without an assume it is not sampled either')
+		const anchored = (assume?: unknown) => workspace([...rest, rule('tmp:inv', { anchors: [{ lifecycleId: 'tmp:lamp', state: 'on', kind: 'invariant', predicate: 'sellable', ...(assume === undefined ? {} : { assume }) }], expression: { predicates: { sellable: { predicate: atLeastOne } } } })])
+		expect(places(await found((await anchored(op('gte', STOCK, int('0')))).engine)).map(([code]) => code)).toEqual(['anchor.assume_counterexample'])
+		// 沒有 `assume` 時真的什麼都不說，訊息說的是對的（`docs/plan/strictness.md`）。
+		expect(places(await found((await anchored()).engine))).toEqual([])
+	})
+
+	it('a table that reads what the operation returns, and a returned noun there is no way to write yet', async () => {
+		const table = rule('tmp:table', { decisionTable: { key: 'receiptTable', inputs: ['receiptNo'], outputs: [{ key: 'valid', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'some', when: { receiptNo: { gte: '1' } }, then: { valid: true } }, { key: 'none', when: { receiptNo: '0' }, then: { valid: false } }] } })
+		const returned = await workspace([RECEIPT, table, order([outcome('placed', { returns: ['receiptNo'] })]), effect({ receiptNo: int('0') }), invariant(isTrue({ output: 'receiptTable.valid' }))])
+		const [item] = (await found(returned.engine)).filter(entry => entry.code === NOT_CHECKED[0])
+		for (const text of ['receiptTable.valid', 'which the operation returns', 'a formula']) expect(item!.message).toContain(text)
+		// 每一筆裡面還有清單：兩筆訊息都說目前沒有寫法。
+		const report = noun('report', { type: 'list', maxItems: 3, fields: [{ key: 'name', type: { type: 'text' } }, { key: 'parts', type: { type: 'list', maxItems: 3, fields: [{ key: 'size', type: { type: 'integer', min: '0', max: '9' } }] } }] })
+		const nested = await workspace([report, order([outcome('placed', { returns: ['report'] })]), invariant(op('lte', { op: 'count', list: 'report' }, int('2')))])
+		const items = (await found(nested.engine)).filter(entry => [NOT_CHECKED[0], 'operation.return_not_computed'].includes(entry.code))
+		expect(items.map(entry => entry.code).sort()).toEqual(['anchor.invariant_not_checked', 'operation.return_not_computed'])
+		expect(items.find(entry => entry.code === NOT_CHECKED[0])!.message).toContain('There is no way yet to write how report is computed')
+		for (const entry of items) expect(entry.message).not.toContain('Set report in expression.effects')
+	})
+
+	type Stored = { definedBy?: unknown; decisionTable: { inputs: { source: unknown }[] }; outcomes: { changes: unknown }[] }
+	/** 手改 Git 的內容（繞過寫入的檢查）。 */
+	const byHand = async (root: string, file: string, change: (content: Stored) => void) => {
+		const path = join(root, 'semantic', file)
+		const content = JSON.parse(await readFile(path, 'utf8')) as Stored
+		change(content)
+		await writeFile(path, JSON.stringify(content))
+		clearDerivedIndexCache()
+	}
+
+	it('content that does not resolve: says so when nothing about the outcome itself is refused', async () => {
+		const NOWHERE = '01900000-0000-7000-8000-000000000001'
+		const notChecked = async (engine: Engine) => (await found(engine)).filter(item => item.code === NOT_CHECKED[0]).map(item => item.message)
+		// 名詞的定義指不到。
+		const lost = await workspace([noun('ready', { type: 'boolean' }, { definedBy: { output: 'stockTable.canSell' } }), TABLE, order([outcome('placed')]), invariant(isTrue({ noun: 'ready' }))])
+		await byHand(lost.root, `nouns/${lost.ids['tmp:ready']}.json`, content => { content.definedBy = { output: NOWHERE } })
+		expect(await notChecked(lost.engine)).toEqual([expect.stringMatching(/definition of the noun ready does not resolve.*Correct that definition/u)])
+		// 表的欄讀不出來。
+		const broken = await workspace([TABLE, order([outcome('placed')]), invariant(CAN_SELL)])
+		await byHand(broken.root, `rules/${broken.ids['tmp:table']}.json`, content => { content.decisionTable.inputs[0]!.source = null })
+		expect(await notChecked(broken.engine)).toEqual([expect.stringMatching(/a column of the decision table of stockTable.canSell cannot be read.*Correct that decision table/u)])
+		// 結果的內容形狀不對：A 級已經報了，這裡不報。
+		const refused = await workspace([order([outcome('placed', { changes: ['stock'] })]), invariant(op('gte', STOCK, int('1')))])
+		await byHand(refused.root, `operations/${refused.ids['tmp:order']}.json`, content => { content.outcomes[0]!.changes = 5 })
+		expect(await notChecked(refused.engine)).toEqual([])
+		expect((await validate(refused.engine)).map(item => [item.level, item.code])).toContainEqual(['error', 'semantic.invalid_value'])
+	})
+
 	/** 庫存 `stock` 時下單的例子列。 */
 	const row = (stock: string): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '下單一次', when: ['下單 {{ref:placeOrder}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:inv'], examples: { inputs: ['stock'], expects: [{ outcome: true }], rows: [{ title: '一列', values: { stock }, expect: { outcome: 'placed' }, source: 'requirement' }] } } })
 
@@ -163,6 +221,25 @@ describe('a changed noun nothing says how to compute (D530)', () => {
 		expect((await found(both.engine)).filter(item => item.code === 'operation.change_not_computed').map(item => item.path)).toEqual(['/outcomes/0/changes/1', '/outcomes/1/changes/0'])
 		await softDelete(engine, 'noun', ids['tmp:stock']!)
 		expect(await paths()).toEqual([])
+	})
+
+	it('does not count an effect whose Rule is not anchored on that outcome as effect', async () => {
+		const outcomes = order([outcome('placed', { changes: ['stock'] }), outcome('queued', { changes: ['stock'] })])
+		const { engine, root, ids } = await workspace([outcomes, effect({ stock: int('1') })])
+		const paths = async () => (await found(engine)).filter(item => item.code === 'operation.change_not_computed').map(item => item.path)
+		expect(await paths()).toEqual(['/outcomes/1/changes/0'])
+		const path = join(root, 'semantic', 'rules', `${ids['tmp:fx']}.json`)
+		const original = await readFile(path, 'utf8')
+		const by = async (change: (anchor: Record<string, unknown>, queued: string) => void) => {
+			const content = JSON.parse(original) as { anchors: Record<string, unknown>[] }
+			change(content.anchors[0]!, indexWorld(await indexOf(engine)).operation(ids['tmp:order']!)!.outcomes[1]!.id)
+			await writeFile(path, JSON.stringify(content))
+			clearDerivedIndexCache()
+			return await paths()
+		}
+		// 錨點錨在另一個結果，或種類不是 effect：`effect` 不會用到。
+		expect(await by((anchor, queued) => { anchor.outcome = queued })).toEqual(['/outcomes/0/changes/0', '/outcomes/1/changes/0'])
+		expect(await by((anchor) => { anchor.kind = 'permission' })).toEqual(['/outcomes/0/changes/0', '/outcomes/1/changes/0'])
 	})
 
 	it('sees the same when only the operation or only the invariant Rule is validated', async () => {

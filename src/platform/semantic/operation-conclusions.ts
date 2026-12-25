@@ -27,7 +27,7 @@ import { returnedOnlyAfter, targetNounsRead } from './examples-check'
 import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { operationOutcomeSources, type OutcomeSource } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
-import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
+import { returnedReadByConditions, returnedReadByEffect, returnWritable } from './operation-returns'
 import { callParams, jointEffect, operationAnchoredRules } from './operation-under-test'
 
 /**
@@ -1181,7 +1181,8 @@ function lifecycleName(world: ExpressionWorld, id: string): string {
 
 const ROWS_UNTIL_THEN = 'until then only the example rows that test the operation check it'
 const OUTPUT_FIX = `Let the Predicate read a formula that says the same as that output, since formulas are computed again after the effects; ${ROWS_UNTIL_THEN}`
-const STATE_FIX = `State what must hold in that state as an invariant anchored on the state of the Lifecycle ({ lifecycleId, state }) instead; ${ROWS_UNTIL_THEN}`
+/** 沒有寫 `assume` 的錨點不抽樣，也不提醒（D368、`docs/plan/strictness.md`），所以要連 `assume` 一起教。 */
+const STATE_FIX = 'State what must hold in that state as an invariant anchored on the state of the Lifecycle ({ lifecycleId, state }) instead, and give that anchor an assume that says what is already known about the values there: without an assume it is not sampled either, only example rows check it, and validate does not report that'
 
 const comparisonUnfinished = (world: ExpressionWorld, { noun }: EffectConflictSubject, reason: string): string => `comparing the effects on ${world.keyOf(noun) ?? noun} did not finish (${reason})`
 
@@ -1205,7 +1206,8 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 	const absent = onlyAfter.filter(noun => !outcomeReturns(outcome, noun))
 	if (absent.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(absent)}, which the outcome ${outcome.key} does not return, so ${absent.length === 1 ? 'it has' : 'they have'} no value after it`, fix: `Anchor the invariant on the outcomes that return ${names(absent)}, or list ${absent.length === 1 ? 'it' : 'them'} in the returns of ${outcome.key}` }, cost: 0 }
 	const uncomputed = onlyAfter.filter(noun => !effected.has(noun))
-	if (uncomputed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(uncomputed)}, which the outcome ${outcome.key} lists in its returns and no effect computes`, fix: `Set ${names(uncomputed)} in expression.effects of a Rule anchored on this outcome as effect` }, cost: 0 }
+	const unwritable = uncomputed.filter(noun => !returnWritable(world.noun(noun)?.type))
+	if (uncomputed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(uncomputed)}, which the outcome ${outcome.key} lists in its returns and no effect computes`, fix: unwritable.length > 0 ? `There is no way yet to write how ${names(unwritable)} is computed, so nothing can check this for now: say it in the statement of a Rule` : `Set ${names(uncomputed)} in expression.effects of a Rule anchored on this outcome as effect` }, cost: 0 }
 	// 讀到 `changes` 列了卻沒有 `effect` 的名詞：「已表達、模型不可驗」（D455 (3)、D464 (1)）。
 	const unverifiable = [...read.nouns].filter(noun => !read.typeOnly.has(noun) && outcome.changes.includes(noun) && !effected.has(noun) && definedByOf(world.noun(noun)?.data) === undefined).sort()
 	if (unverifiable.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(unverifiable)}, which the outcome ${outcome.key} lists in its changes and no effect computes`, fix: `Set ${names(unverifiable)} in expression.effects of a Rule anchored on this outcome as effect, or take ${unverifiable.length === 1 ? 'it' : 'them'} out of the changes if the outcome does not change ${unverifiable.length === 1 ? 'it' : 'them'}` }, cost: 0 }
