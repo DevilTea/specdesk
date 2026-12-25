@@ -23,7 +23,8 @@ import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, mayLack
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 import { columnsLookedAt, decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
 import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
-import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
+import { chosenNouns, operationChoices, outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
+import { choiceRules, freshUses, predicateReads } from './operation-choices'
 import { cellHas } from './guard-abstraction'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
@@ -57,7 +58,7 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  *
  * | 診斷 | 種類 | 什麼時候 |
  * | --- | --- | --- |
- * | `example.mismatch` | 已知矛盾 | 預期和算出的值不同（`layer` 是 `formula`、`predicate`、`decision`）；決策產生的條件事件和 Scenario 的路徑不同（`layer: 'lifecycle'`）；路徑經過由操作觸發的事件，這一列的值卻不在推出的 guard 裡（`layer: 'operation'`，D463 (4)） |
+ * | `example.mismatch` | 已知矛盾 | 預期和算出的值不同（`layer` 是 `formula`、`predicate`、`decision`）；決策產生的條件事件和 Scenario 的路徑不同（`layer: 'lifecycle'`）；系統挑的值不符合限制（`layer: 'operation'`，D524）；路徑經過由操作觸發的事件，這一列的值卻不在推出的 guard 裡（`layer: 'operation'`，D463 (4)） |
  * | `example.infeasible` | 已知矛盾 | 這一列落在決策表宣告的不可能的組合裡（D371：不可能的組合是值域之外，不是「沒有規則」） |
  * | `formula.result_out_of_range` | 已知矛盾 | 輸入都在範圍內時公式算出超出宣告範圍的結果（D314） |
  * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、用到沒給的值（D498 (1)）、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡；路徑上的 guard 缺輸入時每個 guard 事件合併成一筆（D381） |
@@ -88,6 +89,9 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * - **回傳的名詞**（結果的 `returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1、D515）：有 `definedBy` 的操作前、操作後都照定義算，和一般由定義算出的名詞相同（不看是哪個結果回傳的）。
  *   沒有 `definedBy` 的只在算出的結果回傳它時有值，照 `effect` 算，沒有 `effect` 時和 `changes` 一樣是
  *   「已表達、模型不可驗」；算出的結果沒有回傳它時 after 是「沒有」，不拿操作前的值頂替，讀到它的定義和 invariant 求不出來（可以不給的名詞當成沒有值）。
+ * - **系統自己挑的名詞**（結果的 `choices`，邏輯格式擴充 3c，docs/rfc/research/logic-extension.md §4.3、D524 (7)）：列把實際挑到的值寫在輸入欄。算出的結果沒有挑它的列一定寫 `null`（型別一定有值的也可以寫），
+ *   寫了值是不符；有挑它的寫 `null`（型別一定有值時）、不符合錨在這個結果上的 `choice`，或 `fresh` 的值已經在那份清單裡，也是不符（位置是列的那一格 `/examples/rows/<n>/values/<欄 ID>`）。
+ *   求不出是哪個結果時不判斷；結果挑它、例子表卻沒有它的欄時，每個名詞合併成一筆未完成。
  * - 決策表的操作欄（`{ operation: true }`）的值是受測的操作：給齊輸入的表（D380）和預期欄的決策照樣算。
  * - **錨在操作上的 invariant**〔推得：D327、D355、D463、D489 (1)、D455 (3)〕：`when` 是那個操作、而且算出的結果等於錨點的 `outcome` 的列落在錨定處（手填的結果不決定範圍）；
  *   求不出結果的列依位置排除，列成資訊（`example.invariant_out_of_scope`，D355 (2)）。Predicate 用操作後的值求（「某個結果之後一定成立」）。
@@ -221,6 +225,7 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 	const tested = operationUnderTest(data, id => world.operation(id))
 	if (tested.operations.length >= 2) add('error', 'example.operation_multiple', '/when', `The when steps name ${tested.operations.length} operations (${tested.operations.map(id => operationName(world, id)).join(', ')}); a Scenario with examples tests at most one operation, so name one and describe the others as the situation before it (11 §2, D464, D490).`)
 	const returned = returnedOnlyAfter(world, tested.id)
+	const picked = operationChoices(tested.id === undefined ? [] : world.operation(tested.id)?.outcomes ?? [])
 	// 測建立操作的例子表又寫了那份 Lifecycle 的狀態欄或 `eventPath`（D493 (3)）：建立之前主體還不存在，B 級。
 	const created = new Set(tested.id === undefined ? [] : (world.operation(tested.id)?.outcomes ?? []).flatMap(outcome => outcome.creates === undefined ? [] : [outcome.creates]))
 	if (created.size > 0) {
@@ -252,6 +257,8 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 			const entry = columns.get(columnId)
 			if (!entry?.usable) continue
 			const at = `/examples/rows/${rowIndex}/values/${jsonPointer('', columnId).slice(1)}`
+			// 系統自己挑的名詞（D524 (7)）：結果用不到它的列寫 `null`，用得到卻寫 `null` 由一致性檢查報不符。
+			if (value === null && entry.info.kind === 'noun' && picked.has(entry.info.target)) continue
 			const before = findings.length
 			checkInputValue(value, entry.info, at, context, add)
 			if (findings.length === before) {
@@ -777,6 +784,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const outcomeOrder = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
 	/** 受測的操作回傳的、只在回傳它的結果之後有值的名詞（{@link returnedOnlyAfter}；有 `definedBy` 的照一般由定義算出的名詞算）。 */
 	const returned = returnedOnlyAfter(world, operation)
+	/** 受測的操作自己挑的名詞（結果的 `choices`）：值寫在輸入欄，算出的結果有挑它時才有。 */
+	const picked = operationChoices(outcomes)
+	/** 結果挑了、例子表卻沒有欄給值的名詞：每個名詞合併成一筆。 */
+	const pickMissing = new Map<string, Set<string>>()
 	/** 由外部系統給出的結果（`source: "environment"`）：模型算不出它們（D489 (3)）。`whenUnavailable` 引用的結果照事件可不可用換（D493 (2)）。 */
 	const givenElsewhere = new Set(outcomes.filter(outcome => outcome.source === 'environment').map(outcome => outcome.id))
 	/** 受測的操作的某個結果觸發事件或 `creates` 的 Lifecycle：操作後讀它們的狀態要先求出結果（D493 (1)(3)）。 */
@@ -897,6 +908,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 		}
 		for (const list of effectsOf.values()) for (const { rule, effect } of list) keys.push(exampleTargetKey.effect(rule, effect.index))
+		if (picked.size > 0 && operation !== undefined) for (const outcome of outcomes) for (const { predicate } of choiceRules(world, operation, outcome.id)) keys.push(...definitionKeysOf(predicate))
 		return keys
 	}
 
@@ -1080,8 +1092,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (!definition || !noun?.type) {
 				// 受測的操作之後（D464 (1)）：名詞是 after 的值。
 				if (moment === AFTER) return afterInput(nounId)
-				const value = inputs.get(nounId)
-				return value === undefined ? { missing: [nounId] } : { value }
+				return beforeValue(nounId)
 			}
 			const shown = world.keyOf(nounId) ?? nounId
 			if (definition.kind === 'output') {
@@ -1480,6 +1491,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** 操作前的值（例子列的輸入欄）。 */
 		const beforeValue = (nounId: string): InputValue => {
 			const value = inputs.get(nounId)
+			if (value === null && picked.has(nounId) && !mayLack(world.noun(nounId)?.type)) return { failed: `this row gives null for ${world.keyOf(nounId) ?? nounId}, which ${opKey} picks, so it has no value` }
 			return value === undefined ? { missing: [nounId] } : { value }
 		}
 		/** after 的值看是哪個結果：求不出是哪個結果的原因，求得出時沒有。 */
@@ -1930,6 +1942,75 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			report('knownContradiction', 'example.mismatch', rowAt, `${where}, but with this row's values and the state there the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select no outcome that triggers ${eventName} (the operations' params and text-only anchors are left open) (11 §7.4, D463, D493).`, extra)
 		}
 
+		// 4c. 系統自己挑的值（D524 (7)，見檔頭）：算出的結果沒有挑的寫 `null`，有挑的要符合限制。求不出結果時不判斷。
+		/** 這一列給的值合不合一條 `choice` 的 Predicate。 */
+		const checkChoiceRule = async (rule: string, predicate: string, outcome: StoredOutcome) => {
+			const nouns = predicateReads(world, predicate, new Set(chosenNouns(outcome)))
+			// 沒有欄、或已經報過寫了 `null` 的：求不出來是因為它，不再報一次。
+			if (nouns.length === 0 || nouns.some(noun => !('value' in beforeValue(noun)))) return
+			const at = `${rowAt}/values/${jsonPointer('', nounColumns.get(nouns[0]!)!).slice(1)}`
+			const shown = world.keyOf(predicate) ?? predicate
+			const extra: Partial<ExampleFindingDetail> = { layer: 'operation', operation: operation!, outcome: outcome.id, definition: predicate, rule }
+			const result = await evaluate(predicate, finalCount)
+			const status = invariantStatus(result)
+			if (collect) checks.push({ result: status === 'holds' ? 'passed' : status === 'violated' ? 'mismatch' : 'not_evaluable', ...traceOf(predicate, new Set([predicate])) })
+			if (status === 'holds') return
+			const names = nounNames(nouns)
+			const why = invariantReason(result, nounNames)
+			if (status === 'violated') report('knownContradiction', 'example.mismatch', at, `${names}: the row gives ${nouns.map(noun => shownValue(inputs.get(noun))).join(', ')}, and ${outcome.key} may only pick what meets the choice Rule ${rule}, whose Predicate ${shown} is false for this row (D524).`, extra)
+			else if (status === 'incomplete') report('checkIncomplete', 'example.evaluation_incomplete', at, `Whether the picked ${names} meets the choice Rule ${rule} was not checked: ${why} (11 §7.4).`, extra)
+			else if (status === 'outOfRange') report('knownContradiction', 'formula.result_out_of_range', at, `With this row's inputs, all within their declared ranges, computing the Predicate ${shown} of the choice Rule ${rule} gives a result outside its declared range (${why}) (D314).`, { ...extra, definition: (result.value?.status === 'failed' ? result.value.definition : undefined) ?? predicate })
+			else report('unfinished', 'example.not_evaluable', at, `Whether the picked ${names} meets the choice Rule ${rule} cannot be computed: ${why} (D524).`, extra)
+		}
+		/** `fresh` 的值和要加進去的清單現有的識別值、同一次加進去的別的 `fresh` 都不同。 */
+		const checkFresh = (outcome: StoredOutcome) => {
+			const added = new Map<string, Map<string, string>>()
+			for (const { noun, lists } of freshUses(world, operation!, outcome)) {
+				const found = beforeValue(noun)
+				if (!('value' in found)) continue
+				const at = `${rowAt}/values/${jsonPointer('', nounColumns.get(noun)!).slice(1)}`
+				const extra: Partial<ExampleFindingDetail> = { layer: 'operation', operation: operation!, outcome: outcome.id }
+				const name = world.keyOf(noun) ?? noun
+				const value = JSON.stringify(found.value)
+				for (const id of lists) {
+					const type = world.noun(id)?.type
+					const identity = type?.type === 'list' ? type.fields.find(field => field.id === type.identity)?.key : undefined
+					if (identity === undefined) continue
+					const list = world.keyOf(id) ?? id
+					const before = beforeValue(id)
+					if (!('value' in before)) report('unfinished', 'example.not_evaluable', at, `Whether the picked ${name} differs from every ${identity} in ${list} cannot be computed: ${list} is not an input column of this examples table (D524).`, extra)
+					else if (Array.isArray(before.value) && before.value.some(item => isRecord(item) && JSON.stringify(item[identity]) === value)) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(found.value)}, which ${list} already has as its ${identity}; ${outcome.key} picks a fresh value, different from all of them (D524).`, extra)
+					const others = added.get(id) ?? new Map<string, string>()
+					const same = others.get(value)
+					if (same !== undefined) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(found.value)}, the same as ${same}, and ${outcome.key} adds both to ${list} as fresh values, so they must differ (D524).`, extra)
+					added.set(id, others.set(value, name))
+				}
+			}
+		}
+		if (picked.size > 0 && operation !== undefined) {
+			// 預期由外部系統決定的結果時照列寫的那個（D489 (3)）。
+			const id = typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) ? expectedOutcome : (await actualOutcome()).id
+			const outcome = outcomes.find(item => item.id === id)
+			if (outcome && !outcomes.some(outcomeRepaired)) {
+				const own = new Set(chosenNouns(outcome))
+				for (const noun of picked) {
+					const column = nounColumns.get(noun)
+					const name = world.keyOf(noun) ?? noun
+					if (column === undefined) {
+						if (own.has(noun)) pickMissing.set(noun, (pickMissing.get(noun) ?? new Set()).add(row.id))
+						continue
+					}
+					const given = inputs.get(noun)
+					const at = `${rowAt}/values/${jsonPointer('', column).slice(1)}`
+					const extra: Partial<ExampleFindingDetail> = { layer: 'operation', operation, outcome: outcome.id }
+					if (!own.has(noun) && given !== null) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(given)}, but this row gives ${outcome.key}, which does not pick ${name}; write null (D524).`, extra)
+					else if (own.has(noun) && given === null && !mayLack(world.noun(noun)?.type)) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives null, but this row gives ${outcome.key}, which picks ${name}; write the value it picks (D524).`, extra)
+				}
+				for (const { rule, predicate } of choiceRules(world, operation, outcome.id)) await checkChoiceRule(rule, predicate, outcome)
+				checkFresh(outcome)
+			}
+		}
+
 		// 5. 預期欄：比對。
 		for (const [columnId, expected] of Object.entries(row.expect)) {
 			const entry = columns.get(columnId)!
@@ -2171,6 +2252,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			rowTargets.push({ row: row.id, hits: [...hits], checks, ...(uncheckedTargets.length > 0 ? { unchecked: [...new Set(uncheckedTargets)] } : {}) })
 		}
 		finish()
+	}
+	for (const [noun, rows] of pickMissing) {
+		const name = world.keyOf(noun) ?? noun
+		findings.push({ level: 'advisory', kind: 'unfinished', code: 'example.not_evaluable', path: '/examples/inputs', message: `${rows.size === 1 ? 'One row gives' : `${rows.size} rows give`} an outcome that picks ${name}, which is not an input column of this examples table, so what it picks was not checked. Add an input column for ${name}, with null in the rows whose outcome does not pick it (D524).`, example: { rows: [...rows], layer: 'operation', ...(operation === undefined ? {} : { operation }) } })
 	}
 	for (const [step, entry] of derivedMissing) {
 		const rows = [...entry.rows]

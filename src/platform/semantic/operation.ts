@@ -10,7 +10,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  *   key, title,
  *   params?: [<名詞 ID>…],
  *   outcomes: [{ id, key, code, title, kind: "success" | "failure", source?: "environment", changes: [<名詞 ID>…], returns?: [<名詞 ID>…],
- *                events?: [{ lifecycleId, event: <公開事件 ID>, whenUnavailable?: <結果 ID> }], creates?: <Lifecycle ID> }…],
+ *                choices?: [{ noun: <名詞 ID>, fresh?: true }…], events?: [{ lifecycleId, event: <公開事件 ID>, whenUnavailable?: <結果 ID> }], creates?: <Lifecycle ID> }…],
  *   notes?, derivedFrom?
  * }
  * ```
@@ -21,6 +21,9 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  *   （`nodes.ts`，比照 Scenario 的 `given`）。
  * - `returns` 是這個結果交給呼叫端的名詞（邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1、D515）：選填，有寫就至少一個，寫法和 `changes` 相同。回傳的值只屬於這一次，
  *   不是存下來的資料：沒有 `definedBy` 的，操作前沒有它的值，沒有回傳它的結果之後也沒有；有 `definedBy` 的操作前後都照定義算（`operation-returns.ts`）。同一個操作裡，同一個名詞不能同時是 `returns` 和任何一個結果的 `changes`，也不能同時是 `returns` 和 `params`。
+ * - `choices` 是系統在這個結果裡自己挑的名詞（補格式 3c，docs/rfc/research/logic-extension.md §4.3，D464、D490 (2)、D524）：選填，有寫就至少一個。挑到的值要符合什麼寫成錨在這個結果上的 `choice` Rule；
+ *   `fresh: true` 是和這個結果加進去的清單裡現有的識別值都不同（`operation-choices.ts`）。挑到的值只屬於這一次呼叫，選不到這個結果時沒有值；所以同一個名詞不能同時是這個操作的 `params`、任何結果的 `changes` 或 `returns`。
+ *   次序沒有意義。
  * - 結果是帶 ID 的元素（D323、D358），順序就是合成時的優先順序（D463 (3)）。`key` 在這個操作裡不重複，比對用 ASCII 小寫（D341、D374）；`code` 是對外的代碼，
  *   任意不空的一行字串，在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358、D370）；至少一個結果（11 §2〔推得：D463、D472〕）。
  * - 只有失敗的結果可以寫 `source: "environment"`（D463 (1)）。
@@ -28,9 +31,9 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  *   這個操作的失敗結果（A 級，D489 (3)）；同一個結果裡同一份 Lifecycle 的同一個事件只能寫一次。
  *
  * **寫入時拒絕**（A 級，21 §4「問題的分級」〔共識：D472〕），{@link validateOperationData}：形狀、字面值、ID 格式；結果的 `id`、`key`、`code` 重複，`params`、
- * `changes`、`returns` 裡的重複；同一個名詞同時是 `returns` 和 `changes`、或 `returns` 和 `params`；`source` 寫在成功的結果上；`whenUnavailable` 不是這個操作的失敗結果；結果和事件的數量上限。名稱空間的重複在 `names.ts`。
+ * `changes`、`returns`、`choices` 裡的重複；同一個名詞同時是 `choices` 和 `params`、`changes` 或 `returns`；同一個名詞同時是 `returns` 和 `changes`、或 `returns` 和 `params`；`source` 寫在成功的結果上；`whenUnavailable` 不是這個操作的失敗結果；結果和事件的數量上限。名稱空間的重複在 `names.ts`。
  *
- * **validate 的 B 級**（`index-contributors.ts`）：`params`、`changes`、`returns` 指到不存在的資源或不是名詞，別的操作回傳的名詞列在 `changes`、或有 `definedBy` 又列在 `params`（D515，`operation-returns.ts`），`events` 的 Lifecycle、事件和 `creates` 指錯（D489 (3)）；指到已軟刪除
+ * **validate 的 B 級**（`index-contributors.ts`）：`params`、`changes`、`returns`、`choices` 指到不存在的資源或不是名詞，別的操作回傳的名詞列在 `changes`、或有 `definedBy` 又列在 `params`（D515，`operation-returns.ts`），挑的名詞沒有限制或在挑到之前就被讀到（D524，`operation-choices.ts`），`events` 的 Lifecycle、事件和 `creates` 指錯（D489 (3)）；指到已軟刪除
  * 的目標只警告（D110），在交接範圍內擋 G2。
  */
 
@@ -40,7 +43,9 @@ export const OUTCOME_KINDS = Object.freeze(['success', 'failure'] as const)
 export type OutcomeKind = typeof OUTCOME_KINDS[number]
 
 export type StoredOutcomeEvent = Readonly<{ lifecycleId: string; event: string; whenUnavailable?: string }>
-export type StoredOutcome = Readonly<{ id: string; key: string; code: string; title: string; kind: OutcomeKind; source?: 'environment'; changes: readonly string[]; returns?: readonly string[]; events?: readonly StoredOutcomeEvent[]; creates?: string }>
+/** 系統自己挑的一個名詞；`fresh` 是和現有的識別值都不同（D524）。 */
+export type StoredChoice = Readonly<{ noun: string; fresh?: true }>
+export type StoredOutcome = Readonly<{ id: string; key: string; code: string; title: string; kind: OutcomeKind; source?: 'environment'; changes: readonly string[]; returns?: readonly string[]; choices?: readonly StoredChoice[]; events?: readonly StoredOutcomeEvent[]; creates?: string }>
 export type OperationData = Readonly<{ key: string; title: string; params?: readonly string[]; outcomes: readonly StoredOutcome[]; notes?: string; derivedFrom?: readonly string[] }>
 
 /** 寫入的內容：結果的 `changes` 可以省略（等於空的，`nodes.ts`）。 */
@@ -49,18 +54,20 @@ export type OperationInput = Omit<OperationData, 'outcomes'> & Readonly<{ outcom
 /** 一個操作最多幾個結果、一個結果最多觸發幾個事件（實作的上限，不是規格；和 enum 值、決策表的 guard 同一個量級）。 */
 export const MAX_OPERATION_OUTCOMES = 1000
 export const MAX_OUTCOME_EVENTS = 64
-/** `params`、`changes`、`returns` 最多幾個名詞（和關係目標的上限相同）。 */
+/** `params`、`changes`、`returns`、`choices` 最多幾個名詞（和關係目標的上限相同）。 */
 export const MAX_OPERATION_NOUNS = 1000
 
 /** 操作的欄位（`notes`、`derivedFrom` 由 `schema.ts` 共用的檢查處理）。 */
 export const OPERATION_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'params', 'outcomes', 'notes', 'derivedFrom'])
-const OUTCOME_FIELDS: readonly string[] = Object.freeze(['id', 'key', 'code', 'title', 'kind', 'source', 'changes', 'returns', 'events', 'creates'])
+const OUTCOME_FIELDS: readonly string[] = Object.freeze(['id', 'key', 'code', 'title', 'kind', 'source', 'changes', 'returns', 'choices', 'events', 'creates'])
 const EVENT_FIELDS: readonly string[] = Object.freeze(['lifecycleId', 'event', 'whenUnavailable'])
+const CHOICE_FIELDS: readonly string[] = Object.freeze(['noun', 'fresh'])
 
 /** 結構性引用在衍生索引裡的關係名稱（21 §2「建模擴充新增的結構性引用」〔共識：D463〕）。 */
 export const OPERATION_PARAMS_RELATION = 'operation.params'
 export const OPERATION_CHANGES_RELATION = 'operation.changes'
 export const OPERATION_RETURNS_RELATION = 'operation.returns'
+export const OPERATION_CHOICES_RELATION = 'operation.choices'
 export const OPERATION_EVENTS_RELATION = 'operation.events'
 export const OPERATION_CREATES_RELATION = 'operation.creates'
 /** 結果在衍生索引裡的元素種類（元素 ID 在整個 Workspace 不重複，20 §7）。 */
@@ -98,7 +105,7 @@ export function validateOperationData(data: Readonly<Record<string, unknown>>): 
 		return issues
 	}
 	if (!Array.isArray(outcomes)) {
-		add('semantic.invalid_value', '/outcomes', 'outcomes is an ordered list of { id, key, code, title, kind, source?, changes, returns?, events?, creates? } (11 §2, D463).')
+		add('semantic.invalid_value', '/outcomes', 'outcomes is an ordered list of { id, key, code, title, kind, source?, changes, returns?, choices?, events?, creates? } (11 §2, D463).')
 		return issues
 	}
 	if (outcomes.length === 0) add('semantic.required', '/outcomes', 'An operation has at least one outcome (11 §2, D463).')
@@ -114,7 +121,7 @@ export function validateOperationData(data: Readonly<Record<string, unknown>>): 
 	for (const [index, outcome] of outcomes.entries()) {
 		const at = jsonPointer('/outcomes', index)
 		if (!isRecord(outcome)) {
-			add('semantic.invalid_value', at, 'An outcome is { id, key, code, title, kind, source?, changes, returns?, events?, creates? } (11 §2, D463).')
+			add('semantic.invalid_value', at, 'An outcome is { id, key, code, title, kind, source?, changes, returns?, choices?, events?, creates? } (11 §2, D463).')
 			continue
 		}
 		for (const key of Object.keys(outcome)) if (!OUTCOME_FIELDS.includes(key)) add('semantic.unknown_field', jsonPointer(at, key), `${key} is not a field of an outcome; it has ${OUTCOME_FIELDS.join(', ')} (11 §2, D463).`)
@@ -143,6 +150,7 @@ export function validateOperationData(data: Readonly<Record<string, unknown>>): 
 			nounList(issues, outcome.returns, jsonPointer(at, 'returns'), 'returns', false)
 			returnConflicts(issues, data, outcome, index, at)
 		}
+		if (Object.hasOwn(outcome, 'choices')) choiceList(issues, data, outcome, index, at)
 		if (Object.hasOwn(outcome, 'events')) outcomeEvents(issues, outcome.events, jsonPointer(at, 'events'), failures)
 		if (Object.hasOwn(outcome, 'creates') && !isUuidV7(outcome.creates)) add('semantic.invalid_id', jsonPointer(at, 'creates'), 'creates is the internal ID (a lowercase UUIDv7) of the Lifecycle whose new subject this outcome starts (11 §2, D463).')
 	}
@@ -165,6 +173,58 @@ function returnConflicts(issues: Diagnostic[], data: Readonly<Record<string, unk
 		if (changing < 0) continue
 		const other = data.outcomes[changing] as Readonly<Record<string, unknown>>
 		issues.push({ code: 'semantic.operation_returns_changed', path, message: `${shown} returns ${item}, which is also in the changes of ${typeof other.key === 'string' ? other.key : `outcome ${changing}`} (/outcomes/${changing}/changes/${(other.changes as readonly unknown[]).indexOf(item)}). changes lists stored data, which has a value before the operation, and returns lists values that belong to this call only, so one noun cannot be both in an operation: take it out of one of the two lists, or return another noun (11 §2).` })
+	}
+}
+
+/**
+ * `choices`：`{ noun, fresh? }` 的清單，名詞不重複。挑到的值在選到這個結果時才有，只屬於這一次呼叫，所以不能另外是呼叫時帶進來的（`params`）、存下來的資料（任何結果的 `changes`）
+ * 或交給呼叫端的（`returns`：要交出去時，用一個由它算出的名詞）。每個名詞各報第一個衝突的位置。
+ */
+function choiceList(issues: Diagnostic[], data: Readonly<Record<string, unknown>>, outcome: Readonly<Record<string, unknown>>, index: number, at: string): void {
+	const path = jsonPointer(at, 'choices')
+	const value = outcome.choices
+	if (!Array.isArray(value)) {
+		issues.push({ code: 'semantic.invalid_value', path, message: 'choices is a list of { noun, fresh? }: the nouns whose values the system picks in this outcome (11 §2, D524).' })
+		return
+	}
+	if (value.length === 0) issues.push({ code: 'semantic.required', path, message: 'choices needs at least one noun; leave it out instead.' })
+	if (value.length > MAX_OPERATION_NOUNS) {
+		issues.push({ code: 'semantic.operation_too_large', path, message: `choices names ${value.length} nouns; at most ${MAX_OPERATION_NOUNS}.` })
+		return
+	}
+	const shown = typeof outcome.key === 'string' ? outcome.key : `outcome ${index}`
+	const outcomes = (Array.isArray(data.outcomes) ? data.outcomes : []).map(item => isRecord(item) ? item : {})
+	const seen = new Set<string>()
+	for (const [position, item] of value.entries()) {
+		const itemAt = jsonPointer(path, position)
+		if (!isRecord(item)) {
+			issues.push({ code: 'semantic.invalid_value', path: itemAt, message: 'An entry of choices is { noun, fresh? } (11 §2, D524).' })
+			continue
+		}
+		for (const key of Object.keys(item)) if (!CHOICE_FIELDS.includes(key)) issues.push({ code: 'semantic.unknown_field', path: jsonPointer(itemAt, key), message: `${key} is not a field of a choice; it has ${CHOICE_FIELDS.join(', ')} (11 §2, D524).` })
+		if (Object.hasOwn(item, 'fresh') && item.fresh !== true) issues.push({ code: 'semantic.invalid_value', path: jsonPointer(itemAt, 'fresh'), message: 'fresh is only true: the picked value differs from every identity the list it is added to already has; leave it out otherwise (11 §2, D524).' })
+		const at = jsonPointer(itemAt, 'noun')
+		if (!isUuidV7(item.noun)) {
+			issues.push({ code: 'semantic.invalid_id', path: at, message: 'noun is the internal ID (a lowercase UUIDv7) of a noun; write_semantic_nodes takes the noun\'s key.' })
+			continue
+		}
+		const noun = item.noun
+		if (seen.has(noun)) {
+			issues.push({ code: 'semantic.duplicate_relation', path: at, message: `choices names ${noun} more than once.` })
+			continue
+		}
+		seen.add(noun)
+		const param = Array.isArray(data.params) ? data.params.indexOf(noun) : -1
+		const listing = (field: 'changes' | 'returns') => outcomes.findIndex(other => Array.isArray(other[field]) && (other[field] as readonly unknown[]).includes(noun))
+		const [changing, returning] = [listing('changes'), listing('returns')]
+		const other = param >= 0
+			? `a param of this operation (/params/${param}), which the caller gives`
+			: changing >= 0
+				? `in the changes of ${typeof outcomes[changing]!.key === 'string' ? outcomes[changing]!.key as string : `outcome ${changing}`}, which lists stored data`
+				: returning >= 0
+					? `in the returns of ${typeof outcomes[returning]!.key === 'string' ? outcomes[returning]!.key as string : `outcome ${returning}`}`
+					: undefined
+		if (other !== undefined) issues.push({ code: 'semantic.operation_choice_conflict', path: at, message: `${shown} lets the system pick ${noun}, which is also ${other}. A picked value exists only in the outcome that picks it and belongs to this call, so one noun cannot be both: pick another noun, and let the effect copy it into ${returning >= 0 && param < 0 && changing < 0 ? 'the returned' : 'the stored'} noun ({ noun: <the picked noun> }) (11 §2, D524).` })
 	}
 }
 
@@ -229,7 +289,7 @@ export const outcomeRepaired = (outcome: StoredOutcome): boolean => repairedOutc
 export const outcomeEventsRepaired = (outcome: StoredOutcome): boolean => ['events', 'creates'].some(field => repairedOutcomes.get(outcome)?.has(field))
 
 /**
- * 一份操作內容裡的結果（不合法的略過）。`changes`、`returns`、`events`、`creates` 的形狀不對時（手改 Git，寫入檢查已經報 A 級）在這裡修好，用它們的地方都不必再防：不是清單的當沒有寫，
+ * 一份操作內容裡的結果（不合法的略過）。`changes`、`returns`、`choices`、`events`、`creates` 的形狀不對時（手改 Git，寫入檢查已經報 A 級）在這裡修好，用它們的地方都不必再防：不是清單的當沒有寫，
  * 清單裡形狀不對的拿掉。形狀對的結果是原來的物件。
  */
 export function operationOutcomes(data: unknown): readonly StoredOutcome[] {
@@ -238,6 +298,7 @@ export function operationOutcomes(data: unknown): readonly StoredOutcome[] {
 }
 
 const isNounId = (item: unknown): boolean => typeof item === 'string'
+const isChoice = (item: unknown): boolean => isRecord(item) && typeof item.noun === 'string' && (item.fresh === undefined || item.fresh === true)
 const isOutcomeEvent = (item: unknown): boolean => isRecord(item) && typeof item.lifecycleId === 'string' && typeof item.event === 'string' && (item.whenUnavailable === undefined || typeof item.whenUnavailable === 'string')
 
 function wellShaped(outcome: StoredOutcome): StoredOutcome {
@@ -247,17 +308,19 @@ function wellShaped(outcome: StoredOutcome): StoredOutcome {
 	const bad = new Set([
 		...(listed(raw.changes, isNounId) ? [] : ['changes']),
 		...(!given('returns') || listed(raw.returns, isNounId) ? [] : ['returns']),
+		...(!given('choices') || listed(raw.choices, isChoice) ? [] : ['choices']),
 		...(!given('events') || listed(raw.events, isOutcomeEvent) ? [] : ['events']),
 		...(!given('creates') || typeof raw.creates === 'string' ? [] : ['creates']),
 	])
 	if (bad.size === 0) return outcome
-	const { changes, returns, events, creates, ...rest } = raw
+	const { changes, returns, choices, events, creates, ...rest } = raw
 	const kept = (value: unknown, entry: (item: unknown) => boolean) => Array.isArray(value) ? value.filter(entry) : undefined
-	const [keptReturns, keptEvents] = [kept(returns, isNounId), kept(events, isOutcomeEvent)]
+	const [keptReturns, keptChoices, keptEvents] = [kept(returns, isNounId), kept(choices, isChoice), kept(events, isOutcomeEvent)]
 	const repaired = {
 		...rest,
 		changes: kept(changes, isNounId) ?? [],
 		...(keptReturns ? { returns: keptReturns } : {}),
+		...(keptChoices ? { choices: keptChoices } : {}),
 		...(keptEvents ? { events: keptEvents } : {}),
 		...(typeof creates === 'string' ? { creates } : {}),
 	} as unknown as StoredOutcome
@@ -265,8 +328,16 @@ function wellShaped(outcome: StoredOutcome): StoredOutcome {
 	return repaired
 }
 
-/** 一份操作內容裡的結構性引用（格式不對的略過）：`params`、`changes`、`returns` → 名詞，`events` → Lifecycle，`creates` → Lifecycle。 */
+/** 一份操作內容裡的結構性引用（格式不對的略過）：`params`、`changes`、`returns`、`choices` → 名詞，`events` → Lifecycle，`creates` → Lifecycle。 */
 export type OperationReference = Readonly<{ path: string; relation: string; target: string; event?: string }>
+
+/** 指到名詞的關係。 */
+export const OPERATION_NOUN_RELATIONS: readonly string[] = Object.freeze([OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_CHOICES_RELATION])
+
+/** 一份操作內容直接提到的名詞（`params`、`changes`、`returns`、`choices`，照出現的順序、不重複）。 */
+export function operationNouns(data: unknown): readonly string[] {
+	return [...new Set(operationReferences(data).filter(reference => OPERATION_NOUN_RELATIONS.includes(reference.relation)).map(reference => reference.target))]
+}
 
 export function operationReferences(data: unknown): readonly OperationReference[] {
 	if (!isRecord(data)) return []
@@ -278,6 +349,7 @@ export function operationReferences(data: unknown): readonly OperationReference[
 		const at = `/outcomes/${index}`
 		if (Array.isArray(outcome.changes)) for (const [position, item] of outcome.changes.entries()) if (isUuidV7(item)) found.push({ path: `${at}/changes/${position}`, relation: OPERATION_CHANGES_RELATION, target: item })
 		if (Array.isArray(outcome.returns)) for (const [position, item] of outcome.returns.entries()) if (isUuidV7(item)) found.push({ path: `${at}/returns/${position}`, relation: OPERATION_RETURNS_RELATION, target: item })
+		if (Array.isArray(outcome.choices)) for (const [position, item] of outcome.choices.entries()) if (isRecord(item) && isUuidV7(item.noun)) found.push({ path: `${at}/choices/${position}/noun`, relation: OPERATION_CHOICES_RELATION, target: item.noun })
 		if (Array.isArray(outcome.events)) {
 			for (const [position, item] of outcome.events.entries()) {
 				if (isRecord(item) && isUuidV7(item.lifecycleId)) found.push({ path: `${at}/events/${position}/lifecycleId`, relation: OPERATION_EVENTS_RELATION, target: item.lifecycleId, ...(isUuidV7(item.event) ? { event: item.event } : {}) })
@@ -286,6 +358,16 @@ export function operationReferences(data: unknown): readonly OperationReference[
 		if (isUuidV7(outcome.creates)) found.push({ path: `${at}/creates`, relation: OPERATION_CREATES_RELATION, target: outcome.creates })
 	}
 	return found
+}
+
+/** 這個結果由系統挑的名詞。 */
+export function chosenNouns(outcome: StoredOutcome | undefined): readonly string[] {
+	return (outcome?.choices ?? []).map(choice => choice.noun)
+}
+
+/** 這個操作的任何一個結果由系統挑的名詞：選到挑它的結果之前沒有值。 */
+export function operationChoices(outcomes: readonly StoredOutcome[]): ReadonlySet<string> {
+	return new Set(outcomes.flatMap(chosenNouns))
 }
 
 /** 寫入前的正規化：省略的 `changes` 等於空的（比照 Scenario 省略的 `given`，`nodes.ts`）。只補形狀對的結果。 */
@@ -301,7 +383,7 @@ export function outcomeReturns(outcome: StoredOutcome, noun: string): boolean {
 
 /**
  * 操作的內容，把沒有意義的順序拿掉（21 §5，D516）；只用來比較：Impact 和語意 diff 的 digest、交接的 pin、操作的「值」（`expression-impact.ts`）都用這一份。存的內容照作者寫的順序，不經過這裡。
- * - `params`、結果的 `changes`、`returns` 是集合，照 ID 排序。
+ * - `params`、結果的 `changes`、`returns`、`choices` 是集合，照（名詞的）ID 排序。
  * - `events` 裡不同 Lifecycle 的事件之間沒有先後（不可用時換成哪個結果照 `outcomes` 的順序，D493 (2)），照 Lifecycle 的 ID 分組；同一份 Lifecycle 的事件依序判斷、依序走（D494），留著原本的先後。
  *   `whenUnavailable` 跟著它的事件。
  * - 結果的順序有意義（合成的優先順序，D463 (3)），不動。
@@ -316,7 +398,9 @@ export function withoutListOrder(content: Readonly<Record<string, unknown>>): Re
 	if (!Array.isArray(result.outcomes)) return result
 	return { ...result, outcomes: result.outcomes.map((outcome) => {
 		if (!isRecord(outcome)) return outcome
-		const lists = sorted(outcome, ['changes', 'returns'])
+		const unordered = sorted(outcome, ['changes', 'returns'])
+		const chosen = (item: unknown) => (item as StoredChoice).noun
+		const lists = Array.isArray(unordered.choices) && unordered.choices.every(isChoice) ? { ...unordered, choices: [...unordered.choices].sort((a, b) => compare(chosen(a), chosen(b))) } : unordered
 		// `sort` 是穩定的：同一份 Lifecycle 的事件維持先後。
 		return Array.isArray(lists.events) && lists.events.every(isOutcomeEvent) ? { ...lists, events: [...lists.events].sort((a, b) => compare(lifecycleOf(a), lifecycleOf(b))) } : lists
 	}) }
@@ -340,7 +424,7 @@ export type OperationFinding = Diagnostic & Readonly<{ level: 'error' | 'warning
 /**
  * 結果觸發的事件的結構檢查（D489 (3)；21 §2「建模擴充新增的結構性引用」〔共識：D463〕）：Lifecycle 不存在（`operation.event_lifecycle_missing`）、事件不是它的公開事件
  * （`operation.event_missing`）是 B 級（error，擋 merge 和 G2）；Lifecycle 已軟刪除只警告（`operation.event_lifecycle_deleted`，D110），裡面的事件不存在也只寫在
- * 訊息裡。操作本身已軟刪除時 error 降成 warning（D257）。`creates` 和 `params`、`changes`、`returns` 照一般規則（衍生索引的 `allowed`）。事件不可用時換結果、
+ * 訊息裡。操作本身已軟刪除時 error 降成 warning（D257）。`creates` 和 `params`、`changes`、`returns`、`choices` 照一般規則（衍生索引的 `allowed`）。事件不可用時換結果、
  * 推出的 guard 等語意在 `operation-lifecycle.ts`（建模擴充第 6 步，D463 (3)(4)、D493），這裡不看。
  */
 export function operationEventFindings(data: unknown, lifecycleOf: (id: string) => OperationLifecycle, options: Readonly<{ sourceDeleted?: boolean; modelOf: (data: unknown) => Readonly<{ publicEvents: ReadonlyMap<string, unknown>; keyOf(id: string): string | undefined }> | undefined }>): readonly OperationFinding[] {

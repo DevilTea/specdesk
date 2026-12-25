@@ -572,7 +572,7 @@ describe('the same answer everywhere (5)', () => {
 		const { engine, ids } = await workspace([...operations, { op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: 'G', summary: 'S' } }, { op: 'create', kind: 'rule', alias: 'tmp:other', data: { parent: 'tmp:g', statement: '另一條', anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'done', predicate: 'none' }], expression: { predicates: { none: { predicate: cmp('gte', { op: 'count', list: 'users' }, int(0)) } } } } } as unknown as SemanticOperation])
 		const index = await indexOf(engine)
 		const positions = expandedDefinitionPositions(expandHandoffScope(index, ids['tmp:g']!))
-		expect(positions.get(ids['tmp:go']!)).toEqual([{ path: '/outcomes', codes: ['effect.conflict', 'effect.result_out_of_range', 'effect.ref_target_missing'] }])
+		expect(positions.get(ids['tmp:go']!)).toEqual([{ path: '/outcomes', codes: ['effect.conflict', 'effect.result_out_of_range', 'effect.ref_target_missing', 'operation.choice_impossible'] }])
 		expect(contradictionScope(index).of(ids['tmp:go']!, '/outcomes/0')!.map(unit => unit.node)).toEqual(expect.arrayContaining([ids['tmp:members'], ids['tmp:team'], ids['tmp:users']]))
 		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:g']!, gitCommit: 'commit-1', threads: async () => [] })
 		expect(context.readiness.blocking.filter(item => item.finding.code === 'effect.ref_target_missing').map(item => [item.kind, item.finding.node, item.finding.path])).toEqual([['knownContradiction', ids['tmp:go'], '/outcomes/0'], ['knownContradiction', ids['tmp:go'], '/outcomes/0']])

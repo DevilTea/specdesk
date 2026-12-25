@@ -7,7 +7,7 @@ import { effectReferences, ruleEffects, type ExpressionReference, type RuleEffec
 import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { replaceable } from './list-map'
 import { holdsInnerList, type StoredFieldType } from './noun-type'
-import { returnedNouns } from './operation'
+import { operationChoices, returnedNouns } from './operation'
 import type { CompositionFinding } from './operation-composition'
 import { columnsLookedAt, tableDecidesOutcome } from './operation-table'
 import { operationAnchoredRules, operationTestDependencies } from './operation-under-test'
@@ -35,7 +35,7 @@ function referenceStart(reference: ExpressionReference): readonly ReadStart[] {
 }
 
 /** 這些引用讀到 `targets` 裡的哪些名詞（遞移：沿公式、Predicate、`definedBy` 和決策表的輸出）。 */
-function referencesRead(world: ExpressionWorld, references: readonly ExpressionReference[], targets: ReadonlySet<string>): readonly string[] {
+export function referencesRead(world: ExpressionWorld, references: readonly ExpressionReference[], targets: ReadonlySet<string>): readonly string[] {
 	const read = closureOf(world, [], references)
 	const nouns = [...[...read.nouns].filter(noun => !read.typeOnly.has(noun)), ...read.substituted.keys()]
 	return targetNounsRead(world, [...nouns.map((id): ReadStart => ({ kind: 'noun', id })), ...[...read.outputs].map((id): ReadStart => ({ kind: 'output', id }))], targets)
@@ -71,7 +71,7 @@ function conditionStarts(world: ExpressionWorld, rule: string, data: Readonly<Js
 }
 
 /**
- * 這個操作自己讀到 `targets` 裡的哪些名詞（遞移：沿公式、Predicate、`definedBy` 和決策表的輸出）：錨在它上面的 condition、permission（連到的 Predicate，或決定結果的決策表）、`effect` 和 invariant。
+ * 這個操作自己讀到 `targets` 裡的哪些名詞（遞移：沿公式、Predicate、`definedBy` 和決策表的輸出）：錨在它上面的 condition、permission（連到的 Predicate，或決定結果的決策表）、`effect`、`choice` 和 invariant。
  * 只當型別用的不算讀。
  */
 export function readByOperation(world: ExpressionWorld, operationId: string, targets: ReadonlySet<string>): ReadonlySet<string> {
@@ -83,6 +83,7 @@ export function readByOperation(world: ExpressionWorld, operationId: string, tar
 	for (const entry of operationAnchoredRules(world, operationId)) {
 		for (const anchor of entry.anchors) {
 			if (anchor.kind === 'invariant') add(anchor.predicate === undefined ? [] : targetNounsRead(world, [{ kind: 'definition', id: anchor.predicate }], targets))
+			else if (anchor.kind === 'choice') add(anchor.predicate === undefined ? [] : targetNounsRead(world, [{ kind: 'definition', id: anchor.predicate }], targets))
 			else add(returnedReadByCondition(world, entry.rule, entry.data, anchor, targets).keys())
 		}
 	}
@@ -128,11 +129,11 @@ export function returnedValueFindings(world: ExpressionWorld, operationId: strin
 
 const paramsOf = (data: Readonly<JsonObject>): readonly string[] => (Array.isArray(data.params) ? data.params : []).filter((noun): noun is string => typeof noun === 'string')
 
-/** 名詞 → 把它列在 `returns`、`changes`、`params` 的、沒有軟刪除的操作（照 ID 排序）。每份內容算一次。 */
-type NounUses = Readonly<Record<'returns' | 'changes' | 'params', ReadonlyMap<string, readonly string[]>>>
+/** 名詞 → 把它列在 `returns`、`changes`、`params`、`choices` 的、沒有軟刪除的操作（照 ID 排序）。每份內容算一次。 */
+type NounUses = Readonly<Record<'returns' | 'changes' | 'params' | 'choices', ReadonlyMap<string, readonly string[]>>>
 const usesCache = new WeakMap<ExpressionWorld, NounUses>()
 
-function usesOf(world: ExpressionWorld): NounUses {
+export function nounUses(world: ExpressionWorld): NounUses {
 	const cached = usesCache.get(world)
 	if (cached) return cached
 	const operations = world.operations().filter(operation => !operation.deleted).sort((a, b) => a.id < b.id ? -1 : 1)
@@ -147,7 +148,7 @@ function usesOf(world: ExpressionWorld): NounUses {
 		}
 		return found
 	}
-	const uses: NounUses = { returns: by(item => returnedNouns(item.outcomes)), changes: by(item => item.outcomes.flatMap(outcome => outcome.changes)), params: by(item => paramsOf(item.data)) }
+	const uses: NounUses = { returns: by(item => returnedNouns(item.outcomes)), changes: by(item => item.outcomes.flatMap(outcome => outcome.changes)), params: by(item => paramsOf(item.data)), choices: by(item => operationChoices(item.outcomes)) }
 	usesCache.set(world, uses)
 	return uses
 }
@@ -170,7 +171,7 @@ export function returnedElsewhereFindings(world: ExpressionWorld, operationId: s
 	const GIVEN = 'the definition decides its value, not the caller. Leave it out of the params, and list what its definition reads that the caller gives'
 	const found: ReturnedElsewhereFinding[] = []
 	const add = (finding: Readonly<{ code: string; path: string; target: string; message: string }>) => found.push({ ...finding, level: 'error', message: `${finding.message} (11 §2, D515).` })
-	const uses = usesOf(world)
+	const uses = nounUses(world)
 	const others = (list: keyof NounUses, noun: string) => (uses[list].get(noun) ?? []).filter(id => id !== operationId)
 	// 這個操作改了、要呼叫端給別的操作回傳的名詞。
 	for (const [position, outcome] of operation.outcomes.entries()) for (const [at, noun] of outcome.changes.entries()) {
@@ -195,9 +196,8 @@ export function returnedElsewhereFindings(world: ExpressionWorld, operationId: s
 /** {@link returnedElsewhereFindings} 的一筆。 */
 export type ReturnedElsewhereFinding = Diagnostic & Readonly<{ level: 'error'; target: string }>
 
-/** 錨在這個操作上的 condition、permission 讀到的、只在操作後有值的名詞。 */
-export function returnedReadByConditions(world: ExpressionWorld, operationId: string): readonly string[] {
-	const returned = returnedOnlyAfter(world, operationId)
+/** 錨在這個操作上的 condition、permission 讀到的、這時還沒有值的名詞（`returned`；沒有給時是只在操作後有值的）。 */
+export function returnedReadByConditions(world: ExpressionWorld, operationId: string, returned: ReadonlySet<string> = returnedOnlyAfter(world, operationId)): readonly string[] {
 	if (returned.size === 0) return []
 	return [...new Set(operationAnchoredRules(world, operationId).flatMap(entry => entry.anchors.flatMap(anchor => [...returnedReadByCondition(world, entry.rule, entry.data, anchor, returned).keys()])))].sort()
 }

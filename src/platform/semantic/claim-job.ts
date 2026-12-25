@@ -1,5 +1,6 @@
 import { DerivedIndex } from '../derived-index/index'
 import { boundarySuggestions, conditionInputs } from './boundary-suggestions'
+import { checkChoice, choiceSubject } from './choice-checks'
 import { setCheckLimits } from './check-limits'
 import type { ClaimJob } from './claim-slice'
 import type { LifecycleDomainResolver } from './decision-table-check'
@@ -62,6 +63,7 @@ async function claimIn({ world, lifecycles }: Sliced, { subject }: ClaimJob): Pr
 		case 'effect': return checkEffectConflict(world, required(effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)), lifecycles(), 'here')
 		case 'effectValues': return checkEffectValues(world, required(effectValueSubjects(world, subject.rule).find(item => item.effect.index === subject.index)), lifecycles(), 'here')
 		case 'effectResult': return checkEffectResult(world, required(effectResultSubject(world, subject.operation, subject.outcome, subject.noun)), lifecycles(), 'here')
+		case 'choice': return checkChoice(world, required(choiceSubject(world, subject.operation, subject.outcome)), lifecycles(), 'here')
 		case 'invariant': return checkOperationInvariant(world, required(invariantSubject(world, subject.rule, subject.index)), lifecycles(), 'here')
 		case 'boundary': return boundarySuggestions(world, subject.rule, subject.missing)
 		case 'condition': return conditionInputs(world, subject.rule, subject.target)

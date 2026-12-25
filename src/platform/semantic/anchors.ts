@@ -78,8 +78,8 @@ export const ANCHOR_TARGETS: Readonly<Record<AnchorKind, readonly AnchorTargetTy
 /** 錨在 Lifecycle 的事件或狀態上的錨點（11 §7.3 的表）。 */
 export type LifecycleAnchor = Readonly<{ lifecycleId: string; operationId?: never; outcome?: never; kind: AnchorKind; predicate?: string; assume?: unknown } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
 
-/** 錨在操作上的錨點的種類（11 §7.3「錨在操作上」〔共識：D463〕）：`data` 拆成 `condition` 和 `effect`。 */
-export const OPERATION_ANCHOR_KINDS = Object.freeze(['condition', 'permission', 'effect', 'invariant'] as const)
+/** 錨在操作上的錨點的種類（11 §7.3「錨在操作上」〔共識：D463〕）：`data` 拆成 `condition` 和 `effect`；`choice` 是系統自己挑的值要符合什麼（D464、D490 (2)、D524）。 */
+export const OPERATION_ANCHOR_KINDS = Object.freeze(['condition', 'permission', 'effect', 'invariant', 'choice'] as const)
 export type OperationAnchorKind = typeof OPERATION_ANCHOR_KINDS[number]
 
 /**
@@ -242,10 +242,10 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 /**
  * 錨在操作上的一筆錨點的格式（寫入時拒絕，A 級；11 §7.3「錨在操作上」〔共識：D463〕，D489 (1)）：
  * - `operationId` 是操作的內部 ID；不能同時寫 `lifecycleId`、`event`、`state`、`member`。
- * - `kind` 是 `condition`、`permission`、`effect`、`invariant`；`data` 在操作上拆成 `condition` 和 `effect`。
- * - `outcome` 存結果的元素 ID。`effect`、`invariant` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。Rule 的決策表
+ * - `kind` 是 `condition`、`permission`、`effect`、`invariant`、`choice`；`data` 在操作上拆成 `condition` 和 `effect`。
+ * - `outcome` 存結果的元素 ID。`effect`、`invariant`、`choice` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。Rule 的決策表
  *   有結果的輸出（`decided`，`operation-table.ts`）時，`condition`、`permission` 的 `predicate` 和 `outcome` 都不寫，結果由那張表決定（`semantic.anchor_decided_by_table`）。
- * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`effect` 不行（它的內文是 `expression.effects`）；不收 `assume`（D491 (1)）。
+ * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`choice` 一定要寫（`semantic.anchor_choice_predicate`，D524：只有文字的限制什麼都擋不住，也不能當證明的前提），`effect` 不行（它的內文是 `expression.effects`）；不收 `assume`（D491 (1)）。
  * 結果是不是這個操作的、`condition`／`permission` 的結果是不是失敗的結果，要讀操作才知道，是 validate 的 B 級（{@link resolveOperationAnchors}）。
  */
 function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void, decided: boolean): void {
@@ -267,10 +267,11 @@ function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (co
 		}
 	}
 	else if (known && !Object.hasOwn(item, 'outcome')) {
-		add('semantic.anchor_outcome_required', 'outcome', kind === 'effect' || kind === 'invariant'
-			? `A ${String(kind)} anchor on an operation names the outcome it is about: { operationId, kind: "${String(kind)}", outcome } (11 §7.3, D489).`
+		add('semantic.anchor_outcome_required', 'outcome', kind === 'effect' || kind === 'invariant' || kind === 'choice'
+			? `A ${String(kind)} anchor on an operation names the outcome it is about: { operationId, kind: "${String(kind)}", outcome${kind === 'choice' ? ', predicate' : ''} } (11 §7.3, D489).`
 			: `A ${String(kind)} anchor on an operation names the failure outcome the operation returns when the Rule does not pass: { operationId, kind: "${String(kind)}", outcome, predicate? } (11 §7.3, D489).`)
 	}
+	if (kind === 'choice' && !Object.hasOwn(item, 'predicate')) add('semantic.anchor_choice_predicate', 'predicate', 'A choice anchor links the Predicate the picked values must meet: { operationId, kind: "choice", outcome, predicate }; it reads the nouns that outcome lists in choices (11 §7.3, D524).')
 	if (Object.hasOwn(item, 'predicate') && !byTable) {
 		if (kind === 'effect') add('semantic.anchor_predicate_kind', 'predicate', 'An effect anchor links no Predicate: what the outcome changes is written in expression.effects (11 §7.3, D489).')
 		else if (!isUuidV7(item.predicate)) add('semantic.invalid_id', 'predicate', `${JSON.stringify(item.predicate)} is not an element ID: an anchor stores the ID of the Predicate it links (D324); write_semantic_nodes also takes the Predicate's name and stores the ID.`)

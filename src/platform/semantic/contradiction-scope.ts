@@ -153,7 +153,7 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 			const anchor = anchorIndex === undefined ? undefined : anchorsOf(resource.data)[anchorIndex]
 			if (anchor && isOperationAnchor(anchor) && anchor.kind === 'invariant' && world.operation(anchor.operationId)) conclusionNodes(anchor.operationId, nodes, seen)
 		}
-		// `effect` 的矛盾（`effect.conflict`、`effect.result_out_of_range`、`effect.ref_target_missing`）：操作和錨在它上面的 Rule 的依賴，和檢查讀到的名詞。
+		// `effect` 的矛盾（`effect.conflict`、`effect.result_out_of_range`、`effect.ref_target_missing`）和挑不到的（`operation.choice_impossible`）：操作和錨在它上面的 Rule 的依賴，和檢查讀到的名詞。
 		else if (resource.kind === 'operation') {
 			conclusionNodes(resource.id, nodes, seen)
 			for (const { noun } of effectResultSubjects(world, resource.id)) expand(noun, nodes, seen)

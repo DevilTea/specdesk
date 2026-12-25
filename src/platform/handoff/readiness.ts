@@ -213,9 +213,9 @@ const DECISION_TABLE_PATH = '/decisionTable'
 /** 超出值域的已知矛盾（`expression-sampling.ts`）：歸屬公式（D314），也可能報在發現它的 Predicate 的位置上。 */
 const FORMULA_OUT_OF_RANGE_CODE = 'formula.result_out_of_range'
 
-/** 操作的結果（`operation.ts`）和它的 `effect` 的已知矛盾：同一個結果的兩個不一致（`operation-conclusions.ts`，D464 (2)、D495），操作後的值不合型別、ref 指不到（`effect-results.ts`，D519）。 */
+/** 操作的結果（`operation.ts`）和它的 `effect` 的已知矛盾：同一個結果的兩個不一致（`operation-conclusions.ts`，D464 (2)、D495），操作後的值不合型別、ref 指不到（`effect-results.ts`，D519）；系統自己挑的值挑不到（`choice-checks.ts`，D524）。 */
 const OUTCOMES_PATH = '/outcomes'
-const EFFECT_CODES: readonly string[] = ['effect.conflict', ...EFFECT_RESULT_CODES]
+const OUTCOME_CODES: readonly string[] = ['effect.conflict', ...EFFECT_RESULT_CODES, 'operation.choice_impossible']
 
 /** 範圍外的 Rule 檔案裡要算已知矛盾的一個位置：`path` 本身或底下；有 `codes` 時只算這些診斷碼。 */
 export type ExpandedPosition = Readonly<{ path: string; codes?: readonly string[] }>
@@ -223,15 +223,15 @@ export type ExpandedPosition = Readonly<{ path: string; codes?: readonly string[
 /**
  * 只因依賴展開才帶進來的定義（D362）裡，由範圍外的 Rule 持有的決策表（D411）、公式和 Predicate（D423）：持有它們的 Rule 的 ID → 那條 Rule 檔案裡
  * 要算的位置（依字碼排序）。決策表和公式的位置上的已知矛盾都算；Predicate 的位置上只算歸屬公式的超出值域。展開的操作（D463）是操作的 ID → `/outcomes` 上的
- * `effect.conflict`（D495）、`effect.result_out_of_range` 和 `effect.ref_target_missing`（D519）。這些位置上的已知矛盾擋交接，記在這些 Rule、操作上的豁免算進來。
+ * `effect.conflict`（D495）、`effect.result_out_of_range`、`effect.ref_target_missing`（D519）和 `operation.choice_impossible`（D524）。這些位置上的已知矛盾擋交接，記在這些 Rule、操作上的豁免算進來。
  */
 export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): ReadonlyMap<string, readonly ExpandedPosition[]> {
 	const inScope = new Set(expansion.nodes.map(node => node.id))
 	const positions = new Map<string, Map<string, ExpandedPosition>>()
 	for (const definition of expansion.definitions) {
-		// 展開的操作（D463）：`effect` 的已知矛盾（位置在 `/outcomes` 底下）〔推得：D411、D423、D486 (3)、D495、D519〕。
+		// 展開的操作（D463）：`effect` 的已知矛盾和挑不到的（位置在 `/outcomes` 底下）〔推得：D411、D423、D486 (3)、D495、D519、D524〕。
 		if (definition.kind === 'operation' && !inScope.has(definition.id)) {
-			positions.set(definition.id, (positions.get(definition.id) ?? new Map()).set(OUTCOMES_PATH, { path: OUTCOMES_PATH, codes: EFFECT_CODES }))
+			positions.set(definition.id, (positions.get(definition.id) ?? new Map()).set(OUTCOMES_PATH, { path: OUTCOMES_PATH, codes: OUTCOME_CODES }))
 			continue
 		}
 		if (definition.holder === undefined || inScope.has(definition.holder)) continue

@@ -459,7 +459,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			return Object.hasOwn(anchor, 'lifecycleId') ? { ...anchor, lifecycleId: ref(anchor.lifecycleId, `${path}/${index}/lifecycleId`) } : anchor
 		})
 		: value
-	// 操作（D463）：`params`、結果的 `changes`、`returns` 寫名詞；`events[].lifecycleId`、`creates` 寫 Lifecycle 的 ID 或代號。
+	// 操作（D463）：`params`、結果的 `changes`、`returns` 寫名詞，`choices` 寫 `{ noun, fresh? }` 或只寫名詞（存成 `{ noun }`，D524）；`events[].lifecycleId`、`creates` 寫 Lifecycle 的 ID 或代號。
 	const outcomes = (value: unknown, path: string): unknown => Array.isArray(value)
 		? value.map((outcome, index) => {
 			if (!isRecord(outcome)) return outcome
@@ -467,6 +467,13 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			const copy: Record<string, unknown> = { ...outcome }
 			if (Object.hasOwn(copy, 'changes')) copy.changes = nounList(copy.changes, `${at}/changes`)
 			if (Object.hasOwn(copy, 'returns')) copy.returns = nounList(copy.returns, `${at}/returns`)
+			if (Array.isArray(copy.choices)) {
+				copy.choices = copy.choices.map((choice, position) => {
+					const only = typeof choice === 'string' || (isRecord(choice) && !Object.hasOwn(choice, 'noun') && Object.keys(choice).length > 0 && Object.keys(choice).every(field => field === 'id' || field === 'key'))
+					if (only) return { noun: keyed(choice, `${at}/choices/${position}`, 'nounPaths') }
+					return isRecord(choice) && Object.hasOwn(choice, 'noun') ? { ...choice, noun: keyed(choice.noun, `${at}/choices/${position}/noun`, 'nounPaths') } : choice
+				})
+			}
 			if (Array.isArray(copy.events)) copy.events = copy.events.map((event, position) => isRecord(event) && Object.hasOwn(event, 'lifecycleId') ? { ...event, lifecycleId: ref(event.lifecycleId, `${at}/events/${position}/lifecycleId`) } : event)
 			if (Object.hasOwn(copy, 'creates')) copy.creates = ref(copy.creates, `${at}/creates`)
 			return copy
@@ -1112,13 +1119,13 @@ class Batch {
 			if ((type.type === 'list' || type.type === 'record') && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }
 			return type
 		}
-		// 操作的 `params`、`changes`、`returns`（D463）和錨點的 `operationId`。
+		// 操作的 `params`、`changes`、`returns`、`choices`（D463）和錨點的 `operationId`。
 		const swapId = (value: unknown) => typeof value === 'string' && ids.has(value) ? ids.get(value)! : value
 		for (const working of this.resources.values()) {
 			if (working.kind === 'operation') {
 				const data: Record<string, unknown> = { ...working.data }
 				if (Array.isArray(data.params)) data.params = data.params.map(swapId)
-				if (Array.isArray(data.outcomes)) data.outcomes = data.outcomes.map(outcome => isRecord(outcome) ? { ...outcome, ...(Array.isArray(outcome.changes) ? { changes: outcome.changes.map(swapId) } : {}), ...(Array.isArray(outcome.returns) ? { returns: outcome.returns.map(swapId) } : {}) } : outcome)
+				if (Array.isArray(data.outcomes)) data.outcomes = data.outcomes.map(outcome => isRecord(outcome) ? { ...outcome, ...(Array.isArray(outcome.changes) ? { changes: outcome.changes.map(swapId) } : {}), ...(Array.isArray(outcome.returns) ? { returns: outcome.returns.map(swapId) } : {}), ...(Array.isArray(outcome.choices) ? { choices: outcome.choices.map(choice => isRecord(choice) ? { ...choice, noun: swapId(choice.noun) } : choice) } : {}) } : outcome)
 				working.data = data as JsonObject
 			}
 			for (const field of ['operationId', 'nounId']) {
