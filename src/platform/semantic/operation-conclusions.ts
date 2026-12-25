@@ -24,7 +24,7 @@ import { answered, changedFields, changedWhen, entryFits, everyItem, fieldsAfter
 import { allOf, anyOf, FALSE, notOf, readField, TRUE } from './stored-conditions'
 import { returnedOnlyAfter, targetNounsRead } from './examples-check'
 import { outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
-import { operationOutcomeSources } from './operation-composition'
+import { operationOutcomeSources, type OutcomeSource } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { callParams, jointEffect, operationAnchoredRules } from './operation-under-test'
@@ -57,7 +57,7 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
  * `{ state, in }`），各個 Y 取聯集。**確定**選到這個結果的部分，反例算得出不同的值，是已知矛盾（D464 (2)、D472）。另外有一部分求不出是不是它時（{@link OutcomePremise} 的
  * `open`：給結果的表有缺口、互相矛盾或讀到的值求不出，好幾個 `success` 沒有表決定，換結果遇到循環或沒有 `whenUnavailable` 而它可能就是選到的那個，Lifecycle 讀不到、組合太多），
  * 那些輸入可能發生時，沒有反例是檢查沒有完成，不算證明，也不報 `anchor.invariant_vacuous`。寫法：Predicate 欄換成那個 Predicate（比 18 §2.1 各自獨立取值的假設更精確）；名詞、
- * 公式、決策表輸出的欄換成比較；別的 Lifecycle 的狀態欄換成 `{ state, in }`；只有文字的錨點投影掉（任何值都可能）。`source: "environment"` 的結果不受限。證明裡讀到的決策表輸出
+ * 公式、決策表輸出的欄換成比較；別的 Lifecycle 的狀態欄換成 `{ state, in }`；只有文字的錨點投影掉（任何值都可能）。`source: "environment"` 的結果不受條件和表的列限制，只排除表宣告不可能的組合（D517）。證明裡讀到的決策表輸出
  * 照表算（{@link outputFacts}，D468；只對操作前的值成立），表沒有單一答案的輸入（缺口、互相矛盾）也是求不出（{@link undecidedIn}），由輸出算出的名詞（`definedBy: { output }`）
  * 就是那個輸出（{@link computedNouns}），讀到的 Lifecycle 狀態變數只取可達的狀態（D355：只看列經過的快照）。反例要是真的：同一份 Lifecycle 的好幾個 member 落在走不到的組合時不算
  * （{@link unreachableStates}），可達快照列不出來時是檢查沒有完成。
@@ -146,13 +146,16 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 	const broken = operation.outcomes.find(outcomeEventsRepaired)
 	if (broken) return { status: 'incomplete', reason: `the events of the outcome ${broken.key} cannot be read (validate reports it)` }
 	const composition = await compositionOf(world, operationId, lifecycles)
+	// 外部系統決定的結果，不知道表宣告了哪些組合不可能時（D517），換過來的路也不算確定；其他結果不受影響。
+	const blind = composition.unlisted.length > 0 && operation.outcomes.find(outcome => outcome.id === outcomeId)?.source === 'environment'
 	const certain: unknown[] = []
 	const possible: unknown[] = []
 	const open: Undecided[] = []
 	let unread = composition.sources.some(source => source.optional !== undefined)
 	for (const start of operation.outcomes) {
 		if (!replacementsFrom(operation, [start.id]).has(outcomeId)) continue
-		const selection = selectionOf(operation, composition, start)
+		const chosen = selectionOf(operation, composition, start)
+		const selection: Selection = blind ? { certain: FALSE, possible: chosen.possible, undecided: composition.unlisted } : chosen
 		if (selection.possible === FALSE) continue
 		const route = selectionFrom(world, operation, start, outcomeId)
 		if (route.open !== undefined || selection.undecided.some(part => part.predicate === TRUE)) unread = true
@@ -175,10 +178,12 @@ const premiseReferences = (premise: Extract<OutcomePremise, { status: 'complete'
 /**
  * 一個操作的合成（D463 (3)）：每個來源（{@link operationOutcomeSources}）給每個結果的條件（`gives`）、可能給的結果和沒有答案的輸入（`undecided`：表的缺口和矛盾、讀到的值
  * 求不出、整張表不合法），以及不會發生的組合。只有文字的錨點（`optional`）給不給都可能，投影掉。`partition` 是一張分析完的表：每個可能的輸入落在一個結果的列、缺口或矛盾裡，
- * 所以不在 `unread` 裡時，落在一個結果的列就是表給那個結果。`unread` 是讀到的值求不出、或規則互相矛盾的輸入（矛盾的可能是別的輸出，那裡照樣落在一個結果的列裡）。
+ * 所以不在 `unread` 裡時，落在一個結果的列就是表給那個結果。`feasible` 是不在宣告不可能的組合裡（{@link declaredPossible}），`unlisted` 是讀不出宣告了什麼的表（只影響外部系統決定的結果，D517）。`unread` 是讀到的值求不出、或規則互相矛盾的輸入（矛盾的可能是別的輸出，那裡照樣落在一個結果的列裡）。
  */
 type ComposedSource = Readonly<{ possible: ReadonlySet<string> | 'any'; gives: ReadonlyMap<string, unknown>; optional?: string; undecided?: Undecided; partition?: Readonly<{ unread: unknown }> }>
-type Composition = Readonly<{ sources: readonly ComposedSource[]; feasible: unknown }>
+type Composition = Readonly<{ sources: readonly ComposedSource[]; feasible: unknown; unlisted: readonly Undecided[] }>
+/** 選到一個結果的條件：確定的、可能的（沒有答案的來源給什麼都算），和求不出的部分。 */
+type Selection = Readonly<{ certain: unknown; possible: unknown; undecided: readonly Undecided[] }>
 
 const compositions = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<Composition>>>>()
 
@@ -196,6 +201,7 @@ function compositionOf(world: ExpressionWorld, operationId: string, lifecycles: 
 async function computeComposition(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<Composition> {
 	const sources: ComposedSource[] = []
 	const feasible: unknown[] = []
+	const unlisted: Undecided[] = []
 	for (const source of await operationOutcomeSources(world, operationId, lifecycles)) {
 		const { possible } = source
 		if (source.kind === 'anchor') {
@@ -214,6 +220,7 @@ async function computeComposition(world: ExpressionWorld, operationId: string, l
 		}
 		const shown = `the decision table ${source.table}`
 		if (source.problem !== undefined) {
+			if (source.unlisted) unlisted.push({ predicate: TRUE, why: `${shown} ${source.problem}, so which combinations it declares infeasible is not known` })
 			sources.push({ possible, gives: new Map(), undecided: { predicate: TRUE, why: `${shown} ${source.problem}` } })
 			continue
 		}
@@ -225,9 +232,28 @@ async function computeComposition(world: ExpressionWorld, operationId: string, l
 		const gives = new Map<string, unknown>()
 		for (const row of source.rows) gives.set(row.outcome, anyOf([gives.get(row.outcome) ?? FALSE, region(row.boxes)]))
 		sources.push({ possible, gives, partition: { unread: anyOf([read?.predicate ?? FALSE, region(source.contradictions)]) }, ...(undecided === undefined ? {} : { undecided }) })
-		feasible.push(notOf(region(source.infeasible)))
+		feasible.push(await declaredPossible(world, source, lifecycles))
 	}
-	return { sources, feasible: allOf(feasible) }
+	return { sources, feasible: allOf(feasible), unlisted }
+}
+
+/**
+ * 輸入不在這張表宣告不可能的組合裡（每個結果都用，D379、D517）。只看宣告的組合自己寫的欄：別的欄求不出值時，組合照樣不可能；它自己的欄求不出值時，輸入不在組合裡。看同樣幾欄的組合一起寫，
+ * 求不求得出只問一次。
+ */
+async function declaredPossible(world: ExpressionWorld, source: Extract<OutcomeSource, { kind: 'table' }>, lifecycles: LifecycleDomainResolver): Promise<unknown> {
+	const groups = new Map<string, StoredRegion[number][]>()
+	for (const box of source.infeasible) {
+		const key = Object.keys(box).sort().join(' ')
+		groups.set(key, [...groups.get(key) ?? [], box])
+	}
+	const declared: unknown[] = []
+	for (const boxes of groups.values()) {
+		const columns = new Map([...source.columns].filter(([id]) => Object.hasOwn(boxes[0]!, id)))
+		const unread = await undecidedIn(world, columnReferences([...columns.values()].map(column => column.source), source.rule), lifecycles)
+		declared.push(allOf([columnsDefined(world, columns.values()), unread === undefined ? TRUE : notOf(unread.predicate), regionPredicate(columns, boxes)]))
+	}
+	return notOf(anyOf(declared))
 }
 
 /** 表的每一欄都求得出值的條件（可以不給的欄沒有值也算）：公式欄、Predicate 欄和由它們算出的名詞。 */
@@ -246,10 +272,10 @@ const noSingleAnswer = (gaps: StoredRegion, contradictions: StoredRegion) => `ha
 /**
  * 合成選到一個結果的條件（換結果之前；D463 (3)），和例子列的合成同一套規則：有來源給失敗的結果時取 `outcomes` 順序最前面的；沒有答案的來源可能給更前面的失敗時求不出，只可能給
  * 後面的、或同一個（別的來源已經確定給了）時不影響。都沒有失敗時是唯一的 `success`，好幾個 `success` 時是表決定的那一個：沒有表決定、決定不同的，或有一張可能給 `success` 的表
- * 沒有答案時求不出。外部決定的結果不受限。
+ * 沒有答案時求不出。外部決定的結果不看表給什麼，只排除表宣告不可能的組合（D517）。
  */
-function selectionOf(operation: WorldOperation, composition: Composition, outcome: StoredOutcome): Readonly<{ certain: unknown; possible: unknown; undecided: readonly Undecided[] }> {
-	if (outcome.source === 'environment') return { certain: TRUE, possible: TRUE, undecided: [] }
+function selectionOf(operation: WorldOperation, composition: Composition, outcome: StoredOutcome): Selection {
+	if (outcome.source === 'environment') return { certain: composition.unlisted.length > 0 ? FALSE : composition.feasible, possible: composition.feasible, undecided: composition.unlisted }
 	const order = new Map(operation.outcomes.map((item, index) => [item.id, index]))
 	const successes = operation.outcomes.filter(item => item.kind === 'success').map(item => item.id)
 	const earlier = new Set(operation.outcomes.filter(item => item.kind === 'failure' && (outcome.kind === 'success' || order.get(item.id)! < order.get(outcome.id)!)).map(item => item.id))
