@@ -19,14 +19,16 @@ import { contradictionScope } from '../src/platform/semantic/contradiction-scope
 import { checkEffectResult, effectResultSubject, effectResultSubjects } from '../src/platform/semantic/effect-results'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
+import { typeOnlyNouns } from '../src/platform/semantic/noun-uses'
 import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
 import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
+import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
 
-// 驗收依據：11 §7.4〔共識：D519〕（補充 D464 (2)、D472），沿用 D360、D455、D463、D495、D505、D515、D518。
+// 驗收依據：11 §7.4〔共識：D519、D520〕（補充 D464 (2)、D472），沿用 D360、D455、D463、D495、D505、D515、D518。
 // (1) 選到一個結果時，它的 `effect` 算出的值超出範圍、識別值重複、超過 `maxItems`、`onlyIf` 不成立卻有值，不靠例子列也找得到（C 級），反例重放得出來；加了條件就證得出來。
 //     純量名詞、`record`、`map`、`edit`、整份換掉、`returns` 都算。
 // (2) 別的清單的 ref 指到被移除的筆（D519 的例子：移除一個使用者，「權限」清單還有一筆指到他），也包括 `effect` 自己寫的 ref；同一個結果兩份一起改時一起看。
@@ -550,9 +552,110 @@ describe('what is not settled, and what is already reported (4)', () => {
 	})
 })
 
+describe('a noun that only gives its type to others (6)', () => {
+	// `members` 只用來定義 `team` 的一個欄位：不問它的 ref，改問 `team`〔共識：D520〕。
+	const MEMBERS = noun('members', { type: 'list', maxItems: 2, fields: [field('user', { type: 'ref', list: 'tmp:users' })] })
+	const TEAM = noun('team', { type: 'record', fields: [field('size', SMALL), field('people', { noun: 'members' })] })
+	const base = [USERS, MEMBERS, TEAM, WANTED, FEATURE, operation('go', [outcome('done', ['users'])], ['wanted']), effect('tmp:r', { users: removeWanted })]
+	const size = { op: 'count', list: 'members' }
+	const held = { type: { type: 'integer', min: '0', max: '9' }, expression: size }
+	const scenario = (examples: Json, demonstrates = 'tmp:e'): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '例子', given: ['成員'], when: ['看'], then: ['看到'], demonstrates: [demonstrates], examples } } as unknown as SemanticOperation)
+	const TWO = rule('tmp:e', { expression: { formulas: { two: { type: SMALL, expression: int(2) } } } })
+	const EXAMPLE = [TWO, scenario({ inputs: ['members'], expects: ['two'], rows: [{ source: 'requirement', values: { members: [] }, expect: { two: '2' } }] })]
+	const fixture = async (space: Space, key: string, value: unknown) => (await space.engine.collection('fixture').create({ name: '範例', noun: space.ids[`tmp:${key}`]!, value } as never)).id
+
+	/** 整份驗證的結果；只驗證操作時要一樣。 */
+	async function both(space: Space): Promise<readonly string[]> {
+		const full = await validate(space.engine)
+		const file = `semantic/operations/${space.ids['tmp:go']}.json`
+		clearFocusedCache()
+		expect(await space.engine.withReadLock(() => validateResources(engineSnapshot(space.engine), PRODUCT_WORKSPACE_INDEX, [file]))).toEqual(full.filter(item => item.file === file))
+		return results(space)
+	}
+
+	it('does not ask about its refs, but about those of the noun with its type', async () => {
+		expect(await both(await workspace(base))).toEqual(['effect.ref_target_missing team'])
+		// 公式沿用它的型別也只是型別。
+		const typed = rule('tmp:e', { expression: { formulas: { same: { type: { noun: 'members' }, expression: { op: 'collect', list: 'users', as: 'u', of: { record: { user: of('u', 'id') } } } } } } })
+		expect(await both(await workspace([...base, typed]))).toEqual(['effect.ref_target_missing team'])
+		expect(await both(await workspace([...base.filter(item => item !== TEAM), typed]))).toEqual([])
+	})
+
+	it('asks about a noun that nothing uses, not even its type', async () => {
+		expect(await both(await workspace(base.filter(item => item !== TEAM)))).toEqual(['effect.ref_target_missing members'])
+	})
+
+	it.each<readonly [string, readonly SemanticOperation[]]>([
+		['an operation changes it', [operation('join', [outcome('ok', ['members'])])]],
+		['a Predicate', [rule('tmp:e', { expression: { predicates: { few: { predicate: cmp('lte', size, int(1)) } } } })]],
+		['a formula', [rule('tmp:e', { expression: { formulas: { held } } })]],
+		['a property', [rule('tmp:e', { expression: { properties: { p: { holds: cmp('gte', size, int(0)) } } } })]],
+		['an effect of another operation', [noun('count', SMALL), operation('sum', [outcome('ok', ['count'])]), effect('tmp:e', { count: size }, {}, 'sum', 'ok')]],
+		['a column of an examples table', EXAMPLE],
+		['a ref of another noun', [noun('notes', { type: 'list', fields: [field('about', { type: 'ref', list: 'tmp:named' })] })]],
+	])('asks about its refs when its value is used by %s', async (name, extra) => {
+		const nouns = extra.filter(item => 'kind' in item && item.kind === 'noun')
+		// 有識別欄位的名詞才能被 ref 指到。
+		const NAMED = noun('named', { type: 'list', identity: 'no', maxItems: 2, fields: [field('no', ID), field('user', { type: 'ref', list: 'tmp:users' })] })
+		const pointed = name.startsWith('a ref')
+		const kinds = pointed ? [USERS, NAMED, noun('team', { type: 'record', fields: [field('people', { noun: 'named' })] })] : base.slice(0, 3)
+		const found = await both(await workspace([...kinds, ...nouns, ...base.slice(3), ...extra.filter(item => !nouns.includes(item))]))
+		expect(found).toEqual([`effect.ref_target_missing ${pointed ? 'named' : 'members'}`, 'effect.ref_target_missing team'])
+	})
+
+	it('asks about its refs when there is example data of it, until that is deleted', async () => {
+		const space = await workspace(base)
+		const id = await fixture(space, 'members', [])
+		expect(await both(space)).toEqual(['effect.ref_target_missing members', 'effect.ref_target_missing team'])
+		const created = (await space.engine.collection('fixture').read(id))!
+		expect((await space.engine.collection('fixture').delete({ id, expectedRevision: created.revision })).ok).toBe(true)
+		expect(await both(space)).toEqual(['effect.ref_target_missing team'])
+	})
+
+	it('does not count a use in something that is deleted, also through the Feature of the Rule', async () => {
+		const G: SemanticOperation = { op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: 'G', summary: 'S' } }
+		const uses = [rule('tmp:e', { parent: 'tmp:g', expression: { formulas: { held } } })]
+		const space = await workspace([...base, G, ...uses])
+		expect(await both(space)).toEqual(['effect.ref_target_missing members', 'effect.ref_target_missing team'])
+		await softDelete(space.engine, 'feature', space.ids['tmp:g']!)
+		expect(await both(space)).toEqual(['effect.ref_target_missing team'])
+		const shown = await workspace([...base, ...EXAMPLE])
+		await softDelete(shown.engine, 'scenario', shown.ids['tmp:s']!)
+		expect(await both(shown)).toEqual(['effect.ref_target_missing team'])
+		const joined = await workspace([...base, operation('join', [outcome('ok', ['members'])])])
+		await softDelete(joined.engine, 'operation', joined.ids['tmp:join']!)
+		expect(await both(joined)).toEqual(['effect.ref_target_missing team'])
+		// 沿用它的名詞刪除之後，它不再是只當型別用的。
+		const alone = await workspace(base)
+		await softDelete(alone.engine, 'noun', alone.ids['tmp:team']!)
+		expect(await both(alone)).toEqual(['effect.ref_target_missing members'])
+	})
+
+	it('counts every way to use a value, also for nouns without refs', async () => {
+		const level = noun('level', SMALL)
+		const sized = noun('sized', { type: 'record', fields: [field('level', { noun: 'level' })] })
+		const table = rule('tmp:e', { decisionTable: { key: 'decides', inputs: ['level'], outputs: [{ key: 'big', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'a', when: { level: { lte: '2' } }, then: { big: false } }, { key: 'b', when: { level: { gte: '3' } }, then: { big: true } }] } })
+		const other = noun('other', SMALL)
+		const door: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf({ subject: { title: '門', summary: '門的狀態。' }, model: { kind: 'fsm', id: 'door', initial: 'open', states: { open: { on: { shut: 'closed' } }, closed: {} } }, events: {} }) }
+		const invariantOf = rule('tmp:e', { anchors: [{ lifecycleId: 'tmp:door', state: 'open', kind: 'invariant', predicate: 'low', assume: cmp('lte', { noun: 'level' }, int(3)) }], expression: { predicates: { low: { predicate: cmp('lte', { noun: 'other' }, int(9)) } } } })
+		const uses: readonly (readonly [string, readonly SemanticOperation[], boolean])[] = [
+			['nothing', [], true],
+			['params', [operation('ask', [outcome('ok', [])], ['level'])], false],
+			['returns', [operation('ask', [outcome('ok', [], { returns: ['level'] })])], false],
+			['a column of a decision table', [table], false],
+			['the assume of an anchor', [other, door, invariantOf], false],
+			['changes', [operation('set', [outcome('ok', ['level'])])], false],
+		]
+		for (const [name, extra, only] of uses) {
+			const space = await workspace([level, sized, ...extra.filter(item => 'kind' in item && item.kind === 'noun'), FEATURE, ...extra.filter(item => !('kind' in item && item.kind === 'noun'))])
+			expect([...typeOnlyNouns(indexWorld(await indexOf(space.engine)))], name).toEqual(only ? [space.ids['tmp:level']] : [])
+		}
+	})
+})
+
 describe('the same answer everywhere (5)', () => {
 	const go = operation('go', [outcome('done', ['users'])], ['wanted'])
-	// `teams` 經由另一個名詞的型別指到 `users`；`import` 的參數不算。
+	// `team` 經由另一個名詞的型別指到 `users`，那個名詞只當型別用（D520）；`import` 的參數不算。
 	const MEMBERS = noun('members', { type: 'list', maxItems: 2, fields: [field('user', { type: 'ref', list: 'tmp:users' })] })
 	const TEAM = noun('team', { type: 'record', fields: [field('size', SMALL), field('people', { noun: 'members' })] })
 	const operations = [USERS, GRANTS, MEMBERS, TEAM, WANTED, FEATURE, go, operation('import', [outcome('ok', [])], ['grants']), effect('tmp:r', { users: removeWanted }), invariant('tmp:few', cmp('lte', { op: 'count', list: 'users' }, int(2)))]
@@ -560,7 +663,7 @@ describe('the same answer everywhere (5)', () => {
 	it('is the same when only the operation is validated, and in the slice of the claim', async () => {
 		const { engine, ids } = await workspace(operations)
 		const full = await validate(engine)
-		expect(full.filter(isResult).map(item => item.target).sort()).toEqual([ids['tmp:members'], ids['tmp:team']].sort())
+		expect(full.filter(isResult).map(item => item.target).sort()).toEqual([ids['tmp:team']])
 		const file = `semantic/operations/${ids['tmp:go']}.json`
 		clearFocusedCache()
 		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))).toEqual(full.filter(item => item.file === file))
@@ -580,7 +683,7 @@ describe('the same answer everywhere (5)', () => {
 		const files = [`semantic/operations/${ids['tmp:go']}.json`, `semantic/nouns/${ids['tmp:members']}.json`]
 		clearFocusedCache()
 		const found = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))
-		expect(found.filter(isResult).map(item => item.target).sort()).toEqual([ids['tmp:members'], ids['tmp:team']].sort())
+		expect(found.filter(isResult).map(item => item.target).sort()).toEqual([ids['tmp:team']])
 		expect(found).toEqual(full.filter(item => item.file !== undefined && files.includes(item.file)))
 	})
 
@@ -601,11 +704,11 @@ describe('the same answer everywhere (5)', () => {
 		const kinds = claimsIn(world).map(item => item.subject.kind)
 		const others = kinds.filter(kind => kind !== 'effectResult').length
 		expect(kinds.slice(others)).toEqual(kinds.slice(others).map(() => 'effectResult'))
-		expect(kinds.length - others).toBe(2)
+		expect(kinds.length - others).toBe(1)
 		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, claims: others })
 		clearDerivedIndexCache()
 		const left = (await validateDerivedIndex(await indexOf(engine))).filter(item => item.sampling?.budgetExhausted === true)
-		expect(left.map(item => item.code)).toEqual(['effect.result_check_incomplete', 'effect.result_check_incomplete'])
+		expect(left.map(item => item.code)).toEqual(['effect.result_check_incomplete'])
 	})
 
 	it('counts for the handoff of an operation that was only expanded, and binds a waiver to the noun with the ref', async () => {
@@ -613,9 +716,9 @@ describe('the same answer everywhere (5)', () => {
 		const index = await indexOf(engine)
 		const positions = expandedDefinitionPositions(expandHandoffScope(index, ids['tmp:g']!))
 		expect(positions.get(ids['tmp:go']!)).toEqual([{ path: '/outcomes', codes: ['effect.conflict', 'effect.result_out_of_range', 'effect.ref_target_missing'] }])
-		expect(contradictionScope(index).of(ids['tmp:go']!, '/outcomes/0')!.map(unit => unit.node)).toEqual(expect.arrayContaining([ids['tmp:members'], ids['tmp:team'], ids['tmp:users']]))
+		expect(contradictionScope(index).of(ids['tmp:go']!, '/outcomes/0')!.map(unit => unit.node)).toEqual(expect.arrayContaining([ids['tmp:team'], ids['tmp:users']]))
 		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:g']!, gitCommit: 'commit-1', threads: async () => [] })
-		expect(context.readiness.blocking.filter(item => item.finding.code === 'effect.ref_target_missing').map(item => [item.kind, item.finding.node, item.finding.path])).toEqual([['knownContradiction', ids['tmp:go'], '/outcomes/0'], ['knownContradiction', ids['tmp:go'], '/outcomes/0']])
+		expect(context.readiness.blocking.filter(item => item.finding.code === 'effect.ref_target_missing').map(item => [item.kind, item.finding.node, item.finding.path])).toEqual([['knownContradiction', ids['tmp:go'], '/outcomes/0']])
 	})
 })
 

@@ -14,6 +14,7 @@ import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { entryFits, listChange, listClash } from './list-map'
 import { refReferences, type StoredListType, type StoredNounType } from './noun-type'
+import { typeOnlyNouns } from './noun-uses'
 import { outcomeRepaired, outcomeReturns, type StoredOutcome } from './operation'
 import { checkClaim, checkEffectConflict, checkEffectValues, effectConflictSubjects, effectValueSubjects, foundBy, inPlace, mergedEffects, outcomeEffects, outcomePremise, proveProperty, readsReturned, referencesOf, replayOutcome, show, type ClaimPlace, type ConclusionCheck, type ConclusionClaim, type ConclusionFinding, type EffectRef, type InvalidPlace, type ReplayOutcome, type StoredConclusionProperty } from './operation-conclusions'
 import type { LifecycleDomainResolver } from './decision-table-check'
@@ -142,14 +143,15 @@ function refHolders(world: ExpressionWorld): ReadonlyMap<string, readonly string
 	return found
 }
 
-/** 一個操作要問的全部（結果、名詞）：這個結果改、回傳的，和有 ref 指到它改的清單的。 */
+/** 一個操作要問的全部（結果、名詞）：這個結果改、回傳的，和有 ref 指到它改的清單的（只當型別用的不問，D520）。 */
 export function effectResultSubjects(world: ExpressionWorld, operationId: string): readonly EffectResultSubject[] {
 	const operation = world.operation(operationId)
 	if (!operation || operation.deleted || operation.outcomes.some(outcomeRepaired)) return []
 	const params = new Set(Array.isArray(operation.data.params) ? operation.data.params as readonly unknown[] : [])
 	return operation.outcomes.flatMap((outcome, position) => {
 		const set = resultOf(world, operationId, outcome)
-		const held = [...new Set(Object.keys(set).flatMap(noun => refHolders(world).get(noun) ?? []))]
+		const holding = [...new Set(Object.keys(set).flatMap(noun => refHolders(world).get(noun) ?? []))]
+		const held = holding.length === 0 ? holding : holding.filter(noun => !typeOnlyNouns(world).has(noun))
 		const elsewhere = new Set(held.filter(noun => !params.has(noun) && perCall(world).has(noun)))
 		const read = readByOperation(world, operationId, elsewhere)
 		const nouns = new Set([...Object.keys(set), ...held.filter(noun => !elsewhere.has(noun) || read.has(noun))])
