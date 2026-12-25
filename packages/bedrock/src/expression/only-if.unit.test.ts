@@ -189,7 +189,7 @@ describe('writing records with onlyIf', () => {
 
 	it('fails without a value where the condition holds', () => {
 		expect(result({ record: { kind: { noun: 'k' } } }, { k: 'FIXED', r }))
-			.toMatchObject(['VALUE_ABSENT', 'formulas/f/expression', expect.stringContaining('f.amount has no value')])
+			.toMatchObject(['VALUE_ABSENT', 'formulas/f/expression', expect.stringContaining('f.amount has no value; give a value with coalesce; declare in its type that it may have none (optional, onlyIf) only if that is what it means')])
 		expect(check(f({ record: { kind: { noun: 'k' } } }), { kind: 'given', formula: 'f' }))
 			.toMatchObject({ status: 'counterexample' })
 	})

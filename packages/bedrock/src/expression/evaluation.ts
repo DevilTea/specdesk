@@ -319,7 +319,7 @@ function number(value: Value): Extract<Value, { kind: 'number' }> {
 /** 直接拿沒有的值來算是求不出值（D498 (1)），不當成 0、不成立或空的。 */
 /** 一定要有值的公式或欄位沒有值。 */
 function neededText(name: string): string {
-	return `${name} has no value; give a value with coalesce, or declare in its type when it may have none (optional, onlyIf)`
+	return `${name} has no value; give a value with coalesce; declare in its type that it may have none (optional, onlyIf) only if that is what it means`
 }
 function absent(path: SourcePath, value: Absent, message = 'There is no value here; ask with isPresent first, or give a value to use instead with coalesce'): Failure {
 	return new Failure({ ...diagnostic('VALUE_ABSENT', path, message), ...(value.from ? { absent: value.from } : {}) })

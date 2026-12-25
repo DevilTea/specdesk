@@ -132,6 +132,8 @@ describe('normalization coverage (W-07; 11 §6, D398, D402)', () => {
 		// 提示列出沒有被檢查到的數值片段（11 §6〔推得：D413〕）。
 		expect(rowOf(report, ids['tmp:textNumber']!).normalization.unchecked).toEqual(['10,000'])
 		expect(hints.find(finding => finding.nodeId === ids['tmp:anchorNumber'])!.message).toContain('"5 分鐘"')
+		// 不是邏輯才標「不需要正規化」，寫不出來的邏輯要寫明沒有檢查（D496 (3)、D523）。
+		for (const hint of hints) expect(hint.message).toContain('normalizationNotNeeded only if it is not logic')
 		for (const alias of ['tmp:chineseNumber', 'tmp:plain', 'tmp:anchorPlain', 'tmp:table', 'tmp:formula', 'tmp:predicate', 'tmp:notNeeded', 'tmp:refOnly']) expect(rowOf(report, ids[alias]!).normalization.hint, alias).toBeUndefined()
 		// (d) 只是資訊：不改變測試依據覆蓋，也不是覆蓋缺口。
 		expect(report.gaps.every(gap => gap.code === 'coverage.no_evidence')).toBe(true)

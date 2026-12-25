@@ -886,7 +886,7 @@
       "sampling_incomplete": "Sampling a formula or predicate did not finish."
     },
     "rule": {
-      "normalization_hint": "This rule's statement has a number fragment, but the rule has no decision table, formula or Predicate, and no Predicate linked by an invariant anchor holds that number, so nothing checks it. Write it as structured content, or mark the rule as not needing it. This is information only."
+      "normalization_hint": "This rule's statement has a number fragment, but the rule has no decision table, formula or Predicate, and no Predicate linked by an invariant anchor holds that number, so nothing checks it. Write it as structured content. Mark the rule as not needing it only if it is not logic; if no format can express it yet, say in the notes what is not checked. This is information only."
     },
     "property": {
       "counterexample": "Some valid inputs make an authored property false.",
