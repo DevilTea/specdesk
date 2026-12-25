@@ -4,6 +4,7 @@
 // - 純量和整份的新內容已經是公式（`P#next.<名詞>`、`#next.<性質>.<名詞>`），型別就是那個名詞的，直接問它的 `range`。
 // - `map` 沒有改過之後的清單，另外寫一個清單公式 `P#after.<list>`，只有改到的欄位、決定它們有沒有的欄位、ref 和識別欄位。筆數不變，所以不寫 `maxItems`；沒有改識別欄位時識別值不會變成重複，不寫 `identity`。
 // - 清單的問題先試一筆一筆的寫法（follow-up-rows.ts）；證不出來才問整份。
+// - 指到的清單沒有改到，寫進去的又都直接取自本來就指得到的 ref 時，一定指得到，不用搜尋（follow-up-rows.ts 的 `copiesRefs`）。
 // - ref 指不指得到是 `P#linked.<list>.<欄位>`：每一筆的 ref 沒有值，或對方（改過之後的）有一筆識別值相同。來源輸入的 ref 都指得到，是編碼本來就有的限制（linear.ts）。
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
@@ -156,7 +157,9 @@ function writtenGoals(compiled: CompiledExpression, property: string, noun: stri
 				const holds: ExpressionPredicate = ref.optional ? { op: 'any', args: [{ op: 'not', args: [given] }, points] } : points
 				const removed = unlessRemoved(list, holds)
 				predicates[name] = { predicate: removed ?? { op: 'forall', list: own.from, as: ROW, holds } }
-				asked.push({ kind: 'always', predicate: name, rows: removed ? undefined : rows.linked(list, field, ref.list, own.changed ? followUp[list] : undefined, other.changed ? followUp[ref.list] : undefined), require: [], subject: ['properties', property, 'followUp'], touch: [{ op: 'exists', list: own.from, as: ROW, holds: ref.optional ? given : ALWAYS }] })
+				// 對方沒有改到，寫進去的又都是本來就指得到的 ref：一個問題都不用問。
+				const copied = !other.changed && rows.copiesRefs(list, field, ref.list, followUp[list]!)
+				asked.push({ kind: 'always', predicate: name, rows: copied ? [] : removed ? undefined : rows.linked(list, field, ref.list, own.changed ? followUp[list] : undefined, other.changed ? followUp[ref.list] : undefined), require: [], subject: ['properties', property, 'followUp'], touch: [{ op: 'exists', list: own.from, as: ROW, holds: ref.optional ? given : ALWAYS }] })
 			}
 		}
 		// 值都要放得進型別：放不進去的由 `fits` 回報。`map` 出來的欄位有自己的條件（`P#kept.<list>`），這裡多要求寫得出來的清單公式放得進去，識別值才看得到。

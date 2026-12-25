@@ -2,7 +2,7 @@
 import type { PlainInputs } from '../../tests/expression/oracles/edits'
 import type { ExpressionInputs } from './types'
 import { describe, expect, it, vi } from 'vitest'
-import { everyInput, everyLinkedInput, followUpReference, randomFact, randomFollowUp, withRarePremise } from '../../tests/expression/oracles/edits'
+import { everyInput, everyLinkedInput, everyRefInput, followUpReference, randomFact, randomFollowUp, randomRefs, withRarePremise } from '../../tests/expression/oracles/edits'
 import { randomOf } from '../../tests/expression/oracles/optional-values'
 import { checkExpression, defineExpression, evaluateExpressionFollowUp, proveExpression } from './index'
 
@@ -205,6 +205,33 @@ describe('claims about the second set of inputs, compared with an independent re
 		}
 		expect(Math.min(...Object.values(seen)))
 			.toBeGreaterThan(5)
+	})
+
+	it('takes a ref as linked without a search only when it is copied from a ref or an identity', () => {
+		const seen = { proved: 0, counterexample: 0, trueClaims: 0, falseClaims: 0, unlimited: 0 }
+		for (const seed of seeds(7000, 300)) {
+			const definition = randomRefs(randomOf(seed)) as Written
+			const claim = { kind: 'linked', property: 'p', noun: Object.keys(definition.properties.p.followUp)[0]! } as const
+			const built = defineExpression(definition) as Written
+			expect(built.diagnostics, String(seed))
+				.toEqual([])
+			const violated = everyRefInput(definition)
+				.some(inputs => (evaluateExpressionFollowUp(built.data, claim, inputs) as Written).outcome === 'violated')
+			seen[violated ? 'falseClaims' : 'trueClaims']++
+			// 清單沒有上限時，有反例的一定還是有；全部的輸入都沒有反例的，證出來的才數。
+			const unlimited = JSON.parse(JSON.stringify(definition), (key, value) => key === 'maxItems' ? undefined : value) as Written
+			for (const one of [definition, withRarePremise(definition), unlimited, withRarePremise(unlimited)] as Written[]) {
+				const { status } = proveExpression((defineExpression(one) as Written).data, claim)
+				if (status === 'incomplete')
+					continue
+				seen[status]++
+				seen.unlimited += status === 'proved' && one.nouns.items.type.maxItems === undefined ? 1 : 0
+				expect(status, `${seed} ${JSON.stringify(definition.properties)}`)
+					.toBe(violated ? 'counterexample' : 'proved')
+			}
+		}
+		expect(Math.min(...Object.values(seen)))
+			.toBeGreaterThan(60)
 	})
 
 	it('only claims a size that no input within it violates when the list has no maxItems', () => {
