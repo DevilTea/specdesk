@@ -130,6 +130,26 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(remoteHead(h.remote)).toBe(after)
 	}, GIT_HEAVY_MS)
 
+	it('says that the target branch moved when another change set was merged, without a fetch or a sync (#347, 23 §4)', async () => {
+		const h = await harness()
+		const before = remoteHead(h.remote)
+		const waiting = await h.service.open(h.projectId, { title: '等待審查' }, h.admin)
+		const read = () => h.service.get(h.projectId, waiting.id, h.admin)
+		expect(await read()).toMatchObject({ baseCommit: before, targetCommit: before, targetMoved: false })
+		const merged = await h.merges.merge(h.projectId, (await approvedChangeSet(h)).id, h.admin)
+		const after = remoteHead(h.remote)
+		// 還沒 fetch，所以還沒同步：base 是舊的，讀得到目標分支已經前進。讀取本身不同步、不寫入。
+		const stored = await store.get(h.projectId, waiting.id)
+		expect(await read()).toMatchObject({ baseCommit: before, targetCommit: after, targetMoved: true })
+		expect(await store.get(h.projectId, waiting.id)).toEqual(stored)
+		expect(await h.service.get(h.projectId, merged.changeSet.id, h.admin)).toMatchObject({ state: 'merged', targetCommit: null, targetMoved: false })
+		await h.service.sync(h.projectId, waiting.id, h.admin)
+		expect(await read()).toMatchObject({ baseCommit: after, targetCommit: after, targetMoved: false })
+		// 讀不到目標分支時不猜，其他內容照樣回應。
+		git(h.clone, 'update-ref', '-d', 'refs/remotes/origin/main')
+		expect(await read()).toMatchObject({ id: waiting.id, available: true, targetCommit: null, targetMoved: false })
+	}, GIT_HEAVY_MS)
+
 	it('writes the bot identity from the project settings as the author and committer (23 §2 item 4, D27, D128)', async () => {
 		const h = await harness()
 		expect(await refusal(h.setup.configure(h.projectId, { botIdentity: { name: 'Bad <bot>', email: 'bot@example.com' } }, CLI))).toMatchObject({ code: 'repository.invalid_bot_identity' })
