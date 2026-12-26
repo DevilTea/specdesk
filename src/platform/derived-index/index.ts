@@ -436,12 +436,19 @@ function assertContributors(contributors: readonly IndexContributor[]): void {
 }
 
 /**
- * 照 `snapshot.identity` 快取的索引：設定 → 識別 → 索引（最近用過的放後面）。設定是模組裡的常數，數量很少。快取照讀進來的
- * JSON 位元組數限制（索引裡留著解析後的內容），太大的索引不快取。
+ * 照 `snapshot.identity` 快取的索引：設定 → 識別 → 索引（最近用過的放後面）。設定是模組裡的常數，數量很少。
+ *
+ * 每次寫入都是一份新的內容，所以快取會一直加到上限。上限照實際佔用的記憶體算：索引活著時，照它快取的公式、檢查和覆蓋也都活著（`WeakMap`），遠比讀進來的 JSON 大。
  */
 const indexCache = new Map<WorkspaceIndexConfig, Map<string, Promise<DerivedIndex>>>()
 const cachedBytes = new Map<Promise<DerivedIndex>, number>()
-const INDEX_CACHE_BYTES = 64 * 1024 * 1024
+/** 一份索引連同照它快取的東西佔的記憶體，是 JSON 位元組數的幾倍。2.2 MB 的規格跑過 validate 和 coverage 之後量到約 9 倍，檢查多的規格更多，取寬一點（#347）。 */
+const RETAINED_PER_BYTE = 12
+const INDEX_CACHE_MEMORY = 256 * 1024 * 1024
+/** 再大也留最近用過的這幾份：比對一個變更集要它和 base，少一份就每次重建。 */
+const KEPT_INDEXES = 2
+/** JSON 超過這麼大的索引不快取。 */
+const LARGEST_CACHED_INDEX = 32 * 1024 * 1024
 
 /** 測試用：清掉索引的快取（重建的結果要和快取的相同）。 */
 export function clearDerivedIndexCache(): void {
@@ -450,12 +457,12 @@ export function clearDerivedIndexCache(): void {
 }
 
 function evict(): void {
-	let total = [...cachedBytes.values()].reduce((sum, value) => sum + value, 0)
+	let total = [...cachedBytes.values()].reduce((sum, value) => sum + value, 0) * RETAINED_PER_BYTE
 	for (const cache of indexCache.values()) {
 		for (const [key, entry] of cache) {
-			if (total <= INDEX_CACHE_BYTES) return
+			if (total <= INDEX_CACHE_MEMORY || cachedBytes.size <= KEPT_INDEXES) return
 			if (!cachedBytes.has(entry)) continue
-			total -= cachedBytes.get(entry)!
+			total -= cachedBytes.get(entry)! * RETAINED_PER_BYTE
 			cachedBytes.delete(entry)
 			cache.delete(key)
 		}
@@ -489,7 +496,7 @@ export function buildDerivedIndex(snapshot: WorkspaceSnapshot, config: Workspace
 	const settled = cache
 	built.then((index) => {
 		if (settled.get(key) !== built) return
-		if (index.bytes > INDEX_CACHE_BYTES / 2) settled.delete(key)
+		if (index.bytes > LARGEST_CACHED_INDEX) settled.delete(key)
 		else {
 			cachedBytes.set(built, index.bytes)
 			evict()
