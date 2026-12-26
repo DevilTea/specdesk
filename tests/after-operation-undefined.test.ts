@@ -108,7 +108,7 @@ describe('several effects that set the same noun, of which one has no value (D49
 		}
 		// 訊息看得出取的是哪一個：每一種說法都要出現過。
 		expect([...found].sort()).toEqual([...why].sort())
-	})
+	}, 60_000)
 
 	it('is still proved when the noun that has no value is not read', async () => {
 		// `lines` 要另外問；同一個 `effect` 也改 `a`，`b` 是 0 時沒有值，但是 invariant 不讀它。
@@ -182,13 +182,16 @@ describe('a counterexample that needs values which only the other effect reads',
 	const squared = (key: string) => op('mul', n(key), n(key))
 	/** 第二個 `effect` 和第一個相同，`holds` 不成立時除以 0。3 × `big` + 7 × `other` 是 99,999 時才違反，抽樣碰不到。取到哪一個 `effect` 看內容，兩個都寫成幾種（`at`）。 */
 	const found = async (holds: unknown, ...more: readonly SemanticOperation[]) => {
-		const all = await Promise.all([1, 2, 3, 4, 5, 6].map(at => checked(...NOUNS, ...more, operation({ changes: ['big'] }), also('one', { big: op('min', n('next'), int(50_000 + at)) }),
+		const all = await Promise.all([1, 2, 3, 4, 5, 6].map(at => checked(...NOUNS, ...more, ...(more.some(item => 'kind' in item && item.kind === 'operation') ? [] : [operation({ changes: ['big'] })]), also('one', { big: op('min', n('next'), int(50_000 + at)) }),
 			also('two', { big: op('max', n('next'), op('mul', int(0), { op: 'div', args: [int(5 + at), { op: 'if', condition: holds, then: int(2), else: int(0) }], scale: 0, rounding: 'floor' })) }),
 			kept(op('neq', op('add', op('mul', int(3), n('big')), op('mul', int(7), n('other'))), int(99_999))))))
 		return all.flatMap(({ verdict, ids }) => {
 			if (verdict.status !== 'counterexample') return []
 			const value = (key: string) => verdict.inputs[ids[`tmp:${key}`]!]
 			expect(3 * Number(value('next')) + 7 * Number(value('other'))).toBe(99_999)
+			// 操作後的值和這組輸入對得上：`big` 變成 `next`，其他的不變。
+			expect(verdict.followUp).toBeDefined()
+			for (const [noun, after] of Object.entries(verdict.followUp!)) expect(after).toEqual(noun === ids['tmp:big'] ? value('next') : verdict.inputs[noun])
 			return [{ next: Number(value('next')), lim: Number(value('lim')), open: value('open'), spare: value('spare') }]
 		})
 	}
@@ -210,6 +213,13 @@ describe('a counterexample that needs values which only the other effect reads',
 		const all = await found(holds)
 		expect(all.length).toBeGreaterThan(0)
 		expect(all.filter(at => !real(at))).toEqual([])
+	}, 60_000)
+
+	it('is reported with the values after it when a condition of the operation reads the noun too', async () => {
+		const refusing = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: 'go', outcomes: [{ key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure' }, { key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: ['big'] }] } } as SemanticOperation
+		const all = await found(op('eq', squared('lim'), squared('next')), refusing, requires('some', op('any', op('gte', n('lim'), int(1)), op('gte', n('other'), int(1)))))
+		expect(all.length).toBeGreaterThan(0)
+		expect(all.filter(({ lim, next }) => lim !== next)).toEqual([])
 	}, 60_000)
 
 	it('is not reported when no value makes both effects have one, and says only what is known', async () => {

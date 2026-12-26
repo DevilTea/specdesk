@@ -1433,7 +1433,11 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 				cost += replayed.cost
 				return replayed.verdict.status === 'counterexample'
 			}
-			const found = (values: SampledInputs, verdict = first.verdict): ConclusionCheck => ({ ...first, verdict: { ...verdict, inputs: values } as ConclusionVerdict, cost })
+			/** 換過或補過值的反例：操作後的值裡，沒有 `effect` 改的名詞也跟著換（換的名詞選到的 `effect` 都不讀，它改的不變）；沒有再縮小，不能說是最小的。 */
+			const found = (values: SampledInputs, verdict = first.verdict as Extract<ConclusionVerdict, { status: 'counterexample' }>): ConclusionCheck => {
+				const after = verdict.followUp && Object.fromEntries(Object.entries(verdict.followUp).map(([noun, value]) => [noun, Object.hasOwn(followUp, noun) || !Object.hasOwn(values, noun) ? value : values[noun]]))
+				return { ...first, verdict: { ...verdict, inputs: values, ...(after ? { followUp: after } : {}), minimal: false }, cost }
+			}
 			if (await real(inputs)) return { ...first, cost }
 			// 反例沒有的名詞補上每一個 `effect` 都求得出的一組值，再看一次。
 			const answering = besides.length === 0 ? undefined : await checkClaim(world, premise.certain, { assume: allOf(compared), holds: FALSE, given: besides }, lifecycles, effectReads)
