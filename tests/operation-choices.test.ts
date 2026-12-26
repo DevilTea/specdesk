@@ -640,7 +640,7 @@ describe('nothing to pick (4)', () => {
 		const rare = await picking({ type: 'integer', min: '0', max: '3' }, all(eq(square({ noun: 'pick' }), cmp('mul', q, w)), cmp('lte', { noun: 'pick' }, q)), wide, [few, invariant('tmp:below', all(cmp('lte', { noun: 'kept' }, q), cmp('gte', { noun: 'z' }, int(0))))])
 		// 檢查到的都挑得到，只是太少：判斷新造成的矛盾時算查完了（D529）。用到限制才成立的主張也一樣（它另外讀 `z`，自己的樣本夠多）。
 		expect(await only(rare, 'operation.choice_check_incomplete')).toEqual([expect.objectContaining({ kind: 'checkIncomplete', path: '/outcomes/1/choices', sampling: { claim: 'choice', settled: true }, message: expect.stringMatching(/only \d different valid inputs? .* at least 10 are needed/u) as unknown })])
-		expect(await invariantOf(rare, 'tmp:below')).toMatchObject({ status: 'incomplete', settled: true, reason: expect.stringContaining('was not settled (reported as operation.choice_check_incomplete)') as unknown })
+		expect(await invariantOf(rare, 'tmp:below')).toMatchObject({ status: 'incomplete', settled: true, reason: expect.stringContaining('whether some value always conforms was not settled, so inputs') as unknown })
 		// 清單沒有上限、要比大小：也證不出來，但符合的輸入找得到夠多種。
 		const hosts = noun('hosts', { type: 'list', identity: 'name', fields: [field('name', TEXT), field('load', { type: 'integer', min: '0' })] })
 		const least = some('hosts', 'h', all(eq(of('h', 'name'), { noun: 'pick' }), every('hosts', 'o', cmp('lte', of('h', 'load'), of('o', 'load')))))
@@ -944,7 +944,7 @@ describe('the same answer everywhere', () => {
 			expect(await said({ status: 'proved' })).toMatchObject({ status: 'proved' })
 			expect(await said({ status: 'incomplete', reason: 'too few', settled: true })).toMatchObject({ status: 'incomplete', settled: true })
 			const open = await said({ status: 'incomplete', reason: 'no result' })
-			expect(open).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('choice_check_incomplete') })
+			expect(open).toMatchObject({ status: 'incomplete', reason: expect.stringContaining('whether some value always conforms was not settled') })
 			expect(open).not.toHaveProperty('settled')
 		}
 		finally { useSlicedClaims() }

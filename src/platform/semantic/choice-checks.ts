@@ -152,7 +152,7 @@ export async function underPicks<Check extends ConclusionCheck>(world: Expressio
 	const few = open.every(({ verdict }) => verdict.status === 'sampled' || (verdict.status === 'incomplete' && verdict.settled === true))
 	return settled(first, { status: 'incomplete', ...settledIf(few), reason: unmet.verdict.status === 'counterexample'
 		? `it holds only because the choice of ${names} is assumed to conform, and for some inputs no value conforms (reported as operation.choice_impossible), so those inputs were left out`
-		: `it holds only because the choice of ${names} is assumed to conform, and whether some value always conforms was not settled (reported as operation.choice_check_incomplete), so inputs may have been left out` }, cost)
+		: `it holds only because the choice of ${names} is assumed to conform, and whether some value always conforms was not settled, so inputs may have been left out` }, cost)
 }
 
 // ---- 挑不到 ----
