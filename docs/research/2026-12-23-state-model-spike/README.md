@@ -28,8 +28,8 @@ sh docs/research/2026-12-23-state-model-spike/run.sh compare/fuzz.mjs 1 100 6
 | --- | --- |
 | `engine/` | prototype 最新版。`model.mjs` 從規格推出「下一步」並回答五種主張，已經有 `per`；`search.mjs` 是不認得規格的狀態圖分析；`logic3.mjs` 三值求值；`flows.mjs` 找同一組的名詞；`pm.mjs` 接產品的求值器（選項 `pm: true`）；`examples.mjs`、`claims.mjs` 是文件 §17.1 的例子，`human.mjs`、`fmt.mjs` 產生中文說明和 JSON。`model-before-d503.mjs` 是 D503 之前的版本，只給 `product/` 的幾支舊腳本用 |
 | `oracle/` | 獨立的驗算。另一個 agent 只看 `semantics.md`（設計文件 §1–§5.4 的文字，2026-12-27 加上 §6 的「哪些算相關」）和 `format.md` 寫的，沒有看過 prototype。`oracle-check.mjs` 是手寫的題目，`fuzz.mjs` 是它自己的隨機檢查。**要保持獨立**：改它的人不要看 `engine/` |
-| `compare/` | prototype 和驗算的隨機對照。`fuzz.mjs <從第幾份> <幾份> <最多印幾個不同>`；`gen.mjs` 是原本的產生器（一般的從 1 開始，專門的從 20001、25001、30001、35001、40001、45001、50001、55001、60001 開始），`gen-subjects.mjs` 在上面加主體、`per`、`creates`、漏寫；`gen-shared.mjs` 是很多個主體改同一份資料的專門一組（70001 開始）。`wrong-owner.mjs` 看作者寫錯屬於誰時，證據看不看得出來。`mutate.mjs <編號\|all> [check\|fixed]` 把 34 種已知的錯逐一放回引擎，看第幾份抓到；改了 `model.mjs` 之後先用 `check` 確認字串還對得上。`shrink.mjs <編號>` 把一份不同縮到最小（要給 `OUT`，寫出縮小後的規格）；`only.mjs` 是照 §6 文字另外寫的「只放相關的」；`bare.mjs` 拿掉沒有人讀的參數和欄位。`mutate-before-d503.py` 是上一版的，留著對照，不用再跑 |
-| `checks/` | 固定檢查，答案都是手推的。`subjects.mjs` 是主體和 `per` 的 26 題；`fx.mjs` 是第三次複查的 67 個；`ex.mjs` 是複查的例子；`checks.mjs` 是更早的 41 個；`rd/` 是第三次複查另外寫的八份小規格（`want.mjs` 記下照規則該回什麼、為什麼）；`newness.mjs <從> <幾份>` 是「是不是 PR 新造成的」。2026-12-27 加的：`omitted.mjs`（省略的資料會不會讓「成立」說錯）、`creator.mjs`（主體要先有人建立）、`others-lose.mjs`（別的主體走到不知道會變成什麼）、`creates-named.mjs`（建立用名詞指出來的主體）、`oracle-gaps.mjs`（驗算還沒跟上的 7 個最小例子，現在引擎全對、驗算全錯；驗算改好之後應該全部是 ✔）、`touch-irrelevant.mjs`（文字互相矛盾的例子，只印出各邊的答案） |
+| `compare/` | prototype 和驗算的隨機對照。`fuzz.mjs <從第幾份> <幾份> <最多印幾個不同>`；`gen.mjs` 是原本的產生器（一般的從 1 開始，專門的從 20001、25001、30001、35001、40001、45001、50001、55001、60001 開始），`gen-subjects.mjs` 在上面加主體、`per`、`creates`、漏寫；`gen-shared.mjs` 是很多個主體改同一份資料的專門一組（70001 開始）。`wrong-owner.mjs` 看作者寫錯屬於誰時，證據看不看得出來。`gen-focus.mjs` 是 80001 起每 1000 個一組的專門規格：80 新規則、81–90 上次隨機沒抓到的 10 種錯各一組、91 要建立的主體已經有了、92 第二輪定案；100001 起是舊的規格（編號減 100000）加上新的寫法，舊的編號產生的規格不變。`mutate.mjs <編號\|all> [check\|fixed]` 把 47 種已知的錯逐一放回引擎，看第幾份抓到（34–42 是 2026-12-27 定案的新規則，43–46 是第二輪定案的）；改了 `model.mjs` 之後先用 `check` 確認字串還對得上。`diff.mjs <從> <幾份> <改壞的引擎>` 不問驗算，比兩個引擎的結論；`one.mjs <編號>` 看一份的結論、反例和證據，`dump.mjs <編號>` 印出規格。`shrink.mjs <編號>` 把一份不同縮到最小（要給 `OUT`，寫出縮小後的規格）；`only.mjs` 是照 §6 文字另外寫的「只放相關的」；`bare.mjs` 拿掉沒有人讀的參數和欄位。`mutate-before-d503.py` 是上一版的，留著對照，不用再跑 |
+| `checks/` | 固定檢查，答案都是手推的。`subjects.mjs` 是主體和 `per` 的 26 題；`fx.mjs` 是第三次複查的 67 個；`ex.mjs` 是複查的例子；`checks.mjs` 是更早的 41 個；`rd/` 是第三次複查另外寫的八份小規格（`want.mjs` 記下照規則該回什麼、為什麼）；`newness.mjs <從> <幾份>` 是「是不是 PR 新造成的」。2026-12-27 加的：`omitted.mjs`（省略的資料會不會讓「成立」說錯）、`creator.mjs`（主體要先有人建立）、`others-lose.mjs`（別的主體走到不知道會變成什麼）、`creates-named.mjs`（建立用名詞指出來的主體）、`oracle-gaps.mjs`（驗算還沒跟上的 10 個最小例子，現在引擎全對、驗算全錯；驗算改好之後應該全部是 ✔）、`touch-irrelevant.mjs`（碰到和主張無關的名詞）、`when-exists.mjs`（`whenExists` 和建立主體的五種寫法檢查）、`second-round.mjs`、`happens-off.mjs`（第二輪定案的每一條）、`relevant.mjs <從> <幾份>`（引擎的「只放相關的」和 `only.mjs` 照文字另外寫的要相同） |
 | `product/` | 技術驗證。`specs.mjs` 是把 `specdesk-spec`（`ef37316`）的五章改寫成操作和 31 條主張，`specs2.mjs` 是另外 7 條；`lifecycles/` 是那個 repo 的兩份 Lifecycle；`owners.mjs` 替七章寫上 `per`。腳本見下一張表 |
 | `results/` | 結果檔。`*-2026-12-27.txt` 和 `claims38-*` 是最後的引擎跑的；`compare-1.txt`、`compare-101.txt` 是修之前的；`before-*` 是 D503 之前的版本跑的 |
 
@@ -43,16 +43,18 @@ sh docs/research/2026-12-23-state-model-spike/run.sh compare/fuzz.mjs 1 100 6
 | `example-rows.mjs` | 引擎的一步和產品的例子列比 | 舊 |
 | `break-lifecycle.mjs`、`break-specs.mjs` | 把 Lifecycle、改寫的規格一次改壞一處，看主張抓不抓得到 | 舊 |
 | `text-only.mjs` | 條件或 `effect` 只有文字時，還剩幾條有結論 | 舊 |
-| `perf.mjs` | 三個例子的時間 | 舊 |
+| `measure.mjs` | 設計文件 §7 的時間和狀態數 | 新 |
+| `perf.mjs` | 三個例子的時間，D503 之前的版本 | 舊 |
 
 ## 已知的結果
 
-- **38 條主張**（`results/claims38-*.txt`，產品的求值器）：全部寫明時，31 條是成立 28、不成立 3，另外 7 條都成立；都沒寫時，31 條剩 7 條有結論，7 條都沒有；漏寫一個時，31 條那五章跑 129 次有結論 77 次，另外兩章跑 17 次有結論 2 次。七章總共寫 24 個 `per`，另外兩條 `mustRun` 在 `each` 列主體。
+- **38 條主張**（`results/claims38-*.txt`，產品的求值器）：全部寫明時，31 條是成立 28、不成立 3，另外 7 條都成立；都沒寫時，31 條剩 6 條有結論，7 條都沒有；漏寫一個時，31 條那五章跑 129 次有結論 72 次，另外兩章跑 17 次有結論 1 次。七章總共寫 24 個 `per`，另外兩條 `mustRun` 在 `each` 列主體。
 - **不含資料的主張**：1,218 條和 `bedrock/lifecycle` 全部相同。
 - **手寫的題目**：驗算 1,003 題全過；`checks/subjects.mjs` 在 prototype 自己的求值下 26 題全過，接產品的求值器時有 1 題不同（「initial 和 effect 都沒有：不知道」）：產品的條件只要讀到任何一個不知道的值，整個就是不知道，不會先看左邊。這是求值器的差別，不會說錯，只是比較多沒有查完。
-- **隨機對照**（`results/compare-2026-12-27.txt`）：3,396 份，不一致 1 份（70112，判斷是驗算放的主體個數用完），宣告不同 11 份，漏報 29 份。另外 4 份驗算用完記憶體，沒有比。每一種不同的原因在設計文件 §13。
+- **隨機對照**（`results/compare-2026-12-27.txt`，定案之前的文字和引擎，還沒重跑）：3,396 份，不一致 1 份（70112，判斷是驗算放的主體個數用完），宣告不同 11 份，漏報 29 份。另外 4 份驗算用完記憶體，沒有比。每一種不同的原因在設計文件 §13。
 - **寫錯屬於誰**（`results/wrong-owner-2026-12-27.txt`）：換了 4,743 次，結論反過來 44 次，證據都列出那個宣告。
-- **放回錯誤**（`results/mutate-2026-12-27.txt`）：34 種裡，隨機的對照抓到 24 種，另外 10 種只有固定檢查抓到。
+- **時間和狀態數**（`results/measure-2026-12-27.txt`）：見設計文件 §7。
+- **放回錯誤**（`results/mutate-2026-12-27.txt`）：34 種裡，隨機的對照抓到 24 種。另外 10 種各寫一組專門的規格之後，也都抓得到，最慢的是第 63 份（`results/mutate-focus-2026-12-27.txt`）。新規則的 13 種只確認產生得出結論不同的規格，要等驗算改好才知道抓不抓得到。
 
 重跑對照（兩個程序，大約 25 分鐘；一次跑 50 到 100 份，記憶體才夠）：
 
@@ -60,7 +62,7 @@ sh docs/research/2026-12-23-state-model-spike/run.sh compare/fuzz.mjs 1 100 6
 SKIP=724,1509,1611,1848 sh docs/research/2026-12-23-state-model-spike/run.sh compare/fuzz.mjs 1 100 200
 ```
 
-一般的到 2000；專門的九組各 100 份；很多個主體改同一份資料的 70001–70500。
+一般的到 2000；專門的九組各 100 份；很多個主體改同一份資料的 70001–70500；80001 起的十三組；100001 起加上新寫法的。上面四個編號是舊的驗算用完記憶體的。
 
 ## 哪些確認過跑得起來
 
@@ -70,23 +72,24 @@ SKIP=724,1509,1611,1848 sh docs/research/2026-12-23-state-model-spike/run.sh com
 - `compare/fuzz.mjs 1 12`；`compare/wrong-owner.mjs 1 40`（改了 47 處，都沒有遇到結論反過來的，所以還說明不了什麼）。
 - `product/` 的 `claims38.mjs full`、`no-data.mjs 40`、`same-evaluator.mjs 1 20`、`example-rows.mjs`、`text-only.mjs`（跑到一半停掉）、`break-lifecycle.mjs`、`break-specs.mjs`。
 
-2026-12-27 在 Node 24.15.0（macOS）重跑：`checks/` 全部、`oracle/oracle-check.mjs`、`claims38.mjs` 的三種、`no-data.mjs 40`、`compare/` 的 `fuzz.mjs`、`wrong-owner.mjs`、`mutate.mjs`。
+2026-12-27 在 Node 24.15.0（macOS）重跑：`checks/` 全部、`product/measure.mjs`、`oracle/oracle-check.mjs`、`claims38.mjs` 的三種、`no-data.mjs 40`、`compare/` 的 `fuzz.mjs`、`wrong-owner.mjs`、`mutate.mjs`。
 
 沒有在這個位置跑過：`product/perf.mjs`、`oracle/fuzz.mjs`、`compare/mutate-before-d503.py`。
 
 ## 還沒做完的地方
 
-D503 的規則，引擎都跟上了。2026-12-27 定案的文字（設計文件 §14.1）還沒有：引擎、驗算和 `only.mjs` 都是照定案之前的文字寫的，上面的數字也是。接著做的順序：
+引擎、`only.mjs` 和產生器都照 2026-12-27 定案的文字（設計文件 §14.1）改好了，第二輪定案的也做了（文字先寫在驗算那邊的 `oracle/semantics.md`，還沒合併進來）。驗算還沒有合併進來。接著做的順序：
 
-1. **引擎跟上文字**：
-   - 透過和主張無關的名詞碰到別種主體也算碰到，建立那種主體的操作也相關（§1.3、§6）。選項 `options.touch: 'all'` 是比較保守的試驗：要先有人建立的一律只算可能，沒有把建立的操作放進來，所以還不是定案的做法。`compare/only.mjs` 也要照 §6「哪些算相關」改。
-   - 建立用名詞指出來的主體卻沒有指出是哪一個，報 B 級（§1.2）。
-   - `whenExists`（§1.4 第 3 點）。
-2. **驗算跟上文字**，可以和第 1 步同時做，改的人不要看 `engine/`：`oracle/semantics.md` 和 `oracle/format.md` 已經照定案的文字更新，照這兩份改。另外要修 724、1509、1611、1848 用完記憶體。改好之後 `checks/oracle-gaps.mjs` 的 7 個例子應該全部是 ✔；`checks/touch-irrelevant.mjs`、`creates-named.mjs` 的後兩題要補上答案。
-3. 兩邊都改好之後，用 `RAW=1` 重跑 `fuzz.mjs`，產生器要加上 `whenExists`。`RAW=1` 不換寫法，也不補參數，才是真正的對照；現在這樣跑，沒跟上的地方都會變成不同。
-4. 重量設計文件 §7 的數字（`per` 和放好幾個主體）。
-5. 替隨機沒抓到的 10 種錯各寫一組專門的規格。
-6. 引擎太保守的地方，不會說錯：`if` 裡的加減算不出範圍，會多要求寫 `per`（50083）；漏報 29 份只看了 4 份。
+1. **驗算跟上文字**，改的人不要看 `engine/`：`oracle/semantics.md` 和 `oracle/format.md` 已經照定案的文字更新，照這兩份改。另外要修 724、1509、1611、1848 用完記憶體。改好之後 `checks/oracle-gaps.mjs` 的 10 個例子、`creates-named.mjs`、`touch-irrelevant.mjs` 應該全部是 ✔。
+2. **重跑對照**：`fuzz.mjs` 至少 2,000 份，要包括 80001 起的十三組和 100001 起的。`fuzz.mjs` 不再替驗算換寫法、補參數，所以才是真正的對照；驗算沒跟上時跑，沒跟上的地方都會變成不同。
+3. **重跑放回錯誤**：47 種全部，特別是還沒有驗算可以問的 34–46。
+
+已知、不會說錯的限制：
+
+- 「主體個數碰不碰得到門檻」是用多放一個主體再問一次的方式對照的（`fuzz.mjs`）；驗算自己沒有這條規則時，會變成漏報。
+- 反例的圈靠「一直建立新的主體」時，驗算放的個數固定，重放不了，`fuzz.mjs` 另外算一類（84023、70112）。
+- 「不管不知道的值是什麼，結果都相同，就算確定」（第二輪定案）引擎沒有做，照舊當成不知道，會多一些漏報。
+- 一次呼叫有好幾個可能的結果，不管哪一個都會讓主張成立或不成立時，引擎照樣當成不確定，回沒有查完（853、1676、1911）。
 
 固定檢查裡，下面這些和檔案裡寫的答案不同，是預期的，因為規則換了，還沒有改檔案裡的答案：
 
