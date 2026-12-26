@@ -73,9 +73,10 @@ import type { TokenService } from '../../platform/projects/tokens'
 import { holdsConnectionStamp, normalizeBranchName, RepositoryError, type BackupRefKind, type ConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { createOverlapFinder, type ChangeSetOverlap } from './change-set-overlaps'
 import type { ProjectContext, ProjectContextExtension } from './context'
-import { CREDENTIAL_FAILURES } from './fetcher'
+import { CREDENTIAL_FAILURES, type FetchOutcome } from './fetcher'
 import type { BackupSigner } from '../../platform/secret-key'
 import type { ProjectGitLock } from './git-lock'
+import { KeyedQueue } from './keyed-queue'
 import { projectDataLayout } from './layout'
 import type { ProjectRuntimeRegistry } from './registry'
 import { parseStoredRemote, type RemoteParseContext } from './setup'
@@ -460,8 +461,10 @@ export type ChangeSetServiceOptions = Readonly<{
 	 * 沒給時不能還原合併變更集的備份。
 	 */
 	mergeSigner?: () => BackupSigner
-	/** 改目標和手動同步之前先 fetch 一次（`fetcher.fetchNow`；它之後會呼叫 {@link ChangeSetService.afterFetch}）。 */
-	fetchNow?: (projectId: string) => Promise<unknown>
+	/** 改目標和手動同步之前先 fetch 一次（`fetcher.fetchFirst`；之後會呼叫 {@link ChangeSetService.afterFetch}，不等它）。 */
+	fetchNow?: (projectId: string) => Promise<FetchOutcome>
+	/** 測試用：等變更集的鎖和備份的佇列最多多久（`keyed-queue.ts`）。 */
+	lockWaitMs?: number
 	/** 簽變更集遠端備份的金鑰（`SPECDESK_SECRET_KEY` 導出的子金鑰，D210）：只有驗得過的備份才自動採用為自己的。 */
 	backupSigner: () => BackupSigner
 	/** 測試用：同步移動 ref 之後、換 worktree 和寫資料庫之前（模擬崩潰）。 */
@@ -548,8 +551,9 @@ export type ChangeSetService = Readonly<{
 	 */
 	resetBackupBackoff(projectId: string): Promise<void>
 	/**
-	 * 持有變更集的鎖執行（P0-13：merge 期間寫入一律等待，D182）。鎖裡可以 fetch（`fetchNow`）：fetch 之後的同步遇到被持有
-	 * 的變更集會跳過（不等），下一次 fetch 再同步，所以不會互相等待；鎖裡要同步就用 {@link syncHeld}。
+	 * 持有變更集的鎖執行（P0-13：merge 期間寫入一律等待，D182）。鎖裡可以 fetch（`fetchNow`，也就是 `fetcher.fetchFirst`）：
+	 * fetch 佇列裡的工作都不等變更集的鎖，要等的（{@link afterFetch}）在佇列外面，所以不會互相等待；鎖裡要同步就用 {@link syncHeld}。
+	 * 等鎖的時間有上限（`keyed-queue.ts`），超過時丟出 `persistence.lock_busy`，`run` 不會執行。
 	 */
 	withChangeSetLock<T>(projectId: string, id: string, run: () => Promise<T>): Promise<T>
 	/**
@@ -713,24 +717,6 @@ function backupDigest(head: string, message: string): string {
 	return createHash('sha256').update(head).update('\0').update(message).digest('hex')
 }
 
-class Mutex {
-	readonly #chains = new Map<string, Promise<unknown>>()
-
-	run<T>(key: string, work: () => Promise<T>): Promise<T> {
-		const previous = this.#chains.get(key) ?? Promise.resolve()
-		const current = previous.catch(() => undefined).then(work)
-		this.#chains.set(key, current)
-		void current.finally(() => { if (this.#chains.get(key) === current) this.#chains.delete(key) }).catch(() => {})
-		return current
-	}
-
-	/** 沒有人持有、也沒有人在等時才執行；否則回傳 `{ skipped: true }`，不等（fetch 之後的同步不能卡在 merge 持有的鎖上）。 */
-	async tryRun<T>(key: string, work: () => Promise<T>): Promise<Readonly<{ skipped: true }> | Readonly<{ skipped: false; value: T }>> {
-		if (this.#chains.has(key)) return { skipped: true }
-		return { skipped: false, value: await this.run(key, work) }
-	}
-}
-
 export function createChangeSetService(options: ChangeSetServiceOptions): ChangeSetService {
 	const backupDelayMs = options.backupDelayMs ?? DEFAULT_BACKUP_DELAY_MS
 	const backupRetryMs = options.backupRetryMs ?? DEFAULT_BACKUP_RETRY_MS
@@ -738,8 +724,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	const backupDeniedDelays = new Map<string, Readonly<{ projectId: string; delay: number }>>()
 	const backupDeniedProjects = new Set<string>()
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
-	const locks = new Mutex()
-	const backupChains = new Mutex()
+	const locks = new KeyedQueue('the lock of change set', options.lockWaitMs)
+	const backupChains = new KeyedQueue('the backup of change set', options.lockWaitMs)
 	/** 每個 context 的變更集儲存引擎（開啟中，或正在準備）。 */
 	const engines = new WeakMap<ProjectContext, Map<string, Promise<FileNativePersistence>>>()
 	const timers = new Map<string, Readonly<{ projectId: string; timer: NodeJS.Timeout }>>()
@@ -1960,13 +1946,23 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 	}
 
+	/**
+	 * 照使用者的要求改之前先 fetch（不持有任何鎖）。fetch 失敗時照最近一次 fetch 的結果做；等了太久還沒有結果時不做，回明確的錯誤：
+	 * 這時不知道遠端是什麼樣子，也不讓呼叫端一直等。
+	 */
+	async function fetchFirst(projectId: string): Promise<void> {
+		const fetched = await options.fetchNow?.(projectId).catch(() => undefined)
+		if (fetched && !fetched.fetched && fetched.reason === 'failed' && fetched.timedOut === true)
+			throw new ChangeSetError('change_set.git_failed', 'Fetching the repository first is taking too long, so nothing was changed; try again later.')
+	}
+
 	async function sync(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView> {
 		const project = await requireProject(idOrSlug)
 		requireAnyWrite(await resolveActor(project.id, actor), 'Syncing a change set')
 		await requireChangeSet(project.id, id)
 		await assertState(project.id, 'changeset.manage')
-		// 先 fetch（它之後會同步這個專案所有的變更集）；fetch 失敗時照最近一次 fetch 的結果同步。
-		await options.fetchNow?.(project.id).catch(() => undefined)
+		// 先 fetch；fetch 失敗時照最近一次 fetch 的結果同步。
+		await fetchFirst(project.id)
 		const view = await guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			requireAnyWrite(who, 'Syncing a change set')
@@ -1987,7 +1983,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const target = normalizeTarget(input.targetBranch)
 		await requireChangeSet(project.id, id)
 		await assertState(project.id, 'changeset.manage')
-		await options.fetchNow?.(project.id).catch(() => undefined)
+		await fetchFirst(project.id)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			requireAnyWrite(who, 'Retargeting a change set')
@@ -2715,7 +2711,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		requireRestorer(await resolveActor(project.id, actor), metadata)
 		// 合併變更集的外部 commit 以目前的目的分支重新計算（23 §5.1〔推得：D83、D180〕）：先 fetch（在任何鎖外面；失敗時照最近一次
 		// fetch 的結果）。
-		if (metadata.source) await options.fetchNow?.(project.id).catch(() => undefined)
+		if (metadata.source) await fetchFirst(project.id)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			requireRestorer(who, metadata)
@@ -3047,7 +3043,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	/**
 	 * fetch 之後：先讓 ref 和資料庫不一致的變更集照 Git 補齊（開引擎；備份才不會停住），再重建找不到 Git 資料的、同步目標分支
 	 * 前進的、推還沒推的備份、重試刪不掉的備份。被其他人持有鎖的變更集（例如 P0-13 的 merge 在鎖裡 fetch）跳過，下一次
-	 * fetch 再處理，所以鎖裡 fetch 不會互相等待。
+	 * fetch 再處理。
+	 *
+	 * 同步完之後的 {@link ChangeSetServiceOptions.afterSync} 會等變更集的鎖，所以這個函式一定要在 fetch 佇列**外面**執行（`fetcher.ts` 的
+	 * `afterFetched`）：在佇列裡的話，拿著那把鎖等 fetch 的 merge 和它會互相等待，整個專案的 fetch、merge、同步都停住。
 	 */
 	async function afterFetch(projectId: string): Promise<void> {
 		if (!await stateAllows(projectId, 'changeset.manage')) return

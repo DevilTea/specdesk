@@ -311,7 +311,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 	 * 寫入也在這裡面，所以紀錄的順序跟著遠端追蹤分支移動的順序（「最後」是最新讀到的那一份）。紀錄一個分支一列，不同分支互不影響，
 	 * 不必排在一起。只當互斥鎖用（`exclusive`）；取得之後才拿 git 鎖，一次只持有一個分支的。
 	 */
-	const branchQueue = createProjectWriteGate()
+	const branchQueue = createProjectWriteGate({ what: 'the Workspace settings of' })
 	const branchKey = (projectId: string, branch: string) => `${projectId}\u0000${branch}`
 
 	async function gitOptions(): Promise<GitSessionOptions> {

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { generateUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
 import { diagnostics as log } from '../../logging/diagnostics'
+import { isPersistenceBusyError } from '../../persistence/busy'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { BranchMergeError, type BranchMergeRecord, type BranchMergeStore } from '../../platform/change-sets/branch-merges'
 import { MERGE_PUSH_ATTEMPTS, pushDeniedGuidance, pushRejectedGuidance } from '../../platform/change-sets/merge'
@@ -96,7 +97,7 @@ export type BranchMergeServiceOptions = Readonly<{
 	git?: GitSessionOptions
 	/** 影響到的主張還沒算完時，放掉鎖之後最多等多久再試（和 `MergeServiceOptions.checksGraceMs` 相同）。 */
 	checksGraceMs?: number
-	/** merge 前的 fetch（`fetcher.fetchNow`；之後會呼叫 {@link BranchMergeService.afterFetch}）。 */
+	/** merge 前的 fetch（`fetcher.fetchFirst`；之後會呼叫 {@link BranchMergeService.afterFetch}）。 */
 	fetchNow: (projectId: string) => Promise<FetchOutcome>
 	/** 驗證來源分支上 commit 的簽章（D216，23 §5.1〔推得：D180、D216〕）。 */
 	mergeSigner: () => BackupSigner
@@ -501,7 +502,11 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			if (result.ok) return { landed: true as const }
 			if ((CREDENTIAL_FAILURES as readonly string[]).includes(result.failure)) return { landed: false as const, failure: result, remote: undefined }
 			return { landed: false as const, failure: result, remote: await remoteBranchCommit(s, clone, remote, target) }
-		}))
+		})).catch((error: unknown) => {
+			// 等不到 git 鎖：這次沒有 push，但 commit 已經記下，照結果不明處理（和 `merge.ts` 相同）。
+			if (!isPersistenceBusyError(error)) throw error
+			throw new BranchMergeError('branch_merge.result_unknown', 'The local clone was busy for too long, so the recorded branch merge commit was not pushed this time (D244); a later fetch settles it, and merging again pushes the same commit.')
+		})
 		const details = { attempt, ...(repushed ? { repushed: true, pressedBy: who.identity.accountId } : {}) }
 		if (pushed.landed || (pushed.remote?.ok === true && pushed.remote.commit === pending.mergeCommit)) {
 			await moveTrackingRef(projectId, target, pending.baseCommit, pending.mergeCommit)

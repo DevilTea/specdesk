@@ -23,7 +23,7 @@ import { createClaimTracker, type ClaimTracker } from './projects/claim-tracker'
 import { createProjectGitLock } from './projects/git-lock'
 import type { ProjectContextExtension } from './projects/context'
 import { createDatabaseProjectLookup } from './projects/database-lookup'
-import { createProjectFetcher, type ProjectFetcher } from './projects/fetcher'
+import { createProjectFetcher, type FetchLimits, type ProjectFetcher } from './projects/fetcher'
 import { removeLegacyRoster } from './projects/leftovers'
 import { projectDataLayout } from './projects/layout'
 import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHooks } from './projects/lifecycle'
@@ -123,8 +123,10 @@ export type ServerRuntimeOptions = Readonly<{
 	git?: GitSessionOptions
 	/** 定期 fetch 的排程多久看一次到期的專案（測試用；間隔本身是各專案的設定，D204）。 */
 	fetchTickMs?: number
-	/** fetch 成功之後（P0-11、P0-13 的擴充點）。 */
+	/** 測試用：在 fetch 佇列裡、內建的步驟之後執行。 */
 	onFetched?: (projectId: string) => void | Promise<void>
+	/** 測試用：各個等待的上限（預設見 `keyed-queue.ts`、`fetcher.ts`）。 */
+	waitLimits?: Readonly<{ lockMs?: number; fetch?: Partial<FetchLimits> }>
 	/** 接受本機路徑當遠端（`SPECDESK_ALLOW_LOCAL_REMOTES`）；沒給時讀平台設定，沒有平台設定時關閉。 */
 	allowLocalRemotes?: boolean
 	/** 測試用：G0 clone 之前（`setup.ts` 的 `beforeClone`）。 */
@@ -159,8 +161,10 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	const serverInstanceId = randomUUID()
 	const projectService = options.projects ?? getProjectService
 	const repositories = options.repositories ?? getProjectRepositoryStore
-	const writeGate = createProjectWriteGate()
-	const gitLock = createProjectGitLock()
+	const lockWait = options.waitLimits?.lockMs === undefined ? {} : { lockWaitMs: options.waitLimits.lockMs }
+	const gateWait = options.waitLimits?.lockMs === undefined ? {} : { waitMs: options.waitLimits.lockMs }
+	const writeGate = createProjectWriteGate(gateWait)
+	const gitLock = createProjectGitLock(gateWait)
 	const lookup = options.projects
 		? createDatabaseProjectLookup({ projects: options.projects, repositories, dataDirectory })
 		: NO_PROJECTS
@@ -176,7 +180,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
 		// 新變更集的預設目標分支照專案預設分支上的 Workspace 設定（D83、D166，P0-15）。
 		defaultTargetBranch: projectId => workspaceSettings.defaultTargetBranch(projectId),
 		// 變更集的目標分支要是長期分支（23 §5.1〔推得：D83〕），清單照專案預設分支上的設定（D166）。
@@ -197,6 +201,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			await reviews.reconcileImpact(projectId, changeSetId, actor)
 		},
 		afterRemoved: changeSetId => claims.closed(changeSetId),
+		...lockWait,
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})
@@ -304,7 +309,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
+		...lockWait,
 		// merge commit 的簽章（D216）用平台設定的 `SPECDESK_SECRET_KEY` 導出的另一把子金鑰；簽或驗證時才讀。
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		// 合併前的限制「沒有開著的阻擋性留言串」（P1-10，22 §3、D126）。
@@ -331,7 +337,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		contradictionWaivers: (projectId, changeSetId, anchorIds, contains) => reviews.mergeWaivers(projectId, changeSetId, anchorIds, contains),
 		...(options.git ? { git: options.git } : {}),
@@ -347,7 +353,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		gitLock,
 		allowLocalRemotes,
-		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchNow: projectId => fetcher.fetchFirst(projectId),
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		...(options.git ? { git: options.git } : {}),
 	})
@@ -369,15 +375,17 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			await changeSets.afterReclone(projectId)
 		},
 		// fetch 之後：先照遠端 Git 確定結果不明的 merge（P0-13，23 §5 第 5 點；同步之前，目標分支上已經有它的 merge 時不會被當成
-		// 衝突），再看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15），最後同步目標分支前進的變更集（D133）。
-		// 失敗只記 log，不擋後面的步驟。
+		// 衝突），再看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15）。先 fetch 的呼叫端等到這裡。
+		// 失敗只記 log，不擋後面的步驟。這裡不能等變更集的鎖（`git-lock.ts` 的順序）。
 		onFetched: async (projectId) => {
 			await merges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await branchMerges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the branch merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await workspaceSettings.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: checking the Workspace of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
-			await changeSets.afterFetch(projectId)
 			await options.onFetched?.(projectId)
 		},
+		// 放掉 fetch 佇列之後同步目標分支前進的變更集（D133）：同步之後的影響確認串要等變更集的鎖，merge 可能正拿著那把鎖等 fetch。
+		afterFetched: projectId => changeSets.afterFetch(projectId),
+		...(options.waitLimits?.fetch ? { limits: options.waitLimits.fetch } : {}),
 		...(options.fetchTickMs !== undefined ? { tickMs: options.fetchTickMs } : {}),
 		...(options.git ? { git: options.git } : {}),
 	})

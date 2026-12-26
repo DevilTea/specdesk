@@ -1,4 +1,5 @@
 import { diagnostics as defaultDiagnostics } from '../../logging/diagnostics'
+import { isPersistenceBusyError } from '../../persistence/busy'
 import { createUuidV7Generator } from '../../domain/uuid-v7'
 import { MergeError } from '../../platform/change-sets/merge'
 import { activeMergeWait, ChangeSetError, type ChangeSetStore, type MergeWait } from '../../platform/change-sets/store'
@@ -30,7 +31,7 @@ export type MergeWaits = Readonly<{
 	close(): void
 }>
 
-/** 暫時的失敗：連不上遠端、Git 主機這次沒有收、目標分支一直在動。 */
+/** 暫時的失敗：連不上遠端、Git 主機這次沒有收、目標分支一直在動；等不到專案的鎖（`persistence.lock_busy`）也算。 */
 const TRANSIENT: ReadonlySet<string> = new Set(['merge.fetch_failed', 'merge.push_failed', 'merge.target_moving'])
 
 /** 暫時的失敗各隔多久再試；用完就停下來（合計約 20 分鐘）。 */
@@ -87,7 +88,7 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 				return
 			}
 			catch (error) {
-				const delay = !closing && error instanceof MergeError && TRANSIENT.has(error.code) ? left.shift() : undefined
+				const delay = !closing && (error instanceof MergeError && TRANSIENT.has(error.code) || isPersistenceBusyError(error)) ? left.shift() : undefined
 				if (delay === undefined) throw error
 				await pause(delay)
 				if (closing) throw error
@@ -105,7 +106,7 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 				// 重啟之後接著等。
 				if (closing) return
 				const known = error instanceof MergeError || error instanceof ChangeSetError || error instanceof ProjectError
-				const code = known || (error instanceof Error && typeof (error as { code?: unknown }).code === 'string') ? (error as unknown as { code: string }).code : 'merge.failed'
+				const code = isPersistenceBusyError(error) ? 'persistence.busy' : known || (error instanceof Error && typeof (error as { code?: unknown }).code === 'string') ? (error as unknown as { code: string }).code : 'merge.failed'
 				if (!known) log.warn(`specdesk: merging change set ${id} once its checks were done failed: ${error instanceof Error ? error.message : String(error)}`)
 				// 還在等的主張不是停下來的原因：已經有別的限制沒過。
 				const diagnostics = error instanceof MergeError ? error.diagnostics.filter(item => item.code !== 'merge.checks_pending').map(item => ({ code: item.code ?? code, message: item.message, path: item.path })) : []

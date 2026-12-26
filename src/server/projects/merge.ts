@@ -1,6 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
 import { diagnostics as log } from '../../logging/diagnostics'
+import { isPersistenceBusyError } from '../../persistence/busy'
 import type { AuditActor, AuditEventInput } from '../../platform/accounts/audit'
 import { MANIFEST_PATH } from '../../persistence/paths'
 import { unknownResourceText, type ApprovalEvaluation } from '../../platform/change-sets/approvals'
@@ -32,6 +33,7 @@ import type { ApprovalService } from './approvals'
 import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
+import { KeyedQueue } from './keyed-queue'
 import { projectDataLayout } from './layout'
 import type { ProjectRuntimeRegistry } from './registry'
 import { parseStoredRemote, type RemoteParseContext } from './setup'
@@ -49,7 +51,8 @@ import type { ProjectWriteGate } from './write-gate'
  * **鎖的順序**：變更集的鎖（D182：merge 期間寫入、改目標、放棄、核准一律等待）→ 目標分支的佇列（22 §3：同一個目標分支上的
  * merge 一律排隊；23 §5 第 6 點：之後的系統歸檔、分支合併也排進同一個佇列，{@link MergeService.withTargetQueue}）→ 寫入閘門
  * （封存之後沒有 merge 落地）→ 專案的 git 鎖（只在 git 操作的那一段）。merge 前的 fetch（`fetchNow`）在寫入閘門**外面**：fetch
- * 之後的同步要拿寫入閘門，排在等待中的封存後面，在閘門裡 fetch 會互相等待。fetch 之後的同步遇到被持有的變更集會跳過。
+ * 之後的復原要拿寫入閘門，排在等待中的封存後面，在閘門裡 fetch 會互相等待。fetch 佇列裡的工作不等變更集的鎖，等變更集的鎖的
+ * 後續工作（同步之後的影響確認串）在 fetch 佇列外面（`fetcher.ts` 的 `afterFetched`）：merge 拿著變更集的鎖在等 fetch。
  *
  * **步驟**（23 §5 第 2 點），每一次嘗試：
  * 1. fetch（`fetchNow`，和定期的 fetch 排隊）；失敗時不 merge（`merge.fetch_failed`：變更集不變，不記成「退回」）。已經有結果不明的
@@ -126,8 +129,13 @@ export type MergeServiceOptions = Readonly<{
 	gitLock: ProjectGitLock
 	allowLocalRemotes?: boolean
 	git?: GitSessionOptions
-	/** merge 前的 fetch（`fetcher.fetchNow`；它之後會呼叫 {@link MergeService.afterFetch} 和變更集的同步）。 */
+	/**
+	 * merge 前的 fetch（`fetcher.fetchFirst`）：在變更集的鎖和目標分支的佇列裡呼叫，所以它不能等任何要拿變更集的鎖的事（`git-lock.ts`
+	 * 的順序），等的時間也有上限。之後會呼叫 {@link MergeService.afterFetch}。
+	 */
 	fetchNow: (projectId: string) => Promise<FetchOutcome>
+	/** 測試用：等目標分支的佇列最多多久（`keyed-queue.ts`）。 */
+	lockWaitMs?: number
 	/** 簽 squash commit、驗證目標分支上的 merge 的金鑰（`SPECDESK_SECRET_KEY` 導出的子金鑰，D216；驗證接受目前和舊的金鑰）。 */
 	mergeSigner: () => BackupSigner
 	/** 測試用：在資料庫記下要 push 的 commit 之後、push 之前（丟出錯誤模擬崩潰）。 */
@@ -256,18 +264,6 @@ type AttemptOutcome =
 	| Readonly<{ kind: 'done'; result: MergeResult; target: string }>
 	| Readonly<{ kind: 'retry' }>
 
-class Queue {
-	readonly #chains = new Map<string, Promise<unknown>>()
-
-	run<T>(key: string, work: () => Promise<T>): Promise<T> {
-		const previous = this.#chains.get(key) ?? Promise.resolve()
-		const current = previous.catch(() => undefined).then(work)
-		this.#chains.set(key, current)
-		void current.finally(() => { if (this.#chains.get(key) === current) this.#chains.delete(key) }).catch(() => {})
-		return current
-	}
-}
-
 /** 先開始、晚一點才等的工作：等到之前就失敗時不算沒有人處理的錯誤（等的時候照樣丟出來）。 */
 function started<T>(work: Promise<T>): Promise<T> {
 	work.catch(() => {})
@@ -276,7 +272,7 @@ function started<T>(work: Promise<T>): Promise<T> {
 
 export function createMergeService(options: MergeServiceOptions): MergeService {
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
-	const queue = new Queue()
+	const queue = new KeyedQueue('the merge queue of', options.lockWaitMs)
 	/** 封存流程停止了 merge 的專案（次數：同一個專案同時有兩個封存請求時，各自結束不會清掉對方的）。 */
 	const stopped = new Map<string, number>()
 	/** 進行中和排隊中的 merge（封存等它們結束）。 */
@@ -608,7 +604,11 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			if (result.ok) return { landed: true as const }
 			if ((CREDENTIAL_FAILURES as readonly string[]).includes(result.failure)) return { landed: false as const, failure: result, remote: undefined }
 			return { landed: false as const, failure: result, remote: await remoteBranchCommit(s, clone, target, record.targetBranch) }
-		}))
+		})).catch((error: unknown) => {
+			// 等不到 git 鎖（重新 clone 占著太久）：這次沒有 push，但要 push 的 commit 已經記下，照結果不明處理（不說「什麼都沒改」）。
+			if (!isPersistenceBusyError(error)) throw error
+			throw new MergeError('merge.result_unknown', 'The local clone was busy for too long, so the recorded merge commit was not pushed this time (D244); the change set cannot change until a fetch settles it, and merging again pushes the same commit.')
+		})
 		const landed = pushed.landed || (pushed.remote?.ok === true && pushed.remote.commit === commit)
 		if (landed) {
 			// 本機的遠端追蹤分支先跟上（有些 git 版本的 push 本來就會更新它）：之後不論在哪一步中斷，本機看到的目標分支都含有這個 merge。
