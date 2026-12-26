@@ -20,7 +20,7 @@ console.log('== 10 模型推不出來的部分')
 const sc=[noun('stockLeft',Int,{initial:'5'}),operation('sync',[],[ok('synced',['stockLeft'])]),claim({kind:'invariant',assert:eq(n('stockLeft'),int(5))})]
 run('changes 列了庫存、沒有 effect：庫存永遠是 5',sc)
 const gap=[noun('level',{type:'enum',values:['A','B','C']},{outside:'fixed'}),noun('flag',Bool,{initial:false}),operation('go',[],[ok('safe'),ok('danger',['flag'])]),eff('go','danger',{flag:bool(true)}),rule({anchors:[A('go','condition')],decisionTable:{key:'t',inputs:['level'],outputs:[{key:'result',type:{outcome:true}}],hitPolicy:'unique',rules:[{key:'a',when:{level:'A'},then:{result:'safe'}},{key:'b',when:{level:'B'},then:{result:'safe'}}]}}),claim({kind:'invariant',assert:not(n('flag'))})]
-run('決策表沒有決定 C（合成求不出）：不會 danger',gap)
+run('決策表沒有決定 C，它的列只寫了 safe（§1.5）：不會 danger',gap)
 console.log('== 11 外部失敗在條件不通過時也可能發生（D495 (1)：不受限）')
 run('嘗試次數不超過 3',[noun('attempts',Nat,{initial:'0'}),operation('tryIt',[],[bad('timeout',{source:'environment',changes:['attempts']}),bad('usedUp'),ok('done')]),cond('tryIt','usedUp','left',op('lt',n('attempts'),int(3))),eff('tryIt','timeout',{attempts:op('add',n('attempts'),int(1))}),claim({kind:'invariant',assert:op('lte',n('attempts'),int(3))})])
 console.log('== 12 時間格數：一筆有三個時間點')
