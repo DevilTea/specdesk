@@ -56,6 +56,11 @@ export const M=[
  ['§1.3','指出主體的選填參數沒有給值，當成不能這樣呼叫','',[["nil:solo?[]:","nil:true?[]:"]],[Q(92)]],
  ['§1.3','參數蓋過同名的名詞，仍然當成讀到那個名詞','',[["if(!o.params.includes(n)||","if(true||"]],[Q(92)]],
  ['§6','改識別欄位不算移除','',[["||typeOf(D,D.nouns[n].type).identity in(x.edit.change?.set??{})",""]],[Q(92)]],
+ // ---- 2026-12-27 第三輪定案
+ ['§1.3','時間被期限擋住時，不能沒有人做事','',[["if(!s.$half&&(s.$last||(watch&&atoms.length)))push","if(false)push"]],[Q(93)]],
+ ['§1.5','兩個條件給同一個失敗，一個確定不通過就算確定','',[["v=TOP;dim.add(i)}","v=TOP}"]],[Q(93)]],
+ ['§1.5','決策表另一列給同一個結果、讀到不知道，還算確定','',[["if(un||to===undefined||may.size)","may.delete(to);if(un||to===undefined||may.size)"]],[Q(93)]],
+ ['§5.1','主體由操作建立時，不看門檻','',[["miss=q.subjProbes.filter(p=>!hits?.includes(p))","miss=q.allBorn?[]:q.subjProbes.filter(p=>!hits?.includes(p))"]],[Q(93)]],
 ]
 if(process.argv[1].endsWith('mutate.mjs')){const[which='all',mode]=process.argv.slice(2),pick=which==='all'?M.map((_,i)=>i):which.split(',').map(Number),made=pick.map(i=>{const[code,name,,reps]=M[i];let s=src;for(const[a,b,n=1]of reps){const c=s.split(a).length-1;if(c!==n)throw new Error(`${i} ${name}：字串出現 ${c} 次，應該 ${n} 次：${a.slice(0,90)}`);s=s.split(a).join(b)}return{i,s}});if(mode==='write'){for(const{i,s}of made)writeFileSync(join(here,`engine/.bug${i}.mjs`),s);console.log(made.map(m=>m.i).join());process.exit()}else if(mode==='check'){console.log(`${made.length} 種都對得上`);process.exit(0)}
  const box=mkdtempSync(join(process.env.TMP_DIR??tmpdir(),'mutate-')),rel=relative(root,here);mkdirSync(join(box,dirname(rel)),{recursive:true});cpSync(here,join(box,rel),{recursive:true});for(const l of['packages','src','node_modules'])symlinkSync(join(root,l),join(box,l));for(const{i,s}of made)writeFileSync(join(box,rel,`engine/model-bug${i}.mjs`),s)
