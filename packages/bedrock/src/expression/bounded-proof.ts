@@ -6,7 +6,7 @@
 //
 // 已知的限制：門檻一個一個問，合起來才要緊的（每人最多一個權限、合起來要湊滿 60 個）看不出來；捨入只看結果離不離得開 0，兩邊相等之後還要再很多筆才跨過去的（`ceil(n/60) <= 1` 要 61 筆），或同時加了別的數，就看不出來。反過來，被前提擋住的門檻、
 // 兩邊永遠差一截的比較會算成碰不到，那個主張就停在抽樣通過：說得少，不會說錯。
-import type { IntegerBudget } from '../core/linear-integer'
+import type { IntegerBudget, UsedBudget } from '../core/linear-integer'
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
@@ -19,6 +19,7 @@ import { followUpGoals } from './follow-up'
 import { fieldScalar, itemLimit } from './lists'
 import { originalInputs } from './own-reads'
 import { askedOwn, asksFollowUp, checkClaim, claimNouns, completed, goalOf, goalsOf, proveGoal, readClaim, readProofLimits, solveGoal } from './proof'
+import { auditSizes } from './proof-audit'
 import { rangesOf } from './ranges'
 import { onlyIfOf } from './records'
 import { formatDuration } from './time'
@@ -66,21 +67,46 @@ class Shared {
 		return { ...this.limits, ...this.left }
 	}
 
-	readonly spend = (used: IntegerBudget): void => {
+	get used(): IntegerBudget {
+		const { limits, left } = this
+		return { nodes: limits.maxNodes - left.maxNodes, cases: limits.maxCases - left.maxCases, work: limits.maxWork - left.maxWork }
+	}
+
+	/** 有沒有哪一次搜尋碰到上限（{@link UsedBudget}），或用得比剩下的多（核對有自己的上限，不看主張剩多少）：這時記下的用量比真的用掉的少，不能接著做。 */
+	capped = false
+
+	readonly spend = (used: UsedBudget): void => {
+		this.capped ||= used.capped || used.nodes > this.left.maxNodes || used.cases > this.left.maxCases || used.work > this.left.maxWork
 		this.left.maxNodes = Math.max(0, this.left.maxNodes - used.nodes)
 		this.left.maxCases = Math.max(0, this.left.maxCases - used.cases)
 		this.left.maxWork = Math.max(0, this.left.maxWork - used.work)
 	}
 }
 
+/** 同一個主張用比較少的預算查過的部分：再用更多預算查時接著做，不從 0 筆重來。 */
+export interface BoundedProgress {
+	/** 證完而且核對過、一路上沒有哪一次搜尋碰到上限的最大筆數；還沒有時是 -1。碰到過上限的，預算更多時走的路可能不同，不接著做。 */
+	done: number
+	/** 證到 `done` 用掉的預算；重來一次也是用掉這麼多。 */
+	used: IntegerBudget
+	/** 前提和每個門檻都碰得到的大小；更大的也碰得到。 */
+	reached: number
+}
+
+export function noProgress(): BoundedProgress {
+	return { done: -1, used: { nodes: 0, cases: 0, work: 0 }, reached: Number.POSITIVE_INFINITY }
+}
+
 /**
  * 從 0 筆往上證明主張，直到用完預算；所有的大小共用一份 `limits`，門檻碰不碰得到另外一份。給 `proveExpression` 證不出來的主張用。同樣的定義、主張和預算一定得到同樣的結果。
+ *
+ * `progress` 是同一份定義和主張用比較少的預算查過的部分，這一次接著做並更新它；查到幾筆和從頭做相同。
  */
-export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionBoundedResult {
+export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> } = {}, progress: BoundedProgress = noProgress()): ExpressionBoundedResult {
 	const limits = readProofLimits(options.limits)
 	const own = askedOwn(handle, claim)
 	if (own) {
-		const result = proveWithinSize(own.handle, own.claim, options)
+		const result = proveWithinSize(own.handle, own.claim, options, progress)
 		return result.status === 'counterexample' ? { ...result, inputs: originalInputs(result.inputs) } : result
 	}
 	const compiled = getCompiled(handle)
@@ -95,10 +121,28 @@ export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: Ex
 	if (largest < 0)
 		return { status: 'none' }
 	const goals = goalsOf(compiled, claimed)
+	const fitting = new Set(goals.flatMap(goal => [...auditSizes(goal)]))
+	return climb(handle, compiled, claimed, goals, limits, largest, progress, fitting) ?? climb(handle, compiled, claimed, goals, limits, largest, progress)!
+}
+
+/**
+ * 從 `progress` 的下一個大小往上證明，直到用完預算。
+ *
+ * 每個大小都核對時，核對比證明貴好幾倍。更大的大小涵蓋小的，所以只核對兩種：`fitting` 裡的大小（有一組輸入剛好取滿），和最後的結論用的大小。最後的核對沒過時回傳 undefined，由呼叫端
+ * 不給 `fitting` 從同一個地方再來一次：每個大小都核對，停在沒過的前一個。
+ */
+function climb(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, goals: readonly Goal[], limits: ExpressionProofLimits, largest: number, progress: BoundedProgress, fitting?: ReadonlySet<number>): ExpressionBoundedResult | undefined {
 	const budget = new Shared(limits)
-	let done = 0
-	for (let size = 0; size <= Math.min(largest, MAX_BOUNDED_SIZE); size++) {
-		const open = goals.map(goal => () => proveGoal(handle, compiled, claimed, goal, budget.now, size, budget.spend))
+	budget.spend({ ...progress.used, capped: false })
+	let { done, used } = progress
+	/** 接得下去的最大筆數（{@link BoundedProgress} 的 `done`）。 */
+	let exact = done
+	/** 目前最大的大小還沒做的核對。 */
+	let waiting: readonly (() => boolean)[] = []
+	for (let size = done + 1; size <= Math.min(largest, MAX_BOUNDED_SIZE); size++) {
+		const audits: (() => boolean)[] = []
+		const later = fitting === undefined || fitting.has(size) ? undefined : (audit: () => boolean) => void audits.push(audit)
+		const open = goals.map(goal => () => proveGoal(handle, compiled, claimed, goal, budget.now, size, budget.spend, later))
 			.reduce<ReturnType<typeof proveGoal> | undefined>((found, ask) => {
 				if (found)
 					return found
@@ -109,13 +153,21 @@ export function proveWithinSize(handle: ValidatedExpressionDefinition, claim: Ex
 			return open
 		if (open)
 			break
-		if (size === largest)
-			return { status: 'proved', method: 'linear' }
 		done = size
+		waiting = audits
+		if (!budget.capped)
+			[exact, used] = [size, budget.used]
 	}
-	if (done === 0)
+	if (!waiting.every(audit => audit()))
+		return undefined
+	Object.assign(progress, { done: exact, used })
+	if (done === largest)
+		return { status: 'proved', method: 'linear' }
+	if (done < 1)
 		return { status: 'none' }
-	const unreached = missed(compiled, claimed, goals, done, limits)
+	const unreached = done >= progress.reached ? undefined : missed(compiled, claimed, goals, done, limits)
+	if (!unreached)
+		progress.reached = Math.min(progress.reached, done)
 	return { status: 'bounded', bounded: { size: done, ...(unreached ? { unreached } : {}) } }
 }
 
@@ -239,7 +291,8 @@ function reached(goal: Goal, size: number, budget: Shared): boolean {
 
 /** 有沒有這個大小的輸入讓 `goal` 的 Predicate 成立（`goal` 說它不會成立）；找到的輸入用求值器確認。 */
 function reachedWithin(goal: Goal, size: number, budget: Shared): boolean {
-	const solved = solveGoal(goal, budget.now, size, budget.spend)
+	// 只用找到的輸入，證明了碰不到和問不出來一樣，不用核對。
+	const solved = solveGoal(goal, budget.now, size, budget.spend, () => {})
 	if (solved.status !== 'candidate')
 		return false
 	const predicates = [goal.predicate!, ...goal.assume]
