@@ -130,7 +130,10 @@ describe('condition events and triggered events (acceptance 1, 3)', () => {
 			{ op: 'create', kind: 'rule', alias: 'tmp:byCaller', data: { parent: 'tmp:f', statement: '開門之後記下時間。', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'data' }] } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:outside', data: { parent: 'tmp:f', statement: '燈亮了之後記下時間。', anchors: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', kind: 'data' }] } },
 		])
-		expect(pick(await validate(engine), ['anchor.'])).toEqual([['error', 'anchor.event_triggered_by_operation', `semantic/rules/${ids['tmp:byCaller']}.json`, '/anchors/0/event']])
+		const list = await validate(engine)
+		expect(pick(list, ['anchor.'])).toEqual([['error', 'anchor.event_triggered_by_operation', `semantic/rules/${ids['tmp:byCaller']}.json`, '/anchors/0/event']])
+		// 操作不收 `data`，訊息要說改成哪一種。
+		expect(list.find(item => item.code === 'anchor.event_triggered_by_operation')!.message).toContain('kind: "effect", outcome }')
 	})
 
 	it('reports a Rule anchored on an event an operation triggers as an error, and the focused validation of the Rule agrees (D463 (4), Q6)', async () => {
