@@ -62,7 +62,7 @@ import { tableDecidesOutcome } from './operation-table'
  *   對齊，分得出改名和刪除加新增（11 §7.6〔共識：D323〕）。
  */
 
-// 事件錨點上的 `data` 文字 Rule 被操作的 `effect` 取代（D463、D489 (4)），還能寫是暫時的相容：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單。
+// `data` 只用在沒有操作觸發的事件（D536）；由操作觸發的事件用操作的 `effect`（D463），錨在那種事件上是 `anchor.event_triggered_by_operation`（B 級，`index-contributors.ts`）。
 export const ANCHOR_KINDS = Object.freeze(['condition', 'data', 'permission', 'invariant'] as const)
 export type AnchorKind = typeof ANCHOR_KINDS[number]
 export type AnchorTargetType = 'event' | 'state'

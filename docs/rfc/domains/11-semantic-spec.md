@@ -778,7 +778,7 @@
     | 種類 | 意思 | 目標 |
     | --- | --- | --- |
     | `condition` | 決定某個條件事件會不會發生 | 只能是 `event`，而且是條件事件 |
-    | `data` | 事件帶的資料，或資料上的後果 | 只能是 `event` |
+    | `data` | 事件帶的資料，或資料上的後果；只用在沒有操作觸發的事件〔共識：D536〕 | 只能是 `event` |
     | `permission` | 誰能發動這個事件 | 只能是 `event` |
     | `invariant` | 某個狀態下、或某個事件之後一定成立 | `state` 或 `event` |
 
@@ -793,7 +793,7 @@
   | `effect` | 某個結果把名詞改成什麼，或有什麼副作用 | `expression.effects`：`{ outcome, set }`，重用 `followUp` 的形狀；沒有運算式時是文字的副作用 |
   | `invariant` | 某個結果之後一定成立 | Predicate，用 `run: "followUp"` 讀操作後的值 |
 
-  - 事件錨點的 `data` 在操作上拆成兩種：資料合不合法屬於 `condition`，資料上的後果屬於 `effect`；只有文字的 `effect` 取代錨在事件上的 `data` 文字 Rule（D451 (4)）〔共識：D463〕。
+  - 事件錨點的 `data` 在操作上拆成兩種：資料合不合法屬於 `condition`，資料上的後果屬於 `effect`；只有文字的 `effect` 取代錨在事件上的 `data` 文字 Rule（D451 (4)）〔共識：D463〕。沒有操作觸發的事件照舊用 `data`；錨在由操作觸發的事件上是 B 級（`anchor.event_triggered_by_operation`）〔共識：D536〕。
   - 決策表可以有輸入欄 `{ operation: true }`，值是這條 Rule 錨定的那幾個操作，取代用 enum 名詞代表操作的權限矩陣（D262、D365）〔共識：D463〕。
     - 欄的值和輸出〔共識：D489〕：`{ operation: true }` 欄存操作 ID（MCP 寫 key），值只能是這條 Rule 錨定的操作；輸出型別寫 `{ outcome: true }`，值存結果 ID，表錨在好幾個操作上時，那一列的操作欄要只對到一個操作，MCP 寫的結果 key 依那個操作解析。輸出成功的結果就是通過；輸出好幾個成功結果的表就是 D463 (3) 要求的「決定它們的決策表」。實作在建模擴充第 4 步的第二部分。
   - 運算式加 `{ state: { lifecycleId, member? }, in }`；操作的 condition、permission Rule 不能讀這個操作會觸發的 Lifecycle 的狀態〔共識：D463〕。
@@ -804,7 +804,7 @@
     - 效果的 `operationId`〔共識：D535〕：`expression.effects` 的一項寫入時可以多帶選填的 `operationId`（操作的 `key`、`tmp:` 代號或 ID，和錨點同一個寫法），`outcome` 只在那個操作的結果裡解析；對不到操作，或結果不屬於它時拒絕寫入（A 級）。不存 `operationId`，讀回只有結果的 ID。沒有寫、結果的 `key` 對到好幾個操作時照舊拒絕（`semantic.ref_key_ambiguous`），訊息列出「操作.結果 = ID」。
     - `{ state, in }` 在例子列和證明裡的值〔推得：D282、D312、D463〕：例子列先用同一份 Lifecycle、同一個 member 的狀態欄，沒有時用 `eventPath` 走完的最後快照，兩者都沒有時，照 D312 第 5 點是未完成（`example.not_evaluable`，D 級），和閉包裡其他不是輸入欄的名詞一樣（沿 ref 讀時目標 list 不是欄也是這樣，§2）；抽樣和證明把狀態當成那個 member 的狀態集合上的 enum 變數（比照 D282 的 Lifecycle 欄）。`eventPath` 路徑中間的 guard 讀到的狀態用那一步的快照，比照 Lifecycle 欄和 D486 的時點規則〔推得：D354、D486〕。condition、permission Rule 讀了自己的操作會觸發的 Lifecycle 的狀態是 B 級（指到的是操作之後才會變的值，D472）；讀法不限，沿決策表的輸出、由定義算出的名詞讀到那份 Lifecycle 的欄或狀態也算〔推得：D463、D468〕。
       - 2026-12-21 補充〔共識：D493 (3)〕：讀這個操作 `creates` 的 Lifecycle 的狀態也是 B 級（建立之前主體還不存在）。現況〔實作：#298〕：`anchor.operation_reads_created_state`，位置是錨點的 `predicate`；同一份 Lifecycle 也被觸發時只報 `anchor.operation_reads_triggered_state`。
-    - 被取代的舊寫法〔共識：D489〕：D451 (4) 事件錨點上的 `data` 文字 Rule、D262／D365 用 enum 名詞代表操作的權限矩陣，這一步照舊可以寫；skill 改教操作的寫法、舊的標明已取代，第 8 步改寫 `specdesk-spec` 時一起拿掉（[spec-migration-record](../../plan/spec-migration-record.md) §4.8）。
+    - 被取代的舊寫法〔共識：D489〕：D451 (4) 事件錨點上的 `data` 文字 Rule、D262／D365 用 enum 名詞代表操作的權限矩陣，這一步照舊可以寫；skill 改教操作的寫法、舊的標明已取代，第 8 步改寫 `specdesk-spec` 時一起拿掉（[spec-migration-record](../../plan/spec-migration-record.md) §4.8）。2026-12-26 由 D536 修訂：`data` 留給沒有操作觸發的事件，不拿掉〔共識：D536〕。
     - 現況〔實作：#292〕：錨點存 `operationId`、`outcome`（結果 ID）、`predicate`（Predicate ID），MCP 寫操作的 `key`、結果的 `key`、Predicate 的名稱，讀回 `operationId`、`outcome` 寫 ID、`predicate` 寫名稱。A 級：`semantic.anchor_outcome_required`、`semantic.anchor_predicate_kind`（`effect` 寫 `predicate`）、`semantic.anchor_kind_target`（錨在操作上的 `data`）、重複的錨點（同一個操作、種類、結果）。B 級：`anchor.operation_missing`、`anchor.operation_kind`、`anchor.outcome_missing`、`anchor.outcome_kind`、`anchor.operation_reads_triggered_state`；操作已軟刪除是 `anchor.operation_deleted`（warning；Rule 在交接範圍裡時擋 G2，D472 (F)）。`expression.effects` 的 `outcome` 要是同一條 Rule 某個 `effect` 錨點的結果（A 級，`semantic.effect_invalid`），`set` 的形狀照 `followUp`；改了 `changes` 沒列的名詞是 `effect.change_unlisted`，寫了有 `definedBy` 的名詞是 `effect.set_computed`，型別不合是 `expression.composition_invalid`（都是 B 級）。`{ state, in }` 存 Lifecycle、member 和狀態的 ID，MCP 寫 `key`，讀回寫 `{ id, key }`；Lifecycle、member 或狀態不存在是 `expression.reference_missing`。例子列缺狀態時是 `example.not_evaluable`（D 級）。試算（`evaluate_expressions`）的 `states` 也給公式和 Predicate 讀的狀態，key 和決策表的 Lifecycle 欄相同，也可以寫 Lifecycle ID；比照決策表，一個 key 對到兩個以上的狀態、或兩個 key 對到同一個狀態時拒絕（`expression.input_ambiguous`）。決策表的 `{ operation: true }` 欄、`{ outcome: true }` 輸出見下一點。錨在操作上的 invariant 的 Predicate 裡的 `run: "followUp"` 這一步不展開（`effect` 推出 invariant 的證明在第 7 步）。
     - 現況〔實作：#295〕：決策表的操作欄 `{ source: { operation: true } }` 存操作 ID、結果的輸出 `{ type: { outcome: true } }` 存結果 ID；MCP 寫操作的 `key`（ASCII 小寫比對，只在這條 Rule 的 `condition`、`permission` 錨點錨定的操作裡找）和結果的 `key`（依那一列的操作解析），讀回寫 `key`，原樣寫回存的內容不變。A 級（`semantic.decision_table_invalid`）：沒有 `condition`、`permission` 錨點卻有操作欄或結果的輸出、操作欄的值不是錨定的操作、一張表有兩個以上的結果的輸出、錨定兩個以上的操作時有結果的輸出的表某一列的操作欄沒有只對到一個操作；有結果的輸出時 `condition`、`permission` 錨點寫了 `predicate` 或 `outcome` 是 `semantic.anchor_decided_by_table`。B 級：結果不是那一列的操作的結果、或已經不在操作裡（`decision_table.outcome_missing`，交接列為失效的關聯）；操作不存在、已軟刪除照錨點的 `anchor.operation_*`。操作欄的值和結果不另外算引用，Impact 和交接沿錨點的 `anchor.operation` 走（實作細節）。試算（`evaluate_expressions`）的 `operation` 給操作欄的值（操作的 `key` 或 ID），結果的輸出寫結果的 `key`。顯示名稱是 `operation`、結果的輸出最多一個是實作細節〔推得：D463、D489〕。Workspace 有名詞也叫 `operation` 時，兩欄的顯示名稱相同，照 D377 處理：名詞用名稱寫是寫入拒絕，名詞用 ID 寫、`when` 寫欄的 ID 就寫得進去，讀回也寫 ID。例子表的操作欄的值是受測的操作（D464 (1)）：受測的操作是這張表決定的操作時算這一列給了操作欄，D380 和預期輸出的比對照用；沒有受測的操作時照舊當成這一列沒給（現況〔實作：#296〕）。
   - `effect` 改了那個結果的 `changes` 沒列的名詞，或寫了有 `definedBy` 的名詞，是 B 級〔共識：D463、D468、D472〕。

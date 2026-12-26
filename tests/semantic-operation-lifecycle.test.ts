@@ -124,6 +124,15 @@ describe('condition events and triggered events (acceptance 1, 3)', () => {
 		expect(unanchored(await validate(engine)).map(item => item.file)).toEqual([door])
 	})
 
+	it('keeps data for events no operation triggers, and blocks the merge on one that an operation triggers (D536)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:byCaller', data: { parent: 'tmp:f', statement: '開門之後記下時間。', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'data' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:outside', data: { parent: 'tmp:f', statement: '燈亮了之後記下時間。', anchors: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', kind: 'data' }] } },
+		])
+		expect(pick(await validate(engine), ['anchor.'])).toEqual([['error', 'anchor.event_triggered_by_operation', `semantic/rules/${ids['tmp:byCaller']}.json`, '/anchors/0/event']])
+	})
+
 	it('reports a Rule anchored on an event an operation triggers as an error, and the focused validation of the Rule agrees (D463 (4), Q6)', async () => {
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
