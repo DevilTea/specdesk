@@ -4,13 +4,14 @@ import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResour
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
+import { breather } from './breather'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
 import { guardAbstraction, type GuardAbstraction } from './guard-abstraction'
-import { checkExamples, compileTableForExamples, definitionReadsLifecycle, EXAMPLES_VALIDATE_BUDGET, operationName, returnedOnlyAfter, type ExampleFixture, type ExamplesContext } from './examples-check'
+import { analyzeExamples, compileTableForExamples, definitionReadsLifecycle, EXAMPLES_VALIDATE_BUDGET, operationName, returnedOnlyAfter, type ExampleFixture, type ExamplesContext, type ExamplesFinding } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { shapeAnchorFindings } from './shape-anchors'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
@@ -547,7 +548,7 @@ async function operationClaims(resource: IndexedResource, index: DerivedIndex, c
 	const world = indexWorld(index)
 	if (resource.deleted || fullSemanticCheck('operation', resource).length > 0 || world.operation(resource.id)?.file !== resource.file) return []
 	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
-	const selection = await outcomeSelectionFindings(world, resource.id, lifecycles, context.claims)
+	const selection = await outcomeSelectionFindings(world, resource.id, lifecycles, context.claims, context.exampleRows ? async () => (await scenarioExamples(index, context)).selected.get(resource.id) ?? new Set() : undefined)
 	return placed(resource, [...await effectConflictFindings(world, resource.id, lifecycles, context.claims), ...await choiceCheckFindings(world, resource.id, lifecycles, context.claims, selection.never), ...await effectResultFindings(world, resource.id, lifecycles, context.claims), ...selection.findings])
 }
 
@@ -701,8 +702,42 @@ async function checkEventPath(resource: IndexedResource, index: DerivedIndex): P
  */
 async function checkScenarioExamples(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	if (!Object.hasOwn(resource.data, EXAMPLES_FIELD)) return []
-	const found = await checkExamples(resource.data, resource.deleted, indexExamplesContext(index, context, { invariants: true }))
+	// 只看幾個資源的驗證裡，只為別的檢查讀進來的 Scenario（例如寫到的操作的例子）診斷不會列出來，不必算。
+	if (context.written && !context.written.has(resource.file)) return []
+	const found = (await scenarioExamples(index, context)).findings.get(resource.file) ?? []
 	return found.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+}
+
+/** 一份索引裡全部 Scenario 的例子表檢查一次的結果：每個檔案的診斷，和每個操作有哪些結果真的有列算得出來（D531）。 */
+type ScenarioExamples = Readonly<{ findings: ReadonlyMap<string, readonly ExamplesFinding[]>; selected: ReadonlyMap<string, ReadonlySet<string>> }>
+const scenarioExampleResults = new WeakMap<DerivedIndex, Promise<ScenarioExamples>>()
+
+/**
+ * 照檔案的順序檢查全部的例子表，每份索引一次：Scenario 的檢查和操作的主張（D531）用同一份，誰先要都一樣，求值預算也只用一次。
+ * 只留診斷和算出的結果，求值的東西算完就丟掉（PR #296 review）；失敗的不留著。
+ */
+function scenarioExamples(index: DerivedIndex, context: ValidationContext): Promise<ScenarioExamples> {
+	let found = scenarioExampleResults.get(index)
+	if (!found) {
+		found = checkScenarios(index, { ...context, run: {} })
+		scenarioExampleResults.set(index, found)
+		found.catch(() => scenarioExampleResults.delete(index))
+	}
+	return found
+}
+
+async function checkScenarios(index: DerivedIndex, context: ValidationContext): Promise<ScenarioExamples> {
+	const findings = new Map<string, readonly ExamplesFinding[]>()
+	const selected = new Map<string, Set<string>>()
+	const breathe = breather()
+	for (const resource of index.resources) {
+		if (resource.kind !== 'scenario' || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
+		const analysis = await analyzeExamples(resource.data, resource.deleted, indexExamplesContext(index, context, { invariants: true }))
+		findings.set(resource.file, analysis.findings)
+		if (analysis.selected) selected.set(analysis.selected.operation, new Set([...selected.get(analysis.selected.operation) ?? [], ...analysis.selected.outcomes]))
+		await breathe()
+	}
+	return { findings, selected }
 }
 
 /**
@@ -981,8 +1016,9 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		// 錨在操作上的 invariant 的證明（D464 (2)、D495）：讀錨在同一個操作上的其他 Rule（結果的合成和 `effect`），和操作的結果觸發、建立的 Lifecycle。
 		...(kind === 'rule' ? { targetReferrerKinds: { [ANCHOR_RELATION]: ['operation'], [ANCHOR_OPERATION_RELATION]: ['rule'] }, targetReferences: { [ANCHOR_OPERATION_RELATION]: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] }, closureReferrers: { [ANCHOR_OPERATION_RELATION]: ['operation'] } } : {}),
 		// 操作的結果的合成（D463 (3)）：要讀錨在它上面的 Rule，和那些 Rule 的決策表讀到的定義。
+		// 沒查完選不選得到的結果（D531）：看測它的 Scenario 的列算出什麼，要讀那些 Scenario 的檢查讀的全部。
 		// 操作後的值（D519）：要讀 ref 指到它改的清單的名詞，和那些名詞有沒有操作存下來、是不是只當型別用（D520，`noun-uses.ts`）。
-		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true, targetReferrerKinds: OPERATION_NOUN_REFERRERS, targetHolders: { [OPERATION_CHANGES_RELATION]: OPERATION_NOUN_HOLDERS, [OPERATION_RETURNS_RELATION]: OPERATION_NOUN_HOLDERS } } : {}),
+		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true, targetReferrerKinds: OPERATION_NOUN_REFERRERS, targetHolders: { [OPERATION_CHANGES_RELATION]: OPERATION_NOUN_HOLDERS, [OPERATION_RETURNS_RELATION]: OPERATION_NOUN_HOLDERS }, checkedWithReferrers: ['scenario'] } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
 		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),

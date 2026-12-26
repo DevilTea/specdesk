@@ -29,6 +29,7 @@ import { validateWith } from './validate'
  * - `targetReferrerKinds`：和 `targetReferrers` 一樣，只讀指定種類的引用方（Rule 的事件錨點只要知道觸發那份 Lifecycle 的事件的操作，D463 (4)）。
  * - `targetHolders`：寫到的資源的這些關係的目標，一路往回讀引用它們的同一種資源（操作改的清單 → 有 ref 指到它的名詞），再讀引用那些資源的指定種類的資源（D519）。
  * - `closureReferrers`：寫到的資源有指定的關係時，沿閉包讀進來的檔案（公式、`definedBy` 沿路的名詞）被哪些種類的資源引用，那些資源本身也讀進來（Rule 讀到的名詞是不是別的操作挑的，D528）。
+ * - `checkedWithReferrers`：引用寫到的資源的指定種類的資源當成也寫到了，這一段的每一點都照樣對它們做，但不列它們的診斷（操作 → 測它的 Scenario：沒查完選不選得到的結果要看列算出什麼，D531）。
  * - `targetReferencesReferrers`：經由 `targetReferences` 的這些關係讀進來的檔案，它們的引用方也讀進來（受測的操作觸發的 Lifecycle 上的錨點，D493 (1)）。
  * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule；W-03g1 加上狀態欄的 Lifecycle 上的
  *   invariant 錨點）時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄、錨點的 Predicate）。
@@ -132,8 +133,41 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 		const decoded = contributor && bytes ? decode(bytes, id) : undefined
 		return contributor && decoded ? { contributor, id, extracted: contributor.extract({ kind: contributor.kind, id, deleted: decoded.deleted, data: decoded.data, file }) } : undefined
 	}
+	/** 一個集合的檔案照戳記快取解析（沒有快取的才讀）：引用的目標、`parent`、定義的名稱和內嵌元素。 */
+	const parseCollection = async (contributor: IndexContributor, entries: readonly SnapshotEntry[]): Promise<ReadonlyMap<string, CachedFile>> => {
+		const parsed = new Map<string, CachedFile>()
+		const stale: { entry: SnapshotEntry; id: string; key: string }[] = []
+		for (const entry of entries) {
+			const id = resourceId(entry, contributor.directory)
+			if (id === undefined || written.has(entry.path) || (entry.size ?? 0) > maxResource) continue
+			const key = `${entry.path}\0${entry.stamp ?? ''}`
+			if (entry.stamp !== undefined && referrerCache.has(key)) parsed.set(entry.path, referrerCache.get(key)!)
+			else stale.push({ entry, id, key })
+		}
+		for (let start = 0; start < stale.length; start += 500) {
+			const batch = stale.slice(start, start + 500)
+			const contents = await snapshot.read(batch.map(item => item.entry.path))
+			for (const { entry, key } of batch) {
+				const found = extract(entry.path, contents.get(entry.path))
+				const value: CachedFile = found ? { targets: [...new Set(found.extracted.references.map(reference => reference.target))], ...(found.extracted.parent ? { parent: found.extracted.parent.id } : {}), ...(found.extracted.names?.length ? { names: found.extracted.names.map(name => name.match) } : {}), ...(found.extracted.elements?.length ? { elements: [...new Set(found.extracted.elements.map(element => element.id))] } : {}), ...(found.extracted.references.some(reference => reference.element === true) ? { elementTargets: [...new Set(found.extracted.references.filter(reference => reference.element === true).map(reference => reference.target))] } : {}) } : null
+				if (entry.stamp !== undefined) remember(key, value)
+				parsed.set(entry.path, value)
+			}
+		}
+		return parsed
+	}
+
+	// `checkedWithReferrers`（D531）：引用寫到的資源的這幾種資源（操作 → 測它的 Scenario），下面當成也寫到了。
+	const alongside: string[] = []
+	for (const [contributor, entries] of listings) {
+		const ids = new Set(files.filter(file => contributorOf(file)?.checkedWithReferrers?.includes(contributor.kind) === true).map(file => file.slice(file.lastIndexOf('/') + 1, -'.json'.length)))
+		if (ids.size === 0) continue
+		for (const [path, value] of await parseCollection(contributor, entries)) if (value?.targets.some(target => ids.has(target)) === true) alongside.push(path)
+	}
+	for (const path of alongside) included.add(path)
+	const roots = [...files, ...alongside]
 	// 這些檔案持有的引用的目標裡是資源檔的：照檔名找，一起讀（要知道種類和是否已軟刪除）。
-	const writtenContents = await snapshot.read(files)
+	const writtenContents = await snapshot.read(roots)
 	// 寫到的資源裡，檢查要讀引用方的（`checksReferrers`）；寫到的資源定義的名稱（比對用的形式）。
 	const watched = new Set<string>()
 	/** 寫到的 `checksReferrers` 資源裡，引用方還要沿引用往下讀的（`followsReferrers`）。 */
@@ -155,7 +189,7 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 	const followed = new Map<string, Set<string>>()
 	/** 寫到的資源的 `targetReferencesReferrers`。 */
 	const writtenTargetReferencesReferrers = new Set<string>()
-	for (const file of files) {
+	for (const file of roots) {
 		const found = extract(file, writtenContents.get(file))
 		if (!found) continue
 		for (const relation of found.contributor.targetReferencesReferrers ?? []) writtenTargetReferencesReferrers.add(relation)
@@ -213,30 +247,6 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 		}
 	}
 
-	/** 一個集合的檔案照戳記快取解析（沒有快取的才讀）：引用的目標、`parent`、定義的名稱和內嵌元素。 */
-	const parseCollection = async (contributor: IndexContributor, entries: readonly SnapshotEntry[]): Promise<ReadonlyMap<string, CachedFile>> => {
-		const parsed = new Map<string, CachedFile>()
-		const stale: { entry: SnapshotEntry; id: string; key: string }[] = []
-		for (const entry of entries) {
-			const id = resourceId(entry, contributor.directory)
-			if (id === undefined || written.has(entry.path) || (entry.size ?? 0) > maxResource) continue
-			const key = `${entry.path}\0${entry.stamp ?? ''}`
-			if (entry.stamp !== undefined && referrerCache.has(key)) parsed.set(entry.path, referrerCache.get(key)!)
-			else stale.push({ entry, id, key })
-		}
-		for (let start = 0; start < stale.length; start += 500) {
-			const batch = stale.slice(start, start + 500)
-			const contents = await snapshot.read(batch.map(item => item.entry.path))
-			for (const { entry, key } of batch) {
-				const found = extract(entry.path, contents.get(entry.path))
-				const value: CachedFile = found ? { targets: [...new Set(found.extracted.references.map(reference => reference.target))], ...(found.extracted.parent ? { parent: found.extracted.parent.id } : {}), ...(found.extracted.names?.length ? { names: found.extracted.names.map(name => name.match) } : {}), ...(found.extracted.elements?.length ? { elements: [...new Set(found.extracted.elements.map(element => element.id))] } : {}), ...(found.extracted.references.some(reference => reference.element === true) ? { elementTargets: [...new Set(found.extracted.references.filter(reference => reference.element === true).map(reference => reference.target))] } : {}) } : null
-				if (entry.stamp !== undefined) remember(key, value)
-				parsed.set(entry.path, value)
-			}
-		}
-		return parsed
-	}
-
 	// `referrerSource` 集合的其他檔案：只在寫到 `checksReferrers` 的資源時需要。讀進來的引用方是 `checksReferrers`、`followsReferrers` 的資源（操作）時，
 	// 再掃一輪讀它們的引用方（D463 (4)，見檔頭）。
 	let names = writtenNames.size > 0
@@ -251,7 +261,8 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 			const parsed = await parseCollection(contributor, entries)
 			// 引用寫到的 `checksReferrers` 資源的檔案（例如錨定在寫到的 Lifecycle 上的 Rule）、和寫到的資源同名的定義一起讀進索引。
 			for (const [path, value] of parsed) {
-				if (!value || included.has(path)) continue
+				// 已經讀進來的也要往下讀：可能只是別的資源引用的目標（例如 Scenario `demonstrates` 的 Rule，它的決策表還讀別的操作的結果）。
+				if (!value) continue
 				const sameTarget = (referrers && value.targets.some(target => watchedTargets.has(target))) || (kinded && value.targets.some(target => watchedTargetKinds.get(target)?.has(contributor.kind) === true))
 				const referrer = (referrers && value.targets.some(target => watched.has(target))) || sameTarget
 				const sameName = sameNames && value.names?.some(name => writtenNames.has(name)) === true
@@ -421,7 +432,7 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 	}
 	for (const id of assetIds) extra.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file: `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}` })
 
-	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: { ...core.config, context: { ...core.config.context, focused: true } }, names: [...core.names.values()].flat(), elements: [...core.elements.values()].flat(), documents: [...core.documents.values()] })
+	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: { ...core.config, context: { ...core.config.context, focused: true, written } }, names: [...core.names.values()].flat(), elements: [...core.elements.values()].flat(), documents: [...core.documents.values()] })
 	const resources = new Map(index.resources.map(resource => [resource.file, resource]))
 	return {
 		resource: file => resources.get(file),
