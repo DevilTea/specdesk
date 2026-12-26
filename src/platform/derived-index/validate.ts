@@ -3,7 +3,7 @@ import { isRecord } from '../../domain/validation'
 import { stableFindingPath } from '../reviews/decision-binding'
 import { breather } from '../semantic/breather'
 import { claimGate, type ClaimGate } from '../semantic/claim-plan'
-import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel } from './index'
+import type { DerivedIndex, IndexedNode, ValidationContext, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
 
 /**
@@ -75,13 +75,13 @@ export function validateDerivedIndex(index: DerivedIndex): Promise<readonly Vali
  * 當成全部。不是主張的檢查只看內容，每份索引算一次。
  */
 export async function validateWith(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
-	const claims = await claimDiagnostics(index, gate)
+	const claims = await claimDiagnostics(index, gate, { exampleRows: true })
 	return sortDiagnostics([...await contentDiagnostics(index), ...claims])
 }
 
-/** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間。主張很多時分段做，中間讓別的請求做事。 */
-export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
-	const context = { ...(index.config.context ?? {}), claims: gate }
+/** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間（這時沒查完選不選得到的結果也不看例子列，D531，診斷會比 {@link validateWith} 多）。主張很多時分段做，中間讓別的請求做事。 */
+export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, options: Pick<ValidationContext, 'exampleRows'> = {}): Promise<readonly ValidationDiagnostic[]> {
+	const context = { ...(index.config.context ?? {}), ...options, claims: gate }
 	const found: ValidationDiagnostic[] = []
 	const breathe = breather()
 	for (const contributor of index.config.contributors) {
