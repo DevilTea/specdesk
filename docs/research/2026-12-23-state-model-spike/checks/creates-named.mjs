@@ -1,0 +1,9 @@
+// 建立「用名詞指出來的主體」（per: { noun }）。
+// 前四題：參數指的那一個可能已經有了，那一步不知道會變成什麼（§1.2），和主張無關的那一種也算。答案照文件手推，引擎和驗算都要相同。
+// 後兩題：參數和挑的值都沒有指出新的是哪一個，設計文件沒寫怎麼算，只印出兩邊的答案，等決定。
+import { load, check } from '../engine/model.mjs'; import { truth } from '../oracle/oracle.mjs'
+const n=noun=>({noun}),op=(o,...args)=>({op:o,args}),i=v=>({literal:{type:'integer',value:String(v)}}),V={holds:'成立',fails:'不成立',unfinished:'沒有查完'}
+const make=(how,claim)=>[{kind:'lifecycle',data:{key:'cs',initial:'open',per:{noun:'acc'},states:{open:{on:{}}}}},{kind:'noun',data:{key:'acc',type:{type:'text'}}},{kind:'noun',data:{key:'cnt',type:{type:'integer',min:'0'},initial:'0',per:'system'}},{kind:'noun',data:{key:'ok',type:{type:'boolean'},initial:false,per:{noun:'acc'}}},{kind:'operation',data:{key:'start',params:how==='參數'?['acc']:[],outcomes:[{key:'no',kind:'failure',changes:[]},{key:'ok',kind:'success',changes:['cnt'],creates:'cs',...(how==='挑新的'?{choices:[{noun:'acc',fresh:true}]}:{})}]}},{kind:'rule',data:{anchors:[{operationId:'start',kind:'condition',outcome:'no',predicate:'p'},{operationId:'start',kind:'effect',outcome:'ok'}],expression:{predicates:{p:{predicate:op('lt',n('cnt'),i(2))}},effects:[{outcome:'ok',set:{cnt:op('add',n('cnt'),i(1))}}]}}},{kind:'rule',data:{expression:{claims:{c:claim}}}}]
+const most={kind:'invariant',assert:op('lte',n('cnt'),i(2))},two={kind:'reachability',assert:op('eq',n('cnt'),i(2))},isNew={kind:'reachability',assert:op('not',n('ok'))};let bad=0
+for(const[how,claim,want]of[['參數',most,'沒有查完'],['參數',two,'成立'],['挑新的',most,'成立'],['挑新的',two,'成立'],['沒寫',isNew],['沒寫',most]]){const b=make(how,claim),e=(await check(load(b),'c',{pm:false,stages:true})).verdict,v=truth(b,'c',{},{size:1,subjects:2}),o=V[v.verdict]??v.verdict,ok=!want||e===want&&o===want;if(!ok)bad++;console.log(want?ok?'✔':'✘':'？',`新的主體由${how}${how==='沒寫'?'':'指出'}`,claim.kind,want?'→ '+want:'（設計沒寫）','｜引擎',e,'｜驗算',o,v.reason??'')}
+console.log(bad?`${bad} 題不對`:'全部符合')

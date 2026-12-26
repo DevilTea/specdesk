@@ -10,6 +10,7 @@ export const gaps=[
  ['83：同一個操作會改、可能不合型別的清單（隨時成立）',add({kind:'invariant',assert:op('lte',n('cnt'),i(1))}),'沒有寫屬於誰','§6 第一項：相關的操作會改、而且可能不合型別（編號重複）的名詞也算牽連到；§1.1：該寫沒寫就不往下查'],
  ['83：同上（走得到）',add({kind:'reachability',assert:op('eq',n('cnt'),i(1))}),'沒有寫屬於誰','同上'],
  ['83：同上（最後一定會）',add({kind:'eventually',when:op('eq',n('cnt'),i(0)),assert:op('eq',n('cnt'),i(1))}),'沒有寫屬於誰','同上'],
+ ['70059：條件只讀到狀態',[{kind:'lifecycle',data:{key:'life',initial:'s0',states:{s0:{on:{go:'s1'}},s1:{type:'final'}}}},{kind:'operation',data:{key:'touch',params:[],outcomes:[{key:'no',kind:'failure',changes:[]},{key:'ok',kind:'success',changes:[]}]}},{kind:'rule',data:{anchors:[{operationId:'touch',kind:'condition',outcome:'no',predicate:'p'}],expression:{predicates:{p:{predicate:{state:{lifecycleId:'life'},in:['s0']}}}}}},claim({kind:'reachability',assert:{happens:{operationId:'touch',outcome:'ok'}}})],'成立','§1.3：讀那份 Lifecycle 的狀態也算碰到，所以條件看的是那一個的狀態，不是不知道'],
  ['176：環境事件的條件只有文字',[life({out:'s1'}),{kind:'rule',data:{anchors:[{lifecycleId:'life',event:'out',kind:'condition'}]}},claim(reach)],'沒有查完','§1.5：只有文字的條件，每一次都可能通過，也可能不通過；走得到只靠不確定的一步'],
 ]
 if(process.argv[1].endsWith('oracle-gaps.mjs'))for(const[t,batch,want,why]of gaps){const r=await check(load(batch),'c',{pm:false,stages:true}),e=r.undeclared?'沒有寫屬於誰':r.verdict;let v;try{const q=truth(batch,'c',{},{size:2});v=V[q.verdict]+(q.verdict===want?'':`（${q.missing??q.reason}）`)}catch(x){v='丟出 '+x.message}console.log(e===want&&v.startsWith(want)?'✔':'✘',t,'→',want,'｜引擎',e,'｜驗算',v,'｜',why)}
