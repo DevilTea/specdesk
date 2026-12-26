@@ -39,12 +39,14 @@ const RESOLVE = operation([REFUSED, RESOLVED, FINISHED])
 
 type Row = readonly [when: Readonly<Record<string, unknown>>, result: string]
 /** 錨在操作上、決定結果的表。 */
-const decides = (key: string, inputs: readonly unknown[], rows: readonly Row[], on: Readonly<Record<string, unknown>> = {}) => rule(key, { anchors: [{ operationId: 'resolve', kind: 'condition' }], ...on, decisionTable: { key, inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: rows.map(([when, result], at) => ({ key: `r${at}`, when, then: { result } })) } })
+const decides = (key: string, inputs: readonly unknown[], rows: readonly Row[], on: Readonly<Record<string, unknown>> = {}, more: Readonly<Record<string, unknown>> = {}) => rule(key, { anchors: [{ operationId: 'resolve', kind: 'condition' }], ...on, decisionTable: { key, inputs, outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: rows.map(([when, result], at) => ({ key: `r${at}`, when, then: { result } })), ...more } })
 const BY_LAST = decides('byLast', ['last'], [[{ last: true }, 'finished'], [{ last: false }, 'resolved']])
 /** `predicate` 不成立時是 refused。 */
 const requires = (key: string, predicate: unknown) => rule(key, { anchors: [{ operationId: 'resolve', kind: 'condition', outcome: 'refused', predicate: key }], expression: { predicates: { [key]: { predicate } } } })
 /** 結果把 `left` 設成 `value`，並且留一筆紀錄。 */
 const sets = (target: string, value: string) => rule(`${target}Effect`, { anchors: [{ operationId: 'resolve', kind: 'effect', outcome: target }], expression: { effects: [{ outcome: target, set: { left: int(value), log: { edit: { add: [{ record: { left: int(value) } }] } } } }] } })
+/** 燈：off -turnOn-> on -turnOff-> off。 */
+const LAMP = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) } as SemanticOperation
 const EFFECTS = [sets('resolved', '7'), sets('finished', '0')]
 const holdsAfter = (target: string, predicate: unknown) => rule('kept', { anchors: [{ operationId: 'resolve', kind: 'invariant', outcome: target, predicate: 'kept' }], expression: { predicates: { kept: { predicate } } } })
 
@@ -138,19 +140,42 @@ describe('inputs for which the success outcome is not decided', () => {
 		expect(await verdictOf(RESOLVE, BY_LAST, again, requires('enough', NONLINEAR), ...EFFECTS, holdsAfter('resolved', atLeast('left', '1')))).toEqual({ status: 'proved' })
 	})
 
-	it('says that no such input was found when it cannot prove there is none', async () => {
+	it('says that whether there is any such input is not settled when it cannot prove there is none', async () => {
 		// 沒有整數乘自己是 2：缺口其實碰不到，證明層證不出來。
 		const square = { op: 'eq', args: [{ op: 'mul', args: [{ noun: 'size' }, { noun: 'size' }] }, int('2')] }
 		const gap = decides('withGap', [{ predicate: 'square' }, 'last'], [[{ square: false, last: true }, 'finished'], [{ square: false, last: false }, 'resolved']], { expression: { predicates: { square: { predicate: square } } } })
 		const verdict = await verdictOf(RESOLVE, gap, ...EFFECTS, holdsAfter('resolved', LOG_SMALL))
 		expect(verdict).toMatchObject({ status: 'incomplete' })
-		expect(reasonOf(verdict)).toContain('no such input was found, but that there is none could not be proved')
+		expect(reasonOf(verdict)).toContain('whether there is any such input could not be settled')
+	})
+
+	it('stays incomplete where the gap is reached but neither found nor excluded together with the other conditions', async () => {
+		// 缺口是 `ready` 是 false。`rare` 只有 size、left 是 97、89（或反過來）時成立：抽樣找不到，證明層也證不完，但真的有這種輸入。只看缺口時一找就有，不能因此當成沒有。
+		const rare = { op: 'eq', args: [{ op: 'mul', args: [{ noun: 'size' }, { noun: 'left' }] }, int('8633')] }
+		const gap = decides('withGap', ['last', 'ready'], [[{ last: true, ready: true }, 'finished'], [{ last: false, ready: true }, 'resolved']])
+		const verdict = await verdictOf(RESOLVE, gap, requires('isRare', rare), ...EFFECTS, holdsAfter('resolved', atLeast('left', '1')))
+		expect(verdict).toMatchObject({ status: 'incomplete' })
+		expect(reasonOf(verdict)).toContain('the decision table withGap has no single answer for some inputs')
+		expect(reasonOf(verdict)).toContain('whether there is any such input could not be settled')
+	})
+
+	it('knows that nothing is left open when no input selects any outcome', async () => {
+		// 前兩張表在相乘的公式上決定不同的 `success`，但 `impossible` 宣告了全部的組合都不會發生：每個原因連同別的條件都證不完，拿掉原因之後證得出沒有輸入。
+		const area = rule('area', { expression: { formulas: { area: { type: { type: 'integer', min: '0', max: '6' }, expression: { op: 'mul', args: [{ noun: 'width' }, { noun: 'height' }] } } } } })
+		const byArea = decides('byArea', ['last', { formula: 'area' }], [[{ last: true, area: { lte: '4' } }, 'finished'], [{ last: true, area: { gte: '5' } }, 'resolved'], [{ last: false }, 'finished']])
+		const always = decides('always', ['last', { formula: 'area' }], [[{ last: true }, 'resolved'], [{ last: false }, 'resolved']])
+		const impossible = decides('impossible', ['last'], [[{ last: true }, 'finished'], [{ last: false }, 'finished']], {}, { infeasible: [true, false].map(last => ({ when: { last }, why: [{ text: '不會發生。' }] })) })
+		expect(await verdictOf(noun('width', { type: 'integer', min: '0', max: '3' }), noun('height', { type: 'integer', min: '0', max: '2' }), RESOLVE, area, byArea, impossible, always, holdsAfter('resolved', { op: 'lt', args: [{ noun: 'width' }, { noun: 'height' }] }))).toEqual({ status: 'vacuous' })
 	})
 
 	it('does not count an anchor that wrongly names a success outcome as decided', async () => {
 		// 錨點的 `outcome` 是成功的結果（`anchor.outcome_kind`，擋 merge）：給不給都可能，所以表給 finished 時也可能是 resolved。
 		const text = rule('text', { anchors: [{ operationId: 'resolve', kind: 'condition', outcome: 'resolved' }] })
-		expect(await verdictOf(RESOLVE, BY_LAST, text, ...EFFECTS, holdsAfter('resolved', LOG_SMALL))).toMatchObject({ status: 'incomplete' })
+		const verdict = await verdictOf(RESOLVE, BY_LAST, text, ...EFFECTS, holdsAfter('resolved', LOG_SMALL))
+		expect(verdict).toMatchObject({ status: 'incomplete' })
+		// 有完整的表，所以不說沒有表決定。
+		expect(reasonOf(verdict)).toContain('an anchor with text only is anchored with a success outcome')
+		expect(reasonOf(verdict)).not.toContain('no decision table decides')
 	})
 })
 
@@ -164,14 +189,21 @@ describe('outcomes given by something else than the tables', () => {
 	})
 
 	it('follows a success outcome replaced by its whenUnavailable', async () => {
-		const lamp = { op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) } as SemanticOperation
 		const closed = outcome('closed', 'failure', { changes: ['left', 'log'] })
 		const lit = operation([REFUSED, RESOLVED, { ...FINISHED, events: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', whenUnavailable: 'closed' }] }, closed])
-		const all = (closedLeft: string, target: string, ...rules: readonly SemanticOperation[]) => verdictOf(lamp, lit, ...rules, ...EFFECTS, sets('closed', closedLeft), holdsAfter(target, LOG_SMALL))
+		const all = (closedLeft: string, target: string, ...rules: readonly SemanticOperation[]) => verdictOf(LAMP, lit, ...rules, ...EFFECTS, sets('closed', closedLeft), holdsAfter(target, LOG_SMALL))
 		for (const target of ['resolved', 'finished', 'closed']) expect(await all('5', target, BY_LAST)).toMatchObject({ status: 'sampled' })
 		expect(await all('60', 'closed', BY_LAST)).toMatchObject({ status: 'counterexample' })
 		// 沒有表決定時，換成的結果也不知道會不會選到。
 		expect(await all('5', 'closed')).toMatchObject({ status: 'incomplete' })
+	})
+
+	it('stays incomplete when whether the outcome is replaced is not known, and no input was found', async () => {
+		// 開始和取消都只能在 idle：接連做兩個從任何狀態都做不到，又沒有寫 `whenUnavailable`：不知道結果是什麼，不是永遠選不到。
+		const job = { op: 'create', kind: 'lifecycle', alias: 'tmp:job', data: keyViewOf({ subject: { title: '工作', summary: '開始或取消' }, model: { kind: 'fsm', id: 'job', initial: 'idle', states: { idle: { on: { start: 'over', cancel: 'over' } }, over: {} } } } as never) } as SemanticOperation
+		const both = operation([REFUSED, { ...RESOLVED, events: ['start', 'cancel'].map(event => ({ lifecycleId: 'tmp:job', event })) }, FINISHED])
+		const rare = { op: 'eq', args: [{ op: 'mul', args: [{ noun: 'size' }, { noun: 'left' }] }, int('8633')] }
+		expect(await verdictOf(job, both, BY_LAST, requires('isRare', rare), ...EFFECTS, holdsAfter('resolved', atLeast('left', '1')))).toMatchObject({ status: 'incomplete' })
 	})
 })
 
@@ -219,22 +251,29 @@ describe('the premise of each outcome, compared with every input', () => {
 			seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
 			return Math.floor(seed / 65_536) % below
 		}
-		const seen = { decided: 0, open: 0 }
-		for (let round = 0; round < 40; round++) {
+		// 每一輪是同一份 Workspace 裡的一個操作：建立 Workspace 比核對久得多。
+		const rounds = Array.from({ length: 40 }, () => {
 			const tables: readonly Table[] = Array.from({ length: random(4) === 0 ? 0 : 1 + random(2) }, () => Array.from({ length: 2 + random(3) }, (_, at) => {
 				const when: Partial<Record<string, boolean>> = { last: at % 2 === 0 }
 				for (const column of ['ready', 'flag']) if (random(3) === 0) when[column] = random(2) === 0
 				return { when, result: OUTCOMES[random(OUTCOMES.length)]! }
 			}))
-			const conditions = COLUMNS.filter(() => random(3) === 0).map(column => ({ column, result: random(2) === 0 ? 'refused' : 'late' }))
-			const { engine, ids } = await workspace([noun('flag', { type: 'boolean' }), operation(OUTCOMES.map(key => outcome(key, SUCCESSES.has(key) ? 'success' : 'failure'))),
-				...tables.map((table, at) => decides(`t${at}`, [...COLUMNS], table.map(({ when, result }) => [when, result] as const))),
-				...conditions.map(({ column, result }) => rule(`c${column}`, { anchors: [{ operationId: 'resolve', kind: 'condition', outcome: result, predicate: `on${column}` }], expression: { predicates: { [`on${column}`]: { predicate: is(column, true) } } } }))])
-			const index = await indexOf(engine)
-			const world = indexWorld(index)
-			const predicates = new Map(world.rules().flatMap(item => Object.entries((item.data.expression as Readonly<{ predicates?: Readonly<Record<string, Readonly<{ predicate: unknown }>>> }> | undefined)?.predicates ?? {}).map(([id, stored]) => [id, stored.predicate] as const)))
-			for (const { id, key } of world.operation(ids['tmp:resolve']!)!.outcomes) {
-				const premise = await outcomePremise(world, ids['tmp:resolve']!, id, indexLifecycleResolver(index))
+			return { tables, conditions: COLUMNS.filter(() => random(3) === 0).map(column => ({ column, result: random(2) === 0 ? 'refused' : 'late' })) }
+		})
+		const { engine, ids } = await workspace([noun('flag', { type: 'boolean' }), ...rounds.flatMap(({ tables, conditions }, round) => [
+			operation(OUTCOMES.map(key => outcome(key, SUCCESSES.has(key) ? 'success' : 'failure')), `op${round}`),
+			...tables.map((table, at) => decides(`t${round}x${at}`, [...COLUMNS], table.map(({ when, result }) => [when, result] as const), { anchors: [{ operationId: `op${round}`, kind: 'condition' }] })),
+			...conditions.map(({ column, result }) => rule(`c${round}${column}`, { anchors: [{ operationId: `op${round}`, kind: 'condition', outcome: result, predicate: `on${round}${column}` }], expression: { predicates: { [`on${round}${column}`]: { predicate: is(column, true) } } } })),
+		])])
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		const lifecycles = indexLifecycleResolver(index)
+		const predicates = new Map(world.rules().flatMap(item => Object.entries((item.data.expression as Readonly<{ predicates?: Readonly<Record<string, Readonly<{ predicate: unknown }>>> }> | undefined)?.predicates ?? {}).map(([id, stored]) => [id, stored.predicate] as const)))
+		const seen = { decided: 0, open: 0 }
+		for (const [round, { tables, conditions }] of rounds.entries()) {
+			const target = ids[`tmp:op${round}`]!
+			for (const { id, key } of world.operation(target)!.outcomes) {
+				const premise = await outcomePremise(world, target, id, lifecycles)
 				if (premise.status !== 'complete') throw new Error(premise.reason)
 				for (let bits = 0; bits < 8; bits++) {
 					const inputs: Inputs = Object.fromEntries(COLUMNS.map((column, at) => [column, (bits & (1 << at)) !== 0]))
@@ -245,9 +284,9 @@ describe('the premise of each outcome, compared with every input', () => {
 					const [certain, possible, open] = [at(premise.certain), at(premise.possible), premise.open.some(part => at(part.predicate))]
 					if (actual === key) expect(certain, where).toBe(true)
 					if (actual !== undefined && actual !== key) expect(certain || possible, where).toBe(false)
-					// 可能、但不確定是它的輸入一定有一個原因；原因單獨看時也包含那個輸入。
+					// 可能、但不確定是它的輸入一定有一個原因；少看一部分條件的兩種問法也都包含那個輸入。
 					if (possible && !certain) expect(open, where).toBe(true)
-					for (const part of premise.open) if (part.alone !== undefined && at(part.predicate)) expect(at(part.alone), where).toBe(true)
+					for (const part of premise.open) if (at(part.predicate)) for (const wider of [part.alone, part.within]) if (wider !== undefined) expect(at(wider), where).toBe(true)
 					if (certain) seen.decided++
 					if (open) seen.open++
 				}
