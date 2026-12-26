@@ -135,6 +135,10 @@ export type ValidationContext = Readonly<{
 	 * guard 抽象（W-05：決策表讀的名詞不一定在索引裡；11 §7.4〔推得：D405〕寫入的回應照舊只附原本的分析）。
 	 */
 	focused?: boolean
+	/** {@link focused} 時寫到的檔案：診斷只列這些檔案的，很貴的檢查可以不算其他檔案。 */
+	written?: ReadonlySet<string>
+	/** 主張的診斷要不要看例子列算出的結果（D531）。只問哪些主張還沒有結果時不要，才不必檢查例子表（`claimDiagnostics`）。 */
+	exampleRows?: boolean
 }>
 
 /**
@@ -193,6 +197,11 @@ export type IndexContributor = Readonly<{
 	 * 例如操作改了一份清單時，要看哪些名詞有 ref 指到它（可能經由另一個名詞的型別），和那些名詞的值有沒有別的地方用到（D519、D520）。
 	 */
 	targetHolders?: Readonly<Record<string, Readonly<{ kind: string; referrers: readonly string[] }>>>
+	/**
+	 * {@link claims} 也看這些種類的引用方自己的檢查結果（D531：沒查完選不選得到的結果，看測這個操作的 Scenario 的列算出什麼）。只看幾個資源的驗證寫到這種資源時，引用它的這幾種資源
+	 * 當成也寫到了：它們的檢查要讀的全部讀進來，但不列它們的診斷。
+	 */
+	checkedWithReferrers?: readonly string[]
 	/**
 	 * {@link check} 也讀經由某些關係引用的目標再往外的引用（W-03g1：Scenario 的例子表要讀它 `demonstrates` 的 Rule 的錨點的 Lifecycle 和 Predicate）。
 	 * key 是這種資源持有的關係，值是目標的哪些關係也要讀進索引：只看幾個資源的驗證寫到這種資源時，那些目標檔案的這些引用的目標也一起讀（內嵌元素再沿閉包往下讀）。

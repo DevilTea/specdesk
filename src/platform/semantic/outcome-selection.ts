@@ -17,6 +17,7 @@ import { anyOf, FALSE, TRUE } from './stored-conditions'
  * - **`operation.outcome_never_selected`**（未完成）：原因相同的結果合成一筆，位置是第一個結果 `/outcomes/<i>`（`target` 也是它），訊息列出全部的結果。合成的檢查（`operation-composition.ts`）已經對
  *   一個結果報了 `operation.outcome_not_given`、`operation.outcome_shadowed` 時，那個結果不列。
  * - **`operation.selection_check_incomplete`**（檢查沒有完成）：證不出來也找不到輸入，或超過主張數量的上限。條件本身有錯（引用、型別）時不報，那裡已經報了。
+ *   檢查時真的算出這個結果的例子列（`RowsSelecting`）證明了它選得到，那個結果不列。只在寫診斷時看列：主張的結果不看，改例子不會重算主張；證明了選不到的照樣報，列不能推翻證明。
  * - 同一個結果的 invariant 照樣報 `anchor.invariant_vacuous`：它在另一個節點（Rule）上，交接只列 Rule 的那一筆。
  */
 export type OutcomeSelectionSubject = Readonly<{ operation: string }>
@@ -164,15 +165,19 @@ function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty:
 }
 
 /** 一個操作選不到的結果的診斷；超過主張數量的上限、或查不出來的列成檢查沒有完成。 */
-export async function outcomeSelectionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait')): Promise<readonly CompositionFinding[]> {
+export async function outcomeSelectionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait'), rowsSelecting: () => Promise<ReadonlySet<string>> = async () => new Set()): Promise<readonly CompositionFinding[]> {
 	const subject = outcomeSelectionSubject(world, operationId)
 	if (!subject) return []
 	const look = gate.look(world, { kind: 'outcomeSelection', operation: operationId }, { node: operationId, path: '/outcomes' })
 	if (withoutResult(look)) return []
 	const unfinished = { level: 'advisory' as const, kind: 'checkIncomplete' as const, code: 'operation.selection_check_incomplete' }
-	if (look === 'skipped') return [{ ...unfinished, path: '/outcomes', message: `${claimLimitText()}, so whether any valid input selects each outcome was not checked (11 §7.4, D531).` }]
-	const { outcomes: checked } = await checkOutcomeSelection(world, subject, lifecycles)
 	const { outcomes } = world.operation(operationId)!
+	if (look === 'skipped') {
+		const reached = await rowsSelecting()
+		const left = outcomes.filter(item => item.source !== 'environment' && !reached.has(item.id))
+		return left.length === 0 ? [] : [{ ...unfinished, path: '/outcomes', message: `${claimLimitText()}, so whether any valid input selects the outcome${left.length > 1 ? 's' : ''} ${left.map(item => item.key).join(', ')} was not checked. ${addRowText(left.length > 1)} (11 §7.4, D531).` }]
+	}
+	const { outcomes: checked } = await checkOutcomeSelection(world, subject, lifecycles)
 	const place = (ids: readonly string[]) => ({ path: `/outcomes/${outcomes.findIndex(item => item.id === ids[0])}`, target: ids[0]! })
 	const keysOf = (ids: readonly string[]) => `the outcome${ids.length > 1 ? 's' : ''} ${ids.map(id => outcomes.find(item => item.id === id)!.key).join(', ')}`
 	const never = checked.flatMap(item => item.status === 'never' ? [item] : [])
@@ -189,11 +194,18 @@ export async function outcomeSelectionFindings(world: ExpressionWorld, operation
 		const unrouted = given && givers.length + conditions.length + infeasible.length === 0 && !routed
 		return { outcome, reason: { given, givers, conditions, infeasible, alone, states, leads, unrouted, replaces: replaces && unrouted } }
 	})
+	const open = checked.flatMap(item => item.status === 'unsettled' ? [{ outcome: item.outcome, reason: item.reason }] : [])
+	const reached = open.length === 0 ? new Set<string>() : await rowsSelecting()
 	return [
 		...grouped(reasons).map(({ reason, ids }) => ({ level: 'advisory' as const, kind: 'unfinished' as const, code: 'operation.outcome_never_selected', ...place(ids), message: `No valid input selects ${keysOf(ids)} (proved): ${neverText(reason, ids.length > 1, ids.some(id => outcomes.find(item => item.id === id)!.kind === 'failure'))} (11 §7.4, D531).` })),
-		...grouped(checked.flatMap(item => item.status === 'unsettled' ? [{ outcome: item.outcome, reason: item.reason }] : [])).map(({ reason, ids }) => ({ ...unfinished, ...place(ids), message: `Whether any valid input selects ${keysOf(ids)} was not settled: ${reason} (11 §7.4, D531).` })),
+		...grouped(open.filter(item => !reached.has(item.outcome))).map(({ reason, ids }) => ({ ...unfinished, ...place(ids), message: `Whether any valid input selects ${keysOf(ids)} was not settled: ${reason}. ${addRowText(ids.length > 1)} (11 §7.4, D531).` })),
 	]
 }
+
+/** 沒查完時怎麼讓它消失：一列真的算出這個結果的例子。 */
+const addRowText = (several: boolean) => several
+	? 'For each of them, add an example row whose inputs give that outcome, with the outcome as an expected column; a row that computes to it shows that it can be selected'
+	: 'Add an example row whose inputs give that outcome, with the outcome as an expected column; a row that computes to it shows that it can be selected'
 
 /** 原因相同的結果放在一起，照第一個結果的順序。 */
 function grouped<Reason>(items: readonly Readonly<{ outcome: string; reason: Reason }>[]): readonly Readonly<{ reason: Reason; ids: readonly string[] }>[] {

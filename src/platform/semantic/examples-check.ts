@@ -158,7 +158,12 @@ export type ExampleRowFacts = Readonly<{
  * validate 共用的預算在這個 Scenario 用完，有列沒有檢查；`reached` 是列實際求值到的定義（公式、Predicate，連同它們依賴的）和 match 過的決策表所在的 Rule（證據層級用，D265）。
  * `targets` 是每一列命中的主張目標和它的檢查（D455 第 (1) 點，`example-targets.ts`；和 `facts` 一樣只在 {@link ExamplesContext.collectFacts} 時收，預算用完、沒有檢查的列也有一筆）。
  */
-export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; budgetExhausted: boolean; reached: ReadonlySet<string>; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[] }>
+export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; budgetExhausted: boolean; reached: ReadonlySet<string>; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; /** 受測的操作，和列真的算出的結果（{@link RowsSelecting}）。 */ selected?: RowsSelecting }>
+/**
+ * 證明一個結果選得到的列（D531）：受測的操作，和檢查時真的算出的結果。只有為結果欄、after 欄或錨在操作上的 invariant 合成過的列；預期欄寫的、外部系統決定的不算。輸入有矛盾的列（落在
+ * 不可能的組合、`eventPath` 走不到、不符合 invariant 等，預期欄和算出的不同除外）不算：它不一定是一組合法的輸入。
+ */
+export type RowsSelecting = Readonly<{ operation: string; outcomes: ReadonlySet<string> }>
 
 export type ExamplesFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: DiagnosticKind; target?: string; example?: ExampleFindingDetail }>
 
@@ -736,7 +741,7 @@ const LIMIT_CODES: readonly string[] = Object.freeze(['expression.definition_lim
 /** 一張例子表求值時用到的定義和效果（決策表的欄也是照定義算的）。 */
 type Evaluated = Readonly<{ definitions: Set<string>; effects: Set<RuleEffect> }>
 
-async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext, used?: Evaluated): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; budgetExhausted: boolean; reached: ReadonlySet<string> }>> {
+async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext, used?: Evaluated): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; budgetExhausted: boolean; reached: ReadonlySet<string>; selected?: RowsSelecting }>> {
 	const world = context.world
 	/** 由定義算出的名詞（D468）：預期欄的 `{ noun }` 照它的定義比對，輸入照依賴算（`definition-graph.ts`）。 */
 	const graph = definitionGraph(world)
@@ -766,6 +771,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const invariantOutcomes: InvariantRowOutcome[] = []
 	const rowFacts: ExampleRowFacts[] = []
 	const collect = context.collectFacts === true
+	const selected = new Set<string>()
 	/** 每一列命中的主張目標和它的檢查（D455 第 (1) 點，只在收集時）。 */
 	const rowTargets: ExampleRowTargets[] = []
 	/** 一個定義的閉包裡的定義的目標 key（計算沒有做完時，它可能經過的定義；每個定義算一次）。 */
@@ -1050,8 +1056,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const detail = (extra: Partial<ExampleFindingDetail> = {}): ExampleFindingDetail => ({ row: row.id, source: row.source, ...extra })
 		/** 這一列已經報過落在不可能的組合的表（D380：同一列同一張表只報一次）。 */
 		const infeasibleTables = new Set<string>()
+		/** 除了預期欄和算出的不同，還有別的矛盾（{@link RowsSelecting}）。 */
+		let contradicted = false
 		const report = (kind: DiagnosticKind, code: string, path: string, message: string, extra: Partial<ExampleFindingDetail> = {}) => {
 			const contradiction = kind === 'knownContradiction'
+			if (contradiction && !(code === 'example.mismatch' && path.startsWith(`${rowAt}/expect/`))) contradicted = true
 			const full = contradiction ? { ...detail(extra), hint: exampleSourceHint(row.source) } : detail(extra)
 			findings.push({ level: 'advisory', kind, code, path, message: contradiction ? `${message} ${full.hint}` : message, example: full })
 			mark(code, extra)
@@ -2365,6 +2374,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				report('knownContradiction', 'formula.result_out_of_range', rowAt, `With this row's values after ${opKey}, computing the Predicate ${shown} of the invariant anchor of the Rule ${anchor.rule} gives a result of ${world.keyOf(failing) ?? failing} outside its declared range (${why}) (D314).`, { layer: 'formula', definition: failing })
 			}
 		}
+		if (outcomeMemo !== undefined && !contradicted) {
+			const { id } = await outcomeMemo
+			if (id !== undefined) selected.add(id)
+		}
 		// 操作的結果目標（D491 (2)）：列的受測的操作是這個操作、算出的結果是它就命中；模型算不出的結果（外部系統、事件不可用決定的）看列的結果欄。結果欄不符時預期
 		// 和算出的結果都是直接的目標（比照 D476 (C)）；求不出結果時，結果欄預期的那個結果算求不出。
 		if (collect && tested && operation !== undefined && outcomeMemo === undefined && outcomeTargetBudget.remaining <= 0) {
@@ -2411,7 +2424,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const rows = [...entry.rows]
 		findings.push({ level: 'advisory', kind: 'unfinished', code: 'example.not_evaluable', path: `/eventPath/events/${step}`, message: `The eventPath takes ${entry.event} at step ${step}, which the decision table${tables.length === 1 ? '' : 's'} ${tables.join(', ')} guard${tables.length === 1 ? 's' : ''}, but ${rows.length} row(s) do not give what ${tables.length === 1 ? 'the table reads' : 'the tables read'} (${[...entry.inputs].join('; ')}), so whether the decision produces the event cannot be computed for them: ${rows.join(', ')} (D312 point 5, D381).`, example: { rows, layer: 'lifecycle', event: entry.event } })
 	}
-	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts, targets: rowTargets, budgetExhausted, reached: reachedRules }
+	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts, targets: rowTargets, budgetExhausted, reached: reachedRules, ...(operation === undefined ? {} : { selected: { operation, outcomes: selected } }) }
 }
 
 /** 一列對一個 Predicate 的求值結果換成 {@link InvariantRowStatus}：超過上限是檢查沒有完成，依賴的公式超出範圍是 D314 的矛盾，其他求不出值的是求不出。 */
