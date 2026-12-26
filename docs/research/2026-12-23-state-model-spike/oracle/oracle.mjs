@@ -238,10 +238,10 @@ class Shape {
     if (!ks.size) for (const o of this.reads(claim).ops) for (const k of this.info.get(o)?.touch ?? []) ks.add(k)
     return [...ks]
   }
-  // 篩掉的保證裡，可能永遠做不完的（§6）：只看寫法，有 within，而且 each 列了有無限多個值的參數。ref 只能是現在有的一筆，不算
+  // 篩掉的保證裡，可能永遠做不完的（§6）：只看寫法，期限是 0，或有 within 而且 each 列了有無限多個值的參數。ref 只能是現在有的一筆，不算
   endless(claim) {
     const c = this.cone(claim), many = p => { const t = this.nounType(p); return ['text', 'instant', 'duration', 'list'].includes(t?.type) || (t?.type === 'integer' && (t.min == null || t.max == null)) }
-    return [...this.info.values()].filter(m => !c.ops.has(m.key)).flatMap(m => m.musts.filter(a => a.within && (a.each ?? []).some(e => typeof e === 'string' && many(e))).map(a => ({ operation: m.key, each: a.each })))
+    return [...this.info.values()].filter(m => !c.ops.has(m.key)).flatMap(m => m.musts.filter(a => a.within && (parseDuration(a.within) === 0 || (a.each ?? []).some(e => typeof e === 'string' && many(e)))).map(a => ({ operation: m.key, each: a.each ?? [] })))
   }
   // 有沒有 happens 出現在非正面的位置：它從成立變成不成立時，整個式子可能從不成立變成成立。判不出來的當成非正面
   negHappens(x, pos = true, seen = new Set()) {
