@@ -5,7 +5,7 @@
 // - 沒有 or 之後做分支定界：放鬆問題的解有變數不是整數時，把它切成「≤ 下取整」和「≥ 下取整 + 1」兩個子問題。
 // - 係數先除以最大公因數再取整（整數解才滿足的切割），單一變數的式子直接變成變數的界。
 // 「無解」只在每一個情況、每一個子問題的放鬆問題都無解時才回報，所以不會把有解說成無解；變數有界時子問題有限，一定會停，
-// 沒有界時靠預算停下來，回報 unknown。全部用 bigint 和精確有理數，沒有捨入（放鬆問題裡放得進安全整數的除外，見 relaxation.ts）。
+// 沒有界時靠預算停下來，回報 unknown。全部用 bigint 和精確有理數，沒有捨入（放鬆問題裡放得進安全整數的用 number 算，一樣沒有捨入，見 relaxation.ts）。
 import type { SearchStats } from './proof-probe'
 import type { Point, Row } from './relaxation'
 import { proofProbe } from './proof-probe'

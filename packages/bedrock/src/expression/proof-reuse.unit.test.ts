@@ -61,7 +61,8 @@ function define() {
 	return result.data
 }
 
-const LIMITS: readonly Partial<ExpressionProofLimits>[] = [{ maxCases: 0 }, { maxCases: 3 }, { maxCases: 40 }, { maxWork: 0 }, { maxWork: 300 }, { maxWork: 20_000 }, { maxNodes: 2 }, { maxVariables: 3 }, { maxSize: 20 }, {}]
+/** 由大到小：第一次問小的時候，已經有大的可以沿用（倒過來的順序由倒著問的那一輪涵蓋）。 */
+const LIMITS: readonly Partial<ExpressionProofLimits>[] = [{}, { maxSize: 20 }, { maxVariables: 3 }, { maxNodes: 2 }, { maxWork: 20_000 }, { maxWork: 300 }, { maxWork: 0 }, { maxCases: 40 }, { maxCases: 3 }, { maxCases: 0 }]
 const limitsOf = (limits: Partial<ExpressionProofLimits>): ExpressionProofLimits => ({ ...DEFAULT_EXPRESSION_PROOF_LIMITS, ...limits })
 
 describe('what one definition reuses', () => {
@@ -94,13 +95,17 @@ describe('what one definition reuses', () => {
 					return { result, used, audits: audits.map(audit => audit()) }
 				})
 		}
-		// 同一份定義先照順序問，再倒過來問：預算由小到大、由大到小都有。
-		const shared = define()
+		// 一份定義照順序問（預算由大到小），另一份倒過來問（由小到大）；同一份再倒著問一次，全部都已經問過。
 		const questions = claims.flatMap(claim => LIMITS.flatMap(limits => ([[undefined, false], [2, false], [2, true]] as const)
 			.map(([size, later]) => [claim, limits, size, later] as const)))
-		for (const question of [...questions, ...[...questions].reverse()]) {
-			expect(ask(shared, ...question), JSON.stringify(question))
-				.toEqual(ask(define(), ...question))
+		const answers = new Map(questions.map(question => [question, ask(define(), ...question)]))
+		const backwards = [...questions].reverse()
+		for (const order of [[...questions, ...backwards], backwards]) {
+			const shared = define()
+			for (const question of order) {
+				expect(ask(shared, ...question), JSON.stringify(question))
+					.toEqual(answers.get(question))
+			}
 		}
 		expect(seen)
 			.toEqual(new Set(['proved', 'candidate', 'budget', 'unbounded-list', 'nonlinear']))
@@ -123,6 +128,79 @@ describe('what one definition reuses', () => {
 		expect(answers)
 			.toEqual(new Set(kinds.flatMap(kind => [`${kind} proved`, `${kind} counterexample`, ...(kind === 'defined' ? [] : [`${kind} sampled`])])))
 	}, 60_000)
+
+	it('keeps the wider ways of asking about texts apart from the first one', () => {
+		// text 公式可能放不進宣告的型別，預算又用完時，另外用幾種比較寬的寫法找（只看主張、只看前提、不寫長度的限制），每一種各記各的。
+		const text = (value: string): ExpressionNode => ({ literal: { type: 'text', value } })
+		const label = { type: { type: 'text' as const, maxLength: 40 } }
+		const short = { type: 'text' as const, maxLength: 3 }
+		const texts = () => {
+			const result = defineExpression({
+				nouns: { a: label, b: label, x: amount, y: amount },
+				formulas: {
+					first: { type: short, expression: { op: 'if', condition: is('gt', noun('x'), noun('y')), then: noun('a'), else: text('no') } },
+					second: { type: short, expression: { op: 'if', condition: is('lt', noun('x'), int('4')), then: noun('b'), else: { formula: 'first' } } },
+				},
+				predicates: {
+					same: { predicate: is('eq', { formula: 'first' }, { formula: 'second' }) },
+					// 沒有前提也成立。
+					plain: { predicate: { op: 'any', args: [is('gte', { op: 'max', args: [noun('x'), noun('y')] }, noun('x')), is('eq', { formula: 'second' }, text('no'))] } },
+					never: { predicate: { op: 'all', args: [is('eq', { formula: 'first' }, text('no')), is('gt', noun('x'), noun('y')), is('eq', noun('a'), text('yes'))] } },
+				},
+			})
+			if (!result.valid)
+				throw new Error(JSON.stringify(result.diagnostics))
+			return result.data
+		}
+		const names = ['same', 'plain', 'never']
+		const claims = names.flatMap(predicate => (['always', 'never', 'defined'] as const).flatMap(kind => [undefined, ...names].map(assume => ({ kind, predicate, ...(assume ? { assume } : {}) }) as ExpressionClaim)))
+		const works = [20_000, 3_000, 1_000, 600, 400, 250, 150, 100, 60, 30, 0]
+		const questions = claims.flatMap(claim => works.map(maxWork => [claim, { limits: { maxWork } }] as const))
+		const searches = new Set<number>()
+		const answers = new Map(questions.map((question) => {
+			vi.mocked(encodeExpression)
+				.mockClear()
+			const answer = proveExpression(texts(), ...question)
+			searches.add(vi.mocked(encodeExpression).mock.calls.length)
+			return [question, answer]
+		}))
+		for (const order of [questions, [...questions].reverse()]) {
+			const shared = texts()
+			for (const question of order) {
+				expect(proveExpression(shared, ...question), JSON.stringify(question))
+					.toEqual(answers.get(question))
+			}
+		}
+		// 四種寫法都找過：原本的、不寫長度的、只看主張、只看前提。
+		expect(Math.max(...searches))
+			.toBe(4)
+	}, 60_000)
+
+	it('gives out copies, so changing an answer does not change the next one', () => {
+		const result = defineExpression({
+			nouns: { x: amount, y: amount, few: DEFINITION.nouns.few! },
+			predicates: {
+				low: { predicate: is('lt', noun('x'), int('5')) },
+				short: { predicate: is('lt', { op: 'count', list: 'few' }, int('2')) },
+				product: { predicate: is('lt', { op: 'mul', args: [noun('x'), noun('y')] }, int('50')) },
+			},
+		})
+		if (!result.valid)
+			throw new Error(JSON.stringify(result.diagnostics))
+		const ask = (predicate: string) => proveExpression(result.data, { kind: 'always', predicate })
+		const changed = (predicate: string, status: string, change: (answer: any) => void) => {
+			const answer = ask(predicate)
+			const before = structuredClone(answer)
+			expect(before.status)
+				.toBe(status)
+			change(answer)
+			expect(ask(predicate))
+				.toEqual(before)
+		}
+		changed('low', 'counterexample', answer => void (answer.inputs.x = '1'))
+		changed('short', 'counterexample', answer => void (answer.inputs.few.length = 0))
+		changed('product', 'incomplete', answer => void answer.diagnostics[0].path.push('changed'))
+	})
 
 	it('does not search or audit again for the same question', () => {
 		const handle = define()

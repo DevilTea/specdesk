@@ -558,6 +558,16 @@ function knownOf(compiled: CompiledExpression): Known {
 	return known
 }
 
+/** 輸入的複本；這裡不依賴執行環境，沒有 `structuredClone`。 */
+function copied<T>(value: T): T {
+	if (Array.isArray(value))
+		return value.map(copied) as T
+	return typeof value === 'object' && value !== null
+		? Object.fromEntries(Object.entries(value)
+			.map(([name, item]) => [name, copied(item)])) as T
+		: value
+}
+
 /** 記著的結果在這份預算下照樣成立：預算相同，或那一次沒有碰到上限、這份預算又放得下它用掉的（搜尋只在超過時才看預算，走的路就一樣）。 */
 function sameWithin({ limits: before, used }: Searched, now: ExpressionProofLimits): boolean {
 	if (before.maxVariables !== now.maxVariables || before.maxSize !== now.maxSize)
@@ -681,7 +691,7 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 		const { found, used: budget, costly } = searched
 		if (found.kind === 'unsupported') {
 			const { reason, path, message } = found.why
-			return incomplete(reason, reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate(path), message)
+			return incomplete(reason, reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate([...path]), message)
 		}
 		if (found.kind === 'large')
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
@@ -690,7 +700,8 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 			return proved('linear', key, { encoding: () => fresh ?? encode(), costly }, budget!.work)
 		if (found.kind === 'unknown')
 			return incomplete('budget', 'PROOF_LIMIT', subject, 'The proof search ran out of budget')
-		return { status: 'candidate', inputs: found.inputs }
+		// 交出去的是複本：呼叫端改了也不會改到記著的。
+		return { status: 'candidate', inputs: copied(found.inputs) }
 	}
 	const result = search()
 	// 限定大小時每一份預算都要算進去，用完就停在前一個大小，不換寫法再找。
