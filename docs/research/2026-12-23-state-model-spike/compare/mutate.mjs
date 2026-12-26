@@ -30,7 +30,7 @@ export const M=[
  ['§1.2','建立時不管 effect，只用 initial','creates|建立',[["t[n]=x;if(!raw&&(hide","t[n]=q.creates&&w.made&&owner[n]===w.made&&D.nouns[n].initial!==undefined?parse(T(n),D.nouns[n].initial):x;if(!raw&&(hide"]],[G,S]],
  ['§1.3','不知道是哪一對主體，卻當成確定','一個操作碰兩種主體|兩種主體|共用的資料',[["sure=!(olds.length>1&&!olds.every(fixed))&&!(byItem&&olds.some(S=>S[0]==='L'))&&","sure="]],[G,S]],
  ['§1.3','別的主體要先有人建立，卻當成確定','creates|建立',[["sure:sure&&!vs.some(([S,i])=>i==='*'&&S!==made&&born.has(S))","sure"]],[Q(84),G,S]],
- ['§3.1','each 沒列主體，也拿來說成立','each 沒列主體',[["&&!anon&&w.sure&&!d.weak.length;","&&!anon&&w.sure;"],["d.weak.length>0,triesOf","false,triesOf"]],[G,S]],
+ ['§3.1','each 沒列主體，也拿來說成立','each 沒列主體',[["&&!anon&&w.sure&&!d.weak.length&&canMake","&&!anon&&w.sure&&canMake"],["d.weak.length>0,triesOf","false,triesOf"]],[G,S]],
  ['§5.1','不看放幾個主體的門檻','',[["if(ok&&!miss.length)return end(q","if(ok)return end(q"]],[Q(85),G,S]],
  ['§5.1','放好幾個主體查，還說確定走不到','',[["if(!limits.some(l=>l.startsWith('每一種主體')))return real","if(true)return real"],["!limits.some(l=>!l.startsWith('設定'))","!limits.some(l=>!l.startsWith('設定')&&!l.startsWith('每一種主體'))"]],[G,S]],
  ['§5.1','數字上限不列成限定，也不算有沒看的走法','',[["if(t==='cut'){open=true;if(cut){cutLists.add(cut);say(","if(t==='cut'){if(!(cut in numCap||cut in numFloor))open=true;if(cut&&(cut in numCap||cut in numFloor))continue;if(cut){cutLists.add(cut);say("]],[G,K,S]],
@@ -61,6 +61,10 @@ export const M=[
  ['§1.5','兩個條件給同一個失敗，一個確定不通過就算確定','',[["v=TOP;dim.add(i)}","v=TOP}"]],[Q(93)]],
  ['§1.5','決策表另一列給同一個結果、讀到不知道，還算確定','',[["if(un||to===undefined||may.size)","may.delete(to);if(un||to===undefined||may.size)"]],[Q(93)]],
  ['§5.1','主體由操作建立時，不看門檻','',[["miss=q.subjProbes.filter(p=>!hits?.includes(p))","miss=q.allBorn?[]:q.subjProbes.filter(p=>!hits?.includes(p))"]],[Q(93)]],
+ // ---- 2026-12-27 對照找到、已經修好的
+ ['§3.2','不知道主體是不是都有了，還當成一定建立得了','',[["const canMake=(c,w,s,p,R,absent)=>{","const canMake=(c,w,s,p,R,absent)=>{return true;"]],[Q(91),Q(80)]],
+ ['§5.1','先少放資料時，建立的主體是不是已經有了當成知道','',[["w.inst[newS]==='*':!types.includes(newS))","w.inst[newS]==='*':false)"]],[Q(91),Q(80)]],
+ ['§1.5','型別的值都建立過了，fresh 挑不到當成不能這樣呼叫','',[["{const k=s.$half?undefined:spent(c,s0);","{const k=undefined;"]],[Q(80)]],
 ]
 if(process.argv[1].endsWith('mutate.mjs')){const[which='all',mode]=process.argv.slice(2),pick=which==='all'?M.map((_,i)=>i):which.split(',').map(Number),made=pick.map(i=>{const[code,name,,reps]=M[i];let s=src;for(const[a,b,n=1]of reps){const c=s.split(a).length-1;if(c!==n)throw new Error(`${i} ${name}：字串出現 ${c} 次，應該 ${n} 次：${a.slice(0,90)}`);s=s.split(a).join(b)}return{i,s}});if(mode==='write'){for(const{i,s}of made)writeFileSync(join(here,`engine/.bug${i}.mjs`),s);console.log(made.map(m=>m.i).join());process.exit()}else if(mode==='check'){console.log(`${made.length} 種都對得上`);process.exit(0)}
  const box=mkdtempSync(join(process.env.TMP_DIR??tmpdir(),'mutate-')),rel=relative(root,here);mkdirSync(join(box,dirname(rel)),{recursive:true});cpSync(here,join(box,rel),{recursive:true});for(const l of['packages','src','node_modules'])symlinkSync(join(root,l),join(box,l));for(const{i,s}of made)writeFileSync(join(box,rel,`engine/model-bug${i}.mjs`),s)
