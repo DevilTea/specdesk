@@ -26,6 +26,7 @@ import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
 import { listEffectFindings } from './effect-values'
 import { changedValueFindings, NO_INNER_LIST, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
+import { outcomeSelectionFindings } from './outcome-selection'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
 import { rankTieFindings } from './rank-ties'
@@ -506,12 +507,12 @@ async function ruleClaims(resource: IndexedResource, index: DerivedIndex, contex
 	return found
 }
 
-/** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`），和操作後的值合不合型別（D519，`effect-results.ts`）。 */
+/** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`），操作後的值合不合型別（D519，`effect-results.ts`），和有沒有輸入選得到每個結果（D531，`outcome-selection.ts`）。 */
 async function operationClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	const world = indexWorld(index)
 	if (resource.deleted || fullSemanticCheck('operation', resource).length > 0 || world.operation(resource.id)?.file !== resource.file) return []
 	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
-	return placed(resource, [...await effectConflictFindings(world, resource.id, lifecycles, context.claims), ...await effectResultFindings(world, resource.id, lifecycles, context.claims)])
+	return placed(resource, [...await effectConflictFindings(world, resource.id, lifecycles, context.claims), ...await effectResultFindings(world, resource.id, lifecycles, context.claims), ...await outcomeSelectionFindings(world, resource.id, lifecycles, context.claims)])
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */

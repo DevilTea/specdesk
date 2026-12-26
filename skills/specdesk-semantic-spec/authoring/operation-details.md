@@ -124,7 +124,7 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 | It reads a table output whose table reads a noun the outcome changes or returns | Read a formula or a Predicate that says the same as the output (a Predicate when the output is a boolean), or the nouns themselves. Those are computed again after the effects; an output is not |
 | It reads the state of a Lifecycle that the outcome moves or creates, also through a table | Anchor it on the state in the Lifecycle instead, **with `assume`**, and add a row that enters the state from values that do not satisfy it yet. Even then only that row checks what this operation does (lifecycles.md, section 3) |
 
-**Started, but not finished** (`checkIncomplete`): `effect.conflict_check_incomplete`, `effect.result_check_incomplete`, `effect.value_check_incomplete`, `anchor.invariant_proof_incomplete`, `operation.composition_check_incomplete`, `operation.event_check_incomplete`.
+**Started, but not finished** (`checkIncomplete`): `effect.conflict_check_incomplete`, `effect.result_check_incomplete`, `effect.value_check_incomplete`, `anchor.invariant_proof_incomplete`, `operation.composition_check_incomplete`, `operation.event_check_incomplete`, `operation.selection_check_incomplete`.
 
 | Cause | Change |
 | --- | --- |
@@ -133,6 +133,7 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 | A counterexample needs stored data that may never exist (`sampling.settled`, operation-values.md) | Say what the stored data must satisfy, in a type or a condition, when the requirement says so |
 | Fewer than 10 inputs select the outcome and satisfy the premise (also `sampling.settled`; the message gives the number) | State bounds from the requirement, or split the premise (checks.md section 3). Otherwise add rows |
 | Comparing two effects on a noun did not finish, and the invariant reads that noun | Close the comparison first, or write one effect |
+| Whether any input gives the outcome was not settled (`operation.selection_check_incomplete`) | Simplify the conditions (checks.md section 3). A row that gets the outcome shows that it can happen, but the finding stays |
 | Too many lists or conditions in one claim | Split the Predicate into smaller invariants |
 
 A condition that is only text does not stop these checks. It refuses nothing, so the inputs it is meant to exclude are checked too and can give a counterexample. It does stop the rows: the model cannot tell their outcome (`example.model_unverifiable`), so they do not count for the invariant. Write the Predicate.

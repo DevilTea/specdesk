@@ -69,7 +69,7 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
  *
  * **結果**（〔推得：D312、D347、D360、D361、D368、D472、D483 (3)、D491 (1)、D505〕）：證明成立不報診斷（invariant 的證據層級升到證明）；證明層和抽樣找到的
  * 反例都是已知矛盾（`sampling.found` 寫是哪一種）；抽樣沒有反例時 invariant 的層級是抽樣通過；沒有完成是檢查沒有完成（D 級）；前提證明了永遠不成立時，invariant 是未完成
- * （`anchor.invariant_vacuous`，比照 `property.vacuous`），兩個 `effect` 的比對不報（這個結果永遠不會被選到，合成的檢查另外報）。讀到的決策表輸出每個輸入都有值、
+ * （`anchor.invariant_vacuous`，比照 `property.vacuous`），兩個 `effect` 的比對不報（這個結果永遠不會被選到，`outcome-selection.ts` 另外報，D531）。讀到的決策表輸出每個輸入都有值、
  * 只是分析超過預算寫不出是哪個時，反例可能不是真的，改報檢查沒有完成。
  *
  * **不證的情況**（層級維持例子一致；報 `anchor.invariant_not_checked`，未完成，寫明原因和怎麼改，D530，最後兩種除外）：invariant 讀到這個結果 `changes` 或 `returns` 列了、卻沒有 `effect` 的名詞（「已表達、模型不可驗」）；讀到這個操作別的結果才回傳的名詞（這個結果之後沒有它的值，
@@ -145,24 +145,93 @@ export function outcomePremise(world: ExpressionWorld, operationId: string, outc
 async function computePremise(world: ExpressionWorld, operationId: string, outcomeId: string, lifecycles: LifecycleDomainResolver): Promise<OutcomePremise> {
 	const operation = world.operation(operationId)
 	if (!operation) return { status: 'incomplete', reason: `the operation ${operationId} does not resolve` }
-	const keyOf = (id: string) => operation.outcomes.find(outcome => outcome.id === id)?.key ?? id
-	const returned = returnedReadByConditions(world, operationId)
+	return unreadPremise(world, operation) ?? premiseIn(world, operation, await compositionOf(world, operationId, lifecycles), outcomeId)
+}
+
+/** 前提讀不出來的操作（validate 另外報了原因）。 */
+function unreadPremise(world: ExpressionWorld, operation: WorldOperation): Extract<OutcomePremise, { status: 'incomplete' }> | undefined {
+	const returned = returnedReadByConditions(world, operation.id)
 	if (returned.length > 0) return { status: 'incomplete', reason: `a condition or permission of the operation reads ${returned.map(noun => world.keyOf(noun) ?? noun).join(', ')}, which the operation returns and which has no value before it (validate reports it)` }
 	// `events` 讀不懂（手改 Git，A 級已經報了）：哪些輸入會換成這個結果不知道。
 	const broken = operation.outcomes.find(outcomeEventsRepaired)
-	if (broken) return { status: 'incomplete', reason: `the events of the outcome ${broken.key} cannot be read (validate reports it)` }
+	return broken ? { status: 'incomplete', reason: `the events of the outcome ${broken.key} cannot be read (validate reports it)` } : undefined
+}
+
+/**
+ * 前提的一部分（{@link selectionParts}）：`given` 是 false 時不要求有來源給它，只看它前面的失敗都沒有給；`route` 不看結果的事件可不可用。`keep` 是留下的部分（`given` 時一定要包含給它的來源，`givers`）。都只會讓前提變寬，
+ * 所以留下的部分已經沒有輸入時，整個前提也沒有。
+ */
+export type PremiseScope = Readonly<{ keep: ReadonlySet<number>; given: boolean; route: boolean }>
+/** 前提的一個部分：一個來源，或一張表宣告不可能的組合（`infeasible`，和表的列分開）。`shown` 是訊息裡怎麼稱呼它，`rank` 是它可能給的失敗裡最前面的位置，宣告不可能的組合是 -1：給得越前面，擋住的結果越多。 */
+export type SelectionPart = Readonly<{ shown: string; infeasible: boolean; rank: number }>
+/**
+ * `routed`：這個結果的前提看不看事件；`givers`：給它、或給它換掉的結果（`whenUnavailable`）的部分：失敗的結果是可能給它的來源，好幾個 `success` 是可能給其中一個的來源。
+ * `replaces`：它換掉的結果。
+ */
+export type SelectionParts = Readonly<{ parts: readonly SelectionPart[]; routed: (outcome: string) => boolean; givers: (outcome: string) => readonly number[]; replaces: (outcome: string) => boolean; premise: (outcome: string, scope?: PremiseScope) => Extract<OutcomePremise, { status: 'complete' }> }>
+
+/** 選到一個操作的每個結果的前提，可以只留一部分（找出為什麼選不到時用，`outcome-selection.ts`）；讀不出來時是原因。 */
+export async function selectionParts(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<SelectionParts | Extract<OutcomePremise, { status: 'incomplete' }>> {
+	const operation = world.operation(operationId)
+	if (!operation) return { status: 'incomplete', reason: `the operation ${operationId} does not resolve` }
+	const unread = unreadPremise(world, operation)
+	if (unread) return unread
 	const composition = await compositionOf(world, operationId, lifecycles)
+	const { sources, declared } = composition
+	const successes = operation.outcomes.filter(outcome => outcome.kind === 'success').map(outcome => outcome.id)
+	const may = (source: ComposedSource, id: string) => source.possible === 'any' || source.possible.has(id)
+	const parts: readonly SelectionPart[] = [
+		...sources.map(({ shown, possible }) => ({ shown, infeasible: false, rank: possible === 'any' ? operation.outcomes.length : operation.outcomes.findIndex(outcome => outcome.kind === 'failure' && possible.has(outcome.id)) })),
+		...declared.map(({ shown }) => ({ shown, infeasible: true, rank: -1 })),
+	]
+	const routes: RouteCache = new Map()
+	const starts = new Map(operation.outcomes.map(outcome => [outcome.id, operation.outcomes.filter(start => start.source !== 'environment' && replacementsFrom(operation, [start.id]).has(outcome.id))]))
+	const givers = new Map([...starts].map(([outcome, from]) => {
+		const given = new Set(from.flatMap(start => start.kind === 'failure' ? [start.id] : successes.length > 1 ? successes : []))
+		return [outcome, sources.flatMap((source, index) => [...given].some(id => may(source, id)) ? [index] : [])]
+	}))
+	/** 表的列分析時已經扣掉宣告不可能的組合。留下列而不留下宣告時，那些組合裡表給什麼不知道。 */
+	const undeclared = (source: ComposedSource, index: number, keep: ReadonlySet<number>): ComposedSource => {
+		const at = declared.findIndex((item, position) => item.source === index && !keep.has(sources.length + position))
+		if (at < 0) return source
+		return { ...source, undecided: { predicate: anyOf([source.undecided?.predicate ?? FALSE, notOf(declared[at]!.predicate)]), why: source.undecided?.why ?? `${source.shown} declares some combinations infeasible` } }
+	}
+	return {
+		parts,
+		routed: outcome => operation.outcomes.some(item => (item.events ?? []).length > 0 && (item.id === outcome || replacementsFrom(operation, [item.id]).has(outcome))),
+		givers: outcome => givers.get(outcome) ?? [],
+		replaces: outcome => (starts.get(outcome) ?? []).some(start => start.id !== outcome),
+		premise: (outcome, scope) => {
+			if (!scope) return premiseIn(world, operation, composition, outcome, { given: true, route: true }, routes)
+			const kept = declared.filter((_, index) => scope.keep.has(sources.length + index))
+			return premiseIn(world, operation, { ...composition, sources: sources.flatMap((source, index) => scope.keep.has(index) ? [undeclared(source, index, scope.keep)] : []), declared: kept, feasible: allOf(kept.map(item => item.predicate)) }, outcome, scope, routes)
+		},
+	}
+}
+
+type RouteCache = Map<string, RouteSelection | undefined>
+
+/** 從 `start` 換到 `target` 的情況；換不到時沒有。 */
+function routeTo(world: ExpressionWorld, operation: WorldOperation, start: StoredOutcome, target: string, routes: RouteCache): RouteSelection | undefined {
+	const key = `${start.id}\u0000${target}`
+	if (!routes.has(key)) routes.set(key, replacementsFrom(operation, [start.id]).has(target) ? selectionFrom(world, operation, start, target) : undefined)
+	return routes.get(key)
+}
+
+function premiseIn(world: ExpressionWorld, operation: WorldOperation, composition: Composition, outcomeId: string, { given, route: routed }: Omit<PremiseScope, 'keep'> = { given: true, route: true }, routes: RouteCache = new Map()): Extract<OutcomePremise, { status: 'complete' }> {
+	const keyOf = (id: string) => operation.outcomes.find(outcome => outcome.id === id)?.key ?? id
 	// 外部系統決定的結果，不知道表宣告了哪些組合不可能時（D517），換過來的路也不算確定；其他結果不受影響。
 	const blind = composition.unlisted.length > 0 && operation.outcomes.find(outcome => outcome.id === outcomeId)?.source === 'environment'
 	const certain: unknown[] = []
 	const possible: unknown[] = []
 	const open: Undecided[] = []
 	for (const start of operation.outcomes) {
-		if (!replacementsFrom(operation, [start.id]).has(outcomeId)) continue
-		const chosen = selectionOf(operation, composition, start)
+		const reached = routeTo(world, operation, start, outcomeId, routes)
+		if (reached === undefined) continue
+		const chosen = selectionOf(operation, composition, start, given)
 		const selection: Selection = blind ? { certain: FALSE, possible: chosen.possible, undecided: composition.unlisted } : chosen
 		if (selection.possible === FALSE) continue
-		const route = selectionFrom(world, operation, start, outcomeId)
+		const route: RouteSelection = routed ? reached : { state: TRUE }
 		if (route.state !== undefined) {
 			certain.push(allOf([selection.certain, route.state]))
 			possible.push(allOf([selection.possible, route.state]))
@@ -179,10 +248,10 @@ async function computePremise(world: ExpressionWorld, operationId: string, outco
 /**
  * 一個操作的合成（D463 (3)）：每個來源（{@link operationOutcomeSources}）給每個結果的條件（`gives`）、可能給的結果和沒有答案的輸入（`undecided`：表的缺口和矛盾、讀到的值
  * 求不出、整張表不合法），以及不會發生的組合。只有文字的錨點（`optional`）給不給都可能，投影掉。`partition` 是一張分析完的表：每個可能的輸入落在一個結果的列、缺口或矛盾裡，
- * 所以不在 `unread` 裡時，落在一個結果的列就是表給那個結果。`feasible` 是不在宣告不可能的組合裡（{@link declaredPossible}），`unlisted` 是讀不出宣告了什麼的表（只影響外部系統決定的結果，D517）。`unread` 是讀到的值求不出、或規則互相矛盾的輸入（矛盾的可能是別的輸出，那裡照樣落在一個結果的列裡）。
+ * 所以不在 `unread` 裡時，落在一個結果的列就是表給那個結果。`declared` 是不在每張表宣告不可能的組合裡（{@link declaredPossible}；`source` 是那張表的來源），`feasible` 是全部的，`unlisted` 是讀不出宣告了什麼的表（只影響外部系統決定的結果，D517）。`unread` 是讀到的值求不出、或規則互相矛盾的輸入（矛盾的可能是別的輸出，那裡照樣落在一個結果的列裡）。`shown` 是訊息裡怎麼稱呼它。
  */
-type ComposedSource = Readonly<{ possible: ReadonlySet<string> | 'any'; gives: ReadonlyMap<string, unknown>; optional?: string; undecided?: Undecided; partition?: Readonly<{ unread: unknown }> }>
-type Composition = Readonly<{ sources: readonly ComposedSource[]; feasible: unknown; unlisted: readonly Undecided[] }>
+type ComposedSource = Readonly<{ shown: string; possible: ReadonlySet<string> | 'any'; gives: ReadonlyMap<string, unknown>; optional?: string; undecided?: Undecided; partition?: Readonly<{ unread: unknown }> }>
+type Composition = Readonly<{ sources: readonly ComposedSource[]; declared: readonly Readonly<{ shown: string; source: number; predicate: unknown }>[]; feasible: unknown; unlisted: readonly Undecided[] }>
 /** 選到一個結果的條件：確定的、可能的（沒有答案的來源給什麼都算），和求不出的部分。 */
 type Selection = Readonly<{ certain: unknown; possible: unknown; undecided: readonly Undecided[] }>
 
@@ -201,28 +270,29 @@ function compositionOf(world: ExpressionWorld, operationId: string, lifecycles: 
 
 async function computeComposition(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<Composition> {
 	const sources: ComposedSource[] = []
-	const feasible: unknown[] = []
+	const declared: Readonly<{ shown: string; source: number; predicate: unknown }>[] = []
 	const unlisted: Undecided[] = []
 	for (const source of await operationOutcomeSources(world, operationId, lifecycles)) {
 		const { possible } = source
 		if (source.kind === 'anchor') {
 			const dangling = `an anchor of the Rule ${source.rule} gives an outcome this operation does not have (validate reports it)`
 			if (source.predicate === undefined) {
-				sources.push({ possible, gives: new Map(), ...(source.outcome === undefined ? { undecided: { predicate: TRUE, why: dangling } } : { optional: source.outcome }) })
+				sources.push({ shown: 'an anchor with text only', possible, gives: new Map(), ...(source.outcome === undefined ? { undecided: { predicate: TRUE, why: dangling } } : { optional: source.outcome }) })
 				continue
 			}
+			const named = `the Predicate ${world.keyOf(source.predicate) ?? source.predicate}`
 			// 求不出值時不能算成立，也不能算不成立：先問求不求得出，前提才不會因為求到它而整個求不出、那些輸入默默不見（D495 (1)）。
 			const defined = definedSource(world, { predicate: source.predicate })
 			const fails = allOf([defined, notOf({ predicate: source.predicate })])
-			const read = withoutValue(defined, `the Predicate ${world.keyOf(source.predicate) ?? source.predicate} of the Rule ${source.rule}`, await undecidedIn(world, referencesOf({ holds: { predicate: source.predicate } }), lifecycles))
+			const read = withoutValue(defined, `${named} of the Rule ${source.rule}`, await undecidedIn(world, referencesOf({ holds: { predicate: source.predicate } }), lifecycles))
 			const undecided = source.outcome === undefined ? { predicate: anyOf([fails, ...(read === undefined ? [] : [read.predicate])]), why: dangling } : read
-			sources.push({ possible, gives: new Map(source.outcome === undefined ? [] : [[source.outcome, fails]]), ...(undecided === undefined ? {} : { undecided }) })
+			sources.push({ shown: named, possible, gives: new Map(source.outcome === undefined ? [] : [[source.outcome, fails]]), ...(undecided === undefined ? {} : { undecided }) })
 			continue
 		}
 		const shown = `the decision table ${source.table}`
 		if (source.problem !== undefined) {
 			if (source.unlisted) unlisted.push({ predicate: TRUE, why: `${shown} ${source.problem}, so which combinations it declares infeasible is not known` })
-			sources.push({ possible, gives: new Map(), undecided: { predicate: TRUE, why: `${shown} ${source.problem}` } })
+			sources.push({ shown, possible, gives: new Map(), undecided: { predicate: TRUE, why: `${shown} ${source.problem}` } })
 			continue
 		}
 		const defined = columnsDefined(world, source.columns.values())
@@ -232,10 +302,11 @@ async function computeComposition(world: ExpressionWorld, operationId: string, l
 		const undecided = own === FALSE ? read : { predicate: anyOf([own, ...(read === undefined ? [] : [read.predicate])]), why: [`${shown} ${noSingleAnswer(source.gaps, source.contradictions)}`, ...(read === undefined ? [] : [read.why])].join('; ') }
 		const gives = new Map<string, unknown>()
 		for (const row of source.rows) gives.set(row.outcome, anyOf([gives.get(row.outcome) ?? FALSE, region(row.boxes)]))
-		sources.push({ possible, gives, partition: { unread: anyOf([read?.predicate ?? FALSE, region(source.contradictions)]) }, ...(undecided === undefined ? {} : { undecided }) })
-		feasible.push(await declaredPossible(world, source, lifecycles))
+		sources.push({ shown, possible, gives, partition: { unread: anyOf([read?.predicate ?? FALSE, region(source.contradictions)]) }, ...(undecided === undefined ? {} : { undecided }) })
+		const possibleInputs = await declaredPossible(world, source, lifecycles)
+		if (possibleInputs !== TRUE) declared.push({ shown, source: sources.length - 1, predicate: possibleInputs })
 	}
-	return { sources, feasible: allOf(feasible), unlisted }
+	return { sources, declared, feasible: allOf(declared.map(item => item.predicate)), unlisted }
 }
 
 /**
@@ -273,9 +344,9 @@ const noSingleAnswer = (gaps: StoredRegion, contradictions: StoredRegion) => `ha
 /**
  * 合成選到一個結果的條件（換結果之前；D463 (3)），和例子列的合成同一套規則：有來源給失敗的結果時取 `outcomes` 順序最前面的；沒有答案的來源可能給更前面的失敗時求不出，只可能給
  * 後面的、或同一個（別的來源已經確定給了）時不影響。都沒有失敗時是唯一的 `success`，好幾個 `success` 時是表決定的那一個：沒有表決定、決定不同的，或有一張可能給 `success` 的表
- * 沒有答案時求不出。外部決定的結果不看表給什麼，只排除表宣告不可能的組合（D517）。
+ * 沒有答案時求不出。外部決定的結果不看表給什麼，只排除表宣告不可能的組合（D517）。`given` 是 false 時不看有沒有來源給它（{@link PremiseScope}）。
  */
-function selectionOf(operation: WorldOperation, composition: Composition, outcome: StoredOutcome): Selection {
+function selectionOf(operation: WorldOperation, composition: Composition, outcome: StoredOutcome, given = true): Selection {
 	if (outcome.source === 'environment') return { certain: composition.unlisted.length > 0 ? FALSE : composition.feasible, possible: composition.feasible, undecided: composition.unlisted }
 	const order = new Map(operation.outcomes.map((item, index) => [item.id, index]))
 	const successes = operation.outcomes.filter(item => item.kind === 'success').map(item => item.id)
@@ -307,13 +378,13 @@ function selectionOf(operation: WorldOperation, composition: Composition, outcom
 		certain.push(avoids(source, earlier))
 		possible.push(anyOf([avoids(source, earlier), unanswered(source, earlier)]))
 	}
-	if (outcome.kind === 'failure') {
+	if (given && outcome.kind === 'failure') {
 		const own = new Set([outcome.id])
 		for (const source of composition.sources) note(source, own)
 		certain.push(anyOf(composition.sources.map(source => surely(source, outcome.id))))
 		possible.push(anyOf(composition.sources.flatMap(source => [surely(source, outcome.id), unanswered(source, own)])))
 	}
-	else if (successes.length > 1) {
+	else if (given && outcome.kind === 'success' && successes.length > 1) {
 		const every = new Set(successes)
 		for (const source of composition.sources) note(source, every)
 		// 表確定決定這個 `success`：有表給它，可能給 `success` 的表都有答案、而且沒有給別的。
@@ -326,7 +397,7 @@ function selectionOf(operation: WorldOperation, composition: Composition, outcom
 			...others.flatMap((left, at) => others.slice(at + 1).map(right => allOf([left, right]))),
 		]))
 	}
-	const undecided = [...relevant, ...(outcome.kind === 'success' && successes.length > 1 ? [{ predicate: TRUE, why: 'no decision table decides between the success outcomes for some inputs, or several decide different ones' }] : [])]
+	const undecided = [...relevant, ...(given && outcome.kind === 'success' && successes.length > 1 ? [{ predicate: TRUE, why: 'no decision table decides between the success outcomes for some inputs, or several decide different ones' }] : [])]
 	return { certain: allOf(certain), possible: allOf(possible), undecided }
 }
 
@@ -721,7 +792,7 @@ const ASSUME_NAME = 'operationConclusionAssume'
 
 /** 問什麼：性質成不成立；或求 `holds` 會不會讀到沒有的值（`given`，D498 (1)）、會不會並列（`settled`，D498 (2)），前提求不出值的輸入不算。`own` 是只問 `holds` 自己直接讀到的、自己寫的。`fits`、`linked` 不看 `holds`，問 `followUp` 算出的值合不合型別、`noun` 的 ref 指不指得到（D519，`effect-results.ts`）；`only` 是只做一半：`proof` 只證明，證不出來時不抽樣；`witness` 只抽樣找一組檢查得到的輸入，找到就回 `proved`（另外已經知道沒有反例時用）。 */
 export type ConclusionClaim = 'property' | Readonly<{ kind: 'given' | 'settled'; own: boolean }> | Readonly<{ kind: 'fits'; only?: 'proof' | 'witness' }> | Readonly<{ kind: 'linked'; noun: string; only?: 'proof' | 'witness' }>
-/** 問 `fits`、`linked` 時：`invalid` 是反例裡不合法的地方和原因，`unreached` 是證明了沒有輸入檢查得到（值都求不出來等；抽樣沒有碰到的不算），`unwritten` 是內容本身有錯、寫不成定義（validate 另外報）。 */
+/** 問 `fits`、`linked` 時：`invalid` 是反例裡不合法的地方和原因，`unreached` 是證明了沒有輸入檢查得到（值都求不出來等；抽樣沒有碰到的不算），`unwritten`（不管問什麼）是內容本身有錯、寫不成定義（validate 另外報）。 */
 export type InvalidPlace = Readonly<{ invalid?: string; unreached?: true; unwritten?: true }>
 /** 問會不會讀到沒有的值時：反例裡讀到它的公式或 Predicate（`holds` 自己讀到時沒有）和沒有給的名詞或欄位；沒有找到、但別的失敗擋著時 `unsettled` 是原因。 */
 type AbsentPlace = Readonly<{ owner?: string; unsettled?: string } & MissingValue>
@@ -957,7 +1028,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 	const compiled = compileDefinitions(world, closure, undefined, definedness ? { predicates: { [PROPERTY_NAME]: property.holds, [ASSUME_NAME]: assume } } : { properties: { [PROPERTY_NAME]: stored } })
 	if (!compiled.result.valid) {
 		const diagnostic = compiled.result.diagnostics[0]
-		return { closure, verdict: { status: 'incomplete', reason: `the check does not compile (${diagnostic ? `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}` : 'unknown'})` }, cost: 0, ...(asked && diagnostic?.code !== 'DEFINITION_LIMIT' ? { unwritten: true } : {}) }
+		return { closure, verdict: { status: 'incomplete', reason: `the check does not compile (${diagnostic ? `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}` : 'unknown'})` }, cost: 0, ...(diagnostic?.code !== 'DEFINITION_LIMIT' ? { unwritten: true } : {}) }
 	}
 	if (asked && claim !== 'property' && 'only' in claim) {
 		if (claim.only === 'proof') return { closure, verdict: proveClaim(compiled.result.data, asked).status === 'proved' ? { status: 'proved' } : { status: 'incomplete', reason: 'the proof did not succeed' }, cost: 1 }
@@ -1046,7 +1117,7 @@ export function readsReturned(world: ExpressionWorld, operation: string, effects
 export type ClaimPlace = 'executor' | 'here'
 
 /** 在 `where` 算一個主張；算不出來（`ClaimRunError`）時 `forget` 把它從快取拿掉，下一次重新算。 */
-export function inPlace<Check extends ConclusionCheck>(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<Check>, forget: () => void): Promise<Check> {
+export function inPlace<Check>(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<Check>, forget: () => void): Promise<Check> {
 	const found = where === 'here' ? compute() : runClaim<Check>(world, claim)
 	found.catch(forget)
 	return found

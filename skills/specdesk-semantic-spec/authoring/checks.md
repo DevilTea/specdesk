@@ -28,7 +28,7 @@
 | --- | --- | --- | --- |
 | error | wrong type, missing target | Yes | Fix |
 | `knownContradiction` | `example.mismatch`, `formula.result_out_of_range`, `property.counterexample`, `effect.conflict`, `decision_table.contradiction` | When this change set causes it | Fix the cause |
-| `unfinished` | `*.value_absent`, `*.order_tied`, `decision_table.gap`, `operation.outcome_not_given`, `operation.change_not_computed`, `anchor.invariant_not_checked` | No | Decide from the requirement and write it. The last two: operation-details.md, section 4 |
+| `unfinished` | `*.value_absent`, `*.order_tied`, `decision_table.gap`, `operation.outcome_not_given`, `operation.outcome_never_selected`, `operation.change_not_computed`, `anchor.invariant_not_checked` | No | Decide from the requirement and write it. The last two: operation-details.md, section 4 |
 | `checkIncomplete` | `*_check_incomplete`, `*.sampling_incomplete`, `example.evaluation_incomplete` | No | Make it checkable (section 3) |
 | `information` | `semantic.text_number_unmarked`, `operation.failures_overlap`, `example.list_order` | No | Read each one |
 
