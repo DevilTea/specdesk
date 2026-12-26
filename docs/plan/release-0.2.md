@@ -81,6 +81,8 @@
 | 22 | 新的表 `rejection_counts`：寫入和 merge 被拒的次數，只記原因、日期和專案 |
 | 23 | `change_sets` 多一欄 `merge_wait`：「算完後 merge」是誰按的、按的時候的版本 |
 
+轉移過 specdesk 自己的規格的實例，可以把轉移期間被拒的次數補進 `rejection_counts`：先跑 `specdesk project rejections backfill <slug> spec-migration-2026-12-17 --dry-run`，看過結果再拿掉 `--dry-run`。不做也不影響升級。
+
 規格 repo 不用轉換。但是**新版寫過的規格，舊版讀不了**，所以退版時規格 repo 也要回到升級前。用 `53d3409b6` 讀新版寫的規格試過：連只有一個 Feature、一條公式的規格都報錯（新版的 Feature 多了 `rank`），用到新格式的報更多。同樣跟著 `main` 的實例也要注意：#339 之前的版本讀不了結果的 `choices` 和錨點的 `choice`，會報 `semantic.unknown_field`、`semantic.invalid_value`。資料庫也一樣：舊版看到較新的資料庫就拒絕啟動（`database.schema_newer`），什麼都不改。
 
 ## 既有的規格可能多出或少掉的診斷
@@ -115,7 +117,7 @@
 | 多出 `operation.change_not_computed` | `changes` 列的名詞沒有 `effect`，也不是由定義算出的，所以操作後的值不知道，也沒有檢查。以前沒有提示。補上 `effect`；那個結果其實不會改它時，從 `changes` 拿掉。只提醒，不擋 merge |
 | 多出 `anchor.invariant_not_checked` | 不變量在這個結果完全沒有查：沒有證明，也沒有抽樣。以前沒有提示，看起來像通過。訊息寫了是哪個結果、原因和怎麼改，細節看 skill 的 `authoring/operation-details.md` 第 4 節。只提醒，不擋 merge |
 | 多出 `operation.outcome_never_selected` | 證明了沒有任何合法輸入會得到這個結果，所以它的 `effect` 和不變量都沒有輸入可以檢查。例如條件同時要「庫存 ≥ 5」和「庫存 ≤ 3」，或前面的失敗每次都先成立。以前多半沒有提示。訊息寫了是哪些條件；同一個原因讓好幾個結果都選不到時只有一筆，位置在第一個結果，訊息列出全部；先對需求，再改條件、改 `outcomes` 的順序，或拿掉那個結果。只提醒，不擋 merge |
-| 多出 `operation.selection_check_incomplete` | 上面那種檢查沒有查完，或主張超過 `SPECDESK_CLAIM_LIMIT`，而且沒有例子列算出這個結果。加一列會走到它的例子就會消失；擋在前面的條件只寫了文字時，先把它寫成 Predicate。只提醒，不擋 merge |
+| 多出 `operation.selection_check_incomplete` | 上面那種檢查沒有查完，或主張超過 `SPECDESK_CLAIM_LIMIT`，而且沒有例子列算出這個結果。加一列會走到它的例子就會消失（輸入要合法，狀態要走得到，也不能落在宣告不可能的組合裡）；擋在前面的條件只寫了文字時，先把它寫成 Predicate。只提醒，不擋 merge |
 | 以前「已證明」或「檢查沒有完成」的不變量變成 `anchor.effect_breaks_invariant` | 只看這一次呼叫的值（參數、回傳的名詞，和由它們算出的）的不變量，不再先假設操作前成立。以前的「已證明」沒有意義。把不收的呼叫寫成有 Predicate 的條件、縮小參數的型別，或更正不變量。條件只有文字時不會排除任何呼叫 |
 | 外部系統決定的結果（`source: "environment"`）上，有些矛盾消失 | 決策表宣告不可能的組合不再拿來當反例 |
 | 決策表有宣告不可能的組合時，少數操作多出矛盾 | 宣告的欄求不出值時，以前整個排除、漏掉了真的矛盾 |
