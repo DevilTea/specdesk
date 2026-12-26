@@ -249,7 +249,7 @@
       - 診斷是 `operation.changes_returned_noun` 和 `operation.param_computed_returned_noun`〔推得：D515、D472〕：位置在 `changes`、`params` 的那一項，回傳它的那個操作在 `returns` 的那一項也報一筆，所以改哪一邊、交接帶到哪一邊都看得到。已軟刪除的操作不算。
       - 好幾個操作可以回傳同一個名詞，同一個操作的好幾個結果也可以〔推得：D515〕。
       - 列在 `returns`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞另外是未完成〔推得：D515、D472〕（`operation.return_not_computed`，D 級，位置是 `/outcomes/<i>/returns/<j>`），不擋 merge。`source: "environment"` 的結果也報：它發不發生由外部系統決定，發生之後回傳什麼還是規格的內容。
-      - 列在 `changes`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞也是未完成〔共識：D530〕（`operation.change_not_computed`，D 級，位置是 `/outcomes/<i>/changes/<j>`，`target` 是名詞），不擋 merge。每個名詞一筆，`source: "environment"` 的結果也報，已刪除的名詞不報。模型只知道它會變、不知道變成什麼，所以操作後的值都沒有查。系統挑的名詞不報：它不能列在 `changes`，同一個操作的由寫入檢查報（`semantic.operation_choice_conflict`），別的操作的由 `operation.changes_chosen_noun` 報〔推得：D524、D530〕。
+      - 列在 `changes`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞也是未完成〔共識：D530〕（`operation.change_not_computed`，D 級，位置是 `/outcomes/<i>/changes/<j>`，`target` 是名詞），不擋 merge。每個名詞一筆，`source: "environment"` 的結果也報，已刪除的名詞不報。模型只知道它會變、不知道變成什麼，所以操作後的值都沒有查。系統挑的名詞不報：它不能列在 `changes`，同一個操作的由寫入檢查報（`semantic.operation_choice_conflict`），別的操作的由 `operation.changes_chosen_noun` 報〔推得：D524、D530〕。別的操作回傳的名詞也不報：它留在 `changes` 就會被 `operation.changes_returned_noun` 擋，寫了 `effect` 也一樣，所以訊息不教人寫 `effect`；讀它的 invariant 的 `anchor.invariant_not_checked` 說要從 `changes` 拿掉，把回傳的值存進另一個名詞再讀〔推得：D515、D530〕。
       - 回傳的 list 名詞整份換成一個清單公式：`set: { <list 名詞>: { formula: <清單公式> } }`。`map`、`edit` 改的是清單原本的內容，操作前沒有，所以是 `effect.reads_returned_noun`（B 級）。
         - 目前的限制：`record` 或清單的一筆裡面的清單還寫不出怎麼算，只有可以不給的能寫成「沒有」；每一筆裡面有清單，或有文字、整數、識別值的集合的 list 名詞，也還不能整份換掉。
     - 決策表錨在好幾個操作上時，操作欄寫明是別的操作的列不算這個操作讀的〔推得：D515、D489 (2)〕：只有那些列看的欄可以是這個操作回傳、操作前沒有值的名詞。沒有操作欄，或有一列分不出來時照算。
