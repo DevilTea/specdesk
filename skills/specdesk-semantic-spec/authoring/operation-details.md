@@ -112,7 +112,7 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 
 Two different answers. Neither blocks the merge, and neither is a pass.
 
-**Not checked at all** (`unfinished`). Something is not written, or the claim reads what cannot be computed after the operation, so nothing was proved and nothing was tried. Making the claim simpler does not help.
+**Not checked at all** (`unfinished`). Something is not written, or the claim reads what cannot be computed after the operation, so nothing was tried. Making the claim simpler does not help.
 
 - `operation.change_not_computed`: a noun in `changes` has no `effect` and no `definedBy`. Nothing says what it is afterwards, so no check looks at its new value. Write the effect, or take the noun out of `changes` when the outcome leaves it as it was.
 - `anchor.invariant_not_checked`: the invariant has no result for this outcome. Until it is fixed, only the rows check it. The message says which outcome, why, and what to change:
@@ -121,7 +121,7 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 | --- | --- |
 | It reads a noun in `changes` that has no effect | Write the effect. When another operation picks or returns the noun, an effect is refused too: take the noun out of `changes`, set another noun in that operation, and read that one. For a picked noun its effect can read the pick; for a returned noun repeat the expression that computes it, because an effect cannot read a returned noun |
 | It reads a returned noun that this outcome does not return | Anchor it on an outcome that returns the noun |
-| It reads a returned noun that no effect computes | Write the effect. When there is no way to write it yet (operation-values.md), say so in the statement |
+| It reads a returned noun that no effect computes | Write the effect. If there is no way yet (operation-values.md), say so in the statement |
 | It reads a table output whose table reads a noun the outcome changes or returns | Read a formula or a Predicate that says the same as the output (a Predicate when the output is a boolean), or the nouns themselves. Those are computed again after the effects; an output is not |
 | It reads the state of a Lifecycle that the outcome moves or creates, also through a table | Anchor it on the state in the Lifecycle instead, **with `assume`**, and add a row that enters the state from values that do not satisfy it yet. Even then only that row checks what this operation does (lifecycles.md, section 3) |
 
@@ -133,13 +133,14 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 | `whenUnavailable` outcomes replace each other in a circle | Break the circle |
 | A counterexample needs stored data that may never exist (`sampling.settled`, operation-values.md) | Say what the stored data must satisfy, in a type or a condition, when the requirement says so |
 | Fewer than 10 inputs select the outcome and satisfy the premise (also `sampling.settled`; the message gives the number) | State bounds from the requirement, or split the premise (checks.md section 3). Otherwise add rows |
+| The invariant has no value after the outcome for some inputs (a division by zero) | Refuse them, or give the formula a value there |
 | Comparing two effects on a noun did not finish, and the invariant reads that noun | Close the comparison first, or write one effect |
 | Whether any input gives the outcome was not settled (`operation.selection_check_incomplete`) | Add an example row whose inputs give the outcome, with the outcome as an expected column. When the row computes to that outcome the finding goes away; a row that only expects it does not count, nor one in a state the Lifecycle never reaches or a combination a table declares infeasible. If a condition in the way has only text, write it as a Predicate first |
 | Too many lists or conditions in one claim | Split the Predicate into smaller invariants |
 
 A condition that is only text does not stop these checks. It refuses nothing, so the inputs it is meant to exclude are checked too and can give a counterexample. It does stop the rows: the model cannot tell their outcome (`example.model_unverifiable`), so they do not count for the invariant. Write the Predicate.
 
-Two effects that give a noun different values are reported once, as `effect.conflict`. An invariant that reads that noun has no result either, and nothing more is said about it: fix the conflict, then look again.
+Two effects that give a noun different values are reported once, as `effect.conflict`. An invariant that reads that noun has no result either: fix the conflict, then look again.
 
 An outcome with `source: "environment"` is checked for every input, except combinations that the operation's tables declare `infeasible`.
 

@@ -4,7 +4,7 @@
 
 | Level | What it means | What you may say |
 | --- | --- | --- |
-| **proved** | True for every input the types allow | "Proved" |
+| **proved** | True for every input the types allow, and it has a value for each | "Proved" |
 | **bounded** | True for every input with at most N items in each list before the operation | "Holds for lists up to N items; longer ones are not checked" |
 | **sampled** | No counterexample among a limited number of random inputs | "Not proved; no counterexample found" |
 | **examples** | The written rows agree | "Holds for these rows" |

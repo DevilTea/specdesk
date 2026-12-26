@@ -93,12 +93,32 @@ describe('an invariant that always has a value after the outcome', () => {
 	})
 
 	it('does not ask again when the outcome changes nothing the invariant reads', async () => {
-		// 操作後的值就是操作前的值：`count` 是 0 時操作前就求不出值，由公式自己報。只讀這次呼叫的參數時也一樣。
-		for (const params of [[], ['count']]) {
-			const { verdict, engine } = await checked(COUNT, SHARE, operation({}, params), kept(atMost(f('share'), 6)))
-			expect(verdict).toEqual({ status: 'proved' })
-			expect((await validate(engine)).map(item => item.code)).toContain('formula.evaluation_failure')
-		}
+		// 操作後的值就是操作前的值，而前提已經說操作前成立，也就求得出值：`count` 是 0 時由公式自己報。
+		const { verdict, engine } = await checked(COUNT, SHARE, operation({}), kept(atMost(f('share'), 6)))
+		expect(verdict).toEqual({ status: 'proved' })
+		expect((await validate(engine)).map(item => item.code)).toContain('formula.evaluation_failure')
+	})
+
+	it('asks when nothing is assumed before the operation, because the Predicate reads only the params of the call (D521, D539)', async () => {
+		// `less` 是 `count` 減 1，`count` 是 0 時超出範圍。
+		const LESS = formula('less', range(0, 1), op('sub', n('count'), int(1)))
+		const holds = kept(atMost(f('less'), 1))
+		const { verdict, reason } = await checked(COUNT, LESS, operation({}, ['count']), holds)
+		expect(verdict).toMatchObject({ status: 'incomplete', certain: true, settled: true })
+		expect(reason).toContain('the formula less is outside its declared range')
+		// 條件排除了那一組時照樣是證明。
+		const guarded = { ...operation({}, ['count']), data: { key: 'go', title: 'go', params: ['count'], outcomes: [{ key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure' }, { key: 'done', code: 'DONE', title: 'done', kind: 'success' }] } } as SemanticOperation
+		expect(await verdictOf(COUNT, LESS, guarded, requires('some', op('gte', n('count'), int(1))), holds)).toEqual({ status: 'proved' })
+		// 同一個參數、別的結果會改它：算存著的資料，前提有「操作前成立」。
+		const stored = { ...guarded, data: { key: 'go', title: 'go', params: ['count'], outcomes: [{ key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure', changes: ['count'] }, { key: 'done', code: 'DONE', title: 'done', kind: 'success' }] } } as SemanticOperation
+		expect(await verdictOf(COUNT, OTHER, LESS, stored, requires('small', atMost(n('other'), 1)), holds)).toEqual({ status: 'proved' })
+	})
+
+	it('has no result when no input satisfies the premise, also when only trying every input shows that (D539)', async () => {
+		const go = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: 'go', outcomes: [{ key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure' }, { key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: ['count'] }] } } as SemanticOperation
+		// 兩個 0..2 的整數相乘不會是 3：不是線性的，證明層看不出來。操作後的 `gap` 是 `other` 的平方，2 時超出範圍。
+		const gap = formula('gap', range(0, 3), op('mul', n('count'), n('other')))
+		expect(await verdictOf(COUNT, OTHER, gap, go, requires('three', op('eq', op('mul', n('count'), n('other')), int(3))), effect({ count: n('other') }), kept(atMost(f('gap'), 3)))).toEqual({ status: 'vacuous' })
 	})
 
 	it('is proved although the conditions multiply nouns, when the Predicate has a value for every valid input', async () => {

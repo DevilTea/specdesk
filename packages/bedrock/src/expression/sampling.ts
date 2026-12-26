@@ -56,13 +56,13 @@ export interface ExpressionSampleCounts {
  *   `minimal` 是有沒有縮到局部最小：拿掉 list 的任何一筆、任何一個數值往 0（或範圍最靠近 0 的一端）走一格、enum 換成
  *   排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小的預算先用完時是 false。
  * - `incomplete`：`invalid` 是 handle 或主張不合法；`no-samples` 是沒有任何樣本檢查到主張（全部是前提不成立、捨棄或
- *   求值失敗）；`few-samples` 是檢查到主張的輸入少於 {@link MIN_CHECKED_SAMPLES} 種（`distinct`），都沒有反例，也不知道還有沒有別種；`limit` 是主張是 `defined`、而且有樣本超過求值的上限（`diagnostics` 是那個上限）；`budget` 是比對樣式的步數用完，沒有
+ *   求值失敗），合法的輸入本來就不多、每一種都看過而且前提都不成立時另外有 `exhausted`；`few-samples` 是檢查到主張的輸入少於 {@link MIN_CHECKED_SAMPLES} 種（`distinct`），都沒有反例，也不知道還有沒有別種；`limit` 是主張是 `defined`、而且有樣本超過求值的上限（`diagnostics` 是那個上限）；`budget` 是比對樣式的步數用完，沒有
  *   檢查完全部的樣本，也還沒找到反例（`counts` 是用完之前檢查的）。
  */
 export type ExpressionSampleResult
 	= | { status: 'passed', counts: ExpressionSampleCounts, distinct?: number, exhausted?: true }
 		| { status: 'counterexample', inputs: ExpressionInputs, followUp?: ExpressionInputs, diagnostic?: ExpressionDiagnostic, minimal: boolean, counts: ExpressionSampleCounts }
-		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'few-samples' | 'limit' | 'budget', counts?: ExpressionSampleCounts, distinct?: number, diagnostics: readonly ExpressionDiagnostic[] }
+		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'few-samples' | 'limit' | 'budget', counts?: ExpressionSampleCounts, distinct?: number, exhausted?: true, diagnostics: readonly ExpressionDiagnostic[] }
 
 /**
  * 先證明、證不出再抽樣的結果（D347 第 4 點）：
@@ -70,7 +70,7 @@ export type ExpressionSampleResult
  * - `counterexample`：反例，縮小過；`found` 是證明層找到的還是抽樣找到的。
  * - `sampled`：證不出（`proof` 是原因），抽樣沒有反例；`distinct`、`exhausted` 同 {@link ExpressionSampleResult}。`bounded` 是限定大小查到幾筆（bounded-proof.ts）：證不出的原因是預算用完或 list 沒有 `maxItems`，而且至少查完一筆時才有。限定大小全部成立、
  *   而且碰得到要緊的地方時，檢查到的樣本再少也是這個結果：那是證明，不靠抽樣，`counts` 照實寫。
- * - `incomplete`：主張不合法，或證不出、抽樣也沒有完成（`proof` 是證不出的原因，`bounded` 同上）。問第二組輸入合不合法、而且證得出沒有反例時，找不到一組檢查得到的輸入也是（這時沒有 `proof`）。`vacuous` 是主張是性質（或 `fits`、`linked`）、而且證明了沒有
+ * - `incomplete`：主張不合法，或證不出、抽樣也沒有完成（`proof` 是證不出的原因，`bounded` 同上，`exhausted` 同 {@link ExpressionSampleResult} 的 `no-samples`）。問第二組輸入合不合法、而且證得出沒有反例時，找不到一組檢查得到的輸入也是（這時沒有 `proof`）。`vacuous` 是主張是性質（或 `fits`、`linked`）、而且證明了沒有
  *   任何輸入檢查得到它（前提不會成立、第二組輸入一定超出範圍，或求值一定失敗）；`method` 是這個證明的方法。
  */
 export type ExpressionCheckResult
@@ -78,7 +78,7 @@ export type ExpressionCheckResult
 		| { status: 'incomplete', reason: 'vacuous', method: ExpressionProofMethod }
 		| { status: 'counterexample', found: 'proof' | 'sample', inputs: ExpressionInputs, followUp?: ExpressionInputs, diagnostic?: ExpressionDiagnostic, minimal: boolean, counts?: ExpressionSampleCounts }
 		| { status: 'sampled', proof: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts: ExpressionSampleCounts, distinct?: number, exhausted?: true, bounded?: ExpressionBounded }
-		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'few-samples' | 'limit' | 'budget', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, distinct?: number, bounded?: ExpressionBounded, diagnostics: readonly ExpressionDiagnostic[] }
+		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'few-samples' | 'limit' | 'budget', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, distinct?: number, exhausted?: true, bounded?: ExpressionBounded, diagnostics: readonly ExpressionDiagnostic[] }
 
 /** 抽樣檢查一個主張（或 mutant、分支、切換點）時最多比對幾步樣式；縮小反例另外有一份一樣多的。 */
 export const MAX_SAMPLE_STEPS = 10_000_000
@@ -330,12 +330,19 @@ function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression
 			}
 		}
 	}
+	/** 合法的輸入本來就不多時每一種都看一次：前提在每一種上都不成立嗎。只看，不算進樣本數。 */
+	const everyUnmet = (): boolean => {
+		if (counts.unmet !== counts.samples)
+			return false
+		const every = everySample(space, settings.samples * EVERY)
+		return every !== undefined && every.length > 0 && [...repairedSamples(space, every)].every(candidate => spend(steps, () => checkClaim(handle, target, inputsOf(space, candidate)))?.outcome === 'unmet')
+	}
 	// 「求值不會失敗」的主張碰到求值的上限時不能算通過：上限不在主張的範圍裡，這個樣本沒有檢查到（D395）。
 	if ((target.kind === 'defined' || asksFailure(target.kind)) && limit)
 		return { status: 'incomplete', reason: 'limit', counts, diagnostics: [limit] }
 	if (counts.checked === 0) {
 		const message = `No sample reached the claim: ${counts.unmet} unmet, ${counts.discarded} discarded, ${counts.failed} failed, ${counts.limited} over the evaluation limits`
-		return { status: 'incomplete', reason: 'no-samples', counts, diagnostics: [diagnostic('SAMPLE_LIMIT', subject, message, 'incomplete')] }
+		return { status: 'incomplete', reason: 'no-samples', counts, ...(everyUnmet() ? { exhausted: true } : {}), diagnostics: [diagnostic('SAMPLE_LIMIT', subject, message, 'incomplete')] }
 	}
 	// 太少，而合法的輸入本來就不多時：全部檢查一次。從頭到現在每一組都得出結果（沒有求不出值的）時，檢查得到的就只有這些。
 	const every = few() ? everySample(space, settings.samples * EVERY) : undefined

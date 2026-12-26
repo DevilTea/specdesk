@@ -278,7 +278,7 @@ const revokeLeavesNoAccess = {
 | `reason` | diagnostic code | 意思 |
 |---|---|---|
 | `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱 |
-| `no-samples` | `SAMPLE_LIMIT` | 沒有任何樣本檢查到主張：全部是前提不成立、被捨棄或求值失敗（D361） |
+| `no-samples` | `SAMPLE_LIMIT` | 沒有任何樣本檢查到主張：全部是前提不成立、被捨棄或求值失敗（D361）。合法的輸入不多（最多樣本數的 10 倍，沒有 list）而且每一種都看過、前提都不成立時，另外有 `exhausted: true`：沒有任何輸入符合前提 |
 | `few-samples` | `SAMPLE_LIMIT` | 檢查到主張的樣本太少（`MIN_CHECKED_SAMPLES`），沒有反例，也不知道還有沒有別種（D526） |
 | `limit` | `EVALUATION_LIMIT` | 主張是 `defined`，而且有樣本超過求值的上限。上限不在主張的範圍裡，所以這個樣本沒有檢查到，不能算通過（D395） |
 | `budget` | `SAMPLE_LIMIT` | 比對樣式的步數用完（見下面「上限」），沒有檢查完全部的樣本，檢查過的也沒有反例。`counts.samples` 是檢查了幾個（D497） |

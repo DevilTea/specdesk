@@ -19,7 +19,7 @@ import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsBack, show, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, neverReached, undefinedText, type UndefinedParts, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { onlyIfOf, type StoredField } from './noun-type'
@@ -76,7 +76,7 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
  * （`anchor.invariant_vacuous`，比照 `property.vacuous`），兩個 `effect` 的比對不報（這個結果永遠不會被選到，`outcome-selection.ts` 另外報，D531）。讀到的決策表輸出每個輸入都有值、
  * 只是分析超過預算寫不出是哪個時，反例可能不是真的，改報檢查沒有完成。
  * 操作後讀到的公式除以 0、超出宣告的範圍或讀到沒有的值時，那組輸入求不出 invariant 成不成立：性質的證明不把它當反例，所以另外問一次（{@link withValues}），有這種輸入時是檢查沒有完成，
- * 不是證明成立（D495 (1)）。操作前就求不出值的輸入不在前提裡，照舊由公式自己報。
+ * 不是證明成立（D495 (1)、D539）。操作前就求不出值的輸入不在前提裡，照舊由公式自己報；沒有「操作前就滿足」這個前提時（只讀這一次呼叫的參數、讀到回傳的名詞）一樣要問，操作沒有改到讀的值也問。
  *
  * **不證的情況**（層級維持例子一致；報 `anchor.invariant_not_checked`，未完成，寫明原因和怎麼改，D530，最後兩種除外）：invariant 讀到這個結果 `changes` 或 `returns` 列了、卻沒有 `effect` 的名詞（「已表達、模型不可驗」）；讀到這個操作別的結果才回傳的名詞（這個結果之後沒有它的值，
  * 不能拿操作前的值來證）；讀到這個結果觸發或建立的
@@ -906,7 +906,10 @@ export async function proveProperty(world: ExpressionWorld, premise: Extract<Out
  * 性質的證明說的是「求得出值時成立」：公式除以 0、超出宣告的範圍時沒有值，那組輸入不會是反例。公式宣告的範圍也因此可以直接用，操作後每一組都求不出值時照樣證得出來。所以沒有反例時另外問操作後
  * 是不是都求得出（`ask`，前提相同）：
  * - 找到求不出的輸入：求得出的部分查完了，那些輸入求不出，是檢查沒有完成（D495 (1)）。
+ * - 沒有任何輸入符合前提（證明層看不出來，但每一種都看過）：前提永遠不成立。
  * - 證不出來、抽樣也沒有找到：只是抽樣通過，不能說證明了（D360）。原本就是抽樣通過的，檢查到的樣本都求得出值，樣本數不變。
+ *
+ * 沒有完成的都帶 `settled`：求得出的部分沒有反例，比 merge 新造成的矛盾時算查完了，和以前標成證明、抽樣通過時相同（D529、D539）。
  */
 async function withValues<Check extends ConclusionCheck>(world: ExpressionWorld, first: Check, { unshown }: Readonly<{ unshown: readonly string[] }>, ask: () => Promise<ConclusionCheck & UndefinedPlace>): Promise<Check> {
 	const { verdict } = first
@@ -914,36 +917,16 @@ async function withValues<Check extends ConclusionCheck>(world: ExpressionWorld,
 	const values = await ask()
 	const cost = first.cost + values.cost
 	const found = values.verdict
-	if (found.status === 'proved' || found.status === 'vacuous') return { ...first, cost }
-	if (found.status === 'counterexample') return { ...first, cost, verdict: { status: 'incomplete', certain: true, reason: `no counterexample exists where it has a value, but it has no value after the outcome for ${show(world, shownInputs(found.inputs, unshown))}: ${values.undefinedBy ?? 'evaluation fails there'} (D495 (1))` } }
+	if (found.status === 'proved') return { ...first, cost }
+	if (found.status === 'vacuous') return { ...first, cost, verdict: found }
+	if (found.status === 'counterexample') return { ...first, cost, verdict: { status: 'incomplete', certain: true, settled: true, reason: `no counterexample was found where it has a value, but it has no value after the outcome for ${show(world, shownInputs(found.inputs, unshown))}: ${values.undefinedBy ?? 'evaluation fails there'}. Refuse such inputs with a condition when the requirement does, or give the calculation a value there (D495 (1), D539)` } }
 	if (verdict.status === 'sampled') {
 		const { bounded: _bounded, ...sampled } = verdict
 		void _bounded
 		return { ...first, cost, verdict: found.status === 'sampled' ? weaker(verdict, found) : sampled }
 	}
-	if (found.status === 'incomplete') return { ...first, cost, verdict: { ...found, certain: true, reason: `no counterexample exists where it has a value, but whether it always has one after the outcome was not settled: ${found.reason}` } }
+	if (found.status === 'incomplete') return { ...first, cost, verdict: { ...found, certain: true, settled: true, reason: `no counterexample was found where it has a value, but whether it always has one after the outcome was not settled: ${found.reason}` } }
 	return { ...first, cost, verdict: found }
-}
-
-/** 操作後求不出值的原因：哪個公式、`effect` 或 Predicate，和為什麼。 */
-function undefinedAt(world: ExpressionWorld, diagnostic: ExpressionDiagnostic | undefined): UndefinedPlace {
-	if (!diagnostic) return {}
-	const [section, name, part, noun] = diagnostic.path
-	const keyOf = (item: unknown) => {
-		const id = typeof item === 'string' ? lifecycleElementIdOfName(item) : undefined
-		return id === undefined ? undefined : world.keyOf(id) ?? id
-	}
-	const definition = section === 'formulas' || section === 'predicates' ? keyOf(name) : undefined
-	const what = definition !== undefined ? `the ${section === 'formulas' ? 'formula' : 'Predicate'} ${definition}` : part === 'followUp' && keyOf(noun) !== undefined ? `the effect on ${keyOf(noun)}` : 'the Predicate'
-	switch (diagnostic.code) {
-		case 'DIVISION_BY_ZERO': return { undefinedBy: `${what} divides by zero` }
-		case 'RESULT_OUT_OF_RANGE': return { undefinedBy: `${what} is outside its declared range` }
-		case 'ORDER_TIED': return { undefinedBy: `${what} ${TIED_READ}` }
-		case 'VALUE_ABSENT': return { undefinedBy: `${what} ${absentText(absentAt(world, diagnostic))}` }
-		// 沿只屬於這一次呼叫的參數的 ref 讀（D518 (3)）；別的 ref 指不到時那組輸入不算數。
-		case 'INPUT_INVALID': return { undefinedBy: `${what} reads an item that the outcome removes, through a ref of a param` }
-		default: return {}
-	}
 }
 
 /**
@@ -1002,6 +985,9 @@ export type ReplayOutcome = 'broken' | 'holds' | 'undecidable' | 'unknown'
 
 /** 重放時，讀到的決策表輸出最多試幾種組合；更多時算重放不出來。 */
 const MAX_REPLAY_OUTPUTS = 256
+/** 操作後求不出值的地方在訊息裡的說法。 */
+const AFTER_PARTS: UndefinedParts = { self: 'the Predicate', change: noun => `the effect on ${noun}` }
+
 const NOT_REPLAYED: ConclusionVerdict = { status: 'incomplete', reason: 'the given inputs cannot be evaluated here' }
 
 export const replayOutcome = ({ verdict }: ConclusionCheck): ReplayOutcome => verdict.status === 'counterexample' ? 'broken' : verdict.status === 'proved' || verdict.status === 'vacuous' ? 'holds' : verdict.status === 'incomplete' && verdict.settled ? 'undecidable' : 'unknown'
@@ -1084,11 +1070,12 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		return { closure, verdict: checkClaimResult(compiled.result.data, asked).status === 'proved' ? { status: 'proved' } : { status: 'incomplete', reason: unfinishedText({ reason: 'no-samples', ...(sampled.counts ? { counts: sampled.counts } : {}) }) }, cost: cost + 1 }
 	}
 	const result = checkClaimResult(compiled.result.data, asked ?? (definedness ? { kind: definedness.kind, predicate: PROPERTY_NAME, assume: ASSUME_NAME, own: definedness.own } : valued ? { kind: 'defined', property: PROPERTY_NAME } : { kind: 'property', property: PROPERTY_NAME }), limits)
-	const absent: AbsentPlace & InvalidPlace & UndefinedPlace = valued ? result.status === 'counterexample' ? undefinedAt(world, result.diagnostic) : {} : asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
+	const absent: AbsentPlace & InvalidPlace & UndefinedPlace = valued ? result.status === 'counterexample' ? { undefinedBy: undefinedText(world, result.diagnostic, AFTER_PARTS) } : {} : asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	// 前提是不是證明了永遠不成立，另外問一次（和 `expression-sampling.ts` 的性質相同）：bedrock 的「檢查不到任何輸入」不分原因，`holds` 是非線性時也不會回報檢查不到。
 	// 有反例、或有樣本檢查到 `holds` 時前提成立過，不必問。
 	const reached = result.status === 'counterexample' || (result.status === 'sampled' && result.counts.checked > 0) || ((asked !== undefined || valued) && result.status === 'proved')
+	if (valued && neverReached(result)) return { closure, verdict: { status: 'vacuous' }, cost }
 	if (!reached && assume !== TRUE) {
 		const never = compileDefinitions(world, closure, undefined, { predicates: { [ASSUME_NAME]: assume } })
 		cost += 1
@@ -1388,26 +1375,25 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 	const moved = [...outcome.changes, ...outcome.returns ?? []].filter(noun => !Object.hasOwn(followUp, noun))
 	const alongside = mergedEffects(world, effects, moved.filter(noun => Object.keys(followUp).some(other => refConnected(world, noun, other))))
 	const basis = invariantPremise(world, subject)
-	/** 操作後的值和操作前相同時不另外問求不求得出：操作前就求不出值的輸入照既有的規則（公式自己報）。回傳的名詞操作前沒有值，一定要問。 */
-	const everywhere = changed || basis === 'returned' ? { everywhere: { unshown: onlyAfter } } : {}
-	const proveWith = (parts: readonly unknown[]) => {
+	/** `assumed`：前提有沒有「操作前 Predicate 成立」。有、而且操作後的值就是操作前的值時，前提已經說它求得出值，不用再問（D539）；其他的都要問，不看它讀的是哪一種名詞。 */
+	const proveWith = (assumed: boolean, more: readonly unknown[] = []) => {
+		const parts = [...more, ...(assumed ? [{ predicate: subject.predicate }] : [])]
 		const property: StoredConclusionProperty = {
 			...(parts.length > 0 ? { assume: allOf(parts) } : {}),
 			...(changed ? { followUp, sourceOnly: callOnly(world, subject.operation, effects) } : {}),
 			holds: changed ? { predicate: subject.predicate, run: 'followUp' } : { predicate: subject.predicate },
 			moved,
 			...(Object.keys(alongside).length > 0 ? { alongside } : {}),
-			...everywhere,
+			...(assumed && !changed ? {} : { everywhere: { unshown: onlyAfter } }),
 		}
 		return underPicks(world, subject, premise, [...referencesOf(property), ...effectReads], lifecycles, replay, given => proveProperty(world, given, property, lifecycles, effectReads, replay))
 	}
 	/** 一個 `effect` 移除、另一個改成沒有值的筆，合起來只剩移除；兩個都整份換掉時只取一個。看不出另一個求不出值、這個結果其實沒有答案（另外報）。這種輸入上的反例不算：有反例時，加上兩兩比得出來的前提再證一次。 */
 	const compared = comparisons(world, effects, Object.keys(followUp))
 	const prove = async (assumed: boolean): Promise<ConclusionCheck> => {
-		const parts = assumed ? [{ predicate: subject.predicate }] : []
-		const first = await proveWith(parts)
+		const first = await proveWith(assumed)
 		if (first.verdict.status !== 'counterexample' || compared.length === 0) return first
-		const again = await proveWith([...compared, ...parts])
+		const again = await proveWith(assumed, compared)
 		return { ...again, cost: first.cost + again.cost }
 	}
 	// 讀到的全部是這次呼叫的參數（D521，見檔頭）：不加「操作前就滿足」。那個前提沒有限制存下來的資料，拿掉它找到的反例和一般的一樣是已知矛盾，不用再分。

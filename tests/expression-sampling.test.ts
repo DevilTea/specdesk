@@ -286,13 +286,15 @@ describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D3
 			average: [['range', 'proved', 'proved'], ['defined', 'counterexample', '']],
 			cheap: [['defined', 'proved', 'proved']],
 		})
-		expect(of(view.properties!)).toEqual({ right: [['property', 'sampled', 'sampled']], squares: [['property', 'proved', 'proved']], never: [['property', 'vacuous', '']] })
+		expect(of(view.properties!)).toEqual({ right: [['property', 'incomplete', '']], squares: [['property', 'sampled', 'sampled']], never: [['property', 'vacuous', '']] })
+		// `payable` 有輸入算出負的、超出範圍，`right` 在那裡沒有答案（D539）；`squares` 證得出成立，但 `square` 一直在範圍裡只是抽樣通過。
+		expect(text(view.properties!, 'right', 'property')).toMatch(/^Not finished: no counterexample was found where the property has a value, but for some valid inputs it has none \(the formula payable is outside its declared range\)/u)
 		// 證明：寫方法；「求值不失敗」寫明證明涵蓋的是什麼（D395）。
 		expect(text(view.definitions!, 'fee', 'range')).toBe('Proved by interval analysis: the result is within the declared range for every valid input.')
 		expect(text(view.definitions!, 'fee', 'defined')).toBe('Proved by interval analysis: for every valid input, evaluation does not divide by zero, does not use a value that is not given, does not take the first of several items that come first together with different results, and no value leaves its declared range. The proof covers only these failures; the digit limits of evaluation are not part of it (D395).')
 		// 抽樣通過：寫為什麼沒有證明、檢查了幾個樣本（D360「抽樣通過；證明：處理不了（非線性）」）。
 		expect(text(view.definitions!, 'square', 'range')).toBe('Sampled, not proved (the definition is nonlinear): the result was within the declared range on 200 of 200 random valid input(s).')
-		expect(text(view.properties!, 'right', 'property')).toMatch(/^Sampled, not proved \(the definition is nonlinear\): the property held on \d+ of 200 random valid input\(s\)( \(.+\))?\.$/u)
+		expect(text(view.properties!, 'squares', 'property')).toMatch(/^Sampled, not proved \(the definition is nonlinear\): the property held on \d+ of \d+ random valid input\(s\)( \(.+\))?\.$/u)
 		// 沒通過、沒做完：指到 validate，那裡有診斷。
 		expect(text(view.definitions!, 'payable', 'range')).toBe('Not passed: sampling found a valid input that is a counterexample; validate reports it.')
 		expect(text(view.properties!, 'never', 'property')).toBe('Not finished: the assume can never hold (proved by interval analysis), so nothing was checked; validate reports it.')
