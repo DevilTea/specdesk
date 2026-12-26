@@ -65,12 +65,13 @@
   - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體，一開始有幾個都是真的可能，所以要試 1 個到 `subjects` 個，全部成立才成立，任何一種有確定的反例就不成立；有 `creates` 的最多建立到 `subjects` 個。
   - `max`：`{ "<整數名詞>": 最大值 }`、`min`：同樣的寫法。超出的走法照 §5.1 的規則處理。
 - 該寫 `per` 而沒寫時（semantics.md §1.1，牽連到的定義在 §6），`truth` 回 `{ verdict: "undeclared", missing: ["<名詞>", ...] }`，列出全部該寫的。先少放資料那一段（§6）不用做，所以一律照「牽連到的都要寫」。
-- 建立主體的寫法不對時（B 級），`truth` 不往下查，回 `{ verdict: "invalid", problems: [{ operation: "<操作的 key>", outcome: "<結果的 key>", problem: "<下面的名稱>" }, ...] }`。整份規格的每一個操作都檢查，和主張有沒有關係都一樣；同時也該寫 `per` 而沒寫時，回這一種。
+- 建立主體的寫法不對時（A 級或 B 級，semantics.md §5.4），`truth` 不往下查，回 `{ verdict: "invalid", problems: [{ operation: "<操作的 key>", outcome: "<結果的 key>", problem: "<下面的名稱>" }, ...] }`。整份規格的每一個操作都檢查，和主張有沒有關係都一樣；同時也該寫 `per` 而沒寫時，回這一種。
 
   | `problem` | 什麼時候 |
   | --- | --- |
   | `creates_unnamed` | `creates` 的主體由名詞指出來，那個名詞卻不在這個操作的 `params`，也不在這個結果的 `choices` |
-  | `when_exists_target` | `whenExists` 指到不存在的結果，或不是失敗的結果 |
+  | `when_exists_target` | `whenExists` 指到不存在的結果，或不是失敗的結果（A 級，這裡一樣回 `invalid`） |
+  | `when_exists_effects` | `whenExists` 指的失敗結果列了 `changes`、`events`、`creates` 或 `choices` |
   | `when_exists_not_named` | 這個結果 `creates` 的主體不是由名詞指出來的 |
   | `when_exists_unused` | 這個結果沒有 `creates`，或那個名詞是這個結果 `fresh` 挑的 |
 
