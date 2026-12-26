@@ -1,4 +1,4 @@
-import { evaluateExpressionFollowUp, evaluateExpressionProperty, sampleExpression, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionBounded, type ExpressionFollowUpClaim, type ExpressionSampleCounts } from 'bedrock/expression'
+import { canonicalExpressionDecimal, evaluateExpressionFollowUp, evaluateExpressionProperty, sampleExpression, type ExpressionDiagnostic, type ExpressionInputs, type ExpressionBounded, type ExpressionFollowUpClaim, type ExpressionSampleCounts } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
@@ -1396,6 +1396,8 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 	/** 只有比對讀的名詞：反例裡沒有它們的值，看不出別的 `effect` 在那裡求不求得出。 */
 	const comparing = compared.length === 0 ? undefined : closureOf(world, [], referencesOf({ holds: allOf(compared) }))
 	const besides = comparing ? [...comparing.nouns].filter(noun => !comparing.typeOnly.has(noun) && definedByOf(world.noun(noun)?.data) === undefined && (!read.nouns.has(noun) || read.typeOnly.has(noun))).sort() : []
+	/** 選到的 `effect` 讀的名詞：換掉它的值，反例就變了。 */
+	const setsRead = closureOf(world, [], referencesOf({ followUp, holds: TRUE })).nouns
 	/** `followUp` 看不出求不求得出值的。純量取的是第一個，那一個已經在裡面。清單的 `onlyIf` 要和別的 `effect` 一起看（{@link effectGiven}），單獨改完可能不合法。 */
 	const others = partial.flatMap(({ noun, type, setters }) => setters.slice(type.type === 'list' ? 0 : 1).flatMap((ref) => {
 		if (type.type !== 'list') return [{ noun, asks: { followUp: { [noun]: ref.effect.set[noun] }, holds: TRUE } }]
@@ -1431,21 +1433,32 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 				cost += replayed.cost
 				return replayed.verdict.status === 'counterexample'
 			}
+			const found = (values: SampledInputs, verdict = first.verdict): ConclusionCheck => ({ ...first, verdict: { ...verdict, inputs: values } as ConclusionVerdict, cost })
 			if (await real(inputs)) return { ...first, cost }
 			// 反例沒有的名詞補上每一個 `effect` 都求得出的一組值，再看一次。
 			const answering = besides.length === 0 ? undefined : await checkClaim(world, premise.certain, { assume: allOf(compared), holds: FALSE, given: besides }, lifecycles, effectReads)
 			cost += answering?.cost ?? 0
-			if (answering?.verdict.status === 'counterexample') {
-				const values = answering.verdict.inputs
-				const filled = { ...Object.fromEntries(besides.filter(noun => Object.hasOwn(values, noun)).map(noun => [noun, values[noun]])), ...inputs }
-				if (await real(filled)) return { ...first, verdict: { ...first.verdict, inputs: filled }, cost }
-			}
+			const values: SampledInputs = answering?.verdict.status === 'counterexample' ? answering.verdict.inputs : {}
+			const filled = (from: SampledInputs): SampledInputs => ({ ...Object.fromEntries(besides.filter(noun => Object.hasOwn(values, noun)).map(noun => [noun, values[noun]])), ...from })
+			if (besides.length > 0 && await real(filled(inputs))) return found(filled(inputs))
+			// 比得出來的條件有除法時，證明層看不懂；換成每一個除數都不是 0 通常看得懂，在那裡另外找一個反例。
+			const dividing = compared.map(pair => divisorsNotZero(world, pair))
+			const other = dividing.every(divisors => divisors.length === 0) ? undefined : await proveWith(assumed, compared.flatMap((pair, at) => dividing[at]!.length === 0 ? [pair] : dividing[at]!))
+			cost += other?.cost ?? 0
+			if (other?.verdict.status === 'counterexample' && await real(filled(other.verdict.inputs))) return found(filled(other.verdict.inputs), other.verdict)
+			// 還是沒有時，把只有比對讀的名詞換成和反例有關的值，一組一組試。
+			for (const tried of nearbyValues(world, besides.filter(noun => !setsRead.has(noun)), filled(inputs), first.verdict.followUp, compared)) if (await real(tried)) return found(tried)
 		}
 		const again = await proveWith(assumed, compared)
 		cost += again.cost
 		const few = again.verdict.status === 'incomplete'
 		if (replay || again.verdict.status === 'counterexample' || again.verdict.status === 'skipped' || (again.verdict.status === 'incomplete' && !again.verdict.settled)) return { ...again, cost }
-		return { verdict: { status: 'incomplete', ...(few ? {} : { certain: true }), settled: true, reason: `no counterexample was found where every effect has a value, but for ${show(world, shownInputs(first.verdict.inputs, onlyAfter))} another effect on the same noun has none, or gives another value. ${VALUE_FIX}` }, cost }
+		const at = show(world, shownInputs(first.verdict.inputs, onlyAfter))
+		// 證明了每一個 `effect` 都求得出、而且一致的地方成立時，那一組不管沒有列出的名詞是什麼，都有一個求不出（或不一致）。只是沒有找到時不能這樣說。
+		const reason = again.verdict.status === 'proved' || again.verdict.status === 'vacuous'
+			? `the Predicate holds wherever every effect on the same noun has a value, but one of them alone makes it false for ${at}, where another one has no value or gives another value. ${VALUE_FIX}`
+			: `one effect alone makes the Predicate false for ${at}, and no inputs were found where the other effects on the same noun have the same value and it is false too, so it is not known whether this can happen. Give the noun one effect, or make sure that every effect on it has a value`
+		return { verdict: { status: 'incomplete', ...(few ? {} : { certain: true }), settled: true, reason }, cost }
 	}
 	// 讀到的全部是這次呼叫的參數（D521，見檔頭）：不加「操作前就滿足」。那個前提沒有限制存下來的資料，拿掉它找到的反例和一般的一樣是已知矛盾，不用再分。
 	if (basis !== 'returned') return prove(basis === 'before')
@@ -1532,6 +1545,93 @@ function hidesOne(entries: readonly unknown[]): boolean {
 	const changes = entries.map(listChange)
 	const fields = changes.flatMap(change => Object.keys(change?.change?.set ?? {}))
 	return new Set(fields).size < fields.length || changes.some((change, index) => resizes(entries[index]) && (change === undefined || change.remove !== undefined))
+}
+
+/** `written` 和它讀的公式、Predicate 裡的每一個除數都不是 0（除數不是固定數字的）；在清單的一筆裡的是每一筆都不是 0。用來找反例，不是證明：比需要的嚴（例如走不到的分支也算），找到的要另外重放。 */
+function divisorsNotZero(world: ExpressionWorld, written: unknown): readonly unknown[] {
+	const found = new Map<string, unknown>()
+	const walk = (node: unknown, within: (holds: unknown) => unknown): void => {
+		if (Array.isArray(node)) return node.forEach(item => walk(item, within))
+		if (!isRecord(node) || isRecord(node.literal)) return
+		if (node.op === 'div' && Array.isArray(node.args) && !(isRecord(node.args[1]) && isRecord(node.args[1].literal))) {
+			const divisor: unknown = node.args[1]
+			const holds = within({ op: 'neq', args: [divisor, { op: 'sub', args: [divisor, divisor] }] })
+			found.set(JSON.stringify(holds), holds)
+		}
+		const inside = node.list === undefined ? within : (holds: unknown) => within({ op: 'forall', list: node.list, ...(node.as === undefined ? {} : { as: node.as }), holds })
+		for (const [key, value] of Object.entries(node)) walk(value, key === 'list' ? within : inside)
+	}
+	walk(written, holds => holds)
+	for (const id of closureOf(world, [], referencesOf({ holds: written })).definitions) {
+		const element = world.definition(id)?.element
+		walk([element?.formula?.expression, element?.predicate?.predicate], holds => holds)
+	}
+	return [...found.values()]
+}
+
+/** 換掉幾個名詞的值再試，最多幾組（{@link nearbyValues}）。 */
+const MAX_NEARBY = 64
+
+/**
+ * 反例 `inputs` 裡，`nouns` 換成別的值的幾組輸入，最多 {@link MAX_NEARBY} 組，順序固定。數值換成反例和操作後出現的數值、差一格的、宣告的上下限、運算裡寫的數值和它們的和、差；boolean 和 enum 每一個值都試；可以不給的試沒有值。
+ * 好幾個名詞時，第幾個候選值就一起換第幾個，再一個一個換。其他的型別（清單、`record`、集合、文字、時間）不換。
+ */
+function nearbyValues(world: ExpressionWorld, nouns: readonly string[], inputs: SampledInputs, followUp: unknown, written: readonly unknown[]): readonly SampledInputs[] {
+	const seen = numbersIn([inputs, followUp])
+	const literals = numbersIn([written, [...closureOf(world, [], referencesOf({ holds: allOf(written) })).definitions].sort().map(id => world.definition(id)?.element)], true)
+	const choices = nouns.flatMap((noun) => {
+		const type = world.noun(noun)?.type
+		const values = type === undefined ? [] : nearbyOf(type, seen, literals)
+		return values.length === 0 ? [] : [{ noun, values }]
+	})
+	const tried = new Map<string, SampledInputs>()
+	const add = (changed: SampledInputs): void => { if (tried.size < MAX_NEARBY) tried.set(JSON.stringify(changed), { ...inputs, ...changed }) }
+	for (let at = 0; tried.size < MAX_NEARBY && choices.some(({ values }) => at < values.length); at++) {
+		add(Object.fromEntries(choices.map(({ noun, values }) => [noun, values[Math.min(at, values.length - 1)]])))
+		for (const { noun, values } of choices) if (at < values.length) add({ [noun]: values[at] })
+	}
+	return [...tried.values()]
+}
+
+/** 內容裡的數值，照出現的順序，不重複；`written` 時只取字面值。 */
+function numbersIn(content: unknown, written = false): readonly string[] {
+	const found = new Set<string>()
+	const walk = (value: unknown): void => {
+		if (typeof value === 'string' && !written && /^-?\d+(?:\.\d+)?$/.test(value)) found.add(value)
+		else if (Array.isArray(value)) value.forEach(walk)
+		else if (isRecord(value) && written && isRecord(value.literal)) { if (typeof value.literal.value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.literal.value)) found.add(value.literal.value) }
+		else if (isRecord(value)) Object.values(value).forEach(walk)
+	}
+	walk(content)
+	return [...found]
+}
+
+function nearbyOf(type: StoredNounType, seen: readonly string[], literals: readonly string[]): readonly unknown[] {
+	const absent = type.type !== 'list' && type.optional ? [null] : []
+	if (type.type === 'boolean') return [true, false, ...absent]
+	if (type.type === 'enum') return [...type.values.map(item => item.value), ...absent]
+	if (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money') return absent
+	const scale = type.type === 'integer' ? 0 : type.scale ?? 0
+	const unit = 10n ** BigInt(scale)
+	/** 換成最小單位的整數；不在格點上時是 undefined。 */
+	const steps = (text: string): bigint | undefined => {
+		const [whole = '0', fraction = ''] = text.replace('-', '').split('.')
+		if (/[1-9]/.test(fraction.slice(scale))) return undefined
+		const value = BigInt(whole) * unit + BigInt(fraction.slice(0, scale).padEnd(scale, '0') || '0')
+		return text.startsWith('-') ? -value : value
+	}
+	const all = (texts: readonly (string | undefined)[]): readonly bigint[] => texts.flatMap(text => text === undefined ? [] : steps(text) ?? [])
+	// 兩兩相加減，所以只取前面幾個。
+	const [near, bounds, constants] = [all(seen).slice(0, 16), all([type.min, type.max]), all(literals).slice(0, 16)]
+	const offsets = [...constants, ...near]
+	const values = [...near, ...near.flatMap(value => [value + 1n, value - 1n]), ...bounds, ...constants.flatMap(value => [value, value + 1n, value - 1n]), ...near.flatMap(value => offsets.flatMap(offset => [value + offset, value - offset]))]
+	const [min, max] = [type.min, type.max].map(text => text === undefined ? undefined : steps(text))
+	const text = (value: bigint): string => {
+		const digits = (value < 0n ? -value : value).toString().padStart(scale + 1, '0')
+		return canonicalExpressionDecimal(`${value < 0n ? '-' : ''}${digits.slice(0, digits.length - scale)}${scale > 0 ? `.${digits.slice(-scale)}` : ''}`)
+	}
+	const inRange = [...new Set(values)].filter(value => (min === undefined || value >= min) && (max === undefined || value <= max))
+	return [...inRange.slice(0, MAX_NEARBY).map(text), ...absent]
 }
 
 /** {@link partlyMerged} 的每一對比得出來、而且一致的條件（{@link pairHolds}）。 */

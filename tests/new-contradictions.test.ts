@@ -458,6 +458,33 @@ describe('a target branch where some inputs have no value (D539)', () => {
 	}, 60_000)
 })
 
+describe('a contradiction that needs a value which only the other effect reads (#355)', () => {
+	const RANGE = range('40000')
+	const [NEXT, LIM] = [{ noun: 'next' }, { noun: 'lim' }]
+	const square = (value: unknown) => op('mul', value, value)
+	it.each([
+		['the same value', op('eq', LIM, NEXT)],
+		['at least the value', op('gte', LIM, NEXT)],
+		['the same value, in a way that cannot be proved', op('eq', square(LIM), square(NEXT))],
+	])('still blocks: %s', async (_, holds) => {
+		// 3 × big + 7 × other 不會是 999,999，會是 99,999。第二個 `effect` 和第一個相同，`holds` 不成立時除以 0。
+		const nouns = [noun('big', RANGE), noun('next', RANGE), noun('lim', RANGE), noun('other', range('20000'))]
+		const go: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: '換', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['big'] }] } }
+		const sets = (alias: string, value: unknown) => rule(alias, { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { big: value } }] } })
+		const divided = { op: 'div', args: [int('6'), { op: 'if', condition: holds, then: int('1'), else: int('0') }], scale: 0, rounding: 'floor' }
+		const not = (value: string) => op('neq', op('add', op('mul', int('3'), { noun: 'big' }), op('mul', int('7'), { noun: 'other' })), int(value))
+		const invariant = rule('tmp:inv', { anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'done', predicate: 'holds' }], expression: { predicates: { holds: { predicate: not('999999') } } } })
+		const blocked: (readonly string[])[] = []
+		// 用哪一個 `effect` 去證看內容，取到有除法的那一個證不了：第一個寫成幾種一樣的，看取到它的。
+		for (const same of ['50001', '50002', '50003', '50004', '50005']) {
+		const indexes = await sides([...nouns, go, sets('tmp:one', op('min', NEXT, int(same))), sets('tmp:two', op('max', NEXT, op('mul', int('0'), divided))), invariant], [{ kind: 'rule', alias: 'tmp:inv', data: edited('predicates', item => JSON.parse(JSON.stringify(item).replace('"999999"', '"99999"')) as Data) }])
+		expect(await contradictions(indexes.base)).toEqual([])
+		blocked.push((await merged(indexes)).contradictions.map(item => item.code))
+		}
+		expect(blocked).toContainEqual(['anchor.effect_breaks_invariant'])
+	}, 60_000)
+})
+
 describe('a target branch that checked too few inputs (D529)', () => {
 	const WIDE = range('100000')
 	const [AMOUNT, LIMIT] = [{ noun: 'amount' }, { noun: 'limit' }]

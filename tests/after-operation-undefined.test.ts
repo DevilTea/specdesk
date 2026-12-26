@@ -82,6 +82,9 @@ describe('several effects that set the same noun, of which one has no value (D49
 	const also = (key: string, set: Json) => rule(key, { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set }] } })
 	/** `node`，但 `b` 是 0 時除以 0。 */
 	const unless = (node: unknown) => op('max', node, op('mul', int(0), sixOver(n('b'))))
+	/** 值和 `node` 一樣的寫法；取哪一個 `effect` 來證看內容（主張的切片會換 ID），寫成幾種才兩種順序都測得到。 */
+	const WAYS = [1, 2, 3, 4, 5, 6]
+	const alike = (node: unknown, at: number) => op('min', node, op('add', int(6), int(at)))
 	const both = (first: Json, second: Json) => [also('one', first), also('two', second)]
 	const goes = operation({ changes: ['a'] })
 
@@ -90,18 +93,29 @@ describe('several effects that set the same noun, of which one has no value (D49
 	const LINES = noun('lines', { type: 'list', identity: 'id', maxItems: 2, fields: [{ key: 'id', title: 'id', type: range(1, 3) }, { key: 'size', title: 'size', type: range(0, 2) }] })
 	const small = { op: 'forall', list: 'lines', as: 'x', holds: atMost({ of: 'x', field: 'size' }, 2) }
 	it.each([
-		['the operation divides by zero', [A, B, goes], { a: n('b') }, { a: unless(n('b')) }, atMost(n('a'), 2), 'another effect on a divides by zero'],
-		['through a formula', [A, B, ZERO, goes], { a: n('b') }, { a: op('max', n('b'), f('zero')) }, atMost(n('a'), 2), 'the formula zero divides by zero'],
-		['a value that is not given', [A, B, OPTIONAL, goes], { a: n('b') }, { a: op('max', n('b'), op('mul', int(0), n('given'))) }, atMost(n('a'), 2), 'another effect on a uses a value that is not given (given)'],
-		['on a returned noun', [B, noun('back', range(0, 2)), operation({ returns: ['back'] })], { back: n('b') }, { back: unless(n('b')) }, atMost(n('back'), 2), 'another effect on back divides by zero'],
-		['a field that both effects set', [B, LINES, operation({ changes: ['lines'] })], { lines: { op: 'map', set: { size: int(1) } } }, { lines: { op: 'map', set: { size: unless(int(1)) } } }, small, 'another effect on lines divides by zero'],
-		['a changed item that the other effect removes', [B, LINES, operation({ changes: ['lines'] })], { lines: { edit: { remove: { where: op('lte', n('b'), int(0)) } } } }, { lines: { edit: { change: { set: { size: unless(int(1)) } } } } }, small, 'another effect on lines divides by zero'],
+		['the operation divides by zero', [A, B, goes], (at: number) => ({ a: alike(n('b'), at) }), (at: number) => ({ a: alike(unless(n('b')), at) }), atMost(n('a'), 2), ['the effect on a divides by zero', 'another effect on a divides by zero']],
+		['through a formula', [A, B, ZERO, goes], (at: number) => ({ a: alike(n('b'), at) }), (at: number) => ({ a: alike(op('max', n('b'), f('zero')), at) }), atMost(n('a'), 2), ['the formula zero divides by zero']],
+		['a value that is not given', [A, B, OPTIONAL, goes], (at: number) => ({ a: alike(n('b'), at) }), (at: number) => ({ a: alike(op('max', n('b'), op('mul', int(0), n('given'))), at) }), atMost(n('a'), 2), ['the effect on a uses a value that is not given (given)', 'another effect on a uses a value that is not given (given)']],
+		['on a returned noun', [B, noun('back', range(0, 2)), operation({ returns: ['back'] })], (at: number) => ({ back: alike(n('b'), at) }), (at: number) => ({ back: alike(unless(n('b')), at) }), atMost(n('back'), 2), ['the effect on back divides by zero', 'another effect on back divides by zero']],
+		['a field that both effects set', [B, LINES, operation({ changes: ['lines'] })], (at: number) => ({ lines: { op: 'map', set: { size: alike(int(1), at) } } }), (at: number) => ({ lines: { op: 'map', set: { size: alike(unless(int(1)), at) } } }), small, ['the effect on lines divides by zero', 'another effect on lines divides by zero']],
+		['a changed item that the other effect removes', [B, LINES, operation({ changes: ['lines'] })], (at: number) => ({ lines: { edit: { remove: { where: op('lte', alike(n('b'), at), int(0)) } } } }), (at: number) => ({ lines: { edit: { change: { set: { size: alike(unless(int(1)), at) } } } } }), small, ['another effect on lines divides by zero']],
 	] as const)('is not proved, in either order: %s', async (_, operations, sound, partial, predicate, why) => {
-		for (const [first, second] of [[sound, partial], [partial, sound]] as const) {
-			const { verdict, reason } = await checked(...operations, ...both(first, second), kept(predicate))
+		const found = new Set<string>()
+		for (const at of WAYS) {
+			const { verdict, reason } = await checked(...operations, ...both(sound(at), partial(at)), kept(predicate))
 			expect(verdict).toMatchObject({ status: 'incomplete', certain: true, settled: true })
-			expect(reason.replace('the effect on', 'another effect on')).toContain(why)
+			found.add(why.find(text => reason.includes(text)) ?? reason)
 		}
+		// 訊息看得出取的是哪一個：每一種說法都要出現過。
+		expect([...found].sort()).toEqual([...why].sort())
+	})
+
+	it('is still proved when the noun that has no value is not read', async () => {
+		// `lines` 要另外問；同一個 `effect` 也改 `a`，`b` 是 0 時沒有值，但是 invariant 不讀它。
+		const size = { field: 'size' }
+		const removes = { lines: { edit: { remove: { where: op('lte', size, int(0)) } } } }
+		const changes = { lines: { edit: { change: { where: op('gte', size, int(1)), set: { size: int(1) } } } }, a: unless(n('b')) }
+		expect(await verdictOf(A, B, LINES, operation({ changes: ['a', 'lines'] }), ...both(removes, changes), kept(small))).toEqual({ status: 'proved' })
 	})
 
 	it('is not proved when only the third effect has none', async () => {
@@ -158,6 +172,77 @@ describe('a counterexample while several effects set the same noun', () => {
 	it('is still reported when only the other effect reads a noun, which the inputs found first do not have', async () => {
 		// 補的只有 `spare`，`next` 要維持反例的值。
 		expect(await rare(at => ({ op: 'if', condition: op('gte', n('spare'), int(at)), then: NEXT, else: NEXT }))).toContainEqual({ found: 'proof', sum: 1_234_567, spare: true })
+	})
+})
+
+describe('a counterexample that needs values which only the other effect reads', () => {
+	const also = (key: string, set: Json) => rule(key, { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set }] } })
+	const RANGE = range(0, 40_000)
+	const NOUNS = [noun('big', RANGE), noun('next', RANGE), noun('lim', RANGE), noun('other', range(0, 20_000)), noun('open', { type: 'boolean' }), noun('spare', range(0, 40_000, { optional: true }))]
+	const squared = (key: string) => op('mul', n(key), n(key))
+	/** 第二個 `effect` 和第一個相同，`holds` 不成立時除以 0。3 × `big` + 7 × `other` 是 99,999 時才違反，抽樣碰不到。取到哪一個 `effect` 看內容，兩個都寫成幾種（`at`）。 */
+	const found = async (holds: unknown, ...more: readonly SemanticOperation[]) => {
+		const all = await Promise.all([1, 2, 3, 4, 5, 6].map(at => checked(...NOUNS, ...more, operation({ changes: ['big'] }), also('one', { big: op('min', n('next'), int(50_000 + at)) }),
+			also('two', { big: op('max', n('next'), op('mul', int(0), { op: 'div', args: [int(5 + at), { op: 'if', condition: holds, then: int(2), else: int(0) }], scale: 0, rounding: 'floor' })) }),
+			kept(op('neq', op('add', op('mul', int(3), n('big')), op('mul', int(7), n('other'))), int(99_999))))))
+		return all.flatMap(({ verdict, ids }) => {
+			if (verdict.status !== 'counterexample') return []
+			const value = (key: string) => verdict.inputs[ids[`tmp:${key}`]!]
+			expect(3 * Number(value('next')) + 7 * Number(value('other'))).toBe(99_999)
+			return [{ next: Number(value('next')), lim: Number(value('lim')), open: value('open'), spare: value('spare') }]
+		})
+	}
+
+	it.each<[string, unknown, (at: { next: number; lim: number; open: unknown; spare: unknown }) => boolean]>([
+		['the same as another value', op('eq', n('lim'), n('next')), ({ lim, next }) => lim === next],
+		['at least another value', op('gte', n('lim'), n('next')), ({ lim, next }) => lim >= next],
+		['less than another value', op('lt', n('lim'), n('next')), ({ lim, next }) => lim < next],
+		['a range of the noun that the first effect reads', op('gte', n('next'), int(33_000)), ({ next }) => next >= 33_000],
+		// 沒有辦法證明的條件：換成和反例有關的值來試。
+		['the same, in a way that cannot be proved', op('eq', squared('lim'), squared('next')), ({ lim, next }) => lim === next],
+		['one more, in a way that cannot be proved', op('eq', squared('lim'), op('mul', op('add', n('next'), int(1)), op('add', n('next'), int(1)))), ({ lim, next }) => lim === next + 1],
+		['just above, in a way that cannot be proved', op('all', op('gt', squared('next'), int(3)), op('lt', squared('next'), squared('lim')), op('lt', squared('lim'), op('mul', op('add', n('next'), int(2)), op('add', n('next'), int(2))))), ({ lim, next }) => lim === next + 1],
+		['further away by a number that is written, in a way that cannot be proved', op('all', op('gte', n('lim'), op('add', n('next'), int(1234))), op('lte', op('mul', n('lim'), int(1)), op('add', n('next'), int(1234))), op('gte', op('mul', n('lim'), n('next')), int(0))), ({ lim, next }) => lim === next + 1234],
+		['a boolean and an optional value too', op('all', op('eq', n('open'), { literal: { type: 'boolean', value: true } }), op('not', op('isPresent', n('spare'))), op('eq', squared('lim'), squared('next'))), ({ lim, next, open, spare }) => lim === next && open === true && spare === null],
+		// 反例的 `next` 一定大於 0；別的地方找到的一組，`next` 是 0 而 `spare` 有值。
+		['no value where the inputs found on their own have one', op('any', op('all', op('eq', squared('next'), int(0)), op('isPresent', n('spare'))), op('all', op('gt', squared('next'), int(0)), op('not', op('isPresent', n('spare'))))), ({ spare }) => spare === null],
+	])('is still reported: %s', async (_, holds, real) => {
+		const all = await found(holds)
+		expect(all.length).toBeGreaterThan(0)
+		expect(all.filter(at => !real(at))).toEqual([])
+	}, 60_000)
+
+	it('is not reported when no value makes both effects have one, and says only what is known', async () => {
+		// `lim` 不會小於 0。
+		expect(await found(op('lt', n('lim'), int(0)))).toEqual([])
+		// 除數不是 0 的地方找得到，但是第三個的被除數讀的公式只有 `lim` 至少 30,000 時在宣告的範圍裡：找到的要重放，不能直接報。
+		const high = formula('high', range(1, 2), { op: 'if', condition: op('gte', n('lim'), int(30_000)), then: int(1), else: int(0) })
+		const same = { op: 'if', condition: op('eq', n('lim'), n('next')), then: int(2), else: int(0) }
+		const third = also('three', { big: op('max', n('next'), op('mul', int(0), { op: 'div', args: [f('high'), same], scale: 0, rounding: 'floor' })) })
+		expect((await found(op('eq', n('lim'), n('next')), high, third)).filter(({ lim, next }) => lim !== next || lim < 30_000)).toEqual([])
+	}, 60_000)
+
+	it('keeps the other reasons to have no value while it looks where nothing is divided by zero', async () => {
+		// 第三個讀的公式只有 `lim` 至少 30,000 時在宣告的範圍裡。
+		const high = formula('high', range(1, 2), { op: 'if', condition: op('gte', n('lim'), int(30_000)), then: int(1), else: int(0) })
+		const all = await found(op('eq', n('lim'), n('next')), high, also('three', { big: { op: 'if', condition: op('eq', f('high'), int(1)), then: n('next'), else: n('next') } }))
+		expect(all.length).toBeGreaterThan(0)
+		expect(all.filter(({ lim, next }) => lim !== next || lim < 30_000)).toEqual([])
+	}, 60_000)
+
+	it('says that the check did not finish when too few inputs are left', async () => {
+		// 符合條件的只找得到三種（乘積是 0、平方都小於 4）；`other` 是 1 時才違反，那裡第二個除以 0；剩下 `other` 是 0 的兩種，太少，不能說確定的部分查完了。
+		const few = op('all', op('eq', op('mul', n('other'), n('lim')), int(0)), op('lt', squared('other'), int(4)), op('lt', squared('lim'), int(4)))
+		const refusing = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: 'go', outcomes: [{ key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure' }, { key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: ['count'] }] } } as SemanticOperation
+		const only = { op: 'if', condition: op('eq', n('other'), int(0)), then: int(1), else: int(0) }
+		const all = await Promise.all([1, 2, 3, 4, 5, 6].map(at => verdictOf(COUNT, ...NOUNS, refusing, requires('few', few), also('one', { count: op('min', n('lim'), int(50_000 + at)) }), also('two', { count: op('max', n('lim'), op('mul', int(0), sixOver(only))) }), kept(op('gte', n('count'), n('other'))))))
+		// 取到第一個 `effect` 的那幾種。
+		const unknown = all.filter(verdict => verdict.status === 'incomplete' && verdict.reason.includes('so it is not known whether this can happen'))
+		expect(unknown.length).toBeGreaterThan(0)
+		for (const verdict of unknown) {
+			expect(verdict).toMatchObject({ status: 'incomplete', settled: true })
+			expect(verdict).not.toHaveProperty('certain')
+		}
 	})
 })
 
