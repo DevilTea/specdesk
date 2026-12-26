@@ -1065,6 +1065,26 @@ describe('whether an input selects an outcome that picks a value (D531)', () => 
 		expect(await said(passes, limit)).toEqual(expected)
 	})
 
+	it('does not take limits or conditions that cannot be settled for an outcome that nothing selects', async () => {
+		const PRICE = noun('price', { type: 'integer', min: '0', max: '9' })
+		const NUMBER_PICK = noun('number', { type: 'integer', min: '0', max: '99' })
+		const total = { op: 'mul', args: [{ noun: 'amount' }, { noun: 'price' }] }
+		// 限制是兩個名詞相乘，挑不挑得到查不完；選不選得到照樣看得出來。
+		const space = async (passes: unknown, more: readonly SemanticOperation[] = []) => {
+			const { engine } = await workspace([AMOUNT, PRICE, NUMBER_PICK, FEATURE, operation('go', [FULL, outcome('done', { choices: ['number'] })]), condition('tmp:passes', passes), choice('tmp:limit', eq({ noun: 'number' }, total)), ...more])
+			return (await validate(engine)).filter(item => item.kind !== 'information' && /^operation\./u.test(item.code)).map(item => item.code).sort()
+		}
+		const about = (codes: readonly string[]) => codes.filter(code => code.startsWith('operation.outcome_never') || code.startsWith('operation.selection'))
+		expect(about(await space(amount('gte', 5)))).toEqual([])
+		expect(await space(all(amount('gte', 5), amount('lte', 3)))).toEqual(['operation.outcome_never_selected'])
+		// 條件也查不完：另一個條件單獨就不可能時照樣說選不到，而且不說挑不到。
+		const many = condition('tmp:many', cmp('gte', total, int(40)))
+		expect(about(await space(amount('gte', 5), [many]))).not.toContain('operation.outcome_never_selected')
+		const codes = await space(all(amount('gte', 5), amount('lte', 3)), [many])
+		expect(about(codes)).toEqual(['operation.outcome_never_selected'])
+		expect(codes).not.toContain('operation.choice_impossible')
+	})
+
 	it('still says so when an invariant reads the picked noun', async () => {
 		expect(await said(all(amount('gte', 5), amount('lte', 3)), IS_A, [invariant('tmp:kept', IS_A)])).toEqual(['anchor.invariant_vacuous /anchors/0', NEVER])
 		expect(await said(amount('gte', 5), all(IS_A, IS_B), [invariant('tmp:kept', IS_A)])).toEqual(['anchor.invariant_proof_incomplete /anchors/0', IMPOSSIBLE])
