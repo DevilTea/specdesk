@@ -1077,7 +1077,7 @@ function changesFix(world: ExpressionWorld, nouns: readonly string[]): string {
 	const them = (list: readonly string[]) => list.length === 1 ? 'it' : 'them'
 	return [
 		...(picked.length === 0 ? [] : [`Take ${names(picked)} out of the changes: the system picks ${them(picked)} in another operation, for that one call. Store the picked value in another noun there, and read that noun`]),
-		...(returned.length === 0 ? [] : [`Take ${names(returned)} out of the changes: another operation returns ${them(returned)}, for that one call. Store the returned value in another noun there, and read that noun`]),
+		...(returned.length === 0 ? [] : [`Take ${names(returned)} out of the changes: another operation returns ${them(returned)}, for that one call. There, give another noun an effect with the same expression as the returned one, and read that noun`]),
 		...(rest.length === 0 ? [] : [`Set ${names(rest)} in expression.effects of a Rule anchored on this outcome as effect, or take ${them(rest)} out of the changes if the outcome does not change ${them(rest)}`]),
 	].join('. ')
 }

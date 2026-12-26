@@ -101,7 +101,7 @@ describe('a noun in the changes that another operation returns (D515, D530)', ()
 		const messages = found.filter(item => item.code === 'anchor.invariant_not_checked').map(item => item.message)
 		const [one, both] = messages.sort((a, b) => a.length - b.length)
 		expect(messages).toHaveLength(2)
-		for (const message of messages) expect(message).toMatch(/Take receipt out of the changes: another operation returns it, for that one call\. Store the returned value in another noun there, and read that noun/u)
+		for (const message of messages) expect(message).toMatch(/Take receipt out of the changes: another operation returns it, for that one call\. There, give another noun an effect with the same expression as the returned one, and read that noun/u)
 		expect(one).not.toContain('expression.effects')
 		expect(both).toContain('Set stock in expression.effects')
 		// 只有真的可以寫 `effect` 的那一個說「沒有寫改成什麼」。
