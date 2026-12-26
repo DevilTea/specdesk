@@ -607,6 +607,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **寬容的地方**：[strictness.md](strictness.md)。放寬任何一項都要列進去。
 - **下一步（D532）**：在長期實例上用 0.2.0 改寫 `specdesk-spec`（D444，清單在 [spec-migration-record.md](spec-migration-record.md) §4.7、§4.8）；同時改組 4 狀態模型的設計，起點是 §1.2.22 的分支 `docs/state-model-ownership`，驗算通過才實作；組 5–7 照改寫時卡住的 Rule 數量排。
 - **還沒做**：沒有建立 tag、release，也沒有發布映像。
+- **待辦：畫面顯示「目標分支已前進」**（#347 第 45 項）：讀變更集時已經有 `targetMoved`、`targetCommit`，變更集頁還沒有顯示。
+- **待辦：merge 之後要不要立刻同步其他變更集**（#347 第 45 項）：先不改，照舊等下一次 fetch 才同步，merge 那個變更集時也會先同步（23 §4、§5）。
 - **review 留下來的建議**（都不會讓結論出錯）：
   - 訊息裡的名詞和 Rule 用 ID 稱呼。改成名稱要先調整「改 `key` 不改變診斷」的規則。
   - 反例太長被截斷時，最後可能剩半個 ID（`expression-compile.ts` 的 `show`）。
