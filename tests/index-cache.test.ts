@@ -9,7 +9,7 @@ const CONFIG: WorkspaceIndexConfig = { contributors: [{ kind: 'blob', directory:
 
 /** 一份有 `files` 個檔案、每個約 1 MB 的內容。 */
 function content(identity: string, files: number): WorkspaceSnapshot {
-	const stored = new Map(Array.from({ length: files }, () => {
+	const stored = new Map<string, Buffer>(Array.from({ length: files }, () => {
 		const id = generateUuidV7()
 		return [`blobs/${id}.json`, Buffer.from(JSON.stringify({ id, text: 'x'.repeat(MB) }))] as const
 	}))
