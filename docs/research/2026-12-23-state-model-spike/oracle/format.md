@@ -2,6 +2,8 @@
 
 一份規格是陣列 `batch`，每一項是 `{ kind, data }`。文字裡沒寫到的欄位可以忽略。
 
+**輸入要合法**：驗算只檢查下面「主體」列的那幾種寫錯（`invalid`）和少寫的 `per`（`undeclared`）。其他的寫錯，例如指到不存在的 `key`、型別對不起來、`creates` 用在寫了 `"system"` 或 `{ lifecycleId }` 的 Lifecycle、同一個操作的一個結果建立一種主體、另一個結果又改到同一種主體，前提是呼叫的人已經擋掉，結果沒有定義，不能拿來比對。
+
 ## `kind: "noun"`
 `{ key, type, initial?, outside?, definedBy? }`
 - `type`：
@@ -58,11 +60,22 @@
 - 反例裡的時間點（起始值、參數、挑的值）一律寫成從 1970-01-01T00:00:00Z 起算的秒數（數字）。`cex.start.now` 是一開始的現在，也是同一種數字；省略當成 0。
 - 反例裡照名字處理的整數（§5.1），值是任意不重複的整數。
 
+- `range` 裡數字的候選值，都可以省略：
+  - 都沒給時，照 semantics.md §5.1「數字的候選值」：規格裡出現的每一個數和前後各一格，加上 0、1、2 和型別的上下限。上下限都有寫、而且最多 64 個值的，全部都試，不算限定。
+  - `numbers`：`{ "<名詞>": [值, ...] }`，這個名詞只試這幾個。期間的單位是秒；沒列到的期間一律不知道。
+  - `wide`：`[最小, 最大]`，沒有列在 `numbers` 的整數改成試這一段的每一個；型別寫了上下限的那一邊用型別的；因此超過 64 個值時，只試兩端和這一段。上下限都有寫、最多 64 個值的不受影響。
+- `range` 裡的上限，都可以省略：
+  - `maxStates`：每一張圖最多幾個狀態，預設 100000。`for` 的每一組值、每一種主體個數各是一張圖。
+  - `maxMs`：這一次呼叫最多幾毫秒，預設沒有上限。`globalThis.DEADLINE` 是同一種上限，寫 `performance.now()` 的哪一刻；兩個都有時取早的。
+  - `maxBytes`：最多用多少記憶體，預設 600000000。是照字串長度估的位元組，不是真的用量，所以同一份規格每次停在同一個地方。
+- 用完任何一個上限、還沒有結論時，`truth` 回 `verdict: "unfinished"`、`complete: false`，`reason` 寫是哪一種用完；不會丟出例外。已經找到確定的反例時照樣回 `fails` 和 `cex`，圖沒有展開完的 `complete` 也是 `false`。
+- `replay` 最多 20 秒，可以用 `maxMs`、`maxBytes` 改（和 `tickSeconds` 寫在一起）。用完時回 `{ ok: false, budget: true, why }`，意思是沒有重放完，不是反例不對。
+
 ## 主體（第三版新增）
 - 名詞和 `lifecycle` 的 `data` 多一個可省略的 `per`：`{ lifecycleId: "<Lifecycle 的 key>" }`、`{ noun: "<名詞的 key>" }` 或 `"system"`。意思見 semantics.md §1.1。Lifecycle 的 `per` 可以指到另一份 Lifecycle，最多一層（指到的那一份自己沒有寫 `per`，或寫 `{ noun }`）。
 - `mustRun` 的 `each` 除了參數，還可以有 `{ lifecycleId: "<Lifecycle 的 key>" }`。
 - `truth(batch, claimKey, options, range)` 的 `range` 多兩個可省略的欄位：
-  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體，一開始有幾個都是真的可能，所以要試 1 個到 `subjects` 個，全部成立才成立，任何一種有確定的反例就不成立；有 `creates` 的最多建立到 `subjects` 個。
+  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體，一開始有幾個都是真的可能，所以要試 1 個到 `subjects` 個，全部成立才成立，任何一種有確定的反例就不成立；有 `creates` 的最多建立到 `subjects` 個；別的主體有關係、又因此擋下建立的操作時，`subjects` 是 1 時 `reachability` 以外的主張不會回 `holds`，2 以上要碰得到門檻（semantics.md §5.1「要放幾個主體」）。
   - `max`：`{ "<整數名詞>": 最大值 }`、`min`：同樣的寫法。超出的走法照 §5.1 的規則處理。
 - 該寫 `per` 而沒寫時（semantics.md §1.1，牽連到的定義在 §6），`truth` 回 `{ verdict: "undeclared", missing: ["<名詞>", ...] }`，列出全部該寫的。先少放資料那一段（§6）不用做，所以一律照「牽連到的都要寫」。
 - 建立主體的寫法不對時（A 級或 B 級，semantics.md §5.4），`truth` 不往下查，回 `{ verdict: "invalid", problems: [{ operation: "<操作的 key>", outcome: "<結果的 key>", problem: "<下面的名稱>" }, ...] }`。整份規格的每一個操作都檢查，和主張有沒有關係都一樣；同時也該寫 `per` 而沒寫時，回這一種。
@@ -80,4 +93,4 @@
   - 主體編號：主張說的那一個是 `1`，其他的是 `2`、`3`…。同一種主體的編號各自算。`{ noun }` 的主體用那個名詞的值認，不用編號。
   - `cex.start.nouns`：`"cnt"` 是第 1 個主體（或整個系統）的，`"cnt#2"` 是第 2 個的；`{ noun }` 主體的寫 `"cnt#=<值>"`。沒有 `creates` 的主體才需要；省略的照文字的規則推。`cex.start.subjects`：`{ "<Lifecycle 的 key>": 個數 }`，沒有 `creates` 的主體一開始有幾個，預設 1。
   - 建立用名詞指出來的主體時，那一個已經有了而換成 `whenExists` 的結果，步驟寫換過之後的結果；主體照那個名詞的值認，是已經有的那一個。
-  - 呼叫的步驟多一個 `who: { "<主體那一種的 Lifecycle 的 key>": 編號 }`。建立的操作寫新的那一個的編號。環境事件和 `change` 的步驟多一個 `subject: 編號`（省略是 1）。
+  - 呼叫的步驟多一個 `who: { "<主體那一種的 Lifecycle 的 key>": 編號 }`。建立的操作寫新的那一個的編號。`{ noun }` 的主體寫 `who: { "<名詞的 key>": 值 }`，值就是它的編號；那個名詞已經在 `params` 或 `choices` 裡時可以省略。環境事件和 `change` 的步驟多一個 `subject: 編號`（省略是 1）。

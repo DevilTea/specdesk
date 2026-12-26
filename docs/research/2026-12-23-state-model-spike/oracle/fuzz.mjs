@@ -40,14 +40,16 @@ function gen(seed) {
   const effects = []
   for (let i = 0; i < nops; i++) {
     const key = `op${i}`, params = P(0.25) ? ['en'] : [], outs = []
-    const kind = pick(['reg', 'mk', 'rm', 'mark', 'setn', 'flag', 'inc', 'log', ...(timed ? ['book'] : [])])
+    const kind = pick(['reg', 'mk', 'rm', 'mark', 'setn', 'flag', 'inc', 'log', 'ren', ...(timed ? ['book'] : [])])
     const setFor = () => {
       const st = {}, ch = []
       if (kind === 'reg') { if (!params.includes('w')) params.push('w'); st.items = { edit: { add: [{ record: { id: N('w'), k: L(false) } }] } } }
       if (kind === 'mk') { ch.push({ noun: 'x', fresh: true }); st.items = { edit: { add: [{ record: { id: N('x'), k: L(false) } }] } }; if (cur && P(0.4)) st.cur = N('x') }
       if (kind === 'rm') { if (!params.includes('it')) params.push('it'); st.items = { edit: { remove: { as: 'r', where: o('eq', F('id'), N('it')) } } }; if (cur) st.cur = { absent: true } }
-      if (kind === 'mark') { const q = pick(['w', 'it']); if (!params.includes(q)) params.push(q); st.items = { edit: { change: { as: 'r', where: o('eq', F('id'), N(q)), set: { k: L(P(0.7)) } } } } }
-      if (kind === 'setn') { if (!params.includes('v')) params.push('v'); st.n = N('v') }
+      if (kind === 'ren') { params.push('it'); ch.push({ noun: 'x', fresh: true }); st.items = { edit: { change: { as: 'r', where: o('eq', F('id'), N('it')), set: { id: N('x') } } } } } // 改識別欄位
+      if (kind === 'mark') { const q = pick(['w', 'it']); if (q === 'it' && P(0.4)) ch.push({ noun: 'it' }); else if (!params.includes(q)) params.push(q); // 挑的值也可以是 ref
+        st.items = { edit: { change: { as: 'r', where: o('eq', F('id'), N(q)), set: { k: L(P(0.7)) } } } } }
+      if (kind === 'setn') { const q = P(0.3) ? 'n' : 'v'; if (!params.includes(q)) params.push(q); st.n = N(q) } // 參數可以和存著的名詞同名
       if (kind === 'log') st.log = { edit: { add: [{ record: { k: L(false) } }] } }
       if (kind === 'book') { if (!params.includes('when')) params.push('when'); st.at = N('when') }
       if (kind === 'flag') st.f = L(P(0.7))
@@ -86,6 +88,10 @@ function gen(seed) {
   for (const z of b) if (z.kind === 'noun' && (changed.has(z.data.key) || (z.data.outside && z.data.outside !== 'increasing' && P(0.5)))) {
     z.data.per = lc && lcPer !== 'system' && P(0.45) ? { lifecycleId: 'l' } : P(0.15) ? { noun: 'acct' } : 'system'
   }
+  // 不產生 format.md「輸入要合法」說的那些：建立只有一份的 Lifecycle；同一個操作建立一種主體，又在別的結果改到同一種的
+  { const kindOf = p => p === undefined || p === 'system' ? null : p.noun ? `N:${p.noun}` : lcPer?.noun ? `N:${lcPer.noun}` : lcPer === 'system' ? null : 'L:l', mine = lcPer?.noun ? `N:${lcPer.noun}` : 'L:l'
+    const touches = u => u.events?.length || u.changes.some(c => kindOf(b.find(z => z.data.key === c).data.per) === mine)
+    for (const q of ops) for (const u of q.outs) if (u.creates && (lcPer === 'system' || q.outs.some(z => z !== u && touches(z)))) { delete u.creates; delete u.whenExists } }
   if (P(0.2)) { const z = b.find(z => z.kind === 'noun' && changed.has(z.data.key)); if (z) delete z.data.per }
   // 用名詞指出來的主體：操作多半帶那個參數
   const byAcct = new Set(b.filter(z => z.kind === 'noun' && z.data.per?.noun).map(z => z.data.key)), sure = new Set()
@@ -108,6 +114,7 @@ function gen(seed) {
   const kind = pick(['invariant', 'eventually', 'eventually', 'absence', 'recoverability', 'reachability'])
   const c = { kind, ...(fr ? { for: ['p'] } : {}) }
   if (kind === 'absence') { c.after = cp(); if (P(0.6)) c.until = cp(); c.never = cp() } else { if (kind !== 'invariant' && kind !== 'reachability') c.when = P(0.3) ? L(true) : cp(); c.assert = cp() }
+  if (fx.outside === 'fixed' && P(0.4)) c.assume = P(0.5) ? N('f') : o('not', N('f'))
   b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
   return { b, timed, kind }
 }
@@ -148,8 +155,10 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     for (let q = 0; q < 12; q++) {
       if (!r1.runs.length) break
       const slot = pick(r1.runs), { f } = slot
-      if (!slot.g.starts.length) continue
-      const start = pick(slot.g.starts), es = []; let n = start
+      // 不符合 assume 的起點不是這條主張要看的，重放本來就不收
+      const good = new internals.Judge(slot.g, b.at(-1).data.expression.claims.c, f).startsOK().filter(x => x[1]).map(x => x[0])
+      if (!good.length) continue
+      const start = pick(good), es = []; let n = start
       const seen = new Map([[n, 0]])
       for (let k = 0; k < 14; k++) {
         const c = n.edges.filter(e => e.def); if (!c.length) break
