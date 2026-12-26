@@ -244,7 +244,9 @@ describe('using a value that is not given (acceptance 3; D498 (1))', () => {
 			// 只引用、或自己先問過的不重複報。
 			expect(of('tmp:three')).toEqual([])
 			expect(of('tmp:p').filter(item => item.code !== 'property.counterexample').map(item => [item.code, expiry(item)])).toEqual([['property.value_absent', 'couponAmount'], ['property.value_absent', 'couponAmount']])
-			expect(of('tmp:q')).toEqual([])
+			// 性質在那裡沒有答案，所以不能說證明了（D539）；沒有的值由那個定義報，這裡只說沒有查完。
+			expect(of('tmp:q').map(item => [item.code, item.kind])).toEqual([['property.sampling_incomplete', 'checkIncomplete']])
+			expect(of('tmp:q')[0]!.message).toContain('the Predicate earlier uses a value that is not given (couponExpiresAt), which is reported on its own')
 		}
 	}, 30_000)
 

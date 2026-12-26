@@ -436,6 +436,55 @@ describe('a target branch that did not check an invariant at all (D530)', () => 
 	})
 })
 
+describe('a target branch where some inputs have no value (D539)', () => {
+	/** 4 除以 `count`；`count` 是 0 時求不出值，merge 之後給它 9。 */
+	const next = (whenZero?: string) => {
+		const share = { op: 'div', args: [int('4'), COUNT], scale: 0, rounding: 'floor' }
+		return whenZero === undefined ? share : { op: 'if', condition: op('gt', COUNT, int('0')), then: share, else: int(whenZero) }
+	}
+	const small = op('lte', { formula: 'next' }, int('8'))
+	const filled: Change = { kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, expression: JSON.parse(JSON.stringify(next('9')).replaceAll('"count"', JSON.stringify(item.expression.args[1].noun))) as Data })) }
+
+	it.each([
+		['a property', 'property.sampling_incomplete', 'property.counterexample', [rule('tmp:p', { expression: { properties: { p: { holds: small } } } })]],
+		['an invariant after an effect', 'anchor.invariant_proof_incomplete', 'anchor.effect_breaks_invariant', [ADD, effect('tmp:e', { count: TOTAL, total: TOTAL }), rule('tmp:inv', { anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'small' }], expression: { predicates: { small: { predicate: small } } } })]],
+	] as const)('blocks a value that breaks %s where it had none: the rest was checked there', async (_, unfinished, contradiction, extra) => {
+		const indexes = await sides([rule('tmp:r', formula('9', next())), ...extra], [filled])
+		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)
+		expect(before.map(item => [item.code, item.sampling!.settled])).toEqual([[unfinished, true]])
+		expect(await origins(indexes)).toEqual([[contradiction, 'unknown']])
+		// 沒有 `settled` 時會變成「分不出新舊」而放行，比標成已證明的時候少擋。
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual([contradiction])
+	}, 60_000)
+})
+
+describe('a contradiction that needs a value which only the other effect reads (#355)', () => {
+	const RANGE = range('40000')
+	const [NEXT, LIM] = [{ noun: 'next' }, { noun: 'lim' }]
+	const square = (value: unknown) => op('mul', value, value)
+	it.each([
+		['the same value', op('eq', LIM, NEXT)],
+		['at least the value', op('gte', LIM, NEXT)],
+		['the same value, in a way that cannot be proved', op('eq', square(LIM), square(NEXT))],
+	])('still blocks: %s', async (_, holds) => {
+		// 3 × big + 7 × other 不會是 999,999，會是 99,999。第二個 `effect` 和第一個相同，`holds` 不成立時除以 0。
+		const nouns = [noun('big', RANGE), noun('next', RANGE), noun('lim', RANGE), noun('other', range('20000'))]
+		const go: SemanticOperation = { op: 'create', kind: 'operation', alias: 'tmp:go', data: { key: 'go', title: '換', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['big'] }] } }
+		const sets = (alias: string, value: unknown) => rule(alias, { anchors: [{ operationId: 'go', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { big: value } }] } })
+		const divided = { op: 'div', args: [int('6'), { op: 'if', condition: holds, then: int('1'), else: int('0') }], scale: 0, rounding: 'floor' }
+		const not = (value: string) => op('neq', op('add', op('mul', int('3'), { noun: 'big' }), op('mul', int('7'), { noun: 'other' })), int(value))
+		const invariant = rule('tmp:inv', { anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'done', predicate: 'holds' }], expression: { predicates: { holds: { predicate: not('999999') } } } })
+		const blocked: (readonly string[])[] = []
+		// 用哪一個 `effect` 去證看內容，取到有除法的那一個證不了：第一個寫成幾種一樣的，看取到它的。
+		for (const same of ['50001', '50002', '50003', '50004', '50005']) {
+		const indexes = await sides([...nouns, go, sets('tmp:one', op('min', NEXT, int(same))), sets('tmp:two', op('max', NEXT, op('mul', int('0'), divided))), invariant], [{ kind: 'rule', alias: 'tmp:inv', data: edited('predicates', item => JSON.parse(JSON.stringify(item).replace('"999999"', '"99999"')) as Data) }])
+		expect(await contradictions(indexes.base)).toEqual([])
+		blocked.push((await merged(indexes)).contradictions.map(item => item.code))
+		}
+		expect(blocked).toContainEqual(['anchor.effect_breaks_invariant'])
+	}, 60_000)
+})
+
 describe('a target branch that checked too few inputs (D529)', () => {
 	const WIDE = range('100000')
 	const [AMOUNT, LIMIT] = [{ noun: 'amount' }, { noun: 'limit' }]
@@ -470,6 +519,18 @@ describe('a target branch that checked too few inputs (D529)', () => {
 	it('blocks an invariant made wrong while it and the condition read another noun', async () => {
 		const indexes = await sides([...NOUNS, calls(), condition(few), invariant(fine)], [reread('tmp:cond', edited('predicates', item => item)), reread('tmp:inv', conclude('predicates', 'predicate'))])
 		expect(await outcomeOf(indexes)).toEqual({ base: [['anchor.invariant_proof_incomplete', true]], origins: [['anchor.effect_breaks_invariant', 'unknown']], blocked: ['anchor.effect_breaks_invariant'] })
+	}, 60_000)
+
+	it('blocks an invariant made wrong where it was proved, but only too few inputs show that it has a value (D539)', async () => {
+		// 證明只靠公式宣告的範圍；求不求得出值要看條件，只檢查得到三種。
+		const of = rule('tmp:of', { expression: { formulas: { product: { type: range('9'), expression: op('mul', AMOUNT, LIMIT) } } } })
+		const indexes = await sides([...NOUNS, of, calls(), condition(few), invariant(op('lte', { formula: 'product' }, int('9')))], [reread('tmp:cond', edited('predicates', item => item)), reread('tmp:inv', conclude('predicates', 'predicate'))])
+		const unfinished = (await validateDerivedIndex(indexes.base)).find(item => item.code === 'anchor.invariant_proof_incomplete')!
+		expect(unfinished.message).toContain('whether it always has one after the outcome was not settled')
+		const { base, origins: found, blocked } = await outcomeOf(indexes)
+		expect(base).toEqual([['anchor.invariant_proof_incomplete', true]])
+		expect(found).toContainEqual(['anchor.effect_breaks_invariant', 'unknown'])
+		expect(blocked).toEqual(['anchor.effect_breaks_invariant'])
 	}, 60_000)
 
 	it('blocks an invariant on a returned noun whose formula is made to read a param (D527)', async () => {
