@@ -16,10 +16,10 @@ import { underPicks } from './choice-checks'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
-import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
+import { checkClaimResult, mayDivideByZero, mayLackValue, mayTie, proveClaim } from './expression-check'
 import { closureOf, compileDefinitions, declaredInputs, inputsAgain, inputsBack, show, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
-import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, neverReached, undefinedText, type UndefinedParts, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
+import { ABSENT_READ, absentAt, absentFix, absentText, DIVISION_FIX, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, neverReached, avoidUndefined, undefinedElsewhere, undefinedText, type UndefinedElsewhere, type UndefinedParts, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { onlyIfOf, type StoredField, type StoredNounType } from './noun-type'
@@ -58,6 +58,8 @@ import { callParams, jointEffect, operationAnchoredRules } from './operation-und
  *   或算出沒有值、要放進必填的名詞或欄位。前提保證有值的（例如 condition 錨點的 Predicate 已經問過 `isPresent`）查得出一定有，不報。位置是 Rule 的 `/expression/effects/<i>`。
  *
  * - **`effect` 會不會並列**（`effect.order_tied`，D498 (2)；設計 §3.2，未完成）：同樣的前提下，`set` 用到的取第一筆有好幾筆並列、結果又不同。閉包沒有取第一筆時不問。
+ *
+ * - **`effect` 求不求得出值**（`effect.evaluation_failure`，D540，未完成）：同樣的前提下，`set` 自己寫的除法除以 0。只有自己寫了除數會變的除法時才問；引用的公式自己報（`formula.evaluation_failure`）。
  *
  * - **操作後的值合不合型別**（`effect.result_out_of_range`、`effect.ref_target_missing`，D519）：另外放在 `effect-results.ts`，用這裡的前提、合成和證明。
  *
@@ -771,8 +773,8 @@ const ASSUME_NAME = 'operationConclusionAssume'
 export type ConclusionClaim = 'property' | Readonly<{ kind: 'defined'; parts?: UndefinedParts }> | Readonly<{ kind: 'given' | 'settled'; own: boolean }> | Readonly<{ kind: 'fits'; only?: 'proof' | 'witness' }> | Readonly<{ kind: 'linked'; noun: string; only?: 'proof' | 'witness' }>
 /** 問 `fits`、`linked` 時：`invalid` 是反例裡不合法的地方和原因，`unreached` 是證明了沒有輸入檢查得到（值都求不出來等；抽樣沒有碰到的不算），`unwritten`（不管問什麼）是內容本身有錯、寫不成定義（validate 另外報）。`unmet` 是證不出來，抽樣也沒有一組輸入滿足前提（不分問什麼）。 */
 export type InvalidPlace = Readonly<{ invalid?: string; unreached?: true; unwritten?: true; unmet?: true }>
-/** 問 `defined` 時：反例為什麼求不出值。 */
-type UndefinedPlace = Readonly<{ undefinedBy?: string }>
+/** 問 `defined` 時：反例為什麼求不出值，和是不是另外有人報（{@link undefinedElsewhere}）。 */
+type UndefinedPlace = Readonly<{ undefinedBy?: string; elsewhere?: UndefinedElsewhere }>
 /** 每一組輸入都要求得出值（{@link withValues}）：`unshown` 是訊息裡不寫的名詞；`others` 是 `followUp` 看不出求不求得出的 `effect`，一個一個另外問。 */
 type Everywhere = Readonly<{ unshown: readonly string[]; others: readonly Readonly<{ noun: string; asks: Pick<StoredConclusionProperty, 'followUp' | 'holds'> }>[] }>
 /** 問會不會讀到沒有的值時：反例裡讀到它的公式或 Predicate（`holds` 自己讀到時沒有）和沒有給的名詞或欄位；沒有找到、但別的失敗擋著時 `unsettled` 是原因。 */
@@ -988,7 +990,7 @@ export async function checkClaim(world: ExpressionWorld, premise: unknown, prope
 		if (loose !== undefined) return { verdict: { status: 'incomplete', reason: `${loose}, so the counterexample found treats that value as free and may not be real (D468)` }, cost }
 		// 每份 Lifecycle 最多加一次可達組合的條件，加了之後反例不會再落在它走不到的組合。
 		const unreachable = unreachableStates(world, attempt.closure, attempt.raw)
-		if (!unreachable) return { verdict: attempt.verdict, cost, ...(attempt.owner === undefined ? {} : { owner: attempt.owner }), ...missingOf(attempt), ...(attempt.invalid === undefined ? {} : { invalid: attempt.invalid }), ...(attempt.undefinedBy === undefined ? {} : { undefinedBy: attempt.undefinedBy }) }
+		if (!unreachable) return { verdict: attempt.verdict, cost, ...(attempt.owner === undefined ? {} : { owner: attempt.owner }), ...missingOf(attempt), ...(attempt.invalid === undefined ? {} : { invalid: attempt.invalid }), ...(attempt.undefinedBy === undefined ? {} : { undefinedBy: attempt.undefinedBy }), ...(attempt.elsewhere === undefined ? {} : { elsewhere: attempt.elsewhere }) }
 		if (unreachable.joint === undefined || joints.length >= attempt.closure.states.size) return { verdict: { status: 'incomplete', reason: unreachable.reason }, cost }
 		joints.push(unreachable.joint)
 	}
@@ -999,6 +1001,9 @@ export type ReplayOutcome = 'broken' | 'holds' | 'undecidable' | 'unknown'
 
 /** 重放時，讀到的決策表輸出最多試幾種組合；更多時算重放不出來。 */
 const MAX_REPLAY_OUTPUTS = 256
+const elsewhereOf = (elsewhere: UndefinedElsewhere | undefined): Pick<UndefinedPlace, 'elsewhere'> => elsewhere ? { elsewhere } : {}
+/** 一筆 `effect` 自己寫的運算在訊息裡的說法。 */
+const EFFECT_PARTS: UndefinedParts = { self: 'it', change: () => 'it' }
 /** 操作後求不出值的地方在訊息裡的說法。 */
 const AFTER_PARTS: UndefinedParts = { self: 'the Predicate', change: noun => `the effect on ${noun}` }
 /** 同上，好幾個 `effect` 改同一個名詞時另外問的那一個。 */
@@ -1086,7 +1091,7 @@ function checkOnce(world: ExpressionWorld, premises: readonly unknown[], propert
 		return { closure, verdict: checkClaimResult(compiled.result.data, asked).status === 'proved' ? { status: 'proved' } : { status: 'incomplete', reason: unfinishedText({ reason: 'no-samples', ...(sampled.counts ? { counts: sampled.counts } : {}) }) }, cost: cost + 1 }
 	}
 	const result = checkClaimResult(compiled.result.data, asked ?? (definedness ? { kind: definedness.kind, predicate: PROPERTY_NAME, assume: ASSUME_NAME, own: definedness.own } : valued ? { kind: 'defined', property: PROPERTY_NAME } : { kind: 'property', property: PROPERTY_NAME }), limits)
-	const absent: AbsentPlace & InvalidPlace & UndefinedPlace = valued ? result.status === 'counterexample' ? { undefinedBy: undefinedText(world, result.diagnostic, claim.parts ?? AFTER_PARTS) } : {} : asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
+	const absent: AbsentPlace & InvalidPlace & UndefinedPlace = valued ? result.status === 'counterexample' ? { undefinedBy: undefinedText(world, result.diagnostic, claim.parts ?? AFTER_PARTS), ...elsewhereOf(undefinedElsewhere(world, result.diagnostic)) } : {} : asked ? result.status === 'counterexample' ? invalidAt(world, result.diagnostic) : {} : !definedness ? {} : result.status === 'counterexample' ? absentAt(world, result.diagnostic) : unsettledBy(result)
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 	// 前提是不是證明了永遠不成立，另外問一次（和 `expression-sampling.ts` 的性質相同）：bedrock 的「檢查不到任何輸入」不分原因，`holds` 是非線性時也不會回報檢查不到。
 	// 有反例、或有樣本檢查到 `holds` 時前提成立過，不必問。
@@ -1718,12 +1723,12 @@ function setIsGiven(world: ExpressionWorld, set: Readonly<Record<string, unknown
 
 /** 一條 Rule 的一筆 `effect`（`index` 是它在 `expression.effects` 的位置）和它的結果、所在的操作。 */
 export type EffectValueSubject = Readonly<{ rule: string; effect: RuleEffect; operation: string; outcome: string }>
-/** `owner`：讀到沒有的值的公式或 Predicate。`reported`：那個定義自己會報，而這個 `effect` 自己沒有直接讀可以不給的東西，不重複報。`tied` 是同樣的前提下會不會並列（D498 (2)），用得到取第一筆時才問。 */
-export type EffectValueCheck = EffectFailureCheck & Readonly<{ tied?: EffectFailureCheck }>
+/** `owner`：讀到沒有的值的公式或 Predicate。`reported`：那個定義自己會報，而這個 `effect` 自己沒有直接讀可以不給的東西，不重複報。`tied` 是同樣的前提下會不會並列（D498 (2)），用得到取第一筆時才問。`failed` 是同樣的前提下求不求得出值（D540），自己寫了除數會變的除法時才問。 */
+export type EffectValueCheck = EffectFailureCheck & Readonly<{ tied?: EffectFailureCheck; failed?: ConclusionCheck & UndefinedPlace }>
 type EffectFailureCheck = ConclusionCheck & AbsentPlace & Readonly<{ reported?: true }>
 
 /**
- * 要問的 `effect`：結果解析得到、沒有寫由定義算出的名詞（B 級，另外報），而且用得到 `optional`（{@link mayLackValue}）。用不到的不問，既有的規格不多花預算。
+ * 要問的 `effect`：結果解析得到、沒有寫由定義算出的名詞（B 級，另外報），而且用得到 `optional`（{@link mayLackValue}），或自己寫了除數會變的除法（{@link mayDivideByZero}，D540）。都沒有的不問，既有的規格不多花預算。
  */
 export function effectValueSubjects(world: ExpressionWorld, ruleId: string): readonly EffectValueSubject[] {
 	if (world.ruleDeleted(ruleId)) return []
@@ -1731,7 +1736,7 @@ export function effectValueSubjects(world: ExpressionWorld, ruleId: string): rea
 		const target = world.outcome(effect.outcome)
 		if (!target || Object.keys(effect.set).some(noun => definedByOf(world.noun(noun)?.data) !== undefined)) return []
 		if (closureOf(world, [], referencesOf({ followUp: effect.set, holds: TRUE })).problems.length > 0) return []
-		return mayLackValue(readByEffect(world, effect)) ? [{ rule: ruleId, effect, operation: target.operation, outcome: effect.outcome }] : []
+		return mayLackValue(readByEffect(world, effect)) || mayDivideByZero(effect.set) ? [{ rule: ruleId, effect, operation: target.operation, outcome: effect.outcome }] : []
 	})
 }
 
@@ -1794,10 +1799,48 @@ async function computeEffectValues(world: ExpressionWorld, subject: EffectValueS
 		const own = await ask(true)
 		return { ...own, cost: checked.cost + own.cost }
 	}
-	const absent = await check('absent', readsOptional(world, { property: { followUp: subject.effect.set, holds: TRUE } }))
-	if (!mayTie(readByEffect(world, subject.effect))) return absent
-	const tied = await check('tied', mayTie(subject.effect.set))
-	return { ...absent, cost: absent.cost + tied.cost, tied }
+	const read = readByEffect(world, subject.effect)
+	const absent: EffectFailureCheck = mayLackValue(read) ? await check('absent', readsOptional(world, { property: { followUp: subject.effect.set, holds: TRUE } })) : { verdict: { status: 'proved' }, cost: 0 }
+	const tied = mayLackValue(read) && mayTie(read) ? await check('tied', mayTie(subject.effect.set)) : undefined
+	const failed = mayDivideByZero(subject.effect.set) ? await effectFails() : undefined
+	return { ...absent, cost: absent.cost + (tied?.cost ?? 0) + (failed?.cost ?? 0), ...(tied ? { tied } : {}), ...(failed ? { failed } : {}) }
+
+	/**
+	 * 求不求得出值（D540）。先遇到的是自己會報的定義時，排除那些輸入再問（{@link avoidUndefined}）。
+	 * 確定選到這個結果的輸入都沒有問題時，再看求不出是不是這個結果的那些（`open`）：那裡找到一組，不知道選不選得到，是檢查沒有完成（D495 (1)）。
+	 * 前提整個算不出來時，證明了每一組合法的輸入都求得出才算查完。
+	 */
+	async function effectFails(): Promise<ConclusionCheck & UndefinedPlace> {
+		const under = (given: unknown): Promise<ConclusionCheck & UndefinedPlace> => checkClaim(world, given, { holds }, lifecycles, [], { kind: 'defined', parts: EFFECT_PARTS })
+		if (premise.status !== 'complete') {
+			const all = await under(TRUE)
+			return all.verdict.status === 'proved' ? all : { verdict: { status: 'incomplete', reason: premise.reason }, cost: all.cost }
+		}
+		return underPicks(world, subject, premise, referencesOf({ holds }), lifecycles, undefined, async (given) => {
+			let cost = 0
+			const look = async (assume: unknown): Promise<ConclusionCheck & UndefinedPlace> => {
+				const avoided = new Map<string, unknown>()
+				let first: (ConclusionCheck & UndefinedPlace) | undefined
+				for (let more: unknown = TRUE; ;) {
+					const checked = await under(more === TRUE ? assume : allOf([assume, more]))
+					cost += checked.cost
+					first ??= checked
+					if (checked.verdict.status !== 'counterexample') return first
+					if (!checked.elsewhere) return checked
+					more = avoidUndefined(world, checked.elsewhere, avoided)
+					if (more === undefined) return first
+				}
+			}
+			const own = ({ verdict, elsewhere }: ConclusionCheck & UndefinedPlace): boolean => verdict.status === 'counterexample' && !elsewhere
+			const certain = await look(given.certain)
+			if (own(certain) || certain.verdict.status === 'incomplete') return { ...certain, cost }
+			for (const part of given.open) {
+				const found = await look(part.predicate)
+				if (found.verdict.status === 'counterexample' && own(found)) return { verdict: { status: 'incomplete', reason: `${part.why}; there, ${found.undefinedBy ?? 'evaluation fails'} for ${show(world, found.verdict.inputs)}` }, cost }
+			}
+			return { ...certain, cost }
+		})
+	}
 }
 
 // ---- 診斷 ----
@@ -1840,7 +1883,7 @@ export async function effectConflictFindings(world: ExpressionWorld, operationId
 	return findings
 }
 
-/** 一條 Rule 的 `effect` 會不會讀到沒給的值的診斷（位置是 `/expression/effects/<i>`，`target` 是結果）；超過主張數量的上限的列成檢查沒有完成。證不出又沒有反例時不報（D360），別的失敗擋著、問不出有沒有時是檢查沒有完成。 */
+/** 一條 Rule 的 `effect` 會不會讀到沒給的值、求不求得出值（{@link effectFailedFindings}）的診斷（位置是 `/expression/effects/<i>`，`target` 是結果）；超過主張數量的上限的列成檢查沒有完成。證不出又沒有反例時不報（D360），別的失敗擋著、問不出有沒有時是檢查沒有完成。 */
 export async function effectValueFindings(world: ExpressionWorld, ruleId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait')): Promise<readonly ConclusionFinding[]> {
 	const findings: ConclusionFinding[] = []
 	for (const subject of effectValueSubjects(world, ruleId)) {
@@ -1849,10 +1892,11 @@ export async function effectValueFindings(world: ExpressionWorld, ruleId: string
 		const look = gate.look(world, { kind: 'effectValues', rule: ruleId, index: subject.effect.index }, { node: ruleId, path: subject.effect.path, target: subject.outcome })
 		if (withoutResult(look)) continue
 		if (look === 'skipped') {
-			findings.push({ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `${claimLimitText()}, so whether this effect of the outcome ${outcomeKey} uses a value that is not given was not checked (11 §6, D498).`, sampling: { claim: 'effect', budgetExhausted: true } })
+			findings.push({ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `${claimLimitText()}, so whether this effect of the outcome ${outcomeKey} always has a value was not checked (11 §6, D498, D540).`, sampling: { claim: 'effect', budgetExhausted: true } })
 			continue
 		}
-		const { verdict, owner, unsettled, reported, tied, ...place } = await checkEffectValues(world, subject, lifecycles)
+		const { verdict, owner, unsettled, reported, tied, failed, ...place } = await checkEffectValues(world, subject, lifecycles)
+		if (failed) findings.push(...effectFailedFindings(world, failed, base, outcomeKey, verdict.status === 'incomplete' || unsettled !== undefined || tied?.verdict.status === 'incomplete' || tied?.unsettled !== undefined))
 		const unanswered = verdict.status === 'incomplete' || (verdict.status === 'sampled' && unsettled !== undefined)
 		// 沒有檢查完只列一筆；已經找到其中一種時，另一種問不出來不列（和公式相同，`expression-sampling.ts` 檔頭）。
 		if (tied) findings.push(...effectTiedFindings(world, tied, base, outcomeKey).filter(finding => finding.kind !== 'checkIncomplete' || !(unanswered || verdict.status === 'counterexample')))
@@ -1872,6 +1916,20 @@ export async function effectValueFindings(world: ExpressionWorld, ruleId: string
 		})
 	}
 	return findings
+}
+
+/** {@link effectValueFindings} 的求不出值（`effect.evaluation_failure`，D540），比照 `formula.evaluation_failure`。`open`：另外兩種已經有沒查完的，沒有完成只列一筆。 */
+function effectFailedFindings(world: ExpressionWorld, { verdict, undefinedBy, elsewhere }: ConclusionCheck & UndefinedPlace, base: Readonly<{ level: 'advisory'; path: string; target: string }>, outcomeKey: string, open: boolean): readonly ConclusionFinding[] {
+	if (verdict.status === 'incomplete')
+		return open ? [] : [{ ...base, kind: 'checkIncomplete', code: 'effect.value_check_incomplete', message: `Whether this effect of the outcome ${outcomeKey} always has a value was not settled: ${verdict.reason} (11 §7.4, D540).`, sampling: { claim: 'effect', ...settledIf(verdict.settled === true) } }]
+	if (verdict.status !== 'counterexample' || elsewhere) return []
+	return [{
+		...base,
+		kind: 'unfinished',
+		code: 'effect.evaluation_failure',
+		message: `For inputs that select the outcome ${outcomeKey}, evaluating this effect fails: ${undefinedBy ?? 'evaluation fails'} for ${show(world, verdict.inputs)}, so the value after the operation has no answer. ${DIVISION_FIX}, or refuse such inputs with a condition when the requirement does (found by ${foundBy(verdict.found)}; 11 §7.4, D540).`,
+		sampling: { claim: 'effect', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
+	}]
 }
 
 /** {@link effectValueFindings} 的並列（`effect.order_tied`，D498 (2)）；沒有完成的和沒給的值用同一個診斷碼。 */

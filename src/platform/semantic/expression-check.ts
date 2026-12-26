@@ -47,4 +47,15 @@ export function mayTie(definition: unknown, ordered = false): boolean {
 	return (op === 'collect' && (first === true || limit !== undefined || ordered)) || Object.values(definition).some(item => mayTie(item, inside))
 }
 
+/**
+ * 直接寫的運算會不會求不出值（D540）：只有除數不是固定數字的除法。引用的公式和 Predicate 不看，它們自己會報（`formula.evaluation_failure`）；讀到沒有的值和並列另外問（{@link mayLackValue}、{@link mayTie}）。
+ */
+export function mayDivideByZero(written: unknown): boolean {
+	if (Array.isArray(written)) return written.some(mayDivideByZero)
+	if (!isRecord(written)) return false
+	const divisor = written.op === 'div' && Array.isArray(written.args) ? written.args[1] : undefined
+	const literal = isRecord(divisor) && isRecord(divisor.literal) ? Number(divisor.literal.value) : undefined
+	return (divisor !== undefined && !literal) || Object.values(written).some(mayDivideByZero)
+}
+
 const failure = (error: unknown): ProofFailure => ({ status: 'incomplete', reason: 'invalid', internal: (error instanceof Error ? error.message : String(error)).slice(0, 200) })
