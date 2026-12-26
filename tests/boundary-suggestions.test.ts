@@ -159,12 +159,14 @@ describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 
 		// 第一個定義在端點上除以 0（證明層不處理除法的走不到），第二個照樣算得出來：也要有建議。
 		const divided = { ratio: { type: { type: 'integer' }, expression: { op: 'div', args: [integer('100'), { noun: 'count' }], scale: 0, rounding: 'half-up' } } }
 		expect(await minEnd([COUNT, rule({ formulas: divided, predicates: small }), rows('small', [row({ count: '3' }, { small: true })])])).toMatchObject({ suggestions: [{ count: '0' }] })
-		// 讀件數的定義只有那個公式時，件數 0 的列沒有一列算得到這條 Rule：才是證明了走不到。
+		// 讀件數的定義只有那個公式時，件數 0 的列求不出值，但是讀到了件數，算到這條 Rule（另有診斷）：補那一列端點就涵蓋了。找不到算得出來的輸入，所以沒有建議，但也不說證明了走不到。
 		const only = await minEnd([COUNT, rule({ formulas: minus }), rows('ratio', [row({ count: '3' }, { ratio: '2' })])])
-		expect(only).toMatchObject({ unreachable: ['0'] })
+		expect(only).toBeDefined()
+		expect(only!.unreachable).toBeUndefined()
 		expect(only!.suggestions).toBeUndefined()
-		// 公式裡有比較時不能這樣說：件數 0 的列先算了那個比較（邊界覆蓋就算它算到這條 Rule）才失敗，補那一列端點就涵蓋了。找不到算得出來的輸入，
-		// 所以沒有建議，但也不說證明了走不到（review 第二輪）。
+		expect(only!.message).not.toMatch(/proved/u)
+		expect(await minEnd([COUNT, rule({ formulas: minus }), rows('ratio', [row({ count: '3' }, { ratio: '2' }), row({ count: '0' }, { ratio: '0' })])])).toBeUndefined()
+		// 公式裡有比較時相同（review 第二輪）。
 		const branching = { ratio: { type: { type: 'integer', min: '0' }, expression: { op: 'if', condition: { op: 'gte', args: [{ noun: 'count' }, integer('3')] }, then: { noun: 'count' }, else: { op: 'sub', args: [{ noun: 'count' }, integer('1')] } } } }
 		const compared = await minEnd([COUNT, rule({ formulas: branching }), rows('ratio', [row({ count: '3' }, { ratio: '3' })])])
 		expect(compared).toBeDefined()

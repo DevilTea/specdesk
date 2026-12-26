@@ -224,19 +224,15 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
  * 求得出值的東西。順序是找建議的順序：先是讀那個名詞的定義（照 Rule 裡的順序），再是決策表的其他欄。不讀那個名詞的定義排在最後、不拿來建議（那樣的列只是順便帶著
  * 那個值），但它算得出來時，端點就不是「證明了走不到」。
  *
- * `closes` 是「證明了這一組求不出值，就排除得掉這一種方式」。定義自己有比較（任何型別的）時不行：列在求值失敗之前算過那個比較，邊界覆蓋就算它算到這條 Rule
- * （`examples-check.ts` 記比較不看定義最後有沒有值），所以這種定義求不出值時只是沒有建議，不能拿來說走不到。只看定義自己的比較就夠：它讀到的同一條 Rule 的
- * 其他定義各自是一種方式，那邊有比較時那一種方式排除不掉。
+ * `closes` 是「證明了這一組求不出值，就排除得掉這一種方式」。讀那個名詞的定義不行：例子列求過它就算到這條 Rule，不看它有沒有值（`examples-check.ts` 的 `noteRead`），所以這種
+ * 定義求不出值時只是沒有建議，不能拿來說走不到。決策表要每一欄都求得出值才算 match 到，排除得掉；不讀那個名詞的定義求不出值時也排除得掉。
  */
 type Way = Readonly<{ along: readonly Source[]; suggest: boolean; closes: boolean }>
 
 function waysToReach(world: ExpressionWorld, ruleId: string, noun: string): readonly Way[] {
 	const definitions = world.definitionsOf(ruleId)
 	const reads = new Set(definitions.filter(definition => closureOf(world, [definition.id]).nouns.has(noun)).map(definition => definition.id))
-	const one = (definition: (typeof definitions)[number], suggest: boolean): Way => {
-		const owner = compiledOwner(world, definition.id)
-		return { along: [definition.kind === 'formula' ? { formula: definition.id } : { predicate: definition.id }], suggest, closes: owner !== undefined && owner.paths.size === 0 }
-	}
+	const one = (definition: (typeof definitions)[number], suggest: boolean): Way => ({ along: [definition.kind === 'formula' ? { formula: definition.id } : { predicate: definition.id }], suggest, closes: !suggest })
 	const ways: Way[] = definitions.filter(definition => reads.has(definition.id)).map(definition => one(definition, true))
 	if (world.decisionTableOf(ruleId)) ways.push({ along: [...tableSources(world, ruleId).values()].filter(other => !('noun' in other && other.noun === noun)), suggest: true, closes: true })
 	for (const definition of definitions) if (!reads.has(definition.id)) ways.push(one(definition, false))
