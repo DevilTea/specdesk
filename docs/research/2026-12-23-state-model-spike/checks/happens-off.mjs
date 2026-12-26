@@ -14,4 +14,4 @@ export const cases=[
  ['when 要剛做的不是 a',evWhen,{},'不成立'],['同上，另外有 b',evWhen,{b:1},'不成立'],
 ]
 const V={holds:'成立',fails:'不成立',unfinished:'沒有查完'};let bad=0
-if(process.argv[1].endsWith('happens-off.mjs')){for(const[t,c,x,want]of cases){const b=make(c,x),r=[];for(const pm of[false,true])r.push((await check(load(b),'c',{pm,stages:true})).verdict);let o;try{o=V[truth(b,'c',{},{size:1,wide:[0,3]}).verdict]}catch(e){o='丟出'}const ok=r.every(v=>v===want);if(!ok)bad++;console.log(ok?'✔':'✘',t,'→',want,'｜引擎',r.join('、'),'｜驗算',o)}console.log(bad?`${bad} 題不對`:'全部符合')}
+if(process.argv[1].endsWith('happens-off.mjs')){for(const[t,c,x,want]of cases){const b=make(c,x),r=[];for(const pm of[false,true])r.push((await check(load(b),'c',{pm,stages:true})).verdict);let o;try{o=V[truth(b,'c',{},{size:1,wide:[0,3],...(JSON.stringify(b).includes('increasing')?{tickSeconds:1800}:{})}).verdict]}catch(e){o='丟出'}const ok=r.every(v=>v===want);if(!ok)bad++;console.log(ok?'✔':'✘',t,'→',want,'｜引擎',r.join('、'),'｜驗算',o)}console.log(bad?`${bad} 題不對`:'全部符合')}
