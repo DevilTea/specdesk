@@ -144,7 +144,20 @@ function storedOutcomeRows(table: unknown, anchors: unknown, output: string): re
 	return table.rules.flatMap(row => isRecord(row) && isRecord(row.then) && Object.hasOwn(row.then, output) ? [{ operations: rowOperations(row.when, column, deciding), outcome: row.then[output] }] : [])
 }
 
-export async function operationCompositionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<readonly CompositionFinding[]> {
+const findingsCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<readonly CompositionFinding[]>>>>()
+
+/** 一個操作的合成的診斷（依世界、Lifecycle 解析器快取：`outcome-selection.ts` 也要看，而合成後的表可能算到上限）。 */
+export function operationCompositionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<readonly CompositionFinding[]> {
+	let byResolver = findingsCache.get(world)
+	if (!byResolver) findingsCache.set(world, byResolver = new WeakMap())
+	let byOperation = byResolver.get(lifecycles)
+	if (!byOperation) byResolver.set(lifecycles, byOperation = new Map())
+	let found = byOperation.get(operationId)
+	if (!found) byOperation.set(operationId, found = computeCompositionFindings(world, operationId, lifecycles))
+	return found
+}
+
+async function computeCompositionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<readonly CompositionFinding[]> {
 	const operation = world.operation(operationId)
 	if (!operation || operation.deleted) return []
 	const outcomes = operation.outcomes

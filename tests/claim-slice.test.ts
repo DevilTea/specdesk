@@ -14,7 +14,7 @@ import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/ex
 import { setGuardLimits } from '../src/platform/semantic/guard-limits'
 import { indexLifecycleResolver } from '../src/platform/semantic/index-contributors'
 import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effectConflictSubjects, effectValueSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
-import { checkOutcomeSelection, outcomeSelectionSubjects } from '../src/platform/semantic/outcome-selection'
+import { checkOutcomeSelection, outcomeSelectionSubject } from '../src/platform/semantic/outcome-selection'
 import { assessExpressions, assessTable } from '../src/platform/semantic/spec-mutants'
 import { expressionWorkspace, indexOf, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -126,7 +126,7 @@ beforeAll(async () => {
 		unrelated: { kind: 'definition', id: world.propertiesOf(ids['tmp:follow']!)[0]!.id },
 		lit: { kind: 'anchor', rule: ids['tmp:lit']!, index: 0 },
 		conflict: { kind: 'effect', operation: ids['tmp:op']!, outcome: added, noun: ids['tmp:count']! },
-		selected: { kind: 'outcomeSelection', operation: ids['tmp:op']!, outcome: added },
+		selected: { kind: 'outcomeSelection', operation: ids['tmp:op']! },
 		keeps: { kind: 'invariant', rule: ids['tmp:keeps']!, index: 0 },
 		end: { kind: 'boundary', rule: ids['tmp:over']!, missing: { kind: 'domainEnd', end: { kind: 'formula', target: formula.id, bound: 'max', value: '5', path: '' } } },
 		few: { kind: 'condition', rule: ids['tmp:vipRule']!, target: { op: 'lt', args: [{ noun: ids['tmp:count']! }, int('2')] } },
@@ -153,7 +153,7 @@ async function whole(original: readonly WorldResource[], asked: ClaimSubject): P
 			return found ? checkEffectValues(world, found, lifecycles, 'here') : 'absent'
 		}
 		case 'outcomeSelection': {
-			const found = outcomeSelectionSubjects(world, subject.operation).find(item => item.outcome === subject.outcome)
+			const found = outcomeSelectionSubject(world, subject.operation)
 			return found ? checkOutcomeSelection(world, found, lifecycles, 'here') : 'absent'
 		}
 		case 'invariant': {

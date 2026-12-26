@@ -3,106 +3,210 @@ import type { LifecycleDomainResolver } from './decision-table-check'
 import type { ExpressionWorld } from './expression-world'
 import { outcomeRepaired } from './operation'
 import { operationCompositionFindings, type CompositionFinding } from './operation-composition'
-import { checkClaim, inPlace, outcomePremise, premiseSources, premiseWithout, type ClaimPlace, type ConclusionCheck, type OutcomePremise } from './operation-conclusions'
+import { checkClaim, inPlace, selectionParts, type ClaimPlace, type PremiseScope, type SelectionParts } from './operation-conclusions'
 import { operationAnchoredRules } from './operation-under-test'
 import { anyOf, FALSE, TRUE } from './stored-conditions'
 
 /**
- * 一個結果有沒有輸入選得到它（11 §7.4〔共識：D531〕）。條件寫「庫存 ≥ 5 而且 ≤ 3」時沒有一次呼叫會成功，成功的結果的 `effect`、invariant 都沒有輸入可以檢查，所以別的檢查找不到錯，也不會說什麼。
+ * 一個操作的每個結果有沒有輸入選得到它（11 §7.4〔共識：D531〕）。條件寫「庫存 ≥ 5 而且 ≤ 3」時沒有一次呼叫會成功，成功的結果的 `effect`、invariant 都沒有輸入可以檢查，所以別的檢查找不到錯，也不會說什麼。
  *
- * - **每個結果一個主張**，不看它有沒有 `effect` 或 invariant：問的是同一份前提（`outcomePremise`，合成、換結果、表宣告的不可能的組合都算在內）永遠不成立嗎。前提照 `possible` 加上求不出的部分（`open`），
- *   所以求不出是不是這個結果的輸入可能發生時不報。有輸入時證明層馬上找得到一組，不抽樣也不比對值，所以便宜；和同一個操作的其他主張讀同樣的內容，合成只算一次。
+ * - **一個操作一個主張**，不看結果有沒有 `effect` 或 invariant：問的是同一份前提（`selectionParts`，合成、換結果、表宣告的不可能的組合都算在內）永遠不成立嗎。前提照 `possible` 加上求不出的部分（`open`），
+ *   所以求不出是不是這個結果的輸入可能發生時不報。一個主張裡依 `outcomes` 的順序問，前面找到的原因先拿來試後面的結果；分開算的話，用前面的原因會讓結果看計算的先後。
  * - **不問的**：`source: "environment"` 的結果（發不發生由外部系統決定），和沒有任何連到 Predicate 的錨點、決策表或事件的操作（一定選得到）。
- * - **`operation.outcome_never_selected`**（未完成，位置是 `/outcomes/<i>`，`target` 是結果）：訊息寫哪些條件合起來不可能；拿掉之後照樣選不到的不列。合成的檢查（`operation-composition.ts`）已經對這個結果報了
- *   `operation.outcome_not_given`、`operation.outcome_shadowed` 時不重複。
+ * - **原因**（{@link NeverCause}）：先找單獨就沒有輸入的條件，全部列出來（只改好一個，另一個照樣擋住）；沒有的話找一組最小的，拿掉其中任何一個就不能證明了。表宣告不可能的組合和表的列分開算。
+ * - **`operation.outcome_never_selected`**（未完成）：原因相同的結果合成一筆，位置是第一個結果 `/outcomes/<i>`（`target` 也是它），訊息列出全部的結果。合成的檢查（`operation-composition.ts`）已經對
+ *   一個結果報了 `operation.outcome_not_given`、`operation.outcome_shadowed` 時，那個結果不列。
+ * - **`operation.selection_check_incomplete`**（檢查沒有完成）：證不出來也找不到輸入，或超過主張數量的上限。條件本身有錯（引用、型別）時不報，那裡已經報了。
  * - 同一個結果的 invariant 照樣報 `anchor.invariant_vacuous`：它在另一個節點（Rule）上，交接只列 Rule 的那一筆。
  */
-export type OutcomeSelectionSubject = Readonly<{ operation: string; outcome: string; position: number }>
-/** `verdict`：`vacuous` 是證明了沒有輸入選得到；`proved` 是有輸入（或可能有）；`skipped` 是條件本身有錯，validate 另外報了。`givers`、`conditions`（`vacuous` 才有）：給這個失敗結果的來源，和合起來不可能的其他條件。 */
-export type OutcomeSelectionCheck = ConclusionCheck & Readonly<{ givers?: readonly string[]; conditions?: readonly string[] }>
+export type OutcomeSelectionSubject = Readonly<{ operation: string }>
+/**
+ * 一個結果為什麼選不到：`given` 是原因和給不給它有關，`givers` 是給它、或給它換掉的結果的來源（`replaces`：有換掉的結果），`conditions` 是要先通過的條件和表，`infeasible` 是宣告了不可能的組合的表，`routed` 是還要看事件可不可用。
+ * `alone` 是列出的每一個單獨就沒有輸入（沒有 `alone` 時是合起來）。
+ */
+export type NeverCause = Readonly<{ given: boolean; replaces: boolean; givers: readonly string[]; conditions: readonly string[]; infeasible: readonly string[]; routed: boolean; alone: boolean }>
+/** `skipped`：前提讀不出來或寫不成定義，validate 另外報了。 */
+export type OutcomeSelection = Readonly<{ outcome: string }> & (Readonly<{ status: 'selectable' | 'skipped' }> | Readonly<{ status: 'unsettled'; reason: string }> | Readonly<{ status: 'never'; cause: NeverCause }>)
+export type OutcomeSelectionCheck = Readonly<{ outcomes: readonly OutcomeSelection[]; cost: number }>
 
-export function outcomeSelectionSubjects(world: ExpressionWorld, operationId: string): readonly OutcomeSelectionSubject[] {
+export function outcomeSelectionSubject(world: ExpressionWorld, operationId: string): OutcomeSelectionSubject | undefined {
 	const operation = world.operation(operationId)
-	if (!operation || operation.deleted || operation.outcomes.some(outcomeRepaired)) return []
+	if (!operation || operation.deleted || operation.outcomes.some(outcomeRepaired) || operation.outcomes.every(outcome => outcome.source === 'environment')) return undefined
 	const decided = operation.outcomes.some(outcome => (outcome.events ?? []).length > 0)
 		|| operationAnchoredRules(world, operationId).some(({ rule, anchors }) => anchors.some(anchor => (anchor.kind === 'condition' || anchor.kind === 'permission') && (anchor.predicate !== undefined || world.decisionTableOf(rule) !== undefined)))
-	if (!decided) return []
-	return operation.outcomes.flatMap((outcome, position) => outcome.source === 'environment' ? [] : [{ operation: operationId, outcome: outcome.id, position }])
+	return decided ? { operation: operationId } : undefined
 }
 
 const cache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeSelectionCheck>>>>()
 
-export function checkOutcomeSelection(world: ExpressionWorld, subject: OutcomeSelectionSubject, lifecycles: LifecycleDomainResolver, where: ClaimPlace = 'executor'): Promise<OutcomeSelectionCheck> {
+export function checkOutcomeSelection(world: ExpressionWorld, { operation }: OutcomeSelectionSubject, lifecycles: LifecycleDomainResolver, where: ClaimPlace = 'executor'): Promise<OutcomeSelectionCheck> {
 	let byResolver = cache.get(world)
 	if (!byResolver) cache.set(world, byResolver = new WeakMap())
-	let bySubject = byResolver.get(lifecycles)
-	if (!bySubject) byResolver.set(lifecycles, bySubject = new Map())
-	const { operation, outcome } = subject
-	const key = `${operation}\u0000${outcome}`
-	let found = bySubject.get(key)
-	if (!found) bySubject.set(key, found = inPlace(where, world, { kind: 'outcomeSelection', operation, outcome }, () => computeOutcomeSelection(world, subject, lifecycles), () => bySubject.delete(key)))
+	let byOperation = byResolver.get(lifecycles)
+	if (!byOperation) byResolver.set(lifecycles, byOperation = new Map())
+	let found = byOperation.get(operation)
+	if (!found) byOperation.set(operation, found = inPlace(where, world, { kind: 'outcomeSelection', operation }, () => computeOutcomeSelection(world, operation, lifecycles), () => byOperation.delete(operation)))
 	return found
 }
 
-async function computeOutcomeSelection(world: ExpressionWorld, { operation, outcome }: OutcomeSelectionSubject, lifecycles: LifecycleDomainResolver): Promise<OutcomeSelectionCheck> {
+/** 前面的結果找到的原因：留下的部分（不含給它的來源）和怎麼看前提。 */
+type Known = Readonly<{ kept: readonly number[] } & Omit<PremiseScope, 'keep'>>
+/** 後面的結果最多先試幾個前面找到的原因（從最近的開始）：選得到的結果每一個都白試一次。 */
+const MAX_TRIED_CAUSES = 2
+type Answer = Readonly<{ status: 'never' | 'selectable' | 'skipped' }> | Readonly<{ status: 'unsettled'; reason: string }>
+
+async function computeOutcomeSelection(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<OutcomeSelectionCheck> {
+	const asked = world.operation(operationId)!.outcomes.filter(outcome => outcome.source !== 'environment').map(outcome => outcome.id)
+	const found = await selectionParts(world, operationId, lifecycles)
+	if ('status' in found) return { outcomes: asked.map(outcome => ({ outcome, status: 'skipped' })), cost: 0 }
 	let cost = 0
-	/** 在這個前提下有沒有輸入：問「永遠不成立」的反例。 */
-	const ask = async (premise: OutcomePremise): Promise<ConclusionCheck['verdict']> => {
-		if (premise.status !== 'complete') return { status: 'skipped', reason: 'unverifiable', detail: premise.reason }
+	const answers = new Map<string, Answer>()
+	/** 這個前提下有沒有輸入：問「永遠不成立」的反例。好幾個結果的同一部分是同一個前提，只問一次。 */
+	const ask = async (outcome: string, scope?: PremiseScope): Promise<Answer> => {
+		const premise = found.premise(outcome, scope)
 		const selected = anyOf([premise.possible, ...premise.open.map(part => part.predicate)])
-		if (selected === FALSE) return { status: 'vacuous' }
-		if (selected === TRUE) return { status: 'proved' }
-		const { verdict, cost: spent, unwritten } = await checkClaim(world, selected, { holds: FALSE }, lifecycles)
-		cost += spent
-		if (unwritten) return { status: 'skipped', reason: 'unverifiable', detail: 'a reference of the conditions does not resolve (validate reports it)' }
-		return verdict.status === 'proved' || verdict.status === 'vacuous' ? { status: 'vacuous' } : verdict.status === 'counterexample' ? { status: 'proved' } : verdict
+		if (selected === FALSE) return { status: 'never' }
+		if (selected === TRUE) return { status: 'selectable' }
+		const key = JSON.stringify(selected)
+		let answer = answers.get(key)
+		if (!answer) {
+			const { verdict, cost: spent, unwritten } = await checkClaim(world, selected, { holds: FALSE }, lifecycles)
+			cost += spent
+			answer = unwritten ? { status: 'skipped' } : verdict.status === 'proved' || verdict.status === 'vacuous' ? { status: 'never' } : verdict.status === 'incomplete' ? { status: 'unsettled', reason: verdict.reason } : { status: 'selectable' }
+			answers.set(key, answer)
+		}
+		return answer
 	}
-	const verdict = await ask(await outcomePremise(world, operation, outcome, lifecycles))
-	if (verdict.status !== 'vacuous') return { verdict, cost }
-	// 哪些條件合起來不可能：逐個拿掉，拿掉之後還是沒有輸入的就不是原因。給這個失敗結果的不能拿掉。
-	const { givers, others } = await premiseSources(world, operation, outcome, lifecycles)
-	const dropped = new Set<number>()
-	for (const { index } of others) {
-		dropped.add(index)
-		if ((await ask(await premiseWithout(world, operation, outcome, lifecycles, dropped))).status !== 'vacuous') dropped.delete(index)
+	const search = causeSearch(found, async (outcome, scope) => (await ask(outcome, scope)).status === 'never')
+	const outcomes: OutcomeSelection[] = []
+	for (const outcome of asked) {
+		// 已經知道的原因先試：成立的話不必再證整個前提。
+		const known = await search.known(outcome)
+		const answer = known ? undefined : await ask(outcome)
+		if (answer && answer.status !== 'never') outcomes.push(answer.status === 'unsettled' ? { outcome, ...answer } : { outcome, status: answer.status })
+		else outcomes.push({ outcome, status: 'never', cause: await search.cause(outcome, known) })
 	}
-	return { verdict, cost, givers: [...new Set(givers.map(item => item.shown))].sort(), conditions: [...new Set(others.filter(item => !dropped.has(item.index)).map(item => item.shown))].sort() }
+	return { outcomes, cost }
+}
+
+type Empty = (outcome: string, scope: PremiseScope) => Promise<boolean>
+
+/** 找一個操作的結果為什麼選不到；`known` 是前面的結果的原因裡對這個結果也成立的。 */
+function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty: Empty): Readonly<{ known: (outcome: string) => Promise<Known | undefined>; cause: (outcome: string, known: Known | undefined) => Promise<NeverCause> }> {
+	// 給前面的結果的排前面：好幾組都能說明時挑它們，後面的結果才會是同樣的原因，合成一筆。
+	const all = parts.map((_, index) => index).sort((left, right) => parts[left]!.rank - parts[right]!.rank)
+	let single: readonly number[] = []
+	const causes: Known[] = []
+	const scopeOf = (outcome: string, { kept, given, route }: Known): PremiseScope => ({ keep: new Set(given ? [...kept, ...givers(outcome)] : kept), given, route })
+	const alone = (index: number): Known => ({ kept: [index], given: false, route: false })
+	const emptyFor = (outcome: string, known: Known) => empty(outcome, scopeOf(outcome, known))
+	const first = async (outcome: string, tried: Iterable<Known>) => {
+		for (const known of tried) if (await emptyFor(outcome, known)) return known
+		return undefined
+	}
+	/** `kept` 裡最小的一組（QuickXplain）：`kept` 全部留下時沒有輸入。一次拿掉一半，條件多時不必逐個試；好幾組都行時留排在前面的。 */
+	const smallest = async (outcome: string, { kept, ...how }: Known): Promise<readonly number[]> => {
+		const isEmpty = (indexes: readonly number[]) => emptyFor(outcome, { kept: indexes, ...how })
+		const within = async (base: readonly number[], changed: boolean, candidates: readonly number[]): Promise<readonly number[]> => {
+			if (candidates.length === 0 || (changed && await isEmpty(base))) return []
+			if (candidates.length === 1) return candidates
+			const half = candidates.length >> 1
+			const [left, right] = [candidates.slice(0, half), candidates.slice(half)]
+			const fromRight = await within([...base, ...left], true, right)
+			return [...await within([...base, ...fromRight], fromRight.length > 0, left), ...fromRight]
+		}
+		// 一開始就看一個都不留的：給它的來源一定留著（`scopeOf`），只有它們就沒有輸入時一個條件都不列。
+		return within([], true, kept)
+	}
+	const named = (outcome: string, kept: readonly number[], how: Omit<Known, 'kept'>, separate: boolean): NeverCause => {
+		const shown = (indexes: readonly number[], infeasible: boolean) => [...new Set(indexes.filter(index => parts[index]!.infeasible === infeasible).map(index => parts[index]!.shown))].sort()
+		return { given: how.given, replaces: how.given && replaces(outcome), givers: how.given ? shown(givers(outcome), false) : [], conditions: shown(kept, false), infeasible: shown(kept, true), routed: how.route && routed(outcome), alone: separate }
+	}
+	return {
+		known: outcome => first(outcome, [...single.map(alone), ...causes]),
+		cause: async (outcome, known) => {
+			const each: number[] = []
+			for (const index of all) if (await emptyFor(outcome, alone(index))) each.push(index)
+			if (each.length > 0) {
+				single = each
+				return named(outcome, each, alone(0), each.length > 1)
+			}
+			// 先看和給不給它、和事件都無關的原因。
+			const whole = (given: boolean, route: boolean): Known => ({ kept: all, given, route })
+			const route = routed(outcome)
+			const start = known ?? await first(outcome, [whole(false, false), ...(route ? [whole(false, true)] : []), whole(true, false)]) ?? whole(true, route)
+			const { given, route: seen } = start
+			const kept = await smallest(outcome, start)
+			const cause: Known = { kept, given, route: seen }
+			causes.splice(0, causes.length, cause, ...causes.filter(item => item !== known).slice(0, MAX_TRIED_CAUSES - 1))
+			return named(outcome, kept, cause, false)
+		},
+	}
 }
 
 /** 一個操作選不到的結果的診斷；超過主張數量的上限、或查不出來的列成檢查沒有完成。 */
 export async function outcomeSelectionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait')): Promise<readonly CompositionFinding[]> {
-	const findings: CompositionFinding[] = []
-	for (const subject of outcomeSelectionSubjects(world, operationId)) {
-		const { operation, outcome, position } = subject
-		const path = `/outcomes/${position}`
-		const base = { level: 'advisory' as const, path, target: outcome }
-		const { key, kind, events } = world.outcome(outcome)!.outcome
-		const look = gate.look(world, { kind: 'outcomeSelection', operation, outcome }, { node: operationId, path, target: outcome })
-		if (withoutResult(look)) continue
-		if (look === 'skipped') {
-			findings.push({ ...base, kind: 'checkIncomplete', code: 'operation.selection_check_incomplete', message: `${claimLimitText()}, so whether any valid input selects the outcome ${key} was not checked (11 §7.4, D531).` })
-			continue
-		}
-		const { verdict, givers = [], conditions = [] } = await checkOutcomeSelection(world, subject, lifecycles)
-		if (verdict.status === 'incomplete') findings.push({ ...base, kind: 'checkIncomplete', code: 'operation.selection_check_incomplete', message: `Whether any valid input selects the outcome ${key} was not settled: ${verdict.reason} (11 §7.4, D531).` })
-		if (verdict.status !== 'vacuous') continue
-		const reported = await operationCompositionFindings(world, operationId, lifecycles)
-		if (reported.some(item => item.target === outcome && ALREADY.has(item.code))) continue
-		const replaced = world.operation(operationId)!.outcomes.some(item => (item.events ?? []).some(event => event.whenUnavailable === outcome))
-		findings.push({ ...base, kind: 'unfinished', code: 'operation.outcome_never_selected', message: `No valid input selects the outcome ${key} (proved)${neverText({ failure: kind === 'failure', several: world.operation(operationId)!.outcomes.filter(item => item.kind === 'success').length > 1, givers, conditions, events: (events ?? []).length > 0, replaces: replaced })} (11 §7.4, D531).` })
-	}
-	return findings
+	const subject = outcomeSelectionSubject(world, operationId)
+	if (!subject) return []
+	const look = gate.look(world, { kind: 'outcomeSelection', operation: operationId }, { node: operationId, path: '/outcomes' })
+	if (withoutResult(look)) return []
+	const unfinished = { level: 'advisory' as const, kind: 'checkIncomplete' as const, code: 'operation.selection_check_incomplete' }
+	if (look === 'skipped') return [{ ...unfinished, path: '/outcomes', message: `${claimLimitText()}, so whether any valid input selects each outcome was not checked (11 §7.4, D531).` }]
+	const { outcomes: checked } = await checkOutcomeSelection(world, subject, lifecycles)
+	const { outcomes } = world.operation(operationId)!
+	const place = (ids: readonly string[]) => ({ path: `/outcomes/${outcomes.findIndex(item => item.id === ids[0])}`, target: ids[0]! })
+	const keysOf = (ids: readonly string[]) => `the outcome${ids.length > 1 ? 's' : ''} ${ids.map(id => outcomes.find(item => item.id === id)!.key).join(', ')}`
+	const never = checked.flatMap(item => item.status === 'never' ? [item] : [])
+	const reported = never.length === 0 ? new Set<string | undefined>() : new Set((await operationCompositionFindings(world, operationId, lifecycles)).filter(item => ALREADY.has(item.code)).map(item => item.target))
+	const successes = outcomes.filter(item => item.kind === 'success').length
+	const reasons = never.filter(item => !reported.has(item.outcome)).map(({ outcome, cause }) => {
+		const { events, kind } = outcomes.find(item => item.id === outcome)!
+		const replacing = outcomes.some(item => (item.events ?? []).some(event => event.whenUnavailable === outcome))
+		const states = cause.routed ? [...(events?.length ? ['its events are available'] : []), ...(replacing ? ['it replaces an outcome whose event is unavailable'] : [])] : []
+		const { conditions, givers, infeasible, alone, routed, replaces } = cause
+		// 只留訊息用得到的差別，說法相同的才會合成一筆。
+		const given = cause.given && (givers.length > 0 || kind === 'failure')
+		const leads = givers.length > 0 && (replaces || (kind === 'success' && successes > 1))
+		const unrouted = given && givers.length + conditions.length + infeasible.length === 0 && !routed
+		return { outcome, reason: { given, givers, conditions, infeasible, alone, states, leads, unrouted, replaces: replaces && unrouted } }
+	})
+	return [
+		...grouped(reasons).map(({ reason, ids }) => ({ level: 'advisory' as const, kind: 'unfinished' as const, code: 'operation.outcome_never_selected', ...place(ids), message: `No valid input selects ${keysOf(ids)} (proved): ${neverText(reason, ids.length > 1, ids.some(id => outcomes.find(item => item.id === id)!.kind === 'failure'))} (11 §7.4, D531).` })),
+		...grouped(checked.flatMap(item => item.status === 'unsettled' ? [{ outcome: item.outcome, reason: item.reason }] : [])).map(({ reason, ids }) => ({ ...unfinished, ...place(ids), message: `Whether any valid input selects ${keysOf(ids)} was not settled: ${reason} (11 §7.4, D531).` })),
+	]
 }
 
-/** 為什麼選不到、怎麼改。`several`：操作有好幾個成功的結果，由決策表決定是哪一個，所以選不到不一定是條件沒有通過。 */
-function neverText({ failure, several, givers, conditions, events, replaces }: Readonly<{ failure: boolean; several: boolean; givers: readonly string[]; conditions: readonly string[]; events: boolean; replaces: boolean }>): string {
+/** 原因相同的結果放在一起，照第一個結果的順序。 */
+function grouped<Reason>(items: readonly Readonly<{ outcome: string; reason: Reason }>[]): readonly Readonly<{ reason: Reason; ids: readonly string[] }>[] {
+	const groups = new Map<string, { reason: Reason; ids: string[] }>()
+	for (const { outcome, reason } of items) {
+		const key = JSON.stringify(reason)
+		const group = groups.get(key)
+		if (group) group.ids.push(outcome)
+		else groups.set(key, { reason, ids: [outcome] })
+	}
+	return [...groups.values()]
+}
+
+/** 為什麼選不到、怎麼改。`leads`：來源給的是它換掉的結果，或好幾個成功的結果之一，不說「給它」；`unrouted`：沒有來源給它，也不是事件的關係。 */
+type Reason = Omit<NeverCause, 'routed'> & Readonly<{ states: readonly string[]; leads: boolean; unrouted: boolean }>
+function neverText({ given, replaces, givers, conditions, infeasible, alone, states, leads, unrouted }: Reason, several: boolean, failure: boolean): string {
+	const [it, its] = several ? ['them', 'their'] : ['it', 'its']
+	const unchecked = `, so ${its} effects and invariants are checked for no input`
+	const involved = conditions.length + infeasible.length + givers.length
+	const advice = (change: string) => `. ${[change, ...(failure && conditions.length > 0 ? ['reorder the failures'] : []), `remove the outcome${several ? 's' : ''}`].join(', or ')}`
+	if (alone) return `each of these leaves no valid input by itself: ${[...conditions, ...infeasible.map(table => `the combinations that ${table} declares infeasible`)].join(', ')}${unchecked}${advice('Change every one of them')}`
+	const outside = infeasible.length === 0 ? '' : ` outside the combinations that ${infeasible.join(' and ')} ${infeasible.length > 1 ? 'declare' : 'declares'} infeasible`
+	const state = states.length === 0 ? '' : ` in a state the Lifecycle reaches where ${states.join(', or ')}`
+	const change = advice(involved > 1 ? 'Change one of them' : givers.length > 0 ? `Change what gives ${it}` : involved === 1 ? 'Change it' : 'Check the events and the states of the Lifecycle')
 	const together = conditions.length > 1 ? `all of ${conditions.join(', ')} at the same time` : conditions[0]
-	const state = events || replaces ? ` in a state the Lifecycle reaches where ${[...(events ? ['its events are available'] : []), ...(replaces ? ['it replaces an outcome whose event is unavailable'] : [])].join(', or ')}` : ''
-	if (failure && givers.length > 0) return `: ${givers.length > 1 ? `none of ${givers.join(', ')} gives` : `${givers[0]} never gives`} it${together === undefined ? '' : ` when the input also passes ${together}, which would give an earlier failure`}${state}. Change what gives it, or remove the outcome`
-	if (together !== undefined && !failure && several) return `: with ${conditions.join(' and ')}, no valid input leads to it${state}, so its effects and invariants are checked for no input. Change ${conditions.length > 1 ? 'one of them' : 'it'}, or remove the outcome`
-	if (together !== undefined) return `: no valid input passes ${together}${state}, so its effects and invariants are checked for no input. Change ${conditions.length > 1 ? 'one of them' : 'it'}, or remove the outcome`
-	if (state !== '') return `: there is no input${state}. Check the events and the states of the Lifecycle, or remove the outcome`
-	return ': the decision tables of the operation declare every combination infeasible. Correct their infeasible combinations, or remove the outcome'
+	if (leads) return `with ${[...givers, ...conditions].join(' and ')}, no valid input leads to ${it}${outside}${state}${unchecked}${change}`
+	if (givers.length > 0) return `${givers.length > 1 ? `none of ${givers.join(', ')} gives` : `${givers[0]} never gives`} ${it}${together === undefined ? '' : ` when the input also passes ${together}, which would give an earlier failure`}${outside}${state}${change}`
+	if (unrouted) return `no condition or permission Rule gives ${it}${replaces ? `, or an outcome that ${it} would replace` : ''}. Anchor a condition that gives ${it}, or remove the outcome${several ? 's' : ''}`
+	const directly = given ? `no condition or permission Rule gives ${it} directly, and ` : ''
+	if (together !== undefined) return `${directly}no valid input passes ${together}${outside}${state}${unchecked}${change}`
+	if (infeasible.length > 0) return `${directly}${infeasible.join(' and ')} ${infeasible.length > 1 ? 'together declare' : 'declares'} every combination infeasible${state}${unchecked}${change}`
+	return `${directly}there is no input${state}${unchecked}${change}`
 }
 
 /** 合成的檢查已經說了這個結果永遠不會回。 */

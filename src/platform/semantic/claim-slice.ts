@@ -37,8 +37,8 @@ export type ClaimSubject =
 	| Readonly<{ kind: 'effectValues'; rule: string; index: number }>
 	/** 選到一個結果之後，一個名詞的值合不合型別、ref 指不指得到（`effect-results.ts` 的 `checkEffectResult`，D519）。 */
 	| Readonly<{ kind: 'effectResult'; operation: string; outcome: string; noun: string }>
-	/** 有沒有輸入選得到一個結果（`outcome-selection.ts` 的 `checkOutcomeSelection`，D531）。 */
-	| Readonly<{ kind: 'outcomeSelection'; operation: string; outcome: string }>
+	/** 有沒有輸入選得到一個操作的每個結果（`outcome-selection.ts` 的 `checkOutcomeSelection`，D531）。 */
+	| Readonly<{ kind: 'outcomeSelection'; operation: string }>
 	/** 錨在操作上的 invariant 在 `effect` 之後的證明（`checkOperationInvariant`）。 */
 	| Readonly<{ kind: 'invariant'; rule: string; index: number }>
 	/** 一條 Rule 的一個沒涵蓋的邊界的建議列（`boundary-suggestions.ts`）。 */

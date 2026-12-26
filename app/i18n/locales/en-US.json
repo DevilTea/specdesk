@@ -929,7 +929,7 @@
       "changes_returned_noun": "One operation gives this noun to the caller, and another lists it among the nouns it changes. A returned value belongs to that one call and is not stored; store it in another noun.",
       "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
-      "outcome_never_selected": "No valid input selects this outcome: its conditions can never hold together, so its effects and invariants are checked for no input.",
+      "outcome_never_selected": "No valid input leads to this outcome, so its effects and invariants are checked for no input.",
       "selection_check_incomplete": "Whether any valid input selects this outcome was not fully checked.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
       "failures_overlap": "Different Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction; check that this is the order the caller should see.",
