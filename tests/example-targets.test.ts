@@ -458,6 +458,14 @@ describe('the definitions an effect reads count for the expected values that go 
 			expect(boundariesOf(await buy({ points: POINTS }, [{ after: 'points' }], [bought('3', '70'), bought('5', '65')]), 'tmp:price')).toEqual({ rows: 2, covered: 0, total: 1, missing: 1 })
 		})
 
+		it('counts a row that reads a Predicate without any comparison in it', async () => {
+			const more: SemanticOperation[] = [{ op: 'create', kind: 'noun', alias: 'tmp:coupon', data: { key: 'coupon', title: '折價券', definition: '這次用的折價券。', type: { type: 'text', optional: true } } as JsonObject },
+				{ op: 'create', kind: 'rule', alias: 'tmp:used', data: { parent: 'tmp:f', statement: '有沒有用折價券。', expression: { predicates: { couponUsed: { predicate: { op: 'isPresent', args: [{ noun: 'coupon' }] } } } } } as JsonObject }]
+			const set: JsonObject = { points: { op: 'if', condition: { predicate: 'couponUsed' }, then: { noun: 'points' }, else: { op: 'sub', args: [{ noun: 'points' }, integer('1')] } } }
+			const found = await buy(set, [{ after: 'points' }], [row({ ...values, coupon: null }, { 'after.points': '99' }), row({ ...values, coupon: 'A' }, { 'after.points': '100' })], { more, inputs: ['count', 'points', 'visits', 'coupon'] })
+			expect(rowOf(found.report, found.ids['tmp:used']!).boundaries).toMatchObject({ rows: 2, domainEnds: { covered: 1, total: 1 } })
+		})
+
 		it('does not count a comparison on the side an if does not take', async () => {
 			// `late` 的切換點是 2 和 3，但是 `count` 超過 3 才讀 `late`。
 			const more = [formulas('tmp:late', { late: over('2', integer('8'), integer('9')) }), formulas('tmp:tiered', { tiered: over('3', { formula: 'late' }, integer('1')) })]

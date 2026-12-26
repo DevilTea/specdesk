@@ -20,7 +20,8 @@ import { mayLack, recordLeaves, type StoredField, type StoredNounType, type Stor
  * - **涵蓋**：每個切換點都有一列落在上面，門檻才算「兩側都有例子」。算的列是整個 Workspace 裡求值時實際算到那個比較（或 match 了那張表）的列，來自例子表的一致性
  *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}），`effect` 算 after 的值時讀到的比較也在裡面；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
  * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀值的純量名詞、決策表的名詞欄宣告的 `min`、`max`（由定義算出的名詞不算，D468）；有一列的值剛好是那個端點
- *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。可以不給的名詞和公式（`optional`，D498 (1)）多一個端點「沒有值」（`bound: "absent"`），任何純量型別都算
+ *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列：讀到它的公式或 Predicate，或
+ *   match 了它的決策表。可以不給的名詞和公式（`optional`，D498 (1)）多一個端點「沒有值」（`bound: "absent"`），任何純量型別都算
  *   〔推得：D328、D498 (1)〕。`record`（D498 (3)）的每個欄位各自算，和拆成一個一個純量名詞相同；list 的欄位照舊不算。
  * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列（D347 第 3 點）在 `boundary-suggestions.ts`。
  */
@@ -280,14 +281,15 @@ export function collectBoundaryFacts(world: ExpressionWorld, facts: readonly Exa
 	}
 	for (const row of facts) {
 		const reached = new Set<string>()
-		for (const record of row.comparisons) {
-			const rule = world.definition(record.definition)?.rule
+		// 讀到定義就算到那條 Rule，不看有沒有算到比較：`isPresent(x)` 是 false 而短路的列，正是 x 沒有值的例子。
+		for (const definition of row.definitions) {
+			const rule = world.definition(definition)?.rule
 			if (rule) reached.add(rule)
+		}
+		for (const record of row.comparisons) {
 			if (isDecimalString(record.left) && isDecimalString(record.right)) add(differences, `${record.definition}\0${record.path}`, difference(record.left, record.right))
 		}
 		for (const [id, value] of row.formulas) {
-			const rule = world.definition(id)?.rule
-			if (rule) reached.add(rule)
 			const formula = world.definition(id)?.element.formula
 			for (const [key, end] of endValues(id, formula && formulaValueType(world, formula), value)) add(formulaValues, key, end)
 		}

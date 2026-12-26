@@ -139,11 +139,12 @@ export type InvariantRowStatus = 'holds' | 'violated' | 'notEvaluable' | 'incomp
 export type InvariantRowOutcome = Readonly<{ anchor: string; predicate: string; row: string; via: InvariantScopeVia; status: InvariantRowStatus }>
 
 /**
- * 一列求值時實際算到的東西（覆蓋的邊界覆蓋用，11 §6〔共識：D328〕；呼叫端給 {@link ExamplesContext.collectFacts} 時才收）：算到的比較（定義、位置、明細的索引、兩邊的值；
- * after 的值經過 `effect` 時，包括 `effect` 算那個值時讀到的）、決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
+ * 一列求值時實際算到的東西（覆蓋的邊界覆蓋用，11 §6〔共識：D328〕；呼叫端給 {@link ExamplesContext.collectFacts} 時才收）：讀到的公式和 Predicate（`definitions`；裡面沒有比較、
+ * 或比較因為短路沒有算到時也在）、算到的比較（定義、位置、明細的索引、兩邊的值；after 的值經過 `effect` 時，兩者都包括 `effect` 算那個值時讀到的）、決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
  */
 export type ExampleRowFacts = Readonly<{
 	row: string
+	definitions: ReadonlySet<string>
 	comparisons: readonly Readonly<{ definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }>[]
 	tables: ReadonlyMap<string, ReadonlyMap<string, unknown>>
 	nouns: ReadonlyMap<string, unknown>
@@ -1113,6 +1114,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** 正在求值的定義和決策表（依賴繞回自己時不再往下算：循環是 B 級，由依賴圖報，D468）。 */
 		const evaluating = new Set<string>()
 		const deciding = new Set<string>()
+		const readDefinitions = new Set<string>()
 		const comparisons: { definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }[] = []
 		const tableValues = new Map<string, ReadonlyMap<string, unknown>>()
 		const expectedDefinitions: string[] = []
@@ -1289,7 +1291,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						// 命中、經過的只算實際讀到值的定義（`if` 沒走到的一邊不算）；中途失敗時還沒算到的算求不出值。
 						const trace = traceFrom(id, outcome, () => definitionKeysOf(id))
 						traces.set(`${id}\u0000${moment}`, trace)
-						// 邊界覆蓋的比較也只算讀到的（D328）：依賴的定義 bedrock 一律先算好，沒讀到的也有比較。
+						// 邊界覆蓋的定義和比較也只算讀到的（D328）：依賴的定義 bedrock 一律先算好，沒讀到的也有比較。
+						if (!targetsOnly) for (const definition of trace.definitions) readDefinitions.add(definition)
 						if (outcome.ok && !targetsOnly) for (const record of outcome.comparisons ?? []) if (trace.definitions.has(record.definition)) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
 						if (moment === AFTER) for (const read of trace.inputs) if (read.kind === 'noun') countAfterComparisons(read.id)
 						for (const definition of trace.definitions) hits.add(exampleTargetKey.definition(definition))
@@ -1614,16 +1617,19 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return [...keys, ...effects.flatMap(item => [...effectClosureKeys(item.effect), ...effectOutputs(item.effect).flatMap(id => throughInput({ kind: 'output', id }, finalCount).attempted)])]
 		}
 		/**
-		 * 算每個名詞的 after 時算到的比較。確定有人讀到那個名詞的值（after 欄、用操作後的值求的定義、決策表的欄）才和直接求值的公式算到的一樣算進邊界覆蓋（11 §6，D328；{@link countAfterComparisons}），
+		 * 算每個名詞的 after 時讀到的定義和算到的比較。確定有人讀到那個名詞的值（after 欄、用操作後的值求的定義、決策表的欄）才和直接求值的公式算到的一樣算進邊界覆蓋（11 §6，D328；{@link countAfterComparisons}），
 		 * 不看預期值符不符、算出的值有沒有超出範圍。同一筆 `effect` 裡別的名詞讀到的不算；讀到的公式的值不記，和一般公式讀到別的公式相同。
 		 */
-		const afterComparisons = new Map<string, EffectTrace['comparisons'][number][]>()
+		const afterComparisons = new Map<string, Pick<ReturnType<typeof effectReads>, 'definitions' | 'comparisons'>[]>()
 		const noteAfterComparisons = (nounId: string, applied: EffectApplication, read: string | typeof HOLDS = nounId) => {
-			if (collect) afterComparisons.set(nounId, [...afterComparisons.get(nounId) ?? [], ...effectReads(applied, read).comparisons])
+			if (collect) afterComparisons.set(nounId, [...afterComparisons.get(nounId) ?? [], effectReads(applied, read)])
 		}
 		/** 讀到了一個名詞操作後的值：它的比較算進這一列，一列算一次。只為結果目標合成（`targetsOnly`）時不會讀操作後的值。 */
 		const countAfterComparisons = (nounId: string) => {
-			comparisons.push(...afterComparisons.get(nounId) ?? [])
+			for (const read of afterComparisons.get(nounId) ?? []) {
+				for (const definition of read.definitions) readDefinitions.add(definition)
+				comparisons.push(...read.comparisons)
+			}
 			afterComparisons.delete(nounId)
 		}
 		const afterValues = new Map<string, Promise<InputValue>>()
@@ -2478,7 +2484,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		if (collect) {
 			const formulas = new Map<string, ExampleValue>()
 			for (const [id, result] of settled) if (!targetsOnlySettled.has(id) && result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
-			rowFacts.push({ row: row.id, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
+			rowFacts.push({ row: row.id, definitions: readDefinitions, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
 			for (const pending of pendingChecks) checks.push({ result: checkResultOf(pending.shown.status), direct: pending.direct, upstream: pending.upstream, attempted: pending.attempted })
 			rowTargets.push({ row: row.id, hits: [...hits], checks, ...(uncheckedTargets.length > 0 ? { unchecked: [...new Set(uncheckedTargets)] } : {}) })
 		}

@@ -377,6 +377,30 @@ describe('examples, trial evaluation and example data (acceptance 2, 4, 8)', () 
 		expect(later).toEqual([])
 	})
 
+	it('counts a row whose isPresent stops before any comparison as the case without a value, and only for the Rules that row reaches', async () => {
+		// 唯一的比較在 `isPresent` 後面：沒有備註的那一列短路，什麼比較都沒算到，但它正是沒有值的例子。
+		const noted: JsonObject = { op: 'all', args: [given({ noun: 'note' }), { op: 'eq', args: [{ noun: 'note' }, { literal: { type: 'text', value: '急件' } }] }] }
+		const urgent = rule('tmp:u', { expression: { predicates: { isUrgent: { predicate: noted } } } })
+		// 另一條 Rule 也讀備註，但是沒有任何一列求它的值。
+		const other = rule('tmp:o', { expression: { predicates: { hasNote: { predicate: given({ noun: 'note' }) } } } })
+		const rows = (list: readonly JsonObject[]): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:n', data: { title: '急件', given: ['有備註'], when: ['看備註'], then: ['知道急不急'], demonstrates: ['tmp:u'], examples: { inputs: ['note'], expects: ['isUrgent'], rows: list.map(item => ({ source: 'requirement', ...item })) } } as unknown as JsonObject })
+		const ends = async (list: readonly JsonObject[]) => {
+			const space = await workspace([urgent, other, rows(list)])
+			const report = await computeCoverage(await indexOf(space.engine))
+			return ['tmp:u', 'tmp:o'].map(alias => ({
+				boundaries: report.rows.find(item => item.nodeId === space.ids[alias])!.boundaries,
+				missing: report.findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === space.ids[alias]).map(item => item.message.split(', which')[0]),
+			}))
+		}
+		const without = 'No example row that reaches this Rule has the noun note without a value'
+		const present = { values: { note: '急件' }, expect: { isUrgent: true } }
+		expect(await ends([present, { values: { note: null }, expect: { isUrgent: false } }])).toMatchObject([
+			{ boundaries: { rows: 2, domainEnds: { covered: 1, total: 1 } }, missing: [] },
+			{ boundaries: { rows: 0, domainEnds: { covered: 0, total: 1 } }, missing: [without] },
+		])
+		expect((await ends([present]))[0]).toMatchObject({ boundaries: { rows: 1, domainEnds: { covered: 0, total: 1 } }, missing: [without] })
+	})
+
 	it('suggests a row for an end that only a definition without a value reaches', async () => {
 		// 訂單金額是 0 時沒有值：算得出來（沒有值），所以這一列補得到 0 這個端點。
 		const paid = { type: { type: 'integer', optional: true }, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'orderTotal' }, int(0)] }, then: { noun: 'orderTotal' }, else: ABSENT } }
