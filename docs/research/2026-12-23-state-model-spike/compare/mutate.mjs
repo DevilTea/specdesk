@@ -52,6 +52,10 @@ export const M=[
  ['§6','相關的操作碰到的主體，建立它的操作不算相關','',[["...[...ops].flatMap(touched)",""]],[Q(80)]],
  ['§1.3','無關的名詞沒寫屬於誰，當成沒碰到別種','',[["S===undefined?everChanged.has(n)?'?':null:S","S===undefined?null:S"]],[Q(80)]],
  ['§1.2','建立的主體沒有指出來，照樣往下查','',[["if(own&&!o.params.includes(own)&&!pick)say('creates_unnamed');",""]],[Q(80)]],
+ ['§6','剛做的事停在 a，沒有把會換掉它的操作和「現在」放進來','',[["pushed=new Set(claim.kind==='eventually'&&happensOff(D,claim.assert)?","pushed=new Set(false?"],["if(claim.kind==='eventually'&&happensOff(D,claim.assert))for","if(false)for"]],[Q(92)]],
+ ['§1.3','指出主體的選填參數沒有給值，當成不能這樣呼叫','',[["nil:solo?[]:","nil:true?[]:"]],[Q(92)]],
+ ['§1.3','參數蓋過同名的名詞，仍然當成讀到那個名詞','',[["if(!o.params.includes(n)||","if(true||"]],[Q(92)]],
+ ['§6','改識別欄位不算移除','',[["||typeOf(D,D.nouns[n].type).identity in(x.edit.change?.set??{})",""]],[Q(92)]],
 ]
 if(process.argv[1].endsWith('mutate.mjs')){const[which='all',mode]=process.argv.slice(2),pick=which==='all'?M.map((_,i)=>i):which.split(',').map(Number),made=pick.map(i=>{const[code,name,,reps]=M[i];let s=src;for(const[a,b,n=1]of reps){const c=s.split(a).length-1;if(c!==n)throw new Error(`${i} ${name}：字串出現 ${c} 次，應該 ${n} 次：${a.slice(0,90)}`);s=s.split(a).join(b)}return{i,s}});if(mode==='write'){for(const{i,s}of made)writeFileSync(join(here,`engine/.bug${i}.mjs`),s);console.log(made.map(m=>m.i).join());process.exit()}else if(mode==='check'){console.log(`${made.length} 種都對得上`);process.exit(0)}
  const box=mkdtempSync(join(process.env.TMP_DIR??tmpdir(),'mutate-')),rel=relative(root,here);mkdirSync(join(box,dirname(rel)),{recursive:true});cpSync(here,join(box,rel),{recursive:true});for(const l of['packages','src','node_modules'])symlinkSync(join(root,l),join(box,l));for(const{i,s}of made)writeFileSync(join(box,rel,`engine/model-bug${i}.mjs`),s)
