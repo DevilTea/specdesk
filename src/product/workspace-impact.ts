@@ -16,7 +16,7 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  *
  * - 位置欄位：Rule 的 `parent`、`rank`（D321）。不算進 digest：只改 `rank`、搬到另一個 Feature 都不讓引用方受影響（D254、D321，21 §5
  *   〔推得：D147、D247、D321〕），檔案改了照樣要核准（D149）。
- * - 不算進 digest 的欄位：`notes`（D147、D69）。
+ * - 不算進 digest 的欄位：`notes`（D147、D69）；顯示提示（關鍵情境、決策表例子，D440、D460）也不算，diff 另外列在 `hintsChanged`（D534）。
  * - 不讓來源受影響的關係：`derivedFrom`（D147）；只改 `derivedFrom` 本身也不算修改（D271），不算進 digest。Rule 的 `parent` 也不讓
  *   Rule 受影響：Feature 自己的欄位改了，它的 Rule 不算受影響，和 Rule 內嵌在 Feature 時以節點比對的結果一樣（D247；Feature 軟刪除時
  *   Rule 實際上算已刪除，本身就在 diff 裡）。RFC 沒有明寫這一點，見 F-01 的回報。
@@ -44,9 +44,10 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 		rule: Object.freeze({ parent: RULE_PARENT_FIELD, order: 'rank' }),
 		feature: Object.freeze({ parent: FEATURE_CHAPTER_FIELD, order: 'rank', optionalParent: true as const, unrankedFirst: true as const }),
 	}),
-	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是；`mainScenario` 是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，
+	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是；`mainScenario` 是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，diff 列在 `hintsChanged`（D534），
 	// Impact 也不沿它擴散（11 §2〔推得：D439、D457〕、§8〔推得：D440〕）。決策表例子指同一個檔案裡的規則，不是關聯，所以不在 `excludedRelations`。
-	ignoredFields: Object.freeze(['notes', FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, RULE_DECISION_TABLE_EXAMPLE_FIELD]),
+	ignoredFields: Object.freeze(['notes']),
+	hintFields: Object.freeze({ [FEATURE_KEY_SCENARIOS_FIELD]: FEATURE_KEY_SCENARIOS_FIELD, [FEATURE_MAIN_SCENARIO_FIELD]: FEATURE_KEY_SCENARIOS_FIELD, [RULE_DECISION_TABLE_EXAMPLE_FIELD]: RULE_DECISION_TABLE_EXAMPLE_FIELD }),
 	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
 	// 只改 `derivedFrom` 不算修改（D271，和 notes、順序一樣）：資源和 Lifecycle 都一樣，不讓引用方受影響。
 	sourceFields: Object.freeze([DERIVED_FROM_FIELD]),

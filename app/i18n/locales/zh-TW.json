@@ -1880,6 +1880,8 @@
         },
         "detail": {
           "notes": "備註",
+          "keyScenarios": "關鍵情境",
+          "decisionTableExample": "決策表的例子",
           "source": "來源欄位",
           "moved": "所屬的功能",
           "chapter": "所屬的章",

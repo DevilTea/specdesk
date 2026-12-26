@@ -1880,6 +1880,8 @@
         },
         "detail": {
           "notes": "notes",
+          "keyScenarios": "key scenarios",
+          "decisionTableExample": "decision table example",
           "source": "source fields",
           "moved": "its feature",
           "chapter": "its chapter",

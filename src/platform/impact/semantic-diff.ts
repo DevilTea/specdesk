@@ -16,12 +16,14 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  *
  * | 節點 | 內容 |
  * | --- | --- |
- * | 集合資源 | 種類、實際的刪除狀態（Rule 包括所屬的 Feature 已軟刪除）、檔案內容去掉 `id`、刪除標記、`notes`、只記來源的欄位和位置欄位（Rule 的 `parent`、`rank`） |
+ * | 集合資源 | 種類、實際的刪除狀態（Rule 包括所屬的 Feature 已軟刪除）、檔案內容去掉 `id`、刪除標記、`notes`、顯示提示、只記來源的欄位和位置欄位（Rule 的 `parent`、`rank`） |
  * | Asset | 種類、刪除狀態、`asset.json` 的中繼資料（`name`、`mediaType`、`size`、`digest`）；替換內容一定改到 `digest`（D154） |
  * | 讀不懂的檔案 | 只有種類和「讀不懂」：merge 本來就被擋（D110），兩邊都讀不懂時當成沒改 |
  *
  * - `notes` 不屬於規格（D69），只改它不讓引用方受影響（D147），所以不算進 digest；另外記一份 `notes` 的雜湊，diff 才看得出「只改了
  *   `notes`」。
+ * - 顯示提示（{@link ImpactPolicy.hintFields}，產品是 `keyScenarios`、`decisionTableExample`）比照 `notes`，不算進 digest（D440、D460）；各記一份雜湊，diff 在
+ *   `hintsChanged` 列出改了哪幾個，不算進 `notesChanged`（D534）。
  * - 只記來源的欄位（{@link ImpactPolicy.sourceFields}，產品是 `derivedFrom`）也不算進 digest：只改它不是修改（D271，和 notes、順序一樣），
  *   另外記一份雜湊，diff 標成 `sourceChanged`。檔案改了照樣要核准（核准看檔案，不看 digest）。
  * - 位置欄位（{@link ImpactPolicy.positionFields}，產品是 Rule 的 `parent`、`rank`）不算進 digest：只改 `rank` 不讓引用方受影響
@@ -47,7 +49,7 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  * | `removed` | base 有、head 整個不見（不是軟刪除；merge 會擋，21 §4） | 是 |
  * | `deleted`、`restored` | 實際的刪除狀態改變（D58；Feature 軟刪除時它的 Rule 也算） | 是 |
  * | `modified` | digest 改變 | 是 |
- * | `unchanged` | digest 相同，只改了 `notes`、來源（`derivedFrom`）、位置或順序（`notesChanged`、`sourceChanged`、`movedFrom`、`reordered`） | 否 |
+ * | `unchanged` | digest 相同，只改了 `notes`、顯示提示、來源（`derivedFrom`）、位置或順序（`notesChanged`、`hintsChanged`、`sourceChanged`、`movedFrom`、`reordered`） | 否 |
  *
  * Feature 的位置（11 §6「章」〔共識：D460〕）比照 Rule：`chapter` 是上層（沒有章是「未分章」，也是一組），`rank` 是排序鍵；搬章標 `movedFrom`
  * （原本的章，從未分章搬來是 `null`），重排標 `reordered`（owner 2026-12-19 決定「比照 Rule 列出來」，D477）。
@@ -68,6 +70,8 @@ export type ImpactPolicy = Readonly<{
 	positionFields: Readonly<Partial<Record<string, PositionField>>>
 	/** 每個節點都不算進 digest 的欄位（D147 的 `notes`）。 */
 	ignoredFields: readonly string[]
+	/** 顯示提示的欄位（D440、D460）→ diff 的 `hintsChanged` 裡的名稱（D534；舊欄位和取代它的欄位同名）：不算進 digest。 */
+	hintFields?: Readonly<Record<string, string>>
 	/** 不讓來源受影響的關係（D147 的 `derivedFrom`）。 */
 	excludedRelations: readonly string[]
 	/** 兩個方向都算的關係（D147 的 `governedBy`）：來源改了，目標也受影響。 */
@@ -136,6 +140,8 @@ export type NodeState = Readonly<{
 	digest: string
 	/** `notes` 的雜湊（只用來看出「只改了 `notes`」）。 */
 	notesDigest: string
+	/** 每個顯示提示（{@link ImpactPolicy.hintFields}）的雜湊；沒有寫的不列。 */
+	hintDigests?: Readonly<Record<string, string>>
 	/** 只記來源的欄位（{@link ImpactPolicy.sourceFields}）的雜湊（只用來看出「只改了來源」，D271）。 */
 	sourceDigest: string
 	/** 同一個 ID 有好幾個節點（繞過服務的檔案）。 */
@@ -200,6 +206,24 @@ function sortLists(content: Readonly<Record<string, unknown>>, pointers: readonl
 	return result
 }
 
+/** 節點寫了的顯示提示，每個名稱一份雜湊（好幾個欄位同名時合在一起）。 */
+function hintDigestsOf(content: Readonly<Record<string, unknown>>, fields: Readonly<Record<string, string>>): Pick<NodeState, 'hintDigests'> {
+	const names = new Set(Object.entries(fields).flatMap(([field, name]) => Object.hasOwn(content, field) ? [name] : []))
+	return names.size === 0 ? {} : { hintDigests: Object.fromEntries([...names].map(name => [name, sha256(canonicalJsonStringify(pick(content, Object.keys(fields).filter(field => fields[field] === name))))])) }
+}
+
+/** 同一個 ID 有好幾個節點時，每個顯示提示的雜湊合成一份。 */
+function mergedHintDigests(states: readonly Pick<NodeState, 'hintDigests'>[]): Pick<NodeState, 'hintDigests'> {
+	const names = new Set(states.flatMap(state => Object.keys(state.hintDigests ?? {})))
+	return names.size === 0 ? {} : { hintDigests: Object.fromEntries([...names].map(name => [name, sha256(states.map(state => state.hintDigests?.[name] ?? '').sort().join('\n'))])) }
+}
+
+/** 兩邊不同的顯示提示的名稱，依字串排序。 */
+function changedHints(old: NodeState, now: NodeState): readonly string[] {
+	const [before, after] = [old.hintDigests ?? {}, now.hintDigests ?? {}]
+	return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(name => before[name] !== after[name]).sort()
+}
+
 function stateOf(node: IndexedNode, content: Readonly<Record<string, unknown>> | undefined, policy: ImpactPolicy, lists: readonly string[] = []): Omit<NodeState, 'duplicate'> {
 	const base = { id: node.id, kind: node.kind, file: node.file, deleted: node.deleted }
 	if (content === undefined) return { ...base, digest: sha256(canonicalJsonStringify({ kind: node.kind, unreadable: true })), notesDigest: sha256(''), sourceDigest: sha256('') }
@@ -208,13 +232,15 @@ function stateOf(node: IndexedNode, content: Readonly<Record<string, unknown>> |
 	const parent = position && typeof content[position.parent] === 'string' ? content[position.parent] as string : undefined
 	const order = position && typeof content[position.order] === 'string' ? content[position.order] as string : undefined
 	const sourceFields = policy.sourceFields ?? []
+	const hintFields = policy.hintFields ?? {}
 	const sorted = sortLists(policy.digestContent ? policy.digestContent(node.kind, content) : content, lists)
 	return {
 		...base,
 		...(parent === undefined ? {} : { parent }),
 		...(order === undefined ? {} : { order }),
-		digest: sha256(canonicalJsonStringify({ kind: node.kind, deleted: node.deleted, content: omit(sorted, [...drop, ...policy.ignoredFields, ...sourceFields]) })),
+		digest: sha256(canonicalJsonStringify({ kind: node.kind, deleted: node.deleted, content: omit(sorted, [...drop, ...policy.ignoredFields, ...Object.keys(hintFields), ...sourceFields]) })),
 		notesDigest: sha256(canonicalJsonStringify(pick(content, policy.ignoredFields))),
+		...hintDigestsOf(content, hintFields),
 		sourceDigest: sha256(canonicalJsonStringify(pick(sorted, sourceFields))),
 	}
 }
@@ -274,7 +300,7 @@ function computeDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<
 		const first = states[0]!
 		result.set(id, states.length === 1
 			? { ...first, duplicate: false }
-			: { ...first, digest: sha256(states.map(state => state.digest).sort().join('\n')), notesDigest: sha256(states.map(state => state.notesDigest).sort().join('\n')), sourceDigest: sha256(states.map(state => state.sourceDigest).sort().join('\n')), duplicate: true })
+			: { ...first, digest: sha256(states.map(state => state.digest).sort().join('\n')), notesDigest: sha256(states.map(state => state.notesDigest).sort().join('\n')), sourceDigest: sha256(states.map(state => state.sourceDigest).sort().join('\n')), ...mergedHintDigests(states), duplicate: true })
 	}
 	// 內嵌元素的節點（W-03f 的例子列，D357）：種類、持有它的資源、資源實際的刪除狀態和元素本身的內容。持有的資源換了（列 ID 帶到另一個 Scenario）也算修改。
 	if (policy.embeddedNodes) {
@@ -313,8 +339,10 @@ export type NodeChange = Readonly<{
 	status: NodeChangeStatus
 	/** 引用它的一方受影響（D147、D247）：`unchanged` 以外都是。 */
 	affectsReferrers: boolean
-	/** `notes` 改了（D147：只改它不影響引用方）。 */
+	/** `notes` 改了（D147：只改它不影響引用方）。顯示提示另外列在 {@link hintsChanged}（D534）。 */
 	notesChanged: boolean
+	/** 改了的顯示提示（`keyScenarios`、`decisionTableExample`；D534：只改它不影響引用方），依字串排序；沒改時不出現。 */
+	hintsChanged?: readonly string[]
 	/** 只記來源的欄位（`derivedFrom`）改了（D271：只改它不影響引用方）；沒改時不出現。 */
 	sourceChanged?: true
 	/**
@@ -429,11 +457,12 @@ export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: Imp
 		else if (old.deleted !== now.deleted) status = now.deleted ? 'deleted' : 'restored'
 		else status = old.digest === now.digest ? 'unchanged' : 'modified'
 		const notesChanged = old !== undefined && now !== undefined && old.notesDigest !== now.notesDigest
+		const hintsChanged = old !== undefined && now !== undefined ? changedHints(old, now) : []
 		const sourceChanged = old !== undefined && now !== undefined && old.sourceDigest !== now.sourceDigest
 		const movedFrom = movedFromOf(old, now, policy)
 		const previousKind = old && now && old.kind !== now.kind ? old.kind : undefined
 		const reordered = movedFrom === undefined && reorderedIds.has(id)
-		if (status === 'unchanged' && !notesChanged && !sourceChanged && movedFrom === undefined && !reordered) continue
+		if (status === 'unchanged' && !notesChanged && hintsChanged.length === 0 && !sourceChanged && movedFrom === undefined && !reordered) continue
 		changes.push(Object.freeze({
 			id,
 			kind: shown.kind,
@@ -443,6 +472,7 @@ export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: Imp
 			status,
 			affectsReferrers: status !== 'unchanged',
 			notesChanged,
+			...(hintsChanged.length === 0 ? {} : { hintsChanged }),
 			...(sourceChanged ? { sourceChanged: true as const } : {}),
 			...(movedFrom === undefined ? {} : { movedFrom }),
 			...(previousKind === undefined ? {} : { previousKind }),
