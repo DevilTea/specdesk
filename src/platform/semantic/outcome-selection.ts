@@ -53,6 +53,8 @@ export function checkOutcomeSelection(world: ExpressionWorld, { operation }: Out
 type Known = Readonly<{ kept: readonly number[] } & Omit<PremiseScope, 'keep'>>
 /** 後面的結果最多先試幾個前面找到的原因（從最近的開始）：選得到的結果每一個都白試一次。 */
 const MAX_TRIED_CAUSES = 2
+/** 整個前提查不完時，部分不超過這麼多才一個一個拿掉再問：每一次都可能用完預算。 */
+const MAX_LEFT_OUT = 16
 type Answer = Readonly<{ status: 'never' | 'selectable' | 'skipped' }> | Readonly<{ status: 'unsettled'; reason: string }>
 
 async function computeOutcomeSelection(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<OutcomeSelectionCheck> {
@@ -81,8 +83,10 @@ async function computeOutcomeSelection(world: ExpressionWorld, operationId: stri
 	const outcomes: OutcomeSelection[] = []
 	for (const outcome of asked) {
 		// 已經知道的原因先試：成立的話不必再證整個前提。
-		const known = await search.known(outcome)
-		const answer = known ? undefined : await ask(outcome)
+		let known = await search.known(outcome)
+		let answer = known ? undefined : await ask(outcome)
+		// 整個前提查不完時（例如有一個條件是兩個名詞相乘），其他的條件可能已經足以證明。
+		if (answer?.status === 'unsettled' && (known = await search.settled(outcome))) answer = undefined
 		if (answer && answer.status !== 'never') outcomes.push(answer.status === 'unsettled' ? { outcome, ...answer } : { outcome, status: answer.status })
 		else outcomes.push({ outcome, status: 'never', cause: await search.cause(outcome, known) })
 	}
@@ -91,8 +95,10 @@ async function computeOutcomeSelection(world: ExpressionWorld, operationId: stri
 
 type Empty = (outcome: string, scope: PremiseScope) => Promise<boolean>
 
-/** 找一個操作的結果為什麼選不到；`known` 是前面的結果的原因裡對這個結果也成立的。 */
-function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty: Empty): Readonly<{ known: (outcome: string) => Promise<Known | undefined>; cause: (outcome: string, known: Known | undefined) => Promise<NeverCause> }> {
+/**
+ * 找一個操作的結果為什麼選不到。`known` 是前面的結果的原因裡對這個結果也成立的；`settled` 給整個前提查不完的結果用：看少一點的部分，已經沒有輸入時就是原因（部分越少，輸入只會越多）。先看單獨一個，再看拿掉一個之後的其他全部；有兩個以上查不完的部分時找不到。
+ */
+function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty: Empty): Readonly<{ known: (outcome: string) => Promise<Known | undefined>; settled: (outcome: string) => Promise<Known | undefined>; cause: (outcome: string, known: Known | undefined) => Promise<NeverCause> }> {
 	// 給前面的結果的排前面：好幾組都能說明時挑它們，後面的結果才會是同樣的原因，合成一筆。
 	const all = parts.map((_, index) => index).sort((left, right) => parts[left]!.rank - parts[right]!.rank)
 	let single: readonly number[] = []
@@ -100,6 +106,11 @@ function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty:
 	const scopeOf = (outcome: string, { kept, given, route }: Known): PremiseScope => ({ keep: new Set(given ? [...kept, ...givers(outcome)] : kept), given, route })
 	const alone = (index: number): Known => ({ kept: [index], given: false, route: false })
 	const emptyFor = (outcome: string, known: Known) => empty(outcome, scopeOf(outcome, known))
+	/** 看前提的方式，先看和給不給它、和事件都無關的。 */
+	const ways = (outcome: string, kept: readonly number[]): readonly [...Known[], Known] => {
+		const route = routed(outcome)
+		return [{ kept, given: false, route: false }, ...(route ? [{ kept, given: false, route }, { kept, given: true, route: false }] : []), { kept, given: true, route }]
+	}
 	const first = async (outcome: string, tried: Iterable<Known>) => {
 		for (const known of tried) if (await emptyFor(outcome, known)) return known
 		return undefined
@@ -124,6 +135,16 @@ function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty:
 	}
 	return {
 		known: outcome => first(outcome, [...single.map(alone), ...causes]),
+		settled: async (outcome) => {
+			const single = await first(outcome, all.map(alone))
+			if (single || all.length > MAX_LEFT_OUT) return single
+			for (const out of all) {
+				const known = ways(outcome, all.filter(index => index !== out))
+				// 最後一種看得最多：它有輸入時，其他的也有。
+				if (await emptyFor(outcome, known.at(-1)!)) return await first(outcome, known)
+			}
+			return undefined
+		},
 		cause: async (outcome, known) => {
 			const each: number[] = []
 			for (const index of all) if (await emptyFor(outcome, alone(index))) each.push(index)
@@ -131,10 +152,8 @@ function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty:
 				single = each
 				return named(outcome, each, alone(0), each.length > 1)
 			}
-			// 先看和給不給它、和事件都無關的原因。
-			const whole = (given: boolean, route: boolean): Known => ({ kept: all, given, route })
-			const route = routed(outcome)
-			const start = known ?? await first(outcome, [whole(false, false), ...(route ? [whole(false, true)] : []), whole(true, false)]) ?? whole(true, route)
+			const whole = ways(outcome, all)
+			const start = known ?? await first(outcome, whole.slice(0, -1)) ?? whole.at(-1)!
 			const { given, route: seen } = start
 			const kept = await smallest(outcome, start)
 			const cause: Known = { kept, given, route: seen }

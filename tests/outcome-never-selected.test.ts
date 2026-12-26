@@ -152,6 +152,27 @@ describe('an outcome no valid input selects (D531)', () => {
 		expect(items[0]!.message).toMatch(/^Whether any valid input selects the outcome placed was not settled: .+ \(11 §7\.4, D531\)\.$/)
 	})
 
+	/** 數量乘金額：證明做不完。 */
+	const TOTAL = condition('total', op('gte', op('mul', STOCK, { noun: 'price' }), int('40')), 'low')
+	it.each<readonly [name: string, conditions: readonly SemanticOperation[], named: readonly string[]]>([
+		['one that never passes', [TOTAL, condition('bad', op('all', least('5'), most('3')))], ['the Predicate bad']],
+		['one that never passes, before it', [condition('bad', op('all', least('5'), most('3'))), TOTAL], ['the Predicate bad']],
+		['two that exclude each other', [LOW, TOTAL, HIGH], ['the Predicate high', 'the Predicate low']],
+	])('a condition that cannot be settled does not hide the others: %s', async (_name, conditions, named) => {
+		const { engine } = await workspace([order([success('placed'), failure('low'), failure('refused')]), ...conditions])
+		const items = (await validate(engine)).filter(item => item.code.startsWith('operation.outcome_never') || item.code.startsWith('operation.selection'))
+		expect(items.map(item => [item.code, item.path])).toEqual([[NEVER, '/outcomes/0']])
+		for (const text of named) expect(items[0]!.message).toContain(text)
+		expect(items[0]!.message).not.toContain('total')
+	})
+
+	it('says when the conditions together are too large to check, though each of them is not', async () => {
+		const long = (key: string) => condition(key, op('any', ...Array.from({ length: 1_800 }, () => least('0'))))
+		const { engine } = await workspace([order([success('placed'), failure('refused')]), long('one'), long('two')])
+		const items = (await validate(engine)).filter(item => item.code.startsWith('operation.'))
+		expect(items.map(item => [item.code, item.path])).toContainEqual(['operation.selection_check_incomplete', '/outcomes/0'])
+	}, 30_000)
+
 	it('is silent about a condition whose types do not fit, which is reported on its own', async () => {
 		const { engine, root, ids } = await workspace([order([success('placed'), failure('refused')]), condition('high', least('5'))])
 		// 工具不收這種寫法，只有手改 Git 才會有。
