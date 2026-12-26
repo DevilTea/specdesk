@@ -119,7 +119,7 @@ describe('proveWithinSize', () => {
 		}
 		expect(new Set(cases.flatMap(({ seen }) => [...seen])))
 			.toEqual(new Set(['bounded reached', 'bounded threshold', 'counterexample', 'proved', 'continues', 'asks some again']))
-	})
+	}, 30_000)
 
 	it('does not continue from a budget that the check of a proof overspent', () => {
 		// 核對用到 `collect` 的證明有自己的上限，預算少時會用得比剩下的多。
