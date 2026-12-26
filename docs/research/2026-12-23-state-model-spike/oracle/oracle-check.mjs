@@ -1766,6 +1766,14 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   // 兩個例外：整份沒有查完，只放相關的有結論（§6）
   const who = noun('who', T), ext = noun('ext', B, { definedBy: { external: true } })
   both('例外：不相關的保證做不完', [who, x, op('a', [], ok(['x'])), eff('a', { x: L(true) }), op('mail', ['who'], ok([])), must('mail', { within: 'PT1H', each: ['who'] }), ev1(N('x'))], 'unfinished', h, 'fails')
+  // 不相關的 b 期限是 0、做完馬上又做得到：整份看時間走不下去，過了 1 小時才做得到的 r 永遠做不到；篩掉之後照用
+  const r1 = [now, since, x, op('a', [], ok(['since']), no()), cond('a', not(o('isPresent', N('since')))), eff('a', { since: N('now') }), op('r', [], ok(['x']), no()), cond('r', all(o('isPresent', N('since')), o('gte', N('now'), o('add', N('since'), D('PT1H'))))), eff('r', { x: L(true) }), b], froze = [...r1, must('b', { within: 'PT0S' })]
+  both('例外：PT0S 卡住時間，invariant', [...froze, inv(not(N('x')))], 'holds', h, 'fails')
+  both('例外：PT0S 卡住時間，eventually', [...froze, ev1(N('x'))], 'holds', h, 'fails')
+  both('例外：PT0S 卡住時間，reachability', [...froze, reachC(N('x'))], 'unfinished', h, 'holds')
+  both('期限大於 0 就沒有例外', [...r1, must('b', { within: 'PT1H' }), inv(not(N('x')))], 'fails', h)
+  // 相關的 PT0S 照放：b 改到主張讀的 y，時間一樣卡住，兩邊都成立
+  both('相關的 PT0S 不是例外', [...r1.slice(0, -1), noun('y', B, { initial: false, ...sys }), op('b', [], ok(['y'])), eff('b', { y: L(true) }), must('b', { within: 'PT0S' }), inv(any(not(N('x')), not(N('y'))))], 'holds', h)
   both('例外：正面的 happens 讀到不知道', [ext, ...always.filter(z => z !== always[1]), ev1(all(any(ha, N('ext')), L(false)))], 'unfinished', {}, 'fails')
   // 證據要列的「可能永遠做不完的保證」只看寫法：不相關、有 within、each 列了有無限多個值的參數
   const ends = (name, type, x, want, rel = false) => {
@@ -1776,6 +1784,9 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const each = { within: 'PT1H', each: ['q'] }, mail = [{ operation: 'mail', each: ['q'] }]
   ends('做不完的保證：text', T, each, mail); ends('做不完的保證：沒有上限的整數', int(0), each, mail)
   ends('做不完的保證：上下限都有', int(0, 3), each, []); ends('做不完的保證：布林', B, each, []); ends('做不完的保證：ref 只有現在有的', { type: 'ref', list: 'rows' }, each, [])
+  // 期限是 0：不管 each 寫什麼都列；相關的不列
+  ends('做不完的保證：PT0S', B, { within: 'PT0S' }, [{ operation: 'mail', each: [] }]); ends('做不完的保證：寫成 PT0M', B, { within: 'PT0M', each: ['q'] }, mail)
+  ends('做不完的保證：相關的 PT0S 不列', B, { within: 'PT0S' }, [], true)
   ends('做不完的保證：沒有 within', T, { each: ['q'] }, []); ends('做不完的保證：沒有 each', T, { within: 'PT1H' }, []); ends('做不完的保證：相關的不列', T, each, [], true)
   both('都知道就沒有例外', [ext, ...always.filter(z => z !== always[1]), ev1(all(ha, L(false)))], 'fails')
 }

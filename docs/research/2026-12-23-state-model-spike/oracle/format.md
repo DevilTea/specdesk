@@ -70,7 +70,7 @@
   - `maxMs`：這一次呼叫最多幾毫秒，預設沒有上限。`globalThis.DEADLINE` 是同一種上限，寫 `performance.now()` 的哪一刻；兩個都有時取早的。
   - `maxBytes`：最多用多少記憶體，預設 600000000。是照字串長度估的位元組，不是真的用量，所以同一份規格每次停在同一個地方。
 - 用完任何一個上限、還沒有結論時，`truth` 回 `verdict: "unfinished"`、`complete: false`，`reason` 寫是哪一種用完；不會丟出例外。已經找到確定的反例時照樣回 `fails` 和 `cex`，圖沒有展開完的 `complete` 也是 `false`。
-- `truth` 的結果多一個 `endless: [{ operation: "<操作的 key>", each: [...] }]`：和主張無關、可能永遠做不完的保證（semantics.md §6），沒有就是空陣列。`invalid` 和整次用完上限時沒有這個欄位。
+- `truth` 的結果多一個 `endless: [{ operation: "<操作的 key>", each: [...] }]`：和主張無關、可能永遠做不完的保證（semantics.md §6），沒有就是空陣列；那條保證沒有寫 `each` 時，`each` 是空陣列。`invalid` 和整次用完上限時沒有這個欄位。
 - `replay` 最多 20 秒，可以用 `maxMs`、`maxBytes` 改（和 `tickSeconds` 寫在一起）。用完時回 `{ ok: false, budget: true, why }`，意思是沒有重放完，不是反例不對。
 
 ## 主體（第三版新增）

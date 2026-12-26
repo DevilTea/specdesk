@@ -165,7 +165,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   if (['invalid', 'undeclared'].includes(a.verdict)) continue
   // §6：只放相關的，結論不變。不能這樣比的：
   // - 整份看時多出來的「沒有查完」（無關的操作走到不合型別、無關的清單筆數）；整份看有清單超出筆數，成立只在範圍裡算。
-  // - 不相關的保證期限是 PT0S：做完馬上又做得到時，時間永遠走不下去，整份看的結論只剩那一刻的。文字還沒有寫，等定案，先不比。
+  // - 不相關的保證期限是 PT0S：做完馬上又做得到時，時間永遠走不下去，整份看會有別的結論（§6 的例外），不比。
   //   不相關的保證做不完、正面的 happens 之後讀到不知道，也是整份沒有查完（§6 的例外），同一個條件就跳過了。
   { const sh = new internals.Shape(b), cl = b.at(-1).data.expression.claims.c, c = sh.cone(cl)
     const only = { operations: [...c.ops], nouns: [...c.nouns] }, stuck = b.flatMap(x => x.data.anchors ?? []).some(x => x.kind === 'mustRun' && x.within === 'PT0S' && !c.ops.has(x.operationId)), z = truth(b, 'c', {}, { ...r1, runs: undefined, only })
