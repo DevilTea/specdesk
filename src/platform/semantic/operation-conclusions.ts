@@ -30,7 +30,7 @@ import { operationChoices, outcomeEventsRepaired, outcomeRepaired, outcomeReturn
 import { unpickedByEffect } from './operation-choices'
 import { operationOutcomeSources, type OutcomeSource } from './operation-composition'
 import { firstUnavailable, lifecycleReach, replacementsFrom, resolveUnavailable, type EventAvailability, type LifecycleReach } from './operation-lifecycle'
-import { returnedReadByConditions, returnedReadByEffect, returnWritable } from './operation-returns'
+import { nounUses, returnedReadByConditions, returnedReadByEffect, returnWritable } from './operation-returns'
 import { callParams, jointEffect, operationAnchoredRules } from './operation-under-test'
 
 /**
@@ -103,8 +103,8 @@ export type ConclusionVerdict =
 	/** `settled`：檢查已經算完，只是分不出找到的反例走不走得到（D525），或檢查到的輸入太少（D529）。沒有的是真的沒算完：用完工作量、編譯不出來等（D527）。 */
 	| Readonly<{ status: 'incomplete'; reason: string; certain?: true; settled?: true }>
 	| Readonly<{ status: 'vacuous' }>
-	/** 沒有證也沒有抽樣。`fix` 是怎麼改才查得到；沒有的是原因已經由別的診斷報了，這裡不再報（D530）。 */
-	| Readonly<{ status: 'skipped'; reason: 'unverifiable' | 'state' | 'conflict'; detail: string; fix?: string }>
+	/** 沒有證也沒有抽樣。`fix` 是怎麼改才查得到；沒有的是原因已經由別的診斷報了，這裡不再報（D530）。`unset` 是 `changes` 列了卻沒有 `effect` 的名詞：主張只看得到自己的操作，別的操作有沒有讓系統挑它，由報診斷的地方看（{@link changesFix}）。 */
+	| Readonly<{ status: 'skipped'; reason: 'unverifiable' | 'state' | 'conflict'; detail: string; fix?: string; unset?: readonly string[] }>
 
 export type EffectRef = Readonly<{ rule: string; effect: RuleEffect }>
 
@@ -1130,6 +1130,18 @@ export function readsReturned(world: ExpressionWorld, operation: string, effects
  */
 export type ClaimPlace = 'executor' | 'here'
 
+/** `changes` 列了卻沒有 `effect` 的名詞怎麼改。別的操作讓系統挑的不能寫 `effect`，`operation.changes_chosen_noun` 會擋（D524）。 */
+function changesFix(world: ExpressionWorld, nouns: readonly string[]): string {
+	const names = (list: readonly string[]) => list.map(noun => world.keyOf(noun) ?? noun).join(', ')
+	const { choices } = nounUses(world)
+	const [picked, rest] = [nouns.filter(noun => choices.has(noun)), nouns.filter(noun => !choices.has(noun))]
+	const them = (list: readonly string[]) => list.length === 1 ? 'it' : 'them'
+	return [
+		...(picked.length === 0 ? [] : [`Take ${names(picked)} out of the changes: the system picks ${them(picked)} in another operation, for that one call. Store the picked value in another noun there, and read that noun`]),
+		...(rest.length === 0 ? [] : [`Set ${names(rest)} in expression.effects of a Rule anchored on this outcome as effect, or take ${them(rest)} out of the changes if the outcome does not change ${them(rest)}`]),
+	].join('. ')
+}
+
 /** 在 `where` 算一個主張；算不出來（`ClaimRunError`）時 `forget` 把它從快取拿掉，下一次重新算。 */
 export function inPlace<Check>(where: ClaimPlace, world: ExpressionWorld, claim: ClaimSubject, compute: () => Promise<Check>, forget: () => void): Promise<Check> {
 	const found = where === 'here' ? compute() : runClaim<Check>(world, claim)
@@ -1298,7 +1310,7 @@ async function computeInvariantAfter(world: ExpressionWorld, subject: InvariantS
 	if (uncomputed.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(uncomputed)}, which the outcome ${outcome.key} lists in its returns and no effect computes`, fix: unwritable.length > 0 ? `There is no way yet to write how ${names(unwritable)} is computed, so nothing can check this for now: say it in the statement of a Rule` : `Set ${names(uncomputed)} in expression.effects of a Rule anchored on this outcome as effect` }, cost: 0 }
 	// 讀到 `changes` 列了卻沒有 `effect` 的名詞：「已表達、模型不可驗」（D455 (3)、D464 (1)）。
 	const unverifiable = [...read.nouns].filter(noun => !read.typeOnly.has(noun) && outcome.changes.includes(noun) && !effected.has(noun) && definedByOf(world.noun(noun)?.data) === undefined).sort()
-	if (unverifiable.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(unverifiable)}, which the outcome ${outcome.key} lists in its changes and no effect computes`, fix: `Set ${names(unverifiable)} in expression.effects of a Rule anchored on this outcome as effect, or take ${unverifiable.length === 1 ? 'it' : 'them'} out of the changes if the outcome does not change ${unverifiable.length === 1 ? 'it' : 'them'}` }, cost: 0 }
+	if (unverifiable.length > 0) return { verdict: { status: 'skipped', reason: 'unverifiable', detail: `the Predicate reads ${names(unverifiable)}, which the outcome ${outcome.key} lists in its changes and no effect computes`, fix: changesFix(world, unverifiable), unset: unverifiable }, cost: 0 }
 	// 讀到的決策表輸出（遞移，包括由輸出算出的名詞，D468）讀這個結果改的名詞或 Lifecycle：證明裡輸出是操作前的值，`effect` 之後不會重算，操作後的輸出算不出來，照
 	// 「已表達、模型不可驗」不證。
 	const computed = computedNouns(world, read)
@@ -1715,7 +1727,7 @@ export async function invariantProofFindings(world: ExpressionWorld, ruleId: str
 			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_vacuous', message: `No valid input ${assumed ? `both selects the outcome ${outcomeKey} and satisfies the Predicate ${predicateKey} before the operation` : `selects the outcome ${outcomeKey}`} (proved), so the invariant after the outcome checks nothing (11 §7.4, D360, D464, D495).`, sampling: { claim: 'invariant', definition: subject.predicate } })
 		}
 		else if (verdict.status === 'skipped' && verdict.fix !== undefined) {
-			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_not_checked', message: `Whether the Predicate ${predicateKey} holds after the outcome ${outcomeKey} was neither proved nor sampled: ${verdict.detail}. ${verdict.fix} (11 §7.4, D530).`, sampling: { claim: 'invariant', definition: subject.predicate } })
+			findings.push({ ...base, kind: 'unfinished', code: 'anchor.invariant_not_checked', message: `Whether the Predicate ${predicateKey} holds after the outcome ${outcomeKey} was neither proved nor sampled: ${verdict.detail}. ${verdict.unset === undefined ? verdict.fix : changesFix(world, verdict.unset)} (11 §7.4, D530).`, sampling: { claim: 'invariant', definition: subject.predicate } })
 		}
 	}
 	return findings

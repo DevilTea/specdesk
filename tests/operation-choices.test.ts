@@ -978,3 +978,95 @@ describe('the same answer everywhere', () => {
 		expect(affectedSince(changed, await indexOf(engine))).toEqual(expect.arrayContaining([ids['tmp:e'], ids['tmp:booked']]))
 	})
 })
+
+describe('choices edited by hand, and the budget of the proof', () => {
+	it.each([
+		['choices', (id: string) => [id]],
+		['returns', (id: string) => ({ 0: id })],
+	] as const)('does not say a noun has no source when the %s of the operation were edited by hand and cannot be read (D528)', async (key, broken) => {
+		const TEXT_A = { literal: { type: 'text', value: 'a' } }
+		const reader = rule('tmp:reader', { anchors: [{ operationId: 'use', kind: 'condition', outcome: 'full', predicate: 'reader' }], expression: { predicates: { reader: { predicate: eq({ noun: 'chosen' }, TEXT_A) } } } })
+		const space = await workspace([CHOSEN, ASSIGNED, FEATURE, operation('go', [outcome('done', { choices: ['chosen'] })]), choice('tmp:limit', eq({ noun: 'chosen' }, TEXT_A)), operation('use', [FULL, outcome('ok', { changes: ['assigned'] })]), reader])
+		expect((await found(space)).filter(item => item.startsWith('error'))).toEqual(['error anchor.operation_reads_unsourced_noun /anchors/0/predicate'])
+		const file = join(space.root, 'semantic', 'operations', `${space.ids['tmp:use']}.json`)
+		const data = JSON.parse(await readFile(file, 'utf8')) as { outcomes: Record<string, unknown>[] }
+		data.outcomes[1]![key] = broken(space.ids['tmp:chosen']!)
+		await writeFile(file, JSON.stringify(data))
+		clearDerivedIndexCache()
+		// 清單讀不懂，不知道有沒有列它：只報形狀不對。
+		expect((await validate(space.engine)).filter(item => item.level === 'error').map(item => item.code)).toEqual(['semantic.invalid_value'])
+	})
+
+	it('spends an eighth of the proof budget when a list it reads can hold more than eight items', async () => {
+		const least = some('hosts', 'h', all(eq(of('h', 'name'), { noun: 'chosen' }), every('hosts', 'o', cmp('lte', of('h', 'load'), of('o', 'load')))))
+		const at = async (maxItems: number, proofCases: number) => {
+			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, proofCases })
+			const hosts = noun('hosts', { type: 'list', identity: 'name', maxItems, fields: [field('name', TEXT), field('load', { type: 'integer', min: '0' })] })
+			return (await choiceOf(await workspace([hosts, CHOSEN, FEATURE, operation('go', [FULL, outcome('done', { choices: ['chosen'] })]), condition('tmp:some', cmp('gt', count('hosts'), int(0))), choice('tmp:least', least)]))).status
+		}
+		expect([await at(8, 2048), await at(9, 2048), await at(9, 8 * 2048)]).toEqual(['proved', 'sampled', 'proved'])
+	}, 20_000)
+
+	it.each<[string, (ids: Json) => unknown]>([
+		['the entries are only IDs', ids => [ids['tmp:chosen']]],
+	])('only refuses the content when %s, and concludes nothing from what is left of the choices', async (_, broken) => {
+		const is = (value: string) => eq({ noun: 'chosen' }, { literal: { type: 'text', value } })
+		const space = await workspace([CHOSEN, noun('second', TEXT), FEATURE,
+			operation('go', [FULL, outcome('done', { choices: ['chosen', 'second'] }), outcome('alt', { kind: 'failure', choices: ['chosen'] })]),
+			choice('tmp:both', all(is('a'), is('b'))), choice('tmp:alt', is('a'), 'alt'), invariant('tmp:kept', is('a'))])
+		const said = async () => (await validate(space.engine)).filter(item => item.level === 'error' || item.kind === 'knownContradiction').map(item => item.code).sort()
+		// 讀得懂時：`second` 沒有限制，`chosen` 不可能同時是 a 和 b。
+		expect(await said()).toEqual(['operation.choice_impossible', 'operation.choice_unconstrained'])
+		const file = join(space.root, 'semantic', 'operations', `${space.ids['tmp:go']}.json`)
+		const data = JSON.parse(await readFile(file, 'utf8')) as { outcomes: { choices: unknown }[] }
+		data.outcomes[1]!.choices = broken(space.ids)
+		await writeFile(file, JSON.stringify(data))
+		clearDerivedIndexCache()
+		expect(await said()).toEqual(['semantic.invalid_value'])
+	})
+
+	it('does not tell to write an effect for a noun that another operation lets the system pick (D524, D530)', async () => {
+		const text = (value: string) => ({ literal: { type: 'text', value } })
+		const reads = (alias: string, predicate: unknown) => rule(alias, { anchors: [{ operationId: 'use', kind: 'invariant', outcome: 'ok', predicate: alias.slice(4) }], expression: { predicates: { [alias.slice(4)]: { predicate } } } })
+		const space = await workspace([CHOSEN, noun('stored', TEXT), FEATURE, operation('go', [outcome('done', { choices: ['chosen'] })]), choice('tmp:limit', eq({ noun: 'chosen' }, text('a'))),
+			operation('use', [FULL, outcome('ok', { changes: ['chosen', 'stored'] })]),
+			reads('tmp:one', eq({ noun: 'chosen' }, text('a'))), reads('tmp:both', eq({ noun: 'chosen' }, { noun: 'stored' })), reads('tmp:other', eq({ noun: 'stored' }, text('a')))])
+		const messages = new Map((await only(space, 'anchor.invariant_not_checked')).map(item => [item.node, item.message]))
+		const away = /Take chosen out of the changes: the system picks it in another operation.*Store the picked value in another noun there/u
+		expect(messages.get(space.ids['tmp:one']!)).toMatch(away)
+		expect(messages.get(space.ids['tmp:one']!)).not.toContain('expression.effects')
+		expect(messages.get(space.ids['tmp:both']!)).toMatch(away)
+		expect(messages.get(space.ids['tmp:both']!)).toContain('Set stored in expression.effects')
+		expect(messages.get(space.ids['tmp:other']!)).toMatch(/Set stored in expression\.effects/u)
+		expect(messages.get(space.ids['tmp:other']!)).not.toContain('chosen')
+	})
+})
+
+describe('whether an input selects an outcome that picks a value (D531)', () => {
+	const AMOUNT = noun('amount', { type: 'integer', min: '0', max: '9' })
+	const amount = (op: string, value: number) => cmp(op, { noun: 'amount' }, int(value))
+	const IS_A = eq({ noun: 'chosen' }, { literal: { type: 'text', value: 'a' } })
+	const IS_B = eq({ noun: 'chosen' }, { literal: { type: 'text', value: 'b' } })
+	const said = async (passes: unknown, limit: unknown, extra: readonly SemanticOperation[] = []) => {
+		const space = await workspace([AMOUNT, CHOSEN, FEATURE, operation('go', [FULL, outcome('done', { choices: ['chosen'] })], ['amount']), condition('tmp:passes', passes), choice('tmp:limit', limit), ...extra])
+		return (await validate(space.engine)).filter(item => item.kind !== 'information' && /^(?:operation|anchor|effect)\./u.test(item.code)).map(item => `${item.code} ${item.path}`).sort()
+	}
+	const NEVER = 'operation.outcome_never_selected /outcomes/1'
+	const IMPOSSIBLE = 'operation.choice_impossible /outcomes/1/choices'
+
+	it.each<[string, unknown, unknown, readonly string[]]>([
+		['the conditions exclude each other', all(amount('gte', 5), amount('lte', 3)), IS_A, [NEVER]],
+		['the conditions exclude each other, and no value conforms either', all(amount('gte', 5), amount('lte', 3)), all(IS_A, IS_B), [NEVER]],
+		['no value conforms for any input', amount('gte', 5), all(IS_A, IS_B), [IMPOSSIBLE]],
+		['no value conforms for some inputs', amount('gte', 5), all(IS_A, amount('gte', 7)), [IMPOSSIBLE]],
+		['the limits admit only inputs that the conditions refuse', amount('gte', 5), all(IS_A, amount('lte', 3)), [IMPOSSIBLE]],
+		['every input that selects it has a value', amount('gte', 5), IS_A, []],
+	])('says one thing when %s', async (_, passes, limit, expected) => {
+		expect(await said(passes, limit)).toEqual(expected)
+	})
+
+	it('still says so when an invariant reads the picked noun', async () => {
+		expect(await said(all(amount('gte', 5), amount('lte', 3)), IS_A, [invariant('tmp:kept', IS_A)])).toEqual(['anchor.invariant_vacuous /anchors/0', NEVER])
+		expect(await said(amount('gte', 5), all(IS_A, IS_B), [invariant('tmp:kept', IS_A)])).toEqual(['anchor.invariant_proof_incomplete /anchors/0', IMPOSSIBLE])
+	})
+})

@@ -42,7 +42,7 @@ export type ChoiceCheck = ConclusionCheck & Readonly<{ parts: readonly ChoicePar
 
 /** 找幾組輸入。 */
 const ROUNDS = 6
-/** 讀到的清單沒有寫上限、或上限超過 {@link LARGE_LIST} 筆時，只用幾分之一的證明預算：這種題目多半證不完，用完整的預算只是把清單的筆數多試幾種，一個主張要好幾秒。 */
+/** 讀到的清單沒有寫上限、或上限超過 {@link LARGE_LIST} 筆時，只用幾分之一的證明預算：這種題目多半證不完，用完整的預算只是把清單的筆數多試 1–3 筆，一個主張要 1–3 秒。 */
 const LARGE_SHARE = 8
 const LARGE_LIST = 8
 /** 可取的值不超過這麼多時，證不出沒有值的那一組輸入逐一試。 */
