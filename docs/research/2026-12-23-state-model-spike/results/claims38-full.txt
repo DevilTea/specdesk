@@ -1,42 +1,42 @@
 	A1	invariant	成立		第 1 段	97	182ms	設定 approvalsRequired＝1；先當成不知道：hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A2	invariant	成立		第 1 段	122	151ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A3	absence	成立		第 2 段	996	805ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
-	A4	recoverability	成立		第 1 段	121	127ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A5	reachability	成立		第 2 段	512	251ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
-	A6	eventually	成立		第 1 段	121	187ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A7	absence	成立		第 1 段	121	123ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A8	absence	成立		第 1 段	123	97ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A9	absence	成立		第 1 段	121	160ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A10	invariant	成立		第 1 段	128	132ms	先當成不知道：approvalsRequired、approvalsGiven、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
-	A11	eventually	不成立		第 2 段	841	357ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
+	A2	invariant	成立		第 1 段	122	149ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
+	A3	absence	成立		第 2 段	996	780ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
+	A4	recoverability	成立		第 1 段	121	117ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
+	A5	reachability	成立		第 2 段	512	339ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
+	A6	eventually	成立		第 1 段	121	204ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
+	A7	absence	成立		第 1 段	121	154ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
+	A8	absence	成立		第 1 段	123	185ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
+	A9	absence	成立		第 1 段	121	204ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
+	A10	invariant	成立		第 1 段	128	111ms	先當成不知道：approvalsRequired、approvalsGiven、changesOutsideWorkspace、mergedResultValid、openBlockingThreads、unconfirmedImpacts；approvalsGiven 最多到 3；openBlockingThreads 最多到 2	
+	A11	eventually	不成立		第 2 段	841	447ms	設定 approvalsRequired＝1；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
    反例：openChangeSet()→opened → markReady(true)→ready → write(false,0)→written → approve(false)→approved → merge(true)→accepted  ｜
-	A12	invariant	成立		第 1 段	112	55ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
-	B1	absence	成立		第 3 段	1447	1082ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
-	B2	invariant	不成立		第 3 段	2054	413ms	newMax 只試了 1、2、364、365、366、3649、3650；tokenLifetimeDays 只試了 1、2、364、365、366；每一種主體最多 2 個	
+	A12	invariant	成立		第 1 段	112	120ms	先當成不知道：approvalsRequired、approvalsGiven、hasChanges、changesOutsideWorkspace、mergedResultValid；openBlockingThreads 最多到 2；approvalsGiven 最多到 3	
+	B1	absence	成立		第 3 段	1447	1224ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+	B2	invariant	不成立		第 3 段	2054	508ms	newMax 只試了 1、2、364、365、366、3649、3650；tokenLifetimeDays 只試了 1、2、364、365、366；每一種主體最多 2 個	
    反例：createToken()→created → createToken〔token：第 2 個〕()→created → setMaxLifetime〔token：第 2 個〕(1)→changed 
-	B3	absence	成立		第 3 段	140	76ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	
-	B4	invariant	成立		第 3 段	127	63ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	
-	B5	reachability	成立		第 2 段	17	8ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2	
-	B6	invariant	成立		第 3 段	1493	653ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
-	B7	invariant	成立		第 3 段	1533	559ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
-	B8	recoverability	成立		第 3 段	127	36ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	
-	C1	invariant	成立		第 1 段	19	11ms	topics 最多 2 筆	
-	C2	recoverability	成立		第 1 段	206	115ms	先當成不知道：abandoned；topics 最多 2 筆	
+	B3	absence	成立		第 3 段	140	121ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	
+	B4	invariant	成立		第 3 段	127	65ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	
+	B5	reachability	成立		第 2 段	17	15ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2	
+	B6	invariant	成立		第 3 段	1493	715ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+	B7	invariant	成立		第 3 段	1533	721ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	tokenType、ownerHoldsPermission 沒有寫屬於誰，別的主體讀到的當成不知道
+	B8	recoverability	成立		第 3 段	127	47ms	newMax 只試了 1、2、3649、3650；tokenLifetimeDays 只試了 1、2；每一種主體最多 2 個	
+	C1	invariant	成立		第 1 段	19	20ms	topics 最多 2 筆	
+	C2	recoverability	成立		第 1 段	206	88ms	先當成不知道：abandoned；topics 最多 2 筆	
 	C3	recoverability	成立		第 1 段	12	5ms	rules 最多 2 筆	
-	C4	absence	成立		第 1 段	70	23ms	先當成不知道：abandoned；topics 最多 2 筆	
-	D1	absence	成立		第 1 段	42	10ms		
-	D2	absence	成立		第 1 段	48	11ms		
-	D3	invariant	成立		第 1 段	2	2ms	先當成不知道：findingPresent	
-	E1	invariant	成立		第 1 段	27	3ms	先當成不知道：packageLoads	
-	E2	absence	成立		第 3 段	4719	973ms	每一種主體最多 2 個	packageLoads 沒有寫屬於誰，別的主體讀到的當成不知道
-	E3	eventually	不成立		第 2 段	153	14ms		
+	C4	absence	成立		第 1 段	70	29ms	先當成不知道：abandoned；topics 最多 2 筆	
+	D1	absence	成立		第 1 段	42	13ms		
+	D2	absence	成立		第 1 段	48	8ms		
+	D3	invariant	成立		第 1 段	2	4ms	先當成不知道：findingPresent	
+	E1	invariant	成立		第 1 段	27	5ms	先當成不知道：packageLoads	
+	E2	absence	成立		第 3 段	4719	1114ms	每一種主體最多 2 個	packageLoads 沒有寫屬於誰，別的主體讀到的當成不知道
+	E3	eventually	不成立		第 2 段	153	19ms		
    反例：  ｜
-	E4	recoverability	成立		第 2 段	63	8ms		
-	F1	invariant	成立		第 1 段	4318	2758ms	categories 最多 2 筆；approvals 最多 2 筆	
-	F2	invariant	成立		第 2 段	4501	2847ms	categories 最多 2 筆；approvals 最多 2 筆	
-	F3	recoverability	成立		第 2 段	5053	2638ms	categories 最多 1 筆；approvals 最多 2 筆	
-	G1	invariant	成立		第 1 段	48	13ms	時間每 262800 分鐘一格；時間每 131400 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；先當成不知道：maxLifetime	
-	G2	invariant	成立		第 1 段	184	49ms	時間每 175200 分鐘一格；時間每 87600 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；設定 maxLifetime＝P365D	
+	E4	recoverability	成立		第 2 段	63	19ms		
+	F1	invariant	成立		第 1 段	4318	3456ms	categories 最多 2 筆；approvals 最多 2 筆	
+	F2	invariant	成立		第 2 段	4501	3518ms	categories 最多 2 筆；approvals 最多 2 筆	
+	F3	recoverability	成立		第 2 段	5053	3310ms	categories 最多 1 筆；approvals 最多 2 筆	
+	G1	invariant	成立		第 1 段	48	14ms	時間每 262800 分鐘一格；時間每 131400 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；先當成不知道：maxLifetime	
+	G2	invariant	成立		第 1 段	184	53ms	時間每 175200 分鐘一格；時間每 87600 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；設定 maxLifetime＝P365D	
 	G3	reachability	成立		第 2 段	11	3ms	時間每 262800 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；設定 maxLifetime＝P365D	
-	G4	invariant	成立		第 1 段	254	37ms	時間每 175200 分鐘一格；時間每 87600 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；先當成不知道：maxLifetime	
+	G4	invariant	成立		第 1 段	254	38ms	時間每 175200 分鐘一格；時間每 87600 分鐘一格；expiresAt 只試了 現在，加減規格裡的期間，和前後一格；先當成不知道：maxLifetime	
 {"7":{"成立":7},"31":{"成立":28,"不成立":3}}
