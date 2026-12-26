@@ -5,14 +5,14 @@ import { proofShare } from './check-limits'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { definedSource } from './definedness'
-import { closureOf, inputsAgain, inputsBack } from './expression-compile'
+import { closureOf, inputsAgain, inputsBack, show } from './expression-compile'
 import type { ExpressionReference } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import type { StoredNounType } from './noun-type'
 import { chosenNouns, outcomeRepaired, type StoredOutcome } from './operation'
 import { choiceRules, freshConditions, freshUses, misreadPick, predicateReads } from './operation-choices'
-import { checkClaim, inPlace, outcomePremise, referencesOf, show, undecidedIn, withoutValue, type ClaimPlace, type ConclusionCheck, type ConclusionFinding, type ConclusionVerdict, type OutcomePremise, type PickPremise, type ReplayOutcome, type Undecided } from './operation-conclusions'
+import { checkClaim, inPlace, outcomePremise, referencesOf, undecidedIn, withoutValue, type ClaimPlace, type ConclusionCheck, type ConclusionFinding, type ConclusionVerdict, type OutcomePremise, type PickPremise, type ReplayOutcome, type Undecided } from './operation-conclusions'
 import { referencesRead } from './operation-returns'
 import { settledIf, type SampledInputs } from './expression-sampling'
 import { allOf, anyOf, FALSE, isPresent, notOf, TRUE } from './stored-conditions'
@@ -361,8 +361,11 @@ function listed(type: StoredNounType | undefined): readonly unknown[] | undefine
 
 // ---- 診斷 ----
 
-/** 一個操作挑不到的診斷（位置是 `/outcomes/<i>/choices`，`target` 是名詞）；超過主張數量的上限的列成檢查沒有完成。 */
-export async function choiceCheckFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait')): Promise<readonly ConclusionFinding[]> {
+/**
+ * 一個操作挑不到的診斷（位置是 `/outcomes/<i>/choices`，`target` 是名詞）；超過主張數量的上限的列成檢查沒有完成。`never` 是證明了沒有輸入選得到的結果（`outcome-selection.ts` 的
+ * `outcomeSelectionFindings`）：沒有一次會挑，所以查不完也不報（D531）。只在組診斷時看，兩個主張各自算。
+ */
+export async function choiceCheckFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait'), never: ReadonlySet<string> = new Set()): Promise<readonly ConclusionFinding[]> {
 	const findings: ConclusionFinding[] = []
 	for (const subject of choiceSubjects(world, operationId)) {
 		const outcome = world.operation(operationId)!.outcomes[subject.position]!
@@ -385,7 +388,7 @@ export async function choiceCheckFindings(world: ExpressionWorld, operationId: s
 				message: `The outcome ${outcome.key} is selected and no value of ${named(nouns)} meets its limits (the choice Rules and fresh) ${shownAt(world, verdict.inputs)}. Loosen the limits or the type, or give these inputs another outcome with a condition (11 §7.4, D524).`,
 				sampling: { claim: 'choice', inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found },
 			})
-			else if (verdict.status === 'incomplete') findings.push({ ...base, kind: 'checkIncomplete', code: 'operation.choice_check_incomplete', target: nouns[0]!, message: `Whether the system can always pick ${named(nouns)} in the outcome ${outcome.key} was not settled: ${verdict.reason} (11 §7.4, D524).`, sampling: { claim: 'choice', ...settledIf(verdict.settled === true) } })
+			else if (verdict.status === 'incomplete' && !never.has(subject.outcome)) findings.push({ ...base, kind: 'checkIncomplete', code: 'operation.choice_check_incomplete', target: nouns[0]!, message: `Whether the system can always pick ${named(nouns)} in the outcome ${outcome.key} was not settled: ${verdict.reason} (11 §7.4, D524).`, sampling: { claim: 'choice', ...settledIf(verdict.settled === true) } })
 		}
 	}
 	return findings

@@ -155,7 +155,7 @@ describe('an outcome an example row computes to is not left unsettled (D531)', (
 		const index = await indexOf(engine)
 		const world = indexWorld(index)
 		const all = new Set(world.operation(ids['tmp:cut']!)!.outcomes.map(item => item.id))
-		const found = await outcomeSelectionFindings(world, ids['tmp:cut']!, indexLifecycleResolver(index), claimGate('wait'), async () => all)
+		const { findings: found } = await outcomeSelectionFindings(world, ids['tmp:cut']!, indexLifecycleResolver(index), claimGate('wait'), async () => all)
 		expect(found.map(item => [item.code, item.path])).toEqual([['operation.outcome_never_selected', '/outcomes/0']])
 	})
 

@@ -548,7 +548,8 @@ async function operationClaims(resource: IndexedResource, index: DerivedIndex, c
 	const world = indexWorld(index)
 	if (resource.deleted || fullSemanticCheck('operation', resource).length > 0 || world.operation(resource.id)?.file !== resource.file) return []
 	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
-	return placed(resource, [...await effectConflictFindings(world, resource.id, lifecycles, context.claims), ...await choiceCheckFindings(world, resource.id, lifecycles, context.claims), ...await effectResultFindings(world, resource.id, lifecycles, context.claims), ...await outcomeSelectionFindings(world, resource.id, lifecycles, context.claims, context.exampleRows ? async () => (await scenarioExamples(index, context)).selected.get(resource.id) ?? new Set() : undefined)])
+	const selection = await outcomeSelectionFindings(world, resource.id, lifecycles, context.claims, context.exampleRows ? async () => (await scenarioExamples(index, context)).selected.get(resource.id) ?? new Set() : undefined)
+	return placed(resource, [...await effectConflictFindings(world, resource.id, lifecycles, context.claims), ...await choiceCheckFindings(world, resource.id, lifecycles, context.claims, selection.never), ...await effectResultFindings(world, resource.id, lifecycles, context.claims), ...selection.findings])
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */

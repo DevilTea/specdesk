@@ -17,7 +17,7 @@ import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './clai
 import { runClaim } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim } from './expression-check'
-import { closureOf, compileDefinitions, declaredInputs, inputsBack, shownMessage, shownStates, type Closure, type StateVariable } from './expression-compile'
+import { closureOf, compileDefinitions, declaredInputs, inputsBack, show, shownMessage, type Closure, type StateVariable } from './expression-compile'
 import { ruleEffects, walkProperty, type ExpressionReference, type RuleEffect } from './expression-format'
 import { ABSENT_READ, absentAt, absentFix, absentText, missingOf, NOT_REACHED, reachesHolds, readsOptional, reportsFailure, TIED_FIX, TIED_READ, settledIf, tooFew, unfinishedOf, unfinishedText, unsettledBy, type FailureKind, type MissingValue, type SampledInputs, type SamplingDetail } from './expression-sampling'
 import { formulaValueType, worldOutputs, type ExpressionWorld, type WorldDecisionTable, type WorldOperation } from './expression-world'
@@ -1064,14 +1064,20 @@ export function readsReturned(world: ExpressionWorld, operation: string, effects
  */
 export type ClaimPlace = 'executor' | 'here'
 
-/** `changes` 列了卻沒有 `effect` 的名詞怎麼改。別的操作讓系統挑的不能寫 `effect`，`operation.changes_chosen_noun` 會擋（D524）。 */
+/**
+ * `changes` 列了卻沒有 `effect` 的名詞怎麼改。別的操作讓系統挑的、回傳的不能教人寫 `effect`：它們留在 `changes` 就會被 `operation.changes_chosen_noun`（D524）、
+ * `operation.changes_returned_noun`（D515）擋。
+ */
 function changesFix(world: ExpressionWorld, nouns: readonly string[]): string {
 	const names = (list: readonly string[]) => list.map(noun => world.keyOf(noun) ?? noun).join(', ')
-	const { choices } = nounUses(world)
-	const [picked, rest] = [nouns.filter(noun => choices.has(noun)), nouns.filter(noun => !choices.has(noun))]
+	const { choices, returns } = nounUses(world)
+	const picked = nouns.filter(noun => choices.has(noun))
+	const returned = nouns.filter(noun => !choices.has(noun) && returns.has(noun))
+	const rest = nouns.filter(noun => !choices.has(noun) && !returns.has(noun))
 	const them = (list: readonly string[]) => list.length === 1 ? 'it' : 'them'
 	return [
 		...(picked.length === 0 ? [] : [`Take ${names(picked)} out of the changes: the system picks ${them(picked)} in another operation, for that one call. Store the picked value in another noun there, and read that noun`]),
+		...(returned.length === 0 ? [] : [`Take ${names(returned)} out of the changes: another operation returns ${them(returned)}, for that one call. Store the returned value in another noun there, and read that noun`]),
 		...(rest.length === 0 ? [] : [`Set ${names(rest)} in expression.effects of a Rule anchored on this outcome as effect, or take ${them(rest)} out of the changes if the outcome does not change ${them(rest)}`]),
 	].join('. ')
 }
@@ -1533,11 +1539,6 @@ async function computeEffectValues(world: ExpressionWorld, subject: EffectValueS
 }
 
 // ---- 診斷 ----
-
-export function show(world: ExpressionWorld, inputs: SampledInputs): string {
-	const text = JSON.stringify(shownStates(world, inputs))
-	return text.length > 400 ? `${text.slice(0, 400)}…` : text
-}
 
 export const foundBy = (found: 'proof' | 'sample') => found === 'proof' ? 'the proof layer' : 'sampling'
 

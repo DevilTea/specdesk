@@ -1943,7 +1943,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						return
 					}
 					infeasibleTables.add(table.id)
-					return report('knownContradiction', 'example.infeasible', path, `This row falls in a combination the decision table ${table.key} declares infeasible (${outcome.combinations.join(', ')}), so the example and the declaration conflict: an infeasible combination is outside the table's domain, not a gap (D371, D379).`, { ...extra, table: table.id })
+					return report('knownContradiction', 'example.infeasible', path, `This row falls in a combination the decision table ${table.key} declares infeasible (${outcome.combinations.map(name => infeasibleAt(table, name)).join(', ')}), so the example and the declaration conflict: an infeasible combination is outside the table's domain, not a gap (D371, D379).`, { ...extra, table: table.id })
 				case 'contradiction': return report('unfinished', 'example.not_evaluable', path, `The rules of the decision table ${table.key} that match this row disagree (the table's contradiction is reported on the table), so ${what} has no single answer.`, extra)
 				case 'missing': return report('unfinished', 'example.not_evaluable', path, `${what} cannot be computed: ${outcome.reason}.`, extra)
 				case 'failed':
@@ -3114,6 +3114,13 @@ function schemaShown(world: ExpressionWorld, value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(item => schemaShown(world, item))
 	if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([field, entry]) => [world.fieldOf(field)?.key ?? field, schemaShown(world, entry)]))
 	return typeof value === 'string' && isUuidV7(value) ? world.enumValue(value)?.value ?? value : value
+}
+
+/** 宣告為不可能的組合在訊息裡的寫法：它在決策表裡的位置（組合沒有 `key`，讀回來的 key 檢視順序相同）。`name` 是編譯後的名稱。 */
+function infeasibleAt({ table }: WorldDecisionTable, name: string): string {
+	const id = compiledNamesToIds(name)
+	const index = (Array.isArray(table.infeasible) ? table.infeasible : []).findIndex(item => isRecord(item) && item.id === id)
+	return index < 0 ? id : `/decisionTable/infeasible/${index}`
 }
 
 /** 操作在訊息裡的名稱（`key`，沒有時是 ID）。 */
