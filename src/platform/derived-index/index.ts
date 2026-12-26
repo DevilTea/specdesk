@@ -442,12 +442,15 @@ function assertContributors(contributors: readonly IndexContributor[]): void {
  */
 const indexCache = new Map<WorkspaceIndexConfig, Map<string, Promise<DerivedIndex>>>()
 const cachedBytes = new Map<Promise<DerivedIndex>, number>()
-/** 一份索引連同照它快取的東西佔的記憶體，是 JSON 位元組數的幾倍。2.2 MB 的規格跑過 validate 和 coverage 之後量到約 9 倍，檢查多的規格更多，取寬一點（#347）。 */
+/**
+ * 一份索引連同照它快取的東西佔的記憶體，是 JSON 位元組數的幾倍。
+ * `bytes` 1.86 MB 的規格跑過 validate 和 coverage 之後量到 10 到 11 倍（#347）；檢查多的規格可能更多，所以這是估計，不是保證。
+ */
 const RETAINED_PER_BYTE = 12
 const INDEX_CACHE_MEMORY = 256 * 1024 * 1024
-/** 再大也留最近用過的這幾份：比對一個變更集要它和 base，少一份就每次重建。 */
+/** 快取得了的，超過上限也留最近用過的這幾份：驗證一個變更集要它和 base。帶 `since` 的比較要 4 份，`bytes` 超過約 5 MB 時就留不下。 */
 const KEPT_INDEXES = 2
-/** JSON 超過這麼大的索引不快取。 */
+/** JSON 超過這麼大的索引不快取，每次重建。 */
 const LARGEST_CACHED_INDEX = 32 * 1024 * 1024
 
 /** 測試用：清掉索引的快取（重建的結果要和快取的相同）。 */

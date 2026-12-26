@@ -44,11 +44,15 @@ describe('index cache', () => {
 	beforeEach(clearDerivedIndexCache)
 
 	it('counts the memory an index keeps alive, not only the JSON it was read from (#347)', async () => {
-		// 2 MB 的規格每份實際佔 20 MB 上下：留 29 份就超過 600 MB。
+		// 2 MB 的索引估計佔 24 MB。只算 JSON 的話 14 份都留得下。
 		expect(await kept(await build(14, 2))).toBe(10)
 	})
 
-	it('keeps the two latest however large they are, so a change set and its base are not rebuilt on every read', async () => {
+	it('keeps the two latest cacheable ones over the limit, so a change set and its base are not rebuilt on every read', async () => {
 		expect(await kept(await build(4, 20))).toBe(2)
+	})
+
+	it('does not keep an index read from more than 32 MB', async () => {
+		expect(await kept(await build(1, 33))).toBe(0)
 	})
 })
