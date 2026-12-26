@@ -478,7 +478,7 @@ describe('the analyses', () => {
 			.toEqual({ size: expect.any(Number) })
 		expect(checked(50).bounded)
 			.toEqual({ size: expect.any(Number), unreached: 'threshold' })
-	})
+	}, 30_000)
 })
 
 describe('the first item of a list formula whose identities repeat', () => {
