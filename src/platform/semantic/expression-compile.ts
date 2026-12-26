@@ -427,7 +427,34 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	for (const [name, predicate] of [...hidden].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[name] = { type: { type: 'boolean' }, expression: predicateAsValue(predicate, {}) as ExpressionFormula['expression'] }
 	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}), ...(Object.keys(properties).length > 0 ? { properties } : {}) }
 	const result = defineExpression(definition, limits ? { limits } : {})
-	return { definition, result, locate: path => locate(world, path) }
+	const mixed = result.valid ? mixedLiteralUnions(world, definition) : []
+	return { definition, result: mixed.length > 0 ? { valid: false, diagnostics: mixed } : result, locate: path => locate(world, path) }
+}
+
+/**
+ * 兩邊都直接寫字面值的 `union` 不用有交集（D537），但是兩邊要是同一個 enum 的值。bedrock 的字面值沒有寫來自哪一個 enum，所以在這裡查：沒有一個 enum 在兩邊都有值時是
+ * `TYPE_MISMATCH`。不知道來自哪裡的值不算（解析不到的引用另外報）。
+ */
+function mixedLiteralUnions(world: ExpressionWorld, definition: ExpressionDefinition): readonly ExpressionDiagnostic[] {
+	const found: ExpressionDiagnostic[] = []
+	const enumsOf = (arg: unknown): readonly (string | undefined)[] | undefined => {
+		const literal = isRecord(arg) && isRecord(arg.literal) ? arg.literal : undefined
+		if (literal?.type !== 'set' || Object.hasOwn(literal, 'of') || !Array.isArray(literal.values)) return undefined
+		return literal.values.map((value) => {
+			const known = world.enumValue(lifecycleElementIdOfName(String(value)) ?? '')
+			return known && JSON.stringify([known.holder.kind, known.holder.id, known.field])
+		})
+	}
+	const visit = (value: unknown, path: SourcePath): void => {
+		if (Array.isArray(value)) return value.forEach((item, index) => visit(item, [...path, index]))
+		if (!isRecord(value)) return
+		const [left, right] = value.op === 'union' && Array.isArray(value.args) ? value.args.map(enumsOf) : []
+		if (left?.length && right?.length && ![...left, ...right].includes(undefined) && !left.some(item => right.includes(item)))
+			found.push({ code: 'TYPE_MISMATCH', severity: 'error', path, message: 'The two set literals of this union have values of different enums; a set has values of one enum' })
+		for (const [key, item] of Object.entries(value)) visit(item, [...path, key])
+	}
+	for (const section of ['formulas', 'predicates', 'properties'] as const) visit(definition[section], [section])
+	return found
 }
 
 /**

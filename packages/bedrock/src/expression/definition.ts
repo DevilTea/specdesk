@@ -714,7 +714,9 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 		case 'intersect':
 		case 'difference': {
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
-			if (!isSet(a, [...path, 'args', 0], context) || !isSet(b, [...path, 'args', 1], context) || !setsMatch(a, b, true, path, context))
+			// 兩邊直接寫的字面值的聯集是把值列出來，沒有交集不是寫錯（D537）；交集、差集沒有交集時結果永遠相同，照舊要有交集。
+			const listed = node.op === 'union' && node.args.every(arg => 'literal' in arg)
+			if (!isSet(a, [...path, 'args', 0], context) || !isSet(b, [...path, 'args', 1], context) || !setsMatch(a, b, !listed, path, context, node.op === 'union'))
 				return undefined
 			return joinedSets(node.op, a, b)
 		}
@@ -918,12 +920,12 @@ function isSet(type: StaticType | undefined, path: SourcePath, context: Context)
 
 /**
  * 兩個集合的運算（聯集、交集、差集、子集合）：兩邊可以放的值要有交集，沒有交集時是不同 enum 的集合，是型別錯誤（D466，和 enum
- * 的比較同一條規則，D375）。空的集合字面值沒有值，和任何集合都可以運算。
+ * 的比較同一條規則，D375）。空的集合字面值沒有值，和任何集合都可以運算。`union` 的兩邊都只有寫出來的值（例如 `if` 的每一支都是字面值）時，訊息附上怎麼改（D537）。
  */
-function setsOverlap(a: SetType, b: SetType, path: SourcePath, context: Context): boolean {
+function setsOverlap(a: SetType, b: SetType, path: SourcePath, context: Context, union: boolean): boolean {
 	if (context.derived || a.values.length === 0 || b.values.length === 0 || a.values.some(value => b.values.includes(value)))
 		return true
-	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of set {${a.values.join(', ')}} is a value of set {${b.values.join(', ')}}`))
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of set {${a.values.join(', ')}} is a value of set {${b.values.join(', ')}}${union && a.literal && b.literal ? '; to combine values written here, list them in one set literal, or move one side into a formula that declares the set type' : ''}`))
 	return false
 }
 
@@ -934,12 +936,12 @@ function holdsOpenSet(type: StaticType): boolean {
 }
 
 /**
- * 兩個集合能不能一起算：都是 enum 值時照 {@link setsOverlap}（`overlap` 是 false 時不用有交集，`if` 的兩支取聯集），其他的照裡面的值能不能用 `eq` 比。寫出來的空集合和誰都可以。識別值是 enum 的集合可以和寫出來的 enum 值
- * 一起算，還不能和 enum 值的集合的名詞、欄位、公式一起算。
+ * 兩個集合能不能一起算：都是 enum 值時照 {@link setsOverlap}（`overlap` 是 false 時不用有交集：`if` 的兩支取聯集，直接寫的兩個字面值的 `union` 也是，D537），其他的照裡面的值能不能用 `eq` 比。寫出來的空集合和誰都可以。識別值是 enum 的集合可以和寫出來的 enum 值
+ * 一起算，還不能和 enum 值的集合的名詞、欄位、公式一起算。`union` 是在算聯集，只影響訊息。
  */
-function setsMatch(a: SetType, b: SetType, overlap: boolean, path: SourcePath, context: Context): boolean {
+function setsMatch(a: SetType, b: SetType, overlap: boolean, path: SourcePath, context: Context, union = false): boolean {
 	if (!a.of && !b.of)
-		return !overlap || setsOverlap(a, b, path, context)
+		return !overlap || setsOverlap(a, b, path, context, union)
 	if (a.empty || b.empty)
 		return true
 	const [x, y] = [a, b].map(set => set.of?.type ?? (set.literal ? { kind: 'enum' as const, values: set.values } : undefined))
