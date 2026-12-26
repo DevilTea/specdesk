@@ -542,7 +542,7 @@
       "alias_undefined": "The batch uses a temporary alias it does not define.",
       "too_many_refs": "This text refers to more Rules and nouns than allowed.",
       "ref_key_unresolved": "A reference names a key that no live noun uses, or a field its noun does not have. Check the spelling, create it first, or refer to it by internal ID.",
-      "ref_key_ambiguous": "A reference names a key that more than one live noun uses, so it is unclear which one is meant. Refer by internal ID, or rename the duplicates.",
+      "ref_key_ambiguous": "A reference names a key that more than one live definition, or an outcome of more than one operation, uses, so it is unclear which one is meant. Refer by internal ID, add operationId to an effect, or rename the duplicates.",
       "lifecycle_ref_unresolved": "A reference into a Lifecycle is written as a key that the Lifecycle does not have after this write. Check the key, or refer to the element by its ID.",
       "lifecycle_ref_ambiguous": "A guard names an event key that condition anchors of this Rule use on more than one Lifecycle, so it is unclear which one is meant. Refer to the event by its ID.",
       "text_looks_like_ref": "Part of this text looks like a reference but is not written as one, so it was kept as text. Fix it to make it a reference; if it is meant as text, there is nothing to do.",

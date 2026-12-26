@@ -222,6 +222,55 @@ describe('anchors on an operation (acceptance 3)', () => {
 		expect(await refusal(create({ operationId: 'createToken', kind: 'effect', outcome: 'created' }, { expression: { effects: [{ outcome: 'forbidden', set: { tokenCount: { literal: { type: 'integer', value: '0' } } } }] } }))).toEqual([['semantic.ref_key_unresolved', '/operations/0/data/expression/effects/0/outcome']])
 	})
 
+	describe('operationId on an effect says whose outcome it is (D535)', () => {
+		const done = (key: string, extra: readonly Readonly<Record<string, unknown>>[] = []) => ({ op: 'create', kind: 'operation', alias: `tmp:${key}`, data: { key, title: key, outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['tokenCount'] }, ...extra] } }) as unknown as SemanticOperation
+		const spare = { key: 'spare', code: 'SPARE', title: '沒有錨點的結果', kind: 'failure', changes: ['tokenCount'] }
+		const OPERATIONS = [done('first', [spare]), done('second')]
+		const zero = { literal: { type: 'integer', value: '0' } }
+		const rule = (effects: readonly Readonly<Record<string, unknown>>[], parent = 'tmp:f') => ({ op: 'create', kind: 'rule', alias: 'tmp:reset', data: { parent, statement: 'token 數歸零。', anchors: ['first', 'second'].map(operationId => ({ operationId, kind: 'effect', outcome: 'done' })), expression: { effects: effects.map(effect => ({ set: { tokenCount: zero }, ...effect })) } } }) as unknown as SemanticOperation
+		const effectsOf = async (engine: Awaited<ReturnType<typeof workspace>>['engine'], id: string) => ((await stored(engine, 'rule', id)).expression as JsonObject).effects as JsonObject[]
+		const outcomeIds = async (engine: Awaited<ReturnType<typeof workspace>>['engine'], id: string) => ((await stored(engine, 'operation', id)).outcomes as JsonObject[]).map(outcome => outcome.id as string)
+
+		it('resolves the same outcome key per operation by key, alias or ID, and stores and reads back only outcome IDs', async () => {
+			// 同一批建立操作和規則：`key`（不分大小寫）和 `tmp:` 代號。
+			const { engine, ids } = await workspace([...OPERATIONS, rule([{ operationId: 'FIRST', outcome: 'done' }, { operationId: 'tmp:second', outcome: 'done' }])])
+			const [first] = await outcomeIds(engine, ids['tmp:first']!)
+			const [second] = await outcomeIds(engine, ids['tmp:second']!)
+			const stores = [first, second].map(outcome => ({ outcome, set: { [ids['tmp:count']!]: zero } }))
+			expect(await effectsOf(engine, ids['tmp:reset']!)).toEqual(stores)
+			const read = (await readSemanticNodeById(engine, ids['tmp:reset']!)).view!.node.data as JsonObject
+			expect((read.expression as JsonObject).effects).toEqual([first, second].map(outcome => ({ outcome, set: { tokenCount: zero } })))
+			// 操作的 ID，和結果的 ID 一起寫。
+			const again = await write(engine, [rule([{ operationId: ids['tmp:first'], outcome: first }, { operationId: ids['tmp:second'], outcome: 'done' }], ids['tmp:f'])])
+			expect(await effectsOf(engine, again.aliases['tmp:reset']!)).toEqual(stores)
+		})
+
+		it('refuses an outcome that is not one of that operation, and an operationId that names no operation', async () => {
+			const { engine, ids } = await workspace(OPERATIONS)
+			const [second] = await outcomeIds(engine, ids['tmp:second']!)
+			const at = '/operations/0/data/expression/effects/0'
+			const refused = (effect: Readonly<Record<string, unknown>>) => refusal(write(engine, [rule([effect], ids['tmp:f'])]))
+			// 別的操作的結果 ID；這個操作沒有的 `key`；這個操作有、但是這條 Rule 沒有 effect 錨點的結果。
+			expect(await refused({ operationId: 'first', outcome: second })).toEqual([['semantic.effect_invalid', `${at}/outcome`]])
+			expect(await refused({ operationId: 'first', outcome: 'nope' })).toEqual([['semantic.ref_key_unresolved', `${at}/outcome`]])
+			expect(await refused({ operationId: 'first', outcome: 'spare' })).toEqual([['semantic.ref_key_unresolved', `${at}/outcome`]])
+			// 對不到操作的 `key`、代號和 ID，不是操作的 `key`，不是字串。
+			expect(await refused({ operationId: 'third', outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+			expect(await refused({ operationId: 'tmp:third', outcome: 'done' })).toEqual([['semantic.alias_undefined', `${at}/operationId`]])
+			expect(await refused({ operationId: '019a0000-0000-7000-8000-00000000abcd', outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+			expect(await refused({ operationId: 'tokenCount', outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+			expect(await refused({ operationId: 7, outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+		})
+
+		it('names each operation and outcome when the key alone is ambiguous', async () => {
+			const { engine, ids } = await workspace(OPERATIONS)
+			const [first] = await outcomeIds(engine, ids['tmp:first']!)
+			const [second] = await outcomeIds(engine, ids['tmp:second']!)
+			const error = await write(engine, [rule([{ outcome: 'done' }], ids['tmp:f'])]).catch((failure: unknown) => failure as { diagnostics: readonly Readonly<{ code: string; path: string; message: string }>[] })
+			expect(error).toMatchObject({ diagnostics: [{ code: 'semantic.ref_key_ambiguous', path: '/operations/0/data/expression/effects/0/outcome', message: expect.stringContaining(`first.done = ${first}, second.done = ${second}`) }] })
+		})
+	})
+
 	it('reports what needs the operation to know (B)', async () => {
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'operation', alias: 'tmp:other', data: { key: 'revokeToken', title: '撤銷', outcomes: [{ key: 'revoked', code: 'REVOKED', title: '撤銷了', kind: 'success' }] } },

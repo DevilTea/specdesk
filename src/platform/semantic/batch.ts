@@ -577,6 +577,10 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		for (const field of ['expression', 'anchors']) {
 			if (Object.hasOwn(copy, field)) copy[field] = mapStateNodes(copy[field], `${path}/${field}`, (node, at) => ({ ...node, state: { ...node.state, lifecycleId: ref(node.state.lifecycleId, `${at}/state/lifecycleId`) } }))
 		}
+		// 效果的 `operationId`（D535）和錨點的一樣寫；只用來解析 `outcome`，不存（{@link Batch.effectOutcomeIds}）。
+		if (isRecord(copy.expression) && Array.isArray(copy.expression.effects)) {
+			copy.expression = { ...copy.expression, effects: copy.expression.effects.map((effect, at) => isRecord(effect) && Object.hasOwn(effect, 'operationId') ? { ...effect, operationId: keyed(effect.operationId, `${path}/expression/effects/${at}/operationId`, 'operationPaths') } : effect) }
+		}
 		// 只有操作有 `params`、`outcomes`（D463）。
 		if (Object.hasOwn(copy, 'params')) copy.params = nounList(copy.params, `${path}/params`)
 		if (Object.hasOwn(copy, 'outcomes')) copy.outcomes = outcomes(copy.outcomes, `${path}/outcomes`)
@@ -1085,7 +1089,7 @@ class Batch {
 			}
 			for (const path of entry.operationPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `operationId: ${JSON.stringify(entry.key)} names more than one live definition (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the operation's internal ID, or rename all but one first.` })
-				else if (found.status === 'found' && found.kind !== 'operation') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `operationId: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; an anchor on an operation names an operation (11 §7.3, D463).` })
+				else if (found.status === 'found' && found.kind !== 'operation') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `operationId: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; operationId names an operation (11 §7.3, D463).` })
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `operationId: ${JSON.stringify(entry.key)} names an operation, but the same name is also written where a noun is expected in this batch; write internal IDs there.` })
 				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `operationId: ${JSON.stringify(entry.key)} is not the key of a live operation in this change set after this batch.${found.deleted.length > 0 ? ` A deleted operation holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the operation (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
 			}
@@ -1149,6 +1153,10 @@ class Batch {
 			const kind = working.kind
 			if (!fragmentSlots(kind, working.data).some(slot => placeholders(slot.value))) continue
 			working.data = mapFragmentSlots(kind, working.data, value => placeholders(value) ? (value as unknown[]).map(swap) : value) as JsonObject
+		}
+		// 還沒換成存放形式的運算式裡，效果的 `operationId`（D535）。
+		for (const item of this.pendingExpressions.values()) {
+			if (isRecord(item.input) && Array.isArray(item.input.effects)) item.input = { ...item.input, effects: item.input.effects.map(effect => isRecord(effect) && Object.hasOwn(effect, 'operationId') ? { ...effect, operationId: swapId(effect.operationId) } : effect) }
 		}
 		// 還沒換成存放形式的決策表（W-03e）的理由。
 		for (const item of this.pendingTables.values()) item.input = mapDecisionTableWhy(item.input, value => placeholders(value) ? (value as unknown[]).map(swap) : value)
@@ -1547,25 +1555,50 @@ class Batch {
 
 	/**
 	 * 效果用結果的 `key` 寫的 `outcome`（D463、D489）：在這條 Rule 的 `effect` 錨點的結果裡找（ASCII 小寫比對）。找不到、或對到兩個以上（錨在不同操作上、`key` 相同的結果）
-	 * 時收進 `issues`，位置是請求裡的位置。
+	 * 時收進 `issues`，位置是請求裡的位置。寫了 `operationId` 時只在那個操作的結果裡找，`outcome` 寫 ID 也要是它的結果；`operationId` 不存（D535）。
 	 */
 	private async effectOutcomeIds(data: JsonObject, base: string, keyPath: (path: string) => string, issues: Diagnostic[]): Promise<JsonObject> {
 		const expression = data.expression
-		if (!isRecord(expression) || !Array.isArray(expression.effects) || !expression.effects.some(effect => isRecord(effect) && typeof effect.outcome === 'string' && !isUuidV7(effect.outcome))) return data
-		const candidates: { id: string; key: string }[] = []
+		if (!isRecord(expression) || !Array.isArray(expression.effects) || !expression.effects.some(effect => isRecord(effect) && (Object.hasOwn(effect, 'operationId') || (typeof effect.outcome === 'string' && !isUuidV7(effect.outcome))))) return data
+		const candidates: { operation: string; id: string; key: string; shown: string }[] = []
+		const nameOf = (operation: JsonObject | undefined, id: unknown) => typeof operation?.key === 'string' ? operation.key : String(id)
 		for (const anchor of Array.isArray(data.anchors) ? data.anchors : []) {
-			if (!isRecord(anchor) || anchor.kind !== 'effect' || typeof anchor.outcome !== 'string') continue
-			const outcome = operationOutcomes(await this.operationData(anchor.operationId)).find(item => item.id === anchor.outcome)
-			if (outcome && !candidates.some(item => item.id === outcome.id)) candidates.push({ id: outcome.id, key: outcome.key })
+			if (!isRecord(anchor) || anchor.kind !== 'effect' || typeof anchor.outcome !== 'string' || typeof anchor.operationId !== 'string') continue
+			const operation = await this.operationData(anchor.operationId)
+			const outcome = operationOutcomes(operation).find(item => item.id === anchor.outcome)
+			if (outcome && !candidates.some(item => item.id === outcome.id)) candidates.push({ operation: anchor.operationId, id: outcome.id, key: outcome.key, shown: `${nameOf(operation, anchor.operationId)}.${outcome.key}` })
 		}
-		const effects = expression.effects.map((effect, position) => {
-			if (!isRecord(effect) || typeof effect.outcome !== 'string' || isUuidV7(effect.outcome)) return effect
-			const written = effect.outcome
-			const matches = candidates.filter(item => outcomeKeyMatch(item.key) === outcomeKeyMatch(written))
-			if (matches.length === 1) return { ...effect, outcome: matches[0]!.id }
-			issues.push({ code: matches.length === 0 ? 'semantic.ref_key_unresolved' : 'semantic.ref_key_ambiguous', path: `${base}${keyPath(`/expression/effects/${position}/outcome`)}`, message: matches.length === 0 ? `outcome: ${JSON.stringify(written)} is not the key of an outcome this Rule has an effect anchor on (${candidates.map(item => item.key).join(', ') || 'none'}); add the effect anchor, or write the outcome's ID (11 §7.3, D489).` : `outcome: ${JSON.stringify(written)} is the key of outcomes of more than one operation this Rule has an effect anchor on (${matches.map(item => item.id).join(', ')}); write the outcome's ID (11 §7.3, D489).` })
-			return effect
-		})
+		const effects: unknown[] = []
+		for (const [position, written] of expression.effects.entries()) {
+			if (!isRecord(written)) {
+				effects.push(written)
+				continue
+			}
+			const { operationId, ...effect } = written
+			effects.push(effect)
+			const refuse = (code: string, field: string, message: string) => issues.push({ code, path: `${base}${keyPath(`/expression/effects/${position}/${field}`)}`, message })
+			const scoped = Object.hasOwn(written, 'operationId')
+			const operation = scoped ? await this.operationData(operationId) : undefined
+			if (scoped && operation === undefined) {
+				refuse('semantic.ref_key_unresolved', 'operationId', `operationId: ${JSON.stringify(operationId)} is not an operation in this change set after this batch; write the key, tmp: alias or ID of an operation this Rule has an effect anchor on, or leave operationId out (11 §7.3, D535).`)
+				continue
+			}
+			// 不是字串的 `outcome` 由內容檢查拒絕。
+			if (typeof effect.outcome !== 'string') continue
+			const outcome = effect.outcome
+			const own = operationOutcomes(operation)
+			const name = nameOf(operation, operationId)
+			const listed = own.map(item => item.key).join(', ')
+			if (isUuidV7(outcome)) {
+				if (scoped && !own.some(item => item.id === outcome)) refuse('semantic.effect_invalid', 'outcome', `outcome: ${outcome} is not an outcome of the operation ${name} (${listed}) named by operationId; write one of its outcomes, or fix operationId (11 §7.3, D535).`)
+				continue
+			}
+			const matches = candidates.filter(item => (!scoped || item.operation === operationId) && outcomeKeyMatch(item.key) === outcomeKeyMatch(outcome))
+			if (matches.length === 1) effects[position] = { ...effect, outcome: matches[0]!.id }
+			else if (matches.length > 1) refuse('semantic.ref_key_ambiguous', 'outcome', `outcome: ${JSON.stringify(outcome)} is the key of outcomes of more than one operation this Rule has an effect anchor on: ${matches.map(item => `${item.shown} = ${item.id}`).join(', ')}. Add operationId to the effect to say which operation, or write the outcome's ID (11 §7.3, D489, D535).`)
+			else if (scoped && !own.some(item => outcomeKeyMatch(item.key) === outcomeKeyMatch(outcome))) refuse('semantic.ref_key_unresolved', 'outcome', `outcome: ${JSON.stringify(outcome)} is not the key of an outcome of the operation ${name} (${listed}); write one of those keys, or the outcome's ID (11 §7.3, D535).`)
+			else refuse('semantic.ref_key_unresolved', 'outcome', `outcome: ${JSON.stringify(outcome)} is not the key of an outcome this Rule has an effect anchor on (${candidates.map(item => item.shown).join(', ') || 'none'}); add the effect anchor, or write the outcome's ID (11 §7.3, D489).`)
+		}
 		return { ...data, expression: { ...expression, effects } as JsonObject }
 	}
 

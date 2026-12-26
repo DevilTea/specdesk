@@ -100,6 +100,7 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 ## 3. Several effects, references and lists
 
 - Several Rules may have effects on one outcome. For a list, all removals and additions apply, and changes are compared field by field.
+- A Rule with effects on several operations whose outcomes share a key: name the operation in each effect, `{ "operationId": "createToken", "outcome": "done", "set": … }`. It is only used to find the outcome: reading the Rule back shows the outcome's ID.
 - Two effects that add to an `ordered` list (`effect.add_order_unknown`), or one that replaces a list another edits (`effect.replace_and_edit`), block the merge: write one effect.
 - **Adding an item only in some cases** (a hold only when somebody waits): `add` has no condition, and an `if` around it is refused. Replace the list with a list formula instead: a `concat` of the list as it is, and a `collect` over the list that the new item comes from, with the condition in `where`. When `where` can leave more items than you add, use `limit`. When the two cases also look different to the caller, they are two outcomes.
 - An effect may set only nouns in `changes` or `returns` (`effect.change_unlisted`), and never one with `definedBy` (`effect.set_computed`).
