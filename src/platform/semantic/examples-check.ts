@@ -140,7 +140,7 @@ export type InvariantRowOutcome = Readonly<{ anchor: string; predicate: string; 
 
 /**
  * 一列求值時實際算到的東西（覆蓋的邊界覆蓋用，11 §6〔共識：D328〕；呼叫端給 {@link ExamplesContext.collectFacts} 時才收）：讀到的公式和 Predicate（`definitions`；裡面沒有比較、
- * 或比較因為短路沒有算到時也在），和它們各自（包括引用的定義）讀到的名詞和讀到時的值（操作後求的是操作後的值）；、算到的比較（定義、位置、明細的索引、兩邊的值；after 的值經過 `effect` 時，兩者都包括 `effect` 算那個值時讀到的）、決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
+ * 或比較因為短路沒有算到時也在），和它們各自（包括引用的定義）讀到的名詞和讀到時的值（操作後求的是操作後的值）、算到的比較（定義、位置、明細的索引、兩邊的值；after 的值經過 `effect` 時，兩者都包括 `effect` 算那個值時讀到的）、決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
  */
 export type ExampleRowFacts = Readonly<{
 	row: string
@@ -1303,6 +1303,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						const trace = traceFrom(id, outcome, () => definitionKeysOf(id))
 						traces.set(`${id}\u0000${moment}`, trace)
 						// 邊界覆蓋的定義和比較也只算讀到的（D328）：依賴的定義 bedrock 一律先算好，沒讀到的也有比較。
+						// 讀到的定義都有值，用不到 `attempted`，所以給空的閉包。
 						if (!targetsOnly) for (const definition of trace.definitions) noteRead(definition, traceFrom(definition, outcome, () => []).inputs.flatMap(item => item.kind === 'noun' ? [item.id] : []), noun => given[noun])
 						if (outcome.ok && !targetsOnly) for (const record of outcome.comparisons ?? []) if (trace.definitions.has(record.definition)) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
 						if (moment === AFTER) for (const read of trace.inputs) if (read.kind === 'noun') countAfterComparisons(read.id)
