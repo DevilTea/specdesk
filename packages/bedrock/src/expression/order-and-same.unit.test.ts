@@ -2,7 +2,7 @@ import type { ExpressionExpectedValue, ExpressionMutantVector } from './index'
 // 清單的順序和相同（補格式組 2b）：`ordered`、`{ position }`，和整份清單的 `eq`、`neq`。結論和一個直接用陣列比的求值器對照，它和 lowering.ts 的展開無關。
 import type { ExpressionDefinition, ExpressionInputs, ExpressionNode, ExpressionOutputValue, ExpressionPredicate } from './types'
 import { describe, expect, it } from 'vitest'
-import { proveWithinSize } from './bounded-proof'
+import { MAX_BOUNDED_SIZE, proveWithinSize } from './bounded-proof'
 import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, compareExpressionValue, defineExpression, evaluateExpression, evaluateExpressionProperty, expressionValueSchema, findExpressionBoundaryInputs, getExpressionComparisons, proveExpression, sampleExpression } from './index'
 import { AUDIT_UNFINISHED } from './proof-audit'
 
@@ -459,18 +459,16 @@ describe('the proof of ordered lists', () => {
 			.toBe(true)
 	}, 30_000)
 
-	it('shares that budget among the sizes of a list without a limit', () => {
+	it('does not spend the budget of a list without a limit on checking every size', () => {
 		const number = { type: 'integer' }
 		const type = { type: 'list', ordered: true, fields: { a: number, b: { type: 'text' }, c: number, d: { ...number, optional: true } } }
 		const handle = defined({ nouns: { a: { type }, b: { type } }, predicates: { p: { predicate: any(is('neq', noun('a'), noun('b')), is('eq', count('a'), count('b'))) } } })
 		const found = checkExpression(handle, { kind: 'always', predicate: 'p' }) as unknown as { status: string, bounded: { size: number } }
 		expect(found.status)
 			.toBe('sampled')
-		// 每個大小各有自己的核對預算時會一路查到上限的 50 筆，時間沒有人管。
+		// 每個大小都核對時，預算大半用在核對，只查到 22 筆；只核對幾個大小（bounded-proof.ts 的 `climb`）時查得到最多的筆數，花的時間差不多。
 		expect(found.bounded.size)
-			.toBeGreaterThan(5)
-		expect(found.bounded.size)
-			.toBeLessThan(50)
+			.toBe(MAX_BOUNDED_SIZE)
 	}, 30_000)
 
 	it('shows a counterexample that keeps the identities of an inner list apart', () => {

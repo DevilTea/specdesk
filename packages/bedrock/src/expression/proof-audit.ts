@@ -1,4 +1,4 @@
-import type { IntegerBudget } from '../core/linear-integer'
+import type { UsedBudget } from '../core/linear-integer'
 // 證明的核對：主張證出來之後，拿幾組合法的輸入回頭檢查。
 //
 // 線性編碼的輔助變數有上下界和定義。寫錯時（界放不下它的值、佔位的值不在值域裡），限制會排除一部分甚至全部的合法輸入，剩下的裡面找不到反例，什麼主張都會
@@ -94,22 +94,32 @@ function smallestFirst(samples: readonly ExpressionInputs[]): readonly Expressio
 	return [...(first ? [first] : []), ...(last ? [last] : []), ...others]
 }
 
+/** 限定大小時，這組輸入要看到幾筆才放得下：每一份 list（接成一份的清單照每一份分開算）裡最多的筆數。 */
+function sizeOf({ compiled }: Goal, inputs: ExpressionInputs): number {
+	return Math.max(0, ...Object.entries(inputs)
+		.map(([name, value]) => {
+			const type = listType(compiled.definition, name)
+			if (!type)
+				return 0
+			const items = value as readonly Readonly<Record<string, unknown>>[]
+			return type.inside
+				? Math.max(0, ...[...groupedByOwner(items, item => Number(item[OWNER]))
+						.values()].map(own => own.length))
+				: items.length
+		}))
+}
+
+/** 核對的每一組輸入剛好放得下的大小：在這個大小，那組輸入有一份 list 是取滿的，取滿時才看得出來的錯要在這裡核對。 */
+export function auditSizes(goal: Goal): ReadonlySet<number> {
+	return new Set(auditInputs(goal.compiled, nounsOf(goal))
+		.map(inputs => sizeOf(goal, inputs)))
+}
+
 /** 證出來的主張過不過得了核對。`encoding` 是證它用的編碼，用區間分析證出來的沒有；`size` 是限定大小的證明看到幾筆。`shared` 是主張剩下的工作量和記下用掉多少的地方，`costly` 的才用。 */
-export function auditProof(goal: Goal, encoding?: Encoding, size?: number, shared?: { readonly work: number, readonly used?: (budget: IntegerBudget) => void }): boolean | 'unfinished' {
+export function auditProof(goal: Goal, encoding?: Encoding, size?: number, shared?: { readonly work: number, readonly used?: (budget: UsedBudget) => void }): boolean | 'unfinished' {
 	// 限定大小的證明只看筆數在範圍裡的輸入；空的 list 一定有，所以不會一組都沒有。
 	const samples = auditInputs(goal.compiled, nounsOf(goal))
-		.filter(inputs => size === undefined || Object.entries(inputs)
-			.every(([name, value]) => {
-				const type = listType(goal.compiled.definition, name)
-				if (!type)
-					return true
-				const items = value as readonly Readonly<Record<string, unknown>>[]
-				// 接成一份的清單，每一份各自看幾筆。
-				return type.inside
-					? [...groupedByOwner(items, item => Number(item[OWNER]))
-							.values()].every(own => own.length <= size)
-					: items.length <= size
-			}))
+		.filter(inputs => size === undefined || sizeOf(goal, inputs) <= size)
 	const steps = { left: AUDIT_STEPS }
 	if (samples.some(inputs => spend(steps, () => refutes(goal, inputs)) === true))
 		return false

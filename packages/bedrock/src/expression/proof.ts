@@ -6,7 +6,7 @@
 // 宣告的範圍是 `range` 要回答的事，除以 0 和引用的公式超出範圍是 `defined` 要回答的事；超過求值的上限（位數、work、list 的
 // 筆數）是工具的限制，不在任何主張的範圍裡，`proved` 不保證那些輸入求得出值。反例一律先用求值器跑過一次，結果和主張的否定
 // 一致才回報。
-import type { IntegerBudget } from '../core/linear-integer'
+import type { UsedBudget } from '../core/linear-integer'
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
@@ -518,10 +518,15 @@ function failureOutcome(kind: FailureClaim, { code }: ExpressionDiagnostic): Cla
 }
 
 /**
+ * 收下還沒做的核對：給了它，證出來時不核對，把核對交出去（回傳過了沒有），由呼叫端決定什麼時候做、要不要做。這時核對用的工作量不算進主張的預算，`costly` 的（{@link Encoding}）照舊有自己的上限。
+ */
+export type AuditLater = (audit: () => boolean) => void
+
+/**
  * 解一個問題：證明（`proved`）、沒有完成（`incomplete`），或一組可能的反例（`candidate`：滿足否定的輸入，只有編碼用到的
  * 名詞；還沒用求值器確認，確認由呼叫端做）。
  */
-export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: IntegerBudget) => void): Exclude<ExpressionProofResult, { status: 'counterexample' }> | { status: 'candidate', inputs: ExpressionInputs } {
+export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: UsedBudget) => void, later?: AuditLater): Exclude<ExpressionProofResult, { status: 'counterexample' }> | { status: 'candidate', inputs: ExpressionInputs } {
 	if (target.unsupported)
 		return { status: 'incomplete', reason: 'unsupported', diagnostics: [diagnostic('PROOF_UNSUPPORTED', target.unsupported.path, target.unsupported.message, 'incomplete')] }
 	const { subject } = target
@@ -530,6 +535,10 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 		({ status: 'incomplete', reason, method, diagnostics: [diagnostic(code, path, message, 'incomplete')] })
 	/** 證出來之後先核對（proof-audit.ts）；對不上時不能當成證明。 */
 	const proved = (method: ExpressionProofMethod, encoding?: Encoding, spent = 0): ReturnType<typeof solveGoal> => {
+		if (later) {
+			later(() => auditProof(target, encoding, size) === true)
+			return { status: 'proved', method }
+		}
 		const done = start?.('audit')
 		const audited = auditProof(target, encoding, size, { work: limits.maxWork - spent, ...(used ? { used } : {}) })
 		done?.()
@@ -715,11 +724,11 @@ function provedSimply(target: Goal, limits: ExpressionProofLimits, bounded: bool
 }
 
 /** 證明主張的一個問題；找到的輸入用求值器確認是主張的反例。 */
-export function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: IntegerBudget) => void): ExpressionProofResult {
+export function proveGoal(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, claimed: ClaimTarget, target: Goal, limits: ExpressionProofLimits, size?: number, used?: (budget: UsedBudget) => void, later?: AuditLater): ExpressionProofResult {
 	const simply = provedSimply(target, limits, size !== undefined)
 	if (simply)
 		return { status: 'proved', method: simply }
-	const solved = solveGoal(target, limits, size, used)
+	const solved = solveGoal(target, limits, size, used, later)
 	if (solved.status !== 'candidate')
 		return solved
 	// 改寫出來的定義可能用不到性質的某個名詞（例如第二組輸入把它換成常數），求值時仍然要給：補上預設值。
@@ -729,7 +738,7 @@ export function proveGoal(handle: ValidatedExpressionDefinition, compiled: Compi
 		: completed(compiled, claimNouns(compiled, claimed), found)
 	if (checkClaim(handle, claimed, inputs).outcome !== 'counterexample' && target.stricter) {
 		const { stricter, ...rest } = target
-		return proveGoal(handle, compiled, claimed, { ...rest, assume: [...target.assume, ...stricter] }, limits, size, used)
+		return proveGoal(handle, compiled, claimed, { ...rest, assume: [...target.assume, ...stricter] }, limits, size, used, later)
 	}
 	if (checkClaim(handle, claimed, inputs).outcome !== 'counterexample')
 		return { status: 'incomplete', reason: 'unconfirmed', method: 'linear', diagnostics: [diagnostic('PROOF_LIMIT', target.subject, 'A candidate counterexample could not be confirmed by evaluation', 'incomplete')] }

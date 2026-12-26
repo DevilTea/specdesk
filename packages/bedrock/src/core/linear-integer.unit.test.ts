@@ -554,7 +554,7 @@ describe('solveIntegerFormula', () => {
 		expect(solveIntegerFormula(box, formula, budget, spent => used = { ...spent }))
 			.toEqual({ status: 'sat', model: [5n, 2n] })
 		expect(used)
-			.toEqual({ nodes: 2, cases: 2, work: 28 })
+			.toEqual({ nodes: 2, cases: 2, work: 28, capped: false })
 	})
 
 	it('splits only what the relaxation leaves open, and takes turns by work', () => {
@@ -576,6 +576,17 @@ describe('solveIntegerFormula', () => {
 			.toBeLessThan(40)
 		expect(nodes([PLAIN, LAZY]))
 			.toBeLessThan(200)
+		// 照順序拆的碰到自己的上限而停下來、另一種找到答案：預算更多時用掉的會不同，要說得出來。
+		const capped = [60, 100_000].map((nodes) => {
+			let found: boolean | undefined
+			expect(solveInTurns(variables, allOf(...apart, some), { ...budget, nodes }, [PLAIN, LAZY], 1_000, (used) => {
+				found = used.capped
+			}))
+				.toEqual({ status: 'unsat' })
+			return found
+		})
+		expect(capped)
+			.toEqual([true, false])
 	})
 
 	it('adds up the work of every strategy and reports the most nodes and cases', () => {
