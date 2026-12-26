@@ -49,7 +49,7 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 - The input `{ "operation": true }` holds operation keys; the output `{ "key": "result", "type": { "outcome": true } }` holds outcome keys of the operation in that row. At most one of each.
 - The anchors are then `{ operationId, kind }`, without `predicate` or `outcome`. Each row names exactly one operation when the Rule anchors several.
 - A success outcome in the table means "this Rule lets it pass". Other Rules can still refuse.
-- With several success outcomes, a table must decide between them (`operation.success_undecided`).
+- With several success outcomes, one table decides which (`operation.success_undecided`). Keep the choice in that table: a second one that gives another success leaves it undecided. Write other checks as Predicates with a failure outcome.
 - When a failure applies only where another does not, decide both in one table: conditions in separate Predicates are treated as independent.
 - A gap in such a table is an unanswered permission, not a permission. Fill it, or declare it `infeasible`.
 
