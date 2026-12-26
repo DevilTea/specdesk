@@ -196,6 +196,8 @@ function detailOf(overrides: Record<string, unknown> = {}): Record<string, unkno
 		externalCommits: [],
 		reviewPaths: [],
 		overlaps: [],
+		targetCommit: 'a'.repeat(40),
+		targetMoved: false,
 		...overrides,
 	}
 }
