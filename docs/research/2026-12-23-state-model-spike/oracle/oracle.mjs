@@ -238,12 +238,39 @@ class Shape {
     if (!ks.size) for (const o of this.reads(claim).ops) for (const k of this.info.get(o)?.touch ?? []) ks.add(k)
     return [...ks]
   }
+  // 篩掉的保證裡，可能永遠做不完的（§6）：只看寫法，有 within，而且 each 列了有無限多個值的參數。ref 只能是現在有的一筆，不算
+  endless(claim) {
+    const c = this.cone(claim), many = p => { const t = this.nounType(p); return ['text', 'instant', 'duration', 'list'].includes(t?.type) || (t?.type === 'integer' && (t.min == null || t.max == null)) }
+    return [...this.info.values()].filter(m => !c.ops.has(m.key)).flatMap(m => m.musts.filter(a => a.within && (a.each ?? []).some(e => typeof e === 'string' && many(e))).map(a => ({ operation: m.key, each: a.each })))
+  }
+  // 有沒有 happens 出現在非正面的位置：它從成立變成不成立時，整個式子可能從不成立變成成立。判不出來的當成非正面
+  negHappens(x, pos = true, seen = new Set()) {
+    if (x === null || x === undefined || typeof x !== 'object') return false
+    const inside = y => { let h = false; if (y) this.visit(y, {}, z => { if (z.happens) h = true }); return h }, go = (y, q = pos) => this.negHappens(y, q, seen)
+    const follow = (map, k) => !seen.has(k) && this.negHappens(map.get(k), pos, new Set([...seen, k]))
+    if (x.happens) return !pos
+    if (x.op === 'all' || x.op === 'any') return x.args.some(y => go(y))
+    if (x.op === 'not') return go(x.args[0], !pos)
+    if (x.op === 'if') return inside(x.condition) || go(x.then) || go(x.else)
+    if (x.op === 'exists') return go(x.where) || go(x.holds)
+    if (x.op === 'forall') return go(x.where, !pos) || go(x.holds)
+    if (x.op) return inside(x)
+    if (x.predicate !== undefined) return follow(this.preds, x.predicate)
+    if (x.formula !== undefined) return follow(this.forms, x.formula)
+    const d = x.noun !== undefined ? this.nouns.get(x.noun)?.definedBy : null
+    return d?.predicate !== undefined ? follow(this.preds, d.predicate) : d?.formula !== undefined ? follow(this.forms, d.formula) : inside(x)
+  }
   // §6「哪些算相關」：反覆加，直到不再變多。
   // kinds 是主張說的和相關的名詞、Lifecycle 所屬的主體；hosts 另外加上相關的操作碰到的（不管透過哪一個名詞），建立它們的操作也相關
   cone(claim) {
     this.coneCache ??= new Map()
     if (this.coneCache.has(claim)) return this.coneCache.get(claim)
     const { nouns, lcs, ops } = this.reads(claim), kinds = new Set(this.about(claim)), hosts = new Set(kinds)
+    // happens 在 eventually 的 assert 的非正面位置：時間往前走、做了有保證的事，都會讓它變成「沒有」，assert 可能因此成立
+    if (claim.kind === 'eventually' && this.negHappens(claim.assert)) {
+      for (const n of this.nouns.values()) if (n.outside === 'increasing') nouns.add(n.key)
+      for (const m of this.info.values()) if (m.musts.length) ops.add(m.key)
+    }
     const see = (x, al, hide) => this.visit(x, al, y => {
       if (y.noun !== undefined) nouns.add(y.noun)
       if (y.op && y.list !== undefined) nouns.add(y.list)
@@ -330,21 +357,19 @@ class Shape {
     return [...ks].some(k => !each.some(e => typeof e === 'string' ? e === m.idBy[k]?.param : this.kindOfLc(e.lifecycleId) === k))
   }
   // 別的主體做的事有沒有關係（§5.1「要放幾個主體」）：牽連到主張說的主體以外的資料，而且有碰到主體的操作會改它
-  othersMatter(claim) {
-    const mine = new Set(this.about(claim)), c = this.cone(claim)
+  othersMatter(claim) { return this.crowdKinds(claim).size > 0 }
+  // 是哪幾種主體：要放好幾個才看得完的
+  crowdKinds(claim) {
+    const mine = new Set(this.about(claim)), c = this.cone(claim), out = new Set()
     const foreign = k => !mine.has(k ?? '')
     for (const m of this.info.values()) if (c.ops.has(m.key)) {
       const ks = this.whichMatters(claim, m)
       for (const k of m.mades) ks.add(k) // 建立的操作每做一次就多一個，放一個只做得了一次
       if (!ks.size) continue
-      for (const o of m.outcomes) {
-        if ((o.changes ?? []).some(n => c.nouns.has(n) && foreign(this.nounKind.get(n)))) return true
-        if ((o.events ?? []).some(e => foreign(this.kindOfLc(e.lifecycleId)))) return true
-      }
-      // 文字沒有寫到：主張同時說兩種主體，而有一個操作一次碰兩種 → 這一種的別的主體也改得到另一種的這一個
-      if ([...ks].filter(k => mine.has(k)).length > 1) return true
+      // 後面那一項文字沒有寫到：主張同時說兩種主體，而有一個操作一次碰兩種 → 這一種的別的主體也改得到另一種的這一個
+      if (m.outcomes.some(o => (o.changes ?? []).some(n => c.nouns.has(n) && foreign(this.nounKind.get(n))) || (o.events ?? []).some(e => foreign(this.kindOfLc(e.lifecycleId)))) || [...ks].filter(k => mine.has(k)).length > 1) for (const k of ks) out.add(k)
     }
-    return false
+    return out
   }
   // §5.1「沒有地方讀的參數」：條件、決策表、choices 的限制、effect、happens 的 with 和 each 都沒有讀到，也不是指出主體的名詞、不是 ref。
   // keep(名詞)：哪些名詞的 effect 要看。文字沒寫到的：參數會擋住 fresh（§1.1），所以同一個結果挑同一組的 fresh 時也算讀到（fresh 由 Model 補）。
@@ -1276,7 +1301,7 @@ class Model extends Shape {
           if (s !== false) out.add(r.result)
           if (s === true) sure = true
         }
-        if (!sure) for (const k of all) out.add(k)
+        if (!sure) { for (const k of all) out.add(k); if (!out.unk) out.gap = true } // 缺口：作者補的那一列可能給別的，不算確定（§1.5）
       }
       return out
     }
@@ -1659,7 +1684,8 @@ class Model extends Shape {
       const f = [...rs].filter(isFail), s = [...rs].filter(k => !isFail(k))
       for (const k of f) fails.add(m.idx.get(k))
       if (!s.length) { canPass = false; sureFail = Math.min(sureFail, Math.max(...f.map(k => m.idx.get(k)))) }
-      if (rs.unk) guess.push(f.length ? Math.min(...f.map(k => m.idx.get(k))) : Infinity); else if (!s.length) known = Math.min(known, Math.max(...f.map(k => m.idx.get(k))))
+      if (rs.gap) guess.push(-1)
+      if (rs.unk) guess.push(f.length ? Math.min(...f.map(k => m.idx.get(k))) : Infinity); else if (!s.length && !rs.gap) known = Math.min(known, Math.max(...f.map(k => m.idx.get(k))))
       for (const k of s) succ.add(k)
     }
     const raw = new Set([...fails].filter(i => i <= sureFail).map(i => m.outcomes[i].key))
@@ -2173,6 +2199,8 @@ class Graph {
     else if (n.data.top) put(n, false, { kind: 'time' }, null, null, 'time')
     else { const t = m.tickOne(n); if (t) put(this.node(t), t.def, { kind: 'time' }, null, null, 'time') }
     if (n.mid || n.data.top) { n.edges = edges; return } // 事情只發生在格子上
+    // 沒有人做事也可以是 0 秒：期限擋住時間時還是做得到，剛做的事變成「沒有」（§1.3 第 4 種）。它不算時間往前走，圈裡不能只靠它（§3.4）
+    if (m.timed) put(n, true, { kind: 'zero' }, null, null, 'zero')
     for (const c of m.calls(n.data)) {
       if (c.over) n.cut = true
       for (const x of c.full) n.full.add(x)
@@ -2303,14 +2331,13 @@ class Judge {
   // 主體的個數另外看（crowd）；數字上限照 range 給的算。
   // 沒有的話，而且那份清單因為筆數被擋下來過 → 沒有查完。一個式子用到好幾份清單時，每一份各自看；式子在量詞裡時，外面的每一筆都看。
   threshold(name, nodes) { return [...this.crowd(name, nodes), ...this.rowsMet(name, nodes)] }
-  // §5.1：別的主體有關係，而且建立主體的操作因為個數放滿被擋下來過。之後仍然可以再建立，不能當成做不到就說成立：
+  // §5.1：別的主體有關係，而且個數不夠：一開始就有任意多個的一定不夠；由操作建立的，看有沒有因為放滿被擋下來過。不能說成立：
   // 只放一個時沒有查完；放好幾個時，拿會變的整數、count、sum 去比的式子，在少放一個時兩邊就要剛好相等過。
   crowd(name, nodes) {
     const { m } = this, top = m.cfg.subjects ?? 1
-    if (!this.others) return []
-    const kids = [...m.kinds.values()].filter(q => q.made && nodes.some(n => n.full.has(`主體 ${q.id}`))).map(q => q.id)
+    const kids = [...m.crowdKinds(this.claim)].filter(k => m.kinds.has(k) && (!m.kinds.get(k).made || nodes.some(n => n.full.has(`主體 ${k}`))))
     if (!kids.length) return []
-    if (top < 2) return [{ id: '主體', met: false, stopped: true, why: `只放了一個主體，還可以再建立：${kids.join('、')}` }]
+    if (top < 2) return [{ id: '主體', met: false, stopped: true, why: `只放了一個主體，不能說成立：${kids.join('、')}` }]
     const found = [], num = (x, d = 0) => { // 直接用到會變的整數、count、sum
       if (d > 50 || x === null || typeof x !== 'object') return false
       if (x.op === 'count' || x.op === 'sum') return true
@@ -2750,9 +2777,10 @@ Model.prototype.now0Of = function (d) { return this.inc !== null && d.dates.leng
 function mergeTime(steps) {
   const out = []
   for (const s of steps) {
+    if (s.kind === 'zero') { out.push({ kind: 'time', ticks: 0 }); continue } // 自己是一個時刻，不和前後合起來
     if (s.kind !== 'time') { out.push(s); continue }
     const p = out[out.length - 1]
-    if (p?.kind === 'time') p.ticks += 0.5; else out.push({ kind: 'time', ticks: 0.5 })
+    if (p?.kind === 'time' && p.ticks) p.ticks += 0.5; else out.push({ kind: 'time', ticks: 0.5 })
   }
   return out
 }
@@ -2846,17 +2874,16 @@ export function truth(batch, claimKey, options, range) {
   const outer = BUD
   BUD = newBudget(range); phase('judge')
   for (const [k, s] of cache.slots) if (s.g?.why) cache.slots.delete(k) // 上一次時間不夠、停在一半的圖不能重用
-  try { return truthIn(batch, claimKey, options, range) } catch (e) {
+  try { const shape = new Shape(batch), r = truthIn(batch, claimKey, options, range, shape); return r.verdict === 'invalid' ? r : { ...r, endless: shape.endless(claimOf(batch, claimKey)) } } catch (e) {
     if (!(e instanceof Exhausted)) throw e
     dropGraphs()
     return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: `用完預算（${e.message}）`, vacuous: false, complete: false, states: 0, limits: [], overLists: [], guessedStart: false }
   } finally { BUD = outer }
 }
-function truthIn(batch, claimKey, options, range) {
+function truthIn(batch, claimKey, options, range, shape) {
   const claim = claimOf(batch, claimKey)
   if (!claim) throw new Error(`沒有這條主張：${claimKey}`)
   const none = { vacuous: false, complete: true, states: 0, limits: [], guessedStart: false }
-  const shape = new Shape(batch)
   const problems = shape.problems()
   if (problems.length) return { verdict: 'invalid', verdictIfGiven: 'invalid', problems, reason: `建立主體的寫法不對：${problems.map(p => `${p.operation}.${p.outcome} ${p.problem}`).join('、')}`, ...none }
   const missing = shape.undeclared(claim)
@@ -3087,7 +3114,8 @@ function replayIn(batch, claimKey, options, cex, { tickSeconds, only } = {}) {
       if (s.kind === 'idle') { if (m.timed) bad('有時間的規格沒有「停在那裡」這一步'); return { node, from: d, act: null } }
       if (s.kind === 'time') {
         if (!m.timed) bad('沒有時間的規格不會有時間的步驟')
-        if (!Number.isInteger(s.ticks) || s.ticks <= 0) bad('ticks 要是正整數')
+        if (!Number.isInteger(s.ticks) || s.ticks < 0) bad('ticks 要是 0 以上的整數')
+        if (s.ticks === 0) return { node, from: d, act: null }
         // 經過的每一刻都是時刻：每一格看中間一點和格子上
         const list = []
         let n = node
@@ -3261,7 +3289,7 @@ function checkLoop(m, claim, f, loop, moments, mu, go, at, lapClock) {
   const no = why => ({ ok: false, why })
   if (!Array.isArray(loop)) return no('eventually 的反例要有 loop')
   if (!loop.length) { if (m.timed) return no('有時間的規格，loop 不能是空的'); loop = [{ kind: 'idle' }] }
-  if (m.timed && !loop.some(s => s.kind === 'time')) return no('loop 裡時間沒有往前走')
+  if (m.timed && !loop.some(s => s.kind === 'time' && s.ticks > 0)) return no('loop 裡時間沒有往前走')
   const fixed = new Set([...m.litNames, ...Object.values(f).filter(v => typeof v === 'string')])
   // 把資料寫成字串，名字用 r 換過；bare = 不看時間點和計時
   const show = (n, r, bare) => {

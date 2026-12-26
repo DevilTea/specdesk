@@ -58,6 +58,7 @@
 - `range.tickSeconds` 照舊是一格幾秒。時間點的候選值（§5.1）和起點（§5.2）由驗算自己照文字推，不從外面給。
 - `replay(batch, claimKey, options, cex, { tickSeconds, only })`：`only` 是 `{ operations: [...], nouns: [...] }`，只放這些操作（和它們的保證）；省略是全部。`truth` 的 `range.only` 是同一個形狀、同一個意思。沒有列在 `nouns` 的名詞只是不放值、不算它的 `effect`：操作碰到哪幾種主體、要不要先存在、知不知道是哪一對，照整份規格看（semantics.md §6「篩掉的是值，不是碰到了誰」）。
 - 反例裡的時間點（起始值、參數、挑的值）一律寫成從 1970-01-01T00:00:00Z 起算的秒數（數字）。`cex.start.now` 是一開始的現在，也是同一種數字；省略當成 0。
+- 反例裡時間的步驟寫 `{ kind: "time", ticks: 幾格 }`，`ticks` 是 0 以上的整數；0 是時間沒有往前走的「沒有人做事」（semantics.md §1.3），自己是一個時刻，不和前後的合起來。有時間的規格，`loop` 裡至少要有一步大於 0。
 - 反例裡照名字處理的整數（§5.1），值是任意不重複的整數。
 
 - `range` 裡數字的候選值，都可以省略：
@@ -69,13 +70,14 @@
   - `maxMs`：這一次呼叫最多幾毫秒，預設沒有上限。`globalThis.DEADLINE` 是同一種上限，寫 `performance.now()` 的哪一刻；兩個都有時取早的。
   - `maxBytes`：最多用多少記憶體，預設 600000000。是照字串長度估的位元組，不是真的用量，所以同一份規格每次停在同一個地方。
 - 用完任何一個上限、還沒有結論時，`truth` 回 `verdict: "unfinished"`、`complete: false`，`reason` 寫是哪一種用完；不會丟出例外。已經找到確定的反例時照樣回 `fails` 和 `cex`，圖沒有展開完的 `complete` 也是 `false`。
+- `truth` 的結果多一個 `endless: [{ operation: "<操作的 key>", each: [...] }]`：和主張無關、可能永遠做不完的保證（semantics.md §6），沒有就是空陣列。`invalid` 和整次用完上限時沒有這個欄位。
 - `replay` 最多 20 秒，可以用 `maxMs`、`maxBytes` 改（和 `tickSeconds` 寫在一起）。用完時回 `{ ok: false, budget: true, why }`，意思是沒有重放完，不是反例不對。
 
 ## 主體（第三版新增）
 - 名詞和 `lifecycle` 的 `data` 多一個可省略的 `per`：`{ lifecycleId: "<Lifecycle 的 key>" }`、`{ noun: "<名詞的 key>" }` 或 `"system"`。意思見 semantics.md §1.1。Lifecycle 的 `per` 可以指到另一份 Lifecycle，最多一層（指到的那一份自己沒有寫 `per`，或寫 `{ noun }`）。
 - `mustRun` 的 `each` 除了參數，還可以有 `{ lifecycleId: "<Lifecycle 的 key>" }`。
 - `truth(batch, claimKey, options, range)` 的 `range` 多兩個可省略的欄位：
-  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體，一開始有幾個都是真的可能，所以要試 1 個到 `subjects` 個，全部成立才成立，任何一種有確定的反例就不成立；有 `creates` 的最多建立到 `subjects` 個；別的主體有關係、又因此擋下建立的操作時，`subjects` 是 1 時 `reachability` 以外的主張不會回 `holds`，2 以上要碰得到門檻（semantics.md §5.1「要放幾個主體」）。
+  - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體，一開始有幾個都是真的可能，所以要試 1 個到 `subjects` 個，全部成立才成立，任何一種有確定的反例就不成立；有 `creates` 的最多建立到 `subjects` 個；別的主體有關係、個數又不夠時（一開始就有任意多個，或擋下了建立的操作），`subjects` 是 1 時 `reachability` 以外的主張不會回 `holds`，2 以上要碰得到門檻（semantics.md §5.1「要放幾個主體」）。
   - `max`：`{ "<整數名詞>": 最大值 }`、`min`：同樣的寫法。超出的走法照 §5.1 的規則處理。
 - 該寫 `per` 而沒寫時（semantics.md §1.1，牽連到的定義在 §6），`truth` 回 `{ verdict: "undeclared", missing: ["<名詞>", ...] }`，列出全部該寫的。先少放資料那一段（§6）不用做，所以一律照「牽連到的都要寫」。
 - 建立主體的寫法不對時（A 級或 B 級，semantics.md §5.4），`truth` 不往下查，回 `{ verdict: "invalid", problems: [{ operation: "<操作的 key>", outcome: "<結果的 key>", problem: "<下面的名稱>" }, ...] }`。整份規格的每一個操作都檢查，和主張有沒有關係都一樣；同時也該寫 `per` 而沒寫時，回這一種。

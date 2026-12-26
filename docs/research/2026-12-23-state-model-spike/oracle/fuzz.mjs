@@ -118,12 +118,39 @@ function gen(seed) {
   b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
   return { b, timed, kind }
 }
+// 專門給 §6 的比對：主張讀 happens，旁邊有不相關的操作和保證、會擋住時間的期限。規格小，才碰得到「期限剛好擋住」那一刻
+function genHap(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const clock = P(0.5), b = [], anchors = [], preds = {}, sys = { per: 'system' }
+  const noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } }), when = (operationId, e) => { const k = `h${anchors.length}`; preds[k] = { predicate: e }; anchors.push({ operationId, kind: 'condition', outcome: 'no', predicate: k }) }
+  if (clock) noun('now', { type: 'instant' }, { outside: 'increasing' })
+  const ops = ['a', 'r', 'b'].slice(0, P(0.8) ? 3 : 2), used = new Set()
+  let timed = clock
+  for (const key of ops) {
+    const set = {}
+    if (key !== 'b' || P(0.2)) { if (P(0.7)) set.x = L(P(0.5)); if (P(0.3)) set.y = L(P(0.5)); if (clock && P(0.3)) set.at = N('now') }
+    const changes = Object.keys(set); for (const c of changes) used.add(c)
+    b.push({ kind: 'operation', data: { key, params: [], outcomes: [{ key: 'no', kind: 'failure', changes: [] }, { key: 'ok', kind: 'success', changes }] } })
+    if (changes.length) b.push({ kind: 'rule', data: { anchors: [{ operationId: key, kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set }] } } })
+    if (P(0.35)) { const v = N(pick(['x', 'y'])); when(key, P(0.5) ? v : o('not', v)) }
+    if (clock && key !== 'b' && P(0.35)) when(key, o('all', o('isPresent', N('at')), o('gte', o('sub', N('now'), N('at')), lit('duration', 'PT1H'))))
+    if (P(0.6)) { const within = P(0.6) ? pick(['PT0S', 'PT1H', 'PT1H']) : null; if (within) timed = true; anchors.push({ operationId: key, kind: 'mustRun', ...(within ? { within } : {}) }) }
+  }
+  noun('x', { type: 'boolean' }, { initial: P(0.3), ...(used.has('x') ? sys : {}) }); noun('y', { type: 'boolean' }, { initial: P(0.3), ...(used.has('y') ? sys : {}) })
+  if (clock) noun('at', { type: 'instant', optional: true }, { initial: null, ...(used.has('at') ? sys : {}) })
+  b.push({ kind: 'rule', data: { anchors, expression: { predicates: preds } } })
+  const e = d => { const q = rnd(); if (d === 0 || q < 0.25) return P(0.65) ? { happens: { operationId: pick(['a', 'r']), ...(P(0.3) ? { outcome: 'ok' } : {}) } } : N(pick(['x', 'y'])); return q < 0.55 ? o('not', e(d - 1)) : q < 0.9 ? o(pick(['all', 'any']), e(d - 1), e(d - 1)) : P(0.5) ? o('eq', e(0), e(0)) : { op: 'if', condition: e(0), then: e(0), else: e(0) } }
+  const kind = pick(['invariant', 'eventually', 'eventually', 'absence', 'recoverability', 'reachability']), c = { kind }
+  if (kind === 'absence') { c.after = e(1); c.never = e(2) } else { if (kind !== 'invariant' && kind !== 'reachability') c.when = P(0.4) ? L(true) : e(2); c.assert = e(2) }
+  b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
+  return { b, timed, kind }
+}
 const tally = {}, times = []
 let bad = 0, done = 0
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind } = gen(seed)
+  const { b, timed, kind } = (seed % 3 === 0 ? genHap : gen)(seed)
   const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed ? { tickSeconds: 3600 } : {}) }
   const t = performance.now()
   let a
@@ -138,11 +165,11 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   if (['invalid', 'undeclared'].includes(a.verdict)) continue
   // §6：只放相關的，結論不變。不能這樣比的：
   // - 整份看時多出來的「沒有查完」（無關的操作走到不合型別、無關的清單筆數）；整份看有清單超出筆數，成立只在範圍裡算。
-  // - 主張有 happens：別的事（時間經過、不相關的操作的保證）發生的時刻，「剛才做了這個操作」就不成立，篩掉會改變結論。文字沒有處理，這裡把「現在」留著再比，有不相關的保證時不比。
-  { const sh = new internals.Shape(b), cl = b.at(-1).data.expression.claims.c, c = sh.cone(cl), hap = sh.reads(cl).ops.size > 0
-    const others = hap && b.flatMap(x => x.data.anchors ?? []).some(x => x.kind === 'mustRun' && !c.ops.has(x.operationId))
-    const only = { operations: [...c.ops], nouns: [...c.nouns, ...(hap && sh.nowKey && !c.nouns.has(sh.nowKey) ? [sh.nowKey] : [])] }, z = truth(b, 'c', {}, { ...r1, runs: undefined, only })
-    if (!others && z.complete && a.complete && a.verdictIfGiven !== 'unfinished' && !(a.verdictIfGiven === 'holds' && a.overLists.length) && (z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven)) rep(seed, `整份看是 ${a.verdict}，只放相關的是 ${z.verdict}（${kind}）`, [a.reason, z.reason, only]) }
+  // - 不相關的保證期限是 PT0S：做完馬上又做得到時，時間永遠走不下去，整份看的結論只剩那一刻的。文字還沒有寫，等定案，先不比。
+  //   不相關的保證做不完、正面的 happens 之後讀到不知道，也是整份沒有查完（§6 的例外），同一個條件就跳過了。
+  { const sh = new internals.Shape(b), cl = b.at(-1).data.expression.claims.c, c = sh.cone(cl)
+    const only = { operations: [...c.ops], nouns: [...c.nouns] }, stuck = b.flatMap(x => x.data.anchors ?? []).some(x => x.kind === 'mustRun' && x.within === 'PT0S' && !c.ops.has(x.operationId)), z = truth(b, 'c', {}, { ...r1, runs: undefined, only })
+    if (!stuck && z.complete && a.complete && a.verdictIfGiven !== 'unfinished' && !(a.verdictIfGiven === 'holds' && a.overLists.length) && (z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven)) rep(seed, `整份看是 ${a.verdict}，只放相關的是 ${z.verdict}（${kind}）`, [a.reason, z.reason, only]) }
   for (const extraNames of [0, 4]) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, extraNames }); if (z.complete && a.complete && ((z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven) || z.vacuous !== a.vacuous)) rep(seed, `名字多 ${extraNames} 個：${z.verdict}，多 2 個：${a.verdict}`, [z.reason, a.reason]) }
   // 放兩個主體時，一個就有的確定反例還在
   if (sure(a) && kind !== 'reachability' && r1.subjects === 1 && i % 2 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, subjects: 2, maxStates: 500 }); if (z.verdictIfGiven !== 'fails' && z.complete) rep(seed, `一個主體是 ${a.verdictIfGiven}，兩個是 ${z.verdictIfGiven}（${kind}）`, a.cex) }
