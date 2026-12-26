@@ -2,8 +2,9 @@ import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './clai
 import type { LifecycleDomainResolver } from './decision-table-check'
 import type { ExpressionWorld } from './expression-world'
 import { outcomeRepaired } from './operation'
-import { operationCompositionFindings, type CompositionFinding } from './operation-composition'
+import { operationCompositionFindings, operationOutcomeSources, type CompositionFinding } from './operation-composition'
 import { checkClaim, inPlace, selectionParts, type ClaimPlace, type PremiseScope, type SelectionParts } from './operation-conclusions'
+import { replacementsFrom } from './operation-lifecycle'
 import { operationAnchoredRules } from './operation-under-test'
 import { anyOf, FALSE, TRUE } from './stored-conditions'
 
@@ -175,7 +176,7 @@ export async function outcomeSelectionFindings(world: ExpressionWorld, operation
 	if (look === 'skipped') {
 		const reached = await rowsSelecting()
 		const left = outcomes.filter(item => item.source !== 'environment' && !reached.has(item.id))
-		return left.length === 0 ? [] : [{ ...unfinished, path: '/outcomes', message: `${claimLimitText()}, so whether any valid input selects the outcome${left.length > 1 ? 's' : ''} ${left.map(item => item.key).join(', ')} was not checked. ${addRowText(left.length > 1)} (11 §7.4, D531).` }]
+		return left.length === 0 ? [] : [{ ...unfinished, path: '/outcomes', message: `${claimLimitText()}, so whether any valid input selects the outcome${left.length > 1 ? 's' : ''} ${left.map(item => item.key).join(', ')} was not checked. ${addRowText(left.length > 1, await textInTheWay(world, operationId, lifecycles, left.map(item => item.id)))} (11 §7.4, D531).` }]
 	}
 	const { outcomes: checked } = await checkOutcomeSelection(world, subject, lifecycles)
 	const place = (ids: readonly string[]) => ({ path: `/outcomes/${outcomes.findIndex(item => item.id === ids[0])}`, target: ids[0]! })
@@ -196,16 +197,29 @@ export async function outcomeSelectionFindings(world: ExpressionWorld, operation
 	})
 	const open = checked.flatMap(item => item.status === 'unsettled' ? [{ outcome: item.outcome, reason: item.reason }] : [])
 	const reached = open.length === 0 ? new Set<string>() : await rowsSelecting()
+	const unsettled = await Promise.all(grouped(open.filter(item => !reached.has(item.outcome))).map(async ({ reason, ids }) => ({ ...unfinished, ...place(ids), message: `Whether any valid input selects ${keysOf(ids)} was not settled: ${reason}. ${addRowText(ids.length > 1, await textInTheWay(world, operationId, lifecycles, ids))} (11 §7.4, D531).` })))
 	return [
 		...grouped(reasons).map(({ reason, ids }) => ({ level: 'advisory' as const, kind: 'unfinished' as const, code: 'operation.outcome_never_selected', ...place(ids), message: `No valid input selects ${keysOf(ids)} (proved): ${neverText(reason, ids.length > 1, ids.some(id => outcomes.find(item => item.id === id)!.kind === 'failure'))} (11 §7.4, D531).` })),
-		...grouped(open.filter(item => !reached.has(item.outcome))).map(({ reason, ids }) => ({ ...unfinished, ...place(ids), message: `Whether any valid input selects ${keysOf(ids)} was not settled: ${reason}. ${addRowText(ids.length > 1)} (11 §7.4, D531).` })),
+		...unsettled,
 	]
 }
 
-/** 沒查完時怎麼讓它消失：一列真的算出這個結果的例子。 */
-const addRowText = (several: boolean) => several
-	? 'For each of them, add an example row whose inputs give that outcome, with the outcome as an expected column; a row that computes to it shows that it can be selected'
-	: 'Add an example row whose inputs give that outcome, with the outcome as an expected column; a row that computes to it shows that it can be selected'
+/** 沒查完時怎麼讓它消失：一列真的算出這個結果的例子。`text`：有只寫文字的條件擋著，列算不出來，要先寫成 Predicate。 */
+const addRowText = (several: boolean, text: boolean) => `${text ? 'First write the conditions that have only text as Predicates, because a row cannot compute an outcome that depends on one of them. Then, ' : ''}${several ? `${text ? 'for' : 'For'} each of them, add` : `${text ? 'add' : 'Add'}`} an example row whose inputs give that outcome, with the outcome as an expected column; a row that computes to it shows that it can be selected`
+
+/**
+ * 這些結果裡有沒有例子列一定算不出來的，因為只有文字的條件擋著（例子列的合成，`examples-check.ts` 的 `composeOutcome`）：可能給排在前面的失敗，或它是唯一給這個結果的。換過來的結果看它換掉的每一個。
+ */
+async function textInTheWay(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, ids: readonly string[]): Promise<boolean> {
+	const operation = world.operation(operationId)!
+	const sources = await operationOutcomeSources(world, operationId, lifecycles)
+	const isText = (source: (typeof sources)[number]) => source.kind === 'anchor' && source.predicate === undefined
+	const text = new Set(sources.flatMap(source => source.kind === 'anchor' && isText(source) && source.outcome !== undefined ? [source.outcome] : []))
+	if (text.size === 0) return false
+	const blocked = (start: (typeof operation.outcomes)[number]) => operation.outcomes.some((item, at) => text.has(item.id) && (start.kind === 'success' || at < operation.outcomes.indexOf(start)))
+		|| (text.has(start.id) && !sources.some(source => !isText(source) && (source.possible === 'any' || source.possible.has(start.id))))
+	return ids.some(id => operation.outcomes.filter(start => start.source !== 'environment' && (start.id === id || replacementsFrom(operation, [start.id]).has(id))).every(blocked))
+}
 
 /** 原因相同的結果放在一起，照第一個結果的順序。 */
 function grouped<Reason>(items: readonly Readonly<{ outcome: string; reason: Reason }>[]): readonly Readonly<{ reason: Reason; ids: readonly string[] }>[] {
