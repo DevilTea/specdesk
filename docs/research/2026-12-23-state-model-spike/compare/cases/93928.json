@@ -1,0 +1,159 @@
+[
+ {
+  "kind": "lifecycle",
+  "data": {
+   "key": "car",
+   "initial": "idle",
+   "states": {
+    "idle": {
+     "on": {
+      "go": "busy"
+     }
+    },
+    "busy": {
+     "type": "final"
+    }
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "out",
+   "type": {
+    "type": "integer",
+    "min": "0"
+   },
+   "per": "system",
+   "initial": "0"
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "make",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [],
+     "creates": "car"
+    }
+   ]
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "run",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "no",
+     "kind": "failure",
+     "changes": []
+    },
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "out"
+     ],
+     "events": [
+      {
+       "lifecycleId": "car",
+       "event": "go",
+       "whenUnavailable": "no"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "make",
+     "kind": "mustRun"
+    }
+   ],
+   "expression": {
+    "effects": []
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "run",
+     "kind": "effect",
+     "outcome": "ok"
+    },
+    {
+     "operationId": "run",
+     "kind": "mustRun",
+     "each": [
+      {
+       "lifecycleId": "car"
+      }
+     ]
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "out": {
+        "op": "add",
+        "args": [
+         {
+          "noun": "out"
+         },
+         {
+          "literal": {
+           "type": "integer",
+           "value": "1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "predicates": {},
+    "claims": {
+     "c": {
+      "kind": "eventually",
+      "assert": {
+       "op": "gt",
+       "args": [
+        {
+         "noun": "out"
+        },
+        {
+         "literal": {
+          "type": "integer",
+          "value": "1"
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]

@@ -62,8 +62,8 @@ export const M=[
  ['§1.5','決策表另一列給同一個結果、讀到不知道，還算確定','',[["if(un||to===undefined||may.size)","may.delete(to);if(un||to===undefined||may.size)"]],[Q(93)]],
  ['§5.1','主體由操作建立時，不看門檻','',[["miss=q.subjProbes.filter(p=>!hits?.includes(p))","miss=q.allBorn?[]:q.subjProbes.filter(p=>!hits?.includes(p))"]],[Q(93)]],
  // ---- 2026-12-27 對照找到、已經修好的
- ['§3.2','不知道主體是不是都有了，還當成一定建立得了','',[["const canMake=(c,w,s,p,R,absent)=>{","const canMake=(c,w,s,p,R,absent)=>{return true;"]],[[91301,300]]],
- ['§5.1','先少放資料時，建立的主體是不是已經有了當成知道','',[["w.inst[newS]==='*':!types.includes(newS))","w.inst[newS]==='*':false)"]],[Q(94),[91501,100]]],
+ ['§3.2','不知道主體是不是都有了，還當成一定建立得了','',[["const canMake=(c,w,s,p,R,absent)=>{","const canMake=(c,w,s,p,R,absent)=>{return true;"]],[Q(94)]],
+ ['§5.1','先少放資料時，建立的主體是不是已經有了當成知道','',[["w.inst[newS]==='*':!types.includes(newS))","w.inst[newS]==='*':false)"]],[[94001,500]]],
  ['§1.5','型別的值都建立過了，fresh 挑不到當成不能這樣呼叫','',[["{const k=s.$half?undefined:spent(c,s0);","{const k=undefined;"]],[Q(80)]],
  ['§1.1','主張說兩種主體，happens 的操作只看得出碰到一種，就不問沒寫屬於誰的','',[["[...about].every(S=>t.has(S))","[...t].some(S=>about.has(S))"]],[[100801,100]]],
  ['§3.1','保證的操作會建立主體，條件又讀到它的資料，each 沒寫是哪一個也拿來說成立','',[["S=>t.has(S)&&!(made.has(S)&&(S[0]!=='N'||","S=>t.has(S)&&!(made.has(S)&&(true||"]],[Q(94)]],

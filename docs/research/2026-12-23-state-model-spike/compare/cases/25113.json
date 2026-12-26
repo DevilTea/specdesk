@@ -1,0 +1,112 @@
+[
+ {
+  "kind": "noun",
+  "data": {
+   "key": "cnt",
+   "type": {
+    "type": "integer",
+    "min": "0"
+   },
+   "per": {
+    "noun": "acc"
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "mark",
+   "type": {
+    "type": "integer",
+    "optional": true
+   },
+   "per": "system"
+  }
+ },
+ {
+  "kind": "operation",
+  "data": {
+   "key": "close",
+   "params": [],
+   "outcomes": [
+    {
+     "key": "ok",
+     "kind": "success",
+     "changes": [
+      "mark",
+      "cnt"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "anchors": [
+    {
+     "operationId": "close",
+     "kind": "effect",
+     "outcome": "ok"
+    },
+    {
+     "operationId": "close",
+     "kind": "mustRun"
+    }
+   ],
+   "expression": {
+    "effects": [
+     {
+      "outcome": "ok",
+      "set": {
+       "mark": {
+        "absent": true
+       },
+       "cnt": {
+        "literal": {
+         "type": "integer",
+         "value": "0"
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "rule",
+  "data": {
+   "expression": {
+    "predicates": {},
+    "claims": {
+     "c": {
+      "kind": "eventually",
+      "assert": {
+       "op": "not",
+       "args": [
+        {
+         "op": "isPresent",
+         "args": [
+          {
+           "noun": "mark"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "noun",
+  "data": {
+   "key": "acc",
+   "type": {
+    "type": "text"
+   }
+  }
+ }
+]
