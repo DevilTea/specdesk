@@ -137,6 +137,12 @@
     "claims": {
      "c": {
       "kind": "eventually",
+      "when": {
+       "literal": {
+        "type": "boolean",
+        "value": true
+       }
+      },
       "assert": {
        "op": "gt",
        "args": [

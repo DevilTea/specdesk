@@ -1,7 +1,7 @@
 // 在上一版的隨機規格上加主體：每個會變的名詞屬於誰、兩份 Lifecycle 的關係、建立主體的操作、each 列主體、漏寫
 import { make as gen0, rng } from './gen.mjs'
 import { makeShared } from './gen-shared.mjs'; import { makeFocus } from './gen-focus.mjs'
-export function make(seed,kind,{style:force,wrong=false,omit}={}){if(seed>100000)return renew(make(seed-100000,kind),seed);if(seed>80000)return makeFocus(seed,kind);if(seed>70000)return makeShared(seed,kind);const g=gen0(seed,kind),r=rng(seed*7+13),yes=p=>r(100)<p,one=a=>a[r(a.length)],tags=new Set([...g.tags].filter(t=>!['creates','很多主體'].includes(t))),b=structuredClone(g.batch),lit=v=>({literal:{type:'integer',value:String(v)}})
+export function make(seed,kind,{style:force,wrong=false,omit}={}){if(seed>200000)return makeFocus(seed,kind);if(seed>100000)return renew(make(seed-100000,kind),seed);if(seed>80000)return makeFocus(seed,kind);if(seed>70000)return makeShared(seed,kind);const g=gen0(seed,kind),r=rng(seed*7+13),yes=p=>r(100)<p,one=a=>a[r(a.length)],tags=new Set([...g.tags].filter(t=>!['creates','很多主體'].includes(t))),b=structuredClone(g.batch),lit=v=>({literal:{type:'integer',value:String(v)}})
  const get=k=>b.filter(x=>x.kind===k).map(x=>x.data),N=Object.fromEntries(get('noun').map(d=>[d.key,d])),O=get('operation'),L=get('lifecycle'),R=get('rule'),changed=[...new Set(O.flatMap(o=>o.outcomes.flatMap(q=>q.changes??[])))];for(const o of O){for(const q of o.outcomes)delete q.creates;o.params=o.params.filter(p=>p!=='caseId')}
  const style=force??one(['sys','own','own','mix','mix','mix']);tags.add({sys:'全部共用',own:'全部屬於一種主體',mix:'混在一起'}[style]);const acc={noun:'acc'};let useAcc=false
  // Lifecycle 的關係
