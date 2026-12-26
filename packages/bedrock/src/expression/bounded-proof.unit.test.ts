@@ -121,6 +121,27 @@ describe('proveWithinSize', () => {
 			.toEqual(new Set(['bounded reached', 'bounded threshold', 'counterexample', 'proved', 'continues', 'asks some again']))
 	})
 
+	it('does not continue from a budget that the check of a proof overspent', () => {
+		// 核對用到 `collect` 的證明有自己的上限，預算少時會用得比剩下的多。
+		const first = (direction: 'asc' | 'desc'): ExpressionNode => ({ op: 'coalesce', args: [{ op: 'collect', list: 'rows', as: 'r', first: true, orderBy: [{ by: { field: 'v', of: 'r' }, direction }], of: { field: 'v', of: 'r' } }, int('0')] })
+		const claims: ExpressionPredicate[] = [
+			is('gte', first('desc'), first('asc')),
+			{ op: 'forall', list: 'rows', as: 'a', holds: is('gte', first('desc'), { field: 'v', of: 'a' }) },
+		]
+		for (const predicate of claims) {
+			const result = defineExpression({ nouns: { rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '9' } } } } }, predicates: { p: { predicate } } })
+			if (!result.valid)
+				throw new Error(JSON.stringify(result.diagnostics))
+			const handle = result.data
+			for (const [maxCases, more] of [[2, 8], [2, 16], [8, 64], [16, 64]] as const) {
+				const progress = noProgress()
+				proveWithinSize(handle, 'p', { limits: { maxCases } }, progress)
+				expect(proveWithinSize(handle, 'p', { limits: { maxCases: more } }, progress), `${maxCases} then ${more}`)
+					.toEqual(proveWithinSize(handle, 'p', { limits: { maxCases: more } }))
+			}
+		}
+	}, 60_000)
+
 	it('is a proof only when it covers the maxItems of every list', () => {
 		expect(proveWithinSize(rows(fewer, 2), 'p'))
 			.toEqual({ status: 'proved', method: 'linear' })

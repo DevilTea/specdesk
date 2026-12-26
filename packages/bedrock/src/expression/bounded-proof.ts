@@ -72,11 +72,11 @@ class Shared {
 		return { nodes: limits.maxNodes - left.maxNodes, cases: limits.maxCases - left.maxCases, work: limits.maxWork - left.maxWork }
 	}
 
-	/** 有沒有哪一次搜尋碰到上限（{@link UsedBudget}）。 */
+	/** 有沒有哪一次搜尋碰到上限（{@link UsedBudget}），或用得比剩下的多（核對有自己的上限，不看主張剩多少）：這時記下的用量比真的用掉的少，不能接著做。 */
 	capped = false
 
 	readonly spend = (used: UsedBudget): void => {
-		this.capped ||= used.capped
+		this.capped ||= used.capped || used.nodes > this.left.maxNodes || used.cases > this.left.maxCases || used.work > this.left.maxWork
 		this.left.maxNodes = Math.max(0, this.left.maxNodes - used.nodes)
 		this.left.maxCases = Math.max(0, this.left.maxCases - used.cases)
 		this.left.maxWork = Math.max(0, this.left.maxWork - used.work)

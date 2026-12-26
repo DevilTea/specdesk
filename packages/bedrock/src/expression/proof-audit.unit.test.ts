@@ -1,22 +1,29 @@
+import type { satisfiableWith } from '../core/linear-integer'
 import type { ExpressionDefinition, ExpressionNode, ExpressionPredicate } from './index'
 import type { Encoding } from './linear'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FALSE, lessOrEqual, negate, variableLinear } from '../core/linear-integer'
 import { proveWithinSize } from './bounded-proof'
+import { getCompiled } from './definition'
 import { analyzeExpressionBranches, checkExpression, defineExpression, proveExpression } from './index'
 import { encodeExpression } from './linear'
-import { AUDIT_FAILED } from './proof-audit'
+import { DEFAULT_EXPRESSION_PROOF_LIMITS, goalOf, solveGoal } from './proof'
+import { AUDIT_FAILED, auditProof, auditSizes } from './proof-audit'
 import { analyzeRanges } from './ranges'
 
 // 證明的核對：故意把線性編碼或區間分析改錯，證出來的主張不能當成證明。這裡的定義本身都沒有錯，沒有改壞時證得出來。
 
-const spoiled = vi.hoisted((): { encoding?: (encoding: Encoding, size?: number) => Encoding, truths?: boolean } => ({}))
+const spoiled = vi.hoisted((): { encoding?: (encoding: Encoding, size?: number, predicates?: readonly string[]) => Encoding, solved?: (...args: Parameters<typeof satisfiableWith>) => ReturnType<typeof satisfiableWith> | undefined, truths?: boolean } => ({}))
 vi.mock('./linear', async (importOriginal) => {
 	const original = await importOriginal<typeof import('./linear')>()
 	return { ...original, encodeExpression: vi.fn((...args: Parameters<typeof encodeExpression>) => {
 		const encoding = original.encodeExpression(...args)
-		return spoiled.encoding ? spoiled.encoding(encoding, args[5]) : encoding
+		return spoiled.encoding ? spoiled.encoding(encoding, args[5], args[2].predicates) : encoding
 	}) }
+})
+vi.mock('../core/linear-integer', async (importOriginal) => {
+	const original = await importOriginal<typeof import('../core/linear-integer')>()
+	return { ...original, satisfiableWith: (...args: Parameters<typeof satisfiableWith>) => spoiled.solved?.(...args) ?? original.satisfiableWith(...args) }
 })
 
 const noun = (name: string): ExpressionNode => ({ noun: name })
@@ -50,6 +57,7 @@ function define() {
 describe('the audit of a proof', () => {
 	afterEach(() => {
 		delete spoiled.encoding
+		delete spoiled.solved
 		vi.mocked(encodeExpression)
 			.mockClear()
 	})
@@ -135,6 +143,53 @@ describe('the audit of a proof', () => {
 		const limits = { maxCases: 200, maxWork: 400_000 }
 		const sizeOf = (result: ReturnType<typeof proveWithinSize>) => result.status === 'bounded' ? result.bounded.size : result.status
 
+		it('does not take a proof that it could not check for one that passed', () => {
+			const last = sizeOf(proveWithinSize(rows(true), 'p', { limits })) as number
+			// 只有最後的大小，每一組輸入都用完預算：沒有核對到。
+			let asking = 0
+			spoiled.encoding = (encoding, size) => ({ ...encoding, known: (inputs) => {
+				asking = size!
+				return encoding.known(inputs)
+			} })
+			spoiled.solved = () => asking >= last ? 'unknown' : undefined
+			expect(sizeOf(proveWithinSize(rows(true), 'p', { limits })))
+				.toBe(last - 1)
+		})
+
+		it('counts the check against the budget of the claim, unless it is left for later, and has a limit of its own then', () => {
+			const compiled = getCompiled(rows(true))!
+			const goal = goalOf(compiled, { kind: 'always', predicate: 'p' })
+			const spent = (later?: (audit: () => boolean) => void) => {
+				let work = 0
+				expect(solveGoal(goal, DEFAULT_EXPRESSION_PROOF_LIMITS, 6, used => void (work += used.work), later).status)
+					.toBe('proved')
+				return work
+			}
+			// 每一組都用掉它最多能用的，兩組就到合計的上限。
+			let checks = 0
+			spoiled.solved = (_variables, _formula, _known, budget, used) => {
+				checks++
+				used?.({ nodes: 0, cases: 0, work: budget.work, capped: true })
+				return 'unknown'
+			}
+			let encoded: Encoding | undefined
+			spoiled.encoding = encoding => encoded = encoding
+			const search = spent(() => {})
+			expect(checks)
+				.toBe(0)
+			expect(auditProof(goal, encoded, 6))
+				.toBe('unfinished')
+			expect(checks)
+				.toBe(2)
+			// 當場核對時算進主張的預算。
+			spoiled.solved = (_variables, _formula, _known, _budget, used) => {
+				used?.({ nodes: 0, cases: 0, work: 1_000, capped: false })
+				return 'sat'
+			}
+			expect(spent())
+				.toBeGreaterThan(search)
+		})
+
 		it.each([false, true])('checks every input at the size it just fits, and all of them at the size of the conclusion (collect: %s)', (collects) => {
 			const audited = new Map<number, number[]>()
 			spoiled.encoding = (encoding, size) => ({ ...encoding, known: (inputs) => {
@@ -162,6 +217,62 @@ describe('the audit of a proof', () => {
 					.toBe(wrong === 1 ? 'none' : wrong - 1)
 			}
 		})
+	})
+
+	describe('of a proof up to a size, in every part of the claim', () => {
+		/** 「讀得到值」問兩個問題：先問 `holds`，再問前提。前提只讀 `b`，`holds` 兩份都讀。 */
+		const both = () => {
+			const list = { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '9', optional: true } } } } as const
+			const guarded = (name: string): ExpressionPredicate => ({ op: 'forall', list: name, as: 'r', holds: { op: 'any', args: [{ op: 'not', args: [{ op: 'isPresent', args: [{ field: 'v', of: 'r' }] }] }, compared('gte', { field: 'v', of: 'r' } as never, noun('x'))] } } as never)
+			const result = defineExpression({
+				nouns: { a: list, b: list, x: amount(0, 9) },
+				properties: { q: { assume: guarded('b'), holds: { op: 'all', args: [guarded('a'), guarded('b')] } } },
+			})
+			if (!result.valid)
+				throw new Error(JSON.stringify(result.diagnostics))
+			return result.data
+		}
+
+		it('checks each of them at the sizes its own inputs just fit', () => {
+			const audited = new Map<string, Map<number, number[]>>()
+			spoiled.encoding = (encoding, size, predicates) => ({ ...encoding, known: (inputs) => {
+				const key = predicates!.join()
+				const sizes = audited.get(key) ?? new Map<number, number[]>()
+				audited.set(key, sizes)
+				sizes.set(size!, [...sizes.get(size!) ?? [], Math.max(...Object.values(inputs)
+					.map(value => Array.isArray(value) ? value.length : 0))])
+				return encoding.known(inputs)
+			} })
+			const result = proveWithinSize(both(), { kind: 'given', property: 'q' }, { limits: { maxCases: 2_000 } })
+			const last = result.status === 'bounded' ? result.bounded.size : 0
+			expect([...audited.keys()])
+				.toEqual(['q#holds,q#assume', 'q#assume'])
+			for (const [part, sizes] of audited) {
+				const lengths = sizes.get(last)!
+				expect(last, part)
+					.toBeGreaterThan(Math.max(...lengths))
+				for (const length of lengths) {
+					expect(sizes.get(length), `${part} at ${length}`)
+						.toContain(length)
+				}
+			}
+			// 只有後面的問題碰得到的大小也要核對。
+			expect(new Set(audited.get('q#assume')!.get(last)))
+				.not.toEqual(new Set(audited.get('q#holds,q#assume')!.get(last)))
+		})
+	})
+
+	it('counts the items of an inner list for each item that holds it', () => {
+		const inner = { type: 'list', maxItems: 2, fields: { v: { type: 'integer', min: '0', max: '9' } } }
+		const result = defineExpression({
+			nouns: { orders: { type: { type: 'list', maxItems: 2, fields: { lines: inner } } } },
+			predicates: { p: { predicate: { op: 'forall', list: 'orders', as: 'o', holds: compared('gte', { op: 'count', list: { field: 'lines', of: 'o' } } as never, integer(0)) } } },
+		} as never)
+		if (!result.valid)
+			throw new Error(JSON.stringify(result.diagnostics))
+		// 兩張訂單各兩筆：看到 2 筆就放得下，不是 4 筆。
+		expect([...auditSizes(goalOf(getCompiled(result.data)!.lowered!.compiled, { kind: 'always', predicate: 'p' }))].sort())
+			.toEqual([0, 1, 2])
 	})
 
 	it('audits interval proofs by evaluation', async () => {
