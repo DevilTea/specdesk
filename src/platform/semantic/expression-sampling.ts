@@ -9,7 +9,7 @@ import { claimWorld } from './claim-job'
 import { runClaim } from './claim-runner'
 import { claimJob } from './claim-slice'
 import { checkClaimResult, mayLackValue, mayTie, proveClaim, type ProofFailure } from './expression-check'
-import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack, shownMessage, type Closure } from './expression-compile'
+import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, inputsBack, show, shownMessage, type Closure } from './expression-compile'
 import { resizedLists } from './effect-values'
 import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
 import { itemStart, mayLack, valuePath } from './noun-type'
@@ -170,7 +170,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 		const verdict: ClaimVerdict = never?.method !== undefined
 			? { status: 'vacuous', method: never.method }
 			: checked.status === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked.status === 'proved' && !confirmed() ? { status: 'incomplete', reason: 'unreached' } : checked
-		const finding = propertyFinding(subject, verdict)
+		const finding = propertyFinding(world, subject, verdict)
 		if (finding) findings.push(finding)
 		// 性質的「成立」不看求不出值的輸入，所以讀到沒有的值另外問（D498 (1)）。
 		const [{ read, unsettled }, tied] = settledTogether(
@@ -183,7 +183,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 				kind: 'unfinished',
 				code: 'property.value_absent',
 				path: subject.element.path,
-				message: `This property ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				message: `This property ${absentText(read)} for the legal inputs ${show(world, read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 				...missingOf(read),
 				sampling: { claim: 'property', property: subject.id, inputs: read.inputs, minimal: read.minimal, found: read.found },
 			})
@@ -197,7 +197,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 				kind: 'unfinished',
 				code: 'property.order_tied',
 				path: subject.element.path,
-				message: `This property ${tiedText(tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
+				message: `This property ${tiedText(world, tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
 				sampling: { claim: 'property', property: subject.id, inputs: tied.read.inputs, minimal: tied.read.minimal, found: tied.read.found },
 			})
 		}
@@ -219,7 +219,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 				kind: 'knownContradiction',
 				code: 'formula.result_out_of_range',
 				path: subject.element.path,
-				message: `Legal inputs put this formula outside its declared range: ${show(verdict.inputs)}${why} (found by ${verdict.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D314).`,
+				message: `Legal inputs put this formula outside its declared range: ${show(world, verdict.inputs)}${why} (found by ${verdict.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D314).`,
 				sampling: { claim: 'range', definition: id, inputs: verdict.inputs, minimal: verdict.minimal, found: verdict.found, suggestion: suggestion(verdict.inputs, 'These inputs put the formula outside its declared range.') },
 			})
 		}
@@ -248,7 +248,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			kind: 'unfinished',
 			code: 'formula.value_absent',
 			path: subject.element.path,
-			message: `Evaluating this ${what} ${absentText(read)} for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+			message: `Evaluating this ${what} ${absentText(read)} for the legal inputs ${show(world, read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 			...missingOf(read),
 			sampling: { claim: 'defined', definition: read.owner ?? id, inputs: read.inputs, minimal: read.minimal, found: read.found, suggestion: suggestion(read.inputs, 'A value these inputs leave out is used.') },
 		})
@@ -259,7 +259,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			kind: 'unfinished',
 			code: 'formula.order_tied',
 			path: subject.element.path,
-			message: `Evaluating this ${what} ${tiedText(tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
+			message: `Evaluating this ${what} ${tiedText(world, tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
 			sampling: { claim: 'defined', definition: tied.read.owner ?? id, inputs: tied.read.inputs, minimal: tied.read.minimal, found: tied.read.found, suggestion: suggestion(tied.read.inputs, 'More than one item comes first for these inputs.') },
 		})
 	}
@@ -375,7 +375,7 @@ export function ownSampling(world: ExpressionWorld, id: string): DefinitionSampl
 	return results.get(id)
 }
 
-function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): SamplingFinding | undefined {
+function propertyFinding(world: ExpressionWorld, property: WorldProperty, verdict: ClaimVerdict): SamplingFinding | undefined {
 	const at = property.element.path
 	if (verdict.status === 'counterexample') {
 		return {
@@ -383,7 +383,7 @@ function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): Sampli
 			kind: 'knownContradiction',
 			code: 'property.counterexample',
 			path: at,
-			message: `This property does not hold for ${show(verdict.inputs)}${verdict.followUp ? ` with the follow-up inputs ${show(verdict.followUp)}` : ''} (found by ${verdict.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D361).`,
+			message: `This property does not hold for ${show(world, verdict.inputs)}${verdict.followUp ? ` with the follow-up inputs ${show(world, verdict.followUp)}` : ''} (found by ${verdict.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §6, D361).`,
 			sampling: { claim: 'property', property: property.id, inputs: verdict.inputs, ...(verdict.followUp ? { followUp: verdict.followUp } : {}), minimal: verdict.minimal, found: verdict.found, suggestion: suggestion(verdict.inputs, 'These inputs break the property.') },
 		}
 	}
@@ -522,7 +522,7 @@ function absentName(world: ExpressionWorld, source: ExpressionAbsentSource | und
 /** 訊息裡的說法和診斷的 `missing`。 */
 export const absentText = ({ missing, unmatched }: MissingValue): string => unmatched !== undefined ? `needs the first item of ${unmatched} when no item matches` : missing === undefined ? ABSENT_READ : `${ABSENT_READ} (${missing})`
 export const missingOf = ({ missing, unmatched }: MissingValue): MissingValue => ({ ...(missing === undefined ? {} : { missing }), ...(unmatched === undefined ? {} : { unmatched }) })
-const tiedText = (read: AbsentRead): string => `${TIED_READ}, for the legal inputs ${show(read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}`
+const tiedText = (world: ExpressionWorld, read: AbsentRead): string => `${TIED_READ}, for the legal inputs ${show(world, read.inputs)}${read.owner === undefined ? '' : ` (in ${read.owner})`}`
 const foundText = (read: AbsentRead): string => `found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}`
 
 const definitionOf = (path: readonly (string | number)[]): Readonly<{ definition?: string }> => {
@@ -564,7 +564,7 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 			kind: 'knownContradiction',
 			code: 'formula.result_out_of_range',
 			path: subject.element.path,
-			message: `Evaluating this ${what} with ${show(verdict.inputs)} puts ${elsewhere ? `the formula ${owner}` : 'it'} outside its declared range${why} (${how}; 11 §6, D314).`,
+			message: `Evaluating this ${what} with ${show(world, verdict.inputs)} puts ${elsewhere ? `the formula ${owner}` : 'it'} outside its declared range${why} (${how}; 11 §6, D314).`,
 			sampling: { claim: 'defined', ...base, suggestion: suggestion(verdict.inputs, 'These inputs put a formula outside its declared range.') },
 		}
 	}
@@ -577,7 +577,7 @@ function failureFinding(world: ExpressionWorld, subject: WorldDefinition, verdic
 		kind: 'unfinished',
 		code: 'formula.evaluation_failure',
 		path: subject.element.path,
-		message: `Evaluating this ${what} fails for the legal inputs ${show(verdict.inputs)}${verdict.cause ? ` (${verdict.cause.code}${elsewhere ? ` in ${owner}` : ''})` : ''} (${how}; 11 §6).`,
+		message: `Evaluating this ${what} fails for the legal inputs ${show(world, verdict.inputs)}${verdict.cause ? ` (${verdict.cause.code}${elsewhere ? ` in ${owner}` : ''})` : ''} (${how}; 11 §6).`,
 		sampling: { claim: 'defined', ...base, suggestion: suggestion(verdict.inputs, 'Evaluation fails for these inputs.') },
 	}
 }
@@ -634,12 +634,6 @@ function countsText(counts: ExpressionSampleCounts | undefined): string {
 export function sampledOn({ counts, distinct, exhausted }: Readonly<{ counts: ExpressionSampleCounts; distinct?: number; exhausted?: true }>): string {
 	const notes = [...(distinct === undefined ? [] : [`only ${distinct} different`]), ...(exhausted ? ['no other input reaches the claim'] : [])]
 	return `${counts.checked} of ${counts.samples} random valid input(s)${notes.length > 0 ? ` (${notes.join('; ')})` : ''}`
-}
-
-/** 訊息裡的輸入：名詞 ID → 值的 JSON，太長時截斷（完整的在診斷的 `sampling.inputs`）。 */
-function show(inputs: SampledInputs): string {
-	const text = JSON.stringify(inputs)
-	return text.length > 400 ? `${text.slice(0, 400)}…` : text
 }
 
 function hasIf(value: unknown): boolean {
@@ -744,7 +738,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 				kind: 'unfinished',
 				code: 'anchor.value_absent',
 				path: at,
-				message: `The assume of this anchor ${absentText(read)} for the legal inputs ${show(read.inputs)}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
+				message: `The assume of this anchor ${absentText(read)} for the legal inputs ${show(world, read.inputs)}, so it has no answer there. ${absentFix(read)} (found by ${read.found === 'proof' ? 'the proof layer' : 'sampling'}; 11 §2, §6, D498).`,
 				...missingOf(read),
 				sampling: { claim: 'invariant', definition: predicate, inputs: read.inputs, minimal: read.minimal, found: read.found },
 			}]
@@ -757,7 +751,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 			kind: 'unfinished',
 			code: 'anchor.order_tied',
 			path: at,
-			message: `The assume of this anchor ${tiedText(tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
+			message: `The assume of this anchor ${tiedText(world, tied.read)}, so it has no answer there. ${TIED_FIX} (${foundText(tied.read)}; 11 §2, §6, D498).`,
 			sampling: { claim: 'invariant', definition: predicate, inputs: tied.read.inputs, minimal: tied.read.minimal, found: tied.read.found },
 		})
 	}
@@ -770,7 +764,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 			kind: 'knownContradiction',
 			code: 'anchor.assume_counterexample',
 			path: at,
-			message: `These inputs satisfy the assume of this anchor, but its Predicate ${predicate} is false: ${show(verdict.inputs)} (found by sampling; 11 §6, D368).`,
+			message: `These inputs satisfy the assume of this anchor, but its Predicate ${predicate} is false: ${show(world, verdict.inputs)} (found by sampling; 11 §6, D368).`,
 			sampling: { claim: 'invariant', definition: predicate, inputs: verdict.inputs, minimal: verdict.minimal, found: 'sample', counts: verdict.counts, suggestion: suggestion(verdict.inputs, 'These inputs satisfy the assume of the anchor and make its Predicate false.') },
 		}]
 	}

@@ -163,14 +163,15 @@ function causeSearch({ parts, givers, routed, replaces }: SelectionParts, empty:
 	}
 }
 
-/** 一個操作選不到的結果的診斷；超過主張數量的上限、或查不出來的列成檢查沒有完成。 */
-export async function outcomeSelectionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait')): Promise<readonly CompositionFinding[]> {
+/** 一個操作選不到的結果的診斷；超過主張數量的上限、或查不出來的列成檢查沒有完成。`never` 是證明了選不到的全部結果（包括合成的檢查已經說了、這裡不報的）。 */
+export async function outcomeSelectionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver, gate: ClaimGate = claimGate('wait')): Promise<Readonly<{ findings: readonly CompositionFinding[]; never: ReadonlySet<string> }>> {
 	const subject = outcomeSelectionSubject(world, operationId)
-	if (!subject) return []
+	const none: ReadonlySet<string> = new Set()
+	if (!subject) return { findings: [], never: none }
 	const look = gate.look(world, { kind: 'outcomeSelection', operation: operationId }, { node: operationId, path: '/outcomes' })
-	if (withoutResult(look)) return []
+	if (withoutResult(look)) return { findings: [], never: none }
 	const unfinished = { level: 'advisory' as const, kind: 'checkIncomplete' as const, code: 'operation.selection_check_incomplete' }
-	if (look === 'skipped') return [{ ...unfinished, path: '/outcomes', message: `${claimLimitText()}, so whether any valid input selects each outcome was not checked (11 §7.4, D531).` }]
+	if (look === 'skipped') return { findings: [{ ...unfinished, path: '/outcomes', message: `${claimLimitText()}, so whether any valid input selects each outcome was not checked (11 §7.4, D531).` }], never: none }
 	const { outcomes: checked } = await checkOutcomeSelection(world, subject, lifecycles)
 	const { outcomes } = world.operation(operationId)!
 	const place = (ids: readonly string[]) => ({ path: `/outcomes/${outcomes.findIndex(item => item.id === ids[0])}`, target: ids[0]! })
@@ -189,10 +190,11 @@ export async function outcomeSelectionFindings(world: ExpressionWorld, operation
 		const unrouted = given && givers.length + conditions.length + infeasible.length === 0 && !routed
 		return { outcome, reason: { given, givers, conditions, infeasible, alone, states, leads, unrouted, replaces: replaces && unrouted } }
 	})
-	return [
+	const findings = [
 		...grouped(reasons).map(({ reason, ids }) => ({ level: 'advisory' as const, kind: 'unfinished' as const, code: 'operation.outcome_never_selected', ...place(ids), message: `No valid input selects ${keysOf(ids)} (proved): ${neverText(reason, ids.length > 1, ids.some(id => outcomes.find(item => item.id === id)!.kind === 'failure'))} (11 §7.4, D531).` })),
 		...grouped(checked.flatMap(item => item.status === 'unsettled' ? [{ outcome: item.outcome, reason: item.reason }] : [])).map(({ reason, ids }) => ({ ...unfinished, ...place(ids), message: `Whether any valid input selects ${keysOf(ids)} was not settled: ${reason} (11 §7.4, D531).` })),
 	]
+	return { findings, never: new Set(never.map(item => item.outcome)) }
 }
 
 /** 原因相同的結果放在一起，照第一個結果的順序。 */

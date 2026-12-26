@@ -118,7 +118,7 @@ Two different answers. Neither blocks the merge, and neither is a pass.
 
 | Cause | Change |
 | --- | --- |
-| It reads a noun in `changes` that has no effect | Write the effect |
+| It reads a noun in `changes` that has no effect | Write the effect. When another operation picks or returns the noun, an effect is refused too: take the noun out of `changes`, store the value in another noun in that operation, and read that noun |
 | It reads a returned noun that this outcome does not return | Anchor it on an outcome that returns the noun |
 | It reads a returned noun that no effect computes | Write the effect. When there is no way to write it yet (operation-values.md), say so in the statement |
 | It reads a table output whose table reads a noun the outcome changes or returns | Read a formula or a Predicate that says the same as the output (a Predicate when the output is a boolean), or the nouns themselves. Those are computed again after the effects; an output is not |

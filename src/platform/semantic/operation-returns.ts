@@ -114,11 +114,11 @@ export function changedValueFindings(world: ExpressionWorld, operationId: string
 	if (!operation || operation.deleted) return []
 	return operation.outcomes.flatMap((outcome, position) => {
 		const computed = nounsSet(world, operationId, outcome)
-		// 系統挑的名詞不能列在 `changes`（D524）：同一個操作是 A 級，別的操作是 `operation.changes_chosen_noun`（B 級），已經報了。
-		const picked = nounUses(world).choices
+		// 系統挑的、回傳的名詞不能列在 `changes`（D524、D515）：同一個操作是 A 級，別的操作是 `operation.changes_chosen_noun`、`operation.changes_returned_noun`（B 級），已經報了。
+		const { choices: picked, returns: returned } = nounUses(world)
 		return outcome.changes.flatMap((id, at): readonly CompositionFinding[] => {
 			const noun = world.noun(id)
-			if (!noun || noun.deleted || computed.has(id) || picked.has(id) || definedByOf(noun.data) !== undefined) return []
+			if (!noun || noun.deleted || computed.has(id) || picked.has(id) || returned.has(id) || definedByOf(noun.data) !== undefined) return []
 			const shown = world.keyOf(id) ?? id
 			const how = noun.type?.type === 'list' ? 'Say how the list changes ({ op: map }, { edit } or a list formula)' : noun.type ? 'Set it' : `Give ${shown} a type, then set it`
 			return [{ level: 'advisory', kind: 'unfinished', code: 'operation.change_not_computed', path: `/outcomes/${position}/changes/${at}`, target: id, message: `The outcome ${outcome.key} changes ${shown}, and no effect of this outcome says to what, so nothing about its value after the operation is checked. ${how} in expression.effects of a Rule anchored on this outcome as effect (the statement alone cannot be checked), or take it out of the changes if the outcome leaves it as it was (11 §7.4, D530).` }]

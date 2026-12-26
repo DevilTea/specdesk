@@ -58,13 +58,16 @@ export function stateDisplay(world: ExpressionWorld, variable: Readonly<{ lifecy
 	return variable.member === undefined || variable.member.length === 0 ? model.doc.machines[model.doc.root]?.key ?? model.doc.root : model.displayMember(variable.member)
 }
 
-/** 給人看的輸入：狀態變數寫成 `state of <顯示名稱>` 和狀態的 `key`，不露出編譯後的名稱；名詞照原樣。兩份 Lifecycle 的顯示名稱相同時寫 {@link stateInputKey}。 */
+/**
+ * 給人看的輸入：狀態變數寫成 `state of <顯示名稱>` 和狀態的 `key`，決策表輸出的 enum 值寫傳輸值，不露出編譯後的名稱；名詞和輸出照原樣寫 ID（改 `key` 不改變）。兩份 Lifecycle 的顯示名稱相同時寫 {@link stateInputKey}。
+ */
 export function shownStates(world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
 	const out: Record<string, unknown> = {}
 	for (const [name, value] of Object.entries(inputs)) {
 		const [lifecycleId, ...member] = name.startsWith(STATE_VARIABLE_PREFIX) ? (name.slice(STATE_VARIABLE_PREFIX.length).match(/.{32}/gu) ?? []).map(id => lifecycleElementIdOfName(`x${id}`) ?? id) : []
 		if (lifecycleId === undefined) {
-			out[name] = value
+			const output = worldOutputs(world).get(name)?.type
+			out[name] = output ? valueBack(world, output, value) : value
 			continue
 		}
 		const state = typeof value === 'string' ? lifecycleElementIdOfName(value) ?? value : undefined
@@ -72,6 +75,12 @@ export function shownStates(world: ExpressionWorld, inputs: Readonly<Record<stri
 		out[Object.hasOwn(out, shown) ? `state of ${stateInputKey(lifecycleId, member)}` : shown] = state === undefined ? value : world.lifecycle(lifecycleId)?.model?.keyOf(state) ?? state
 	}
 	return out
+}
+
+/** 訊息裡的輸入（{@link shownStates} 的 JSON），太長時截斷（完整的在診斷的 `sampling.inputs`）。每一種檢查的訊息都用這一份。 */
+export function show(world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>): string {
+	const text = JSON.stringify(shownStates(world, inputs))
+	return text.length > 400 ? `${text.slice(0, 400)}…` : text
 }
 
 /** 狀態變數編譯後的名詞名稱（不是 ID 衍生的名稱，`locate` 對它回 undefined）。 */
