@@ -1216,6 +1216,8 @@ export function definitionDependencies(world: ExpressionWorld, id: string): Defi
 }
 
 const OPERATORS: Readonly<Record<string, string>> = Object.freeze({ add: '+', sub: '−', mul: '×', div: '÷', eq: '=', neq: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤' })
+/** 集合的運算（D466）；`unionOver`、`intersectOver` 寫成 `union of …`、`intersection of …`。 */
+const SET_OPERATORS = Object.freeze({ union: 'union', intersect: 'intersect', difference: 'except' })
 
 /**
  * 由結構產生的文字（D306「審查時從結構產生文字，和 statement 並排比對」）：運算式寫成中序的式子，引用寫名詞、公式、Predicate 的 `title`
@@ -1309,6 +1311,11 @@ export function storedExpressionText(world: ExpressionWorld): Readonly<{ express
 				if (!Object.hasOwn(value, 'list')) return `count(${node(value.arg, items)})`
 				return `count of ${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, enterItem(value, items))}` : ''}`
 			}
+			// 集合的運算（D466）：外面加括號，和加減乘除相同。
+			case 'union':
+			case 'intersect':
+			case 'difference':
+				return `(${node(args[0], items)} ${SET_OPERATORS[value.op]} ${node(args[1], items)})`
 			case 'unionOver':
 			case 'intersectOver': {
 				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, enterItem(value, items))} over ${sourceName(value, items)}`
@@ -1345,6 +1352,12 @@ export function storedExpressionText(world: ExpressionWorld): Readonly<{ express
 				return `${node(args[0], items)} has a value`
 			case 'matches':
 				return `${node(args[0], items)} matches the pattern /${String(value.pattern)}/`
+			case 'contains':
+				return `${node(args[0], items)} contains ${node(args[1], items)}`
+			case 'subset':
+				return `${node(args[0], items)} is a subset of ${node(args[1], items)}`
+			case 'isEmpty':
+				return `${node(args[0], items)} is empty`
 			case 'in':
 				return `${node(args[0], items)} in {${Array.isArray(args[1]) ? args[1].map(item => node(item, items)).join(', ') : '?'}}`
 			default:
