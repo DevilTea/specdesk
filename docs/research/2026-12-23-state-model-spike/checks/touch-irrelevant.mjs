@@ -1,0 +1,9 @@
+import { load, check, word, whole } from '../engine/model.mjs'; import { truth } from '../oracle/oracle.mjs'; import { only } from '../compare/only.mjs'
+const n=noun=>({noun}),op=(o,...args)=>({op:o,args}),i=v=>({literal:{type:'integer',value:String(v)}}),st=(l,...s)=>({state:{lifecycleId:l},in:s})
+const make=(born,per,kind)=>[{kind:'lifecycle',data:{key:'order',initial:'open',states:{open:{on:{ship:'sent'}},sent:{type:'final'}}}},{kind:'lifecycle',data:{key:'car',initial:'idle',states:{idle:{on:{go:'busy'}},busy:{on:{back:'idle'}}}}},
+ {kind:'noun',data:{key:'carId',type:{type:'text'}}},{kind:'noun',data:{key:'trips',type:{type:'integer',min:'0'},initial:'0',per}},
+ ...(born?[{kind:'operation',data:{key:'addCar',params:[],outcomes:[{key:'ok',kind:'success',changes:[],creates:'car'}]}}]:[]),
+ {kind:'operation',data:{key:'ship',params:[],outcomes:[{key:'no',kind:'failure',changes:[]},{key:'ok',kind:'success',changes:['trips'],events:[{lifecycleId:'order',event:'ship',whenUnavailable:'no'}]}]}},
+ {kind:'rule',data:{anchors:[{operationId:'ship',kind:'effect',outcome:'ok'},{operationId:'ship',kind:'mustRun',each:[{lifecycleId:'order'}]}],expression:{effects:[{outcome:'ok',set:{trips:op('add',n('trips'),i(1))}}]}}},
+ {kind:'rule',data:{expression:{claims:{c:kind==='e'?{kind:'eventually',when:st('order','open'),assert:st('order','sent')}:kind==='r'?{kind:'recoverability',when:st('order','open'),assert:st('order','sent')}:{kind:'reachability',assert:st('order','sent')}}}}}]
+for(const born of[false,true])for(const kind of['e','r','x']){const b=make(born,{lifecycleId:'car'},kind),r=await check(load(b),'c',{pm:false,stages:true}),c=b.at(-1).data.expression.claims.c,a=truth(b,'c',{},{size:1,subjects:2}),p=truth(b,'c',{},{size:1,subjects:2,only:only(b,c)});console.log(born?'車要建立':'車一開始就有',c.kind,'｜引擎',r.verdict,'第',r.stage,'段｜驗算',a.verdict,a.reason??'','｜驗算只放相關',p.verdict,p.reason??'')}
