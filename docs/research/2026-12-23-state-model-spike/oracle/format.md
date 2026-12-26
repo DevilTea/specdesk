@@ -18,7 +18,9 @@
 
 ## `kind: "operation"`
 `{ key, params: [名詞的 key...], outcomes: [...] }`，結果是
-`{ key, kind: "success" | "failure", source?: "environment", changes: [名詞], events?: [{ lifecycleId, event, whenUnavailable? }], creates?: "<Lifecycle 的 key>", choices?: [{ noun, fresh?: true }] }`。
+`{ key, kind: "success" | "failure", source?: "environment", changes: [名詞], events?: [{ lifecycleId, event, whenUnavailable? }], creates?: "<Lifecycle 的 key>", whenExists?: "<結果的 key>", choices?: [{ noun, fresh?: true }] }`。
+- `whenUnavailable` 和 `whenExists` 都是同一個操作的失敗結果的 `key`，意思見 semantics.md §1.4 第 2、3 點。`whenExists` 和 `creates` 並排，寫在建立主體的那個結果上。
+- `choices` 的每一項都是物件；同一個名詞不會同時是這個操作的 `params` 和 `choices`。
 
 ## `kind: "lifecycle"`
 `{ key, initial: "<狀態>", states: { <狀態>: { on?: { <事件>: "<下一個狀態>" }, type?: "final" } } }`
@@ -27,12 +29,12 @@
 `{ anchors?: [...], expression?: { predicates?, formulas?, effects?, claims? }, decisionTable? }`
 - `expression.predicates[key] = { predicate: <運算式> }`、`formulas[key] = { expression: <運算式> }`。它們的 key 在整份規格共用。
 - 錨點：
-  - 條件：`{ operationId, kind: "condition" | "permission", outcome, predicate: "<Predicate 的 key>" }`。Predicate 不成立時給出 `outcome`。
+  - 條件：`{ operationId, kind: "condition" | "permission", outcome, predicate: "<Predicate 的 key>" }`。Predicate 不成立時給出 `outcome`。`predicate` 可以省略，是只有文字的條件：每一次都可能通過，也可能不通過，不通過時給出 `outcome`（semantics.md §1.5）。
   - 決策表當條件：`{ operationId, kind: "condition" }`，沒有 `outcome` 和 `predicate`，用同一條 Rule 的 `decisionTable`。
   - `{ operationId, kind: "effect", outcome }`：用同一條 Rule 的 `expression.effects` 裡 `outcome` 相同的那幾筆。
   - `{ operationId, kind: "choice", outcome, predicate }`：挑的值要符合的限制。
   - `{ operationId, kind: "mustRun", within?, outcome?, each?: [參數] }`。
-  - 環境事件的條件：`{ lifecycleId, event, kind: "condition", predicate }`。同一個事件有好幾個時都要成立。
+  - 環境事件的條件：`{ lifecycleId, event, kind: "condition", predicate? }`。同一個事件有好幾個時都要成立。`predicate` 可以省略，是只有文字的條件：可能成立，也可能不成立（semantics.md §1.3、§1.5）。有操作觸發的事件不看這種條件。
 - `effects`：`[{ outcome, set: { <名詞>: <運算式> 或 <改清單> } }]`。
   - 改清單：`{ edit: { remove?: { as, where }, change?: { as, where, set: { <欄位>: <運算式> } }, add?: [<運算式>...] } }`。都讀操作之前的值；先移除、再改、再新增；`where` 省略是全部。
 - `decisionTable`：`{ key, inputs: [名詞、公式或 Predicate 的 key], rules: [{ when: { <輸入>: <格子> }, then: { result: "<結果的 key>" } }] }`。一列的格子全部符合才算選到；沒寫的輸入不管是什麼。格子是布林、字串（整數也寫字串）、區間 `{ gt?|gte?, lt?|lte? }`（端點是字串），或它們的陣列（符合任何一個）。
@@ -52,7 +54,7 @@
 ## 呼叫驗算（這次新增的部分）
 - `truth(batch, claimKey, options, range)` 的 `range.size` 可以是數字（每份清單都一樣），也可以是物件 `{ "<清單名詞>": 筆數 }`（各自的筆數；沒列到的用物件裡最小的值）。
 - `range.tickSeconds` 照舊是一格幾秒。時間點的候選值（§5.1）和起點（§5.2）由驗算自己照文字推，不從外面給。
-- `replay(batch, claimKey, options, cex, { tickSeconds, only })`：`only` 是 `{ operations: [...], nouns: [...] }`，只放這些操作（和它們的保證）；省略是全部。
+- `replay(batch, claimKey, options, cex, { tickSeconds, only })`：`only` 是 `{ operations: [...], nouns: [...] }`，只放這些操作（和它們的保證）；省略是全部。`truth` 的 `range.only` 是同一個形狀、同一個意思。沒有列在 `nouns` 的名詞只是不放值、不算它的 `effect`：操作碰到哪幾種主體、要不要先存在、知不知道是哪一對，照整份規格看（semantics.md §6「篩掉的是值，不是碰到了誰」）。
 - 反例裡的時間點（起始值、參數、挑的值）一律寫成從 1970-01-01T00:00:00Z 起算的秒數（數字）。`cex.start.now` 是一開始的現在，也是同一種數字；省略當成 0。
 - 反例裡照名字處理的整數（§5.1），值是任意不重複的整數。
 
@@ -62,8 +64,19 @@
 - `truth(batch, claimKey, options, range)` 的 `range` 多兩個可省略的欄位：
   - `subjects`：每一種主體最多幾個，預設 1。沒有 `creates` 的主體，一開始有幾個都是真的可能，所以要試 1 個到 `subjects` 個，全部成立才成立，任何一種有確定的反例就不成立；有 `creates` 的最多建立到 `subjects` 個。
   - `max`：`{ "<整數名詞>": 最大值 }`、`min`：同樣的寫法。超出的走法照 §5.1 的規則處理。
-- 該寫 `per` 而沒寫時，`truth` 回 `{ verdict: "undeclared", missing: ["<名詞>", ...] }`。先少放資料那一段（§6）不用做。
+- 該寫 `per` 而沒寫時（semantics.md §1.1，牽連到的定義在 §6），`truth` 回 `{ verdict: "undeclared", missing: ["<名詞>", ...] }`，列出全部該寫的。先少放資料那一段（§6）不用做，所以一律照「牽連到的都要寫」。
+- 建立主體的寫法不對時（B 級），`truth` 不往下查，回 `{ verdict: "invalid", problems: [{ operation: "<操作的 key>", outcome: "<結果的 key>", problem: "<下面的名稱>" }, ...] }`。整份規格的每一個操作都檢查，和主張有沒有關係都一樣；同時也該寫 `per` 而沒寫時，回這一種。
+
+  | `problem` | 什麼時候 |
+  | --- | --- |
+  | `creates_unnamed` | `creates` 的主體由名詞指出來，那個名詞卻不在這個操作的 `params`，也不在這個結果的 `choices` |
+  | `when_exists_target` | `whenExists` 指到不存在的結果，或不是失敗的結果 |
+  | `when_exists_not_named` | 這個結果 `creates` 的主體不是由名詞指出來的 |
+  | `when_exists_unused` | 這個結果沒有 `creates`，或那個名詞是這個結果 `fresh` 挑的 |
+
+  「由名詞指出來」是指那份 Lifecycle 寫了 `per: { noun }`。一個結果同時有好幾種時全部列出來。
 - 反例的寫法：
   - 主體編號：主張說的那一個是 `1`，其他的是 `2`、`3`…。同一種主體的編號各自算。`{ noun }` 的主體用那個名詞的值認，不用編號。
   - `cex.start.nouns`：`"cnt"` 是第 1 個主體（或整個系統）的，`"cnt#2"` 是第 2 個的；`{ noun }` 主體的寫 `"cnt#=<值>"`。沒有 `creates` 的主體才需要；省略的照文字的規則推。`cex.start.subjects`：`{ "<Lifecycle 的 key>": 個數 }`，沒有 `creates` 的主體一開始有幾個，預設 1。
+  - 建立用名詞指出來的主體時，那一個已經有了而換成 `whenExists` 的結果，步驟寫換過之後的結果；主體照那個名詞的值認，是已經有的那一個。
   - 呼叫的步驟多一個 `who: { "<主體那一種的 Lifecycle 的 key>": 編號 }`。建立的操作寫新的那一個的編號。環境事件和 `change` 的步驟多一個 `subject: 編號`（省略是 1）。
