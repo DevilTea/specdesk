@@ -102,7 +102,7 @@ describe('bootstrap', () => {
 	it('prints the package version through the CLI', () => {
 		const output = execFileSync(process.execPath, [cliPath, '--version'], { encoding: 'utf8' })
 
-		expect(output.trim()).toBe('specdesk 0.1.0')
+		expect(output.trim()).toBe('specdesk 0.2.0')
 	})
 
 	it('loads the Tailwind and Nuxt UI stylesheet entry for the Workbench', () => {

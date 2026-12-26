@@ -793,6 +793,8 @@ describe('rows in infeasible combinations and guards missing inputs (D379, D380,
 		const found = (await validate(engine)).filter(item => item.node === ids['tmp:s'] && item.code === 'example.infeasible')
 		expect(found.map(item => [item.level, item.kind])).toEqual([['advisory', 'knownContradiction']])
 		expect(found[0]!.example).toMatchObject({ source: 'requirement', hint: expect.stringContaining('check the formula or the requirement first') })
+		// 指得出是哪一個組合，不寫編譯後的名稱。
+		expect(found[0]!.message).toContain('declares infeasible (/decisionTable/infeasible/0)')
 		// 已知矛盾不擋 merge（D265）。
 		expect(blocksMerge(found)).toEqual([])
 	})

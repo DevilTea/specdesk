@@ -9,6 +9,8 @@ export type Resource<T> = Readonly<{
 	loading: Readonly<ShallowRef<boolean>>
 	/** 重新讀取；較早開始、較晚回來的讀取不會蓋掉較新的結果。 */
 	refresh: () => Promise<void>
+	/** 重新讀取，但是讀回來時 `stale` 成立就丟掉結果（成功或失敗），畫面維持原樣。 */
+	refreshUnless: (stale: () => boolean) => Promise<void>
 }>
 
 /**
@@ -26,17 +28,17 @@ export function useResource<T>(fetcher: () => Promise<T>, fallbackMessage: strin
 	const loading = shallowRef(false)
 	let sequence = 0
 
-	async function refresh(): Promise<void> {
+	async function read(stale: () => boolean): Promise<void> {
 		const mine = ++sequence
 		loading.value = true
 		try {
 			const value = await fetcher()
-			if (mine !== sequence) return
+			if (mine !== sequence || stale()) return
 			data.value = value
 			error.value = undefined
 		}
 		catch (cause) {
-			if (mine !== sequence) return
+			if (mine !== sequence || stale()) return
 			error.value = describeFetchError(cause, fallbackMessage)
 		}
 		finally {
@@ -44,8 +46,9 @@ export function useResource<T>(fetcher: () => Promise<T>, fallbackMessage: strin
 		}
 	}
 
+	const refresh = () => read(() => false)
 	const stop = useConnectivity().onRecover(() => { void refresh() })
 	onScopeDispose(stop)
 
-	return { data, error, loading, refresh }
+	return { data, error, loading, refresh, refreshUnless: read }
 }

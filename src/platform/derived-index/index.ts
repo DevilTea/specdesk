@@ -3,6 +3,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isJsonObject, jsonNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, ASSET_RESOURCE_KIND } from '../../persistence/assets'
+import { breather } from '../semantic/breather'
 import type { AssetDigest, SnapshotEntry, WorkspaceSnapshot } from './snapshot'
 
 /**
@@ -39,7 +40,7 @@ export type ValidationLevel = 'error' | 'warning' | 'advisory'
  * 整合層檢查標上（P1-19）。
  */
 /** `example`：例子表一致性檢查的附加資訊（哪一列、哪個欄、哪一層、列的來源和提示，W-03f）。 */
-export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail }>
+export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; missing?: string; unmatched?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail; sampling?: import('../semantic/expression-sampling').SamplingDetail }>
 
 export type IndexedNode = Readonly<{
 	id: string
@@ -127,11 +128,17 @@ export type ValidationContext = Readonly<{
 	lifecycles?: (index: DerivedIndex) => import('../semantic/decision-table-check').LifecycleDomainResolver
 	/** 每次 validate 一個物件（`validate.ts` 給），check 用它共用一次 validate 的狀態，例如例子表的求值預算（W-03f）。 */
 	run?: object
+	/** {@link IndexContributor.claims} 用的閘門（`semantic/claim-plan.ts`）：哪些主張超過上限，和現在還沒有結果的怎麼記。 */
+	claims?: import('../semantic/claim-plan').ClaimGate
 	/**
 	 * 只看幾個資源的驗證（`focused.ts`，寫入的回應）：索引只有部分的資源。要讀整個 Workspace 才算得對的檢查照原本的分析，例如 Lifecycle 的
 	 * guard 抽象（W-05：決策表讀的名詞不一定在索引裡；11 §7.4〔推得：D405〕寫入的回應照舊只附原本的分析）。
 	 */
 	focused?: boolean
+	/** {@link focused} 時寫到的檔案：診斷只列這些檔案的，很貴的檢查可以不算其他檔案。 */
+	written?: ReadonlySet<string>
+	/** 主張的診斷要不要看例子列算出的結果（D531）。只問哪些主張還沒有結果時不要，才不必檢查例子表（`claimDiagnostics`）。 */
+	exampleRows?: boolean
 }>
 
 /**
@@ -150,6 +157,10 @@ export type IndexContributor = Readonly<{
 	extract(resource: IndexedResource): ContributedResource
 	/** 需要整個索引的檢查（例如決策表引用的 Lifecycle）。 */
 	check?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
+	/**
+	 * 主張（證明和抽樣，D499）的診斷。和 {@link check} 分開：check 的結果只看內容，每份索引算一次；主張在背景算，同一份索引會看好幾次，每次用當時已經有的結果。
+	 */
+	claims?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
 	/**
 	 * {@link check} 也讀引用這個資源的其他資源（例如 Lifecycle 的條件事件要有 Rule 的 condition 錨點，P1-18）。只看幾個資源的驗證
 	 * 寫到這種資源時，一起讀引用它的資源；引用方只能在 {@link referrerSource} 的集合裡。
@@ -182,6 +193,16 @@ export type IndexContributor = Readonly<{
 	 */
 	targetReferrerKinds?: Readonly<Record<string, readonly string[]>>
 	/**
+	 * {@link claims} 也讀這些關係的目標的持有者：`kind` 種類裡引用目標的資源，和一路引用它們的同種資源；再加上引用這些持有者的 `referrers` 種類的資源（只要它本身）。
+	 * 例如操作改了一份清單時，要看哪些名詞有 ref 指到它（可能經由另一個名詞的型別），和那些名詞的值有沒有別的地方用到（D519、D520）。
+	 */
+	targetHolders?: Readonly<Record<string, Readonly<{ kind: string; referrers: readonly string[] }>>>
+	/**
+	 * {@link claims} 也看這些種類的引用方自己的檢查結果（D531：沒查完選不選得到的結果，看測這個操作的 Scenario 的列算出什麼）。只看幾個資源的驗證寫到這種資源時，引用它的這幾種資源
+	 * 當成也寫到了：它們的檢查要讀的全部讀進來，但不列它們的診斷。
+	 */
+	checkedWithReferrers?: readonly string[]
+	/**
 	 * {@link check} 也讀經由某些關係引用的目標再往外的引用（W-03g1：Scenario 的例子表要讀它 `demonstrates` 的 Rule 的錨點的 Lifecycle 和 Predicate）。
 	 * key 是這種資源持有的關係，值是目標的哪些關係也要讀進索引：只看幾個資源的驗證寫到這種資源時，那些目標檔案的這些引用的目標也一起讀（內嵌元素再沿閉包往下讀）。
 	 */
@@ -191,6 +212,11 @@ export type IndexContributor = Readonly<{
 	 * Lifecycle 上錨在狀態的 invariant，操作後的快照算列經過的快照，D493 (1)）。
 	 */
 	targetReferencesReferrers?: readonly string[]
+	/**
+	 * 只看幾個資源的驗證寫到這種資源、而且它有這些關係時，閉包（公式、`definedBy` 沿路）讀進來的檔案被這些種類的資源引用的，那些資源也讀進索引，只讀它本身（例如錨在操作上的 Rule 讀到的
+	 * 名詞，是不是別的操作挑的，D528）。
+	 */
+	closureReferrers?: Readonly<Record<string, readonly string[]>>
 	/**
 	 * 只看幾個資源的驗證讀進這種資源（寫到的、引用的目標或閉包裡的）時，這些關係的目標也一起讀進索引（例如集合名詞 `of` 指的 enum 名詞，D466）：
 	 * 這種資源的檢查和用到它的資源的檢查都要讀那些目標。目標是內嵌元素時（名詞的 `definedBy` 指的公式、Predicate 或決策表的輸出，D468），持有它的檔案讀進來，
@@ -410,12 +436,22 @@ function assertContributors(contributors: readonly IndexContributor[]): void {
 }
 
 /**
- * 照 `snapshot.identity` 快取的索引：設定 → 識別 → 索引（最近用過的放後面）。設定是模組裡的常數，數量很少。快取照讀進來的
- * JSON 位元組數限制（索引裡留著解析後的內容），太大的索引不快取。
+ * 照 `snapshot.identity` 快取的索引：設定 → 識別 → 索引（最近用過的放後面）。設定是模組裡的常數，數量很少。
+ *
+ * 每次寫入都是一份新的內容，所以快取會一直加到上限。上限照實際佔用的記憶體算：索引活著時，照它快取的公式、檢查和覆蓋也都活著（`WeakMap`），遠比讀進來的 JSON 大。
  */
 const indexCache = new Map<WorkspaceIndexConfig, Map<string, Promise<DerivedIndex>>>()
 const cachedBytes = new Map<Promise<DerivedIndex>, number>()
-const INDEX_CACHE_BYTES = 64 * 1024 * 1024
+/**
+ * 一份索引連同照它快取的東西佔的記憶體，是 JSON 位元組數的幾倍。
+ * `bytes` 1.86 MB 的規格跑過 validate 和 coverage 之後量到 10 到 11 倍（#347）；檢查多的規格可能更多，所以這是估計，不是保證。
+ */
+const RETAINED_PER_BYTE = 12
+const INDEX_CACHE_MEMORY = 256 * 1024 * 1024
+/** 快取得了的，超過上限也留最近用過的這幾份：驗證一個變更集要它和 base。帶 `since` 的比較要 4 份，`bytes` 超過約 5 MB 時就留不下。 */
+const KEPT_INDEXES = 2
+/** JSON 超過這麼大的索引不快取，每次重建。 */
+const LARGEST_CACHED_INDEX = 32 * 1024 * 1024
 
 /** 測試用：清掉索引的快取（重建的結果要和快取的相同）。 */
 export function clearDerivedIndexCache(): void {
@@ -424,12 +460,12 @@ export function clearDerivedIndexCache(): void {
 }
 
 function evict(): void {
-	let total = [...cachedBytes.values()].reduce((sum, value) => sum + value, 0)
+	let total = [...cachedBytes.values()].reduce((sum, value) => sum + value, 0) * RETAINED_PER_BYTE
 	for (const cache of indexCache.values()) {
 		for (const [key, entry] of cache) {
-			if (total <= INDEX_CACHE_BYTES) return
+			if (total <= INDEX_CACHE_MEMORY || cachedBytes.size <= KEPT_INDEXES) return
 			if (!cachedBytes.has(entry)) continue
-			total -= cachedBytes.get(entry)!
+			total -= cachedBytes.get(entry)! * RETAINED_PER_BYTE
 			cachedBytes.delete(entry)
 			cache.delete(key)
 		}
@@ -463,7 +499,7 @@ export function buildDerivedIndex(snapshot: WorkspaceSnapshot, config: Workspace
 	const settled = cache
 	built.then((index) => {
 		if (settled.get(key) !== built) return
-		if (index.bytes > INDEX_CACHE_BYTES / 2) settled.delete(key)
+		if (index.bytes > LARGEST_CACHED_INDEX) settled.delete(key)
 		else {
 			cachedBytes.set(built, index.bytes)
 			evict()
@@ -500,6 +536,8 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		return true
 	}
 
+	// 解析很多檔案時分段做，中間讓別的請求做事；內容已經讀進來，讓出不影響結果。
+	const breathe = breather()
 	for (const contributor of config.contributors) {
 		const prefix = `${contributor.directory}/`
 		const files: { file: string; id: string; size: number }[] = []
@@ -521,6 +559,7 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		for (const batch of batches(files)) {
 			const contents = await snapshot.read(batch.map(item => item.file))
 			for (const { file, id } of batch) {
+				await breathe()
 				const bytes = contents.get(file)
 				const decoded = bytes ? decodeResource(bytes, id) : 'the file could not be read'
 				if (typeof decoded === 'string') {

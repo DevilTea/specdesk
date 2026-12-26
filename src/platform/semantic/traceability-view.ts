@@ -1,6 +1,6 @@
 import type { Diagnostic } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf } from './anchors'
+import { anchorsOf, isLifecycleAnchor } from './anchors'
 import type { RuleBoundaryCoverage } from './boundary-coverage'
 import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageOperationRow, CoverageReport, CoverageRowStatus, CoverageScenarioCell, CoverageSummary, EvidenceLevel, OperationOutcomeTarget } from './coverage'
 import { summarizeCoverage, TRACEABILITY_COLUMNS } from './coverage'
@@ -71,6 +71,9 @@ export type TraceabilityRow = Readonly<{
 	evidence: readonly CoverageEvidence[]
 	/** 依據裡最強的層級（D451 第 (6) 點）；缺口的列沒有。 */
 	strongestLevel?: EvidenceLevel
+	/** 有依據的主張還在算、或算過沒有結果（D499，{@link CoverageRow}）：`evidence` 可能少列，`strongestLevel` 可能更高。 */
+	checksPending?: true
+	checksUnavailable?: true
 	scenarios: readonly TraceabilityScenarioCell[]
 	lifecycle: readonly TraceabilityLifecycleCell[]
 	/** Rule 本身那一列的檢查標示（決策表）。 */
@@ -94,6 +97,8 @@ export type TraceabilityView = Readonly<{
 	rows: readonly TraceabilityRow[]
 	/** 操作的結果目標（D491 (2)，整個 Workspace 的）。 */
 	operations: readonly TraceabilityOperationRow[]
+	/** 篩選之後的列（不只這一頁）有主張還在檢查（D499）：過一下再讀。 */
+	checksPending?: true
 	/** 篩選之後的列數。 */
 	total: number
 	/** 還有下一頁時：下一頁的 `offset`。 */
@@ -154,9 +159,10 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 	const rows: TraceabilityRow[] = []
 	for (const row of page) {
 		const data = rules.get(row.nodeId)?.data ?? {}
-		// 覆蓋的 Lifecycle 格照錨點的順序，一個錨點一格（錨點欄位不合法時沒有格）。
+		// 覆蓋的 Lifecycle 格照錨點的順序，一個錨在 Lifecycle 上的錨點一格（錨點欄位不合法時沒有格）。
 		const anchors = anchorsOf(data)
-		const decorated = anchors.length === row.lifecycle.length && anchors.length > 0
+		const onLifecycle = anchors.flatMap((anchor, position) => isLifecycleAnchor(anchor) ? [position] : [])
+		const decorated = onLifecycle.length === row.lifecycle.length && onLifecycle.length > 0
 			? (await decorateLifecycleRefs('rule', { anchors: anchors as never }, modelOf)).anchors as readonly Readonly<{ display?: unknown }>[]
 			: []
 		rows.push({
@@ -165,9 +171,11 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			status: row.status,
 			evidence: row.evidence,
 			...(row.strongestLevel !== undefined ? { strongestLevel: row.strongestLevel } : {}),
+			...(row.checksPending ? { checksPending: true as const } : {}),
+			...(row.checksUnavailable ? { checksUnavailable: true as const } : {}),
 			scenarios: row.scenarios.map(cell => ({ ...cell, title: titleOf(scenarios.get(cell.scenarioId)?.data) })),
 			lifecycle: row.lifecycle.map((cell, position) => {
-				const shown = decorated[position]?.display
+				const shown = decorated[onLifecycle[position]!]?.display
 				const predicateKey = cell.predicate === undefined ? undefined : keys.get(cell.predicate)
 				return {
 					...cell,
@@ -184,7 +192,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 				...withoutScenarioRows(row.exampleTargets),
 				targets: row.exampleTargets.targets.map((target) => {
 					const eventKey = target.kind === 'guard' && target.lifecycleId !== undefined ? modelOf(target.lifecycleId)?.eventKey(target.event!) : undefined
-					const shown = target.operationId !== undefined ? keys.get(target.operationId) ?? target.operationId : target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : undefined
+					const shown = target.operationId !== undefined ? keys.get(target.operationId) ?? target.operationId : target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : target.fields?.join(', ')
 					return {
 						...target,
 						scenarios: target.scenarios.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })),
@@ -202,6 +210,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 		workspace: report.summary,
 		rows,
 		operations: report.operations.map(operation => ({ ...operation, outcomes: operation.outcomes.map(outcome => ({ ...outcome, scenarios: outcome.scenarios.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })) })) })),
+		...(filtered.some(row => row.checksPending) ? { checksPending: true as const } : {}),
 		total: filtered.length,
 		...(offset + limit < filtered.length ? { nextOffset: offset + limit } : {}),
 	}

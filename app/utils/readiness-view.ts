@@ -44,6 +44,8 @@ export type ChangedNode = Readonly<{
 	/** 章的清單那一筆（`kind: 'chapters'`）：加的、拿掉的、改名的章，和順序有沒有變（D477）。 */
 	chapterChanges?: Readonly<{ added: readonly string[]; removed: readonly string[]; removedTitles?: Readonly<Record<string, string>>; renamed: readonly string[]; reordered: boolean }>
 	notesChanged?: boolean
+	/** 改了的顯示提示（D534）：Feature 的關鍵情境、Rule 的決策表例子。 */
+	hintsChanged?: readonly string[]
 	sourceChanged?: true
 	reordered?: boolean
 }>

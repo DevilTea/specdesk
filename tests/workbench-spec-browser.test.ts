@@ -66,7 +66,7 @@ const money = (value: string): JsonObject => ({ literal: { type: 'money', curren
 /**
  * `fees` 分支多出來的內容，都在訪客登記（Feature x）底下：押金（金額名詞）；手續費的 Rule（Predicate「免收」讀押金，公式「手續費」讀
  * 「免收」）；它的例子表三列，第三列的預期故意寫錯（押金 600 免收，預期卻寫 100），而且門檻 500 的下面那一側（499）沒有例子；訪客證的
- * Rule 是一張只回答管理員的決策表（訪客是缺口）；訪客證編號（有樣式的文字名詞）和讀它的 Rule。情境 opens 示範 r2、測操作 openDoor，預期 opened（沒有 Rule 錨定它，算出唯一的成功 opened，通過）。
+ * Rule 是一張只回答管理員的決策表（訪客是缺口）；訪客證編號（有樣式的文字名詞）和讀它的 Rule；折抵金額（可以不給的名詞）、讀它的決策表和例子列，來訪紀錄（有可以不給的欄位的清單）。情境 opens 示範 r2、測操作 openDoor，預期 opened（沒有 Rule 錨定它，算出唯一的成功 opened，通過）。
  */
 const fees = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'noun', alias: 'tmp:deposit', data: { key: 'deposit', title: '押金', definition: '訪客押的金額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
@@ -87,7 +87,66 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 		{ op: 'matches', args: [{ noun: 'passCode' }], pattern: 'VT.*' },
 		{ op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'ascii' }, { literal: { type: 'text', value: 'vt01' } }] },
 	] } } }, properties: { foldsTheSame: { title: '換過大小寫的相同', assume: { op: 'matches', args: [{ noun: 'passCode' }], pattern: 'VT[^0-4a-z]+' }, holds: { op: 'eq', args: [{ op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }, { op: 'foldCase', arg: { noun: 'passCode' }, letters: 'unicode' }] } } } } }),
+	{ op: 'create', kind: 'noun', alias: 'tmp:voucher', data: { key: 'voucher', title: '折抵金額', definition: '訪客帶來的折價券，可以沒有。', type: { type: 'integer', min: '1', max: '100', optional: true } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:visits', data: { key: 'visits', title: '來訪紀錄', definition: '每次來訪。', type: { type: 'list', maxItems: 5, ordered: true, fields: [{ key: 'host', type: { type: 'text' } }, { key: 'minutes', type: { type: 'integer', min: '0', optional: true } }] } } },
+	rule('tmp:voucherRule', feature, '有折價券才少收。', { decisionTable: { key: 'voucherLevel', inputs: ['voucher'], outputs: [{ key: 'level', type: { type: 'enum', values: ['none', 'some'] } }], hitPolicy: 'unique', rules: [
+		{ key: 'without', when: { voucher: { absent: true } }, then: { level: 'none' } },
+		{ key: 'with', when: { voucher: { absent: false } }, then: { level: 'some' } },
+	] } }),
+	{ op: 'create', kind: 'scenario', alias: 'tmp:vouchers', data: { title: '帶不帶折價券', given: ['折抵金額是 {{value:voucher}}'], when: ['訪客登記'], then: ['看到金額'], demonstrates: ['tmp:voucherRule'], examples: { inputs: ['voucher'], expects: ['voucherLevel.level'], rows: [
+		{ title: '沒帶', source: 'requirement', values: { voucher: null }, expect: { 'voucherLevel.level': 'none' } },
+		{ title: '有帶', source: 'requirement', values: { voucher: '30' }, expect: { 'voucherLevel.level': 'some' } },
+	] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:receipt', data: { key: 'receipt', title: '收據', definition: '登記之後給訪客的收據。', type: { type: 'record', fields: [{ key: 'deposit', title: '押金', type: { noun: 'deposit' } }, { key: 'refund', title: '退費', type: { type: 'record', optional: true, fields: [{ key: 'amount', title: '金額', type: { noun: 'deposit' } }, { key: 'voucher', type: { noun: 'voucher' } }] } }] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:luggage', data: { key: 'luggage', title: '行李', definition: '寄放的行李。', type: { type: 'record', fields: [{ key: 'bags', title: '袋子', type: { type: 'list', maxItems: 3, fields: [{ key: 'weight', title: '重量', type: { type: 'integer', min: '0', max: '99' } }, { key: 'tags', type: { type: 'list', optional: true, fields: [{ key: 'code', type: { type: 'text' } }] } }] } }] } } },
+	rule('tmp:luggageRule', feature, '超過 20 公斤的袋子要另外放。', { expression: { formulas: { heavy: { title: '太重的袋數', type: { type: 'integer' }, expression: { op: 'count', list: { noun: 'luggage', follow: ['bags'] }, where: { op: 'gt', args: [{ field: 'weight' }, { literal: { type: 'integer', value: '20' } }] } } } } } }),
+	{ op: 'create', kind: 'scenario', alias: 'tmp:luggages', data: { title: '有一袋太重', given: ['行李是 {{value:luggage}}'], when: ['寄放行李'], then: ['太重的有 {{value:heavy}} 袋'], demonstrates: ['tmp:luggageRule'], examples: { inputs: ['luggage'], expects: ['heavy'], rows: [
+		{ title: '兩袋', source: 'requirement', values: { luggage: { bags: [{ weight: '21', tags: [{ code: 'A1' }] }, { weight: '5' }] } }, expect: { heavy: '1' } },
+	] } } },
+	rule('tmp:receiptRule', feature, '有退費才要簽名。', { expression: { predicates: { signs: { title: '要簽名', predicate: { op: 'isPresent', args: [{ noun: 'receipt', follow: ['refund'] }] } } } } }),
+	{ op: 'create', kind: 'scenario', alias: 'tmp:receipts', data: { title: '有沒有退費', given: ['收據是 {{value:receipt}}'], when: ['訪客離開'], then: ['看要不要簽名'], demonstrates: ['tmp:receiptRule'], examples: { inputs: ['receipt'], expects: ['signs'], rows: [
+		{ title: '沒有退費', source: 'requirement', values: { receipt: { deposit: '100' } }, expect: { signs: false } },
+		{ title: '有退費', source: 'requirement', values: { receipt: { deposit: '600', refund: { amount: '600' } } }, expect: { signs: true } },
+	] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:written', data: { key: 'writtenReceipt', title: '填寫的收據', definition: '還沒檢查的收據。', type: { noun: 'tmp:receipt', loosen: ['deposit', 'refund.voucher'] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:envelope', data: { key: 'envelope', title: '信封', definition: '裝收據。', type: { type: 'record', fields: [{ key: 'inside', type: { noun: 'receipt', loosen: ['deposit'] } }] } } },
+	rule('tmp:receiptShape', feature, '收據一定有押金，折抵金額可以沒有。', { anchors: [{ nounId: 'receipt', kind: 'shape', fields: ['deposit', 'refund.voucher'] }] }),
 	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
+]
+
+/**
+ * `effects` 分支多出來的內容（D463；設計 research/logic-extension.md §4.2），掛在訪客登記（Feature x）底下：換發訪客證的操作，效果移除、改、新增清單的筆，也改一個純量；
+ * 另一個結果把整份清單換成公式。main 和 `fees` 的內容不動，前面幾個測試數的操作和列數才不會變。
+ */
+const effects = (feature: string): readonly SemanticOperation[] => [
+	{ op: 'create', kind: 'noun', alias: 'tmp:passes', data: { key: 'passes', title: '訪客證清單', definition: '發出去的訪客證。', type: { type: 'list', maxItems: 5, identity: 'code', fields: [{ key: 'code', title: '編號', type: { type: 'integer', min: '0', max: '9' } }, { key: 'uses', title: '次數', type: { type: 'integer', min: '0', max: '9' } }] } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:lost', data: { key: 'lost', title: '遺失的編號', definition: '回報遺失的訪客證。', type: { type: 'integer', min: '0', max: '9' } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:renewals', data: { key: 'renewals', title: '換發狀態', definition: '有沒有換發過。', type: { type: 'enum', values: ['none', 'renewed'] } } },
+	{ op: 'create', kind: 'operation', alias: 'tmp:renewPass', data: { key: 'renewPass', title: '換發訪客證', params: ['lost'], outcomes: [{ key: 'renewed', code: 'RENEWED', title: '已換發', kind: 'success', changes: ['passes', 'renewals'] }, { key: 'cleaned', code: 'CLEANED', title: '只清理', kind: 'success', changes: ['passes'] }] } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:passNumber', data: { key: 'passNumber', title: '新的編號', definition: '系統編的新編號。', type: { type: 'text' } } },
+	{ op: 'create', kind: 'noun', alias: 'tmp:gate', data: { key: 'gate', title: '領證的門', definition: '系統安排在哪個門領。', type: { type: 'enum', values: ['east', 'west'] } } },
+	{ op: 'create', kind: 'operation', alias: 'tmp:issuePass', data: { key: 'issuePass', title: '發訪客證', outcomes: [{ key: 'issued', code: 'ISSUED', title: '已發', kind: 'success', choices: [{ noun: 'passNumber', fresh: true }, 'gate'] }] } },
+	rule('tmp:gateChoice', feature, '只在東門領。', {
+		anchors: [{ operationId: 'issuePass', kind: 'choice', outcome: 'issued', predicate: 'eastGate' }],
+		expression: { predicates: { eastGate: { predicate: { op: 'eq', args: [{ noun: 'gate' }, { literal: { type: 'enum', value: 'east' } }] } } } },
+	}),
+	rule('tmp:renewal', feature, '換發時移除遺失的那一張，用過的歸零，再發一張新的。', {
+		anchors: ['renewed', 'cleaned'].map(outcome => ({ operationId: 'renewPass', kind: 'effect', outcome })),
+		expression: {
+			formulas: { kept: { title: '留下的', type: { noun: 'passes' }, expression: { op: 'collect', list: 'passes' } } },
+			effects: [
+				{ outcome: 'renewed', set: {
+					passes: { edit: {
+						remove: { as: 'gone', where: { op: 'eq', args: [{ field: 'code', of: 'gone' }, { noun: 'lost' }] } },
+						change: { as: 'used', where: { op: 'gt', args: [{ field: 'uses', of: 'used' }, { literal: { type: 'integer', value: '3' } }] }, set: { uses: { literal: { type: 'integer', value: '0' } } } },
+						add: [{ record: { code: { noun: 'lost' }, uses: { literal: { type: 'integer', value: '1' } } } }],
+					} },
+					renewals: { literal: { type: 'enum', value: 'renewed' } },
+				} },
+				{ outcome: 'cleaned', set: { passes: { formula: 'kept' } } },
+			],
+		},
+	}),
 ]
 
 let server: WorkbenchServer
@@ -106,7 +165,7 @@ beforeAll(async () => {
 	let engine!: FileNativePersistence
 	remote = await createBareRepository({ prepare: async (workTree) => {
 		engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS, documents: PRODUCT_RESOURCE_DOCUMENTS })
-		await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'fees'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
+		await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'fees', 'effects'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
 		git(workTree, 'add', '-A')
 		git(workTree, 'commit', '-q', '-m', 'workspace')
 		git(workTree, 'branch', 'dev')
@@ -122,6 +181,14 @@ beforeAll(async () => {
 	git(remote.workTree, 'add', '-A')
 	git(remote.workTree, 'commit', '-q', '-m', 'fees')
 	git(remote.workTree, 'push', '-q', 'origin', 'fees')
+	git(remote.workTree, 'checkout', '-q', 'main')
+	// effects 也從 main 分出去。
+	git(remote.workTree, 'checkout', '-q', '-b', 'effects')
+	const changing = await write(engine, effects(ids.x!))
+	ids = { ...ids, ...Object.fromEntries(Object.entries(changing.aliases).map(([alias, id]) => [alias.slice(4), id])) }
+	git(remote.workTree, 'add', '-A')
+	git(remote.workTree, 'commit', '-q', '-m', 'effects')
+	git(remote.workTree, 'push', '-q', 'origin', 'effects')
 	git(remote.workTree, 'checkout', '-q', 'main')
 	slug = `sp-${uniqueUsername('s').slice(-6)}`
 	expect((await api('POST', '/api/projects', { name: 'Spec screens', slug })).status).toBe(201)
@@ -361,7 +428,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await r2.locator('[data-spec-matrix-strongest]').innerText()).trim()).toBe('Strongest level: proved')
 			const strongest = await attributes(page, '[data-spec-matrix-strongest]', 'data-spec-matrix-strongest')
 			expect(strongest).toHaveLength(3)
-			const LEVEL_LABELS = { structure: 'structurally correct', examples: 'examples evaluate consistently', sampled: 'sampling passed', proved: 'proved' } as const
+			const LEVEL_LABELS = { structure: 'structurally correct', examples: 'examples evaluate consistently', sampled: 'sampling passed', bounded: 'holds within a limited size', proved: 'proved' } as const
 			const counted = Object.entries(LEVEL_LABELS).map(([level, text]) => `${text}: ${strongest.filter(item => item === level).length}`).join(' · ')
 			expect((await matrix.locator('[data-spec-matrix-levels]').innerText()).trim()).toBe(`Rules with a basis by strongest level: ${counted}`)
 			// 範例的目標、命中和斷言（D455 第 (1) 點）：r2 的決策表分支依結果數，沒有目標的 Rule 寫「只有文字」；細節列出每個目標的結果和有關的情境列。
@@ -782,7 +849,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await deposit.locator('[data-spec-noun-type]').innerText()).toContain('Currency')
 			expect(await deposit.locator('[data-spec-noun-setting]').count()).toBe(2)
 			expect(await deposit.locator('[data-spec-noun-values]').count()).toBe(0)
-			expect(await attributes(page, '[data-spec-noun-referenced] [data-spec-noun-reference]', 'data-spec-noun-reference')).toEqual([ids.fee, ids.fees])
+			expect(await attributes(page, '[data-spec-noun-referenced] [data-spec-noun-reference]', 'data-spec-noun-reference')).toEqual([ids.receipt, ids.fee, ids.fees])
+			expect(await deposit.locator(`[data-spec-noun-reference="${ids.receipt}"]`).innerText()).toContain('type of a noun’s field')
 			expect(await deposit.locator(`[data-spec-noun-reference="${ids.fee}"]`).innerText()).toContain('formula or Predicate')
 
 			// 文字的樣式（D497）：寫成一句話，附工具產生的符合和不符合的例子；名詞和用 `matches` 的 Predicate 都有。
@@ -821,6 +889,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await formula.locator('[data-spec-definition-depends="direct"] a').count()).toBe(0)
 			expect(await formula.locator(`[data-spec-definition-depends="indirect"] [data-spec-node-link="${ids.deposit}"]`).innerText()).toContain('押金')
 			expect(await definitions.locator(`[data-spec-definition-kind="predicate"] [data-spec-definition-depends="direct"] [data-spec-node-link="${ids.deposit}"]`).count()).toBe(1)
+			// 證明在背景算（D499）：頁面先出來，算完自己補上。
+			await definitions.locator('[data-spec-definition-check]').nth(2).waitFor({ timeout: 30_000 })
 			expect(await attributes(page, '[data-spec-definition][data-spec-definition-kind="formula"] [data-spec-definition-check]', 'data-spec-check-claim')).toEqual(['range', 'defined'])
 			expect(await attributes(page, '[data-spec-definition] [data-spec-definition-check]', 'data-spec-check-status')).toEqual(['proved', 'proved', 'proved'])
 			expect(await formula.locator('[data-spec-check-claim="range"]').innerText()).toContain('The result stays within the declared range')
@@ -841,6 +911,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			// 例子還沒涵蓋的地方帶著建議的例子列（只顯示，不儲存）。
 			expect(await attributes(page, '[data-spec-rule-examples-findings] [data-spec-finding]', 'data-spec-finding')).toEqual(['example.boundary_uncovered'])
 			const suggested = examples.locator('[data-spec-rule-examples-findings] [data-spec-suggested-row]')
+			await suggested.first().waitFor({ timeout: 30_000 })
 			expect(await suggested.count()).toBe(1)
 			expect(await suggested.innerText()).toContain('Suggested example row')
 			expect(await suggested.innerText()).toContain('boundary')
@@ -890,6 +961,167 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		finally { await close(context, page) }
 	}, 180_000)
 
+	it('shows what each outcome does to its nouns: items removed, changed and added, a whole list replaced and a value set, on the Rule and on the operation (D463)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const node = await openNode(page, ids.renewal!, 'effects')
+			await node.locator('[data-spec-rule-effects] [data-spec-effect]').first().waitFor({ timeout: 15_000 })
+			expect(await attributes(page, '[data-spec-rule-effects] [data-spec-effect-kind]', 'data-spec-effect-kind')).toEqual(['items', 'value', 'whole'])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect] > p')).toEqual(['After the outcome “已換發”', 'After the outcome “只清理”'])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect-remove]')).toEqual([expect.stringMatching(/^Remove every item where.*編號.*遺失的編號/u)])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect-change]')).toEqual([expect.stringMatching(/^Change every item where.*次數.*3.*次數 becomes\s*0$/u)])
+			expect(await texts(page, '[data-spec-rule-effects] [data-spec-effect-add]')).toEqual([expect.stringMatching(/^Add an item\s*編號:\s*遺失的編號\s*次數:\s*1$/u)])
+			await openNode(page, ids.renewPass!, 'effects')
+			await page.locator('[data-spec-outcome-effects]').first().waitFor({ timeout: 15_000 })
+			expect(await attributes(page, '[data-spec-outcome-effects] [data-spec-effect-kind]', 'data-spec-effect-kind')).toEqual(['items', 'value', 'whole'])
+			expect(await attributes(page, '[data-spec-outcome-effects] [data-spec-effect] > a', 'data-spec-node-link')).toEqual([ids.renewal, ids.renewal])
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('shows what the system picks in an outcome and the Rule that limits it, in both languages (D524)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			for (const [locale, labels] of [['en-US', ['Picked by the system', '(new identity)', 'Picked value']], ['zh-TW', ['系統自己挑', '（新的識別值）', '系統挑的值']]] as const) {
+				await context.addInitScript(value => localStorage.setItem('specdesk.workbench.locale', value), locale)
+				await openNode(page, ids.issuePass!, 'effects')
+				const picked = page.locator('[data-spec-outcome-choices]')
+				await picked.waitFor({ timeout: 15_000 })
+				expect(await attributes(page, '[data-spec-outcome-choices] a', 'data-spec-node-link')).toEqual([ids.passNumber, ids.gate])
+				expect(await picked.innerText()).toContain(labels[0])
+				expect(await texts(page, '[data-spec-choice-fresh]')).toEqual([labels[1]])
+				const node = await openNode(page, ids.gateChoice!, 'effects')
+				const anchor = node.locator('[data-spec-anchor][data-spec-anchor-kind="choice"]')
+				await anchor.waitFor({ timeout: 15_000 })
+				expect(await anchor.innerText()).toContain(labels[2])
+			}
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('says no value where a value may be left out: the noun, its fields, a decision table cell, an example row and the filled step (D498 (1))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const noun = await openNode(page, ids.voucher!, 'fees')
+			await noun.locator('[data-spec-noun-optional]').waitFor({ timeout: 15_000 })
+			expect((await noun.locator('[data-spec-noun-summary]').innerText()).trim()).toBe('optional integer')
+			expect(await noun.locator('[data-spec-noun-optional]').innerText()).toContain('No value is not the same as 0')
+			const list = await openNode(page, ids.visits!, 'fees')
+			await list.locator('[data-spec-noun-fields]').waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-noun-field-optional]')).toEqual(['may be left out'])
+
+			const table = await openNode(page, ids.voucherRule!, 'fees')
+			await table.locator('[data-spec-table-row]').first().waitFor({ timeout: 15_000 })
+			const rows = await texts(page, '[data-spec-table-row]')
+			expect(rows[0]).toContain('No value')
+			expect(rows[1]).toContain('Has a value')
+			expect(await table.locator('[data-spec-decision-check]').getAttribute('data-spec-decision-status')).toBe('complete')
+
+			const scenario = await openNode(page, ids.vouchers!, 'fees')
+			await scenario.locator('[data-spec-examples-row]').first().waitFor({ timeout: 15_000 })
+			expect((await texts(page, '[data-spec-examples-row]'))[0]).toContain('No value')
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent', 'consistent'])
+			// 閱讀模式：填好第一列的步驟，和決策表寫成一句的例子。
+			await scenario.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			await scenario.locator('[data-spec-step-filled]').first().waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-step-filled]')).toEqual(['No value'])
+			const reading = await openNode(page, ids.voucherRule!, 'fees')
+			const example = reading.locator('[data-spec-reading-rule-example] [data-spec-rule-example]')
+			await example.waitFor({ timeout: 15_000 })
+			expect((await example.locator('[data-spec-rule-example-when]').innerText()).replace(/\s+/gu, ' ')).toContain('has no value')
+			await reading.locator('[data-spec-mode="author"]').click()
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+	it('shows a record: every field with its whole path and the noun it borrows, and records in example rows (D498 (3))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const noun = await openNode(page, ids.receipt!, 'fees')
+			const fields = noun.locator('[data-spec-noun-fields]')
+			await fields.waitFor({ timeout: 15_000 })
+			const text = (await fields.innerText()).replace(/\s+/gu, ' ')
+			for (const part of ['refund.amount', 'refund.voucher', '= 押金', '= 折抵金額']) expect(text).toContain(part)
+			expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-7/u)
+			// 自己可以不給的（退費），和沿用的名詞可以不給的（折抵金額）。
+			expect(await texts(page, '[data-spec-noun-field-optional]')).toEqual(['may be left out', 'may be left out'])
+
+			const scenario = await openNode(page, ids.receipts!, 'fees')
+			await scenario.locator('[data-spec-examples-row]').first().waitFor({ timeout: 15_000 })
+			const rows = await texts(page, '[data-spec-examples-row]')
+			expect(rows[0]).not.toContain('refund')
+			expect(rows[1]).toContain('refund')
+			expect(rows.join()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-7/u)
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent', 'consistent'])
+			await scenario.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			await scenario.locator('[data-spec-step-filled]').first().waitFor({ timeout: 15_000 })
+			const reading = await openNode(page, ids.receiptRule!, 'fees')
+			await reading.locator('[data-spec-reading-rule-example]').first().waitFor({ timeout: 15_000 })
+			await reading.locator('[data-spec-mode="author"]').click()
+
+			// 放寬自另一個名詞的型別（11 §2「`loosen`」）：原本的名詞、放寬的欄位；欄位的型別放寬時寫在欄位旁。
+			const written = await openNode(page, ids.written!, 'fees')
+			const from = written.locator('[data-spec-noun-loosened-from]')
+			await from.waitFor({ timeout: 15_000 })
+			expect((await from.innerText()).trim()).toBe('收據')
+			expect((await written.locator('[data-spec-noun-loosened-fields] code').innerText()).trim()).toBe('deposit, refund.voucher')
+			// 順序有意義的清單（11 §2「順序和相同」）用一句話說明，不列成設定；沒有宣告的不顯示。
+			expect(await written.locator('[data-spec-noun-ordered]').count()).toBe(0)
+			const visits = await openNode(page, ids.visits!, 'fees')
+			await visits.locator('[data-spec-noun-ordered]').waitFor({ timeout: 15_000 })
+			expect((await visits.locator('[data-spec-noun-ordered]').innerText()).trim()).toContain('each item has a position')
+			expect(await visits.locator('[data-spec-noun-setting]').allInnerTexts()).toEqual(['5'])
+			const envelope = await openNode(page, ids.envelope!, 'fees')
+			await envelope.locator('[data-spec-noun-field-loosen]').waitFor({ timeout: 15_000 })
+			expect((await envelope.locator('[data-spec-noun-field-loosen]').innerText()).trim()).toBe('loosened here: deposit')
+
+			// 錨在名詞的形狀上的 Rule（11 §7.3）：名詞和欄位；追溯矩陣的依據、目標，和依據只有形狀的條數。
+			const shape = await openNode(page, ids.receiptShape!, 'fees')
+			const anchor = shape.locator('[data-spec-anchor]')
+			await anchor.waitFor({ timeout: 15_000 })
+			expect((await anchor.innerText()).replace(/\s+/gu, ' ').trim()).toMatch(/^Shape 收據 fields ?deposit, refund\.voucher$/u)
+			await shape.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			const example = shape.locator('[data-spec-rule-example-at="fields"]')
+			await example.waitFor({ timeout: 15_000 })
+			expect((await example.innerText()).replace(/\s+/gu, ' ').trim()).toMatch(/收據.*about 押金, 退費 › voucher$/u)
+			await shape.locator('[data-spec-mode="author"]').click()
+			await go(page, `/projects/${slug}/spec?branch=fees`)
+			await page.locator('[data-spec-view="matrix"]').click()
+			const row = page.locator(`[data-spec-matrix-row="${ids.receiptShape}"]`)
+			await row.waitFor({ timeout: 15_000 })
+			expect((await row.locator('[data-spec-evidence]').innerText()).replace(/\s+/gu, ' ').trim()).toBe('Data shape Level: structurally correct')
+			expect((await row.locator('[data-spec-matrix-targets]').innerText()).trim()).toBe('Example targets: Not hit: 1')
+			expect((await page.locator('[data-spec-matrix-shape-only]').innerText()).trim()).toBe('· 1 of them with a shape only (declared only)')
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+
+	it('shows a list inside a record: its fields with their whole path, and the values in example rows (D508)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const noun = await openNode(page, ids.luggage!, 'fees')
+			const fields = noun.locator('[data-spec-noun-fields]')
+			await fields.waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-noun-fields] li code:first-child')).toEqual(['bags', 'bags.weight', 'bags.tags', 'bags.tags.code'])
+			const text = (await fields.innerText()).replace(/\s+/gu, ' ')
+			expect(text).toContain('list maxItems 3')
+
+			const rule = await openNode(page, ids.luggageRule!, 'fees')
+			await rule.getByText('行李.袋子').first().waitFor({ timeout: 15_000 })
+			expect(await rule.innerText()).not.toMatch(/\[object Object\]/u)
+
+			const scenario = await openNode(page, ids.luggages!, 'fees')
+			await scenario.locator('[data-spec-examples-row]').first().waitFor({ timeout: 15_000 })
+			const rows = await texts(page, '[data-spec-examples-row]')
+			for (const part of ['weight', '21', 'A1']) expect(rows[0]).toContain(part)
+			expect(rows.join()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-7|\[object Object\]/u)
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent'])
+			await scenario.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			await scenario.locator('[data-spec-step-filled]').first().waitFor({ timeout: 15_000 })
+			expect((await texts(page, '[data-spec-step-filled]')).join(' ')).not.toMatch(/\[object Object\]/u)
+			await scenario.locator('[data-spec-mode="author"]').click()
+		}
+		finally { await close(context, page) }
+	}, 120_000)
 	it('shows a Feature as the Feature page: the Story sentence, a scenario switcher that lights up the related Rules, nouns and Lifecycle path, and correctness first (D457, D460)', async () => {
 		const { context, page } = await signedIn()
 		try {

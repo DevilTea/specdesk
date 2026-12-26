@@ -71,6 +71,10 @@ export type BranchMergeErrorCode
 		| 'branch.push_rejected'
 	/** push 失敗（連線、暫時的拒絕），沒有建立；可以再試。 */
 		| 'branch.push_failed'
+	/** 分支合併影響到的主張還沒算完（D499）：和變更集的 `merge.checks_pending` 相同。 */
+		| 'branch_merge.checks_pending'
+	/** 分支合併影響到的主張算過、沒有結果（D499）：和 `merge.checks_unavailable` 相同。 */
+		| 'branch_merge.checks_unavailable'
 
 export const BRANCH_MERGE_ERROR_HTTP_STATUS: Readonly<Record<BranchMergeErrorCode, number>> = Object.freeze({
 	'branch_merge.agent_token': 403,
@@ -85,6 +89,8 @@ export const BRANCH_MERGE_ERROR_HTTP_STATUS: Readonly<Record<BranchMergeErrorCod
 	'branch_merge.result_unknown': 409,
 	'branch_merge.fetch_failed': 502,
 	'branch_merge.stopped': 409,
+	'branch_merge.checks_pending': 409,
+	'branch_merge.checks_unavailable': 409,
 	'branch.invalid_input': 400,
 	'branch.not_long_lived': 409,
 	'branch.source_not_long_lived': 409,
@@ -105,8 +111,12 @@ export class BranchMergeError extends Error {
 	readonly changeSetId: string | undefined
 	/** `branch_merge.result_unknown`：結果還不明的那一次分支合併記下的來源 commit。 */
 	readonly recordedSourceCommit: string | undefined
+	/** `branch_merge.checks_pending`：還剩幾個主張沒算完。 */
+	readonly checksPending: Readonly<{ remaining: number }> | undefined
+	/** 沒算完的主張（只在服務裡用，不回傳）：很快就會算完時等一下再試，不必讓人再按一次。 */
+	readonly waitFor: readonly string[]
 
-	constructor(code: BranchMergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string; changeSetId?: string; recordedSourceCommit?: string }> = {}) {
+	constructor(code: BranchMergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string; changeSetId?: string; recordedSourceCommit?: string; checksPending?: Readonly<{ remaining: number }>; waitFor?: readonly string[] }> = {}) {
 		super(message)
 		this.name = 'BranchMergeError'
 		this.code = code
@@ -114,6 +124,8 @@ export class BranchMergeError extends Error {
 		this.failure = options.failure
 		this.changeSetId = options.changeSetId
 		this.recordedSourceCommit = options.recordedSourceCommit
+		this.checksPending = options.checksPending
+		this.waitFor = options.waitFor ?? []
 	}
 }
 

@@ -9,7 +9,7 @@ import { openDatabase, type PlatformDatabase } from '../../src/platform/database
 import { INSTANCE_LEASE_TABLE } from '../../src/platform/instance-guard/database-lease'
 import type { TestDatabaseTarget } from './database'
 import { waitUntil } from './remote-hooks'
-import { freePort } from './workbench-server'
+import { freePort, listeningOn } from './workbench-server'
 
 /**
  * 端到端驗收（P0-20）用的伺服器：打包後的 Nitro 伺服器（`.output/server/index.mjs`，`pnpm build` 產生）當子程序，平台資料庫是
@@ -100,7 +100,7 @@ export async function startAcceptanceServer(target: TestDatabaseTarget, options:
 			await waitUntil(async () => {
 				if (exited(spawned)) throw new Error(`The acceptance server exited before it was ready (${spawned.exitCode ?? spawned.signalCode}).\n${output}`)
 				try {
-					return (await fetch(`${origin}/api/health`)).ok
+					return listeningOn(output, origin) && (await fetch(`${origin}/api/health`)).ok
 				}
 				catch {
 					return false

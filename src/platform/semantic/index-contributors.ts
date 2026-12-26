@@ -3,34 +3,43 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
-import { ClaimRunError } from './claim-runner'
+import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, indexedOperation, isOperationAnchor, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
+import { breather } from './breather'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
 import { guardAbstraction, type GuardAbstraction } from './guard-abstraction'
-import { checkExamples, compileTableForExamples, definitionReadsLifecycle, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
+import { analyzeExamples, compileTableForExamples, definitionReadsLifecycle, EXAMPLES_VALIDATE_BUDGET, operationName, returnedOnlyAfter, type ExampleFixture, type ExamplesContext, type ExamplesFinding } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
+import { shapeAnchorFindings } from './shape-anchors'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
 import { compileAnchorAssume, createEvaluationMemo, effectCompositionFindings, ruleCompositionFindings, worldResources, type EvaluationMemo, type SetOfTarget } from './expression-compile'
-import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
-import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
+import { expressionReferences, inlineTypeElements, isListChange, ruleDefinitions, ruleEffects, ruleProperties, type ExpressionReference } from './expression-format'
+import { anchorSamplingFindings, ruleSamplingFindings } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
+import { borrowedIdentityIssues, holdsInnerList, loosenIssues, MAX_RECORD_DEPTH, MAX_RESOLVED_FIELDS, NOUN_IDENTITY_TYPE, NOUN_LOOSEN, NOUN_ONLY_IF, nounFieldIssue, nounFieldReferences, nounTypeElements, onlyIfIssues, refIssue, refReferences, setOfIssue, setReferences, type StoredListType } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
-import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OUTCOME_ELEMENT_KIND, operationEventFindings, operationOutcomes, operationReferences } from './operation'
+import { chosenNouns, OPERATION_CHANGES_RELATION, OPERATION_CHOICES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationChoices, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
+import { listEffectFindings } from './effect-values'
+import { changedValueFindings, NO_INNER_LIST, nounUses, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
+import { outcomeSelectionFindings } from './outcome-selection'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
-import { effectConflictFindings, invariantProofFindings } from './operation-conclusions'
+import { rankTieFindings } from './rank-ties'
+import { replaceable } from './list-map'
+import { choiceCheckFindings } from './choice-checks'
+import { effectResultFindings } from './effect-results'
+import { choiceAnchorFindings, choiceFindings, nounsReadByAnchor, unpickedByEffect, unsourcedNouns } from './operation-choices'
+import { effectConflictFindings, effectValueFindings, invariantProofFindings } from './operation-conclusions'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
-import { DEFINED_BY_FIELD, definedByOf, describeStoredType } from './defined-by'
+import { DEFINED_BY_FIELD, definedByOf, describeStoredType, sameDefinedType } from './defined-by'
 import { cycleFindings, resolveDefinedBy } from './definition-graph'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, featureKeyScenariosOf, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, WHEN_REF_TARGET_KINDS, type SemanticResourceKind } from './schema'
 import { statementUnmarkedNumbers, unmarkedNumberMessage } from './normalization'
@@ -115,7 +124,14 @@ export const NOUN_SET_OF_RELATION = 'type.setOf'
  * 有 ref 的 list 名詞時一起讀它指到的名詞（`followedRelations`，遞移），型別才解析得到，結果和整個 Workspace 的驗證相同。
  */
 export const NOUN_REF_RELATION = 'type.ref'
+/**
+ * 欄位沿用型別的名詞（`{ noun }`，D498 (3)）：`type.noun`，結構性引用，存在、種類、循環和軟刪除由名詞的檢查（`noun.field_noun_*`）報。只看幾個資源的驗證讀到名詞時一起讀它沿用的名詞
+ * （`followedRelations`，遞移），型別才解析得到。公式直接寫的 `record` 沿用的名詞是 `expression.typeNoun`，照一般規則。
+ */
+export const NOUN_FIELD_NOUN_RELATION = 'type.noun'
 export const EXPRESSION_SET_OF_RELATION = 'expression.setOf'
+/** 公式直接寫的型別裡的清單的 ref 欄位 → 它指到的 list 名詞（D467、D508）：和名詞的 `type.ref` 相同，存在、種類和軟刪除由 Rule 的檢查報。 */
+export const EXPRESSION_REF_RELATION = 'expression.ref'
 
 /**
  * 名詞的 `definedBy` → 公式、Predicate 或決策表的輸出（D468）：內嵌元素的結構性引用，存在、種類、型別（D485）和軟刪除由名詞的檢查報（`noun.defined_by_*`，
@@ -186,10 +202,12 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
 			for (const reference of setReferences(definition.formula?.type, `${definition.path}/type`))
 				references.push({ path: reference.path, relation: EXPRESSION_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+			for (const reference of refReferences(definition.formula?.type, `${definition.path}/type`))
+				references.push({ path: reference.path, relation: EXPRESSION_REF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		}
 		// 性質也是帶 ID 的元素（D361）：同一個 ID 出現在兩個檔案時擋 merge，和公式、Predicate 相同（11 §2）。
 		for (const property of ruleProperties(data.expression)) elements.push({ id: property.id, kind: 'property', path: property.path })
-		for (const value of inlineEnumValues(data.expression)) elements.push({ id: value.id, kind: 'enumValue', path: value.path })
+		for (const element of inlineTypeElements(data.expression)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
 		// statement 的引用片段（F-03，21 §2〔共識：D324〕，`fragments.ts`）：每個不同的目標一筆結構性引用，位置是第一次出現的片段，
 		// 目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
 		for (const { id: target, index } of fragmentRefs(data.statement))
@@ -202,6 +220,9 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 				// 錨在操作上（D463、D489）：錨點 → 操作，兩層解析（操作和它的結果）在 `anchors.ts` 的 `resolveOperationAnchors`。
 				if (isRecord(anchor) && isUuidV7(anchor.operationId))
 					references.push({ path: `/anchors/${index}/operationId`, relation: ANCHOR_OPERATION_RELATION, category: 'structural', target: anchor.operationId, resolvedBy: 'contributor' })
+				// 錨在名詞上（`shape-anchors.ts`）：名詞的存在、種類和軟刪除照一般規則，欄位在 {@link checkRule}。
+				if (isRecord(anchor) && isUuidV7(anchor.nounId))
+					references.push({ path: `/anchors/${index}/nounId`, relation: ANCHOR_NOUN_RELATION, category: 'structural', target: anchor.nounId, allowed: ['noun'] })
 				// 連到的 Predicate（W-03g1，11 §7.3）：Rule 裡的內嵌元素，兩層解析在 {@link checkRule}；Impact 和只看幾個資源的驗證沿它讀 Predicate 的閉包。
 				if (isRecord(anchor) && isUuidV7(anchor.predicate))
 					references.push({ path: `/anchors/${index}/predicate`, relation: ANCHOR_PREDICATE_RELATION, category: 'structural', target: anchor.predicate, resolvedBy: 'contributor', element: true })
@@ -270,11 +291,13 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			references.push({ path: reference.path, relation: NOUN_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		for (const reference of refReferences(data.type))
 			references.push({ path: reference.path, relation: NOUN_REF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+		for (const reference of nounFieldReferences(data.type))
+			references.push({ path: reference.path, relation: NOUN_FIELD_NOUN_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		const definedBy = definedByOf(data)
 		if (definedBy) references.push({ path: `/${DEFINED_BY_FIELD}/${definedBy.kind}`, relation: NOUN_DEFINED_BY_RELATION, category: 'structural', target: definedBy.target, resolvedBy: 'contributor', element: true })
 	}
 	if (kind === 'operation') {
-		// 操作（D463、D489，`operation.ts`；21 §2「建模擴充新增的結構性引用」）：`params`、`changes` → 名詞，`creates` → Lifecycle 照一般規則（不存在、種類不對擋 merge，
+		// 操作（D463、D489，`operation.ts`；21 §2「建模擴充新增的結構性引用」）：`params`、`changes`、`returns` → 名詞，`creates` → Lifecycle 照一般規則（不存在、種類不對擋 merge，
 		// 已刪除只警告）；`events` → Lifecycle 的兩層解析（事件是公開事件）在 {@link checkOperation}。結果是內嵌元素（元素 ID 在整個 Workspace 不重複，20 §7）。
 		for (const reference of operationReferences(data)) {
 			if (reference.relation === OPERATION_EVENTS_RELATION) references.push({ path: reference.path, relation: reference.relation, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
@@ -287,7 +310,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 	return { diagnostics, references, ...(parent ? { parent } : {}), ...(names.length > 0 ? { names } : {}), ...(elements.length > 0 ? { elements } : {}) }
 }
 
-/** 操作的 `params`、`changes` 允許的目標（名詞）和 `creates` 允許的目標（Lifecycle）。 */
+/** 操作的 `params`、`changes`、`returns` 允許的目標（名詞）和 `creates` 允許的目標（Lifecycle）。 */
 const OPERATION_NOUN_TARGET_KINDS: readonly string[] = Object.freeze(['noun'])
 const OPERATION_CREATES_TARGET_KINDS: readonly string[] = Object.freeze([LIFECYCLE_RESOURCE_KIND])
 
@@ -309,8 +332,14 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		for (const finding of await operationCompositionFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)，`operation-lifecycle.ts`）：讀事件的 Lifecycle（結構性引用，只看幾個資源的驗證照樣讀得到）。
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
-		// 同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`）：證明和抽樣，和公式的抽樣共用一次 validate 的預算。
-		found.push(...await claimFindings(resource, context, { code: 'effect.conflict_check_incomplete', path: '/outcomes' }, () => effectConflictFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))))
+		// 別的操作改了這個操作回傳的名詞，或反過來（D515，`operation-returns.ts`）。
+		for (const finding of returnedElsewhereFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 系統自己挑的值（D524，`operation-choices.ts`）。
+		for (const finding of choiceFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 列在 `changes`、`returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
+		for (const finding of [...changedValueFindings(indexWorld(index), resource.id), ...returnedValueFindings(indexWorld(index), resource.id)]) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 同一個結果的好幾個 `effect` 改同一份清單（`effect-values.ts`）。
+		for (const finding of listEffectFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -343,10 +372,11 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		for (const finding of cycleFindings(indexWorld(index), { kind: 'rule', id: resource.id })) found.push({ ...finding, level: deleted ? 'warning' : 'error', file: resource.file, node: resource.id })
 	}
 	found.push(...anchorFindingsIn(resource, index))
+	found.push(...shapeAnchorFindings(resource, indexWorld(index), deleted))
 	found.push(...operationRuleFindings(resource, index))
 	found.push(...triggeredEventAnchorFindings(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))
-	found.push(...await anchorAssumeFindings(resource, index, context))
+	found.push(...anchorAssumeFindings(resource, index))
 	found.push(...idLikeFindings(resource, index, 'rule'))
 	found.push(...unmarkedNumberFindings(resource, index))
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
@@ -355,24 +385,22 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id, undefined, id => setOfTarget(index, id))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 效果（D463）：兩層的引用、型別和單位，`set` 寫了有 `definedBy` 的名詞。
 		for (const finding of effectCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
-		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
-		found.push(...await claimFindings(resource, context, { code: 'formula.sampling_incomplete', path: '/expression' }, () => ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))))
-	}
-	// 錨在操作上的 invariant 在結果的 `effect` 之後的證明（D464 (2)、D495，`operation-conclusions.ts`）：讀錨在同一個操作上的 Rule（{@link SEMANTIC_INDEX_CONTRIBUTORS}
-	// 的 `targetReferrerKinds`）。已刪除的 Rule 不證。
-	if (!deleted && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
-		found.push(...await claimFindings(resource, context, { code: 'anchor.invariant_proof_incomplete', path: '/anchors' }, () => invariantProofFindings(indexWorld(index), resource.id, context.lifecycles?.(index) ?? indexLifecycleResolver(index), samplingBudget(context))))
 	}
 	return found
 }
 
 /**
  * 錨在操作上的 Rule 要讀操作才知道的問題（B 級；Rule 實際上已刪除時降成 warning，D257）：
- * - 效果的 `set` 改了那個結果的 `changes` 沒列的名詞（`effect.change_unlisted`，11 §7.3〔共識：D463〕）。結果所在的操作照這條 Rule 的 `effect` 錨點找；
+ * - 效果的 `set` 改了那個結果的 `changes`、`returns` 都沒列的名詞（`effect.change_unlisted`，11 §7.3〔共識：D463〕）。結果所在的操作照這條 Rule 的 `effect` 錨點找；
  *   操作或結果解析不到時由錨點的兩層解析報（`anchor.operation_*`、`anchor.outcome_*`），這裡不重複報。
  * - `condition`、`permission` 錨點連到的 Predicate 讀了這個操作的結果觸發的 Lifecycle 的狀態（不限寫法：閉包裡的 `{ state }`，或沿決策表的輸出、由定義算出的名詞讀到
  *   那份 Lifecycle 的欄或狀態）（`anchor.operation_reads_triggered_state`，
  *   11 §7.3〔推得：D463、D489〕）：條件在操作之前判斷，那份 Lifecycle 的狀態由這個操作改。
+ * - 讀了這個操作會回傳（`returns`）、沒有 `definedBy` 的名詞（D515；有 `definedBy` 的操作前也照定義算）：`condition`、`permission` 的 Predicate 或決定結果的決策表（`anchor.operation_reads_returned_noun`），`effect` 的 `set`
+ *   （`effect.reads_returned_noun`；list 的 `map` 讀它自己原來的值，也算）。都沿公式、`definedBy`、決策表的輸出往上找，訊息說出是經過哪個名詞讀到的。回傳的值操作之後才有，這些都用操作前的值算。
+ * - 讀了系統挑的名詞、這裡卻沒有它的值（D524 (6)）：`condition`、`permission` 讀這個操作挑的任何名詞，`choice`、`invariant` 讀只有別的結果才挑的（`anchor.operation_reads_chosen_noun`），`effect` 讀它的結果沒有挑的
+ *   （`effect.reads_unpicked_noun`）。
+ * - 五種都一樣：讀了別的操作挑的、在這個操作裡沒有來源的名詞（D528，`unsourcedNouns`；`anchor.operation_reads_unsourced_noun`、`effect.reads_unsourced_noun`）。
  */
 function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
 	const anchors = anchorsOf(resource.data)
@@ -383,6 +411,13 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		const target = indexedOperation(index, id)
 		return target?.kind === 'operation' && target.data !== undefined ? target.data : undefined
 	}
+	const world = indexWorld(index)
+	/** 讀到沒有來源的名詞（D528）的訊息。 */
+	const unsourced = (operation: string, noun: string, through: readonly string[], who: string, { code, path }: Readonly<{ code: string; path: string }>) => {
+		const shown = world.keyOf(noun) ?? noun
+		const pickers = nounUses(world).choices.get(noun)!.map(id => operationName(world, id))
+		found.push({ level, code, path, target: noun, message: `${who} reads ${shownRead(world, noun, through)}, which only the operation${pickers.length === 1 ? '' : 's'} ${pickers.join(', ')} let${pickers.length === 1 ? 's' : ''} the system pick. A picked value belongs to the one call that picks it and is not stored, so nothing gives ${shown} a value in the operation ${operationName(world, operation)}. If the caller gives it, list it in the params; if the system picks it here too, list it in the choices of the outcome; if it is the value picked earlier, let an effect of the operation that picks it store it in another noun, and read that noun (11 §2, D528).`, file: resource.file, node: resource.id })
+	}
 	const effectAnchors = anchors.filter(isOperationAnchor).filter(anchor => anchor.kind === 'effect' && anchor.outcome !== undefined)
 	for (const effect of ruleEffects(resource.data.expression)) {
 		const anchor = effectAnchors.find(item => item.outcome === effect.outcome)
@@ -390,21 +425,58 @@ function operationRuleFindings(resource: IndexedResource, index: DerivedIndex): 
 		const outcome = data === undefined ? undefined : operationOutcomes(data).find(item => item.id === effect.outcome)
 		if (!anchor || !outcome) continue
 		for (const noun of Object.keys(effect.set)) {
-			if (outcome.changes.includes(noun)) continue
-			found.push({ level, code: 'effect.change_unlisted', path: jsonPointer(`${effect.path}/set`, noun), target: noun, message: `The effect for the outcome ${outcome.key} sets ${indexWorld(index).keyOf(noun) ?? noun}, which is not in that outcome's changes; add it to the changes of ${outcome.key} on the operation ${anchor.operationId}, or leave it out of the effect (11 §7.3, D463).`, file: resource.file, node: resource.id })
+			// 清單的形狀不對（手改 Git）時不知道列了什麼，A 級已經報了。
+			if (outcomeRepaired(outcome) || outcome.changes.includes(noun) || outcomeReturns(outcome, noun)) continue
+			// 操作用到 `returns` 時訊息兩種都說；沒有用到的操作訊息照舊。
+			const [missing, fix] = returnedNouns(operationOutcomes(data)).size > 0
+				? ['which is in neither that outcome\'s changes nor its returns', `add it to the changes (stored data) or the returns (given to the caller) of ${outcome.key}`]
+				: ['which is not in that outcome\'s changes', `add it to the changes of ${outcome.key}`]
+			found.push({ level, code: 'effect.change_unlisted', path: jsonPointer(`${effect.path}/set`, noun), target: noun, message: `The effect for the outcome ${outcome.key} sets ${world.keyOf(noun) ?? noun}, ${missing}; ${fix} on the operation ${anchor.operationId}, or leave it out of the effect (11 §7.3, D463).`, file: resource.file, node: resource.id })
+		}
+		for (const [noun, { path, through }] of returnedReadByEffect(world, effect, unpickedByEffect(world, anchor.operationId, outcome.id))) {
+			const picking = world.operation(anchor.operationId)!.outcomes.filter(item => chosenNouns(item).includes(noun)).map(item => item.key).join(', ')
+			found.push({ level, code: 'effect.reads_unpicked_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shownRead(world, noun, through)}, which the system picks only in the outcome ${picking}, so it has no value here. Add it to the choices of ${outcome.key}, or read something else (11 §7.3, D524).`, file: resource.file, node: resource.id })
+		}
+		for (const [noun, { path, through }] of returnedReadByEffect(world, effect, unsourcedNouns(world, anchor.operationId))) unsourced(anchor.operationId, noun, through, `The effect for the outcome ${outcome.key}`, { code: 'effect.reads_unsourced_noun', path })
+		for (const [noun, { path, through }] of returnedReadByEffect(world, effect, returnedOnlyAfter(world, anchor.operationId))) {
+			const shown = world.keyOf(noun) ?? noun
+			const own = Object.hasOwn(effect.set, noun) && isListChange(effect.set[noun]) && path.startsWith(jsonPointer(`${effect.path}/set`, noun))
+			found.push({ level, code: 'effect.reads_returned_noun', path, target: noun, message: `The effect for the outcome ${outcome.key} reads ${shownRead(world, noun, through)}, which the operation ${anchor.operationId} returns: a returned value exists only after the outcome, and an effect reads the values before the operation. ${own ? `map and edit change the items the list already has, and ${shown} has none before the operation. ${replaceable(world.noun(noun)!.type as StoredListType) ? 'Set the whole list to a list formula ({ formula: <name> }) instead' : `The items of ${shown} hold a list, or a set of texts, integers or refs, and a list with such items cannot be replaced by a formula yet: take ${shown} out of the effect and say what it contains in the statement of a Rule`}` : `Read what ${shown} is computed from instead${holdsInnerList(world.noun(noun)?.type) ? `; for the list in it ${NO_INNER_LIST}` : ''}`} (11 §2, §7.3).`, file: resource.file, node: resource.id })
 		}
 	}
-	const world = indexWorld(index)
 	for (const [position, anchor] of anchors.entries()) {
-		if (!isOperationAnchor(anchor) || (anchor.kind !== 'condition' && anchor.kind !== 'permission') || anchor.predicate === undefined) continue
+		if (!isOperationAnchor(anchor) || anchor.kind === 'effect') continue
 		const data = operationOf(anchor.operationId)
 		if (data === undefined) continue
+		const reading = `This ${anchor.kind} of the operation ${operationName(world, anchor.operationId)}${anchor.predicate === undefined ? ' is decided by a table that' : ''}`
+		for (const [noun, through] of nounsReadByAnchor(world, resource.id, resource.data, anchor, unsourcedNouns(world, anchor.operationId))) unsourced(anchor.operationId, noun, through, reading, { code: 'anchor.operation_reads_unsourced_noun', path: `/anchors/${position}${anchor.predicate === undefined ? '' : '/predicate'}` })
+		if (anchor.kind === 'invariant') {
+			// 只有別的結果才挑的名詞，這個結果之後沒有它的值（D524 (6)）。操作後的值照規則讀，其他的讀法不限制。
+			const outcome = operationOutcomes(data).find(item => item.id === anchor.outcome)
+			if (!outcome || outcomeRepaired(outcome)) continue
+			for (const [noun, through] of nounsReadByAnchor(world, resource.id, resource.data, anchor, unpickedByEffect(world, anchor.operationId, outcome.id))) {
+				const picking = operationOutcomes(data).filter(item => chosenNouns(item).includes(noun)).map(item => item.key).join(', ')
+				found.push({ level, code: 'anchor.operation_reads_chosen_noun', path: `/anchors/${position}/predicate`, target: noun, message: `This invariant of the outcome ${outcome.key} reads ${shownRead(world, noun, through)}, which the system picks only in the outcome ${picking}, so it has no value after ${outcome.key}. Anchor the invariant on ${picking}, add the noun to the choices of ${outcome.key}, or read something else (11 §2, D524).`, file: resource.file, node: resource.id })
+			}
+			continue
+		}
+		if (anchor.kind === 'choice') for (const finding of choiceAnchorFindings(world, anchor, `/anchors/${position}`)) found.push({ ...finding, level, file: resource.file, node: resource.id })
+		else for (const [noun, through] of returnedReadByCondition(world, resource.id, resource.data, anchor, operationChoices(operationOutcomes(data)))) {
+			found.push({ level, code: 'anchor.operation_reads_chosen_noun', path: `/anchors/${position}${anchor.predicate === undefined ? '' : '/predicate'}`, target: noun, message: `This ${anchor.kind} of the operation ${anchor.operationId} ${anchor.predicate === undefined ? 'is decided by a table that reads' : 'reads'} ${shownRead(world, noun, through)}, which the system picks only after an outcome is selected; a ${anchor.kind} is judged before that. State what the pick must meet in a Rule anchored as { operationId, kind: "choice", outcome, predicate } instead (11 §7.3, D524).`, file: resource.file, node: resource.id })
+		}
+		// 決定結果的決策表（D489 (2)）：錨點不寫 `predicate`，表的欄讀什麼就是條件讀什麼。
+		for (const [noun, through] of returnedReadByCondition(world, resource.id, resource.data, anchor, returnedOnlyAfter(world, anchor.operationId))) {
+			const shown = world.keyOf(noun) ?? noun
+			found.push({ level, code: 'anchor.operation_reads_returned_noun', path: `/anchors/${position}${anchor.predicate === undefined ? '' : '/predicate'}`, target: noun, message: `This ${anchor.kind} of the operation ${anchor.operationId} ${anchor.predicate === undefined ? 'is decided by a table that reads' : 'reads'} ${shownRead(world, noun, through)}, which an outcome of that operation returns; a condition or permission is judged before the operation, and a returned value exists only after it. Read what ${shown} is computed from instead (11 §2, §7.3).`, file: resource.file, node: resource.id })
+		}
+		if (anchor.predicate === undefined) continue
 		const triggered = new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_EVENTS_RELATION).map(reference => reference.target))
 		// `creates` 的 Lifecycle（D493 (3)）：建立之前主體還不存在，同樣是 B 級；同一份也被觸發時只報觸發的那一種。
 		const created = new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_CREATES_RELATION && !triggered.has(reference.target)).map(reference => reference.target))
 		for (const lifecycleId of [...created].filter(id => definitionReadsLifecycle(world, anchor.predicate!, id)).sort())
-			found.push({ level, code: 'anchor.operation_reads_created_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, whose new subject an outcome of that operation creates; before the operation the subject does not exist, so a condition or permission cannot read its state (11 §7.3, D463, D493).`, file: resource.file, node: resource.id })
-		if (triggered.size === 0) continue
+			found.push({ level, code: 'anchor.operation_reads_created_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, whose new subject an outcome of that operation creates; before the operation the subject does not exist, so this ${anchor.kind} cannot read its state (11 §7.3, D463, D493).`, file: resource.file, node: resource.id })
+		// 系統挑值時讀的是操作前的狀態，不是用狀態決定結果，所以可以讀被觸發的。
+		if (triggered.size === 0 || anchor.kind === 'choice') continue
 		// 不限寫法（D463 (2)）：直接讀狀態，或沿決策表的輸出、由定義算出的名詞讀到有那份 Lifecycle 的欄、讀它的狀態的上游。
 		for (const lifecycleId of [...triggered].filter(id => definitionReadsLifecycle(world, anchor.predicate!, id)).sort())
 			found.push({ level, code: 'anchor.operation_reads_triggered_state', path: `/anchors/${position}/predicate`, target: lifecycleId, message: `This ${anchor.kind} of the operation ${anchor.operationId} reads the state of the Lifecycle ${lifecycleId}, which an outcome of that operation triggers an event of; a condition or permission is judged before the operation, so it cannot depend on a state the operation changes (11 §7.3, D463, D489).`, file: resource.file, node: resource.id })
@@ -431,7 +503,13 @@ function triggeredEventAnchorFindings(resource: IndexedResource, index: DerivedI
 		if (!triggers || triggers.length === 0) continue
 		const operations = [...new Set(triggers.map(item => operationKey(world, item.operation)))].sort()
 		const shown = lifecycle.model?.eventKey(anchor.event) ?? anchor.event
-		found.push({ level, code: 'anchor.event_triggered_by_operation', path: `/anchors/${position}/event`, target: anchor.lifecycleId, message: `The event ${shown} of the Lifecycle ${anchor.lifecycleId} is triggered by the operation${operations.length === 1 ? '' : 's'} ${operations.join(', ')}, so its anchors belong on the operation: anchor this ${anchor.kind} Rule on ${operations.length === 1 ? 'it' : 'one of them'} with { operationId, kind${anchor.kind === 'condition' || anchor.kind === 'permission' ? '' : ', outcome'} } (an event is either triggered by operations or an environment event, 11 §7.3, D463).`, file: resource.file, node: resource.id })
+		const where = operations.length === 1 ? 'it' : 'one of them'
+		// 操作不收 `data`：資料上的後果是 `effect`，資料合不合法是 `condition`（11 §7.3，D463）。條件的 `outcome` 只有用決策表決定結果時不寫（D489 (1)）。
+		const refusing = 'outcome: <the failure outcome when it does not hold> } (without outcome when the decision table of this Rule decides the outcome)'
+		const how = anchor.kind === 'data'
+			? `anchor what this Rule says happens to the data on ${where} with { operationId, kind: "effect", outcome }, or which data it accepts with { operationId, kind: "condition", ${refusing}`
+			: `anchor this ${anchor.kind} Rule on ${where} with { operationId, kind, ${anchor.kind === 'condition' || anchor.kind === 'permission' ? refusing : 'outcome }'}`
+		found.push({ level, code: 'anchor.event_triggered_by_operation', path: `/anchors/${position}/event`, target: anchor.lifecycleId, message: `The event ${shown} of the Lifecycle ${anchor.lifecycleId} is triggered by the operation${operations.length === 1 ? '' : 's'} ${operations.join(', ')}, so its anchors belong on the operation: ${how} (an event is either triggered by operations or an environment event, 11 §7.3, D463).`, file: resource.file, node: resource.id })
 	}
 	return found
 }
@@ -442,27 +520,42 @@ function operationKey(world: ExpressionWorld, id: string): string {
 	return typeof key === 'string' ? key : id
 }
 
+/** 主張的診斷加上所在的資源。執行主張的地方沒有結果（`ClaimRunError`，例如 worker 死掉）時丟出去，不能當成沒有矛盾；不等的閘門不會走到（D499）。 */
+const placed = (resource: IndexedResource, findings: readonly (Diagnostic & Readonly<{ level: 'advisory' }>)[]): readonly ValidationDiagnostic[] => findings.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+
 /**
- * 一個資源的主張的診斷（D499）。執行主張的地方沒有結果（`ClaimRunError`，例如 worker 死掉）時：
- * - 整個 Workspace 的驗證（validate、merge、交接）丟出去，不能當成沒有矛盾；
- * - 寫入的回應（`focused`）不能讓已經成功的寫入失敗，也不擋任何事：其他診斷照樣列，這幾個主張列一筆檢查沒有完成，講明還沒有結果。
+ * 一條 Rule 的主張（{@link IndexContributor.claims}）：公式、Predicate、性質（W-03g2，11 §6）；寫了 `assume` 的 invariant 錨點，只有算進來的才抽樣（`invariant-anchors.ts`：
+ * Lifecycle 存在而且沒有軟刪除、錨定處解析得到、Predicate 現存）；`effect` 會不會讀到沒給的值（D498 (1)）和錨在操作上的 invariant 在結果的 `effect` 之後的證明（D464 (2)、D495，都在 `operation-conclusions.ts`，讀錨在同一個操作上的
+ * Rule，{@link SEMANTIC_INDEX_CONTRIBUTORS} 的 `targetReferrerKinds`）。都是建議性診斷。內容本身不合法的、已刪除的、同一個 ID 的第二份檔案不檢查。
  */
-async function claimFindings(resource: IndexedResource, context: ValidationContext, missing: Readonly<{ code: string; path: string }>, check: () => Promise<readonly (Diagnostic & Readonly<{ level: 'advisory' }>)[]>): Promise<readonly ValidationDiagnostic[]> {
-	try { return (await check()).map(finding => ({ ...finding, file: resource.file, node: resource.id })) }
-	catch (error) {
-		if (context.focused !== true || !(error instanceof ClaimRunError)) throw error
-		return [{ ...missing, level: 'advisory', kind: 'checkIncomplete', message: `The proofs and samples here have no result, so contradictions they would find are not listed: ${error.message} Run validate to check them again; the merge does not pass without a result (11 §6, D499).`, file: resource.file, node: resource.id }]
+async function ruleClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+	const world = indexWorld(index)
+	if (world.rule(resource.id)?.file !== resource.file || resourceDeleted(index, resource)) return []
+	const found: ValidationDiagnostic[] = []
+	const anchors = anchorsOf(resource.data)
+	if (anchors.some(anchor => anchor.assume !== undefined)) {
+		const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
+		for (const [position, anchor] of anchors.entries()) {
+			if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined || !counted.has(position)) continue
+			found.push(...placed(resource, await anchorSamplingFindings(world, resource.id, position, context.claims)))
+		}
 	}
+	if (!diagnosticsFree(resource)) return found
+	if (Object.hasOwn(resource.data, 'expression'))
+		found.push(...placed(resource, await ruleSamplingFindings(world, resource.id, context.claims)), ...placed(resource, rankTieFindings(world, resource.id)))
+	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
+	found.push(...placed(resource, await effectValueFindings(world, resource.id, lifecycles, context.claims)))
+	found.push(...placed(resource, await invariantProofFindings(world, resource.id, lifecycles, context.claims)))
+	return found
 }
 
-/** 一次 validate 共用的抽樣預算（`context.run`）；沒有 `run` 時每次一份。 */
-function samplingBudget(context: ValidationContext): { remaining: number } {
-	let budget = context.run ? samplingBudgets.get(context.run) : undefined
-	if (!budget) {
-		budget = { remaining: SAMPLING_VALIDATE_BUDGET }
-		if (context.run) samplingBudgets.set(context.run, budget)
-	}
-	return budget
+/** 一個操作的主張：同一個結果的兩個 `effect` 不一致（D464 (2)、D495，`operation-conclusions.ts`），系統挑不挑得到值（D524，`choice-checks.ts`），操作後的值合不合型別（D519，`effect-results.ts`），和有沒有輸入選得到每個結果（D531，`outcome-selection.ts`）。 */
+async function operationClaims(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+	const world = indexWorld(index)
+	if (resource.deleted || fullSemanticCheck('operation', resource).length > 0 || world.operation(resource.id)?.file !== resource.file) return []
+	const lifecycles = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
+	const selection = await outcomeSelectionFindings(world, resource.id, lifecycles, context.claims, context.exampleRows ? async () => (await scenarioExamples(index, context)).selected.get(resource.id) ?? new Set() : undefined)
+	return placed(resource, [...await effectConflictFindings(world, resource.id, lifecycles, context.claims), ...await choiceCheckFindings(world, resource.id, lifecycles, context.claims, selection.never), ...await effectResultFindings(world, resource.id, lifecycles, context.claims), ...selection.findings])
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */
@@ -481,21 +574,17 @@ function anchorPredicateFindings(resource: IndexedResource, index: DerivedIndex)
 
 /**
  * invariant 錨點的 `assume`（W-03g2；11 §6「抽樣和 `assume`」〔共識：D368〕）：`assume` 和連到的 Predicate 組合起來的錯誤（error，擋 merge；Rule 實際上已刪除時
- * 只警告），以及在 `assume` 下抽樣的結果（建議性）。只有算進來的錨點才抽樣（`invariant-anchors.ts`：Rule 沒有刪除、Lifecycle 存在而且沒有軟刪除、錨定處解析得到、
- * Predicate 現存）；抽樣和公式的抽樣共用一次 validate 的預算。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
+ * 只警告）。在 `assume` 下抽樣的結果是主張（{@link ruleClaims}）。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
  */
-async function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
 	const anchors = anchorsOf(resource.data)
 	if (!anchors.some(anchor => anchor.assume !== undefined)) return []
 	const world = indexWorld(index)
 	if (world.rule(resource.id)?.file !== resource.file) return []
-	const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
 	const found: ValidationDiagnostic[] = []
 	for (const [position, anchor] of anchors.entries()) {
 		if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) continue
 		for (const finding of compileAnchorAssume(world, resource.id, anchor.predicate, anchor.assume, `/anchors/${position}/assume`).findings) found.push({ ...finding, file: resource.file, node: resource.id })
-		if (!counted.has(position)) continue
-		found.push(...await claimFindings(resource, context, { code: 'anchor.sampling_incomplete', path: `/anchors/${position}/assume` }, () => anchorSamplingFindings(world, resource.id, position, samplingBudget(context))))
 	}
 	return found
 }
@@ -619,8 +708,42 @@ async function checkEventPath(resource: IndexedResource, index: DerivedIndex): P
  */
 async function checkScenarioExamples(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	if (!Object.hasOwn(resource.data, EXAMPLES_FIELD)) return []
-	const found = await checkExamples(resource.data, resource.deleted, indexExamplesContext(index, context, { invariants: true }))
+	// 只看幾個資源的驗證裡，只為別的檢查讀進來的 Scenario（例如寫到的操作的例子）診斷不會列出來，不必算。
+	if (context.written && !context.written.has(resource.file)) return []
+	const found = (await scenarioExamples(index, context)).findings.get(resource.file) ?? []
 	return found.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+}
+
+/** 一份索引裡全部 Scenario 的例子表檢查一次的結果：每個檔案的診斷，和每個操作有哪些結果真的有列算得出來（D531）。 */
+type ScenarioExamples = Readonly<{ findings: ReadonlyMap<string, readonly ExamplesFinding[]>; selected: ReadonlyMap<string, ReadonlySet<string>> }>
+const scenarioExampleResults = new WeakMap<DerivedIndex, Promise<ScenarioExamples>>()
+
+/**
+ * 照檔案的順序檢查全部的例子表，每份索引一次：Scenario 的檢查和操作的主張（D531）用同一份，誰先要都一樣，求值預算也只用一次。
+ * 只留診斷和算出的結果，求值的東西算完就丟掉（PR #296 review）；失敗的不留著。
+ */
+function scenarioExamples(index: DerivedIndex, context: ValidationContext): Promise<ScenarioExamples> {
+	let found = scenarioExampleResults.get(index)
+	if (!found) {
+		found = checkScenarios(index, { ...context, run: {} })
+		scenarioExampleResults.set(index, found)
+		found.catch(() => scenarioExampleResults.delete(index))
+	}
+	return found
+}
+
+async function checkScenarios(index: DerivedIndex, context: ValidationContext): Promise<ScenarioExamples> {
+	const findings = new Map<string, readonly ExamplesFinding[]>()
+	const selected = new Map<string, Set<string>>()
+	const breathe = breather()
+	for (const resource of index.resources) {
+		if (resource.kind !== 'scenario' || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
+		const analysis = await analyzeExamples(resource.data, resource.deleted, indexExamplesContext(index, context, { invariants: true }))
+		findings.set(resource.file, analysis.findings)
+		if (analysis.selected) selected.set(analysis.selected.operation, new Set([...selected.get(analysis.selected.operation) ?? [], ...analysis.selected.outcomes]))
+		await breathe()
+	}
+	return { findings, selected }
 }
 
 /**
@@ -665,7 +788,6 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 }
 const budgets = new WeakMap<object, { remaining: number }>()
 const evaluationMemos = new WeakMap<object, EvaluationMemo>()
-const samplingBudgets = new WeakMap<object, { remaining: number }>()
 
 /** 一份索引裡連到 Predicate 的 invariant 錨點（`invariant-anchors.ts`）。每份索引建一次。 */
 export function indexInvariantAnchors(index: DerivedIndex): InvariantAnchorIndex {
@@ -743,6 +865,55 @@ function refFindings(resource: IndexedResource, index: DerivedIndex): readonly V
 	return found
 }
 
+/**
+ * 欄位沿用型別的名詞（`{ noun }`，D485、D498 (3)，11 §2）：要指到有型別的名詞（list 名詞是裡面的清單，D508）。不存在（`noun.field_noun_missing`）、不是名詞或沒有型別（`noun.field_noun_kind`）、
+ * 沿著這些欄位繞回自己（`noun.field_noun_cycle`）、換成實際的型別之後太大（`noun.field_noun_limit`），拿它當識別欄位而型別不合（`noun.identity_type`），或 `onlyIf` 看它而它不是有那些值的 enum（`noun.only_if`，D509）是 B 級的資料不一致
+ * （D472）：error，擋 merge 和 G2；這個名詞本身已刪除時只警告（D483）。指到已刪除的名詞是 warning（`noun.field_noun_deleted`，D110）。指錯時這個名詞在公式裡當成沒有型別。
+ */
+function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const references = nounFieldReferences(resource.data.type)
+	if (references.length === 0) return []
+	const found: ValidationDiagnostic[] = []
+	const holderDeleted = resourceDeleted(index, resource)
+	const level = holderDeleted ? 'warning' as const : 'error' as const
+	const world = indexWorld(index)
+	let cyclic = false
+	for (const reference of references) {
+		const target = setOfTarget(index, reference.target)
+		const problem = nounFieldIssue(reference.target, target)
+		const at = { path: reference.path, file: resource.file, node: resource.id, target: reference.target }
+		if (problem) found.push({ level, code: target ? 'noun.field_noun_kind' : 'noun.field_noun_missing', message: problem, ...at })
+		else if (fieldNounReaches(world, reference.target, resource.id)) {
+			cyclic = true
+			found.push({ level, code: 'noun.field_noun_cycle', message: `This field takes the type of the noun ${reference.target}, whose own fields lead back to this noun, so the type would never end; take the type of a noun that does not contain this one, or point at an item of a list with a ref (11 §2, D498).`, ...at })
+		}
+		else if (target?.deleted && !holderDeleted) found.push({ level: 'warning', code: 'noun.field_noun_deleted', message: `noun names the noun ${reference.target}, which is deleted; the field keeps its type, but restore the noun or point noun at a live one (D110, D498).`, ...at })
+	}
+	if (world.noun(resource.id)?.file !== resource.file) return found
+	const type = world.noun(resource.id)?.type
+	const at = { file: resource.file, node: resource.id }
+	// 每個名詞自己都有型別，合起來卻太大：循環裡的、或沿用的名詞自己有問題時，先修那個。
+	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
+	for (const { path, message } of borrowedIdentityIssues(resource.data.type, type, '/type')) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message, ...at })
+	for (const { path, message } of onlyIfIssues(resource.data.type, noun => world.noun(noun)?.type, '/type')) found.push({ level, code: NOUN_ONLY_IF, path, message, ...at })
+	for (const { path, message } of loosenIssues(resource.data.type, id => world.noun(id) && { key: world.keyOf(id) ?? id, type: world.noun(id)!.type })) found.push({ level, code: NOUN_LOOSEN, path, message, ...at })
+	return found
+}
+
+/** 從 `from` 沿著沿用型別的欄位走不走得到 `target`。 */
+function fieldNounReaches(world: ExpressionWorld, from: string, target: string): boolean {
+	const seen = new Set<string>()
+	const queue = [from]
+	while (queue.length > 0) {
+		const id = queue.pop()!
+		if (id === target) return true
+		if (seen.has(id)) continue
+		seen.add(id)
+		queue.push(...nounFieldReferences(world.noun(id)?.data.type).map(reference => reference.target))
+	}
+	return false
+}
+
 const DEFINED_BY_LABEL: Readonly<Record<string, string>> = Object.freeze({ formula: 'a formula', predicate: 'a predicate', output: 'a decision table output' })
 
 /**
@@ -772,8 +943,17 @@ function definedByFindings(resource: IndexedResource, index: DerivedIndex): read
 			found.push({ level, code: 'noun.defined_by_kind', message: `definedBy.${resolved.kind} names the ${resolved.actual} ${resolved.target}, not ${wanted} (11 §2, D468).`, ...at })
 			break
 		case 'type': {
-			const noun = world.noun(resource.id)
-			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(noun?.type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of and enum values (D485). Write the formula's or output's type as { noun: <this noun> }.`, ...at })
+			const type = world.noun(resource.id)?.type
+			// 決策表的輸出和 Predicate 一定有值（D498 (1)）：可以不給的名詞只能拿掉自己的 `optional`，把輸出的型別寫成 `{ noun }` 也不會相同。
+			const required = resolved.kind !== 'formula' && type !== undefined && type.type !== 'list' && type.optional === true ? { ...type, optional: undefined } : undefined
+			// 兩邊各自寫了一樣的欄位或 enum 值：寫出來看不出差別，要說不同的是 ID。
+			const [own, wants] = [describeStoredType(type), describeStoredType(resolved.type)]
+			const fixes = [
+				...(own === wants ? ['They read the same, but fields and enum values written in two places have different IDs, so they are different types (D485, D504).'] : []),
+				...(required ? [`A ${resolved.kind === 'output' ? 'decision table output' : 'Predicate'} always has a value: remove optional from this noun's type.`] : []),
+				...(required && resolved.type.type !== 'list' && sameDefinedType(required, resolved.type) ? [] : resolved.type.type === 'list' ? ['A noun cannot be computed by a formula that gives a list yet: remove definedBy, and read the list with { formula } where it is needed.'] : ['Write the formula\'s or output\'s type as { noun: <this noun> }.']),
+			]
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${own}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${wants}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, pattern (compared as written), of, maxItems of a set, enum values, optional and onlyIf (D485, D498, D509). ${fixes.join(' ')}`, ...at })
 			break
 		}
 		default:
@@ -794,13 +974,15 @@ function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
 	const node = nodes.find(item => item.kind === 'noun') ?? nodes[0]
 	if (!node) return undefined
 	const resource = node.kind === 'noun' ? index.resources.find(item => item.kind === 'noun' && item.id === id && item.file === node.file) : undefined
-	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type: resource.data.type } : {}) }
+	// 由另一個名詞放寬而來的型別（`loosen`）要看實際的型別才知道是不是清單。
+	const actual = resource && isRecord(resource.data.type) && Object.hasOwn(resource.data.type, 'noun') ? indexWorld(index).noun(id)?.type : undefined
+	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type: resource.data.type } : {}), ...(actual ? { actual } : {}) }
 }
 
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
 const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
 	rule: (resource, index, context) => checkRule(resource, index, context),
-	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...definedByFindings(resource, index)],
+	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...fieldNounFindings(resource, index), ...definedByFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
 	operation: async (resource, index, context) => checkOperation(resource, index, context),
@@ -819,6 +1001,12 @@ function dataInconsistencyFindings(kind: SemanticResourceKind, resource: Indexed
 	return found.map(item => ({ ...item, level, file: resource.file, node: resource.id }))
 }
 
+/** 引用同一個名詞的其他操作也要讀（D515）：一個操作回傳的名詞，別的操作不能改它，兩邊都報（`returnedElsewhereFindings`）。 */
+const OPERATION_NOUN_REFERRERS: Readonly<Record<string, readonly string[]>> = Object.freeze(Object.fromEntries([OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_CHOICES_RELATION].map(relation => [relation, ['operation']])))
+
+/** 有 ref 指到操作改的清單的名詞，和用到那些名詞的值的資源（D519、D520）。 */
+const OPERATION_NOUN_HOLDERS = Object.freeze({ kind: 'noun', referrers: Object.freeze(['operation', 'rule', 'scenario', 'fixture']) })
+
 /** 語意節點的六個集合（`story`、`feature`、`rule`、`scenario`、`noun`、`operation`）。 */
 export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map((kind) => {
 	const own = SEMANTIC_CHECKS[kind]
@@ -827,16 +1015,22 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		directory: SEMANTIC_DIRECTORIES[kind],
 		extract: (resource: IndexedResource) => extract(kind, resource),
 		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
+		...(kind === 'rule' ? { claims: ruleClaims } : kind === 'operation' ? { claims: operationClaims } : {}),
 		// 操作也是引用方（D463 (4)）：Lifecycle 的條件事件、Rule 的事件錨點和 `eventPath` 經過的事件要知道哪些操作觸發它。
 		...(kind === 'rule' || kind === 'operation' ? { referrerSource: true } : {}),
+		// 讀到的名詞是不是別的操作挑的、有沒有操作存著它（D528）：要讀引用閉包裡的名詞的操作（`closureReferrers`）。
 		// 錨在操作上的 invariant 的證明（D464 (2)、D495）：讀錨在同一個操作上的其他 Rule（結果的合成和 `effect`），和操作的結果觸發、建立的 Lifecycle。
-		...(kind === 'rule' ? { targetReferrerKinds: { [ANCHOR_RELATION]: ['operation'], [ANCHOR_OPERATION_RELATION]: ['rule'] }, targetReferences: { [ANCHOR_OPERATION_RELATION]: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] } } : {}),
+		...(kind === 'rule' ? { targetReferrerKinds: { [ANCHOR_RELATION]: ['operation'], [ANCHOR_OPERATION_RELATION]: ['rule'] }, targetReferences: { [ANCHOR_OPERATION_RELATION]: [OPERATION_EVENTS_RELATION, OPERATION_CREATES_RELATION] }, closureReferrers: { [ANCHOR_OPERATION_RELATION]: ['operation'] } } : {}),
 		// 操作的結果的合成（D463 (3)）：要讀錨在它上面的 Rule，和那些 Rule 的決策表讀到的定義。
-		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true } : {}),
+		// 沒查完選不選得到的結果（D531）：看測它的 Scenario 的列算出什麼，要讀那些 Scenario 的檢查讀的全部。
+		// 操作後的值（D519）：要讀 ref 指到它改的清單的名詞，和那些名詞有沒有操作存下來、是不是只當型別用（D520，`noun-uses.ts`）。
+		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true, targetReferrerKinds: OPERATION_NOUN_REFERRERS, targetHolders: { [OPERATION_CHANGES_RELATION]: OPERATION_NOUN_HOLDERS, [OPERATION_RETURNS_RELATION]: OPERATION_NOUN_HOLDERS }, checkedWithReferrers: ['scenario'] } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
-		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
-		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
+		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION, EXPRESSION_REF_RELATION] } : {}),
+		// 讀進來的操作列的名詞也讀：主張切出來的內容帶著它們（`claim-slice.ts`），少一個，換出來的 ID、樣本和反例就和整個 Workspace 的驗證不同。
+		...(kind === 'operation' ? { followedRelations: [OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_CHOICES_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 		// 受測的操作（D464）：錨在它上面的 Rule 和它們的閉包（`EXAMPLES_OPERATION_RELATION`）。

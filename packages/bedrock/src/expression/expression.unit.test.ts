@@ -133,7 +133,7 @@ describe('defineExpression', () => {
 		expect(codes(formula({ op: 'sum', list: 'nope', of: { field: 'x' } })))
 			.toEqual([['UNKNOWN_NOUN', ['formulas', 'f', 'expression', 'list']]])
 		expect(codes(formula({ op: 'sum', list: 'list', of: { op: 'sum', list: 'list', of: { field: 'x' } } })))
-			.toEqual([['NESTED_SUM', ['formulas', 'f', 'expression', 'of']]])
+			.toEqual([['UNKNOWN_ITEM', ['formulas', 'f', 'expression', 'of', 'of']]])
 		expect(codes(formula({ op: 'sum', list: 'list', of: { field: 'x' }, where: { predicate: 'p' } })))
 			.toEqual([['FIELD_OUTSIDE_LIST', ['formulas', 'f', 'expression', 'where']]])
 		expect(codes({ nouns, formulas: { f: { type: { type: 'integer' }, expression: { op: 'sum', list: 'list', of: { field: 'x' }, where: { predicate: 'p' } } } }, predicates: { p: { predicate: { op: 'eq', args: [{ noun: 'n' }, { noun: 'n' }] } } } }))

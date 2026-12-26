@@ -1,6 +1,6 @@
 // 決策表的暴力 oracle：在有限的值域上列舉每一組輸入，直接照 docs/decision/table-format.md 的語意算出結果。
 // 刻意不用 src 的任何程式（十進位、格點、編譯後的表），數值一律換成 10^-SCALE 的整數比較。
-import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableType, DecisionTableValue } from '../../../src/decision/table-types'
+import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableInterval, DecisionTableType, DecisionTableValue } from '../../../src/decision/table-types'
 
 export const SCALE = 24
 
@@ -56,7 +56,8 @@ export function allInputs(table: DecisionTable): Record<string, DecisionTableVal
 	return combinations
 }
 
-function conditionHolds(condition: DecisionTableCondition, value: DecisionTableValue, type: DecisionTableType): boolean {
+/** 這裡的表沒有 `optional` 的欄（那一種在 table-optional.unit.test.ts），條件只有值和區間。 */
+function conditionHolds(condition: DecisionTableValue | DecisionTableInterval, value: DecisionTableValue, type: DecisionTableType): boolean {
 	if (typeof condition === 'boolean')
 		return condition === value
 	if (typeof condition === 'string')
@@ -74,7 +75,7 @@ function conditionHolds(condition: DecisionTableCondition, value: DecisionTableV
 }
 
 function cellHolds(cell: DecisionTableCell, value: DecisionTableValue, type: DecisionTableType): boolean {
-	return (Array.isArray(cell) ? cell : [cell]).some(condition => conditionHolds(condition as DecisionTableCondition, value, type))
+	return (Array.isArray(cell) ? cell : [cell]).some(condition => conditionHolds(condition as Exclude<DecisionTableCondition, { absent: boolean }>, value, type))
 }
 
 export function whenHolds(table: DecisionTable, when: Readonly<Record<string, DecisionTableCell>> | undefined, inputs: Record<string, DecisionTableValue>): boolean {

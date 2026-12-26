@@ -14,6 +14,11 @@ export type DecisionTableType
 		| (MoneyScalarType & ScalarRange)
 		| EnumScalarType
 
+/**
+ * 輸入欄的型別：`optional` 是這一欄可以沒有值（D498 (1)），沒有值是另外一種值，和 `false`、`"0"` 都不同。輸出一定有值，不能寫。
+ */
+export type DecisionTableInputType = DecisionTableType & { optional?: true }
+
 /** 單一的值：boolean 欄寫 `true`、`false`，enum 欄寫 `values` 裡的字串，數值欄寫十進位字串（money 不另外寫幣別）。 */
 export type DecisionTableValue = boolean | string
 
@@ -25,11 +30,16 @@ export interface DecisionTableInterval {
 	lte?: string
 }
 
-/** 一個欄的條件：單一的值或區間；陣列表示聯集。 */
-export type DecisionTableCondition = DecisionTableValue | DecisionTableInterval
+/** `optional` 的欄有沒有值：`true` 是沒有值，`false` 是有值、不管是多少。 */
+export interface DecisionTableAbsence {
+	absent: boolean
+}
+
+/** 一個欄的條件：單一的值、區間，或有沒有值；陣列表示聯集。單一的值和區間都只在有值時成立。 */
+export type DecisionTableCondition = DecisionTableValue | DecisionTableInterval | DecisionTableAbsence
 export type DecisionTableCell = DecisionTableCondition | readonly DecisionTableCondition[]
 
-/** 欄名 → 條件。沒寫的欄是任何值；沒寫 `when` 時規則對每個輸入都成立。 */
+/** 欄名 → 條件。沒寫的欄是任何值，包括沒有值；沒寫 `when` 時規則對每個輸入都成立。 */
 export type DecisionTableWhen = Readonly<Record<string, DecisionTableCell>>
 
 export interface DecisionTableRule {
@@ -62,7 +72,7 @@ export interface DecisionTableDeny {
 
 export interface DecisionTable {
 	/** 輸入欄：名稱 → 型別，至少一個。 */
-	inputs: Readonly<Record<string, DecisionTableType>>
+	inputs: Readonly<Record<string, DecisionTableInputType>>
 	/** 輸出：名稱 → 型別，至少一個。 */
 	outputs: Readonly<Record<string, DecisionTableType>>
 	hitPolicy: DecisionTableHitPolicy
@@ -100,8 +110,11 @@ export type DecisionTableMatchResult
  */
 export type DecisionTableRegion = readonly DecisionTableWhen[]
 
+/** 一欄的輸入：字面值，`optional` 的欄沒有值時是 `{ absent: true }`。 */
+export type DecisionTableInput = DecisionLiteral | { absent: true }
+
 /** 一組輸入，寫法和 `matchDecisionTable` 的輸入相同。 */
-export type DecisionTableInputs = Readonly<Record<string, DecisionLiteral>>
+export type DecisionTableInputs = Readonly<Record<string, DecisionTableInput>>
 
 /** 分析和比較的選項。`exclude` 是額外排除的區域，寫法和 `when` 相同，和不可能的組合一樣從可能的值域拿掉。 */
 export interface DecisionTableAnalysisOptions {

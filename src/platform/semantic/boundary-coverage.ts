@@ -4,9 +4,9 @@ import { isRecord } from '../../domain/validation'
 import { isDecimalString, latticeScale, type StoredCondition, type StoredDecisionTable } from './decision-table'
 import type { ExampleRowFacts } from './examples-check'
 import { definedByOf } from './defined-by'
-import { closureOf, compileDefinitions, formulaScalarType } from './expression-compile'
+import { closureOf, compileDefinitions, formulaValueType } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
-import type { StoredScalarType } from './noun-type'
+import { mayLack, recordLeaves, type StoredField, type StoredNounType, type StoredNumericType, type StoredValueType } from './noun-type'
 
 /**
  * 邊界覆蓋（W-03g1；11 §6「邊界覆蓋」〔共識：D328〕：沒有例子的邊界只列成資訊，不屬於 §7.4 的四種；邊界的定義是實作細節，照設計第三版 §3.5，dogfood 時可以調整
@@ -18,9 +18,12 @@ import type { StoredScalarType } from './noun-type'
  *   `gt x` 是 x 和 x + s，`gte x` 是 x − s 和 x，`lt x` 是 x − s 和 x，`lte x` 是 x 和 x + s，單一值 v 是 v − s、v、v + s。同一欄切換點相同的端點只算一個門檻
  *   （例如一條規則寫 `lte 20000`、另一條寫 `gt 20000`）。
  * - **涵蓋**：每個切換點都有一列落在上面，門檻才算「兩側都有例子」。算的列是整個 Workspace 裡求值時實際算到那個比較（或 match 了那張表）的列，來自例子表的一致性
- *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}）；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
+ *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}），`effect` 算 after 的值時讀到的比較也在裡面；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
  * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀值的純量名詞、決策表的名詞欄宣告的 `min`、`max`（由定義算出的名詞不算，D468）；有一列的值剛好是那個端點
- *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。
+ *   就算涵蓋。名詞的值只看這條 Rule 的公式、Predicate（包括它們引用的定義）在那一列
+ *   實際讀到的（操作後求的是操作後的值），和它 match 了的決策表的欄；短路而沒讀到的不算。讀到了但求不出值的列（例如沒有值還拿去比大小）也算，那一列另有診斷。可以不給的名詞和公式（`optional`，D498 (1)）多一個端點「沒有值」（`bound: "absent"`），任何純量型別都算
+ *   〔推得：D328、D498 (1)〕。`record`（D498 (3)）的每個欄位各自算，和拆成一個一個純量名詞相同，
+ *   但是讀取的紀錄只到整個名詞：讀到其中一個欄位，沒讀到的欄位也算讀到（`docs/plan/strictness.md` 第 23 列）；list 的欄位照舊不算。
  * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列（D347 第 3 點）在 `boundary-suggestions.ts`。
  */
 
@@ -29,8 +32,16 @@ export type BoundarySite =
 	| Readonly<{ kind: 'comparison'; definition: string; path: string; operator: string; scale: number; steps: readonly (-1 | 0 | 1)[] }>
 	| Readonly<{ kind: 'decision'; table: string; column: string; path: string; points: readonly string[] }>
 
-/** 一個值域端點：名詞或公式宣告的 `min`、`max`。 */
-export type DomainEnd = Readonly<{ kind: 'noun' | 'formula'; target: string; bound: 'min' | 'max'; value: string; path: string }>
+/** 一個值域端點：名詞或公式宣告的 `min`、`max`，或可以不給的（`optional`）沒有值（`absent`，`value` 是 {@link ABSENT_END}）。`follow` 是 `record` 裡面的欄位（欄位 ID，D498 (3)）。 */
+export type DomainEnd = Readonly<{ kind: 'noun' | 'formula'; target: string; follow?: readonly string[]; bound: 'min' | 'max' | 'absent'; value: string; path: string }>
+
+/** 端點在訊息裡的名稱：名詞或公式的 `key`，`record` 裡面的欄位寫完整的路徑（`response.status`）。 */
+export function domainEndName(world: ExpressionWorld, end: DomainEnd): string {
+	return [world.keyOf(end.target) ?? end.target, ...(end.follow ?? []).map(field => world.fieldOf(field)?.key ?? field)].join('.')
+}
+
+/** 「沒有值」這個端點的 `value`（不會和十進位字串相同）。 */
+export const ABSENT_END = 'no value'
 
 /** 沒涵蓋的門檻：`missing` 是缺的切換點（比較寫成 `d = <差>`，決策表是欄的值）；比較另外有 `steps`，是缺的切換點各自的格點倍數，順序和 `missing` 相同。 */
 export type UncoveredBoundary =
@@ -121,21 +132,18 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 		}
 		for (const definition of own) {
 			if (definition.kind !== 'formula' || !definition.element.formula) continue
-			const type = formulaScalarType(world, definition.element.formula)
-			for (const bound of ['min', 'max'] as const) {
-				const value = numericBound(type, bound)
-				if (value !== undefined) ends.push({ kind: 'formula', target: definition.id, bound, value, path: `${definition.element.path}/type/${bound}` })
-			}
+			const type = formulaValueType(world, definition.element.formula)
+			ends.push(...typeEnds('formula', definition.id, type, definition.element.formula.type, `${definition.element.path}/type`))
 		}
 	}
 	const table = world.decisionTableOf(ruleId)
 	if (table) {
 		const stored = table.table as unknown as StoredDecisionTable
-		const types = new Map<string, StoredScalarType>()
+		const types = new Map<string, StoredNumericType>()
 		for (const column of Array.isArray(stored.inputs) ? stored.inputs : []) {
 			if (!isRecord(column) || !isRecord(column.source)) continue
 			const source = column.source as Readonly<Record<string, unknown>>
-			let type: StoredScalarType | undefined
+			let type: StoredValueType | undefined
 			if (typeof source.noun === 'string') {
 				const noun = world.noun(source.noun)?.type
 				type = noun && noun.type !== 'list' ? noun : undefined
@@ -143,7 +151,8 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 			}
 			else if (typeof source.formula === 'string') {
 				const formula = world.definition(source.formula)?.element.formula
-				type = formula ? formulaScalarType(world, formula) : undefined
+				const given = formula && formulaValueType(world, formula)
+				type = given && given.type !== 'list' ? given : undefined
 			}
 			if (type && (type.type === 'integer' || type.type === 'decimal' || type.type === 'money')) types.set(String(column.id), type)
 		}
@@ -167,17 +176,43 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 	for (const noun of [...nouns].sort()) {
 		if (definedByOf(world.noun(noun)?.data)) continue
 		const type = world.noun(noun)?.type
-		for (const bound of ['min', 'max'] as const) {
-			const value = type && type.type !== 'list' ? numericBound(type, bound) : undefined
-			if (value !== undefined) ends.push({ kind: 'noun', target: noun, bound, value, path: `/type/${bound}` })
-		}
+		if (type && type.type !== 'list') ends.push(...typeEnds('noun', noun, type, world.noun(noun)?.data.type, '/type'))
 	}
 	const found: RuleBoundaries = { sites, ends }
 	cache.set(ruleId, found)
 	return found
 }
 
-function numericBound(type: StoredScalarType | undefined, bound: 'min' | 'max'): string | undefined {
+/** 一個型別宣告的端點：自己的，和 `record` 裡面每個欄位的。`stored` 是存放的型別（沿用名詞的欄位還是 `{ noun }`），`path` 是它的位置；設定寫在沿用的名詞裡時，位置是這裡的型別。 */
+function typeEnds(kind: DomainEnd['kind'], target: string, type: StoredNounType | undefined, stored: unknown, path: string): readonly DomainEnd[] {
+	const own = (at: StoredNounType | undefined, follow: readonly StoredField[]): readonly DomainEnd[] => {
+		const where = place(follow)
+		const setting = (name: string) => isRecord(where.stored) && Object.hasOwn(where.stored, name) ? `${where.path}/${name}` : where.path
+		const base = { kind, target, ...(follow.length === 0 ? {} : { follow: follow.map(field => field.id) }) }
+		const found: DomainEnd[] = []
+		for (const bound of ['min', 'max'] as const) {
+			const value = numericBound(at, bound)
+			if (value !== undefined) found.push({ ...base, bound, value, path: setting(bound) })
+		}
+		if (mayLack(at)) found.push({ ...base, bound: 'absent', value: ABSENT_END, path: setting(at!.optional ? 'optional' : 'onlyIf') })
+		return found
+	}
+	const place = (follow: readonly StoredField[]): Readonly<{ path: string; stored: unknown }> => {
+		let at = path
+		let current = stored
+		for (const field of follow) {
+			const fields = isRecord(current) && Array.isArray(current.fields) ? current.fields : []
+			const index = fields.findIndex(item => isRecord(item) && item.id === field.id)
+			if (index < 0) return { path: at, stored: current }
+			at = `${at}/fields/${index}/type`
+			current = (fields[index] as Readonly<{ type?: unknown }>).type
+		}
+		return { path: at, stored: current }
+	}
+	return [...own(type, []), ...recordLeaves(type).flatMap(leaf => own(leaf.type, leaf.follow))]
+}
+
+function numericBound(type: StoredNounType | undefined, bound: 'min' | 'max'): string | undefined {
 	if (!type || (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money')) return undefined
 	const value = type[bound]
 	return isDecimalString(value) ? canonical(value) : undefined
@@ -201,6 +236,25 @@ function cellPoints(cell: StoredCondition | readonly StoredCondition[], scale: n
 }
 
 // ---- 涵蓋 ----
+
+/** 一個端點看的值的 key：名詞或公式的 ID，`record` 裡面的欄位接著路徑。 */
+const endKey = (target: string, follow: readonly string[] = []) => [target, ...follow].join('/')
+
+/** 一個值（照 JSON Schema 的寫法）給每個端點看的值；`record` 的欄位沒有值、而外面那一筆有值時才算「沒有值」。 */
+function endValues(target: string, type: StoredNounType | undefined, value: unknown): readonly (readonly [string, string])[] {
+	const seen = (raw: unknown): string | undefined => raw === null ? ABSENT_END : isDecimalString(raw) ? canonical(raw) : undefined
+	const found: (readonly [string, string])[] = []
+	const own = seen(value)
+	if (own !== undefined) found.push([target, own])
+	if (isRecord(value)) {
+		for (const { follow } of recordLeaves(type)) {
+			const holder = follow.slice(0, -1).reduce<unknown>((at, field) => isRecord(at) ? at[field.key] : undefined, value)
+			const end = isRecord(holder) ? seen(holder[follow.at(-1)!.key] ?? null) : undefined
+			if (end !== undefined) found.push([endKey(target, follow.map(field => field.id)), end])
+		}
+	}
+	return found
+}
 
 /** 整個 Workspace 的例子列算到的值（{@link collectBoundaryFacts}），依 Rule 查。 */
 export type BoundaryFacts = Readonly<{
@@ -227,28 +281,43 @@ export function collectBoundaryFacts(world: ExpressionWorld, facts: readonly Exa
 		else map.set(key, new Set([value]))
 	}
 	for (const row of facts) {
-		const reached = new Set<string>()
+		/** 算到的 Rule → 在這一列讀到的名詞和讀到時的值。 */
+		const reached = new Map<string, (readonly [noun: string, value: unknown])[]>()
+		const reach = (rule: string, read: readonly (readonly [noun: string, value: unknown])[]) => {
+			const known = reached.get(rule)
+			if (known) known.push(...read)
+			else reached.set(rule, [...read])
+		}
+		// 讀到定義就算到那條 Rule，不看有沒有算到比較：`isPresent(x)` 是 false 而短路的列，正是 x 沒有值的例子。
+		for (const [definition, nouns] of row.definitions) {
+			const rule = world.definition(definition)?.rule
+			if (rule) reach(rule, [...nouns].flatMap(([noun, values]) => values.map(value => [noun, value] as const)))
+		}
 		for (const record of row.comparisons) {
-			const rule = world.definition(record.definition)?.rule
-			if (rule) reached.add(rule)
 			if (isDecimalString(record.left) && isDecimalString(record.right)) add(differences, `${record.definition}\0${record.path}`, difference(record.left, record.right))
 		}
 		for (const [id, value] of row.formulas) {
-			const rule = world.definition(id)?.rule
-			if (rule) reached.add(rule)
-			if (isDecimalString(value)) add(formulaValues, id, canonical(value))
+			const formula = world.definition(id)?.element.formula
+			for (const [key, end] of endValues(id, formula && formulaValueType(world, formula), value)) add(formulaValues, key, end)
 		}
 		for (const [table, values] of row.tables) {
-			const rule = world.decisionTable(table)?.rule
-			if (rule) reached.add(rule)
+			const found = world.decisionTable(table)
+			if (found) reach(found.rule, columnNouns(found.table).flatMap(noun => row.nouns.has(noun) ? [[noun, row.nouns.get(noun)] as const] : []))
 			for (const [column, value] of values) if (isDecimalString(value)) add(columnValues, `${table}\0${column}`, canonical(value))
 		}
-		for (const rule of reached) {
+		for (const [rule, read] of reached) {
 			rows.set(rule, (rows.get(rule) ?? 0) + 1)
-			for (const [noun, value] of row.nouns) if (isDecimalString(value)) add(nounValues, `${rule}\0${noun}`, canonical(value))
+			for (const [noun, value] of read) {
+				for (const [key, end] of endValues(noun, world.noun(noun)?.type, value)) add(nounValues, `${rule}\0${key}`, end)
+			}
 		}
 	}
 	return { rowsOf: rule => rows.get(rule) ?? 0, differences, columnValues, formulaValues, nounValues }
+}
+
+/** 決策表的欄直接讀的名詞。 */
+function columnNouns(table: Readonly<Record<string, unknown>>): readonly string[] {
+	return (Array.isArray(table.inputs) ? table.inputs : []).flatMap(column => isRecord(column) && isRecord(column.source) && typeof column.source.noun === 'string' ? [column.source.noun] : [])
 }
 
 /** 一條 Rule 的邊界覆蓋（沒有門檻也沒有值域端點時是 undefined）。 */
@@ -267,7 +336,7 @@ export function ruleBoundaryCoverage(world: ExpressionWorld, ruleId: string, fac
 	}
 	let covered = 0
 	for (const end of ends) {
-		const values = end.kind === 'formula' ? facts.formulaValues.get(end.target) : facts.nounValues.get(`${ruleId}\0${end.target}`)
+		const values = end.kind === 'formula' ? facts.formulaValues.get(endKey(end.target, end.follow)) : facts.nounValues.get(`${ruleId}\0${endKey(end.target, end.follow)}`)
 		if (values?.has(end.value) === true) covered++
 		else uncovered.push({ kind: 'domainEnd', end })
 	}

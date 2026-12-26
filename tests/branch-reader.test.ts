@@ -42,7 +42,7 @@ describe('the branch reader over a Git snapshot (Issue #265)', () => {
 				reads.push(paths)
 				return snapshot.read(paths)
 			} }
-			const reader = snapshotReader(counted, [NOTES], async () => { throw new Error('not used') })
+			const reader = snapshotReader(counted, { projectId: 'p', source: { branch: 'main' }, commit: 'c' }, [NOTES], async () => { throw new Error('not used') })
 
 			expect(await reader.collection(NOTES.kind).list()).toEqual(await notes.list())
 			expect(reads).toHaveLength(1)

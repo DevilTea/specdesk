@@ -118,6 +118,10 @@ export type ReviewErrorCode
 		| 'review.impact_stale'
 	/** Workspace 設定成「核准人必須不是作者」時，改動者本人不能確認（27 §3.1、D23、D178）。 */
 		| 'review.impact_self_confirm'
+	/** 要豁免的節點有主張還在算（D499），還不知道有沒有這個矛盾；`checksPending` 是還剩幾個。 */
+		| 'review.checks_pending'
+	/** 要豁免的節點有主張算過、沒有結果（檢查中途停了，D499），所以不知道有沒有這個矛盾。 */
+		| 'review.checks_unavailable'
 
 export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>> = Object.freeze({
 	'review.invalid_input': 400,
@@ -136,14 +140,18 @@ export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>>
 	'review.impact_nothing_to_confirm': 409,
 	'review.impact_stale': 409,
 	'review.impact_self_confirm': 403,
+	'review.checks_pending': 409,
+	'review.checks_unavailable': 409,
 })
 
 export class ReviewError extends Error {
 	readonly code: ReviewErrorCode
+	readonly checksPending: Readonly<{ remaining: number }> | undefined
 
-	constructor(code: ReviewErrorCode, message: string) {
+	constructor(code: ReviewErrorCode, message: string, options: Readonly<{ checksPending?: Readonly<{ remaining: number }> }> = {}) {
 		super(message)
 		this.name = 'ReviewError'
 		this.code = code
+		this.checksPending = options.checksPending
 	}
 }

@@ -61,6 +61,28 @@ export function rowOperations(when: unknown, column: string | undefined, decidin
 }
 
 /**
+ * 適用 `operation` 的列（規則和不可能的組合）看的欄：只有操作欄寫明是別的操作的列才不算，沒寫、寫法看不懂的都算適用。沒有操作欄、或列的寫法看不懂時分不出來，是 undefined
+ * （每一欄都當成有看）。
+ */
+export function columnsLookedAt(table: unknown, anchors: unknown, operation: string): ReadonlySet<string> | undefined {
+	const column = operationColumnOf(table)
+	if (column === undefined || !isRecord(table)) return undefined
+	const deciding = decidingOperations(anchors)
+	const found = new Set<string>([column])
+	for (const rows of [table.rules, table.infeasible ?? []]) {
+		if (!Array.isArray(rows)) return undefined
+		for (const row of rows) {
+			if (!isRecord(row) || !isRecord(row.when)) return undefined
+			const cell = row.when[column]
+			const named = Array.isArray(cell) ? cell : [cell]
+			if (named.length > 0 && named.every(value => typeof value === 'string' && deciding.includes(value) && value !== operation)) continue
+			for (const key of Object.keys(row.when)) found.add(key)
+		}
+	}
+	return found
+}
+
+/**
  * Rule 上決策表的操作欄、結果的輸出和錨點的對照（寫入拒絕，A 級；見檔頭）。`holder` 是 Rule 的內容，`path` 是它的位置。表本身的格式在
  * `decision-table.ts` 檢查，這裡只看格式上像欄、輸出和列的筆。
  */

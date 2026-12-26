@@ -6,6 +6,7 @@ import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/serv
 import SpecDecisionCheck from './SpecDecisionCheck.vue'
 import SpecDataVersions from './SpecDataVersions.vue'
 import SpecDefinitions from './SpecDefinitions.vue'
+import SpecEffects from './SpecEffects.vue'
 import SpecExamplesTable from './SpecExamplesTable.vue'
 import SpecFeaturePage from './SpecFeaturePage.vue'
 import SpecFindings from './SpecFindings.vue'
@@ -22,6 +23,7 @@ import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
+import { useWhilePending } from '../../composables/useWhilePending'
 import { useSpecCommit } from '../../composables/useSpecCommit'
 import { useSpecMode } from '../../composables/useSpecMode'
 import { useSpecThreadPins } from '../../composables/useSpecThreadPins'
@@ -75,6 +77,12 @@ const view = computed(() => read.data.value?.node.id === props.nodeId ? read.dat
 /** 讀取失敗，而且沒有正在重讀（換節點時上一個節點的錯誤不留在畫面上）。 */
 const failed = computed(() => read.error.value !== undefined && !read.loading.value)
 useSpecCommit(() => view.value, () => props.commit, read.refresh, commit => emit('commit', commit))
+/** 節點、公式、性質或 Feature 頁的 Rule 有一個還在檢查（D499）。 */
+const pending = computed(() => {
+	const shown = view.value
+	return shown !== undefined && (shown.checksPending === true || [...shown.definitions ?? [], ...shown.properties ?? [], ...shown.featurePage?.rules ?? [], ...shown.featurePage?.constraints ?? []].some(item => item.checksPending === true))
+})
+useWhilePending(() => read.data.value, () => pending.value, read.refresh, () => `${props.nodeId} ${props.commit ?? ''}`)
 const node = computed(() => view.value?.node)
 const kind = computed(() => specNodeKind(node.value?.kind ?? ''))
 const data = computed<Readonly<Record<string, unknown>>>(() => node.value?.data ?? {})
@@ -149,7 +157,7 @@ type KeyedRef = Readonly<{ id: string; key: string }>
 const keyedRef = (value: unknown): KeyedRef => isJson(value) ? { id: str(value.id), key: str(value.key) } : { id: str(value), key: '' }
 /** 操作（D463）：`params` 和每個結果（照順序，順序是合成時的優先順序）。 */
 const operationParams = computed(() => kind.value === 'operation' && Array.isArray(data.value.params) ? data.value.params.map(keyedRef) : [])
-type OutcomeRow = Readonly<{ id: string; key: string; code: string; title: string; kind: string; environment: boolean; changes: readonly KeyedRef[]; events: readonly Readonly<{ lifecycle: Linked; event: KeyedRef; whenUnavailable: string }>[]; creates?: Linked }>
+type OutcomeRow = Readonly<{ id: string; key: string; code: string; title: string; kind: string; environment: boolean; changes: readonly KeyedRef[]; returns: readonly KeyedRef[]; choices: readonly Readonly<KeyedRef & { fresh: boolean }>[]; events: readonly Readonly<{ lifecycle: Linked; event: KeyedRef; whenUnavailable: string }>[]; creates?: Linked }>
 const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
 	if (kind.value !== 'operation' || !Array.isArray(data.value.outcomes)) return []
 	return data.value.outcomes.filter(isJson).map(outcome => ({
@@ -160,14 +168,16 @@ const operationOutcomes = computed<readonly OutcomeRow[]>(() => {
 		kind: str(outcome.kind),
 		environment: outcome.source === 'environment',
 		changes: Array.isArray(outcome.changes) ? outcome.changes.map(keyedRef) : [],
+		returns: Array.isArray(outcome.returns) ? outcome.returns.map(keyedRef) : [],
+		choices: Array.isArray(outcome.choices) ? outcome.choices.filter(isJson).map(choice => ({ ...keyedRef(choice.noun), fresh: choice.fresh === true })) : [],
 		events: Array.isArray(outcome.events) ? outcome.events.filter(isJson).map(event => ({ lifecycle: linked(str(event.lifecycleId)), event: keyedRef(event.event), whenUnavailable: str(event.whenUnavailable) })) : [],
 		...(typeof outcome.creates === 'string' ? { creates: linked(outcome.creates) } : {}),
 	}))
 })
 const lifecycleSummary = computed(() => kind.value === 'lifecycle' && isJson(data.value.subject) ? str(data.value.subject.summary) : '')
 
-/** 錨點的一列：錨在 Lifecycle 上時 `target` 是 Lifecycle，錨在操作上（D463）時 `target` 是操作、`where` 是 `outcome`，`display` 是結果的 `key`。 */
-type AnchorRow = Readonly<{ key: string; kind: string; target: Linked; where: 'event' | 'state' | 'whole' | 'outcome'; display: string; predicate: string }>
+/** 錨點的一列：錨在 Lifecycle 上時 `target` 是 Lifecycle，錨在操作上（D463）時 `target` 是操作、`where` 是 `outcome`，`display` 是結果的 `key`；錨在名詞上（形狀）時 `target` 是名詞、`display` 是欄位。 */
+type AnchorRow = Readonly<{ key: string; kind: string; target: Linked; where: 'event' | 'state' | 'whole' | 'outcome' | 'fields'; display: string; predicate: string }>
 const anchors = computed<readonly AnchorRow[]>(() => {
 	if (kind.value !== 'rule' || !Array.isArray(data.value.anchors)) return []
 	return data.value.anchors.filter(isJson).map((anchor, index) => {
@@ -175,6 +185,10 @@ const anchors = computed<readonly AnchorRow[]>(() => {
 		if (anchor.operationId !== undefined) {
 			const outcome = str(anchor.outcome)
 			return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.operationId)), where: outcome ? 'outcome' as const : 'whole' as const, display: view.value?.outcomes?.[outcome]?.key ?? outcome, predicate }
+		}
+		if (anchor.nounId !== undefined) {
+			const fields = Array.isArray(anchor.fields) ? anchor.fields.map(field => Array.isArray(field) ? field.join('.') : str(field)) : []
+			return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.nounId)), where: 'fields' as const, display: fields.join(', '), predicate }
 		}
 		const where = anchor.event !== undefined ? 'event' as const : anchor.state !== undefined ? 'state' as const : 'whole' as const
 		return { key: String(index), kind: str(anchor.kind), target: linked(str(anchor.lifecycleId)), where, display: str(anchor.display), predicate }
@@ -189,6 +203,8 @@ const exampleRows = computed(() => {
 })
 const anchorKindLabel = (value: string): string => te(`spec.anchorKind.${value}`) ? t(`spec.anchorKind.${value}`) : value
 
+/** 操作的一個結果的 `effect`。 */
+const effectsAfter = (outcome: string) => (view.value?.effects ?? []).filter(effect => effect.outcome === outcome)
 const table = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined ? decisionTableLayout(data.value.decisionTable, view.value?.decisionTableColumns) : undefined)
 const tableUnreadable = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined && !table.value)
 const hitPolicyLabel = (value: string): string => {
@@ -198,7 +214,7 @@ const hitPolicyLabel = (value: string): string => {
 /** 表格的格子。閱讀模式把 true／false 寫成是／否（D435 (4)）。 */
 const cell = (value: unknown): string => reading.value && typeof value === 'boolean'
 	? t(value ? 'spec.reading.yes' : 'spec.reading.no')
-	: cellText(value, t('spec.table.or'))
+	: cellText(value, { or: t('spec.table.or'), none: t('spec.table.none'), some: t('spec.table.some') })
 const tableLabels = computed(() => (table.value?.inputs ?? []).map(columnLabel))
 /** 這條 Rule 用到的 Unicode 資料的版本（D500），而且公式和性質的區塊沒有寫出來（只有效果或決策表用到、或那個區塊沒有顯示）。 */
 const ownDataVersions = computed(() => {
@@ -525,6 +541,14 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
         <!-- 檢查沒有結果（D499）：矛盾和缺口沒有列出來，不是沒有 -->
         <p
+          v-if="view.checksPending"
+          class="text-sm text-warning"
+          role="status"
+          data-spec-node-checks-pending
+        >
+          {{ t('spec.definitions.checksPending') }}
+        </p>
+        <p
           v-if="view.checksUnavailable"
           class="text-sm text-warning"
           role="status"
@@ -630,6 +654,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :noun="view.noun"
           :referenced-by="view.referencedBy"
           :link-to="props.linkTo"
+          :noun-name="id => names.get(id)?.title"
         />
 
         <!-- Lifecycle：經過這裡的 Scenario，點一個標出它的路徑（D435 (5)） -->
@@ -737,6 +762,59 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                   </ULink>
                 </template>
               </p>
+              <p
+                v-if="outcome.returns.length"
+                class="text-xs"
+                data-spec-outcome-returns
+              >
+                <span class="text-muted">{{ t('spec.node.operation.returns') }}</span>
+                <template
+                  v-for="returned in outcome.returns"
+                  :key="returned.id"
+                >
+                  <ULink
+                    :to="props.linkTo(returned.id)"
+                    class="ms-2 font-mono text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    translate="no"
+                    :data-spec-node-link="returned.id"
+                  >
+                    {{ returned.key || returned.id }}
+                  </ULink>
+                </template>
+              </p>
+              <p
+                v-if="outcome.choices.length"
+                class="text-xs"
+                data-spec-outcome-choices
+              >
+                <span class="text-muted">{{ t('spec.node.operation.choices') }}</span>
+                <template
+                  v-for="choice in outcome.choices"
+                  :key="choice.id"
+                >
+                  <ULink
+                    :to="props.linkTo(choice.id)"
+                    class="ms-2 font-mono text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    translate="no"
+                    :data-spec-node-link="choice.id"
+                  >
+                    {{ choice.key || choice.id }}
+                  </ULink>
+                  <span
+                    v-if="choice.fresh"
+                    class="ms-1 text-muted"
+                    data-spec-choice-fresh
+                  >{{ t('spec.node.operation.fresh') }}</span>
+                </template>
+              </p>
+              <SpecEffects
+                v-if="effectsAfter(outcome.id).length"
+                class="text-xs"
+                :effects="effectsAfter(outcome.id)"
+                :link-to="props.linkTo"
+                show-rule
+                data-spec-outcome-effects
+              />
               <p
                 v-for="(event, index) in outcome.events"
                 :key="index"
@@ -961,6 +1039,20 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :link-to="props.linkTo"
           :reading="reading"
         />
+        <!-- Rule：效果把名詞改成什麼（D463） -->
+        <SpecSection
+          v-if="kind === 'rule' && view.effects?.length && !folded"
+          name="rule-effects"
+          :title="t('spec.effects.title')"
+          data-spec-rule-effects
+        >
+          <SpecEffects
+            class="rounded-lg border border-default px-3 py-2 text-sm"
+            :effects="view.effects"
+            :outcomes="view.outcomes"
+            :link-to="props.linkTo"
+          />
+        </SpecSection>
         <!-- 只有效果或決策表用到時，上面的公式和性質看不到版本（D500） -->
         <SpecDataVersions
           v-if="ownDataVersions && !folded"

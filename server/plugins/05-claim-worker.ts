@@ -8,8 +8,6 @@ export default defineNitroPlugin(() => {
 	if (import.meta.prerender) return
 	const pool = createClaimPool(code)
 	setClaimExecutor(pool.execute)
-	onServerShutdown('the check worker', async () => {
-		setClaimExecutor(undefined)
-		await pool.close()
-	})
+	// 關閉之後不拿掉：拿掉的話，還在處理的請求會改在主執行緒上算證明，擋住關閉；留著的話，之後的主張都馬上是「沒有結果」。
+	onServerShutdown('the check worker', () => pool.close())
 })

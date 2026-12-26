@@ -5,6 +5,7 @@
 	},
 	"include": [
 		"./src/core/**/*.ts",
-		"./src/expression/**/*.ts"
+		"./src/expression/**/*.ts",
+		"./tests/expression/oracles/**/*.ts"
 	]
 }

@@ -3,13 +3,15 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
+import { replayedOn } from '../src/platform/derived-index/new-contradictions'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
-import { validationOf } from '../src/platform/handoff/waivers'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
+import { claimGate } from '../src/platform/semantic/claim-plan'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
@@ -33,7 +35,7 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (9)（第三輪）讀到同一份 Lifecycle 好幾個 member 的狀態時，反例要在可達的快照裡；可達快照列不出來時不報反例（D355）。
 // (10)（第四輪）讀到的表沒有單一答案的輸入（缺口、互相矛盾）是求不出（D495 (1)）：確定的部分有反例照樣是已知矛盾；沒有反例、而前提碰得到那些輸入時是檢查沒有完成，
 //      不是證明成立，也不是前提永遠不成立。宣告成 infeasible 的組合不會發生；只有無關的 effect 讀到時不影響。
-// (6) merge 前比對時，base 的預算用完的位置用 base 的索引換成結果 ID；Impact 看 base 的操作觸發的 Lifecycle。
+// (6) merge 前比對時，base 超過上限而沒有檢查的位置上的矛盾也算，靠重放分新舊（D505）；Impact 看 base 的操作觸發的 Lifecycle。
 
 /** 有值時，決策表的分析當成超過方塊代數的預算、改用 solver 的結果（真的超過要上千列）。 */
 const solver = vi.hoisted((): { answer?: Readonly<{ gap: boolean; contradiction?: boolean }> } => ({}))
@@ -125,7 +127,7 @@ const GATE = keyViewOf({ subject: { title: '閘', summary: '上膛' }, model: { 
 const LIFECYCLES: readonly SemanticOperation[] = [{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: lampModel() }, { op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: GATE }]
 const operation = (key: string, outcomes: readonly unknown[]): SemanticOperation => ({ op: 'create', kind: 'operation', alias: `tmp:${key}`, data: { key, title: key, outcomes } })
 
-const CODES = ['effect.conflict', 'effect.conflict_check_incomplete', 'anchor.effect_breaks_invariant', 'anchor.invariant_proof_incomplete', 'anchor.invariant_vacuous']
+const CODES = ['effect.conflict', 'effect.conflict_check_incomplete', 'anchor.effect_breaks_invariant', 'anchor.invariant_proof_incomplete', 'anchor.invariant_vacuous', 'anchor.invariant_not_checked']
 const conclusions = (list: readonly ValidationDiagnostic[]) => withoutLifecycleChecks(list).filter(item => CODES.includes(item.code))
 const kinds = async (engine: Engine) => conclusions(await validate(engine)).map(item => [item.kind, item.code, item.path])
 const found = async (engine: Engine) => conclusions(await validate(engine)).map(item => [item.code, item.path])
@@ -147,7 +149,7 @@ describe('an invariant reading a decision table output after the effects (D468)'
 		const skipped = await verdict(downgrade.engine, downgrade.ids['tmp:inv']!)
 		expect(skipped).toMatchObject({ status: 'skipped', reason: 'unverifiable' })
 		expect(skipped.status === 'skipped' && skipped.detail).toContain('levelTable.vip')
-		expect(await found(downgrade.engine)).toEqual([])
+		expect(await found(downgrade.engine)).toEqual([['anchor.invariant_not_checked', '/anchors/0']])
 		// 結果只改 tokenCount：vip 不受影響，照常證明。
 		const other = await workspace([LEVEL, operation('touch', [outcome('done', 'success', { changes: ['tokenCount'] })]), effect('tmp:a', 'touch', 'done', { tokenCount: int('1') }), invariant('tmp:inv', 'touch', 'done', keeps)])
 		expect(await verdict(other.engine, other.ids['tmp:inv']!)).toEqual({ status: 'proved' })
@@ -179,7 +181,7 @@ describe('an invariant reading a value a decision table output determines (D468)
 		const keeps = { op: 'any', args: [is({ noun: 'isVip' }, false), tier('gold')] }
 		const downgrade = await workspace([LEVEL, IS_VIP, ...tierTo('downgrade', 'basic'), invariant('tmp:inv', 'downgrade', 'done', keeps)])
 		expect(await verdict(downgrade.engine, downgrade.ids['tmp:inv']!)).toMatchObject(unverifiable)
-		expect(await found(downgrade.engine)).toEqual([])
+		expect(await found(downgrade.engine)).toEqual([['anchor.invariant_not_checked', '/anchors/0']])
 		// 只改 tokenCount：isVip 不受影響，照表算之後證得出（isVip 和 gold 同時成立或同時不成立）。
 		const other = await workspace([LEVEL, IS_VIP, operation('touch', [outcome('done', 'success', { changes: ['tokenCount'] })]), effect('tmp:a', 'touch', 'done', { tokenCount: { op: 'if', condition: all(is({ noun: 'isVip' }, true), tier('basic')), then: int('9'), else: int('1') } }), invariant('tmp:inv', 'touch', 'done', all(keeps, { op: 'lte', args: [{ noun: 'tokenCount' }, int('5')] }))])
 		expect(await verdict(other.engine, other.ids['tmp:inv']!)).toEqual({ status: 'proved' })
@@ -394,8 +396,8 @@ describe('several successes without a deciding table (D463, D495 (1))', () => {
 			invariant('tmp:inv', 'buy', 'large', tier('gold')),
 		])
 		const list = withoutLifecycleChecks(await validate(engine)).filter(item => item.code.startsWith('anchor.') || item.code.startsWith('operation.'))
-		expect(list.map(item => [item.kind, item.code, item.node])).toEqual([['unfinished', 'operation.success_undecided', ids['tmp:buy']], ['checkIncomplete', 'anchor.invariant_proof_incomplete', ids['tmp:inv']]])
-		expect(list[1]!.message).toContain('no decision table decides')
+		expect(list.map(item => [item.kind, item.code, item.node])).toEqual([['unfinished', 'operation.success_undecided', ids['tmp:buy']], ['unfinished', 'operation.change_not_computed', ids['tmp:buy']], ['checkIncomplete', 'anchor.invariant_proof_incomplete', ids['tmp:inv']]])
+		expect(list[2]!.message).toContain('no decision table decides')
 	})
 
 	it('checks the inputs a table decides, even when it leaves others undecided', async () => {
@@ -560,12 +562,12 @@ describe('merge and Impact (D483 (3), 21 §5)', () => {
 		await write(engine, [{ op: 'update', id, data }], { [id]: await revisionOf(engine, 'operation', id) })
 		clearDerivedIndexCache()
 		const result = await indexOf(engine)
-		const [after, before] = [await validationOf(result), await validationOf(base)]
+		const [after, before] = [await validateDerivedIndex(result), await validateDerivedIndex(base)]
 		expect([before, after].map(list => list.filter(item => item.code === 'effect.conflict').length)).toEqual([1, 1])
 		expect(newKnownContradictions(after, before, { result, base })).toEqual([])
 	})
 
-	it('places a check the budget skipped on the base by the base index', async () => {
+	it('counts a contradiction where the base skipped the check: replaying it on the base tells whether it is new (D505)', async () => {
 		const { engine, ids } = await workspace([
 			operation('buy', [outcome('bought', 'success', { changes: ['tokenCount'] }), outcome('refused', 'failure', { source: 'environment' })]),
 			...pair('buy', 'bought', tier('gold')),
@@ -576,14 +578,13 @@ describe('merge and Impact (D483 (3), 21 §5)', () => {
 		await write(engine, [{ op: 'update', id: op, data: { ...data, outcomes: [outcome('pending', 'failure', { source: 'environment' }), ...(data.outcomes as Record<string, unknown>[])] } }], { [op]: await revisionOf(engine, 'operation', op) })
 		clearDerivedIndexCache()
 		const resultIndex = await indexOf(engine)
-		const result = (await validationOf(resultIndex)).filter(item => item.code === 'effect.conflict')
+		const result = (await validateDerivedIndex(resultIndex)).filter(item => item.code === 'effect.conflict')
 		expect(result.map(item => item.path)).toEqual(['/outcomes/1'])
-		// base 在 bought（base 的 /outcomes/0）預算用完：同一個結果的矛盾比不出是不是新的，只擋 G2。
+		// base 在 bought（base 的 /outcomes/0）超過上限、沒有檢查：比位置分不出新舊，留給重放；base 有同樣的矛盾，所以不是新的。
 		const skipped = (path: string): ValidationDiagnostic => ({ level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path, node: op, target: ids['tmp:count']!, message: 'budget', sampling: { claim: 'effect', budgetExhausted: true } })
 		const indexes = { result: resultIndex, base: baseIndex }
-		expect(newKnownContradictions(result, [skipped('/outcomes/0')], indexes)).toEqual([])
-		// base 的 /outcomes/1 是 refused：不是同一個結果，矛盾照樣是新的。
-		expect(newKnownContradictions(result, [skipped('/outcomes/1')], indexes).map(item => item.path)).toEqual(['/outcomes/1'])
+		expect(newKnownContradictions(result, [skipped('/outcomes/0')], indexes).map(item => item.path)).toEqual(['/outcomes/1'])
+		expect(await replayedOn(baseIndex, resultIndex, result, claimGate('wait'))).toEqual(['before'])
 	})
 
 	it('lists the Rules when a Lifecycle a decision table column reads changes, like a Predicate reading the same state', async () => {

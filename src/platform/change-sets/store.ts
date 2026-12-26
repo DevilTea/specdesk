@@ -183,6 +183,8 @@ export type ChangeSetRecord = Readonly<{
 	mergeClaimCommit: string | null
 	/** 人確認不是這個變更集 merge 而解除的自稱 merge（D218）：再看到時不擋住 merge。 */
 	mergeClaimsDismissed: readonly string[]
+	/** 「算完後 merge」（D506）；還在不在等用 {@link activeMergeWait} 判斷。 */
+	mergeWait: MergeWait | null
 	/** 一般的變更集，或分支合併的合併變更集（P0-14、23 §5.1）。 */
 	kind: ChangeSetKind
 	/** 合併變更集的來源分支和建立時固定的來源 commit（23 §5.1〔推得：D182〕）；一般的變更集是 null。 */
@@ -222,6 +224,41 @@ function parsePending(raw: string | null): PendingWriter | null {
 }
 
 export type ChangeSetAuthor = Readonly<{ accountId: string; via: Via; category: string; displayName: string; firstWrittenAt: number }>
+
+/** 「算完後 merge」（D506）：誰按的、按的時候的版本；`stopped` 是沒有 merge 就停下來的原因。 */
+export type MergeWait = Readonly<{
+	id: string
+	accountId: string
+	displayName: string
+	writeSequence: number
+	targetGeneration: number
+	at: number
+	stopped?: MergeWaitStop
+}>
+
+export type MergeWaitStop = Readonly<{
+	code: string
+	/** 擋下來的項目：代碼、訊息和位置（最多 {@link MERGE_WAIT_DIAGNOSTICS} 筆）。 */
+	diagnostics: readonly Readonly<{ code: string; message: string; path: string }>[]
+	at: number
+}>
+
+/** 停下來的原因最多記幾筆診斷；完整的清單用 validate 讀。 */
+export const MERGE_WAIT_DIAGNOSTICS = 20
+
+/**
+ * 現在還在等的「算完後 merge」。內容或目標在按了之後換過（寫入序號、目標世代不同）的不算：按的人沒有看過新的內容，要重新按（D506）。
+ */
+export function activeMergeWait(record: Pick<ChangeSetRecord, 'state' | 'mergeWait' | 'writeSequence' | 'targetGeneration'>): MergeWait | undefined {
+	const wait = record.mergeWait
+	return record.state === 'open' && wait && !wait.stopped && wait.writeSequence === record.writeSequence && wait.targetGeneration === record.targetGeneration ? wait : undefined
+}
+
+function parseMergeWait(value: string | null): MergeWait | null {
+	if (value === null) return null
+	try { return Object.freeze(JSON.parse(value) as MergeWait) }
+	catch { return null }
+}
 
 export type ChangeSetConflict = Readonly<{
 	path: string
@@ -265,6 +302,7 @@ function recordOf(row: ChangeSetsTable): ChangeSetRecord {
 		mergedCommit: row.merged_commit,
 		mergeClaimCommit: row.merge_claim_commit,
 		mergeClaimsDismissed: parseCommitList(row.merge_claims_dismissed),
+		mergeWait: parseMergeWait(row.merge_wait ?? null),
 		kind: row.kind === 'merge-change-set' ? 'merge-change-set' : 'change-set',
 		source: row.kind === 'merge-change-set' && row.source_branch !== null && row.source_commit !== null ? Object.freeze({ branch: row.source_branch, commit: row.source_commit }) : null,
 		closedAt: row.closed_at === null ? null : Number(row.closed_at),
@@ -865,6 +903,7 @@ export class ChangeSetStore {
 				merge_pending_base: null,
 				merge_pending_sequence: null,
 				merge_pending_at: null,
+				merge_wait: null,
 				closed_at: now,
 				closed_by: actor.kind === 'account' ? actor.accountId : actor.kind,
 				// 算不出來時（null、沒給）留著原本的紀錄：結果不明時放棄、之後才確認落地的變更集，放棄時已經記過（D219）。
@@ -930,6 +969,48 @@ export class ChangeSetStore {
 			await trx.updateTable('change_sets').set({ merge_claim_commit: null, merge_claims_dismissed: JSON.stringify(dismissed), updated_at: now }).where('id', '=', id).execute()
 			await this.#audit(trx, before, actor, 'change_set.merge_claim_dismissed', { commit, target: before.targetBranch }, now)
 			return this.#locked(trx, projectId, id)
+		})
+	}
+
+	/**
+	 * 記下「算完後 merge」（D506）。已經有人在等時不換，回傳現在的；按的人看到的版本不是現在的時不記（回傳的 `mergeWait` 不是 `wait`，呼叫端照它判斷）。
+	 */
+	async startMergeWait(projectId: string, id: string, wait: MergeWait, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			if (activeMergeWait(before) || before.writeSequence !== wait.writeSequence || before.targetGeneration !== wait.targetGeneration) return before
+			await trx.updateTable('change_sets').set({ merge_wait: JSON.stringify(wait) }).where('id', '=', id).execute()
+			await this.#audit(trx, before, actor, 'change_set.merge_wait_started', { target: before.targetBranch, sequence: wait.writeSequence, targetGeneration: wait.targetGeneration }, now)
+			return this.#locked(trx, projectId, id)
+		})
+	}
+
+	/** 取消「算完後 merge」，或收起它停下來的原因（只有還在等時才記進操作紀錄）。 */
+	async clearMergeWait(projectId: string, id: string, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			if (before.mergeWait === null) return before
+			await trx.updateTable('change_sets').set({ merge_wait: null }).where('id', '=', id).execute()
+			if (activeMergeWait(before)) await this.#audit(trx, before, actor, 'change_set.merge_wait_cancelled', { target: before.targetBranch, sequence: before.writeSequence }, now)
+			return this.#locked(trx, projectId, id)
+		})
+	}
+
+	/** 沒有 merge 就停下來：記下原因。已經取消、換成另一次、或變更集關閉時什麼都不做。 */
+	async stopMergeWait(projectId: string, id: string, waitId: string, stop: Omit<MergeWaitStop, 'at'>): Promise<void> {
+		const now = this.#now()
+		await this.#transaction(async (trx) => {
+			const row = await trx.selectFrom('change_sets').selectAll().where('project_id', '=', projectId).where('id', '=', id).executeTakeFirst()
+			const wait = row?.state === 'open' ? parseMergeWait(row.merge_wait) : null
+			if (!row || !wait || wait.id !== waitId || wait.stopped) return
+			const before = await this.#locked(trx, projectId, id)
+			if (before.mergeWait?.id !== waitId || before.mergeWait.stopped) return
+			await trx.updateTable('change_sets').set({ merge_wait: JSON.stringify({ ...before.mergeWait, stopped: { ...stop, diagnostics: stop.diagnostics.slice(0, MERGE_WAIT_DIAGNOSTICS), at: now } }) }).where('id', '=', id).execute()
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.merge_wait_stopped', { target: before.targetBranch, sequence: before.writeSequence, reason: stop.code, codes: [...new Set(stop.diagnostics.map(item => item.code))] }, now)
 		})
 	}
 

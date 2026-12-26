@@ -1,7 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { columnSourceIdentity, columnSourceKind, columnSourceTarget, isOperationSource, isOutcomeType, type StoredColumnSource, type ValueType } from './decision-table'
-import { formulaScalarType } from './expression-compile'
+import { formulaValueType } from './expression-compile'
 import type { TakenIds } from './expression-key-view'
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
@@ -97,7 +97,7 @@ function columnInfo(source: StoredColumnSource, world: ExpressionWorld, lifecycl
 	}
 	const definition = world.definition(target)
 	if (!definition || definition.kind !== kind) return { source, display: target }
-	const type = kind === 'predicate' ? { type: 'boolean' as const } : decisionScalar(formulaScalarType(world, definition.element.formula!))
+	const type = kind === 'predicate' ? { type: 'boolean' as const } : decisionScalar(formulaValueType(world, definition.element.formula!))
 	return { source, ...(type ? { type } : {}), display: definition.element.key }
 }
 

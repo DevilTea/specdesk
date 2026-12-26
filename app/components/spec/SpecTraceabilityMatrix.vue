@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef, watch } from 'vue'
+import { computed, onMounted } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { CoverageAnchorStatus, CoverageCheckMark, CoverageLevelCounts, EvidenceLevel } from '../../../src/platform/semantic/coverage'
@@ -9,8 +9,8 @@ import type { SemanticTraceabilityView } from '../../../src/server/projects/sema
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
-import { useResource } from '../../composables/useResource'
 import { useSpecCommit } from '../../composables/useSpecCommit'
+import { useTraceabilityPages } from '../../composables/useTraceabilityPages'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import type { SpecSource } from '../../utils/spec-view'
 
@@ -45,49 +45,14 @@ const fetchPage = (feature: string | undefined, offset: number) => $fetch<Semant
 	query: { ...props.source, ...(feature ? { feature } : {}), offset, limit: PAGE },
 	cache: 'no-store',
 })
-/** 第一頁，連同它是用哪個篩選讀的。 */
-type Loaded = Readonly<{ feature: string | undefined; view: SemanticTraceabilityView }>
-const first = useResource(async (): Promise<Loaded> => {
-	const feature = props.feature
-	return { feature, view: await fetchPage(feature, 0) }
-}, t('spec.matrix.loadError'))
+const loadingMore = useAction()
+const { first, view, rows, nextOffset, more } = useTraceabilityPages(fetchPage, () => props.feature, () => `${props.feature ?? ''} ${props.commit ?? ''}`, loadingMore, t('spec.matrix.loadError'))
 onMounted(() => { void first.refresh() })
-watch(() => props.feature, () => { void first.refresh() })
 
-/** 重新讀取時 `useResource` 會留著上一份：只顯示現在這個篩選讀到的。 */
-const loaded = computed(() => first.data.value?.feature === props.feature ? first.data.value : undefined)
-const view = computed(() => loaded.value?.view)
 /** 讀取失敗，而且沒有正在重讀。 */
 const failed = computed(() => first.error.value !== undefined && !first.loading.value)
 useSpecCommit(() => view.value, () => props.commit, first.refresh, commit => emit('commit', commit))
 
-// 後面幾頁接在第一頁後面。第一頁重新讀、或換了篩選，就是新的一輪：從頭來，上一輪還沒回來的那一頁不接。
-const extra = shallowRef<readonly TraceabilityRow[]>([])
-const nextOffset = shallowRef<number>()
-let round = 0
-watch([first.data, () => props.feature], () => {
-	round += 1
-	extra.value = []
-	nextOffset.value = view.value?.nextOffset
-})
-const loadingMore = useAction()
-async function more(): Promise<void> {
-	const base = loaded.value
-	const offset = nextOffset.value
-	if (!base || offset === undefined) return
-	const mine = round
-	const page = await loadingMore.run(() => fetchPage(base.feature, offset), t('spec.matrix.loadError'))
-	if (!page || mine !== round) return
-	// 每一頁都是重新讀一次來源：來源在兩頁之間往前走了，列會重複或漏掉，所以整份從第一頁重讀。
-	if (page.gitCommit !== base.view.gitCommit) {
-		await first.refresh()
-		return
-	}
-	extra.value = [...extra.value, ...page.rows]
-	nextOffset.value = page.nextOffset
-}
-
-const rows = computed(() => [...(view.value?.rows ?? []), ...extra.value])
 /** 每一列，連同它前面要不要放 Feature 的標題列（換了 Feature 才放）和它的「檢查的細節」。 */
 const grouped = computed(() => rows.value.map((row, index) => ({ row, heading: index === 0 || rows.value[index - 1]!.feature.id !== row.feature.id, details: details(row) })))
 
@@ -111,12 +76,14 @@ const filter = computed({
 })
 
 const label = (prefix: string, value: string): string => te(`${prefix}.${value}`) ? t(`${prefix}.${value}`) : value
+/** 一項證據的層級；限定大小寫出最多幾筆。 */
+const levelLabel = (evidence: Readonly<{ level: EvidenceLevel; size?: number }>): string => evidence.size === undefined ? label('spec.level', evidence.level) : t('spec.matrix.boundedSize', { size: evidence.size })
 const markLabel = (mark: CoverageCheckMark): string => label('spec.mark', mark.source)
 /** 依層級由弱到強列出每個層級的條數，給摘要列用；數量是零的也列，才看得出哪一層一條都沒有。 */
-const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'proved']
+const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'bounded', 'proved']
 const levelCounts = (counts: CoverageLevelCounts): string => LEVELS.map(level => t('spec.matrix.levelCount', { level: label('spec.level', level), count: counts[level] })).join(t('spec.matrix.levelSeparator'))
 
-const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', accepted: 'i-lucide-user-check' }
+const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', shape: 'i-lucide-list-tree', accepted: 'i-lucide-user-check' }
 /** 錨點狀態的語氣：算依據的、只是資訊的，其餘是要注意的。顏色之外一定有圖示和文字。 */
 const POSITIVE: ReadonlySet<CoverageAnchorStatus> = new Set(['derived_path_evidence', 'examples_consistent', 'sampled_under_assume'])
 const NEUTRAL: ReadonlySet<CoverageAnchorStatus> = new Set(['event_reachable', 'listed'])
@@ -124,12 +91,13 @@ const statusIcon = (status: CoverageAnchorStatus): string => POSITIVE.has(status
 const statusTone = (status: CoverageAnchorStatus): string => POSITIVE.has(status) ? 'text-success' : NEUTRAL.has(status) ? 'text-muted' : 'text-warning'
 /**
  * 最強層級的語氣（D451 第 (6) 點：讓人看得出一條 Rule 只到結構）：只到結構是中性、和只是資訊的錨點狀態同一個圖示；證明是成功；例子求值一致、
- * 抽樣通過在兩者之間。圖示照錨點狀態的用法，顏色之外文字寫出層級。
+ * 抽樣通過、限定大小在兩者之間。圖示照錨點狀態的用法，顏色之外文字寫出層級。
  */
 const STRONGEST_BADGE: Readonly<Record<EvidenceLevel, Readonly<{ color: 'neutral' | 'info' | 'success'; icon: string }>>> = {
 	structure: { color: 'neutral', icon: 'i-lucide-info' },
 	examples: { color: 'info', icon: 'i-lucide-circle-check' },
 	sampled: { color: 'info', icon: 'i-lucide-circle-check' },
+	bounded: { color: 'info', icon: 'i-lucide-circle-check' },
 	proved: { color: 'success', icon: 'i-lucide-circle-check' },
 }
 
@@ -140,10 +108,11 @@ const targetCounts = (counts: ExampleTargetCounts): string => TARGET_RESULTS.fil
 /** 結果的語氣：通過是成功，不符是錯誤，經證實走不到是中性，其餘是要注意的。顏色之外一定有圖示和文字。 */
 const targetIcon = (result: ExampleTargetResult): string => result === 'passed' ? 'i-lucide-circle-check' : result === 'mismatch' ? 'i-lucide-circle-x' : result === 'unreachable' ? 'i-lucide-info' : 'i-lucide-circle-alert'
 const targetTone = (result: ExampleTargetResult): string => result === 'passed' ? 'text-success' : result === 'mismatch' ? 'text-error' : result === 'unreachable' ? 'text-muted' : 'text-warning'
-/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置，結果的錨點和 `effect` 寫操作和結果的 key；都沒有時寫在 Rule 裡的位置。 */
+/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置，結果的錨點和 `effect` 寫操作和結果的 key，形狀寫名詞的 key 和欄位；都沒有時寫在 Rule 裡的位置。 */
 function targetName(target: TraceabilityExampleTarget): string {
 	if (target.kind === 'guard') return target.eventKey ?? target.event ?? target.path
 	if (target.kind === 'invariant_anchor' || target.kind === 'outcome' || target.kind === 'effect') return [target.display, target.key].filter(Boolean).join(' ') || target.path
+	if (target.kind === 'shape') return [target.key, target.display].filter(Boolean).join(' ') || target.path
 	if (target.kind === 'threshold') return [target.key, target.operator].filter(Boolean).join(' ') || target.path
 	return target.key ?? target.path
 }
@@ -177,7 +146,7 @@ type Detail = Readonly<{ key: string; heading: string; claim: string; assumption
 /** 一列的「檢查的細節」：每一筆依據和每一個檢查標示，伺服器寫的主張和假設原樣列出（英文）。 */
 function details(row: TraceabilityRow): readonly Detail[] {
 	const list: Detail[] = []
-	for (const [index, evidence] of row.evidence.entries()) list.push({ key: `e${index}`, heading: `${label('spec.evidence', evidence.kind)} · ${label('spec.level', evidence.level)}`, claim: evidence.claim, assumptions: evidence.assumptions })
+	for (const [index, evidence] of row.evidence.entries()) list.push({ key: `e${index}`, heading: `${label('spec.evidence', evidence.kind)} · ${levelLabel(evidence)}`, claim: evidence.claim, assumptions: evidence.assumptions })
 	const marks: CoverageCheckMark[] = [...row.marks]
 	for (const cell of row.scenarios) marks.push(...[cell.mark, cell.examplesMark].filter((mark): mark is CoverageCheckMark => mark !== undefined))
 	for (const cell of row.lifecycle) if (cell.mark) marks.push(cell.mark)
@@ -234,6 +203,10 @@ function details(row: TraceabilityRow): readonly Detail[] {
       >
         {{ t('spec.matrix.summary', { counted: view.summary.counted, covered: view.summary.covered, gaps: view.summary.gaps }) }}
         <span
+          v-if="view.summary.undecided"
+          data-spec-matrix-undecided-count
+        >· {{ t('spec.matrix.undecided', { undecided: view.summary.undecided }) }}</span>
+        <span
           v-if="props.feature"
           class="text-muted"
         >{{ t('spec.matrix.workspace', { counted: view.workspace.counted, covered: view.workspace.covered, gaps: view.workspace.gaps }) }}</span>
@@ -248,6 +221,10 @@ function details(row: TraceabilityRow): readonly Detail[] {
           v-if="props.feature"
           class="text-muted"
         >{{ t('spec.matrix.byLevelWorkspace', { levels: levelCounts(view.workspace.byLevel) }) }}</span>
+        <span
+          v-if="view.summary.shapeOnly"
+          data-spec-matrix-shape-only
+        >· {{ t('spec.matrix.shapeOnly', { count: view.summary.shapeOnly }) }}</span>
       </p>
       <p
         v-if="view"
@@ -505,6 +482,14 @@ function details(row: TraceabilityRow): readonly Detail[] {
                     :label="t('spec.matrix.gap')"
                     data-spec-matrix-gap
                   />
+                  <UBadge
+                    v-else-if="item.row.status === 'undecided'"
+                    color="warning"
+                    variant="subtle"
+                    icon="i-lucide-circle-dashed"
+                    :label="item.row.checksPending ? t('spec.matrix.undecidedPending') : t('spec.matrix.undecidedUnavailable')"
+                    data-spec-matrix-undecided
+                  />
                   <ul
                     v-else
                     class="space-y-1.5"
@@ -522,6 +507,13 @@ function details(row: TraceabilityRow): readonly Detail[] {
                       />
                     </li>
                     <li
+                      v-if="item.row.checksPending || item.row.checksUnavailable"
+                      class="text-xs text-warning"
+                      data-spec-matrix-more
+                    >
+                      {{ item.row.checksPending ? t('spec.matrix.morePending') : t('spec.matrix.moreUnavailable') }}
+                    </li>
+                    <li
                       v-for="(evidence, index) in item.row.evidence"
                       :key="index"
                       class="flex flex-wrap items-center gap-1.5"
@@ -537,7 +529,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
                       <UBadge
                         color="neutral"
                         variant="outline"
-                        :label="t('spec.matrix.level', { level: label('spec.level', evidence.level) })"
+                        :label="t('spec.matrix.level', { level: levelLabel(evidence) })"
                         :data-spec-evidence-level="evidence.level"
                       />
                     </li>

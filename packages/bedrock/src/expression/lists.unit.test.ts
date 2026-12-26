@@ -78,7 +78,7 @@ describe('shape of identity, ref and follow', () => {
 			.toEqual(['NAME_INVALID ["fields","parent","list"] Names are camelCase identifiers'])
 	})
 
-	it('checks follow and keeps fields and quantifiers out of one another (D487 (2))', () => {
+	it('checks follow, and asks which item a field belongs to when quantifiers are nested', () => {
 		const sum: ExpressionNode = { op: 'sum', list: 'l', of: field('a', 'b') }
 		expect(shape(sum, 'expression'))
 			.toEqual([])
@@ -88,7 +88,7 @@ describe('shape of identity, ref and follow', () => {
 		}
 		expect(shape(field('a'), 'expression'))
 			.toEqual(['FIELD_OUTSIDE_LIST [] field is only allowed inside sum, count, forall, exists, unionOver and intersectOver'])
-		const nested = 'sum, count, forall, exists, unionOver and intersectOver cannot be nested inside one another (D487)'
+		const nested = 'More than one item is in reach here; name each with as on its operator, and say which one this field belongs to with of'
 		const inner: Record<string, ExpressionNode | ExpressionPredicate> = {
 			count: { op: 'count', list: 'm' },
 			unionOver: { op: 'unionOver', list: 'm', of: field('s') },
@@ -96,14 +96,14 @@ describe('shape of identity, ref and follow', () => {
 		}
 		for (const node of Object.values(inner)) {
 			expect(shape({ op: 'sum', list: 'l', of: node }, 'expression'))
-				.toEqual([`NESTED_SUM ["of"] ${nested}`])
+				.toEqual('of' in node ? [`UNKNOWN_ITEM ["of","of"] ${nested}`] : [])
 			expect(shape(node, 'expression'))
 				.toEqual([])
 		}
 		expect(shape({ op: 'forall', list: 'l', holds: { op: 'exists', list: 'm', holds: { op: 'eq', args: [field('a'), integer('1')] } } }, 'predicate'))
-			.toEqual([`NESTED_SUM ["holds"] ${nested}`])
+			.toEqual([`UNKNOWN_ITEM ["holds","holds","args",0] ${nested}`])
 		expect(shape({ op: 'count', list: 'l', where: { op: 'forall', list: 'm', holds: { op: 'eq', args: [field('a'), integer('1')] } } }, 'expression'))
-			.toEqual([`NESTED_SUM ["where"] ${nested}`])
+			.toEqual([`UNKNOWN_ITEM ["where","holds","args",0] ${nested}`])
 		expect(shape({ op: 'exists', list: 'l', holds: { predicate: 'p' } }, 'predicate'))
 			.toEqual(['FIELD_OUTSIDE_LIST ["holds"] A named predicate cannot be used inside sum, count, forall, exists, unionOver or intersectOver'])
 		expect(shape({ op: 'count', list: 'l', where: { op: 'gt', args: [field('a'), integer('1')] } }, 'expression'))
@@ -120,7 +120,7 @@ describe('shape of identity, ref and follow', () => {
 			[{ op: 'intersectOver', list: 'l', of: field('s'), extra: 1 }, 'expression'],
 		] as const) {
 			expect(shape(value, kind), JSON.stringify(value))
-				.toEqual([expect.stringMatching(/^SHAPE_INVALID \[\] /u)])
+				.toEqual([expect.stringMatching(value.list === 3 ? /^SHAPE_INVALID \["list"\] Expected the name of a list noun/u : /^SHAPE_INVALID \[\] /u)])
 		}
 		for (const ref of [{ type: 'ref', list: 3 }, { type: 'ref' }, { type: 'ref', list: 'l', extra: 1 }]) {
 			expect(shape({ type: 'list', fields: { r: ref } }, 'type'), JSON.stringify(ref))
@@ -161,11 +161,11 @@ describe('references and types', () => {
 		expect(ok({ op: 'forall', list: 'widgets', holds: { op: 'eq', args: [field('view'), text('x')] } })[0])
 			.toMatch(/^TYPE_MISMATCH/)
 		expect(ok({ op: 'forall', list: 'widgets', holds: { op: 'eq', args: [field('size', 'app'), integer('1')] } }))
-			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate","holds","args",0] size of widgets is not a ref; follow reads along refs'])
+			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate","holds","args",0] size of widgets is neither a ref nor a record; follow reads along refs and into records'])
 		expect(ok({ op: 'forall', list: 'widgets', holds: { op: 'eq', args: [field('view', 'app', 'color'), integer('1')] } }))
 			.toEqual(['UNKNOWN_FIELD ["predicates","p","predicate","holds","args",0,"follow",1] Unknown field "color"'])
 		expect(ok({ op: 'forall', list: 'widgets', holds: { op: 'eq', args: [field('view', 'perms', 'x'), integer('1')] } }))
-			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate","holds","args",0,"follow",0] perms of views is not a ref; follow reads along refs'])
+			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate","holds","args",0,"follow",0] perms of views is neither a ref nor a record; follow reads along refs and into records'])
 		expect(ok({ op: 'forall', list: 'widgets', holds: { op: 'eq', args: [field('nope'), integer('1')] } }))
 			.toEqual(['UNKNOWN_FIELD ["predicates","p","predicate","holds","args",0] Unknown field "nope"'])
 		expect(ok({ op: 'exists', list: 'limit', holds: { op: 'eq', args: [integer('1'), integer('1')] } }))
@@ -425,7 +425,7 @@ describe('proofs and samples', () => {
 
 	it('reports an unbounded list and samples with integrity-respecting inputs', () => {
 		const handle = define({ nouns: nouns(), predicates: { p: { predicate: { op: 'forall', list: 'widgets', holds: { op: 'gte', args: [{ op: 'add', args: [field('view', 'app', 'budget'), field('size')] }, field('size')] } } } } })
-		const checked = checkExpression(handle, { kind: 'always', predicate: 'p' }, { samples: 60 })
+		const checked = checkExpression(handle, { kind: 'always', predicate: 'p' }, { samples: 60, limits: { maxWork: 100_000 } })
 		expect(checked)
 			.toMatchObject({ status: 'sampled', proof: { reason: 'unbounded-list' } })
 		const counts = (checked as { counts: { checked: number, limited: number } }).counts
@@ -899,8 +899,10 @@ describe('analyses', () => {
 				'["formulas","all","expression","args",1]',
 				'["formulas","shared","expression","arg","of","condition","args",1]',
 				'["formulas","shared","expression","arg","of","condition","args",1]',
+				'["predicates","p","predicate"]',
 				'["predicates","p","predicate","holds","args",1]',
 				'["predicates","p","predicate","holds","args",1]',
+				'["predicates","q","predicate"]',
 				'["predicates","q","predicate","holds","args",1]',
 				'["predicates","q","predicate","holds","args",1]',
 			])

@@ -20,6 +20,7 @@ import { handoffItemContent } from '../src/platform/handoff/context'
 import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS, PRODUCT_RESOURCE_DOCUMENTS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { changedByChangeSet } from '../src/server/projects/impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { commitAll, git } from './support/git'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
@@ -174,7 +175,7 @@ describe('Feature keyScenarios (11 §2, D457, D460, D472)', () => {
 		expect(keyWarnings(await validate(engine))).toEqual([])
 	})
 
-	it('is not part of the digest and makes no referrer affected (like notes)', async () => {
+	it('is not part of the digest, makes no referrer affected, and is listed as a hint, not as notes (D460, D534)', async () => {
 		const { engine, root, repo } = await setup()
 		const ids = await graph(engine)
 		commitAll(repo, 'base')
@@ -188,8 +189,22 @@ describe('Feature keyScenarios (11 §2, D457, D460, D472)', () => {
 		const before = await at(base)
 		const after = await at(head)
 		const diff = semanticDiff(before, after, PRODUCT_IMPACT_POLICY)
-		expect(diff.nodes.map(node => [node.id, node.affectsReferrers, node.notesChanged])).toEqual([[ids.f.id, false, true]])
+		expect(diff.nodes.map(node => [node.id, node.status, node.affectsReferrers, node.notesChanged, node.hintsChanged])).toEqual([[ids.f.id, 'unchanged', false, false, ['keyScenarios']]])
+		// D149 的「這個變更集也改到它」照舊算改到。
+		expect([...changedByChangeSet(diff.nodes)]).toEqual([ids.f.id])
 		const changed = new Set(diff.nodes.filter(node => node.affectsReferrers).map(node => node.id))
 		expect(computeImpact(after, changed, PRODUCT_IMPACT_POLICY, new Set(diff.nodes.map(node => node.id)), before)).toEqual([])
-	})
+
+		// 備註和提示一起改時兩個都標；只改備註時沒有提示；內容也改了時照樣列出提示。
+		const change = async (next: JsonObject) => {
+			await writeFile(path, resourceJsonBytes(next))
+			commitAll(repo, 'change')
+			return semanticDiff(before, await at(git(repo, 'rev-parse', 'HEAD').trim()), PRODUCT_IMPACT_POLICY).nodes.map(node => [node.status, node.notesChanged, node.hintsChanged])
+		}
+		expect(await change({ ...data, notes: '備註', keyScenarios: [ids.viaRule] })).toEqual([['unchanged', true, ['keyScenarios']]])
+		expect(await change({ ...data, notes: '備註' })).toEqual([['unchanged', true, undefined]])
+		expect(await change({ ...data, summary: '改了摘要。', keyScenarios: [ids.viaRule] })).toEqual([['modified', false, ['keyScenarios']]])
+		// 舊的 `mainScenario` 是同一個提示（D460 第 (2) 點的暫時相容）。
+		expect(await change({ ...data, mainScenario: ids.viaRule })).toEqual([['unchanged', false, ['keyScenarios']]])
+	}, 20_000)
 })

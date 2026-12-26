@@ -478,9 +478,9 @@ describe('failures and declared ranges', () => {
 		const { raw } = analyze({ nouns: { ...nouns, cart: { type: { type: 'list', fields: { price: { type: 'decimal', scale: 1, min: '0', max: '2.5' }, gift: { type: 'boolean' } } } } } })
 		expect(raw.node({ op: 'add', args: [noun('a'), int('1')] }))
 			.toEqual({ kind: 'number', lower: { n: -1n, scale: 0 }, upper: { n: 4n, scale: 0 } })
-		expect(raw.node({ op: 'mul', args: [field('price'), int('2')] }, 'cart'))
+		expect(raw.node({ op: 'mul', args: [field('price'), int('2')] }, { item: 'cart' }))
 			.toEqual({ kind: 'number', lower: { n: 0n, scale: 0 }, upper: { n: 50n, scale: 1 } })
-		expect(raw.node(field('gift'), 'cart'))
+		expect(raw.node(field('gift'), { item: 'cart' }))
 			.toEqual({ kind: 'boolean', mayBeTrue: true, mayBeFalse: true })
 	})
 

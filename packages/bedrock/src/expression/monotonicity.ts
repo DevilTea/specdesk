@@ -3,7 +3,7 @@
 //
 // 說法：公式 F 對一個輸入是 `nondecreasing`，是指任兩組合法輸入 A、B，B 只有那個輸入比 A 大（其餘相同），F 在兩組上都
 // 求得出值時，F(A) <= F(B)。`nonincreasing` 反過來。「那個輸入」有三種：一個數值名詞；list 裡某一筆的一個數值欄位；
-// list 多一筆（放在哪裡都一樣，加總和順序無關）。
+// list 多一筆（可以插在任何位置）。
 //
 // 做法是對運算式做抽象解釋，每個節點對每個輸入記「不減、不增、不知道」（沒記就是和它無關）：
 // - 加、`min`、`max`、`round` 和捨入保持方向；減把右邊反過來。
@@ -11,12 +11,15 @@
 // - `if` 的條件和這個輸入有關就是不知道（條件會翻）；無關時兩次求值走同一支，取兩支的方向。
 // - `sum` 的篩選條件和這個輸入有關就是不知道；無關時每一筆的方向就是加總的方向。多一筆時，加進來的那一項是 `of` 的值
 //   或 0，所以看 `of` 的正負號。
+// - `{ position }` 對「多一筆」是不知道：插在前面時後面每一筆的位置都多 1，插在後面時不變，加總的篩選和值會跟著變。
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { Reach } from './lists'
 import type { NumberRange } from './ranges'
-import type { ExpressionDiagnostic, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
+import type { ExpressionCollect, ExpressionDiagnostic, ExpressionListSource, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { diagnostic, getCompiled } from './definition'
-import { followSteps, listType, scalarFields } from './lists'
-import { rangesOf } from './proof'
+import { entering, followSteps, listFormulaOf, listType, readFrom, scalarFields } from './lists'
+import { rangesOf } from './ranges'
+import { listName, notLowered } from './records'
 import { isNumericType } from './time'
 
 /**
@@ -101,9 +104,23 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 	const ranges = rangesOf(compiled, 'refined')
 	const formulas = new Map<string, Trend>()
 	const predicates = new Map<string, ReadonlySet<string>>()
+	/** 每個清單公式和哪些輸入有關。留下哪幾筆、每一筆的值都可能跟著變，方向不推。 */
+	const lists = new Map<string, ReadonlySet<string>>()
+	/** 一份清單多一筆：清單公式不是輸入，換成它用到的輸入。 */
+	const itemsOf = (name: string): Iterable<string> => lists.get(name) ?? [`item ${name}`]
 
-	function node(value: ExpressionNode, list: ListContext | undefined): Trend {
-		if ('literal' in value)
+	/** 逐筆的運算裡面讀得到的每一筆。 */
+	function inner(operator: { readonly list: ExpressionListSource, readonly as?: string }, outer: Reach<ListContext> | undefined): Reach<ListContext> {
+		const name = listName(operator.list)
+		return entering<ListContext>({ name, fields: scalarFields(definition, listType(definition, name)!) }, operator, outer)
+	}
+	/** 區間分析只要清單的名稱。 */
+	function names({ item, as, outer }: Reach<ListContext>): Reach<string> {
+		return entering(item.name, as === undefined ? {} : { as }, outer && names(outer))
+	}
+
+	function node(value: ExpressionNode, list: Reach<ListContext> | undefined): Trend {
+		if ('literal' in value || 'absent' in value)
 			return NONE
 		if ('noun' in value)
 			return numeric(definition.nouns[value.noun]!.type) ? new Map([[`noun ${value.noun}`, 'up']]) : NONE
@@ -112,14 +129,23 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 		if ('field' in value) {
 			// 沿 ref 讀到的值隨經過的每個欄位（和對方 list 的值）改變，方向推不出來（D467 (3)）。
 			if (value.follow) {
-				const { steps } = followSteps(definition, list!.name, value.field, value.follow) as { steps: readonly { list: string, field: string }[] }
-				return new Map(steps.map(step => [`field ${step.list} ${step.field}`, 'unknown']))
+				const { steps } = followSteps(definition, readFrom(value, list).name, value.field, value.follow) as { steps: readonly { list: string, field: string }[] }
+				return unknown(steps.flatMap(step => [...lists.get(step.list) ?? [`field ${step.list} ${step.field}`]]))
 			}
-			return numeric(list!.fields[value.field]!) ? new Map([[`field ${list!.name} ${value.field}`, 'up']]) : NONE
+			const { name, fields } = readFrom(value, list)
+			if (lists.has(name))
+				return unknown(lists.get(name)!)
+			return numeric(fields[value.field]!) ? new Map([[`field ${name} ${value.field}`, 'up']]) : NONE
 		}
-		const range = (operand: ExpressionNode): Sign => signOf(ranges.node(operand, list?.name) as NumberRange)
-		const inner = (name: string): ListContext => ({ name, fields: scalarFields(definition, listType(definition, name)!) })
+		if ('position' in value)
+			return unknown(itemsOf(readFrom({ of: value.position }, list).name))
+		const range = (operand: ExpressionNode): Sign => signOf(ranges.node(operand, list && names(list)) as NumberRange)
+		if ('record' in value)
+			return notLowered()
 		switch (value.op) {
+			// 前面的只決定求不求得出值。
+			case 'checked':
+				return node(value.arg, list)
 			case 'add':
 				return joined([node(value.args[0], list), node(value.args[1], list)])
 			case 'sub':
@@ -137,6 +163,8 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			}
 			case 'round':
 				return node(value.arg, list)
+			// `coalesce` 取第幾個看前面的有沒有值；有沒有值只由 `if` 的條件決定，條件讀的輸入那裡已經是不知道。
+			case 'coalesce':
 			case 'min':
 			case 'max':
 				return joined(value.args.map(arg => node(arg, list)))
@@ -147,12 +175,15 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 				return result
 			}
 			case 'sum': {
-				const of = node(value.of, inner(value.list))
-				const filter = value.where ? predicate(value.where, inner(value.list)) : new Set<string>()
-				const item = `item ${value.list}`
+				const of = node(value.of, inner(value, list))
+				const filter = value.where ? predicate(value.where, inner(value, list)) : new Set<string>()
+				const derived = lists.get(listName(value.list))
+				if (derived)
+					return new Map([...of, ...unknown([...derived, ...filter])])
+				const item = `item ${listName(value.list)}`
 				const result = new Map(of)
 				// 多一筆：原本的每一筆照 `of` 對「多一筆」的方向變（引用的公式也加總這個 list 時才有關），再加上新的那一項。
-				const added = signOf(ranges.node(value.of, value.list) as NumberRange)
+				const added = signOf(ranges.node(value.of, names(inner(value, list))) as NumberRange)
 				const fresh: Direction = added === 'nonnegative' ? 'up' : added === 'nonpositive' ? 'down' : 'unknown'
 				result.set(item, of.has(item) && of.get(item) !== fresh ? 'unknown' : fresh)
 				for (const input of filter)
@@ -164,26 +195,36 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 					return unknown(node(value.arg, list)
 						.keys())
 				}
-				// list 的筆數：多一筆時不會變少；`where` 用到的輸入方向不知道。
-				return new Map([...unknown(value.where ? predicate(value.where, inner(value.list)) : []), [`item ${value.list}`, 'up']])
+				// list 的筆數：多一筆時不會變少；`where` 用到的輸入方向不知道（它也讀同一份 list 時，多一筆可能讓原本的不算）。
+				return new Map([...[...itemsOf(listName(value.list))].map(input => [input, lists.has(listName(value.list)) ? 'unknown' : 'up'] as const), ...unknown(value.where ? predicate(value.where, inner(value, list)) : [])])
 			case 'foldCase':
 				return unknown(node(value.arg, list)
 					.keys())
 			case 'unionOver':
 			case 'intersectOver':
-				return unknown([...node(value.of, inner(value.list))
-					.keys(), `item ${value.list}`])
+				return unknown([...node(value.of, inner(value, list))
+					.keys(), ...itemsOf(listName(value.list))])
+			case 'collect': {
+				// 多一筆、或任何一筆的值改變都可能換成選另一筆。
+				const item = inner(value, list)
+				return unknown([...itemsOf(listName(value.list)), ...node(value.of!, item)
+					.keys(), ...(value.where ? predicate(value.where, item) : []), ...(value.orderBy ?? []).flatMap(({ by }) => [...node(by, item)
+					.keys()])])
+			}
 			case 'union':
 			case 'intersect':
 			case 'difference':
 				// 集合不是數值的輸入；集合裡（例如 `if` 的條件）用到的數值輸入，方向不知道。
 				return unknown(value.args.flatMap(arg => [...node(arg, list)
 					.keys()]))
+			case 'concat':
+				// 只是清單公式的整個運算式，由 lists.ts 的 `listFormulaOf` 拆成一份一份。
+				return notLowered()
 		}
 	}
 
 	/** Predicate 和哪些輸入有關。 */
-	function predicate(value: ExpressionPredicate, list: ListContext | undefined): ReadonlySet<string> {
+	function predicate(value: ExpressionPredicate, list: Reach<ListContext> | undefined): ReadonlySet<string> {
 		if ('predicate' in value)
 			return predicates.get(value.predicate)!
 		switch (value.op) {
@@ -197,7 +238,7 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 			case 'forall':
 			case 'exists':
 				// 多一筆或每一筆的值都可能改變真假。
-				return new Set([...predicate(value.holds, { name: value.list, fields: scalarFields(definition, listType(definition, value.list)!) }), `item ${value.list}`])
+				return new Set([...predicate(value.holds, inner(value, list)), ...itemsOf(listName(value.list))])
 			default:
 				return new Set(value.args.flatMap(arg => [...node(arg, list)
 					.keys()]))
@@ -206,10 +247,24 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 
 	for (const key of compiled.order) {
 		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
-		if (kind === 'formula')
+		const derived = kind === 'formula' ? listFormulaOf(definition, name) : undefined
+		if (derived) {
+			lists.set(name, new Set(derived.parts.flatMap(({ source, node: collect, cells }) => {
+				const { where, orderBy = [], limit } = collect
+				const item = inner(collect as ExpressionCollect, undefined)
+				const values = [...orderBy.map(({ by }) => by), ...Object.values(cells)].map(value => node(value as ExpressionNode, item))
+				return [...itemsOf(source), ...values.flatMap(value => [...value.keys()]), ...(where ? predicate(where as ExpressionPredicate, item) : []), ...(limit
+					? node(limit as ExpressionNode, undefined)
+							.keys()
+					: [])]
+			})))
+		}
+		else if (kind === 'formula') {
 			formulas.set(name, node(definition.formulas![name]!.expression as ExpressionNode, undefined))
-		else
+		}
+		else {
 			predicates.set(name, predicate(definition.predicates![name]!.predicate as ExpressionPredicate, undefined))
+		}
 	}
 	return formulas
 }

@@ -3,7 +3,7 @@ import type { ValidatedDecisionTable } from './table'
 // 每張表先切成結果相同的方塊、依結果分組，再只拿結果不同的兩組取交集，所以結果是完整列出的區域。
 import type { Box, Column } from './table-box'
 import type { CompiledTable, CompiledWhen } from './table-define'
-import type { DecisionTable, DecisionTableAnalysisOptions, DecisionTableComparison, DecisionTableDifference, DecisionTableDifferenceKind, DecisionTableOutcome, DecisionTableType } from './table-types'
+import type { DecisionTable, DecisionTableAnalysisOptions, DecisionTableComparison, DecisionTableDifference, DecisionTableDifferenceKind, DecisionTableInputType, DecisionTableOutcome } from './table-types'
 import type { DecisionDiagnostic } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compiledTable } from './table'
@@ -66,18 +66,19 @@ function differenceKind(before: DecisionTableOutcome['status'], after: DecisionT
 	return after === 'contradiction' ? 'contradiction-added' : 'contradiction-removed'
 }
 
-/** 兩個欄的型別描述同一個值域：數值的種類、格點、幣別和範圍相同，enum 的值的集合相同（順序可以不同）。 */
-function sameType(a: DecisionTableType, b: DecisionTableType): boolean {
+/** 兩個欄的型別描述同一個值域：數值的種類、格點、幣別和範圍相同，enum 的值的集合相同（順序可以不同），可不可以沒有值也相同。 */
+function sameType(a: DecisionTableInputType, b: DecisionTableInputType): boolean {
 	return typeKey(a) === typeKey(b)
 }
 
 /** 型別描述的值域：enum 的值排序之後的集合；數值的種類、scale、幣別和範圍的正規形式。 */
-function typeKey(type: DecisionTableType): string {
+function typeKey(type: DecisionTableInputType): string {
+	const optional = type.optional ? ['optional'] : []
 	if (type.type === 'enum')
-		return JSON.stringify(['enum', [...type.values].sort()])
+		return JSON.stringify(['enum', [...type.values].sort(), ...optional])
 	const fields = type as Partial<Record<'scale' | 'currency' | 'min' | 'max', string | number>>
 	const bound = (value: string | number | undefined): string | null => value === undefined ? null : canonicalDecimal(value as string)
-	return JSON.stringify([type.type, fields.scale ?? null, fields.currency ?? null, bound(fields.min), bound(fields.max)])
+	return JSON.stringify([type.type, fields.scale ?? null, fields.currency ?? null, bound(fields.min), bound(fields.max), ...optional])
 }
 
 function failure(code: DecisionDiagnostic['code'], path: DecisionDiagnostic['path'], message: string): DecisionTableComparison {

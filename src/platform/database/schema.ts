@@ -754,6 +754,11 @@ export interface ChangeSetsTable {
 	 */
 	merge_claims_dismissed: string | null
 	/**
+	 * 「算完後 merge」（D506，JSON：{@link import('../change-sets/store').MergeWait}）：誰按的、按的時候的寫入序號和目標世代，由伺服器等主張算完再 merge。停下來時留著原因給
+	 * Workbench 顯示；取消、merge 或重新按時清掉或換掉。寫入序號或目標世代和現在不同，就是等的時候內容換了，不再 merge。
+	 */
+	merge_wait: string | null
+	/**
 	 * `change-set`（一般的變更集），或 `merge-change-set`（分支合併的合併變更集，23 §5.1、D83、D180）。合併變更集 merge 時產生
 	 * 兩個 parent 的 merge commit（第二個是 `source_commit`），不 squash。
 	 */

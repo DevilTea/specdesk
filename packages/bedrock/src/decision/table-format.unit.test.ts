@@ -8,7 +8,7 @@ const read = (path: string): string => readFileSync(new URL(`../../${path}`, imp
 describe('decision format version and documents', () => {
 	it('exports the format version that both format documents describe (D366)', () => {
 		expect(decision.DECISION_FORMAT_VERSION)
-			.toBe(1)
+			.toBe(2)
 		for (const path of ['docs/decision/table-format.md', 'docs/decision/wire-format.md']) {
 			expect(read(path), path)
 				.toContain(`**格式版本 ${decision.DECISION_FORMAT_VERSION}**（\`DECISION_FORMAT_VERSION\`）`)

@@ -130,6 +130,17 @@ export default tseslint.config(
 		},
 	},
 	{
+		// An async `vi.waitFor` callback usually runs git, and each git process can take 100 ms or more
+		// on a loaded machine: the default limit of 1 second is then shorter than a single call.
+		files: ['tests/**/*.ts'],
+		rules: {
+			'no-restricted-syntax': ['error', {
+				selector: 'CallExpression[callee.object.name="vi"][callee.property.name="waitFor"][arguments.length=1] > ArrowFunctionExpression[async=true]',
+				message: 'Give vi.waitFor a timeout when its callback is async, such as { timeout: 20_000 }: one call can take longer than the default 1 second.',
+			}],
+		},
+	},
+	{
 		// Workbench chrome copy comes from the catalogs (app/i18n/locales); a literal English string
 		// in a template is a missing translation. What may stay literal is listed, with reasons, in
 		// tests/support/i18n-allowlist.mjs. Bound props (`:label="'…'"`) and script strings are outside

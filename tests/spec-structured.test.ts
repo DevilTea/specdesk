@@ -3,6 +3,7 @@ import { decisionBoxCells, decisionOutputNames, decisionRuleNames, exampleTableL
 import { decisionTableLayout } from '../app/utils/spec-view'
 import enUS from '../app/i18n/locales/en-US.json'
 import zhTW from '../app/i18n/locales/zh-TW.json'
+import { EVIDENCE_LEVELS } from '../src/platform/semantic/coverage'
 import type { DecisionTableAnalysisView } from '../src/platform/semantic/decision-table-check'
 import type { ExampleResultStatus } from '../src/platform/semantic/examples-check'
 import type { ClaimCheck, SuggestedExampleRow } from '../src/platform/semantic/expression-sampling'
@@ -39,6 +40,9 @@ describe('transport values on one line (11 §2)', () => {
 		expect(transportValueText(3)).toBe('3')
 		expect(transportValueText(undefined)).toBe('')
 		expect(transportValueText(null)).toBe('')
+		// 沒有值（D498 (1)）：給了寫法就寫出來；沒有給的格照舊是空的。
+		expect(transportValueText(null, '沒有值')).toBe('沒有值')
+		expect(transportValueText(undefined, '沒有值')).toBe('')
 		expect(transportValueText([{ price: '500', quantity: '2' }, { price: '80', quantity: '1' }])).toBe('[{price: 500, quantity: 2}; {price: 80, quantity: 1}]')
 		expect(transportValueText([])).toBe('[]')
 	})
@@ -137,9 +141,47 @@ describe('noun type layout (P1-26, 11 §2)', () => {
 		expect(role).toEqual({ kind: 'enum', settings: [], fields: [], values: [{ id: 'v1', value: 'admin', title: '管理員' }, { id: 'v2', value: 'guest' }] })
 		const items = nounTypeLayout({ type: 'list', maxItems: 20, fields: [{ id: 'f1', key: 'price', title: '單價', type: { type: 'money', currency: 'TWD', min: '0', max: '9999' } }, { id: 'f2', key: 'quantity', type: { type: 'integer', min: '1' } }] })!
 		expect(items).toEqual({ kind: 'list', settings: [{ name: 'maxItems', value: '20' }], fields: [{ id: 'f1', key: 'price', title: '單價', type: 'money TWD [0, 9999]' }, { id: 'f2', key: 'quantity', type: 'integer ≥ 1' }], values: [] })
+		// 順序有意義的清單（11 §2「順序和相同」）：名詞的設定和裡面的清單的型別都看得到。
+		const steps = { type: 'list', ordered: true, fields: [] }
+		expect(nounTypeLayout(steps)!.settings).toEqual([{ name: 'ordered', value: 'true' }])
+		expect(scalarTypeText(steps)).toContain('ordered')
+		expect(scalarTypeText({ type: 'list', fields: [] })).not.toContain('ordered')
 		expect([...nounElementNames(role)]).toEqual([['v1', 'admin'], ['v2', 'guest']])
 		expect([...nounElementNames(items)]).toEqual([['f1', 'price'], ['f2', 'quantity']])
 		expect(nounElementNames(undefined).size).toBe(0)
+	})
+
+	it('lists the fields inside records with their whole path (D498 (3))', () => {
+		const integer = { type: 'integer', min: '100', max: '599' }
+		const body = { type: 'record', optional: true, fields: [{ id: 'f3', key: 'code', type: { type: 'text' } }, { id: 'f4', key: 'price', title: '金額', type: { noun: 'n-price' } }] }
+		const type = { type: 'record', fields: [{ id: 'f1', key: 'status', type: integer }, { id: 'f2', key: 'body', type: body }] }
+		// key 檢視裡沿用的名詞是 ID：寫名詞的名稱，查不到時寫 ID。
+		expect(nounTypeLayout(type)!.fields[3]!.type).toBe('= n-price')
+		const layout = nounTypeLayout(type, undefined, id => id === 'n-price' ? '單價' : undefined)!
+		expect(layout.fields).toEqual([
+			{ id: 'f1', key: 'status', type: 'integer [100, 599]' },
+			{ id: 'f2', key: 'body', type: 'record', optional: true },
+			{ id: 'f3', key: 'body.code', type: 'text' },
+			{ id: 'f4', key: 'body.price', title: '金額', type: '= 單價' },
+		])
+		expect(nounElementNames(layout).get('f4')).toBe('body.price')
+		// 沿用的名詞可以不給：型別只寫名稱，從產生的 JSON Schema 看得出來；整筆可以不給的名詞也一樣。
+		const schema = { type: 'object', required: ['status'], properties: { status: {}, body: { required: ['code'], properties: { code: {}, price: {} } } } }
+		for (const shown of [schema, { anyOf: [schema, { type: 'null' }] }]) expect(nounTypeLayout(type, shown)!.fields.map(field => field.optional ?? false)).toEqual([false, true, false, true])
+		// 清單每一筆裡的 `record` 裡的 ref。
+		const rows = { type: 'list', fields: [{ id: 'f1', key: 'place', type: { type: 'record', fields: [{ id: 'f2', key: 'view', type: { type: 'ref', list: 'n-views' } }] } }] }
+		expect(nounTypeLayout(rows, { items: { properties: { place: { properties: { view: { 'x-bedrock-ref': 'views' } } } } } })!.fields.map(field => [field.key, field.type])).toEqual([['place', 'record'], ['place.view', 'ref → views']])
+	})
+
+	it('lists the fields of a list inside a record or an item with their whole path (D508)', () => {
+		const lines = { type: 'list', maxItems: 5, optional: true, fields: [{ id: 'f2', key: 'sku', type: { type: 'text' } }, { id: 'f3', key: 'gift', type: { noun: 'n-gift' } }, { id: 'f4', key: 'view', type: { type: 'ref', list: 'n-views' } }] }
+		const schema = { type: 'array', items: { required: ['sku'], properties: { sku: {}, gift: {}, view: { 'x-bedrock-ref': 'views' } } } }
+		const shown = [['lines', 'list maxItems 5', true], ['lines.sku', 'text', false], ['lines.gift', '= n-gift', true], ['lines.view', 'ref → views', false]]
+		const fields = (type: unknown, jsonSchema: unknown) => nounTypeLayout(type, jsonSchema)!.fields.map(field => [field.key, field.type, field.optional ?? false])
+		const record = { type: 'object', required: [], properties: { lines: schema } }
+		expect(fields({ type: 'record', fields: [{ id: 'f1', key: 'lines', type: lines }] }, record)).toEqual(shown)
+		expect(fields({ type: 'record', optional: true, fields: [{ id: 'f1', key: 'lines', type: lines }] }, { anyOf: [record, { type: 'null' }] })).toEqual(shown)
+		expect(fields({ type: 'list', fields: [{ id: 'f1', key: 'lines', type: lines }] }, { type: 'array', items: record })).toEqual(shown)
 	})
 
 	it('writes the identity of a list as its field key and a ref field with its list (D467)', () => {
@@ -191,7 +233,7 @@ describe('Lifecycle diagrams (P1-26, 11 §7.5)', () => {
 const all = <T extends string>(values: Record<T, true>): readonly string[] => Object.keys(values)
 const EXAMPLE_STATUSES = all<ExampleResultStatus>({ consistent: true, mismatch: true, infeasible: true, outOfRange: true, conflict: true, notEvaluable: true, gap: true, incomplete: true, unverifiable: true })
 const CLAIMS = all<ClaimCheck['claim']>({ range: true, defined: true, property: true })
-const CLAIM_STATUSES = all<ClaimCheck['status']>({ proved: true, sampled: true, counterexample: true, vacuous: true, incomplete: true })
+const CLAIM_STATUSES = all<ClaimCheck['status']>({ proved: true, bounded: true, sampled: true, counterexample: true, vacuous: true, incomplete: true })
 const ANALYSIS_STATUSES = all<DecisionTableAnalysisView['status']>({ complete: true, fallback: true, incomplete: true })
 const LIFECYCLE_STATUSES = all<LifecycleCheck['status']>({ complete: true, incomplete: true, invalid: true })
 const UNAVAILABLE_REASONS = all<Unavailable['reason']>({ budget: true, invalid: true, fold_cycle: true })
@@ -209,6 +251,8 @@ describe('every value the server reports has its own sentence in both languages 
 	const keys = [
 		...EXAMPLE_STATUSES.map(status => `spec.examples.status.${status}`),
 		...CLAIMS.map(claim => `spec.definitions.claim.${claim}`),
+		...EVIDENCE_LEVELS.map(level => `spec.level.${level}`),
+		...['premise', 'threshold'].map(place => `spec.definitions.unreached.${place}`),
 		...CLAIM_STATUSES.map(status => `spec.definitions.status.${status}`),
 		...ANALYSIS_STATUSES.map(status => `spec.tableCheck.status.${status}`),
 		...LIFECYCLE_STATUSES.map(status => `spec.lifecycle.check.status.${status}`),

@@ -1,8 +1,8 @@
-import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableRegion, DecisionTableType, DecisionTableValue, DecisionTableWhen } from 'bedrock/decision'
+import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableInputs, DecisionTableInputType, DecisionTableRegion, DecisionTableType, DecisionTableValue, DecisionTableWhen } from 'bedrock/decision'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord } from '../../domain/validation'
-import { compareDecimals, isDecimalString, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredValue, type StoredWhen, type ValueType } from './decision-table'
+import { compareDecimals, isDecimalString, NO_VALUE, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInput, type StoredValue, type StoredWhen, type ValueType } from './decision-table'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 
 /**
@@ -14,7 +14,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   `key`（表、輸出、規則、名詞、公式、Predicate、Lifecycle 元素的 `key` 和 enum 的 `value`）不改變編譯結果和任何分析結果；bedrock 回傳的
  *   名稱去掉 `x` 就是 ID。
  * - **型別內嵌**：名詞欄是名詞的純量型別，公式欄是公式宣告的型別，Predicate 欄是 boolean，Lifecycle 欄是以狀態 ID 衍生名稱為值的 enum；
- *   數值型別的 `min`、`max` 照抄，沒寫的一邊延伸到無限大。單位不進 bedrock（11 §8〔推得：D359〕）：每一欄只和自己比較，值就是來源型別的值。
+ *   數值型別的 `min`、`max` 照抄，沒寫的一邊延伸到無限大；可以不給的來源是 `optional` 的欄（D498 (1)）。單位不進 bedrock（11 §8〔推得：D359〕）：每一欄只和自己比較，值就是來源型別的值。
  * - **理由、guard、`key`、`title` 不進 bedrock**（D344 第 4 點）。guard 由 specdesk 用 bedrock 回傳的輸出值區域判斷（`decision-table-check.ts`）。
  */
 
@@ -25,7 +25,13 @@ export type TypedElement = Readonly<{ id: string; type: ValueType }>
 export const compiledName = lifecycleCompiledName
 
 /** 欄或輸出看得到的型別換成 bedrock 的型別（操作的結果的合成也用，`operation-composition.ts`）。 */
-export function bedrockType(type: ValueType): DecisionTableType {
+export function bedrockType(type: ValueType): DecisionTableInputType {
+	const given = bedrockGiven(type)
+	return 'optional' in type && type.optional ? { ...given, optional: true } : given
+}
+
+/** 不看 `optional` 的部分（輸出一定有值）。 */
+function bedrockGiven(type: ValueType): DecisionTableType {
 	switch (type.type) {
 		case 'boolean':
 			return { type: 'boolean' }
@@ -65,7 +71,7 @@ export function compileValue(value: StoredValue): DecisionTableValue {
 export function compileDecisionTable(table: StoredDecisionTable, columns: readonly TypedElement[], outputs: readonly TypedElement[]): DecisionTable {
 	return {
 		inputs: Object.fromEntries(columns.map(column => [compiledName(column.id), bedrockType(column.type)])),
-		outputs: Object.fromEntries(outputs.map(output => [compiledName(output.id), bedrockType(output.type)])),
+		outputs: Object.fromEntries(outputs.map(output => [compiledName(output.id), bedrockGiven(output.type)])),
 		hitPolicy: table.hitPolicy,
 		...(table.deny ? { deny: { output: compiledName(table.deny.output), values: table.deny.values.map(compileValue) } } : {}),
 		rules: table.rules.map(rule => ({ id: compiledName(rule.id), ...(rule.when ? { when: compileWhen(rule.when) } : {}), then: Object.fromEntries(Object.entries(rule.then).map(([output, value]) => [compiledName(output), compileValue(value)])) })),
@@ -99,8 +105,8 @@ export function storedValue(literal: Readonly<{ type: string; value: string | bo
 }
 
 /** 一組輸入（見證、match 的輸入）換回以欄 ID 為 key 的值。 */
-export function storedInputs(inputs: Readonly<Record<string, Readonly<{ type: string; value: string | boolean }>>>): Readonly<Record<string, StoredValue>> {
-	return Object.fromEntries(Object.entries(inputs).map(([column, literal]) => [idOf(column), storedValue(literal)]))
+export function storedInputs(inputs: DecisionTableInputs): Readonly<Record<string, StoredInput>> {
+	return Object.fromEntries(Object.entries(inputs).map(([column, literal]) => [idOf(column), 'absent' in literal ? NO_VALUE : storedValue(literal)]))
 }
 
 /** 存放的值和 bedrock 的字面值是否相同（數值依數學上的值比較，11 §8〔推得：D369〕）。 */
@@ -110,8 +116,9 @@ export function sameValue(value: StoredValue, literal: Readonly<{ type: string; 
 	return isDecimalString(value) && isDecimalString(literal.value) && compareDecimals(value, literal.value) === 0
 }
 
-/** 一個值的 bedrock 字面值（match 的輸入）：`type` 照欄的型別。 */
-export function literalFor(type: ValueType, value: StoredValue): Readonly<{ type: string; value: string | boolean; currency?: string }> | undefined {
+/** 一個值的 bedrock 字面值（match 的輸入）：`type` 照欄的型別；可以不給的欄沒有值（null 或 {@link NO_VALUE}）時是 `{ absent: true }`（D498 (1)）。 */
+export function literalFor(type: ValueType, value: StoredInput | null): Readonly<{ type: string; value: string | boolean; currency?: string }> | Readonly<{ absent: true }> | undefined {
+	if (value === null || typeof value === 'object') return 'optional' in type && type.optional ? NO_VALUE : undefined
 	switch (type.type) {
 		case 'boolean':
 			return typeof value === 'boolean' ? { type: 'boolean', value } : undefined

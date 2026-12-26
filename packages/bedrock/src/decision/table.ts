@@ -8,10 +8,10 @@ import type { DecisionDiagnostic, DecisionDiagnosticCode, DecisionLiteral, Decis
 import { toUnits } from '../core/lattice'
 import { checkInputs } from './runtime-values'
 import { InvalidJson, snapshotJson } from './shape'
-import { compileTable, withinRange } from './table-define'
+import { ABSENT, compileTable, withinRange } from './table-define'
 
 /** `bedrock/decision` 接受的格式（First Match 的決策圖和決策表）的版本（D366）。物件本身不帶版本。 */
-export const DECISION_FORMAT_VERSION = 1
+export const DECISION_FORMAT_VERSION = 2
 
 declare const validatedBrand: unique symbol
 /** define 檢查過的決策表；只能由 `defineDecisionTable` 產生。 */
@@ -58,15 +58,18 @@ export function defineDecisionTable(input: unknown): DefineDecisionTableResult {
 	return { valid: true, status: 'valid', data, diagnostics: [] }
 }
 
-function holds(cell: CompiledCell, value: DecisionLiteral, units: bigint | undefined): boolean {
+/** 一格的條件在一個值上成不成立；`value` 沒有值時是 undefined。 */
+function holds(cell: CompiledCell, value: DecisionLiteral | undefined, units: bigint | undefined): boolean {
 	if ('values' in cell)
-		return cell.values.has(value.value)
+		return cell.values.has(value ? value.value : ABSENT)
+	if (!value)
+		return cell.absent
 	return cell.ranges.some(range => withinRange(units!, range))
 }
 
 function matches(when: CompiledWhen, inputs: Readonly<Record<string, DecisionLiteral>>, units: ReadonlyMap<string, bigint>): boolean {
 	for (const [name, cell] of when) {
-		if (!holds(cell, inputs[name]!, units.get(name)))
+		if (!holds(cell, inputs[name], units.get(name)))
 			return false
 	}
 	return true
@@ -88,13 +91,20 @@ function decidingRules(table: CompiledTable, matched: readonly CompiledRule[]): 
 
 /**
  * 對一組輸入求決策表的結果。輸入的寫法和 `evaluateDecision` 相同（`{ type, value }` 的字面值），每一欄都要有值、值要在欄的
- * 型別和範圍裡，也不能落在宣告的不可能的組合裡（值域之外，D371），否則回傳 `INPUT_DOMAIN`。
+ * 型別和範圍裡，也不能落在宣告的不可能的組合裡（值域之外，D371），否則回傳 `INPUT_DOMAIN`。`optional` 的欄沒有值時寫
+ * `{ absent: true }`，照樣要寫出來。
  */
 export function matchDecisionTable(definition: ValidatedDecisionTable, inputs: unknown): DecisionTableMatchResult {
 	const table = handles.get(definition)
 	if (!table)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Matching requires a validated decision table')] }
 	return matchCompiled(table, inputs)
+}
+
+/** 這一欄的輸入是 `{ absent: true }`。 */
+export function isAbsentInput(inputs: unknown, name: string): boolean {
+	const value = typeof inputs === 'object' && inputs !== null && Object.hasOwn(inputs, name) ? (inputs as Record<string, unknown>)[name] : undefined
+	return typeof value === 'object' && value !== null && Object.keys(value).length === 1 && (value as { absent?: unknown }).absent === true
 }
 
 /** 對編譯好的表求結果（mutant 的判斷直接用改過一條規則的編譯結果，不重新 define）。 */
@@ -107,11 +117,21 @@ export function matchCompiled(table: CompiledTable, inputs: unknown): DecisionTa
 		const failure = error as InspectionLimit | InvalidJson
 		return { success: false, diagnostics: [diagnostic(failure instanceof InvalidJson ? 'INPUT_INVALID' : 'INPUT_INSPECTION_LIMIT', ['inputs', ...(failure instanceof InvalidJson ? failure.path : [])], failure.message)] }
 	}
-	const checked = checkInputs(snapshot, table.table.inputs as Readonly<Record<string, DecisionScalarDomain>>)
+	// 沒有值的欄（D498 (1)）先拿開，其餘照原本的規則檢查。
+	const absent = new Set(Object.entries(table.table.inputs)
+		.filter(([name, type]) => type.optional && isAbsentInput(snapshot, name))
+		.map(([name]) => name))
+	const given = <T>(entries: Readonly<Record<string, T>>): Readonly<Record<string, T>> => absent.size === 0
+		? entries
+		: Object.fromEntries(Object.entries(entries)
+				.filter(([name]) => !absent.has(name)))
+	const checked = checkInputs(absent.size === 0 ? snapshot : given(snapshot as Readonly<Record<string, unknown>>), given(table.table.inputs) as Readonly<Record<string, DecisionScalarDomain>>)
 	if ('violation' in checked)
 		return { success: false, diagnostics: [diagnostic('INPUT_DOMAIN', ['inputs', ...checked.violation.path], checked.violation.message)] }
 	const units = new Map<string, bigint>()
 	for (const [name, { scale, range }] of table.numeric) {
+		if (absent.has(name))
+			continue
 		const value = toUnits(checked.inputs[name]!.value as string, scale)!
 		if (!withinRange(value, range))
 			return { success: false, diagnostics: [diagnostic('INPUT_DOMAIN', ['inputs', name], 'Input is outside the declared range')] }

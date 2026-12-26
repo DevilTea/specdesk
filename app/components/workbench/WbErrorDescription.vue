@@ -9,6 +9,7 @@ import WbErrorDetails from './WbErrorDetails.vue'
  * headline, then the collapsed Details with the exact codes, paths and the server's own words.
  */
 const props = defineProps<{
+	/** 警示框實際顯示的標題。給成 `error.message` 時，標題沒寫出來的原因會被當成重複而拿掉。 */
 	headline: string
 	diagnostics: readonly FetchErrorDiagnostic[]
 	statusCode?: number

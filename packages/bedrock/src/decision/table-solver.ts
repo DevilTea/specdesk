@@ -2,14 +2,15 @@ import type { Formula, Term } from './solver-types'
 // 方塊代數超過預算時的後援（D312、D326）：把「有沒有缺口」「有沒有矛盾」寫成 decision 既有 solver 的
 // formula，找得到時附一組見證。solver 只在格點上找值（D326 第 5 點），和方塊代數的語意相同。語意見
 // docs/decision/table-analysis.md 的「狀態」。
-import type { Box, Column, NumericSet } from './table-box'
+import type { Box, Column, NumericSet, OptionalSet } from './table-box'
 import type { CompiledTable } from './table-define'
-import type { DecisionTableExistence } from './table-types'
+import type { DecisionTableExistence, DecisionTableInput } from './table-types'
 import type { DecisionLiteral, DecisionScalarDomain } from './types'
 import { canonicalDecimal, fromUnits } from '../core/lattice'
 import { and, not, or } from './lowering'
 import { solve } from './solver'
-import { maskIndexes, sameCell } from './table-box'
+import { maskIndexes, rangesOf, sameCell } from './table-box'
+import { ABSENT } from './table-define'
 
 /** 一張表在 solver 上的寫法：欄是變數，規則和排除的區域是方塊（永遠不成立的是 undefined）。 */
 export interface SolverTable {
@@ -37,27 +38,51 @@ function constant(column: Column, units: bigint): DecisionLiteral {
 	return { type: 'number', value }
 }
 
-function cellFormula(column: Column, term: Term, cell: Box[number]): Formula {
+const GIVEN: DecisionLiteral = { type: 'boolean', value: true }
+
+/** 一欄的條件；`given` 是 `optional` 的欄「有值」的變數（D498 (1)），沒有值時那一欄自己的變數不影響結果。 */
+function cellFormula(column: Column, term: Term, cell: Box[number], given: Term | undefined): Formula {
 	if (sameCell(cell, column.full))
 		return true
+	if (!given)
+		return valueFormula(column, term, cell)
+	const has: Formula = { op: 'eq', left: given, right: GIVEN }
+	const absent = column.kind === 'finite' ? ((cell as bigint) & (1n << BigInt(column.values.length - 1))) !== 0n : (cell as OptionalSet).absent
+	return or(...(absent ? [not(has)] : []), and(has, valueFormula(column, term, cell)))
+}
+
+/** 有值的部分成立的條件。 */
+function valueFormula(column: Column, term: Term, cell: Box[number]): Formula {
 	if (column.kind === 'finite') {
 		const values = maskIndexes(cell as bigint)
 			.map(index => column.values[index]!)
+			.filter(value => value !== ABSENT)
 		if (column.type.type === 'enum')
-			return { op: 'member', term, values: values as string[] }
-		// boolean 欄不是整欄時剛好是一個值。
-		return { op: 'eq', left: term, right: { type: 'boolean', value: values[0] as boolean } }
+			return values.length > 0 && { op: 'member', term, values: values as string[] }
+		return or(...values.map((value): Formula => ({ op: 'eq', left: term, right: { type: 'boolean', value: value as boolean } })))
 	}
-	return or(...(cell as NumericSet).map(range => and(
-		range.min === undefined ? true : { op: 'lte', left: constant(column, range.min), right: term },
-		range.max === undefined ? true : { op: 'lte', left: term, right: constant(column, range.max) },
-	)))
+	return or(...rangesOf(cell as NumericSet | OptionalSet)
+		.map(range => and(
+			range.min === undefined ? true : { op: 'lte', left: constant(column, range.min), right: term },
+			range.max === undefined ? true : { op: 'lte', left: term, right: constant(column, range.max) },
+		)))
 }
 
 function boxFormula(columns: readonly Column[], box: Box | undefined): Formula {
 	if (!box)
 		return false
-	return and(...columns.map((column, index) => cellFormula(column, { variable: index }, box[index]!)))
+	const given = givenTerms(columns)
+	return and(...columns.map((column, index) => cellFormula(column, { variable: index }, box[index]!, given.get(index))))
+}
+
+/** 每個 `optional` 的欄「有值」的變數，排在全部的欄後面。 */
+function givenTerms(columns: readonly Column[]): ReadonlyMap<number, Term> {
+	const terms = new Map<number, Term>()
+	for (const [index, column] of columns.entries()) {
+		if (column.type.optional)
+			terms.set(index, { variable: columns.length + terms.size })
+	}
+	return terms
 }
 
 /** 至少兩組成立：∨_g (G_g ∧ ∨_{h>g} G_h)。後面的聯集共用同一個物件，formula 的大小和組數成正比。 */
@@ -85,19 +110,24 @@ function groups(formulas: readonly Formula[], keys: readonly string[]): Formula[
 }
 
 function answer(source: SolverTable, formula: Formula, maxWork: number): DecisionTableExistence {
-	const result = solve({ variables: source.columns.map(variable), formula }, maxWork)
+	const given = givenTerms(source.columns)
+	const result = solve({ variables: [...source.columns.map(variable), ...[...given.values()].map((): DecisionScalarDomain => ({ type: 'boolean' }))], formula }, maxWork)
 	if (result.status === 'unknown')
 		return { exists: 'unknown' }
 	if (result.status === 'unsat')
 		return { exists: false }
-	return { exists: true, witness: Object.fromEntries(source.columns.map((column, index) => [column.name, result.witness[index]!])) }
+	const value = (index: number): DecisionTableInput => {
+		const term = given.get(index) as { variable: number } | undefined
+		return term && result.witness[term.variable]!.value === false ? ABSENT : result.witness[index]!
+	}
+	return { exists: true, witness: Object.fromEntries(source.columns.map((column, index) => [column.name, value(index)])) }
 }
 
 /** 數值欄的範圍。方塊裡整欄的欄寫成 true，所以範圍要另外寫。 */
 function rangeFormula(column: Column, term: Term): Formula {
 	if (column.kind === 'finite')
 		return true
-	const { min, max } = column.full[0]!
+	const { min, max } = column.range
 	return and(
 		min === undefined ? true : { op: 'lte', left: constant(column, min), right: term },
 		max === undefined ? true : { op: 'lte', left: term, right: constant(column, max) },

@@ -47,12 +47,12 @@ describe('type shapes', () => {
 		[{ type: 'enum', values: ['a'], extra: 1 }, 'SHAPE_INVALID [] Invalid enum type'],
 		[{ type: 'enum', values: 'a' }, 'SHAPE_INVALID [] Invalid enum type'],
 		[{ type: 'enum', values: ['a', ''] }, 'SHAPE_INVALID [] Invalid enum type'],
-		[{ type: 'list', fields: {} }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems and an optional identity'],
-		[{ type: 'list', fields: [] }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems and an optional identity'],
-		[{ type: 'list', fields: { a: { type: 'boolean' } }, maxItems: -1 }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems and an optional identity'],
-		[{ type: 'list', fields: { a: { type: 'boolean' } }, maxItems: 1.5 }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems and an optional identity'],
-		[{ type: 'list', fields: { a: { type: 'boolean' } }, extra: 1 }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems and an optional identity'],
-		[{ type: 'list' }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems and an optional identity'],
+		[{ type: 'list', fields: {} }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems, an optional identity and an optional ordered'],
+		[{ type: 'list', fields: [] }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems, an optional identity and an optional ordered'],
+		[{ type: 'list', fields: { a: { type: 'boolean' } }, maxItems: -1 }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems, an optional identity and an optional ordered'],
+		[{ type: 'list', fields: { a: { type: 'boolean' } }, maxItems: 1.5 }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems, an optional identity and an optional ordered'],
+		[{ type: 'list', fields: { a: { type: 'boolean' } }, extra: 1 }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems, an optional identity and an optional ordered'],
+		[{ type: 'list' }, 'SHAPE_INVALID [] Expected a list with fields, an optional maxItems, an optional identity and an optional ordered'],
 		[{ type: 'enum', values: [' '] }, 'SHAPE_INVALID [] Invalid enum type'],
 		[{ type: 'string' }, 'SHAPE_INVALID [] Invalid string type'],
 	])('rejects the type %j', (input, expected) => {
@@ -125,9 +125,9 @@ describe('literal and expression shapes', () => {
 		[{ op: 'max', args: noun('a') }, ['SHAPE_INVALID [] Unknown or malformed expression']],
 		[{ op: 'if', condition: 1, then: 1, else: 1 }, ['SHAPE_INVALID ["condition"] Expected a predicate', 'SHAPE_INVALID ["then"] Expected an expression', 'SHAPE_INVALID ["else"] Expected an expression']],
 		[{ op: 'if', condition: eq(noun('a'), noun('b')), then: noun('a') }, ['SHAPE_INVALID [] Unknown or malformed expression']],
-		[{ op: 'sum', list: 1, of: noun('a') }, ['SHAPE_INVALID [] Unknown or malformed expression']],
+		[{ op: 'sum', list: 1, of: noun('a') }, ['SHAPE_INVALID ["list"] Expected the name of a list noun, { noun: <record noun>, follow: [<field>, ...] } for a list inside a record, { formula: <list formula> } for the list a formula gives, or { field: <list field>, of: <item> } for a list inside an item']],
 		[{ op: 'sum', list: 'l', of: 1, where: 1 }, ['SHAPE_INVALID ["where"] Expected a predicate', 'SHAPE_INVALID ["of"] Expected an expression']],
-		[{ op: 'sum', list: 'l', of: { op: 'sum', list: 'm', of: { field: 'x' } } }, ['NESTED_SUM ["of"] sum cannot be nested inside another sum']],
+		[{ op: 'sum', list: 'l', of: { op: 'sum', list: 'm', of: { field: 'x' } } }, ['UNKNOWN_ITEM ["of","of"] More than one item is in reach here; name each with as on its operator, and say which one this field belongs to with of']],
 		[{ op: 'sum', list: 'l', of: { field: 'x' }, where: { op: 'all', args: [{ predicate: 'p' }] } }, ['FIELD_OUTSIDE_LIST ["where","args",0] A named predicate cannot be used inside sum, count, forall, exists, unionOver or intersectOver']],
 		[{ op: 'pow' }, ['SHAPE_INVALID [] Unknown or malformed expression']],
 	])('rejects the expression %j', (input, expected) => {
@@ -309,7 +309,7 @@ describe('type checking diagnostics', () => {
 		expect(formula(integer, { formula: 'missing' }))
 			.toEqual([`UNKNOWN_FORMULA ${at()} Unknown formula "missing"`])
 		expect(formula(integer, noun('lines')))
-			.toEqual([`TYPE_MISMATCH ${at()} lines is a list; use it in sum`])
+			.toEqual([`TYPE_MISMATCH ${at()} lines is a list; read its items with sum, count, forall, exists, unionOver and intersectOver`])
 		expect(formula(integer, { op: 'sum', list: 'missing', of: { field: 'amount' } }))
 			.toEqual([`UNKNOWN_NOUN ${at('list')} Unknown noun "missing"`])
 		expect(formula(integer, { op: 'sum', list: 'count', of: { field: 'amount' } }))

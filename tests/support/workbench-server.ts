@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -40,26 +41,44 @@ const REPOSITORY_ROOT = join(import.meta.dirname, '..', '..')
  */
 export const WORKBENCH_FIXTURE_WORKSPACE = join(REPOSITORY_ROOT, 'tests', 'fixtures', 'workbench-workspace')
 
-/** 一個目前沒人用的 loopback port。 */
-export async function freePort(): Promise<number> {
+/** {@link freePort} 挑 port 的範圍：在 Linux（32768 起）和 macOS（49152 起）自動分配的範圍之外，也避開 1024 以下。 */
+const PORTS = { from: 20_000, count: 12_000 } as const
+
+async function isFree(port: number): Promise<boolean> {
 	const probe = createServer()
-	await new Promise<void>((resolve, reject) => {
-		probe.once('error', reject)
-		probe.listen(0, '127.0.0.1', () => resolve())
+	const free = await new Promise<boolean>((resolve) => {
+		probe.once('error', () => resolve(false))
+		probe.listen(port, '127.0.0.1', () => resolve(true))
 	})
-	const address = probe.address()
-	await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-	if (!address || typeof address === 'string') throw new Error('Could not allocate a local port.')
-	return address.port
+	if (free) await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
+	return free
 }
+
+/**
+ * 一個目前沒人用的 loopback port。放掉之後到伺服器聽到之前有一段空檔，所以不用系統自動分配的 port（`listen(0)`）：並行的測試一直在要，剛放掉的那一個很容易馬上被拿走。改在自動分配的
+ * 範圍外隨機挑。
+ */
+export async function freePort(): Promise<number> {
+	for (let attempt = 0; attempt < 100; attempt++) {
+		const port = PORTS.from + randomInt(PORTS.count)
+		if (await isFree(port)) return port
+	}
+	throw new Error('Could not allocate a local port.')
+}
+
+/**
+ * 這個伺服器程序自己真的在 `origin` 上聽了（Nitro 聽到之後才印這一行）。只問 `/api/health` 不夠：port 被別的伺服器占著時，回答的是那一個，自己的伺服器還要一下子才因為
+ * `EADDRINUSE` 結束，接著的登入就被別人的伺服器拒絕，看不出原因。
+ */
+export const listeningOn = (output: string, origin: string): boolean => output.includes(`Listening on ${origin}`)
 
 /**
  * Starts the built Nitro server (`.output/server/index.mjs`, produced by `pnpm build`) for a project
  * whose repository holds the fixture Workspace. P0-09：伺服器一律自己 clone（D25），所以先做一個本機的 bare repo
  * （D26），在這個伺服器的資料目錄和平台資料庫裡建立專案、走完 G0，再啟動伺服器。`prepare`, when given, changes the
- * clone's Workspace before the server starts. `ownerAdmin` 讓這位 Owner 同時是平台管理員（走平台管理頁的測試用，P0-18）。
+ * clone's Workspace before the server starts. `ownerAdmin` 讓這位 Owner 同時是平台管理員（走平台管理頁的測試用，P0-18）。`port` 不寫時挑一個沒人用的。
  */
-export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void>; ownerAdmin?: boolean }> = {}): Promise<WorkbenchServer> {
+export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void>; ownerAdmin?: boolean; port?: number }> = {}): Promise<WorkbenchServer> {
 	const home = await mkdtemp(join(tmpdir(), 'specdesk-browser-home-'))
 	let token: string
 	let account: TestAccount
@@ -88,7 +107,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 	}
 	const workspaceRoot = project.workspaceRoot
 	const g0 = project
-	const port = await freePort()
+	const port = options.port ?? await freePort()
 	const origin = `http://127.0.0.1:${port}`
 	let output = ''
 
@@ -133,8 +152,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 		while (Date.now() < deadline) {
 			if (child.exitCode !== null) return 'exited'
 			try {
-				const response = await fetch(`${origin}/api/health`)
-				if (response.ok) return 'ready'
+				if (listeningOn(output, origin) && (await fetch(`${origin}/api/health`)).ok) return 'ready'
 			}
 			catch {
 				// not listening yet

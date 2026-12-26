@@ -4,6 +4,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue
 import { operationKeyView } from './operation'
 import { PersistenceError } from '../../persistence/errors'
 import { anchorPredicateKeyView } from './anchor-predicate-key-view'
+import { shapeAnchorKeyView } from './shape-anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { decisionTableReferences } from './decision-table'
@@ -16,8 +17,8 @@ import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
+import type { ClaimGate } from './claim-plan'
 import { nounView, ruleDefinitionContents, rulePropertyContents, withClaimChecks, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
-import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
@@ -30,7 +31,7 @@ import { decorateLifecycleRefs, decorateStateRefs, type LifecycleModelSource } f
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName, sourceNameTable } from './names'
-import { nounTypeKeyView, refReferences, setReferences } from './noun-type'
+import { nounTypeKeyView, typeReferences } from './noun-type'
 import { operationUnderTest } from './operation-under-test'
 import { DEFINED_BY_FIELD, definedByOf } from './defined-by'
 import { definedByKeyView } from './defined-by-key-view'
@@ -88,7 +89,7 @@ import {
  * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
- * - **操作**（D463）：和名詞一樣用 ID 或 `key` 讀，大綱在名詞之後列出（`key`、`title`）；搜尋也找結果的 `key`、`title`。讀取時 `params`、結果的 `changes` 寫
+ * - **操作**（D463）：和名詞一樣用 ID 或 `key` 讀，大綱在名詞之後列出（`key`、`title`）；搜尋也找結果的 `key`、`title`。讀取時 `params`、結果的 `changes`、`returns` 寫
  *   `{ id, key }`（名詞的 `key`），結果觸發的事件寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`（`operation.ts` 的 `operationKeyView`），原樣寫回時存放的內容相同。
  */
 
@@ -237,6 +238,8 @@ export type SemanticNodeView = Readonly<{
 	 * 公式、Predicate 和性質各自標在自己的 `checksUnavailable`。
 	 */
 	checksUnavailable?: true
+	/** 同上，但還在算（D499）：過一下再讀。公式、Predicate 和性質標在自己的 `checksPending`，沒涵蓋的邊界的建議列標在 `suggestionsPending`。 */
+	checksPending?: true
 }>
 
 /**
@@ -302,13 +305,12 @@ export function readNodeContentById(source: SemanticSource, id: string, options:
 	return findNodeById(source, id, options)
 }
 
-/** 補上公式、Predicate 和性質檢查到哪裡（只用讀到的那一份內容，不再讀來源）。 */
-export async function completeNodeRead<Read extends NodeRead>(read: Read): Promise<Omit<Read, 'unchecked'>> {
+/** 補上公式、Predicate 和性質檢查到哪裡（只用讀到的那一份內容，不再讀來源）；`gate` 是 `now` 時不等，沒有結果的標出來（{@link withClaimChecks}）。 */
+export async function completeNodeRead<Read extends NodeRead>(read: Read, gate?: ClaimGate): Promise<Omit<Read, 'unchecked'>> {
 	const { unchecked, ...rest } = read
 	if (!unchecked || !rest.view) return rest
-	const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
-	const definitions = await withClaimChecks(unchecked, rest.view.definitions ?? [], budget)
-	const properties = await withClaimChecks(unchecked, rest.view.properties ?? [], budget)
+	const definitions = await withClaimChecks(unchecked, rest.view.node.id, rest.view.definitions ?? [], gate)
+	const properties = await withClaimChecks(unchecked, rest.view.node.id, rest.view.properties ?? [], gate)
 	return { ...rest, view: { ...rest.view, ...(rest.view.definitions ? { definitions } : {}), ...(rest.view.properties ? { properties } : {}) } }
 }
 
@@ -359,7 +361,7 @@ async function operationReadView(source: SemanticSource, data: JsonObject): Prom
 	const list = async (value: unknown): Promise<JsonValue> => Array.isArray(value) ? Promise.all(value.map(ref)) : value as JsonValue
 	const out: Record<string, JsonValue> = { ...data }
 	if (Object.hasOwn(data, 'params')) out.params = await list(data.params)
-	if (Array.isArray(data.outcomes)) out.outcomes = await Promise.all(data.outcomes.map(async outcome => isRecord(outcome) && Object.hasOwn(outcome, 'changes') ? { ...outcome, changes: await list(outcome.changes) } as JsonObject : outcome))
+	if (Array.isArray(data.outcomes)) out.outcomes = await Promise.all(data.outcomes.map(async outcome => isRecord(outcome) ? { ...outcome, ...(Object.hasOwn(outcome, 'changes') ? { changes: await list(outcome.changes) } : {}), ...(Object.hasOwn(outcome, 'returns') ? { returns: await list(outcome.returns) } : {}), ...(Array.isArray(outcome.choices) ? { choices: await Promise.all(outcome.choices.map(async choice => isRecord(choice) ? { ...choice, noun: await ref(choice.noun) } as JsonObject : choice)) } : {}) } as JsonObject : outcome))
 	return operationKeyView(out as JsonObject)
 }
 
@@ -430,7 +432,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		let decisionTableColumns: readonly DecisionTableColumnName[] | undefined
 		let decisionTableCheck: DecisionTableCheckView | undefined
 		const linksPredicate = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.predicate === 'string')
-		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable') || linksPredicate)) {
+		const onNoun = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.nounId === 'string')
+		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable') || linksPredicate || onNoun)) {
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas, predicates and decision table; it was changed outside specdesk.' })
@@ -459,16 +462,17 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			}
 			// invariant 錨點連到的 Predicate（W-03g1，`anchor-predicate-key-view.ts`）：寫回會解析回同一個 ID 時寫名稱。
 			if (linksPredicate) data.anchors = anchorPredicateKeyView(data.anchors, id, world) as JsonValue
+			// 形狀的錨點（`shape-anchors.ts`）：欄位寫 `key` 的路徑。
+			if (onNoun) data.anchors = shapeAnchorKeyView(data.anchors, world) as JsonValue
 			// `{ state, in }`（D463 (2)）：key 檢視之後，`member`、`in` 換成 `{ id, key }`。
 			if (Object.hasOwn(read.data, 'expression')) Object.assign(data, { expression: (await decorateStateRefs({ expression: data.expression }, lifecycleModels(source))).expression })
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
-			data.type = nounTypeKeyView(read.data.type)
-			// 集合（D466）的值域要讀 `of` 指到的 enum 名詞，ref（D467）要讀 `list` 指到的 list 名詞（遞移：它的 ref 和集合也要解析得到）：只多讀那幾個名詞
+			// 集合（D466）的值域要讀 `of` 指到的 enum 名詞，ref（D467）要讀 `list` 指到的 list 名詞（遞移：它的 ref 和集合也要解析得到），欄位沿用的名詞（`{ noun }`，D498 (3)）要讀那個名詞的型別：只多讀那幾個名詞
 			// （讀不懂或不存在時這個名詞當成沒有型別，和公式裡相同）。
 			const resources: WorldResource[] = [{ kind: 'noun', id, deleted: read.deleted, data: read.data }]
 			const seen = new Set([id])
-			const pending = [...setReferences(read.data.type), ...refReferences(read.data.type)].map(reference => reference.target)
+			const pending = typeReferences(read.data.type).map(reference => reference.target)
 			while (pending.length > 0) {
 				const target = pending.shift()!
 				if (seen.has(target)) continue
@@ -479,11 +483,12 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				})
 				if (!stored || !isRecord(stored.data)) continue
 				resources.push({ kind: 'noun', id: target, deleted: stored.deleted, data: stored.data as JsonObject })
-				pending.push(...[...setReferences(stored.data.type), ...refReferences(stored.data.type)].map(reference => reference.target))
+				pending.push(...typeReferences(stored.data.type).map(reference => reference.target))
 			}
+			data.type = nounTypeKeyView(read.data.type, noun => resources.find(resource => resource.id === noun)?.data.type)
 			typed = nounView(new ExpressionWorld(resources), id)
 		}
-		// 操作（D463）：`params`、`changes` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。
+		// 操作（D463）：`params`、`changes`、`returns` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。
 		if (kind === 'operation') Object.assign(data, await operationReadView(source, data as JsonObject))
 		// 由定義算出的名詞（D468，`defined-by-key-view.ts`）：`definedBy` 寫回會解析回同一個 ID 時寫名稱（輸出寫 `<表>.<輸出>`）。
 		if (kind === 'noun' && Object.hasOwn(read.data, DEFINED_BY_FIELD)) data.definedBy = await definedByReadView(source, id, read, skipped)

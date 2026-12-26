@@ -9,8 +9,8 @@ import { containsCommit } from '../src/platform/git/change-sets'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { newKnownContradictions, type MergeValidation } from '../src/platform/derived-index/merge-check'
-import { blocksMerge } from '../src/platform/derived-index/validate'
-import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
+import { validateDerivedIndex, blocksMerge } from '../src/platform/derived-index/validate'
+import { bindDecision, knownContradictionsIn, waiverEvaluator } from '../src/platform/handoff/waivers'
 import { NON_CONTENT_DIAGNOSTIC_RULES, RETIRED_WRITE_DIAGNOSTICS } from '../src/platform/rejections/counts'
 import { localExpressionIssues, ruleCompositionFindings } from '../src/platform/semantic/expression-compile'
 import { ExpressionWorld } from '../src/platform/semantic/expression-world'
@@ -20,6 +20,8 @@ import { validateSemanticData } from '../src/platform/semantic/schema'
 import { applySettingsChange, blockingCoverageGapsOf, COVERAGE_GAP_KINDS, initialWorkspaceSettings, validateWorkspaceSettings, WorkspaceSettingsError } from '../src/platform/workspace/settings'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { preExistingIn } from '../src/platform/derived-index/new-contradictions'
+import { claimGate } from '../src/platform/semantic/claim-plan'
 import { annotateDiagnostics, waivedContradictions, workspaceValidationDiagnostics } from '../src/server/projects/workspace-validation'
 import { expressionWorkspace, indexOf, refusalOf, revisionOf, stored, validate, write } from './support/expressions'
 import { git, makeDirectoryOutsideGit } from './support/git'
@@ -116,7 +118,7 @@ describe('an FSM event nothing uses is unfinished (D, §13.4, D349 revised by D4
 })
 
 describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D472)', () => {
-	it('counts the contradictions the target branch does not have, matched by code, node and place, as many times as they appear; not a sampled counterexample', () => {
+	it('counts the contradictions the target branch does not have, matched by code, node and place, as many times as they appear; a sampled counterexample like a proved one (D505)', () => {
 		const one = contradiction()
 		const other = contradiction({ path: '/examples/rows/1/expect/c' })
 		// base 有同一個：不是新的。訊息不同也算同一個（D459 不比訊息）。
@@ -124,8 +126,10 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect(newKnownContradictions([one, other], [one])).toEqual([other])
 		// 同一個鍵在結果裡兩筆、base 一筆：多出來的那筆是新的。
 		expect(newKnownContradictions([one, one], [one])).toEqual([one])
-		// 抽樣找到的反例只擋 G2；證明找到的照樣算。沒有節點的、不是已知矛盾的不算。
-		expect(newKnownContradictions([contradiction({ sampling: { found: 'sample' } as never })], [])).toEqual([])
+		// 抽樣找到的反例和證明找到的一樣算。沒有節點的、不是已知矛盾的不算。
+		const sampled = contradiction({ sampling: { found: 'sample' } as never })
+		expect(newKnownContradictions([sampled], [])).toEqual([sampled])
+		expect(newKnownContradictions([sampled], [sampled])).toEqual([])
 		const proved = contradiction({ sampling: { found: 'proof' } as never })
 		expect(newKnownContradictions([proved], [])).toEqual([proved])
 		expect(newKnownContradictions([contradiction({ node: undefined })], [])).toEqual([])
@@ -146,19 +150,13 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect(newKnownContradictions([limit, onTable], [limit])).toEqual([onTable])
 	})
 
-	// 建模擴充第 7 步（比照 D483 (3)）：任一邊在同一個節點、同一個位置有抽樣預算用完而沒做的結論衝突的比對，那個位置上的矛盾不算這次造成的；別的位置照樣算。
-	it('does not count a contradiction at a position either side ran out of sampling budget on (D483 (3), D495)', () => {
+	// D505：另一邊在同一個位置超過上限、沒有檢查時，矛盾照樣算；是不是本來就有由重放分（`new-contradictions.test.ts`）。
+	it('counts a contradiction at a position the other side did not check because of the limit (D505)', () => {
 		const conflict = contradiction({ code: 'effect.conflict', path: '/outcomes/0' })
 		const elsewhere = contradiction({ code: 'effect.conflict', path: '/outcomes/1' })
 		const skipped: ValidationDiagnostic = { level: 'advisory', kind: 'checkIncomplete', code: 'effect.conflict_check_incomplete', path: '/outcomes/0', node: conflict.node!, message: 'budget', sampling: { claim: 'effect', budgetExhausted: true } }
-		expect(newKnownContradictions([conflict, elsewhere], [skipped])).toEqual([elsewhere])
-		expect(newKnownContradictions([conflict, skipped], [])).toEqual([])
-		// 沒做完、但不是預算用完：照樣算。
-		expect(newKnownContradictions([conflict], [{ ...skipped, sampling: { claim: 'effect' } }])).toEqual([conflict])
-		// 同一個結果的另一個名詞（`target`）預算用完：這個名詞已經比過，照樣算。
-		const onCount = { ...conflict, target: 'count' }
-		expect(newKnownContradictions([onCount], [{ ...skipped, target: 'tokens' }])).toEqual([onCount])
-		expect(newKnownContradictions([onCount], [{ ...skipped, target: 'count' }])).toEqual([])
+		expect(newKnownContradictions([conflict, elsewhere], [skipped])).toEqual([conflict, elsewhere])
+		expect(newKnownContradictions([conflict, skipped], [])).toEqual([conflict])
 	})
 
 	// D483 (2)：比對時例子表的列索引換成列 ID。在不符的列前面插一列通過的列，同一筆不符不算新的（merge 和 validate_change_set 的 `preExisting`）；
@@ -173,12 +171,12 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		])
 		const s = written.aliases['tmp:s']!
 		const baseIndex = await indexOf(engine)
-		const base = await validationOf(baseIndex)
+		const base = await validateDerivedIndex(baseIndex)
 		const rows = async (list: readonly JsonObject[]) => {
 			await write(engine, [{ op: 'update', id: s, data: { title: '兩倍', when: ['算'], then: ['看到'], demonstrates: [written.aliases['tmp:r']!], examples: { inputs: ['quantity'], expects: ['double'], rows: list as JsonObject[] } } }], { [s]: await revisionOf(engine, 'scenario', s) })
 			clearDerivedIndexCache()
 			const index = await indexOf(engine)
-			return { index, diagnostics: await validationOf(index) }
+			return { index, diagnostics: await validateDerivedIndex(index) }
 		}
 		const wrong = { title: 'wrong', source: 'requirement', values: { quantity: '1' }, expect: { double: '3' } }
 		const inserted = await rows([{ title: 'right', source: 'requirement', values: { quantity: '2' }, expect: { double: '4' } }, wrong])
@@ -189,7 +187,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect(newKnownContradictions(inserted.diagnostics, base, { result: inserted.index, base: baseIndex })).toEqual([])
 		// 沒有索引時照位置比：同一筆不符被當成新的（改這一條之前的行為）。
 		expect(mismatches(newKnownContradictions(inserted.diagnostics, base))).toHaveLength(1)
-		const annotated = await annotateDiagnostics(inserted.index, inserted.diagnostics, { index: baseIndex, diagnostics: base })
+		const annotated = await annotateDiagnostics(inserted.index, inserted.diagnostics, await preExistingIn({ index: baseIndex, diagnostics: base }, inserted, claimGate('wait')))
 		expect(annotated.filter(item => item.code === 'example.mismatch' && item.node === s).map(item => [rowOf(item), item.preExisting === true])).toEqual([['/examples/rows/1', true]])
 		// 前面插的是另一筆不符的列：它是新的，原本那筆不是。
 		const another = await rows([{ title: 'also wrong', source: 'requirement', values: { quantity: '2' }, expect: { double: '5' } }, wrong])
@@ -199,7 +197,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 	it('refuses with the operation\'s own code and lists the open contradictions, and lets the waived ones through', async () => {
 		const one = contradiction()
 		const other = contradiction({ node: 't', file: 'semantic/scenarios/t.json' })
-		const merge: MergeValidation = { diagnostics: [one, other], contradictions: [one, other], result: undefined as never }
+		const merge: MergeValidation = { diagnostics: [one, other], contradictions: [one, other], result: undefined as never, open: [] }
 		const run = (waived: readonly ValidationDiagnostic[]) => workspaceValidationDiagnostics({ code: 'merge.invalid_result', config: PRODUCT_WORKSPACE_INDEX, read: async () => merge, contradictions: { code: 'merge.new_contradiction', waived: async () => new Set(waived) } })
 		const open = await run([])
 		expect(open.blocking.map(item => [item.code, item.path])).toEqual([['merge.new_contradiction', '/'], [one.code, one.path], [other.code, other.path]])
@@ -209,7 +207,7 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect((await run([one, other])).blocking).toEqual([])
 		// B 級（error）不能豁免：豁免涵蓋的集合裡有它也照樣擋（21 §4 的表）。
 		const error: ValidationDiagnostic = { level: 'error', code: 'validation.target_kind', file: 'semantic/rules/r.json', node: 'r', path: '/derivedFrom/0', message: 'kind' }
-		const withError: MergeValidation = { diagnostics: [error, one], contradictions: [one], result: undefined as never }
+		const withError: MergeValidation = { diagnostics: [error, one], contradictions: [one], result: undefined as never, open: [] }
 		const blocked = await workspaceValidationDiagnostics({ code: 'merge.invalid_result', config: PRODUCT_WORKSPACE_INDEX, read: async () => withError, contradictions: { code: 'merge.new_contradiction', waived: async () => new Set([error, one]) } })
 		expect(blocked.blocking.map(item => item.code)).toEqual(['merge.invalid_result', 'validation.target_kind'])
 		// 驗證結果只是診斷（沒有比對 base）時照舊只看 error。
@@ -227,10 +225,10 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		const written = await write(engine, ops('3'))
 		const scenario = written.aliases['tmp:s']!
 		const index = await indexOf(engine)
-		const diagnostics = await validationOf(index)
+		const diagnostics = await validateDerivedIndex(index)
 		const contradictions = diagnostics.filter(item => item.kind === 'knownContradiction' && item.node === scenario)
 		expect(contradictions.map(item => item.code)).toEqual(['example.mismatch'])
-		const merge: MergeValidation = { diagnostics, contradictions, result: index }
+		const merge: MergeValidation = { diagnostics, contradictions, result: index, open: [] }
 		const evaluator = waiverEvaluator(index, PRODUCT_IMPACT_POLICY)
 		const bound = bindDecision(evaluator, knownContradictionsIn(diagnostics), { node: scenario, kind: 'scenario' }, { kind: 'waive', finding: { code: contradictions[0]!.code, node: scenario, path: contradictions[0]!.path } })
 		if (!bound.ok) throw new Error(bound.message)
@@ -242,8 +240,8 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		await write(engine, [{ op: 'update', id: rule, data: { parent: written.aliases['tmp:f']!, statement: '三倍。', expression: { formulas: { double: { type: { type: 'integer' }, expression: { op: 'mul', args: [{ noun: 'quantity' }, { literal: { type: 'integer', value: '3' } }] } } } } } }], { [rule]: await revisionOf(engine, 'rule', rule) })
 		clearDerivedIndexCache()
 		const changed = await indexOf(engine)
-		const after = (await validationOf(changed)).filter(item => item.kind === 'knownContradiction' && item.node === scenario)
-		expect([...waivedContradictions({ diagnostics: after, contradictions: after, result: changed }, [bound.binding], PRODUCT_IMPACT_POLICY)]).toEqual([])
+		const after = (await validateDerivedIndex(changed)).filter(item => item.kind === 'knownContradiction' && item.node === scenario)
+		expect([...waivedContradictions({ diagnostics: after, contradictions: after, result: changed, open: [] }, [bound.binding], PRODUCT_IMPACT_POLICY)]).toEqual([])
 	})
 })
 

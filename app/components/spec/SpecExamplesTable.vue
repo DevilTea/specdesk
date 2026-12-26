@@ -28,7 +28,7 @@ const props = defineProps<{
 const { t, te } = useI18n()
 const layout = computed(() => exampleTableLayout(props.examples, props.columns ?? [], props.results?.rows))
 const evaluated = computed(() => props.results?.rows !== undefined)
-const text = (value: unknown): string => transportValueText(value)
+const text = (value: unknown): string => transportValueText(value, t('spec.table.none'))
 const statusLabel = (status: string): string => te(`spec.examples.status.${status}`) ? t(`spec.examples.status.${status}`) : status
 /** 已表達、模型不可驗（D464）和算不出來一樣是中性：不是矛盾。 */
 const neutral = (status: string): boolean => status === 'incomplete' || status === 'notEvaluable' || status === 'unverifiable'

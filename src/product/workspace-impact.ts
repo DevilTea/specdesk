@@ -2,8 +2,8 @@ import { categoryOfResource } from '../platform/change-sets/categories'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, type Chapter } from '../platform/semantic/chapters'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
 import type { JsonObject } from '../domain/validation'
-import { ANCHOR_OPERATION_RELATION, ANCHOR_RELATION } from '../platform/semantic/anchors'
-import { OPERATION_CHANGES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION } from '../platform/semantic/operation'
+import { ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, ANCHOR_RELATION } from '../platform/semantic/anchors'
+import { withoutListOrder } from '../platform/semantic/operation'
 import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
@@ -16,7 +16,7 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  *
  * - 位置欄位：Rule 的 `parent`、`rank`（D321）。不算進 digest：只改 `rank`、搬到另一個 Feature 都不讓引用方受影響（D254、D321，21 §5
  *   〔推得：D147、D247、D321〕），檔案改了照樣要核准（D149）。
- * - 不算進 digest 的欄位：`notes`（D147、D69）。
+ * - 不算進 digest 的欄位：`notes`（D147、D69）；顯示提示（關鍵情境、決策表例子，D440、D460）也不算，diff 另外列在 `hintsChanged`（D534）。
  * - 不讓來源受影響的關係：`derivedFrom`（D147）；只改 `derivedFrom` 本身也不算修改（D271），不算進 digest。Rule 的 `parent` 也不讓
  *   Rule 受影響：Feature 自己的欄位改了，它的 Rule 不算受影響，和 Rule 內嵌在 Feature 時以節點比對的結果一樣（D247；Feature 軟刪除時
  *   Rule 實際上算已刪除，本身就在 diff 裡）。RFC 沒有明寫這一點，見 F-01 的回報。
@@ -44,9 +44,10 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 		rule: Object.freeze({ parent: RULE_PARENT_FIELD, order: 'rank' }),
 		feature: Object.freeze({ parent: FEATURE_CHAPTER_FIELD, order: 'rank', optionalParent: true as const, unrankedFirst: true as const }),
 	}),
-	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是；`mainScenario` 是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，
+	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是；`mainScenario` 是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，diff 列在 `hintsChanged`（D534），
 	// Impact 也不沿它擴散（11 §2〔推得：D439、D457〕、§8〔推得：D440〕）。決策表例子指同一個檔案裡的規則，不是關聯，所以不在 `excludedRelations`。
-	ignoredFields: Object.freeze(['notes', FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, RULE_DECISION_TABLE_EXAMPLE_FIELD]),
+	ignoredFields: Object.freeze(['notes']),
+	hintFields: Object.freeze({ [FEATURE_KEY_SCENARIOS_FIELD]: FEATURE_KEY_SCENARIOS_FIELD, [FEATURE_MAIN_SCENARIO_FIELD]: FEATURE_KEY_SCENARIOS_FIELD, [RULE_DECISION_TABLE_EXAMPLE_FIELD]: RULE_DECISION_TABLE_EXAMPLE_FIELD }),
 	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
 	// 只改 `derivedFrom` 不算修改（D271，和 notes、順序一樣）：資源和 Lifecycle 都一樣，不讓引用方受影響。
 	sourceFields: Object.freeze([DERIVED_FROM_FIELD]),
@@ -55,13 +56,14 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	categoryOf: (kind: string) => categoryOfResource(kind === EXAMPLE_ROW_KIND ? 'scenario' : kind) ?? null,
 	// 目標清單是集合的結構性引用（關聯一律是，不必列）：Scenario 引用範例資料的 `fixtures`（P1-08，D91）；Rule 的
 	// `anchors`（P1-18，11 §7.3：一條 Rule 可以錨定多個事件，順序沒有意義，和 `fixtures` 一樣只換順序不算修改）；主題的參考資料（P1-09）。
-	// 操作（D463）：錨在操作上的錨點也在 `anchors` 裡；操作的 `params`、結果的 `changes` 和觸發的事件是集合。結果的順序有意義（合成時依結果的順序，設計 §1.4），不在這裡。
-	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, ANCHOR_OPERATION_RELATION, TOPIC_REFERENCES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_EVENTS_RELATION]),
+	// 操作（D463）：錨在操作、名詞上的錨點也在 `anchors` 裡。操作自己的清單（`params`、`changes`、`returns`、`choices`、`events`）哪些順序有意義另外在 `digestContent` 處理（D516），不在這裡。
+	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, ANCHOR_OPERATION_RELATION, ANCHOR_NOUN_RELATION, TOPIC_REFERENCES_RELATION]),
 	// 交接的 pin：Lifecycle 是行為投影的 digest（18 §2.1，D323、D339），其他種類用 Impact 的 digest。
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleElementsDigest(data) : undefined,
 	dependents: expressionDependents,
 	embeddedNodes: (kind: string, data: JsonObject) => kind === 'scenario' ? exampleRowsIn(data).map(row => ({ id: row.id, kind: EXAMPLE_ROW_KIND, content: row.content })) : [],
-	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : content,
+	// 操作的清單只換沒有意義的順序不算修改（D516）；`unorderedStructuralRelations` 的排序走不進 `outcomes` 這層陣列，也分不出同一份 Lifecycle 的事件，所以在這裡用操作自己的正規化。
+	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : kind === 'operation' ? withoutListOrder(content) : content,
 	// 章的清單改了什麼（D477）：加的、拿掉的、改名的章，和留下來的章的相對順序有沒有變。
 	documentChange: (kind: string, base: JsonObject | undefined, head: JsonObject | undefined) => kind === CHAPTERS_RESOURCE_KIND ? { chapterChanges: chapterChanges(chaptersOf(base), chaptersOf(head)) } : {},
 	referrerUnit: (index, reference) => {

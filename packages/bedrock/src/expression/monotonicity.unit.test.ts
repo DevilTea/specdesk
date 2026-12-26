@@ -84,7 +84,7 @@ function everyInput(names: readonly string[], used: ReadonlySet<string>): Expres
 	const choices = names.map((name): readonly ExpressionInputValue[] => {
 		const type = nouns[name]!.type
 		if (type.type !== 'list')
-			return domain(type)
+			return domain(type as ExpressionScalarType)
 		const rows = everyRow(type.fields as Readonly<Record<string, ExpressionScalarType>>, used)
 		return Array.from({ length: type.maxItems! + 1 }, (_, length) => product(Array.from<Row[]>({ length })
 			.fill(rows)))
@@ -98,7 +98,7 @@ function everyInput(names: readonly string[], used: ReadonlySet<string>): Expres
 function larger(inputs: ExpressionInputs, entry: Pick<ExpressionMonotonicity, 'noun' | 'field'>, used: ReadonlySet<string>): ExpressionInputs[] {
 	const type = nouns[entry.noun]!.type
 	if (type.type !== 'list') {
-		return domain(type)
+		return domain(type as ExpressionScalarType)
 			.filter(value => Number(value) > Number(inputs[entry.noun]))
 			.map(value => ({ ...inputs, [entry.noun]: value }))
 	}

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 
-import { EXPRESSION_UNICODE_VERSION } from 'bedrock/expression'
+import { EXPRESSION_UNICODE_VERSION, type ExpressionInputs } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject, type JsonValue } from '../../domain/validation'
 import type { UncoveredBoundary } from './boundary-coverage'
+import { Colors, isText, labelsOf, relabeled, type Labels } from './claim-labels'
 import { activeCheckLimits, type CheckLimits } from './check-limits'
 import { worldOutputs, type ExpressionWorld, type WorldResource } from './expression-world'
 import { activeGuardLimits, type GuardAbstractionLimits } from './guard-limits'
@@ -22,7 +23,8 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * - 不影響結果的欄位（{@link UNREAD_FIELDS}）整個拿掉，改 statement 才不會重算。列的是拿掉的，不是留下的：新欄位沒有列就照樣算進鍵裡。
  * - 反過來指的只有一種：錨在操作上的 Rule（結果的合成和 `effect`）。主張讀操作的結論時，切到的每個操作都帶上錨在它上面的 Rule，所以多一條、少一條都會換鍵。
  *
- * 資源照原本的順序放（同一個 ID 有好幾份時取第一份、合成照 Rule 的順序），鍵用照原樣的 JSON，不排序：順序可能影響列出的是哪一個原因。
+ * **算的那一邊看不到原本的 ID**：切出來的內容和主張裡的 ID 都換成由內容決定的（`claim-labels.ts`），資源照換過的 ID 排，
+ * 結果由 `claim-runner.ts` 拿 {@link claimJob} 給的 `labels` 換回來。所以同樣的內容不管配到哪些 ID、照什麼順序寫進去，結論、層級、樣本和反例都相同，鍵也相同。同一個 ID 有好幾份時只切第一份。
  */
 export type ClaimSubject =
 	/** 一個公式、Predicate 或性質（`expression-sampling.ts` 的 `sampleDefinition`）。 */
@@ -31,6 +33,14 @@ export type ClaimSubject =
 	| Readonly<{ kind: 'anchor'; rule: string; index: number }>
 	/** 同一個結果的 `effect` 對一個名詞的比對（`operation-conclusions.ts` 的 `checkEffectConflict`）。 */
 	| Readonly<{ kind: 'effect'; operation: string; outcome: string; noun: string }>
+	/** 一筆 `effect` 在選到它的結果時會不會讀到沒給的值（`checkEffectValues`，D498 (1)）；`index` 是它在 `expression.effects` 的位置。 */
+	| Readonly<{ kind: 'effectValues'; rule: string; index: number }>
+	/** 選到一個結果之後，一個名詞的值合不合型別、ref 指不指得到（`effect-results.ts` 的 `checkEffectResult`，D519）。 */
+	| Readonly<{ kind: 'effectResult'; operation: string; outcome: string; noun: string }>
+	/** 選到一個結果時，系統挑不挑得到符合限制的值（`choice-checks.ts` 的 `checkChoice`，D524）。 */
+	| Readonly<{ kind: 'choice'; operation: string; outcome: string }>
+	/** 有沒有輸入選得到一個操作的每個結果（`outcome-selection.ts` 的 `checkOutcomeSelection`，D531）。 */
+	| Readonly<{ kind: 'outcomeSelection'; operation: string }>
 	/** 錨在操作上的 invariant 在 `effect` 之後的證明（`checkOperationInvariant`）。 */
 	| Readonly<{ kind: 'invariant'; rule: string; index: number }>
 	/** 一條 Rule 的一個沒涵蓋的邊界的建議列（`boundary-suggestions.ts`）。 */
@@ -42,17 +52,25 @@ export type ClaimSubject =
 	/** 一條 Rule 的決策表的 mutant（`spec-mutants.ts`）。 */
 	| Readonly<{ kind: 'tableMutants'; rule: string; vectors: readonly unknown[]; limit: number }>
 
+	/** 別份內容上找到的反例，在這份內容上重放（`replay.ts`，D505）；`inputs` 用 ID 衍生的名稱。 */
+	| Readonly<{ kind: 'replay'; of: ReplayedClaim; inputs: ExpressionInputs }>
+
+/** 找得到已知矛盾的主張；`owner` 是超出宣告範圍的公式（問的是別的公式或 Predicate 時不是它自己），性質沒有。`asked` 是操作後的值哪裡不合法。 */
+export type ReplayedClaim = (Extract<ClaimSubject, { kind: 'definition' }> & Readonly<{ owner?: string }>) | Extract<ClaimSubject, { kind: 'anchor' | 'effect' | 'invariant' | 'choice' }> | (Extract<ClaimSubject, { kind: 'effectResult' }> & Readonly<{ asked: 'fits' | 'linked' }>)
+
 export type ClaimLimits = Readonly<{ checks: CheckLimits; guard: GuardAbstractionLimits }>
 
-/** 一個主張要算的全部東西；可以用 structured clone 交給別的執行緒。`content` 相同就是同樣的資源和設定（同一份世界可以重用），`key` 再加上是哪個主張。 */
+/**
+ * 一個主張要算的全部東西；可以用 structured clone 交給別的執行緒。`subject` 和 `resources` 的 ID 都已經換過（檔頭）。`content` 相同就是同樣的資源和設定（同一份世界可以重用），`key` 再加上是哪個主張。
+ */
 export type ClaimJob = Readonly<{ key: string; content: string; subject: ClaimSubject; limits: ClaimLimits; resources: readonly WorldResource[] }>
 
 /** 檢查的版本（鍵另外含 `foldCase` 用的 Unicode 資料的版本，D500）：同樣的內容算出來會不同時加一（結果只放在記憶體，換版本一定是新的程序；結果之後要是存下來，靠它失效）。 */
-export const CLAIM_CHECK_VERSION = 1
+export const CLAIM_CHECK_VERSION = 28
 
 /** 檢查不讀的欄位（文字和追溯用的關係）。Feature 只看刪除標記。 */
 const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-	rule: ['statement', 'notes', 'derivedFrom', 'constrains', 'normalizationNotNeeded', 'decisionTableExample'],
+	rule: ['statement', 'notes', 'rank', 'derivedFrom', 'constrains', 'normalizationNotNeeded', 'decisionTableExample'],
 	noun: ['title', 'definition', 'notes', 'derivedFrom'],
 	operation: ['title', 'notes', 'derivedFrom'],
 	[LIFECYCLE_RESOURCE_KIND]: ['derivedFrom'],
@@ -60,7 +78,7 @@ const UNREAD_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 /** 不讀操作的結論的主張另外不讀的：錨點和 `effect`。 */
 type Scope = 'definitions' | 'conclusions'
 
-type Projected = Readonly<{ resource: WorldResource; digest: string; ids: ReadonlySet<string> }>
+type Projected = Readonly<{ resource: WorldResource; ids: ReadonlySet<string> }>
 const projections = new WeakMap<WorldResource, Map<string, Projected>>()
 
 function project(resource: WorldResource, scope: Scope, keepAnchors: boolean): Projected {
@@ -81,12 +99,12 @@ function project(resource: WorldResource, scope: Scope, keepAnchors: boolean): P
 	const ids = new Set<string>()
 	// Lifecycle 的引用都在自己裡面。
 	if (resource.kind !== LIFECYCLE_RESOURCE_KIND) collectIds(data, ids)
-	const found: Projected = { resource: kept, digest: createHash('sha256').update(JSON.stringify([kept.kind, kept.id, kept.deleted, kept.file ?? null, kept.data])).digest('hex'), ids }
+	const found: Projected = { resource: kept, ids }
 	known.set(mode, found)
 	return found
 }
 
-/** 內容裡的全部 ID（值和欄位名稱都算，`effect` 的 `set` 用名詞的 ID 當欄位名稱）；決策表的理由只給人讀，不沿它往下讀。 */
+/** 內容裡的全部 ID（值和欄位名稱都算，文字不算，`effect` 的 `set` 用名詞的 ID 當欄位名稱）；決策表的理由只給人讀，不沿它往下讀。 */
 function collectIds(value: unknown, into: Set<string>): void {
 	if (typeof value === 'string') {
 		if (isUuidV7(value)) into.add(value)
@@ -96,7 +114,7 @@ function collectIds(value: unknown, into: Set<string>): void {
 	}
 	else if (isRecord(value)) {
 		for (const [name, item] of Object.entries(value)) {
-			if (name === 'why') continue
+			if (name === 'why' || isText(name, value)) continue
 			if (isUuidV7(name)) into.add(name)
 			collectIds(item, into)
 		}
@@ -133,10 +151,12 @@ function rulesAnchoredOn(world: ExpressionWorld, operation: string): readonly Wo
 	return found.get(operation) ?? []
 }
 
-function seedsOf(world: ExpressionWorld, subject: ClaimSubject): readonly WorldResource[] {
+function seedsOf(world: ExpressionWorld, subject: Exclude<ClaimSubject, { kind: 'replay' }>): readonly WorldResource[] {
 	const seeds = subject.kind === 'definition'
 		? [world.resource('rule', world.definition(subject.id)?.rule ?? world.property(subject.id)?.rule ?? '')]
-		: subject.kind === 'effect' ? [world.resource('operation', subject.operation)] : [world.resource('rule', subject.rule)]
+		: subject.kind === 'effect' || subject.kind === 'choice' || subject.kind === 'outcomeSelection' ? [world.resource('operation', subject.operation)]
+			// 持有 ref 的名詞不一定讀得到：操作和它的 Rule 都沒有寫到它。
+			: subject.kind === 'effectResult' ? [world.resource('operation', subject.operation), world.resource('noun', subject.noun)] : [world.resource('rule', subject.rule)]
 	// 主張本身寫了 ID 的（邊界所在的定義、條件讀的名詞、一起編譯的下游定義）。
 	const named = new Set<string>()
 	if (subject.kind === 'boundary') collectIds(subject.missing, named)
@@ -145,29 +165,44 @@ function seedsOf(world: ExpressionWorld, subject: ClaimSubject): readonly WorldR
 	return [...new Set([...seeds, ...[...named].flatMap(id => holdersOf(world, id))].filter((item): item is WorldResource => item !== undefined))]
 }
 
-type Slice = Readonly<{ content: string; limits: ClaimLimits; resources: readonly WorldResource[] }>
-/** 同一個世界裡，從同樣的資源切出來的內容相同：一條 Rule 的好幾個主張只切一次。 */
-const slices = new WeakMap<ExpressionWorld, Map<string, Slice>>()
+const colorings = new WeakMap<ExpressionWorld, Map<Scope, Colors>>()
 
-/** 切出一個主張讀得到的內容（見檔頭）。 */
-export function claimJob(world: ExpressionWorld, subject: ClaimSubject): ClaimJob {
-	const { content, limits, resources } = sliceOf(world, subject)
-	const name = JSON.stringify(subject)
-	return { key: `${content}:${name.length > 200 ? createHash('sha256').update(name).digest('hex') : name}`, content, subject, limits, resources }
+/** 資源的顏色（`claim-labels.ts`）。一條 Rule 為了主張留下錨點時，顏色照樣不看錨點，同一個世界的主張換出來的 ID 才一致。 */
+function colorsOf(world: ExpressionWorld, scope: Scope): Colors {
+	let known = colorings.get(world)
+	if (!known) colorings.set(world, known = new Map())
+	let found = known.get(scope)
+	if (!found) known.set(scope, found = new Colors({ dataOf: resource => project(resource, scope, false).resource.data, holderOf: id => holdersOf(world, id)[0], resources: world.resources }))
+	return found
 }
 
-function sliceOf(world: ExpressionWorld, subject: ClaimSubject): Slice {
-	const scope: Scope = subject.kind === 'effect' || subject.kind === 'invariant' ? 'conclusions' : 'definitions'
+type Slice = Readonly<{ content: string; limits: ClaimLimits; resources: readonly WorldResource[]; labels: Labels }>
+/** 同一個世界裡，從同樣的資源切出來的內容相同：一條 Rule 的好幾個主張只切一次（`from` 是從哪些資源出發）。從不同的資源出發、讀到的資源相同時也只換一次 ID（`kept`），例如一個操作改的每個名詞各有一個主張。 */
+const slices = new WeakMap<ExpressionWorld, Readonly<{ from: Map<string, Slice>; kept: Map<string, Slice> }>>()
+
+/** 切出一個主張讀得到的內容（見檔頭），和把結果換回原本的 ID 的 `labels`。 */
+export function claimJob(world: ExpressionWorld, subject: ClaimSubject): Readonly<{ job: ClaimJob; labels: Labels }> {
+	const { content, limits, resources, labels } = sliceOf(world, subject)
+	const asked = labels.apply(subject)
+	const name = JSON.stringify(asked)
+	return { job: { key: `${content}:${name.length > 200 ? createHash('sha256').update(name).digest('hex') : name}`, content, subject: asked, limits, resources }, labels }
+}
+
+function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
+	// 重放讀的和它重放的主張一樣。
+	const subject = asked.kind === 'replay' ? asked.of : asked
+	const scope: Scope = subject.kind === 'effect' || subject.kind === 'effectValues' || subject.kind === 'effectResult' || subject.kind === 'outcomeSelection' || subject.kind === 'invariant' || subject.kind === 'choice' ? 'conclusions' : 'definitions'
 	const seeds = seedsOf(world, subject)
 	// 決策表的操作欄、guard 看所在的 Rule 的錨點。
 	const anchored = subject.kind === 'anchor' || subject.kind === 'tableMutants' ? subject.rule : undefined
 	const checks = activeCheckLimits()
 	const guard = activeGuardLimits()
 	let known = slices.get(world)
-	if (!known) slices.set(world, known = new Map())
+	if (!known) slices.set(world, known = { from: new Map(), kept: new Map() })
 	const from = JSON.stringify([scope, anchored ?? null, seeds.map(item => [item.kind, item.id])])
-	const cached = known.get(from)
-	if (cached && cached.limits.checks === checks && cached.limits.guard === guard) return cached
+	const usable = (slice: Slice | undefined): slice is Slice => slice !== undefined && slice.limits.checks === checks && slice.limits.guard === guard
+	const cached = known.from.get(from)
+	if (usable(cached)) return cached
 	const kept = new Map<WorldResource, Projected>()
 	const queue = [...seeds]
 	while (queue.length > 0) {
@@ -178,10 +213,18 @@ function sliceOf(world: ExpressionWorld, subject: ClaimSubject): Slice {
 		for (const id of projected.ids) queue.push(...holdersOf(world, id))
 		if (scope === 'conclusions' && resource.kind === 'operation') queue.push(...rulesAnchoredOn(world, resource.id))
 	}
-	const ordered = world.resources.flatMap(resource => kept.has(resource) ? [kept.get(resource)!] : [])
+	const reached = JSON.stringify([scope, anchored ?? null, [...kept.keys()].map(item => `${item.kind} ${item.id}`).sort()])
+	const same = known.kept.get(reached)
+	if (usable(same)) {
+		known.from.set(from, same)
+		return same
+	}
+	const labels = labelsOf(colorsOf(world, scope), new Map([...kept].map(([resource, projected]) => [resource, projected.resource.data])))
+	const resources = relabeled([...kept.values()].map(projected => projected.resource), labels)
 	const limits: ClaimLimits = { checks, guard }
-	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, EXPRESSION_UNICODE_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, ordered.map(item => item.digest)])).digest('hex')
-	const slice: Slice = { content, limits, resources: ordered.map(item => item.resource) }
-	known.set(from, slice)
+	const content = createHash('sha256').update(JSON.stringify([CLAIM_CHECK_VERSION, EXPRESSION_UNICODE_VERSION, limits.checks.lifecycleWork, limits.checks.proofCases, limits.guard.combinations, limits.guard.work, resources.map(item => [item.kind, item.id, item.deleted, item.data])])).digest('hex')
+	const slice: Slice = { content, limits, resources, labels }
+	known.from.set(from, slice)
+	known.kept.set(reached, slice)
 	return slice
 }

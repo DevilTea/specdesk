@@ -14,6 +14,7 @@ import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { ruleReadingExample } from '../src/platform/semantic/rule-reading'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { changedByChangeSet } from '../src/server/projects/impact'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, refusalOf, revisionOf, stored, write } from './support/expressions'
 
 // 驗收依據：RFC 11 §8「決策表的例子」〔共識：D440〕。
@@ -108,13 +109,15 @@ describe('decision table example chosen by the author (11 §8, D440)', () => {
 		expect(await refusalOf(update(engine, ids.payment!, dropped))).toEqual([expect.objectContaining({ code: 'semantic.invalid_value', path: '/operations/0/data/decisionTableExample' })])
 	})
 
-	it('is not part of the digest and makes no referrer affected (like notes)', async () => {
+	it('is not part of the digest, makes no referrer affected, and is listed as a hint, not as notes (D440, D534)', async () => {
 		const { engine, ids } = await workspace([payment()])
 		const base = await indexOf(engine)
 		await update(engine, ids.payment!, { ...await keyView(engine, ids.payment!), decisionTableExample: 'cod' })
 		const head = await indexOf(engine)
 		const diff = semanticDiff(base, head, PRODUCT_IMPACT_POLICY)
-		expect(diff.nodes.map(node => [node.id, node.affectsReferrers, node.notesChanged])).toEqual([[ids.payment!, false, true]])
+		expect(diff.nodes.map(node => [node.id, node.status, node.affectsReferrers, node.notesChanged, node.hintsChanged])).toEqual([[ids.payment!, 'unchanged', false, false, ['decisionTableExample']]])
+		// D149 的「這個變更集也改到它」照舊算改到。
+		expect([...changedByChangeSet(diff.nodes)]).toEqual([ids.payment])
 		expect(computeImpact(head, [], PRODUCT_IMPACT_POLICY, new Set(diff.nodes.map(node => node.id)), base)).toEqual([])
 	})
 })

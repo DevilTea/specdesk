@@ -8,7 +8,7 @@ import SpecNounHint from './SpecNounHint.vue'
 
 /**
  * 分段的文字（11 §6〔共識：D435 (6)〕）：statement、定義和步驟。名詞的引用滑過或點一下顯示定義和型別（{@link SpecNounHint}）；步驟裡值的佔位
- * 有填值時顯示值（boolean 寫成是、否），沒有時顯示欄名的小標籤。其餘照原樣，只用插值（`<bdi>`）。
+ * 有填值時顯示值（boolean 寫成是、否，沒有值寫成沒有值，D498 (1)），沒有給的佔位顯示欄名的小標籤。其餘照原樣，只用插值（`<bdi>`）。
  */
 const props = defineProps<{
 	segments: readonly ReadingSegment[]
@@ -22,7 +22,7 @@ const { t } = useI18n()
  */
 const shown = computed(() => {
 	const flags = props.segments.map(segment => segment.value !== undefined && segment.text !== '' && segment.flag !== undefined)
-	const texts = props.segments.map((segment, index) => flags[index] ? t(segment.flag ? 'spec.reading.yes' : 'spec.reading.no') : segment.text)
+	const texts = props.segments.map((segment, index) => !flags[index] ? segment.text : segment.flag === null ? t('spec.table.none') : t(segment.flag ? 'spec.reading.yes' : 'spec.reading.no'))
 	const locked = props.segments.map(segment => segment.noun !== undefined || segment.value !== undefined)
 	return tightenReplaced(foldCopula(texts, flags, locked), flags, locked)
 })

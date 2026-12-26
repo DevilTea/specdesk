@@ -24,7 +24,7 @@ const { t } = useI18n()
   >
     <template #description>
       <WbErrorDescription
-        :headline="error.message"
+        :headline="title"
         :diagnostics="error.diagnostics"
         :status-code="error.statusCode"
       />

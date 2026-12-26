@@ -450,6 +450,21 @@ function composeArgs(directory) {
 	return ['compose', '--project-directory', directory, '--project-name', 'specdesk-smoke', '-f', join(directory, 'compose.yaml'), '-f', join(directory, 'compose.postgres.yaml'), '-f', join(directory, 'compose.smoke.yaml')]
 }
 
+/** `compose up`；主機的 port 被佔用時先記下是誰佔著再失敗。不重試：第二次 up 會回報成功，但 Caddy 的 port 沒有通（#312 的 CI）。 */
+async function composeUp(compose) {
+	const result = compose(['up', '--detach', '--wait', '--wait-timeout', '240'], { timeoutMs: 360_000, allowFailure: true })
+	if (result.status === 0) return
+	if (/failed to bind host port.*address already in use/u.test(result.stderr)) await reference('host ports 80 and 443 are busy', () => portHolders())
+	throw new Error(`docker compose up exited with ${result.status}.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
+}
+
+/** 主機上佔著 80、443 的連線和程序（Linux 的 `ss`；CI 上用 sudo 才看得到別人的程序）。 */
+function portHolders() {
+	const args = ['-Htuanp', '( sport = :80 or sport = :443 )']
+	const { stdout } = process.env.GITHUB_ACTIONS === 'true' ? run('sudo', ['-n', 'ss', ...args]) : run('ss', args)
+	return stdout.trim() || 'nothing is listed any more'
+}
+
 async function composeSmoke(image) {
 	await assertHostnameResolves()
 	const directory = mkdtempSync(join(tmpdir(), 'specdesk-compose-smoke-'))
@@ -458,7 +473,9 @@ async function composeSmoke(image) {
 	try {
 		// 照 deploy/README.md 的步驟準備：複製範例、.env、機密檔（目錄 0700、檔案 0444）、資料目錄的擁有者是 10001。
 		for (const file of ['compose.yaml', 'compose.postgres.yaml', 'Caddyfile']) cpSync(join(repositoryRoot, 'deploy', file), join(directory, file))
-		writeFileSync(join(directory, '.env'), [`SPECDESK_IMAGE=${image}`, `SPECDESK_DOMAIN=${hostname}`, 'CADDY_GLOBAL_OPTIONS=local_certs', ''].join('\n'))
+		// 只綁 127.0.0.1（主機名稱本來就解析到這裡）：GitHub 的 runner 上有常駐的 outbound-proxy 佔著 127.0.0.2:443，綁範例預設的
+		// 0.0.0.0 會失敗（https://github.com/actions/runner-images/issues/15496）。所以這個 smoke 不驗預設的 0.0.0.0 綁定。
+		writeFileSync(join(directory, '.env'), [`SPECDESK_IMAGE=${image}`, `SPECDESK_DOMAIN=${hostname}`, 'CADDY_GLOBAL_OPTIONS=local_certs', 'SPECDESK_HTTP_PORT=127.0.0.1:80', 'SPECDESK_HTTPS_PORT=127.0.0.1:443', ''].join('\n'))
 		// 只給這個 smoke：遠端是容器裡的本機 bare repo（D26）。
 		writeFileSync(join(directory, 'compose.smoke.yaml'), 'services:\n  specdesk:\n    environment:\n      SPECDESK_ALLOW_LOCAL_REMOTES: "true"\n')
 		const secrets = join(directory, 'secrets')
@@ -477,7 +494,7 @@ async function composeSmoke(image) {
 		const caddyImage = /image: (caddy:\S+)/u.exec(readFileSync(join(directory, 'compose.yaml'), 'utf8'))[1]
 		dockerRunOnce(['-e', 'SPECDESK_DOMAIN=specdesk.example.com', '-e', 'CADDY_GLOBAL_OPTIONS=', '-v', `${join(directory, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`, caddyImage, 'caddy', 'adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
 		started = true
-		compose(['up', '--detach', '--wait', '--wait-timeout', '240'], { timeoutMs: 360_000 })
+		await composeUp(compose)
 		log('compose up: postgres, specdesk and caddy are running and healthy')
 
 		const certificate = join(directory, 'caddy-root.crt')

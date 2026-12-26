@@ -9,7 +9,7 @@ import type { DerivedIndex, IndexedNode, WorkspaceIndexConfig } from '../../plat
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { ChangeSetGitError, resolveCommit } from '../../platform/git/change-sets'
-import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator, type DecisionRequest } from '../../platform/handoff/waivers'
+import { bindDecision, knownContradictionsIn, waiverEvaluator, type DecisionAnchor, type DecisionRequest } from '../../platform/handoff/waivers'
 import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pinDigestOf, semanticDiff, type ImpactPolicy, type NodeChange } from '../../platform/impact/semantic-diff'
 import { CONTENT_CATEGORIES, PROJECT_ADMIN_KEY } from '../../platform/projects/permissions'
@@ -51,6 +51,11 @@ import { approvalRulesFromWorkspace } from './approvals'
 import type { ChangeSetComparison, ChangeSetService } from './change-sets'
 import type { LifecycleBehavior } from '../../platform/semantic/lifecycle-impact'
 import { comparisonDiff, fullImpact, lifecycleBehaviorOf, type FullImpact } from './impact'
+import { claimGate, onlyClaims, type ClaimGate } from '../../platform/semantic/claim-plan'
+import { validateWith } from '../../platform/derived-index/validate'
+import { sourceOwner } from './claim-owners'
+import { isCurrent, whenChecked } from './claim-wait'
+import { releaseClaims } from '../../platform/semantic/claim-runner'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import type { ArchiveReader, ArchiveSnapshot } from './review-archive-reader'
@@ -451,6 +456,8 @@ export type ReviewService = Readonly<{
 }>
 
 export type ReviewServiceOptions = Readonly<{
+	/** 記錄豁免時，要的主張還沒有結果最多等多久（預設 `CLAIM_WAIT_MS`）。 */
+	checksWaitMs?: number
 	projects: () => Promise<ProjectService>
 	changeSets: () => Promise<ChangeSetStore>
 	changeSetService: () => ChangeSetService
@@ -837,14 +844,19 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		}
 	}
 
+	async function commentableChangeSet(projectId: string, changeSetId: string): Promise<ChangeSetRecord> {
+		const record = isUuidV7(changeSetId) ? await (await options.changeSets()).get(projectId, changeSetId) : undefined
+		if (!record || record.state !== 'open')
+			throw new ReviewError('review.version_not_found', `No open change set ${JSON.stringify(changeSetId)} in this project to comment on; comment on the long-lived branch it was merged into with at: { branch } instead.`)
+		return record
+	}
+
 	/**
 	 * 開啟中的變更集的 head（資料庫記的 head commit 和寫入序號）和它的衍生索引，只建 head 的索引。呼叫端已經確認是成員（所有成員都能讀
 	 * 變更集，D122）。
 	 */
 	async function changeSetVersion(projectId: string, changeSetId: string): Promise<Version> {
-		const record = isUuidV7(changeSetId) ? await (await options.changeSets()).get(projectId, changeSetId) : undefined
-		if (!record || record.state !== 'open')
-			throw new ReviewError('review.version_not_found', `No open change set ${JSON.stringify(changeSetId)} in this project to comment on; comment on the long-lived branch it was merged into with at: { branch } instead.`)
+		const record = await commentableChangeSet(projectId, changeSetId)
 		const { commit, index } = await indexAt(projectId, `change set ${changeSetId}`, async () => record.headCommit)
 		return { changeSetId, branch: null, commit, writeSequence: record.writeSequence, index }
 	}
@@ -1121,6 +1133,26 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		return null
 	}
 
+	/**
+	 * 記錄有種類的 Decision 的綁定（11 §7.4）。豁免要那個版本真的有這個矛盾：現在的結果裡已經有就馬上記，不等別的主張；沒有而錨點的節點還有主張沒算完時等一段時間，才能說「沒有
+	 * 這個矛盾」（D499）；請求本身不成立時不等。還是不知道時不記，說清楚為什麼。
+	 */
+	async function bindChecked(projectId: string, threadId: string, at: ReviewAt, { index, commit }: Version, anchor: DecisionAnchor, request: DecisionRequest): Promise<Readonly<{ found: ReturnType<typeof bindDecision>; waited: boolean }>> {
+		const bind = async (gate: ClaimGate) => bindDecision(waiverEvaluator(index, policy), knownContradictionsIn(await validateWith(index, onlyClaims(gate, (_, place) => place.node === anchor.node))), anchor, request)
+		if (request.kind === 'accept_as_evidence') return { found: bindDecision(waiverEvaluator(index, policy), [], anchor, request), waited: false }
+		const now = claimGate('now')
+		const found = await bind(now)
+		if (found.ok || !found.mayAppear || now.open.length === 0) return { found, waited: false }
+		const owner = `${sourceOwner(projectId, at, commit)}waiver:${threadId}`
+		const checked = await whenChecked(owner, bind, options.checksWaitMs)
+		if (checked.state !== 'complete' && !await isCurrent(options.changeSets, projectId, at, commit)) releaseClaims(owner)
+		// 等的時候變更集關閉了：和關閉之後才送來的一樣拒絕。
+		if ('changeSetId' in at && (checked.state !== 'complete' || checked.waited)) await commentableChangeSet(projectId, at.changeSetId)
+		if (checked.state === 'complete') return { found: checked.value, waited: checked.waited }
+		if (checked.state === 'pending') throw new ReviewError('review.checks_pending', `${checked.remaining} claim(s) on this node are still being checked, so whether it has the contradiction to waive is not known yet (D499). Nothing was recorded; resolve the thread again in a moment.`, { checksPending: { remaining: checked.remaining } })
+		throw new ReviewError('review.checks_unavailable', `${checked.claims.length} claim(s) on this node have no result, because the check worker stopped while checking them (D499), so whether it has the contradiction to waive is not known. Nothing was recorded; resolving again tries them once more, and if they keep failing, simplify or remove them in a change set.`)
+	}
+
 	async function transition(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor, target: 'ready' | 'resolved' | 'dismissed'): Promise<ReviewMessageOutcome> {
 		const { projectId, who } = await begin(idOrSlug, actor, target === 'ready' ? 'content.comment' : 'thread.finalize')
 		requireTokenCanAct(who)
@@ -1157,10 +1189,12 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		if (decision?.request) {
 			// 綁定在 `at` 的版本上算：那個版本的已知矛盾和它牽涉的節點（D329）。
 			const node = version ? anchorNode(version.index, 'node', thread.anchorId) : undefined
-			if (!version || !node || seen?.anchor !== 'present') throw invalid(`The anchor of this thread is ${seen?.anchor === 'deleted' ? 'deleted' : 'not'} in the version given by at, so a ${decision.request.kind} Decision cannot bind its digest (11 §7.4).`)
-			const bound = bindDecision(waiverEvaluator(version.index, policy), knownContradictionsIn(await validationOf(version.index)), { node: thread.anchorId, ...(thread.anchorRow === null ? {} : { row: thread.anchorRow }), kind: node.kind }, decision.request)
-			if (!bound.ok) throw invalid(bound.message)
-			binding = bound.binding
+			if (!at || !version || !node || seen?.anchor !== 'present') throw invalid(`The anchor of this thread is ${seen?.anchor === 'deleted' ? 'deleted' : 'not'} in the version given by at, so a ${decision.request.kind} Decision cannot bind its digest (11 §7.4).`)
+			const bound = await bindChecked(projectId, threadId, at, version, { node: thread.anchorId, ...(thread.anchorRow === null ? {} : { row: thread.anchorRow }), kind: node.kind }, decision.request)
+			// 等了一段時間：期間權限、專案狀態可能變了，留言串的狀態寫入時會再比。
+			if (bound.waited) await requireFinalize(projectId, thread, (await begin(idOrSlug, actor, 'thread.finalize')).who, 'record a Decision on')
+			if (!bound.found.ok) throw invalid(bound.found.message)
+			binding = bound.found.binding
 		}
 		return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: target, mentions }, {
 			from: target === 'ready' ? ['open'] : ACTIVE_REVIEW_STATES,

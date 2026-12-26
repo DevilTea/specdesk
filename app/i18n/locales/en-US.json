@@ -273,6 +273,8 @@
       "too_many_messages": "This thread has as many messages as it can hold. Resolve or dismiss it, and open a new thread to continue.",
       "impact_nothing_to_confirm": "Every affected resource of this category is already listed in an impact confirmation thread, so there is nothing to open.",
       "impact_stale": "The change set was written to after you read the list. Read it again, then confirm.",
+      "checks_pending": "Some claims on this node are still being checked, so whether it has this contradiction is not known yet and nothing was recorded. Try again in a moment.",
+      "checks_unavailable": "Some claims on this node have no result because their check stopped midway, so whether it has this contradiction is not known and nothing was recorded. Trying again starts them once more. If they still have no result, open a change set that simplifies or removes that claim.",
       "impact_self_confirm": "This project requires approvers who are not authors, so the person who changed the upstream cannot confirm the impact.",
       "open_blocking_thread": "A blocking review thread in the handoff scope is still open or ready."
     },
@@ -434,6 +436,10 @@
       "agent_token": "Agent tokens cannot merge. Merge in the Workbench, or with a personal token through the API.",
       "restrictions": "The change set cannot be merged yet. See the items that are not met.",
       "new_contradiction": "The merge brings known contradictions the target branch does not have. Fix them, or have someone who may finalize waive each one in a Review thread on its node.",
+      "checks_pending": "Claims this merge affects are still being checked in the background, so whether it brings a new contradiction is not known yet and nothing was merged. Merge again when they are done.",
+      "checks_unavailable": "Some claims this merge affects have no result because their check stopped midway, so nothing was merged. Merging started them again: merge once more in a moment. If they still have no result, simplify or remove the ones listed in the details.",
+      "changed": "The content or the target of the change set changed after the version you saw, so nothing was merged. Look at the current content and merge again.",
+      "wait_needs_session": "Only someone signed in to the Workbench can use “Merge when checked”. With a token, wait with validate until the checks are done, then merge.",
       "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service key or token to push to the target branch, including past its protection, then merge again.",
       "target_moving": "The target branch kept moving while the merge was pushed, so nothing was merged. Try again.",
       "push_failed": "Pushing the merge failed, so nothing was merged. Try again.",
@@ -462,6 +468,8 @@
       "invalid_input": "Name the source and target branches.",
       "restrictions": "The branch merge cannot run yet; see the items not met.",
       "new_contradiction": "The branch merge brings known contradictions the target branch does not have. Fix them, or have someone who may finalize waive each one in a Review thread on its node.",
+      "checks_pending": "Claims this branch merge affects are still being checked in the background, so whether it brings a new contradiction is not known yet and nothing was merged. Merge again when they are done.",
+      "checks_unavailable": "Some claims this branch merge affects have no result because their check stopped midway, so nothing was merged. Merging started them again: merge once more in a moment. If they still have no result, open a change set that simplifies or removes the ones listed in the details.",
       "up_to_date": "The target branch already contains the source branch; there is nothing to merge.",
       "source_moved": "The source branch moved since you looked at it. Look at it again and merge again.",
       "merge_change_set_open": "A merge change set for these two branches is still open. Finish or abandon it first.",
@@ -533,8 +541,8 @@
       "alias_duplicate": "The same temporary alias is defined more than once in the batch.",
       "alias_undefined": "The batch uses a temporary alias it does not define.",
       "too_many_refs": "This text refers to more Rules and nouns than allowed.",
-      "ref_key_unresolved": "A reference names a key that no live noun uses. Check the spelling, create the noun first, or refer to it by internal ID.",
-      "ref_key_ambiguous": "A reference names a key that more than one live noun uses, so it is unclear which one is meant. Refer by internal ID, or rename the duplicates.",
+      "ref_key_unresolved": "A reference names a key that no live noun uses, or a field its noun does not have. Check the spelling, create it first, or refer to it by internal ID.",
+      "ref_key_ambiguous": "A reference names a key that more than one live definition, or an outcome of more than one operation, uses, so it is unclear which one is meant. Refer by internal ID, add operationId to an effect, or rename the duplicates.",
       "lifecycle_ref_unresolved": "A reference into a Lifecycle is written as a key that the Lifecycle does not have after this write. Check the key, or refer to the element by its ID.",
       "lifecycle_ref_ambiguous": "A guard names an event key that condition anchors of this Rule use on more than one Lifecycle, so it is unclear which one is meant. Refer to the event by its ID.",
       "text_looks_like_ref": "Part of this text looks like a reference but is not written as one, so it was kept as text. Fix it to make it a reference; if it is meant as text, there is nothing to do.",
@@ -563,8 +571,8 @@
       "too_many_targets": "A relation names more targets than allowed.",
       "too_many_events": "A Scenario's event path has more events than allowed.",
       "too_many_anchors": "A Rule has more anchors than allowed.",
-      "anchor_kind_target": "This kind of anchor cannot target that: on a Lifecycle, condition, data and permission anchors target an event and invariant anchors an event or a state; an anchor on an operation must be a condition, permission, effect or invariant anchor.",
-      "duplicate_anchor": "The same anchor is listed twice on this Rule.",
+      "anchor_kind_target": "This kind of anchor cannot target that: on a Lifecycle, condition, data and permission anchors target an event and invariant anchors an event or a state; an anchor on an operation must be a condition, permission, effect, invariant or picked value anchor; an anchor on a noun must be a shape anchor.",
+      "duplicate_anchor": "The same anchor is listed twice on this Rule. Write one anchor per noun, with every field it is about.",
       "decision_table_too_large": "The decision table has more columns, outputs, guards, rules or infeasible combinations than allowed; split the table.",
       "decision_table_invalid": "The decision table is not valid: check its columns, outputs, rules, cells, hit policy and guards.",
       "decision_table_ref_unresolved": "A name or value in the decision table does not match a column, output, definition, enum value or Lifecycle element. Check the spelling, or write its ID.",
@@ -609,7 +617,11 @@
       "operation_ref_unresolved": "No outcome of this operation has that key.",
       "operation_source_on_success": "Only a failure outcome can come from the environment.",
       "operation_too_large": "This operation has too many outcomes, events or nouns.",
-      "operation_when_unavailable": "The outcome used when the event is unavailable must be a failure outcome of this operation."
+      "operation_when_unavailable": "The outcome used when the event is unavailable must be a failure outcome of this operation.",
+      "operation_returns_changed": "The operation both returns and changes the same noun. Changes are stored data and returned values belong to one call only, so keep one of the two.",
+      "operation_returns_param": "The same noun is both a parameter and a returned value of the operation. The caller gives parameters, so keep one of the two.",
+      "operation_choice_conflict": "The system picks this noun, which the operation also has as a parameter, a change or a returned value. A picked value belongs to one call; to store or return it, set another noun to it with an effect.",
+      "anchor_choice_predicate": "A “picked value” anchor needs a Predicate that says what the picked value must meet."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -631,6 +643,8 @@
       "ref_not_in_context": "This node is no longer part of the handoff. Read the handoff again.",
       "source_not_found": "The source of the handoff does not exist. Name a long-lived branch or an open change set.",
       "source_unavailable": "The source of the handoff cannot be read right now. Try again.",
+      "checks_pending": "Some claims in the scope of this handoff are still being checked, so whether they bring a contradiction is not known yet and nothing can be handed over. Try again in a moment; the check goes on in the background.",
+      "checks_unavailable": "Some claims in the scope of this handoff have no result because their check stopped midway, so nothing can be handed over. Trying again starts them once more. If they still have no result, open a change set that simplifies or removes the ones listed in the details.",
       "scope_not_found": "The scope of the handoff does not exist in this source.",
       "scope_deleted": "The scope of the handoff is deleted; a deleted node cannot be a scope.",
       "scope_kind": "The scope of a handoff is a Feature, Rule, Scenario or Lifecycle."
@@ -722,6 +736,7 @@
     "anchor": {
       "lifecycle_missing": "An anchor names a Lifecycle that does not exist.",
       "lifecycle_deleted": "An anchor names a Lifecycle that has been deleted.",
+      "field_missing": "A shape anchor names a field the noun does not have.",
       "event_missing": "An anchor names an event that is not a public event of the Lifecycle.",
       "state_missing": "An anchor names a state or member that the Lifecycle does not have.",
       "not_condition_event": "A condition anchor names an event that is not marked as a condition event.",
@@ -730,9 +745,14 @@
       "predicate_deleted": "An invariant anchor links a Predicate that is deleted.",
       "invariant_examples_empty": "No example row counts for an invariant anchor's Predicate, so the anchor is not verification evidence yet.",
       "assume_counterexample": "Some inputs satisfy the anchor's assume, but the anchor's Predicate is false.",
-      "effect_breaks_invariant": "For some inputs that select the outcome and satisfy the invariant before the operation, the outcome's effects make the invariant false.",
+      "value_absent": "Some inputs make the anchor's assume use a value that is not given, so it has no answer there.",
+      "value_absent__missing": "Some inputs make the anchor's assume use a value that is not given ({name}), so it has no answer there.",
+      "value_absent__unmatched": "Some inputs make the anchor's assume take the first item of {name} when no item matches, so it has no answer there.",
+      "order_tied": "For some inputs, a list that the anchor's assume uses has items that its ordering leaves tied and whose results differ, so it has no answer there. Add an ordering that says which comes first.",
+      "effect_breaks_invariant": "For some inputs that select the outcome, the invariant is false after the outcome's effects. When the invariant reads stored data, only inputs that satisfy it before the operation count; when it reads nothing but params of this call and returned nouns computed only from them, it must hold for every call.",
       "invariant_proof_incomplete": "The invariant was not checked after the outcome's effects.",
-      "invariant_vacuous": "No valid input both selects the outcome and satisfies the invariant before the operation, so checking it after the effects checks nothing.",
+      "invariant_vacuous": "No valid input selects the outcome (and, when the invariant reads stored data, satisfies it before the operation), so checking it after the effects checks nothing.",
+      "invariant_not_checked": "Whether the invariant holds after the operation was not checked, because the model cannot compute a value it reads, such as a noun the outcome changes without saying to what, or a decision table output decided by the values before the operation.",
       "assume_unmet": "No sampled input satisfies the anchor's assume, so its Predicate was not sampled.",
       "sampling_incomplete": "Sampling the anchor's Predicate under its assume did not finish.",
       "operation_missing": "The anchor points to an operation that does not exist.",
@@ -742,6 +762,10 @@
       "outcome_kind": "A condition or permission anchor must name a failure outcome.",
       "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation.",
       "operation_reads_created_state": "A condition or permission Rule reads the state of a Lifecycle this operation creates; before the operation the subject does not exist.",
+      "operation_reads_returned_noun": "A condition or permission Rule reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
+      "operation_reads_chosen_noun": "The Rule reads, directly or through another definition, a noun the system picks, and it has no value here: conditions and permissions are judged before anything is picked, and other Rules can read only what their own outcome picks.",
+      "operation_reads_unsourced_noun": "The Rule reads, directly or through another definition, a noun that only another operation picks. This operation does not list it and no operation stores it, so it has no value here.",
+      "choice_reads_no_choice": "This Rule limits what the system picks, but its Predicate reads none of the nouns this outcome picks, so it limits nothing.",
       "event_triggered_by_operation": "The anchor is on an event an operation triggers; anchors for such events belong on the operation."
     },
     "expression": {
@@ -762,9 +786,16 @@
       "ref_kind": "A list noun’s ref field names something other than a list noun with an identity.",
       "ref_deleted": "A list noun’s ref field names a list noun that is deleted.",
       "identity_type": "A list noun’s identity field must be a text, integer or enum field; until it is, the list has no identity.",
+      "field_noun_missing": "A noun’s field takes its type from a noun that does not exist; it must name a scalar or record noun.",
+      "field_noun_kind": "A noun’s field takes its type from something that is not a noun, or from a noun without a type.",
+      "field_noun_cycle": "A noun’s fields take their types in a circle that leads back to the noun, so its type would never end. Take the type of a noun that does not contain it, or use a ref field in a list.",
+      "field_noun_deleted": "A noun’s field takes its type from a noun that is deleted.",
+      "only_if": "The onlyIf of a field looks at a field that is not an enum, or names a value it does not have.",
+      "loosen": "loosen names a field that the other noun does not have, or the identity of a list, which cannot be loosened.",
+      "field_noun_limit": "The noun’s type is too large once the types its fields take from other nouns are written out.",
       "defined_by_missing": "A noun’s definedBy names something that does not exist; it must name a formula, predicate or decision table output.",
       "defined_by_kind": "A noun’s definedBy names something of the wrong kind for formula, predicate or output.",
-      "defined_by_type": "A noun computed by definedBy must have exactly its definition’s type: kind, scale, currency, unit, range, length, set and enum values.",
+      "defined_by_type": "A noun computed by definedBy must have exactly its definition’s type: kind, scale, currency, unit, range, length, set and enum values, and whether the value may be left out. A decision table output or a Predicate always has a value, so a noun computed by one cannot be optional.",
       "defined_by_deleted": "A noun’s definedBy names a definition whose Rule is deleted."
     },
     "validation": {
@@ -775,8 +806,10 @@
       "target_kind": "The reference names a target of a kind this relation does not allow.",
       "target_deleted": "The reference names a deleted target.",
       "off_layout_file": "This file is not part of the Workspace layout. Move or remove it.",
+      "merge_unknown": "Whether the content of this change set blocks the merge is not known: it kept changing while it was validated, or Git failed. Validate again.",
       "resource_vanished": "A resource file on the target branch is gone from the result of the merge; resources are only soft-deleted.",
       "more_diagnostics": "More diagnostics are not listed. Run the validation to read all of them.",
+      "check_unavailable": "This claim has no result because its check stopped midway, so whether it holds is not known. Merge again in a moment to see the result of the new attempt; if there is still none, simplify or remove it.",
       "too_large": "The Workspace has too many bytes of resource files, so some were not read or checked."
     },
     "fixture": {
@@ -837,7 +870,8 @@
       "evaluation_incomplete": "Evaluating a row used up the evaluation budget, so it was not checked.",
       "invariant_violated": "A row at an invariant anchor, or of a Scenario that demonstrates its Rule, makes the anchor's Predicate false.",
       "invariant_out_of_scope": "A row at an invariant anchor cannot compute the anchor's Predicate, so it is left out of the anchor's examples.",
-      "boundary_uncovered": "No example row is on one side of a threshold or at a declared range end.",
+      "list_order": "A row expects the computed value with the items of a list in another order; the list does not declare that its order means something, so the order is not compared.",
+      "boundary_uncovered": "No example row that reaches this Rule is on one side of a threshold, at a declared range end, or without a value that may be left out.",
       "weak": "No example row notices one small change to a formula, Predicate or decision table: the examples are too weak here.",
       "operation_multiple": "The when steps of a Scenario with examples name more than one operation, so the operation under test is unclear.",
       "operation_missing": "An outcome or after column has no operation under test: no when step names an operation.",
@@ -849,33 +883,70 @@
     "formula": {
       "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range.",
       "evaluation_failure": "Some valid inputs make a formula or predicate impossible to compute, for example a division by 0.",
+      "value_absent": "Some valid inputs make a formula or Predicate use a value that is not given, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__missing": "Some valid inputs make a formula or Predicate use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__unmatched": "Some valid inputs make a formula or Predicate take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "order_tied": "For some valid inputs, a list that a formula or Predicate uses has items that its ordering leaves tied and whose results differ, so it has no answer there. Add an ordering that says which comes first.",
+      "rank_tied": "A formula or Predicate ranks items by counting, and items with the same value get the same rank, so nothing says which comes first. Use the ordering and limit of a list formula instead, or also compare the identity field when the values are equal.",
       "branch_unreachable": "An if branch in a formula or predicate is proved unreachable: no valid inputs take it.",
       "branch_not_sampled": "Sampling did not take one if branch of a formula or predicate, and it is not proved unreachable.",
       "sampling_incomplete": "Sampling a formula or predicate did not finish."
     },
     "rule": {
-      "normalization_hint": "This rule's statement has a number fragment, but the rule has no decision table, formula or Predicate, and no Predicate linked by an invariant anchor holds that number, so nothing checks it. Write it as structured content, or mark the rule as not needing it. This is information only."
+      "normalization_hint": "This rule's statement has a number fragment, but the rule has no decision table, formula or Predicate, and no Predicate linked by an invariant anchor holds that number, so nothing checks it. Write it as structured content. Mark the rule as not needing it only if it is not logic; if no format can express it yet, say in the notes what is not checked. This is information only."
     },
     "property": {
       "counterexample": "Some valid inputs make an authored property false.",
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
+      "value_absent": "Some valid inputs make a property use a value that is not given, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__missing": "Some valid inputs make a property use a value that is not given ({name}), so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "value_absent__unmatched": "Some valid inputs make a property take the first item of {name} when no item matches, so it has no answer there. Ask whether there is a value first and say what happens without one; use a default only if the requirement states it.",
+      "order_tied": "For some valid inputs, a list that a property uses has items that its ordering leaves tied and whose results differ, so it has no answer there. Add an ordering that says which comes first.",
       "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded.",
       "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
     },
     "effect": {
       "conflict": "Two effects of the same outcome compute different values of the same noun for some inputs that select the outcome.",
       "conflict_check_incomplete": "The effects of the outcome on this noun were not compared.",
-      "change_unlisted": "The effect changes a noun the outcome’s changes do not list.",
-      "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set."
+      "value_absent": "For some inputs that select the outcome, an effect uses a value that is not given, or gives none to a noun that always has one.",
+      "value_absent__missing": "For some inputs that select the outcome, an effect uses a value that is not given ({name}), or gives none to a noun that always has one.",
+      "value_absent__unmatched": "For some inputs that select the outcome, an effect takes the first item of {name} when no item matches.",
+      "order_tied": "For some inputs that select the outcome, a list that an effect uses has items that its ordering leaves tied and whose results differ, so the value after the operation has no answer. Add an ordering that says which comes first.",
+      "rank_tied": "An effect ranks items by counting, and items with the same value get the same rank, so nothing says which comes first. Use the ordering and limit of a list formula instead, or also compare the identity field when the values are equal.",
+      "value_check_incomplete": "Whether an effect uses a value that is not given was not checked.",
+      "result_out_of_range": "For some inputs that select the outcome, the effects give the noun a value its type does not allow: out of range, a repeated identity, too many items, or a value where its condition does not hold.",
+      "ref_target_missing": "For some inputs that select the outcome, a ref of this noun points to no item afterwards, for example because that item was removed. Change the refs in the same outcome, or add a condition that rules these inputs out.",
+      "reads_unpicked_noun": "The effect reads, directly or through another definition, a noun this outcome does not pick. It has a value only in an outcome that picks it.",
+      "reads_unsourced_noun": "The effect reads, directly or through another definition, a noun that only another operation picks. This operation does not list it and no operation stores it, so it has no value here.",
+      "result_check_incomplete": "Whether the values after the outcome fit their types, or whether every ref still points to an item, was not fully checked.",
+      "change_unlisted": "The effect changes a noun that neither the outcome’s changes nor its returned nouns list.",
+      "reads_returned_noun": "The effect reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
+      "set_computed": "The effect changes a noun computed by its definition; its value comes from the definition and cannot be set.",
+      "add_order_unknown": "Two effects of the same outcome add items to a list whose order matters, and nothing says whose come first. Write them in one effect, in the order they are added.",
+      "replace_and_edit": "Effects of the same outcome do not go together: one replaces the whole list and another changes its items. Write them as one effect.",
+      "add_repeated": "Two effects of the same outcome each add an item with the same content, so the list has it twice afterwards. If they mean the same thing, keep one."
     },
     "operation": {
       "event_lifecycle_missing": "An event the outcome triggers points to a Lifecycle that does not exist.",
       "event_lifecycle_deleted": "An event the outcome triggers points to a deleted Lifecycle.",
       "event_missing": "An event the outcome triggers is not a public event of that Lifecycle.",
       "outcome_not_given": "No condition or permission Rule anchored on this operation gives this failure outcome, so the operation never returns its code.",
+      "return_not_computed": "The outcome gives this noun to the caller, but no effect of the outcome sets it and it has no definition that computes it, so the model does not know its value.",
+      "change_not_computed": "The outcome changes this noun, but no effect of the outcome says to what and it has no definition that computes it, so the model does not know its value after the operation and checks nothing about it.",
+      "changes_returned_noun": "One operation gives this noun to the caller, and another lists it among the nouns it changes. A returned value belongs to that one call and is not stored; store it in another noun.",
+      "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
+      "choice_unconstrained": "The system picks this noun’s value, and nothing says what it must meet. Add a “picked value” Rule anchored on this outcome, or mark it as a new identity.",
+      "choice_computed": "The system picks this noun, but its definition computes it. The definition decides the value, so it cannot be picked.",
+      "changes_chosen_noun": "One operation picks this noun, and another lists it among the nouns it changes. A picked value belongs to that one call; store it in another noun.",
+      "fresh_type": "A noun marked as a new identity must be a text or an integer that always has a value.",
+      "fresh_not_compared": "This noun is marked as a new identity, but it is not itself the identity of an item added to any list, or the identity is computed from it, so it was not compared with the existing ones. Write a “picked value” Rule instead.",
+      "choice_impossible": "For some inputs that select the outcome, no value meets the limits on what the system picks. Loosen the limits, or refuse these inputs with a condition Rule.",
+      "choice_check_incomplete": "Whether the system can always pick a value that meets the limits in this outcome was not fully checked.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
+      "outcome_never_selected": "No valid input leads to this outcome, so its effects and invariants are checked for no input.",
+      "selection_check_incomplete": "Whether any valid input selects this outcome was not fully checked. Add an example row that gets this outcome to settle it.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
-      "failures_overlap": "Two Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction.",
+      "failures_overlap": "Different Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction; check that this is the order the caller should see.",
       "composition_check_incomplete": "The operation has too many outcomes or too large a decision table to compose, so covered outcomes and overlapping Rules were not checked.",
       "event_unavailable_unhandled": "An event an outcome triggers is not available in some reachable state of the Lifecycle, and it has no whenUnavailable outcome.",
       "event_check_incomplete": "The Lifecycle is too large to list its reachable states within the limit, so whether the triggered event is available in each of them was not checked."
@@ -1587,6 +1658,23 @@
       "failed": "Could not merge the change set.",
       "confirmMergeChangeSet": "The change set is merged into {branch} as a merge commit with two parents: {branch} and {source}. The change set then closes."
     },
+    "wait": {
+      "button": "Merge when checked",
+      "offerTitle": "Some checks are not done, so nothing was merged yet",
+      "offer": "Some checks are still running. “Merge when checked” lets the server wait; you can leave this page.",
+      "confirmTitle": "Merge into {branch} once the checks are done?",
+      "confirmDescription": "The server waits for the checks, then looks at the permissions, approvals and restrictions again and merges if they all pass. You can close this page. If the content or the target changes while it waits, it is cancelled and you have to ask again.",
+      "waitingTitle": "Merging once the checks are done",
+      "waiting": "{name} asked for this at {date}. It merges into {branch} when the checks are done and every restriction passes. Changing the content or the target cancels it.",
+      "changedTitle": "“Merge when checked” was cancelled",
+      "changed": "The content or the target changed after {name} asked for it at {date}. Look at the current content and merge again.",
+      "stoppedTitle": "“Merge when checked” stopped, and nothing was merged",
+      "stopped": "{name} asked to merge once the checks were done at {date}. It did not merge because:",
+      "notAllowed": "{name} can no longer merge change sets in this project.",
+      "cancel": "Cancel",
+      "dismiss": "Got it",
+      "cancelFailed": "Could not cancel “Merge when checked”."
+    },
     "abandon": {
       "button": "Abandon",
       "confirmTitle": "Abandon this change set?",
@@ -1792,6 +1880,8 @@
         },
         "detail": {
           "notes": "notes",
+          "keyScenarios": "key scenarios",
+          "decisionTableExample": "decision table example",
           "source": "source fields",
           "moved": "its feature",
           "chapter": "its chapter",
@@ -2284,6 +2374,7 @@
     "status": {
       "title": "Where it stands",
       "pending": "The last merge result is still unknown; see the notice above.",
+      "waiting": "Merges once the checks are done.",
       "loading": "Checking what is still missing…",
       "ready": "Ready to merge.",
       "readyAtMerge": "Everything this page can check is met; the rest is checked at merge.",
@@ -2501,6 +2592,9 @@
         "tableSentence": "When {when}, {then}.",
         "tableAlways": "Always {then}.",
         "cell": "{label} is {value}",
+        "cellAbsence": "{label} {value}",
+        "cellNone": "has no value",
+        "cellSome": "has a value",
         "and": ", ",
         "from": "From “{row}” in {scenario}:",
         "so": "so",
@@ -2517,6 +2611,8 @@
         "why": "Why: {why}",
         "incoming": "Entered by {events}",
         "outgoing": "then {events}",
+        "fields": "about {fields}",
+        "fieldsMissing": "({n} field is no longer in the noun) | ({n} fields are no longer in the noun)",
         "event": "“{event}”"
       },
       "problems": {
@@ -2615,7 +2711,8 @@
         "anchorAt": {
           "event": "event",
           "state": "state",
-          "outcome": "outcome"
+          "outcome": "outcome",
+          "fields": "fields"
         },
         "anchorPredicate": "Linked Predicate",
         "unmarkedNumbers": "Unmarked number in the statement ({n}) | Unmarked numbers in the statement ({n})",
@@ -2635,17 +2732,35 @@
         "failure": "Failure",
         "environment": "from the environment",
         "changes": "Changes",
+        "returns": "Returns to the caller",
+        "choices": "Picked by the system",
+        "fresh": "(new identity)",
         "event": "Triggers",
         "whenUnavailable": "becomes “{key}” when the event is unavailable",
         "creates": "Creates"
       }
     },
+    "effects": {
+      "title": "Effects",
+      "after": "After the outcome “{outcome}”",
+      "value": "becomes",
+      "whole": "is replaced by",
+      "remove": "Remove every item where",
+      "change": "Change every item where",
+      "changeAll": "Change every item",
+      "add": "Add an item",
+      "field": "{field} becomes",
+      "newField": "{field}:",
+      "rule": "The Rule with this effect"
+    },
     "anchorKind": {
       "permission": "Permission",
       "invariant": "Invariant",
+      "choice": "Picked value",
       "condition": "Condition",
       "data": "Data",
-      "effect": "Effect"
+      "effect": "Effect",
+      "shape": "Shape"
     },
     "table": {
       "title": "Decision table",
@@ -2661,6 +2776,8 @@
       "any": "any value",
       "blank": "not set",
       "or": "or",
+      "none": "No value",
+      "some": "Has a value",
       "lifecycleColumn": "{lifecycle}: {member}",
       "unreadable": "This decision table is malformed and cannot be laid out as a table."
     },
@@ -2682,10 +2799,17 @@
         "lifecycle": "Lifecycle"
       },
       "gap": "Gap: no basis",
+      "undecidedPending": "Not known yet: still checking",
+      "undecidedUnavailable": "Not known: the check has no result",
+      "morePending": "More evidence is still being checked; the strongest level may be higher",
+      "moreUnavailable": "Some evidence has no check result; the strongest level may be higher",
+      "undecided": "{undecided} not known yet",
+      "shapeOnly": "{count} of them with a shape only (declared only)",
       "level": "Level: {level}",
       "strongest": "Strongest level: {level}",
       "byLevel": "Rules with a basis by strongest level: {levels}",
       "byLevelWorkspace": "Whole Workspace: {levels}",
+      "boundedSize": "holds with at most {size} item(s) in each list",
       "levelCount": "{level}: {count}",
       "levelSeparator": " · ",
       "emptyCell": "None",
@@ -2722,7 +2846,8 @@
       "guard": "Condition event setting",
       "invariant_anchor": "Invariant anchor",
       "outcome": "Operation outcome condition",
-      "effect": "Operation effect"
+      "effect": "Operation effect",
+      "shape": "Data shape"
     },
     "targetPassed": {
       "formula": "Expected values match",
@@ -2732,7 +2857,8 @@
       "guard": "The decision table produces this event",
       "invariant_anchor": "The Predicate holds",
       "outcome": "The expected outcomes match",
-      "effect": "The expected after values match"
+      "effect": "The expected after values match",
+      "shape": "Samples give every field, and the values fit"
     },
     "targetResult": {
       "not_hit": "Not hit",
@@ -2748,12 +2874,14 @@
       "scenario": "Scenario demonstration",
       "decision_table": "Decision table",
       "invariant_anchor": "Derived-path basis",
+      "shape": "Data shape",
       "accepted": "Other basis accepted in Review"
     },
     "level": {
       "structure": "structurally correct",
       "examples": "examples evaluate consistently",
       "sampled": "sampling passed",
+      "bounded": "holds within a limited size",
       "proved": "proved"
     },
     "mark": {
@@ -2775,6 +2903,8 @@
       "predicate_deleted": "The linked Predicate is deleted",
       "event_reachable": "Event reachable (not a basis)",
       "not_on_derived_path": "Not on a derived path",
+      "checks_pending": "Still checking the Predicate for contradictions",
+      "checks_unavailable": "The check of the Predicate for contradictions has no result",
       "check_incomplete": "The Lifecycle check did not finish",
       "necessary_assertion_failed": "A necessary assertion of the Lifecycle fails",
       "lifecycle_deleted": "The Lifecycle is deleted",
@@ -2917,17 +3047,23 @@
       "checks": "How far each claim was verified",
       "claim": {
         "range": "The result stays within the declared range",
-        "defined": "Evaluation never divides by zero or leaves a declared range",
+        "defined": "Evaluation never divides by zero, uses a value that is not given, takes the first of items that come first together or leaves a declared range",
         "property": "The property holds"
+      },
+      "unreached": {
+        "premise": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none was found that satisfies the assumption, so that does not count",
+        "threshold": "Sampling passed; every input with at most {size} item(s) in each list was checked, but none was found that reaches a limit the claim compares with, so that does not count"
       },
       "status": {
         "proved": "Proved",
         "sampled": "Sampling passed",
+        "bounded": "Holds with at most {size} item(s) in each list; longer lists were not finished",
         "counterexample": "Counterexample found",
         "vacuous": "No input meets the assumption",
         "incomplete": "Not finished"
       },
-      "checksSkipped": "Not verified in this read: the sampling budget was used up.",
+      "checksSkipped": "Not verified: this content has more claims to check than the platform allows.",
+      "checksPending": "Still checking. A contradiction may not be listed yet; this updates by itself when the check is done.",
       "checksUnavailable": "There is no check result right now, so any contradictions are not listed. Reload to check again.",
       "properties": "Properties"
     },
@@ -2938,7 +3074,18 @@
       "unit": "Unit",
       "values": "Values",
       "fields": "Fields of each item",
+      "recordFields": "Fields",
       "jsonSchema": "JSON Schema",
+      "given": "Given",
+      "optional": "may be left out",
+      "onlyIf": "given only when {field} is one of: {values}",
+      "ordered": "Order",
+      "orderedHint": "The order means something: each item has a position, and two lists are equal only in the same order.",
+      "loosen": "loosened here: {fields}",
+      "loosenedFrom": "Loosened from",
+      "loosenedFields": "Loosened fields",
+      "loosenedHint": "A loosened field may be left out, and its pattern, range and length are not checked; everything else is the same as in the original noun.",
+      "optionalHint": "May be left out. No value is not the same as 0, an empty text or an empty set, and using it directly has no answer.",
       "jsonSchemaHint": "The Schema a Handoff gives downstream for a value of this noun.",
       "referencedBy": "Referenced by",
       "referencedByEmpty": "No other node references this noun.",
@@ -2951,6 +3098,7 @@
         "examples_enumValue": "example table value",
         "examples_after": "example table after column",
         "examples_field": "example table field",
+        "type_noun": "type of a noun’s field",
         "expression_noun": "formula or Predicate",
         "expression_list": "formula or Predicate, as a list",
         "expression_typeNoun": "formula type",
@@ -3059,6 +3207,8 @@
       "suggested": "Suggested example row",
       "suggestedWith": "Suggested example row ({reason})",
       "suggestedHint": "Suggestions are only shown, not saved. Fill in the expected values from the requirement.",
+      "suggestionsPending": "Still looking for example rows to suggest.",
+      "suggestionsUnavailable": "The suggested example rows could not be computed. Reload to try again.",
       "reason": {
         "counterexample": "counterexample",
         "boundary": "boundary",

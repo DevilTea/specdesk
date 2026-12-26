@@ -2,7 +2,7 @@ import { canonicalExpressionDecimal, parseExpressionDuration, parseExpressionIns
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
-import type { StoredNounType, StoredScalarType } from './noun-type'
+import { onlyIfOf, onlyIfText, type StoredField, type StoredFieldType, type StoredNounType, type StoredScalarType, type StoredValueType } from './noun-type'
 
 /**
  * 由定義算出的名詞和定義之間的依賴（建模擴充第 2 步；11 §2「由定義算出的名詞」〔共識：D468、D485〕、§8、21 §5「建模擴充的邊」〔共識：D468〕）。
@@ -12,7 +12,7 @@ import type { StoredNounType, StoredScalarType } from './noun-type'
  * - 目標不存在（`noun.defined_by_missing`）、種類不對（`noun.defined_by_kind`）、型別不同（`noun.defined_by_type`）是 B 級（D472）；目標所在的 Rule
  *   實際上已刪除只警告（`noun.defined_by_deleted`，D110）。
  * - 型別要完全相同（D485，{@link sameDefinedType}）：Predicate 是 boolean，公式是宣告的型別（`{ noun }` 換成那個名詞的型別），輸出是輸出的型別；比解析後的種類、
- *   scale、幣別、單位、`min`、`max`、`maxLength`、`pattern`（寫法相同才算相同）、集合的 `of`、enum 值（同一組 enum 值 ID）。名詞沒有 `type` 也算不同。
+ *   scale、幣別、單位、`min`、`max`、`maxLength`、`pattern`（寫法相同才算相同）、集合的 `of`、enum 值（同一組 enum 值 ID）、可不可以不給（`optional`，D498 (1)）。名詞沒有 `type` 也算不同。
  *
  * **依賴圖**（`definition-graph.ts` 的 `definitionGraph`）：節點是有 `definedBy` 的名詞、公式和 Predicate、決策表；邊是名詞到它的 `definedBy`（輸出算那張表）、運算式的
  * `{ noun }`（只有有 `definedBy` 的名詞才往下走）、`{ formula }`、`{ predicate }`、`{ output }`，和決策表輸入欄的來源。公式型別的 `{ noun }` 是型別的引用，
@@ -72,25 +72,47 @@ function bound(type: Readonly<{ type: string }>, value: unknown): string | undef
 }
 
 /** 型別裡決定值的部分（D485）：enum 值只比 ID 和傳輸值（`title` 是說明文字），順序不算；`scale` 沒寫是 0。 */
-function typeKey(type: StoredScalarType): string {
+function typeKey(type: StoredValueType): string {
+	return canonicalJson(typeParts(type))
+}
+
+/** 欄位（`record` 的，D498 (3)）比 ID、`key` 和型別，順序不算：同一個欄位 ID 才是同一個欄位，和 enum 值相同。 */
+function typeParts(type: StoredFieldType): Readonly<Record<string, unknown>> {
 	const record = type as Readonly<Record<string, unknown>>
 	const out: Record<string, unknown> = { type: type.type }
 	if (type.type === 'enum') out.values = [...type.values].map(item => [item.id, item.value]).sort((a, b) => a[0]!.localeCompare(b[0]!))
+	// 裡面的清單（D508）另外比識別欄位、筆數上限和順序有沒有意義。
+	if (type.type === 'list') Object.assign(out, { identity: type.identity, maxItems: type.maxItems, ordered: type.ordered })
+	if (type.type === 'record' || type.type === 'list') out.fields = Object.fromEntries(type.fields.map(field => [field.id, { key: field.key, type: typeParts(field.type) }]))
 	if (type.type === 'decimal' || type.type === 'money' || type.type === 'duration') out.scale = typeof record.scale === 'number' ? record.scale : 0
-	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'of'] as const) if (record[key] !== undefined) out[key] = record[key]
+	// 集合直接寫的元素型別（補格式組 2d）和筆數上限。
+	if (type.type === 'set') Object.assign(out, { of: typeof type.of === 'string' ? type.of : typeParts(type.of), ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }) })
+	for (const key of ['currency', 'unit', 'maxLength', 'pattern', 'optional'] as const) if (record[key] !== undefined) out[key] = record[key]
+	// 條件（D509）的值不算順序。
+	if (type.onlyIf) out.onlyIf = Object.fromEntries(Object.entries(type.onlyIf).map(([key, values]) => [key, [...values].sort()]))
 	for (const key of ['min', 'max'] as const) if (record[key] !== undefined) out[key] = bound(type, record[key])
-	return canonicalJson(out)
+	return out
 }
 
 /** 名詞的型別和定義的型別是否完全相同（D485）。名詞沒有型別、或是 list 時是 false。 */
-export function sameDefinedType(noun: StoredNounType | undefined, definition: StoredScalarType): boolean {
+export function sameDefinedType(noun: StoredNounType | undefined, definition: StoredValueType): boolean {
 	return noun !== undefined && noun.type !== 'list' && typeKey(noun) === typeKey(definition)
+}
+
+/** 欄位的摘要；裡面的清單（D508）寫出它的欄位。 */
+function describeFields(fields: readonly StoredField[]): string {
+	const condition = (type: StoredFieldType): string => {
+		const found = onlyIfOf(type, fields)
+		return found ? ` only if ${onlyIfText(found)}` : ''
+	}
+	return `{ ${fields.map(({ key, type }) => `${key}: ${type.type === 'ref' ? 'ref' : type.type === 'list' ? `${type.optional ? 'optional ' : ''}${type.ordered ? 'ordered ' : ''}list of ${describeFields(type.fields)}` : describeStoredType(type)}${condition(type)}`).join('; ')} }`
 }
 
 /** 訊息用的型別摘要。 */
 export function describeStoredType(type: StoredNounType | StoredScalarType | undefined): string {
 	if (!type) return 'no type'
 	if (type.type === 'list') return 'a list'
+	if (type.type === 'record') return `${type.optional ? 'optional ' : ''}record ${describeFields(type.fields)}`
 	const record = type as Readonly<Record<string, unknown>>
 	const parts: string[] = []
 	if (typeof record.scale === 'number') parts.push(`scale ${record.scale}`)
@@ -100,8 +122,10 @@ export function describeStoredType(type: StoredNounType | StoredScalarType | und
 	if (record.max !== undefined) parts.push(`max ${String(record.max)}`)
 	if (typeof record.maxLength === 'number') parts.push(`maxLength ${record.maxLength}`)
 	if (typeof record.pattern === 'string') parts.push(`pattern /${record.pattern}/`)
-	if (typeof record.of === 'string') parts.push(`of ${record.of}`)
+	if (type.type === 'set') parts.push(`of ${typeof type.of === 'string' ? type.of : type.of.type === 'ref' ? `ref to ${type.of.list}` : describeStoredType(type.of)}`)
+	if (type.type === 'set' && type.maxItems !== undefined) parts.push(`maxItems ${type.maxItems}`)
 	if (type.type === 'enum') parts.push(`values ${type.values.map(item => item.value).join(', ')}`)
+	if (record.optional === true) parts.push('optional')
 	return parts.length > 0 ? `${type.type} (${parts.join(', ')})` : type.type
 }
 

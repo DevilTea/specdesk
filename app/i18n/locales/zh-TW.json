@@ -273,6 +273,8 @@
       "too_many_messages": "這個留言串的訊息已經到上限。請解決或駁回它，再開新的留言串繼續討論。",
       "impact_nothing_to_confirm": "這個分類的受影響資源都已經列在影響確認串裡，不需要再開一串。",
       "impact_stale": "你看過清單之後，變更集又有新的寫入。請重新讀取清單再確認。",
+      "checks_pending": "這個節點還有主張沒有檢查完，還不知道有沒有這個矛盾，所以沒有記錄。過一下再試一次。",
+      "checks_unavailable": "這個節點有主張沒有算出結果：檢查中途停了，還不知道有沒有這個矛盾，所以沒有記錄。再試一次會重新算；如果還是沒有結果，請開變更集簡化或拿掉那個主張。",
       "impact_self_confirm": "這個專案設定成核准人必須不是作者，改動上游的人不能自己確認影響。",
       "open_blocking_thread": "交接範圍裡有還沒定案的阻擋性留言串。"
     },
@@ -434,6 +436,10 @@
       "agent_token": "Agent token 不能 merge。請在 Workbench merge，或用個人 token 透過 API merge。",
       "restrictions": "這個變更集還不能 merge，請看還沒達成的項目。",
       "new_contradiction": "這次 merge 會帶進目標分支原本沒有的已知矛盾。請修好，或請有定案權限的人在那個節點的 Review 留言串逐一豁免。",
+      "checks_pending": "這次 merge 影響到的主張還沒算完（證明和抽樣在背景算），還不知道會不會帶進新的矛盾，所以沒有 merge。算完後再 merge 一次。",
+      "checks_unavailable": "有這次 merge 影響到的主張沒有算出結果：檢查中途停了，所以沒有 merge。按下 merge 時已經重新開始算，請稍後再 merge 一次。如果還是沒有結果，請簡化或拿掉詳細資料列出的主張。",
+      "changed": "你看到的版本之後，變更集的內容或目標改了，所以沒有 merge。看過現在的內容再 merge 一次。",
+      "wait_needs_session": "只有登入 Workbench 的人可以用「算完後 merge」。用 token 時，先驗證變更集、等到檢查算完，再 merge。",
       "push_rejected": "Git 主機因為權限或分支保護拒絕了這次 push。請讓服務的金鑰或 token 能 push 到目標分支（包括繞過分支保護），再 merge 一次。",
       "target_moving": "push 的期間目標分支一直有新的 commit，所以沒有 merge。請再試一次。",
       "push_failed": "merge 的 push 失敗了，沒有 merge。請再試一次。",
@@ -462,6 +468,8 @@
       "invalid_input": "請指定來源分支和目的分支。",
       "restrictions": "這次分支合併還不能執行，請看還沒達成的項目。",
       "new_contradiction": "這次分支合併會帶進目的分支原本沒有的已知矛盾。請修好，或請有定案權限的人在那個節點的 Review 留言串逐一豁免。",
+      "checks_pending": "這次分支合併影響到的主張還沒算完（證明和抽樣在背景算），還不知道會不會帶進新的矛盾，所以沒有合併。算完後再合併一次。",
+      "checks_unavailable": "有這次分支合併影響到的主張沒有算出結果：檢查中途停了，所以沒有合併。按下合併時已經重新開始算，請稍後再合併一次。如果還是沒有結果，請開變更集簡化或拿掉詳細資料列出的主張。",
       "up_to_date": "目的分支已經包含來源分支，沒有東西可以合併。",
       "source_moved": "你看過之後來源分支又前進了。請重新確認再合併一次。",
       "merge_change_set_open": "這兩條分支已經有一個開啟中的合併變更集。請先完成或放棄它。",
@@ -533,8 +541,8 @@
       "alias_duplicate": "同一批裡重複定義了同一個暫時代號。",
       "alias_undefined": "這一批用了沒有定義的暫時代號。",
       "too_many_refs": "一段文字引用的規則和名詞超過上限。",
-      "ref_key_unresolved": "引用寫的名稱不是任何一個沒有刪除的名詞的 key。請確認拼字、先建立名詞，或改用內部 ID。",
-      "ref_key_ambiguous": "引用寫的名稱同時是好幾個沒有刪除的名詞的 key，分不出指的是哪一個。請改用內部 ID，或把重複的改名。",
+      "ref_key_unresolved": "引用寫的名稱對不到任何一個沒有刪除的名詞，或名詞裡沒有這個欄位。請確認拼字、先建立它，或改用內部 ID。",
+      "ref_key_ambiguous": "引用寫的名稱同時是好幾個沒有刪除的定義、或好幾個操作的結果的 key，分不出指的是哪一個。請改用內部 ID；效果可以加上 operationId；名稱重複的可以改名。",
       "lifecycle_ref_unresolved": "指向 Lifecycle 的引用寫的 key，在這次寫入之後的 Lifecycle 裡找不到。請檢查 key，或改用元素的 ID。",
       "lifecycle_ref_ambiguous": "條件事件設定寫的事件 key，在這條規則錨定的不只一個 Lifecycle 上都是條件事件，分不出指的是哪一個。請改用事件的 ID。",
       "text_looks_like_ref": "這段文字裡有看起來像引用、但寫法不對的地方，已經照文字存。要引用就照正確的寫法改；本來就是文字的話不用處理。",
@@ -563,8 +571,8 @@
       "too_many_targets": "關係的目標超過上限。",
       "too_many_events": "情境的事件序列超過上限。",
       "too_many_anchors": "一條規則的錨點超過上限。",
-      "anchor_kind_target": "這種錨點不能指向那裡：錨在 Lifecycle 上時，條件、資料、權限錨點只能指向事件，不變條件錨點可以指向事件或狀態；錨在操作上的錨點只能是條件、權限、效果或不變條件。",
-      "duplicate_anchor": "這條規則列了兩次相同的錨點。",
+      "anchor_kind_target": "這種錨點不能指向那裡：錨在 Lifecycle 上時，條件、資料、權限錨點只能指向事件，不變條件錨點可以指向事件或狀態；錨在操作上的錨點只能是條件、權限、效果、不變條件或系統挑的值；錨在名詞上的只能是資料形狀。",
+      "duplicate_anchor": "這條規則列了兩次相同的錨點。錨在同一個名詞上的只寫一筆，要的欄位都寫在裡面。",
       "decision_table_too_large": "決策表的欄、輸出、條件事件設定、規則或不可能的組合超過上限，請拆開表格。",
       "decision_table_invalid": "決策表的內容不正確：請檢查欄、輸出、規則、儲存格、命中方式和條件事件設定。",
       "decision_table_ref_unresolved": "決策表裡的名稱或值對不到欄、輸出、定義、列舉值或 Lifecycle 的元素。請檢查拼字，或改寫 ID。",
@@ -609,7 +617,11 @@
       "operation_ref_unresolved": "寫的結果 key 在這個操作裡找不到。",
       "operation_source_on_success": "只有失敗的結果可以標成來自環境。",
       "operation_too_large": "操作的結果、事件或名詞太多了。",
-      "operation_when_unavailable": "事件不可用時改成的結果要是這個操作的失敗結果。"
+      "operation_when_unavailable": "事件不可用時改成的結果要是這個操作的失敗結果。",
+      "operation_returns_changed": "同一個名詞在這個操作裡同時是交給呼叫端的和會改的。會改的是存下來的資料，交給呼叫端的只屬於這一次呼叫，兩邊只能留一邊。",
+      "operation_returns_param": "同一個名詞在這個操作裡同時是參數和交給呼叫端的。參數由呼叫端給，兩邊只能留一邊。",
+      "operation_choice_conflict": "系統自己挑的名詞，在這個操作裡同時是參數、會改的或交給呼叫端的。挑到的值只屬於這一次；要存下來或交給呼叫端，用效果寫進另一個名詞。",
+      "anchor_choice_predicate": "「系統挑的值」錨點要連到 Predicate，寫挑到的值要符合什麼。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -631,6 +643,8 @@
       "ref_not_in_context": "這個節點已經不在這份交接裡，請重新讀取交接。",
       "source_not_found": "交接的來源不存在，請指定長期分支或開啟中的變更集。",
       "source_unavailable": "現在讀不到交接的來源，請再試一次。",
+      "checks_pending": "交接範圍裡還有主張沒有檢查完，還不知道有沒有矛盾，所以還不能交接。過一下再試一次，檢查會在背景繼續。",
+      "checks_unavailable": "交接範圍裡有主張沒有算出結果：檢查中途停了，所以不能交接。再試一次會重新算；如果還是沒有結果，請開變更集簡化或拿掉詳細資料列出的主張。",
       "scope_not_found": "交接的範圍在這個來源裡不存在。",
       "scope_deleted": "交接的範圍已經刪除，已刪除的節點不能當範圍。",
       "scope_kind": "交接的範圍只能是功能、規則、情境或 Lifecycle。"
@@ -722,6 +736,7 @@
     "anchor": {
       "lifecycle_missing": "錨點引用的 Lifecycle 不存在。",
       "lifecycle_deleted": "錨點引用的 Lifecycle 已經刪除。",
+      "field_missing": "形狀的錨點指到名詞裡沒有的欄位。",
       "event_missing": "錨點用了 Lifecycle 裡沒有的公開事件。",
       "state_missing": "錨點用了 Lifecycle 裡沒有的狀態或 member。",
       "not_condition_event": "條件錨點指向的事件沒有標成條件事件。",
@@ -730,9 +745,14 @@
       "predicate_deleted": "不變條件錨點連到的 Predicate 已刪除。",
       "invariant_examples_empty": "沒有例子列算進不變條件錨點的 Predicate，這個錨點還不算驗證依據。",
       "assume_counterexample": "有一組輸入滿足錨點的假設條件，但錨點的 Predicate 不成立。",
-      "effect_breaks_invariant": "有一組會得到這個結果、操作前滿足不變條件的輸入，照結果的效果改完之後不變條件不成立。",
+      "value_absent": "有一組輸入讓錨點的假設條件用到沒有給的值，那時求不出結果。",
+      "value_absent__missing": "有一組輸入讓錨點的假設條件用到沒有給的值（{name}），那時求不出結果。",
+      "value_absent__unmatched": "有一組輸入讓錨點的假設條件要取「{name}」的第一筆，但一筆符合的都沒有，那時求不出結果。",
+      "order_tied": "有一組輸入讓錨點的假設條件用到的清單，排序分不出先後的幾筆結果又不同，那時求不出結果。補上排序條件，說清楚哪一筆在前。",
+      "effect_breaks_invariant": "有一組會得到這個結果的輸入，照結果的效果改完之後不變條件不成立。不變條件讀到存著的資料時，只看操作前滿足它的輸入；讀到的全部是這次呼叫的參數和回傳的名詞，而且回傳的名詞也只由這次呼叫的參數算出時，每一次呼叫都要成立。",
       "invariant_proof_incomplete": "沒有檢查完結果的效果之後不變條件是否成立。",
-      "invariant_vacuous": "沒有任何合法的輸入會得到這個結果、又在操作前滿足不變條件，所以在效果之後檢查它什麼都沒檢查到。",
+      "invariant_vacuous": "沒有任何合法的輸入會得到這個結果（不變條件讀到存著的資料時，還要在操作前滿足它），所以在效果之後檢查它什麼都沒檢查到。",
+      "invariant_not_checked": "沒有檢查操作之後不變條件是否成立，因為模型算不出它讀的值，例如結果會改、卻沒有寫改成什麼的名詞，或照操作前的值決定的決策表輸出。",
       "assume_unmet": "抽樣的輸入沒有一組滿足錨點的假設條件，所以沒有抽樣到 Predicate。",
       "sampling_incomplete": "錨點的 Predicate 在假設條件下的抽樣沒有做完。",
       "operation_missing": "錨點指到的操作不存在。",
@@ -742,6 +762,10 @@
       "outcome_kind": "條件和權限錨點的結果要是失敗的結果。",
       "operation_reads_triggered_state": "條件或權限規則讀了這個操作會觸發的 Lifecycle 的狀態；這個狀態在操作之後才會改變。",
       "operation_reads_created_state": "條件或權限規則讀了這個操作會建立的 Lifecycle 的狀態；操作之前這個主體還不存在。",
+      "operation_reads_returned_noun": "條件或權限規則直接或經過其他定義，讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
+      "operation_reads_chosen_noun": "規則直接或經過其他定義，讀了系統挑的名詞，但是這裡沒有它的值：條件和權限在挑之前判斷，其他規則只能讀這個結果自己挑的。",
+      "operation_reads_unsourced_noun": "規則直接或經過其他定義，讀了只有別的操作才挑的名詞；這個操作沒有列它，也沒有操作把它存下來，所以沒有它的值。",
+      "choice_reads_no_choice": "這條規則限制系統挑的值，但它的 Predicate 沒有讀到這個結果挑的任何名詞，所以什麼都沒有限制。",
       "event_triggered_by_operation": "錨點錨在由操作觸發的事件上；這種事件的錨點要寫在觸發它的操作上。"
     },
     "expression": {
@@ -762,9 +786,16 @@
       "ref_kind": "清單名詞的參照欄位指到的不是有識別欄位的清單名詞。",
       "ref_deleted": "清單名詞的參照欄位指到已刪除的清單名詞。",
       "identity_type": "清單名詞的識別欄位要是文字、整數或列舉欄位；改好之前，這個清單當成沒有識別欄位。",
+      "field_noun_missing": "這個名詞有欄位要沿用另一個名詞的型別，但那個名詞不存在。",
+      "field_noun_kind": "這個名詞有欄位要沿用型別，但指到的不是名詞，或是沒有型別。",
+      "field_noun_cycle": "這個名詞的欄位沿用別的名詞的型別時繞回自己，型別會沒有盡頭。改成沿用不包含它的名詞，或用清單的參照欄位。",
+      "field_noun_deleted": "這個名詞有欄位沿用另一個名詞的型別，那個名詞已刪除。",
+      "only_if": "欄位的 onlyIf 看的欄位不是列舉，或沒有寫的那個值。",
+      "loosen": "要放寬的欄位在沿用的名詞裡找不到，或是清單的識別欄位，不能放寬。",
+      "field_noun_limit": "把欄位沿用的型別都展開之後，這個名詞的型別太大。",
       "defined_by_missing": "名詞的 definedBy 指到不存在的東西，要指到公式、Predicate 或決策表的輸出。",
       "defined_by_kind": "名詞的 definedBy 指到的東西種類不對，和寫的公式、Predicate 或決策表輸出不符。",
-      "defined_by_type": "由定義算出的名詞，型別要和定義完全相同：種類、小數位數、幣別、單位、範圍、長度、集合和列舉值都一樣。",
+      "defined_by_type": "由定義算出的名詞，型別要和定義完全相同：種類、小數位數、幣別、單位、範圍、長度、集合、列舉值，和可不可以不給都一樣。決策表的輸出和 Predicate 一定有值，由它們算出的名詞不能設成可以不給。",
       "defined_by_deleted": "名詞的 definedBy 指到的定義所在的規則已刪除。"
     },
     "validation": {
@@ -775,8 +806,10 @@
       "target_kind": "引用的目標種類不在這個關係允許的範圍裡。",
       "target_deleted": "引用的目標已經刪除。",
       "off_layout_file": "這個檔案不符合 Workspace 的版面，請移走或刪除。",
+      "merge_unknown": "現在還不知道這個變更集的內容會不會擋 merge：驗證的途中內容一直在變，或是讀 Git 時失敗。請再驗證一次。",
       "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。",
       "more_diagnostics": "還有更多筆診斷沒有列出，請用驗證讀取完整的清單。",
+      "check_unavailable": "這個主張沒有算出結果：檢查中途停了，還不知道它成不成立。稍後再 merge 一次會看到重新算的結果；還是沒有時，請簡化或拿掉它。",
       "too_large": "Workspace 的資源檔案太多太大，有些沒有讀取和檢查。"
     },
     "fixture": {
@@ -837,7 +870,8 @@
       "evaluation_incomplete": "這一列的求值用完預算，沒有檢查完。",
       "invariant_violated": "落在不變條件錨點的列，或示範它的規則的情境的列，讓錨點的 Predicate 不成立。",
       "invariant_out_of_scope": "落在不變條件錨點的列算不出錨點的 Predicate，不算進這個錨點的例子。",
-      "boundary_uncovered": "門檻的一側或宣告的範圍端點沒有例子列。",
+      "list_order": "列的預期值和算出的值相同，只有清單的順序不同；這份清單沒有宣告順序有意義，所以不比順序。",
+      "boundary_uncovered": "門檻的一側、宣告的範圍端點，或可以不給的值沒給時，沒有走到這條規則的例子列。",
       "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。",
       "operation_multiple": "帶例子表的情境，「動作」步驟指到不只一個操作，看不出受測的是哪一個。",
       "operation_missing": "結果欄或操作後的值欄沒有受測的操作：沒有「動作」步驟指到操作。",
@@ -849,33 +883,70 @@
     "formula": {
       "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。",
       "evaluation_failure": "有一組合法的輸入讓公式或 Predicate 算不出來，例如除以 0。",
+      "value_absent": "有一組合法的輸入讓公式或 Predicate 用到沒有給的值，那時求不出結果。先問有沒有值，寫明沒有值時怎麼辦；需求寫了預設值時才用預設值。",
+      "value_absent__missing": "有一組合法的輸入讓公式或 Predicate 用到沒有給的值（{name}），那時求不出結果。先問有沒有值，寫明沒有值時怎麼辦；需求寫了預設值時才用預設值。",
+      "value_absent__unmatched": "有一組合法的輸入讓公式或 Predicate 要取「{name}」的第一筆，但一筆符合的都沒有，那時求不出結果。先問有沒有值，寫明沒有值時怎麼辦；需求寫了預設值時才用預設值。",
+      "order_tied": "有一組合法的輸入讓公式或 Predicate 用到的清單，排序分不出先後的幾筆結果又不同，那時求不出結果。補上排序條件，說清楚哪一筆在前。",
+      "rank_tied": "公式或 Predicate 用筆數算排名，值相同的幾筆排名也相同，沒有說誰在前。改用清單公式的排序和筆數上限，或在值相同時再比識別欄位。",
       "branch_unreachable": "公式或 Predicate 裡有一個 if 分支，證明了沒有任何合法輸入走得到。",
       "branch_not_sampled": "抽樣沒有走到公式或 Predicate 裡的一個 if 分支，也沒有證明它走不到。",
       "sampling_incomplete": "公式或 Predicate 的抽樣沒有做完。"
     },
     "rule": {
-      "normalization_hint": "這條規則的敘述有數值片段，卻沒有決策表、公式或 Predicate，也沒有錨點連到的 Predicate 裡有這個數值，沒有東西檢查它。可以把它寫成結構化內文；寫不成時標成不需要正規化。這只是資訊。"
+      "normalization_hint": "這條規則的敘述有數值片段，卻沒有決策表、公式或 Predicate，也沒有錨點連到的 Predicate 裡有這個數值，沒有東西檢查它。請把它寫成結構化內文。這條規則不是邏輯時才標成不需要正規化；是邏輯但還沒有格式可以寫時，在備註寫明哪裡沒有檢查。這只是資訊。"
     },
     "property": {
       "counterexample": "有一組合法的輸入讓撰寫的性質不成立。",
       "vacuous": "性質的假設永遠不成立，所以這個性質什麼都沒檢查到。",
+      "value_absent": "有一組合法的輸入讓性質用到沒有給的值，那時求不出結果。先問有沒有值，寫明沒有值時怎麼辦；需求寫了預設值時才用預設值。",
+      "value_absent__missing": "有一組合法的輸入讓性質用到沒有給的值（{name}），那時求不出結果。先問有沒有值，寫明沒有值時怎麼辦；需求寫了預設值時才用預設值。",
+      "value_absent__unmatched": "有一組合法的輸入讓性質要取「{name}」的第一筆，但一筆符合的都沒有，那時求不出結果。先問有沒有值，寫明沒有值時怎麼辦；需求寫了預設值時才用預設值。",
+      "order_tied": "有一組合法的輸入讓性質用到的清單，排序分不出先後的幾筆結果又不同，那時求不出結果。補上排序條件，說清楚哪一筆在前。",
       "sampling_incomplete": "性質的抽樣沒有做完，例如第二組輸入全部被捨棄。",
       "follow_up_computed": "性質的 followUp 改了由定義算出的名詞，它不是自由的輸入。請改它的定義讀的名詞。"
     },
     "effect": {
       "conflict": "有一組會得到這個結果的輸入，同一個結果的兩個效果把同一個名詞改成不同的值。",
       "conflict_check_incomplete": "沒有比對完這個結果對這個名詞的效果。",
-      "change_unlisted": "效果改了結果沒有列為會改的名詞。",
-      "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。"
+      "value_absent": "有一組會得到這個結果的輸入，讓效果用到沒有給的值，或把一定有值的名詞改成沒有值。",
+      "value_absent__missing": "有一組會得到這個結果的輸入，讓效果用到沒有給的值（{name}），或把一定有值的名詞改成沒有值。",
+      "value_absent__unmatched": "有一組會得到這個結果的輸入，讓效果要取「{name}」的第一筆，但一筆符合的都沒有。",
+      "order_tied": "有一組會得到這個結果的輸入，讓效果用到的清單，排序分不出先後的幾筆結果又不同，操作後的值求不出來。補上排序條件，說清楚哪一筆在前。",
+      "rank_tied": "效果用筆數算排名，值相同的幾筆排名也相同，沒有說誰在前。改用清單公式的排序和筆數上限，或在值相同時再比識別欄位。",
+      "value_check_incomplete": "沒有檢查完效果會不會用到沒有給的值。",
+      "result_out_of_range": "有一組會得到這個結果的輸入，讓效果把名詞改成它的型別不收的值：超出範圍、識別欄位重複、筆數太多，或條件不成立卻有值。",
+      "ref_target_missing": "有一組會得到這個結果的輸入，操作後這個名詞的 ref 指不到任何一筆，例如它指到的那一筆被移除了。請在同一個結果裡一起改，或加條件排除這些輸入。",
+      "reads_unpicked_noun": "效果直接或經過其他定義，讀了這個結果沒有挑的名詞；它只有在挑它的結果裡才有值。",
+      "reads_unsourced_noun": "效果直接或經過其他定義，讀了只有別的操作才挑的名詞；這個操作沒有列它，也沒有操作把它存下來，所以沒有它的值。",
+      "result_check_incomplete": "沒有檢查完這個結果的值合不合型別，或 ref 指不指得到。",
+      "change_unlisted": "效果改的名詞，結果沒有列為會改的，也沒有列為交給呼叫端的。",
+      "reads_returned_noun": "效果直接或經過其他定義，讀了這個操作交給呼叫端的名詞；操作之前沒有這個值。改成讀算出它的來源。",
+      "set_computed": "效果改了由定義算出的名詞；這種名詞的值由定義決定，不能直接改。",
+      "add_order_unknown": "同一個結果的兩個效果都往有順序的清單新增，不知道誰先誰後。請寫在同一個效果裡，照新增的順序。",
+      "replace_and_edit": "同一個結果的效果，一個把整份清單換掉，另一個逐筆改同一份清單，兩個合不起來。請寫在同一個效果裡。",
+      "add_repeated": "同一個結果的兩個效果各新增一筆內容相同的項目，操作後清單裡會有兩筆。如果是同一件事，留一個就好。"
     },
     "operation": {
       "event_lifecycle_missing": "結果觸發的事件指到不存在的 Lifecycle。",
       "event_lifecycle_deleted": "結果觸發的事件指到已刪除的 Lifecycle。",
       "event_missing": "結果觸發的事件不在那份 Lifecycle 的公開事件裡。",
       "outcome_not_given": "沒有錨在這個操作上的條件或權限規則給出這個失敗的結果，所以操作永遠不會回這個代碼。",
+      "return_not_computed": "這個結果把這個名詞交給呼叫端，但沒有這個結果的效果設定它，也沒有算出它的定義，所以模型不知道它的值。",
+      "change_not_computed": "這個結果會改這個名詞，但沒有這個結果的效果寫改成什麼，也沒有算出它的定義，所以模型不知道操作之後的值，也沒有檢查。",
+      "changes_returned_noun": "一個操作交給呼叫端的名詞，被別的操作列在會改的名詞裡。這種值只屬於那一次呼叫，不會存下來；要存就用另一個名詞。",
+      "param_computed_returned_noun": "由定義算出、又由一個操作交給呼叫端的名詞，被別的操作當成參數。它的值由定義決定，不是呼叫端給的。",
+      "choice_unconstrained": "系統自己挑這個名詞的值，卻沒有寫要符合什麼。加一條錨在這個結果上的「系統挑的值」規則，或標成新的識別值。",
+      "choice_computed": "系統自己挑的名詞由定義算出，它的值由定義決定，不能挑。",
+      "changes_chosen_noun": "一個操作自己挑的名詞，被別的操作列在會改的名詞裡。挑到的值只屬於那一次；要存就用另一個名詞。",
+      "fresh_type": "標成新識別值的名詞，要是一定有值的文字或整數。",
+      "fresh_not_compared": "標成新識別值的名詞，沒有直接當成任何一份清單新增項目的識別欄位，或是算過才當識別欄位，所以沒有檢查它和現有的是不是都不同。改寫成「系統挑的值」規則。",
+      "choice_impossible": "有一組會得到這個結果的輸入，沒有任何值符合系統挑值的限制。放寬限制，或用條件規則擋下這些輸入。",
+      "choice_check_incomplete": "沒有檢查完這個結果是不是每次都挑得到符合限制的值。",
       "outcome_shadowed": "給出這個失敗結果的每一組輸入，都有排在它前面的失敗結果，所以操作永遠不會回這個結果。",
+      "outcome_never_selected": "沒有任何合法的輸入會得到這個結果，所以它的效果和不變條件都沒有輸入可以檢查。",
+      "selection_check_incomplete": "沒有查完有沒有輸入選得到這個結果。加一列會走到這個結果的例子就能確認。",
       "success_undecided": "操作有好幾個成功的結果，卻沒有決策表決定是哪一個。",
-      "failures_overlap": "有兩條規則對同樣的輸入給出不同的失敗結果；操作回排在前面的那個。這不算矛盾。",
+      "failures_overlap": "有不同的規則對同樣的輸入給出不同的失敗結果；操作回排在前面的那個。這不算矛盾，請確認這是呼叫者該看到的順序。",
       "composition_check_incomplete": "操作的結果太多或決策表太大，沒有完成合成，沒有檢查被前面蓋掉的結果和重疊的規則。",
       "event_unavailable_unhandled": "結果觸發的事件在 Lifecycle 走得到的某個狀態不能發生，卻沒有寫事件不能發生時改回哪個結果。",
       "event_check_incomplete": "Lifecycle 太大，在上限內沒有列完走得到的狀態，沒有檢查結果觸發的事件在每個狀態能不能發生。"
@@ -1587,6 +1658,23 @@
       "failed": "無法 merge 變更集。",
       "confirmMergeChangeSet": "變更集會以 merge commit 合併進 {branch}，這個 commit 同時接在 {branch} 和 {source} 之後。之後變更集關閉。"
     },
+    "wait": {
+      "button": "算完後 merge",
+      "offerTitle": "還有檢查沒算完，所以還沒 merge",
+      "offer": "還有檢查在背景算。按「算完後 merge」由伺服器等，不用留在這一頁。",
+      "confirmTitle": "算完後 merge 進 {branch}？",
+      "confirmDescription": "伺服器會等檢查算完，再照那時的權限、核准和限制檢查一次，都通過就 merge。你可以關掉這一頁。等的時候內容或目標改了就會取消，要再按一次。",
+      "waitingTitle": "等檢查算完就 merge",
+      "waiting": "{name} 在 {date} 按下「算完後 merge」。算完而且限制都通過，就會 merge 進 {branch}。內容或目標改了會取消。",
+      "changedTitle": "「算完後 merge」已經取消",
+      "changed": "{name} 在 {date} 按下之後，內容或目標改了。看過現在的內容，再 merge 一次。",
+      "stoppedTitle": "「算完後 merge」停下來了，沒有 merge",
+      "stopped": "{name} 在 {date} 按下「算完後 merge」。沒有 merge 的原因：",
+      "notAllowed": "{name} 現在不能 merge 這個專案的變更集。",
+      "cancel": "取消",
+      "dismiss": "知道了",
+      "cancelFailed": "無法取消「算完後 merge」。"
+    },
     "abandon": {
       "button": "放棄",
       "confirmTitle": "要放棄這個變更集嗎？",
@@ -1792,6 +1880,8 @@
         },
         "detail": {
           "notes": "備註",
+          "keyScenarios": "關鍵情境",
+          "decisionTableExample": "決策表的例子",
           "source": "來源欄位",
           "moved": "所屬的功能",
           "chapter": "所屬的章",
@@ -2284,6 +2374,7 @@
     "status": {
       "title": "現在的狀態",
       "pending": "上一次 merge 的結果還不明，見上方的說明。",
+      "waiting": "檢查算完後會 merge。",
       "loading": "正在讀取還差什麼……",
       "ready": "可以 merge 了。",
       "readyAtMerge": "這一頁看得到的項目都達成了，其餘的在 merge 時檢查。",
@@ -2501,6 +2592,9 @@
         "tableSentence": "{when}時，{then}。",
         "tableAlways": "一律{then}。",
         "cell": "{label}是{value}",
+        "cellAbsence": "{label}{value}",
+        "cellNone": "沒有值",
+        "cellSome": "有值",
         "and": "、",
         "from": "取自「{scenario}」的「{row}」：",
         "so": "所以",
@@ -2517,6 +2611,8 @@
         "why": "原因：{why}",
         "incoming": "經過{events}進入",
         "outgoing": "之後可以{events}",
+        "fields": "講的是{fields}",
+        "fieldsMissing": "（有 {n} 個欄位在名詞裡找不到） | （有 {n} 個欄位在名詞裡找不到）",
         "event": "「{event}」"
       },
       "problems": {
@@ -2615,7 +2711,8 @@
         "anchorAt": {
           "event": "事件",
           "state": "狀態",
-          "outcome": "結果"
+          "outcome": "結果",
+          "fields": "欄位"
         },
         "anchorPredicate": "連到的 Predicate",
         "unmarkedNumbers": "敘述裡沒有標示的數字（{n} 個） | 敘述裡沒有標示的數字（{n} 個）",
@@ -2635,17 +2732,35 @@
         "failure": "失敗",
         "environment": "來自環境",
         "changes": "會改的名詞",
+        "returns": "交給呼叫端",
+        "choices": "系統自己挑",
+        "fresh": "（新的識別值）",
         "event": "觸發",
         "whenUnavailable": "事件不可用時改成「{key}」",
         "creates": "建立"
       }
     },
+    "effects": {
+      "title": "效果",
+      "after": "結果是「{outcome}」之後",
+      "value": "變成",
+      "whole": "整份換成",
+      "remove": "移除符合條件的每一筆",
+      "change": "改符合條件的每一筆",
+      "changeAll": "改每一筆",
+      "add": "新增一筆",
+      "field": "{field} 變成",
+      "newField": "{field}：",
+      "rule": "寫這個效果的規則"
+    },
     "anchorKind": {
       "permission": "權限",
       "invariant": "不變條件",
+      "choice": "系統挑的值",
       "condition": "條件",
       "data": "資料",
-      "effect": "效果"
+      "effect": "效果",
+      "shape": "形狀"
     },
     "table": {
       "title": "決策表",
@@ -2661,6 +2776,8 @@
       "any": "任何值",
       "blank": "沒有填",
       "or": "或",
+      "none": "沒有值",
+      "some": "有值",
       "lifecycleColumn": "{lifecycle}：{member}",
       "unreadable": "這張決策表的格式讀不懂，無法排成表格。"
     },
@@ -2682,10 +2799,17 @@
         "lifecycle": "Lifecycle"
       },
       "gap": "缺口：沒有依據",
+      "undecidedPending": "還不知道有沒有依據：還在檢查",
+      "undecidedUnavailable": "還不知道有沒有依據：沒有算出結果",
+      "morePending": "還有依據在檢查，最強層級可能更高",
+      "moreUnavailable": "有依據沒有算出結果，最強層級可能更高",
+      "undecided": "還不知道 {undecided} 條",
+      "shapeOnly": "其中 {count} 條只有形狀的依據（只有宣告）",
       "level": "層級：{level}",
       "strongest": "最強層級：{level}",
       "byLevel": "有依據的規則依最強層級：{levels}",
       "byLevelWorkspace": "整個 Workspace：{levels}",
+      "boundedSize": "每份清單最多 {size} 筆時全部成立",
       "levelCount": "{level} {count} 條",
       "levelSeparator": " · ",
       "emptyCell": "沒有",
@@ -2722,7 +2846,8 @@
       "guard": "條件事件設定",
       "invariant_anchor": "不變條件錨點",
       "outcome": "操作結果的條件",
-      "effect": "操作的效果"
+      "effect": "操作的效果",
+      "shape": "資料形狀"
     },
     "targetPassed": {
       "formula": "預期值一致",
@@ -2732,7 +2857,8 @@
       "guard": "決策表產生這個事件",
       "invariant_anchor": "Predicate 成立",
       "outcome": "預期的結果一致",
-      "effect": "預期的操作後的值一致"
+      "effect": "預期的操作後的值一致",
+      "shape": "欄位都有範例用到，值合形狀"
     },
     "targetResult": {
       "not_hit": "沒命中",
@@ -2748,12 +2874,14 @@
       "scenario": "情境示範",
       "decision_table": "決策表",
       "invariant_anchor": "衍生路徑的依據",
+      "shape": "資料形狀",
       "accepted": "Review 接受的其他依據"
     },
     "level": {
       "structure": "結構正確",
       "examples": "例子求值一致",
       "sampled": "抽樣通過",
+      "bounded": "限定大小內全部成立",
       "proved": "證明"
     },
     "mark": {
@@ -2775,6 +2903,8 @@
       "predicate_deleted": "連到的 Predicate 已刪除",
       "event_reachable": "事件可達（不算依據）",
       "not_on_derived_path": "不在衍生路徑上",
+      "checks_pending": "還在檢查 Predicate 有沒有矛盾",
+      "checks_unavailable": "沒有算出 Predicate 有沒有矛盾",
       "check_incomplete": "Lifecycle 的檢查沒有完成",
       "necessary_assertion_failed": "Lifecycle 有必要的檢查條件不成立",
       "lifecycle_deleted": "Lifecycle 已刪除",
@@ -2917,17 +3047,23 @@
       "checks": "每個主張檢查到哪裡",
       "claim": {
         "range": "結果在宣告的範圍內",
-        "defined": "求值不會除以零，也不會超出宣告的範圍",
+        "defined": "求值不會除以零、讀到沒給的值、取第一筆時並列，也不會超出宣告的範圍",
         "property": "性質成立"
+      },
+      "unreached": {
+        "premise": "抽樣通過；每份清單最多 {size} 筆全部查過，但沒有找到滿足前提的輸入，不算數",
+        "threshold": "抽樣通過；每份清單最多 {size} 筆全部查過，但沒有找到碰得到比較門檻的輸入，不算數"
       },
       "status": {
         "proved": "證明",
         "sampled": "抽樣通過",
+        "bounded": "每份清單最多 {size} 筆時全部成立；更多筆沒有查完",
         "counterexample": "找到反例",
         "vacuous": "沒有輸入滿足假設條件",
         "incomplete": "沒有檢查完"
       },
-      "checksSkipped": "這次讀取沒有檢查：抽樣的預算用完了。",
+      "checksSkipped": "這次沒有檢查：這份內容要檢查的主張超過平台的數量上限。",
+      "checksPending": "還在檢查。有矛盾的話，可能還沒列出來；算完會自己更新。",
       "checksUnavailable": "現在沒有檢查結果，有矛盾也不會列出來。重新載入會再檢查一次。",
       "properties": "性質"
     },
@@ -2938,7 +3074,18 @@
       "unit": "單位",
       "values": "列舉值",
       "fields": "清單每一項的欄位",
+      "recordFields": "欄位",
       "jsonSchema": "JSON Schema",
+      "given": "有沒有值",
+      "optional": "可以不給",
+      "onlyIf": "「{field}」是 {values} 時才有",
+      "ordered": "順序",
+      "orderedHint": "順序有意義：每一筆有位置，兩份清單的順序也一樣才算相同。",
+      "loosen": "這裡放寬 {fields}",
+      "loosenedFrom": "放寬自",
+      "loosenedFields": "放寬的欄位",
+      "loosenedHint": "放寬的欄位可以不給，也不檢查樣式、範圍和長度；其他的和原本的名詞相同。",
+      "optionalHint": "可以不給。沒有值和 0、空的文字、空的集合不同，直接拿來算求不出結果。",
       "jsonSchemaHint": "Handoff 給下游的、這個名詞的值的 Schema。",
       "referencedBy": "被誰引用",
       "referencedByEmpty": "沒有其他節點引用這個名詞。",
@@ -2951,6 +3098,7 @@
         "examples_enumValue": "例子表裡的值",
         "examples_after": "例子表的操作後的值欄",
         "examples_field": "例子表裡的欄位",
+        "type_noun": "名詞欄位的型別",
         "expression_noun": "公式或 Predicate",
         "expression_list": "公式或 Predicate（當清單讀）",
         "expression_typeNoun": "公式的型別",
@@ -3059,6 +3207,8 @@
       "suggested": "建議的例子列",
       "suggestedWith": "建議的例子列（{reason}）",
       "suggestedHint": "建議只顯示，不會儲存；預期的值要照需求填。",
+      "suggestionsPending": "建議的例子列還在算。",
+      "suggestionsUnavailable": "建議的例子列沒有算出來。重新載入會再算一次。",
       "reason": {
         "counterexample": "反例",
         "boundary": "邊界",

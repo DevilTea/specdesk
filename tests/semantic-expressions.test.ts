@@ -106,7 +106,8 @@ describe('a noun type (W-03d acceptance 1; 11 §2, D358, D359, D367, D369, D370)
 			['a duplicate enum value', { type: 'enum', values: ['a', 'a'] }, '/type/values/1/value'],
 			['a duplicate field key', { type: 'list', fields: [{ key: 'a', type: { type: 'boolean' } }, { key: 'a', type: { type: 'integer' } }] }, '/type/fields/1/key'],
 			['a field key that is not camelCase', { type: 'list', fields: [{ key: 'Unit_price', type: { type: 'boolean' } }] }, '/type/fields/0/key'],
-			['a nested list', { type: 'list', fields: [{ key: 'a', type: { type: 'list', fields: [] } }] }, '/type/fields/0/type/type'],
+			['a list without fields inside an item', { type: 'list', fields: [{ key: 'a', type: { type: 'list', fields: [] } }] }, '/type/fields/0/type/fields'],
+			['an optional list noun', { type: 'list', optional: true, fields: [{ key: 'a', type: { type: 'boolean' } }] }, '/type/optional'],
 			['an unknown kind', { type: 'string' }, '/type/type'],
 		]
 		for (const [label, type, path] of cases) {
@@ -300,7 +301,7 @@ describe('write-time refusals of a Rule expression (W-03d acceptance 4; 11 §2�
 		// 性質（`properties`，W-03g2）的格式測試在 semantic-properties-format.test.ts；空的 `properties` 和空的 `expression` 一樣。
 		expect(await refusal(rule({ properties: {} }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression']])
 		expect(await refusal(rule({}))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression']])
-		expect(await refusal(rule({ formulas: { f: { type: { type: 'list', fields: [] }, expression: { literal: { type: 'integer', value: '1' } } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/type/type']])
+		expect(await refusal(rule({ formulas: { f: { type: { type: 'list', fields: [] }, expression: { literal: { type: 'integer', value: '1' } } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/type/fields']])
 	})
 
 	it('writes type, currency, unit, scale and cycle errors whether the closure is in the Rule or reaches other resources, and validate reports both as errors (B, D472)', async () => {

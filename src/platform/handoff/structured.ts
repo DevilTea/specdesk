@@ -18,7 +18,7 @@ import { lifecycleElementIdOfName } from '../semantic/lifecycle-elements'
 import { lifecycleKeyViewPath } from '../semantic/lifecycle-key-view'
 import type { EnabledEventsTable } from '../semantic/lifecycle-lint'
 import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel } from '../semantic/lifecycle-model'
-import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationReferences } from '../semantic/operation'
+import { operationNouns } from '../semantic/operation'
 import { lifecyclePathTag } from '../semantic/lifecycle-path-tag'
 import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { keyedLifecycleViews } from '../semantic/reads'
@@ -46,7 +46,7 @@ import type { HandoffExpansion } from './expansion'
 /** 整份交接的假設說明（18 §2.1「假設說明加上三條」）。 */
 export const HANDOFF_ANALYSIS_ASSUMPTIONS: readonly string[] = Object.freeze([
 	...DECISION_TABLE_ASSUMPTIONS,
-	'A sampled check that found no counterexample is not a proof: it only says the sampled inputs passed.',
+	'A sampled check that found no counterexample is not a proof: it only says the sampled inputs passed. A bounded check covers every input up to the stated number of items in each list, and says nothing about longer lists.',
 	EXAMPLE_VALUES_ASSUMPTION,
 ])
 
@@ -301,12 +301,11 @@ export function handoffDefinitions(index: DerivedIndex, expansion: HandoffExpans
 	const dependencies = (ids: readonly string[]) => Object.freeze([...new Set(ids)].filter(id => listed.has(id)).sort(compareCodeUnits))
 	const operations = new Map(index.resources.filter(resource => resource.kind === 'operation').map(resource => [resource.id, resource]))
 	return expansion.definitions.flatMap((entry): HandoffDefinition[] => {
-		// 操作（D463）：`key`、`title`，依賴是 `params`、`changes` 的名詞；內容用 `uri` 讀。
+		// 操作（D463）：`key`、`title`，依賴是 `params`、`changes`、`returns`、`choices` 的名詞；內容用 `uri` 讀。
 		if (entry.kind === 'operation') {
 			const data = operations.get(entry.id)?.data
 			if (!data) return []
-			const nouns = operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION).map(reference => reference.target)
-			return [Object.freeze({ ref: entry.id, kind: 'operation' as const, key: text(data.key), ...(typeof data.title === 'string' ? { title: data.title } : {}), dependencies: dependencies(nouns), uri: uriOf(entry.id), from: entry.from })]
+			return [Object.freeze({ ref: entry.id, kind: 'operation' as const, key: text(data.key), ...(typeof data.title === 'string' ? { title: data.title } : {}), dependencies: dependencies(operationNouns(data)), uri: uriOf(entry.id), from: entry.from })]
 		}
 		if (entry.kind === 'noun' || entry.holder === undefined) return []
 		const base = { ref: entry.id, kind: entry.kind, holder: entry.holder, uri: uriOf(entry.id), from: entry.from }

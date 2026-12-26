@@ -4,6 +4,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, checkExpressionShape, defineExpression, evaluateExpression, evaluateExpressionProperty, EXPRESSION_UNICODE_VERSION, expressionValueSchema, findExpressionBoundaryInputs, generateExpressionMutants, proveExpression, sampleExpression } from './index'
 import { spend } from './pattern'
+import { AUDIT_FAILED } from './proof-audit'
 import { sampleInputs } from './sampling'
 import { compareText, foldText } from './text'
 
@@ -327,8 +328,11 @@ describe('text patterns, case folding and order: proof (D497)', () => {
 			.toMatchObject({ status: 'incomplete', reason: 'budget', diagnostics: [{ message: 'The proof relates the patterns, letter case or order of at most 100 texts; the nouns it reads have 200' }] })
 		expect(checkExpression(handle, 'p'))
 			.toMatchObject({ status: 'sampled', proof: { reason: 'budget' } })
+		expect(sampleExpression(handle, 'q'))
+			.toMatchObject({ status: 'counterexample' })
+		// 整個範圍寫不出來，限定大小先找到筆數最少的反例。
 		expect(checkExpression(handle, 'q'))
-			.toMatchObject({ status: 'counterexample', found: 'sample' })
+			.toMatchObject({ status: 'counterexample', found: 'proof', inputs: { rows: [{ key: expect.any(String) }] } })
 	})
 
 	it('never proves what an example refutes', () => {
@@ -412,7 +416,8 @@ describe('text patterns, case folding and order: samples and mutants (D497)', ()
 			.toBe(`Matching the patterns took more than 10000000 steps, so only ${counts!.samples} of 200 samples were checked`)
 		expect(sampleExpression(handle, claim))
 			.toEqual(sampled)
-		expect(checkExpression(handle, claim))
+		// 證明也用完預算時才輪到抽樣，所以給證明很小的預算。
+		expect(checkExpression(handle, claim, { limits: { maxWork: 100 } }))
 			.toMatchObject({ status: 'incomplete', reason: 'budget', proof: { reason: 'budget' } })
 		// 用完之前找到的反例照樣回報；縮小有自己的一份，也會用完。
 		expect(sampleExpression(handle, { kind: 'range', formula: 'f' }, { samples: 1 }))
@@ -617,8 +622,10 @@ describe('text longer than a formula declares (D467, D484)', () => {
 			nouns: { ...base, rows: { type: { type: 'list', fields: { t: { type: 'text' } } } } },
 			formulas: { f: { type: { type: 'text', maxLength: 40 }, expression: { op: 'if', condition: { op: 'exists', list: 'rows', holds: compared('eq', { field: 't' }, text('x')) }, then: text('y'), else: noun('note') } } },
 		})
+		expect(sampleExpression(handle, { kind: 'range', formula: 'f' }))
+			.toMatchObject({ status: 'counterexample', inputs: { note: 'a'.repeat(41) } })
 		expect(checkExpression(handle, { kind: 'range', formula: 'f' }))
-			.toMatchObject({ status: 'counterexample', found: 'sample', inputs: { note: 'a'.repeat(41) } })
+			.toMatchObject({ status: 'counterexample', found: 'proof', inputs: { note: 'a'.repeat(41), rows: [] } })
 	})
 
 	it('does not write a text as long as an extreme maxLength', () => {
@@ -679,6 +686,8 @@ describe('text longer than a formula declares (D467, D484)', () => {
 			for (const maxCases of [limits.maxCases, 2, 5]) {
 				for (const [name, claim] of Object.entries(claims)) {
 					const result = proveExpression(handle, claim, { limits: { ...limits, maxCases } })
+					expect(JSON.stringify(result), JSON.stringify({ maxCases, name, x, y, f, g, first, second, held }))
+						.not.toContain(AUDIT_FAILED)
 					if (maxCases === limits.maxCases)
 						seen[result.status]++
 					if (result.status === 'proved') {

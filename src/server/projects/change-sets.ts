@@ -12,7 +12,8 @@ import { CHAPTERS_RESOURCE_KIND } from '../../platform/semantic/chapters'
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
-import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
+import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData, type MergeWaitStop } from '../../platform/change-sets/store'
+import type { HandoffSource } from '../../platform/handoff/pinned'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import {
@@ -219,6 +220,11 @@ export type ChangeSetView = Readonly<{
 	mergedCommit: string | null
 	/** 目標分支上自稱是這個變更集的 merge、卻不是服務推的 commit（不採用，由人判斷；P0-13）。 */
 	mergeClaimCommit: string | null
+	/**
+	 * 「算完後 merge」（D506）：誰按的。`waiting` 是伺服器還在等檢查算完；`changed` 是等的時候內容或目標換了，已經取消，要重新按；`stopped` 是沒有 merge 就停下來，
+	 * `stopped` 欄位是原因。沒有人按過、已經取消或關閉時是 null。
+	 */
+	mergeWait: Readonly<{ state: 'waiting' | 'changed' | 'stopped'; by: Readonly<{ accountId: string; displayName: string }>; since: string; stopped: Readonly<{ code: string; diagnostics: MergeWaitStop['diagnostics']; at: string }> | null }> | null
 	/** 一般的變更集，或分支合併的合併變更集（P0-14、23 §5.1）。 */
 	kind: ChangeSetKind
 	/** 合併變更集的來源分支和固定的來源 commit（23 §5.1〔推得：D182〕）；一般的變更集是 null。 */
@@ -290,6 +296,8 @@ export type ChangeSetSnapshotSource = Pick<ChangeSetReader, 'collection'> & Read
 
 /** 唯讀的檢視：讀取變更集的內容，不能寫入（`read`）。 */
 export type ChangeSetReader = Readonly<{
+	/** 讀的是哪一個來源的哪一個 commit。變更集的是開始讀之前資料庫記的 head：讀的途中又寫入時，讀到的內容可能比它新。 */
+	origin: Readonly<{ projectId: string; source: HandoffSource; commit: string }>
 	workspace: Readonly<{ read: FileNativePersistence['workspace']['read']; readInspected: FileNativePersistence['workspace']['readInspected'] }>
 	/** Asset（20 §8）的唯讀檢視。 */
 	assets: Readonly<{ read: FileNativePersistence['assets']['read']; readContent: FileNativePersistence['assets']['readContent']; list: FileNativePersistence['assets']['list'] }>
@@ -309,6 +317,11 @@ export type ChangeSetReader = Readonly<{
 	 * 兩次分開的讀取：中間有寫入時，讀到的可能是較新的 head。
 	 */
 	headIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex>
+	/**
+	 * worktree 有還沒 commit 的東西時，worktree 內容的衍生索引；都 commit 了時是 undefined（這時 worktree 和 head 一樣）。會有還沒 commit 的東西：有人直接在 worktree 裡放檔案
+	 * （寫入、merge 和重新開引擎時才清掉或收進來），或另一個寫入寫完檔案、還沒 commit 的那一刻。
+	 */
+	uncommittedIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex | undefined>
 }>
 
 /** 引擎上的章清單（呼叫端持有鎖）：沒有登記、檔案不存在或讀不懂時是 `undefined`。 */
@@ -321,8 +334,30 @@ async function readChaptersUnlocked(engine: FileNativePersistence): Promise<Stor
 	}
 }
 
-function readerOf(engine: FileNativePersistence, headIndex: ChangeSetReader['headIndex']): ChangeSetReader {
+function readerOf(engine: FileNativePersistence, origin: ChangeSetReader['origin'], { headIndex, uncommitted }: Readonly<{ headIndex: ChangeSetReader['headIndex']; uncommitted: () => Promise<boolean> }>): ChangeSetReader {
+	const derivedIndex = async (config: WorkspaceIndexConfig) => {
+		// 在共用鎖裡讀語意檔案和 Asset 的中繼資料；Asset 內容的雜湊（可能很多）在鎖外面算，比對不上的再回到鎖裡確認一次
+		// （中間有寫入替換了 Asset 時不誤報），寫入不必等雜湊算完（P1-04 review）。
+		const index = await engine.withReadLock(async () => {
+			await engine.assertWritableUnlocked()
+			return buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
+		})
+		if (index.pendingAssetContent.length === 0) return index
+		const matches = (digests: ReadonlyMap<string, Readonly<{ size: number; digest: string }>>, item: Readonly<{ file: string; size: number; digest: string }>) => digests.get(item.file)?.size === item.size && digests.get(item.file)?.digest === item.digest
+		const outside = await hashWorktreeFiles(engine.root, index.pendingAssetContent.map(item => item.file), MAX_ASSET_CONTENT_BYTES)
+		if (index.pendingAssetContent.every(item => matches(outside, item))) return index.withAssetContent(outside)
+		return engine.withReadLock(async () => {
+			await engine.assertWritableUnlocked()
+			const fresh = await buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
+			// 鎖外面算出來、和現在記下的一致的照用；其他的在鎖裡重算。
+			const digests = new Map([...outside].filter(([file]) => fresh.pendingAssetContent.some(item => item.file === file && matches(outside, item))))
+			const recheck = fresh.pendingAssetContent.filter(item => !digests.has(item.file)).map(item => item.file)
+			for (const [file, value] of await engineSnapshot(engine).digests(recheck, MAX_ASSET_CONTENT_BYTES)) digests.set(file, value)
+			return fresh.withAssetContent(digests)
+		})
+	}
 	return Object.freeze({
+		origin,
 		workspace: Object.freeze({ read: engine.workspace.read.bind(engine.workspace), readInspected: engine.workspace.readInspected.bind(engine.workspace) }),
 		assets: Object.freeze({ read: engine.assets.read.bind(engine.assets), readContent: engine.assets.readContent.bind(engine.assets), list: engine.assets.list.bind(engine.assets) }),
 		inspectWorkspace: engine.inspectWorkspace.bind(engine),
@@ -343,28 +378,12 @@ function readerOf(engine: FileNativePersistence, headIndex: ChangeSetReader['hea
 				chapters: () => readChaptersUnlocked(engine),
 			}))
 		}),
-		derivedIndex: async (config: WorkspaceIndexConfig) => {
-			// 在共用鎖裡讀語意檔案和 Asset 的中繼資料；Asset 內容的雜湊（可能很多）在鎖外面算，比對不上的再回到鎖裡確認一次
-			// （中間有寫入替換了 Asset 時不誤報），寫入不必等雜湊算完（P1-04 review）。
-			const index = await engine.withReadLock(async () => {
-				await engine.assertWritableUnlocked()
-				return buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
-			})
-			if (index.pendingAssetContent.length === 0) return index
-			const matches = (digests: ReadonlyMap<string, Readonly<{ size: number; digest: string }>>, item: Readonly<{ file: string; size: number; digest: string }>) => digests.get(item.file)?.size === item.size && digests.get(item.file)?.digest === item.digest
-			const outside = await hashWorktreeFiles(engine.root, index.pendingAssetContent.map(item => item.file), MAX_ASSET_CONTENT_BYTES)
-			if (index.pendingAssetContent.every(item => matches(outside, item))) return index.withAssetContent(outside)
-			return engine.withReadLock(async () => {
-				await engine.assertWritableUnlocked()
-				const fresh = await buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
-				// 鎖外面算出來、和現在記下的一致的照用；其他的在鎖裡重算。
-				const digests = new Map([...outside].filter(([file]) => fresh.pendingAssetContent.some(item => item.file === file && matches(outside, item))))
-				const recheck = fresh.pendingAssetContent.filter(item => !digests.has(item.file)).map(item => item.file)
-				for (const [file, value] of await engineSnapshot(engine).digests(recheck, MAX_ASSET_CONTENT_BYTES)) digests.set(file, value)
-				return fresh.withAssetContent(digests)
-			})
-		},
+		derivedIndex,
 		headIndex,
+		uncommittedIndex: async (config: WorkspaceIndexConfig) => {
+			await engine.withReadLock(() => engine.assertWritableUnlocked())
+			return await uncommitted() ? derivedIndex(config) : undefined
+		},
 	})
 }
 
@@ -401,7 +420,8 @@ export type WriteContext = Readonly<{
 	conflicts: readonly Readonly<{ path: string; kind: string; key: string }>[]
 }>
 
-export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView }>
+/** `commits`：這次寫入之前和之後的 head；沒有產生寫入時沒有。 */
+export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView; commits?: Readonly<{ before: string; after: string }> }>
 
 export type ChangeSetServiceOptions = Readonly<{
 	projects: () => Promise<ProjectService>
@@ -456,6 +476,8 @@ export type ChangeSetServiceOptions = Readonly<{
 	 * 執行的人；fetch 之後的自動同步沒有執行的人，是 undefined。丟出的錯誤只記 log。
 	 */
 	afterSync?: (projectId: string, changeSetId: string, actor: ProjectActor | undefined) => Promise<void>
+	/** 變更集在本機的 Git 資料刪掉時（merge、放棄之後）：在背景算的主張不再要（D499）。 */
+	afterRemoved?: (changeSetId: string) => void
 }>
 
 export type ChangeSetService = Readonly<{
@@ -627,6 +649,15 @@ function normalizeTarget(raw: unknown): string {
 	return name
 }
 
+function mergeWaitView(record: ChangeSetRecord): ChangeSetView['mergeWait'] {
+	const wait = record.state === 'open' ? record.mergeWait : null
+	if (wait === null) return null
+	const current = wait.writeSequence === record.writeSequence && wait.targetGeneration === record.targetGeneration
+	// 停下來的原因是舊內容的：內容換了之後照樣只說換了，要重新按。
+	const stopped = current && wait.stopped ? { code: wait.stopped.code, diagnostics: wait.stopped.diagnostics, at: iso(wait.stopped.at)! } : null
+	return { state: !current ? 'changed' : stopped ? 'stopped' : 'waiting', by: { accountId: wait.accountId, displayName: wait.displayName }, since: iso(wait.at)!, stopped }
+}
+
 /** 變更集在介面上的樣子（P0-13 的 merge 回應也用）。 */
 export function changeSetView(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): ChangeSetView {
 	return Object.freeze({
@@ -648,6 +679,7 @@ export function changeSetView(record: ChangeSetRecord, conflicts: readonly Chang
 		mergePending: record.mergePending === null ? null : { commit: record.mergePending.commit, targetBranch: record.mergePending.target, since: iso(record.mergePending.at)! },
 		mergedCommit: record.mergedCommit,
 		mergeClaimCommit: record.mergeClaimCommit,
+		mergeWait: mergeWaitView(record),
 		kind: record.kind,
 		source: record.source,
 		createdAt: iso(record.createdAt)!,
@@ -1261,19 +1293,32 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		await assertState(project.id, 'changeset.read')
-		await requireChangeSet(project.id, id)
+		const { headCommit } = await requireChangeSet(project.id, id)
+		const origin = { projectId: project.id, source: { changeSetId: id }, commit: headCommit }
+		const reads = {
+			headIndex: (config: WorkspaceIndexConfig) => headIndexOf(project.id, id, config),
+			uncommitted: async () => {
+				const { workspacePath } = await requireRepository(project.id)
+				try { return await options.gitLock.shared(project.id, () => local(async session => (await dirtyPaths(session, worktreeOf(project.id, id), workspacePath)).length > 0)) }
+				catch (error) {
+					// 看不出來（例如 clone 遺失）：當成有，worktree 的內容照樣讀得到。
+					if (error instanceof ChangeSetError && error.code === 'change_set.git_failed') return true
+					throw error
+				}
+			},
+		}
 		if (await stateAllows(project.id, 'changeset.manage')) {
 			const engine = await locks.run(id, () => options.writeGate.shared(project.id, async () => {
 				if (!await stateAllows(project.id, 'changeset.manage')) return undefined
 				return engineFor(project.id, id)
 			}))
-			if (engine) return run(readerOf(engine, config => headIndexOf(project.id, id, config)))
+			if (engine) return run(readerOf(engine, origin, reads))
 		}
 		const worktree = worktreeOf(project.id, id)
 		if (!existsSync(join(worktree, '.git'))) throw unavailable()
 		const context = await options.registry().open(project.id)
 		const engine = context.openWorktreeEngine(worktree)
-		try { return await run(readerOf(engine, config => headIndexOf(project.id, id, config))) }
+		try { return await run(readerOf(engine, origin, reads)) }
 		finally { await engine.close() }
 	}
 
@@ -1709,7 +1754,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					return { result, written: false, changeSet: await viewFor(record) }
 				}
 				scheduleBackup(project.id, id)
-				return { result, written: true, changeSet: await viewFor(updated) }
+				return { result, written: true, changeSet: await viewFor(updated), commits: { before: record.headCommit, after: updated.headCommit } }
 			})
 		}).then(async (outcome) => {
 			if (outcome.written) await runAfterWrite(project.id, id, actor, previousHead)
@@ -1794,6 +1839,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	/** 刪掉變更集在本機的 Git 資料：worktree、ref、儲存引擎的狀態目錄。備份鏈的 ref 留給刪除遠端備份用。 */
 	async function removeGitData(projectId: string, id: string): Promise<void> {
+		options.afterRemoved?.(id)
 		await closeEngine(projectId, id)
 		const clone = layoutOf(projectId).clone
 		const worktree = worktreeOf(projectId, id)

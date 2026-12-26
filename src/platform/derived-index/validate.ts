@@ -1,7 +1,9 @@
 import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { stableFindingPath } from '../reviews/decision-binding'
-import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel } from './index'
+import { breather } from '../semantic/breather'
+import { claimGate, type ClaimGate } from '../semantic/claim-plan'
+import type { DerivedIndex, IndexedNode, ValidationContext, ValidationDiagnostic, ValidationLevel } from './index'
 import { sha256Digest } from './snapshot'
 
 /**
@@ -63,8 +65,50 @@ function describe(node: IndexedNode): string {
 	return `${node.kind} ${node.file}`
 }
 
-/** 在一個衍生索引上驗證（不比對其他分支）。 */
-export async function validateDerivedIndex(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+/** 在一個衍生索引上驗證（不比對其他分支），主張等到有結果；沒有結果時丟出 `ClaimRunError`。 */
+export function validateDerivedIndex(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+	return validateWith(index, claimGate('wait'))
+}
+
+/**
+ * 在一個衍生索引上驗證，主張怎麼處理照 `gate`（D499）。閘門是 `now` 時馬上有結果：還沒有結果的主張不在診斷裡，記在 `gate.open`，**呼叫端一定要看它**，不能把這份診斷
+ * 當成全部。不是主張的檢查只看內容，每份索引算一次。
+ */
+export async function validateWith(index: DerivedIndex, gate: ClaimGate): Promise<readonly ValidationDiagnostic[]> {
+	const claims = await claimDiagnostics(index, gate, { exampleRows: true })
+	return sortDiagnostics([...await contentDiagnostics(index), ...claims])
+}
+
+/** {@link validateWith} 只看主張的部分：不跑其他檢查，所以只想知道哪些主張還沒有結果時不必付整份驗證的時間（這時沒查完選不選得到的結果也不看例子列，D531，診斷會比 {@link validateWith} 多）。主張很多時分段做，中間讓別的請求做事。 */
+export async function claimDiagnostics(index: DerivedIndex, gate: ClaimGate, options: Pick<ValidationContext, 'exampleRows'> = {}): Promise<readonly ValidationDiagnostic[]> {
+	const context = { ...(index.config.context ?? {}), ...options, claims: gate }
+	const found: ValidationDiagnostic[] = []
+	const breathe = breather()
+	for (const contributor of index.config.contributors) {
+		if (!contributor.claims) continue
+		for (const resource of index.resources) {
+			if (resource.kind !== contributor.kind) continue
+			found.push(...await contributor.claims(resource, index, context))
+			await breathe()
+		}
+	}
+	return found
+}
+
+const contents = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
+
+/** 不是主張的檢查，每份索引算一次；失敗的不留著。 */
+function contentDiagnostics(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+	let found = contents.get(index)
+	if (!found) {
+		found = checkContent(index)
+		contents.set(index, found)
+		found.catch(() => contents.delete(index))
+	}
+	return found
+}
+
+async function checkContent(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
 	if (index.pendingAssetContent.length > 0) throw new TypeError('The Asset contents of this index are not checked yet; call withAssetContent first.')
 	const found: ValidationDiagnostic[] = [...index.diagnostics]
 
@@ -133,14 +177,16 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 
 	// 每次 validate 一個 `run`：check 共用一次 validate 的狀態（例子表的求值預算，W-03f）。
 	const context = { ...(index.config.context ?? {}), run: {} }
+	const breathe = breather()
 	for (const contributor of index.config.contributors) {
 		if (!contributor.check) continue
 		for (const resource of index.resources) {
 			if (resource.kind !== contributor.kind) continue
 			found.push(...await contributor.check(resource, index, context))
+			await breathe()
 		}
 	}
-	return sortDiagnostics(found)
+	return found
 }
 
 /**
@@ -184,10 +230,13 @@ export function diagnosticMatchKey(item: ValidationDiagnostic): string {
 }
 
 const OUTCOME_POSITION = /^\/outcomes\/(\d+)(\/.*)?$/u
+/** 操作裡換順序不算修改的清單的一項（D516）：`/params/<i>`，或一個結果底下的 `/changes/<i>`、`/returns/<i>`、`/events/<i>`。 */
+const OPERATION_ITEM_POSITION = /^\/(params|changes|returns|events)\/(\d+)(\/.*)?$/u
 
 /**
  * 一份索引上診斷位置不隨順序改變的寫法（D483 (2)，比照它推得）：例子表的列索引換成那一列的 ID（`stableFindingPath`，和豁免的 finding 同一種寫法）、Rule 的錨點換成
- * 錨點內容的 digest（和豁免相同，`handoff/waivers.ts`）、操作的結果（`/outcomes/<i>`）換成結果的 ID。找不到時照原本的位置。
+ * 錨點內容的 digest（和豁免相同，`handoff/waivers.ts`）、操作的結果（`/outcomes/<i>`）換成結果的 ID，
+ * 操作的 `params`、結果的 `changes`、`returns` 的一項換成名詞的 ID、`events` 的一項換成 Lifecycle 和事件的 ID（D516）。找不到時照原本的位置。
  */
 export function stablePathIn(index: DerivedIndex): (node: string, path: string) => string {
 	const resources = new Map<string, Readonly<Record<string, unknown>>>()
@@ -209,19 +258,28 @@ export function stablePathIn(index: DerivedIndex): (node: string, path: string) 
 		}
 		return found
 	}
+	const stableItem = (holder: unknown, path: string): string => {
+		const [, field, position, rest] = OPERATION_ITEM_POSITION.exec(path) ?? []
+		const list = field !== undefined && isRecord(holder) ? holder[field] : undefined
+		const item: unknown = Array.isArray(list) ? list[Number(position)] : undefined
+		const key = typeof item === 'string' ? item : isRecord(item) && typeof item.lifecycleId === 'string' && typeof item.event === 'string' ? `${item.lifecycleId}.${item.event}` : undefined
+		return key === undefined ? path : `/${field}/${key}${rest ?? ''}`
+	}
 	return (node, path) => {
 		const outcome = OUTCOME_POSITION.exec(path)
 		if (outcome) {
-			const id = ids(node, 'outcomes')[Number(outcome[1])]
-			return id === undefined ? path : `/outcomes/${id}${outcome[2] ?? ''}`
+			const at = Number(outcome[1])
+			const id = ids(node, 'outcomes')[at]
+			return id === undefined ? path : `/outcomes/${id}${stableItem(listOf(node, 'outcomes')[at], outcome[2] ?? '')}`
 		}
+		if (path.startsWith('/params/')) return stableItem(resources.get(node), path)
 		return stableFindingPath(path, position => ids(node, 'rows')[position], position => ids(node, 'anchors')[position])
 	}
 }
 
 /**
  * {@link diagnosticMatchKey} 在一份索引上的版本（D483 (2)）：位置換成不隨順序改變的寫法再比（{@link stablePathIn}：例子列換成列 ID、錨點換成內容的 digest、
- * 操作的結果換成結果 ID），在不符的列前面插一列、在前面插一個結果不會讓同一筆變成新的。診斷本身的 `path` 不變。merge（新造成的已知矛盾）、
+ * 操作的結果換成結果 ID、操作的清單的一項換成它指的名詞或事件），在不符的列前面插一列、在前面插一個結果不會讓同一筆變成新的。診斷本身的 `path` 不變。merge（新造成的已知矛盾）、
  * `validate_change_set` 和交接的 `preExisting`（D459）都用這一個，兩邊各用自己的索引。
  */
 export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiagnostic) => string {
@@ -230,24 +288,6 @@ export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiag
 		const node = item.node
 		return node === undefined ? diagnosticMatchKey(item) : diagnosticMatchKey({ ...item, path: stable(node, item.path) })
 	}
-}
-
-const validations = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
-
-/**
- * 一份衍生索引的 validate 結果，每份索引算一次（索引照 Git tree 快取，P1-04、22 §3「結果由衍生索引快取」：merge、交接的每一頁、每次 `uri`
- * 讀取和記錄豁免都用同一份）。失敗的不留在快取裡。
- */
-export function validationOf(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
-	let found = validations.get(index)
-	if (!found) {
-		found = validateDerivedIndex(index)
-		validations.set(index, found)
-		found.catch(() => {
-			if (validations.get(index) === found) validations.delete(index)
-		})
-	}
-	return found
 }
 
 /**

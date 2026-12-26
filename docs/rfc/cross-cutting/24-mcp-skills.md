@@ -20,8 +20,8 @@
 | 範例資料的寫入工具 | 建立、修改、軟刪除範例資料；~~指定 schema 時寫入驗證（D91）~~ 2026-12-18 依 D472 改正：值不符合名詞是 B 級，寫入不擋、回應附診斷，validate 報 error、擋 merge（D333，[19](../domains/19-test-cases.md) §4） |
 | 測試案例的寫入工具 | 建立、修改測試案例的步驟、`verifies`、前置條件和範例資料；可以從 Scenario 或 Flow 建立（D92） |
 | ~~`get_test_basis(scope)`~~ | ~~只回傳和測試有關的依據：Rule、Scenario、Flow、API operation、測試案例、範例資料；範圍可以是 Feature、Flow、Partition 或 API operation（D93）~~ 2026-12-18 由 D461 修訂：不另外做這個工具，測試依據是 `get_spec_materials` 的材料 `tests`〔共識：D461〕 |
-| `validate(scope?)` | 所有區塊的結構檢查 |
-| `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支 |
+| `validate(scope?, wait?)` | 所有區塊的結構檢查，加上證明和抽樣算到哪裡（`checks`）；`wait` 等到算完或等到上限（D499，[11](../domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」）；`mergeBlocked` 說 merge 會不會因為內容拒絕，擋的每一筆標 `blocksMerge`，還不知道時是 null，只有 false 才表示內容不會擋〔推得：D472、D499〕（[22](22-access-approval.md) §3「事先看 merge 會不會被內容擋下」） |
+| `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支；只改顯示提示的節點在 `hintsChanged` 寫出是哪一個（D534） |
 | `get_impact(refs \| base)` | 變更影響分析 |
 | `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
 | 主題的寫入工具 | 建立、修改、軟刪除主題（D63–D65） |
@@ -94,12 +94,13 @@
   1. 隨 npm 套件發布，另外提供安裝到專案 skills 目錄的指令；
   2. 透過 MCP 實作 SEP-2640，並在 server instructions 裡列出 `skill://` URI，讓只會讀 MCP Resource 的 Agent 也能使用。
 - **涵蓋範圍**：啟用與設定、各區塊的操作、Design System 套件的規格和產製（D30、D34）、草圖、轉正、交接。
-- **語意規格的撰寫方法和審查準則**〔共識：D266〕：語意規格的 skill 分成兩份文件，在 dogfood 期間修訂：
+- **語意規格的撰寫方法和審查準則**〔共識：D266〕：語意規格的 skill 分成~~兩份文件~~方法、按需要讀的檔案和審查準則三部分〔推得：D266、D522〕（2026-12-25 照現況更正，見第 3 點），在 dogfood 期間修訂：
   1. 撰寫方法：句型（把 EARS 的句型對應到錨點和 Rule；把 Design by Contract 的前置條件、後置條件、不變式對應到錨點的種類）、粒度、每條需求都要回答的失敗和例外問題、表示法的選擇、定義放在哪裡；
   2. 審查準則：給 review Agent 和人用，依 IEEE 29148 的品質特性。
+  3. 按需要讀的檔案〔推得：D266、D522、D523〕（2026-12-25）：撰寫方法的細節照需求的種類拆開（資料、公式、清單、決策表、操作、Lifecycle、例子、檢查結果），另有一份工具說明；入口 `SKILL.md` 先判斷需求屬於哪一種，再指到要讀的那一份，不必一次全部讀完。撰寫方法和審查準則的內容和目的不變。
 - skill 列出不該用 Lifecycle 的反例〔共識：D262〕。
 - skill 裡結構化內文的部分和 W-03 一起設計，P1-29 的相關部分拉進 W-03 實作〔共識：D320〕；skill 提醒預期值要從需求寫〔共識：D328〕。
-- skill 的撰寫方法寫出單一 list 的量詞寫法：「每一筆都符合」寫成「不符合的筆數等於 0」，「至少一筆符合」寫成「符合的筆數大於 0」，並提醒這類主張多半只到例子或抽樣的證據〔共識：D420〕。skill 的 Lifecycle 部分（P1-29）要寫計數器 member 的寫法〔共識：D416、D417〕。
+- ~~skill 的撰寫方法寫出單一 list 的量詞寫法：「每一筆都符合」寫成「不符合的筆數等於 0」，「至少一筆符合」寫成「符合的筆數大於 0」，並提醒這類主張多半只到例子或抽樣的證據〔共識：D420〕。~~ 量詞的寫法由 D467 取代：直接寫 `forall`、`exists`、`count`，證據的層級照工具回報的寫〔推得：D467、D496〕（2026-12-25 更正）。skill 的 Lifecycle 部分（P1-29）要寫計數器 member 的寫法〔共識：D416、D417〕。
 - skill 提醒寫 Rule 的時候就標好「不需要正規化」〔共識：D412〕和 statement 裡的數值片段、純文字片段〔推得：D412、D413〕，不要等 review 之後才補：兩者都算在 Rule 的 digest 裡，之後才補會讓交接變舊、讓綁在這條 Rule 上的豁免失效；改寫 statement 時送回讀到的片段陣列或帶標記的字串，送回顯示字串會丟掉標示。
 
 ## 3. 問題紀錄

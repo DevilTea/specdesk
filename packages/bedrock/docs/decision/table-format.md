@@ -1,6 +1,6 @@
 # 決策表的格式
 
-> **格式版本 1**（`DECISION_FORMAT_VERSION`）。這個版本號涵蓋 `bedrock/decision` 接受的兩種格式：決策表（這份文件）和 First Match 的決策圖（[wire-format.md](wire-format.md)）。物件本身不帶版本號；任何一種格式改變時版本號加一，並更新對應的文件。
+> **格式版本 2**（`DECISION_FORMAT_VERSION`）。這個版本號涵蓋 `bedrock/decision` 接受的兩種格式：決策表（這份文件）和 First Match 的決策圖（[wire-format.md](wire-format.md)）。物件本身不帶版本號；任何一種格式改變時版本號加一，並更新對應的文件。版本 2 加了可以沒有值的輸入欄（`optional`、儲存格的 `absent`，D498 (1)）；決策圖的格式沒有改變，版本 1 的資料在版本 2 意思不變。
 
 決策表把條件寫成表格：每一列是一條規則，條件成立時給出每個輸出的值。`defineDecisionTable` 檢查格式並回傳 handle，`matchDecisionTable` 對一組輸入回傳命中的規則、狀態和輸出。分析整張表、比較兩張表和 mutant 見[決策表的分析、比較和 mutant](table-analysis.md)。決策表和決策圖是兩種獨立的格式，共用同一套純量型別、十進位和格點；決策圖的格式和行為不受影響。
 
@@ -40,6 +40,7 @@
 - `min`、`max` 是十進位字串，依數學上的值判斷，要在型別的格點上（integer 的 `"2.0"` 也可以），`min` 不能大於 `max`。沒寫的一邊延伸到無限大。
 - enum 的值是不重複的一行字串，去掉前後的空白之後不能是空的。
 - 沒有單位：表格的每一欄只和自己比較，單位由產生表格的一方處理。
+- **可以沒有值的欄**（D498 (1)）：輸入欄的型別加上 `"optional": true`，例如 `{ "type": "integer", "min": "0", "optional": true }`。沒有值是另外一種值，和 `false`、`"0"` 都不同，所以完整性檢查會問「沒有值時怎麼辦」。輸出一定有值，不能寫 `optional`；`optional` 只能是 `true`，不是的話就不寫。
 
 ## 儲存格
 
@@ -51,7 +52,8 @@
 | enum | `values` 裡的字串 | 不能用 |
 | integer、decimal、money | 十進位字串，例如 `"20000"`、`"0.5"` | `{ "gt" \| "gte": <下界>, "lt" \| "lte": <上界> }` |
 
-- 條件可以寫成陣列，表示聯集，例如 `["member", "admin"]`、`["0", { "gte": "10" }]`。陣列不能是空的，也不能巢狀。
+- `optional` 的欄另外可以寫 `{ "absent": true }`（沒有值）和 `{ "absent": false }`（有值，不管是多少）；其他的欄寫了是 `CELL_INVALID`。單一的值和區間只在有值時成立；沒寫的欄是任何值，包括沒有值。
+- 條件可以寫成陣列，表示聯集，例如 `["member", "admin"]`、`[{ "absent": true }, { "gte": "100" }]`、`["0", { "gte": "10" }]`。陣列不能是空的，也不能巢狀。
 - 區間至少寫一邊，下界只能寫 `gt` 或 `gte` 其中一個，上界只能寫 `lt` 或 `lte` 其中一個；沒寫的一邊延伸到無限大。下界不能大於上界。
 - 數值和區間的端點依數學上的值判斷（`"1.50"` 和 `"1.5"` 相同），要在欄的格點上：scale 2 的欄可以寫 `"1.250"`，不能寫 `"1.255"`。money 的值不另外寫幣別。
 - 推理只在格點上：scale 0 的 `{ "lt": "1000" }` 和 `{ "gte": "1000" }` 之間沒有值；scale 2 的 `{ "lte": "999" }` 和 `{ "gte": "1000" }` 之間有 `999.01` 到 `999.99`。
@@ -97,7 +99,7 @@ deny 規則是 `then[deny.output]` 的值在 `deny.values` 裡的規則（依數
 }
 ```
 
-輸入的寫法和 `evaluateDecision` 相同：每一欄一個 `{ type, value }` 的字面值。integer 和 decimal 欄依數學上的值接受 integer、number、decimal 的字面值；money 欄只接受同幣別的 money 字面值。
+輸入的寫法和 `evaluateDecision` 相同：每一欄一個 `{ type, value }` 的字面值。integer 和 decimal 欄依數學上的值接受 integer、number、decimal 的字面值；money 欄只接受同幣別的 money 字面值。`optional` 的欄沒有值時寫 `{ "absent": true }`；漏寫仍然是缺欄。
 
 輸入不在值域裡時不依規則回答，回傳 `{ "success": false, "diagnostics": [...] }`，code 是 `INPUT_DOMAIN`。依序檢查：
 
@@ -125,7 +127,7 @@ define 的 diagnostic code：
 | `SCHEMA_INVALID` | 欄位缺少或不認得、JSON 的型別不對、hit policy 不是三種之一、`deny` 寫錯地方、區間的兩邊寫錯、空的聯集 |
 | `DOMAIN_INVALID` | 型別的值不對：`scale`、`currency`、enum 的值、`min`、`max` |
 | `INPUT_NOT_FOUND` | `when` 的 key 不是輸入欄 |
-| `CELL_INVALID` | 儲存格不合欄的型別：種類不對、不在 enum 的值裡、不在格點上、非數值欄寫了區間、下界大於上界 |
+| `CELL_INVALID` | 儲存格不合欄的型別：種類不對、不在 enum 的值裡、不在格點上、非數值欄寫了區間、下界大於上界、不是 `optional` 的欄寫了 `absent` |
 | `OUTPUT_NOT_FOUND` | `then` 的 key 或 `deny.output` 不是輸出 |
 | `OUTPUT_MISSING` | 規則少寫了某個輸出 |
 | `OUTPUT_DOMAIN` | `then` 或 `deny.values` 的值不在輸出的型別裡 |

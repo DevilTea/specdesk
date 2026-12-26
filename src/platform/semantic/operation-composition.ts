@@ -1,11 +1,12 @@
-import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableRule, type DecisionTableType, type DecisionTableWhen } from 'bedrock/decision'
+import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableInputType, type DecisionTableRule, type DecisionTableWhen } from 'bedrock/decision'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
-import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredValue, type StoredWhen, type ValueType } from './decision-table'
+import { columnSourceIdentity, validateDecisionTable, localDefinitionTypes, type StoredCell, type StoredColumnSource, type StoredDecisionTable, type StoredInput, type StoredWhen, type ValueType } from './decision-table'
 import { analysisView, compileForCheck, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import { bedrockType, compileCell, compiledName, idOf, storedRegion, type StoredRegion } from './decision-table-compile'
+import { returnedColumnsOfOthers, returnedOnlyAfter } from './examples-check'
 import type { ExpressionWorld } from './expression-world'
 import type { StoredOutcome } from './operation'
 import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations, validateOperationTable } from './operation-table'
@@ -28,7 +29,7 @@ import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations,
  * | `operation.outcome_not_given` | 未完成 | 沒有 Rule 給出的失敗結果；\`whenUnavailable\` 引用的和 \`source: "environment"\` 的不算 |
  * | `operation.outcome_shadowed` | 未完成 | 有 Rule 給出，但給出它的每一組輸入都有更前面的失敗結果（合成後的表裡給它的列都不會生效）；\`whenUnavailable\` 引用的和 \`source: "environment"\` 的不算 |
  * | `operation.success_undecided` | 未完成 | 好幾個 `success`，卻沒有一張決策表輸出其中兩個以上（位置是 `/outcomes`） |
- * | `operation.failures_overlap` | 資訊 | 兩條 Rule 對同一組輸入給出不同的失敗結果（照順序決定，不算矛盾；位置是後面的那個結果） |
+ * | `operation.failures_overlap` | 資訊 | 不同的 Rule 對同一組輸入給出不同的失敗結果（照順序決定，不算矛盾；一個操作一筆，位置是 `/outcomes`，訊息列出每個結果排在哪些結果前面） |
  * | `operation.composition_check_incomplete` | 檢查沒有完成 | 決策表或合成後的表超過分析的預算（位置是 `/outcomes`）；這時不檢查被蓋掉的結果和重疊 |
  *
  * 「給出」看結構：實際上沒有刪除、錨點格式正確的 Rule 的錨點 `outcome`，或決策表適用這個操作的列輸出的結果。有結果的輸出的表照存放的列算，表有 validate 的
@@ -43,14 +44,14 @@ import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations,
 
 export type CompositionFinding = Diagnostic & Readonly<{ level: 'advisory'; kind: DiagnosticKind; target?: string }>
 
-/** 一種診斷最多列出幾筆（其餘不列；和決策表的上限相同的量級）。 */
+/** `operation.failures_overlap` 的訊息最多列出幾個排在前面的結果（其餘只寫數量）。 */
 const MAX_LISTED = 100
 
 /** 合成時一條 Rule 的一個來源給出的一個結果的區域（以合成後的欄的 key 寫的方塊）。 */
 type Piece = Readonly<{ rule: string; outcome: string; boxes: readonly StoredWhen[] }>
 
 /** 合成後的一個欄：key 是來源的識別，型別是 bedrock 的型別，`display` 給訊息；`source`、`value`、`label` 給推出的 guard（D463 (4)）。 */
-type ComposedColumn = { name: string; type: DecisionTableType; display: string; source: ComposedSource; value: ValueType; label: (value: StoredValue) => string }
+type ComposedColumn = { name: string; type: DecisionTableInputType; display: string; source: ComposedSource; value: ValueType; label: (value: StoredInput) => string }
 
 /**
  * 合成後的一個欄讀什麼：決策表的欄照它的來源（`kind` 是 `columnSourceKind`，Lifecycle 欄有 `member`），連到 Predicate 的錨點是那個 Predicate，只有文字的錨點是
@@ -143,7 +144,20 @@ function storedOutcomeRows(table: unknown, anchors: unknown, output: string): re
 	return table.rules.flatMap(row => isRecord(row) && isRecord(row.then) && Object.hasOwn(row.then, output) ? [{ operations: rowOperations(row.when, column, deciding), outcome: row.then[output] }] : [])
 }
 
-export async function operationCompositionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<readonly CompositionFinding[]> {
+const findingsCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<readonly CompositionFinding[]>>>>()
+
+/** 一個操作的合成的診斷（依世界、Lifecycle 解析器快取：`outcome-selection.ts` 也要看，而合成後的表可能算到上限）。 */
+export function operationCompositionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<readonly CompositionFinding[]> {
+	let byResolver = findingsCache.get(world)
+	if (!byResolver) findingsCache.set(world, byResolver = new WeakMap())
+	let byOperation = byResolver.get(lifecycles)
+	if (!byOperation) byResolver.set(lifecycles, byOperation = new Map())
+	let found = byOperation.get(operationId)
+	if (!found) byOperation.set(operationId, found = computeCompositionFindings(world, operationId, lifecycles))
+	return found
+}
+
+async function computeCompositionFindings(world: ExpressionWorld, operationId: string, lifecycles: LifecycleDomainResolver): Promise<readonly CompositionFinding[]> {
 	const operation = world.operation(operationId)
 	if (!operation || operation.deleted) return []
 	const outcomes = operation.outcomes
@@ -215,7 +229,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 	const order = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
 	const successes = outcomes.filter(outcome => outcome.kind === 'success')
 	const columns = new Map<string, ComposedColumn>()
-	const column = (key: string, type: ValueType, display: string, source: ComposedSource, label: (value: StoredValue) => string = String) => {
+	const column = (key: string, type: ValueType, display: string, source: ComposedSource, label: (value: StoredInput) => string = String) => {
 		const found = columns.get(key)
 		if (found) return found.name
 		const made = { name: `c${columns.size}`, type: bedrockType(type), display, source, value: type, label }
@@ -290,7 +304,7 @@ function composedTable(outcomes: readonly StoredOutcome[], columns: ReadonlyMap<
 	const compileBox = (box: StoredWhen): DecisionTableWhen => Object.fromEntries(Object.entries(box).map(([name, cell]) => [name, compileCell(cell as StoredCell)]))
 	for (const piece of [...failures, ...deciding]) for (const box of piece.boxes) rules.push({ piece, rule: { id: `r${rules.length}`, when: compileBox(box), then: { o: compiledName(piece.outcome) } } })
 	if (successes.length === 1) rules.push({ piece: { rule: '', outcome: successes[0]!.id, boxes: [{}] }, rule: { id: `r${rules.length}`, then: { o: compiledName(successes[0]!.id) } } })
-	const inputs: Record<string, DecisionTableType> = Object.fromEntries([...columns.values()].map(item => [item.name, item.type]))
+	const inputs: Record<string, DecisionTableInputType> = Object.fromEntries([...columns.values()].map(item => [item.name, item.type]))
 	if (Object.keys(inputs).length === 0) inputs.c = { type: 'boolean' }
 	const base: Omit<DecisionTable, 'rules' | 'hitPolicy'> = {
 		inputs,
@@ -327,23 +341,23 @@ function composedFindings(composed: ComposedAnalysis, overlaps: ComposedAnalysis
 		add({ kind: 'unfinished', code: 'operation.outcome_shadowed', path: `/outcomes/${position.get(outcome)}`, message: `The failure outcome ${keyOf(outcome)} is given by ${[...given.get(outcome) ?? []].join(', ')}, but every input that gives it gives a failure outcome listed before it, so ${keyOf(outcome)} is never returned; the earliest failure in outcomes wins (11 §7.4, D463). Each predicate and text-only anchor counts as an independent condition (18 §2.1).`, target: outcome })
 	}
 
-	// 兩條 Rule 給出不同的失敗結果：依結果的組合列一筆，位置是後面的那個結果。
+	// 兩條 Rule 給出不同的失敗結果：每個操作一筆，照順序列出每個結果排在哪些結果前面。
 	const pieceOf = new Map(failureRules.map(item => [item.rule.id, item.piece]))
-	const pairs = new Map<string, { first: StoredOutcome; second: StoredOutcome; rules: Set<string> }>()
+	const later = new Map<string, Set<string>>()
 	for (const group of overlaps.contradictions) {
 		const involved = group.rules.flatMap(id => pieceOf.get(id) ?? [])
 		for (const left of involved) {
 			for (const right of involved) {
 				if (left.rule === right.rule || order.get(left.outcome)! >= order.get(right.outcome)!) continue
-				const key = `${left.outcome}\u0000${right.outcome}`
-				const entry = pairs.get(key) ?? { first: outcomes[order.get(left.outcome)!]!, second: outcomes[order.get(right.outcome)!]!, rules: new Set<string>() }
-				entry.rules.add(left.rule).add(right.rule)
-				pairs.set(key, entry)
+				later.set(left.outcome, (later.get(left.outcome) ?? new Set()).add(right.outcome))
 			}
 		}
 	}
-	for (const entry of [...pairs.values()].slice(0, MAX_LISTED)) {
-		add({ kind: 'information', code: 'operation.failures_overlap', path: `/outcomes/${position.get(entry.second.id)}`, message: `The Rules ${[...entry.rules].sort().join(', ')} give the failure outcomes ${entry.first.key} and ${entry.second.key} for the same inputs; the operation returns ${entry.first.key}, the one listed first in outcomes. This is not a contradiction (11 §7.4, D463).`, target: entry.second.id })
+	if (later.size > 0) {
+		const inOrder = (ids: Iterable<string>) => [...ids].sort((left, right) => order.get(left)! - order.get(right)!)
+		const chains = inOrder(later.keys()).map(first => `${keyOf(first)} before ${inOrder(later.get(first)!).map(keyOf).join(', ')}`)
+		const more = chains.length > MAX_LISTED ? `; and ${chains.length - MAX_LISTED} more` : ''
+		add({ kind: 'information', code: 'operation.failures_overlap', path: '/outcomes', message: `Different Rules can give different failure outcomes for the same inputs, and the operation returns the one listed first in outcomes: ${chains.slice(0, MAX_LISTED).join('; ')}${more}. This is not a contradiction; check that this is the order the caller should see (11 §7.4, D463).` })
 	}
 	return findings
 }
@@ -356,7 +370,7 @@ function positionOf(data: JsonObject, id: string): number {
 }
 
 /** 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。 */
-export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredValue) => string }>>; regions: ReadonlyMap<string, StoredRegion> }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredInput) => string }>>; regions: ReadonlyMap<string, StoredRegion> }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
 
@@ -412,11 +426,11 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
  * 來源沒有答案時不算通過；它可能給的失敗結果（`possible`，`any` 是不知道）排在已知的失敗前面時，操作的結果求不出。
  * - `anchor`：連到 Predicate 的錨點在 Predicate 不成立時給 `outcome`；沒有 `predicate` 的只有文字。`outcome` 不是這個操作的結果（`anchor.outcome_missing`）時沒有 `outcome`。
  * - `table`：`rows` 是表決定每個結果的方塊，`gaps` 是沒有規則處理的，`contradictions` 是規則互相矛盾的，`infeasible` 是宣告不可能的；都以欄 ID 寫，只留適用這個操作的
- *   （操作欄拿掉）。缺口照宣告的狀態算，走不到的組合由讀的一方排除。`problem` 是表不合法或分析沒有完成，每一組輸入都沒有答案。
+ *   （操作欄拿掉；讀到這個操作回傳的名詞、只有別的操作的列看的欄也拿掉，操作前沒有它的值，也不影響這個操作的結果）。缺口照宣告的狀態算，走不到的組合由讀的一方排除。`problem` 是表不合法或分析沒有完成，每一組輸入都沒有答案；這時表有宣告不可能的組合、但讀不出來的話是 `unlisted`。
  */
 export type OutcomeSource = Readonly<{ rule: string; possible: ReadonlySet<string> | 'any' }> & (
 	| Readonly<{ kind: 'anchor'; outcome?: string; predicate?: string }>
-	| Readonly<{ kind: 'table'; table: string; columns: ReadonlyMap<string, Readonly<{ source: ComposedSource; type: ValueType }>>; rows: readonly Readonly<{ outcome: string; boxes: StoredRegion }>[]; gaps: StoredRegion; contradictions: StoredRegion; infeasible: StoredRegion; problem?: string }>
+	| Readonly<{ kind: 'table'; table: string; columns: ReadonlyMap<string, Readonly<{ source: ComposedSource; type: ValueType }>>; rows: readonly Readonly<{ outcome: string; boxes: StoredRegion }>[]; gaps: StoredRegion; contradictions: StoredRegion; infeasible: StoredRegion; problem?: string; unlisted?: true }>
 )
 
 /** 一個操作的每個來源（{@link OutcomeSource}，依 `world.rules()` 和錨點的順序）。 */
@@ -437,18 +451,22 @@ export async function operationOutcomeSources(world: ExpressionWorld, operationI
 		const given = rows.filter(row => row.operations.includes(operationId)).flatMap(row => typeof row.outcome === 'string' ? [row.outcome] : [])
 		const base = { kind: 'table' as const, rule, table: world.decisionTableOf(rule)?.key ?? rule, possible: given.every(outcome => outcomes.has(outcome)) ? new Set(given) : 'any' as const }
 		if (!analysis) {
-			sources.push({ ...base, columns: new Map(), rows: [], gaps: [], contradictions: [], infeasible: [], problem: problem === 'invalid' ? 'is not valid or does not compile (validate reports why)' : 'is too large to analyze' })
+			const declared = world.decisionTableOf(rule)?.table.infeasible
+			sources.push({ ...base, columns: new Map(), rows: [], gaps: [], contradictions: [], infeasible: [], ...(declared === undefined || (Array.isArray(declared) && declared.length === 0) ? {} : { unlisted: true as const }), problem: problem === 'invalid' ? 'is not valid or does not compile (validate reports why)' : 'is too large to analyze' })
 			continue
 		}
 		const { table, view, resolved, source, opColumn, output } = analysis
+		const decisionTable = world.decisionTableOf(rule)
+		const dropped = new Set([...(decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedOnlyAfter(world, operationId)) : []), ...(opColumn === undefined ? [] : [opColumn])])
+		const without = (box: StoredRegion[number]): StoredRegion[number] => dropped.size === 0 ? box : Object.fromEntries(Object.entries(box).filter(([id]) => !dropped.has(id)))
 		const own = (region: StoredRegion): StoredRegion => region.flatMap((box) => {
-			if (opColumn === undefined || !Object.hasOwn(box, opColumn)) return [box]
+			if (opColumn === undefined || !Object.hasOwn(box, opColumn)) return [without(box)]
 			const cell = box[opColumn]!
-			return (Array.isArray(cell) ? cell : [cell]).includes(operationId) ? [Object.fromEntries(Object.entries(box).filter(([id]) => id !== opColumn))] : []
+			return (Array.isArray(cell) ? cell : [cell]).includes(operationId) ? [without(box)] : []
 		})
 		sources.push({
 			...base,
-			columns: new Map([...resolved].filter(([id]) => id !== opColumn).map(([id, column]) => {
+			columns: new Map([...resolved].filter(([id]) => !dropped.has(id)).map(([id, column]) => {
 				const { member } = source.get(id) as Readonly<{ member?: readonly string[] }>
 				return [id, { source: { kind: column.kind, target: column.target, ...(member ? { member } : {}) }, type: column.type }]
 			})),

@@ -3,28 +3,32 @@ import { matchDecisionTable } from 'bedrock/decision'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { compareDecimals, isDecimalString, localDefinitionTypes, validateDecisionTable, valueProblem, type StoredCell, type StoredDecisionTable, type StoredValue, type ValueType } from './decision-table'
-import { compileForCheck, uncompiledReason, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
+import { compareDecimals, isDecimalString, localDefinitionTypes, NO_VALUE, validateDecisionTable, valueProblem, type StoredCell, type StoredDecisionTable, type StoredInput, type StoredValue, type ValueType } from './decision-table'
+import { compileForCheck, uncompiledReason, type CompiledDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue, type StoredRegion } from './decision-table-compile'
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
-import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
-import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EvaluationMemo, type EvaluationOutcome, type EvaluationValue, type PreparedEffect, type PreparedEvaluation } from './expression-compile'
-import { ruleEffects, type RuleEffect } from './expression-format'
+import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup, type ExampleValueType } from './examples-columns'
+import { closureOf, evaluateMemoized, prepareEffect, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EffectApplication, type EffectTrace, type EvaluationMemo, type EvaluationOutcome, type EvaluationPlainValue, type EvaluationValue, type PreparedEffect, type PreparedEvaluation, type ReadTarget } from './expression-compile'
+import { effectReferences, ruleEffects, type ExpressionReference, type RuleEffect } from './expression-format'
 import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex, OperationInvariantAnchor } from './invariant-anchors'
 import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
+import { callOnly, CLASH_REASONS, pairHolds, refConnected, resizedLists } from './effect-values'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
-import { listIntegrityProblems, type IntegrityList } from './list-integrity'
-import { compiledNamesToIds, fieldScalarType, isRichType, richValueProblem, sameRichValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { holdsRefSet, listIntegrityProblems, type IntegrityList, type IntegrityStep } from './list-integrity'
+import { listClash, mergedListEntry } from './list-map'
+import { compiledNamesToIds, fieldValueType, holdsInnerList, isRichType, mayLack, onlyIfOf, onlyIfText, refReferences, richValueProblem, sameRichValue, sameTypedValue, typedValueRelation, type StoredEnumType, type StoredField, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
-import { decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
-import { operationAnchoredRules, operationUnderTest } from './operation-under-test'
-import type { StoredOutcomeEvent } from './operation'
+import { columnsLookedAt, decidingOperations, operationColumnOf, outcomeOutputsOf, rowOperations } from './operation-table'
+import { jointEffect, operationAnchoredRules, operationUnderTest } from './operation-under-test'
+import { chosenNouns, operationChoices, outcomeEventsRepaired, outcomeRepaired, outcomeReturns, returnedNouns, type StoredOutcome, type StoredOutcomeEvent } from './operation'
+import { choiceRules, freshUses, predicateReads } from './operation-choices'
 import { cellHas } from './guard-abstraction'
+import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
-import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 
 /**
  * 例子表的 validate 和一致性檢查（W-03f；11 §2「例子表」、§7.4「各診斷的歸屬」〔共識：D276、D312、D314、D327、D371〕〔推得：D276、D312、D314〕，
@@ -40,8 +44,9 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * | `example.lifecycle_missing`、`example.member_missing` | error（Lifecycle 已軟刪除時 member 不存在是 warning） | 狀態欄的 Lifecycle、member 不存在 |
  * | `example.lifecycle_deleted` | warning | 狀態欄的 Lifecycle 已軟刪除 |
  * | `example.state_missing` | error（Lifecycle 已軟刪除時 warning） | 狀態欄的值不是那台 FSM 的狀態 |
- * | `example.value_invalid` | error | 值的型別或 scale 不對、enum 值不屬於那個名詞、list 的欄位不對（預期欄也檢查型別，不檢查範圍） |
+ * | `example.value_invalid` | error | 值的型別或 scale 不對、enum 值不屬於那個名詞、list 的欄位不對、一定有值的欄寫了 `null`（D498 (1)）（預期欄也檢查型別，不檢查範圍） |
  * | `example.input_out_of_range` | error | 輸入超出名詞的範圍（D314、D318；list 超過 `maxItems` 也算） |
+ * | `example.column_kind` | error | 輸入欄讀受測的操作會回傳（`returns`）、沒有 `definedBy` 的名詞：操作前沒有它的值（D515） |
  * | `example.fixture_type` | error | 範例資料的名詞不是這個欄的名詞（D333；範例資料不存在、已刪除是 validate 的一般規則） |
  * | `example.operation_multiple` | error | `when` 的 ref 指到兩個以上的操作（受測的操作最多一個，D464 (1)、D490 (1)；位置是 `/when`） |
  * | `example.operation_missing` | error | 結果欄、after 欄讀受測的操作，`when` 的 ref 卻沒有指到操作（D464、D490；`when` 一個 ref 都沒有是寫入拒絕） |
@@ -54,15 +59,16 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  *
  * | 診斷 | 種類 | 什麼時候 |
  * | --- | --- | --- |
- * | `example.mismatch` | 已知矛盾 | 預期和算出的值不同（`layer` 是 `formula`、`predicate`、`decision`）；決策產生的條件事件和 Scenario 的路徑不同（`layer: 'lifecycle'`）；路徑經過由操作觸發的事件，這一列的值卻不在推出的 guard 裡（`layer: 'operation'`，D463 (4)） |
+ * | `example.mismatch` | 已知矛盾 | 預期和算出的值不同（`layer` 是 `formula`、`predicate`、`decision`）；決策產生的條件事件和 Scenario 的路徑不同（`layer: 'lifecycle'`）；系統挑的值不符合限制（`layer: 'operation'`，D524）；路徑經過由操作觸發的事件，這一列的值卻不在推出的 guard 裡（`layer: 'operation'`，D463 (4)） |
  * | `example.infeasible` | 已知矛盾 | 這一列落在決策表宣告的不可能的組合裡（D371：不可能的組合是值域之外，不是「沒有規則」） |
  * | `formula.result_out_of_range` | 已知矛盾 | 輸入都在範圍內時公式算出超出宣告範圍的結果（D314） |
- * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡；路徑上的 guard 缺輸入時每個 guard 事件合併成一筆（D381） |
+ * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、用到沒給的值（D498 (1)）、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡；路徑上的 guard 缺輸入時每個 guard 事件合併成一筆（D381） |
  * | `example.decision_gap` | 未完成 | 這一列的條件組合沒有規則處理 |
  * | `example.evaluation_incomplete` | 檢查沒有完成 | 求值或決策表的檢查用完預算，或超過編譯、求值的上限（例如 list 的項目數超過 `maxListItems`） |
- * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`），after 的名詞列在結果的 `changes`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
+ * | `example.model_unverifiable` | 未完成 | 結果欄、after 欄「已表達、模型不可驗」（D455 (3)、D464 (1)）：預期的結果由外部系統決定（`source: "environment"`），after 的名詞列在結果的 `changes` 或 `returns`、卻沒有 `effect` 算它，或擋住結果的只有文字的錨點（D489 (1)） |
  * | `example.effect_out_of_range` | 已知矛盾 | 操作前的值都在範圍內，`effect` 算出的操作後的值超出名詞的範圍或不符合參照完整性（D314 比照公式） |
- * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)）；list 名詞只比兩筆都改的欄位（D495 (2)）。模型上的比對在 `operation-conclusions.ts`（`effect.conflict`），兩邊都報 |
+ * | `example.list_order` | 資訊 | 預期和算出的值相同，只有沒宣告 `ordered` 的清單順序不同（11 §2「順序和相同」）：算一致，提醒可能漏了宣告 |
+ * | `example.effect_conflict` | 已知矛盾 | 同一個結果的兩筆 `effect` 對同一個名詞算出不同的值（D464 (2)）；list 名詞只比兩筆都改的欄位（D495 (2)），一筆移除、另一筆改同一個項目也是（設計 docs/rfc/research/logic-extension.md §4.2）。模型上的比對在 `operation-conclusions.ts`（`effect.conflict`），兩邊都報 |
  *
  * **受測的操作的結果和 after**（建模擴充第 5 步；11 §2、§7.4〔共識：D464、D490〕，`operation-under-test.ts`）：`when` 的 ref 指到的操作是受測的操作，
  * 例子列的輸入是操作前的值和 `params`（一般的名詞輸入欄）；`eventPath` 描述操作之前的情境，路徑上的值照 D355 不變。模型算 actual，例子列手填的值只當 expected：
@@ -79,8 +85,14 @@ import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTrig
  * - **路徑上由操作觸發的事件**〔推得：D463 (4)、D493 (4)〕：`eventPath` 經過由操作觸發的事件時，照推出的 guard 判斷這一列在那一步的值會不會觸發它（操作的參數、
  *   只有文字的錨點投影掉）：不會是已知矛盾，缺輸入照 D381 每個事件合併成一筆未完成。
  * - **after** 跟著算出的結果：不在那個結果的 `changes` 裡的名詞等於操作前的值；在 `changes` 裡、有 `effect`（錨在這個操作、這個結果上的 `effect` 錨點所在 Rule 的
- *   `expression.effects`）的照 `effect` 算（list 名詞的 `map` 每一筆各自算；好幾筆 `effect` 改同一個 list 時以欄位為單位合併，每個欄位取改它的 `effect`，沒有 `effect` 改的欄位照抄，D495 (2)），沒有 `effect` 的是「已表達、模型不可驗」。有 `definedBy` 的名詞用操作後的值重算定義
+ *   `expression.effects`）的照 `effect` 算（list 名詞的 `map` 每一筆各自算；好幾筆 `effect` 改同一個 list 時以欄位為單位合併，每個欄位取改它的 `effect`，沒有 `effect` 改的欄位照抄，D495 (2)；有 `edit` 或整份換掉時先合成一個再算），沒有 `effect` 的是「已表達、模型不可驗」。有 `definedBy` 的名詞用操作後的值重算定義
  *   （D468）。不符是已知矛盾（`example.mismatch`）。
+ * - **回傳的名詞**（結果的 `returns`，邏輯格式擴充 3a，docs/rfc/research/logic-extension.md §4.1、D515）：有 `definedBy` 的操作前、操作後都照定義算，和一般由定義算出的名詞相同（不看是哪個結果回傳的）。
+ *   沒有 `definedBy` 的只在算出的結果回傳它時有值，照 `effect` 算，沒有 `effect` 時和 `changes` 一樣是
+ *   「已表達、模型不可驗」；算出的結果沒有回傳它時 after 是「沒有」，不拿操作前的值頂替，讀到它的定義和 invariant 求不出來（可以不給的名詞當成沒有值）。
+ * - **系統自己挑的名詞**（結果的 `choices`，邏輯格式擴充 3c，docs/rfc/research/logic-extension.md §4.3、D524 (7)）：列把實際挑到的值寫在輸入欄。算出的結果沒有挑它的列一定寫 `null`（型別一定有值的也可以寫），
+ *   寫了值是不符；有挑它的寫 `null`（型別一定有值時）、不符合錨在這個結果上的 `choice`，或 `fresh` 的值已經在那份清單裡，也是不符（位置是列的那一格 `/examples/rows/<n>/values/<欄 ID>`）。
+ *   求不出是哪個結果時不判斷；結果挑它、例子表卻沒有它的欄時，每個名詞合併成一筆未完成。
  * - 決策表的操作欄（`{ operation: true }`）的值是受測的操作：給齊輸入的表（D380）和預期欄的決策照樣算。
  * - **錨在操作上的 invariant**〔推得：D327、D355、D463、D489 (1)、D455 (3)〕：`when` 是那個操作、而且算出的結果等於錨點的 `outcome` 的列落在錨定處（手填的結果不決定範圍）；
  *   求不出結果的列依位置排除，列成資訊（`example.invariant_out_of_scope`，D355 (2)）。Predicate 用操作後的值求（「某個結果之後一定成立」）。
@@ -127,11 +139,12 @@ export type InvariantRowStatus = 'holds' | 'violated' | 'notEvaluable' | 'incomp
 export type InvariantRowOutcome = Readonly<{ anchor: string; predicate: string; row: string; via: InvariantScopeVia; status: InvariantRowStatus }>
 
 /**
- * 一列求值時實際算到的東西（覆蓋的邊界覆蓋用，11 §6〔共識：D328〕；呼叫端給 {@link ExamplesContext.collectFacts} 時才收）：算到的比較（定義、位置、明細的索引、兩邊的值）、
- * 決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
+ * 一列求值時實際算到的東西（覆蓋的邊界覆蓋用，11 §6〔共識：D328〕；呼叫端給 {@link ExamplesContext.collectFacts} 時才收）：讀到的公式和 Predicate（`definitions`；裡面沒有比較、
+ * 或比較因為短路沒有算到時也在），和它們各自（包括引用的定義）讀到的名詞和讀到時的值（操作後求的是操作後的值）、算到的比較（定義、位置、明細的索引、兩邊的值；after 的值經過 `effect` 時，兩者都包括 `effect` 算那個值時讀到的）、決策表的欄在這一列的值、輸入的名詞的值和求出的公式值。
  */
 export type ExampleRowFacts = Readonly<{
 	row: string
+	definitions: ReadonlyMap<string, ReadonlyMap<string, readonly unknown[]>>
 	comparisons: readonly Readonly<{ definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }>[]
 	tables: ReadonlyMap<string, ReadonlyMap<string, unknown>>
 	nouns: ReadonlyMap<string, unknown>
@@ -147,7 +160,21 @@ export type ExampleRowFacts = Readonly<{
  * validate 共用的預算在這個 Scenario 用完，有列沒有檢查；`reached` 是列實際求值到的定義（公式、Predicate，連同它們依賴的）和 match 過的決策表所在的 Rule（證據層級用，D265）。
  * `targets` 是每一列命中的主張目標和它的檢查（D455 第 (1) 點，`example-targets.ts`；和 `facts` 一樣只在 {@link ExamplesContext.collectFacts} 時收，預算用完、沒有檢查的列也有一筆）。
  */
-export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; budgetExhausted: boolean; reached: ReadonlySet<string>; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[] }>
+export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; budgetExhausted: boolean; reached: ReadonlySet<string>; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; /** 受測的操作，和列真的算出的結果（{@link RowsSelecting}；{@link ExamplesContext.collectFacts} 時不算）。 */ selected?: RowsSelecting }>
+/**
+ * 證明一個結果選得到的列（D531）：受測的操作，和檢查時真的算出的結果。只有為結果欄、after 欄或錨在操作上的 invariant 合成過的列；預期欄寫的、外部系統決定的不算。
+ *
+ * 主張（`operation-conclusions.ts` 的前提）問的是有沒有「合法輸入」選到它，所以列要是同一種輸入才算數，不確定就不算。主張的每一項前提，列這樣保證：
+ * - **值合乎名詞的型別和範圍、ref 指得到**：例子表有 error 就不檢查；範例資料不合法時，讀到它的求值和 match 會拒絕，算不出結果。
+ * - **由定義算出的名詞、決策表的輸出照定義算**：這種名詞不能當輸入欄，合成一律照定義和表算。
+ * - **合成、換結果**：算出結果的條件都求得出，可能擋在前面的來源都有答案；事件可不可用在每個可能的快照上都一樣才換得出結果。
+ * - **狀態走得到**：同一份 Lifecycle 的狀態欄要一起落在某個可達的快照（{@link candidateRows}）；快照列不出來時不算。
+ * - **不在宣告不可能的組合裡**：操作自己的決策表，和主張的條件讀到輸出的上游表（{@link outputsRead}）。照宣告寫到的欄判斷，那些欄沒有值時不算。其他表的宣告不看，主張也不看（11 §7.4），而且
+ *   只看幾個資源的驗證不一定讀得到它們。
+ *
+ * 另外，列有別的矛盾（`eventPath` 走不通、違反 invariant、公式超出範圍等，預期欄和算出的不同除外）時也不算：主張不管這些，但那一列寫錯了，不拿來當證據。
+ */
+export type RowsSelecting = Readonly<{ operation: string; outcomes: ReadonlySet<string> }>
 
 export type ExamplesFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: DiagnosticKind; target?: string; example?: ExampleFindingDetail }>
 
@@ -213,6 +240,8 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 	// 受測的操作（D464 (1)、D490 (1)）：`when` 的 ref 指到兩個以上的操作是 B 級。
 	const tested = operationUnderTest(data, id => world.operation(id))
 	if (tested.operations.length >= 2) add('error', 'example.operation_multiple', '/when', `The when steps name ${tested.operations.length} operations (${tested.operations.map(id => operationName(world, id)).join(', ')}); a Scenario with examples tests at most one operation, so name one and describe the others as the situation before it (11 §2, D464, D490).`)
+	const returned = returnedOnlyAfter(world, tested.id)
+	const picked = operationChoices(tested.id === undefined ? [] : world.operation(tested.id)?.outcomes ?? [])
 	// 測建立操作的例子表又寫了那份 Lifecycle 的狀態欄或 `eventPath`（D493 (3)）：建立之前主體還不存在，B 級。
 	const created = new Set(tested.id === undefined ? [] : (world.operation(tested.id)?.outcomes ?? []).flatMap(outcome => outcome.creates === undefined ? [] : [outcome.creates]))
 	if (created.size > 0) {
@@ -230,6 +259,9 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 			const info = exampleColumnInfo(column.source as StoredInputSource | StoredExpectSource, world, context.lifecycles, tested.id)
 			if ((info.kind === 'outcome' || info.kind === 'after') && tested.id === undefined && tested.operations.length < 2)
 				add('error', 'example.operation_missing', path, `The column ${info.display} reads the operation under test, but no {{ref}} in the when steps names an operation; write the operation in a when step as {{ref:<operation key>}} (11 §2, D464, D490).`)
+			// 受測的操作會回傳的名詞（`returns`）操作前沒有值，不能當輸入。
+			if (field === 'inputs' && info.kind === 'noun' && returned.has(info.target))
+				add('error', 'example.column_kind', path, `The input column reads the noun ${info.display}, which the operation under test ${operationName(world, tested.id!)} returns: a returned value exists only after the outcome, so it is not an input. Expect it with { after: "${info.display}" } instead, and give the inputs it is computed from (11 §2).`, info.target)
 			const usable = (info.kind !== 'outcome' && info.kind !== 'after') || tested.id !== undefined ? resolveColumn(column as StoredExampleColumn, info, field, path, context, add) : false
 			columns.set(column.id, { column, info, field, path, usable })
 		}
@@ -241,6 +273,8 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 			const entry = columns.get(columnId)
 			if (!entry?.usable) continue
 			const at = `/examples/rows/${rowIndex}/values/${jsonPointer('', columnId).slice(1)}`
+			// 系統自己挑的名詞（D524 (7)）：結果用不到它的列寫 `null`，用得到卻寫 `null` 由一致性檢查報不符。
+			if (value === null && entry.info.kind === 'noun' && picked.has(entry.info.target)) continue
 			const before = findings.length
 			checkInputValue(value, entry.info, at, context, add)
 			if (findings.length === before) {
@@ -255,11 +289,21 @@ function prepareExamples(data: JsonObject, examples: StoredExamples, scenarioDel
 			const type = entry?.usable ? entry.info.type : undefined
 			// after 欄（D464）：照名詞的型別檢查（list 也檢查），不檢查範圍（預期值只檢查型別）。
 			if (type && entry!.info.kind === 'after') {
+				// 回傳的名詞寫 `null`：沒回傳它的列不填這一欄就好（`expect` 可以只寫一部分）。
+				if (value === null && returned.has(entry!.info.target) && notGivenProblem(type)) {
+					add('error', 'example.value_invalid', `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, `${notGivenProblem(type)}; when the outcome of this row does not return it, leave ${entry!.info.display} out of the row's expect (11 §2, D110).`)
+					continue
+				}
 				checkInputValue(value, entry!.info, `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, context, add, true)
 				continue
 			}
-			if (!type || type.type === 'list') continue
-			const problem = typedValueProblem(value, type, entry!.info, false)
+			if (!type) continue
+			// `record`（D498 (3)）和清單公式的結果逐欄位檢查，和輸入的 list 一筆相同，不檢查範圍。
+			if (type.type === 'record' || type.type === 'list') {
+				checkInputValue(value, entry!.info, `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, context, add, true)
+				continue
+			}
+			const problem = value === null ? notGivenProblem(type) : typedValueProblem(value, type, entry!.info, false)
 			if (problem) add('error', 'example.value_invalid', `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, `${problem}; the expected column ${entry!.info.display} has that type (11 §2, D110).`)
 		}
 	}
@@ -415,21 +459,21 @@ function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, fie
 }
 
 /**
- * 參照完整性要看的一格（{@link listIntegrityProblems}）：讀 list 名詞的輸入欄，直接寫的值或 `{ fixture }`（範例資料的名詞要是這個欄的名詞），值換成
+ * 參照完整性要看的一格（{@link listIntegrityProblems}）：讀 list 名詞、裡面有清單的 `record` 名詞（D508）、有裝識別值的集合的名詞（補格式組 2d）的輸入欄，直接寫的值或 `{ fixture }`（範例資料的名詞要是這個欄的名詞），值換成
  * JSON Schema 的寫法。範例資料的問題報在那一格（`{ fixture }`），訊息寫第幾筆。
  */
 function integrityList(value: unknown, info: ExampleColumnInfo, at: string, context: ExamplesContext): IntegrityList | undefined {
 	const type = info.type
-	if (info.kind !== 'noun' || type?.type !== 'list') return undefined
+	if (info.kind !== 'noun' || !type || type.type === 'states' || (type.type !== 'list' && !(type.type === 'record' && holdsInnerList(type)) && !holdsRefSet(type))) return undefined
 	const world = context.world
 	const base = { id: info.target, key: info.display, type }
+	const where = (steps: readonly IntegrityStep[]) => steps.reduce<string>((path, step) => jsonPointer(path, typeof step === 'number' ? step : step.id), at)
 	if (isRecord(value) && typeof value.fixture === 'string') {
 		const fixture = context.fixture(value.fixture)
-		if (!fixture || fixture.noun !== info.target || !Array.isArray(fixture.value)) return undefined
-		return { ...base, items: fixture.value, at: () => jsonPointer(at, 'fixture'), checkedAlone: true }
+		if (!fixture || fixture.noun !== info.target) return undefined
+		return { ...base, value: fixture.value, at: () => jsonPointer(at, 'fixture'), checkedAlone: true }
 	}
-	if (!Array.isArray(value)) return undefined
-	return { ...base, items: storedToSchemaValue(value, type, world.universe, world.lists) as readonly unknown[], at: (index, field) => field ? jsonPointer(jsonPointer(at, index), field.id) : jsonPointer(at, index) }
+	return { ...base, value: storedToSchemaValue(value, type, world.universe, world.lists), at: where }
 }
 
 /** 一個輸入值的型別、範圍、範例資料和狀態。 */
@@ -445,10 +489,19 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 		if (fixture && fixture.noun !== info.target) add('error', 'example.fixture_type', `${path}/fixture`, `The example data ${value.fixture} ${fixture.noun === undefined ? 'has no noun' : `is typed by the noun ${fixture.noun}`}, not by the column's noun ${info.display} (${info.target}); a row uses example data of the column's noun (D333, 19 §4).`, value.fixture)
 		return
 	}
-	const describe = `the column ${info.display} reads the noun ${info.target}`
+	// 預期欄可以是公式；`owner` 是欄位屬於誰。
+	const ofNoun = info.kind !== 'formula'
+	const describe = ofNoun ? `the column ${info.display} reads the noun ${info.target}` : `the column ${info.display} expects the value of the formula ${info.target}`
+	const owned = ofNoun ? `the noun ${info.display}` : `the formula ${info.display}`
+	// 沒給（D498 (1)）。
+	if (value === null) {
+		const problem = notGivenProblem(type)
+		if (problem) add('error', 'example.value_invalid', path, `${problem}; ${describe} (11 §2, D110).`)
+		return
+	}
 	if (type.type === 'list') {
 		if (!Array.isArray(value)) {
-			add('error', 'example.value_invalid', path, `The noun is a list: write a list of items keyed by field; ${describe} (11 §2, D110).`)
+			add('error', 'example.value_invalid', path, `The ${ofNoun ? 'noun' : 'value'} is a list: write a list of items keyed by field; ${describe} (11 §2, D110).`)
 			return
 		}
 			if (!expected && type.maxItems !== undefined && value.length > type.maxItems) add('error', 'example.input_out_of_range', path, `The list has ${value.length} items, more than the noun's maxItems ${type.maxItems}; ${describe} (D314, D318).`)
@@ -458,20 +511,60 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 				add('error', 'example.value_invalid', itemAt, `A list item is an object keyed by field; ${describe} (11 §2, D110).`)
 				continue
 			}
-			for (const field of Object.keys(item)) if (!type.fields.some(candidate => candidate.id === field)) add('error', 'example.value_invalid', jsonPointer(itemAt, field), `${field} is not a field of the noun ${info.display} (D358, D110).`)
-			for (const field of type.fields) {
-				if (!Object.hasOwn(item, field.id)) {
-					add('error', 'example.value_invalid', itemAt, `The item has no value for the field ${field.key}; every item gives every field (D358, D110).`)
-					continue
-				}
-				// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
-				const fieldType = fieldScalarType(field.type, info.lists)
-				if (fieldType) scalar(item[field.id], fieldType, jsonPointer(itemAt, field.id), `the field ${field.key} of the noun ${info.display}`)
-			}
+			fields(item, type.fields, itemAt, '', 'item')
 		}
 		return
 	}
-	scalar(value, type as StoredScalarType, path, describe)
+	entered(value, type, path, describe, '')
+
+	/** 一筆（list 的一筆、`record`）的欄位；`within` 是前面經過的欄位的 `key`（`body.`）。 */
+	function fields(item: Readonly<Record<string, unknown>>, declared: readonly StoredField[], at: string, within: string, owner: 'item' | 'record') {
+		for (const field of Object.keys(item)) if (!declared.some(candidate => candidate.id === field)) add('error', 'example.value_invalid', jsonPointer(at, field), `${field} is not a field of ${within === '' ? '' : `${within.slice(0, -1)} in `}${owned} (D358, D110).`)
+		for (const field of declared) {
+			if (!Object.hasOwn(item, field.id)) {
+				// 可以不給的欄位（D498 (1)）。
+				if (field.type.optional) continue
+				const condition = onlyIfOf(field.type, declared)
+				if (condition) {
+					// 條件成立才必填（D509）；看的欄位沒有值時不成立。
+					if (condition.values.some(value => value.id === item[condition.field.id])) add('error', 'example.value_invalid', at, `The ${owner} has no value for the field ${within}${field.key}, which is given when ${onlyIfText(condition)} (D509, D110).`)
+					continue
+				}
+				add('error', 'example.value_invalid', at, `The ${owner} has no value for the field ${within}${field.key}; every ${owner} gives every field that is not optional (D358, D110).`)
+				continue
+			}
+			const condition = onlyIfOf(field.type, declared)
+			if (condition && !condition.values.some(value => value.id === item[condition.field.id])) {
+				// 看的欄位的值本身寫錯時，那一個另外報，這裡不說它該不該有。
+				const governor = item[condition.field.id]
+				if (governor === undefined || (condition.field.type as StoredEnumType).values.some(value => value.id === governor)) {
+					add('error', 'example.value_invalid', jsonPointer(at, field.id), `The field ${within}${field.key} is given only when ${onlyIfText(condition)}${governor === undefined ? `, and this ${owner} has no ${condition.field.key}` : ''}: leave it out (D509, D110).`)
+					continue
+				}
+			}
+			// ref（D467）的值照對方識別欄位的型別檢查；指到哪一筆在這一列的所有值都檢查完之後看（{@link integrityList}）。
+			const fieldType = fieldValueType(field.type, info.lists)
+			if (fieldType) entered(item[field.id], fieldType, jsonPointer(at, field.id), `the field ${within}${field.key} of ${owned}`, `${within}${field.key}.`)
+		}
+	}
+
+	function entered(entry: unknown, valueType: StoredNounType, at: string, what: string, within: string) {
+		if (valueType.type === 'list') {
+			if (!Array.isArray(entry)) return add('error', 'example.value_invalid', at, `The value is a list: write a list of items keyed by field ([] is an empty list); ${what} (11 §2, D110, D508).`)
+			if (!expected && valueType.maxItems !== undefined && entry.length > valueType.maxItems) add('error', 'example.input_out_of_range', at, `The list has ${entry.length} items, more than its maxItems ${valueType.maxItems}; ${what} (D314, D318, D508).`)
+			for (const [index, item] of entry.entries()) {
+				if (isRecord(item)) fields(item, valueType.fields, jsonPointer(at, index), within, 'item')
+				else add('error', 'example.value_invalid', jsonPointer(at, index), `A list item is an object keyed by field; ${what} (11 §2, D110).`)
+			}
+			return
+		}
+		if (valueType.type !== 'record') return scalar(entry, valueType, at, what)
+		if (!isRecord(entry)) {
+			add('error', 'example.value_invalid', at, `The value is a record: write an object keyed by field; ${what} (11 §2, D110).`)
+			return
+		}
+		fields(entry, valueType.fields, at, within, 'record')
+	}
 
 	function scalar(entry: unknown, scalarType: StoredScalarType, at: string, what: string) {
 		const problem = typedValueProblem(entry, scalarType, info, false)
@@ -486,13 +579,18 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 	}
 }
 
+/** 沒給（`null`，D498 (1)）但這個欄的型別一定有值的原因；可以不給時是 undefined。 */
+function notGivenProblem(type: ExampleValueType): string | undefined {
+	return 'optional' in type && type.optional ? undefined : `null means the value is not given, but this ${type.type} always has one: write a value${type.type === 'list' ? ' ([] is an empty list)' : '; make the type optional only if the requirement says the value may be missing'} (D498)`
+}
+
 /**
  * 一個值不合欄的型別的原因（{@link valueProblem}；duration、instant、text、set 用 `bedrock/expression` 的輸入檢查，D465–D467）。`range` 時也檢查
  * 宣告的範圍和長度。合型別時是 undefined。
  */
 function typedValueProblem(value: unknown, type: ValueType | StoredScalarType, info: ExampleColumnInfo, range: boolean): string | undefined {
 	if (!isRichType(type)) return valueProblem(value, type, range)
-	const problem = richValueProblem(value, type, info.universe ?? (() => undefined))
+	const problem = richValueProblem(value, type, info.universe ?? (() => undefined), info.lists)
 	if (!problem || (problem.range && !range)) return undefined
 	return problem.message
 }
@@ -519,15 +617,15 @@ type TableTargets = Readonly<{ direct: readonly string[]; upstream: readonly str
 
 /**
  * 一個定義在一列實際經過的東西（D455 第 (1) 點）：`definitions` 是讀到值的定義（自己和 `bedrock/expression` 的 `reads` 從它走得到的），`thresholds` 是其中
- * 算到的比較（門檻的 key → 所在的定義）；求值中途失敗、超過上限時，`attempted` 是它的閉包（還沒算到的定義和門檻算求不出值）。
+ * 算到的比較（門檻的 key → 所在的定義），`inputs` 是其中讀到的名詞和決策表的輸出；求值中途失敗、超過上限時，`attempted` 是它的閉包（還沒算到的定義和門檻算求不出值）。
  */
-type DefinitionTrace = Readonly<{ definitions: ReadonlySet<string>; thresholds: ReadonlyMap<string, string>; attempted: readonly string[] }>
+type DefinitionTrace = Readonly<{ definitions: ReadonlySet<string>; thresholds: ReadonlyMap<string, string>; inputs: readonly ReadTarget[]; attempted: readonly string[] }>
 
 const NO_DEFINITIONS: ReadonlySet<string> = new Set()
 
 /** 一次求值的 {@link DefinitionTrace}：從 `id` 沿著 `reads` 走到的定義、它們裡面算到的比較；求值沒有成功或 `id` 的值求不出時，另外帶閉包。 */
 function traceFrom(id: string, outcome: EvaluationOutcome, closure: () => readonly string[]): DefinitionTrace {
-	if (!outcome.ok) return { definitions: NO_DEFINITIONS, thresholds: new Map(), attempted: closure() }
+	if (!outcome.ok) return { definitions: NO_DEFINITIONS, thresholds: new Map(), inputs: [], attempted: closure() }
 	// 同一組輸入的求值結果是同一個物件（`prepareEvaluation` 記下的），經過的定義也相同：每個結果算一次。
 	let byId = traceMemo.get(outcome)
 	if (!byId) traceMemo.set(outcome, byId = new Map())
@@ -539,20 +637,44 @@ function traceFrom(id: string, outcome: EvaluationOutcome, closure: () => readon
 const traceMemo = new WeakMap<EvaluationOutcome, Map<string, DefinitionTrace>>()
 
 function traceOf(id: string, outcome: Extract<EvaluationOutcome, { ok: true }>, closure: () => readonly string[]): DefinitionTrace {
-	const edges = new Map<string, string[]>()
-	for (const read of outcome.reads ?? []) edges.set(read.from, [...(edges.get(read.from) ?? []), read.to])
+	const edges = new Map<string, ReadTarget[]>()
+	for (const { from, to } of outcome.reads ?? []) {
+		const known = edges.get(from)
+		if (known) known.push(to)
+		else edges.set(from, [to])
+	}
 	const definitions = new Set<string>([id])
+	const inputs = new Map<string, ReadTarget>()
 	const queue = [id]
 	while (queue.length > 0) {
 		for (const next of edges.get(queue.pop()!) ?? []) {
-			if (definitions.has(next)) continue
-			definitions.add(next)
-			queue.push(next)
+			if (next.kind !== 'definition') inputs.set(next.id, next)
+			else if (!definitions.has(next.id)) {
+				definitions.add(next.id)
+				queue.push(next.id)
+			}
 		}
 	}
 	const thresholds = new Map<string, string>()
 	for (const record of outcome.comparisons ?? []) if (definitions.has(record.definition)) thresholds.set(exampleTargetKey.threshold(record.definition, record.path), record.definition)
-	return { definitions, thresholds, attempted: outcome.results.get(id)?.status === 'failed' ? closure() : [] }
+	return { definitions, thresholds, inputs: [...inputs.values()], attempted: outcome.results.get(id)?.status === 'failed' ? closure() : [] }
+}
+
+/** {@link effectReads} 問的是另外給的條件（兩筆 `effect` 的比對），不是某個名詞的值。 */
+const HOLDS = Symbol('holds')
+/** 套用一筆 `effect` 時，算 `noun` 的值讀到的定義、決策表的輸出，和算到的比較。 */
+function effectReads(applied: EffectApplication, noun: string | typeof HOLDS): Readonly<{ definitions: readonly string[]; nouns: readonly string[]; outputs: readonly ReadTarget[]; comparisons: EffectTrace['comparisons'] }> {
+	if (applied.status === 'missing' || !applied.trace) return { definitions: [], nouns: [], outputs: [], comparisons: [] }
+	const read = (noun === HOLDS ? applied.trace.holds : applied.trace.reads.get(noun)) ?? []
+	const definitions = new Set(read.filter(item => item.kind === 'definition').map(item => item.id))
+	return { definitions: [...definitions], nouns: read.filter(item => item.kind === 'noun').map(item => item.id), outputs: read.filter(item => item.kind === 'output'), comparisons: applied.trace.comparisons.filter(item => definitions.has(item.definition)) }
+}
+
+/** 套用成功的 `effect` 讀到的（{@link effectReads}），寫成主張目標的 key。 */
+function effectReadKeys(applied: EffectApplication, noun: string | typeof HOLDS): readonly string[] {
+	if (applied.status !== 'applied') return []
+	const { definitions, comparisons } = effectReads(applied, noun)
+	return [...definitions.map(exampleTargetKey.definition), ...comparisons.map(item => exampleTargetKey.threshold(item.definition, item.path))]
 }
 
 /** 讀取和試算的狀態換成主張目標的結果（沿用既有的比對：只有 `mismatch` 是不符，D455 第 (1) 點）。 */
@@ -598,6 +720,7 @@ const EVALUATION_COST = 1
 
 /** 例子表裡的值的顯示（after 欄，JSON Schema 的寫法）。 */
 function shownValue(value: unknown): string {
+	if (value === null) return NOT_GIVEN
 	return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
 }
 
@@ -629,7 +752,7 @@ const LIMIT_CODES: readonly string[] = Object.freeze(['expression.definition_lim
 /** 一張例子表求值時用到的定義和效果（決策表的欄也是照定義算的）。 */
 type Evaluated = Readonly<{ definitions: Set<string>; effects: Set<RuleEffect> }>
 
-async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext, used?: Evaluated): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; budgetExhausted: boolean; reached: ReadonlySet<string> }>> {
+async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext, used?: Evaluated): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; targets: readonly ExampleRowTargets[]; budgetExhausted: boolean; reached: ReadonlySet<string>; selected?: RowsSelecting }>> {
 	const world = context.world
 	/** 由定義算出的名詞（D468）：預期欄的 `{ noun }` 照它的定義比對，輸入照依賴算（`definition-graph.ts`）。 */
 	const graph = definitionGraph(world)
@@ -659,15 +782,20 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const invariantOutcomes: InvariantRowOutcome[] = []
 	const rowFacts: ExampleRowFacts[] = []
 	const collect = context.collectFacts === true
+	const selected = new Set<string>()
 	/** 每一列命中的主張目標和它的檢查（D455 第 (1) 點，只在收集時）。 */
 	const rowTargets: ExampleRowTargets[] = []
 	/** 一個定義的閉包裡的定義的目標 key（計算沒有做完時，它可能經過的定義；每個定義算一次）。 */
-	const closureKeys = new Map<string, readonly string[]>()
-	const definitionKeysOf = (id: string): readonly string[] => {
+	const closureKeys = new Map<string, Readonly<{ keys: readonly string[]; outputs: readonly string[] }>>()
+	const definitionClosure = (id: string) => {
 		let found = closureKeys.get(id)
-		if (!found) closureKeys.set(id, found = [...closureOf(world, [id]).definitions].map(exampleTargetKey.definition))
+		if (!found) {
+			const closure = closureOf(world, [id])
+			closureKeys.set(id, found = { keys: [...closure.definitions].map(exampleTargetKey.definition), outputs: [...closure.outputs] })
+		}
 		return found
 	}
+	const definitionKeysOf = (id: string): readonly string[] => definitionClosure(id).keys
 	const nounColumns = new Map<string, string>()
 	const stateColumns = new Map<string, string>()
 	for (const [id, entry] of columns) {
@@ -699,6 +827,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const tested = operation === undefined ? undefined : world.operation(operation)
 	const outcomes = tested?.outcomes ?? []
 	const outcomeOrder = new Map(outcomes.map((outcome, index) => [outcome.id, index]))
+	/** 受測的操作回傳的、只在回傳它的結果之後有值的名詞（{@link returnedOnlyAfter}；有 `definedBy` 的照一般由定義算出的名詞算）。 */
+	const returned = returnedOnlyAfter(world, operation)
+	/** 受測的操作自己挑的名詞（結果的 `choices`）：值寫在輸入欄，算出的結果有挑它時才有。 */
+	const picked = operationChoices(outcomes)
+	/** 結果挑了、例子表卻沒有欄給值的名詞：每個名詞合併成一筆。 */
+	const pickMissing = new Map<string, Set<string>>()
 	/** 由外部系統給出的結果（`source: "environment"`）：模型算不出它們（D489 (3)）。`whenUnavailable` 引用的結果照事件可不可用換（D493 (2)）。 */
 	const givenElsewhere = new Set(outcomes.filter(outcome => outcome.source === 'environment').map(outcome => outcome.id))
 	/** 受測的操作的某個結果觸發事件或 `creates` 的 Lifecycle：操作後讀它們的狀態要先求出結果（D493 (1)(3)）。 */
@@ -721,11 +855,55 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const operationInvariants: readonly OperationInvariantAnchor[] = operation !== undefined && context.invariants ? context.invariants.onOperation(operation) : []
 	// 效果各自編譯一次。
 	const preparedEffects = new Map<RuleEffect, PreparedEffect>()
+	/** 有 `onlyIf` 關係的欄位分給好幾個 `effect` 改時，合起來的那一筆（D509）。 */
+	const jointEffects = new Map<RuleEffect, ReturnType<typeof jointEffect>>()
+	const jointOf = (own: RuleEffect) => {
+		let found = jointEffects.get(own)
+		if (!found) jointEffects.set(own, found = jointEffect(world, own, (effectsOf.get(own.outcome) ?? []).map(item => item.effect)))
+		return found
+	}
 	const effectOf = (effect: RuleEffect) => {
 		used?.effects.add(effect)
 		let found = preparedEffects.get(effect)
-		if (!found) preparedEffects.set(effect, found = prepareEffect(world, effect, context.limits))
+		if (!found) preparedEffects.set(effect, found = prepareEffect(world, effect, context.limits, { record: collect }))
 		return found
+	}
+
+	/**
+	 * 有 `effect` 用 `edit` 或整份換掉改清單的結果（補格式組 3b）：每個名詞的操作後的值從合起來的 `effect` 算（`afterTogether`），不是各自算完再合，因為筆數不同，而且兩份清單各由一個 `effect` 改時，
+	 * 單獨看其中一個會以為 ref 指不到。
+	 */
+	const resizing = new Set([...effectsOf].filter(([, list]) => list.some(item => resizedLists(world, item.effect.set).length > 0)).map(([outcome]) => outcome))
+	/** 一個結果的全部 `effect` 對一個名詞的改法；合不起來（B 級，`effect-values.ts`）時是原因。 */
+	const mergedEntry = (outcome: string, noun: string): Readonly<{ entry: unknown }> | Readonly<{ reason: string }> => {
+		const entries = (effectsOf.get(outcome) ?? []).flatMap(item => Object.hasOwn(item.effect.set, noun) ? [item.effect.set[noun]] : [])
+		const type = world.noun(noun)?.type
+		if (type?.type !== 'list') return { entry: entries[0] }
+		const entry = mergedListEntry(type, entries)
+		const clash = entry === undefined ? listClash(type, entries) : undefined
+		return entry === undefined ? { reason: clash ? CLASH_REASONS[clash] : 'one of the effects is not valid for this list; validate reports it' } : { entry }
+	}
+	/** 沒有任何 `effect` 的 `set`，只拿來算（`afterTogether`）；每個 Scenario 一種只編譯一次。 */
+	const madeEffects = new Map<string, PreparedEffect>()
+	const madeEffect = (key: string, outcome: string, set: Readonly<Record<string, unknown>>, extra?: Parameters<typeof prepareEffect>[3]): PreparedEffect => {
+		let found = madeEffects.get(key)
+		if (!found) madeEffects.set(key, found = prepareEffect(world, { index: -1, path: '/expression/effects/-1', outcome, set }, context.limits, { ...extra, record: collect }))
+		return found
+	}
+	/** 這個結果改的、和這個名詞之間有 ref（一路連過去的都算）的名詞：操作後的值要一起看 ref 指不指得到。`unknown` 是列了卻沒有 `effect`、或合不起來的，操作後是什麼不知道。 */
+	const connected = (outcome: string, noun: string): Readonly<{ known: readonly string[]; unknown: readonly string[] }> => {
+		const record = outcomes.find(item => item.id === outcome)!
+		const changed = [...new Set([...record.changes, ...record.returns ?? []])].filter(id => graph.computed(id) === undefined)
+		const known = [noun]
+		const unknown: string[] = []
+		for (const from of known) {
+			for (const id of changed) {
+				if (known.includes(id) || unknown.includes(id) || !refConnected(world, from, id)) continue
+				const usable = (effectsOf.get(outcome) ?? []).some(item => Object.hasOwn(item.effect.set, id)) && 'entry' in mergedEntry(outcome, id)
+				;(usable ? known : unknown).push(id)
+			}
+		}
+		return { known, unknown }
 	}
 
 	// `eventPath`：重放的快照（路徑走完、每個有 guard 的條件事件發生之前）。
@@ -763,6 +941,20 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		return { columnId, lifecycleId: info.target, ...(info.member ? { member: info.member } : {}) }
 	}), context.invariants)
 
+	/** 一筆 `effect` 可能讀到的定義（主張目標的 key）：計算沒有做完、不知道讀到哪裡時用。 */
+	const effectClosures = new Map<RuleEffect, Readonly<{ keys: readonly string[]; outputs: readonly string[] }>>()
+	const effectClosure = (effect: RuleEffect) => {
+		let found = effectClosures.get(effect)
+		if (!found) {
+			const closure = closureOf(world, [], [...effectReferences(effect)])
+			effectClosures.set(effect, found = { keys: [...closure.definitions].map(exampleTargetKey.definition), outputs: [...closure.outputs] })
+		}
+		return found
+	}
+	const effectClosureKeys = (effect: RuleEffect): readonly string[] => effectClosure(effect).keys
+	const effectOutputs = (effect: RuleEffect): readonly string[] => effectClosure(effect).outputs
+	/** 限制系統挑什麼值的 Predicate（錨點 `choice`，D524），每個結果的都算。 */
+	const choicePredicates = (): readonly string[] => picked.size === 0 || operation === undefined ? [] : outcomes.flatMap(outcome => choiceRules(world, operation, outcome.id).map(rule => rule.predicate))
 	/** 結果的合成和 `effect` 可能經過的目標（沒有檢查的列、計算沒有做完時）：錨點、有結果輸出的表的分支、每一筆 `effect` 和它們連到的 Predicate 的閉包。 */
 	const operationTargetKeys = (): readonly string[] => {
 		const keys: string[] = []
@@ -774,7 +966,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (anchor.predicate !== undefined) keys.push(...definitionKeysOf(anchor.predicate))
 			}
 		}
-		for (const list of effectsOf.values()) for (const { rule, effect } of list) keys.push(exampleTargetKey.effect(rule, effect.index))
+		for (const list of effectsOf.values()) for (const { rule, effect } of list) keys.push(exampleTargetKey.effect(rule, effect.index), ...effectClosureKeys(effect))
+		for (const predicate of choicePredicates()) keys.push(...definitionKeysOf(predicate))
 		return keys
 	}
 
@@ -811,11 +1004,28 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				// 算還沒檢查（記法和檢查過的列沒有做完時相同：表的每個分支和公式、Predicate 欄的閉包，guard 本身，定義的閉包）。
 				if (collect) {
 					const possible = new Set<string>()
+					const visited = new Set<string>()
+					const output = (id: string) => {
+						const found = worldOutputs(world).get(id)
+						if (found) table(found.table)
+					}
+					const define = (id: string) => {
+						for (const key of definitionKeysOf(id)) possible.add(key)
+						for (const target of definitionClosure(id).outputs) output(target)
+					}
+					// 欄是公式、Predicate、由定義算出的名詞或另一張表的輸出時，那個定義或那張表也可能經過。
 					const table = (found: WorldDecisionTable) => {
+						if (visited.has(found.id)) return
+						visited.add(found.id)
 						possible.add(exampleTargetKey.table(found.id))
-						for (const column of tableInputs(found)) {
-							const definition = typeof column.source.formula === 'string' ? column.source.formula : typeof column.source.predicate === 'string' ? column.source.predicate : undefined
-							if (definition !== undefined) for (const key of definitionKeysOf(definition)) possible.add(key)
+						for (const { source } of tableInputs(found)) {
+							const computed = typeof source.noun === 'string' ? graph.computed(source.noun) : undefined
+							if (typeof source.output === 'string') output(source.output)
+							else if (computed?.kind === 'output') output(computed.target)
+							else {
+								const definition = computed?.target ?? source.formula ?? source.predicate
+								if (typeof definition === 'string') define(definition)
+							}
 						}
 					}
 					for (const column of Object.keys(rest.expect)) {
@@ -823,11 +1033,14 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						// 結果欄、after 欄（D464）：結果的合成和 `effect` 可能經過的目標。
 						if (info?.kind === 'outcome' || info?.kind === 'after') {
 							for (const key of operationTargetKeys()) possible.add(key)
-							continue
+							for (const list of effectsOf.values()) for (const { effect } of list) for (const id of effectOutputs(effect)) output(id)
+							for (const predicate of choicePredicates()) for (const id of definitionClosure(predicate).outputs) output(id)
+							// after 欄是由定義算出的名詞時（D468），還有它的定義。
+							if (info.kind === 'outcome' || !graph.computed(info.target)) continue
 						}
-						const expected = info ? expectTarget(info) : undefined
+						const expected = info ? expectTarget(info.kind === 'after' ? { ...info, kind: 'noun' } : info) : undefined
 						if (expected?.kind === 'output' && expected.output) table(expected.output.table)
-						else if (expected) for (const key of definitionKeysOf(expected.target)) possible.add(key)
+						else if (expected) define(expected.target)
 					}
 					for (const step of guardSteps) {
 						if (!snapshotAt(step.index)) continue
@@ -854,12 +1067,17 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const detail = (extra: Partial<ExampleFindingDetail> = {}): ExampleFindingDetail => ({ row: row.id, source: row.source, ...extra })
 		/** 這一列已經報過落在不可能的組合的表（D380：同一列同一張表只報一次）。 */
 		const infeasibleTables = new Set<string>()
+		/** 除了預期欄和算出的不同、表宣告的不可能的組合（{@link legalInput} 另外判斷和主張有關的表），還有別的矛盾（{@link RowsSelecting}）。 */
+		let contradicted = false
 		const report = (kind: DiagnosticKind, code: string, path: string, message: string, extra: Partial<ExampleFindingDetail> = {}) => {
 			const contradiction = kind === 'knownContradiction'
+			if (contradiction && code !== 'example.infeasible' && !(code === 'example.mismatch' && path.startsWith(`${rowAt}/expect/`))) contradicted = true
 			const full = contradiction ? { ...detail(extra), hint: exampleSourceHint(row.source) } : detail(extra)
 			findings.push({ level: 'advisory', kind, code, path, message: contradiction ? `${message} ${full.hint}` : message, example: full })
 			mark(code, extra)
 		}
+		/** 只差清單的順序（11 §2「順序和相同」）：算一致，讀取和試算的結果不變，另外列一筆資訊。 */
+		const orderOnly = (path: string, display: string, expected: string, computed: string, extra: Partial<ExampleFindingDetail>) => findings.push({ level: 'advisory', kind: 'information', code: 'example.list_order', path, message: `${display} matches, with the same items in another order: the row expects ${expected}, and the model computes ${computed}. The list does not declare ordered: true, so its order is not compared; declare it on the list if the order means something (11 §2, D498).`, example: detail(extra) })
 		/** 讀取和試算的結果跟著診斷（預期欄，或正在檢查的 guard）。 */
 		const mark = (code: string, extra: Partial<ExampleFindingDetail>) => {
 			const status = STATUS_OF[code] ?? 'notEvaluable'
@@ -896,6 +1114,18 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** 正在求值的定義和決策表（依賴繞回自己時不再往下算：循環是 B 級，由依賴圖報，D468）。 */
 		const evaluating = new Set<string>()
 		const deciding = new Set<string>()
+		const readDefinitions = new Map<string, Map<string, unknown[]>>()
+		const noteRead = (definition: string, nouns: Iterable<string>, valueOf: (noun: string) => unknown) => {
+			let read = readDefinitions.get(definition)
+			if (!read) readDefinitions.set(definition, read = new Map())
+			for (const noun of nouns) {
+				const value = valueOf(noun)
+				if (value === undefined) continue
+				const known = read.get(noun)
+				if (!known) read.set(noun, [value])
+				else if (!known.includes(value)) known.push(value)
+			}
+		}
 		const comparisons: { definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }[] = []
 		const tableValues = new Map<string, ReadonlyMap<string, unknown>>()
 		const expectedDefinitions: string[] = []
@@ -905,28 +1135,50 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const checks: ExampleTargetCheck[] = []
 		/** 這一列沒有檢查、可能經過的目標（只為結果目標的合成預算用完時，只有操作的結果目標）。 */
 		const uncheckedTargets: string[] = []
+		/** key 是定義和時刻：同一個定義用操作前、操作後的值（或路徑的不同步）求，經過的可能不同。 */
 		const traces = new Map<string, DefinitionTrace>()
+		/** 輸入求不出、沒有求值的定義：給得出來的那些輸入經過的目標（key 和 {@link traces} 相同）。 */
+		const stopped = new Map<string, readonly string[]>()
+		/** 每張表在每個時刻的 match 經過的目標（key 是表和時刻）。 */
+		const tableTargets = new Map<string, TableTargets>()
+		/** 值不跟著路徑的 Lifecycle 變的定義、表每一步都一樣：統一用最後一步，不每一步重算。 */
+		const definitionMoment = (id: string, step: number) => step === finalCount || step === AFTER || !eventPath || readsLifecycle(world, { kind: 'definition', id }, eventPath.lifecycleId) ? step : finalCount
+		const tableMoment = (table: WorldDecisionTable, step: number) => step === finalCount || step === AFTER || !eventPath || tableReadsLifecycle(table, eventPath.lifecycleId, world) ? step : finalCount
+		type Through = Readonly<{ passed: readonly string[]; attempted: readonly string[] }>
+		/**
+		 * 一次計算在 `step` 讀到的一個輸入經過的目標（D476 (A)）：操作後的名詞是算它的 `effect` 和它們讀到的，決策表的輸出是決定結果的分支和那張表的欄讀到的；這一列給的值沒有。
+		 */
+		const throughInput = (read: ReadTarget, step: number): Through => {
+			if (read.kind === 'output') {
+				const table = worldOutputs(world).get(read.id)?.table
+				const found = table && tableTargets.get(`${table.id}\u0000${tableMoment(table, step)}`)
+				return found ? { passed: [...found.direct, ...found.upstream], attempted: found.attempted } : { passed: [], attempted: [] }
+			}
+			if (read.kind !== 'noun' || step !== AFTER) return { passed: [], attempted: [] }
+			return { passed: [...afterEffects.get(read.id) ?? [], ...afterReads.get(read.id) ?? []], attempted: attemptedAfter(read.id) }
+		}
 		/** 預期欄和路徑上的 guard 的檢查：結果（讀取和試算的狀態）在這一列的比對都做完之後才定。 */
 		const pendingChecks: { shown: Readonly<{ status: ExampleResultStatus }>; direct: readonly string[]; upstream: readonly string[]; attempted: readonly string[] }[] = []
 		/**
-		 * 一個定義的計算經過的目標，分成直接寫預期值的（`direct` 裡的定義和它們的門檻）和上游的：求值了就是實際讀到的；缺輸入、編譯不過時不知道，算它的閉包裡的每個
-		 * 定義（和裡面的門檻）。
+		 * 一個定義在 `step` 的計算經過的目標，分成直接寫預期值的（`direct` 裡的定義和它們的門檻）和上游的：求值了就是實際讀到的，也沿著讀到的輸入往上（{@link throughInput}）；缺輸入、編
+		 * 譯不過時不知道，算它的閉包裡的每個定義（和裡面的門檻）。
 		 */
-		const traceOf = (id: string, direct: ReadonlySet<string>): Readonly<{ direct: readonly string[]; upstream: readonly string[]; attempted: readonly string[] }> => {
-			const trace = traces.get(id)
-			if (!trace) return { direct: [], upstream: [], attempted: definitionKeysOf(id) }
+		const traceOf = (id: string, direct: ReadonlySet<string>, step: number): TableTargets => {
+			const key = `${id}\u0000${definitionMoment(id, step)}`
+			const trace = traces.get(key)
+			if (!trace) return { direct: [], upstream: [], attempted: [...definitionKeysOf(id), ...stopped.get(key) ?? []] }
 			const own: string[] = []
 			const upstream: string[] = []
 			for (const definition of trace.definitions) (direct.has(definition) ? own : upstream).push(exampleTargetKey.definition(definition))
 			for (const [key, definition] of trace.thresholds) (direct.has(definition) ? own : upstream).push(key)
-			return { direct: own, upstream, attempted: trace.attempted }
+			const inputs = trace.inputs.map(read => throughInput(read, step))
+			return { direct: own, upstream: [...upstream, ...inputs.flatMap(input => input.passed)], attempted: [...trace.attempted, ...inputs.flatMap(input => input.attempted)] }
 		}
 		/**
 		 * 一個定義在路徑的第 `moment` 步的值（D468：讀決策表輸出的定義，值跟著那張表在那一步的決定；不讀輸出的定義每一步都一樣）。預期欄、invariant 讀最後一步。
 		 */
 		const evaluate = (id: string, step: number = finalCount): Promise<DefinitionResult> => {
-			// 值不跟著路徑的 Lifecycle 變的定義每一步都一樣：統一用最後一步，不每一步重算。
-			const moment = step === finalCount || step === AFTER || !eventPath || readsLifecycle(world, { kind: 'definition', id }, eventPath.lifecycleId) ? step : finalCount
+			const moment = definitionMoment(id, step)
 			const key = `${id}\u0000${moment}`
 			if (evaluating.has(key)) return Promise.resolve({ failed: 'depends on itself (a dependency cycle; validate reports it, D468)' })
 			let found = values.get(key)
@@ -946,11 +1198,17 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			// 名詞的 `definedBy` 在循環上（D468）：它不是這一列給的值，指出循環，不說它不是輸入欄。
 			const cycle = definition ? undefined : graph.cycles.find(found => found.nodes.some(node => node.kind === 'noun' && node.id === nounId))
 			if (cycle) return { failed: `the noun ${world.keyOf(nounId) ?? nounId} is on a dependency cycle (${[...cycle.nodes, cycle.nodes[0]!].map(node => graphNodeName(world, node)).join(' → ')}); validate reports it (D468)` }
+			// 受測的操作會回傳、沒有 `definedBy` 的名詞：操作前沒有值；操作後只有回傳它的結果之後有。
+			if (returned.has(nounId)) {
+				if (moment !== AFTER) return { failed: `${opKey} returns ${world.keyOf(nounId) ?? nounId}, so it has no value before ${opKey}` }
+				const after = await returnedAfter(nounId)
+				if (after === 'absent') return mayLack(noun?.type) ? { value: null } : { failed: await notReturned(nounId) }
+				if (after !== 'returned') return after
+			}
 			if (!definition || !noun?.type) {
 				// 受測的操作之後（D464 (1)）：名詞是 after 的值。
 				if (moment === AFTER) return afterInput(nounId)
-				const value = inputs.get(nounId)
-				return value === undefined ? { missing: [nounId] } : { value }
+				return beforeValue(nounId)
 			}
 			const shown = world.keyOf(nounId) ?? nounId
 			if (definition.kind === 'output') {
@@ -1019,6 +1277,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					if (value !== undefined) given[variable.input] = value
 					else missing.push(stateInputName(variable.lifecycleId, variable.member))
 				}
+				if (collect && (failure || missing.length > 0)) {
+					const inputs = [...[...ready.nouns].map((noun): ReadTarget => ({ kind: 'noun', id: noun })), ...[...ready.outputs].map((output): ReadTarget => ({ kind: 'output', id: output }))]
+					stopped.set(`${id}\u0000${moment}`, inputs.map(read => throughInput(read, moment)).flatMap(({ passed, attempted }) => [...passed, ...attempted]))
+				}
 				if (failure) result = { failed: failure.failed, ...(failure.incomplete ? { incomplete: true as const } : {}), ...(failure.unverifiable ? { unverifiable: true as const } : {}), ...('outOfRange' in failure && failure.outOfRange ? { outOfRange: true as const } : {}), ...('conflict' in failure && failure.conflict ? { conflict: true as const } : {}) }
 				else if (missing.length > 0) result = { missing: [...new Set(missing)] }
 				else {
@@ -1028,16 +1290,23 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						reach(id)
 						budget.remaining -= EVALUATION_COST
 					}
-					const outcome = context.evaluations ? evaluateMemoized(context.evaluations, ready, given) : ready.evaluate(given)
+					// 這個結果有筆數會變的改法時，只屬於這一次呼叫的參數的 ref 可能指到已經移除的筆，不檢查（{@link callOnly}）。
+					const changedBy = moment === AFTER && resizing.size > 0 ? (await actualOutcome()).id : undefined
+					const before = changedBy === undefined ? [] : callOnly(world, operation!, effectsOf.get(changedBy) ?? []).filter(noun => ready.nouns.has(noun))
+					const outcome = context.evaluations ? evaluateMemoized(context.evaluations, ready, given, before) : ready.evaluate(given, before)
 					// 超過 bedrock 的上限（例如 list 的項目數超過 `maxListItems`，`expression.evaluation_limit`）是檢查沒有完成，不是未完成（11 §7.4）。
 					// 懸空的參照（例如錨點的 `predicate` 指到不存在的定義，`anchor.predicate_missing`）沒有結果：求不出，不是例外（PR #296 review）。
 					const computed = outcome.ok ? outcome.results.get(id) : undefined
 					result = outcome.ok ? (computed === undefined ? { failed: `${world.keyOf(id) ?? id} is not a definition of the model; validate reports the dangling reference` } : { value: computed }) : { failed: outcome.diagnostics.map(item => item.message).join('; '), ...(outcome.diagnostics.some(item => LIMIT_CODES.includes(item.code)) ? { incomplete: true as const } : {}) }
-					if (collect && outcome.ok && !targetsOnly) for (const record of outcome.comparisons ?? []) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
-					if (collect && (moment === finalCount || !traces.has(id))) {
+					if (collect) {
 						// 命中、經過的只算實際讀到值的定義（`if` 沒走到的一邊不算）；中途失敗時還沒算到的算求不出值。
 						const trace = traceFrom(id, outcome, () => definitionKeysOf(id))
-						traces.set(id, trace)
+						traces.set(`${id}\u0000${moment}`, trace)
+						// 邊界覆蓋的定義和比較也只算讀到的（D328）：依賴的定義 bedrock 一律先算好，沒讀到的也有比較。
+						// 讀到的定義都有值，用不到 `attempted`，所以給空的閉包。
+						if (!targetsOnly) for (const definition of trace.definitions) noteRead(definition, traceFrom(definition, outcome, () => []).inputs.flatMap(item => item.kind === 'noun' ? [item.id] : []), noun => given[noun])
+						if (outcome.ok && !targetsOnly) for (const record of outcome.comparisons ?? []) if (trace.definitions.has(record.definition)) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
+						if (moment === AFTER) for (const read of trace.inputs) if (read.kind === 'noun') countAfterComparisons(read.id)
 						for (const definition of trace.definitions) hits.add(exampleTargetKey.definition(definition))
 						for (const key of trace.thresholds.keys()) hits.add(key)
 					}
@@ -1061,7 +1330,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		}
 		const stateInputName = (lifecycleId: string, member: readonly string[] | undefined): string => `the state of ${memberName(lifecycleId, member)} (no state column of it, and the eventPath does not reach it)`
 		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉）。 */
-		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredValue } | { missing: string } | { failed: string; incomplete?: true }> | 'free'> => {
+		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput } | { missing: string } | { failed: string; incomplete?: true }> | 'free'> => {
 			if (pathDerived?.status !== 'complete') return 'free'
 			const variable = pathDerived.variables.get(key)
 			const display = variable?.display ?? key
@@ -1071,7 +1340,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				return state === undefined ? { missing: `the state of ${memberName(eventPath!.lifecycleId, member)}` } : { value: state }
 			}
 			const [kind, target, member] = key.split('\u0000') as [string, string, string | undefined]
-			const asStored = (value: unknown): StoredValue => variable?.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value) ? variable.type.values.find(item => item.value === value)?.id ?? value : value as StoredValue
+			// 沒給（D498 (1)）是 {@link NO_VALUE}。
+			const asStored = (value: unknown): StoredInput => value === null ? NO_VALUE : variable?.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value) ? variable.type.values.find(item => item.value === value)?.id ?? value : value as StoredValue
 			switch (kind) {
 				case 'text': return 'free'
 				case 'lifecycle': {
@@ -1139,6 +1409,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		/** 合成出的結果照事件可不可用換掉（D493 (2)）。 */
 		const resolveEvents = (composed: OutcomeResult): OutcomeResult => {
 			if (composed.id === undefined || !tested) return composed
+			// 可能經過的結果的 `events`、`creates` 讀不懂（手改 Git，A 級已經報了）：會不會換掉、換成什麼都不知道。
+			const reachable = replacementsFrom(tested, [composed.id])
+			const broken = outcomes.find(item => reachable.has(item.id) && outcomeEventsRepaired(item))
+			if (broken) return { reason: `the events of the outcome ${broken.key} cannot be read (validate reports it)`, parts: composed.parts }
 			// 同一份 Lifecycle 的事件從操作之前的快照依序判斷，不同的 Lifecycle 各自判斷；候選的快照各自換，全部一致才算得出（D494）。
 			const resolved = resolveFromCandidates(tested, composed.id, beforeRows, triggeredName)
 			if ('id' in resolved) return resolved.replaced.length === 0 ? composed : { ...composed, id: resolved.id, replaced: resolved.replaced }
@@ -1192,6 +1466,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				default: return outcome.reason
 			}
 		}
+		/** 有結果輸出的表適用這個操作的列輸出的值（結果的 ID；不一定是這個操作的結果）。 */
+		const tableGives = (entry: (typeof contributors)[number], table: WorldDecisionTable, output: string): readonly string[] => {
+			const column = operationColumnOf(entry.data.decisionTable)
+			const deciding = decidingOperations(entry.data.anchors)
+			return (Array.isArray(table.table.rules) ? table.table.rules : []).flatMap((rule) => {
+				const value = isRecord(rule) && isRecord(rule.then) && operation !== undefined && rowOperations(rule.when, column, deciding).includes(operation) ? rule.then[output] : undefined
+				return typeof value === 'string' ? [value] : []
+			})
+		}
 		const composeOutcome = async (): Promise<OutcomeResult> => {
 			const parts: OutcomePart[] = []
 			if (!tested || operation === undefined) return { reason: 'there is no operation under test', parts }
@@ -1222,19 +1505,14 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					}
 					parts.push({ key, state: 'unknown', ...(decided.targets ? { table: decided.targets } : {}) })
 					// 表沒有決定：它可能給的是適用這個操作的列輸出的結果。
-					const column = operationColumnOf(entry.data.decisionTable)
-					const deciding = decidingOperations(entry.data.anchors)
-					const rows = Array.isArray(table.table.rules) ? table.table.rules : []
 					const possible = new Set<string>()
 					// 輸出的結果不是這個操作的結果（`decision_table.outcome_missing`）時，表可能給什麼都不知道。
 					let danglingOutput = false
-					for (const rule of rows) {
-						if (!isRecord(rule) || !isRecord(rule.then) || !rowOperations(rule.when, column, deciding).includes(operation)) continue
-						const value = rule.then[output]
+					for (const value of tableGives(entry, table, output)) {
 						const found = outcomes.find(item => item.id === value)
 						if (found?.kind === 'failure') possible.add(found.id)
 						else if (found) successUnknown = true
-						else if (typeof value === 'string') danglingOutput = true
+						else danglingOutput = true
 					}
 					unknown.push({ possible: danglingOutput ? 'any' : possible, reason: tableReason(decided, table), ...(decided.status === 'failed' && decided.incomplete ? { incomplete: true as const } : {}) })
 					continue
@@ -1297,75 +1575,151 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const effectResults = new Map<RuleEffect, Promise<EffectApplication>>()
 		const applyEffect = (rule: string, effect: RuleEffect): Promise<EffectApplication> => {
 			let found = effectResults.get(effect)
-			if (!found) effectResults.set(effect, found = (async (): Promise<EffectApplication> => {
-				const ready = effectOf(effect)
-				if (!ready.ok) return { status: 'failed', message: ready.reason, ...(ready.incomplete ? { incomplete: true as const } : {}) }
-				const given: Record<string, unknown> = {}
-				for (const noun of ready.nouns) {
-					const value = await nounInput(noun, finalCount)
-					// `ready.nouns` 只有 `effect` 讀的名詞（`set` 只寫、沒讀的名詞不用給原值）；沒給值的由 bedrock 回報缺的輸入。
-					if ('value' in value) given[noun] = value.value
-					else if ('failed' in value) return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
-				}
-				for (const output of ready.outputs) {
-					const value = await outputInput(output, finalCount)
-					const type = worldOutputs(world).get(output)?.type
-					if ('stored' in value) given[output] = type ? storedToSchemaValue(value.stored, type, world.universe) : value.stored
-					else if ('missing' in value) return { status: 'missing', nouns: value.missing }
-					else return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
-				}
-				for (const variable of ready.states.values()) {
-					const value = rowStates.get(stateKey(variable.lifecycleId, variable.member)) ?? snapshotState(variable.lifecycleId, variable.member, finalCount)
-					if (value !== undefined) given[variable.input] = value
-				}
-				reachedRules.add(rule)
-				budget.remaining -= EVALUATION_COST
-				return ready.apply(given)
-			})())
+			if (!found) effectResults.set(effect, found = applyPrepared(effectOf(effect), [rule]))
 			return found
+		}
+		/** 編譯好的 `effect` 套在這一列上。`others` 是另外給了值就要一起看的名詞（{@link prepareEffect} 的 `given`）。 */
+		const applyPrepared = async (ready: PreparedEffect, rules: readonly string[], others: readonly string[] = []): Promise<EffectApplication> => {
+			if (!ready.ok) return { status: 'failed', message: ready.reason, ...(ready.incomplete ? { incomplete: true as const } : {}) }
+			const given: Record<string, unknown> = {}
+			for (const noun of ready.nouns) {
+				const value = await nounInput(noun, finalCount)
+				// `ready.nouns` 只有 `effect` 讀的名詞（`set` 只寫、沒讀的名詞不用給原值）；沒給值的由 bedrock 回報缺的輸入。
+				if ('value' in value) given[noun] = value.value
+				else if ('failed' in value) return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
+			}
+			for (const output of ready.outputs) {
+				const value = await outputInput(output, finalCount)
+				const type = worldOutputs(world).get(output)?.type
+				if ('stored' in value) given[output] = type ? storedToSchemaValue(value.stored, type, world.universe) : value.stored
+				else if ('missing' in value) return { status: 'missing', nouns: value.missing }
+				else return { status: 'failed', message: value.failed, ...(value.incomplete ? { incomplete: true as const } : {}) }
+			}
+			for (const variable of ready.states.values()) {
+				const value = rowStates.get(stateKey(variable.lifecycleId, variable.member)) ?? snapshotState(variable.lifecycleId, variable.member, finalCount)
+				if (value !== undefined) given[variable.input] = value
+			}
+			for (const noun of others) {
+				const value = await nounInput(noun, finalCount)
+				if ('value' in value) given[noun] = value.value
+			}
+			for (const rule of rules) reachedRules.add(rule)
+			budget.remaining -= EVALUATION_COST
+			const applied = ready.apply(given)
+			// 每個名詞的值都算了，它們讀到的定義和門檻都命中；算不算斷言看有沒有預期值經過那個名詞（`afterReads`）。
+			if (applied.status === 'applied' && applied.trace) for (const noun of [...applied.trace.reads.keys(), HOLDS] as const) for (const key of effectReadKeys(applied, noun)) hits.add(key)
+			return applied
 		}
 		/** 每個名詞的 after 經過的 `effect`（主張目標的 key）。 */
 		const afterEffects = new Map<string, string[]>()
+		/** 每個名詞的 after 由 `effect` 算出來時，實際讀到的定義和算到的門檻（主張目標的 key；D476 (A)）。 */
+		const afterReads = new Map<string, readonly string[]>()
+		const noteAfterReads = (nounId: string, applied: EffectApplication, read: string | typeof HOLDS = nounId) => {
+			// 讀到決策表的輸出時，那張表決定結果的分支和欄也在計算路上。
+			const tables = effectReads(applied, read).outputs.flatMap(output => throughInput(output, finalCount).passed)
+			afterReads.set(nounId, [...new Set([...afterReads.get(nounId) ?? [], ...effectReadKeys(applied, read), ...tables])])
+		}
+		/** 操作後的值求不出來的名詞。 */
+		const afterUnfinished = new Set<string>()
+		/** 一個名詞的 after 沒有算完時可能經過的：算它的每一筆 `effect`、它們可能讀到的定義，和沒有做完的決策表。 */
+		const attemptedAfter = (nounId: string): readonly string[] => {
+			if (!afterUnfinished.has(nounId)) return []
+			const keys = afterEffects.get(nounId) ?? []
+			const effects = [...effectsOf.values()].flat().filter(item => keys.includes(exampleTargetKey.effect(item.rule, item.effect.index)))
+			return [...keys, ...effects.flatMap(item => [...effectClosureKeys(item.effect), ...effectOutputs(item.effect).flatMap(id => throughInput({ kind: 'output', id }, finalCount).attempted)])]
+		}
+		/**
+		 * 算每個名詞的 after 時讀到的定義和算到的比較。確定有人讀到那個名詞的值（after 欄、用操作後的值求的定義、決策表的欄）才和直接求值的公式算到的一樣算進邊界覆蓋（11 §6，D328；{@link countAfterComparisons}），
+		 * 不看預期值符不符、算出的值有沒有超出範圍。同一筆 `effect` 裡別的名詞讀到的不算；讀到的公式的值不記，和一般公式讀到別的公式相同。
+		 */
+		const afterComparisons = new Map<string, Pick<ReturnType<typeof effectReads>, 'definitions' | 'nouns' | 'comparisons'>[]>()
+		const noteAfterComparisons = (nounId: string, applied: EffectApplication, read: string | typeof HOLDS = nounId) => {
+			if (collect) afterComparisons.set(nounId, [...afterComparisons.get(nounId) ?? [], effectReads(applied, read)])
+		}
+		/** 讀到了一個名詞操作後的值：它的比較算進這一列，一列算一次。只為結果目標合成（`targetsOnly`）時不會讀操作後的值。 */
+		const countAfterComparisons = (nounId: string) => {
+			for (const read of afterComparisons.get(nounId) ?? []) {
+				// `effect` 的紀錄分不出是哪個定義讀的：讀到的名詞算給它讀到的每個定義；讀的是操作前的值。
+				for (const definition of read.definitions) noteRead(definition, read.nouns, noun => inputs.get(noun))
+				comparisons.push(...read.comparisons)
+			}
+			afterComparisons.delete(nounId)
+		}
 		const afterValues = new Map<string, Promise<InputValue>>()
 		/** 一個名詞在受測的操作之後的值（D464 (1)，照名詞的 JSON Schema 寫）：跟著算出的結果。 */
 		const afterInput = (nounId: string): Promise<InputValue> => {
 			let found = afterValues.get(nounId)
-			if (!found) afterValues.set(nounId, found = computeAfter(nounId))
+			if (!found) afterValues.set(nounId, found = computeAfter(nounId).then((value) => {
+				if (!('value' in value)) afterUnfinished.add(nounId)
+				return value
+			}))
 			return found
 		}
 		/** 操作前的值（例子列的輸入欄）。 */
 		const beforeValue = (nounId: string): InputValue => {
 			const value = inputs.get(nounId)
+			if (value === null && picked.has(nounId) && !mayLack(world.noun(nounId)?.type)) return { failed: `this row gives null for ${world.keyOf(nounId) ?? nounId}, which ${opKey} picks, so it has no value` }
 			return value === undefined ? { missing: [nounId] } : { value }
 		}
-		const computeAfter = async (nounId: string): Promise<InputValue> => {
-			const shown = world.keyOf(nounId) ?? nounId
-			// 沒有任何結果的 `changes` 列它：不管是哪個結果都維持操作前的值（D463 (1)），不用先求出結果。
-			if (!outcomes.some(item => item.changes.includes(nounId))) return beforeValue(nounId)
-			const outcome = await actualOutcome()
+		/** after 的值看是哪個結果：求不出是哪個結果的原因，求得出時沒有。 */
+		const outcomeUnknown = (outcome: OutcomeResult, shown: string): Extract<InputValue, { failed: string }> | undefined => {
 			// 預期的結果由外部系統決定、模型算的卻是別的：模型不知道會是哪一個，after 跟著不可驗（D455 (3)）。
 			if (typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) && expectedOutcome !== outcome.id)
 				return { failed: `the row expects the outcome ${outcomeKey(expectedOutcome)}, which an outside system decides, so the model cannot compute the value of ${shown} after it`, unverifiable: true }
 			if (outcome.id === undefined) return { failed: `the outcome of ${opKey} cannot be computed (${outcome.reason}), so the value of ${shown} after it is unknown`, ...(outcome.incomplete ? { incomplete: true as const } : {}), ...(outcome.unverifiable ? { unverifiable: true as const } : {}) }
+			return undefined
+		}
+		/** 受測的操作會回傳的名詞，在這一列算出的結果之後有沒有值；求不出是哪個結果時是原因。 */
+		const returnedAfter = async (nounId: string): Promise<'returned' | 'absent' | Extract<InputValue, { failed: string }>> => {
+			const outcome = await actualOutcome()
+			return outcomeUnknown(outcome, world.keyOf(nounId) ?? nounId) ?? (outcomeReturns(outcomes.find(item => item.id === outcome.id)!, nounId) ? 'returned' : 'absent')
+		}
+		const notReturned = async (nounId: string): Promise<string> => `the outcome ${outcomeKey((await actualOutcome()).id)} does not return ${world.keyOf(nounId) ?? nounId}, so it has no value after it`
+		const computeAfter = async (nounId: string): Promise<InputValue> => {
+			const shown = world.keyOf(nounId) ?? nounId
+			// 結果的內容形狀不對（手改 Git，A 級已經報了）：改了、回傳了什麼都不知道，不能當成維持原值而報不符。
+			const repaired = outcomes.find(outcomeRepaired)
+			if (repaired) return { failed: `the content of the outcome ${repaired.key} is not valid (validate reports it), so the value of ${shown} after the operation is not known` }
+			// 沒有任何結果的 `changes` 列它、也不是回傳的：不管是哪個結果都維持操作前的值（D463 (1)），不用先求出結果。
+			if (!returned.has(nounId) && !outcomes.some(item => item.changes.includes(nounId))) return beforeValue(nounId)
+			const outcome = await actualOutcome()
+			const unknown = outcomeUnknown(outcome, shown)
+			if (unknown) return unknown
 			const record = outcomes.find(item => item.id === outcome.id)!
+			// 回傳的名詞操作前沒有值：這個結果沒有回傳它時是「沒有」。
+			if (returned.has(nounId) && !outcomeReturns(record, nounId)) return { value: null }
 			// `changes` 沒列的名詞維持操作前的值（D463 (1)）。
-			if (!record.changes.includes(nounId)) return beforeValue(nounId)
+			if (!returned.has(nounId) && !record.changes.includes(nounId)) return beforeValue(nounId)
 			const effects = (effectsOf.get(record.id) ?? []).filter(item => Object.hasOwn(item.effect.set, nounId))
 			// 列了但沒有 `effect`：已表達、模型不可驗（D455 (3)、D464 (1)），不拿操作前的值或手填的值頂替。
-			if (effects.length === 0) return { failed: `the outcome ${record.key} lists ${shown} in its changes, and no effect computes it`, unverifiable: true }
+			if (effects.length === 0) return { failed: `the outcome ${record.key} lists ${shown} in its ${returned.has(nounId) ? 'returns' : 'changes'}, and no effect computes it`, unverifiable: true }
 			const noun = world.noun(nounId)
 			let found: { value: unknown } | undefined
 			/** list 名詞已經有 `effect` 給值的欄位（key）：以欄位為單位合併（D495 (2)）。 */
 			let given: Set<string> | undefined
 			const keys = effects.map(item => exampleTargetKey.effect(item.rule, item.effect.index))
 			afterEffects.set(nounId, keys)
+			if (resizing.has(record.id)) return afterTogether(nounId, record, effects)
 			for (const item of effects) {
-				const applied = await applyEffect(item.rule, item.effect)
-				const name = `the effect at ${item.effect.path} of the Rule ${item.rule}`
+				let applied = await applyEffect(item.rule, item.effect)
+				let name = `the effect at ${item.effect.path} of the Rule ${item.rule}`
+				// 單獨算不合 `onlyIf` 時，看和別的 `effect` 合起來的那一筆（D509）；每一個單獨都合，合起來也一定合。之後仍以欄位為單位合併（D495 (2)）。
+				const joint = applied.status === 'failed' || applied.status === 'discarded' ? jointOf(item.effect) : undefined
+				if (joint && joint.with.length > 0 && (applied.status === 'failed' || applied.status === 'discarded')) {
+					const together = await applyEffect(item.rule, joint.effect)
+					// 合起來還是同一個問題，就是這一個自己的。
+					if (!('message' in together) || together.message !== applied.message)
+						name = `the map that ${name} makes together with ${joint.with.map(effect => `the effect at ${effect.path} of the Rule ${effects.find(other => other.effect === effect)?.rule}`).join(' and ')}`
+					applied = together
+				}
+				noteAfterComparisons(nounId, applied)
 				if (applied.status === 'missing') return { missing: applied.nouns }
 				if (applied.status === 'failed') return { failed: `${name} cannot be computed (${applied.message})`, ...(applied.incomplete ? { incomplete: true as const } : {}) }
 				if (applied.status === 'discarded') return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }
-				if (collect) hits.add(exampleTargetKey.effect(item.rule, item.effect.index))
+				if (collect) {
+					hits.add(exampleTargetKey.effect(item.rule, item.effect.index))
+					noteAfterReads(nounId, applied)
+				}
 				const value = applied.values.get(nounId)
 				if (noun?.type?.type === 'list') {
 					// list 名詞以欄位為單位（D495 (2)）：只比兩個 `effect` 都改的欄位，每個欄位取改它的 `effect` 算出的值，沒有 `effect` 改的欄位照抄。
@@ -1381,16 +1735,75 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					for (const field of fields) given.add(field)
 					continue
 				}
-				if (found && noun?.type && !sameSchemaValue(world, noun.type, found.value, value)) return { failed: `two effects of the outcome ${record.key} compute different values for ${shown} (${shownValue(found.value)} and ${shownValue(value)})`, conflict: true }
+				if (found && noun?.type && schemaValueRelation(world, noun.type, found.value, value) === 'different') return { failed: `two effects of the outcome ${record.key} compute different values for ${shown} (${shownValue(found.value)} and ${shownValue(value)})`, conflict: true }
 				found ??= { value }
 			}
 			return found!
 		}
-		/** 一張表對這一列（`snapshot` 是 `eventPath` 那份 Lifecycle 在那一刻的快照，`moment` 是它的步數）。同一列、同一個時刻的同一張表只 match 一次。 */
+		/** {@link computeAfter}，結果有 `effect` 用 `edit` 或整份換掉改清單時（設計 docs/rfc/research/logic-extension.md §4.2）。 */
+		const afterTogether = async (nounId: string, record: StoredOutcome, effects: readonly Readonly<{ rule: string; effect: RuleEffect }>[]): Promise<InputValue> => {
+			const shown = world.keyOf(nounId) ?? nounId
+			const type = world.noun(nounId)?.type
+			const at = (item: Readonly<{ rule: string; effect: RuleEffect }>) => `the effect at ${item.effect.path} of the Rule ${item.rule}`
+			const rules = effects.map(item => item.rule)
+			const failure = (applied: Exclude<EffectApplication, { status: 'applied' | 'discarded' }>, name: string): InputValue => applied.status === 'missing' ? { missing: applied.nouns } : { failed: `${name} cannot be computed (${applied.message})`, ...(applied.incomplete ? { incomplete: true as const } : {}) }
+			const merged = mergedEntry(record.id, nounId)
+			if ('reason' in merged) return { failed: `the effects of the outcome ${record.key} on ${shown} cannot be put together: ${merged.reason}` }
+			// 兩個 `effect` 一不一致，和模型上的比對（`operation-conclusions.ts`）用同一個條件。
+			for (const [position, left] of effects.entries()) {
+				for (const [offset, right] of effects.slice(position + 1).entries()) {
+					const pair = type && pairHolds(world, type, nounId, left.effect.set[nounId], right.effect.set[nounId], effects.map(item => item.effect.set[nounId]))
+					if (!pair) continue
+					const names = `${at(left)} and ${at(right)}`
+					if ('reason' in pair) return { failed: `${names} cannot be compared on ${shown}: ${pair.reason}` }
+					const compared = await applyPrepared(madeEffect(`pair ${record.id} ${nounId} ${position} ${offset}`, record.id, {}, { holds: pair.holds }), [left.rule, right.rule])
+					// 合成的那一份裡，兩筆都改的只留第一筆的算法：另一筆讀到的從比對來，兩筆才都算到（D476 (A)）。
+					noteAfterComparisons(nounId, compared, HOLDS)
+					if (collect) noteAfterReads(nounId, compared, HOLDS)
+					if (compared.status !== 'applied') return compared.status === 'discarded' ? { failed: `${names} cannot be compared on ${shown} (${compared.message})` } : failure(compared, `the comparison of ${names}`)
+					if (!compared.holds) return { failed: `two effects of the outcome ${record.key} do not agree on ${shown}: ${names} ${type.type === 'list' ? 'give the same item different values, or one removes an item the other changes' : 'compute different values'}`, conflict: true }
+				}
+			}
+			const { known, unknown } = connected(record.id, nounId)
+			for (const item of effectsOf.get(record.id) ?? []) if (known.some(id => Object.hasOwn(item.effect.set, id))) used?.effects.add(item.effect)
+			/**
+			 * 這一列給了值、和這些清單有 ref 的名詞，要一起看指不指得到：指到它們的（這個結果不改的；改了卻不知道怎麼改的，操作後還有沒有指到不知道，不看），和它們指到的（改了卻不知道怎麼改的也
+			 * 給操作前的值，指不到時不下結論，見下面的 `unknown`）。
+			 */
+			const linked = (nouns: readonly string[]) => {
+				const targets = new Set(nouns.flatMap(id => refReferences(world.noun(id)?.type).map(reference => reference.target)))
+				return [...inputs.keys()].filter(id => !nouns.includes(id) && !returned.has(id) && graph.computed(id) === undefined
+					&& (targets.has(id) || (!record.changes.includes(id) && refReferences(world.noun(id)?.type).some(reference => nouns.includes(reference.target)))))
+			}
+			const together = async (nouns: readonly string[]): Promise<EffectApplication> => {
+				const others = linked(nouns)
+				const set = Object.fromEntries(nouns.map(id => [id, (mergedEntry(record.id, id) as Readonly<{ entry: unknown }>).entry]))
+				return applyPrepared(madeEffect(`set ${record.id} ${nouns.join(' ')} given ${others.join(' ')}`, record.id, set, { given: others, sourceOnly: callOnly(world, operation!, effectsOf.get(record.id) ?? []) }), rules, others)
+			}
+			let applied = await together(known)
+			let left = unknown
+			// 相連的別的名詞算不出來時，這個名詞自己的值照樣算。
+			if (applied.status !== 'applied' && applied.status !== 'discarded' && known.length > 1) {
+				applied = await together([nounId])
+				left = [...unknown, ...known.slice(1)]
+			}
+			noteAfterComparisons(nounId, applied)
+			const name = effects.length === 1 ? at(effects[0]!) : `the effects of the outcome ${record.key} together (${effects.map(at).join(', ')})`
+			if (applied.status === 'discarded') {
+				if (applied.dangling && left.length > 0) return { failed: `whether every ref still points to an item after the outcome ${record.key} is not known, because the value of ${left.map(id => world.keyOf(id) ?? id).join(', ')} after it cannot be computed (${applied.message})`, unverifiable: true }
+				return { failed: `${name} computes a value of ${shown} outside its declared range or referential integrity (${applied.message})`, outOfRange: true }
+			}
+			if (applied.status !== 'applied') return failure(applied, name)
+			if (collect) {
+				for (const item of effects) hits.add(exampleTargetKey.effect(item.rule, item.effect.index))
+				noteAfterReads(nounId, applied)
+			}
+			return { value: applied.values.get(nounId) }
+		}
+		/** 一張表對這一列（`step` 是 `eventPath` 那份 Lifecycle 的步數）。同一列、同一個時刻的同一張表只 match 一次。 */
 		const decisions = new Map<string, Promise<TableOutcome>>()
 		const decide = (table: WorldDecisionTable, step: number): Promise<TableOutcome> => {
-			// 輸入不跟著路徑的 Lifecycle 變的表每一步的決定都一樣：統一用最後一步。
-			const moment = step === finalCount || step === AFTER || !eventPath || tableReadsLifecycle(table, eventPath.lifecycleId, world) ? step : finalCount
+			const moment = tableMoment(table, step)
 			const key = `${table.id}\u0000${moment}`
 			if (deciding.has(key)) return Promise.resolve({ status: 'failed', reason: `the decision table ${table.key} depends on itself (a dependency cycle; validate reports it, D468)` })
 			let found = decisions.get(key)
@@ -1401,83 +1814,125 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return found
 		}
 		/**
-		 * match 經過的主張目標（D455 第 (1) 點，只在收集時）：決定結果的分支和表的公式、Predicate 欄的計算；沒有做完（缺輸入、求不出）時，不知道會落在哪個分支，算表的
+		 * match 經過的主張目標（D455 第 (1) 點，只在收集時）：決定結果的分支和每一欄的值的計算；沒有做完（缺輸入、求不出）時，不知道會落在哪個分支，算表的
 		 * 每個分支和沒有求值的欄的定義。缺口、落在不可能的組合時確定沒有分支決定，不算分支。
 		 */
 		const match = async (table: WorldDecisionTable, moment: number): Promise<TableOutcome> => {
-			const outcome = await matchRaw(table, moment)
+			/** 任取一個值、沒有真的讀的欄。 */
+			const unread = new Set<string>()
+			const outcome = await matchRaw(table, moment, unread)
 			if (!collect) return outcome
 			const unfinished = outcome.status === 'missing' || outcome.status === 'failed'
 			const direct = new Set<string>()
 			const upstream = new Set<string>()
 			const attempted = new Set<string>()
 			for (const column of (await compiled(table)).compiled?.columns ?? []) {
-				if (column.kind === 'noun' || column.kind === 'lifecycle' || column.kind === 'output' || column.kind === 'operation') continue
+				if (column.kind === 'lifecycle' || column.kind === 'operation' || unread.has(column.id)) continue
 				// 表的欄是上游：不符時無法判斷是欄的計算錯還是表錯（owner 2026-12-19 確認）。
-				const trace = traceOf(column.target, NO_DEFINITIONS)
-				for (const key of trace.upstream) upstream.add(key)
-				if (traces.has(column.target) || unfinished) for (const key of trace.attempted) attempted.add(key)
+				const computed = column.kind === 'noun' ? graph.computed(column.target) : undefined
+				const definition = column.kind === 'noun' ? (computed && computed.kind !== 'output' ? computed.target : undefined) : column.kind === 'output' ? undefined : column.target
+				if (definition !== undefined) {
+					const trace = traceOf(definition, NO_DEFINITIONS, moment)
+					for (const key of trace.upstream) upstream.add(key)
+					if (unfinished) for (const key of trace.attempted) attempted.add(key)
+					continue
+				}
+				const { passed, attempted: possible } = throughInput(column.kind === 'output' ? { kind: 'output', id: column.target } : computed ? { kind: 'output', id: computed.target } : { kind: 'noun', id: column.target }, moment)
+				for (const key of passed) upstream.add(key)
+				if (unfinished) for (const key of possible) attempted.add(key)
 			}
 			if (outcome.status === 'decided' || outcome.status === 'contradiction') for (const branch of outcome.deciding) direct.add(exampleTargetKey.branch(table.id, branch))
 			else if (unfinished) attempted.add(exampleTargetKey.table(table.id))
 			for (const key of direct) hits.add(key)
-			return { ...outcome, targets: { direct: [...direct], upstream: [...upstream], attempted: [...attempted] } }
+			const targets = { direct: [...direct], upstream: [...upstream], attempted: [...attempted] }
+			tableTargets.set(`${table.id}\u0000${moment}`, targets)
+			return { ...outcome, targets }
 		}
-		const matchRaw = async (table: WorldDecisionTable, moment: number): Promise<TableOutcome> => {
-			const snapshot = snapshotAt(moment)
+		/** 決策表的一欄在這一列、這個時刻的值（`value` 是讀到的寫法，`literal` 是 match 的寫法），或沒有值的原因。 */
+		const columnInput = async (ready: CompiledDecisionTable, column: CompiledDecisionTable['columns'][number], moment: number): Promise<Readonly<{ value: unknown; literal: unknown } | { missing: string } | { failed: Extract<TableOutcome, { status: 'failed' }> }>> => {
+			let value: unknown
+			if (column.kind === 'noun' || column.kind === 'output') {
+				// 由定義算出的名詞照它的定義算，另一張表的輸出照那張表決定（D468；每張表各自檢查）。
+				const computed = column.kind === 'noun' ? await nounInput(column.target, moment) : await outputInput(column.target, moment)
+				if (moment === AFTER && column.kind === 'noun') countAfterComparisons(column.target)
+				if ('failed' in computed) return { failed: { status: 'failed', reason: `the column ${column.display}: ${computed.failed}`, ...(computed.incomplete ? { incomplete: true as const } : {}), ...(computed.unverifiable ? { unverifiable: true as const } : {}) } }
+				if ('missing' in computed) {
+					return { missing: column.kind === 'noun' && !graph.computed(column.target) ? column.display : `${column.display} (needs ${nounNames(computed.missing)})` }
+				}
+				value = 'stored' in computed ? computed.stored : computed.value
+			}
+			// 操作欄（D489 (2)）：值是受測的操作（D464 (1)）；沒有受測的操作、或不是這張表決定的操作時，算這一列沒給。
+			else if (column.kind === 'operation') value = operation !== undefined && column.type.type === 'enum' && column.type.values.some(item => item.id === operation) ? operation : undefined
+			else if (column.kind === 'lifecycle') {
+				const member = (ready.table.inputs.find(input => input.id === column.id)?.source as Readonly<{ member?: readonly string[] }> | undefined)?.member
+				// 操作之後（D493 (1)(3)）：受測的操作觸發的 Lifecycle 讀操作後的快照。
+				const after = moment === AFTER ? await afterState(column.target, member) : 'unchanged'
+				if (after !== 'unchanged' && 'failed' in after) return { failed: { status: 'failed', reason: `the column ${column.display}: ${after.failed}`, ...(after.incomplete ? { incomplete: true as const } : {}), ...(after.unverifiable ? { unverifiable: true as const } : {}) } }
+				if (after !== 'unchanged') value = after.state
+				else if (eventPath && column.target === eventPath.lifecycleId) value = snapshotAt(moment)?.find(state => sameMember(state.member, member))?.state
+				else value = rowStates.get(stateKey(column.target, member))
+			}
+			else {
+				const result = await evaluate(column.target, moment)
+				if (result.value?.status === 'failed') {
+					if (result.value.code === 'RESULT_OUT_OF_RANGE') return { failed: { status: 'failed', reason: result.value.message, outOfRange: { definition: result.value.definition ?? column.target, message: result.value.message } } }
+					return { failed: { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads fails (${result.value.code}: ${result.value.message})`, ...(result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) } }
+				}
+				if (result.failed !== undefined) return { failed: { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads ${result.failed}`, ...(result.incomplete ? { incomplete: true as const } : {}), ...(result.unverifiable ? { unverifiable: true as const } : {}) } }
+				if (result.missing) return { missing: `${column.display} (needs ${nounNames(result.missing)})` }
+				value = result.value?.status === 'value' ? result.value.value : undefined
+			}
+			if (value === undefined) return { missing: column.kind === 'lifecycle' ? `${column.display} (a state: the row has no state column for it${eventPath && column.target === eventPath.lifecycleId ? ', and the eventPath was not walked' : ''})` : column.display }
+			const raw = value
+			if (column.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value)) value = column.type.values.find(item => item.value === value)?.id ?? value
+			return { value: raw, literal: literalFor(column.type, value as StoredInput | null) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value } }
+		}
+		/**
+		 * 這一列確定不在一張表宣告不可能的組合裡（{@link RowsSelecting}）。表沒有決定（例如少給了一欄）時只看宣告寫到的欄：那些欄都要有值，其他欄是什麼都不影響。
+		 */
+		const outsideDeclared = async (table: WorldDecisionTable): Promise<boolean> => {
+			const declared = table.table.infeasible
+			if (declared === undefined || (Array.isArray(declared) && declared.length === 0)) return true
+			const { compiled: ready } = await compiled(table)
+			if (!ready) return false
+			const read = new Set((ready.table.infeasible ?? []).flatMap(item => Object.keys(item.when)))
+			// 受測的操作回傳的名詞操作前沒有值：match 任取一個，看不出在不在組合裡。
+			if (operation === undefined || [...returnedColumnsOfOthers(world, table, operation, returned)].some(id => read.has(id))) return false
+			const decided = await decide(table, finalCount)
+			if (decided.status !== 'missing' && decided.status !== 'failed') return decided.status !== 'infeasible'
+			const literals: Record<string, unknown> = {}
+			for (const column of ready.columns) {
+				const input = read.has(column.id) ? await columnInput(ready, column, finalCount) : { literal: anyLiteral(column.type) }
+				if (!('literal' in input)) return false
+				literals[compiledName(column.id)] = input.literal
+			}
+			return matchDecisionTable(ready.handle, literals as never).success
+		}
+		const matchRaw = async (table: WorldDecisionTable, moment: number, unread: Set<string>): Promise<TableOutcome> => {
 			const check = await compiled(table)
 			if (!check.compiled) {
 				const reason = uncompiledReason(check.findings)
 				return { status: 'failed', reason: `the decision table ${table.key} cannot be evaluated (${reason.message})`, ...(reason.code === 'decision_table.check_incomplete' ? { incomplete: true as const } : {}) }
 			}
-			const sources = new Map(check.compiled.table.inputs.map(column => [column.id, column.source]))
 			const literals: Record<string, unknown> = {}
 			const rawValues = new Map<string, unknown>()
 			const missing: string[] = []
+			// 受測的操作回傳的名詞操作前沒有值，也不能當輸入欄。適用這個操作的列都不看讀它的欄時，那一欄是什麼值都不影響決定：任取一個（bedrock 每一欄都要有值），不算缺輸入。
+			const unaffecting = operation === undefined ? undefined : returnedColumnsOfOthers(world, table, operation, returned)
 			for (const column of check.compiled.columns) {
-				let value: unknown
-				if (column.kind === 'noun' || column.kind === 'output') {
-					// 由定義算出的名詞照它的定義算，另一張表的輸出照那張表決定（D468；每張表各自檢查）。
-					const computed = column.kind === 'noun' ? await nounInput(column.target, moment) : await outputInput(column.target, moment)
-					if ('failed' in computed) return { status: 'failed', reason: `the column ${column.display}: ${computed.failed}`, ...(computed.incomplete ? { incomplete: true as const } : {}), ...(computed.unverifiable ? { unverifiable: true as const } : {}) }
-					if ('missing' in computed) {
-						if (column.kind === 'noun' && !graph.computed(column.target)) missing.push(column.display)
-						else missing.push(`${column.display} (needs ${nounNames(computed.missing)})`)
-						continue
-					}
-					value = 'stored' in computed ? computed.stored : computed.value
-				}
-				// 操作欄（D489 (2)）：值是受測的操作（D464 (1)）；沒有受測的操作、或不是這張表決定的操作時，算這一列沒給。
-				else if (column.kind === 'operation') value = operation !== undefined && column.type.type === 'enum' && column.type.values.some(item => item.id === operation) ? operation : undefined
-				else if (column.kind === 'lifecycle') {
-					const member = (sources.get(column.id) as Readonly<{ member?: readonly string[] }> | undefined)?.member
-					// 操作之後（D493 (1)(3)）：受測的操作觸發的 Lifecycle 讀操作後的快照。
-					const after = moment === AFTER ? await afterState(column.target, member) : 'unchanged'
-					if (after !== 'unchanged' && 'failed' in after) return { status: 'failed', reason: `the column ${column.display}: ${after.failed}`, ...(after.incomplete ? { incomplete: true as const } : {}), ...(after.unverifiable ? { unverifiable: true as const } : {}) }
-					if (after !== 'unchanged') value = after.state
-					else if (eventPath && column.target === eventPath.lifecycleId) value = snapshot?.find(state => sameMember(state.member, member))?.state
-					else value = rowStates.get(stateKey(column.target, member))
-				}
-				else {
-					const result = await evaluate(column.target, moment)
-					if (result.value?.status === 'failed') {
-						if (result.value.code === 'RESULT_OUT_OF_RANGE') return { status: 'failed', reason: result.value.message, outOfRange: { definition: result.value.definition ?? column.target, message: result.value.message } }
-						return { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads fails (${result.value.code}: ${result.value.message})`, ...(result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
-					}
-					if (result.failed !== undefined) return { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads ${result.failed}`, ...(result.incomplete ? { incomplete: true as const } : {}), ...(result.unverifiable ? { unverifiable: true as const } : {}) }
-					if (result.missing) {
-						missing.push(`${column.display} (needs ${nounNames(result.missing)})`)
-						continue
-					}
-					value = result.value?.status === 'value' ? result.value.value : undefined
-				}
-				if (value === undefined) {
-					missing.push(column.kind === 'lifecycle' ? `${column.display} (a state: the row has no state column for it${eventPath && column.target === eventPath.lifecycleId ? ', and the eventPath was not walked' : ''})` : column.display)
+				if (unaffecting?.has(column.id)) {
+					unread.add(column.id)
+					literals[compiledName(column.id)] = anyLiteral(column.type)
 					continue
 				}
-				rawValues.set(column.id, value)
-				if (column.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value)) value = column.type.values.find(item => item.value === value)?.id ?? value
-				literals[compiledName(column.id)] = literalFor(column.type, value as StoredValue) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
+				const input = await columnInput(check.compiled, column, moment)
+				if ('failed' in input) return input.failed
+				if ('missing' in input) {
+					missing.push(input.missing)
+					continue
+				}
+				rawValues.set(column.id, input.value)
+				literals[compiledName(column.id)] = input.literal
 			}
 			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give`, inputs: missing }
 			if (collect && !targetsOnly && !tableValues.has(table.id)) tableValues.set(table.id, rawValues)
@@ -1507,7 +1962,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						return
 					}
 					infeasibleTables.add(table.id)
-					return report('knownContradiction', 'example.infeasible', path, `This row falls in a combination the decision table ${table.key} declares infeasible (${outcome.combinations.join(', ')}), so the example and the declaration conflict: an infeasible combination is outside the table's domain, not a gap (D371, D379).`, { ...extra, table: table.id })
+					return report('knownContradiction', 'example.infeasible', path, `This row falls in a combination the decision table ${table.key} declares infeasible (${outcome.combinations.map(name => infeasibleAt(table, name)).join(', ')}), so the example and the declaration conflict: an infeasible combination is outside the table's domain, not a gap (D371, D379).`, { ...extra, table: table.id })
 				case 'contradiction': return report('unfinished', 'example.not_evaluable', path, `The rules of the decision table ${table.key} that match this row disagree (the table's contradiction is reported on the table), so ${what} has no single answer.`, extra)
 				case 'missing': return report('unfinished', 'example.not_evaluable', path, `${what} cannot be computed: ${outcome.reason}.`, extra)
 				case 'failed':
@@ -1517,6 +1972,38 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 		}
 
+		/** 這一列的輸入確定是主張問「選不選得到 `id`」時的合法輸入（{@link RowsSelecting}）；已經算出 `id` 時才問。 */
+		const legalInput = async (id: string): Promise<boolean> => {
+			const walked = new Set([...stateColumns.values()].map(columnId => columns.get(columnId)!.info.target))
+			if (eventPath) walked.add(eventPath.lifecycleId)
+			for (const lifecycleId of walked) {
+				const before = beforeRows(lifecycleId, false)
+				if ('reason' in before || before.rows.length === 0) return false
+			}
+			// 主張讀到的來源：給 `id`、給換成它的結果，或給排在它們前面的失敗。讀到的每張表，宣告的組合都不會發生。
+			const starts = outcomes.filter(start => start.source !== 'environment' && replacementsFrom(tested!, [start.id]).has(id))
+			const asked = (given: string) => {
+				const outcome = outcomes.find(item => item.id === given)
+				return !outcome || starts.some(start => start.kind === 'success' || (outcome.kind === 'failure' && outcomeOrder.get(given)! <= outcomeOrder.get(start.id)!))
+			}
+			const references: ExpressionReference[] = []
+			for (const entry of contributors) {
+				const output = outcomeOutputsOf(entry.data.decisionTable)[0]
+				if (output === undefined) {
+					for (const anchor of entry.anchors) if (anchor.outcome !== undefined && anchor.predicate !== undefined && asked(anchor.outcome)) references.push({ path: '', kind: 'predicate', target: anchor.predicate, definition: entry.rule })
+					continue
+				}
+				const table = world.decisionTableOf(entry.rule)
+				const ready = table && (await compiled(table)).compiled
+				if (!ready || !await outsideDeclared(table)) return false
+				const all = tableGives(entry, table, output).some(asked)
+				references.push(...columnReferences(ready.columns.filter(column => all || (ready.table.infeasible ?? []).some(item => Object.hasOwn(item.when, column.id))), entry.rule))
+			}
+			const reads = outputsRead(world, references)
+			if ('reason' in reads) return false
+			for (const table of new Set([...reads.outputs].map(output => worldOutputs(world).get(output)?.table))) if (!table || !await outsideDeclared(table)) return false
+			return true
+		}
 		type ShownExpect = { actual?: ExampleCellValue; status: ExampleResultStatus; code?: string }
 		/** 結果欄（D464 (1)）：預期的結果和模型合成的結果比對。主張目標：預期或算出的結果的錨點（預期成功時是全部錨點）是直接的，其他錨點是上游。 */
 		const checkOutcome = async (columnId: string, expected: unknown, at: string, shown: ShownExpect) => {
@@ -1535,7 +2022,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						continue
 					}
 					const isDirect = expectedRecord?.kind === 'success' || part.outcome === expected || part.outcome === result.id
-					const trace = part.predicate === undefined ? undefined : traceOf(part.predicate, isDirect ? new Set([part.predicate]) : NO_DEFINITIONS)
+					const trace = part.predicate === undefined ? undefined : traceOf(part.predicate, isDirect ? new Set([part.predicate]) : NO_DEFINITIONS, finalCount)
 					;(isDirect ? direct : upstream).push(part.key)
 					if (part.state === 'unknown') attempted.push(part.key, ...trace?.attempted ?? [])
 					if (trace) {
@@ -1576,9 +2063,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const value = await afterInput(info.target)
 			const outcome = await actualOutcome()
 			if (collect) {
-				const keys = afterEffects.get(info.target) ?? []
-				const unfinished = !('value' in value)
-				pendingChecks.push({ shown, direct: keys, upstream: outcome.parts.flatMap(part => [part.key, ...part.table?.direct ?? []]), attempted: unfinished ? keys : [] })
+				countAfterComparisons(info.target)
+				// `effect` 讀到的是上游（D476 (A)、(C)）；沒有算完時，算它可能讀到的每一個。
+				pendingChecks.push({ shown, direct: afterEffects.get(info.target) ?? [], upstream: [...outcome.parts.flatMap(part => [part.key, ...part.table?.direct ?? []]), ...afterReads.get(info.target) ?? []], attempted: attemptedAfter(info.target) })
 			}
 			if ('missing' in value) {
 				report('unfinished', 'example.not_evaluable', at, `The value of ${info.display} cannot be computed: it reads ${nounNames(value.missing)}, which ${value.missing.length === 1 ? 'is' : 'are'} not an input column of this examples table (D312 point 5, D464).`, extra)
@@ -1601,8 +2088,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			shown.actual = value.value as ExampleCellValue
 			const wanted = storedToSchemaValue(expected, type, world.universe, world.lists)
-			if (!sameSchemaValue(world, type, wanted, value.value))
-				report('knownContradiction', 'example.mismatch', at, `${info.display}: the row expects ${shownValue(wanted)}, and the model computes ${shownValue(value.value)} after ${opKey} gives ${outcomeKey(outcome.id)} (D464).`, extra)
+			const relation = schemaValueRelation(world, type, wanted, value.value)
+			if (relation === 'unordered') orderOnly(at, info.display, shownValue(wanted), shownValue(value.value), extra)
+			else if (relation === 'different') {
+				if (value.value === null && returned.has(info.target)) report('knownContradiction', 'example.mismatch', at, `${info.display}: the row expects ${shownValue(wanted)}, but ${await notReturned(info.target)}; leave ${info.display} out of this row, or return it from that outcome (D464).`, extra)
+				else report('knownContradiction', 'example.mismatch', at, `${info.display}: the row expects ${shownValue(wanted)}, and the model computes ${shownValue(value.value)} after ${opKey} gives ${outcomeKey(outcome.id)} (D464).`, extra)
+			}
 		}
 
 		// 4. 路徑上有 guard 的條件事件：用那一刻的快照和這一列的值求那張表，決策要產生這個事件（11 §7.4 的推得）。
@@ -1650,7 +2141,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				continue
 			}
 			const region = pathDerived.regions.get(step.event) ?? []
-			const known = new Map<string, StoredValue>()
+			const known = new Map<string, StoredInput>()
 			const missingInputs: string[] = []
 			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
 			for (const key of new Set(region.flatMap(box => Object.keys(box)))) {
@@ -1688,7 +2179,81 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				derivedMissing.set(step.index, entry)
 				continue
 			}
+			// 有操作的 `events` 讀不懂（手改 Git）：可能是它觸發的，不能說不會發生。
+			if (pathDerived.unreadable !== undefined) {
+				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${pathDerived.unreadable} (11 §7.4, D463).`, extra)
+				continue
+			}
 			report('knownContradiction', 'example.mismatch', rowAt, `${where}, but with this row's values and the state there the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select no outcome that triggers ${eventName} (the operations' params and text-only anchors are left open) (11 §7.4, D463, D493).`, extra)
+		}
+
+		// 4c. 系統自己挑的值（D524 (7)，見檔頭）：算出的結果沒有挑的寫 `null`，有挑的要符合限制。求不出結果時不判斷。
+		/** 這一列給的值合不合一條 `choice` 的 Predicate。 */
+		const checkChoiceRule = async (rule: string, predicate: string, outcome: StoredOutcome) => {
+			const nouns = predicateReads(world, predicate, new Set(chosenNouns(outcome)))
+			// 沒有欄、或已經報過寫了 `null` 的：求不出來是因為它，不再報一次。
+			if (nouns.length === 0 || nouns.some(noun => !('value' in beforeValue(noun)))) return
+			const at = `${rowAt}/values/${jsonPointer('', nounColumns.get(nouns[0]!)!).slice(1)}`
+			const shown = world.keyOf(predicate) ?? predicate
+			const extra: Partial<ExampleFindingDetail> = { layer: 'operation', operation: operation!, outcome: outcome.id, definition: predicate, rule }
+			const result = await evaluate(predicate, finalCount)
+			const status = invariantStatus(result)
+			if (collect) checks.push({ result: status === 'holds' ? 'passed' : status === 'violated' ? 'mismatch' : 'not_evaluable', ...traceOf(predicate, new Set([predicate]), finalCount) })
+			if (status === 'holds') return
+			const names = nounNames(nouns)
+			const why = invariantReason(result, nounNames)
+			if (status === 'violated') report('knownContradiction', 'example.mismatch', at, `${names}: the row gives ${nouns.map(noun => shownValue(inputs.get(noun))).join(', ')}, and ${outcome.key} may only pick what meets the choice Rule ${rule}, whose Predicate ${shown} is false for this row (D524).`, extra)
+			else if (status === 'incomplete') report('checkIncomplete', 'example.evaluation_incomplete', at, `Whether the picked ${names} meets the choice Rule ${rule} was not checked: ${why} (11 §7.4).`, extra)
+			else if (status === 'outOfRange') report('knownContradiction', 'formula.result_out_of_range', at, `With this row's inputs, all within their declared ranges, computing the Predicate ${shown} of the choice Rule ${rule} gives a result outside its declared range (${why}) (D314).`, { ...extra, definition: (result.value?.status === 'failed' ? result.value.definition : undefined) ?? predicate })
+			else report('unfinished', 'example.not_evaluable', at, `Whether the picked ${names} meets the choice Rule ${rule} cannot be computed: ${why} (D524).`, extra)
+		}
+		/** `fresh` 的值和要加進去的清單現有的識別值、同一次加進去的別的 `fresh` 都不同。 */
+		const checkFresh = (outcome: StoredOutcome) => {
+			const added = new Map<string, Map<string, string>>()
+			for (const { noun, lists } of freshUses(world, operation!, outcome)) {
+				const found = beforeValue(noun)
+				if (!('value' in found)) continue
+				const at = `${rowAt}/values/${jsonPointer('', nounColumns.get(noun)!).slice(1)}`
+				const extra: Partial<ExampleFindingDetail> = { layer: 'operation', operation: operation!, outcome: outcome.id }
+				const name = world.keyOf(noun) ?? noun
+				const value = JSON.stringify(found.value)
+				for (const id of lists) {
+					const type = world.noun(id)?.type
+					const identity = type?.type === 'list' ? type.fields.find(field => field.id === type.identity)?.key : undefined
+					if (identity === undefined) continue
+					const list = world.keyOf(id) ?? id
+					const before = beforeValue(id)
+					if (!('value' in before)) report('unfinished', 'example.not_evaluable', at, `Whether the picked ${name} differs from every ${identity} in ${list} cannot be computed: ${list} is not an input column of this examples table (D524).`, extra)
+					else if (Array.isArray(before.value) && before.value.some(item => isRecord(item) && JSON.stringify(item[identity]) === value)) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(found.value)}, which ${list} already has as its ${identity}; ${outcome.key} picks a fresh value, different from all of them (D524).`, extra)
+					const others = added.get(id) ?? new Map<string, string>()
+					const same = others.get(value)
+					if (same !== undefined) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(found.value)}, the same as ${same}, and ${outcome.key} adds both to ${list} as fresh values, so they must differ (D524).`, extra)
+					added.set(id, others.set(value, name))
+				}
+			}
+		}
+		if (picked.size > 0 && operation !== undefined) {
+			// 預期由外部系統決定的結果時照列寫的那個（D489 (3)）。
+			const id = typeof expectedOutcome === 'string' && givenElsewhere.has(expectedOutcome) ? expectedOutcome : (await actualOutcome()).id
+			const outcome = outcomes.find(item => item.id === id)
+			if (outcome && !outcomes.some(outcomeRepaired)) {
+				const own = new Set(chosenNouns(outcome))
+				for (const noun of picked) {
+					const column = nounColumns.get(noun)
+					const name = world.keyOf(noun) ?? noun
+					if (column === undefined) {
+						if (own.has(noun)) pickMissing.set(noun, (pickMissing.get(noun) ?? new Set()).add(row.id))
+						continue
+					}
+					const given = inputs.get(noun)
+					const at = `${rowAt}/values/${jsonPointer('', column).slice(1)}`
+					const extra: Partial<ExampleFindingDetail> = { layer: 'operation', operation, outcome: outcome.id }
+					if (!own.has(noun) && given !== null) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives ${shownValue(given)}, but this row gives ${outcome.key}, which does not pick ${name}; write null (D524).`, extra)
+					else if (own.has(noun) && given === null && !mayLack(world.noun(noun)?.type)) report('knownContradiction', 'example.mismatch', at, `${name}: the row gives null, but this row gives ${outcome.key}, which picks ${name}; write the value it picks (D524).`, extra)
+				}
+				for (const { rule, predicate } of choiceRules(world, operation, outcome.id)) await checkChoiceRule(rule, predicate, outcome)
+				checkFresh(outcome)
+			}
 		}
 
 		// 5. 預期欄：比對。
@@ -1701,7 +2266,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				await checkOutcome(columnId, expected, at, shown)
 				continue
 			}
-			// after 欄（D464 (1)）：有 `definedBy` 的名詞用操作後的值重算定義（D468），其他名詞照結果的 `changes` 和 `effect` 算。
+			// after 欄（D464 (1)）：有 `definedBy` 的名詞用操作後的值重算定義（D468），其他名詞照結果的 `changes`、`returns` 和 `effect` 算。
+			// 操作回傳的、有 `definedBy` 的名詞也一樣，不看是不是這個結果回傳的（D515）。
 			if (entry.info.kind === 'after' && !graph.computed(entry.info.target)) {
 				await checkAfter(columnId, entry.info, expected, at, shown)
 				continue
@@ -1712,13 +2278,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const expectedOf = expectTarget(after ? { ...entry.info, kind: 'noun' } : entry.info)
 			const kind = expectedOf.kind
 			const operationExtra: Partial<ExampleFindingDetail> = after && operation !== undefined ? { operation } : {}
-			/** after 欄的定義經過的 `effect` 算上游（D455 (1)）。 */
-			const effectKeys = after ? [...new Set([...afterEffects.values()].flat())] : []
 			if (kind === 'output') {
 				const output = expectedOf.output!
 				const extra: Partial<ExampleFindingDetail> = { column: columnId, layer: 'decision', ...operationExtra }
 				const outcome = await decide(output.table, moment)
-				if (collect) pendingChecks.push({ shown, direct: outcome.targets?.direct ?? [], upstream: [...outcome.targets?.upstream ?? [], ...effectKeys], attempted: outcome.targets?.attempted ?? [] })
+				if (collect) pendingChecks.push({ shown, direct: outcome.targets?.direct ?? [], upstream: outcome.targets?.upstream ?? [], attempted: outcome.targets?.attempted ?? [] })
 				if (outcome.status !== 'decided') {
 					undecided(outcome, output.table, at, `the expected ${entry.info.display}`, extra)
 					continue
@@ -1735,10 +2299,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const target = expectedOf.target
 			const extra: Partial<ExampleFindingDetail> = { column: columnId, layer, definition: target, ...operationExtra }
 			const result = await evaluate(target, moment)
-			if (collect) {
-				const trace = traceOf(target, new Set([target]))
-				pendingChecks.push({ shown, ...trace, upstream: [...trace.upstream, ...effectKeys] })
-			}
+			// after 欄的定義經過的 `effect` 和它們讀到的算上游（D455 (1)、D476 (A)）；算完定義才知道經過哪些。
+			if (collect) pendingChecks.push({ shown, ...traceOf(target, new Set([target]), moment) })
 			if (result.missing) {
 				report('unfinished', 'example.not_evaluable', at, `The expected ${entry.info.display} cannot be computed: it reads ${nounNames(result.missing)}, which ${result.missing.length === 1 ? 'is' : 'are'} not an input column of this examples table (D312 point 5).`, extra)
 				continue
@@ -1757,8 +2319,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				continue
 			}
 			shown.actual = value.value
-			if (!sameComputed(world, expected, value))
-				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${Array.isArray(value.value) ? JSON.stringify(value.value) : String(value.value)}${after ? ` after ${opKey}` : ''}.`, extra)
+			const declared = entry.info.type
+			const relation = computedRelation(world, expected, value, declared?.type === 'states' ? undefined : declared)
+			if (relation === 'unordered') orderOnly(at, entry.info.display, label(world, expected), shownValue(value.value), extra)
+			if (relation === 'different')
+				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${shownValue(value.value)}${after ? ` after ${opKey}` : ''}.`, extra)
 			else if (!after) expectedDefinitions.push(target)
 		}
 		// 6. 給齊了輸入的其他決策表（D380）：這一列寫出這個組合就是主張它會發生，落在宣告的不可能的組合裡是已知矛盾（D379）。表有 `eventPath` 那份
@@ -1822,7 +2387,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			// 主張目標：錨點的 Predicate 本身就是斷言（預期成立）；依位置進來、求不出而被排除的列不算命中（D355）。
 			if (collect && !(status === 'notEvaluable' && via === 'position')) {
 				const key = exampleTargetKey.invariant(anchor.key)
-				const trace = traceOf(anchor.predicate, new Set([anchor.predicate]))
+				const trace = traceOf(anchor.predicate, new Set([anchor.predicate]), after ? AFTER : finalCount)
 				hits.add(key)
 				checks.push({ result: status === 'holds' ? 'passed' : status === 'violated' ? 'mismatch' : 'not_evaluable', direct: [key, ...trace.direct], upstream: trace.upstream, attempted: trace.attempted })
 			}
@@ -1879,9 +2444,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: row.id, via: 'position', status })
 			if (collect && status !== 'notEvaluable') {
 				const key = exampleTargetKey.invariant(anchor.key)
-				const trace = traceOf(anchor.predicate, new Set([anchor.predicate]))
+				const trace = traceOf(anchor.predicate, new Set([anchor.predicate]), AFTER)
 				hits.add(key)
-				checks.push({ result: status === 'holds' ? 'passed' : status === 'violated' ? 'mismatch' : 'not_evaluable', direct: [key, ...trace.direct], upstream: [...trace.upstream, ...new Set([...afterEffects.values()].flat())], attempted: trace.attempted })
+				checks.push({ result: status === 'holds' ? 'passed' : status === 'violated' ? 'mismatch' : 'not_evaluable', direct: [key, ...trace.direct], upstream: trace.upstream, attempted: trace.attempted })
 			}
 			if (status === 'holds') continue
 			const where = `This row tests ${opKey} and the model gives ${outcomeKey(outcome.id)}, which is ${anchor.display}`
@@ -1894,6 +2459,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (outOfRangeReported.has(failing)) continue
 				outOfRangeReported.add(failing)
 				report('knownContradiction', 'formula.result_out_of_range', rowAt, `With this row's values after ${opKey}, computing the Predicate ${shown} of the invariant anchor of the Rule ${anchor.rule} gives a result of ${world.keyOf(failing) ?? failing} outside its declared range (${why}) (D314).`, { layer: 'formula', definition: failing })
+			}
+		}
+		if (!collect && outcomeMemo !== undefined && !contradicted) {
+			const { id } = await outcomeMemo
+			if (id !== undefined && !selected.has(id)) {
+				// 這裡的求值只為了判斷列算不算數，不算「列求值到這個定義」（證據層級，D265）。
+				targetsOnly = true
+				if (await legalInput(id)) selected.add(id)
+				targetsOnly = false
 			}
 		}
 		// 操作的結果目標（D491 (2)）：列的受測的操作是這個操作、算出的結果是它就命中；模型算不出的結果（外部系統、事件不可用決定的）看列的結果欄。結果欄不符時預期
@@ -1923,11 +2497,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		if (collect) {
 			const formulas = new Map<string, ExampleValue>()
 			for (const [id, result] of settled) if (!targetsOnlySettled.has(id) && result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
-			rowFacts.push({ row: row.id, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
+			rowFacts.push({ row: row.id, definitions: readDefinitions, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
 			for (const pending of pendingChecks) checks.push({ result: checkResultOf(pending.shown.status), direct: pending.direct, upstream: pending.upstream, attempted: pending.attempted })
 			rowTargets.push({ row: row.id, hits: [...hits], checks, ...(uncheckedTargets.length > 0 ? { unchecked: [...new Set(uncheckedTargets)] } : {}) })
 		}
 		finish()
+	}
+	for (const [noun, rows] of pickMissing) {
+		const name = world.keyOf(noun) ?? noun
+		findings.push({ level: 'advisory', kind: 'unfinished', code: 'example.not_evaluable', path: '/examples/inputs', message: `${rows.size === 1 ? 'One row gives' : `${rows.size} rows give`} an outcome that picks ${name}, which is not an input column of this examples table, so what it picks was not checked. Add an input column for ${name}, with null in the rows whose outcome does not pick it (D524).`, example: { rows: [...rows], layer: 'operation', ...(operation === undefined ? {} : { operation }) } })
 	}
 	for (const [step, entry] of derivedMissing) {
 		const rows = [...entry.rows]
@@ -1938,7 +2516,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const rows = [...entry.rows]
 		findings.push({ level: 'advisory', kind: 'unfinished', code: 'example.not_evaluable', path: `/eventPath/events/${step}`, message: `The eventPath takes ${entry.event} at step ${step}, which the decision table${tables.length === 1 ? '' : 's'} ${tables.join(', ')} guard${tables.length === 1 ? 's' : ''}, but ${rows.length} row(s) do not give what ${tables.length === 1 ? 'the table reads' : 'the tables read'} (${[...entry.inputs].join('; ')}), so whether the decision produces the event cannot be computed for them: ${rows.join(', ')} (D312 point 5, D381).`, example: { rows, layer: 'lifecycle', event: entry.event } })
 	}
-	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts, targets: rowTargets, budgetExhausted, reached: reachedRules }
+	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts, targets: rowTargets, budgetExhausted, reached: reachedRules, ...(operation === undefined || collect ? {} : { selected: { operation, outcomes: selected } }) }
 }
 
 /** 一列對一個 Predicate 的求值結果換成 {@link InvariantRowStatus}：超過上限是檢查沒有完成，依賴的公式超出範圍是 D314 的矛盾，其他求不出值的是求不出。 */
@@ -2112,7 +2690,17 @@ function tableIndex(world: ExpressionWorld): TableIndex {
 	return index
 }
 
-type TableInput = Readonly<{ source: Readonly<{ noun?: unknown; formula?: unknown; predicate?: unknown; output?: unknown; lifecycleId?: unknown; member?: unknown; operation?: unknown }> }>
+/** 一欄的值域裡的任何一個值（給不影響決定的欄）。 */
+function anyLiteral(type: ValueType): unknown {
+	const value = 'optional' in type && type.optional ? null
+		: type.type === 'boolean' ? true
+			: type.type === 'enum' ? type.values[0]!.id
+				: type.type === 'states' ? type.states[0]!
+					: type.min ?? type.max ?? '0'
+	return literalFor(type, value)
+}
+
+type TableInput = Readonly<{ id: string; source: Readonly<{ noun?: unknown; formula?: unknown; predicate?: unknown; output?: unknown; lifecycleId?: unknown; member?: unknown; operation?: unknown }> }>
 
 function tableInputs(table: WorldDecisionTable): readonly TableInput[] {
 	return (Array.isArray(table.table.inputs) ? table.table.inputs : []).filter((column): column is JsonObject & TableInput => isRecord(column) && isRecord(column.source))
@@ -2121,7 +2709,7 @@ function tableInputs(table: WorldDecisionTable): readonly TableInput[] {
 /**
  * 一個例子表的列給齊了全部輸入的決策表（D380）：每個輸入欄都有值——名詞欄是例子表的輸入名詞；公式、Predicate 欄的閉包只讀這些名詞；Lifecycle 欄是 `eventPath`
  * 那份 Lifecycle（值來自路徑的快照），或同一個 member 的狀態欄（D354）。每一列都給每個輸入欄（11 §2），所以是 Scenario 層級的集合。一致性檢查和 Impact
- * （例子列的依賴，21 §5〔推得：D330、D357、D380〕）用同一份。由定義算出的名詞和決策表的輸出（D468）算出來的值也算給了：它們依賴的都給齊時算（輸出是上游的表
+ * （例子列的依賴，21 §5〔推得：D330、D357、D380〕）用同一份。受測的操作回傳的名詞操作前沒有值：只有別的操作的列看的那種欄（{@link returnedColumnsOfOthers}）不必給。由定義算出的名詞和決策表的輸出（D468）算出來的值也算給了：它們依賴的都給齊時算（輸出是上游的表
  * 給齊了輸入），讀它們的表也是候選。和公式欄的規則一樣（閉包不讀名詞的不算），表至少要有一個欄（直接或沿定義、上游的表）讀到這一列給的值（輸入名詞或
  * Lifecycle 的狀態）：只讀常數算出的名詞、輸出的表，一個值都沒拿到，不算這一列給齊了輸入。操作欄（D489 (2)）的值是受測的操作（`operation`，D464 (1)）：
  * 是這張表決定的操作時算給了，而且算這一列給的值。
@@ -2146,13 +2734,15 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 	const graph = definitionGraph(world)
 	/** 正在看的表（依賴繞回自己時不算給了：循環是 B 級，D468）。 */
 	const visiting = new Set<string>()
+	const returned = returnedOnlyAfter(world, operation)
 	const tableGiven = new Map<string, boolean>()
 	const allGiven = (table: WorldDecisionTable): boolean => {
 		const known = tableGiven.get(table.id)
 		if (known !== undefined) return known
 		if (visiting.has(table.id)) return false
 		visiting.add(table.id)
-		const result = tableInputs(table).every(column => given(column, table))
+		const unaffecting = operation === undefined ? undefined : returnedColumnsOfOthers(world, table, operation, returned)
+		const result = tableInputs(table).every(column => unaffecting?.has(column.id) || given(column, table))
 		visiting.delete(table.id)
 		tableGiven.set(table.id, result)
 		return result
@@ -2230,7 +2820,8 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 }
 
 /** `states` 是閉包讀的 Lifecycle 狀態（`{ state, in }`，D463）：每個 Lifecycle 和 member 一筆。 */
-type ClosureReads = Readonly<{ nouns: readonly string[]; outputs: readonly string[]; states: readonly Readonly<{ lifecycleId: string; member?: readonly string[] }>[] }>
+/** `computed` 是換成定義的名詞（{@link Closure.substituted}），不在 `nouns` 裡。 */
+type ClosureReads = Readonly<{ nouns: readonly string[]; computed: readonly string[]; outputs: readonly string[]; states: readonly Readonly<{ lifecycleId: string; member?: readonly string[] }>[] }>
 const closureReadCache = new WeakMap<ExpressionWorld, Map<string, ClosureReads | null>>()
 
 /**
@@ -2243,7 +2834,7 @@ function closureReads(world: ExpressionWorld, definition: string): ClosureReads 
 	const known = cache.get(definition)
 	if (known !== undefined) return known ?? undefined
 	const closure = closureOf(world, [definition])
-	const found = closure.problems.length > 0 ? null : { nouns: [...closure.nouns].filter(noun => !closure.typeOnly.has(noun)), outputs: [...closure.outputs], states: [...closure.states.values()].map(variable => ({ lifecycleId: variable.lifecycleId, ...(variable.member ? { member: variable.member } : {}) })) }
+	const found = closure.problems.length > 0 ? null : { nouns: [...closure.nouns].filter(noun => !closure.typeOnly.has(noun)), computed: [...closure.substituted.keys()], outputs: [...closure.outputs], states: [...closure.states.values()].map(variable => ({ lifecycleId: variable.lifecycleId, ...(variable.member ? { member: variable.member } : {}) })) }
 	cache.set(definition, found)
 	return found ?? undefined
 }
@@ -2363,6 +2954,113 @@ export function nounsReadBy(world: ExpressionWorld, start: Readonly<{ kind: 'nou
 }
 
 /**
+ * 一個操作會回傳（`returns`）、只在回傳它的結果之後才有值的名詞：沒有 `definedBy` 的（D515）。有 `definedBy` 的操作前、操作後都照定義算，和一般由定義算出的名詞相同，不在裡面。「操作前有沒有值」
+ * 都看這一份：例子列、試算、決策表的欄、condition 和 `effect` 的 B 級檢查、invariant 讀得到的操作後的值。invariant 要不要「操作前就成立」的前提是另一個判斷，有 `definedBy` 的也不加（`operation-conclusions.ts` 的 `invariantPremise`）。
+ */
+export function returnedOnlyAfter(world: ExpressionWorld, operationId: string | undefined): ReadonlySet<string> {
+	const returned = returnedNouns(operationId === undefined ? [] : world.operation(operationId)?.outcomes ?? [])
+	return new Set([...returned].filter(noun => definedByOf(world.noun(noun)?.data) === undefined))
+}
+
+/** 讀的起點：名詞、定義、決策表的輸出或決策表的輸入。 */
+export type ReadStart = Readonly<{ kind: 'noun' | 'definition' | 'output' | 'table'; id: string }>
+
+/**
+ * 這些起點讀到 `targets` 裡的哪些名詞（遞移，和 {@link nounsReadBy} 走同樣的路）。由定義算出的名詞在公式、Predicate 裡換成定義之後也算讀到它（`nounsReadBy` 只列換完還在的），
+ * 解析不了的引用略過（它另外有自己的診斷）。操作的 `returns` 用（`operation-returns.ts`）。
+ */
+export function targetNounsRead(world: ExpressionWorld, starts: readonly ReadStart[], targets: ReadonlySet<string>): readonly string[] {
+	if (targets.size === 0) return []
+	const graph = definitionGraph(world)
+	const outputs = worldOutputs(world)
+	const found = new Set<string>()
+	const seen = new Set<string>()
+	const queue: ReadStart[] = [...starts]
+	while (queue.length > 0) {
+		const { kind, id } = queue.pop()!
+		if (seen.has(`${kind}:${id}`)) continue
+		seen.add(`${kind}:${id}`)
+		if (kind === 'noun') {
+			if (targets.has(id)) found.add(id)
+			const computed = graph.computed(id)
+			if (computed) queue.push({ kind: computed.kind === 'output' ? 'output' : 'definition', id: computed.target })
+		}
+		else if (kind === 'output') {
+			const table = outputs.get(id)?.table
+			if (table) queue.push({ kind: 'table', id: table.id })
+		}
+		else if (kind === 'table') {
+			const table = world.decisionTable(id)
+			if (table) queue.push(...columnReadStarts(table))
+		}
+		else {
+			const read = closureReads(world, id)
+			for (const noun of [...read?.nouns ?? [], ...read?.computed ?? []]) queue.push({ kind: 'noun', id: noun })
+			for (const output of read?.outputs ?? []) queue.push({ kind: 'output', id: output })
+		}
+	}
+	return [...found].sort()
+}
+
+/**
+ * 從這些起點讀到 `target` 最短的一條路上經過的名詞（由定義算出的，照讀的順序；不含 `target`）。直接讀、只經過公式、Predicate、決策表讀，或讀不到時是空的。診斷的訊息用：說出是經過哪個名詞讀到的。
+ */
+export function nounsReadThrough(world: ExpressionWorld, starts: readonly ReadStart[], target: string): readonly string[] {
+	const graph = definitionGraph(world)
+	const seen = new Set<string>()
+	const queue = starts.map(start => ({ start, via: [] as readonly string[] }))
+	for (let at = 0; at < queue.length; at++) {
+		const { start: { kind, id }, via } = queue[at]!
+		if (kind === 'noun' && id === target) return via
+		if (seen.has(`${kind}:${id}`)) continue
+		seen.add(`${kind}:${id}`)
+		const next = (kind: ReadStart['kind'], ids: readonly string[], through = via) => queue.push(...ids.map(id => ({ start: { kind, id }, via: through })))
+		if (kind === 'noun') {
+			const computed = graph.computed(id)
+			if (computed) next(computed.kind === 'output' ? 'output' : 'definition', [computed.target], [...via, id])
+		}
+		else if (kind === 'output') {
+			const table = worldOutputs(world).get(id)?.table
+			if (table) next('table', [table.id])
+		}
+		else if (kind === 'table') {
+			const table = world.decisionTable(id)
+			if (table) queue.push(...columnReadStarts(table).map(start => ({ start, via })))
+		}
+		else {
+			// 逐個定義走（`direct`）：閉包把由定義算出的名詞換成定義，看不出是經過誰。
+			const closure = closureOf(world, [id])
+			const direct = closure.direct.get(id)
+			if (!direct) continue
+			next('noun', direct.nouns.filter(noun => !closure.typeOnly.has(noun) || closure.substituted.has(noun)))
+			next('output', direct.outputs)
+			next('definition', [...direct.formulas, ...direct.predicates])
+		}
+	}
+	return []
+}
+
+/** 決策表的欄直接讀的東西（Lifecycle 欄、操作欄不讀名詞）；`columns` 有給時只算這些欄（欄的 ID）。 */
+export function columnReadStarts(table: WorldDecisionTable, columns?: ReadonlySet<string>): readonly ReadStart[] {
+	return tableInputs(table).filter(column => columns === undefined || columns.has(column.id)).flatMap(({ source }): readonly ReadStart[] => {
+		if (typeof source.output === 'string') return [{ kind: 'output', id: source.output }]
+		if (typeof source.noun === 'string') return [{ kind: 'noun', id: source.noun }]
+		if (typeof source.formula === 'string') return [{ kind: 'definition', id: source.formula }]
+		return typeof source.predicate === 'string' ? [{ kind: 'definition', id: source.predicate }] : []
+	})
+}
+
+/**
+ * 決定好幾個操作的結果的表裡，讀到 `operation` 回傳的名詞（`returned`）、但適用 `operation` 的列都不看的欄（{@link columnsLookedAt}）：那一欄是什麼值都不影響這個操作的結果，所以不必有值。
+ * 沒有回傳名詞、或分不出列屬於哪個操作時是空的。
+ */
+export function returnedColumnsOfOthers(world: ExpressionWorld, table: WorldDecisionTable, operation: string, returned: ReadonlySet<string>): ReadonlySet<string> {
+	const looked = returned.size === 0 ? undefined : columnsLookedAt(table.table, world.rule(table.rule)?.data.anchors, operation)
+	if (looked === undefined) return new Set()
+	return new Set(tableInputs(table).map(column => column.id).filter(id => !looked.has(id) && targetNounsRead(world, columnReadStarts(table, new Set([id])), returned).length > 0))
+}
+
+/**
  * 一個定義的值會不會跟著那份 Lifecycle 的狀態變（{@link readsLifecycle}，不限寫法：直接讀狀態、沿決策表的 Lifecycle 欄、輸出或由定義算出的名詞）。
  * 錨在操作上的 condition、permission 不能讀自己觸發的 Lifecycle 的狀態（`index-contributors.ts`，D463 (2)）用這個判斷。
  */
@@ -2390,8 +3088,8 @@ function sameMember(left: readonly string[] | undefined, right: readonly string[
 	return (left ?? []).join('.') === (right ?? []).join('.')
 }
 
-/** 例子表的一個值（存放的寫法）：boolean、字串，或集合的 enum 值 ID 陣列（D466）。 */
-export type ExampleValue = StoredValue | readonly string[]
+/** 例子表的一個值（存放的寫法）：boolean、字串，集合的 enum 值 ID 陣列（D466），以欄位 ID 為 key 的 `record`（D498 (3)），或 null（沒給，D498 (1)）。 */
+export type ExampleValue = null | StoredValue | readonly string[] | EvaluationPlainValue
 
 /** 兩個存放的值相同（數值依數學上的值，D369）。 */
 function sameStored(left: unknown, right: unknown): boolean {
@@ -2401,26 +3099,51 @@ function sameStored(left: unknown, right: unknown): boolean {
 
 /**
  * 存放的預期值和算出的值相同：enum 的預期存 ID，算出的是傳輸值；數值依數學上的值；duration、instant 依秒數；集合存 enum 值 ID 的陣列，算出的是
- * 傳輸值的陣列，不看順序（D465、D466）。
+ * 傳輸值的陣列，不看順序（D465、D466）。只有沒宣告 `ordered` 的清單順序不同時是 `unordered`（{@link typedValueRelation}）。
  */
+function computedRelation(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>, type: StoredNounType | undefined): ReturnType<typeof typedValueRelation> {
+	// `record`（D498 (3)）和清單公式的結果：存放的寫法（欄位 ID、enum 值 ID）換成和算出的值一樣的寫法再逐欄位比。
+	if (value.type === 'record' || value.type === 'list') return type !== undefined && expected !== null ? schemaValueRelation(world, type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value) : 'different'
+	// 集合：存放的寫法（enum 值 ID）換成和算出的值一樣的寫法再比，不看順序。
+	if (value.type === 'set') return type?.type === 'set' && sameRichValue(type, storedToSchemaValue(expected, type, world.universe, world.lists), value.value, world.lists) ? 'same' : 'different'
+	return sameComputed(world, expected, value) ? 'same' : 'different'
+}
+
 function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>): boolean {
-	if (value.type === 'set') return Array.isArray(expected) && sameRichValue(value, expected.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item), value.value)
 	if (value.type === 'duration' || value.type === 'instant') return sameRichValue(value, expected, value.value)
 	if (value.type === 'text') return expected === value.value
 	if (typeof expected === 'string' && isUuidV7(expected)) return world.enumValue(expected)?.value === value.value
 	return sameStored(expected, value.value)
 }
 
+const NOT_GIVEN = 'no value'
+
 /** 值的顯示：enum 值和狀態寫傳輸值或 `key`；集合寫成傳輸值的 JSON 陣列。 */
 function label(world: ExpressionWorld, value: unknown): string {
 	if (value === undefined) return '(nothing)'
+	if (value === null) return NOT_GIVEN
 	if (Array.isArray(value)) return JSON.stringify(value.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item))
 	if (typeof value === 'string' && isUuidV7(value)) return world.enumValue(value)?.value ?? value
+	if (isRecord(value)) return JSON.stringify(schemaShown(world, value))
 	return String(value)
 }
 
+/** 一筆 `record`（D498 (3)）的存放寫法換成顯示用的：欄位寫 `key`，enum 值寫傳輸值。 */
+function schemaShown(world: ExpressionWorld, value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(item => schemaShown(world, item))
+	if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([field, entry]) => [world.fieldOf(field)?.key ?? field, schemaShown(world, entry)]))
+	return typeof value === 'string' && isUuidV7(value) ? world.enumValue(value)?.value ?? value : value
+}
+
+/** 宣告為不可能的組合在訊息裡的寫法：它在決策表裡的位置（組合沒有 `key`，讀回來的 key 檢視順序相同）。`name` 是編譯後的名稱。 */
+function infeasibleAt({ table }: WorldDecisionTable, name: string): string {
+	const id = compiledNamesToIds(name)
+	const index = (Array.isArray(table.infeasible) ? table.infeasible : []).findIndex(item => isRecord(item) && item.id === id)
+	return index < 0 ? id : `/decisionTable/infeasible/${index}`
+}
+
 /** 操作在訊息裡的名稱（`key`，沒有時是 ID）。 */
-function operationName(world: ExpressionWorld, id: string): string {
+export function operationName(world: ExpressionWorld, id: string): string {
 	const key = world.operation(id)?.data.key
 	return typeof key === 'string' ? key : id
 }
@@ -2429,20 +3152,21 @@ function operationName(world: ExpressionWorld, id: string): string {
 export type ExampleCellValue = ExampleValue | readonly Readonly<Record<string, unknown>>[]
 
 /**
- * 兩個照名詞的 JSON Schema 寫的值相同（after 欄，D464）：數值依數學上的值，duration、instant 依秒數，集合不看順序，list 逐筆逐欄位比（順序要相同）。
+ * 兩個照名詞的 JSON Schema 寫的值相同（after 欄，D464）：數值依數學上的值，duration、instant 依秒數，集合不看順序，list 逐筆逐欄位比（順序要相同），`record` 逐欄位比。
  */
 function sameSchemaValue(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown, only?: ReadonlySet<string>): boolean {
-	const scalar = (scalarType: StoredScalarType | undefined, a: unknown, b: unknown): boolean => {
-		if (isDecimalString(a) && isDecimalString(b)) return compareDecimals(a, b) === 0
-		return scalarType && isRichType(scalarType) ? sameRichValue(scalarType, a, b) : a === b
-	}
-	if (type.type !== 'list') return scalar(type, left, right)
-	if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
-	return left.every((item, index) => {
-		const other = right[index]
-		if (!isRecord(item) || !isRecord(other)) return false
-		return type.fields.every(field => (only !== undefined && !only.has(field.key)) || scalar(fieldScalarType(field.type, world.lists), item[field.key], other[field.key]))
-	})
+	return sameTypedValue(type, left, right, world.lists, sameSchemaScalar(world), only)
+}
+
+/** {@link sameSchemaValue}，只有沒宣告 `ordered` 的清單順序不同時是 `unordered`，算相同（11 §2「順序和相同」）。 */
+function schemaValueRelation(world: ExpressionWorld, type: StoredNounType, left: unknown, right: unknown): ReturnType<typeof typedValueRelation> {
+	return typedValueRelation(type, left, right, world.lists, sameSchemaScalar(world))
+}
+
+const sameSchemaScalar = (world: ExpressionWorld) => (type: StoredScalarType | undefined, left: unknown, right: unknown): boolean => {
+	// 只有數值照數學上的值比：文字的 `1.10` 和 `1.1` 不同。
+	if ((type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money') && isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
+	return type && isRichType(type) ? sameRichValue(type, left, right, world.lists) : left === right
 }
 
 /**
@@ -2462,7 +3186,11 @@ function mergeListFields(base: unknown, other: unknown, fields: readonly string[
 		const from = other[index]
 		if (!isRecord(item) || !isRecord(from)) return item
 		const copy: Record<string, unknown> = { ...item }
-		for (const field of fields) copy[field] = from[field]
+		for (const field of fields) {
+			// 沒有值的欄位不寫（D498 (1)）。
+			if (Object.hasOwn(from, field)) copy[field] = from[field]
+			else delete copy[field]
+		}
 		return copy
 	})
 }

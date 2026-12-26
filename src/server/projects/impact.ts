@@ -167,7 +167,7 @@ export type FullImpact = Readonly<{ sources: readonly ImpactSource[]; affected: 
 /** D149「這個變更集也改到它」的節點：diff 裡除了只改順序（`rank`）和 Feature 只搬章以外的都算（見檔頭）。 */
 export function changedByChangeSet(diff: readonly NodeChange[]): ReadonlySet<string> {
 	const moved = (node: NodeChange) => node.movedFrom !== undefined && node.kind === 'rule'
-	return new Set(diff.filter(node => !(node.status === 'unchanged' && !node.notesChanged && node.sourceChanged !== true && !moved(node))).map(node => node.id))
+	return new Set(diff.filter(node => !(node.status === 'unchanged' && !node.notesChanged && node.hintsChanged === undefined && node.sourceChanged !== true && !moved(node))).map(node => node.id))
 }
 
 /**

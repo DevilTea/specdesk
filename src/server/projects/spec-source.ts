@@ -81,6 +81,8 @@ export type SpecSourceReader = Readonly<{
 	/** 專案、成員身分和專案狀態（每次讀資料庫；token 重新計算，22 §1.2）。回傳專案 ID。 */
 	begin(idOrSlug: string, actor: ProjectActor): Promise<string>
 	sourceOf(at: SpecAt): HandoffSource
+	/** 等過一段時間之後再確認一次：還讀得到這個專案，來源也還能讀（變更集沒有關閉、分支還是長期分支）。 */
+	recheck(idOrSlug: string, actor: ProjectActor, source: HandoffSource): Promise<void>
 	/**
 	 * 來源目前的內容。只拿 git 鎖的共用（重新 clone 時等待）：commit 不會變，變更集讀的是資料庫在這一刻記的 head。同一個 tree 的索引是
 	 * 快取的。
@@ -152,9 +154,8 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
 	}
 
-	async function read<T>(projectId: string, source: HandoffSource, use: (content: SpecSourceContent) => Promise<T>): Promise<T> {
-		const repository = await (await options.repositories()).repository(projectId)
-		if (!repository) throw notFound()
+	/** 來源能不能讀；能讀時怎麼取得它的 commit。 */
+	async function locate(projectId: string, source: HandoffSource) {
 		const clone = projectDataLayout(options.dataDirectory, projectId).clone
 		let commitOf: (session: GitSession) => Promise<string>
 		let what: string
@@ -181,6 +182,18 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 			}
 			what = branch
 		}
+		return { commitOf, what, alsoContains, baseCommit }
+	}
+
+	async function recheck(idOrSlug: string, actor: ProjectActor, source: HandoffSource): Promise<void> {
+		await locate(await begin(idOrSlug, actor), source)
+	}
+
+	async function read<T>(projectId: string, source: HandoffSource, use: (content: SpecSourceContent) => Promise<T>): Promise<T> {
+		const repository = await (await options.repositories()).repository(projectId)
+		if (!repository) throw notFound()
+		const clone = projectDataLayout(options.dataDirectory, projectId).clone
+		const { commitOf, what, alsoContains, baseCommit } = await locate(projectId, source)
 		const git = await gitOptions()
 		try {
 			return await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
@@ -257,5 +270,5 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 		})
 	}
 
-	return Object.freeze({ begin, sourceOf, read, threadsOf, gitOptions })
+	return Object.freeze({ begin, sourceOf, recheck, read, threadsOf, gitOptions })
 }

@@ -1,4 +1,4 @@
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 
 /**
  * 登入頻率限制（29 §3、§4，D192：預設每 60 秒 10 次）。
@@ -132,21 +132,73 @@ export class FailureRateLimiter {
 }
 
 /**
+ * 要不要信任 reverse proxy 送來的 `X-Forwarded-For`（`SPECDESK_TRUST_PROXY`）：`false`、`true`，或信任的 proxy
+ * 位址清單（IP 或 CIDR，用 {@link parseTrustedProxy} 檢查過）。
+ */
+export type TrustProxy = boolean | readonly string[]
+
+/**
  * 頻率限制用的連線來源（`SPECDESK_TRUST_PROXY`）。
  *
  * - 預設（`false`）：TCP 連線的對端位址，不讀任何轉送 header。reverse proxy 後面的所有人共用 proxy 的位址，
  *   也就共用同一個上限；帳號那一個 key 仍然各自計算。
  * - `true`：取 `X-Forwarded-For` 最右邊的位址，也就是緊鄰的 proxy 看到的連線來源。用戶端自己送的
  *   `X-Forwarded-For` 會在它左邊，不影響結果。只信任一層 proxy；最右邊不是合法的 IP 位址時退回連線位址。
- *   這個設定只影響頻率限制，Host、Origin 和 cookie 的 `Secure` 一律不看轉送 header。
  *   只有在每一條連線都經過這個 proxy 時才能打開（specdesk 只 listen loopback，或用防火牆擋住原始 port），
  *   否則直接連進來的人可以自己填 `X-Forwarded-For`，每次換一個位址。
+ * - 清單：給前面有好幾層 proxy，或別的程式也連得到原始 port 的部署用。連線的對端不在清單裡時不讀 header；在清單
+ *   裡時從 `X-Forwarded-For` 的最右邊往左跳過清單裡的位址，第一個不在清單裡的就是連線來源。碰到不是 IP 位址的
+ *   項目，或全部都在清單裡時，用最後一個可信的位址（再往左的內容沒有可信的 proxy 作證）。
+ *
+ * 這個設定只影響頻率限制，Host、Origin 和 cookie 的 `Secure` 一律不看轉送 header。
  */
-export function clientAddress(input: Readonly<{ remoteAddress: string | undefined; forwardedFor: string | undefined; trustProxy: boolean }>): string {
-	const direct = normalizeAddress(input.remoteAddress) ?? 'unknown'
-	if (!input.trustProxy || !input.forwardedFor) return direct
-	const last = input.forwardedFor.split(',').map(part => part.trim()).filter(part => part !== '').at(-1)
-	return normalizeAddress(last) ?? direct
+export function clientAddress(input: Readonly<{ remoteAddress: string | undefined; forwardedFor: string | undefined; trustProxy: TrustProxy }>): string {
+	const direct = normalizeAddress(input.remoteAddress)
+	if (input.trustProxy === false || !input.forwardedFor) return direct ?? 'unknown'
+	const hops = input.forwardedFor.split(',').map(part => part.trim()).filter(part => part !== '')
+	if (input.trustProxy === true) return normalizeAddress(hops.at(-1)) ?? direct ?? 'unknown'
+	if (direct === undefined) return 'unknown'
+	const trusted = trustedProxies(input.trustProxy)
+	let address = direct
+	while (trusted.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4')) {
+		const next = normalizeAddress(hops.pop())
+		if (next === undefined) break
+		address = next
+	}
+	return address
+}
+
+/**
+ * 檢查信任清單的一個項目，回傳正規化後的寫法（IP，或 `IP/前綴長度`）；不合法時回傳 undefined。前綴長度 0
+ * 等於信任所有人，任何用戶端都能自己填位址，所以不接受。IPv4-mapped IPv6 只接受單一位址（改成 IPv4）。
+ */
+export function parseTrustedProxy(raw: string): string | undefined {
+	const [addressPart = '', prefixPart, ...rest] = raw.split('/')
+	if (rest.length > 0) return undefined
+	const address = normalizeAddress(addressPart)
+	if (address === undefined) return undefined
+	if (prefixPart === undefined) return address
+	if (addressPart.toLowerCase().startsWith('::ffff:') && isIP(address) === 4) return undefined
+	if (!/^\d{1,3}$/u.test(prefixPart)) return undefined
+	const prefix = Number(prefixPart)
+	return prefix < 1 || prefix > (isIP(address) === 6 ? 128 : 32) ? undefined : `${address}/${prefix}`
+}
+
+/** 每份清單只建一次；清單是啟動時讀進來、之後不變的設定。 */
+const trustedProxyLists = new WeakMap<readonly string[], BlockList>()
+
+function trustedProxies(entries: readonly string[]): BlockList {
+	let list = trustedProxyLists.get(entries)
+	if (list) return list
+	list = new BlockList()
+	for (const entry of entries) {
+		const [address = '', prefix] = entry.split('/')
+		const family = isIP(address) === 6 ? 'ipv6' : 'ipv4'
+		if (prefix === undefined) list.addAddress(address, family)
+		else list.addSubnet(address, Number(prefix), family)
+	}
+	trustedProxyLists.set(entries, list)
+	return list
 }
 
 /** IPv4-mapped IPv6（`::ffff:1.2.3.4`）改成 IPv4，大寫改小寫；不是合法位址時回傳 undefined。 */

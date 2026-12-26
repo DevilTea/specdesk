@@ -88,6 +88,9 @@ async function workspace(extra: readonly SemanticOperation[] = []) {
 const pick = (list: readonly ValidationDiagnostic[], prefixes: readonly string[] = ['operation.', 'anchor.', 'effect.', 'expression.', 'validation.', 'semantic.']) =>
 	withoutLifecycleChecks(list).filter(item => prefixes.some(prefix => item.code.startsWith(prefix))).map(item => [item.level, item.code, item.file ?? '', item.path] as const)
 
+/** BASE 的 createToken 會改 tokenCount，沒有寫 effect 時報這一筆（D530）。 */
+const countNotComputed = (ids: Readonly<Record<string, string>>) => ['advisory', 'operation.change_not_computed', `semantic/operations/${ids['tmp:op']}.json`, '/outcomes/0/changes/0'] as const
+
 describe('the operation node (acceptance 1, 2)', () => {
 	it('stores IDs, keeps outcome IDs by key and reads keys back', async () => {
 		const { engine, ids } = await workspace()
@@ -102,7 +105,7 @@ describe('the operation node (acceptance 1, 2)', () => {
 		const events = outcomes[0]!.events as JsonObject[]
 		expect(events[0]!.lifecycleId).toBe(ids['tmp:door'])
 		expect(events[0]!.whenUnavailable).toBe(outcomes[1]!.id)
-		expect(await validate(engine).then(list => pick(list))).toEqual([])
+		expect(await validate(engine).then(list => pick(list))).toEqual([countNotComputed(ids)])
 
 		// 讀取：名詞寫 `{ id, key }`，事件 `{ id, key }`，`whenUnavailable` 寫結果的 `key`；原樣寫回時存放的內容相同（結果 ID 照 `id` 沿用）。
 		const view = (await readSemanticNodeById(engine, op)).view!
@@ -164,7 +167,7 @@ describe('the operation node (acceptance 1, 2)', () => {
 		expect(pick(await validate(engine), ['operation.event'])).toEqual([['error', 'operation.event_missing', file, '/outcomes/0/events/0/event']])
 		await write(engine, [{ op: 'update', id: op, data }], { [op]: await revisionOf(engine, 'operation', op) })
 		await write(engine, [{ op: 'delete', id: ids['tmp:door']! }], { [ids['tmp:door']!]: await revisionOf(engine, 'lifecycle', ids['tmp:door']!) })
-		expect(pick(await validate(engine), ['operation.'])).toEqual([['warning', 'operation.event_lifecycle_deleted', file, '/outcomes/0/events/0/lifecycleId']])
+		expect(pick(await validate(engine), ['operation.'])).toEqual([countNotComputed(ids), ['warning', 'operation.event_lifecycle_deleted', file, '/outcomes/0/events/0/lifecycleId']])
 	})
 
 	it('soft-deletes and restores like a noun, and its anchors warn while it is deleted', async () => {
@@ -175,7 +178,7 @@ describe('the operation node (acceptance 1, 2)', () => {
 		await expect(readSemanticNodeByKey(engine, 'createToken')).rejects.toThrow(/not the name/u)
 		expect(pick(await validate(engine), ['anchor.'])).toEqual([['warning', 'anchor.operation_deleted', `semantic/rules/${ids['tmp:perm']}.json`, '/anchors/0/operationId']])
 		await restore(engine, 'operation', op)
-		expect(pick(await validate(engine))).toEqual([])
+		expect(pick(await validate(engine))).toEqual([countNotComputed(ids)])
 	})
 })
 
@@ -217,6 +220,55 @@ describe('anchors on an operation (acceptance 3)', () => {
 		expect(await refusal(create({ operationId: 'createToken', kind: 'condition', outcome: 'nope' }))).toEqual([['semantic.ref_key_unresolved', `${at}/outcome`]])
 		// 效果的結果不是 effect 錨點的結果。
 		expect(await refusal(create({ operationId: 'createToken', kind: 'effect', outcome: 'created' }, { expression: { effects: [{ outcome: 'forbidden', set: { tokenCount: { literal: { type: 'integer', value: '0' } } } }] } }))).toEqual([['semantic.ref_key_unresolved', '/operations/0/data/expression/effects/0/outcome']])
+	})
+
+	describe('operationId on an effect says whose outcome it is (D535)', () => {
+		const done = (key: string, extra: readonly Readonly<Record<string, unknown>>[] = []) => ({ op: 'create', kind: 'operation', alias: `tmp:${key}`, data: { key, title: key, outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['tokenCount'] }, ...extra] } }) as unknown as SemanticOperation
+		const spare = { key: 'spare', code: 'SPARE', title: '沒有錨點的結果', kind: 'failure', changes: ['tokenCount'] }
+		const OPERATIONS = [done('first', [spare]), done('second')]
+		const zero = { literal: { type: 'integer', value: '0' } }
+		const rule = (effects: readonly Readonly<Record<string, unknown>>[], parent = 'tmp:f') => ({ op: 'create', kind: 'rule', alias: 'tmp:reset', data: { parent, statement: 'token 數歸零。', anchors: ['first', 'second'].map(operationId => ({ operationId, kind: 'effect', outcome: 'done' })), expression: { effects: effects.map(effect => ({ set: { tokenCount: zero }, ...effect })) } } }) as unknown as SemanticOperation
+		const effectsOf = async (engine: Awaited<ReturnType<typeof workspace>>['engine'], id: string) => ((await stored(engine, 'rule', id)).expression as JsonObject).effects as JsonObject[]
+		const outcomeIds = async (engine: Awaited<ReturnType<typeof workspace>>['engine'], id: string) => ((await stored(engine, 'operation', id)).outcomes as JsonObject[]).map(outcome => outcome.id as string)
+
+		it('resolves the same outcome key per operation by key, alias or ID, and stores and reads back only outcome IDs', async () => {
+			// 同一批建立操作和規則：`key`（不分大小寫）和 `tmp:` 代號。
+			const { engine, ids } = await workspace([...OPERATIONS, rule([{ operationId: 'FIRST', outcome: 'done' }, { operationId: 'tmp:second', outcome: 'done' }])])
+			const [first] = await outcomeIds(engine, ids['tmp:first']!)
+			const [second] = await outcomeIds(engine, ids['tmp:second']!)
+			const stores = [first, second].map(outcome => ({ outcome, set: { [ids['tmp:count']!]: zero } }))
+			expect(await effectsOf(engine, ids['tmp:reset']!)).toEqual(stores)
+			const read = (await readSemanticNodeById(engine, ids['tmp:reset']!)).view!.node.data as JsonObject
+			expect((read.expression as JsonObject).effects).toEqual([first, second].map(outcome => ({ outcome, set: { tokenCount: zero } })))
+			// 操作的 ID，和結果的 ID 一起寫。
+			const again = await write(engine, [rule([{ operationId: ids['tmp:first'], outcome: first }, { operationId: ids['tmp:second'], outcome: 'done' }], ids['tmp:f'])])
+			expect(await effectsOf(engine, again.aliases['tmp:reset']!)).toEqual(stores)
+		})
+
+		it('refuses an outcome that is not one of that operation, and an operationId that names no operation', async () => {
+			const { engine, ids } = await workspace(OPERATIONS)
+			const [second] = await outcomeIds(engine, ids['tmp:second']!)
+			const at = '/operations/0/data/expression/effects/0'
+			const refused = (effect: Readonly<Record<string, unknown>>) => refusal(write(engine, [rule([effect], ids['tmp:f'])]))
+			// 別的操作的結果 ID；這個操作沒有的 `key`；這個操作有、但是這條 Rule 沒有 effect 錨點的結果。
+			expect(await refused({ operationId: 'first', outcome: second })).toEqual([['semantic.effect_invalid', `${at}/outcome`]])
+			expect(await refused({ operationId: 'first', outcome: 'nope' })).toEqual([['semantic.ref_key_unresolved', `${at}/outcome`]])
+			expect(await refused({ operationId: 'first', outcome: 'spare' })).toEqual([['semantic.ref_key_unresolved', `${at}/outcome`]])
+			// 對不到操作的 `key`、代號和 ID，不是操作的 `key`，不是字串。
+			expect(await refused({ operationId: 'third', outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+			expect(await refused({ operationId: 'tmp:third', outcome: 'done' })).toEqual([['semantic.alias_undefined', `${at}/operationId`]])
+			expect(await refused({ operationId: '019a0000-0000-7000-8000-00000000abcd', outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+			expect(await refused({ operationId: 'tokenCount', outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+			expect(await refused({ operationId: 7, outcome: 'done' })).toEqual([['semantic.ref_key_unresolved', `${at}/operationId`]])
+		})
+
+		it('names each operation and outcome when the key alone is ambiguous', async () => {
+			const { engine, ids } = await workspace(OPERATIONS)
+			const [first] = await outcomeIds(engine, ids['tmp:first']!)
+			const [second] = await outcomeIds(engine, ids['tmp:second']!)
+			const error = await write(engine, [rule([{ outcome: 'done' }], ids['tmp:f'])]).catch((failure: unknown) => failure as { diagnostics: readonly Readonly<{ code: string; path: string; message: string }>[] })
+			expect(error).toMatchObject({ diagnostics: [{ code: 'semantic.ref_key_ambiguous', path: '/operations/0/data/expression/effects/0/outcome', message: expect.stringContaining(`first.done = ${first}, second.done = ${second}`) }] })
+		})
 	})
 
 	it('reports what needs the operation to know (B)', async () => {
@@ -273,7 +325,7 @@ describe('the state predicate (acceptance 9)', () => {
 		const node = predicate.predicate as JsonObject
 		expect((node.state as JsonObject).lifecycleId).toBe(ids['tmp:door'])
 		expect((node.in as string[])[0]).toMatch(/^[0-9a-f-]{36}$/u)
-		expect(pick(await validate(engine))).toEqual([])
+		expect(pick(await validate(engine))).toEqual([countNotComputed(ids)])
 		const shown = (await readSemanticNodeById(engine, rule)).view!.node.data as JsonObject
 		const shownNode = ((shown.expression as JsonObject).predicates as Record<string, JsonObject>).isOpen!.predicate as JsonObject
 		expect(shownNode.in).toEqual([{ id: (node.in as string[])[0], key: 'opened' }])

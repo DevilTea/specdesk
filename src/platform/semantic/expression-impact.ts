@@ -4,21 +4,22 @@ import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorsOf, isOperationAnchor, operationAnchoredNodes } from './anchors'
+import { anchorsOf, isNounAnchor, isOperationAnchor, operationAnchoredNodes } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
 import { exampleInputTables, guardsOnPath, invariantRowScope, operationLifecycles } from './examples-check'
 import { worldOutputs } from './examples-columns'
 import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
-import { effectReferences, ruleEffects, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
+import { effectReferences, type ExpressionReference, formulaTypeReferences, ruleEffects, storedPredicateReferences, walkNode, walkPredicate, walkProperty } from './expression-format'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
-import { refReferences, setReferences } from './noun-type'
-import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, operationOutcomes, operationReferences } from './operation'
+import { typeReferences } from './noun-type'
+import { operationNouns, operationOutcomes, withoutListOrder } from './operation'
+import { choiceRules } from './operation-choices'
 import { operationAnchoredRules, operationTestDependencies, operationUnderTest, type OperationLookup } from './operation-under-test'
 import { lifecycleTriggers } from './operation-lifecycle'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
@@ -28,11 +29,11 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *
  * - **依賴圖**：節點是名詞、公式、Predicate、決策表（W-03e）、例子列（W-03f，以列為單位，D357）；公式和 Predicate 的邊是運算式的引用：`noun`、`formula`、
  *   `predicate`、`sum` 的 `list`、公式型別的 `{ noun }`、`{ field }` 所在的 list 名詞、enum 字面值所屬的名詞或公式。這就是編譯後
- *   `getExpressionDependencies` 的直接依賴（測試比對）。決策表的邊是欄的來源（名詞、公式、Predicate）和輸出的 `{ noun }`（設計第三版 §4.2）；
+ *   `getExpressionDependencies` 的直接依賴（測試比對），公式直接寫的型別另外加上 `of` 和 ref 指到的名詞（下面「建模擴充的邊」）。決策表的邊是欄的來源（名詞、公式、Predicate）和輸出的 `{ noun }`（設計第三版 §4.2）；
  *   Lifecycle 欄是對 Lifecycle 資源的直接引用，照 D147 已經在 Impact 裡。都從存放的格式算，所以有錯、編譯不過的定義照樣算得出 Impact。整個
  *   Workspace 一張圖，從衍生索引算。
  * - **建模擴充的邊**（21 §5〔共識：D468〕）：名詞到它的 `definedBy`（公式、Predicate，或輸出所在的決策表）；`set` 名詞（包括 list 欄位的集合）到它的 `of`；list 名詞到它的
- *   ref 欄位指到的 list 名詞（D467 (2)）；公式、Predicate 和決策表的
+ *   ref 欄位指到的 list 名詞（D467 (2)）；公式直接寫的型別的 `of` 和 ref 也一樣；公式、Predicate 和決策表的
  *   輸入欄到 `{ output }` 的輸出所在的決策表（輸出不是節點，算到持有它的表，和例子表的輸出欄一致）。名詞的值包括 `definedBy`（{@link valueDigest}）。
  *   這樣「定義改了 → 由它算出的名詞 → 讀那個名詞的公式、決策表、例子列」沿同一張圖遞移，交接（D362）和矛盾檢查的範圍也用同一份（{@link valueDependencies}）。
  * - **值的語意改變**（{@link valueDigest}）：名詞的 `type`（包括單位、欄位的 `key`、enum 的 `value`；不含元素的 `title`，那是說明文字）；
@@ -61,15 +62,15 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   Predicate 值的語意改變或被波及時，持有錨點的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點），和錨點的 Predicate 被波及時一樣。
  *   `assume` 只決定抽樣的樣本，例子列的檢查不讀它，所以範圍內的例子列不因為 `assume` 的依賴受影響。只看算進來的錨點（`invariant-anchors.ts`），head 和 base 都看。
  * - **Scenario 共用的部分**（21 §5〔推得：D330、D357〕）：Scenario 的 `eventPath`、`demonstrates` 或例子表的欄和 base 不同時，那個 Scenario 的每一列都受影響。
- * - **操作**（D463；21 §5〔共識：D468 (3)〕〔推得：D330、D463〕）：操作依賴 `params` 和結果的 `changes` 的名詞，錨在操作上的 Rule 依賴操作。操作的值（{@link operationValue}）
- *   是 `params`、每個結果的 ID、`key`、`code`、`kind`、`source`、`changes`、`events`、`creates`（清單當集合）和刪除狀態；操作的 `key`、`title` 和結果的 `title` 是說明文字，
+ * - **操作**（D463；21 §5〔共識：D468 (3)〕〔推得：D330、D463〕）：操作依賴 `params` 和結果的 `changes`、`returns`、`choices` 的名詞，錨在操作上的 Rule 依賴操作。操作的值（{@link operationValue}）
+ *   是 `params`、每個結果的 ID、`key`、`code`、`kind`、`source`、`changes`、`returns`、`choices`、`events`、`creates` 和刪除狀態（只換沒有意義的順序不算改變，`operation.ts` 的 `withoutListOrder`，D516）；操作的 `key`、`title` 和結果的 `title` 是說明文字，
  *   只照 D147 讓直接引用的一方受影響。操作的值改變或沿名詞被波及時，錨在它上面的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）。
  * - **受測的操作**（D464 (1)；21 §5〔推得：D330、D357、D463、D464〕）：帶例子表的 Scenario 的 `when` 指到操作時，列另外依賴那個操作（它的值）、錨在它上面的
  *   Rule 在這個操作上的錨點連到的 Predicate、condition／permission Rule 的決策表和 `effect` 的 `set` 引用的名詞、定義（{@link exampleRowDependencies}，結果的合成、
  *   after 和錨在操作上的 invariant 都讀它們）。錨點和 `effect` 本身不是依賴圖的節點：錨在這個操作上的 Rule 是被改的資源（或給的 Feature 底下的），而且它在這個操作上的
  *   部分（錨點、`expression.effects`、決策表）和 base 不同時，測這個操作的每一列都受影響；沒有 base 時，測錨在給的 Rule 上的操作的列都受影響。
  * - **結論衝突的比對**（D464 (2)、D495；21 §5〔推得：D330、D357、D464、D493 (2)、D494、D495〕）：錨在一個操作上的 condition、permission Rule 和它們的決策表、這個操作的
- *   結果觸發或建立的 Lifecycle（前提照它的可達快照判斷換成哪個結果）、這些表（遞移）的 Lifecycle 欄讀的 Lifecycle，或同一個結果上的 `effect` Rule 改了（或它們讀的 Predicate、決策表、`effect` 引用的值被波及），
+ *   結果觸發或建立的 Lifecycle（前提照它的可達快照判斷換成哪個結果）、這些表（遞移）的 Lifecycle 欄讀的 Lifecycle，或同一個結果上的 `effect`、`choice` Rule 改了（或它們讀的 Predicate、決策表、`effect` 引用的值被波及），
  *   錨在同一個操作、同一個結果上的 invariant 和 `effect` 的 Rule 受影響（{@link conclusionDependents}）。
  * - **效果**（D463）：效果的 `set` 引用的名詞、公式、Predicate 值的語意改變或被波及時，持有效果的 Rule 受影響（relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那一筆效果），
  *   和性質相同。
@@ -103,7 +104,8 @@ function typeValue(type: unknown): unknown {
 	const copy: Record<string, unknown> = {}
 	for (const [key, item] of Object.entries(type)) {
 		if (key === 'title') continue
-		copy[key] = typeValue(item)
+		// `loosen` 是一組欄位，順序不影響型別。
+		copy[key] = key === 'loosen' && Array.isArray(item) ? item.map(path => JSON.stringify(path)).sort() : typeValue(item)
 	}
 	return copy
 }
@@ -135,19 +137,18 @@ function operationsOf(index: DerivedIndex): ReadonlyMap<string, DerivedIndex['re
 export function operationValue(index: DerivedIndex, id: string): string | undefined {
 	const resource = operationsOf(index).get(id)
 	if (!resource) return undefined
-	const sorted = (value: unknown) => Array.isArray(value) ? [...value].map(item => canonicalJsonStringify(item ?? null)).sort() : value
-	const data = resource.data
+	const data = withoutListOrder(resource.data) as JsonObject
 	return sha256({
 		kind: 'operation',
 		deleted: resource.deleted,
-		params: sorted(data.params),
-		outcomes: operationOutcomes(data).map(outcome => ({ id: outcome.id, key: outcome.key, code: outcome.code, kind: outcome.kind, source: outcome.source, changes: sorted(outcome.changes), events: sorted(outcome.events), creates: outcome.creates })),
+		params: data.params,
+		outcomes: operationOutcomes(data).map(outcome => ({ id: outcome.id, key: outcome.key, code: outcome.code, kind: outcome.kind, source: outcome.source, changes: outcome.changes, returns: outcome.returns, choices: outcome.choices, events: outcome.events, creates: outcome.creates })),
 	})
 }
 
-/** 操作直接依賴的名詞：`params` 和結果的 `changes`（見檔頭「操作」）。 */
+/** 操作直接依賴的名詞：`params` 和結果的 `changes`、`returns`、`choices`（見檔頭「操作」）。 */
 export function operationDependencies(data: JsonObject): readonly string[] {
-	return [...new Set(operationReferences(data).filter(reference => reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION).map(reference => reference.target))].sort()
+	return [...operationNouns(data)].sort()
 }
 
 /** 決策表裡決定結果的部分（見檔頭）：拿掉 `key`、`title`、理由；輸出型別拿掉元素的 `title`。 */
@@ -174,9 +175,8 @@ export function nounDependencies(world: ExpressionWorld, nounId: string): readon
 	const noun = world.noun(nounId)
 	if (!noun) return []
 	const found = new Set<string>()
-	for (const reference of setReferences(noun.data.type)) found.add(reference.target)
-	// ref 指到的 list 名詞（D467 (2)、D468 (3)）：它的型別（識別欄位）決定 ref 的值。
-	for (const reference of refReferences(noun.data.type)) found.add(reference.target)
+	// ref 指到的 list 名詞（D467 (2)、D468 (3)）的識別欄位決定 ref 的值；欄位沿用的名詞（`{ noun }`，D498 (3)）就是那個欄位的型別。
+	for (const reference of typeReferences(noun.data.type)) found.add(reference.target)
 	const definedBy = definedByOf(noun.data)
 	if (definedBy) found.add(definedBy.kind === 'output' ? worldOutputs(world).get(definedBy.target)?.table.id ?? definedBy.target : definedBy.target)
 	found.delete(nounId)
@@ -197,12 +197,14 @@ export function directDependencies(world: ExpressionWorld, definition: WorldDefi
 	const references: ExpressionReference[] = []
 	const context = { definition: definition.id, references }
 	if (definition.element.formula) {
-		const type = definition.element.formula.type
-		if (isRecord(type) && typeof (type as Record<string, unknown>).noun === 'string') references.push({ path: '', kind: 'typeNoun', target: (type as Readonly<{ noun: string }>).noun, definition: definition.id })
+		// 公式沿用的名詞，和直接寫的 `record` 的欄位沿用的（D498 (3)）。
+		references.push(...formulaTypeReferences(definition.element.formula.type, '', definition.id))
 		walkNode(definition.element.formula.expression, '', context)
 	}
 	else walkPredicate(definition.element.predicate?.predicate, '', context)
-	return referencedValues(world, references, definition.id)
+	// 公式直接寫的型別裡，集合的 `of` 和清單的 ref 指到的名詞（D466、D508）：對方的型別改了，公式的值域跟著變，和名詞的型別相同。
+	const typed = typeReferences(definition.element.formula?.type).map(reference => reference.target)
+	return [...new Set([...referencedValues(world, references, definition.id), ...typed])].sort()
 }
 
 /** 一組運算式的引用指到的名詞和定義（見檔頭的依賴圖）。`self` 是寫這些引用的定義：自己直接寫的 enum 的值不算依賴。 */
@@ -210,6 +212,7 @@ function referencedValues(world: ExpressionWorld, references: readonly Expressio
 	const found = new Set<string>()
 	for (const reference of references) {
 		if (reference.kind === 'field') {
+			// `record` 名詞裡面的清單的一筆（D508）：逐筆讀的那個名詞另外有一筆引用。
 			if (reference.list !== undefined) found.add(reference.list)
 		}
 		else if (reference.kind === 'enumValue') {
@@ -360,6 +363,14 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			result.push({ affected: entry.nodeId, file: entry.file, path: entry.path, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
 		}
 	}
+	// 錨在名詞的形狀上的 Rule：名詞或它沿用的名詞的值的語意改變。
+	for (const rule of headWorld.rules()) {
+		if (!rule.file) continue
+		for (const [position, anchor] of anchorsOf(rule.data).entries()) {
+			const source = isNounAnchor(anchor) ? changedBy(anchor.nounId) : undefined
+			if (source !== undefined) result.push({ affected: rule.id, file: rule.file, path: `/anchors/${position}`, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
+		}
+	}
 	result.push(...conclusionDependents(head, headWorld, baseWorld, changedBy, ruleSources))
 	// 持有效果的 Rule（見檔頭「效果」）：效果是終點，只看 head。
 	for (const rule of headWorld.rules()) {
@@ -384,13 +395,13 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 }
 
 /**
- * 範例資料沿 ref、`set.of` 受影響（見檔頭「範例資料」）：從值的語意改變的名詞出發，沿「持有 ref 或集合的名詞 → 它指到的名詞」的反向走，走到的名詞（不含出發的名詞，
+ * 範例資料沿 ref、`set.of`、欄位沿用的名詞受影響（見檔頭「範例資料」）：從值的語意改變的名詞出發，沿「持有 ref、集合或沿用它的欄位的名詞 → 它指到的名詞」的反向走，走到的名詞（不含出發的名詞，
  * 它們的範例資料照 D147 直接受影響）的範例資料。
  */
 function fixtureDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, seeds: ReadonlyMap<string, string>): readonly ExpressionDependent[] {
 	const holders = new Map<string, string[]>()
 	for (const noun of world.nouns()) {
-		for (const reference of [...setReferences(noun.data.type), ...refReferences(noun.data.type)]) {
+		for (const reference of typeReferences(noun.data.type)) {
 			if (reference.target !== noun.id) holders.set(reference.target, [...(holders.get(reference.target) ?? []), noun.id])
 		}
 	}
@@ -505,11 +516,12 @@ function compositionPart(data: JsonObject | undefined, operation: string): strin
 	return canonicalJsonStringify({ anchors, table: anchors.length > 0 ? data.decisionTable ?? null : null })
 }
 
-/** 一條 Rule 在一個操作的一個結果上的 `effect` 部分：那些錨點和 `effect`。 */
+/** 一條 Rule 在一個操作的一個結果上的 `effect` 部分：那些錨點和 `effect`，和 `choice` 錨點（挑的值要符合什麼，證明拿來當前提，D524）。 */
 function effectPart(data: JsonObject | undefined, operation: string, outcome: string): string {
 	if (!data) return ''
-	const anchors = (Array.isArray(data.anchors) ? data.anchors : []).filter(anchor => isRecord(anchor) && anchor.operationId === operation && anchor.kind === 'effect' && anchor.outcome === outcome).map(anchor => canonicalJsonStringify(anchor)).sort()
-	return canonicalJsonStringify({ anchors, effects: anchors.length > 0 ? ruleEffects(data.expression).filter(effect => effect.outcome === outcome).map(effect => effect.set) : [] })
+	const on = (kind: string) => (Array.isArray(data.anchors) ? data.anchors : []).filter(anchor => isRecord(anchor) && anchor.operationId === operation && anchor.kind === kind && anchor.outcome === outcome).map(anchor => canonicalJsonStringify(anchor)).sort()
+	const anchors = on('effect')
+	return canonicalJsonStringify({ anchors, choices: on('choice'), effects: anchors.length > 0 ? ruleEffects(data.expression).filter(effect => effect.outcome === outcome).map(effect => effect.set) : [] })
 }
 
 /**
@@ -533,7 +545,7 @@ function tableLifecycles(world: ExpressionWorld, roots: readonly string[]): read
 
 /**
  * 結論衝突的比對（D464 (2)、D495，`operation-conclusions.ts`；21 §5〔推得：D330、D357、D464、D495〕）：錨在一個操作上的 condition、permission Rule 和它們的決策表
- * （結果的合成），或同一個結果上的 `effect` Rule 改了（有 base 時那個部分和 base 不同，沒有 base 時是給的 Rule；部分讀到的 Predicate、決策表和 `effect` 引用的值被波及
+ * （結果的合成），或同一個結果上的 `effect`、`choice` Rule 改了（有 base 時那個部分和 base 不同，沒有 base 時是給的 Rule；部分讀到的 Predicate、決策表和 `effect` 引用的值被波及
  * 也算），錨在同一個操作、同一個結果上的 invariant 和 `effect` 的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）。合成改了時這個操作的每個結果都算。
  * 被改的 Rule 自己不列。
  */
@@ -561,10 +573,11 @@ function conclusionDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 		const effectChange = (outcome: string): string | undefined => {
 			if (!byOutcome.has(outcome)) {
 				const effects = dependencies.effects.filter(effect => effect.outcome === outcome)
-				byOutcome.set(outcome, changedRule(data => effectPart(data, operation, outcome)) ?? effects.flatMap((effect) => {
+				const chosen = choiceRules(world, operation, outcome).map(rule => rule.predicate)
+				byOutcome.set(outcome, changedRule(data => effectPart(data, operation, outcome)) ?? [...effects.flatMap((effect) => {
 					const read = referencedValues(world, effectReferences(effect))
 					return [...read, ...tableLifecycles(world, read)]
-				}).map(changedBy).find(item => item !== undefined))
+				}), ...chosen, ...tableLifecycles(world, chosen)].map(changedBy).find(item => item !== undefined))
 			}
 			return byOutcome.get(outcome)
 		}

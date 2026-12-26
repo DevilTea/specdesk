@@ -7,20 +7,24 @@ import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { boundarySuggestions, conditionInputs } from '../src/platform/semantic/boundary-suggestions'
 import { setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice } from '../src/platform/semantic/claim-job'
+import { relabeled } from '../src/platform/semantic/claim-labels'
 import { claimJob, type ClaimSubject } from '../src/platform/semantic/claim-slice'
 import { sampleAnchor, sampleDefinition } from '../src/platform/semantic/expression-sampling'
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
 import { setGuardLimits } from '../src/platform/semantic/guard-limits'
 import { indexLifecycleResolver } from '../src/platform/semantic/index-contributors'
-import { checkEffectConflict, checkOperationInvariant, effectConflictSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkEffectConflict, checkEffectValues, checkOperationInvariant, effectConflictSubjects, effectValueSubjects, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkOutcomeSelection, outcomeSelectionSubject } from '../src/platform/semantic/outcome-selection'
 import { assessExpressions, assessTable } from '../src/platform/semantic/spec-mutants'
 import { expressionWorkspace, indexOf, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
+import { reissued } from './support/reissued'
 
 // 主張讀得到的內容（D499，組 0a-1；設計 logic-extension.md §1.5「結果照主張讀到的定義快取」、§1.6「結果一定可以重現」）。驗收：
 // (A1) 只拿切出來的內容算，結果（包括訊息和扣的預算）和拿整個 Workspace 算完全相同；內容的任何一處改掉之後也一樣。
 // (A2) 主張讀到的每一種依賴改了，快取鍵就不同；檢查的設定不同也不同。
 // (A3) 只改文字、改別的主張讀的東西，鍵不變。
+// (A4) 全部的 ID 重新產生、順序打亂之後，鍵和結果都不變（20 §7「主張的結果」）。
 // (A1) 加上「鍵是切出來的內容的雜湊」就保證不會拿到過期的結果：切不到的東西算不出來，算得出來的都在鍵裡。
 
 const cleanup: string[] = []
@@ -80,6 +84,13 @@ const WORKSPACE: readonly SemanticOperation[] = [
 	rule('tmp:bumpEffect', { anchors: [{ operationId: 'bump', kind: 'effect', outcome: 'bumped' }], expression: { effects: [{ outcome: 'bumped', set: { itemCount: { op: 'add', args: [{ noun: 'itemCount' }, int('1')] } } }] } }),
 	rule('tmp:keeps', { anchors: [{ operationId: 'bump', kind: 'invariant', outcome: 'bumped', predicate: 'below' }], expression: { predicates: { below: { predicate: { op: 'lte', args: [{ noun: 'itemCount' }, int('8')] } } } } }),
 	rule('tmp:lit', { anchors: [{ lifecycleId: 'tmp:lamp', kind: 'invariant', state: 'on', predicate: 'below', assume: { op: 'lte', args: [{ formula: 'base' }, int('9')] } }] }),
+	// 沒給的值（D498 (1)）：讀到它的定義，和同一個操作的 `effect` 會不會讀到它（condition 保證有時不會）。
+	{ op: 'create', kind: 'noun', alias: 'tmp:coupon', data: noun('coupon', { ...small, optional: true }) },
+	{ op: 'create', kind: 'noun', alias: 'tmp:due', data: noun('amountDue', { type: 'integer' }) },
+	{ op: 'create', kind: 'operation', alias: 'tmp:pay', data: { key: 'pay', title: '付款', outcomes: [outcome('paid', 'success', { changes: ['amountDue'] }), outcome('tooSmall', 'failure')] } },
+	rule('tmp:payRule', { parent: 'tmp:g', anchors: [{ operationId: 'pay', kind: 'condition', outcome: 'tooSmall', predicate: 'dueLeft' }], expression: { predicates: { dueLeft: { predicate: { op: 'gt', args: [{ noun: 'amountDue' }, int('0')] } } } } }),
+	rule('tmp:payEffect', { parent: 'tmp:g', anchors: [{ operationId: 'pay', kind: 'effect', outcome: 'paid' }], expression: { effects: [{ outcome: 'paid', set: { amountDue: { op: 'sub', args: [{ noun: 'amountDue' }, { noun: 'coupon' }] } } }] } }),
+	rule('tmp:couponRule', { parent: 'tmp:g', expression: { predicates: { couponSmall: { predicate: { op: 'lt', args: [{ noun: 'coupon' }, int('5')] } } } } }),
 	rule('tmp:apart', { parent: 'tmp:g', expression: { predicates: { spareLow: { predicate: { op: 'lt', args: [{ noun: 'spare' }, int('9')] } } } } }),
 ]
 
@@ -105,6 +116,8 @@ beforeAll(async () => {
 		holdsGold: definition('holdsGold'),
 		vipOrFew: definition('vipOrFew'),
 		spareLow: definition('spareLow'),
+		couponSmall: definition('couponSmall'),
+		pays: { kind: 'effectValues', rule: ids['tmp:payEffect']!, index: 0 },
 		bounded: { kind: 'definition', id: property },
 		startsWithA: definition('startsWithA'),
 		sameCode: definition('sameCode'),
@@ -113,6 +126,7 @@ beforeAll(async () => {
 		unrelated: { kind: 'definition', id: world.propertiesOf(ids['tmp:follow']!)[0]!.id },
 		lit: { kind: 'anchor', rule: ids['tmp:lit']!, index: 0 },
 		conflict: { kind: 'effect', operation: ids['tmp:op']!, outcome: added, noun: ids['tmp:count']! },
+		selected: { kind: 'outcomeSelection', operation: ids['tmp:op']! },
 		keeps: { kind: 'invariant', rule: ids['tmp:keeps']!, index: 0 },
 		end: { kind: 'boundary', rule: ids['tmp:over']!, missing: { kind: 'domainEnd', end: { kind: 'formula', target: formula.id, bound: 'max', value: '5', path: '' } } },
 		few: { kind: 'condition', rule: ids['tmp:vipRule']!, target: { op: 'lt', args: [{ noun: ids['tmp:count']! }, int('2')] } },
@@ -121,8 +135,10 @@ beforeAll(async () => {
 	}
 }, 30_000)
 
-/** 拿整個 Workspace 在這裡算（沒有快取、沒有切）；主張不存在時是 `absent`。 */
-async function whole(of: readonly WorldResource[], subject: ClaimSubject): Promise<unknown> {
+/** 拿整個 Workspace 在這裡算（沒有快取、沒有切），ID 換成和切出來的那一份一樣的；主張不存在時是 `absent`。 */
+async function whole(original: readonly WorldResource[], asked: ClaimSubject): Promise<unknown> {
+	const { job: { subject }, labels } = claimJob(new ExpressionWorld(original), asked)
+	const of = relabeled(original, labels)
 	const world = new ExpressionWorld(of)
 	const lifecycles = indexLifecycleResolver(new DerivedIndex({ nodes: [], references: [], resources: of.map(item => ({ ...item, file: item.file ?? '' })), diagnostics: [], config: { contributors: [] } }))
 	switch (subject.kind) {
@@ -131,6 +147,14 @@ async function whole(of: readonly WorldResource[], subject: ClaimSubject): Promi
 		case 'effect': {
 			const found = effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)
 			return found ? checkEffectConflict(world, found, lifecycles, 'here') : 'absent'
+		}
+		case 'effectValues': {
+			const found = effectValueSubjects(world, subject.rule).find(item => item.effect.index === subject.index)
+			return found ? checkEffectValues(world, found, lifecycles, 'here') : 'absent'
+		}
+		case 'outcomeSelection': {
+			const found = outcomeSelectionSubject(world, subject.operation)
+			return found ? checkOutcomeSelection(world, found, lifecycles, 'here') : 'absent'
 		}
 		case 'invariant': {
 			const found = invariantSubject(world, subject.rule, subject.index)
@@ -142,10 +166,10 @@ async function whole(of: readonly WorldResource[], subject: ClaimSubject): Promi
 		case 'tableMutants': return assessTable(world, subject.rule, subject.vectors, subject.limit, lifecycles)
 	}
 }
-const sliced = (of: readonly WorldResource[], subject: ClaimSubject) => claimInSlice(structuredClone(claimJob(new ExpressionWorld(of), subject)))
+const sliced = (of: readonly WorldResource[], subject: ClaimSubject) => claimInSlice(structuredClone(claimJob(new ExpressionWorld(of), subject).job))
 const keysOf = (of: readonly WorldResource[]) => {
 	const world = new ExpressionWorld(of)
-	return Object.fromEntries(Object.entries(subjects).map(([name, subject]) => [name, claimJob(world, subject).key]))
+	return Object.fromEntries(Object.entries(subjects).map(([name, subject]) => [name, claimJob(world, subject).job.key]))
 }
 
 /** 換掉一個資源的內容（或整個拿掉）。 */
@@ -178,12 +202,26 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		expect(results.conflict).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.keeps).toMatchObject({ verdict: { status: 'counterexample' } })
 		expect(results.lit).toMatchObject({ verdict: { status: 'passed' } })
+		expect(results.pays).toMatchObject({ verdict: { status: 'counterexample' } })
+		expect(results.couponSmall).toMatchObject({ findings: [{ code: 'formula.value_absent' }] })
 		expect(results.unrelated).toMatchObject({ claims: { property: { status: 'proved' } } })
 		expect(results.wrong).toMatchObject({ claims: { property: { status: 'counterexample' } } })
 		expect(results.folded).toMatchObject({ claims: { property: { status: 'sampled' } } })
 		expect(results.end).toMatchObject({ suggestions: [{ reason: 'boundary' }] })
 		expect(results.few).toHaveProperty('inputs')
 		expect((results.mutants as { mutants: unknown[] }).mutants).toHaveLength(2)
+	}, 60_000)
+
+	it('stays the same after every ID is generated again and the order changes', async () => {
+		const before = new Map(await Promise.all(Object.entries(subjects).map(async ([name, subject]) => [name, await sliced(resources, subject)] as const)))
+		for (const seed of [1, 2, 3]) {
+			const other = reissued(resources, seed)
+			for (const [name, subject] of Object.entries(subjects)) {
+				const moved = other.renew(subject)
+				expect(claimJob(new ExpressionWorld(other.resources), moved).job.key, name).toBe(claimJob(new ExpressionWorld(resources), subject).job.key)
+				expect(await sliced(other.resources, moved), name).toEqual(before.get(name))
+			}
+		}
 	}, 60_000)
 
 	it('stays the same after any single value of the Workspace changes', async () => {
@@ -195,7 +233,7 @@ describe('a claim computed from its slice (D499, A1)', () => {
 		for (const mutated of singleChanges()) {
 			const world = new ExpressionWorld(mutated)
 			for (const [name, subject] of Object.entries(subjects)) {
-				const job = claimJob(world, subject)
+				const { job } = claimJob(world, subject)
 				const expected = await whole(mutated, subject)
 				if (job.key === before[name]) {
 					// 鍵沒變時結果一定沒變。
@@ -243,24 +281,26 @@ describe('the cache key of a claim (D499, A2 and A3)', () => {
 		['a formula in the middle of the chain', () => swapped('tmp:over', '"max":"5"', '"max":"6"'), ['enough', 'over', 'end', 'mutants']],
 		['a noun that only a followUp names, as a field name', () => swapped('tmp:goal', '"max":"9"', '"max":"8"'), ['unrelated']],
 		['a property', () => swapped('tmp:prop', '"value":"4"', '"value":"3"'), ['bounded']],
-		['a noun type', () => swapped('tmp:count', '"max":"9"', '"max":"8"'), ['base', 'bounded', 'conflict', 'enough', 'keeps', 'lit', 'over', 'vipOrFew', 'end', 'few', 'mutants', 'unrelated']],
+		['a noun type', () => swapped('tmp:count', '"max":"9"', '"max":"8"'), ['base', 'bounded', 'conflict', 'selected', 'enough', 'keeps', 'lit', 'over', 'vipOrFew', 'end', 'few', 'mutants', 'unrelated']],
 		['the key of a noun, which the messages show', () => swapped('tmp:spare', '"spare"', '"extra"'), ['spareLow']],
 		['the pattern of a text noun', () => swapped('tmp:code', '{1,3}', '{1,2}'), ['codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
 		['the pattern of matches in a Predicate a property reads', () => swapped('tmp:codes', 'A.*', 'B.*'), ['codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
 		['the letters foldCase treats as equal', () => swapped('tmp:sameCode', '"ascii"', '"unicode"'), ['folded', 'sameCode', 'wrong']],
-		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'holdsGold', 'vipOrFew', 'heavy', 'cells', 'few']],
+		['the enum a set names', () => swapped('tmp:tier', '"basic"', '"plain"'), ['conflict', 'selected', 'holdsGold', 'vipOrFew', 'heavy', 'cells', 'few']],
 		['the list a ref names', () => swapped('tmp:apps', '"max":"9"', '"max":"8"'), ['heavy', 'holdsGold']],
-		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'vipOrFew', 'cells', 'few']],
-		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'vipOrFew', 'few']],
+		['the decision table behind a noun that a definition computes', () => swapped('tmp:level', '"hitPolicy":"unique"', '"hitPolicy":"first"'), ['conflict', 'selected', 'vipOrFew', 'cells', 'few']],
+		['the definition a noun points at', () => edited('tmp:isVip', (data) => { delete data.definedBy }), ['conflict', 'selected', 'vipOrFew', 'few']],
+		['whether a noun may be left out', () => edited('tmp:coupon', (data) => { delete (data.type as Record<string, unknown>).optional }), ['couponSmall', 'pays']],
+		['the condition on the outcome of an effect', () => swapped('tmp:payRule', '"value":"0"', '"value":"1"'), ['pays']],
 		['the assume of an anchor', () => swapped('tmp:lit', '"value":"9"', '"value":"8"'), ['lit']],
-		['the outcomes of the operation', () => edited('tmp:op', (data) => { delete (data.outcomes as Record<string, unknown>[])[0]!.events }), ['conflict']],
-		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'lit']],
-		['the condition of another Rule on the operation', () => swapped('tmp:room', '"value":"6"', '"value":"4"'), ['conflict']],
-		['another effect on the operation', () => swapped('tmp:effect2', '"value":"2"', '"value":"1"'), ['conflict']],
-		['one Rule less on the operation', () => resources.filter(item => item.id !== ids['tmp:room']), ['conflict']],
+		['the outcomes of the operation', () => edited('tmp:op', (data) => { delete (data.outcomes as Record<string, unknown>[])[0]!.events }), ['conflict', 'selected']],
+		['the Lifecycle an outcome triggers', () => swapped('tmp:lamp', '"開關燈"', '"開燈"'), ['conflict', 'selected', 'lit']],
+		['the condition of another Rule on the operation', () => swapped('tmp:room', '"value":"6"', '"value":"4"'), ['conflict', 'selected']],
+		['another effect on the operation', () => swapped('tmp:effect2', '"value":"2"', '"value":"1"'), ['conflict', 'selected']],
+		['one Rule less on the operation', () => resources.filter(item => item.id !== ids['tmp:room']), ['conflict', 'selected']],
 		['one Rule more on the operation', () => [...resources, { ...resources.find(item => item.id === ids['tmp:bumpEffect'])!, id: '01900000-0000-7000-8000-000000000001', file: 'semantic/rules/01900000-0000-7000-8000-000000000001.json' }], ['keeps']],
 		['a deleted Rule', () => flagged('tmp:base'), ['base', 'bounded', 'enough', 'lit', 'over', 'end', 'mutants']],
-		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew', 'cells', 'end', 'mutants', 'unrelated', 'few', 'codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
+		['the deleted Feature of the Rules', () => flagged('tmp:f'), ['base', 'bounded', 'conflict', 'selected', 'enough', 'heavy', 'holdsGold', 'keeps', 'lit', 'over', 'vipOrFew', 'cells', 'end', 'mutants', 'unrelated', 'few', 'codeMutants', 'folded', 'sameCode', 'startsWithA', 'wrong']],
 	])('changes with %s', (_, change, expected) => {
 		expect(changedKeys(change())).toEqual([...expected].sort())
 	})

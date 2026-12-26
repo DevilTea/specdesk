@@ -53,6 +53,7 @@
 		"typecheck:decision": "tsc --project ./tsconfig.decision.json --noEmit",
 		"benchmark:decision": "node tests/decision/benchmark.mjs",
 		"benchmark:decision-table": "node tests/decision/table-benchmark.mjs",
+		"benchmark:proof": "node tests/expression/proof-benchmark.mjs",
 		"typecheck:expression": "tsc --project ./tsconfig.expression.json --noEmit",
 		"typecheck:expression-tests": "tsc --project ./tsconfig.expression.tests.json --noEmit"
 	},

@@ -42,14 +42,14 @@ export async function assessTable(world: ExpressionWorld, ruleId: string, vector
 }
 
 export function checkExpressionMutants(world: ExpressionWorld, ruleId: string, definitions: readonly string[], vectors: readonly unknown[], limit: number): Promise<AssessedExpressionMutants | undefined> {
-	return runClaim(world, { kind: 'expressionMutants', rule: ruleId, definitions, vectors, limit }, () => assessExpressions(world, ruleId, definitions, vectors, limit), { keep: false })
+	return runClaim(world, { kind: 'expressionMutants', rule: ruleId, definitions, vectors, limit }, { keep: false })
 }
 
-export function checkTableMutants(world: ExpressionWorld, ruleId: string, vectors: readonly unknown[], limit: number, lifecycles: LifecycleDomainResolver): Promise<AssessedTableMutants | undefined> {
-	return runClaim(world, { kind: 'tableMutants', rule: ruleId, vectors, limit }, () => assessTable(world, ruleId, vectors, limit, lifecycles), { keep: false })
+export function checkTableMutants(world: ExpressionWorld, ruleId: string, vectors: readonly unknown[], limit: number): Promise<AssessedTableMutants | undefined> {
+	return runClaim(world, { kind: 'tableMutants', rule: ruleId, vectors, limit }, { keep: false })
 }
 
 /** {@link conditionInputs}，在執行主張的地方算。 */
 export function checkConditionInputs(world: ExpressionWorld, ruleId: string, target: unknown): Promise<ReturnType<typeof conditionInputs>> {
-	return runClaim(world, { kind: 'condition', rule: ruleId, target }, () => conditionInputs(world, ruleId, target))
+	return runClaim(world, { kind: 'condition', rule: ruleId, target })
 }

@@ -56,6 +56,9 @@ describe('server route table', () => {
 		// merge（P0-13）。
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/merge`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/merge.post.ts')
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/merge-claim/dismiss`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post.ts')
+		// 「算完後 merge」（D506）。
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/merge-wait`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/merge-wait.post.ts')
+		expect(await hit('DELETE', `/api/projects/p/change-sets/${id}/merge-wait`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/merge-wait.delete.ts')
 		// Review 留言串（P1-10）。
 		expect(await hit('GET', '/api/projects/p/review-threads')).toBe('api/projects/[slug]/review-threads.get.ts')
 		expect(await hit('POST', '/api/projects/p/review-threads')).toBe('api/projects/[slug]/review-threads.post.ts')

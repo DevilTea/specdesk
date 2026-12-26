@@ -88,8 +88,12 @@ export async function indexOf(engine: FileNativePersistence): Promise<DerivedInd
 	return engine.withReadLock(async () => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX))
 }
 
+/** 用它的測試都順便確認訊息不露出編譯後的名稱（`x` 加 ID、Lifecycle 的狀態變數）。 */
 export async function validate(engine: FileNativePersistence): Promise<readonly ValidationDiagnostic[]> {
-	return validateDerivedIndex(await indexOf(engine))
+	const found = await validateDerivedIndex(await indexOf(engine))
+	const leaked = found.find(item => /\bx[\da-f]{32}\b|lifecycleState[\da-f]{32}/u.test(item.message))
+	if (leaked) throw new Error(`${leaked.code} shows a compiled name: ${leaked.message}`)
+	return found
 }
 
 /** 診斷精簡成 `[level, code, file, path]`，只留 `codes` 開頭的。 */

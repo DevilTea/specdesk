@@ -14,6 +14,7 @@ import type { Diagnostic } from '../../domain/validation'
  * | `merge.approvals` | 核准規則（22 §2.1，D124）；「核准之後沒有新的寫入」由核准帶的寫入序號和目標世代涵蓋（D182）。另外附上核准的診斷（`approval.*`） |
  * | `merge.direction` | merge 的方向在允許清單內（D28、D83、D189，以目標分支上的設定為準，D166；目標分支還沒有 Workspace 時只能是預設分支） |
  * | `merge.invalid_result` | merge 之後的結果通過驗證：Workspace 設定（`validateWorkspaceSettings`），加上衍生索引的驗證（P1-04：schema、圖完整性、目標不存在的引用、內嵌節點 ID、Asset 的一致性，`src/platform/derived-index/validate.ts`）；後面接每一筆 `error` 等級的診斷 |
+ * | `merge.new_contradiction` | 沒有這個 merge 新造成、沒有豁免的已知矛盾（21 §4 C 級，D472）；後面接每一筆 |
  * | `merge.outside_workspace` | 只改到 Workspace 資料夾（D70） |
  * | `merge.empty` | 變更集不是空的 |
  * | `merge.target_schema` | 目標分支的 Workspace 是目前的 schema 版本（D62）；還沒有 Workspace 時（初始化變更集）視為通過（D181） |
@@ -60,6 +61,14 @@ export type MergeErrorCode
 		| 'merge.fetch_failed'
 	/** 專案正在封存，不再接受新的 merge（D185）。 */
 		| 'merge.stopped'
+	/** 這個 merge 影響到的主張還沒算完（D499）：沒有 merge，`checksPending` 是還剩幾個；算完再 merge 一次。 */
+		| 'merge.checks_pending'
+	/** 這個 merge 影響到的主張算過、沒有結果（檢查的 worker 中途死掉，D499）：`diagnostics` 是哪幾個；背景會再試一次。 */
+		| 'merge.checks_unavailable'
+	/** 內容或目標已經不是按的人看到的那個版本，或這次「算完後 merge」已經取消（D506）：沒有 merge，看過現在的內容再按一次。 */
+		| 'merge.changed'
+	/** 「算完後 merge」只給登入 Workbench 的人用（D506）；token 用 validate 等到算完再 merge。 */
+		| 'merge.wait_needs_session'
 
 export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> = Object.freeze({
 	'merge.agent_token': 403,
@@ -70,40 +79,73 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
 	'merge.result_unknown': 409,
 	'merge.fetch_failed': 502,
 	'merge.stopped': 409,
+	'merge.checks_pending': 409,
+	'merge.checks_unavailable': 409,
+	'merge.changed': 409,
+	'merge.wait_needs_session': 403,
 })
 
-/** 合併前限制的診斷碼（上面的表格）。 */
-export type MergeRestrictionCode
-	= | 'merge.claimed'
-		| 'merge.draft'
-		| 'merge.conflicts'
-		| 'merge.approvals'
-		| 'merge.direction'
-		| 'merge.invalid_result'
-		| 'merge.outside_workspace'
-		| 'merge.empty'
-		| 'merge.target_schema'
-		| 'merge.target_unreadable'
-		| 'merge.not_long_lived'
-		| 'merge.source_merged'
-		| 'merge.outside_conflict'
-		| 'merge.content_lost'
-		| 'merge.review_threads'
-		| 'merge.impact_confirmations'
-		| 'merge.impact_finalizers'
+/**
+ * 合併前限制的診斷碼（上面的表格），和它是不是看變更集的內容（22 §3「事先看 merge 會不會被內容擋下」〔推得：D472〕）。
+ *
+ * - `content`：只看變更集的內容和它的 base（合併變更集加上來源 commit）就知道。`validate_change_set` 也要列出來、算進 `mergeBlocked`，所以檢查寫在兩邊共用的
+ *   地方（`merge.ts` 的 `contentRestrictions`、`workspace-validation.ts`），不能只寫在 merge。
+ * - `other`：要有人做事，或看的是別的東西，內容不變時結果也會變。`validate_change_set` 不看。
+ *
+ * 新增診斷碼時要在這裡選一邊。
+ */
+const MERGE_RESTRICTION_SCOPE = {
+	'merge.invalid_result': 'content',
+	'merge.new_contradiction': 'content',
+	'merge.outside_workspace': 'content',
+	'merge.empty': 'content',
+	'merge.source_merged': 'content',
+	'merge.outside_conflict': 'content',
+	'merge.content_lost': 'content',
+	// 目標分支上別人的 commit，由人處理。
+	'merge.claimed': 'other',
+	// 作者標記。
+	'merge.draft': 'other',
+	// 記錄的是還沒有人選要用哪一邊；內容一樣，採用目標分支的版本之後就沒有了。`get_change_set` 列出每一個。
+	'merge.conflicts': 'other',
+	// 看目標分支上的設定，不是這個變更集的內容；內容再怎麼改也不會通過。
+	'merge.direction': 'other',
+	'merge.not_long_lived': 'other',
+	'merge.target_schema': 'other',
+	'merge.target_unreadable': 'other',
+	// 人的核准、留言和確認。`approval.unknown_resource` 附在核准底下，但只看內容，所以 `validate_change_set` 照樣列出來。
+	'merge.approvals': 'other',
+	'merge.review_threads': 'other',
+	'merge.impact_confirmations': 'other',
+	'merge.impact_finalizers': 'other',
+} as const satisfies Record<`merge.${string}`, 'content' | 'other'>
+
+export type MergeRestrictionCode = keyof typeof MERGE_RESTRICTION_SCOPE
+type CodeIn<Scope extends 'content' | 'other'> = { [Code in MergeRestrictionCode]: typeof MERGE_RESTRICTION_SCOPE[Code] extends Scope ? Code : never }[MergeRestrictionCode]
+export type ContentRestrictionCode = CodeIn<'content'>
+export type OtherRestrictionCode = CodeIn<'other'>
+
+/** 看內容的那幾個（{@link MERGE_RESTRICTION_SCOPE}）。 */
+export const CONTENT_RESTRICTION_CODES = Object.freeze((Object.keys(MERGE_RESTRICTION_SCOPE) as MergeRestrictionCode[]).filter((code): code is ContentRestrictionCode => MERGE_RESTRICTION_SCOPE[code] === 'content'))
 
 export class MergeError extends Error {
 	readonly code: MergeErrorCode
 	readonly diagnostics: readonly Diagnostic[]
 	/** push 或 fetch 失敗的分類（D205：只帶分類，不帶 git 的輸出）。 */
 	readonly failure: string | undefined
+	/** `merge.checks_pending`：這個 merge 影響到的主張還剩幾個沒算完（D499）。 */
+	readonly checksPending: Readonly<{ remaining: number }> | undefined
+	/** 沒算完的主張（只在服務裡用，不回傳）：很快就會算完時等一下再試，不必讓人再按一次。 */
+	readonly waitFor: readonly string[]
 
-	constructor(code: MergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string }> = {}) {
+	constructor(code: MergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string; checksPending?: Readonly<{ remaining: number }>; waitFor?: readonly string[] }> = {}) {
 		super(message)
 		this.name = 'MergeError'
 		this.code = code
 		this.diagnostics = options.diagnostics ?? []
 		this.failure = options.failure
+		this.checksPending = options.checksPending
+		this.waitFor = options.waitFor ?? []
 	}
 }
 

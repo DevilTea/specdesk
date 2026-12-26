@@ -214,10 +214,6 @@ const COLLECTION_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9-]*$/u
 const TEMPORARY_FILE_PATTERN = /^\..+\.specdesk-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/u
 
 const MAX_LOCK_WAIT_MS = 15_000
-/**
- * 一批共用的讀取最多持續收新讀者的時間；超過之後新讀者排隊，讓等待中的寫入有機會進去。
- */
-const MAX_SHARED_BATCH_MS = 1_000
 
 /**
  * 檔案式儲存引擎（D4，沿用 uiux 的引擎）：每個 worktree 一個實例（D134）。
@@ -1105,12 +1101,11 @@ type GateWaiter = { mode: 'shared' | 'exclusive'; grant: () => void }
 
 /**
  * 程序內的讀寫鎖，先到先服務：同時可以有任意多個共用持有者，或一個獨占持有者。共用請求排在等待中的
- * 獨占請求後面（寫入不會餓死），共用批次超過 MAX_SHARED_BATCH_MS 後新讀者也要排隊。
+ * 獨占請求後面，所以寫入不會餓死；沒有獨占請求在等時，新讀者一律馬上進去，不管現有的讀者已經讀了多久。
  */
 class ProcessLockGate {
 	private shared = 0
 	private exclusive = false
-	private batchStartedAt = 0
 	private readonly queue: GateWaiter[] = []
 
 	constructor(private readonly onIdle: () => void) {}
@@ -1137,7 +1132,7 @@ class ProcessLockGate {
 	private admits(mode: 'shared' | 'exclusive'): boolean {
 		if (this.exclusive) return false
 		if (mode === 'exclusive') return this.shared === 0
-		return this.shared === 0 || Date.now() - this.batchStartedAt < MAX_SHARED_BATCH_MS
+		return true
 	}
 
 	private admit(mode: 'shared' | 'exclusive'): void {
@@ -1145,7 +1140,6 @@ class ProcessLockGate {
 			this.exclusive = true
 			return
 		}
-		if (this.shared === 0) this.batchStartedAt = Date.now()
 		this.shared += 1
 	}
 

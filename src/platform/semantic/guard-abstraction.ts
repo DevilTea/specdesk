@@ -5,7 +5,7 @@ import { activeLifecycleLimits } from './check-limits'
 import { canonical, shift } from './boundary-coverage'
 import { checkDecisionTable, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
-import { compareDecimals, isDecimalString, latticeScale, localDefinitionTypes, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredValue } from './decision-table'
+import { compareDecimals, isAbsence, isDecimalString, latticeScale, localDefinitionTypes, NO_VALUE, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInput } from './decision-table'
 import { guardsOfLifecycle, nounsReadBy } from './examples-check'
 import { activeGuardLimits, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_VARIABLE, type GuardAbstractionLimits } from './guard-limits'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
@@ -13,7 +13,11 @@ import { snapshotStateKeys } from './lifecycle'
 import { assertionElement, assertionFailure, checkLifecycle, defineLifecycleModel, type LifecycleFinding } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
+import type { StoredOutcome } from './operation'
+import { choiceRules, predicateReads } from './operation-choices'
 import { derivedGuards, lifecycleTriggers } from './operation-lifecycle'
+import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
+import { operationTestDependencies } from './operation-under-test'
 
 /**
  * guard 抽象（W-05，11 §7.4〔共識：D396、D405〕）：Lifecycle 原本的分析把條件事件當成環境的自由選擇（D263）；這一層在模型外面，照決策表的 guard
@@ -50,7 +54,8 @@ import { derivedGuards, lifecycleTriggers } from './operation-lifecycle'
  *
  * **guard 讀的值被操作改掉**（`lifecycle.guard_value_changed_by_operation`，資訊；D405 的假設、D463 (4) 之後的推得）：guard（決策表的 guard 和推出的 guard）沿
  * Predicate、公式、`definedBy` 和上游的表讀到的名詞，出現在任何一個沒有軟刪除的操作的任何一個結果的 `changes` 裡時，提醒「用到的值在整條路徑上不變」的假設
- * 可能不成立。每個名詞一筆，位置是 Lifecycle 的根。
+ * 可能不成立。每個名詞一筆，位置是 Lifecycle 的根。結果 `creates` 這份 Lifecycle 時，它的 `changes` 是新主體的初值（D493 (3)），不算改掉；這個操作讀到那個名詞操作前的值時
+ * 照舊算（D533，見 {@link readBefore}）。
  */
 
 /** guard 抽象的假設（11 §7.4「條件照決策表判斷，用到的值在整條路徑上不變」〔共識：D405〕）。 */
@@ -83,14 +88,14 @@ export type GuardAbstraction = Readonly<{
 /** `limits` 沒有給時是目前生效的上限（{@link activeGuardLimits}：平台設定的值，沒有載入設定時是預設值）。 */
 export type GuardAbstractionContext = Readonly<{ world: ExpressionWorld; lifecycles: LifecycleDomainResolver; limits?: GuardAbstractionLimits }>
 
-type Variable = { key: string; display: string; label: (value: StoredValue) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; classes?: readonly StoredValue[] }
+type Variable = { key: string; display: string; label: (value: StoredInput) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; classes?: readonly StoredInput[] }
 type GuardTable = Readonly<{ table: WorldDecisionTable; analysis: DecisionTableAnalysisView; columns: readonly ResolvedColumn[]; members: ReadonlyMap<string, readonly string[] | undefined>; readsSelf: boolean; variables: ReadonlyMap<string, string> }>
 type Guard = Readonly<{ event: string; table: GuardTable; index: number }>
 /** 由操作推出的 guard：區域以變數的 key 寫，`self` 的欄讀快照的狀態。 */
 type DerivedGuard = Readonly<{ region: StoredRegion; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; numeric: ReadonlySet<string>; collapsed?: string }>
 type Row = Readonly<{ snapshot: LifecycleSnapshot; states: readonly LifecycleStateRef[]; keys: readonly string[]; transitions: readonly Readonly<{ event: string; target: number; edge: number }>[] }>
 /** 一個 assertion 在所有組合上合起來的結果：有沒有哪一組成立、第一個不成立的組合的值和 witness。 */
-type Merged = { passed: boolean; failed?: Readonly<{ values: readonly StoredValue[]; witness?: string }> }
+type Merged = { passed: boolean; failed?: Readonly<{ values: readonly StoredInput[]; witness?: string }> }
 
 const cache = new WeakMap<ExpressionWorld, Map<string, Promise<GuardAbstraction>>>()
 
@@ -147,7 +152,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		else readKnown = false
 	}
 	if (derived?.status === 'complete') for (const event of triggered) for (const noun of derived.nouns.get(event) ?? []) read.add(noun)
-	const changedNotes = readKnown || read.size > 0 ? changedByOperations(context.world, read, root, text => model.compiled.message(text)) : []
+	const changedNotes = readKnown || read.size > 0 ? changedByOperations(context.world, lifecycleId, read, root, text => model.compiled.message(text)) : []
 	const advisory = [...check.findings.filter(finding => finding.level === 'advisory'), ...changedNotes]
 	if (check.status !== 'complete' || !check.assertions) return unchanged(advisory)
 	// 訊息裡的「哪一種 guard」：決策表的 guard、由觸發事件的操作推出的 guard，或兩種都有。
@@ -157,6 +162,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	let guardsLabel = labelOf(constrained.length > 0)
 	const incomplete = (message: string): GuardAbstraction => unchanged([...advisory, { code: 'lifecycle.guard_check_incomplete', path: root, message: model.compiled.message(`${message}; the analysis without guards stands (11 §7.4, D405).`), level: 'advisory', kind: 'checkIncomplete' }])
 	if (derived?.status === 'incomplete') return incomplete(`The guard check under ${guardsLabel} did not run: they cannot be computed from the operations (${derived.reason}) (D463)`)
+	if (derived?.unreadable !== undefined) return incomplete(`The guard check under ${guardsLabel} did not run: ${derived.unreadable} (D463)`)
 
 	// guard 所在的表：分析不了時整個抽象不做。
 	const tables = new Map<string, GuardTable>()
@@ -370,7 +376,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	if (done < total) return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; checked ${done} of ${total} combinations)`)
 	if (feasibleCount === 0) return incomplete(`The guard check under ${guardsLabel} did not run: no combination of values is possible in the decision tables that guard condition events (checked ${done} of ${total} combinations)`)
 
-	const describeValues = (values: readonly StoredValue[]) => ordered.map((variable, at) => `${variable.display} = ${variable.label(values[at]!)}`).join(', ')
+	const describeValues = (values: readonly StoredInput[]) => ordered.map((variable, at) => `${variable.display} = ${variable.label(values[at]!)}`).join(', ')
 	const assumptions = derivedOf.size > 0 ? [GUARD_ABSTRACTION_ASSUMPTION, DERIVED_GUARD_ASSUMPTION] : [GUARD_ABSTRACTION_ASSUMPTION]
 	const assumption = `Assumption: ${assumptions.join(' ')}`
 	const findings = advisory.filter(finding => finding.code !== 'lifecycle.assertion_failed')
@@ -426,7 +432,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 }
 
 /** 點在推出的區域裡（見 {@link DerivedGuard}）；沒有值的欄不算在裡面。 */
-function inDerived(guard: DerivedGuard, point: ReadonlyMap<string, StoredValue>, states: readonly LifecycleStateRef[]): boolean {
+function inDerived(guard: DerivedGuard, point: ReadonlyMap<string, StoredInput>, states: readonly LifecycleStateRef[]): boolean {
 	if (guard.collapsed !== undefined) return point.get(guard.collapsed) === true
 	return guard.region.some(box => Object.entries(box).every(([key, cell]) => {
 		const member = guard.selfMembers.get(key)
@@ -452,12 +458,12 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	const counts = own.map(variable => variable.classes!.length)
 	const total = counts.reduce((product, count) => product * count, 1)
 	let checked = 0
-	const inRegionAt = (point: ReadonlyMap<string, StoredValue>) => region.some(box => Object.entries(box).every(([key, cell]) => {
+	const inRegionAt = (point: ReadonlyMap<string, StoredInput>) => region.some(box => Object.entries(box).every(([key, cell]) => {
 		const value = point.get(key)
 		return value !== undefined && cellHas(cell, value, numeric.has(key))
 	}))
 	/** 試一組值：先算工作量，超過上限回 `over`；在區域外回 true。 */
-	const outside = (point: ReadonlyMap<string, StoredValue>): boolean | 'over' => {
+	const outside = (point: ReadonlyMap<string, StoredInput>): boolean | 'over' => {
 		if (budget.work >= budget.limit) return 'over'
 		budget.work += Math.max(1, region.length)
 		checked++
@@ -469,7 +475,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 		await new Promise<void>(resolve => setImmediate(resolve))
 		budget.yielded = performance.now()
 	}
-	const pointOf = (choose: (variable: Variable) => StoredValue | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!]))
+	const pointOf = (choose: (variable: Variable) => StoredInput | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!]))
 	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類）。
 	let inside = false
 	for (const box of region) {
@@ -483,7 +489,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	}
 	if (!inside) return 'never'
 	// 便宜的候選：區域常是「某幾欄成立」的聯集，區域外的值常在兩端或只差一個變數。
-	const candidates: (() => ReadonlyMap<string, StoredValue>)[] = [
+	const candidates: (() => ReadonlyMap<string, StoredInput>)[] = [
 		() => pointOf(() => undefined),
 		() => pointOf(variable => variable.classes!.at(-1)),
 		...own.flatMap(changed => changed.classes!.slice(1).map(value => () => pointOf(variable => variable === changed ? value : undefined))),
@@ -511,14 +517,30 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	return 'always'
 }
 
-/** guard 讀的名詞出現在操作的結果的 `changes` 裡（見檔頭）。 */
-function changedByOperations(world: ExpressionWorld, read: ReadonlySet<string>, root: string, message: (text: string) => string): readonly LifecycleFinding[] {
+/**
+ * 建立主體的結果改的名詞（`changed`）裡，操作前就有值、不是新主體初值的（D533）：condition、permission（連到的 Predicate 或決定結果的決策表）、這個結果的 `effect` 或 `choice` 讀到它操作前的值，沿定義讀到也算。
+ * 直接設定、沒有讀舊值的共用值看不出來，會漏報（docs/plan/strictness.md）。
+ */
+function readBefore(world: ExpressionWorld, operationId: string, outcome: StoredOutcome, changed: ReadonlySet<string>): ReadonlySet<string> {
+	if (changed.size === 0) return changed
+	return new Set([
+		...returnedReadByConditions(world, operationId, changed),
+		...operationTestDependencies(world, operationId).effects.filter(effect => effect.outcome === outcome.id).flatMap(effect => [...returnedReadByEffect(world, effect, changed).keys()]),
+		...choiceRules(world, operationId, outcome.id).flatMap(rule => predicateReads(world, rule.predicate, changed)),
+	])
+}
+
+/** guard 讀的名詞出現在操作的結果的 `changes` 裡（見檔頭）。只看 `changes`：`returns` 的值只屬於那一次呼叫，不是存下來的資料，操作沒有改掉 guard 讀的值。 */
+function changedByOperations(world: ExpressionWorld, lifecycleId: string, read: ReadonlySet<string>, root: string, message: (text: string) => string): readonly LifecycleFinding[] {
 	if (read.size === 0) return []
 	const changedBy = new Map<string, string[]>()
 	for (const operation of world.operations()) {
 		if (operation.deleted) continue
 		const key = typeof operation.data.key === 'string' ? operation.data.key : operation.id
-		for (const outcome of operation.outcomes) for (const noun of outcome.changes) if (read.has(noun)) changedBy.set(noun, [...changedBy.get(noun) ?? [], `${key}.${outcome.key}`])
+		for (const outcome of operation.outcomes) {
+			const changed = new Set(outcome.changes.filter(noun => read.has(noun)))
+			for (const noun of outcome.creates === lifecycleId ? readBefore(world, operation.id, outcome, changed) : changed) changedBy.set(noun, [...changedBy.get(noun) ?? [], `${key}.${outcome.key}`])
+		}
 	}
 	return [...changedBy].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([noun, outcomes]) => ({
 		code: 'lifecycle.guard_value_changed_by_operation',
@@ -543,8 +565,8 @@ async function analyzeTable(table: WorldDecisionTable, context: GuardAbstraction
 
 const edgeKey = (row: number, event: string) => `${row}\u0000${event}`
 
-function tablePoint(table: GuardTable, point: ReadonlyMap<string, StoredValue>, states: readonly LifecycleStateRef[] | undefined): Readonly<{ values: ReadonlyMap<string, StoredValue | undefined>; numeric: ReadonlySet<string> }> {
-	const values = new Map<string, StoredValue | undefined>()
+function tablePoint(table: GuardTable, point: ReadonlyMap<string, StoredInput>, states: readonly LifecycleStateRef[] | undefined): Readonly<{ values: ReadonlyMap<string, StoredInput | undefined>; numeric: ReadonlySet<string> }> {
+	const values = new Map<string, StoredInput | undefined>()
 	const numeric = new Set<string>()
 	for (const column of table.columns) {
 		if (isNumeric(column.type)) numeric.add(column.id)
@@ -568,11 +590,13 @@ function inRegion(region: StoredRegion, point: ReturnType<typeof tablePoint>): b
 }
 
 /** 值在不在格子的條件裡（數值依數學上的值；例子表檢查路徑上由操作觸發的事件也用，`examples-check.ts`）。 */
-export function cellHas(cell: StoredCell, value: StoredValue, numeric: boolean): boolean {
+export function cellHas(cell: StoredCell, value: StoredInput, numeric: boolean): boolean {
 	return Array.isArray(cell) ? cell.some(item => conditionHas(item as StoredCondition, value, numeric)) : conditionHas(cell as StoredCondition, value, numeric)
 }
 
-function conditionHas(condition: StoredCondition, value: StoredValue, numeric: boolean): boolean {
+function conditionHas(condition: StoredCondition, value: StoredInput, numeric: boolean): boolean {
+	// 沒有值（D498 (1)）：只有 `{ absent: true }` 成立；單一的值和區間只在有值時成立。
+	if (isAbsence(condition)) return condition.absent === (typeof value === 'object')
 	if (typeof condition === 'boolean') return condition === value
 	if (typeof condition === 'string') return numeric && typeof value === 'string' && isDecimalString(condition) && isDecimalString(value) ? compareDecimals(value, condition) === 0 : condition === value
 	if (typeof value !== 'string' || !isDecimalString(value)) return false
@@ -587,9 +611,9 @@ function isNumeric(type: ResolvedColumn['type']): type is Extract<ResolvedColumn
 }
 
 /** 一個變數能分出差別的值：候選值依它在每個條件裡的成立與否分類，每一類取最小的代表值。 */
-function classesOf(variable: Variable): readonly StoredValue[] {
+function classesOf(variable: Variable): readonly StoredInput[] {
 	const { type } = variable
-	let candidates: StoredValue[]
+	let candidates: StoredInput[]
 	if (type.type === 'boolean') candidates = [false, true]
 	else if (type.type === 'enum') candidates = type.values.map(item => item.id)
 	else if (type.type === 'states') candidates = [...type.states]
@@ -598,7 +622,7 @@ function classesOf(variable: Variable): readonly StoredValue[] {
 		const points = new Set<string>()
 		for (const cell of variable.conditions) {
 			for (const condition of (Array.isArray(cell) ? cell : [cell]) as StoredCondition[]) {
-				const ends = typeof condition === 'string' ? [condition] : typeof condition === 'object' ? [condition.gt, condition.gte, condition.lt, condition.lte].filter((end): end is string => end !== undefined) : []
+				const ends = typeof condition === 'string' ? [condition] : typeof condition === 'object' && !isAbsence(condition) ? [condition.gt, condition.gte, condition.lt, condition.lte].filter((end): end is string => end !== undefined) : []
 				for (const end of ends) for (const step of [-1, 0, 1] as const) points.add(canonical(shift(end, step, scale)))
 			}
 		}
@@ -609,9 +633,10 @@ function classesOf(variable: Variable): readonly StoredValue[] {
 			.filter(value => (type.min === undefined || compareDecimals(value, type.min) >= 0) && (type.max === undefined || compareDecimals(value, type.max) <= 0))
 			.sort(compareDecimals)
 	}
+	if ('optional' in type && type.optional) candidates.push(NO_VALUE)
 	const numeric = isNumeric(type)
 	const seen = new Set<string>()
-	const classes: StoredValue[] = []
+	const classes: StoredInput[] = []
 	for (const value of candidates) {
 		const signature = variable.conditions.map(cell => cellHas(cell, value, numeric) ? '1' : '0').join('')
 		if (seen.has(signature)) continue
@@ -635,7 +660,7 @@ function reachableRows(rows: readonly Row[], removed: Uint8Array): ReadonlySet<n
 }
 
 /** 一個 assertion 在每個組合上的結果合起來（見檔頭）。 */
-function underGuards(result: LifecycleAssertionResult, merged: Merged): Readonly<{ status: 'pass' | 'fail'; values?: readonly StoredValue[]; witness?: string }> {
+function underGuards(result: LifecycleAssertionResult, merged: Merged): Readonly<{ status: 'pass' | 'fail'; values?: readonly StoredInput[]; witness?: string }> {
 	if (result.kind === 'reachability') return merged.passed ? { status: 'pass' } : { status: 'fail' }
 	return merged.failed ? { status: 'fail', ...merged.failed } : { status: 'pass' }
 }

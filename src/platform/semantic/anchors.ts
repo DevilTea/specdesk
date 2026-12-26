@@ -62,7 +62,7 @@ import { tableDecidesOutcome } from './operation-table'
  *   對齊，分得出改名和刪除加新增（11 §7.6〔共識：D323〕）。
  */
 
-// 事件錨點上的 `data` 文字 Rule 被操作的 `effect` 取代（D463、D489 (4)），還能寫是暫時的相容：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單。
+// `data` 只用在沒有操作觸發的事件（D536）；由操作觸發的事件用操作的 `effect`（D463），錨在那種事件上是 `anchor.event_triggered_by_operation`（B 級，`index-contributors.ts`）。
 export const ANCHOR_KINDS = Object.freeze(['condition', 'data', 'permission', 'invariant'] as const)
 export type AnchorKind = typeof ANCHOR_KINDS[number]
 export type AnchorTargetType = 'event' | 'state'
@@ -78,8 +78,8 @@ export const ANCHOR_TARGETS: Readonly<Record<AnchorKind, readonly AnchorTargetTy
 /** 錨在 Lifecycle 的事件或狀態上的錨點（11 §7.3 的表）。 */
 export type LifecycleAnchor = Readonly<{ lifecycleId: string; operationId?: never; outcome?: never; kind: AnchorKind; predicate?: string; assume?: unknown } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
 
-/** 錨在操作上的錨點的種類（11 §7.3「錨在操作上」〔共識：D463〕）：`data` 拆成 `condition` 和 `effect`。 */
-export const OPERATION_ANCHOR_KINDS = Object.freeze(['condition', 'permission', 'effect', 'invariant'] as const)
+/** 錨在操作上的錨點的種類（11 §7.3「錨在操作上」〔共識：D463〕）：`data` 拆成 `condition` 和 `effect`；`choice` 是系統自己挑的值要符合什麼（D464、D490 (2)、D524）。 */
+export const OPERATION_ANCHOR_KINDS = Object.freeze(['condition', 'permission', 'effect', 'invariant', 'choice'] as const)
 export type OperationAnchorKind = typeof OPERATION_ANCHOR_KINDS[number]
 
 /**
@@ -88,7 +88,15 @@ export type OperationAnchorKind = typeof OPERATION_ANCHOR_KINDS[number]
  */
 export type OperationAnchor = Readonly<{ operationId: string; lifecycleId?: never; event?: never; state?: never; member?: never; kind: OperationAnchorKind; outcome?: string; predicate?: string; assume?: never }>
 
-export type Anchor = LifecycleAnchor | OperationAnchor
+/** 錨在名詞的欄位上的錨點（11 §7.3「錨在名詞上」，`shape-anchors.ts`）：`{ nounId, kind: "shape", fields }`，`fields` 是欄位 ID 的路徑。 */
+export type NounAnchor = Readonly<{ nounId: string; kind: 'shape'; fields: readonly (readonly string[])[]; operationId?: never; lifecycleId?: never; event?: never; state?: never; member?: never; outcome?: never; predicate?: never; assume?: never }>
+
+export type Anchor = LifecycleAnchor | OperationAnchor | NounAnchor
+
+/** 錨在名詞上的錨點。 */
+export function isNounAnchor(anchor: Anchor): anchor is NounAnchor {
+	return typeof (anchor as Readonly<{ nounId?: unknown }>).nounId === 'string'
+}
 
 /** 錨在 Lifecycle 上的錨點（不是錨在操作上）。 */
 export function isLifecycleAnchor(anchor: Anchor): anchor is LifecycleAnchor {
@@ -106,7 +114,10 @@ export const MAX_ANCHORS = 1000
 /** 結構性引用的名稱（衍生索引、Impact）。 */
 export const ANCHOR_RELATION = 'anchors.lifecycle'
 
-const FIELDS = ['lifecycleId', 'operationId', 'kind', 'event', 'state', 'member', 'outcome', 'predicate', 'assume'] as const
+const FIELDS = ['lifecycleId', 'operationId', 'kind', 'event', 'state', 'member', 'outcome', 'predicate', 'assume', 'nounId', 'fields'] as const
+
+/** 錨在名詞上的錨點的結構性引用：錨點 → 名詞；存在、種類和軟刪除照一般規則，欄位在 `shape-anchors.ts`。 */
+export const ANCHOR_NOUN_RELATION = 'anchors.noun'
 
 /** 錨在操作上的錨點的結構性引用（D463、21 §2「建模擴充新增的結構性引用」）：錨點 → 操作；兩層解析（操作和它的結果）在 {@link resolveOperationAnchors}。 */
 export const ANCHOR_OPERATION_RELATION = 'anchors.operation'
@@ -130,6 +141,8 @@ export function stateAnchorKey(anchor: Readonly<{ state: string; member?: readon
 function anchorKey(anchor: Readonly<Record<string, unknown>>): string {
 	// 錨在操作上的錨點（D489 (1)）：操作、種類和結果都相同才算重複。
 	if (Object.hasOwn(anchor, 'operationId')) return JSON.stringify(['operation', anchor.operationId, anchor.kind, anchor.outcome ?? null])
+	// 錨在名詞上：同一條 Rule 對一個名詞寫一筆，要的欄位都寫在 `fields`。
+	if (Object.hasOwn(anchor, 'nounId')) return JSON.stringify(['noun', anchor.nounId, anchor.kind])
 	return JSON.stringify([anchor.lifecycleId, anchor.kind, typeof anchor.event === 'string' ? 'event' : 'state', anchor.event ?? anchor.state, anchor.member ?? null])
 }
 
@@ -158,8 +171,17 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 		}
 		const before = issues.length
 		for (const key of Object.keys(item)) {
-			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate; an anchor on an operation has operationId, kind, outcome and predicate (11 §7.3, D489).`)
+			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate; an anchor on an operation has operationId, kind, outcome and predicate; an anchor on a noun has nounId, kind: "shape" and fields (11 §7.3, D489).`)
 		}
+		if (Object.hasOwn(item, 'nounId') || item.kind === 'shape') {
+			nounAnchorIssues(item, add)
+			if (issues.length > before) continue
+			const key = anchorKey(item)
+			if (seen.has(key)) add('semantic.duplicate_anchor', '', `This Rule already has a shape anchor on the noun ${String(item.nounId)}; write every field it is about in the fields of one anchor (D250).`)
+			seen.add(key)
+			continue
+		}
+		if (Object.hasOwn(item, 'fields')) add('semantic.unknown_field', 'fields', 'fields belongs to a shape anchor on a noun: { nounId, kind: "shape", fields } (11 §7.3).')
 		if (Object.hasOwn(item, 'operationId')) {
 			operationAnchorIssues(item, add, decided)
 			if (issues.length > before) continue
@@ -169,7 +191,7 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 			continue
 		}
 		if (Object.hasOwn(item, 'outcome')) add('semantic.unknown_field', 'outcome', 'outcome belongs to an anchor on an operation ({ operationId, kind, outcome }); an anchor on a Lifecycle has none (11 §7.3, D489).')
-		if (item.lifecycleId === undefined) add('semantic.required', 'lifecycleId', 'An anchor names the Lifecycle it anchors to with lifecycleId, or the operation it anchors to with operationId (11 §7.3, D463).')
+		if (item.lifecycleId === undefined) add('semantic.required', 'lifecycleId', 'An anchor names the Lifecycle it anchors to with lifecycleId, the operation it anchors to with operationId, or the noun whose shape it is about with nounId (11 §7.3, D463).')
 		else if (!isUuidV7(item.lifecycleId)) add('semantic.invalid_id', 'lifecycleId', 'lifecycleId is the lowercase UUIDv7 internal ID of a Lifecycle (D57).')
 		const kind = item.kind
 		const knownKind = (ANCHOR_KINDS as readonly unknown[]).includes(kind)
@@ -220,10 +242,10 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 /**
  * 錨在操作上的一筆錨點的格式（寫入時拒絕，A 級；11 §7.3「錨在操作上」〔共識：D463〕，D489 (1)）：
  * - `operationId` 是操作的內部 ID；不能同時寫 `lifecycleId`、`event`、`state`、`member`。
- * - `kind` 是 `condition`、`permission`、`effect`、`invariant`；`data` 在操作上拆成 `condition` 和 `effect`。
- * - `outcome` 存結果的元素 ID。`effect`、`invariant` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。Rule 的決策表
+ * - `kind` 是 `condition`、`permission`、`effect`、`invariant`、`choice`；`data` 在操作上拆成 `condition` 和 `effect`。
+ * - `outcome` 存結果的元素 ID。`effect`、`invariant`、`choice` 一定要寫；`condition`、`permission` 寫 Predicate 或只有文字時一定要寫（不通過時回的失敗結果）。Rule 的決策表
  *   有結果的輸出（`decided`，`operation-table.ts`）時，`condition`、`permission` 的 `predicate` 和 `outcome` 都不寫，結果由那張表決定（`semantic.anchor_decided_by_table`）。
- * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`effect` 不行（它的內文是 `expression.effects`）；不收 `assume`（D491 (1)）。
+ * - `predicate` 存 Predicate 的 ID，`condition`、`permission`、`invariant` 可以寫，`choice` 一定要寫（`semantic.anchor_choice_predicate`，D524：只有文字的限制什麼都擋不住，也不能當證明的前提），`effect` 不行（它的內文是 `expression.effects`）；不收 `assume`（D491 (1)）。
  * 結果是不是這個操作的、`condition`／`permission` 的結果是不是失敗的結果，要讀操作才知道，是 validate 的 B 級（{@link resolveOperationAnchors}）。
  */
 function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void, decided: boolean): void {
@@ -245,16 +267,46 @@ function operationAnchorIssues(item: Readonly<Record<string, unknown>>, add: (co
 		}
 	}
 	else if (known && !Object.hasOwn(item, 'outcome')) {
-		add('semantic.anchor_outcome_required', 'outcome', kind === 'effect' || kind === 'invariant'
-			? `A ${String(kind)} anchor on an operation names the outcome it is about: { operationId, kind: "${String(kind)}", outcome } (11 §7.3, D489).`
+		add('semantic.anchor_outcome_required', 'outcome', kind === 'effect' || kind === 'invariant' || kind === 'choice'
+			? `A ${String(kind)} anchor on an operation names the outcome it is about: { operationId, kind: "${String(kind)}", outcome${kind === 'choice' ? ', predicate' : ''} } (11 §7.3, D489).`
 			: `A ${String(kind)} anchor on an operation names the failure outcome the operation returns when the Rule does not pass: { operationId, kind: "${String(kind)}", outcome, predicate? } (11 §7.3, D489).`)
 	}
+	if (kind === 'choice' && !Object.hasOwn(item, 'predicate')) add('semantic.anchor_choice_predicate', 'predicate', 'A choice anchor links the Predicate the picked values must meet: { operationId, kind: "choice", outcome, predicate }; it reads the nouns that outcome lists in choices (11 §7.3, D524).')
 	if (Object.hasOwn(item, 'predicate') && !byTable) {
 		if (kind === 'effect') add('semantic.anchor_predicate_kind', 'predicate', 'An effect anchor links no Predicate: what the outcome changes is written in expression.effects (11 §7.3, D489).')
 		else if (!isUuidV7(item.predicate)) add('semantic.invalid_id', 'predicate', `${JSON.stringify(item.predicate)} is not an element ID: an anchor stores the ID of the Predicate it links (D324); write_semantic_nodes also takes the Predicate's name and stores the ID.`)
 	}
 	// 操作上的錨點都不收 `assume`（D491 (1)）：D368 的抽樣只用在錨在 Lifecycle 狀態上的 invariant，操作上的 invariant 的證據來自例子列。
 	if (Object.hasOwn(item, 'assume')) add(ANCHOR_ASSUME_MISPLACED, 'assume', `An anchor on an operation takes no assume: sampling under assume (D368) is only for invariants anchored on a Lifecycle state; the evidence for an invariant anchored on an operation comes from the example rows that test the operation (11 §6, D491).`)
+}
+
+/**
+ * 錨在名詞上的一筆錨點的格式（寫入時拒絕，A 級；11 §7.3「錨在名詞上」）：`nounId` 是名詞的內部 ID，`kind` 是 `shape`，`fields` 是不空、不重複的欄位路徑，每一條是不空的欄位 ID 陣列；
+ * 沒有其他欄位。欄位存不存在要讀名詞才知道，是 validate 的 B 級（`shape-anchors.ts`）。
+ */
+function nounAnchorIssues(item: Readonly<Record<string, unknown>>, add: (code: string, field: string, message: string) => void): void {
+	for (const field of ['lifecycleId', 'operationId', 'event', 'state', 'member', 'outcome', 'predicate', 'assume']) {
+		if (Object.hasOwn(item, field)) add('semantic.invalid_value', field, `A shape anchor is about the fields of a noun, { nounId, kind: "shape", fields }; ${field} does not belong to it (11 §7.3).`)
+	}
+	if (!Object.hasOwn(item, 'nounId')) add('semantic.required', 'nounId', 'A shape anchor names the noun whose shape the Rule is about with nounId (11 §7.3).')
+	else if (!isUuidV7(item.nounId)) add('semantic.invalid_id', 'nounId', 'nounId is the lowercase UUIDv7 internal ID of a noun (D57); write_semantic_nodes also takes the noun\'s key or a tmp: alias and stores the ID.')
+	if (item.kind === undefined) add('semantic.required', 'kind', 'An anchor on a noun has kind: "shape" (11 §7.3).')
+	else if (item.kind !== 'shape') add('semantic.anchor_kind_target', 'kind', 'An anchor on a noun has kind: "shape"; the other kinds anchor to a Lifecycle or an operation (11 §7.3).')
+	const fields = item.fields
+	if (!Array.isArray(fields) || fields.length === 0) {
+		add('semantic.required', 'fields', 'A shape anchor lists the fields the Rule is about: fields: ["field", "record.field", …], at least one (11 §7.3).')
+		return
+	}
+	const seen = new Set<string>()
+	for (const [index, path] of fields.entries()) {
+		if (!Array.isArray(path) || path.length === 0 || !path.every(isUuidV7)) {
+			add('semantic.invalid_value', 'fields', `fields/${index} is not a field path: an anchor stores the IDs of the fields from the noun down (D323); write_semantic_nodes takes keys joined with dots, such as "infeasible.why".`)
+			continue
+		}
+		const key = path.join('.')
+		if (seen.has(key)) add('semantic.invalid_value', 'fields', `fields lists the same field twice (${key}).`)
+		seen.add(key)
+	}
 }
 
 /** 一條 Rule 的 condition 錨點的事件元素 ID（格式不合法的筆略過）。 */

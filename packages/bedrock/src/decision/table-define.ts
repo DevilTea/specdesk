@@ -1,7 +1,7 @@
 // 決策表的檢查和編譯（D326 第 1 點）。只檢查表格本身：形狀、型別、儲存格和輸出的值、引用的欄和輸出、ID 不重複。
 // 缺口、重疊、矛盾這些分析結果不擋 define（D241）。檢查先跑完、列出全部的問題；沒有問題時才編譯，編譯時不再檢查。
 import type { SourcePath } from '../core/types'
-import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableHitPolicy, DecisionTableInterval, DecisionTableType, DecisionTableValue, DecisionTableWhen } from './table-types'
+import type { DecisionTable, DecisionTableAbsence, DecisionTableCell, DecisionTableCondition, DecisionTableHitPolicy, DecisionTableInputType, DecisionTableInterval, DecisionTableType, DecisionTableValue, DecisionTableWhen } from './table-types'
 import type { DecisionDiagnostic, DecisionDiagnosticCode, DecisionLiteral } from './types'
 import { numberPattern } from '../core/decimal'
 import { canonicalDecimal, compareDecimal, latticeRange, toUnits } from '../core/lattice'
@@ -21,10 +21,17 @@ export function withinRange(units: bigint, range: UnitRange): boolean {
 	return !(units < range.min!) && !(units > range.max!)
 }
 
-/** 一個欄的條件編譯後的集合：boolean、enum 是值的集合，數值是格點上的區間的聯集（空的區間已經拿掉）。 */
+/** `optional` 的欄沒有值（D498 (1)）：boolean、enum 欄把它當成多一個值。 */
+export const ABSENT: { readonly absent: true } = Object.freeze({ absent: true })
+export type TableValue = DecisionTableValue | typeof ABSENT
+
+/**
+ * 一個欄的條件編譯後的集合：boolean、enum 是值的集合（沒有值是 {@link ABSENT}），數值是格點上的區間的聯集（空的區間已經拿掉），
+ * `absent` 是沒有值時也成立。
+ */
 export type CompiledCell
-	= | { readonly values: ReadonlySet<DecisionTableValue> }
-		| { readonly ranges: readonly UnitRange[] }
+	= | { readonly values: ReadonlySet<TableValue> }
+		| { readonly ranges: readonly UnitRange[], readonly absent: boolean }
 
 /** 欄名 → 條件；沒寫的欄不在裡面（任何值）。 */
 export type CompiledWhen = ReadonlyMap<string, CompiledCell>
@@ -50,12 +57,12 @@ export interface CompiledTable {
 type Data = Readonly<Record<string, unknown>>
 type NumericType = Extract<DecisionTableType, { type: 'integer' | 'decimal' | 'money' }>
 type EnumType = Extract<DecisionTableType, { type: 'enum' }>
-type Types = Readonly<Record<string, DecisionTableType>>
+type Types = Readonly<Record<string, DecisionTableInputType>>
 
 function isRecord(value: unknown): value is Data {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
-function isNumericType(type: DecisionTableType): type is NumericType {
+export function isNumericType(type: DecisionTableType): type is NumericType {
 	return type.type === 'integer' || type.type === 'decimal' || type.type === 'money'
 }
 function scaleOf(type: NumericType): number {
@@ -70,6 +77,11 @@ function bound(value: string | undefined, scale: number): bigint | undefined {
 }
 function rangeOf(type: NumericType): UnitRange {
 	return { min: bound(type.min, scaleOf(type)), max: bound(type.max, scaleOf(type)) }
+}
+
+/** 條件是有沒有值，不是值或區間。 */
+export function isAbsence(condition: DecisionTableCondition): condition is DecisionTableAbsence {
+	return typeof condition === 'object' && Object.hasOwn(condition, 'absent')
 }
 
 const enumSets = new WeakMap<EnumType, ReadonlySet<unknown>>()
@@ -162,10 +174,14 @@ class Checker {
 		return isScale(value.scale) || this.fail('DOMAIN_INVALID', [...path, 'scale'], `Expected an integer scale from 0 to ${MAX_SCALE}`)
 	}
 
-	/** 型別合法時是 true；只有合法的型別會拿來檢查儲存格和輸出的值。 */
-	type(value: unknown, path: SourcePath): boolean {
+	/** 型別合法時是 true；只有合法的型別會拿來檢查儲存格和輸出的值。`input` 是輸入欄：可以寫 `optional`。 */
+	type(value: unknown, path: SourcePath, input: boolean): boolean {
 		if (!isRecord(value))
 			return this.fail('SCHEMA_INVALID', path, 'Expected a type')
+		if (input && Object.hasOwn(value, 'optional')) {
+			const { optional, ...rest } = value
+			return optional === true ? this.type(rest, path, false) : this.fail('SCHEMA_INVALID', [...path, 'optional'], 'optional is true or left out')
+		}
 		switch (value.type) {
 			case 'boolean':
 				return this.keys(value, path, ['type'], [])
@@ -187,13 +203,13 @@ class Checker {
 	}
 
 	/** 名稱 → 型別的表，至少一個；全部合法時回傳它。 */
-	types(value: unknown, path: SourcePath): Types | undefined {
+	types(value: unknown, path: SourcePath, input: boolean): Types | undefined {
 		if (!isRecord(value))
 			return void this.fail('SCHEMA_INVALID', path, 'Expected an object')
 		const entries = Object.entries(value)
 		if (!entries.length)
 			return void this.fail('SCHEMA_INVALID', path, 'Expected at least one entry')
-		const valid = entries.map(([name, type]) => name ? this.type(type, [...path, name]) : this.fail('SCHEMA_INVALID', [...path, name], 'Names are non-empty strings'))
+		const valid = entries.map(([name, type]) => name ? this.type(type, [...path, name], input) : this.fail('SCHEMA_INVALID', [...path, name], 'Names are non-empty strings'))
 		return valid.every(Boolean) ? value as Types : undefined
 	}
 
@@ -220,7 +236,16 @@ class Checker {
 			this.fail('CELL_INVALID', path, 'The lower bound is greater than the upper bound')
 	}
 
-	condition(value: unknown, type: DecisionTableType, path: SourcePath): void {
+	absence(value: Data, type: DecisionTableInputType, path: SourcePath): void {
+		if (!this.keys(value, path, ['absent'], []))
+			return
+		if (typeof value.absent !== 'boolean')
+			this.fail('SCHEMA_INVALID', [...path, 'absent'], 'Expected true (no value) or false (any value)')
+		else if (!type.optional)
+			this.fail('CELL_INVALID', path, 'absent needs an optional column')
+	}
+
+	condition(value: unknown, type: DecisionTableInputType, path: SourcePath): void {
 		this.tick(cost(value))
 		if (typeof value === 'boolean') {
 			if (type.type !== 'boolean')
@@ -233,6 +258,9 @@ class Checker {
 				this.fail('CELL_INVALID', path, 'The value is not one of the enum values')
 			else if (isNumericType(type) && !onLattice(value, scaleOf(type)))
 				this.fail('CELL_INVALID', path, 'Expected a decimal string on the lattice of the column')
+		}
+		else if (isRecord(value) && Object.hasOwn(value, 'absent')) {
+			this.absence(value, type, path)
 		}
 		else if (isRecord(value)) {
 			this.interval(value, type, path)
@@ -330,8 +358,8 @@ class Checker {
 	table(value: unknown): void {
 		if (!this.keys(value, [], ['inputs', 'outputs', 'hitPolicy', 'rules'], ['deny', 'infeasible']))
 			return
-		const inputs = this.types(value.inputs, ['inputs'])
-		const outputs = this.types(value.outputs, ['outputs'])
+		const inputs = this.types(value.inputs, ['inputs'], true)
+		const outputs = this.types(value.outputs, ['outputs'], false)
 		const hitPolicy = value.hitPolicy
 		if (!HIT_POLICIES.has(hitPolicy))
 			this.fail('SCHEMA_INVALID', ['hitPolicy'], 'Expected unique, first or deny-overrides')
@@ -354,7 +382,10 @@ class Checker {
 
 // 以下只處理檢查過的表，所以不再判斷形狀和值。
 
+/** 一個數值條件在格點上的區間；沒有值的條件沒有區間，「有值」是整條數線。 */
 export function compileCondition(condition: DecisionTableCondition, type: DecisionTableType): UnitRange[] {
+	if (isAbsence(condition))
+		return condition.absent ? [] : [{ min: undefined, max: undefined }]
 	const scale = scaleOf(type as NumericType)
 	if (typeof condition === 'string') {
 		const units = toUnits(condition, scale)
@@ -376,8 +407,8 @@ export function compileWhen(when: DecisionTableWhen | undefined, inputs: Types):
 			const type = inputs[name]!
 			const items = (Array.isArray(cell) ? cell : [cell]) as readonly DecisionTableCondition[]
 			const compiled: CompiledCell = isNumericType(type)
-				? { ranges: items.flatMap(item => compileCondition(item, type)) }
-				: { values: new Set(items as readonly DecisionTableValue[]) }
+				? { ranges: items.flatMap(item => compileCondition(item, type)), absent: items.some(item => isAbsence(item) && item.absent) }
+				: { values: new Set(items.flatMap((item): readonly TableValue[] => !isAbsence(item) ? [item as DecisionTableValue] : item.absent ? [ABSENT] : type.type === 'boolean' ? [true, false] : (type as EnumType).values)) }
 			return [name, compiled]
 		}))
 }
@@ -426,7 +457,7 @@ export function compileTable(value: unknown, maxWork = MAX_CHECK_WORK): { table:
  * 檢查並編譯分析時額外排除的區域：JSON 快照的陣列，每一項的寫法和規則的 `when` 相同，path 是 `["exclude", <索引>, ...]`。
  * `maxWork` 只給測試調整。
  */
-export function compileExclusions(value: unknown, inputs: Readonly<Record<string, DecisionTableType>>, maxWork = MAX_CHECK_WORK): { regions: readonly CompiledWhen[] } | { diagnostics: readonly DecisionDiagnostic[] } | { limit: string } {
+export function compileExclusions(value: unknown, inputs: Readonly<Record<string, DecisionTableInputType>>, maxWork = MAX_CHECK_WORK): { regions: readonly CompiledWhen[] } | { diagnostics: readonly DecisionDiagnostic[] } | { limit: string } {
 	if (!Array.isArray(value))
 		return { diagnostics: [{ code: 'SCHEMA_INVALID', severity: 'error', path: ['exclude'], message: 'Expected an array' }] }
 	const check = new Checker(maxWork)

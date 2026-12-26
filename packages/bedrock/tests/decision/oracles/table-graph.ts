@@ -1,7 +1,7 @@
 // 把決策表的「有沒有缺口」「有沒有矛盾」寫成 First Match 的決策圖：值域的範圍、不可能的組合和排除的區域寫成 constraints，
 // 問題寫成 branch 的 case，用既有的 analyzeDecision（reachability）判斷 `hit` 節點到不到得了。刻意直接從決策表的 JSON
 // 轉寫，不用分析的方塊和 formula，給方塊代數一個獨立的交叉驗證。
-import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableRule, DecisionTableType, DecisionTableValue, DecisionTableWhen } from '../../../src/decision/table-types'
+import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableInterval, DecisionTableRule, DecisionTableType, DecisionTableValue, DecisionTableWhen } from '../../../src/decision/table-types'
 import type { DecisionDefinition, DecisionExpression, DecisionLiteral, DecisionPredicate, DecisionScalarDomain } from '../../../src/decision/types'
 import { SCALE, scaled, shortest } from './table-oracle'
 
@@ -35,8 +35,10 @@ function compare(op: 'eq' | 'gt' | 'gte' | 'lt' | 'lte', name: string, value: De
 function condition(name: string, type: DecisionTableType, item: DecisionTableCondition): DecisionPredicate {
 	if (typeof item !== 'object')
 		return compare('eq', name, literal(type, item))
-	return all((['gt', 'gte', 'lt', 'lte'] as const).filter(op => item[op] !== undefined)
-		.map(op => compare(op, name, literal(type, item[op]!))))
+	// 這裡的表沒有 `optional` 的欄，條件只有值和區間。
+	const interval = item as DecisionTableInterval
+	return all((['gt', 'gte', 'lt', 'lte'] as const).filter(op => interval[op] !== undefined)
+		.map(op => compare(op, name, literal(type, interval[op]!))))
 }
 
 function cell(name: string, type: DecisionTableType, value: DecisionTableCell): DecisionPredicate {

@@ -9,7 +9,7 @@ import { nounElementNames, nounTypeLayout } from '../../utils/spec-structured'
 import { RELATION_KIND_ICONS, relationNodeKind } from '../../utils/spec-view'
 
 /**
- * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單的欄位、enum 的值、文字的樣式的說明和例子（D497）、交接時給下游的
+ * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單和 `record` 的欄位、enum 的值、文字的樣式的說明和例子（D497）、交接時給下游的
  * JSON Schema，以及引用它的節點（決策表的欄、例子表、公式和 Predicate…）和用到的是哪個欄位或哪個值。沒有型別的名詞只有「被誰引用」。
  */
 const props = defineProps<{
@@ -18,9 +18,11 @@ const props = defineProps<{
 	noun?: SemanticNodeSourceView['noun']
 	referencedBy?: SemanticNodeSourceView['referencedBy']
 	linkTo: (id: string) => RouteLocationRaw
+	/** 欄位沿用的名詞的名稱（型別裡是 ID）；查不到時照寫 ID。 */
+	nounName?: (id: string) => string | undefined
 }>()
 const { t, te } = useI18n()
-const layout = computed(() => nounTypeLayout(props.type, props.noun?.jsonSchema))
+const layout = computed(() => nounTypeLayout(props.type, props.noun?.jsonSchema, props.nounName))
 const elements = computed(() => nounElementNames(layout.value))
 const schema = computed(() => props.noun?.jsonSchema === undefined ? '' : JSON.stringify(props.noun.jsonSchema, null, 2))
 const usedIn = (relation: string): string => {
@@ -52,6 +54,40 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
             >{{ props.noun?.type || layout?.kind }}</code>
           </dd>
         </template>
+        <template v-if="layout?.loosened">
+          <dt class="text-muted">
+            {{ t('spec.noun.loosenedFrom') }}
+          </dt>
+          <dd data-spec-noun-loosened-from>
+            <ULink
+              :to="props.linkTo(layout.loosened.noun)"
+              class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              :data-spec-node-link="layout.loosened.noun"
+            >
+              <bdi>{{ props.nounName?.(layout.loosened.noun) ?? layout.loosened.noun }}</bdi>
+            </ULink>
+          </dd>
+          <dt class="text-muted">
+            {{ t('spec.noun.loosenedFields') }}
+          </dt>
+          <dd data-spec-noun-loosened-fields>
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ layout.loosened.fields.join(', ') }}</code>
+            <p class="text-xs text-muted">
+              {{ t('spec.noun.loosenedHint') }}
+            </p>
+          </dd>
+        </template>
+        <template v-if="layout?.optional">
+          <dt class="text-muted">
+            {{ t('spec.noun.given') }}
+          </dt>
+          <dd data-spec-noun-optional>
+            {{ t('spec.noun.optionalHint') }}
+          </dd>
+        </template>
         <template v-if="props.noun?.currency">
           <dt class="text-muted">
             {{ t('spec.noun.currency') }}
@@ -75,7 +111,7 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
           </dd>
         </template>
         <template
-          v-for="setting in (layout?.settings ?? []).filter(item => !['currency', 'unit', ...(props.noun?.patterns?.length ? ['pattern'] : [])].includes(item.name))"
+          v-for="setting in (layout?.settings ?? []).filter(item => !['currency', 'unit', 'ordered', ...(props.noun?.patterns?.length ? ['pattern'] : [])].includes(item.name))"
           :key="setting.name"
         >
           <dt class="text-muted">
@@ -86,6 +122,14 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
           </dt>
           <dd data-spec-noun-setting>
             <bdi>{{ setting.value }}</bdi>
+          </dd>
+        </template>
+        <template v-if="layout?.settings.some(setting => setting.name === 'ordered')">
+          <dt class="text-muted">
+            {{ t('spec.noun.ordered') }}
+          </dt>
+          <dd data-spec-noun-ordered>
+            {{ t('spec.noun.orderedHint') }}
           </dd>
         </template>
       </dl>
@@ -122,7 +166,7 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
         data-spec-noun-fields
       >
         <h5 class="text-xs font-medium text-muted">
-          {{ t('spec.noun.fields') }}
+          {{ t(layout.kind === 'list' ? 'spec.noun.fields' : 'spec.noun.recordFields') }}
         </h5>
         <ul class="divide-y divide-default rounded-lg border border-default text-sm">
           <li
@@ -142,6 +186,21 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
               class="font-mono text-xs text-muted"
               translate="no"
             >{{ field.type }}</code>
+            <span
+              v-if="field.optional"
+              class="text-xs text-muted"
+              data-spec-noun-field-optional
+            >{{ t('spec.noun.optional') }}</span>
+            <span
+              v-if="field.loosen"
+              class="text-xs text-muted"
+              data-spec-noun-field-loosen
+            ><bdi>{{ t('spec.noun.loosen', { fields: field.loosen.join(t('common.listSeparator')) }) }}</bdi></span>
+            <span
+              v-if="field.onlyIf"
+              class="text-xs text-muted"
+              data-spec-noun-field-only-if
+            ><bdi>{{ t('spec.noun.onlyIf', { field: field.onlyIf.field, values: field.onlyIf.values.join(t('common.listSeparator')) }) }}</bdi></span>
           </li>
         </ul>
       </div>

@@ -421,6 +421,9 @@ export function maxAssignment(slots: readonly number[], options: readonly (reado
 	return conditionNodes.map((id, k) => slots[k]! - (capacity.get(0)!.get(id) ?? 0))
 }
 
+/** `approval.unknown_resource` 的說明（`validate_change_set` 也列這一筆，22 §3）。 */
+export const unknownResourceText = (path: string) => `${path} belongs to no content category this version knows, so no approval rule can cover it.`
+
 /** 計算核准規則滿足了沒有（D124、D173、D177、D178；22 §2.1）。純函式：輸入都由呼叫端讀好。 */
 export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 	const touched = inCategoryOrder(input.categories)
@@ -498,7 +501,7 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 		categories.push(Object.freeze({ category, required: conditions.length > 0, satisfied, conditions: outcomes }))
 	}
 	for (const path of input.unclassifiedPaths)
-		diagnostics.push({ code: 'approval.unknown_resource', severity: 'error', category: null, path, message: `${path} belongs to no content category this version knows, so no approval rule can cover it.` })
+		diagnostics.push({ code: 'approval.unknown_resource', severity: 'error', category: null, path, message: unknownResourceText(path) })
 	if (!rules) diagnostics.push({ code: 'approval.rules_unavailable', severity: 'error', category: null, path: null, message: `The approval rules on the target branch could not be read (${(input.rules as Readonly<{ unavailable: string }>).unavailable}), so the change set cannot pass them.` })
 	if (rules?.lastValid)
 		diagnostics.push({ code: 'approval.rules_from_last_valid', severity: 'warning', category: null, path: null, message: `The Workspace settings on the target branch cannot be used, so these approval rules come from the last valid settings the service read there, from commit ${rules.lastValid.commit} (${new Date(rules.lastValid.recordedAt).toISOString()}; D225).` })

@@ -201,10 +201,14 @@ export function decisionTableLayout(table: unknown, names: readonly DecisionColu
 	return { key: text(table.key) ?? '', ...(title === undefined ? {} : { title }), hitPolicy: text(table.hitPolicy) ?? '', inputs, outputs, rows }
 }
 
-function conditionText(value: unknown): string {
+/** 一格裡的字：聯集中間的「或」，沒有值（`{ absent: true }`，D498 (1)）和有值（`{ absent: false }`）。 */
+export type CellWords = Readonly<{ or: string; none: string; some: string }>
+
+function conditionText(value: unknown, words: CellWords): string {
 	if (typeof value === 'string') return value
 	if (typeof value === 'boolean' || typeof value === 'number') return String(value)
 	if (!isJson(value)) return JSON.stringify(value) ?? ''
+	if (typeof value.absent === 'boolean') return value.absent ? words.none : words.some
 	const low = value.gte !== undefined ? `[${String(value.gte)}` : value.gt !== undefined ? `(${String(value.gt)}` : undefined
 	const high = value.lte !== undefined ? `${String(value.lte)}]` : value.lt !== undefined ? `${String(value.lt)})` : undefined
 	if (low !== undefined && high !== undefined) return `${low}, ${high}`
@@ -219,8 +223,8 @@ function conditionText(value: unknown): string {
  * 一個儲存格或輸出值的顯示字串（11 §8）：boolean、enum 的值、狀態的 key、十進位字串照寫；區間寫成數學的區間（`[1, 5)`），只有一邊時寫
  * 比較（`≥ 1`）；清單是聯集，用 `or`（畫面語言的「或」）接起來。
  */
-export function cellText(value: unknown, or: string): string {
-	return Array.isArray(value) ? value.map(conditionText).join(` ${or} `) : conditionText(value)
+export function cellText(value: unknown, words: CellWords): string {
+	return Array.isArray(value) ? value.map(item => conditionText(item, words)).join(` ${words.or} `) : conditionText(value, words)
 }
 
 // ---- 局部關聯圖 ----

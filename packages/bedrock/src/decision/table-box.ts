@@ -1,20 +1,31 @@
 // 決策表的方塊代數（D326 第 2 點）：一個方塊是每一欄一個集合的直積。boolean、enum 欄的集合是值的位元遮罩，數值欄的
 // 集合是格點上的閉區間（整數單位）的聯集。區域是互不相交的方塊的陣列，交集、差集都在方塊上精確計算，不列舉組合。
-import type { CompiledCell, CompiledTable, CompiledWhen, UnitRange } from './table-define'
-import type { DecisionTableCell, DecisionTableCondition, DecisionTableType, DecisionTableValue, DecisionTableWhen } from './table-types'
-import type { DecisionLiteral } from './types'
+import type { CompiledCell, CompiledTable, CompiledWhen, TableValue, UnitRange } from './table-define'
+import type { DecisionTableCell, DecisionTableCondition, DecisionTableInput, DecisionTableInputType, DecisionTableValue, DecisionTableWhen } from './table-types'
 import { canonicalDecimal, fromUnits } from '../core/lattice'
+import { ABSENT, isNumericType } from './table-define'
 
 /** 數值欄的集合：依下界排序、互不相交也不相鄰、不空的閉區間；沒有界的一端是 undefined。 */
 export type NumericSet = readonly UnitRange[]
-/** 一欄的集合：boolean、enum 是位元遮罩（第 i 位是欄的第 i 個值），數值是區間的聯集。 */
-export type CellSet = bigint | NumericSet
+/** `optional` 的數值欄的集合：有值時的區間，加上包不包括沒有值（D498 (1)）。 */
+export interface OptionalSet { readonly ranges: NumericSet, readonly absent: boolean }
+/** 一欄的集合：boolean、enum 是位元遮罩（第 i 位是欄的第 i 個值，`optional` 的欄最後一位是沒有值），數值是區間的聯集。 */
+export type CellSet = bigint | NumericSet | OptionalSet
 /** 方塊：照欄的順序，每一欄一個不空的集合。 */
 export type Box = readonly CellSet[]
 
 export type Column
-	= | { readonly name: string, readonly kind: 'finite', readonly type: DecisionTableType, readonly values: readonly DecisionTableValue[], readonly index: ReadonlyMap<DecisionTableValue, number>, readonly full: bigint }
-		| { readonly name: string, readonly kind: 'numeric', readonly type: DecisionTableType, readonly scale: number, readonly full: NumericSet }
+	= | { readonly name: string, readonly kind: 'finite', readonly type: DecisionTableInputType, readonly values: readonly TableValue[], readonly index: ReadonlyMap<TableValue, number>, readonly full: bigint }
+		| { readonly name: string, readonly kind: 'numeric', readonly type: DecisionTableInputType, readonly scale: number, readonly range: UnitRange, readonly full: NumericSet | OptionalSet }
+
+/** 數值欄的集合裡有值的部分。 */
+export function rangesOf(cell: NumericSet | OptionalSet): NumericSet {
+	return isOptional(cell) ? cell.ranges : cell
+}
+
+function isOptional(cell: NumericSet | OptionalSet): cell is OptionalSet {
+	return !Array.isArray(cell)
+}
 
 /** 方塊代數的預算用完：工作集的方塊數或計算量超過上限。 */
 export class BoxLimit extends Error {}
@@ -45,7 +56,7 @@ export class BoxBudget {
 	cost(index: number, a: CellSet, b?: CellSet): number {
 		if (typeof a === 'bigint')
 			return this.weights[index] ?? 1
-		return a.length + ((b as NumericSet | undefined)?.length ?? 0)
+		return rangesOf(a).length + (b === undefined ? 0 : rangesOf(b as NumericSet | OptionalSet).length)
 	}
 
 	tick(amount: number): void {
@@ -152,17 +163,26 @@ function sameRanges(a: NumericSet, b: NumericSet): boolean {
 	return a.length === b.length && a.every((range, index) => range.min === b[index]!.min && range.max === b[index]!.max)
 }
 
+// 同一欄的集合一定是同一種寫法：有沒有 `optional` 由欄決定。
 function intersectCell(a: CellSet, b: CellSet): CellSet {
-	return typeof a === 'bigint' ? a & (b as bigint) : intersectRanges(a, b as NumericSet)
+	if (typeof a === 'bigint')
+		return a & (b as bigint)
+	return isOptional(a) ? { ranges: intersectRanges(a.ranges, (b as OptionalSet).ranges), absent: a.absent && (b as OptionalSet).absent } : intersectRanges(a, b as NumericSet)
 }
 function subtractCell(a: CellSet, b: CellSet): CellSet {
-	return typeof a === 'bigint' ? a & ~(b as bigint) : subtractRanges(a, b as NumericSet)
+	if (typeof a === 'bigint')
+		return a & ~(b as bigint)
+	return isOptional(a) ? { ranges: subtractRanges(a.ranges, (b as OptionalSet).ranges), absent: a.absent && !(b as OptionalSet).absent } : subtractRanges(a, b as NumericSet)
 }
 function emptyCell(cell: CellSet): boolean {
-	return typeof cell === 'bigint' ? cell === 0n : cell.length === 0
+	if (typeof cell === 'bigint')
+		return cell === 0n
+	return rangesOf(cell).length === 0 && !(isOptional(cell) && cell.absent)
 }
 export function sameCell(a: CellSet, b: CellSet): boolean {
-	return typeof a === 'bigint' ? a === b : sameRanges(a, b as NumericSet)
+	if (typeof a === 'bigint')
+		return a === b
+	return sameRanges(rangesOf(a), rangesOf(b as NumericSet | OptionalSet)) && (!isOptional(a) || a.absent === (b as OptionalSet).absent)
 }
 
 /** 兩個方塊的交集；空的時候是 undefined。 */
@@ -223,8 +243,9 @@ function keyer(): (cell: CellSet) => string {
 	const ids = new Map<bigint, number>()
 	return (cell) => {
 		if (typeof cell !== 'bigint') {
-			return cell.map(range => `${range.min ?? ''}:${range.max ?? ''}`)
-				.join(',')
+			return rangesOf(cell)
+				.map(range => `${range.min ?? ''}:${range.max ?? ''}`)
+				.join(',') + (isOptional(cell) && cell.absent ? '?' : '')
 		}
 		let id = ids.get(cell)
 		if (id === undefined) {
@@ -236,7 +257,10 @@ function keyer(): (cell: CellSet) => string {
 }
 
 function unionCell(a: CellSet, b: CellSet): CellSet {
-	return typeof a === 'bigint' ? a | (b as bigint) : normalizeRanges([...a, ...(b as NumericSet)])
+	if (typeof a === 'bigint')
+		return a | (b as bigint)
+	const ranges = normalizeRanges([...rangesOf(a), ...rangesOf(b as NumericSet | OptionalSet)])
+	return isOptional(a) ? { ranges, absent: a.absent || (b as OptionalSet).absent } : ranges
 }
 
 /**
@@ -286,10 +310,6 @@ export function tidy(region: readonly Box[], budget: BoxBudget): Box[] {
 	}
 }
 
-function isNumeric(type: DecisionTableType): type is Extract<DecisionTableType, { scale?: number, type: 'integer' | 'decimal' | 'money' }> {
-	return type.type === 'integer' || type.type === 'decimal' || type.type === 'money'
-}
-
 /** 位元遮罩：第 i 位對應 indexes 裡的值。逐位元 OR 很大的 bigint 是平方時間，所以先組成十六進位字串。 */
 function mask(indexes: Iterable<number>, size: number): bigint {
 	const nibbles = new Uint8Array(Math.ceil(size / 4))
@@ -316,19 +336,21 @@ export function maskIndexes(value: bigint): number[] {
 export function tableColumns(table: CompiledTable): Column[] {
 	return Object.entries(table.table.inputs)
 		.map(([name, type]): Column => {
-			if (isNumeric(type)) {
+			if (isNumericType(type)) {
 				const { scale, range } = table.numeric.get(name)!
-				return { name, kind: 'numeric', type, scale, full: [range] }
+				return { name, kind: 'numeric', type, scale, range, full: type.optional ? { ranges: [range], absent: true } : [range] }
 			}
-			const values: readonly DecisionTableValue[] = type.type === 'boolean' ? [true, false] : type.values
+			const values: readonly TableValue[] = [...(type.type === 'boolean' ? [true, false] : type.values), ...(type.optional ? [ABSENT] : [])]
 			return { name, kind: 'finite', type, values, index: new Map(values.map((value, index) => [value, index])), full: (1n << BigInt(values.length)) - 1n }
 		})
 }
 
 function cellSet(column: Column, cell: CompiledCell): CellSet {
 	if (column.kind === 'finite')
-		return mask([...(cell as { values: ReadonlySet<DecisionTableValue> }).values].map(value => column.index.get(value)!), column.values.length)
-	return intersectRanges(normalizeRanges((cell as { ranges: readonly UnitRange[] }).ranges), column.full)
+		return mask([...(cell as { values: ReadonlySet<TableValue> }).values].map(value => column.index.get(value)!), column.values.length)
+	const { ranges, absent } = cell as Extract<CompiledCell, { ranges: unknown }>
+	const inside = intersectRanges(normalizeRanges(ranges), [column.range])
+	return column.type.optional ? { ranges: inside, absent } : inside
 }
 
 /** 規則或不可能的組合的條件寫成方塊；有一欄是空的集合時是 undefined（條件永遠不成立）。沒寫的欄是整欄。 */
@@ -347,15 +369,28 @@ function decimalText(units: bigint, scale: number): string {
 
 /** 一段區間寫成條件；和欄的範圍相同的那一邊不寫（區域本來就在欄的範圍裡）。 */
 function rangeCondition(range: UnitRange, column: Extract<Column, { kind: 'numeric' }>): DecisionTableCondition {
-	const { scale } = column
+	const { scale, range: bounds } = column
 	// 兩端都沒有界的區間就是整欄，已經不寫；區間在欄的範圍裡，所以沒有界的一端和欄的那一端相同。
 	if (range.min === range.max)
 		return decimalText(range.min!, scale)
-	const bounds = column.full[0]!
 	return {
 		...(range.min === bounds.min ? {} : { gte: decimalText(range.min!, scale) }),
 		...(range.max === bounds.max ? {} : { lte: decimalText(range.max!, scale) }),
 	}
+}
+
+/** 一欄的集合寫成條件：有值的部分是全部的值時寫 `{ absent: false }`，沒有值寫在最後。 */
+function cellConditions(column: Column, cell: CellSet): DecisionTableCondition[] {
+	if (column.kind === 'finite') {
+		const values = maskIndexes(cell as bigint)
+			.map(position => column.values[position]!)
+		const given = values.filter((value): value is DecisionTableValue => value !== ABSENT)
+		const whole = column.type.optional && given.length === column.values.length - 1
+		return [...(whole ? [{ absent: false }] : given), ...(values.length > given.length ? [{ absent: true }] : [])]
+	}
+	const ranges = rangesOf(cell as NumericSet | OptionalSet)
+	const whole = column.type.optional && sameRanges(ranges, [column.range])
+	return [...(whole ? [{ absent: false }] : ranges.map(range => rangeCondition(range, column))), ...(isOptional(cell as NumericSet | OptionalSet) && (cell as OptionalSet).absent ? [{ absent: true }] : [])]
 }
 
 /** 方塊寫回決策表的條件：整欄的欄不寫；數值寫成閉區間（只有一個值時寫成那個值），多段時寫成陣列。 */
@@ -365,25 +400,26 @@ export function boxWhen(columns: readonly Column[], box: Box): DecisionTableWhen
 		const cell = box[index]!
 		if (sameCell(cell, column.full))
 			continue
-		const conditions: DecisionTableCondition[] = column.kind === 'finite'
-			? maskIndexes(cell as bigint)
-					.map(position => column.values[position]!)
-			: (cell as NumericSet).map(range => rangeCondition(range, column))
+		const conditions = cellConditions(column, cell)
 		when[column.name] = conditions.length === 1 ? conditions[0]! : conditions
 	}
 	return when
 }
 
-/** 方塊裡的一組輸入（見證）：每一欄取第一個值；數值取第一段的下界，沒有下界時取上界，兩邊都沒有時取 0。 */
-export function boxPoint(columns: readonly Column[], box: Box): Record<string, DecisionLiteral> {
-	return Object.fromEntries(columns.map((column, index): [string, DecisionLiteral] => {
+/** 方塊裡的一組輸入（見證）：每一欄取第一個值；數值取第一段的下界，沒有下界時取上界，兩邊都沒有時取 0。只剩沒有值時才取沒有值。 */
+export function boxPoint(columns: readonly Column[], box: Box): Record<string, DecisionTableInput> {
+	return Object.fromEntries(columns.map((column, index): [string, DecisionTableInput] => {
 		const cell = box[index]!
 		const type = column.type
 		if (column.kind === 'finite') {
 			const value = column.values[maskIndexes(cell as bigint)[0]!]!
+			if (value === ABSENT)
+				return [column.name, ABSENT]
 			return [column.name, type.type === 'boolean' ? { type: 'boolean', value: value as boolean } : { type: 'enum', value: value as string }]
 		}
-		const range = (cell as NumericSet)[0]!
+		const [range] = rangesOf(cell as NumericSet | OptionalSet)
+		if (!range)
+			return [column.name, ABSENT]
 		const value = decimalText(range.min ?? range.max ?? 0n, column.scale)
 		return [column.name, type.type === 'money' ? { type: 'money', currency: type.currency, value } : { type: type.type as 'integer' | 'decimal', value }]
 	}))

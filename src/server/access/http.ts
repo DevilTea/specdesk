@@ -1,7 +1,7 @@
 import { defineEventHandler, setResponseHeader, setResponseStatus, type EventHandler, type H3Event } from 'h3'
 
 import type { AccountService, AccountView } from '../../platform/accounts/service'
-import { clientAddress } from '../../platform/accounts/rate-limit'
+import { clientAddress, type TrustProxy } from '../../platform/accounts/rate-limit'
 import { getPlatformConfig } from '../../platform/config'
 import { getProjectService } from '../platform-projects'
 import { tokenPrincipal, verifyProjectToken } from '../platform-tokens'
@@ -162,7 +162,7 @@ function headerValue(event: H3Event, name: string): string | undefined {
 
 /** 頻率限制用的連線來源（`SPECDESK_TRUST_PROXY`，見 `rate-limit.ts` 的 `clientAddress`）；平台設定還沒載入時不信任 proxy。 */
 export function requestClientAddressOf(event: H3Event): string {
-	let trustProxy = false
+	let trustProxy: TrustProxy = false
 	try { trustProxy = getPlatformConfig().network.trustProxy }
 	catch { /* 沒有平台設定的測試 */ }
 	return clientAddress({ remoteAddress: event.node.req.socket?.remoteAddress, forwardedFor: headerValue(event, 'x-forwarded-for'), trustProxy })

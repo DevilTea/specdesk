@@ -11,8 +11,9 @@ import type { IntegerVariable, Linear, LinearFormula } from '../core/linear-inte
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
 import type { RangeAnalysis } from './ranges'
-import type { ExpressionFoldLetters, ExpressionScalarType } from './types'
+import type { ExpressionFoldLetters, ExpressionListType, ExpressionScalarType } from './types'
 import { allOf, anyOf, constantLinear, disjunction, equalTo, FALSE, isTrue, lessOrEqual, lessThan, negate, TRUE, variableLinear } from '../core/linear-integer'
+import { cellType } from './lists'
 import { limitedMatcher, patternTexts } from './pattern'
 import { caseVariants, compareText, foldText, textLength } from './text'
 
@@ -56,11 +57,17 @@ export function textUseOf(compiled: CompiledExpression, raw: RangeAnalysis, chec
 			.forEach(visit)
 	}
 	visit(compiled.definition)
-	const ordered = compiled.comparisons.some(site => site.operand === 'text' && site.operator !== 'eq' && site.operator !== 'neq')
+	const ordered = compiled.sortsText || compiled.comparisons.some(site => site.operand === 'text' && site.operator !== 'eq' && site.operator !== 'neq')
 	const lengths = new Set<number>()
 	for (const [name, { type }] of Object.entries(compiled.definition.formulas ?? {})) {
 		if (type.type === 'text' && type.maxLength !== undefined && !raw.formulas.get(name)!.within && (!checked || checked.has(name)))
 			lengths.add(type.maxLength)
+		// 清單公式的每個欄位和一個公式相同。
+		for (const [field, cell] of Object.entries(raw.lists.get(name)?.cells ?? {})) {
+			const declared = cellType(compiled.definition, type as ExpressionListType, field)
+			if (declared.type === 'text' && declared.maxLength !== undefined && !cell.within && (!checked || checked.has(name)))
+				lengths.add(declared.maxLength)
+		}
 	}
 	if (patterns.size + letters.size + lengths.size === 0 && !ordered)
 		return undefined
@@ -211,6 +218,8 @@ export function textModel(options: {
 
 	return {
 		valuesOf,
+		/** 是不是字面值（包括字面值 `foldCase` 的結果）；其他的文字用標記代表。 */
+		literal: (value: string): boolean => known.has(value),
 		symbolFor,
 		/** 登記一個 text 型別的變數：它是某個標記時，那個標記符合型別的 `pattern`、不超過 `maxLength`（{@link finish} 寫成限制）。 */
 		declare: (type: TextType, variable: number, single: boolean): void => {

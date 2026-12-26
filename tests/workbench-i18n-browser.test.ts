@@ -144,8 +144,8 @@ async function fakeChangeSet(page: Page): Promise<void> {
 	// 「改了什麼」：每種狀態和每種改法各一個節點，名稱是中文的資料；已經移除的節點顯示 ID。
 	const node = (id: string, kind: string, status: string, extra: Record<string, unknown> = {}) => ({ id, kind, file: `semantic/${id}.json`, status, notesChanged: false, sourceChanged: false, reordered: false, ...extra })
 	const nodes = [
-		node('story-1', 'story', 'added'), node('feature-1', 'feature', 'modified'), node('feature-2', 'feature', 'restored'),
-		node('rule-1', 'rule', 'unchanged', { parent: 'feature-1', notesChanged: true, sourceChanged: true, reordered: true }),
+		node('story-1', 'story', 'added'), node('feature-1', 'feature', 'modified', { hintsChanged: ['keyScenarios'] }), node('feature-2', 'feature', 'restored'),
+		node('rule-1', 'rule', 'unchanged', { parent: 'feature-1', notesChanged: true, hintsChanged: ['decisionTableExample'], sourceChanged: true, reordered: true }),
 		node('rule-2', 'rule', 'modified', { parent: 'feature-2', movedFrom: 'feature-1', notesChanged: true }),
 		node('lifecycle-1', 'lifecycle', 'deleted'), node('noun-gone', 'noun', 'removed'), node('table-1', 'table', 'added'),
 		// Asset 不算語意節點；同一個變更集新增又刪除的寫成「新增後又刪除」。

@@ -1,8 +1,9 @@
 import { defineDecisionTable, generateDecisionTableMutants, type DecisionTableMutant } from 'bedrock/decision'
-import { evaluateExpression, type ExpressionMutant, type ExpressionMutantVector } from 'bedrock/expression'
+import { evaluateExpression, type ExpressionExpectedValue, type ExpressionMutant, type ExpressionMutantVector, type ExpressionOutputValue } from 'bedrock/expression'
 
 import { isRecord, jsonPointer } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { ClaimRunError } from './claim-runner'
 import { workspaceExampleAnalyses } from './coverage'
 import type { DecisionTableCheck, ResolvedColumn } from './decision-table-check'
 import { idOf } from './decision-table-compile'
@@ -42,9 +43,9 @@ import { checkConditionInputs, checkExpressionMutants, checkTableMutants } from 
  */
 export type SpecMutationStatus = 'complete' | 'incomplete' | 'noExamples' | 'unavailable'
 
-export type SpecMutationChange = Readonly<{ layer: 'expression' | 'decisionTable'; change: 'decrease' | 'increase' | 'toggle' | 'pattern' | 'caseSensitive'; before: string; after: string }>
+export type SpecMutationChange = Readonly<{ layer: 'expression' | 'decisionTable'; change: ExpressionMutant['change']; before: string; after: string }>
 
-/** 一個存活的 mutant（「例子太弱」）。位置是 Rule 裡被改的字面值、比較、`matches`、`foldCase`（D497）或決策表的儲存格；`target` 是被改的公式、Predicate 或決策表。 */
+/** 一個存活的 mutant（「例子太弱」）。位置是 Rule 裡被改的字面值、比較、`matches`、`foldCase`（D497）、量詞（D487 (2)）或決策表的儲存格；`target` 是被改的公式、Predicate 或決策表。 */
 export type SpecMutationFinding = Readonly<{
 	kind: 'information'
 	code: 'example.weak'
@@ -87,6 +88,15 @@ export const SPEC_MUTATION_LIMIT = 200
 const NO_COUNTS: SpecMutationCounts = Object.freeze({ mutants: 0, killed: 0, equivalent: 0, survived: 0, unknown: 0 })
 
 const cache = new WeakMap<DerivedIndex, Map<string, Promise<SpecMutationReport>>>()
+
+/** {@link ruleSpecMutation}，算到一半檢查停了時（`ClaimRunError`，D499）說清楚沒有結果，不當成錯誤；不快取，再要一次會重新算。 */
+export async function ruleSpecMutationOrReason(index: DerivedIndex, ruleId: string): Promise<SpecMutationReport> {
+	try { return await ruleSpecMutation(index, ruleId) }
+	catch (error) {
+		if (!(error instanceof ClaimRunError)) throw error
+		return { rule: ruleId, status: 'unavailable', reason: 'The check stopped before it gave a result; ask again to run it once more (D499).', counts: NO_COUNTS, truncated: false, findings: [] }
+	}
+}
 
 /** 一條 Rule 的規格 mutation（見檔頭）。按需計算，結果依索引快取。 */
 export function ruleSpecMutation(index: DerivedIndex, ruleId: string, options: SpecMutationOptions = {}): Promise<SpecMutationReport> {
@@ -170,6 +180,11 @@ function witnessCondition(columns: readonly ResolvedColumn[], inputs: Readonly<R
 			continue
 		}
 		const source = column.kind === 'noun' ? { noun: column.target } : { formula: column.target }
+		// 沒給的欄（D498 (1)）。
+		if (literal.absent === true) {
+			parts.push({ op: 'not', args: [{ op: 'isPresent', args: [source] }] })
+			continue
+		}
 		const type = column.type
 		let value: unknown
 		if (type.type === 'boolean') value = { type: 'boolean', value: literal.value }
@@ -218,7 +233,7 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 			}
 		}
 		const closure = closureOf(world, [...ownIds, ...downstream])
-		if (closure.problems.length > 0) return unavailable('A reference in the Rule\'s formulas and predicates does not resolve; validate reports it.')
+		if (closure.problems.length > 0) return unavailable('A reference in the Rule\'s formulas and predicates does not resolve, or the type of a formula they read is not valid; validate reports it.')
 		const compiled = compileDefinitions(world, closure)
 		if (!compiled.result.valid) return unavailable('The Rule\'s formulas and predicates do not compile; validate reports why.')
 		const handle = compiled.result.data
@@ -233,8 +248,8 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 				// 預期值用原本的定義算出來的值（列和它一致），不經過例子表的寫法。
 				const evaluated = evaluateExpression(handle, inputs as never, { formulas, predicates })
 				if (!evaluated.success) continue
-				const vector: { inputs: ExpressionMutantVector['inputs']; formulas: Record<string, string | boolean | readonly string[]>; predicates: Record<string, boolean> } = { inputs: inputs as never, formulas: {}, predicates: {} }
-				for (const [formula, item] of Object.entries(evaluated.formulas)) if (item.status === 'value') vector.formulas[formula] = item.value.type === 'set' ? item.value.values : item.value.value
+				const vector: { inputs: ExpressionMutantVector['inputs']; formulas: Record<string, ExpressionExpectedValue | null>; predicates: Record<string, boolean> } = { inputs: inputs as never, formulas: {}, predicates: {} }
+				for (const [formula, item] of Object.entries(evaluated.formulas)) if (item.status === 'value') vector.formulas[formula] = expectedOf(item.value)
 				for (const [predicate, item] of Object.entries(evaluated.predicates)) if (item.status === 'value') vector.predicates[predicate] = item.value
 				if (Object.keys(vector.formulas).length + Object.keys(vector.predicates).length > 0) vectors.push(vector)
 			}
@@ -270,7 +285,7 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 		}
 		else {
 			const vectors = relevant.flatMap(scenario => scenario.facts.flatMap(facts => facts.decided.filter(item => item.table === table.id).map(item => ({ inputs: item.inputs, outputs: item.outputs }))))
-			const assessed = await checkTableMutants(world, ruleId, vectors, remaining, base.lifecycleDomains)
+			const assessed = await checkTableMutants(world, ruleId, vectors, remaining)
 			if (!assessed) return unavailable('The Rule\'s decision table cannot be mutated (bedrock refused the query).')
 			truncated ||= assessed.truncated
 			for (const [position, mutant] of assessed.mutants.entries()) {
@@ -299,14 +314,25 @@ async function compute(index: DerivedIndex, ruleId: string, limit: number, budge
 	return { rule: ruleId, status: truncated || counts.unknown > 0 ? 'incomplete' : 'complete', counts, truncated, findings }
 }
 
+/** 公式算出的值寫成測試向量的預期值：沒有值是 null，`record`（D498 (3)）是物件，沒有值的欄位省略，裡面的清單（D508）是陣列。 */
+function expectedOf(value: ExpressionOutputValue): ExpressionExpectedValue | null {
+	if (value.type === 'absent') return null
+	if (value.type === 'record') return Object.fromEntries(Object.entries(value.fields).flatMap(([field, item]) => item.type === 'absent' ? [] : [[field, expectedOf(item)!]]))
+	if (value.type === 'list') return value.items.map(item => expectedOf(item)!) as unknown as ExpressionExpectedValue
+	return value.type === 'set' ? value.values : value.value
+}
+
+/** 取第一筆和清單公式的三種改法（D498 (2)）；`path` 指到那一層排序或 `where`。 */
+const COLLECT_CHANGES: Readonly<Record<string, string>> = Object.freeze({ orderKey: 'this orderBy entry left out', direction: 'the direction of this orderBy entry reversed', where: 'the where of this collect left out' })
+
 function expressionFinding(world: ExpressionWorld, ruleId: string, file: string, mutant: ExpressionMutant, place: ReturnType<ReturnType<typeof compileDefinitions>['locate']>, inputs: SuggestedExampleRow['values'], name: (id: string) => string): SpecMutationFinding {
 	const before = typeof mutant.before === 'string' ? mutant.before : literalText(mutant.before)
 	const after = typeof mutant.after === 'string' ? mutant.after : literalText(mutant.after)
-	const what = mutant.change === 'toggle'
+	const what = COLLECT_CHANGES[mutant.change] ?? (mutant.change === 'toggle'
 		? `the comparison ${before} changed to ${after}`
 		: mutant.change === 'pattern'
 			? `the pattern ${before} changed to ${after}`
-			: mutant.change === 'caseSensitive' ? `foldCase (${before}) removed, so that letter case counts` : `the value ${before} changed to ${after}`
+			: mutant.change === 'quantifier' ? `${before} changed to ${after}` : mutant.change === 'caseSensitive' ? `foldCase (${before}) removed, so that letter case counts` : `the value ${before} changed to ${after}`)
 	const owner = place?.definition === undefined ? 'the definition' : name(place.definition)
 	const kind = place?.definition === undefined ? 'definition' : world.definition(place.definition)?.kind ?? 'definition'
 	return {

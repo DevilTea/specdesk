@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, nounTypeElements, refReferences, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { brokenOnlyIf, identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, NOUN_ONLY_IF, nounFieldReferences, nounTypeElements, readableType, refReferences, requiredType, resolveNounTypes, setReferences, typeFieldsDeep, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType, type ValueTypes } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { operationOutcomes, type StoredOutcome } from './operation'
@@ -20,7 +20,7 @@ import { RULE_PARENT_FIELD } from './schema'
 
 export type WorldResource = Readonly<{ kind: string; id: string; deleted: boolean; data: JsonObject; file?: string }>
 
-/** 一個名詞。`deleted` 是自己的刪除標記；`type` 是通過檢查的型別（沒有、或不合法時沒有）。 */
+/** 一個名詞。`deleted` 是自己的刪除標記；`type` 是通過檢查的型別（沒有、或不合法時沒有），欄位沿用的名詞（`{ noun }`，D498 (3)）已經換成實際的型別。 */
 export type WorldNoun = Readonly<{ id: string; data: JsonObject; deleted: boolean; type?: StoredNounType; file?: string }>
 
 /** 一個公式或 Predicate：所在的 Rule、它在 Rule 裡的內容，以及實際上是否已刪除（Rule 實際上已刪除）。 */
@@ -75,6 +75,7 @@ export class ExpressionWorld {
 	 */
 	constructor(resources: Iterable<WorldResource>, names?: NameTable) {
 		if (names) this.table = names
+		const types = new Map<string, unknown>()
 		const rules: WorldResource[] = []
 		this.resources = [...resources]
 		for (const resource of this.resources) {
@@ -83,8 +84,10 @@ export class ExpressionWorld {
 			if (resource.kind === 'noun' && !this.nounMap.has(resource.id)) {
 				const type = resource.data.type
 				// 識別欄位的型別不對（`noun.identity_type`，B 級）時，這個 list 照樣有型別，只是當成沒有識別欄位（`identityField`）；指向它的 ref 照 `refIssue` 報。
-				const valid = type !== undefined && validateNounType(type).every(issue => issue.code === NOUN_IDENTITY_TYPE)
-				this.nounMap.set(resource.id, { id: resource.id, data: resource.data, deleted: resource.deleted, ...(valid ? { type: type as unknown as StoredNounType } : {}), ...(resource.file ? { file: resource.file } : {}) })
+				// `onlyIf` 看的欄位不是 enum（`noun.only_if`，B 級）時也有型別，那個欄位當成可以不給（`resolveNounTypes`）。
+				const valid = type !== undefined && validateNounType(type).every(issue => issue.code === NOUN_IDENTITY_TYPE || issue.code === NOUN_ONLY_IF)
+				this.nounMap.set(resource.id, { id: resource.id, data: resource.data, deleted: resource.deleted, ...(resource.file ? { file: resource.file } : {}) })
+				if (valid) types.set(resource.id, type)
 				for (const element of valid ? nounTypeElements(type) : []) {
 					if (element.kind === 'enumValue' && element.value !== undefined && !this.enumMap.has(element.id))
 						this.enumMap.set(element.id, { id: element.id, value: element.value, holder: { kind: 'noun', id: resource.id }, ...(element.field ? { field: element.field } : {}) })
@@ -101,6 +104,13 @@ export class ExpressionWorld {
 				this.operationMap.set(resource.id, { id: resource.id, data: resource.data, deleted: resource.deleted, outcomes, ...(resource.file ? { file: resource.file } : {}) })
 				for (const outcome of outcomes) if (!this.outcomeMap.has(outcome.id)) this.outcomeMap.set(outcome.id, { outcome, operation: resource.id })
 			}
+		}
+		// 欄位沿用的名詞（`{ noun }`）換成實際的型別；換不成的當成沒有合法的型別（validate 另外報，`nounFieldIssue`）。
+		const resolved = resolveNounTypes(types)
+		for (const id of types.keys()) {
+			const type = resolved.get(id)
+			if (type) this.nounMap.set(id, { ...this.nounMap.get(id)!, type })
+			else this.droppedByReference.add(id)
 		}
 		// 集合的 `of` 要指到 enum 名詞（D466）、ref 的 `list` 要指到有識別欄位的 list 名詞（D467）：指錯的名詞的型別換不成 bedrock 的型別，當成沒有合法的
 		// 型別（validate 另外報，`setOfIssue`、`refIssue`）。ref 指到的名詞自己沒有合法的型別時也一樣，所以一直拿掉到沒有變化為止。
@@ -181,6 +191,60 @@ export class ExpressionWorld {
 	typeDroppedByReference(id: string): boolean {
 		return this.droppedByReference.has(id)
 	}
+
+	/** 一個欄位（名詞或公式直接寫的型別裡的，在第幾層都可以）的顯示名稱：`title`，沒有時是 `key`。 */
+	fieldLabel(id: string): string | undefined {
+		const field = this.fieldOf(id)
+		return field?.title ?? field?.key
+	}
+
+	/** 一個欄位（{@link fieldLabel}）的 `key` 和 `title`。 */
+	fieldOf(id: string): Readonly<{ key: string; title?: string }> | undefined {
+		if (!this.fieldLabels) {
+			this.fieldLabels = new Map()
+			for (const type of [...this.nounMap.values()].map(noun => noun.type).concat([...this.definitionMap.values()].map(definition => definition.element.formula?.type as StoredNounType | undefined)))
+				for (const field of readableType(type) ? typeFieldsDeep(type) : []) if (!this.fieldLabels.has(field.id)) this.fieldLabels.set(field.id, field)
+		}
+		return this.fieldLabels.get(id)
+	}
+
+	/** `record` 和裡面的清單的欄位，以及清單欄位和 `record` 欄位（名詞或公式直接寫的型別裡的，在第幾層都可以；D498 (3)、D508）的 `key`；其他欄位（list 名詞的純量欄位）是 undefined。 */
+	recordFieldKey(id: string): string | undefined {
+		if (!this.recordKeys) {
+			this.recordKeys = new Map()
+			const visit = (type: StoredNounType | undefined, inner = false): void => {
+				if ((type?.type !== 'list' && type?.type !== 'record') || !readableType(type)) return
+				for (const field of type.fields) {
+					if ((inner || type.type === 'record' || field.type.type === 'list' || field.type.type === 'record') && !this.recordKeys!.has(field.id)) this.recordKeys!.set(field.id, field.key)
+					visit(field.type as StoredNounType, inner || field.type.type === 'list')
+				}
+			}
+			for (const noun of this.nounMap.values()) visit(noun.type)
+			for (const definition of this.definitionMap.values()) visit(definition.element.formula?.type as StoredNounType | undefined)
+		}
+		return this.recordKeys.get(id)
+	}
+
+	private recordKeys: Map<string, string> | undefined
+
+	private fieldLabels: Map<string, Readonly<{ key: string; title?: string }>> | undefined
+
+	/** 不屬於名詞的型別（公式直接寫的 `record`）裡沿用的名詞換成實際的型別；換不成時是 undefined。 */
+	resolveType(type: unknown): StoredNounType | undefined {
+		if (typeof type !== 'object' || type === null) return undefined
+		const cached = this.resolvedTypes.get(type)
+		if (cached !== undefined) return cached ?? undefined
+		const nouns = new Map<string, unknown>([['', type]])
+		for (const reference of nounFieldReferences(type)) {
+			const found = this.nounMap.get(reference.target)?.type
+			if (found) nouns.set(reference.target, found)
+		}
+		const found = resolveNounTypes(nouns).get('')
+		this.resolvedTypes.set(type, found ?? null)
+		return found
+	}
+
+	private readonly resolvedTypes = new WeakMap<object, StoredNounType | null>()
 
 	/** 集合的值域（D466）：enum 名詞的值；不存在、不是 enum 名詞時是 undefined。已刪除的名詞照舊查得到（validate 另外警告）。 */
 	setUniverse(id: string): readonly StoredEnumValue[] | undefined {
@@ -331,7 +395,8 @@ export async function worldFromSource(source: SemanticSource, skipped: string[] 
 			}
 		}
 	}
-	return new ExpressionWorld(resources)
+	// 和衍生索引同樣依檔案排（`DerivedIndex.resources`）：順序算進主張的鍵（`claim-slice.ts`），排得不同時同樣的內容會重算一次，讀節點也看不到 validate 已經算好的結果（D499）。
+	return new ExpressionWorld(resources.sort((a, b) => a.file! < b.file! ? -1 : a.file! > b.file! ? 1 : 0))
 }
 
 /** `id` 是不是格式正確的內部 ID。 */
@@ -339,14 +404,28 @@ export function isElementId(value: unknown): value is string {
 	return isUuidV7(value)
 }
 
-/** 公式宣告的型別（`{ noun }` 換成那個名詞的純量型別）；解析不到時是 undefined。 */
-export function formulaScalarType(world: ExpressionWorld, formula: StoredFormula): StoredScalarType | undefined {
+/** 公式宣告的型別（`{ noun }` 換成那個名詞的型別，直接寫的 `record` 的欄位沿用的名詞也換成實際的型別，`{ noun, optional: true }` 再加上可以不給，D498 (1)）；解析不到時是 undefined。 */
+export function formulaValueType(world: ExpressionWorld, formula: StoredFormula): StoredNounType | undefined {
 	const type = formula.type
 	if (isRecord(type) && Object.hasOwn(type, 'noun')) {
 		const noun = world.noun((type as Readonly<{ noun: string }>).noun)
-		return noun?.type && noun.type.type !== 'list' ? noun.type : undefined
+		if (!(type as Readonly<{ optional?: true }>).optional) return noun?.type
+		// 清單公式一定有值，不能另外加可以沒有值。
+		return noun?.type && noun.type.type !== 'list' ? { ...noun.type, optional: true } : undefined
 	}
-	return type as StoredScalarType
+	if (!readableType(type)) return undefined
+	return nounFieldReferences(type).length === 0 && !brokenOnlyIf(type as StoredNounType) ? type as StoredNounType : world.resolveType(type)
+}
+
+/** 名詞和公式的型別（{@link ValueTypes}）。 */
+export function worldTypes(world: ExpressionWorld): ValueTypes {
+	return {
+		noun: id => world.noun(id)?.type,
+		formula: (id) => {
+			const formula = world.definition(id)?.element.formula
+			return formula && formulaValueType(world, formula)
+		},
+	}
 }
 
 /** 一個決策表的輸出：持有它的表、輸出本身（存放的內容）和看得到的型別。 */
@@ -370,16 +449,20 @@ export function worldOutputs(world: ExpressionWorld): ReadonlyMap<string, WorldO
 	return found
 }
 
+/** 決策一定給一個值：`{ noun }` 沿用的型別不帶 `optional`（D498 (1)）。 */
 function outputType(type: unknown, world: ExpressionWorld): StoredScalarType | undefined {
 	if (!isRecord(type)) return undefined
 	if (Object.hasOwn(type, 'noun')) {
 		const noun = typeof type.noun === 'string' ? world.noun(type.noun) : undefined
-		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? noun.type : undefined
+		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? requiredType(noun.type) : undefined
 	}
 	return type.type === 'list' || !isDecisionScalar(type as unknown as StoredScalarType) ? undefined : type as unknown as StoredScalarType
 }
 
 /** 名詞因為指到的名詞而沒有型別時，「沒有型別」的訊息後面加的一句（{@link ExpressionWorld.typeDroppedByReference}）；其他情況是空字串。 */
 export function droppedTypeNote(world: ExpressionWorld, id: string): string {
-	return world.typeDroppedByReference(id) ? ` Its own type is valid, but a ref list or set of in it names a noun with a problem (noun.ref_* or noun.set_of_* on this noun or on the noun it names), so it has no type until that is fixed.` : ''
+	if (!world.typeDroppedByReference(id)) return ''
+	// 有欄位沿用名詞的型別（D498 (3)）時，問題也可能在那個名詞。
+	const fields = nounFieldReferences(world.noun(id)?.data.type).length > 0
+	return ` Its own type is valid, but a ${fields ? 'field noun, ref list' : 'ref list'} or set of in it names a noun with a problem (${fields ? 'noun.field_noun_*, ' : ''}noun.ref_* or noun.set_of_* on this noun or on the noun it names), so it has no type until that is fixed.`
 }

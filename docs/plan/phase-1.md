@@ -308,27 +308,178 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
     - 盤點：唯讀看 `specdesk-spec` 現有的 Rule，把只有文字的分成現有格式寫得出來、缺格式、不是邏輯；統計每一種缺口有多少條。
       - 狀態：完成（[research/logic-inventory](../rfc/research/logic-inventory.md)）：自家規格的邏輯 Rule 有 58% 現有格式寫得出來，三個外部領域是 60%。
     - 補格式：照盤點的結果設計，每一種寫明檢查到哪一層、Workbench 怎麼呈現。owner 2026-12-22 決定全部都做（D497–D501）。設計見 [research/logic-extension](../rfc/research/logic-extension.md)，每一組是一個工作項目、各自一個 PR，驗收拿設計 §17 的規則和反例：
-      - 組 0 地基（D499）→ 組 1 資料形狀和基本文字（D498）→ 組 2 清單的一筆（D498 (2)）→ 組 3 操作的輸出和清單增減 → 組 5 比兩組值 → 組 6 其餘的文字 → 組 7 沿 `ref` 走和範圍 → 第 8 步 → 組 8 日曆（D500）→ 組 9 累算 → 組 10 同時做。
-      - 組 4 狀態模型（D501、D502）：設計見 [research/state-model](../rfc/research/state-model.md)，語意經過三次獨立複查，下一步是技術驗證（那一份 §11，不 merge 產品程式），通過之後才實作；可以和組 5–7 同時進行。
-      - 組 0 拆成 0a（檢查搬到背景）和 0b（求解器的改良、「限定大小」的層級）。0a 再拆成三步，每一步可以各自 merge，中間不會少報：
+      - 組 0 地基（D499）→ 組 1 資料形狀和基本文字（D498）→ 組 2 清單的一筆（D498 (2)）→ 組 3 操作的輸出和清單增減 → 組 5 比兩組值 → 組 6 其餘的文字 → 組 7 沿 `ref` 走和範圍 → 第 8 步 → 組 8 日曆（D500）→ 組 9 累算 → 組 10 同時做。2026-12-25 起先出一版（D522）：組 3 做完 → 第 8 步的 skill 改寫和升級說明 → 出版；組 4–7 排到下一版。出版後先用它改寫 `specdesk-spec`，同時改組 4 的設計；組 5–7 照改寫時卡住的 Rule 數量排先後（D532）。組 8–10 的順序不變。
+      - 組 4 狀態模型（D501、D502）：設計見 [research/state-model](../rfc/research/state-model.md)，語意經過三次獨立複查；技術驗證（2026-12-23）照當時的設計不通過，owner 決定了三題（D503），正在 `docs/state-model-ownership` 照結果改設計，改完、驗算過才實作；D503 (3) 可以先單獨做；可以和組 5–7 同時進行。
+      - 組 0 拆成 0a（檢查搬到背景）和 0b（求解器的改良、「限定大小」的層級）。0a 再拆成幾步，每一步可以各自 merge，中間不會少報：
         - 0a-1 主張的引擎：每個主張只拿自己讀的內容去算、照內容快取，在 worker thread 算；等的時候不佔讀鎖和 git 鎖，慢的主張不擋別的 Workspace；呼叫端照舊等到算完。
-        - 0a-2 寫入不等：寫入回應列出影響到的主張，validate 標狀態、可以帶 `wait`，merge 和交接等影響到的主張（`checksPending`），整個變更集的總預算，MCP 說明和 skill。已經定的方向：
-          - 改到的 Rule 先排隊；超過總預算的是哪些，一律照 ID 的順序決定，同樣的內容結果才相同。0b 讓 bedrock 回報工作量之前，總預算先限制主張的數量。
-          - worker 沒有結果時 merge 回專用的代碼，和 `checksPending` 分開（現在是一般的伺服器錯誤）。
-          - 每次都讓 worker 死掉的主張（例如記憶體用完）：現在連修掉它的變更集都不能 merge，因為目標分支那一邊也要算。要有辦法 merge 修正。
-          - merge 等主張時還佔著變更集的鎖、目標分支的佇列和寫入閘門，改成先回應、放掉它們。
-        - 0a-3 「新造成的」用重放判斷，Workbench 的標記和「算完後 merge」。
-        - 狀態：0a-1 完成：#302（證明和抽樣改在 worker thread 算、照內容跨 commit 快取；行為見 [11](../rfc/domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」；D499）。0a-2、0a-3、0b 還沒開始。
+        - 0a-2 不等：太大，再拆成兩步，順序不能反（擋得住的地方先認得「還在算」，寫入才能不等）：
+          - 0a-2a 主張的狀態和背景計算：寫入、同步之後和伺服器重開時在背景排隊，沒有人要的停掉；validate 標狀態、可以帶 `wait`；merge、合併變更集和分支合併在影響到的主張沒有結果時回 `checksPending`，不佔鎖；主張數量的上限 `SPECDESK_CLAIM_LIMIT`；worker 沒有結果的專用代碼。寫入的回應、交接和其他讀取照舊等到算完。
+          - 0a-2b 寫入不等：寫入回應列出影響到的主張；交接和 G2 寫「還在算」；讀節點、覆蓋、追溯、豁免和 Workbench 的檢視在還沒算完時怎麼回；skill 裡讀寫入回應的步驟。做法〔推得：D499〕：
+            - 交接最多等 40 秒，還沒算完回 409 `handoff.checks_pending` 和還剩幾個。
+            - 只看交接範圍內的主張；範圍外的還沒算完或算不出來都不擋。
+            - 寫入回應的「這次影響到」包含讀到它的別的 Rule 的主張；欄位沿用 validate 的 `checks`。
+            - **做到哪裡**（2026-12-23，#307）：下面「完成」的都有程式和測試。每個讀取點怎麼回在 [11](../rfc/domains/11-semantic-spec.md) §6 的表和 [18](../rfc/domains/18-handoff.md) §2.1「還沒算完時」，標〔實作：#307〕。
+
+              | 驗收 | 狀態 | 主要的程式和測試 |
+              | --- | --- | --- |
+              | 寫入不等，`checks` 列出影響到、還沒有結果的主張（包含讀到它的別的 Rule）；已經有結果的照列 | 完成 | `src/server/projects/semantic.ts`、`workspace-validation.ts` 的 `writtenChecks`；`tests/platform-projects-semantic.test.ts` |
+              | 交接（整份、分頁、`uri`）等不到就回 409，不給半份材料；沒有結果是另一個代碼；只看範圍內 | 完成 | `src/platform/handoff/context.ts` 的 `handoffClaims`、`src/server/projects/claim-wait.ts` 的 `whenChecked`；`tests/platform-projects-handoff-checks.test.ts` |
+              | 不完整的結果不快取、不能變成「沒有矛盾」：`readiness`、`preExisting`、豁免、覆蓋 | 完成 | 同上，和 `tests/coverage-pending.test.ts`、`tests/platform-projects-reviews.test.ts` |
+              | 讀節點、覆蓋、追溯、Feature 頁、Rule 的例子馬上回，沒有結果的標出來，在背景算 | 完成 | `src/platform/semantic/coverage.ts`、`src/server/projects/semantic-views.ts` |
+              | Workbench 顯示「還在檢查」並自己重讀；兩個語系的文案 | 完成，在瀏覽器裡看過 | `app/composables/useWhilePending.ts`；`tests/while-pending.test.ts`、`tests/workbench-readiness-browser.test.ts` |
+              | MCP 說明、skill | 完成 | `src/mcp/tools.ts`、`skills/specdesk-semantic-spec/` |
+              | 隨機對照：只算範圍內和全部算完的交接相同 | 完成 | `tests/handoff-scope-random.test.ts`（產生器在 `tests/support/random-spec.ts`；`HANDOFF_SCOPE_SEEDS` 調大種子數量）。另外和 #303 的程式比過 90 組變更集和 base、約 700 份交接，完全相同 |
+              | 每個關鍵行為改壞會紅 | 完成 | 見下面「併進 #304 之後做的」和「獨立 review 之後改的」 |
+            - **併進 #304 之後做的**（2026-12-23）：
+              - `effectValues`（`effect` 會不會讀到沒給的值）走同一個閘門，寫入回應的 `checks`、交接的範圍和 `SPECDESK_CLAIM_LIMIT` 都算進來。受數量上限管的種類改成對照表，新增種類漏了型別檢查會擋。操作的合成求不出值時的檢查沒有完成不是主張，也不是矛盾，照舊列在 `readiness` 的 advisory。
+              - 清掉產品走不到的分支：驗證的樣本預算（一直是無限）、寫入時「沒有結果」的診斷、`validationOf`。快取的測試改成數檢查真的跑了幾次；原本攔的函式產品已經不呼叫，那個測試永遠不會失敗。
+              - 改壞證明補齊，都會紅：豁免不等就拒絕、豁免等了別的節點、節點檢視的標示不見、關閉之後還留在背景（讀取、交接、兩者要過的舊版本）、寫入之後舊版本沒放掉、等待的計時器沒清、建議列的預算、`effectValues` 的閘門和上限、隨機對照的三種範圍漏掉。
+              - 隨機對照原本抓不到範圍漏掉一種主張：比較的兩邊用同一個範圍，會一起漏。改成另外和整份驗證比，產生器加上可以沒給的值，預設 16 個種子；跑過 800 個。
+              - 隨機對照找到一個 `main` 上就有的錯誤：直接用 Git 推進不合法的決策表時，讀交接裡的那張表是伺服器錯誤。改成回報哪裡不合法。
+              - 在瀏覽器裡看過節點頁（兩種模式）、追溯矩陣、Feature 頁、交接準備度和豁免的表單在還沒算完、算完和沒有結果時的樣子，改了兩處：交接準備度收到 409 時會自動再送一次，要等 80 秒才看到原因，改成不自動重送；讀取失敗的提示把和標題不同的原因當成重複拿掉，要展開詳細資料才看得到，改成直接顯示（所有讀取失敗的提示都一樣）。
+            - **獨立 review 之後改的**（2026-12-23）：
+              - 追溯矩陣的「載入更多」和自動重讀不會互相打斷：正在載入或載入過後面幾頁時不重讀，已經送出的重讀回來也丟掉（`app/composables/useTraceabilityPages.ts`）；不在這一頁的列還在檢查時也會重讀（回應多一個 `checksPending`）。
+              - 交接等過之後重新確認權限和來源：等的時候被移出專案、token 失效或變更集關閉，就不給。記錄豁免也一樣。
+              - 沒有結果的主張在交接的回應裡只列一次，最多列 100 筆。
+              - 讀節點的途中變更集又寫入時，舊版本的主張不留在背景；查不到變更集的狀態時照樣給內容。讀節點、記錄豁免要的主張和交接一樣記在來源和 commit 上，變更集關閉或又寫入時一起放掉。
+              - 算完也不會成立的豁免請求馬上拒絕，不等。沒有例子列的 invariant 錨點直接算缺口，不說還在檢查；例子的預算用完時照舊是檢查沒有完成（D276）。
+              - 補了改壞證明，都會紅。原本沒有測試守著的三個：豁免等過之後重新確認權限、背景的主張比對 commit、寫入回應的 `checks` 併進診斷少了的主張。
+            - **已經決定的判讀**〔推得：D499〕：
+              - 交接的 base 上算過沒有結果的主張不擋，那個位置不標 `preExisting`（比照 merge 的「新造成的」）；還沒算完的一樣要等。
+              - 記錄豁免時，現在的結果裡已經有那個矛盾就馬上記；沒有才等，最多 40 秒。等過之後重新確認權限。「接受為驗證依據」不等。
+              - 沒有別的依據、錨點的主張又還沒有結果的 Rule，覆蓋狀態是新的 `undecided`，不算有依據也不算缺口；摘要多一個 `undecided`。
+              - 寫入回應的 `validation` 只列寫到的資源的診斷；別的 Rule 的矛盾只在 validate 列。
+              - 讀取完全不等，連很快就算完的也不等；算過沒有結果的，每次讀會再算一次。規格 mutation 是要求了才算，照舊等到算完，沒有時間上限。
+              - 伺服器關閉時不拿掉執行主張的地方，之後的主張都是「沒有結果」；拿掉的話會改在主執行緒上算，擋住關閉。
+            - **還沒決定**：
+              - ~~抽樣找到的反例要不要擋 merge：重放判斷做好之後（0a-3 之前）再問 owner，現在照舊。~~ 2026-12-23 owner 決定擋，可以豁免（D505）。
+              - ~~Workbench 重讀 40 次（約 2 分鐘）之後就停，要人重新載入；要不要改成伺服器通知，留給 0a-3。~~ 0a-3b 改成一直讀到算完、越隔越久，不另外做伺服器通知。
+              - `main` 上每次都算不出來的主張，每次有人讀到它就會再停掉一次 worker；人多時要不要隔一段時間才重試。
+            - **知道、還沒處理的**：交接第一次算整份內容每個節點的 digest 時，處理請求的執行緒停約 0.15 秒（規格 683 條 Rule 時），超過 50 毫秒的目標；不是這一步造成的。
+        - 0a-2 已經定的方向：
+          - 改到的 Rule 先排隊；超過總預算的是哪些，一律照 ID 的順序決定，同樣的內容結果才相同。0b 讓 bedrock 回報工作量之前，總預算先限制主張的數量（`SPECDESK_CLAIM_LIMIT`，預設 5,000 是估的）；~~0b 有工作量之後，總預算和這個預設值再重新定。~~ 0b-3 量過之後，維持限制數量，預設不變（D507）。
+          - worker 沒有結果時 merge 回專用的代碼，和 `checksPending` 分開（0a-1 時是一般的伺服器錯誤）。
+          - 每次都讓 worker 死掉的主張（例如記憶體用完）：0a-1 時連修掉它的變更集都不能 merge，因為目標分支那一邊也要算。要有辦法 merge 修正。
+          - merge 等主張時還佔著變更集的鎖（0a-1）、目標分支的佇列和寫入閘門，改成先回應、放掉它們。
+        - 0a-3 「新造成的」用重放判斷，Workbench 的標記和「算完後 merge」。分成兩個 PR：
+          - 0a-3a「新造成的」用重放判斷，抽樣找到的也擋（D505；規則在 [11](../rfc/domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」）。驗收：反例在目標分支也不成立的不擋、成立的擋；重放不出來時看目標分支有沒有查完；改名、改 enum 的值、加清單的欄位不會讓舊的矛盾變成新的；抽樣和證明找到的一樣擋、一樣可以豁免；`validate_change_set`、交接的 `preExisting` 和 merge 說的一致；重放還沒算完時回 `checksPending`，不說是新的。
+          - 0a-3b「算完後 merge」（D506；規則在 [23](../rfc/cross-cutting/23-git-team-server.md) §5 第 7 點）和重讀 40 次之後就停的處理。每個主張的標記（還在算、沒有結果、超過上限）0a-2b 已經做了。驗收：
+            - 還沒算完時按了，伺服器算完就 merge，執行的人是按的人；等的時候變更集的鎖和 git 鎖拿得到，目標分支前進也照樣 merge。
+            - 等的時候內容換了就不 merge，新的內容核准了也一樣；頁面寫明取消了，用舊的版本再按會拒絕。
+            - 算完後有新的矛盾、核准撤回、按的人沒有權限時不 merge，頁面列出原因，重啟也不再試。
+            - fetch 失敗這類暫時的失敗自己再試幾次才停；停下來的原因沒能記下時，再按一次會接著做，不會一直顯示在等。
+            - 取消之後不會 merge；只有按的人、建立者和有 merge 權限的人能取消。
+            - 伺服器關閉再啟動之後接著等，不會 merge 兩次。
+            - 已經算完時直接 merge；token 不能用；其他限制沒過時馬上拒絕。
+            - Workbench 還有東西在算時一直讀到算完，讀取失敗也再試；分頁在背景時不讀。
+            - 沒有做：分支合併的「算完後 merge」；標記裡收著改之前的舊結果（設計草案 [logic-extension](../rfc/research/logic-extension.md) §1.5 的寫法），現在還在算時只標還在算。
+        - 0b 分成三個 PR，順序固定：
+          - 0b-1 求解器的改良（只動 `bedrock`，主張的意思和寫法不變）：先用變數的界刪掉 or 裡不可能的選項、選項最少的先拆；同一筆裡寫法相同的運算式只翻一次；「有沒有值」這種 0/1 條件寫成不等式。驗收：上下界全部用精確整數；和暴力列舉（含放大到浮點數放不下的數字）、和改良前的求解器對照，結論沒有矛盾；下面記下的例子做得完更多筆；寫錯的主張照樣找得到反例。
+          - 0b-2 證據多一層「限定大小」（設計 [logic-extension](../rfc/research/logic-extension.md) §1.3）：從 0 筆往上做、記下做完的最大筆數，沒有 `maxItems` 的清單也查；門檻碰不到時照實寫。
+          - 0b-3 ~~`bedrock` 回報工作量，總預算改數工作量，重新定預設值。~~ 量寫入的回應、validate 和全部重算的時間，定總預算。owner 決定維持限制主張的數量，預設 5,000 不變（D507；數字在 [11](../rfc/domains/11-semantic-spec.md) §6）。沒有別的地方要用，所以 `bedrock` 不另外回報工作量〔推得：D507〕。
+        - 0b 要處理的例子（#304 review 記下的）：
+          - 好幾個可以不給的欄位讓證明提早用完預算。清單 `ls` 有四個 0–1000 的欄位 `q0`–`q3`，`tot` 是 `sum(q0 + q1 + q2 + q3)`，可以不給時每個欄位都寫 `coalesce(q, 0)`。預設上限下證到幾筆、花多久：性質「每一筆的 `q0` 加一，`tot` 不會變小」四個都必填時 5 筆（0.12 秒），都可以不給時只到 1 筆（0.05 秒），2 筆用完預算（0.45 秒）；「`sum(q0)` 不超過 `sum(q0 + q1)`」必填時 8 筆（0.03 秒），可以不給時 3 筆（0.16 秒），5 筆用完預算（1.0 秒）。用完之後照舊抽樣，不會證錯。0b-1 之後，在 specdesk 的預設上限（bedrock 預設的 4 倍）下：前一個可以不給時 8 筆（之前 1 筆），後一個 16 筆以上（之前 4 筆）。
+          - 前提裡有除以名詞的條件時，證明層整個不處理，求不出值的輸入證不出不會發生，保守地算檢查沒有完成（D495 (1)）。
+        - 狀態：0a-1 完成：#302（證明和抽樣改在 worker thread 算、照內容跨 commit 快取；行為見 [11](../rfc/domains/11-semantic-spec.md) §6「證明和抽樣在哪裡算」；D499）。0a-2a 完成〔實作：#303〕。0a-2b 完成：#307（驗收清單見上面）。0a-3a 完成〔實作：#310〕。0a-3b 完成〔實作：#311〕。0b-1 完成〔實作：#313〕，0b-2 完成〔實作：#314〕，0b-3 完成（只有量測和文件，D507）〔實作：#316〕，組 0 做完。
       - 組 1 太大，拆成四個各自可以 merge 的部分，順序固定；每一部分涵蓋格式版本、檢查、MCP、Workbench、skill 和測試：
         - 1a 基本文字：型別的 `pattern`、`matches`、`foldCase`、文字照碼位的先後。形狀的欄位要用 `pattern`，`loosen` 要能拿掉它，所以排最前面。
         - 1b 沒給的值：純量名詞、list 欄位和公式的 `optional`，`{ absent: true }`、`isPresent`、`coalesce`，「可能讀到沒給的值」的提醒（D 級），決策表輸入欄的「沒有」一格（`bedrock/decision` 升版）。
         - 1c 資料形狀：`record`、欄位用 `{ noun }`、清單裡放清單（別處不能指進去）、`onlyIf`、JSON Schema 的 `if`／`then`、錨點 `shape`。
+          - 一個 PR 太大，再拆成三步，順序固定，每一步 merge 之後寫得進去的都檢查得到、讀得到：
+            - 1c-1 `record`：名詞、欄位和公式的型別；欄位的型別寫 `{ noun }`，沿用另一個純量或 `record` 名詞；`{ noun, follow }`、`{ formula, follow }` 讀裡面的欄位；`{ record }` 組一筆；兩筆 `record` 用 `eq`、`neq` 比。
+            - 1c-2 清單裡的清單：`record` 和清單的欄位可以是清單，或沿用清單名詞；逐筆的運算可以讀 `record` 名詞裡的清單。清單每一筆裡面的清單要等組 2 的巢狀量詞才讀得到，在那之前是「只有宣告」，讀它要拒絕並說明（2a 之後讀得到）。
+            - 1c-3 `onlyIf`、JSON Schema 的 `if`／`then`、錨點 `shape`。兩部分互不相依，分成兩個 PR：1c-3a 是 `onlyIf` 和 JSON Schema，1c-3b 是錨點 `shape`。
+          - 每一步的驗收：
+            - 每一面都做完：格式版本、型別檢查、求值、值域、證明、抽樣、mutant、分支、邊界、性質、JSON Schema；平台的寫入、讀取、名稱和 ID 的換算、公式、例子列、範例資料、`effect`、結論衝突、`definedBy`、決策表的欄、邊界覆蓋、規格 mutation、Lifecycle 的 guard、Impact、交接、Gherkin、切內容；Workbench、兩個語系、MCP 說明、skill、RFC。
+            - 隨機產生的定義和獨立的求值器比，產生器造得出這一步的每一種組合；先把關鍵邏輯改壞，確認比得出來。證明的核對涵蓋新的編碼。
+            - 寫得進去的模型不能讓驗證、覆蓋、讀取、規格 mutation 丟例外；都有固定的步數上限。
+            - 沒用到新格式的既有內容，結果、digest 和效能不變。
+            - 結論不隨清單、Rule、欄位和條件寫的順序改變；提醒寫出完整的路徑（例如 `response.status`）。
+          - 1c-1 的做法〔推得：D344、D498〕：
+            - 型別檢查看得懂 `record`；求值、值域、證明、抽樣、性質、分支和邊界不改寫成巢狀的，由新的 `packages/bedrock/src/expression/lowering.ts` 把定義展開成純量的定義再算，`index.ts` 匯出的函式外面包一層，把輸入、結果、反例和診斷的位置換回作者寫的。沒有 `record` 的定義不經過這一層，結果和效能不變。
+            - 展開：名詞 `r` 的欄位變成 `r.a`、`r.c.d`，清單的欄位變成 `response.status`；可以不給的 `record` 多一個 boolean `r#given`，裡面的欄位用型別的 `within`、`tied` 記住受它限制。公式 `f` 每個欄位一個公式，加上 `f#given`、`f#ok`；讀 `f` 的任何欄位都先要 `f#ok` 求得出值（內部的運算 `checked`）。
+            - 證明的 `given` 變數、抽樣的樣本和縮小反例都要照 `within`、`tied`，否則會產生不合法的輸入。
+            - 展開之後的節點數要有上限，超過是 `DEFINITION_LIMIT`。
+          - 1c-1 已經決定的規則〔推得：D467 (3)、D485、D498〕：
+            - 讀可以不給的 `record` 裡面的欄位，`record` 沒有值時求不出值，和經過沒有值的 ref 相同；先用 `isPresent` 問那一筆。
+            - 組 `record` 時省略可以不給的欄位就是沒有值；省略必填的、寫了不存在的 key 是型別錯誤。
+            - `record` 公式有一個欄位求不出值，整筆就求不出值，讀別的欄位也是。
+            - `eq` 的兩邊整筆沒有值時求不出值；裡面的欄位兩邊都沒有值算相同。`record` 不能排大小、不能用 `in`。
+            - 欄位寫 `{ noun }` 時，那個名詞可以不給，欄位就可以不給，和公式借型別相同。
+            - ref 只能在清單的一筆裡面（包括那一筆裡的 `record`），不能在 `record` 名詞裡。
+            - 決策表的輸入欄照舊只收純量，要用 `record` 的欄位時先寫成公式。
+          - 1c-1 做完的（2026-12-23）：`bedrock/expression` 格式版本 7；平台、Workbench、MCP 說明、skill、RFC 11 §2。實作時另外定的〔推得：D358、D360、D498〕：
+            - 整筆比較和選整筆的 `if` 會讓同一個分支展開成很多份，巢狀時份數相乘。走不走得到最多逐份證明 8 次，更多時合成一個問題；合成的比較難證，證不出時照舊是沒有完成。
+            - 兩個 `effect` 的比對：有一個欄位求不出值時整筆求不出值，那組輸入不算不一致。
+            - 對照：套件和平台各有一個不共用程式碼的求值器，窮舉小的值域和實作比。前提只讓很少的輸入通過時，抽樣可能沒碰到、證明也用完預算，這時照 D360 不報，層級是「抽樣」；測試要求它不能是「已證明」。
+            - 2026-12-23 修掉既有的假證明（#304 之後就有，#308 的複查找到）：必填的公式一定沒有值時（例如 `if isPresent(<必填的名詞>) then absent`），值域說 `isPresent` 不可能成立，線性編碼卻把它當成有值；條件讀到它的 `if` 只拿到一支的界，合法的輸入被排除，不成立的主張證得出來。值域的 `raw` 算法改成和編碼一致。測試改成直接比對值域和編碼（`encoding-bounds.unit.test.ts`）：抽到的每一組合法輸入代進編碼的限制都有解，值域說不可能的結論也真的無解，不等剛好碰到反例。
+          - 1c-2 做完的（2026-12-24）：`bedrock/expression` 格式版本 8；平台、Workbench、MCP 說明、skill、RFC 11 §2。實作時另外定的〔推得：D467、D485、D508〕：
+            - 由 `definedBy` 算出的名詞裡面的清單不能逐筆讀：名詞在編譯時換成它的公式，公式的結果沒有自己的清單輸入。要讀公式取得清單的那個名詞。
+            - `effect`、`followUp` 只能照抄或拿掉裡面的清單。所以兩個編譯得過的 `effect` 的清單都有值時一定是同一份，只要比有沒有值；`effect` 編譯不過時列檢查沒有完成。
+            - 例子列只差裡面的清單的順序時列檢查沒有完成，因為順序算不算還沒有定。
+            - 對照：套件和平台各有一個不共用程式碼的求值器，窮舉小的值域和實作比；改壞的關鍵邏輯都要被抓到。
+          - 1c-3a 做完的（2026-12-24）：`bedrock/expression` 格式版本 9；平台、Workbench、MCP 說明、skill、RFC 11 §2。實作時另外定的〔推得：D472、D498、D509〕：
+            - 算出的一筆在條件不成立時仍有那個欄位，是超出宣告的型別（`formula.result_out_of_range`，C 級），和其他不合宣告範圍的值相同。同一筆又少了該有的欄位時兩件都報。
+            - 看的欄位不是 enum，或沿用的 enum 名詞沒有那個值，是 B 級（`noun.only_if`），修好之前那個欄位當成可以不給。
+            - `effect` 的 `map` 只改了看的欄位時，受它決定的欄位照改完的那一筆看；同一個結果的好幾個 `effect` 分開改時，照合起來的那一筆看（D495 (2)）。缺的欄位由改它的 `effect` 報，沒有人改的由改了看的欄位的那個報。
+            - `effect` 留下不該有的欄位，要例子列碰到才報（`example.effect_out_of_range`），和其他超出範圍的值相同。
+            - 順帶修好：`map` 裡和同一筆的 enum 欄位比較時，用名稱寫的值照那個欄位的 enum 找，不必那個 enum 剛好在別處用到。
+            - 對照：套件和平台各有一個不共用程式碼的求值器，窮舉小的值域和實作比；改壞的關鍵邏輯都要被抓到。
+          - 1c-3b 做完的（2026-12-24）：錨點 `shape`；平台、覆蓋、追溯矩陣、Feature 頁、交接、Impact、MCP 說明、skill、RFC 11 §6 和 §7.3。實作時另外定的〔推得：D264、D472、D489 (1)、D508〕：
+            - 路徑存欄位 ID 的陣列，MCP 寫 `"infeasible.why"`；可以走進清單裡的清單和沿用的名詞，不沿 ref 走。
+            - 一條 Rule 對一個名詞只寫一筆，`fields` 至少一個。整數、文字這種沒有欄位的名詞不能錨；之後要放寬不影響既有的內容。
+            - 每個欄位都有範例用到才是例子求值一致，可以由不同的範例用到。
+            - 「只有宣告」的數法：依據只有形狀的 Rule，摘要的 `shapeOnly`。
+          - 還沒決定的問題（建議標在後面，實作到時再定；影響對外格式的先問 owner）：
+            - 1c-1：欄位寫 `{ noun }` 指到清單名詞時怎麼辦。1c-2 之前是 B 級，說明清單還不能放進欄位（owner 決定，D504 (2)）。
+            - 1c-1：兩個名詞各自寫了相同欄位的 `record` 算不算同一種型別。不算，和 enum 相同，要共用就寫 `{ noun }`（owner 決定，D504 (1)）。清單也不算（owner 決定，D508 (3)）。
+            - 1c-1：單調性的結果要不要列 `record` 的欄位。建議：先不列，只是少一項資訊。程式照建議做，之後要加不影響既有的格式。
+            - 1c-2：清單每一筆裡面的清單，組 2 之前公式讀不到。照樣收，範例資料和例子列檢查得到，標成「只有宣告」；去讀它是型別錯誤，訊息說要等巢狀量詞（owner 決定，D508 (1)；型別錯誤照 D472 是 B 級）。錨點 `shape` 做到 1c-3 時也要檢查它。
+            - 1c-2：含清單的 `record` 能不能用 `eq` 比。組 2 之前是型別錯誤；兩個 `effect` 寫成同一個運算式時算一致，其他列檢查沒有完成（owner 決定，D508 (2)）。
+            - 1c-3：`onlyIf` 看的欄位自己可以不給、而且沒有值時：條件不成立，受它限制的欄位不能給（owner 決定，D509）。
         - 1d 收進來的資料：`loosen`。
-        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b–1d 還沒開始。
-      - 狀態：組 0、組 1 進行中（上面），其他組還沒開始。
+          - 做完的（2026-12-24）：平台、JSON Schema、Workbench、MCP 說明、skill、RFC 11 §2；`bedrock/expression` 沒有改（換成實際的型別時就放寬）。實作時另外定的〔推得：D313、D472、D504 (1)〕：
+            - 名詞自己的型別和欄位的型別都可以寫；公式的型別不行，要先寫成名詞。
+            - `maxLength`、`maxItems` 也算範圍，一起放寬；enum 的值不放寬。
+            - 清單的識別欄位不能放寬（B 級）。
+            - 放寬過的清單不能整份代入嚴格的清單，是型別錯誤（D508 (3)）；要逐筆讀。
+        - 狀態：1a 完成：#301（`bedrock/expression` 格式版本 5；樣式用自己的比對器，時間和文字長度成正比，完整的 case folding 資料帶版本；證明、抽樣、mutant、JSON Schema、分級、讀取和交接的 `patterns`、`dataVersions`、Workbench 的說明和例子、MCP 說明、skill、兩個語系的文案；D497、D500）；1b 完成：#304（`bedrock/expression` 格式版本 6、`bedrock/decision` 決策表格式版本 2；`optional`、`isPresent`、`coalesce`、`{ absent: true }`，「會不會讀到沒給的值」的主張和提醒，決策表的「沒有」一格，例子列、範例資料、`effect`、結論衝突的比對、Lifecycle 的 guard、邊界覆蓋、規格 mutation、JSON Schema、Gherkin、MCP 說明、Workbench、skill、兩個語系的文案；證出來的主張先用合法的輸入核對過才算；合成的條件求不出值時是檢查沒有完成；D498 (1)、D495 (1)）；1c 拆成三步，1c-1 `record` 完成（`bedrock/expression` 格式版本 7；D498 (3)），1c-2 裡面的清單完成：#317（`bedrock/expression` 格式版本 8；D508），1c-3a `onlyIf` 完成：#318（`bedrock/expression` 格式版本 9；D509），1c-3b 錨點 `shape` 完成：#319；1d `loosen` 完成：#320。
+      - **組 2 清單的一筆**〔推得：D498 (2)〕（設計見 [logic-extension](../rfc/research/logic-extension.md) §3；修訂 D487 (2)、D466、D313，補充 D467 (3)、D312）。拆成四步，每一步自己帶格式、檢查、MCP 說明、Workbench、skill 和測試：
+        - 2a 代號和巢狀：
+          - 逐筆的運算（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）可以寫 `as` 取代號，欄位用 `of` 說讀的是哪一筆；沒有巢狀時照舊可以不寫。每一種都能放在別的裡面。
+          - 清單每一筆裡面的清單可以逐筆讀：`list: { field, of }`。`loosen` 放寬過的裡面清單也讀得到。
+          - 代號重複、不存在、巢狀時沒有寫清楚讀哪一筆是寫入拒絕（A 級）。
+          - 例子太弱的檢查多一種改法：量詞互換。
+          - 驗收：§17.1 的協作 59；自家規格 94「和它一樣的只有一筆」；清單裡的清單用巢狀量詞檢查。協作 59 寫錯成「只要有任何一位 code owner 核准」要找得到反例；限定大小做到每份清單 4 筆（§1.4）。沒有巢狀的既有規格，存的內容、digest 和證明的結果不變。
+        - 2b 順序和相同：
+          - `ordered: true` 的清單每一筆有位置（從 1 起算），`{ position: <代號> }` 讀它；沒有宣告順序卻讀位置是 B 級。
+          - 清單和含清單的 `record` 可以比 `eq`：有順序的照順序，沒有順序的連筆數一起比（取代 D508 (2) 的暫時限制）。
+          - 例子列內容相同、只差順序時列一筆資訊。
+          - 驗收：同樣的一筆出現兩次和一次不相同，求值、抽樣和證明的結論一致。
+        - 2c `collect` 和 `concat`，拆成三個 PR：2c-1 取第一筆（`first: true`、並列和一筆都沒有的提醒、例子太弱的三種改法）；2c-2 清單公式（`limit`、整份結果、拿清單公式當來源、用筆數寫的排名）；2c-3 `concat`（逐筆裡的清單見下面的後續）。
+          - 公式的型別可以是清單；`where`、`orderBy`、`of`、`limit`、`first`。
+          - 順序沒有定到底時求不出值；自動推出「會不會並列」「會不會一筆都沒有而型別又必填」（D 級）；用筆數寫的排名同樣提醒同分。
+          - 例子太弱的檢查多三種改法：少一個排序、排序反向、拿掉 `where`。
+          - 驗收：§17.1 的排程 55，Ann 和 Bo 並列時有提醒；寫錯成先比上次預約時間抓得到；取第一筆的限定大小做到 3 筆。
+        - 2d 集合裝 `text`、`integer`、清單的識別值：
+          - `set.of` 可以寫這幾種型別，證明換成只有識別欄位的清單。
+          - 驗收：既有的 enum 集合結果不變；聯集、交集、差集、包含對新的元素型別的求值和證明一致。
+        - 順序：2a → 2b → 2c；2d 在 2a 之後，可以和 2b、2c 對調。
+        - 後續（2c-2、2c-3 沒有做，之後再排）：
+          - 逐筆裡的清單：把沒有 `first` 的 `collect` 放在另一個逐筆的運算裡，每一筆各有一份、可以讀外面那一筆。評估過：`research/logic-extension.md` 的例子都用不到（巢狀的取第一筆已經可以讀外面那一筆），要改清單在證明裡的編號方式，風險最高，估計一般主張限定大小約 3 筆。延後到有規格需要時再做（D513）。
+          - 逐筆讀兩層清單公式、又放在 `any` 裡的主張證得慢：最多 10 筆的例子量到約 12.6 秒（#326 的 review）。
+          - list 名詞的 `definedBy` 指到清單公式：現在型別不同是 B 級，訊息教人直接讀公式。
+          - `effect`、`followUp` 把整個 list 名詞設成清單公式，例如「存檔之後只剩這幾個版本」。現在只能用 `map` 改每一筆，或把結果寫成性質。
+        - 後續（2a 的 review 找到，還沒做，另開 PR）：值很多時證明仍然很慢或用完記憶體，沒有巢狀時也有同一類。
+          - 每一筆都帶著很長的線性式：每份 100 筆、兩層，引用 1,500 個值的集合的 `count`，約 13 秒用完 4 GB。線性式的項數要計入大小。
+          - 讀 enum 欄位時會先建出每個值：三層、每份 40 筆、5,000 個值約 15 秒。要等到用得到才建。
+          - 沒有順序的清單比相不相同，核對證明的工作量還沒有算進主張的預算：沒有 `maxItems` 時一個主張約 3 到 5 秒（2b 的 review 找到，有順序的已經算進去）。
+          - 取第一筆的主張對、但預算內證不完時，一個主張約 10 到 20 秒：排序用到時間時，證明裡的數字很大，同樣的工作量比較慢（2c-1 量到）。錯的主張多半先抽樣就找到反例，1 到 3 秒。
+          - 前三項都會改到沒有巢狀或沒有順序的定義證到哪裡，要先量既有規格的結論會不會變。
+      - 狀態：組 0、組 1 完成（上面），組 2 進行中（2a 完成：#321，`bedrock/expression` 格式版本 10；2b 完成：#322，`bedrock/expression` 格式版本 11；2c-1 完成：#323，`bedrock/expression` 格式版本 12；有宣告順序的清單平手時照原本的順序選，D511，#325；2c-2 完成：#326，`bedrock/expression` 格式版本 13，`limit` 切在並列中間的規則是 D512；2c-3 的 `concat` 完成：#327，`bedrock/expression` 格式版本 14；2d 完成：#328，`bedrock/expression` 格式版本 15，寫法是 D514），組 3 進行中（3a 操作的 `returns` 完成：#330，寫法是 D515；3b 清單增減 `edit` 和整份換掉，包括回傳一整份算出來的清單：完成（#331，D518），`bedrock/expression` 格式版本 16。還沒有的：`record` 或清單的一筆裡面的清單怎麼算、每一筆裡面有清單或文字、整數、識別值的集合時的移除、新增、整份換掉。操作後的值合不合型別、ref 指不指得到在模型上檢查：完成，D519。操作的清單只換順序不算修改：完成（#332，D516）。外部系統決定的結果排除宣告為不可能的組合：完成，D517；3c 系統自己挑的值 `choices`、`choice`、`fresh`：完成，寫法和分級是 D524，還查不到的列在 [strictness.md](strictness.md)），其他組還沒開始。
   8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。
-  - 排程：在 Issue #263–#269 之後（D473）。狀態：第 0 步完成：#288（分級統一：寫入只拒絕 A 級，B 級寫得進去、由 validate 擋 merge 和 G2；變更集 merge 和分支合併擋新造成的已知矛盾（`merge.new_contradiction`、`branch_merge.new_contradiction`），可以豁免；Workspace 設定 `handoff.blockingCoverageGaps`；FSM 沒用到的事件改成未完成；寫入回應的 assertion 用 guard 抽象的結論；已 merge 的變更集的豁免要 merge 的結果包含那次 merge；比對新已知矛盾用列 ID、預算用完的例子表不算新的、交接讀不到設定時照預設並提醒；Gherkin 匯出只因 A 級和例子列缺值拒絕；D472、D459、D482、D483）；第 1 步完成：#289（`bedrock/expression` 格式版本 3 加上 `duration`、`instant`、`text`、`set`；名詞、公式、試算、範例資料、JSON Schema、例子表和 MCP 收這四種，`set.of` 的檢查 `noun.set_of_*`，決策表只收原本的五種；36 個值的集合證明實測見 11 §2 的現況；D465、D466、D467、D484）；第 2 步完成：#290（名詞的 `definedBy` 寫名稱存 ID，指錯、種類不對、型別不完全相同是 B 級（`noun.defined_by_*`）；公式、Predicate 和決策表的輸入欄可以讀 `{ output }`；例子表把有 `definedBy` 的名詞當預期欄、拿算出來的值比，當輸入欄是 B 級，下游用算出來的值；經過名詞或決策表的循環是 `semantic.dependency_cycle`；Impact、交接展開和矛盾檢查的範圍沿 `definedBy`、`{ output }`、`set.of` 遞移；只看幾個資源的驗證沿 `definedBy` 讀；D468、D485）；第 3 步完成：#291（`bedrock/expression` 格式版本 4 加上 list 的 `identity`、`ref` 欄位、`forall`、`exists`、`count(list, where)`、`unionOver`、`intersectOver` 和沿 ref 讀的 `follow`，量詞不巢狀；ref 指錯是 B 級（`noun.ref_*`）；範例資料和例子列的識別值重複、ref 指不到是 B 級，例子列只對同一列給的目標檢查；Impact、交接展開和只看幾個資源的驗證沿 ref 遞移；證明在上限內到 proved，規模和沿 ref 讀最慢的情況見 11 §2 的現況；`identity` 指到型別不對的欄位是 B 級（`noun.identity_type`）；由 Predicate 算出的名詞可以在每一筆裡讀；Impact 沿 ref、`set.of` 列出被波及名詞的範例資料；D467、D487、D488）；第 4 步第一部分完成：#292（操作節點：`semantic/operations/<id>.json`、結果是帶 ID 的元素、`key` 進名稱空間、`code` 和結果 `key` 不重複是 A 級，MCP 寫名詞和結果的 `key`、讀回 `{ id, key }`；`events`、`creates` 只做結構檢查；錨在操作上的 `condition`、`permission`、`effect`、`invariant`，依種類定必填，組合不合是 A 級、操作和結果指錯是 B 級；`expression.effects`，改了 `changes` 沒列的名詞、寫了有 `definedBy` 的名詞是 B 級；`{ state, in }`，例子列先用狀態欄、再用 `eventPath` 的最後快照，condition、permission 讀自己操作觸發的 Lifecycle 狀態是 B 級；Impact 沿 `params`、`changes` 到操作、再到錨在它上面的 Rule；交接把操作當成定義展開，別的 Feature 錨在同一個操作上的 Rule 列參照；Workbench 的大綱附錄 C 和操作頁；MCP 說明、skill、兩個語系的文案；舊寫法的相容記在 spec-migration-record §4.8；D463、D489）；第 4 步第二部分完成：#295（#293 在獨立 review 完成前誤 merge，由 #294 撤回，#295 放回並修正 review 的問題；決策表的 `{ operation: true }` 欄存操作 ID、`{ outcome: true }` 輸出存結果 ID，MCP 寫和讀回 `key`，結果依那一列的操作解析；欄、輸出和錨點的組合不合是 A 級（有結果的輸出時 `condition`、`permission` 錨點不寫 `predicate`、`outcome`），結果不是那一列的操作的是 B 級、交接列為失效的關聯；結果的合成照 `outcomes` 的順序合成一張 `first` 的表，Predicate 和只有文字的錨點是各自獨立的欄（18 §2.1），沒有 Rule 給出、被前面蓋掉的失敗結果和好幾個 `success` 沒有決策表是未完成，兩條 Rule 給不同的失敗結果是資訊，預算用完是檢查沒有完成；`whenUnavailable` 引用的和 `source: "environment"` 的結果不算沒有給出、也不算被蓋掉；有 B 級 error 的表照存放的列算給出；交接展開的操作上的合成檢查照 D411、D423、D486 不列進 readiness；每份索引的每條 Rule 只編譯、分析一次；名詞也叫 `operation` 時照 D377 用 ID 寫；只看幾個資源的驗證寫到操作時讀錨在它上面的 Rule；試算的 `operation`；MCP 說明、skill、兩個語系的文案；D463、D489）；第 5 步完成：#296（受測的操作是 `when` 的 ref 片段指到的操作，最多一個，兩個以上是 B 級、`given`、`then` 指到操作是種類不對；預期欄 `{ outcome: true }`、`{ after: <名詞> }`，顯示名稱 `outcome`、`after.<名詞 key>`，結果存 ID、MCP 寫 key；沒有受測的操作卻寫了這兩種欄是 A 級；結果照 D463 (3) 合成，after 照 actual 的結果算：沒列在 `changes` 的不變、有 `effect` 的照 `effect`（list 逐項）、有 `definedBy` 的重算，沒有 `effect` 和外部決定的結果是 `example.model_unverifiable`，不符是 `example.mismatch`，`effect` 超出範圍是 `example.effect_out_of_range`；D455 的目標多 `outcome`、`effect`；錨在操作上的 invariant 照「`when` 是這個操作、算出的結果等於錨點的 `outcome`」算進測試依據，Predicate 用操作後的值求；決策表的操作欄的值是受測的操作，D380 照用；Impact、交接展開和只看幾個資源的驗證含受測的操作；18 §2.1 的假設改成「`eventPath` 上的值不變；受測的操作照 `effect` 改值」；Gherkin 匯出、MCP 說明、skill、兩個語系的文案；D464、D490）；第 6 步完成：#298（受測的操作觸發的事件在操作之前的快照判斷可不可用，同一份 Lifecycle 的好幾個事件依序判斷，不可用時整個結果換成 `outcomes` 順序最前面的 `whenUnavailable`、再換，循環和候選快照有的可用有的不可用時求不出；`whenUnavailable` 引用的結果不再是 `example.model_unverifiable`；操作後的快照跟著實際的結果走，after 讀它、錨在它上面的 invariant 用操作後的值；`creates` 從初始狀態開始，condition、permission 讀它的狀態是 `anchor.operation_reads_created_state`，測建立操作的列寫它的狀態欄或 `eventPath` 是 `example.created_lifecycle_state`；事件在可達快照不可用又沒有 `whenUnavailable` 是 `operation.event_unavailable_unhandled`，預算用完是 `operation.event_check_incomplete`；錨在被觸發的事件上是 `anchor.event_triggered_by_operation`；條件事件的 condition Rule 算觸發它的操作上的 Rule；被觸發的事件都套用由操作的合成推出的 guard，`params` 投影掉，guard 讀的值會被操作改是 `lifecycle.guard_value_changed_by_operation`；`eventPath` 經過被觸發的事件照推出的 guard 檢查；Impact、豁免範圍、交接的 `lifecycles[].anchors` 和只看幾個資源的驗證接上；MCP 說明、skill、兩個語系的文案；D463、D493、D494）；第 7 步完成：#299（結論衝突的比對：前提是合成實際選到結果的情況，觸發事件的結果要事件依序都可用、`whenUnavailable` 換到的結果只併上事件不可用的快照、只有文字的錨點投影掉、讀到的決策表輸出照表算、讀到的 Lifecycle 狀態只取可達的；同一個結果的兩個 `effect` 每一對直接比，不一致是 `effect.conflict`，`effect` 之後違反同一個結果的 invariant 是 `anchor.effect_breaks_invariant`，照 D361 先證明再抽樣，沒有完成、前提永遠不成立各有診斷；list 名詞以欄位為單位，例子列的 after 和 `example.effect_conflict` 一起改；合成只有一部分求不出（換結果遇到循環或沒有 `whenUnavailable`、好幾個 `success` 沒有表決定）時，確定的部分照樣查，沒有反例才是檢查沒有完成，由決策表輸出算出的名詞照那個輸出算，讀到的表、給結果的表有缺口或互相矛盾的輸入也是求不出（照例子列的合成規則），換結果和例子列共用同一份規則；invariant 讀到不可驗的名詞、結果改的 Lifecycle 狀態、不一致的名詞、讀這個結果改的值的決策表輸出時不證；覆蓋的層級升到證明或抽樣通過，反例和不一致的名詞讓錨點不算依據；預算用完的位置不算新造成的矛盾，新造成的矛盾照結果 ID 和錨點的身分比；豁免範圍、Impact、交接展開的操作和只看幾個資源的驗證接上；MCP 說明、skill、兩個語系的文案；D464、D495）；第 8 步還沒開始。不屬於第 1 階段的工作項目。
+  - 排程：在 Issue #263–#269 之後（D473）。狀態：第 0 步完成：#288（分級統一：寫入只拒絕 A 級，B 級寫得進去、由 validate 擋 merge 和 G2；變更集 merge 和分支合併擋新造成的已知矛盾（`merge.new_contradiction`、`branch_merge.new_contradiction`），可以豁免；Workspace 設定 `handoff.blockingCoverageGaps`；FSM 沒用到的事件改成未完成；寫入回應的 assertion 用 guard 抽象的結論；已 merge 的變更集的豁免要 merge 的結果包含那次 merge；比對新已知矛盾用列 ID、預算用完的例子表不算新的、交接讀不到設定時照預設並提醒；Gherkin 匯出只因 A 級和例子列缺值拒絕；D472、D459、D482、D483）；第 1 步完成：#289（`bedrock/expression` 格式版本 3 加上 `duration`、`instant`、`text`、`set`；名詞、公式、試算、範例資料、JSON Schema、例子表和 MCP 收這四種，`set.of` 的檢查 `noun.set_of_*`，決策表只收原本的五種；36 個值的集合證明實測見 11 §2 的現況；D465、D466、D467、D484）；第 2 步完成：#290（名詞的 `definedBy` 寫名稱存 ID，指錯、種類不對、型別不完全相同是 B 級（`noun.defined_by_*`）；公式、Predicate 和決策表的輸入欄可以讀 `{ output }`；例子表把有 `definedBy` 的名詞當預期欄、拿算出來的值比，當輸入欄是 B 級，下游用算出來的值；經過名詞或決策表的循環是 `semantic.dependency_cycle`；Impact、交接展開和矛盾檢查的範圍沿 `definedBy`、`{ output }`、`set.of` 遞移；只看幾個資源的驗證沿 `definedBy` 讀；D468、D485）；第 3 步完成：#291（`bedrock/expression` 格式版本 4 加上 list 的 `identity`、`ref` 欄位、`forall`、`exists`、`count(list, where)`、`unionOver`、`intersectOver` 和沿 ref 讀的 `follow`，量詞不巢狀；ref 指錯是 B 級（`noun.ref_*`）；範例資料和例子列的識別值重複、ref 指不到是 B 級，例子列只對同一列給的目標檢查；Impact、交接展開和只看幾個資源的驗證沿 ref 遞移；證明在上限內到 proved，規模和沿 ref 讀最慢的情況見 11 §2 的現況；`identity` 指到型別不對的欄位是 B 級（`noun.identity_type`）；由 Predicate 算出的名詞可以在每一筆裡讀；Impact 沿 ref、`set.of` 列出被波及名詞的範例資料；D467、D487、D488）；第 4 步第一部分完成：#292（操作節點：`semantic/operations/<id>.json`、結果是帶 ID 的元素、`key` 進名稱空間、`code` 和結果 `key` 不重複是 A 級，MCP 寫名詞和結果的 `key`、讀回 `{ id, key }`；`events`、`creates` 只做結構檢查；錨在操作上的 `condition`、`permission`、`effect`、`invariant`，依種類定必填，組合不合是 A 級、操作和結果指錯是 B 級；`expression.effects`，改了 `changes` 沒列的名詞、寫了有 `definedBy` 的名詞是 B 級；`{ state, in }`，例子列先用狀態欄、再用 `eventPath` 的最後快照，condition、permission 讀自己操作觸發的 Lifecycle 狀態是 B 級；Impact 沿 `params`、`changes` 到操作、再到錨在它上面的 Rule；交接把操作當成定義展開，別的 Feature 錨在同一個操作上的 Rule 列參照；Workbench 的大綱附錄 C 和操作頁；MCP 說明、skill、兩個語系的文案；舊寫法的相容記在 spec-migration-record §4.8；D463、D489）；第 4 步第二部分完成：#295（#293 在獨立 review 完成前誤 merge，由 #294 撤回，#295 放回並修正 review 的問題；決策表的 `{ operation: true }` 欄存操作 ID、`{ outcome: true }` 輸出存結果 ID，MCP 寫和讀回 `key`，結果依那一列的操作解析；欄、輸出和錨點的組合不合是 A 級（有結果的輸出時 `condition`、`permission` 錨點不寫 `predicate`、`outcome`），結果不是那一列的操作的是 B 級、交接列為失效的關聯；結果的合成照 `outcomes` 的順序合成一張 `first` 的表，Predicate 和只有文字的錨點是各自獨立的欄（18 §2.1），沒有 Rule 給出、被前面蓋掉的失敗結果和好幾個 `success` 沒有決策表是未完成，兩條 Rule 給不同的失敗結果是資訊，預算用完是檢查沒有完成；`whenUnavailable` 引用的和 `source: "environment"` 的結果不算沒有給出、也不算被蓋掉；有 B 級 error 的表照存放的列算給出；交接展開的操作上的合成檢查照 D411、D423、D486 不列進 readiness；每份索引的每條 Rule 只編譯、分析一次；名詞也叫 `operation` 時照 D377 用 ID 寫；只看幾個資源的驗證寫到操作時讀錨在它上面的 Rule；試算的 `operation`；MCP 說明、skill、兩個語系的文案；D463、D489）；第 5 步完成：#296（受測的操作是 `when` 的 ref 片段指到的操作，最多一個，兩個以上是 B 級、`given`、`then` 指到操作是種類不對；預期欄 `{ outcome: true }`、`{ after: <名詞> }`，顯示名稱 `outcome`、`after.<名詞 key>`，結果存 ID、MCP 寫 key；沒有受測的操作卻寫了這兩種欄是 A 級；結果照 D463 (3) 合成，after 照 actual 的結果算：沒列在 `changes` 的不變、有 `effect` 的照 `effect`（list 逐項）、有 `definedBy` 的重算，沒有 `effect` 和外部決定的結果是 `example.model_unverifiable`，不符是 `example.mismatch`，`effect` 超出範圍是 `example.effect_out_of_range`；D455 的目標多 `outcome`、`effect`；錨在操作上的 invariant 照「`when` 是這個操作、算出的結果等於錨點的 `outcome`」算進測試依據，Predicate 用操作後的值求；決策表的操作欄的值是受測的操作，D380 照用；Impact、交接展開和只看幾個資源的驗證含受測的操作；18 §2.1 的假設改成「`eventPath` 上的值不變；受測的操作照 `effect` 改值」；Gherkin 匯出、MCP 說明、skill、兩個語系的文案；D464、D490）；第 6 步完成：#298（受測的操作觸發的事件在操作之前的快照判斷可不可用，同一份 Lifecycle 的好幾個事件依序判斷，不可用時整個結果換成 `outcomes` 順序最前面的 `whenUnavailable`、再換，循環和候選快照有的可用有的不可用時求不出；`whenUnavailable` 引用的結果不再是 `example.model_unverifiable`；操作後的快照跟著實際的結果走，after 讀它、錨在它上面的 invariant 用操作後的值；`creates` 從初始狀態開始，condition、permission 讀它的狀態是 `anchor.operation_reads_created_state`，測建立操作的列寫它的狀態欄或 `eventPath` 是 `example.created_lifecycle_state`；事件在可達快照不可用又沒有 `whenUnavailable` 是 `operation.event_unavailable_unhandled`，預算用完是 `operation.event_check_incomplete`；錨在被觸發的事件上是 `anchor.event_triggered_by_operation`；條件事件的 condition Rule 算觸發它的操作上的 Rule；被觸發的事件都套用由操作的合成推出的 guard，`params` 投影掉，guard 讀的值會被操作改是 `lifecycle.guard_value_changed_by_operation`；`eventPath` 經過被觸發的事件照推出的 guard 檢查；Impact、豁免範圍、交接的 `lifecycles[].anchors` 和只看幾個資源的驗證接上；MCP 說明、skill、兩個語系的文案；D463、D493、D494）；第 7 步完成：#299（結論衝突的比對：前提是合成實際選到結果的情況，觸發事件的結果要事件依序都可用、`whenUnavailable` 換到的結果只併上事件不可用的快照、只有文字的錨點投影掉、讀到的決策表輸出照表算、讀到的 Lifecycle 狀態只取可達的；同一個結果的兩個 `effect` 每一對直接比，不一致是 `effect.conflict`，`effect` 之後違反同一個結果的 invariant 是 `anchor.effect_breaks_invariant`，照 D361 先證明再抽樣，沒有完成、前提永遠不成立各有診斷；list 名詞以欄位為單位，例子列的 after 和 `example.effect_conflict` 一起改；合成只有一部分求不出（換結果遇到循環或沒有 `whenUnavailable`、好幾個 `success` 沒有表決定）時，確定的部分照樣查，沒有反例才是檢查沒有完成，由決策表輸出算出的名詞照那個輸出算，讀到的表、給結果的表有缺口或互相矛盾的輸入也是求不出（照例子列的合成規則），換結果和例子列共用同一份規則；invariant 讀到不可驗的名詞、結果改的 Lifecycle 狀態、不一致的名詞、讀這個結果改的值的決策表輸出時不證；覆蓋的層級升到證明或抽樣通過，反例和不一致的名詞讓錨點不算依據；預算用完的位置不算新造成的矛盾，新造成的矛盾照結果 ID 和錨點的身分比；豁免範圍、Impact、交接展開的操作和只看幾個資源的驗證接上；MCP 說明、skill、兩個語系的文案；D464、D495）；第 8 步做了一半：skill 改寫完成（2026-12-25；`choices`、`fresh` 的寫法等補格式組 3 剩下的部分併入再補），`specdesk-spec` 的改寫還沒開始，在長期實例上做（D522）。不屬於第 1 階段的工作項目。
 
 ## 架構審查的影響
 

@@ -29,7 +29,7 @@ import { createSpecSourceReader, type SpecAt, type SpecSourceOptions } from './s
  */
 
 /** 讀內容的工具在讀取檢視上用到的部分：在變更集的 worktree 上讀，或在長期分支的 Git 物件上讀。 */
-export type ContentReader = Pick<ChangeSetReader, 'collection' | 'assets' | 'snapshot' | 'derivedIndex' | 'headIndex'>
+export type ContentReader = Pick<ChangeSetReader, 'origin' | 'collection' | 'assets' | 'snapshot' | 'derivedIndex' | 'headIndex'>
 
 /**
  * 讀取的來源：字串是變更集 ID（HTTP 路徑上的變更集，和 MCP 舊的頂層 `changeSetId`），物件是 `at`。
@@ -63,7 +63,8 @@ export function createBranchContentReader(options: BranchContentReaderOptions): 
 	return Object.freeze({
 		async read<T>(idOrSlug: string, branch: string, actor: ProjectActor, run: (reader: ContentReader) => Promise<T>): Promise<T> {
 			const projectId = await sources.begin(idOrSlug, actor)
-			return sources.read(projectId, sources.sourceOf({ branch }), ({ snapshot, index }) => run(snapshotReader(snapshot, collections, async wanted => wanted === config ? index : buildDerivedIndex(snapshot, wanted))))
+			const source = sources.sourceOf({ branch })
+			return sources.read(projectId, source, ({ snapshot, index, commit }) => run(snapshotReader(snapshot, { projectId, source, commit }, collections, async wanted => wanted === config ? index : buildDerivedIndex(snapshot, wanted))))
 		},
 	})
 }
@@ -84,7 +85,7 @@ export function sourceLabel(at: ContentAt): string {
 /**
  * 一份 Workspace 快照（Git 物件）上的唯讀檢視，介面和變更集的 {@link ContentReader} 相同。快照的內容不會變，所以 `snapshot` 不需要鎖。
  */
-export function snapshotReader(snapshot: WorkspaceSnapshot, collections: readonly ResourceCollectionDefinition[], indexOf: (config: WorkspaceIndexConfig) => Promise<DerivedIndex>): ContentReader {
+export function snapshotReader(snapshot: WorkspaceSnapshot, origin: ContentReader['origin'], collections: readonly ResourceCollectionDefinition[], indexOf: (config: WorkspaceIndexConfig) => Promise<DerivedIndex>): ContentReader {
 	const directories = new Map(collections.map(definition => [definition.kind, definition.directory]))
 	const readBytes = async (path: string) => (await snapshot.read([path])).get(path)
 
@@ -181,6 +182,7 @@ export function snapshotReader(snapshot: WorkspaceSnapshot, collections: readonl
 
 	const source: ChangeSetSnapshotSource = Object.freeze({ collection, assets: Object.freeze({ ids: assetIds, read: readAsset }), chapters })
 	return Object.freeze({
+		origin,
 		collection,
 		assets,
 		snapshot: <T>(run: (snapshotSource: ChangeSetSnapshotSource) => Promise<T>) => run(source),

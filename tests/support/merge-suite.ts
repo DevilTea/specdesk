@@ -40,7 +40,7 @@ import { deleteProjectRepositoryRows, ProjectRepositoryStore, RepositoryError } 
 import { SecretKeyring } from '../../src/platform/secret-key'
 import { deleteProjectLastValidSettingsRows, LastValidSettingsStore } from '../../src/platform/workspace/last-valid-settings'
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from '../../src/server/projects/approvals'
-import { createChangeSetService, type ChangeSetService } from '../../src/server/projects/change-sets'
+import { createChangeSetService, type ChangeSetService, type ChangeSetServiceOptions } from '../../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../../src/server/projects/fetcher'
 import { createProjectGitLock } from '../../src/server/projects/git-lock'
@@ -214,7 +214,7 @@ export function useMergeSuite(kind: DatabaseKind) {
 	 * 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定、核准、merge、定期 fetch 和封存流程。fetch 之後的
 	 * 順序和 runtime 一樣：merge 的復原 → Workspace 設定 → 變更集的同步。
 	 */
-	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void; onFetchNow?: () => void; http?: boolean; ssh?: Readonly<{ server: SshServer; authorize: (publicKey: string) => Promise<void> }>; onFetchedGate?: () => Promise<void> }> = {}) {
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; changeSets?: Partial<ChangeSetServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void; onFetchNow?: () => void; http?: boolean; ssh?: Readonly<{ server: SshServer; authorize: (publicKey: string) => Promise<void> }>; onFetchedGate?: () => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -300,6 +300,7 @@ export function useMergeSuite(kind: DatabaseKind) {
 			backupSigner: () => keyring.changeSetBackups,
 			fetchNow: id => fetcher.fetchNow(id),
 			defaultTargetBranch: id => settings.defaultTargetBranch(id),
+			...options.changeSets,
 		})
 		holder.service = service
 		const approvals: ApprovalService = createApprovalService({
