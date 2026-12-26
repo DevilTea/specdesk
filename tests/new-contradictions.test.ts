@@ -436,6 +436,28 @@ describe('a target branch that did not check an invariant at all (D530)', () => 
 	})
 })
 
+describe('a target branch where some inputs have no value (D539)', () => {
+	/** 4 除以 `count`；`count` 是 0 時求不出值，merge 之後給它 9。 */
+	const next = (whenZero?: string) => {
+		const share = { op: 'div', args: [int('4'), COUNT], scale: 0, rounding: 'floor' }
+		return whenZero === undefined ? share : { op: 'if', condition: op('gt', COUNT, int('0')), then: share, else: int(whenZero) }
+	}
+	const small = op('lte', { formula: 'next' }, int('8'))
+	const filled: Change = { kind: 'rule', alias: 'tmp:r', data: edited('formulas', item => ({ ...item, expression: JSON.parse(JSON.stringify(next('9')).replaceAll('"count"', JSON.stringify(item.expression.args[1].noun))) as Data })) }
+
+	it.each([
+		['a property', 'property.sampling_incomplete', 'property.counterexample', [rule('tmp:p', { expression: { properties: { p: { holds: small } } } })]],
+		['an invariant after an effect', 'anchor.invariant_proof_incomplete', 'anchor.effect_breaks_invariant', [ADD, effect('tmp:e', { count: TOTAL, total: TOTAL }), rule('tmp:inv', { anchors: [{ operationId: 'add', kind: 'invariant', outcome: 'done', predicate: 'small' }], expression: { predicates: { small: { predicate: small } } } })]],
+	] as const)('blocks a value that breaks %s where it had none: the rest was checked there', async (_, unfinished, contradiction, extra) => {
+		const indexes = await sides([rule('tmp:r', formula('9', next())), ...extra], [filled])
+		const before = (await validateDerivedIndex(indexes.base)).filter(item => item.kind === 'checkIncomplete' && item.sampling)
+		expect(before.map(item => [item.code, item.sampling!.settled])).toEqual([[unfinished, true]])
+		expect(await origins(indexes)).toEqual([[contradiction, 'unknown']])
+		// 沒有 `settled` 時會變成「分不出新舊」而放行，比標成已證明的時候少擋。
+		expect((await merged(indexes)).contradictions.map(item => item.code)).toEqual([contradiction])
+	}, 60_000)
+})
+
 describe('a target branch that checked too few inputs (D529)', () => {
 	const WIDE = range('100000')
 	const [AMOUNT, LIMIT] = [{ noun: 'amount' }, { noun: 'limit' }]

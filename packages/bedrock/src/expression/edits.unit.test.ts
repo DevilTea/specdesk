@@ -503,6 +503,11 @@ describe('nouns that belong to the source inputs only', () => {
 			.toMatchObject({ status: 'incomplete', reason: 'unsupported' })
 		expect(checkExpression(defined, property).status)
 			.not.toBe('proved')
+		// 問求不求得出值時，指到移除的筆的那組輸入就是反例。
+		expect(checkExpression(defined, { kind: 'defined', property: 'p' }))
+			.toMatchObject({ status: 'counterexample', diagnostic: { code: 'INPUT_INVALID' } })
+		expect(proveExpression(defined, { kind: 'defined', property: 'p' }).status)
+			.not.toBe('proved')
 	})
 
 	it('still checks the refs of the other nouns, and identities', () => {

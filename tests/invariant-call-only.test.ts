@@ -380,13 +380,19 @@ describe('the same answer everywhere (D521)', { timeout: HEAVY_TEST_TIMEOUT_MS }
 		expect(await evidenceOf([operation(), invariant(small())])).toEqual([])
 	})
 
-	it('says in the evidence that an input without the value the Predicate needs is not covered', async () => {
+	it('does not call it proved when an input leaves out the value the Predicate needs, and says in the evidence of a proof that it always has a value (D539)', async () => {
+		const evidenceOf = async (predicate: unknown) => {
 		const { engine, ids } = await check([
-			noun('extra', { ...integer(1, 5), optional: true }), operation(undefined, ['quantity', 'extra']), invariant(cmp('lte', { noun: 'extra' }, int(5))),
+			noun('extra', { ...integer(1, 5), optional: true }), operation(undefined, ['quantity', 'extra']), invariant(predicate),
 			{ op: 'create', kind: 'scenario', data: { title: '下單', when: ['呼叫 {{ref:order}}'], then: ['結果是 {{value:outcome}}'], demonstrates: ['tmp:inv'], examples: { inputs: ['extra'], expects: [{ outcome: true }], rows: [{ title: '一', source: 'requirement', values: { extra: '1' }, expect: { outcome: 'ordered' } }] } } } as unknown as SemanticOperation,
 		])
-		const evidence = (await computeCoverage(await indexOf(engine))).rows.find(item => item.nodeId === ids['tmp:inv'])!.evidence.filter(item => item.kind === 'invariant_anchor')
-		expect(evidence).toMatchObject([{ level: 'proved', claim: expect.stringContaining('wherever it can be evaluated; an input that leaves out a value it needs gives no answer and is not covered') }])
+			return (await computeCoverage(await indexOf(engine))).rows.find(item => item.nodeId === ids['tmp:inv'])!.evidence.filter(item => item.kind === 'invariant_anchor')
+		}
+		const small = cmp('lte', { noun: 'extra' }, int(5))
+		const [unproved] = await evidenceOf(small)
+		expect(unproved).toMatchObject({ level: 'examples', claim: expect.stringContaining('Nothing was sampled or proved.') })
+		const guarded = { op: 'any', args: [{ op: 'not', args: [{ op: 'isPresent', args: [{ noun: 'extra' }] }] }, small] }
+		expect(await evidenceOf(guarded)).toMatchObject([{ level: 'proved', claim: expect.stringContaining('and it has a value for each of them') }])
 	})
 })
 

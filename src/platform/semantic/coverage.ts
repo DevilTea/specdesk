@@ -1105,7 +1105,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				const picks = proof?.status === 'proved' || proof?.status === 'sampled' ? proof.picks : undefined
 				const limited = picks !== undefined && picks.rules.length + picks.fresh.length > 0
 				const proofClaim = proof?.status === 'proved'
-					? ` Proved: for every valid input that selects ${place}${assumed ? ' and satisfies the Predicate before the operation, the Predicate still holds after' : ', the Predicate holds after'} the outcome's effects wherever it can be evaluated; an input that leaves out a value it needs gives no answer and is not covered (D361, D464, D495).`
+					? ` Proved: for every valid input that selects ${place}${assumed ? ' and satisfies the Predicate before the operation, the Predicate still holds after' : ', the Predicate holds after'} the outcome's effects, and it has a value for each of them (D361, D464, D495, D539).`
 					// 證明成立，只是每一組輸入是不是都挑得到只抽樣過：數字是那次抽樣的。
 					: proof?.status === 'sampled' && picks?.reach === 'sampled'
 						? ` Sampled: the Predicate ${assumed ? 'still holds' : 'holds'} after the outcome's effects for every picked value that meets the limits, but that there always is such a value was only sampled (${proof.counts.checked} of ${proof.counts.samples} random valid input(s) that select ${place}); this is sampling, not a proof (D361, D464, D495, D524).${proof.bounded ? ` ${boundedText(proof.bounded, 'there is such a value for every such input.')} The size is the one before the operation (D496).` : ''}`

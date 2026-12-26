@@ -792,7 +792,8 @@ describe('params that point to items the operation removes (design §4.1)', () =
 		const [, type, one, , where] = params[1]
 		const through = { op: 'forall', list: 'selected', as: 's', holds: cmp('gte', { ...of('s', 'to'), follow: ['size'] }, int(0)) }
 		const { engine, ids } = await workspace([...base(type(3), where, 3), invariant('tmp:size', 'go', 'done', through), scenario('go', ['items', 'selected'], ['items'], [{ values: { items: [item(1), item(2)], selected: one }, expect: { 'after.items': [item(2)] } }], false)])
-		expect((await invariantVerdict(engine, ids['tmp:size']!)).verdict.status).not.toBe('proved')
+		// 指到移除的筆的那組輸入求不出值（D495 (1)）。
+		expect((await invariantVerdict(engine, ids['tmp:size']!)).verdict).toMatchObject({ status: 'incomplete', certain: true, reason: expect.stringContaining('reads an item that the outcome removes, through a ref of a param') })
 	})
 })
 
