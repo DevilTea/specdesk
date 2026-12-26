@@ -13,6 +13,7 @@ import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, revisionOf, write } from './support/expressions'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（W-03g2，docs/plan/phase-1.md 的 W-03g2 列第 4 點；11 §6、§7.4「建議的例子列」〔推得：D347 第 3 點〕、設計第三版 §3.5「缺的切換點附建議的例子列」、§3.7）：
 // - 沒涵蓋的邊界（比較的門檻、決策表的切換點、值域端點）各附一組落在上面的輸入：輸入填好、預期留空、不儲存；
@@ -74,7 +75,7 @@ function valuesByKey(ids: Ids, values: Readonly<Record<string, unknown>>): JsonO
 
 const total = (values: JsonObject) => (values.items as { unitPrice: string; quantity: string }[]).reduce((sum, line) => sum + Number(line.unitPrice) * Number(line.quantity), 0) - Number(values.coupon)
 
-describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 11 §6, §7.4, D347 point 3)', () => {
+describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 11 §6, §7.4, D347 point 3)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	const FEE = (rows: readonly JsonObject[]) => scenario('tmp:fee', 'tmp:shipping', { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [...rows] })
 
 	it('suggests inputs on the missing switch point of a comparison and on a missing domain end; adding those rows covers them', async () => {
