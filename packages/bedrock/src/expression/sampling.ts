@@ -51,7 +51,7 @@ export interface ExpressionSampleCounts {
 /**
  * 抽樣的結果：
  * - `passed`：檢查到的樣本都沒有反例。這只是抽樣通過，不是證明。`exhausted` 是檢查到的不到 {@link MIN_CHECKED_SAMPLES} 種，但證得出前提成立的輸入只有這幾種，全部檢查過了；或合法的輸入本來就不多，每一種都檢查過了。`distinct` 是檢查到主張的有幾種不同的輸入，前提擋掉一部分、而且有重複時才有。
- * - `counterexample`：`inputs` 是縮小之後的反例，寫法和求值的輸入相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `fits`、`linked` 時 `diagnostic` 指出不合法的地方；主張是 `given` 時 `diagnostic` 是那次求值的
+ * - `counterexample`：`inputs` 是縮小之後的反例，寫法和求值的輸入相同；主張是性質時 `followUp` 是它的第二組輸入；主張是 `fits`、`linked` 時 `diagnostic` 指出不合法的地方；主張是 `given`、問性質的 `defined` 時 `diagnostic` 是那次求值的
  *   診斷，寫出在哪裡讀到沒有的值和是哪一個（`absent`）。
  *   `minimal` 是有沒有縮到局部最小：拿掉 list 的任何一筆、任何一個數值往 0（或範圍最靠近 0 的一端）走一格、enum 換成
  *   排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小的預算先用完時是 false。
@@ -203,7 +203,7 @@ function minimized(handle: ValidatedExpressionDefinition, target: ClaimTarget, s
 	const { shrunk, minimal } = shrink(space, start, candidate => checkClaim(handle, target, inputsOf(space, candidate)).outcome === 'counterexample', settings.shrinkSteps)
 	const inputs = inputsOf(space, shrunk)
 	const { followUp, diagnostic: found } = checkClaim(handle, target, inputs)
-	return { inputs, ...(followUp ? { followUp } : {}), ...((asksFailure(target.kind) || asksFollowUp(target.kind)) && found ? { diagnostic: found } : {}), minimal }
+	return { inputs, ...(followUp ? { followUp } : {}), ...((asksFailure(target.kind) || asksFollowUp(target.kind) || (target.kind === 'defined' && target.property !== undefined)) && found ? { diagnostic: found } : {}), minimal }
 }
 
 function plan(compiled: CompiledExpression, target: ClaimTarget, settings: Settings, nouns = claimNouns(compiled, target)): { space: Space, samples: Generator<Sample> } {
