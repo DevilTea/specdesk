@@ -45,7 +45,7 @@ import { allOf, anyOf, isPresent, notOf, TRUE } from './stored-conditions'
  * **前提**：選到這個結果（`outcomePremise`，和另外兩種比對相同）。先不加前提證一次：任何輸入都合法時，只要再找到一組選到這個結果、檢查得到的輸入；證不出來才加前提。前提有一部分求不出是不是這個結果時，連那一部分也證得出來就沒有問題，
  * 證不出來是檢查沒有完成。兩個 `effect` 不一致的輸入由 `effect.conflict` 報：找到反例時，加上「兩兩一致」再找一次，那些輸入上的不算。
  *
- * **結果**：反例是已知矛盾（C 級）；查不完是 `effect.result_check_incomplete`（D 級，兩件事合成一筆）；證明成立、抽樣沒有反例、前提永遠不成立（選不到的結果由合成的檢查報）都不報。
+ * **結果**：反例是已知矛盾（C 級）；查不完是 `effect.result_check_incomplete`（D 級，兩件事合成一筆）；證明成立、抽樣沒有反例、前提永遠不成立（選不到的結果由 `outcome-selection.ts` 報，D531）都不報。
  * 每一組走得到的輸入都求不出值時沒有東西可以查，不能說沒有問題：已經另外報了原因時（{@link alreadyReported}）不重複報，否則是檢查沒有完成。
  */
 export type EffectResultSubject = Readonly<{ operation: string; outcome: string; position: number; noun: string; fits: boolean; linked: boolean }>

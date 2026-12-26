@@ -943,6 +943,8 @@
       "choice_impossible": "For some inputs that select the outcome, no value meets the limits on what the system picks. Loosen the limits, or refuse these inputs with a condition Rule.",
       "choice_check_incomplete": "Whether the system can always pick a value that meets the limits in this outcome was not fully checked.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
+      "outcome_never_selected": "No valid input leads to this outcome, so its effects and invariants are checked for no input.",
+      "selection_check_incomplete": "Whether any valid input selects this outcome was not fully checked.",
       "success_undecided": "The operation has several success outcomes, and no decision table decides which one.",
       "failures_overlap": "Different Rules give different failure outcomes for the same inputs; the operation returns the one listed first. This is not a contradiction; check that this is the order the caller should see.",
       "composition_check_incomplete": "The operation has too many outcomes or too large a decision table to compose, so covered outcomes and overlapping Rules were not checked.",

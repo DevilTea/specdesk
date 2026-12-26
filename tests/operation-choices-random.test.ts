@@ -9,11 +9,13 @@ import { clearClaimWorlds } from '../src/platform/semantic/claim-job'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { checkOperationInvariant, invariantSubject } from '../src/platform/semantic/operation-conclusions'
+import { checkOutcomeSelection } from '../src/platform/semantic/outcome-selection'
 import { expressionWorkspace, indexOf, write } from './support/expressions'
 
 // 和逐一列舉的參考答案對照（11 §7.4〔共識：D524〕）：隨機的條件、`choice` 和 invariant，輸入和挑法都少到可以全部試過。前提常常加上很少輸入碰得到的條件，抽樣就遮不住證錯。
 // - 說「每次都挑得到」時，選到結果的每一組輸入真的都有符合限制的值；說「挑不到」時，那組輸入真的選到結果、而且一個值都不收。
 // - 挑的值有整數和一位小數兩種，限制也拿算出來的小數（整數乘小數、小數乘小數）和它比：另一邊不一定寫得成挑的值的型別。
+// - 選不選得到一個結果（D531）只看條件：真的沒有輸入選得到才說選不到，和挑不挑得到無關。
 // - invariant 說已證明時，每一種挑法都成立；說有反例時真的有。
 // 預設跑 `CASES` 題；要多跑時設 `CHOICE_RANDOM_CASES`、`CHOICE_RANDOM_SEED`。
 
@@ -179,6 +181,13 @@ describe('picked values against every input and every pick', () => {
 			if (verdict.status === 'counterexample') expect(selected.some(values => picks(values).length === 0), shown).toBe(true)
 			// 有範圍的整數、有上限的清單：一定要有答案。
 			if (selected.some(values => picks(values).length === 0)) expect(['counterexample', 'incomplete'], shown).toContain(verdict.status)
+			const every = lists.length * 3 * RATES.length
+			const reachable = [every - selected.length, selected.length]
+			for (const [at, item] of (await checkOutcomeSelection(world, { operation: aliases['tmp:go']! }, lifecycles)).outcomes.entries()) {
+				tally(`selection ${item.status}`)
+				// 條件都很小，一定要有答案。
+				expect(item.status, `${shown} ${at}`).toBe(reachable[at] === 0 ? 'never' : 'selectable')
+			}
 			if (question.fresh) continue
 			const claimed = (await checkOperationInvariant(world, invariantSubject(world, aliases['tmp:after']!, 0)!, lifecycles)).verdict
 			tally(`invariant ${claimed.status}`)
@@ -194,6 +203,7 @@ describe('picked values against every input and every pick', () => {
 		// 每一種結論都真的碰到，才算有對照。
 		expect(counts['choice proved'] ?? 0).toBeGreaterThan(CASES / 10)
 		expect(counts['choice counterexample'] ?? 0).toBeGreaterThan(CASES / 10)
+		expect(counts['selection never'] ?? 0).toBeGreaterThan(0)
 		if (process.env.CHOICE_RANDOM_CASES) process.stderr.write(`${JSON.stringify(counts)}\n`)
 	}, 30_000 + CASES * 2_000)
 })

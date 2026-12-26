@@ -122,7 +122,7 @@ describe('a validation that does not wait (D499)', () => {
 	})
 })
 
-/** 每一種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；`effect` 讀到沒給的值；操作後的值放不進型別；寫了 `assume` 的錨點；系統自己挑的值挑不到。每一種都有反例。 */
+/** 每一種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；`effect` 讀到沒給的值；操作後的值放不進型別；有條件的操作的結果；寫了 `assume` 的錨點；系統自己挑的值挑不到。每一種都有反例。 */
 async function everyKind() {
 	const { engine } = await expressionWorkspace(cleanup)
 	const int = (value: string) => ({ literal: { type: 'integer', value } })
@@ -138,7 +138,8 @@ async function everyKind() {
 		{ op: 'create', kind: 'operation', alias: 'tmp:pick', data: { key: 'pick', title: '挑', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', choices: ['picked'] }] } },
 		{ op: 'create', kind: 'rule', alias: 'tmp:above', data: { parent: 'tmp:f', statement: '比數量大。', anchors: [{ operationId: 'pick', kind: 'choice', outcome: 'done', predicate: 'above' }], expression: { predicates: { above: { predicate: { op: 'gt', args: [{ noun: 'picked' }, { noun: 'count' }] } } } } } },
 		{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) },
-		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total', 'extra'] }] } },
+		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total', 'extra'] }, { key: 'full', code: 'FULL', title: '滿了', kind: 'failure' }] } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:room', data: { parent: 'tmp:f', statement: '還有空位。', anchors: [{ operationId: 'add', kind: 'condition', outcome: 'full', predicate: 'room' }], expression: { predicates: { room: { predicate: { op: 'lte', args: [{ noun: 'count' }, int('8')] } } } } } },
 		effect('tmp:one', '1'),
 		effect('tmp:two', '2'),
 		{ op: 'create', kind: 'rule', alias: 'tmp:total', data: { parent: 'tmp:f', statement: '合計加一。', anchors: [{ operationId: 'add', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { total: { op: 'add', args: [{ noun: 'total' }, int('1')] } } }] } } },
@@ -160,7 +161,7 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		const gate = claimGate('now')
 		expect(sampled(await validateWith(index, gate))).toEqual([])
 		const all = claimsIn(world).map(item => JSON.stringify(item.subject)).sort()
-		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'effectValues', 'effectResult', 'invariant', 'anchor', 'choice']))
+		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'effectValues', 'effectResult', 'outcomeSelection', 'invariant', 'anchor', 'choice']))
 		expect(gate.open.map(item => JSON.stringify(item.subject)).sort()).toEqual(all)
 		for (const item of sampled(waited)) expect(gate.open.some(open => open.node === item.node && item.path.startsWith(open.path) && open.target === item.target), `${item.code} ${item.path}`).toBe(true)
 		claims.open()
@@ -178,7 +179,7 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		expect(claims.started).toEqual([])
 		expect([gate.open.length, gate.counts.skipped]).toEqual([0, total])
 		expect(skipped).toHaveLength(total)
-		expect(new Set(skipped.map(item => item.code))).toEqual(new Set(['formula.sampling_incomplete', 'operation.choice_check_incomplete', 'anchor.sampling_incomplete', 'anchor.invariant_proof_incomplete', 'effect.conflict_check_incomplete', 'effect.value_check_incomplete', 'effect.result_check_incomplete']))
+		expect(new Set(skipped.map(item => item.code))).toEqual(new Set(['formula.sampling_incomplete', 'operation.choice_check_incomplete', 'anchor.sampling_incomplete', 'anchor.invariant_proof_incomplete', 'effect.conflict_check_incomplete', 'effect.value_check_incomplete', 'effect.result_check_incomplete', 'operation.selection_check_incomplete']))
 	})
 
 	it('compares with the target branch by the stable place of an anchor, not by its position', async () => {

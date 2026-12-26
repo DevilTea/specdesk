@@ -39,6 +39,8 @@ export type ClaimSubject =
 	| Readonly<{ kind: 'effectResult'; operation: string; outcome: string; noun: string }>
 	/** 選到一個結果時，系統挑不挑得到符合限制的值（`choice-checks.ts` 的 `checkChoice`，D524）。 */
 	| Readonly<{ kind: 'choice'; operation: string; outcome: string }>
+	/** 有沒有輸入選得到一個操作的每個結果（`outcome-selection.ts` 的 `checkOutcomeSelection`，D531）。 */
+	| Readonly<{ kind: 'outcomeSelection'; operation: string }>
 	/** 錨在操作上的 invariant 在 `effect` 之後的證明（`checkOperationInvariant`）。 */
 	| Readonly<{ kind: 'invariant'; rule: string; index: number }>
 	/** 一條 Rule 的一個沒涵蓋的邊界的建議列（`boundary-suggestions.ts`）。 */
@@ -152,7 +154,7 @@ function rulesAnchoredOn(world: ExpressionWorld, operation: string): readonly Wo
 function seedsOf(world: ExpressionWorld, subject: Exclude<ClaimSubject, { kind: 'replay' }>): readonly WorldResource[] {
 	const seeds = subject.kind === 'definition'
 		? [world.resource('rule', world.definition(subject.id)?.rule ?? world.property(subject.id)?.rule ?? '')]
-		: subject.kind === 'effect' || subject.kind === 'choice' ? [world.resource('operation', subject.operation)]
+		: subject.kind === 'effect' || subject.kind === 'choice' || subject.kind === 'outcomeSelection' ? [world.resource('operation', subject.operation)]
 			// 持有 ref 的名詞不一定讀得到：操作和它的 Rule 都沒有寫到它。
 			: subject.kind === 'effectResult' ? [world.resource('operation', subject.operation), world.resource('noun', subject.noun)] : [world.resource('rule', subject.rule)]
 	// 主張本身寫了 ID 的（邊界所在的定義、條件讀的名詞、一起編譯的下游定義）。
@@ -189,7 +191,7 @@ export function claimJob(world: ExpressionWorld, subject: ClaimSubject): Readonl
 function sliceOf(world: ExpressionWorld, asked: ClaimSubject): Slice {
 	// 重放讀的和它重放的主張一樣。
 	const subject = asked.kind === 'replay' ? asked.of : asked
-	const scope: Scope = subject.kind === 'effect' || subject.kind === 'effectValues' || subject.kind === 'effectResult' || subject.kind === 'invariant' || subject.kind === 'choice' ? 'conclusions' : 'definitions'
+	const scope: Scope = subject.kind === 'effect' || subject.kind === 'effectValues' || subject.kind === 'effectResult' || subject.kind === 'outcomeSelection' || subject.kind === 'invariant' || subject.kind === 'choice' ? 'conclusions' : 'definitions'
 	const seeds = seedsOf(world, subject)
 	// 決策表的操作欄、guard 看所在的 Rule 的錨點。
 	const anchored = subject.kind === 'anchor' || subject.kind === 'tableMutants' ? subject.rule : undefined
