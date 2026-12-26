@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createApp, createError, createRouter, defineEventHandler, toWebHandler } from 'h3'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { toolErrorResult } from '../src/mcp/server'
 import { PersistenceError, isPersistenceBusyError, persistenceBusyResult, type FileNativePersistence } from '../src/persistence'
@@ -76,6 +76,27 @@ describe('persistence lock sharing', () => {
 		expect(await Promise.all(Array.from({ length: 25 }, () => persistence.inspectWorkspace())).then(all => all.every(item => item.inspection.state === 'current'))).toBe(true)
 		gate.resolve()
 		expect(await firstRead).toBe('first')
+	})
+
+	// #347 第 17 項：一個讀取要算很久、沒有寫入在等時，1 秒之後到的讀取也不必等它，更不會因此逾時。
+	it('keeps letting reads share the lock however long the first one runs, while no write waits', async () => {
+		const persistence = open(await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION), 200)
+		const inside = deferred()
+		const gate = deferred()
+		const longRead = persistence.withReadLock(async () => {
+			inside.resolve()
+			await gate.promise
+			return 'long'
+		})
+		await inside.promise
+		const now = Date.now()
+		const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + 60_000)
+		try { expect(await Promise.all(Array.from({ length: 5 }, () => persistence.inspectWorkspace())).then(all => all.every(item => item.inspection.state === 'current'))).toBe(true) }
+		finally {
+			clock.mockRestore()
+			gate.resolve()
+		}
+		expect(await longRead).toBe('long')
 	})
 
 	it('admits a waiting writer before readers that arrive after it, so writes are not starved', async () => {
