@@ -6,7 +6,7 @@ The question behind every check: is each piece of logic written so that it can b
 
 ## How to read a change set
 
-1. `get_changes`: what changed, with example rows as their own entries.
+1. `get_change_set`: when `targetMoved` is true, the target branch has changes this change set does not include yet, often because another change set was just merged. Call `sync_change_set` first, or the checks below judge an outdated base. If you may not call it, say in your report which base you reviewed. Then `get_changes`: what changed, with example rows as their own entries.
 2. `get_semantic_node` on each changed Rule: its content, the `text` generated from the structure, dependencies, and the level of the claims in `checks` (for an invariant on an operation, read `claim` in `evidence` of `get_coverage` instead). A Rule with a decision table has `decisionTableCheck` with the exact gaps, overlaps and contradictions. A Scenario has `examples.rows`, computed as validate does, and `boundaries` with what no row covers.
 3. `validate_change_set` with `wait: true` until `checks.complete` is true. `preExisting: true` marks what the base already had; the others belong to this change set.
 4. `get_impact`: who refers to what changed. A Scenario whose rows alone changed shows `changed: false` there; `get_changes` lists the rows.

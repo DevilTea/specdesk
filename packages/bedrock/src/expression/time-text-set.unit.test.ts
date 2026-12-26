@@ -913,3 +913,112 @@ describe('jSON Schema of the new values', () => {
 			.toBe(false)
 	})
 })
+
+// D537：`union` 的兩邊都直接是集合字面值時不用有交集。
+describe('the union of two set literals that share no value', () => {
+	const union = (...args: ExpressionNode[]): unknown => ({ op: 'union', args })
+	const either = (then: ExpressionNode): ExpressionNode => ({ op: 'if', condition: { op: 'isEmpty', args: [noun('open')] }, then, else: set() })
+	const messages = (expression: unknown): string[] => {
+		const result = defineExpression({ nouns, formulas: { f: { type: { type: 'set', values: DAYS }, expression } } })
+		return result.valid ? [] : result.diagnostics.map(item => `${item.code} ${item.message}`)
+	}
+	const written = {
+		nouns,
+		formulas: {
+			free: { type: { type: 'set', values: DAYS }, expression: union(set('MON'), set('TUE', 'WED')) },
+			busy: { type: { type: 'integer' }, expression: { op: 'add', args: [{ op: 'count', arg: union(set('MON'), set('TUE', 'WED')) }, noun('count')] } },
+		},
+		predicates: {
+			known: { predicate: { op: 'any', args: [{ op: 'not', args: [{ op: 'in', args: [noun('day'), [enumValue('MON'), enumValue('TUE')]] }] }, { op: 'contains', args: [union(set('MON'), set('TUE', 'WED')), noun('day')] }] } },
+			isFree: { predicate: { op: 'contains', args: [union(set('MON'), set('TUE', 'WED')), noun('day')] } },
+			crowded: { predicate: { op: 'gte', args: [{ op: 'add', args: [{ op: 'count', arg: union(set('MON'), set('TUE', 'WED')) }, noun('count')] }, integer('5')] } },
+			impossible: { predicate: { op: 'lt', args: [{ op: 'add', args: [{ op: 'count', arg: union(set('MON'), set('TUE', 'WED')) }, noun('count')] }, integer('3')] } },
+		},
+	}
+
+	it('accepts only literals written directly, and its type has the values of both sides', () => {
+		expect(messages(union(set('MON'), set('TUE'))))
+			.toEqual([])
+		// 宣告的型別少了其中一邊的值就放不下：兩邊的值都在型別裡。
+		for (const values of [['MON'], ['TUE']]) {
+			expect(formulaCodes({ type: 'set', values }, union(set('MON'), set('TUE'))), values.join())
+				.toEqual(['TYPE_MISMATCH'])
+		}
+		// 合起來之後照型別和別的集合比：和其中一邊有交集就可以。
+		expect(predicateCodes({ op: 'subset', args: [union(set('RED'), set('MON')), noun('open')] }))
+			.toEqual([])
+		expect(predicateCodes({ op: 'subset', args: [union(set('GREEN'), set('PINK')), noun('open')] }))
+			.toEqual(['TYPE_MISMATCH'])
+	})
+
+	it('still refuses everything else that shares no value, and says how to combine written values', () => {
+		const how = '; to combine values of the same enum written here, list them in one set literal, or move one side into a formula that declares the set type'
+		expect(messages(union(either(set('MON')), either(set('TUE')))))
+			.toEqual([`TYPE_MISMATCH No value of set {MON} is a value of set {TUE}${how}`])
+		expect(messages(union(either(set('MON')), set('TUE'))))
+			.toEqual([`TYPE_MISMATCH No value of set {MON} is a value of set {TUE}${how}`])
+		expect(messages({ op: 'union', args: [union(set('MON'), set('TUE')), set('WED')] }))
+			.toEqual([`TYPE_MISMATCH No value of set {MON, TUE} is a value of set {WED}${how}`])
+		for (const op of ['intersect', 'difference']) {
+			expect(messages({ op, args: [set('MON'), set('TUE')] }), op)
+				.toEqual(['TYPE_MISMATCH No value of set {MON} is a value of set {TUE}'])
+		}
+		expect(messages(union(noun('open'), set('RED'))))
+			.toEqual([`TYPE_MISMATCH No value of set {${DAYS.join(', ')}} is a value of set {RED}`])
+		expect(predicateCodes({ op: 'subset', args: [set('MON'), set('TUE')] }))
+			.toEqual(['TYPE_MISMATCH'])
+		// 元素的型別不同照舊不能一起算。
+		const texts: ExpressionNode = { literal: { type: 'set', of: 'text', values: ['MON'] } }
+		const integers: ExpressionNode = { literal: { type: 'set', of: 'integer', values: ['1'] } }
+		for (const args of [[texts, integers], [texts, set('MON')], [set('MON'), integers]] as const) {
+			expect(formulaCodes({ type: 'set', values: DAYS }, union(...args)))
+				.toEqual(['TYPE_MISMATCH'])
+		}
+	})
+
+	it('evaluates, proves, samples and finds boundaries and mutants like one literal with all the values', () => {
+		const handle = defined(written)
+		const one = defined(JSON.parse(JSON.stringify(written)
+			.replaceAll(JSON.stringify(union(set('MON'), set('TUE', 'WED'))), JSON.stringify(set('MON', 'TUE', 'WED')))))
+		for (const day of DAYS) {
+			const inputs = { day, count: '2' }
+			const result = evaluateExpression(handle, inputs)
+			expect(result)
+				.toEqual(evaluateExpression(one, inputs))
+			expect(result)
+				.toMatchObject({ success: true, formulas: { free: { value: { type: 'set', values: ['MON', 'TUE', 'WED'] } }, busy: { value: { value: '5' } } }, predicates: { isFree: { value: ['MON', 'TUE', 'WED'].includes(day) }, crowded: { value: true } } })
+		}
+		expect(proveExpression(handle, { kind: 'always', predicate: 'known' }))
+			.toMatchObject({ status: 'proved' })
+		expect(proveExpression(handle, { kind: 'never', predicate: 'impossible' }))
+			.toMatchObject({ status: 'proved' })
+		const wrong = proveExpression(handle, { kind: 'always', predicate: 'isFree' })
+		expect(wrong)
+			.toMatchObject({ status: 'counterexample', inputs: { day: expect.stringMatching(/^(?:THU|FRI|SAT|SUN)$/u) } })
+		expect(proveExpression(handle, { kind: 'always', predicate: 'crowded' }))
+			.toMatchObject({ status: 'counterexample' })
+		expect(sampleExpression(handle, { kind: 'always', predicate: 'known' }))
+			.toMatchObject({ status: 'passed' })
+		expect(sampleExpression(handle, { kind: 'always', predicate: 'isFree' }))
+			.toMatchObject({ status: 'counterexample' })
+		// 切換點：3 個值加件數 ≥ 5，差 −1 和 0 是件數 1 和 2；< 3 的差 −1 走不到。
+		const at = (name: string) => getExpressionComparisons(handle)!.find(site => site.path[1] === name)!.path
+		expect(findExpressionBoundaryInputs(handle, [{ path: at('crowded'), step: -1 }, { path: at('crowded'), step: 0 }, { path: at('impossible'), step: -1 }]))
+			.toMatchObject({ success: true, points: [{ status: 'found', inputs: { count: '1' } }, { status: 'found', inputs: { count: '2' } }, { status: 'unreachable' }] })
+		// mutant：和寫成一個字面值的那一份產生同樣多個，判斷也相同。
+		const vectors: ExpressionMutantVector[] = [{ inputs: { day: 'MON', count: '2' }, predicates: { isFree: true, crowded: true, known: true } }, { inputs: { day: 'THU', count: '1' }, predicates: { isFree: false, crowded: false, known: true } }]
+		const verdicts = (subject: typeof handle) => {
+			const result = assessExpressionMutants(subject, vectors)
+			if (!result.success)
+				throw new Error(JSON.stringify(result.diagnostics))
+			return result.results.map(item => [item.mutant.change, afterValue(item.mutant), item.verdict])
+		}
+		expect(verdicts(handle).length)
+			.toBeGreaterThan(0)
+		expect(verdicts(handle))
+			.toEqual(verdicts(one))
+		expect(verdicts(handle)
+			.some(([, , verdict]) => verdict === 'killed'))
+			.toBe(true)
+	})
+})

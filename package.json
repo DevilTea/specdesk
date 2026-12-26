@@ -1,6 +1,6 @@
 {
 	"name": "specdesk",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"specdeskWorkspaceSchemaVersion": 1,
 	"description": "A local-first UI/UX specification, preview, and review workbench.",
 	"type": "module",

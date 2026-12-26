@@ -235,6 +235,10 @@ async function loadMutation(): Promise<void> {
       >
         <span class="text-muted">{{ t('spec.ruleExamples.boundaries.title') }}</span>
         {{ t('spec.ruleExamples.boundaries.summary', { rows: boundaries.rows, thresholds: `${boundaries.thresholds.covered}/${boundaries.thresholds.total}`, ends: `${boundaries.domainEnds.covered}/${boundaries.domainEnds.total}` }) }}
+        <span
+          v-if="boundaries.leftOut"
+          data-spec-rule-examples-left-out
+        >{{ t('spec.ruleExamples.boundaries.leftOut', { thresholds: boundaries.leftOut.thresholds, ends: boundaries.leftOut.domainEnds }) }}</span>
       </p>
 
       <!-- 例子還沒涵蓋的地方，和建議的例子列 -->

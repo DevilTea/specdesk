@@ -24,6 +24,7 @@ import { mayLack, recordLeaves, type StoredField, type StoredNounType, type Stor
  *   實際讀到的（操作後求的是操作後的值），和它 match 了的決策表的欄；短路而沒讀到的不算。讀到了但求不出值的列（例如沒有值還拿去比大小）也算，那一列另有診斷。可以不給的名詞和公式（`optional`，D498 (1)）多一個端點「沒有值」（`bound: "absent"`），任何純量型別都算
  *   〔推得：D328、D498 (1)〕。`record`（D498 (3)）的每個欄位各自算，和拆成一個一個純量名詞相同，
  *   但是讀取的紀錄只到整個名詞：讀到其中一個欄位，沒讀到的欄位也算讀到（`docs/plan/strictness.md` 第 23 列）；list 的欄位照舊不算。
+ * - 證明了哪一列都落不上去的門檻和端點由 {@link withoutImpossible} 扣掉（D538）；證明在 `boundary-suggestions.ts`，這裡只算數字。
  * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列（D347 第 3 點）在 `boundary-suggestions.ts`。
  */
 
@@ -54,6 +55,8 @@ export type RuleBoundaryCoverage = Readonly<{
 	thresholds: Readonly<{ covered: number; total: number }>
 	domainEnds: Readonly<{ covered: number; total: number }>
 	uncovered: readonly UncoveredBoundary[]
+	/** 證明了沒有任何例子列落得上去、已經從 `total` 和 `uncovered` 扣掉的（D538）；沒有扣掉時沒有這個欄位。 */
+	leftOut?: Readonly<{ thresholds: number; domainEnds: number }>
 	claim: string
 }>
 
@@ -340,12 +343,25 @@ export function ruleBoundaryCoverage(world: ExpressionWorld, ruleId: string, fac
 		if (values?.has(end.value) === true) covered++
 		else uncovered.push({ kind: 'domainEnd', end })
 	}
-	const rows = facts.rowsOf(ruleId)
-	return {
-		rows,
-		thresholds: { covered: thresholds, total: sites.length },
-		domainEnds: { covered, total: ends.length },
-		uncovered,
-		claim: `Examples: ${rows} row(s) reach this Rule; thresholds with examples on both sides: ${thresholds}/${sites.length}; domain ends with an example: ${covered}/${ends.length} (11 §6, D328).`,
-	}
+	return withClaim({ rows: facts.rowsOf(ruleId), thresholds: { covered: thresholds, total: sites.length }, domainEnds: { covered, total: ends.length }, uncovered })
+}
+
+function withClaim(found: Omit<RuleBoundaryCoverage, 'claim'>): RuleBoundaryCoverage {
+	const { rows, thresholds, domainEnds, leftOut } = found
+	const left = leftOut ? ` Left out of the totals, because it is proved that no row can cover them: ${leftOut.thresholds} threshold(s), ${leftOut.domainEnds} domain end(s) (D538).` : ''
+	return { ...found, claim: `Examples: ${rows} row(s) reach this Rule; thresholds with examples on both sides: ${thresholds.covered}/${thresholds.total}; domain ends with an example: ${domainEnds.covered}/${domainEnds.total} (11 §6, D328).${left}` }
+}
+
+/** 扣掉 `impossible`（`uncovered` 裡的，缺的點全部證明了哪一列都落不上去，D538）之後的邊界覆蓋。 */
+export function withoutImpossible(found: RuleBoundaryCoverage, impossible: ReadonlySet<UncoveredBoundary>): RuleBoundaryCoverage {
+	if (impossible.size === 0) return found
+	const thresholds = [...impossible].filter(item => item.kind === 'threshold').length
+	const domainEnds = impossible.size - thresholds
+	return withClaim({
+		rows: found.rows,
+		thresholds: { covered: found.thresholds.covered, total: found.thresholds.total - thresholds },
+		domainEnds: { covered: found.domainEnds.covered, total: found.domainEnds.total - domainEnds },
+		uncovered: found.uncovered.filter(item => !impossible.has(item)),
+		leftOut: { thresholds, domainEnds },
+	})
 }

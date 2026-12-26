@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 16）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 17）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -242,7 +242,7 @@ const revokeLeavesNoAccess = {
 - `maxVariables` 2,000：整數變數的個數：名詞、list 展開的每一筆（有沒有這一筆、每個欄位各一個）和捨入、`min`、`max`、`if`、`sum` 用到的輔助變數。
 - `maxSize` 100,000：主張換成的限制式的節點數。
 
-同一個 handle、主張和上限，結果一定相同，包含反例的內容。
+在新編譯的 handle 上，同樣的主張和上限，結果一定相同，包含反例的內容。同一個 handle 上問過的問題會沿用上次的搜尋和核對，不重算（「求值不會失敗」、`given` 和 `settled` 問的是同一個問題，限定大小時也常常重問同樣的大小）：上限相同，或 `maxVariables`、`maxSize` 相同、上次沒有碰到上限、這次的上限也放得下它用掉的才沿用，所以沿用的結果和重算相同。只有 `fits`、`linked` 會受先前問過的影響：證過一次之後，用更小的上限再問也回報 `proved`。
 
 ### 值的範圍
 
@@ -416,7 +416,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 16。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；主張（例如 `fits`、`linked`）不是定義的格式，增加時版本不變。格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 17。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；主張（例如 `fits`、`linked`）不是定義的格式，增加時版本不變。格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

@@ -129,8 +129,11 @@ function effectsOf(expression: unknown): readonly RuleEffect[] {
 
 // ---- 前提（D495 (1)）----
 
-/** 求不出的輸入和原因。 */
-export type Undecided = Readonly<{ predicate: unknown; why: string }>
+/**
+ * 求不出的輸入和原因。`alone` 是 `predicate` 裡只和這個原因有關的條件，`within` 是拿掉這個原因之後剩下的條件（可能是這個結果、又不確定是它）。兩個都包含 `predicate` 的每一個輸入，
+ * 所以其中一個已經沒有輸入時，`predicate` 也沒有（{@link proveProperty}）。
+ */
+export type Undecided = Readonly<{ predicate: unknown; why: string; alone?: unknown; within?: unknown }>
 
 /**
  * 合成選到一個結果的情況寫成的 Predicate（存放的格式）：`certain` 是確定選到它的情況，那裡的反例是真的；`possible` 是可能選到它的情況（沒有答案的來源給什麼都算，讀到的
@@ -248,13 +251,13 @@ function premiseIn(world: ExpressionWorld, operation: WorldOperation, compositio
 			certain.push(allOf([selection.certain, route.state]))
 			possible.push(allOf([selection.possible, route.state]))
 			const where = `and the outcome ${keyOf(outcomeId)} may be selected there${start.id === outcomeId ? '' : ` (${start.key} replaced by it)`}`
-			for (const part of selection.undecided) open.push({ predicate: allOf([selection.possible, route.state, part.predicate]), why: `${part.why}, ${where} (D463 (3), D495 (1))` })
+			for (const part of selection.undecided) open.push({ predicate: allOf([selection.possible, route.state, part.predicate]), alone: part.predicate, within: allOf([selection.possible, route.state]), why: `${part.why}, ${where} (D463 (3), D495 (1))` })
 		}
-		if (route.open !== undefined) open.push({ predicate: allOf([selection.possible, route.open.predicate]), why: route.open.why })
+		if (route.open !== undefined) open.push({ predicate: allOf([selection.possible, route.open.predicate]), alone: route.open.predicate, why: route.open.why })
 	}
 	// 確定選到的輸入，不管別條路求不求得出都是它。
 	const settled = anyOf(certain)
-	return { status: 'complete', certain: settled, possible: anyOf(possible), open: open.map(part => ({ ...part, predicate: allOf([part.predicate, notOf(settled)]) })) }
+	return { status: 'complete', certain: settled, possible: anyOf(possible), open: open.map(part => ({ ...part, predicate: allOf([part.predicate, notOf(settled)]), ...(part.within === undefined ? {} : { within: allOf([part.within, notOf(settled)]) }) })) }
 }
 
 /**
@@ -409,8 +412,35 @@ function selectionOf(operation: WorldOperation, composition: Composition, outcom
 			...others.flatMap((left, at) => others.slice(at + 1).map(right => allOf([left, right]))),
 		]))
 	}
-	const undecided = [...relevant, ...(given && outcome.kind === 'success' && successes.length > 1 ? [{ predicate: TRUE, why: 'no decision table decides between the success outcomes for some inputs, or several decide different ones' }] : [])]
+	const undecided = [...relevant, ...(given && outcome.kind === 'success' && successes.length > 1 ? undecidedSuccess(operation, composition, surely) : [])]
 	return { certain: allOf(certain), possible: allOf(possible), undecided }
+}
+
+/**
+ * 好幾個 `success` 時，來源都有答案、也沒有給失敗，卻還是不知道是哪一個 `success` 的輸入（來源沒有答案的輸入由各自的 `undecided` 說明）。只看決定 `success` 的表，不必加上別的條件去證：
+ * 條件讀清單或相乘時證明做不完，明明決定得出來也會變成檢查沒有完成。
+ *
+ * 分析完的表的每個輸入落在一個結果的列、缺口或矛盾裡（{@link ComposedSource} 的 `partition`）。所以沒有給失敗時，有答案的表一定給一個 `success`：
+ * - 一張表：就是它給的那個，沒有剩下的輸入。
+ * - 好幾張：剩下的是兩張給的不同的輸入，每一對各問一次。
+ * - 沒有這種表，或另外有錨點給 `success`、有來源給的結果不是這個操作的（這兩種 validate 都另外報錯）：全部的輸入。
+ */
+function undecidedSuccess(operation: WorldOperation, { sources }: Composition, surely: (source: ComposedSource, id: string) => unknown): readonly Undecided[] {
+	const successes = operation.outcomes.filter(outcome => outcome.kind === 'success')
+	const deciding = sources.filter(source => source.possible !== 'any' && successes.some(({ id }) => (source.possible as ReadonlySet<string>).has(id)))
+	const tables = deciding.filter(source => source.partition)
+	if (tables.length === 0) {
+		return [{ predicate: TRUE, why: `no decision table decides between the success outcomes ${successes.map(outcome => outcome.key).join(', ')} (give one condition or permission Rule of the operation a decision table with an output { outcome: true } whose rules give each of them)` }]
+	}
+	// 分析不了的表的 `undecided` 是全部的輸入，已經包含在內。
+	const stray = deciding.find(source => !source.partition && (source.gives.size > 0 || source.optional !== undefined))
+	if (stray) return [{ predicate: TRUE, why: `${stray.shown} is anchored with a success outcome, so it may decide another one than ${tables.map(table => table.shown).join(', ')} (an anchor names the failure outcome given when it does not hold)` }]
+	const unknown = sources.find(source => source.possible === 'any')
+	if (unknown) return [{ predicate: TRUE, why: `${unknown.shown} gives an outcome this operation does not have (validate reports it)` }]
+	return tables.flatMap((left, at) => tables.slice(at + 1).flatMap((right): readonly Undecided[] => {
+		const differ = anyOf(successes.flatMap(one => successes.flatMap(other => one.id === other.id ? [] : [allOf([surely(left, one.id), surely(right, other.id)])])))
+		return differ === FALSE ? [] : [{ predicate: differ, why: `${left.shown} and ${right.shown} give different success outcomes for some inputs (decide between them in one table, and write what the other one checks as a condition or permission with a Predicate and a failure outcome)` }]
+	}))
 }
 
 /** 好幾份 Lifecycle 的快照類別組合起來最多幾種（超過時換結果的部分求不出，檢查沒有完成）。 */
@@ -828,22 +858,41 @@ export async function proveProperty(world: ExpressionWorld, premise: Extract<Out
 		return checked
 	}
 	let cost = checked.cost
-	/** 在這個前提和性質的 `assume` 之下有沒有輸入（證明得出沒有時是 true）：問「永遠不成立」的反例。 */
-	const empty = async (given: unknown): Promise<boolean> => {
-		if (given === FALSE) return true
-		const found = await checkClaim(world, given, { ...(property.assume === undefined ? {} : { assume: property.assume }), holds: FALSE }, lifecycles, reads)
+	const settledInputs = new Map<string, 'none' | 'some' | 'unsettled'>()
+	/** 在這個前提和性質的 `assume` 之下有沒有輸入：問「永遠不成立」的反例。證明得出沒有時是 `none`，找到一組時是 `some`。同樣的問題（好幾個原因的 `within` 相同）只問一次。 */
+	const inputsOf = async (given: unknown, assume = property.assume): Promise<'none' | 'some' | 'unsettled'> => {
+		if (given === FALSE) return 'none'
+		const key = JSON.stringify([given, assume ?? TRUE])
+		const known = settledInputs.get(key)
+		if (known) return known
+		const found = await checkClaim(world, given, { ...(assume === undefined ? {} : { assume }), holds: FALSE }, lifecycles, reads)
 		cost += found.cost
-		return found.verdict.status === 'vacuous' || found.verdict.status === 'proved'
+		const answer = found.verdict.status === 'vacuous' || found.verdict.status === 'proved' ? 'none' : found.verdict.status === 'counterexample' ? 'some' : 'unsettled'
+		settledInputs.set(key, answer)
+		return answer
+	}
+	/**
+	 * 求不出的部分有沒有輸入。加上 `assume` 和別的條件之後證不出來時（例如它們讀清單），再拿掉 `assume`、只看原因、只拿掉原因各問一次：條件比較少，輸入只會比較多，所以那裡沒有輸入時這裡也沒有。
+	 * 反過來不成立，這樣找到的輸入不算。
+	 */
+	const undecidedInputs = async ({ predicate, alone, within }: Undecided): Promise<'none' | 'some' | 'unsettled'> => {
+		const found = await inputsOf(predicate)
+		if (found !== 'unsettled') return found
+		if (property.assume !== undefined && await inputsOf(predicate, TRUE) === 'none') return 'none'
+		if (alone !== undefined && alone !== TRUE && await inputsOf(alone, TRUE) === 'none') return 'none'
+		return within !== undefined && await inputsOf(within) === 'none' ? 'none' : 'unsettled'
 	}
 	const undecided = [...premise.open, ...(claim === undefined ? [] : [{ predicate: allOf([premise.possible, claim.predicate]), why: `${claim.why}, and the check covers some of those inputs (D468, D495 (1))` }])]
 	for (const part of undecided) {
-		if (await empty(part.predicate)) continue
-		if (checked.verdict.status === 'incomplete') return { verdict: { status: 'incomplete', reason: `${part.why}; and for the other inputs, ${checked.verdict.reason}`, ...(checked.verdict.settled ? { certain: true } : {}) }, cost }
-		return { verdict: { status: 'incomplete', reason: part.why, certain: true }, cost }
+		const inputs = await undecidedInputs(part)
+		if (inputs === 'none') continue
+		const why = inputs === 'some' ? part.why : `${part.why}; whether there is any such input could not be settled`
+		if (checked.verdict.status === 'incomplete') return { verdict: { status: 'incomplete', reason: `${why}; and for the other inputs, ${checked.verdict.reason}`, ...(checked.verdict.settled ? { certain: true } : {}) }, cost }
+		return { verdict: { status: 'incomplete', reason: why, certain: true }, cost }
 	}
 	// 讀到同一份 Lifecycle 好幾個 member 時，前提可能只在走不到的組合上成立（{@link unreachableStates}）：那時前提永遠不成立，不是證明成立。
 	const read = [...closureOf(world, [], referencesOf({ holds: allOf([inside, property.assume ?? TRUE]) })).states.values()].map(variable => variable.lifecycleId)
-	if (checked.verdict.status !== 'vacuous' && checked.verdict.status !== 'incomplete' && new Set(read).size < read.length && await empty(inside)) return { verdict: { status: 'vacuous' }, cost }
+	if (checked.verdict.status !== 'vacuous' && checked.verdict.status !== 'incomplete' && new Set(read).size < read.length && await inputsOf(inside) === 'none') return { verdict: { status: 'vacuous' }, cost }
 	return { ...checked, cost }
 }
 

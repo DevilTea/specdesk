@@ -426,19 +426,78 @@ describe('examples, example data and reports over records (acceptance 4; D312, D
 
 	it('lists the ends of every field, and suggests rows that keep the other fields', async () => {
 		const { engine, ids } = await workspace([scenario([ROWS[0]])])
-		const uncovered = (await computeCoverage(await indexOf(engine))).findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === ids['tmp:r'])
+		const report = await computeCoverage(await indexOf(engine))
+		const uncovered = report.findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === ids['tmp:r'])
 		const messages = uncovered.map(item => item.message).join('\n')
 		for (const name of ['response.status', 'response.body', 'response.body.retry']) expect(messages).toContain(name)
 		const suggested: readonly unknown[] = uncovered.flatMap(item => item.suggestions ?? []).map(item => item.values[ids['tmp:response']!])
 		expect(suggested).toContainEqual(expect.objectContaining({ status: '100' }))
 		expect(suggested).toContainEqual(expect.objectContaining({ status: '599' }))
-		// 每個欄位各有自己的結論：建議的列真的碰到那個欄位的端點，走不到的理由寫的是那個欄位的端點。
+		// 每個欄位各有自己的結論：建議的列真的碰到那個欄位的端點；公式證明了到不了的端點不報（D538），`wrapped` 包著的那一份也是。
 		const of = (text: string) => uncovered.filter(item => item.message.includes(text))
 		const [retry] = of('noun response.body.retry at its declared max 9')
 		expect(retry!.suggestions!.map(item => item.values[ids['tmp:response']!])).toEqual([expect.objectContaining({ body: expect.objectContaining({ retry: '9' }) })])
 		expect(of('noun response.body.retry without a value')[0]!.suggestions!.map(item => item.values[ids['tmp:response']!])).toEqual([expect.objectContaining({ body: { code: expect.any(String) } })])
-		expect(of('normalized.status at its declared max 599')[0]!.message).toContain('No input can be on 599 (proved)')
-		expect(of('normalized.body.retry at its declared max 9')[0]!.message).not.toContain('599')
+		expect(of('normalized.status at its declared max 599')).toEqual([])
+		expect(of('normalized.body.retry at its declared max 9')[0]!.message).not.toContain('proved')
+		expect(report.rows.find(item => item.nodeId === ids['tmp:r'])!.boundaries!.leftOut).toEqual({ thresholds: 0, domainEnds: 2 })
+	})
+
+	it('counts a row that leaves an optional field out as the case without a value, however the Rule reads it (#347)', async () => {
+		const optional = { type: 'integer', optional: true }
+		const job = noun('tmp:job', 'job', { type: 'record', optional: true, fields: [
+			{ key: 'size', type: optional },
+			{ key: 'site', type: { type: 'record', optional: true, fields: [{ key: 'city', type: optional }] } },
+			{ key: 'plan', type: { type: 'record', fields: [{ key: 'days', type: optional }] } },
+			{ key: 'kind', type: { type: 'enum', values: ['RATE', 'FLAT'] } },
+			{ key: 'rate', type: { type: 'integer', onlyIf: { kind: ['RATE'] } } },
+			{ key: 'parts', type: { type: 'list', optional: true, maxItems: 2, fields: [{ key: 'note', type: optional }] } },
+		] })
+		const read = (...follow: string[]) => ({ noun: 'job', follow })
+		const full = { size: '1', site: { city: '1' }, plan: { days: '1' }, kind: 'RATE', rate: '1', parts: [{ note: '1' }] }
+		/** 少了這個欄位的那一筆；`rate` 只有 `kind` 是 RATE 才有。 */
+		const cases: readonly (readonly [follow: readonly string[], row: object | null])[] = [
+			[[], null],
+			[['size'], { ...full, size: undefined }],
+			[['site'], { ...full, site: undefined }],
+			[['site', 'city'], { ...full, site: {} }],
+			[['plan', 'days'], { ...full, plan: {} }],
+			[['rate'], { ...full, kind: 'FLAT', rate: undefined }],
+			[['parts'], { ...full, parts: undefined }],
+		]
+		/** 每一種讀法各一條 Rule，回傳報了「那個欄位沒有值」的讀法。第一列是每個欄位都有值的，第二列少了要看的欄位。 */
+		const reported = async (follow: readonly string[], rows: readonly (object | null)[]) => {
+			// 前面的每一層都有值才問這個欄位。
+			const layers = [{ noun: 'job' }, ...follow.map((_, index) => read(...follow.slice(0, index + 1)))].map(given)
+			const decisionTable = { key: 'decision', inputs: ['asked'], outputs: [{ key: 'go', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'yes', when: { asked: true }, then: { go: true } }, { key: 'no', when: {}, then: { go: false } }] }
+			const readers: Readonly<Record<string, readonly [data: unknown, column: string, expected: readonly unknown[]]>> = {
+				isPresent: [{ expression: { predicates: { present: { predicate: op('all', ...layers) } } } }, 'present', [true, false]],
+				table: [{ expression: { predicates: { asked: { predicate: op('all', ...layers) } } }, decisionTable }, 'decision.go', [true, false]],
+				// 清單和整筆不能當 `coalesce` 的整數。
+				...(['size', 'city', 'days', 'rate'].includes(follow.at(-1) ?? '') ? { coalesce: [{ expression: { formulas: { filled: { type: { type: 'integer' }, expression: when(op('all', ...layers.slice(0, -1)), op('coalesce', read(...follow), int(7)), int(8)) } } } }, 'filled', ['1', '7']] as const } : {}),
+			}
+			const { engine, ids } = await workspace([job, ...Object.entries(readers).flatMap(([name, [data, column, expected]]): SemanticOperation[] => [
+				rule(`tmp:${name}`, data as JsonObject),
+				{ op: 'create', kind: 'scenario', alias: `tmp:s-${name}`, data: { title: name, when: ['看工作'], then: ['知道結果'], demonstrates: [`tmp:${name}`], examples: { inputs: ['job'], expects: [column], rows: JSON.parse(JSON.stringify(rows.map((value, index) => ({ source: 'requirement', values: { job: value }, expect: { [column]: expected[index] } })))) } } as unknown as JsonObject },
+			])])
+			// 預期值照需求手算，和算出的一致：第二列真的讀到「沒有值」。
+			expect((await validate(engine)).filter(item => item.code.startsWith('example.'))).toEqual([])
+			const { findings } = await computeCoverage(await indexOf(engine))
+			// 清單裡每一筆的欄位不算值域端點，寫不寫都不報。
+			expect(findings.filter(item => item.message.includes('job.parts.note'))).toEqual([])
+			const end = `the noun ${['job', ...follow].join('.')} without a value`
+			return Object.keys(readers).filter(name => findings.some(item => item.code === 'example.boundary_uncovered' && item.nodeId === ids[`tmp:${name}`] && item.message.includes(end)))
+		}
+		const results = await Promise.all(cases.map(async ([follow, row]) => [follow.join('.'), await reported(follow, [full]), await reported(follow, [full, row])] as const))
+		expect(results.map(([field, , both]) => [field, both])).toEqual(cases.map(([follow]) => [follow.join('.'), []]))
+		// 只有每個欄位都有值的列時照舊要報。
+		expect(results.filter(([, only]) => !only.includes('isPresent') || !only.includes('table'))).toEqual([])
+		expect(results.filter(([, only]) => only.includes('coalesce')).map(([field]) => field)).toEqual(['size', 'site.city', 'plan.days', 'rate'])
+	}, 120_000)
+
+	it('refuses null for a field inside a record, so leaving it out is the only way to give no value', async () => {
+		const refused = await refusalOf(workspace([scenario([{ ...ROWS[0], values: { response: { status: '200', body: null } } }])]))
+		expect(refused.map(item => item.message).join()).toContain('leave the field out of the record')
 	})
 
 	it('finds what no row would notice when a field is replaced', async () => {

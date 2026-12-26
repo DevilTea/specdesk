@@ -210,6 +210,36 @@ describe('formulas and predicates over time, sets and text (acceptance 3, 4; D46
 		}
 	})
 
+	it('combines two set literals written directly in a union when they share no value, but only values of one enum (D537)', async () => {
+		const union = (left: readonly string[], right: readonly string[]) => ({ op: 'union', args: [{ literal: { type: 'set', values: left } }, { literal: { type: 'set', values: right } }] })
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:colour', data: noun('colour', { type: 'enum', values: ['red', 'blue'] }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:one', data: { parent: 'tmp:f', statement: '兩個字面值合起來。', expression: {
+				formulas: { paidTiers: { title: '付費等級', type: { type: 'set', of: 'memberTier' }, expression: union(['gold'], ['silver']) } },
+				predicates: { paid: { title: '是付費等級', predicate: { op: 'contains', args: [union(['gold'], ['silver']), { noun: 'memberTier' }] } } },
+			} } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:two', data: { parent: 'tmp:f', statement: '兩個 enum 混在一起。', expression: {
+				predicates: { mixed: { title: '混在一起', predicate: { op: 'all', args: [
+					{ op: 'eq', args: [{ noun: 'memberTier' }, { literal: { type: 'enum', value: 'gold' } }] },
+					{ op: 'eq', args: [{ noun: 'colour' }, { literal: { type: 'enum', value: 'red' } }] },
+					{ op: 'gt', args: [{ op: 'count', arg: union(['gold'], ['red']) }, { literal: { type: 'integer', value: '1' } }] },
+				] } } },
+			} } },
+		])
+		const found = await validate(engine)
+		expect(found.filter(item => item.node === ids['tmp:one'] && item.level === 'error')).toEqual([])
+		const index = await indexOf(engine)
+		for (const [memberTier, paid] of [['gold', true], ['silver', true], ['bronze', false]] as const) {
+			const result = await evaluateInIndex(index, { definitions: ['paidTiers', 'paid'], inputs: { memberTier } })
+			expect(result.results.map(item => 'value' in item ? item.value : undefined), memberTier).toEqual([['gold', 'silver'], paid])
+		}
+		// 不同的 enum 照舊拒絕，位置是那個 `union`。
+		const mixed = found.filter(item => item.node === ids['tmp:two'] && item.level === 'error')
+		expect(mixed.map(item => [item.code, item.path.endsWith('/predicate/args/2/args/0/arg')])).toEqual([['expression.composition_invalid', true]])
+		expect(mixed[0]!.message).toContain('values of different enums')
+		expect((await evaluateInIndex(index, { definitions: ['mixed'], inputs: { memberTier: 'gold', colour: 'red' } })).results).toEqual([])
+	})
+
 	it('makes the noun JSON Schema and checks example data in ISO 8601 and enum values (19 §4, D333)', async () => {
 		const { engine, ids } = await workspace()
 		const schemaOf = async (alias: string) => (await readSemanticNodeById(engine, ids[alias]!)).view!.noun as unknown as { jsonSchema?: JsonObject }

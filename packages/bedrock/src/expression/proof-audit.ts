@@ -142,6 +142,12 @@ export function auditProof(goal: Goal, encoding?: Encoding, size?: number, share
 		}
 		return solved || 'unfinished'
 	}
-	const statuses = samples.map(inputs => satisfiableWith(encoding.variables, constraints, encoding.known(inputs), AUDIT_BUDGET))
+	// 不同的輸入換成變數的值之後可能一樣，問一次就好。
+	const asked = new Map(samples.map((inputs) => {
+		const known = encoding.known(inputs)
+		return [[...known].map(([variable, value]) => `${variable}:${value}`)
+			.join(), known]
+	}))
+	const statuses = [...asked.values()].map(known => satisfiableWith(encoding.variables, constraints, known, AUDIT_BUDGET))
 	return !statuses.includes('unsat') && statuses.includes('sat')
 }

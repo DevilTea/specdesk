@@ -13,6 +13,7 @@ import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, revisionOf, write } from './support/expressions'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（W-03g2，docs/plan/phase-1.md 的 W-03g2 列第 4 點；11 §6、§7.4「建議的例子列」〔推得：D347 第 3 點〕、設計第三版 §3.5「缺的切換點附建議的例子列」、§3.7）：
 // - 沒涵蓋的邊界（比較的門檻、決策表的切換點、值域端點）各附一組落在上面的輸入：輸入填好、預期留空、不儲存；
@@ -74,7 +75,7 @@ function valuesByKey(ids: Ids, values: Readonly<Record<string, unknown>>): JsonO
 
 const total = (values: JsonObject) => (values.items as { unitPrice: string; quantity: string }[]).reduce((sum, line) => sum + Number(line.unitPrice) * Number(line.quantity), 0) - Number(values.coupon)
 
-describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 11 §6, §7.4, D347 point 3)', () => {
+describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 11 §6, §7.4, D347 point 3)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	const FEE = (rows: readonly JsonObject[]) => scenario('tmp:fee', 'tmp:shipping', { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [...rows] })
 
 	it('suggests inputs on the missing switch point of a comparison and on a missing domain end; adding those rows covers them', async () => {
@@ -159,12 +160,14 @@ describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 
 		// 第一個定義在端點上除以 0（證明層不處理除法的走不到），第二個照樣算得出來：也要有建議。
 		const divided = { ratio: { type: { type: 'integer' }, expression: { op: 'div', args: [integer('100'), { noun: 'count' }], scale: 0, rounding: 'half-up' } } }
 		expect(await minEnd([COUNT, rule({ formulas: divided, predicates: small }), rows('small', [row({ count: '3' }, { small: true })])])).toMatchObject({ suggestions: [{ count: '0' }] })
-		// 讀件數的定義只有那個公式時，件數 0 的列沒有一列算得到這條 Rule：才是證明了走不到。
+		// 讀件數的定義只有那個公式時，件數 0 的列求不出值，但是讀到了件數，算到這條 Rule（另有診斷）：補那一列端點就涵蓋了。找不到算得出來的輸入，所以沒有建議，但也不說證明了走不到。
 		const only = await minEnd([COUNT, rule({ formulas: minus }), rows('ratio', [row({ count: '3' }, { ratio: '2' })])])
-		expect(only).toMatchObject({ unreachable: ['0'] })
+		expect(only).toBeDefined()
+		expect(only!.unreachable).toBeUndefined()
 		expect(only!.suggestions).toBeUndefined()
-		// 公式裡有比較時不能這樣說：件數 0 的列先算了那個比較（邊界覆蓋就算它算到這條 Rule）才失敗，補那一列端點就涵蓋了。找不到算得出來的輸入，
-		// 所以沒有建議，但也不說證明了走不到（review 第二輪）。
+		expect(only!.message).not.toMatch(/proved/u)
+		expect(await minEnd([COUNT, rule({ formulas: minus }), rows('ratio', [row({ count: '3' }, { ratio: '2' }), row({ count: '0' }, { ratio: '0' })])])).toBeUndefined()
+		// 公式裡有比較時相同（review 第二輪）。
 		const branching = { ratio: { type: { type: 'integer', min: '0' }, expression: { op: 'if', condition: { op: 'gte', args: [{ noun: 'count' }, integer('3')] }, then: { noun: 'count' }, else: { op: 'sub', args: [{ noun: 'count' }, integer('1')] } } } }
 		const compared = await minEnd([COUNT, rule({ formulas: branching }), rows('ratio', [row({ count: '3' }, { ratio: '3' })])])
 		expect(compared).toBeDefined()

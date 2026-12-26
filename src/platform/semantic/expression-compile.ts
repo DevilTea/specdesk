@@ -427,7 +427,34 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	for (const [name, predicate] of [...hidden].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[name] = { type: { type: 'boolean' }, expression: predicateAsValue(predicate, {}) as ExpressionFormula['expression'] }
 	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}), ...(Object.keys(properties).length > 0 ? { properties } : {}) }
 	const result = defineExpression(definition, limits ? { limits } : {})
-	return { definition, result, locate: path => locate(world, path) }
+	const mixed = result.valid ? mixedLiteralUnions(world, definition) : []
+	return { definition, result: mixed.length > 0 ? { valid: false, diagnostics: mixed } : result, locate: path => locate(world, path) }
+}
+
+/**
+ * 兩邊都直接寫字面值的 `union` 不用有交集（D537），但是兩邊要是同一個 enum 的值。bedrock 的字面值沒有寫來自哪一個 enum，所以在這裡查：沒有一個 enum 在兩邊都有值時是
+ * `TYPE_MISMATCH`。不知道來自哪裡的值不算（解析不到的引用另外報）。
+ */
+function mixedLiteralUnions(world: ExpressionWorld, definition: ExpressionDefinition): readonly ExpressionDiagnostic[] {
+	const found: ExpressionDiagnostic[] = []
+	const enumsOf = (arg: unknown): readonly (string | undefined)[] | undefined => {
+		const literal = isRecord(arg) && isRecord(arg.literal) ? arg.literal : undefined
+		if (literal?.type !== 'set' || Object.hasOwn(literal, 'of') || !Array.isArray(literal.values)) return undefined
+		return literal.values.map((value) => {
+			const known = world.enumValue(lifecycleElementIdOfName(String(value)) ?? '')
+			return known && JSON.stringify([known.holder.kind, known.holder.id, known.field])
+		})
+	}
+	const visit = (value: unknown, path: SourcePath): void => {
+		if (Array.isArray(value)) return value.forEach((item, index) => visit(item, [...path, index]))
+		if (!isRecord(value)) return
+		const [left, right] = value.op === 'union' && Array.isArray(value.args) ? value.args.map(enumsOf) : []
+		if (left?.length && right?.length && ![...left, ...right].includes(undefined) && !left.some(item => right.includes(item)))
+			found.push({ code: 'TYPE_MISMATCH', severity: 'error', path, message: 'The two set literals of this union have values of different enums; a set has values of one enum' })
+		for (const [key, item] of Object.entries(value)) visit(item, [...path, key])
+	}
+	for (const section of ['formulas', 'predicates', 'properties'] as const) visit(definition[section], [section])
+	return found
 }
 
 /**
@@ -1216,6 +1243,8 @@ export function definitionDependencies(world: ExpressionWorld, id: string): Defi
 }
 
 const OPERATORS: Readonly<Record<string, string>> = Object.freeze({ add: '+', sub: '−', mul: '×', div: '÷', eq: '=', neq: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤' })
+/** 集合的運算（D466）；`unionOver`、`intersectOver` 寫成 `union of …`、`intersection of …`。 */
+const SET_OPERATORS = Object.freeze({ union: 'union', intersect: 'intersect', difference: 'except' })
 
 /**
  * 由結構產生的文字（D306「審查時從結構產生文字，和 statement 並排比對」）：運算式寫成中序的式子，引用寫名詞、公式、Predicate 的 `title`
@@ -1309,6 +1338,11 @@ export function storedExpressionText(world: ExpressionWorld): Readonly<{ express
 				if (!Object.hasOwn(value, 'list')) return `count(${node(value.arg, items)})`
 				return `count of ${sourceName(value, items)}${value.where ? ` where ${predicate(value.where, enterItem(value, items))}` : ''}`
 			}
+			// 集合的運算（D466）：外面加括號，和加減乘除相同。
+			case 'union':
+			case 'intersect':
+			case 'difference':
+				return `(${node(args[0], items)} ${SET_OPERATORS[value.op]} ${node(args[1], items)})`
 			case 'unionOver':
 			case 'intersectOver': {
 				return `${value.op === 'unionOver' ? 'union' : 'intersection'} of ${node(value.of, enterItem(value, items))} over ${sourceName(value, items)}`
@@ -1345,6 +1379,12 @@ export function storedExpressionText(world: ExpressionWorld): Readonly<{ express
 				return `${node(args[0], items)} has a value`
 			case 'matches':
 				return `${node(args[0], items)} matches the pattern /${String(value.pattern)}/`
+			case 'contains':
+				return `${node(args[0], items)} contains ${node(args[1], items)}`
+			case 'subset':
+				return `${node(args[0], items)} is a subset of ${node(args[1], items)}`
+			case 'isEmpty':
+				return `${node(args[0], items)} is empty`
 			case 'in':
 				return `${node(args[0], items)} in {${Array.isArray(args[1]) ? args[1].map(item => node(item, items)).join(', ') : '?'}}`
 			default:

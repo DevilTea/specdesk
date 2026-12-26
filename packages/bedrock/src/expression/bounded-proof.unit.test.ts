@@ -73,22 +73,22 @@ describe('proveWithinSize', () => {
 		}
 	})
 
-	// 先用一部分的預算試，再用完整的預算：第二次接著第一次做完的大小，結論和從 0 筆重來相同。
+	// 先用一部分的預算試，再用完整的預算：第二次接著第一次做完的大小，結論和從 0 筆重來相同。每次都用新編譯的定義：同一份定義上做過的會沿用（proof.ts 的 `Known`），比不出來。
 	it('continues from what a smaller budget finished, with the same result as starting over', () => {
 		const cases = [
-			{ handle: rows(fewer), seen: new Set<string>() },
-			{ handle: rows(is('lt', ref('high'), int('3'))), seen: new Set<string>() },
-			{ handle: rows(fewer, 3), seen: new Set<string>() },
-			{ handle: rows(is('lte', ref('high'), int('60'))), seen: new Set<string>() },
+			{ fresh: () => rows(fewer), seen: new Set<string>() },
+			{ fresh: () => rows(is('lt', ref('high'), int('3'))), seen: new Set<string>() },
+			{ fresh: () => rows(fewer, 3), seen: new Set<string>() },
+			{ fresh: () => rows(is('lte', ref('high'), int('60'))), seen: new Set<string>() },
 		]
-		for (const { handle, seen } of cases) {
+		for (const { fresh, seen } of cases) {
 			const finished = noProgress()
-			const whole = proveWithinSize(handle, 'p', { limits: { maxCases: 400 } }, finished)
+			const whole = proveWithinSize(fresh(), 'p', { limits: { maxCases: 400 } }, finished)
 			for (const maxCases of [0, 1, 2, 5, 10, 20, 40, 80, 160]) {
 				const progress = noProgress()
-				const small = proveWithinSize(handle, 'p', { limits: { maxCases } }, progress)
+				const small = proveWithinSize(fresh(), 'p', { limits: { maxCases } }, progress)
 				expect(small)
-					.toEqual(proveWithinSize(handle, 'p', { limits: { maxCases } }))
+					.toEqual(proveWithinSize(fresh(), 'p', { limits: { maxCases } }))
 				seen.add(small.status === 'bounded' ? `bounded ${small.bounded.unreached ?? 'reached'}` : small.status)
 				if (small.status === 'bounded') {
 					expect(progress.done)
@@ -101,7 +101,7 @@ describe('proveWithinSize', () => {
 				const { done } = progress
 				vi.mocked(encodeExpression)
 					.mockClear()
-				const continued = proveWithinSize(handle, 'p', { limits: { maxCases: 400 } }, progress)
+				const continued = proveWithinSize(fresh(), 'p', { limits: { maxCases: 400 } }, progress)
 				// 證明的問題從下一個大小開始問；問門檻的（公式裡沒有主張）不看。
 				const asked = vi.mocked(encodeExpression).mock.calls.flatMap(([, , { predicates }, , , size]) => predicates!.includes('p') ? [size] : [])
 				if (small.status === 'bounded') {
@@ -129,15 +129,17 @@ describe('proveWithinSize', () => {
 			{ op: 'forall', list: 'rows', as: 'a', holds: is('gte', first('desc'), { field: 'v', of: 'a' }) },
 		]
 		for (const predicate of claims) {
-			const result = defineExpression({ nouns: { rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '9' } } } } }, predicates: { p: { predicate } } })
-			if (!result.valid)
-				throw new Error(JSON.stringify(result.diagnostics))
-			const handle = result.data
+			const fresh = () => {
+				const result = defineExpression({ nouns: { rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '9' } } } } }, predicates: { p: { predicate } } })
+				if (!result.valid)
+					throw new Error(JSON.stringify(result.diagnostics))
+				return result.data
+			}
 			for (const [maxCases, more] of [[2, 8], [2, 16], [8, 64], [16, 64]] as const) {
 				const progress = noProgress()
-				proveWithinSize(handle, 'p', { limits: { maxCases } }, progress)
-				expect(proveWithinSize(handle, 'p', { limits: { maxCases: more } }, progress), `${maxCases} then ${more}`)
-					.toEqual(proveWithinSize(handle, 'p', { limits: { maxCases: more } }))
+				proveWithinSize(fresh(), 'p', { limits: { maxCases } }, progress)
+				expect(proveWithinSize(fresh(), 'p', { limits: { maxCases: more } }, progress), `${maxCases} then ${more}`)
+					.toEqual(proveWithinSize(fresh(), 'p', { limits: { maxCases: more } }))
 			}
 		}
 	}, 60_000)

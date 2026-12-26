@@ -257,6 +257,13 @@ export type ChangeSetDetail = ChangeSetView & Readonly<{
 	reviewPaths: readonly Readonly<{ path: string; category: ContentCategory | null }>[]
 	/** 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案；只是提示，不擋 merge（`change-set-overlaps.ts`）。 */
 	overlaps: readonly ChangeSetOverlap[]
+	/**
+	 * 目標分支目前的 commit，照服務最近一次 fetch 或 merge 知道的（不為了讀取去 fetch）。已經關閉、目標分支不存在或讀不到時是 null。別的變更集剛 merge 時，
+	 * 這個變更集要到下一次 fetch 才同步（23 §4 第 1 點），這段期間 `baseCommit` 還是舊的。
+	 */
+	targetCommit: string | null
+	/** 目標分支已經不在 `baseCommit` 上：這個變更集的內容、差異和檢查都還沒算進目標分支後來的修改。只是提示，merge 照舊先同步（23 §5 第 2 點）。 */
+	targetMoved: boolean
 }>
 
 /** 衝突的雙方版本（23 §4 第 1 點：Workbench 和 MCP 可以看到雙方的版本）。內容超過大小上限或不是一般檔案時是 null。 */
@@ -1262,7 +1269,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const store = await options.changeSets()
 		const repository = await requireRepository(project.id)
 		const clone = layoutOf(project.id).clone
+		let target: string | null = null
 		const { paths, available, pathsRead } = await local(async (session) => {
+			// 只讀 clone 裡的一個 ref，不 fetch、不同步；讀不到時當成不知道，詳細頁照樣回應。
+			if (record.state === 'open') target = await resolveCommit(session, clone, `refs/remotes/origin/${record.targetBranch}`).catch(() => undefined) ?? null
 			if (record.state === 'open' && await resolveCommit(session, clone, changeSetRef(record.id)) === undefined) return { paths: [] as string[], available: false, pathsRead: false }
 			// 關閉的變更集（23 §3、27 §7）：已 merge 的用 base 到 merge commit（squash 的樹就是 head 的樹，合併變更集的 Workspace
 			// 也換成 head，D86、23 §5.1）；已放棄的用 base 到 head。commit 已經被清掉等原因讀不到時記一筆，標成讀不到，不回報成沒有改到檔案，
@@ -1282,7 +1292,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			? await reviewPaths(record, repository.workspacePath, clone).then(paths => classified(project.id, repository.workspacePath, paths)).catch(() => [])
 			: []
 		const overlaps = available ? await overlapsOf(project.id, record.id) : []
-		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, changedPathsAvailable: pathsRead, available, overlaps, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
+		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, changedPathsAvailable: pathsRead, available, overlaps, targetCommit: target, targetMoved: target !== null && target !== record.baseCommit, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
 	}
 
 	/**

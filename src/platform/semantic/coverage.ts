@@ -4,7 +4,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { shapeSamples, type ShapeSamples } from './shape-evidence'
 import { anchorsOf, isDerivableAnchor, isNounAnchor, isOperationAnchor, resourceDeleted, type AnchorKind, type LifecycleAnchor } from './anchors'
-import { collectBoundaryFacts, domainEndName, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
+import { collectBoundaryFacts, domainEndName, ruleBoundaryCoverage, withoutImpossible, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
 import { checkBoundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
 import { DEFAULT_EXPRESSION_SAMPLING } from 'bedrock/expression'
 
@@ -18,18 +18,21 @@ import { EXAMPLES_FIELD } from './examples'
 import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type ExamplesAnalysis } from './examples-check'
 import { emptyTargetCounts, exampleTargetKey, indexExampleTargets, ruleExampleTargets, scenariosOf, shapeUsed, summarizeExampleTargets, targetResult, type ExampleTarget, type ExampleTargetCounts, type ExampleTargetIndex, type ExampleTargetResult, type ExampleTargetScenario, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
+import { callOnly } from './effect-values'
 import { closureOf } from './expression-compile'
 import { boundedText, sampledOn, checkAnchor, checkDefinition, SUGGESTION_SAMPLING_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import type { GuardAbstraction } from './guard-abstraction'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { predicateReads, unsourcedNouns } from './operation-choices'
-import { checkOperationInvariant, invariantPremise, invariantSubject, type ConclusionVerdict, type PickPremise } from './operation-conclusions'
+import { checkOperationInvariant, invariantPremise, invariantSubject, outcomeEffects, type ConclusionVerdict, type PickPremise } from './operation-conclusions'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { normalizationHintMessage, NORMALIZATION_HINT_CODE, ruleNormalization, summarizeNormalization, type NormalizationSummary, type RuleNormalization } from './normalization'
+import { refReferences } from './noun-type'
+import { columnReferences } from './output-reads'
 import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
 
 /**
@@ -254,7 +257,7 @@ export type CoverageRow = Readonly<{
  * 覆蓋算出來的其他診斷（W-03g1）：要看整個 Workspace 的例子列才知道，所以不在只看幾個資源的 validate 裡，跟著覆蓋回報，G2 的 `readiness`（W-03h1）用同一份。
  * - `anchor.invariant_examples_empty`（未完成）：invariant 錨點連到 Predicate，範圍是空的（11 §6〔推得：D276、D327、D355〕）。位置是錨點。
  * - `example.boundary_uncovered`（資訊，不屬於四種，D328）：沒有例子的門檻或值域端點。位置是 Rule 裡的比較、決策表的儲存格或公式的型別；名詞的值域端點不在 Rule 裡，
- *   位置是空的，`target` 是名詞。每一筆附落在缺的切換點或端點上的建議的例子列（`suggestions`，W-03g2，D347 第 3 點），證明落不上去的列在 `unreachable`。
+ *   位置是空的，`target` 是名詞。每一筆附落在缺的切換點或端點上的建議的例子列（`suggestions`，W-03g2，D347 第 3 點），證明落不上去的列在 `unreachable`；缺的全部證明了哪一列都落不上去時不報（D538）。
  * - `rule.normalization_hint`（資訊，不屬於四種，D402 第 4 點）：statement 有沒被檢查到的數值片段，卻沒有決策表、公式或 Predicate（W-07、W-08，`normalization.ts`；D413）。位置是 `/statement`。
  *   只看這條 Rule 自己，放在覆蓋裡是因為它和覆蓋一起顯示（Workbench 的追溯矩陣、交接的 `readiness`，D402 第 5 點）。
  * - {@link OUTCOME_TARGETS_INCOMPLETE_CODE}（檢查沒有完成）：節點是操作，只在交接用（{@link operationOutcomeIncomplete}），覆蓋報告的 `findings` 沒有。
@@ -270,7 +273,7 @@ export type CoverageFinding = Readonly<{
 	target?: string
 	/** `example.boundary_uncovered` 才有：落在缺的切換點或端點上的建議的例子列（W-03g2，`boundary-suggestions.ts`；輸入填好、預期留空、不儲存，D347 第 3 點）。 */
 	suggestions?: readonly SuggestedExampleRow[]
-	/** `example.boundary_uncovered` 才有：證明沒有任何輸入落得上去的切換點或端點（照舊算沒涵蓋）。 */
+	/** `example.boundary_uncovered` 才有：證明沒有任何輸入落得上去的切換點或端點。缺的全部是這種、而且哪一列都落不上去時，整筆不報（D538）。 */
 	unreachable?: readonly string[]
 	/** 這次的抽樣預算用完，沒有找建議的例子列。 */
 	suggestionsSkipped?: true
@@ -1128,18 +1131,26 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		const shapes = shapesOf(resource)
 		for (const shape of shapes) evidence.push(shapeEvidence(shape, world))
 
-		const boundaries = ruleBoundaryCoverage(world, nodeId, boundaryFacts)
+		const found = ruleBoundaryCoverage(world, nodeId, boundaryFacts)
 		const uncoveredBoundaries: CoverageFinding[] = []
-		for (const missing of boundaries?.uncovered ?? []) {
+		const impossible = new Set<UncoveredBoundary>()
+		for (const missing of found?.uncovered ?? []) {
 			// 建議的例子列（W-03g2）：整份覆蓋共用一份抽樣預算，照 Rule 的順序用；用完之後的邊界不找，標 `suggestionsSkipped`。
 			// 還沒有結果的先照一次抽樣的成本扣，才不會把算完之後輪不到的也排進背景。
 			const look = options.rules !== undefined || suggestionBudget.remaining <= 0 ? 'skipped' : gate.look(world, { kind: 'boundary', rule: nodeId, missing }, { node: nodeId, path: '' })
 			const suggested = look === 'ready' ? await checkBoundarySuggestions(world, nodeId, missing) : look === 'outside' ? 'pending' : look
 			suggestionBudget.remaining -= typeof suggested === 'string' ? suggested === 'skipped' ? 0 : DEFAULT_EXPRESSION_SAMPLING.samples : suggested.cost
-			const finding = boundaryFinding(nodeId, resource.file, missing, world, suggested)
+			// 缺的點全部證明了哪一列都落不上去：不報，也不算進總數（D538）。
+			const certain = typeof suggested !== 'string' && suggested.noRow === true && !danglingRefs(world, missing)
+			if (certain && suggested.unreachable.length === (missing.kind === 'threshold' ? missing.missing.length : 1)) {
+				impossible.add(missing)
+				continue
+			}
+			const finding = boundaryFinding(nodeId, resource.file, missing, world, suggested, certain)
 			findings.push(finding)
 			uncoveredBoundaries.push(finding)
 		}
+		const boundaries = found && withoutImpossible(found, impossible)
 		const exampleTargets = withBoundaryFindings(ruleExampleTargets(world, nodeId, item, examples.targets, { ...(table ? { unreachableBranches: table.unreachable } : {}), invariantIndexed: key => examples.invariants.has(key), shapes }), uncoveredBoundaries)
 
 		const normalization = ruleNormalization(item, world)
@@ -1252,13 +1263,55 @@ function readsDeletedLifecycle(data: JsonObject, lifecycles: ExampleLifecycleLoo
 	return [...ids].some(id => lifecycles(id)?.deleted === true)
 }
 
-/** 沒有例子的門檻或值域端點（資訊，D328）。 */
-function boundaryFinding(nodeId: string, file: string, missing: UncoveredBoundary, world: ExpressionWorld, found: BoundarySuggestions | 'skipped' | 'pending' | 'unavailable'): CoverageFinding {
+/**
+ * 這個邊界看的值，會不會在 ref 指不到任何一筆的時候算：操作的結果移除清單裡的筆之後，只屬於這一次呼叫的參數的 ref 不檢查（{@link callOnly}，D518 (3)），例子列照樣求操作後的值。
+ * 證明的前提是每個 ref 都指得到，這時就推不出哪一列都落不上去（D538）。
+ */
+function danglingRefs(world: ExpressionWorld, missing: UncoveredBoundary): boolean {
+	const { nouns } = closureOf(world, [], columnReferences([boundarySource(world, missing)], ''))
+	return [...looseRefNouns(world)].some(([noun, lists]) => nouns.has(noun) && lists.some(list => nouns.has(list)))
+}
+
+/** 一個邊界看的是誰的值：比較所在的定義、決策表的欄讀的東西、端點的名詞或公式。 */
+function boundarySource(world: ExpressionWorld, missing: UncoveredBoundary): Readonly<{ kind: string; target: string }> {
+	if (missing.kind === 'domainEnd') return missing.end
+	const { site } = missing
+	if (site.kind === 'comparison') return { kind: world.definition(site.definition)?.kind ?? 'formula', target: site.definition }
+	const inputs = world.decisionTable(site.table)?.table.inputs
+	const column = Array.isArray(inputs) ? inputs.find(item => isRecord(item) && item.id === site.column) : undefined
+	const source = isRecord(column) && isRecord(column.source) ? column.source : {}
+	const kind = ['noun', 'formula', 'predicate'].find(name => typeof source[name] === 'string') ?? 'noun'
+	return { kind, target: String(source[kind]) }
+}
+
+const looseRefs = new WeakMap<ExpressionWorld, ReadonlyMap<string, readonly string[]>>()
+
+/** 有某個結果之後不檢查 ref 的名詞，和它的 ref 指到的清單。 */
+function looseRefNouns(world: ExpressionWorld): ReadonlyMap<string, readonly string[]> {
+	const known = looseRefs.get(world)
+	if (known) return known
+	const found = new Map<string, readonly string[]>()
+	for (const operation of world.operations()) {
+		for (const outcome of operation.outcomes) {
+			for (const noun of callOnly(world, operation.id, outcomeEffects(world, operation.id, outcome.id))) {
+				const lists = refReferences(world.noun(noun)?.type).map(reference => reference.target)
+				if (lists.length > 0) found.set(noun, lists)
+			}
+		}
+	}
+	looseRefs.set(world, found)
+	return found
+}
+
+/** 沒有例子的門檻或值域端點（資訊，D328）。`certain` 是 `unreachable` 的那幾個連求不出值的列也落不上去。 */
+function boundaryFinding(nodeId: string, file: string, missing: UncoveredBoundary, world: ExpressionWorld, found: BoundarySuggestions | 'skipped' | 'pending' | 'unavailable', certain: boolean): CoverageFinding {
 	const suggested = typeof found === 'string' ? undefined : found
 	const extra = suggested
 		? { ...(suggested.suggestions.length > 0 ? { suggestions: suggested.suggestions } : {}), ...(suggested.unreachable.length > 0 ? { unreachable: suggested.unreachable } : {}) }
 		: found === 'pending' ? { suggestionsPending: true as const } : found === 'unavailable' ? { suggestionsUnavailable: true as const } : { suggestionsSkipped: true as const }
-	const never = suggested && suggested.unreachable.length > 0 ? ` No input can be on ${suggested.unreachable.join(', ')} (proved), so no example can cover it.` : ''
+	const never = !suggested || suggested.unreachable.length === 0 ? ''
+		: certain ? ` No input can be on ${suggested.unreachable.join(', ')} (proved), so no example can cover it.`
+			: ` No input can be on ${suggested.unreachable.join(', ')} while everything it is computed with has a value (proved); a row where something has no value may still be on it.`
 	if (missing.kind === 'domainEnd') {
 		const end = missing.end
 		return { kind: 'information', code: 'example.boundary_uncovered', nodeId, nodeKind: 'rule', file, path: end.kind === 'formula' ? end.path : '', target: end.target, message: `No example row that reaches this Rule has the ${end.kind} ${domainEndName(world, end)} ${end.bound === 'absent' ? 'without a value, which its type allows' : `at its declared ${end.bound} ${end.value} (a domain end)`} (11 §6, D328).${never}`, ...extra }

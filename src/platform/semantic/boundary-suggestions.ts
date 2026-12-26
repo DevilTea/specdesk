@@ -9,6 +9,7 @@ import { closureOf, compileDefinitions, formulaValueType } from './expression-co
 import { storedPredicateReferences } from './expression-format'
 import { inputsBack, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
+import { lifecycleCompiledName } from './lifecycle-elements'
 import { fieldValueType, mayLack, valuePath, type StoredNounType, type StoredNumericType } from './noun-type'
 
 /**
@@ -20,7 +21,9 @@ import { fieldValueType, mayLack, valuePath, type StoredNounType, type StoredNum
  * - **決策表的切換點**和**值域端點**：組一個「那一欄（或那個名詞、公式）等於那個值」的 Predicate，問 `checkExpression` 它是不是永遠不成立：反例就是落在上面的
  *   輸入。列要算到這條 Rule 才算涵蓋（`boundary-coverage.ts`），所以條件另外帶上要一起求得出值的東西：決策表是其他的名詞、公式、Predicate 欄；名詞的值域端點是
  *   列算到這條 Rule 的每一種方式（`waysToReach`），一種一種試。Lifecycle 的狀態欄不是名詞，建議的列不填。
- * - **走不到**：證明沒有任何輸入落得上去的切換點或端點列在 `unreachable`，不給建議。它在邊界覆蓋裡照舊算沒涵蓋（W-03g1 的算法不動）。
+ * - **走不到**：證明沒有任何輸入落得上去的切換點或端點列在 `unreachable`，不給建議。這個證明的前提是要一起算的東西都求得出值，例子列卻不一定：定義後來求不出值，之前算過的
+ *   比較照樣算數。所以另外證明了「哪一列都落不上去」才標 `noRow`，覆蓋只扣掉這一種（D538，`coverage.ts`）：比較的門檻是它所在的定義在每一組合法的輸入上都求得出值；
+ *   決策表的欄是不看其他欄也證得出來；公式的端點本來就只算求得出的值。名詞的端點不標：端點本身一定是合法的值，走不到只是讀它的東西求不出值。
  * - 找不到、也證明不了沒有的，不給建議也不列走不到。編譯不過（validate 另有診斷）時整個邊界沒有建議。
  * - 結果依 Workspace 快取。`cost` 是用掉的抽樣預算（一個樣本算 1、一次證明算 1），呼叫端照它扣（覆蓋，`coverage.ts`）。
  */
@@ -28,6 +31,8 @@ export type BoundarySuggestions = Readonly<{
 	suggestions: readonly SuggestedExampleRow[]
 	/** 證明落不上去的切換點（寫法和 {@link UncoveredBoundary} 的 `missing` 相同）；值域端點是端點的值。 */
 	unreachable: readonly string[]
+	/** `unreachable` 列的，證明沒有任何例子列落得上去；沒有這個標記時，只證明了求得出值的輸入落不上去。 */
+	noRow?: true
 	cost: number
 }>
 
@@ -177,7 +182,11 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 			if (point.status === 'found') suggestions.push({ values: inputsBack(world, point.inputs), reason: 'boundary', note: `On ${label} for the ${site.operator} comparison in ${name}; fill in the expected values from the requirement.` })
 			else if (point.status === 'unreachable') unreachable.push(label)
 		}
-		return { suggestions, unreachable, cost }
+		if (unreachable.length === 0) return { suggestions, unreachable, cost }
+		const compiledName = lifecycleCompiledName(site.definition)
+		const defined = checkClaimResult(owner.handle, world.definition(site.definition)?.kind === 'formula' ? { kind: 'defined', formula: compiledName } : { kind: 'defined', predicate: compiledName })
+		cost += 1 + ('counts' in defined && defined.counts ? defined.counts.samples : 0)
+		return { suggestions, unreachable, ...(defined.status === 'proved' ? { noRow: true as const } : {}), cost }
 	}
 	if (missing.kind === 'threshold' && missing.site.kind === 'decision') {
 		const site = missing.site
@@ -186,13 +195,19 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 		const type = source ? typeOf(world, source) : undefined
 		if (!source || 'predicate' in source || !type) return NONE
 		const along = [...sources].filter(([column]) => column !== site.column).map(([, other]) => other)
+		let noRow = true
 		for (const point of missing.missing) {
 			const result = valueInputs(world, ruleId, source, type, point, along)
 			cost += result.cost
+			if (result.unreachable && along.length > 0 && noRow) {
+				const alone = valueInputs(world, ruleId, source, type, point, [])
+				cost += alone.cost
+				noRow = alone.unreachable
+			}
 			if (result.inputs) suggestions.push({ values: result.inputs, reason: 'boundary', note: `The decision table column at ${site.path} is ${point}; fill in the expected values from the requirement.` })
 			else if (result.unreachable) unreachable.push(point)
 		}
-		return { suggestions, unreachable, cost }
+		return { suggestions, unreachable, ...(unreachable.length > 0 && noRow ? { noRow: true as const } : {}), cost }
 	}
 	if (missing.kind !== 'domainEnd') return NONE
 	const end = missing.end
@@ -216,7 +231,7 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 		if (!result.unreachable || !way.closes) unreached = false
 	}
 	if (unreached) unreachable.push(end.value)
-	return { suggestions, unreachable, cost }
+	return { suggestions, unreachable, ...(unreached && end.kind === 'formula' ? { noRow: true as const } : {}), cost }
 }
 
 /**
@@ -224,19 +239,15 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
  * 求得出值的東西。順序是找建議的順序：先是讀那個名詞的定義（照 Rule 裡的順序），再是決策表的其他欄。不讀那個名詞的定義排在最後、不拿來建議（那樣的列只是順便帶著
  * 那個值），但它算得出來時，端點就不是「證明了走不到」。
  *
- * `closes` 是「證明了這一組求不出值，就排除得掉這一種方式」。定義自己有比較（任何型別的）時不行：列在求值失敗之前算過那個比較，邊界覆蓋就算它算到這條 Rule
- * （`examples-check.ts` 記比較不看定義最後有沒有值），所以這種定義求不出值時只是沒有建議，不能拿來說走不到。只看定義自己的比較就夠：它讀到的同一條 Rule 的
- * 其他定義各自是一種方式，那邊有比較時那一種方式排除不掉。
+ * `closes` 是「證明了這一組求不出值，就排除得掉這一種方式」。讀那個名詞的定義不行：例子列求過它就算到這條 Rule，不看它有沒有值（`examples-check.ts` 的 `noteRead`），所以這種
+ * 定義求不出值時只是沒有建議，不能拿來說走不到。決策表要每一欄都求得出值才算 match 到，排除得掉；不讀那個名詞的定義求不出值時也排除得掉。
  */
 type Way = Readonly<{ along: readonly Source[]; suggest: boolean; closes: boolean }>
 
 function waysToReach(world: ExpressionWorld, ruleId: string, noun: string): readonly Way[] {
 	const definitions = world.definitionsOf(ruleId)
 	const reads = new Set(definitions.filter(definition => closureOf(world, [definition.id]).nouns.has(noun)).map(definition => definition.id))
-	const one = (definition: (typeof definitions)[number], suggest: boolean): Way => {
-		const owner = compiledOwner(world, definition.id)
-		return { along: [definition.kind === 'formula' ? { formula: definition.id } : { predicate: definition.id }], suggest, closes: owner !== undefined && owner.paths.size === 0 }
-	}
+	const one = (definition: (typeof definitions)[number], suggest: boolean): Way => ({ along: [definition.kind === 'formula' ? { formula: definition.id } : { predicate: definition.id }], suggest, closes: !suggest })
 	const ways: Way[] = definitions.filter(definition => reads.has(definition.id)).map(definition => one(definition, true))
 	if (world.decisionTableOf(ruleId)) ways.push({ along: [...tableSources(world, ruleId).values()].filter(other => !('noun' in other && other.noun === noun)), suggest: true, closes: true })
 	for (const definition of definitions) if (!reads.has(definition.id)) ways.push(one(definition, false))

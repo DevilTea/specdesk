@@ -522,6 +522,61 @@ function failureOutcome(kind: FailureClaim, { code }: ExpressionDiagnostic): Cla
  */
 export type AuditLater = (audit: () => boolean) => void
 
+/** 一次搜尋找到什麼：`unsat` 是沒有解，`sat` 附找到的輸入，`unknown` 是預算用完，`large` 是公式太大，`unsupported` 是翻不成線性公式。 */
+type Found
+	= | { readonly kind: 'unsat' } | { readonly kind: 'unknown' } | { readonly kind: 'large' }
+		| { readonly kind: 'sat', readonly inputs: ExpressionInputs }
+		| { readonly kind: 'unsupported', readonly why: Pick<Unsupported, 'reason' | 'path' | 'message'> }
+
+/** 找過的一次搜尋；`used` 是用掉的預算（沒有解到時沒有），`costly` 見 {@link Encoding}。 */
+interface Searched {
+	readonly limits: ExpressionProofLimits
+	readonly found: Found
+	readonly used?: UsedBudget
+	readonly costly: boolean
+}
+
+/** 核對過的結果，和核對用掉的預算（照回報的順序）。 */
+interface Audited {
+	readonly answer: ReturnType<typeof auditProof>
+	readonly used: readonly UsedBudget[]
+}
+
+/**
+ * 在同一份定義上找過和核對過的。同一個問題會問好幾次：「求值不失敗」、「會不會讀到沒有的值」和「會不會並列」問的都是求值會不會失敗，前提碰不碰得到也會重問；限定大小的證明最後的核對沒過時，同樣的大小
+ * 也要再走一次。搜尋和核對的結果只看定義、問題、大小和預算，所以記著的和重算的一定相同；用掉的預算照樣回報，共用一份預算的呼叫端看不出差別。只留結果，不留編碼（一份可以有好幾 MB）。
+ */
+interface Known {
+	/** 同一個問題用不同的預算找過的都留著：先用小的再用大的，下一個主張也是這個順序。 */
+	readonly searches: Map<string, Searched[]>
+	readonly audits: Map<string, Audited>
+}
+const knowns = new WeakMap<CompiledExpression, Known>()
+function knownOf(compiled: CompiledExpression): Known {
+	const known = knowns.get(compiled) ?? { searches: new Map(), audits: new Map() }
+	knowns.set(compiled, known)
+	return known
+}
+
+/** 輸入的複本；這裡不依賴執行環境，沒有 `structuredClone`。 */
+function copied<T>(value: T): T {
+	if (Array.isArray(value))
+		return value.map(copied) as T
+	return typeof value === 'object' && value !== null
+		? Object.fromEntries(Object.entries(value)
+			.map(([name, item]) => [name, copied(item)])) as T
+		: value
+}
+
+/** 記著的結果在這份預算下照樣成立：預算相同，或那一次沒有碰到上限、這份預算又放得下它用掉的（搜尋只在超過時才看預算，走的路就一樣）。 */
+function sameWithin({ limits: before, used }: Searched, now: ExpressionProofLimits): boolean {
+	if (before.maxVariables !== now.maxVariables || before.maxSize !== now.maxSize)
+		return false
+	return (before.maxNodes === now.maxNodes && before.maxCases === now.maxCases && before.maxWork === now.maxWork)
+		|| used === undefined
+		|| (!used.capped && used.nodes <= now.maxNodes && used.cases <= now.maxCases && used.work <= now.maxWork)
+}
+
 /**
  * 解一個問題：證明（`proved`）、沒有完成（`incomplete`），或一組可能的反例（`candidate`：滿足否定的輸入，只有編碼用到的
  * 名詞；還沒用求值器確認，確認由呼叫端做）。
@@ -533,14 +588,31 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 	const start = proofProbe.current?.start
 	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string, method: ExpressionProofMethod = 'linear'): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: ExpressionProofMethod, diagnostics: readonly ExpressionDiagnostic[] } =>
 		({ status: 'incomplete', reason, method, diagnostics: [diagnostic(code, path, message, 'incomplete')] })
+	const known = knownOf(target.compiled)
+	/** 問的是哪一個問題；位置只用在訊息裡，不算。 */
+	const question = [target.kind, target.formula ?? null, target.predicate ?? null, target.assume, target.require, size ?? null]
+	/** 核對一次；`encoded` 是證它用的編碼，用區間分析證出來的沒有。`costly` 的看主張剩下多少工作量，其他的不看。 */
+	const audit = (key: string, encoded?: { readonly encoding: () => Encoding, readonly costly: boolean }, left?: number): ReturnType<typeof auditProof> => {
+		const id = encoded?.costly ? `${key} ${left ?? ''}` : key
+		let audited = known.audits.get(id)
+		if (!audited) {
+			const spent: UsedBudget[] = []
+			const answer = auditProof(target, encoded?.encoding(), size, left === undefined ? undefined : { work: left, used: budget => void spent.push(budget) })
+			audited = { answer, used: spent }
+			known.audits.set(id, audited)
+		}
+		if (left !== undefined)
+			audited.used.forEach(budget => used?.(budget))
+		return audited.answer
+	}
 	/** 證出來之後先核對（proof-audit.ts）；對不上時不能當成證明。 */
-	const proved = (method: ExpressionProofMethod, encoding?: Encoding, spent = 0): ReturnType<typeof solveGoal> => {
+	const proved = (method: ExpressionProofMethod, key: string, encoded?: Parameters<typeof audit>[1], spent = 0): ReturnType<typeof solveGoal> => {
 		if (later) {
-			later(() => auditProof(target, encoding, size) === true)
+			later(() => audit(key, encoded) === true)
 			return { status: 'proved', method }
 		}
 		const done = start?.('audit')
-		const audited = auditProof(target, encoding, size, { work: limits.maxWork - spent, ...(used ? { used } : {}) })
+		const audited = audit(key, encoded, limits.maxWork - spent)
 		done?.()
 		if (audited === 'unfinished')
 			return incomplete('budget', 'PROOF_LIMIT', subject, AUDIT_UNFINISHED, method)
@@ -550,58 +622,86 @@ export function solveGoal(target: Goal, limits: ExpressionProofLimits, size?: nu
 	const byRanges = provedByRanges(rangesOf(target.compiled, 'refined'), target)
 	ranged?.()
 	if (byRanges)
-		return proved('interval')
+		return proved('interval', JSON.stringify(question))
 	if (restates(target))
-		return proved('linear')
+		return proved('linear', JSON.stringify(question))
 	/** 用一種寫法找一次；`bounded` 見 {@link encodeExpression}。`only` 是只看前提（不可能成立時，主張一定成立），或只看主張（沒有前提就成立時，有前提也成立）。 */
 	const search = (bounded?: ReadonlySet<string>, only?: 'premises' | 'claim'): ReturnType<typeof solveGoal> => {
 		// 不看的那一邊也不翻，它的輔助變數和限制才不會佔預算。
 		const [claimed, assume, require] = [only !== 'premises', only === 'claim' ? [] : target.assume, only === 'claim' ? [] : target.require]
-		let encoding: Encoding
-		const encoded = start?.('encode')
-		try {
-			encoding = encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
-				formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
-				predicates: [...(claimed && target.predicate !== undefined ? [target.predicate] : []), ...assume],
-			}, limits, bounded, size)
+		const encode = (): Encoding => {
+			const encoded = start?.('encode')
+			try {
+				return encodeExpression(target.compiled, rangesOf(target.compiled, 'raw'), {
+					formulas: [...(claimed && target.formula !== undefined ? [target.formula] : []), ...require],
+					predicates: [...(claimed && target.predicate !== undefined ? [target.predicate] : []), ...assume],
+				}, limits, bounded, size)
+			}
+			finally {
+				encoded?.()
+			}
 		}
-		catch (error) {
-			if (!(error instanceof Unsupported))
-				throw error
-			return incomplete(error.reason, error.reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate(error.path), error.message)
+		/** 剛翻好的編碼；記著的結果沒有，要核對時才再翻一次。 */
+		let fresh: Encoding | undefined
+		const look = (): Searched => {
+			try {
+				fresh = encode()
+			}
+			catch (error) {
+				if (!(error instanceof Unsupported))
+					throw error
+				const { reason, path, message } = error
+				return { limits, found: { kind: 'unsupported', why: { reason, path, message } }, costly: false }
+			}
+			const encoding = fresh
+			const { costly } = encoding
+			const parts = [
+				...encoding.constraints,
+				...assume.map(name => allOf(encoding.predicates.get(name)!.truth, encoding.predicates.get(name)!.ok)),
+				...require.map(name => encoding.formulas.get(name)!.ok),
+			]
+			// 要找的是主張的否定：求值成功而且結果相反，或（`defined`）求值失敗。
+			if (claimed && target.formula === undefined) {
+				const predicate = encoding.predicates.get(target.predicate!)!
+				parts.push(target.kind === 'defined' ? negate(predicate.ok) : allOf(predicate.ok, target.kind === 'always' ? negate(predicate.truth) : predicate.truth))
+			}
+			else if (claimed) {
+				const formula = encoding.formulas.get(target.formula!)!
+				parts.push(target.kind === 'defined' ? negate(formula.ok) : allOf(formula.bodyOk, negate(formula.inRange)))
+			}
+			const query = conjunction(parts)
+			if (formulaSize(query, limits.maxSize) > limits.maxSize)
+				return { limits, found: { kind: 'large' }, costly }
+			let spent: UsedBudget | undefined
+			const solved = start?.('solve')
+			const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, (budget) => {
+				spent = budget
+			}, encoding.nested)
+			solved?.()
+			return { limits, found: result.status === 'sat' ? { kind: 'sat', inputs: encoding.inputs(result.model) } : { kind: result.status }, used: spent!, costly }
 		}
-		finally {
-			encoded?.()
+		const key = JSON.stringify([...question, bounded ? [...bounded].sort() : null, only ?? null])
+		const before = known.searches.get(key) ?? []
+		known.searches.set(key, before)
+		let searched = before.find(item => sameWithin(item, limits))
+		if (!searched) {
+			searched = look()
+			before.push(searched)
 		}
-		const parts = [
-			...encoding.constraints,
-			...assume.map(name => allOf(encoding.predicates.get(name)!.truth, encoding.predicates.get(name)!.ok)),
-			...require.map(name => encoding.formulas.get(name)!.ok),
-		]
-		// 要找的是主張的否定：求值成功而且結果相反，或（`defined`）求值失敗。
-		if (claimed && target.formula === undefined) {
-			const predicate = encoding.predicates.get(target.predicate!)!
-			parts.push(target.kind === 'defined' ? negate(predicate.ok) : allOf(predicate.ok, target.kind === 'always' ? negate(predicate.truth) : predicate.truth))
+		const { found, used: budget, costly } = searched
+		if (found.kind === 'unsupported') {
+			const { reason, path, message } = found.why
+			return incomplete(reason, reason === 'budget' ? 'PROOF_LIMIT' : 'PROOF_UNSUPPORTED', target.locate([...path]), message)
 		}
-		else if (claimed) {
-			const formula = encoding.formulas.get(target.formula!)!
-			parts.push(target.kind === 'defined' ? negate(formula.ok) : allOf(formula.bodyOk, negate(formula.inRange)))
-		}
-		const query = conjunction(parts)
-		if (formulaSize(query, limits.maxSize) > limits.maxSize)
+		if (found.kind === 'large')
 			return incomplete('budget', 'PROOF_LIMIT', subject, `The proof needs a formula with more than ${limits.maxSize} nodes`)
-		let spent = 0
-		const solved = start?.('solve')
-		const result = solveIntegerFormula(encoding.variables, query, { nodes: limits.maxNodes, cases: limits.maxCases, work: limits.maxWork }, (budget) => {
-			spent = budget.work
-			used?.(budget)
-		}, encoding.nested)
-		solved?.()
-		if (result.status === 'unsat')
-			return proved('linear', encoding, spent)
-		if (result.status === 'unknown')
+		used?.(budget!)
+		if (found.kind === 'unsat')
+			return proved('linear', key, { encoding: () => fresh ?? encode(), costly }, budget!.work)
+		if (found.kind === 'unknown')
 			return incomplete('budget', 'PROOF_LIMIT', subject, 'The proof search ran out of budget')
-		return { status: 'candidate', inputs: encoding.inputs(result.model) }
+		// 交出去的是複本：呼叫端改了也不會改到記著的。
+		return { status: 'candidate', inputs: copied(found.inputs) }
 	}
 	const result = search()
 	// 限定大小時每一份預算都要算進去，用完就停在前一個大小，不換寫法再找。
