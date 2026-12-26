@@ -504,10 +504,11 @@ function triggeredEventAnchorFindings(resource: IndexedResource, index: DerivedI
 		const operations = [...new Set(triggers.map(item => operationKey(world, item.operation)))].sort()
 		const shown = lifecycle.model?.eventKey(anchor.event) ?? anchor.event
 		const where = operations.length === 1 ? 'it' : 'one of them'
-		// 操作不收 `data`：資料上的後果是 `effect`，資料合不合法是 `condition`（11 §7.3，D463）。
+		// 操作不收 `data`：資料上的後果是 `effect`，資料合不合法是 `condition`（11 §7.3，D463）。條件的 `outcome` 只有用決策表決定結果時不寫（D489 (1)）。
+		const refusing = 'outcome: <the failure outcome when it does not hold> } (without outcome when the decision table of this Rule decides the outcome)'
 		const how = anchor.kind === 'data'
-			? `anchor what this Rule says happens to the data on ${where} with { operationId, kind: "effect", outcome }, or which data it accepts with { operationId, kind: "condition" }`
-			: `anchor this ${anchor.kind} Rule on ${where} with { operationId, kind${anchor.kind === 'condition' || anchor.kind === 'permission' ? '' : ', outcome'} }`
+			? `anchor what this Rule says happens to the data on ${where} with { operationId, kind: "effect", outcome }, or which data it accepts with { operationId, kind: "condition", ${refusing}`
+			: `anchor this ${anchor.kind} Rule on ${where} with { operationId, kind, ${anchor.kind === 'condition' || anchor.kind === 'permission' ? refusing : 'outcome }'}`
 		found.push({ level, code: 'anchor.event_triggered_by_operation', path: `/anchors/${position}/event`, target: anchor.lifecycleId, message: `The event ${shown} of the Lifecycle ${anchor.lifecycleId} is triggered by the operation${operations.length === 1 ? '' : 's'} ${operations.join(', ')}, so its anchors belong on the operation: ${how} (an event is either triggered by operations or an environment event, 11 §7.3, D463).`, file: resource.file, node: resource.id })
 	}
 	return found

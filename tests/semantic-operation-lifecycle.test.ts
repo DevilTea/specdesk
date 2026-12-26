@@ -133,7 +133,15 @@ describe('condition events and triggered events (acceptance 1, 3)', () => {
 		const list = await validate(engine)
 		expect(pick(list, ['anchor.'])).toEqual([['error', 'anchor.event_triggered_by_operation', `semantic/rules/${ids['tmp:byCaller']}.json`, '/anchors/0/event']])
 		// 操作不收 `data`，訊息要說改成哪一種。
-		expect(list.find(item => item.code === 'anchor.event_triggered_by_operation')!.message).toContain('kind: "effect", outcome }')
+		const { message } = list.find(item => item.code === 'anchor.event_triggered_by_operation')!
+		expect(message).toContain('kind: "effect", outcome }')
+		expect(message).toContain('kind: "condition", outcome: <the failure outcome')
+		// 照訊息寫得進去：只有文字的條件一定要寫 `outcome`（D489 (1)）。
+		const moved = (anchor: object) => workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '開門之後記下時間。', anchors: [{ operationId: 'openDoor', ...anchor }] } },
+		])
+		for (const anchor of [{ kind: 'effect', outcome: 'opened' }, { kind: 'condition', outcome: 'jammed' }]) expect(pick(await validate((await moved(anchor)).engine), ['anchor.'])).toEqual([])
 	})
 
 	it('reports a Rule anchored on an event an operation triggers as an error, and the focused validation of the Rule agrees (D463 (4), Q6)', async () => {
@@ -363,6 +371,11 @@ describe('guards derived from operations (acceptance 7, 8)', () => {
 			for (const kind of ['condition', 'permission']) expect(await changedBy(creates, [rule({ anchors: [{ operationId: 'makeGate', kind, outcome: 'taken', predicate: 'isA' }], expression: { predicates: { isA } } })])).toEqual([expect.stringContaining('makeGate.made')])
 			// 決定結果的決策表。
 			expect(await changedBy(creates, [rule({ anchors: [{ operationId: 'makeGate', kind: 'condition' }], decisionTable: { key: 'makeTable', inputs: ['mode'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'a', when: { mode: 'a' }, then: { result: 'made' } }, { key: 'b', when: { mode: 'b' }, then: { result: 'taken' } }] } })])).toEqual([expect.stringContaining('makeGate.made')])
+			// 系統挑值的限制：挑的時候讀的是操作前的值。
+			const picks = { params: ['other'], outcomes: [outcome('made', 'success', { changes: ['mode'], choices: ['givenMode'], ...creates }), outcome('taken', 'failure')] }
+			const choice = (args: readonly object[]) => rule({ anchors: [{ operationId: 'makeGate', kind: 'choice', outcome: 'made', predicate: 'fits' }], expression: { predicates: { fits: { predicate: { op: 'eq', args } } } } })
+			expect(await changedBy({}, [choice([{ noun: 'givenMode' }, { noun: 'mode' }])], picks)).toEqual([expect.stringContaining('makeGate.made')])
+			expect(await changedBy({}, [choice([{ noun: 'givenMode' }, code('a')])], picks)).toEqual([])
 			// 這個結果的 `effect`（沿 Predicate 讀到也算）。
 			expect(await changedBy(creates, [rule({ anchors: [{ operationId: 'makeGate', kind: 'effect', outcome: 'made' }], expression: { predicates: { isA }, effects: [{ outcome: 'made', set: { mode: { op: 'if', condition: { predicate: 'isA' }, then: code('b'), else: code('a') } } }] } })])).toEqual([expect.stringContaining('makeGate.made')])
 		})

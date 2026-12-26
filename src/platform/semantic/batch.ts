@@ -1597,7 +1597,8 @@ class Batch {
 			if (matches.length === 1) effects[position] = { ...effect, outcome: matches[0]!.id }
 			else if (matches.length > 1) refuse('semantic.ref_key_ambiguous', 'outcome', `outcome: ${JSON.stringify(outcome)} is the key of outcomes of more than one operation this Rule has an effect anchor on: ${matches.map(item => `${item.shown} = ${item.id}`).join(', ')}. Add operationId to the effect to say which operation, or write the outcome's ID (11 §7.3, D489, D535).`)
 			else if (scoped && !own.some(item => outcomeKeyMatch(item.key) === outcomeKeyMatch(outcome))) refuse('semantic.ref_key_unresolved', 'outcome', `outcome: ${JSON.stringify(outcome)} is not the key of an outcome of the operation ${name} (${listed}); write one of those keys, or the outcome's ID (11 §7.3, D535).`)
-			else refuse('semantic.ref_key_unresolved', 'outcome', `outcome: ${JSON.stringify(outcome)} is not the key of an outcome this Rule has an effect anchor on (${candidates.map(item => item.shown).join(', ') || 'none'}); add the effect anchor, or write the outcome's ID (11 §7.3, D489).`)
+			// 沒有錨點的結果寫 ID 也會被拒絕，只能補錨點或改寫別的結果。
+			else refuse('semantic.ref_key_unresolved', 'outcome', `outcome: ${scoped ? `${name}.${outcome}` : JSON.stringify(outcome)} is not an outcome this Rule has an effect anchor on (${candidates.map(item => item.shown).join(', ') || 'none'}); write one of those, or add an effect anchor on the outcome to this Rule (11 §7.3, D489).`)
 		}
 		return { ...data, expression: { ...expression, effects } as JsonObject }
 	}
