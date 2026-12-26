@@ -106,7 +106,7 @@ function limited(premise: Extract<OutcomePremise, { status: 'complete' }>, limit
 		certain: allOf([premise.certain, held]),
 		possible: allOf([premise.possible, may]),
 		open: [
-			...premise.open.map(part => ({ ...part, predicate: allOf([part.predicate, may]) })),
+			...premise.open.map(part => ({ ...part, predicate: allOf([part.predicate, may]), ...(part.within === undefined ? {} : { within: allOf([part.within, may]) }) })),
 			...(why.length === 0 ? [] : [{ predicate: allOf([premise.possible, may, notOf(held)]), why: `${why.join('; ')}, so whether the picked values conform is not known there (D524)` }]),
 		],
 	}
