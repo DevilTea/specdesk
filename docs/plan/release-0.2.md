@@ -1,6 +1,6 @@
-# 0.2 升級說明（草稿）
+# 0.2 升級說明
 
-給維護長期實例的人。寫「待確認」的地方，出版前要補上或刪掉。
+給維護長期實例的人。
 
 > **比較的起點**：repo 沒有 0.1.0 的 tag 或 release，`package.json` 從第一個 commit 起就是 0.1.0，所以沒有明確的起點。這份以 2026-12-16 的 `main`（`53d3409b6`）當作 0.1.0，之後的變更都列進來。實例如果中途跟著 `main` 更新過，下面有些變更你已經有了；看[資料庫](#資料庫)的版本就知道升到哪裡。
 >
@@ -22,7 +22,7 @@
 2. **備份**：資料目錄；用 PostgreSQL 時另外備份資料庫（[deploy/README.md](../../deploy/README.md)「備份和還原」）。資料庫只能往前升，要退回舊版只能還原這份備份。
 3. **檢查設定**：見[設定](#設定)。沒有一項是必填的。
 4. **反向代理的逾時要大於 40 秒**：`validate_change_set` 帶 `wait`、交接和記錄豁免最多等 40 秒才回應。範例的 `Caddyfile` 沒有設回應的逾時，不用改；自己設過的要調高。
-5. **換版**：停掉舊的再啟動新的，不要讓兩個版本同時用一個資料目錄（[deploy/README.md](../../deploy/README.md)「更新」）。啟動時自動完成 migration；`/api/health` 回 200 才算好。映像要自己建置和標版本：CI 只建來測試，沒有推到任何 registry。`deploy/.env.example` 的 `ghcr.io/deviltea/specdesk:0.1.0` 是範例；0.2 的標籤待確認。
+5. **換版**：停掉舊的再啟動新的，不要讓兩個版本同時用一個資料目錄（[deploy/README.md](../../deploy/README.md)「更新」）。啟動時自動完成 migration；`/api/health` 回 200 才算好。映像要自己建置和標版本：CI 只建來測試，沒有推到任何 registry。`deploy/.env.example` 的 `ghcr.io/deviltea/specdesk:0.2.0` 是範例，換成你自己標的名稱。
 6. **重裝 skill**：見下一節。沒有做這一步，Agent 會照舊的寫法寫，也會呼叫已經改名的工具。
 7. **重新連線 MCP**：讓用戶端重新讀工具清單。
 8. **看一次既有的規格**：開一個變更集，呼叫 `validate_change_set` 並帶 `wait: true`，直到 `checks.complete` 是 true，再照[診斷的變化](#既有的規格可能多出或少掉的診斷)處理。變更集是空的，所以會有一個錯誤 `merge.empty`，`mergeBlocked` 是 true，不用理它；看完放棄這個變更集就好。接著呼叫 `get_coverage`（分頁回傳，一頁最多 500 條 Rule，用 `nextOffset` 讀到完）：沒有例子的門檻（`example.boundary_uncovered`）和沒有例子的不變量（`anchor.invariant_examples_empty`）只列在那裡，validate 不會報。證明的結果只放在記憶體，重新啟動後第一次會久一點。
@@ -70,7 +70,7 @@
 
 其他變數的名稱和預設照舊，完整說明在根目錄 [README](../../README.md) 的 "Platform configuration"。範例的 `compose.yaml` 沒有列 `SPECDESK_CLAIM_LIMIT`，要改時自己加進 `environment`。
 
-證明用另外的執行緒算，平常一個，有人在等時最多兩個。它和伺服器在同一個行程裡，沒有另外設記憶體上限；多用多少沒有量過（待確認），升級後留意一下。
+證明用另外的執行緒算，平常一個，有人在等時最多兩個。它和伺服器在同一個行程裡，沒有另外設記憶體上限。在一台 Mac 上量過一次（49 個主張的規格，第一次檢查）：伺服器閒置時約 150 MB，檢查時最高約 640 MB，算完 20 秒後降到約 260 MB。規格更大時會不會更高沒有量過；容器有設記憶體上限的話，至少留 1 GB，升級後留意一下。
 
 ## 資料庫
 
