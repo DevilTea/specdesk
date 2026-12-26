@@ -9,7 +9,7 @@ import { type ChangedNode, EXAMPLE_ROW_KIND } from './readiness-view'
  *   持有的資源本身不在 diff 裡時照樣列出（`modified`），本身只有小修改時也算 `modified`；改了哪些列記在那一項的 `rows`，同一個資源只列一次。
  *   這樣「改了什麼」的 Scenario 和交接準備度（`readiness-view.ts`）一樣，把例子列算成持有它的 Scenario。
  *   已知的限制：例子列從一個 Scenario 搬到另一個時，diff 的 `holder` 是 head 的，只列 head 的 Scenario（和交接準備度相同）。
- * - **狀態**：`unchanged` 的節點只改了 notes、來源欄位、所屬的 Feature 或順序（引用方不受影響，D147、D254、D271），算成「小修改」，
+ * - **狀態**：`unchanged` 的節點只改了 notes、顯示提示、來源欄位、所屬的 Feature 或順序（引用方不受影響，D147、D254、D271），算成「小修改」，
  *   和內容的修改（`modified`）分開數。每個節點另外列出改了哪幾樣（{@link changeDetails}）。
  * - **組內的順序**：照變更集版本的大綱（`order`，Feature 的 Rule 照 rank）；大綱裡沒有的（例如已經移除的節點）排在後面，依 ID。
  */
@@ -20,14 +20,14 @@ export const SUMMARY_KINDS = ['story', 'feature', 'rule', 'scenario', 'noun', 'o
 export type SummaryKind = typeof SUMMARY_KINDS[number] | 'asset' | 'other'
 
 /**
- * 數量的狀態，依這個順序顯示。`minor` 是 `unchanged`（只改 notes、來源、所屬或順序）。`addedDeleted` 是這個變更集新增、又在這個
+ * 數量的狀態，依這個順序顯示。`minor` 是 `unchanged`（只改 notes、顯示提示、來源、所屬或順序）。`addedDeleted` 是這個變更集新增、又在這個
  * 變更集裡軟刪除的（語意 diff 是 `added`、head 裡已刪除）：只寫「新增」會讓人以為 merge 後會多一個。
  */
 export const SUMMARY_STATUSES = ['added', 'addedDeleted', 'modified', 'minor', 'restored', 'deleted', 'removed'] as const
 export type SummaryStatus = typeof SUMMARY_STATUSES[number]
 
-/** 一個節點除了內容以外改了什麼：`moved` 是 Rule 搬到另一個 Feature，`chapter` 是 Feature 搬到另一章（D477）。 */
-export type ChangeDetail = 'notes' | 'source' | 'moved' | 'chapter' | 'reordered'
+/** 一個節點除了內容以外改了什麼：`moved` 是 Rule 搬到另一個 Feature，`chapter` 是 Feature 搬到另一章（D477），`keyScenarios`、`decisionTableExample` 是顯示提示（D534）。 */
+export type ChangeDetail = 'notes' | 'keyScenarios' | 'decisionTableExample' | 'source' | 'moved' | 'chapter' | 'reordered'
 
 export type SummaryItem = Readonly<{
 	id: string
@@ -89,6 +89,7 @@ export function summaryStatus(status: string, deleted = false): SummaryStatus {
 export function changeDetails(node: ChangedNode): readonly ChangeDetail[] {
 	const details: ChangeDetail[] = []
 	if (node.notesChanged) details.push('notes')
+	for (const hint of ['keyScenarios', 'decisionTableExample'] as const) if (node.hintsChanged?.includes(hint)) details.push(hint)
 	if (node.sourceChanged) details.push('source')
 	if (node.movedFrom !== undefined) details.push(node.kind === 'feature' ? 'chapter' : 'moved')
 	if (node.reordered) details.push('reordered')

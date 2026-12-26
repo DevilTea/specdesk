@@ -13,7 +13,11 @@ import { snapshotStateKeys } from './lifecycle'
 import { assertionElement, assertionFailure, checkLifecycle, defineLifecycleModel, type LifecycleFinding } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
+import type { StoredOutcome } from './operation'
+import { choiceRules, predicateReads } from './operation-choices'
 import { derivedGuards, lifecycleTriggers } from './operation-lifecycle'
+import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
+import { operationTestDependencies } from './operation-under-test'
 
 /**
  * guard 抽象（W-05，11 §7.4〔共識：D396、D405〕）：Lifecycle 原本的分析把條件事件當成環境的自由選擇（D263）；這一層在模型外面，照決策表的 guard
@@ -50,7 +54,8 @@ import { derivedGuards, lifecycleTriggers } from './operation-lifecycle'
  *
  * **guard 讀的值被操作改掉**（`lifecycle.guard_value_changed_by_operation`，資訊；D405 的假設、D463 (4) 之後的推得）：guard（決策表的 guard 和推出的 guard）沿
  * Predicate、公式、`definedBy` 和上游的表讀到的名詞，出現在任何一個沒有軟刪除的操作的任何一個結果的 `changes` 裡時，提醒「用到的值在整條路徑上不變」的假設
- * 可能不成立。每個名詞一筆，位置是 Lifecycle 的根。
+ * 可能不成立。每個名詞一筆，位置是 Lifecycle 的根。結果 `creates` 這份 Lifecycle 時，它的 `changes` 是新主體的初值（D493 (3)），不算改掉；這個操作讀到那個名詞操作前的值時
+ * 照舊算（D533，見 {@link readBefore}）。
  */
 
 /** guard 抽象的假設（11 §7.4「條件照決策表判斷，用到的值在整條路徑上不變」〔共識：D405〕）。 */
@@ -147,7 +152,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		else readKnown = false
 	}
 	if (derived?.status === 'complete') for (const event of triggered) for (const noun of derived.nouns.get(event) ?? []) read.add(noun)
-	const changedNotes = readKnown || read.size > 0 ? changedByOperations(context.world, read, root, text => model.compiled.message(text)) : []
+	const changedNotes = readKnown || read.size > 0 ? changedByOperations(context.world, lifecycleId, read, root, text => model.compiled.message(text)) : []
 	const advisory = [...check.findings.filter(finding => finding.level === 'advisory'), ...changedNotes]
 	if (check.status !== 'complete' || !check.assertions) return unchanged(advisory)
 	// 訊息裡的「哪一種 guard」：決策表的 guard、由觸發事件的操作推出的 guard，或兩種都有。
@@ -512,14 +517,30 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	return 'always'
 }
 
+/**
+ * 建立主體的結果改的名詞（`changed`）裡，操作前就有值、不是新主體初值的（D533）：condition、permission（連到的 Predicate 或決定結果的決策表）、這個結果的 `effect` 或 `choice` 讀到它操作前的值，沿定義讀到也算。
+ * 直接設定、沒有讀舊值的共用值看不出來，會漏報（docs/plan/strictness.md）。
+ */
+function readBefore(world: ExpressionWorld, operationId: string, outcome: StoredOutcome, changed: ReadonlySet<string>): ReadonlySet<string> {
+	if (changed.size === 0) return changed
+	return new Set([
+		...returnedReadByConditions(world, operationId, changed),
+		...operationTestDependencies(world, operationId).effects.filter(effect => effect.outcome === outcome.id).flatMap(effect => [...returnedReadByEffect(world, effect, changed).keys()]),
+		...choiceRules(world, operationId, outcome.id).flatMap(rule => predicateReads(world, rule.predicate, changed)),
+	])
+}
+
 /** guard 讀的名詞出現在操作的結果的 `changes` 裡（見檔頭）。只看 `changes`：`returns` 的值只屬於那一次呼叫，不是存下來的資料，操作沒有改掉 guard 讀的值。 */
-function changedByOperations(world: ExpressionWorld, read: ReadonlySet<string>, root: string, message: (text: string) => string): readonly LifecycleFinding[] {
+function changedByOperations(world: ExpressionWorld, lifecycleId: string, read: ReadonlySet<string>, root: string, message: (text: string) => string): readonly LifecycleFinding[] {
 	if (read.size === 0) return []
 	const changedBy = new Map<string, string[]>()
 	for (const operation of world.operations()) {
 		if (operation.deleted) continue
 		const key = typeof operation.data.key === 'string' ? operation.data.key : operation.id
-		for (const outcome of operation.outcomes) for (const noun of outcome.changes) if (read.has(noun)) changedBy.set(noun, [...changedBy.get(noun) ?? [], `${key}.${outcome.key}`])
+		for (const outcome of operation.outcomes) {
+			const changed = new Set(outcome.changes.filter(noun => read.has(noun)))
+			for (const noun of outcome.creates === lifecycleId ? readBefore(world, operation.id, outcome, changed) : changed) changedBy.set(noun, [...changedBy.get(noun) ?? [], `${key}.${outcome.key}`])
+		}
 	}
 	return [...changedBy].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([noun, outcomes]) => ({
 		code: 'lifecycle.guard_value_changed_by_operation',

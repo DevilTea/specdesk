@@ -42,6 +42,9 @@ describe('the change set summary (D182: what the reviewer sees before approving)
 
 	it('reports what changed besides the content, and maps unchanged nodes to minor', () => {
 		expect(changeDetails(node('r1', 'rule', 'unchanged', { notesChanged: true, sourceChanged: true, movedFrom: 'f0', reordered: true }))).toEqual(['notes', 'source', 'moved', 'reordered'])
+		// 顯示提示不叫備註（D534）。
+		expect(changeDetails(node('f1', 'feature', 'unchanged', { hintsChanged: ['keyScenarios'] }))).toEqual(['keyScenarios'])
+		expect(changeDetails(node('r1', 'rule', 'unchanged', { notesChanged: true, hintsChanged: ['decisionTableExample'], reordered: true }))).toEqual(['notes', 'decisionTableExample', 'reordered'])
 		expect(changeDetails(node('r1', 'rule', 'modified'))).toEqual([])
 		expect(summaryStatus('unchanged')).toBe('minor')
 		expect(summaryStatus('restored')).toBe('restored')

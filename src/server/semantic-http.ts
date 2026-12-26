@@ -49,7 +49,7 @@ import { getServerRuntime } from './runtime'
  * `src/server/projects/impact.ts`）：
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/changes[?base=<commit>]`：`{ changeSet, base, head, nodes }`，每個有差別的節點
- *   （資源、Asset）一筆，帶 `status`、`affectsReferrers`、`notesChanged`、`movedFrom`、`reordered`（從 base 的順序變成 head 的順序最少要搬的 Rule，是推定：同一個結果有不同搬法時只列一組；工具重新配發但順序沒變的不列）。
+ *   （資源、Asset）一筆，帶 `status`、`affectsReferrers`、`notesChanged`、`hintsChanged`（改了的顯示提示：`keyScenarios`、`decisionTableExample`；沒改時不出現，D534）、`movedFrom`、`reordered`（從 base 的順序變成 head 的順序最少要搬的 Rule，是推定：同一個結果有不同搬法時只列一組；工具重新配發但順序沒變的不列）。
  *   Feature 的章和順序比照 Rule（`movedFrom` 是原本的章，從未分章搬來是 `null`）；章的清單自己一筆（`kind: 'chapters'`，帶 `chapterChanges`，D477）。
  * - `GET /api/projects/:slug/change-sets/:changeSetId/impact[?base=<commit> | ?refs=<id>,<id>]`：`{ changeSet, base, head, sources,
  *   affected, unknownRefs }`；`affected` 每一筆帶分類、`changed`（這個變更集也改到它）和造成影響的引用（`via`）。`refs` 和 `base`
