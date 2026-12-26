@@ -124,6 +124,26 @@ describe('condition events and triggered events (acceptance 1, 3)', () => {
 		expect(unanchored(await validate(engine)).map(item => item.file)).toEqual([door])
 	})
 
+	it('keeps data for events no operation triggers, and blocks the merge on one that an operation triggers (D536)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:byCaller', data: { parent: 'tmp:f', statement: '開門之後記下時間。', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'data' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:outside', data: { parent: 'tmp:f', statement: '燈亮了之後記下時間。', anchors: [{ lifecycleId: 'tmp:lamp', event: 'turnOn', kind: 'data' }] } },
+		])
+		const list = await validate(engine)
+		expect(pick(list, ['anchor.'])).toEqual([['error', 'anchor.event_triggered_by_operation', `semantic/rules/${ids['tmp:byCaller']}.json`, '/anchors/0/event']])
+		// 操作不收 `data`，訊息要說改成哪一種。
+		const { message } = list.find(item => item.code === 'anchor.event_triggered_by_operation')!
+		expect(message).toContain('kind: "effect", outcome }')
+		expect(message).toContain('kind: "condition", outcome: <the failure outcome')
+		// 照訊息寫得進去：只有文字的條件一定要寫 `outcome`（D489 (1)）。
+		const moved = (anchor: object) => workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '開門之後記下時間。', anchors: [{ operationId: 'openDoor', ...anchor }] } },
+		])
+		for (const anchor of [{ kind: 'effect', outcome: 'opened' }, { kind: 'condition', outcome: 'jammed' }]) expect(pick(await validate((await moved(anchor)).engine), ['anchor.'])).toEqual([])
+	})
+
 	it('reports a Rule anchored on an event an operation triggers as an error, and the focused validation of the Rule agrees (D463 (4), Q6)', async () => {
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'operation', alias: 'tmp:open', data: { key: 'openDoor', title: '開門', outcomes: [outcome('opened', 'success', { events: [{ lifecycleId: 'tmp:door', event: 'open', whenUnavailable: 'jammed' }] }), outcome('jammed', 'failure')] } },
@@ -318,6 +338,58 @@ describe('guards derived from operations (acceptance 7, 8)', () => {
 		const found = (await validate(engine)).filter(item => item.code === 'lifecycle.guard_value_changed_by_operation')
 		expect(found.map(item => [item.file, item.kind])).toEqual([[`semantic/lifecycles/${ids['tmp:gate']}.json`, 'information']])
 		expect(found[0]!.message).toContain('switchMode.switched')
+	})
+
+	describe('the values an outcome gives a new subject (D493 (3), D533)', () => {
+		type Extra = readonly SemanticOperation[]
+		const changedBy = async (created: Readonly<Record<string, unknown>>, extra: Extra = [], operation: Readonly<Record<string, unknown>> = {}) => {
+			const { engine } = await workspace([
+				...gate(),
+				{ op: 'create', kind: 'noun', alias: 'tmp:given', data: noun('givenMode', { type: 'enum', values: ['a', 'b'] }) },
+				{ op: 'create', kind: 'operation', alias: 'tmp:make', data: { key: 'makeGate', title: '建立閘', params: ['givenMode'], outcomes: [outcome('made', 'success', { changes: ['mode'], ...created }), outcome('taken', 'failure')], ...operation } },
+				...extra,
+			])
+			return (await validate(engine)).filter(item => item.code === 'lifecycle.guard_value_changed_by_operation').map(item => item.message)
+		}
+		const creates = { creates: 'tmp:gate' }
+		const rule = (data: Readonly<Record<string, unknown>>): SemanticOperation => ({ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '建立閘的規則。', ...data } })
+		const effect = (set: Readonly<Record<string, unknown>>, outcome = 'made') => rule({ anchors: [{ operationId: 'makeGate', kind: 'effect', outcome }], expression: { effects: [{ outcome, set }] } })
+		const code = (value: string) => ({ literal: { type: 'enum', value } })
+		const isA = { predicate: { op: 'eq', args: [{ noun: 'mode' }, code('a')] } }
+
+		it('are its first values, not a change along a path', async () => {
+			expect(await changedBy(creates)).toEqual([])
+			expect(await changedBy(creates, [effect({ mode: { op: 'if', condition: { op: 'eq', args: [{ noun: 'givenMode' }, code('a')] }, then: code('a'), else: code('b') } })])).toEqual([])
+		})
+
+		it('still count as a change when the outcome creates no subject or another one', async () => {
+			for (const other of [{}, { creates: 'tmp:door' }]) expect(await changedBy(other, [effect({ mode: { noun: 'givenMode' } })])).toEqual([expect.stringContaining('makeGate.made')])
+		})
+
+		it('still count as a change when the operation reads the value from before', async () => {
+			// condition、permission 的 Predicate。
+			for (const kind of ['condition', 'permission']) expect(await changedBy(creates, [rule({ anchors: [{ operationId: 'makeGate', kind, outcome: 'taken', predicate: 'isA' }], expression: { predicates: { isA } } })])).toEqual([expect.stringContaining('makeGate.made')])
+			// 決定結果的決策表。
+			expect(await changedBy(creates, [rule({ anchors: [{ operationId: 'makeGate', kind: 'condition' }], decisionTable: { key: 'makeTable', inputs: ['mode'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: [{ key: 'a', when: { mode: 'a' }, then: { result: 'made' } }, { key: 'b', when: { mode: 'b' }, then: { result: 'taken' } }] } })])).toEqual([expect.stringContaining('makeGate.made')])
+			// 系統挑值的限制：挑的時候讀的是操作前的值。
+			const picks = { params: ['other'], outcomes: [outcome('made', 'success', { changes: ['mode'], choices: ['givenMode'], ...creates }), outcome('taken', 'failure')] }
+			const choice = (args: readonly object[]) => rule({ anchors: [{ operationId: 'makeGate', kind: 'choice', outcome: 'made', predicate: 'fits' }], expression: { predicates: { fits: { predicate: { op: 'eq', args } } } } })
+			expect(await changedBy({}, [choice([{ noun: 'givenMode' }, { noun: 'mode' }])], picks)).toEqual([expect.stringContaining('makeGate.made')])
+			expect(await changedBy({}, [choice([{ noun: 'givenMode' }, code('a')])], picks)).toEqual([])
+			// 這個結果的 `effect`（沿 Predicate 讀到也算）。
+			expect(await changedBy(creates, [rule({ anchors: [{ operationId: 'makeGate', kind: 'effect', outcome: 'made' }], expression: { predicates: { isA }, effects: [{ outcome: 'made', set: { mode: { op: 'if', condition: { predicate: 'isA' }, then: code('b'), else: code('a') } } }] } })])).toEqual([expect.stringContaining('makeGate.made')])
+		})
+
+		it('do not depend on what the effect of another outcome reads', async () => {
+			const outcomes = [outcome('made', 'success', { changes: ['mode'], ...creates }), outcome('taken', 'failure', { changes: ['other'] })]
+			expect(await changedBy(creates, [effect({ other: { op: 'if', condition: { predicate: 'isA' }, then: bool(true), else: bool(false) } }, 'taken'), rule({ expression: { predicates: { isA } } })], { outcomes })).toEqual([])
+		})
+
+		it('leave the outcomes of other operations in the message', async () => {
+			const messages = await changedBy(creates, [{ op: 'create', kind: 'operation', data: { key: 'switchMode', title: '切換模式', outcomes: [outcome('switched', 'success', { changes: ['mode'] })] } }])
+			expect(messages).toEqual([expect.stringContaining('switchMode.switched')])
+			expect(messages[0]).not.toContain('makeGate')
+		})
 	})
 
 	it('checks an eventPath through a triggered event against the derived guard (Q8, D381)', async () => {
