@@ -401,6 +401,22 @@ describe('examples, trial evaluation and example data (acceptance 2, 4, 8)', () 
 		expect((await ends([present]))[0]).toMatchObject({ boundaries: { rows: 1, domainEnds: { covered: 0, total: 1 } }, missing: [without] })
 	})
 
+	it('does not count a value the row gives when the Rule stops before it reads it', async () => {
+		// 沒有備註就停：同一列給了 0，但這條 Rule 沒有讀到訂單金額。另一條 Rule 在同一列讀了，算它自己的。
+		const both: JsonObject = { op: 'all', args: [given({ noun: 'note' }), { op: 'gt', args: [{ noun: 'orderTotal' }, int(10)] }] }
+		const noted = rule('tmp:u', { expression: { predicates: { isLargeNoted: { predicate: both } } } })
+		const plain = rule('tmp:o', { expression: { predicates: { isLarge: { predicate: { op: 'gt', args: [{ noun: 'orderTotal' }, int(10)] } } } } })
+		const rows = (list: readonly JsonObject[]): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: 'tmp:n', data: { title: '大單', given: ['有訂單'], when: ['看金額'], then: ['知道大不大'], demonstrates: ['tmp:u', 'tmp:o'], examples: { inputs: ['note', 'orderTotal'], expects: ['isLargeNoted', 'isLarge'], rows: list.map(item => ({ source: 'requirement', ...item })) } } as unknown as JsonObject })
+		const missing = async (list: readonly JsonObject[]) => {
+			const space = await workspace([noted, plain, rows(list)])
+			const report = await computeCoverage(await indexOf(space.engine))
+			return ['tmp:u', 'tmp:o'].map(alias => report.findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === space.ids[alias] && item.message.includes('orderTotal') && item.message.includes('declared min')).length)
+		}
+		const expects = { isLargeNoted: false, isLarge: false }
+		expect(await missing([{ values: { note: null, orderTotal: '0' }, expect: expects }])).toEqual([1, 0])
+		expect(await missing([{ values: { note: '急件', orderTotal: '0' }, expect: expects }])).toEqual([0, 0])
+	})
+
 	it('suggests a row for an end that only a definition without a value reaches', async () => {
 		// 訂單金額是 0 時沒有值：算得出來（沒有值），所以這一列補得到 0 這個端點。
 		const paid = { type: { type: 'integer', optional: true }, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'orderTotal' }, int(0)] }, then: { noun: 'orderTotal' }, else: ABSENT } }
@@ -505,6 +521,16 @@ describe('operations: effects, their conflicts and the rows after them (acceptan
 		expect(all.filter(item => item.level === 'error' || item.code.startsWith('example.mismatch') || item.code.startsWith('example.not'))).toEqual([])
 		const wrong = await workspace([OPERATION, guard, effect('tmp:e', { couponAmount: ABSENT, orderTotal: reduced }), operationScenario(rows('30'))])
 		expect((await found(wrong, 'tmp:s')).filter(item => item.code === 'example.mismatch').map(item => item.message.includes('computes no value after'))).toEqual([true])
+	})
+
+	it('counts the value after the operation for a Rule that is checked after it', async () => {
+		// 列給的是 30，用掉之後沒有值：invariant 讀到的是後者。
+		const invariant = rule('tmp:i', { anchors: [{ operationId: 'useCoupon', kind: 'invariant', outcome: 'used', predicate: 'gone' }], expression: { predicates: { gone: { predicate: not(given(amount)) } } } })
+		const used = { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '用券', given: ['有券'], when: ['使用 {{ref:useCoupon}}'], then: ['看到結果'], demonstrates: ['tmp:i'], examples: { inputs: ['couponAmount', 'orderTotal'], expects: [{ outcome: true }], rows: [{ source: 'requirement', values: { couponAmount: '30', orderTotal: '100' }, expect: { outcome: 'used' } }] } } } as unknown as SemanticOperation
+		const space = await workspace([OPERATION, guard, effect('tmp:e', { couponAmount: ABSENT, orderTotal: reduced }), invariant, used])
+		const report = await computeCoverage(await indexOf(space.engine))
+		const without = (alias: string) => report.findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === space.ids[alias] && item.message.includes('without a value')).length
+		expect([without('tmp:i'), without('tmp:g')]).toEqual([0, 1])
 	})
 
 	it('reports an effect that uses a value nothing guarantees, in a focused validation too', async () => {
