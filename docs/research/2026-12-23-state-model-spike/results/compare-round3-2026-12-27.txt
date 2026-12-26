@@ -1,0 +1,269 @@
+# compare/sweep.mjs，2026-12-27，CAP＝3000、LIMIT＝3000；三輪定案之後的引擎，驗算 46b01c4da
+# 第一批：改引擎時一直重跑的編號，12,200 份
+| 編號 | 份數 | 成立 | 確認過 | 不成立 | 確認過 | 沒有查完 | 寫不完整 |
+| 一般 | 2000 | 569 | 508 | 597 | 588 | 826 | 8 |
+| 20001–60001 的九組 | 900 | 346 | 314 | 401 | 394 | 153 | 0 |
+| 70001 起：很多主體共用資料 | 300 | 127 | 121 | 98 | 98 | 66 | 9 |
+| 80001 | 1000 | 244 | 240 | 362 | 348 | 300 | 94 |
+| 81001 | 300 | 120 | 120 | 180 | 180 | 0 | 0 |
+| 82001 | 300 | 138 | 138 | 159 | 159 | 3 | 0 |
+| 83001 | 300 | 87 | 87 | 174 | 174 | 39 | 0 |
+| 84001 | 300 | 60 | 60 | 154 | 149 | 86 | 0 |
+| 85001 | 300 | 86 | 64 | 92 | 92 | 122 | 0 |
+| 86001 | 300 | 110 | 110 | 50 | 50 | 140 | 0 |
+| 87001 | 300 | 28 | 28 | 76 | 75 | 196 | 0 |
+| 88001 | 300 | 161 | 161 | 36 | 36 | 103 | 0 |
+| 89001 | 300 | 175 | 175 | 20 | 20 | 105 | 0 |
+| 90001 | 300 | 109 | 109 | 189 | 189 | 2 | 0 |
+| 91001 | 1000 | 482 | 481 | 401 | 345 | 117 | 0 |
+| 92001 | 1000 | 403 | 403 | 475 | 466 | 122 | 0 |
+| 93001 | 1000 | 292 | 291 | 508 | 500 | 200 | 0 |
+| 94001 | 1000 | 467 | 467 | 421 | 375 | 112 | 0 |
+| 100001 起：加新寫法 | 1000 | 279 | 247 | 300 | 295 | 419 | 2 |
+
+分類（次數，後面是 invariant/reachability/recoverability/eventually/absence；「一份算一次」的是份數）
+6454	重放過	1442/2178/355/1192/1287
+4693	不成立	1449/280/355/1316/1293
+4533	一份算一次：不成立，驗算確認過	1449/159/355/1277/1293
+4283	成立	477/1662/1068/518/558
+4124	一份算一次：成立，驗算確認過	458/1655/1008/481/522
+3111	沒有查完	489/475/994/588/565
+2545	驗算也說成立（2 個）	450/0/1075/513/507
+2153	成立：第 2 段	116/1531/263/100/143
+2145	驗算也說成立（1 個）	341/0/945/421/438
+2138	沒有查完：驗算也是（2 個）	351/315/691/390/391
+1844	沒有查完：驗算也是（1 個）	296/269/620/337/322
+1797	成立：第 1 段	328/0/707/376/386
+657	驗算沒走完	75/33/256/171/122
+655	沒有查完：驗算沒走完（2 個）	74/108/232/138/103
+441	驗算放的主體個數不夠下結論，沒有反例（1 個）	100/0/139/97/105
+333	成立：第 3 段	33/131/98/42/29
+311	驗算也說不成立	0/311/0/0/0
+274	沒有查完：驗算沒走完（1 個）	28/50/112/49/35
+234	沒寫屬於誰：一樣	45/43/46/50/50
+169	只差驗算放的主體個數（引擎用「別的主體」看完，驗算的範圍裡也走不到）	0/169/0/0/0
+143	一份算一次：不成立，沒有確認，驗算放的範圍不夠	0/114/0/29/0
+119	一份算一次：成立，沒有確認，驗算沒走完	13/5/46/28/27
+116	驗算自己也得到	7/18/0/85/6
+113	寫不完整	25/23/23/18/24
+103	寫法不對：一樣	22/19/23/16/23
+100	放 3 個也沒有確認：沒走完	12/0/38/27/23
+97	漏報	19/13/30/12/23
+91	多放一個主體，仍然成立	10/0/55/12/14
+74	整份走完說沒有查完，篩過才成立	16/0/32/10/16
+71	驗算也說成立（3 個）	13/0/24/21/13
+60	名詞的值全部都放進來了，驗算仍然算限定	0/60/0/0/0
+43	驗算放的主體個數不夠下結論，沒有反例（2 個）	7/0/17/11/8
+38	一份算一次：成立，沒有確認，驗算放的範圍不夠	6/2/13/8/9
+35	放 3 個也沒有確認：碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過	6/0/14/8/7
+33	多放一個主體，驗算沒有定論	3/0/16/8/6
+30	做不完的保證：一樣	6/13/5/6/0
+23	反例的圈一直建立新的主體，驗算放的個數不夠	0/0/0/23/0
+17	一份算一次：不成立，沒有確認，驗算沒走完	0/7/0/10/0
+6	反例裡，保證還要對無限多個別的主體各做一次，驗算放的個數不夠	0/0/0/6/0
+5	放 1 個主體沒有定論，多放幾個也一樣：保證會一直建立主體，放幾個都超出，沒有確定的反例	0/0/1/4/0
+4	拿掉沒有人讀的參數才問得出來	0/4/0/0/0
+4	只放直接讀到的就成立，別的沒寫	0/0/0/0/4
+2	只差別的主體的起點沒有寫（走法沒有用到它的值）	0/2/0/0/0
+2	不一致	0/0/2/0/0
+2	一份算一次：成立，有不同	0/0/1/1/0
+1	放 1 個主體沒有定論，多放幾個走不完，也沒有相反的	0/0/1/0/0
+1	放 3 個也沒有確認：沒有寫屬於誰：cnt	0/0/0/0/1
+1	放 3 個也沒有確認：沒有寫屬於誰：flag	0/0/0/0/1
+1	放 3 個也沒有確認：只靠推不出來的一步、不知道的條件，或不能靠的保證	0/0/0/1/0
+1	讀法不同	0/0/0/1/0
+
+不同的（同一份可能好幾行；70112、93928 以外都是漏報）
+✘ 漏報 seed 100221 reachability 沒有查完 試過的範圍裡走不到 第 2 段 mix：驗算（1 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"flag":true},"for":{"kindOf":"X"}},"steps":[]} cnt 只試了 0、1、2、3、4 
+✘ 漏報 seed 100221 reachability 沒有查完 試過的範圍裡走不到 第 2 段 mix：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"flag":true},"for":{"kindOf":"X"}},"steps":[]} cnt 只試了 0、1、2、3、4 
+✘ 漏報 seed 100265 invariant 沒有查完 有推不出來的一步 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 100312 recoverability 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 100989 absence 沒有查完 有推不出來的一步 第 3 段 mix：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 1092 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 own：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"lo":1,"hi":1,"cnt#=n1":0,"flag#=n1":false},"for":{"acc":"n1"}},"steps":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 1092 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 own：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"lo":1,"hi":1,"cnt#=n1":0,"flag#=n1":false},"for":{"acc":"n1"}},"steps":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 1122 recoverability 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 1172 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 mix：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false},"for":{"acc":"n1"}},"steps":[{"kind":"call","operation":"makelife","params":{},"choices":{"acc":"n1"},"outcome":"ok"}]} 每一種主體最多 2 個 
+✘ 漏報 seed 1740 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 1898 eventually 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 lim＝2；每一種主體最多 2 個 
+✘ 漏報 seed 221 reachability 沒有查完 試過的範圍裡走不到 第 2 段 mix：驗算（1 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"flag":true},"for":{"kindOf":"X"}},"steps":[]} cnt 只試了 0、1、2、3、4 
+✘ 漏報 seed 221 reachability 沒有查完 試過的範圍裡走不到 第 2 段 mix：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"flag":true},"for":{"kindOf":"X"}},"steps":[]} cnt 只試了 0、1、2、3、4 
+✘ 漏報 seed 265 invariant 沒有查完 有推不出來的一步 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 312 recoverability 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 不一致 seed 70112 recoverability 成立  第 1 段 shared：驗算（1 個）說 unfinished 試過的走法到不了 assert（6 個狀態，一格 —）  
+✘ 不一致 seed 70112 recoverability 成立  第 1 段 shared：驗算（2 個）說 unfinished 試過的走法到不了 assert（28 個狀態，一格 —）  
+✘ 漏報 seed 80046 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（1 個）說 fails 全部看完也走不到 {"start":{"nouns":{},"for":{},"subjects":{"order":1}},"steps":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 80046 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{},"for":{},"subjects":{"order":1}},"steps":[]} 每一種主體最多 1 個 
+✘ 漏報 seed 80274 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 80505 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 84005 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84017 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84021 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84030 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84031 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84054 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84059 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84064 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84069 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84070 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84075 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84090 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84095 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84110 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84125 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84129 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84134 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84139 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84146 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84164 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84179 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84204 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84205 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84214 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84215 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84250 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84281 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84282 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84285 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84294 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 91052 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":0},"for":{"acc":"n1"}},"steps":[{"kind":"call","operation":"register","params":{"acc":"n1"},"choices":{},"outcome":"ok"},{"kind":"idle"}]} 每一種主體最多 2 個 
+✘ 漏報 seed 91088 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{"acc":"A"}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"},{"kind":"event","lifecycleId":"account","event":"close","subject":"A"}],"loop":[]} 設定 v
+✘ 漏報 seed 91092 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":0},"for":{"acc":"n1"}},"steps":[{"kind":"call","operation":"register","params":{"acc":"n1"},"choices":{},"outcome":"ok"},{"kind":"call","operation":"register","params":{"acc":"n2"},"choices":{},"outcome"
+✘ 漏報 seed 91391 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0},"for":{"acc":"n1"}},"steps":[]} 每一種主體最多 2 個 
+✘ 漏報 seed 91463 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"},{"kind":"event","lifecycleId":"account","event":"close","subject":"A"}],"loop":[]}  
+✘ 漏報 seed 91582 recoverability 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 91619 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 91860 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 92012 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92079 absence 沒有查完 有推不出來的一步 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92113 eventually 沒有查完 有推不出來的一步 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92157 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92173 eventually 沒有查完 有推不出來的一步 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92215 invariant 沒有查完 有推不出來的一步 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92257 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92282 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92367 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92414 absence 沒有查完 有推不出來的一步 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92422 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 92422 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 92457 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92502 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92522 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92582 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92652 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92687 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 92687 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 92749 absence 沒有查完 有推不出來的一步 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92805 invariant 沒有查完 有推不出來的一步 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92847 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+✘ 漏報 seed 92898 eventually 沒有查完 有推不出來的一步 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 92898 eventually 沒有查完 有推不出來的一步 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 92972 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 92972 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例   
+✘ 漏報 seed 93121 reachability 沒有查完 試過的範圍裡走不到 第 2 段 focus：驗算（1 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false 
+✘ 漏報 seed 93121 reachability 沒有查完 試過的範圍裡走不到 第 2 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false 
+✘ 漏報 seed 93298 eventually 沒有查完 有不確定的反例 第 2 段 focus：驗算（1 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[],"loop":[]} 設定 on＝true 
+✘ 漏報 seed 93298 eventually 沒有查完 有不確定的反例 第 2 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[],"loop":[]} 設定 on＝true 
+✘ 漏報 seed 93479 absence 沒有查完 有不確定的反例 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例  設定 on＝true 
+✘ 漏報 seed 93479 absence 沒有查完 有不確定的反例 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 on＝true 
+✘ 漏報 seed 93662 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（1 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false 
+✘ 漏報 seed 93662 recoverability 沒有查完 試過的範圍裡沒有路 第 2 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"flag":false,"off":false,"on":true},"for":{}},"steps":[]} 設定 off＝false 
+✘ 讀法不同 seed 93928 eventually 成立  第 3 段 focus：保證會一直建立主體：驗算（2 個）說 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例 每一種主體最多 2 個 
+✘ 漏報 seed 93964 absence 沒有查完 有不確定的反例 第 2 段 focus：驗算（1 個）說 holds 範圍全部看完，沒有反例  設定 on＝true 
+✘ 漏報 seed 93964 absence 沒有查完 有不確定的反例 第 2 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 on＝true 
+✘ 漏報 seed 94278 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"}],"loop":[]}  
+✘ 漏報 seed 94293 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{"acc":"A"}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"},{"kind":"idle"},{"kind":"call","operation":"promote","params":{"acc":"A"},"choices":{},
+✘ 漏報 seed 94573 eventually 沒有查完 有不確定的反例 第 3 段 focus：驗算（2 個）說 fails 有一種公平的走法，when 成立之後 assert 一直不成立 {"start":{"nouns":{"cnt":0},"for":{"acc":"A"}},"steps":[{"kind":"call","operation":"register","params":{},"choices":{"acc":"A"},"outcome":"ok"},{"kind":"call","operation":"promote","params":{"acc":"A"},"choices":{},"outcome":"ok"}]
+✘ 漏報 seed 989 absence 沒有查完 有推不出來的一步 第 3 段 mix：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 1 個 
+
+# 第二批：沒有跑過的編號，4,150 份
+| 編號 | 份數 | 成立 | 確認過 | 不成立 | 確認過 | 沒有查完 | 寫不完整 |
+| 一般 | 1000 | 278 | 253 | 299 | 289 | 419 | 4 |
+| 20001–60001 的九組 | 450 | 158 | 143 | 190 | 186 | 102 | 0 |
+| 70001 起：很多主體共用資料 | 200 | 78 | 76 | 75 | 75 | 41 | 6 |
+| 81001 | 200 | 80 | 80 | 120 | 120 | 0 | 0 |
+| 82001 | 200 | 91 | 91 | 106 | 106 | 3 | 0 |
+| 83001 | 200 | 61 | 61 | 114 | 114 | 25 | 0 |
+| 84001 | 200 | 43 | 43 | 106 | 104 | 51 | 0 |
+| 85001 | 200 | 71 | 48 | 63 | 63 | 66 | 0 |
+| 86001 | 200 | 74 | 74 | 39 | 39 | 87 | 0 |
+| 87001 | 200 | 9 | 9 | 55 | 52 | 136 | 0 |
+| 88001 | 200 | 112 | 112 | 26 | 26 | 62 | 0 |
+| 89001 | 200 | 112 | 112 | 17 | 17 | 71 | 0 |
+| 90001 | 200 | 86 | 86 | 112 | 112 | 2 | 0 |
+| 100001 起：加新寫法 | 500 | 149 | 131 | 133 | 128 | 214 | 4 |
+
+2022	重放過	500/653/52/390/427
+1455	不成立	504/54/52/415/430
+1431	一份算一次：不成立，驗算確認過	502/45/52/402/430
+1402	成立	132/598/347/161/164
+1319	一份算一次：成立，驗算確認過	116/595/316/146/146
+1279	沒有查完	191/176/428/252/232
+893	成立：第 2 段	63/571/140/55/64
+800	沒有查完：驗算也是（2 個）	127/102/274/143/154
+798	沒有查完：驗算也是（1 個）	130/109/272/137/150
+733	驗算也說成立（1 個）	108/0/333/160/132
+722	驗算也說成立（2 個）	106/0/332/149/135
+444	成立：第 1 段	64/0/192/98/90
+348	沒有查完：驗算沒走完（2 個）	31/48/131/82/56
+321	驗算沒走完	53/20/112/74/62
+163	沒有查完：驗算沒走完（1 個）	12/20/61/42/28
+107	沒寫屬於誰：一樣	20/24/22/25/16
+94	驗算放的主體個數不夠下結論，沒有反例（1 個）	14/0/44/11/25
+87	驗算也說不成立	0/87/0/0/0
+65	成立：第 3 段	5/27/15/8/10
+49	一份算一次：成立，沒有確認，驗算沒走完	12/1/15/9/12
+41	放 3 個也沒有確認：沒走完	10/0/13/9/9
+35	驗算放的主體個數不夠下結論，沒有反例（2 個）	4/0/20/5/6
+32	驗算也說成立（3 個）	4/0/15/8/5
+31	一份算一次：成立，沒有確認，驗算放的範圍不夠	4/0/16/5/6
+30	放 3 個也沒有確認：碰不到門檻：每一種主體最多 3 個，少放一個時比的兩邊沒有剛好相等過	4/0/16/5/5
+24	漏報	13/2/1/2/6
+23	多放一個主體，仍然成立	3/0/11/4/5
+23	整份走完說沒有查完，篩過才成立	8/0/7/8/0
+19	驗算自己也得到	2/2/0/12/3
+16	一份算一次：不成立，沒有確認，驗算沒走完	2/7/0/7/0
+15	多放一個主體，驗算沒有定論	2/0/4/4/5
+14	寫不完整	3/2/3/2/4
+12	做不完的保證：一樣	2/2/2/4/2
+9	不一致	0/5/0/4/0
+7	寫法不對：一樣	3/2/1/0/1
+6	一份算一次：不成立，沒有確認，驗算放的範圍不夠	0/0/0/6/0
+5	反例的圈一直建立新的主體，驗算放的個數不夠	0/0/0/5/0
+3	一份算一次：成立，有不同	0/2/0/1/0
+2	一份算一次：不成立，有不同	0/2/0/0/0
+1	規格有時間但主張無關，驗算不下結論	0/0/0/1/0
+1	只差驗算放的主體個數（引擎用「別的主體」看完，驗算的範圍裡也走不到）	0/1/0/0/0
+
+✘ 不一致 seed 102211 reachability 不成立  第 2 段 own：驗算（1 個）說 unfinished 範圍裡走不到，但有限定：數字的候選值（for {"person":"admin"}） 設定 cnt＝0 
+✘ 不一致 seed 102211 reachability 不成立  第 2 段 own：驗算（2 個）說 unfinished 範圍裡走不到，但有限定：數字的候選值（for {"person":"admin"}） 設定 cnt＝0 
+✘ 漏報 seed 102223 eventually 沒有查完 有推不出來的一步 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 漏報 seed 20120 invariant 沒有查完 有不確定的反例 第 2 段 own：驗算（2 個）說 fails 走得到不成立的時刻 {"start":{"nouns":{"hold":4,"now":0,"mark#=n1":null,"mark#=n2":null},"for":{"acc":"n1"},"now":0},"steps":[{"kind":"call","operation":"open","params":{"acc":"n1"},"choices":{},"outcome":"ok"},{"kind":"time","ticks":4},{"kind":"call","operation":"open","para
+✘ 漏報 seed 2223 eventually 沒有查完 有推不出來的一步 第 3 段 own：驗算（2 個）說 holds 範圍全部看完，沒有反例  每一種主體最多 2 個 
+✘ 不一致 seed 25113 eventually 成立  第 2 段 mix：驗算（1 個）說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例（118 個狀態，一格 360360） 時間每 30 分鐘一格；時間每 15 分鐘一格 
+✘ 不一致 seed 25113 eventually 成立  第 2 段 mix：驗算（2 個）說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例（368 個狀態，一格 360360） 時間每 30 分鐘一格；時間每 15 分鐘一格 
+✘ 不一致 seed 25113 eventually 成立  第 2 段 mix：驗算（1 個）說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例（214 個狀態，一格 180180） 時間每 30 分鐘一格；時間每 15 分鐘一格 
+✘ 不一致 seed 25113 eventually 成立  第 2 段 mix：驗算（2 個）說 unfinished 只靠推不出來的一步、不知道的條件，或不能靠的保證（超出範圍，或沒列主體），才有反例（656 個狀態，一格 180180） 時間每 30 分鐘一格；時間每 15 分鐘一格 
+✘ 漏報 seed 25130 invariant 沒有查完 有不確定的反例 第 2 段 own：驗算（2 個）說 fails 走得到不成立的時刻 {"start":{"nouns":{"hold":3,"now":0,"mark#=n1":null,"mark#=n2":null},"for":{"acc":"n1"},"now":0},"steps":[{"kind":"call","operation":"open","params":{},"choices":{},"outcome":"ok","who":{"acc":"n1"}},{"kind":"time","ticks":6},{"kind":"call","operation":"op
+✘ 不一致 seed 2831 reachability 不成立  第 2 段 own：驗算（1 個）說 unfinished 範圍裡走不到，但有限定：數字的候選值（for {"acc":"n1"}） 設定 cnt＝0 
+✘ 不一致 seed 45101 reachability 成立  第 2 段 own：重放：沒有一個時刻的 assert 確定成立；驗算說 fails 全部看完也走不到  open(n1)→ok
+✘ 不一致 seed 45136 reachability 成立  第 2 段 own：重放：沒有一個時刻的 assert 確定成立；驗算說 fails 全部看完也走不到  open(n1)→ok
+✘ 漏報 seed 84309 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84320 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84335 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84354 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84355 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84359 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84364 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84366 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84370 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84375 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84406 reachability 沒有查完 試過的範圍裡走不到 第 3 段 focus：驗算（2 個）說 fails 全部看完也走不到 {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84410 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84415 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84425 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84427 recoverability 沒有查完 試過的範圍裡沒有路 第 3 段 focus：驗算（2 個）說 fails 走得到、when 成立，之後怎麼走都到不了 assert {"start":{"nouns":{"cnt":0,"open":false},"for":{}},"steps":[]} 設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84429 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84434 absence 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84440 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84460 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
+✘ 漏報 seed 84465 invariant 沒有查完 每一種主體 1 個碰不到門檻 第 3 段 focus：驗算（2 個）說 holds 範圍全部看完，沒有反例  設定 open＝false；每一種主體最多 2 個 
