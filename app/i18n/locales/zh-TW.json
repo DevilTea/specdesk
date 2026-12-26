@@ -3200,7 +3200,8 @@
       "truncated": "共 {total} 列，只列出前 {shown} 列。",
       "boundaries": {
         "title": "邊界：",
-        "summary": "{rows} 列例子算到這條規則；兩邊都有例子的切換點 {thresholds}；有例子的值域端點 {ends}。"
+        "summary": "{rows} 列例子算到這條規則；兩邊都有例子的切換點 {thresholds}；有例子的值域端點 {ends}。",
+        "leftOut": "證明了寫不出例子、沒有算進去的：切換點 {thresholds} 個、值域端點 {ends} 個。"
       },
       "findings": "例子還沒涵蓋的地方",
       "collapsedFindings": "例子還有 {n} 個地方沒涵蓋 | 例子還有 {n} 個地方沒涵蓋",

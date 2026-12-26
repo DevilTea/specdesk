@@ -426,19 +426,21 @@ describe('examples, example data and reports over records (acceptance 4; D312, D
 
 	it('lists the ends of every field, and suggests rows that keep the other fields', async () => {
 		const { engine, ids } = await workspace([scenario([ROWS[0]])])
-		const uncovered = (await computeCoverage(await indexOf(engine))).findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === ids['tmp:r'])
+		const report = await computeCoverage(await indexOf(engine))
+		const uncovered = report.findings.filter(item => item.code === 'example.boundary_uncovered' && item.nodeId === ids['tmp:r'])
 		const messages = uncovered.map(item => item.message).join('\n')
 		for (const name of ['response.status', 'response.body', 'response.body.retry']) expect(messages).toContain(name)
 		const suggested: readonly unknown[] = uncovered.flatMap(item => item.suggestions ?? []).map(item => item.values[ids['tmp:response']!])
 		expect(suggested).toContainEqual(expect.objectContaining({ status: '100' }))
 		expect(suggested).toContainEqual(expect.objectContaining({ status: '599' }))
-		// 每個欄位各有自己的結論：建議的列真的碰到那個欄位的端點，走不到的理由寫的是那個欄位的端點。
+		// 每個欄位各有自己的結論：建議的列真的碰到那個欄位的端點；公式證明了到不了的端點不報（D538），`wrapped` 包著的那一份也是。
 		const of = (text: string) => uncovered.filter(item => item.message.includes(text))
 		const [retry] = of('noun response.body.retry at its declared max 9')
 		expect(retry!.suggestions!.map(item => item.values[ids['tmp:response']!])).toEqual([expect.objectContaining({ body: expect.objectContaining({ retry: '9' }) })])
 		expect(of('noun response.body.retry without a value')[0]!.suggestions!.map(item => item.values[ids['tmp:response']!])).toEqual([expect.objectContaining({ body: { code: expect.any(String) } })])
-		expect(of('normalized.status at its declared max 599')[0]!.message).toContain('No input can be on 599 (proved)')
-		expect(of('normalized.body.retry at its declared max 9')[0]!.message).not.toContain('599')
+		expect(of('normalized.status at its declared max 599')).toEqual([])
+		expect(of('normalized.body.retry at its declared max 9')[0]!.message).not.toContain('proved')
+		expect(report.rows.find(item => item.nodeId === ids['tmp:r'])!.boundaries!.leftOut).toEqual({ thresholds: 0, domainEnds: 2 })
 	})
 
 	it('counts a row that leaves an optional field out as the case without a value, however the Rule reads it (#347)', async () => {

@@ -9,6 +9,7 @@ import { closureOf, compileDefinitions, formulaValueType } from './expression-co
 import { storedPredicateReferences } from './expression-format'
 import { inputsBack, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
+import { lifecycleCompiledName } from './lifecycle-elements'
 import { fieldValueType, mayLack, valuePath, type StoredNounType, type StoredNumericType } from './noun-type'
 
 /**
@@ -20,7 +21,9 @@ import { fieldValueType, mayLack, valuePath, type StoredNounType, type StoredNum
  * - **決策表的切換點**和**值域端點**：組一個「那一欄（或那個名詞、公式）等於那個值」的 Predicate，問 `checkExpression` 它是不是永遠不成立：反例就是落在上面的
  *   輸入。列要算到這條 Rule 才算涵蓋（`boundary-coverage.ts`），所以條件另外帶上要一起求得出值的東西：決策表是其他的名詞、公式、Predicate 欄；名詞的值域端點是
  *   列算到這條 Rule 的每一種方式（`waysToReach`），一種一種試。Lifecycle 的狀態欄不是名詞，建議的列不填。
- * - **走不到**：證明沒有任何輸入落得上去的切換點或端點列在 `unreachable`，不給建議。它在邊界覆蓋裡照舊算沒涵蓋（W-03g1 的算法不動）。
+ * - **走不到**：證明沒有任何輸入落得上去的切換點或端點列在 `unreachable`，不給建議。這個證明的前提是要一起算的東西都求得出值，例子列卻不一定：定義後來求不出值，之前算過的
+ *   比較照樣算數。所以另外證明了「哪一列都落不上去」才標 `noRow`，覆蓋只扣掉這一種（D538，`coverage.ts`）：比較的門檻是它所在的定義在每一組合法的輸入上都求得出值；
+ *   決策表的欄是不看其他欄也證得出來；公式的端點本來就只算求得出的值。名詞的端點不標：端點本身一定是合法的值，走不到只是讀它的東西求不出值。
  * - 找不到、也證明不了沒有的，不給建議也不列走不到。編譯不過（validate 另有診斷）時整個邊界沒有建議。
  * - 結果依 Workspace 快取。`cost` 是用掉的抽樣預算（一個樣本算 1、一次證明算 1），呼叫端照它扣（覆蓋，`coverage.ts`）。
  */
@@ -28,6 +31,8 @@ export type BoundarySuggestions = Readonly<{
 	suggestions: readonly SuggestedExampleRow[]
 	/** 證明落不上去的切換點（寫法和 {@link UncoveredBoundary} 的 `missing` 相同）；值域端點是端點的值。 */
 	unreachable: readonly string[]
+	/** `unreachable` 列的，證明沒有任何例子列落得上去；沒有這個標記時，只證明了求得出值的輸入落不上去。 */
+	noRow?: true
 	cost: number
 }>
 
@@ -177,7 +182,11 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 			if (point.status === 'found') suggestions.push({ values: inputsBack(world, point.inputs), reason: 'boundary', note: `On ${label} for the ${site.operator} comparison in ${name}; fill in the expected values from the requirement.` })
 			else if (point.status === 'unreachable') unreachable.push(label)
 		}
-		return { suggestions, unreachable, cost }
+		if (unreachable.length === 0) return { suggestions, unreachable, cost }
+		const compiledName = lifecycleCompiledName(site.definition)
+		const defined = checkClaimResult(owner.handle, world.definition(site.definition)?.kind === 'formula' ? { kind: 'defined', formula: compiledName } : { kind: 'defined', predicate: compiledName })
+		cost += 1 + ('counts' in defined && defined.counts ? defined.counts.samples : 0)
+		return { suggestions, unreachable, ...(defined.status === 'proved' ? { noRow: true as const } : {}), cost }
 	}
 	if (missing.kind === 'threshold' && missing.site.kind === 'decision') {
 		const site = missing.site
@@ -186,13 +195,19 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 		const type = source ? typeOf(world, source) : undefined
 		if (!source || 'predicate' in source || !type) return NONE
 		const along = [...sources].filter(([column]) => column !== site.column).map(([, other]) => other)
+		let noRow = true
 		for (const point of missing.missing) {
 			const result = valueInputs(world, ruleId, source, type, point, along)
 			cost += result.cost
+			if (result.unreachable && along.length > 0 && noRow) {
+				const alone = valueInputs(world, ruleId, source, type, point, [])
+				cost += alone.cost
+				noRow = alone.unreachable
+			}
 			if (result.inputs) suggestions.push({ values: result.inputs, reason: 'boundary', note: `The decision table column at ${site.path} is ${point}; fill in the expected values from the requirement.` })
 			else if (result.unreachable) unreachable.push(point)
 		}
-		return { suggestions, unreachable, cost }
+		return { suggestions, unreachable, ...(unreachable.length > 0 && noRow ? { noRow: true as const } : {}), cost }
 	}
 	if (missing.kind !== 'domainEnd') return NONE
 	const end = missing.end
@@ -216,7 +231,7 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 		if (!result.unreachable || !way.closes) unreached = false
 	}
 	if (unreached) unreachable.push(end.value)
-	return { suggestions, unreachable, cost }
+	return { suggestions, unreachable, ...(unreached && end.kind === 'formula' ? { noRow: true as const } : {}), cost }
 }
 
 /**
