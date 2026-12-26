@@ -133,6 +133,9 @@ describe('values the types do not allow (1)', () => {
 		const [item] = await only(open, 'effect.result_out_of_range')
 		expect(item).toMatchObject({ level: 'advisory', kind: 'knownContradiction', path: '/outcomes/0', node: open.ids['tmp:go'], sampling: { claim: 'effect' } })
 		expect(item!.message).toContain(message)
+		// 先查效果和條件；需求真的允許這個值時才改型別（D523）。
+		expect(item!.message).toContain('Check the effect and the conditions of the operation first')
+		expect(item!.message).toContain('Change the type only if the requirement allows this value')
 		expect(item!.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}[^"]*(?=: The| has )/u)
 		expect(await replayed(open, 'effect.result_out_of_range')).toBe('broken')
 	})

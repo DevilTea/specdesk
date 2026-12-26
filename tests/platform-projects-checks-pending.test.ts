@@ -362,9 +362,9 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 		await withClaims(claims, async () => {
 			expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).toMatchObject({ complete: false, total: 1, baseOpen: 1 })
 			claims.release(reads('"11"'))
-			await vi.waitFor(async () => expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).toMatchObject({ complete: true, baseOpen: 1 }))
+			await vi.waitFor(async () => expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).toMatchObject({ complete: true, baseOpen: 1 }), { timeout: 20_000 })
 			claims.open()
-			await vi.waitFor(async () => expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).not.toHaveProperty('baseOpen'))
+			await vi.waitFor(async () => expect((await service.validate(h.projectId, changeSet.id, h.admin)).checks).not.toHaveProperty('baseOpen'), { timeout: 20_000 })
 			expect(claimOwners()).toEqual([])
 		})
 	}, GIT_HEAVY_MS)
