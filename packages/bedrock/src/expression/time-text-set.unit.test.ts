@@ -952,7 +952,7 @@ describe('the union of two set literals that share no value', () => {
 	})
 
 	it('still refuses everything else that shares no value, and says how to combine written values', () => {
-		const how = '; to combine values written here, list them in one set literal, or move one side into a formula that declares the set type'
+		const how = '; to combine values of the same enum written here, list them in one set literal, or move one side into a formula that declares the set type'
 		expect(messages(union(either(set('MON')), either(set('TUE')))))
 			.toEqual([`TYPE_MISMATCH No value of set {MON} is a value of set {TUE}${how}`])
 		expect(messages(union(either(set('MON')), set('TUE'))))

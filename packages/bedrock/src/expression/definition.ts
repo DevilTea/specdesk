@@ -925,7 +925,7 @@ function isSet(type: StaticType | undefined, path: SourcePath, context: Context)
 function setsOverlap(a: SetType, b: SetType, path: SourcePath, context: Context, union: boolean): boolean {
 	if (context.derived || a.values.length === 0 || b.values.length === 0 || a.values.some(value => b.values.includes(value)))
 		return true
-	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of set {${a.values.join(', ')}} is a value of set {${b.values.join(', ')}}${union && a.literal && b.literal ? '; to combine values written here, list them in one set literal, or move one side into a formula that declares the set type' : ''}`))
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of set {${a.values.join(', ')}} is a value of set {${b.values.join(', ')}}${union && a.literal && b.literal ? '; to combine values of the same enum written here, list them in one set literal, or move one side into a formula that declares the set type' : ''}`))
 	return false
 }
 
