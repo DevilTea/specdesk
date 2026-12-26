@@ -28,6 +28,7 @@ import { validateWith } from './validate'
  *   操作上的 condition、permission Rule，`eventPath` 經過被操作觸發的事件時推出的 guard 要看操作的結果的合成（D463 (4)）。
  * - `targetReferrerKinds`：和 `targetReferrers` 一樣，只讀指定種類的引用方（Rule 的事件錨點只要知道觸發那份 Lifecycle 的事件的操作，D463 (4)）。
  * - `targetHolders`：寫到的資源的這些關係的目標，一路往回讀引用它們的同一種資源（操作改的清單 → 有 ref 指到它的名詞），再讀引用那些資源的指定種類的資源（D519）。
+ * - `closureReferrers`：寫到的資源有指定的關係時，沿閉包讀進來的檔案（公式、`definedBy` 沿路的名詞）被哪些種類的資源引用，那些資源本身也讀進來（Rule 讀到的名詞是不是別的操作挑的，D528）。
  * - `targetReferencesReferrers`：經由 `targetReferences` 的這些關係讀進來的檔案，它們的引用方也讀進來（受測的操作觸發的 Lifecycle 上的錨點，D493 (1)）。
  * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule；W-03g1 加上狀態欄的 Lifecycle 上的
  *   invariant 錨點）時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄、錨點的 Predicate）。
@@ -143,6 +144,8 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 	const watchedTargetKinds = new Map<string, Set<string>>()
 	/** 寫到的資源的 `targetHolders` 關係的目標：持有者的種類 → 目標和要再讀的引用方的種類。 */
 	const heldTargets = new Map<string, { targets: Set<string>; referrers: Set<string> }>()
+	/** 寫到的資源的 `closureReferrers`：要讀閉包的引用方的種類。 */
+	const closureReferrers = new Set<string>()
 	const writtenNames = new Set<string>()
 	const targetFiles = new Set<string>()
 	/** 寫到的資源（和之後沿閉包讀進來的檔案）引用的目標、寫到的資源的元素 ID（W-03d）。 */
@@ -181,6 +184,7 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 			for (const kind of holders.referrers) known.referrers.add(kind)
 			heldTargets.set(holders.kind, known)
 		}
+		for (const reference of found.extracted.references) for (const kind of found.contributor.closureReferrers?.[reference.relation] ?? []) closureReferrers.add(kind)
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
 		for (const element of found.extracted.elements ?? []) writtenElements.add(element.id)
 		for (const reference of found.extracted.references) if (reference.element === true) referenced.add(reference.target)
@@ -371,6 +375,14 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 	}
 	for (const parent of parents) {
 		for (const path of filesOf(parent)) included.add(path)
+	}
+	// `closureReferrers`（D528）：閉包讀完之後，引用裡面任何一個檔案的這幾種資源，只要它本身。
+	if (closureReferrers.size > 0) {
+		const reached = new Set([...included].filter(path => path.endsWith('.json')).map(path => path.slice(path.lastIndexOf('/') + 1, -'.json'.length)))
+		for (const [contributor, entries] of listings) {
+			if (!closureReferrers.has(contributor.kind)) continue
+			for (const [path, value] of await parseCollection(contributor, entries)) if (value?.targets.some(target => reached.has(target)) === true) included.add(path)
+		}
 	}
 	// 文件資源（D460 的章清單）很小，一律讀進來：Feature 的 `chapter` 指到清單裡沒有的章時的 warning 要它。
 	for (const document of config.documents ?? []) included.add(document.path)

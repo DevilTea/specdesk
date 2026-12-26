@@ -113,6 +113,11 @@ describe('the condition for having an answer (1)', () => {
 		direct: op('lt', n('a'), n('b')),
 		asked: op('all', given(n('a')), op('lt', n('a'), n('b'))),
 		askedLate: op('all', op('lt', n('a'), n('b')), given(n('a'))),
+		// 前面問過有沒有值的，後面不用再問（D524）：同一筆才算問過，沒有值的那一支不算。
+		askedNot: op('any', given(n('a')), op('lt', n('a'), n('b'))),
+		askedRows: op('all', given(n('a')), list(op('gte', field('m'), n('a')))),
+		askedBoth: each('r', op('any', op('not', given(of('r', 'k'))), each('s', op('any', op('not', given(of('s', 'k'))), op('gte', of('s', 'k'), of('r', 'k')))))),
+		askedOne: each('r', op('any', op('not', given(of('r', 'k'))), each('s', op('gte', of('s', 'k'), of('r', 'k'))))),
 		either: op('any', op('gt', n('b'), int(0)), op('lt', n('a'), int(1))),
 		negated: op('not', op('gt', n('a'), int(1))),
 		divided: op('gt', quotient(int(4), n('b')), int(3)),
@@ -216,7 +221,7 @@ describe('the condition for having an answer (1)', () => {
 			}
 		}
 		// 每一個都至少有一組輸入求得出；除了先問過的，都有一組求不出。
-		const always = ['asked', 'branch', 'firstTags', 'followedAsked', 'nestedOuterAsked', 'presentFormula', 'listAllRead', 'listSettledRead', 'listQueueFirstRead', 'copiedRead']
+		const always = ['asked', 'askedRows', 'askedBoth', 'branch', 'firstTags', 'followedAsked', 'nestedOuterAsked', 'presentFormula', 'listAllRead', 'listSettledRead', 'listQueueFirstRead', 'copiedRead']
 		// 一定求得出，條件沒有化簡成 TRUE（`limit` 讀名詞、並列的結果相同）。
 		const settled = ['listOrderedSettledRead', 'listSameRead', 'listQueueRead', 'listOfList']
 		for (const key of Object.keys(PREDICATES)) expect([...seen.get(key)!].sort(), key).toEqual([...always, ...settled].includes(key) ? [true] : [false, true])

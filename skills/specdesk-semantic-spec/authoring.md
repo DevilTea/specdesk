@@ -37,6 +37,7 @@ A sentence that fits no pattern usually holds two requirements, or a design deci
 | `effect` | What does an outcome change or return? | Yes, with that outcome | — |
 | `data` | What does the event carry, what follows on the data? | — | An event that no operation triggers |
 | `invariant` | What always holds here? | Kept true by an outcome | In a state, or right after an event |
+| `choice` | What must a value the system picks itself meet? | Yes, with that outcome: see authoring/operation-values.md | — |
 | `shape` | Which fields does the data have? | On a noun: see authoring/data.md | — |
 
 - If an operation triggers a Lifecycle event, anchor on the operation, not on the event.

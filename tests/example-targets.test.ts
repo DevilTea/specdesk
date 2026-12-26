@@ -362,12 +362,12 @@ describe('the definitions an effect reads count for the expected values that go 
 	const number = { type: 'integer', min: '0', max: '999' }
 	const noun = (key: string, type: JsonObject, extra: JsonObject = {}): SemanticOperation => ({ op: 'create', kind: 'noun', alias: `tmp:${key}`, data: { key, title: key, definition: `${key} 的說明。`, type, ...extra } })
 	/** 買票：`points` 扣掉 `price`（超過 3 張是 `bulk`，否則是 `single`），`visits` 加 `visit`，`log` 用 `edit` 加一筆 `fee`。 */
-	const BUY = (set: JsonObject): readonly SemanticOperation[] => [
+	const BUY = (set: JsonObject, choices: readonly string[] = []): readonly SemanticOperation[] => [
 		noun('count', number), noun('points', number), noun('visits', number),
 		noun('log', { type: 'list', maxItems: 3, fields: [{ key: 'paid', type: number }] }),
 		noun('rest', number, { definedBy: { formula: 'restOf' } }),
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '買票', summary: '用點數買票。' } },
-		{ op: 'create', kind: 'operation', alias: 'tmp:buy', data: { key: 'buy', title: '買票', params: ['count'], outcomes: [{ key: 'bought', code: 'BOUGHT', title: '買到', kind: 'success', changes: Object.keys(set) }] } },
+		{ op: 'create', kind: 'operation', alias: 'tmp:buy', data: { key: 'buy', title: '買票', params: ['count'], outcomes: [{ key: 'bought', code: 'BOUGHT', title: '買到', kind: 'success', changes: Object.keys(set), ...(choices.length === 0 ? {} : { choices: [...choices] }) }] } },
 		{ op: 'create', kind: 'rule', alias: 'tmp:price', data: { parent: 'tmp:f', statement: '票價。', expression: { formulas: {
 			single: { type: number, expression: { op: 'mul', args: [{ noun: 'count' }, integer('10')] } },
 			bulk: { type: number, expression: integer('35') },
@@ -383,9 +383,9 @@ describe('the definitions an effect reads count for the expected values that go 
 	const POINTS: JsonObject = { op: 'sub', args: [{ noun: 'points' }, { formula: 'price' }] }
 	const VISITS: JsonObject = { op: 'add', args: [{ noun: 'visits' }, { formula: 'visit' }] }
 
-	async function buy(set: JsonObject, expects: readonly (JsonObject | string)[], rows: readonly JsonObject[], options: Readonly<{ inputs?: readonly string[]; more?: readonly SemanticOperation[]; budget?: number }> = {}) {
+	async function buy(set: JsonObject, expects: readonly (JsonObject | string)[], rows: readonly JsonObject[], options: Readonly<{ inputs?: readonly string[]; more?: readonly SemanticOperation[]; budget?: number; choices?: readonly string[] }> = {}) {
 		const { engine } = await expressionWorkspace(cleanup)
-		const ids = (await write(engine, [...BUY(set), ...options.more ?? [], { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '買票', when: ['顧客 {{ref:buy}}'], then: ['看到結果'], demonstrates: ['tmp:fx'], examples: { inputs: [...options.inputs ?? ['count', 'points', 'visits']], expects: [...expects], rows: [...rows] } } }])).aliases
+		const ids = (await write(engine, [...BUY(set, options.choices), ...options.more ?? [], { op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '買票', when: ['顧客 {{ref:buy}}'], then: ['看到結果'], demonstrates: ['tmp:fx'], examples: { inputs: [...options.inputs ?? ['count', 'points', 'visits']], expects: [...expects], rows: [...rows] } } }])).aliases
 		const report = await coverageOf(engine, options.budget)
 		return {
 			report, ids,
@@ -581,6 +581,28 @@ describe('the definitions an effect reads count for the expected values that go 
 			expect(short).toMatchObject({ formulas: { price: 'passed', single: 'passed' }, thresholds: ['passed'] })
 			expect(seen(short, 'tmp:tiered')).toEqual(HIT_ONLY)
 			expect(seen(await check('0'), 'tmp:tiered')).toEqual(PASSED)
+		})
+
+		it('the limits on a value the system picks count only what they read, and all of it for a row the budget skipped (D524)', async () => {
+			const gift = noun('gift', { type: 'integer', min: '0', max: '900' })
+			const within = (value: JsonObject): JsonObject => ({ op: 'lte', args: [{ noun: 'gift' }, value] })
+			const near = rule('tmp:near', { anchors: [{ operationId: 'buy', kind: 'choice', outcome: 'bought', predicate: 'near' }], expression: { predicates: { near: { predicate: { op: 'any', args: [within({ formula: 'price' }), within({ formula: 'tiered' }), within({ output: 'grade.fee' })] } } } } })
+			const more = [gift, tiered, table('grade', [{ noun: 'visits' }], { visits: '9' }), near]
+			const check = (gifts: readonly string[], budget?: number, inputs = ['count', 'points', 'visits']) => buy({ points: POINTS }, [{ outcome: true }], gifts.map(given => row({ ...Object.fromEntries(Object.entries(values).filter(([key]) => inputs.includes(key))), gift: given }, { outcome: 'bought' })), { inputs: [...inputs, 'gift'], more, choices: ['gift'], ...(budget === undefined ? {} : { budget }) })
+			const short = await check(['20'])
+			expect(short).toMatchObject({ formulas: { price: 'passed', single: 'passed', bulk: 'not_hit' }, thresholds: ['passed'] })
+			expect(results(short.report, short.ids['tmp:near']!, 'predicate')).toEqual([['near', 'passed']])
+			expect(seen(short, 'tmp:tiered')).toEqual({ formulas: ['not_hit'], thresholds: ['not_hit'], rows: 0 })
+			expect(branches(short, 'tmp:grade')).toEqual({ high: 'not_hit', low: 'no_expected' })
+			// 不合限制的值：前兩個都不成立，讀到最後一個。
+			const wrong = await check(['21'])
+			expect(results(wrong.report, wrong.ids['tmp:near']!, 'predicate')).toEqual([['near', 'mismatch']])
+			expect(seen(wrong, 'tmp:tiered')).toMatchObject({ formulas: ['inconclusive'], thresholds: ['inconclusive'] })
+			expect(branches(wrong, 'tmp:grade')).toEqual({ high: 'not_hit', low: 'inconclusive' })
+			// 沒有檢查的列：可能讀到的都是還沒檢查，包括讀到的表（這一列沒有給它的輸入，只有限制會讀到）。
+			const tight = await check(['20'], 0, ['count', 'points'])
+			expect(seen(tight, 'tmp:tiered')).toMatchObject({ formulas: ['unchecked'] })
+			expect(branches(tight, 'tmp:grade')).toEqual({ high: 'unchecked', low: 'unchecked' })
 		})
 
 		it('a noun that the column of a decision table does not read', async () => {

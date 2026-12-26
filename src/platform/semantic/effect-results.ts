@@ -4,11 +4,12 @@ import { isRecord } from '../../domain/validation'
 
 import { definedByOf } from './defined-by'
 import { callOnly, pairHolds } from './effect-values'
+import { underPicks } from './choice-checks'
 import { claimGate, claimLimitText, withoutResult, type ClaimGate } from './claim-plan'
 import type { ReplayedClaim } from './claim-slice'
 import { proveClaim } from './expression-check'
 import { closureOf, compileDefinitions } from './expression-compile'
-import { isListChange, isListMap } from './expression-format'
+import { isListChange, isListMap, type ExpressionReference } from './expression-format'
 import { ownSampling, settledIf, type SampledInputs } from './expression-sampling'
 import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
@@ -16,7 +17,7 @@ import { entryFits, listChange, listClash } from './list-map'
 import { refReferences, type StoredListType, type StoredNounType } from './noun-type'
 import { typeOnlyNouns } from './noun-uses'
 import { outcomeRepaired, outcomeReturns, type StoredOutcome } from './operation'
-import { checkClaim, checkEffectConflict, checkEffectValues, effectConflictSubjects, effectValueSubjects, foundBy, inPlace, mergedEffects, outcomeEffects, outcomePremise, proveProperty, readsReturned, referencesOf, replayOutcome, show, type ClaimPlace, type ConclusionCheck, type ConclusionClaim, type ConclusionFinding, type EffectRef, type InvalidPlace, type ReplayOutcome, type StoredConclusionProperty } from './operation-conclusions'
+import { checkClaim, checkEffectConflict, checkEffectValues, effectConflictSubjects, effectValueSubjects, foundBy, inPlace, mergedEffects, outcomeEffects, outcomePremise, proveProperty, type OutcomePremise, readsReturned, referencesOf, replayOutcome, show, type ClaimPlace, type ConclusionCheck, type ConclusionClaim, type ConclusionFinding, type EffectRef, type InvalidPlace, type ReplayOutcome, type StoredConclusionProperty } from './operation-conclusions'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { returnedOnlyAfter } from './examples-check'
 import { readByOperation } from './operation-returns'
@@ -219,7 +220,14 @@ async function ask(world: ExpressionWorld, subject: EffectResultSubject, asked: 
 	const property: StoredConclusionProperty = { followUp, sourceOnly: callOnly(world, subject.operation, all), holds: TRUE, ...(asked === 'linked' ? { given: nouns } : {}) }
 	// 好幾個 `effect` 改同一個名詞時只取合起來的那一份，其他的讀到什麼另外給。
 	const reads = effects.flatMap(({ effect }) => nouns.flatMap(noun => Object.hasOwn(effect.set, noun) ? referencesOf({ followUp: { [noun]: effect.set[noun] }, holds: TRUE }) : []))
-	const premise = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
+	const selected = await outcomePremise(world, subject.operation, subject.outcome, lifecycles)
+	return selected.status === 'complete' ? underPicks(world, subject, selected, [...referencesOf(property), ...reads], lifecycles, replay, premise => askUnder(world, subject, asked, lifecycles, { effects, nouns, claim, property, reads, premise }, replay)) : askUnder(world, subject, asked, lifecycles, { effects, nouns, claim, property, reads, premise: selected }, replay)
+}
+
+type Asked = Readonly<{ effects: readonly EffectRef[]; nouns: readonly string[]; claim: Extract<ConclusionClaim, { kind: 'fits' | 'linked' }>; property: StoredConclusionProperty; reads: readonly ExpressionReference[]; premise: OutcomePremise }>
+
+/** 在選到這個結果的前提下問一件事；系統挑的值（D524）的限制已經在前提裡。 */
+async function askUnder(world: ExpressionWorld, subject: EffectResultSubject, asked: ResultClaim, lifecycles: LifecycleDomainResolver, { effects, nouns, claim, property, reads, premise }: Asked, replay?: ExpressionInputs): Promise<ResultCheck> {
 	let cost = 0
 	/** 在這個前提下只證明（不抽樣），或只找一組檢查得到的輸入。 */
 	const under = async (given: unknown, only: 'proof' | 'witness' = 'proof'): Promise<ResultCheck> => {
@@ -409,7 +417,7 @@ export async function effectResultFindings(world: ExpressionWorld, operationId: 
 				...base,
 				kind: 'knownContradiction',
 				code: FOUND[asked].code,
-				message: `For inputs that select the outcome ${outcomeKey}, ${asked === 'fits' ? `the effects give ${shown} a value that its type does not allow` : `a ref of ${shown} points to no item after the effects`}: ${checked!.invalid === undefined ? '' : `${checked!.invalid}, for `}${show(verdict.inputs)}${verdict.followUp ? `, which become ${show(verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}). ${asked === 'fits' ? 'Check the effect and the conditions of the operation first: correct the effect, or add a condition that rules these inputs out. Change the type only if the requirement allows this value' : 'Change the refs in the same outcome, or add a condition that rules these inputs out'} (11 §7.4, D519).`,
+				message: `For inputs that select the outcome ${outcomeKey}, ${asked === 'fits' ? `the effects give ${shown} a value that its type does not allow` : `a ref of ${shown} points to no item after the effects`}: ${checked!.invalid === undefined ? '' : `${checked!.invalid}, for `}${show(world, verdict.inputs)}${verdict.followUp ? `, which become ${show(world, verdict.followUp)}` : ''} (found by ${foundBy(verdict.found)}). ${asked === 'fits' ? 'Check the effect and the conditions of the operation first: correct the effect, or add a condition that rules these inputs out. Change the type only if the requirement allows this value' : 'Change the refs in the same outcome, or add a condition that rules these inputs out'} (11 §7.4, D519).`,
 				sampling: { claim: 'effect', inputs: verdict.inputs, ...(verdict.followUp ? { followUp: verdict.followUp as SampledInputs } : {}), minimal: verdict.minimal, found: verdict.found },
 			})
 		}

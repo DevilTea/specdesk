@@ -10,7 +10,7 @@ import type { ClaimJob, ClaimSubject } from '../src/platform/semantic/claim-slic
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { checkMergeIndexes } from '../src/platform/derived-index/merge-check'
 import type { JsonObject } from '../src/domain/validation'
-import type { ValidationDiagnostic } from '../src/platform/derived-index/index'
+import type { DerivedIndex, ValidationDiagnostic } from '../src/platform/derived-index/index'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { whenChecked } from '../src/server/projects/claim-wait'
 import { requestChangeSetClaims, writtenChecks } from '../src/server/projects/workspace-validation'
@@ -122,7 +122,7 @@ describe('a validation that does not wait (D499)', () => {
 	})
 })
 
-/** 每一種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；`effect` 讀到沒給的值；操作後的值放不進型別；有條件的操作的結果；寫了 `assume` 的錨點。每一種都有反例。 */
+/** 每一種主張都有的內容：公式和 Predicate；兩個 `effect` 對同一個名詞；`effect` 之後的 invariant；`effect` 讀到沒給的值；操作後的值放不進型別；有條件的操作的結果；寫了 `assume` 的錨點；系統自己挑的值挑不到。每一種都有反例。 */
 async function everyKind() {
 	const { engine } = await expressionWorkspace(cleanup)
 	const int = (value: string) => ({ literal: { type: 'integer', value } })
@@ -133,7 +133,10 @@ async function everyKind() {
 		{ op: 'create', kind: 'noun', data: { key: 'total', title: '合計', definition: '合計。', type: { type: 'integer', min: '0', max: '9' } } },
 		{ op: 'create', kind: 'noun', data: { key: 'bonus', title: '加碼', definition: '加碼。', type: { type: 'integer', min: '0', max: '9', optional: true } } },
 		{ op: 'create', kind: 'noun', data: { key: 'extra', title: '另外', definition: '另外。', type: { type: 'integer', min: '0', max: '9' } } },
+		{ op: 'create', kind: 'noun', data: { key: 'picked', title: '挑的', definition: '挑的。', type: { type: 'integer', min: '0', max: '9' } } },
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+		{ op: 'create', kind: 'operation', alias: 'tmp:pick', data: { key: 'pick', title: '挑', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', choices: ['picked'] }] } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:above', data: { parent: 'tmp:f', statement: '比數量大。', anchors: [{ operationId: 'pick', kind: 'choice', outcome: 'done', predicate: 'above' }], expression: { predicates: { above: { predicate: { op: 'gt', args: [{ noun: 'picked' }, { noun: 'count' }] } } } } } },
 		{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf({ subject: { title: '燈', summary: '開關燈' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { turnOn: 'on' } }, on: { on: { turnOff: 'off' } } } } } as never) },
 		{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'add', title: '加', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', changes: ['count', 'total', 'extra'] }, { key: 'full', code: 'FULL', title: '滿了', kind: 'failure' }] } },
 		{ op: 'create', kind: 'rule', alias: 'tmp:room', data: { parent: 'tmp:f', statement: '還有空位。', anchors: [{ operationId: 'add', kind: 'condition', outcome: 'full', predicate: 'room' }], expression: { predicates: { room: { predicate: { op: 'lte', args: [{ noun: 'count' }, int('8')] } } } } } },
@@ -153,12 +156,12 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		const { index, world } = await everyKind()
 		const sampled = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.sampling)
 		const waited = await validateDerivedIndex(index)
-		expect(sampled(waited).map(item => item.code)).toEqual(expect.arrayContaining(['effect.conflict', 'effect.value_absent', 'effect.result_out_of_range', 'anchor.effect_breaks_invariant', 'anchor.assume_counterexample']))
+		expect(sampled(waited).map(item => item.code)).toEqual(expect.arrayContaining(['effect.conflict', 'effect.value_absent', 'effect.result_out_of_range', 'anchor.effect_breaks_invariant', 'anchor.assume_counterexample', 'operation.choice_impossible']))
 		const claims = holdClaims()
 		const gate = claimGate('now')
 		expect(sampled(await validateWith(index, gate))).toEqual([])
 		const all = claimsIn(world).map(item => JSON.stringify(item.subject)).sort()
-		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'effectValues', 'effectResult', 'outcomeSelection', 'invariant', 'anchor']))
+		expect(new Set(claimsIn(world).map(item => item.subject.kind))).toEqual(new Set(['definition', 'effect', 'effectValues', 'effectResult', 'outcomeSelection', 'invariant', 'anchor', 'choice']))
 		expect(gate.open.map(item => JSON.stringify(item.subject)).sort()).toEqual(all)
 		for (const item of sampled(waited)) expect(gate.open.some(open => open.node === item.node && item.path.startsWith(open.path) && open.target === item.target), `${item.code} ${item.path}`).toBe(true)
 		claims.open()
@@ -176,7 +179,7 @@ describe('every kind of claim goes through the gate (D499)', () => {
 		expect(claims.started).toEqual([])
 		expect([gate.open.length, gate.counts.skipped]).toEqual([0, total])
 		expect(skipped).toHaveLength(total)
-		expect(new Set(skipped.map(item => item.code))).toEqual(new Set(['formula.sampling_incomplete', 'anchor.sampling_incomplete', 'anchor.invariant_proof_incomplete', 'effect.conflict_check_incomplete', 'effect.value_check_incomplete', 'effect.result_check_incomplete', 'operation.selection_check_incomplete']))
+		expect(new Set(skipped.map(item => item.code))).toEqual(new Set(['formula.sampling_incomplete', 'operation.choice_check_incomplete', 'anchor.sampling_incomplete', 'anchor.invariant_proof_incomplete', 'effect.conflict_check_incomplete', 'effect.value_check_incomplete', 'effect.result_check_incomplete', 'operation.selection_check_incomplete']))
 	})
 
 	it('compares with the target branch by the stable place of an anchor, not by its position', async () => {
@@ -330,6 +333,35 @@ describe('claims with the same content are not the same claim (D526)', () => {
 			expect([broken(done.contradictions), done.open]).toEqual([[copy], []])
 			expect(broken(done.diagnostics).sort()).toEqual([ruleOf('one'), copy].sort())
 		}
+	})
+
+	it('makes the merge wait for a copied operation whose pick is impossible, and blocks its contradiction (D524)', async () => {
+		const operation = (key: string) => ({ key, title: '挑', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', choices: ['picked'] }] })
+		const above = (parent: string, key: string, name: string) => ({ parent, statement: '比數量大。', anchors: [{ operationId: key, kind: 'choice', outcome: 'done', predicate: name }], expression: { predicates: { [name]: { predicate: { op: 'gt', args: [{ noun: 'picked' }, { noun: 'count' }] } } } } })
+		const create = (kind: 'operation' | 'rule', alias: string, data: unknown) => ({ op: 'create', kind, alias, data }) as SemanticOperation
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases } = await write(engine, [
+			...['count', 'picked'].map(key => ({ op: 'create', kind: 'noun', data: { key, title: key, definition: key, type: { type: 'integer', min: '0', max: '9' } } }) as SemanticOperation),
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+			create('operation', 'tmp:op', operation('pick')), create('rule', 'tmp:above', above('tmp:f', 'pick', 'above')),
+		])
+		const [first, limit, feature] = [aliases['tmp:op']!, aliases['tmp:above']!, aliases['tmp:f']!]
+		const base = await indexOf(engine)
+		// 原本的改名，再照原本的名稱寫一份：複本讀到的內容和目標分支上的那一個完全相同（操作的名稱也在內容裡）。
+		await write(engine, [{ op: 'update', id: first, data: operation('old') as unknown as JsonObject }, { op: 'update', id: limit, data: above(feature, first, 'oldAbove') as unknown as JsonObject }], { [first]: await revisionOf(engine, 'operation', first), [limit]: await revisionOf(engine, 'rule', limit) })
+		const { aliases: added } = await write(engine, [create('operation', 'tmp:op', operation('pick')), create('rule', 'tmp:above', above(feature, 'tmp:op', 'above'))])
+		const [result, copy] = [await indexOf(engine), added['tmp:op']!]
+		const keyOf = (index: DerivedIndex, node: string) => claimStatus(indexWorld(index), claimsIn(indexWorld(index)).find(item => item.subject.kind === 'choice' && item.holder === node)!.subject)!.key
+		expect(keyOf(result, copy)).toBe(keyOf(base, first))
+		const asked = await checkMergeIndexes({ result, base })
+		expect(asked.contradictions).toEqual([])
+		expect(asked.open.filter(item => item.subject.kind === 'choice').map(item => item.node)).toEqual([first, copy])
+		await settle(asked.open)
+		let done = await checkMergeIndexes({ result, base })
+		// 原本就有的那一個拿到目標分支重放。
+		await settle(done.open)
+		done = await checkMergeIndexes({ result, base })
+		expect([done.open, done.contradictions.map(item => [item.code, item.node])]).toEqual([[], [['operation.choice_impossible', copy]]])
 	})
 
 	it('does not wait for any kind of claim the merge does not touch', async () => {

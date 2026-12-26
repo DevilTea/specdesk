@@ -361,7 +361,7 @@ async function operationReadView(source: SemanticSource, data: JsonObject): Prom
 	const list = async (value: unknown): Promise<JsonValue> => Array.isArray(value) ? Promise.all(value.map(ref)) : value as JsonValue
 	const out: Record<string, JsonValue> = { ...data }
 	if (Object.hasOwn(data, 'params')) out.params = await list(data.params)
-	if (Array.isArray(data.outcomes)) out.outcomes = await Promise.all(data.outcomes.map(async outcome => isRecord(outcome) ? { ...outcome, ...(Object.hasOwn(outcome, 'changes') ? { changes: await list(outcome.changes) } : {}), ...(Object.hasOwn(outcome, 'returns') ? { returns: await list(outcome.returns) } : {}) } as JsonObject : outcome))
+	if (Array.isArray(data.outcomes)) out.outcomes = await Promise.all(data.outcomes.map(async outcome => isRecord(outcome) ? { ...outcome, ...(Object.hasOwn(outcome, 'changes') ? { changes: await list(outcome.changes) } : {}), ...(Object.hasOwn(outcome, 'returns') ? { returns: await list(outcome.returns) } : {}), ...(Array.isArray(outcome.choices) ? { choices: await Promise.all(outcome.choices.map(async choice => isRecord(choice) ? { ...choice, noun: await ref(choice.noun) } as JsonObject : choice)) } : {}) } as JsonObject : outcome))
 	return operationKeyView(out as JsonObject)
 }
 

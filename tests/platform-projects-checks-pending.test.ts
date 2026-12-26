@@ -391,6 +391,31 @@ describe.each(TEST_DATABASE_KINDS)('claims without a result on %s', (kind) => {
 		expect(await validate(changeSet.id)).toMatchObject({ mergeBlocked: false })
 	}, GIT_HEAVY_MS)
 
+	it('says the same about a value the system can never pick: not known while it is checked, then blocked (D524)', async () => {
+		const { h, feature, batch } = await setup()
+		const changeSet = await batch(async () => ({ operations: [
+			{ op: 'create', kind: 'noun', data: { key: 'picked', title: '挑的', definition: '挑的。', type: { type: 'integer', min: '0', max: '9' } } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:op', data: { key: 'pick', title: '挑', outcomes: [{ key: 'done', code: 'DONE', title: '好了', kind: 'success', choices: ['picked'] }] } },
+			{ op: 'create', kind: 'rule', data: { parent: feature, statement: '比數量大。', anchors: [{ operationId: 'pick', kind: 'choice', outcome: 'done', predicate: 'above' }], expression: { predicates: { above: { predicate: { op: 'gt', args: [{ noun: 'picked' }, { noun: 'count' }] } } } } } },
+		] }))
+		const validate = (wait: boolean) => validator(h).validate(h.projectId, changeSet.id, h.admin, { wait })
+		const claims = holdClaims()
+		await withClaims(claims, async () => {
+			// Rule 的 Predicate 和挑不挑得到。
+			expect(await validate(false)).toMatchObject({ mergeBlocked: null, checks: { complete: false, mergeOpen: 2 } })
+			expect(await pendingOf(h, changeSet.id)).toMatchObject({ code: 'merge.checks_pending' })
+			// 只剩挑不挑得到還沒算完時，還是不知道。
+			claims.release(job => job.subject.kind !== 'choice')
+			await vi.waitFor(async () => expect(await validate(false)).toMatchObject({ mergeBlocked: null, checks: { complete: false, mergeOpen: 1 } }), { timeout: 20_000 })
+			claims.open()
+			const found = await validate(true)
+			expect(found).toMatchObject({ mergeBlocked: true, summary: { errors: 0 }, checks: { complete: true } })
+			expect(found.checks).not.toHaveProperty('mergeOpen')
+			expect(blockingOf(found)).toEqual([['operation.choice_impossible', changeSet.aliases['tmp:op'], '/outcomes/0/choices']])
+			expect(await refusedFor(h, changeSet.id)).toEqual(blockingOf(found))
+		})
+	}, GIT_HEAVY_MS)
+
 	it('says blocked by an error with the same diagnostics the merge refuses with (22 §3, D110)', async () => {
 		const { h, batch } = await setup()
 		const missing = '01890a5d-ac96-774b-bcce-b302099a8057'

@@ -8,13 +8,13 @@ import { EXAMPLES_FIELD, examplesReferences } from './examples'
 import { expressionReferences } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { nounFieldReferences, refReferences } from './noun-type'
-import { OPERATION_CHANGES_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, operationReferences } from './operation'
+import { OPERATION_NOUN_RELATIONS, operationReferences } from './operation'
 
 /**
  * 只當型別用的名詞（11 §7.4〔共識：D520〕）：別的名詞的欄位、公式或決策表的輸出沿用它的型別，規格裡卻沒有任何地方用到它的值。這種名詞不當成存著的資料，不問它的 ref 指不指得到，改問沿用它的
  * 名詞。用到值的地方：
  *
- * - 操作的 `params`、`changes`、`returns`。
+ * - 操作的 `params`、`changes`、`returns`、`choices`。
  * - Rule 的公式、Predicate、性質、`effect`、錨點的 `assume` 和決策表的欄。沿定義讀到的也在裡面：定義本身就寫在某一條 Rule 裡。
  * - 例子表的欄（包括 after 欄），和以它為型別的範例資料。
  * - 別的名詞有 ref 指到它：ref 指到的是它的一筆資料，不是沿用型別。指到自己的不算；沿用它的名詞、公式和決策表的輸出裡同一個 ref 指到的還是它，所以算。
@@ -28,7 +28,7 @@ export function typeOnlyNouns(world: ExpressionWorld): ReadonlySet<string> {
 }
 
 const cache = new WeakMap<ExpressionWorld, ReadonlySet<string>>()
-const OPERATION_NOUNS: ReadonlySet<string> = new Set([OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION])
+const OPERATION_NOUNS: ReadonlySet<string> = new Set(OPERATION_NOUN_RELATIONS)
 
 function computeTypeOnly(world: ExpressionWorld): ReadonlySet<string> {
 	const typed = new Set<string>()

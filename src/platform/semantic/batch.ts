@@ -245,6 +245,10 @@ export class SemanticBatchError extends Error {
 	}
 }
 
+/** 一個操作的兩份清單列了同一個名詞（`operation.ts`）：訊息說的是名詞，用名稱（{@link Batch.withNounNames}）。 */
+const NOUN_CONFLICT_CODES: ReadonlySet<string> = new Set(['semantic.operation_choice_conflict', 'semantic.operation_returns_param', 'semantic.operation_returns_changed'])
+const UUID_IN_TEXT = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gu
+
 /** 套用一批操作；整批成功才寫入。拒絕時丟出 {@link SemanticBatchError}。 */
 export async function applySemanticBatch(engine: FileNativePersistence, input: SemanticBatchInput, options: SemanticBatchOptions = {}): Promise<SemanticBatchResult> {
 	if (input.operations.length === 0 || input.operations.length > MAX_SEMANTIC_BATCH_OPERATIONS)
@@ -262,12 +266,17 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const results: SemanticOperationResult[] = []
 	await batch.prepareLifecycles(resolved.operations, resolved.assigned)
 	const operations = await batch.resolveLifecycleRefs(resolved.operations, resolved.assigned)
-	for (const [index, operation] of operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	try {
+		for (const [index, operation] of operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	}
+	catch (error) {
+		throw await batch.withNounNames(error, resolved.keys)
+	}
 	await batch.resolveKeys(resolved.keys)
 	await batch.resolveExpressions()
 	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
-	const resources = await batch.write(writes, batch.planChapters())
+	const resources = await batch.write(writes, batch.planChapters()).catch(async (error: unknown) => { throw await batch.withNounNames(error, resolved.keys) })
 	const hints = resolved.hints.map((hint): SemanticBatchDiagnostic => ({ code: 'semantic.text_looks_like_ref', path: hint.path, message: hint.message, level: 'advisory', kind: 'information', resource: { kind: results[hint.index]!.kind as SemanticStoredKind, id: results[hint.index]!.id } }))
 	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources, diagnostics: [...hints, ...batch.lifecycleDiagnostics()] }
 }
@@ -327,7 +336,7 @@ const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
 type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[]; refPaths: string[]; fieldPaths: string[]; nounPaths: string[]; operationPaths: string[]; whenPaths: string[] }>
 
 /**
- * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`、`returns`（D463），`operationPaths` 是錨點的 `operationId`（D463、D489），
+ * 一個用 `key` 寫的引用的空白紀錄（{@link KeyReference}）。`nounPaths` 是操作的 `params`、`changes`、`returns`、`choices`（D463、D524），`operationPaths` 是錨點的 `operationId`（D463、D489），
  * `whenPaths` 是 Scenario `when` 步驟的 `{{ref:…}}`（名詞或受測的操作，D490 (1)）。
  */
 function keyReference(key: string, placeholder: string): KeyReference {
@@ -459,7 +468,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			return Object.hasOwn(anchor, 'lifecycleId') ? { ...anchor, lifecycleId: ref(anchor.lifecycleId, `${path}/${index}/lifecycleId`) } : anchor
 		})
 		: value
-	// 操作（D463）：`params`、結果的 `changes`、`returns` 寫名詞；`events[].lifecycleId`、`creates` 寫 Lifecycle 的 ID 或代號。
+	// 操作（D463）：`params`、結果的 `changes`、`returns` 寫名詞，`choices` 寫 `{ noun, fresh? }` 或只寫名詞（存成 `{ noun }`，D524）；`events[].lifecycleId`、`creates` 寫 Lifecycle 的 ID 或代號。
 	const outcomes = (value: unknown, path: string): unknown => Array.isArray(value)
 		? value.map((outcome, index) => {
 			if (!isRecord(outcome)) return outcome
@@ -467,6 +476,13 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			const copy: Record<string, unknown> = { ...outcome }
 			if (Object.hasOwn(copy, 'changes')) copy.changes = nounList(copy.changes, `${at}/changes`)
 			if (Object.hasOwn(copy, 'returns')) copy.returns = nounList(copy.returns, `${at}/returns`)
+			if (Array.isArray(copy.choices)) {
+				copy.choices = copy.choices.map((choice, position) => {
+					const only = typeof choice === 'string' || (isRecord(choice) && !Object.hasOwn(choice, 'noun') && Object.keys(choice).length > 0 && Object.keys(choice).every(field => field === 'id' || field === 'key'))
+					if (only) return { noun: keyed(choice, `${at}/choices/${position}`, 'nounPaths') }
+					return isRecord(choice) && Object.hasOwn(choice, 'noun') ? { ...choice, noun: keyed(choice.noun, `${at}/choices/${position}/noun`, 'nounPaths') } : choice
+				})
+			}
 			if (Array.isArray(copy.events)) copy.events = copy.events.map((event, position) => isRecord(event) && Object.hasOwn(event, 'lifecycleId') ? { ...event, lifecycleId: ref(event.lifecycleId, `${at}/events/${position}/lifecycleId`) } : event)
 			if (Object.hasOwn(copy, 'creates')) copy.creates = ref(copy.creates, `${at}/creates`)
 			return copy
@@ -1061,7 +1077,7 @@ class Batch {
 				ids.set(entry.placeholder, found.id)
 				continue
 			}
-			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : /\/returns\/\d+$/u.test(path) ? 'an outcome\'s returns name nouns (11 §2)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
+			const nounPlace = (path: string) => path.endsWith('/nounId') ? 'a shape anchor names the noun whose fields it is about (11 §7.3)' : /\/returns\/\d+$/u.test(path) ? 'an outcome\'s returns name nouns (11 §2)' : /\/choices\/\d+(?:\/noun)?$/u.test(path) ? 'an outcome\'s choices name nouns: [{ noun: <key> }] (11 §2, D524)' : 'an operation\'s params and changes name nouns (11 §2, D463)'
 			for (const path of entry.nounPaths) {
 				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the noun's internal ID, or rename all but one first.` })
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; ${nounPlace(path)}.` })
@@ -1112,13 +1128,13 @@ class Batch {
 			if ((type.type === 'list' || type.type === 'record') && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }
 			return type
 		}
-		// 操作的 `params`、`changes`、`returns`（D463）和錨點的 `operationId`。
+		// 操作的 `params`、`changes`、`returns`、`choices`（D463）和錨點的 `operationId`。
 		const swapId = (value: unknown) => typeof value === 'string' && ids.has(value) ? ids.get(value)! : value
 		for (const working of this.resources.values()) {
 			if (working.kind === 'operation') {
 				const data: Record<string, unknown> = { ...working.data }
 				if (Array.isArray(data.params)) data.params = data.params.map(swapId)
-				if (Array.isArray(data.outcomes)) data.outcomes = data.outcomes.map(outcome => isRecord(outcome) ? { ...outcome, ...(Array.isArray(outcome.changes) ? { changes: outcome.changes.map(swapId) } : {}), ...(Array.isArray(outcome.returns) ? { returns: outcome.returns.map(swapId) } : {}) } : outcome)
+				if (Array.isArray(data.outcomes)) data.outcomes = data.outcomes.map(outcome => isRecord(outcome) ? { ...outcome, ...(Array.isArray(outcome.changes) ? { changes: outcome.changes.map(swapId) } : {}), ...(Array.isArray(outcome.returns) ? { returns: outcome.returns.map(swapId) } : {}), ...(Array.isArray(outcome.choices) ? { choices: outcome.choices.map(choice => isRecord(choice) ? { ...choice, noun: swapId(choice.noun) } : choice) } : {}) } : outcome)
 				working.data = data as JsonObject
 			}
 			for (const field of ['operationId', 'nounId']) {
@@ -2240,6 +2256,28 @@ class Batch {
 				return path === `/operations/${index}` && item.path !== '' ? { ...item, path, message: `${item.message} (${where} at ${item.path})` } : { ...item, path }
 			}))
 		}
+	}
+
+	/**
+	 * 操作的兩份清單列了同一個名詞時（{@link NOUN_CONFLICT_CODES}），訊息裡的名詞 ID 換成名稱：檢查只看得到 ID，而且用名稱寫的名詞這時還是配發的暫時 ID，作者認不得。讀不到名稱的維持原樣。
+	 */
+	async withNounNames(error: unknown, keys: ReadonlyMap<string, KeyReference>): Promise<unknown> {
+		if (!(error instanceof SemanticBatchError) || !error.diagnostics.some(item => NOUN_CONFLICT_CODES.has(item.code))) return error
+		const names = new Map([...keys.values()].map(entry => [entry.placeholder, entry.key]))
+		const diagnostics: Diagnostic[] = []
+		for (const item of error.diagnostics) {
+			if (!NOUN_CONFLICT_CODES.has(item.code)) {
+				diagnostics.push(item)
+				continue
+			}
+			for (const [id] of item.message.matchAll(UUID_IN_TEXT)) {
+				if (names.has(id)) continue
+				const key = (await this.loadResource(id).catch(() => undefined))?.data.key ?? this.aliasOf.get(id)
+				if (typeof key === 'string') names.set(id, key)
+			}
+			diagnostics.push({ ...item, message: item.message.replaceAll(UUID_IN_TEXT, id => names.get(id) ?? id) })
+		}
+		return new SemanticBatchError(error.code, error.message, diagnostics)
 	}
 
 	/** `implicit`：工具機械地改寫（見 {@link Working.implicit}），不算呼叫端的操作。 */

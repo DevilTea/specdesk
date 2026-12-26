@@ -1,6 +1,7 @@
 import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { anchorsOf } from './anchors'
 import { breather } from './breather'
+import { choiceSubjects } from './choice-checks'
 import { activeClaimLimit, CLAIM_LIMIT_VARIABLE } from './check-limits'
 import { claimStatus, type ClaimStatus } from './claim-runner'
 import type { ClaimSubject } from './claim-slice'
@@ -12,7 +13,7 @@ import { outcomeSelectionSubject } from './outcome-selection'
 /**
  * 一份內容要檢查哪些主張、現在有哪些結果（D499）。
  *
- * - **要檢查的主張**（{@link claimsIn}）：沒有刪除的 Rule 的公式、Predicate、性質、寫了 `assume` 的錨點、錨在操作上的 invariant、`effect` 會不會讀到沒給的值，操作的 `effect` 比對，操作後的值合不合型別（D519），和有沒有輸入選得到每個結果（D531）。邊界的建議列和規格
+ * - **要檢查的主張**（{@link claimsIn}）：沒有刪除的 Rule 的公式、Predicate、性質、寫了 `assume` 的錨點、錨在操作上的 invariant、`effect` 會不會讀到沒給的值，操作的 `effect` 比對、系統挑不挑得到值（D524），操作後的值合不合型別（D519），和有沒有輸入選得到每個結果（D531）。邊界的建議列和規格
  *   mutation 不算，它們不產生要擋的診斷。
  * - **數量的上限**（{@link activeClaimLimit}）：超過時照持有它的資源的 ID 取前面的，其他的是檢查沒有完成。只看內容，不看誰先算、哪些改到，所以同樣的內容在變更集、長期分支和
  *   重開之後都檢查同樣的主張。ID 是 UUIDv7，後建立的排在後面：真的碰到上限時，沒有檢查的是比較新的 Rule。
@@ -55,6 +56,7 @@ function enumerate(world: ExpressionWorld): readonly PlannedClaim[] {
 	}
 	for (const operation of world.operations()) {
 		for (const { outcome, noun } of effectConflictSubjects(world, operation.id)) found.push({ subject: { kind: 'effect', operation: operation.id, outcome, noun }, holder: operation.id })
+		for (const { outcome } of choiceSubjects(world, operation.id)) found.push({ subject: { kind: 'choice', operation: operation.id, outcome }, holder: operation.id })
 		for (const { outcome, noun } of effectResultSubjects(world, operation.id)) results.push({ subject: { kind: 'effectResult', operation: operation.id, outcome, noun }, holder: operation.id })
 		if (outcomeSelectionSubject(world, operation.id)) selections.push({ subject: { kind: 'outcomeSelection', operation: operation.id }, holder: operation.id })
 	}
@@ -135,6 +137,7 @@ const LIMITED: Readonly<Record<ClaimSubject['kind'], boolean>> = {
 	effect: true,
 	effectValues: true,
 	effectResult: true,
+	choice: true,
 	outcomeSelection: true,
 	invariant: true,
 	boundary: false,

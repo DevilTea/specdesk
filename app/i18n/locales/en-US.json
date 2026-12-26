@@ -571,7 +571,7 @@
       "too_many_targets": "A relation names more targets than allowed.",
       "too_many_events": "A Scenario's event path has more events than allowed.",
       "too_many_anchors": "A Rule has more anchors than allowed.",
-      "anchor_kind_target": "This kind of anchor cannot target that: on a Lifecycle, condition, data and permission anchors target an event and invariant anchors an event or a state; an anchor on an operation must be a condition, permission, effect or invariant anchor; an anchor on a noun must be a shape anchor.",
+      "anchor_kind_target": "This kind of anchor cannot target that: on a Lifecycle, condition, data and permission anchors target an event and invariant anchors an event or a state; an anchor on an operation must be a condition, permission, effect, invariant or picked value anchor; an anchor on a noun must be a shape anchor.",
       "duplicate_anchor": "The same anchor is listed twice on this Rule. Write one anchor per noun, with every field it is about.",
       "decision_table_too_large": "The decision table has more columns, outputs, guards, rules or infeasible combinations than allowed; split the table.",
       "decision_table_invalid": "The decision table is not valid: check its columns, outputs, rules, cells, hit policy and guards.",
@@ -619,7 +619,9 @@
       "operation_too_large": "This operation has too many outcomes, events or nouns.",
       "operation_when_unavailable": "The outcome used when the event is unavailable must be a failure outcome of this operation.",
       "operation_returns_changed": "The operation both returns and changes the same noun. Changes are stored data and returned values belong to one call only, so keep one of the two.",
-      "operation_returns_param": "The same noun is both a parameter and a returned value of the operation. The caller gives parameters, so keep one of the two."
+      "operation_returns_param": "The same noun is both a parameter and a returned value of the operation. The caller gives parameters, so keep one of the two.",
+      "operation_choice_conflict": "The system picks this noun, which the operation also has as a parameter, a change or a returned value. A picked value belongs to one call; to store or return it, set another noun to it with an effect.",
+      "anchor_choice_predicate": "A “picked value” anchor needs a Predicate that says what the picked value must meet."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -761,6 +763,9 @@
       "operation_reads_triggered_state": "A condition or permission Rule reads the state of a Lifecycle this operation triggers; that state only changes after the operation.",
       "operation_reads_created_state": "A condition or permission Rule reads the state of a Lifecycle this operation creates; before the operation the subject does not exist.",
       "operation_reads_returned_noun": "A condition or permission Rule reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
+      "operation_reads_chosen_noun": "The Rule reads, directly or through another definition, a noun the system picks, and it has no value here: conditions and permissions are judged before anything is picked, and other Rules can read only what their own outcome picks.",
+      "operation_reads_unsourced_noun": "The Rule reads, directly or through another definition, a noun that only another operation picks. This operation does not list it and no operation stores it, so it has no value here.",
+      "choice_reads_no_choice": "This Rule limits what the system picks, but its Predicate reads none of the nouns this outcome picks, so it limits nothing.",
       "event_triggered_by_operation": "The anchor is on an event an operation triggers; anchors for such events belong on the operation."
     },
     "expression": {
@@ -911,6 +916,8 @@
       "value_check_incomplete": "Whether an effect uses a value that is not given was not checked.",
       "result_out_of_range": "For some inputs that select the outcome, the effects give the noun a value its type does not allow: out of range, a repeated identity, too many items, or a value where its condition does not hold.",
       "ref_target_missing": "For some inputs that select the outcome, a ref of this noun points to no item afterwards, for example because that item was removed. Change the refs in the same outcome, or add a condition that rules these inputs out.",
+      "reads_unpicked_noun": "The effect reads, directly or through another definition, a noun this outcome does not pick. It has a value only in an outcome that picks it.",
+      "reads_unsourced_noun": "The effect reads, directly or through another definition, a noun that only another operation picks. This operation does not list it and no operation stores it, so it has no value here.",
       "result_check_incomplete": "Whether the values after the outcome fit their types, or whether every ref still points to an item, was not fully checked.",
       "change_unlisted": "The effect changes a noun that neither the outcome’s changes nor its returned nouns list.",
       "reads_returned_noun": "The effect reads, directly or through another definition, a noun this operation returns, which has no value before the operation. Read what it is computed from instead.",
@@ -928,6 +935,13 @@
       "change_not_computed": "The outcome changes this noun, but no effect of the outcome says to what and it has no definition that computes it, so the model does not know its value after the operation and checks nothing about it.",
       "changes_returned_noun": "One operation gives this noun to the caller, and another lists it among the nouns it changes. A returned value belongs to that one call and is not stored; store it in another noun.",
       "param_computed_returned_noun": "One operation gives this noun to the caller, its definition computes it, and another operation takes it as a param. The definition decides its value, not the caller.",
+      "choice_unconstrained": "The system picks this noun’s value, and nothing says what it must meet. Add a “picked value” Rule anchored on this outcome, or mark it as a new identity.",
+      "choice_computed": "The system picks this noun, but its definition computes it. The definition decides the value, so it cannot be picked.",
+      "changes_chosen_noun": "One operation picks this noun, and another lists it among the nouns it changes. A picked value belongs to that one call; store it in another noun.",
+      "fresh_type": "A noun marked as a new identity must be a text or an integer that always has a value.",
+      "fresh_not_compared": "This noun is marked as a new identity, but it is not itself the identity of an item added to any list, or the identity is computed from it, so it was not compared with the existing ones. Write a “picked value” Rule instead.",
+      "choice_impossible": "For some inputs that select the outcome, no value meets the limits on what the system picks. Loosen the limits, or refuse these inputs with a condition Rule.",
+      "choice_check_incomplete": "Whether the system can always pick a value that meets the limits in this outcome was not fully checked.",
       "outcome_shadowed": "Every input that gives this failure outcome also gives a failure outcome listed before it, so the operation never returns it.",
       "outcome_never_selected": "No valid input leads to this outcome, so its effects and invariants are checked for no input.",
       "selection_check_incomplete": "Whether any valid input selects this outcome was not fully checked.",
@@ -2717,6 +2731,8 @@
         "environment": "from the environment",
         "changes": "Changes",
         "returns": "Returns to the caller",
+        "choices": "Picked by the system",
+        "fresh": "(new identity)",
         "event": "Triggers",
         "whenUnavailable": "becomes “{key}” when the event is unavailable",
         "creates": "Creates"
@@ -2738,6 +2754,7 @@
     "anchorKind": {
       "permission": "Permission",
       "invariant": "Invariant",
+      "choice": "Picked value",
       "condition": "Condition",
       "data": "Data",
       "effect": "Effect",

@@ -2,7 +2,7 @@ import type { WorldResource } from '../../src/platform/semantic/expression-world
 
 export const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gu
 
-/** 每個 ID 換成新的，資源、物件的 key、`fields` 和 `changes` 的順序打亂；`back` 把新的 ID 換回來。 */
+/** 每個 ID 換成新的，資源、物件的 key、`fields`、`changes` 和 `choices` 的順序打亂；`back` 把新的 ID 換回來。 */
 export function reissued(resources: readonly WorldResource[], seed: number): Readonly<{ resources: readonly WorldResource[]; renew: <T>(value: T) => T; back: (value: unknown) => unknown }> {
 	let state = Math.imul(seed, 0x9E3779B1) >>> 0
 	const next = (): number => {
@@ -25,7 +25,7 @@ export function reissued(resources: readonly WorldResource[], seed: number): Rea
 	}
 	const walk = (value: unknown, name?: string): unknown => {
 		if (typeof value === 'string') return value.replaceAll(UUID, renew)
-		if (Array.isArray(value)) return name === 'fields' || name === 'changes' ? shuffled(value.map(item => walk(item))) : value.map(item => walk(item))
+		if (Array.isArray(value)) return name === 'fields' || name === 'changes' || name === 'choices' ? shuffled(value.map(item => walk(item))) : value.map(item => walk(item))
 		if (typeof value === 'object' && value !== null) return Object.fromEntries(shuffled(Object.entries(value)).map(([key, item]) => [walk(key) as string, walk(item, key)]))
 		return value
 	}

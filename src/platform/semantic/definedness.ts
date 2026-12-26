@@ -7,7 +7,7 @@ import { worldTypes, type ExpressionWorld } from './expression-world'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { MAPPED_ITEM } from './list-map'
 import { enterItem, isFieldForm, isItemListForm, isPositionForm, itemRead, itemStart, listSourceOf, mayLack, onlyIfOf, reached, readsList, valuePath, type ReachedItem, type StoredField, type StoredFieldType, type StoredListType, type StoredNounType, type StoredScalarType, type StoredSetElement, type StoredSetType, type ValuePathStart } from './noun-type'
-import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
+import { allOf, anyOf, chosenField, FALSE, isAmong, isPresent, notOf, readField, recordChoices, TRUE } from './stored-conditions'
 
 /**
  * 「求得出值」寫成的 Predicate（存放的格式；D495 (1)、D498 (1)）。
@@ -24,6 +24,13 @@ import { allOf, anyOf, chosenField, isAmong, isPresent, notOf, readField, record
 /** 一個值或條件求得出（可以是沒有值）的條件；`source` 是引用（`{ noun }`、`{ formula }`、`{ predicate }`），決策表的欄也用它。 */
 export function definedSource(world: ExpressionWorld, source: Readonly<Record<string, unknown>>): unknown {
 	return nodeOf(world, source, { outside: [] }).ok
+}
+
+/** 一個運算式（不在逐筆求值的地方）求得出而且有值的條件。 */
+export function valueDefined(world: ExpressionWorld, value: unknown): unknown {
+	const scope: Scope = { outside: [] }
+	const holds = operand(world, value, scope)
+	return allOf([...scope.outside, holds])
 }
 
 /**
@@ -568,6 +575,40 @@ function pathOf(world: ExpressionWorld, value: Readonly<Record<string, unknown>>
 	return ALWAYS
 }
 
+/** 內容的 JSON，欄位的順序不算（作者寫的和這裡組的順序不同）。 */
+const sameText = (value: unknown): string => JSON.stringify(value, (_, item: unknown) => isRecord(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item)
+
+/** 一個條件成立（`holds`）或不成立時，知道哪些條件成不成立（內容的 JSON → 成不成立）。 */
+function factsOf(condition: unknown, holds: boolean, into = new Map<string, boolean>()): ReadonlyMap<string, boolean> {
+	if (isRecord(condition) && Array.isArray(condition.args) && condition.op === 'not') factsOf(condition.args[0], !holds, into)
+	else if (isRecord(condition) && Array.isArray(condition.args) && condition.op === (holds ? 'all' : 'any')) for (const item of condition.args) factsOf(item, holds, into)
+	else into.set(sameText(condition), holds)
+	return into
+}
+
+/** 讀到的那一筆在裡面逐筆的運算（代號 `as`）裡會變成另一筆：沒有寫是哪一筆，或代號相同。 */
+function rebound(value: unknown, as: unknown): boolean {
+	if (Array.isArray(value)) return value.some(item => rebound(item, as))
+	if (!isRecord(value) || isRecord(value.literal)) return false
+	if (isPositionForm(value)) return typeof value.position !== 'string' || value.position === as
+	if (isFieldForm(value)) return value.of === undefined || value.of === as
+	return Object.values(value).some(item => rebound(item, as))
+}
+
+/** 已經知道這些條件時，`condition` 剩下什麼要問。同樣的寫法讀同一筆才是同一個條件（{@link rebound}）。 */
+function given(condition: unknown, facts: ReadonlyMap<string, boolean>): unknown {
+	const known = facts.get(sameText(condition))
+	if (known !== undefined) return known ? TRUE : FALSE
+	if (!isRecord(condition)) return condition
+	if (Array.isArray(condition.args)) {
+		if (condition.op === 'not') return notOf(given(condition.args[0], facts))
+		if (condition.op === 'all' || condition.op === 'any') return (condition.op === 'all' ? allOf : anyOf)(condition.args.map(item => given(item, facts)))
+	}
+	if (condition.op !== 'forall' && condition.op !== 'exists') return condition
+	const holds = given(condition.holds, new Map([...facts].filter(([text]) => !rebound(JSON.parse(text), condition.as))))
+	return (condition.op === 'forall' && holds === TRUE) || (condition.op === 'exists' && holds === FALSE) ? holds : { ...condition, holds }
+}
+
 function predicateOk(world: ExpressionWorld, written: unknown, scope: Scope): unknown {
 	const value = named(written, scope.items)
 	if (!isRecord(value) || value.state !== undefined) return TRUE
@@ -578,7 +619,11 @@ function predicateOk(world: ExpressionWorld, written: unknown, scope: Scope): un
 		case 'any': {
 			// 短路：`all` 前面的不成立、`any` 前面的成立時，後面的不求。
 			const stops = (item: unknown) => value.op === 'all' ? notOf(item) : item
-			return args.reduceRight<unknown>((rest, item) => allOf([predicateOk(world, item, scope), rest === TRUE ? TRUE : anyOf([stops(item), rest])]), TRUE)
+			return args.reduceRight<unknown>((after, item) => {
+				// 求到後面時前面的已經知道了：前面問過有沒有值的，後面不用再問。
+				const rest = after === TRUE ? TRUE : given(after, factsOf(item, value.op === 'all'))
+				return allOf([predicateOk(world, item, scope), rest === TRUE ? TRUE : anyOf([stops(item), rest])])
+			}, TRUE)
 		}
 		case 'not':
 			return predicateOk(world, args[0], scope)

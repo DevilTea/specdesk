@@ -4,6 +4,7 @@ import { ruleEffects, type RuleEffect } from './expression-format'
 import type { ExpressionWorld, WorldOperation } from './expression-world'
 import { fragmentRefs } from './fragments'
 import { listMap, mapSet } from './list-map'
+import { operationChoices } from './operation'
 
 /**
  * 受測的操作（建模擴充第 5 步；11 §2「受測的操作和結果」〔共識：D464、D490〕）：帶例子表的 Scenario 最多一個受測的操作，寫在 `when` 步驟的 `ref` 片段，
@@ -37,11 +38,14 @@ export function operationUnderTest(data: Readonly<Record<string, unknown>>, oper
 	return operations.length === 1 ? { id: operations[0]!, operations } : { operations }
 }
 
-/** 只屬於這一次呼叫的參數（設計 docs/rfc/research/logic-extension.md §4.1）：列在操作的 `params`，沒有列在這個操作任何結果的 `changes`。列在 `changes` 的是存下來的資料。 */
+/**
+ * 只屬於這一次呼叫、操作前後值相同的名詞（設計 docs/rfc/research/logic-extension.md §4.1、§4.3）：列在操作的 `params`，沒有列在這個操作任何結果的 `changes`（列在 `changes` 的是存下來的資料），和系統自己挑的
+ * （`choices`，D524；不能同時列在 `changes`）。
+ */
 export function callParams(operation: Pick<WorldOperation, 'data' | 'outcomes'>): readonly string[] {
 	const stored = new Set(operation.outcomes.flatMap(outcome => outcome.changes))
 	const params: readonly unknown[] = Array.isArray(operation.data.params) ? operation.data.params : []
-	return params.filter((noun): noun is string => typeof noun === 'string' && !stored.has(noun))
+	return [...new Set([...params.filter((noun): noun is string => typeof noun === 'string'), ...operationChoices(operation.outcomes)])].filter(noun => !stored.has(noun))
 }
 
 /** 錨在一個操作上的 Rule（實際上沒有刪除的）和它在這個操作上的錨點（帶在 `anchors` 裡的位置）。 */

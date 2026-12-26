@@ -30,7 +30,7 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  *   （21 §5）。
  * - 關係目標的清單是集合（21 §5〔推得：D147、D247、D254〕）：算 digest 之前先排序，只換順序不算修改。關聯（`motivates`、
  *   `demonstrates`、`constrains`）一律如此；結構性引用的清單要在 {@link ImpactPolicy.unorderedStructuralRelations} 登記（例如範例
- *   資料的引用），因為有些結構性引用的順序有意義（例如決策表的條件）。操作的清單（`params`、`changes`、`returns`、`events`）由 {@link ImpactPolicy.digestContent} 拿掉沒有意義的順序（D516）。
+ *   資料的引用），因為有些結構性引用的順序有意義（例如決策表的條件）。操作的清單（`params`、`changes`、`returns`、`choices`、`events`）由 {@link ImpactPolicy.digestContent} 拿掉沒有意義的順序（D516）。
  * - 其他任何欄位改了都算（D147：改動者不能宣告「不影響下游」），包括 title、敘述這類用語欄位（21 §5〔推得：D147、D243〕）和 Asset 的
  *   名稱〔推得：D147、D154〕。
  * - 同一個 ID 有好幾個節點時（繞過服務的檔案，20 §7），digest 是每一份的 digest 排序後再雜湊；驗證本來就擋 merge。

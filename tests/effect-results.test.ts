@@ -14,6 +14,7 @@ import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { claimInSlice, clearClaimWorlds } from '../src/platform/semantic/claim-job'
 import { claimGate, claimsIn } from '../src/platform/semantic/claim-plan'
+import { setClaimExecutor } from '../src/platform/semantic/claim-runner'
 import { claimJob } from '../src/platform/semantic/claim-slice'
 import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
 import { checkEffectResult, effectResultSubject, effectResultSubjects } from '../src/platform/semantic/effect-results'
@@ -24,7 +25,7 @@ import { checkOperationInvariant, invariantSubject } from '../src/platform/seman
 import { replayClaim, replaySubject } from '../src/platform/semantic/replay'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { expressionWorkspace, indexOf, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, useSlicedClaims, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
 
@@ -421,6 +422,24 @@ describe('what is not settled, and what is already reported (4)', () => {
 	const COUNT = [noun('count', SMALL), noun('more', { ...SMALL, optional: true })]
 	const go = operation('go', [outcome('done', ['count']), FULL])
 
+	it('is settled only when neither the values nor the refs are left unchecked for another reason (D529)', async () => {
+		const { engine, ids } = await workspace([USERS, GRANTS, WANTED, FEATURE, operation('go', [outcome('done', ['grants'])], ['wanted']), effect('tmp:r', { grants: edit({ add: [{ record: { to: { noun: 'wanted' }, level: int(1) } }] }) })])
+		const [few, open] = [{ status: 'incomplete', reason: 'too few', settled: true }, { status: 'incomplete', reason: 'no result' }]
+		const said = async (fits: Json, linked: Json) => {
+			// 兩件事的結果由測試給，只看合起來怎麼報。
+			setClaimExecutor(async job => job.subject.kind === 'effectResult' ? { verdict: fits, cost: 0, linked: { verdict: linked, cost: 0 } } : structuredClone(await claimInSlice(structuredClone(job))))
+			clearDerivedIndexCache()
+			return (await validate(engine)).filter(item => item.code === 'effect.result_check_incomplete' && item.target === ids['tmp:grants']).map(item => item.sampling)
+		}
+		try {
+			expect(await said(few, few)).toEqual([{ claim: 'effect', settled: true }])
+			expect(await said({ status: 'proved' }, few)).toEqual([{ claim: 'effect', settled: true }])
+			expect(await said(few, open)).toEqual([{ claim: 'effect' }])
+			expect(await said(open, few)).toEqual([{ claim: 'effect' }])
+		}
+		finally { useSlicedClaims() }
+	})
+
 	it('leaves out inputs where two effects disagree', async () => {
 		const when = (then: unknown, other: unknown) => ({ op: 'if', condition: cmp('gt', { noun: 'count' }, int(7)), then, else: other })
 		// 只有 8、9 時超出範圍，那時兩個 `effect` 也不一致。
@@ -758,6 +777,7 @@ describe('a noun that only gives its type to others (6)', () => {
 		['nothing', [], true],
 		['params', [operation('ask', [outcome('ok', [])], ['level'])], false],
 		['returns', [operation('ask', [outcome('ok', [], { returns: ['level'] })])], false],
+		['choices', [operation('ask', [outcome('ok', [], { choices: [{ noun: 'level' }] })])], false],
 		['a column of a decision table', [table], false],
 		['the assume of an anchor', [other, door, invariantOf], false],
 		['changes', [operation('set', [outcome('ok', ['level'])])], false],
@@ -833,7 +853,7 @@ describe('the same answer everywhere (5)', () => {
 		const { engine, ids } = await workspace([...operations, { op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: 'G', summary: 'S' } }, { op: 'create', kind: 'rule', alias: 'tmp:other', data: { parent: 'tmp:g', statement: '另一條', anchors: [{ operationId: 'go', kind: 'invariant', outcome: 'done', predicate: 'none' }], expression: { predicates: { none: { predicate: cmp('gte', { op: 'count', list: 'users' }, int(0)) } } } } } as unknown as SemanticOperation])
 		const index = await indexOf(engine)
 		const positions = expandedDefinitionPositions(expandHandoffScope(index, ids['tmp:g']!))
-		expect(positions.get(ids['tmp:go']!)).toEqual([{ path: '/outcomes', codes: ['effect.conflict', 'effect.result_out_of_range', 'effect.ref_target_missing'] }])
+		expect(positions.get(ids['tmp:go']!)).toEqual([{ path: '/outcomes', codes: ['effect.conflict', 'effect.result_out_of_range', 'effect.ref_target_missing', 'operation.choice_impossible'] }])
 		expect(contradictionScope(index).of(ids['tmp:go']!, '/outcomes/0')!.map(unit => unit.node)).toEqual(expect.arrayContaining([ids['tmp:team'], ids['tmp:users']]))
 		const context = await buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:g']!, gitCommit: 'commit-1', threads: async () => [] })
 		expect(context.readiness.blocking.filter(item => item.finding.code === 'effect.ref_target_missing').map(item => [item.kind, item.finding.node, item.finding.path])).toEqual([['knownContradiction', ids['tmp:go'], '/outcomes/0']])

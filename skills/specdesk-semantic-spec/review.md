@@ -88,6 +88,7 @@ Camel-case English that says what the value is; no two names for one thing (`fin
 ### 10. Operations and invariants
 
 - Every failure the requirement names is an outcome, in the order the caller should see it, with a Rule that gives it. `source: "environment"` is only for what an outside system decides.
+- Every noun in `choices`: the requirement really allows each value the `choice` Rules allow, and they leave out none of its limits. `fresh` is only for a new identity. A `choice` holds no condition on the inputs alone. Where the requirement allows a tie, the rows show two different picks that are both right.
 - Every noun in `changes` and `returns` has an effect or a `definedBy`. A list inside a returned record cannot be computed yet: the statement says what it holds.
 - Every outcome has a row that expects it, and every effect a row that expects its `after` value.
 - When items are removed, the requirement says what happens to what points to them. A noun listed in `changes` without an effect is not checked for this (`operation.change_not_computed`).

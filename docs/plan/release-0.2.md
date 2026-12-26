@@ -4,11 +4,11 @@
 
 > **比較的起點**：repo 沒有 0.1.0 的 tag 或 release，`package.json` 從第一個 commit 起就是 0.1.0，所以沒有明確的起點。這份以 2026-12-16 的 `main`（`53d3409b6`）當作 0.1.0，之後的變更都列進來。實例如果中途跟著 `main` 更新過，下面有些變更你已經有了；看[資料庫](#資料庫)的版本就知道升到哪裡。
 >
-> **內容的終點**：寫到 #343。還沒 merge 的 #339（操作的結果可以寫系統自己挑的值）沒有寫進來，出版時有併入再補（待確認）。
+> **內容的終點**：寫到 #339（在 #343 之後 merge）。
 
 ## 重點
 
-- **操作是一種節點**：寫下呼叫的人給什麼、會有哪些結果、改到什麼、回傳什麼。權限、條件、效果和不變量都錨在操作上，validate 會算出每一組輸入得到哪個結果，並檢查操作後的值合不合型別、指不指得到、有沒有互相矛盾。
+- **操作是一種節點**：寫下呼叫的人給什麼、會有哪些結果、改到什麼、回傳什麼。權限、條件、效果和不變量都錨在操作上，validate 會算出每一組輸入得到哪個結果，並檢查操作後的值合不合型別、指不指得到、有沒有互相矛盾。系統自己挑的值（新的編號、一樣好的幾個選哪一個都對）列在結果的 `choices`，只寫要符合什麼；validate 會找挑不到的輸入。
 - **寫得出來的資料變多**：時間長度和時間點、文字（樣式、不分大小寫）、集合、清單、`record`、可以沒有的值、一個清單指到另一個清單、由公式定義的名詞。
 - **清單的寫法變多**：每一筆、有沒有一筆、照順序取第一筆或前幾筆、接起來、逐筆增減和修改。
 - **證明在背景算**：寫入和讀取不再等證明。validate 預設也不等，回應的 `checks` 寫明算到哪裡。merge 時還沒算完可以按「算完後 merge」，由伺服器等；重新啟動之後會接著等。
@@ -54,6 +54,7 @@
 自己寫程式讀規格的，要認得這些：
 
 - 新的節點種類 `operation`，名詞、運算式和 `effect` 的新寫法。名詞的 `type` 可能是 `{ noun, loosen }`，沒有 `type.type`；要看結構時讀 `jsonSchema`。
+- 操作的結果多了 `choices`（系統自己挑的值），讀到的是 `[{ noun, fresh? }]`；錨點的 `kind` 多了 `choice`。
 - 名詞的 JSON Schema 可能有 `if`／`then`／`else`，和 `x-bedrock-` 開頭的欄位。
 - 證據的層級多了 `bounded`，種類多了 `shape`；`get_coverage` 多了 `operations`、`undecided` 和 `checksPending`。
 
@@ -80,7 +81,7 @@
 | 22 | 新的表 `rejection_counts`：寫入和 merge 被拒的次數，只記原因、日期和專案 |
 | 23 | `change_sets` 多一欄 `merge_wait`：「算完後 merge」是誰按的、按的時候的版本 |
 
-規格 repo 不用轉換。但是**新版寫過的規格，舊版讀不了**，所以退版時規格 repo 也要回到升級前。用 `53d3409b6` 讀新版寫的規格試過：連只有一個 Feature、一條公式的規格都報錯（新版的 Feature 多了 `rank`），用到新格式的報更多。資料庫也一樣：舊版看到較新的資料庫就拒絕啟動（`database.schema_newer`），什麼都不改。
+規格 repo 不用轉換。但是**新版寫過的規格，舊版讀不了**，所以退版時規格 repo 也要回到升級前。用 `53d3409b6` 讀新版寫的規格試過：連只有一個 Feature、一條公式的規格都報錯（新版的 Feature 多了 `rank`），用到新格式的報更多。同樣跟著 `main` 的實例也要注意：#339 之前的版本讀不了結果的 `choices` 和錨點的 `choice`，會報 `semantic.unknown_field`、`semantic.invalid_value`。資料庫也一樣：舊版看到較新的資料庫就拒絕啟動（`database.schema_newer`），什麼都不改。
 
 ## 既有的規格可能多出或少掉的診斷
 
@@ -123,6 +124,18 @@
 | 交接被不同的缺口擋下 | 只有設定的 `handoff.blockingCoverageGaps` 列了 `exampleTargets` 的專案會遇到：擋交接的就是上面說的那些缺口，升級後可能多出新的，也可能少掉。升級後先對要交接的範圍讀一次 `get_spec_materials` 的 `readiness.blocking`，缺的補例子列。沒有列的專案不受影響 |
 | `effect.conflict` 的豁免失效 | 操作移除、整份換掉一份清單，或改了它的識別值時，豁免多綁了有 ref 指到那份清單的名詞。重新記錄一次；之後那些名詞改了也會失效 |
 
+**開始用 `choices` 之後才會看到**（沒有寫 `choices` 的規格不受影響，不用改）：
+
+| 會看到 | 原因和做法 |
+| --- | --- |
+| `operation.choice_impossible` | 有一組輸入會得到這個結果，卻沒有值符合限制。新造成的擋 merge，由人豁免或改正：放寬限制，或加條件讓那些輸入得到別的結果 |
+| `operation.choice_check_incomplete` | 上面那種沒有查完，或檢查到的輸入太少。只提醒，不擋 merge |
+| `operation.fresh_not_compared` | `fresh` 看不出要和哪份清單不同，所以沒有檢查。只提醒，不擋 merge |
+| `operation.choice_unconstrained`、`operation.choice_computed`、`operation.changes_chosen_noun`、`operation.fresh_type`、`anchor.choice_reads_no_choice` | 寫法不對：挑的值沒有任何限制、挑的名詞由定義算出或別的操作會改它、型別不能用 `fresh`，或限制沒有讀到挑的名詞。擋 merge |
+| `anchor.operation_reads_chosen_noun`、`effect.reads_unpicked_noun`、`anchor.operation_reads_unsourced_noun`、`effect.reads_unsourced_noun` | 讀的時候還沒有挑好的值：條件或權限讀了挑的名詞、讀到只有別的結果才挑的，或只有別的操作才挑的。擋 merge |
+
+挑的名詞同時列在同一個操作的 `params`、`changes` 或 `returns` 時，寫入就拒絕（`semantic.operation_choice_conflict`）。
+
 目標分支上本來就有的矛盾不擋 merge，也可以由人豁免。資料都不用遷移；檢查結果在升級後重算一次，操作多的規格會比以前久一些。
 
 ## 已知限制
@@ -137,4 +150,5 @@
 - 只有 `map` 的結果，參數的 ref 操作後指不到時，模型會報，例子列不報。
 - **還寫不出來的**：資料改變之後走不走得到某個狀態、比較兩組值、沿著引用一直往上找、日曆和累加。先寫成文字，並註明沒有檢查。
 - 回傳的 `record` 裡有清單時，清單的內容還算不出來。
+- 系統挑的新編號（`fresh`）只和現有的比；刪掉的、之前挑過的編號重複使用，還查不到。
 - 主張超過 `SPECDESK_CLAIM_LIMIT` 時，沒有檢查到的是最新的 Rule。

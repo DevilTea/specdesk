@@ -278,7 +278,7 @@ export function handoffClaims(expansion: Pick<HandoffExpansion, 'nodes' | 'defin
 		rules,
 		only: gate => onlyClaims(gate, (subject, place) => rules.has(place.node)
 			|| (subject.kind === 'definition' && definitions.has(subject.id))
-			|| ((subject.kind === 'effect' || subject.kind === 'effectResult') && operations.has(subject.operation))),
+			|| ((subject.kind === 'effect' || subject.kind === 'effectResult' || subject.kind === 'choice') && operations.has(subject.operation))),
 	}
 }
 

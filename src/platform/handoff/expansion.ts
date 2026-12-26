@@ -5,7 +5,7 @@ import { worldOutputs } from '../semantic/examples-columns'
 import { valueDependencies } from '../semantic/expression-impact'
 import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
 import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_OPERATION_RELATION, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
-import { OPERATION_CHANGES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, operationReferences } from '../semantic/operation'
+import { OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_NOUN_RELATIONS, operationReferences } from '../semantic/operation'
 import { lifecycleTriggers, operationConditionRules } from '../semantic/operation-lifecycle'
 import { compareRules } from '../semantic/rule-rank'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../semantic/schema'
@@ -384,9 +384,9 @@ class Expansion {
 					}
 				}
 				if (kind === 'operation') {
-					// 操作（D463）：依賴是 `params`、`changes`、`returns` 的名詞；觸發事件和 `creates` 的 Lifecycle 只列參照。
+					// 操作（D463）：依賴是 `params`、`changes`、`returns`、`choices` 的名詞；觸發事件和 `creates` 的 Lifecycle 只列參照。
 					for (const reference of operationReferences(this.#resources.get(id)?.data ?? {})) {
-						if (reference.relation === OPERATION_PARAMS_RELATION || reference.relation === OPERATION_CHANGES_RELATION || reference.relation === OPERATION_RETURNS_RELATION) queue.push(reference.target)
+						if (OPERATION_NOUN_RELATIONS.includes(reference.relation)) queue.push(reference.target)
 						else if ((reference.relation === OPERATION_EVENTS_RELATION || reference.relation === OPERATION_CREATES_RELATION) && !this.has(reference.target) && this.live(reference.target, LIFECYCLE_RESOURCE_KIND)) refer(reference.target, LIFECYCLE_RESOURCE_KIND, reference.relation, id)
 					}
 					continue

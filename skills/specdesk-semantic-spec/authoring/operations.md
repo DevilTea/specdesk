@@ -30,7 +30,7 @@ It is its own node, not part of a Feature. The data it reads and changes are nou
 - `outcomes`: everything that can come back, each with a `key`, a `code` (what the product returns), a `title` and a `kind`. Put the failures in the order the caller should see them: **when several apply, the first in the list is returned**.
 - `changes`: the stored nouns an outcome changes. A noun that is not listed keeps its value.
 - `source: "environment"`: a failure that nothing in the spec decides (a timeout, a full disk). Only for that: it is not a way to skip writing a condition.
-- `returns` is in operation-values.md; `events` and `creates` are in operation-details.md.
+- `returns` and `choices` (a value the system picks itself, such as a new ID or one of several equally good) are in operation-values.md; `events` and `creates` are in operation-details.md.
 
 ## 2. Rules anchored on it
 
@@ -40,6 +40,7 @@ It is its own node, not part of a Feature. The data it reads and changes are nou
 | `condition` | What must be true of the data | The failure when it is not | `predicate` that must hold |
 | `effect` | What an outcome changes or returns | That outcome, success or failure | `effects` in the Rule's `expression`; no predicate |
 | `invariant` | What the outcome keeps true | That outcome | `predicate`; no `assume` |
+| `choice` | What a value the system picks must meet | That outcome | `predicate` that reads the picked noun: see operation-values.md |
 
 `predicate` may be left out when nothing can express the condition. The outcome is then open: rows that depend on it cannot be checked. Treat that as a gap to close.
 

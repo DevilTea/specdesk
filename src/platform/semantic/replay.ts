@@ -4,6 +4,7 @@ import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import type { ClaimSubject, ReplayedClaim } from './claim-slice'
+import { choiceSubject, choiceSubjects, replayChoice } from './choice-checks'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { effectResultClaim, effectResultSubjects, replayEffectResult } from './effect-results'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps, declaredInputs, inputsAgain } from './expression-compile'
@@ -13,7 +14,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
 import { effectConflictSubjects, invariantSubject, replayEffectConflict, replayOperationInvariant, type ReplayOutcome } from './operation-conclusions'
 
 /**
- * 反例拿到另一份內容重放（D472、D499、D505；設計 research/logic-extension.md §1.5）：一邊找到的反例，同一組輸入在另一邊是不是也讓同一個主張不成立。只求值一次，不證明也不抽樣，
+ * 反例拿到另一份內容重放（D472、D499、D505；設計 research/logic-extension.md §1.5）：一邊找到的反例，同一組輸入在另一邊是不是也讓同一個主張不成立。只求值一次，不證明也不抽樣（系統自己挑的值挑不到的例外：要在那一組輸入上找符合限制的值，證明只看那一組，`choice-checks.ts`），
  * 所以另一邊沒有查完、或抽樣剛好沒抽到時，也分得出這個矛盾是不是本來就有。
  *
  * - **同一個主張**（{@link replaySubject}）：同一個公式、Predicate、性質；同一個操作、結果和名詞的比對，或操作後的值；內容相同的錨點（錨點沒有 ID，和比對位置時同一種認法）。另一邊沒有時不用重放。
@@ -56,6 +57,10 @@ function claimOf(item: Replayable, node: string, sampling: SamplingDetail, found
 			const same = effectConflictSubjects(other, node).find(subject => subject.outcome === outcome && subject.noun === item.target)
 			return same && { kind: 'effect', operation: node, outcome: same.outcome, noun: same.noun }
 		}
+		case 'operation.choice_impossible': {
+			const outcome = choiceSubjects(found, node).find(subject => `/outcomes/${subject.position}/choices` === item.path)?.outcome
+			return outcome !== undefined && choiceSubject(other, node, outcome) ? { kind: 'choice', operation: node, outcome } : undefined
+		}
 		case 'effect.result_out_of_range':
 		case 'effect.ref_target_missing': {
 			const asked = effectResultClaim(item.code)!
@@ -93,6 +98,10 @@ export async function replayClaim(world: ExpressionWorld, { of, inputs }: Replay
 			return subject ? replayEffectConflict(world, subject, lifecycles(), inputs) : 'unknown'
 		}
 		case 'effectResult': return replayEffectResult(world, of, lifecycles(), inputs)
+		case 'choice': {
+			const subject = choiceSubject(world, of.operation, of.outcome)
+			return subject ? replayChoice(world, subject, lifecycles(), inputs) : 'unknown'
+		}
 		case 'invariant': {
 			const subject = invariantSubject(world, of.rule, of.index)
 			return subject ? replayOperationInvariant(world, subject, lifecycles(), inputs) : 'unknown'

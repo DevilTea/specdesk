@@ -58,6 +58,22 @@ export function stateDisplay(world: ExpressionWorld, variable: Readonly<{ lifecy
 	return variable.member === undefined || variable.member.length === 0 ? model.doc.machines[model.doc.root]?.key ?? model.doc.root : model.displayMember(variable.member)
 }
 
+/** 給人看的輸入：狀態變數寫成 `state of <顯示名稱>` 和狀態的 `key`，不露出編譯後的名稱；名詞照原樣。兩份 Lifecycle 的顯示名稱相同時寫 {@link stateInputKey}。 */
+export function shownStates(world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+	const out: Record<string, unknown> = {}
+	for (const [name, value] of Object.entries(inputs)) {
+		const [lifecycleId, ...member] = name.startsWith(STATE_VARIABLE_PREFIX) ? (name.slice(STATE_VARIABLE_PREFIX.length).match(/.{32}/gu) ?? []).map(id => lifecycleElementIdOfName(`x${id}`) ?? id) : []
+		if (lifecycleId === undefined) {
+			out[name] = value
+			continue
+		}
+		const state = typeof value === 'string' ? lifecycleElementIdOfName(value) ?? value : undefined
+		const shown = `state of ${stateDisplay(world, { lifecycleId, member })}`
+		out[Object.hasOwn(out, shown) ? `state of ${stateInputKey(lifecycleId, member)}` : shown] = state === undefined ? value : world.lifecycle(lifecycleId)?.model?.keyOf(state) ?? state
+	}
+	return out
+}
+
 /** 狀態變數編譯後的名詞名稱（不是 ID 衍生的名稱，`locate` 對它回 undefined）。 */
 function stateVariableName(lifecycleId: string, member: readonly string[] | undefined): string {
 	return `${STATE_VARIABLE_PREFIX}${[lifecycleId, ...(member ?? [])].map(id => id.replaceAll('-', '')).join('')}`

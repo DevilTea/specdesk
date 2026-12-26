@@ -48,9 +48,9 @@ const named = (field: string, value: unknown): boolean => NAMES.has(field) && !(
 
 /** 操作的結果改了哪些、回傳哪些和參數，寫的順序沒有意義。 */
 const SETS = new Set(['changes', 'returns', 'params'])
-/** 順序沒有意義的陣列：上面幾個，和 `record`、list 的欄位。 */
+/** 順序沒有意義的陣列：上面幾個、結果挑的名詞（`choices`，每一筆是寫了 `noun` 的物件，D524），和 `record`、list 的欄位。 */
 function unordered(name: string | undefined, value: readonly unknown[]): boolean {
-	return name !== undefined && ((SETS.has(name) && value.every(item => typeof item === 'string')) || (name === 'fields' && value.every(item => isRecord(item) && typeof item.id === 'string')))
+	return name !== undefined && ((SETS.has(name) && value.every(item => typeof item === 'string')) || (name === 'choices' && value.every(item => isRecord(item) && typeof item.noun === 'string')) || (name === 'fields' && value.every(item => isRecord(item) && typeof item.id === 'string')))
 }
 
 /** `holder` 的這個欄位寫的是文字：文字的字面值（單一的、集合的）、enum 值的傳輸值，和樣式。 */
@@ -349,7 +349,11 @@ function replaced(value: unknown, table: ReadonlyMap<string, string>, texts?: Re
 /** 一個文字，或一個集合的文字；運算式不是。 */
 const isPlainText = (value: unknown): boolean => typeof value === 'string' || (Array.isArray(value) && value.every(item => typeof item === 'string'))
 
-const sortedBy = (item: unknown): string => typeof item === 'string' ? item : (item as { id: string }).id
+const sortedBy = (item: unknown): string => {
+	if (typeof item === 'string') return item
+	const { id, noun } = item as { id?: string; noun?: string }
+	return id ?? noun ?? ''
+}
 
 /** 切出來的資源換成由內容決定的 ID，照換過的 ID 排。檔名裡有 ID，檢查不讀，拿掉。 */
 export function relabeled(resources: readonly WorldResource[], labels: Labels): readonly WorldResource[] {

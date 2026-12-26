@@ -108,6 +108,12 @@ export function activeProofLimits(): ProofCheckLimits {
 	return proof
 }
 
+/** 生效的公式證明上限的幾分之一。 */
+export function proofShare(parts: number): ProofCheckLimits {
+	const part = (limit: number) => Math.max(1, Math.floor(limit / parts))
+	return { maxCases: part(proof.maxCases), maxWork: part(proof.maxWork), maxNodes: part(proof.maxNodes) }
+}
+
 /** 目前生效的整合層檢查上限（同一個物件，直到設定改變；bedrock 在同一個 definition、同樣的上限上共用列舉一次的可達圖）。 */
 export function activeLifecycleAnalysisLimits(): LifecycleAnalysisCheckLimits {
 	return analysis

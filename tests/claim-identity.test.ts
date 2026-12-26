@@ -120,6 +120,19 @@ const STATES: readonly SemanticOperation[] = [
 	...(['1', '2'] as const).map(step => rule(`use${step}`, { anchors: [{ operationId: 'use', kind: 'effect', outcome: 'used' }], expression: { effects: [{ outcome: 'used', set: { uses: { op: 'if', condition: { state: { lifecycleId: 'tmp:lamp' }, in: ['on'] }, then: op('add', { noun: 'uses' }, int(step)), else: { noun: 'uses' } } } }] } })),
 ]
 
+/** 系統自己挑的值（D524）：`spare` 挑了但沒有限制（B 級），沒有別的地方讀到它。 */
+const PICKS: readonly SemanticOperation[] = [
+	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '指派', summary: '指派主持人。' } },
+	noun('hosts', { type: 'list', identity: 'name', fields: [{ key: 'name', type: { type: 'text' } }, { key: 'load', type: { type: 'integer', min: '0' } }] }),
+	noun('bookings', { type: 'list', identity: 'number', fields: [{ key: 'number', type: number }, { key: 'host', type: { type: 'text' } }] }),
+	noun('host', { type: 'text' }), noun('second', { type: 'text' }), noun('spare', { type: 'text' }), noun('newNumber', number), noun('most', { type: 'integer', min: '0', max: '9' }),
+	{ op: 'create', kind: 'operation', alias: 'tmp:assign', data: { key: 'assign', title: '指派', params: ['most'], outcomes: [outcome('none', 'failure'), { ...outcome('assigned', 'success', ['bookings']), choices: [{ noun: 'host' }, { noun: 'second' }, { noun: 'spare' }, { noun: 'newNumber', fresh: true }] }] } } as unknown as SemanticOperation,
+	rule('someone', { anchors: [{ operationId: 'assign', kind: 'condition', outcome: 'none', predicate: 'anyHost' }], expression: { predicates: { anyHost: { predicate: { op: 'exists', list: 'hosts', as: 'h', holds: op('lte', field('load', 'h'), { noun: 'most' }) } } } } }),
+	...(['host', 'second'] as const).map(key => rule(`${key}Least`, { anchors: [{ operationId: 'assign', kind: 'choice', outcome: 'assigned', predicate: `${key}Least` }], expression: { predicates: { [`${key}Least`]: { predicate: { op: 'exists', list: 'hosts', as: 'h', holds: all(op('eq', field('name', 'h'), { noun: key }), { op: 'forall', list: 'hosts', as: 'o', holds: op('lte', field('load', 'h'), field('load', 'o')) }) } } } } })),
+	rule('booked', { anchors: [{ operationId: 'assign', kind: 'effect', outcome: 'assigned' }], expression: { effects: [{ outcome: 'assigned', set: { bookings: { edit: { add: [{ record: { number: { noun: 'newNumber' }, host: { noun: 'host' } } }] } } } }] } }),
+	rule('known', { anchors: [{ operationId: 'assign', kind: 'invariant', outcome: 'assigned', predicate: 'hostKnown' }], expression: { predicates: { hostKnown: { predicate: { op: 'exists', list: 'hosts', as: 'h', holds: op('eq', field('name', 'h'), { noun: 'host' }) } } } } }),
+]
+
 const written = async (operations: readonly SemanticOperation[]): Promise<readonly WorldResource[]> => {
 	const { engine } = await expressionWorkspace(cleanup)
 	await write(engine, operations)
@@ -133,7 +146,7 @@ const compute = async (world: ExpressionWorld, subject: ClaimSubject): Promise<u
 const SEEDS = [1, 2, 3] as const
 
 describe('the results of claims do not depend on the IDs', () => {
-	it.each([['a booking', booking(true)], ['a booking that misses a check', booking(false)], ['values', VALUES], ['states', STATES]] as const)('gives the same result for every claim after all IDs are generated again: %s', async (name, operations) => {
+	it.each([['a booking', booking(true)], ['a booking that misses a check', booking(false)], ['values', VALUES], ['states', STATES], ['picks', PICKS]] as const)('gives the same result for every claim after all IDs are generated again: %s', async (name, operations) => {
 		// 證明的預算小一點，讓「剛好做不完」的主張多一些：這時最容易隨順序改變。
 		setCheckLimits({ lifecycleWork: 4_000_000, proofCases: 256 })
 		const resources = await written(operations)
@@ -184,7 +197,7 @@ describe('the results of claims do not depend on the IDs', () => {
 		}
 	}, 60_000)
 
-	it.each([['a booking', booking(true)], ['values', VALUES], ['mutual references', SYMMETRIC], ['states', STATES]] as const)('cuts the same content when only one file is validated, so that the answer to a write matches the full validation: %s', async (_, operations) => {
+	it.each([['a booking', booking(true)], ['values', VALUES], ['mutual references', SYMMETRIC], ['states', STATES], ['picks', PICKS]] as const)('cuts the same content when only one file is validated, so that the answer to a write matches the full validation: %s', async (_, operations) => {
 		const { engine } = await expressionWorkspace(cleanup)
 		await write(engine, operations)
 		const index = await indexOf(engine)
