@@ -1,11 +1,18 @@
 // 限定大小（D496 (2)、設計 logic-extension §1.3）：從 0 筆往上證明，記下做完的最大筆數；沒有 `maxItems` 的 list 也查得到。
 import type { ExpressionDefinition, ExpressionNode, ExpressionPredicate, ExpressionProperty } from './types'
-import { describe, expect, it } from 'vitest'
-import { MAX_BOUNDED_SIZE, proveWithinSize } from './bounded-proof'
+import { describe, expect, it, vi } from 'vitest'
+import { MAX_BOUNDED_SIZE, noProgress, proveWithinSize } from './bounded-proof'
 import { defineExpression } from './definition'
 import { evaluateExpression } from './evaluation'
 import { checkExpression } from './index'
+import { encodeExpression } from './linear'
 import { proveExpression } from './proof'
+
+/** 只看呼叫：問了哪些大小（最後一個參數）。 */
+vi.mock('./linear', async (importOriginal) => {
+	const original = await importOriginal<typeof import('./linear')>()
+	return { ...original, encodeExpression: vi.fn(original.encodeExpression) }
+})
 
 const int = (value: string): ExpressionNode => ({ literal: { type: 'integer', value } })
 const ref = (name: string): ExpressionNode => ({ formula: name })
@@ -66,6 +73,75 @@ describe('proveWithinSize', () => {
 		}
 	})
 
+	// 先用一部分的預算試，再用完整的預算：第二次接著第一次做完的大小，結論和從 0 筆重來相同。
+	it('continues from what a smaller budget finished, with the same result as starting over', () => {
+		const cases = [
+			{ handle: rows(fewer), seen: new Set<string>() },
+			{ handle: rows(is('lt', ref('high'), int('3'))), seen: new Set<string>() },
+			{ handle: rows(fewer, 3), seen: new Set<string>() },
+			{ handle: rows(is('lte', ref('high'), int('60'))), seen: new Set<string>() },
+		]
+		for (const { handle, seen } of cases) {
+			const finished = noProgress()
+			const whole = proveWithinSize(handle, 'p', { limits: { maxCases: 400 } }, finished)
+			for (const maxCases of [0, 1, 2, 5, 10, 20, 40, 80, 160]) {
+				const progress = noProgress()
+				const small = proveWithinSize(handle, 'p', { limits: { maxCases } }, progress)
+				expect(small)
+					.toEqual(proveWithinSize(handle, 'p', { limits: { maxCases } }))
+				seen.add(small.status === 'bounded' ? `bounded ${small.bounded.unreached ?? 'reached'}` : small.status)
+				if (small.status === 'bounded') {
+					expect(progress.done)
+						.toBeLessThanOrEqual(small.bounded.size)
+					expect(progress.reached)
+						.toBe(small.bounded.unreached === undefined ? small.bounded.size : Number.POSITIVE_INFINITY)
+					// 碰到過上限的大小不接著做。
+					seen.add(progress.done === small.bounded.size ? 'continues' : 'asks some again')
+				}
+				const { done } = progress
+				vi.mocked(encodeExpression)
+					.mockClear()
+				const continued = proveWithinSize(handle, 'p', { limits: { maxCases: 400 } }, progress)
+				// 證明的問題從下一個大小開始問；問門檻的（公式裡沒有主張）不看。
+				const asked = vi.mocked(encodeExpression).mock.calls.flatMap(([, , { predicates }, , , size]) => predicates!.includes('p') ? [size] : [])
+				if (small.status === 'bounded') {
+					expect(asked[0])
+						.toBe(done === MAX_BOUNDED_SIZE ? undefined : done + 1)
+				}
+				expect(continued)
+					.toEqual(whole)
+				// 用掉的預算也相同；查到反例時不記。
+				if (whole.status === 'bounded') {
+					expect({ done: progress.done, used: progress.used })
+						.toEqual({ done: finished.done, used: finished.used })
+				}
+			}
+		}
+		expect(new Set(cases.flatMap(({ seen }) => [...seen])))
+			.toEqual(new Set(['bounded reached', 'bounded threshold', 'counterexample', 'proved', 'continues', 'asks some again']))
+	})
+
+	it('does not continue from a budget that the check of a proof overspent', () => {
+		// 核對用到 `collect` 的證明有自己的上限，預算少時會用得比剩下的多。
+		const first = (direction: 'asc' | 'desc'): ExpressionNode => ({ op: 'coalesce', args: [{ op: 'collect', list: 'rows', as: 'r', first: true, orderBy: [{ by: { field: 'v', of: 'r' }, direction }], of: { field: 'v', of: 'r' } }, int('0')] })
+		const claims: ExpressionPredicate[] = [
+			is('gte', first('desc'), first('asc')),
+			{ op: 'forall', list: 'rows', as: 'a', holds: is('gte', first('desc'), { field: 'v', of: 'a' }) },
+		]
+		for (const predicate of claims) {
+			const result = defineExpression({ nouns: { rows: { type: { type: 'list', fields: { v: { type: 'integer', min: '0', max: '9' } } } } }, predicates: { p: { predicate } } })
+			if (!result.valid)
+				throw new Error(JSON.stringify(result.diagnostics))
+			const handle = result.data
+			for (const [maxCases, more] of [[2, 8], [2, 16], [8, 64], [16, 64]] as const) {
+				const progress = noProgress()
+				proveWithinSize(handle, 'p', { limits: { maxCases } }, progress)
+				expect(proveWithinSize(handle, 'p', { limits: { maxCases: more } }, progress), `${maxCases} then ${more}`)
+					.toEqual(proveWithinSize(handle, 'p', { limits: { maxCases: more } }))
+			}
+		}
+	}, 60_000)
+
 	it('is a proof only when it covers the maxItems of every list', () => {
 		expect(proveWithinSize(rows(fewer, 2), 'p'))
 			.toEqual({ status: 'proved', method: 'linear' })
@@ -77,6 +153,17 @@ describe('proveWithinSize', () => {
 		expect(proveWithinSize(rows(fewer), 'p', { limits: { maxVariables: 0 } }))
 			.toEqual({ status: 'none' })
 		expect(proveWithinSize(rows(fewer), 'small'))
+			.toEqual({ status: 'none' })
+		// 最多 0 筆的清單，連 0 筆都沒有做完：不能當成做到了最大的大小。
+		const empty = defineExpression({
+			nouns: { rows: { type: { type: 'list', maxItems: 0, fields: { v: { type: 'integer' } } } }, a: { type: { type: 'integer', min: '0', max: '9' } }, b: { type: { type: 'integer', min: '0', max: '9' } } },
+			predicates: { p: { predicate: { op: 'any', args: [is('lte', { noun: 'a' }, { noun: 'b' }), is('gte', { noun: 'a' }, { noun: 'b' }), is('gte', { op: 'count', list: 'rows' }, { noun: 'a' })] } } },
+		})
+		if (!empty.valid)
+			throw new Error(JSON.stringify(empty.diagnostics))
+		expect(proveWithinSize(empty.data, 'p'))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveWithinSize(empty.data, 'p', { limits: { maxVariables: 0 } }))
 			.toEqual({ status: 'none' })
 	})
 

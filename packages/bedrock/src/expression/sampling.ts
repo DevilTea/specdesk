@@ -1,13 +1,13 @@
 // 抽樣（W-03b3、D347 第 1 點、D328）：依名詞的型別和範圍產生合法輸入，拿去檢查一個主張；找到反例時縮到局部最小。
 // 同一份定義、主張、種子和預算，產生的樣本、找到的反例和縮小的結果一定相同：亂數只用這裡的產生器，不讀時間和環境。
 // 樣本怎麼產生見 samples.ts。
-import type { ExpressionBounded, OtherInput } from './bounded-proof'
+import type { BoundedProgress, ExpressionBounded, OtherInput } from './bounded-proof'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { StepBudget } from './pattern'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod } from './proof'
 import type { Cell, Row, Sample, Slot, Space } from './samples'
 import type { ExpressionDiagnostic, ExpressionInputs } from './types'
-import { otherInput, premiseWitnesses, proveWithinSize } from './bounded-proof'
+import { noProgress, otherInput, premiseWitnesses, proveWithinSize } from './bounded-proof'
 import { diagnostic, getCompiled } from './definition'
 import { originalDiagnostic, originalInputs } from './own-reads'
 import { spend } from './pattern'
@@ -435,7 +435,8 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 		return withoutCopies(checkExpression(own.handle, own.claim, options))
 	const budget = limits === undefined ? {} : { limits }
 	const small = smaller(limits)
-	const first = proveBothWays(handle, claim, { limits: small })
+	const progress = noProgress()
+	const first = proveBothWays(handle, claim, { limits: small }, progress)
 	if (first.proof.status === 'incomplete' && first.proof.reason === 'invalid')
 		return { status: 'incomplete', reason: 'invalid', diagnostics: first.proof.diagnostics }
 	const compiled = getCompiled(handle)!
@@ -471,7 +472,7 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	if (result.status === 'counterexample')
 		return { ...result, found: 'sample' }
 	// 不看第一輪的原因來省這一次：清單沒有上限、或分成好幾個問題時，回報的原因不是預算，也可能是預算不夠。
-	const full = proveBothWays(handle, claim, budget)
+	const full = proveBothWays(handle, claim, budget, progress)
 	const late = settled(full)
 	if (late)
 		return late
@@ -487,9 +488,9 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 	return nothing && 'method' in nothing ? nothing : { ...result, proof: unproved, ...bounded }
 }
 
-/** 先證整個範圍；查不完、又讀 list 的，再從 0 筆往上查到做得完的大小。 */
-function proveBothWays(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> }) {
+/** 先證整個範圍；查不完、又讀 list 的，再從 0 筆往上查到做得完的大小；`progress` 是前一次查過的大小。 */
+function proveBothWays(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> }, progress: BoundedProgress) {
 	const proof = proveExpression(handle, claim, options)
-	const within = proof.status === 'incomplete' && (proof.reason === 'budget' || proof.reason === 'unbounded-list') ? proveWithinSize(handle, claim, options) : { status: 'none' as const }
+	const within = proof.status === 'incomplete' && (proof.reason === 'budget' || proof.reason === 'unbounded-list') ? proveWithinSize(handle, claim, options, progress) : { status: 'none' as const }
 	return { proof, within }
 }
