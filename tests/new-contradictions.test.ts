@@ -494,6 +494,18 @@ describe('a target branch that checked too few inputs (D529)', () => {
 		expect(await outcomeOf(indexes)).toEqual({ base: [['anchor.invariant_proof_incomplete', true]], origins: [['anchor.effect_breaks_invariant', 'unknown']], blocked: ['anchor.effect_breaks_invariant'] })
 	}, 60_000)
 
+	it('blocks an invariant made wrong where it was proved, but only too few inputs show that it has a value (D539)', async () => {
+		// 證明只靠公式宣告的範圍；求不求得出值要看條件，只檢查得到三種。
+		const of = rule('tmp:of', { expression: { formulas: { product: { type: range('9'), expression: op('mul', AMOUNT, LIMIT) } } } })
+		const indexes = await sides([...NOUNS, of, calls(), condition(few), invariant(op('lte', { formula: 'product' }, int('9')))], [reread('tmp:cond', edited('predicates', item => item)), reread('tmp:inv', conclude('predicates', 'predicate'))])
+		const unfinished = (await validateDerivedIndex(indexes.base)).find(item => item.code === 'anchor.invariant_proof_incomplete')!
+		expect(unfinished.message).toContain('whether it always has one after the outcome was not settled')
+		const { base, origins: found, blocked } = await outcomeOf(indexes)
+		expect(base).toEqual([['anchor.invariant_proof_incomplete', true]])
+		expect(found).toContainEqual(['anchor.effect_breaks_invariant', 'unknown'])
+		expect(blocked).toEqual(['anchor.effect_breaks_invariant'])
+	}, 60_000)
+
 	it('blocks an invariant on a returned noun whose formula is made to read a param (D527)', async () => {
 		const returned = [
 			rule('tmp:of', { expression: { formulas: { product: { type: range('100000'), expression: op('min', op('mul', AMOUNT, LIMIT), int('100000')) } } } }),

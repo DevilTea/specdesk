@@ -881,7 +881,7 @@ describe('onlyIf and missing values across several effects (D509)', () => {
 	})
 
 	it('finds no counterexample of an invariant where the change of a removed item has no value', async () => {
-		// 只有改完缺 level 的那一筆會被移除：那個輸入沒有答案，別的輸入 invariant 都成立。
+		// 只有改完缺 level 的那一筆會被移除：那個輸入沒有答案，別的輸入 invariant 都成立。不是反例，也不算證明（D539）。
 		const lost = { op: 'all', args: [isWanted('x'), isKind('B')] }
 		const { engine, ids } = await workspace([noun('items', kinds), ...BASE.slice(2),
 			effect('tmp:r', 'go', 'done', { items: change(lost, { kind: kind('A') }) }), effect('tmp:q', 'go', 'done', { items: edit({ remove: { as: 'x', where: lost } }) }),
@@ -889,7 +889,7 @@ describe('onlyIf and missing values across several effects (D509)', () => {
 		])
 		expect(await missing(engine)).toBe(1)
 		expect((await conflictVerdict(engine, ids['tmp:go']!)).verdict.status).toBe('proved')
-		expect((await invariantVerdict(engine, ids['tmp:some']!)).verdict.status).toBe('proved')
+		expect((await invariantVerdict(engine, ids['tmp:some']!)).verdict).toMatchObject({ status: 'incomplete', certain: true, settled: true })
 	})
 
 	it('looks at the item after all the effects, also when each of them alone leaves it without a value', async () => {
@@ -958,19 +958,19 @@ describe('conditions that have no value', () => {
 	describe('an invariant that reads a returned noun, proved without the premise that it held before', () => {
 		const none = (name: string) => ({ op: 'not', args: [{ op: 'isPresent', args: [of(name, 'level')] }] })
 		const negative = (name: string) => cmp('lt', of(name, 'level'), int(0))
-		/** 有一筆沒有 level 時第二個 `effect` 求不出值：那種輸入上的反例不算，其他輸入上都成立。 */
-		const proved = async (key: string, type: unknown, changes: readonly string[], first: Json, second: Json, predicate: unknown, formulas: readonly [Json, Json] = [{}, {}]) => {
+		/** 有一筆沒有 level 時第二個 `effect` 求不出值：那種輸入上的反例不算，其他輸入上都成立；那些輸入沒有答案，所以也不說證明了（D539）。 */
+		const unanswered = async (key: string, type: unknown, changes: readonly string[], first: Json, second: Json, predicate: unknown, formulas: readonly [Json, Json] = [{}, {}]) => {
 			const { engine, ids } = await workspace([...BASE.slice(0, 4), noun(key, type), operation('go', [outcome('done', changes, { returns: [key] })], ['wanted']), effect('tmp:r', 'go', 'done', first, formulas[0]), effect('tmp:q', 'go', 'done', second, formulas[1]), invariant('tmp:holds', 'go', 'done', predicate)])
-			expect((await invariantVerdict(engine, ids['tmp:holds']!)).verdict).toEqual({ status: 'proved' })
+			expect((await invariantVerdict(engine, ids['tmp:holds']!)).verdict).toMatchObject({ status: 'incomplete', certain: true, settled: true })
 		}
 
 		it('does not count an input where one of two formulas for the returned list has no value', async () => {
 			const formula = (key: string, where: unknown): Json => ({ formulas: { [key]: { type: { noun: 'gone' }, expression: { op: 'collect', list: 'items', as: 'x', where, of: { record: { id: of('x', 'id') } } } } } })
-			await proved('gone', { type: 'list', maxItems: 3, fields: [field('id', { type: 'integer' })] }, [], { gone: { formula: 'bare' } }, { gone: { formula: 'below' } }, cmp('lte', { op: 'count', list: 'gone' }, int(0)), [formula('bare', none('x')), formula('below', negative('x'))])
+			await unanswered('gone', { type: 'list', maxItems: 3, fields: [field('id', { type: 'integer' })] }, [], { gone: { formula: 'bare' } }, { gone: { formula: 'below' } }, cmp('lte', { op: 'count', list: 'gone' }, int(0)), [formula('bare', none('x')), formula('below', negative('x'))])
 		})
 
 		it('does not count an input where the condition of the other change of the stored list has no value', async () => {
-			await proved('kept', { type: 'integer', min: '0', max: '3' }, ['items'], { items: edit({ remove: { as: 'x', where: none('x') } }), kept: { op: 'count', list: 'items' } }, { items: edit({ change: { as: 'x', where: negative('x'), set: { size: int(1) } } }) }, eq({ op: 'count', list: 'items' }, { noun: 'kept' }))
+			await unanswered('kept', { type: 'integer', min: '0', max: '3' }, ['items'], { items: edit({ remove: { as: 'x', where: none('x') } }), kept: { op: 'count', list: 'items' } }, { items: edit({ change: { as: 'x', where: negative('x'), set: { size: int(1) } } }) }, eq({ op: 'count', list: 'items' }, { noun: 'kept' }))
 		})
 	})
 
