@@ -1080,9 +1080,10 @@ describe('whether an input selects an outcome that picks a value (D531)', () => 
 		// 條件也查不完：另一個條件單獨就不可能時照樣說選不到，而且不說挑不到。
 		const many = condition('tmp:many', cmp('gte', total, int(40)))
 		expect(about(await space(amount('gte', 5), [many]))).not.toContain('operation.outcome_never_selected')
-		const codes = await space(all(amount('gte', 5), amount('lte', 3)), [many])
-		expect(about(codes)).toEqual(['operation.outcome_never_selected'])
-		expect(codes).not.toContain('operation.choice_impossible')
+		expect(await space(all(amount('gte', 5), amount('lte', 3)), [many])).toEqual(['operation.outcome_never_selected'])
+		// 條件是兩個沒有上限的名詞相乘時，挑不挑得到也查不完；證明了選不到，就沒有一次會挑，不另外說。
+		const open = [noun('stock', { type: 'integer', min: '0' }), noun('rate', { type: 'integer', min: '0' }), condition('tmp:large', cmp('gte', { op: 'mul', args: [{ noun: 'stock' }, { noun: 'rate' }] }, int(40)))]
+		expect(await space(all(amount('gte', 5), amount('lte', 3)), open)).toEqual(['operation.outcome_never_selected'])
 	})
 
 	it('still says so when an invariant reads the picked noun', async () => {
