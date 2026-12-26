@@ -1,3 +1,5 @@
+// 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]
 import { truth, replay, internals } from './oracle.mjs'
 let S = Number(process.argv[2] ?? 1)
 const count = Number(process.argv[3] ?? 300), t00 = Date.now(), budgetMs = Number(process.argv[4] ?? 240000)
@@ -29,7 +31,7 @@ function gen(seed) {
   if (lc) b.push({ kind: 'lifecycle', data: { key: 'l', initial: 's', states: { s: { on: { go: 't', ...(P(0.4) ? { zap: 'u' } : {}) } }, t: { on: P(0.5) ? { back: 's' } : {} }, u: {} } } })
   const atomS = () => pick([() => N('f'), () => o('eq', N('n'), L(ri(3))), () => o('lt', N('n'), L(1 + ri(2))), () => ex(), () => o(pick(['lte', 'lt', 'eq']), { op: 'count', list: pick(['log', 'items']), as: 'r' }, L(ri(3))), () => ex(o('not', F('k'))), () => ex(F('k')),
     ...(cur ? [() => o('isPresent', N('cur'))] : []), ...(dated ? [() => o(pick(['lt', 'gte']), N('now'), lit('instant', '2026-01-01T00:00:00Z'))] : []), ...(timed ? [() => o('isPresent', N('at')), () => o('all', o('isPresent', N('at')), o(pick(['lte', 'gt', 'lt']), o('sub', N('now'), N('at')), lit('duration', pick(['PT1H', 'PT2H']))))] : []),
-    ...(claimMode && lc ? [() => ({ state: { lifecycleId: 'l' }, in: [pick(['s', 't', 'u'])] })] : [])])()
+    ...(lc && (claimMode || P(0.5)) ? [() => ({ state: { lifecycleId: 'l' }, in: [pick(['s', 't', 'u'])] })] : [])])()
   let claimMode = false
   const pred = (f) => { const x = f(), r = rnd(); return r < 0.25 ? o('not', x) : r < 0.4 ? o(pick(['all', 'any']), x, f()) : x }
   const nops = 2 + ri(2), ops = []
@@ -38,14 +40,16 @@ function gen(seed) {
   const effects = []
   for (let i = 0; i < nops; i++) {
     const key = `op${i}`, params = P(0.25) ? ['en'] : [], outs = []
-    const kind = pick(['reg', 'mk', 'rm', 'mark', 'setn', 'flag', 'inc', 'log', ...(timed ? ['book'] : [])])
+    const kind = pick(['reg', 'mk', 'rm', 'mark', 'setn', 'flag', 'inc', 'log', 'ren', ...(timed ? ['book'] : [])])
     const setFor = () => {
       const st = {}, ch = []
       if (kind === 'reg') { if (!params.includes('w')) params.push('w'); st.items = { edit: { add: [{ record: { id: N('w'), k: L(false) } }] } } }
       if (kind === 'mk') { ch.push({ noun: 'x', fresh: true }); st.items = { edit: { add: [{ record: { id: N('x'), k: L(false) } }] } }; if (cur && P(0.4)) st.cur = N('x') }
       if (kind === 'rm') { if (!params.includes('it')) params.push('it'); st.items = { edit: { remove: { as: 'r', where: o('eq', F('id'), N('it')) } } }; if (cur) st.cur = { absent: true } }
-      if (kind === 'mark') { const q = pick(['w', 'it']); if (!params.includes(q)) params.push(q); st.items = { edit: { change: { as: 'r', where: o('eq', F('id'), N(q)), set: { k: L(P(0.7)) } } } } }
-      if (kind === 'setn') { if (!params.includes('v')) params.push('v'); st.n = N('v') }
+      if (kind === 'ren') { params.push('it'); ch.push({ noun: 'x', fresh: true }); st.items = { edit: { change: { as: 'r', where: o('eq', F('id'), N('it')), set: { id: N('x') } } } } } // 改識別欄位
+      if (kind === 'mark') { const q = pick(['w', 'it']); if (q === 'it' && P(0.4)) ch.push({ noun: 'it' }); else if (!params.includes(q)) params.push(q); // 挑的值也可以是 ref
+        st.items = { edit: { change: { as: 'r', where: o('eq', F('id'), N(q)), set: { k: L(P(0.7)) } } } } }
+      if (kind === 'setn') { const q = P(0.3) ? 'n' : 'v'; if (!params.includes(q)) params.push(q); st.n = N(q) } // 參數可以和存著的名詞同名
       if (kind === 'log') st.log = { edit: { add: [{ record: { k: L(false) } }] } }
       if (kind === 'book') { if (!params.includes('when')) params.push('when'); st.at = N('when') }
       if (kind === 'flag') st.f = L(P(0.7))
@@ -65,6 +69,7 @@ function gen(seed) {
     if (kind === 'reg') anchors.push({ operationId: key, kind: 'condition', outcome: 'no', predicate: addPred(o('not', ex(o('eq', F('id'), N('w'))))) })
     if (kind === 'inc' && P(0.8)) anchors.push({ operationId: key, kind: 'condition', outcome: 'no', predicate: addPred(o('lt', N('n'), L(2))) })
     if (P(0.5)) anchors.push({ operationId: key, kind: 'condition', outcome: 'no', predicate: addPred(pred(atomS)) })
+    if (P(0.06)) anchors.push({ operationId: key, kind: pick(['condition', 'permission']), outcome: 'no' }) // 只有文字的條件
     b.push({ kind: 'operation', data: { key, params, outcomes: outs } }); ops.push({ key, params, outs })
   }
   const fx = b.find(z => z.data.key === 'f').data
@@ -73,17 +78,27 @@ function gen(seed) {
   // 屬於誰：會變的名詞和 Lifecycle 隨機選整個系統一份、每一個 l 一份、每一個 acct 一份
   const lcPer = lc ? pick([undefined, undefined, 'system', { noun: 'acct' }]) : 'system', L_ = b.find(z => z.kind === 'lifecycle')
   if (L_ && lcPer) L_.data.per = lcPer
+  if (L_ && P(0.3)) anchors.push({ lifecycleId: 'l', event: pick(['zap', 'go', 'back']), kind: 'condition', ...(P(0.6) ? {} : { predicate: addPred(atomS()) }) })
+  // 建立用名詞指出來的主體：多半指出是哪一個（參數或挑的），多半寫 whenExists
+  if (lcPer?.noun) for (const q of ops) for (const u of q.outs) if (u.creates && P(0.97)) {
+    if (!q.params.includes('acct')) { if (P(0.7)) q.params.push('acct'); else (u.choices ??= []).push({ noun: 'acct', ...(P(0.4) && b.find(z => z.data.key === 'acct').data.type.type === 'text' ? { fresh: true } : {}) }) }
+    if (P(0.7) && !u.choices?.some(c => c.noun === 'acct' && c.fresh)) { u.whenExists = 'dup'; if (!q.outs.some(z => z.key === 'dup')) q.outs.push({ key: 'dup', kind: 'failure', changes: [] }) }
+  }
   const changed = new Set(ops.flatMap(q => q.outs.flatMap(u => u.changes)))
   for (const z of b) if (z.kind === 'noun' && (changed.has(z.data.key) || (z.data.outside && z.data.outside !== 'increasing' && P(0.5)))) {
     z.data.per = lc && lcPer !== 'system' && P(0.45) ? { lifecycleId: 'l' } : P(0.15) ? { noun: 'acct' } : 'system'
   }
-  if (P(0.03)) { const z = b.find(z => z.kind === 'noun' && changed.has(z.data.key)); if (z) delete z.data.per }
+  // 不產生 format.md「輸入要合法」說的那些：建立只有一份的 Lifecycle；同一個操作建立一種主體，又在別的結果改到同一種的
+  { const kindOf = p => p === undefined || p === 'system' ? null : p.noun ? `N:${p.noun}` : lcPer?.noun ? `N:${lcPer.noun}` : lcPer === 'system' ? null : 'L:l', mine = lcPer?.noun ? `N:${lcPer.noun}` : 'L:l'
+    const touches = u => u.events?.length || u.changes.some(c => kindOf(b.find(z => z.data.key === c).data.per) === mine)
+    for (const q of ops) for (const u of q.outs) if (u.creates && (lcPer === 'system' || q.outs.some(z => z !== u && touches(z)))) { delete u.creates; delete u.whenExists } }
+  if (P(0.2)) { const z = b.find(z => z.kind === 'noun' && changed.has(z.data.key)); if (z) delete z.data.per }
   // 用名詞指出來的主體：操作多半帶那個參數
   const byAcct = new Set(b.filter(z => z.kind === 'noun' && z.data.per?.noun).map(z => z.data.key)), sure = new Set()
   for (const q of ops) {
     if (timed && q.key === 'x') continue
     const uses = q.outs.some(u => u.changes.some(c => byAcct.has(c)) || ((u.events || u.creates) && lcPer?.noun))
-    if ((uses && P(0.85)) || P(0.05)) q.params.push('acct')
+    if (!q.params.includes('acct') && !q.outs.some(u => u.choices?.some(c => c.noun === 'acct')) && ((uses && P(0.85)) || P(0.05))) q.params.push('acct')
     if (lc && lcPer !== 'system' && q.outs.some(u => u.events)) sure.add(q.key)
   }
   for (const a of anchors) if (a.kind === 'mustRun' && sure.has(a.operationId) && P(0.7)) a.each = [...(a.each ?? []), { lifecycleId: 'l' }]
@@ -99,6 +114,34 @@ function gen(seed) {
   const kind = pick(['invariant', 'eventually', 'eventually', 'absence', 'recoverability', 'reachability'])
   const c = { kind, ...(fr ? { for: ['p'] } : {}) }
   if (kind === 'absence') { c.after = cp(); if (P(0.6)) c.until = cp(); c.never = cp() } else { if (kind !== 'invariant' && kind !== 'reachability') c.when = P(0.3) ? L(true) : cp(); c.assert = cp() }
+  if (fx.outside === 'fixed' && P(0.4)) c.assume = P(0.5) ? N('f') : o('not', N('f'))
+  b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
+  return { b, timed, kind }
+}
+// 專門給 §6 的比對：主張讀 happens，旁邊有不相關的操作和保證、會擋住時間的期限。規格小，才碰得到「期限剛好擋住」那一刻
+function genHap(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const clock = P(0.5), b = [], anchors = [], preds = {}, sys = { per: 'system' }
+  const noun = (key, type, x = {}) => b.push({ kind: 'noun', data: { key, type, ...x } }), when = (operationId, e) => { const k = `h${anchors.length}`; preds[k] = { predicate: e }; anchors.push({ operationId, kind: 'condition', outcome: 'no', predicate: k }) }
+  if (clock) noun('now', { type: 'instant' }, { outside: 'increasing' })
+  const ops = ['a', 'r', 'b'].slice(0, P(0.8) ? 3 : 2), used = new Set()
+  let timed = clock
+  for (const key of ops) {
+    const set = {}
+    if (key !== 'b' || P(0.2)) { if (P(0.7)) set.x = L(P(0.5)); if (P(0.3)) set.y = L(P(0.5)); if (clock && P(0.3)) set.at = N('now') }
+    const changes = Object.keys(set); for (const c of changes) used.add(c)
+    b.push({ kind: 'operation', data: { key, params: [], outcomes: [{ key: 'no', kind: 'failure', changes: [] }, { key: 'ok', kind: 'success', changes }] } })
+    if (changes.length) b.push({ kind: 'rule', data: { anchors: [{ operationId: key, kind: 'effect', outcome: 'ok' }], expression: { effects: [{ outcome: 'ok', set }] } } })
+    if (P(0.35)) { const v = N(pick(['x', 'y'])); when(key, P(0.5) ? v : o('not', v)) }
+    if (clock && key !== 'b' && P(0.35)) when(key, o('all', o('isPresent', N('at')), o('gte', o('sub', N('now'), N('at')), lit('duration', 'PT1H'))))
+    if (P(0.6)) { const within = P(0.6) ? pick(['PT0S', 'PT1H', 'PT1H']) : null; if (within) timed = true; anchors.push({ operationId: key, kind: 'mustRun', ...(within ? { within } : {}) }) }
+  }
+  noun('x', { type: 'boolean' }, { initial: P(0.3), ...(used.has('x') ? sys : {}) }); noun('y', { type: 'boolean' }, { initial: P(0.3), ...(used.has('y') ? sys : {}) })
+  if (clock) noun('at', { type: 'instant', optional: true }, { initial: null, ...(used.has('at') ? sys : {}) })
+  b.push({ kind: 'rule', data: { anchors, expression: { predicates: preds } } })
+  const e = d => { const q = rnd(); if (d === 0 || q < 0.25) return P(0.65) ? { happens: { operationId: pick(['a', 'r']), ...(P(0.3) ? { outcome: 'ok' } : {}) } } : N(pick(['x', 'y'])); return q < 0.55 ? o('not', e(d - 1)) : q < 0.9 ? o(pick(['all', 'any']), e(d - 1), e(d - 1)) : P(0.5) ? o('eq', e(0), e(0)) : { op: 'if', condition: e(0), then: e(0), else: e(0) } }
+  const kind = pick(['invariant', 'eventually', 'eventually', 'absence', 'recoverability', 'reachability']), c = { kind }
+  if (kind === 'absence') { c.after = e(1); c.never = e(2) } else { if (kind !== 'invariant' && kind !== 'reachability') c.when = P(0.4) ? L(true) : e(2); c.assert = e(2) }
   b.push({ kind: 'rule', data: { expression: { claims: { c } } } })
   return { b, timed, kind }
 }
@@ -107,16 +150,26 @@ let bad = 0, done = 0
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind } = gen(seed)
-  const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, ...(timed ? { tickSeconds: 3600 } : {}) }
+  const { b, timed, kind } = (seed % 3 === 0 ? genHap : gen)(seed)
+  const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed ? { tickSeconds: 3600 } : {}) }
   const t = performance.now()
   let a
   r1.runs = []
   try { a = truth(b, 'c', {}, r1) } catch (e) { rep(seed, `例外 ${e.stack}`); continue }
   times.push([performance.now() - t, a.states, seed]); done++
+  if (performance.now() - t > 6000) rep(seed, `時間收不住：${Math.round(performance.now() - t)}ms`)
+  if (a.complete === false && !['unfinished', 'fails'].includes(a.verdict) && !(kind === 'reachability' && a.verdict === 'holds')) rep(seed, `沒有走完卻說 ${a.verdict}`)
   tally[`${kind}:${a.verdict}`] = (tally[`${kind}:${a.verdict}`] ?? 0) + 1
   const sure = x => kind === 'reachability' ? x.verdictIfGiven === 'holds' : x.verdictIfGiven === 'fails'
   if (kind === 'reachability' ? a.verdictIfGiven === 'holds' : a.verdictIfGiven === 'fails') { const p = replay(b, 'c', {}, a.cex, { tickSeconds: r1.tickSeconds }); if (!p.ok) rep(seed, `反例重放不過（${kind}）：${p.why}`, a.cex) }
+  if (['invalid', 'undeclared'].includes(a.verdict)) continue
+  // §6：只放相關的，結論不變。不能這樣比的：
+  // - 整份看時多出來的「沒有查完」（無關的操作走到不合型別、無關的清單筆數）；整份看有清單超出筆數，成立只在範圍裡算。
+  // - 不相關的保證期限是 PT0S：做完馬上又做得到時，時間永遠走不下去，整份看的結論只剩那一刻的。文字還沒有寫，等定案，先不比。
+  //   不相關的保證做不完、正面的 happens 之後讀到不知道，也是整份沒有查完（§6 的例外），同一個條件就跳過了。
+  { const sh = new internals.Shape(b), cl = b.at(-1).data.expression.claims.c, c = sh.cone(cl)
+    const only = { operations: [...c.ops], nouns: [...c.nouns] }, stuck = b.flatMap(x => x.data.anchors ?? []).some(x => x.kind === 'mustRun' && x.within === 'PT0S' && !c.ops.has(x.operationId)), z = truth(b, 'c', {}, { ...r1, runs: undefined, only })
+    if (!stuck && z.complete && a.complete && a.verdictIfGiven !== 'unfinished' && !(a.verdictIfGiven === 'holds' && a.overLists.length) && (z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven)) rep(seed, `整份看是 ${a.verdict}，只放相關的是 ${z.verdict}（${kind}）`, [a.reason, z.reason, only]) }
   for (const extraNames of [0, 4]) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, extraNames }); if (z.complete && a.complete && ((z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven) || z.vacuous !== a.vacuous)) rep(seed, `名字多 ${extraNames} 個：${z.verdict}，多 2 個：${a.verdict}`, [z.reason, a.reason]) }
   // 放兩個主體時，一個就有的確定反例還在
   if (sure(a) && kind !== 'reachability' && r1.subjects === 1 && i % 2 === 0) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, subjects: 2, maxStates: 500 }); if (z.verdictIfGiven !== 'fails' && z.complete) rep(seed, `一個主體是 ${a.verdictIfGiven}，兩個是 ${z.verdictIfGiven}（${kind}）`, a.cex) }
@@ -129,8 +182,10 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     for (let q = 0; q < 12; q++) {
       if (!r1.runs.length) break
       const slot = pick(r1.runs), { f } = slot
-      if (!slot.g.starts.length) continue
-      const start = pick(slot.g.starts), es = []; let n = start
+      // 不符合 assume 的起點不是這條主張要看的，重放本來就不收
+      const good = new internals.Judge(slot.g, b.at(-1).data.expression.claims.c, f).startsOK().filter(x => x[1]).map(x => x[0])
+      if (!good.length) continue
+      const start = pick(good), es = []; let n = start
       const seen = new Map([[n, 0]])
       for (let k = 0; k < 14; k++) {
         const c = n.edges.filter(e => e.def); if (!c.length) break
@@ -145,4 +200,5 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
 }
 times.sort((a, b) => a[0] - b[0])
 console.log(`跑了 ${done} 份，問題 ${bad}`, JSON.stringify(tally))
+console.log('記憶體最高 MB', Math.round(process.resourceUsage().maxRSS / 1024))
 console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]?.[0].toFixed(0), times[Math.floor(times.length * 0.9)]?.[0].toFixed(0), times.at(-1)?.map(x => Math.round(x)))
