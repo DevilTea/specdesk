@@ -3200,7 +3200,8 @@
       "truncated": "Showing the first {shown} of {total} rows.",
       "boundaries": {
         "title": "Boundaries:",
-        "summary": "Example rows that reach this rule: {rows}. Thresholds with examples on both sides: {thresholds}. Ends of declared ranges with an example: {ends}."
+        "summary": "Example rows that reach this rule: {rows}. Thresholds with examples on both sides: {thresholds}. Ends of declared ranges with an example: {ends}.",
+        "leftOut": "Not counted, because no example can be on them (proved): {thresholds} thresholds, {ends} ends of declared ranges."
       },
       "findings": "What the examples do not cover yet",
       "collapsedFindings": "The examples do not cover {n} place yet | The examples do not cover {n} places yet",
