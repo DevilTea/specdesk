@@ -18,6 +18,7 @@ import { compareDecimal } from '../core/lattice'
 import { entering, identityOf, isConcat, listType, OWNER, reachedFrom, readFrom, SINGLE } from './lists'
 import { elementType, holdsOpenSetType, isListType, isOpenSet, isRecordType, mayLack, walkFields, walkRecord } from './records'
 import { compareText } from './text'
+import { UNKNOWN_VALUE } from './unknown'
 
 /** 集合的一個值所在的欄位。 */
 export const ITEM = '#item'
@@ -1120,7 +1121,7 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 export function openInputs(definition: DeepReadonly<ExpressionDefinition>, raw: unknown): unknown {
 	const isObject = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value)
 	const convert = (type: FieldType, value: unknown): unknown => {
-		if (!holdsOpenSetType(type))
+		if (!holdsOpenSetType(type) || value === UNKNOWN_VALUE)
 			return value
 		if (isOpenSet(type))
 			return Array.isArray(value) ? value.map(item => ({ [ITEM]: item })) : value
@@ -1155,9 +1156,12 @@ export function orderedValues(type: ExpressionScalarType, values: readonly strin
 /** {@link openInputs} 反過來。 */
 export function closeInputs(definition: DeepReadonly<ExpressionDefinition>, inputs: ExpressionInputs): ExpressionInputs {
 	const convert = (type: FieldType, value: unknown): unknown => {
-		if (!holdsOpenSetType(type) || value === null || value === undefined)
+		if (!holdsOpenSetType(type) || value === null || value === undefined || value === UNKNOWN_VALUE)
 			return value
 		if (isOpenSet(type)) {
+			// 有一個值不知道，這個集合就不知道。
+			if ((value as readonly Readonly<Record<string, unknown>>[]).some(item => item[ITEM] === UNKNOWN_VALUE))
+				return UNKNOWN_VALUE
 			return orderedValues(elementType(definition, type), (value as readonly Readonly<Record<string, string>>[]).map(item => item[ITEM]!))
 		}
 		if (isListType(type))
@@ -1172,7 +1176,7 @@ export function closeInputs(definition: DeepReadonly<ExpressionDefinition>, inpu
 		.map(([name, value]) => {
 			const type = definition.nouns[name]!.type as FieldType
 			if (isOpenSet(type) && type.optional)
-				return [name, (convert(type, (value as Readonly<Record<string, unknown>>)[SET]) ?? null) as ExpressionInputValue]
+				return [name, (value as unknown === UNKNOWN_VALUE ? value : convert(type, (value as Readonly<Record<string, unknown>>)[SET]) ?? null) as ExpressionInputValue]
 			return [name, convert(type, value) as ExpressionInputValue]
 		}))
 }
