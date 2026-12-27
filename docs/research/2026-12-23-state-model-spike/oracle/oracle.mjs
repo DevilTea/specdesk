@@ -1841,7 +1841,7 @@ class Model extends Shape {
         for (const c of product(per)) {
           const subs = Object.fromEntries(kinds.map((q, i) => [q.id, c[i]]))
           if (this.valid({ vals, subs }) === 'bad') continue
-          yield this.intern({ vals, lc, subs, picked: [], dates, top: false })
+          yield this.intern({ vals, lc, subs, picked: this.firstPicked(vals, subs), dates, top: false })
         }
       }
     }
@@ -1989,6 +1989,28 @@ class Model extends Shape {
     const lc = this.lcOf(data, who)
     return m.env.flatMap(e => { const all = this.swap(m, e, lc); return [...all].flatMap(k => this.settle(data, m, k, params, who).map(i => ({ ...i, def: i.def && succAll && all.size === 1 && !all.unk }))) })
   }
+  // 規格寫的、一開始的資料裡的識別值，不管是哪一個名詞，和主張有沒有關係都算：整數，和文字的名字。
+  // 由操作建立的主體一開始還沒有，它的名詞不算
+  get firstIds() {
+    if (this._first) return this._first
+    const out = this._first = { ints: new Set(), names: new Set() }
+    const see = (slot, t, v) => { t = this.base(t)?.type; if (v === null || v === undefined) return; if (t === 'text') out.names.add(v); else if (t === 'integer' && this.groups.get(slot)?.id1) out.ints.add(Number(v)) }
+    for (const n of this.nouns.values()) if (has(n, 'initial') && n.initial !== null && !n.definedBy && !this.kinds.get(this.nounKind.get(n.key))?.made) {
+      const t = this.type(n.type)
+      if (t.type !== 'list') see(`n:${n.key}`, t, n.initial); else for (const row of n.initial) for (const [f, ft] of Object.entries(t.fields)) see(`f:${n.key}/${f}`, ft, row[f])
+    }
+    return out
+  }
+  // 起始值沒有寫的：看這個起點是什麼。記成以前挑過的整數
+  firstPicked(vals, subs) {
+    if (![...this.opm.values()].some(m => m.outcomes.some(o => (o.choices ?? []).some(c => c.fresh && this.base(this.nounType(c.noun))?.type === 'integer' && !this.runsOut(c.noun))))) return []
+    const open = (ks, v) => Object.fromEntries(ks.filter(k => !has(this.nouns.get(k), 'initial')).map(k => [k, v[k]])), s = new Set()
+    const see = v => { for (const [k, x] of Object.entries(v)) { if (x === null || x === undefined || isUnk(x)) continue; const t = this.nounType(k), one = (g, y) => { const n = g?.id1 ? this.trueInt(y) : null; if (n !== null) s.add(n) }
+      if (t.type !== 'list') one(this.groupN(k), x); else for (const f of Object.keys(t.fields)) for (const row of x) one(this.groupF(k, f), row[f]) } }
+    see(open(this.sys, vals))
+    for (const q of this.kinds.values()) if (!q.made) for (const i of subs[q.id] ?? []) if (i) see(open(q.nouns, i.v))
+    return [...s].sort((a, b) => a - b).map(v => ({ g: 'Z', v }))
+  }
   // fresh 不能用的值（§1.1「fresh 要和哪些值不同」）。回傳的 Set 多一個 unk：用過的值裡有幾個不知道是什麼，可能就是要挑的那一個
   freshBan(data, m, params, key) {
     const s = new Set(); s.unk = 0
@@ -1999,6 +2021,7 @@ class Model extends Shape {
       const n = this.trueInt(v), x = n === null ? null : this.enc(g, n)
       if (x !== null && (typeof x === 'number' || this.litSet.has(x))) s.add(x)
     }
+    for (const n of this.firstIds.ints) num(n) // 一開始的資料裡的算以前挑過的，刪掉了也一樣
     if (t !== 'integer') for (const v of g.lits) s.add(t === 'instant' && this.dateIdx.has(v) ? data.dates[this.dateIdx.get(v)] : v) // 規格裡寫出來、跟它有關的
     this.eachValue(data, (h, v, start) => { if (start) return; if (h === g && !this.openInt(key)) s.add(v); if (h?.id1) num(v) })
     for (const p of m.params) {
@@ -2878,9 +2901,10 @@ class Judge {
     if (lim) return { verdict: 'unfinished', reason: `範圍裡走不到，但有限定：${lim}`, touched: true }
     return { verdict: 'fails', reason: '全部看完也走不到', edges: [], start: this.allStarts[0], touched: true }
   }
+  timely() { return this.m.inc !== null && this.m.relevant(this.m.inc) } // 有關的名詞裡有「現在」（§6）
   limited(nodes, withStart) {
     // 有關的名詞裡沒有「現在」才和時間無關（§5.3）。只有期限時也算無關：期限只擋時間，不擋別的步驟，也沒有任何條件看得到時間
-    if (this.m.inc !== null && this.m.relevant(this.m.inc)) return '時間'
+    if (this.timely()) return '時間'
     if (this.others) return '每一種主體最多幾個'
     if (nodes.some(n => [...n.full].some(x => !x.startsWith('主體 ')))) return '清單筆數或數字上限'
     if (this.m.stepLimited) return '數字的候選值'
@@ -2894,7 +2918,9 @@ class Judge {
     const a = this.reach(this.allStarts, false)
     const good = this.backward(a.order, e => e.def, e => this.val('assert', e.to, e) === true)
     let bad = null, touched = false
+    const mids = this.timely()
     const test = (node, e) => {
+      if (node.mid && !mids) return // 和時間無關時，兩格中間和前一格一樣（§5.2）
       const w = this.val('when', node, e)
       if (w === false) return
       touched = true
@@ -3747,7 +3773,7 @@ function replayIn(batch, claimKey, options, cex, { tickSeconds, only } = {}) {
       }
     }
     if (m.valid({ vals, subs }) === 'bad') return no('起點不合型別')
-    const data = m.intern({ vals, lc: Object.fromEntries(m.sysLcs.map(k => [k, m.lcs.get(k).initial])), subs, picked: [], dates, top: false })
+    const data = m.intern({ vals, lc: Object.fromEntries(m.sysLcs.map(k => [k, m.lcs.get(k).initial])), subs, picked: m.firstPicked(vals, subs), dates, top: false })
     const evalAt = (name, node, act) => {
       const x = claim[name]
       if (!x) return UNK
@@ -3882,6 +3908,7 @@ function replayIn(batch, claimKey, options, cex, { tickSeconds, only } = {}) {
             const real = m.trueInt(v) !== null
             if (real && ban.has(v)) bad(`${c.noun} 不是新的值`)
             if (!real && m.base(t).type !== 'integer' && m.near.get(`n:${c.noun}`).has(decInt(raw) ?? raw)) bad(`${c.noun} 挑到規格裡寫出來、跟它有關的名字 ${s.choices[c.noun]}`)
+            if (m.base(t).type === 'text' && m.firstIds.names.has(raw)) bad(`${c.noun} 挑到一開始的資料裡就有的名字 ${s.choices[c.noun]}`)
             if (!real && (paramNames.has(v) || fresh.includes(v))) { if (!pickedEver.has(v) && !m.namesIn(d).has(v)) bad(`${c.noun} 挑到這次呼叫用過的名字 ${s.choices[c.noun]}`) }
             if (!real && (ban.has(v) || pickedEver.has(v) || fresh.includes(v))) { v = newName(v); mu.set(raw, v) } // 重複使用：換成沒用過的，之後一致地替換
           } else if (ban.has(v)) bad(`${c.noun} 不是新的值`)
