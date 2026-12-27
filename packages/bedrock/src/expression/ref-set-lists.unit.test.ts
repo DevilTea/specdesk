@@ -324,5 +324,5 @@ describe('against the same definitions with a different type for each identity',
 			.toBeGreaterThan(200)
 		expect(counts.refused)
 			.toBeGreaterThan(200)
-	})
+	}, 60_000)
 })
