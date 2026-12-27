@@ -15,7 +15,9 @@ import { walkNode, walkPredicate, walkProperty, type ExpressionReference } from 
 import { itemStart, mayLack, valuePath } from './noun-type'
 import { formulaValueType, worldTypes, type ExpressionWorld, type WorldDefinition, type WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { FALSE } from './stored-conditions'
+import type { LifecycleDomainResolver } from './decision-table-check'
+import { FALSE, TRUE } from './stored-conditions'
+import { doubtful, openInputs, readsOutputs, tableOutputs, type TableOutputs } from './table-outputs'
 
 /**
  * 公式、Predicate 和撰寫的性質在 validate 裡的證明和抽樣（W-03g2；11 §6「公式的 property-based testing」〔共識：D347、D360、D361〕、§7.4 的歸屬）。
@@ -31,6 +33,7 @@ import { FALSE } from './stored-conditions'
  * - **並列**（D498 (2)；設計 §3.2）：取第一筆時並列、結果又不同，是求不出值，也是未完成（`formula.order_tied`、`property.order_tied`、`anchor.order_tied`、`effect.order_tied`）。問法和沒給的值相同
  *   （bedrock 的主張 `settled`），閉包沒有取第一筆時不問。兩種會互相擋住（並列的輸入上看不出後面會不會讀到沒有的值），所以已經報了其中一種時，另一種問不出來不再列：修好之後會重問。
  * - **求不出值的性質**（D539）：性質的證明只說「求得出值時成立」，所以沒有反例時另外問每一組符合 `assume` 的輸入是不是都求得出（{@link whereDefined}）；有求不出的是檢查沒有完成，不說證明了。
+ * - **讀決策表輸出的性質和 `assume`**（D542，`table-outputs.ts`）：輸出照表由輸入決定，表沒有單一答案的輸入可能發生時是檢查沒有完成。公式和 Predicate 自己的主張照輸出型別的任何值（D468）。
  * - **決定性**（D328、D337）：每個定義各自編譯自己的閉包，種子由 bedrock 用編譯後的定義算；編譯用 ID 衍生的名稱，所以改 `key` 不改變結果，
  *   結果也只看閉包，不看 Workspace 裡不相干的定義。
  * - **上限**：每個主張的證明和樣本有自己的上限；一份內容檢查幾個主張由 `claim-plan.ts` 限（D499），validate、覆蓋、交接和讀取都用它，所以 validate 檢查過的，其他地方不會說
@@ -66,6 +69,8 @@ export type ClaimVerdict =
 	| Readonly<{ status: 'incomplete'; reason: 'unreached'; proof?: undefined; counts?: undefined }>
 	// 性質才有（D539）：求得出值的輸入沒有反例，但有一組求不出值（有 `inputs`），或不知道有沒有（沒有 `inputs`）。`why` 是哪裡、為什麼。
 	| (Readonly<{ status: 'incomplete'; reason: 'undefined'; why: string; proof?: undefined; counts?: undefined }> & Partial<UndefinedAt>)
+	// 性質才有（D542）：讀到的決策表輸出在有的輸入上求不出，或找到的反例可能不是真的。`settled` 是其他的輸入查完了、沒有反例。
+	| Readonly<{ status: 'incomplete'; reason: 'undecided'; why: string; settled?: true; proof?: undefined; counts?: undefined }>
 
 /** 性質求不出值的一組輸入：`code` 是 bedrock 的診斷碼，`definition` 是求不出值的公式或 Predicate（性質自己寫的運算沒有）。 */
 type UndefinedAt = Readonly<{ inputs: SampledInputs; followUp: SampledInputs | undefined; minimal: boolean; found: 'proof' | 'sample'; code: string; definition: string | undefined }>
@@ -117,11 +122,31 @@ export function sampleDefinition(world: ExpressionWorld, id: string): Definition
 	let results = cache.get(world)
 	if (!results) cache.set(world, results = new Map())
 	if (results.has(id)) return results.get(id) ?? undefined
+	const property = world.property(id)
+	// 照任何值算會報出不存在的反例，所以不默默算。
+	if (property && readsOutputs(world, storedReferences(property.element.property))) throw new Error(`The property ${id} reads the output of a decision table; check it with samplePrepared.`)
 	// 先佔位：閉包不會有循環（編譯時已經擋下），這裡只防萬一。
 	results.set(id, null)
 	const result = compute(world, id)
 	results.set(id, result ?? null)
 	return result
+}
+
+/** {@link sampleDefinition}，讀到決策表輸出的性質先分析那些表（D542）；其他的相同。 */
+export async function samplePrepared(world: ExpressionWorld, id: string, lifecycles: () => LifecycleDomainResolver): Promise<DefinitionSampling | undefined> {
+	const property = world.property(id)
+	if (cache.get(world)?.has(id) || !property || !readsOutputs(world, storedReferences(property.element.property))) return sampleDefinition(world, id)
+	const result = compute(world, id, computedFollowUps(world, property).length > 0 || closureOf(world, [id]).problems.length > 0 ? undefined : await tableOutputs(world, property.element.property, id, lifecycles()))
+	let results = cache.get(world)
+	if (!results) cache.set(world, results = new Map())
+	results.set(id, result ?? null)
+	return result
+}
+
+const storedReferences = (property: unknown): readonly ExpressionReference[] => {
+	const references: ExpressionReference[] = []
+	walkProperty(property, '', { definition: '', references })
+	return references
 }
 
 /**
@@ -139,19 +164,26 @@ export async function checkDefinition(world: ExpressionWorld, id: string): Promi
 	return result
 }
 
-function compute(world: ExpressionWorld, id: string): DefinitionSampling | undefined {
+/** `tables`：性質讀到決策表的輸出時怎麼檢查（D542）。 */
+function compute(world: ExpressionWorld, id: string, tables?: TableOutputs): DefinitionSampling | undefined {
 	const subject = world.definition(id) ?? world.property(id)
 	if (!subject) return undefined
 	// `followUp` 寫了由定義算出的名詞（D486 (1)，B 級）：給的值會被定義蓋掉，不檢查。
 	if (!('kind' in subject) && computedFollowUps(world, subject).length > 0) return undefined
 	const closure = closureOf(world, [id])
 	if (closure.problems.length > 0) return undefined
-	const compiled = compileDefinitions(world, closure)
-	if (!compiled.result.valid) return undefined
-	const handle = compiled.result.data
 	const name = lifecycleCompiledName(id)
+	const written = compileDefinitions(world, closure)
+	if (!written.result.valid) return undefined
+	const compiled = tables ? tables.compile({ properties: { [name]: tables.property } }) : written
 	const findings: SamplingFinding[] = []
 	let cost = 0
+	if (!compiled.result.valid) {
+		const [diagnostic] = compiled.result.diagnostics
+		const verdict: ClaimVerdict = { status: 'incomplete', reason: 'undecided', why: `the check with the decision tables it reads does not compile (${diagnostic ? `${diagnostic.code}: ${shownMessage(world, diagnostic.message)}` : 'unknown'})` }
+		return { id, claims: { property: verdict }, branches: [], findings: 'kind' in subject ? [] : [propertyFinding(world, subject, verdict)!], cost }
+	}
+	const handle = compiled.result.data
 	const check = (claim: ExpressionClaim): ExpressionCheckResult | ProofFailure => {
 		const result = checkClaimResult(handle, claim)
 		cost += 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
@@ -160,17 +192,18 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	const optional = mayLackValue(compiled.definition)
 	const ties = mayTie(compiled.definition)
 	if (!('kind' in subject)) {
+		const stored = tables?.property ?? subject.element.property
 		const result = check({ kind: 'property', property: name })
 		const checked = verdictOf(world, result)
 		// `assume` 是不是證明了永遠不成立，另外問一次（見 `assumeNeverHolds`）：bedrock 的「檢查不到任何輸入」有三種原因，只有這一種是未完成，其餘是檢查沒有完成；
 		// 而且 `holds` 是非線性時 bedrock 不會回報檢查不到，性質照樣標成證明或沒有樣本。有反例、或有樣本檢查到 `holds` 時 `assume` 成立過，不必問。
 		const reached = checked.status === 'counterexample' || (checked.status === 'sampled' && checked.counts.checked > 0)
-		const never = reached ? undefined : assumeNeverHolds(world, subject, closure)
+		const never = reached ? undefined : assumeNeverHolds(stored, tables?.compile ?? (extra => compileDefinitions(world, closure, undefined, extra)))
 		if (never) cost += never.cost
 		// `edit` 和整份換掉（補格式組 3b）另外確認有輸入走得到，見 `reachesHolds`。
 		const confirmed = (): boolean => {
 			if (resizedLists(world, subject.element.property.followUp ?? {}).length === 0) return true
-			const reach = reachesHolds(world, closure, subject.element.property)
+			const reach = reachesHolds(world, closure, stored, tables?.compile)
 			cost += reach.cost
 			return reach.found
 		}
@@ -178,7 +211,8 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 			? { status: 'vacuous', method: never.method }
 			: result.status === 'incomplete' && result.reason === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: result.method } : checked.status === 'proved' && !confirmed() ? { status: 'incomplete', reason: 'unreached' } : checked
 		// 性質的「成立」不看求不出值的輸入，所以另外問每一組是不是都求得出（D539），讀到沒有的值和並列也另外問（D498 (1)、(2)）。
-		const verdict = held.status === 'proved' || held.status === 'sampled' ? whereDefined(world, held, check({ kind: 'defined', property: name })) : held
+		const known = held.status === 'proved' || held.status === 'sampled' ? whereDefined(world, held, check({ kind: 'defined', property: name })) : held
+		const verdict = tables ? acrossTables(world, tables, known, result, more => cost += more) : known
 		const [{ read, unsettled }, tied] = settledTogether(
 			optional ? absentRead(world, undefined, readsOptional(world, { property: subject.element.property }), own => check({ kind: 'given', property: name, own })) : NOTHING_READ,
 			ties ? failedRead(world, 'tied', undefined, mayTie(subject.element.property), own => check({ kind: 'settled', property: name, own })) : NOTHING_READ,
@@ -341,10 +375,9 @@ const PROPERTY_ASSUME_NAME = 'propertyAssume'
  * （11 §6〔共識：D361〕）。所以這裡把 `assume` 單獨編譯成一個 Predicate，問證明層它是不是永遠為假；沒有寫 `assume`、或證不出來，都不算。
  * 回傳證得出時的方法和用掉的預算；沒有寫 `assume`、編譯不過時是 undefined（沒有問）。
  */
-function assumeNeverHolds(world: ExpressionWorld, property: WorldProperty, closure: Parameters<typeof compileDefinitions>[1]): Readonly<{ method?: ExpressionProofMethod; cost: number }> | undefined {
-	const stored = property.element.property
+function assumeNeverHolds(stored: unknown, compile: TableOutputs['compile']): Readonly<{ method?: ExpressionProofMethod; cost: number }> | undefined {
 	if (!isRecord(stored) || stored.assume === undefined) return undefined
-	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [PROPERTY_ASSUME_NAME]: stored.assume } })
+	const compiled = compile({ predicates: { [PROPERTY_ASSUME_NAME]: stored.assume } })
 	if (!compiled.result.valid) return undefined
 	const proof = proveClaim(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME })
 	return { ...(proof.status === 'proved' ? { method: proof.method } : {}), cost: 1 }
@@ -361,9 +394,9 @@ const REACH_NAME = 'reachesHolds'
  * bedrock 的性質證明了，只表示沒有反例。`followUp` 移除一筆、而每一組走得到的輸入都有別的清單的 ref 指到它時，那些輸入全部不算數，它照樣回報證明（packages/bedrock/docs/expression/README.md「`edit` 的做法」），
  * 所以筆數會變的改法（{@link resizedLists}）要另外確認。找不到不表示沒有，但是不能說證明了。
  */
-export function reachesHolds(world: ExpressionWorld, closure: Closure, property: Readonly<{ assume?: unknown; followUp?: unknown; sourceOnly?: readonly string[] }>): Readonly<{ found: boolean; cost: number }> {
+export function reachesHolds(world: ExpressionWorld, closure: Closure, property: Readonly<{ assume?: unknown; followUp?: unknown; sourceOnly?: readonly string[] }>, compile: TableOutputs['compile'] = extra => compileDefinitions(world, closure, undefined, extra)): Readonly<{ found: boolean; cost: number }> {
 	const { assume, followUp, sourceOnly = [] } = property
-	const compiled = compileDefinitions(world, closure, undefined, { properties: { [REACH_NAME]: { ...(assume === undefined ? {} : { assume }), followUp, sourceOnly, holds: FALSE } } })
+	const compiled = compile({ properties: { [REACH_NAME]: { ...(assume === undefined ? {} : { assume }), followUp, sourceOnly, holds: FALSE } } })
 	if (!compiled.result.valid) return { found: false, cost: 0 }
 	const result = checkClaimResult(compiled.result.data, { kind: 'property', property: REACH_NAME })
 	return { found: result.status === 'counterexample', cost: 1 + ('counts' in result && result.counts ? result.counts.samples : 0) }
@@ -405,6 +438,22 @@ function whereDefined(world: ExpressionWorld, held: Extract<ClaimVerdict, { stat
 		return bounded === undefined || size >= bounded.size ? held : { ...sampled, ...(size > 0 ? { bounded: { ...bounded, size } } : {}) }
 	}
 	return valued.status === 'incomplete' && !('method' in valued) ? { status: 'incomplete', reason: 'undefined', why: 'internal' in asked ? `the check failed with an internal error (${asked.internal})` : unfinishedText(valued as Unfinished) } : valued
+}
+
+/**
+ * 讀到決策表輸出的性質（D542）：反例可能不是真的時（{@link doubtful}）是檢查沒有完成；沒有反例時，表沒有單一答案的輸入可能發生也是檢查沒有完成（{@link openInputs}），不能說證明了。
+ * `settled` 是其他的輸入查完了、沒有反例：比 merge 新造成的矛盾時算查完了（D529）。
+ */
+function acrossTables(world: ExpressionWorld, tables: TableOutputs, verdict: ClaimVerdict, result: ExpressionCheckResult | ProofFailure, spend: (cost: number) => void): ClaimVerdict {
+	if (verdict.status === 'counterexample') {
+		const why = result.status === 'counterexample' ? doubtful(world, tables, result.inputs) : undefined
+		return why === undefined ? verdict : { status: 'incomplete', reason: 'undecided', why }
+	}
+	const { why, cost } = openInputs(world, tables)
+	spend(cost)
+	if (why === undefined) return verdict
+	const others = verdict.status !== 'incomplete' ? undefined : verdict.reason === 'undefined' || verdict.reason === 'undecided' ? verdict.why : verdict.reason === 'unreachable' || verdict.reason === 'unreached' ? NOT_REACHED : unfinishedText(verdict)
+	return { status: 'incomplete', reason: 'undecided', why: others === undefined ? why : `${why}; and for the other inputs, ${others}`, ...settledIf(verdict.status !== 'incomplete' || verdict.reason === 'undefined' || tooFew(verdict)) }
 }
 
 /** 證不出前提永遠不成立，但合法的輸入不多、每一種都看過，沒有一種符合。 */
@@ -457,6 +506,8 @@ function propertyFinding(world: ExpressionWorld, property: WorldProperty, verdic
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No legal input reaches the holds of this property: its follow-up inputs are always out of range, or evaluation always fails (proved by ${PROOF_METHOD[verdict.method]}), so every sample would be discarded and the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete' && verdict.reason === 'unreached')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No counterexample of this property exists, but ${NOT_REACHED}; so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
+	if (verdict.status === 'incomplete' && verdict.reason === 'undecided')
+		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `${verdict.settled ? 'No counterexample of this property was found where the decision tables it reads have an answer, but the check did not finish' : 'Checking this property did not finish'}: ${verdict.why} (11 §6, D542).`, sampling: { claim: 'property', property: property.id, ...settledIf(verdict.settled === true) } }
 	if (verdict.status === 'incomplete' && verdict.reason === 'undefined') {
 		const { inputs, followUp, minimal, found } = verdict
 		const where = inputs === undefined ? '' : ` for ${show(world, inputs)}${followUp ? ` with the follow-up inputs ${show(world, followUp)}` : ''}`
@@ -735,6 +786,8 @@ export type AnchorSamplingVerdict =
 	| Readonly<{ status: 'counterexample'; inputs: SampledInputs; minimal: boolean; counts: ExpressionSampleCounts }>
 	| Readonly<{ status: 'unmet'; counts: ExpressionSampleCounts }>
 	| Readonly<{ status: 'incomplete'; unfinished: Unfinished }>
+	/** 讀到的決策表輸出在有的輸入上求不出，或找到的反例可能不是真的（D542）。 */
+	| Readonly<{ status: 'incomplete'; undecided: string; settled?: true }>
 
 /** `absent`、`tied`：`assume` 本身會不會讀到沒有的值、會不會並列（D498 (1)、(2)）。 */
 export type AnchorSampling = Readonly<{ predicate: string; verdict: AnchorSamplingVerdict; absent: AbsentReadResult; tied: AbsentReadResult; cost: number }>
@@ -746,12 +799,12 @@ const anchorCache = new WeakMap<ExpressionWorld, Map<string, AnchorSampling | nu
  * Predicate 編譯不過時是 `undefined`（編譯的錯誤是 validate 的 error，見 `compileAnchorAssume`）。種子是編譯後的定義（Predicate 的閉包加上 `assume`），
  * 所以改 `key`、把錨點換位置都不改變結果（D328、D337）。
  */
-export function sampleAnchor(world: ExpressionWorld, ruleId: string, index: number): AnchorSampling | undefined {
+export async function sampleAnchor(world: ExpressionWorld, ruleId: string, index: number, lifecycles: () => LifecycleDomainResolver): Promise<AnchorSampling | undefined> {
 	let results = anchorCache.get(world)
 	if (!results) anchorCache.set(world, results = new Map())
 	const key = `${ruleId}/${index}`
 	if (results.has(key)) return results.get(key) ?? undefined
-	const result = computeAnchor(world, ruleId, index)
+	const result = await computeAnchor(world, ruleId, index, lifecycles)
 	results.set(key, result ?? null)
 	return result
 }
@@ -770,23 +823,34 @@ export async function checkAnchor(world: ExpressionWorld, ruleId: string, index:
 	return result
 }
 
-function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): AnchorSampling | undefined {
+async function computeAnchor(world: ExpressionWorld, ruleId: string, index: number, lifecycles: () => LifecycleDomainResolver): Promise<AnchorSampling | undefined> {
 	const rule = world.rule(ruleId)
 	const anchor = rule && anchorsOf(rule.data)[index]
 	if (!anchor || anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) return undefined
 	const target = world.definition(anchor.predicate)
 	if (target?.kind !== 'predicate' || target.deleted) return undefined
-	const { handle, definition } = compileAnchorAssume(world, ruleId, anchor.predicate, anchor.assume, `/anchors/${index}/assume`)
-	if (!handle) return undefined
+	const written = compileAnchorAssume(world, ruleId, anchor.predicate, anchor.assume, `/anchors/${index}/assume`)
+	if (!written.handle) return undefined
+	// 讀到決策表的輸出時照表算（D542），和性質相同。
+	const asked = { assume: anchor.assume, holds: { predicate: anchor.predicate } }
+	const tables = readsOutputs(world, storedReferences(asked)) ? await tableOutputs(world, asked, anchor.predicate, lifecycles()) : undefined
+	const compiled = tables?.compile({ predicates: { [ANCHOR_ASSUME_NAME]: tables.property.assume ?? TRUE } })
+	if (compiled && !compiled.result.valid) return { predicate: anchor.predicate, verdict: { status: 'incomplete', undecided: `the check with the decision tables it reads does not compile (${compiled.result.diagnostics[0]?.code ?? 'unknown'})` }, absent: NOTHING_READ, tied: NOTHING_READ, cost: 1 }
+	const { handle, definition } = compiled?.result.valid ? { handle: compiled.result.data, definition: compiled.definition } : { ...written, handle: written.handle }
 	const result = sampleExpression(handle, { kind: 'always', predicate: lifecycleCompiledName(anchor.predicate), assume: ANCHOR_ASSUME_NAME }, { limits: activeProofLimits() })
 	let cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
-	const verdict: AnchorSamplingVerdict = result.status === 'passed'
+	const sampled: AnchorSamplingVerdict = result.status === 'passed'
 		? { status: 'passed', counts: result.counts, ...(result.distinct === undefined ? {} : { distinct: result.distinct }), ...(result.exhausted ? { exhausted: true } : {}) }
 		: result.status === 'counterexample'
 			? { status: 'counterexample', inputs: inputsBack(world, result.inputs), minimal: result.minimal, counts: result.counts }
 			: result.reason === 'no-samples' && result.counts && result.counts.unmet === result.counts.samples
 				? { status: 'unmet', counts: result.counts }
 				: { status: 'incomplete', unfinished: unfinishedOf(result) }
+	const doubt = tables && result.status === 'counterexample' ? doubtful(world, tables, result.inputs) : undefined
+	const open = tables && result.status !== 'counterexample' ? openInputs(world, tables) : { cost: 0 }
+	cost += open.cost
+	const undecided = doubt ?? open.why
+	const verdict: AnchorSamplingVerdict = undecided === undefined ? sampled : { status: 'incomplete', undecided: sampled.status === 'incomplete' && 'unfinished' in sampled ? `${undecided}; and for the other inputs, ${unfinishedText(sampled.unfinished)}` : undecided, ...settledIf(doubt === undefined && (sampled.status !== 'incomplete' || ('unfinished' in sampled && tooFew(sampled.unfinished)))) }
 	const ask = (kind: FailureKind) => (own: boolean) => {
 		const asked = checkClaimResult(handle, { kind: QUESTIONS[kind].claim, predicate: ANCHOR_ASSUME_NAME, own })
 		cost += 1 + ('counts' in asked && asked.counts ? asked.counts.samples : 0)
@@ -850,7 +914,7 @@ export async function anchorSamplingFindings(world: ExpressionWorld, ruleId: str
 	if (verdict.status === 'unmet')
 		return [...missing, { level: 'advisory', kind: 'information', code: 'anchor.assume_unmet', path: at, message: `None of the ${verdict.counts.samples} samples satisfies the assume of this anchor, so its Predicate ${predicate} was not sampled; the evidence stays at the examples level (11 §6, D368).`, sampling: { claim: 'invariant', definition: predicate, counts: verdict.counts } }]
 	if (verdict.status === 'incomplete')
-		return [...missing, { level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Sampling the Predicate ${predicate} under the assume of this anchor did not finish: ${unfinishedText(verdict.unfinished)} (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.unfinished.counts ? { counts: verdict.unfinished.counts } : {}), ...settledIf(tooFew(verdict.unfinished)) } }]
+		return [...missing, { level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `Sampling the Predicate ${predicate} under the assume of this anchor did not finish: ${'undecided' in verdict ? verdict.undecided : unfinishedText(verdict.unfinished)} (11 §6${'undecided' in verdict ? ', D542' : ''}).`, sampling: { claim: 'invariant', definition: predicate, ...('undecided' in verdict ? settledIf(verdict.settled === true) : { ...(verdict.unfinished.counts ? { counts: verdict.unfinished.counts } : {}), ...settledIf(tooFew(verdict.unfinished)) }) } }]
 	return missing
 }
 
@@ -918,6 +982,7 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict, readsList
 			if (verdict.reason === 'unreachable') return { claim, status: 'incomplete', text: `Not finished: no valid input reaches the holds (its follow-up inputs are always out of range, or evaluation always fails; proved by ${PROOF_METHOD[verdict.method]}); validate reports it.` }
 			if (verdict.reason === 'unreached') return { claim, status: 'incomplete', text: `Not finished: ${NOT_REACHED}; validate reports it.` }
 			if (verdict.reason === 'undefined') return { claim, status: 'incomplete', text: `Not finished: no counterexample was found where the property has a value, but ${verdict.inputs === undefined ? 'whether it has one for every valid input was not settled' : 'for some valid inputs it has none'} (${verdict.why}); validate reports it.` }
+			if (verdict.reason === 'undecided') return { claim, status: 'incomplete', text: `Not finished: ${verdict.settled ? 'no counterexample was found where the decision tables it reads have an answer, but ' : ''}${verdict.why}; validate reports it.` }
 			return { claim, status: 'incomplete', text: `Not finished: ${unfinishedText(verdict)}; validate reports it.` }
 	}
 }
