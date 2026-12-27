@@ -516,10 +516,15 @@ export function openDefinition(definition: ExpressionDefinition, limits: Readonl
 			return Object.hasOwn(node.record, key) ? setAt(node.record[key]!, rest, [...path, 'record', key], scope) : absentSet(path)
 		}
 		if ('noun' in node || 'formula' in node || 'field' in node) {
-			const inside = setOf({ ...node, follow: [...node.follow ?? [], ...keys] }, path, scope)
-			const type = typeOf(node, scope)!
-			// 整筆沒有給時裡面的集合也沒有。
-			return mayLack(type) ? chosenSet(path, present(expression(node, path, scope), path), inside, absentSet(path), () => made({ op: 'if', condition: present(expression(node, path, scope), path), then: inside.given(), else: made({ absent: true }, path) }, path), false) : inside
+			const at = (depth: number): typeof node => depth === 0 ? node : { ...node, follow: [...node.follow ?? [], ...keys.slice(0, depth)] }
+			// 整筆或中間經過的一層沒有給時，裡面的集合也沒有；作者沒有自己往裡面讀，不是讀到沒有的值。
+			return keys.reduceRight<SetSource>((inside, _, depth) => {
+				const holder = at(depth)
+				if (!mayLack(typeOf(holder, scope)!))
+					return inside
+				const given = (): ExpressionPredicate => present(expression(holder, path, scope), path)
+				return chosenSet(path, given(), inside, absentSet(path), () => made({ op: 'if', condition: given(), then: inside.given(), else: made({ absent: true }, path) }, path), false)
+			}, setOf(at(keys.length), path, scope))
 		}
 		if ('op' in node && node.op === 'if') {
 			const when = predicate(node.condition, [...path, 'condition'], scope)
