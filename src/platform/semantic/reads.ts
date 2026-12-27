@@ -19,6 +19,7 @@ import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examples
 import { ruleExpressionKeyView } from './expression-key-view'
 import type { ClaimGate } from './claim-plan'
 import { nounView, ruleDefinitionContents, rulePropertyContents, withClaimChecks, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
+import type { ClaimView } from './state-model-views'
 import { ruleDataVersions, type DataVersions } from './text-patterns'
 import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
@@ -91,7 +92,7 @@ import {
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
  * - **操作**（D463）：和名詞一樣用 ID 或 `key` 讀，大綱在名詞之後列出（`key`、`title`）；搜尋也找結果的 `key`、`title`。讀取時 `params`、結果的 `changes`、`returns` 寫
- *   `{ id, key }`（名詞的 `key`），結果觸發的事件寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`（`operation.ts` 的 `operationKeyView`），原樣寫回時存放的內容相同。
+ *   `{ id, key }`（名詞的 `key`），結果觸發的事件寫 `{ id, key }`，`whenUnavailable`、`whenExists` 寫結果的 `key`（`operation.ts` 的 `operationKeyView`），原樣寫回時存放的內容相同。
  */
 
 /** 用 ID 讀得到的節點種類：五種語意節點和 Lifecycle。 */
@@ -192,6 +193,10 @@ export type SemanticNodeView = Readonly<{
 	unmarkedNumbers?: readonly UnmarkedNumbers[]
 	/** Rule 才有、而且有作者撰寫的性質時才有（W-03g2，D361）：每個性質檢查到哪裡。 */
 	properties?: readonly PropertyView[]
+	/** Rule 才有，而且有主張、讀取的人附上索引時才有（17 §9.4，`state-model-views.ts`）：每一條主張說的是什麼。 */
+	claims?: readonly ClaimView[]
+	/** 名詞才有，讀取的人附上索引時才有：存下來，但不知道一開始的值（17 §9.4〔推得：D563〕）；`data.initial` 是 `null` 時是「沒有值」，不是這個。 */
+	initialUnknown?: true
 	/** Rule 才有：它的公式、Predicate、性質、效果和決策表用到的 Unicode 資料的版本（D500）；沒有用到時沒有。 */
 	dataVersions?: DataVersions
 	/**
@@ -503,7 +508,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			if (Object.hasOwn(read.data, INITIAL_FIELD)) data.initial = storedToKeyValue(read.data.initial, exampleColumnInfo({ noun: id }, world, () => undefined)) as JsonValue
 		}
 		if (kind === 'noun' && read.data.per !== undefined) data.per = await perReadView(source, read.data.per)
-		// 操作（D463）：`params`、`changes`、`returns` 寫 `{ id, key }`，`whenUnavailable` 寫結果的 `key`。
+		// 操作（D463）：`params`、`changes`、`returns` 寫 `{ id, key }`，`whenUnavailable`、`whenExists` 寫結果的 `key`。
 		if (kind === 'operation') Object.assign(data, await operationReadView(source, data as JsonObject))
 		// 由定義算出的名詞（D468，`defined-by-key-view.ts`）：`definedBy` 寫回會解析回同一個 ID 時寫名稱（輸出寫 `<表>.<輸出>`）。
 		if (kind === 'noun' && Object.hasOwn(read.data, DEFINED_BY_FIELD)) data.definedBy = await definedByReadView(source, id, read, skipped)

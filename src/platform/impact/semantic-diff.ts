@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
-import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-index/index'
+import type { DerivedIndex, IndexedNode, IndexedReference, IndexedResource } from '../derived-index/index'
 
 /**
  * 語意 diff 和節點的 digest（P1-13、F-01；21 §5，D147、D254、D271、D321）。
@@ -101,6 +101,10 @@ export type ImpactPolicy = Readonly<{
 	 * 回傳受影響的資源、造成影響的被改資源和位置；直接引用的一方照常由反向查詢列出。
 	 */
 	dependents?: (head: DerivedIndex, base: DerivedIndex | undefined, sources: ReadonlySet<string>) => readonly Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: EmbeddedUnit }>[]
+	/**
+	 * 被改的節點只有一部分的引用方受影響時（17 §9.3：名詞只改了 `initial`，只影響讀它的主張），回傳判斷一筆引用算不算的函式；沒有這種限制時是 undefined。要有 `base` 才看得出改了什麼。
+	 */
+	affectedReferences?: (head: DerivedIndex, base: DerivedIndex, source: string) => ((reference: IndexedReference) => boolean) | undefined
 	/**
 	 * 資源裡另外當成節點比對的內嵌元素（W-03f：Scenario 的例子列，21 §5〔共識：D357〕）：每一個是自己的節點（`holder` 是持有它的資源），有自己的 digest，
 	 * 在 diff、D149、D152 和交接的 pin 裡以它為單位。`digestContent` 拿掉資源 digest 裡屬於這些元素的部分（Scenario 的 digest 不含 `examples.rows`）。

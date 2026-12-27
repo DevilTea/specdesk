@@ -1341,7 +1341,7 @@ class Batch {
 	/** 這一批明寫了操作原本沒有的結果 ID（{@link checkBatchElementIds} 才要和整個 Workspace 對照）。 */
 	private writtenOutcomeIds = false
 
-	/** 操作的結果 ID（照 `id` 或同 `key` 沿用）和 `whenUnavailable`（結果的 `key` 換成 ID，D463、D489）；名詞的名稱在整批套用之後換（{@link resolveKeys}）。 */
+	/** 操作的結果 ID（照 `id` 或同 `key` 沿用）和 `whenUnavailable`、`whenExists`（結果的 `key` 換成 ID，D463、D489、D557）；名詞的名稱在整批套用之後換（{@link resolveKeys}）。 */
 	private operationKeyViews(index: number, input: Data, working: Working | undefined): Data {
 		if (!isRecord(input)) return input
 		const held = new Set(operationOutcomes(working?.base?.data).map(outcome => outcome.id))

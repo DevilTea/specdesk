@@ -7,7 +7,8 @@ import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorsOf, isNounAnchor, isOperationAnchor, operationAnchoredNodes } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
-import { exampleInputTables, guardsOnPath, invariantRowScope, operationLifecycles } from './examples-check'
+import { claimReferences, ruleClaims, type RuleClaim } from './claim-format'
+import { exampleInputTables, guardsOnPath, invariantRowScope, nounsReadBy, operationLifecycles } from './examples-check'
 import { worldOutputs } from './examples-columns'
 import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
@@ -40,6 +41,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   公式的 `type` 和運算式；Predicate 的運算式；決策表的欄、輸出的 ID 和型別、hit policy、`deny`、規則（ID、`when`、`then`，順序）、不可能的
  *   組合（ID、`when`）和 guard（不含 `key`、`title`、理由，11 §2〔推得：D147、D330〕、設計第三版 §4.2）；定義出現、消失，或實際的刪除狀態改變（Feature 軟刪除、復原時，它底下 Rule 的定義也算）。只改 `key`、`title`、statement 是說明文字，不在這裡：
  *   那照 D147 只讓直接引用的一方受影響（`impact.ts` 的反向查詢，包括引用這個資源裡的內嵌元素的一方）。
+ * - **主張**（17 §9.3〔共識：D563〕）：和性質一樣是終點，依賴條件讀的名詞、定義和 Lifecycle，`happens` 的操作，`for` 和 `with` 的名詞；讀到的名詞（遞移）改了 `per`、`initial`、
+ *   `outside` 時也受影響。這三個欄位不是名詞的值，不會讓別的引用方遞移受影響。「哪些算相關」（17 §6：會改到那些名詞的操作）是 4a (3)，現在只有直接讀到的和沿定義的。
  * - **例子列**（W-03f；21 §5「依賴圖」〔推得：D330、D359〕、「以例子列為單位」〔共識：D357〕）：一列依賴它的 Scenario 例子表的欄的來源：輸入欄的名詞、預期欄的
  *   公式、Predicate，以及輸出所在的決策表（決策表的值包括輸出的型別）；`eventPath` 經過有 guard 的條件事件時，那條 condition Rule 的決策表〔推得：D330、D357〕；
  *   這一列給齊了全部輸入的決策表（D380 的不可能的組合的檢查讀它們，〔推得：D330、D357、D380〕）；`eventPath` 的 Lifecycle 和狀態欄的 Lifecycle（列的位置、
@@ -234,6 +237,23 @@ export function propertyDependencies(world: ExpressionWorld, property: WorldProp
 	return referencedValues(world, references)
 }
 
+/** 一條主張直接依賴的東西：條件讀的名詞、定義和 Lifecycle，`happens` 的操作，`for` 和 `with` 的名詞（見檔頭「主張」）。 */
+export function claimDependencies(world: ExpressionWorld, claim: RuleClaim): readonly string[] {
+	return referencedValues(world, claimReferences(claim))
+}
+
+/** 名詞的狀態模型欄位（`per`、`initial`、`outside`）：不是值的語意，只有主張用得到（17 §9.3）。 */
+const nounState = (world: ExpressionWorld | undefined, id: string): string | undefined => {
+	const data = world?.noun(id)?.data
+	return data && canonicalJsonStringify({ per: data.per ?? null, initial: Object.hasOwn(data, 'initial') ? { value: data.initial } : null, outside: data.outside ?? null } as JsonObject)
+}
+
+/** 主張讀到的名詞（遞移）裡，狀態模型的欄位改了的那一個。 */
+function changedState(head: ExpressionWorld, base: ExpressionWorld | undefined, sources: ReadonlySet<string>, dependency: string): string | undefined {
+	const start = head.noun(dependency) ? { kind: 'noun' as const, id: dependency } : head.definition(dependency) ? { kind: 'definition' as const, id: dependency } : head.decisionTable(dependency) ? { kind: 'table' as const, id: dependency } : undefined
+	return start && [...nounsReadBy(head, start) ?? []].sort().find(id => sources.has(id) && nounState(head, id) !== nounState(base, id))
+}
+
 /** 一筆算進來的 invariant 錨點的 `assume` 直接依賴的名詞和定義（見檔頭「錨點的 `assume`」）；沒有寫 `assume` 時是空的。 */
 export function anchorAssumeDependencies(world: ExpressionWorld, anchor: InvariantAnchor): readonly string[] {
 	const rule = world.rule(anchor.rule)
@@ -303,7 +323,8 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 	const anchorsChanged = [...ruleSources.keys()].some(rule => indexInvariantAnchors(head).ofRule(rule).length > 0 || (base !== undefined && indexInvariantAnchors(base).ofRule(rule).length > 0) || operationAnchored(headWorld, rule) || operationAnchored(baseWorld, rule))
 	// 給的 Scenario：有 base 時看共用的部分有沒有改，沒有 base 時每一列都列（D404），兩種都要往下算。
 	const scenarioChanged = head.resources.some(resource => resource.kind === 'scenario' && sources.has(resource.id))
-	if (seeds.size === 0 && !anchorsChanged && !scenarioChanged) return []
+	const claims = headWorld.rules().flatMap(rule => ruleClaims(rule.data.expression).map(claim => ({ rule, claim })))
+	if (seeds.size === 0 && !anchorsChanged && !scenarioChanged && claims.length === 0) return []
 	const dependents = new Map<string, string[]>()
 	for (const definition of headWorld.definitions()) {
 		for (const dependency of directDependencies(headWorld, definition)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), definition.id])
@@ -351,6 +372,11 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			if (source === undefined || !property.file) continue
 			result.push({ affected: property.rule, file: property.file, path: property.element.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
 		}
+	}
+	// 持有主張的 Rule（見檔頭「主張」）：主張是終點，只看 head。
+	for (const { rule, claim } of claims) {
+		const source = claimDependencies(headWorld, claim).map(id => changedBy(id) ?? changedState(headWorld, baseWorld, sources, id)).find(item => item !== undefined)
+		if (source !== undefined && rule.file) result.push({ affected: rule.id, file: rule.file, path: claim.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
 	}
 	// 錨在操作上的 Rule（見檔頭「操作」）：操作的值改變或被波及。
 	for (const [operation, anchored] of operationAnchoredNodes(head)) {

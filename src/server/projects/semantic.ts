@@ -16,6 +16,7 @@ import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult }
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import { claimGate, type ClaimGate, type OpenClaim } from '../../platform/semantic/claim-plan'
 import { indexGuardAbstraction, indexSemanticSource } from '../../platform/semantic/index-contributors'
+import { stateModelViews } from '../../platform/semantic/state-model-views'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
 import { ruleClaims } from '../../platform/semantic/claim-format'
 import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
@@ -304,11 +305,12 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	/**
 	 * 讀取另外附上、要整份衍生索引才算得出來的內容（24 §1 結構化內容「讀取」那一條，和 Workbench 的節點檢視同一份計算，`node-extras.ts`
 	 * 〔推得：D250、D425〕）：有決策表的 Rule 的檢查結果和區域（`decisionTableCheck`）；名詞被誰引用（`referencedBy`）；沒有刪除、有例子表的
-	 * Scenario 的邊界和建議的例子列（`boundaries`）。索引是變更集 head 的（`ChangeSetReader.headIndex`，從 Git 物件讀、照 tree 快取，
+	 * Scenario 的邊界和建議的例子列（`boundaries`）；狀態模型的（`state-model-views.ts`：名詞不知道一開始的值、Rule 的主張）。索引是變更集 head 的（`ChangeSetReader.headIndex`，從 Git 物件讀、照 tree 快取，
 	 * 不拿變更集的鎖），只在要用時建；和節點本身的讀取是兩次分開的讀取，中間有寫入時這些內容可能來自較新的 head。
 	 */
-	async function withIndexReads(view: SemanticNodeView, index: DerivedIndex | undefined, gate: ClaimGate): Promise<SemanticNodeView> {
-		if (!index) return view
+	async function withIndexReads(content: SemanticNodeView, index: DerivedIndex | undefined, gate: ClaimGate): Promise<SemanticNodeView> {
+		if (!index) return content
+		const view = { ...content, ...stateModelViews(index, content.node) }
 		if (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) {
 			const check = (await readNodeContentById(indexSemanticSource(index), view.node.id, { decisionTableCheck: true })).view?.decisionTableCheck
 			return check ? { ...view, decisionTableCheck: check } : view
@@ -322,7 +324,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	}
 
 	/** {@link withIndexReads} 要不要索引。 */
-	const needsIndex = (view: SemanticNodeView): boolean => (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) || view.node.kind === 'noun' || (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD))
+	const needsIndex = (view: SemanticNodeView): boolean => (view.node.kind === 'rule' && (Object.hasOwn(view.node.data, 'decisionTable') || (isRecord(view.node.data.expression) && Object.hasOwn(view.node.data.expression, 'claims')))) || view.node.kind === 'noun' || (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD))
 
 	/** 讀取不等主張（D499）：內容馬上回，沒有結果的標出來，在背景算，下一次讀就有。讀完時變更集已經關閉或又寫入的不留在背景。 */
 	async function withoutWaiting<T>(idOrSlug: string, { projectId, source, commit }: ContentReader['origin'], actor: ProjectActor, node: string | undefined, use: (gate: ClaimGate) => Promise<T>): Promise<T> {
@@ -364,7 +366,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		const content = await readNodeContentById(indexSemanticSource(comparison.base.index), id, readOptions)
 		const read = await withoutWaiting(idOrSlug, { projectId: idOrSlug, source: { changeSetId }, commit: comparison.changeSet.headCommit }, actor, `base:${id}`, gate => completeNodeRead(content, gate))
 		if (!read.view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node at this change set's base.`)
-		return read.view
+		return { ...read.view, ...stateModelViews(comparison.base.index, read.view.node) }
 	}
 
 	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */

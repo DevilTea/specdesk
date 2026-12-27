@@ -47,7 +47,8 @@ function computeTypeOnly(world: ExpressionWorld): ReadonlySet<string> {
 				// 公式和決策表的輸出的 ref 只能沿用來。
 				for (const reference of refReferences(world.noun(target)?.type)) used.add(reference.target)
 			}
-			else if (kind === 'noun' || kind === 'list') used.add(target)
+			// `for` 和 `with` 的名詞在主張裡有值（17 §2）。
+			else if (kind === 'noun' || kind === 'list' || kind === 'subject' || kind === 'with') used.add(target)
 		}
 	}
 	for (const operation of world.operations()) if (!operation.deleted) for (const { relation, target } of operationReferences(operation.data)) if (OPERATION_NOUNS.has(relation)) used.add(target)

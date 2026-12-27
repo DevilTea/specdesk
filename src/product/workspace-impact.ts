@@ -1,11 +1,15 @@
 import { categoryOfResource } from '../platform/change-sets/categories'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, type Chapter } from '../platform/semantic/chapters'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
+import { canonicalJsonStringify } from '../domain/canonical-json'
 import type { JsonObject } from '../domain/validation'
+import type { DerivedIndex } from '../platform/derived-index/index'
 import { ANCHOR_NOUN_RELATION, ANCHOR_OPERATION_RELATION, ANCHOR_RELATION } from '../platform/semantic/anchors'
 import { withoutListOrder } from '../platform/semantic/operation'
 import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
+import { indexWorld } from '../platform/semantic/index-contributors'
+import { INITIAL_FIELD } from '../platform/semantic/noun-state'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
 import { DERIVED_FROM_FIELD, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_DECISION_TABLE_EXAMPLE_FIELD, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
 import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
@@ -34,6 +38,7 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  *   `examples.rows`、含欄的清單。所以 diff、D149（這個變更集也改到的列）、D152 和交接的 pin 以列為單位；列的值引用的範例資料、enum 值、名詞的欄位
  *   （衍生索引的 `examples.fixture`、`examples.enumValue`、`examples.field`，21 §2）改了，受影響的是那一列（`referrerUnit`）；值的語意改變沿依賴遞移到列
  *   （`expression-impact.ts`）。列的分類和 Scenario 相同（`semantic`）。
+ * - 名詞的 `initial`（17 §9.3〔共識：D563〕）：算進名詞的 digest，但只改它時只影響讀這個名詞的主張（`claims`），別的引用方不算受影響。`per`、`outside` 和其他欄位一樣。
  * - 分類照 `categories.ts`；Asset 沒有分類（D154）。
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
@@ -61,6 +66,7 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	// 交接的 pin：Lifecycle 是行為投影的 digest（18 §2.1，D323、D339），其他種類用 Impact 的 digest。
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleElementsDigest(data) : undefined,
 	dependents: expressionDependents,
+	affectedReferences: (head, base, source) => onlyInitialChanged(nounData(base, source), nounData(head, source)) ? reference => reference.path.startsWith('/expression/claims/') : undefined,
 	embeddedNodes: (kind: string, data: JsonObject) => kind === 'scenario' ? exampleRowsIn(data).map(row => ({ id: row.id, kind: EXAMPLE_ROW_KIND, content: row.content })) : [],
 	// 操作的清單只換沒有意義的順序不算修改（D516）；`unorderedStructuralRelations` 的排序走不進 `outcomes` 這層陣列，也分不出同一份 Lifecycle 的事件，所以在這裡用操作自己的正規化。
 	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : kind === 'operation' ? withoutListOrder(content) : content,
@@ -75,6 +81,19 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 		return row === undefined ? undefined : { id: row, kind: EXAMPLE_ROW_KIND, holder: reference.source.id }
 	},
 })
+
+const nounData = (index: DerivedIndex, id: string): JsonObject | undefined => {
+	const noun = indexWorld(index).noun(id)
+	return noun && !noun.deleted ? noun.data : undefined
+}
+
+/** 同一個名詞的兩份內容有改 `initial`，而且只差它（和不算修改的 `notes`、`derivedFrom`）。沒有改的不算：呼叫端指定要看的名詞不一定改過，照舊列出每一個引用方。 */
+function onlyInitialChanged(before: JsonObject | undefined, after: JsonObject | undefined): boolean {
+	if (!before || !after) return false
+	const only = (data: JsonObject, kept: (field: string) => boolean) => canonicalJsonStringify(Object.fromEntries(Object.entries(data).filter(([field]) => kept(field))) as JsonObject)
+	const differs = (kept: (field: string) => boolean) => only(before, kept) !== only(after, kept)
+	return differs(field => field === INITIAL_FIELD) && !differs(field => field !== INITIAL_FIELD && field !== 'notes' && field !== DERIVED_FROM_FIELD)
+}
 
 /**
  * 章的清單的差別（`get_changes` 那一筆的 `chapterChanges`）：ID 照各自的順序。`removedTitles` 是拿掉的章在 base 的名稱：head 的清單裡

@@ -5,7 +5,7 @@ import { expect } from 'vitest'
 import type { JsonObject } from '../../src/domain/validation'
 import type { FileNativePersistence } from '../../src/persistence'
 import { clearFocusedCache, validateResources } from '../../src/platform/derived-index/focused'
-import { buildDerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from '../../src/platform/derived-index/index'
+import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from '../../src/platform/derived-index/index'
 import { engineSnapshot } from '../../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../../src/platform/derived-index/validate'
 import { applySemanticBatch, type SemanticOperation } from '../../src/platform/semantic/batch'
@@ -64,13 +64,17 @@ export async function refusedState(cleanup: string[], operations: readonly Seman
 	return refusalOf(write(engine, operations))
 }
 
+/** 這個 Workspace 現在的衍生索引（開放主張的用開放的設定）。 */
+export const stateIndex = ({ engine, claims }: StateSpace): Promise<DerivedIndex> => engine.withReadLock(async () => buildDerivedIndex(engineSnapshot(engine), claims ? CLAIMS_WORKSPACE_INDEX : PRODUCT_WORKSPACE_INDEX))
+
 /**
  * 整個 Workspace 的診斷，順便確認每個檔案各自驗證（寫入時的回應）的答案一樣。`whole` 不比各自驗證：只有一個操作觸發事件、那個結果又沒有 Rule 給出時，Lifecycle 的
  * `lifecycle.state_unreachable_under_guards` 本來就只有整個驗證時才報（和狀態模型無關，加上這些欄位之前也是）。
  */
-export async function findings({ engine, claims }: StateSpace, options?: Readonly<{ whole: true }>): Promise<readonly ValidationDiagnostic[]> {
+export async function findings(space: StateSpace, options?: Readonly<{ whole: true }>): Promise<readonly ValidationDiagnostic[]> {
+	const { engine, claims } = space
 	const config = claims ? CLAIMS_WORKSPACE_INDEX : PRODUCT_WORKSPACE_INDEX
-	const index = await engine.withReadLock(async () => buildDerivedIndex(engineSnapshot(engine), config))
+	const index = await stateIndex(space)
 	const full = claims ? await validateDerivedIndex(index) : await validate(engine)
 	if (options?.whole) return full
 	for (const file of new Set(index.resources.map(item => item.file))) {

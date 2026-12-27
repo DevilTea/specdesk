@@ -1311,8 +1311,8 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	return definition.element.formula ? `${label} = ${text.expression(definition.element.formula.expression)}` : `${label} ⇔ ${text.predicate(definition.element.predicate?.predicate)}`
 }
 
-/** {@link definitionText} 的寫法，給任何存放的運算式和條件用（`effect` 的 `set`，`effect-views.ts`）；`items` 是所在的那一筆。 */
-export function storedExpressionText(world: ExpressionWorld): Readonly<{ expression: (value: unknown, items?: ReachedItem) => string; predicate: (value: unknown, items?: ReachedItem) => string }> {
+/** {@link definitionText} 的寫法，給任何存放的運算式和條件用（`effect` 的 `set`，`effect-views.ts`）；`items` 是所在的那一筆。`other` 先看一個條件，回得出文字時用它的（主張，`state-model-views.ts`）。 */
+export function storedExpressionText(world: ExpressionWorld, other?: (value: Readonly<Record<string, unknown>>, expression: (value: unknown, items?: ReachedItem) => string, items: ReachedItem | undefined) => string | undefined): Readonly<{ expression: (value: unknown, items?: ReachedItem) => string; predicate: (value: unknown, items?: ReachedItem) => string }> {
 	const name = (target: string): string => {
 		const noun = world.noun(target)
 		if (noun) return typeof noun.data.title === 'string' ? noun.data.title : (world.keyOf(target) ?? target)
@@ -1415,6 +1415,8 @@ export function storedExpressionText(world: ExpressionWorld): Readonly<{ express
 	}
 	const predicate = (value: unknown, items?: ReachedItem): string => {
 		if (!isRecord(value)) return '?'
+		const written = other?.(value, node, items)
+		if (written !== undefined) return written
 		if (typeof value.predicate === 'string') return name(value.predicate)
 		const args = Array.isArray(value.args) ? value.args : []
 		switch (value.op) {

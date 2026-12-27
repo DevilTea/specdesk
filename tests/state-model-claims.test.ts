@@ -220,6 +220,7 @@ describe('要讀別的資源才知道的錯', () => {
 		['條件的型別不同', invariant(cmp('eq', { noun: 'count' }, lit('text', 'a'))), [['error', 'expression.composition_invalid', at('assert')]]],
 		['有 for、操作有同一種參數，卻沒有寫 with', { c: { kind: 'reachability', for: ['who'], assert: happens('enter') } }, [['advisory', 'claim.happens_without_with', at('assert/happens')]]],
 		['沒有 for 就不提醒', { c: { kind: 'reachability', assert: happens('enter') } }, []],
+		['參數和 for 的型別不同就不提醒', { c: { kind: 'reachability', for: ['spare'], assert: happens('enter') } }, []],
 		['操作沒有同一種參數就不提醒', { c: { kind: 'reachability', for: ['who'], assert: happens('leave') } }, []],
 	])('%s', async (_, claims, expected) => {
 		expect(await claimed(await space(claims))).toEqual(expected)

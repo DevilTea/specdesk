@@ -10,6 +10,7 @@ import type { EmbeddedUnit, ImpactPolicy } from './semantic-diff'
  *   改了時受影響（改過的節點由語意 diff 決定，`semantic-diff.ts`）。
  * - 兩個方向都算的關係（`governedBy`）：被改的節點持有這種引用時，目標也受影響（「Rule 改了，後端也要知道」）；這次拿掉的、或持有它的
  *   節點整個不見了的，原本的目標也受影響（給 `base` 時從 base 的索引找，21 §5〔推得：D147〕）。
+ * - 只改了一部分、只影響某些引用方的（產品是名詞的 `initial`，{@link ImpactPolicy.affectedReferences}）：只列那些引用方；沒有 `base` 時不知道改了什麼，照舊全列。
  * - 不算：`derivedFrom`（只記來源）；主題、草圖不會受影響（不是權威內容）。被改的節點本身不列為受影響（它在 diff 裡）。
  * - 引用方用 head（變更集現在的內容）的索引找：引用存在來源資源上（21 §1），這個變更集拿掉的引用代表來源也在這個變更集裡改過，
  *   照核准規則處理。已軟刪除的引用方照樣列出，標 `deleted`，由影響確認（P1-14）決定怎麼呈現。
@@ -77,7 +78,9 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 		// 引用這個資源本身、或它裡面的內嵌元素（公式、Predicate、名詞的欄位和 enum 值，W-03d：節點粒度是資源，D147、D321）的一方。
 		const targets = [source, ...head.elementsIn(source).map(element => element.id), ...(base?.elementsIn(source) ?? []).map(element => element.id)]
 		const references = [...new Set(targets)].flatMap(target => head.referencesTo(target))
+		const counted = base && policy.affectedReferences?.(head, base, source)
 		for (const reference of references) {
+			if (counted && !counted(reference)) continue
 			if (policy.excludedRelations.includes(reference.relation) || reference.source.id === source) continue
 			const node = head.resolve(reference.source.id).find(item => item.file === reference.file)
 			if (!node || !counts(node)) continue
