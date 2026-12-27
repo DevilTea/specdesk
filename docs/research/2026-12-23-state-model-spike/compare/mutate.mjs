@@ -114,6 +114,11 @@ export const M=[
  ["§1.1","用不完的整數編號，照樣避開規格裡寫出來的數","",[[":u.type==='integer'?[]:written(",":written("],["...(idKey(ch.noun)!==undefined?knownOf","...(false?knownOf"]],[[1,1500],[98001,1000]]],
  ["§5.1","超出 maxItems 也照超出筆數算","",[["!(t[n].length>(T(n).maxItems??Infinity))","true"]],[[98001,1000]]],
  ["§1.1","文字有拿來比先後時，fresh 不管有沒有用過","",[["(v===TOP||!used.has(v))","(v===TOP||isName(u)||!used.has(v))"]],[[98001,1000]]],
+ ["§5.1","規格沒有讀時間時，不看無限多個主體的期限","",[["const due=[...new Set(duties.filter(d=>d.within)","const due=[...new Set(duties.filter(d=>clock&&d.within)"]],[[399001,1000]]],
+ ["§5.1","編號是沒有上限的整數，沒試到的那些帳號當成沒有","",[["...(c.part.includes(p)?[TOP]:[])",""]],[[399001,1000]]],
+ ["§5.3","帳號一個一個輪流做，不看沒動過的做不做得下去","",[[".every(S=>restful(S,",".every(S=>true||restful(S,"]],[[399001,1000]]],
+ ["§5.3","有期限的保證也當成輪流做得到","",[["d.outcome===undefined&&!d.within&&!w.dueOnly&&d.each.length===1","d.outcome===undefined&&d.each.length===1"],["c.duties.some(d=>d.outcome!==undefined||d.within)","c.duties.some(d=>d.outcome!==undefined)"]],[[399001,1000]]],
+ ["§5.3","輪流做時，改到共用的資料也當成沒有關係","",[["else if(JSON.stringify(x)!==JSON.stringify(s0[n]))return false}for(const e of","}for(const e of"]],[[399001,1000]]],
 ]
 if(process.argv[1].endsWith('mutate.mjs')){const[which='all',mode]=process.argv.slice(2),pick=which==='all'?M.map((_,i)=>i):which.split(',').map(Number),made=pick.map(i=>{const[code,name,,reps]=M[i];let s=src;for(const[a,b,n=1]of reps){const c=s.split(a).length-1;if(c!==n)throw new Error(`${i} ${name}：字串出現 ${c} 次，應該 ${n} 次：${a.slice(0,90)}`);s=s.split(a).join(b)}return{i,s}});if(mode==='write'){for(const{i,s}of made)writeFileSync(join(here,`engine/.bug${i}.mjs`),s);console.log(made.map(m=>m.i).join());process.exit()}else if(mode==='check'){console.log(`${made.length} 種都對得上`);process.exit(0)}
  const box=mkdtempSync(join(process.env.TMP_DIR??tmpdir(),'mutate-')),rel=relative(root,here);mkdirSync(join(box,dirname(rel)),{recursive:true});cpSync(here,join(box,rel),{recursive:true});for(const l of['packages','src','node_modules'])symlinkSync(join(root,l),join(box,l));for(const{i,s}of made)writeFileSync(join(box,rel,`engine/model-bug${i}.mjs`),s)
