@@ -7,7 +7,7 @@ import { isCurrency, isEnumValue, isScale, MAX_SCALE } from '../core/scalar'
 import { storedUnitProblem } from '../core/unit'
 import { compare, exact } from './arithmetic'
 import { readPattern } from './pattern'
-import { LINE_BREAKS } from './text'
+import { foldText, LINE_BREAKS } from './text'
 import { secondsOf } from './time'
 
 /** 預設上限。 */
@@ -518,15 +518,16 @@ function listSource(value: unknown, path: SourcePath, context: Context, items: I
 /** 逐筆求值的地方，外到內每一筆的代號；沒有取代號的是 undefined。空的是不在逐筆求值的地方。 */
 type Items = readonly (string | undefined)[]
 
-/** 逐筆運算的 `as` 加進外面的那幾筆；代號寫錯或和外面的重複時回報、回傳 undefined。 */
+/** 逐筆運算的 `as` 加進外面的那幾筆；代號寫錯或和外面的重複（只差大小寫也算，D551 (14)）時回報、回傳 undefined。 */
 function entered(value: Data, path: SourcePath, context: Context, items: Items): Items | undefined {
 	const name = value.as
 	if (name === undefined)
 		return [...items, undefined]
 	if (typeof name !== 'string' || !NAME.test(name))
 		return void fail(context, 'NAME_INVALID', [...path, 'as'], 'as is a camelCase identifier')
-	if (items.includes(name))
-		return void fail(context, 'NAME_INVALID', [...path, 'as'], `${name} is already the name of an item outside this one; give each item its own name`)
+	const same = items.find(item => item !== undefined && foldText(item, 'ascii') === foldText(name, 'ascii'))
+	if (same !== undefined)
+		return void fail(context, 'NAME_INVALID', [...path, 'as'], `${same} is already the name of an item outside this one${same === name ? '' : `, and ${name} differs from it only in letter case`}; give each item its own name`)
 	return [...items, name]
 }
 
@@ -747,8 +748,8 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed predicate')
 }
 
-function described(value: unknown, required: readonly string[]): value is Data {
-	return record(value) && keys(value, required, ['description']) && (value.description === undefined || typeof value.description === 'string')
+function described(value: unknown, required: readonly string[], optional: readonly string[] = []): value is Data {
+	return record(value) && keys(value, required, ['description', ...optional]) && (value.description === undefined || typeof value.description === 'string')
 }
 
 /** list 名詞的 `{ edit: { remove?, change?, add? } }`，至少寫一個。`add` 的每一筆讀不到清單的任何一筆。 */
@@ -832,6 +833,13 @@ function property(value: unknown, path: SourcePath, context: Context): boolean {
 	return every(results)
 }
 
+/** 名詞的 `identitiesOf`（型別已經檢查過）。 */
+function identitiesOf(noun: Data, path: SourcePath, context: Context): boolean {
+	const type = noun.type as Data
+	return noun.identitiesOf === undefined || (typeof noun.identitiesOf === 'string' && NAME.test(noun.identitiesOf) && type.type === 'list' && type.identity !== undefined)
+		|| fail(context, 'SHAPE_INVALID', path, 'identitiesOf is the name of the list noun whose identities the items of this one have; only a list noun with an identity has it')
+}
+
 function definition(value: unknown, context: Context): boolean {
 	if (!record(value) || !keys(value, ['nouns'], ['formulas', 'predicates', 'properties']) || !record(value.nouns) || (value.formulas !== undefined && !record(value.formulas)) || (value.predicates !== undefined && !record(value.predicates)) || (value.properties !== undefined && !record(value.properties)))
 		return fail(context, 'SHAPE_INVALID', [], 'Expected { nouns, formulas?, predicates?, properties? }')
@@ -847,7 +855,7 @@ function definition(value: unknown, context: Context): boolean {
 		}
 	}
 	for (const [name, noun] of Object.entries(value.nouns)) {
-		ok = (described(noun, ['type']) ? valueType(noun.type, ['nouns', name, 'type'], context) : fail(context, 'SHAPE_INVALID', ['nouns', name], 'Expected { type, description? }')) && ok
+		ok = (described(noun, ['type'], ['identitiesOf']) ? valueType(noun.type, ['nouns', name, 'type'], context) && identitiesOf(noun, ['nouns', name, 'identitiesOf'], context) : fail(context, 'SHAPE_INVALID', ['nouns', name], 'Expected { type, identitiesOf?, description? }')) && ok
 	}
 	for (const [name, formula] of Object.entries((value.formulas ?? {}) as Data)) {
 		ok = (described(formula, ['type', 'expression'])

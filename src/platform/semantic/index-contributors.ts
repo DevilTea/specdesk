@@ -893,7 +893,7 @@ function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): read
 	const type = world.noun(resource.id)?.type
 	const at = { file: resource.file, node: resource.id }
 	// 每個名詞自己都有型別，合起來卻太大：循環裡的、或沿用的名詞自己有問題時，先修那個。
-	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
+	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep, counting the outermost one (11 §2, D498).`, ...at })
 	for (const { path, message } of borrowedIdentityIssues(resource.data.type, type, '/type')) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message, ...at })
 	for (const { path, message } of onlyIfIssues(resource.data.type, noun => world.noun(noun)?.type, '/type')) found.push({ level, code: NOUN_ONLY_IF, path, message, ...at })
 	for (const { path, message } of loosenIssues(resource.data.type, id => world.noun(id) && { key: world.keyOf(id) ?? id, type: world.noun(id)!.type })) found.push({ level, code: NOUN_LOOSEN, path, message, ...at })

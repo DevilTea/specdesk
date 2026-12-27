@@ -57,6 +57,18 @@ describe('the format', () => {
 			.toEqual(['UNKNOWN_ITEM holds/holds/args/0'])
 		expect(shape(each('forall', 'l', 'x', each('exists', 'm', 'x', eq(field('n', 'x'), int(1)))), 'predicate'))
 			.toEqual(['NAME_INVALID holds/as'])
+		// 只差大小寫也算同一個代號，和欄位的 key 相同（D551 (14)）；讀的時候要照寫的那個。
+		expect(shape(each('forall', 'l', 'item', each('exists', 'm', 'iTem', eq(field('n', 'iTem'), int(1)))), 'predicate'))
+			.toEqual(['NAME_INVALID holds/as'])
+		expect(shape(each('forall', 'l', 'x', each('exists', 'm', 'item', each('exists', 'k', 'iTem', eq(field('n', 'x'), int(1))))), 'predicate'))
+			.toEqual(['NAME_INVALID holds/holds/as'])
+		// 隔了一層也比。
+		expect(shape(each('forall', 'l', 'item', each('exists', 'm', 'x', each('exists', 'k', 'iTem', eq(field('n', 'x'), int(1))))), 'predicate'))
+			.toEqual(['NAME_INVALID holds/holds/as'])
+		expect(shape(each('forall', 'l', 'item', eq(field('n', 'iTem'), int(1))), 'predicate'))
+			.toEqual(['UNKNOWN_ITEM holds/args/0/of'])
+		expect(shape(all(each('exists', 'l', 'item', eq(field('n', 'item'), int(1))), each('exists', 'm', 'iTem', eq(field('n', 'iTem'), int(1)))), 'predicate'))
+			.toEqual([])
 		expect(shape({ op: 'count', list: 'l', as: 'Bad-name' }, 'expression'))
 			.toEqual(['NAME_INVALID as'])
 		// 並排的兩個可以用同一個代號。
