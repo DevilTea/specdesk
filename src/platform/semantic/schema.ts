@@ -409,8 +409,8 @@ export function isNounKey(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= MAX_NOUN_KEY_LENGTH && NOUN_KEY_PATTERN.test(value)
 }
 
-/** 名詞的欄位。`noun-state.ts` 的三個直接寫名稱：那個檔案和這裡互相引用，載入時它的常數可能還沒有值。 */
-const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'type', DEFINED_BY_FIELD, 'per', 'initial', 'outside', 'notes', DERIVED_FROM_FIELD])
+/** 名詞的欄位。`noun-state.ts` 的三個和 `defined-by.ts` 的 `definedBy` 直接寫名稱：那兩個檔案和這裡互相引用，載入時它們的常數可能還沒有值。 */
+const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'type', 'definedBy', 'per', 'initial', 'outside', 'notes', DERIVED_FROM_FIELD])
 
 /** 沒給資源 ID 時，閉包在同一條 Rule 裡的型別檢查用的 ID（只用來把診斷對回同一份內容）。 */
 const LOCAL_RULE_ID = '00000000-0000-7000-8000-000000000000'
