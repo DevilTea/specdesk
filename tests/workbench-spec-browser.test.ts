@@ -116,7 +116,7 @@ const fees = (feature: string): readonly SemanticOperation[] => [
 
 /**
  * `effects` 分支多出來的內容（D463；設計 research/logic-extension.md §4.2），掛在訪客登記（Feature x）底下：換發訪客證的操作，效果移除、改、新增清單的筆，也改一個純量；
- * 另一個結果把整份清單換成公式。main 和 `fees` 的內容不動，前面幾個測試數的操作和列數才不會變。
+ * 另一個結果把整份清單換成公式。發訪客證的操作有一條只錨在它上面的 Rule 和一個用到它的情境（D550 (3)(9)）。main 和 `fees` 的內容不動，前面幾個測試數的操作和列數才不會變。
  */
 const effects = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'noun', alias: 'tmp:passes', data: { key: 'passes', title: '訪客證清單', definition: '發出去的訪客證。', type: { type: 'list', maxItems: 5, identity: 'code', fields: [{ key: 'code', title: '編號', type: { type: 'integer', min: '0', max: '9' } }, { key: 'uses', title: '次數', type: { type: 'integer', min: '0', max: '9' } }] } } },
@@ -125,7 +125,9 @@ const effects = (feature: string): readonly SemanticOperation[] => [
 	{ op: 'create', kind: 'operation', alias: 'tmp:renewPass', data: { key: 'renewPass', title: '換發訪客證', params: ['lost'], outcomes: [{ key: 'renewed', code: 'RENEWED', title: '已換發', kind: 'success', changes: ['passes', 'renewals'] }, { key: 'cleaned', code: 'CLEANED', title: '只清理', kind: 'success', changes: ['passes'] }] } },
 	{ op: 'create', kind: 'noun', alias: 'tmp:passNumber', data: { key: 'passNumber', title: '新的編號', definition: '系統編的新編號。', type: { type: 'text' } } },
 	{ op: 'create', kind: 'noun', alias: 'tmp:gate', data: { key: 'gate', title: '領證的門', definition: '系統安排在哪個門領。', type: { type: 'enum', values: ['east', 'west'] } } },
-	{ op: 'create', kind: 'operation', alias: 'tmp:issuePass', data: { key: 'issuePass', title: '發訪客證', outcomes: [{ key: 'issued', code: 'ISSUED', title: '已發', kind: 'success', choices: [{ noun: 'passNumber', fresh: true }, 'gate'] }] } },
+	{ op: 'create', kind: 'operation', alias: 'tmp:issuePass', data: { key: 'issuePass', title: '發訪客證', outcomes: [{ key: 'issued', code: 'ISSUED', title: '已發', kind: 'success', choices: [{ noun: 'passNumber', fresh: true }, 'gate'] }, { key: 'closed', code: 'CLOSED', title: '不在開放時間', kind: 'failure' }] } },
+	rule('tmp:openHours', feature, '開放時間才發訪客證。', { anchors: [{ operationId: 'issuePass', kind: 'condition', outcome: 'closed' }] }),
+	scenario('tmp:afterHours', '下班後來領', ['tmp:openHours'], { when: ['呼叫 {{ref:issuePass}}'], then: ['看到不在開放時間'] }),
 	rule('tmp:gateChoice', feature, '只在東門領。', {
 		anchors: [{ operationId: 'issuePass', kind: 'choice', outcome: 'issued', predicate: 'eastGate' }],
 		expression: { predicates: { eastGate: { predicate: { op: 'eq', args: [{ noun: 'gate' }, { literal: { type: 'enum', value: 'east' } }] } } } },
@@ -1215,6 +1217,61 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await page.setViewportSize({ width: 390, height: 844 })
 			await node.locator('[data-spec-feature-select]').waitFor()
 			expect(await node.locator('[data-spec-feature-tabs]').isVisible()).toBe(false)
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+
+	it('lists the operations of a Feature, lights up the one a scenario uses, and names the operation and outcome of a Rule anchored on it, on desktop and phone, in both languages (D550 (3)(8)(9))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			await context.addInitScript(() => localStorage.setItem('specdesk.workbench.specMode', 'reading'))
+			for (const { locale, viewport, labels } of [
+				{ locale: 'zh-TW', viewport: { width: 1440, height: 900 }, labels: { heading: '操作', used: '這個情境用到', unrelated: '（和這個情境無關）', example: '發訪客證：不在開放時間', none: '還沒有例子。' } },
+				{ locale: 'en-US', viewport: { width: 390, height: 844 }, labels: { heading: 'Operations', used: 'Used by this scenario', unrelated: '(not related to this scenario)', example: '發訪客證:不在開放時間', none: 'No example yet.' } },
+			]) {
+				await context.addInitScript(value => localStorage.setItem('specdesk.workbench.locale', value), locale)
+				await page.setViewportSize(viewport)
+				let node = await openNode(page, ids.x!, 'effects')
+				const group = node.locator('[data-spec-feature-group="operations"]')
+				await group.waitFor({ timeout: 15_000 })
+				expect((await group.getByRole('heading').innerText()).trim()).toBe(labels.heading)
+				const issue = group.locator(`[data-spec-feature-operation="${ids.issuePass}"]`)
+				const renew = group.locator(`[data-spec-feature-operation="${ids.renewPass}"]`)
+				expect(await group.locator('[data-spec-feature-operation]').count()).toBe(2)
+				expect(await issue.getAttribute('data-spec-feature-relation')).toBe('off')
+				// 切到用到「發訪客證」的情境：它亮起並帶小標，另一個變淡，「只看相關」時收起來。
+				if (viewport.width < 640) {
+					await node.locator('[data-spec-feature-select]').click()
+					await page.getByRole('option', { name: '下班後來領' }).click()
+				}
+				else {
+					await node.locator('[data-spec-feature-menu]').click()
+					await page.getByRole('menuitem', { name: '下班後來領' }).click()
+				}
+				await expect.poll(() => issue.getAttribute('data-spec-feature-relation')).toBe('used')
+				expect((await issue.locator('[data-spec-feature-tag="used"]').innerText()).trim()).toBe(labels.used)
+				expect(await renew.getAttribute('data-spec-feature-relation')).toBe('none')
+				expect(await renew.locator('.sr-only').innerText()).toBe(labels.unrelated)
+				expect(await minimumContrast(page, `[data-spec-feature-operation="${ids.renewPass}"]`)).toBeGreaterThanOrEqual(4.5)
+				// 不會撐出橫向捲軸。
+				expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+				await node.locator('[data-spec-feature-only-related]').click()
+				await expect.poll(() => group.locator('[data-spec-feature-operation]').count()).toBe(1)
+				// 用鍵盤打開操作。
+				await issue.getByRole('link').focus()
+				await page.keyboard.press('Enter')
+				await page.locator(`[data-spec-node][data-spec-node-id="${ids.issuePass}"]`).waitFor({ timeout: 15_000 })
+
+				// 只錨在操作上的 Rule：操作的名稱和結果；有 Predicate、沒有例子的 Rule 寫還沒有例子，不改用它的錨點。
+				node = await openNode(page, ids.openHours!, 'effects')
+				const fragment = node.locator('[data-spec-reading-rule-example] [data-spec-rule-example-at="operation"]')
+				await fragment.waitFor({ timeout: 15_000 })
+				expect((await fragment.innerText()).replace(/\s+/gu, '')).toBe(labels.example)
+				node = await openNode(page, ids.gateChoice!, 'effects')
+				const none = node.locator('[data-spec-rule-example-kind="none"]')
+				await none.waitFor({ timeout: 15_000 })
+				expect((await none.innerText()).trim()).toBe(labels.none)
+			}
 		}
 		finally { await close(context, page) }
 	}, 120_000)

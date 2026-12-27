@@ -4,7 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { FeatureRuleView, RuleMark, ScenarioRuleResult } from '../../../src/platform/semantic/feature-page'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
-import { featureRelation, FEATURE_ALL, scenarioChoices, type FeatureRelation } from '../../utils/feature-page'
+import { featureRelation, FEATURE_ALL, scenarioChoices, type FeatureItemKind, type FeatureRelation } from '../../utils/feature-page'
 import { SPEC_KIND_ICONS, specStepGroups } from '../../utils/spec-view'
 import SpecProblemLine from './SpecProblemLine.vue'
 import SpecScenarioPath from './SpecScenarioPath.vue'
@@ -16,7 +16,7 @@ import SpecSegments from './SpecSegments.vue'
  * - 頁首：名稱、summary、每個 `motivates` 它的 Story 一句（D460 (6)）；作者模式加上正確性摘要（四類，覆蓋放次要，D457 (6)、D460 (10)）和失效的
  *   關鍵情境（D460 (1)）。
  * - 情境切換器：「全部」和每個關鍵情境一個按鈕（`aria-pressed`），其他情境收進選單；窄畫面整個換成下拉選單。沒有情境時只有「全部」，寫「還沒有情境」。
- * - Rule（自己的照 rank，另一組「其他功能的約束」）、名詞、Lifecycle 全部列出。切到某個情境時，和它有關的項目亮起，其他變淡；「只看相關」把變淡的收起來。
+ * - Rule（自己的照 rank，另一組「其他功能的約束」）、名詞、Lifecycle、操作（D550 (3)）全部列出。切到某個情境時，和它有關的項目亮起，其他變淡；「只看相關」把變淡的收起來。
  *   亮起和變淡不只靠顏色：有關的項目帶文字小標（「情境示範」「路徑經過」「這個情境用到」），變淡的項目帶給螢幕閱讀器的「和這個情境無關」。
  * - 每條 Rule 一個正確性標記（D460 (10)），圖示加文字；作者模式切到情境時，亮起的 Rule 旁寫這個情境的列的結果（D457 (6)），只有文字的 Rule 和沒有
  *   `eventPath` 的情境寫「為什麼檢查不了」（D457 (5)）。
@@ -53,12 +53,13 @@ const selectItems = computed(() => [
 const menuItems = computed(() => choices.value.menu.map(id => ({ label: scenarioTitle(id), onSelect: () => { selected.value = id } })))
 const selectedInMenu = computed(() => choices.value.menu.includes(selected.value))
 
-const relation = (kind: 'rule' | 'noun' | 'lifecycle', id: string): FeatureRelation => featureRelation(scenario.value, kind, id)
-const shown = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => !(onlyRelated.value && relation(kind, id) === 'none')
+const relation = (kind: FeatureItemKind, id: string): FeatureRelation => featureRelation(scenario.value, kind, id)
+const shown = (kind: FeatureItemKind, id: string) => !(onlyRelated.value && relation(kind, id) === 'none')
 const rules = computed(() => (page.value?.rules ?? []).filter(rule => shown('rule', rule.id)))
 const constraints = computed(() => (page.value?.constraints ?? []).filter(rule => shown('rule', rule.id)))
 const nouns = computed(() => (page.value?.nouns ?? []).filter(noun => shown('noun', noun.id)))
 const lifecycles = computed(() => (page.value?.lifecycles ?? []).filter(lifecycle => shown('lifecycle', lifecycle.id)))
+const operations = computed(() => (page.value?.operations ?? []).filter(operation => shown('operation', operation.id)))
 const steps = computed(() => specStepGroups(scenario.value ? props.view.readingText?.scenarioSteps?.[scenario.value.id] : undefined))
 
 const MARK_ICONS: Readonly<Record<RuleMark, string>> = { verified: 'i-lucide-circle-check', mismatch: 'i-lucide-circle-x', partial: 'i-lucide-circle-dashed', text_only: 'i-lucide-text' }
@@ -81,7 +82,7 @@ const KEY_PROBLEMS = ['missing', 'deleted', 'not_scenario', 'not_demonstrating']
  * 變淡的項目：文字、連結、圖示都換成 muted 的顏色（不用 opacity：疊在 muted 文字上會低於 WCAG 1.4.3 的 4.5:1），亮起的項目有左邊的框線；
  * 兩者都另外有文字（小標或給螢幕閱讀器的「和這個情境無關」），不只靠顏色。
  */
-const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(kind, id) === 'none' ? '**:text-muted!' : relation(kind, id) === 'off' ? '' : 'border-s-2 border-primary ps-2'
+const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 'none' ? '**:text-muted!' : relation(kind, id) === 'off' ? '' : 'border-s-2 border-primary ps-2'
 </script>
 
 <template>
@@ -532,6 +533,44 @@ const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(
             :path="scenario.path"
             :diagrams="page.diagrams[lifecycle.id]"
           />
+        </li>
+      </ul>
+    </section>
+
+    <!-- 操作（D550 (3)） -->
+    <section
+      v-if="page?.operations.length"
+      class="space-y-2"
+      data-spec-feature-group="operations"
+    >
+      <h4 class="text-sm font-medium text-highlighted">
+        {{ t('spec.featurePage.operations') }}
+      </h4>
+      <ul class="flex flex-wrap gap-2 text-sm">
+        <li
+          v-for="operation in operations"
+          :key="operation.id"
+          class="inline-flex items-center gap-1"
+          :class="itemClass('operation', operation.id)"
+          :data-spec-feature-operation="operation.id"
+          :data-spec-feature-relation="relation('operation', operation.id)"
+        >
+          <ULink
+            :to="props.linkTo(operation.id)"
+            class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            :data-spec-node-link="operation.id"
+          >
+            <bdi>{{ operation.title || operation.key }}</bdi>
+          </ULink>
+          <span
+            v-if="relation('operation', operation.id) === 'used'"
+            class="inline-flex items-center gap-1 rounded-sm bg-elevated px-1.5 text-xs text-highlighted"
+            data-spec-feature-tag="used"
+          >{{ t('spec.featurePage.relation.used') }}</span>
+          <span
+            v-else-if="relation('operation', operation.id) === 'none'"
+            class="sr-only"
+          >{{ t('spec.featurePage.relation.none') }}</span>
         </li>
       </ul>
     </section>

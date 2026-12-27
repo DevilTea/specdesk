@@ -1,8 +1,10 @@
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { JsonObject } from '../src/domain/validation'
+import type { FileNativePersistence } from '../src/persistence'
 import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type DerivedIndex } from '../src/platform/derived-index/index'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
@@ -20,7 +22,8 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (1) 決策表：第一條規則的條件和結果，欄寫成名稱。
 // (2) 公式或 Predicate：示範這條 Rule、有例子表的 Scenario 的第一列，給的名詞和算出的值。
 // (3) 只有錨點：事件錨點是這個事件的轉換，狀態錨點是這個狀態和進出它的事件。
-// (4) 都沒有：`none`。
+//     錨在操作上的是操作的名稱和結果（D550 (9)）。
+// (4) 都沒有，或有公式（Predicate）但是沒有任何例子：`none`，不改用錨點（D550 (8)）。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -80,10 +83,10 @@ const SHIPMENT: readonly SemanticOperation[] = [
 
 type Ids = Readonly<Record<string, string>>
 
-async function workspace(extra: readonly SemanticOperation[]): Promise<Readonly<{ index: DerivedIndex; ids: Ids }>> {
+async function workspace(extra: readonly SemanticOperation[]): Promise<Readonly<{ engine: FileNativePersistence; index: DerivedIndex; ids: Ids }>> {
 	const { engine } = await expressionWorkspace(cleanup)
 	const { aliases } = await write(engine, [...ORDER_NOUNS, ...ORDER_RULES, ...extra])
-	return { index: await indexOf(engine), ids: Object.fromEntries(Object.entries(aliases).map(([alias, id]) => [alias.slice(4), id])) }
+	return { engine, index: await indexOf(engine), ids: Object.fromEntries(Object.entries(aliases).map(([alias, id]) => [alias.slice(4), id])) }
 }
 
 async function example(index: DerivedIndex, id: string) {
@@ -147,6 +150,52 @@ describe('one example for a Rule in reading mode (D435 (4), D439 (7))', () => {
 		if (at?.at !== 'state') return
 		expect(at.incoming.map(item => item.key)).toEqual(['open'])
 		expect(at.outgoing.map(item => item.key)).toEqual(['close'])
+	})
+
+	it('says there is no example for a formula or Predicate without any example row, also when the Rule has anchors (D550 (8))', async () => {
+		const at = { anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }] }
+		const { index, ids } = await workspace([
+			ANCHORED[0]!,
+			{ op: 'create', kind: 'rule', alias: 'tmp:doubled', data: { parent: 'tmp:order', statement: '兩倍的折價券。', ...at, expression: { formulas: { doubled: { title: '兩倍', type: { type: 'money', currency: 'TWD', scale: 0 }, expression: { op: 'add', args: [{ noun: 'coupon' }, { noun: 'coupon' }] } } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:hasCoupon', data: { parent: 'tmp:order', statement: '有折價券。', ...at, expression: { predicates: { hasCoupon: { title: '有折價券', predicate: { op: 'gt', args: [{ noun: 'coupon' }, { literal: { type: 'money', currency: 'TWD', value: '0' } }] } } } } } },
+		])
+		expect(await example(index, ids.doubled!)).toEqual({ kind: 'none' })
+		expect(await example(index, ids.hasCoupon!)).toEqual({ kind: 'none' })
+	})
+
+	it('still shows the anchors when there are example rows, but none of the definitions can be shown on them (D468, D550 (8))', async () => {
+		const reads: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:accepted', data: { parent: 'tmp:order', statement: '接受才能開門。', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }],
+			expression: { predicates: { accepted: { title: '接受', predicate: { op: 'eq', args: [{ output: 'paymentDecision.allowed' }, { literal: { type: 'boolean', value: true } }] } } } } } }
+		const shown: SemanticOperation = { op: 'create', kind: 'scenario', alias: 'tmp:accepts', data: { title: '刷卡', when: ['顧客結帳'], then: ['接受'], demonstrates: ['tmp:accepted'], examples: { inputs: ['paymentMethod'], expects: ['accepted'], rows: [row('刷卡', { paymentMethod: 'card' }, { accepted: true })] } } }
+		const { index, ids } = await workspace([ANCHORED[0]!, PAYMENT, reads, shown])
+		expect((await example(index, ids.accepted!)).kind).toBe('anchor')
+	})
+
+	it('names the operation and the outcome of a Rule anchored only on operations, in the order of its anchors (D550 (9))', async () => {
+		const outcomes = [{ key: 'done', code: 'DONE', title: '完成', kind: 'success' }, { key: 'outOfStock', code: 'OUT_OF_STOCK', title: '庫存不足', kind: 'failure' }]
+		const { engine, index, ids } = await workspace([
+			{ op: 'create', kind: 'operation', alias: 'tmp:submit', data: { key: 'submitOrder', title: '送出訂單', outcomes } },
+			{ op: 'create', kind: 'operation', alias: 'tmp:reserve', data: { key: 'reserve', title: '預留庫存', outcomes } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:stock', data: { parent: 'tmp:order', statement: '庫存不夠時不能下單。', anchors: [
+				{ operationId: 'tmp:submit', kind: 'condition', outcome: 'outOfStock' }, { operationId: 'tmp:reserve', kind: 'effect', outcome: 'done' }, { operationId: 'tmp:reserve', kind: 'condition', outcome: 'outOfStock' },
+			] } },
+		])
+		expect(await example(index, ids.stock!)).toEqual({ kind: 'anchor', fragments: [
+			{ at: 'operation', anchorKind: 'condition', operationId: ids.submit, operationTitle: '送出訂單', outcome: '庫存不足' },
+			{ at: 'operation', anchorKind: 'effect', operationId: ids.reserve, operationTitle: '預留庫存', outcome: '完成' },
+			{ at: 'operation', anchorKind: 'condition', operationId: ids.reserve, operationTitle: '預留庫存', outcome: '庫存不足' },
+		] })
+		// 繞過服務改壞的檔案：找不到操作或結果時寫出來，不當成狀態圖。
+		const file = (id: string) => join(engine.worktreeRoot, '.specdesk', `semantic/operations/${id}.json`)
+		const submit = JSON.parse(await readFile(file(ids.submit!), 'utf8')) as JsonObject
+		await writeFile(file(ids.submit!), `${JSON.stringify({ ...submit, outcomes: (submit.outcomes as JsonObject[]).slice(0, 1) }, null, '\t')}\n`)
+		await rm(file(ids.reserve!))
+		clearDerivedIndexCache()
+		expect(await example(await indexOf(engine), ids.stock!)).toMatchObject({ kind: 'anchor', fragments: [
+			{ at: 'operation', operationTitle: '送出訂單', missing: 'outcome' },
+			{ at: 'operation', operationId: ids.reserve, operationTitle: '', missing: 'operation' },
+			{ at: 'operation', operationId: ids.reserve, missing: 'operation' },
+		] })
 	})
 
 	it('has no example for a Rule with only text', async () => {

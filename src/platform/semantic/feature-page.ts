@@ -1,10 +1,11 @@
 import type { JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf, resourceDeleted } from './anchors'
+import { ANCHOR_OPERATION_RELATION, anchorsOf, resourceDeleted } from './anchors'
 import type { CoverageRow } from './coverage'
 import { eventPathOf } from './event-path'
 import type { ExampleTargetRowResult, RuleExampleTargets } from './example-targets'
 import { scenarioPathReader, type ReadingStory, type ScenarioPathView } from './feature-reading'
+import { STEP_REF_RELATION } from './fragments'
 import { keyScenarioProblem, type KeyScenarioProblem } from './index-contributors'
 import type { MemberDiagram } from './lifecycle-lint'
 import { nodeTitles } from './node-extras'
@@ -23,9 +24,10 @@ import { featureKeyScenariosOf, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } fro
  * - `rules`：自己的 Rule（照 `rank`）；`constraints`：`constrains` 指向這個 Feature 或它的 Rule 的其他 Feature 的 Rule，另列一組，依所屬的
  *   Feature 的 ID、再照 `rank`；示範那些 Rule 的 Scenario 不算進情境（D460 (7)）。
  * - `nouns`：自己的 Rule（statement、公式、Predicate、決策表）和情境（步驟、例子欄）直接引用的名詞，不遞移展開；`lifecycles`：自己的 Rule
- *   錨定或決策表條件指到的，加上情境的 `eventPath` 和例子表狀態欄指到的（D460 (7)）。
+ *   錨定或決策表條件指到的，加上情境的 `eventPath` 和例子表狀態欄指到的（D460 (7)）；`operations`：自己的 Rule 錨定的操作（D550 (3)）。
  * - 每個情境的 `strong`（情境 `demonstrates` 的 Rule）、`weak`（錨點落在情境的 `eventPath` 上、不是強關聯的 Rule，畫面帶「路徑經過」，
- *   D460 (8)）、`nouns`（步驟和例子欄引用的名詞）、`lifecycles`（`eventPath` 和例子表狀態欄的 Lifecycle）；`path` 是 `eventPath` 在狀態圖上的路徑，
+ *   D460 (8)）、`nouns`（步驟和例子欄引用的名詞）、`lifecycles`（`eventPath` 和例子表狀態欄的 Lifecycle）、
+ *   `operations`（`when` 引用的操作，D490）；`path` 是 `eventPath` 在狀態圖上的路徑，
  *   `diagrams` 是路徑走得完的 Lifecycle 的狀態圖（畫面把路徑上色）。
  * - **正確性**（D457 (6)、D460 (10)）：每條 Rule 的 `mark` 看這條 Rule 在 D455 報告（覆蓋的 `exampleTargets`）裡的全部結果，不隨情境改變；
  *   每個情境的 `results` 是這個情境的列對每條 Rule 的每個目標的結果（作者模式）；`summary` 是自己的 Rule 依標記的條數，和覆蓋（次要）。
@@ -40,6 +42,7 @@ export type FeaturePageView = Readonly<{
 	constraints: readonly FeatureRuleView[]
 	nouns: readonly Readonly<{ id: string; title: string; key: string }>[]
 	lifecycles: readonly Readonly<{ id: string; title: string }>[]
+	operations: readonly Readonly<{ id: string; title: string; key: string }>[]
 	diagrams: Readonly<Record<string, readonly MemberDiagram[]>>
 	summary: FeatureCorrectnessSummary
 }>
@@ -80,6 +83,7 @@ export type FeatureScenarioView = Readonly<{
 	weak: readonly string[]
 	nouns: readonly string[]
 	lifecycles: readonly string[]
+	operations: readonly string[]
 	/** 以 Rule 的 ID 為 key：頁上每條 Rule（自己的和其他 Feature 的約束）。 */
 	results: Readonly<Record<string, ScenarioRuleResult>>
 }>
@@ -99,6 +103,9 @@ const SCENARIO_NOUN_RELATION = /^(?:step\.ref|examples\.)/u
 /** Lifecycle 的引用：自己的 Rule 的錨點、決策表條件；情境的 `eventPath`、例子表狀態欄（D460 (7)）。 */
 const RULE_LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set(['anchors.lifecycle', 'decisionTable.lifecycle'])
 const SCENARIO_LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set(['eventPath.lifecycle', 'examples.lifecycle'])
+/** 操作的引用：自己的 Rule 的錨點（D550 (3)，Rule 只有錨點能指到操作）；情境的 `when`（D490，步驟的其他引用是名詞）。 */
+const RULE_OPERATION_RELATIONS: ReadonlySet<string> = new Set([ANCHOR_OPERATION_RELATION])
+const SCENARIO_OPERATION_RELATIONS: ReadonlySet<string> = new Set([STEP_REF_RELATION])
 
 /** 一條 Rule 的閱讀模式標記（D460 (10)，見 {@link RuleMark}）。 */
 export function ruleMark(targets: RuleExampleTargets): RuleMark {
@@ -170,6 +177,7 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 		return holder?.kind === 'noun' && resources.has(holder.id) ? holder.id : undefined
 	}
 	const lifecycleOf = (target: string): string | undefined => resources.get(target)?.kind === LIFECYCLE_RESOURCE_KIND ? target : undefined
+	const operationOf = (target: string): string | undefined => resources.get(target)?.kind === 'operation' ? target : undefined
 	const referenced = (id: string, relation: (name: string) => boolean, resolve: (target: string) => string | undefined): readonly string[] =>
 		[...new Set(index.referencesFrom(id).filter(reference => relation(reference.relation)).flatMap(reference => resolve(reference.target) ?? []))]
 
@@ -201,6 +209,7 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 			weak,
 			nouns: referenced(scenario.id, name => SCENARIO_NOUN_RELATION.test(name), nounOf),
 			lifecycles: referenced(scenario.id, name => SCENARIO_LIFECYCLE_RELATIONS.has(name), lifecycleOf),
+			operations: referenced(scenario.id, name => SCENARIO_OPERATION_RELATIONS.has(name), operationOf),
 			results,
 		}
 	}
@@ -209,8 +218,10 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 		...ownRules.flatMap(rule => referenced(rule.id, name => RULE_NOUN_RELATION.test(name), nounOf)),
 		...Object.values(scenarios).flatMap(scenario => scenario.nouns),
 	])
-	const nouns = [...nounIds].map(id => ({ id, title: text(resources.get(id)!.data.title), key: text(resources.get(id)!.data.key) }))
+	const keyed = (ids: ReadonlySet<string>) => [...ids].map(id => ({ id, title: text(resources.get(id)!.data.title), key: text(resources.get(id)!.data.key) }))
 		.sort((a, b) => collator.compare(a.title, b.title) || compareCodeUnits(a.key, b.key) || compareCodeUnits(a.id, b.id))
+	const nouns = keyed(nounIds)
+	const operations = keyed(new Set(ownRules.flatMap(rule => referenced(rule.id, name => RULE_OPERATION_RELATIONS.has(name), operationOf))))
 	const lifecycleIds = new Set([
 		...ownRules.flatMap(rule => referenced(rule.id, name => RULE_LIFECYCLE_RELATIONS.has(name), lifecycleOf)),
 		...Object.values(scenarios).flatMap(scenario => scenario.lifecycles),
@@ -243,6 +254,7 @@ export async function featurePage(index: DerivedIndex, source: SemanticSource, f
 		constraints: constraintRules.map(rule => ruleView(rule, true)),
 		nouns,
 		lifecycles,
+		operations,
 		diagrams,
 		summary: { ...summary, ...(undecided > 0 ? { undecided } : {}) },
 	}

@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 64 |
-| 不同，要改 | 13 |
+| 已經符合 | 67 |
+| 不同，要改 | 10 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -178,13 +178,13 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | --- | --- | --- |
 | (1) `chapter` 相同就接受 | 符合 | `nodes.ts` 281（不同時 `semantic.position_changed`） |
 | (2) 其他情境在選單裡 | 符合 | `app/utils/feature-page.ts` 12、`app/components/spec/SpecFeaturePage.vue` 50–53 |
-| (3) 列出有關的操作 | **不同**（PR 5） | `feature-page.ts` 126–127、230–243：沒有操作那一組；操作效果和資料形狀用到的名詞已經有（97） |
+| (3) 列出有關的操作 | 符合（PR 5） | `feature-page.ts` 的 `operations`（自己的 Rule 錨定的），情境的 `operations` 是 `when` 引用的；`SpecFeaturePage.vue` 的「操作」 |
 | (4) 摘要只數自己的 | 符合 | `feature-page.ts` 227–233 |
 | (5) 位置不在這一章 | 符合 | `batch.ts` 2079（`semantic.invalid_place`） |
 | (6) 章的順序有變 | 符合 | `src/product/workspace-impact.ts` 85–96 |
 | (7) 決策表優先 | 符合 | `rule-reading.ts` 64 |
-| (8) 有公式、沒有例子 | **不同**（PR 5） | `rule-reading.ts` 64：有錨點時改用錨點 |
-| (9) 只連到操作 | **不同**（PR 5） | `rule-reading.ts` 223 `anchorFragments`：沒有操作錨點，顯示成對不到 |
+| (8) 有公式、沒有例子 | 符合（PR 5） | `rule-reading.ts` 的 `ruleReadingExample`：公式和 Predicate 都算 |
+| (9) 只連到操作 | 符合（PR 5） | `rule-reading.ts` 的 `operationFragment`、`SpecRuleExample.vue`；照錨點存放的順序 |
 | (10)「第一個」照 ID | 符合 | `rule-reading.ts` 179 |
 
 ### 2.7 型別和運算（D551）

@@ -2617,6 +2617,10 @@
         "outgoing": "then {events}",
         "fields": "about {fields}",
         "fieldsMissing": "({n} field is no longer in the noun) | ({n} fields are no longer in the noun)",
+        "missing": {
+          "operation": "This operation cannot be found.",
+          "outcome": "This outcome cannot be found."
+        },
         "event": "“{event}”"
       },
       "problems": {
@@ -2660,6 +2664,7 @@
       "constraintOf": "Belongs to “{feature}”",
       "nouns": "Nouns",
       "lifecycles": "State models",
+      "operations": "Operations",
       "relation": {
         "strong": "Demonstrated by the scenario",
         "weak": "On the path",
