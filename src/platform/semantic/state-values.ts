@@ -47,7 +47,7 @@ const OPERATIONS: readonly unknown[] = Object.freeze(['add', 'sub', 'mul', 'div'
 export const readsStateOf = (world: ExpressionWorld, source: StatefulSource, lifecycleId: string): boolean => statesReadBy(world, startOf(source)).some(state => state.lifecycleId === lifecycleId)
 
 /** 一個條件（存放格式的 Predicate）直接的引用。 */
-function referencesIn(condition: unknown): readonly ExpressionReference[] {
+export function referencesIn(condition: unknown): readonly ExpressionReference[] {
 	const references: ExpressionReference[] = []
 	walkPredicate(condition, '', { definition: '', references })
 	return references

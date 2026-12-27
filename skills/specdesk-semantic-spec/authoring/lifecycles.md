@@ -158,6 +158,6 @@ Several counters multiply the size of the model. If the check does not finish, u
 | `lifecycle.empty_state_machine` | This is a Rule or a decision table |
 | `lifecycle.user_cannot_finish` | Information. Should a user be able to leave these states alone, for example by cancelling? If not, leave it |
 | `lifecycle.check_incomplete`, `lifecycle.guard_check_incomplete` | Not checked. Make the model smaller |
-| `lifecycle.state_unreachable_under_guards` | The guards never let the subject get there. It assumes that the values the guards read do not change along the way: judge whether that is true here |
+| `lifecycle.state_unreachable_under_guards` | The guards never let the subject get there. It assumes that the values the guards read do not change along the way: judge whether that is true here. An event whose conditions may have no value counts as possible and is not reported, so ask for an optional noun with `isPresent` first |
 | `decision_table.gap`, `decision_table.contradiction` on a guard table | A gap that only occurs in states the subject cannot reach does not count; a contradiction there still does |
 | `lifecycle.guard_value_changed_by_operation` | Information: an operation changes a value a guard reads, so that assumption does not hold. The first values an outcome gives the subject it `creates` are not reported, unless the operation reads what they were before |
