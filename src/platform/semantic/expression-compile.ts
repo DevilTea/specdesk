@@ -1,4 +1,4 @@
-import { describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionReadTarget, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { compileExpressionEvaluation, compileExpressionProperty, describeExpressionPattern, defineExpression, evaluateExpression, evaluateExpressionProperty, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionEvaluationResult, type ExpressionFormula, type ExpressionInputs, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionPropertyEvaluation, type ExpressionReadTarget, type ExpressionRecordType, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
@@ -852,6 +852,19 @@ function readTarget(closure: Closure, { kind, name }: ExpressionReadTarget): Rea
 	return closure.outputs.has(id) ? { kind: 'output', id } : closure.nouns.has(id) ? { kind: 'noun', id } : undefined
 }
 
+/** 第一次用原本的求值器，第二次起用編譯過的（結果完全相同）：只求一次的不必花時間編譯。 */
+function repeatedly<T>(once: (inputs: unknown) => T, compile: () => (inputs: unknown) => T): (inputs: unknown) => T {
+	let run: ((inputs: unknown) => T) | undefined
+	return (inputs) => {
+		if (run) return run(inputs)
+		run = (next) => {
+			run = compile()
+			return run(next)
+		}
+		return once(inputs)
+	}
+}
+
 export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
 	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: problem.reason === 'typeInvalid' ? `The type of the formula ${world.keyOf(problem.reference.target) ?? problem.reference.target} is not valid (validate says why); fix it before evaluating.` : `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
@@ -860,11 +873,22 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
+	const repeated = new Map<string, (inputs: unknown) => ExpressionEvaluationResult>()
+	/** 不記過程的求值；`sourceOnly` 不同的各編譯一份。 */
+	const plain = (converted: Readonly<Record<string, unknown>>, before: readonly string[]): ExpressionEvaluationResult => {
+		const key = JSON.stringify(before)
+		let run = repeated.get(key)
+		if (!run) {
+			const request = { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }) }
+			repeated.set(key, run = repeatedly(given => evaluateExpression(data, given, request), () => compileExpressionEvaluation(data, request)))
+		}
+		return run(converted)
+	}
 	const evaluate = (inputs: Readonly<Record<string, unknown>>, sourceOnly: readonly string[] = []): EvaluationOutcome => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const before = sourceOnly.map(lifecycleCompiledName).filter(name => Object.hasOwn(compiled.definition.nouns, name))
-		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }), ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
+		const evaluated = !options.comparisons && !options.reads ? plain(converted, before) : evaluateExpression(data, converted, { formulas, predicates, ...(before.length === 0 ? {} : { sourceOnly: before }), ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
 		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic, closure.states)) }
 		const results = new Map<string, EvaluationValue>()
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
@@ -1032,10 +1056,13 @@ export function prepareEffect(world: ExpressionWorld, effect: RuleEffect, limits
 		const type = compiled.definition.nouns?.[lifecycleCompiledName(noun)]?.type
 		if (type) placeholders[lifecycleCompiledName(noun)] = placeholderOf(type)
 	}
+	const recorded = record ? { comparisons: true, reads: true } : {}
+	const evaluateEffect = (given: unknown): ExpressionPropertyEvaluation => evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, given, recorded)
+	const evaluate = record ? evaluateEffect : repeatedly(evaluateEffect, () => compileExpressionProperty(handle, EFFECT_PROPERTY_NAME))
 	const apply = (inputs: Readonly<Record<string, unknown>>): EffectApplication => {
 		const { converted, issues } = convertInputs(world, closure, inputs)
 		if (issues.length > 0) return { status: 'failed', message: issues.map(issue => issue.message).join('; ') }
-		const result = evaluateExpressionProperty(handle, EFFECT_PROPERTY_NAME, { ...placeholders, ...converted }, record ? { comparisons: true, reads: true } : {})
+		const result = evaluate({ ...placeholders, ...converted })
 		if (!result.success) {
 			const missing = result.diagnostics.filter(diagnostic => diagnostic.code === 'INPUT_MISSING').flatMap(diagnostic => typeof diagnostic.path[0] === 'string' ? [lifecycleElementIdOfName(diagnostic.path[0]) ?? diagnostic.path[0]] : [])
 			if (missing.length > 0) return { status: 'missing', nouns: missing }
