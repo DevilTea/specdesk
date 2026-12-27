@@ -2,7 +2,7 @@
 
 [← RFC 索引](../rfc/README.md)
 
-- 狀態：4a (1) 做完，其他還沒開始實作。語意在 [17 狀態模型](../rfc/domains/17-state-model.md)，決定是 D501–D503、D553–D564、D566、D567、D569–D571；設計過程和驗算在 [research/state-model](../rfc/research/state-model.md)。
+- 狀態：4a (1) 做完，其他還沒開始實作。語意在 [17 狀態模型](../rfc/domains/17-state-model.md)，決定是 D501–D503、D553–D564、D566、D567、D569–D572；設計過程和驗算在 [research/state-model](../rfc/research/state-model.md)。
 - 排在哪裡：[phase-1.md](phase-1.md)「補格式」的組 4，0.2.0 出版之後先做（D532）。
 - §4 的格式細節 2026-12-27 定案（D563），可以開工。
 - 遇到 17 章沒寫或寫得不清楚的，先改 17 章再實作（AGENTS.md「權威來源」）。
@@ -181,6 +181,7 @@
 - 一個主張預設最多 10 秒 CPU、300,000 個狀態，用完是沒有查完，寫出是哪一種用完；記憶體的上限實作時量。在背景的 worker 算，不擋寫入（D499）。
 - 狀態數不多於 prototype：候補的 `invariant` 5 人 300 個、9 人 7,136 個，`absence` 8 人 29,297 個。CPU 時間：候補 5 人 `invariant` 在 10 秒內。
 - 31 條主張每一條都在預設的上限內做完；prototype 最長的一條是 3.5 秒 CPU。
+- 「只放一個主體走」的那一個 PR 要量 F1 每個分類多放一筆核准的時間（prototype 從約 6 秒變成 59 秒 CPU），量完再決定 [strictness](strictness.md) 第 52 列要不要收緊。
 - 「成立」的主張，把每份清單各加一筆再跑一次，報告有幾條會變。會變的多，就比照時間，兩種大小都成立才寫成立；這要先改 17 章。
 
 **證據和反例**：

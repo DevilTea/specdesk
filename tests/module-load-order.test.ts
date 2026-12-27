@@ -18,7 +18,6 @@ const SOURCE = fileURLToPath(new URL('../src', import.meta.url))
 const KNOWN: readonly string[] = [
 	'platform/semantic/decision-table.ts: MAX_ENUM_VALUES (platform/semantic/noun-type.ts)',
 	'platform/semantic/lifecycle-elements.ts: DERIVED_FROM_FIELD (platform/semantic/schema.ts)',
-	'platform/semantic/schema.ts: DEFINED_BY_FIELD (platform/semantic/defined-by.ts)',
 ]
 
 type Imported = Readonly<{ file: string; name: string }>
