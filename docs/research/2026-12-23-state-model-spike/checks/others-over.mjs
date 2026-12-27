@@ -1,6 +1,6 @@
 // 沒放進來的主體做了事，會走到「不知道會變成什麼」（§1.5、§5.1）：不能當成它沒有做，也不能當成確定做完。
 // 執行：sh run.sh checks/others-over.mjs
-import{load,check}from'../engine/model.mjs';import{truth}from'../oracle/oracle.mjs';
+import{load,check}from'../engine/model.mjs';import{truth}from'../oracle/oracle.mjs';import{readFileSync}from'node:fs';
 const n=noun=>({noun}),i=k=>({literal:{type:'integer',value:String(k)}}),bo=value=>({literal:{type:'boolean',value}}),op=(o,...args)=>({op:o,args}),not=x=>op('not',x);
 const N=(key,type,x={})=>({kind:'noun',data:{key,type,...x}}),R=(anchors,expression)=>({kind:'rule',data:{anchors,expression}}),O=(key,params,...outcomes)=>({kind:'operation',data:{key,params,outcomes}}),no=key=>({key,kind:'failure',changes:[]}),yes=(changes=[],x={})=>({key:'ok',kind:'success',changes,...x});
 const T={type:'text'},B={type:'boolean'},I=(min,max)=>({type:'integer',min:String(min),...(max==null?{}:{max:String(max)})}),E=(...values)=>({type:'enum',values}),sys={per:'system'},car={per:{lifecycleId:'car'}},acc={per:{noun:'acc'}},CAR=[{lifecycleId:'car'}];
@@ -33,7 +33,9 @@ const Q=[
  ['做了一定超出，不能當成有路','§1.5',accs({init:'2',duty:false,tot:true,c:{kind:'recoverability',assert:op('gt',n('tot'),i(0))}}),'沒有查完'],
  ['做了一定超出，不能當成發生了','§1.5',accs({init:'2',duty:false,tot:true,c:{kind:'absence',after:bo(true),never:op('gt',n('tot'),i(0))}}),'沒有查完'],
  // 和主張說的同一種主體
- ['停好的車：別的車一定要一直開，會超出','§5.1',cars({}),'沒有查完'],
+ ['停好的車：別的車一定要一直開，會超出','§5.3',cars({}),/* 2026-12-27 從沒有查完改成不成立：沒放進來的車可以一輛一輛先停好，停好就不用再開（§5.3「一個一個輪流停好就行」） */'不成立'],
+ ['同上，但是停好會改到主張讀的共用資料：別的車停了主張就成立，不停就超出','§5.3',[N('parked',I(0),{initial:'0',...sys}),...cars({c:{kind:'eventually',when:state('off'),assert:op('any',state('idle'),op('gte',n('parked'),i(2)))}}).map(z=>z.data.key==='park'?{...z,data:{...z.data,outcomes:z.data.outcomes.map(q=>q.key==='ok'?{...q,changes:['parked']}:q)}}:z),set('park',inc('parked'))],'沒有查完'],
+ ['同上，但是停不了：只能一直開','§5.3',cars({c:{kind:'eventually',assert:op('gte',n('km'),i(9))}}).filter(z=>z.data.key!=='park').map(z=>z.kind==='lifecycle'?{...z,data:{...z.data,states:{idle:{on:{drive:'idle'}}}}}:z),'沒有查完'],
  ['同上，保證沒列是哪一輛：每次換一輛沒開過的','§3.1',cars({duty:{}}),/* 引擎不知道另外那些車停好沒有，比較保守 */['不成立','沒有查完']],
  ['停好的車：保證沒列是哪一輛，別的車做一次就超出','§5.1',cars({duty:{},init:'2'}),'沒有查完'],
  ['停好的車：別的車一直開也不會超出','§5.1',cars({top:null}),'不成立'],
@@ -49,7 +51,15 @@ const Q=[
  ['同上，帳號只有兩個','§1.2',chainAcc({type:E('A','B')}),'成立'],
  ['同上，帳號只有一個','§1.2',chainAcc({type:E('A')}),'不成立'],
  ['別的車每小時一定要開，三小時後已經超出：不能說走得到','§1.5',timed({}),'沒有查完'],
- ['同上，沒有上限：走得到','§5.1',timed({top:null}),'成立'],
+ ['同上，沒有上限','§5.1',timed({top:null}),/* 2026-12-27 從成立改成沒有查完：每小時要開無限多輛沒動過的車，做不完，期限之後的只算可能（§5.1「別的主體有期限的保證，會擋住時間」） */'沒有查完'],
+ ['同上，期限之前就走得到','§5.1',timed({top:null,c:{kind:'reachability',assert:state('off')}}),'成立'],
+ ['同上，期限之前的反例是確定的','§5.1',timed({top:null,c:{kind:'invariant',assert:state('idle')}}),'不成立'],
+ ['同上，期限之後的反例不確定','§5.1',timed({top:null,c:{kind:'invariant',assert:not(op('all',state('off'),n('late')))}}),'沒有查完'],
+ ['主張讀不到車的狀態，每小時開車不相關：照 §6 的例外，不管它做不做得完','§6',timed({top:null,c:{kind:'invariant',assert:not(n('late'))}}),'不成立'],
+ ['同上，之後可能的走法也都沒有反例','§5.1',timed({top:null,c:{kind:'invariant',assert:op('any',n('late'),not(n('late')))}}),'成立'],
+ ['車要有人先停過才需要每小時洗：沒動過的做不到，照一般的期限','§5.1',timed({top:null}).map(z=>z.kind==='lifecycle'?{...z,data:{...z.data,states:{idle:{on:{park:'off'}},off:{on:{drive:'off'}}}}}:z),'成立'],
+ ['車由操作建立：任何時刻都只有有限個','§5.1',[...timed({top:null}),O('buy',[],yes([],{creates:'car'}))],'成立'],
+ ...['eventually','any-one','recoverability','hourly'].map(k=>[`car-over-${k}`,'§5.3',JSON.parse(readFileSync(new URL(`../compare/cases/car-over-${k}.json`,import.meta.url),'utf8')),k==='eventually'?'不成立':'沒有查完']),
  ['同上，準備沒列是哪一個帳號：可以一直是同一個','§3.1',chainAcc({prep:{}}),'不成立'],
 ];
 const word={holds:'成立',fails:'不成立',unfinished:'沒有查完',undeclared:'沒寫屬於誰',invalid:'寫不完整'};let wrong=0,differ=0;

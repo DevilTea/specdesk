@@ -13,6 +13,11 @@ const say=(kind,assert)=>({kind:'rule',data:{expression:{claims:{c:{kind,assert}
 const free=(key,{params=[],pick,set})=>[{kind:'operation',data:{key,params,outcomes:[{key:'ok',kind:'success',changes:Object.keys(set),...(pick?{choices:pick}:{})}]}},{kind:'rule',data:{anchors:[{operationId:key,kind:'effect',outcome:'ok'}],expression:{effects:[{outcome:'ok',set}]}}}];
 const both=(a,b)=>op('all',op('isPresent',n(a)),op('isPresent',n(b)),op('eq',n(a),n(b))),apart=(a,b)=>say('invariant',not(both(a,b)));
 const rowsOf=N('jobs',{type:'list',identity:'id',fields:{id:A,who:opt(A)}},{initial:[],per:'system'}),who=x=>({jobs:{edit:{change:{as:'j',where:lit('boolean',true),set:{who:x}}}}}),addRow={jobs:{edit:{add:[{record:{id:n('y'),who:{absent:true}}}]}}};
+const ref={type:'ref',list:'jobs'},cntUp=[N('cnt',Id,{initial:'1',per:'system'}),...free('tick',{set:{cnt:op('add',n('cnt'),lit('integer','1'))}})],one=say('reachability',op('all',op('isPresent',n('m')),op('lt',n('m'),lit('integer','2'))));
+/** 房間 v 間，book 用 fresh 挑一間加進 rows；most 是條件寫的最多幾筆 */
+const book=(v,most,max)=>[N('room',E(...'ABCDEFGHI'.slice(0,v))),N('rows',{type:'list',identity:'id',...(max?{maxItems:max}:{}),fields:{id:E(...'ABCDEFGHI'.slice(0,v))}},{initial:[],per:'system'}),F('f'),{kind:'operation',data:{key:'book',params:[],outcomes:[{key:'full',kind:'failure',changes:[]},{key:'ok',kind:'success',changes:['rows','f'],choices:[fr('room')]}]}},{kind:'rule',data:{anchors:[...(most?[{operationId:'book',kind:'condition',outcome:'full',predicate:'few'}]:[]),{operationId:'book',kind:'effect',outcome:'ok'}],expression:{predicates:{few:{predicate:op('lt',{op:'count',list:'rows',as:'r'},lit('integer',String(most??1)))}},effects:[{outcome:'ok',set:{f:lit('boolean',true),...add('rows','room')}}]}}},C('f')];
+/** 每輛車只能占一間 */
+const park=v=>[{kind:'lifecycle',data:{key:'car',initial:'idle',states:{idle:{on:{go:'gone'}},gone:{on:{}}}}},N('room',E(...'ABCDEFGHI'.slice(0,v))),N('mine',opt(E(...'ABCDEFGHI'.slice(0,v))),{initial:null,per:{lifecycleId:'car'}}),{kind:'operation',data:{key:'go',params:[],outcomes:[{key:'no',kind:'failure',changes:[]},{key:'ok',kind:'success',changes:['mine'],choices:[fr('room')],events:[{lifecycleId:'car',event:'go',whenUnavailable:'no'}]}]}},{kind:'rule',data:{anchors:[{operationId:'go',kind:'effect',outcome:'ok'}],expression:{effects:[{outcome:'ok',set:{mine:n('room')}}]}}},say('invariant',op('any',op('isPresent',n('mine')),{state:{lifecycleId:'car'},in:['idle']}))];
 /** u 用 fresh 挑 x，只做一次；v 只做一次。主張讀到兩個旗標，一定成立，除非走得到「不知道會變成什麼」。 */
 const CAR={kind:'lifecycle',data:{key:'car',initial:'idle',states:{idle:{on:{}}}}};
 const Q=[
@@ -54,6 +59,24 @@ const Q=[
  ['兩種沒有上限的整數編號永遠不同：成立，要提醒','§5.3',[N('x',Id),N('y',Id),keep('order',Id),keep('ticket',Id),...free('a',{pick:[fr('x')],set:{order:n('x')}}),...free('b',{pick:[fr('y')],set:{ticket:n('y')}}),apart('order','ticket')],'成立','不同的編號之間當成不會重複：order、ticket'],
  ['文字編號不提醒','§5.3',[N('x',X),N('y',X),keep('order',X),keep('ticket',X),...free('a',{pick:[fr('x')],set:{order:n('x')}}),...free('b',{pick:[fr('y')],set:{ticket:n('y')}}),apart('order','ticket')],'成立',''],
  ['同一種編號比相等不提醒','§5.3',[N('x',Id),keep('order',Id),keep('ticket',Id),...free('a',{pick:[fr('x')],set:{order:n('x')}}),...free('b',{pick:[fr('x')],set:{ticket:n('x')}}),apart('order','ticket')],'成立',''],
+ ['布林有兩個值，挑兩次夠用','§1.1',G(N('x',B),...u(),...v({pick:[fr('x')]}),C('f','g')),'成立'],
+ ['布林會挑完','§1.1',G(N('x',B),keep('m',B),...u(),...free('w',{pick:[fr('x')],set:{m:n('x')}}),C('f')),'沒有查完'],
+ ['fresh 挑 ref，識別欄位是 enum：只有一個，挑一次夠用','§1.1',G(N('x',ref),list(A),...u(add('jobs','x')),C('f')),'成立'],
+ ['同上，挑兩次','§1.1',G(N('x',ref),list(A),...u(add('jobs','x')),...v({pick:[fr('x')],set:add('jobs','x')}),C('f','g')),'沒有查完'],
+ ['fresh 挑 ref，識別欄位是文字：用不完','§1.1',G(N('x',ref),list(X),...u(add('jobs','x')),...v({pick:[fr('x')],set:add('jobs','x')}),C('f','g')),'成立'],
+ ['加一的 1 不擋編號 1，無關的計數器起始是 1 也不擋','§1.1',[N('x',Id),keep('m',Id),F('f'),...cntUp,...u({m:n('x')}),one],'成立'],
+ ['拿編號和 1 比過：挑不到 1','§1.1',[N('x',Id),keep('m',Id),F('f'),F('g'),...cntUp,...u({m:n('x')}),...O('v','g',{}).map(z=>z.kind==='rule'?{...z,data:{...z.data,expression:{...z.data.expression,predicates:{pv:{predicate:op('all',not(n('g')),op('isPresent',n('m')),op('eq',n('m'),lit('integer','1')))}}}}}:z),say('reachability',op('all',op('isPresent',n('m')),op('lt',n('m'),lit('integer','2')),op('any',n('g'),not(n('g')))))],'沒有查完'],
+ ['同一個結果：fresh 的 x 在前，y 不是 fresh','§1.1',[N('x',X),N('y',X),keep('m',X),keep('k',X),...free('a',{pick:[fr('x'),{noun:'y'}],set:{m:n('x'),k:n('y')}}),apart('m','k')],'成立'],
+ ['同一個結果：y 在前，fresh 的 x 在後','§1.1',[N('x',X),N('y',X),keep('m',X),keep('k',X),...free('a',{pick:[{noun:'y'},fr('x')],set:{m:n('x'),k:n('y')}}),apart('m','k')],'成立'],
+ ['同一個結果，用得完、不同組：可以一樣','§1.1',[N('x',I9),N('y',I9),keep('m',I9),keep('k',I9),...free('a',{pick:[fr('x'),{noun:'y'}],set:{m:n('x'),k:n('y')}}),apart('m','k')],'不成立'],
+ ['房間 3 間，一直訂：第四次挑不到','§5.1',book(3),'沒有查完'],
+ ['房間 9 間，筆數放不到那麼多','§5.1',book(9),'沒有查完'],
+ ['房間 3 間，最多訂 3 筆：剛好用完，不會再挑','§5.1',book(3,3),'成立'],
+ ['房間 4 間，最多訂 2 筆：沒有被擋下來','§5.1',book(4,2),'成立'],
+ ['房間 9 間，最多訂 9 筆：放不到，看不到用完','§5.1',book(9,9),'沒有查完'],
+ ['房間 4 間，maxItems 是 2，條件也擋在 2：是規格寫的，不算被擋下來','§5.1',book(4,2,2),'成立'],
+ ['房間 2 間，每輛車占一間：會用完','§5.1',park(2),'沒有查完'],
+ ['房間 9 間，每輛車占一間：放不到那麼多車','§5.1',park(9),'沒有查完'],
 ];
 const word={holds:'成立',fails:'不成立',unfinished:'沒有查完'};let wrong=0,differ=0
 for(const[name,where,b,want,note]of Q){const r=await check(load(b),'c',{pm:false,stages:true,size:2,maxStates:20000,maxMs:9000}),o=word[truth(b,'c',{},{subjects:2,size:2,ms:9000,maxStates:20000}).verdict],got=(r.notes??[]).find(x=>x.startsWith('不同的編號'))??'',ok=r.verdict===want&&(note===undefined||got===note);if(!ok)wrong++;if(o!==want)differ++;console.log(`${ok?o===want?' ✔':' ✗':'✘ '} ${where} ${name}：要 ${want}，引擎 ${r.verdict}${r.why?`（${r.why}）`:''}，第 ${r.stage} 段${note===undefined||got===note?'':`，提醒「${got}」`}；驗算 ${o}`)}

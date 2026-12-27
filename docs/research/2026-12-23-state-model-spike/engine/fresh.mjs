@@ -1,8 +1,12 @@
 // `fresh` 要和哪些值不同（§1.1）：型別的值用得完時，值會從一個流到另一個的名詞和欄位是同一組。比較、with、主張都不連。
 import { typeOf } from './logic3.mjs'
 const arr=x=>x??[],memo=new WeakMap()
-/** 型別的值用不用得完：enum，和上下限都有寫的整數。 */
-export const usesUp=t=>!t.ref&&(t.type==='enum'||t.type==='integer'&&t.min!==undefined&&t.max!==undefined)
+/** ref 看它指的那份清單的識別欄位是哪一種型別。 */
+export const rootType=(D,t)=>{for(let k=0;t?.ref&&k<9;k++){const l=typeOf(D,D.nouns[t.ref.replace(/#\d+$/,'')].type);t=typeOf(D,l.fields[l.identity])}return t}
+/** 型別的值用不用得完：enum、boolean，和上下限都有寫的整數。 */
+export const usesUp=(D,t0)=>{const t=rootType(D,t0);return t.type==='enum'||t.type==='boolean'||t.type==='integer'&&t.min!==undefined&&t.max!==undefined}
+/** 用得完的型別有哪些值。 */
+export const countOf=(D,t0)=>{const t=rootType(D,t0);return t.type==='enum'?t.values.length:t.type==='boolean'?2:Number(t.max)-Number(t.min)+1}
 /** 節點：n:名詞、f:清單.欄位。回傳 { of(名詞) => 那一組的節點（Set）, src(運算式, 範圍) => 值從哪些節點來 }。 */
 export function flowGroups(D){if(memo.has(D))return memo.get(D);const up=new Map(),find=k=>{if(!up.has(k))up.set(k,k);while(up.get(k)!==k)k=up.get(k);return k},union=(a,b)=>up.set(find(a),find(b)),T=n=>typeOf(D,D.nouns[n].type),fieldsOf=n=>T(n).fields??{}
  const src=(x,sc={})=>{if(!x||typeof x!=='object'||x.literal||x.absent)return[];if(x.op==='if')return[...src(x.then,sc),...src(x.else,sc)];if(x.op==='coalesce')return x.args.flatMap(y=>src(y,sc));if(x.op==='collect'&&x.first&&typeof x.list==='string'){const s={...sc,[x.as]:x.list};return x.of?src(x.of,s):[{row:x.list}]}if(x.op)return[];
@@ -16,7 +20,7 @@ export function flowGroups(D){if(memo.has(D))return memo.get(D);const up=new Map
 export const membersOf=G=>{const nouns=[],fields={};for(const k of G)if(k[0]==='n')nouns.push(k.slice(2));else{const i=k.lastIndexOf('.');(fields[k.slice(2,i)]??=[]).push(k.slice(i+1))}return{nouns,fields}}
 /** 拿兩個不會互相流過去、用不完的整數編號比相等（§5.3）：回傳比的是哪幾對。編號：那一組有 fresh 挑的名詞、清單的識別欄位，或指出主體的名詞；至少一邊有 fresh。 */
 export function apartIds(D,exprs){const F=flowGroups(D),picked=new Set(),ids=new Set(),T=n=>typeOf(D,D.nouns[n].type),out=new Set();for(const o of Object.values(D.operations))for(const q of o.outcomes)for(const c of arr(q.choices))if(c.fresh)picked.add(F.find('n:'+(c.noun??c)));for(const n of Object.keys(D.nouns))if(T(n).identity)ids.add(F.find(`f:${n}.${T(n).identity}`));for(const x of[...Object.values(D.nouns),...Object.values(D.lifecycles)])if(x.per?.noun)ids.add(F.find('n:'+x.per.noun))
- const isInt=k=>{if(D.named?.has(k))return true;const s=k.slice(2),i=s.lastIndexOf('.'),t=k[0]==='n'?T(s):typeOf(D,T(s.slice(0,i)).fields[s.slice(i+1)]);return t.type==='integer'&&!usesUp(t)},seen=new Set(),pair=(a,b,sc)=>{for(const x of F.src(a,sc))for(const y of F.src(b,sc)){if(!x.node||!y.node)continue;const p=F.find(x.node),q=F.find(y.node);if(p===q||!isInt(x.node)||!isInt(y.node)||!(picked.has(p)||picked.has(q))||![p,q].every(k=>picked.has(k)||ids.has(k)))continue;out.add([x.node,y.node].map(k=>k.slice(2)).sort().join('、'))}}
+ const isInt=k=>{if(D.named?.has(k))return true;const s=k.slice(2),i=s.lastIndexOf('.'),t=rootType(D,k[0]==='n'?T(s):typeOf(D,T(s.slice(0,i)).fields[s.slice(i+1)]));return t.type==='integer'&&!usesUp(D,t)},seen=new Set(),pair=(a,b,sc)=>{for(const x of F.src(a,sc))for(const y of F.src(b,sc)){if(!x.node||!y.node)continue;const p=F.find(x.node),q=F.find(y.node);if(p===q||!isInt(x.node)||!isInt(y.node)||!(picked.has(p)||picked.has(q))||![p,q].every(k=>picked.has(k)||ids.has(k)))continue;out.add([x.node,y.node].map(k=>k.slice(2)).sort().join('、'))}}
  const go=(x,sc)=>{if(!x||typeof x!=='object')return;if(Array.isArray(x)){x.forEach(y=>go(y,sc));return}if(!x.op){const d=typeof x.noun==='string'?D.nouns[x.noun]?.definedBy:undefined;for(const[k,v]of[['p',x.predicate??d?.predicate],['f',x.formula??d?.formula]])if(typeof v==='string'){if(!seen.has(k+v)){seen.add(k+v);go(k==='p'?D.predicates[v].predicate:D.formulas[v].expression,{})}return}if(x.happens){for(const[k,e]of Object.entries(x.happens.with??{})){pair({noun:k},e,sc);go(e,sc)}return}}
   if(['eq','neq'].includes(x.op))pair(x.args[0],x.args[1],sc);const s=x.as&&typeof x.list==='string'?{...sc,[x.as]:x.list}:sc;for(const[k,v]of Object.entries(x))if(k!=='list')go(v,s)}
  for(const x of exprs)go(x,{});return[...out]}
