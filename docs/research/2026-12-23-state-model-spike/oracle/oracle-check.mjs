@@ -1,6 +1,7 @@
 // 每一題的答案都是照 semantics.md 用手推的，理由寫在題目旁邊。
 // 所有 fails（和 reachability 的 holds）附的 cex 都再用 replay 檢查一次。
 import { readFileSync } from 'node:fs'
+import { fits, howMany, sigOf, words } from './text.mjs'
 import { truth, replay, describe, internals } from './oracle.mjs'
 
 let pass = 0, fail = 0, slow = []
@@ -2938,6 +2939,115 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
 {
   const id = noun('who', E('A', 'B')), bad = noun('bad', B, { initial: false, per: { nounId: 'who' } })
   tn('per 寫成 nounId', [id, bad, op('fail', ['who'], ok(['bad'])), eff('fail', { bad: L(true) }), claim({ kind: 'invariant', assert: not(N('bad')) })], { v: 'fails', len: 1 })
+}
+
+// ═══ 文字的 pattern、maxLength，和 unit（17 章 §1.1、§1.5、§5.1、§5.3；D564 (4)(5)）═══
+{
+  const P = (pattern, x = {}) => ({ type: 'text', pattern, ...x }), sys = { per: 'system' }, inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert })
+  const assumes = (name, a, want) => { if (a) check(`${name}：假設`, JSON.stringify(a.assumes ?? []) === JSON.stringify(want), a.assumes) }
+  const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  // mk 開一筆，編號用 fresh 挑；rm 拿掉一筆
+  const li = t => [noun('xs', list('id', { id: t }), { initial: [], ...sys }), noun('x', t), op('mk', [], ok(['xs'], { choices: [{ noun: 'x', fresh: true }] })), eff('mk', { xs: add({ id: N('x') }) })]
+  const rm = t => [noun('w', { type: 'ref', list: 'xs' }), op('rm', ['w'], ok(['xs'])), eff('rm', { xs: remove(eq(F('id'), N('w'))) })]
+  // 能一直開下去：拿掉之後還有沒有路回到「有一筆」。值用不完時一定有；用得完、用過的不能再用時，用完就挑不到，之後不知道會變成什麼（§1.5）
+  const can = claim({ kind: 'recoverability', assert: some('xs') })
+  // 用得完的只和同一組裡「用過的」不同（§1.1），以前挑過、刪掉的也算：[AB] 開兩次之後就挑不到。清單放 2 筆，不會先被筆數擋下來
+  for (const [what, t, want] of [['沒寫樣式', T, 'holds'], ['用不完的樣式', P('[a-z]+'), 'holds'], ['只有兩個', P('[AB]'), 'unfinished'], ['只有兩個，用 maxLength 擋', P('a+', { maxLength: 2 }), 'unfinished'], ['列舉', E('A', 'B'), 'unfinished'], ['UUID', P(UUID), 'holds'], ['只寫 maxLength: 36', { type: 'text', maxLength: 36 }, 'holds']]) {
+    const a = tn(`文字 一直開得下去 ${what}`, [...li(t), ...rm(t), can], want, { size: 2 })
+    assumes(`文字 一直開得下去 ${what}`, a, ['UUID', '只寫 maxLength: 36'].includes(what) ? ['x'] : [])
+  }
+  tn('文字 看不懂的樣式', [...li(P('^a')), can], 'unfinished', { size: 1 })
+  tn('文字 看不懂的樣式，和值有幾個無關', [noun('s', P('^a'), { initial: 'a', ...sys }), noun('on', B, { initial: false, ...sys }), op('go', [], ok(['on'])), eff('go', { on: L(true) }), inv(eq(N('s'), L('a')))], 'holds')
+  // 三個以上的值：清單放 2 筆，用不完 9 個值，不能說一直做得到；放得下的時候就看得到用完
+  tn('文字 9 個值，清單放不下', [...li(P('[A-C][1-3]')), inv(not(has('xs', 'id', L('Z9'))))], 'unfinished', { size: 2 }) // Z9 不合樣式，永遠不會有；可是 9 個值沒有用完過
+  tn('文字 用不完的，同一題', [...li(P('[A-C][1-3]+')), inv(not(has('xs', 'id', L('Z9'))))], 'holds', { size: 2 })
+  const full = [...li(P('[AB]')).slice(0, 2), op('mk', [], ok(['xs'], { choices: [{ noun: 'x', fresh: true }] }), no()), eff('mk', { xs: add({ id: N('x') }) }), cond('mk', o('lt', count('xs'), L(2)))]
+  tn('文字 兩個值，剛好用完，沒有再挑', [...full, inv(not(has('xs', 'id', L('C'))))], 'holds', { size: 3 })
+  tn('文字 兩個值，兩個都挑得到', [...full, reach(all(has('xs', 'id', L('A')), has('xs', 'id', L('B'))))], { v: 'holds', len: 2 }, { size: 3 })
+  tn('文字 三個值，放得下看得到第三筆', [...li(P('[ABC]')), inv(o('lte', count('xs'), L(2)))], { v: 'fails', len: 3 }, { size: 3 })
+  // 不合型別：寬的存進窄的。傳進來的文字有的合、有的不合
+  const code = noun('code', P('[A-Z]{3}'), { initial: 'AAA', ...sys }), raw = noun('raw', T), set = [code, raw, op('set', ['raw'], ok(['code'])), eff('set', { code: N('raw') })]
+  tn('文字 寬的存進窄的：可能不合', [...set, inv(any(eq(N('code'), L('AAA')), not(eq(N('code'), L('AAA')))))], 'unfinished')
+  tn('文字 寬的存進窄的：合的照樣走得到', [...set, reach(not(eq(N('code'), L('AAA'))))], { v: 'holds', len: 1 })
+  tn('文字 寬的存進窄的：指定的值', [...set, reach(eq(N('code'), L('XYZ')))], { v: 'holds', len: 1 })
+  tn('文字 寬的存進窄的：不合樣式的走不到', [...set, reach(eq(N('code'), L('abc')))], 'unfinished') // 走到不合型別之後什麼都不知道
+  tn('文字 maxLength 也一樣', [noun('memo', { type: 'text', maxLength: 5 }, { initial: '', ...sys }), raw, op('set', ['raw'], ok(['memo'])), eff('set', { memo: N('raw') }), inv(any(eq(N('memo'), L('')), not(eq(N('memo'), L('')))))], 'unfinished')
+  tn('文字 寫死的值不合', [code, op('set', [], ok(['code'])), eff('set', { code: L('AAAA') }), inv(any(eq(N('code'), L('AAA')), not(eq(N('code'), L('AAA')))))], 'unfinished')
+  tn('文字 寫死的值剛好合', [code, op('set', [], ok(['code'])), eff('set', { code: L('BBB') }), inv(any(eq(N('code'), L('AAA')), eq(N('code'), L('BBB'))))], 'holds')
+  const same = [code, noun('c2', P('[A-Z]{3}')), op('set', ['c2'], ok(['code'])), eff('set', { code: N('c2') })]
+  tn('文字 寫法相同的存進去一定合', [...same, inv(any(eq(N('code'), L('AAA')), not(eq(N('code'), L('AAA')))))], 'holds')
+  // 窄的存進寬的一定合；存兩次的寬的、窄的互相搬
+  tn('文字 窄的存進寬的一定合', [noun('memo', T, { initial: '', ...sys }), noun('c2', P('[A-Z]{3}')), op('set', ['c2'], ok(['memo'])), eff('set', { memo: N('c2') }), inv(any(eq(N('memo'), L('')), not(eq(N('memo'), L('')))))], 'holds')
+  tn('文字 長度剛好的合', [noun('memo', { type: 'text', maxLength: 2 }, { initial: 'ab', ...sys }), op('set', [], ok(['memo'])), eff('set', { memo: L('𠮷字') }), reach(eq(N('memo'), L('𠮷字')))], { v: 'holds', len: 1 }) // 長度算碼位：𠮷 是一個
+  // 寫法不同的兩個比相等是不知道；相同的照一般名字；和寫死的值比照樣比得出來
+  const memo = noun('memo', T, { initial: 'x', ...sys }), put = [noun('v', T), op('put', ['v'], ok(['memo'])), eff('put', { memo: N('v') })]
+  tn('文字 寫法不同的比相等', [code, memo, ...put, inv(not(eq(N('code'), N('memo'))))], 'unfinished')
+  tn('文字 寫法不同的比不相等', [code, memo, ...put, inv(o('neq', N('code'), N('memo')))], 'unfinished')
+  tn('文字 寫法不同，走得到也不說', [code, memo, ...put, reach(eq(N('code'), N('memo')))], 'unfinished')
+  tn('文字 maxLength 不同也是寫法不同', [noun('m5', { type: 'text', maxLength: 5 }, { initial: 'x' }), memo, inv(eq(N('m5'), N('memo')))], 'unfinished')
+  tn('文字 寫法相同就比得出來', [code, noun('c3', P('[A-Z]{3}'), { initial: 'AAA' }), noun('c2', P('[A-Z]{3}')), op('set', ['c2'], ok(['code'])), eff('set', { code: N('c2') }), inv(eq(N('code'), N('c3')))], { v: 'fails', len: 1 })
+  tn('文字 寫法不同、結論不靠它', [code, memo, ...put, inv(any(L(true), eq(N('code'), N('memo'))))], 'holds')
+  tn('文字 條件裡寫法不同', [code, memo, noun('hit', B, { initial: false, ...sys }), op('go', [], ok(['hit']), no()), cond('go', eq(N('code'), N('memo'))), eff('go', { hit: L(true) }), inv(not(N('hit')))], 'unfinished')
+  // 指出主體的名詞：值有限而且全部放進來，沒有個數的限定。帳號只有 a、b
+  const acct = t => [noun('acct', t), noun('bad', B, { initial: false, per: { noun: 'acct' } }), noun('any', B, { initial: false, ...sys }), op('miss', ['acct'], ok(['bad', 'any']), no()), cond('miss', not(N('any'))), eff('miss', { bad: L(true), any: L(true) }), claim({ kind: 'invariant', for: ['acct'], assert: any(not(N('bad')), N('any')) })]
+  lim('文字 帳號只有兩個', tn('文字 帳號只有兩個', acct(P('[ab]')), 'holds', { subjects: 2 }), 'subjects', false)
+  lim('文字 帳號放不完', tn('文字 帳號 9 個放 2 個', acct(P('[a-c][1-3]')), 'holds', { subjects: 2 }), 'subjects', true)
+  lim('文字 帳號 17,576 個放 4 個', tn('文字 帳號 17,576 個放 4 個', acct(P('[A-Z]{3}')), 'holds', { subjects: 4 }), 'subjects', true)
+  // 用不完的 fresh 避開資料裡所有的識別值，用得完的那份清單也算（§1.1）：ws 先放一個 a 或 b，y 再挑，最後把 ws 的那個搬進 xs，不會重複
+  const ws = list('id', { id: P('[ab]') })
+  tn('文字 用不完的 fresh 避開別份清單裡用得完的', [noun('ws', ws, { initial: [], ...sys }), noun('xs', list('id', { id: T }), { initial: [], ...sys }), noun('p', P('[ab]')), noun('y', T), noun('w', { type: 'ref', list: 'ws' }),
+    op('one', ['p'], ok(['ws']), no()), cond('one', eq(count('ws'), L(0))), eff('one', { ws: add({ id: N('p') }) }),
+    op('two', [], ok(['xs'], { choices: [{ noun: 'y', fresh: true }] }), no()), cond('two', all(eq(count('ws'), L(1)), eq(count('xs'), L(0)))), eff('two', { xs: add({ id: N('y') }) }),
+    op('three', ['w'], ok(['xs']), no()), cond('three', eq(count('xs'), L(1))), eff('three', { xs: add({ id: N('w') }) }), inv(o('lte', count('xs'), L(2)))], 'holds', { size: 2 })
+  // 篩掉的保證可能永遠做不完（§6）：只有 each 的值無限多（或當成用不完）的才列
+  for (const [what, t, want] of [['無限', P('[a-z]+'), true], ['兩個', P('[ab]'), false], ['17,576 個', P('[A-Z]{3}'), false], ['UUID', P(UUID), true]]) {
+    const a = tn(`文字 不相關的保證，each 是${what}`, [noun('now', { type: 'instant' }, { outside: 'increasing' }), noun('on', B, { initial: false, ...sys }), noun('sent', B, { initial: false, ...sys }), noun('who', t), op('mail', ['who'], ok(['sent'])), eff('mail', { sent: L(true) }), must('mail', { each: ['who'], within: 'PT1H' }), inv(not(N('on')))], 'holds', { tickSeconds: 3600 })
+    if (a) check(`文字 不相關的保證，each 是${what}：可能做不完`, (a.endless ?? []).some(z => z.operation === 'mail') === want, a.endless)
+  }
+  // 保證的 each：值有限的每一個最後都做到；全部做完之後 done 有兩筆
+  {
+    const who = t => noun('who', t), seen = t => noun('seen', list('id', { id: t }), { initial: [], ...sys }), job = t => [who(t), seen(t), op('do', ['who'], ok(['seen']), no()), cond('do', not(has('seen', 'id', N('who')))), eff('do', { seen: add({ id: N('who') }) }), must('do', { each: ['who'] })]
+    tn('文字 each 只有兩個值：都會做到', [...job(P('[ab]')), claim({ kind: 'eventually', assert: o('gte', count('seen'), L(2)) })], 'holds', { size: 2 })
+    tn('文字 each 列舉，同一題', [...job(E('a', 'b')), claim({ kind: 'eventually', assert: o('gte', count('seen'), L(2)) })], 'holds', { size: 2 })
+  }
+  // 值有限但是列不完的（17,576 個）：只試了幾個值，和上下限都有寫的整數一樣標成限定。用不完的、列得完的不用
+  const keep = t => [noun('m', t, { initial: 'AAA', ...sys }), noun('v', t), noun('w', B, { initial: false, ...sys }), op('set', ['v'], ok(['m'])), eff('set', { m: N('v') }), inv(any(eq(N('m'), L('AAA')), not(eq(N('m'), L('AAA')))))]
+  lim('文字 列不完的參數', tn('文字 列不完的參數', keep(P('[A-Z]{3}')), 'holds'), 'numbers/start', true)
+  lim('文字 用不完的參數', tn('文字 用不完的參數', keep(P('[A-Z]+')), 'holds'), 'numbers/start', false)
+  lim('文字 列得完的參數', tn('文字 列得完的參數', keep(P('AAA|B')), 'holds'), 'numbers/start', false)
+  // 列不完的，規格寫出來的一定試到：m2 一開始是 "1"，參數（用不完）可以傳 "1" 存進 m1，兩個就相等
+  tn('文字 列不完的會試到規格寫出來的', [noun('m1', { type: 'text', maxLength: 2 }, { initial: '-', ...sys }), noun('m2', { type: 'text', maxLength: 2 }, { initial: '1', ...sys }), noun('q', P('[ab0-9]*')), op('set', ['q'], ok(['m1'])), eff('set', { m1: N('q') }), inv(o('neq', N('m2'), N('m1')))], { v: 'fails', len: 1 })
+  // 證明用的「一定合」也看樣式：只在沒有做過的時候才存不合的，條件不算（§6 第 5 點），所以 d 仍然相關
+  tn('文字 可能不合的名詞算相關', [noun('d', P('[0-9]{2}'), { initial: '00', ...sys }), noun('hit', B, { initial: false, ...sys }), raw, op('go', ['raw'], ok(['hit', 'd'])), eff('go', { hit: L(true), d: N('raw') }), inv(any(N('hit'), not(N('hit'))))], 'unfinished')
+  // 同一份清單裡，參數是用得完的 [ab]，fresh 挑的是用不完的 y：y 要避開已經有的 a、b，識別值不會重複。one 只在清單是空的時候做（用識別值擋的話，是兩種寫法比相等，不知道）
+  const both = y => [noun('xs', list('id', { id: T }), { initial: [], ...sys }), noun('p', P('[ab]')), noun('y', y), op('one', ['p'], ok(['xs']), no()), cond('one', o('lt', count('xs'), L(1))), eff('one', { xs: add({ id: N('p') }) }), op('two', [], ok(['xs'], { choices: [{ noun: 'y', fresh: true }] })), eff('two', { xs: add({ id: N('y') }) })]
+  tn('文字 用不完的 fresh 避開用得完的', [...both(T), inv(o('gte', count('xs'), L(0)))], 'holds', { size: 2 })
+  tn('文字 用不完的 fresh 挑得到新的', [...both(P('[a-z]+')), reach(o('gte', count('xs'), L(2)))], { v: 'holds', len: 2 }, { size: 2 })
+  // 寫死的 'a' 不合 [0-9]{2}，兩個文字型別各自和它比都比得出來
+  tn('文字 寫死的值不合樣式，一定不相等', [noun('d', P('[0-9]{2}'), { initial: '00', ...sys }), noun('e', P('[0-9]{2}')), op('set', ['e'], ok(['d'])), eff('set', { d: N('e') }), inv(o('neq', N('d'), L('a')))], 'holds')
+  // if 兩支寫法不同，和其中一支相同的比：只要有一對不同就不知道
+  tn('文字 if 的一支寫法不同', [code, memo, noun('pick', B, { initial: true, ...sys }), inv(eq({ op: 'if', condition: N('pick'), then: N('code'), else: N('memo') }, N('code')))], 'unfinished')
+  // 選填的文字：沒有值時比相等是不知道，有值時照型別
+  tn('文字 選填，沒有值', [noun('s', P('[ab]', { optional: true }), { initial: null, ...sys }), noun('r', P('[ab]')), op('set', ['r'], ok(['s'])), eff('set', { s: N('r') }), inv(any(not(o('isPresent', N('s'))), eq(N('s'), L('a')), eq(N('s'), L('b'))))], 'holds')
+  // 樣式的計算：有幾個值手推；合不合、列出來的字和 JavaScript 的 RegExp 比（隨機的樣式，4 個字以內全部看）
+  const many = (pattern, maxLength) => howMany([sigOf({ pattern, maxLength })], '1')
+  for (const [p, m, want] of [['[A-C][1-3]', undefined, 9n], ['(ab|a)(b?)', undefined, 3n], ['a*', 5, 6n], ['x|', undefined, 2n], ['[A-Z]{3}', undefined, 17576n], ['(?<year>\\d{4})-\\d\\d', undefined, 1000000n], ['[a-z]+', undefined, Infinity], ['a^', undefined, null], ['\\bA', undefined, null], ['(?=a)a', undefined, null], ['(a)\\1', undefined, null], [undefined, 1, 1n + 0x110000n - 2048n - 4n]]) check(`文字 樣式 ${p} ${m ?? ''} 有幾個`, many(p, m) === want, String(many(p, m)))
+  check('文字 樣式 UUID 超過 2 的 64 次方', many(UUID) > 1n << 64n)
+  check('文字 樣式 只寫 maxLength: 4 超過 2 的 64 次方，3 沒有', many(undefined, 4) > 1n << 64n && many(undefined, 3) < 1n << 64n)
+  let z = 7, wrong = null
+  const rnd = () => (z = (z * 1103515245 + 12345) % 2147483648) / 2147483648, pick = a => a[Math.floor(rnd() * a.length)]
+  const re = d => { const r = rnd(); if (d > 3 || r < 0.35) return pick(['a', 'b', 'c', '[ab]', '[^a]', '\\d', '.', '\\w', '[b-c]', '\\S']); if (r < 0.6) return re(d + 1) + re(d + 1); if (r < 0.75) return `(?:${re(d + 1)}|${re(d + 1)})`; return `(?:${re(d + 1)})${pick(['*', '+', '?', '{2}', '{1,2}', '{0,3}', '{2,}', '*?'])}` }
+  const short = ['']; for (let i = 0; i < short.length; i++) if (short[i].length < 4) for (const c of 'abc1') short.push(short[i] + c)
+  for (let i = 0; i < 400 && !wrong; i++) {
+    const p = re(0), m = pick([undefined, 2, 3]), R = new RegExp(`^(?:${p})$`, 'u'), s = sigOf({ pattern: p, maxLength: m }), ok = w => R.test(w) && (m === undefined || [...w].length <= m), n = howMany([s], '1'), got = []
+    for (const w of words([s], '1')) { got.push(w); if (got.length >= 200) break }
+    if (short.some(w => fits(s, w) !== ok(w)) || got.some(w => !ok(w)) || new Set(got).size !== got.length || got.length !== (n < 200n ? Number(n) : 200)) wrong = { p, m, n: String(n), got: got.length }
+  }
+  check('文字 樣式 和 RegExp 相同', !wrong, wrong)
+  // unit 只影響型別檢查，值照舊
+  const kg = { unit: { kg: 1 } }, W = v => ({ literal: { type: 'integer', value: String(v), ...kg } }), wt = [noun('w', int(0, 5, kg), { initial: '0', ...sys }), op('load', [], ok(['w']), no()), cond('load', o('lt', N('w'), W(3))), eff('load', { w: o('add', N('w'), W(1)) })]
+  tn('unit 不影響結論', [...wt, inv(o('lte', N('w'), W(3)))], 'holds')
+  tn('unit 不影響反例', [...wt, inv(o('lte', N('w'), W(2)))], { v: 'fails', len: 3 })
 }
 
 // ═══ 合成的 Lifecycle（17 章 §2、§6、§8.1；D503 (3)、D564 (3)；packages/bedrock/docs/lifecycle/README.md「Composition」）═══

@@ -9,6 +9,7 @@
 - `type`：
   - `{ type: "integer", min?, max? }`：`min`、`max` 是字串，例如 `"0"`。
   - `{ type: "boolean" }`、`{ type: "enum", values: [...] }`、`{ type: "text" }`、`{ type: "duration" }`、`{ type: "instant" }`。
+  - `text` 可以加 `pattern`（`"[A-Z]{3}"`，語法照 `packages/bedrock/docs/expression/wire-format.md`「文字的樣式」）、`maxLength`（數字或數字的字串，算 Unicode 碼位）。值有幾個照 17 章 §1.1 算；看不懂的樣式算不出來，相關的主張回 `unfinished`。整數可以加 `unit`，只影響型別檢查，這裡不看。
   - `{ type: "ref", list: "<清單名詞的 key>" }`：值是那份清單某一筆的識別欄位的值。
   - `{ type: "list", identity?: "<欄位>", ordered?: true, maxItems?, fields: { <欄位>: <型別> } }`。
   - `{ noun: "<另一個名詞的 key>" }`：型別和它相同。
@@ -64,6 +65,8 @@
 - `range.tickSeconds` 照舊是一格幾秒。時間點的候選值（§5.1）和起點（§5.2）由驗算自己照文字推，不從外面給。
 - `truth` 回 `holds` 時多一個 `unseen`：`[{ operationId, over: [...] }]`，系統保證會做的哪個操作，會超出哪幾份清單的筆數、哪幾個數字的上限（或試的編號用完），或哪幾種主體的個數（寫成 `"主體 L:<Lifecycle>"`、`"主體 N:<名詞>"`）；超出之後的走法沒有看（semantics.md §5.1）。沒有就是 `[]`。
 - `limits` 有 `ids`：靠「不同的編號之間當成不會重複」（17 章 §5.3，D559）。和主張有關的比較拿不同組的整數編號來比就會有，不看結論有沒有真的靠它。
+- 結果有 `assumes`（名詞的陣列）：這些文字的值有限、但超過 2 的 64 次方個，當成用不完（17 章 §5.3，D564 (4)）。和主張有關的操作用 `fresh` 挑它、它指出相關的主體，或相關的保證的 `each` 列了它時就有，不看結論有沒有真的靠它。它不是限定，不放在 `limits`；有它就不能標證明。
+- `limits` 有 `numbers/start` 也包括文字：值有限、多到列不完（超過 64 個）的參數或挑的值，只試了規格寫出來的和幾個別的。
 - `replay(batch, claimKey, options, cex, { tickSeconds, only })`：`only` 是 `{ operations: [...], nouns: [...] }`，只放這些操作（和它們的保證）；省略是全部。`truth` 的 `range.only` 是同一個形狀、同一個意思。沒有列在 `nouns` 的名詞只是不放值、不算它的 `effect`：操作碰到哪幾種主體、要不要先存在、知不知道是哪一對，照整份規格看（semantics.md §6「篩掉的是值，不是碰到了誰」）。
 - 反例裡的時間點（起始值、參數、挑的值）一律寫成從 1970-01-01T00:00:00Z 起算的秒數（數字）。`cex.start.now` 是一開始的現在，也是同一種數字；省略當成 0。
 - 反例裡時間的步驟寫 `{ kind: "time", ticks: 幾格 }`，`ticks` 是 0 以上的整數；0 是時間沒有往前走的「沒有人做事」（semantics.md §1.3），自己是一個時刻，不和前後的合起來。有時間的規格，`loop` 裡至少要有一步大於 0。

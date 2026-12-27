@@ -1,5 +1,5 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp 只用那一種產生器
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text 只用那一種產生器
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 let S = Number(process.argv[2] ?? 1)
@@ -297,15 +297,71 @@ function genComp(seed) {
   }
   return { b, timed: false, kind, split }
 }
-const GENS = { gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
+// 文字的 pattern、maxLength（17 章 §1.5、§5.1，D564 (4)(5)）：兩三個文字名詞，型別各自選一種寫法，用參數、別的名詞或寫死的值存進去。
+// 短字全部列出來，用 JavaScript 的 RegExp 判斷合不合，照文字另外走一次（want），不經過驗算的程式
+const TEXTS = [{}, { pattern: '[a-b][0-9]' }, { pattern: '[ab]+' }, { pattern: '[ab0-9]*' }, { maxLength: 2 }, { pattern: 'a|b1' }, { pattern: '[0-9a-f]{40}|b' }, { pattern: '(a|b)\\d?', maxLength: 1 }]
+const SHORT = (() => { const all = ['']; for (let i = 0; i < all.length; i++) if (all[i].length < 3) for (const c of 'ab1-') all.push(all[i] + c); return [...all, 'a0', 'b0', 'a'.repeat(40), 'b1'.repeat(20), 'f'.repeat(40)] })() // a0、b0：兩個字的樣式不只 a1、b1；最後三個給 40 個字的樣式用
+function genText(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const okT = (t, v) => (t.pattern === undefined || new RegExp(`^(?:${t.pattern})$`, 'u').test(v)) && (t.maxLength === undefined || v.length <= t.maxLength), same = (p, q) => p.pattern === q.pattern && p.maxLength === q.maxLength
+  const kinds = [pick(TEXTS), pick(TEXTS)], b = [], words = t => SHORT.filter(v => okT(t, v)), some = ['a', 'b', 'a1', 'b1', 'ab', '-', 'abb'], sys = { per: 'system' }
+  const cells = ['m0', 'm1', ...(P(0.4) ? ['m2'] : [])].map(key => { const t = pick(kinds); return { key, t, init: pick(words(t).slice(0, 5)) } }), args = ['p0', 'p1'].map(key => ({ key, t: pick(kinds) }))
+  for (const c of cells) b.push({ kind: 'noun', data: { key: c.key, type: { type: 'text', ...c.t }, initial: c.init, ...sys } })
+  for (const a of args) b.push({ kind: 'noun', data: { key: a.key, type: { type: 'text', ...a.t } } })
+  const atom = from => { const x = pick(from), y = P(0.6) ? null : pick(from), v = pick(some), op = pick(['eq', 'neq']), bad = y && !same(x.t, y.t)
+    return { x: o(op, N(x.key), y ? N(y.key) : L(v)), f: e => bad ? null : (e[x.key] === (y ? e[y.key] : v)) === (op === 'eq') } }
+  const mix = from => { const p = atom(from); if (P(0.5)) return p; const q = atom(from), how = pick(['all', 'any']), stop = how === 'any'; return { x: o(how, p.x, q.x), f: e => { const v = p.f(e); return v === null || v === stop ? v : q.f(e) } } }
+  const ops = []
+  for (let i = 0; i < 1 + ri(3); i++) {
+    const params = args.filter(() => P(0.6)), first = pick(cells), tos = [first, ...(P(0.35) ? [pick(cells.filter(c => c !== first))] : [])], guard = P(0.5) ? mix([...params, ...cells]) : null
+    const sets = tos.map(to => { const from = pick([...params, ...cells.filter(c => c !== to), null]); return { to, from, v: pick(some) } })
+    ops.push({ key: `op${i}`, params, sets, guard })
+    b.push({ kind: 'operation', data: { key: `op${i}`, params: params.map(p => p.key), outcomes: [{ key: 'ok', kind: 'success', changes: tos.map(c => c.key) }, { key: 'no', kind: 'failure', changes: [] }] } })
+    b.push({ kind: 'rule', data: { anchors: [{ operationId: `op${i}`, kind: 'effect', outcome: 'ok' }, ...(guard ? [{ operationId: `op${i}`, kind: 'condition', outcome: 'no', predicate: `g${i}` }] : [])], expression: { effects: [{ outcome: 'ok', set: Object.fromEntries(sets.map(z => [z.to.key, z.from ? N(z.from.key) : L(z.v)])) }], ...(guard ? { predicates: { [`g${i}`]: { predicate: guard.x } } } : {}) } } })
+  }
+  const body = mix(cells), start = Object.fromEntries(cells.map(c => [c.key, c.init])), key = e => JSON.stringify(cells.map(c => e[c.key]))
+  b.push({ kind: 'rule', data: { expression: { claims: { c: { kind: 'invariant', assert: body.x } } } } })
+  // 哪些相關（§6）：主張讀到的（第 1 點），改得到它的操作的條件（第 3 點）和相關名詞的 effect 讀到的（第 4 點），相關的操作可能弄成不合型別的名詞（第 5 點）
+  const reads = x => cells.filter(c => JSON.stringify(x ?? null).includes(`"noun":"${c.key}"`)).map(c => c.key), used = new Set(reads(body.x))
+  const mayBad = z => z.from ? !same(z.from.t, z.to.t) && words(z.from.t).some(v => !okT(z.to.t, v)) : !okT(z.to.t, z.v), on = q => q.sets.some(z => used.has(z.to.key))
+  for (let n = -1; n !== used.size;) { n = used.size; for (const q of ops.filter(on)) { reads(q.guard?.x).forEach(k => used.add(k)); for (const z of q.sets) { if (mayBad(z)) used.add(z.to.key); if (used.has(z.to.key) && cells.includes(z.from)) used.add(z.from.key) } } }
+  const live = ops.filter(on), pool = new Map(args.map(a => [a.key, words(a.t)]))
+  let sureBad = false, doubt = false, n = 0
+  const seen = new Map([[key(start), [start, true]]]), todo = [[start, true]]
+  let work = 0 // 太大的不比（want 是 null）
+  while (todo.length && work < 1e6) {
+    const [e, sure] = todo.pop(), v = body.f(e); n++
+    if (v === false && sure) sureBad = true; else if (v !== true) doubt = true
+    for (const q of live) {
+      const [A, B2] = q.params.filter(p => q.sets.some(z => z.from === p && used.has(z.to.key)) || JSON.stringify(q.guard?.x ?? null).includes(`"${p.key}"`)), one = A ? pool.get(A.key) : [''], two = B2 ? pool.get(B2.key) : ['']
+      work += one.length * two.length
+      for (const x of one) for (const y of two) {
+        const c = { ...e, ...(A ? { [A.key]: x } : {}), ...(B2 ? { [B2.key]: y } : {}) }, g = q.guard ? q.guard.f(c) : true
+        if (g === false) continue
+        const to = { ...e }
+        for (const z of q.sets) if (used.has(z.to.key)) to[z.to.key] = z.from ? c[z.from.key] : z.v
+        if (q.sets.some(z => used.has(z.to.key) && !okT(z.to.t, to[z.to.key]))) { doubt = true; continue }
+        const s = sure && g === true, k = key(to), old = seen.get(k)
+        if (old && (old[1] || !s)) continue
+        seen.set(k, [to, s]); todo.push([to, s])
+      }
+    }
+  }
+  return { b, timed: false, kind: 'invariant', want: todo.length ? null : sureBad ? 'fails' : doubt ? 'unfinished' : 'holds' }
+}
+// 同一份規格，文字全部換成同一種寫法，結論要相同：用不完的樣式、只有有限個但是用不完的
+const swapText = (b, x) => JSON.parse(JSON.stringify(b), (k, v) => v !== null && typeof v === 'object' && v.type === 'text' && v.value === undefined ? { ...v, ...x } : v)
+// 列舉換成值剛好相同的樣式，結論要相同。換了之後兩邊寫法不同的比較會變成不知道，那種不比
+const swapEnum = b => { let n = 0; const to = JSON.parse(JSON.stringify(b), (k, v) => { if (v === null || typeof v !== 'object' || v.type !== 'enum' || !Array.isArray(v.values) || !v.values.every(x => /^[A-Za-z0-9]+$/.test(x))) return v; n++; const { values, ...rest } = v; return { ...rest, type: 'text', pattern: values.join('|') } }); return n && !new internals.Shape(to).unlike().size ? to : null }
+const GENS = { text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
-let bad = 0, done = 0, boolEqs = 0
+let bad = 0, done = 0, boolEqs = 0, swaps = 0, counted = 0, enums = 0
 const splits = {}
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, split, r: own } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : gen))(seed)
+  const { b, timed, kind, ids, want, split, r: own } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : gen))(seed)
   const r1 = { subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed ? { tickSeconds: 3600 } : {}), ...own }
   if (want) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
   const t = performance.now()
@@ -330,6 +386,18 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   for (const extraNames of [0, 4]) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, extraNames }); if (z.complete && a.complete && ((z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven) || z.vacuous !== a.vacuous)) rep(seed, `名字多 ${extraNames} 個：${z.verdict}，多 2 個：${a.verdict}`, [z.reason, a.reason]) }
   { const [b2, n] = noBoolEq(b)
     if (n) { boolEqs++; const z = truth(b2, 'c', {}, { ...r1, runs: undefined }); if (z.complete && a.complete && z.verdict !== a.verdict) rep(seed, `eq 比 boolean 換成等值的寫法：${a.verdict} 變成 ${z.verdict}（${kind}）`, [a.reason, z.reason]) } }
+  const styled = b.some(x => /"pattern"|"maxLength"/.test(JSON.stringify(x.data.type ?? null))), asEnum = !want && !styled && a.complete ? swapEnum(b) : null
+  if (asEnum) {
+    const z = truth(asEnum, 'c', {}, { ...r1, runs: undefined })
+    enums++
+    if (z.complete && (z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven || JSON.stringify([...z.limits].sort()) !== JSON.stringify([...a.limits].sort()))) rep(seed, `列舉換成樣式：${a.verdict} 變成 ${z.verdict}（${kind}）`, [a.reason, z.reason, a.limits, z.limits])
+  }
+  if (!want && !styled && b.some(x => JSON.stringify(x.data.type ?? null).includes('"text"')) && a.complete) for (const x of [{ pattern: '[-A-Za-z0-9]*' }, { maxLength: 30 }]) {
+    const z = truth(swapText(b, x), 'c', {}, { ...r1, runs: undefined })
+    swaps++
+    if (z.complete && (z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven)) rep(seed, `文字換成 ${JSON.stringify(x)}：${a.verdict} 變成 ${z.verdict}（${kind}）`, [a.reason, z.reason])
+    if (z.assumes) counted++
+  }
   if (split) {
     const z = truth(split, 'c', {}, { ...r1, runs: undefined }), k = z.verdict === a.verdict ? '相同' : [z.verdict, a.verdict].includes('unfinished') ? '有一邊沒查完' : '相反'
     splits[k] = (splits[k] ?? 0) + 1
@@ -360,7 +428,8 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
       const start = pick(good), es = []; let n = start
       const seen = new Map([[n, 0]])
       for (let k = 0; k < 14; k++) {
-        const c = n.edges.filter(e => e.def); if (!c.length) break
+        // 無關又一開始就都在的主體不記是哪一個（§5.1），同一個可能走兩次同一個事件，重放當然不收，不走
+        const c = n.edges.filter(e => e.def && !(e.step?.kind === 'event' && e.kid && slot.m.unkept(e.kid))); if (!c.length) break
         const e = pick(P(0.5) ? c : c.filter(e => e.call).length ? c.filter(e => e.call) : c); es.push(e); n = e.to
         const cut = seen.get(n)
         if (kind === 'eventually') { if (cut !== undefined && !n.mid) { const p = replay(b, 'c', {}, internals.toCex(slot.m, f, { start, edges: es.slice(0, cut), loop: es.slice(cut) }), { tickSeconds: r1.tickSeconds }); if (p.ok) { rep(seed, '說成立，但隨便走出來的圈重放過了', internals.toCex(slot.m, f, { start, edges: es.slice(0, cut), loop: es.slice(cut) })); break } } }
@@ -375,6 +444,7 @@ console.log(`跑了 ${done} 份，問題 ${bad}`, JSON.stringify(tally))
 console.log('記憶體最高 MB', Math.round(process.resourceUsage().maxRSS / 1024))
 console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]?.[0].toFixed(0), times[Math.floor(times.length * 0.9)]?.[0].toFixed(0), times.at(-1)?.map(x => Math.round(x)))
 console.log('eq、neq 比 boolean 換寫法比過', boolEqs, '份')
+console.log('文字換寫法比過', swaps, '次，列出「當成用不完」的', counted, '；列舉換成樣式比過', enums)
 if (Object.keys(splits).length) console.log('合成的和拆開的', JSON.stringify(splits))
 if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
 feats?.print()
