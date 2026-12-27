@@ -33,7 +33,7 @@ async function checked(property: Json, operations: readonly SemanticOperation[] 
 	const { aliases } = await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '費用', summary: '費用。' } } as SemanticOperation, noun('thing', range(ROWS - 1)), noun('maybe', range(9, { optional: true })), ...operations, rule('p', { expression: { properties: { p: property } } })])
 	const found = (await validate(engine)).filter(item => item.node === aliases['tmp:p'])
 	const [check] = (await readSemanticNodeById(engine, aliases['tmp:p']!)).view!.properties![0]!.checks!
-	return { status: check!.status, codes: found.map(item => item.code), message: found[0]?.message ?? '', thing: found[0]?.sampling?.inputs?.[aliases['tmp:thing']!], next: found[0]?.sampling?.followUp?.[aliases['tmp:thing']!] }
+	return { status: check!.status, settled: found[0]?.sampling?.settled, codes: found.map(item => item.code), message: found[0]?.message ?? '', thing: found[0]?.sampling?.inputs?.[aliases['tmp:thing']!], next: found[0]?.sampling?.followUp?.[aliases['tmp:thing']!] }
 }
 
 describe('a property that reads a table too large to write out (D542)', () => {
@@ -57,6 +57,19 @@ describe('a property that reads a table too large to write out (D542)', () => {
 		expect((await checked({ followUp, holds: op('gte', next, AMOUNT) })).status).toBe('incomplete')
 		// 改的不是表讀的名詞時，輸出沒有變。
 		expect((await checked({ followUp: { maybe: int(1) }, holds: op('eq', next, AMOUNT) })).status).toBe('proved')
+	})
+
+	it('checks the second inputs where the table declares some impossible', async () => {
+		// 每一種都有規則，699 又宣告不會發生：第二組輸入落在那裡時不算反例。
+		const { data } = PLUS_ONE as unknown as { data: { decisionTable: Json } }
+		const table = { ...PLUS_ONE, data: { ...data, decisionTable: { ...data.decisionTable, infeasible: [{ when: { thing: String(ROWS - 1) }, why: '不會發生。' }] } } } as unknown as SemanticOperation
+		const followUp = { thing: op('min', op('add', THING, int(1)), int(ROWS - 1)) }
+		const next = { ...AMOUNT, run: 'followUp' }
+		expect(await checked({ followUp, holds: op('eq', next, AMOUNT) }, [table])).toMatchObject({ status: 'counterexample', codes: ['property.counterexample'], thing: '0', next: '1' })
+		const only = await checked({ followUp, assume: op('eq', THING, int(ROWS - 2)), holds: op('lt', next, int(ROWS)) }, [table])
+		expect(only).toMatchObject({ status: 'incomplete', codes: ['property.sampling_incomplete'], settled: undefined })
+		// 輸出是任何值都成立時，其他的輸入查完了。
+		expect(await checked({ followUp, holds: op('lte', next, int(999)) }, [table])).toMatchObject({ status: 'incomplete', settled: true })
 	})
 
 	it('is not proved where the table has no answer', async () => {

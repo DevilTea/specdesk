@@ -541,10 +541,11 @@ describe('a property or an assume that reads the output of a decision table (D54
 		expect((await merged(fine)).contradictions).toEqual([])
 	}, 60_000)
 
-	it('replays on a table too large to write out', async () => {
-		const large = (first: string) => rule('tmp:large', { decisionTable: { key: 'large', inputs: ['wide'], outputs: [{ key: 'n', type: range('999') }], hitPolicy: 'unique', rules: Array.from({ length: 700 }, (_, at) => ({ key: `r${at}`, when: { wide: String(at) }, then: { n: at === 0 ? first : String(at) } })) } })
+	// 600 條時表本身寫得下，加上性質（排除宣告不會發生的那一筆）才超過。
+	it.each<readonly [number, Data]>([[600, { infeasible: [{ when: { wide: '599' }, why: '不會發生。' }] }], [700, {}]])('replays on a table too large to write out: %i rules', async (rows, more) => {
+		const large = (first: string) => rule('tmp:large', { decisionTable: { key: 'large', inputs: ['wide'], outputs: [{ key: 'n', type: range('999') }], hitPolicy: 'unique', rules: Array.from({ length: rows }, (_, at) => ({ key: `r${at}`, when: { wide: String(at) }, then: { n: at === 0 ? first : String(at) } })), ...more } })
 		const claim = rule('tmp:p', { expression: { properties: { never: { holds: op('gte', { output: 'large.n' }, int('1')) } } } })
-		const wide = noun('wide', range('699'))
+		const wide = noun('wide', range(String(rows - 1)))
 		const said = { kind: 'rule', alias: 'tmp:large', data: (data: Data) => ({ ...data, statement: '換過。' }) } as const
 		expect(await origins(await sides([wide, large('0'), claim], [said]))).toEqual([['property.counterexample', 'before']])
 		expect(await origins(await sides([wide, large('1'), claim], [{ kind: 'rule', alias: 'tmp:large', data: data => ({ ...data, decisionTable: (large('0') as unknown as { data: Data }).data.decisionTable }) }]))).toEqual([['property.counterexample', 'new']])
