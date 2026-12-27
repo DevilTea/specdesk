@@ -490,7 +490,8 @@ const lift = b => { let n = 0; const preds = {}
 const unref = b => { const P1 = Object.assign({}, ...b.map(x => x.data.expression?.predicates ?? {})); let n = 0; const go = x => { if (Array.isArray(x)) return x.map(y => go(y)); if (x === null || typeof x !== 'object') return x; if (typeof x.predicate === 'string' && x.kind === undefined) { n++; return go(P1[x.predicate].predicate) } return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, go(v)])) }; return [inPreds(b, x => go(x)), n] }
 const CMPS = { lt: (x, y) => x < y, lte: (x, y) => x <= y, gt: (x, y) => x > y, gte: (x, y) => x >= y, eq: (x, y) => x === y, neq: (x, y) => x !== y }
 // 只試了幾個值的（§5.1、D566）：試的值用 numbers 給定，另外算每個比較看過哪幾邊、每種結果選到過沒有。
-// 名詞：q、r 是兩個操作的參數，k 是 fixed，v 存參數加一個數或一個寫死的數，s 是開關。型別已經決定真假的，用 0 到 40 的格子全部代一次看
+// 名詞：q、r 是兩個操作的參數，k 是 fixed（有時有 assume），v 存參數加一個數、一個寫死的數或自己加一個數（有上限），s 是開關。
+// 型別已經決定真假的，用 0 到 40 的格子全部代一次看；v 一個來源一個來源代
 function genTried(seed) {
   s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
   const b = [], sys = { per: 'system' }, int = { type: 'integer', min: '0' }, some = () => [...new Set(Array.from({ length: 1 + ri(4) }, () => ri(9)))], numbers = { q: some(), r: some(), k: some() }, v0 = ri(5)
@@ -498,7 +499,7 @@ function genTried(seed) {
   const compare = ks => { const how = pick(Object.keys(CMPS)), x = term(ks), y = P(0.5) ? { n: null, c: ri(9) } : term([...ks, 'v', ...(hasK ? ['k'] : [])]); return { how, x, y, node: o(how, num(x), num(y)), reads: [x.n, y.n].filter(Boolean), is: e => CMPS[how](x.c + (x.n ? e[x.n] : 0), y.c + (y.n ? e[y.n] : 0)) } }
   b.push({ kind: 'noun', data: { key: 'q', type: int } }, { kind: 'noun', data: { key: 'r', type: int } }, { kind: 'noun', data: { key: 's', type: { type: 'boolean' }, initial: false, ...sys } }, { kind: 'noun', data: { key: 'v', type: int, initial: String(v0), ...sys } })
   if (hasK) b.push({ kind: 'noun', data: { key: 'k', type: int, outside: 'fixed', ...sys } })
-  const ops = ['q', 'r'].slice(0, 1 + ri(2)).map(p => ({ p, to: { n: P(0.7) ? p : null, c: P(0.6) ? 0 : ri(7) }, guards: Array.from({ length: ri(3) }, () => compare([p, p, 'v'])), flag: P(0.25), at: ri(3), open: P(0.4) }))
+  const ops = ['q', 'r'].slice(0, 1 + ri(2)).map(p => ({ p, to: P(0.2) ? { n: 'v', c: 1 + ri(3) } : { n: P(0.7) ? p : null, c: P(0.6) ? 0 : ri(7) }, guards: Array.from({ length: ri(3) }, () => compare([p, p, 'v'])), flag: P(0.25), at: ri(3), open: P(0.4) }))
   const anyOpen = ops.some(q => q.flag) && P(0.6)
   for (const q of ops) {
     const gs = q.guards.map(g => ({ g, node: g.node })); if (q.flag) gs.splice(Math.min(q.at, gs.length), 0, { g: null, node: N('s') }); q.gs = gs; q.open &&= anyOpen
@@ -506,25 +507,29 @@ function genTried(seed) {
     b.push({ kind: 'operation', data: { key, params: [q.p], outcomes: [{ key: 'no', kind: 'failure', changes: [] }, { key: 'ok', kind: 'success', changes: Object.keys(set) }] } })
     b.push({ kind: 'rule', data: { anchors: [{ operationId: key, kind: 'effect', outcome: 'ok' }, ...gs.map((_, i) => ({ operationId: key, kind: 'condition', outcome: 'no', predicate: `${key}g${i}` }))], expression: { effects: [{ outcome: 'ok', set }], ...(gs.length ? { predicates: Object.fromEntries(gs.map((g, i) => [`${key}g${i}`, { predicate: g.node }])) } : {}) } } })
   }
-  const cs = Array.from({ length: 1 + ri(2) }, () => compare(hasK ? ['v', 'v', 'k'] : ['v'])), how = pick(['all', 'any']), kind = P(0.7) ? 'invariant' : 'absence', body = cs.length > 1 ? o(how, ...cs.map(c => c.node)) : cs[0].node, good = e => how === 'all' ? cs.every(c => c.is(e)) : cs.some(c => c.is(e))
-  b.push({ kind: 'rule', data: { expression: { claims: { c: kind === 'invariant' ? { kind, assert: body } : { kind, after: L(true), never: o('not', body) } } } } })
+  const cs = Array.from({ length: 1 + ri(2) }, () => compare(hasK ? ['v', 'v', 'k'] : ['v'])), how = pick(['all', 'any']), kind = P(0.7) ? 'invariant' : 'absence', body = cs.length > 1 ? o(how, ...cs.map(c => c.node)) : cs[0].node, good = e => how === 'all' ? cs.every(c => c.is(e)) : cs.some(c => c.is(e)), cap = 8 + ri(8)
+  const lim = () => { const how = pick(Object.keys(CMPS)), c = ri(9); return { how, x: { n: 'k', c: 0 }, y: { n: null, c }, node: o(how, N('k'), L(c)), reads: ['k'], is: e => CMPS[how](e.k, c) } }, maybe = hasK && P(0.4) ? lim() : null, assume = maybe && numbers.k.some(k => maybe.is({ k })) ? maybe : null
+  b.push({ kind: 'rule', data: { expression: { claims: { c: { kind, ...(assume ? { assume: assume.node } : {}), ...(kind === 'invariant' ? { assert: body } : { after: L(true), never: o('not', body) }) } } } } })
   // 有關的：主張讀到 v 時才看得到操作
-  const usesV = cs.some(c => c.reads.includes('v')), live = usesV ? ops : [], all = [...cs, ...live.flatMap(q => q.guards)], usesK = all.some(c => c.reads.includes('k')), flagged = live.some(q => q.flag)
+  const usesV = cs.some(c => c.reads.includes('v')), live = usesV ? ops : [], all = [...cs, ...(assume ? [assume] : []), ...live.flatMap(q => q.guards)], usesK = all.some(c => c.reads.includes('k')), flagged = live.some(q => q.flag)
   // 只和寫死的數比、每一段都有代表的參數，不算只試了幾個值
-  const whole = q => { const mine = q.guards.filter(c => c.reads.includes(q.p)), cuts = []; if (q.to.n) return false; for (const c of mine) { const at = c.x.n === q.p ? c.y : c.x, me = c.x.n === q.p ? c.x : c.y; if (at.n !== null || me.c) return false; cuts.push(at.c) }
+  const whole = q => { const mine = q.guards.filter(c => c.reads.includes(q.p)), cuts = []; if (q.to.n === q.p) return false; for (const c of mine) { const at = c.x.n === q.p ? c.y : c.x, me = c.x.n === q.p ? c.x : c.y; if (at.n !== null || me.c) return false; cuts.push(at.c) }
     const ns = [...new Set(cuts)].sort((x, y) => x - y), has = numbers[q.p], ends = [-1, ...ns]; return ns.every(c => has.includes(c)) && ends.every((c, i) => { const from = c + 1, to = i + 1 < ends.length ? ends[i + 1] - 1 : Infinity; return from > to || has.some(v => v >= from && v <= to) }) }
   const few = new Set([...live.filter(q => !whole(q)).map(q => q.p), ...(usesK ? ['k'] : [])]); if (live.some(q => few.has(q.to.n))) few.add('v')
-  const box = Array.from({ length: 41 }, (_, i) => i), sidesOf = (c, vals) => { const ks = [...new Set(c.reads)], out = new Set(); for (const x of vals(ks[0])) for (const y of ks[1] ? vals(ks[1]) : [0]) out.add(c.is({ [ks[0]]: x, ...(ks[1] ? { [ks[1]]: y } : {}) })); return out }
-  const open = c => c.reads.some(k => few.has(k)) && sidesOf(c, () => box).size > 1
+  const box = Array.from({ length: 41 }, (_, i) => i), from = live.some(q => q.to.n === 'v') ? [box] : [[v0], ...live.map(q => q.to.n ? box.map(x => x + q.to.c) : [q.to.c])], sidesOf = (c, vals) => { const ks = [...new Set(c.reads)], out = new Set(); for (const x of vals(ks[0])) for (const y of ks[1] ? vals(ks[1]) : [0]) out.add(c.is({ [ks[0]]: x, ...(ks[1] ? { [ks[1]]: y } : {}) })); return out }
+  const open = c => c.reads.some(k => few.has(k)) && new Set(from.flatMap(vs => [...sidesOf(c, k => k === 'v' ? vs : box)])).size > 1
   // 走一遍
-  const start = (usesK ? numbers.k : [0]).map(k => ({ k, v: v0, s: false })), id = e => `${e.k},${e.v},${flagged ? e.s : ''}`, seen = new Map(start.map(e => [id(e), e])), got = new Set(), may = new Set()
-  for (const e of seen.values()) for (const q of live) for (const p of numbers[q.p]) {
+  const start = (usesK ? numbers.k : [0]).map(k => ({ k, v: v0, s: false })), id = e => `${e.k},${e.v},${flagged ? e.s : ''}`, seen = new Map(start.map(e => [id(e), e])), first = start.filter(e => !assume || assume.is(e)), good2 = new Map(first.map(e => [id(e), e])), got = new Set(), may = new Set()
+  let hit = false, shut = false, up = 0
+  for (const [walk, real] of [[seen, false], [good2, true]]) for (const e of walk.values()) for (const q of live) for (const p of numbers[q.p]) {
     const w = { ...e, [q.p]: p }, pass = blur => q.gs.every(({ g }) => g ? (blur && open(g)) || g.is(w) : e.s)
-    if (pass(false)) { got.add(q); const n = { k: e.k, v: q.to.c + (q.to.n ? p : 0), s: e.s || (flagged && q.open) }; if (!seen.has(id(n))) seen.set(id(n), n) } else if (pass(true)) may.add(q)
+    if (pass(false)) { if (real) got.add(q); const n = { k: e.k, v: q.to.c + (q.to.n === 'v' ? e.v : q.to.n ? p : 0), s: e.s || (flagged && q.open) }; if (q.to.n === 'v' && real) up = Math.max(up, q.to.c); if (n.v > cap) { if (real) { hit = true; if (q.to.n !== 'v') shut = true } } else if (!walk.has(id(n))) walk.set(id(n), n) } else if (real && pass(true)) may.add(q)
   }
-  const at = [...seen.values()], tried = { ...numbers, v: [...new Set([...at.map(e => e.v), ...(few.has('v') ? live : []).flatMap(q => q.to.n ? numbers[q.p].map(x => x + q.to.c) : [q.to.c])])] } // 存進去之前試過的值，被條件擋掉的也算
-  const want = at.some(e => !good(e)) ? 'fails' : all.some(c => open(c) && sidesOf(c, k => tried[k]).size < 2) || live.some(q => may.has(q) && !got.has(q) && q.guards.some(open)) ? 'unfinished' : 'holds'
-  return { b, timed: false, kind, want, r: { numbers, wide: undefined } }
+  const at = [...seen.values()], real = [...good2.values()], tried = { ...numbers, v: [...new Set([...at.map(e => e.v), ...(few.has('v') ? live : []).flatMap(q => q.to.n === 'v' ? at.map(e => e.v + q.to.c) : q.to.n ? numbers[q.p].map(x => x + q.to.c) : [q.to.c])])] } // 存進去之前試過的值，被條件擋掉的也算
+  // 會變的整數被上限擋下來過：還要符合 D564 (1)
+  const met = c => !c.reads.includes('v') || !hit || new Set(real.map(c.is)).size > 1 || real.some(e => !shut && e.v + up <= cap && c.x.c + (c.x.n ? e[c.x.n] : 0) === c.y.c + (c.y.n ? e[c.y.n] : 0))
+  const want = real.some(e => !good(e)) ? 'fails' : !cs.every(met) || all.some(c => open(c) && sidesOf(c, k => tried[k]).size < 2) || live.some(q => may.has(q) && !got.has(q) && q.guards.some(open)) ? 'unfinished' : 'holds'
+  return { b, timed: false, kind, want, r: { numbers, wide: undefined, max: { v: cap } } }
 }
 // 候選值（§5.1、D566）：試的值由驗算自己挑，另外在 −30 到 90 的格子裡找實際的答案。
 // 有答案時：說成立就是錯；沒有查完算沒找到，印出幾份。沒有答案時：說不成立就是錯
@@ -559,6 +564,7 @@ const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 const wants = {}
 let refs = 0, bad = 0, done = 0, boolEqs = 0, swaps = 0, counted = 0, enums = 0
 const splits = {}, vals = {}
+let fewText = 0
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
@@ -612,6 +618,7 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     splits[k] = (splits[k] ?? 0) + 1
     if (k === '相反' || (k !== '相同' && process.env.SPLIT)) rep(seed, `合成的是 ${a.verdict}，拆開是 ${z.verdict}（${kind}）`, [a.reason, z.reason])
   }
+  if (want === 'holds' && a.verdict === 'unfinished' && b.some(x => x.data.type?.type === 'text') && /只試了幾個/.test(a.reason)) { fewText++; continue } // 文字的 want 沒有算 D566，對的規格也可能被擋（§5.1）
   if (want && a.complete !== false && a.verdict !== want) rep(seed, `照文字另外算是 ${want}，驗算是 ${a.verdict}（${kind}）`, [a.reason, own])
   // D559：結論沒有列「不同的編號之間當成不會重複」時，換成看得到撞號的版本，不能有相反的確定結論
   if (ids && ['holds', 'fails'].includes(a.verdict)) {
@@ -655,6 +662,7 @@ console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]
 console.log('eq、neq 比 boolean 換寫法比過', boolEqs, '份')
 console.log('文字換寫法比過', swaps, '次，列出「當成用不完」的', counted, '；列舉換成樣式比過', enums)
 console.log('引用 Predicate 換寫法比過', refs, '次', Object.keys(wants).length ? `；另外算的 ${JSON.stringify(wants)}` : '')
+if (fewText) console.log('文字：對的規格因為只試了幾個值而沒有查完', fewText, '份')
 if (Object.keys(vals).length) console.log('自己挑的值', JSON.stringify(vals))
 if (Object.keys(splits).length) console.log('合成的和拆開的', JSON.stringify(splits))
 if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
