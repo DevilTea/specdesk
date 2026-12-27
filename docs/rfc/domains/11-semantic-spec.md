@@ -51,16 +51,20 @@
   - **`type` 的寫法**（2026-12-09，照 [W-03 設計第三版](../research/w03-design-v3.md) §2.1）：
     - 型別的種類〔推得：D306、D326〕：`boolean`、`integer`、`decimal`（`scale`）、`money`（`currency`、`scale`）、`enum`，以及 record 的 `list`（`fields`，`maxItems` 選填）；數值可以有 `min`、`max`（十進位字串）。純量型別和 `bedrock/expression` 共用 core 的那一套。
       - **時間**〔共識：D465〕：加 `duration`（單位是秒，比照 decimal 帶 `scale`，預設 0）和 `instant`（UTC，整數秒）。字面值寫 ISO 8601，期間只收日、時、分、秒。instant − instant 是 duration；instant ± duration 是 instant；duration 加減 duration、duration 乘除無單位的數值是 duration；duration ÷ duration 是 decimal；不和帶 `unit` 的數值混用。「現在」是普通的 `instant` 名詞。乘以常數之內在證明的片段裡，duration 乘以名詞只到 `examples` 或 `sampled`。不做月曆運算、時區。細節和例子見 [research/modeling-extension](../research/modeling-extension.md) §2。
+        - 寫法〔共識：D551〕：duration 只有秒可以帶小數，`PT0.5H` 拒絕，要寫 `PT30M`；instant 不收 `24:00:00`，寫隔天的 `00:00:00`。同一個值少一種寫法。
+        - 加法和乘法前後可以對調，例如 duration + instant 和 instant + duration 都收；沒有列的組合（例如兩個 instant 相加）是型別錯誤〔共識：D551〕。
+        - 金額不能直接乘或除 duration〔共識：D551〕：先把期間除以一小時變成數值再乘，單位才清楚。
       - **enum 值的集合**〔共識：D466〕：加 `set`（`of` 指向 enum 名詞），list 的欄位也可以是 `set`。運算：`contains`、`union`、`intersect`、`difference`、`subset`、`isEmpty`、`count`，對 list 聚合的 `unionOver`、`intersectOver`。編譯成每個 enum 值一個 0/1 的值；逐值的組合可以證明，`count` 和聚合依規模，超過證明上限照實回報。決策表的輸入欄照舊是純量（[research/modeling-extension](../research/modeling-extension.md) §3）。
         - **兩邊的值要有交集**〔推得：D375、D466〕：enum 值的集合，`union`、`intersect`、`difference`、`subset` 的兩邊沒有任何共同的值是型別錯誤（`TYPE_MISMATCH`），空的字面值除外。
         - **兩個字面值的聯集例外**〔共識：D537〕：`union` 的兩邊都直接寫成字面值時不用有交集，結果的型別包含兩邊的值。兩邊仍然要是同一種元素：文字和整數、不同 enum 名詞的值照舊是型別錯誤。一邊是 `if` 或另一個運算時照舊，訊息會說怎麼改寫。
+        - **不能一起算的集合**〔共識：D551〕：不同列舉的兩個集合、指到不同清單的兩個識別值集合，不能一起算聯集、包含這類運算，是型別錯誤（B 級）；拿一個識別值去問另一份清單的集合有沒有它，也一樣。例子：技能的集合和專案的集合混在一起會擋 merge；真的要比時，改用一般文字的集合。
       - **文字、整數、識別值的集合**〔共識：D514〕〔推得：D466、D467、D472、D497 (1)〕（補格式組 2d）：`set.of` 也可以直接寫每一個值的型別：`{ type: "text", maxLength?, pattern? }`、`{ type: "integer", min?, max?, unit? }` 或 `{ type: "ref", list: <list 名詞> }`（那份清單的識別值），這時可以有 `maxItems`。名詞、欄位、公式的型別都可以用。例：「這個人會的技能」是 `{ type: "set", of: { type: "ref", list: "skills" } }`，「會的技能涵蓋需要的技能」寫成 `subset`。
         - 寫法：`optional`、`onlyIf` 寫在集合上，不寫在 `of` 裡；enum 名詞的集合不寫 `maxItems`（個數本來就不會超過 enum 的值）。元素不收其他型別。寫法不對是 A 級（寫入拒絕）；`list` 指錯、清單沒有識別欄位、沒有值放得進範圍是 B 級，和 ref 欄位、純量相同。
         - 字面值寫出元素的型別：`{ literal: { type: "set", of: "text" | "integer", values: ["urgent"] } }`；整數的值是沒有小數的字串，不寫單位，所以有單位的整數集合不能和它一起算（空的除外）。沒有 `of` 的照舊是 enum 值的集合。識別值的集合用識別欄位的型別的字面值。
         - 運算和 enum 值的集合相同；元素的型別要能一起算（文字和文字、單位相同的整數、識別值和識別欄位的型別）。`intersectOver` 先不收，寫成 `forall` 加 `contains`：空的清單的交集是「全部的值」，文字沒有這種集合。
         - 值：例子列、範例資料、試算和 JSON Schema 都是不重複的陣列，不看順序；整數依數學上的值比（`1` 和 `1.0` 相同，存正規形式）。超過 `maxItems` 和 list 一樣是超出範圍。例子列的識別值照 D487 對同一列裡那份清單檢查，沒有給那份清單時不檢查；識別欄位是 enum 時存 enum 值的 ID。
         - 公式的值有放不進元素範圍的，或個數超過 `maxItems` 時求不出值（`RESULT_OUT_OF_RANGE`），和 text 超過 `maxLength` 相同。前提裡的「求得出值」（D495 (1)）逐一問不到集合裡的值，所以看值從哪裡來：同樣範圍的來源一定放得進，其他的只在來源是空的時候算放得進，只會多說求不出。
-        - 限制（先收緊，之後放寬不會破壞既有的定義）：公式宣告成識別值的集合時，值只能取自同一份清單的識別值集合；識別欄位是 enum 的集合不能和那個 enum 名詞的集合一起算，只能和字面值一起算；清單公式和 `collect` 的欄位不能是這種集合；`map` 改這種欄位只能照抄自己或改成沒有值。
+        - 限制（先收緊，之後放寬不會破壞既有的定義）：公式宣告成識別值的集合時，值只能取自同一份清單的識別值集合；識別欄位是 enum 的集合不能和那個 enum 名詞的集合一起算，只能和字面值一起算；清單公式和 `collect` 的欄位不能是文字、整數、識別值三種集合的任何一種〔共識：D551〕；`map` 改這種欄位只能照抄自己或改成沒有值。
         - 證明〔實作：組 2d〕：展開之前改寫成只有識別欄位的清單，求值、值域、證明和抽樣都用清單的做法；`bedrock/expression` 格式版本 15。平台的預設上限內，兩個集合的聯集、包含到 35 個值，`count` 到 17 個值左右證得完；三個集合之間的遞移律只到 2–3 個值。沒有 `maxItems` 而且元素沒有上下界時，只做到限定大小的檢查。
       - **文字**〔共識：D467〕：加 `text`：一行文字，可以帶 `maxLength`，只能比 `eq`、`neq`，證明時當成不透明的值（2026-12-22 由 D497 修訂：加樣式、不分大小寫和先後，見下一條）。
       - **文字的樣式、不分大小寫和先後**〔推得：D497〕（補格式組 1 的基本文字，照 [research/logic-extension](../research/logic-extension.md) §5、§1.6）：
@@ -94,6 +98,9 @@
         - **求不出值**：讀可以不給的 `record` 裡的欄位，而那一筆沒有值時求不出值，和經過沒有值的 ref 相同，先用 `isPresent` 問那一筆。組出來的一筆有一個欄位求不出值，整筆就求不出值，讀別的欄位也是；兩個 `effect` 比對時，這樣的輸入不算不一致。
         - **比較**：`eq`、`neq` 比每一個欄位，兩邊都沒有的欄位算相同；兩邊整筆都沒有值時求不出值。`record` 不能排大小，不能用 `in`。決策表的欄和輸出照舊只收純量，要用 `record` 的欄位時先寫成公式。
         - 分級（D472）：形狀寫錯、欄位的 `key` 重複是寫入拒絕（A 級）。`{ noun }` 指到不存在的名詞（`noun.field_noun_missing`）、不是名詞或沒有型別（`noun.field_noun_kind`）、沿用的型別繞回自己（`noun.field_noun_cycle`）、展開之後超過 1,000 個欄位或 16 層（`noun.field_noun_limit`）是 B 級；指到已刪除的名詞是 warning（`noun.field_noun_deleted`，D110）。
+        - **自己看得出來的寫入時拒絕，要查別處型別的 merge 時擋**〔共識：D551〕：
+          - A 級：ref 寫在清單以外、在每一筆裡直接引用具名的 Predicate、筆數上限（`limit`）讀每一筆的欄位。
+          - B 級：清單放錯位置、逐筆運算走到不是清單的欄位、識別欄位沿用可以沒有值的名詞、文字或整數的集合取交集（`intersectOver`）、經過 ref 讀另一筆裡的清單、排序或取出的欄位型別不對。
         - 例子列、範例資料、試算和 JSON Schema 裡是以欄位 `key` 為名的物件，沒有值的欄位省略。提醒和訊息寫完整的路徑，例如 `response.body.code`。
         - 做法（實作細節）：`bedrock/expression` 格式版本 7；型別檢查之後把 `record` 展開成純量的定義再求值、證明和抽樣，結果換回作者寫的位置。沒有 `record` 的定義不經過這一層。同一個 `if` 或比較展開成很多份時，走不走得到最多逐份證明 8 次，更多時合成一個問題。
         - 型別相同〔共識：D504〕：兩個名詞各自寫了相同欄位的 `record` 是不同的型別，比較或互相代入是型別錯誤，訊息提示把共用的形狀寫成一個名詞、兩邊用 `{ noun }` 引用。`{ noun }` 可以指到 list 名詞（組 1c-2 起）。
@@ -105,20 +112,21 @@
         - **組一筆**：`{ record }` 的清單欄位的值是同一種型別的整份清單：list 名詞、`{ noun, follow }`、`{ formula, follow }`，或包在 `if`、`coalesce` 裡。除了這裡、`eq` 和 `neq` 的一邊、`isPresent`，整份清單不能放在別的地方。
         - **`effect` 和 `followUp` 不改裡面的清單**：清單欄位只能照抄同一個名詞的同一個欄位，或把可以不給的設成沒有值；寫別的是型別錯誤。list 名詞的 `map` 也一樣：每一筆裡面的清單照抄寫 `{ field, follow? }`，不寫那個欄位就是照舊。操作會改每一筆的，寫成自己的 list 名詞。兩個 `effect` 的清單欄位因此只差有沒有值，其他欄位照逐欄比；比不完時列檢查沒有完成。
         - **型別相同**〔共識：D508 (3)〕：引用同一個 list 名詞才相同；兩份清單各自寫了一樣的欄位是不同的型別，訊息提示寫成一個 list 名詞、兩邊用 `{ noun }` 引用。
-        - 大小：`record` 和裡面的清單合起來最多 16 層、1,000 個欄位（`noun.field_noun_limit`）。
+        - 大小：`record` 和裡面的清單合起來最多 16 層、1,000 個欄位（`noun.field_noun_limit`）。最外面算第 1 層，最外面是 list 名詞時也一樣，整個結構最多 16 層〔共識：D551〕。
         - 現況〔實作：組 1c-2〕：`bedrock/expression` 格式版本 8；`record` 名詞裡的清單在求值、證明和抽樣之前換成自己的清單輸入，沒有裡面的清單的定義不經過這一步。
         - 現況〔實作：#304〕：`bedrock/expression` 的 wire format 升到格式版本 6，`bedrock/decision` 的決策表格式升到版本 2，舊的內容照樣讀得進來、結果不變。證明的「求值不失敗」包括讀到沒有的值；抽樣讓可以不給的值有時不給，縮小先試不給。
       - **`onlyIf`：某種情況才有的欄位**〔共識：D498、D509〕〔推得：D358、D472、D485、D498〕（補格式組 1c-3，照 [research/logic-extension](../research/logic-extension.md) §2.2）：list 或 `record` 的欄位的型別可以寫 `onlyIf: { <欄位>: [<值>, …] }`，表示同一筆的那個 enum 欄位是這幾個值時才有這個欄位，而且必填；其他時候不能給，那個 enum 欄位自己沒有值時也是。例如折扣的種類是百分比時才有 `percent`，是定額時才有 `amount`。
         - **寫法**：剛好一個欄位，寫 `key` 和傳輸值，存欄位 ID 和 enum 值 ID，所以改名不影響。看的欄位可以沿用 enum 名詞（`{ noun }`）。沿用的名詞可以不給時，欄位有 `onlyIf` 就照 `onlyIf`。
         - **讀**：前面問過條件（例如 `if` 種類是百分比）就一定有值；沒有問過時和其他可以不給的值一樣是「直接用了沒有的值」（D 級）。
         - **算出的一筆**（公式、`effect`、`followUp`）：條件成立而沒有那個欄位是求不出值；條件不成立卻有是超出宣告的型別，公式是 `formula.result_out_of_range`（C 級，擋 merge、可以豁免）；`effect` 和算出其他超出範圍的值相同，例子列碰到時是 `example.effect_out_of_range`，模型上找到時是 `effect.result_out_of_range`（D519，§7.4）。`map` 只改了看的欄位時，照改完的那一筆看；同一個結果的好幾個 `effect` 分開改這些欄位時，照合起來的那一筆看（D495 (2)）。
-        - 分級（D472）：形狀不對、看的欄位不在同一筆、直接寫的 enum 沒有那個值、和 `optional` 一起寫、寫在名詞或公式型別的最外層、寫在識別欄位、繞回自己是寫入拒絕（A 級）。看的欄位不是 enum、沿用的 enum 名詞沒有那個值是 B 級（`noun.only_if`），修好之前那個欄位當成可以不給。例子列和範例資料不符合條件是 `example.value_invalid`，位置是那個欄位。
+          - 抽樣時，性質的 `followUp` 算出的一筆有不該有的欄位，丟掉那個樣本，不影響其他樣本；寫錯時只會看到有效的樣本變少〔共識：D551〕。
+        - 分級（D472）：形狀不對、看的欄位不在同一筆、直接寫的 enum 沒有那個值、和 `optional` 一起寫、寫在名詞或公式型別的最外層、寫在識別欄位、繞回自己是寫入拒絕（A 級）。沒有列出任何值也是寫入拒絕〔共識：D551〕。看的欄位不是 enum、沿用的 enum 名詞沒有那個值是 B 級（`noun.only_if`），修好之前那個欄位當成可以不給。例子列和範例資料不符合條件是 `example.value_invalid`，位置是那個欄位。
         - 型別相同（D485）也比條件，值不算順序。由名詞產生的 JSON Schema 用 `if`／`then` 表示。Workbench 在欄位旁寫「『種類』是 PERCENT 時才有」。
         - 現況〔實作：組 1c-3〕：`bedrock/expression` 格式版本 9。
       - **`loosen`：收進來的資料**〔共識：D498 (4)〕〔推得：D313、D472、D504 (1)、D508 (3)〕（補格式組 1d，照 [research/logic-extension](../research/logic-extension.md) §2.2）：規則說「少了理由就拒絕」時，被拒絕的輸入也要寫得進例子，但是嚴格的型別會擋掉它。名詞的型別寫 `{ noun, loosen: [<欄位>, …] }`，和那個名詞相同，只有列出的欄位可以不給，也不檢查樣式和範圍。例如 `writtenTable` 是 `{ noun: "decisionTableFile", loosen: ["infeasible.why"] }`。不用寫兩份名詞，嚴格的改了，寬鬆的跟著改。
         - **寫法**：`loosen` 至少一個，每一個是從那個名詞往下的欄位路徑，寫法和存法與 `shape` 錨點的 `fields` 相同（§7.3），改名不影響。欄位沿用名詞時也可以寫：`{ noun, loosen, optional? }`。只寫 `{ noun }` 的名詞不收：直接用那個名詞。公式的型別不能直接寫 `loosen`，把寬鬆的寫成名詞再引用。
         - **放寬什麼**：可以不給（有 `onlyIf` 的欄位也是，什麼時候都可以給或不給）、不檢查 `pattern`、`min`、`max`、`maxLength`、`maxItems`。型別的種類、`scale`、單位、enum 的值照舊。放寬一筆 `record` 或清單只放寬它自己，裡面的欄位要另外列。
-        - **同一種型別**：欄位的 ID 沒變，寬鬆的和嚴格的可以比、可以代入；代入必填的位置時照 D498 查「會不會沒有值」。清單例外：放寬過的清單（自己或裡面的欄位）不是原本那份清單，不能整份代入或放進嚴格的 `record`，要逐筆讀；之後開放不影響已經寫好的規格。
+        - **同一種型別**：欄位的 ID 沒變，寬鬆的和嚴格的可以比、可以代入；代入必填的位置時照 D498 查「會不會沒有值」。清單例外：放寬過的清單（自己或裡面的欄位）不是原本那份清單，不能整份代入或放進嚴格的 `record`，要逐筆讀；放寬過的 `record` 裡有放寬過的清單時，整筆也不能和嚴格的比較或代入〔共識：D551〕；之後開放不影響已經寫好的規格。
         - 分級（D472）：形狀不對、寫入時解析不到的欄位是寫入拒絕（A 級）。欄位之後被拿掉、放寬清單的識別欄位是 B 級（`noun.loosen`），修好之前那一項不放寬。`{ noun }` 指錯、繞回自己照沿用名詞的欄位。
       - 現況〔實作：#289〕：`bedrock/expression` 的 wire format 升到格式版本 3，加上 `duration`、`instant`、`text`、`set` 的型別、字面值和運算（`union`、`intersect`、`difference`、`count`，Predicate 的 `contains`、`subset`、`isEmpty`）；`unionOver`、`intersectOver`、識別欄位和 ref 留到建模擴充第 3 步。名詞的型別、公式宣告的型別、試算、範例資料、由名詞產生的 JSON Schema 和例子表都收這四種：時間寫 ISO 8601，照寫的存；集合存 enum 值 ID 的陣列，MCP、JSON Schema 和範例資料寫傳輸值的陣列；`of` 在 MCP 可以寫名詞的 `key`、`tmp:` 代號或 ID，存 ID。
         - 分級（D472）：形狀和字面值寫錯是寫入拒絕；`min` 大於 `max`、端點不在格點上是 B 級；`of` 指到不存在的資源、不是 enum 的名詞是 validate 的 error（`noun.set_of_missing`、`noun.set_of_kind`），指到已刪除的名詞是 warning（`noun.set_of_deleted`），這樣的名詞在公式裡當成沒有型別。公式直接寫的集合型別 `of` 指錯時是同樣的判斷和說明（`expression.reference_missing`、`expression.reference_kind`，已刪除時 `expression.reference_deleted`）：兩者都依衍生索引的資源判斷種類，指到 Feature、Rule 等其他資源是種類錯，公式、enum 值這類內嵌元素的 ID 不是資源，當成不存在；`of` 指錯的公式不編譯，Rule 已刪除時也一樣。存放的集合值（例子表）裡不在 enum 的 ID 是值不合型別。`of` 是結構性引用（名詞的 `type.setOf`、公式的 `expression.setOf`）：只看幾個資源的驗證（寫入回應的 `validation`）讀到集合名詞時一起讀它指的 enum 名詞，結果和整個 Workspace 的驗證相同；enum 名詞改了，Impact 列出用它的集合名詞和 Rule。寫到 enum 名詞時，寫入回應只報寫到的檔案，集合名詞的問題由整個 Workspace 的 validate 報（和其他引用相同）。例子表的值寫入時不知道欄的型別，所以任何字串都收，合不合型別由 validate 檢查；十進位字串的正規化（D369）只套用在數值欄，text 欄的值照寫的存。
@@ -135,7 +143,7 @@
         - ~~**這一步量詞不巢狀**〔共識：D487〕~~（補格式組 2a 照 D487 (2) 預留的方式加上代號之後可以巢狀，見下一點）：`forall`、`exists`、`count(list, where)`、`sum` 都不能放在另一個量詞的每一筆 Predicate 裡，也不能放在另一個 `sum` 的 `of` 裡。
         - **代號和巢狀**〔推得：D487 (2)〕（補格式組 2a）：逐筆的運算（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）都能放在另一個的每一筆裡。`as` 替這一筆取代號，欄位的 `of` 說讀的是哪一筆。例：「每個 View 至少有一個 widget」寫成 `{ op: forall, list: views, as: v, holds: { op: exists, list: widgets, as: w, holds: { op: eq, args: [{ field: view, of: w }, { field: id, of: v }] } } }`。
           - 只讀得到一筆時，`as` 和 `of` 都可以不寫，既有的寫法、存的內容和 digest 不變。讀得到不只一筆時，每個欄位都要寫 `of`。
-          - 代號的寫法和 `key` 相同，只在那個運算裡有效，不能和外面的代號相同。代號重複、不存在、沒寫是哪一筆，寫入就拒絕（A 級）。
+          - 代號的寫法和 `key` 相同，只在那個運算裡有效，不能和外面的代號相同，只差大小寫也算相同（ASCII，和欄位的 `key` 一樣）〔共識：D551〕。代號重複、不存在、沒寫是哪一筆，寫入就拒絕（A 級）。
           - 一筆裡面的清單寫 `list: { field, of?, follow? }`，`follow` 只能往 `record` 裡面走，不能經過 ref。`loosen` 放寬過的名詞裡面的清單也讀得到。
           - `effect` 和性質的 `followUp` 的 `map` 也可以寫 `as`。好幾個 `effect` 改同一個 list 時各取各的代號，比對看內容，不看代號叫什麼。
           - 每一筆裡照舊不能直接寫具名的 Predicate。
@@ -161,7 +169,7 @@
           - **並列**：`limit` 切在分不出先後的幾筆中間，而且它們的結果不同時，求不出值，提醒和取第一筆相同（`formula.order_tied` 等）；結果都相同時不算〔共識：D512〕。公式宣告 `ordered` 時，留下的任何兩筆分不出先後、結果又不同，也求不出值。來源的清單有宣告順序時照原本的順序，不會並列〔共識：D511〕。
           - **超出宣告的範圍**（`formula.result_out_of_range`）：`limit` 算出負數、結果的識別值重複、筆數超過 `maxItems`、某個欄位超出範圍。訊息寫是哪一種。
           - **用筆數寫的排名**：逐筆讀一份清單時，數同一份清單裡同一個值比較大（或比較小）的有幾筆，例如「比它新的不到 10 個」。值相同的幾筆排名也相同，沒有說誰在前，可能多留或少留。求得出值，所以照寫法判斷，在公式、Predicate 是 `formula.rank_tied`，在效果是 `effect.rank_tied`，都是未完成（D 級）。比的是識別欄位，或同一個 `where` 裡另外比了識別欄位的大小或位置，就沒有。那個值在另一個方向也有界限，而且界限是別的一筆算出來的別的值時，數的是一段範圍（前 7 天內的、兩筆之間的），不是排名，也沒有。只認得直接這樣寫的：改用 `sum`、先相減再和 0 比的排名看不出來；範圍的界限寫成 `o.at + 7 >= v.at` 時仍然會報。性質不看：排名在那裡常是必要條件，同分沒有關係。
-          - 還沒有開放：list 名詞的 `definedBy` 指到清單公式（`noun.defined_by_type`）、`effect` 和 `followUp` 把整個 list 名詞設成清單公式。都是 B 級。
+          - 還沒有開放：list 名詞的 `definedBy` 指到清單公式（`noun.defined_by_type`）、~~`effect` 和 `followUp`~~ `followUp` 把整個 list 名詞設成清單公式（`effect` 已由 D518 (1) 開放）。都是 B 級。
           - 現況〔實作：組 2c-2〕：`bedrock/expression` 格式版本 13。
         - **接起幾份清單**〔推得：D497 (1)〕（補格式組 2c-3，格式照 [research/logic-extension](../research/logic-extension.md) §3.2）：清單公式的運算式也可以是 `{ op: "concat", args: [<collect>, …] }`，把每一份的結果依序接起來。例：「寫入之後的定義」是這一批沒有碰到的，加上這一批新增和修改的。
           - 至少一份，每一份都是沒有 `first` 的 `collect`，寫法和規則與單獨一個相同（`where`、`orderBy`、`limit`、`of`、並列、排名的提醒）。整份照抄也寫成 `collect`。`concat` 只能是清單公式的整個運算式。放在別的運算裡、沒有任何一份，或某一份不是這種 `collect`，是寫入拒絕（A 級）；某一份的欄位放不進公式的型別是 B 級。
@@ -179,7 +187,7 @@
     - **由定義算出的名詞**〔共識：D468〕：名詞加選填的 `definedBy`（公式、Predicate 或決策表的輸出），型別要和定義一致。它不是自由的輸入：例子表裡只能是預期欄，下游用算出來的值，操作的 `effect` 不能寫它。一個名詞最多一個 `definedBy`（[research/modeling-extension](../research/modeling-extension.md) §4.1）。
       - **性質的 `followUp` 不能寫它**〔共識：D486〕：比照操作的 `effect`，性質的 `followUp` 寫有 `definedBy` 的名詞是 B 級（D472），擋 merge 和 G2；要改它就改它的定義讀的名詞。
       - **同一批寫入的名稱照整批套用後解析**〔共識：D486〕：`{ output: "表.輸出" }` 和 `definedBy` 一樣，照整批寫完之後的狀態對名稱：同一批新建、改名的表和輸出照寫完之後的名稱對到。例：同一批把輸出 `grade` 改名成 `level`、再新增一個 `grade`，`{ output: "表.grade" }` 指到新增的那個。
-      - **型別要完全相同**〔共識：D485〕：名詞的型別和定義的型別（Predicate 是 boolean、公式是宣告的型別、決策表的輸出是輸出的型別）解析後的種類、scale、幣別、單位、`min`、`max`、`maxLength`、`pattern`（比寫法，寫法不同就算不同〔推得：D485、D497〕）、集合的 `of`、enum 值、可不可以不給〔推得：D485、D498 (1)〕、`onlyIf` 的條件〔推得：D485、D509〕都要相同；名詞沒有 `type` 也算不同。不同是 B 級（D472，`noun.defined_by_type`），擋 merge 和 G2，不能豁免。skill 教公式和輸出的型別寫 `{ noun: <這個名詞> }`，兩邊自然相同；例外是可以不給的名詞由決策表的輸出（或 Predicate）算出：它們一定有值，兩邊永遠不同，要拿掉名詞的 `optional`，訊息這樣寫〔推得：D485、D498 (1)〕。
+      - **型別要完全相同**〔共識：D485〕：名詞的型別和定義的型別（Predicate 是 boolean、公式是宣告的型別、決策表的輸出是輸出的型別）解析後的種類、scale、幣別、單位、`min`、`max`、`maxLength`、`pattern`（比寫法，寫法不同就算不同〔推得：D485、D497〕）、集合的 `of`、集合的 `maxItems`〔共識：D551〕、enum 值、可不可以不給〔推得：D485、D498 (1)〕、`onlyIf` 的條件〔推得：D485、D509〕都要相同；名詞沒有 `type` 也算不同。不同是 B 級（D472，`noun.defined_by_type`），擋 merge 和 G2，不能豁免。skill 教公式和輸出的型別寫 `{ noun: <這個名詞> }`，兩邊自然相同；例外是可以不給的名詞由決策表的輸出（或 Predicate）算出：它們一定有值，兩邊永遠不同，要拿掉名詞的 `optional`，訊息這樣寫〔推得：D485、D498 (1)〕。
       - 現況〔實作：#290〕：存放是 `definedBy: { formula | predicate | output: <ID> }` 其中一個；MCP 寫名稱（輸出寫 `<表的 key>.<輸出的 key>`）或 ID，存 ID，讀回時名稱解析得回同一個目標才寫名稱。形狀不對（`semantic.defined_by_invalid`）、名稱對不到或有歧義（`semantic.defined_by_unresolved`、`semantic.defined_by_ambiguous`）是寫入拒絕（A 級）。
         - 分級（D472）：指到不存在的東西（`noun.defined_by_missing`）、種類不對（`noun.defined_by_kind`）、型別不完全相同（`noun.defined_by_type`）是 validate 的 error；定義所在的 Rule 已刪除是 warning（`noun.defined_by_deleted`）；名詞本身已刪除時都降成 warning。比對 enum 值看值的 ID（各自寫一份同樣的值也不算相同），`min`、`max` 依數值或秒數比，scale 沒寫時當 0。
         - 求值：`definedBy` 指到公式或 Predicate、型別相同、不在循環上的名詞，編譯時換成那個定義，證明和抽樣看得到上下游的關聯；指到決策表輸出的名詞照舊是名詞，值域是輸出的型別（每張表各自檢查，D468 (2)），例子列求值時才照那張表在這一列的決定算。公式和 Predicate 讀 `{ output }` 也一樣：它們自己的檢查看輸出型別的整個值域，例子列用決定的值。作者寫的性質、錨點的 `assume` 和操作的結論不一樣，輸出照表由輸入決定〔共識：D542〕（§6、§7.4）。
@@ -190,7 +198,7 @@
         - 性質的 `followUp` 寫由定義算出的名詞（D486 (1)）報 `property.follow_up_computed`（validate 的 error），這個性質不編譯、不證明、不抽樣，不會因為代換而把錯的主張證成成立。
         - 例子列在路徑上的第 k 步讀上游決策表的輸出（直接讀，或經過由輸出算出的名詞）時，上游的表用第 k 步的 Lifecycle 快照決定：路徑上 guard 的表、不可能組合的逐刻檢查都一樣；預期欄用路徑走完的狀態。
     - **欄位和 enum 值**〔共識：D358〕：list 的欄位 `{ id, key, title?, type }`、enum 的值 `{ id, value, title? }` 都是帶工具配發 UUIDv7 的元素，引用存 ID，改名只改名詞。欄位的 `key` 和名詞的 `key` 寫法相同；enum 值只有一個傳輸值 `value`，任意不空的一行字串（例如 `IN_PROGRESS`），MCP、儲存格的 key 檢視和 JSON Schema 都用它。
-      - MCP 的 key 檢視寫欄位的 `key` 和 enum 的 `value`，enum 的值可以只寫字串；整份取代時元素依 `id` 對應，沒有 `id` 時沿用同一個名詞裡同 `key`（欄位）或同 `value`（enum 值）的元素的 ID〔推得：D342、D358〕。
+      - MCP 的 key 檢視寫欄位的 `key` 和 enum 的 `value`，enum 的值可以只寫字串；整份取代時元素依 `id` 對應，沒有 `id` 時沿用同一個名詞裡同 `key`（欄位）或同 `value`（enum 值）的元素的 ID〔推得：D342、D358〕。欄位只和同一層、同一筆裡的比，例如寄送地址的 `city` 只對到寄送地址的 `city`〔共識：D551〕。
         - 欄位的 `key` 用 ASCII 小寫比對：`orderId` 改成 `orderID` 沿用同一個欄位的 ID，是改名；enum 的 `value` 是資料，分大小寫比對〔共識：D374〕。
       - 欄位的 `key` 和 enum 的 `value` 是由名詞產生的 JSON Schema 和範例資料用的資料契約，所以名詞的 digest 包含它們〔推得：D340、D358〕。
       - enum 的值去掉前後的空白之後不能是空的，和文字片段的規則一致〔共識：D370〕。
@@ -200,7 +208,7 @@
       - decision 的 decimal 輸出值域收到 integer 或 number 的值時，輸出的 `type` 寫成 `decimal`，值的寫法照舊；既有的值域不受影響〔共識：D369〕。
     - **單位**〔共識：D359〕：`integer`、`decimal`、`money`（包括 list 的欄位）可以帶選填的 `unit`，單位的指數是型別的一部分，沒有 `unit` 就是無量綱。單位名稱由作者自訂（`kg`、`g`、`箱`、`件`、`點數` 都可以），每個名稱是獨立的基本單位。沒有隱含的換算：`kg + g` 是 `UNIT_MISMATCH`，換算寫成帶單位的字面值或常數（`packagingWeight ÷ 1000 g/kg`）。加減、比較、`min`、`max` 要同單位；乘除把指數相加減（`parcelWeight × feePerKg` 的結果是 TWD）。單位只是型別檢查，值照舊是精確的十進位。
       - 存放的形式〔推得：D359〕：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`，每公斤的運費是 `{ "type": "money", "currency": "TWD", "scale": 0, "unit": { "kg": -1 } }`。指數 0 不存，指數全部抵銷時省略 `unit`，所以同一個單位只有一種寫法。
-      - 幣別照舊是 money 的 `currency`，不放進 `unit`；money 現有的規則不變：不同幣別不能相加或比較、money 乘 money 不合法、同幣別相除時幣別抵銷，`unit` 照乘除的規則另外計算〔推得：D359、D367〕：D359 的例子把 `feePerKg` 寫成幣別 TWD 加上單位 kg⁻¹，D367 的 `unit` 字串也不含幣別，幣別和單位是兩件事；money 本身的規則照 D326。
+      - 幣別照舊是 money 的 `currency`，不放進 `unit`；money 現有的規則不變：不同幣別不能相加或比較、money 乘 money 不合法、同幣別相除時幣別抵銷，`unit` 照乘除的規則另外計算〔推得：D359、D367〕；不同幣別相除、用數值除以金額也是型別錯誤，需要匯率時寫成另外的數值名詞〔共識：D551〕：D359 的例子把 `feePerKg` 寫成幣別 TWD 加上單位 kg⁻¹，D367 的 `unit` 字串也不含幣別，幣別和單位是兩件事；money 本身的規則照 D326。
         - money 和不帶幣別的數值相加、比較或流進對方的位置，也是不同幣別（`CURRENCY_MISMATCH`），expression 和 decision 相同〔推得：D326、D359〕：只有一套純量型別，「不同幣別不能相加或比較」裡不帶幣別也是一種幣別。
       - 其他運算〔推得：D359〕：`if` 的兩支、`in` 的選項要同單位；`round` 和 `sum` 保留單位；公式宣告的型別要和推出的單位相同；名詞的 `min`、`max` 是名詞自己的單位。boolean、enum 寫了 `unit` 是寫入拒絕。
     - **enum 的比較**〔共識：D375〕：`eq`、`neq`、`in`（每個選項）比較的兩邊都是 enum 時，值的集合完全沒有交集就是 `TYPE_MISMATCH`（enum 字面值的型別是它那一個值）。比較的一邊是 `if` 時，每一支分別和另一邊檢查（巢狀的 `if` 遞迴展開）。`if` 本身的兩支一律取聯集，不在 `if` 報錯，由公式宣告的型別檢查。`coalesce` 和 `if` 相同，但是值都在其他運算元裡的替代值（「沒給時當成 closed」的 closed）不必和另一邊有交集〔推得：D375、D498 (1)〕。SpecDesk 裡不同名詞的值是不同的元素（D358），所以效果等於不同名詞的 enum 不能比較。錯誤的歸屬和其他型別錯誤相同：~~閉包都在同一條 Rule 裡時寫入拒絕，用到別的資源時是 validate 的 error~~（2026-12-18 由 D472 修訂：不論閉包在哪裡都是 B 級，不擋寫入，validate 報 error、擋 merge）；規則本身是通用的型別規則，放在 `bedrock/expression`（D344）。
@@ -233,9 +241,14 @@
     - 公式引用沒有型別的名詞、範例資料以沒有型別的名詞當型別，是目標種類不對的 validate error（只有有型別的名詞有值可以算或比對）〔推得：D110、D333、[21](../cross-cutting/21-relations.md) §4〕。
 - **操作**〔共識：D463〕：新的語意節點種類，一個操作一個檔案，不屬於 Feature。欄位是 `key`（進 Workspace 的名稱空間）、`title`、`params`（呼叫時帶進來的名詞，每次呼叫各自取值）、有順序的 `outcomes`、`notes`、`derivedFrom`。細節和例子見 [research/modeling-extension](../research/modeling-extension.md) §1。
   - 結果是元素 `{ id, key, code, title, kind, source?, changes, events?, creates? }`：`code` 是對外的代碼（任意不空的一行字串，比照 enum 的 `value`）；`kind` 是 `success` 或 `failure`；只有失敗的結果可以寫 `source: "environment"`（由外部系統決定）；`changes` 是這個結果會改的名詞，沒列的維持原值；`events` 是觸發的 Lifecycle 事件 `[{ lifecycleId, event, whenUnavailable? }]`，成功和失敗的結果都可以觸發，也可以同時觸發好幾份 Lifecycle；`creates` 建立一個新的主體〔共識：D463〕。
+    - 失敗的結果也可以有 `creates`，例如失敗後開工單〔共識：D552〕。
+    - `params`、`changes` 沒有內容時可以省略，等於空的，讀回來是空的清單〔共識：D552〕。
+    - `params` 不能列有 `definedBy` 的名詞，是 B 級：參數只能是呼叫的人給的值〔共識：D552〕。
+    - `changes` 可以列有 `definedBy` 的名詞，表示它會跟著變，不用另外寫怎麼算〔共識：D552〕。例子：改了「已用」，「剩餘額度」也列進來，讀的人直接看得到。
+    - `events` 只能列公開事件；寫 Lifecycle 內部的事件當成指錯事件，可以先存下來，擋 merge（B 級）〔共識：D552〕。
   - digest 比照名詞（D340），只排除 `notes`、`derivedFrom`〔共識：D463〕。交接把操作當成定義，照 D362 遞移展開〔推得：D362、D463〕。
   - 條件、權限、改了什麼寫成錨在操作上的 Rule（§7.3）；結果的合成和檢查見 §7.4「操作的結果」〔共識：D463〕。MCP 工具、沒有 HTTP 的平台行為也是操作，不必先寫成 API（16 章）〔推得：D463〕。
-  - 結果的唯一性〔推得：D358、D341、D374、D463、D472〕：`code` 在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358）；結果的 `key` 在這個操作裡不重複，比對用 ASCII 小寫（比照元素的 `key`，D341、D374）；至少一個結果。違反都是同一個資源裡的欄位錯誤，寫入時拒絕（A 級，D472）。
+  - 結果的唯一性〔推得：D358、D341、D374、D463、D472〕：`code` 在這個操作裡不重複、分大小寫（比照 enum 的 `value`，D358）；結果的 `key` 在這個操作裡不重複，比對用 ASCII 小寫（比照元素的 `key`，D341、D374）；操作和結果的 `key` 能用的字都照名詞的 `key`〔共識：D552〕；至少一個結果。違反都是同一個資源裡的欄位錯誤，寫入時拒絕（A 級，D472）。
   - 結果可以列出交給呼叫端的名詞〔共識：D515〕：`returns: [<名詞>…]`。例如檢查用完上限時，交回設定的名稱和現在的值。設計見 [research/logic-extension](../research/logic-extension.md) §4.1。
     - 寫法〔推得：D515、D463〕：選填，寫了就至少一個、不重複，是集合。
     - 回傳的資料只屬於這一次呼叫，不存下來〔共識：D515〕。同一個名詞在同一個操作裡不能又在 `returns`、又在 `params` 或任何一個結果的 `changes`（A 級）〔推得：D515〕。
@@ -250,7 +263,7 @@
       - 有 `definedBy` 的列在別的操作的 `params` 也是 B 級〔推得：D515〕。
       - 診斷是 `operation.changes_returned_noun` 和 `operation.param_computed_returned_noun`〔推得：D515、D472〕：位置在 `changes`、`params` 的那一項，回傳它的那個操作在 `returns` 的那一項也報一筆，所以改哪一邊、交接帶到哪一邊都看得到。已軟刪除的操作不算。
       - 好幾個操作可以回傳同一個名詞，同一個操作的好幾個結果也可以〔推得：D515〕。
-      - 列在 `returns`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞另外是未完成〔推得：D515、D472〕（`operation.return_not_computed`，D 級，位置是 `/outcomes/<i>/returns/<j>`），不擋 merge。`source: "environment"` 的結果也報：它發不發生由外部系統決定，發生之後回傳什麼還是規格的內容。
+      - 列在 `returns`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞另外是未完成〔推得：D515、D472〕（`operation.return_not_computed`，D 級，位置是 `/outcomes/<i>/returns/<j>`），不擋 merge。`source: "environment"` 的結果也報：它發不發生由外部系統決定，發生之後回傳什麼還是規格的內容。已刪除的名詞不報，只有「引用已刪除」那一筆警告〔共識：D552〕。
       - 列在 `changes`、沒有 `effect` 設它、也沒有 `definedBy` 的名詞也是未完成〔共識：D530〕（`operation.change_not_computed`，D 級，位置是 `/outcomes/<i>/changes/<j>`，`target` 是名詞），不擋 merge。每個名詞一筆，`source: "environment"` 的結果也報，已刪除的名詞不報。模型只知道它會變、不知道變成什麼，所以操作後的值都沒有查。系統挑的名詞不報：它不能列在 `changes`，同一個操作的由寫入檢查報（`semantic.operation_choice_conflict`），別的操作的由 `operation.changes_chosen_noun` 報〔推得：D524、D530〕。別的操作回傳的名詞也不報：它留在 `changes` 就會被 `operation.changes_returned_noun` 擋，寫了 `effect` 也一樣，所以訊息不教人寫 `effect`；讀它的 invariant 的 `anchor.invariant_not_checked` 說要從 `changes` 拿掉，把回傳的值存進另一個名詞再讀〔推得：D515、D530〕。
       - 回傳的 list 名詞整份換成一個清單公式：`set: { <list 名詞>: { formula: <清單公式> } }`。`map`、`edit` 改的是清單原本的內容，操作前沒有，所以是 `effect.reads_returned_noun`（B 級）。
         - 目前的限制：`record` 或清單的一筆裡面的清單還寫不出怎麼算，只有可以不給的能寫成「沒有」；每一筆裡面有清單，或有文字、整數、識別值的集合的 list 名詞，也還不能整份換掉。
@@ -264,6 +277,7 @@
       - 沒有任何清單直接拿它當識別值，或某份清單的識別值是用它算出來的（`if` 的一支、加一、整份換掉的清單公式、改識別欄位）時，提醒（D 級，`operation.fresh_not_compared`）〔共識：D524 (2)〕〔推得：D472〕。同一份清單另外也有直接用它的，或識別值的型別和它不同、比不了的，也提醒〔推得：D524 (2)〕。算出來的識別值不給限制，也不當成已經不同。
     - 每個挑的名詞要有 `fresh`，或有讀到它的 `choice` Rule，否則是 B 級（`operation.choice_unconstrained`）〔共識：D524 (5)〕。
     - 挑的名詞只屬於這一次呼叫〔共識：D524 (6)〕。同一個操作的 `params`、任何結果的 `changes`、`returns` 不能列它（A 級）；別的操作的 `changes` 列它（`operation.changes_chosen_noun`）、它有 `definedBy`（`operation.choice_computed`）是 B 級。要存下來，用 `effect` 寫進另一個名詞。
+      - 檢查別的操作有沒有用錯時，不算已經刪除的操作；復原那個操作時才會報〔共識：D552〕。
       - 好幾個結果可以挑同一個名詞，別的操作可以把它列在 `params`，也可以自己挑它〔推得：D524、D515〕。
       - condition、permission 發生在挑之前，讀它是 B 級（`anchor.operation_reads_chosen_noun`）；沒有挑它的結果的 `effect`（`effect.reads_unpicked_noun`），錨在那個結果上的 invariant、`choice`（同樣是 `anchor.operation_reads_chosen_noun`）讀它也是。沿定義讀到也算〔共識：D524 (6)〕〔推得：D515〕。
       - 別的操作讀它：那個操作自己沒有把它列在 `params`、`changes`、`returns`、`choices`，也沒有任何操作把它列在 `changes` 時，那裡沒有它的值，是 B 級（`anchor.operation_reads_unsourced_noun`、`effect.reads_unsourced_noun`）〔共識：D528〕。condition（包括決定結果的決策表）、permission、`effect`、invariant、`choice` 都一樣，沿定義讀到也算〔共識：D528〕。有 `definedBy` 的不在這裡報，它在挑它的操作上已經是 B 級；讀到它的 invariant 的證明不升覆蓋的層級〔推得：D523 (2)、D528〕。
@@ -294,6 +308,7 @@
       - 其他帶 ID 的內嵌元素同樣適用 D352、D356 的規則〔推得：D57、D352、D356〕：MCP 寫入時元素帶的 `id` 在持有它的地方找不到，只要是格式正確的小寫 UUIDv7、在這個元素的唯一範圍裡沒有別的元素使用，就當成這個元素的 ID；格式不對、同一次寫入重複明寫、別的元素正在使用照舊拒絕。理由和 D352、D356 相同：衝突時把自己的版本寫回、或刪掉之後帶原本的 ID 加回，引用不會斷。唯一範圍跟著元素的引用方式：
         - 只用自己的 ID、從別的資源引用的元素（公式、Predicate、決策表和它的輸出，`{ formula }`、`{ predicate }`、例子表的 `{ output }`），範圍是整個 Workspace，和例子列相同（20 §7）。
           - 這些元素和例子列的 ID 在整個 Workspace 裡唯一，也不能借用名詞的欄位、enum 值這類持有者範圍元素的 ID：寫入時帶的 `id` 是某個名詞的欄位或 enum 值的 ID 時，寫入拒絕（D57、D352、D356）〔共識：D453〕。
+          - 操作的結果也是〔共識：D552〕：結果的 ID 在整個 Workspace 不能重複，複製時沒有換 ID，寫入時拒絕；每個 ID 都只指到一個結果。
         - 只和持有它的元素一起引用、或只在持有它的元素裡引用的元素（名詞的欄位和 enum 值，引用時先由欄的來源或 `sum` 的 list 決定名詞；決策表的輸入欄、規則、不可能的組合；例子表的欄；作者撰寫的性質），範圍是持有它的名詞、決策表、Scenario 或 Rule，和 Lifecycle 的元素相同（D352）；跨檔案的重複照樣由 validate 報出（20 §7）。
   - 格式的版本：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
     - 2026-12-09 由 D366 修訂：`schemaVersion` 對應的是 SpecDesk 的結構化內文格式（決策表、公式、Predicate、例子表、Lifecycle 元素）；`bedrock/expression`、`bedrock/decision` 的格式各自匯出版本號，是編譯器的目標，bedrock 的格式改了只改編譯器〔共識：D366〕。
@@ -317,7 +332,7 @@
 - **第 1 階段新增的欄位**〔共識：D250〕：表格的欄位之外，Rule~~ 和 Clause~~ 選填 `anchors`（錨定到 Lifecycle 的事件或狀態，見 §7.3）和 `decisionTable`（決策表內文，見 §8）；Scenario 選填 `eventPath`（Lifecycle 的事件序列，見 §7.5）。三者都是結構性引用或資源內容，不是新的關係（[21](../cross-cutting/21-relations.md) §2）。同一批寫入裡新建的節點用暫時代號互相引用（[24](../cross-cutting/24-mcp-skills.md) §1）。
 - **寫入時就拒絕的錯誤**〔共識：D250〕：~~資源本身就看得出來、和其他資源無關的錯誤，寫入時拒絕；牽涉其他資源的照 D110 只產生診斷。~~拒絕的有：
   - 2026-12-18 D472 之後 A 級的範圍〔共識：D472〕：同一個資源內部的結構錯誤照舊在寫入時拒絕，包括裡面的重複、欄位組合不允許、引用同一個資源裡不存在的元素（例子列的 key 不是這個例子表的欄、值的佔位指向不是這個例子表的欄、決策表的規則引用不存在的輸出、錨點的種類和目標的組合不允許）、必填的部分是空的；型別、單位、scale、值不合型別、循環這類語意錯誤即使在同一個資源裡也是 B 級，不擋寫入。下面各條和 §2 例子表、§7.3、§8 的寫入拒絕清單照這一條讀；已經逐條加註的照註記。
-  - 2026-12-18 由 D472 修訂：級別由問題的性質決定，不由在哪裡看到、閉包在哪裡決定。寫入時只拒絕 A 級的無法存放（形狀、字面值、`key` 解析不到 ID、存放的大小上限、同一個資源內部的結構錯誤（範圍見上一條）、這次寫入新加、會讓 Workspace 名稱空間的名稱解析不唯一的重複）；B 級的資料不一致（目標不存在、種類不對、型別、單位、循環（即使在同一個資源裡）、兩個變更集各自加、merge 時才出現的名稱空間重複、值不符合型別、型別定義自己矛盾、例子列缺欄位要的值等）不擋寫入，回應附診斷，validate 報 error、擋 merge 和 G2；寫入的回應照舊附上所有級別的診斷。六級的定義見 [21](../cross-cutting/21-relations.md) §4「問題的分級」〔共識：D472〕。下面的清單裡改成 B 級的各自註明。
+  - 2026-12-18 由 D472 修訂：級別由問題的性質決定，不由在哪裡看到、閉包在哪裡決定。寫入時只拒絕 A 級的無法存放（形狀、字面值、`key` 解析不到 ID、存放的大小上限、同一個資源內部的結構錯誤（範圍見上一條）、這次寫入新加、會讓 Workspace 名稱空間的名稱解析不唯一的重複）；B 級的資料不一致（目標不存在、種類不對、型別、單位、循環（即使在同一個資源裡）、兩個變更集各自加、merge 時才出現的名稱空間重複、值不符合型別、型別定義自己矛盾、例子列缺欄位要的值等）不擋寫入，回應附診斷，validate 報 error、擋 merge 和 G2；寫入的回應照舊附上所有級別的診斷；整批寫入被拒絕時只列讓它被拒絕的，修好再寫時才會看到其他的〔共識：D552〕。六級的定義見 [21](../cross-cutting/21-relations.md) §4「問題的分級」〔共識：D472〕。下面的清單裡改成 B 級的各自註明。
     - 現況〔實作：#288〕：照上面兩條改了，從寫入拿掉的檢查列在 [21](../cross-cutting/21-relations.md) §4「問題的分級」的現況；寫入回應的 `validation` 照舊附上這些 error。
   - ~~Scenario 的步驟順序不是 `Given* → When+ → Then+`（spec-tool 也是寫入時拒絕）；~~ D331 之後步驟分成三段，結構上就是合法的順序，不需要這項檢查（下方「內部模型和 Gherkin 分開」）〔推得：D331〕；Scenario 的 `when`、`then` 是空的照樣拒絕；
   - 關係的目標存在但種類不在允許範圍內，或同一個關係重複；只檢查這次寫入新加的關係；原本就有、因為目標改變~~（例如 Rule 和 Clause 互轉）~~或繞過服務而變成種類不對的關係，牽涉其他資源，照 D110 只產生診斷〔推得：D110、D250〕（2026-12-18 由 D472 修訂：種類不對是 B 級，不擋寫入；同一個資源裡重複的關係是 A 級，照舊拒絕）；
@@ -394,6 +409,7 @@
     - 每一段的第一步用那一段的關鍵字（Given、When、Then），其餘用 And〔推得：D66、D331〕。
       - 步驟的文字照讀取的顯示（[21](../cross-cutting/21-relations.md) §2「顯示」，D258）接成一行：文字片段原樣，名詞的引用換成名詞的 `title`。名詞已軟刪除時照樣用它的 `title`（已軟刪除的目標只警告，D110）；名詞不存在時寫 ID，和不存在的 `demonstrates` 目標照列一樣由 validate 標出；目標種類不對時寫它的顯示文字〔推得：D110、D250、D258〕。
       - 接起來的步驟不是一行（引用目標的顯示文字有換行，例如步驟引用了 title 可以多行的 Story，這是種類不對、validate 擋 merge 的 error）時整個匯出拒絕，和範圍內的 Scenario 不合法時一樣，不產生讀回來和寫出去不同的檔案；寫出來會被讀成另一個關鍵字的檢查也看接起來的文字〔推得：D165、D250、D331〕。
+      - 例子表有列缺值時整個匯出拒絕，列出缺值的列，不跳過那幾列〔共識：D552〕。
     - 內容是 `demonstrates` 範圍內節點（Feature 本身和它的 Rule~~；Contract 本身和它的 Clause~~）的手寫 Scenario。每個 Scenario 帶 `@spec:id:<id>` 和每個 `demonstrates` 目標的 `@spec:demonstrates:<id>` tag（已軟刪除的目標不列，範圍外的目標照列〔推得：D252〕），沿用 spec-tool 的寫法和只有這兩種 tag 的限制。
       - 例子表的列是例外：每一列匯出成自己的 Scenario，帶 `@spec:id:<列的 ID>`，另外加 `@spec:examples:<Scenario ID>`〔共識：D321〕。
     - 關鍵字語言是參數，預設英文；只接受 Gherkin 官方支援的語言代碼。
@@ -483,7 +499,7 @@
 | 畫面 | 內容 | 用途 |
 | --- | --- | --- |
 | 大綱樹 | ~~Story → Feature → Rule；Contract → Clause（D336 拿掉）；Scenario 列在它 `demonstrates` 的節點底下~~ 2026-12-18 由 D457 修訂：使用者目標 → 章 → Feature → Rule，加上附錄；Scenario 改從 Feature 頁看（下面「規格大綱」） | 瀏覽和撰寫時掌握整體結構 |
-| 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、~~`governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：錨定的語意操作和實現它的 API operation）、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature~~、Partition~~ 篩選（2026-12-19 由 D475 修訂：語意節點不分前後台；啟用 UI 模組之後要不要能用應用篩選，第 2 階段設計時定〔時機已定：D116〕） |
+| 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、~~`governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：錨定的語意操作和實現它的 API operation）、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算；UI 的缺口只看正式 View，只有 Flow 實現的照樣列出，但是算缺口（D549） | 審查和 G2 前找缺口；可以用 Feature~~、Partition~~ 篩選（2026-12-19 由 D475 修訂：語意節點不分前後台；啟用 UI 模組之後要不要能用應用篩選，第 2 階段設計時定〔時機已定：D116〕） |
 | 局部關聯圖 | 以一個節點為中心，畫出一到兩層的關聯和結構性引用 | 看某條 Rule 或某個 View 牽動哪些資源；和 Impact（[21](../cross-cutting/21-relations.md) §5）共用衍生索引 |
 
 - 不做全域關聯圖：節點一多就無法閱讀。
@@ -499,28 +515,29 @@
 - **章**〔共識：D457〕：新的選填分組，只有一層，照產品流程排序。Feature 帶自己的所屬章和由工具配發的 rank，做法比照 Rule（§2「每個 Rule、Clause 一個檔案」）；章本身的順序存成一份有順序的清單。~~欄位名稱和放在哪個檔案設計時定。~~
   - 存法〔共識：D460〕：章的清單存在 `semantic/chapters.json`，內容是 `{ chapters: [{ id, title }] }`，陣列的順序就是章的順序。章的 ID 由工具配發（D57），改標題不影響 Feature。兩個變更集同時改這個檔案，照 D176 是衝突。
   - Feature 的欄位和順序〔共識：D460〕：選填的 `chapter`（章的 ID）和工具配發的 `rank`。`rank` 比照 Rule：只在同一章裡比，沒有分章的 Feature 在「未分章」組裡比，同值照 ID。`chapter`、`rank` 都不算進 digest；只改 `chapter` 也不讓引用這個 Feature 的節點在 Impact 裡受影響，比照只改順序（D254）和 `notes`（D271）。`chapter` 指到清單裡沒有的章時，validate 給 warning、不擋 merge，這個 Feature 排進「未分章」。
-  - MCP〔共識：D460〕：`write_semantic_nodes` 加一種操作 `chapters { list: [{ id?, alias?, title }] }`，整份取代章的清單，帶 expectedRevision；沒有 `id` 的是新章，可以帶暫時代號 `alias`（`tmp:` 開頭，比照 `create`），同一批的其他操作用這個代號指它。Feature 的 `create` 和 `move` 照 Rule 的寫法帶 `place`（同一章裡的最前、最後、某個 Feature 之前或之後），`move` 可以改 `chapter`；`update` 保留 `chapter` 和 `rank`，`data` 帶 `chapter` 時拒絕；呼叫端不寫 `rank`。`get_semantic_outline` 照章的順序回傳每章的 Feature（照 `rank`），最後是未分章。
+  - MCP〔共識：D460〕：`write_semantic_nodes` 加一種操作 `chapters { list: [{ id?, alias?, title }] }`，整份取代章的清單，帶 expectedRevision；沒有 `id` 的是新章，可以帶暫時代號 `alias`（`tmp:` 開頭，比照 `create`），同一批的其他操作用這個代號指它。Feature 的 `create` 和 `move` 照 Rule 的寫法帶 `place`（同一章裡的最前、最後、某個 Feature 之前或之後），`move` 可以改 `chapter`；`update` 保留 `chapter` 和 `rank`，`data` 帶 `chapter` 時~~拒絕~~和現在相同就接受，不同才拒絕，換章用 `move`〔共識：D550〕；`place` 指到不在這一章的 Feature 時整批拒絕，由呼叫的人重新指定〔共識：D550〕；呼叫端不寫 `rank`。`get_semantic_outline` 照章的順序回傳每章的 Feature（照 `rank`），最後是未分章。
   - 現況〔實作：#283〕：`semantic/chapters.json` 是儲存引擎認得的單檔資源（分類 semantic，衝突照 D176），內容不合法時 merge 前的驗證是 error。`chapters` 操作一批只能有一個；檔案存在之後要帶 `expectedRevision`，還沒有檔案時不帶；清單裡的 `id` 要是現在清單裡的章。拿掉還有 Feature 的章時，寫入的回應對那些 Feature 帶 `semantic.chapter_missing` 的 warning；那些 Feature 放置時和讀取一樣算在未分章那一組（`chapter` 照這一批的章清單換算成有效的章）。Feature 的 `move` 帶 `chapter: null` 時搬到未分章；`update` 的 `data` 帶和現在相同的 `chapter`、`rank` 時照樣接受，不同時拒絕（`semantic.position_changed`，比照 Rule 的 `parent`）。`get_semantic_outline` 的回應另外帶章的清單和它的 revision，Feature 帶 `chapter`、`rank`。
     - 沒有 `rank` 的 Feature〔共識：D477〕：D460 之前寫的 Feature 沒有 `rank`，照 ID 排在同一組的最前面。放在最後（預設）或有 `rank` 的成員旁邊，只寫新的（或被搬的）那一個；放在沒有 `rank` 的成員之間或前面時，才替排在它後面、沒有 `rank` 的那幾個補上。這是暫時的相容，程式裡標明 `specdesk-spec` 的 Feature 補齊 `rank` 之後移除。
-    - 變更集的差異〔共識：D477〕：`chapter`、`rank` 不算進 digest，只改它們不讓引用方受影響；`get_changes` 和 Workbench 變更集頁照樣列出搬章（`movedFrom` 是原本的章，從未分章搬來是 `null`）和重排（`reordered`），章的清單另列一筆（`kind: chapters`，帶加了、拿掉、改名的章和順序有沒有變，拿掉的章另外帶 base 的名稱，`affectsReferrers` 是 false；不算進變更集頁「共 N 個語意節點」）。只搬章或重排的 Feature 不算改變交接的 `readiness`。
+    - 變更集的差異〔共識：D477〕：`chapter`、`rank` 不算進 digest，只改它們不讓引用方受影響；`get_changes` 和 Workbench 變更集頁照樣列出搬章（`movedFrom` 是原本的章，從未分章搬來是 `null`）和重排（`reordered`），章的清單另列一筆（`kind: chapters`，帶加了、拿掉、改名的章和順序有沒有變，拿掉的章另外帶 base 的名稱，`affectsReferrers` 是 false；不算進變更集頁「共 N 個語意節點」）。章的「順序有變」只看前後都在的章有沒有先後對調，在中間加一章不算〔共識：D550〕。只搬章或重排的 Feature 不算改變交接的 `readiness`。
     - 只搬章或只重排的 Feature 不算 D149 的「這個變更集也改到它」〔推得：D460、D477〕：章和 `rank` 只用來顯示，不算進 digest（D460）；D346 的「搬到另一個 Feature 算改到」是 Rule 換了所屬、語意變了，章不是。
 - **節點檢視的分層和兩種模式**〔共識：D435〕：Workbench 的節點檢視（大綱樹點一個節點時看到的內容）分四層：第 1 層一句話（Story 的句子、Feature 的 summary、Rule 的 statement）；第 2 層一個例子；第 3 層完整內容，按了才展開；第 4 層檢查結果和作者用的資訊。閱讀模式顯示第 1、2 層，第 3 層按了才展開，第 4 層不顯示，但節點有已知矛盾或缺口（§7.4）時照樣用一行寫出來；作者模式全部顯示。選擇記在瀏覽器。這只改節點檢視，上面三種畫面、MCP、validate 和交接都不變（大綱樹 2026-12-18 由 D457 修訂，見上面「規格大綱」）。
   - ~~**Feature**：閱讀模式整頁換成閱讀畫面：Story 的句子和 summary → 主情境（§2「Feature 的主情境」）和它在狀態圖上的路徑 → Rule 照 `rank` 排，每條是 statement 加一個例子 → 其他 Scenario 各一行。~~ 2026-12-18 由 D457 取代，見下面「Feature 頁」。
-  - **Rule**：第 1 層 statement 和一行問題；第 2 層依內文的種類：決策表取一條規則寫成句子，公式或 Predicate 取一列例子算出結果，只有錨點時是狀態圖的一小段（錨在名詞上的寫名詞和欄位〔推得：D435 (4)〕），都沒有時寫「還沒有例子」；第 3 層是完整的決策表（照樣是表格，真假顯示成「是／否」）、公式、全部的例子和 Scenario；錨點、檢查結果、沒有標示的數字（D413）、診斷和 `key` 只在作者模式顯示。
+  - **Rule**：第 1 層 statement 和一行問題；第 2 層依內文的種類：決策表取一條規則寫成句子，公式或 Predicate 取一列例子算出結果，只有錨點時是狀態圖的一小段（錨在名詞上的寫名詞和欄位〔推得：D435 (4)〕，錨在操作上的寫操作的名稱和結果，例如「送出訂單：庫存不足」〔共識：D550〕），都沒有時寫「還沒有例子」；同時有決策表和公式時用決策表；有公式、但是一列例子都沒有時寫「還沒有例子」，不改用錨點〔共識：D550〕；第 3 層是完整的決策表（照樣是表格，真假顯示成「是／否」）、公式、全部的例子和 Scenario；錨點、檢查結果、沒有標示的數字（D413）、診斷和 `key` 只在作者模式顯示。
   - **Scenario**：第 1 層 title 和一行；第 2 層是步驟（填入一列例子的值）和一張小狀態圖，`eventPath` 走的路徑上色、事件編號；第 3 層是完整的例子表和狀態圖。步驟裡的值的佔位（§2「值的佔位」，MCP 寫成 `{{value:<欄>}}`）在閱讀模式填第一列例子的值，第 3 層顯示成欄名的小標籤。
   - **Lifecycle**：列出 `eventPath` 經過它的 Scenario，點一個在狀態圖上標出它的路徑；先做靜態的路徑，逐步播放之後再說。狀態圖顯示狀態的 `title`（§7.2），沒有時顯示 `key`；敘述在滑過和第 3 層顯示。
   - **名詞的引用**：statement、定義和步驟裡的名詞引用，滑過或點一下顯示定義和型別。
   - **留言的 pin**：節點和例子列的留言串（`{ node }`、`{ node, row }`，[27](../cross-cutting/27-review.md) §3，D422）在目標上用小 pin 表示：滑過目標出現開留言串的圖示，有留言串時目標上有 pin 和數量，點開才看到留言串。更細的目標（決策表的一條規則、statement 的一句、Lifecycle 的狀態）要新的錨點形狀，之後另外決定。
-  - 細節〔推得：D439〕：第一次打開是閱讀模式；模式只有一個，所有節點共用，記在 `localStorage`。Story 的句子由 actor、goal、value 組成；Feature 的閱讀畫面用 `motivates` 這個 Feature 的 Story。「一行問題」只算這個節點自己的已知矛盾和缺口。Rule 的第 2 層取第一個示範它、有例子表的 Scenario 的第一列；決策表取~~第一條規則~~作者用 `decisionTableExample` 指定的規則，沒有寫時取第一條〔共識：D440〕（§8「決策表的例子」）。
+  - 細節〔推得：D439〕：第一次打開是閱讀模式；模式只有一個，所有節點共用，記在 `localStorage`。Story 的句子由 actor、goal、value 組成；Feature 的閱讀畫面用 `motivates` 這個 Feature 的 Story。「一行問題」只算這個節點自己的已知矛盾和缺口。Rule 的第 2 層取第一個示範它、有例子表的 Scenario 的第一列，「第一個」照 ID〔共識：D550〕；決策表取~~第一條規則~~作者用 `decisionTableExample` 指定的規則，沒有寫時取第一條〔共識：D440〕（§8「決策表的例子」）。
 - **Feature 頁**〔共識：D457〕：取代 D435 的 Feature 閱讀畫面，用情境切換器檢視。
   - 頁首〔共識：D460〕：保留 D439 第 (2) 點，先放 summary，再放每個 `motivates` 這個 Feature 的 Story 各一句，下面是情境切換器。沒有 Scenario 時切換器只有「全部」，寫「還沒有情境」，Rule、名詞、Lifecycle 照樣列出。
-  - 切換器預設「全部」；關鍵情境（§2「Feature 的關鍵情境」）各是一個分頁，其他情境收進選單；手機上是下拉選單。沒有設定關鍵情境時只有「全部」。
-  - 和這個 Feature 有關的 Rule、名詞、Lifecycle 全部列出。切到某個情境時，跟它有關的項目亮起、其他變淡；另外有「只看相關」的開關。
+  - 切換器預設「全部」；關鍵情境（§2「Feature 的關鍵情境」）各是一個分頁，其他情境收進選單；手機上是下拉選單。沒有設定關鍵情境時分頁只有「全部」，其他情境仍然在選單裡，每一個都選得到〔共識：D550〕。
+  - 和這個 Feature 有關的 Rule、名詞、Lifecycle、操作〔共識：D550〕全部列出。切到某個情境時，跟它有關的項目亮起、其他變淡；另外有「只看相關」的開關。
     - 範圍〔共識：D460〕：其他情境是示範這個 Feature 或它的 Rule 的 Scenario，扣掉關鍵情境。有關的 Rule 是自己的 Rule（照 `rank`），加上 `constrains` 指向這個 Feature 或它的 Rule 的其他 Feature 的 Rule；後者另列一組「其他 Feature 的約束」，示範那些 Rule 的 Scenario 不算進來。名詞是自己的 Rule（statement、公式、Predicate、決策表）和情境（步驟、例子欄）直接引用的，不遞移展開。Lifecycle 是自己的 Rule 錨定或決策表條件指到的，加上情境的 `eventPath` 和例子表狀態欄指到的。
+    - 操作另外列一組：自己的 Rule 說到的操作，例如錨定的；名詞也包括自己的 Rule 的操作效果（`effect`）和資料形狀（`shape`）用到的〔共識：D550〕。
   - 和情境有關的判斷：Rule 分兩種強度，情境 `demonstrates` 這條 Rule 算強，Rule 的錨點（§7.3）落在情境的 `eventPath` 上算弱；名詞取情境步驟和例子欄位裡的引用；Lifecycle 在狀態圖上把情境走的路徑上色。
     - 畫面〔共識：D460〕：強關聯的 Rule 照常亮起；弱關聯的 Rule 亮起並帶小標「路徑經過」。「只看相關」兩種都留。
   - **不加必填**：不把任何欄位改成寫入時必填。作者模式的提示寫「為什麼檢查不了」，例如「這條 Rule 只有文字，正確性沒有建模」「這個情境沒有 `eventPath`，狀態路徑沒有驗證」，不寫「欄位沒填」；資料來源是 D455 的報告（下面「範例的目標、命中和斷言」）。
-  - **正確性優先於覆蓋**：作者模式切到某個情境時，每條亮起的 Rule 旁顯示這個情境的列對它的結果（下面「範例的目標、命中和斷言」的結果：通過、不符、缺預期值、沒命中等）；頁首的摘要先講正確性（幾條已驗證通過、幾條有不符、幾條只有文字；2026-12-18 由 D460 加上幾條部分驗證），覆蓋放次要。閱讀模式在每條 Rule 旁放一個小標記，分「已驗證」「有不符」「只有文字」（2026-12-18 由 D460 加上第四種「部分驗證」，見下一條），細節留在作者模式。
+  - **正確性優先於覆蓋**：作者模式切到某個情境時，每條亮起的 Rule 旁顯示這個情境的列對它的結果（下面「範例的目標、命中和斷言」的結果：通過、不符、缺預期值、沒命中等）；頁首的摘要先講正確性（幾條已驗證通過、幾條有不符、幾條只有文字；2026-12-18 由 D460 加上幾條部分驗證），覆蓋放次要。摘要只數這個 Feature 自己的 Rule〔共識：D550〕。閱讀模式在每條 Rule 旁放一個小標記，分「已驗證」「有不符」「只有文字」（2026-12-18 由 D460 加上第四種「部分驗證」，見下一條），細節留在作者模式。
     - 閱讀模式的標記〔共識：D460〕：每條 Rule 一個標記，看這條 Rule 在 D455 報告裡的全部結果，不隨切換器的分頁改變；單一情境的結果留在作者模式。任何一列不符是「有不符」；每個目標都通過是「已驗證」，經證實走不到的目標不算缺口；沒有可以定位的目標是「只有文字」；其他情況（有建模，但有目標沒命中、缺預期值、求不出值或分析沒有完成）是「部分驗證」。
   - 實作順序：先做 D455 的報告，再做上一點的作者模式結果和閱讀模式的小標記；章、附錄、情境切換器和閱讀模式的其他部分不依賴那份報告，可以先做。
   - 現況〔實作：#283〕：Workbench 的 Feature 在閱讀和作者模式都是 Feature 頁，作者模式另外顯示頁首的四類摘要（覆蓋次要）、失效的關鍵情境、選到的情境對每條亮起的 Rule 的結果，和「這條 Rule 只有文字」「這個情境沒有 `eventPath`」兩種提示。標記和結果都用和追溯矩陣同一份覆蓋的 `exampleTargets`。弱關聯看錨在事件或狀態上、而且事件在情境的 `eventPath` 裡或狀態在重放走過的狀態裡的 Rule。切換器的選擇不記在網址或瀏覽器，換節點回到「全部」。有關的 Lifecycle 那一組的標題是「狀態模型」，和大綱的附錄 B 同一個詞。變淡的項目換成 muted 的文字顏色（不用透明度，對比照 WCAG 的 4.5:1），另外有給螢幕閱讀器的「和這個情境無關」。
