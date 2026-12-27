@@ -28,7 +28,9 @@ import { choiceRules, freshUses, predicateReads } from './operation-choices'
 import { cellHas } from './guard-abstraction'
 import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
-import { candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { conditionDefined } from './definedness'
+import { TRUE } from './stored-conditions'
+import { boxesWithoutOpenTables, candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
@@ -1330,8 +1332,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return model ? (member && member.length > 0 ? model.displayMember(member) : model.doc.machines[model.doc.root]?.key ?? lifecycleId) : lifecycleId
 		}
 		const stateInputName = (lifecycleId: string, member: readonly string[] | undefined): string => `the state of ${memberName(lifecycleId, member)} (no state column of it, and the eventPath does not reach it)`
-		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉）。 */
-		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput } | { missing: string } | { failed: string; incomplete?: true }> | 'free'> => {
+		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉），`freeOrUnanswered` 是有的參數會讓它求不出。 */
+		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput } | { missing: string } | { failed: string; incomplete?: true }> | 'free' | 'freeOrUnanswered'> => {
 			if (pathDerived?.status !== 'complete') return 'free'
 			const variable = pathDerived.variables.get(key)
 			const display = variable?.display ?? key
@@ -1350,7 +1352,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const open = at.status === 'condition' && (!reads || [...reads].some(noun => follows.params.has(noun)))
 				if (at.doubt !== undefined && (at.status === 'value' || open)) return failed(at.doubt)
 				if (at.status === 'value') return { value: at.value }
-				if (open) return 'free'
+				if (open) return conditionDefined(world, at.condition) === TRUE ? 'free' : 'freeOrUnanswered'
 			}
 			const [kind, target, member] = (follows ? [follows.source.kind, follows.source.target, undefined] : key.split('\u0000')) as [string, string, string | undefined]
 			// 沒給（D498 (1)）是 {@link NO_VALUE}。
@@ -2153,17 +2155,26 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row (${pathDerived?.reason ?? 'no guard'}) (11 §7.4, D463).`, extra)
 				continue
 			}
-			const region = pathDerived.regions.get(step.event) ?? []
+			const parts = pathDerived.regions.get(step.event) ?? []
+			const region = parts.flatMap(part => part.boxes)
 			const known = new Map<string, StoredInput>()
 			const missingInputs: string[] = []
+			const missing = new Set<string>()
 			/** 不限的欄（投影掉）：只有文字的錨點，和代進狀態之後還要看操作的參數的。 */
 			const open = new Set<string>()
+			/** 其中有的參數會讓它求不出的。 */
+			const unanswered = new Set<string>()
 			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
-			for (const key of new Set(region.flatMap(box => Object.keys(box)))) {
+			// 決定結果的表裡可能求不出值的欄，沒有規則看它也要算（D565）。
+			for (const key of new Set(parts.flatMap(part => part.boxes.length === 0 ? [] : [...part.boxes.flatMap(box => Object.keys(box)), ...part.tables.flatMap(table => [...table.failing])]))) {
 				const found = await derivedValue(key, step.index)
-				if (found === 'free') open.add(key)
+				if (found === 'freeOrUnanswered') unanswered.add(key)
+				if (found === 'free' || found === 'freeOrUnanswered') open.add(key)
 				else if ('value' in found) known.set(key, found.value)
-				else if ('missing' in found) missingInputs.push(found.missing)
+				else if ('missing' in found) {
+					missingInputs.push(found.missing)
+					missing.add(key)
+				}
 				else failure ??= found
 			}
 			if (failure) {
@@ -2185,9 +2196,14 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				}
 				return state
 			}
+			/** `keys` 有一個可能求不出時，那張決定結果的表就可能沒有答案，它說的不會發生不算（D565）：不看那些表的欄時還可能發生的表。 */
+			const silentTables = (keys: ReadonlySet<string>, params: boolean) => parts.flatMap(({ boxes, tables }) => {
+				const silent = tables.map(table => ({ ...table, open: (params && table.open) || [...table.failing].some(key => keys.has(key)) })).filter(table => table.open)
+				return boxesWithoutOpenTables({ boxes, tables: silent }).some(box => boxState(box) !== 'no') ? silent.map(table => table.table) : []
+			})
 			const states = region.map(boxState)
 			if (states.includes('yes')) continue
-			if (states.includes('unknown')) {
+			if (states.includes('unknown') || silentTables(missing, false).length > 0) {
 				const entry = derivedMissing.get(step.index) ?? { event: eventName, operations: step.operations, inputs: new Set<string>(), rows: new Set<string>() }
 				for (const input of missingInputs) entry.inputs.add(input)
 				entry.rows.add(row.id)
@@ -2197,6 +2213,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			// 有操作的 `events` 讀不懂（手改 Git）：可能是它觸發的，不能說不會發生。
 			if (pathDerived.unreadable !== undefined) {
 				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${pathDerived.unreadable} (11 §7.4, D463).`, extra)
+				continue
+			}
+			// 有的參數會讓決定結果的表求不出答案。
+			const undecidedTables = [...new Set(silentTables(unanswered, true))].sort()
+			if (undecidedTables.length > 0) {
+				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: the decision table${undecidedTables.length === 1 ? '' : 's'} ${undecidedTables.join(', ')} may have no answer for some values of the operation's params (11 §7.4, D463, D565).`, extra)
 				continue
 			}
 			report('knownContradiction', 'example.mismatch', rowAt, `${where}, but with this row's values and the state there the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select no outcome that triggers ${eventName} (the operations' params and text-only anchors are left open) (11 §7.4, D463, D493).`, extra)

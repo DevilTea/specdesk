@@ -6,7 +6,7 @@ import { activeLifecycleLimits } from './check-limits'
 import { canonical, shift } from './boundary-coverage'
 import { checkDecisionTable, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
-import { conditionDefined, definedSource } from './definedness'
+import { conditionDefined } from './definedness'
 import { compareDecimals, isAbsence, isDecimalString, latticeScale, localDefinitionTypes, NO_VALUE, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInput } from './decision-table'
 import { guardsOfLifecycle, nounsReadBy, statesReadBy } from './examples-check'
 import { activeGuardLimits, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_VARIABLE, type GuardAbstractionLimits } from './guard-limits'
@@ -16,12 +16,12 @@ import { assertionElement, assertionFailure, checkLifecycle, defineLifecycleMode
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
 import type { StoredOutcome } from './operation'
-import { nounsInCondition, readsStateOf, referencesIn, sourceAtState, type SourceAtState, type StatefulSource } from './state-values'
-import { sameMember, undecidedIn } from './output-facts'
+import { nounsInCondition, readsStateOf, sourceAtState, type SourceAtState, type StatefulSource } from './state-values'
+import { sameMember } from './output-facts'
 import { outputName } from './output-reads'
 import { FALSE, TRUE } from './stored-conditions'
 import { choiceRules, predicateReads } from './operation-choices'
-import { derivedGuards, lifecycleTriggers, guardVariableKey, statefulKey, type DerivedStateful } from './operation-lifecycle'
+import { boxesWithoutOpenTables, derivedGuards, lifecycleTriggers, guardVariableKey, statefulKey, unansweredSource, type DerivedPart, type DerivedStateful, type Unanswered } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { operationTestDependencies } from './operation-under-test'
 
@@ -39,7 +39,8 @@ import { operationTestDependencies } from './operation-under-test'
  * `lifecycle.guard_check_incomplete`，不當成一個不變的值去推論。
  *
  * **求不出值的欄**〔推得：D405，沒有決定時不推論〕：公式、Predicate、由定義算出的名詞和上游的輸出證不出一定求得出值時（例如拿沒有給的名詞去比），多一類「求不出」（{@link UNANSWERED}）。
- * 讀到它的那張表在那個組合沒有決定。跟著狀態變的值也一樣，另外用一個變數分開（同一個來源在每個快照一起求得出或求不出）。操作推出的 guard 還不看這一類：條件求不出值時照舊當成事件不發生，規格沒有寫這種情況。
+ * 讀到它的那張表在那個組合沒有決定。跟著狀態變的值也一樣，另外用一個變數分開（同一個來源在每個快照一起求得出或求不出）。
+ * 操作推出的 guard 也看這一類〔共識：D565〕：證得出選不到觸發的結果才拿掉那條邊。求不出值的條件不限；決定結果的表有一欄求不出值時整張表沒有答案，它的欄都不限（見 {@link inParts}）。
  *
  * **一個組合**：每個變數取一類的代表值。不讀這份 Lifecycle 狀態的表，組合落在可能的區域之外（`infeasible` 排除的部分）時整個組合不可能，不算。
  * 在一個快照上，條件事件的某個 guard 落在「不產生」的區域時那條邊不存在；落在「產生」的區域、或表沒有決定（缺口、矛盾、不可能，或有一欄求不出值）時照原本的分析
@@ -76,9 +77,9 @@ export const GUARD_ABSTRACTION_ASSUMPTION = 'Condition events follow their decis
 
 /**
  * 由操作推出的 guard 的假設〔推得：D405 (3)、D463 (4)〕：被操作觸發的事件只在觸發它的操作的 condition、permission Rule 選到觸發的結果時發生（推出的區域，
- * 包括別的事件不可用時經過 `whenUnavailable` 換過來的結果，D463 (3)），操作的 `params` 每次呼叫各自取值、投影掉。有推出的 guard 時接在 {@link GUARD_ABSTRACTION_ASSUMPTION} 後面。
+ * 包括別的事件不可用時經過 `whenUnavailable` 換過來的結果，D463 (3)）；它們可能求不出值時事件當成可能發生（D565）。操作的 `params` 每次呼叫各自取值、投影掉。有推出的 guard 時接在 {@link GUARD_ABSTRACTION_ASSUMPTION} 後面。
  */
-export const DERIVED_GUARD_ASSUMPTION = 'Events that operations trigger happen only for values with which the condition and permission Rules of those operations select an outcome triggering them, including an outcome reached through whenUnavailable; the operations\' params are left free.'
+export const DERIVED_GUARD_ASSUMPTION = 'Events that operations trigger happen only for values with which the condition and permission Rules of those operations select an outcome triggering them, including an outcome reached through whenUnavailable, or may have no value; the operations\' params are left free.'
 
 /** 連續算這麼久（毫秒）就讓出一次執行緒。 */
 const GUARD_YIELD_INTERVAL_MS = 50
@@ -106,12 +107,12 @@ const UNANSWERED: unique symbol = Symbol('cannot be worked out')
 type PointValue = StoredInput | typeof UNANSWERED
 /** 一個組合：變數的 key → 值。 */
 type Point = ReadonlyMap<string, PointValue>
-/** `unanswered`：證不出一定求得出值，值的分類多一類 {@link UNANSWERED}。 */
-type Variable = { key: string; display: string; label: (value: StoredInput) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; unanswered?: true; classes?: readonly StoredInput[] }
+/** `unanswered`：證不出一定求得出值時，值的分類多一類 {@link UNANSWERED}；一定求不出時只有這一類。 */
+type Variable = { key: string; display: string; label: (value: StoredInput) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; unanswered?: Unanswered; classes?: readonly PointValue[] }
 type GuardTable = Readonly<{ table: WorldDecisionTable; analysis: DecisionTableAnalysisView; columns: readonly ResolvedColumn[]; members: ReadonlyMap<string, readonly string[] | undefined>; stateful: ReadonlyMap<string, string>; readsSelf: boolean; variables: ReadonlyMap<string, string> }>
 type Guard = Readonly<{ event: string; table: GuardTable; index: number }>
-/** 由操作推出的 guard：區域以變數的 key 寫，`self` 的欄讀快照的狀態。 */
-type DerivedGuard = Readonly<{ region: StoredRegion; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; numeric: ReadonlySet<string>; collapsed?: string }>
+/** 由操作推出的 guard：區域以變數的 key 寫，`self` 的欄讀快照的狀態；`size` 是方塊數。 */
+type DerivedGuard = Readonly<{ parts: readonly DerivedPart[]; size: number; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; numeric: ReadonlySet<string>; collapsed?: string }>
 /** 沿定義讀這份 Lifecycle 狀態的值在一個快照上（見檔頭「跟著狀態變的值」）：給一個組合算出值；`free` 是還要看操作的參數，不限。 */
 type ValueAtRow = (point: Point) => PointValue | 'free'
 type Row = Readonly<{ stateful: ReadonlyMap<string, ValueAtRow>; snapshot: LifecycleSnapshot; states: readonly LifecycleStateRef[]; keys: readonly string[]; transitions: readonly Readonly<{ event: string; target: number; edge: number }>[] }>
@@ -179,7 +180,9 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// 訊息裡的「哪一種 guard」：決策表的 guard、由觸發事件的操作推出的 guard，或兩種都有。
 	// 推出的 guard 實際套用（`derivedOf`）之後照套用的重算，和附的假設一致；之前照可能套用的事件（推不出時是全部被觸發的事件）。
 	const labelOf = (derivedApplied: boolean) => entries.length > 0 && derivedApplied ? 'the decision-table guards and the guards derived from the operations that trigger its events' : entries.length > 0 ? 'the decision-table guards' : 'the guards derived from the operations that trigger its events'
-	const constrained = derived?.status === 'complete' ? triggered.filter(event => !(derived.regions.get(event) ?? []).some(box => Object.keys(box).length === 0)) : triggered
+	// 參數可能讓決定結果的表求不出答案時，那張表的欄不限（D565）。
+	const partsOf = new Map(derived?.status === 'complete' ? triggered.map(event => [event, (derived.regions.get(event) ?? []).map(part => ({ boxes: [...part.boxes, ...boxesWithoutOpenTables(part)], tables: part.tables.filter(table => table.failing.size > 0) }))] as const) : [])
+	const constrained = derived?.status === 'complete' ? triggered.filter(event => !partsOf.get(event)!.some(part => part.boxes.some(box => Object.keys(box).length === 0))) : triggered
 	let guardsLabel = labelOf(constrained.length > 0)
 	const incomplete = (message: string): GuardAbstraction => unchanged([...advisory, { code: 'lifecycle.guard_check_incomplete', path: root, message: model.compiled.message(`${message}; the analysis without guards stands (11 §7.4, D405).`), level: 'advisory', kind: 'checkIncomplete' }])
 	if (derived?.status === 'incomplete') return incomplete(`The guard check under ${guardsLabel} did not run: they cannot be computed from the operations (${derived.reason}) (D463)`)
@@ -190,7 +193,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const variables = new Map<string, Variable>()
 	/** 跟著這份 Lifecycle 的狀態變的值（見檔頭）：key → 來源。 */
 	const stateful = new Map<string, DerivedStateful>()
-	/** 其中決策表的 guard 讀的：求不出值時那張表沒有決定。 */
+	/** 其中決策表讀的（guard 的表、決定結果的表）：求不出值時整張表沒有決定，和不限不同。 */
 	const statefulColumns = new Set<string>()
 	for (const entry of entries) {
 		if (tables.has(entry.table.id)) continue
@@ -221,7 +224,10 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			const key = `${column.kind}\u0000${column.target}${column.kind === 'lifecycle' ? `\u0000${(member ?? []).join('.')}` : ''}`
 			tableVariables.set(column.id, key)
 			let variable = variables.get(key)
-			if (!variable) variables.set(key, variable = { key, display: column.display, label: column.label, type: column.type, conditions: [], ...(column.kind !== 'lifecycle' && column.kind !== 'operation' && await mayFail(context, { kind: column.kind, target: column.target }) ? { unanswered: true } : {}) })
+			if (!variable) {
+				const unanswered = column.kind === 'lifecycle' || column.kind === 'operation' ? undefined : await unansweredSource(context.world, { kind: column.kind, target: column.target }, context.lifecycles)
+				variables.set(key, variable = { key, display: column.display, label: column.label, type: column.type, conditions: [], ...(unanswered ? { unanswered } : {}) })
+			}
 			for (const region of regions) for (const box of region) if (Object.hasOwn(box, column.id)) variable.conditions.push(box[column.id]!)
 		}
 		tables.set(entry.table.id, { table: entry.table, analysis: analyzed.analysis, columns: analyzed.columns, members, stateful: tableStateful, readsSelf: members.size > 0 || tableStateful.size > 0, variables: tableVariables })
@@ -234,57 +240,55 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// 併成 boolean 時找區域外的值也算工作量、定時讓出執行緒（D415 (3)），和下面的組合檢查共用工作量上限。
 	const budget: CollapseBudget = { work: 0, limit: limits.work, yielded: performance.now() }
 	if (derived?.status === 'complete') {
+		/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算）。 */
+		const keysOf = (event: string) => [...new Set(partsOf.get(event)!.flatMap(part => part.boxes.length === 0 ? [] : [...part.boxes.flatMap(box => Object.keys(box)), ...part.tables.flatMap(table => [...table.failing])]))]
 		const usedBy = new Map<string, Set<string>>()
-		for (const event of constrained) for (const box of derived.regions.get(event) ?? []) for (const key of Object.keys(box)) usedBy.set(key, (usedBy.get(key) ?? new Set<string>()).add(event))
+		for (const event of constrained) for (const key of keysOf(event)) usedBy.set(key, (usedBy.get(key) ?? new Set<string>()).add(event))
 		const tableKeys = new Set(variables.keys())
 		const variableOf = (key: string): Variable | undefined => {
 			const known = variables.get(key)
 			if (known) return known
 			const declared = derived.variables.get(key)
-			return declared ? { key, display: declared.display, label: declared.label, type: declared.type, conditions: [] } : undefined
+			return declared ? { key, display: declared.display, label: declared.label, type: declared.type, conditions: [], ...(declared.unanswered ? { unanswered: declared.unanswered } : {}) } : undefined
 		}
 		for (const event of constrained) {
-			const region = derived.regions.get(event) ?? []
-			const keys = [...new Set(region.flatMap(box => Object.keys(box)))]
+			const parts = partsOf.get(event)!
+			const region = parts.flatMap(part => part.boxes)
+			const keys = keysOf(event)
+			const guardOf = (numeric: ReadonlySet<string>): DerivedGuard => ({ parts, size: region.length, selfMembers: derived.selfMembers, numeric })
 			const name = lifecycleCompiledName(event)
 			if (keys.every(key => !derived.selfMembers.has(key) && !derived.stateful.has(key) && !tableKeys.has(key) && usedBy.get(key)!.size === 1)) {
 				const own = keys.flatMap(key => variableOf(key) ?? [])
 				for (const variable of own) for (const box of region) if (Object.hasOwn(box, variable.key)) variable.conditions.push(box[variable.key]!)
-				const collapsed = await collapseRegion(region, own, limits.combinations, budget)
+				const collapsed = await collapseRegion(parts, own, limits.combinations, budget)
 				if (typeof collapsed === 'object') return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while folding the values only ${model.eventKey(event) ?? event} reads into one, after checking ${collapsed.checked} of their ${collapsed.total} combinations)`)
 				if (collapsed === 'always') continue
 				if (collapsed === 'never') {
-					derivedOf.set(name, { region: [], selfMembers: derived.selfMembers, numeric: new Set() })
+					derivedOf.set(name, { ...guardOf(new Set()), parts: [], size: 0 })
 					continue
 				}
 				if (collapsed === 'both') {
 					const key = `derived\u0000${event}`
-					variables.set(key, { key, display: `the conditions of the operations that trigger ${model.eventKey(event) ?? event}`, label: value => value === true ? 'met' : 'not met', type: { type: 'boolean' }, conditions: [true] })
-					derivedOf.set(name, { region, selfMembers: derived.selfMembers, numeric: new Set(), collapsed: key })
+					variables.set(key, { key, display: `the conditions of the operations that trigger ${model.eventKey(event) ?? event}`, label: value => value === true ? own.some(variable => variable.unanswered) ? 'met or cannot be worked out' : 'met' : 'not met', type: { type: 'boolean' }, conditions: [true] })
+					derivedOf.set(name, { ...guardOf(new Set()), collapsed: key })
 					continue
 				}
 			}
 			const numeric = new Set<string>()
-			for (const box of region) {
-				for (const [key, cell] of Object.entries(box)) {
-					if (derived.selfMembers.has(key)) continue
-					const follows = derived.stateful.get(key)
-					if (follows) {
-						stateful.set(key, follows)
-						if (isNumeric(derived.variables.get(key)!.type)) numeric.add(key)
-						continue
-					}
-					let variable = variables.get(key)
-					if (!variable) {
-						const created = variableOf(key)
-						if (!created) continue
-						variables.set(key, variable = created)
-					}
-					variable.conditions.push(cell)
-					if (isNumeric(variable.type)) numeric.add(key)
+			for (const key of keys) {
+				if (derived.selfMembers.has(key)) continue
+				if (isNumeric(derived.variables.get(key)!.type)) numeric.add(key)
+				const follows = derived.stateful.get(key)
+				if (follows) {
+					stateful.set(key, follows)
+					if (parts.some(part => part.tables.some(table => table.failing.has(key)))) statefulColumns.add(key)
+					continue
 				}
+				const variable = variableOf(key)!
+				variables.set(key, variable)
+				for (const box of region) if (Object.hasOwn(box, key)) variable.conditions.push(box[key]!)
 			}
-			derivedOf.set(name, { region, selfMembers: derived.selfMembers, numeric })
+			derivedOf.set(name, guardOf(numeric))
 		}
 		if (entries.length === 0 && derivedOf.size === 0) return unchanged(advisory)
 	}
@@ -312,7 +316,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	if ('reason' in followed) return incomplete(`The guard check under ${guardsLabel} did not run: ${followed.reason}`)
 
 	const ordered = [...variables.values()].sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0)
-	const classes: readonly (readonly PointValue[])[] = ordered.map(variable => [...classesOf(variable), ...(variable.unanswered ? [UNANSWERED] as const : [])])
+	const classes: readonly (readonly PointValue[])[] = ordered.map(variable => variable.unanswered === 'maybe' ? [...answeredClasses(variable), UNANSWERED] : answeredClasses(variable))
 	const total = classes.reduce((product, values) => product * values.length, 1)
 	if (total > limits.combinations) return incomplete(`The guard check under ${guardsLabel} did not run: the guards read ${ordered.length} value(s) with ${total} combinations, over the limit of ${limits.combinations} (${GUARD_COMBINATION_LIMIT_VARIABLE}; checked 0 of ${total})`)
 
@@ -382,7 +386,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			for (const transition of row.transitions) {
 				const fromOperations = derivedOf.get(transition.event)
 				if (fromOperations) {
-					work += Math.max(1, fromOperations.region.length)
+					work += Math.max(1, fromOperations.size)
 					if (!inDerived(fromOperations, point, row)) {
 						disallowed.push(transition.edge)
 						continue
@@ -483,15 +487,25 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	}
 }
 
-/** 點在推出的區域裡（見 {@link DerivedGuard}）；沒有值的欄不算在裡面。 */
+/** 點在推出的區域裡（見 {@link DerivedGuard}）；沒有值的欄不算在裡面，求不出值的算（D565）。 */
 function inDerived(guard: DerivedGuard, point: Point, row: Row): boolean {
 	if (guard.collapsed !== undefined) return point.get(guard.collapsed) === true
-	return guard.region.some(box => Object.entries(box).every(([key, cell]) => {
+	return inParts(guard.parts, guard.numeric, (key) => {
 		const member = guard.selfMembers.get(key)
-		const value = guard.selfMembers.has(key) ? row.states.find(state => sameMember(state.member, member))?.state : row.stateful.get(key)?.(point) ?? point.get(key)
-		if (value === 'free') return true
-		return value !== undefined && value !== UNANSWERED && cellHas(cell, value, guard.numeric.has(key))
-	}))
+		return guard.selfMembers.has(key) ? row.states.find(state => sameMember(state.member, member))?.state : row.stateful.get(key)?.(point) ?? point.get(key)
+	})
+}
+
+/** 操作選不選得到觸發事件的結果：證得出選不到才是 false（D565）。求不出值的欄不限；它在決定結果的表裡時整張表沒有答案，那張表的欄都不限。 */
+function inParts(parts: readonly DerivedPart[], numeric: ReadonlySet<string>, valueOf: (key: string) => PointValue | 'free' | undefined): boolean {
+	return parts.some(({ boxes, tables }) => {
+		const silent = tables.filter(table => [...table.failing].some(key => valueOf(key) === UNANSWERED))
+		return boxes.some(box => Object.entries(box).every(([key, cell]) => {
+			if (silent.some(table => table.keys.has(key))) return true
+			const value = valueOf(key)
+			return value === 'free' || value === UNANSWERED || (value !== undefined && cellHas(cell, value, numeric.has(key)))
+		}))
+	})
 }
 
 /**
@@ -517,21 +531,34 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 		}
 		return key
 	}
-	const compile = (condition: unknown, source: StatefulSource, whole: boolean): (point: Point) => boolean => {
+	const compile = (condition: unknown, source: StatefulSource, whole: boolean): (point: Point) => boolean | typeof UNANSWERED => {
 		if (condition === TRUE) return () => true
 		if (condition === FALSE) return () => false
 		if (isRecord(condition) && Array.isArray(condition.args)) {
 			if (!whole && (condition.op === 'all' || condition.op === 'any')) {
 				const parts = condition.args.map(item => compile(item, source, false))
-				return condition.op === 'all' ? point => parts.every(part => part(point)) : point => parts.some(part => part(point))
+				const decides = condition.op === 'any'
+				return (point) => {
+					for (const part of parts) {
+						const value = part(point)
+						if (value === UNANSWERED || value === decides) return value
+					}
+					return !decides
+				}
 			}
 			if (condition.op === 'not') {
 				const part = compile(condition.args[0], source, whole)
-				return point => !part(point)
+				return (point) => {
+					const value = part(point)
+					return value === UNANSWERED ? value : !value
+				}
 			}
 		}
 		const key = variableOf(condition, source)
-		return point => point.get(key) === true
+		return (point) => {
+			const value = point.get(key)
+			return value === UNANSWERED ? value : value === true
+		}
 	}
 	for (const [key, { source, params }] of stateful) {
 		const start = { kind: source.kind === 'noun' || source.kind === 'output' ? source.kind : 'definition' as const, id: source.target }
@@ -557,8 +584,10 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 		/** 剩下的條件還要看操作的參數：每次呼叫各自取值，投影掉。讀到什麼不知道時也是。 */
 		const open = (condition: unknown) => params.size > 0 && [...nounsInCondition(world, condition) ?? params].some(noun => params.has(noun))
 		const left = new Set(resolved.flatMap(({ at }) => at.status === 'condition' && !open(at.condition) ? [canonicalJsonStringify(at.condition)] : []))
-		// 決策表的欄可能求不出值時，另一個變數說求不求得出：剩下的條件自己可能求不出，或狀態決定了、但正式求值不一定走得到那裡。
-		const failing = (at: SourceAtState) => columns.has(key) && at.status !== 'unknown' && (at.doubt !== undefined || (at.status === 'condition' && conditionDefined(world, at.condition) !== TRUE))
+		// 可能求不出值時，另一個變數說求不求得出：剩下的條件自己可能求不出，或狀態決定了、但正式求值不一定走得到那裡。
+		// 不限的值（看參數的）只有在決策表裡才要分：求不出時整張表沒有答案；代不出來的不知道求不求得出，也算可能求不出。
+		const failing = (at: SourceAtState) => (columns.has(key) || at.status === 'value' || (at.status === 'condition' && !open(at.condition)))
+			&& (at.status === 'unknown' || at.doubt !== undefined || (at.status === 'condition' && conditionDefined(world, at.condition) !== TRUE))
 		const answered = `answered\u0000${key}`
 		if (resolved.some(({ at }) => failing(at))) variables.set(answered, { key: answered, display: `${nameOf(source)} can be worked out`, label: value => value === true ? 'true' : 'false', type: { type: 'boolean' }, conditions: [true] })
 		for (const { rows: group, at } of resolved) {
@@ -581,18 +610,17 @@ type CollapseBudget = { work: number; readonly limit: number; yielded: number }
  * 組合超過上限時不列舉、不併（undefined，照原本的方式算）。每試一組都算工作量、定時讓出執行緒，超過工作量上限時回 `over`（檢查沒有完成），
  * 帶著試過幾組（`checked`，便宜的候選也算）和那些變數共幾組（`total`），訊息照 D415 寫出。
  */
-async function collapseRegion(region: StoredRegion, own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | Readonly<{ over: true; checked: number; total: number }> | undefined> {
-	for (const variable of own) variable.classes = classesOf(variable)
+async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | Readonly<{ over: true; checked: number; total: number }> | undefined> {
+	const region = parts.flatMap(part => part.boxes)
+	// 「可能求不出」只會讓區域變大（D565）：找得到區域外的值和找不找得到區域裡的值，不看它也一樣。
+	for (const variable of own) variable.classes = answeredClasses(variable)
 	const numeric = new Set(own.filter(variable => isNumeric(variable.type)).map(variable => variable.key))
 	const counts = own.map(variable => variable.classes!.length)
 	const total = counts.reduce((product, count) => product * count, 1)
 	let checked = 0
-	const inRegionAt = (point: ReadonlyMap<string, StoredInput>) => region.some(box => Object.entries(box).every(([key, cell]) => {
-		const value = point.get(key)
-		return value !== undefined && cellHas(cell, value, numeric.has(key))
-	}))
+	const inRegionAt = (point: Point) => inParts(parts, numeric, key => point.get(key))
 	/** 試一組值：先算工作量，超過上限回 `over`；在區域外回 true。 */
-	const outside = (point: ReadonlyMap<string, StoredInput>): boolean | 'over' => {
+	const outside = (point: Point): boolean | 'over' => {
 		if (budget.work >= budget.limit) return 'over'
 		budget.work += Math.max(1, region.length)
 		checked++
@@ -604,12 +632,12 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 		await new Promise<void>(resolve => setImmediate(resolve))
 		budget.yielded = performance.now()
 	}
-	const pointOf = (choose: (variable: Variable) => StoredInput | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!]))
+	const pointOf = (choose: (variable: Variable) => PointValue | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!] as const))
 	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類）。
 	let inside = false
 	for (const box of region) {
 		if (due()) await pause()
-		const found = outside(pointOf(variable => Object.hasOwn(box, variable.key) ? variable.classes!.find(value => cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
+		const found = outside(pointOf(variable => Object.hasOwn(box, variable.key) ? variable.classes!.find(value => value === UNANSWERED || cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
 		if (found === 'over') return { over: true, checked, total }
 		if (!found) {
 			inside = true
@@ -618,7 +646,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 	}
 	if (!inside) return 'never'
 	// 便宜的候選：區域常是「某幾欄成立」的聯集，區域外的值常在兩端或只差一個變數。
-	const candidates: (() => ReadonlyMap<string, StoredInput>)[] = [
+	const candidates: (() => Point)[] = [
 		() => pointOf(() => undefined),
 		() => pointOf(variable => variable.classes!.at(-1)),
 		...own.flatMap(changed => changed.classes!.slice(1).map(value => () => pointOf(variable => variable === changed ? value : undefined))),
@@ -639,7 +667,7 @@ async function collapseRegion(region: StoredRegion, own: Variable[], limit: numb
 			}
 		}
 		if (due()) await pause()
-		const found = outside(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!])))
+		const found = outside(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!] as const)))
 		if (found === 'over') return { over: true, checked, total }
 		if (found) return 'both'
 	}
@@ -692,11 +720,8 @@ async function analyzeTable(table: WorldDecisionTable, context: GuardAbstraction
 	return { analysis: checked.analysis, columns: checked.compiled.columns }
 }
 
-/** 證不出一欄的來源一定求得出值：定義可能求不出，或讀到的決策表輸出不一定有答案。 */
-async function mayFail({ world, lifecycles }: GuardAbstractionContext, { kind, target }: StatefulSource): Promise<boolean> {
-	const source = { [kind]: target }
-	return definedSource(world, source) !== TRUE || await undecidedIn(world, referencesIn(kind === 'predicate' ? source : { op: 'isPresent', args: [source] }), lifecycles) !== undefined
-}
+/** 一個變數除了「可能求不出」以外的值；一定求不出的只有 {@link UNANSWERED}。 */
+const answeredClasses = (variable: Variable): readonly PointValue[] => variable.unanswered === 'always' ? [UNANSWERED] : classesOf(variable)
 
 const labelOfValue = (variable: Variable, value: PointValue) => value === UNANSWERED ? 'cannot be worked out' : variable.label(value)
 

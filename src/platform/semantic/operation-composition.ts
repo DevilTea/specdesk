@@ -59,6 +59,12 @@ type ComposedColumn = { name: string; type: DecisionTableInputType; display: str
  */
 export type ComposedSource = Readonly<{ kind: string; target: string; member?: readonly string[] }>
 
+/** 決策表的一欄讀什麼。 */
+function composedSource(info: ResolvedColumn, source: StoredColumnSource): ComposedSource {
+	const { member } = source as Readonly<{ member?: readonly string[] }>
+	return { kind: info.kind, target: info.target, ...(info.kind === 'lifecycle' && member ? { member } : {}) }
+}
+
 /** 錨在一個操作上的 Rule（實際上沒有刪除的）和它在這個操作上的 `condition`、`permission` 錨點。 */
 type Contributor = Readonly<{ rule: string; data: JsonObject; anchors: readonly (OperationAnchor & Readonly<{ index: number }>)[] }>
 
@@ -270,8 +276,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 					continue
 				}
 				const info = resolved.get(id) as ResolvedColumn
-				const member = (source.get(id) as Readonly<{ member?: readonly string[] }>).member
-				out[column(columnSourceIdentity(source.get(id)!), info.type, info.display, { kind: info.kind, target: info.target, ...(info.kind === 'lifecycle' && member ? { member } : {}) }, info.label)] = cell as StoredCell
+				out[column(columnSourceIdentity(source.get(id)!), info.type, info.display, composedSource(info, source.get(id)!), info.label)] = cell as StoredCell
 			}
 			return out
 		}
@@ -369,8 +374,13 @@ function positionOf(data: JsonObject, id: string): number {
 	return found < 0 ? 0 : found
 }
 
-/** 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。 */
-export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredInput) => string }>>; regions: ReadonlyMap<string, StoredRegion> }> | Readonly<{ status: 'incomplete'; reason: string }>
+type OutcomeColumn = Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredInput) => string }>
+
+/**
+ * 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。
+ * `tables` 是決定結果的每張表和它全部的欄（沒有規則看的也算）：有一欄求不出值時，那張表沒有答案（D565）。
+ */
+export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, OutcomeColumn>; regions: ReadonlyMap<string, StoredRegion>; tables: readonly Readonly<{ table: string; columns: readonly OutcomeColumn[] }>[] }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
 
@@ -418,7 +428,14 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	}
 	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
 	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
-	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions }
+	const deciding = contributors.flatMap((contributor, index) => {
+		const { analysis } = tables[index]!
+		if (!analysis) return []
+		const decisionTable = world.decisionTableOf(contributor.rule)
+		const dropped = decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedOnlyAfter(world, operationId)) : new Set<string>()
+		return [{ table: decisionTable?.key ?? contributor.rule, columns: [...analysis.resolved].flatMap(([id, info]) => id === analysis.opColumn || dropped.has(id) ? [] : [{ display: info.display, source: composedSource(info, analysis.source.get(id)!), type: info.type, label: info.label }]) }]
+	})
+	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, tables: deciding }
 }
 
 /**

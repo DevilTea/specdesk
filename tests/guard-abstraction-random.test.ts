@@ -14,7 +14,7 @@ import { rng, type Rng } from './support/random-spec'
 // guard 抽象和例子列的小型窮舉對照（11 §7.4，D405、D463 (4)、D503 (3)、D523）：走得到的狀態和路徑不能說成走不到；例子列走的路徑成立得了的不能說矛盾，狀態就決定不成立的不能安靜通過。
 // 隨機的小規格：一份合成的 Lifecycle（環境事件改 `seal`、操作觸發的事件改 `trip`），條件和決策表的 guard 讀狀態、名詞、Predicate、公式、決策表的輸出和由定義算出的名詞。
 // 對照的一邊照規格的意思直接算（下面的 `evaluate`，不用產品的求值和抽象）：名詞的每一組值固定在整條路徑上（D405），參數每次呼叫各自取值（D463 (1)），從開頭走遍事件。
-// 操作的條件求不出值時對照當成不知道會不會發生、不走過去。環境事件的 guard 表沒有答案（沒有規則符合，或有一欄求不出值）時沒有決定，那條邊照原本的分析留著（11 §7.4），所以走過去。
+// 求不出值的不能說不會發生，照原本的分析走過去（11 §7.4，D565）：操作的條件、決定結果的表和環境事件的 guard 表都一樣；表沒有答案是沒有規則符合，或有一欄求不出值。
 // 例子列另外用「名詞都不知道」算一次：這樣還是不成立的，就是狀態決定的。
 // `GUARD_RANDOM_CASES` 調大規格的數量，`GUARD_RANDOM_SEED` 換種子。
 const CASES = Number(process.env.GUARD_RANDOM_CASES ?? 150)
@@ -223,18 +223,18 @@ function generate(r: Rng): Spec {
 			return trigger
 		}
 		const [done, refused] = [uid(), uid()]
-		const params = mirror?.params ?? (r.chance(.4) ? [urgent] : [])
+		const params = mirror?.params ?? (r.chance(.4) ? [urgent, ...(r.chance(.3) ? [note] : [])] : r.chance(.1) ? [note] : [])
 		const id = add('operation', { key, title: key, ...(params.length > 0 ? { params } : {}), outcomes: [{ id: done, key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: [], events: [{ lifecycleId: lifecycle, event, whenUnavailable: refused }] }, { id: refused, key: 'refused', code: 'REFUSED', title: 'refused', kind: 'failure', changes: [] }] })
 		// 決定結果的表直接讀好幾個操作共用的來源（也讀反過來的值）；條件則各自是一個 Predicate。
 		if (mirror ? mirror.table !== undefined : r.chance(.5)) {
 			const simple = r.chance(.5)
-			const columns = mirror?.table?.inputs ?? (simple ? [{ predicate: sealIn }] : [r.pick<Node>([stateColumn, ...predicates.map(item => ({ predicate: item })), ...booleans]), ...(r.chance(.4) ? [r.pick<Node>(booleans)] : [])].filter((item, at, list) => list.findIndex(other => JSON.stringify(other) === JSON.stringify(item)) === at))
+			const columns = mirror?.table?.inputs ?? (simple ? [{ predicate: r.chance(.7) ? sealIn : noted }] : [r.pick<Node>([stateColumn, ...predicates.map(item => ({ predicate: item })), ...booleans]), ...(r.chance(.4) ? [r.pick<Node>(booleans)] : [])].filter((item, at, list) => list.findIndex(other => JSON.stringify(other) === JSON.stringify(item)) === at))
 			const rules = mirror?.table?.rules.map(item => ({ ...item, then: item.then.map(value => !value) })) ?? (simple ? [{ when: [r.chance(.5)], then: [true] }, { when: [undefined], then: [false] }] : undefined)
 			return made({ params, conditions: [], table: table(columns, 1, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }), false, [refused, done], rules).table })
 		}
 		// 狀態和別的值一起決定的條件要常出現：狀態代進去之後剩下那個值；參數每次呼叫各自取值。
 		// 沒有參數時換成好幾個地方共用的 Predicate（決策表的 guard 也有它的欄，見 `guard`）。
-		const other = params.length > 0 ? { op: 'eq', args: [{ noun: urgent }, bool(true)] } : { predicate: enough }
+		const other = params.length > 0 ? { op: 'eq', args: [{ noun: urgent }, bool(true)] } : { predicate: r.chance(.6) ? enough : noted }
 		// 有時再加上決策表的輸出：它沒有答案時整條求不出。
 		const mixed = (value: boolean) => [{ op: r.chance(.8) ? 'all' : 'any', args: [...(answers.length > 0 && r.chance(.6) ? [{ op: 'eq', args: [r.pick(answers), bool(r.chance(.5))] }] : []), r.chance(.5) ? inState() : { op: r.pick(['gte', 'lt', 'eq', 'neq']), args: [{ formula: r.chance(.5) ? level : hurried }, int(r.n(3))] }, value ? other : { op: 'not', args: [other] }] }]
 		const conditions = mirror ? r.chance(.6) ? mixed(false) : [{ op: 'not', args: [mirror.conditions[0]] }] : r.chance(.6) ? mixed(true) : Array.from({ length: 1 + r.n(2) }, () => condition(2))
@@ -280,12 +280,16 @@ function indexOf(spec: Spec) {
 
 const combinations = (names: readonly string[], values: ReadonlyMap<string, readonly Value[]>): readonly ReadonlyMap<string, Value>[] => names.reduce<readonly ReadonlyMap<string, Value>[]>((all, name) => all.flatMap(item => values.get(name)!.map(value => new Map([...item, [name, value]]))), [new Map()])
 
-/** 觸發事件的一個操作在這一刻會不會觸發它；`moment` 已經帶了參數。條件照順序看。決定結果的表沒有答案時不知道（表的缺口另外報，推出的 guard 當成都可能）。 */
+/** 觸發事件的一個操作在這一刻會不會觸發它；`moment` 已經帶了參數。有一條條件不成立就不會，別的求不求得出都一樣。決定結果的表沒有答案時不知道（表的缺口另外報，推出的 guard 當成都可能）；怎麼填都選不到的表就是不會。 */
 const triggered = (spec: Spec, trigger: Trigger, moment: Moment): Value | undefined => {
-	if (trigger.table) return decide(spec, trigger.table, moment)?.[0] ?? OPEN
+	if (trigger.table) return decide(spec, trigger.table, moment)?.[0] ?? (canSelect(spec, trigger.table) ? OPEN : false)
 	const values = trigger.conditions.map(condition => whole(spec, condition, moment))
-	return values.includes(undefined) ? undefined : values.includes(false) ? false : values.includes(OPEN) ? OPEN : true
+	return values.includes(false) ? false : values.includes(undefined) ? undefined : values.includes(OPEN) ? OPEN : true
 }
+
+/** 有沒有哪一種欄的值讓表選到觸發事件的結果，或沒有規則符合。欄都是狀態或 boolean，當成各自取值。 */
+const canSelect = (spec: Spec, table: Table): boolean => table.inputs.reduce<readonly (readonly (Value | string)[])[]>((all, input) => all.flatMap(item => (input.lifecycleId === undefined ? [true, false] : spec.seal.states).map(value => [...item, value])), [[]])
+	.some(values => table.rules.find(rule => rule.when.every((cell, at) => cell === undefined || cell === values[at]))?.then[0] !== false)
 
 /** 一整個條件的值：沿定義讀到的決策表輸出有一個沒有答案，整個就求不出，不看順序和用不用得到（11 §7.4 的求值規則）。 */
 function whole(spec: Pick<Spec, 'definitions' | 'outputs'>, condition: Node, moment: Moment): Value | undefined {
@@ -313,7 +317,7 @@ function walk(spec: Spec, depth: number): Readonly<{ states: ReadonlySet<string>
 			const known = occurs.get(key)
 			if (known !== undefined) return known
 			const found = event.guard ? decide(spec, event.guard, { nouns, states: at })?.[0] !== false
-				: event.triggers ? event.triggers.some(trigger => combinations(trigger.params, spec.nouns).some(params => triggered(spec, trigger, { nouns: new Map([...nouns, ...params]), states: at }) === true))
+				: event.triggers ? event.triggers.some(trigger => combinations(trigger.params, spec.nouns).some(params => triggered(spec, trigger, { nouns: new Map([...nouns, ...params]), states: at }) !== false))
 					: true
 			occurs.set(key, found)
 			return found
@@ -407,6 +411,8 @@ describe('the guard abstraction of small random specs', () => {
 						if (happens && found.includes('example.mismatch')) seen.wrong.push(`contradicted: ${where}`)
 						// 求不出值的不能說成不成立；好幾條條件時，先不成立的那一條就決定了，不比。
 						if (found.includes('example.mismatch') && results.every(value => value === undefined) && event.triggers.every(trigger => trigger.conditions.length === 1)) seen.wrong.push(`unanswered but contradicted: ${where}`)
+						// 決定結果的表沒有答案（有的參數讓它求不出也算）時也不能說不成立（D565）。
+						if (found.includes('example.mismatch') && results.includes(OPEN)) seen.wrong.push(`no answer but contradicted: ${where}`)
 						if ((ruledOut || (fixed && !happens)) && found.length === 0) seen.wrong.push(`silent: ${where}`)
 					}
 				}
