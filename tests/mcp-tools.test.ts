@@ -82,7 +82,7 @@ describe('the MCP tool catalog (P0-17)', () => {
 	// 兩邊都列出來：新增一個收 changeSetId 的工具時，要決定它屬於哪一邊。
 	it('takes at on the tools that read content, with the old top-level changeSetId as an alias, and keeps changeSetId on the tools about a change set (Issue #265)', async () => {
 		const reads = ['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes', 'find_semantic_names', 'evaluate_expressions', 'get_derived_scenarios', 'replay_event_path', 'list_fixtures', 'get_fixture', 'list_topics', 'get_topic', 'list_assets', 'get_asset']
-		const changeSetTools = ['get_change_set', 'get_change_set_conflicts', 'rename_change_set', 'mark_change_set_ready', 'abandon_change_set', 'retarget_change_set', 'sync_change_set', 'accept_target_version', 'restore_change_set_backup', 'get_change_set_workspace_settings', 'update_workspace_settings', 'upload_asset', 'replace_asset', 'rename_asset', 'delete_asset', 'restore_asset', 'validate_change_set', 'get_changes', 'get_impact', 'write_semantic_nodes', 'create_fixture', 'update_fixture', 'delete_fixture', 'restore_fixture', 'create_topic', 'update_topic', 'delete_topic', 'restore_topic', 'get_impact_confirmations', 'open_impact_thread']
+		const changeSetTools = ['get_change_set', 'get_change_set_conflicts', 'rename_change_set', 'mark_change_set_ready', 'abandon_change_set', 'cancel_merge_wait', 'retarget_change_set', 'sync_change_set', 'accept_target_version', 'restore_change_set_backup', 'get_change_set_workspace_settings', 'update_workspace_settings', 'upload_asset', 'replace_asset', 'rename_asset', 'delete_asset', 'restore_asset', 'validate_change_set', 'get_changes', 'get_impact', 'write_semantic_nodes', 'create_fixture', 'update_fixture', 'delete_fixture', 'restore_fixture', 'create_topic', 'update_topic', 'delete_topic', 'restore_topic', 'get_impact_confirmations', 'open_impact_thread']
 		const shapeOf = (definition: McpTool) => definition.input.shape as Record<string, z.ZodType>
 		expect(MCP_TOOLS.filter(definition => Object.hasOwn(shapeOf(definition), 'changeSetId') && definition.name !== 'list_review_threads').map(definition => definition.name).sort()).toEqual([...reads, ...changeSetTools].sort())
 		const extra: Readonly<Record<string, Readonly<Record<string, unknown>>>> = { get_semantic_node: { id: 'n' }, search_semantic_nodes: { query: 'q' }, get_derived_scenarios: { lifecycleId: 'l' }, replay_event_path: { lifecycleId: 'l', events: ['e'] }, get_fixture: { fixtureId: 'f' }, get_topic: { topicId: 't' }, get_asset: { assetId: 'a' } }
@@ -122,8 +122,8 @@ describe('the MCP tool catalog (P0-17)', () => {
 		expect(toolListed(byName('open_change_set'), context({ permissions: ['ui.write'] }))).toBe(true)
 		expect(toolListed(byName('open_change_set'), context({ permissions: [] }))).toBe(false)
 		expect(toolListed(byName('get_identity'), context({ permissions: [] }))).toBe(true)
-		// 改標題、放棄也接受 changeset.merge；標成可以審查只看撰寫權限（22 §1.2〔推得：D198〕）。
-		for (const name of ['rename_change_set', 'abandon_change_set']) {
+		// 改標題、放棄、取消「算完後 merge」也接受 changeset.merge；標成可以審查只看撰寫權限（22 §1.2〔推得：D198〕）。
+		for (const name of ['rename_change_set', 'abandon_change_set', 'cancel_merge_wait']) {
 			expect(toolListed(byName(name), context({ permissions: ['changeset.merge'] })), name).toBe(true)
 			expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(false)
 		}

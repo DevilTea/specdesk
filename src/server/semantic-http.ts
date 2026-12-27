@@ -42,8 +42,8 @@ import { getServerRuntime } from './runtime'
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/validation`：`{ diagnostics, summary: { errors, warnings, advisories }, mergeBlocked, … }`。
  *   每一筆診斷帶 `level`（`error` 擋 merge，D110；`warning` 是已軟刪除的目標，D58；`advisory` 只有這個變更集新造成、沒有豁免的已知矛盾才擋，
- *   D472）、`file`（Workspace 裡的路徑）和 `path`（檔案裡的 JSON pointer），擋 merge 的標 `blocksMerge`。`mergeBlocked` 是 null 時還不知道
- *   （`workspace-validation.ts`）。
+ *   D472）、`file`（Workspace 裡的路徑）和 `path`（檔案裡的 JSON pointer），擋 merge 的標 `blocksMerge`。`mergeBlocked` 是 null 時還不知道，
+ *   讀不到 base 時即使有標 `blocksMerge` 的也是 null（D547，`workspace-validation.ts`）。
  *
  * 語意 diff 和 Impact（P1-13；21 §5、24 §1，D147：變更集頁隨時可以查；MCP 的 `get_changes`、`get_impact` 呼叫同一個服務，
  * `src/server/projects/impact.ts`）：

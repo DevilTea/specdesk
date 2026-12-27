@@ -460,6 +460,65 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(event).toMatchObject({ target: { id: opened.id }, details: { source: 'none' } })
 	})
 
+	/** 關掉備份、目標分支換成一段接不上的歷史（clone 裡沒有舊的 base），再弄丟整個資料目錄。 */
+	async function loseEverything(h: Awaited<ReturnType<typeof harness>>) {
+		await h.fetcher.fetchNow(h.projectId)
+		git(h.remote.workTree, 'checkout', '-q', 'main')
+		git(h.remote.workTree, 'commit', '-q', '--amend', '--allow-empty', '-m', `rewritten ${randomBytes(4).toString('hex')}`)
+		git(h.remote.workTree, 'push', '-q', '-f', 'origin', 'main')
+		await h.registry.unload(h.projectId)
+		await rm(h.layout.root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+	}
+	const withoutBackups = async (h: Awaited<ReturnType<typeof harness>>) => {
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+	}
+
+	it('does not mark a change set nobody ever wrote to as lost, however often the data directory is lost (D548, D208)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: '還沒寫' }, h.admin)
+		await h.service.markReady(h.projectId, opened.id, h.admin)
+		// 同步過（head 是同步產生的 commit），內容還是和目標分支相同。
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'moved on\n'))
+		for (const lost of [1, 2]) {
+			await loseEverything(h)
+			const after = await h.service.get(h.projectId, opened.id, h.admin)
+			// 照舊回到草稿、寫入序號加一（核准作廢，D184），只是不說內容丟失。
+			expect(after).toMatchObject({ available: true, draft: true, writeSequence: lost, changedPaths: [], contentLostAt: null, contentResetAt: null })
+			expect(git(h.layout.clone, 'rev-parse', 'refs/remotes/origin/main').trim()).toBe(after.baseCommit)
+		}
+		expect(await auditOf(h.projectId, 'change_set.content_lost')).toEqual([])
+		expect(await auditOf(h.projectId, 'change_set.restored')).toHaveLength(2)
+		// 之後寫了又遺失就照舊標。
+		await writeMarker(h, opened.id, 'zh-TW')
+		await loseEverything(h)
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).contentLostAt).not.toBeNull()
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
+
+	it('flags a foreign backup of a change set nobody wrote to, without saying its content was lost (D548, D209)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '外來的備份' }, h.admin)
+		const foreign = git(h.remote.path, 'commit-tree', `${git(h.remote.path, 'rev-parse', 'main').trim()}^{tree}`, '-m', 'no trailers').trim()
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, foreign)
+		await loseEverything(h)
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ available: true, contentLostAt: null, backup: { divergedCommit: foreign } })
+	})
+
+	it('still marks the content lost when a write may have been lost: one nobody is recorded for, or one that was interrupted (D548, D543)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const unknown = await h.service.open(h.projectId, { title: '不知道誰寫的' }, h.admin)
+		const interrupted = await h.service.open(h.projectId, { title: '寫到一半' }, h.admin)
+		// 補上了一次查不出寫入者的寫入（D543）：寫入紀錄是空的，但是寫入過。
+		const record = (await store.get(h.projectId, unknown.id))!
+		await store.recordRecovered(h.projectId, unknown.id, { expectedHead: record.headCommit, headCommit: record.headCommit, baseCommit: record.baseCommit, syncCount: 0, conflicts: [], unknownWriters: true, reason: 'test' })
+		expect(await store.authors(unknown.id)).toEqual([])
+		await store.recordAuthors(interrupted.id, { accountId: h.admin.accountId, via: '', displayName: 'admin' }, ['config'], true)
+		await loseEverything(h)
+		for (const { id } of [unknown, interrupted]) expect((await h.service.get(h.projectId, id, h.admin)).contentLostAt, id).not.toBeNull()
+	})
+
 	it('restores only the Workspace changes of a backup and makes the restorer the creator when the backup\'s creator maps to no account (23 §3.7, review M3)', async () => {
 		const h = await harness()
 		const baseCommit = git(h.clone, 'rev-parse', 'refs/remotes/origin/main').trim()

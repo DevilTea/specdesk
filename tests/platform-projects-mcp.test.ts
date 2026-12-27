@@ -17,6 +17,8 @@ import readyRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/
 import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
 import rebackupRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/backup/overwrite.post'
 import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post'
+import mergeWaitStartRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-wait.post'
+import mergeWaitCancelRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-wait.delete'
 import semanticOutlineRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic.get'
 import semanticNodeRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/nodes/[nodeId].get'
 import semanticSearchRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/search.get'
@@ -160,6 +162,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
 		router.post('/api/projects/:slug/change-sets/:changeSetId/backup/overwrite', rebackupRoute)
 		router.post('/api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss', dismissClaimRoute)
+		router.post('/api/projects/:slug/change-sets/:changeSetId/merge-wait', mergeWaitStartRoute)
+		router.delete('/api/projects/:slug/change-sets/:changeSetId/merge-wait', mergeWaitCancelRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic', semanticOutlineRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/search', semanticSearchRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/nodes/:nodeId', semanticNodeRoute)
@@ -239,7 +243,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 	})
 
 	it('offers no approval, merge, branch, token or G0 tool to any token (22 §2, 24 §1)', async () => {
-		expect(MCP_TOOLS.map(item => item.name).filter(name => /approv|merge|branch|token|repositor|credential|member|role/u.test(name))).toEqual([])
+		// 唯一和 merge 有關的是取消「算完後 merge」（D547 (8)）：只會讓 merge 不發生，不能開始。
+		expect(MCP_TOOLS.map(item => item.name).filter(name => /approv|merge|branch|token|repositor|credential|member|role/u.test(name))).toEqual(['cancel_merge_wait'])
 		// 帶 merge 和核准權限的個人 token 也一樣：MCP 是給 Agent 的介面（22 §2）。
 		const personal = await createToken(fresh.slug, adminHeaders, { type: 'personal', permissions: ['config.write', 'config.approve', 'changeset.merge', 'project.admin'] })
 		const client = await connect(fresh.slug, personal.secret)
@@ -285,22 +290,24 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		const changeSetId = opened.body.changeSet.id as string
 		const base = `/api/projects/${fresh.slug}/change-sets/${changeSetId}`
 		const bearer = (secret: string) => ({ 'authorization': `Bearer ${secret}`, 'content-type': 'application/json' })
-		// 選定權限是空的 Agent token（擁有者是建立者）：HTTP 和 MCP 都拒絕，清單裡也沒有這三個工具。
+		// 選定權限是空的 Agent token（擁有者是建立者）：HTTP 和 MCP 都拒絕，清單裡也沒有這些工具。
 		const empty = await createToken(fresh.slug, adminHeaders, { permissions: [] })
 		const httpRefusals = [
 			await call('PATCH', base, bearer(empty.secret), { title: '唯讀 token 改的' }),
 			await call('POST', `${base}/ready`, bearer(empty.secret)),
 			await call('POST', `${base}/abandon`, bearer(empty.secret)),
+			await call('DELETE', `${base}/merge-wait`, bearer(empty.secret)),
 		]
 		for (const refusal of httpRefusals) expect(refusal).toMatchObject({ status: 403, body: { code: 'auth.scope_denied' } })
 		const client = await connect(fresh.slug, empty.secret)
 		try {
 			const names = await toolNames(client)
-			for (const name of ['rename_change_set', 'mark_change_set_ready', 'abandon_change_set']) expect(names).not.toContain(name)
+			for (const name of ['rename_change_set', 'mark_change_set_ready', 'abandon_change_set', 'cancel_merge_wait']) expect(names).not.toContain(name)
 			const mcpRefusals = [
 				await tool(client, 'rename_change_set', { changeSetId, title: '唯讀 token 改的' }),
 				await tool(client, 'mark_change_set_ready', { changeSetId }),
 				await tool(client, 'abandon_change_set', { changeSetId }),
+				await tool(client, 'cancel_merge_wait', { changeSetId }),
 			]
 			expect(mcpRefusals.map(item => item.body)).toEqual(httpRefusals.map(item => item.body))
 		}
@@ -311,7 +318,9 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		const mergeClient = await connect(fresh.slug, merger.secret)
 		try {
 			const names = await toolNames(mergeClient)
-			expect(names).toEqual(expect.arrayContaining(['rename_change_set', 'abandon_change_set']))
+			expect(names).toEqual(expect.arrayContaining(['rename_change_set', 'abandon_change_set', 'cancel_merge_wait']))
+			// 沒有在等時取消什麼都不做（D547）。
+			expect(await tool(mergeClient, 'cancel_merge_wait', { changeSetId })).toMatchObject({ isError: false, body: { changeSet: { id: changeSetId, state: 'open', mergeWait: null } } })
 			expect(names).not.toContain('mark_change_set_ready')
 			expect(await tool(mergeClient, 'rename_change_set', { changeSetId, title: 'merge 權限改的' })).toMatchObject({ isError: false, body: { changeSet: { title: 'merge 權限改的' } } })
 			expect(await tool(mergeClient, 'mark_change_set_ready', { changeSetId })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied' } })
@@ -325,6 +334,9 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		expect((await call('POST', `${base}/merge-claim/dismiss`, bearer(merger.secret), { commit: 'a'.repeat(40) })).body.code).not.toBe('auth.scope_denied')
 		// 有撰寫權限的 token 可以；在 Workbench 登入的人不受這條限制。
 		const writer = await createToken(fresh.slug, adminHeaders, { permissions: ['config.write'] })
+		// 開始「算完後 merge」只收登入的人，取消可以用 Agent token（D547）。
+		expect(await call('POST', `${base}/merge-wait`, bearer(writer.secret), { writeSequence: 0, targetGeneration: 0 })).toMatchObject({ status: 403, body: { code: 'merge.wait_needs_session' } })
+		expect(await call('DELETE', `${base}/merge-wait`, bearer(writer.secret))).toMatchObject({ status: 200, body: { changeSet: { state: 'open', mergeWait: null } } })
 		expect((await call('POST', `${base}/ready`, bearer(writer.secret))).body.changeSet).toMatchObject({ draft: false })
 		expect((await call('PATCH', base, adminHeaders, { title: '登入的人改的' })).body.changeSet).toMatchObject({ title: '登入的人改的' })
 		expect((await call('POST', `${base}/abandon`, bearer(merger.secret))).body.changeSet).toMatchObject({ state: 'abandoned' })

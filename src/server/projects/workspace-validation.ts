@@ -42,6 +42,8 @@ import type { MergeService } from './merge'
  *   base（目標分支同步到的 commit）上同樣的檢查比，同一個等級、診斷碼、檔案、位置、節點和目標的診斷在 base 上就有時標 `preExisting`
  *   （不比訊息：Lifecycle 的反例等文字可能因為不相關的修改而不同）。已知矛盾在 base 的同一個位置上沒有時，
  *   反例拿到 base 重放，那裡也不成立的一樣標（D505，和 merge 相同）。base 讀不到時（Git 資料遺失）不標，`base` 是 null。
+ * - **讀不到 base 時** `mergeBlocked` 一律是 null（D547 (2)）：讓人先處理讀不到的問題。變更集的 head 還讀得到時，它的 `error` 照樣標 `blocksMerge`；
+ *   head 也讀不到時診斷來自 worktree，可能是還沒 commit 的檔案，分不出來所以不標。
  */
 
 export type MergeValidationOutcome = Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; checks: OpenChecks }>
@@ -154,7 +156,7 @@ export type ValidationDiagnosticView = ValidationDiagnostic & Readonly<{
 	keyPath?: string
 	/** 變更集的 base 上就有同樣的診斷（不是這個變更集造成的）。 */
 	preExisting?: true
-	/** merge 會因為這一筆拒絕（22 §3）：`error`，或這個變更集新造成、沒有豁免的已知矛盾（D472；`level` 照舊是 `advisory`）。 */
+	/** merge 會因為這一筆拒絕（22 §3）：`error`，或這個變更集新造成、沒有豁免的已知矛盾（D472；`level` 照舊是 `advisory`）。讀不到 base 時也標（D547）。 */
 	blocksMerge?: true
 	/** 只在變更集的 worktree 裡還沒 commit 的檔案上看得到（例如有人直接放進去的檔案）：merge 看不到，所以不擋；下一次寫入可能把它收進變更集。 */
 	uncommitted?: true
@@ -201,7 +203,7 @@ export type WorkspaceValidationReport = Readonly<{
 	/** 列出來的都算，包括 `uncommitted` 的：`errors` 大於 0 時 `mergeBlocked` 仍可能是 false。 */
 	summary: ValidationSummary
 	/**
-	 * merge 會不會因為變更集的內容拒絕（22 §3）：true 是有標 `blocksMerge` 的診斷；false 是沒有，而且 merge 要看的都有結果；null 是還不知道（`checks.mergeOpen` 不是 0、讀不到 base，或有一筆 `validation.merge_unknown` 說明原因）。
+	 * merge 會不會因為變更集的內容拒絕（22 §3）：true 是讀得到 base，而且有標 `blocksMerge` 的診斷；false 是沒有，而且 merge 要看的都有結果；null 是還不知道（`checks.mergeOpen` 不是 0、讀不到 base（即使有標 `blocksMerge` 的，D547），或有一筆 `validation.merge_unknown` 說明原因）。
 	 * 只有 false 才表示內容不會擋。不看內容的限制（`merge.ts` 的 `MERGE_RESTRICTION_SCOPE`：草稿、衝突、核准、留言串、影響確認…）不算在內。
 	 */
 	mergeBlocked: boolean | null
@@ -344,7 +346,8 @@ export function createWorkspaceValidationService(options: Readonly<{ changeSets:
 /**
  * `validate` 讀到的內容，都是同一個 base 和 head（{@link sameContent}）：
  * - `index` 是變更集的 head（資料庫記的 commit，每次寫入都 commit），從 Git 物件讀，和 merge 看的一樣。worktree 裡還沒 commit 的東西不影響 merge 會不會擋，另外放在 `uncommitted`；
- * - base 或 head 在 Git 裡讀不到（Git 資料遺失）時 `base` 是 null，`index` 改用 worktree 的內容，照樣回傳它的診斷；
+ * - base 在 Git 裡讀不到（Git 資料遺失）時 `base` 是 null，`index` 仍然是 head；head 也讀不到時 `index` 改用 worktree 的內容，照樣回傳它的診斷，
+ *   `committed` 是 false：分不出哪些是還沒 commit 的；
  * - `restrictions` 是 merge 的其他內容檢查；沒有接上 merge（`merges` 也沒有）、讀不到 base，或看的途中 git 失敗時沒有。
  */
 type ValidatedContent = Readonly<{
@@ -352,6 +355,8 @@ type ValidatedContent = Readonly<{
 	index: DerivedIndex
 	base: Readonly<{ commit: string; index: DerivedIndex }> | null
 	head: string | null
+	/** `index` 是不是都來自 commit 過的內容（merge 看得到的）。 */
+	committed: boolean
 	uncommitted: DerivedIndex | undefined
 	merges: MergeContentChecks | undefined
 	restrictions: ContentRestrictions | undefined
@@ -366,12 +371,24 @@ async function readContent(changeSets: ChangeSetService, merges: MergeContentChe
 	restricting?.catch(() => {})
 	try {
 		const { base, head } = await changeSets.compareIndexes(idOrSlug, changeSetId, actor, config)
-		return { projectId, index: head.index, base, head: head.commit, uncommitted, merges, restrictions: await restricting }
+		return { projectId, index: head.index, base, head: head.commit, committed: true, uncommitted, merges, restrictions: await restricting }
 	}
 	catch (error) {
 		if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable')) throw error
+		const lost = { projectId, base: null, head: null, merges, restrictions: undefined }
+		const head = await committedIndex(changeSets, config, idOrSlug, changeSetId, actor)
+		if (head) return { ...lost, index: head, committed: true, uncommitted }
 		const index = uncommitted ?? await changeSets.read(idOrSlug, changeSetId, actor, reader => reader.derivedIndex(config))
-		return { projectId, index, base: null, head: null, uncommitted: undefined, merges, restrictions: undefined }
+		return { ...lost, index, committed: false, uncommitted: undefined }
+	}
+}
+
+/** 變更集 head 的索引；head 在 Git 裡也讀不到時是 undefined。 */
+async function committedIndex(changeSets: ChangeSetService, config: WorkspaceIndexConfig, idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<DerivedIndex | undefined> {
+	try { return await changeSets.read(idOrSlug, changeSetId, actor, reader => reader.headIndex(config)) }
+	catch (error) {
+		if (error instanceof ChangeSetError && error.code === 'change_set.unavailable') return undefined
+		throw error
 	}
 }
 
@@ -406,9 +423,9 @@ const UNKNOWN_CHANGING = unknown('The change set kept changing while it was vali
 const UNKNOWN_GIT = unknown('Git failed while the checks the merge makes were read, so whether the content blocks the merge is not known. Validate again; if it keeps failing, the server log has the details.')
 
 /** 擋 merge 的（22 §3）：merge 的同一份比對和檢查，扣掉同一個判斷找出的豁免。 */
-async function judge({ projectId, base, merges, restrictions }: ValidatedContent, checked: ChangeSetCheck): Promise<Judgement> {
-	// 讀不到 base 時診斷來自 worktree，分不出哪些是還沒 commit 的，也不知道 merge 會看到什麼。
-	if (!base) return { blocking: new Set(), blocked: null }
+async function judge({ projectId, base, committed, merges, restrictions }: ValidatedContent, checked: ChangeSetCheck): Promise<Judgement> {
+	// 讀不到 base 時一律還不知道（D547 (2)）；commit 過的 `error` 不論 base 是什麼都會擋，照樣標出來。矛盾是不是新造成的、其他檢查的結果都要有 base 才知道。
+	if (!base) return { blocking: new Set(committed ? blocksMerge(checked.diagnostics) : []), blocked: null }
 	const merge = checked.compared?.merge
 	const errors = [...(restrictions?.listed ?? []).map(item => item.diagnostic), ...blocksMerge(checked.diagnostics)]
 	const contradictions = merge?.contradictions ?? []

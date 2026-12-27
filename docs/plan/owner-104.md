@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 61 |
-| 不同，要改 | 16 |
+| 已經符合 | 65 |
+| 不同，要改 | 12 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -104,13 +104,13 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | 題 | 分類 | 程式 |
 | --- | --- | --- |
 | (1) 衝突和其他一起列 | 符合 | `merge.ts` 825–896 |
-| (2) 讀不到時「還不知道」 | **不同**（PR 2） | `workspace-validation.ts` 409–424：回 `null` 是對的，但是會擋的錯誤沒有標 `blocksMerge` |
+| (2) 讀不到時「還不知道」 | 符合（PR 2） | `workspace-validation.ts` 的 `judge`、`committedIndex`：一律 `null`；變更集的 head 還讀得到時，它的錯誤標 `blocksMerge`；head 也讀不到時分不出哪些還沒 commit，不標 |
 | (3) 外部 commit 要影響確認 | 符合 | `change-sets.ts` 1403–1429、`reviews.ts` 1233 |
 | (4) 不記成退回 | 符合 | `merge.ts` 480–486 |
 | (5) 改目標留著衝突 | 符合 | `store.ts` 599、621–633 |
-| (6) 兩邊一樣時解除 | **不同**（PR 2） | `change-sets.ts` 1907–1970：不會解除 |
+| (6) 兩邊一樣時解除 | 符合（PR 2） | `src/platform/git/branch-merge.ts` 的 `settledConflictPaths`（整個資源都相同才算）；`change-sets.ts` 的 `syncLocked`、`settleConflicts`、`reconcile`、`rebuildOne` |
 | (7) 提示只看相同目標 | 符合 | `change-set-overlaps.ts` 65 |
-| (8) 用 token 取消等待 | **不同**（PR 2） | `merge-waits.ts` 72–76、151：取消也拒絕 token；說明在 `src/server/change-sets-http.ts` 52–55、204 |
+| (8) 用 token 取消等待 | 符合（PR 2） | `merge-waits.ts` 的 `cancel`；MCP 的 `cancel_merge_wait` |
 | (9) push 時不能改標題 | 符合 | `change-sets.ts` 896–915 |
 | (10) 最多 3 次 | 符合 | `src/platform/change-sets/merge.ts` 153 |
 | (11) 改成同一條分支 | 符合 | `change-sets.ts` 2012（`change_set.same_target`） |
@@ -135,7 +135,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (5) 回到草稿 | 符合 | `store.ts` 690 起：`draft` 設成 1 |
 | (6) 記住解除過的 commit | 符合 | `store.ts` 964–972、`merge.ts` 1054 |
 | (7) 用內容判斷 | 符合 | 1403–1429、2718 起 |
-| (8) 沒寫入過的不標丟失 | **不同**（PR 2） | 3008–3018：大多不會標；只有 clone 裡也沒有舊的 base 時，沒寫入過的也標成丟失 |
+| (8) 沒寫入過的不標丟失 | 符合（PR 2） | `store.ts` 的 `neverWritten`、`rebuildOne`；合併變更集、查不出寫入者的寫入（D543）和寫到一半的照舊標 |
 | (9) merge 後不刪外來的 | 符合 | 2438、3241–3250 |
 
 ### 2.5 UI、草圖、Design System、i18n（D549）

@@ -40,9 +40,9 @@
 
 | `mergeBlocked` | Meaning |
 | --- | --- |
-| `true` | At least one finding has `blocksMerge` |
+| `true` | At least one finding has `blocksMerge`, and the base can be read |
 | `false` | The content does not block. Only this value says so |
-| `null` | Not known yet: a claim the merge waits for has no result (`checks.mergeOpen`), the base cannot be read (then it is always `null`), or `validation.merge_unknown` gives another reason. Not a pass: call again with `wait: true` |
+| `null` | Not known yet: a claim the merge waits for has no result (`checks.mergeOpen`), the base cannot be read (then it is always `null`, even when a finding has `blocksMerge`; fix that finding anyway), or `validation.merge_unknown` gives another reason. Not a pass: call again with `wait: true` |
 
 Read `mergeBlocked`, not `summary`: `summary` also counts findings with `uncommitted: true`, which are about files that no write committed and which never block this merge. A new change set in which nothing is written yet has the error `merge.empty`.
 

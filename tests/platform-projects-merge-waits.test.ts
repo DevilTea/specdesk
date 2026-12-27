@@ -24,6 +24,8 @@ import { CLI, GIT_HEAVY_MS, mergesOf, pushToRemote, remoteHead, useMergeSuite, t
 // - 等的時候變更集的內容或目標換了就取消，要重新按；目標分支前進照樣等、照樣 merge。
 // - 算完後照那時的權限、核准和限制檢查；沒有過就停下來，留下原因，不再自己試。
 // - 可以取消，取消之後不會 merge；伺服器重啟之後接著等。
+// - 取消可以透過 token，包括 Agent token（D547 (8)）；開始不行。照擁有者判斷是不是按的人或建立者，token 自己至少要有一個分類的撰寫權限
+//   或 `changeset.merge`，merge 權限也要 token 自己帶著；只能讀的、別人的、已撤銷的都不能取消。
 
 vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
 
@@ -79,7 +81,7 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		const actions = async () => (await auditOf(h.projectId, changeSet.id)).map(entry => entry.action).filter(action => action.includes('merge'))
 		return { h, id: changeSet.id, seen: changeSet.seen, waits, start, view, edit, actions }
 	}
-	const makeWaits = (h: Harness, merges: MergeService = h.merges): MergeWaits => createMergeWaits({ projects: async () => projects, changeSets: async () => store, changeSetService: () => h.service, merges: () => merges, retryMs: [1, 1] })
+	const makeWaits = (h: Harness, merges: MergeService = h.merges): MergeWaits => createMergeWaits({ projects: async () => projects, tokens: async () => tokens, changeSets: async () => store, changeSetService: () => h.service, merges: () => merges, retryMs: [1, 1] })
 	/** 「算完後 merge」的那幾次（不算按的時候那一次）前 `times` 次先丟出 `code`。 */
 	const failing = (h: Harness, code: 'merge.fetch_failed' | 'merge.push_rejected' | 'persistence.lock_busy', times: number) => {
 		const tried: string[] = []
@@ -215,6 +217,90 @@ describe.each(TEST_DATABASE_KINDS)('merging once the checks are done on %s', (ki
 		expect(await view()).toMatchObject({ state: 'open', mergeWait: null })
 		expect(mergesOf(h.remote, id)).toEqual([])
 		expect((await actions()).filter(action => action.includes('wait')).sort()).toEqual(['change_set.merge_wait_cancelled', 'change_set.merge_wait_started'])
+	}, GIT_HEAVY_MS)
+
+	type AccountActor = Extract<ProjectActor, { kind: 'account' }>
+	/** `owner` 在這個專案的一個 token，和用它操作時的身分。 */
+	async function tokenActor(h: Harness, owner: AccountActor, type: 'agent' | 'personal', permissions: readonly string[]) {
+		const created = await tokens.create(h.projectId, { name: 'T', type, expiresAt: Date.now() + 30 * DAY_MS, permissions }, owner)
+		return { id: created.token.id, actor: { ...owner, via: { tokenId: created.token.id, projectId: h.projectId, permissions } } as unknown as AccountActor }
+	}
+	async function memberWith(h: Harness, permissions: readonly string[]) {
+		const actor = await account()
+		const role = await projects.createRole(h.projectId, { name: `R ${actor.accountId.slice(-6)}`, permissions }, CLI)
+		await projects.addMember(h.projectId, { accountId: actor.accountId, roleIds: [role.id] }, CLI)
+		return actor
+	}
+
+	it('can be cancelled with an Agent token of the person who asked, but not started with one (D547)', async () => {
+		const { h, id, waits, start, view, actions } = await setup()
+		const asker = await memberWith(h, ['changeset.merge', 'topic.write'])
+		const agent = await tokenActor(h, asker, 'agent', ['topic.write'])
+		expect(await refusal(start(agent.actor))).toMatchObject({ code: 'merge.wait_needs_session' })
+		expect((await start(asker)).changeSet.mergeWait).toMatchObject({ state: 'waiting', by: { accountId: asker.accountId } })
+		// Agent token 不能帶 merge 權限，擁有者也不是建立者：照「按的人」判斷。
+		expect((await waits.cancel(h.projectId, id, agent.actor)).mergeWait).toBeNull()
+		await finish(waits)
+		expect(await view()).toMatchObject({ state: 'open', mergeWait: null })
+		expect(mergesOf(h.remote, id)).toEqual([])
+		expect((await actions()).filter(action => action.includes('wait')).sort()).toEqual(['change_set.merge_wait_cancelled', 'change_set.merge_wait_started'])
+		expect((await auditOf(h.projectId, id)).find(entry => entry.action === 'change_set.merge_wait_cancelled')).toMatchObject({ actor: { accountId: asker.accountId, token: { id: agent.id, type: 'agent' } } })
+	}, GIT_HEAVY_MS)
+
+	it('refuses to cancel with a token that only reads, a token of someone else, or a revoked one (D547)', async () => {
+		const { h, id, waits, start, view } = await setup()
+		const merger = await memberWith(h, ['changeset.merge', 'topic.write'])
+		const writer = await memberWith(h, ['topic.write'])
+		await start()
+		const cancel = (actor: ProjectActor) => refusal(waits.cancel(h.projectId, id, actor))
+		// 擁有者是按的人和建立者，但 token 只能讀；帶核准權限也不算。
+		expect(await cancel((await tokenActor(h, h.admin, 'agent', [])).actor)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: expect.arrayContaining(['semantic.write', 'changeset.merge']) })
+		expect(await cancel((await tokenActor(h, h.admin, 'personal', ['semantic.approve'])).actor)).toMatchObject({ code: 'auth.scope_denied' })
+		// 別人的 Agent token；擁有者有 merge 權限、token 自己沒帶著時也不算（D545 (2)）。
+		expect(await cancel((await tokenActor(h, writer, 'agent', ['topic.write'])).actor)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		expect(await cancel((await tokenActor(h, merger, 'agent', ['topic.write'])).actor)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		expect(await cancel((await tokenActor(h, merger, 'personal', ['topic.write'])).actor)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		const revoked = await tokenActor(h, h.admin, 'agent', ['semantic.write'])
+		await tokens.revoke(h.projectId, revoked.id, h.admin)
+		expect(await cancel(revoked.actor)).toMatchObject({ code: 'project.not_found' })
+		expect((await view()).mergeWait).toMatchObject({ state: 'waiting' })
+		// 自己帶著 merge 權限的個人 token 可以，不必是按的人。
+		expect((await waits.cancel(h.projectId, id, (await tokenActor(h, merger, 'personal', ['changeset.merge'])).actor)).mergeWait).toBeNull()
+	}, GIT_HEAVY_MS)
+
+	it('refuses to cancel with a token revoked while the cancellation waited for the change set (D547)', async () => {
+		const { h, id, waits, start, view } = await setup()
+		await start()
+		const agent = await tokenActor(h, h.admin, 'agent', ['semantic.write'])
+		let cancelling: Promise<unknown> | undefined
+		await h.service.withChangeSetLock(h.projectId, id, async () => {
+			cancelling = refusal(waits.cancel(h.projectId, id, agent.actor))
+			await new Promise(resolve => setTimeout(resolve, 200))
+			await tokens.revoke(h.projectId, agent.id, h.admin)
+		})
+		expect(await cancelling).toMatchObject({ code: 'project.not_found' })
+		expect((await view()).mergeWait).toMatchObject({ state: 'waiting' })
+	}, GIT_HEAVY_MS)
+
+	it('gives one consistent answer when it is cancelled with a token while the merge runs (D547)', async () => {
+		const { h, id, seen } = await setup()
+		const agent = await tokenActor(h, h.admin, 'agent', ['semantic.write'])
+		// 等待裡的那次 merge 一開始就取消：merge 還沒拿到鎖時取消先成立，拿到之後取消等它做完。
+		const answers: Promise<unknown>[] = []
+		const merges: MergeService = { ...h.merges, merge: (...args) => {
+			const merging = h.merges.merge(...args)
+			if (args[3]?.waitId !== undefined) answers.push(waits.cancel(h.projectId, id, agent.actor).then(() => 'cancelled', (error: { code?: string }) => error.code))
+			return merging
+		} }
+		const waits = makeWaits(h, merges)
+		expect((await waits.start(h.projectId, id, seen, h.admin)).changeSet.mergeWait).toMatchObject({ state: 'waiting' })
+		await finish(waits)
+		expect(answers).toHaveLength(1)
+		const [answer] = await Promise.all(answers)
+		const after = await h.service.get(h.projectId, id, h.admin)
+		expect({ answer, state: after.state, merges: mergesOf(h.remote, id).length, wait: after.mergeWait }).toEqual(answer === 'cancelled'
+			? { answer, state: 'open', merges: 0, wait: null }
+			: { answer: 'change_set.closed', state: 'merged', merges: 1, wait: null })
 	}, GIT_HEAVY_MS)
 
 	it('stops with the reason when the checks find a new contradiction, and does not try again by itself', async () => {

@@ -8,7 +8,7 @@ The tool descriptions give the exact inputs. This file says which tool to use wh
 | --- | --- |
 | Identity and scope | `get_identity` |
 | Change sets | `list_change_sets`, `get_change_set`, `open_change_set`, `retarget_change_set`, `sync_change_set`, `get_change_set_conflicts`, `accept_target_version`, `list_change_set_backups`, `restore_change_set_backup` |
-| Change set lifecycle | `rename_change_set`, `mark_change_set_ready`, `abandon_change_set` |
+| Change set lifecycle | `rename_change_set`, `mark_change_set_ready`, `cancel_merge_wait`, `abandon_change_set` |
 | Semantic nodes: read | `get_semantic_outline`, `get_semantic_node`, `search_semantic_nodes`, `find_semantic_names` |
 | Evidence coverage | `get_coverage` |
 | Semantic nodes: write | `write_semantic_nodes` |
@@ -25,7 +25,7 @@ The tool descriptions give the exact inputs. This file says which tool to use wh
 
 A tool that is not listed for you needs a permission your token lacks, or a module the Workspace has not enabled. A listed write tool can still refuse content outside your token's categories.
 
-No tool approves, merges, resolves or dismisses a review thread, confirms Impact, accepts evidence or records a waiver. People do those in the Workbench.
+No tool approves, merges, resolves or dismisses a review thread, confirms Impact, accepts evidence or records a waiver. People do those in the Workbench. When someone there asked the server to merge once the checks are done (`mergeWait` in `get_change_set`), `cancel_merge_wait` stops it; no tool starts one.
 
 ## 2. Which version a tool works on
 
