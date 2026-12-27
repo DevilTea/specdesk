@@ -2618,6 +2618,10 @@
         "outgoing": "之後可以{events}",
         "fields": "講的是{fields}",
         "fieldsMissing": "（有 {n} 個欄位在名詞裡找不到） | （有 {n} 個欄位在名詞裡找不到）",
+        "missing": {
+          "operation": "找不到這個操作。",
+          "outcome": "找不到這個結果。"
+        },
         "event": "「{event}」"
       },
       "problems": {
@@ -2657,10 +2661,12 @@
       "otherSelected": "其他情境：",
       "otherOption": "其他情境：{title}",
       "onlyRelated": "只看相關",
+      "noneRelated": "這個情境沒有用到這裡列的項目。",
       "constraints": "其他功能的約束",
       "constraintOf": "屬於「{feature}」",
       "nouns": "名詞",
       "lifecycles": "狀態模型",
+      "operations": "操作",
       "relation": {
         "strong": "情境示範",
         "weak": "路徑經過",
