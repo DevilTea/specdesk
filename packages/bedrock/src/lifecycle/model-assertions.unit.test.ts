@@ -680,6 +680,10 @@ describe('uncertain transitions', () => {
 		// `when` 也不確定：可能要看，但不一定。
 		expect(status(views({ a: { go: 'b' }, b: {} }, { kind: 'invariant', when: enabled, assert: state('b') }, ['a.go'])))
 			.toEqual(['fail', 'pass'])
+		// observable 裡的 `deadEnd` 也看另一邊：不確定的邊在時不成立。
+		const stuck = valid({ ...machine({ a: { go: 'b' }, b: {} }), observables: { stuck: ended }, assertions: { test: { kind: 'invariant', when: state('a'), assert: { kind: 'observable', name: 'stuck' } } } })
+		expect((['pessimistic', 'optimistic'] as const).map(view => verifyLifecycleAssertions(stuck, { uncertain: { view, transition: () => true } }).results[0]!.status))
+			.toEqual(['fail', 'pass'])
 		// 同一個 observable 正著讀和反著讀是兩個答案。
 		const both = { ...machine({ a: { go: 'b' }, b: {} }), observables: { open: enabled }, assertions: { test: { kind: 'invariant', when: state('a'), assert: { kind: 'any', of: [{ kind: 'all', of: [{ kind: 'observable', name: 'open' }, state('b')] }, { kind: 'not', of: { kind: 'observable', name: 'open' } }] } } } } as const satisfies LifecycleConfig
 		const read = (view: 'pessimistic' | 'optimistic') => verifyLifecycleAssertions(valid(both), { uncertain: { view, transition: () => true } }).results[0]!.status
