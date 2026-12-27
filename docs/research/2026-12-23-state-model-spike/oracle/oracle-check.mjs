@@ -2404,6 +2404,65 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
     rn(`重放 刪掉別的再挑 1，${w}`, R(int(1), ...wipe, abs(hap('wipe', 'ok'), some('orders', eq(F('id'), L(1))))), { ...s1, steps: [go(5), wp, go(1)] }, true)
   }
   t('n <= 3 而且 n >= 3，fresh 挑得到 3', [noun('x', int(1)), noun('a', opt(int(1)), nul), op('go', [], ok(['a'], fr('x')), no()), cond('go', not(pre('a'))), eff('go', { a: N('x') }), reach(all(pre('a'), o('lte', N('a'), L(3)), o('gte', N('a'), L(3))))], { v: 'holds', len: 1 })
+  // 不管值從哪裡來，都要合那個名詞自己的型別（§1.1「任何一個合型別的值」）。型別從 2 開始：0 不可能，剛好 2 可以；到 5 為止：6 不可能，剛好 5 可以
+  {
+    const mkFresh = [op('mk', [], ok(['z'], fr('x')), no()), eff('mk', { z: N('x') }), cond('mk', never)], keep = q => noun('a', opt(q), nul), sees = v => inv(any(not(pre('a')), not(eq(N('a'), L(v))))), z = q => noun('z', opt(q), nul)
+    const put = (ps, r, v = N('x')) => [op('put', ps, ok(['a'], r)), eff('put', { a: v })], anyX = { choices: [{ noun: 'x' }] }, W = int()
+    // 每一種來源：[名稱, 規格（q 是那個名詞的型別）, 主張, 走到剛好那個數要幾步]
+    const from = [
+      ['不是 fresh 挑的', q => [noun('x', q), z(q), keep(q), ...mkFresh, ...put([], anyX)], sees, 1],
+      ['fresh 挑的', q => [noun('x', q), keep(q), ...put([], fr('x'))], sees, 1],
+      ['參數', q => [noun('x', q), z(q), keep(q), ...mkFresh, ...put(['x'])], sees, 1],
+      ['存入再存入', q => [noun('x', q), z(q), noun('b', opt(q), nul), keep(q), ...mkFresh, op('one', ['x'], ok(['b'])), eff('one', { b: N('x') }), ...put([], {}, N('b'))], sees, 2],
+      ['ref 指到的識別欄位', q => [noun('x', q), keep(q), noun('orders', list('id', { id: q }), { initial: [] }), noun('r', { type: 'ref', list: 'orders' }), op('add', [], ok(['orders'], anyX), no()), cond('add', eq(count('orders'), L(0))), eff('add', { orders: add({ id: N('x') }) }), ...put(['r'], {}, N('r'))], sees, 2],
+      ['fresh 挑的 ref', q => [keep(q), noun('orders', list('id', { id: q }), { initial: [] }), noun('r', { type: 'ref', list: 'orders' }), ...put([], fr('r'), N('r'))], sees, 1],
+      ['存進比較寬的名詞', q => [noun('x', q), z(W), keep(W), ...mkFresh, ...put([], anyX)], sees, 1],
+      ['參數存進比較寬的名詞', q => [noun('x', q), z(W), keep(W), ...mkFresh, ...put(['x'])], sees, 1],
+      ['for', q => [noun('x', q), z(q), ...mkFresh], v => claim({ kind: 'invariant', for: ['x'], assert: not(eq(N('x'), L(v))) }), 0],
+      ['for 是 ref', q => [noun('orders', list('id', { id: q }), { initial: [] }), noun('r', { type: 'ref', list: 'orders' }), op('add', [], ok(['orders'], fr('r')), no()), cond('add', eq(count('orders'), L(0))), eff('add', { orders: add({ id: N('r') }) })], v => claim({ kind: 'invariant', for: ['r'], assert: not(eq(N('r'), L(v))) }), 0],
+      ['挑的值指出主體的', q => [noun('x', q), z(q), noun('seen', B, { initial: false, ...perN('x') }), keep(q), ...mkFresh, op('put', [], ok(['a', 'seen'], anyX)), eff('put', { a: N('x'), seen: L(true) })], sees, 1],
+      ['隨時會變的', q => [noun('x', q), z(q), noun('f', q, { outside: 'free', ...sys }), ...mkFresh, op('tie', ['x'], ok(), no()), cond('tie', eq(N('x'), N('f')))], v => inv(not(eq(N('f'), L(v)))), 0],
+      ['執行中不變的', q => [noun('x', q), z(q), noun('f', q, { outside: 'fixed', ...sys }), ...mkFresh, op('tie', ['x'], ok(), no()), cond('tie', eq(N('x'), N('f')))], v => inv(not(eq(N('f'), L(v)))), 0],
+      ['with 問的參數', q => [noun('x', q), z(q), ...mkFresh, op('ping', ['x'], ok())], v => inv(not(hap('ping', 'ok', { x: L(v) }))), 1],
+      ['指出主體的', q => [noun('x', q), z(q), noun('seen', B, { initial: false, ...perN('x') }), keep(q), ...mkFresh, op('put', ['x'], ok(['a', 'seen'])), eff('put', { a: N('x'), seen: L(true) })], sees, 1],
+    ]
+    const both0 = (b, c) => [...b.map(x => x.kind === 'noun' && ['a', 'b', 'z', 'orders'].includes(x.data.key) ? { ...x, data: { ...x.data, ...sys } } : x), c]
+    for (const [w, spec, ask, len] of from) for (const [q, out, edge, n] of [[int(2), 0, 2, '從 2 開始'], [int(undefined, 5), 6, 5, '到 5 為止']]) {
+      const cfg = w === '指出主體的' ? S(2) : {}
+      tn(`整數候選看型別，${w}，${n}：${out} 不可能`, both0(spec(q), ask(out)), 'holds', cfg)
+      tn(`整數候選看型別，${w}，${n}：剛好 ${edge} 可以`, both0(spec(q), ask(edge)), { v: 'fails', len }, cfg)
+    }
+    // each：只有 x 是 v 時做得到。v 合型別就保證會做，不合型別就永遠做不到
+    const each1 = (q, v) => [noun('x', q), z(q), noun('w', B, { initial: false }), ...mkFresh, op('ping', ['x'], ok(['w']), no()), cond('ping', eq(N('x'), L(v))), eff('ping', { w: L(true) }), must('ping', { each: ['x'] }), claim({ kind: 'eventually', when: L(true), assert: N('w') })]
+    t('整數候選看型別，each，0 不可能', each1(int(2), 0), 'fails'); t('整數候選看型別，each，剛好 2 可以', each1(int(2), 2), 'holds')
+    t('整數候選看型別，each，6 不可能', each1(int(undefined, 5), 6), 'fails'); t('整數候選看型別，each，剛好 5 可以', each1(int(undefined, 5), 5), 'holds')
+    // 傳進來的比存的寬：不合型別，之後不知道。規格沒有寫到那個數也一樣
+    const wide = (q, k, ...more) => [noun('x', q), z(q), keep(k), ...mkFresh, op('put', ['x'], ok(['a']), no()), eff('put', { a: N('x') }), ...more, inv(any(pre('a'), not(pre('a'))))]
+    t('參數比存的寬，會不合型別', wide(W, int(2)), 'unfinished')
+    t('參數從 1 開始、存的從 2 開始', wide(int(1), int(2)), 'unfinished')
+    t('參數從 1 開始、存的從 2 開始，1 先擋掉', wide(int(1), int(2), cond('put', not(eq(N('x'), L(1))))), 'holds')
+    t('參數到 6 為止、存的到 5 為止', wide(int(undefined, 6), int(undefined, 5)), 'unfinished')
+    t('參數到 6 為止、存的到 5 為止，6 先擋掉', wide(int(undefined, 6), int(undefined, 5), cond('put', not(eq(N('x'), L(6))))), 'holds')
+    t('參數和存的上下限相同', wide(int(2), int(2)), 'holds')
+    t('參數比存的窄', wide(int(3), int(2)), 'holds')
+    t('參數從 -100 開始、存的從 2 開始', wide(int(-100), int(2)), 'unfinished')
+    t('存的裝不下的只有 0 和 1，都先擋掉', wide(int(0), int(2), cond('put', all(not(eq(N('x'), L(0))), not(eq(N('x'), L(1)))))), 'holds')
+    t('存的裝不下的有 0 和 1，只擋掉 1', wide(int(0), int(2), cond('put', not(eq(N('x'), L(1))))), 'unfinished')
+    // 系統挑的也一樣。b 裝得下，a 裝不下；先挑一個存進 b，再挑一個存進 a
+    const two2 = (q, k, only, r = fr('x')) => [noun('x', q), noun('b', opt(q), nul), keep(k), op('one', [], ok(['b'], fr('x')), no()), cond('one', not(pre('b'))), eff('one', { b: N('x') }), op('put', [], ok(['a'], r), no()), cond('put', all(pre('b'), only)), eff('put', { a: N('x') }), inv(any(pre('a'), not(pre('a'))))]
+    t('fresh 挑的比存的寬', two2(W, int(2), L(true)), 'unfinished')
+    t('不是 fresh 挑的比存的寬', two2(W, int(2), L(true), anyX), 'unfinished')
+    t('fresh 挑的比存的寬，1 用過了還有 0', two2(W, int(2), eq(N('b'), L(1))), 'unfinished')
+    t('fresh 挑的比存的寬，0 用過了還有 1', two2(W, int(2), eq(N('b'), L(0))), 'unfinished')
+    t('fresh 從 1 開始、存的從 2 開始，1 用過了就只剩合型別的', two2(int(1), int(2), eq(N('b'), L(1))), 'holds')
+    t('不是 fresh，1 用過了還可以再挑', two2(int(1), int(2), eq(N('b'), L(1)), anyX), 'unfinished')
+    t('fresh 挑的和存的上下限相同', two2(int(2), int(2), L(true)), 'holds')
+    // 存進清單的欄位也一樣
+    const field = (q, k) => [noun('x', q), noun('orders', list('id', { id: k }), { initial: [] }), op('add', [], ok(['orders'], fr('x')), no()), cond('add', eq(count('orders'), L(0))), eff('add', { orders: add({ id: N('x') }) }), inv(any(eq(count('orders'), L(0)), eq(count('orders'), L(1))))]
+    t('fresh 挑的比識別欄位寬', field(W, int(2)), 'unfinished'); t('fresh 挑的比識別欄位窄', field(int(2), W), 'holds')
+    // 寬窄不同時，確定的結論照樣：寬的 b 每次都換成新的，反例重放得過
+    t('寬窄不同，可以一直換新的', [noun('x', W), noun('b', opt(W), nul), keep(int(2)), op('one', [], ok(['b'], fr('x'))), eff('one', { b: N('x') }), op('put', ['x'], ok(['a']), no()), eff('put', { a: N('x') }), cond('put', eq(N('x'), L(3))), op('zip', [], ok()), must('one'), claim({ kind: 'eventually', when: L(true), assert: eq(N('b'), L(3)) })], 'fails')
+  }
   // 指到這種整數識別欄位的 ref 也一樣
   for (const [min, want] of [[1, { v: 'fails', len: 1 }], [2, 'holds']]) {
     t(`fresh ref 指到用不完的整數，從 ${min} 開始`, [noun('orders', list('id', { id: int(min) }), { initial: [] }), noun('r', { type: 'ref', list: 'orders' }), op('add', [], ok(['orders'], fr('r')), no()), cond('add', eq(count('orders'), L(0))), eff('add', { orders: add({ id: N('r') }) }), inv(not(some('orders', eq(F('id'), L(1)))))], want)
@@ -2588,6 +2647,82 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
     tn(`沒放進來的車停不停得掉沒有寫，${w}`, go1(km2(2), ...dr(true), stop, noun('can', B, { ...per1, outside: 'fixed' }), cond('park', N('can'))), 'unfinished', S(1))
     // 每一輛每小時都要開：要在一小時內停好無限多輛，做不到。沒有列是哪一輛的只是一件事，換一輛開就好
     tn(`沒放進來的車停得掉，可是有期限，${w}`, go1(km2(2), ...dr(true, {}, { within: 'PT1H' }), stop, now, cond('set', o('gte', N('now'), N('now')))), 'unfinished', { ...S(1), ...h2 })
+  }
+  // 指出主體的名詞是文字、整數、指到識別欄位的 ref 都一樣（規則不分型別）：close 只做得了一次，只會把 flag 寫成 false，一個一個輪流關
+  {
+    const flag = noun('flag', B, { initial: false, ...sys }), A = 'account', acc2 = t => [noun('acc', t), Lc(A, 'open', { open: { close: 'closed' }, closed: {} }, perN('acc'))]
+    const close = (a = {}, more = {}, ps = ['acc']) => [flag, op('close', ps, no(), ok(['flag', ...Object.keys(more)], ev(A, 'close'))), eff('close', { flag: L(false), ...more }), must('close', { each: ps, ...a })], big = (initial, max) => noun('km', int(0, max), { initial, ...perN('acc') })
+    // 整數照名字處理的：另外有一個操作用 fresh 挑它
+    const mk = [noun('z', opt(int(0)), { initial: null, ...sys }), op('mk', [], ok(['z'], { choices: [{ noun: 'acc', fresh: true }] }), no()), eff('mk', { z: N('acc') }), cond('mk', L(false))]
+    const clock2 = [now, op('peek', ['now'], ok(['flag']), no()), cond('peek', o('lt', N('now'), N('now'))), eff('peek', { flag: L(true) })]
+    const p1 = v => ({ kind: 'call', operation: 'close', params: { acc: v }, choices: {}, outcome: 'ok' }), F2 = soon(N('flag'))
+    for (const [w, type, v, more] of [['文字', T, 'u', []], ['整數', int(0), 7, []], ['整數沒有上下限', int(), -7, []], ['整數只有上限', int(undefined, 9), 7, []], ['照名字處理的整數', int(0), 7, mk]]) {
+      const base = [...acc2(type), ...more]
+      for (const n of [1, 2]) {
+        tn(`輪流關，${w}，放 ${n}`, [...base, ...close(), F2], 'fails', S(n))
+        tn(`輪流關，有期限，${w}，放 ${n}`, [...base, ...clock2, ...close({ within: 'PT1H' }), F2], 'unfinished', { ...S(n), ...h2 })
+        // 主張的寫法、範圍怎麼給都一樣
+        const noNo = close().map(b => b.data.key === 'close' ? op('close', ['acc'], ok(['flag'], ev(A, 'close'))) : b), wideR = { ...S(n), wide: undefined }, few = type === T ? S(n) : { ...S(n), numbers: { acc: [String(v), '8'] } }
+        for (const [q, bs, c, r] of [['for 是帳號', close(), { for: ['acc'], when: L(true) }], ['when 看帳號開著', close(), { for: ['acc'], when: st(A, 'open') }], ['when 看帳號關了', close(), { for: ['acc'], when: st(A, 'closed') }], ['沒有寫失敗的結果', noNo, { when: L(true) }], ['沒有寫失敗的結果，for 是帳號', noNo, { for: ['acc'], when: L(true) }], ['不限定範圍', close(), { when: L(true) }, wideR], ['不限定範圍，for 是帳號', close(), { for: ['acc'], when: L(true) }, wideR], ['只試兩個值', close(), { when: L(true) }, few]])
+          tn(`輪流關，${q}，${w}，放 ${n}`, [...base, ...bs, claim({ kind: 'eventually', ...c, assert: N('flag') })], bs === noNo ? 'unfinished' : 'fails', r ?? S(n)) // 事件不可用、沒有寫換成什麼，就是不知道（§1.5）
+        tn(`輪流關，有期限，for 是帳號，${w}，放 ${n}`, [...base, ...clock2, ...close({ within: 'PT1H' }), claim({ kind: 'eventually', for: ['acc'], when: L(true), assert: N('flag') })], 'unfinished', { ...S(n), ...h2 })
+        tn(`輪流關，關了會超出型別，${w}，放 ${n}`, [...base, big('2', 2), ...close({}, { km: plus1('km') }), F2], 'unfinished', S(n))
+        tn(`輪流關，關了不會超出型別，${w}，放 ${n}`, [...base, big('1', 2), ...close({}, { km: plus1('km') }), F2], 'fails', S(n))
+        tn(`輪流關，關了 flag 會變 true，${w}，放 ${n}`, [...base, ...close({}, { flag: L(true) }), F2], n === 1 ? 'unfinished' : 'holds', S(n)) // 只放一個不能說成立（§5.1）
+      }
+      // 參數不是用來指出主體的：沒試到的值一直做得到，圈裡沒有做
+      const ping = [flag, noun('n', type), op('ping', ['n'], ok(['flag'])), eff('ping', { flag: L(false) }), must('ping', { each: ['n'] }), F2]
+      tn(`each 的參數不指出主體，${w}`, ping, 'unfinished', S(1))
+      const s2 = { start: { nouns: {}, for: {} }, steps: [], loop: [] }
+      rn(`重放 輪流關，${w}`, [...base, ...close(), F2], { ...s2, steps: [p1(v)] }, true)
+      rn(`重放 輪流關，一個都沒有放進來，${w}`, [...base, ...close(), F2], s2, true)
+      rn(`重放 輪流關，關了會超出型別，${w}`, [...base, big('2', 2), ...close({}, { km: plus1('km') }), F2], s2, false)
+      rn(`重放 each 的參數不指出主體，${w}`, ping, s2, false)
+      rn(`重放 輪流關，有期限，${w}`, [...base, ...clock2, ...close({ within: 'PT1H' }), F2], { ...s2, loop: [{ kind: 'time', ticks: 1 }] }, false, 1800)
+    }
+    // 有一個帳號和別的不一樣，而且不在試過的範圍（0–3）裡：整數也要看到它
+    for (const [w, type, x] of [['文字', T, 'vip'], ['整數', int(0), 10], ['整數沒有上下限', int(), -10], ['整數只有上限', int(undefined, 9), -10]]) {
+      const X = L(x), isX = eq(N('acc'), X), base = acc2(type), out = n => w === '文字' && n > 1 ? 'holds' : 'unfinished' // 只放一個不能說成立（§5.1）；整數限定只試 0–3，10 沒試到，也不能
+      for (const n of [1, 2]) {
+        tn(`只有 ${x} 關得掉、關了 flag 會變 true，${w}，放 ${n}`, [...base, ...close({}, { flag: L(true) }), cond('close', isX), F2], out(n), S(n))
+        tn(`只有 ${x} 關得掉、關了 flag 不變，${w}，放 ${n}`, [...base, ...close(), cond('close', isX), F2], 'fails', S(n))
+        tn(`只有 ${x} 關了會超出型別，${w}，放 ${n}`, [...base, big('1', 2), ...close({}, { km: If(isX, o('add', N('km'), L(5)), L(2)) }), F2], 'unfinished', S(n))
+        tn(`只有 ${x} 關不掉，${w}，放 ${n}`, [...base, ...close(), cond('close', not(isX)), F2], 'fails', S(n))
+      }
+      rn(`重放 只有 ${x} 關得掉、關了 flag 會變 true，${w}`, [...base, ...close({}, { flag: L(true) }), cond('close', isX), F2], { start: { nouns: {}, for: {} }, steps: [], loop: [] }, false)
+      rn(`重放 只有 ${x} 關了會超出型別，${w}`, [...base, big('1', 2), ...close({}, { km: If(isX, o('add', N('km'), L(5)), L(2)) }), F2], { start: { nouns: {}, for: {} }, steps: [], loop: [] }, false)
+    }
+    // 整數才有的：比大小。每一段都要有代表；和會變的、算出來的數比，沒辦法用幾個代表全部
+    const over5 = x => [...acc2(int(0)), big('1', 2), ...close({}, { km: If(x, o('add', N('km'), L(5)), L(2)) }), F2], s3 = { start: { nouns: {}, for: {} }, steps: [], loop: [] }
+    for (const [w, x, v] of [['大於 100 的', o('gt', N('acc'), L(100)), 'unfinished'], ['小於 0 的，沒有這種帳號', o('lt', N('acc'), L(0)), 'fails'], ['50 到 60 的', all(o('gte', N('acc'), L(50)), o('lte', N('acc'), L(60))), 'unfinished'], ['50 和 60 之間的', all(o('gt', N('acc'), L(50)), o('lt', N('acc'), L(60))), 'unfinished'], ['加 1 大於 100 的', o('gt', o('add', N('acc'), L(1)), L(100)), 'unfinished']]) {
+      tn(`關了會超出型別的只有${w}`, over5(x), v, S(1)); rn(`重放 關了會超出型別的只有${w}`, over5(x), s3, v === 'fails')
+    }
+    // 主張說的就是帳號：別的帳號沒有關係，沒試到的也一樣（文字原本就這樣）
+    for (const [w, type, v] of [['文字', T, 'u'], ['整數', int(0), 7], ['照名字處理的整數', int(0), 7, mk]]) for (const n of [1, 2]) {
+      const base = [...acc2(type), ...(w === '照名字處理的整數' ? mk : [])], mine = noun('mine', B, { initial: false, ...perN('acc') }), own1 = [...base, mine, op('close', ['acc'], no(), ok(['mine'], ev(A, 'close'))), eff('close', { mine: L(false) }), must('close', { each: ['acc'] })]
+      const F3 = claim({ kind: 'eventually', for: ['acc'], when: L(true), assert: N('mine') })
+      tn(`只和自己有關，關掉就不再關，${w}，放 ${n}`, [...own1, F3], 'fails', S(n))
+      tn(`只和自己有關，關了會超出型別，${w}，放 ${n}`, [...own1.slice(0, -2), big('2', 2), eff('close', { mine: L(false), km: plus1('km') }), must('close', { each: ['acc'] }), F3].map(b => b.data.key === 'close' ? op('close', ['acc'], no(), ok(['mine', 'km'], ev(A, 'close'))) : b), 'unfinished', S(n))
+      // 別的帳號會走到不知道：主張說的那一個沒事，也不能說確定（§5.1）
+      const odd = x => [...base, mine, big('1', 2), op('close', ['acc'], no(), ok(['mine', 'km'], ev(A, 'close'))), eff('close', { mine: L(false), km: If(x, o('add', N('km'), L(5)), L(2)) }), must('close', { each: ['acc'] })]
+      const X = type === T ? 'vip' : 10, F4 = claim({ kind: 'eventually', for: ['acc'], assume: not(eq(N('acc'), L(X))), when: L(true), assert: N('mine') })
+      tn(`只和自己有關，只有 ${X} 關了會超出型別，${w}，放 ${n}`, [...odd(eq(N('acc'), L(X))), F4], 'unfinished', S(n))
+      if (w === '整數') tn(`只和自己有關，加 1 大於 100 的關了會超出型別，放 ${n}`, [...odd(o('gt', o('add', N('acc'), L(1)), L(100))), F3], 'unfinished', S(n))
+      // 一開始就卡住的：沒試到的也是一開始的樣子
+      const jam = noun('jam', B, { initial: true, ...perN('acc') })
+      tn(`只和自己有關，一開始就卡住，${w}，放 ${n}`, [...own1, jam, cond('close', not(N('jam'))), F3], 'fails', S(n))
+      // 挑的值指出主體，只挑得到 X：對別的就是做不到
+      const only1 = [...base, mine, op('close', [], ok(['mine'], { choices: [{ noun: 'acc' }] })), eff('close', { mine: L(true) }), must('close', { each: [{ lifecycleId: A }] }), choice('close', eq(N('acc'), L(X))), claim({ kind: 'eventually', for: ['acc'], when: L(true), assert: N('mine') })]
+      if (n === 1) rn(`重放 挑的值指出主體，只挑得到 ${X}，${w}`, only1, { start: { nouns: {}, for: { acc: v } }, steps: [], loop: [] }, true)
+      if (n === 1) rn(`重放 只和自己有關，關掉就不再關，${w}`, [...own1, F3], { start: { nouns: {}, for: { acc: v } }, steps: [p1(v)], loop: [] }, true)
+    }
+    // 只有清單裡有的那幾筆關得掉，關完就沒有了
+    for (const [w, type, v] of [['文字', T, 'u'], ['整數', int(0), 7]]) {
+      const rows = [noun('orders', list('id', { id: type }), { initial: [{ id: String(v) }], ...sys }), noun('acc', { type: 'ref', list: 'orders' }), Lc(A, 'open', { open: { close: 'closed' }, closed: {} }, perN('acc'))]
+      tn(`輪流關，指到識別欄位的 ref，${w}`, [...rows, ...close(), F2], 'fails', S(1))
+      tn(`輪流關，指到識別欄位的 ref，關了會超出型別，${w}`, [...rows, big('2', 2), ...close({}, { km: plus1('km') }), F2], 'unfinished', S(1))
+      rn(`重放 輪流關，指到識別欄位的 ref，${w}`, [...rows, ...close(), F2], { start: { nouns: {}, for: {} }, steps: [p1(v)], loop: [] }, true)
+    }
   }
   // 別的車沒有關係時也一樣：停不停得掉沒有寫，不能說確定
   tn('別的車沒有關係，停不停得掉沒有寫', [noun('acct', T), car, kmN, ...drive, ...parkA, noun('can', B, { outside: 'fixed', ...perN('acct') }), cond('park', N('can')), claim({ kind: 'eventually', for: ['acct'], assume: N('can'), when: st(K, 'off'), assert: st(K, 'idle') })], 'unfinished')
