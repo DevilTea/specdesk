@@ -110,7 +110,11 @@ const Q=[
  ['一開始：每一個都有保證，最後數到 2','§1.2',turns(AB,ev(op('gte',n('cnt'),i(2))),{each:true}),'成立'],
  ['一開始：保證有人做，說不出是哪一個（§3.1）','§1.2',[...turns(AB,ev(op('gte',n('cnt'),i(2)))),must('turn')],'沒有查完'],
  ['一開始：A、B 都關完了，停得下來','§5.3',shut(AB),'不成立'],
- ['一開始：帳號是文字，永遠有沒關過的，不是確定的反例','§5.3',shut(T),'沒有查完'],
+ ['一開始：帳號是文字，永遠有沒關過的，一個一個輪流關','§5.3',shut(T),/* 2026-12-27 從沒有查完改成不成立：each 的參數就是指出主體的，只看「沒有放進來的主體」那一段，每一個都輪得到 */'不成立'],
+ ['同上，一小時內要關：做不完','§5.1',shut(T).map(z=>z.data.anchors?.some(a=>a.kind==='mustRun')?JSON.parse(JSON.stringify(z).replace('"kind":"mustRun"','"kind":"mustRun","within":"PT1H"')):z),'沒有查完'],
+ ['帳號是沒有上限的整數，一個一個輪流關','§5.3',shut({type:'integer',min:'0'}),'不成立'],
+ ['帳號是沒有上限的整數，一小時內要關，問開著的那一個：做不完','§5.1',shut({type:'integer',min:'0'}).filter(z=>!z.data.expression?.claims).map(z=>z.data.anchors?.some(a=>a.kind==='mustRun')?JSON.parse(JSON.stringify(z).replace('"kind":"mustRun"','"kind":"mustRun","within":"PT1H"')):z).concat(claim({kind:'eventually',when:{state:{lifecycleId:'account'},in:['live']},assert:n('flag')})),'沒有查完'],
+ ['同上，參數不指出主體：永遠有沒試到的值','§5.3',[N('code',T),N('flag',B,{initial:false,...sys}),O('close',['code'],ok('ok',['flag'])),eff('close','ok',{flag:bo(false)}),must('close',{each:['code']}),ev(n('flag'))],'沒有查完'],
  ['一開始：沒放進來的還在初始狀態，做不到','§1.2',shy,'不成立'],
  ['沒放進來：一開始是多少沒寫，不能說做不到','§5.3',vipOnly(T),'沒有查完'],
  ['沒放進來：沒有名詞指出來的，也有別輛還能出發','§1.2',allGo({each:[{lifecycleId:'car'}]},4),'沒有查完'],
@@ -154,5 +158,5 @@ const Q=[
  ['每一輛車都還派得出去，沒寫 when','§2',[...cars,claim({kind:'recoverability',assert:busy})],'成立'],
  ['每一輛車最後會派出去，run 沒保證','§2',[...cars.filter(x=>!x.data.anchors?.some(a=>a.operationId==='run')),claim({kind:'eventually',when:bo(true),assert:busy})],'不成立'],
 ]
-const word={holds:'成立',fails:'不成立',unfinished:'沒有查完',undeclared:'沒寫屬於誰',invalid:'寫不完整'};let wrong=0,differ=0;for(const[name,where,b,want,also]of Q){const extra=r=>!also||(also.problems?String(r.invalid?.map(p=>p.problem))===String(also.problems):also[0]==='!'?!r.limits.some(l=>l.includes(also.slice(1))):r.limits.some(l=>l.includes(also)));const r=await check(load(b),'c',{stages:true}),q=await check(load(b),'c',{stages:true,pm:false}),o=[[1,1],[2,1],[1,2],/* wide 是另外給的起點範圍，本身就算限定，所以也試不給的 */[1,1,1],[2,1,1]].map(([subjects,size,bare])=>{try{const v=truth(b,'c',{},{subjects,size,...(bare?{}:{wide:[0,3]}),...(JSON.stringify(b).includes("\"increasing\"")?{tickSeconds:3600}:{})});return word[v.verdict]??v.verdict}catch(e){return'丟出 '+e.message}}),v=o.includes(want)?want:o.join('、');const mine=r.verdict===want&&q.verdict===want&&extra(r)&&extra(q);if(!mine)wrong++;if(v!==want)differ++;console.log(`${mine?'✔':'✘'} ${name} → ${want} ｜引擎 ${r.verdict}、${q.verdict}${mine?'':`（${r.why??''}；${r.limits}）`} ｜驗算 ${v===want?want:'✗ '+v} ｜${where}`)}
+const word={holds:'成立',fails:'不成立',unfinished:'沒有查完',undeclared:'沒寫屬於誰',invalid:'寫不完整'};let wrong=0,differ=0;for(const[name,where,b,want,also]of Q){const extra=r=>!also||(also.problems?String(r.invalid?.map(p=>p.problem))===String(also.problems):also[0]==='!'?!r.limits.some(l=>l.includes(also.slice(1))):r.limits.some(l=>l.includes(also)));const r=await check(load(b),'c',{stages:true}),q=await check(load(b),'c',{stages:true,pm:false}),o=[[1,1],[2,1],[1,2],/* wide 是另外給的起點範圍，本身就算限定，所以也試不給的 */[1,1,1],[2,1,1]].map(([subjects,size,bare])=>{try{const v=truth(b,'c',{},{subjects,size,...(bare?{}:{wide:[0,3]}),...(/"increasing"|"within"/.test(JSON.stringify(b))?{tickSeconds:3600}:{})});return word[v.verdict]??v.verdict}catch(e){return'丟出 '+e.message}}),v=o.includes(want)?want:o.join('、');const mine=r.verdict===want&&q.verdict===want&&extra(r)&&extra(q);if(!mine)wrong++;if(v!==want)differ++;console.log(`${mine?'✔':'✘'} ${name} → ${want} ｜引擎 ${r.verdict}、${q.verdict}${mine?'':`（${r.why??''}；${r.limits}）`} ｜驗算 ${v===want?want:'✗ '+v} ｜${where}`)}
 console.log(`${wrong?wrong+' 題不對':'全部符合'}；驗算 ${differ} 題不同`)
