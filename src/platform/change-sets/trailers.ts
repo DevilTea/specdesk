@@ -196,6 +196,64 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}), ...(sourceBranch ? { source: { branch: sourceBranch[0]!, commit: sourceCommit![0]! } } : {}) }
 }
 
+/** 變更集在服務的 clone 裡的內部 commit（寫入，以及把內容重做成一個 commit 的同步、還原等；D543）。不會進目標分支。 */
+export const WRITE_KIND = 'change-set-write'
+
+/** 一位寫入者寫過的一個分類；`*` 是不知道寫過哪些分類（D178、D184）。 */
+export type WriteAuthor = Readonly<{ accountId: string; via: Via; category: string }>
+
+/**
+ * 內部 commit 的訊息（22 §4.1、D543）：資料庫比 Git 舊時照它補寫入者。只寫帳號 ID 和管道，不寫顯示名稱；分類寫在 `for` 後面。
+ * 沒有寫入者時（例如還沒寫過就同步）沒有 `Author` 那幾行。
+ *
+ * ```text
+ * <subject>
+ *
+ * Specdesk-Format: 1
+ * Specdesk-Kind: change-set-write
+ * Specdesk-Change-Set: <ID>
+ * Specdesk-Author: <account:ID>[ via agent-token:ID | via personal-token:ID] for <分類，用逗號分開>
+ * ```
+ */
+export function formatWriteMessage(subject: string, changeSetId: string, authors: readonly WriteAuthor[]): string {
+	const categories = new Map<string, Set<string>>()
+	for (const author of authors) {
+		const identity = `<account:${author.accountId}>${author.via === '' ? '' : ` via ${author.via}`}`
+		categories.set(identity, (categories.get(identity) ?? new Set()).add(author.category))
+	}
+	return [
+		oneLine(subject),
+		'',
+		`Specdesk-Format: ${TRAILER_FORMAT}`,
+		`Specdesk-Kind: ${WRITE_KIND}`,
+		`Specdesk-Change-Set: ${changeSetId}`,
+		...[...categories].map(([identity, written]) => `Specdesk-Author: ${identity} for ${[...written].join(',')}`),
+		'',
+	].join('\n')
+}
+
+/** 讀回 {@link formatWriteMessage} 寫的寫入者。不是這個變更集的內部 commit（包括以前的版本寫的）或格式不對時回傳 undefined。 */
+export function parseWriteAuthors(message: string, changeSetId: string): readonly WriteAuthor[] | undefined {
+	const lines = specdeskTrailerLines(message)
+	const isOnly = (key: string, value: string) => {
+		const found = lines.filter(line => line.key === key)
+		return found.length === 1 && found[0]!.value === value
+	}
+	if (!isOnly('Specdesk-Format', TRAILER_FORMAT) || !isOnly('Specdesk-Kind', WRITE_KIND) || !isOnly('Specdesk-Change-Set', changeSetId)) return undefined
+	const authors: WriteAuthor[] = []
+	for (const { key, value } of lines) {
+		if (key !== 'Specdesk-Author') continue
+		const match = /^<account:([^<>\s]+)>(?: via (\S+))? for (\S+)$/u.exec(value)
+		const via = match?.[2] ?? ''
+		if (!match || !ACCOUNT_ID_PATTERN.test(match[1]!) || !isVia(via)) return undefined
+		for (const category of match[3]!.split(',')) {
+			if (!/^(?:\*|[a-z][a-z-]*)$/u.test(category)) return undefined
+			authors.push({ accountId: match[1]!, via, category })
+		}
+	}
+	return authors
+}
+
 /** 變更集 merge 後的 squash commit 的 `Specdesk-Kind`（22 §4.1、D128）。 */
 export const MERGE_KIND = 'change-set'
 /** 合併變更集 merge 後的 merge commit（22 §4.1、D128；23 §5.1）。 */

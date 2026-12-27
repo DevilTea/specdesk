@@ -20,7 +20,8 @@ import type { TrailerIdentity, Via } from './trailers'
  * - `change_set.retargeted`（改目標，D83、D182）；
  * - `change_set.abandoned`（D132）；
  * - `change_set.restored`（從遠端備份還原，D87、D184：一律是草稿、沒有核准）；
- * - `change_set.recovered`（崩潰後補上的寫入：git 已經 commit、資料庫還沒記到，或交易日誌復原後補的 commit）；
+ * - `change_set.recovered`（崩潰後補上的寫入：git 已經 commit、資料庫還沒記到，或交易日誌復原後補的 commit；
+ *   有寫入查不出是誰寫的時 `details.unknownWriters` 是 true，D543）；
  * - `change_set.content_lost`（資料目錄遺失而沒有遠端備份，內容回到目標分支的版本，D208）；
  * - `change_set.backup_diverged`（遠端的備份不是這次要推的 commit 的祖先，沒有覆蓋，23 §3 第 7 點）。
  *
@@ -551,25 +552,27 @@ export class ChangeSetStore {
 	/**
 	 * Git 的 ref 和資料庫記的不同（崩潰在 git 之後、資料庫更新之前；或交易日誌復原後補了 commit）：照 Git 改正 head、
 	 * base 和同步的編號，補上崩潰前已經存進 Git ref、資料庫還沒記到的衝突（D176），並當成一次沒有記到的寫入，寫入序號
-	 * 加一，讓之前的核准作廢（D182；寧可多作廢）。`expectedHead` 不是目前記的 head 時不改（別人已經改正過）。
+	 * 加一，讓之前的核准作廢（D182；寧可多作廢）。`unknownWriters`：補上的寫入裡有查不出是誰寫的，在操作紀錄標明（D543）。
+	 * `expectedHead` 不是目前記的 head 時不改（別人已經改正過）。本機最後一個備份的寫入序號（`sequenceFloor`）比資料庫大時從它接下去（和重建
+	 * 一樣，23 §3 第 7 點），之後的寫入和備份才不會被當成比較舊的。
 	 */
-	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; reason: string }>): Promise<ChangeSetRecord> {
+	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; unknownWriters?: boolean; reason: string; sequenceFloor?: number | undefined }>): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
 			if (before.headCommit !== input.expectedHead) return before
-			await trx.updateTable('change_sets').set(eb => ({
-				write_sequence: eb('write_sequence', '+', 1),
+			await trx.updateTable('change_sets').set({
+				write_sequence: Math.max(before.writeSequence, input.sequenceFloor ?? 0) + 1,
 				head_commit: input.headCommit,
 				base_commit: input.baseCommit,
 				sync_count: Math.max(before.syncCount, input.syncCount),
 				pending_writer: null,
 				updated_at: now,
-			})).where('id', '=', id).execute()
+			}).where('id', '=', id).execute()
 			if (input.baseCommit !== before.baseCommit) await trx.updateTable('change_set_conflicts').set({ theirs_commit: input.baseCommit }).where('change_set_id', '=', id).execute()
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
-			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { sequence: after.writeSequence, headCommit: input.headCommit, baseCommit: input.baseCommit, conflicts: input.conflicts.map(conflict => conflict.path), reason: input.reason }, now)
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { sequence: after.writeSequence, headCommit: input.headCommit, baseCommit: input.baseCommit, conflicts: input.conflicts.map(conflict => conflict.path), reason: input.reason, ...(input.unknownWriters ? { unknownWriters: true } : {}) }, now)
 			await invalidateApprovals(trx, { projectId, changeSetId: id, actor: { kind: 'system' }, reason: 'recovered', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
 		})
