@@ -174,6 +174,21 @@ describe('conclusions that rest on an edge whose condition cannot be worked out 
 		expect(await cases(['refused', 'inspected'], 'refused')).toEqual({ never: 'incomplete', can: 'incomplete' })
 	}, 60_000)
 
+	it('tells what a call decides from what only a call without an answer could do', async () => {
+		// 寄出看核准數（不是參數），備註是參數、沒有規則看它。檢查要核准不到 5：寄得出又檢查得到，只能是那次呼叫沒有答案。
+		const send = operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), outcome('refused', 'failure')], { params: ['note'] })
+		const rules = [send, decide('send', 'sendParcel', ['ready', 'approvals'], [[{ approvals: { gte: '5' } }, 'sent'], [{}, 'refused']]), INSPECT, decide('inspect', 'inspectParcel', ['approvals'], [[{ approvals: { lt: '5' } }, 'inspected'], [{}, 'skipped']])]
+		const run = async (value: unknown, target: string) => analyze([NOTE, APPROVALS, predicate('ready', value), ...rules], machine(LINE, about(target)))
+		// 給了備註的呼叫一定寄得出。
+		expect((await run(noted, 'sent')).concluded).toEqual({ never: 'fail', can: 'pass' })
+		const { concluded, messages } = await run(noted, 'inspected')
+		expect(concluded).toEqual({ never: 'incomplete', can: 'incomplete' })
+		expect(messages[0]).toContain('the decision table sendTable may have no answer for some values of the params')
+		expect((await run(asked, 'inspected')).concluded).toEqual({ never: 'pass', can: 'fail' })
+		// 每次呼叫都沒有答案：寄不寄得出也不知道。
+		expect((await run(all(never, noted), 'sent')).concluded).toEqual({ never: 'incomplete', can: 'incomplete' })
+	}, 60_000)
+
 	it('leaves the params to each call, unless no value of them gives an answer', async () => {
 		const withNote = operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), outcome('refused', 'failure')], { params: ['note', 'approvals'] })
 		const run = async (value: unknown, rules: readonly SemanticOperation[]) => {
