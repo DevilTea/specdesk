@@ -7,7 +7,7 @@
 - 做什麼用：現在的檢查一次只看一個操作。「已接受的人數永遠不超過名額」「出貨失敗之後，最後一定會退款」要把資料和 Lifecycle 接在一起，從一開始一步一步走才檢查得到。模型由工具從操作、Rule、名詞和 Lifecycle 推出來，作者寫的是主張（§2）、系統保證會做的事（§3），和資料屬於誰（§1.1）。
 - **這一章是語意的權威**〔共識：D553〕：一份規格、一條主張，結論應該是什麼。實作和驗算不一致時，照 §1–§6 判斷哪一邊對；沒寫清楚就先改這裡。
 - 怎麼設計的、每一個選擇的理由、prototype 和驗算的結果、完整的例子在 [research/state-model](../research/state-model.md)；那一份不是權威。§1–§6 的編號和它原本的相同。
-- 標題和條目標的決定裡，D501–D503 是 owner 直接決定的；D553–D564 是照 owner 授權的建議定案（2026-12-25 的授權，D522、D532）。
+- 標題和條目標的決定裡，D501–D503 是 owner 直接決定的；D553–D564、D567 是照 owner 授權的建議定案（2026-12-25 的授權，D522、D532）。
 - **用詞**：「相關」和「牽連到」是同一件事，定義在 §6「哪些算相關」；什麼時候要寫 `per` 在 §1.1。「不往下查」是不走狀態，只回報缺什麼、哪裡不對，結論是沒有查完。
 - 主張說的「成立」「不成立」是對規格說的，不是對程式。驗算過的只是隨機的小規格和固定的題目，不是證明；沒有對照過的寫法見 §7。
 - 例子寫 `key`；存檔用 ID。欄位的形狀和錯誤碼在 §9。
@@ -31,7 +31,8 @@
 
 - **清單**整份算一個名詞：一個變更集自己的核准名單寫 `changeSet`，全部的訂單寫 `"system"`。每一筆的欄位本來就是每一筆各一份，不用寫。
 - **Lifecycle** 不用寫，它就是自己那種主體。只有兩種情況要在 Lifecycle 上寫 `per`：主體就是某個名詞指的那一個（`{ "nounId": "orderId" }`，例如訂單的 Lifecycle 和訂單清單的一筆是同一張）；和另一份 Lifecycle 說的是同一個主體（`{ "lifecycleId": "order" }`，一張訂單剛好一筆付款）。只有一份的，例如維護模式，寫 `"system"`，這種不能用 `creates` 建立（B 級）。
-- `per` 裡用來指出主體的名詞（`accountId`、`orderId`）只能當參數和 `for`，不能是存下來的。
+- `per` 裡用來指出主體的名詞（`accountId`、`orderId`）只能當參數和 `for`，不能是存下來的。也不能是由定義算出的（`definedBy`）、清單、`record` 或沒有型別的，它們說不出是哪一個（B 級）〔共識：D567〕。
+- `per` 不能指到自己，也不能繞成圈，例如訂單寫 `{ "lifecycleId": "payment" }`、付款又寫 `{ "lifecycleId": "order" }`（B 級）〔共識：D567〕。一層一層指下去、沒有繞回來的可以，沒有限制幾層：說的都是同一個主體〔推得：D560 (2)〕。
 - **不用寫的**：沒有操作會改的（設定、`outside`）、`definedBy`、只當參數或 `choices` 的。其中 `outside: fixed` 和 `free` 可以寫，例如每一個變更集各有一個「要不要重新核准」；沒寫時，要放好幾個主體去查（§5.1）的主張，別的主體讀到的當成不知道（主張沒有說是哪一個主體、真的放了好幾個時，每一個都算別的）。其他的寫了是 B 級。
 - **什麼時候要寫**：有操作會改、而且是下面任何一種的名詞。「先少放資料」那一段就成立時（§6），第一種只要寫主張直接讀到的（這種結論還沒有對照過，在那之前照樣要寫，§7）。
   - 主張牽連到的，也就是 §6「哪些算相關」列出來的。相關的操作會改、可能不合型別的名詞也在裡面，就算主張沒有讀到它。
@@ -919,6 +920,7 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 | 有操作會改 `fixed` 或 `increasing` 的名詞 | B | `noun.outside_changed` | 4a (1)；`increasing` 的在 4b |
 | 一份規格有兩個以上的 `increasing` | B | `noun.outside_increasing_repeated` | 4b |
 | `per` 指到已刪除的；不存在的；存下來的名詞 | B | `noun.per_deleted`、`noun.per_target_missing`、`noun.per_target_stored`；Lifecycle 的是 `lifecycle.` 開頭的同名三種 | 4a (1) |
+| `per` 指到自己或繞成圈，圈裡的每一份都報；`nounId` 指到由定義算出的、清單、`record` 或沒有型別的名詞〔共識：D567〕 | B | `noun.per_cycle`、`noun.per_target_unsuitable`；Lifecycle 的是 `lifecycle.` 開頭的同名兩種 | 4a (1) |
 | 不能寫 `per` 的名詞寫了（§1.1） | B | `noun.per_not_allowed` | 4a (1) |
 | `whenExists` 指到不存在的、不是失敗的結果 | A | `semantic.operation_when_exists` | 4a (1) |
 | `whenExists` 指的結果另外有改動；寫了用不到；寫在不是用名詞指出來的主體上 | B | `operation.when_exists_effects`、`operation.when_exists_unused`、`operation.when_exists_not_named` | 4a (1) |
@@ -931,7 +933,7 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 | `mustRun` 的 `outcome` 是外部決定的結果；`each` 列了不能列的（§3.1） | B | `anchor.must_run_outcome`、`anchor.must_run_each` | 4b |
 | `mustRun` 沒有列主張說的主體；只寫了 `outcome`；有期限而做不完 | D | `anchor.must_run_subject_missing`、`anchor.must_run_outcome_only`、`anchor.must_run_unbounded` | 4b |
 | `claims` 的 `kind` 和欄位對不上；`{ happens }` 寫在 `claims` 以外的地方。`{ state }` 沒有 A 級，照 §8.1 | A | `semantic.claim_invalid` | 4a (1) |
-| 主張讀到不知道怎麼變的名詞；`for` 列了存下來的名詞；`for` 列了 `ref`；`assume` 讀了會變的，包括寫 `{ state }`、`{ happens }` | B | `claim.reads_unknown_noun`、`claim.for_stored`、`claim.for_ref`、`claim.assume_changes` | 4a (1) |
+| 主張讀到不知道怎麼變的名詞；`for` 列了存下來的名詞；`for` 列了由定義算出的、清單或沒有型別的名詞〔共識：D567〕；`assume` 讀了會變的，包括寫 `{ state }`、`{ happens }` | B | `claim.reads_unknown_noun`、`claim.for_stored`、`claim.for_unsuitable`、`claim.assume_changes` | 4a (1) |
 | `happens` 的操作不存在；`outcome` 不是那個操作的結果；`with` 列的不是它的參數或挑的名詞 | B | `claim.happens_missing`、`claim.happens_outcome_missing`、`claim.with_not_param` | 4a (1) |
 | 主張的 `state` 指到不存在的 Lifecycle、member 或狀態 | B | `expression.reference_missing`，和別的地方寫 `{ state }` 相同〔推得：D463、D563〕 | 4a (1) |
 | 主張引用的東西已刪除 | B | `claim.*_deleted` | 4a (1) |
@@ -948,7 +950,7 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 
 - **digest**：`initial`、`outside`、`per` 算進名詞，Lifecycle 的 `per` 算進 Lifecycle，`whenExists` 算進操作，`claims` 算進 Rule（和 `properties` 相同）。所以加一條主張、補一個 `per`，都要重新核准那個資源。沒寫時和以前相同。
 - **依賴圖和 Impact**：主張連到會影響它的操作、名詞和 Lifecycle（§6「哪些算相關」）。直接讀到的，和間接影響的，分開標；間接的預設收起來。`initial` 改了只影響讀它的主張。
-- 現況〔實作：4a (1)〕：digest、`initial` 只影響讀它的主張、直接讀到的引用和沿公式的依賴做完了；「哪些算相關」（§6）要等 4a (3)，所以間接影響的還沒有列，也沒有分開標。覆蓋也在 4a (3)。
+- 現況〔實作：4a (1)〕：digest、`initial` 只影響讀它的主張、直接讀到的引用和沿公式的依賴做完了；「哪些算相關」（§6）要等 4a (3)，所以**間接影響的在 4a (3) 做**：現在還沒有列，也沒有分開標。覆蓋也在 4a (3)。
 - **覆蓋**：每一條主張是一個目標，標結論和層級（證明、限定大小）。**沒有查完的不算有覆蓋**；前提碰不到、不成立的也不算〔推得：D492 (1)、D563〕。
 
 ### 9.4 畫面、MCP 和交接
@@ -959,7 +961,7 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 - **Workbench**：名詞頁、Lifecycle 頁顯示「屬於誰」「一開始」「自己怎麼變」；操作的結果顯示「已經有了時回…」；Rule 頁用句子顯示主張，和性質排在一起，反例畫成時間線（草稿在 [research/state-model](../research/state-model.md) §10）。編輯照舊用 MCP。
 - **MCP**：`create`、`update` 收新欄位，讀回 `{ id, key }`。工具說明各加一小段，長的例子放 skill。
 - **交接**：名詞、Lifecycle、操作帶新欄位；以操作或 Feature 為範圍時，會被它影響的主張列參照，附結論、每一項限定和沒有查完的原因，不展開全文。
-- 現況〔實作：4a (1)〕：欄位和主張的句子做完了；主張的結論、反例的時間線，和交接裡「會被它影響的主張」要等 4a (3)。
+- 現況〔實作：4a (1)〕：欄位和主張的句子做完了；主張的結論、反例的時間線，和**交接裡「會被它影響的主張」在 4a (3) 做**，因為要先算哪些相關（§6）。
 
 ## 10. 不做的〔共識：D554、D555〕
 

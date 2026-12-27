@@ -12,7 +12,7 @@ import { lifecycleElementsDigest, type LifecycleElements } from '../src/platform
 import { clearNameCache } from '../src/platform/semantic/names'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { indexOf, revisionOf, stored, write } from './support/expressions'
-import { failure, FEATURE, field, findings, lamp, listed, noun, operation, outcome, read, refusedState, stateWorkspace, TEXT, update, type Json } from './support/state-model'
+import { cmp, failure, FEATURE, field, findings, lamp, int, listed, noun, operation, outcome, read, refusedState, rule, stateWorkspace, TEXT, update, type Json } from './support/state-model'
 
 // 驗收依據：17 章 §1.1（`per`、存下來的名詞）、§1.2（`initial`）、§4（`outside`）、§5.4、§9.1、§9.2、§9.4；計畫 docs/plan/state-model.md §3.1〔共識：D503、D554、D560、D563〕。
 // - `per`：`{ lifecycleId }`、`{ nounId }` 或 `"system"`；指到不存在的、已刪除的、存下來的名詞，和不能寫 `per` 的名詞是 B 級。
@@ -210,6 +210,56 @@ describe('per', () => {
 		const at = await space(noun('lampId', TEXT, extra), lamp('lamp', { per: { nounId: 'lampId' } }), noun('n', INTEGER, { per: { nounId: 'lampId' } }), changing('n', ...(changed ? ['lampId'] : [])))
 		expect(listed(await findings(at), ...STATE)).toEqual(expect.arrayContaining([['error', 'lifecycle.per_target_stored', '/per/nounId'], ['error', 'noun.per_target_stored', '/per/nounId']]))
 		expect(listed(await findings(at), ...STATE)).toHaveLength(2)
+	})
+
+	it.each<[string, unknown, Json, string]>([
+		['由定義算出的', INTEGER, { definedBy: { formula: 'twice' } }, 'is computed from other data'],
+		['清單', { type: 'list', identity: 'id', maxItems: 3, fields: [field('id', TEXT)] }, {}, 'is a list'],
+		['一筆資料', { type: 'record', fields: [field('id', TEXT)] }, {}, 'is a record'],
+		['沒有型別的', undefined, {}, 'has no type'],
+	])('指到%s名詞是 per_target_unsuitable，訊息說為什麼、可以指什麼', async (_, type, extra, why) => {
+		const at = await space(FEATURE, rule('tmp:r', { expression: { formulas: { twice: { type: INTEGER, expression: cmp('add', int(1), int(1)) } } } }), noun('which', type, extra), lamp('lamp', { per: { nounId: 'which' } }), noun('n', INTEGER, { per: { nounId: 'which' } }), changing('n'))
+		const found = (await findings(at)).filter(item => /\.per/u.test(item.code))
+		expect(listed(found, '')).toEqual(expect.arrayContaining([['error', 'lifecycle.per_target_unsuitable', '/per/nounId'], ['error', 'noun.per_target_unsuitable', '/per/nounId']]))
+		expect(found).toHaveLength(2)
+		for (const item of found) expect(item.message).toMatch(new RegExp(`names which, but it ${why}.*Name a noun with one plain value`, 'u'))
+	})
+
+	it.each<[string, Json]>([['文字', TEXT], ['整數', INTEGER], ['選填的', { ...TEXT, optional: true }], ['enum', STATUS]])('指到%s的參數可以', async (_, type) => {
+		const at = await space(noun('which', type), lamp('lamp', { per: { nounId: 'which' } }), noun('n', INTEGER, { per: { nounId: 'which' } }), changing('n'))
+		expect(listed(await findings(at), ...STATE)).toEqual([])
+	})
+
+	it('指到自己、繞成圈的，圈裡的每一份都報 per_cycle，訊息寫出整圈；指進圈裡的不報', async () => {
+		const at = await space(lamp('a'), lamp('b', { per: { lifecycleId: 'tmp:a' } }), lamp('c', { per: { lifecycleId: 'tmp:b' } }), lamp('into', { per: { lifecycleId: 'tmp:a' } }), noun('n', INTEGER, { per: { lifecycleId: 'tmp:c' } }), changing('n'))
+		const { ids } = at
+		// 一層一層指下去、沒有繞回來的可以：說的都是同一個主體。
+		expect(listed(await findings(at), ...STATE)).toEqual([])
+		const per = async (key: string, to: string) => update(at, 'lifecycle', ids[`tmp:${key}`]!, { ...await read(at, ids[`tmp:${key}`]!), per: { lifecycleId: ids[`tmp:${to}`] } })
+		await per('a', 'c')
+		const found = (await findings(at)).filter(item => /\.per/u.test(item.code))
+		expect(listed(found, '')).toEqual(Array.from({ length: 3 }, () => ['error', 'lifecycle.per_cycle', '/per/lifecycleId']))
+		expect(new Set(found.map(item => item.node))).toEqual(new Set([ids['tmp:a'], ids['tmp:b'], ids['tmp:c']]))
+		expect(found.find(item => item.node === ids['tmp:a'])!.message).toContain('"a" → "c" → "b" → "a"')
+		// 圈裡有一份刪除了就斷了：指到它的說已刪除，其他的不報。
+		await write(at.engine, [{ op: 'delete', id: ids['tmp:c']! }], { [ids['tmp:c']!]: await revisionOf(at.engine, 'lifecycle', ids['tmp:c']!) })
+		expect((await findings(at)).filter(item => item.code.startsWith('lifecycle.per')).map(item => [item.code, item.node])).toEqual([['lifecycle.per_deleted', ids['tmp:a']]])
+		await per('a', 'a')
+		const self = (await findings(at)).filter(item => item.code.startsWith('lifecycle.per'))
+		expect(self.map(item => [item.code, item.node])).toEqual([['lifecycle.per_cycle', ids['tmp:a']]])
+		expect(self[0]!.message).toContain('names itself')
+	})
+
+	it('名詞指到自己、經過好幾份名詞和 Lifecycle 繞回來也是', async () => {
+		const at = await space(noun('own', INTEGER), noun('n', INTEGER), noun('m', INTEGER), lamp('lamp', { per: { nounId: 'n' } }), lamp('other', { per: { nounId: 'm' } }), changing('own', 'n', 'm'))
+		const { ids } = at
+		const per = async (key: string, to: Json) => update(at, 'noun', ids[`tmp:${key}`]!, { ...await read(at, ids[`tmp:${key}`]!), per: to })
+		await per('own', { nounId: ids['tmp:own'] })
+		await per('n', { lifecycleId: ids['tmp:other'] })
+		await per('m', { lifecycleId: ids['tmp:lamp'] })
+		const of = async () => (await findings(at)).filter(item => /\.per/u.test(item.code)).map(item => [item.code, item.node])
+		expect(await of()).toEqual(expect.arrayContaining([['noun.per_cycle', ids['tmp:own']], ['noun.per_cycle', ids['tmp:n']], ['noun.per_cycle', ids['tmp:m']], ['lifecycle.per_cycle', ids['tmp:lamp']], ['lifecycle.per_cycle', ids['tmp:other']]]))
+		expect(await of()).toHaveLength(5)
 	})
 
 	it('沒有操作會改、也不是 outside 的名詞不能寫 per；outside 的可以', async () => {

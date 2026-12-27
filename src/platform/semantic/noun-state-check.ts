@@ -13,6 +13,8 @@ import { nounUses } from './operation-returns'
  * | 代碼 | 什麼時候 |
  * | --- | --- |
  * | `noun.per_target_missing`、`noun.per_deleted`、`noun.per_target_stored` | `per` 指到的不存在（或種類不對）、已軟刪除、是存下來的名詞；Lifecycle 的是 `lifecycle.` 開頭 |
+ * | `noun.per_cycle` | `per` 指到自己，或沿 `per` 繞回自己；Lifecycle 的是 `lifecycle.` 開頭（D567） |
+ * | `noun.per_target_unsuitable` | `per` 的 `nounId` 指到由定義算出的、清單、`record` 或沒有型別的名詞；Lifecycle 的是 `lifecycle.` 開頭（D567） |
  * | `noun.per_not_allowed` | 不能寫 `per` 的名詞寫了：沒有操作會改，也不是 `outside` |
  * | `noun.outside_changed` | 有操作會改 `outside: "fixed"` 的名詞 |
  * | `noun.initial_type`、`noun.initial_ref_missing` | `initial` 不合沿用的型別；`ref` 指到的那份清單的 `initial` 沒有那一筆 |
@@ -33,8 +35,34 @@ export function lifecycleName(world: ExpressionWorld, id: string): string {
 	return title === undefined ? id : JSON.stringify(title)
 }
 
-/** 這份 `per` 指得對不對。`resolve` 是衍生索引的節點：種類和是不是已刪除。 */
-export function perFindings(world: ExpressionWorld, holder: 'noun' | 'lifecycle', per: unknown, resolve: (id: string) => Readonly<{ kind: string; deleted: boolean }> | undefined): readonly NounStateFinding[] {
+/** 說不出是哪一個主體的名詞（D567）：由定義算出的、清單、沒有型別的。說得出來時是 undefined。`per.nounId` 另外不收 `record`。 */
+export function whyNotIdentity(noun: WorldNoun): string | undefined {
+	if (definedByOf(noun.data)) return 'is computed from other data, so it is not a value that someone gives'
+	if (!noun.type) return Object.hasOwn(noun.data, 'type') ? undefined : 'has no type, so nothing says which values it takes'
+	return noun.type.type === 'list' ? 'is a list, which holds many items and names none of them' : undefined
+}
+
+/** 從這裡沿 `per` 走，走得回來時是經過的每一個（頭尾都是自己）的名稱；走到不存在的、已刪除的或沒有 `per` 的就停，自己已刪除時也不算圈。 */
+function perCycle(world: ExpressionWorld, holder: string, per: unknown): readonly string[] | undefined {
+	if ((world.noun(holder) ?? world.lifecycle(holder))?.deleted) return undefined
+	const names = [nameOf(world, holder)]
+	const seen = new Set<string>()
+	let target = perTarget(per)
+	while (target && !seen.has(target.id)) {
+		const { id, kind } = target
+		names.push(nameOf(world, id))
+		if (id === holder) return names
+		seen.add(id)
+		const noun = kind === 'noun' ? world.noun(id) : undefined
+		const lifecycle = kind === 'lifecycle' ? world.lifecycle(id) : undefined
+		target = noun && !noun.deleted ? perTarget(noun.data.per) : lifecycle && !lifecycle.deleted ? perTarget(lifecycle.model?.doc.per) : undefined
+	}
+	return undefined
+}
+const nameOf = (world: ExpressionWorld, id: string) => world.noun(id) ? world.keyOf(id) ?? id : lifecycleName(world, id)
+
+/** 這份 `per` 指得對不對。`id` 是寫它的名詞或 Lifecycle。`resolve` 是衍生索引的節點：種類和是不是已刪除。 */
+export function perFindings(world: ExpressionWorld, holder: 'noun' | 'lifecycle', id: string, per: unknown, resolve: (id: string) => Readonly<{ kind: string; deleted: boolean }> | undefined): readonly NounStateFinding[] {
 	const target = perTarget(per)
 	if (!target) return []
 	const wanted = target.kind === 'noun' ? 'noun' : 'Lifecycle'
@@ -44,11 +72,15 @@ export function perFindings(world: ExpressionWorld, holder: 'noun' | 'lifecycle'
 	const noun = target.kind === 'noun' ? world.noun(target.id) : undefined
 	const shown = noun ? world.keyOf(noun.id) ?? noun.id : lifecycleName(world, target.id)
 	if (node.deleted) return [{ code: `${holder}.per_deleted`, message: `per names the ${wanted} ${shown}, which is deleted: restore it, or name another one (17 §1.1).`, ...at }]
+	const cycle = perCycle(world, id, per)
+	if (cycle) return [{ code: `${holder}.per_cycle`, message: `per ${cycle.length === 2 ? 'names itself' : `leads back to where it starts: ${cycle.join(' → ')}`}, so it never says whose data this is. ${holder === 'lifecycle' ? 'A Lifecycle that is its own kind of subject needs no per: remove per' : 'Name the Lifecycle or the noun that says which subject it is, or write "system" when the whole system has only one'}${cycle.length === 2 ? '' : ', here or on another one of these'} (17 §1.1).`, ...at }]
 	if (noun && isStoredNoun(world, noun)) {
 		const changing = nounUses(world).changes.get(noun.id)
 		const why = changing ? `the operation${changing.length === 1 ? '' : 's'} ${changing.map(id => operationName(world, id)).join(', ')} change${changing.length === 1 ? 's' : ''} it` : `it has ${Object.hasOwn(noun.data, INITIAL_FIELD) ? INITIAL_FIELD : OUTSIDE_FIELD}`
 		return [{ code: `${holder}.per_target_stored`, message: `per names ${shown}, which is stored data (${why}). The noun that says which subject it is can only be a param, a choice or a noun of for: name such a noun, for example the ID that the callers pass (17 §1.1).`, ...at }]
 	}
+	const why = noun && (whyNotIdentity(noun) ?? (noun.type?.type === 'record' ? 'is a record, which has several values' : undefined))
+	if (why) return [{ code: `${holder}.per_target_unsuitable`, message: `per names ${shown}, but it ${why}, so it cannot say which subject this is. Name a noun with one plain value that is a param, a choice or a noun of for, for example the ID that the callers pass (17 §1.1).`, ...at }]
 	return []
 }
 
@@ -60,7 +92,7 @@ export function nounStateFindings(world: ExpressionWorld, id: string, resolve: (
 	const found: NounStateFinding[] = []
 	const changing = nounUses(world).changes.get(id)
 	if (Object.hasOwn(data, PER_FIELD)) {
-		found.push(...perFindings(world, 'noun', data.per, resolve))
+		found.push(...perFindings(world, 'noun', id, data.per, resolve))
 		const why = definedByOf(data)
 			? 'it is computed by definedBy, so it belongs to whatever it is computed from'
 			: changing || Object.hasOwn(data, OUTSIDE_FIELD) ? undefined : 'no operation changes it'

@@ -1154,7 +1154,7 @@ export const semanticIndexContributors = ({ claims = false }: Readonly<{ claims?
 		...(kind === 'operation' ? { checksReferrers: true, followsReferrers: true, targetReferrerKinds: OPERATION_NOUN_REFERRERS, targetHolders: { [OPERATION_CHANGES_RELATION]: OPERATION_NOUN_HOLDERS, [OPERATION_RETURNS_RELATION]: OPERATION_NOUN_HOLDERS }, checkedWithReferrers: ['scenario'] } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' || kind === 'operation' ? { elementSource: true } : {}),
-		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION], targetReferrerKinds: PER_TARGET_REFERRERS } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_FIELD_NOUN_RELATION, NOUN_DEFINED_BY_RELATION, NOUN_PER_RELATION], targetReferrerKinds: PER_TARGET_REFERRERS } : {}),
 		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION, EXPRESSION_REF_RELATION] } : {}),
 		// 讀進來的操作列的名詞也讀：主張切出來的內容帶著它們（`claim-slice.ts`），少一個，換出來的 ID、樣本和反例就和整個 Workspace 的驗證不同。
 		...(kind === 'operation' ? { followedRelations: [OPERATION_PARAMS_RELATION, OPERATION_CHANGES_RELATION, OPERATION_RETURNS_RELATION, OPERATION_CHOICES_RELATION] } : {}),
@@ -1212,7 +1212,7 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	targetReferrerKinds: PER_TARGET_REFERRERS,
 	// 操作的 `creates` 讀到它的 `per` 指到的名詞（`operation-creates.ts` 的訊息）。
 	followedRelations: [LIFECYCLE_PER_RELATION],
-	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...perFindings(indexWorld(index), 'lifecycle', resource.data.per, id => index.resolveTarget(id)[0]).map(finding => ({ ...finding, level: resource.deleted ? 'warning' as const : 'error' as const, file: resource.file, node: resource.id })), ...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
+	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...perFindings(indexWorld(index), 'lifecycle', resource.id, resource.data.per, id => index.resolveTarget(id)[0]).map(finding => ({ ...finding, level: resource.deleted ? 'warning' as const : 'error' as const, file: resource.file, node: resource.id })), ...conditionEventFindings(resource, index, event => triggeringOperations(index, resource.id, event)), ...await lifecycleCheckFindings(resource, index, context)],
 })
 
 /** 觸發這個事件的操作（`key`）和其中有沒有 `condition`、`permission` Rule（D463 (4)：它們算條件事件的 condition Rule）。 */

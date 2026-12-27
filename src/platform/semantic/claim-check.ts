@@ -6,7 +6,7 @@ import { closureOf, compileDefinitions, problemFinding, referencedField, shownMe
 import type { ExpressionReference } from './expression-format'
 import { worldOutputs, type ExpressionWorld, type WorldNoun } from './expression-world'
 import { INITIAL_FIELD, OUTSIDE_FIELD } from './noun-state'
-import { isStoredNoun, lifecycleName } from './noun-state-check'
+import { isStoredNoun, lifecycleName, whyNotIdentity } from './noun-state-check'
 import { operationChoices } from './operation'
 import { nounUses } from './operation-returns'
 
@@ -16,7 +16,8 @@ import { nounUses } from './operation-returns'
  *
  * | 代碼 | 級 | 什麼時候 |
  * | --- | --- | --- |
- * | `claim.for_stored`、`claim.for_ref` | B | `for` 列了存下來的名詞、`ref` 的名詞 |
+ * | `claim.for_stored` | B | `for` 列了存下來的名詞 |
+ * | `claim.for_unsuitable` | B | `for` 列了由定義算出的、清單或沒有型別的名詞（D567） |
  * | `claim.reads_unknown_noun` | B | 讀到不知道怎麼變的名詞：沒有存下來，也不在 `for` 裡（遞移；`definedBy` 的名詞自己不算） |
  * | `claim.assume_changes` | B | `assume` 讀了會變的，包括 `{ state }`、`{ happens }` |
  * | `claim.happens_missing`、`claim.happens_outcome_missing`、`claim.with_not_param` | B | `happens` 的操作、結果不存在；`with` 列的不是它的參數或挑的名詞 |
@@ -103,7 +104,10 @@ function claimFindingsOf(world: ExpressionWorld, rule: RuleClaim, limits: Compil
 		if (!noun) error('expression.reference_missing', reference.path, reference.target, `for lists ${reference.target}, which is not a noun in this change set. List the noun whose values the claim is about, or remove it`)
 		else if (noun.deleted) error('claim.for_deleted', reference.path, noun.id, `for lists the noun ${nameOf(noun.id)}, which is deleted. Restore it, or list another noun`)
 		else if (isStoredNoun(world, noun)) error('claim.for_stored', reference.path, noun.id, `for lists ${nameOf(noun.id)}, which is stored data: it has one value at a time, so there is nothing to ask for each of. Take it out of for and read it in the condition, or list a noun of the same type as the identity that says which item is meant`)
-		else if (isRecord(noun.data.type) && noun.data.type.type === 'ref') error('claim.for_ref', reference.path, noun.id, `for lists ${nameOf(noun.id)}, which is a ref. List a noun of the same type as the identity of that list instead`)
+		else {
+			const why = whyNotIdentity(noun)
+			if (why) error('claim.for_unsuitable', reference.path, noun.id, `for lists ${nameOf(noun.id)}, but it ${why}, so the claim cannot be asked about each of its values. ${definedByOf(noun.data) ? 'Take it out of for: the condition can read it without listing it' : 'List a noun with one plain value, for example one of the same type as the identity that says which item is meant'}`)
+		}
 	}
 	for (const field of claimConditions(claim)) conditionFindings(world, rule, field, subjects, error, found, limits)
 	return found
