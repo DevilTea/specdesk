@@ -683,6 +683,11 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			// 一張表決定兩個操作：只有包裝的列看、讀到寄出才回傳的名詞的欄，不影響寄出。
 			['a column only the rows of another operation look at', [operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')], returns: ['note'] }), outcome('refused', 'failure')]), operation('wrapParcel', [outcome('wrapped', 'success'), outcome('unwrapped', 'failure')]), INSPECT, one('ready', noted),
 				decide('ok', ['sendParcel', 'wrapParcel'], [{ operation: true }, 'approvals', 'ready'], [[{ operation: 'sendParcel', approvals: { gte: '5' } }, 'sent'], [{ operation: 'sendParcel' }, 'refused'], [{ operation: 'wrapParcel', ready: true }, 'wrapped'], [{ operation: 'wrapParcel' }, 'unwrapped']]), few], ruledOut],
+			// 表怎麼填都只給失敗：求不出時也不會寄出。有缺口就可能沒有給失敗。
+			['a table that only gives failures', [operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure'), outcome('lost', 'failure')]), INSPECT, one('ready', noted), decide('sendRule', 'sendParcel', ['ready'], [[{ ready: true }, 'lost'], [{}, 'refused']]), few], [...ruledOut, 'unreachable trip=sent']],
+			['a table that only gives one failure', [SEND, INSPECT, one('ready', noted), table('send', ['ready'], [[{ ready: true }, false], [{}, false]]), few], [...ruledOut, 'unreachable trip=sent']],
+			['a table with a failure and a gap', [SEND, INSPECT, one('ready', noted), table('send', ['approvals', 'ready'], [[approvals({ lt: '5' }), false]]), few], []],
+			['a table with a failure and a gap, asked for first', [SEND, INSPECT, one('ready', asked), table('send', ['approvals', 'ready'], [[approvals({ lt: '5' }), false]]), few], ruledOut],
 			['a table without an answer to some inputs', [SEND, INSPECT, table('send', ['approvals'], [[approvals({ lt: '4' }), false]]), table('inspect', ['approvals'], [[approvals({ lt: '5' }), true], [{}, false]])], []],
 		])('looks at the whole table and at nothing else: %s', async (_, extra, expected) => {
 			const { result, codes } = await analyze([APPROVALS, NOTE, ...extra], parcel({ repair: false, drop: false }))

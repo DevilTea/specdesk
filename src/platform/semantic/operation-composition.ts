@@ -252,8 +252,7 @@ type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; p
  * 合成後的表的欄、每條 Rule 給出的結果的區域和不可能的組合（`operationCompositionFindings` 和 {@link operationOutcomeRegions} 共用）。
  *
  * `unsure` 是有一欄可能求不出值的表（第幾條 Rule）：求不出時整張表沒有答案，不看它的其他欄（D565 (2)），所以要在合成之前分開，合成之後另一條 Rule 讀同一欄時就分不出是哪一條要求的。
- * 這種表多一欄（{@link AnswerColumn}）：它的列都要求有答案；沒有答案時可能是它給得出的每一個結果，有缺口或矛盾、又沒有給成功的結果時也可能通過。每一列都給同一個結果、又沒有缺口的表有沒有答案都一樣，
- * 當成不看任何欄。
+ * 這種表多一欄（{@link AnswerColumn}）：它的列都要求有答案；沒有答案時可能是它給得出的每一個結果，有缺口或矛盾、又沒有給成功的結果時也可能通過。
  */
 function composedPieces(world: ExpressionWorld, operationId: string, contributors: readonly Contributor[], tables: readonly RuleTable[], unsure: ReadonlySet<number> = new Set()): ComposedPieces {
 	const outcomes = world.operation(operationId)?.outcomes ?? []
@@ -307,28 +306,23 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 			return out
 		}
 		let answered: Readonly<Record<string, StoredCell>> = {}
-		let constant = false
 		if (unsure.has(index)) {
 			const applies = (box: StoredWhen) => opColumn === undefined || !Object.hasOwn(box, opColumn) || [box[opColumn]!].flat().includes(operationId)
 			const given = [...new Set(table.rows.filter(row => row.operations.includes(operationId)).flatMap(row => typeof row.outcome === 'string' && order.has(row.outcome) ? [row.outcome] : []))]
 			const open = [...view.gaps ?? [], ...(view.contradictions ?? []).flatMap(group => group.region)].some(applies)
-			constant = given.length === 1 && !open
-			if (!constant) {
-				const passes = given.some(id => successes.some(outcome => outcome.id === id))
-				const others = [...given.map(id => id as string | undefined), ...(open && !passes ? [undefined] : [])]
-				const type = { type: 'integer', min: '0', max: String(others.length) } as const
-				const name = column(`answer:${contributor.rule}`, type, `the answer of the decision table ${world.decisionTableOf(contributor.rule)?.key ?? contributor.rule}`, { kind: 'answer', target: contributor.rule })
-				answers.set(index, { name, others: others.map((_, at) => String(at + 1)) })
-				answered = { [name]: '0' }
-				for (const [at, id] of others.entries()) {
-					if (id === undefined || (successes.length < 2 && successes[0]?.id === id)) continue
-					pieces.push({ rule: contributor.rule, outcome: id, boxes: [{ [name]: String(at + 1) }] })
-				}
+			const passes = given.some(id => successes.some(outcome => outcome.id === id))
+			const others = [...given.map(id => id as string | undefined), ...(open && !passes ? [undefined] : [])]
+			const type = { type: 'integer', min: '0', max: String(others.length) } as const
+			const name = column(`answer:${contributor.rule}`, type, `the answer of the decision table ${world.decisionTableOf(contributor.rule)?.key ?? contributor.rule}`, { kind: 'answer', target: contributor.rule })
+			answers.set(index, { name, others: others.map((_, at) => String(at + 1)) })
+			answered = { [name]: '0' }
+			for (const [at, id] of others.entries()) {
+				if (id === undefined || (successes.length < 2 && successes[0]?.id === id)) continue
+				pieces.push({ rule: contributor.rule, outcome: id, boxes: [{ [name]: String(at + 1) }] })
 			}
 		}
 		for (const group of view.outputs?.[output] ?? []) {
-			const found = group.region.map(mapBox).filter((box): box is StoredWhen => box !== undefined)
-			const boxes = constant ? found.slice(0, 1).map(() => ({})) : found.map(box => ({ ...box, ...answered }))
+			const boxes = group.region.map(mapBox).filter((box): box is StoredWhen => box !== undefined).map(box => ({ ...box, ...answered }))
 			if (boxes.length === 0) continue
 			for (const value of group.values) {
 				const outcome = outcomes.find(item => item.id === value)
