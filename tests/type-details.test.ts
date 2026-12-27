@@ -6,14 +6,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { JsonObject } from '../src/domain/validation'
 import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
-import { blocksMerge } from '../src/platform/derived-index/validate'
+import { blocksMerge, validateWith } from '../src/platform/derived-index/validate'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { claimGate } from '../src/platform/semantic/claim-plan'
 import { clearCoverageCaches } from '../src/platform/semantic/coverage'
 import { validateExamplesField } from '../src/platform/semantic/examples'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { validateNounType } from '../src/platform/semantic/noun-type'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
-import { expressionWorkspace, refusalOf, revisionOf, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, refusalOf, revisionOf, validate, write } from './support/expressions'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（D551；11 §2，分級照 D472）：
 // (7) `record` 和裡面的清單合起來最多 16 層，最外面算第 1 層，最外面是 list 名詞時也一樣。直接寫的是 A 級（寫入拒絕），沿用名詞之後超過的是 B 級（`noun.field_noun_limit`）。
@@ -49,6 +51,8 @@ async function workspace(operations: readonly SemanticOperation[]): Promise<Work
 	return { engine, root, ids: aliases }
 }
 const errors = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.level === 'error').map(item => [item.code, item.path, item.message] as const)
+/** 只看內容的檢查（包括型別），不證明主張：主張很多時快很多。 */
+const contentCheck = async (engine: Workspace['engine']) => validateWith(await indexOf(engine), claimGate('now'))
 /** 繞過服務改掉一個檔案（以前的版本寫進去的內容）。 */
 async function rewrite(root: string, folder: string, node: string, change: (data: JsonObject) => JsonObject): Promise<void> {
 	const file = join(root, 'semantic', folder, `${node}.json`)
@@ -111,7 +115,7 @@ const PEOPLE = { type: 'list', identity: 'id', fields: [
 const LISTS: readonly SemanticOperation[] = [
 	noun('level', { type: 'enum', values: ['LOW', 'HIGH'] }),
 	noun('color', { type: 'enum', values: ['RED', 'BLUE'] }),
-	noun('skills', { type: 'list', identity: 'code', fields: [{ key: 'code', type: TEXT }] }),
+	noun('skills', { type: 'list', identity: 'code', maxItems: 3, fields: [{ key: 'code', type: TEXT }, { key: 'code2', type: TEXT }, { key: 'level', type: { type: 'integer', min: '1', max: '5' } }] }),
 	noun('projects', { type: 'list', identity: 'id', fields: [{ key: 'id', type: TEXT }, { key: 'needs', type: setOf('skills') }] }),
 	noun('held', setOf('skills')),
 	noun('wanted', setOf('skills')),
@@ -137,7 +141,7 @@ describe('identities of different lists (D551 (12))', () => {
 			rule('inside', { predicates: { pInside: { predicate: each('people', 'p', each({ field: 'visits', of: 'p' }, 'v', op('contains', field('used', 'v'), field('project', 'v')))) } } }),
 			rule('sum', { formulas: { all: { type: { type: 'set', of: TEXT }, expression: op('union', n('held'), n('joined')) } } }),
 		])
-		const found = blocksMerge(await validate(engine))
+		const found = blocksMerge(await contentCheck(engine))
 		expect(found.map(item => [Object.entries(ids).find(([, value]) => value === item.node)?.[0], item.code]).sort()).toEqual(['inside', 'one', 'own', 'sets', 'sum'].map(alias => [`tmp:${alias}`, 'expression.composition_invalid']))
 		const message = (alias: string) => found.find(item => item.node === ids[`tmp:${alias}`])!.message
 		expect(message('sets')).toContain('TYPE_MISMATCH: Cannot combine identities of skills with identities of projects: they belong to different lists. To combine them as plain text, declare one of them as a set of text')
@@ -149,7 +153,7 @@ describe('identities of different lists (D551 (12))', () => {
 			{ op: 'create', kind: 'operation', alias: 'tmp:o', data: { key: 'assign', title: '指派', outcomes: [{ key: 'done', kind: 'success', title: '成功', code: 'DONE', changes: ['held'] }] } as unknown as JsonObject },
 			{ op: 'create', kind: 'rule', alias: 'tmp:e', data: { parent: 'tmp:f', statement: '指派。', anchors: [{ operationId: 'assign', kind: 'effect', outcome: 'done' }], expression: { effects: [{ outcome: 'done', set: { held: op('union', n('held'), n('joined')) } }] } } as unknown as JsonObject },
 		])
-		expect(blocksMerge(await validate(engine)).filter(item => item.message.includes('they belong to different lists')).map(item => item.code)).toEqual(['expression.composition_invalid'])
+		expect(blocksMerge(await contentCheck(engine)).filter(item => item.message.includes('they belong to different lists')).map(item => item.code)).toEqual(['expression.composition_invalid'])
 	})
 
 	it('accepts the same list however it is reached, and sets that are not refs', async () => {
@@ -166,8 +170,48 @@ describe('identities of different lists (D551 (12))', () => {
 			plain: op('subset', { formula: 'asText' }, n('joined')),
 		}
 		const { engine } = await workspace([...LISTS, rule('good', { formulas: { asText: { type: { type: 'set', of: TEXT }, expression: n('held') } }, predicates: Object.fromEntries(Object.entries(good).map(([key, predicate]) => [key, { predicate }])) })])
-		expect(errors(await validate(engine))).toEqual([])
-	})
+		expect(errors(await contentCheck(engine))).toEqual([])
+	}, HEAVY_TEST_TIMEOUT_MS)
+
+	const LOOSE: readonly SemanticOperation[] = [
+		...LISTS,
+		noun('sentSkills', { noun: 'skills', loosen: ['level'] }),
+		noun('draftSkills', { noun: 'skills', loosen: ['code2', 'level'] }),
+		noun('roughSkills', { noun: 'sentSkills', loosen: ['code2'] }),
+		noun('sent', setOf('sentSkills')),
+		noun('rough', setOf('roughSkills')),
+	]
+
+	it('counts the identities of a loosened list noun as those of the noun it comes from, however far back', async () => {
+		const good: Record<string, unknown> = {
+			received: each('sentSkills', 's', op('contains', n('held'), field('code', 's'))),
+			stored: each('skills', 's', op('contains', n('sent'), field('code', 's'))),
+			sets: op('subset', n('sent'), n('held')),
+			siblings: each('draftSkills', 's', op('contains', n('sent'), field('code', 's'))),
+			twice: op('subset', n('rough'), op('union', n('held'), n('sent'))),
+		}
+		const { engine } = await workspace([...LOOSE, rule('good', { predicates: Object.fromEntries(Object.entries(good).map(([key, predicate]) => [key, { predicate }])) })])
+		expect(errors(await contentCheck(engine))).toEqual([])
+	}, HEAVY_TEST_TIMEOUT_MS)
+
+	it('still blocks a loosened list with a third list, and names the lists', async () => {
+		const { engine, ids } = await workspace([...LOOSE,
+			rule('sets', { predicates: { pSets: { predicate: op('subset', n('rough'), n('joined')) } } }),
+			rule('one', { predicates: { pOne: { predicate: each('sentSkills', 's', op('contains', n('joined'), field('code', 's'))) } } }),
+		])
+		const found = blocksMerge(await contentCheck(engine))
+		expect(found.map(item => [item.node, item.code]).sort()).toEqual([[ids['tmp:sets'], 'expression.composition_invalid'], [ids['tmp:one'], 'expression.composition_invalid']].sort())
+		expect(found.find(item => item.node === ids['tmp:sets'])!.message).toContain('Cannot combine identities of skills with identities of projects')
+		expect(found.find(item => item.node === ids['tmp:one'])!.message).toContain('Cannot look for an identity of skills in a set of identities of projects')
+	}, HEAVY_TEST_TIMEOUT_MS)
+
+	it('checks a claim over a loosened list, not only its types', async () => {
+		const claim = (alias: string, holds: unknown) => rule(alias, { properties: { [alias]: { title: alias, holds } } })
+		const { engine, ids } = await workspace([...LOOSE, claim('always', op('subset', op('intersect', n('sent'), n('held')), n('held'))), claim('never', op('subset', n('sent'), n('held')))])
+		const found = await validate(engine)
+		expect(errors(found)).toEqual([])
+		expect(found.filter(item => item.code.startsWith('property.')).map(item => [item.node, item.code])).toEqual([[ids['tmp:never'], 'property.counterexample']])
+	}, HEAVY_TEST_TIMEOUT_MS)
 
 	it('keeps the message for sets of two enums', async () => {
 		const { engine } = await workspace([...LISTS, rule('enums', { predicates: { p: { predicate: op('subset', n('levels'), n('colors')) } } })])

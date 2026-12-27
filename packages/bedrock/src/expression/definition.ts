@@ -36,10 +36,11 @@ export type StaticType
 		| { kind: 'absent' }
 /** 集合。`literal` 是寫出來的 enum 值，`empty` 是寫出來的空集合；兩個只影響能不能和別的集合一起算。 */
 interface SetStatic { kind: 'set', values: readonly string[], of?: SetElement, literal?: true, empty?: true }
-/** 文字、整數或識別值的集合裡的值的型別。 */
-interface SetElement { readonly type: StaticType, readonly origins?: Origins }
+/** 文字、整數或識別值的集合裡的值的型別；`lists` 是每一個值都一定是這些清單每一份裡某一筆的識別值。 */
+interface SetElement { readonly type: StaticType, readonly lists?: readonly string[], readonly origins?: Origins }
 /**
- * 值（集合的是每一個值）一定是哪一份清單的識別值（D551 (12)）：`if` 合起來的每一支各一個，undefined 是不知道、當成一般的值。沒有寫等於只有 undefined。
+ * 值（集合的是每一個值）是哪一份清單的識別值（D551 (12)，{@link originOf}）：`if` 合起來的每一支各一個，undefined 是不知道、當成一般的值。沒有寫等於只有 undefined。
+ * 只用來分辨是不是同一份；一定指得到某一筆的看 {@link SetElement} 的 `lists`。
  */
 type Origins = readonly (string | undefined)[]
 export interface StaticField { readonly type: StaticType, readonly optional: boolean }
@@ -181,7 +182,7 @@ const recordStatics = new WeakMap<ExpressionDefinition, WeakMap<object, StaticTy
 /** 欄位和公式宣告的型別：`record` 逐欄算，ref 是對方識別欄位的型別。同一個 `record` 的只算一次，被引用很多次時才不會每次都走過全部的欄位。 */
 function staticField(definition: ExpressionDefinition, type: FieldType): StaticType {
 	if (isOpenSet(type))
-		return { kind: 'set', values: [], of: { type: staticOf(elementType(definition, type)), ...(type.of.type === 'ref' ? { origins: [type.of.list] } : {}) } }
+		return { kind: 'set', values: [], of: { type: staticOf(elementType(definition, type)), ...(type.of.type === 'ref' ? { lists: [type.of.list], origins: [originOf(definition, type.of.list)] } : {}) } }
 	if (isRecordType(type)) {
 		const known = recordStatics.get(definition) ?? new WeakMap<object, StaticType>()
 		recordStatics.set(definition, known)
@@ -192,10 +193,14 @@ function staticField(definition: ExpressionDefinition, type: FieldType): StaticT
 	}
 	if (isListType(type))
 		return { kind: 'list', type }
-	return withOrigins(staticOf(fieldScalar(definition, type as ExpressionScalarType | ExpressionRefType)), type.type === 'ref' ? [type.list] : undefined)
+	return staticOf(fieldScalar(definition, type as ExpressionScalarType | ExpressionRefType))
 }
 
 const PLAIN: Origins = Object.freeze([undefined])
+/** 這個 list 名詞的識別值算哪一份清單的：有寫 `identitiesOf` 的是那一份，其他是它自己。 */
+function originOf(definition: ExpressionDefinition, list: string): string {
+	return definition.nouns[list]?.identitiesOf ?? list
+}
 /** 記下（或拿掉）值是哪一份清單的識別值；boolean、record 這些不會是識別值。 */
 function withOrigins(type: StaticType, origins: Origins | undefined): StaticType {
 	if (type.kind !== 'text' && type.kind !== 'number' && type.kind !== 'enum')
@@ -663,7 +668,7 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			return void context.issues.push(diagnostic('TYPE_MISMATCH', path, declaredOnly([node.field, ...node.follow ?? []], isListType(read.type) ? 'is' : 'holds', source.name)))
 		const found = staticField(context.definition, read.type)
 		const list = identityOrigin(context.definition, read)
-		return list === undefined ? found : withOrigins(found, [list])
+		return list === undefined ? found : withOrigins(found, [originOf(context.definition, list)])
 	}
 	if ('position' in node) {
 		const { name, type } = readFrom({ of: node.position }, scope.list)
@@ -1001,7 +1006,7 @@ function setsMatch(a: SetType, b: SetType, overlap: boolean, path: SourcePath, c
 }
 
 /**
- * 識別值不能和另一份清單的識別值一起算（D551 (12)）：兩個集合的運算，和 `contains` 問集合 `a` 裡有沒有 `b`。`if` 選出來的照 enum 的比較（{@link overlapping}）：每一支要和另一邊的某一支來自同一份清單；一般的值和誰都可以。
+ * 識別值不能和另一份清單的識別值一起算（D551 (12)）：兩個集合的運算，和 `contains` 問集合 `a` 裡有沒有 `b`。寫了同一個 `identitiesOf` 的算同一份。`if` 選出來的照 enum 的比較（{@link overlapping}）：每一支要和另一邊的某一支來自同一份清單；一般的值和誰都可以。
  */
 function sameLists(a: SetType, b: StaticType, path: SourcePath, context: Context): boolean {
 	const [x, y] = [originsOf(a), originsOf(b)]
@@ -1013,14 +1018,14 @@ function sameLists(a: SetType, b: StaticType, path: SourcePath, context: Context
 	const values = kind === 'number' ? 'integers' : kind === 'enum' ? 'enum values' : 'text'
 	const [one, other] = [left ?? x.join(' or '), right ?? y.join(' or ')]
 	const why = 'they belong to different lists'
-	const taken = kind === 'enum' ? '' : '; a formula of that type takes its values'
+	const taken = kind === 'enum' ? '' : ': a field in its own type, a noun through a formula of that type'
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, b.kind === 'set'
 		? `Cannot combine identities of ${one} with identities of ${other}: ${why}. To combine them as plain ${values}, declare ${kind === 'enum' ? 'both as sets' : 'one of them as a set'} of ${values}${taken}`
 		: `Cannot look for an identity of ${other} in a set of identities of ${one}: ${why}. To compare them as plain ${values}, declare the set as a set of ${values}${taken}`))
 	return false
 }
 
-/** 兩個能一起算的集合算出來的型別；`either` 是 `if`、`coalesce` 選其中一個。每一個值都是同一份清單的識別值時記下來，結果才放得進識別值的集合。 */
+/** 兩個能一起算的集合算出來的型別；`either` 是 `if`、`coalesce` 選其中一個。每一個值都指得到的清單記下來（`lists`），結果才放得進識別值的集合。 */
 function joinedSets(op: 'union' | 'intersect' | 'difference' | 'either', a: SetType, b: SetType): SetType {
 	if (!a.of && !b.of)
 		return { kind: 'set', values: [...new Set([...a.values, ...b.values])], ...(a.literal && b.literal ? { literal: true } : {}), ...(a.empty && b.empty ? { empty: true } : {}) }
@@ -1033,7 +1038,9 @@ function joinedSets(op: 'union' | 'intersect' | 'difference' | 'either', a: SetT
 	const pairs = x.flatMap(left => y.filter(right => left === right || left === undefined || right === undefined)
 		.map(right => op === 'intersect' ? left ?? right : left === right ? left : undefined))
 	const origins = op === 'either' ? eitherOrigin(x, y) : op === 'difference' ? x : [...new Set(pairs)]
-	return { kind: 'set', values: [], of: { type, ...(origins.some(list => list !== undefined) ? { origins } : {}) } }
+	const [one, other] = [a.of?.lists ?? [], b.of?.lists ?? []]
+	const lists = op === 'difference' ? one : op === 'intersect' ? [...new Set([...one, ...other])] : one.filter(list => other.includes(list))
+	return { kind: 'set', values: [], of: { type, ...(lists.length === 0 ? {} : { lists }), ...(origins.some(item => item !== undefined) ? { origins } : {}) } }
 }
 
 /** 一個 enum 型別的每一支：`if` 合起來的是它記下的每一支，其他的是它自己。 */
@@ -1278,12 +1285,10 @@ function fitsSet(inferred: SetType, declared: SetType, path: SourcePath, context
 	if (inferred.empty)
 		return true
 	const [from, to] = [inferred.of, declared.of]
-	const list = to?.origins?.[0]
+	const list = to?.lists?.[0]
 	if (list !== undefined) {
-		if (originsOf(inferred)
-			.every(item => item === list)) {
+		if (from?.lists?.includes(list))
 			return true
-		}
 		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Each value of the ${target} is the identity of an item of ${list}, so it is taken from sets of refs to ${list}; for any other values give it a set of the type of that identity`))
 		return false
 	}

@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 17**（`EXPRESSION_FORMAT_VERSION`）。形狀改變，或放寬檢查而收下以前拒絕的寫法時，版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`；版本 14 加了 `concat`，清單公式可以把幾個 `collect` 接起來；版本 15 的集合可以裝文字、整數和某份清單的識別值：型別 `{ "type": "set", "of" }` 和字面值的 `of`；版本 16 加了性質的 `followUp` 對 list 名詞的 `edit`（移除、改、新增）和 `{ "formula" }`（整份換成清單公式），以及 `sourceOnly`；版本 17 的 `union` 收兩邊沒有交集的集合字面值（D537），形狀不變。舊版本的定義在新版本意思不變。
+> **格式版本 18**（`EXPRESSION_FORMAT_VERSION`）。形狀改變，或放寬檢查而收下以前拒絕的寫法時，版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）；版本 5 加了 text 的 `pattern`、`matches`、`foldCase` 和 text 照碼位的先後（D497）；版本 6 加了型別的 `optional`、`{ "absent": true }`、`isPresent` 和 `coalesce`（D498 (1)）；版本 7 加了 `record` 型別、`{ "record": … }`，以及名詞、公式引用上的 `follow`（D498 (3)）；版本 8 加了 record 和 list 的一筆裡面的清單，以及逐筆的運算的 `list` 寫成 `{ "noun", "follow" }`（D498 (3)、D508）；版本 9 加了欄位的 `onlyIf`（D509）；版本 10 加了逐筆的運算和 `map` 的 `as`、欄位的 `of`、逐筆的運算放在另一個裡面，以及 `list` 寫成 `{ "field", "of" }`（D487 (2)）；版本 11 加了 list 的 `ordered`、`{ "position" }`，以及清單和裡面有清單的 record 用 `eq`、`neq` 比；版本 12 加了 `collect`，只有取第一筆的 `first: true`；版本 13 加了清單公式：公式的型別可以是 list，運算式是沒有 `first` 的 `collect`（可以有 `limit`），`list` 可以寫成 `{ "formula" }`；版本 14 加了 `concat`，清單公式可以把幾個 `collect` 接起來；版本 15 的集合可以裝文字、整數和某份清單的識別值：型別 `{ "type": "set", "of" }` 和字面值的 `of`；版本 16 加了性質的 `followUp` 對 list 名詞的 `edit`（移除、改、新增）和 `{ "formula" }`（整份換成清單公式），以及 `sourceOnly`；版本 17 的 `union` 收兩邊沒有交集的集合字面值（D537），形狀不變；版本 18 加了名詞的 `identitiesOf`（D551 (12)）。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -10,7 +10,7 @@
 
 ```text
 {
-  "nouns": { "<名稱>": { "type": <型別>, "description": "選填" } },
+  "nouns": { "<名稱>": { "type": <型別>, "identitiesOf": "選填，<list 名詞>", "description": "選填" } },
   "formulas": { "<名稱>": { "type": <純量型別、record 或 list>, "expression": <運算式>, "description": "選填" } },
   "predicates": { "<名稱>": { "predicate": <Predicate>, "description": "選填" } },
   "properties": { "<名稱>": <性質> }
@@ -132,6 +132,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 ### 識別欄位和 ref
 
 - `identity`（D467 (2)）是 list 的一個欄位的 key，欄位的型別要是 `text`、`integer` 或 `enum`（否則是 `SHAPE_INVALID`）。同一個 list 的值裡識別值不重複。
+- 名詞的 `identitiesOf`：這個 list 名詞的識別值和寫的那個 list 名詞的算同一份，兩份的識別值集合可以一起算，也可以拿一份的識別值去問另一份的集合（D551 (12)）；例如還沒檢查過的同一種資料。好幾份都算同一份時，都寫同一個名稱。只有有 `identity` 的 list 名詞可以寫，其他是 `SHAPE_INVALID`；寫的名稱只用來分辨是不是同一份，那個名詞不必在定義裡。它不保證識別值找得到那一份裡的某一筆：宣告成某一份的識別值集合的公式，照舊只收指到那一份的 ref 集合。
 - ref 欄位 `{ "type": "ref", "list": "<list 名詞>" }` 只能當 list 的欄位，值是對方那一筆的識別值，型別就是對方識別欄位的型別。對方要存在（否則是 `UNKNOWN_NOUN`）、是 list、有 `identity`（否則是 `TYPE_MISMATCH`）；可以指到自己。ref 欄位可以是 `optional`：沒有值的 ref 不指到任何一筆，不檢查參照完整性。list 是平的：一對多寫成子 list 的 ref 欄位指到父 list。
 - 參照完整性：輸入裡識別值不重複，ref 的值是對方 list 裡某一筆的識別值。只有同一次輸入也給了對方的值時才檢查 ref；沒有給時 ref 照它的型別檢查（D487 (1)）。違反時整體失敗（`INPUT_INVALID`，`path` 是那一筆的那個欄位，訊息說出是重複的識別值還是找不到的那一筆）。
 
@@ -441,7 +442,7 @@ list 和 record 的欄位可以加 `onlyIf`，寫出同一筆的哪一個 enum �
 - 集合（D466）：`union`、`intersect`、`difference`、`subset` 兩邊的 `values` 要有交集（空集合的字面值和誰都相容），完全沒有交集時是 `TYPE_MISMATCH`；結果可能放進去的值是兩邊的聯集。例外（D537）：`union` 的兩邊都直接是集合的字面值時不用有交集，例如 `{ "op": "union", "args": [{ "literal": { "type": "set", "values": ["MON"] } }, { "literal": { "type": "set", "values": ["TUE"] } }] }` 的型別是 `MON`、`TUE` 兩個值的集合。只看直接寫的：一邊是 `if` 或另一個運算時照舊，即使裡面都是字面值；要把這種值合起來，寫成一個字面值，或把一邊放進宣告了集合型別的公式。字面值沒有寫來自哪一個 enum，兩邊是不是同一種由呼叫端檢查。`contains` 的值是 enum，要有可能在集合裡。集合不能用 `eq`、`neq`、`in` 和比大小比較，改用 `subset`、`contains`、`isEmpty`。宣告集合的公式，推得的值都要在宣告的 `values` 裡。
 - 裝文字、整數和識別值的集合：
   - `union`、`intersect`、`difference`、`subset`、`if` 的兩支、`coalesce` 的運算元，和 `contains` 的值，裡面的值要能用 `eq` 比：文字對文字，整數對同單位的整數，識別值照對方識別欄位的型別。不能比是 `TYPE_MISMATCH`，單位不同是 `UNIT_MISMATCH`；字面值不寫單位，所以有單位的整數集合不能和不是空的字面值一起算。空集合的字面值和誰都相容；只有 `contains` 直接拿沒寫 `of` 的空集合時，值還是要寫 enum，改寫成 `of` 是那種值的空集合就可以。
-  - **不同清單的識別值不能一起算**（D551 (12)）：指到不同清單的兩個 ref 集合，和用 `contains` 拿一個識別值去問另一份清單的集合，都是 `TYPE_MISMATCH`。識別值是 ref 欄位的值，和 list 名詞的識別欄位；清單公式和裡面的清單的識別欄位沒有 ref 指得到，當成一般的值。算過的（`foldCase`、`sum`、加減）和經過公式的（宣告成一般的型別）也是一般的值，和誰都可以比。`if`、`coalesce` 可以在不同清單的集合或識別值裡選一個；選出來的再和別的一起算時，每一支都要對得上另一邊的某一支。真的要當成一般的文字或整數比時，把一邊宣告成那種值的集合，例如型別是 `{ "type": "set", "of": { "type": "text" } }` 的公式直接讀那個 ref 集合。
+  - **不同清單的識別值不能一起算**（D551 (12)）：指到不同清單（而且不是 `identitiesOf` 說的同一份）的兩個 ref 集合，和用 `contains` 拿一個識別值去問另一份清單的集合，都是 `TYPE_MISMATCH`。識別值是 ref 欄位的值，和 list 名詞的識別欄位；清單公式和裡面的清單的識別欄位沒有 ref 指得到，當成一般的值。算過的（`foldCase`、`sum`、加減）和經過公式的（宣告成一般的型別）也是一般的值，和誰都可以比。`if`、`coalesce` 可以在不同清單的集合或識別值裡選一個；選出來的再和別的一起算時，每一支都要對得上另一邊的某一支。和一般的值聯集過的集合也是一般的集合。真的要當成一般的文字或整數比時，把一邊宣告成那種值的集合：一筆裡的欄位改它自己的型別，名詞可以經過公式，例如型別是 `{ "type": "set", "of": { "type": "text" } }` 的公式直接讀那個 ref 集合。
   - 識別值是 enum 的 ref 集合可以和寫出來的 enum 值的字面值一起算，還不能和 enum 值的集合的名詞、欄位、公式一起算（`TYPE_MISMATCH`）。
   - `intersectOver` 不收這種集合（`TYPE_MISMATCH`）：空的 list 的交集是可以放的全部值，文字和整數列不出來。改寫成 `forall` 加 `contains`。
   - 公式、名詞（`followUp`）和欄位宣告成這種集合時，元素的種類不同是 `TYPE_MISMATCH`；某個值超出 `of` 的範圍、長度或樣式，或超過 `maxItems`，和其他的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`）。宣告成 `of` 是 ref 的，值要取自指到同一份清單的 ref 集合，這樣指到的那一筆一定存在；其他的值宣告成識別欄位的型別的集合。

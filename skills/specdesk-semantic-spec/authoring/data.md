@@ -71,7 +71,7 @@ Use this for nouns and their types: fields, required or not, formats, limits, un
 - `of` is an enum noun, or the type of each value: `text`, `integer`, or `{ "type": "ref", "list": "<list noun>" }` when each value names an item of a list.
 - Compare with `contains`, `subset` and `isEmpty`, never `eq`. Combine with `union`, `intersect`, `difference`. `count` gives the size. Two sets of enum values need at least one possible value in common, except a `union` of two literals written directly; to combine values you know, write one literal.
 - A literal is `{ "literal": { "type": "set", "values": ["READ"] } }`; one of text or integers also names it: `"of": "text"`.
-- Identities of different lists do not go together: neither two sets of them, nor `contains` with an identity of the other list. To compare them as plain text, read one set through a formula of type `{ "type": "set", "of": { "type": "text" } }`, or declare one of the fields that way.
+- Identities of different lists do not go together: neither two sets of them, nor `contains` with an identity of the other list. A list noun made with `loosen` counts as the list it comes from, so "every skill sent is one we have" can be written. To compare them as plain text, read one set through a formula of type `{ "type": "set", "of": { "type": "text" } }`, or declare one of the fields that way.
 - `unionOver` joins the sets of the items of a list. For "in the set of every item", write `forall` with `contains`.
 - Use a list when a value has more than one part, repeats, or has an order.
 

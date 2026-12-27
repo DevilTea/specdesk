@@ -403,7 +403,9 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	for (const id of [...closure.nouns].sort()) {
 		const noun = world.noun(id)
 		if (computed.nouns.has(id)) continue
-		if (noun?.type) nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe, { names: lifecycleCompiledName }) }
+		if (!noun?.type) continue
+		const origin = noun.type.type === 'list' && noun.type.identity !== undefined ? world.identitiesOf(id) : id
+		nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe, { names: lifecycleCompiledName }), ...(origin === id ? {} : { identitiesOf: lifecycleCompiledName(origin) }) }
 	}
 	// 決策表的輸出（D468）：以輸出 ID 衍生的名稱當名詞，型別是輸出的型別。
 	for (const id of [...closure.outputs].sort()) {

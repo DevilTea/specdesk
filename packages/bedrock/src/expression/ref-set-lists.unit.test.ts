@@ -21,6 +21,10 @@ const list = (fields: Written, rest: Written = {}): Written => ({ type: 'list', 
 
 const NOUNS: Written = {
 	flag: { type: { type: 'boolean' } },
+	looseSkills: { type: list({ level: { type: 'integer', optional: true } }), identitiesOf: 'skills' },
+	looserSkills: { type: list({}), identitiesOf: 'skills' },
+	sent: { type: setOf(ref('looseSkills')) },
+	resent: { type: setOf(ref('looserSkills')) },
 	word: { type: TEXT },
 	tags: { type: setOf(TEXT) },
 	skills: { type: list({}) },
@@ -54,8 +58,8 @@ function issues(rest: Written): string[] {
 }
 const predicate = (value: Written, more: Written = {}): string[] => issues({ predicates: { p: { predicate: value } }, ...more })
 
-const SETS = 'Cannot combine identities of skills with identities of projects: they belong to different lists. To combine them as plain text, declare one of them as a set of text; a formula of that type takes its values'
-const ASKED = 'Cannot look for an identity of projects in a set of identities of skills: they belong to different lists. To compare them as plain text, declare the set as a set of text; a formula of that type takes its values'
+const SETS = 'Cannot combine identities of skills with identities of projects: they belong to different lists. To combine them as plain text, declare one of them as a set of text: a field in its own type, a noun through a formula of that type'
+const ASKED = 'Cannot look for an identity of projects in a set of identities of skills: they belong to different lists. To compare them as plain text, declare the set as a set of text: a field in its own type, a noun through a formula of that type'
 
 describe('sets of refs to different lists', () => {
 	it.each(['union', 'intersect', 'difference'])('are not combined with %s', (name) => {
@@ -87,7 +91,7 @@ describe('sets of refs to different lists', () => {
 
 	it('names the kind of plain values for integers and enum values', () => {
 		expect(predicate(op('subset', noun('opened'), noun('used'))))
-			.toEqual(['TYPE_MISMATCH predicates.p.predicate Cannot combine identities of ports with identities of hosts: they belong to different lists. To combine them as plain integers, declare one of them as a set of integers; a formula of that type takes its values'])
+			.toEqual(['TYPE_MISMATCH predicates.p.predicate Cannot combine identities of ports with identities of hosts: they belong to different lists. To combine them as plain integers, declare one of them as a set of integers: a field in its own type, a noun through a formula of that type'])
 		expect(predicate(op('subset', noun('priced'), noun('limited'))))
 			.toEqual(['TYPE_MISMATCH predicates.p.predicate Cannot combine identities of prices with identities of limits: they belong to different lists. To combine them as plain enum values, declare both as sets of enum values'])
 		expect(predicate(each('limits', 'l', op('contains', noun('priced'), field('id', 'l')))))
@@ -129,9 +133,88 @@ describe('an identity looked for in a set of refs to another list', () => {
 	})
 })
 
+describe('identities of a list noun that shares them with another one (identitiesOf)', () => {
+	it.each([
+		['two sets', op('subset', noun('sent'), noun('held'))],
+		['two sets, joined', op('subset', op('union', noun('sent'), noun('held')), op('intersect', noun('held'), noun('resent')))],
+		['two that share with the same one', op('subset', noun('sent'), noun('resent'))],
+		['its identity in a set of the other', each('looseSkills', 's', op('contains', noun('held'), field('id', 's')))],
+		['the identity of the other in a set of it', each('skills', 's', op('contains', noun('sent'), field('id', 's')))],
+		['a chosen set', op('subset', when(noun('sent'), noun('held')), noun('resent'))],
+	])('%s', (_, value) => {
+		expect(predicate(value))
+			.toEqual([])
+	})
+
+	it('still differ from those of a third list, which the message names', () => {
+		expect(predicate(op('subset', noun('sent'), noun('joined'))))
+			.toEqual([`TYPE_MISMATCH predicates.p.predicate ${SETS}`])
+		expect(predicate(op('subset', op('union', noun('sent'), noun('held')), noun('joined'))))
+			.toEqual([`TYPE_MISMATCH predicates.p.predicate ${SETS}`])
+		expect(predicate(each('projects', 'p', op('contains', noun('sent'), field('id', 'p')))))
+			.toEqual([`TYPE_MISMATCH predicates.p.predicate.holds ${ASKED}`])
+		expect(predicate(each('looseSkills', 's', op('contains', noun('joined'), field('id', 's')))))
+			.toHaveLength(1)
+	})
+
+	it('do not make its items items of the other list: a set of refs still takes only refs to its own list', () => {
+		const taken = (from: Written): string[] => issues({ formulas: { f: { type: setOf(ref('skills')), expression: from } } })
+		expect(taken(noun('held')))
+			.toEqual([])
+		for (const from of [noun('sent'), op('union', noun('sent'), noun('held')), when(noun('sent'), noun('held'))]) {
+			expect(taken(from))
+				.toEqual([expect.stringContaining('TYPE_MISMATCH formulas.f Each value of the')])
+		}
+		// 兩邊都有的值一定在嚴格的那一份裡。
+		for (const both of [op('intersect', noun('sent'), noun('held')), op('intersect', noun('held'), noun('sent'))]) {
+			expect(taken(both))
+				.toEqual([])
+		}
+	})
+
+	it('are written on a list noun with an identity, as the name of a noun', () => {
+		const shape = (given: Written): string[] => (defineExpression({ nouns: { a: given } } as unknown as ExpressionDefinition).diagnostics).map(({ code, path }) => `${code} ${path.join('.')}`)
+		// 那個名詞不必在定義裡：只用來分辨是不是同一份。
+		expect(shape({ type: list({}), identitiesOf: 'elsewhere' }))
+			.toEqual([])
+		const { identity: _identity, ...plain } = list({})
+		for (const given of [{ type: plain, identitiesOf: 'b' }, { type: TEXT, identitiesOf: 'b' }, { type: list({}), identitiesOf: 3 }, { type: list({}), identitiesOf: 'Not a name' }]) {
+			expect(shape(given))
+				.toEqual(['SHAPE_INVALID nouns.a.identitiesOf'])
+		}
+	})
+})
+
+describe('a chosen identity asked for in a set of refs', () => {
+	const chosen = (of: 'if' | 'coalesce', a: Written, b: Written): Written => of === 'if' ? when(a, b) : { op: 'coalesce', args: [a, b] }
+	it.each(['if', 'coalesce'] as const)('is checked against each branch of %s, also for integers and enum values', (of) => {
+		for (const [set, own, foreign] of [['held', 'skills', 'projects'], ['opened', 'ports', 'hosts'], ['priced', 'prices', 'limits']] as const) {
+			const ask = (a: Written, b: Written): string[] => predicate(each(own, 'a', each(foreign, 'b', op('contains', noun(set), chosen(of, a, b)))))
+			expect(ask(field('id', 'a'), field('id', 'a'))
+				.filter(item => item.includes('different lists')))
+				.toEqual([])
+			expect(ask(field('id', 'b'), field('id', 'b'))
+				.filter(item => item.includes(`Cannot look for an identity of ${foreign} in a set of identities of ${own}`)))
+				.toHaveLength(1)
+			expect(ask(field('id', 'a'), field('id', 'b'))
+				.filter(item => item.includes(`Cannot look for an identity of ${foreign}`)))
+				.toHaveLength(1)
+		}
+	})
+})
+
 describe('what stays allowed', () => {
-	it('comparing two single identities of different lists with eq', () => {
-		expect(predicate(each('people', 'p', op('eq', field('best', 'p'), field('main', 'p')))))
+	it('comparing two single identities of different lists', () => {
+		for (const name of ['eq', 'neq', 'gt', 'gte', 'lt', 'lte']) {
+			expect(predicate(each('people', 'p', op(name, field('best', 'p'), field('main', 'p')))))
+				.toEqual([])
+		}
+		expect(predicate(each('ports', 'p', each('hosts', 'h', { op: 'in', args: [field('id', 'p'), [field('id', 'h')]] }))))
+			.toEqual([])
+	})
+
+	it('a set joined with plain values first, which is no longer a set of identities', () => {
+		expect(predicate(op('subset', op('union', noun('held'), noun('tags')), noun('joined'))))
 			.toEqual([])
 	})
 
@@ -175,17 +258,17 @@ describe('what stays allowed', () => {
 })
 
 describe('against the same definitions with a different type for each identity', () => {
-	// 不看新規則的判斷：三份清單的識別欄位換成三種不能一起算的型別時，混在一起本來就是型別錯誤。同一個定義的識別欄位都是文字時，結論要一樣。
-	const LISTS = ['skills', 'projects', 'people']
+	// 不看新規則的判斷：三份清單的識別欄位換成三種不能一起算的型別時，混在一起本來就是型別錯誤。同一個定義的識別欄位都是文字時，結論要一樣。sent 的識別值算 skills 的，兩邊型別相同。
+	const LISTS = ['skills', 'projects', 'people', 'sent']
 	const nounsWith = (ids: readonly Written[]): Written => Object.fromEntries([
 		['flag', { type: { type: 'boolean' } }],
 		...LISTS.flatMap((name, index) => [
-			[name, { type: { type: 'list', identity: 'id', maxItems: 2, fields: { id: ids[index], ...Object.fromEntries(LISTS.flatMap(other => [[`${other}One`, ref(other)], [`${other}Set`, setOf(ref(other))]])) } } }],
+			[name, { type: { type: 'list', identity: 'id', maxItems: 2, fields: { id: ids[index], ...Object.fromEntries(LISTS.flatMap(other => [[`${other}One`, ref(other)], [`${other}Set`, setOf(ref(other))]])) } }, ...(name === 'sent' ? { identitiesOf: 'skills' } : {}) }],
 			[`${name}Set`, { type: setOf(ref(name)) }],
 		]),
 	])
-	const SAME = nounsWith([TEXT, TEXT, TEXT])
-	const DIFFERENT = nounsWith([TEXT, { type: 'integer' }, { type: 'integer', unit: { kg: 1 } }])
+	const SAME = nounsWith([TEXT, TEXT, TEXT, TEXT])
+	const DIFFERENT = nounsWith([TEXT, { type: 'integer' }, { type: 'integer', unit: { kg: 1 } }, TEXT])
 	let seed = 20_261_227
 	const random = (count: number): number => {
 		seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7FFF_FFFF

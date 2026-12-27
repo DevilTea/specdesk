@@ -748,8 +748,8 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed predicate')
 }
 
-function described(value: unknown, required: readonly string[]): value is Data {
-	return record(value) && keys(value, required, ['description']) && (value.description === undefined || typeof value.description === 'string')
+function described(value: unknown, required: readonly string[], optional: readonly string[] = []): value is Data {
+	return record(value) && keys(value, required, ['description', ...optional]) && (value.description === undefined || typeof value.description === 'string')
 }
 
 /** list 名詞的 `{ edit: { remove?, change?, add? } }`，至少寫一個。`add` 的每一筆讀不到清單的任何一筆。 */
@@ -833,6 +833,13 @@ function property(value: unknown, path: SourcePath, context: Context): boolean {
 	return every(results)
 }
 
+/** 名詞的 `identitiesOf`（型別已經檢查過）。 */
+function identitiesOf(noun: Data, path: SourcePath, context: Context): boolean {
+	const type = noun.type as Data
+	return noun.identitiesOf === undefined || (typeof noun.identitiesOf === 'string' && NAME.test(noun.identitiesOf) && type.type === 'list' && type.identity !== undefined)
+		|| fail(context, 'SHAPE_INVALID', path, 'identitiesOf is the name of the list noun whose identities the items of this one have; only a list noun with an identity has it')
+}
+
 function definition(value: unknown, context: Context): boolean {
 	if (!record(value) || !keys(value, ['nouns'], ['formulas', 'predicates', 'properties']) || !record(value.nouns) || (value.formulas !== undefined && !record(value.formulas)) || (value.predicates !== undefined && !record(value.predicates)) || (value.properties !== undefined && !record(value.properties)))
 		return fail(context, 'SHAPE_INVALID', [], 'Expected { nouns, formulas?, predicates?, properties? }')
@@ -848,7 +855,7 @@ function definition(value: unknown, context: Context): boolean {
 		}
 	}
 	for (const [name, noun] of Object.entries(value.nouns)) {
-		ok = (described(noun, ['type']) ? valueType(noun.type, ['nouns', name, 'type'], context) : fail(context, 'SHAPE_INVALID', ['nouns', name], 'Expected { type, description? }')) && ok
+		ok = (described(noun, ['type'], ['identitiesOf']) ? valueType(noun.type, ['nouns', name, 'type'], context) && identitiesOf(noun, ['nouns', name, 'identitiesOf'], context) : fail(context, 'SHAPE_INVALID', ['nouns', name], 'Expected { type, identitiesOf?, description? }')) && ok
 	}
 	for (const [name, formula] of Object.entries((value.formulas ?? {}) as Data)) {
 		ok = (described(formula, ['type', 'expression'])
