@@ -1027,7 +1027,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const scanned = scans.get(queueKey(projectId, record.targetBranch))?.byChangeSet.get(record.id)
 		const mergedCommit = view.landed ? pending!.commit : scanned?.signed
 		if (mergedCommit !== undefined) {
-			const merged = await store.markMerged(projectId, record.id, { commit: mergedCommit, recovered: true, categories: await closingCategories(options.changeSetService(), projectId, record) }, { kind: 'system' })
+			// 記下的 commit 落地了：改到的分類照它和它的 base 算。資料目錄遺失後變更集沒有重建（D541），head 不在 clone 裡。
+			const landed = view.landed ? { ...record, baseCommit: pending!.base, headCommit: pending!.commit } : record
+			const merged = await store.markMerged(projectId, record.id, { commit: mergedCommit, recovered: true, categories: await closingCategories(options.changeSetService(), projectId, landed) }, { kind: 'system' })
 			log.info(`specdesk: change set ${record.id} of project ${projectId} was already merged into ${record.targetBranch} as ${mergedCommit}; it is marked as merged (23 §5, D216${record.state === 'abandoned' ? ', D219: it had been abandoned while the result was unknown' : ''}).`)
 			return { merged }
 		}
