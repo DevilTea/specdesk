@@ -234,5 +234,41 @@ describe('the branch reader over a Git snapshot (Issue #265)', { timeout: HEAVY_
 		for (const id of await each.ids()) expect((await each.read(id))?.id).toBe(id === ids[11] ? undefined : id)
 		expect(reads.map(paths => paths.length)).toEqual([3, 3, 3, 2, 1])
 		expect(reads.flat()).toEqual([...sizes.keys()])
+
+		// 不知道大小的（Git 物件不見）單獨讀，不會讓一批沒有上限。
+		reads.length = 0
+		sizes.set(`notes/${ids[1]}.json`, Number.NaN)
+		const unknown = snapshotReader(snapshot, origin, [NOTES], notUsed).collection(NOTES.kind)
+		for (const id of await unknown.ids()) await unknown.read(id)
+		expect(reads.map(paths => paths.length)).toEqual([1, 1, 3, 3, 3, 1])
+	})
+
+	it('shares one batch between reads at the same time, and stops reading ahead when a large folder is not read in order', async () => {
+		const newId = createUuidV7Generator()
+		const ids = Array.from({ length: 40 }, () => newId())
+		const folder = (size: number) => {
+			const reads: number[] = []
+			const snapshot: WorkspaceSnapshot = {
+				list: async () => ids.map(id => ({ path: `notes/${id}.json`, regular: true, size, stamp: id })),
+				read: async (paths) => {
+					reads.push(paths.length)
+					await new Promise(resolve => setImmediate(resolve))
+					return new Map(paths.map(path => [path, Buffer.from(JSON.stringify({ id: path.slice('notes/'.length, -'.json'.length), title: 'x' }))]))
+				},
+				digests: notUsed,
+			}
+			return { reads, notes: snapshotReader(snapshot, origin, [NOTES], notUsed).collection(NOTES.kind) }
+		}
+		const small = folder(1024)
+		// 第一個只讀自己，其他的等它讀完，發現沒有要的，再共用下一批。
+		expect((await Promise.all(ids.map(id => small.notes.read(id)))).map(note => note?.id)).toEqual(ids)
+		expect(small.reads).toEqual([1, 40])
+
+		// 每個 4 MiB，一批 4 個。倒著讀時每一批只用得到一個：預讀到資料夾的 2 倍（80 個）之後逐個讀。
+		const large = folder(4 * 1024 * 1024)
+		await large.notes.ids()
+		for (const id of ids.toReversed()) expect((await large.notes.read(id))?.id).toBe(id)
+		expect(large.reads.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(2 * 40 + 4 + 40)
+		expect(large.reads.at(-1)).toBe(1)
 	})
 })

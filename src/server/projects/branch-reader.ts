@@ -87,13 +87,18 @@ export function sourceLabel(at: ContentAt): string {
 
 /** 一次預讀最多幾個位元組。每個資料夾只留最近的一批，讀完整個檢視就放掉。 */
 const READ_AHEAD_BYTES = 16 * 1024 * 1024
+/** 一個資料夾預讀的總量最多是它大小的幾倍。超過就是沒有照順序讀，每次預讀大多白讀，之後逐個讀。 */
+const READ_AHEAD_TIMES = 2
+
+/** 算進上限的大小。不知道大小的（物件不見時 git 不給大小）當成超過一批，單獨讀。 */
+const sizeOf = ({ size }: SnapshotEntry): number => size !== undefined && Number.isFinite(size) ? size : READ_AHEAD_BYTES + 1
 
 /**
  * 逐個讀同一個資料夾裡的檔案，實際上一批一批讀：要讀的檔案不在最近的一批裡時，從它開始照路徑往後（到底再從頭）讀到 {@link READ_AHEAD_BYTES}
  * 為止。第一次只讀那一個檔案（很多讀取只要一個），第二次、或先列過 ID（{@link FolderReader.entries}）之後才預讀。
  *
  * 結果和每個檔案各讀一次相同：快照的內容不會變；預讀的一批讀不到時（例如另一個檔案的物件壞掉）只讀要的那一個，之後這個資料夾都逐個讀，
- * 所以別的檔案壞掉不會讓這次讀取失敗。
+ * 所以別的檔案壞掉不會讓這次讀取失敗。資料夾比一批大、又不照順序讀時，預讀到 {@link READ_AHEAD_TIMES} 倍就改成逐個讀。
  */
 type FolderReader = Readonly<{
 	/** 資料夾裡的檔案，依路徑排序。呼叫端接下來通常會逐個讀。 */
@@ -104,14 +109,15 @@ type FolderReader = Readonly<{
 
 function folderReader(snapshot: WorkspaceSnapshot, directory: string, wanted: (path: string) => boolean): FolderReader {
 	type Batch = ReadonlyMap<string, Uint8Array | undefined>
-	let listing: Promise<Readonly<{ entries: readonly SnapshotEntry[]; positions: ReadonlyMap<string, number> }>> | undefined
+	let listing: Promise<Readonly<{ entries: readonly SnapshotEntry[]; bytes: number; positions: ReadonlyMap<string, number> }>> | undefined
 	let latest: Promise<Batch> | undefined
 	let ahead = false
 	let broken = false
+	let loaded = 0
 
 	const list = () => listing ??= snapshot.list(directory).then((all) => {
 		const entries = all.filter(entry => entry.regular && wanted(entry.path))
-		return { entries, positions: new Map(entries.map((entry, position) => [entry.path, position])) }
+		return { entries, bytes: entries.reduce((sum, entry) => sum + sizeOf(entry), 0), positions: new Map(entries.map((entry, position) => [entry.path, position])) }
 	})
 
 	async function load(paths: readonly string[]): Promise<Batch> {
@@ -119,17 +125,19 @@ function folderReader(snapshot: WorkspaceSnapshot, directory: string, wanted: (p
 		return new Map(paths.map(path => [path, found.get(path)]))
 	}
 
-	async function loadFrom(entries: readonly SnapshotEntry[], position: number): Promise<Batch> {
+	async function loadFrom(entries: readonly SnapshotEntry[], total: number, position: number): Promise<Batch> {
 		const path = entries[position]!.path
-		if (!ahead || broken) return load([path])
+		if (!ahead || broken || loaded > READ_AHEAD_TIMES * total) return load([path])
 		const paths = [path]
-		let bytes = entries[position]!.size ?? 0
+		let bytes = sizeOf(entries[position]!)
 		for (let step = 1; step < entries.length; step++) {
 			const entry = entries[(position + step) % entries.length]!
-			bytes += entry.size ?? 0
-			if (bytes > READ_AHEAD_BYTES) break
+			const size = sizeOf(entry)
+			if (bytes + size > READ_AHEAD_BYTES) break
+			bytes += size
 			paths.push(entry.path)
 		}
+		loaded += bytes
 		try { return await load(paths) }
 		catch (error) {
 			if (!(error instanceof SnapshotReadError) || paths.length === 1) throw error
@@ -144,7 +152,7 @@ function folderReader(snapshot: WorkspaceSnapshot, directory: string, wanted: (p
 			return (await list()).entries
 		},
 		async read(path: string) {
-			const { entries, positions } = await list()
+			const { entries, bytes, positions } = await list()
 			const position = positions.get(path)
 			if (position === undefined) return undefined
 			// 同時讀好幾個時共用同一批；等的時候換了新的一批，就再看新的那一批。
@@ -155,7 +163,7 @@ function folderReader(snapshot: WorkspaceSnapshot, directory: string, wanted: (p
 				if (batch === latest) break
 				batch = latest
 			}
-			const loading = loadFrom(entries, position)
+			const loading = loadFrom(entries, bytes, position)
 			ahead = true
 			latest = loading
 			return (await loading).get(path)
