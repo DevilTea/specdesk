@@ -91,9 +91,12 @@ function evaluate(spec: Pick<Spec, 'definitions' | 'outputs'>, node: Node, momen
 	}
 }
 
+/** 每一欄的值；求不出的是 undefined。 */
+const columnsOf = (spec: Pick<Spec, 'definitions' | 'outputs'>, table: Table, moment: Moment) => table.inputs.map(input => input.lifecycleId === undefined ? evaluate(spec, input, moment) : moment.states.get((input.member as readonly string[])[0]!))
+
 /** 第一條符合的規則給的輸出；欄求不出或沒有規則符合時是 undefined。不知道哪一條符合時，每個輸出是 {@link OPEN}，除非每一條可能的都一樣。 */
 function decide(spec: Pick<Spec, 'definitions' | 'outputs'>, table: Table, moment: Moment): readonly (Value | 'other')[] | undefined {
-	const values = table.inputs.map(input => input.lifecycleId === undefined ? evaluate(spec, input, moment) : moment.states.get((input.member as readonly string[])[0]!))
+	const values = columnsOf(spec, table, moment)
 	if (values.includes(undefined)) return undefined
 	const possible = table.rules.filter(rule => rule.when.every((cell, at) => cell === undefined || values[at] === OPEN || cell === values[at]))
 	const certain = possible.findIndex(rule => rule.when.every((cell, at) => cell === undefined || cell === values[at]))
@@ -303,13 +306,14 @@ const triggered = (spec: Spec, trigger: Trigger, moment: Moment): Value | undefi
 }
 
 /**
- * 有兩個成功的結果時，表選不選得到觸發事件的那一個（D489 (2)）：有一張表給失敗就不是；都給成功的取 `outcomes` 裡排在前面的；都沒給時哪一個都可能。表沒有答案時，
- * 可能給它給得出的任何一個，有缺口時也可能什麼都沒給。
+ * 有兩個成功的結果時，表選不選得到觸發事件的那一個（D489 (2)）：有一張表給失敗就不是；都給成功的取 `outcomes` 裡排在前面的；都沒給時哪一個都可能。沒有規則符合的表
+ * 是什麼都沒給；有一欄求不出的表可能給它給得出的任何一個，有缺口時也可能什麼都沒給。
  */
 const selected = (spec: Spec, { table, more, other }: Trigger, moment: Moment): Value => {
 	const all = [table, more].flatMap(item => item ? [item] : []).reduce<readonly (readonly (boolean | 'other' | undefined)[])[]>((rows, item) => {
 		const found = decide(spec, item, moment)?.[0]
-		return rows.flatMap(row => (typeof found === 'boolean' || found === 'other' ? [found] : givenBy(spec, item)).map(value => [...row, value]))
+		const known = found === undefined ? columnsOf(spec, item, moment).every(value => value !== undefined && value !== OPEN) : found !== OPEN
+		return rows.flatMap(row => (known ? [found as boolean | 'other' | undefined] : givenBy(spec, item)).map(value => [...row, value]))
 	}, [[]])
 	const results = new Set(all.flatMap(row => row.includes(false) ? [false] : row.includes(true) && row.includes('other') ? [other === 'after'] : row.includes(true) ? [true] : row.includes('other') ? [false] : [true, false]))
 	return results.size === 1 ? [...results][0]! : OPEN
