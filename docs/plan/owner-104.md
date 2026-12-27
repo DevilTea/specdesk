@@ -20,7 +20,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | 順序 | PR | 題目 | 大小 | 對外格式 |
 | --- | --- | --- | --- | --- |
 | 1 | token 和核准 | D545 (7)、D546 (1)(3) | 小 | 撤銷已經結束的 token 改回 409 `token.not_active`；沒有核准權限的個人 token 不能撤回核准 |
-| 2 | 變更集 | D547 (2)(6)(8)、D548 (8) | 中 | `DELETE …/merge-wait` 也收 token；`mergeBlocked` 是 `null` 時，會擋的那幾筆也標 `blocksMerge` |
+| 2 | 變更集 | D547 (2)(6)(8)、D548 (8) | 中 | `DELETE …/merge-wait` 也收 token；多一個 MCP 工具；`mergeBlocked` 是 `null` 時，會擋的那幾筆也標 `blocksMerge` |
 | 3 | 型別 | D551 (7)(12)(14) | 小到中 | 欄位不變，但是變嚴：以前寫得進去的定義可能被拒絕，或擋 merge |
 | 4 | 操作 | D552 (6)(7)(8) | 中 | `params` 省略時讀回 `[]`；多一個 B 級診斷；結果的 ID 重複時寫入拒絕 |
 | 5 | 閱讀畫面 | D550 (3)(8)(9) | 中 | 只有 Workbench 讀取的回應多欄位；MCP 不變 |
@@ -32,21 +32,21 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - **檔案**：`src/platform/projects/tokens.ts`、`src/platform/projects/token-revocation.ts`、`src/server/projects/approvals.ts`、`src/platform/change-sets/approvals.ts` 和測試。
 - 撤銷時先看 token 是不是還有效；已撤銷、已到期都回 `token.not_active`，不寫紀錄。要一起看 CLI 的撤銷（`src/cli/projects.ts` 236–240）怎麼顯示這個錯誤。
 - 撤回核准時，個人 token 要有任何一個分類的核准權限。
-- 解析不到的職責不再各自變成一個條件，和本來的權限條件一起取最大的人數。**要先確認**：本來就有好幾個權限條件時怎麼算，見 §3。
+- 解析不到的職責不再各自變成一個條件，和本來的權限條件一起取最大的人數；本來的權限條件照舊相加（D546 (3)）。
 
 ### PR 2：變更集
 
 - **檔案**：`src/server/projects/change-sets.ts`、`src/platform/change-sets/store.ts`、`src/server/projects/workspace-validation.ts`、`src/server/projects/merge-waits.ts`、`src/server/change-sets-http.ts` 和測試。
 - 讀不到 base 時，已經知道會擋的錯誤標 `blocksMerge`。那時的診斷來自 worktree，可能包括還沒 commit 的檔案；分不出來的不能標成會擋。
 - 同步時，衝突的兩邊變成相同內容就解除，不加寫入序號，核准保留。
-- 取消等待改成收 token。開始等待照舊只收登入的人。權限怎麼算見 §3。
+- 取消等待改成收 token。開始等待照舊只收登入的人；只能讀的 token 不能取消。MCP 加取消的工具（`src/mcp/tools.ts`，和 PR 4 改的是不同的段落）。
 - 從來沒有寫入過的變更集不標內容丟失。合併變更集要排除：它一開就有來源的內容，沒有寫入過也可能丟失。
 
 ### PR 3：型別
 
 - **檔案**：`packages/bedrock/src/expression/shape.ts`、`packages/bedrock/src/expression/definition.ts`、`src/platform/semantic/noun-type.ts` 和測試、`packages/bedrock/docs/`。
 - 層數從最外面的 list 名詞算第 1 層；現在 list 名詞算第 0 層，所以可以到 17 層。
-- 指到不同清單的兩個識別值集合一起算時報 `TYPE_MISMATCH`。
+- 指到不同清單的兩個識別值集合一起算，或拿一個識別值去問另一份清單的集合時，報 `TYPE_MISMATCH`。
 - 代號只差大小寫算重複。
 - 三項都變嚴。merge 之前先用長期實例的 `specdesk-spec` 驗證一次，有不合的先改規格。`bedrock/expression` 的格式版本要不要升，照既有的版本規則判斷。
 
@@ -228,16 +228,13 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (10) Gherkin 缺值 | 符合 | `gherkin.ts` 189–213 |
 | (11) 只列被拒絕的原因 | 符合 | `batch.ts` 2336、2340 |
 
-## 3. 還要確認的
+## 3. 補充的規則和另外列的項目
 
-做到時先問 owner，確認前照「建議」準備。
+104 題的原文看不出來的三點，2026-12-27 照 owner 授權的建議定案，寫在 D546 (3)、D547 (8)、D551 (12)：
 
-| 題 | 不清楚的地方 | 建議 |
-| --- | --- | --- |
-| D546 (3) | 本來就有好幾個權限條件時，「一起取最大的」是不是連它們也不相加。D177 推得的規則是兩個「1 位有核准權限的人」等於 2 位 | 本來的權限條件照舊相加，再和每個解析不到的職責的人數取最大的。這樣沒有職責被刪除的規則，結果不變 |
-| D547 (8) | 只能讀的 token 能不能取消等待。D198 的規則是選定權限是空的 token 只能讀 | 照 D198 和 D545 (2)：token 至少要有一個分類的撰寫權限，或 merge 權限；按的人和建立者照擁有者判斷 |
-| D547 (8) | MCP 現在沒有取消等待的工具，Agent 只能呼叫 API | 先只開放 API。需要時再加工具 |
-| D551 (12) | 決定只講兩個集合。拿一個 ref 去問另一份清單的集合有沒有它，也不檢查是哪一份清單 | 這次不改，另外問 |
+- 本來就有好幾個權限條件時照舊相加，再和每個解析不到的職責的人數取最大的。
+- 只能讀的 token 不能取消「算完後 merge」；MCP 加一個取消的工具。
+- 拿一個識別值去問另一份清單的集合有沒有它，也是型別錯誤。
 
 #347 另外列的、不在 104 題裡的，這次沒有動：
 
