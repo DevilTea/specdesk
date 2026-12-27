@@ -3,8 +3,9 @@
 import type { OnFallback } from '../../../src/expression/compiled'
 import type { Built } from './evaluations'
 import type { Random } from './optional-values'
-import { evaluateExpression, evaluateExpressionProperty, UNKNOWN_VALUE } from '../../../src/expression/index'
+import { defineExpression, evaluateExpression, evaluateExpressionProperty, UNKNOWN_VALUE } from '../../../src/expression/index'
 import { compileEvaluationWith, compilePropertyWith } from '../../../src/expression/recorded'
+import { workProbe } from '../../../src/expression/work-probe'
 import { broken, countParts, nounTypes, randomCase, randomInputs, randomValue } from './evaluations'
 
 type Written = any
@@ -30,7 +31,7 @@ function outcomes(tally: Tally, result: Written): void {
 		add(tally, item.status === 'failed' ? `item ${item.diagnostic.code}` : `item ${item.status}`)
 }
 
-interface Prepared { readonly name: string, readonly original: (inputs: unknown) => Written, readonly compile: (onFallback: OnFallback, unknowns: boolean) => (inputs: unknown) => Written }
+interface Prepared { readonly name: string, readonly original: (inputs: unknown) => Written, readonly compile: (onFallback: OnFallback, unknowns: boolean, remember?: boolean) => (inputs: unknown) => Written }
 function prepared({ handle, formulas, predicates, properties, random }: Built): readonly Prepared[] {
 	const some = (names: readonly string[]): readonly string[] => names.filter(() => random.chance(50))
 	const requests = [{}, { formulas: some(formulas), predicates: some(predicates), sourceOnly: random.pick([['people'], ['people', 'picks']]) }]
@@ -38,17 +39,54 @@ function prepared({ handle, formulas, predicates, properties, random }: Built): 
 		...requests.map((request, index): Prepared => ({
 			name: `request ${index}`,
 			original: inputs => evaluateExpression(handle, inputs, request),
-			compile: (onFallback, unknowns) => compileEvaluationWith(handle, request, onFallback, unknowns),
+			compile: (onFallback, unknowns, remember = false) => compileEvaluationWith(handle, { ...request, remember }, onFallback, unknowns),
 		})),
 		...properties.map((name): Prepared => ({
 			name,
 			original: inputs => evaluateExpressionProperty(handle, name, inputs),
-			compile: (onFallback, unknowns) => compilePropertyWith(handle, name, onFallback, unknowns),
+			compile: (onFallback, unknowns, remember = false) => compilePropertyWith(handle, name, { remember }, onFallback, unknowns),
 		})),
 	]
 }
 
-/** 一份定義和 `count` 組輸入：編譯過的、三值的（沒有不知道的值）都和原本的相同。每一組求兩次，記下來的東西不能改變結果。 */
+/** 求一次，連同用掉的工作量：來源輸入的，和第二組輸入的。 */
+function measured<T>(run: () => T): { readonly result: T, readonly work: readonly [number, number] } {
+	const states: { readonly work: number }[] = []
+	workProbe.current = { started: state => void states.push(state) }
+	try {
+		const result = run()
+		// 原本的求值器求 `holds` 之前把狀態抄一份接著算，第二組輸入的在最後；編譯過的不抄。
+		const [source = 0, ...rest] = states.map(({ work }) => work)
+		return { result, work: rest.length === 2 ? [Math.max(source, rest[0]!), rest[1]!] : [source, rest[0] ?? 0] }
+	}
+	finally {
+		workProbe.current = undefined
+	}
+}
+
+/**
+ * 同一組輸入，編譯過的和原本的結果相同；沒有退回時，它算的工作量也不能比原本的少：少了就會漏看上限，而上限大的時候只看結果看不出來。
+ */
+function compareOnce(tally: Tally, about: string, inputs: unknown, original: (inputs: unknown) => Written, compiled: (onFallback: OnFallback) => (inputs: unknown) => Written): readonly [number, number] {
+	const want = measured(() => original(inputs))
+	let native = true
+	const run = compiled((reason) => {
+		native = false
+		add(tally, `fallback ${reason}`)
+	})
+	const got = measured(() => run(inputs))
+	outcomes(tally, want.result)
+	add(tally, 'comparisons')
+	differs(tally, about, inputs, got.result, want.result)
+	if (native) {
+		add(tally, 'work compared')
+		if (got.work.some((work, index) => work < want.work[index]!))
+			tally.problems.push(`${about}: the compiled work ${got.work} is less than ${want.work}\n  inputs ${JSON.stringify(inputs)}`)
+	}
+	return got.work
+}
+
+/** 一份定義和 `count` 組輸入：編譯過的（記住和不記住輸入值的）、三值的（沒有不知道的值）都和原本的相同。每一組求兩次，記下來的東西不能改變結果。 */
 export function compareExact(tally: Tally, seed: number, count: number): void {
 	const built = randomCase(seed)
 	const { definition, random } = built
@@ -56,18 +94,51 @@ export function compareExact(tally: Tally, seed: number, count: number): void {
 		countParts(definition[kind], tally.counts)
 	add(tally, 'definitions')
 	const all = prepared(built)
-		.map(item => ({ ...item, exact: item.compile(reason => add(tally, `fallback ${reason}`), false), uncertain: item.compile(() => {}, true) }))
+		.map((item) => {
+			let fallback: OnFallback = () => {}
+			const exact = item.compile(reason => fallback(reason), false)
+			return { ...item, exact, listen: (onFallback: OnFallback) => {
+				fallback = onFallback
+				return exact
+			}, remembering: item.compile(() => {}, false, true), uncertain: item.compile(() => {}, true) }
+		})
 	for (let index = 0; index < count; index++) {
 		const legal = randomInputs(random)
 		const inputs = random.chance(15) ? broken(random, legal) : legal
-		for (const { name, original, exact, uncertain } of all) {
+		for (const { name, original, exact, listen, remembering, uncertain } of all) {
 			const about = `seed ${seed}, inputs ${index}, ${name}`
+			compareOnce(tally, about, inputs, original, listen)
+			listen(() => {})
 			const want = original(inputs)
-			outcomes(tally, want)
-			add(tally, 'comparisons')
-			differs(tally, about, inputs, exact(inputs), want)
 			differs(tally, `${about}, again`, inputs, exact(inputs), want)
+			differs(tally, `${about}, remembering`, inputs, remembering(inputs), want)
+			differs(tally, `${about}, remembering again`, inputs, remembering(inputs), want)
 			differs(tally, `${about}, three values`, inputs, uncertain(inputs), want)
+		}
+	}
+}
+
+/** 上限剛好在用完的邊上：`count` 組輸入，每組把 `maxWork` 調成原本的用量、編譯過的用量和它們之間、以下的幾個數，再比一次。 */
+export function compareLimits(tally: Tally, seed: number, count: number): void {
+	const built = randomCase(seed)
+	const { definition, random } = built
+	add(tally, 'definitions')
+	for (let index = 0; index < count; index++) {
+		const inputs = randomInputs(random)
+		const { original, compile } = random.pick(prepared(built))
+		const used = [measured(() => original(inputs)).work, measured(() => compile(() => {}, false)(inputs)).work].flat()
+			.filter(work => work > 0)
+		if (used.length === 0)
+			continue
+		const [least, most] = [Math.min(...used), Math.max(...used)]
+		for (const maxWork of new Set([...used, ...used.map(work => work - 1), least + random.int(most - least + 1), 1 + random.int(most)])) {
+			if (maxWork < 1)
+				continue
+			const limited = defineExpression(definition, { limits: { maxWork } })
+			if (!limited.valid)
+				throw new Error(JSON.stringify(limited.diagnostics))
+			for (const item of prepared({ ...built, handle: limited.data }))
+				compareOnce(tally, `seed ${seed}, inputs ${index}, maxWork ${maxWork}, ${item.name}`, inputs, item.original, onFallback => item.compile(onFallback, false))
 		}
 	}
 }

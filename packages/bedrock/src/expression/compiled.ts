@@ -5,7 +5,7 @@
 // - **求不出值不丟例外**：沒有值是 {@link Absent}，求不出值是 {@link Failed}，沿路傳回來。
 // - **交給原本的求值器的**：輸入不合法（漏給、超出範圍、識別值重複、ref 指不到），和可能用完上限（`maxWork`、`maxDigits`）的，整次改用 evaluation.ts 重算，
 //   診斷因此只有一份寫法。工作量只算上界：上界沒有超過，原本的求值器也一定沒有超過。
-// - **三值的求值**（docs/rfc 17 章 §1.5）用同一份：不知道是一種特別的 {@link Failed}，一樣由左往右傳；只有「可能不合型別」要另外看，沒有開的時候不編譯那些檢查。
+// - **三值的求值**（docs/rfc/domains/17-state-model.md §1.5）用同一份：不知道是一種特別的 {@link Failed}，一樣由左往右傳；只有「可能不合型別」要另外看，沒有開的時候不編譯那些檢查。
 //
 // 遇到不認得的節點時在編譯時丟例外，不會給出結果。
 import type { DeepReadonly, SourcePath } from '../core/types'
@@ -27,6 +27,7 @@ import { addUnits, divideUnits, factorOf, fixedText, multiplyUnits, plainText, s
 import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, shownNumber, timeOf } from './time'
 import { UNKNOWN_VALUE, withoutUnknowns } from './unknown'
+import { workProbe } from './work-probe'
 
 type Definition = CompiledExpression['definition']
 /** 原本的求值器的一個值。 */
@@ -39,6 +40,9 @@ class Absent {
 /** 求不出值。 */
 class Failed {
 	constructor(readonly diagnostic: ExpressionDiagnostic, private order?: string) {
+		// 好幾次的結果共用同一份，裡面的 `path`、`absent` 也不能改。
+		Object.values(diagnostic)
+			.forEach(Object.freeze)
 		Object.freeze(diagnostic)
 	}
 
@@ -55,13 +59,13 @@ function worse(known: Failed | undefined, found: Failed): Failed {
 }
 
 /**
- * 不知道（只在三值的求值出現）：傳遞的規則和求不出值相同，由左往右先遇到的算；逐筆的運算裡它排在所有求不出值的前面，所以任何一筆不知道，整個就不知道（RFC 17 章 §1.5）。
+ * 不知道（只在三值的求值出現）：傳遞的規則和求不出值相同，由左往右先遇到的算；逐筆的運算裡它排在所有求不出值的前面，所以任何一筆不知道，整個就不知道（docs/rfc/domains/17-state-model.md §1.5）。
  */
 const UNKNOWN = new Failed({ code: 'EVALUATION_LIMIT', severity: 'incomplete', path: [], message: 'Unknown' } as ExpressionDiagnostic, '')
 
 /** 可能用完上限：這一次改用原本的求值器。 */
 const LIMIT = Symbol('limit')
-/** 這份定義的上限太小，不編譯。 */
+/** 這份定義不編譯：上限太小、小數位數太多，或展開之後的節點太多。 */
 const UNSUPPORTED = Symbol('unsupported')
 const FALLBACKS: ReadonlyMap<unknown, FallbackReason> = new Map([[LIMIT, 'limit'], [UNSUPPORTED, 'unsupported']])
 
@@ -102,8 +106,12 @@ class State {
 	private groups: Map<Rows, ReadonlyMap<number, Rows>> | undefined
 	private indexes: Map<Rows, ReadonlyMap<Value, Row>> | undefined
 	followUp: State | undefined
-	constructor(readonly inputs: readonly (Value | Rows | undefined)[], readonly maxWork: number, public work: number = 0) {}
+	work = 0
+	constructor(readonly inputs: readonly (Value | Rows | undefined)[], readonly maxWork: number) {
+		workProbe.current?.started?.(this)
+	}
 
+	/** 工作量只在這裡加：加了馬上檢查，不管之後從哪裡回傳都不會漏看。 */
 	charge(cost: number): void {
 		this.work += cost
 		if (this.work > this.maxWork)
@@ -138,10 +146,10 @@ class State {
 		this.indexes ??= new Map()
 		let index = this.indexes.get(rows)
 		if (!index) {
-			index = new Map(rows.map(row => [row.values[identity]!, row]))
+			index = new Map(rows.map(row => [keyed(row.values[identity]!), row]))
 			this.indexes.set(rows, index)
 		}
-		return index.get(key)
+		return index.get(keyed(key))
 	}
 }
 
@@ -195,21 +203,6 @@ function sum(costs: readonly { readonly cost: number }[]): number {
 	return costs.reduce((total, { cost }) => total + cost, 0)
 }
 
-/** 換成 `scale` 位小數（只會變多）。 */
-function aligned(code: Code, scale: number): Code {
-	if (code.kind !== 'number' || code.scale === scale)
-		return code
-	if (code.scale > scale)
-		throw new Error('Internal error: a value has more fraction digits than its type')
-	const factor = factorOf(scale - code.scale)
-	if (code.constant !== undefined)
-		return constant('number', scaleUnits(code.constant as Units, factor), scale)
-	const { run } = code
-	return { ...code, scale, run: (state) => {
-		const value = run(state)
-		return typeof value === 'object' ? value : scaleUnits(value as Units, factor)
-	} }
-}
 function constant(kind: Kind, value: Given, scale = 0): Code {
 	return { kind, scale, cost: 1, lacks: false, constant: value, run: () => value }
 }
@@ -236,13 +229,25 @@ function before(a: Given, b: Given): number {
 /** 記得住的文字最多多長、一個地方最多記幾個。 */
 const MEMO_LENGTH = 256
 const MEMO_SIZE = 1024
-/** 記下算過的；太多時全部丟掉重新記。 */
-function remember<T>(memo: Map<string, T>, key: string, value: T): void {
-	if (key.length > MEMO_LENGTH)
-		return
-	if (memo.size >= MEMO_SIZE)
-		memo.clear()
-	memo.set(key, value)
+/** 算過的結果，給之後的求值用；太多時全部丟掉重新記。沒有開（`remember`）的時候什麼都不留：編譯的結果可能跟著索引活很久，不能把輸入的值留在裡面。 */
+class Memo<T> {
+	private readonly known: Map<string, T> | undefined
+	constructor(on: boolean) {
+		this.known = on ? new Map() : undefined
+	}
+
+	get(key: string): T | undefined {
+		return this.known?.get(key)
+	}
+
+	set(key: string, value: T): void {
+		if (!this.known || key.length > MEMO_LENGTH)
+			return
+		if (this.known.size >= MEMO_SIZE)
+			this.known.clear()
+		workProbe.current?.counted?.('remembered', 1)
+		this.known.set(key, value)
+	}
 }
 
 /** 讀一個輸入值；不合法時是 undefined。 */
@@ -252,6 +257,9 @@ type Shown = (value: Given) => ExpressionInputScalar
 /** 改用原本的求值器時呼叫（測試用：確認比對的真的是編譯過的）。 */
 export type OnFallback = (reason: FallbackReason) => void
 type FallbackReason = 'inputs' | 'limit' | 'unsupported'
+
+/** `unknowns`：輸入可以有不知道的值；`remember`：{@link Memo}。 */
+export interface Options { readonly unknowns?: boolean, readonly remember?: boolean }
 
 class Program {
 	private readonly definition: Definition
@@ -264,10 +272,21 @@ class Program {
 	private readonly predicateCodes = new Map<string, Test>()
 	private readonly listCodes = new Map<string, Run<Rows | Failed>>()
 	private readonly matchers = new Map<string, (state: State, text: string) => boolean>()
-	private readonly selectors: { readonly node: Collect, readonly outer: number, readonly slot: number }[] = []
+	/** 選同樣幾筆的 `collect`（{@link SELECTS} 都相同，外面走的也是同一批）記在第幾格。 */
+	private readonly selectors = new Map<string, number>()
+	/** 寫進 {@link selectors} 的 key 用：同一個物件同一個號碼。 */
+	private readonly numbers = new Map<unknown, number>()
+	private nodes = 0
+	private readonly powers = new Map<number, Factor>()
+	private readonly enums = new Map<readonly string[], ReadonlySet<unknown>>()
 	private scopes = 0
 
-	constructor(readonly compiled: CompiledExpression, private readonly unknowns = false) {
+	private readonly unknowns: boolean
+	private readonly remembers: boolean
+
+	constructor(readonly compiled: CompiledExpression, { unknowns = false, remember = false }: Options) {
+		this.unknowns = unknowns
+		this.remembers = remember
 		const { definition } = compiled
 		this.definition = definition
 		Object.keys(definition.nouns)
@@ -278,6 +297,76 @@ class Program {
 			.forEach((name, index) => this.predicateSlots.set(name, index))
 		this.nounAbsent = Object.keys(definition.nouns)
 			.map(noun => new Absent({ noun }))
+	}
+
+	/** 同樣的訊息只建一次；裡面有輸入的值，沒有開 `remember` 時不留。 */
+	private lazily(make: (text: string) => Failed): (text: string) => Failed {
+		if (!this.remembers)
+			return make
+		let known: { readonly text: string, readonly failed: Failed } | undefined
+		return (text) => {
+			if (known?.text !== text) {
+				workProbe.current?.counted?.('remembered', 1)
+				known = { text, failed: make(text) }
+			}
+			return known.failed
+		}
+	}
+
+	/**
+	 * 每編譯一個節點算一次。`record` 逐欄展開之後，同一段會重複放在每個欄位和每個檢查裡（lowering.ts 最多到 `maxNodes` 的 8 倍），求值時位置不同，回報的原因也可能不同，不能共用；
+	 * 每個都留一份的話，記憶體會比作者寫的大很多，所以超過 `maxNodes` 就不編譯。有不知道的值時沒有別的求值器可以用，照樣編譯。
+	 */
+	private count(): void {
+		workProbe.current?.counted?.('node', 1)
+		if (++this.nodes > this.compiled.limits.maxNodes && !this.unknowns)
+			throw UNSUPPORTED
+	}
+
+	// ---- 小數位數
+
+	/** `10^exponent`；同一個次方只算一次。沒寫 `scale` 的乘法位數一直相加，超過 `maxDigits` 的不編譯：每個用到的地方各留一個很大的數，編譯會比定義大得多，而原本的求值器大多也會在這裡停下來。 */
+	private power(exponent: number): Factor {
+		const known = this.powers.get(exponent)
+		if (known)
+			return known
+		if (exponent > this.compiled.limits.maxDigits)
+			throw UNSUPPORTED
+		workProbe.current?.counted?.('power', exponent)
+		const factor = factorOf(exponent)
+		this.powers.set(exponent, factor)
+		return factor
+	}
+
+	/** 換成 `scale` 位小數（只會變多）。 */
+	private aligned(code: Code, scale: number): Code {
+		if (code.kind !== 'number' || code.scale === scale)
+			return code
+		if (code.scale > scale)
+			throw new Error('Internal error: a value has more fraction digits than its type')
+		const factor = this.power(scale - code.scale)
+		if (code.constant !== undefined)
+			return constant('number', scaleUnits(code.constant as Units, factor), scale)
+		const { run } = code
+		return { ...code, scale, run: (state) => {
+			const value = run(state)
+			return typeof value === 'object' ? value : scaleUnits(value as Units, factor)
+		} }
+	}
+
+	/** `if` 的兩支、`coalesce` 的每一個合起來：數值換成同樣的小數位數。 */
+	private joined(codes: readonly Code[]): { readonly type: Pick<Code, 'kind' | 'scale'>, readonly codes: readonly Code[] } {
+		const scale = Math.max(...codes.map(code => code.scale))
+		return { type: { kind: codes.find(({ kind }) => kind !== 'absent')?.kind ?? 'absent', scale }, codes: codes.map(code => this.aligned(code, scale)) }
+	}
+
+	/** `from` 位小數換成 `to` 位；變少時照 mode 捨入。 */
+	private rescaling(from: number, to: number, mode: ExpressionRoundingMode): (value: Units) => Units {
+		const factor = this.power(Math.abs(to - from))
+		if (to >= from)
+			return value => scaleUnits(value, factor)
+		const divisor = factor.small ?? factor.big
+		return value => divideUnits(value, divisor, mode)
 	}
 
 	// ---- 輸入
@@ -310,12 +399,12 @@ class Program {
 		if (scalar.type === 'boolean')
 			return raw => typeof raw === 'boolean' ? raw : undefined
 		if (scalar.type === 'enum') {
-			const values = new Set<unknown>(scalar.values)
+			const values = this.enumValues(scalar.values)
 			return raw => values.has(raw) ? raw as string : undefined
 		}
 		const scale = scaleOf(type)
 		/** 讀過的值；`steps` 是比對樣式走的步數，再讀一次照樣從 `budget` 扣。 */
-		const memo = new Map<string, { readonly value: Given, readonly steps: number }>()
+		const memo = new Memo<{ readonly value: Given, readonly steps: number }>(this.remembers)
 		return (raw, budget) => {
 			const known = typeof raw === 'string' ? memo.get(raw) : undefined
 			if (known) {
@@ -328,9 +417,16 @@ class Program {
 				return undefined
 			const value = read.kind === 'number' ? toUnits(read.value, scale) : (read as { readonly value: Given }).value
 			if (typeof raw === 'string')
-				remember(memo, raw, { value, steps: start - budget.left })
+				memo.set(raw, { value, steps: start - budget.left })
 			return value
 		}
+	}
+
+	/** enum 的值；ref 的欄位都用對方識別欄位的那一份，不要每個欄位各留一份。 */
+	private enumValues(values: readonly string[]): ReadonlySet<unknown> {
+		const known = this.enums.get(values) ?? new Set<unknown>(values)
+		this.enums.set(values, known)
+		return known
 	}
 
 	private listReader(name: string): (raw: unknown, budget: StepBudget) => Rows | undefined {
@@ -554,13 +650,13 @@ class Program {
 		if (!time)
 			return value => plainText(value as Units, scale)
 		// 同一個時間會一再寫出來。
-		const memo = new Map<string, string>()
+		const memo = new Memo<string>(this.remembers)
 		return (value) => {
 			const plain = plainText(value as Units, scale)
 			let text = memo.get(plain)
 			if (text === undefined) {
 				text = shownNumber(time as TimeKind, plain)!
-				remember(memo, plain, text)
+				memo.set(plain, text)
 			}
 			return text
 		}
@@ -626,7 +722,7 @@ class Program {
 		if (known)
 			return known
 		const pattern = patternOf(source)
-		const memo = new Map<string, { readonly matched: boolean, readonly cost: number }>()
+		const memo = new Memo<{ readonly matched: boolean, readonly cost: number }>(this.remembers)
 		const matcher = (state: State, text: string): boolean => {
 			let result = memo.get(text)
 			if (!result) {
@@ -634,7 +730,7 @@ class Program {
 				if (!found)
 					throw LIMIT
 				result = { matched: found.matched, cost: Math.ceil(found.steps / STEPS_PER_WORK) }
-				remember(memo, text, result)
+				memo.set(text, result)
 			}
 			state.charge(result.cost)
 			return result.matched
@@ -665,16 +761,16 @@ class Program {
 		const type = formula.type as ExpressionScalarType
 		const slot = this.formulaSlots.get(name)!
 		const path: SourcePath = ['formulas', name]
-		const body = aligned(this.node(formula.expression, [...path, 'expression']), scaleOf(type))
+		const body = this.aligned(this.node(formula.expression, [...path, 'expression']), scaleOf(type))
 		const fits = this.fits(type)
-		const outside = lazily((text: string) => failure('RESULT_OUT_OF_RANGE', path, text))
+		const outside = this.lazily((text: string) => failure('RESULT_OUT_OF_RANGE', path, text))
 		const condition = onlyIfOf(type)
 		const governor = condition && this.formula(condition.key)
 		const misplaced = condition && failure('RESULT_OUT_OF_RANGE', path, misplacedText(name, type))
 		const own = new Absent({ formula: name })
 		const missing = lacking(path, neededText(name))
 		const evaluate = (state: State): Value => {
-			state.work += body.cost
+			state.charge(body.cost)
 			const value = body.run(state)
 			if (value instanceof Failed)
 				return value
@@ -706,7 +802,7 @@ class Program {
 			const found = state.predicates[slot]
 			if (found !== undefined)
 				return found
-			state.work += body.cost
+			state.charge(body.cost)
 			return state.predicates[slot] = body.run(state)
 		} }
 		this.predicateCodes.set(name, code)
@@ -738,7 +834,7 @@ class Program {
 				optional: declared.optional === true,
 				missing: lacking(path, neededText(label)),
 				fits: this.fits(declared),
-				outside: lazily((text: string) => failure('RESULT_OUT_OF_RANGE', path, text)),
+				outside: this.lazily((text: string) => failure('RESULT_OUT_OF_RANGE', path, text)),
 				text: (value: Given) => outsideText(label, value, declared),
 				governor: condition && { slot: cells.find(({ name }) => name === condition.key)!.slot, values: condition.values, failed: failure('RESULT_OUT_OF_RANGE', path, misplacedText(label, declared)) },
 			}
@@ -804,7 +900,7 @@ class Program {
 		const ranking = this.ranking(node, at, undefined)
 		const limit = node.limit && this.operand(node.limit, [...at, 'limit'])
 		const { cells: declared } = this.layoutOf(name)
-		const columns = declared.map(cell => aligned(this.node(cells[cell.name]!, [...at, 'of', 'record', cell.name], ranking.scope), cell.scale))
+		const columns = declared.map(cell => this.aligned(this.node(cells[cell.name]!, [...at, 'of', 'record', cell.name], ranking.scope), cell.scale))
 		const kept = this.unknowns ? declared.map(cell => this.retained(cells[cell.name]!, cellType(this.definition, type, cell.name), [...at, 'of', 'record', cell.name], ranking.scope)) : undefined
 		const fixed = 1 + sum(required) + (limit?.cost ?? 0)
 		const each = sum(columns)
@@ -1008,10 +1104,13 @@ class Program {
 	private first(node: Collect, path: SourcePath, outer: Scope | undefined): Code {
 		const around = outer?.group ?? 0
 		// 選到的 `record` 每個欄位各是一個只有 `of` 不同的 `collect`：選一次就好。
-		const known = this.selectors.find(other => other.outer === around && SELECTS.every(key => other.node[key] === node[key]))
-		const memo = known?.slot ?? this.selectors.length
-		if (!known)
-			this.selectors.push({ node, outer: around, slot: memo })
+		const key = [around, ...SELECTS.map((name) => {
+			const part = this.numbers.get(node[name]) ?? this.numbers.size
+			this.numbers.set(node[name], part)
+			return part
+		})].join(' ')
+		const memo = this.selectors.get(key) ?? this.selectors.size
+		this.selectors.set(key, memo)
 		const { scope, keep, order } = this.ranking(node, path, outer, memo + 1)
 		const placed = placedLast(scope.layout.type, node)
 		const select = (state: State): Chosen => {
@@ -1085,10 +1184,11 @@ class Program {
 	private operands(nodes: readonly Node[], path: SourcePath, scope?: Scope): readonly Code[] {
 		const codes = nodes.map((node, index) => this.operand(node, [...path, index], scope))
 		const scale = Math.max(...codes.map(code => code.scale))
-		return codes.map(code => aligned(code, scale))
+		return codes.map(code => this.aligned(code, scale))
 	}
 
 	private node(node: Node, path: SourcePath, scope?: Scope): Code {
+		this.count()
 		if ('literal' in node) {
 			const { literal } = node
 			switch (literal.type) {
@@ -1160,20 +1260,20 @@ class Program {
 				const scale = a.scale + b.scale
 				if (node.scale === undefined)
 					return numeric(a, b, scale, (state, x, y) => this.bounded(state, multiplyUnits(x, y)))
-				const round = rescaling(scale, node.scale, node.rounding!)
+				const round = this.rescaling(scale, node.scale, node.rounding!)
 				return numeric(a, b, node.scale, (state, x, y) => round(this.bounded(state, multiplyUnits(x, y))))
 			}
 			case 'div': {
 				const [a, b] = node.args.map((arg, index) => this.operand(arg, [...path, 'args', index], scope)) as [Code, Code]
 				const exponent = node.scale! + b.scale - a.scale
-				const [up, down] = [factorOf(Math.max(exponent, 0)), factorOf(Math.max(-exponent, 0))]
+				const [up, down] = [this.power(Math.max(exponent, 0)), this.power(Math.max(-exponent, 0))]
 				const zero = failure('DIVISION_BY_ZERO', path, 'Division by zero')
 				const rounding = node.rounding!
 				return numeric(a, b, node.scale!, (state, x, y) => y === 0 ? zero : this.bounded(state, divideUnits(scaleUnits(x, up), scaleUnits(y, down), rounding)))
 			}
 			case 'round': {
 				const arg = this.operand(node.arg, [...path, 'arg'], scope)
-				const round = rescaling(arg.scale, node.scale, node.rounding)
+				const round = this.rescaling(arg.scale, node.scale, node.rounding)
 				return { kind: 'number', scale: node.scale, cost: 2 + arg.cost, lacks: false, run: (state) => {
 					const value = arg.run(state)
 					return value instanceof Failed ? value : this.bounded(state, round(value as Units))
@@ -1196,7 +1296,7 @@ class Program {
 				} }
 			}
 			case 'coalesce': {
-				const args = joined(node.args.map((arg, index) => this.node(arg, [...path, 'args', index], scope)))
+				const args = this.joined(node.args.map((arg, index) => this.node(arg, [...path, 'args', index], scope)))
 				const none = new Absent()
 				return { ...args.type, cost: 1 + sum(args.codes), lacks: args.codes.every(({ lacks }) => lacks), run: (state) => {
 					let missing: Absent | undefined
@@ -1212,7 +1312,7 @@ class Program {
 			}
 			case 'if': {
 				const condition = this.test(node.condition, [...path, 'condition'], scope)
-				const { type, codes: [yes, no] } = joined([this.node(node.then, [...path, 'then'], scope), this.node(node.else, [...path, 'else'], scope)]) as { readonly type: Pick<Code, 'kind' | 'scale'>, readonly codes: readonly [Code, Code] }
+				const { type, codes: [yes, no] } = this.joined([this.node(node.then, [...path, 'then'], scope), this.node(node.else, [...path, 'else'], scope)]) as { readonly type: Pick<Code, 'kind' | 'scale'>, readonly codes: readonly [Code, Code] }
 				return { ...type, cost: 1 + condition.cost + Math.max(yes.cost, no.cost), lacks: yes.lacks || no.lacks, run: (state) => {
 					const holds = condition.run(state)
 					return holds === true ? yes.run(state) : holds === false ? no.run(state) : holds
@@ -1302,23 +1402,23 @@ class Program {
 				const of = this.operand(node.of, [...path, 'of'], inner)
 				const union = node.op === 'unionOver'
 				// 空的 list：聯集是空集合，交集是集合可以放的全部值（D466）。
-				const empty: ReadonlySet<string> = union ? new Set() : new Set(this.compiled.universes.get(JSON.stringify(path)))
+				const universe = union ? [] : this.compiled.universes.get(JSON.stringify(path))!
 				return { kind: 'set', scale: 0, cost: 1, lacks: false, run: (state) => {
 					const found = rows(state)
 					if (found instanceof Failed)
 						return found
 					state.charge(found.length * (of.cost + 1))
 					let failed: Failed | undefined
-					let values = empty
+					let values: ReadonlySet<string> | undefined
 					for (const row of found) {
 						state.enter(inner.slot, row)
 						const value = of.run(state)
 						if (value instanceof Failed)
 							failed = worse(failed, value)
 						else
-							values = union ? new Set([...values, ...value as ReadonlySet<string>]) : new Set([...values].filter(item => (value as ReadonlySet<string>).has(item)))
+							values = values === undefined ? value as ReadonlySet<string> : union ? new Set([...values, ...value as ReadonlySet<string>]) : new Set([...values].filter(item => (value as ReadonlySet<string>).has(item)))
 					}
-					return failed ?? values
+					return failed ?? values ?? new Set(universe)
 				} }
 			}
 			case 'concat':
@@ -1400,6 +1500,7 @@ class Program {
 	// ---- 判斷
 
 	private test(predicate: Predicate, path: SourcePath, scope?: Scope): Test {
+		this.count()
 		if ('predicate' in predicate) {
 			const target = this.predicate(predicate.predicate)
 			return { cost: 1, run: predicate.run ? state => target.run(state.followUp!) : target.run }
@@ -1430,14 +1531,14 @@ class Program {
 				const left = this.operand(predicate.args[0], [...path, 'args', 0], scope)
 				const options = predicate.args[1].map((option, index) => this.operand(option, [...path, 'args', 1, index], scope))
 				const scale = Math.max(left.scale, ...options.map(option => option.scale))
-				const tested = aligned(left, scale)
-				const choices = options.map(option => aligned(option, scale))
+				const tested = this.aligned(left, scale)
+				const choices = options.map(option => this.aligned(option, scale))
 				const cost = 1 + left.cost + sum(options)
 				if (choices.every(({ constant }) => constant !== undefined)) {
-					const values = new Set<Value>(choices.map(({ constant }) => constant!))
+					const values = new Set<Value>(choices.map(({ constant }) => keyed(constant!)))
 					return { cost, run: (state) => {
 						const value = tested.run(state)
-						return value instanceof Failed ? value : values.has(value)
+						return value instanceof Failed ? value : values.has(keyed(value))
 					} }
 				}
 				return { cost, run: (state) => {
@@ -1579,7 +1680,6 @@ class Program {
 				return undefined
 			for (const run of order)
 				run(state)
-			state.charge(0)
 			const formulaResults: Record<string, ExpressionUncertainItem<ExpressionOutputValue>> = Object.create(null)
 			for (const { name, run } of values)
 				formulaResults[name] = run(state)
@@ -1622,7 +1722,6 @@ class Program {
 				source.charge(premise.cost)
 				const met = premise.run(source)
 				if (met !== true) {
-					source.charge(0)
 					return met === false ? { success: true, outcome: 'unmet' } : failed(met)
 				}
 			}
@@ -1637,7 +1736,6 @@ class Program {
 						doubtful = true
 					}
 					else if (problem) {
-						source.charge(0)
 						return doubtful ? failed(UNKNOWN) : problem.outside ? discarded(problem.outside) : failed(problem.failed!)
 					}
 				}
@@ -1648,7 +1746,6 @@ class Program {
 						doubtful = true
 					}
 					else if (!values.includes(next[governor] as string)) {
-						source.charge(0)
 						return doubtful ? failed(UNKNOWN) : discarded(outside)
 					}
 				}
@@ -1667,8 +1764,6 @@ class Program {
 			}
 			source.charge(conclusion.cost)
 			const result = conclusion.run(source)
-			source.charge(0)
-			source.followUp?.charge(0)
 			const also = second ? { followUp: second } : {}
 			if (doubtful)
 				return { ...failed(UNKNOWN), ...also } as ExpressionUncertainPropertyEvaluation
@@ -1682,7 +1777,7 @@ class Program {
 		const slot = this.nounSlots.get(noun)!
 		if (type.type !== 'list') {
 			const scalar = type as ScalarType
-			const code = aligned(this.node(entry as Node, at), scaleOf(scalar))
+			const code = this.aligned(this.node(entry as Node, at), scaleOf(scalar))
 			const fits = this.fits(scalar)
 			const missing = lacking(at)
 			const outside = { outside: failure('INPUT_OUT_OF_RANGE', at, FOLLOW_UP_OUTSIDE) }
@@ -1716,7 +1811,7 @@ class Program {
 			orders.set(noun, from)
 			const cells = layout.cells.map(({ name, scale, absent }) => {
 				const cell = from.slots.get(name)!
-				return { slot: cell.slot, absent, factor: scale === cell.scale ? undefined : factorOf(scale - cell.scale) }
+				return { slot: cell.slot, absent, factor: scale === cell.scale ? undefined : this.power(scale - cell.scale) }
 			})
 			return (source, next) => {
 				const rows = list(source)
@@ -1745,7 +1840,7 @@ class Program {
 				const condition = onlyIfOf(type.fields[field]!)
 				return {
 					cell,
-					code: aligned(this.node(expression, [...at, 'set', field], scope), cell.scale),
+					code: this.aligned(this.node(expression, [...at, 'set', field], scope), cell.scale),
 					fits: this.fits(cell.type),
 					missing: lacking([...at, 'set', field]),
 					kept: this.unknowns ? this.retained(expression, type.fields[field]!.type === 'ref' ? { ...cell.type, ...(cell.lacks ? { optional: true } : {}) } as ScalarType : type.fields[field] as ScalarType, [...at, 'set', field], scope) : undefined,
@@ -1817,10 +1912,15 @@ function sameType(from: ScalarType, to: ScalarType): boolean {
 	return text(from) === text(to) && (!from.optional || to.optional === true)
 }
 
+/** 當成 `Map`、`Set` 的 key：bigint 換成字串。引擎只用 bigint 最低的 64 位元分堆，補了很多零的值會全部擠在一起，查一次就要從頭比到尾。32 進位不用做大數的除法。 */
+function keyed(value: Value): Value {
+	return typeof value === 'bigint' ? value.toString(32) : value
+}
+
 /** 識別值有沒有重複；接成一份的（`owner`）只看同一份裡面。 */
 function repeats(rows: Rows, identity: number, owner?: number): boolean {
 	if (rows.length > FEW)
-		return new Set(rows.map(({ values }) => owner === undefined ? values[identity] : `${String(values[owner])} ${String(values[identity])}`)).size !== rows.length
+		return new Set(rows.map(({ values }) => owner === undefined ? keyed(values[identity]!) : `${String(values[owner])} ${String(values[identity])}`)).size !== rows.length
 	for (let index = 1; index < rows.length; index++) {
 		const { values } = rows[index]!
 		for (let other = 0; other < index; other++) {
@@ -1844,15 +1944,6 @@ function failedItem(failed: Failed): { readonly status: 'failed', readonly diagn
 	return failed === UNKNOWN ? { status: 'unknown' } : { status: 'failed', diagnostic: failed.diagnostic }
 }
 
-/** 同樣的訊息只建一次。 */
-function lazily(make: (text: string) => Failed): (text: string) => Failed {
-	let known: { readonly text: string, readonly failed: Failed } | undefined
-	return (text) => {
-		if (known?.text !== text)
-			known = { text, failed: make(text) }
-		return known.failed
-	}
-}
 /** 在 `path` 拿沒有的值來算；同一個來源的只建一次。 */
 function lacking(path: SourcePath, message?: string): (value: Absent) => Failed {
 	const known = new WeakMap<Absent, Failed>()
@@ -1866,12 +1957,6 @@ function lacking(path: SourcePath, message?: string): (value: Absent) => Failed 
 	}
 }
 
-/** `if` 的兩支、`coalesce` 的每一個合起來：數值換成同樣的小數位數。 */
-function joined(codes: readonly Code[]): { readonly type: Pick<Code, 'kind' | 'scale'>, readonly codes: readonly Code[] } {
-	const scale = Math.max(...codes.map(code => code.scale))
-	return { type: { kind: codes.find(({ kind }) => kind !== 'absent')?.kind ?? 'absent', scale }, codes: codes.map(code => aligned(code, scale)) }
-}
-
 function numeric(a: Code, b: Code, scale: number, combine: (state: State, a: Units, b: Units) => Units | Failed): Code {
 	const [left, right] = [a.run, b.run]
 	return { kind: 'number', scale, cost: 2 + a.cost + b.cost, lacks: false, run: (state) => {
@@ -1881,15 +1966,6 @@ function numeric(a: Code, b: Code, scale: number, combine: (state: State, a: Uni
 		const y = right(state)
 		return typeof y === 'object' ? y : combine(state, x as Units, y as Units)
 	} }
-}
-
-/** `from` 位小數換成 `to` 位；變少時照 mode 捨入。 */
-function rescaling(from: number, to: number, mode: ExpressionRoundingMode): (value: Units) => Units {
-	const factor: Factor = factorOf(Math.abs(to - from))
-	if (to >= from)
-		return value => scaleUnits(value, factor)
-	const divisor = factor.small ?? factor.big
-	return value => divideUnits(value, divisor, mode)
 }
 
 /** 兩邊已經是同樣的小數位數。 */
@@ -1946,7 +2022,7 @@ function guarded<T>(run: (raw: unknown) => T | undefined, original: (raw: unknow
 
 const UNFIT = 'An identity is repeated or a ref points to no item'
 
-type Request = Pick<ExpressionEvaluationRequest, 'formulas' | 'predicates' | 'sourceOnly'>
+type Request = Pick<ExpressionEvaluationRequest, 'formulas' | 'predicates' | 'sourceOnly'> & Pick<Options, 'remember'>
 interface Failure { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 /** 內部用：{@link evaluateCompiled} 的編譯版本，直接給展開之後的編譯結果；`request` 的名稱都要存在。 */
@@ -1959,33 +2035,36 @@ export function compileUncertainEvaluation(compiled: CompiledExpression, request
 	const original = (inputs: unknown): ExpressionEvaluationResult => evaluateCompiled(compiled, inputs, request)
 	return guarded(evaluating(compiled, request, true), (inputs, reason) => uncertain(inputs, reason, original), onFallback)
 }
-function evaluating(compiled: CompiledExpression, { formulas, predicates, sourceOnly }: Request, unknowns: boolean): (raw: unknown) => ExpressionUncertainEvaluation | undefined {
-	return compiled.limits.maxDigits < SMALLEST_DIGITS
-		? unavailable
-		: new Program(compiled, unknowns)
-				.evaluation(formulas ?? [], predicates ?? [], sourceOnly)
+function evaluating(compiled: CompiledExpression, { formulas, predicates, sourceOnly, remember }: Request, unknowns: boolean): (raw: unknown) => ExpressionUncertainEvaluation | undefined {
+	return programmed(compiled, { unknowns, remember }, program => program.evaluation(formulas ?? [], predicates ?? [], sourceOnly))
 }
 
 /** 內部用：性質的編譯版本；`property` 要存在。 */
-export function compileProperty(compiled: CompiledExpression, property: string, onFallback?: OnFallback): (inputs: unknown) => ExpressionPropertyEvaluation {
+export function compileProperty(compiled: CompiledExpression, property: string, { remember }: Pick<Options, 'remember'>, onFallback?: OnFallback): (inputs: unknown) => ExpressionPropertyEvaluation {
 	const original = (inputs: unknown): ExpressionPropertyEvaluation => evaluateCompiledProperty(compiled, property, inputs)
-	return guarded((compiled.limits.maxDigits < SMALLEST_DIGITS
-		? unavailable
-		: new Program(compiled)
-				.property(property)) as (raw: unknown) => ExpressionPropertyEvaluation | undefined, original, onFallback)
+	return guarded(programmed(compiled, { remember }, program => program.property(property)) as (raw: unknown) => ExpressionPropertyEvaluation | undefined, original, onFallback)
 }
 /** 內部用：{@link compileProperty}，輸入可以有 {@link UNKNOWN_VALUE}。 */
-export function compileUncertainProperty(compiled: CompiledExpression, property: string, onFallback?: OnFallback): (inputs: unknown) => ExpressionUncertainPropertyEvaluation {
+export function compileUncertainProperty(compiled: CompiledExpression, property: string, { remember }: Pick<Options, 'remember'>, onFallback?: OnFallback): (inputs: unknown) => ExpressionUncertainPropertyEvaluation {
 	const original = (inputs: unknown): ExpressionPropertyEvaluation => evaluateCompiledProperty(compiled, property, inputs)
-	const run = compiled.limits.maxDigits < SMALLEST_DIGITS
-		? unavailable
-		: new Program(compiled, true)
-				.property(property)
-	return guarded<ExpressionUncertainPropertyEvaluation>(run, (inputs, reason) => uncertain(inputs, reason, original), onFallback)
+	return guarded<ExpressionUncertainPropertyEvaluation>(programmed(compiled, { unknowns: true, remember }, program => program.property(property)), (inputs, reason) => uncertain(inputs, reason, original), onFallback)
 }
 
 function unavailable(): undefined {
 	throw UNSUPPORTED
+}
+/** 編譯；不編譯的定義（{@link UNSUPPORTED}）每一次都用原本的求值器。 */
+function programmed<T>(compiled: CompiledExpression, options: Options, build: (program: Program) => (raw: unknown) => T | undefined): (raw: unknown) => T | undefined {
+	if (compiled.limits.maxDigits < SMALLEST_DIGITS)
+		return unavailable
+	try {
+		return build(new Program(compiled, options))
+	}
+	catch (error) {
+		if (error !== UNSUPPORTED)
+			throw error
+		return unavailable
+	}
 }
 
 /** 原本的求值器不認得 {@link UNKNOWN_VALUE}：有寫的時候，不合法的地方拿掉它們之後再問，超過上限的照實說。 */

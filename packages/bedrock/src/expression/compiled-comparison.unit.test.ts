@@ -1,7 +1,7 @@
-// 編譯過的求值器（compiled.ts）的隨機對照：精確的一種和原本的求值器逐一比；三值的一種換成每一種可能值比，另外和照 RFC 17 章 §1.5 獨立寫的一份比。種子固定；另外用沒用過的種子跑大量的一批時設 `COMPILED_SEEDS`。
+// 編譯過的求值器（compiled.ts）的隨機對照：精確的一種和原本的求值器逐一比；三值的一種換成每一種可能值比，另外和照 docs/rfc/domains/17-state-model.md §1.5 獨立寫的一份比。種子固定；另外用沒用過的種子跑大量的一批時設 `COMPILED_SEEDS`。
 import process from 'node:process'
 import { describe, expect, it, vi } from 'vitest'
-import { compareExact, compareUncertain, createTally } from '../../tests/expression/oracles/compiled-evaluations'
+import { compareExact, compareLimits, compareUncertain, createTally } from '../../tests/expression/oracles/compiled-evaluations'
 import { randomOf } from '../../tests/expression/oracles/optional-values'
 import { condition, definition, threeValued, threeValuedInputs, written } from '../../tests/expression/oracles/three-values'
 import { compileUncertainExpressionEvaluation, defineExpression, UNKNOWN_VALUE } from './index'
@@ -42,6 +42,19 @@ describe('compiled evaluation compared with the interpreter', () => {
 			.toEqual([])
 		expect([...PARTS, ...RESULTS].filter(part => !tally.counts.has(part)))
 			.toEqual([])
+	})
+
+	it('stops at the same limits, however little work is left', () => {
+		const tally = createTally()
+		for (const seed of seeds(60))
+			compareLimits(tally, seed, 1)
+		report(tally.counts)
+		expect(tally.problems.slice(0, 3))
+			.toEqual([])
+		for (const [kind, least] of [['fallback limit', 200], ['work compared', 200], ['item EVALUATION_LIMIT', 50], ['property failed EVALUATION_LIMIT', 10]] as const) {
+			expect(tally.counts.get(kind) ?? 0, kind)
+				.toBeGreaterThan(least)
+		}
 	})
 
 	it('knows a result only when every value the unknown ones can have gives it', () => {

@@ -17,6 +17,7 @@ import { listName, notLowered, onlyIfOf } from './records'
 import { digitCount, isLine, NUMBER } from './shape'
 import { compareText, foldText, textLength } from './text'
 import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
+import { workProbe } from './work-probe'
 
 type Value
 	= | { kind: 'number', value: Exact }
@@ -986,6 +987,7 @@ export function evaluateCompiled(compiled: CompiledExpression, inputs: unknown, 
 	const branches = new Map<string, ExpressionBranchRecord>()
 	const reads = new Map<string, OwnedRead>()
 	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches } : {}), ...(request.reads ? { reads } : {}) }
+	workProbe.current?.started?.(state)
 	// 先照「被引用的先」的順序算好要用到的公式和 Predicate，之後的引用都是快取，遞迴不會沿著引用鏈變深。
 	const pending = new Set<string>()
 	for (const name of formulas) {
@@ -1147,6 +1149,7 @@ export function evaluateCompiledProperty(compiled: CompiledExpression, property:
 	const { assume, followUp, sourceOnly, holds } = compiled.definition.properties![property]!
 	const path: SourcePath = ['properties', property]
 	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0, ...record }
+	workProbe.current?.started?.(source)
 	let second: Map<string, Value | readonly Item[]> | undefined
 	let assumed = false
 	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value, compiled.definition.nouns[name]!.type as ExpressionValueType, compiled.definition)])) } : {}
@@ -1253,6 +1256,8 @@ export function evaluateCompiledProperty(compiled: CompiledExpression, property:
 		if (first)
 			return { success: true, outcome: 'discarded', diagnostic: first }
 		const state: Evaluator = { ...source, owner: asking, followUp: { compiled, inputs: next, formulas: new Map(), lists: new Map(), predicates: new Map(), work: 0 } }
+		workProbe.current?.started?.(state)
+		workProbe.current?.started?.(state.followUp!)
 		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
 	}
 	catch (error) {

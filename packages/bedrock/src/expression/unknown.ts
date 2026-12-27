@@ -1,4 +1,4 @@
-// 三值（是、否、不知道）求值的輸入和結果（docs/rfc 17 章 §1.5）。「不知道」是呼叫端還不知道這個值是什麼，和「求不出值」（除以零、沒有給、並列）是兩件事，結果分開寫。
+// 三值（是、否、不知道）求值的輸入和結果（docs/rfc/domains/17-state-model.md §1.5）。「不知道」是呼叫端還不知道這個值是什麼，和「求不出值」（除以零、沒有給、並列）是兩件事，結果分開寫。
 import type { ExpressionDiagnostic, ExpressionInputRecord, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionOutputValue } from './types'
 
 /**

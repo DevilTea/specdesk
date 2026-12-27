@@ -125,8 +125,14 @@ function liftProperty(compiled: CompiledExpression, lowered: Lowered, needed: re
 	} as ExpressionPropertyEvaluation
 }
 
+export interface ExpressionCompileOptions {
+	/**
+	 * 記住讀過的輸入值（每個地方最多 1,024 個）給之後的求值用，走狀態這種值一再重複的時候比較快。記住的值跟著回傳的函式一起留著，所以預設不記；只在用完就丟的函式上打開。
+	 */
+	readonly remember?: boolean
+}
 /** {@link compileExpressionEvaluation} 收的要求：不記錄求值的過程。 */
-export type ExpressionCompiledRequest = Omit<ExpressionEvaluationRequest, 'comparisons' | 'branches' | 'reads'>
+export type ExpressionCompiledRequest = Omit<ExpressionEvaluationRequest, 'comparisons' | 'branches' | 'reads'> & ExpressionCompileOptions
 
 /**
  * 編譯一次、對很多組輸入重複求值：回傳的函式和 `evaluateExpression(handle, inputs, request)` 的結果完全相同（包括求不出值的原因），快很多。要記錄過程（`comparisons`、`branches`、`reads`）
@@ -146,7 +152,7 @@ export function compileEvaluationWith(handle: ValidatedExpressionDefinition, req
 	const definition = compiled?.definition
 	const formulas = [...request.formulas ?? Object.keys(definition?.formulas ?? {})]
 	const predicates = [...request.predicates ?? Object.keys(definition?.predicates ?? {})]
-	const own: ExpressionCompiledRequest = { formulas, predicates, ...(request.sourceOnly ? { sourceOnly: [...request.sourceOnly] } : {}) }
+	const own: ExpressionCompiledRequest = { formulas, predicates, ...(request.sourceOnly ? { sourceOnly: [...request.sourceOnly] } : {}), ...(request.remember ? { remember: true } : {}) }
 	// 名稱不對時每一次都是同樣的診斷。
 	if (!compiled || !definition || !formulas.every(has(definition.formulas)) || !predicates.every(has(definition.predicates)) || !(own.sourceOnly ?? []).every(has(definition.nouns)))
 		return inputs => evaluateExpression(handle, inputs, own)
@@ -173,12 +179,12 @@ function liftUncertain<T>(name: string, formula: (name: string) => T): T {
 }
 
 /** 編譯一次、對很多組來源輸入重複求一個性質：回傳的函式和 `evaluateExpressionProperty(handle, property, inputs)` 的結果完全相同。診斷和 {@link compileExpressionEvaluation} 一樣是凍結的。 */
-export function compileExpressionProperty(handle: ValidatedExpressionDefinition, property: string): (inputs: unknown) => ExpressionPropertyEvaluation {
-	return compilePropertyWith(handle, property)
+export function compileExpressionProperty(handle: ValidatedExpressionDefinition, property: string, options: ExpressionCompileOptions = {}): (inputs: unknown) => ExpressionPropertyEvaluation {
+	return compilePropertyWith(handle, property, options)
 }
 
 /** 內部用：{@link compileExpressionProperty}；`onFallback` 在改用原本的求值器時呼叫。 */
-export function compilePropertyWith(handle: ValidatedExpressionDefinition, property: string, onFallback?: OnFallback, unknowns = false): (inputs: unknown) => ExpressionPropertyEvaluation {
+export function compilePropertyWith(handle: ValidatedExpressionDefinition, property: string, { remember }: ExpressionCompileOptions, onFallback?: OnFallback, unknowns = false): (inputs: unknown) => ExpressionPropertyEvaluation {
 	const compiled = getCompiled(handle)
 	const needed = compiled && typeof property === 'string' ? compiled.properties.get(property) : undefined
 	if (!compiled || !needed)
@@ -186,8 +192,8 @@ export function compilePropertyWith(handle: ValidatedExpressionDefinition, prope
 	const compile = unknowns ? compileUncertainProperty as typeof compileProperty : compileProperty
 	const { lowered } = compiled
 	if (!lowered)
-		return compile(compiled, property, onFallback)
-	const evaluate = compile(lowered.compiled, property, onFallback)
+		return compile(compiled, property, { remember }, onFallback)
+	const evaluate = compile(lowered.compiled, property, { remember }, onFallback)
 	return inputs => liftProperty(compiled, lowered, needed, inputs, evaluate)
 }
 
@@ -200,8 +206,8 @@ export function compileUncertainExpressionEvaluation(handle: ValidatedExpression
 }
 
 /** {@link compileExpressionProperty} 的三值版本（{@link compileUncertainExpressionEvaluation}）；第二組輸入裡不知道的值是 {@link UNKNOWN_VALUE}。 */
-export function compileUncertainExpressionProperty(handle: ValidatedExpressionDefinition, property: string): (inputs: unknown) => ExpressionUncertainPropertyEvaluation {
-	return compilePropertyWith(handle, property, undefined, true)
+export function compileUncertainExpressionProperty(handle: ValidatedExpressionDefinition, property: string, options: ExpressionCompileOptions = {}): (inputs: unknown) => ExpressionUncertainPropertyEvaluation {
+	return compilePropertyWith(handle, property, options, undefined, true)
 }
 
 /** 展開之後的名稱換回作者寫的：`record` 的公式和名詞拆成一格一個，Predicate 不拆。 */

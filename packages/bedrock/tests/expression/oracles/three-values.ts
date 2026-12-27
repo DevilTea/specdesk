@@ -1,4 +1,4 @@
-// 三值的求值（是、否、不知道）的對照：照 docs/rfc 17 章 §1.5 另外寫一份小的，不用 src 的任何程式。只收這裡的產生器寫得出來的運算。
+// 三值的求值（是、否、不知道）的對照：照 docs/rfc/domains/17-state-model.md §1.5 另外寫一份小的，不用 src 的任何程式。只收這裡的產生器寫得出來的運算。
 // 「換成每一種可能值，結果都相同」抓不到太早說不知道、或已經決定了還往後看的錯，所以另外要這一份。
 import type { ExpressionDefinition } from '../../../src/expression/types'
 import type { Random } from './optional-values'

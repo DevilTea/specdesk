@@ -1,8 +1,10 @@
-// 編譯過的求值器（compiled.ts）的介面和三值的規則，逐條手寫；大量的對照在 compiled-comparison.unit.test.ts。預期值來自 docs/packages 的說明、docs/rfc 17 章 §1.5 和手算。
+// 編譯過的求值器（compiled.ts）的介面和三值的規則，逐條手寫；大量的對照在 compiled-comparison.unit.test.ts。預期值來自 docs/packages 的說明、docs/rfc/domains/17-state-model.md §1.5 和手算。
 import type { ExpressionDefinition } from './index'
 import { describe, expect, it } from 'vitest'
 import { compileExpressionEvaluation, compileExpressionProperty, compileUncertainExpressionEvaluation, compileUncertainExpressionProperty, defineExpression, evaluateExpression, evaluateExpressionProperty, UNKNOWN_VALUE } from './index'
+import { compileEvaluationWith } from './recorded'
 import { addUnits, divideUnits, factorOf, fixedText, multiplyUnits, plainText, scaleUnits, subtractUnits, unitsOf } from './scaled'
+import { workProbe } from './work-probe'
 
 type Written = any
 const op = (name: string, ...args: Written[]): Written => ({ op: name, args })
@@ -60,6 +62,31 @@ describe('compileExpressionEvaluation', () => {
 			.toBe(true)
 		expect(second.formulas.half.diagnostic)
 			.toEqual(first.formulas.half.diagnostic)
+		// 裡面的也是：改了上一次的，下一次就會跟著錯。
+		const missing = (compileExpressionEvaluation(handleOf({ nouns: NOUNS, predicates: { ask: { predicate: op('gt', noun('b'), integer(0)) } } }))({ b: null }) as Written).predicates.ask.diagnostic
+		expect(missing)
+			.toMatchObject({ code: 'VALUE_ABSENT', absent: { noun: 'b' } })
+		expect([missing, missing.path, missing.absent].every(Object.isFrozen))
+			.toBe(true)
+	})
+
+	it('keeps no input value unless it is asked to remember them', () => {
+		const text = handleOf({ nouns: { code: { type: { type: 'text', pattern: 'A[0-9]+' } }, at: { type: { type: 'instant' } }, n: { type: { type: 'integer' } } }, formulas: { small: { type: { type: 'integer', max: '5' }, expression: noun('n') } }, predicates: { ask: { predicate: op('all', { op: 'matches', args: [noun('code')], pattern: 'A1+' }, op('gt', noun('at'), { literal: { type: 'instant', value: '2026-01-01T00:00:00Z' } })) } } })
+		const inputs = { code: 'A11', at: '2026-01-02T00:00:00Z', n: '7' }
+		const remembered = (request: Written): number => {
+			const run = compileExpressionEvaluation(text, request)
+			const count = counted('remembered', () => {
+				expect(run(inputs))
+					.toEqual(evaluateExpression(text, inputs))
+			})
+			expect(counted('remembered', () => run(inputs)), 'the second time everything is known')
+				.toBe(request.remember ? 0 : count)
+			return count
+		}
+		expect(remembered({}))
+			.toBe(0)
+		expect(remembered({ remember: true }))
+			.toBeGreaterThan(0)
 	})
 
 	it.each([
@@ -146,6 +173,119 @@ describe('compileExpressionEvaluation', () => {
 	})
 })
 
+/** 執行時數到幾次（或多少位）{@link workProbe} 的 `what`。 */
+function counted(what: 'node' | 'power' | 'remembered', run: () => void): number {
+	let total = 0
+	workProbe.current = { counted: (kind, amount) => void (total += kind === what ? amount : 0) }
+	try {
+		run()
+	}
+	finally {
+		workProbe.current = undefined
+	}
+	return total
+}
+
+describe('large numbers', () => {
+	it('charges work by the number of digits', () => {
+		// 320 位的加法多扣 11 個 work（limits.unit.test.ts）：少算的話，剛好不夠的時候會求出值。
+		const definition = { nouns: { a: { type: { type: 'integer' } } }, formulas: { y: { type: { type: 'integer' }, expression: op('add', noun('a'), noun('a')) } } }
+		const inputs = { a: '9'.repeat(320) }
+		const statuses = Array.from({ length: 20 }, (_, index) => {
+			const handle = handleOf(definition, { limits: { maxWork: index + 1 } })
+			const result = compileExpressionEvaluation(handle)(inputs) as Written
+			expect(result, String(index + 1))
+				.toEqual(evaluateExpression(handle, inputs))
+			return result.formulas?.y.status
+		})
+		expect(new Set(statuses))
+			.toEqual(new Set(['failed', 'value']))
+	})
+
+	it('finds an identity that does not fit in a safe integer', () => {
+		// 超過 8 筆時用索引找。
+		const list = (extra: Written): Written => ({ type: { type: 'list', identity: 'id', fields: { id: { type: 'integer' }, ...extra } } })
+		const handle = handleOf({
+			nouns: { l: list({ next: { type: 'ref', list: 'l' } }) },
+			predicates: { ask: { predicate: { op: 'forall', list: 'l', holds: op('gt', { field: 'next', follow: ['id'] }, { field: 'id' }) } } },
+		})
+		const id = (index: number): string => String(2n ** 64n * BigInt(index + 1))
+		const inputs = (next: (index: number) => number): Written => ({ l: Array.from({ length: 12 }, (_, index) => ({ id: id(index), next: id(next(index)) })) })
+		for (const [given, want, fallbacks] of [[inputs(index => index), false, []], [inputs(index => index + 1), undefined, ['inputs']]] as const) {
+			// 找不到時會退回原本的求值器，結果還是對的：要看有沒有退回。
+			const reasons: string[] = []
+			const result = compileEvaluationWith(handle, {}, reason => reasons.push(reason))(given) as Written
+			expect(reasons)
+				.toEqual(fallbacks)
+			expect(result)
+				.toEqual(evaluateExpression(handle, given))
+			expect(result.predicates?.ask.value)
+				.toBe(want)
+		}
+	})
+})
+
+describe('the cost of compiling', () => {
+	const product = (count: number): Written => count === 1 ? noun('d') : op('mul', product(count >> 1), product(count - (count >> 1)))
+	const definition = (leaves: number, options: number): Written => ({ nouns: { d: { type: { type: 'decimal', scale: 18 } } }, predicates: { ask: { predicate: op('in', product(leaves), Array.from({ length: options }, (_, index) => integer(index))) } } })
+
+	it('does not compile a value with more fraction digits than a value can have', () => {
+		// 位數一直相加的乘法：每個選項都要換成同樣的位數。56 個 18 位是 1,008 位，超過 1,000。
+		const reasons: string[] = []
+		const large = handleOf(definition(56, 50))
+		let run: Written
+		expect(counted('power', () => run = compileEvaluationWith(large, {}, reason => reasons.push(reason))))
+			.toBe(0)
+		expect(run({ d: '0' }))
+			.toEqual(evaluateExpression(large, { d: '0' }))
+		expect(reasons)
+			.toEqual(['unsupported'])
+	})
+
+	it('computes one power of ten for all the values that need it', () => {
+		const digits = (options: number): number => counted('power', () => compileExpressionEvaluation(handleOf(definition(50, options))))
+		expect(digits(10))
+			.toBe(900)
+		expect(digits(200))
+			.toBe(900)
+	})
+
+	it('does not compile more parts than a definition can have, also when a record is written out as one part per field', () => {
+		const fields = (count: number): Written => Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, { type: 'integer' }]))
+		const chosen = (count: number): Written => handleOf({
+			nouns: { rows: { type: { type: 'list', fields: { box: { type: 'record', fields: fields(count) }, n: { type: 'integer' } } } }, other: { type: { type: 'record', fields: fields(count) } } },
+			formulas: { first: { type: { type: 'record', fields: fields(count) }, expression: { op: 'coalesce', args: [{ op: 'collect', list: 'rows', first: true, where: op('gt', { field: 'n' }, integer(1)), orderBy: [{ by: { field: 'n' } }], of: { field: 'box' } }, { noun: 'other' }] } } },
+		})
+		const other = (count: number): Written => Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, String(index)]))
+		for (const [count, reasons] of [[10, []], [60, ['unsupported']]] as const) {
+			const handle = chosen(count)
+			const got: string[] = []
+			let run: Written
+			const nodes = counted('node', () => run = compileEvaluationWith(handle, {}, reason => got.push(reason)))
+			const inputs = { rows: [{ box: other(count), n: '2' }], other: other(count) }
+			expect(nodes)
+				.toBeLessThanOrEqual(10_001)
+			expect(run(inputs))
+				.toEqual(evaluateExpression(handle, inputs))
+			expect(got)
+				.toEqual(reasons)
+			// 有不知道的值時沒有別的求值器可以用。
+			expect(compileUncertainExpressionEvaluation(handle)({ ...inputs, rows: [{ box: other(count), n: UNKNOWN_VALUE }] }))
+				.toEqual({ success: true, formulas: { first: { status: 'unknown' } }, predicates: {} })
+		}
+	})
+
+	it('compiles twice as many parts for twice as many branches', () => {
+		const nested = (depth: number): number => {
+			const branches = (left: number): Written => left === 0 ? noun('a') : { op: 'if', condition: op('gt', noun('a'), integer(left)), then: noun('a'), else: branches(left - 1) }
+			const handle = handleOf({ nouns: NOUNS, properties: { step: { followUp: { a: branches(depth) }, holds: YES_PREDICATE } } })
+			return counted('node', () => compileUncertainExpressionProperty(handle, 'step'))
+		}
+		expect(nested(40) / nested(20))
+			.toBeLessThan(2.1)
+	})
+})
+
 describe('compileExpressionProperty', () => {
 	const property = (followUp: Written, holds: Written, when?: Written): Written => ({ nouns: NOUNS, properties: { step: { followUp, holds, ...(when ? { assume: when } : {}) } } })
 	it('gives the same outcome and second inputs', () => {
@@ -161,6 +301,34 @@ describe('compileExpressionProperty', () => {
 			expect(run({ a }))
 				.toEqual(evaluateExpressionProperty(handle, 'step', { a }))
 		}
+	})
+
+	it('chooses which failure to report by its own place, also when a record is written out', () => {
+		// 整筆的檢查另外再算一次 `city`，放在別的位置：報的要是同一個。
+		const record = { type: 'record', fields: { city: { type: 'text' }, level: { type: 'text' } } }
+		const handle = handleOf({ nouns: { some: { type: { type: 'set', of: { type: 'text' }, maxItems: 3, optional: true } }, maybe: { type: { type: 'text', optional: true } } }, formulas: { whole: { type: { ...record, optional: true }, expression: { record: { city: { op: 'if', condition: op('subset', noun('some'), noun('some')), then: { literal: { type: 'text', value: 'x' } }, else: noun('maybe') }, level: noun('maybe') } } } } })
+		const inputs = { some: null, maybe: null }
+		expect(compileExpressionEvaluation(handle)(inputs))
+			.toEqual(evaluateExpression(handle, inputs))
+	})
+
+	it('stops at the work limit also when the second inputs are discarded', () => {
+		// 公式的工作量（20 個 1）算進去之後就回傳了：兩筆的識別值都變成 1。
+		const definition = {
+			nouns: { l: { type: { type: 'list', identity: 'id', fields: { id: { type: 'integer' } } } } },
+			formulas: { f: { type: { type: 'integer' }, expression: op('min', ...Array.from({ length: 20 }, () => integer(1))) } },
+			properties: { step: { followUp: { l: { op: 'map', set: { id: { formula: 'f' } } } }, holds: op('eq', integer(1), integer(1)) } },
+		}
+		const inputs = { l: [{ id: '1' }, { id: '2' }] }
+		const outcomes = [10, 21, 22, 23, 24, 25, 30, 1000].map((maxWork) => {
+			const handle = handleOf(definition, { limits: { maxWork } })
+			const result = compileExpressionProperty(handle, 'step')(inputs) as Written
+			expect(result, String(maxWork))
+				.toEqual(evaluateExpressionProperty(handle, 'step', inputs))
+			return result.diagnostic.code
+		})
+		expect(new Set(outcomes))
+			.toEqual(new Set(['EVALUATION_LIMIT', 'INPUT_INVALID']))
 	})
 
 	it('reads a formula and a predicate over the second inputs', () => {
