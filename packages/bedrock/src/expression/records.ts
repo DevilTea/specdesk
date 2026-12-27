@@ -27,10 +27,15 @@ export function isOpenSet(type: { readonly type: string } | undefined): type is 
 export function elementType(definition: Definition, { of }: OpenSetType): ExpressionScalarType {
 	return of.type === 'ref' ? identityType(definition, of.list)! : of as ExpressionScalarType
 }
+const opened = new WeakMap<object, boolean>()
 /** 是文字、整數或識別值的集合，或裡面有它的 `record`、清單。 */
 export function holdsOpenSetType(type: FieldType): boolean {
-	return isOpenSet(type) || ((isRecordType(type) || isListType(type)) && Object.values(type.fields)
-		.some(holdsOpenSetType))
+	if (!isRecordType(type) && !isListType(type))
+		return isOpenSet(type)
+	const found = opened.get(type) ?? Object.values(type.fields)
+		.some(holdsOpenSetType)
+	opened.set(type, found)
+	return found
 }
 /** 定義裡有沒有文字、整數或識別值的集合：型別或字面值，寫法都是 `type` 是 `set`、有 `of`。 */
 export function writesOpenSet(value: unknown): boolean {
@@ -48,7 +53,9 @@ export function mayLack(type: DeepReadonly<ExpressionOptional>): boolean {
 
 /** `onlyIf` 看的欄位和它的值（形狀檢查保證剛好一個）。 */
 export function onlyIfOf(type: { readonly onlyIf?: DeepReadonly<ExpressionOnlyIf> }): { readonly key: string, readonly values: readonly string[] } | undefined {
-	const [entry] = type.onlyIf ? Object.entries(type.onlyIf) : []
+	if (!type.onlyIf)
+		return undefined
+	const [entry] = Object.entries(type.onlyIf)
 	return entry && { key: entry[0], values: entry[1] }
 }
 
