@@ -103,7 +103,7 @@ const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
 /** 一個名詞最多幾個欄位、一個 enum 最多幾個值（實作的上限，不是規格）。 */
 export const MAX_NOUN_FIELDS = 200
 export const MAX_ENUM_VALUES = 1000
-/** `record` 和裡面的清單合起來最多幾層（list 名詞自己不算）；沿用的名詞換成實際的型別之後也照這個上限（實作的上限，不是規格）。 */
+/** `record` 和清單合起來最多幾層，最外面的算第 1 層，不管它是哪一種（D551 (7)）；沿用的名詞換成實際的型別之後也照這個上限。 */
 export const MAX_RECORD_DEPTH = 16
 /** 沿用的名詞換成實際的型別之後，一個名詞最多幾個欄位（實作的上限）。 */
 export const MAX_RESOLVED_FIELDS = 1000
@@ -247,7 +247,7 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 		if (depth > MAX_RECORD_DEPTH) issues.push({ code: NOUN_TYPE_INVALID, path: at, message: DEEP_NESTING })
 		else checkFields(record.fields, jsonPointer(at, 'fields'), 'record', inList, depth)
 	}
-	// 清單的欄位和識別欄位；`depth` 是清單自己的那一層（list 名詞是 0）。
+	// 清單的欄位和識別欄位；`depth` 是清單自己的那一層。
 	const listFields = (list: Readonly<Record<string, unknown>>, at: string, depth: number): void => {
 		const fields = list.fields
 		if (Object.hasOwn(list, 'ordered') && list.ordered !== true) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'ordered'), message: 'ordered is true when the order of the items means something; leave it out otherwise (11 §2, D498).' })
@@ -285,7 +285,7 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 	}
 	if (value.type === 'list') {
 		for (const key of Object.keys(value)) if (!LIST_FIELDS.includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: key === 'optional' ? 'A list always has a value, an empty list when there is nothing; optional goes on a scalar or record noun, or on a field (11 §2, D498).' : `${key} is not a field of a list type; it has fields and maxItems (11 §2).` })
-		listFields(value, path, 0)
+		listFields(value, path, 1)
 	}
 	else if (value.type === 'record') recordType(value, path, false, 1, false)
 	else if (isRecord(value) && value.type === 'ref') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'type'), message: 'A ref is the type of a field of a list noun, not of a noun (11 §2, D467).' })
@@ -307,7 +307,8 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 	return result(issues)
 }
 
-const DEEP_NESTING = `Records and the lists inside them are nested more than ${MAX_RECORD_DEPTH} deep.`
+/** 太深時的說明；型別和例子列的值共用。 */
+export const DEEP_NESTING = `Records and lists are nested more than ${MAX_RECORD_DEPTH} deep, counting the outermost one.`
 
 /** 單獨檢查名詞型別時 bedrock 定義裡的名詞名稱。 */
 const NOUN_NAME = 'noun'
@@ -1413,8 +1414,7 @@ export function resolveNounTypes(types: ReadonlyMap<string, unknown>): ReadonlyM
 		open.add(id)
 		const found = resolve(types.get(id) as Readonly<Record<string, unknown>>)
 		open.delete(id)
-		// list 名詞自己不算一層，裡面的清單算（和寫入時的檢查相同）。
-		const kept = found && found.fields <= MAX_RESOLVED_FIELDS && found.depth - (found.type.type === 'list' ? 1 : 0) <= MAX_RECORD_DEPTH ? found : undefined
+		const kept = found && found.fields <= MAX_RESOLVED_FIELDS && found.depth <= MAX_RECORD_DEPTH ? found : undefined
 		memo.set(id, kept)
 		return kept
 	}

@@ -26,7 +26,7 @@ import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import { chosenNouns, OPERATION_CHANGES_RELATION, OPERATION_CHOICES_RELATION, OPERATION_CREATES_RELATION, OPERATION_EVENTS_RELATION, OPERATION_PARAMS_RELATION, OPERATION_RETURNS_RELATION, OUTCOME_ELEMENT_KIND, operationChoices, operationEventFindings, operationOutcomes, operationReferences, outcomeRepaired, outcomeReturns, returnedNouns } from './operation'
 import { listEffectFindings } from './effect-values'
-import { changedValueFindings, NO_INNER_LIST, nounUses, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
+import { changedValueFindings, computedParamFindings, NO_INNER_LIST, nounUses, returnedElsewhereFindings, returnedReadByCondition, returnedReadByEffect, returnedValueFindings, shownRead } from './operation-returns'
 import { outcomeSelectionFindings } from './outcome-selection'
 import { operationCompositionFindings } from './operation-composition'
 import { lifecycleTriggers, operationAvailabilityFindings, operationHasConditionRules } from './operation-lifecycle'
@@ -333,7 +333,7 @@ async function checkOperation(resource: IndexedResource, index: DerivedIndex, co
 		// 事件在可達的快照不可用又沒有 `whenUnavailable`（D463 (3)，`operation-lifecycle.ts`）：讀事件的 Lifecycle（結構性引用，只看幾個資源的驗證照樣讀得到）。
 		for (const finding of operationAvailabilityFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 別的操作改了這個操作回傳的名詞，或反過來（D515，`operation-returns.ts`）。
-		for (const finding of returnedElsewhereFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		for (const finding of [...returnedElsewhereFindings(indexWorld(index), resource.id), ...computedParamFindings(indexWorld(index), resource.id)]) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 系統自己挑的值（D524，`operation-choices.ts`）。
 		for (const finding of choiceFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 列在 `changes`、`returns`、沒有寫怎麼算的名詞（`operation-returns.ts`）。
@@ -893,7 +893,7 @@ function fieldNounFindings(resource: IndexedResource, index: DerivedIndex): read
 	const type = world.noun(resource.id)?.type
 	const at = { file: resource.file, node: resource.id }
 	// 每個名詞自己都有型別，合起來卻太大：循環裡的、或沿用的名詞自己有問題時，先修那個。
-	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep (11 §2, D498).`, ...at })
+	if (!type && !cyclic && found.every(item => item.level === 'warning') && references.every(reference => world.noun(reference.target)?.type)) found.push({ level, code: 'noun.field_noun_limit', path: '/type', message: `The type is too large once the nouns its fields take their types from are written out: at most ${MAX_RESOLVED_FIELDS} fields, nested at most ${MAX_RECORD_DEPTH} deep, counting the outermost one (11 §2, D498).`, ...at })
 	for (const { path, message } of borrowedIdentityIssues(resource.data.type, type, '/type')) found.push({ level, code: NOUN_IDENTITY_TYPE, path, message, ...at })
 	for (const { path, message } of onlyIfIssues(resource.data.type, noun => world.noun(noun)?.type, '/type')) found.push({ level, code: NOUN_ONLY_IF, path, message, ...at })
 	for (const { path, message } of loosenIssues(resource.data.type, id => world.noun(id) && { key: world.keyOf(id) ?? id, type: world.noun(id)!.type })) found.push({ level, code: NOUN_LOOSEN, path, message, ...at })

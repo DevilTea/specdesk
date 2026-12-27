@@ -14,7 +14,7 @@ Use this when a Rule compares, counts, chooses or joins the items of a list. If 
 | No duplicates | the list's `identity`; otherwise: for every `a`, the `count` of items `b` equal to `a` is 1 |
 | The values of all items together | `unionOver` |
 
-- Give each item a name from the domain with `as`, and say whose field you read with `of`. With only one item in reach both may be left out.
+- Give each item a name from the domain with `as`, and say whose field you read with `of`. With only one item in reach both may be left out. Names in reach of each other must differ in more than letter case.
 - Do not write "every" or "some" as a count compared with 0.
 - One item with no answer (an optional field used directly) leaves the whole result without one. Leave such items out with `where`.
 - Read along a reference with `follow`: `{ "field": "view", "of": "w", "follow": ["app"] }`. A row must then give every list it reaches.

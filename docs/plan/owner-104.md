@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 67 |
-| 不同，要改 | 10 |
+| 已經符合 | 73 |
+| 不同，要改 | 4 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -27,7 +27,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 先做 1、2，因為和權限、核准人數、merge 有關。再做 3、4，因為會變嚴，愈晚做，要回頭改的規格愈多。5 只影響畫面，放最後。
 
-### PR 1：token 和核准
+### PR 1：token 和核准（#364，已完成）
 
 - **檔案**：`src/platform/projects/tokens.ts`、`src/platform/projects/token-revocation.ts`、`src/server/projects/approvals.ts`、`src/platform/change-sets/approvals.ts` 和測試。
 - 撤銷時先看 token 是不是還有效；已撤銷、已到期都回 `token.not_active`，不寫紀錄。要一起看 CLI 的撤銷（`src/cli/projects.ts` 236–240）怎麼顯示這個錯誤。
@@ -42,7 +42,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - 取消等待改成收 token。開始等待照舊只收登入的人；只能讀的 token 不能取消。MCP 加取消的工具（`src/mcp/tools.ts`，和 PR 4 改的是不同的段落）。
 - 從來沒有寫入過的變更集不標內容丟失。合併變更集要排除：它一開就有來源的內容，沒有寫入過也可能丟失。
 
-### PR 3：型別
+### PR 3：型別（#365，已完成）
 
 - **檔案**：`packages/bedrock/src/expression/shape.ts`、`packages/bedrock/src/expression/definition.ts`、`src/platform/semantic/noun-type.ts` 和測試、`packages/bedrock/docs/`。
 - 層數從最外面的 list 名詞算第 1 層；現在 list 名詞算第 0 層，所以可以到 17 層。
@@ -50,7 +50,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - 代號只差大小寫算重複。
 - 三項都變嚴。merge 之前先用長期實例的 `specdesk-spec` 驗證一次，有不合的先改規格。`bedrock/expression` 的格式版本要不要升，照既有的版本規則判斷。
 
-### PR 4：操作
+### PR 4：操作（#367，已完成）
 
 - **檔案**：`src/platform/semantic/operation.ts`、`src/platform/semantic/batch.ts`、`src/platform/semantic/operation-returns.ts`、`src/platform/semantic/index-contributors.ts`、`src/mcp/tools.ts` 和測試、`specdesk-semantic-spec` skill。
 - `params` 收空的清單；省略時讀回 `[]`。既有檔案沒有 `params` 時，讀取補成空的，不必改寫檔案。
@@ -80,7 +80,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (4) 政策禁止的當場拒絕 | 符合 | `#assertGrantable`，回 `token.policy_forbids` |
 | (5) 封存中只能縮小 | 符合 | 607–610 |
 | (6) 原因是專案管理者撤銷 | 符合 | 746–747 |
-| (7) 撤銷已經結束的 | 符合（PR 1） | `TokenService.revoke`：已撤銷和已到期都回 `token.not_active`（409），不寫紀錄；超過最長效期、擁有者停用過這類還可能恢復的照樣撤銷 |
+| (7) 撤銷已經結束的 | 符合（#364） | `TokenService.revoke`：已撤銷和已到期都回 `token.not_active`（409），不寫紀錄；超過最長效期、擁有者停用過這類還可能恢復的照樣撤銷 |
 | (8) 錯誤代碼不是需求 | 文件 | 規格註明 |
 
 ### 2.2 權限和核准（D546）
@@ -89,9 +89,9 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 題 | 分類 | 程式 |
 | --- | --- | --- |
-| (1) 撤回的限制 | 符合（PR 1） | 路由的 `withdraw`、`requireApproveKey`：個人 token 要有任何一個分類的核准權限，沒有時回 `auth.scope_denied`（403）；登入的人不必還有核准權限 |
+| (1) 撤回的限制 | 符合（#364） | 路由的 `withdraw`、`requireApproveKey`：個人 token 要有任何一個分類的核准權限，沒有時回 `auth.scope_denied`（403）；登入的人不必還有核准權限 |
 | (2) 計數先寫成文字 | 文件 | 規格註明沒有機器檢查；程式的計算在 428 起的 `evaluateApprovals` |
-| (3) 人數取最大的 | 符合（PR 1） | `conditionSlots`：本來的權限條件相加，再和每個解析不到的職責取最大的；沒有這個分類核准權限的職責也一樣（22 §2.1〔推得：D173〕） |
+| (3) 人數取最大的 | 符合（#364） | `conditionSlots`：本來的權限條件相加，再和每個解析不到的職責取最大的；沒有這個分類核准權限的職責也一樣（22 §2.1〔推得：D173〕） |
 | (4) 職責拿掉就不算 | 符合 | `roleCategories` 322–340（`role_not_held`） |
 | (5) 人不夠時不通過 | 符合 | 498–514 |
 | (6) 取代原本那份 | 符合 | `ApprovalStore.approve` 626 |
@@ -199,14 +199,14 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (4) `onlyIf` 沒有值 | 符合 | `noun-type.ts` 的 `isOnlyIfShape`，測試 `only-if.unit.test.ts` 48 |
 | (5) 放寬過的清單在裡面 | 符合 | `definition.ts` 195、1030、1142 |
 | (6) 只和同一筆的欄位比 | 符合 | `noun-type.ts` 876 |
-| (7) 最外面算第 1 層 | **不同**（PR 3） | `noun-type.ts` 250–261、288：list 名詞算第 0 層，可以到 17 層 |
+| (7) 最外面算第 1 層 | 符合（#365） | `noun-type.ts` 的 `listFields`、`resolveNounTypes`，測試 `type-details.test.ts` |
 | (8) 丟掉那個樣本 | 符合 | `evaluation.ts` 1137 |
 | (9) 可以對調 | 符合 | `definition.ts` 471、489 |
 | (10) 金額和期間 | 符合 | `definition.ts` 489 |
 | (11) 不同列舉的集合 | 符合 | `definition.ts` 925，字面值在 `expression-compile.ts` 455–472 |
-| (12) 不同清單的集合 | **不同**（PR 3） | `definition.ts` 942–969：只比元素的型別，兩份清單的識別欄位都是文字時會通過 |
+| (12) 不同清單的集合 | 符合（#365） | `definition.ts` 的 `sameLists`，測試 `ref-set-lists.unit.test.ts`、`type-details.test.ts` |
 | (13) 金額相除 | 符合 | `definition.ts` 501–515 |
-| (14) 代號只差大小寫 | **不同**（PR 3） | `shape.ts` 528：逐字比 |
+| (14) 代號只差大小寫 | 符合（#365） | `shape.ts` 的 `entered`，測試 `nested.unit.test.ts`、`type-details.test.ts` |
 | (15) 三種集合都不能 | 符合 | `definition.ts` 793–801、874 |
 | (16) 個數上限也要相同 | 符合 | `defined-by.ts` 89 |
 
@@ -221,9 +221,9 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (3) 內部事件 | 符合 | `operation.ts` 的 `operationEventFindings`（`operation.event_missing`） |
 | (4) 已刪除的不提醒 | 符合 | `operation-returns.ts` 136 |
 | (5) 已刪除的操作不算 | 符合 | `operation-returns.ts` 164、`operation-choices.ts` 172、224 |
-| (6) 省略等於空的 | **不同**（PR 4） | `operation.ts` 101、237：`changes` 已經可以；`params` 省略時讀不到這個欄位，寫 `[]` 會被拒絕 |
-| (7) 結果的 ID 不重複 | **不同**（PR 4） | `batch.ts` 1713–1747、1945：寫入時只比同一個操作；跨操作的重複到 validate 才報（`src/platform/derived-index/validate.ts` 136–146） |
-| (8) 算出來的名詞當參數 | **不同**（PR 4） | `operation-returns.ts` 192–219：只有別的操作回傳它時才報 |
+| (6) 省略等於空的 | 符合（#367） | `operation.ts` 的 `withDefaultLists`、`operationKeyView`，測試 `operation-details.test.ts` |
+| (7) 結果的 ID 不重複 | 符合（#367） | `batch.ts` 的 `checkBatchElementIds`、`takenIds`，測試 `operation-details.test.ts` |
+| (8) 算出來的名詞當參數 | 符合（#367） | `operation-returns.ts` 的 `computedParamFindings`，測試 `operation-details.test.ts` |
 | (9) 算出來的名詞列在 `changes` | 符合 | `operation-returns.ts` 112 |
 | (10) Gherkin 缺值 | 符合 | `gherkin.ts` 189–213 |
 | (11) 只列被拒絕的原因 | 符合 | `batch.ts` 2336、2340 |

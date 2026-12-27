@@ -7,7 +7,7 @@ import { normalizeExamples, type ExampleNumericLookup, type StoredExamples } fro
 import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
-import { withDefaultChanges, type OperationInput } from './operation'
+import { withDefaultLists, type OperationInput } from './operation'
 import { compareRules, rankBetween } from './rule-rank'
 import {
 	mapFragmentSlots,
@@ -227,8 +227,8 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	Object.assign(data, mapFragmentSlots(kind, data, stripOutputFields))
 	// 寫入時省略的 `given` 等於空陣列（11 §2〔推得：D331〕）：在檢查之前補上，存檔一定有三段，省略和寫空陣列存成同樣的位元組。
 	if (kind === 'scenario' && !Object.hasOwn(data, 'given')) data.given = []
-	// 操作的結果省略的 `changes` 等於空陣列（11 §2〔推得：D331、D463〕，比照 `given`）。
-	if (kind === 'operation') withDefaultChanges(data)
+	// 操作省略的 `params`、`changes` 等於空陣列（11 §2〔共識：D552〕，比照 `given`）。
+	if (kind === 'operation') withDefaultLists(data)
 	// 只拒絕 A 級（無法存放，21 §4「問題的分級」，D472）；B 級照樣寫入，寫入的回應附診斷、validate 報 error。
 	const local = validateSemanticData(kind, data, { ...(current ? { id: current.id } : {}), scope: 'storage', ...(options.decidesOutcome === undefined ? {} : { decidesOutcome: options.decidesOutcome }) })
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)

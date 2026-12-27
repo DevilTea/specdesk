@@ -108,8 +108,8 @@ describe('a list as a field (1, 5; D498 (3), D508)', () => {
 		// ref 要在一筆裡面：裡面的清單的一筆也算。
 		expect(storage(inner({ fields: [field(2, 'b', { type: 'ref', list: id(8) })] }))).toEqual([])
 		let deep: unknown = text
-		for (let level = 1; level <= 17; level++) deep = { type: 'list', fields: [field(level, 'a', deep)] }
-		// list 名詞自己不算一層。
+		for (let level = 1; level <= 16; level++) deep = { type: 'list', fields: [field(level, 'a', deep)] }
+		// 最外面的 list 名詞算第 1 層（D551 (7)）。
 		expect(storage(deep)).toEqual([])
 		expect(storage({ type: 'list', fields: [field(20, 'a', deep)] })).toHaveLength(1)
 	})

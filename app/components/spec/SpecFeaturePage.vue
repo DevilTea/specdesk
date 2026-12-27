@@ -494,7 +494,7 @@ const itemClass = (kind: FeatureItemKind, id: string) => relation(kind, id) === 
 
     <!-- Lifecycle：切到情境時，它走的路徑上色 -->
     <section
-      v-if="lifecycles.length"
+      v-if="page && lifecycles.length"
       class="space-y-2"
       data-spec-feature-group="lifecycles"
     >
