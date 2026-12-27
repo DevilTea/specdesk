@@ -2867,6 +2867,8 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const buy = [noun('id', int(1)), noun('qty', int(1)), noun('lastId', opi, { initial: null, ...sys }), noun('lastQty', opi, { initial: null, ...sys }), op('buy', ['qty'], ok(['lastId', 'lastQty'], { choices: [pk('id')] })), eff('buy', { lastId: N('id'), lastQty: N('qty') })], bq = all(on('lastId'), eq(N('lastId'), N('lastQty')))
   ids('編號永遠不等於同一次的數量', [...buy, inv(not(bq))], 'holds', true)
   ids('走得到編號等於同一次的數量', [...buy, reach(bq)], 'unfinished', true)
+  // 參數沒有存下來、只在 with 裡和編號比到同一個 p：也算（fresh 避開的就是它）
+  ids('走得到這次挑的編號等於這次的數量，用 with 問', [...buy, noun('p', int(1)), claim({ kind: 'reachability', for: ['p'], assert: hap('buy', 'ok', { id: N('p'), qty: N('p') }) })], 'unfinished', true)
   // c. 透過 for 比：p 自己不算來源，只有一種編號和它比時不算
   const viaP = all(is('a', N('p')), is('b', N('p'))), forP = (kind, assert) => claim({ kind, for: ['p'], assert }), p = noun('p', int(1))
   ids('透過 for 比兩種編號', [...two(int(1)), p, forP('invariant', not(viaP))], 'holds', true)
@@ -2889,6 +2891,41 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   // 決策表的格子也是比
   const look = [op('look', [], ok(), no()), rule({ anchors: [{ operationId: 'look', kind: 'condition' }], decisionTable: { key: 'tb', inputs: ['has', 'a'], rules: [{ when: { has: true, a: '1' }, then: { result: 'ok' } }, { when: { has: false }, then: { result: 'no' } }] }, expression: { predicates: { has: { predicate: on('a') } } } })]
   ids('決策表的格子和寫死的數比', [...mkA, ts([{ id: '1' }]), ...look, reach(hap('look', 'ok'))], 'unfinished', true)
+}
+
+// ═══ eq、neq 比 boolean ═══
+{
+  const sys = { per: 'system' }, inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert }), neq = (a, b) => o('neq', a, b)
+  // on 一開始是 false，go 把它變成 true；seen 一直是 false
+  const base = [noun('on', B, { initial: false, ...sys }), noun('seen', B, { initial: false }), op('go', [], ok(['on'])), eff('go', { on: L(true) })]
+  tn('boolean 等於 false：做一次就不是', [...base, inv(eq(N('on'), L(false)))], { v: 'fails', len: 1 })
+  tn('boolean 不等於 true：做一次就不是', [...base, inv(neq(N('on'), L(true)))], { v: 'fails', len: 1 })
+  tn('boolean 等於 false：沒有人改', [...base, inv(eq(N('seen'), L(false)))], 'holds')
+  tn('boolean 走得到等於 true', [...base, reach(eq(N('on'), L(true)))], { v: 'holds', len: 1 })
+  tn('boolean 走不到等於 true', [...base, reach(eq(N('seen'), L(true)))], 'fails')
+  tn('boolean 兩個名詞相等：做一次就不同', [...base, inv(eq(N('on'), N('seen')))], { v: 'fails', len: 1 })
+  tn('boolean 兩個名詞走得到不等', [...base, reach(neq(N('on'), N('seen')))], { v: 'holds', len: 1 })
+  // 比的一邊是條件：on 就是「on 等於 true」
+  tn('boolean 和條件比', [...base, inv(eq(N('on'), eq(N('on'), L(true))))], 'holds')
+  tn('boolean 寫死的值自己比', [...base, inv(eq(L(true), L(true)))], 'holds')
+  // 操作的條件：on 不是 true 時才做得到，所以 twice 不會有
+  const guard = [noun('on', B, { initial: false, ...sys }), noun('twice', B, { initial: false, ...sys }), op('go', [], ok(['on', 'twice']), no()), cond('go', eq(N('on'), L(false))), eff('go', { on: L(true), twice: N('on') })]
+  tn('boolean 條件 等於 false 才能做', [...guard, inv(eq(N('twice'), L(false)))], 'holds')
+  tn('boolean 條件 不擋的話第二次就有', [...guard.map(x => x.data.expression?.predicates ? cond('go', neq(L(true), L(false))) : x), inv(eq(N('twice'), L(false)))], { v: 'fails', len: 2 })
+  // 沒有值拿去比是求不出：先問有沒有值就知道。選填而且沒寫 initial 的 fixed：沒有值也是一種起點
+  const may = noun('may', opt(B), { outside: 'fixed' }), set = noun('set', opt(B), { initial: null })
+  tn('boolean 沒有值拿去比', [...base, set, inv(any(eq(N('set'), L(true)), L(true)))], 'unfinished')
+  tn('boolean 沒有值先問有沒有', [...base, set, inv(any(not(o('isPresent', N('set'))), eq(N('set'), L(true))))], 'holds')
+  tn('boolean 選填，三種起點都看', [...base, may, inv(any(not(o('isPresent', N('may'))), eq(N('may'), L(true)), eq(N('may'), L(false))))], 'holds')
+  tn('boolean 選填，false 是一種起點', [...base, may, inv(any(not(o('isPresent', N('may'))), eq(N('may'), L(true))))], { v: 'fails', len: 0 })
+  // 清單的欄位：mk 加一筆 k: false，mark 改成 true
+  const li = noun('xs', { type: 'list', identity: 'id', fields: { id: T, k: B } }, { initial: [], ...sys }), rows = [li, noun('x', T), op('mk', [], ok(['xs'], { choices: [{ noun: 'x', fresh: true }] })), eff('mk', { xs: add({ id: N('x'), k: L(false) }) })], mark = [op('mark', [], ok(['xs'])), eff('mark', { xs: change({ k: L(true) }, eq(F('k'), L(false))) })]
+  tn('boolean 欄位等於 true：沒有人改', [...rows, inv(not(some('xs', eq(F('k'), L(true)))))], 'holds')
+  tn('boolean 欄位等於 true：改過就有', [...rows, ...mark, inv(not(some('xs', eq(F('k'), L(true)))))], { v: 'fails', len: 2 })
+  tn('boolean 欄位和名詞比', [...rows, noun('want', B, { initial: true }), reach(some('xs', eq(F('k'), N('want'))))], 'unfinished') // 清單放不下更多筆，說不出確定走不到
+  // 一直可以做、保證會做，最後會等於 true；沒有保證就不一定
+  tn('boolean 最後等於 true，有保證', [...base, must('go'), claim({ kind: 'eventually', assert: eq(N('on'), L(true)) })], 'holds')
+  tn('boolean 最後等於 true，沒有保證', [...base, claim({ kind: 'eventually', assert: eq(N('on'), L(true)) })], 'fails')
 }
 
 // ═══ 名字多準備 2 個有沒有差（和多準備 0、1 個比）═══

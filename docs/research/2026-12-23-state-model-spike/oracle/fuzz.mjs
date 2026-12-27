@@ -30,7 +30,8 @@ function gen(seed) {
   if (timed) { noun('now', { type: 'instant' }, { outside: 'increasing' }); noun('at', { type: 'instant', optional: true }, { initial: null }) }
   const lc = P(0.4)
   if (lc) b.push({ kind: 'lifecycle', data: { key: 'l', initial: 's', states: { s: { on: { go: 't', ...(P(0.4) ? { zap: 'u' } : {}) } }, t: { on: P(0.5) ? { back: 's' } : {} }, u: {} } } })
-  const atomS = () => pick([() => N('f'), () => o('eq', N('n'), L(ri(3))), () => o('lt', N('n'), L(1 + ri(2))), () => ex(), () => o(pick(['lte', 'lt', 'eq']), { op: 'count', list: pick(['log', 'items']), as: 'r' }, L(ri(3))), () => ex(o('not', F('k'))), () => ex(F('k')),
+  noun('g', { type: 'boolean', ...(P(0.4) ? { optional: true } : {}) }, P(0.4) ? { outside: 'fixed' } : { initial: P(0.5) }) // 沒有操作會改的
+  const atomS = () => pick([() => N('f'), () => o(pick(['eq', 'neq']), N(pick(['f', 'g'])), L(P(0.5))), () => o(pick(['eq', 'neq']), N('f'), N('g')), () => ex(o(pick(['eq', 'neq']), F('k'), P(0.5) ? L(P(0.5)) : N('g'))), () => o('eq', N('n'), L(ri(3))), () => o('lt', N('n'), L(1 + ri(2))), () => ex(), () => o(pick(['lte', 'lt', 'eq']), { op: 'count', list: pick(['log', 'items']), as: 'r' }, L(ri(3))), () => ex(o('not', F('k'))), () => ex(F('k')),
     ...(cur ? [() => o('isPresent', N('cur'))] : []), ...(dated ? [() => o(pick(['lt', 'gte']), N('now'), lit('instant', '2026-01-01T00:00:00Z'))] : []), ...(timed ? [() => o('isPresent', N('at')), () => o('all', o('isPresent', N('at')), o(pick(['lte', 'gt', 'lt']), o('sub', N('now'), N('at')), lit('duration', pick(['PT1H', 'PT2H']))))] : []),
     ...(lc && (claimMode || P(0.5)) ? [() => ({ state: { lifecycleId: 'l' }, in: [pick(['s', 't', 'u'])] })] : [])])()
   let claimMode = false
@@ -172,6 +173,7 @@ function genIds(seed) {
   b.push({ kind: 'rule', data: { anchors, expression: { predicates: preds } } })
   const fr = P(0.35), names = ['a', 'b', 'c', 'q'].filter(k => used.has(k))
   const atom = () => { const r = rnd(); if (fr && r < 0.5) { const x = pick(names); return P(0.5) ? o('all', o('isPresent', N(x)), o('eq', N(x), N('p'))) : { op: 'exists', list: 'ts', as: 'r', holds: o('eq', F('id'), N('p')) } }
+    if (fr && r < 0.6 && used.has('q')) return { happens: { operationId: 'mkA', outcome: 'ok', with: { oa: N('p'), qty: N('p') } } }
     if (r < 0.15) return { happens: { operationId: 'mkA', outcome: 'ok', with: { oa: names.includes('c') ? N('c') : L(1) } } }
     if (r < 0.3) { const x = pick(names); return { op: 'exists', list: 'ts', as: 'r', holds: o('all', o('isPresent', N(x)), o('eq', F('id'), N(x))) } }
     return r < 0.4 ? o('isPresent', N(pick(names))) : cmp(names) }
@@ -217,9 +219,27 @@ function genNums(seed) {
   const want = seen.size >= 2000 ? null : vs.some(v => !ok(v)) ? 'fails' : cs.every(met) ? 'holds' : 'unfinished'
   return { b, timed: false, kind, want, r: { max: { a: cap[0], b: cap[1] }, min: low === null ? {} : { a: low, b: low } } }
 }
+// eq、neq 比 boolean 換成等值的寫法：eq(x, true) 就是 x，eq(x, y) 就是 if x 則 y、否則 not y。x 和 y 有一個不知道或沒有值時，兩種寫法都是不知道
+const isBool = (b, x) => x?.literal?.type === 'boolean' || (x?.noun !== undefined && b.find(z => z.kind === 'noun' && z.data.key === x.noun)?.data.type.type === 'boolean') || x?.field === 'k' || x?.state !== undefined || x?.happens !== undefined || ['all', 'any', 'not', 'exists', 'eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'isPresent'].includes(x?.op)
+function noBoolEq(b) {
+  let n = 0
+  const go = x => {
+    if (Array.isArray(x)) return x.map(go)
+    if (x === null || typeof x !== 'object') return x
+    const y = Object.fromEntries(Object.entries(x).map(([k, v]) => [k, go(v)]))
+    if (!['eq', 'neq'].includes(x.op) || !x.args.every(z => isBool(b, z))) return y
+    n++
+    let [p, q] = y.args
+    if (p.literal) [p, q] = [q, p]
+    if (p.literal) return y
+    const same = q.literal ? (q.literal.value ? o('all', p, L(true)) : o('not', p)) : { op: 'if', condition: p, then: o('all', q, L(true)), else: o('not', q) }
+    return x.op === 'eq' ? same : o('not', same)
+  }
+  return [go(b), n]
+}
 const GENS = { gen, hap: genHap, ids: genIds, nums: genNums }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
-let bad = 0, done = 0
+let bad = 0, done = 0, boolEqs = 0
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
@@ -247,6 +267,8 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     const only = { operations: [...c.ops], nouns: [...c.nouns] }, stuck = b.flatMap(x => x.data.anchors ?? []).some(x => x.kind === 'mustRun' && x.within === 'PT0S' && !c.ops.has(x.operationId)), z = truth(b, 'c', {}, { ...r1, runs: undefined, only })
     if (!stuck && z.complete && a.complete && a.verdictIfGiven !== 'unfinished' && !(a.verdictIfGiven === 'holds' && a.overLists.length) && (z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven)) rep(seed, `整份看是 ${a.verdict}，只放相關的是 ${z.verdict}（${kind}）`, [a.reason, z.reason, only]) }
   for (const extraNames of [0, 4]) { const z = truth(b, 'c', {}, { ...r1, runs: undefined, extraNames }); if (z.complete && a.complete && ((z.verdict !== a.verdict || z.verdictIfGiven !== a.verdictIfGiven) || z.vacuous !== a.vacuous)) rep(seed, `名字多 ${extraNames} 個：${z.verdict}，多 2 個：${a.verdict}`, [z.reason, a.reason]) }
+  { const [b2, n] = noBoolEq(b)
+    if (n) { boolEqs++; const z = truth(b2, 'c', {}, { ...r1, runs: undefined }); if (z.complete && a.complete && z.verdict !== a.verdict) rep(seed, `eq 比 boolean 換成等值的寫法：${a.verdict} 變成 ${z.verdict}（${kind}）`, [a.reason, z.reason]) } }
   if (want && a.complete !== false && a.verdict !== want) rep(seed, `照文字另外算是 ${want}，驗算是 ${a.verdict}（${kind}）`, [a.reason, own])
   // D559：結論沒有列「不同的編號之間當成不會重複」時，換成看得到撞號的版本，不能有相反的確定結論
   if (ids && ['holds', 'fails'].includes(a.verdict)) {
@@ -286,5 +308,6 @@ times.sort((a, b) => a[0] - b[0])
 console.log(`跑了 ${done} 份，問題 ${bad}`, JSON.stringify(tally))
 console.log('記憶體最高 MB', Math.round(process.resourceUsage().maxRSS / 1024))
 console.log('N=1 每份 ms（中位／90%／最大）', times[times.length >> 1]?.[0].toFixed(0), times[Math.floor(times.length * 0.9)]?.[0].toFixed(0), times.at(-1)?.map(x => Math.round(x)))
+console.log('eq、neq 比 boolean 換寫法比過', boolEqs, '份')
 if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
 feats?.print()
