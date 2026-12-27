@@ -1,7 +1,7 @@
 // 編譯過的求值器（compiled.ts）的隨機對照：精確的一種和原本的求值器逐一比；三值的一種換成每一種可能值比，另外和照 docs/rfc/domains/17-state-model.md §1.5 獨立寫的一份比。種子固定；另外用沒用過的種子跑大量的一批時設 `COMPILED_SEEDS`。
 import process from 'node:process'
 import { describe, expect, it, vi } from 'vitest'
-import { compareExact, compareLimits, compareUncertain, createTally } from '../../tests/expression/oracles/compiled-evaluations'
+import { compareExact, compareLimits, compareUncertain, createTally, FOLLOWED_RECORDS } from '../../tests/expression/oracles/compiled-evaluations'
 import { randomOf } from '../../tests/expression/oracles/optional-values'
 import { condition, definition, threeValued, threeValuedInputs, written } from '../../tests/expression/oracles/three-values'
 import { compileUncertainExpressionEvaluation, defineExpression, UNKNOWN_VALUE } from './index'
@@ -68,6 +68,25 @@ describe('compiled evaluation compared with the interpreter', () => {
 			.toBeGreaterThan(100)
 		expect(tally.counts.get('unknown, and it depends'))
 			.toBeGreaterThan(20)
+	})
+})
+
+describe('records with sets, read through refs and with layers left out', () => {
+	it('gives the same results as the interpreter, also at the limits and with unknown values', () => {
+		const tally = createTally()
+		for (const seed of seeds(16)) {
+			compareExact(tally, seed, 6, FOLLOWED_RECORDS)
+			compareUncertain(tally, seed, 4, FOLLOWED_RECORDS)
+		}
+		for (const seed of seeds(6))
+			compareLimits(tally, seed, 1, FOLLOWED_RECORDS)
+		report(tally.counts)
+		expect(tally.problems.slice(0, 3))
+			.toEqual([])
+		for (const kind of ['item value', 'item VALUE_ABSENT', 'property holds', 'property violated', 'known', 'unknown, and it depends', 'fallback limit']) {
+			expect(tally.counts.get(kind) ?? 0, kind)
+				.toBeGreaterThan(20)
+		}
 	})
 })
 

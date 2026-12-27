@@ -65,35 +65,37 @@ function lacks(type: Written, row: Written): boolean {
 		.every(([key, values]) => (values as readonly string[]).includes(row[key]))
 }
 
+/** 這個型別的一個隨機的值；`ids` 是 `nodes` 每一筆的識別值。沒有值是 undefined。 */
+export function randomValue(random: Random, type: Written, ids: readonly string[]): Written {
+	if (type.optional && random.chance(35))
+		return undefined
+	switch (type.type) {
+		case 'integer': return random.pick(['0', '1'])
+		case 'enum': return random.pick(type.values)
+		case 'ref': return random.pick(ids)
+		case 'set': return ((type.values ?? (type.of.type === 'integer' ? ['0', '1'] : ['a', 'b'])) as string[]).filter(() => random.chance(45))
+			.slice(0, type.maxItems ?? 2)
+		case 'record': return randomRow(random, type.fields, ids)
+		case 'list': return Array.from({ length: random.int(type.maxItems + 1) }, () => randomRow(random, type.fields, ids))
+		default: return random.pick(['a', 'b'])
+	}
+}
+function randomRow(random: Random, fields: Written, ids: readonly string[]): Written {
+	const found: Written = {}
+	for (const [key, type] of Object.entries(fields)) {
+		const item = lacks(type, found) ? undefined : randomValue(random, type, ids)
+		if (item !== undefined)
+			found[key] = item
+	}
+	return found
+}
 /** 一組合法的隨機輸入。 */
 export function randomInputs(nouns: Written, random: Random): Inputs {
 	const ids = ['a', 'b', 'c'].slice(0, 1 + random.int(nouns.nodes.type.maxItems))
-	function value(type: Written): Written {
-		if (type.optional && random.chance(35))
-			return undefined
-		switch (type.type) {
-			case 'integer': return random.pick(['0', '1'])
-			case 'enum': return random.pick(type.values)
-			case 'ref': return random.pick(ids)
-			case 'set': return ((type.values ?? (type.of.type === 'integer' ? ['0', '1'] : ['a', 'b'])) as string[]).filter(() => random.chance(45))
-				.slice(0, type.maxItems ?? 2)
-			case 'record': return row(type.fields)
-			default: return random.pick(['a', 'b'])
-		}
-	}
-	function row(fields: Written): Written {
-		const found: Written = {}
-		for (const [key, type] of Object.entries(fields)) {
-			const item = lacks(type, found) ? undefined : value(type)
-			if (item !== undefined)
-				found[key] = item
-		}
-		return found
-	}
 	return Object.fromEntries(Object.entries(nouns)
 		.map(([name, { type }]: [string, Written]) => [name, name === 'nodes'
-			? ids.map(id => ({ ...row(type.fields), id }))
-			: type.type === 'list' ? Array.from({ length: random.int(type.maxItems + 1) }, () => row(type.fields)) : value(type) ?? null]))
+			? ids.map(id => ({ ...randomRow(random, type.fields, ids), id }))
+			: randomValue(random, type, ids) ?? null]))
 }
 
 /** 這幾個名詞的每一組合法的輸入（`small`）；超過 `limit` 組時是 undefined。 */
