@@ -1,10 +1,11 @@
+import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { compareDecimals, isDecimalString, NO_VALUE, type StoredInput } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { definitionGraph } from './definition-graph'
 import { nounsReadBy, statesReadBy } from './examples-check'
-import { closureOf, formulaValueType, prepareEvaluation, type PreparedEvaluation } from './expression-compile'
+import { closureOf, formulaValueType, prepareEvaluation, prepareStateCondition, type PreparedEvaluation, type StateVariable } from './expression-compile'
 import { walkPredicate, type ExpressionReference } from './expression-format'
 import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
@@ -21,7 +22,7 @@ import { allOf, anyOf, FALSE, notOf, TRUE } from './stored-conditions'
  * - `value`：狀態就決定了值。
  * - `condition`：狀態代進去之後剩下的條件（存放格式的 Predicate，不再讀這份 Lifecycle），例如「同步沒有衝突，而且核准數至少 2」在沒有衝突的狀態剩下「核准數至少 2」。
  *   剩下的條件讀的是名詞，照 D405 在整條路徑上不變。
- * - `unknown`：寫不出來（例如公式同時用狀態和名詞算出一個數）。用的一方要說沒有查完，不能猜。
+ * - `unknown`：寫不出來（例如公式同時用狀態和名詞算出一個數）。用的一方要說沒有查完，不能猜；來源還讀操作的參數時照「讀到參數的投影掉」處理（11 §7.4），不必說沒有查完。
  */
 export type SourceAtState = Readonly<{ status: 'value'; value: StoredInput } | { status: 'condition'; condition: unknown } | { status: 'unknown'; reason: string }>
 
@@ -80,16 +81,23 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 		return inner !== undefined && readsStateOf(world, inner, lifecycleId)
 	})
 
-	/** 只讀這份 Lifecycle 的狀態的定義：直接求值。讀到別的東西時是 undefined。 */
-	const evaluated = (definition: string): StoredInput | undefined => {
-		const prepared = preparedOf(world, definition)
-		if (!prepared.ok || prepared.nouns.size > 0 || prepared.outputs.size > 0) return undefined
+	/** 求值的輸入：每個讀到的狀態。讀到別的 Lifecycle、或這時沒有那個 member 時是 undefined。 */
+	const stateInputs = (variables: ReadonlyMap<string, StateVariable>): Readonly<Record<string, unknown>> | undefined => {
 		const inputs: Record<string, unknown> = {}
-		for (const variable of prepared.states.values()) {
+		for (const variable of variables.values()) {
 			const state = variable.lifecycleId === lifecycleId ? states.find(item => sameMember(item.member, variable.member))?.state : undefined
 			if (state === undefined) return undefined
 			inputs[variable.input] = state
 		}
+		return inputs
+	}
+
+	/** 只讀這份 Lifecycle 的狀態的定義：直接求值。讀到別的東西時是 undefined。 */
+	const evaluated = (definition: string): StoredInput | undefined => {
+		const prepared = preparedOf(world, definition)
+		if (!prepared.ok || prepared.nouns.size > 0 || prepared.outputs.size > 0) return undefined
+		const inputs = stateInputs(prepared.states)
+		if (inputs === undefined) return undefined
 		const outcome = prepared.evaluate(inputs)
 		const result = outcome.ok ? outcome.results.get(definition) : undefined
 		if (result?.status !== 'value') return undefined
@@ -102,6 +110,13 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 		const formula = world.definition(definition)?.element.formula
 		const type = formula && formulaValueType(world, formula)
 		return type?.type === 'enum' ? type.values.find(item => item.value === result.value)?.id : undefined
+	}
+
+	/** 只讀這份 Lifecycle 狀態的一個比較（不讀名詞、決策表的輸出）：直接求值。不是這種、或求不出值時是 undefined。 */
+	const comparedByState = (condition: unknown): boolean | undefined => {
+		const prepared = preparedConditionOf(world, condition)
+		const inputs = prepared && stateInputs(prepared.states)
+		return inputs && prepared.evaluate(inputs)
 	}
 
 	/** 狀態代進條件之後剩下什麼；寫不出來時是 undefined（原因在 `blocked`）。 */
@@ -139,6 +154,9 @@ export async function sourceAtState(world: ExpressionWorld, source: StatefulSour
 				return condition.op === 'neq' ? notOf(equal) : equal
 			}
 		}
+		// 只看狀態的比較（例如「只看狀態的公式」至少 1）：狀態代進去直接求值。
+		const holds = comparedByState(condition)
+		if (holds !== undefined) return holds ? TRUE : FALSE
 		return block('it combines the state with other values in a way that is not worked out state by state')
 	}
 
@@ -218,6 +236,17 @@ function valueSource(value: unknown): StatefulSource | undefined {
 
 /** 兩個值相同（數值依數學上的值，D369）。 */
 const sameValue = (left: StoredInput, right: string | boolean): boolean => typeof left === 'string' && typeof right === 'string' && isDecimalString(left) && isDecimalString(right) ? compareDecimals(left, right) === 0 : left === right
+
+const conditionCache = new WeakMap<ExpressionWorld, Map<string, ReturnType<typeof prepareStateCondition>>>()
+
+/** 每份世界每個條件（依內容）編譯一次：每個狀態都要求值。 */
+function preparedConditionOf(world: ExpressionWorld, condition: unknown): ReturnType<typeof prepareStateCondition> {
+	let perWorld = conditionCache.get(world)
+	if (!perWorld) conditionCache.set(world, perWorld = new Map())
+	const key = canonicalJsonStringify(condition)
+	if (!perWorld.has(key)) perWorld.set(key, prepareStateCondition(world, condition))
+	return perWorld.get(key)
+}
 
 const preparedCache = new WeakMap<ExpressionWorld, Map<string, PreparedEvaluation>>()
 

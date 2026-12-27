@@ -1,4 +1,5 @@
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -51,8 +52,8 @@ const trip = (...states: string[]) => ({ state: { lifecycleId: 'tmp:parcel', mem
 const enough = { op: 'gte', args: [{ noun: 'approvals' }, int('2')] }
 const APPROVALS = noun('approvals', { type: 'integer', min: '0', max: '9' })
 
-/** 包裹：封條（intact -damage-> broken -repair-> intact）和行程（waiting -send-> sent -inspect-> inspected；inspected 收到 send 留在原地）。`drop` 同時送到兩邊。 */
-const parcel = (options: Readonly<{ repair?: boolean; drop?: boolean }> = {}) => keyViewOf({ subject: { title: '包裹', summary: '封條和行程' }, model: {
+/** 包裹：封條（intact -damage-> broken -repair-> intact）和行程（waiting -send-> sent -inspect-> inspected；inspected 收到 send 留在原地）。`drop` 同時送到兩邊。`conditions` 是條件事件（有決策表的 guard）。 */
+const parcel = (options: Readonly<{ repair?: boolean; drop?: boolean; conditions?: readonly string[] }> = {}) => keyViewOf({ subject: { title: '包裹', summary: '封條和行程' }, model: {
 	kind: 'composition',
 	id: 'parcel',
 	defs: {
@@ -61,17 +62,17 @@ const parcel = (options: Readonly<{ repair?: boolean; drop?: boolean }> = {}) =>
 	},
 	members: { seal: 'seal', trip: 'trip' },
 	events: { damage: [{ member: 'seal', event: 'damage' }], ...(options.repair === false ? {} : { repair: [{ member: 'seal', event: 'repair' }] }), send: [{ member: 'trip', event: 'send' }], inspect: [{ member: 'trip', event: 'inspect' }], ...(options.drop === false ? {} : { drop: [{ member: 'seal', event: 'damage' }, { member: 'trip', event: 'send' }] }) },
-} } as never)
+}, ...(options.conditions ? { events: Object.fromEntries(options.conditions.map(name => [name, { condition: true }])) } : {}) } as never)
 
 async function workspace(extra: readonly SemanticOperation[], lifecycle: unknown = parcel()) {
-	const { engine } = await expressionWorkspace(cleanup)
+	const { engine, root } = await expressionWorkspace(cleanup)
 	const result = await write(engine, [
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '寄送', summary: '寄包裹。' } },
 		rule('base', {}),
 		{ op: 'create', kind: 'lifecycle', alias: 'tmp:parcel', data: lifecycle as never },
 		...extra,
 	])
-	return { engine, ids: result.aliases }
+	return { engine, root, ids: result.aliases }
 }
 type Engine = Awaited<ReturnType<typeof workspace>>['engine']
 
@@ -153,6 +154,24 @@ describe('which part of the state a condition can read (D503 (3))', () => {
 		expect((await found(trip('waiting'), creates([event('send')]))).map(item => item.code)).toEqual([TRIGGERED])
 	})
 
+	it('counts the whole Lifecycle where the events of the operation cannot be resolved', async () => {
+		// 事件不存在，或 `events` 讀不懂（手改 Git）：不知道會改到哪裡。
+		const unknown = { lifecycleId: '', event: '01900000-0000-7000-8000-00000000dead' }
+		for (const events of [[unknown], [{ ...unknown, event: 3 }]]) {
+			const { engine, root, ids } = await workspace([SEND, condition('ok', 'sendParcel', 'refused', seal('intact'))])
+			const rule = `semantic/rules/${ids['tmp:ok']}.json`
+			expect(await reads(engine, rule)).toEqual([])
+			const file = join(root, `semantic/operations/${ids['tmp:sendParcel']}.json`)
+			const data = JSON.parse(await readFile(file, 'utf8'))
+			data.outcomes[1].events = events.map(item => ({ ...item, lifecycleId: ids['tmp:parcel'] }))
+			await writeFile(file, JSON.stringify(data))
+			clearDerivedIndexCache()
+			const list = await reads(engine, rule)
+			expect(list.map(item => item.code)).toEqual([TRIGGERED])
+			expect(list[0]!.message).toContain('which part of it the events of the operation change is not known')
+		}
+	})
+
 	it('treats permission like condition', async () => {
 		const { engine, ids } = await workspace([SEND, condition('a', 'sendParcel', 'refused', seal('intact'), 'permission'), condition('b', 'sendParcel', 'refused', trip('waiting'), 'permission')])
 		expect((await reads(engine, `semantic/rules/${ids['tmp:a']}.json`)).length).toBe(0)
@@ -173,6 +192,18 @@ describe('the members an event reaches', () => {
 		const model = { kind: 'composition', id: 'outer', defs: { inner, z: fsm('z') }, members: { in: 'inner', z: 'z' }, events: { go: [{ member: 'in', event: 'go' }], all: [{ member: 'in', event: 'other' }, { member: 'z', event: 'go' }] } }
 		expect(reached(model, 'go')).toEqual(['in.x'])
 		expect(reached(model, 'all')).toEqual(['in.y', 'z'])
+	})
+
+	it('follows a signal of the final state and one passed on by a nested composition', () => {
+		// inner 走完（final）送出 finished，也把 m 的 moved 往外轉發成 passed；外層各自送到另一個 member。
+		const ends = fsm('m', { states: { a: { on: { go: 'b', back: 'a' } }, b: { type: 'final' } }, emits: { moved: { target: 'b' } } })
+		const inner = { kind: 'composition', id: 'inner', defs: { m: ends }, members: { x: 'm' }, events: { go: [{ member: 'x', event: 'go' }], back: [{ member: 'x', event: 'back' }] }, emits: { finished: { final: true }, passed: { member: 'x', signal: 'moved' } }, finalMembers: ['x'] }
+		const model = (signal: string) => ({ kind: 'composition', id: 'outer', defs: { inner, z: fsm('z') }, members: { in: 'inner', z: 'z' }, events: { go: [{ member: 'in', event: 'go' }], back: [{ member: 'in', event: 'back' }], other: [{ member: 'z', event: 'go' }] }, routes: [{ from: { member: 'in', signal }, to: [{ member: 'z', event: 'go', optional: true }] }] })
+		expect(reached(model('finished'), 'go')).toEqual(['in.x', 'z'])
+		expect(reached(model('passed'), 'go')).toEqual(['in.x', 'z'])
+		// back 不會送出 moved，所以也不會往外轉發；最終狀態的 signal 一律當成可能（只看格式）。
+		expect(reached(model('passed'), 'back')).toEqual(['in.x'])
+		expect(reached(model('finished'), 'back')).toEqual(['in.x', 'z'])
 	})
 
 	it('follows the signals the event can send through routes, and only those', () => {
@@ -211,10 +242,20 @@ describe('an example row (D355, D493)', () => {
 
 	it('leaves the params of the operation on the path open only where the state does not already decide', async () => {
 		const path = (alias: string, events: readonly string[]): SemanticOperation => ({ op: 'create', kind: 'scenario', alias: `tmp:${alias}`, data: { title: alias, given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:parcel', events }, examples: { inputs: ['approvals'], expects: [], rows: [{ title: 'r', source: 'requirement', values: { approvals: '3' }, expect: {} }] } } } as SemanticOperation)
-		const { engine, ids } = await workspace([APPROVALS, noun('urgent', { type: 'boolean' }), { ...SEND, data: { ...(SEND as { data: object }).data, params: ['urgent'] } } as SemanticOperation, condition('ok', 'sendParcel', 'refused', all(seal('intact'), is({ noun: 'urgent' }, true))), path('open', ['send']), path('decided', ['damage', 'send'])])
+		const { engine, ids } = await workspace([APPROVALS, noun('urgent', { type: 'boolean' }), { ...SEND, data: { ...(SEND as { data: object }).data, params: ['urgent'] } } as SemanticOperation, condition('ok', 'sendParcel', 'refused', all(seal('intact'), is({ noun: 'urgent' }, true))), path('open', ['send']), path('decided', ['damage', 'send']), path('openThen', ['send', 'damage']), path('decidedThen', ['damage', 'send', 'repair'])])
 		const list = (await validate(engine)).filter(item => item.code.startsWith('example.'))
 		const of = (alias: string) => list.filter(item => item.file === `semantic/scenarios/${ids[`tmp:${alias}`]}.json`).map(item => item.code)
 		expect([of('open'), of('decided')]).toEqual([[], ['example.mismatch']])
+		// 看的是那一步的狀態，不是走完的。
+		expect([of('openThen'), of('decidedThen')]).toEqual([[], ['example.mismatch']])
+	})
+
+	it('leaves a value of the state and the params open too', async () => {
+		// 分數同時看狀態和參數，代不出來：讀到參數的投影掉（11 §7.4），不是求不出。
+		const { engine, ids } = await workspace([APPROVALS, noun('urgent', { type: 'boolean' }), { ...SEND, data: { ...(SEND as { data: object }).data, params: ['urgent'] } } as SemanticOperation,
+			rule('d', { expression: { predicates: { hurried: { predicate: all(seal('intact'), is({ noun: 'urgent' }, true)) } }, formulas: { score: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'if', condition: { predicate: 'hurried' }, then: int('5'), else: int('0') } } } } }), condition('ok', 'sendParcel', 'refused', { op: 'gte', args: [{ formula: 'score' }, int('2')] }),
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['開始'], when: ['看看'], then: ['結束'], demonstrates: ['tmp:base'], eventPath: { lifecycleId: 'tmp:parcel', events: ['send'] }, examples: { inputs: ['approvals'], expects: [], rows: [{ title: 'r', source: 'requirement', values: { approvals: '3' }, expect: {} }] } } } as SemanticOperation])
+		expect((await validate(engine)).filter(item => item.file === `semantic/scenarios/${ids['tmp:s']}.json` && item.code.startsWith('example.')).map(item => item.code)).toEqual([])
 	})
 })
 
@@ -289,6 +330,52 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 		expect([free.result.applied, free.codes]).toEqual([true, []])
 	})
 
+	it('works out a comparison that only reads the state in each state', async () => {
+		// 壞了算 2、好的算 0；核准夠了、壞了才寄，好的才檢查（修不好）：走不到 inspected。
+		const count = rule('d', { expression: { predicates: { intact: { predicate: seal('intact') }, enough: { predicate: enough } }, formulas: { count: { type: { type: 'integer', min: '0', max: '3' }, expression: { op: 'if', condition: { predicate: 'intact' }, then: int('0'), else: int('2') } } } } })
+		const broken = { op: 'gte', args: [{ formula: 'count' }, int('1')] }
+		const summed = { op: 'lt', args: [int('2'), { op: 'add', args: [{ formula: 'count' }, int('1')] }] }
+		const same = { op: 'eq', args: [{ formula: 'count' }, { op: 'add', args: [{ formula: 'count' }, int('0')] }] }
+		const analyzed = async (first: unknown, second: unknown) => {
+			const { result, codes } = await analyze([APPROVALS, count, SEND, INSPECT, condition('a', 'sendParcel', 'refused', all(first, { predicate: 'enough' })), condition('b', 'inspectParcel', 'skipped', all(second, { predicate: 'enough' }))], parcel({ repair: false, drop: false }))
+			return [result.applied, codes]
+		}
+		for (const form of [broken, summed]) {
+			expect(await analyzed(form, not(form))).toEqual([true, ['unreachable trip=inspected']])
+			expect(await analyzed(not(form), form)).toEqual([true, []])
+		}
+		expect(await analyzed(not(same), broken)).toEqual([true, ['unreachable trip=sent', 'unreachable trip=inspected']])
+	})
+
+	it('projects a value of the state and the params away instead of giving up', async () => {
+		// 好的時候看這次呼叫是不是急件：參數每次呼叫各自取值。
+		const params = (op: SemanticOperation) => ({ ...op, data: { ...(op as { data: object }).data, params: ['urgent'] } }) as SemanticOperation
+		const score = rule('d', { expression: { predicates: { intact: { predicate: seal('intact') }, isUrgent: { predicate: is({ noun: 'urgent' }, true) } }, formulas: { score: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'if', condition: all({ predicate: 'intact' }, { predicate: 'isUrgent' }), then: int('5'), else: int('0') } } } } })
+		const high = { op: 'gte', args: [{ formula: 'score' }, int('2')] }
+		const { result, codes } = await analyze([noun('urgent', { type: 'boolean' }), score, params(SEND), params(INSPECT), condition('a', 'sendParcel', 'refused', high), condition('b', 'inspectParcel', 'skipped', not(high))], parcel({ drop: false }))
+		expect([result.applied, codes]).toEqual([true, []])
+		// 不是這個操作的參數時還是一個固定的值，代不出來就說沒有查完。
+		const fixed = await analyze([noun('urgent', { type: 'boolean' }), score, SEND, INSPECT, condition('a', 'sendParcel', 'refused', high), condition('b', 'inspectParcel', 'skipped', not(high))], parcel({ drop: false }))
+		expect([fixed.result.applied, fixed.codes]).toEqual([false, ['lifecycle.guard_check_incomplete']])
+	})
+
+	it('keeps the params of one operation apart from another that reads the same Predicate', async () => {
+		// sendParcel 的急件是參數（每次呼叫各自取值），resendParcel 讀的是固定的名詞；檢查要不是急件：用 sendParcel 寄，走得到。
+		const hurried = one('hurried', all(seal('intact'), is({ noun: 'urgent' }, true)))
+		const resend = operation('resendParcel', [outcome('resent', 'success', { events: [event('send', 'refusedAgain')] }), outcome('refusedAgain', 'failure')])
+		const withParams = { ...SEND, data: { ...(SEND as { data: object }).data, params: ['urgent'] } } as SemanticOperation
+		const shared = rule('shared', { anchors: [{ operationId: 'sendParcel', kind: 'condition', outcome: 'refused', predicate: 'hurried' }, { operationId: 'resendParcel', kind: 'condition', outcome: 'refusedAgain', predicate: 'hurried' }] })
+		const calm = condition('calm', 'inspectParcel', 'skipped', all(seal('intact', 'broken'), not(is({ noun: 'urgent' }, true))))
+		const both = await analyze([noun('urgent', { type: 'boolean' }), hurried, withParams, resend, INSPECT, shared, calm], parcel({ drop: false }))
+		expect([both.result.applied, both.codes]).toEqual([true, []])
+	})
+
+	it('says which nouns read together with the state an operation changes', async () => {
+		const approve = operation('approve', [outcome('approved', 'success', { changes: ['approvals'] })])
+		const { messages } = await analyze([APPROVALS, approve, SEND, condition('ok', 'sendParcel', 'refused', all(seal('intact'), enough))])
+		expect(messages.filter(item => item.includes('read the noun approvals')).length).toBe(1)
+	})
+
 	it('says the check did not finish when the value in a state cannot be worked out', async () => {
 		const score = rule('d', { expression: { predicates: { intact: { predicate: seal('intact') } }, formulas: { score: { type: { type: 'integer', min: '0', max: '9' }, expression: { op: 'if', condition: { predicate: 'intact' }, then: { noun: 'approvals' }, else: int('0') } } } } })
 		const { result, codes, messages } = await analyze([APPROVALS, score, SEND, INSPECT, condition('ok', 'sendParcel', 'refused', { op: 'gte', args: [{ formula: 'score' }, int('2')] }), condition('bad', 'inspectParcel', 'skipped', { op: 'lt', args: [{ formula: 'score' }, int('2')] })])
@@ -304,6 +391,51 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 		const guard = (name: string, value: boolean) => rule(name, { anchors: [{ lifecycleId: 'tmp:parcel', event: name, kind: 'condition' }], decisionTable: { key: `${name}Table`, inputs: ['intact'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'y', when: { intact: true }, then: { ok: value } }, { key: 'n', when: { intact: false }, then: { ok: !value } }], guards: [{ event: name, output: 'ok', values: [true] }] } })
 		const { result, codes } = await analyze([one('intact', seal('intact')), guard('send', true), guard('inspect', false)], guarded)
 		expect([result.applied, codes]).toEqual([true, []])
+	})
+})
+
+describe('a value the guard tables and the conditions left of a state both read (D405)', () => {
+	const analyze = async (extra: readonly SemanticOperation[], conditions: readonly string[]) => {
+		const { engine, ids } = await workspace([APPROVALS, noun('fragile', { type: 'boolean' }), define('d', { enough }), ...extra], parcel({ repair: false, drop: false, conditions }))
+		const index = await indexOf(engine)
+		const result = await guardAbstraction(ids['tmp:parcel']!, await stored(engine, 'lifecycle', ids['tmp:parcel']!), { world: indexWorld(index), lifecycles: indexLifecycleResolver(index) })
+		return [result.applied, result.findings.filter(item => item.code.includes('guard')).map(item => item.message.match(/The state (\S+)/u)?.[1] ?? item.message)]
+	}
+	/** 環境事件的 guard 表。`breaks` 決定事件，`notify` 只是同一張表的另一個輸出。 */
+	const guardTable = (name: string, inputs: readonly unknown[], rules: readonly (readonly [Readonly<Record<string, unknown>>, boolean, boolean])[], extra: Readonly<Record<string, unknown>> = {}) => rule(`${name}Rule`, { anchors: [{ lifecycleId: 'tmp:parcel', event: name, kind: 'condition' }], decisionTable: { key: `${name}Table`, inputs, outputs: [{ key: 'breaks', type: { type: 'boolean' } }, { key: 'notify', type: { type: 'boolean' } }], hitPolicy: 'first', rules: rules.map(([when, breaks, notify], at) => ({ key: `r${at}`, ...(Object.keys(when).length > 0 ? { when } : {}), then: { breaks, notify } })), guards: [{ event: name, output: 'breaks', values: [true] }], ...extra } })
+	const onlyNotify = guardTable('damage', ['fragile', 'enough'], [[{ fragile: true, enough: true }, true, true], [{ fragile: true }, true, false], [{}, false, false]])
+	const ready = all(seal('intact'), { predicate: 'enough' })
+	const few = condition('few', 'inspectParcel', 'skipped', all(seal('intact', 'broken'), not({ predicate: 'enough' })))
+
+	it('tells its two values apart when a guard table reads it but does not decide the event by it', async () => {
+		// 核准夠、封條好的就寄得出去；`enough` 在 damage 的表只決定另一個輸出。
+		expect(await analyze([onlyNotify, SEND, condition('ok', 'sendParcel', 'refused', ready)], ['damage'])).toEqual([true, []])
+		// 還是同一個變數：寄出表示核准夠，不夠才檢查的走不到。
+		expect(await analyze([onlyNotify, SEND, INSPECT, condition('ok', 'sendParcel', 'refused', ready), few], ['damage'])).toEqual([true, ['trip=inspected']])
+	})
+
+	it('does so where only guard tables read the state', async () => {
+		const send = guardTable('send', ['ready'], [[{ ready: true }, true, false], [{}, false, false]])
+		expect(await analyze([onlyNotify, define('r', { ready }), send], ['damage', 'send'])).toEqual([true, []])
+	})
+
+	it('does so where no rule of the guard table looks at the column', async () => {
+		const unused = guardTable('damage', ['fragile', 'enough'], [[{ fragile: true }, true, false], [{}, false, false]])
+		expect(await analyze([unused, SEND, condition('ok', 'sendParcel', 'refused', ready)], ['damage'])).toEqual([true, []])
+	})
+
+	it('judges the combinations a guard table allows only where the state is known', async () => {
+		// 表宣告不會發生的組合讀到狀態：要在快照上看，不能先拿掉整組值。
+		const states = define('s', { intact: seal('intact'), broken: seal('broken') })
+		const send = guardTable('send', ['intact', 'broken'], [[{ intact: true, broken: false }, true, false], [{ intact: false, broken: true }, false, false]], { infeasible: [{ when: { intact: true, broken: true }, why: '不會同時。' }, { when: { intact: false, broken: false }, why: '一定是其中一個。' }] })
+		expect(await analyze([states, send], ['send'])).toEqual([true, []])
+	})
+
+	it('keeps them related where the guard table decides the event by it', async () => {
+		const used = guardTable('damage', ['fragile', 'enough'], [[{ fragile: true, enough: true }, true, true], [{}, false, false]])
+		expect(await analyze([used, SEND, condition('ok', 'sendParcel', 'refused', ready)], ['damage'])).toEqual([true, []])
+		// 核准不夠才寄、壞了才檢查：封條要核准夠才會壞，走不到 inspected。
+		expect(await analyze([used, SEND, INSPECT, condition('ok', 'sendParcel', 'refused', all(seal('intact'), not({ predicate: 'enough' }))), condition('bad', 'inspectParcel', 'skipped', seal('broken'))], ['damage'])).toEqual([true, ['trip=inspected']])
 	})
 })
 

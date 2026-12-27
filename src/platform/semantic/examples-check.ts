@@ -1340,12 +1340,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const state = snapshotAt(step)?.find(item => sameMember(item.member, member))?.state
 				return state === undefined ? { missing: `the state of ${memberName(eventPath!.lifecycleId, member)}` } : { value: state }
 			}
-			// 沿定義讀這份 Lifecycle 狀態的欄（D503 (3)）：那一步的狀態代進去就有值的用它；還要看那個操作的參數的投影掉；其他的照那一步的狀態求值。
+			// 沿定義讀這份 Lifecycle 狀態的欄（D503 (3)）：那一步的狀態代進去就有值的用它；還要看那個操作的參數的投影掉；代不出來的也是（11 §7.4：讀到參數的欄投影掉）；其他的照那一步的狀態求值。
 			const follows = pathDerived.stateful.get(key)
 			if (follows && follows.params.size > 0) {
 				const at = await sourceAtState(world, follows.source, eventPath!.lifecycleId, snapshotAt(step) ?? [], context.lifecycleDomains)
 				if (at.status === 'value') return { value: at.value }
-				if (at.status === 'unknown') return { failed: `${display} also depends on the params of the operation, and ${at.reason}` }
+				if (at.status === 'unknown') return 'free'
 				const reads = nounsInCondition(world, at.condition)
 				if (!reads || [...reads].some(noun => follows.params.has(noun))) return 'free'
 			}

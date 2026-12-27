@@ -490,11 +490,16 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 	const { world, lifecycles } = context
 	const result = rows.map(() => new Map<string, ValueAtRow>())
 	const nameOf = ({ kind, target }: StatefulSource) => kind === 'output' ? outputName(world, target) : world.keyOf(target) ?? target
-	/** 一個條件是哪個變數；沒有的加進去。只是一個 Predicate 時和直接讀它的欄是同一個變數。 */
+	/**
+	 * 一個條件是哪個變數；沒有的加進去。只是一個 Predicate 時和直接讀它的欄是同一個變數。這裡看的是「它是不是 true」，所以變數早就有時也要加上這個條件：
+	 * 別的讀者可能一個條件都沒有（guard 表有這一欄，但不影響事件會不會發生），少了它 {@link classesOf} 只留一個值，另一個值永遠試不到，走得到的狀態會說成走不到。
+	 */
 	const variableOf = (condition: unknown, source: StatefulSource): string => {
 		const predicate = isRecord(condition) && Object.keys(condition).length === 1 && typeof condition.predicate === 'string' ? condition.predicate : undefined
 		const key = predicate === undefined ? `condition\u0000${canonicalJsonStringify(condition)}` : guardVariableKey('predicate', predicate)
-		if (!variables.has(key)) {
+		const known = variables.get(key)
+		if (known) known.conditions.push(true)
+		else {
 			const parts = [...variables.values()].filter(item => item.key.startsWith('condition\u0000')).length
 			variables.set(key, { key, display: predicate === undefined ? `condition ${parts + 1} left of ${nameOf(source)} once the state is known` : world.keyOf(predicate) ?? predicate, label: value => value === true ? 'true' : 'false', type: { type: 'boolean' }, conditions: [true] })
 		}
@@ -533,7 +538,8 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 				budget.yielded = performance.now()
 			}
 			const at = await sourceAtState(world, source, lifecycleId, rows[group[0]!]!, lifecycles)
-			if (at.status === 'unknown') return { reason: `the guards read ${nameOf(source)}, which changes with the state of this Lifecycle, and ${at.reason}` }
+			// 還讀操作的參數時代不出來就投影掉（11 §7.4：讀到參數的欄投影掉），只會放寬。
+			if (at.status === 'unknown' && params.size === 0) return { reason: `the guards read ${nameOf(source)}, which changes with the state of this Lifecycle, and ${at.reason}` }
 			resolved.push({ rows: group, at })
 		}
 		/** 剩下的條件還要看操作的參數：每次呼叫各自取值，投影掉。讀到什麼不知道時也是。 */
