@@ -1,5 +1,5 @@
 // 隨機產生規格，只看驗算自己會不會壞：丟例外、反例重放不過、換一個不該有差的設定答案卻不同、時間或記憶體收不住。
-// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
+// 用法：node fuzz.mjs [第一個種子] [幾份] [總共幾毫秒]。環境變數 FEATS=1 另外印出每一種寫法出現幾份（feat.mjs）；GEN=gen、hap、ids、nums、comp、text、refs、tried、vals、lims 只用那一種產生器；PLAIN=1 只和 plain.mjs 比、不換寫法再問，gen、ids 每份快很多
 import { truth, replay, internals } from './oracle.mjs'
 import { Tally } from './feat.mjs'
 import { plain } from './plain.mjs'
@@ -212,8 +212,8 @@ function genNums(seed) {
   // 不看上限、走到正負 60 為止有沒有反例：有的話，不管給什麼上限都不能說成立
   const far = new Map([[start.join(), start]]); let broken = !ok(start)
   for (const v of far.values()) for (const q of rel) if (!broken && far.size < 20000 && (!q.guard || q.guard.is(v))) { const w = v.map((x, j) => used.has(j) && q.move[j] ? q.move[j].to ?? x + q.move[j].d : x); if (!w.some(x => Math.abs(x) > 60) && !far.has(w.join())) { far.set(w.join(), w); broken = !ok(w) } }
-  // 至少要看到多少（§5.1）：和它比的最大的數、起始值，再加 2（一次加二時加 4）；往負的方向一樣。和另一個會變的數比時沒有一個固定的數，不在這裡算
-  const comps = [...cs, ...rel.map(q => q.guard).filter(Boolean)], plainOnly = comps.every(c => c.on.length === 1), least = [0, 1].map(j => { const ds = rel.map(q => q.move[j]?.d).filter(d => d !== undefined), ns = [start[j], ...comps.filter(c => c.on[0] === j).map(c => c.k), ...(ds.length ? [] : rel.map(q => q.move[j]?.to).filter(n => n !== undefined))], room = d => d > 1 ? 2 * d : 2; return { up: Math.max(...ns) + room(Math.max(0, ...ds)), down: Math.min(...ns) - room(Math.max(0, ...ds.map(d => -d))) } })
+  // 至少要看到多少（§5.1）：和它比的最大的數、起始值，再加 2（一次加二時加 4）；往負的方向一樣。直接設成的數也要放得下，再加、再減一次也是（D571 (4)）。和另一個會變的數比時沒有一個固定的數，不在這裡算
+  const comps = [...cs, ...rel.map(q => q.guard).filter(Boolean)], plainOnly = comps.every(c => c.on.length === 1), least = [0, 1].map(j => { const ds = rel.map(q => q.move[j]?.d).filter(d => d !== undefined), ns = [start[j], ...comps.filter(c => c.on[0] === j).map(c => c.k), ...(ds.length ? [] : rel.map(q => q.move[j]?.to).filter(n => n !== undefined))], room = d => d > 1 ? 2 * d : 2; const tos = rel.map(q => q.move[j]?.to).filter(n => n !== undefined), inc = Math.max(0, ...ds), dec = Math.max(0, ...ds.map(d => -d)); return { up: Math.max(Math.max(...ns) + room(inc), ...tos.map(n => n + inc)), down: Math.min(Math.min(...ns) - room(dec), ...tos.map(n => n - dec)) } })
   const seen = new Map([[start.join(), start]]), hit = new Set(), up = [0, 0], down = [0, 0], shut = new Set(), stop = new Set()
   for (const v of seen.values()) for (const q of rel) if (!q.guard || q.guard.is(v)) {
     const w = v.map((x, j) => used.has(j) && q.move[j] ? q.move[j].to ?? x + q.move[j].d : x), over = [0, 1].filter(j => used.has(j) && past(w, j))
@@ -537,8 +537,8 @@ function genTried(seed) {
   const at = [...seen.values()], real = [...good2.values()], tried = { ...numbers, v: [...new Set([...at.map(e => e.v), ...(few.has('v') ? live : []).flatMap(q => q.to.n === 'v' ? at.map(e => e.v + q.to.c) : q.to.n ? numbers[q.p].map(x => x + q.to.c) : [q.to.c])])] } // 存進去之前試過的值，被條件擋掉的也算
   // 會變的整數被上限擋下來過：還要符合 D564 (1)
   const met = c => !c.reads.includes('v') || !hit || new Set(real.map(c.is)).size > 1 || real.some(e => !shut && e.v + up <= cap && c.x.c + (c.x.n ? e[c.x.n] : 0) === c.y.c + (c.y.n ? e[c.y.n] : 0))
-  // v 至少要看到多少：和它比的數裡試過的最大的、起始值，再加 2（一次加不只一時加兩倍）
-  const others = all.flatMap(c => [[c.x, c.y], [c.y, c.x]].filter(([x, y]) => x.n === 'v' && y.n !== 'v').flatMap(([x, y]) => (y.n ? numbers[y.n] : [0]).map(n => n + y.c - x.c))), step = Math.max(0, ...live.filter(q => q.to.n === 'v').map(q => q.to.c)), short = hit && cap < Math.max(v0, ...others) + (step > 1 ? 2 * step : 2)
+  // v 至少要看到多少：和它比的數裡試過的最大的、起始值，再加 2（一次加不只一時加兩倍）；直接設成的數，再加一次也要放得下（D571 (4)）
+  const others = all.flatMap(c => [[c.x, c.y], [c.y, c.x]].filter(([x, y]) => x.n === 'v' && y.n !== 'v').flatMap(([x, y]) => (y.n ? numbers[y.n] : [0]).map(n => n + y.c - x.c))), step = Math.max(0, ...live.filter(q => q.to.n === 'v').map(q => q.to.c)), puts = live.filter(q => q.to.n !== 'v').flatMap(q => (q.to.n ? numbers[q.p] : [0]).map(n => n + q.to.c)), short = hit && cap < Math.max(Math.max(v0, ...others) + (step > 1 ? 2 * step : 2), ...puts.map(n => n + step))
   const want = real.some(e => !good(e)) ? 'fails' : short || !cs.every(met) || all.some(c => open(c) && sidesOf(c, k => tried[k]).size < 2) || live.some(q => may.has(q) && !got.has(q) && q.guards.some(open)) ? 'unfinished' : 'holds'
   return { b, timed: false, kind, want, r: { numbers, wide: undefined, max: { v: cap } } }
 }
@@ -570,18 +570,46 @@ function genVals(seed) {
   if (how === 'stored' && cs.every(c => c.is(Object.fromEntries(ks.map(k => [k, F0 > 0 ? 1 : 0]))))) real = true
   return { b, timed: false, kind: 'invariant', real, how, r: { wide: undefined, size: 1, maxStates: 30000, maxMs: 8000, maxBytes: 4e8 } }
 }
-const GENS = { tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
+// 範圍自己決定時夠不夠大（17 章 §5.1，D571 (4)）：整數有加減也有直接設成的數、清單一次加好幾筆，另外改一個 boolean。和 plain 比，也比什麼範圍都不給的
+function genLims(seed) {
+  s0 = seed * 7919 + 13; for (let i = 0; i < 5; i++) rnd()
+  const b = [], sys = { per: 'system' }, bool = { type: 'boolean' }, ints = P(0.4) ? ['n', 'm'] : ['n'], lists = P(0.6) ? ['ls'] : [], down = P(0.4)
+  const noun = (key, type, initial) => b.push({ kind: 'noun', data: { key, type, initial, ...sys } })
+  noun('g', bool, false)
+  for (const k of ints) noun(k, down ? { type: 'integer' } : { type: 'integer', min: '0' }, String(ri(3)))
+  for (const k of lists) noun(k, { type: 'list', fields: { k: bool } }, Array.from({ length: ri(3) }, () => ({ k: P(0.5) })))
+  const size = { op: 'count', list: 'ls', as: 'r' }, num = () => lists.length && P(0.4) ? [size, L(ri(6))] : [N(pick(ints)), P(0.12) && ints[1] ? N('m') : L(ri(6) - (down ? 3 : 0))]
+  const test = () => { const [x, k] = num(); return o(pick(['eq', 'neq', 'lt', 'lte', 'gt', 'gte']), x, k) }
+  const move = k => pick([() => o('add', N(k), L(1)), () => o('add', N(k), L(1 + ri(3))), () => o('sub', N(k), L(1)), () => o('sub', N(k), L(1)), () => L(ri(12)), () => L(down ? -ri(12) : 4 + ri(8)), () => ints[1] ? o('add', N(ints[1 - ints.indexOf(k)]), L(ri(9))) : L(9)])()
+  for (let i = 0; i < 2 + ri(3); i++) {
+    const set = {}
+    for (const k of ints) if (P(0.55)) set[k] = move(k)
+    if (lists.length && P(0.5)) set.ls = { edit: { ...(P(0.25) ? { remove: { as: 'r', ...(P(0.5) ? { where: { field: 'k', of: 'r' } } : {}) } } : {}), add: Array.from({ length: 1 + ri(4) }, () => ({ record: { k: L(P(0.5)) } })) } }
+    if (P(0.35) || !Object.keys(set).length) set.g = L(P(0.85))
+    const guard = P(0.75) ? P(0.2) ? o('all', test(), test()) : test() : null
+    b.push({ kind: 'operation', data: { key: `op${i}`, params: [], outcomes: [{ key: 'no', kind: 'failure', changes: [] }, { key: 'ok', kind: 'success', changes: Object.keys(set) }] } })
+    b.push({ kind: 'rule', data: { anchors: [{ operationId: `op${i}`, kind: 'effect', outcome: 'ok' }, ...(guard ? [{ operationId: `op${i}`, kind: 'condition', outcome: 'no', predicate: `q${i}` }] : [])], expression: { effects: [{ outcome: 'ok', set }], ...(guard ? { predicates: { [`q${i}`]: { predicate: guard } } } : {}) } } })
+  }
+  const body = pick([() => o('not', N('g')), () => o('not', N('g')), test, () => o('any', o('not', N('g')), test())])(), kind = pick(['invariant', 'invariant', 'invariant', 'absence', 'reachability', 'recoverability'])
+  b.push({ kind: 'rule', data: { expression: { claims: { c: kind === 'absence' ? { kind, after: L(true), never: o('not', body) } : kind === 'reachability' ? { kind, assert: o('not', body) } : { kind, assert: body } } } } })
+  // 有放進來的操作（chosen.only）最多加幾筆，加上起始的，就是最少要放的筆數
+  const leastRows = ops => lists.length ? b.find(x => x.data.key === 'ls').data.initial.length + Math.max(1, ...b.flatMap(x => x.data.expression?.effects ? [ops.includes(x.data.anchors[0].operationId) ? x.data.expression.effects[0].set.ls?.edit.add.length ?? 0 : 0] : [])) : 0
+  return { b, timed: false, kind, lims: leastRows, r: { max: undefined, min: undefined, only: undefined, wide: undefined } }
+}
+const GENS = { lims: genLims, tried: genTried, vals: genVals, refs: genRefs, text: genText, gen, hap: genHap, ids: genIds, nums: genNums, comp: genComp }
 const tally = {}, times = [], feats = process.env.FEATS ? new Tally() : null
 const wants = {}
 let refs = 0, bad = 0, done = 0, boolEqs = 0, swaps = 0, counted = 0, enums = 0
 const splits = {}, vals = {}, plains = {}
 let gaps = 0 // 17 章 §5.1 沒有寫到的：另一個數先到上限，把會改到主張那個數的操作擋住了，「成立」（有列上限的限定）其實有反例
+const owns = {}
+let shut = 0 // 說成立、其實有反例，可是 unmet 寫出了操作的條件碰不到的門檻（17 章 §5.1：不改結論）
 let fewText = 0
 const idStats = { listed: [0, 0], not: [0, 0] }
 const rep = (seed, msg, x) => { bad++; console.log(`種子 ${seed}：${msg}`, JSON.stringify(x)?.slice(0, 700)) }
 for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
   const seed = S + i
-  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, r: own } = (GENS[process.env.GEN] ?? (seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
+  const { b, timed, kind, ids, want, split, real, how, broken, two, loose, lims, r: own } = (GENS[process.env.GEN] ?? (seed % 11 === 6 ? genLims : seed % 3 === 0 ? genHap : seed % 7 === 5 ? genIds : seed % 7 === 1 ? genNums : seed % 7 === 3 ? genComp : seed % 7 === 2 ? genText : seed % 7 === 4 ? genRefs : gen))(seed)
   const r1 = { only: 'all', subjects: 1 + (seed % 5 === 0 ? 1 : 0), max: { n: 2 }, min: { n: 0 }, size: seed % 4 === 0 ? { items: 1, log: 2 } : 1, wide: [0, 2], maxStates: 500, maxMs: 4000, maxBytes: 3e8, ...(timed && seed % 2 === 0 ? { tickSeconds: 3600 } : {}), ...own } // 沒有給一格多長的，驗算自己決定
   if (want) { const c = new internals.Shape(b).cone(b.at(-1).data.expression.claims.c); r1.only = { operations: [...c.ops], nouns: [...c.nouns] } } // 無關的數超出上限時不能擋住相關的（§6）
   if (process.env.PLAIN && plain(b, { size: 1 }).skip) continue
@@ -605,7 +633,20 @@ for (let i = 0; i < count && Date.now() - t00 < budgetMs; i++) {
     if (p.fails && p.holds) rep(seed, '列舉的程式自己矛盾')
     if ((mine === 'fails' && a.verdict === 'holds') || (mine === 'holds' && a.verdict === 'fails')) rep(seed, `一步一步列出來是 ${mine}，驗算是 ${a.verdict}（${kind}）`, [a.reason, a.cex])
   }
-  if (process.env.PLAIN) continue
+  // 什麼範圍都不給，驗算自己決定的夠不夠大：一步一步列出來有反例的，不能說成立
+  if (lims || !process.env.GEN || process.env.PLAIN) {
+    const ps = [1, 6].map(size => plain(b, { size, most: 1500, lim: 25 })).filter(p => !p.skip), z = ps.length ? truth(b, 'c', {}, { maxStates: 3000, maxMs: 4000 }) : null
+    if (z) {
+      const mine = ps.some(p => p.fails) ? 'fails' : ps.some(p => p.holds) ? 'holds' : '說不出來', k = `${mine}:${z.verdict}`
+      owns[k] = (owns[k] ?? 0) + 1
+      if (lims && z.chosen?.only && z.chosen.size.ls < lims(z.chosen.only.operations)) rep(seed, `清單只放 ${z.chosen.size.ls} 筆，至少要 ${lims(z.chosen.only.operations)}`)
+      if (ps.some(p => p.fails) && ps.some(p => p.holds)) rep(seed, '列舉的程式自己矛盾')
+      if (mine === 'fails' && z.verdict === 'holds' && z.unmet) shut++
+      else if ((mine === 'fails' && z.verdict === 'holds') || (mine === 'holds' && z.verdict === 'fails')) rep(seed, `一步一步列出來是 ${mine}，什麼範圍都不給時驗算是 ${z.verdict}（${kind}）`, [z.reason, z.chosen, z.cex])
+      if (z.cex && z.verdictIfGiven === (kind === 'reachability' ? 'holds' : 'fails')) { const p = replay(b, 'c', {}, z.cex, {}); if (!p.ok) rep(seed, `什麼範圍都不給，反例重放不過（${kind}）：${p.why}`, z.cex) }
+    }
+  }
+  if (process.env.PLAIN || lims) continue
   if (broken !== undefined) { // 沒有給上限的再問一次；不管給不給，有反例就不能說成立，沒有就不能說不成立
     const z = truth(b, 'c', {}, { maxStates: 3000, maxMs: 4000 }), k = `${broken ? '有' : '沒有'}反例：${z.verdict}`
     vals[k] = (vals[k] ?? 0) + 1
@@ -693,6 +734,7 @@ if (fewText) console.log('文字：對的規格因為只試了幾個值而沒有
 if (Object.keys(vals).length) console.log('驗算自己決定的值、上限', JSON.stringify(vals))
 if (gaps) console.log('兩個數一起變，另一個先到上限，有限定的成立其實有反例', gaps, '次')
 if (Object.keys(plains).length) console.log('另外一步一步列出來的:驗算的', JSON.stringify(plains))
+if (Object.keys(owns).length) console.log('另外一步一步列出來的:什麼範圍都不給的', JSON.stringify(owns), shut ? `；有反例卻說成立，寫了操作條件的門檻碰不到的 ${shut}` : '')
 if (Object.keys(splits).length) console.log('合成的和拆開的', JSON.stringify(splits))
 if (idStats.listed[0] + idStats.not[0]) console.log('編號：有列限定的 [一致或沒查完, 撞號時相反]', JSON.stringify(idStats.listed), '沒有列的', JSON.stringify(idStats.not))
 feats?.print()

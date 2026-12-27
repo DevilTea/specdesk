@@ -5,6 +5,7 @@
 // 兩個都不是 true 就是這裡也說不出來。清單的筆數照呼叫的人給的，放不下的那一步不走，記 cut，之後不說 holds（reachability、recoverability 不說 fails）。
 //
 // 名字：規格寫出來的，加上夠用的幾個別的。用不完的編號挑過就不能再挑，可是已經不在資料裡、主張也分不出來的，再拿來當新的沒有差別，只記分得出來的。
+// 沒有寫上下限的整數，加減到正負 lim 之外的那一步也不走，記 cut。
 // 只看主張說的那一個主體。別的主體會改到共用的資料時記 cut。
 
 const U = Symbol('不知道'), TOP = 'TOP', MOST = 3000
@@ -42,14 +43,19 @@ function send(c, s, ev, scope = []) {
   return [now, out]
 }
 
-export function plain(batch, { size, most = MOST }) {
-  try { return run(batch, size, most) } catch (e) { if (e instanceof Skip) return { skip: e.message }; throw e }
+export function plain(batch, { size, most = MOST, lim = Infinity }) {
+  try { return run(batch, size, most, lim) } catch (e) { if (e instanceof Skip) return { skip: e.message }; throw e }
 }
-function run(batch, size, most) {
+function run(batch, size, most, lim) {
   const of = k => batch.filter(b => b.kind === k).map(b => b.data), nouns = Object.fromEntries(of('noun').map(n => [n.key, n])), ops = of('operation'), lcs = of('lifecycle'), rules = of('rule'), lc = lcs[0]
   if (lcs.length > 1) throw new Skip('兩份 Lifecycle')
   const preds = Object.assign({}, ...rules.map(r => r.expression?.predicates ?? {})), claim = rules.map(r => r.expression?.claims?.c).find(Boolean), anchors = rules.flatMap(r => (r.anchors ?? []).map(a => ({ ...a, rule: r })))
   if ([...Object.values(nouns), ...lcs].some(d => d.per?.noun)) throw new Skip('主體用名詞指出來')
+  if (rules.some(r => r.decisionTable) || anchors.some(a => a.kind === 'choice' || (a.operationId && ['condition', 'permission'].includes(a.kind) && !a.outcome))) throw new Skip('決策表、挑的值的限制')
+  if (/"(pattern|maxLength)":/.test(JSON.stringify(Object.values(nouns).map(n => n.type)))) throw new Skip('文字的樣式') // 哪些值合型別，這裡不看
+  // 沒有寫上下限、數得完幾個才試的整數（參數、挑的值、設定），只有拿來當名字才看得完；和數字比、加減的不做
+  const wide = k => nouns[k]?.type.type === 'integer' && (nouns[k].type.min === undefined || nouns[k].type.max === undefined) && (!changed0.has(k) || !has(nouns[k], 'initial') || nouns[k].outside), changed0 = new Set(ops.flatMap(o => o.outcomes.flatMap(x => x.changes)))
+  { const see = x => { if (Array.isArray(x)) return x.forEach(see); if (x === null || typeof x !== 'object') return; if (['lt', 'lte', 'gt', 'gte', 'add', 'sub'].includes(x.op) && x.args.some(a => wide(a?.noun))) throw new Skip('沒有上下限的數字'); if (['eq', 'neq'].includes(x.op) && x.args.some(a => wide(a?.noun)) && x.args.some(a => a?.literal)) throw new Skip('沒有上下限的數字'); Object.values(x).forEach(see) }; see(batch.map(b => b.data)) }
   const hour = 2, dur = s => s === 'PT0S' ? 0 : Number(/^PT(\d)H$/.exec(s)?.[1] ?? NaN) * hour, clock = Object.values(nouns).find(n => n.outside === 'increasing')?.key, dues = anchors.filter(a => a.within), timed = !!clock || dues.length > 0
   const writes = o => new Set(o.outcomes.flatMap(x => x.changes)), changed = new Set(ops.flatMap(o => [...writes(o)])), kept = Object.keys(nouns).filter(k => k !== clock && (changed.has(k) || has(nouns[k], 'initial') || nouns[k].outside))
   if (JSON.stringify(batch).includes('"instant","value"')) throw new Skip('寫死的日期')
@@ -171,7 +177,7 @@ function run(batch, size, most) {
       for (const k of x.changes) {
         const set = info[o.key].effs.find(f => f.outcome === x.key && has(f.set, k))?.set[k]
         if (!set) throw new Skip('沒有寫 effect')
-        if (!set.edit) { v[k] = val(set, e); continue }
+        if (!set.edit) { v[k] = val(set, e); if (typeof v[k] === 'number' && Math.abs(v[k]) > lim) full = true; continue }
         let rows = val({ noun: k }, e)
         const { remove, change, add } = set.edit, hit = (z, r) => z.where ? val(z.where, { ...e, row: r }) : true
         if (remove) rows = rows.filter(r => hit(remove, r) !== true)

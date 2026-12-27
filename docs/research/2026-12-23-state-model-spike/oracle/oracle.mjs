@@ -2032,6 +2032,7 @@ class Model extends Shape {
     this.cap = { max: { ...this.cfg.max }, min: { ...this.cfg.min } }
     this.pastBy = new Set() // 真的被擋下來過的：「名詞↑」「名詞↓」
     this.rows = new Map() // 清單 → 主張以外的條件要幾筆才碰得到
+    this.points = [] // 主張以外的條件，剛好相等時清單有幾筆、會變的整數是多少：{ n, lo, hi }
     const claim = this.cfg.claim
     if (!claim || this.cfg.replay || this.cfg.noCounterCap) return
     const bare = k => k[0] === 'n' ? k : k.replace(/@[^@]*$/, ''), CMP = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'], asked = new Set(claim.for ?? []), sums = []
@@ -2074,7 +2075,7 @@ class Model extends Shape {
       if (busy.includes(slot)) return within(ends(starts(slot)), t)
       if (slot[0] === 'n' && !this.changed.has(key)) return ends([...starts(slot), ...this.tried(key)])
       const list = from.get(slot) ?? [], r = join([starts(slot), ...list.filter(e => !self(e, slot)).map(e => total(e, [...busy, slot]))])
-      if (slot[0] === 'n' && laps(slot).length) { const b = need(key, busy); return within([Math.min(r[0], b.down), Math.max(r[1], b.up)], t) }
+      if (slot[0] === 'n' && laps(slot).length) { const b = need(key, busy); return within([Math.min(r[0] - b.less, b.down), Math.max(r[1] + b.more, b.up)], t) } // 從設成的數再加、再減一次也要放得下
       return within(r, t)
     }
     const total = (e, busy) => [...e.v].reduce(([a, b], [k, c]) => { const [lo, hi] = range(k, busy); return c > 0 ? [a + c * lo, b + c * hi] : [a + c * hi, b + c * lo] }, [e.c, e.c])
@@ -2105,20 +2106,27 @@ class Model extends Shape {
       const slot = `n:${n}`, now = [...busy, slot], base = [...starts(slot), ...all.flatMap(({ e }) => meets(e, slot, now))], [lo, hi] = ends(base)
       const step = join(laps(slot).map(e => total(e, now)))
       const room = d => d > 1 ? 2 * d : 2
-      return { up: hi + room(step[1]), down: lo - room(-step[0]) }
+      return { up: hi + room(step[1]), down: lo - room(-step[0]), more: Math.max(0, step[1]), less: Math.max(0, -step[0]) }
     }
     for (const n of this.stored) if (this.relevant(n) && this.changed.has(n) && this.base(this.nounType(n))?.type === 'integer' && !this.nameN(n)) {
-      const b = need(n), [lo, hi] = of(this.nounType(n))
-      if (!laps(`n:${n}`).length) { const r = range(`n:${n}`, []); b.up = Math.max(b.up, r[1]); b.down = Math.min(b.down, r[0]) } // 只會設成某個數的：設得到的都要放得下，不然同一次操作改的別的東西也看不到
+      const b = need(n), [lo, hi] = of(this.nounType(n)), r = range(`n:${n}`, [])
+      b.up = Math.max(b.up, r[1]); b.down = Math.min(b.down, r[0]) // 操作會直接設成的數都要放得下（D571 (4)），不然那個操作一次都做不成，它改的別的東西也看不到
       this.bounds.set(n, { up: Math.min(b.up, hi), down: Math.max(b.down, lo) })
       if (this.counterCap.has(n) || !laps(`n:${n}`).length) continue
       if (hi === Infinity) this.cap.max[n] ??= b.up
       if (lo === -Infinity) this.cap.min[n] ??= b.down
     }
+    for (const { e, mine } of all) if (!mine) for (const k of e.v.keys()) if (k[0] === 'c' || (k[0] === 'n' && this.bounds.has(k.slice(2)))) { const v = meets(e, k, []); if (v.length) this.points.push({ n: k.slice(2), lo: Math.min(...v), hi: Math.max(...v) }) }
     for (const { e, mine } of all) if (!mine) for (const k of e.v.keys()) if (k[0] === 'c') { const l = k.slice(2), v = meets(e, k, []); if (v.length) this.rows.set(l, Math.max(this.rows.get(l) ?? 0, v[0] + this.maxAdd(l))) }
   }
   // 一個整數的參數、挑的值、設定試過的值
   tried(k) { return this.cands(k, { vals: {}, dates: this.datesAt(this.startNows()[0]) }).values.filter(v => typeof v === 'number') }
+  // 這些時刻裡，一份清單有過幾筆、一個整數有過多少：[最小, 最大]
+  span(n, ds, [lo, hi] = [Infinity, -Infinity]) {
+    const kind = this.nounKind.get(n), see = v => { const x = Array.isArray(v) ? v.length : v; if (typeof x === 'number') { lo = Math.min(lo, x); hi = Math.max(hi, x) } }
+    for (const d of ds) if (!d.top) if (kind) for (const i of d.subs[kind] ?? []) i && see(i.v[n]); else see(d.vals[n])
+    return [lo, hi]
+  }
   // 呼叫的人給的上限比照文字算的緊，而且真的擋下來過
   tight() {
     const out = []
@@ -4334,8 +4342,14 @@ const claimOf = (batch, key) => {
 // 只留一份規格的圖，而且加起來不超過記憶體上限的一半：每張圖都很大，留太多會用完記憶體
 const cache = { batch: null, slots: new Map(), bytes: 0 }
 function dropGraphs() { cache.slots.clear(); cache.bytes = 0; if (BUD) BUD.bytes = 0 }
-// 每份清單各自的筆數，至少比自己的起始清單多一筆（§5.1），給的比較小時自動提高
-function graphFor(batch, options, range, claimKey, forNouns, tracked, world = {}, shape = null) {
+// 一份清單至少要放幾筆：比起始清單多出一次操作最多會加的筆數（§5.1，D571 (4)），不然那個操作一次都做不成。只看放進來的操作
+function leastRows(shape, range, n) {
+  let most = 1
+  for (const m of shape.info.values()) if (!range.only?.operations || range.only.operations.includes(m.key)) for (const s of m.sets) if (s.noun === n.key) most = Math.max(most, s.x.edit?.add?.length ?? 0)
+  return (Array.isArray(n.initial) ? n.initial.length : 0) + most
+}
+// 每份清單各自的筆數，至少 leastRows，給的比較小時自動提高
+function graphFor(batch, options, range, claimKey, forNouns, tracked, world = {}, shape = new Shape(batch)) {
   if (cache.batch !== batch) { dropGraphs(); cache.batch = batch }
   const c = cache.slots
   const key = JSON.stringify([{ ...range, runs: undefined, maxMs: undefined, maxBytes: undefined }, claimKey, forNouns, tracked, world])
@@ -4343,7 +4357,7 @@ function graphFor(batch, options, range, claimKey, forNouns, tracked, world = {}
     if (c.size > 8 || (BUD && cache.bytes > BUD.max / 2)) dropGraphs()
     const lists = batch.filter(x => x.kind === 'noun' && x.data.type.type === 'list').map(x => x.data)
     const z = range.size ?? ROWS, low = typeof z === 'number' ? z : Math.min(...Object.values(z))
-    const size = lists.length ? Object.fromEntries(lists.map(n => [n.key, Math.max((typeof z === 'number' ? z : z[n.key]) ?? low, (Array.isArray(n.initial) ? n.initial.length : 0) + 1)])) : low
+    const size = lists.length ? Object.fromEntries(lists.map(n => [n.key, Math.max((typeof z === 'number' ? z : z[n.key]) ?? low, leastRows(shape, range, n))])) : low
     const m = new Model(batch, options, { size, tick: range.tickSeconds, fine: range.fine, numbers: range.numbers, wide: range.wide ?? null, extraNames: range.extraNames ?? 2, forNouns, tracked, only: range.only, noCounterCap: range.noCounterCap, subjects: range.subjects ?? 1, max: range.max, min: range.min, claim: claimOf(batch, claimKey), shape, ...world })
     c.set(key, { m, g: null })
   }
@@ -4381,7 +4395,7 @@ function scoped(range, shape, claim) {
   return { ...range, only: { operations: [...c.ops], nouns: [...c.nouns] }, scoped: true }
 }
 // ── 範圍沒給的，照 §5.1、§5.2 自己決定 ──
-// 清單：每份先 ROWS 筆（文字只寫「先都試 N 筆」，沒有寫幾筆，這裡取 2），至少比起始清單多一筆；三種情況一次只把一份清單加一筆再問，直到有結論、加了 MORE 次或用完預算。
+// 清單：每份先 ROWS 筆（文字只寫「先都試 N 筆」，沒有寫幾筆，這裡取 2），至少 leastRows；三種情況一次只把一份清單加一筆再問，直到有結論、加了 MORE 次或用完預算。
 // 主體：先放 1 個，沒有查完而且別的主體有關係時放 2 個，再放 3 個。
 // 時間：一格照 setTick；成立時另外用細一倍的再問一次，兩種都成立才算。
 // 有給的照給的，可是一格比照文字算的粗時不能說成立（truthIn），剛好或細不到一倍時照樣要再問細一倍的。
@@ -4396,9 +4410,9 @@ function decide(batch, claimKey, options, range, shape) {
   const bySize = rg => {
     let r = ask(rg); used = rg
     if (rg.size !== undefined || !lists.length || !open(r)) return r
-    const start = n => (Array.isArray(n.initial) ? n.initial.length : 0) + 1, all = k => Object.fromEntries(lists.map(n => [n.key, Math.max(k, start(n))]))
-    if (['reachability', 'recoverability'].includes(claim.kind) && (r.overLists ?? []).some(k => lists.some(n => n.key === k))) { // 範圍裡走不到：從每份 1 筆開始，一次只加其中一份
-      const seen = new Set(), todo = [all(1)]
+    const all = k => Object.fromEntries(lists.map(n => [n.key, Math.max(k, leastRows(shape, rg, n))]))
+    if (['reachability', 'recoverability'].includes(claim.kind) && (r.overLists ?? []).some(k => lists.some(n => n.key === k))) { // 範圍裡走不到：從每份最少的筆數開始，一次只加其中一份
+      const seen = new Set(), todo = [all(0)]
       for (let i = 0; i < 4 * MORE && todo.length; i++) {
         const size = todo.shift(), a = tryMore(r, () => ask(quick({ ...rg, size })))
         if (a.verdict === 'holds' || a.verdict === 'fails') { used = { ...rg, size }; return a }
@@ -4438,9 +4452,9 @@ function decide(batch, claimKey, options, range, shape) {
 // 說成立，可是和主張有關的條件要的筆數（「紀錄滿 3 筆時」）還放不下：那幾份清單各多放一筆再問一次（§5.1「筆數怎麼選」）。
 // 找得到反例就回反例；不然結論照舊（§5.1：操作條件裡的門檻不改結論），unmet 寫哪一份清單碰不到、要幾筆
 function oneMore(batch, claimKey, options, range, shape, r) {
-  if (r.verdict !== 'holds' || !r.unmet || r.cex) return r
+  if (r.verdict !== 'holds' || !r.unmet?.some(u => u.size !== undefined) || r.cex) return r
   const z = range.size ?? ROWS, low = typeof z === 'number' ? z : Math.min(...Object.values(z)), lists = batch.filter(x => x.kind === 'noun' && x.data.type.type === 'list').map(x => x.data.key)
-  const size = Object.fromEntries(lists.map(k => [k, (r.unmet.find(u => u.list === k)?.size ?? ((typeof z === 'number' ? z : z[k]) ?? low) - 1) + 1]))
+  const size = Object.fromEntries(lists.map(k => [k, (r.unmet.find(u => u.list === k && u.size !== undefined)?.size ?? ((typeof z === 'number' ? z : z[k]) ?? low) - 1) + 1]))
   try {
     const more = truthIn(batch, claimKey, options, { ...range, size, runs: undefined }, shape)
     return more.verdict === 'fails' || more.verdict === 'holds' ? more : r
@@ -4474,6 +4488,7 @@ function truthIn(batch, claimKey, options, range, shape) {
   const counts = Object.fromEntries([...m0.kinds.values()].filter(q => !q.made).map(q => [q.id, range.subjects ?? 1]))
   const thr = new Map() // 門檻：每一組 for 各自看，有一個時刻碰到就算
   const tried = claim.kind === 'reachability' ? null : new Tried(m0, claim) // §5.1、D566
+  const spans = new Map() // 操作條件裡比的清單、整數走到過多少
   const tight = new Set(), unmet = new Map() // 給得太小的上限；操作條件裡碰不到的筆數門檻
   const spent = (why, f) => { complete = false; unfinished ??= { reason: `用完預算（${why}）`, f } }
   scan: for (const [fi, f] of combos.entries()) {
@@ -4504,6 +4519,7 @@ function truthIn(batch, claimKey, options, range, shape) {
       if (m.guessed) limits.add('guessed')
       if (claim.kind !== 'reachability') for (const x of m.tight()) tight.add(x)
       for (const [l, z] of m.rows) if (overLists.has(l) && z > m.sizeOf(l)) unmet.set(l, { has: m.sizeOf(l), need: z })
+      for (const { n } of new Map(m.points.map(p => [p.n, p])).values()) spans.set(n, m.span(n, g.nodes.map(x => x.data), spans.get(n)))
       if (m.timed) limits.add('time')
     }
     if (g.nodes.length < 300) range.runs?.push({ m, g, f }) // 只給 fuzz 用
@@ -4545,7 +4561,14 @@ function truthIn(batch, claimKey, options, range, shape) {
   if (!unfinished && tight.size) unfinished = { reason: `上限給得太小：${[...tight].join('、')}（17 章 §5.1）`, f: {} }
   if (tried && !unfinished && judged.size) { const why = tried.gap(); if (why) unfinished = { reason: `碰不到門檻：${why}`, f: {} } }
   own.more = uniq([...[...thr.values()].filter(t => t.stopped && !t.met).flatMap(t => t.rows ?? []), ...[...unseen.values()].flatMap(s => [...s])]).filter(k => m0.nounType(k)?.type === 'list')
-  const extra = { ...own, ...(unmet.size ? { unmet: [...unmet].map(([l, z]) => ({ list: l, size: z.has, need: z.need })) } : {}), states, limits: [...limits], overLists: [...overLists], guessedStart: limits.has('guessed') }
+  // 有步驟被任何一個限定擋下來過（例如主體只放 2 個），操作的條件要的筆數、數字就走不到：照樣寫出來，不改結論
+  const missed = [...unmet].map(([l, z]) => ({ list: l, size: z.has, need: z.need })), far = new Map()
+  if (overLists.size) for (const { n, lo, hi } of m0.points) {
+    const [a, b] = spans.get(n) ?? [], k = lo > b ? `${n}↑` : hi < a ? `${n}↓` : null
+    if (k && !unmet.has(n)) far.set(k, { [m0.nounType(n).type === 'list' ? 'list' : 'noun']: n, seen: b === -Infinity ? null : lo > b ? b : a, need: lo > b ? Math.max(lo, far.get(k)?.need ?? lo) : Math.min(hi, far.get(k)?.need ?? hi) })
+  }
+  missed.push(...far.values())
+  const extra = { ...own, ...(missed.length ? { unmet: missed } : {}), states, limits: [...limits], overLists: [...overLists], guessedStart: limits.has('guessed') }
   if (unfinished) return guess({ verdict: 'unfinished', reason: Object.keys(unfinished.f).length ? `${unfinished.reason}（for ${JSON.stringify(Object.fromEntries(Object.entries(unfinished.f).map(([k, v]) => [k, decInt(v) ?? v])))}）` : unfinished.reason, vacuous: false, complete, ...extra })
   if (!judged.size) return guess({ verdict: 'unfinished', reason: '沒有任何起點符合 assume', vacuous: false, complete, ...extra })
   const out = { verdict: 'holds', reason: '範圍全部看完，沒有反例', vacuous: !touched, complete, ...extra, unseen: [...unseen].map(([operationId, over]) => ({ operationId, over: [...over] })) }

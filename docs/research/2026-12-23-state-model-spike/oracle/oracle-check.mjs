@@ -3698,6 +3698,20 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   const set5 = [noun('a', int(), { initial: '0', ...sys }), noun('b', int(0), { initial: '0', ...sys }), op('put', [], ok(['a', 'b']), no()), cond('put', o('neq', N('a'), L(-2))), eff('put', { a: L(5), b: o('add', N('b'), L(1)) }), inv(o('lte', N('b'), L(1)))]
   same('上限 只會設成某個數', set5, 'fails', { max: { a: 5 } }); tooTight('上限 只會設成某個數給 2', set5, { max: { a: 2 } }, 5)
 
+  // 操作會直接設成的數也要放得下（D571 (4)）：加減的數只和 0 比，上限只有 2 的話 refill 一次都做不成，g 有沒有變看不到
+  const g0 = noun('g', B, { initial: false, ...sys }), fill = (n, to, extra = []) => [g0, ...extra, op('fill', [], ok([n, 'g']), no()), cond('fill', o('eq', N(n), L(0))), eff('fill', { [n]: to, g: L(true) }), inv(not(N('g')))]
+  const sell = [noun('n', int(0), { initial: '0', ...sys }), ...step('n', -1, 'dec', o('gt', N('n'), L(0)))], rise = [noun('n', int(), { initial: '0', ...sys }), ...step('n', 1, 'inc', o('lt', N('n'), L(0)))]
+  same('上限 加減又直接設成 10', [...sell, ...fill('n', L(10))], 'fails', { max: { n: 10 } }); tooTight('上限 加減又直接設成 10 給 9', [...sell, ...fill('n', L(10))], { max: { n: 9 } }, 10)
+  same('下限 加減又直接設成 -10', [...rise, ...fill('n', L(-10))], 'fails', { min: { n: -10 } }); tooTight('下限 加減又直接設成 -10 給 -9', [...rise, ...fill('n', L(-10))], { min: { n: -9 } }, -10)
+  // 設成 10 之後，超過 5 才能加一、壞掉：和 5 比的只要 7，從 10 再加一次要到 11
+  const over5 = [noun('n', int(0), { initial: '0', ...sys }), bad, op('set', [], ok(['n']), no()), cond('set', o('eq', N('n'), L(0))), eff('set', { n: L(10) }), op('inc', [], ok(['n', 'bad']), no()), cond('inc', o('gt', N('n'), L(5))), eff('inc', { n: o('add', N('n'), L(1)), bad: L(true) }), inv(not(N('bad')))]
+  same('上限 設成 10 再加一', over5, 'fails', { max: { n: 11 } }); tooTight('上限 設成 10 再加一，給 10', over5, { max: { n: 10 } }, 11)
+  // 設成 m ＋ 8：m 最多看到 2 ＋ 2 ＝ 4，n 要到 12
+  const m8 = [...sell, ...fill('n', o('add', N('m'), L(8)), [noun('m', int(0), { initial: '0', ...sys }), ...step('m', 1, 'incm', o('lt', N('m'), L(2)))])]
+  same('上限 加減又設成 m ＋ 8', m8, 'fails', { max: { n: 12, m: 4 } }); tooTight('上限 加減又設成 m ＋ 8 給 7', m8, { max: { n: 7, m: 4 } }, 12)
+  // 對的規格：設成 10、只會往下減，最多 10；和主張的 10 比，10 ＋ 2 ＝ 12
+  same('上限 加減又直接設成 10，對的', [...sell, op('fill', [], ok(['n']), no()), cond('fill', o('eq', N('n'), L(0))), eff('fill', { n: L(10) }), inv(o('lte', N('n'), L(10)))], 'holds', { max: { n: 12 } })
+
   // 清單：最多 3 筆是對的，4 筆才看得完（剛好 3 筆，又還放得下 1 筆）。不寫條件時第 4 筆就錯
   const ls = noun('ls', { type: 'list', fields: { k: B } }, { initial: [], ...sys }), put = g => [ls, op('put', [], ok(['ls']), no()), eff('put', { ls: add({ k: L(true) }) }), ...(g ? [cond('put', g)] : [])]
   same('筆數 最多 3', [...put(o('lt', count('ls'), L(3))), inv(o('lte', count('ls'), L(3)))], 'holds', { size: 4 })
@@ -3712,11 +3726,35 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('範圍 條件要 3 筆，不給', rows(3), 'fails', none)
   for (const [k, size] of [[3, 1], [9, 1], [9, 3]]) { const a = tn(`範圍 條件要 ${k} 筆，給 ${size} 筆`, rows(k), 'holds', { ...none, size }); if (a) check(`範圍 條件要 ${k} 筆，給 ${size} 筆：寫出碰不到哪個`, a.unmet?.length === 1 && a.unmet[0].list === 'ls' && a.unmet[0].size < k && a.unmet[0].need > k && a.limits.includes('size'), a.unmet) }
 
+  // 一次加 3 筆：至少比起始多 3 筆，不然 imp 一次都做不成（D571 (4)）。給得更少時自動提高到那裡
+  const imp = (from, g, x = { g: L(true) }) => [noun('ls', { type: 'list', fields: { k: B } }, { initial: Array.from({ length: from }, () => ({ k: true })), ...sys }), op('imp', [], ok(['ls', ...Object.keys(x)]), no()), ...(g ? [cond('imp', g)] : []), eff('imp', { ls: add({ k: L(true) }, { k: L(true) }, { k: L(false) }), ...x })]
+  for (const from of [0, 1]) {
+    const b = [g0, ...imp(from, o('eq', count('ls'), L(from))), inv(not(N('g')))]
+    same(`筆數 一次加 3 筆，起始 ${from} 筆`, b, 'fails', { size: from + 3 })
+    for (const size of [1, 2, { ls: from + 2 }]) tn(`範圍 筆數 一次加 3 筆，起始 ${from} 筆，給 ${JSON.stringify(size)}`, b, 'fails', { ...none, size })
+  }
+  tn('範圍 筆數 一次加 3 筆，沒有條件', [g0, ...imp(0), inv(not(N('g')))], 'fails', none)
+  tn('範圍 筆數 一次加 3 筆，整份都放', [g0, ...imp(0), inv(not(N('g')))], 'fails', { ...none, only: 'all', size: 1 })
+  same('筆數 一次加 3 筆，走得到', [g0, ...imp(0, o('eq', count('ls'), L(0))), claim({ kind: 'reachability', assert: N('g') })], 'holds', { size: 3 })
+  // 空的才能加：最多 3 筆。剛好 3 筆、又還放得下一次（3 筆）要 6 筆；不寫條件時第二次就是 6 筆
+  same('筆數 一次加 3 筆，最多 3 筆', [...imp(0, o('eq', count('ls'), L(0)), {}), inv(o('lte', count('ls'), L(3)))], 'holds', { size: 6 })
+  same('筆數 一次加 3 筆，最多 3 筆，沒有檢查', [...imp(0, null, {}), inv(o('lte', count('ls'), L(3)))], 'fails', { size: 6 })
+
   // 主體：關掉別的變更集時，要知道它是不是還開著，放 2 個才查得出來（17 章 §5.1）
   const cs = { kind: 'lifecycle', data: { key: 'c', initial: 'open', states: { open: { on: { close: 'closed' } }, closed: { on: {} } } } }
   const opened = [cs, noun('n', int(), { initial: '0', ...sys }), op('make', [], ok(['n'], { creates: 'c' })), eff('make', { n: o('add', N('n'), L(1)) }), op('close', [], ok(['n'], { events: [{ lifecycleId: 'c', event: 'close', whenUnavailable: 'no' }] }), no()), eff('close', { n: o('sub', N('n'), L(1)) })]
   same('主體 開著的個數不小於 0', [...opened, inv(o('gte', N('n'), L(0)))], 'holds', { subjects: 2 })
   tn('範圍 主體 開著的個數不小於 0，只放 1 個', [...opened, inv(o('gte', N('n'), L(0)))], 'unfinished', { ...none, subjects: 1 })
+  // 操作的條件要 9 筆，碰不到：放 1 個、2 個主體時都要寫出來
+  { const b = [...opened, ...rows(9).slice(0, -1), inv(all(o('gte', N('n'), L(0)), not(N('bad'))))]
+    for (const [k, r] of [['不給', none], ['放 2 個', { ...none, subjects: 2, size: 1 }]]) { const a = tn(`範圍 主體 條件要 9 筆，${k}`, b, 'holds', r); if (a) check(`範圍 主體 條件要 9 筆，${k}：寫出碰不到哪個`, a.unmet?.length === 1 && a.unmet[0].list === 'ls' && a.unmet[0].need > 9, a.unmet) } }
+  // 每一輛車加一，加到 5 才壞；主體只放 2 個，走不到 5：不改結論，寫出 n 只到 2（§5.1）。清單也一樣：每一輛多一筆，是主體先放滿，不是清單
+  { const five = (name, x, g, want) => { const b = [cs, ...x, op('make', [], ok([x[0].data.key], { creates: 'c' })), ...g]; for (const [k, r] of [['不給', none], ['放 2 個', { ...none, subjects: 2 }]]) { const a = tn(`範圍 主體 ${name}，${k}`, b, 'holds', r); if (a) check(`範圍 主體 ${name}，${k}：寫出碰不到`, a.limits.includes('subjects') && JSON.stringify(a.unmet) === JSON.stringify([want]), a.unmet) } }
+    const n = noun('n', int(0), { initial: '0', ...sys })
+    five('加到 5 才壞', [n], [eff('make', { n: o('add', N('n'), L(1)) }), ...flag(o('gte', N('n'), L(5)))], { noun: 'n', seen: 2, need: 5 })
+    five('滿 5 筆才壞', [ls], [eff('make', { ls: add({ k: L(true) }) }), ...flag(o('gte', count('ls'), L(5)))], { list: 'ls', seen: 2, need: 5 })
+    const near = [cs, n, op('make', [], ok(['n'], { creates: 'c' })), eff('make', { n: o('add', N('n'), L(1)) }), ...flag(o('gte', N('n'), L(2)))]
+    tn('範圍 主體 加到 2 就壞', near, 'fails', { ...none, subjects: 2 }) }
   // 沒有檢查開著沒有就減：關第二次就小於 0
   same('主體 關兩次', [...opened.slice(0, 4), op('close', [], ok(['n'], { events: [{ lifecycleId: 'c', event: 'close', whenUnavailable: 'ok2' }] }), { key: 'ok2', kind: 'failure', changes: ['n'] }), eff('close', { n: o('sub', N('n'), L(1)) }), eff('close', { n: o('sub', N('n'), L(1)) }, 'ok2'), inv(o('gte', N('n'), L(0)))], 'fails', { subjects: 1 })
 
