@@ -105,6 +105,10 @@ describe('specdesk project while the server runs (D193)', { timeout: HEAVY_SERVE
 		expect(revoked.status, revoked.output).toBe(0)
 		expect((await fetch(`${server.origin}/api/projects/${server.project.slug}/workspace`, { headers: { authorization: `Bearer ${server.token}` } })).status).toBe(401)
 		expect((await specdesk(['project', 'token', 'list', slug, '--account', server.account.username])).stdout).toMatch(/revoked/u)
+		// 已經撤銷：失敗，不印「Revoked」（D545 (7)）。
+		const again = await specdesk(['project', 'token', 'revoke', slug, id!])
+		expect(again).toMatchObject({ status: 1, stderr: expect.stringContaining('already revoked or expired') })
+		expect(again.stdout).not.toContain('Revoked')
 		// CLI 不發 token：舊的 specdesk token 指令說明改用什麼，specdesk project token 沒有 create。
 		expect(await specdesk(['token', 'create', '--member', 'x'])).toMatchObject({ status: 2, stderr: expect.stringContaining('specdesk project token list|revoke <slug>') })
 		expect(await specdesk(['project', 'token', 'create', slug])).toMatchObject({ status: 2 })

@@ -44,6 +44,8 @@ import { numericBound, shownNumber, timeOf } from './time'
  *   遇到的那一個，可能在引用的定義裡。內部用：`own` 是公式的名稱時，那幾個公式也算它自己的。
  * - `settled`：這個公式、Predicate 或性質的求值不會因為 `collect` 並列第一的幾筆結果不同（`ORDER_TIED`）而失敗。證明的做法、`own` 的意思都和 `given` 相同：`own` 時引用的定義裡的
  *   並列當成選了其中一筆。
+ * - `divided`：這個 Predicate 自己寫的除法不會除以 0（D540）。先遇到別的失敗也不影響：它引用的公式和 Predicate 求不出值時當成有值，自己讀到沒有的值時也當成有值，
+ *   並列當成選了其中一筆，所以寫的順序不影響結果（own-reads.ts）。前提求不出值的輸入不算。引用的定義裡的除法不算它的。
  * - `property`：定義裡的這個性質成立（D361）：前提成立、第二組輸入在名詞的範圍裡、`holds` 求得出值時，`holds` 一定成立。
  *   前提寫在性質裡，不另外給 `assume`。
  * - `vacuous`：這個性質沒有任何輸入走得到 `holds`（前提不成立、第二組輸入超出範圍或求值失敗）。「反例」是一組走得到的
@@ -60,6 +62,7 @@ export type ExpressionClaim
 		| { readonly kind: 'given' | 'settled', readonly formula: string, readonly assume?: string, readonly own?: boolean | readonly string[] }
 		| { readonly kind: 'given' | 'settled', readonly predicate: string, readonly assume?: string, readonly own?: boolean }
 		| { readonly kind: 'given' | 'settled', readonly property: string, readonly own?: boolean }
+		| { readonly kind: 'divided', readonly predicate: string, readonly assume?: string }
 		| { readonly kind: 'property' | 'vacuous', readonly property: string }
 		| ExpressionFollowUpClaim
 
@@ -129,7 +132,7 @@ export type ExpressionRangesResult
 
 /** 讀進來的主張。 */
 export interface ClaimTarget {
-	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'given' | 'settled' | 'property' | 'vacuous' | 'fits' | 'linked'
+	readonly kind: 'always' | 'never' | 'range' | 'defined' | 'given' | 'settled' | 'divided' | 'property' | 'vacuous' | 'fits' | 'linked'
 	readonly formula?: string
 	readonly predicate?: string
 	readonly assume?: string
@@ -218,10 +221,10 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 }
 
 /** 只問求值會不會因為某一種原因失敗的主張，和那個原因。 */
-const FAILURE_CLAIMS = { given: 'VALUE_ABSENT', settled: 'ORDER_TIED' } as const
+const FAILURE_CLAIMS = { given: 'VALUE_ABSENT', settled: 'ORDER_TIED', divided: 'DIVISION_BY_ZERO' } as const
 type FailureClaim = keyof typeof FAILURE_CLAIMS
 export function asksFailure(kind: unknown): kind is FailureClaim {
-	return kind === 'given' || kind === 'settled'
+	return kind === 'given' || kind === 'settled' || kind === 'divided'
 }
 
 /** 問第二組輸入合不合法的主張（{@link ExpressionFollowUpClaim}）。 */
@@ -254,11 +257,13 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	const { kind, formula, predicate, assume, property, noun } = claim as Record<string, unknown>
 	if (asksFollowUp(kind))
 		return known('properties', property) ?? followUpClaimIssue(compiled, property as string, noun, kind) ?? { kind, property: property as string, ...(kind === 'linked' ? { noun: noun as string } : {}) }
-	if (kind === 'property' || kind === 'vacuous' || ((kind === 'defined' || asksFailure(kind)) && property !== undefined))
+	if (kind === 'property' || kind === 'vacuous' || ((kind === 'defined' || kind === 'given' || kind === 'settled') && property !== undefined))
 		return known('properties', property) ?? { kind, property: property as string }
-	const onFormula = kind === 'range' || ((kind === 'defined' || asksFailure(kind)) && formula !== undefined)
+	const onFormula = kind === 'range' || ((kind === 'defined' || kind === 'given' || kind === 'settled') && formula !== undefined)
 	if (kind !== 'always' && kind !== 'never' && kind !== 'range' && kind !== 'defined' && !asksFailure(kind))
 		return diagnostic('QUERY_INVALID', [], `Unknown claim kind ${JSON.stringify(kind)}`)
+	if (kind === 'divided' && predicate === undefined)
+		return diagnostic('QUERY_INVALID', [], 'The claim divided is about a predicate')
 	const issue = (onFormula ? known('formulas', formula) : known('predicates', predicate)) ?? (assume === undefined ? undefined : known('predicates', assume))
 	if (issue)
 		return issue
@@ -269,13 +274,14 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	}
 }
 
-/** 帶 `own` 的 `given`、`settled`：在改寫出來的定義上問（{@link ownReads}）。別的主張、不合法的主張是 undefined，照原本的路走。 */
+/** 帶 `own` 的 `given`、`settled`，和 `divided`：在改寫出來的定義上問（{@link ownReads}）。別的主張、不合法的主張是 undefined，照原本的路走。 */
 export function askedOwn(handle: ValidatedExpressionDefinition, claim: ExpressionClaim): OwnReads | undefined {
 	const compiled = getCompiled(handle)
-	if (!compiled || typeof claim !== 'object' || claim === null || !asksFailure(claim.kind) || !('own' in claim) || !claim.own)
+	if (!compiled || typeof claim !== 'object' || claim === null || !asksFailure(claim.kind) || compiled.copies)
 		return undefined
-	const target = readClaim(compiled, claim)
-	return 'code' in target ? undefined : ownReads(compiled, Array.isArray(claim.own) ? claim.own as readonly string[] : [], { ...target, kind: claim.kind })
+	const own = 'own' in claim ? claim.own : claim.kind === 'divided'
+	const target = own ? readClaim(compiled, claim) : undefined
+	return !target || 'code' in target ? undefined : ownReads(compiled, Array.isArray(own) ? own as readonly string[] : [], { ...target, kind: claim.kind })
 }
 
 export function readProofLimits(options: Partial<ExpressionProofLimits> | undefined): ExpressionProofLimits {
@@ -516,9 +522,12 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
 		const refuted = (target.kind === 'always' && item.value === false) || (target.kind === 'never' && item.value === true)
 		return { outcome: refuted ? 'counterexample' : 'holds' }
 	}
+	const { code, path } = item.diagnostic
+	// `divided` 只算自己寫的除法，引用的定義裡的（改寫時換不掉的）是別的原因。
+	if (target.kind === 'divided' && code === FAILURE_CLAIMS.divided && !(path[0] === 'predicates' && path[1] === target.predicate))
+		return { outcome: 'failed', diagnostic: item.diagnostic }
 	if (asksFailure(target.kind))
 		return { outcome: failureOutcome(target.kind, item.diagnostic), diagnostic: item.diagnostic }
-	const { code, path } = item.diagnostic
 	const refuted = target.kind === 'range'
 		? code === 'RESULT_OUT_OF_RANGE' && path.length === 2 && path[1] === target.formula
 		: target.kind === 'defined' && UNDEFINED.has(code)

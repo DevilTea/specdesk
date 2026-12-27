@@ -714,7 +714,8 @@ export class TokenService {
 	}
 
 	/**
-	 * 撤銷 token。封存中也可以（D197）；已經撤銷的 token 不再記一次。
+	 * 撤銷 token。封存中也可以（D197）。已經撤銷或到期的 token 是終點：回 `token.not_active`，不改也不記（D545 (7)）；只是現在不能用的
+	 * （超過平台目前的最長效期、擁有者停用過）還可能恢復，照樣撤銷。
 	 * - 擁有者撤銷自己的 token（22 §1.2）：只限 Workbench 的 session，不能用 token 管理自己的 token；
 	 * - 專案管理者撤銷成員的 token（D200）：Workbench 的 session，或這個專案帶 `project.admin` 的 token（和專案的 API 一樣，
 	 *   22 §1.2 的〔推得：D123〕）；
@@ -747,7 +748,13 @@ export class TokenService {
 				else if (isAdmin) reason = 'project_admin'
 				else throw notFound()
 			}
-			return revokeTokens(trx, { tokenIds: [current.id] }, { actor, reason, now: this.#now() })
+			const now = this.#now()
+			const finished = () => new TokenError('token.not_active', 'This token can no longer be used: it is already revoked or expired. Nothing changed.')
+			if (current.revoked_at !== null || now >= Number(current.expires_at)) throw finished()
+			const done = await revokeTokens(trx, { tokenIds: [current.id] }, { actor, reason, now })
+			// 專案那一列已經鎖住，不會有別的撤銷插進來；真的沒有寫到時也不能回成功。
+			if (done.length === 0) throw finished()
+			return done
 		})
 		this.#emitRevoked(revoked)
 		return this.#view(this.#db, await this.#readRow(this.#db, tokenId), this.#now())
