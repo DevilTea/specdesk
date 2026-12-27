@@ -7,9 +7,9 @@
 - 做什麼用：現在的檢查一次只看一個操作。「已接受的人數永遠不超過名額」「出貨失敗之後，最後一定會退款」要把資料和 Lifecycle 接在一起，從一開始一步一步走才檢查得到。模型由工具從操作、Rule、名詞和 Lifecycle 推出來，作者寫的是主張（§2）、系統保證會做的事（§3），和資料屬於誰（§1.1）。
 - **這一章是語意的權威**〔共識：D553〕：一份規格、一條主張，結論應該是什麼。實作和驗算不一致時，照 §1–§6 判斷哪一邊對；沒寫清楚就先改這裡。
 - 怎麼設計的、每一個選擇的理由、prototype 和驗算的結果、完整的例子在 [research/state-model](../research/state-model.md)；那一份不是權威。§1–§6 的編號和它原本的相同。
-- 標題和條目標的決定裡，D501–D503 是 owner 直接決定的；D553–D562 是照 owner 授權的建議定案（2026-12-25 的授權，D522、D532）。
+- 標題和條目標的決定裡，D501–D503 是 owner 直接決定的；D553–D563 是照 owner 授權的建議定案（2026-12-25 的授權，D522、D532）。
 - 主張說的「成立」「不成立」是對規格說的，不是對程式。驗算過的只是隨機的小規格和固定的題目，不是證明；沒有對照過的寫法見 §7。
-- 例子寫 `key`；存檔用 ID。欄位的細節還沒有定的，在 [plan/state-model](../../plan/state-model.md) §4。
+- 例子寫 `key`；存檔用 ID。欄位的形狀和錯誤碼在 §9。
 - 編號 17 原本是 Review 和渲染證據，2026-11-19 拆到 [27](../cross-cutting/27-review.md) 和 [14](14-ui-spec.md)（D32）。舊文字裡的「17 章」指的是那一章，和這一章無關。
 
 ## 1. 模型：狀態和往前一步〔共識：D501、D553〕
@@ -241,7 +241,7 @@
 **`assume`**（可省略）：只看它成立的起點和 `for` 的值。它只能讀執行中不會變的：`outside: fixed` 的名詞、寫了 `initial` 而沒有操作會改的設定、`for` 的名詞。用來寫設定之間的關係，例如「最少天數不超過最多天數」；寫法和性質的 `assume`（D361）相同。
 
 - `fixed` 的值從頭到尾都一樣，所以它屬於的主體還沒建立時，就是那個主體之後的值。`assume` 照這個值判斷：只看主張說的那一個主體建立時，值符合 `assume` 的走法。
-- `fixed` 又寫了 `initial` 的，主體還沒建立時就是 `initial`。
+- 寫了 `initial` 的設定，主體還沒建立時就是 `initial`。〔推得：D560、D563〕（原本寫「`fixed` 又寫了 `initial` 的」，但是 §4 不能這樣寫。）
 
 `for` 的某一組值沒有起點符合時，跳過那一組；每一組都沒有時，結論是沒有查完。
 
@@ -366,7 +366,7 @@
 | `free` | 隨時可能變成任何一個值 | 網路通不通、外部系統也會改的庫存 |
 | `increasing` | 只會往前走，只給 `instant`，一份規格最多一個 | 現在 |
 
-- 可以同時寫的組合：`free` 可以加 `initial`（一開始的值），也可以有操作會改它。`fixed` 不能有操作改，也不能寫 `initial`；`increasing` 兩者都不能。不合是 B 級。
+- 可以同時寫的組合：`free` 可以加 `initial`（一開始的值），也可以有操作會改它。`fixed` 不能有操作改，也不能寫 `initial`；`increasing` 兩者都不能。不合的，同一個名詞看得出來的是 A 級，要看操作才知道的（有操作會改 `fixed` 或 `increasing`）是 B 級〔共識：D563〕。
 - 沒寫的，主張讀到是 B 級，只限新寫的 `claims`；操作讀到就是不知道（§1.1）。`definedBy` 的名詞不用寫，看它讀的名詞。
 - **設定只查寫的那個值**，證據寫出來：「最多試 3 次時」。要查每一種設定，拿掉 `initial`，改寫 `outside: fixed`。
 
@@ -560,11 +560,13 @@
 
 其他問題的分級，照 D472，沒有新增級別：
 
-- A 級：`kind` 和欄位對不上、`whenExists` 指到不存在的或不是失敗的結果（和 `whenUnavailable` 指錯相同，D472、D489 (3)）。
-- B 級：主張讀到不知道怎麼變的名詞、`for` 列了存下來的名詞、`assume` 讀了會變的、`outside` 的組合不合、`happens`、`state` 或 `with` 指錯、`mustRun` 的 `outcome` 是外部決定的結果、`each` 列了不是參數也沒有碰到的主體、`each` 列了這個操作正要建立的那一種主體，而新的那一個不是由參數或非 `fresh` 的值指出來的（§3.1）、`per` 指到不存在的或存下來的名詞、不能寫 `per` 的名詞寫了、`creates` 建立寫了 `per` 指到另一份 Lifecycle 的、`creates` 建立用名詞指出來的主體而參數和這個結果挑的值都沒有那個名詞（§1.2）、`whenExists` 指的失敗結果列了 `changes`、`events`、`creates` 或 `choices`、`whenExists` 寫在不是用名詞指出來的主體上、寫了 `whenExists` 卻用不到（那個名詞是這個結果 `fresh` 挑的，或這個結果沒有 `creates`）、同一個操作建立一種主體又在別的結果改到同一種的、`for` 列了 `ref`。
+- A 級：`kind` 和欄位對不上、`{ state }` 或 `{ happens }` 寫在不能寫的地方、`whenExists` 指到不存在的或不是失敗的結果（和 `whenUnavailable` 指錯相同，D472、D489 (3)）、`initial` 不合自己的型別、同一個名詞看得出來的 `outside` 組合不合（`fixed` 或 `increasing` 加 `initial`、寫在 `definedBy` 的名詞上）、還沒有做到檢查的寫法（§9.1）〔共識：D563〕。
+- B 級：主張讀到不知道怎麼變的名詞、`for` 列了存下來的名詞、`assume` 讀了會變的、有操作會改 `outside` 是 `fixed` 或 `increasing` 的名詞、`initial` 不合沿用的型別或 `ref` 指不到、`happens`、`state` 或 `with` 指錯、`mustRun` 的 `outcome` 是外部決定的結果、`each` 列了不是參數也沒有碰到的主體、`each` 列了這個操作正要建立的那一種主體，而新的那一個不是由參數或非 `fresh` 的值指出來的（§3.1）、`per` 指到不存在的或存下來的名詞、不能寫 `per` 的名詞寫了、`creates` 建立寫了 `per` 指到另一份 Lifecycle 的、`creates` 建立用名詞指出來的主體而參數和這個結果挑的值都沒有那個名詞（§1.2）、`whenExists` 指的失敗結果列了 `changes`、`events`、`creates` 或 `choices`、`whenExists` 寫在不是用名詞指出來的主體上、寫了 `whenExists` 卻用不到（那個名詞是這個結果 `fresh` 挑的，或這個結果沒有 `creates`）、同一個操作建立一種主體又在別的結果改到同一種的、`for` 列了 `ref`。
 - D 級：沒有查完、前提碰不到、存下來的名詞沒寫 `initial`、`happens` 可能漏了 `with`、該寫 `per` 卻沒寫、不知道操作碰到的是哪一對主體、不知道有沒有碰到別種主體（§1.3）、要建立的主體可能已經有了而沒有寫 `whenExists`（§1.2）、保證沒有列主張說的主體（§3.1）、只寫了 `outcome` 的 `mustRun`（沒有人保證會去試）、有期限的保證做不完：`each` 有無限多件，或期限是 0（§6）。
 
 ### 5.5 `invariant` 的另一種證據：逐一檢查每一種步驟〔共識：D555〕
+
+**這一節沒有程式，也沒有驗算過，比過之前不用它的結論**（§7，D558 (4)）。
 
 走狀態限定數字和設定，不限步數。另一種做法限定筆數，但不限步數和數字：假設主張現在成立，用證明檢查再往前走一步之後仍然成立。§1.3 的每一種步驟都要查，少一種就不能寫這一句：
 
@@ -591,6 +593,43 @@
 | 不成立 | 成立 | 不成立。反例的筆數在逐一檢查看過的範圍裡時，是工具有錯 |
 
 例子：協作 84「版本數不超過上限」，走狀態時上限是 500 版，幾筆碰不到門檻，是沒有查完；逐一檢查把上限當成任意的數，4 版以內全部成立，所以結論是成立。
+
+### 5.6 沒有查完的原因〔共識：D563〕
+
+沒有查完是 `claim.check_incomplete`，每一筆帶 `reasons`：固定的**代碼**，加上**位置**。句子由代碼和位置產生，篩選和豁免看代碼和位置，不看句子。位置是資源 ID，和裡面的元素 ID 或欄位，不用陣列的第幾個，所以調整順序不影響。同一條主張可以有好幾個原因，全部列出來；同一個代碼、同一個位置只列一次。
+
+代碼〔推得：D555、D558、D559、D563〕：
+
+| 代碼 | 意思 | 位置 |
+| --- | --- | --- |
+| `construct_not_compared` | 用到沒有對照過的寫法（§7） | 那個寫法，另外帶是哪一種 |
+| `owner_missing` | 該寫 `per` 卻沒寫（§1.1） | 名詞 |
+| `start_guessed` | 起點是猜的：存下來的名詞沒寫 `initial`（§1.2） | 名詞 |
+| `assume_never_holds` | `for` 的每一組值都沒有起點符合 `assume`（§2） | 主張 |
+| `effect_missing` | `changes` 列了名詞，沒有 `effect` | 操作的結果、名詞 |
+| `value_unknown` | 其他不知道的值：`external`、求不出、沒有說怎麼變（§1.5） | 名詞，和讀到它的地方 |
+| `outcome_undecided` | 看不出選到哪個結果：只有文字的條件、決策表的缺口或矛盾、好幾個成功結果沒有表決定 | 條件或決策表；沒有表時是操作 |
+| `external_after_failed_condition` | 只靠條件不通過時的外部失敗才走得到（§1.4 第 5 點） | 操作的結果 |
+| `unavailable_unhandled` | 事件不可用，沒有 `whenUnavailable`，或換來換去繞圈 | 操作的結果、事件 |
+| `exists_unhandled` | 要建立的主體可能已經有了，沒有 `whenExists` | 操作的結果 |
+| `value_out_of_type` | 做完之後可能不合型別 | 操作的結果、名詞 |
+| `choice_impossible` | `choices` 挑不到符合限制的值 | 操作的結果、名詞 |
+| `subject_not_given` | 指出主體的選填參數或挑的值沒有值，結果又用到那個主體 | 操作的結果、名詞 |
+| `subject_unclear` | 看不出碰到的是哪一對主體，或有沒有碰到別種主體（§1.3） | 操作 |
+| `subjects_too_few` | 放的主體不夠多，不能說成立（§5.1） | 主體的 Lifecycle 或名詞 |
+| `threshold_not_reached` | 清單或數字碰不到門檻（§5.1） | 主張裡的那個比較，和清單或名詞 |
+| `fresh_not_exhausted` | 看不到 `fresh` 的值用完（§5.1） | 名詞 |
+| `duty_beyond_range` | 保證會做的事超出筆數、數字或主體的個數（§5.1） | 操作，和超出的清單或名詞 |
+| `values_not_covered` | 參數或 `each` 的值沒有試完，不能說「做不到」（§5.1、§5.3） | 操作、參數 |
+| `deadline_unbounded` | 期限之前要做無限多件，時間走不下去（§3.3、§5.1） | 操作 |
+| `not_found_in_range` | `reachability`、`recoverability` 在範圍裡找不到路，但是有限定；另外帶是哪幾項限定（§5.1），包括「編號之間當成不會重複」 | 主張 |
+| `time_grid` | 有時間的「走不到」「沒有路」不能靠格子說（§5.2） | 主張 |
+| `budget` | 用完預算，另外帶是 CPU 時間、狀態數還是記憶體 | 主張 |
+| `replay_mismatch` | 反例重放對不上（§5.3），是工具的錯 | 主張 |
+
+- 走法裡哪一步不確定，也用同一組代碼標。
+- 有原因對不到代碼，是工具的錯，不能只給一句話。加一種代碼要先改這張表。
+- §5.5 還不用，它的原因等做的時候再加。
 
 ## 6. 化簡〔共識：D555〕
 
@@ -660,13 +699,13 @@
 
 ## 7. 沒有對照過的寫法：一律沒有查完〔共識：D558〕
 
-獨立的驗算只看過一部分的寫法。主張牽連到的規格（§6「哪些算相關」）用到沒有對照過的寫法時，結論一律是**沒有查完**（D 級），寫出是哪一種寫法、在哪裡，例如「沒有查完：`amount` 是金額，這種寫法還沒有驗算過」。不照引擎的結論說成立、不成立或走不到，也不附引擎找到的反例。
+獨立的驗算只看過一部分的寫法。主張牽連到的規格（§6「哪些算相關」）用到沒有對照過的寫法時，結論一律是**沒有查完**（D 級），寫出是哪一種寫法、在哪裡（原因代碼 `construct_not_compared`，§5.6），例如「沒有查完：`amount` 是金額，這種寫法還沒有驗算過」。不照引擎的結論說成立、不成立或走不到，也不附引擎找到的反例。
 
 - 看的是**對照過的清單**：沒有列在下面的，就是沒有對照過。以後加新的運算、新的型別時，忘記改清單也只會多說沒有查完〔推得：D558〕。
 - 只看和主張有關的。不相關的操作用了別的寫法，不影響這條主張。判斷相不相關、碰到誰的時候，一樣可能用到沒有對照過的寫法讀到的名詞；看不出來就當成有關〔推得：D558〕。
 - 對照過之後才把它加進清單：驗算支援那種寫法，沒有用過的種子上結論相反 0 份，不同的都找到原因，而且先把相關的錯放回去，確認抓得到。加一種寫法要寫進這張表，並附結果檔〔推得：D553、D558〕。
 
-對照過的（2026-12-27，引擎 `5ea171dea`、驗算 `c2d1480b9`；隨機的規格裡真的出現過）：
+對照過的（2026-12-27，引擎 `5ea171dea`、驗算 `c2d1480b9`；隨機的規格裡真的出現過）。只代表那種寫法出現過，**不代表各種組合都比過**：
 
 | 哪裡 | 對照過的寫法 |
 | --- | --- |
@@ -737,9 +776,63 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 - `whenExists` 指的失敗結果不用有 Rule 給出，也是一個要有列的結果目標，和 `whenUnavailable` 相同。
 - 例子列裡看不出要建立的主體是不是已經有了，模型照「還沒有」算。模型算出的是建立主體的那個結果、期望值寫的是它的 `whenExists` 時，不算不符，是「已表達、模型不可驗」，這一列算 `whenExists` 那個結果的；沒有寫期望值的列不算。
 
-## 9. 怎麼接到其他地方、怎麼呈現〔草案〕
+## 9. 怎麼接到其他地方、怎麼呈現〔共識：D563〕
 
-還沒有定。依賴圖和 Impact、digest、覆蓋、交接、Workbench、MCP 各自的建議、理由和代價在 [plan/state-model](../../plan/state-model.md) §4；畫面的草稿在 [research/state-model](../research/state-model.md) §10。
+照 owner 授權的建議定案（2026-12-27）。每一項的理由和代價在 [plan/state-model](../../plan/state-model.md) §4；規則以這裡為準。**都還沒有實作**，最後一欄是排在哪一個 PR。
+
+### 9.1 欄位的形狀
+
+都是選填，存 ID，MCP 寫 `key`。`schemaVersion` 維持 1（D112）；舊版的 specdesk 讀到新欄位會拒絕。
+
+| 欄位 | 形狀 | 哪個 PR |
+| --- | --- | --- |
+| 名詞和 Lifecycle 的 `per` | `{ "lifecycleId": … }`、`{ "nounId": … }` 或 `"system"`。沒有簡寫 | 4a (1) |
+| 名詞的 `initial` | 和例子列的值同一種寫法，清單整份寫。`null` 是「沒有值」，只限選填的名詞；省略是「不知道」 | 4a (1) |
+| 名詞的 `outside` | `"fixed"`、`"free"`；`"increasing"` 到 4b 才收 | 4a (1)、4b |
+| 結果的 `whenExists` | 同一個操作的失敗結果的 ID，和 `whenUnavailable` 相同 | 4a (1) |
+| Rule 的 `expression.claims` | 元素的陣列：`{ id, key, title, kind, for?, assume?, when?, assert?, after?, until?, never? }`，`key` 的規則和 `properties` 相同 | 4a (3) 才收；`eventually` 到 4b |
+| 操作的錨點 `mustRun` | §3 | 4b |
+
+**還沒有做到檢查的，寫了就拒絕**：A 級 `semantic.not_supported_yet`，訊息說還沒做。在 4a (3) 之前是整個 `claims`，在 4b 之前是 `outside: "increasing"`、`eventually` 和 `mustRun`。所以不會有寫得進去、卻沒有人檢查的主張。
+
+### 9.2 錯誤碼
+
+分級在 §5.4。
+
+| 情況 | 級 | 代碼 |
+| --- | --- | --- |
+| `initial` 不合自己的型別，或必填的寫 `null` | A | `semantic.noun_initial_invalid` |
+| `initial` 不合沿用的型別；`ref` 指不到 | B | `noun.initial_type`、`noun.initial_ref_missing` |
+| 同一個名詞看得出來的 `outside` 組合不合 | A | `semantic.noun_outside_conflict` |
+| 有操作會改 `fixed` 的名詞 | B | `noun.outside_changed` |
+| `per` 指到已刪除的 | B | `noun.per_deleted`、`lifecycle.per_deleted` |
+| `whenExists` 指到不存在的、不是失敗的結果 | A | `semantic.operation_when_exists` |
+| `whenExists` 指的結果另外有改動；寫了用不到；`creates` 沒有指出是哪一個 | B | `operation.when_exists_effects`、`operation.when_exists_unused`、`operation.creates_unnamed` |
+| 可能已經有了而沒寫 `whenExists`；沒寫 `per`。有主張牽連到才報，同一個地方只報一筆，列出被卡住的主張 | D | `operation.exists_unhandled`、`noun.per_missing` |
+| `claims` 的 `kind` 和欄位對不上；`{ state }`、`{ happens }` 寫在不能寫的地方 | A | `semantic.claim_invalid` |
+| 主張讀錯東西，一種原因一個碼 | B | `claim.reads_unknown_noun`、`claim.for_stored`、`claim.for_ref`、`claim.assume_changes`、`claim.happens_missing`、`claim.with_not_param`；指到已刪除的是 `claim.*_deleted` |
+| 主張不成立 | C | `claim.counterexample` |
+| 確定走得到的不合型別，在讓值超出的那個結果上 | C | `claim.out_of_range_reached` |
+| 主張沒有查完，帶原因（§5.6）；前提碰不到 | D | `claim.check_incomplete`、`claim.vacuous` |
+
+- 改名不用處理，因為存的是 ID。移除或軟刪除被引用的東西時，不自動清掉引用。被 `whenExists` 引用的結果在同一個操作裡，移除它時要在同一次寫入一起改，不然照上面是 A 級〔推得：D557 (4)、D563〕。
+- 確定走得到的不合型別，已經有 `example.effect_out_of_range` 或 `effect.result_out_of_range` 指到同一個結果和名詞時，只留既有的那一筆，把走法附上去。
+- 沒寫 `per` 時，主張自己那一筆是 `claim.check_incomplete`，原因是 `owner_missing`。
+
+### 9.3 digest、Impact、覆蓋
+
+- **digest**：`initial`、`outside`、`per` 算進名詞，Lifecycle 的 `per` 算進 Lifecycle，`whenExists` 算進操作，`claims` 算進 Rule（和 `properties` 相同）。所以加一條主張、補一個 `per`，都要重新核准那個資源。沒寫時和以前相同。
+- **依賴圖和 Impact**：主張連到會影響它的操作、名詞和 Lifecycle（§6「哪些算相關」）。直接讀到的，和間接影響的，分開標；間接的預設收起來。`initial` 改了只影響讀它的主張。
+- **覆蓋**：每一條主張是一個目標，標結論和層級（證明、限定大小）。**沒有查完的不算有覆蓋**；前提碰不到、不成立的也不算〔推得：D492 (1)、D563〕。
+
+### 9.4 畫面、MCP 和交接
+
+- **一開始的值，「沒有值」和「不知道」要分得出來**，三個地方都不能只顯示空白〔共識：D563〕：
+  - Workbench 和交接的文字寫「沒有值」或「沒有寫（不知道）」。
+  - MCP 讀到 `initial: null` 就是沒有值；沒寫的，存下來的名詞另外帶 `initialUnknown: true`〔推得：D563〕。不是存下來的名詞兩個都不帶。
+- **Workbench**：名詞頁、Lifecycle 頁顯示「屬於誰」「一開始」「自己怎麼變」；操作的結果顯示「已經有了時回…」；Rule 頁用句子顯示主張，和性質排在一起，反例畫成時間線（草稿在 [research/state-model](../research/state-model.md) §10）。編輯照舊用 MCP。
+- **MCP**：`create`、`update` 收新欄位，讀回 `{ id, key }`。工具說明各加一小段，長的例子放 skill。
+- **交接**：名詞、Lifecycle、操作帶新欄位；以操作或 Feature 為範圍時，會被它影響的主張列參照，附結論、每一項限定和沒有查完的原因，不展開全文。
 
 ## 10. 不做的〔共識：D554、D555〕
 
