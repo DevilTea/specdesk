@@ -44,6 +44,10 @@ const unset=[N('acc',T),N('now',{type:'instant'},{outside:'increasing'}),N('at',
 const knock=(guest,assert)=>[N('acc',{...AB,optional:true}),N('w',B,{initial:false,...sys}),N('g',B,{initial:false,...sys}),O('go',['acc'],{key:'guest',kind:'failure',changes:guest?['g']:[]},ok('ok',['w'])),cond('go','guest','given',op('isPresent',n('acc'))),...(guest?[eff('go','guest',{g:bo(true)})]:[]),eff('go','ok',{w:bo(true)}),L('account',{live:{}},acc),must('go',{each:['acc']}),ev(assert)]
 /** 沒有人建立、也沒有名詞指出來的車。每輛都保證會出發，出發只有一次；數到 2。 */
 const allGo=(x,want=2)=>[L('car',{idle:{go:'busy'},busy:{}}),N('cnt',Nat,{initial:'0',...sys}),O('go',[],bad('no'),ok('ok',['cnt'],{events:[{lifecycleId:'car',event:'go',whenUnavailable:'no'}]})),eff('go','ok',{cnt:add(n('cnt'),i(1))}),must('go',x),ev(op('gte',n('cnt'),i(want)))]
+/** open 用 fresh 挑工作的編號；帳號由 turn 建立（made 是否時一開始就都在）。主張的 for 列 acc，沒有讀帳號的資料。 */
+const same={happens:{operationId:'open',with:{newJob:n('acc')}}},named=(c,made=true)=>[N('acc',T),N('newJob',T),N('u',B,{initial:false,...sys}),L('account',{live:{}},acc),...(made?[O('turn',['acc'],bad('had'),ok('ok',[],{creates:'account',whenExists:'had'}))]:[]),O('open',[],ok('ok',['u'],{choices:[{noun:'newJob',fresh:true}]})),eff('open','ok',{u:bo(true)}),claim({for:['acc'],...c})]
+/** 最多建立 k 輛車，每輛只能出發一次。主張：出發的次數不會到 want。 */
+const few=(k,want)=>[L('car',{idle:{go:'busy'},busy:{}}),N('cnt',Nat,{initial:'0',...sys}),N('made',Nat,{initial:'0',...sys}),O('make',[],bad('no'),ok('ok',['made'],{creates:'car'})),cond('make','no','room',op('lt',n('made'),i(k))),eff('make','ok',{made:add(n('made'),i(1))}),O('go',[],bad('no'),ok('ok',['cnt'],{events:[{lifecycleId:'car',event:'go',whenUnavailable:'no'}]})),eff('go','ok',{cnt:add(n('cnt'),i(1))}),claim({kind:'invariant',assert:op('lt',n('cnt'),i(want))})]
 const listed=[{lifecycleId:'job'}],created={problems:['each_created']}
 const Q=[
  // §1.1：由操作建立的主體，名字是識別值；一開始就有的不算；這次呼叫的參數照舊要不同
@@ -124,6 +128,17 @@ const Q=[
  ['沒給：for 不問「沒有」','§1.5',maybe({ask:true,...sets(),c:claim({kind:'invariant',assert:op('isPresent',n('acc')),for:['acc']})}),'成立'],
  ['沒給：挑到「沒有」，不知道','§1.5',maybe({pick:true,...sets()}),'沒有查完'],
  ['沒給：限制要有值，挑不到「沒有」','§1.5',maybe({pick:true,limit:true,...sets()}),'成立'],
+ // §2：for 列了指出主體的名詞，就從那一個存在之後開始判斷，不管有沒有讀它的資料
+ ['for：帳號建立之後，挑不到同名的','§2',named(reach(same)),'不成立'],
+ ['for：同上，絕對不會挑到','§2',named({kind:'absence',after:bo(true),never:same}),'成立'],
+ ['for：帳號建立之前就挑過了，不算數','§2',named({kind:'eventually',assert:not(n('u'))}),'不成立'],
+ ['for：帳號還沒建立時，不判斷','§2',[N('acc',T),N('u',B,{initial:false,...sys}),L('account',{live:{}},acc),O('turn',['acc'],bad('had'),ok('ok',['u'],{creates:'account',whenExists:'had'})),eff('turn','ok',{u:bo(true)}),claim({kind:'eventually',for:['acc'],assert:n('u')})],'成立'],
+ ['for：帳號一開始就在，挑得到同名的','§2',named(reach(same),false),'成立'],
+ // §5.1：建立從來沒有因為放滿被擋下來，碰不到門檻就是真的碰不到
+ ['門檻：最多 1 輛，數不到 3','§5.1',few(1,3),'成立'],
+ ['門檻：最多 2 輛，數不到 3','§5.1',few(2,3),'成立'],
+ ['門檻：最多 5 輛，放不下，數不到 6 不能說','§5.1',few(5,6),'沒有查完'],
+ ['門檻：最多 3 輛，數得到 3','§5.1',few(3,3),'不成立'],
  // §2：when 可以省略；從那一個存在的時刻開始判斷
  ['沒寫 when：整個系統的，一開始就要成立','§2',[N('z',B,{initial:false,...sys}),O('on',[],ok('ok',['z'])),eff('on','ok',{z:bo(true)}),claim({kind:'eventually',assert:n('z')})],'不成立'],
  ['沒寫 when：有保證就成立','§2',[N('z',B,{initial:false,...sys}),O('on',[],ok('ok',['z'])),eff('on','ok',{z:bo(true)}),must('on'),claim({kind:'eventually',assert:n('z')})],'成立'],
