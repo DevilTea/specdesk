@@ -356,7 +356,7 @@ guard 抽象（`guard-abstraction.ts`）把決策表的變數分類取代表值�
 | 名詞的型別 | `boolean` 2,618、`integer` 有 `min` 1,683、`integer` 上下限都有 1,128、`integer` 都沒有 45、`text` 1,018、`enum` 861、清單 711、`instant` 220、`duration` 33、`ref` 7、`definedBy` 指到 Predicate 19 |
 | 清單的欄位 | `integer` 434、`enum` 322、`text` 212、`instant` 30、`ref` 17、`boolean` 9、可以沒有值 190、`ordered` 85、`maxItems` 22 |
 | `eq`、`neq` 比的 | `integer` 871、`enum` 311、`text` 240、`boolean` 5 |
-| 比大小、加減 | 比 `integer` 1,514、比 `instant` 122、比 `text` 14（驗算遇到一律沒有查完，頂多是重放過的反例，所以 17 章 §7 不算對照過）、`integer` 加減 846、`instant` 加減期間 117、期間加減期間 6 |
+| 比大小、加減 | 比 `integer` 1,514、比 `instant` 122、比 `text` 14（那時的驗算只試幾個名字，說「成立」可能是錯的，也沒有列出限定，所以 17 章 §7 不算對照過；2026-12-28 起驗算一律回沒有查完）、`integer` 加減 846、`instant` 加減期間 117、期間加減期間 6 |
 | 其他運算 | `exists` 472、`count` 222、`forall` 61、`isPresent` 538、`if` 40 |
 | `outside` | `increasing` 132、`fixed` 整數 39、`fixed` enum 29、`fixed` boolean 25、`free` boolean 42、`free` enum 26、`free` 整數 6、`free` 文字 4 |
 | Lifecycle | 沒寫 `per` 785、名詞指的 517、`system` 444、和另一份同一個主體 10、好幾份 54、環境事件只有文字的條件 38、合成的 0 |
