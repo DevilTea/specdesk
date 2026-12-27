@@ -10,6 +10,7 @@ import { worldOutputs, type ExpressionWorld, type WorldDecisionTable } from '../
 import { decidingOperations, operationColumnOf, rowOperations } from '../operation-table'
 import { readNoun, readState, type View } from './moment'
 import { tableColumns } from './reads'
+import { columnSamples, mayFallInGap, type Pending } from './table-gap'
 
 /** 是、否、不知道（包括求不出值的，17 §1.5）。 */
 export type Truth = boolean | 'unknown'
@@ -18,7 +19,7 @@ export type Truth = boolean | 'unknown'
  * 決策表對一個時刻的回答（17 §1.5〔共識：D555、D570 (3)〕）。`decided` 是選到的那一列寫的輸出（輸出的 ID → 值）；其他的沒有答案，`rows` 是適用的列，每一列寫的都可能是答案。
  *
  * - `contradiction`：好幾列都對得上，寫的不同。
- * - `gap`：沒有一列對得上，或落在宣告不可能的組合裡。`mayGap` 是有不知道的格子，所以也可能是這樣。
+ * - `gap`：沒有一列對得上，或落在宣告不可能的組合裡。`mayGap` 是有不知道的格子，補成某些值會這樣（D574 (1)）；表寫滿的不會。
  * - `unknown`：看到不知道的格子。
  */
 export type TableAnswer =
@@ -38,6 +39,8 @@ export function createEvaluator(world: ExpressionWorld): Evaluator {
 	const compiled = new Map<string, ((view: View) => ExpressionUncertainEvaluation) | undefined>()
 	/** 算到一半的決策表的輸出：繞圈的是 B 級的錯，不往下算。 */
 	const open = new Set<string>()
+	/** 決策表、操作和知道的那幾欄的值 → 補成某些值會不會落在缺口；同一種情形走狀態時會問很多次。 */
+	const gaps = new Map<string, boolean>()
 
 	/** 一個公式或 Predicate 的值：純量的輸入的寫法，沒有值是 null，不知道和求不出的是 `UNKNOWN_VALUE`。 */
 	const definition = (id: string, view: View): unknown => {
@@ -99,7 +102,30 @@ export function createEvaluator(world: ExpressionWorld): Evaluator {
 		const outside = (table.infeasible ?? []).filter(applies).map(item => matches(item.when))
 		const found = rows.map(row => matches(row.when))
 		const matched = rows.filter((_, index) => found[index] === true)
-		if ([...outside, ...found].includes('unknown')) return { status: 'unknown', mayGap: matched.length === 0 || outside.some(item => item !== false), rows }
+		/** 每一欄都看：前面的格子不知道時，後面已經對不上的也要算。 */
+		const mayGap = (): boolean => {
+			if (outside.includes(true)) return true
+			if (matched.length > 0 && !outside.includes('unknown')) return false
+			const sources = new Map(tableColumns(holder).filter(({ id }) => id !== operations || operation === undefined).map(({ id, source }) => [id, source]))
+			for (const [id, source] of sources) if (!values.has(id)) values.set(id, columnValue(source, view))
+			const key = JSON.stringify([holder.id, operation, [...sources.keys()].map(id => values.get(id))])
+			const known = gaps.get(key)
+			if (known !== undefined) return known
+			const pending = (when: StoredWhen = {}, unclear: boolean): readonly Pending[] => {
+				const cells = Object.entries(when).filter(([id]) => sources.has(id))
+				const settled = cells.filter(([id]) => values.get(id) !== UNKNOWN_VALUE).map(([id, cell]) => cellHolds(cell, values.get(id)))
+				return settled.every(item => item === true || (item === 'unknown' && unclear)) ? [new Map(cells.filter(([id]) => values.get(id) === UNKNOWN_VALUE))] : []
+			}
+			const beyond = (table.infeasible ?? []).filter(applies)
+			const samples = new Map<string, readonly unknown[] | undefined>()
+			const answer = mayFallInGap(rows.flatMap(row => pending(row.when, false)), beyond.flatMap(item => pending(item.when, true)), (id) => {
+				if (!samples.has(id)) samples.set(id, columnSamples(world, sources.get(id)!, [...rows, ...beyond].flatMap(({ when }) => when?.[id] ?? [])))
+				return samples.get(id)
+			}, cellHolds)
+			gaps.set(key, answer)
+			return answer
+		}
+		if ([...outside, ...found].includes('unknown')) return { status: 'unknown', mayGap: mayGap(), rows }
 		if (matched.length === 0 || outside.includes(true)) return { status: 'gap', mayGap: true, rows }
 		const denying = matched.filter(row => table.deny && table.deny.values.some(value => sameStored(value, row.then[table.deny!.output])))
 		const chosen = table.hitPolicy === 'first' ? matched.slice(0, 1) : table.hitPolicy === 'deny-overrides' && denying.length > 0 ? denying : matched

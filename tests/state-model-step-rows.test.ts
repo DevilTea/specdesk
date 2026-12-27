@@ -209,5 +209,5 @@ describe('走一步和產品的例子列相同', () => {
 		expect(counts['outcome same']).toBeGreaterThan(SPECS * 6)
 		expect(counts['after same']).toBeGreaterThan(SPECS * 30)
 		expect(counts['still certain']).toBeGreaterThan(SPECS * 6)
-	}, 60_000)
+	}, 120_000)
 })

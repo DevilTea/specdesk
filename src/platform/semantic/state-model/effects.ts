@@ -210,10 +210,10 @@ function integrityOf(world: ExpressionWorld, written: readonly WrittenNoun[], un
 	}
 }
 
-const canonical = (value: unknown): unknown => isDecimalString(value) ? canonicalExpressionDecimal(value) : value
+export const canonical = (value: unknown): unknown => isDecimalString(value) ? canonicalExpressionDecimal(value) : value
 
 /** 一份清單每一筆的識別值；`open` 是有不知道的。整份不知道時是 undefined。 */
-function identities(type: StoredListType, value: unknown): Readonly<{ known: readonly unknown[]; open: boolean }> | undefined {
+export function identities(type: StoredListType, value: unknown): Readonly<{ known: readonly unknown[]; open: boolean }> | undefined {
 	if (!Array.isArray(value) || type.identity === undefined) return undefined
 	const name = compiledName(type.identity)
 	const all = value.map((row: unknown) => isRecord(row) ? row[name] : UNKNOWN_VALUE)
@@ -221,7 +221,7 @@ function identities(type: StoredListType, value: unknown): Readonly<{ known: rea
 }
 
 /** 一個值裡面指到這份清單的每一個 `ref`；沒有值的不算。 */
-function refsTo(type: StoredNounType | StoredFieldType, target: string, value: unknown): readonly unknown[] {
+export function refsTo(type: StoredNounType | StoredFieldType, target: string, value: unknown): readonly unknown[] {
 	if (value === null || value === undefined || !refReferences(type).some(reference => reference.target === target)) return []
 	if (value === UNKNOWN_VALUE || type.type === 'ref') return [value]
 	if (type.type === 'set') return Array.isArray(value) ? value : []

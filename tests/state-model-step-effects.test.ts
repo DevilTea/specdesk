@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
-import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, rule, TEXT, yes } from './support/state-model'
+import { cmp, effect, failure, field, int, type Json, lamp, lit, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
 import { stepSpace, U } from './support/state-step'
 
 // 做完之後的資料（17 §1.4 第 6 點、§1.5；D570）：挑值、`effect`、不合型別和不知道的。答案照 17 章手推。
@@ -220,6 +220,46 @@ describe('清單和 ref', () => {
 		})
 	})
 
+	describe('這次給的、挑的 ref，指的清單不知道有哪幾筆（D574 (2)）', () => {
+		const target = noun('target', { type: 'list', fields: [field('of', { type: 'ref', list: 'people', optional: true })] })
+		const flag = noun('flag', BOOL)
+		const stop = [failure('refused'), outcome('done')]
+		const check = predicated('condition', 'tmp:check', 'go', 'refused', yes(n('flag')))
+		const useList = [operation('clear', [outcome('done', { changes: ['people'] })])]
+
+		it('給的：每一種可能都不確定，失敗也一樣；知道有哪幾筆的照舊，沒給的不用看', async () => {
+			const { step } = await space(people, target, flag, ...useList, operation('go', stop, ['target', 'flag']), check)
+			const ask = (list: unknown, ref: unknown, ok = true) => step('go', { now: { people: list }, params: { target: ref === U ? U : [{ of: ref }], flag: ok } })
+			expect(ask(U, 'a')).toEqual(['done ~ value_unknown(people)'])
+			expect(ask(U, 'a', false)).toEqual(['refused ~ value_unknown(people)'])
+			expect(ask(U, U)).toEqual(['done ~ value_unknown(people)'])
+			expect(ask(U, null)).toEqual(['done'])
+			expect(ask(two, 'a')).toEqual(['done'])
+			expect(ask(two, U)).toEqual(['done'])
+			expect(ask([], null)).toEqual(['done'])
+			// 有一筆不知道是誰：給的那一筆找得到就沒有關係。
+			expect(ask([{ id: U }, { id: 'b' }], 'b')).toEqual(['done'])
+			expect(ask([{ id: U }, { id: 'b' }], 'a')).toEqual(['done ~ value_unknown(people)'])
+			// 清單沒有放進來，和不知道一樣。
+			expect(step('go', { params: { target: [{ of: 'a' }], flag: true } })).toEqual(['done ~ value_unknown(people)'])
+		})
+		it('集合裡的 ref 也看；空的不用看', async () => {
+			const team = noun('team', { type: 'set', of: { type: 'ref', list: 'people' } })
+			const { step } = await space(people, team, ...useList, operation('go', [outcome('done')], ['team']))
+			expect(step('go', { now: { people: U }, params: { team: ['a'] } })).toEqual(['done ~ value_unknown(people)'])
+			expect(step('go', { now: { people: two }, params: { team: ['a'] } })).toEqual(['done'])
+			expect(step('go', { now: { people: U }, params: { team: [] } })).toEqual(['done'])
+		})
+		it('挑的：可能挑不到，也不確定；知道有哪幾筆的照舊', async () => {
+			const one = noun('one', { type: 'list', fields: [field('of', { type: 'ref', list: 'people' })] })
+			const { step } = await space(people, one, ...useList, operation('go', [outcome('done', { choices: ['one'] })]))
+			const picks = { done: [{ one: [{ of: 'a' }] }] }
+			expect(step('go', { now: { people: two }, picks })).toEqual(['done pick:one=[{of:a}]'])
+			expect(step('go', { now: { people: U }, picks })).toEqual(['done pick:one=[{of:a}] ~ value_unknown(people)', 'lost done choice_impossible(one) ~ choice_impossible(one)'])
+			expect(step('go', { now: { people: [] }, picks: { done: [] } })).toEqual(['lost done choice_impossible(one)'])
+			expect(step('go', { now: { people: U }, picks: { done: [] } })).toEqual(['lost done choice_impossible(one) ~ choice_impossible(one)'])
+		})
+	})
 	it('清單名詞同時是參數、又有好幾個 effect 逐筆改時，比不出來', async () => {
 		const set = (value: unknown) => ({ people: { op: 'map', set: { age: value } } })
 		const CONFLICT = 'done people=? ~ effect_conflict(people), value_unknown(people)'

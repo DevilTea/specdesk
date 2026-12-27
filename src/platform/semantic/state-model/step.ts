@@ -1,13 +1,13 @@
 import { UNKNOWN_VALUE, type ExpressionUnknown } from 'bedrock/expression'
 
 import type { ExpressionWorld } from '../expression-world'
-import { mayLack } from '../noun-type'
+import { mayLack, refReferences } from '../noun-type'
 import type { StoredOutcome } from '../operation'
 import { firstUnavailable, fireEvents } from '../operation-lifecycle'
 import { chooseOutcomes } from './choose'
-import { compileEffects, type CompiledEffects } from './effects'
+import { canonical, compileEffects, identities, refsTo, type CompiledEffects } from './effects'
 import { createEvaluator, type Truth } from './evaluate'
-import { mayNotBeGiven, notGiven, reachOf, readSnapshot, unknownReads, type Moment, type View } from './moment'
+import { mayNotBeGiven, notGiven, reachOf, readNoun, readSnapshot, unknownReads, type Moment, type View } from './moment'
 import { operationParts, type OperationParts, type OutcomePart } from './parts'
 import { distinctReasons, type Reason } from './reasons'
 import { lifecycleSubject, operationTouches, ownerOf } from './subjects'
@@ -83,6 +83,8 @@ export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ noun
 		const parts = operationParts(world, call.operation)
 		if (!parts) return [{ kind: 'lost', doubts: [], reasons: [{ code: 'spec_invalid', operation: call.operation }], picked: NOTHING }]
 		const view: View = { moment: call.moment, given: call.params }
+		/** 這次給的 `ref` 不一定給得出來：每一種可能都不確定（D574 (2)）。 */
+		const given = listsUnclear(world, view, parts.params, { operation: call.operation })
 		const chosen = chooseOutcomes(world, evaluator, parts, view)
 		if (chosen.length === 0) return [{ kind: 'lost', doubts: [], reasons: [{ code: 'spec_invalid', operation: call.operation }], picked: NOTHING }]
 		const finish = (from: Replaced): readonly Finished[] => from.kind === 'lost' ? [{ step: { ...from, picked: NOTHING } }] : finished(from.outcome, from.doubts)
@@ -118,13 +120,15 @@ export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ noun
 			const pick = (more: readonly Reason[]): readonly Finished[] => {
 				if (choices.length === 0) return make(more, NOTHING, call.moment)
 				const { options, complete } = call.picks?.(outcome) ?? NO_PICKS
+				/** 挑的是清單現在有的一筆；`fresh` 是還沒有的，不看清單。 */
+				const stored = choices.filter(choice => !choice.fresh).map(choice => choice.noun)
 				let sure = false
-				let unsure = !complete
+				let unsure = !complete || stored.flatMap(noun => refReferences(world.noun(noun)?.type)).some(({ target }) => !Array.isArray(storedList(world, view, target)))
 				const found = options.flatMap((option): readonly Finished[] => {
 					const seen: View = { moment: option.moment ?? call.moment, given: new Map([...call.params, ...option.values]) }
 					const held = part.limits.map(limit => ({ limit, holds: evaluator.predicate(limit.predicate, seen) }))
 					if (held.some(item => item.holds === false)) return []
-					const open = [...more, ...option.doubts ?? [], ...held.flatMap(({ limit, holds }) => holds === true ? [] : unknownReads(world, seen, limit.reads, { ...at, rule: limit.rule, predicate: limit.predicate }))]
+					const open = [...more, ...option.doubts ?? [], ...listsUnclear(world, seen, stored, at), ...held.flatMap(({ limit, holds }) => holds === true ? [] : unknownReads(world, seen, limit.reads, { ...at, rule: limit.rule, predicate: limit.predicate }))]
 					if (open.length === more.length) sure = true
 					else unsure = true
 					const go = (all: readonly Reason[]) => make(all, option.values, seen.moment)
@@ -177,8 +181,27 @@ export function createStepper(world: ExpressionWorld, { nouns }: Readonly<{ noun
 			const doubts: readonly Reason[] = passed.length > 0 ? unsure : [{ code: 'external_after_failed_condition', operation: call.operation, outcome: outcome.id }]
 			return replacements(world, parts, view, outcome, doubts).flatMap(finish)
 		})
-		return surest([...selected, ...external].map(item => item.step))
+		return surest([...selected, ...external].map(({ step }) => given.length > 0 ? { ...step, doubts: distinctReasons([...step.doubts, ...given]) } : step))
 	}
+}
+
+/** 存下來的那一份清單；同名的參數不算。 */
+const storedList = (world: ExpressionWorld, view: View, list: string): unknown => readNoun(world, view.given.has(list) ? { ...view, given: new Map([...view.given].filter(([id]) => id !== list)) } : view, list)
+
+/**
+ * 這幾個參數（或挑的值）裡的 `ref`，指的清單不知道有哪幾筆的（17 §1.5〔共識：D574 (2)〕）：清單可能是空的，沒有東西可以給。知道有幾筆、只是有幾筆的識別值不知道時，給的那一筆找得到就不算。沒有給的不用看。
+ */
+function listsUnclear(world: ExpressionWorld, view: View, given: Iterable<string>, at: Readonly<{ operation: string; outcome?: string }>): readonly Reason[] {
+	const unclear = new Set<string>()
+	for (const noun of given) {
+		const type = world.noun(noun)?.type
+		for (const { target } of refReferences(type)) {
+			const list = world.noun(target)?.type
+			const items = list?.type === 'list' ? identities(list, storedList(world, view, target)) : undefined
+			if (refsTo(type!, target, view.given.get(noun)).some(ref => !items || (items.open && ref !== UNKNOWN_VALUE && !items.known.includes(canonical(ref))))) unclear.add(target)
+		}
+	}
+	return unclear.size > 0 ? [{ code: 'value_unknown', ...at, nouns: [...unclear].sort() }] : []
 }
 
 /** `selected` 是選到的結果（17 §1.4 第 4 點）和那時的 `doubts`，做完之後怎樣不管；還看不出選到什麼就不知道會變成什麼時沒有。 */

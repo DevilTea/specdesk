@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { cmp, effect, failure, int, type Json, lamp, noun, operation, outcome, predicated, rule, TEXT, yes } from './support/state-model'
+import { rng } from './support/random-spec'
 import { stepSpace, U } from './support/state-step'
 
 // 選到哪個結果（17 §1.4 第 1–5 點、§1.5；D555、D557、D570 (3)）。答案照 17 章手推。做完之後的資料在 state-model-step-effects.test.ts。
@@ -95,8 +96,82 @@ describe('決策表', () => {
 		const { step } = await space(...numbers, go, overlapping, predicated('condition', 'tmp:a', 'go', 'denied', yes(n('p'))))
 		expect(step('go', at('3', '0', false))).toEqual(['denied'])
 		expect(step('go', at('3'))).toEqual(['late ~ outcome_undecided', 'small ~ outcome_undecided'])
-		// 不知道的那一格也可能是缺口：全部的列都不知道，不算確定。
+		// `x` 可以沒有值，補成「沒有」時是缺口。
 		expect(step('go', at(U, '0', false))).toEqual(['denied ~ value_unknown(x)'])
+	})
+	describe('不知道的值補成某些值會落在缺口時，前面的失敗也不確定（D574 (1)）', () => {
+		const late = predicated('condition', 'tmp:late', 'go', 'late', yes(n('p')))
+		const ends = [failure('early'), failure('late'), failure('deny'), outcome('ok')]
+		const ask = operation('go', ends, ['m', 'x', 'y', 'p'])
+		const nouns = [noun('m', BOOL), ...numbers]
+		const given = (m: unknown, x: unknown = '0', y: unknown = '0', p = false) => ({ params: { m, x, y, p } })
+		const OPEN = ['late ~ value_unknown(m)']
+
+		it('少寫一列時不確定；寫滿時確定；知道的值落在有寫的地方也確定', async () => {
+			const half = await space(...nouns, ask, late, table('tmp:t', ['m'], [[{ m: true }, 'ok']]))
+			expect(half.step('go', given(U))).toEqual(OPEN)
+			expect(half.step('go', given(true))).toEqual(['late'])
+			expect(half.step('go', given(false))).toEqual(['late ~ outcome_undecided'])
+			const full = await space(...nouns, ask, late, table('tmp:t', ['m'], [[{ m: true }, 'ok'], [{ m: false }, 'deny']]))
+			expect(full.step('go', given(U))).toEqual(['late'])
+			// 給得出更前面的失敗的表，寫滿也不確定。
+			const front = await space(...nouns, ask, late, table('tmp:t', ['m'], [[{ m: true }, 'ok'], [{ m: false }, 'early']]))
+			expect(front.step('go', given(U))).toEqual(['early', 'late'].map(item => `${item} ~ value_unknown(m)`))
+		})
+		it('缺口只在別的欄的某些值時，看那一欄現在的值', async () => {
+			const { step } = await space(...nouns, ask, late, table('tmp:t', ['m', 'x'], [[{ m: true }, 'ok'], [{ m: false, x: { lte: '2' } }, 'deny'], [{ m: false, x: { gt: '3' } }, 'deny']]))
+			expect(step('go', given(U, '1'))).toEqual(['late'])
+			expect(step('go', given(U, '3'))).toEqual(OPEN)
+			expect(step('go', given(U, U))).toEqual(['late ~ value_unknown(m x)'])
+			expect(step('go', given(true, U))).toEqual(['late'])
+		})
+		it('選填的補成「沒有」也是一種；落在宣告不可能的組合裡和缺口一樣', async () => {
+			const optional = noun('o', { type: 'integer', min: '0', max: '9', optional: true })
+			const asks = operation('go', ends, ['o', 'p'])
+			const rows: (readonly [Json, string])[] = [[{ o: { lte: '2' } }, 'ok'], [{ o: { gt: '2' } }, 'deny']]
+			const without = await space(...nouns, optional, asks, late, table('tmp:t', ['o'], rows))
+			expect(without.step('go', { params: { o: U, p: false } })).toEqual(['late ~ value_unknown(o)'])
+			const all = [...rows, [{ o: { absent: true } }, 'deny']] as const
+			const withIt = await space(...nouns, optional, asks, late, table('tmp:t', ['o'], all))
+			expect(withIt.step('go', { params: { o: U, p: false } })).toEqual(['late'])
+			const never = await space(...nouns, optional, asks, late, table('tmp:t', ['o'], all, { infeasible: [{ when: { o: '9' }, why: '不會發生。' }] }))
+			expect(never.step('go', { params: { o: U, p: false } })).toEqual(['late ~ value_unknown(o)'])
+		})
+		it('讀 Lifecycle 的狀態、Predicate 和別張表的輸出也一樣', async () => {
+			const big = rule('tmp:big', { expression: { predicates: { big: { predicate: cmp('gt', n('x'), int(3)) } } } })
+			const level = rule('tmp:level', { decisionTable: { key: 'level', inputs: ['x'], outputs: [{ key: 'high', type: BOOL }], hitPolicy: 'unique', rules: [{ key: 'l', when: { x: { lte: '2' } }, then: { high: false } }, { key: 'h', when: { x: { gt: '2' } }, then: { high: true } }] } })
+			for (const [column, cell, one, other] of [[{ lifecycleId: 'tmp:lamp' }, 'lamp', 'on', 'off'], ['big', 'big', true, false], ['level.high', 'level.high', true, false]] as const) {
+				const asked = { params: { m: true, x: U, y: '0', p: false }, at: { lamp: U } } as const
+				const half = await space(...nouns, lamp('lamp', SYSTEM), ask, late, big, level, table('tmp:t', [column], [[{ [cell]: one }, 'ok']]))
+				expect(half.step('go', asked).map(line => line.split('(')[0])).toEqual(['late ~ value_unknown'])
+				const full = await space(...nouns, lamp('lamp', SYSTEM), ask, late, big, level, table('tmp:t', [column], [[{ [cell]: one }, 'ok'], [{ [cell]: other }, 'deny']]))
+				expect(full.step('go', asked)).toEqual(['late'])
+			}
+		})
+		it('和把每一種補法都走一次的答案相同', async () => {
+			const kind = noun('k', { type: 'enum', values: ['A', 'B', 'C'] })
+			const small = [noun('i', { type: 'integer', min: '0', max: '4' }), noun('j', { type: 'integer', min: '0', max: '4', optional: true })]
+			const domains: Readonly<Record<string, readonly unknown[]>> = { m: [true, false], k: ['A', 'B', 'C'], i: ['0', '1', '2', '3', '4'], j: ['0', '1', '2', '3', '4', null] }
+			const columns = Object.keys(domains)
+			const counts = { certain: 0, open: 0 }
+			for (let seed = 1; seed <= 24; seed++) {
+				const { n: below, chance, pick } = rng(seed)
+				const bound = () => ({ [pick(['lt', 'lte', 'gt', 'gte'])]: String(below(5)) })
+				const cell = (column: string): unknown => column === 'm' ? chance(0.5) : column === 'k' ? pick([['A', 'B'], 'C', 'A', ['B', 'C']]) : column === 'j' && chance(0.3) ? { absent: chance(0.6) } : chance(0.3) ? [String(below(5)), bound()] : bound()
+				const when = (share: number) => Object.fromEntries(columns.filter(() => chance(share)).map(column => [column, cell(column)]))
+				const rows = Array.from({ length: 2 + below(5) }, () => [when(0.4), pick(['ok', 'deny'])] as const)
+				const infeasible = chance(0.2) ? { infeasible: [{ when: { m: true, ...when(0.5) }, why: '不會發生。' }] } : {}
+				const { step } = await space(noun('m', BOOL), noun('p', BOOL), kind, ...small, operation('go', ends, [...columns, 'p']), late, table('tmp:t', columns, rows, { hitPolicy: 'first', ...infeasible }))
+				for (let round = 0; round < 12; round++) {
+					const params = Object.fromEntries(columns.map(column => [column, chance(0.5) ? U : pick(domains[column]!)]))
+					const filled = columns.reduce<readonly Json[]>((all, column) => params[column] === U ? all.flatMap(item => domains[column]!.map(value => ({ ...item, [column]: value }))) : all, [params])
+					const certain = filled.every(item => step('go', { params: { ...item, p: false } })[0] === 'late')
+					expect([seed, round, params, step('go', { params: { ...params, p: false } })[0] === 'late']).toEqual([seed, round, params, certain])
+					counts[certain ? 'certain' : 'open']++
+				}
+			}
+			expect(Math.min(counts.certain, counts.open)).toBeGreaterThan(25)
+		}, 120_000)
 	})
 	it('好幾張表：給的不同時每一個都可能；有一張沒有答案時，它寫過的都可能', async () => {
 		const two = await space(...numbers, go, table('tmp:t', ['x'], [[{ x: { lte: '2' } }, 'small'], [{ x: { gt: '2' } }, 'large']]), table('tmp:s', ['y'], [[{ y: { lte: '2' } }, 'small'], [{ y: { gt: '2' } }, 'large']]))
