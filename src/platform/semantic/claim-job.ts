@@ -4,7 +4,7 @@ import { checkChoice, choiceSubject } from './choice-checks'
 import { setCheckLimits } from './check-limits'
 import type { ClaimJob } from './claim-slice'
 import type { LifecycleDomainResolver } from './decision-table-check'
-import { sampleAnchor, sampleDefinition } from './expression-sampling'
+import { sampleAnchor, samplePrepared } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { checkEffectResult, effectResultSubject } from './effect-results'
 import { setGuardLimits } from './guard-limits'
@@ -64,8 +64,8 @@ function worldOf(job: ClaimJob): Sliced {
 
 async function claimIn({ world, lifecycles }: Sliced, { subject }: ClaimJob): Promise<unknown> {
 	switch (subject.kind) {
-		case 'definition': return sampleDefinition(world, subject.id)
-		case 'anchor': return sampleAnchor(world, subject.rule, subject.index)
+		case 'definition': return samplePrepared(world, subject.id, lifecycles)
+		case 'anchor': return sampleAnchor(world, subject.rule, subject.index, lifecycles)
 		case 'effect': return checkEffectConflict(world, required(effectConflictSubjects(world, subject.operation).find(item => item.outcome === subject.outcome && item.noun === subject.noun)), lifecycles(), 'here')
 		case 'effectValues': return checkEffectValues(world, required(effectValueSubjects(world, subject.rule).find(item => item.effect.index === subject.index)), lifecycles(), 'here')
 		case 'effectResult': return checkEffectResult(world, required(effectResultSubject(world, subject.operation, subject.outcome, subject.noun)), lifecycles(), 'here')

@@ -5,7 +5,7 @@ import { PersistenceError } from '../../persistence/errors'
 import { decodeStoredDocument, decodeStoredResource, type ResourceCollectionDefinition, type StoredDocument, type StoredResource } from '../../persistence/file-native'
 import { CHAPTERS_PATH } from '../../platform/semantic/chapters'
 import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
-import type { WorkspaceSnapshot } from '../../platform/derived-index/snapshot'
+import { SnapshotReadError, type SnapshotEntry, type WorkspaceSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../../product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
@@ -26,6 +26,9 @@ import { createSpecSourceReader, type SpecAt, type SpecSourceOptions } from './s
  *   那個變更集（D230）。讀不懂的檔案照樣丟出 `PersistenceError`，各服務照讀變更集時的方式略過並附上診斷。
  * - 和讀變更集的差別：Git 只記一般檔案、資料夾和符號連結，不是一般檔案的項目當成不存在（引擎在變更集的 worktree 裡遇到符號連結會拒絕）；
  *   大於 Git 物件上限（`snapshot.ts`）的 Asset 內容讀不到，`get_asset` 的內容照內容不符拒絕。
+ * - **git 行程數不隨檔案數成長**（#347）：讀取工具大多先拿 ID、再逐個 `read`（讀不懂的檔案才能只略過那一個），例如讀一條有公式的 Rule 要讀
+ *   全部的名詞、Rule、Feature、Lifecycle 和操作。每個檔案開一個 `git cat-file` 的話，2,000 個檔案就要開一千多個行程。所以逐個讀時一次預讀
+ *   同一個資料夾的一批（{@link folderReader}），解析和錯誤照舊是每個檔案各自的。
  */
 
 /** 讀內容的工具在讀取檢視上用到的部分：在變更集的 worktree 上讀，或在長期分支的 Git 物件上讀。 */
@@ -82,26 +85,119 @@ export function sourceLabel(at: ContentAt): string {
 	return typeof at === 'string' || 'changeSetId' in at ? 'this change set' : `branch ${JSON.stringify(at.branch)}`
 }
 
+/** 一次預讀最多幾個位元組。每個資料夾只留最近的一批，讀完整個檢視就放掉。 */
+const READ_AHEAD_BYTES = 16 * 1024 * 1024
+/** 一個資料夾預讀的總量最多是它大小的幾倍。超過就是沒有照順序讀，每次預讀大多白讀，之後逐個讀。 */
+const READ_AHEAD_TIMES = 2
+
+/** 算進上限的大小。不知道大小的（物件不見時 git 不給大小）當成超過一批，單獨讀。 */
+const sizeOf = ({ size }: SnapshotEntry): number => size !== undefined && Number.isFinite(size) ? size : READ_AHEAD_BYTES + 1
+
+/**
+ * 逐個讀同一個資料夾裡的檔案，實際上一批一批讀：要讀的檔案不在最近的一批裡時，從它開始照路徑往後（到底再從頭）讀到 {@link READ_AHEAD_BYTES}
+ * 為止。第一次只讀那一個檔案（很多讀取只要一個），第二次、或先列過 ID（{@link FolderReader.entries}）之後才預讀。
+ *
+ * 結果和每個檔案各讀一次相同：快照的內容不會變；預讀的一批讀不到時（例如另一個檔案的物件壞掉）只讀要的那一個，之後這個資料夾都逐個讀，
+ * 所以別的檔案壞掉不會讓這次讀取失敗。資料夾比一批大、又不照順序讀時，預讀到 {@link READ_AHEAD_TIMES} 倍就改成逐個讀。
+ */
+type FolderReader = Readonly<{
+	/** 資料夾裡的檔案，依路徑排序。呼叫端接下來通常會逐個讀。 */
+	entries(): Promise<readonly SnapshotEntry[]>
+	/** 不在 {@link entries} 裡、或太大讀不到的是 `undefined`。 */
+	read(path: string): Promise<Uint8Array | undefined>
+}>
+
+function folderReader(snapshot: WorkspaceSnapshot, directory: string, wanted: (path: string) => boolean): FolderReader {
+	type Batch = ReadonlyMap<string, Uint8Array | undefined>
+	let listing: Promise<Readonly<{ entries: readonly SnapshotEntry[]; bytes: number; positions: ReadonlyMap<string, number> }>> | undefined
+	let latest: Promise<Batch> | undefined
+	let ahead = false
+	let broken = false
+	let loaded = 0
+
+	const list = () => listing ??= snapshot.list(directory).then((all) => {
+		const entries = all.filter(entry => entry.regular && wanted(entry.path))
+		return { entries, bytes: entries.reduce((sum, entry) => sum + sizeOf(entry), 0), positions: new Map(entries.map((entry, position) => [entry.path, position])) }
+	})
+
+	async function load(paths: readonly string[]): Promise<Batch> {
+		const found = await snapshot.read(paths)
+		return new Map(paths.map(path => [path, found.get(path)]))
+	}
+
+	async function loadFrom(entries: readonly SnapshotEntry[], total: number, position: number): Promise<Batch> {
+		const path = entries[position]!.path
+		if (!ahead || broken || loaded > READ_AHEAD_TIMES * total) return load([path])
+		const paths = [path]
+		let bytes = sizeOf(entries[position]!)
+		for (let step = 1; step < entries.length; step++) {
+			const entry = entries[(position + step) % entries.length]!
+			const size = sizeOf(entry)
+			if (bytes + size > READ_AHEAD_BYTES) break
+			bytes += size
+			paths.push(entry.path)
+		}
+		loaded += bytes
+		try { return await load(paths) }
+		catch (error) {
+			if (!(error instanceof SnapshotReadError) || paths.length === 1) throw error
+			broken = true
+			return load([path])
+		}
+	}
+
+	return Object.freeze({
+		async entries() {
+			ahead = true
+			return (await list()).entries
+		},
+		async read(path: string) {
+			const { entries, bytes, positions } = await list()
+			const position = positions.get(path)
+			if (position === undefined) return undefined
+			// 同時讀好幾個時共用同一批；等的時候換了新的一批，就再看新的那一批。
+			for (let batch = latest; batch;) {
+				// 別人那一批的失敗由開始讀它的人回報，這裡自己讀。
+				const files = await batch.catch(() => undefined)
+				if (files?.has(path)) return files.get(path)
+				if (batch === latest) break
+				batch = latest
+			}
+			const loading = loadFrom(entries, bytes, position)
+			ahead = true
+			latest = loading
+			return (await loading).get(path)
+		},
+	})
+}
+
 /**
  * 一份 Workspace 快照（Git 物件）上的唯讀檢視，介面和變更集的 {@link ContentReader} 相同。快照的內容不會變，所以 `snapshot` 不需要鎖。
  */
 export function snapshotReader(snapshot: WorkspaceSnapshot, origin: ContentReader['origin'], collections: readonly ResourceCollectionDefinition[], indexOf: (config: WorkspaceIndexConfig) => Promise<DerivedIndex>): ContentReader {
 	const directories = new Map(collections.map(definition => [definition.kind, definition.directory]))
 	const readBytes = async (path: string) => (await snapshot.read([path])).get(path)
+	// 同一次讀取裡 `collection(kind)` 會呼叫很多次，每個資料夾共用一個。
+	const folders = new Map<string, FolderReader>()
+	const folder = (directory: string, wanted: (path: string) => boolean) => {
+		let found = folders.get(directory)
+		if (!found) folders.set(directory, found = folderReader(snapshot, directory, wanted))
+		return found
+	}
 
 	function collection(kind: string): ReturnType<ChangeSetSnapshotSource['collection']> {
 		const directory = directories.get(kind)
 		if (directory === undefined) throw new TypeError(`Unknown resource collection ${kind}.`)
 		const prefix = `${directory}/`
-		const entries = async () => (await snapshot.list(directory)).filter((entry) => {
-			const name = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : ''
-			return entry.regular && !name.includes('/') && name.endsWith('.json') && isUuidV7(name.slice(0, -'.json'.length))
+		const { entries, read: readFile } = folder(directory, (path) => {
+			const name = path.startsWith(prefix) ? path.slice(prefix.length) : ''
+			return !name.includes('/') && name.endsWith('.json') && isUuidV7(name.slice(0, -'.json'.length))
 		})
 		const idOf = (path: string) => path.slice(prefix.length, -'.json'.length)
 		const read = async (id: string): Promise<StoredResource | undefined> => {
 			if (!isUuidV7(id)) throw new PersistenceError('persistence.invalid_identity', `Resource ID ${String(id)} is not a lowercase UUIDv7.`)
 			const path = `${prefix}${id}.json`
-			const bytes = await readBytes(path)
+			const bytes = await readFile(path)
 			return bytes && decodeStoredResource(id, bytes, path)
 		}
 		const ids = async () => (await entries()).map(entry => idOf(entry.path))
@@ -134,9 +230,11 @@ export function snapshotReader(snapshot: WorkspaceSnapshot, origin: ContentReade
 		return [...ids].sort()
 	}
 
+	const assetMetadata = folder(ASSET_DIRECTORY, path => isUuidV7(path.split('/')[1]) && path === assetMetadataPath(path.split('/')[1]!))
+
 	async function readAsset(id: string): Promise<StoredAsset | undefined> {
 		const path = assetMetadataPath(id)
-		const bytes = await readBytes(path)
+		const bytes = await assetMetadata.read(path)
 		return bytes && decodeStoredAsset(id, bytes, path)
 	}
 

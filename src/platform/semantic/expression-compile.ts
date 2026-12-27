@@ -26,7 +26,7 @@ import { nameMatch } from './names'
  *   幣別、單位、scale、循環）是 error、擋 merge；閉包有不存在或種類不對的引用時不編譯（那些引用本身已經是 error）。每條 Rule 各自編譯
  *   自己的閉包，結果只看閉包，不看 Workspace 裡其他不相干的定義（所以只看幾個資源的驗證和整個 Workspace 的驗證結果相同）。
  * - **定義的組合**（D468，`definition-graph.ts`）：`{ output }` 編譯成以輸出 ID 衍生名稱的名詞，型別是輸出的型別（每張表各自檢查，下游把上游輸出的值域當成
- *   輸入的值域）；`definedBy` 指到公式或 Predicate、型別相同、不在循環上的名詞換成那個定義（公式寫 `{ formula }`，Predicate 寫成取值成 boolean 的 `if`），
+ *   輸入的值域）；性質和錨點的 `assume` 讀到的輸出照表算，由呼叫端給式子（{@link ComputedOutputs}，D542）；`definedBy` 指到公式或 Predicate、型別相同、不在循環上的名詞換成那個定義（公式寫 `{ formula }`，Predicate 寫成取值成 boolean 的 `if`），
  *   不再是閉包的名詞。性質的 `followUp` 改的名詞照舊是名詞。
  */
 
@@ -347,14 +347,17 @@ function derivedPredicateNoun(name: string): string | undefined {
 }
 
 /** 編譯閉包時的 walk：由定義算出的名詞換成它的定義；用到的隱藏公式記在 `hidden`（名稱 → Predicate 的 ID）。 */
-function compileContext(closure: Closure, definition: string, hidden: Map<string, string>): WalkContext {
+function compileContext(closure: Closure, definition: string, hidden: Map<string, string>, computed: ComputedOutputs): WalkContext {
 	return {
 		definition,
 		references: [],
 		substitute: (noun, run, inItem) => {
+			const output = computed.nouns.get(noun)
+			if (output !== undefined) return { formula: lifecycleCompiledName(output), ...(run === undefined ? {} : { run }) }
 			const substitution = closure.substituted.get(noun)
 			return substitution ? substitutedNode(substitution, run, noun, inItem, hidden) : undefined
 		},
+		computedOutput: output => computed.outputs.has(output),
 		// `{ state, in }`（D463 (2)）：那個狀態變數的 `in`，狀態是 enum 字面值（狀態 ID 衍生的名稱）。解析不到時閉包有問題，不會編譯到這裡。
 		state: (reference) => {
 			const variable = closure.states.get(stateInputKey(reference.target, reference.member))
@@ -362,6 +365,13 @@ function compileContext(closure: Closure, definition: string, hidden: Map<string
 		},
 	}
 }
+
+/**
+ * 由表的輸入算出的決策表輸出（D542）：`outputs` 是輸出 → 它的運算式（存放的格式，`output-facts.ts` 的 `expression`），編譯成以輸出 ID 衍生名稱的公式，不再是輸入；性質的 `run: "followUp"` 也就
+ * 照第二組輸入重算。`nouns` 是由那個輸出算出的名詞 → 輸出，讀它就是讀那個公式。
+ */
+export type ComputedOutputs = Readonly<{ outputs: ReadonlyMap<string, unknown>; nouns: ReadonlyMap<string, string> }>
+const NONE_COMPUTED: ComputedOutputs = { outputs: new Map(), nouns: new Map() }
 
 /** 編譯的結果：bedrock 的定義、`defineExpression` 的結果，以及把 bedrock 的位置對回存放格式的函式。 */
 export type CompiledExpressions = Readonly<{
@@ -382,27 +392,30 @@ export type CompiledReplacement = Readonly<{ formulas?: Readonly<Record<string, 
 /**
  * 編譯一組定義（閉包裡的全部定義和名詞都要解析得到；解析不到的引用照原樣交給 bedrock，由它報）。`extra.predicates` 是不存在 Rule 的 `expression` 裡的
  * Predicate 運算式（存放的形式），以呼叫端給的名稱加進編譯後的定義（invariant 錨點的 `assume`，W-03g2）；名稱不能是 ID 衍生的名稱，`locate` 對它回 undefined。
- * `extra.replace` 把閉包裡的公式、Predicate 換成給的 bedrock 寫法（{@link CompiledReplacement}）。
+ * `extra.replace` 把閉包裡的公式、Predicate 換成給的 bedrock 寫法（{@link CompiledReplacement}）。`extra.computed` 是由表的輸入算出的輸出（{@link ComputedOutputs}），它們的運算式讀的也要在閉包裡。
  */
-export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; properties?: Readonly<Record<string, unknown>>; replace?: CompiledReplacement }> = {}): CompiledExpressions {
+export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; properties?: Readonly<Record<string, unknown>>; replace?: CompiledReplacement; computed?: ComputedOutputs }> = {}): CompiledExpressions {
+	const computed = extra.computed ?? NONE_COMPUTED
 	const nouns: Record<string, ExpressionNoun> = {}
 	for (const id of [...closure.nouns].sort()) {
 		const noun = world.noun(id)
+		if (computed.nouns.has(id)) continue
 		if (noun?.type) nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe, { names: lifecycleCompiledName }) }
 	}
 	// 決策表的輸出（D468）：以輸出 ID 衍生的名稱當名詞，型別是輸出的型別。
 	for (const id of [...closure.outputs].sort()) {
 		const type = worldOutputs(world).get(id)?.type
-		if (type) nouns[lifecycleCompiledName(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
+		if (type && !computed.outputs.has(id)) nouns[lifecycleCompiledName(id)] = { type: toBedrockScalar(type, 'id', world.universe) }
 	}
 	// Lifecycle 的狀態（D463 (2)）：enum 名詞，值域是那台 FSM 的全部狀態。
 	for (const variable of [...closure.states.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) nouns[variable.name] = { type: { type: 'enum', values: variable.states.map(lifecycleCompiledName) } }
 	const formulas: Record<string, ExpressionFormula> = {}
 	const predicates: Record<string, ExpressionPredicateDefinition> = {}
 	const hidden = new Map<string, string>()
+	for (const [id, expression] of [...computed.outputs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[lifecycleCompiledName(id)] = { type: toBedrockScalar(worldOutputs(world).get(id)!.type!, 'id', world.universe), expression: walkNode(expression, '', compileContext(closure, id, hidden, computed)) as ExpressionFormula['expression'] }
 	for (const id of [...closure.definitions].sort()) {
 		const definition = world.definition(id)!
-		const context = compileContext(closure, id, hidden)
+		const context = compileContext(closure, id, hidden, computed)
 		if (definition.element.formula) {
 			const type = formulaValueType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
@@ -412,15 +425,15 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		}
 		else predicates[lifecycleCompiledName(id)] = { predicate: walkPredicate(definition.element.predicate?.predicate, '', context) as ExpressionPredicateDefinition['predicate'] }
 	}
-	for (const [name, predicate] of Object.entries(extra.predicates ?? {})) predicates[name] = { predicate: walkPredicate(predicate, '', compileContext(closure, name, hidden)) as ExpressionPredicateDefinition['predicate'] }
+	for (const [name, predicate] of Object.entries(extra.predicates ?? {})) predicates[name] = { predicate: walkPredicate(predicate, '', compileContext(closure, name, hidden, computed)) as ExpressionPredicateDefinition['predicate'] }
 	for (const [name, formula] of Object.entries(extra.replace?.formulas ?? {})) if (Object.hasOwn(formulas, name)) formulas[name] = formula
 	for (const [name, predicate] of Object.entries(extra.replace?.predicates ?? {})) if (Object.hasOwn(predicates, name)) predicates[name] = predicate
 	// 性質（W-03g2，D361）：名稱也用 ID 衍生的名稱，所以改 `key` 不改變編譯結果（D337）。
 	const properties: Record<string, ExpressionProperty> = {}
-	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden)) as ExpressionProperty
+	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden, computed)) as ExpressionProperty
 	// 不在 Rule 的 `properties` 裡的性質（效果的 `set` 包成的性質，D463），以呼叫端給的名稱加進去。
 	for (const [name, property] of Object.entries(extra.properties ?? {})) {
-		const walked = walkProperty(property, '', compileContext(closure, name, hidden)) as ExpressionProperty
+		const walked = walkProperty(property, '', compileContext(closure, name, hidden, computed)) as ExpressionProperty
 		const sourceOnly = isRecord(property) ? sourceOnlyNames(property.sourceOnly, walked.followUp, nouns) : []
 		properties[name] = { ...walked, ...(sourceOnly.length === 0 ? {} : { sourceOnly }) }
 	}
