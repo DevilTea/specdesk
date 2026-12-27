@@ -11,7 +11,7 @@ import { defineLifecycleModel } from './lifecycle-check'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { outcomeEventsRepaired, type StoredOutcome, type StoredOutcomeEvent } from './operation'
-import { operationOutcomeRegions } from './operation-composition'
+import { answerHas, isStatefulKind, operationOutcomeRegions, unansweredSource, type ComposedSource, type Unanswered } from './operation-composition'
 import type { StoredBox, StoredRegion } from './decision-table-compile'
 import type { StoredCell, StoredInput, ValueType } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
@@ -401,17 +401,50 @@ export function operationAvailabilityFindings(world: ExpressionWorld, operationI
 }
 
 /** 推出的 guard 的一個變數（和 guard 抽象的變數同一種 key：`<kind>\u0000<target>`，另一份 Lifecycle 的狀態再加 `\u0000<member>`）。 */
-export type DerivedVariable = Readonly<{ key: string; display: string; type: ValueType; label: (value: StoredInput) => string }>
+export type DerivedVariable = Readonly<{ key: string; display: string; type: ValueType; label: (value: StoredInput) => string; unanswered?: Unanswered }>
+
+/**
+ * 一個操作讓事件可能發生的區域。`tables` 是決定結果的表裡，有欄可能求不出值、又會影響事件會不會發生的（D565）：`failing` 有一欄求不出時整張表沒有答案。`answer` 是區域裡說那張表有沒有答案的 key
+ * （`0` 是有，`others` 是沒有答案時的每一種可能，見 `operation-composition.ts`），它不是變數，由 {@link answersAllow} 看。
+ * `open` 是投影掉的欄（讀到參數）可能求不出：有的呼叫會讓表沒有答案。
+ */
+export type DerivedTable = Readonly<{ table: string; answer: string; others: readonly string[]; failing: ReadonlySet<string>; open: boolean }>
+export type DerivedPart = Readonly<{ boxes: StoredRegion; tables: readonly DerivedTable[] }>
+
+/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算）。 */
+export const derivedKeys = (parts: readonly DerivedPart[]): readonly string[] => [...new Set(parts.flatMap(({ boxes, tables }) => {
+	const answers = new Set(tables.map(table => table.answer))
+	return [...boxes.flatMap(box => Object.keys(box).filter(key => !answers.has(key))), ...tables.flatMap(table => [...table.failing])]
+}))]
+
+/** 方塊要的每張表的答案做不做得到；`answers` 說一張表可能有答案、沒有答案，或都可能。 */
+export const answersAllow = (box: StoredBox, tables: readonly DerivedTable[], answers: (table: DerivedTable) => 'answered' | 'silent' | 'either') => tables.every((table) => {
+	if (!Object.hasOwn(box, table.answer)) return true
+	const state = answers(table)
+	return (state !== 'silent' && answerHas(box[table.answer]!, '0')) || (state !== 'answered' && table.others.some(value => answerHas(box[table.answer]!, value)))
+})
+
+/** 逐一試表的答案時最多幾種組合；超過就當成不知道。 */
+const ANSWER_COMBINATIONS_LIMIT = 1024
+
+/** 可能沒有答案的 `tables` 不管是哪一種可能，`boxes` 都有一個成立（方塊的其他欄由呼叫端先看過）。`others` 已經包含表給得出的每一個結果，所以那張表其實有答案時也成立。 */
+export function answersCovered(boxes: readonly StoredBox[], tables: readonly DerivedTable[]): boolean {
+	const used = tables.filter(table => boxes.some(box => Object.hasOwn(box, table.answer)))
+	if (used.some(table => table.others.length === 0) || used.reduce((product, table) => product * table.others.length, 1) > ANSWER_COMBINATIONS_LIMIT) return false
+	const every = (left: readonly StoredBox[], [table, ...rest]: readonly DerivedTable[]): boolean => left.length > 0
+		&& (table === undefined || table.others.every(value => every(left.filter(box => !Object.hasOwn(box, table.answer) || answerHas(box[table.answer]!, value)), rest)))
+	return every(boxes, used)
+}
 
 /**
  * 一份 Lifecycle 的事件由操作推出的 guard（D463 (4)、D493 (4)）：`regions` 是事件（元素 ID）→ 事件可能發生的區域，以變數的 key 寫；讀這份 Lifecycle 自己狀態的欄
- * 是 `self\u0000<member>`（在每個快照讀那時的狀態，`selfMembers` 給 member）。點不在區域裡時事件不會發生。
+ * 是 `self\u0000<member>`（在每個快照讀那時的狀態，`selfMembers` 給 member）。點不在區域裡時事件不會發生；求不出值的欄不能拿來說不在裡面（D565）。
  *
  * `stateful` 是沿定義讀到這份 Lifecycle 狀態的欄（{@link statefulKey}；操作的條件可以讀不會被它改到的 member，D503 (3)）：值在每個快照各自算（`state-values.ts`），不是整條路徑不變的變數。
  * `params` 是那個操作的參數：狀態代進去之後還要看參數的，就和其他讀到參數的欄一樣投影掉。
  */
 export type DerivedStateful = Readonly<{ source: StatefulSource; params: ReadonlySet<string> }>
-export type DerivedGuards = Readonly<{ status: 'complete'; regions: ReadonlyMap<string, StoredRegion>; variables: ReadonlyMap<string, DerivedVariable>; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; stateful: ReadonlyMap<string, DerivedStateful>; nouns: ReadonlyMap<string, ReadonlySet<string>>; unreadable?: string }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type DerivedGuards = Readonly<{ status: 'complete'; regions: ReadonlyMap<string, readonly DerivedPart[]>; variables: ReadonlyMap<string, DerivedVariable>; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; stateful: ReadonlyMap<string, DerivedStateful>; nouns: ReadonlyMap<string, ReadonlySet<string>>; unreadable?: string }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 /** 讀這份 Lifecycle 自己狀態的欄在推出的區域裡的 key。 */
 export const selfStateKey = (member: readonly string[] | undefined) => `self\u0000${(member ?? []).join('.')}`
@@ -442,67 +475,86 @@ export function derivedGuards(world: ExpressionWorld, lifecycleId: string, lifec
 
 async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string, lifecycles: LifecycleDomainResolver): Promise<DerivedGuards> {
 	const triggers = lifecycleTriggers(world, lifecycleId)
-	const regions = new Map<string, StoredRegion>()
+	const regions = new Map<string, readonly DerivedPart[]>()
 	const variables = new Map<string, DerivedVariable>()
 	const selfMembers = new Map<string, readonly string[] | undefined>()
 	const stateful = new Map<string, DerivedStateful>()
 	const nouns = new Map<string, Set<string>>()
 	for (const [event, list] of triggers) {
-		const region: StoredBox[] = []
+		const parts: DerivedPart[] = []
 		const read = new Set<string>()
 		for (const operationId of [...new Set(list.map(item => item.operation))]) {
 			const operation = world.operation(operationId)!
 			const composed = await operationOutcomeRegions(world, operationId, lifecycles)
 			if (composed.status !== 'complete') return { status: 'incomplete', reason: composed.reason }
 			const params = new Set(Array.isArray(operation.data.params) ? operation.data.params.filter((item): item is string => typeof item === 'string') : [])
-			// 欄的名稱 → 變數的 key（投影掉的欄沒有）。
-			const keys = new Map<string, string>()
-			for (const [name, column] of composed.columns) {
+			/** 一欄的變數的 key；投影掉的欄沒有。`used` 是它影響事件會不會發生，讀到的名詞才算進 `nouns`。 */
+			const keyOf = async (column: Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredInput) => string }>, used: boolean): Promise<string | undefined> => {
 				const source = column.source
 				if (source.kind === 'lifecycle' && source.target === lifecycleId) {
 					const key = selfStateKey(source.member)
-					keys.set(name, key)
 					selfMembers.set(key, source.member)
-					continue
+					return key
 				}
-				if (source.kind !== 'text' && source.kind !== 'lifecycle' && source.kind !== 'operation') {
+				let unanswered: Unanswered | undefined
+				if (isStatefulKind(source.kind)) {
 					const reads = nounsReadBy(world, { kind: source.kind === 'noun' ? 'noun' : source.kind === 'output' ? 'output' : 'definition', id: source.target })
 					const from = { kind: source.kind, target: source.target } as StatefulSource
 					if (readsStateOf(world, from, lifecycleId)) {
 						const own = !reads || [...reads].some(noun => params.has(noun))
 						const key = statefulKey(from, own ? operationId : undefined)
-						keys.set(name, key)
 						stateful.set(key, { source: from, params: own ? params : new Set() })
 						if (!variables.has(key)) variables.set(key, { key, display: column.display, type: column.type, label: column.label })
-						for (const noun of reads ?? []) if (!params.has(noun)) read.add(noun)
-						continue
+						if (used) for (const noun of reads ?? []) if (!params.has(noun)) read.add(noun)
+						return key
 					}
-					if (!reads || [...reads].some(noun => params.has(noun))) continue
-					for (const noun of reads) read.add(noun)
+					if (!reads || [...reads].some(noun => params.has(noun))) return undefined
+					if (used) for (const noun of reads) read.add(noun)
+					unanswered = await unansweredSource(world, from, lifecycles)
 				}
-				if (source.kind === 'operation') continue
+				if (source.kind === 'operation') return undefined
 				const key = guardVariableKey(source.kind, source.target, source.member)
-				keys.set(name, key)
-				if (!variables.has(key)) variables.set(key, { key, display: column.display, type: column.type, label: column.label })
+				if (!variables.has(key)) variables.set(key, { key, display: column.display, type: column.type, label: column.label, ...(unanswered ? { unanswered } : {}) })
+				return key
 			}
+			const keys = new Map<string, string | undefined>()
+			for (const [name, column] of composed.columns) keys.set(name, await keyOf(column, true))
 			const outcomesOf = (outcome: string, visited: ReadonlySet<string>): readonly string[] => {
 				if (visited.has(outcome)) return []
 				const next = new Set([...visited, outcome])
 				return [outcome, ...operation.outcomes.filter(item => (item.events ?? []).some(entry => entry.whenUnavailable === outcome)).flatMap(item => outcomesOf(item.id, next))]
 			}
 			const selected = new Set(list.filter(item => item.operation === operationId).flatMap(item => outcomesOf(item.outcome, new Set())))
+			const boxes: StoredBox[] = []
+			const answers = new Map(composed.tables.map(item => [item.answer, `answer\u0000${operationId}\u0000${item.answer}`]))
 			for (const outcome of selected) {
 				for (const box of composed.regions.get(outcome) ?? []) {
 					const projected: Record<string, StoredCell> = {}
 					for (const [name, cell] of Object.entries(box)) {
-						const key = keys.get(name)
+						const key = answers.get(name) ?? keys.get(name)
 						if (key !== undefined) projected[key] = cell as StoredCell
 					}
-					region.push(projected)
+					boxes.push(projected)
 				}
 			}
+			const tables: DerivedTable[] = []
+			for (const { table, answer, others, columns } of composed.tables) {
+				const key = answers.get(answer)!
+				// 有沒有答案都一樣的表不看（區域裡沒有它的 `answer`）。
+				if (!boxes.some(box => Object.hasOwn(box, key))) continue
+				const failing = new Set<string>()
+				let open = false
+				for (const column of columns) {
+					const from = await keyOf(column, true)
+					if (from === undefined) open = true
+					// 跟著狀態變的值在哪些快照求不出，由讀的一方看（`guard-abstraction.ts`、`examples-check.ts`）。
+					else failing.add(from)
+				}
+				tables.push({ table, answer: key, others, failing, open })
+			}
+			parts.push({ boxes, tables })
 		}
-		regions.set(event, region)
+		regions.set(event, parts)
 		nouns.set(event, read)
 	}
 	const broken = world.operations().flatMap(operation => operation.deleted ? [] : operation.outcomes.filter(outcomeEventsRepaired).map(outcome => `${outcome.key} of the operation ${world.keyOf(operation.id) ?? operation.id}`))

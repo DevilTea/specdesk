@@ -778,6 +778,21 @@ describe('decision table inputs without a single answer (D468, D495 (1); PR #299
 		expect(list[0]!.message).toContain('may not be real')
 	})
 
+	it('does not prove it for a table too large to list where a column may have no value', async () => {
+		const NOTE: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:note', data: noun('note', { type: 'integer', min: '0', max: '9', optional: true }) }
+		const noted = { op: 'gte', args: [{ noun: 'note' }, int('1')] }
+		const column = (predicate: unknown): SemanticOperation => ({ op: 'create', kind: 'rule', alias: 'tmp:notedRule', data: { parent: 'tmp:f', statement: '備註。', expression: { predicates: { noted: { predicate } } } } })
+		const passes = condition('passes', 'denied', is({ output: 'notedTable.yes' }, true))
+		const one = effect('tmp:a', 'enter', 'entered', { tokenCount: int('1') })
+		solver.answer = { gap: false }
+		// 沒給備註時表沒有答案，不知道選不選得到 entered。
+		expect(await invariantOf(NOTE, column(noted), echo('notedTable', 'noted', 'noted'), passes, one, keeps)).toMatchObject({ status: 'incomplete' })
+		// invariant 自己讀到那個輸出也一樣。
+		expect(await invariantOf(NOTE, column(noted), echo('notedTable', 'noted', 'noted'), one, invariant('tmp:inv', 'enter', 'entered', { op: 'any', args: [is({ output: 'notedTable.yes' }, true), is({ output: 'notedTable.yes' }, false)] }))).toMatchObject({ status: 'incomplete' })
+		// 先問過有沒有給的每一組都有答案。
+		expect(await invariantOf(NOTE, column({ op: 'all', args: [{ op: 'isPresent', args: [{ noun: 'note' }] }, noted] }), echo('notedTable', 'noted', 'noted'), passes, one, keeps)).toEqual({ status: 'proved' })
+	})
+
 	/** 給結果的表：每列是（rank、結果）。 */
 	const picks = (alias: string, ...rows: readonly (readonly [string, string])[]): SemanticOperation => ({ op: 'create', kind: 'rule', alias: `tmp:${alias}`, data: { parent: 'tmp:f', statement: `${alias} 的表。`, anchors: [{ operationId: 'buy', kind: 'condition' }], decisionTable: { key: alias, inputs: ['rank'], outputs: [{ key: 'result', type: { outcome: true } }], hitPolicy: 'unique', rules: rows.map(([value, result], at) => ({ key: `r${'abcdef'[at]}`, when: { rank: value }, then: { result } })) } } })
 	const buy = (target: string, when: unknown, ...tables: readonly SemanticOperation[]) => workspace([RANK, FLAG,

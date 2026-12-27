@@ -5,7 +5,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { compareDecimals, isDecimalString, localDefinitionTypes, NO_VALUE, validateDecisionTable, valueProblem, type StoredCell, type StoredDecisionTable, type StoredInput, type StoredValue, type ValueType } from './decision-table'
 import { compileForCheck, uncompiledReason, type CompiledDecisionTable, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
-import { compiledName, idOf, literalFor, storedValue, type StoredRegion } from './decision-table-compile'
+import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup, type ExampleValueType } from './examples-columns'
@@ -28,7 +28,9 @@ import { choiceRules, freshUses, predicateReads } from './operation-choices'
 import { cellHas } from './guard-abstraction'
 import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
-import { candidateRows, derivedGuards, fireEvents, lifecycleReach, leadsTo, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { conditionDefined } from './definedness'
+import { TRUE } from './stored-conditions'
+import { answersAllow, answersCovered, candidateRows, derivedKeys, derivedGuards, fireEvents, lifecycleReach, leadsTo, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
@@ -1339,8 +1341,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return model ? (member && member.length > 0 ? model.displayMember(member) : model.doc.machines[model.doc.root]?.key ?? lifecycleId) : lifecycleId
 		}
 		const stateInputName = (lifecycleId: string, member: readonly string[] | undefined): string => `the state of ${memberName(lifecycleId, member)} (no state column of it, and the eventPath does not reach it)`
-		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉）。 */
-		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput } | { missing: string } | { failed: string; incomplete?: true }> | 'free'> => {
+		/** 推出的 guard 的一個變數在路徑第 `step` 步的值（存放的寫法）；`free` 是只有文字的錨點（投影掉），`freeOrUnanswered` 是有的參數會讓它求不出。 */
+		const derivedValue = async (key: string, step: number): Promise<Readonly<{ value: StoredInput } | { missing: string } | { failed: string; incomplete?: true }> | 'free' | 'freeOrUnanswered'> => {
 			if (pathDerived?.status !== 'complete') return 'free'
 			const variable = pathDerived.variables.get(key)
 			const display = variable?.display ?? key
@@ -1359,7 +1361,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const open = at.status === 'condition' && (!reads || [...reads].some(noun => follows.params.has(noun)))
 				if (at.doubt !== undefined && (at.status === 'value' || open)) return failed(at.doubt)
 				if (at.status === 'value') return { value: at.value }
-				if (open) return 'free'
+				if (open) return conditionDefined(world, at.condition) === TRUE ? 'free' : 'freeOrUnanswered'
 			}
 			const [kind, target, member] = (follows ? [follows.source.kind, follows.source.target, undefined] : key.split('\u0000')) as [string, string, string | undefined]
 			// 沒給（D498 (1)）是 {@link NO_VALUE}。
@@ -2164,41 +2166,65 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row (${pathDerived?.reason ?? 'no guard'}) (11 §7.4, D463).`, extra)
 				continue
 			}
-			const region = pathDerived.regions.get(step.event) ?? []
+			const parts = pathDerived.regions.get(step.event) ?? []
 			const known = new Map<string, StoredInput>()
 			const missingInputs: string[] = []
+			const missing = new Set<string>()
 			/** 不限的欄（投影掉）：只有文字的錨點，和代進狀態之後還要看操作的參數的。 */
 			const open = new Set<string>()
-			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
-			for (const key of new Set(region.flatMap(box => Object.keys(box)))) {
+			/** 其中有的參數會讓它求不出的。 */
+			const unanswered = new Set<string>()
+			/** 這一列求不出的，和原因。 */
+			const failed = new Map<string, Readonly<{ failed: string; incomplete?: true }>>()
+			// 決定結果的表裡可能求不出值的欄，沒有規則看它也要算（D565）。
+			for (const key of derivedKeys(parts)) {
 				const found = await derivedValue(key, step.index)
-				if (found === 'free') open.add(key)
+				if (found === 'freeOrUnanswered') unanswered.add(key)
+				if (found === 'free' || found === 'freeOrUnanswered') open.add(key)
 				else if ('value' in found) known.set(key, found.value)
-				else if ('missing' in found) missingInputs.push(found.missing)
-				else failure ??= found
-			}
-			if (failure) {
-				report(failure.incomplete ? 'checkIncomplete' : 'unfinished', failure.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row: ${failure.failed} (11 §7.4, D463).`, extra)
-				continue
+				else if ('missing' in found) {
+					missingInputs.push(found.missing)
+					missing.add(key)
+				}
+				else failed.set(key, found)
 			}
 			const numeric = (key: string) => {
 				const type = pathDerived.variables.get(key)?.type
 				return type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money'
 			}
-			/** 一個方塊對這一列：成立、不成立，或缺值時不知道。`open` 的欄不限。 */
-			const boxState = (box: StoredRegion[number]): 'yes' | 'no' | 'unknown' => {
-				let state: 'yes' | 'unknown' = 'yes'
-				for (const [key, cell] of Object.entries(box)) {
-					if (open.has(key)) continue
-					const value = known.get(key)
-					if (value === undefined) state = 'unknown'
-					else if (!cellHas(cell as StoredCell, value, numeric(key))) return 'no'
-				}
-				return state
+			const answers = new Set(parts.flatMap(part => part.tables.map(table => table.answer)))
+			/**
+			 * 這一列每個操作可能成立的方塊，和它看了哪些不知道的（D565）。`cells` 是方塊自己缺值或求不出的欄；`lacking` 是它看的表裡缺值或求不出、會讓那張表沒有答案的欄；
+			 * `tables` 是要沒有答案才成立、只有參數會讓它沒有答案的表。`open` 的欄不限；參數每次呼叫各自取值，要表有答案的方塊照舊算成立。
+			 * `certain` 是不管不知道的是什麼都有方塊成立。
+			 */
+			const judged = parts.map(({ boxes, tables }) => {
+				const lacking = new Map(tables.map(table => [table, [...table.failing].filter(key => failed.has(key) || missing.has(key))]))
+				const maySilence = (table: typeof tables[number]) => lacking.get(table)!.length > 0 || table.open || [...table.failing].some(key => unanswered.has(key))
+				const possible = boxes.flatMap((box) => {
+					const cells = Object.entries(box).filter(([key]) => !open.has(key) && !answers.has(key))
+					if (cells.some(([key, cell]) => known.has(key) && !cellHas(cell as StoredCell, known.get(key)!, numeric(key)))) return []
+					if (!answersAllow(box, tables, table => maySilence(table) ? 'either' : 'answered')) return []
+					return [{
+						box,
+						cells: cells.flatMap(([key]) => known.has(key) ? [] : [key]),
+						lacking: tables.flatMap(table => Object.hasOwn(box, table.answer) ? lacking.get(table)! : []),
+						tables: tables.flatMap(table => lacking.get(table)!.length > 0 || answersAllow(box, [table], () => 'answered') ? [] : [table.table]),
+					}]
+				})
+				const settled = possible.filter(item => item.cells.length === 0 && item.tables.length === 0).map(item => item.box)
+				return { possible, certain: answersCovered(settled, tables.filter(table => lacking.get(table)!.length > 0)) }
+			})
+			if (judged.some(part => part.certain)) continue
+			const possible = judged.flatMap(part => part.possible)
+			const depends = new Set(possible.flatMap(item => [...item.cells, ...item.lacking]))
+			const cause = [...failed].find(([key]) => depends.has(key))?.[1]
+			if (cause) {
+				report(cause.incomplete ? 'checkIncomplete' : 'unfinished', cause.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row: ${cause.failed} (11 §7.4, D463).`, extra)
+				continue
 			}
-			const states = region.map(boxState)
-			if (states.includes('yes')) continue
-			if (states.includes('unknown')) {
+			// 剩下的都是缺值。
+			if (depends.size > 0) {
 				const entry = derivedMissing.get(step.index) ?? { event: eventName, operations: step.operations, inputs: new Set<string>(), rows: new Set<string>() }
 				for (const input of missingInputs) entry.inputs.add(input)
 				entry.rows.add(row.id)
@@ -2208,6 +2234,12 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			// 有操作的 `events` 讀不懂（手改 Git）：可能是它觸發的，不能說不會發生。
 			if (pathDerived.unreadable !== undefined) {
 				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${pathDerived.unreadable} (11 §7.4, D463).`, extra)
+				continue
+			}
+			// 有的參數會讓決定結果的表求不出答案。
+			const undecidedTables = [...new Set(possible.flatMap(item => item.tables))].sort()
+			if (undecidedTables.length > 0) {
+				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: the decision table${undecidedTables.length === 1 ? '' : 's'} ${undecidedTables.join(', ')} may have no answer for some values of the operation's params (11 §7.4, D463, D565).`, extra)
 				continue
 			}
 			report('knownContradiction', 'example.mismatch', rowAt, `${where}, but with this row's values and the state there the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select no outcome that triggers ${eventName} (the operations' params and text-only anchors are left open) (11 §7.4, D463, D493).`, extra)
