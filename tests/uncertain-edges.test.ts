@@ -187,7 +187,11 @@ describe('conclusions that rest on an edge whose condition cannot be worked out 
 		expect((await run(asked, 'inspected')).concluded).toEqual({ never: 'pass', can: 'fail' })
 		// 每次呼叫都沒有答案：寄不寄得出也不知道。
 		expect((await run(all(never, noted), 'sent')).concluded).toEqual({ never: 'incomplete', can: 'incomplete' })
-	}, 60_000)
+		// 同一個事件來回：都發生、都不發生時都回得去；有一次呼叫沒有答案時，去了可能回不來。
+		const round = async (value: unknown) => (await analyze([NOTE, APPROVALS, predicate('ready', value), rules[0]!, rules[1]!], machine({ waiting: { send: 'sent' }, sent: { send: 'waiting' } }, { home: { kind: 'recoverability', assert: is('waiting') } }))).concluded
+		expect(await round(noted)).toEqual({ home: 'incomplete' })
+		expect(await round(asked)).toEqual({ home: 'pass' })
+	}, 90_000)
 
 	it('leaves the params to each call, unless no value of them gives an answer', async () => {
 		const withNote = operation('sendParcel', [outcome('sent', 'success', [['send', 'refused']]), outcome('refused', 'failure')], { params: ['note', 'approvals'] })
