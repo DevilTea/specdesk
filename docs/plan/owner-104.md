@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 61 |
-| 不同，要改 | 16 |
+| 已經符合 | 64 |
+| 不同，要改 | 13 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -199,14 +199,14 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (4) `onlyIf` 沒有值 | 符合 | `noun-type.ts` 的 `isOnlyIfShape`，測試 `only-if.unit.test.ts` 48 |
 | (5) 放寬過的清單在裡面 | 符合 | `definition.ts` 195、1030、1142 |
 | (6) 只和同一筆的欄位比 | 符合 | `noun-type.ts` 876 |
-| (7) 最外面算第 1 層 | **不同**（PR 3） | `noun-type.ts` 250–261、288：list 名詞算第 0 層，可以到 17 層 |
+| (7) 最外面算第 1 層 | 符合（PR 3） | `noun-type.ts` 的 `listFields`、`resolveNounTypes`，測試 `type-details.test.ts` |
 | (8) 丟掉那個樣本 | 符合 | `evaluation.ts` 1137 |
 | (9) 可以對調 | 符合 | `definition.ts` 471、489 |
 | (10) 金額和期間 | 符合 | `definition.ts` 489 |
 | (11) 不同列舉的集合 | 符合 | `definition.ts` 925，字面值在 `expression-compile.ts` 455–472 |
-| (12) 不同清單的集合 | **不同**（PR 3） | `definition.ts` 942–969：只比元素的型別，兩份清單的識別欄位都是文字時會通過 |
+| (12) 不同清單的集合 | 符合（PR 3） | `definition.ts` 的 `sameLists`，測試 `ref-set-lists.unit.test.ts`、`type-details.test.ts` |
 | (13) 金額相除 | 符合 | `definition.ts` 501–515 |
-| (14) 代號只差大小寫 | **不同**（PR 3） | `shape.ts` 528：逐字比 |
+| (14) 代號只差大小寫 | 符合（PR 3） | `shape.ts` 的 `entered`，測試 `nested.unit.test.ts`、`type-details.test.ts` |
 | (15) 三種集合都不能 | 符合 | `definition.ts` 793–801、874 |
 | (16) 個數上限也要相同 | 符合 | `defined-by.ts` 89 |
 

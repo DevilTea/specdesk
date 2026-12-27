@@ -5,7 +5,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { isDecimalString } from './decision-table'
 import { checksConsistency, checksMissingValues, type CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
-import { MAX_RECORD_DEPTH } from './noun-type'
+import { DEEP_NESTING, MAX_RECORD_DEPTH } from './noun-type'
 import { whenRefs } from './operation-under-test'
 
 /**
@@ -357,9 +357,9 @@ function setShape(value: unknown): boolean {
 	return Array.isArray(value) && value.every(item => typeof item === 'string')
 }
 
-/** list 的一筆或 `record`（D498 (3)）的寫法：以欄位 ID 為 key；值是單一的值、集合、裡面的一筆 `record`，或裡面的清單（D508）。 */
+/** list 的一筆或 `record`（D498 (3)）的寫法：以欄位 ID 為 key；值是單一的值、集合、裡面的一筆 `record`，或裡面的清單（D508）。`depth` 是它在第幾層，和型別一樣最外面的算第 1 層。 */
 function fieldsShape(item: Readonly<Record<string, unknown>>, itemAt: string, owner: 'A list item' | 'A record', add: Add, depth = 1): void {
-	if (depth > MAX_RECORD_DEPTH + 1) return add(itemAt, `Records and the lists inside them are nested more than ${MAX_RECORD_DEPTH} deep.`)
+	if (depth > MAX_RECORD_DEPTH) return add(itemAt, DEEP_NESTING)
 	for (const [field, entry] of Object.entries(item)) {
 		if (!isUuidV7(field)) add(jsonPointer(itemAt, field), `${field} is not a field ID: ${owner === 'A record' ? 'records are' : 'list items are'} keyed by the noun's field IDs (D358); write_semantic_nodes also takes field keys.`)
 		else if (entry === null) add(jsonPointer(itemAt, field), `null is not a field value: leave the field out of the ${owner === 'A record' ? 'record' : 'item'} when an optional field has no value (11 §2, D498).`)

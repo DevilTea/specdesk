@@ -7,7 +7,7 @@ import { isCurrency, isEnumValue, isScale, MAX_SCALE } from '../core/scalar'
 import { storedUnitProblem } from '../core/unit'
 import { compare, exact } from './arithmetic'
 import { readPattern } from './pattern'
-import { LINE_BREAKS } from './text'
+import { foldText, LINE_BREAKS } from './text'
 import { secondsOf } from './time'
 
 /** 預設上限。 */
@@ -518,15 +518,16 @@ function listSource(value: unknown, path: SourcePath, context: Context, items: I
 /** 逐筆求值的地方，外到內每一筆的代號；沒有取代號的是 undefined。空的是不在逐筆求值的地方。 */
 type Items = readonly (string | undefined)[]
 
-/** 逐筆運算的 `as` 加進外面的那幾筆；代號寫錯或和外面的重複時回報、回傳 undefined。 */
+/** 逐筆運算的 `as` 加進外面的那幾筆；代號寫錯或和外面的重複（只差大小寫也算，D551 (14)）時回報、回傳 undefined。 */
 function entered(value: Data, path: SourcePath, context: Context, items: Items): Items | undefined {
 	const name = value.as
 	if (name === undefined)
 		return [...items, undefined]
 	if (typeof name !== 'string' || !NAME.test(name))
 		return void fail(context, 'NAME_INVALID', [...path, 'as'], 'as is a camelCase identifier')
-	if (items.includes(name))
-		return void fail(context, 'NAME_INVALID', [...path, 'as'], `${name} is already the name of an item outside this one; give each item its own name`)
+	const same = items.find(item => item !== undefined && foldText(item, 'ascii') === foldText(name, 'ascii'))
+	if (same !== undefined)
+		return void fail(context, 'NAME_INVALID', [...path, 'as'], `${same} is already the name of an item outside this one${same === name ? '' : `, and ${name} differs from it only in letter case`}; give each item its own name`)
 	return [...items, name]
 }
 
