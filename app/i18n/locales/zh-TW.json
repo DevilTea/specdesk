@@ -700,7 +700,7 @@
       "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。",
       "condition_event_unanchored": "Lifecycle 的條件事件沒有連到條件規則。",
       "state_unreachable_under_guards": "模型走得到的狀態，條件事件照決策表判斷之後就走不到。",
-      "guard_check_incomplete": "照決策表判斷條件事件的檢查沒有完成，只有原本的檢查結果。",
+      "guard_check_incomplete": "照條件判斷事件會不會發生的檢查有一部分沒有完成；訊息寫出是哪一部分和原因。",
       "guard_value_changed_by_operation": "條件事件的判斷讀到的名詞，會被某個操作的結果改掉；檢查假設這些值在整條路徑上不變，這個假設可能不成立。這只是資訊。",
       "event_wording_missing": "Lifecycle 的公開事件沒有標題或發動者。",
       "state_wording_missing": "Lifecycle 的狀態沒有敘述。",

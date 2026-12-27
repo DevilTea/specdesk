@@ -13,7 +13,7 @@ import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { outcomeEventsRepaired, type StoredOutcome, type StoredOutcomeEvent } from './operation'
 import { operationOutcomeRegions, type ComposedSource } from './operation-composition'
 import type { StoredBox, StoredRegion } from './decision-table-compile'
-import type { StoredCell, StoredInput, ValueType } from './decision-table'
+import type { StoredInput, ValueType } from './decision-table'
 import type { LifecycleDomainResolver } from './decision-table-check'
 import { nounsReadBy } from './examples-check'
 import { alwaysHolds, definedSource } from './definedness'
@@ -401,13 +401,23 @@ export async function unansweredSource(world: ExpressionWorld, { kind, target }:
 }
 
 /**
- * 一個操作讓事件可能發生的區域。`tables` 是決定結果的表裡，有欄可能求不出值的（D565）：`failing` 有一欄求不出時整張表沒有答案，它的欄（`keys`）都不能拿來說不會發生。
- * `open` 是投影掉的欄（讀到參數）可能求不出：有的呼叫會讓表沒有答案，見 {@link boxesWithoutOpenTables}。
+ * 一個操作的一個結果讓事件可能發生的區域（`operation` 是操作的 key）。`boxes` 裡的值選得到這個結果；`doubtful` 是求不出來、不能說不會選到的（D568），`why` 是原因：
+ * 表沒有單一答案（缺口、矛盾），或讀參數的條件怎麼呼叫都求不出值。`tables` 是決定結果的表裡，有欄可能求不出值的（D565）：`failing` 有一欄求不出時整張表沒有答案，它的欄（`keys`）都不能拿來說不會發生。
+ * `open` 是投影掉的欄（讀到參數）可能求不出：有的呼叫會讓表沒有答案，見 {@link boxesWithoutOpenTables}；`never` 是每次呼叫都沒有答案。
+ * `decides` 是這張表沒有答案時，就不能確定結果是這一個（D495 (1)：這個結果是成功，或表可能給它、或排在它前面的失敗結果）。
  */
-export type DerivedPart = Readonly<{ boxes: StoredRegion; tables: readonly Readonly<{ table: string; keys: ReadonlySet<string>; failing: ReadonlySet<string>; open: boolean }>[] }>
+export type DerivedPart = Readonly<{ operation: string; boxes: StoredRegion; doubtful: readonly Readonly<{ why: string; boxes: StoredRegion }>[]; tables: readonly Readonly<{ table: string; keys: ReadonlySet<string>; failing: ReadonlySet<string>; open: boolean; never: boolean; decides: boolean }>[] }>
+
+/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算，D565）。 */
+export function derivedKeys(parts: readonly DerivedPart[]): readonly string[] {
+	return [...new Set(parts.flatMap(({ boxes, doubtful, tables }) => {
+		const region = [...boxes, ...doubtful.flatMap(item => item.boxes)]
+		return region.length === 0 ? [] : [...region.flatMap(box => Object.keys(box)), ...tables.flatMap(table => [...table.failing])]
+	}))]
+}
 
 /** 參數讓決定結果的表求不出答案時的區域：不看那些表的欄；沒有這種表時是空的。 */
-export function boxesWithoutOpenTables({ boxes, tables }: DerivedPart): StoredRegion {
+export function boxesWithoutOpenTables({ boxes, tables }: Readonly<{ boxes: StoredRegion; tables: readonly Readonly<{ keys: ReadonlySet<string>; open: boolean }>[] }>): StoredRegion {
 	const open = tables.filter(table => table.open)
 	return open.length === 0 ? [] : boxes.map(box => Object.fromEntries(Object.entries(box).filter(([key]) => !open.some(table => table.keys.has(key)))))
 }
@@ -467,6 +477,8 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 			const composed = await operationOutcomeRegions(world, operationId, lifecycles)
 			if (composed.status !== 'complete') return { status: 'incomplete', reason: composed.reason }
 			const params = new Set(Array.isArray(operation.data.params) ? operation.data.params.filter((item): item is string => typeof item === 'string') : [])
+			/** 投影掉的欄裡，不管參數是什麼都求不出值的（D568）。 */
+			const neverAnswered = new Set<string>()
 			/** 一欄的變數的 key；投影掉的欄沒有。`used` 是它影響事件會不會發生，讀到的名詞才算進 `nouns`。 */
 			const keyOf = async (column: Readonly<{ display: string; source: ComposedSource; type: ValueType; label: (value: StoredInput) => string }>, used: boolean): Promise<string | undefined> => {
 				const source = column.source
@@ -497,22 +509,30 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 				return key
 			}
 			const keys = new Map<string, string | undefined>()
-			for (const [name, column] of composed.columns) keys.set(name, await keyOf(column, true))
-			const tables: DerivedPart['tables'][number][] = []
-			for (const { table, columns } of composed.tables) {
+			for (const [name, column] of composed.columns) {
+				const key = await keyOf(column, true)
+				keys.set(name, key)
+				if (key === undefined && isStatefulKind(column.source.kind) && await unansweredSource(world, column.source as StatefulSource, lifecycles) === 'always') neverAnswered.add(name)
+			}
+			const tables: Omit<DerivedPart['tables'][number] & Readonly<{ outcomes: ReadonlySet<string> }>, 'decides'>[] = []
+			for (const { table, columns, outcomes } of composed.tables) {
 				const all = new Set<string>()
 				const failing = new Set<string>()
 				let open = false
+				let never = false
 				for (const column of columns) {
-					const unanswered = isStatefulKind(column.source.kind) && await unansweredSource(world, column.source as StatefulSource, lifecycles) !== undefined
-					const key = await keyOf(column, unanswered)
+					const unanswered = isStatefulKind(column.source.kind) ? await unansweredSource(world, column.source as StatefulSource, lifecycles) : undefined
+					const key = await keyOf(column, unanswered !== undefined)
 					if (key !== undefined) all.add(key)
 					if (!unanswered) continue
-					if (key === undefined) open = true
+					if (key === undefined) {
+						open = true
+						never ||= unanswered === 'always'
+					}
 					// 跟著狀態變的值在哪些快照求不出，由讀的一方看（`guard-abstraction.ts`、`examples-check.ts`）。
 					else failing.add(key)
 				}
-				if (open || failing.size > 0) tables.push({ table, keys: all, failing, open })
+				if (open || failing.size > 0) tables.push({ table, keys: all, failing, open, never, outcomes })
 			}
 			const outcomesOf = (outcome: string, visited: ReadonlySet<string>): readonly string[] => {
 				if (visited.has(outcome)) return []
@@ -520,18 +540,27 @@ async function computeDerivedGuards(world: ExpressionWorld, lifecycleId: string,
 				return [outcome, ...operation.outcomes.filter(item => (item.events ?? []).some(entry => entry.whenUnavailable === outcome)).flatMap(item => outcomesOf(item.id, next))]
 			}
 			const selected = new Set(list.filter(item => item.operation === operationId).flatMap(item => outcomesOf(item.outcome, new Set())))
-			const boxes: StoredBox[] = []
+			const project = (box: StoredBox): StoredBox => Object.fromEntries(Object.entries(box).flatMap(([name, cell]) => {
+				const key = keys.get(name)
+				return key === undefined ? [] : [[key, cell]]
+			}))
+			const rank = new Map(operation.outcomes.map((outcome, at) => [outcome.id, at]))
+			const failures = new Set(operation.outcomes.flatMap(outcome => outcome.kind === 'failure' ? [outcome.id] : []))
 			for (const outcome of selected) {
+				const boxes: StoredBox[] = []
+				const doubtful: { why: string; boxes: StoredBox[] }[] = (composed.possible.get(outcome) ?? []).map(({ table, region }) => ({ why: `the decision table ${table} has no single answer for some values`, boxes: region.map(project) }))
 				for (const box of composed.regions.get(outcome) ?? []) {
-					const projected: Record<string, StoredCell> = {}
-					for (const [name, cell] of Object.entries(box)) {
-						const key = keys.get(name)
-						if (key !== undefined) projected[key] = cell as StoredCell
-					}
-					boxes.push(projected)
+					const silent = Object.keys(box).find(name => neverAnswered.has(name))
+					if (silent === undefined) boxes.push(project(box))
+					else doubtful.push({ why: `${composed.columns.get(silent)!.display} has no value for any params`, boxes: [project(box)] })
 				}
+				parts.push({
+					operation: typeof operation.data.key === 'string' ? operation.data.key : operationId,
+					boxes,
+					doubtful,
+					tables: tables.map(({ outcomes, ...table }) => ({ ...table, decides: !failures.has(outcome) || [...outcomes].some(id => failures.has(id) && rank.get(id)! <= rank.get(outcome)!) })),
+				})
 			}
-			parts.push({ boxes, tables })
 		}
 		regions.set(event, parts)
 		nouns.set(event, read)

@@ -30,7 +30,7 @@ import { columnReferences, outputsRead } from './output-reads'
 import { dataVersionsOf, type DataVersions } from './text-patterns'
 import { conditionDefined } from './definedness'
 import { TRUE } from './stored-conditions'
-import { boxesWithoutOpenTables, candidateRows, derivedGuards, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
+import { boxesWithoutOpenTables, candidateRows, derivedGuards, derivedKeys, fireEvents, lifecycleReach, lifecycleTriggers, replacementsFrom, resolveFromCandidates, stateAt, type BeforeCandidates, type GivenState, type LifecycleReach } from './operation-lifecycle'
 import { nounsInCondition, sourceAtState } from './state-values'
 
 /**
@@ -2166,7 +2166,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const unanswered = new Set<string>()
 			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
 			// 決定結果的表裡可能求不出值的欄，沒有規則看它也要算（D565）。
-			for (const key of new Set(parts.flatMap(part => part.boxes.length === 0 ? [] : [...part.boxes.flatMap(box => Object.keys(box)), ...part.tables.flatMap(table => [...table.failing])]))) {
+			for (const key of derivedKeys(parts)) {
 				const found = await derivedValue(key, step.index)
 				if (found === 'freeOrUnanswered') unanswered.add(key)
 				if (found === 'free' || found === 'freeOrUnanswered') open.add(key)
@@ -2197,13 +2197,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				return state
 			}
 			/** `keys` 有一個可能求不出時，那張決定結果的表就可能沒有答案，它說的不會發生不算（D565）：不看那些表的欄時還可能發生的表。 */
-			const silentTables = (keys: ReadonlySet<string>, params: boolean) => parts.flatMap(({ boxes, tables }) => {
+			const silentTables = (keys: ReadonlySet<string>, params: boolean) => parts.flatMap(({ boxes, doubtful, tables }) => {
 				const silent = tables.map(table => ({ ...table, open: (params && table.open) || [...table.failing].some(key => keys.has(key)) })).filter(table => table.open)
-				return boxesWithoutOpenTables({ boxes, tables: silent }).some(box => boxState(box) !== 'no') ? silent.map(table => table.table) : []
+				return boxesWithoutOpenTables({ boxes: [...boxes, ...doubtful.flatMap(item => item.boxes)], tables: silent }).some(box => boxState(box) !== 'no') ? silent.map(table => table.table) : []
 			})
 			const states = region.map(boxState)
 			if (states.includes('yes')) continue
-			if (states.includes('unknown') || silentTables(missing, false).length > 0) {
+			// 求不出來、不能說不會選到的（D568）：缺值時也不知道。
+			const doubts = parts.flatMap(part => part.doubtful.map(({ why, boxes }) => ({ why, states: boxes.map(boxState) })))
+			if (states.includes('unknown') || silentTables(missing, false).length > 0 || doubts.some(item => item.states.includes('unknown') && !item.states.includes('yes'))) {
 				const entry = derivedMissing.get(step.index) ?? { event: eventName, operations: step.operations, inputs: new Set<string>(), rows: new Set<string>() }
 				for (const input of missingInputs) entry.inputs.add(input)
 				entry.rows.add(row.id)
@@ -2213,6 +2215,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			// 有操作的 `events` 讀不懂（手改 Git）：可能是它觸發的，不能說不會發生。
 			if (pathDerived.unreadable !== undefined) {
 				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${pathDerived.unreadable} (11 §7.4, D463).`, extra)
+				continue
+			}
+			const doubtful = [...new Set(doubts.filter(item => item.states.includes('yes')).map(item => item.why))].sort()
+			if (doubtful.length > 0) {
+				report('unfinished', 'example.not_evaluable', rowAt, `${where}; whether it can happen for this row cannot be computed: ${doubtful.join('; ')}, this row's included (11 §7.4, D463, D568).`, extra)
 				continue
 			}
 			// 有的參數會讓決定結果的表求不出答案。

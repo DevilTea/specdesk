@@ -154,6 +154,7 @@ ImplementationContext
         - 沒有 Rule 的觸發操作也列：讀者從它知道這個事件由操作觸發，D463 (4) 之後這種事件不再寫 `guards[]`。
         - 現況〔實作：#298〕。
     - `assumptions` 在推出的 guard 實際套用時多一句〔推得：D405 (3)、D463 (4)〕：被操作觸發的事件只在觸發它的操作的 condition、permission Rule 選到觸發的結果（包括經過 `whenUnavailable` 換過來的結果）~~時發生~~，或那些 Rule 可能求不出值時發生（2026-12-27 由 D565 修訂），操作的參數不固定（[11](11-semantic-spec.md) §7.4）。現況〔實作：#298〕：產品的常數 `DERIVED_GUARD_ASSUMPTION`，接在決策表 guard 的那一句後面。
+    - `assertions[].underGuards` 是 `pass`、`fail`，或 `incomplete`：結論要看不知道會不會發生的事件（[11](11-semantic-spec.md) §7.4「不確定的邊」）〔共識：D568〕。
     - `diagnostics` 是 validate 對那份 Lifecycle 的全部診斷，位置用 key 檢視的寫法；`readiness` 的項目維持 ID 的寫法（豁免的綁定用 ID，D337）。
 - **Lifecycle 的 digest**〔共識：D323〕：上面 `lifecycles[].digest` 在 D323 之後以行為的投影計算（結構和 ID），不含說明和 `key`；只改說明照樣不會讓交接過期。
   - 投影包含元素上的旗標（發動者、條件事件、中斷、過渡步驟、必要標示）和 `fold`，所以改這些會讓交接過期〔共識：D339〕。`derivedPaths`、`enabled` 這些分析結果照 D337 用 ID 衍生的名稱算出，改 `key` 時以 ID 表示的路徑和表格不變（顯示的 key 跟著改），和 digest 一致〔推得：D337〕。

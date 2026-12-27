@@ -1,11 +1,11 @@
-import { getLifecycleEnabledEventTable, verifyLifecycleAssertions, type LifecycleAssertionResult, type LifecycleSnapshot } from 'bedrock/lifecycle'
+import { getLifecycleEnabledEventTable, verifyLifecycleAssertions, type LifecycleAssertionResult, type LifecycleAssertionWitness, type LifecycleSnapshot, type LifecycleTransitionQuery } from 'bedrock/lifecycle'
 
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import { activeLifecycleLimits } from './check-limits'
 import { canonical, shift } from './boundary-coverage'
 import { checkDecisionTable, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
-import type { StoredRegion } from './decision-table-compile'
+import type { StoredBox, StoredRegion } from './decision-table-compile'
 import { conditionDefined } from './definedness'
 import { compareDecimals, isAbsence, isDecimalString, latticeScale, localDefinitionTypes, NO_VALUE, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredInput } from './decision-table'
 import { guardsOfLifecycle, nounsReadBy, statesReadBy } from './examples-check'
@@ -21,7 +21,7 @@ import { sameMember } from './output-facts'
 import { outputName } from './output-reads'
 import { FALSE, TRUE } from './stored-conditions'
 import { choiceRules, predicateReads } from './operation-choices'
-import { boxesWithoutOpenTables, derivedGuards, lifecycleTriggers, guardVariableKey, statefulKey, unansweredSource, type DerivedPart, type DerivedStateful, type Unanswered } from './operation-lifecycle'
+import { boxesWithoutOpenTables, derivedGuards, derivedKeys, lifecycleTriggers, guardVariableKey, statefulKey, unansweredSource, type DerivedPart, type DerivedStateful, type Unanswered } from './operation-lifecycle'
 import { returnedReadByConditions, returnedReadByEffect } from './operation-returns'
 import { operationTestDependencies } from './operation-under-test'
 
@@ -40,7 +40,11 @@ import { operationTestDependencies } from './operation-under-test'
  *
  * **求不出值的欄**〔推得：D405，沒有決定時不推論〕：公式、Predicate、由定義算出的名詞和上游的輸出證不出一定求得出值時（例如拿沒有給的名詞去比），多一類「求不出」（{@link UNANSWERED}）。
  * 讀到它的那張表在那個組合沒有決定。跟著狀態變的值也一樣，另外用一個變數分開（同一個來源在每個快照一起求得出或求不出）。
- * 操作推出的 guard 也看這一類〔共識：D565〕：證得出選不到觸發的結果才拿掉那條邊。求不出值的條件不限；決定結果的表有一欄求不出值時整張表沒有答案，它的欄都不限（見 {@link inParts}）。
+ * 操作推出的 guard 也看這一類〔共識：D565〕：證得出選不到觸發的結果才拿掉那條邊。求不出值的條件不限；決定結果的表有一欄求不出值時整張表沒有答案，它的欄都不限（見 {@link derivedState}）。
+ *
+ * **不確定的邊**〔共識：D568〕：因為求不出值才留著的邊（上一段的兩種 guard 都是，還有失敗的結果在決定結果的表沒有單一答案時）不知道存不存在。有這種邊的組合用 `bedrock/lifecycle` 的
+ * `uncertain` 檢查兩次：`pessimistic` 成立的是不管那些邊在不在都成立，`optimistic` 不成立的是不管在不在都不成立，兩邊都不是就是沒有查完。沒有這種邊的組合照舊只檢查一次。
+ * 環境事件的表和成功的結果因為缺口留著的邊照原本的分析，不算不確定（docs/plan/strictness.md）。
  *
  * **一個組合**：每個變數取一類的代表值。不讀這份 Lifecycle 狀態的表，組合落在可能的區域之外（`infeasible` 排除的部分）時整個組合不可能，不算。
  * 在一個快照上，條件事件的某個 guard 落在「不產生」的區域時那條邊不存在；落在「產生」的區域、或表沒有決定（缺口、矛盾、不可能，或有一欄求不出值）時照原本的分析
@@ -55,7 +59,9 @@ import { operationTestDependencies } from './operation-under-test'
  * - 原本 FAIL、加上 guard 之後每個組合都成立：改列資訊，寫明假設。
  * - 原本 FAIL、加上 guard 之後仍然不成立：照原本的種類（必要的是已知矛盾，D265），附上反例的值。
  * - 原本成立、加上 guard 之後不成立：一樣是 `lifecycle.assertion_failed`，必要的是已知矛盾、探索性的是資訊，附上反例的值。
- * - 原本走得到、每個組合都走不到的狀態：`lifecycle.state_unreachable_under_guards`，未完成。衍生路徑保留，{@link GuardAbstraction.pathUnreachable} 標出
+ * - 有組合沒有查完、又沒有別的組合給出確定的結論（reachability 的成立、其他種類的不成立）：`lifecycle.guard_check_incomplete`，位置是那個 assertion，附上那個組合的值、走法，和哪個事件的
+ *   哪一個條件求不出值（D568）。
+ * - 原本走得到、每個組合都走不到的狀態（不確定的邊算走得到，D565）：`lifecycle.state_unreachable_under_guards`，未完成。衍生路徑保留，{@link GuardAbstraction.pathUnreachable} 標出
  *   每個組合都走不完的路徑。
  * - 每一筆都附上假設 {@link GUARD_ABSTRACTION_ASSUMPTION}；交接的 Lifecycle 假設也加上這一句（`applied`）。
  * - 組合超過組合上限、guard 的表不能分析（編譯不過、分析沒有完成）、或用完工作量上限（{@link GuardAbstractionLimits}，`guard-limits.ts`，
@@ -84,6 +90,8 @@ export const DERIVED_GUARD_ASSUMPTION = 'Events that operations trigger happen o
 /** 連續算這麼久（毫秒）就讓出一次執行緒。 */
 const GUARD_YIELD_INTERVAL_MS = 50
 
+export type GuardedStatus = 'pass' | 'fail' | 'incomplete'
+
 export type GuardAbstraction = Readonly<{
 	/** guard 抽象有沒有完成：沒有完成時 `findings` 是原本的結果加上「檢查沒有完成」。 */
 	applied: boolean
@@ -93,9 +101,9 @@ export type GuardAbstraction = Readonly<{
 	pathUnreachable: (events: readonly string[]) => boolean
 	/** 這次分析附的假設（{@link GUARD_ABSTRACTION_ASSUMPTION}，有推出的 guard 時再加 {@link DERIVED_GUARD_ASSUMPTION}）；沒有完成時是空的。 */
 	assumptions: readonly string[]
-	/** 每個 assertion（編譯結果的路徑以 `/` 連接）在 guard 之下的結論。 */
-	assertions: ReadonlyMap<string, 'pass' | 'fail'>
-	/** 做完的檢查花了多少：組合數、不同的「被拿掉的邊」有幾種、用掉的工作量（量測和調上限時看，D415）。沒有完成時沒有。 */
+	/** 每個 assertion（編譯結果的路徑以 `/` 連接）在 guard 之下的結論；`incomplete` 是結論要看不確定的邊（D568）。 */
+	assertions: ReadonlyMap<string, GuardedStatus>
+	/** 做完的檢查花了多少：組合數、不同的「被拿掉的邊和不確定的邊」有幾種、用掉的工作量（量測和調上限時看，D415）。沒有完成時沒有。 */
 	statistics?: Readonly<{ combinations: number; removedEdgeSets: number; work: number }>
 }>
 
@@ -104,20 +112,29 @@ export type GuardAbstractionContext = Readonly<{ world: ExpressionWorld; lifecyc
 
 /** 這一欄求不出值（和沒有值 `NO_VALUE` 不同，見檔頭「求不出值的欄」）。 */
 const UNANSWERED: unique symbol = Symbol('cannot be worked out')
+/** 狀態代不進去、只知道還要看操作的參數：這一欄不限，但是選到了也不算確定（D568）。 */
+const UNSURE: unique symbol = Symbol('not worked out')
 type PointValue = StoredInput | typeof UNANSWERED
+/** 推出的區域的一欄在一個組合和快照上的值；`free` 是看操作的參數，不限。 */
+type RegionValue = PointValue | typeof UNSURE | 'free'
+/** 一條邊在一個組合上：確定在、不知道在不在（D568）、確定不在。 */
+type EdgeState = 'certain' | 'uncertain' | 'absent'
 /** 一個組合：變數的 key → 值。 */
 type Point = ReadonlyMap<string, PointValue>
-/** `unanswered`：證不出一定求得出值時，值的分類多一類 {@link UNANSWERED}；一定求不出時只有這一類。 */
-type Variable = { key: string; display: string; label: (value: StoredInput) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; unanswered?: Unanswered; classes?: readonly PointValue[] }
+/** `unanswered`：證不出一定求得出值時，值的分類多一類 {@link UNANSWERED}；一定求不出時只有這一類。`folded` 是併成的 boolean 有哪幾類（見 {@link collapseRegion}）。 */
+type Variable = { key: string; display: string; label: (value: StoredInput) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; unanswered?: Unanswered; folded?: readonly PointValue[]; classes?: readonly PointValue[] }
 type GuardTable = Readonly<{ table: WorldDecisionTable; analysis: DecisionTableAnalysisView; columns: readonly ResolvedColumn[]; members: ReadonlyMap<string, readonly string[] | undefined>; stateful: ReadonlyMap<string, string>; readsSelf: boolean; variables: ReadonlyMap<string, string> }>
 type Guard = Readonly<{ event: string; table: GuardTable; index: number }>
+/** 一個操作的一個結果（{@link DerivedPart}）：`boxes` 選得到，`doubtful` 選不選得到求不出來（D568）；`tables` 只留有欄求不出值的，`reasons` 是 `doubtful` 的原因。 */
+type GuardPart = Readonly<{ operation: string; boxes: StoredRegion; doubtful: StoredRegion; tables: DerivedPart['tables']; reasons: readonly Readonly<{ why: string; boxes: StoredRegion }>[] }>
 /** 由操作推出的 guard：區域以變數的 key 寫，`self` 的欄讀快照的狀態；`size` 是方塊數。 */
-type DerivedGuard = Readonly<{ parts: readonly DerivedPart[]; size: number; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; numeric: ReadonlySet<string>; collapsed?: string }>
+type DerivedGuard = Readonly<{ parts: readonly GuardPart[]; size: number; selfMembers: ReadonlyMap<string, readonly string[] | undefined>; numeric: ReadonlySet<string>; collapsed?: string; doubted?: ReadonlySet<string> }>
 /** 沿定義讀這份 Lifecycle 狀態的值在一個快照上（見檔頭「跟著狀態變的值」）：給一個組合算出值；`free` 是還要看操作的參數，不限。 */
-type ValueAtRow = (point: Point) => PointValue | 'free'
+type ValueAtRow = (point: Point) => RegionValue
 type Row = Readonly<{ stateful: ReadonlyMap<string, ValueAtRow>; snapshot: LifecycleSnapshot; states: readonly LifecycleStateRef[]; keys: readonly string[]; transitions: readonly Readonly<{ event: string; target: number; edge: number }>[] }>
-/** 一個 assertion 在所有組合上合起來的結果：有沒有哪一組成立、第一個不成立的組合的值和 witness。 */
-type Merged = { passed: boolean; failed?: Readonly<{ values: readonly PointValue[]; witness?: string }> }
+/** 一個 assertion 在所有組合上合起來的結果：有沒有哪一組成立、第一個不成立的組合的值和 witness、第一個沒有查完的組合（`doubts` 是哪些事件的哪個條件求不出值）。 */
+type Merged = { passed: boolean; failed?: AtValues; undecided?: AtValues & Readonly<{ doubts: string }> }
+type AtValues = Readonly<{ values: readonly PointValue[]; witness?: string }>
 
 const cache = new WeakMap<ExpressionWorld, Map<string, Promise<GuardAbstraction>>>()
 
@@ -181,8 +198,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// 推出的 guard 實際套用（`derivedOf`）之後照套用的重算，和附的假設一致；之前照可能套用的事件（推不出時是全部被觸發的事件）。
 	const labelOf = (derivedApplied: boolean) => entries.length > 0 && derivedApplied ? 'the decision-table guards and the guards derived from the operations that trigger its events' : entries.length > 0 ? 'the decision-table guards' : 'the guards derived from the operations that trigger its events'
 	// 參數可能讓決定結果的表求不出答案時，那張表的欄不限（D565）。
-	const partsOf = new Map(derived?.status === 'complete' ? triggered.map(event => [event, (derived.regions.get(event) ?? []).map(part => ({ boxes: [...part.boxes, ...boxesWithoutOpenTables(part)], tables: part.tables.filter(table => table.failing.size > 0) }))] as const) : [])
-	const constrained = derived?.status === 'complete' ? triggered.filter(event => !partsOf.get(event)!.some(part => part.boxes.some(box => Object.keys(box).length === 0))) : triggered
+	const partsOf = new Map(derived?.status === 'complete' ? triggered.map(event => [event, (derived.regions.get(event) ?? []).map(guardPartOf)] as const) : [])
+	const constrained = derived?.status === 'complete' ? triggered.filter(event => !partsOf.get(event)!.some(part => !part.tables.some(table => table.decides) && part.boxes.some(box => Object.keys(box).length === 0))) : triggered
 	let guardsLabel = labelOf(constrained.length > 0)
 	const incomplete = (message: string): GuardAbstraction => unchanged([...advisory, { code: 'lifecycle.guard_check_incomplete', path: root, message: model.compiled.message(`${message}; the analysis without guards stands (11 §7.4, D405).`), level: 'advisory', kind: 'checkIncomplete' }])
 	if (derived?.status === 'incomplete') return incomplete(`The guard check under ${guardsLabel} did not run: they cannot be computed from the operations (${derived.reason}) (D463)`)
@@ -195,6 +212,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const stateful = new Map<string, DerivedStateful>()
 	/** 其中決策表讀的（guard 的表、決定結果的表）：求不出值時整張表沒有決定，和不限不同。 */
 	const statefulColumns = new Set<string>()
+	/** 其中值本身會用到的：決策表的欄，或在推出的區域裡。其他的只看求不求得出（決定結果的表裡沒有規則看的欄）。 */
+	const statefulValues = new Set<string>()
 	for (const entry of entries) {
 		if (tables.has(entry.table.id)) continue
 		const analyzed = await analyzeTable(entry.table, context)
@@ -218,6 +237,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 					tableStateful.set(column.id, key)
 					stateful.set(key, { source, params: new Set() })
 					statefulColumns.add(key)
+					statefulValues.add(key)
 					continue
 				}
 			}
@@ -240,8 +260,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// 併成 boolean 時找區域外的值也算工作量、定時讓出執行緒（D415 (3)），和下面的組合檢查共用工作量上限。
 	const budget: CollapseBudget = { work: 0, limit: limits.work, yielded: performance.now() }
 	if (derived?.status === 'complete') {
-		/** 事件會不會發生看哪些變數：區域的欄，和決定結果的表裡可能求不出值的欄（沒有規則看的也算）。 */
-		const keysOf = (event: string) => [...new Set(partsOf.get(event)!.flatMap(part => part.boxes.length === 0 ? [] : [...part.boxes.flatMap(box => Object.keys(box)), ...part.tables.flatMap(table => [...table.failing])]))]
+		const keysOf = (event: string) => derivedKeys(derived.regions.get(event) ?? [])
 		const usedBy = new Map<string, Set<string>>()
 		for (const event of constrained) for (const key of keysOf(event)) usedBy.set(key, (usedBy.get(key) ?? new Set<string>()).add(event))
 		const tableKeys = new Set(variables.keys())
@@ -253,7 +272,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		}
 		for (const event of constrained) {
 			const parts = partsOf.get(event)!
-			const region = parts.flatMap(part => part.boxes)
+			const region = parts.flatMap(regionOf)
 			const keys = keysOf(event)
 			const guardOf = (numeric: ReadonlySet<string>): DerivedGuard => ({ parts, size: region.length, selfMembers: derived.selfMembers, numeric })
 			const name = lifecycleCompiledName(event)
@@ -261,16 +280,17 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 				const own = keys.flatMap(key => variableOf(key) ?? [])
 				for (const variable of own) for (const box of region) if (Object.hasOwn(box, variable.key)) variable.conditions.push(box[variable.key]!)
 				const collapsed = await collapseRegion(parts, own, limits.combinations, budget)
-				if (typeof collapsed === 'object') return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while folding the values only ${model.eventKey(event) ?? event} reads into one, after checking ${collapsed.checked} of their ${collapsed.total} combinations)`)
-				if (collapsed === 'always') continue
-				if (collapsed === 'never') {
-					derivedOf.set(name, { ...guardOf(new Set()), parts: [], size: 0 })
-					continue
-				}
-				if (collapsed === 'both') {
+				if (collapsed !== undefined && 'over' in collapsed) return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while folding the values only ${model.eventKey(event) ?? event} reads into one, after checking ${collapsed.checked} of their ${collapsed.total} combinations)`)
+				if (collapsed) {
+					const { certain, uncertain, absent } = collapsed
+					if (!uncertain && !absent) continue
+					if (!uncertain && !certain) {
+						derivedOf.set(name, { ...guardOf(new Set()), parts: [], size: 0 })
+						continue
+					}
 					const key = `derived\u0000${event}`
-					variables.set(key, { key, display: `the conditions of the operations that trigger ${model.eventKey(event) ?? event}`, label: value => value === true ? own.some(variable => variable.unanswered) ? 'met or cannot be worked out' : 'met' : 'not met', type: { type: 'boolean' }, conditions: [true] })
-					derivedOf.set(name, { ...guardOf(new Set()), collapsed: key })
+					variables.set(key, { key, display: `the conditions of the operations that trigger ${model.eventKey(event) ?? event}`, label: value => value === true ? 'met' : 'not met', type: { type: 'boolean' }, conditions: [true], folded: [...(absent ? [false] : []), ...(certain ? [true] : []), ...(uncertain ? [UNANSWERED] as const : [])] })
+					derivedOf.set(name, { ...guardOf(new Set()), collapsed: key, doubted: new Set(own.flatMap(variable => variable.unanswered ? [variable.key] : [])) })
 					continue
 				}
 			}
@@ -282,6 +302,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 				if (follows) {
 					stateful.set(key, follows)
 					if (parts.some(part => part.tables.some(table => table.failing.has(key)))) statefulColumns.add(key)
+					if (region.some(box => Object.hasOwn(box, key))) statefulValues.add(key)
 					continue
 				}
 				const variable = variableOf(key)!
@@ -311,12 +332,12 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const leaves = (snapshot: LifecycleSnapshot) => snapshotStateKeys(snapshot, fsm).flatMap(key => model.leafOfCompiledKey(key) ?? [])
 	const early = stateful.size > 0 ? listRows() : undefined
 	if (stateful.size > 0 && !early) return incomplete(`The guard check under ${guardsLabel} did not run: listing the reachable snapshots went over the check budget (checked 0 combinations)`)
-	const followed = early ? await followStates(lifecycleId, stateful, early.rows.map(row => leaves(row.snapshot)), context, variables, budget, statefulColumns) : []
+	const followed = early ? await followStates(lifecycleId, stateful, early.rows.map(row => leaves(row.snapshot)), context, variables, budget, statefulColumns, statefulValues) : []
 	if (followed === 'over') return incomplete(`The guard check under ${guardsLabel} did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; stopped while working out the values that follow the state, before checking any combination)`)
 	if ('reason' in followed) return incomplete(`The guard check under ${guardsLabel} did not run: ${followed.reason}`)
 
 	const ordered = [...variables.values()].sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0)
-	const classes: readonly (readonly PointValue[])[] = ordered.map(variable => variable.unanswered === 'maybe' ? [...answeredClasses(variable), UNANSWERED] : answeredClasses(variable))
+	const classes: readonly (readonly PointValue[])[] = ordered.map(variable => variable.folded ?? (variable.unanswered === 'maybe' ? [...answeredClasses(variable), UNANSWERED] : answeredClasses(variable)))
 	const total = classes.reduce((product, values) => product * values.length, 1)
 	if (total > limits.combinations) return incomplete(`The guard check under ${guardsLabel} did not run: the guards read ${ordered.length} value(s) with ${total} combinations, over the limit of ${limits.combinations} (${GUARD_COMBINATION_LIMIT_VARIABLE}; checked 0 of ${total})`)
 
@@ -346,6 +367,39 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const checked = new Map<string, Int32Array>()
 	/** 這一次 assertion 檢查拿掉的邊（依編號）；每一種用完清掉。 */
 	const removed = new Uint8Array(edges.size)
+	/** 這一次檢查不確定的邊（D568）。 */
+	const unsettled = new Uint8Array(edges.size)
+	const flagged = (flags: Uint8Array, { snapshot, event }: Readonly<{ snapshot: LifecycleSnapshot; event: string }>) => flags[edges.get(edgeKey(index.get(canonicalJsonStringify(snapshot))!, event)) ?? -1] === 1
+	const nameOfKey = (key: string) => (derived?.status === 'complete' ? derived.variables.get(key)?.display : undefined) ?? key
+	/** 一個事件在一個組合和快照上為什麼不知道會不會發生：哪個操作或哪張 guard 表的哪一個條件求不出值。 */
+	const doubtOf = (event: string, point: Point, row: Row): string => {
+		const fromOperations = derivedOf.get(event)
+		const reasons = [
+			...(fromOperations && derivedStateAt(fromOperations, point, row) === 'uncertain' ? derivedDoubts(fromOperations, point, row, nameOfKey) : []),
+			...(guarded.get(event) ?? []).flatMap(({ table }) => {
+				const { values } = tablePoint(table, point, row)
+				const missing = table.columns.filter(column => values.get(column.id) === UNANSWERED).map(column => `${column.display} may have no value`)
+				return missing.length === 0 ? [] : [`the decision table ${table.table.key}: ${missing.join(', ')}`]
+			}),
+		]
+		return `${event} (${[...new Set(reasons)].join('; ')})`
+	}
+	/** 沒有查完的走法靠哪些不確定的邊：走法上的，和看之後的路的 assertion（或走法上沒有時）最後那個快照的出口；都沒有時是這個組合的全部。 */
+	const doubtsAlong = (kind: LifecycleAssertionResult['kind'], witness: LifecycleAssertionWitness | undefined, point: Point): string => {
+		const found = new Map<string, string>()
+		const add = (row: number, event: string) => {
+			if (unsettled[edges.get(edgeKey(row, event)) ?? -1] === 1 && !found.has(event)) found.set(event, doubtOf(event, point, rows[row]!))
+		}
+		let at = 0
+		for (const event of witness ? [...witness.events, ...('continuation' in witness ? witness.continuation : [])] : []) {
+			add(at, event)
+			at = rows[at]!.transitions.find(item => item.event === event)?.target ?? at
+		}
+		if (kind === 'recoverability' || kind === 'response' || found.size === 0) for (const { event } of rows[at]!.transitions) add(at, event)
+		if (found.size === 0) for (const [from, row] of rows.entries()) for (const { event } of row.transitions) add(from, event)
+		const listed = [...found.values()]
+		return `${listed.slice(0, MAX_DOUBTS).join('; ')}${listed.length > MAX_DOUBTS ? `; and ${listed.length - MAX_DOUBTS} more` : ''}`
+	}
 	let work = budget.work
 	let feasibleCount = 0
 	const counts = classes.map(of => of.length)
@@ -382,12 +436,15 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			continue
 		}
 		const disallowed: number[] = []
+		const uncertain: number[] = []
 		rows.forEach((row) => {
 			for (const transition of row.transitions) {
+				let state: EdgeState = 'certain'
 				const fromOperations = derivedOf.get(transition.event)
 				if (fromOperations) {
 					work += Math.max(1, fromOperations.size)
-					if (!inDerived(fromOperations, point, row)) {
+					state = derivedStateAt(fromOperations, point, row)
+					if (state === 'absent') {
 						disallowed.push(transition.edge)
 						continue
 					}
@@ -396,34 +453,54 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 					const result = guard.table.analysis.guards![guard.index]!
 					work += Math.max(1, result.absent.length)
 					const at = tablePoint(guard.table, point, row)
-					if (!at.unanswered && inRegion(result.absent, at)) {
+					if (at.unanswered) state = 'uncertain'
+					else if (inRegion(result.absent, at)) {
+						state = 'absent'
 						disallowed.push(transition.edge)
 						break
 					}
 				}
+				if (state === 'uncertain') uncertain.push(transition.edge)
 			}
 		})
 		// 同一個快照上同一個事件有兩條轉移時編號會重複：排序後相鄰的重複不影響下面的用法。
 		disallowed.sort((left, right) => left - right)
-		const signature = disallowed.join(',')
+		uncertain.sort((left, right) => left - right)
+		const signature = uncertain.length === 0 ? disallowed.join(',') : `${disallowed.join(',')}|${uncertain.join(',')}`
 		if (!checked.has(signature)) {
 			if (work >= limits.work) break
 			for (const edge of disallowed) removed[edge] = 1
-			const report = verifyLifecycleAssertions(definition, {
-				analysis: { ...activeLifecycleLimits(), maxWork: limits.work - work },
-				allowTransition: ({ declaration, snapshot, event }) => declaration.length > 0 || removed[edges.get(edgeKey(index.get(canonicalJsonStringify(snapshot))!, event)) ?? -1] !== 1,
-			})
-			work += report.statistics.work
-			const incompleteCheck = report.results.some(result => result.status === 'incomplete')
-			if (!incompleteCheck) for (const at of reachableRows(rows, removed)) reachedRows.add(at)
-			for (const edge of disallowed) removed[edge] = 0
-			if (incompleteCheck) break
-			// 同一種「被拿掉的邊」的結果都一樣，第一次遇到的那一組就是組合順序裡最前面的一組：反例的值取它。
-			for (const [at, result] of report.results.entries()) {
-				const into = merged[at]!
-				if (result.status === 'pass') into.passed = true
-				else if (result.status === 'fail' && !into.failed) into.failed = { values, ...(result.witness ? { witness: `witness events [${result.witness.events.join(', ')}]` } : {}) }
+			for (const edge of uncertain) unsettled[edge] = 1
+			const verify = (view?: 'pessimistic' | 'optimistic') => {
+				const report = verifyLifecycleAssertions(definition, {
+					analysis: { ...activeLifecycleLimits(), maxWork: Math.max(0, limits.work - work) },
+					allowTransition: query => query.declaration.length > 0 || !flagged(removed, query),
+					...(view ? { uncertain: { view, transition: (query: LifecycleTransitionQuery) => query.declaration.length === 0 && flagged(unsettled, query) } } : {}),
+				})
+				work += report.statistics.work
+				return report.results.some(result => result.status === 'incomplete') ? undefined : report.results
 			}
+			// 有不確定的邊時（D568）：悲觀的成立和樂觀的不成立才是確定的。
+			const settled = verify(uncertain.length > 0 ? 'pessimistic' : undefined)
+			const refuted = settled && uncertain.length > 0 ? verify('optimistic') : settled
+			if (refuted) for (const at of reachableRows(rows, removed)) reachedRows.add(at)
+			// 同一種「被拿掉的邊」的結果都一樣，第一次遇到的那一組就是組合順序裡最前面的一組：反例的值取它。
+			if (settled && refuted) {
+				const atValues = (witness: LifecycleAssertionWitness | undefined): AtValues => ({ values, ...(witness ? { witness: `witness events [${witness.events.join(', ')}]` } : {}) })
+				for (const [at, into] of merged.entries()) {
+					const [holds, fails] = [settled[at]!, refuted[at]!]
+					if (holds.status === 'pass') into.passed = true
+					else if (fails.status === 'fail') into.failed ??= atValues(fails.witness)
+					else if (!into.undecided) {
+						const found = holds.kind === 'reachability' ? fails : holds
+						const witness = 'witness' in found ? found.witness : undefined
+						into.undecided = { ...atValues(witness), doubts: doubtsAlong(holds.kind, witness, point) }
+					}
+				}
+			}
+			for (const edge of disallowed) removed[edge] = 0
+			for (const edge of uncertain) unsettled[edge] = 0
+			if (!settled || !refuted) break
 			checked.set(signature, Int32Array.from(disallowed))
 		}
 		feasibleCount++
@@ -436,7 +513,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const assumptions = derivedOf.size > 0 ? [GUARD_ABSTRACTION_ASSUMPTION, DERIVED_GUARD_ASSUMPTION] : [GUARD_ABSTRACTION_ASSUMPTION]
 	const assumption = `Assumption: ${assumptions.join(' ')}`
 	const findings = advisory.filter(finding => finding.code !== 'lifecycle.assertion_failed')
-	const statuses = new Map<string, 'pass' | 'fail'>()
+	const statuses = new Map<string, GuardedStatus>()
 	for (const [at, result] of original.entries()) {
 		if (result.status === 'incomplete') continue
 		const nested = result.path[0] === 'defs'
@@ -446,7 +523,12 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		const element = location.element === undefined ? undefined : assertionElement(model, location.element)
 		const necessary = element?.necessary === true
 		const base = { path: location.pointer, level: 'advisory' as const, ...(location.element === undefined ? {} : { assertion: location.element }) }
-		if (result.status === 'fail') {
+		if (under?.status === 'incomplete') {
+			const { values, witness, doubts } = under
+			const start = result.status === 'fail' ? assertionFailure(result) : `The ${result.kind} assertion ${result.path.at(-1)} holds in the model.`
+			findings.push({ ...base, code: 'lifecycle.guard_check_incomplete', message: model.compiled.message(`${start} Under ${guardsLabel} it is not settled${ordered.length > 0 ? ` with ${describeValues(values)}` : ''}${witness ? `: ${witness}` : ''}. It depends on whether these events happen, which cannot be worked out: ${doubts}. ${assumption} (11 §7.4, D405, D568)`), kind: 'checkIncomplete' })
+		}
+		else if (result.status === 'fail') {
 			const message = assertionFailure(result)
 			if (!under) findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(message), kind: necessary ? 'knownContradiction' : 'information' })
 			else if (under.status === 'pass') findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`${message} Under ${guardsLabel} it holds for every combination of values, so this counterexample is information. ${assumption} (11 §7.4, D405)`), kind: 'information' })
@@ -487,32 +569,88 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	}
 }
 
-/** 點在推出的區域裡（見 {@link DerivedGuard}）；沒有值的欄不算在裡面，求不出值的算（D565）。 */
-function inDerived(guard: DerivedGuard, point: Point, row: Row): boolean {
-	if (guard.collapsed !== undefined) return point.get(guard.collapsed) === true
-	return inParts(guard.parts, guard.numeric, (key) => {
-		const member = guard.selfMembers.get(key)
-		return guard.selfMembers.has(key) ? row.states.find(state => sameMember(state.member, member))?.state : row.stateful.get(key)?.(point) ?? point.get(key)
-	})
+/** 沒有查完的訊息最多列出幾個事件（其餘只寫數量）。 */
+const MAX_DOUBTS = 5
+
+/** 參數讓決定結果的表求不出答案時，那張表的欄不限（D565）；每次呼叫都沒有答案、又會影響這個結果時，選到了也不確定（D568）。 */
+function guardPartOf(part: DerivedPart): GuardPart {
+	const { operation, boxes, doubtful, tables } = part
+	const never = tables.filter(table => table.never && table.decides)
+	const open = boxesWithoutOpenTables({ boxes: [...boxes, ...doubtful.flatMap(item => item.boxes)], tables })
+	const reasons = [
+		...(never.length > 0 ? [{ why: `the decision table ${never.map(table => table.table).join(', ')} never has an answer`, boxes }] : []),
+		...doubtful,
+		...(open.length > 0 ? [{ why: `the decision table ${tables.filter(table => table.open).map(table => table.table).join(', ')} may have no answer for some values of the params`, boxes: open }] : []),
+	]
+	return { operation, boxes: never.length > 0 ? [] : boxes, doubtful: reasons.flatMap(item => item.boxes), tables: tables.filter(table => table.failing.size > 0), reasons }
 }
 
-/** 操作選不選得到觸發事件的結果：證得出選不到才是 false（D565）。求不出值的欄不限；它在決定結果的表裡時整張表沒有答案，那張表的欄都不限。 */
-function inParts(parts: readonly DerivedPart[], numeric: ReadonlySet<string>, valueOf: (key: string) => PointValue | 'free' | undefined): boolean {
-	return parts.some(({ boxes, tables }) => {
-		const silent = tables.filter(table => [...table.failing].some(key => valueOf(key) === UNANSWERED))
-		return boxes.some(box => Object.entries(box).every(([key, cell]) => {
-			if (silent.some(table => table.keys.has(key))) return true
-			const value = valueOf(key)
-			return value === 'free' || value === UNANSWERED || (value !== undefined && cellHas(cell, value, numeric.has(key)))
-		}))
-	})
+const regionOf = ({ boxes, doubtful }: GuardPart): StoredRegion => [...boxes, ...doubtful]
+
+/** 推出的 guard 的一欄在一個組合和快照上的值。 */
+const regionValueOf = (guard: DerivedGuard, point: Point, row: Row) => (key: string): RegionValue | undefined => {
+	const member = guard.selfMembers.get(key)
+	return guard.selfMembers.has(key) ? row.states.find(state => sameMember(state.member, member))?.state : row.stateful.get(key)?.(point) ?? point.get(key)
+}
+
+/** 由操作觸發的事件在一個組合和快照上會不會發生（見 {@link DerivedGuard}）。 */
+function derivedStateAt(guard: DerivedGuard, point: Point, row: Row): EdgeState {
+	if (guard.collapsed === undefined) return derivedState(guard.parts, guard.numeric, regionValueOf(guard, point, row))
+	const value = point.get(guard.collapsed)
+	return value === UNANSWERED ? 'uncertain' : value === true ? 'certain' : 'absent'
+}
+
+/** 有欄求不出值、所以沒有答案的決定結果的表。 */
+const silentTables = ({ tables }: GuardPart, valueOf: (key: string) => RegionValue | undefined) => tables.filter(table => [...table.failing].some(key => valueOf(key) === UNANSWERED))
+
+/** 值在不在方塊裡：求不出值的欄、沒有答案的表的欄不限，靠它們才在裡面的是 `maybe`；沒有值的欄不算在裡面。 */
+function boxHolds(box: StoredBox, silent: readonly GuardPart['tables'][number][], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): 'yes' | 'maybe' | 'no' {
+	let holds: 'yes' | 'maybe' = 'yes'
+	for (const [key, cell] of Object.entries(box)) {
+		const value = valueOf(key)
+		if (value === 'free' || (value !== undefined && value !== UNANSWERED && value !== UNSURE && cellHas(cell, value, numeric.has(key)))) continue
+		if (value !== UNANSWERED && value !== UNSURE && !silent.some(table => table.keys.has(key))) return 'no'
+		holds = 'maybe'
+	}
+	return holds
+}
+
+/** 操作選不選得到觸發事件的結果：證得出選不到才是 `absent`（D565），不靠求不出來的值就選得到才是 `certain`（D568）。 */
+function derivedState(parts: readonly GuardPart[], numeric: ReadonlySet<string>, valueOf: (key: string) => RegionValue | undefined): EdgeState {
+	let found: EdgeState = 'absent'
+	for (const part of parts) {
+		const silent = silentTables(part, valueOf)
+		const decided = !silent.some(table => table.decides)
+		for (const box of part.boxes) {
+			const holds = boxHolds(box, silent, numeric, valueOf)
+			if (holds === 'yes' && decided) return 'certain'
+			if (holds !== 'no') found = 'uncertain'
+		}
+		if (found === 'absent' && part.doubtful.some(box => boxHolds(box, silent, numeric, valueOf) !== 'no')) found = 'uncertain'
+	}
+	return found
+}
+
+/** 不知道會不會發生的原因，每個操作一筆。併成 boolean 的（{@link collapseRegion}）不知道是哪一個，全部可能的都列。 */
+function derivedDoubts(guard: DerivedGuard, point: Point, row: Row, nameOf: (key: string) => string): readonly string[] {
+	const known = guard.collapsed === undefined ? regionValueOf(guard, point, row) : undefined
+	const valueOf = known ?? (key => guard.doubted?.has(key) ? UNANSWERED : 'free')
+	const byOperation = new Map<string, Set<string>>()
+	for (const part of guard.parts) {
+		if (known && derivedState([part], guard.numeric, known) !== 'uncertain') continue
+		const silent = silentTables(part, valueOf)
+		const missing = new Set([...regionOf(part).flatMap(box => Object.keys(box)), ...silent.flatMap(table => [...table.failing])].filter(key => valueOf(key) === UNANSWERED || valueOf(key) === UNSURE))
+		const whys = [...[...missing].map(key => `${nameOf(key)} may have no value`), ...part.reasons.filter(({ boxes }) => boxes.some(box => boxHolds(box, silent, guard.numeric, valueOf) !== 'no')).map(item => item.why)]
+		if (whys.length > 0) byOperation.set(part.operation, new Set([...byOperation.get(part.operation) ?? [], ...whys]))
+	}
+	return [...byOperation].map(([operation, whys]) => `the operation ${operation}: ${[...whys].join(', ')}`)
 }
 
 /**
  * 跟著這份 Lifecycle 狀態變的值（見檔頭）在每個快照上怎麼算。同一個來源只看它讀到的 member，狀態相同的快照共用一份。剩下的條件加進 `variables`：一個來源在每個狀態剩下的都是同一個條件時，
  * 整個條件是一個 boolean；剩下的不只一種時拆到 `all`、`any`、`not` 底下的每一個條件，它們之間的關聯才不會丟掉。寫不出來時回原因；用完工作量上限時是 `over`。
  */
-async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, DerivedStateful>, rows: readonly (readonly LifecycleStateRef[])[], context: GuardAbstractionContext, variables: Map<string, Variable>, budget: CollapseBudget, columns: ReadonlySet<string>): Promise<readonly ReadonlyMap<string, ValueAtRow>[] | 'over' | Readonly<{ reason: string }>> {
+async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, DerivedStateful>, rows: readonly (readonly LifecycleStateRef[])[], context: GuardAbstractionContext, variables: Map<string, Variable>, budget: CollapseBudget, columns: ReadonlySet<string>, values: ReadonlySet<string>): Promise<readonly ReadonlyMap<string, ValueAtRow>[] | 'over' | Readonly<{ reason: string }>> {
 	const { world, lifecycles } = context
 	const result = rows.map(() => new Map<string, ValueAtRow>())
 	const nameOf = ({ kind, target }: StatefulSource) => kind === 'output' ? outputName(world, target) : world.keyOf(target) ?? target
@@ -578,7 +716,8 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 			}
 			const at = await sourceAtState(world, source, lifecycleId, rows[group[0]!]!, lifecycles)
 			// 還讀操作的參數時代不出來就投影掉（11 §7.4：讀到參數的欄投影掉），只會放寬。
-			if (at.status === 'unknown' && params.size === 0) return { reason: `the guards read ${nameOf(source)}, which changes with the state of this Lifecycle, and ${at.reason}` }
+			// 只看求不求得出的（`values` 沒有它）代不出來時當成求不出：那條邊不確定，別的邊照樣查（D568）。
+			if (at.status === 'unknown' && params.size === 0 && values.has(key)) return { reason: `the guards read ${nameOf(source)}, which changes with the state of this Lifecycle, and ${at.reason}` }
 			resolved.push({ rows: group, at })
 		}
 		/** 剩下的條件還要看操作的參數：每次呼叫各自取值，投影掉。讀到什麼不知道時也是。 */
@@ -589,9 +728,13 @@ async function followStates(lifecycleId: string, stateful: ReadonlyMap<string, D
 		const failing = (at: SourceAtState) => (columns.has(key) || at.status === 'value' || (at.status === 'condition' && !open(at.condition)))
 			&& (at.status === 'unknown' || at.doubt !== undefined || (at.status === 'condition' && conditionDefined(world, at.condition) !== TRUE))
 		const answered = `answered\u0000${key}`
-		if (resolved.some(({ at }) => failing(at))) variables.set(answered, { key: answered, display: `${nameOf(source)} can be worked out`, label: value => value === true ? 'true' : 'false', type: { type: 'boolean' }, conditions: [true] })
+		if (resolved.some(({ at }) => failing(at) && (at.status !== 'unknown' || values.has(key)))) variables.set(answered, { key: answered, display: `${nameOf(source)} can be worked out`, label: value => value === true ? 'true' : 'false', type: { type: 'boolean' }, conditions: [true] })
 		for (const { rows: group, at } of resolved) {
-			const known: ValueAtRow = at.status === 'value' ? () => at.value : at.status === 'condition' && !open(at.condition) ? compile(at.condition, source, left.size === 1) : () => 'free'
+			if (at.status === 'unknown' && !values.has(key)) {
+				for (const row of group) result[row]!.set(key, () => UNANSWERED)
+				continue
+			}
+			const known: ValueAtRow = at.status === 'value' ? () => at.value : at.status === 'condition' && !open(at.condition) ? compile(at.condition, source, left.size === 1) : at.status === 'unknown' ? () => UNSURE : () => 'free'
 			const value: ValueAtRow = failing(at) ? point => point.get(answered) === false ? UNANSWERED : known(point) : known
 			for (const row of group) result[row]!.set(key, value)
 		}
@@ -604,27 +747,26 @@ type CollapseBudget = { work: number; readonly limit: number; yielded: number }
 
 /**
  * 一個事件的推出的區域只讀它獨佔的變數時（沒有別的事件、決策表 guard 讀，也不是快照的狀態），它在整條路徑上只有「成立」「不成立」兩種情況，和那些變數各自的值無關：
- * 區域裡和區域外的值都有時（`both`）併成一個 boolean 變數，組合數從那些變數的組合數降到 2，分析結果相同；每組值都在區域裡（`always`）時事件不受限；
- * 沒有一組值在區域裡（`never`）時事件不會發生。
+ * 區域裡（`certain`）和區域外（`absent`）的值都有時併成一個 boolean 變數，組合數從那些變數的組合數降到 2，分析結果相同；每組值都在區域裡時事件不受限；
+ * 沒有一組值在區域裡時事件不會發生。有值可能求不出來、會不會發生因此不知道時（`uncertain`，D568）多一類「求不出」；不另外證明真的有這種值，只會多說不確定。
  * 區域外的值先試幾組便宜的候選（每個變數都取第一個或最後一個等價類、從全取第一個只換一個變數的等價類），找不到再照變數的等價類依序列舉；
  * 組合超過上限時不列舉、不併（undefined，照原本的方式算）。每試一組都算工作量、定時讓出執行緒，超過工作量上限時回 `over`（檢查沒有完成），
  * 帶著試過幾組（`checked`，便宜的候選也算）和那些變數共幾組（`total`），訊息照 D415 寫出。
  */
-async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | Readonly<{ over: true; checked: number; total: number }> | undefined> {
-	const region = parts.flatMap(part => part.boxes)
+async function collapseRegion(parts: readonly GuardPart[], own: Variable[], limit: number, budget: CollapseBudget): Promise<Readonly<{ certain: boolean; uncertain: boolean; absent: boolean }> | Readonly<{ over: true; checked: number; total: number }> | undefined> {
+	const region = parts.flatMap(regionOf)
 	// 「可能求不出」只會讓區域變大（D565）：找得到區域外的值和找不找得到區域裡的值，不看它也一樣。
 	for (const variable of own) variable.classes = answeredClasses(variable)
 	const numeric = new Set(own.filter(variable => isNumeric(variable.type)).map(variable => variable.key))
 	const counts = own.map(variable => variable.classes!.length)
 	const total = counts.reduce((product, count) => product * count, 1)
 	let checked = 0
-	const inRegionAt = (point: Point) => inParts(parts, numeric, key => point.get(key))
-	/** 試一組值：先算工作量，超過上限回 `over`；在區域外回 true。 */
-	const outside = (point: Point): boolean | 'over' => {
+	/** 試一組值：先算工作量，超過上限回 `over`。 */
+	const stateOf = (point: Point): EdgeState | 'over' => {
 		if (budget.work >= budget.limit) return 'over'
 		budget.work += Math.max(1, region.length)
 		checked++
-		return !inRegionAt(point)
+		return derivedState(parts, numeric, key => point.get(key))
 	}
 	/** 到時間就讓出執行緒（D415 (3)）；沒到時間不 await，每組值不多一個 microtask。 */
 	const due = () => performance.now() - budget.yielded >= GUARD_YIELD_INTERVAL_MS
@@ -634,17 +776,20 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 	}
 	const pointOf = (choose: (variable: Variable) => PointValue | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!] as const))
 	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類）。
-	let inside = false
+	let certain = false
+	let uncertain = false
 	for (const box of region) {
 		if (due()) await pause()
-		const found = outside(pointOf(variable => Object.hasOwn(box, variable.key) ? variable.classes!.find(value => value === UNANSWERED || cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
+		const found = stateOf(pointOf(variable => Object.hasOwn(box, variable.key) ? variable.classes!.find(value => value === UNANSWERED || cellHas(box[variable.key]!, value, numeric.has(variable.key))) : undefined))
 		if (found === 'over') return { over: true, checked, total }
-		if (!found) {
-			inside = true
+		uncertain ||= found === 'uncertain'
+		if (found === 'certain') {
+			certain = true
 			break
 		}
 	}
-	if (!inside) return 'never'
+	if (!certain && !uncertain) return { certain, uncertain, absent: true }
+	uncertain ||= own.some(variable => variable.unanswered) || parts.some(part => part.doubtful.length > 0)
 	// 便宜的候選：區域常是「某幾欄成立」的聯集，區域外的值常在兩端或只差一個變數。
 	const candidates: (() => Point)[] = [
 		() => pointOf(() => undefined),
@@ -653,9 +798,9 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 	]
 	for (const candidate of candidates) {
 		if (due()) await pause()
-		const found = outside(candidate())
+		const found = stateOf(candidate())
 		if (found === 'over') return { over: true, checked, total }
-		if (found) return 'both'
+		if (found === 'absent') return { certain, uncertain, absent: true }
 	}
 	if (total > limit) return undefined
 	const position = counts.map(() => 0)
@@ -667,11 +812,11 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 			}
 		}
 		if (due()) await pause()
-		const found = outside(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!] as const)))
+		const found = stateOf(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!] as const)))
 		if (found === 'over') return { over: true, checked, total }
-		if (found) return 'both'
+		if (found === 'absent') return { certain, uncertain, absent: true }
 	}
-	return 'always'
+	return { certain, uncertain, absent: false }
 }
 
 /**
@@ -728,8 +873,8 @@ const labelOfValue = (variable: Variable, value: PointValue) => value === UNANSW
 const edgeKey = (row: number, event: string) => `${row}\u0000${event}`
 
 /** 一張表的欄在一個組合（和快照）上的值；`unanswered` 是有一欄求不出值，表沒有決定。 */
-function tablePoint(table: GuardTable, point: Point, row?: Row): Readonly<{ values: ReadonlyMap<string, PointValue | 'free' | undefined>; numeric: ReadonlySet<string>; unanswered: boolean }> {
-	const values = new Map<string, PointValue | 'free' | undefined>()
+function tablePoint(table: GuardTable, point: Point, row?: Row): Readonly<{ values: ReadonlyMap<string, RegionValue | undefined>; numeric: ReadonlySet<string>; unanswered: boolean }> {
+	const values = new Map<string, RegionValue | undefined>()
 	const numeric = new Set<string>()
 	for (const column of table.columns) {
 		if (isNumeric(column.type)) numeric.add(column.id)
@@ -746,7 +891,7 @@ function tablePoint(table: GuardTable, point: Point, row?: Row): Readonly<{ valu
 function inRegion(region: StoredRegion, point: ReturnType<typeof tablePoint>): boolean {
 	return region.some(box => Object.entries(box).every(([column, cell]) => {
 		const value = point.values.get(column)
-		return value !== undefined && value !== UNANSWERED && cellHas(cell, value, point.numeric.has(column))
+		return value !== undefined && value !== UNANSWERED && value !== UNSURE && cellHas(cell, value, point.numeric.has(column))
 	}))
 }
 
@@ -821,7 +966,9 @@ function reachableRows(rows: readonly Row[], removed: Uint8Array): ReadonlySet<n
 }
 
 /** 一個 assertion 在每個組合上的結果合起來（見檔頭）。 */
-function underGuards(result: LifecycleAssertionResult, merged: Merged): Readonly<{ status: 'pass' | 'fail'; values?: readonly PointValue[]; witness?: string }> {
-	if (result.kind === 'reachability') return merged.passed ? { status: 'pass' } : { status: 'fail' }
-	return merged.failed ? { status: 'fail', ...merged.failed } : { status: 'pass' }
+function underGuards(result: LifecycleAssertionResult, merged: Merged): Readonly<{ status: 'pass' } | ({ status: 'fail' } & Partial<AtValues>) | ({ status: 'incomplete' } & NonNullable<Merged['undecided']>)> {
+	const { passed, failed, undecided } = merged
+	if (result.kind === 'reachability' ? passed : !failed && !undecided) return { status: 'pass' }
+	if (undecided && (result.kind === 'reachability' || !failed)) return { status: 'incomplete', ...undecided }
+	return result.kind === 'reachability' ? { status: 'fail' } : { status: 'fail', ...failed }
 }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 
+import { verifyLifecycleAssertions } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { buildDerivedIndex, clearDerivedIndexCache } from '../src/platform/derived-index/index'
@@ -7,7 +8,9 @@ import type { WorkspaceSnapshot } from '../src/platform/derived-index/snapshot'
 import { analyzeExamples } from '../src/platform/semantic/examples-check'
 import { guardAbstraction } from '../src/platform/semantic/guard-abstraction'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
+import { defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import { lifecycleCompiledName } from '../src/platform/semantic/lifecycle-elements'
+import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { rng, type Rng } from './support/random-spec'
 
@@ -16,6 +19,7 @@ import { rng, type Rng } from './support/random-spec'
 // 對照的一邊照規格的意思直接算（下面的 `evaluate`，不用產品的求值和抽象）：名詞的每一組值固定在整條路徑上（D405），參數每次呼叫各自取值（D463 (1)），從開頭走遍事件。
 // 求不出值的不能說不會發生，照原本的分析走過去（11 §7.4，D565）：操作的條件、決定結果的表和環境事件的 guard 表都一樣；表沒有答案是沒有規則符合，或有一欄求不出值。
 // 例子列另外用「名詞都不知道」算一次：這樣還是不成立的，就是狀態決定的。
+// assertion 的結論另外用一種小規格對照（`generateUncertain`，D568）：每個來源各自取值，所以每一組值都做得到；求不出的邊每一種在不在都試，結論都一樣才是確定的。
 // `GUARD_RANDOM_CASES` 調大規格的數量，`GUARD_RANDOM_SEED` 換種子。
 const CASES = Number(process.env.GUARD_RANDOM_CASES ?? 150)
 const SEED = Number(process.env.GUARD_RANDOM_SEED ?? 1)
@@ -267,7 +271,7 @@ function generate(r: Rng): Spec {
 }
 
 const DIRECTORIES: Readonly<Record<string, string>> = { noun: 'nouns', rule: 'rules', feature: 'features', lifecycle: 'lifecycles', operation: 'operations' }
-function indexOf(spec: Spec) {
+function indexOf(spec: Pick<Spec, 'resources'>) {
 	const files = new Map(spec.resources.map(item => [`semantic/${DIRECTORIES[item.kind]}/${item.id}.json`, Buffer.from(JSON.stringify({ id: item.id, ...item.data }))]))
 	const names = [...files.keys()].sort()
 	clearDerivedIndexCache()
@@ -420,5 +424,178 @@ describe('the guard abstraction of small random specs', () => {
 		}
 		expect(seen.wrong.slice(0, 10)).toEqual([])
 		if (process.env.GUARD_RANDOM_SEED === undefined) expect([seen.steps > CASES * 20, seen.mismatches > CASES * 5, seen.ruledOut > CASES * 5, seen.withoutAnswer > CASES]).toEqual([true, true, true, true])
+	}, Number(process.env.GUARD_RANDOM_TIMEOUT ?? 120_000))
+})
+
+/** 一條邊在一組值和一個狀態上：在、不在，或求不出來。 */
+type Edge = 'present' | 'absent' | 'unknown'
+type Truth = boolean | undefined
+/** 一個來源的值：給一組獨立的值和現在的狀態。 */
+type Source = Readonly<{ id: string; at: (values: readonly Truth[], state: string) => Truth }>
+type Uncertain = Readonly<{ resources: Spec['resources']; lifecycle: string; sources: number; states: readonly string[]; moves: ReadonlyMap<string, ReadonlyMap<string, string>>; edge: (event: string, values: readonly Truth[], state: string) => Edge }>
+
+/** 一份單一狀態圖：每個事件的條件各讀一兩個來源。來源是各自讀一個可以不給的名詞的 Predicate（沒給時求不出，給了時兩種值都有），有的還看狀態。 */
+function generateUncertain(r: Rng): Uncertain {
+	let count = 0
+	const uid = () => `01900000-0000-7000-8000-${String(++count).padStart(12, '0')}`
+	const resources: { kind: string; id: string; data: Record<string, unknown> }[] = []
+	const add = (kind: string, data: Record<string, unknown>, id = uid()) => {
+		resources.push({ kind, id, data })
+		return id
+	}
+	const text = [{ text: 'x' }]
+	const feature = add('feature', { title: 'F', summary: 'S', rank: 'a0' })
+	const rule = (data: Record<string, unknown>) => add('rule', { parent: feature, rank: 'a0', statement: text, ...data })
+	const [lifecycle, root] = [uid(), uid()]
+	const states = Array.from({ length: 3 + r.n(2) }, uid)
+	const events = Array.from({ length: 3 + r.n(2) }, uid)
+	const moves = new Map(states.map(state => [state, new Map<string, string>()]))
+	for (const [at, event] of events.entries()) {
+		// 前幾個事件連成一條線，走得遠；其他的隨機。
+		if (at + 1 < states.length) moves.get(states[at]!)!.set(event, states[at + 1]!)
+		for (const state of states) if (r.chance(.3) && !moves.get(state)!.has(event)) moves.get(state)!.set(event, r.pick(states))
+	}
+	const sources: Source[] = Array.from({ length: 3 }, (_, at) => {
+		const noun = add('noun', { key: `n${at}`, title: `n${at}`, definition: text, type: { type: 'integer', min: '0', max: '1', optional: true } })
+		const id = uid()
+		const given = { op: 'gte', args: [{ noun }, { literal: { type: 'integer', value: '1' } }] }
+		const [op, inside] = [r.pick(['all', 'any'] as const), r.pick(states)]
+		const followed = r.chance(.3)
+		rule({ expression: { predicates: { [id]: { key: `p${at}`, predicate: followed ? { op, args: [{ state: { lifecycleId: lifecycle }, in: [inside] }, given] } : given } } } })
+		return { id, at: (values, state) => !followed ? values[at] : (state === inside) === (op === 'any') ? op === 'any' : values[at] }
+	})
+	const conditions = new Map<string, ((values: readonly Truth[], state: string) => Edge)[]>()
+	const guarded = new Set<string>()
+	/** 第一條符合的規則；`undefined` 是沒有規則符合，`'unanswered'` 是有一欄求不出。 */
+	const table = (read: readonly Source[], outputType: unknown, cell: (hit: boolean) => unknown, extra: (output: string) => Readonly<{ table?: object; rule: object }>) => {
+		const rules = Array.from({ length: 1 + r.n(3) }, () => ({ when: read.map(() => r.pick([true, false, undefined])), hit: r.chance(.5) }))
+		const [output, inputs] = [uid(), read.map(source => ({ id: uid(), source: { predicate: source.id } }))]
+		rule({ decisionTable: { id: uid(), key: `t${count}`, inputs, outputs: [{ id: output, key: 'o', type: outputType }], hitPolicy: 'first', rules: rules.map((item, at) => ({ id: uid(), key: `r${at}`, when: Object.fromEntries(item.when.flatMap((value, column) => value === undefined ? [] : [[inputs[column]!.id, value]])), then: { [output]: cell(item.hit) } })), ...extra(output).table }, ...extra(output).rule })
+		const answer = (row: readonly Truth[]) => rules.find(item => item.when.every((value, column) => value === undefined || value === row[column]))?.hit
+		const all = read.reduce<readonly (readonly boolean[])[]>((rows) => rows.flatMap(row => [[...row, true], [...row, false]]), [[]])
+		return { gives: all.some(row => answer(row) === true), possible: all.some(row => answer(row) !== false), at: (values: readonly Truth[], state: string) => {
+			const row = read.map(source => source.at(values, state))
+			return row.includes(undefined) ? 'unanswered' as const : answer(row)
+		} }
+	}
+	const pick = () => r.chance(.5) ? [r.pick(sources)] : sources.filter((_, at) => at !== r.n(3)).slice(0, 2)
+	const operation = (event: string, failing: boolean) => {
+		const [done, other, gone] = [uid(), uid(), uid()]
+		const triggers = { events: [{ lifecycleId: lifecycle, event, whenUnavailable: gone }] }
+		const id = add('operation', { key: `o${count}`, title: 'o', outcomes: [
+			{ id: failing ? other : done, key: 'done', code: 'DONE', title: 'done', kind: 'success', changes: [], ...(failing ? {} : triggers) },
+			{ id: failing ? done : other, key: 'other', code: 'OTHER', title: 'other', kind: 'failure', changes: [], ...(failing ? triggers : {}) },
+			{ id: gone, key: 'gone', code: 'GONE', title: 'gone', kind: 'failure', changes: [] },
+		] })
+		return { id, done, other }
+	}
+	for (const event of events) {
+		const made: ((values: readonly Truth[], state: string) => Edge)[] = []
+		for (let turn = r.chance(.15) ? 2 : r.chance(.75) ? 1 : 0; turn > 0; turn--) {
+			const kind = r.n(4)
+			const read = pick()
+			if (kind === 0) {
+				const { id, other } = operation(event, false)
+				for (const source of read) rule({ anchors: [{ operationId: id, kind: 'condition', outcome: other, predicate: source.id }] })
+				made.push((values, state) => {
+					const found = read.map(source => source.at(values, state))
+					return found.includes(false) ? 'absent' : found.includes(undefined) ? 'unknown' : 'present'
+				})
+			}
+			else if (kind < 3) {
+				// 成功的結果：缺口照舊當成會觸發。失敗的結果：表給得出它時才由表決定，缺口不知道是不是它。
+				const failing = kind === 2
+				const { id, done, other } = operation(event, failing)
+				const { at, possible, gives } = table(read, { outcome: true }, hit => hit ? done : other, () => ({ rule: { anchors: [{ operationId: id, kind: 'condition' }] } }))
+				made.push((values, state) => {
+					const found = at(values, state)
+					if (failing && !gives) return 'absent'
+					return found === 'unanswered' ? possible ? 'unknown' : 'absent' : found === undefined ? failing ? 'unknown' : 'present' : found ? 'present' : 'absent'
+				})
+			}
+			else if (made.length === 0) {
+				guarded.add(event)
+				const { at } = table(read, { type: 'boolean' }, hit => hit, output => ({ table: { guards: [{ event, output, values: [true] }] }, rule: { anchors: [{ lifecycleId: lifecycle, event, kind: 'condition' }] } }))
+				made.push((values, state) => {
+					const found = at(values, state)
+					return found === 'unanswered' ? 'unknown' : found === false ? 'absent' : 'present'
+				})
+				break
+			}
+		}
+		if (made.length > 0) conditions.set(event, made)
+	}
+	const is = (state: string) => ({ kind: 'state', is: state })
+	const some = () => ({ kind: 'any', of: [is(r.pick(states)), is(r.pick(states))] })
+	const enabled = () => ({ kind: 'enabled', event: r.pick(events) })
+	const assertions = [
+		{ kind: 'invariant', assert: { kind: 'not', of: is(r.pick(states.slice(1))) } },
+		{ kind: 'reachability', assert: is(r.pick(states.slice(1))) },
+		{ kind: 'transition', event: r.pick(events), assert: { kind: 'not', of: is(r.pick(states)) } },
+		{ kind: 'recoverability', assert: some() },
+		{ kind: 'recoverability', when: is(r.pick(states)), assert: is(r.pick(states)), within: 1 + r.n(2) },
+		{ kind: 'response', when: is(r.pick(states)), assert: some(), within: 1 + r.n(3) },
+		{ kind: 'invariant', when: is(r.pick(states)), assert: r.pick([enabled(), { kind: 'not', of: enabled() }, { kind: 'not', of: { kind: 'deadEnd' } }]) },
+		{ kind: 'reachability', assert: r.pick([enabled(), { kind: 'deadEnd' }, { kind: 'not', of: enabled() }]) },
+	]
+	add('lifecycle', { subject: { title: 'L', summary: 's' }, root, machines: { [root]: { key: 'm', kind: 'fsm', initial: states[0]!,
+		states: Object.fromEntries(states.map((state, at) => [state, { key: `s${at}`, ...(moves.get(state)!.size > 0 ? { on: Object.fromEntries(moves.get(state)!) } : {}) }])),
+		events: Object.fromEntries(events.map((event, at) => [event, { key: `e${at}`, ...(guarded.has(event) ? { condition: true } : {}) }])),
+		assertions: Object.fromEntries(assertions.map((assertion, at) => [uid(), { key: `a${at}`, title: `a${at}`, necessary: true, ...assertion }])) } } }, lifecycle)
+	return { resources, lifecycle, sources: 3, states, moves, edge: (event, values, state) => {
+		const found = (conditions.get(event) ?? [() => 'present' as const]).map(of => of(values, state))
+		// 兩個操作觸發同一個事件時，有一個會觸發就會發生。
+		return found.includes('present') ? 'present' : found.includes('unknown') ? 'unknown' : 'absent'
+	} }
+}
+
+describe('the assertions of small random specs whose conditions may have no value (D568)', () => {
+	it('settles an assertion only when every way the uncertain edges can be agrees', async () => {
+		const random = rng(SEED + 2)
+		const seen = { compared: 0, pass: 0, fail: 0, incomplete: 0, careful: 0, wrong: [] as string[] }
+		for (let at = 0; at < CASES; at++) {
+			const spec = generateUncertain(random)
+			const index = await indexOf(spec)
+			const data = index.resources.find(item => item.id === spec.lifecycle)!.data
+			const result = await guardAbstraction(spec.lifecycle, data, { world: indexWorld(index), lifecycles: indexLifecycleResolver(index) })
+			if (!result.applied) continue
+			const definition = defineLifecycleModel(lifecycleModelOf(data)!.compiled.config)
+			if (!definition.valid) throw new Error('the generated Lifecycle is not valid')
+			const all = spec.states.flatMap(state => [...spec.moves.get(state)!.keys()].map(event => ({ state, event, key: `${lifecycleCompiledName(state)} ${lifecycleCompiledName(event)}` })))
+			const known = new Map<string, readonly boolean[]>()
+			/** 只有 `present` 的邊時，每個 assertion 成不成立。 */
+			const settle = (present: ReadonlySet<string>): readonly boolean[] => {
+				const key = [...present].join(',')
+				let found = known.get(key)
+				if (!found) known.set(key, found = verifyLifecycleAssertions(definition, { allowTransition: query => present.has(`${Object.values(query.snapshot)[0] as string} ${query.event}`) }).results.map(item => item.status === 'pass'))
+				return found
+			}
+			// 每一組值：不知道在不在的邊，每一種在不在都試。
+			const perPoint: (readonly (readonly boolean[])[])[] = []
+			const values: Truth[][] = [[]]
+			for (let source = 0; source < spec.sources; source++) values.push(...values.splice(0).flatMap(row => [[...row, true], [...row, false], [...row, undefined]]))
+			for (const row of values) {
+				const edges = all.map(item => ({ ...item, edge: spec.edge(item.event, row, item.state) }))
+				const [present, unknown] = [edges.filter(item => item.edge === 'present'), edges.filter(item => item.edge === 'unknown')]
+				if (unknown.length > 8) break
+				perPoint.push(Array.from({ length: 2 ** unknown.length }, (_, mask) => settle(new Set([...present, ...unknown.filter((_item, bit) => mask & 1 << bit)].map(item => item.key).sort()))))
+			}
+			if (perPoint.length < values.length) continue
+			const statuses = [...result.assertions]
+			expect(statuses).toHaveLength(8)
+			const kinds = verifyLifecycleAssertions(definition).results.map(item => item.kind)
+			for (const [order, [path, status]] of statuses.entries()) {
+				const points = perPoint.map(ways => ways.every(way => way[order]) ? 'pass' : ways.some(way => way[order]) ? 'open' : 'fail')
+				const expected = kinds[order] === 'reachability' ? points.includes('pass') ? 'pass' : points.includes('open') ? 'incomplete' : 'fail' : points.includes('fail') ? 'fail' : points.includes('open') ? 'incomplete' : 'pass'
+				seen.compared++
+				seen[status]++
+				if (status === expected) continue
+				// 結論要看好幾條不確定的邊怎麼搭配時可以說沒有查完（docs/plan/strictness.md）；走不走得到和每一步都對的不會。
+				if (status === 'incomplete' && order > 2) seen.careful++
+				else seen.wrong.push(`case ${at}: ${path} is ${status} instead of ${expected}`)
+			}
+		}
+		expect(seen.wrong.slice(0, 10)).toEqual([])
+		if (process.env.GUARD_RANDOM_SEED === undefined) expect([seen.compared > CASES * 4, seen.pass > CASES, seen.fail > CASES, seen.incomplete > CASES / 2, seen.careful < seen.incomplete / 4]).toEqual([true, true, true, true, true])
 	}, Number(process.env.GUARD_RANDOM_TIMEOUT ?? 120_000))
 })

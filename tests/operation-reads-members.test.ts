@@ -689,7 +689,7 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			expect([result.applied, [...codes].sort()]).toEqual([true, expected])
 		}, 60_000)
 
-		it('keeps the counterexample of an assertion, and says which value cannot be worked out', async () => {
+		it('does not settle an assertion by an edge that may not exist, and says which value cannot be worked out (D568)', async () => {
 			const reached = { kind: 'state', member: 'trip', is: 'inspected' }
 			const lifecycle = keyViewOf({ subject: { title: '包裹', summary: '行程' }, model: { kind: 'composition', id: 'parcel', defs: {
 				trip: { kind: 'fsm', id: 'trip', initial: 'waiting', states: { waiting: { on: { send: 'sent' } }, sent: { on: { inspect: 'inspected' } }, inspected: {} } },
@@ -698,22 +698,22 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 				const { result, messages } = await analyze([NOTE, SEND, INSPECT, one('ready', value), ...tables()], lifecycle)
 				return [[...result.assertions.values()], result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind), messages.some(item => item.includes('ready = cannot be worked out'))]
 			}
-			// 反例經過求不出值的條件：沒有證明走不到，照原本的結果；可達的也照原本的。
-			expect(await seenBy(noted)).toEqual([['fail', 'pass'], ['knownContradiction'], true])
+			// 反例和走法都要經過求不出值的條件：兩個都沒有查完（D568；細節在 uncertain-edges.test.ts）。
+			expect(await seenBy(noted)).toEqual([['incomplete', 'incomplete'], [], true])
 			expect(await seenBy(asked)).toEqual([['pass', 'fail'], ['information', 'knownContradiction'], false])
 		}, 60_000)
 
 		it('tries only the values a condition can have', async () => {
-			// 一定求不出值的只有一種；沿狀態讀到同一個 Predicate 的兩個操作一起求得出或求不出（兩條邊一起拿掉、都留著，或只是沿狀態讀的那一邊求不出）。
+			// 一定求不出值的只有一種；沿狀態讀到同一個 Predicate 的兩個操作一起求得出或求不出：求得出時兩條邊都在或都拿掉；求不出的三種是直接讀的那一邊、沿狀態讀的那一邊，或兩邊都不知道在不在（D568）。
 			const zero = await analyze([SEND, INSPECT, one('ready', divided(int('0'))), ...tables()], parcel({ drop: false }))
 			expect([zero.result.applied, zero.result.statistics?.combinations]).toEqual([true, 1])
 			const both = await analyze([NOTE, SEND, INSPECT, one('ready', noted), conditions()[0]!, table('inspect', ['ready'], [[{ ready: true }, true], [{ ready: false }, false]]), shared], parcel({ drop: false, conditions: ['damage'] }))
-			expect([both.result.applied, both.result.statistics?.removedEdgeSets]).toEqual([true, 3])
-			// 一個事件自己讀的條件併成一個值時，寫明「成立」也可能是求不出。
+			expect([both.result.applied, both.result.statistics?.removedEdgeSets]).toEqual([true, 5])
+			// 一個事件自己讀的條件併成一個值時，「成立」不包括求不出（D568）。
 			const lone = keyViewOf({ subject: { title: '包裹', summary: '行程' }, model: { kind: 'fsm', id: 'trip', initial: 'waiting', states: { waiting: { on: { send: 'sent' } }, sent: {} }, assertions: { never: { kind: 'invariant', assert: { kind: 'not', of: { kind: 'state', is: 'sent' } } } } }, assertions: { never: { necessary: true } } } as never)
-			for (const [value, label] of [[noted, 'met or cannot be worked out:'], [asked, 'met:']] as const) {
+			for (const value of [noted, asked]) {
 				const { messages } = await analyze([NOTE, SEND, one('ready', value), table('send', ['ready'], [[{ ready: true }, true], [{}, false]])], lone)
-				expect(messages.filter(item => item.includes(`the conditions of the operations that trigger send = ${label}`))).toHaveLength(1)
+				expect(messages.filter(item => item.includes(`the conditions of the operations that trigger send = met:`))).toHaveLength(1)
 			}
 		}, 60_000)
 

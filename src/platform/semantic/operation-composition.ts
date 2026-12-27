@@ -227,7 +227,8 @@ async function computeCompositionFindings(world: ExpressionWorld, operationId: s
 	return [...findings, ...composedFindings(composed, overlaps, failureRules, outcomes, order, position, given, givenElsewhere, keyOf)]
 }
 
-type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string }>
+/** `unansweredBy`：第幾條 Rule 的表沒有單一答案的輸入（缺口和矛盾），以合成後的欄寫；讀到的欄合成時沒有用到的話，呼叫時才加進 `columns`。 */
+type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; pieces: readonly Piece[]; infeasible: readonly StoredWhen[]; unchecked: boolean; incomplete?: string; unansweredBy: (index: number) => readonly StoredWhen[] }>
 
 /** 合成後的表的欄、每條 Rule 給出的結果的區域和不可能的組合（`operationCompositionFindings` 和 {@link operationOutcomeRegions} 共用）。 */
 function composedPieces(world: ExpressionWorld, operationId: string, contributors: readonly Contributor[], tables: readonly RuleTable[]): ComposedPieces {
@@ -244,6 +245,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 	}
 	const pieces: Piece[] = []
 	const infeasible: StoredWhen[] = []
+	const unanswered = new Map<number, () => readonly StoredWhen[]>()
 	/** 表有 validate 的 error 或編譯不出來（繞過服務寫的檔案，或 B 級的 error）：讀不出它給的結果的區域，不檢查被蓋掉和重疊。 */
 	let unchecked = false
 	let incomplete: string | undefined
@@ -280,6 +282,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 			}
 			return out
 		}
+		unanswered.set(index, () => [...view.gaps ?? [], ...(view.contradictions ?? []).flatMap(group => group.region)].map(mapBox).filter((box): box is StoredWhen => box !== undefined))
 		for (const group of view.outputs?.[output] ?? []) {
 			const boxes = group.region.map(mapBox).filter((box): box is StoredWhen => box !== undefined)
 			if (boxes.length === 0) continue
@@ -296,7 +299,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 			if (box) infeasible.push(box)
 		}
 	}
-	return { columns, pieces, infeasible, unchecked, ...(incomplete === undefined ? {} : { incomplete }) }
+	return { columns, pieces, infeasible, unchecked, ...(incomplete === undefined ? {} : { incomplete }), unansweredBy: index => unanswered.get(index)?.() ?? [] }
 }
 
 /** 合成後的 `first` 表的列（失敗的結果在前、依 `outcomes` 的順序；唯一的 `success` 是最後的預設列）、欄和分析。 */
@@ -378,9 +381,11 @@ type OutcomeColumn = Readonly<{ display: string; source: ComposedSource; type: V
 
 /**
  * 合成後選到一個結果的區域（推出的 guard 用，D463 (4)）：欄的名稱 → 它讀什麼；區域以欄的名稱寫。
- * `tables` 是決定結果的每張表和它全部的欄（沒有規則看的也算）：有一欄求不出值時，那張表沒有答案（D565）。
+ * `tables` 是決定結果的每張表和它全部的欄（沒有規則看的也算）：有一欄求不出值時，那張表沒有答案（D565）；`outcomes` 是它可能給的結果。
+ * `possible` 是觸發事件的失敗結果在表沒有單一答案（缺口、矛盾）時的區域：那張表給得出這個結果，前面又沒有別的失敗結果時，操作的結果可能是它，也可能不是（D568）。
+ * 成功的結果沒有：缺口本來就在它的區域裡。
  */
-export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, OutcomeColumn>; regions: ReadonlyMap<string, StoredRegion>; tables: readonly Readonly<{ table: string; columns: readonly OutcomeColumn[] }>[] }> | Readonly<{ status: 'incomplete'; reason: string }>
+export type OutcomeRegions = Readonly<{ status: 'complete'; columns: ReadonlyMap<string, OutcomeColumn>; regions: ReadonlyMap<string, StoredRegion>; possible: ReadonlyMap<string, readonly Readonly<{ table: string; region: StoredRegion }>[]>; tables: readonly Readonly<{ table: string; columns: readonly OutcomeColumn[]; outcomes: ReadonlySet<string> }>[] }> | Readonly<{ status: 'incomplete'; reason: string }>
 
 const outcomeRegionCache = new WeakMap<ExpressionWorld, WeakMap<LifecycleDomainResolver, Map<string, Promise<OutcomeRegions>>>>()
 
@@ -406,7 +411,7 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	const contributors = contributorsOf(world, operationId)
 	const tables: RuleTable[] = []
 	for (const contributor of contributors) tables.push(await ruleTableOf(world, lifecycles, contributor))
-	const { columns, pieces, infeasible, unchecked, incomplete } = composedPieces(world, operationId, contributors, tables)
+	const { columns, pieces, infeasible, unchecked, incomplete, unansweredBy } = composedPieces(world, operationId, contributors, tables)
 	const key = typeof operation.data.key === 'string' ? operation.data.key : operationId
 	if (incomplete !== undefined) return { status: 'incomplete', reason: `the outcomes of the operation ${key} cannot be composed (${incomplete})` }
 	if (unchecked) return { status: 'incomplete', reason: `a decision table anchored on the operation ${key} is not valid or does not compile (validate reports why)` }
@@ -428,14 +433,33 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	}
 	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
 	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
+	const tableOf = (index: number) => world.decisionTableOf(contributors[index]!.rule)?.key ?? contributors[index]!.rule
+	const possible = new Map<string, { table: string; region: StoredRegion }[]>()
+	for (const outcome of outcomes) {
+		if (outcome.kind !== 'failure' || outcome.source === 'environment' || (outcome.events ?? []).length === 0) continue
+		for (const [index, { rule }] of contributors.entries()) {
+			if (!pieces.some(piece => piece.rule === rule && piece.outcome === outcome.id)) continue
+			const boxes = unansweredBy(index)
+			if (boxes.length === 0) continue
+			// 排在這個結果自己的列後面、比它後面的結果前面：剩下的就是只有表沒有答案時才可能是它的輸入。
+			const silent: Piece = { rule, outcome: outcome.id, boxes }
+			const widened = composedTable(outcomes, columns, [...pieces, silent], infeasible)
+			const composed = widened.analyze({ ...widened.base, hitPolicy: 'first', rules: widened.rules.map(item => item.rule) })
+			const own = new Set(widened.rules.flatMap(item => item.piece === silent ? [item.rule.id] : []))
+			// 超過預算時不排除前面的結果，只會放寬。
+			const region = composed ? composed.rules.flatMap(item => own.has(item.id) ? storedRegion(item.decides) : []) : boxes
+			if (region.length > 0) possible.set(outcome.id, [...possible.get(outcome.id) ?? [], { table: tableOf(index), region }])
+		}
+	}
 	const deciding = contributors.flatMap((contributor, index) => {
 		const { analysis } = tables[index]!
 		if (!analysis) return []
 		const decisionTable = world.decisionTableOf(contributor.rule)
 		const dropped = decisionTable ? returnedColumnsOfOthers(world, decisionTable, operationId, returnedOnlyAfter(world, operationId)) : new Set<string>()
-		return [{ table: decisionTable?.key ?? contributor.rule, columns: [...analysis.resolved].flatMap(([id, info]) => id === analysis.opColumn || dropped.has(id) ? [] : [{ display: info.display, source: composedSource(info, analysis.source.get(id)!), type: info.type, label: info.label }]) }]
+		const given = (tables[index]!.rows ?? []).filter(row => row.operations.includes(operationId)).flatMap(row => typeof row.outcome === 'string' ? [row.outcome] : [])
+		return [{ table: tableOf(index), outcomes: new Set(given), columns: [...analysis.resolved].flatMap(([id, info]) => id === analysis.opColumn || dropped.has(id) ? [] : [{ display: info.display, source: composedSource(info, analysis.source.get(id)!), type: info.type, label: info.label }]) }]
 	})
-	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, tables: deciding }
+	return { status: 'complete', columns: new Map([...columns.values()].map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])), regions, possible, tables: deciding }
 }
 
 /**
