@@ -337,6 +337,26 @@ describe.each(TEST_DATABASE_KINDS)('rebuilding change sets from their backups on
 		expect(await unknownWritersOf(h, id)).toBe(true)
 	}, GIT_HEAVY_MS)
 
+	it.each([{ legacy: false }, { legacy: true }])('neither marks more categories nor reports unknown writers for one ordinary interruption after an upgrade (the interrupted commit is from an earlier version: $legacy; D543, D178)', async ({ legacy }) => {
+		legacyCommits.on = true
+		const { h, member } = await strict()
+		const writer = await member()
+		const next = await member()
+		const { id } = await h.service.open(h.projectId, { title: '升級之後的一般中斷' }, h.admin)
+		await writeNote(h, id, h.admin)
+		await writeSettings(h, id, writer)
+		await backedUp(h, id)
+		await disableBackups(h)
+		// 寫入已經進 Git，資料庫只記到「正在寫」就中斷。
+		legacyCommits.on = legacy
+		const before = await database.db.selectFrom('change_sets').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+		await writeFeature(h, id, next)
+		await database.db.updateTable('change_sets').set({ ...before, pending_writer: JSON.stringify({ accountId: next.accountId, via: '', displayName: '寫的人', inserted: ['semantic'] }) }).where('id', '=', id).execute()
+		await catchUp(h)
+		expect(await authorsOf(h, id)).toEqual({ [h.admin.accountId]: ['config'], [writer.accountId]: ['config'], [next.accountId]: ['semantic'] })
+		expect(await unknownWritersOf(h, id)).toBe(false)
+	}, GIT_HEAVY_MS)
+
 	it.each([
 		{ kept: 'data directory', recover: catchUp, action: 'change_set.recovered', legacy: true, repeated: false },
 		{ kept: 'data directory, repeated sequence', recover: catchUp, action: 'change_set.recovered', legacy: true, repeated: true },

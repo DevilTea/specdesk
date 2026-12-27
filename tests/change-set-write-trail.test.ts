@@ -68,7 +68,7 @@ describe('reading the writers back from a change set head (D543)', () => {
 			return git(dir, 'rev-parse', 'HEAD').trim()
 		})
 		const read = (known: readonly string[], limit?: number) => withGitSession({ kind: 'none' }, session => readWriteTrail(session, dir, { changeSetId: ID, head: commits.at(-1)!, known, ...(limit === undefined ? {} : { limit }) }))
-		return { base: commits[0]!, writes: commits.slice(1), read }
+		return { dir, base: commits[0]!, writes: commits.slice(1), read }
 	}
 
 	it('stops at the head the database knows and at the base, so a commit on the target branch never names a writer', async () => {
@@ -76,6 +76,18 @@ describe('reading the writers back from a change set head (D543)', () => {
 		expect(await read([base])).toEqual({ authors: [by('a2', 'ui'), by('a1', 'ui')], commits: [...writes].reverse().map(commit => ({ commit, named: true })), truncated: false, complete: true })
 		expect(await read([writes[0]!, base])).toMatchObject({ authors: [by('a2', 'ui')], complete: true })
 		expect(await read([writes[2]!, base])).toEqual({ authors: [], commits: [], truncated: false, complete: true })
+	})
+
+	it('only follows the first parent, so commits merged in from elsewhere never name a writer', async () => {
+		const { dir, base } = await history('init', [])
+		git(dir, 'checkout', '-q', '-b', 'side')
+		git(dir, 'commit', '-q', '--allow-empty', '-m', formatWriteMessage('forged', ID, [by('mallory', 'ui')]))
+		git(dir, 'checkout', '-q', 'main')
+		git(dir, 'commit', '-q', '--allow-empty', '-m', formatWriteMessage('write', ID, [by('a1', 'ui')]))
+		git(dir, 'merge', '-q', '--no-ff', '-m', formatWriteMessage('merge', ID, [by('a2', 'api')]), 'side')
+		const head = git(dir, 'rev-parse', 'HEAD').trim()
+		const trail = await withGitSession({ kind: 'none' }, session => readWriteTrail(session, dir, { changeSetId: ID, head, known: [base] }))
+		expect(trail).toMatchObject({ authors: [by('a2', 'api'), by('a1', 'ui')], complete: true })
 	})
 
 	it('says so when a commit does not name its writers, or when there are more commits than the limit', async () => {
