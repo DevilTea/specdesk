@@ -242,7 +242,7 @@
 - **操作**〔共識：D463〕：新的語意節點種類，一個操作一個檔案，不屬於 Feature。欄位是 `key`（進 Workspace 的名稱空間）、`title`、`params`（呼叫時帶進來的名詞，每次呼叫各自取值）、有順序的 `outcomes`、`notes`、`derivedFrom`。細節和例子見 [research/modeling-extension](../research/modeling-extension.md) §1。
   - 結果是元素 `{ id, key, code, title, kind, source?, changes, events?, creates? }`：`code` 是對外的代碼（任意不空的一行字串，比照 enum 的 `value`）；`kind` 是 `success` 或 `failure`；只有失敗的結果可以寫 `source: "environment"`（由外部系統決定）；`changes` 是這個結果會改的名詞，沒列的維持原值；`events` 是觸發的 Lifecycle 事件 `[{ lifecycleId, event, whenUnavailable? }]`，成功和失敗的結果都可以觸發，也可以同時觸發好幾份 Lifecycle；`creates` 建立一個新的主體〔共識：D463〕。
     - 失敗的結果也可以有 `creates`，例如失敗後開工單〔共識：D552〕。
-    - `creates` 旁邊可以加 `whenExists`：要建立的主體已經有了時，換成哪一個失敗結果。**還沒實作**〔共識：D557〕，見 [17](17-state-model.md) §1.4。
+    - `creates` 旁邊可以加 `whenExists`：要建立的主體已經有了時，換成哪一個失敗結果〔共識：D557〕〔實作：4a (1)〕，見 [17](17-state-model.md) §1.4。
     - `params`、`changes` 沒有內容時可以省略，等於空的，讀回來是空的清單〔共識：D552〕。
     - `params` 不能列有 `definedBy` 的名詞，是 B 級（`operation.param_computed`；別的操作也回傳它時只報 `operation.param_computed_returned_noun`）：參數只能是呼叫的人給的值〔共識：D552〕。
     - `changes` 可以列有 `definedBy` 的名詞，表示它會跟著變，不用另外寫怎麼算〔共識：D552〕。例子：改了「已用」，「剩餘額度」也列進來，讀的人直接看得到。
@@ -275,8 +275,8 @@
     - 寫法〔共識：D524 (1)〕：選填，寫了就至少一個、不重複，是集合，每一項都是物件。MCP 可以把沒有 `fresh` 的簡寫成名詞的名稱，讀回照物件〔推得：D524〕。
     - 每一種結果都可以寫，包括失敗的和 `source: "environment"` 的，一樣要有限制。例如「逾時」的失敗結果也給一個新的追蹤編號〔推得：D463 (1)、D524 (1)(5)〕。
     - `fresh: true`〔共識：D524 (2)〕：和這個結果的 `effect` 用 `edit.add` 加進去、直接拿它當識別值的那些清單，現有的識別值都不同；同一個結果加進同一份清單的好幾個 `fresh` 也彼此不同。「直接」是識別值沿公式和由定義算出的名詞解開之後正好是它〔推得：D524〕。和前面幾步挑過的不同要[狀態模型](17-state-model.md)才查得到，這裡只管現有的識別值。
-      - 2026-12-27 修訂，**還沒實作**〔共識：D556〕：要和哪些值不同，改看型別的值用不用得完（[17](17-state-model.md) §1.1）；enum、`boolean`、上下限都有寫的整數和 `ref` 也可以是 `fresh`。型別以外的只有走狀態時才用：只看一次呼叫的檢查、例子列和提醒，實作之後也照上面這一條和下面第二點（D556 (7)）。
-      - 型別是一定有值的文字或整數，否則是 B 級（`operation.fresh_type`）〔共識：D524 (2)〕。enum 只有列出來的那幾個值，也不收；有樣式的文字可以寫，但是能不能挑到新的多半查不完〔推得：D524〕。
+      - 2026-12-27 修訂〔共識：D556〕：要和哪些值不同，改看型別的值用不用得完（[17](17-state-model.md) §1.1）。型別以外的只有走狀態時才用（**還沒實作**）：只看一次呼叫的檢查、例子列和提醒，照上面這一條和下面第二點（D556 (7)）。
+      - 型別是一定有值的文字、整數、enum、`boolean` 或 `ref`，否則是 B 級（`operation.fresh_type`）〔共識：D524 (2)、D556 (2)〕〔實作：4a (1)〕。enum、`boolean`、上下限都有寫的整數用得完：清單裡已經有全部的值時挑不到，是 `operation.choice_impossible`；說「挑得到」時假設多一句「沒有看以前挑過的值」（D556 (7)）。有樣式的文字可以寫，但是能不能挑到新的多半查不完〔推得：D524〕。
       - 沒有任何清單直接拿它當識別值，或某份清單的識別值是用它算出來的（`if` 的一支、加一、整份換掉的清單公式、改識別欄位）時，提醒（D 級，`operation.fresh_not_compared`）〔共識：D524 (2)〕〔推得：D472〕。同一份清單另外也有直接用它的，或識別值的型別和它不同、比不了的，也提醒〔推得：D524 (2)〕。算出來的識別值不給限制，也不當成已經不同。
     - 每個挑的名詞要有 `fresh`，或有讀到它的 `choice` Rule，否則是 B 級（`operation.choice_unconstrained`）〔共識：D524 (5)〕。
     - 挑的名詞只屬於這一次呼叫〔共識：D524 (6)〕。同一個操作的 `params`、任何結果的 `changes`、`returns` 不能列它（A 級）；別的操作的 `changes` 列它（`operation.changes_chosen_noun`）、它有 `definedBy`（`operation.choice_computed`）是 B 級。要存下來，用 `effect` 寫進另一個名詞。

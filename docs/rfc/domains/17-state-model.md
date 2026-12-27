@@ -2,7 +2,7 @@
 
 [← 索引](../README.md)
 
-**產品還沒有實作這一章。** 現在的 specdesk 沒有 `claims`、`mustRun`、`initial`、`outside`、`per`、`whenExists`，寫了會被拒絕；`fresh`、操作的 invariant 和 guard 抽象照 [11](11-semantic-spec.md) 的現況。工作項目和驗收條件在 [plan/state-model](../../plan/state-model.md)，每一項 merge 之後才在這裡標〔實作〕。
+**產品只做到格式和寫法檢查，還不會走狀態**〔實作：4a (1)〕。名詞的 `initial`、`outside`（`fixed`、`free`）、`per`，Lifecycle 的 `per`，結果的 `whenExists` 寫得進去，也檢查寫法，但是不影響任何主張的結論；只有 `whenExists` 影響操作的結果怎麼算（§8.5）。`fresh` 的型別放寬了，要避開的值照 D524 (2)（D556 (7)）。`claims`、`mustRun`、`outside: "increasing"` 寫了會被拒絕；`claims` 的格式和寫法檢查做好了，要等走狀態的檢查（4a (3)）才開放。操作的 invariant 和 guard 抽象照 [11](11-semantic-spec.md) 的現況。其他的**還沒實作**，工作項目和驗收條件在 [plan/state-model](../../plan/state-model.md)。
 
 - 做什麼用：現在的檢查一次只看一個操作。「已接受的人數永遠不超過名額」「出貨失敗之後，最後一定會退款」要把資料和 Lifecycle 接在一起，從一開始一步一步走才檢查得到。模型由工具從操作、Rule、名詞和 Lifecycle 推出來，作者寫的是主張（§2）、系統保證會做的事（§3），和資料屬於誰（§1.1）。
 - **這一章是語意的權威**〔共識：D553〕：一份規格、一條主張，結論應該是什麼。實作和驗算不一致時，照 §1–§6 判斷哪一邊對；沒寫清楚就先改這裡。
@@ -851,7 +851,7 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 
 ## 9. 怎麼接到其他地方、怎麼呈現〔共識：D563〕
 
-照 owner 授權的建議定案（2026-12-27）。每一項的理由和代價在 [plan/state-model](../../plan/state-model.md) §4；規則以這裡為準。**都還沒有實作**，最後一欄是排在哪一個 PR。
+照 owner 授權的建議定案（2026-12-27）。每一項的理由和代價在 [plan/state-model](../../plan/state-model.md) §4；規則以這裡為準。最後一欄是排在哪一個 PR：標 4a (1) 的做完了〔實作：4a (1)〕，標 4a (3)、4b 的**還沒實作**。
 
 ### 9.1 欄位的形狀
 
@@ -914,6 +914,7 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 
 - **digest**：`initial`、`outside`、`per` 算進名詞，Lifecycle 的 `per` 算進 Lifecycle，`whenExists` 算進操作，`claims` 算進 Rule（和 `properties` 相同）。所以加一條主張、補一個 `per`，都要重新核准那個資源。沒寫時和以前相同。
 - **依賴圖和 Impact**：主張連到會影響它的操作、名詞和 Lifecycle（§6「哪些算相關」）。直接讀到的，和間接影響的，分開標；間接的預設收起來。`initial` 改了只影響讀它的主張。
+- 現況〔實作：4a (1)〕：digest、`initial` 只影響讀它的主張、直接讀到的引用和沿公式的依賴做完了；「哪些算相關」（§6）要等 4a (3)，所以間接影響的還沒有列，也沒有分開標。覆蓋也在 4a (3)。
 - **覆蓋**：每一條主張是一個目標，標結論和層級（證明、限定大小）。**沒有查完的不算有覆蓋**；前提碰不到、不成立的也不算〔推得：D492 (1)、D563〕。
 
 ### 9.4 畫面、MCP 和交接
@@ -924,6 +925,7 @@ guard 之下的 `invariant`、`reachability`、`recoverability`，同時符合�
 - **Workbench**：名詞頁、Lifecycle 頁顯示「屬於誰」「一開始」「自己怎麼變」；操作的結果顯示「已經有了時回…」；Rule 頁用句子顯示主張，和性質排在一起，反例畫成時間線（草稿在 [research/state-model](../research/state-model.md) §10）。編輯照舊用 MCP。
 - **MCP**：`create`、`update` 收新欄位，讀回 `{ id, key }`。工具說明各加一小段，長的例子放 skill。
 - **交接**：名詞、Lifecycle、操作帶新欄位；以操作或 Feature 為範圍時，會被它影響的主張列參照，附結論、每一項限定和沒有查完的原因，不展開全文。
+- 現況〔實作：4a (1)〕：欄位和主張的句子做完了；主張的結論、反例的時間線，和交接裡「會被它影響的主張」要等 4a (3)。
 
 ## 10. 不做的〔共識：D554、D555〕
 

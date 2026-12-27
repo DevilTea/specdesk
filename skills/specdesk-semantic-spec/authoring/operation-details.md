@@ -1,6 +1,6 @@
 # Operations: matrices, Lifecycle events, several effects
 
-Read this after operations.md, when an operation needs one of these, or when a finding on it is not clear. Returned and picked values are in operation-values.md. The `json batch` blocks of this file, together, are one `operations` list that a test writes and validates.
+Read this after operations.md, when an operation needs one of these or a finding is not clear. Returned and picked values: operation-values.md. The `json batch` blocks are one `operations` list that a test writes and validates.
 
 ```json batch
 [
@@ -68,7 +68,7 @@ Use a table when the outcome depends on a combination, or when one Rule decides 
 - If an event is not available in the current state, the whole outcome, with all its events, is replaced by its `whenUnavailable` failure. When several are not available, the failure first in `outcomes` is given. An event some reachable state does not allow needs one (`operation.event_unavailable_unhandled`).
 - Events on one Lifecycle are taken in order, each in the state the earlier ones reach; those on different Lifecycles, each from the state before.
 - A condition or permission Rule reads the state before the operation. In a composition it may read a member that no event of any outcome reaches. Other members, and a single state machine the operation triggers, are `anchor.operation_reads_triggered_state`: use `whenUnavailable`.
-- `creates` starts a new subject in the initial state. Rules about creating it anchor on this operation. Its conditions cannot read any state of that Lifecycle (`anchor.operation_reads_created_state`), and its Scenarios give no state column or `eventPath` for it (`example.created_lifecycle_state`). Initial values come from an `effect`.
+- `creates` starts a new subject in the initial state (if it may exist already: stored-data.md). Rules about creating it anchor on this operation. Its conditions cannot read any state of that Lifecycle (`anchor.operation_reads_created_state`), and its Scenarios give no state column or `eventPath` for it (`example.created_lifecycle_state`). Initial values come from an `effect`.
 
 **A list item or `creates`?** For something an operation sets off, such as a mail:
 
