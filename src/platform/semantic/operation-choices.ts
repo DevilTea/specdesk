@@ -1,3 +1,5 @@
+import { countExpressionPatternTexts } from 'bedrock/expression'
+
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import type { OperationAnchor } from './anchors'
@@ -163,37 +165,39 @@ export const predicateReads = (world: ExpressionWorld, predicate: string, nouns:
 const FRESH_KINDS: ReadonlySet<string> = new Set(['text', 'integer', 'enum', 'boolean', 'ref'])
 const canBeFresh = (type: StoredNounType | undefined): boolean => type !== undefined && FRESH_KINDS.has(type.type) && !type.optional
 
-/** 一個字元有幾種：每個 Unicode 碼位，不含代理對和換行（文字是一行，D467 (1)）。 */
-const CHARACTERS = 0x110000n - 0x800n - 7n
 /** 有限但是超過這麼多個值的，當成用不完（D564 (4)）。 */
 const ENDLESS = 2n ** 64n
+/** 沒有寫樣式的文字：一行裡的任何字元。 */
+const ANY_TEXT = '.*'
 
 /** 這個型別的值用不用得完（17 §1.1〔共識：D556、D564 (4)〕）；ref 看它指的識別欄位。
  *
- * - `runsOut`：enum、`boolean`、上下限都有寫的整數，和不超過 2 的 64 次方個值的文字。
- * - `treatedAsEndless`：值有限、但是更多的文字，當成用不完，證據要列假設。
+ * - `runsOut`：enum、`boolean`、上下限都有寫的整數，和不超過 2 的 64 次方個值的文字（同時符合 `pattern` 和 `maxLength` 的有幾個）。
+ * - `treatedAsEndless`：值有限、但是更多的文字，例如 UUID，當成用不完，證據要列假設。
  * - `endless`：用不完的。
- * - `unknown`：有樣式、`maxLength` 又看不出夠少的文字。符合樣式的有幾個還沒有工具算；只看一次呼叫的檢查照用不完的做，不多列假設。
+ * - `unknown`：樣式太複雜，算不出符合的有幾個。只看一次呼叫的檢查照用不完的做，證據要列假設。
  */
 export function valueSupply(type: StoredNounType | StoredFieldType | undefined, lists: ListLookup): 'runsOut' | 'treatedAsEndless' | 'endless' | 'unknown' {
 	const own = fieldValueType(type as StoredFieldType | undefined, lists)
 	if (own?.type === 'enum' || own?.type === 'boolean') return 'runsOut'
 	if (own?.type === 'integer') return own.min !== undefined && own.max !== undefined ? 'runsOut' : 'endless'
 	if (own?.type !== 'text') return 'endless'
-	// 樣式只會讓值變少，所以光是 `maxLength` 就夠少時，有沒有樣式都一樣。
-	if (own.maxLength !== undefined && fewTexts(own.maxLength)) return 'runsOut'
-	if (own.pattern !== undefined) return 'unknown'
-	return own.maxLength === undefined ? 'endless' : 'treatedAsEndless'
+	return textSupply(own.pattern, own.maxLength)
 }
 
-/** 這麼長以內的文字（包括空的）是不是不超過 {@link ENDLESS} 個。 */
-function fewTexts(maxLength: number): boolean {
-	let total = 1n
-	for (let length = 1, texts = CHARACTERS; length <= maxLength; length += 1, texts *= CHARACTERS) {
-		total += texts
-		if (total > ENDLESS) return false
-	}
-	return true
+/** 算過的文字型別：樣式太複雜時要走到步數的上限，同一個型別不重複算。 */
+const textSupplies = new Map<string, ReturnType<typeof valueSupply>>()
+const TEXT_SUPPLY_LIMIT = 256
+
+function textSupply(pattern: string | undefined, maxLength: number | undefined): ReturnType<typeof valueSupply> {
+	const key = `${maxLength ?? ''}:${pattern ?? ''}`
+	const known = textSupplies.get(key)
+	if (known) return known
+	const count = countExpressionPatternTexts(pattern ?? ANY_TEXT, { ...(maxLength === undefined ? {} : { maxLength }), atMost: ENDLESS })
+	const supply = count === undefined ? 'unknown' : count === 'infinite' ? 'endless' : count === 'more' ? 'treatedAsEndless' : 'runsOut'
+	if (textSupplies.size >= TEXT_SUPPLY_LIMIT) textSupplies.clear()
+	textSupplies.set(key, supply)
+	return supply
 }
 
 /** {@link choiceFindings} 的一筆。 */

@@ -7,7 +7,7 @@ import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { checkChoice, choiceSubjects } from '../src/platform/semantic/choice-checks'
 import { clearClaimWorlds } from '../src/platform/semantic/claim-job'
-import { computeCoverage, OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION, OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION } from '../src/platform/semantic/coverage'
+import { computeCoverage, OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION, OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION, OPERATION_INVARIANT_UNCOUNTED_PICKS_ASSUMPTION } from '../src/platform/semantic/coverage'
 import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { indexOf } from './support/expressions'
@@ -94,19 +94,27 @@ describe('靠「挑得到」的 invariant 的假設', () => {
 		expect(level).toBe('proved')
 		expect(assumptions).toContain(OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION)
 	})
-	// D564 (4)：文字看符合 `maxLength` 的有幾個。3 個字元以內不超過 2 的 64 次方個；樣式只會讓它更少。
+	// D564 (4)：文字看同時符合 `pattern` 和 `maxLength` 的有幾個。沒有樣式時，3 個字元以內不超過 2 的 64 次方個。
+	const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+	/** 要記住最近 30 個字元才知道符不符合，算有幾個時走不完。 */
+	const COMPLEX = '[0-9]*1[0-9]{30}|1'
 	it.each<[string, Json, readonly string[]]>([
 		['3 個字元以內的文字', { type: 'text', maxLength: 3 }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
 		['3 個字元以內、另外有樣式的文字', { type: 'text', maxLength: 3, pattern: '[0-9]+' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
 		['4 個字元以內的文字', { type: 'text', maxLength: 4 }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
 		['沒有限制的文字', { type: 'text' }, []],
-		// 符合樣式的有幾個還沒有工具算，先不多列。
-		['有樣式的文字', { type: 'text', pattern: '[0-9]+' }, []],
-		['有樣式、長度看不出夠少的文字', { type: 'text', maxLength: 36, pattern: '[0-9]+' }, []],
+		['樣式可以一直加長、沒有 maxLength', { type: 'text', pattern: '[0-9]+' }, []],
+		['樣式只有 9 個值', { type: 'text', pattern: '[1-9]' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
+		['樣式讓很長的 maxLength 也只有幾個值', { type: 'text', maxLength: 36, pattern: '[1-9][0-9]?' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
+		['一直加長的樣式被 maxLength 截斷，值夠少', { type: 'text', maxLength: 10, pattern: '[0-9]+' }, [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION]],
+		['一直加長的樣式被 maxLength 截斷，值超過 2 的 64 次方個', { type: 'text', maxLength: 36, pattern: '[0-9]+' }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
+		['UUID 的樣式', { type: 'text', pattern: `${UUID}|1` }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
+		['UUID 的樣式，另外有 maxLength', { type: 'text', maxLength: 36, pattern: `${UUID}|1` }, [OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION]],
+		['樣式太複雜，算不出來', { type: 'text', maxLength: 10_000, pattern: COMPLEX }, [OPERATION_INVARIANT_UNCOUNTED_PICKS_ASSUMPTION]],
 	])('%s', async (_, type, expected) => {
 		const { level, assumptions } = await evidence(type)
 		expect(level).toBe('proved')
-		expect(assumptions.filter(item => item === OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION || item === OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION)).toEqual(expected)
+		expect(assumptions.filter(item => [OPERATION_INVARIANT_REUSED_PICKS_ASSUMPTION, OPERATION_INVARIANT_ENDLESS_PICKS_ASSUMPTION, OPERATION_INVARIANT_UNCOUNTED_PICKS_ASSUMPTION].includes(item))).toEqual(expected)
 	})
 	it('用不完的整數沒有這一句', async () => {
 		const { level, assumptions } = await evidence({ type: 'integer', min: '1' })

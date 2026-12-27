@@ -1,6 +1,6 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { describeExpressionPattern } from './index'
+import { countExpressionPatternTexts, describeExpressionPattern } from './index'
 import { limitedMatcher, matchesPattern, matchPattern, patternOf, patternTexts, patternVariants, readPattern, samePattern, shortestText, spend } from './pattern'
 
 function problem(source: string): string | undefined {
@@ -281,5 +281,110 @@ describe('patterns over a whole text (D497)', () => {
 			.toMatchObject({ valid: false })
 		expect(describeExpressionPattern('a{30}'))
 			.toMatchObject({ matching: ['a'.repeat(30)] })
+	})
+})
+
+describe('how many texts a pattern matches', () => {
+	const LIMIT = 2n ** 64n
+	const count = (source: string, maxLength?: number, atMost = LIMIT) => countExpressionPatternTexts(source, { ...(maxLength === undefined ? {} : { maxLength }), atMost })
+
+	/** 只用 a、b 兩個字元的小樣式：每一層最多加倍，所以有限的最長 8 個字元，無限的在 9 到 12 個字元之間一定還有。 */
+	const LONGEST = 8
+	const small = (depth: number): fc.Arbitrary<string> => depth === 0
+		? fc.constantFrom('a', 'b', '[ab]', '[^\\s\\S]', '')
+		: fc.oneof(
+				small(0),
+				fc.tuple(small(depth - 1), small(depth - 1))
+					.map(([left, right]) => `(?:${left})(?:${right})`),
+				fc.tuple(small(depth - 1), small(depth - 1))
+					.map(([left, right]) => `(?:${left}|${right})`),
+				fc.tuple(small(depth - 1), fc.constantFrom('*', '+', '?', '{2}', '{0,2}', '{1,2}', '{0}'))
+					.map(([inner, repeat]) => `(?:${inner})${repeat}`),
+			)
+	const texts = ((): readonly string[] => {
+		const all = ['']
+		for (const text of all) {
+			if (text.length < LONGEST + 4)
+				all.push(`${text}a`, `${text}b`)
+		}
+		return all
+	})()
+
+	it('agrees with listing every text over a small alphabet', () => {
+		const seen = { infinite: 0, more: 0, counted: 0, none: 0, several: 0 }
+		fc.assert(fc.property(small(3)
+			.filter(source => source !== ''), fc.integer({ min: 0, max: LONGEST }), fc.bigInt({ min: 0n, max: 20n }), (source, maxLength, atMost) => {
+			// 用 JavaScript 的 RegExp 逐一比對，和要測的自動機沒有共用程式。
+			const standard = new RegExp(`^(?:${source})$`, 'u')
+			const matched = texts.filter(text => standard.test(text))
+			const infinite = matched.some(text => text.length > LONGEST)
+			const within = (texts: readonly string[], most: bigint) => texts.length > most ? 'more' : BigInt(texts.length)
+			expect(count(source), source)
+				.toBe(infinite ? 'infinite' : BigInt(matched.length))
+			const short = matched.filter(text => text.length <= maxLength)
+			expect(count(source, maxLength), `${source} up to ${maxLength}`)
+				.toBe(BigInt(short.length))
+			expect(count(source, maxLength, atMost), `${source} up to ${maxLength}, at most ${atMost}`)
+				.toBe(within(short, atMost))
+			seen[infinite ? 'infinite' : 'counted']++
+			seen.more += short.length > atMost ? 1 : 0
+			seen.none += matched.length === 0 ? 1 : 0
+			seen.several += short.length > 1 ? 1 : 0
+		}), { numRuns: 400, seed: 564 })
+		for (const [kind, times] of Object.entries(seen)) {
+			expect(times, kind)
+				.toBeGreaterThan(20)
+		}
+	}, 60_000)
+
+	it.each<[string, string, number | undefined, bigint | 'more' | 'infinite']>([
+		['9 個', '[A-C][1-3]', undefined, 9n],
+		['空的也算一段', 'a?', undefined, 2n],
+		['只有空的', '(?:)', undefined, 1n],
+		['maxLength 截斷', '[ab]*', 3, 15n],
+		['maxLength 比最短的還短', 'a{5}', 3, 0n],
+		['maxLength 沒有截到', '[A-C][1-3]', 36, 9n],
+		['同一段文字有好幾種比對法', '(?:a|a|aa?)(?:a|b)?', undefined, 5n],
+		['沒有 maxLength 的重複', '[a-z]+', undefined, 'infinite'],
+		['重複的裡面是空的', '(?:)*', undefined, 1n],
+		['重複 0 次', '(?:a*){0}', undefined, 1n],
+		['走得到、但是到不了結尾的圈', 'b|a*[^\\s\\S]', undefined, 1n],
+		['走得到、但是到不了結尾的圈，maxLength 很大', 'b|a*[^\\s\\S]', 1_000_000_000, 1n],
+		['進不去的圈', 'b|[^\\s\\S]a*', undefined, 1n],
+		['裡面沒有文字的圈', 'b[^\\s\\S]*', undefined, 1n],
+		['沒有文字符合', '[^\\s\\S]', undefined, 0n],
+		['UUID', '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', undefined, 'more'],
+		['UUID，另外有 maxLength', '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', 36, 'more'],
+		['剛好 2 的 64 次方個', '[0-9a-f]{16}', undefined, LIMIT],
+		['比 2 的 64 次方多一個', '[0-9a-f]{16}|g', undefined, 'more'],
+		['任何一個字元，不含代理對和換行', '.', undefined, 0x110000n - 0x800n - 7n],
+		['很長的文字，每個長度一段', 'a*', 10_000, 10_001n],
+	])('%s', (_, source, maxLength, expected) => {
+		expect(count(source, maxLength))
+			.toBe(expected)
+	})
+
+	it('looks at a large repeated class once, and counts its ranges as steps', () => {
+		// 不相鄰的字元，每一個都是一段範圍。
+		const letters = Array.from({ length: 100_000 }, (_, index) => String.fromCodePoint(0x10000 + index * 2))
+			.join('')
+		// 字元太多，數不完；每次重複都看一遍的話，還沒開始數就要十幾秒。
+		expect(count(`(?:[${letters}]{100}){19}|1`))
+			.toBeUndefined()
+		// 重複的是同一個集合，只算一次；分開寫的每一個都算。
+		const some = letters.slice(0, 2_000)
+		expect(samePattern(`[${some}]{60}`, 'a', { left: 50_000 }))
+			.toBe(false)
+		expect(samePattern(`[${some}]`.repeat(60), 'a', { left: 50_000 }))
+			.toBeUndefined()
+	}, 10_000)
+
+	it('does not know when counting takes too many steps, or when the pattern is refused', () => {
+		expect(count('[ab]*a[ab]{30}', 60, 2n ** 100n))
+			.toBeUndefined()
+		expect(count('a*', 1_000_000_000))
+			.toBeUndefined()
+		expect(count('a$'))
+			.toBeUndefined()
 	})
 })

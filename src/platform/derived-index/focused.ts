@@ -26,7 +26,8 @@ import { validateWith } from './validate'
  * - 寫到的資源所在的集合還標了 `followsReferrers`（操作的結果的合成，D463 (3)）時，這樣讀進來的引用方也沿它們的引用往下讀（和下一點的 `targetReferrers` 相同）。
  * - 這樣讀進來的引用方本身是 `checksReferrers`、`followsReferrers` 的資源（操作）時，引用它們的檔案也讀進來、沿引用往下讀（再一層）：Lifecycle 的條件事件要看觸發它的
  *   操作上的 condition、permission Rule，`eventPath` 經過被操作觸發的事件時推出的 guard 要看操作的結果的合成（D463 (4)）。
- * - `targetReferrerKinds`：和 `targetReferrers` 一樣，只讀指定種類的引用方（Rule 的事件錨點只要知道觸發那份 Lifecycle 的事件的操作，D463 (4)）。
+ * - `targetReferrerKinds`：和 `targetReferrers` 一樣，只讀指定種類的引用方（Rule 的事件錨點只要知道觸發那份 Lifecycle 的事件的操作，D463 (4)）。種類指名了，所以不必是 `referrerSource` 的集合（
+ *   Lifecycle 的 `per` 要看別的 Lifecycle 是不是也指到同一個名詞，D569）。
  * - 擷取結果的 `readReferrers`：寫到的資源本身要看指定種類的引用方時也一起讀（名詞寫了 `per`、`outside` 時看哪些操作會改它，17 §9.2）。
  * - `targetHolders`：寫到的資源的這些關係的目標，一路往回讀引用它們的同一種資源（操作改的清單 → 有 ref 指到它的名詞），再讀引用那些資源的指定種類的資源（D519）。
  * - `closureReferrers`：寫到的資源有指定的關係時，沿閉包讀進來的檔案（公式、`definedBy` 沿路的名詞）被哪些種類的資源引用，那些資源本身也讀進來（Rule 讀到的名詞是不是別的操作挑的，D528）。
@@ -258,7 +259,7 @@ export async function readForValidation(source: WorkspaceSnapshot, config: Works
 		const nested = new Set<string>()
 		for (const [contributor, entries] of listings) {
 			const referrers = (watched.size > 0 || watchedTargets.size > 0) && contributor.referrerSource === true
-			const kinded = contributor.referrerSource === true && [...watchedTargetKinds.values()].some(kinds => kinds.has(contributor.kind))
+			const kinded = [...watchedTargetKinds.values()].some(kinds => kinds.has(contributor.kind))
 			const sameNames = names && contributor.nameSource === true
 			if (!referrers && !sameNames && !kinded) continue
 			const parsed = await parseCollection(contributor, entries)

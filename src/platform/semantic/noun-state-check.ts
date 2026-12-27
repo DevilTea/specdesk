@@ -15,6 +15,7 @@ import { nounUses } from './operation-returns'
  * | `noun.per_target_missing`、`noun.per_deleted`、`noun.per_target_stored` | `per` 指到的不存在（或種類不對）、已軟刪除、是存下來的名詞；Lifecycle 的是 `lifecycle.` 開頭 |
  * | `noun.per_cycle` | `per` 指到自己，或沿 `per` 繞回自己；Lifecycle 的是 `lifecycle.` 開頭（D567） |
  * | `noun.per_target_unsuitable` | `per` 的 `nounId` 指到由定義算出的、清單、`record`、`set` 或沒有型別的名詞；Lifecycle 的是 `lifecycle.` 開頭（D567） |
+ * | `lifecycle.per_duplicate` | 兩份以上沒有刪除的 Lifecycle 的 `per` 直接指到同一個名詞，每一份都報（D569） |
  * | `noun.per_not_allowed` | 不能寫 `per` 的名詞寫了：沒有操作會改，也不是 `outside` |
  * | `noun.outside_changed` | 有操作會改 `outside: "fixed"` 的名詞 |
  * | `noun.initial_type`、`noun.initial_ref_missing` | `initial` 不合沿用的型別；`ref` 指到的那份清單的 `initial` 沒有那一筆 |
@@ -47,7 +48,8 @@ const SEVERAL_IN_ONE: Readonly<Record<string, string>> = { record: 'is a record,
 
 /**
  * 這份 `per` 說的最後是哪一個主體（17 §1.1）：指到 Lifecycle 時沿它的 `per` 一直走，走到沒有寫 `per` 的 Lifecycle、`nounId` 的名詞或 `"system"`，回傳那個 ID 或 `"system"`；
- * 同一個答案就是同一個主體〔推得：D560 (2)〕。Lifecycle 自己是哪一個主體，用 `{ lifecycleId: <它> }` 問。沒有寫、繞成圈、指到不存在、已刪除或讀不懂的，都說不出來，是 undefined。
+ * 同一個答案就是同一個主體〔推得：D560 (2)〕。Lifecycle 自己是哪一個主體，用 `{ lifecycleId: <它> }` 問。沒有寫、指到不存在、已刪除或讀不懂的，都說不出來，是 undefined；
+ * Lifecycle 之間繞成圈也是。`nounId` 的名詞就是終點，不再沿它自己的 `per` 走，所以經過名詞的圈不會是 undefined（那是 B 級的錯，由 {@link perFindings} 報）。
  */
 export function finalSubject(world: ExpressionWorld, per: unknown): string | undefined {
 	const seen = new Set<string>()
@@ -105,6 +107,18 @@ export function perFindings(world: ExpressionWorld, holder: 'noun' | 'lifecycle'
 	const why = noun && (whyNotIdentity(noun) ?? (noun.type && SEVERAL_IN_ONE[noun.type.type]))
 	if (why) return [{ code: `${holder}.per_target_unsuitable`, message: `per names ${shown}, but it ${why}, so it cannot say which subject this is. Name a noun with one plain value that is a param, a choice or a noun of for, for example the ID that the callers pass (17 §1.1).`, ...at }]
 	return []
+}
+
+/**
+ * 同一個名詞指的主體，最多一份 Lifecycle 直接寫 `per: { nounId }`（17 §1.1〔共識：D569〕）：好幾份都寫時說的是同一個主體，一份建立之後其他的永遠建立不了。
+ * `holders` 是 `per` 直接指到這個名詞、沒有刪除的 Lifecycle；自己不在裡面（已刪除）或只有自己時沒有事。
+ */
+export function sharedSubjectFindings(world: ExpressionWorld, id: string, per: unknown, holders: readonly string[]): readonly NounStateFinding[] {
+	const target = perTarget(per)
+	if (target?.kind !== 'noun' || holders.length < 2 || !holders.includes(id)) return []
+	const noun = world.keyOf(target.id) ?? target.id
+	const others = holders.filter(holder => holder !== id).sort().map(holder => `${lifecycleName(world, holder)} (${holder})`)
+	return [{ code: 'lifecycle.per_duplicate', message: `per names ${noun}, and so does the per of ${others.join(', ')}, so all of them are about the same subject, and once an operation creates it for one of them, creating it for another always finds that it already exists. Keep { nounId } on one of them. Another side of the same subject (such as the payment of an order) says per: { lifecycleId: <that one> } instead: it starts together with the subject and needs no creates, so "not paid yet" is a state of it too. Something that is another kind of subject has an ID of its own: name that noun, for example paymentId (17 §1.1, D569).`, path: target.path, target: target.id }]
 }
 
 /** 名詞的 `per`、`outside`、`initial`。 */
