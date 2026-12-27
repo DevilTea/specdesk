@@ -207,7 +207,7 @@ export async function isUnfinishedWorktree(clone: string, path: string): Promise
 	return existsSync(path) && (await worktreeRecords(clone, path)).some(record => existsSync(join(record, 'locked')) && !existsSync(join(record, 'index')))
 }
 
-/** 刪掉 clone 裡 `path` 這個 worktree 的紀錄，包括鎖著的。只給目錄已經不在、或呼叫端要丟掉的 worktree 用。 */
+/** 刪掉 clone 裡 `path` 這個 worktree 的紀錄，包括鎖著的。只給目錄已經不在的 worktree 用。 */
 export async function forgetWorktree(clone: string, path: string): Promise<void> {
 	for (const record of await worktreeRecords(clone, path)) await rm(record, { recursive: true, force: true, maxRetries: 3 })
 }

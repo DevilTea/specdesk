@@ -49,7 +49,7 @@ vi.mock('../src/platform/git/change-sets', async (importOriginal) => {
 		await gitFault.after?.(step, args)
 		return result
 	}
-	return { ...original, addWorktree: faulty('addWorktree', original.addWorktree), matchesHistory: faulty('matchesHistory', original.matchesHistory), changedPaths: faulty('changedPaths', original.changedPaths), commitDirectoryOnto: faulty('commitDirectoryOnto', original.commitDirectoryOnto), updateRefs: faulty('updateRefs', original.updateRefs) }
+	return { ...original, addWorktree: faulty('addWorktree', original.addWorktree), forgetWorktree: faulty('forgetWorktree', original.forgetWorktree), matchesHistory: faulty('matchesHistory', original.matchesHistory), changedPaths: faulty('changedPaths', original.changedPaths), commitDirectoryOnto: faulty('commitDirectoryOnto', original.commitDirectoryOnto), updateRefs: faulty('updateRefs', original.updateRefs) }
 })
 
 describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
@@ -698,9 +698,10 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
 
 	/**
-	 * 重建時程序在 `at` 死掉（`dieIn` 是死在 `git worktree add` 途中），從那一刻的資料目錄和資料庫重新啟動。`before` 是先弄丟什麼，`after` 是每次死掉之後、重新啟動之前又發生什麼。
+	 * 重建時程序在 `at` 死掉（`adding` 是死在 `git worktree add` 途中，`forgetting` 是清掉中斷的 worktree 清到一半：目錄已經不在原位，clone 裡的紀錄還在），從那一刻的資料目錄和資料庫重新啟動。`before` 是先弄丟什麼，`after` 是每次死掉之後、重新啟動之前又發生什麼。
 	 */
-	async function dieWhileRebuilding(h: Awaited<ReturnType<typeof harness>>, id: string, at: readonly (RebuildStep | 'adding')[], before: () => Promise<unknown>, after: (step: RebuildStep | 'adding') => Promise<unknown> = async () => {}) {
+	type Death = RebuildStep | 'adding' | 'forgetting'
+	async function dieWhileRebuilding(h: Awaited<ReturnType<typeof harness>>, id: string, at: readonly Death[], before: () => Promise<unknown>, after: (step: Death) => Promise<unknown> = async () => {}) {
 		await h.close()
 		await before()
 		let current = h
@@ -714,6 +715,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 			}
 			current = await reopen(h, { onRebuildStep: async (_id, done) => { if (done === step && restore === undefined) await die() } })
 			gitFault.before = async (name, args) => {
+				if (step === 'forgetting' && name === 'forgetWorktree' && restore === undefined) await die()
 				if (step !== 'adding' || name !== 'addWorktree' || restore !== undefined) return
 				await killedWhileAdding(h.clone, args[2] as string, args[3] as string)
 				await die()
@@ -732,12 +734,18 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		return current
 	}
 
+	/** 開始執行 `git worktree add`（自己一組程序），寫出一部分檔案時回傳。 */
+	async function startAdding(clone: string, path: string, commit: string) {
+		const child = spawn('git', ['worktree', 'add', '--quiet', '--detach', '--force', '--', path, commit], { cwd: clone, detached: true, stdio: 'ignore' })
+		const exited = new Promise(resolve => child.once('exit', resolve))
+		while (child.exitCode === null && (await readdir(join(path, ...NOTE.slice(0, -1))).catch(() => [])).length < 100) await new Promise(resolve => setImmediate(resolve))
+		return { child, exited }
+	}
+
 	/** 真的執行 `git worktree add`，寫出一部分檔案時砍掉整組程序（只砍這裡開的那一組）。 */
 	async function killedWhileAdding(clone: string, path: string, commit: string): Promise<void> {
 		for (let attempt = 0; attempt < 20; attempt++) {
-			const child = spawn('git', ['worktree', 'add', '--quiet', '--detach', '--force', '--', path, commit], { cwd: clone, detached: true, stdio: 'ignore' })
-			const exited = new Promise(resolve => child.once('exit', resolve))
-			while (child.exitCode === null && (await readdir(join(path, ...NOTE.slice(0, -1))).catch(() => [])).length < 100) await new Promise(resolve => setImmediate(resolve))
+			const { child, exited } = await startAdding(clone, path, commit)
 			try { process.kill(-child.pid!, 'SIGKILL') }
 			catch { /* 已經結束 */ }
 			await exited
@@ -759,22 +767,22 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		}
 	})
 
-	/** 寫 A 和 M 之後，每一種遺失各自的準備；`lost` 是內容真的少了。 */
+	/** 寫 A 和 M 之後，每一種遺失各自的準備；`lost` 是內容真的少了，`kept` 是磁碟上還有舊的 worktree。 */
 	const losses = {
-		'no backup, the clone is gone': { lost: false, prepare: async (h: Awaited<ReturnType<typeof harness>>, id: string) => {
+		'no backup, the clone is gone': { lost: false, kept: true, prepare: async (h: Awaited<ReturnType<typeof harness>>, id: string) => {
 			await withoutBackups(h)
 			await writeMarker(h, id, 'zh-TW')
 			await writeNote(h, id, 'A')
 			return () => rm(h.clone, { recursive: true, force: true })
 		} },
-		'an older backup, everything is gone': { lost: true, prepare: async (h: Awaited<ReturnType<typeof harness>>, id: string) => {
+		'an older backup, everything is gone': { lost: true, kept: false, prepare: async (h: Awaited<ReturnType<typeof harness>>, id: string) => {
 			await writeMarker(h, id, 'zh-TW')
 			await backedUp(h, id)
 			await withoutBackups(h)
 			await writeNote(h, id, 'A')
 			return () => rm(h.layout.root, { recursive: true, force: true })
 		} },
-		'a forgotten write, the ref is gone': { lost: true, prepare: async (h: Awaited<ReturnType<typeof harness>>, id: string) => {
+		'a forgotten write, the ref is gone': { lost: true, kept: true, prepare: async (h: Awaited<ReturnType<typeof harness>>, id: string) => {
 			await writeMarker(h, id, 'zh-TW')
 			await backedUp(h, id)
 			await withoutBackups(h)
@@ -800,8 +808,15 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(git(h.clone, 'worktree', 'list', '--porcelain'), label).not.toContain('locked')
 	}
 
+	/** 保留的 worktree 裡還找得到 A：搬開的內容不會被刪掉。 */
+	async function expectKept(h: Awaited<ReturnType<typeof harness>>, label: string) {
+		const kept = await readdir(join(h.layout.root, 'salvage')).catch(() => [])
+		const titles = kept.map(entry => join(h.layout.root, 'salvage', entry, ...NOTE)).filter(path => existsSync(path)).map(path => (JSON.parse(readFileSync(path, 'utf8')) as { title: string }).title)
+		expect(titles, label).toContain('A')
+	}
+
 	const everyLoss = Object.keys(losses) as (keyof typeof losses)[]
-	const deaths: readonly (readonly RebuildStep[])[] = [['marked'], ['moved'], ['built'], ['recorded'], ['installed'], ['built', 'discarded'], ['built', 'put-back'], ['moved', 'put-back', 'recorded']]
+	const deaths: readonly (readonly Death[])[] = [['marked'], ['moved'], ['built'], ['recorded'], ['installed'], ['built', 'discarded'], ['built', 'forgetting', 'marked'], ['moved', 'discarded', 'recorded']]
 	it.each(everyLoss.flatMap(name => deaths.map(at => [name, at] as const)))('finishes or starts over a rebuild that died between any two steps: %s, %j (D208, 23 §6)', async (name, at) => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: name }, h.admin)
@@ -809,9 +824,10 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const lose = await losses[name].prepare(h, opened.id)
 		const h2 = await dieWhileRebuilding(h, opened.id, at, lose)
 		await expectSafe(h2, opened.id, at.join(', '), losses[name].lost)
+		if (losses[name].kept) await expectKept(h2, at.join(', '))
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
 
-	const killed: readonly (readonly [at: readonly (RebuildStep | 'adding')[], cloneGone: boolean])[] = [[['adding'], false], [['adding'], true], [['adding', 'discarded'], false]]
+	const killed: readonly (readonly [at: readonly Death[], cloneGone: boolean])[] = [[['adding'], false], [['adding'], true], [['adding', 'discarded'], false], [['adding', 'forgetting', 'marked'], false], [['adding', 'forgetting', 'adding', 'marked'], false]]
 	it.each(everyLoss.flatMap(name => killed.map(([at, cloneGone]) => [name, at, cloneGone] as const)))('does not take a worktree git was killed while building for content that was kept: %s, %j, the clone is lost afterwards: %s (D208, 23 §6)', async (name, at, cloneGone) => {
 		const h = await harness()
 		addManyNotes(h)
@@ -822,6 +838,49 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const h2 = await dieWhileRebuilding(h, opened.id, at, lose, async () => { if (cloneGone) await rm(h.clone, { recursive: true, force: true }) })
 		// clone 也不見時，分不出原位的 worktree 是不是重建自己建的：搬開，內容完整也標。
 		await expectSafe(h2, opened.id, `${at.join(', ')}, ${cloneGone}`, losses[name].lost || cloneGone)
+		if (losses[name].kept) await expectKept(h2, at.join(', '))
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
+
+	it.each(['marked', 'built', 'installed'] as const)('keeps the content when only the server died and git still runs: it fails after %s (D208, 23 §6)', async (resumeAt) => {
+		const h = await harness()
+		addManyNotes(h)
+		await h.fetcher.fetchNow(h.projectId)
+		const opened = await h.service.open(h.projectId, { title: 'git 還活著' }, h.admin)
+		await backedUp(h, opened.id)
+		const lose = await losses['no backup, the clone is gone'].prepare(h, opened.id)
+		await h.close()
+		await lose()
+		let left: { child: ReturnType<typeof spawn>; exited: Promise<unknown> } | undefined
+		const dead = await reopen(h)
+		gitFault.before = async (name, args) => {
+			if (name !== 'addWorktree') return
+			// 同一次 fetch 可能再試一次：死掉的伺服器什麼都不做。
+			if (left === undefined) {
+				left = await startAdding(h.clone, args[2] as string, args[3] as string)
+				process.kill(-left.child.pid!, 'SIGSTOP')
+			}
+			throw new Error('simulated crash')
+		}
+		try { await quietly(async () => { await dead.fetcher.fetchNow(h.projectId) }) }
+		finally { gitFault.before = undefined }
+		await dead.close()
+		// 新的伺服器接手到一半，舊的 git 才繼續：它找不到自己的紀錄就失敗，用絕對路徑刪掉原位的目錄。
+		let resumed = false
+		const h2 = await reopen(h, { onRebuildStep: async (_id, step) => {
+			if (step !== resumeAt || resumed) return
+			resumed = true
+			process.kill(-left!.child.pid!, 'SIGCONT')
+			await left!.exited
+		} })
+		try {
+			await quietly(async () => { for (let n = 0; n < 2; n++) await h2.fetcher.fetchNow(h.projectId) })
+			expect(resumed).toBe(true)
+		}
+		finally {
+			if (left?.child.exitCode === null && left.child.signalCode === null) process.kill(-left.child.pid!, 'SIGKILL')
+		}
+		await expectSafe(h2, opened.id, resumeAt, false)
+		await expectKept(h2, resumeAt)
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 3)
 
 	it('finishes a rebuild whose refs were only partly created, without rebuilding it again (D208)', async () => {
@@ -839,16 +898,20 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await expectSafe(h2, opened.id, 'partly', false)
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
 
-	it.each(['a changed worktree', 'an unreadable journal', 'a worktree git was killed while cleaning up'] as const)('keeps a worktree it cannot tell apart from its own, and marks the content lost: %s (D208)', async (what) => {
+	it.each(['a changed worktree', 'an unreadable journal', 'a journal that names salvage itself', 'a journal that names a parent', 'a worktree git was killed while cleaning up'] as const)('keeps a worktree it cannot tell apart from its own, and marks the content lost: %s (D208)', async (what) => {
 		const h = await harness()
 		await withoutBackups(h)
 		const opened = await h.service.open(h.projectId, { title: what }, h.admin)
 		await writeMarker(h, opened.id, 'zh-TW')
 		const worktree = join(h.layout.worktrees, opened.id)
-		const h2 = await dieWhileRebuilding(h, opened.id, ['built', 'put-back', 'marked'], () => rm(h.clone, { recursive: true, force: true }), async (step) => {
+		const h2 = await dieWhileRebuilding(h, opened.id, ['built', 'discarded', 'marked'], () => rm(h.clone, { recursive: true, force: true }), async (step) => {
 			// 之後再中斷幾次，也不會忘記分不出來。
 			if (step !== 'built') return
 			if (what === 'an unreadable journal') writeFileSync(join(h.layout.root, 'rebuilding', `${opened.id}.json`), '{')
+			else if (what === 'a journal that names salvage itself' || what === 'a journal that names a parent') {
+				const path = join(h.layout.root, 'rebuilding', `${opened.id}.json`)
+				writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')) as object, salvage: what === 'a journal that names a parent' ? 'salvage/..' : 'salvage/.' }))
+			}
 			else if (what === 'a changed worktree') editJson(join(worktree, ...NOTE), (value) => { value.title = '有人改過' })
 			else {
 				// `git worktree add` 自己失敗時先刪 clone 裡的紀錄，再刪檔案。
@@ -859,16 +922,34 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const after = await h2.service.get(h.projectId, opened.id, h.admin)
 		expect(after.contentLostAt, what).not.toBeNull()
 		// 紀錄讀不懂時不知道舊的搬去哪裡：內容留在 `salvage/`，標了丟失。
-		expect(after.changedPaths, what).toEqual(what === 'an unreadable journal' ? [] : ['workspace.json'])
+		expect(after.changedPaths, what).toEqual(what.includes('journal') ? [] : ['workspace.json'])
 		const kept = (await readdir(join(h.layout.root, 'salvage'))).filter(entry => entry.startsWith('rebuild-'))
 		expect(kept, what).toHaveLength(1)
 		if (what === 'a changed worktree') expect(await readFile(join(h.layout.root, 'salvage', kept[0]!, ...NOTE), 'utf8')).toContain('有人改過')
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
 
+	it('never deletes files someone put next to the Workspace of a rebuilt worktree, and does not call them lost content (23 §6)', async () => {
+		const h = await harness()
+		await withoutBackups(h)
+		const opened = await h.service.open(h.projectId, { title: 'Workspace 外面' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		const h2 = await dieWhileRebuilding(h, opened.id, ['built'], () => rm(h.clone, { recursive: true, force: true }), async () => writeFileSync(join(h.layout.worktrees, opened.id, 'mine.txt'), '只有這一份'))
+		expect(await h2.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ available: true, contentLostAt: null, changedPaths: ['workspace.json'] })
+		const kept = (await readdir(join(h.layout.root, 'salvage'))).filter(entry => entry.startsWith('rebuild-'))
+		expect(kept).toHaveLength(1)
+		expect(await readFile(join(h.layout.root, 'salvage', kept[0]!, 'mine.txt'), 'utf8')).toBe('只有這一份')
+	}, HEAVY_SERVER_SUITE_TIMEOUT_MS * 2)
+
 	it('cleans up what an interrupted rebuild left of a change set that is closed, not in the database, or set aside (23 §6)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: '已經放棄' }, h.admin)
+		// 建到一半中斷，目錄搬開了，clone 裡只剩鎖著的紀錄。
+		const worktree = join(h.layout.worktrees, opened.id)
+		await h.registry.unload(h.projectId)
+		git(h.clone, 'worktree', 'lock', worktree)
+		await rm(worktree, { recursive: true })
 		await h.service.abandon(h.projectId, opened.id, h.admin)
+		expect(git(h.clone, 'worktree', 'list', '--porcelain')).not.toContain('locked')
 		for (const id of [opened.id, TEST_NOTE_ID]) {
 			mkdirSync(join(h.layout.root, 'rebuilding', `${id}.discard-1`), { recursive: true })
 			writeFileSync(join(h.layout.root, 'rebuilding', `${id}.json`), '{')

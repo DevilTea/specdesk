@@ -5,7 +5,7 @@ import { join } from 'node:path'
 /**
  * 變更集重建（`change-sets.ts` 的 `rebuildOne`，23 §6）換上結果時，進行中的紀錄：`projects/<專案>/rebuilding/<變更集>.json`。換上要搬目錄、建 worktree、
  * 寫資料庫和改 ref，程序可能死在任何兩步之間；下次重建照這份紀錄分辨原位的 worktree 是留下來的，還是自己建的。做完就刪掉。
- * 同一個目錄也放要丟掉的 worktree（`<變更集>.discard-…`），刪到一半中斷時下次接著刪。
+ * 同一個目錄也放要丟掉的 worktree（`<變更集>.discard-…`，和重建的 head 完全相同的才丟），刪到一半中斷時下次接著刪。
  */
 
 /** 一個 ref 的條件更新：`expected` 是 null 時必須還不存在，`commit` 是 null 時刪掉。 */
@@ -16,7 +16,7 @@ export type RebuildJournal = Readonly<{
 	rebuildId: string
 	/** 重建的 head。 */
 	head: string
-	/** 舊的 worktree 要搬去的位置（專案資料目錄裡的相對路徑）；沒有舊的時是 null。 */
+	/** 舊的 worktree 要搬去（或已經搬到）的位置（專案資料目錄裡的相對路徑）；沒有舊的時是 null。 */
 	salvage: string | null
 	/** 最後要做的 ref 更新。 */
 	updates: readonly RefUpdate[]
@@ -51,7 +51,7 @@ function isJournal(value: unknown): value is RebuildJournal {
 	const journal = value as Partial<RebuildJournal> | null
 	const text = (item: unknown, nullable: boolean) => typeof item === 'string' || (nullable && item === null)
 	return typeof journal === 'object' && journal !== null && text(journal.rebuildId, false) && text(journal.head, false) && typeof journal.unsure === 'boolean'
-		&& (journal.salvage === null || (typeof journal.salvage === 'string' && /^salvage\/[^/\\]+$/u.test(journal.salvage)))
+		&& (journal.salvage === null || (typeof journal.salvage === 'string' && /^salvage\/(?!\.{1,2}$)[^/\\]+$/u.test(journal.salvage)))
 		&& Array.isArray(journal.updates) && journal.updates.every(update => text(update?.ref, false) && text(update.commit, true) && text(update.expected, true))
 }
 
