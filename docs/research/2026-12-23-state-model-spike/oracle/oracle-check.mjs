@@ -3326,6 +3326,41 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('沒有識別欄位 欄位沒有值，直接比', [noun('log', list(undefined, { why: opt(why) }), { initial: [{ why: null }], ...sys }), inv(not(some('log', is('X'))))], 'unfinished')
 }
 
+// ═══ 主張的 until 讀狀態、讀 member（17 章 §2、§7）═══
+{
+  const fsm = (initial, states) => ({ kind: 'fsm', id: 'm', initial, states: Object.fromEntries(Object.entries(states).map(([k, on]) => [k, { on }])) }), own = { per: { lifecycleId: 'c' } }
+  // 訂單：開著 ⇄ 暫停，另外記錄有沒有被改過。單一的和合成的各問一次，意思要相同
+  const flat = lc('c', 'open', { open: { pause: 'held' }, held: { resume: 'open' } }), whole = { kind: 'lifecycle', data: { key: 'c', kind: 'composition', id: 'c', defs: { P: fsm('open', { open: { pause: 'held' }, held: { resume: 'open' } }), Q: fsm('q0', { q0: { tick: 'q1' }, q1: {} }) }, members: { p: 'P', q: 'Q' }, events: { pause: [{ member: 'p', event: 'pause' }], resume: [{ member: 'p', event: 'resume' }], tick: [{ member: 'q', event: 'tick' }] } } }
+  const fire = key => op(key, [], ok([], { events: [{ lifecycleId: 'c', event: key, whenUnavailable: 'no' }] }), no()), e = noun('e', B, { initial: false, ...own }), edit = [e, op('edit', [], ok(['e']), no()), eff('edit', { e: L(true) })], ab = (after, until, never) => claim({ kind: 'absence', after, until, never })
+  for (const [n, life, s] of [['單一', flat, (...x) => st('c', ...x)], ['member', whole, (...x) => ({ state: { lifecycleId: 'c', member: 'p' }, in: x })], ['member 寫成陣列', whole, (...x) => ({ state: { lifecycleId: 'c', member: ['p'] }, in: x })]]) {
+    const b = [life, fire('pause'), fire('resume'), ...edit], held = s('held'), open = s('open')
+    tn(`until 讀狀態 ${n}：停了就不看`, [...b, cond('edit', held), ab(hap('resume', 'ok'), held, all(hap('edit', 'ok'), open))], 'holds') // 開著時改不了；一暫停就不看
+    tn(`until 讀狀態 ${n}：沒有條件就會違反`, [...b, ab(hap('resume', 'ok'), held, hap('edit', 'ok'))], { v: 'fails', len: 3 }) // pause、resume、edit
+    tn(`until 讀狀態 ${n}：成立的那一步已經不算`, [...b, ab(open, held, hap('pause', 'ok'))], 'holds') // pause 的那一刻就已經 held
+    tn(`until 讀狀態 ${n}：不寫 until 就算`, [...b, claim({ kind: 'absence', after: open, never: hap('pause', 'ok') })], { v: 'fails', len: 1 })
+    tn(`until 讀狀態 ${n}：after 的當下不看 until`, [...b, ab(open, open, N('e'))], { v: 'fails', len: 1 }) // edit 之後 open：那一刻 until 成立，不算；但同一刻 after 又成立、e 是 true
+    tn(`until 讀狀態 ${n}：停了之後再符合 after 重新看`, [...b, ab(hap('resume', 'ok'), held, hap('resume', 'no'))], { v: 'fails', len: 3 }) // pause、resume、resume 不通過
+    tn(`until 讀狀態 ${n}：一直沒有停`, [life, fire('pause'), ...edit, ab(held, open, N('e'))], { v: 'fails', len: 2 })
+    tn(`until 讀狀態 ${n}：not、any 裡`, [...b, cond('edit', held), ab(hap('resume', 'ok'), any(not(open), hap('pause')), hap('edit', 'ok'))], 'holds')
+  }
+  // 別的 member 動了，不算停；兩個 member 一起問
+  const q = (...x) => ({ state: { lifecycleId: 'c', member: 'q' }, in: x }), p = (...x) => ({ state: { lifecycleId: 'c', member: 'p' }, in: x }), b = [whole, fire('pause'), fire('resume'), fire('tick'), ...edit]
+  tn('until 讀 member：別的 member 動了不算停', [...b, ab(hap('pause', 'ok'), p('open'), q('q1'))], { v: 'fails', len: 2 })
+  tn('until 讀 member：讀的就是停的那一個', [...b, ab(hap('pause', 'ok'), q('q1'), hap('tick', 'ok'))], 'holds')
+  tn('until 讀 member：停了之後不看', [...b, ab(hap('tick', 'ok'), any(p('held')), p('held'))], { v: 'fails', len: 2 }) // pause、tick：tick 的那一刻就已經 held，當下就看 never
+  // 環境事件也會讓它停
+  tn('until 讀狀態：環境事件停下來', [lc('c', 'open', { open: { close: 'shut' }, shut: {} }), ...edit, cond('edit', st('c', 'shut')), ab(L(true), st('c', 'shut'), N('e'))], { v: 'fails', len: 2 }) // close 之後 after 又成立，edit 之後 until 成立不算，但 after 同時成立、e 是 true
+  tn('until 讀狀態：環境事件停下來，after 只有一開始', [lc('c', 'open', { open: { close: 'shut' }, shut: {} }), ...edit, cond('edit', st('c', 'shut')), ab(st('c', 'open'), st('c', 'shut'), N('e'))], 'holds')
+  // until 不知道：可能還沒停，不能說成立；也不能拿來當確定的反例（§5.3）
+  const z = noun('z', opt(B), { initial: null, ...own }), dk = eq(N('z'), L(true))
+  tn('until 不知道：確定的反例不算', [flat, z, fire('pause'), fire('resume'), ...edit, ab(st('c', 'open'), any(st('c', 'held'), dk), hap('edit', 'ok'))], 'unfinished')
+  tn('until 不知道：前面的狀態已經決定了', [flat, z, fire('pause'), fire('resume'), ab(st('c', 'open'), any(st('c', 'held'), dk), hap('pause', 'ok'))], 'holds')
+  // 只有 until 的 with 讀到的參數也要每一個值都試（§5.1）：傳 B 的那一次沒有停
+  tn('until 讀 with：參數每一個值都試', [noun('w', E('A', 'B')), noun('f', B, { initial: false, per: 'system' }), op('go', [], ok(['f'])), eff('go', { f: L(true) }), op('stop', ['w'], ok()), ab(N('f'), hap('stop', undefined, { w: { literal: { type: 'enum', value: 'A' } } }), hap('stop'))], { v: 'fails', len: 2 })
+  // 只算主張說的那一個主體的狀態
+  tn('until 讀狀態：兩個主體各看各的', [flat, fire('pause'), fire('resume'), ...edit, cond('edit', st('c', 'held')), ab(hap('resume', 'ok'), st('c', 'held'), hap('edit', 'ok'))], 'holds', { subjects: 2 })
+}
+
 // ═══ 別的主體因為筆數被擋下來過時，不能說它不會走到不知道（17 章 §5.1、§5.3）═══
 {
   const own = { per: { lifecycleId: 'c' } }, c = lc('c', 's0', { s0: { ep: 's0' } }), id = E('A', 'B'), ls = noun('ls', list('id', { id }), { initial: [], ...own }), w = noun('w', id), done = noun('done', B, { initial: false, ...own }), back = noun('back', B, { initial: false, ...own })
