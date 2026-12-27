@@ -725,6 +725,13 @@ export class ChangeSetStore {
 		return new Set(events.flatMap(event => (JSON.parse(event.details ?? '{}') as Readonly<{ keptRefs?: readonly string[] }>).keptRefs ?? []))
 	}
 
+	/** 這個代號的重建記進資料庫了沒有（`recordRebuilt` 的 `rebuildId`）。資料庫還原到那之前就當成沒有。 */
+	async rebuildRecorded(projectId: string, id: string, rebuildId: string): Promise<boolean> {
+		const events = await this.#db.selectFrom('audit_log').select('details').where('scope', '=', 'project').where('project_id', '=', projectId).where('target_kind', '=', 'change_set').where('target_id', '=', id)
+			.where('action', 'in', ['change_set.restored', 'change_set.content_lost'] satisfies AuditAction[]).execute()
+		return events.some(event => (JSON.parse(event.details ?? '{}') as Readonly<{ rebuildId?: unknown }>).rebuildId === rebuildId)
+	}
+
 	/**
 	 * 資料目錄遺失（或 clone 壞掉、或本機的資料比資料庫舊）之後重建（23 §6）：一律回到草稿、寫入序號加一讓核准全部作廢
 	 * （D184）。衝突照備份重建（23 §3 第 7 點）。`contentLost` 時標成內容丟失（D208）：沒有備份、備份比資料庫記的 head 舊
@@ -757,6 +764,8 @@ export class ChangeSetStore {
 		/** 搬到旁邊保留的 ref：重建前留下來的（base、備份鏈、資料庫不認得的衝突），和之前保留、操作紀錄沒有寫著的（{@link recordedKeptRefs}）。 */
 		keptRefs?: readonly string[]
 		foreignBackup: string | null
+		/** 這次重建的代號：重建中斷之後，看有沒有記進資料庫（{@link rebuildRecorded}）。 */
+		rebuildId?: string
 		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
 		salvageDiscarded?: Readonly<{ reason: string; paths: readonly string[] }> | null
 	}>): Promise<ChangeSetRecord> {
@@ -802,6 +811,7 @@ export class ChangeSetStore {
 				salvaged: input.salvaged,
 				unchanged: input.unchanged === true,
 				foreignBackup: input.foreignBackup,
+				...(input.rebuildId !== undefined ? { rebuildId: input.rebuildId } : {}),
 				...(input.keptRefs && input.keptRefs.length > 0 ? { keptRefs: [...input.keptRefs] } : {}),
 				...(input.salvageDiscarded ? { salvageDiscardedReason: input.salvageDiscarded.reason, salvageDiscardedPaths: [...input.salvageDiscarded.paths] } : {}),
 			}

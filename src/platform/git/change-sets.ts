@@ -1,5 +1,6 @@
-import { writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { isLocalConfigurationFailure, withoutRemoteLines, type GitResult, type GitSession } from './isolated-git'
 import { commonDirectoryOf, failureOf, writeVerbatimAttributes, type GitFailure, type RemoteTarget } from './operations'
@@ -173,8 +174,42 @@ export async function listRefs(session: GitSession, cwd: string, prefix: string)
  */
 export async function addWorktree(session: GitSession, clone: string, path: string, commit: string, workspacePath: string): Promise<void> {
 	await ensureVerbatimAttributes(session, clone, workspacePath)
+	// 目錄已經不在的紀錄都是以前的；建到一半被砍掉的那一筆是鎖著的，`prune` 不會清。
+	if (!existsSync(path)) await forgetWorktree(clone, path)
 	await session.run([...WRITE_CONFIG, 'worktree', 'prune'], { cwd: clone })
 	check('add a worktree', await session.run([...WRITE_CONFIG, 'worktree', 'add', '--quiet', '--detach', '--force', '--', path, commit], { cwd: clone }))
+}
+
+/** clone 裡指到 `path` 這個 worktree 的紀錄目錄（`.git/worktrees/<名稱>`）。只讀檔案，git 停掉之後也能用。 */
+async function worktreeRecords(clone: string, path: string): Promise<readonly string[]> {
+	const root = join(clone, '.git', 'worktrees')
+	const ignoreMissing = (error: NodeJS.ErrnoException) => {
+		if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+		throw error
+	}
+	const names = await readdir(root).catch(ignoreMissing) ?? []
+	const parent = await realpath(dirname(path)).catch(ignoreMissing) ?? dirname(path)
+	const records: string[] = []
+	for (const name of names) {
+		const pointer = await readFile(join(root, name, 'gitdir'), 'utf8').catch(ignoreMissing)
+		if (pointer === undefined) continue
+		const worktree = dirname(resolve(root, name, pointer.trim()))
+		if (basename(worktree) === basename(path) && (dirname(worktree) === dirname(path) || dirname(worktree) === parent)) records.push(join(root, name))
+	}
+	return records
+}
+
+/**
+ * worktree 是不是 `git worktree add` 建到一半就被砍掉的：git 開始時鎖住紀錄，取出全部的檔案之後才寫 index。這種 worktree 的檔案不完整，少掉的檔案
+ * 不是有人刪的，裡面也沒有任何人的寫入。目錄或 clone 的紀錄不在時回傳 false。
+ */
+export async function isUnfinishedWorktree(clone: string, path: string): Promise<boolean> {
+	return existsSync(path) && (await worktreeRecords(clone, path)).some(record => existsSync(join(record, 'locked')) && !existsSync(join(record, 'index')))
+}
+
+/** 刪掉 clone 裡 `path` 這個 worktree 的紀錄，包括鎖著的。只給目錄已經不在、或呼叫端要丟掉的 worktree 用。 */
+export async function forgetWorktree(clone: string, path: string): Promise<void> {
+	for (const record of await worktreeRecords(clone, path)) await rm(record, { recursive: true, force: true, maxRetries: 3 })
 }
 
 /** 清掉 clone 裡目錄已經不在的 worktree 紀錄（目錄搬走之後）。 */
