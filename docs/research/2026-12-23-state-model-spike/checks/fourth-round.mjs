@@ -48,6 +48,10 @@ const allGo=(x,want=2)=>[L('car',{idle:{go:'busy'},busy:{}}),N('cnt',Nat,{initia
 const same={happens:{operationId:'open',with:{newJob:n('acc')}}},named=(c,made=true)=>[N('acc',T),N('newJob',T),N('u',B,{initial:false,...sys}),L('account',{live:{}},acc),...(made?[O('turn',['acc'],bad('had'),ok('ok',[],{creates:'account',whenExists:'had'}))]:[]),O('open',[],ok('ok',['u'],{choices:[{noun:'newJob',fresh:true}]})),eff('open','ok',{u:bo(true)}),claim({for:['acc'],...c})]
 /** 最多建立 k 輛車，每輛只能出發一次。主張：出發的次數不會到 want。 */
 const few=(k,want)=>[L('car',{idle:{go:'busy'},busy:{}}),N('cnt',Nat,{initial:'0',...sys}),N('made',Nat,{initial:'0',...sys}),O('make',[],bad('no'),ok('ok',['made'],{creates:'car'})),cond('make','no','room',op('lt',n('made'),i(k))),eff('make','ok',{made:add(n('made'),i(1))}),O('go',[],bad('no'),ok('ok',['cnt'],{events:[{lifecycleId:'car',event:'go',whenUnavailable:'no'}]})),eff('go','ok',{cnt:add(n('cnt'),i(1))}),claim({kind:'invariant',assert:op('lt',n('cnt'),i(want))})]
+/** 車要在路上才收得了；上路是外面發生的，反例裡外面可以什麼都不做。每一輛都保證會收，done 收了才變成是。 */
+const road=[L('car',{free:{take:'busy'},busy:{give:'free'}}),N('done',B,{initial:false,...sys}),O('park',[],bad('no'),ok('ok',['done'],{events:[{lifecycleId:'car',event:'give',whenUnavailable:'no'}]})),eff('park','ok',{done:bo(true)}),must('park',{each:[{lifecycleId:'car'}]}),ev(n('done'))]
+/** close 保證 1 小時內會做，沒列是哪一個帳號：一直關別的帳號，這一個就可以開著超過 2 小時。 */
+const openLong=[N('acc',T),N('now',{type:'instant'},{outside:'increasing'}),N('mark',{type:'instant',optional:true},{initial:null,...acc}),O('open',['acc','now'],bad('no'),ok('ok',['mark'])),cond('open','no','shut',not(op('isPresent',n('mark')))),eff('open','ok',{mark:n('now')}),O('close',['acc'],bad('no'),ok('ok',['mark'])),cond('close','no','opened',op('isPresent',n('mark'))),eff('close','ok',{mark:{absent:true}}),must('close',{within:'PT1H'}),claim(reach(op('all',op('isPresent',n('mark')),op('gte',n('now'),add(n('mark'),{literal:{type:'duration',value:'PT2H'}})))))]
 const listed=[{lifecycleId:'job'}],created={problems:['each_created']}
 const Q=[
  // §1.1：由操作建立的主體，名字是識別值；一開始就有的不算；這次呼叫的參數照舊要不同
@@ -113,6 +117,8 @@ const Q=[
  ['沒放進來：同上，保證沒列是哪一輛','§1.2',allGo({},4),'沒有查完'],
  ['沒放進來：A、B 全部放進來，不受影響','§5.3',vipOnly(AB),'不成立'],
  ['沒放進來：時間點一開始寫明沒有值，做不到','§5.3',unset,'不成立'],
+ ['沒放進來：外面沒有動它們，也是一種走法','§1.2',road,'不成立'],
+ ['沒放進來：有期限的保證沒列主體，要真的放別的才看得到','§5.1',openLong,'成立'],
  ['沒放進來：不寫系統保證會讓它超出','§5.1',[...shut(T).slice(0,-1),claim({kind:'invariant',assert:not(n('flag'))})],'成立','!系統保證會做的'],
  ['each：選填的參數，「沒有」也算一件事','§3.1',knock(true,n('g')),'成立'],
  ['each：選填的參數，給了的也各算一件事','§3.1',knock(false,n('w')),'成立'],
