@@ -854,12 +854,14 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			// 有沒有答案都一樣的表不影響這一列。
 			expect(await codes(SEND, noted, { note: null, approvals: '6' }, [table('send', ['ready'], [[{ ready: true }, true], [{}, true]]), second(['approvals'], [[approvals({ gte: '5' }), true], [{}, false]])])).toEqual([])
 			// 一張表已經給了排在前面的成功時，另一張只給成功的表有沒有答案都一樣。
-			const either = [VIP, decide('first', 'sendParcel', ['ready', 'vip'], [[{ vip: true }, 'sent'], [{}, 'held']]), decide('second', 'sendParcel', ['approvals'], [[{ approvals: { gte: '5' } }, 'sent'], [{}, 'held']])]
+			const eitherWhen = (when: Record<string, unknown>) => [VIP, decide('first', 'sendParcel', ['ready', 'vip'], [[when, 'sent'], [{}, 'held']]), decide('second', 'sendParcel', ['approvals'], [[{ approvals: { gte: '5' } }, 'sent'], [{}, 'held']])]
 			const sentFirst = operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('held', 'success'), outcome('refused', 'failure')])
-			expect(await codes(sentFirst, noted, { note: null, vip: false, approvals: '6' }, either)).toEqual([])
-			expect(await codes(sentFirst, noted, { note: null, vip: false, approvals: '3' }, either)).toEqual(unanswered)
-			expect(await codes(sentFirst, noted, { vip: false, approvals: '6' }, either)).toEqual([])
-			expect(await codes(sentFirst, noted, { vip: false, approvals: '3' }, either)).toEqual(unanswered)
+			for (const either of [eitherWhen({ vip: true }), eitherWhen({ ready: true })]) {
+				for (const row of [{ note: null, vip: false }, { vip: false }]) {
+					expect(await codes(sentFirst, noted, { ...row, approvals: '6' }, either)).toEqual([])
+					expect(await codes(sentFirst, noted, { ...row, approvals: '3' }, either)).toEqual(unanswered)
+				}
+			}
 			// 參數每次呼叫各自取值，有的值讓表求不出答案；先問過有沒有給的照舊是矛盾。
 			for (const through of [(value: unknown) => value, seen]) {
 				expect(await codes(withNote, through(noted), { approvals: '3' })).toEqual([['example.not_evaluable', true]])

@@ -427,12 +427,12 @@ export const answersAllow = (box: StoredBox, tables: readonly DerivedTable[], an
 /** 逐一試表的答案時最多幾種組合；超過就當成不知道。 */
 const ANSWER_COMBINATIONS_LIMIT = 1024
 
-/** 不管 `tables` 有沒有答案、沒有答案時是哪一種可能，`boxes` 都有一個成立（方塊的其他欄由呼叫端先看過）。 */
+/** 可能沒有答案的 `tables` 不管是哪一種可能，`boxes` 都有一個成立（方塊的其他欄由呼叫端先看過）。`others` 已經包含表給得出的每一個結果，所以那張表其實有答案時也成立。 */
 export function answersCovered(boxes: readonly StoredBox[], tables: readonly DerivedTable[]): boolean {
 	const used = tables.filter(table => boxes.some(box => Object.hasOwn(box, table.answer)))
-	if (used.reduce((product, table) => product * (table.others.length + 1), 1) > ANSWER_COMBINATIONS_LIMIT) return false
+	if (used.some(table => table.others.length === 0) || used.reduce((product, table) => product * table.others.length, 1) > ANSWER_COMBINATIONS_LIMIT) return false
 	const every = (left: readonly StoredBox[], [table, ...rest]: readonly DerivedTable[]): boolean => left.length > 0
-		&& (table === undefined || ['0', ...table.others].every(value => every(left.filter(box => !Object.hasOwn(box, table.answer) || answerHas(box[table.answer]!, value)), rest)))
+		&& (table === undefined || table.others.every(value => every(left.filter(box => !Object.hasOwn(box, table.answer) || answerHas(box[table.answer]!, value)), rest)))
 	return every(boxes, used)
 }
 
