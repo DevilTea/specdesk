@@ -889,6 +889,28 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 	return { ok: true, nouns: new Set([...closure.nouns].filter(id => !closure.typeOnly.has(id))), outputs: closure.outputs, states: closure.states, evaluate }
 }
 
+/** 不屬於任何 Rule 的一個條件（存放格式的 Predicate，例如一個定義裡的一個比較）在編譯後的定義裡的名稱；和 {@link ANCHOR_ASSUME_NAME} 一樣不會和 ID 衍生的名稱撞名。 */
+const LOOSE_CONDITION_NAME = 'looseCondition'
+
+/**
+ * 只看 Lifecycle 狀態的一個條件（不屬於任何定義）：編譯一次，之後給狀態（{@link stateInputKey} → 狀態的元素 ID）求值。讀到名詞或決策表的輸出、編譯不過時是 undefined；
+ * 求不出值（例如除以零）時 `evaluate` 回 `failed`，輸入不對時是 undefined。
+ */
+export function prepareStateCondition(world: ExpressionWorld, condition: unknown): Readonly<{ states: ReadonlyMap<string, StateVariable>; evaluate: (inputs: Readonly<Record<string, unknown>>) => boolean | 'failed' | undefined }> | undefined {
+	const closure = closureOf(world, [], storedPredicateReferences(condition, '', ''))
+	if (closure.problems.length > 0 || closure.outputs.size > 0 || [...closure.nouns].some(id => !closure.typeOnly.has(id))) return undefined
+	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [LOOSE_CONDITION_NAME]: condition } })
+	if (!compiled.result.valid) return undefined
+	const { data } = compiled.result
+	return { states: closure.states, evaluate: (inputs) => {
+		const { converted, issues } = convertInputs(world, closure, inputs)
+		if (issues.length > 0) return undefined
+		const evaluated = evaluateExpression(data, converted, { formulas: [], predicates: [LOOSE_CONDITION_NAME] })
+		const result = evaluated.success ? evaluated.predicates[LOOSE_CONDITION_NAME] : undefined
+		return result?.status === 'value' ? result.value : result?.status === 'failed' ? 'failed' : undefined
+	} }
+}
+
 /**
  * 一次計算（一次 validate、一次覆蓋）記下的求值結果：求值是輸入的純函式，同一份編譯遇到同一組輸入時直接用（每份編譯最多 {@link EVALUATION_MEMO_MAX} 組）。
  * 例子表的列大多只差在定義沒讀的欄位，一個 Predicate 讀的名詞的組合遠比列少；結果的合成（D463 (3)）每一列都要算全部錨點的 Predicate，靠這個不重算。
