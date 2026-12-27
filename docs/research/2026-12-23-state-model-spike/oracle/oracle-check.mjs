@@ -2941,6 +2941,53 @@ const If = (condition, then, other) => ({ op: 'if', condition, then, else: other
   tn('per 寫成 nounId', [id, bad, op('fail', ['who'], ok(['bad'])), eff('fail', { bad: L(true) }), claim({ kind: 'invariant', assert: not(N('bad')) })], { v: 'fails', len: 1 })
 }
 
+// ═══ 只試一部分值的時候，「成立」要帶限定或回沒有查完（17 章 §5.1、§5.3、§7）═══
+// 每一題都是「多試一個值，結論就會變」：試的值裡沒有那一組，實際上有。可以找到反例更好，找不到就要列限定
+{
+  const sys = { per: 'system' }, inv = assert => claim({ kind: 'invariant', assert }), on = noun('on', B, { initial: false, ...sys }), never = inv(not(N('on'))), X = (type, value) => ({ literal: { type, value } })
+  const fire = (ps, g) => [on, op('go', ps, ok(['on']), no()), eff('go', { on: L(true) }), cond('go', g)]
+  // honest：反例，或帶那一項限定的成立，或沒有查完；不能是沒有限定的成立
+  const honest = (name, b, x, r = {}) => { if (only && !name.includes(only)) return; const a = truth(old(b), 'c', {}, { ...range, subjects: 1, ...r }); check(name, a.verdict === 'fails' || a.verdict === 'unfinished' || (a.verdict === 'holds' && a.limits.includes(x)), a) }
+  const sum = (p, q) => all(eq(o('add', p, q), L(1000)), o('gt', p, L(400)), o('gt', q, L(400)), o('neq', p, L(401)), o('neq', q, L(401))) // 要 402 加 598 這種
+  for (const [k, ty] of [['沒有上下限', int()], ['0 到 1000', int(0, 1000)], ['只有下限', int(0)]]) {
+    const two = x => [noun('p', ty, x), noun('q', ty, x)], bad = sum(N('p'), N('q'))
+    honest(`只試一部分 整數參數 ${k}`, [...two(), ...fire(['p', 'q'], bad), never], 'numbers/start')
+    honest(`只試一部分 整數 fixed ${k}`, [...two({ outside: 'fixed' }), inv(not(bad))], 'numbers/start')
+    honest(`只試一部分 整數 free ${k}`, [...two({ outside: 'free', ...sys }), inv(not(bad))], 'numbers/start')
+    honest(`只試一部分 整數 沒寫 initial ${k}`, [...two(), inv(not(bad))], 'guessed')
+    honest(`只試一部分 整數 for ${k}`, [...two(), claim({ kind: 'invariant', for: ['p', 'q'], assert: not(bad) })], 'numbers')
+    honest(`只試一部分 整數 choices ${k}`, [...two(), on, op('go', [], ok(['on'], { choices: [{ noun: 'p' }, { noun: 'q' }] })), eff('go', { on: { op: 'if', condition: bad, then: L(true), else: N('on') } }), never], 'numbers/start')
+  }
+  const I = { type: 'instant' }, Du = { type: 'duration' }, now = noun('now', I, { outside: 'increasing' }), ts = Array.from({ length: 12 }, (_, i) => `t${i}`), chain = all(...ts.map((x, i) => o('gt', N(x), i ? N(ts[i - 1]) : o('add', N('now'), D('PT1H')))))
+  honest('只試一部分 時間點參數', [now, ...ts.slice(0, 3).map(k => noun(k, I)), ...fire(ts.slice(0, 3), all(...chain.args.slice(0, 3))), never], 'numbers/start', { tickSeconds: 3600 })
+  honest('只試一部分 時間點 fixed', [now, ...ts.slice(0, 3).map(k => noun(k, I, { outside: 'fixed' })), inv(not(all(...chain.args.slice(0, 3))))], 'numbers/start', { tickSeconds: 3600 })
+  tn('只試一部分 期間參數', [noun('d', Du), ...fire(['d'], o('gt', N('d'), D('PT100H'))), never], 'unfinished')
+  tn('只試一部分 期間 fixed', [noun('d', Du, { outside: 'fixed' }), inv(o('lte', N('d'), D('PT100H')))], 'unfinished')
+  honest('只試一部分 期間參數，呼叫的人只給一個', [noun('d', Du), ...fire(['d'], o('gt', N('d'), D('PT100H'))), never], 'numbers/start', { numbers: { d: [3600] } })
+  // 沒有做的型別、沒有依據的先後、JavaScript 分不出來的整數：放著會照字串或失真的數比，說出錯的成立（9.00 > 10.50）
+  for (const ty of ['decimal', 'money']) {
+    tn(`只試一部分 ${ty} 比大小`, [noun('m', { type: ty, scale: 2 }, { initial: '9.00' }), inv(o('gt', N('m'), X(ty, '10.50')))], 'unfinished')
+    tn(`只試一部分 ${ty} 比相等`, [noun('m', { type: ty, scale: 2 }, { initial: '9.0' }), inv(o('neq', N('m'), X(ty, '9.00')))], 'unfinished')
+    tn(`只試一部分 ${ty} 清單的欄位`, [noun('ls', list('id', { id: T, m: { type: ty, scale: 2 } }), { initial: [{ id: 'a', m: '9.00' }] }), inv(some('ls', o('gt', F('m'), X(ty, '10.50'))))], 'unfinished')
+    tn(`只試一部分 ${ty} 和主張無關`, [noun('m', { type: ty, scale: 2 }, { initial: '9.00' }), noun('k', B, { initial: true }), inv(N('k'))], 'holds')
+  }
+  tn('只試一部分 enum 比先後', [noun('e', E('low', 'high'), { initial: 'low' }), inv(o('gt', N('e'), X('enum', 'high')))], 'unfinished')
+  tn('只試一部分 boolean 比先後', [noun('e', B, { initial: true }), inv(o('gt', N('e'), L(false)))], 'unfinished')
+  tn('只試一部分 超過 2^53 的整數', [noun('n', int(), { initial: '9007199254740993' }), inv(eq(N('n'), X('integer', '9007199254740992')))], 'unfinished')
+  tn('只試一部分 沒有超過 2^53', [noun('n', int(), { initial: '9007199254740991' }), inv(eq(N('n'), X('integer', '9007199254740990')))], { v: 'fails', len: 0 })
+  // 清單的筆數：不用 count 寫的看不出門檻，要列筆數
+  const y = [noun('xs', list('id', { id: T }), { initial: [], ...sys }), noun('y', T), op('mk', [], ok(['xs'], { choices: [{ noun: 'y', fresh: true }] })), eff('mk', { xs: add({ id: N('y') }) })]
+  const dif = (n, k = 0, g = []) => k === n ? all(...g) : { op: 'exists', list: 'xs', as: 'r' + k, holds: dif(n, k + 1, [...g, ...Array.from({ length: k }, (_, i) => o('neq', F('id', 'r' + i), F('id', 'r' + k)))]) }
+  honest('只試一部分 清單的筆數', [...y, inv(not(dif(3)))], 'size', { size: 2 })
+  tn('只試一部分 清單的筆數，多放一筆', [...y, inv(not(dif(3)))], { v: 'fails', len: 3 }, { size: 3 })
+  // 名字準備得夠，不用限定：五個參數都不同找得到
+  const five = ['a', 'b', 'd', 'e', 'f'], pairs = five.flatMap((x, i) => five.slice(i + 1).map(z => o('neq', N(x), N(z))))
+  tn('只試一部分 名字準備得夠，參數', [...five.map(k => noun(k, T)), ...fire(five, all(...pairs)), never], { v: 'fails', len: 1 })
+  tn('只試一部分 名字準備得夠，fixed', [...five.map(k => noun(k, T, { outside: 'fixed' })), inv(not(all(...pairs)))], { v: 'fails', len: 0 })
+  // 決策表格子裡寫的文字也是規格寫出來的：值很多的文字一定要試到它
+  tn('只試一部分 決策表格子裡的文字', [noun('code', { type: 'text', pattern: '[A-Z]{3}' }), on, op('go', ['code'], ok(['on']), no()), eff('go', { on: L(true) }), rule({ anchors: [{ operationId: 'go', kind: 'condition' }], decisionTable: { key: 'd', inputs: ['code'], rules: [{ when: { code: 'XYZ' }, then: { result: 'ok' } }, { when: { code: 'ABC' }, then: { result: 'no' } }] } }), never], { v: 'fails', len: 1 })
+}
+
 // ═══ 文字的 pattern、maxLength，和 unit（17 章 §1.1、§1.5、§5.1、§5.3；D564 (4)(5)）═══
 {
   const P = (pattern, x = {}) => ({ type: 'text', pattern, ...x }), sys = { per: 'system' }, inv = assert => claim({ kind: 'invariant', assert }), reach = assert => claim({ kind: 'reachability', assert })

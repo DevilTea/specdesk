@@ -566,7 +566,7 @@ class Shape {
     const s = new Set(), walk = x => { if (typeof x === 'string') s.add(x); else if (Array.isArray(x)) x.forEach(walk); else if (x !== null && typeof x === 'object') Object.values(x).forEach(walk) }
     const lits = x => { if (Array.isArray(x)) x.forEach(lits); else if (x !== null && typeof x === 'object') { if (x.literal) { if (x.literal.type === 'text') walk(x.literal.value) } else Object.values(x).forEach(lits) } }
     for (const n of this.nouns.values()) walk(n.initial)
-    for (const r of this.rules) lits(r.expression)
+    for (const r of this.rules) { lits(r.expression); for (const row of r.decisionTable?.rules ?? []) walk(row.when) }
     return this._words = [...s]
   }
   // 一個字是不是合這個文字型別：true、false，算不出來是 null
@@ -596,30 +596,50 @@ class Shape {
     for (const k of c.ops) { const m = this.info.get(k); if (!m) continue; for (const o of m.outcomes) for (const z of o.choices ?? []) if (z.fresh) ns.add(z.noun); for (const a of m.musts) for (const e of a.each ?? []) if (typeof e === 'string') ns.add(e) }
     const huge = [...ns].filter(n => this.base(this.nounType(n))?.huge)
     // 算不出來的，和主張有關的地方用到就算（§1.1、D564 (4)(d)）：存下來的、清單的欄位、挑的值、for，和有地方讀的參數
-    for (const n of [...c.nouns, ...claim.for ?? []]) ns.add(n)
-    for (const k of c.ops) { const m = this.info.get(k); if (!m) continue; const read = this.readParams(m, claim, n => c.nouns.has(n)); for (const p of m.params) if (read.has(p) || this.blocksFresh(m, p)) ns.add(p); for (const o of m.outcomes) for (const z of o.choices ?? []) ns.add(z.noun) }
-    const odd = [...ns].flatMap(n => { const t = this.nounType(n); return t?.type === 'list' ? Object.entries(t.fields).filter(([, f]) => this.base(this.type(f))?.odd).map(([f]) => `${n}.${f}`) : this.base(t)?.odd ? [n] : [] })
+    const odd = [...this.usedNouns(claim)].flatMap(n => { const t = this.nounType(n); return t?.type === 'list' ? Object.entries(t.fields).filter(([, f]) => this.base(this.type(f))?.odd).map(([f]) => `${n}.${f}`) : this.base(t)?.odd ? [n] : [] })
     return { huge, odd }
   }
-  // 和主張有關的地方有沒有拿文字比先後（§5.1、§7）：還沒有對照過，準備的名字也試不出所有的先後，一律沒有查完
-  ordersText(claim) {
-    const c = this.cone(claim), ORDER = ['lt', 'lte', 'gt', 'gte']
-    const text = (x, al, d = 0) => {
-      if (d > 50 || x === null || typeof x !== 'object') return false
-      const one = t => { t = this.base(t); return t?.type === 'text' || t?.sig !== undefined }
-      if (x.literal) return x.literal.type === 'text'
-      if (x.op === 'if') return text(x.then, al, d + 1) || text(x.else, al, d + 1)
-      if (x.formula !== undefined) return text(this.forms.get(x.formula), al, d + 1)
+  // 和主張有關的地方有沒有這個驗算算不對的東西；有就回原因，一律沒有查完（§7）。放著不管會照字串或照失真的數比，說出錯的「成立」：
+  // - 比先後的不是整數、時間點、期間：文字試不出所有的先後，enum、boolean 沒有先後
+  // - 小數、金額這些沒有做的型別
+  // - 大到 JavaScript 分不出來的整數
+  unable(claim) {
+    const c = this.cone(claim), ORDER = ['lt', 'lte', 'gt', 'gte'], KNOWN = ['boolean', 'integer', 'enum', 'text', 'duration', 'instant', 'ref', 'list', 'record'], NAME = { text: '文字', enum: 'enum ', boolean: 'boolean ' }
+    let why = null
+    const type = (x, al, d = 0) => { // 一個運算式的值是哪一種；看不出來是 null
+      if (d > 50 || x === null || typeof x !== 'object') return null
+      const one = t => { t = this.base(t); return t?.sig !== undefined ? 'text' : t?.type ?? null }
+      if (x.literal) return x.literal.type
+      if (x.op === 'if') return type(x.then, al, d + 1) ?? type(x.else, al, d + 1)
+      if (x.op) return ['all', 'any', 'not', 'eq', 'neq', 'isPresent', 'exists', 'forall', ...ORDER].includes(x.op) ? 'boolean' : null
+      if (x.predicate !== undefined || x.state || x.happens) return 'boolean'
+      if (x.formula !== undefined) return type(this.forms.get(x.formula), al, d + 1)
       if (x.noun !== undefined) return one(this.nounType(x.noun))
-      if (x.field !== undefined) return al[x.of] !== undefined && one(this.nounType(al[x.of])?.fields?.[x.field])
-      return false
+      if (x.field !== undefined) return al[x.of] === undefined ? null : one(this.nounType(al[x.of])?.fields?.[x.field])
+      return null
     }
-    let hit = false
-    const see = (x, al, hide) => this.visit(x, al, (y, a) => { if (ORDER.includes(y.op) && y.args.some(z => text(z, a))) hit = true }, hide)
-    for (const k of CLAIM_PARTS) if (claim[k]) see(claim[k], {})
-    for (const k of c.ops) for (const e of this.info.get(k)?.exprs ?? []) if (e.set === undefined || c.nouns.has(e.set)) { see(e.x, e.al, e.hide); if (e.cells && text(e.x, {}) && e.cells.flat().some(z => z !== null && typeof z === 'object')) hit = true }
-    for (const e of this.envs) if (c.lcs.has(e.lc)) for (const x of e.exprs) see(x, {})
-    return hit
+    const big = v => typeof v === 'number' || (typeof v === 'string' && /^-?\d+$/.test(v)) ? !Number.isSafeInteger(Number(v)) : false
+    const order = t => { if (NAME[t]) why ??= `${NAME[t]}拿來比先後，還沒有對照過` }
+    const lit = x => { if (Array.isArray(x)) return x.forEach(lit); if (x === null || typeof x !== 'object') return; if (x.literal) { if (!KNOWN.includes(x.literal.type)) why ??= `沒有做的型別：${x.literal.type}`; if (x.literal.type === 'integer' && big(x.literal.value)) why ??= `整數太大：${x.literal.value}`; return } Object.values(x).forEach(lit) }
+    const see = (x, al, hide) => this.visit(x, al, (y, a) => { if (ORDER.includes(y.op)) y.args.forEach(z => order(type(z, a))); for (const k of ['args', 'where', 'holds', 'of', 'condition', 'then', 'else', 'record', 'happens']) if (y[k] && typeof y[k] === 'object') lit(y[k]) }, hide)
+    const top = (x, al, hide) => { if (x?.literal) lit(x); see(x, al, hide) }
+    for (const k of CLAIM_PARTS) if (claim[k]) top(claim[k], {})
+    for (const k of c.ops) for (const e of this.info.get(k)?.exprs ?? []) if (e.set === undefined || c.nouns.has(e.set)) {
+      top(e.x, e.al, e.hide)
+      for (const z of e.cells?.flat() ?? []) { if (z !== null && typeof z === 'object') { order(type(e.x, {})); if (Object.values(z).some(big)) why ??= '整數太大' } else if (type(e.x, {}) === 'integer' && big(z)) why ??= `整數太大：${z}` }
+    }
+    for (const e of this.envs) if (c.lcs.has(e.lc)) for (const x of e.exprs) top(x, {})
+    for (const n of this.usedNouns(claim)) {
+      const noun = this.nouns.get(n), t = this.nounType(n), each = (t, v) => { t = this.base(t); if (!t) return; if (!KNOWN.includes(t.type)) why ??= `沒有做的型別：${n} 是 ${t.type}`; if (t.type === 'integer' && [t.min, t.max, v].some(big)) why ??= `整數太大：${n}` }
+      if (t?.type === 'list') for (const [k, ft] of Object.entries(t.fields)) { each(ft); for (const r of noun.initial ?? []) each(ft, r[k]) } else each(t, noun?.initial)
+    }
+    return why
+  }
+  // 和主張有關的地方用到的名詞：存下來的、for、挑的值、指出主體的，和有地方讀的參數（§5.1、D564 (4)(d)）
+  usedNouns(claim) {
+    const c = this.cone(claim), ns = new Set([...c.nouns, ...claim.for ?? [], ...[...c.kinds].filter(k => k[0] === 'N').map(k => k.slice(2))])
+    for (const k of c.ops) { const m = this.info.get(k); if (!m) continue; const read = this.readParams(m, claim, n => c.nouns.has(n)); for (const p of m.params) if (read.has(p) || this.blocksFresh(m, p)) ns.add(p); for (const o of m.outcomes) for (const z of o.choices ?? []) ns.add(z.noun) }
+    return ns
   }
   nounType(key) { return this.type(this.nouns.get(key)?.type) }
   // ref 的底層型別是它指到的清單的識別欄位的型別
@@ -3825,7 +3845,8 @@ function truthIn(batch, claimKey, options, range, shape) {
   if (missing.length) return { verdict: 'undeclared', verdictIfGiven: 'undeclared', missing, reason: `沒有寫屬於誰：${missing.join('、')}`, ...none }
   const counted = shape.countedTexts(claim), assumes = counted.huge.length ? { assumes: counted.huge } : {}
   if (counted.odd.length) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: `算不出有幾個值：${counted.odd.join('、')}`, ...none }
-  if (shape.ordersText(claim)) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: '文字拿來比先後，還沒有對照過', ...none }
+  const unable = shape.unable(claim)
+  if (unable) return { verdict: 'unfinished', verdictIfGiven: 'unfinished', reason: unable, ...none }
   const about = shape.about(claim)
   // 用名詞指出來的主體，每一個各問一次：和 for 一樣，那個名詞的每一個值各問一次
   const forNouns = uniq([...(claim.for ?? []), ...about.filter(k => k[0] === 'N').map(k => k.slice(2))])
