@@ -2174,7 +2174,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const open = new Set<string>()
 			/** 其中有的參數會讓它求不出的。 */
 			const unanswered = new Set<string>()
-			let failure: Readonly<{ failed: string; incomplete?: true }> | undefined
+			/** 這一列求不出的，和原因。 */
+			const failed = new Map<string, Readonly<{ failed: string; incomplete?: true }>>()
 			// 決定結果的表裡可能求不出值的欄，沒有規則看它也要算（D565）。
 			for (const key of derivedKeys(parts)) {
 				const found = await derivedValue(key, step.index)
@@ -2185,18 +2186,14 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					missingInputs.push(found.missing)
 					missing.add(key)
 				}
-				else failure ??= found
-			}
-			if (failure) {
-				report(failure.incomplete ? 'checkIncomplete' : 'unfinished', failure.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row: ${failure.failed} (11 §7.4, D463).`, extra)
-				continue
+				else failed.set(key, found)
 			}
 			const numeric = (key: string) => {
 				const type = pathDerived.variables.get(key)?.type
 				return type?.type === 'integer' || type?.type === 'decimal' || type?.type === 'money'
 			}
 			const answers = new Set(parts.flatMap(part => part.tables.map(table => table.answer)))
-			/** 一個方塊對這一列：成立、不成立，或缺值時不知道。`open` 的欄不限；要哪張表有沒有答案由 {@link silentTables} 看。 */
+			/** 一個方塊對這一列：成立、不成立，或缺值或求不出時不知道。`open` 的欄不限；要哪張表有沒有答案由 {@link silentTables} 看。 */
 			const boxState = (box: StoredRegion[number]): 'yes' | 'no' | 'unknown' => {
 				let state: 'yes' | 'unknown' = 'yes'
 				for (const [key, cell] of Object.entries(box)) {
@@ -2212,6 +2209,24 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const maybe = new Set(tables.filter(table => (params && table.open) || [...table.failing].some(key => keys.has(key))))
 				return boxes.flatMap(box => boxState(box) !== 'no' && answersAllow(box, tables, table => maybe.has(table) ? 'either' : 'answered') ? tables.filter(table => !answersAllow(box, [table], () => 'answered')).map(table => table.table) : [])
 			})
+			// 求不出的欄當成不知道，讀它的決定結果的表可能沒有答案（D565）：不管它是什麼都有方塊成立就會發生，都不成立就不會，其他的才是求不出。
+			if (failed.size > 0) {
+				const causes = parts.flatMap(({ boxes, tables }) => {
+					const maybe = new Map(tables.map(table => [table, [...table.failing].filter(key => failed.has(key))]))
+					return boxes.flatMap((box) => {
+						const state = boxState(box)
+						if (state === 'no' || !answersAllow(box, tables, table => maybe.get(table)!.length > 0 ? 'either' : 'answered')) return []
+						const keys = [...Object.keys(box).filter(key => failed.has(key)), ...tables.filter(table => Object.hasOwn(box, table.answer)).flatMap(table => maybe.get(table)!)]
+						return [state === 'yes' && keys.length === 0 ? undefined : keys]
+					})
+				})
+				if (causes.includes(undefined)) continue
+				const cause = [...failed].find(([key]) => causes.some(keys => keys!.includes(key)))?.[1]
+				if (cause) {
+					report(cause.incomplete ? 'checkIncomplete' : 'unfinished', cause.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', rowAt, `${where}; whether the Rules anchored on ${step.operations.length === 1 ? 'it' : 'them'} select an outcome that triggers it cannot be computed for this row: ${cause.failed} (11 §7.4, D463).`, extra)
+					continue
+				}
+			}
 			// 每張表都有答案時。
 			const states = parts.flatMap(({ boxes, tables }) => boxes.map(box => answersAllow(box, tables, () => 'answered') ? boxState(box) : 'no'))
 			if (states.includes('yes')) continue

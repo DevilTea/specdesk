@@ -251,7 +251,7 @@ type ComposedPieces = Readonly<{ columns: ReadonlyMap<string, ComposedColumn>; p
  * 合成後的表的欄、每條 Rule 給出的結果的區域和不可能的組合（`operationCompositionFindings` 和 {@link operationOutcomeRegions} 共用）。
  *
  * `unsure` 是有一欄可能求不出值的表（第幾條 Rule）：求不出時整張表沒有答案，不看它的其他欄（D565 (2)），所以要在合成之前分開，合成之後另一條 Rule 讀同一欄時就分不出是哪一條要求的。
- * 這種表多一欄（{@link AnswerColumn}）：它的列都要求有答案；沒有答案時可能是它給得出的每一個結果，有缺口或矛盾、又沒有給成功的結果時也可能通過。
+ * 這種表多一欄（{@link AnswerColumn}）：它的列都要求有答案；沒有答案時可能是它給得出的每一個結果，有缺口或矛盾時也可能什麼都沒給：只有一個成功的結果時就是它，好幾個時每一個都可能。
  */
 function composedPieces(world: ExpressionWorld, operationId: string, contributors: readonly Contributor[], tables: readonly RuleTable[], unsure: ReadonlySet<number> = new Set()): ComposedPieces {
 	const outcomes = world.operation(operationId)?.outcomes ?? []
@@ -310,8 +310,7 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 			// 看分析出的區域，不看列：被前面的列完全蓋掉的列給不出結果。
 			const given = outcomes.map(outcome => outcome.id).filter(id => (view.outputs?.[output] ?? []).some(group => group.values.includes(id) && group.region.some(applies)))
 			const open = [...view.gaps ?? [], ...(view.contradictions ?? []).flatMap(group => group.region)].some(applies)
-			const passes = given.some(id => successes.some(outcome => outcome.id === id))
-			const others = [...given.map(id => id as string | undefined), ...(open && !passes ? [undefined] : [])]
+			const others = [...given.map(id => id as string | undefined), ...(open ? [undefined] : [])]
 			const type = { type: 'integer', min: '0', max: String(others.length) } as const
 			const name = column(`answer:${contributor.rule}`, type, `the answer of the decision table ${world.decisionTableOf(contributor.rule)?.key ?? contributor.rule}`, { kind: 'answer', target: contributor.rule })
 			answers.set(index, { name, others: others.map((_, at) => String(at + 1)) })
