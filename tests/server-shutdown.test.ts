@@ -1,8 +1,13 @@
 import { chmod, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { createApp, createError, defineEventHandler, toWebHandler } from 'h3'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { describeFetchError, isTransientError } from '../app/utils/fetch-error'
+import { shouldRetryRead } from '../app/utils/fetch-retry'
+import { toolErrorResult } from '../src/mcp/server'
+import { PersistenceError } from '../src/persistence'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { CONTENT_CATEGORIES } from '../src/platform/projects/permissions'
@@ -10,8 +15,10 @@ import { breather, interruptLongWork } from '../src/platform/semantic/breather'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenService } from '../src/server/platform-tokens'
+import { closedError, ProjectRuntimeError } from '../src/server/projects/registry'
 import { createSemanticService } from '../src/server/projects/semantic'
 import { beginCloseServerRuntime, closeServerRuntime, startServerRuntime, type ServerRuntime, type ServerRuntimeOptions } from '../src/server/runtime'
+import { runtimeClosedResult, sendRuntimeClosedError } from '../src/server/runtime-closed'
 import { beginServerShutdown, onServerShutdown, onServerStopping, runServerShutdown, RUNTIME_CLOSE_LIMIT_MS, SHUTDOWN_PHASE_MS, stopOnSignals } from '../src/server/shutdown'
 import { createPasswordAccount } from './support/accounts'
 import { holdClaims } from './support/claims'
@@ -43,6 +50,13 @@ describe('the two phases of a shutdown', () => {
 		await runServerShutdown()
 		warn.mockRestore()
 		expect(order).toEqual(['stop runtime', 'stop worker', 'close runtime', 'close database'])
+
+		// 沒有經過訊號就關閉時也先停下在等的。
+		order.length = 0
+		onServerShutdown('runtime', () => { order.push('close runtime') })
+		onServerStopping('runtime', () => { order.push('stop runtime') })
+		await runServerShutdown()
+		expect(order).toEqual(['stop runtime', 'close runtime'])
 	})
 
 	it('begins at the signal and leaves both Nitro phases enough time within the 30 s of the deployment', () => {
@@ -79,6 +93,42 @@ describe('the two phases of a shutdown', () => {
 		}
 		finally { interruptLongWork(undefined) }
 		await breathe()
+	})
+})
+
+describe('a read interrupted by the shutdown (D544)', () => {
+	async function answer(method: string, error: Error): Promise<Response> {
+		const app = createApp({ onError: async (thrown, event) => { await sendRuntimeClosedError(thrown, event) } })
+		app.use(defineEventHandler(() => { throw error }))
+		return toWebHandler(app)(new Request('http://specdesk.test/', { method }))
+	}
+
+	it('answers HTTP reads with a retryable 503 that the Workbench retries once, and keeps the code', async () => {
+		for (const error of [closedError(), createError(closedError())]) {
+			const response = await answer('GET', error)
+			expect(response.status).toBe(503)
+			expect(shouldRetryRead(response)).toBe(true)
+			expect(response.headers.get('cache-control')).toBe('no-store')
+			const body = await response.json()
+			expect(body).toEqual(runtimeClosedResult())
+			expect(body).toMatchObject({ code: 'project.runtime_closed', retryable: true })
+			expect(isTransientError(describeFetchError({ statusCode: 503, data: body }, 'fallback'))).toBe(true)
+		}
+	})
+
+	it('does not say that a write, or a project that is gone or unloaded, can be retried', async () => {
+		// 寫入被中斷時內容可能已經存好。
+		expect((await answer('POST', closedError())).status).toBe(500)
+		expect((await answer('GET', new ProjectRuntimeError('project.not_found', 'gone'))).status).toBe(500)
+		// 專案封存、刪除、重新 clone 時關掉的 context。
+		expect((await answer('GET', new PersistenceError('persistence.closed', 'closed'))).status).toBe(500)
+	})
+
+	it('answers MCP read tools the same way, and leaves write tools as they were', () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+		expect(toolErrorResult(closedError(), true)).toMatchObject({ isError: true, structuredContent: runtimeClosedResult() })
+		expect(toolErrorResult(closedError(), false)).toMatchObject({ isError: true, structuredContent: { code: 'request.internal_error' } })
+		error.mockRestore()
 	})
 })
 

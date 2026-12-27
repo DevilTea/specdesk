@@ -291,7 +291,7 @@ Nitro serves `GET /api/health`, sign-in and password setup under `/api/auth/*` (
 
 MCP has the phase 0 tools listed under [Connect an agent](#connect-an-agent): identity, change sets and the Workspace configuration.
 
-When the Workspace is momentarily busy (another specdesk operation holds the persistence lock past its wait budget), `/api/*` answers `503` with `Retry-After` and the retryable code `persistence.busy`; an MCP tool returns the same code as an error result. Nothing was read or written, so the same request can be retried. The Workbench retries reads once on its own.
+When the Workspace is momentarily busy (another specdesk operation holds the persistence lock past its wait budget), `/api/*` answers `503` with `Retry-After` and the retryable code `persistence.busy`; an MCP tool returns the same code as an error result. Nothing was read or written, so the same request can be retried. The Workbench retries reads once on its own. A read that is interrupted because the server is shutting down answers the same way with the code `project.runtime_closed`; an interrupted write does not, because it may already be saved.
 
 ### Members, roles and tokens
 

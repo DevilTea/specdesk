@@ -101,6 +101,11 @@ export function fetchFailureCategory(outcome: Extract<FetchOutcome, { fetched: f
 	return outcome.reason === 'failed' ? outcome.failure : outcome.reason
 }
 
+/** 錯誤訊息裡說 fetch 怎麼沒有成功：等太久的分類也是 `other`，所以在訊息寫明（D544）。 */
+export function fetchFailureText(outcome: Extract<FetchOutcome, { fetched: false }>): string {
+	return outcome.reason === 'failed' && outcome.timedOut === true ? 'took too long' : 'failed'
+}
+
 export type ProjectFetcherOptions = Readonly<{
 	projects: () => Promise<ProjectService>
 	repositories: () => Promise<ProjectRepositoryStore>

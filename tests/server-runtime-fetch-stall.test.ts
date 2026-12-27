@@ -205,6 +205,9 @@ describe('a fetch that does not finish', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		const merging = runtime.merges.merge(project, x, actor)
 		const syncing = runtime.changeSets.sync(project, y, actor)
 		expect(await Promise.all([outcome(merging), outcome(syncing)])).toEqual(['merge.fetch_failed', 'change_set.git_failed'])
+		// 分類照舊是 `other`，訊息寫明是等太久（D544）。
+		await expect(merging).rejects.toMatchObject({ failure: 'other', message: expect.stringContaining('took too long') })
+		await expect(syncing).rejects.toMatchObject({ message: expect.stringContaining('taking too long') })
 		expect(mergesOf(g0.remote, x)).toEqual([])
 		expect(await runtime.changeSets.get(project, x, actor)).toMatchObject({ state: 'open', mergePending: null })
 		expect(warnings.filter(line => line.includes('gave up waiting for the fetch'))).toHaveLength(2)

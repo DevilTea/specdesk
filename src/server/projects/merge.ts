@@ -31,7 +31,7 @@ import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, wor
 import { checkMergeCommits, type MergeValidation } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
 import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
-import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
+import { CREDENTIAL_FAILURES, fetchFailureCategory, fetchFailureText, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { KeyedQueue } from './keyed-queue'
 import { projectDataLayout } from './layout'
@@ -497,8 +497,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				// 已經有結果不明的紀錄（之前那次 push 留下的，或這次 non-fast-forward 之後留著的）：紀錄留著，回應結果不明，不說「沒有
 				// merge」（D244）。沒有紀錄時這次 merge 停止：變更集不變（維持開啟、核准保留，不記成「退回」），回應只帶分類（D205）。
 				if ((await (await options.changeSets()).get(projectId, id))?.mergePending)
-					throw new MergeError('merge.result_unknown', 'Fetching the repository before the merge failed, and an earlier push of this change set has an unknown result, so whether it lands is still not known (D244); the change set cannot change until a fetch settles it, and merging again pushes the same commit.', { failure: fetchFailureCategory(fetched) })
-				throw new MergeError('merge.fetch_failed', 'Fetching the repository before the merge failed, so nothing was merged (23 §2: a merge always fetches first); try again later.', { failure: fetchFailureCategory(fetched) })
+					throw new MergeError('merge.result_unknown', `Fetching the repository before the merge ${fetchFailureText(fetched)}, and an earlier push of this change set has an unknown result, so whether it lands is still not known (D244); the change set cannot change until a fetch settles it, and merging again pushes the same commit.`, { failure: fetchFailureCategory(fetched) })
+				throw new MergeError('merge.fetch_failed', `Fetching the repository before the merge ${fetchFailureText(fetched)}, so nothing was merged (23 §2: a merge always fetches first); try again later.`, { failure: fetchFailureCategory(fetched) })
 			}
 			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, id, actor, attempt, intent))
 			if (outcome.kind === 'done') {
