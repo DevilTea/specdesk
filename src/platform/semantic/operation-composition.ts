@@ -1,6 +1,5 @@
 import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableInputType, type DecisionTableRule, type DecisionTableWhen } from 'bedrock/decision'
 
-import { canonicalJsonStringify } from '../../domain/canonical-json'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { anchorsOf, isOperationAnchor, type OperationAnchor } from './anchors'
@@ -308,7 +307,8 @@ function composedPieces(world: ExpressionWorld, operationId: string, contributor
 		let answered: Readonly<Record<string, StoredCell>> = {}
 		if (unsure.has(index)) {
 			const applies = (box: StoredWhen) => opColumn === undefined || !Object.hasOwn(box, opColumn) || [box[opColumn]!].flat().includes(operationId)
-			const given = [...new Set(table.rows.filter(row => row.operations.includes(operationId)).flatMap(row => typeof row.outcome === 'string' && order.has(row.outcome) ? [row.outcome] : []))]
+			// 看分析出的區域，不看列：被前面的列完全蓋掉的列給不出結果。
+			const given = outcomes.map(outcome => outcome.id).filter(id => (view.outputs?.[output] ?? []).some(group => group.values.includes(id) && group.region.some(applies)))
 			const open = [...view.gaps ?? [], ...(view.contradictions ?? []).flatMap(group => group.region)].some(applies)
 			const passes = given.some(id => successes.some(outcome => outcome.id === id))
 			const others = [...given.map(id => id as string | undefined), ...(open && !passes ? [undefined] : [])]
@@ -485,25 +485,12 @@ async function computeOutcomeRegions(world: ExpressionWorld, operationId: string
 	}
 	for (const outcome of successes) if (undecided.length > 0) regions.set(outcome.id, [...regions.get(outcome.id) ?? [], ...undecided])
 	for (const outcome of outcomes) if (outcome.source === 'environment') regions.set(outcome.id, [{}])
-	// 有沒有答案都一樣的結果：區域裡拿掉那一欄。
-	for (const { name, others } of answers.values()) for (const [outcome, region] of regions) regions.set(outcome, withoutAnswer(region, name, ['0', ...others]))
 	return {
 		status: 'complete',
 		columns: new Map([...columns.values()].filter(item => item.source.kind !== 'answer').map(item => [item.name, { display: item.display, source: item.source, type: item.value, label: item.label }])),
 		regions,
 		tables: [...answers].map(([index, { name, others }]) => ({ table: world.decisionTableOf(contributors[index]!.rule)?.key ?? contributors[index]!.rule, answer: name, others, columns: unsure.get(index)! })),
 	}
-}
-
-/** 區域在 `answer` 的每一個值上都一樣時，拿掉那一欄；不一樣時照舊。 */
-function withoutAnswer(region: StoredRegion, answer: string, values: readonly string[]): StoredRegion {
-	if (!region.some(box => Object.hasOwn(box, answer))) return region
-	const at = (value: string) => new Map(region.filter(box => !Object.hasOwn(box, answer) || answerHas(box[answer]!, value)).map((full) => {
-		const box = Object.fromEntries(Object.entries(full).filter(([key]) => key !== answer))
-		return [canonicalJsonStringify(box), box] as const
-	}))
-	const [first, ...rest] = values.map(at)
-	return rest.every(other => other.size === first!.size && [...other.keys()].every(key => first!.has(key))) ? [...first!.values()] : region
 }
 
 /** 「這張表的答案」那一欄（{@link AnswerColumn}）的條件包不包含一個值。 */

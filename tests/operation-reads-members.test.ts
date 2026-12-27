@@ -686,6 +686,7 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 			// 表怎麼填都只給失敗：求不出時也不會寄出。有缺口就可能沒有給失敗。
 			['a table that only gives failures', [operation('sendParcel', [outcome('sent', 'success', { events: [event('send', 'refused')] }), outcome('refused', 'failure'), outcome('lost', 'failure')]), INSPECT, one('ready', noted), decide('sendRule', 'sendParcel', ['ready'], [[{ ready: true }, 'lost'], [{}, 'refused']]), few], [...ruledOut, 'unreachable trip=sent']],
 			['a table that only gives one failure', [SEND, INSPECT, one('ready', noted), table('send', ['ready'], [[{ ready: true }, false], [{}, false]]), few], [...ruledOut, 'unreachable trip=sent']],
+			['a table with a success no input selects', [SEND, INSPECT, one('ready', noted), table('send', ['ready', 'approvals'], [[{ ready: true }, false], [{}, false], [approvals({ gte: '5' }), true]]), few], [...ruledOut, 'unreachable trip=sent']],
 			['a table with a failure and a gap', [SEND, INSPECT, one('ready', noted), table('send', ['approvals', 'ready'], [[approvals({ lt: '5' }), false]]), few], []],
 			['a table with a failure and a gap, asked for first', [SEND, INSPECT, one('ready', asked), table('send', ['approvals', 'ready'], [[approvals({ lt: '5' }), false]]), few], ruledOut],
 			['a table without an answer to some inputs', [SEND, INSPECT, table('send', ['approvals'], [[approvals({ lt: '4' }), false]]), table('inspect', ['approvals'], [[approvals({ lt: '5' }), true], [{}, false]])], []],
@@ -740,15 +741,18 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 		it('keeps the counterexample of an assertion, and says which value may be missing', async () => {
 			const reached = { kind: 'state', member: 'trip', is: 'inspected' }
 			const lifecycle = keyViewOf({ subject: { title: '包裹', summary: '行程' }, model: { kind: 'composition', id: 'parcel', defs: {
+				seal: { kind: 'fsm', id: 'seal', initial: 'intact', states: { intact: { on: { damage: 'broken' } }, broken: {} } },
 				trip: { kind: 'fsm', id: 'trip', initial: 'waiting', states: { waiting: { on: { send: 'sent' } }, sent: { on: { inspect: 'inspected' } }, inspected: {} } },
-			}, members: { trip: 'trip' }, events: { send: [{ member: 'trip', event: 'send' }], inspect: [{ member: 'trip', event: 'inspect' }] }, assertions: { never: { kind: 'invariant', assert: { kind: 'not', of: reached } }, can: { kind: 'reachability', assert: reached } } }, assertions: { never: { necessary: true }, can: { necessary: true } } } as never)
+			}, members: { seal: 'seal', trip: 'trip' }, events: { damage: [{ member: 'seal', event: 'damage' }], send: [{ member: 'trip', event: 'send' }], inspect: [{ member: 'trip', event: 'inspect' }] }, assertions: { never: { kind: 'invariant', assert: { kind: 'not', of: reached } }, can: { kind: 'reachability', assert: reached }, always: { kind: 'recoverability', assert: reached } } }, assertions: { never: { necessary: true }, can: { necessary: true } } } as never)
 			const seenBy = async (value: unknown) => {
 				const { result, messages } = await analyze([NOTE, SEND, INSPECT, one('ready', value), ...tables()], lifecycle)
+				// 求得出值的不寫「求得出」。
+				expect(messages.filter(item => item.includes('worked out') && !item.includes('or those Rules may have no value'))).toEqual([])
 				return [[...result.assertions.values()], result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind), messages.some(item => item.includes('ready = no value (not proved to always have one)'))]
 			}
 			// 反例經過求不出值的條件：沒有證明走不到，照原本的結果；可達的也照原本的。
-			expect(await seenBy(noted)).toEqual([['fail', 'pass'], ['knownContradiction'], true])
-			expect(await seenBy(asked)).toEqual([['pass', 'fail'], ['information', 'knownContradiction'], false])
+			for (const value of [noted, seen(noted)]) expect(await seenBy(value)).toEqual([['fail', 'pass', 'fail'], ['knownContradiction', 'information'], true])
+			expect(await seenBy(asked)).toEqual([['pass', 'fail', 'fail'], ['information', 'knownContradiction', 'information'], false])
 		}, 60_000)
 
 		it('tries only the values a condition can have', async () => {

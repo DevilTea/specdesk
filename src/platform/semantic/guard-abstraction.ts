@@ -318,7 +318,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	if ('reason' in followed) return incomplete(`The guard check under ${guardsLabel} did not run: ${followed.reason}`)
 
 	const ordered = [...variables.values()].sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0)
-	const classes: readonly (readonly PointValue[])[] = ordered.map(allClasses)
+	const classes: readonly (readonly PointValue[])[] = ordered.map(variable => variable.unanswered === 'maybe' ? [...answeredClasses(variable), UNANSWERED] : answeredClasses(variable))
 	const total = classes.reduce((product, values) => product * values.length, 1)
 	if (total > limits.combinations) return incomplete(`The guard check under ${guardsLabel} did not run: the guards read ${ordered.length} value(s) with ${total} combinations, over the limit of ${limits.combinations} (${GUARD_COMBINATION_LIMIT_VARIABLE}; checked 0 of ${total})`)
 
@@ -625,8 +625,8 @@ type CollapseBudget = { work: number; readonly limit: number; yielded: number }
  */
 async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], limit: number, budget: CollapseBudget): Promise<'both' | 'always' | 'never' | Readonly<{ over: true; checked: number; total: number }> | undefined> {
 	const region = parts.flatMap(part => part.boxes)
-	// 「求不出」也算一類（D565）：有的方塊只有表沒有答案時才在裡面。
-	for (const variable of own) variable.classes = allClasses(variable)
+	// 「求不出」只會讓區域變大（D565）：找區域外的值不必試它，找區域裡的值照方塊挑。
+	for (const variable of own) variable.classes = answeredClasses(variable)
 	const numeric = new Set(own.filter(variable => isNumeric(variable.type)).map(variable => variable.key))
 	const counts = own.map(variable => variable.classes!.length)
 	const total = counts.reduce((product, count) => product * count, 1)
@@ -646,10 +646,8 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 		budget.yielded = performance.now()
 	}
 	const pointOf = (choose: (variable: Variable) => PointValue | undefined) => new Map(own.map(variable => [variable.key, choose(variable) ?? variable.classes![0]!] as const))
-	if (region.length === 0) return 'never'
-	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類；方塊要一張表沒有答案時，那張表的欄挑求不出）。挑不到不代表沒有，下面依序列舉時再找。
+	// 區域裡的值：每個方塊挑一組（每欄挑第一個在格子裡的等價類；方塊要一張表沒有答案時，那張表可能求不出值的欄都挑求不出）。
 	let inside = false
-	let missed = false
 	const tables = parts.flatMap(part => part.tables)
 	for (const box of region) {
 		if (due()) await pause()
@@ -661,6 +659,7 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 			break
 		}
 	}
+	if (!inside) return 'never'
 	// 便宜的候選：區域常是「某幾欄成立」的聯集，區域外的值常在兩端或只差一個變數。
 	const candidates: (() => Point)[] = [
 		() => pointOf(() => undefined),
@@ -671,9 +670,7 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 		if (due()) await pause()
 		const found = outside(candidate())
 		if (found === 'over') return { over: true, checked, total }
-		if (found) missed = true
-		else inside = true
-		if (missed && inside) return 'both'
+		if (found) return 'both'
 	}
 	if (total > limit) return undefined
 	const position = counts.map(() => 0)
@@ -687,11 +684,9 @@ async function collapseRegion(parts: readonly DerivedPart[], own: Variable[], li
 		if (due()) await pause()
 		const found = outside(new Map(own.map((variable, at) => [variable.key, variable.classes![position[at]!]!] as const)))
 		if (found === 'over') return { over: true, checked, total }
-		if (found) missed = true
-		else inside = true
-		if (missed && inside) return 'both'
+		if (found) return 'both'
 	}
-	return inside ? 'always' : 'never'
+	return 'always'
 }
 
 /**
@@ -740,8 +735,8 @@ async function analyzeTable(table: WorldDecisionTable, context: GuardAbstraction
 	return { analysis: checked.analysis, columns: checked.compiled.columns }
 }
 
-/** 一個變數要試的值：可能求不出的多一類 {@link UNANSWERED}，一定求不出的只有它。 */
-const allClasses = (variable: Variable): readonly PointValue[] => variable.unanswered === 'always' ? [UNANSWERED] : variable.unanswered === 'maybe' ? [...classesOf(variable), UNANSWERED] : classesOf(variable)
+/** 一個變數除了「可能求不出」以外的值；一定求不出的只有 {@link UNANSWERED}。 */
+const answeredClasses = (variable: Variable): readonly PointValue[] => variable.unanswered === 'always' ? [UNANSWERED] : classesOf(variable)
 
 /** 證不出一定求得出值的來源沒有值的那一類：不是證得出求不出，訊息要分開寫。 */
 const MAY_LACK_VALUE = 'no value (not proved to always have one)'
