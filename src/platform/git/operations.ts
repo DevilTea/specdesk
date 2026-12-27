@@ -94,10 +94,10 @@ export function localPathState(path: string): 'present' | 'missing' | 'inaccessi
  */
 export async function inspectClone(session: GitSession, clone: string): Promise<'usable' | 'unusable' | GitFailure> {
 	const gitDir = await session.run(['rev-parse', '--git-dir'], { cwd: clone })
-	if (!gitDir.ok && (gitDir.exitCode === null || isLocalConfigurationFailure(gitDir.stderr))) return failureOf(gitDir)
+	if (!gitDir.ok && (gitDir.exitCode === null && !gitDir.missingDirectory || isLocalConfigurationFailure(gitDir.stderr))) return failureOf(gitDir)
 	if (!gitDir.ok || gitDir.stdout.trim() !== '.git') return 'unusable'
 	const origin = await session.run(['config', '--get', 'remote.origin.url'], { cwd: clone })
-	if (!origin.ok && (origin.exitCode === null || isLocalConfigurationFailure(origin.stderr))) return failureOf(origin)
+	if (!origin.ok && (origin.exitCode === null && !origin.missingDirectory || isLocalConfigurationFailure(origin.stderr))) return failureOf(origin)
 	return origin.ok && origin.stdout.trim() !== '' ? 'usable' : 'unusable'
 }
 

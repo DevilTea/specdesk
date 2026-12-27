@@ -7,7 +7,8 @@ import { removeLeftoverGitSessions } from '../../platform/git/isolated-git'
 import { PROJECTS_DIRECTORY } from './layout'
 
 /**
- * 伺服器啟動時處理資料目錄裡留下來的東西（P0-09）。實例守衛完成之後才呼叫：這時沒有任何 git 操作在進行。
+ * 伺服器啟動時處理資料目錄裡留下來的東西（P0-09）。實例守衛完成之後才呼叫：這個程序還沒有開始任何 git 操作，也沒有
+ * 別的服務在用。上一個服務被 SIGKILL、馬上又啟動時（不是容器的部署），它開的 git 可能還沒結束；它正在用的鎖檔也會被當成留下來的刪掉。
  *
  * - {@link removeStartupLeftovers} 刪掉崩潰留下、一定沒有用的暫存：隔離 git 的 session 目錄（可能還有私鑰，
  *   `<SPECDESK_HOME>/tmp/specdesk-*`）和沒有完成的 clone（`projects/<id>/clone.partial-*`），以及被強制結束的

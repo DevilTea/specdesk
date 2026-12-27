@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { devNull, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
@@ -52,7 +53,11 @@ export type GitCredentialMaterial =
  * `stdoutBytes` 只在呼叫時帶 `binary: true` 才有：標準輸出原樣的位元組，不經過遮蔽（只給讀本機 Git 物件用，例如
  * `cat-file --batch` 讀 Asset 的內容，P1-04；這類輸出不會有這次認證的機密）。
  */
-export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string; stdoutBytes?: Buffer }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
+/**
+ * git 的結果。`exitCode` 是 null 時 git 沒有回答；`missingDirectory` 是其中的例外：執行 git 的目錄不存在（worktree 或整個 clone 不見了），所以
+ * 裡面什麼都沒有。
+ */
+export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string; stdoutBytes?: Buffer }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean; missingDirectory?: true }>
 
 /**
  * 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒（個別 ref）、認證通過但沒有寫入權限的 push 拒絕（`push_denied`，
@@ -394,7 +399,8 @@ export function resumeGit(): void {
  * 執行一次 git。git 在自己的程序群組裡執行（`detached`），逾時時整個群組一起停掉（先 SIGTERM，再 SIGKILL）：git 會再開 `git-remote-https`、`ssh`，本機遠端
  * 時還有 `git-receive-pack` 和它的 hook，只砍 git 本身的話它們會繼續跑，push 可能在回報失敗之後才落地（P0-13，23 §5 第 5 點）。
  *
- * 被停掉的（逾時、關閉）和沒有執行的，`exitCode` 一定是 null：git 沒有回答，不能當成「不存在」或「不是」。
+ * 被停掉的（逾時、關閉）和沒有執行的，`exitCode` 一定是 null：git 沒有回答，不能當成「不存在」或「不是」
+ * （執行的目錄不存在時除外，見 {@link GitResult}）。
  */
 function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string; input?: string; binary?: boolean }>): Promise<GitResult> {
 	if (halted) return Promise.resolve({ ok: false, stdout: '', stderr: 'git was not run because the server is shutting down', exitCode: null, timedOut: false })
@@ -464,7 +470,9 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 			})
 		}
 		child.on('error', (error: NodeJS.ErrnoException) => {
-			finish({ ok: false, stdout: '', stderr: error.code === 'ENOENT' ? 'git could not be run (is it installed and on PATH?)' : options.redact(error.message), exitCode: null, timedOut: false })
+			// 目錄不存在和找不到 git 都是 ENOENT。
+			if (error.code === 'ENOENT' && !existsSync(options.cwd)) finish({ ok: false, stdout: '', stderr: 'git could not be run because its working directory does not exist', exitCode: null, timedOut: false, missingDirectory: true })
+			else finish({ ok: false, stdout: '', stderr: error.code === 'ENOENT' ? 'git could not be run (is it installed and on PATH?)' : options.redact(error.message), exitCode: null, timedOut: false })
 		})
 		// git 結束時逾時就不再算：之後才關掉的 stdio 不會變成逾時。輸出通常在 `close` 時讀完；git 開的子程序脫離了它的程序群組、
 		// 還握著 pipe 時，`close` 不會來，等一小段時間之後照 git 的結束碼回報（不等那個子程序）。

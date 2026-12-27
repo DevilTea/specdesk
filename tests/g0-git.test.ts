@@ -320,6 +320,12 @@ describe('git timeouts', () => {
 			await expect(asked).rejects.toBeInstanceOf(ChangeSetGitError)
 		// 不當成壞掉的 clone：那會刪掉它重新 clone。
 		expect(await inspectClone(stopped, '/x')).toMatchObject({ ok: false, failure: 'network' })
+		// 目錄不存在（worktree 或 clone 不見了）就是沒有，和 git 沒有執行不同。
+		const missing = join(await temporary('specdesk-missing-'), 'gone')
+		await withGitSession({ kind: 'none' }, async (session) => {
+			expect(await session.run(['--version'], { cwd: missing })).toMatchObject({ ok: false, exitCode: null, missingDirectory: true })
+			expect([await resolveCommit(session, missing, commit), await isAncestor(session, missing, commit, commit), await inspectClone(session, missing)]).toEqual([undefined, false, 'unusable'])
+		})
 		// 回答「沒有」的照舊。
 		const no = { run: async () => ({ ok: false, stdout: '', stderr: '', exitCode: 1, timedOut: false }) } as unknown as GitSession
 		expect([await resolveCommit(no, '/x', commit), await isAncestor(no, '/x', commit, commit), await inspectClone(no, '/x')]).toEqual([undefined, false, 'unusable'])

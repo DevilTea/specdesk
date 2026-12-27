@@ -109,9 +109,10 @@ function check(step: string, result: GitResult): string {
 /**
  * git 沒有回答（逾時、關閉時被停掉、沒有執行，`exitCode` 是 null）：丟出 {@link ChangeSetGitError}。查「在不在」「是不是」的不能把它當成
  * 「不在」「不是」：結果不明的 merge 會被當成沒有落地（D183、D244），好的 worktree 會被當成壞掉搬開。
+ * 執行的目錄不存在（`missingDirectory`）則是真的「不在」：worktree 或 clone 不見了，由呼叫端重建。
  */
 export function assertAnswered(step: string, result: GitResult): void {
-	if (!result.ok && result.exitCode === null) throw new ChangeSetGitError(step, failureOf(result))
+	if (!result.ok && result.exitCode === null && !result.missingDirectory) throw new ChangeSetGitError(step, failureOf(result))
 }
 
 const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
