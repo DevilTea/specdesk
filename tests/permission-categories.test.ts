@@ -25,7 +25,7 @@ const EXPECTED_CATEGORIES: Readonly<Record<string, ContentCategory>> = {
 
 /**
  * 每個會寫入的 MCP 工具列給誰看（24 §1）：分類的工具只列給有那個分類撰寫權限的 token；Asset 的工具和變更集的工具列給有任何一個撰寫
- * 權限的 token（D154、22 §1.2〔推得：D198〕）；改標題和放棄另外接受 `changeset.merge`；留言的工具列給權限不是空的 token（D122）。
+ * 權限的 token（D154、22 §1.2〔推得：D198〕）；改標題、放棄和取消「算完後 merge」另外接受 `changeset.merge`；留言的工具列給權限不是空的 token（D122）。
  * 新增寫入工具時要在這裡寫下它的範圍。
  */
 type Scope = ContentCategory | 'asset' | 'change-set' | 'change-set-or-merge' | 'comment'
@@ -38,6 +38,7 @@ const WRITE_TOOL_SCOPES: Readonly<Record<string, Scope>> = {
 	restore_change_set_backup: 'change-set',
 	rename_change_set: 'change-set-or-merge',
 	abandon_change_set: 'change-set-or-merge',
+	cancel_merge_wait: 'change-set-or-merge',
 	update_workspace_settings: 'config',
 	write_semantic_nodes: 'semantic',
 	create_fixture: 'fixture',

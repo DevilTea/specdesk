@@ -16,9 +16,12 @@ import { expressionWorkspace, write } from './support/expressions'
 const cleanup: string[] = []
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 
-function serviceOn(head: DerivedIndex, compareIndexes: () => Promise<object>) {
+const gone = () => new ChangeSetError('change_set.unavailable', 'gone')
+
+/** `head` 是 worktree 的內容；`committed` 是從 Git 讀得到的變更集 head（沒給時讀不到），`uncommitted` 是還沒 commit 的東西也算進去的 worktree。 */
+function serviceOn(head: DerivedIndex, compareIndexes: () => Promise<object>, { committed, uncommitted }: Readonly<{ committed?: DerivedIndex; uncommitted?: DerivedIndex }> = {}) {
 	return createWorkspaceValidationService({ changeSets: () => ({
-		read: async (_project: string, _id: string, _actor: unknown, run: (reader: unknown) => Promise<unknown>) => run({ origin: { projectId: 'project' }, derivedIndex: async () => head, uncommittedIndex: async () => undefined }),
+		read: async (_project: string, _id: string, _actor: unknown, run: (reader: unknown) => Promise<unknown>) => run({ origin: { projectId: 'project' }, derivedIndex: async () => head, headIndex: async () => { if (!committed) throw gone(); return committed }, uncommittedIndex: async () => uncommitted }),
 		compareIndexes: async () => ({ head: { commit: 'head-commit', index: head }, ...await compareIndexes() }),
 		view: async () => ({ state: 'open', baseCommit: 'base-commit', headCommit: 'head-commit' }),
 	}) as never })
@@ -34,13 +37,35 @@ it('lists a resource file that is gone from the target branch as blocking, like 
 	const vanished = await serviceOn(before, async () => ({ base: { commit: 'base-commit', index: after } })).validate('project', 'change-set', user)
 	expect(vanished).toMatchObject({ mergeBlocked: true, summary: { errors: 1 }, preExisting: { errors: 0 } })
 	expect(vanished.diagnostics.filter(item => item.blocksMerge)).toEqual([expect.objectContaining({ code: 'validation.resource_vanished', node: aliases['tmp:f'] })])
-	const unknown = await serviceOn(after, async () => { throw new ChangeSetError('change_set.unavailable', 'gone') }).validate('project', 'change-set', user)
+	const unknown = await serviceOn(after, async () => { throw gone() }).validate('project', 'change-set', user)
 	expect(unknown).toMatchObject({ mergeBlocked: null, base: null, checks: { complete: true } })
-	// 有 `error` 時也一樣：那時診斷來自 worktree，可能是還沒 commit 的檔案。
+	// 有 `error` 時也一樣（D547 (2)）。變更集的 head 也讀不到時，診斷來自 worktree，可能是還沒 commit 的檔案，分不出來所以不標。
 	await writeFile(join(root, 'semantic/features/.DS_Store'), 'x')
-	const stray = await serviceOn(await indexNow(), async () => { throw new ChangeSetError('change_set.unavailable', 'gone') }).validate('project', 'change-set', user)
+	const stray = await serviceOn(await indexNow(), async () => { throw gone() }).validate('project', 'change-set', user)
 	expect(stray).toMatchObject({ mergeBlocked: null, base: null, summary: { errors: 1 } })
 	expect(stray.diagnostics.filter(item => item.blocksMerge)).toEqual([])
+})
+
+it('marks an error that a write committed as blocking when only the base cannot be read, and not one only in uncommitted files (D547, 22 §3)', async () => {
+	const { engine, root } = await expressionWorkspace(cleanup)
+	const indexNow = () => engine.withReadLock(async () => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX))
+	await write(engine, [{ op: 'create', kind: 'feature', data: { title: 'F', summary: 'S' } }])
+	const user = { kind: 'user', id: 'u' } as never
+	await writeFile(join(root, 'semantic/features/.DS_Store'), 'x')
+	const committed = await indexNow()
+	// 都 commit 了：錯誤一定會擋，但是讀不到 base，擋不擋仍然回還不知道。
+	const known = await serviceOn(committed, async () => { throw gone() }, { committed }).validate('project', 'change-set', user)
+	expect(known).toMatchObject({ mergeBlocked: null, base: null, preExisting: null, summary: { errors: 1 } })
+	expect(known.diagnostics.filter(item => item.level === 'error')).toEqual([expect.objectContaining({ code: 'validation.off_layout_file', blocksMerge: true })])
+	// worktree 裡另外有一個沒有 commit 的檔案：照樣列出，標成還沒 commit，不標會擋。
+	await writeFile(join(root, 'semantic/scenarios-stray.txt'), 'x')
+	const worktree = await indexNow()
+	const mixed = await serviceOn(worktree, async () => { throw gone() }, { committed, uncommitted: worktree }).validate('project', 'change-set', user)
+	expect(mixed).toMatchObject({ mergeBlocked: null, base: null, summary: { errors: 2 } })
+	expect(mixed.diagnostics.filter(item => item.level === 'error').map(item => [item.file, item.blocksMerge === true, item.uncommitted === true])).toEqual([
+		['semantic/features/.DS_Store', true, false],
+		['semantic/scenarios-stray.txt', false, true],
+	])
 })
 
 it('validates a change set and its base without checking an index again that was already checked (22 §3)', async () => {

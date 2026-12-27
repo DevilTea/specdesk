@@ -129,6 +129,8 @@ describe('project states (29 §8, D181)', () => {
 		// 讀變更集（P0-11）：未初始化要看得到初始化變更集（R：變更集的工具），認證失效時讀取照常（R），封存唯讀（R）。
 		'changeset.read': [x, o, o, o, o, x],
 		'changeset.manage': [x, o, o, x, x, x],
+		// 取消「算完後 merge」的等待：封存唯讀（R）；認證失效時可以，只會讓 merge 不發生（D547 (8)）。
+		'changeset.cancel_merge': [x, o, o, o, x, x],
 		// 認證失效時核准也暫停（D197）；封存中不能 merge（R：D185、22 §3）。
 		'changeset.approve': [x, o, o, x, x, x],
 		'changeset.merge': [x, o, o, x, x, x],

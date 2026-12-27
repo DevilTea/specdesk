@@ -325,7 +325,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		...(options.git ? { git: options.git } : {}),
 	})
 	// 「算完後 merge」（D506）：等影響到的主張算完，再用同一個 merge 流程。
-	const mergeWaits: MergeWaits = createMergeWaits({ projects: projectService, changeSets: options.changeSetStore ?? getChangeSetStore, changeSetService: () => changeSets, merges: () => merges })
+	const mergeWaits: MergeWaits = createMergeWaits({ projects: projectService, tokens: options.tokens ?? getTokenService, changeSets: options.changeSetStore ?? getChangeSetStore, changeSetService: () => changeSets, merges: () => merges })
 	// 分支合併（P0-14）：排進 merge 的目的分支佇列（23 §5 第 6 點），合併變更集交給變更集服務。
 	const branchMerges: BranchMergeService = createBranchMergeService({
 		projects: projectService,

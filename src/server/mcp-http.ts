@@ -48,6 +48,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 			projects: runtime.projectService,
 			tokens: runtime.tokens,
 			changeSets: () => runtime.changeSets,
+			mergeWaits: () => runtime.mergeWaits,
 			workspaceSettings: () => runtime.workspaceSettings,
 			assets: () => runtime.assets,
 			semantic: () => semantic,

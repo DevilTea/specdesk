@@ -3,8 +3,10 @@ import { isPersistenceBusyError } from '../../persistence/busy'
 import { createUuidV7Generator } from '../../domain/uuid-v7'
 import { MergeError } from '../../platform/change-sets/merge'
 import { activeMergeWait, ChangeSetError, type ChangeSetStore, type MergeWait } from '../../platform/change-sets/store'
+import { projectRefusal, ProjectStateError } from '../../platform/projects/state'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
-import type { ChangeSetService, ChangeSetView } from './change-sets'
+import type { TokenService } from '../../platform/projects/tokens'
+import { requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import type { MergeResult, MergeService } from './merge'
 
 /**
@@ -16,12 +18,13 @@ import type { MergeResult, MergeService } from './merge'
  *   和內容無關、過一下可能就好的失敗（{@link TRANSIENT}）先隔一段時間重試幾次（{@link MERGE_WAIT_RETRY_MS}），還是不行才停：按的人可能已經離開。
  * - **內容或目標換了**就取消，要看過再按一次（owner 決定）；目標分支前進只是同步，照樣等。
  *
- * 只給登入 Workbench 的人用：token 可能在等的時候撤銷，自動化用 validate 的 `wait` 等到算完再 merge。
+ * 只有登入 Workbench 的人能開始：token 可能在等的時候撤銷，自動化用 validate 的 `wait` 等到算完再 merge。取消可以透過 token，包括 Agent
+ * token（D547 (8)）：照擁有者判斷是不是按的人或建立者，token 自己至少要有一個分類的撰寫權限或 `changeset.merge`（22 §1.2〔推得：D198〕）。
  */
 export type MergeWaits = Readonly<{
 	/** `merged` 是已經 merge 了（按的時候就算完）；沒有時是開始等了，或已經有人在等。 */
 	start(idOrSlug: string, id: string, seen: Readonly<{ writeSequence: number; targetGeneration: number }>, actor: ProjectActor): Promise<Readonly<{ changeSet: ChangeSetView; merged?: MergeResult }>>
-	/** 取消，或收起停下來的原因：按的人、建立者或有 `changeset.merge` 的人。 */
+	/** 取消，或收起停下來的原因：按的人、建立者或有 `changeset.merge` 的人，可以透過 token；專案封存時不行，認證失效時可以（D547 (8)）。 */
 	cancel(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	/** 伺服器啟動時：重啟之前還在等的接著等。 */
 	recoverOnStartup(): Promise<void>
@@ -39,6 +42,8 @@ export const MERGE_WAIT_RETRY_MS: readonly number[] = [10_000, 30_000, 60_000, 1
 
 export type MergeWaitsOptions = Readonly<{
 	projects: () => Promise<ProjectService>
+	/** 透過 token 取消時重新計算它的權限；沒有給時 token 都當成不存在。 */
+	tokens?: () => Promise<TokenService>
 	changeSets: () => Promise<ChangeSetStore>
 	changeSetService: () => ChangeSetService
 	merges: () => MergeService
@@ -77,6 +82,26 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 		const membership = await projects.membership(project.id, actor.accountId)
 		if (!membership) throw notFound()
 		return { projectId: project.id, actor, permissions: membership.permissions }
+	}
+
+	/** 取消的人現在的權限（每次重新讀；token 照它自己的，已經失效的當成找不到專案，和變更集服務的其他動作一樣）。 */
+	async function canceller(projectId: string, actor: Extract<ProjectActor, { kind: 'account' }>) {
+		if (!actor.via) {
+			const membership = await (await options.projects()).membership(projectId, actor.accountId)
+			if (!membership) throw notFound()
+			return { accountId: actor.accountId, via: '', permissions: membership.permissions }
+		}
+		const checked = actor.via.projectId === projectId ? await (await options.tokens?.())?.recheck(actor.via.tokenId, projectId) : undefined
+		if (!checked?.ok) throw notFound()
+		return { accountId: checked.identity.account.id, via: `${checked.identity.type}-token:${checked.identity.tokenId}`, permissions: checked.identity.permissions }
+	}
+
+	/** HTTP 和 MCP 都檢查：封存時不能取消，認證失效時可以（D547 (8)）。 */
+	async function assertCancellable(projectId: string): Promise<void> {
+		const state = await (await options.projects()).projectState(projectId)
+		if (!state || state.deleted) throw notFound()
+		const refusal = projectRefusal(state, 'changeset.cancel_merge')
+		if (refusal) throw new ProjectStateError(refusal)
 	}
 
 	/** 每次重試都從頭檢查：等的時候取消了、內容換了，下一次就不 merge。 */
@@ -149,17 +174,24 @@ export function createMergeWaits(options: MergeWaitsOptions): MergeWaits {
 			return { changeSet: await view() }
 		},
 		async cancel(idOrSlug, id, actor) {
-			const who = await member(idOrSlug, actor)
-			// 和 merge 用同一把鎖：回應之後不會再 merge；已經在 merge 的等它做完，照結果回應（關閉了就說關閉了）。
-			await options.changeSetService().withChangeSetLock(who.projectId, id, async () => {
+			const project = await (await options.projects()).findProject(idOrSlug)
+			if (!project || actor.kind !== 'account') throw notFound()
+			const projectId = project.id
+			await canceller(projectId, actor)
+			// 和 merge 用同一把鎖：回應之後不會再 merge；已經在 merge 的等它做完，照結果回應（關閉了就說關閉了）。權限在鎖裡重新讀：等的時候
+			// token 可能被撤銷。
+			await options.changeSetService().withChangeSetLock(projectId, id, async () => {
+				const who = await canceller(projectId, actor)
+				await assertCancellable(projectId)
+				requireTokenAuthorRight({ identity: who, permissions: who.permissions }, 'Cancelling a merge that waits for the checks', true)
 				const store = await options.changeSets()
-				const record = await store.get(who.projectId, id)
+				const record = await store.get(projectId, id)
 				if (!record) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
-				if (![record.createdBy.accountId, record.mergeWait?.accountId].includes(who.actor.accountId) && !who.permissions.includes('changeset.merge'))
+				if (![record.createdBy.accountId, record.mergeWait?.accountId].includes(who.accountId) && !who.permissions.includes('changeset.merge'))
 					throw new ProjectError('auth.scope_denied', 'Only the person who asked for it, the creator of the change set or someone with `changeset.merge` cancels a merge that waits for the checks (D506).', { requiredKeys: ['changeset.merge'] })
-				await store.clearMergeWait(who.projectId, id, who.actor)
+				await store.clearMergeWait(projectId, id, actor)
 			})
-			return options.changeSetService().get(who.projectId, id, who.actor)
+			return options.changeSetService().get(projectId, id, actor)
 		},
 		async recoverOnStartup() {
 			const store = await options.changeSets()

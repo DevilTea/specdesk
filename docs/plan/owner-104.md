@@ -8,8 +8,8 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 
 | 分類 | 題數 |
 | --- | --- |
-| 已經符合 | 73 |
-| 不同，要改 | 4 |
+| 已經符合 | 77 |
+| 不同，要改 | 0 |
 | 還沒做（第 2、3 階段） | 25 |
 | 文件決定，不涉及程式 | 2 |
 
@@ -34,7 +34,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - 撤回核准時，個人 token 要有任何一個分類的核准權限。
 - 解析不到的職責不再各自變成一個條件，和本來的權限條件一起取最大的人數；本來的權限條件照舊相加（D546 (3)）。
 
-### PR 2：變更集
+### PR 2：變更集（#366，已完成）
 
 - **檔案**：`src/server/projects/change-sets.ts`、`src/platform/change-sets/store.ts`、`src/server/projects/workspace-validation.ts`、`src/server/projects/merge-waits.ts`、`src/server/change-sets-http.ts` 和測試。
 - 讀不到 base 時，已經知道會擋的錯誤標 `blocksMerge`。那時的診斷來自 worktree，可能包括還沒 commit 的檔案；分不出來的不能標成會擋。
@@ -57,7 +57,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 - 結果的 ID 在寫入時和整個 Workspace 比，重複就拒絕。
 - 有 `definedBy` 的名詞列在任何操作的 `params` 都是 B 級，不只是別的操作回傳的。merge 之前先看 `specdesk-spec` 有沒有這種寫法。
 
-### PR 5：閱讀畫面
+### PR 5：閱讀畫面（#368，已完成）
 
 - **檔案**：`src/platform/semantic/feature-page.ts`、`src/platform/semantic/rule-reading.ts`、`app/components/spec/SpecFeaturePage.vue`、`app/components/spec/SpecRuleExample.vue`、`app/utils/feature-page.ts`、`app/i18n/locales/` 和測試。
 - Feature 頁多一組操作。
@@ -104,13 +104,13 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | 題 | 分類 | 程式 |
 | --- | --- | --- |
 | (1) 衝突和其他一起列 | 符合 | `merge.ts` 825–896 |
-| (2) 讀不到時「還不知道」 | **不同**（PR 2） | `workspace-validation.ts` 409–424：回 `null` 是對的，但是會擋的錯誤沒有標 `blocksMerge` |
+| (2) 讀不到時「還不知道」 | 符合（#366） | `workspace-validation.ts` 的 `judge`、`committedIndex`：一律 `null`；變更集的 head 還讀得到時，它的錯誤標 `blocksMerge`；head 也讀不到時分不出哪些還沒 commit，不標 |
 | (3) 外部 commit 要影響確認 | 符合 | `change-sets.ts` 1403–1429、`reviews.ts` 1233 |
 | (4) 不記成退回 | 符合 | `merge.ts` 480–486 |
 | (5) 改目標留著衝突 | 符合 | `store.ts` 599、621–633 |
-| (6) 兩邊一樣時解除 | **不同**（PR 2） | `change-sets.ts` 1907–1970：不會解除 |
+| (6) 兩邊一樣時解除 | 符合（#366） | `src/platform/git/branch-merge.ts` 的 `settledConflictPaths`（整個資源都相同才算）；`change-sets.ts` 的 `syncLocked`、`settleConflicts`、`reconcile`、`rebuildOne` |
 | (7) 提示只看相同目標 | 符合 | `change-set-overlaps.ts` 65 |
-| (8) 用 token 取消等待 | **不同**（PR 2） | `merge-waits.ts` 72–76、151：取消也拒絕 token；說明在 `src/server/change-sets-http.ts` 52–55、204 |
+| (8) 用 token 取消等待 | 符合（#366） | `merge-waits.ts` 的 `cancel`；MCP 的 `cancel_merge_wait`；狀態檢查是 `changeset.cancel_merge` |
 | (9) push 時不能改標題 | 符合 | `change-sets.ts` 896–915 |
 | (10) 最多 3 次 | 符合 | `src/platform/change-sets/merge.ts` 153 |
 | (11) 改成同一條分支 | 符合 | `change-sets.ts` 2012（`change_set.same_target`） |
@@ -135,7 +135,7 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | (5) 回到草稿 | 符合 | `store.ts` 690 起：`draft` 設成 1 |
 | (6) 記住解除過的 commit | 符合 | `store.ts` 964–972、`merge.ts` 1054 |
 | (7) 用內容判斷 | 符合 | 1403–1429、2718 起 |
-| (8) 沒寫入過的不標丟失 | **不同**（PR 2） | 3008–3018：大多不會標；只有 clone 裡也沒有舊的 base 時，沒寫入過的也標成丟失 |
+| (8) 沒寫入過的不標丟失 | 符合（#366） | `store.ts` 的 `neverWritten`、`rebuildOne`；只有證得出沒有人寫過才不標。合併變更集、寫到一半的、外來或讀不懂的備份、本機留著的內容和 base 不同，以及操作紀錄說不清楚的，照舊標。資料庫還原到寫入之前、資料目錄也不見、又沒有備份時沒有任何痕跡，不會標 |
 | (9) merge 後不刪外來的 | 符合 | 2438、3241–3250 |
 
 ### 2.5 UI、草圖、Design System、i18n（D549）
@@ -178,13 +178,13 @@ owner 2026-12-26 對 [specdesk#347](https://github.com/DevilTea/specdesk/issues/
 | --- | --- | --- |
 | (1) `chapter` 相同就接受 | 符合 | `nodes.ts` 281（不同時 `semantic.position_changed`） |
 | (2) 其他情境在選單裡 | 符合 | `app/utils/feature-page.ts` 12、`app/components/spec/SpecFeaturePage.vue` 50–53 |
-| (3) 列出有關的操作 | 符合（PR 5） | `feature-page.ts` 的 `operations`（自己的 Rule 錨定的，加上情境的 `when` 引用的）；`SpecFeaturePage.vue` 的「操作」 |
+| (3) 列出有關的操作 | 符合（#368） | `feature-page.ts` 的 `operations`（自己的 Rule 錨定的，加上情境的 `when` 引用的）；`SpecFeaturePage.vue` 的「操作」 |
 | (4) 摘要只數自己的 | 符合 | `feature-page.ts` 227–233 |
 | (5) 位置不在這一章 | 符合 | `batch.ts` 2079（`semantic.invalid_place`） |
 | (6) 章的順序有變 | 符合 | `src/product/workspace-impact.ts` 85–96 |
 | (7) 決策表優先 | 符合 | `rule-reading.ts` 64 |
-| (8) 有公式、沒有例子 | 符合（PR 5） | `rule-reading.ts` 的 `ruleReadingExample`：公式和 Predicate 都算 |
-| (9) 只連到操作 | 符合（PR 5） | `rule-reading.ts` 的 `operationFragment`、`SpecRuleExample.vue`；照錨點存放的順序 |
+| (8) 有公式、沒有例子 | 符合（#368） | `rule-reading.ts` 的 `ruleReadingExample`：公式和 Predicate 都算 |
+| (9) 只連到操作 | 符合（#368） | `rule-reading.ts` 的 `operationFragment`、`SpecRuleExample.vue`；照錨點存放的順序 |
 | (10)「第一個」照 ID | 符合 | `rule-reading.ts` 179 |
 
 ### 2.7 型別和運算（D551）
