@@ -1,7 +1,7 @@
 // 編譯過的求值器（compiled.ts）的介面和三值的規則，逐條手寫；大量的對照在 compiled-comparison.unit.test.ts。預期值來自 docs/packages 的說明、docs/rfc/domains/17-state-model.md §1.5 和手算。
 import type { ExpressionDefinition } from './index'
 import { describe, expect, it } from 'vitest'
-import { compileExpressionEvaluation, compileExpressionProperty, compileUncertainExpressionEvaluation, compileUncertainExpressionProperty, defineExpression, evaluateExpression, evaluateExpressionProperty, UNKNOWN_VALUE } from './index'
+import { compileExpressionEvaluation, compileExpressionProperty, compileUncertainExpressionEvaluation, compileUncertainExpressionFollowUp, compileUncertainExpressionProperty, defineExpression, evaluateExpression, evaluateExpressionProperty, UNKNOWN_VALUE } from './index'
 import { compileEvaluationWith } from './recorded'
 import { addUnits, divideUnits, factorOf, fixedText, multiplyUnits, plainText, scaleUnits, subtractUnits, unitsOf } from './scaled'
 import { workProbe } from './work-probe'
@@ -375,6 +375,84 @@ describe('compileExpressionProperty', () => {
 			.toBe(UNKNOWN_VALUE)
 		expect(result.followUp.rows)
 			.toEqual([{ n: UNKNOWN_VALUE, m: '2' }, { n: '5', m: '2' }])
+	})
+})
+
+describe('what each noun becomes', () => {
+	const U = UNKNOWN_VALUE
+	const next = (followUp: Written, inputs: Written, nouns: Written = {}): Written => {
+		const result = compileUncertainExpressionFollowUp(handleOf({ nouns: { ...NOUNS, ...nouns }, properties: { step: { followUp, holds: isTrue(YES) } } }), 'step')(inputs) as Written
+		return result.success
+			? Object.fromEntries(Object.entries(result.nouns as Record<string, Written>)
+					.map(([name, { status, value, diagnostic }]) => [name, status === 'outside' ? 'outside' : diagnostic ? [value, diagnostic.code] : value]))
+			: result.diagnostics.map(({ code }: Written) => code)
+	}
+	const ITEMS = { items: { type: { type: 'list', identity: 'id', fields: { id: { type: 'text' }, n: { type: 'integer', min: '0', max: '9' }, m: { type: 'integer', optional: true } } } } }
+	const items = [{ id: 'x', n: '1', m: '2' }, { id: 'y', n: '3' }]
+	const changed = (set: Written): Written => ({ items: { op: 'map', set } })
+
+	it('answers for each noun on its own', () => {
+		expect(next({ a: op('add', noun('a'), integer(1)), b: noun('a'), p: YES }, { a: '9', b: '1', p: false }))
+			.toEqual({ a: 'outside', b: '9', p: true })
+		expect(next({ a: op('add', noun('b'), integer(1)), p: YES }, { a: '1', b: null, p: false }))
+			.toEqual({ a: [U, 'VALUE_ABSENT'], p: true })
+		expect(next({ a: op('add', noun('b'), integer(1)), p: YES }, { a: '1', b: U, p: false }))
+			.toEqual({ a: U, p: true })
+	})
+
+	it('tells a value that must be there and is not from one that cannot be computed', () => {
+		expect(next({ a: noun('b') }, { a: '1', b: null }))
+			.toEqual({ a: 'outside' })
+		expect(next({ b: noun('b') }, { b: null }))
+			.toEqual({ b: null })
+	})
+
+	it('does not know only the cell of the row that cannot be computed', () => {
+		expect(next(changed({ n: op('add', { field: 'm' }, integer(1)) }), { items }, ITEMS))
+			.toEqual({ items: [[{ id: 'x', n: '3', m: '2' }, { id: 'y', n: U }], 'VALUE_ABSENT'] })
+		expect(next(changed({ n: { field: 'm' } }), { items }, ITEMS))
+			.toEqual({ items: 'outside' })
+		// 另一筆確定放不進型別時，這一格不知道也一樣放不進。
+		expect(next(changed({ n: op('add', { field: 'm' }, integer(8)) }), { items }, ITEMS))
+			.toEqual({ items: 'outside' })
+		expect(next(changed({ n: op('add', { field: 'm' }, integer(8)) }), { items: [{ id: 'y', n: '3' }, { id: 'x', n: '1', m: U }] }, ITEMS))
+			.toEqual({ items: [[{ id: 'y', n: U }, { id: 'x', n: U, m: U }], 'VALUE_ABSENT'] })
+	})
+
+	it('edits a list, and does not know any of it when the rows are not known', () => {
+		const remove = (value: Written): Written => ({ items: { edit: { remove: { where: op('gt', { field: 'm' }, value) }, add: [{ record: { id: { literal: { type: 'text', value: 'z' } }, n: integer(0) } }] } } })
+		const both = [{ id: 'x', n: '1', m: '2' }, { id: 'y', n: '3', m: '0' }]
+		expect(next(remove(integer(1)), { items: both }, ITEMS))
+			.toEqual({ items: [{ id: 'y', n: '3', m: '0' }, { id: 'z', n: '0' }] })
+		expect(next(remove(noun('a')), { items: both, a: U }, ITEMS))
+			.toEqual({ items: U })
+		expect(next(remove(integer(1)), { items }, ITEMS))
+			.toEqual({ items: [U, 'VALUE_ABSENT'] })
+		expect(next({ items: { edit: { add: [{ record: { id: { literal: { type: 'text', value: 'x' } }, n: integer(0) } }] } } }, { items }, ITEMS))
+			.toEqual({ items: 'outside' })
+	})
+
+	it('puts records back together', () => {
+		const box = { box: { type: { type: 'record', fields: { n: { type: 'integer', max: '9' }, m: { type: 'integer', optional: true } } } } }
+		const written = (n: Written): Written => ({ box: { record: { n } }, a: integer(1) })
+		expect(next(written(op('add', noun('a'), integer(1))), { box: { n: '1', m: '2' }, a: '3' }, box))
+			.toEqual({ box: { n: '4' }, a: '1' })
+		expect(next(written(op('add', noun('a'), integer(1))), { box: { n: '1', m: '2' }, a: U }, box))
+			.toEqual({ box: { n: U }, a: '1' })
+		expect(next(written(op('add', noun('a'), integer(1))), { box: { n: '1' }, a: '9' }, box))
+			.toEqual({ box: 'outside', a: '1' })
+	})
+
+	it('does not look at the refs, and still refuses inputs that are not valid', () => {
+		const nouns = { ...ITEMS, picks: { type: { type: 'list', fields: { of: { type: 'ref', list: 'items' } } } } }
+		expect(next({ picks: { edit: { add: [{ record: { of: { literal: { type: 'text', value: 'new' } } } }] } } }, { items, picks: [{ of: 'x' }] }, nouns))
+			.toEqual({ picks: [{ of: 'x' }, { of: 'new' }] })
+		expect(next({ picks: { op: 'map', set: { of: { field: 'of' } } } }, { items, picks: [{ of: 'none' }] }, nouns))
+			.toEqual(['INPUT_INVALID'])
+		expect(next({ a: noun('b') }, { a: '1' }))
+			.toEqual(['INPUT_MISSING'])
+		expect(compileUncertainExpressionFollowUp(handleOf({ nouns: NOUNS, properties: { step: { followUp: { a: noun('b') }, holds: isTrue(YES) } } }), 'none')({ a: '1', b: '1' }))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'QUERY_INVALID' }] })
 	})
 })
 

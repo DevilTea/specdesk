@@ -10,10 +10,11 @@ import type { Lowered } from './record-map'
 import type { RecordType } from './records'
 import type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFollowUpClaim, ExpressionFollowUpEvaluation, ExpressionInputs, ExpressionOptional, ExpressionOutputValue, ExpressionPropertyEvaluation, ExpressionPropertyEvaluationRequest, ExpressionReadTarget } from './types'
-import type { ExpressionUncertainEvaluation, ExpressionUncertainItem, ExpressionUncertainPropertyEvaluation } from './unknown'
-import { compileEvaluation, compileProperty, compileUncertainEvaluation, compileUncertainProperty } from './compiled'
+import type { ExpressionUncertainEvaluation, ExpressionUncertainFollowUp, ExpressionUncertainItem, ExpressionUncertainNext, ExpressionUncertainPropertyEvaluation } from './unknown'
+import { compileEvaluation, compileProperty, compileUncertainEvaluation, compileUncertainFollowUp, compileUncertainProperty } from './compiled'
 import { diagnostic, getCompiled } from './definition'
 import * as evaluation from './evaluation'
+import { headOf } from './lists'
 import { LIST, MARK, nameOf } from './lowering'
 import * as monotonicity from './monotonicity'
 import { ITEM } from './open-sets'
@@ -208,6 +209,43 @@ export function compileUncertainExpressionEvaluation(handle: ValidatedExpression
 /** {@link compileExpressionProperty} 的三值版本（{@link compileUncertainExpressionEvaluation}）；第二組輸入裡不知道的值是 {@link UNKNOWN_VALUE}。 */
 export function compileUncertainExpressionProperty(handle: ValidatedExpressionDefinition, property: string, options: ExpressionCompileOptions = {}): (inputs: unknown) => ExpressionUncertainPropertyEvaluation {
 	return compilePropertyWith(handle, property, options, undefined, true)
+}
+
+/**
+ * 只算 `followUp`，每個名詞各自回答（{@link ExpressionUncertainNext}）：一個名詞求不出值或不合型別時，其他的照樣有答案。不求 `assume` 和 `holds`，也不看做完之後 ref 指不指得到，要自己看。輸入的寫法和
+ * {@link compileUncertainExpressionProperty} 相同，照樣要合法。沒有這個性質時每一次都是 `QUERY_INVALID`。
+ */
+export function compileUncertainExpressionFollowUp(handle: ValidatedExpressionDefinition, property: string, { remember }: ExpressionCompileOptions = {}): (inputs: unknown) => ExpressionUncertainFollowUp {
+	const compiled = getCompiled(handle)
+	const needed = compiled && typeof property === 'string' ? compiled.properties.get(property) : undefined
+	if (!compiled || !needed) {
+		return (inputs) => {
+			const result = evaluateExpressionProperty(handle, property, inputs)
+			return result.success ? { success: false, diagnostics: [] } : result
+		}
+	}
+	const { lowered } = compiled
+	if (!lowered)
+		return compileUncertainFollowUp(compiled, property, { remember })
+	const evaluate = compileUncertainFollowUp(lowered.compiled, property, { remember })
+	const written = Object.keys(compiled.definition.properties![property]!.followUp ?? {})
+	return (inputs) => {
+		const given = lowerInputs(compiled, inputs, needed)
+		const result = evaluate(given.inputs)
+		if (!result.success || given.issues.length > 0)
+			return { success: false, diagnostics: inputIssues(lowered, given, result.success ? [] : result.diagnostics) }
+		// 沒有改到的照抄，`record` 和每一筆裡面的清單才拼得回來。
+		const parts = Object.entries(result.nouns)
+		const values = liftInputs(compiled, { ...given.inputs as ExpressionInputs, ...Object.fromEntries(parts.map(([name, next]) => [name, next.status === 'value' ? next.value : UNKNOWN_VALUE])) } as ExpressionInputs)
+		return { success: true, nouns: Object.assign(Object.create(null), Object.fromEntries(written.map((noun): [string, ExpressionUncertainNext] => {
+			const own = parts.flatMap(([name, next]) => headOf(name) === noun ? [next] : [])
+			const outside = own.find(next => next.status === 'outside')
+			const failed = own.find(next => next.diagnostic)?.diagnostic
+			return [noun, outside
+				? { status: 'outside', diagnostic: followUpIssue(lowered, given, outside.diagnostic!) }
+				: { status: 'value', value: values[noun]!, ...(failed ? { diagnostic: followUpIssue(lowered, given, failed) } : {}) }]
+		}))) }
+	}
 }
 
 /** 展開之後的名稱換回作者寫的：`record` 的公式和名詞拆成一格一個，Predicate 不拆。 */
