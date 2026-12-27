@@ -362,6 +362,294 @@ describe('operators on open sets', () => {
 	})
 })
 
+describe('records with open sets that are read through a ref', () => {
+	// 修正前：對方在別的清單時 `defineExpression` 丟 Internal error；在同一份清單時不報錯，比成自己這一筆的集合。
+	const box = { type: 'record', fields: { n: INTEGER, labels: setOf(TEXT, { maxItems: 2 }) } }
+	const nouns = {
+		nodes: { type: { type: 'list', identity: 'id', maxItems: 3, fields: { id: TEXT, next: { type: 'ref', list: 'nodes' }, box, spare: { ...box, optional: true } } } },
+		links: { type: { type: 'list', maxItems: 3, fields: { to: { type: 'ref', list: 'nodes' }, maybe: { type: 'ref', list: 'nodes', optional: true }, box } } },
+		one: { type: box },
+	}
+	const field = (name: string, ...follow: string[]): Written => ({ field: name, ...(follow.length > 0 ? { follow } : {}) })
+	const box1 = (...labels: string[]): Written => ({ n: '1', labels })
+	const inputs = {
+		nodes: [
+			{ id: 'a', next: 'b', box: box1('x'), spare: box1('z') },
+			{ id: 'b', next: 'c', box: box1('y', 'x') },
+			{ id: 'c', next: 'c', box: box1('z') },
+		],
+		links: [{ to: 'a', maybe: 'b', box: box1('x', 'y') }, { to: 'b', box: box1('z') }],
+		one: box1('x', 'y'),
+	}
+	/** 清單的哪幾筆成立；求不出值時是原因。 */
+	function kept(list: 'nodes' | 'links', where: Written): Written {
+		const rows = inputs[list]
+		return rows.map((_, index) => {
+			const data = build(predicate({ op: 'exists', list, holds: where }), nouns)
+			// 一次只留一筆當成讀的那一筆，對方照樣要在。
+			const given = list === 'links' ? { ...inputs, links: [rows[index]] } : inputs
+			const { status, value, diagnostic } = (evaluateExpression(data, given) as Written).predicates.p
+			return status === 'value' ? value : diagnostic.code
+		})
+	}
+	const counted = (list: string, where: Written): Written => (evaluateExpression(build(formula(INTEGER, { op: 'count', list, where }), nouns), inputs) as Written).formulas.f.value?.value
+
+	it('compares with the item at the other end, one or more refs away', () => {
+		expect(kept('links', op('eq', field('to', 'box'), field('box'))))
+			.toEqual([false, false])
+		expect(kept('links', op('eq', field('to', 'next', 'box'), field('box'))))
+			.toEqual([true, true])
+		expect(kept('links', op('neq', field('to', 'next', 'box'), field('to', 'box'))))
+			.toEqual([true, true])
+		expect(kept('links', op('eq', field('to', 'next', 'next', 'box'), field('to', 'next', 'box'))))
+			.toEqual([false, true])
+		expect(kept('links', op('eq', noun('one'), field('to', 'next', 'box'))))
+			.toEqual([true, false])
+	})
+
+	it('does not take the item itself when the ref points into the same list', () => {
+		expect(counted('nodes', op('eq', field('next', 'box'), field('box'))))
+			.toBe('1')
+		expect(counted('nodes', op('neq', field('next', 'next', 'box'), field('box'))))
+			.toBe('2')
+		expect(counted('nodes', op('eq', field('next', 'next', 'box'), field('next', 'box'))))
+			.toBe('2')
+		expect(counted('nodes', op('eq', field('next', 'box'), noun('one'))))
+			.toBe('1')
+	})
+
+	it('also when the record is chosen or written out', () => {
+		expect(counted('nodes', op('eq', { op: 'if', condition: op('eq', field('id'), text('a')), then: field('box'), else: field('next', 'box') }, field('box'))))
+			.toBe('2')
+		expect(counted('nodes', op('eq', { op: 'coalesce', args: [field('next', 'spare'), field('next', 'box')] }, field('box'))))
+			.toBe('1')
+		expect(counted('nodes', op('eq', { record: { n: integer('1'), labels: field('next', 'box', 'labels') } }, field('next', 'box'))))
+			.toBe('3')
+	})
+
+	it('has no result when the ref or the record at the other end is not given', () => {
+		expect(kept('links', op('eq', field('maybe', 'box'), field('box'))))
+			.toEqual([true, 'VALUE_ABSENT'])
+		expect(kept('links', op('eq', field('to', 'next', 'spare'), field('box'))))
+			.toEqual(['VALUE_ABSENT', 'VALUE_ABSENT'])
+	})
+
+	it('gives the same answer as comparing the values of the inputs', () => {
+		const labels = [[], ['x'], ['y'], ['x', 'y']]
+		const same = (a: Written, b: Written): boolean => a.n === b.n && a.labels.length === b.labels.length && a.labels.every((item: string) => b.labels.includes(item))
+		const random = (() => {
+			let state = 7
+			return (below: number): number => (state = state * 48271 % 2147483647) % below
+		})()
+		const chains = [[], ['next'], ['next', 'next'], ['next', 'next', 'next']]
+		const cases = chains.flatMap(a => chains.map((b) => {
+			const read = (chain: readonly string[]): Written => chain.length === 0 ? field('box') : field(chain[0]!, ...chain.slice(1), 'box')
+			return { a, b, data: build(formula(INTEGER, { op: 'count', list: 'nodes', where: op('eq', read(a), read(b)) }), nouns) }
+		}))
+		for (let round = 0; round < 60; round++) {
+			const nodes = ['a', 'b', 'c'].map(id => ({ id, next: ['a', 'b', 'c'][random(3)]!, box: { n: String(random(2)), labels: labels[random(4)]! } }))
+			const follow = (node: Written, chain: readonly string[]): Written => chain.reduce(at => nodes.find(({ id }) => id === at.next)!, node)
+			for (const { a, b, data } of cases) {
+				expect((evaluateExpression(data, { nodes }) as Written).formulas.f.value.value, JSON.stringify({ a, b, nodes }))
+					.toBe(String(nodes.filter(node => same(follow(node, a).box, follow(node, b).box)).length))
+			}
+		}
+	})
+
+	it('proves and refutes', () => {
+		const two = { ...nouns.nodes, type: { ...nouns.nodes.type, maxItems: 2, fields: { id: { type: 'enum', values: ['a', 'b'] }, next: { type: 'ref', list: 'nodes' }, box: { type: 'record', fields: { labels: setOf(TEXT, { maxItems: 1 }) } } } } }
+		const claim = (holds: Written): Written => checkExpression(build(predicate({ op: 'forall', list: 'nodes', holds }), { nodes: two }), { kind: 'always', predicate: 'p' })
+		// 指到自己的那一筆一定相同；沒有這個條件就不一定。
+		const equal = op('eq', field('next', 'box'), field('box'))
+		expect(claim(op('any', op('neq', field('next'), field('id')), equal)))
+			.toMatchObject({ status: 'proved' })
+		const refuted = claim(equal)
+		expect(refuted)
+			.toMatchObject({ status: 'counterexample' })
+		expect(JSON.stringify(refuted))
+			.not
+			.toContain('#')
+	})
+
+	it('compares what is read in different quantifiers, in either order', () => {
+		// 修正前：外層的寫在前面時 `defineExpression` 丟內部錯誤，因為展開比較時只看得到外層那一筆。
+		const same = (a: Written, b: Written): boolean => a.n === b.n && a.labels.length === b.labels.length && a.labels.every((item: string) => b.labels.includes(item))
+		const at = (id: string): Written => inputs.nodes.find(node => node.id === id)!
+		const outer = (...follow: string[]): Written => ({ field: 'next', of: 'a', ...(follow.length > 0 ? { follow } : {}) })
+		const written = (labels: Written): Written => ({ record: { n: integer('1'), labels } })
+		const chosen = { op: 'if', condition: op('eq', { field: 'id', of: 'a' }, text('a')), then: outer('box'), else: { field: 'box', of: 'a' } }
+		/** 外層的運算元和它的值，裡層的運算元和它的值。 */
+		const lefts: readonly (readonly [Written, (a: Written) => Written])[] = [
+			[outer('box'), a => at(a.next).box],
+			[outer('next', 'box'), a => at(at(a.next).next).box],
+			[chosen, a => a.id === 'a' ? at(a.next).box : a.box],
+			[op('coalesce', outer('spare'), outer('box')), a => at(a.next).spare ?? at(a.next).box],
+			[written(outer('box', 'labels')), a => box1(...at(a.next).box.labels)],
+		]
+		const rights: readonly (readonly [Written, (c: Written) => Written])[] = [
+			[{ field: 'to', of: 'c', follow: ['box'] }, c => at(c.to).box],
+			[{ field: 'box', of: 'c' }, c => c.box],
+			[written({ field: 'to', of: 'c', follow: ['next', 'box', 'labels'] }), c => box1(...at(at(c.to).next).box.labels)],
+		]
+		for (const [left, one] of lefts) {
+			for (const [right, two] of rights) {
+				for (const args of [[left, right], [right, left]]) {
+					// 三層：中間那一層和比較無關，代號也不能弄錯。
+					for (const wrap of [(holds: Written) => holds, (holds: Written) => ({ op: 'exists', list: 'nodes', as: 'b', holds: op('all', op('eq', { field: 'id', of: 'b' }, { field: 'next', of: 'a' }), holds) })]) {
+						const total = { op: 'sum', list: 'nodes', as: 'a', of: { op: 'count', list: 'links', as: 'c', where: wrap(op('eq', ...args)) } }
+						expect((evaluateExpression(build(formula(INTEGER, total), nouns), inputs) as Written).formulas.f.value?.value, JSON.stringify(args))
+							.toBe(String(inputs.nodes.flatMap(a => inputs.links.filter(c => same(one(a), two(c)))).length))
+					}
+				}
+			}
+		}
+	})
+
+	it('proves and refutes across quantifiers', () => {
+		const list = { type: { type: 'list', identity: 'id', maxItems: 2, fields: { id: { type: 'enum', values: ['a', 'b'] }, next: { type: 'ref', list: 'nodes' }, box: { type: 'record', fields: { labels: setOf(TEXT, { maxItems: 1 }) } } } } }
+		const read = (of: string): Written => ({ field: 'next', of, follow: ['box'] })
+		const claim = (holds: Written): Written => checkExpression(build(predicate({ op: 'forall', list: 'nodes', as: 'a', holds: { op: 'forall', list: 'nodes', as: 'c', holds } }), { nodes: list }), { kind: 'always', predicate: 'p' })
+		for (const [a, c] of [['a', 'c'], ['c', 'a']] as const) {
+			const equal = op('eq', read(a), read(c))
+			expect([claim(equal).status, claim(op('any', op('neq', { field: 'next', of: 'a' }, { field: 'next', of: 'c' }), equal)).status])
+				.toEqual(['counterexample', 'proved'])
+		}
+	})
+})
+
+describe('sets inside an optional record of a record', () => {
+	// 修正前：中間那一層沒有給時，裡面的集合當成讀到沒有的值，整個求不出值；性質因此沒有反例，回報 `proved`。
+	const small = { type: 'integer', min: '0', max: '3' }
+	const bits = { type: 'integer', min: '0', max: '1' }
+	const people = { type: { type: 'list', identity: 'id', maxItems: 2, fields: { id: TEXT } } }
+	const lines = { type: 'list', maxItems: 2, fields: { labels: setOf(TEXT, { maxItems: 1 }) } }
+	/** 裡面放什麼：型別，和它的一個值。 */
+	const leaves: Readonly<Record<string, readonly [Written, Written]>> = {
+		'text': [{ s: setOf(TEXT, { maxItems: 1 }) }, { s: ['x'] }],
+		'an optional set': [{ s: setOf(TEXT, { maxItems: 1, optional: true }) }, {}],
+		'integers': [{ s: setOf(bits) }, { s: ['1'] }],
+		'refs': [{ s: setOf({ type: 'ref', list: 'people' }) }, { s: ['u'] }],
+		'a set under a condition': [{ k: { type: 'enum', values: ['on', 'off'] }, s: setOf(TEXT, { maxItems: 1, onlyIf: { k: ['on'] } }) }, { k: 'off' }],
+		'enum values': [{ s: { type: 'set', values: ['p', 'q'] } }, { s: ['p'] }],
+		'a list': [{ s: lines }, { s: [{ labels: ['x'] }] }],
+	}
+	/** 一層和兩層可以不給的 `record`，以及由另一個欄位決定有沒有的 `record`。 */
+	const layers: Readonly<Record<string, readonly [(leaf: Written) => Written, (value: Written) => readonly Written[]]>> = {
+		one: [leaf => ({ n: small, i: { type: 'record', optional: true, fields: leaf } }), value => [{ n: '3' }, { n: '3', i: value }]],
+		two: [leaf => ({ n: small, j: { type: 'record', optional: true, fields: { m: small, i: { type: 'record', optional: true, fields: leaf } } } }), value => [{ n: '3' }, { n: '3', j: { m: '1' } }, { n: '3', j: { m: '1', i: value } }]],
+		conditional: [leaf => ({ n: small, on: { type: 'enum', values: ['yes', 'no'] }, i: { type: 'record', onlyIf: { on: ['yes'] }, fields: leaf } }), value => [{ n: '3', on: 'no' }, { n: '3', on: 'yes', i: value }]],
+	}
+	const lift = (value: Written): Written => value.type === 'record'
+		? Object.fromEntries(Object.entries(value.fields)
+				.map(([key, item]) => [key, lift(item)]))
+		: value.type === 'set' ? value.values : value.type === 'list' ? value.items.map(lift) : value.value
+
+	const cases = Object.keys(layers)
+		.flatMap(layer => Object.keys(leaves)
+			.map(leaf => [layer, leaf] as const))
+	it.each(cases)('%s layer with %s is copied with that layer left out', (layer, leaf) => {
+		const [fieldsOf, valuesOf] = layers[layer]!
+		const [type, inside] = leaves[leaf]!
+		const record = { type: 'record', fields: fieldsOf(type) }
+		const values = valuesOf(inside)
+		const nouns = { people, x: { type: record }, y: { type: record }, o: { type: { ...record, optional: true } }, flag: { type: { type: 'boolean' } } }
+		const inner = layer === 'two' ? 'j' : 'i'
+		const ways: Readonly<Record<string, readonly [Written, (given: Written) => Written]>> = {
+			whole: [noun('y'), ({ y }) => y],
+			chosen: [{ op: 'if', condition: op('eq', noun('flag'), { literal: { type: 'boolean', value: true } }), then: noun('x'), else: noun('y') }, ({ x, y, flag }) => flag ? x : y],
+			first: [op('coalesce', noun('o'), noun('y')), ({ o, y }) => o ?? y],
+			written: [{ record: { n: integer('3'), ...(layer === 'conditional' ? { on: noun('y', 'on') } : {}), [inner]: noun('y', inner) } }, ({ y }) => y],
+		}
+		for (const [way, [expression, pick]] of Object.entries(ways)) {
+			// 裡面的清單不能由 `followUp` 換掉。
+			const next = leaf === 'a list' ? undefined : build({ properties: { q: { followUp: { x: expression }, holds: op('eq', { ...noun('x'), run: 'followUp' }, noun('y')) } } }, nouns)
+			const copied = build(formula(record, expression), nouns)
+			const compared = build(predicate(op('eq', expression, noun('y'))), nouns)
+			for (const x of values) {
+				for (const y of values) {
+					for (const o of [null, ...values]) {
+						for (const flag of [true, false]) {
+							const given = { people: [{ id: 'u' }], x, y, o, flag }
+							const about = `${way} ${JSON.stringify(given)}`
+							const want = pick(given)
+							const equal = JSON.stringify(want) === JSON.stringify(y)
+							const { status, value } = (evaluateExpression(copied, given) as Written).formulas.f
+							expect([status, value && lift(value)], about)
+								.toEqual(['value', want])
+							expect((evaluateExpression(compared, given) as Written).predicates.p, about)
+								.toEqual({ status: 'value', value: equal })
+							if (next) {
+								expect((evaluateExpressionProperty(next, 'q', given) as Written).outcome, about)
+									.toBe(equal ? 'holds' : 'violated')
+							}
+						}
+					}
+				}
+			}
+			expect(proveExpression(copied, { kind: 'defined', formula: 'f' }).status, way)
+				.toBe('proved')
+			if (next) {
+				expect(proveExpression(next, { kind: 'defined', property: 'q' }).status, way)
+					.toBe('proved')
+			}
+		}
+	})
+
+	it('refutes a property that only fails when the inner record is left out', () => {
+		for (const s of [setOf(TEXT, { maxItems: 1 }), { type: 'set', values: ['p', 'q'] }]) {
+			const type = { type: 'record', fields: { n: small, i: { type: 'record', optional: true, fields: { s } } } }
+			const handle = build({ properties: { q: { followUp: { one: noun('two') }, holds: op('any', op('isPresent', { ...noun('one', 'i'), run: 'followUp' }), op('lt', noun('two', 'n'), integer('3'))) } } }, { one: { type }, two: { type } })
+			expect(evaluateExpressionProperty(handle, 'q', { one: { n: '0' }, two: { n: '3' } }))
+				.toMatchObject({ outcome: 'violated' })
+			for (const result of [proveExpression(handle, { kind: 'property', property: 'q' }), checkExpression(handle, { kind: 'property', property: 'q' })]) {
+				expect(result)
+					.toMatchObject({ status: 'counterexample', inputs: { two: { n: '3' } } })
+				expect((result as Written).inputs.two)
+					.not
+					.toHaveProperty('i')
+			}
+		}
+	})
+
+	it('still has no value when the author reads the set through the missing record', () => {
+		const type = { type: 'record', fields: { n: small, i: { type: 'record', optional: true, fields: { s: setOf(TEXT, { maxItems: 1 }) } } } }
+		const handle = build({ formulas: { f: { type: setOf(TEXT), expression: noun('one', 'i', 's') }, r: { type, expression: noun('one') }, g: { type: setOf(TEXT), expression: { formula: 'r', follow: ['i', 's'] } } } }, { one: { type } })
+		const { f, r, g } = (evaluateExpression(handle, { one: { n: '1' } }) as Written).formulas
+		expect([f.diagnostic?.code, r.status, g.diagnostic?.code])
+			.toEqual(['VALUE_ABSENT', 'value', 'VALUE_ABSENT'])
+	})
+})
+
+describe('results of a definition with records', () => {
+	it('cannot be changed by what a caller does with an earlier result', () => {
+		// 修正前：診斷和比較的 `path` 是定義裡的那一份，改了之後每次的結果都錯。
+		for (const extra of [{}, { labels: setOf(TEXT, { maxItems: 1 }) }] as Written[]) {
+			const type = { type: 'record', fields: { n: INTEGER, ...extra } }
+			const handle = build({
+				formulas: { r: { type, expression: { record: { n: noun('maybe'), ...(extra.labels ? { labels: noun('one', 'labels') } : {}) } } } },
+				predicates: { p: { predicate: op('gt', noun('one', 'n'), integer('1')) } },
+				properties: { q: { followUp: { one: { record: { n: noun('maybe'), ...(extra.labels ? { labels: noun('one', 'labels') } : {}) } } }, holds: { predicate: 'p' } } },
+			}, { one: { type }, maybe: { type: { ...INTEGER, optional: true } } })
+			const inputs = { one: { n: '1', ...(extra.labels ? { labels: [] } : {}) }, maybe: null }
+			const run = (): Written => [evaluateExpression(handle, inputs, { comparisons: true }), evaluateExpressionProperty(handle, 'q', inputs)]
+			const before = JSON.stringify(run())
+			const [{ formulas, comparisons }, { diagnostic }] = run()
+			for (const { path } of [formulas.r.diagnostic, ...comparisons, diagnostic]) {
+				// 凍結的丟 TypeError；不管丟不丟，後面的結果都不能變。
+				try {
+					path.push('changed')
+				}
+				catch (error) {
+					expect(error)
+						.toBeInstanceOf(TypeError)
+				}
+			}
+			expect(JSON.stringify(run()))
+				.toBe(before)
+		}
+	})
+})
+
 describe('analyses of open sets', () => {
 	const about = predicate(op('subset', noun('tags'), op('union', noun('tags'), noun('more'))))
 
