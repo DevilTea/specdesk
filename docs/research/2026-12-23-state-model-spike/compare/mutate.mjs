@@ -82,6 +82,7 @@ export const M=[
  ['§5.1','和設定加一這種算出來的數比，也不算限定','',[["if(v===undefined)ok=false;else K.push(v)","if(v===undefined)ok=ok&&y.args.some(z=>z.op==='add'&&!z.args.some(me));else K.push(v)"]],[[295001,1000]]],
  ['§1.2','沒有放進來的帳號，當成不存在','',[["rest=many&&duties.length?","rest=false?"]],[[295001,1000]]],
  ['§1.2','沒有放進來的帳號，當成不知道在什麼狀態','',[["w.onlyMay&&still(n)?","false?"]],[[1801,10]],1],
+ ['§5.3','沒有放進來的主體，沒寫一開始是多少的，當成和放進來的那一個一樣','',[["parse(T(n),D.nouns[n].initial):TOP:TOP;","parse(T(n),D.nouns[n].initial):TOP:w.onlyMay?s[n]:TOP;"]],[[295001,1000]]],
  ['§1.2','「沒有」也算一個主體','',[["named=n=>[","named=n=>false&&["]],[[295001,1000]]],
  ['§1.5','指出主體的參數沒有給值，不管用不用得到都當成不知道','',[["usesNil=(c,q,w)=>!!w.nil&&","usesNil=(c,q,w)=>!!w.nil||false&&"]],[[295001,1000]],1],
  ['§1.5','指出主體的參數沒有給值，用到它也當成照常做完','',[["usesNil=(c,q,w)=>!!w.nil&&","usesNil=(c,q,w)=>false&&"]],[[295001,1000]]],
