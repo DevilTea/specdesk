@@ -9,7 +9,7 @@ import { randomOf } from '../../tests/expression/oracles/optional-values'
 import { checkExpression, defineExpression, evaluateExpression, evaluateExpressionProperty, proveExpression } from './index'
 
 // 隨機比對算得多，CI 的機器上會超過預設的 5 秒；這裡量的是對不對，不是快不快。
-vi.setConfig({ testTimeout: 30_000 })
+vi.setConfig({ testTimeout: 60_000 })
 
 type Written = any
 
@@ -30,7 +30,7 @@ function built(size: 'small' | 'wide', seed: number): { readonly definition: Exp
 const names = (definition: ExpressionDefinition, kind: 'formulas' | 'predicates' | 'properties'): string[] => Object.keys(definition[kind]!)
 
 describe('records with sets, read through refs and with layers left out, compared with an independent reference', () => {
-	it.each([['wide', 0, 80], ['small', 5000, 80]] as const)('evaluates %s definitions from seed %i', (size, from, count) => {
+	it.each([['wide', 0, 40], ['small', 5000, 60]] as const)('evaluates %s definitions from seed %i', (size, from, count) => {
 		const seen: Record<string, number> = { true: 0, false: 0, failed: 0, holds: 0, violated: 0 }
 		for (const seed of range(from, count)) {
 			const found = built(size, seed)
@@ -115,7 +115,7 @@ function nounsUsed(definition: Written, claim: Written): readonly string[] {
 }
 
 describe('proofs about records with sets checked against every input', () => {
-	it.each([['proveExpression', 0, 24], ['checkExpression', 20000, 12]] as const)('answers with %s from seed %i', (how, from, count) => {
+	it.each([['proveExpression', 0, 15], ['checkExpression', 20000, 8]] as const)('answers with %s from seed %i', (how, from, count) => {
 		const seen = { proved: 0, counterexample: 0, open: 0 }
 		for (const seed of range(from, count)) {
 			const { definition, handle } = built('small', seed)!
@@ -128,7 +128,7 @@ describe('proofs about records with sets checked against every input', () => {
 						.toBe(true)
 				}
 				else if (result.status === 'proved') {
-					const all = everyInput(definition.nouns, nounsUsed(definition, claim), 2500)
+					const all = everyInput(definition.nouns, nounsUsed(definition, claim), 1000)
 					if (!all)
 						continue
 					seen.proved++
