@@ -714,7 +714,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', { timeout: HEAV
 		await store.recordWrite(h.projectId, changeSet.id, { headCommit: changeSet.headCommit, resolved: [], categories: ['config'] }, h.admin)
 		expect(await approvalStore.list(changeSet.id)).toEqual([])
 		await approvalStore.approve(h.projectId, changeSet.id, { accountId: reviewer.accountId, via: '', displayName: 'R', writeSequence: 2, targetGeneration: 0, roles: [], categories: [] }, reviewer)
-		await store.recordRecovered(h.projectId, changeSet.id, { expectedHead: changeSet.headCommit, headCommit: changeSet.headCommit, baseCommit: changeSet.baseCommit, syncCount: 0, conflicts: [], reason: 'test' })
+		await store.recordRecovered(h.projectId, changeSet.id, { expectedHead: changeSet.headCommit, headCommit: changeSet.headCommit, baseCommit: changeSet.baseCommit, syncCount: 0, conflicts: [], unknownWriters: false, reason: 'test' })
 		expect(await approvalStore.list(changeSet.id)).toEqual([])
 		await approvalStore.approve(h.projectId, changeSet.id, { accountId: reviewer.accountId, via: '', displayName: 'R', writeSequence: 3, targetGeneration: 0, roles: [], categories: [] }, reviewer)
 		await store.recordRebuilt(h.projectId, changeSet.id, { baseCommit: changeSet.baseCommit, headCommit: changeSet.headCommit, source: 'backup', contentLost: false, lostReason: null, conflicts: [], syncCount: 0, ignoredPaths: [], droppedConflicts: [], salvagedPath: null, salvaged: false, backupCommit: null, backupSequence: null, foreignBackup: null })

@@ -303,7 +303,8 @@ try {
 		const tools = (await client.listTools()).tools.map(tool => tool.name)
 		for (const name of ['get_identity', 'open_change_set', 'update_workspace_settings', 'mark_change_set_ready'])
 			if (!tools.includes(name)) throw new Error(`Live MCP did not list ${name}: ${JSON.stringify(tools)}`)
-		if (tools.some(name => /approv|merge/u.test(name))) throw new Error(`Live MCP listed an approval or merge tool: ${JSON.stringify(tools)}`)
+		// 取消「算完後 merge」是唯一的例外（D547）：只會讓 merge 不發生。
+		if (tools.some(name => /approv|merge/u.test(name) && name !== 'cancel_merge_wait')) throw new Error(`Live MCP listed an approval or merge tool: ${JSON.stringify(tools)}`)
 
 	}
 	finally {
