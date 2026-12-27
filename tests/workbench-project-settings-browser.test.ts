@@ -180,6 +180,24 @@ describe('removing a member (22 §1.2) and revoking their tokens (D200)', () => 
 		// 還在處理的 route 不能在關掉之後才讀回應。
 		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
+
+	it('says the token can no longer be used, and not that it was revoked, when it already ended (D545 (7))', async () => {
+		const token = await provisionTokenDetails(server.workspaceRoot, { nickname: 'late', kind: 'agent', accountId: reader.id }, { home: server.home })
+		const { context, page } = await signedIn(server.account)
+		try {
+			await go(page, `/projects/${slug()}/members`)
+			await page.locator(`[data-member="${reader.username}"] [data-member-tokens]`).click()
+			await page.locator('[data-member-token-revoke="test late"]').waitFor()
+			// 清單讀好之後，另一位管理者先撤銷了。
+			expect((await api(server.account, 'DELETE', `/api/projects/${slug()}/tokens/${token.tokenId}`)).status).toBe(200)
+			await page.locator('[data-member-token-revoke="test late"]').click()
+			await page.locator('[data-slot="title"]').filter({ hasText: 'This token can no longer be used' }).first().waitFor({ timeout: 10_000 })
+			await dialog(page).getByText('No active tokens.').waitFor({ timeout: 10_000 })
+			expect(await page.locator('[data-slot="title"]').filter({ hasText: 'Revoked test late' }).count()).toBe(0)
+		}
+		// 還在處理的 route 不能在關掉之後才讀回應。
+		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
+	}, 90_000)
 })
 
 describe('platform accounts (22 §1.2, 29 §2–§3, D187, D195)', () => {

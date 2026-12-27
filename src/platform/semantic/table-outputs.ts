@@ -35,6 +35,8 @@ type OpenPart = Readonly<{ why: string; asks: readonly AskedProperty[]; whole?: 
 
 export type TableOutputs = Readonly<{
 	closure: Closure
+	/** 只有前提：看的是哪些輸入（排除求不出和不會發生的）。 */
+	inside: unknown
 	/** 加上前提的性質：排除求不出和不會發生的輸入，`holds` 不管第二組輸入求不出的。 */
 	property: AskedProperty
 	compile: (extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; properties?: Readonly<Record<string, unknown>> }>) => CompiledExpressions
@@ -53,6 +55,8 @@ export type TableOutputs = Readonly<{
 
 /** 第二組輸入求不出輸出的條件在編譯後的定義裡的名稱：不是 ID 衍生的，所以不會撞名。 */
 const UNDECIDED_AFTER = 'outputsUndecidedAfter'
+/** 同上，只含寫得出來的條件：`holds` 不管的第二組輸入（{@link undecidedAfter} 的 `left`）。 */
+const LEFT_AFTER = 'outputsLeftAfter'
 const OPEN_NAME = 'outputsOpen'
 
 /** 性質讀到決策表的輸出（直接、經過公式、Predicate 或由輸出算出的名詞）時怎麼檢查；沒有讀到時是 undefined。 */
@@ -104,7 +108,7 @@ function build(gathered: Gathered): TableOutputs {
 	const property: AskedProperty = {
 		...assumed(allOf([...inside, asked.assume ?? TRUE])),
 		...(asked.followUp === undefined ? {} : { followUp: asked.followUp }),
-		holds: after === undefined ? asked.holds : { op: 'any', args: [{ predicate: UNDECIDED_AFTER, run: 'followUp' }, asked.holds] },
+		holds: after === undefined || after.left === FALSE ? asked.holds : { op: 'any', args: [{ predicate: LEFT_AFTER, run: 'followUp' }, asked.holds] },
 	}
 	const open: OpenPart[] = []
 	if (undecided !== undefined) {
@@ -115,9 +119,10 @@ function build(gathered: Gathered): TableOutputs {
 	}
 	if (after !== undefined) open.push({ why: after.why, ...(after.predicate === TRUE ? { whole: true as const } : {}), asks: [{ ...property, holds: { op: 'not', args: [{ predicate: UNDECIDED_AFTER, run: 'followUp' }] } }] })
 	const loose = ids.map(id => facts.get(id)!.free).find(item => item !== undefined) ?? (loosened ? `the decision table of the output ${outputName(world, largest(written, facts))} is too large to write out for the check` : undefined)
-	const compile: TableOutputs['compile'] = extra => compileDefinitions(world, closure, undefined, { ...extra, predicates: { ...(after === undefined ? {} : { [UNDECIDED_AFTER]: after.predicate }), ...extra.predicates }, computed })
+	const compile: TableOutputs['compile'] = extra => compileDefinitions(world, closure, undefined, { ...extra, predicates: { ...(after === undefined ? {} : { [UNDECIDED_AFTER]: after.predicate, [LEFT_AFTER]: after.left }), ...extra.predicates }, computed })
 	return {
 		closure,
+		inside: allOf(inside),
 		property,
 		compile,
 		open,
@@ -177,8 +182,8 @@ function decided({ world, closure, facts, nouns }: Gathered, inputs: ExpressionI
 	return known
 }
 
-/** 問的性質在一組輸入上怎麼樣；`inputs`、`followUp` 不含輸出，`code` 是求不出值的原因。 */
-export type Judged = Readonly<{ outcome: 'holds' | 'violated' | 'unmet' | 'discarded' | 'failed'; code?: string; inputs: ExpressionInputs; followUp?: ExpressionInputs }>
+/** 問的性質在一組輸入上怎麼樣；`inputs`、`followUp` 不含輸出，`code` 是求不出值的原因，`own` 是失敗的運算直接寫在問的 `holds` 裡，不在引用的公式或 Predicate 裡。 */
+export type Judged = Readonly<{ outcome: 'holds' | 'violated' | 'unmet' | 'discarded' | 'failed'; code?: string; own?: boolean; inputs: ExpressionInputs; followUp?: ExpressionInputs }>
 const JUDGED = 'judged'
 
 function judged(gathered: Gathered, again: readonly string[], compile: TableOutputs['compile'], asked: AskedProperty, given: ExpressionInputs): Judged | undefined {
@@ -196,7 +201,7 @@ function judged(gathered: Gathered, again: readonly string[], compile: TableOutp
 	if (!found.success) return undefined
 	const outputs = new Set([...gathered.facts.keys()].flatMap(id => [lifecycleCompiledName(id), secondOutput(id)]))
 	const shown = (inputs: ExpressionInputs): ExpressionInputs => Object.fromEntries(Object.entries(inputs).filter(([name]) => !outputs.has(name)))
-	return { outcome: found.outcome, ...('diagnostic' in found ? { code: found.diagnostic.code } : {}), inputs: shown(known), ...(found.followUp ? { followUp: shown(found.followUp) } : {}) }
+	return { outcome: found.outcome, ...('diagnostic' in found ? { code: found.diagnostic.code, own: found.diagnostic.path[0] === 'properties' && found.diagnostic.path[2] === 'holds' } : {}), inputs: shown(known), ...(found.followUp ? { followUp: shown(found.followUp) } : {}) }
 }
 
 type Found = Readonly<{ inputs: ExpressionInputs; followUp?: ExpressionInputs }>
@@ -299,23 +304,26 @@ function conjuncts(world: ExpressionWorld, value: unknown): readonly unknown[] {
 
 /**
  * `holds` 用第二組輸入讀的輸出（`run: "followUp"`），在那一組輸入上求不出的條件：表沒有單一答案，或落在宣告不會發生的組合。輸出讀的名詞 `followUp` 都沒有改時，和第一組輸入相同，不用再問。
+ * `left` 是 `holds` 可以不管的那些：不知道第二組輸入會不會發生時（{@link build} 的 `loosened`）不能不管，照樣看 `holds`，找到的再照表算。
  */
-function undecidedAfter({ world, asked: { followUp, holds }, facts, definition, loosened }: Gathered): Readonly<{ predicate: unknown; why: string }> | undefined {
+function undecidedAfter({ world, asked: { followUp, holds }, facts, definition, loosened }: Gathered): Readonly<{ predicate: unknown; left: unknown; why: string }> | undefined {
 	if (!isRecord(followUp)) return undefined
 	const read = outputsRead(world, readAfter(holds, definition))
-	if ('reason' in read) return { predicate: TRUE, why: read.reason }
+	if ('reason' in read) return { predicate: TRUE, left: TRUE, why: read.reason }
 	const parts: unknown[] = []
+	const left: unknown[] = []
 	let why: string | undefined
 	for (const id of [...read.outputs].sort()) {
 		const { undecided, possible, free, why: reason } = facts.get(id) ?? {}
 		if (!readsChanged(world, id, followUp)) continue
 		// 會不會發生的條件和式子一樣大，當成任何值時不寫（{@link build}），所以不知道第二組輸入會不會發生。
-		if (free !== undefined || (loosened && possible !== undefined)) parts.push(TRUE)
-		else if (undecided !== undefined || possible !== undefined) parts.push(anyOf([undecided ?? FALSE, notOf(possible ?? TRUE)]))
-		else continue
+		const known = free !== undefined ? TRUE : anyOf([undecided ?? FALSE, loosened ? FALSE : notOf(possible ?? TRUE)])
+		if (known === FALSE && possible === undefined) continue
+		left.push(known)
+		parts.push(loosened && possible !== undefined ? TRUE : known)
 		why ??= `with the follow-up inputs, ${free ?? reason ?? `the combination may be one that the decision table of the output ${outputName(world, id)} declares impossible`}`
 	}
-	return why === undefined ? undefined : { predicate: anyOf(parts), why }
+	return why === undefined ? undefined : { predicate: anyOf(parts), left: anyOf(left), why }
 }
 
 /** `holds` 裡帶 `run: "followUp"` 的引用。 */

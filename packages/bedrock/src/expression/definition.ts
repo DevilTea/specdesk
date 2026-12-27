@@ -78,10 +78,14 @@ export interface CompiledExpression {
 	readonly universes: ReadonlyMap<string, readonly string[]>
 	/** 有 `collect` 照文字排序（證明要知道文字的先後，和 `gt` 這些比較相同）。 */
 	readonly sortsText: boolean
+	/** 每個乘除的結果的型別：看運算式推不出來的（幣別、單位、小數位數），改寫定義時要知道（own-reads.ts）。 */
+	readonly products: ReadonlyMap<object, DeepReadonly<ExpressionScalarType>>
 	/** 用到 `record`：型別，或運算式裡直接寫的。 */
 	readonly records: boolean
 	/** 用到展開 `record` 用的內部運算（`checked`）：是展開出來的定義，或從它改寫出來的。 */
 	readonly expanded: boolean
+	/** 已經是 own-reads.ts 改寫出來的定義，不再改寫一次。 */
+	readonly copies?: true
 	/** 只有展開出來的定義才有：{@link LoweredDefinition} 的 `tied`。 */
 	readonly tied?: ReadonlyMap<string, string>
 	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
@@ -115,6 +119,7 @@ interface Context {
 	readonly sides: Map<string, readonly [number, number]>
 	readonly dimensions: Map<string, ComparisonDimension>
 	readonly universes: Map<string, readonly string[]>
+	readonly products: Map<object, DeepReadonly<ExpressionScalarType>>
 	/** 運算式裡直接寫了 `{ record }`。 */
 	written: boolean
 	/** 運算式裡有 `checked`。 */
@@ -158,6 +163,14 @@ export function staticOf(type: ExpressionScalarType): StaticType {
 				...(type.unit ? { unit: type.unit } : {}),
 			}
 	}
+}
+
+/** 數值的靜態型別換回沒有範圍的型別宣告（{@link staticOf} 反過來）。 */
+function scalarOf({ integer, scale, currency, unit, time }: NumberType): ExpressionScalarType {
+	const measured = unit ? { unit } : {}
+	if (time)
+		return time === 'instant' ? { type: 'instant' } : { type: 'duration', scale }
+	return currency ? { type: 'money', currency, scale, ...measured } : integer ? { type: 'integer', ...measured } : { type: 'decimal', scale, ...measured }
 }
 
 const recordStatics = new WeakMap<ExpressionDefinition, WeakMap<object, StaticType>>()
@@ -648,7 +661,10 @@ function inferred(node: ExpressionNode, path: SourcePath, scope: Scope, context:
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
 			if (!numeric(a, [...path, 'args', 0], context) || !numeric(b, [...path, 'args', 1], context))
 				return undefined
-			return product(node, a, b, path, context)
+			const result = product(node, a, b, path, context)
+			if (result)
+				context.products.set(node, scalarOf(result as NumberType))
+			return result
 		}
 		case 'round': {
 			const a = infer(node.arg, [...path, 'arg'], scope, context)
@@ -1550,7 +1566,7 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  */
 export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>, derived = false): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), written: false, expanded: false, sortsText: false, derived, located: new Map() }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map(), products: new Map(), written: false, expanded: false, sortsText: false, derived, located: new Map() }
 	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
 	if (!checkRefs(context))
 		return issues
@@ -1592,7 +1608,7 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, sortsText: context.sortsText, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>) || (!derived && writesOpenSet(definition)), expanded: context.expanded, properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, products: context.products, universes: context.universes, sortsText: context.sortsText, records: context.written || hasRecordTypes(definition as DeepReadonly<ExpressionDefinition>) || (!derived && writesOpenSet(definition)), expanded: context.expanded, properties })
 }
 
 /**

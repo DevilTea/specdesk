@@ -112,6 +112,29 @@ describe.runIf(TEST_DATABASE_KINDS.includes('postgres'))('operation log under co
 		}
 	}, 30_000)
 
+	it('lets only one of two interleaved revocations succeed: the later one waits, then finds the token finished (D545 (7))', async () => {
+		const { target, first, second, projects, user, adminActor, userActor } = await setup()
+		try {
+			const { project } = await projects.createProject({ name: 'Race', slug: 'race', assignments: [{ accountId: user.id, templates: ['project-admin'] }] }, adminActor)
+			const tokens = new TokenService({ db: first.db, projects, policy: () => policy, workspacePersonalTokenPolicy: async () => 'allow' })
+			const created = await tokens.create(project.slug, { name: 'Twice', type: 'agent', expiresAt: Date.now() + DAY_MS }, userActor)
+			// 第一次撤銷停在寫進 `revoked_at` 之後、commit 之前；第二次這時開始。
+			const pause = pauseAfter(node => node.kind === 'UpdateQueryNode' && tableOf(node) === 'project_tokens')
+			const paused = new TokenService({ db: second.db.withPlugin(pause.plugin), projects, policy: () => policy, workspacePersonalTokenPolicy: async () => 'allow' })
+			const earlier = settle(paused.revoke(project.slug, created.token.id, userActor), 'revoked')
+			await pause.hit
+			const later = tokens.revoke(project.slug, created.token.id, { kind: 'cli', label: 'ops' }).then(() => 'revoked', (error: { code?: string }) => error.code)
+			await wait(200)
+			pause.release()
+			expect(await Promise.all([earlier, later])).toEqual(['revoked', 'token.not_active'])
+			const revocations = await first.db.selectFrom('audit_log').select(['details']).where('project_id', '=', project.id).where('action', '=', 'project.token_revoked').execute()
+			expect(revocations.map(row => JSON.parse(row.details!).reason)).toEqual(['owner'])
+		}
+		finally {
+			await target.dispose()
+		}
+	}, 30_000)
+
 	it('records a revocation once when two transactions revoke the same token at the same time (22 §1.2, D199)', async () => {
 		const { target, first, second, projects, user, adminActor, userActor } = await setup()
 		try {

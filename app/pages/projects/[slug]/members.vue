@@ -96,7 +96,11 @@ function openTokens(member: MemberView): void {
 const revoking = useAction()
 async function revoke(token: Readonly<{ id: string; name: string }>): Promise<void> {
 	const done = await revoking.run(() => $fetch(context.api(`/tokens/${encodeURIComponent(token.id)}`), { method: 'DELETE' }), t('members.tokens.revokeFailed'))
-	if (!done) return
+	if (!done) {
+		// 例如別人剛撤銷、或剛到期（D545 (7)）：重讀清單，已經不能用的不再列出。
+		await tokenDialog.reload()
+		return
+	}
 	feedback.success(t('members.tokens.revoked', { name: token.name }))
 	await tokenDialog.reload()
 }

@@ -33,7 +33,7 @@ async function checked(property: Json, operations: readonly SemanticOperation[] 
 	const { aliases } = await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '費用', summary: '費用。' } } as SemanticOperation, noun('thing', range(ROWS - 1)), noun('maybe', range(9, { optional: true })), ...operations, rule('p', { expression: { properties: { p: property } } })])
 	const found = (await validate(engine)).filter(item => item.node === aliases['tmp:p'])
 	const [check] = (await readSemanticNodeById(engine, aliases['tmp:p']!)).view!.properties![0]!.checks!
-	return { status: check!.status, codes: found.map(item => item.code), message: found[0]?.message ?? '', thing: found[0]?.sampling?.inputs?.[aliases['tmp:thing']!], next: found[0]?.sampling?.followUp?.[aliases['tmp:thing']!] }
+	return { status: check!.status, settled: found[0]?.sampling?.settled, codes: found.map(item => item.code), message: found[0]?.message ?? '', thing: found[0]?.sampling?.inputs?.[aliases['tmp:thing']!], next: found[0]?.sampling?.followUp?.[aliases['tmp:thing']!] }
 }
 
 describe('a property that reads a table too large to write out (D542)', () => {
@@ -59,6 +59,19 @@ describe('a property that reads a table too large to write out (D542)', () => {
 		expect((await checked({ followUp: { maybe: int(1) }, holds: op('eq', next, AMOUNT) })).status).toBe('proved')
 	})
 
+	it('checks the second inputs where the table declares some impossible', async () => {
+		// 每一種都有規則，699 又宣告不會發生：第二組輸入落在那裡時不算反例。
+		const { data } = PLUS_ONE as unknown as { data: { decisionTable: Json } }
+		const table = { ...PLUS_ONE, data: { ...data, decisionTable: { ...data.decisionTable, infeasible: [{ when: { thing: String(ROWS - 1) }, why: '不會發生。' }] } } } as unknown as SemanticOperation
+		const followUp = { thing: op('min', op('add', THING, int(1)), int(ROWS - 1)) }
+		const next = { ...AMOUNT, run: 'followUp' }
+		expect(await checked({ followUp, holds: op('eq', next, AMOUNT) }, [table])).toMatchObject({ status: 'counterexample', codes: ['property.counterexample'], thing: '0', next: '1' })
+		const only = await checked({ followUp, assume: op('eq', THING, int(ROWS - 2)), holds: op('lt', next, int(ROWS)) }, [table])
+		expect(only).toMatchObject({ status: 'incomplete', codes: ['property.sampling_incomplete'], settled: undefined })
+		// 輸出是任何值都成立時，其他的輸入查完了。
+		expect(await checked({ followUp, holds: op('lte', next, int(999)) }, [table])).toMatchObject({ status: 'incomplete', settled: true })
+	})
+
 	it('is not proved where the table has no answer', async () => {
 		const { status, message } = await checked({ holds: op('lte', AMOUNT, int(999)) }, [fee(at => at === 5 ? undefined : at + 1)])
 		expect(status).toBe('incomplete')
@@ -76,6 +89,23 @@ describe('a property that reads a table too large to write out (D542)', () => {
 		expect(never).toMatchObject({ status: 'incomplete', codes: ['property.sampling_incomplete'] })
 		expect(never.message).toContain('whether it always has a value was not settled')
 		expect((await checked({ holds: op('any', op('gte', AMOUNT, int(2)), added) })).codes).toContain('property.value_absent')
+	})
+
+	it('reports a division by zero in its assume only when the table gives it (D540)', async () => {
+		const over = (amount: number, divisor: unknown) => ({ op: 'div', args: [int(amount), divisor], scale: 0, rounding: 'floor' })
+		const less = op('sub', AMOUNT, int(1))
+		const holds = op('lte', AMOUNT, int(999))
+		const unsettled = 'Whether the assume of this property has an answer for every legal input was not settled'
+		expect(await checked({ assume: op('gte', over(6, less), int(-6)), holds })).toMatchObject({ codes: ['property.evaluation_failure'], thing: '0' })
+		// 表不會給 0。
+		const never = await checked({ assume: op('gte', over(6, AMOUNT), int(0)), holds })
+		expect(never.codes).toEqual(['property.sampling_incomplete'])
+		expect(never.message).toContain(unsettled)
+		// 照表算時求不出的是公式，不是 `assume` 自己寫的除法。
+		const share = rule('share', { expression: { formulas: { share: { type: { type: 'integer' }, expression: over(6, less) } } } })
+		const behind = await checked({ assume: op('gte', op('add', over(6, AMOUNT), { formula: 'share' }), int(-6)), holds }, [PLUS_ONE, share])
+		expect(behind.codes).toEqual(['property.sampling_incomplete'])
+		expect(behind.message).toContain(unsettled)
 	})
 
 	it('is the same for the assume of an anchor', async () => {
