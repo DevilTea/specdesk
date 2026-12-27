@@ -14,7 +14,7 @@ import { rng, type Rng } from './support/random-spec'
 // guard 抽象和例子列的小型窮舉對照（11 §7.4，D405、D463 (4)、D503 (3)、D523）：走得到的狀態和路徑不能說成走不到；例子列走的路徑成立得了的不能說矛盾，狀態就決定不成立的不能安靜通過。
 // 隨機的小規格：一份合成的 Lifecycle（環境事件改 `seal`、操作觸發的事件改 `trip`），條件和決策表的 guard 讀狀態、名詞、Predicate、公式、決策表的輸出和由定義算出的名詞。
 // 對照的一邊照規格的意思直接算（下面的 `evaluate`，不用產品的求值和抽象）：名詞的每一組值固定在整條路徑上（D405），參數每次呼叫各自取值（D463 (1)），從開頭走遍事件。
-// 條件求不出值（表沒有答案）時對照當成不知道會不會發生、不走過去，所以對照說走得到的一定走得到。
+// 操作的條件求不出值時對照當成不知道會不會發生、不走過去。環境事件的 guard 表沒有答案（沒有規則符合，或有一欄求不出值）時沒有決定，那條邊照原本的分析留著（11 §7.4），所以走過去。
 // 例子列另外用「名詞都不知道」算一次：這樣還是不成立的，就是狀態決定的。
 // `GUARD_RANDOM_CASES` 調大規格的數量，`GUARD_RANDOM_SEED` 換種子。
 const CASES = Number(process.env.GUARD_RANDOM_CASES ?? 150)
@@ -191,6 +191,8 @@ function generate(r: Rng): Spec {
 	const level = formula({ op: 'if', condition: inState(), then: int(r.n(3)), else: int(r.n(3)) })
 	// 同時看狀態和參數（別的操作是名詞）的公式：有的狀態就決定了，有的要看參數。
 	const hurried = formula({ op: 'if', condition: { op: 'all', args: [inState(), { op: 'eq', args: [{ noun: urgent }, bool(true)] }] }, then: int(1 + r.n(2)), else: int(r.n(2)) })
+	// 可能求不出值的 Predicate（沒有先問有沒有給），有的還看狀態：環境事件的 guard 表常讀它。
+	const noted = predicate(r.chance(.5) ? { op: 'gte', args: [{ noun: note }, int(1)] } : { op: r.pick(['all', 'any']), args: r.chance(.5) ? [{ op: 'gte', args: [{ noun: note }, int(1)] }, inState()] : [inState(), { op: 'gte', args: [{ noun: note }, int(1)] }] })
 	if (r.chance(.5)) predicate(condition(1))
 	if (r.chance(.3)) formula({ op: 'if', condition: condition(0), then: { noun: amount }, else: { op: 'if', condition: { op: 'eq', args: [{ noun: urgent }, bool(true)] }, then: int(r.n(3)), else: int(r.n(3)) } })
 	if (r.chance(.7)) {
@@ -211,7 +213,7 @@ function generate(r: Rng): Spec {
 	const guards = new Map<string, Table>()
 	const triggers = new Map<string, Trigger[]>()
 	const guard = (event: string) => {
-		const columns = [...new Set([r.pick<Node>([{ noun: flag }, { noun: urgent }]), ...(r.chance(.3) ? [stateColumn] : []), { predicate: r.chance(.5) ? enough : r.pick(predicates) }])]
+		const columns = [...new Set([r.pick<Node>([{ noun: flag }, { noun: urgent }]), ...(r.chance(.3) ? [stateColumn] : []), { predicate: r.chance(.4) ? enough : r.chance(.4) ? noted : r.pick(predicates) }])]
 		guards.set(event, table(columns, 2, ({ outputs: [breaks] }) => ({ table: { guards: [{ event, output: breaks, values: [true] }] }, rule: { anchors: [{ lifecycleId: lifecycle, event, kind: 'condition' }] } }), r.chance(.3)).table)
 	}
 	/** `mirror` 是另一個操作：讀同樣的來源、要相反的值。同一條路徑先後要相反的值時，把會變的當成不變就會說成走不到。 */
@@ -248,7 +250,7 @@ function generate(r: Rng): Spec {
 	// 送到 trip 的事件大多由操作觸發，有時是只有 guard 表的環境事件。
 	let first: Trigger | undefined
 	for (const [key, event] of [['doSend', send], ['doInspect', inspect]] as const) {
-		if (r.chance(.15)) guard(event)
+		if (r.chance(.25)) guard(event)
 		else {
 			first = operation(key, event, first && r.chance(.7) ? first : undefined)
 			if (r.chance(.2)) operation(`${key}Again`, event)
@@ -310,7 +312,7 @@ function walk(spec: Spec, depth: number): Readonly<{ states: ReadonlySet<string>
 			const key = `${event.id} ${[...at.values()].join(' ')}`
 			const known = occurs.get(key)
 			if (known !== undefined) return known
-			const found = event.guard ? decide(spec, event.guard, { nouns, states: at })?.[0] === true
+			const found = event.guard ? decide(spec, event.guard, { nouns, states: at })?.[0] !== false
 				: event.triggers ? event.triggers.some(trigger => combinations(trigger.params, spec.nouns).some(params => triggered(spec, trigger, { nouns: new Map([...nouns, ...params]), states: at }) === true))
 					: true
 			occurs.set(key, found)

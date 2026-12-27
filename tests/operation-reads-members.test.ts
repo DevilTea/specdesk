@@ -587,6 +587,43 @@ describe('the guard abstraction (D405, D463 (4))', () => {
 		const { result, codes } = await analyze([one('intact', seal('intact')), guard('send', true), guard('inspect', false)], guarded)
 		expect([result.applied, codes]).toEqual([true, []])
 	})
+
+	describe('a column of a guard table that may have no value', () => {
+		const NOTE = noun('note', { type: 'integer', min: '0', max: '9', optional: true })
+		const WAITING = keyViewOf({ subject: { title: '包裹', summary: '封條和行程' }, model: { kind: 'composition', id: 'parcel', defs: {
+			seal: { kind: 'fsm', id: 'seal', initial: 'intact', states: { intact: { on: { damage: 'broken' } }, broken: { on: { repair: 'intact' } } } },
+			trip: { kind: 'fsm', id: 'trip', initial: 'waiting', states: { waiting: { on: { send: 'sent' } }, sent: { on: { inspect: 'inspected' } }, inspected: {} } },
+		}, members: { seal: 'seal', trip: 'trip' }, events: { damage: [{ member: 'seal', event: 'damage' }], repair: [{ member: 'seal', event: 'repair' }], send: [{ member: 'trip', event: 'send' }], inspect: [{ member: 'trip', event: 'inspect' }] } }, events: { send: { condition: true }, inspect: { condition: true } } } as never)
+		/** 寄出要那一欄是 `yes`，檢查要它是 `no`：同一個值不可能兩個都要，除非它求不出、兩張表都沒有決定。 */
+		const guard = (name: string, column: string, yes: unknown, no: unknown, more: Readonly<Record<string, unknown>> = {}) => rule(name, { anchors: [{ lifecycleId: 'tmp:parcel', event: name, kind: 'condition' }], decisionTable: { key: `${name}Table`, inputs: [column], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'y', when: { [column]: yes }, then: { ok: true } }, { key: 'n', when: { [column]: no }, then: { ok: false } }], guards: [{ event: name, output: 'ok', values: [true] }], ...more } })
+		const both = (column: string, yes: unknown, no: unknown, more?: Readonly<Record<string, unknown>>) => [guard('send', column, yes, no, more), guard('inspect', column, no, yes, more)]
+		const upstream = (rules: readonly unknown[]) => rule('t', { decisionTable: { key: 'gradedTable', inputs: ['approvals'], outputs: [{ key: 'points', type: { type: 'integer', min: '0', max: '9' } }], hitPolicy: 'unique', rules } })
+		const noted = { op: 'gte', args: [{ noun: 'note' }, int('1')] }
+		const present = { op: 'isPresent', args: [{ noun: 'note' }] }
+		const level = (expression: unknown, optional = false) => rule('d', { expression: { formulas: { level: { type: { type: 'integer', min: '0', max: '9', ...(optional ? { optional: true } : {}) }, expression } } } })
+		const ruledOut = ['unreachable trip=inspected']
+		it.each<readonly [string, readonly SemanticOperation[], readonly string[]]>([
+			['a Predicate over a noun that may be missing', [NOTE, one('ready', noted), ...both('ready', true, false)], []],
+			['a Predicate that asks for the noun first', [NOTE, one('ready', all(present, noted)), ...both('ready', true, false)], ruledOut],
+			['a Predicate over a noun that is always there', [APPROVALS, one('ready', { op: 'gte', args: [{ noun: 'approvals' }, int('1')] }), ...both('ready', true, false)], ruledOut],
+			['a formula over a noun that may be missing', [NOTE, level({ op: 'min', args: [{ noun: 'note' }, int('9')] }), ...both('level', { gte: '1' }, { lt: '1' })], []],
+			['a formula out of its range', [APPROVALS, level({ op: 'add', args: [{ noun: 'approvals' }, int('5')] }), ...both('level', { gte: '7' }, { lt: '7' })], []],
+			['a computed noun', [NOTE, one('ready', noted), noun('readyFlag', { type: 'boolean' }, { definedBy: { predicate: 'ready' } }), ...both('readyFlag', true, false)], []],
+			// 上游的表有缺口（核准數是 0 時）：讀到它的 Predicate 求不出。沒有缺口的照舊。
+			['a Predicate over an output without an answer', [APPROVALS, upstream([{ key: 'some', when: { approvals: { gte: '1' } }, then: { points: '5' } }]), one('ready', graded), ...both('ready', true, false)], []],
+			['a Predicate over an output that always has an answer', [APPROVALS, upstream([{ key: 'some', when: { approvals: { gte: '1' } }, then: { points: '5' } }, { key: 'none', when: { approvals: { lt: '1' } }, then: { points: '0' } }]), one('ready', graded), ...both('ready', true, false)], ruledOut],
+			// 表宣告不可能的是某些值；求不出值不是其中一個，不能當成不會發生。
+			['a formula with values the tables declare impossible', [NOTE, level({ op: 'min', args: [{ noun: 'note' }, int('9')] }), ...both('level', { gte: '1', lt: '8' }, { lt: '1' }, { infeasible: [{ why: '不會到 8', when: { level: { gte: '8' } } }] })], []],
+			// 沿 Predicate 讀到這份 Lifecycle 的狀態：狀態代進去之後剩下的條件，和狀態決定了但前面可能求不出的，也一樣。
+			['a Predicate over the state and a noun that may be missing', [NOTE, one('ready', all(any(seal('intact'), seal('broken')), noted)), ...both('ready', true, false)], []],
+			['a Predicate over the state that asks for the noun first', [NOTE, one('ready', all(any(seal('intact'), seal('broken')), present, noted)), ...both('ready', true, false)], ruledOut],
+			['a Predicate the state decides after a part that may have no value', [NOTE, one('ready', all(noted, seal('intact'), seal('broken'))), ...both('ready', true, false)], []],
+			['a Predicate the state decides first', [NOTE, one('ready', all(seal('intact'), seal('broken'), noted)), ...both('ready', true, false)], ['unreachable trip=sent', ...ruledOut]],
+		])('keeps the edge where the table decides nothing: %s', async (_, extra, expected) => {
+			const { result, codes } = await analyze(extra, WAITING)
+			expect([result.applied, codes]).toEqual([true, expected])
+		}, 60_000)
+	})
 })
 
 describe('a deciding table and a Predicate that say the same (D489 (2))', () => {
